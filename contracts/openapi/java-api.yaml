@@ -1,0 +1,3130 @@
+# =============================================================================
+# Verbot Java API —— 对外接口契约（OpenAPI 3.0.3）
+# -----------------------------------------------------------------------------
+# 依据文档 : doc/电子规划/p0/API接口文档.docx（文档版本 v2.0 / 更新日期 2026-09-21，
+#            已完成两轮修订：回调路径迁移至 /api/v1/callback/**、路径参数与 JSON
+#            字段统一 snake_case、Knows 路径 /api/v1/api_keys 与 /ws/agent_status）
+# 生成日期 : 2026-09-22
+# 命名规范 : snake_case —— 所有 JSON 字段名与 URL 查询参数名统一使用 snake_case
+#            （文档 1.6；《架构决策记录》第七节 D5）。路径段亦为 snake_case。
+#            Java 类内部字段仍为 camelCase，由 Jackson 全局
+#            property-naming-strategy: SNAKE_CASE 映射后对外输出 snake_case。
+# 鉴权     : 用户侧接口全局使用 JWT（securityScheme: bearerAuth）；
+#            Python -> Java 回调接口（/api/v1/callback/**）改用 X-Internal-Key
+#            （securityScheme: internalKey），两条通道彻底分离（ADR 第八节 R1）。
+# 服务拓扑 : Java Spring Boot 4.0.8 :8080（HTTP REST only，不提供 WebSocket）；
+#            Agent 实时状态由 Java 直连 Redis 读取（GET /api/v1/agents/status）。
+#
+# 【本文件为契约唯一真源，改接口先改本文件】
+# =============================================================================
+openapi: 3.0.3
+
+info:
+  title: Verbot Java API
+  version: 1.0.0
+  description: |
+    Verbot（沃博特）多智能体桌面 AI 协作助手 —— Java 后端对外接口契约。
+    服务：Spring Boot 4.0.8，端口 8080，仅提供 HTTP REST（不提供 WebSocket）。
+
+    本文件是 Java 对外接口的唯一真源，任何接口改动必须先改本文件，再改实现。
+
+    约定摘要：
+    - 基础 URL：http://localhost:8080，API 前缀 /api/v1，数据格式 JSON（UTF-8），
+      时间格式 ISO 8601（yyyy-MM-ddTHH:mm:ss.SSSZ）（文档 1.1）。
+    - 认证：除登录、注册、验证码接口外，均需请求头 Authorization: Bearer <JWT_TOKEN>，
+      Token 有效期 2 小时，Token 内含 user_id 用于数据隔离（文档 1.2）。
+    - 统一响应体：code / message / data（文档 1.3）；分页响应 data 含
+      records / total / page / size（文档 1.4）。
+    - 业务错误码（文档 1.5）：200 成功；40001 参数校验失败；40002 验证码错误或过期；
+      40003 手机号格式错误；40101 未登录或 Token 过期；40301 无权限；
+      40401 资源不存在；40402 用户不存在；40901 用户名已被占用；40902 手机号已被注册；
+      40903 邮箱已被绑定；42901 发送验证码太频繁。
+    - Python -> Java 回调统一入口为 /api/v1/callback/**，由 X-Internal-Key 拦截器鉴权。
+    - Java 不提供任何 WebSocket 端点；唯一 WS 入口为 Python 的
+      ws://localhost:8000/ws/agent_status（见 python-internal.yaml / 通信协议设计）。
+
+servers:
+  - url: http://localhost:8080
+    description: 本地开发环境（Java Spring Boot 4.0.8）
+
+tags:
+  - name: auth
+    description: 认证 —— 三类登录（密码 / 手机验证码 / 邮箱验证码）、注册、刷新 Token、改密、重置密码、绑定邮箱、注销（文档第二节）
+  - name: user
+    description: 用户 —— 个人资料、用户设置（播报开关、场景、音量、主题、工作区路径）（文档第三节）
+  - name: apikey
+    description: API Key —— 增删改查，AES-256 加密存储，只返回掩码（文档第四节）
+  - name: agent
+    description: Agent —— 配置 CRUD、启停、软删除与回收站、实时状态查询（读 Redis）（文档第五节）
+  - name: skill
+    description: Skill —— 内置 Skill 列表与参数定义（只读）（文档第六节）
+  - name: task
+    description: 任务 —— 任务 CRUD、确认计划、执行、停止、重试、用户输入回复（文档第七节）
+  - name: conversation
+    description: 对话 —— Agent 历史对话查询（文档第八节）
+  - name: output
+    description: 产出 —— 产出文件记录、分类、软删除（文档第九节）
+  - name: notification
+    description: 通知 —— 消息通知、已读标记、未读计数（文档第十节）
+  - name: memory
+    description: 记忆 —— 全局记忆增删改查；Agent 私有记忆只读 + 软删（写入归 Python）（文档第十一节）
+  - name: search
+    description: 搜索 —— 全局搜索（产出 / 进行中任务 / 历史对话 / Skill）（文档第十四节）
+  - name: callback
+    description: 内部回调 —— Python -> Java 回调统一入口，挂载于 /api/v1/callback/**，由 X-Internal-Key 鉴权（文档第十五节、ADR R1）
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ===========================================================================
+  # 二、用户认证接口（tag: auth）
+  # ===========================================================================
+  /api/v1/auth/send-code:
+    post:
+      operationId: authSendCode
+      tags:
+        - auth
+      summary: 发送手机或邮箱验证码
+      description: |
+        用户注册、登录、重置密码、绑定邮箱时先调用此接口获取验证码。
+        验证码有效期 5 分钟；同一 target 每分钟最多发送 1 次，每天最多 10 次，
+        超出返回 42901。（文档 2.1）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（成功时返回什么字段）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendCodeRequest'
+      responses:
+        '200':
+          description: 发送成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '429':
+          description: 发送验证码太频繁（业务码 42901），同一 target 发送间隔不足 60 秒
+
+  /api/v1/auth/register:
+    post:
+      operationId: authRegister
+      tags:
+        - auth
+      summary: 用户注册（手机号必填，邮箱推荐可选）
+      description: |
+        注册时手机号与验证码必填，验证通过才能注册；邮箱为推荐填写项，用户可跳过。
+        username 类似昵称，同一系统内必须唯一。（文档 2.2）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: 注册成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+        '409':
+          description: 冲突（业务码 40901 用户名已被占用 / 40902 手机号已被注册）
+
+  /api/v1/auth/login:
+    post:
+      operationId: authLogin
+      tags:
+        - auth
+      summary: 用户登录（支持密码 / 手机验证码 / 邮箱验证码三种方式）
+      description: |
+        三种登录方式三选一，由请求体 method 字段区分：
+        password（账号 + 密码）、phone（手机号 + 验证码）、email（邮箱 + 验证码）。
+        三种方式响应统一。（文档 2.3）
+      requestBody:
+        required: true
+        description: 三种登录方式三选一，由 method 字段区分
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/LoginRequestPassword'
+                - $ref: '#/components/schemas/LoginRequestPhone'
+                - $ref: '#/components/schemas/LoginRequestEmail'
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          description: 验证码错误或过期（业务码 40002）
+        '404':
+          description: 用户不存在（业务码 40402）
+
+  /api/v1/auth/refresh:
+    post:
+      operationId: authRefreshToken
+      tags:
+        - auth
+      summary: 刷新 JWT Token
+      description: |
+        请求头携带当前有效 Token，返回新 Token。（文档 2.4）
+      responses:
+        '200':
+          description: 刷新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: 未登录或 Token 过期（业务码 40101）
+
+  /api/v1/auth/password:
+    put:
+      operationId: authChangePassword
+      tags:
+        - auth
+      summary: 修改密码（需旧密码验证）
+      description: |
+        需携带当前有效 Token。（文档 2.5）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: 修改成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/auth/reset-password:
+    post:
+      operationId: authResetPassword
+      tags:
+        - auth
+      summary: 通过手机验证码重置密码
+      description: |
+        用户忘记密码时，通过已注册的手机号 + 验证码重置密码。（文档 2.6）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: 重置成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '400':
+          description: 验证码错误或过期（业务码 40002）
+
+  /api/v1/auth/bind-email:
+    post:
+      operationId: authBindEmail
+      tags:
+        - auth
+      summary: 为已注册用户绑定邮箱
+      description: |
+        注册时跳过的邮箱可在用户设置中后续绑定。（文档 2.7）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindEmailRequest'
+      responses:
+        '200':
+          description: 绑定成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: 邮箱已被绑定（业务码 40903）
+
+  /api/v1/auth/check-phone:
+    get:
+      operationId: authCheckPhone
+      tags:
+        - auth
+      summary: 检查手机号是否已注册
+      description: |
+        检查指定手机号是否已被注册。（文档 2.8）
+      parameters:
+        - name: phone
+          in: query
+          required: true
+          description: 待检查的手机号（中国大陆 11 位）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckPhoneResponse'
+
+  /api/v1/auth/account:
+    delete:
+      operationId: authDeleteAccount
+      tags:
+        - auth
+      summary: 注销当前用户账号
+      description: |
+        软注销，设置 is_deleted=1；注销后所有关联数据不可见，保留 30 天后物理清除。
+        （文档 2.9）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      responses:
+        '200':
+          description: 注销成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ===========================================================================
+  # 三、用户设置接口（tag: user）
+  # ===========================================================================
+  /api/v1/users/settings:
+    get:
+      operationId: userGetSettings
+      tags:
+        - user
+      summary: 获取当前用户设置
+      description: 获取当前登录用户的播报与界面设置。（文档 3.1）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserSettingsResponse'
+    put:
+      operationId: userUpdateSettings
+      tags:
+        - user
+      summary: 更新用户设置
+      description: |
+        所有字段可选，部分更新。（文档 3.2）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（仅给出请求体示例）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserSettingsUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/users/profile:
+    get:
+      operationId: userGetProfile
+      tags:
+        - user
+      summary: 获取当前用户信息
+      description: 获取当前登录用户的基本信息。（文档 3.3）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+    put:
+      operationId: userUpdateProfile
+      tags:
+        - user
+      summary: 更新用户信息（含重新绑定邮箱）
+      description: |
+        可更新 username / email / avatar_url，均为可选；重新绑定邮箱走 bind_email 流程
+        （需验证码）。（文档 3.4）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserProfileUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ===========================================================================
+  # 四、API Key 管理接口（tag: apikey）
+  # ===========================================================================
+  /api/v1/api_keys:
+    get:
+      operationId: apikeyList
+      tags:
+        - apikey
+      summary: 获取当前用户所有 API Key
+      description: |
+        返回当前用户的 API Key 列表，仅返回掩码 key_mask，不返回明文。（文档 4.1）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyListResponse'
+    post:
+      operationId: apikeyCreate
+      tags:
+        - apikey
+      summary: 添加新的 API Key
+      description: |
+        api_key 明文由 Java 端 AES-256 加密后存储。（文档 4.2）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（返回 id？还是完整对象？）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreateRequest'
+      responses:
+        '200':
+          description: 添加成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/api_keys/{id}:
+    put:
+      operationId: apikeyUpdate
+      tags:
+        - apikey
+      summary: 更新 API Key 信息
+      description: |
+        可更新 alias / model_name / base_url / is_active 字段；不支持更新 api_key
+        （需删除后重新添加）。（文档 4.3）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: API Key ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      operationId: apikeyDelete
+      tags:
+        - apikey
+      summary: 删除 API Key
+      description: |
+        如果该 API Key 被某个 Agent 绑定，返回 409 冲突，需先解除绑定。（文档 4.4）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: API Key ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: 冲突 —— 该 API Key 已被 Agent 绑定，需先解除绑定
+
+  # ===========================================================================
+  # 五、Agent 管理接口（tag: agent）
+  # ===========================================================================
+  /api/v1/agents:
+    get:
+      operationId: agentList
+      tags:
+        - agent
+      summary: 获取当前用户的 Agent 列表
+      description: |
+        分页返回当前用户的 Agent 列表；默认不含回收站 Agent。（文档 5.1）
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+        - name: status
+          in: query
+          required: false
+          description: 可选状态筛选（如 idle / running / waiting_input / error / done）
+          schema:
+            type: string
+        - name: include_deleted
+          in: query
+          required: false
+          description: 是否包含回收站 Agent，默认 false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentListResponse'
+    post:
+      operationId: agentCreate
+      tags:
+        - agent
+      summary: 创建新 Agent
+      description: |
+        创建新 Agent；name 在同一用户下唯一。（文档 5.3）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/agents/{agent_id}:
+    get:
+      operationId: agentGetDetail
+      tags:
+        - agent
+      summary: 获取 Agent 完整配置
+      description: 返回 Agent 完整配置，含绑定的 Skill 列表与任务数量。（文档 5.2）
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDetailResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+    put:
+      operationId: agentUpdate
+      tags:
+        - agent
+      summary: 更新 Agent 配置
+      description: |
+        所有字段可选，部分更新；更新后如果 Agent 正在运行，需要重启 Agent 才能生效。
+        （文档 5.4）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      operationId: agentDelete
+      tags:
+        - agent
+      summary: 删除 Agent（软删除，进回收站）
+      description: |
+        设置 is_deleted=1、expire_at=NOW()+2 天；Agent 从列表消失、停止运行，
+        数据保留 2 天可恢复。（文档 5.5）
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已移入回收站
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDeleteResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+
+  /api/v1/agents/{agent_id}/restore:
+    put:
+      operationId: agentRestore
+      tags:
+        - agent
+      summary: 从回收站恢复 Agent
+      description: |
+        设置 is_deleted=0、expire_at=NULL；Agent 恢复，历史数据可用。（文档 5.6）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 恢复成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/agents/trash:
+    get:
+      operationId: agentListTrash
+      tags:
+        - agent
+      summary: 获取回收站中的 Agent 列表
+      description: |
+        返回 is_deleted=1 的 Agent 列表，包含 expire_at 倒计时信息。（文档 5.7）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentTrashListResponse'
+
+  /api/v1/agents/{agent_id}/start:
+    post:
+      operationId: agentStart
+      tags:
+        - agent
+      summary: 启动 Agent 运行
+      description: |
+        Java 调用 Python FastAPI 接口启动 Agent；Agent 启动时从 Java 拉取配置和 API Key。
+        （文档 5.8）
+        # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已下发启动指令
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/agents/{agent_id}/stop:
+    post:
+      operationId: agentStop
+      tags:
+        - agent
+      summary: 停止 Agent 运行
+      description: |
+        Java 调用 Python FastAPI 接口停止 Agent。（文档 5.8）
+        # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已下发停止指令
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/agents/status:
+    get:
+      operationId: agentGetStatus
+      tags:
+        - agent
+      summary: 获取所有 Agent 实时状态
+      description: |
+        从 Redis 读取（数据源键 agent:status:{user_id}:{agent_id}，由 Python 写入），
+        Java 直连 Redis，不再调用 Python 获取状态。（文档 5.9；ADR D2 / R3）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentStatusResponse'
+
+  # ===========================================================================
+  # 六、Skill 管理接口（tag: skill，只读）
+  # ===========================================================================
+  /api/v1/skills:
+    get:
+      operationId: skillList
+      tags:
+        - skill
+      summary: 获取所有内置 Skill
+      description: 返回全部内置 Skill 列表（只读）。（文档 6.1）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillListResponse'
+  /api/v1/skills/{skill_id}:
+    get:
+      operationId: skillGetDetail
+      tags:
+        - skill
+      summary: 获取 Skill 详情（含参数定义）
+      description: 返回 Skill 详情，含 parameters 参数定义（只读）。（文档 6.2）
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          description: Skill ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillDetailResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+
+  # ===========================================================================
+  # 七、任务管理接口（tag: task）
+  # ===========================================================================
+  /api/v1/tasks:
+    get:
+      operationId: taskList
+      tags:
+        - task
+      summary: 获取任务列表
+      description: |
+        分页获取任务列表，可按 agent_id / status 过滤。（文档 7.7）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（任务列表项字段未定义）。
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          description: 按 Agent ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+        - name: status
+          in: query
+          required: false
+          description: 任务状态过滤（如 created / running / waiting_input / done / failed）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      operationId: taskCreate
+      tags:
+        - task
+      summary: 创建新任务
+      description: |
+        创建前校验：Agent 已有任务数 < 8，否则返回 409；Auto 模式子任务按父任务算 1 条，
+        不计入 8 条限制。（文档 7.1）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCreateResponse'
+        '409':
+          description: 冲突 —— Agent 已有任务数已达上限（8 条）
+
+  /api/v1/tasks/{task_id}:
+    get:
+      operationId: taskGetDetail
+      tags:
+        - task
+      summary: 获取任务详情（含步骤列表）
+      description: 返回任务详情与 steps 步骤列表。（文档 7.8）
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDetailResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+
+  /api/v1/tasks/{task_id}/execute:
+    post:
+      operationId: taskExecute
+      tags:
+        - task
+      summary: 启动任务执行（Java 通知 Python 开始执行任务）
+      description: |
+        Java 通过 HTTP 调用 Python POST http://localhost:8000/api/v1/tasks/execute
+        下发完整任务信息。（文档 7.2；Python 侧契约见 python-internal.yaml）
+        # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已下发执行指令
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/tasks/{task_id}/confirm:
+    post:
+      operationId: taskConfirmPlan
+      tags:
+        - task
+      summary: 确认计划（plan 模式）
+      description: |
+        用户确认 Agent 生成的执行计划。（文档 7.3）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskConfirmRequest'
+      responses:
+        '200':
+          description: 已确认
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/tasks/{task_id}/stop:
+    post:
+      operationId: taskStop
+      tags:
+        - task
+      summary: 停止正在执行的任务
+      description: |
+        停止正在执行的任务。（文档 7.4）
+        # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已停止
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/tasks/{task_id}/retry:
+    post:
+      operationId: taskRetry
+      tags:
+        - task
+      summary: 重试失败的任务
+      description: |
+        重试失败的任务。（文档 7.5）
+        # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已重试
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/tasks/{task_id}/input:
+    post:
+      operationId: taskReplyInput
+      tags:
+        - task
+      summary: 用户输入回复
+      description: |
+        用户对 waiting_input 状态的 Agent 提供回复。（文档 7.6）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInputRequest'
+      responses:
+        '200':
+          description: 已提交回复
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ===========================================================================
+  # 八、对话日志接口（tag: conversation）
+  # ===========================================================================
+  /api/v1/agents/{agent_id}/conversations:
+    get:
+      operationId: conversationList
+      tags:
+        - conversation
+      summary: 获取 Agent 历史对话
+      description: |
+        分页获取指定 Agent 的历史对话记录。（文档 8.1）
+        写入侧为 Python 回调 POST /api/v1/callback/conversations（见 callback 分组）。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 50
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationListResponse'
+
+  # ===========================================================================
+  # 九、产出管理接口（tag: output）
+  # ===========================================================================
+  /api/v1/outputs:
+    get:
+      operationId: outputList
+      tags:
+        - output
+      summary: 获取产出文件列表
+      description: |
+        分页获取产出文件列表，可按 agent_id / file_type 过滤。（文档 9.1）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（产出列表项字段未定义）。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+        - name: agent_id
+          in: query
+          required: false
+          description: 按来源 Agent ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: file_type
+          in: query
+          required: false
+          description: 按文件类型过滤（pdf/word/excel/txt/md/csv/json/image）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/outputs/{output_id}:
+    get:
+      operationId: outputGetDetail
+      tags:
+        - output
+      summary: 获取产出文件详情
+      description: |
+        获取单个产出文件的详情。（文档 9.2）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: output_id
+          in: path
+          required: true
+          description: 产出文件 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+    put:
+      operationId: outputUpdate
+      tags:
+        - output
+      summary: 更新产出文件信息
+      description: |
+        更新产出文件信息。（文档 9.4）
+        # TODO 待确认：文档未给出该接口的可更新字段定义与请求体/响应 data 结构，
+        #               故此处暂不声明 requestBody，待文档补齐后再填。
+      parameters:
+        - name: output_id
+          in: path
+          required: true
+          description: 产出文件 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      operationId: outputDelete
+      tags:
+        - output
+      summary: 删除产出文件（软删除）
+      description: |
+        软删除产出文件记录。（文档 9.5）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: output_id
+          in: path
+          required: true
+          description: 产出文件 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+
+  # ===========================================================================
+  # 十、消息通知接口（tag: notification）
+  # ===========================================================================
+  /api/v1/notifications:
+    get:
+      operationId: notificationList
+      tags:
+        - notification
+      summary: 获取通知列表
+      description: |
+        分页获取通知列表，可按 type / is_read 过滤。（文档 10.1）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（通知列表项字段未定义）。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+        - name: type
+          in: query
+          required: false
+          description: 通知类型过滤（agent_error/task_done/waiting_input）
+          schema:
+            type: string
+        - name: is_read
+          in: query
+          required: false
+          description: 是否已读过滤
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/notifications/{id}/read:
+    put:
+      operationId: notificationMarkRead
+      tags:
+        - notification
+      summary: 标记单条通知已读
+      description: |
+        标记指定通知为已读。（文档 10.2）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 通知 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 标记成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/notifications/read-all:
+    put:
+      operationId: notificationMarkAllRead
+      tags:
+        - notification
+      summary: 标记所有未读通知为已读
+      description: |
+        全部标记已读。（文档 10.3）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      responses:
+        '200':
+          description: 标记成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/notifications/unread-count:
+    get:
+      operationId: notificationUnreadCount
+      tags:
+        - notification
+      summary: 获取未读通知数量
+      description: 获取当前用户未读通知数量。（文档 10.4）
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnreadCountResponse'
+
+  # ===========================================================================
+  # 十一、记忆系统接口（tag: memory）
+  # ===========================================================================
+  /api/v1/memories/global:
+    get:
+      operationId: memoryListGlobal
+      tags:
+        - memory
+      summary: 获取全局长期记忆列表
+      description: |
+        分页获取当前用户的全局长期记忆，可按 category 过滤。（文档 11.1）
+      parameters:
+        - name: category
+          in: query
+          required: false
+          description: 记忆分类过滤（preference/personal_info/habit/special_memory）
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlobalMemoryListResponse'
+    post:
+      operationId: memoryCreateGlobal
+      tags:
+        - memory
+      summary: 用户手动添加全局记忆
+      description: |
+        用户手动添加全局记忆。（文档 11.2）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlobalMemoryCreateRequest'
+      responses:
+        '200':
+          description: 添加成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/memories/global/{id}:
+    put:
+      operationId: memoryUpdateGlobal
+      tags:
+        - memory
+      summary: 修改全局记忆内容
+      description: |
+        修改指定的全局记忆内容。（文档 11.3）
+        # TODO 待确认：文档未给出该接口的请求体字段定义（暂按 content）与响应 data 结构。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 全局记忆 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlobalMemoryUpdateRequest'
+      responses:
+        '200':
+          description: 修改成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      operationId: memoryDeleteGlobal
+      tags:
+        - memory
+      summary: 删除全局记忆（仅用户可删）
+      description: |
+        删除全局记忆，仅用户可删。（文档 11.4）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 全局记忆 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/agents/{agent_id}/memories:
+    get:
+      operationId: memoryListAgentPrivate
+      tags:
+        - memory
+      summary: 获取 Agent 私有记忆列表
+      description: |
+        获取 Agent 私有长期记忆。Java 侧只做读取与软删除，写入由 Python 直连 MySQL 完成，
+        Java 不参与写入。（文档 11.5；ADR D4 / R4）
+        # TODO 待确认：文档未给出该接口的响应 data 结构（私有记忆列表项字段未定义）。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/agents/{agent_id}/memories/{memory_id}:
+    delete:
+      operationId: memoryDeleteAgentPrivate
+      tags:
+        - memory
+      summary: 删除 Agent 私有记忆
+      description: |
+        删除 Agent 私有记忆（Java 侧只做软删除，写入由 Python 直连 MySQL 完成，
+        Java 不参与写入）。（文档 11.6；ADR D4 / R4）
+        # TODO 待确认：文档未给出该接口的响应 data 结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+        - name: memory_id
+          in: path
+          required: true
+          description: 私有记忆 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ===========================================================================
+  # 十四、全局搜索接口（tag: search）
+  # ===========================================================================
+  /api/v1/search:
+    get:
+      operationId: searchGlobal
+      tags:
+        - search
+      summary: 全局搜索
+      description: |
+        全局搜索产出 / 进行中任务 / 历史对话 / Skill。（文档 14.1）
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: 搜索关键词
+          schema:
+            type: string
+        - name: type
+          in: query
+          required: false
+          description: 搜索范围（all 或单类：outputs/tasks/conversations/skills）
+          schema:
+            type: string
+            default: all
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+
+  # ===========================================================================
+  # 十五、Python -> Java 回调接口汇总（tag: callback）
+  # 全部挂载在 /api/v1/callback/** ，由 X-Internal-Key 拦截器鉴权，与用户侧 JWT 通道分离。
+  # ===========================================================================
+  /api/v1/callback/tasks/{task_id}/status:
+    put:
+      operationId: callbackTaskStatus
+      tags:
+        - callback
+      summary: 回调任务状态
+      description: |
+        任务状态变更时由 Python 回调 Java，写入表 tasks。（文档第十五节表 24）
+        # TODO 待确认：文档未给出该回调的请求体字段定义与响应结构。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/tasks/{task_id}/steps:
+    post:
+      operationId: callbackTaskStep
+      tags:
+        - callback
+      summary: 回调任务步骤
+      description: |
+        Agent 完成一个执行步骤时由 Python 回调 Java，写入表 task_steps。（文档第十五节表 24）
+        # TODO 待确认：文档未给出该回调的请求体字段定义与响应结构。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/conversations:
+    post:
+      operationId: callbackConversation
+      tags:
+        - callback
+      summary: 回调对话日志
+      description: |
+        Agent 产生每条对话消息时由 Python 回调 Java，写入表 conversation_logs。
+        （文档 8.2 / 第十五节表 24）
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackConversationRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/outputs:
+    post:
+      operationId: callbackOutput
+      tags:
+        - callback
+      summary: 回调产出文件
+      description: |
+        Agent 生成产出文件时由 Python 回调 Java，写入表 outputs。
+        （文档 9.3 / 第十五节表 24）
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackOutputRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/notifications:
+    post:
+      operationId: callbackNotification
+      tags:
+        - callback
+      summary: 发送通知
+      description: |
+        Agent 报错 / 任务完成 / 需要输入时由 Python 回调 Java，写入表 notifications。
+        （文档 10.5 / 第十五节表 24）
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackNotificationRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/memories:
+    post:
+      operationId: callbackMemory
+      tags:
+        - callback
+      summary: 回调全局记忆
+      description: |
+        AI 从对话中提取用户记忆时由 Python 回调 Java，写入表 global_memories。
+        （文档 11.7 / 第十五节表 24）
+        # TODO 待确认：文档未给出该回调的请求体字段定义（是否含 user_id 未明确，
+        #               暂参照 11.2 的 category/content 与回调惯例补 user_id）。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackMemoryRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        用户侧接口鉴权。请求头形如 Authorization: Bearer <JWT_TOKEN>，
+        Token 有效期 2 小时，内含 user_id 用于数据隔离（文档 1.2）。
+    internalKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+      description: |
+        Python -> Java 回调的内部共享密钥，仅用于 /api/v1/callback/** 下的接口，
+        由 X-Internal-Key 拦截器校验，与用户侧 JWT 通道分离（文档第十五节；ADR R1）。
+
+  schemas:
+    # ---------------------------------------------------------------------
+    # 通用结构（文档 1.3 / 1.4）
+    # ---------------------------------------------------------------------
+    ApiResponse:
+      type: object
+      description: 统一响应体（文档 1.3）
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: integer
+          description: 业务状态码，200=成功；错误码见文档 1.5
+        message:
+          type: string
+          description: 状态描述
+        data:
+          type: object
+          nullable: true
+          description: 返回数据；分页时为 Page 对象（records/total/page/size，文档 1.4）
+
+    # ---------------------------------------------------------------------
+    # 认证（文档第二节）
+    # ---------------------------------------------------------------------
+    SendCodeRequest:
+      type: object
+      description: 发送验证码请求体（文档 2.1 参数表）
+      required:
+        - target
+        - type
+      properties:
+        target:
+          type: string
+          description: 接收验证码的手机号或邮箱
+        type:
+          type: string
+          enum:
+            - register
+            - login
+            - reset_password
+            - bind_email
+          description: "用途: register/login/reset_password/bind_email"
+        area_code:
+          type: string
+          description: 手机号地区码，默认 +86
+
+    RegisterRequest:
+      type: object
+      description: 用户注册请求体（文档 2.2 参数表）
+      required:
+        - username
+        - password
+        - phone
+        - phone_code
+      properties:
+        username:
+          type: string
+          description: 账号（类似昵称，3-50 字符，唯一）
+        password:
+          type: string
+          description: 密码（6-32 字符，BCrypt 加密存储）
+        phone:
+          type: string
+          description: 手机号（中国大陆 11 位）
+        phone_code:
+          type: string
+          description: 手机验证码（通过 send-code 获取）
+        email:
+          type: string
+          nullable: true
+          description: 邮箱（推荐绑定，用于登录和找回密码，用户可跳过）
+
+    RegisterData:
+      type: object
+      description: 注册成功响应 data（文档 2.2 响应示例）
+      required:
+        - user_id
+        - username
+        - phone
+        - token
+        - expires_in
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID
+        username:
+          type: string
+          description: 账号（昵称）
+        phone:
+          type: string
+          description: 手机号
+        token:
+          type: string
+          description: JWT Token
+        expires_in:
+          type: integer
+          description: Token 有效期（秒），示例 7200
+
+    RegisterResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/RegisterData'
+
+    LoginRequestPassword:
+      type: object
+      description: 登录方式一：账号 + 密码（文档 2.3 方式一）
+      required:
+        - method
+        - username
+        - password
+      properties:
+        method:
+          type: string
+          enum:
+            - password
+          description: "固定值: password"
+        username:
+          type: string
+          description: 注册时填写的账号
+        password:
+          type: string
+          description: 密码
+
+    LoginRequestPhone:
+      type: object
+      description: 登录方式二：手机号 + 验证码（文档 2.3 方式二）
+      required:
+        - method
+        - phone
+        - phone_code
+      properties:
+        method:
+          type: string
+          enum:
+            - phone
+          description: "固定值: phone"
+        phone:
+          type: string
+          description: 已注册的手机号
+        phone_code:
+          type: string
+          description: 手机验证码（通过 send-code 获取，type=login）
+
+    LoginRequestEmail:
+      type: object
+      description: 登录方式三：邮箱 + 验证码（文档 2.3 方式三）
+      required:
+        - method
+        - email
+        - email_code
+      properties:
+        method:
+          type: string
+          enum:
+            - email
+          description: "固定值: email"
+        email:
+          type: string
+          description: 已绑定的邮箱
+        email_code:
+          type: string
+          description: 邮箱验证码（通过 send-code 获取，type=login）
+
+    LoginData:
+      type: object
+      description: 登录成功响应 data（三种方式统一，文档 2.3 响应示例）
+      required:
+        - user_id
+        - username
+        - token
+        - expires_in
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID
+        username:
+          type: string
+          description: 账号（昵称）
+        phone:
+          type: string
+          description: 手机号
+        email:
+          type: string
+          nullable: true
+          description: 邮箱
+        has_email:
+          type: boolean
+          description: 是否已绑定邮箱
+        token:
+          type: string
+          description: JWT Token
+        expires_in:
+          type: integer
+          description: Token 有效期（秒），示例 7200
+
+    LoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/LoginData'
+
+    TokenData:
+      type: object
+      description: 刷新 Token 响应 data（文档 2.4 响应示例）
+      required:
+        - token
+        - expires_in
+      properties:
+        token:
+          type: string
+          description: 新的 JWT Token
+        expires_in:
+          type: integer
+          description: Token 有效期（秒），示例 7200
+
+    TokenResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TokenData'
+
+    ChangePasswordRequest:
+      type: object
+      description: 修改密码请求体（文档 2.5 参数表）
+      required:
+        - old_password
+        - new_password
+      properties:
+        old_password:
+          type: string
+          description: 旧密码
+        new_password:
+          type: string
+          description: 新密码，6-32 字符
+
+    ResetPasswordRequest:
+      type: object
+      description: 通过手机号重置密码请求体（文档 2.6 参数表）
+      required:
+        - phone
+        - phone_code
+        - new_password
+      properties:
+        phone:
+          type: string
+          description: 已注册的手机号
+        phone_code:
+          type: string
+          description: 手机验证码（通过 send-code 获取，type=reset_password）
+        new_password:
+          type: string
+          description: 新密码，6-32 字符
+
+    BindEmailRequest:
+      type: object
+      description: 绑定邮箱请求体（文档 2.7 参数表）
+      required:
+        - email
+        - email_code
+      properties:
+        email:
+          type: string
+          description: 邮箱地址（未被其他账号绑定）
+        email_code:
+          type: string
+          description: 邮箱验证码（通过 send-code 获取，type=bind_email）
+
+    CheckPhoneData:
+      type: object
+      description: 检查手机号响应 data（文档 2.8 响应示例）
+      properties:
+        registered:
+          type: boolean
+          description: 该手机号是否已被注册
+
+    CheckPhoneResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CheckPhoneData'
+
+    # ---------------------------------------------------------------------
+    # 用户设置（文档第三节）
+    # ---------------------------------------------------------------------
+    TtsScenes:
+      type: object
+      description: 播报场景开关（文档 3.1；更新时支持部分字段，见 3.2 示例）
+      properties:
+        error:
+          type: boolean
+          description: 出错时是否播报
+        waiting_input:
+          type: boolean
+          description: 等待用户输入时是否播报
+        done:
+          type: boolean
+          description: 任务完成时是否播报
+        status_change:
+          type: boolean
+          description: 状态变化时是否播报
+
+    UserSettings:
+      type: object
+      description: 用户设置（文档 3.1 响应示例）
+      properties:
+        tts_enabled:
+          type: boolean
+          description: 语音播报开关
+        tts_volume:
+          type: integer
+          description: 播报音量（0-100）
+        tts_scenes:
+          $ref: '#/components/schemas/TtsScenes'
+        theme:
+          type: string
+          description: 主题（如 dark/light）
+        language:
+          type: string
+          description: 语言（如 zh-CN）
+        workspace_paths:
+          type: array
+          items:
+            type: string
+          description: 工作区路径列表
+
+    UserSettingsResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/UserSettings'
+
+    UserSettingsUpdateRequest:
+      type: object
+      description: 更新用户设置请求体，所有字段可选、部分更新（文档 3.2）
+      properties:
+        tts_enabled:
+          type: boolean
+          description: 语音播报开关
+        tts_volume:
+          type: integer
+          description: 播报音量（0-100）
+        tts_scenes:
+          $ref: '#/components/schemas/TtsScenes'
+        theme:
+          type: string
+          description: 主题
+        workspace_paths:
+          type: array
+          items:
+            type: string
+          description: 工作区路径列表
+
+    UserProfile:
+      type: object
+      description: 用户基本信息（文档 3.3 响应示例）
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID
+        username:
+          type: string
+          description: 账号（昵称）
+        phone:
+          type: string
+          description: 手机号
+        email:
+          type: string
+          nullable: true
+          description: 邮箱
+        has_email:
+          type: boolean
+          description: 是否已绑定邮箱
+        avatar_url:
+          type: string
+          nullable: true
+          description: 头像路径
+
+    UserProfileResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/UserProfile'
+
+    UserProfileUpdateRequest:
+      type: object
+      description: 更新用户信息请求体，所有字段可选（文档 3.4 参数表）
+      properties:
+        username:
+          type: string
+          description: 修改账号名（唯一性校验）
+        email:
+          type: string
+          description: 重新绑定邮箱（需验证码，走 bind_email 流程）
+        avatar_url:
+          type: string
+          description: 头像路径
+
+    # ---------------------------------------------------------------------
+    # API Key（文档第四节）
+    # ---------------------------------------------------------------------
+    ApiKey:
+      type: object
+      description: API Key 列表项（文档 4.1 响应示例，仅返回掩码不返回明文）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: API Key ID
+        provider:
+          type: string
+          description: "提供商: deepseek/qwen/claude"
+        alias:
+          type: string
+          description: 自定义别名
+        key_mask:
+          type: string
+          description: Key 掩码（如 sk-***xyz）
+        model_name:
+          type: string
+          description: 默认模型名（如 deepseek-chat）
+        base_url:
+          type: string
+          nullable: true
+          description: 自定义 API 基础 URL
+        is_active:
+          type: boolean
+          description: 是否启用
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间（ISO 8601）
+
+    ApiKeyListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/ApiKey'
+
+    ApiKeyCreateRequest:
+      type: object
+      description: 添加 API Key 请求体（文档 4.2 参数表）
+      required:
+        - provider
+        - alias
+        - api_key
+        - model_name
+      properties:
+        provider:
+          type: string
+          description: "提供商: deepseek/qwen/claude"
+        alias:
+          type: string
+          description: 自定义别名
+        api_key:
+          type: string
+          description: API Key 明文（Java 端 AES-256 加密后存储）
+        model_name:
+          type: string
+          description: "默认模型名: deepseek-chat 等"
+        base_url:
+          type: string
+          nullable: true
+          description: 自定义 API 基础 URL
+
+    ApiKeyUpdateRequest:
+      type: object
+      description: 更新 API Key 请求体；不支持更新 api_key（需删除后重新添加）（文档 4.3）
+      properties:
+        alias:
+          type: string
+          description: 自定义别名
+        model_name:
+          type: string
+          description: 默认模型名
+        base_url:
+          type: string
+          nullable: true
+          description: 自定义 API 基础 URL
+        is_active:
+          type: boolean
+          description: 是否启用
+
+    # ---------------------------------------------------------------------
+    # Agent（文档第五节）
+    # ---------------------------------------------------------------------
+    AgentSkillRef:
+      type: object
+      description: Agent 绑定的 Skill 简要信息（文档 5.2 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Skill ID
+        skill_code:
+          type: string
+          description: Skill 编码（如 file_search）
+        name:
+          type: string
+          description: Skill 名称
+
+    AgentListItem:
+      type: object
+      description: Agent 列表项（文档 5.1 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Agent ID
+        name:
+          type: string
+          description: Agent 名称
+        role_description:
+          type: string
+          description: 身份职能描述
+        status:
+          type: string
+          description: "Agent 持久状态（如 idle/running/waiting_input/error/done）"
+        last_run_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 最近一次运行时间
+        is_deleted:
+          type: boolean
+          description: 是否已软删除（回收站）
+        memory_enabled:
+          type: boolean
+          description: 是否启用记忆
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+
+    TrashAgentItem:
+      allOf:
+        - $ref: '#/components/schemas/AgentListItem'
+        - type: object
+          description: 回收站 Agent 列表项，额外包含 expire_at 倒计时信息（文档 5.7）
+          properties:
+            expire_at:
+              type: string
+              format: date-time
+              description: 回收站自动清除时间（NOW()+2 天）
+
+    AgentDetail:
+      type: object
+      description: Agent 完整配置（文档 5.2 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Agent ID
+        name:
+          type: string
+          description: Agent 名称（同一用户下唯一）
+        role_description:
+          type: string
+          description: 身份职能描述
+        system_prompt:
+          type: string
+          description: 系统提示词
+        api_key_id:
+          type: integer
+          format: int64
+          description: 绑定的 API Key ID
+        api_key_alias:
+          type: string
+          description: 绑定 API Key 的别名
+        model_name:
+          type: string
+          description: 模型名
+        max_turns:
+          type: integer
+          description: 最大对话轮数，默认 20
+        memory_enabled:
+          type: boolean
+          description: 是否启用记忆
+        temperature:
+          type: number
+          format: double
+          description: LLM 温度，默认 0.70
+        workspace_path:
+          type: string
+          description: 工作区路径
+        status:
+          type: string
+          description: Agent 持久状态
+        last_run_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 最近一次运行时间
+        is_deleted:
+          type: boolean
+          description: 是否已软删除
+        expire_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 回收站自动清除时间
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSkillRef'
+          description: 绑定的 Skill 列表
+        task_count:
+          type: integer
+          description: 关联任务数量
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+
+    AgentCreateRequest:
+      type: object
+      description: 创建 Agent 请求体（文档 5.3 参数表）
+      required:
+        - name
+        - role_description
+        - system_prompt
+        - api_key_id
+      properties:
+        name:
+          type: string
+          description: Agent 名称（同一用户下唯一）
+        role_description:
+          type: string
+          description: 身份职能描述
+        system_prompt:
+          type: string
+          description: 系统提示词
+        api_key_id:
+          type: integer
+          format: int64
+          description: 绑定的 API Key ID
+        model_name:
+          type: string
+          description: 覆盖 API Key 默认模型
+        max_turns:
+          type: integer
+          description: 最大对话轮数，默认 20
+        memory_enabled:
+          type: boolean
+          description: 是否启用记忆，默认 true
+        temperature:
+          type: number
+          format: double
+          description: LLM 温度，默认 0.70
+        workspace_path:
+          type: string
+          description: 工作区路径
+        skill_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 绑定的 Skill ID 列表
+
+    AgentUpdateRequest:
+      type: object
+      description: 更新 Agent 请求体，所有字段可选、部分更新（文档 5.4）
+      properties:
+        name:
+          type: string
+          description: Agent 名称（同一用户下唯一）
+        role_description:
+          type: string
+          description: 身份职能描述
+        system_prompt:
+          type: string
+          description: 系统提示词
+        api_key_id:
+          type: integer
+          format: int64
+          description: 绑定的 API Key ID
+        model_name:
+          type: string
+          description: 覆盖 API Key 默认模型
+        max_turns:
+          type: integer
+          description: 最大对话轮数
+        memory_enabled:
+          type: boolean
+          description: 是否启用记忆
+        temperature:
+          type: number
+          format: double
+          description: LLM 温度
+        workspace_path:
+          type: string
+          description: 工作区路径
+        skill_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 绑定的 Skill ID 列表
+
+    AgentListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 分页结果（文档 1.4 / 5.1）
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/AgentListItem'
+                total:
+                  type: integer
+                page:
+                  type: integer
+                size:
+                  type: integer
+
+    AgentTrashListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 回收站分页结果（文档 5.7）
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/TrashAgentItem'
+                total:
+                  type: integer
+                page:
+                  type: integer
+                size:
+                  type: integer
+
+    AgentDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AgentDetail'
+
+    AgentDeleteData:
+      type: object
+      description: 删除 Agent 响应 data（文档 5.5 响应示例）
+      properties:
+        expire_at:
+          type: string
+          format: date-time
+          description: 回收站自动清除时间
+
+    AgentDeleteResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AgentDeleteData'
+
+    AgentRealtimeStatus:
+      type: object
+      description: Agent 实时状态项（文档 5.9 响应示例，数据源为 Redis）
+      properties:
+        agent_id:
+          type: integer
+          format: int64
+          description: Agent ID
+        name:
+          type: string
+          description: Agent 名称
+        status:
+          type: string
+          description: "实时状态（如 idle/running/waiting_input/error/done）"
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 当前任务 ID，无则为 null
+        progress:
+          type: integer
+          description: 任务进度百分比（0-100）
+        message:
+          type: string
+          description: 状态描述信息
+
+    AgentStatusData:
+      type: object
+      description: Agent 实时状态列表（文档 5.9 响应示例）
+      properties:
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentRealtimeStatus'
+
+    AgentStatusResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AgentStatusData'
+
+    # ---------------------------------------------------------------------
+    # Skill（文档第六节，只读）
+    # ---------------------------------------------------------------------
+    SkillListItem:
+      type: object
+      description: Skill 列表项（文档 6.1 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Skill ID
+        skill_code:
+          type: string
+          description: Skill 编码（如 file_search）
+        name:
+          type: string
+          description: Skill 名称
+        description:
+          type: string
+          description: Skill 描述
+        phase:
+          type: string
+          description: 开放阶段（如 P0）
+        is_active:
+          type: boolean
+          description: 是否启用
+
+    SkillDetail:
+      type: object
+      description: Skill 详情（文档 6.2 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Skill ID
+        skill_code:
+          type: string
+          description: Skill 编码
+        name:
+          type: string
+          description: Skill 名称
+        description:
+          type: string
+          description: Skill 描述
+        parameters:
+          type: object
+          additionalProperties:
+            type: string
+          description: Skill 参数定义，键为参数名，值为类型字符串（文档 6.2 示例）
+        phase:
+          type: string
+          description: 开放阶段
+        is_active:
+          type: boolean
+          description: 是否启用
+
+    SkillListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/SkillListItem'
+
+    SkillDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SkillDetail'
+
+    # ---------------------------------------------------------------------
+    # 任务（文档第七节）
+    # ---------------------------------------------------------------------
+    Attachment:
+      type: object
+      description: |
+        任务附件对象。文档 7.1 参数表定义为 "附件列表: [{type, path/id}]"，
+        即附件包含 type 与 path（或 id）字段。
+        # TODO 待确认：文档未明确附件对象的具体字段是 path 还是 id，此处两者并列。
+      properties:
+        type:
+          type: string
+          description: 附件类型
+        path:
+          type: string
+          nullable: true
+          description: 本地文件路径
+        id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 附件 ID
+
+    TaskCreateRequest:
+      type: object
+      description: 创建任务请求体（文档 7.1 参数表）
+      required:
+        - agent_id
+        - input_text
+        - input_type
+        - command_mode
+        - workspace_path
+      properties:
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行 Agent ID
+        input_text:
+          type: string
+          description: 用户输入文本
+        input_type:
+          type: string
+          enum:
+            - text
+            - voice
+          description: "输入方式: text/voice"
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+          description: "命令模式: plan/goal"
+        workspace_path:
+          type: string
+          description: 任务工作区路径
+        attachments:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/Attachment'
+          description: 附件列表
+
+    TaskCreateData:
+      type: object
+      description: 创建任务响应 data（文档 7.1 响应示例）
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID
+        status:
+          type: string
+          description: 任务状态（示例 created）
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+
+    TaskCreateResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TaskCreateData'
+
+    TaskConfirmRequest:
+      type: object
+      description: 确认计划请求体（文档 7.3 参数表）
+      required:
+        - confirmed
+      properties:
+        confirmed:
+          type: boolean
+          description: "true=确认执行, false=取消"
+        modified_steps:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: 用户修改后的步骤列表（可选）
+
+    TaskInputRequest:
+      type: object
+      description: 用户输入回复请求体（文档 7.6 参数表）
+      required:
+        - content
+        - input_type
+      properties:
+        content:
+          type: string
+          description: 用户回复内容
+        input_type:
+          type: string
+          enum:
+            - text
+            - voice
+          description: "输入方式: text/voice"
+
+    TaskStep:
+      type: object
+      description: 任务步骤（文档 7.8 响应示例 steps 项）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 步骤 ID
+        step_order:
+          type: integer
+          description: 步骤顺序
+        description:
+          type: string
+          description: 步骤描述
+        tool_used:
+          type: string
+          description: 使用的工具/Skill 编码
+        status:
+          type: string
+          description: 步骤状态
+        duration_ms:
+          type: integer
+          description: 步骤耗时（毫秒）
+
+    TaskDetail:
+      type: object
+      description: 任务详情（文档 7.8 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 任务 ID
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行 Agent ID
+        title:
+          type: string
+          description: 任务标题
+        input_text:
+          type: string
+          description: 用户输入文本
+        input_type:
+          type: string
+          description: "输入方式: text/voice"
+        command_mode:
+          type: string
+          description: "命令模式: plan/goal"
+        status:
+          type: string
+          description: 任务状态
+        workspace_path:
+          type: string
+          description: 工作区路径
+        attachments:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/Attachment'
+          description: 附件列表
+        result_summary:
+          type: string
+          nullable: true
+          description: 结果摘要
+        error_message:
+          type: string
+          nullable: true
+          description: 错误信息
+        retry_count:
+          type: integer
+          description: 重试次数
+        parent_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父任务 ID（Auto 模式子任务）
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 开始时间
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 完成时间
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskStep'
+          description: 步骤列表
+
+    TaskDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TaskDetail'
+
+    # ---------------------------------------------------------------------
+    # 对话（文档第八节）
+    # ---------------------------------------------------------------------
+    ConversationMetadata:
+      type: object
+      description: 对话消息附加信息（文档 8.1 响应示例 / 回调参数表 metadata）
+      properties:
+        tool_name:
+          type: string
+          description: 工具/Skill 编码
+        tool_input:
+          type: object
+          nullable: true
+          description: 工具输入
+        tool_output:
+          type: object
+          nullable: true
+          description: 工具输出
+        latency_ms:
+          type: integer
+          description: 耗时（毫秒）
+
+    ConversationMessage:
+      type: object
+      description: 对话消息（文档 8.1 响应示例 records 项）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 消息 ID
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务 ID
+        role:
+          type: string
+          description: "角色: user/assistant/system/tool"
+        content:
+          type: string
+          description: 消息内容
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        metadata:
+          $ref: '#/components/schemas/ConversationMetadata'
+
+    ConversationListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 分页结果（文档 1.4 / 8.1）
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConversationMessage'
+                total:
+                  type: integer
+                page:
+                  type: integer
+                size:
+                  type: integer
+
+    # ---------------------------------------------------------------------
+    # 记忆（文档第十一节）
+    # ---------------------------------------------------------------------
+    GlobalMemoryItem:
+      type: object
+      description: 全局长期记忆项（文档 11.1 响应示例 records 项）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 记忆 ID
+        category:
+          type: string
+          description: "分类: preference/personal_info/habit/special_memory"
+        content:
+          type: string
+          description: 记忆内容
+        source:
+          type: string
+          description: "来源: manual（用户手动）/ ai_extracted（AI 提取）"
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+
+    GlobalMemoryCreateRequest:
+      type: object
+      description: 添加全局记忆请求体（文档 11.2 参数表）
+      required:
+        - category
+        - content
+      properties:
+        category:
+          type: string
+          enum:
+            - preference
+            - personal_info
+            - habit
+            - special_memory
+          description: "分类: preference/personal_info/habit/special_memory"
+        content:
+          type: string
+          description: 记忆内容
+
+    GlobalMemoryUpdateRequest:
+      type: object
+      description: |
+        修改全局记忆请求体（文档 11.3）。
+        # TODO 待确认：文档未给出该接口的请求体字段定义，此处暂按 content（沿用 11.2 字段名）。
+      properties:
+        content:
+          type: string
+          description: 记忆内容
+
+    GlobalMemoryListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 分页结果（文档 1.4 / 11.1）
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/GlobalMemoryItem'
+                total:
+                  type: integer
+                page:
+                  type: integer
+                size:
+                  type: integer
+
+    UnreadCountData:
+      type: object
+      description: 未读数量响应 data（文档 10.4 响应示例）
+      properties:
+        count:
+          type: integer
+          description: 未读通知数量
+
+    UnreadCountResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/UnreadCountData'
+
+    # ---------------------------------------------------------------------
+    # 搜索（文档第十四节）
+    # ---------------------------------------------------------------------
+    SearchData:
+      type: object
+      description: |
+        全局搜索结果（文档 14.1 响应示例）。
+        # TODO 待确认：文档仅以 [...] 占位，未给出各类目结果项的字段结构。
+      properties:
+        outputs:
+          type: array
+          items:
+            type: object
+          description: 命中产出文件（字段结构待确认）
+        tasks:
+          type: array
+          items:
+            type: object
+          description: 命中进行中任务（字段结构待确认）
+        conversations:
+          type: array
+          items:
+            type: object
+          description: 命中历史对话（字段结构待确认）
+        skills:
+          type: array
+          items:
+            type: object
+          description: 命中 Skill（字段结构待确认）
+
+    SearchResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SearchData'
+
+    # ---------------------------------------------------------------------
+    # 回调请求体（文档第十五节 + 8.2 / 9.3 / 10.5 / 11.7）
+    # ---------------------------------------------------------------------
+    CallbackConversationRequest:
+      type: object
+      description: Python 回调写入对话日志请求体（文档 8.2 参数表）
+      required:
+        - user_id
+        - agent_id
+        - role
+        - content
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID
+        agent_id:
+          type: integer
+          format: int64
+          description: Agent ID
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务 ID
+        role:
+          type: string
+          description: "角色: user/assistant/system/tool"
+        content:
+          type: string
+          description: 消息内容
+        token_count:
+          type: integer
+          description: Token 数量
+        metadata:
+          $ref: '#/components/schemas/ConversationMetadata'
+
+    CallbackOutputRequest:
+      type: object
+      description: Python 回调创建产出记录请求体（文档 9.3 参数表）
+      required:
+        - user_id
+        - agent_id
+        - file_name
+        - file_type
+        - file_path
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID
+        agent_id:
+          type: integer
+          format: int64
+          description: 来源 Agent
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 来源任务
+        file_name:
+          type: string
+          description: 文件名
+        file_type:
+          type: string
+          description: "类型: pdf/word/excel/txt/md/csv/json/image"
+        file_path:
+          type: string
+          description: 本地存储路径
+        file_size:
+          type: integer
+          format: int64
+          description: 文件大小（字节）
+
+    CallbackNotificationRequest:
+      type: object
+      description: Python 回调发送通知请求体（文档 10.5 参数表）
+      required:
+        - user_id
+        - type
+        - title
+        - content
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 接收用户 ID
+        type:
+          type: string
+          enum:
+            - agent_error
+            - task_done
+            - waiting_input
+          description: "类型: agent_error/task_done/waiting_input"
+        title:
+          type: string
+          description: 通知标题
+        content:
+          type: string
+          description: 通知内容
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联 Agent
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务
+
+    CallbackMemoryRequest:
+      type: object
+      description: |
+        Python 回调写入全局记忆请求体（文档 11.7）。
+        # TODO 待确认：文档未给出该回调请求体字段定义；user_id 是否随回调传入未明确，
+        #               此处参照 11.2 的 category/content 与回调惯例补 user_id。
+      required:
+        - category
+        - content
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID（待确认是否随回调传入）
+        category:
+          type: string
+          enum:
+            - preference
+            - personal_info
+            - habit
+            - special_memory
+          description: "分类: preference/personal_info/habit/special_memory"
+        content:
+          type: string
+          description: 记忆内容
+
+    # TODO 待确认：回调任务状态 PUT /api/v1/callback/tasks/{task_id}/status 的请求体字段定义
+    #              文档第十五节仅给出路径、方法与写入表（tasks），未定义 body 结构，
+    #              故不在此虚构 schema，待文档补齐后新增 CallbackTaskStatusRequest。
+    # TODO 待确认：回调任务步骤 POST /api/v1/callback/tasks/{task_id}/steps 的请求体字段定义
+    #              文档第十五节仅给出路径、方法与写入表（task_steps），未定义 body 结构，
+    #              故不在此虚构 schema，待文档补齐后新增 CallbackTaskStepRequest。

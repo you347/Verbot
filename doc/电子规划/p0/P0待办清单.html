@@ -320,10 +320,34 @@
       <thead><tr><th>日期</th><th>更新内容</th><th>更新人</th></tr></thead>
       <tbody>
         <tr><td class="dep">2026-09-22</td><td>首版创建，41 项任务，6 个分组</td><td class="who"><span class="tag all">—</span></td></tr>
+        <tr><td class="dep">2026-09-22</td><td>本轮执行完成 28 项（T01-T11、T13-T23、T32-T35、T37-T38），剩余 13 项需人工或环境支撑，详见第 07 节</td><td class="who"><span class="tag all">—</span></td></tr>
       </tbody>
     </table>
     <div class="note">
       <strong>维护约定</strong>：每周一评审会由 B 更新本表并同步进度；任务范围发生增删时，需同时在《架构决策记录》的修订历史中留痕。
+    </div>
+  </section>
+  <section class="card">
+    <h2><span class="idx">07</span>本轮执行结果（2026-09-22）</h2>
+    <p class="hint">下表记录本轮已落地的任务与产出物路径，供逐项复核。已完成 28 项，待处理 13 项。</p>
+    <table>
+      <thead><tr><th>状态</th><th>任务编号</th><th>产出物</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T01 - T11</td><td class="out">7 份 P0 文档原地修订完毕，共落地 R1-R14。修订前的原始版本已由 git 基线提交保留，可用 git diff 逐条回看</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T13 T14</td><td class="out"><code>README.md</code>、<code>.gitignore</code></td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T15</td><td class="out"><code>ai-python/environment.yml</code></td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T16 T17</td><td class="out"><code>scripts/docker-compose.yml</code>、<code>scripts/dev.ps1</code>（已修正 PowerShell 编码，可直接运行）</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T18 T19 T20 T21</td><td class="out"><code>contracts/openapi/java-api.yaml</code>（47 路径 / 59 操作 / 70 模型）、<code>python-internal.yaml</code>（5 接口）、<code>contracts/ws/events.md</code>（6 事件）、<code>contracts/mqtt/topics.md</code>（5 Topic，标注 P5）</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T22 T23</td><td class="out">61 个 <code>.gitkeep</code>；Gitee 私有仓库已初始化并提交原始基线（86 个文件、含 12 份 docx）</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T32 - T35</td><td class="out">统一响应体、双通道鉴权、Redis 键规范、WebSocket 事件格式四项契约已成文，待 T36 评审会签字</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T37 T38</td><td class="out"><code>database/schema.sql</code>（16 表 / 173 字段 / 27 外键）、<code>database/seed.sql</code>（5 条内置 Skill）</td></tr>
+        <tr><td><span class="tag d">待人工</span></td><td class="dep">T12</td><td class="out">doc/ 目录按编号整理，需要你确认是否重命名现有文件夹，我未擅自移动</td></tr>
+        <tr><td><span class="tag d">待环境</span></td><td class="dep">T24 - T31</td><td class="out">需先装 Miniconda、启动 Docker Desktop、装 Maven 或使用 Maven Wrapper。配置与指引已写好，装好后我可以接着验证</td></tr>
+        <tr><td><span class="tag d">待人工</span></td><td class="dep">T36 T39 T40 T41</td><td class="out">契约评审会、环境验收、契约自查、P0 关闭评审，均需四人到齐</td></tr>
+      </tbody>
+    </table>
+    <div class="note warn">
+      <strong>两项未做机器验证</strong>：<code>database/schema.sql</code> 与 <code>seed.sql</code> 只做了静态校验，未在真实 MySQL 上执行过（本机 Docker 守护进程未启动）；<code>contracts/openapi/java-api.yaml</code> 中有 41 处、<code>python-internal.yaml</code> 中有 8 处请求体或响应体在源文档中缺失，已用 TODO 标注。详见《架构决策记录》第十五节。
     </div>
   </section>
   <footer class="doc-foot">Verbot 项目组 · 2026-09-22 · 本清单状态以每周评审会记录为准</footer>

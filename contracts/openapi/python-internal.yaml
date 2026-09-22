@@ -1,0 +1,357 @@
+# =============================================================================
+# Verbot Python Internal API —— Java -> Python 内部接口契约（OpenAPI 3.0.3）
+# -----------------------------------------------------------------------------
+# 依据文档 : doc/电子规划/p0/API接口文档.docx 第十二节「Python(FastAPI) 内部接口」
+#            （文档版本 v2.0 / 更新日期 2026-09-21）
+# 生成日期 : 2026-09-22
+# 命名规范 : snake_case —— JSON 字段与路径段统一 snake_case（文档 1.6；ADR 第七节 D5）
+#
+# 【重要边界声明】
+# 1) 本文件定义的接口只允许 Java 服务（Spring Boot :8080）调用，不对外暴露，
+#    前端（Vue :5173）与其他第三方一律不得直连。
+# 2) 鉴权：Python 内部接口由 Java 以内部密钥调用（请求头 X-Internal-Key，
+#    securityScheme: internalKey），全局应用。
+# 3) 置信边界严格按《架构决策记录》第五节「Java 与 Python 职责边界」：
+#    - Java 不做 AI 判断，Python 不做身份认证；
+#    - Python 信任 Java 传入的 user_id，不再校验用户 Token；
+#    - 业务表只有 Java 能写，Python 仅对 agent_memories / memory_vectors 有直连读写权限，
+#      其余数据全部通过 /api/v1/callback/** 回调落库（见 java-api.yaml）。
+# 4) 原文档 12.6「Java 调 Python 获取 Agent 状态」已被删除（ADR D2 / R2）：
+#    Agent 实时状态改为 Java 直连 Redis 读取（GET /api/v1/agents/status）。
+#    故本文件不包含任何「查询 Agent 状态」接口。
+# 5) WebSocket 不在本契约内：唯一 WS 入口为 ws://localhost:8000/ws/agent_status?token={JWT}，
+#    事件定义见 通信协议设计文档 与 contracts/ws/。
+#
+# 【本文件为契约唯一真源，改接口先改本文件】
+# =============================================================================
+openapi: 3.0.3
+
+info:
+  title: Verbot Python Internal API
+  version: 1.0.0
+  description: |
+    Verbot（沃博特）多智能体桌面 AI 协作助手 —— Python（FastAPI, :8000）内部接口契约。
+    这些接口仅由 Java 服务调用，不对外暴露。
+
+    调用方向：Java(:8080) --HTTP + X-Internal-Key--> Python(:8000)
+
+    职责边界（《架构决策记录》第五节）：
+    - Java 管稳态（用户、配置、审计数据），Python 管动态（Agent 运行时、推理、语音、实时推送）。
+    - Python 信任 Java 传入的 user_id，不再校验 Token；Java 不做 AI 判断。
+    - 业务表只有 Java 能写；Python 仅直连 agent_memories / memory_vectors 两张私有记忆表，
+      其余全部经 /api/v1/callback/** 回调 Java 落库。
+    - Python 对 agent_configs 只读。
+
+    覆盖范围（文档第十二节，共 5 个接口）：
+    12.1 任务执行、12.2 停止任务、12.3 启动 Agent、12.4 停止 Agent、12.5 用户输入回复。
+    12.6（查询 Agent 状态）已删除，见 ADR D2 / R2。
+
+    # TODO 待确认：文档未定义 Python 内部接口的响应体结构，本文件统一沿用项目
+    #               统一响应体约定（code/message/data）作为占位，待文档补齐后修正。
+
+servers:
+  - url: http://localhost:8000
+    description: 本地开发环境（Python FastAPI + LangGraph）
+
+tags:
+  - name: internal
+    description: Java -> Python 内部接口，仅允许 Java 服务以 X-Internal-Key 调用，不对外暴露
+
+security:
+  - internalKey: []
+
+paths:
+  /api/v1/tasks/execute:
+    post:
+      operationId: pythonExecuteTask
+      tags:
+        - internal
+      summary: Java 下发任务到 Python 执行
+      description: |
+        Java 下发完整任务信息到 Python 执行（文档 12.1）。
+        对应 Java 侧触发接口：POST /api/v1/tasks/{task_id}/execute（见 java-api.yaml）。
+        # TODO 待确认：文档未定义该接口的响应体结构。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskExecuteRequest'
+      responses:
+        '200':
+          description: 已接收任务（响应体结构待确认）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+
+  /api/v1/tasks/{task_id}/stop:
+    post:
+      operationId: pythonStopTask
+      tags:
+        - internal
+      summary: 停止指定任务
+      description: |
+        Java 通知 Python 停止指定任务（文档 12.2）。
+        对应 Java 侧触发接口：POST /api/v1/tasks/{task_id}/stop（见 java-api.yaml）。
+        # TODO 待确认：文档未给出该接口的请求体与响应体结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已接收停止指令（响应体结构待确认）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+
+  /api/v1/agents/{agent_id}/start:
+    post:
+      operationId: pythonStartAgent
+      tags:
+        - internal
+      summary: 启动 Agent
+      description: |
+        Java 通知 Python 启动 Agent。Agent 启动时从 Java 拉取配置和 API Key（文档 5.8 / 12.3）。
+        对应 Java 侧触发接口：POST /api/v1/agents/{agent_id}/start（见 java-api.yaml）。
+        # TODO 待确认：文档未给出该接口的请求体与响应体结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已接收启动指令（响应体结构待确认）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+
+  /api/v1/agents/{agent_id}/stop:
+    post:
+      operationId: pythonStopAgent
+      tags:
+        - internal
+      summary: 停止 Agent
+      description: |
+        Java 通知 Python 停止 Agent（文档 12.4）。
+        对应 Java 侧触发接口：POST /api/v1/agents/{agent_id}/stop（见 java-api.yaml）。
+        # TODO 待确认：文档未给出该接口的请求体与响应体结构。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已接收停止指令（响应体结构待确认）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+
+  /api/v1/tasks/{task_id}/input:
+    post:
+      operationId: pythonTaskInput
+      tags:
+        - internal
+      summary: 转发用户回复给 Python
+      description: |
+        Java 把用户对 waiting_input 状态 Agent 的回复转发给 Python（文档 12.5）。
+        对应 Java 侧触发接口：POST /api/v1/tasks/{task_id}/input（见 java-api.yaml）。
+        # TODO 待确认：文档未定义该接口的响应体结构。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInputRequest'
+      responses:
+        '200':
+          description: 已接收用户回复（响应体结构待确认）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+
+components:
+  securitySchemes:
+    internalKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Key
+      description: |
+        Java -> Python 内部调用共享密钥。所有内部接口全局应用该校验，
+        非 Java 服务不得持有该密钥（文档第十五节；ADR 第五节边界铁律）。
+
+  schemas:
+    # ---------------------------------------------------------------------
+    # 通用响应（占位，待文档确认）
+    # ---------------------------------------------------------------------
+    InternalResponse:
+      type: object
+      description: |
+        Python 内部接口统一响应体（占位结构）。
+        # TODO 待确认：文档未定义 Python 内部接口的响应体，此处沿用项目统一响应体约定，
+        #               待文档补齐响应示例后修正。
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: integer
+          description: 状态码，200=成功
+        message:
+          type: string
+          description: 状态描述
+        data:
+          type: object
+          nullable: true
+          description: 返回数据
+
+    # ---------------------------------------------------------------------
+    # 12.1 任务执行请求体（文档第十二节 12.1 参数表）
+    # ---------------------------------------------------------------------
+    TaskExecuteRequest:
+      type: object
+      description: Java 下发任务到 Python 执行请求体（文档 12.1 参数表）
+      required:
+        - task_id
+        - agent_id
+        - agent_config
+        - input_text
+        - command_mode
+        - workspace_path
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID
+        agent_id:
+          type: integer
+          format: int64
+          description: Agent ID
+        agent_config:
+          $ref: '#/components/schemas/AgentConfig'
+        input_text:
+          type: string
+          description: 用户输入
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+          description: "命令模式: plan/goal"
+        workspace_path:
+          type: string
+          description: 工作区路径
+
+    AgentConfig:
+      type: object
+      description: |
+        Agent 完整配置（文档 12.1 参数表定义 agent_config 为「Agent 完整配置」）。
+        # TODO 待确认：文档未逐字展开 agent_config 对象的字段清单；此处按文档 5.2
+        #               「获取 Agent 详情」响应中已定义的 Agent 配置字段填充，
+        #               另需确认 Python 调用 LLM 所需 API Key 的传递方式
+        #               （明文/密文、字段名）在文档中未定义。
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Agent ID
+        name:
+          type: string
+          description: Agent 名称
+        role_description:
+          type: string
+          description: 身份职能描述
+        system_prompt:
+          type: string
+          description: 系统提示词
+        api_key_id:
+          type: integer
+          format: int64
+          description: 绑定的 API Key ID
+        api_key_alias:
+          type: string
+          description: 绑定 API Key 的别名
+        model_name:
+          type: string
+          description: 模型名
+        max_turns:
+          type: integer
+          description: 最大对话轮数
+        memory_enabled:
+          type: boolean
+          description: 是否启用记忆
+        temperature:
+          type: number
+          format: double
+          description: LLM 温度
+        workspace_path:
+          type: string
+          description: 工作区路径
+        status:
+          type: string
+          description: Agent 持久状态
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillRef'
+          description: 绑定的 Skill 列表
+
+    SkillRef:
+      type: object
+      description: Agent 绑定的 Skill 简要信息（文档 5.2 响应示例）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Skill ID
+        skill_code:
+          type: string
+          description: Skill 编码（如 file_search）
+        name:
+          type: string
+          description: Skill 名称
+
+    # ---------------------------------------------------------------------
+    # 12.5 用户输入回复请求体（文档第十一节 12.5 参数表）
+    # ---------------------------------------------------------------------
+    TaskInputRequest:
+      type: object
+      description: 转发用户回复请求体（文档 12.5 参数表）
+      required:
+        - content
+        - input_type
+      properties:
+        content:
+          type: string
+          description: 用户回复内容
+        input_type:
+          type: string
+          enum:
+            - text
+            - voice
+          description: "输入方式: text/voice"
