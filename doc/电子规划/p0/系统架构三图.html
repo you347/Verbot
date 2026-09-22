@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verbot 沃博特 — 系统架构三图</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0d1117;font-family:'Microsoft YaHei',sans-serif;color:#e0e0e0;padding:20px}
+.title{text-align:center;color:#00d4ff;font-size:24px;margin:20px 0 5px}
+.date{text-align:center;color:#888;font-size:12px;margin-bottom:30px}
+.diagram{margin:0 auto 50px;max-width:1100px;overflow-x:auto}
+.diagram h2{text-align:center;color:#e94560;font-size:18px;margin-bottom:15px}
+.svg-box{background:#0d1117;border:1px solid #333;border-radius:12px;padding:20px;display:flex;justify-content:center}
+.vuln{max-width:1100px;margin:0 auto 50px}
+.vuln h2{color:#e94560;font-size:18px;margin-bottom:15px}
+table{width:100%;border-collapse:collapse;font-size:11px}
+th{background:#e94560;color:#fff;padding:8px;text-align:left}
+td{border:1px solid #333;padding:8px;color:#ccc}
+tr:nth-child(even){background:#1a1a2e}
+.legend{display:flex;gap:15px;flex-wrap:wrap;justify-content:center;margin:10px 0 20px}
+.legend-item{display:flex;align-items:center;gap:6px;font-size:11px;color:#888}
+.legend-color{width:16px;height:12px;border-radius:3px}
+</style>
+</head>
+<body>
+
+<div class="title">Verbot 沃博特 — 系统架构三图</div>
+<div class="date">2026-09-12 ｜ P0 产品设计阶段</div>
+
+<!-- ================================================================ -->
+<!-- 图1：系统架构图 -->
+<!-- ================================================================ -->
+<div class="diagram">
+<h2>图1：系统架构图（五层）</h2>
+<div class="legend">
+  <div class="legend-item"><div class="legend-color" style="background:#0d6efd55;border:1px solid #0d6efd"></div>前端层</div>
+  <div class="legend-item"><div class="legend-color" style="background:#19875455;border:1px solid #198754"></div>Java业务层</div>
+  <div class="legend-item"><div class="legend-color" style="background:#6f42c155;border:1px solid #6f42c1"></div>AI核心层</div>
+  <div class="legend-item"><div class="legend-color" style="background:#fd7e1455;border:1px solid #fd7e14"></div>硬件层</div>
+  <div class="legend-item"><div class="legend-color" style="background:#6610f255;border:1px solid #6610f2"></div>数据层</div>
+  <div class="legend-item"><div class="legend-color" style="background:#6c757d33;border:1px dashed #888"></div>外部系统(虚线)</div>
+</div>
+<div class="svg-box">
+<svg width="1000" height="820" viewBox="0 0 1000 820" font-family="Microsoft YaHei, sans-serif">
+<defs>
+  <marker id="m1" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#00d4ff"></path></marker>
+  <marker id="m1d" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#888"></path></marker>
+</defs>
+
+<!-- 前端层 -->
+<rect x="40" y="20" width="800" height="90" rx="8" fill="#0d6efd15" stroke="#0d6efd" stroke-width="2"></rect>
+<rect x="55" y="35" width="160" height="60" rx="6" fill="#0d6efd30" stroke="#0d6efd88"></rect>
+<text x="135" y="55" text-anchor="middle" fill="#5db1fe" font-size="13" font-weight="bold">前端展示层</text>
+<text x="135" y="72" text-anchor="middle" fill="#5db1fe" font-size="9">Vue 3.5+ / Vite 6</text>
+<text x="135" y="86" text-anchor="middle" fill="#5db1fe" font-size="9">Pinia / Element Plus</text>
+<text x="135" y="100" text-anchor="middle" fill="#0d6efd" font-size="10" font-weight="bold">:5173</text>
+<!-- 前端模块 -->
+<rect x="230" y="35" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="287" y="50" text-anchor="middle" fill="#5db1fe" font-size="9">智能体管理</text>
+<rect x="230" y="62" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="287" y="77" text-anchor="middle" fill="#5db1fe" font-size="9">新建任务</text>
+<rect x="230" y="89" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="287" y="104" text-anchor="middle" fill="#5db1fe" font-size="9">消息中心</text>
+<rect x="355" y="35" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="412" y="50" text-anchor="middle" fill="#5db1fe" font-size="9">产出管理</text>
+<rect x="355" y="62" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="412" y="77" text-anchor="middle" fill="#5db1fe" font-size="9">插件中心</text>
+<rect x="355" y="89" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="412" y="104" text-anchor="middle" fill="#5db1fe" font-size="9">全局搜索</text>
+<rect x="480" y="35" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="537" y="50" text-anchor="middle" fill="#5db1fe" font-size="9">个人中心</text>
+<rect x="480" y="62" width="115" height="22" rx="4" fill="#0d6efd20" stroke="#0d6efd55"></rect>
+<text x="537" y="77" text-anchor="middle" fill="#5db1fe" font-size="9">帮助</text>
+<rect x="480" y="89" width="170" height="22" rx="4" fill="#0d6efd30" stroke="#0d6efd"></rect>
+<text x="565" y="104" text-anchor="middle" fill="#0d6efd" font-size="9" font-weight="bold">WebSocket实时状态面板</text>
+<!-- 端口标注 -->
+<rect x="680" y="50" width="140" height="30" rx="4" fill="none" stroke="#0d6efd55" stroke-dasharray="3,2"></rect>
+<text x="750" y="69" text-anchor="middle" fill="#5db1fe" font-size="9">浏览器 localhost:5173</text>
+
+<!-- 箭头：前端→Java -->
+<line x1="440" y1="113" x2="440" y2="140" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)"></line>
+<line x1="440" y1="140" x2="440" y2="150" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)" transform="translate(0,-5)"></line>
+<text x="560" y="133" fill="#888" font-size="10">HTTP REST API / WebSocket</text>
+
+<!-- Java层 -->
+<rect x="40" y="150" width="800" height="90" rx="8" fill="#19875415" stroke="#198754" stroke-width="2"></rect>
+<rect x="55" y="165" width="160" height="60" rx="6" fill="#19875430" stroke="#19875488"></rect>
+<text x="135" y="185" text-anchor="middle" fill="#4cd583" font-size="13" font-weight="bold">业务后台层</text>
+<text x="135" y="202" text-anchor="middle" fill="#4cd583" font-size="9">Spring Boot 3.3</text>
+<text x="135" y="216" text-anchor="middle" fill="#4cd583" font-size="9">MyBatis-Plus / JDK 17</text>
+<text x="135" y="230" text-anchor="middle" fill="#198754" font-size="10" font-weight="bold">:8080</text>
+<!-- Java模块 -->
+<rect x="230" y="165" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="287" y="180" text-anchor="middle" fill="#4cd583" font-size="9">用户鉴权(JWT)</text>
+<rect x="230" y="192" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="287" y="207" text-anchor="middle" fill="#4cd583" font-size="9">Agent CRUD</text>
+<rect x="230" y="219" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="287" y="234" text-anchor="middle" fill="#4cd583" font-size="9">API Key加密管理</text>
+<rect x="355" y="165" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="412" y="180" text-anchor="middle" fill="#4cd583" font-size="9">全局记忆管理</text>
+<rect x="355" y="192" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="412" y="207" text-anchor="middle" fill="#4cd583" font-size="9">对话/动作日志</text>
+<rect x="355" y="219" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="412" y="234" text-anchor="middle" fill="#4cd583" font-size="9">消息通知</text>
+<rect x="480" y="165" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="537" y="180" text-anchor="middle" fill="#4cd583" font-size="9">产出管理</text>
+<rect x="480" y="192" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="537" y="207" text-anchor="middle" fill="#4cd583" font-size="9">状态查询</text>
+<rect x="480" y="219" width="115" height="22" rx="4" fill="#19875420" stroke="#19875455"></rect>
+<text x="537" y="234" text-anchor="middle" fill="#4cd583" font-size="9">SpringDoc API文档</text>
+<rect x="610" y="180" width="200" height="30" rx="4" fill="none" stroke="#19875455" stroke-dasharray="3,2"></rect>
+<text x="710" y="199" text-anchor="middle" fill="#4cd583" font-size="9">Java进程 (Maven 3.9 构建)</text>
+
+<!-- 箭头：Java→Python -->
+<line x1="440" y1="243" x2="440" y2="270" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)"></line>
+<line x1="440" y1="270" x2="440" y2="280" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)" transform="translate(0,-5)"></line>
+<text x="560" y="263" fill="#888" font-size="10">HTTP REST API</text>
+
+<!-- Python层 -->
+<rect x="40" y="280" width="800" height="155" rx="8" fill="#6f42c115" stroke="#6f42c1" stroke-width="2"></rect>
+<rect x="55" y="295" width="155" height="60" rx="6" fill="#6f42c130" stroke="#6f42c188"></rect>
+<text x="132" y="315" text-anchor="middle" fill="#c084f1" font-size="13" font-weight="bold">AI智能核心层</text>
+<text x="132" y="332" text-anchor="middle" fill="#c084f1" font-size="9">Python 3.13 / FastAPI</text>
+<text x="132" y="346" text-anchor="middle" fill="#c084f1" font-size="9">LangGraph / LangChain</text>
+<text x="132" y="360" text-anchor="middle" fill="#6f42c1" font-size="10" font-weight="bold">:8000</text>
+<!-- Python模块：编排 -->
+<rect x="220" y="295" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="277" y="310" text-anchor="middle" fill="#c084f1" font-size="9">LangGraph状态机</text>
+<rect x="220" y="322" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="277" y="337" text-anchor="middle" fill="#c084f1" font-size="9">意图路由</text>
+<rect x="220" y="349" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="277" y="364" text-anchor="middle" fill="#c084f1" font-size="9">AgentManager(Auto)</text>
+<!-- Python模块：推理 -->
+<rect x="345" y="295" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="402" y="310" text-anchor="middle" fill="#c084f1" font-size="9">LLM API调用</text>
+<rect x="345" y="322" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="402" y="337" text-anchor="middle" fill="#c084f1" font-size="9">DeepSeek/Qwen/Claude</text>
+<!-- Python模块：语音 -->
+<rect x="345" y="349" width="115" height="22" rx="4" fill="#6f42c130" stroke="#6f42c1"></rect>
+<text x="402" y="364" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">ASR(whisper)</text>
+<rect x="345" y="376" width="115" height="22" rx="4" fill="#6f42c130" stroke="#6f42c1"></rect>
+<text x="402" y="391" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">TTS(edge-tts)</text>
+<rect x="345" y="403" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="402" y="418" text-anchor="middle" fill="#c084f1" font-size="9">唤醒词检测</text>
+<!-- Python模块：工具 -->
+<rect x="470" y="295" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="527" y="310" text-anchor="middle" fill="#c084f1" font-size="9">文件搜索</text>
+<rect x="470" y="322" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="527" y="337" text-anchor="middle" fill="#c084f1" font-size="9">网页(Playwright)</text>
+<rect x="470" y="349" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="527" y="364" text-anchor="middle" fill="#c084f1" font-size="9">系统监控(psutil)</text>
+<rect x="470" y="376" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="527" y="391" text-anchor="middle" fill="#c084f1" font-size="9">shell执行</text>
+<!-- Python模块：记忆 -->
+<rect x="595" y="295" width="120" height="22" rx="4" fill="#6f42c130" stroke="#6f42c1"></rect>
+<text x="655" y="310" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">四象限记忆系统</text>
+<rect x="595" y="322" width="120" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="655" y="337" text-anchor="middle" fill="#c084f1" font-size="9">全局长期(共享)</text>
+<rect x="595" y="349" width="120" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="655" y="364" text-anchor="middle" fill="#c084f1" font-size="9">私有长期(隔离)</text>
+<rect x="595" y="376" width="120" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="655" y="391" text-anchor="middle" fill="#c084f1" font-size="9">短期(会话上下文)</text>
+<rect x="595" y="403" width="120" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="655" y="418" text-anchor="middle" fill="#c084f1" font-size="9">记忆管理Agent</text>
+<!-- Python模块：安全+推送 -->
+<rect x="220" y="403" width="115" height="22" rx="4" fill="#ee525320" stroke="#ee525355"></rect>
+<text x="277" y="418" text-anchor="middle" fill="#ee5253" font-size="9">SandboxGuard白名单</text>
+<rect x="220" y="376" width="115" height="22" rx="4" fill="#ee525320" stroke="#ee525355"></rect>
+<text x="277" y="391" text-anchor="middle" fill="#ee5253" font-size="9">Pyodide沙箱</text>
+<rect x="220" y="349" width="115" height="22" rx="4" fill="#ee525320" stroke="#ee525355"></rect>
+<text x="277" y="364" text-anchor="middle" fill="#ee5253" font-size="9">Docker容器隔离</text>
+<!-- 推送 -->
+<rect x="725" y="295" width="95" height="22" rx="4" fill="#1dd1a130" stroke="#1dd1a1"></rect>
+<text x="772" y="310" text-anchor="middle" fill="#1dd1a1" font-size="9" font-weight="bold">WS→Vue推送</text>
+<rect x="725" y="322" width="95" height="22" rx="4" fill="#1dd1a130" stroke="#1dd1a1"></rect>
+<text x="772" y="337" text-anchor="middle" fill="#1dd1a1" font-size="9" font-weight="bold">MQTT→ESP32</text>
+<rect x="725" y="349" width="95" height="22" rx="4" fill="#1dd1a130" stroke="#1dd1a1"></rect>
+<text x="772" y="364" text-anchor="middle" fill="#1dd1a1" font-size="9">HTTP→Java日志</text>
+
+<!-- 外部LLM -->
+<rect x="860" y="310" width="130" height="65" rx="8" fill="none" stroke="#888" stroke-width="1.5" stroke-dasharray="5,3"></rect>
+<text x="925" y="330" text-anchor="middle" fill="#888" font-size="11" font-weight="bold">外部LLM API</text>
+<text x="925" y="346" text-anchor="middle" fill="#888" font-size="9">DeepSeek / Qwen</text>
+<text x="925" y="360" text-anchor="middle" fill="#888" font-size="9">Claude</text>
+<text x="925" y="374" text-anchor="middle" fill="#888" font-size="8">HTTPS:443 需联网</text>
+<line x1="840" y1="340" x2="860" y2="340" stroke="#888" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#m1d)"></line>
+<text x="850" y="333" fill="#888" font-size="8">HTTPS</text>
+
+<!-- 箭头：Python→ESP32 -->
+<line x1="440" y1="438" x2="440" y2="465" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)"></line>
+<line x1="440" y1="465" x2="440" y2="475" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)" transform="translate(0,-5)"></line>
+<text x="560" y="458" fill="#888" font-size="10">MQTT v3.1.1 :1883</text>
+
+<!-- 硬件层 -->
+<rect x="40" y="475" width="800" height="110" rx="8" fill="#fd7e1415" stroke="#fd7e14" stroke-width="2"></rect>
+<rect x="55" y="490" width="155" height="60" rx="6" fill="#fd7e1430" stroke="#fd7e1488"></rect>
+<text x="132" y="510" text-anchor="middle" fill="#ffb347" font-size="13" font-weight="bold">硬件终端层</text>
+<text x="132" y="527" text-anchor="middle" fill="#ffb347" font-size="9">ESP32-S3-WROOM-1</text>
+<text x="132" y="541" text-anchor="middle" fill="#ffb347" font-size="9">Arduino-ESP32 / PlatformIO</text>
+<text x="132" y="555" text-anchor="middle" fill="#fd7e14" font-size="10" font-weight="bold">MQTT Client</text>
+<!-- 硬件模块 -->
+<rect x="220" y="490" width="115" height="40" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="277" y="507" text-anchor="middle" fill="#ffb347" font-size="9" font-weight="bold">3.2寸TFT屏</text>
+<text x="277" y="522" text-anchor="middle" fill="#888" font-size="8">ST7789/SPI 240×320</text>
+<rect x="220" y="535" width="115" height="22" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="277" y="550" text-anchor="middle" fill="#ffb347" font-size="8">状态面板·自动轮播5s</text>
+<rect x="345" y="490" width="115" height="40" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="402" y="507" text-anchor="middle" fill="#ffb347" font-size="9" font-weight="bold">I2S喇叭</text>
+<text x="402" y="522" text-anchor="middle" fill="#888" font-size="8">MAX98357A 3W</text>
+<rect x="345" y="535" width="115" height="22" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="402" y="550" text-anchor="middle" fill="#ffb347" font-size="8">TTS语音播报</text>
+<rect x="470" y="490" width="115" height="40" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="527" y="507" text-anchor="middle" fill="#ffb347" font-size="9" font-weight="bold">I2S麦克风</text>
+<text x="527" y="522" text-anchor="middle" fill="#888" font-size="8">INMP441 数字输出</text>
+<rect x="470" y="535" width="115" height="22" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="527" y="550" text-anchor="middle" fill="#ffb347" font-size="8">音频采集·唤醒词</text>
+<rect x="595" y="490" width="115" height="40" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="652" y="507" text-anchor="middle" fill="#ffb347" font-size="9" font-weight="bold">WS2812B LED×4</text>
+<text x="652" y="522" text-anchor="middle" fill="#888" font-size="8">RGB全彩可编程</text>
+<rect x="595" y="535" width="115" height="22" rx="4" fill="#fd7e1420" stroke="#fd7e1455"></rect>
+<text x="652" y="550" text-anchor="middle" fill="#ffb347" font-size="8">绿空闲/黄执行/红错误</text>
+<!-- 唤醒词标注 -->
+<rect x="720" y="500" width="110" height="50" rx="4" fill="#feca5715" stroke="#feca57" stroke-dasharray="3,2"></rect>
+<text x="775" y="518" text-anchor="middle" fill="#feca57" font-size="9" font-weight="bold">唤醒词</text>
+<text x="775" y="532" text-anchor="middle" fill="#feca57" font-size="8">"你好Verbot"</text>
+<text x="775" y="545" text-anchor="middle" fill="#feca57" font-size="8">"你好，沃博特"</text>
+
+<!-- 箭头：硬件→数据层 -->
+<line x1="440" y1="588" x2="440" y2="615" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)"></line>
+<line x1="440" y1="615" x2="440" y2="625" stroke="#00d4ff" stroke-width="2" marker-end="url(#m1)" transform="translate(0,-5)"></line>
+<text x="540" y="608" fill="#888" font-size="10">JDBC / Python SDK</text>
+
+<!-- 数据层 -->
+<rect x="40" y="625" width="800" height="110" rx="8" fill="#6610f215" stroke="#6610f2" stroke-width="2"></rect>
+<rect x="55" y="640" width="155" height="60" rx="6" fill="#6610f230" stroke="#6610f288"></rect>
+<text x="132" y="660" text-anchor="middle" fill="#d4a8ff" font-size="13" font-weight="bold">数据存储层</text>
+<text x="132" y="677" text-anchor="middle" fill="#d4a8ff" font-size="9">MySQL 8.0 + ChromaDB</text>
+<text x="132" y="691" text-anchor="middle" fill="#d4a8ff" font-size="9">utf8mb4_unicode_ci</text>
+<text x="132" y="705" text-anchor="middle" fill="#6610f2" font-size="10" font-weight="bold">:3306 / 嵌入式</text>
+<!-- MySQL表 -->
+<rect x="220" y="640" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="277" y="655" text-anchor="middle" fill="#d4a8ff" font-size="9">users 用户表</text>
+<rect x="220" y="667" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="277" y="682" text-anchor="middle" fill="#d4a8ff" font-size="9">agent_config 配置</text>
+<rect x="220" y="694" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="277" y="709" text-anchor="middle" fill="#d4a8ff" font-size="9">api_keys 密钥</text>
+<rect x="220" y="721" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="277" y="736" text-anchor="middle" fill="#d4a8ff" font-size="9">dialog_logs 对话</text>
+<rect x="345" y="640" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="402" y="655" text-anchor="middle" fill="#d4a8ff" font-size="9">task_records 任务</text>
+<rect x="345" y="667" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="402" y="682" text-anchor="middle" fill="#d4a8ff" font-size="9">notifications 通知</text>
+<rect x="345" y="694" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="402" y="709" text-anchor="middle" fill="#d4a8ff" font-size="9">outputs 产出</text>
+<rect x="345" y="721" width="115" height="22" rx="4" fill="#6610f220" stroke="#6610f255"></rect>
+<text x="402" y="736" text-anchor="middle" fill="#d4a8ff" font-size="9">global_memory 全局</text>
+<!-- ChromaDB -->
+<rect x="470" y="640" width="140" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="540" y="655" text-anchor="middle" fill="#c084f1" font-size="9">ChromaDB(嵌入式)</text>
+<rect x="470" y="667" width="140" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="540" y="682" text-anchor="middle" fill="#c084f1" font-size="9">长期记忆向量(全局)</text>
+<rect x="470" y="694" width="140" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="540" y="709" text-anchor="middle" fill="#c084f1" font-size="9">长期记忆向量(私有)</text>
+<rect x="470" y="721" width="140" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
+<text x="540" y="736" text-anchor="middle" fill="#888" font-size="8">P3阶段引入 ./data/chroma_db</text>
+<!-- 说明 -->
+<rect x="620" y="640" width="200" height="80" rx="4" fill="none" stroke="#6610f255" stroke-dasharray="3,2"></rect>
+<text x="720" y="660" text-anchor="middle" fill="#888" font-size="9">MySQL: Java读写全部业务表</text>
+<text x="720" y="676" text-anchor="middle" fill="#888" font-size="9">Python读配置表+写状态</text>
+<text x="720" y="692" text-anchor="middle" fill="#888" font-size="9">ChromaDB: Python独占读写</text>
+<text x="720" y="708" text-anchor="middle" fill="#888" font-size="9">多用户隔离: user_id条件</text>
+</svg>
+</div>
+</div>
+
+<!-- ================================================================ -->
+<!-- 图2：核心数据流图 -->
+<!-- ================================================================ -->
+<div class="diagram">
+<h2>图2：核心数据流图</h2>
+<div class="legend">
+  <div class="legend-item"><div class="legend-color" style="background:#ff6b9d55;border:1px solid #ff6b9d"></div>输入源</div>
+  <div class="legend-item"><div class="legend-color" style="background:#48dbfb55;border:1px solid #48dbfb"></div>处理步骤</div>
+  <div class="legend-item"><div class="legend-color" style="background:#feca5755;border:1px solid #feca57"></div>判断</div>
+  <div class="legend-item"><div class="legend-color" style="background:#5f27cd55;border:1px solid #5f27cd"></div>Agent</div>
+  <div class="legend-item"><div class="legend-color" style="background:#1dd1a155;border:1px solid #1dd1a1"></div>输出</div>
+  <div class="legend-item"><div class="legend-color" style="background:#ee525355;border:1px solid #ee5253"></div>错误</div>
+</div>
+<div class="svg-box">
+<svg width="1000" height="1750" viewBox="0 0 1000 1750" font-family="Microsoft YaHei, sans-serif">
+<defs>
+  <marker id="m2" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#666"></path></marker>
+  <marker id="m2r" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ee5253"></path></marker>
+  <marker id="m2g" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1dd1a1"></path></marker>
+</defs>
+
+<!-- 双输入 -->
+<rect x="200" y="20" width="160" height="45" rx="20" fill="#ff6b9d30" stroke="#ff6b9d" stroke-width="2"></rect>
+<text x="280" y="40" text-anchor="middle" fill="#ff6b9d" font-size="12" font-weight="bold">🎤 机器输入</text>
+<text x="280" y="55" text-anchor="middle" fill="#ff6b9d" font-size="9">ESP32麦克风</text>
+<rect x="560" y="20" width="160" height="45" rx="20" fill="#ff6b9d30" stroke="#ff6b9d" stroke-width="2"></rect>
+<text x="640" y="40" text-anchor="middle" fill="#ff6b9d" font-size="12" font-weight="bold">⌨️ PC端输入</text>
+<text x="640" y="55" text-anchor="middle" fill="#ff6b9d" font-size="9">文字 / 附件上传 / 点击操作</text>
+
+<!-- 左路流程 -->
+<line x1="280" y1="65" x2="280" y2="85" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="200" y="85" width="160" height="40" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="280" y="103" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">唤醒词检测</text>
+<text x="280" y="118" text-anchor="middle" fill="#888" font-size="9">"你好Verbot" / "你好，沃博特"</text>
+
+<line x1="280" y1="125" x2="280" y2="145" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="200" y="145" width="160" height="40" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="280" y="163" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">麦克风采集音频</text>
+<text x="280" y="178" text-anchor="middle" fill="#888" font-size="9">INMP441 I2S / 16kHz</text>
+
+<line x1="280" y1="185" x2="280" y2="205" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<polygon points="280,205 370,235 280,265 190,235" fill="#feca5730" stroke="#feca57" stroke-width="1.5"></polygon>
+<text x="280" y="232" text-anchor="middle" fill="#feca57" font-size="10" font-weight="bold">音频采集</text>
+<text x="280" y="248" text-anchor="middle" fill="#feca57" font-size="10" font-weight="bold">成功?</text>
+
+<!-- N分支 -->
+<line x1="370" y1="235" x2="470" y2="235" stroke="#ee5253" stroke-width="1.5" marker-end="url(#m2r)"></line>
+<text x="400" y="228" fill="#ee5253" font-size="10" font-weight="bold">N</text>
+<rect x="470" y="215" width="150" height="40" rx="6" fill="#ee525318" stroke="#ee5253" stroke-width="1.5"></rect>
+<text x="545" y="233" text-anchor="middle" fill="#ee5253" font-size="10" font-weight="bold">❌ PC端提醒</text>
+<text x="545" y="248" text-anchor="middle" fill="#ee5253" font-size="9">"未检测到声音，请检查麦克风"</text>
+
+<!-- Y分支 -->
+<line x1="280" y1="265" x2="280" y2="285" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<text x="295" y="280" fill="#1dd1a1" font-size="10" font-weight="bold">Y</text>
+<rect x="200" y="285" width="160" height="40" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="280" y="303" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">ASR语音识别</text>
+<text x="280" y="318" text-anchor="middle" fill="#888" font-size="9">faster-whisper large-v3</text>
+
+<line x1="280" y1="325" x2="280" y2="345" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<polygon points="280,345 370,375 280,405 190,375" fill="#feca5730" stroke="#feca57" stroke-width="1.5"></polygon>
+<text x="280" y="372" text-anchor="middle" fill="#feca57" font-size="10" font-weight="bold">ASR识别</text>
+<text x="280" y="388" text-anchor="middle" fill="#feca57" font-size="10" font-weight="bold">成功?</text>
+
+<!-- N分支2 -->
+<line x1="370" y1="375" x2="470" y2="375" stroke="#ee5253" stroke-width="1.5" marker-end="url(#m2r)"></line>
+<text x="400" y="368" fill="#ee5253" font-size="10" font-weight="bold">N</text>
+<rect x="470" y="355" width="150" height="40" rx="6" fill="#ee525318" stroke="#ee5253" stroke-width="1.5"></rect>
+<text x="545" y="373" text-anchor="middle" fill="#ee5253" font-size="10" font-weight="bold">❌ PC端提醒</text>
+<text x="545" y="388" text-anchor="middle" fill="#ee5253" font-size="9">"识别失败，请重新说"</text>
+
+<!-- Y分支2 -->
+<line x1="280" y1="405" x2="280" y2="425" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<text x="295" y="420" fill="#1dd1a1" font-size="10" font-weight="bold">Y</text>
+
+<!-- 汇合 -->
+<rect x="200" y="425" width="160" height="35" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="280" y="448" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">📝 文本结果</text>
+
+<!-- PC端输入汇入 -->
+<line x1="640" y1="65" x2="640" y2="445" stroke="#666" stroke-width="1.5" stroke-dasharray="4,3"></line>
+<line x1="640" y1="445" x2="360" y2="445" stroke="#666" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#m2)"></line>
+<rect x="560" y="425" width="160" height="35" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="640" y="448" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">📝 文本/附件(PC端)</text>
+
+<!-- 意图识别 -->
+<line x1="280" y1="460" x2="280" y2="480" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="150" y="480" width="260" height="50" rx="6" fill="#00d4ff18" stroke="#00d4ff" stroke-width="2.5"></rect>
+<text x="280" y="500" text-anchor="middle" fill="#00d4ff" font-size="13" font-weight="bold">🧠 意图识别 + Agent路由</text>
+<text x="280" y="518" text-anchor="middle" fill="#888" font-size="9">LLM判断意图类型 → 选择对应Agent</text>
+
+<!-- Auto模式 -->
+<line x1="280" y1="530" x2="280" y2="550" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<polygon points="280,550 360,575 280,600 200,575" fill="#feca5730" stroke="#feca57" stroke-width="1.5"></polygon>
+<text x="280" y="573" text-anchor="middle" fill="#feca57" font-size="11" font-weight="bold">Auto模式?</text>
+
+<!-- Y/N -->
+<line x1="200" y1="575" x2="130" y2="575" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<text x="155" y="568" fill="#1dd1a1" font-size="10" font-weight="bold">Y</text>
+<line x1="360" y1="575" x2="430" y2="575" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<text x="380" y="568" fill="#1dd1a1" font-size="10" font-weight="bold">N</text>
+
+<rect x="50" y="555" width="80" height="40" rx="6" fill="#5f27cd18" stroke="#5f27cd" stroke-width="1.5"></rect>
+<text x="90" y="573" text-anchor="middle" fill="#a29bfe" font-size="9" font-weight="bold">AgentManager</text>
+<text x="90" y="587" text-anchor="middle" fill="#888" font-size="8">分析→拆解</text>
+<text x="90" y="597" text-anchor="middle" fill="#888" font-size="8">→分配最优</text>
+
+<rect x="430" y="555" width="100" height="40" rx="6" fill="#5f27cd18" stroke="#5f27cd" stroke-width="1.5"></rect>
+<text x="480" y="573" text-anchor="middle" fill="#a29bfe" font-size="9" font-weight="bold">用户指定Agent</text>
+<text x="480" y="587" text-anchor="middle" fill="#888" font-size="8">直接路由</text>
+
+<!-- 合流到三分支 -->
+<line x1="90" y1="595" x2="90" y2="620" stroke="#666" stroke-width="1.5"></line>
+<line x1="480" y1="595" x2="480" y2="620" stroke="#666" stroke-width="1.5"></line>
+<line x1="90" y1="620" x2="480" y2="620" stroke="#666" stroke-width="1.5"></line>
+<line x1="280" y1="620" x2="280" y2="640" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<line x1="280" y1="640" x2="280" y2="650" stroke="#666" stroke-width="1.5"></line>
+<line x1="120" y1="650" x2="440" y2="650" stroke="#666" stroke-width="1.5"></line>
+<line x1="120" y1="650" x2="120" y2="665" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<line x1="280" y1="650" x2="280" y2="665" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<line x1="440" y1="650" x2="440" y2="665" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+
+<!-- 三分支 -->
+<rect x="45" y="665" width="150" height="80" rx="6" fill="#5f27cd18" stroke="#5f27cd" stroke-width="1.5"></rect>
+<text x="120" y="685" text-anchor="middle" fill="#a29bfe" font-size="11" font-weight="bold">💬 日常聊天</text>
+<text x="120" y="700" text-anchor="middle" fill="#888" font-size="8">对话Agent</text>
+<line x1="55" y1="708" x2="185" y2="708" stroke="#5f27cd44" stroke-width="1"></line>
+<text x="120" y="720" text-anchor="middle" fill="#ccc" font-size="8">· 闲聊回答</text>
+<text x="120" y="732" text-anchor="middle" fill="#ccc" font-size="8">· 识别用户重要信息</text>
+<text x="120" y="742" text-anchor="middle" fill="#feca57" font-size="8">  →存全局长期记忆</text>
+
+<rect x="205" y="665" width="150" height="80" rx="6" fill="#5f27cd18" stroke="#5f27cd" stroke-width="1.5"></rect>
+<text x="280" y="685" text-anchor="middle" fill="#a29bfe" font-size="11" font-weight="bold">📋 任务执行</text>
+<text x="280" y="700" text-anchor="middle" fill="#888" font-size="8">任务Agent</text>
+<line x1="215" y1="708" x2="345" y2="708" stroke="#5f27cd44" stroke-width="1"></line>
+<text x="280" y="720" text-anchor="middle" fill="#ccc" font-size="8">· plan: 出步骤→确认→执行</text>
+<text x="280" y="732" text-anchor="middle" fill="#ccc" font-size="8">· goal: 直接规划+执行</text>
+<text x="280" y="742" text-anchor="middle" fill="#feca57" font-size="8">  可取消/重试/复原(快照)</text>
+
+<rect x="365" y="665" width="150" height="80" rx="6" fill="#5f27cd18" stroke="#5f27cd" stroke-width="1.5"></rect>
+<text x="440" y="685" text-anchor="middle" fill="#a29bfe" font-size="11" font-weight="bold">⚙️ 系统控制</text>
+<text x="440" y="700" text-anchor="middle" fill="#888" font-size="8">元指令</text>
+<line x1="375" y1="708" x2="505" y2="708" stroke="#5f27cd44" stroke-width="1"></line>
+<text x="440" y="720" text-anchor="middle" fill="#ccc" font-size="8">· 停止/启动Agent</text>
+<text x="440" y="732" text-anchor="middle" fill="#ccc" font-size="8">· 查看所有状态</text>
+<text x="440" y="742" text-anchor="middle" fill="#ccc" font-size="8">· 切换模式</text>
+
+<!-- 合流到Agent执行 -->
+<line x1="120" y1="745" x2="120" y2="770" stroke="#666" stroke-width="1.5"></line>
+<line x1="280" y1="745" x2="280" y2="770" stroke="#666" stroke-width="1.5"></line>
+<line x1="440" y1="745" x2="440" y2="770" stroke="#666" stroke-width="1.5"></line>
+<line x1="120" y1="770" x2="440" y2="770" stroke="#666" stroke-width="1.5"></line>
+<line x1="280" y1="770" x2="280" y2="790" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+
+<!-- Agent执行 -->
+<rect x="150" y="790" width="260" height="50" rx="6" fill="#5f27cd18" stroke="#5f27cd" stroke-width="2.5"></rect>
+<text x="280" y="810" text-anchor="middle" fill="#a29bfe" font-size="13" font-weight="bold">🔧 Agent执行</text>
+<text x="280" y="828" text-anchor="middle" fill="#888" font-size="9">调用工具: 文件搜索 / 网页(Playwright) / 系统监控(psutil) / shell</text>
+
+<!-- SandboxGuard -->
+<line x1="280" y1="840" x2="280" y2="860" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<polygon points="280,860 380,890 280,920 180,890" fill="#feca5730" stroke="#feca57" stroke-width="1.5"></polygon>
+<text x="280" y="885" text-anchor="middle" fill="#feca57" font-size="11" font-weight="bold">SandboxGuard</text>
+<text x="280" y="902" text-anchor="middle" fill="#feca57" font-size="11" font-weight="bold">拦截</text>
+<text x="280" y="916" text-anchor="middle" fill="#888" font-size="8">路径白名单+命令白名单</text>
+
+<!-- 通过/拦截 -->
+<line x1="180" y1="890" x2="90" y2="890" stroke="#ee5253" stroke-width="1.5" marker-end="url(#m2r)"></line>
+<text x="110" y="883" fill="#ee5253" font-size="10" font-weight="bold">拦截</text>
+<line x1="280" y1="920" x2="280" y2="940" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<text x="295" y="935" fill="#1dd1a1" font-size="10" font-weight="bold">通过</text>
+
+<!-- 拦截路径 -->
+<rect x="10" y="870" width="80" height="40" rx="6" fill="#ee525318" stroke="#ee5253" stroke-width="1.5"></rect>
+<text x="50" y="888" text-anchor="middle" fill="#ee5253" font-size="9" font-weight="bold">拒绝执行</text>
+<text x="50" y="902" text-anchor="middle" fill="#ee5253" font-size="8">返回错误</text>
+<line x1="50" y1="910" x2="50" y2="930" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="10" y="930" width="80" height="35" rx="6" fill="#ee525318" stroke="#ee5253" stroke-width="1.5"></rect>
+<text x="50" y="948" text-anchor="middle" fill="#ee5253" font-size="9" font-weight="bold">状态: ERROR</text>
+<text x="50" y="960" text-anchor="middle" fill="#ee5253" font-size="8">通知用户</text>
+<line x1="50" y1="965" x2="50" y2="985" stroke="#666" stroke-width="1.5"></line>
+<line x1="50" y1="985" x2="280" y2="985" stroke="#666" stroke-width="1.5"></line>
+
+<!-- 通过路径 -->
+<rect x="200" y="940" width="160" height="35" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="280" y="958" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">✅ 执行操作</text>
+<line x1="280" y1="975" x2="280" y2="995" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="200" y="995" width="160" height="40" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
+<text x="280" y="1013" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">读写记忆</text>
+<text x="280" y="1028" text-anchor="middle" fill="#888" font-size="9">四象限记忆系统(全局/私有×长期/短期)</text>
+
+<!-- 状态变化 -->
+<line x1="280" y1="1035" x2="280" y2="1055" stroke="#666" stroke-width="1.5"></line>
+<line x1="50" y1="985" x2="50" y2="1055" stroke="#666" stroke-width="1.5"></line>
+<line x1="50" y1="1055" x2="280" y2="1055" stroke="#666" stroke-width="1.5"></line>
+<line x1="280" y1="1055" x2="280" y2="1075" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+
+<rect x="150" y="1075" width="260" height="40" rx="6" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="2.5"></rect>
+<text x="280" y="1098" text-anchor="middle" fill="#1dd1a1" font-size="14" font-weight="bold">📢 状态变化事件</text>
+
+<!-- 多路输出 -->
+<line x1="280" y1="1115" x2="280" y2="1135" stroke="#666" stroke-width="1.5"></line>
+<line x1="100" y1="1135" x2="460" y2="1135" stroke="#666" stroke-width="1.5"></line>
+<line x1="100" y1="1135" x2="100" y2="1155" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<line x1="280" y1="1135" x2="280" y2="1155" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<line x1="460" y1="1135" x2="460" y2="1155" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+
+<!-- 输出1: WebSocket -->
+<rect x="30" y="1155" width="140" height="55" rx="6" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="1.5"></rect>
+<text x="100" y="1175" text-anchor="middle" fill="#1dd1a1" font-size="10" font-weight="bold">WebSocket → Vue</text>
+<text x="100" y="1190" text-anchor="middle" fill="#888" font-size="8">实时状态面板更新</text>
+<text x="100" y="1202" text-anchor="middle" fill="#888" font-size="8">:8081→:5173</text>
+
+<!-- 输出2: MQTT→ESP32 -->
+<rect x="210" y="1155" width="140" height="55" rx="6" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="1.5"></rect>
+<text x="280" y="1175" text-anchor="middle" fill="#1dd1a1" font-size="10" font-weight="bold">MQTT → ESP32</text>
+<text x="280" y="1190" text-anchor="middle" fill="#888" font-size="8">屏幕显示 + LED</text>
+<text x="280" y="1202" text-anchor="middle" fill="#888" font-size="8">:1883</text>
+
+<!-- 输出3: HTTP→Java -->
+<rect x="390" y="1155" width="140" height="55" rx="6" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="1.5"></rect>
+<text x="460" y="1175" text-anchor="middle" fill="#1dd1a1" font-size="10" font-weight="bold">HTTP → SpringBoot</text>
+<text x="460" y="1190" text-anchor="middle" fill="#888" font-size="8">→MySQL日志存储</text>
+<text x="460" y="1202" text-anchor="middle" fill="#888" font-size="8">:8000→:8080</text>
+
+<!-- TTS -->
+<line x1="280" y1="1210" x2="280" y2="1230" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="200" y="1230" width="160" height="40" rx="6" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="1.5"></rect>
+<text x="280" y="1248" text-anchor="middle" fill="#1dd1a1" font-size="11" font-weight="bold">🔊 TTS语音播报</text>
+<text x="280" y="1263" text-anchor="middle" fill="#888" font-size="9">edge-tts → MQTT → ESP32喇叭</text>
+
+<!-- 最终输出 -->
+<line x1="280" y1="1270" x2="280" y2="1290" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
+<rect x="140" y="1290" width="280" height="45" rx="8" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="2.5"></rect>
+<text x="280" y="1310" text-anchor="middle" fill="#1dd1a1" font-size="14" font-weight="bold">✅ 结果返回用户</text>
+<text x="280" y="1326" text-anchor="middle" fill="#888" font-size="9">文字(Vue页面) + 语音(ESP32喇叭)</text>
+
+<!-- 右侧图例+说明 -->
+<rect x="620" y="20" width="350" height="200" rx="8" fill="#1a1a2e" stroke="#333" stroke-width="1"></rect>
+<text x="795" y="42" text-anchor="middle" fill="#888" font-size="12" font-weight="bold">📋 图例</text>
+<rect x="640" y="55" width="20" height="14" rx="7" fill="#ff6b9d30" stroke="#ff6b9d"></rect>
+<text x="670" y="66" fill="#ccc" font-size="10">圆角矩形(粉) = 输入源</text>
+<rect x="640" y="77" width="20" height="14" rx="3" fill="#48dbfb18" stroke="#48dbfb"></rect>
+<text x="670" y="88" fill="#ccc" font-size="10">矩形(蓝) = 处理步骤</text>
+<polygon points="650,100 660,110 650,120 640,110" fill="#feca5730" stroke="#feca57"></polygon>
+<text x="670" y="113" fill="#ccc" font-size="10">菱形(黄) = 判断节点</text>
+<rect x="640" y="123" width="20" height="14" rx="3" fill="#5f27cd18" stroke="#5f27cd"></rect>
+<text x="670" y="134" fill="#ccc" font-size="10">矩形(紫) = Agent节点</text>
+<rect x="640" y="145" width="20" height="14" rx="3" fill="#1dd1a118" stroke="#1dd1a1"></rect>
+<text x="670" y="156" fill="#ccc" font-size="10">矩形(绿) = 输出</text>
+<rect x="640" y="167" width="20" height="14" rx="3" fill="#ee525318" stroke="#ee5253"></rect>
+<text x="670" y="178" fill="#ccc" font-size="10">矩形(红) = 错误/拦截</text>
+<rect x="640" y="189" width="20" height="14" rx="3" fill="#00d4ff18" stroke="#00d4ff"></rect>
+<text x="670" y="200" fill="#ccc" font-size="10">矩形(青) = 核心节点</text>
+
+<!-- 容错说明 -->
+<rect x="620" y="235" width="350" height="130" rx="8" fill="#1a1a2e" stroke="#333" stroke-width="1"></rect>
+<text x="795" y="257" text-anchor="middle" fill="#feca57" font-size="11" font-weight="bold">⚠️ 容错机制</text>
+<text x="640" y="277" fill="#ccc" font-size="9">① 音频采集校验：检测声音+信噪比</text>
+<text x="640" y="293" fill="#ccc" font-size="9">　  失败 → PC端提醒"未检测到声音"</text>
+<text x="640" y="309" fill="#ccc" font-size="9">② ASR识别校验：置信度+空文本</text>
+<text x="640" y="325" fill="#ccc" font-size="9">　  失败 → PC端提醒"识别失败，请重试"</text>
+<text x="640" y="341" fill="#ccc" font-size="9">③ SandboxGuard：路径白名单+命令白名单</text>
+<text x="640" y="357" fill="#ccc" font-size="9">　  拦截 → 拒绝执行 → 状态ERROR → 通知用户</text>
+</svg>
+</div>
+</div>
+
+<!-- ================================================================ -->
+<!-- 图3：部署架构图 -->
+<!-- ================================================================ -->
+<div class="diagram">
+<h2>图3：部署架构图</h2>
+<div class="legend">
+  <div class="legend-item"><div class="legend-color" style="background:#00d4ff33;border:1px solid #00d4ff"></div>PC端容器</div>
+  <div class="legend-item"><div class="legend-color" style="background:#ee525333;border:1px solid #ee5253"></div>ESP32容器</div>
+  <div class="legend-item"><div class="legend-color" style="background:#6c757d22;border:1px dashed #888"></div>外部云(虚线)</div>
+</div>
+<div class="svg-box">
+<svg width="1000" height="950" viewBox="0 0 1000 950" font-family="Microsoft YaHei, sans-serif">
+<defs>
+  <marker id="m3" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#888"></path></marker>
+  <marker id="m3y" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#feca57"></path></marker>
+</defs>
+
+<!-- PC大框 -->
+<rect x="30" y="20" width="800" height="560" rx="12" fill="#0a0e27" stroke="#00d4ff" stroke-width="2.5"></rect>
+<text x="430" y="45" text-anchor="middle" fill="#00d4ff" font-size="16" font-weight="bold">🖥️ 用户PC (Windows 11)</text>
+
+<!-- 第一行：三大服务 -->
+<rect x="60" y="65" width="200" height="65" rx="8" fill="#0d6efd18" stroke="#0d6efd88" stroke-width="1.5"></rect>
+<text x="160" y="85" text-anchor="middle" fill="#5db1fe" font-size="12" font-weight="bold">Vue 3 前端</text>
+<text x="160" y="100" text-anchor="middle" fill="#888" font-size="9">浏览器 / Vite dev server</text>
+<text x="160" y="115" text-anchor="middle" fill="#888" font-size="9">开发模式 npm run dev</text>
+<text x="160" y="127" text-anchor="middle" fill="#0d6efd" font-size="10" font-weight="bold">localhost:5173</text>
+
+<rect x="310" y="65" width="200" height="65" rx="8" fill="#19875418" stroke="#19875488" stroke-width="1.5"></rect>
+<text x="410" y="85" text-anchor="middle" fill="#4cd583" font-size="12" font-weight="bold">SpringBoot Java</text>
+<text x="410" y="100" text-anchor="middle" fill="#888" font-size="9">JDK 17 / Maven 3.9</text>
+<text x="410" y="115" text-anchor="middle" fill="#888" font-size="9">MyBatis-Plus / Spring Security</text>
+<text x="410" y="127" text-anchor="middle" fill="#198754" font-size="10" font-weight="bold">:8080</text>
+
+<rect x="560" y="65" width="200" height="65" rx="8" fill="#6f42c118" stroke="#6f42c188" stroke-width="1.5"></rect>
+<text x="660" y="85" text-anchor="middle" fill="#c084f1" font-size="12" font-weight="bold">Python FastAPI</text>
+<text x="660" y="100" text-anchor="middle" fill="#888" font-size="9">uvicorn / ASGI</text>
+<text x="660" y="115" text-anchor="middle" fill="#888" font-size="9">LangGraph / LangChain</text>
+<text x="660" y="127" text-anchor="middle" fill="#6f42c1" font-size="10" font-weight="bold">:8000</text>
+
+<!-- 通信标注1 -->
+<text x="250" y="150" text-anchor="middle" fill="#888" font-size="9">HTTP REST / WebSocket</text>
+<text x="480" y="150" text-anchor="middle" fill="#888" font-size="9">HTTP REST API</text>
+<line x1="260" y1="130" x2="260" y2="155" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+<line x1="260" y1="155" x2="410" y2="155" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+<line x1="510" y1="130" x2="510" y2="155" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+<line x1="510" y1="155" x2="660" y2="155" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+
+<!-- 第二行：基础设施 -->
+<rect x="60" y="175" width="200" height="65" rx="8" fill="#6610f218" stroke="#6610f288" stroke-width="1.5"></rect>
+<text x="160" y="195" text-anchor="middle" fill="#d4a8ff" font-size="12" font-weight="bold">MySQL 8.0</text>
+<text x="160" y="210" text-anchor="middle" fill="#888" font-size="9">utf8mb4_unicode_ci</text>
+<text x="160" y="225" text-anchor="middle" fill="#888" font-size="9">InnoDB / 本地服务</text>
+<text x="160" y="237" text-anchor="middle" fill="#6610f2" font-size="10" font-weight="bold">:3306</text>
+
+<rect x="310" y="175" width="200" height="65" rx="8" fill="#fd7e1418" stroke="#fd7e1488" stroke-width="1.5"></rect>
+<text x="410" y="195" text-anchor="middle" fill="#ffb347" font-size="12" font-weight="bold">Mosquitto 2.x</text>
+<text x="410" y="210" text-anchor="middle" fill="#888" font-size="9">MQTT Broker</text>
+<text x="410" y="225" text-anchor="middle" fill="#888" font-size="9">用户名密码认证</text>
+<text x="410" y="237" text-anchor="middle" fill="#fd7e14" font-size="10" font-weight="bold">:1883 TCP / :9001 WS</text>
+
+<rect x="560" y="175" width="200" height="65" rx="8" fill="#0db7ed18" stroke="#0db7ed88" stroke-width="1.5"></rect>
+<text x="660" y="195" text-anchor="middle" fill="#4dd0e1" font-size="12" font-weight="bold">Docker 容器</text>
+<text x="660" y="210" text-anchor="middle" fill="#888" font-size="9">Agent执行沙箱 (WSL2)</text>
+<text x="660" y="225" text-anchor="middle" fill="#888" font-size="9">非root + 资源限制</text>
+<text x="660" y="237" text-anchor="middle" fill="#888" font-size="9">挂载用户目录(只读)</text>
+
+<!-- 通信标注2 -->
+<text x="250" y="260" text-anchor="middle" fill="#888" font-size="9">JDBC / MQTT / Docker API</text>
+<line x1="260" y1="240" x2="260" y2="265" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+<line x1="410" y1="240" x2="410" y2="265" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+<line x1="660" y1="240" x2="660" y2="265" stroke="#666" stroke-width="1" stroke-dasharray="3,2"></line>
+
+<!-- 第三行：Python内部 -->
+<text x="430" y="280" text-anchor="middle" fill="#888" font-size="10">Python AI层内部组件（嵌入式 / 本地运行，无独立端口）</text>
+<rect x="60" y="290" width="200" height="65" rx="8" fill="#6f42c118" stroke="#6f42c188" stroke-width="1.5" opacity="0.6"></rect>
+<text x="160" y="310" text-anchor="middle" fill="#c084f1" font-size="11" font-weight="bold">ChromaDB</text>
+<text x="160" y="325" text-anchor="middle" fill="#888" font-size="9">嵌入式（无端口）</text>
+<text x="160" y="340" text-anchor="middle" fill="#888" font-size="9">向量数据库 P3引入</text>
+<text x="160" y="352" text-anchor="middle" fill="#888" font-size="8">./data/chroma_db</text>
+
+<rect x="310" y="290" width="200" height="65" rx="8" fill="#6f42c118" stroke="#6f42c188" stroke-width="1.5" opacity="0.6"></rect>
+<text x="410" y="310" text-anchor="middle" fill="#c084f1" font-size="11" font-weight="bold">faster-whisper</text>
+<text x="410" y="325" text-anchor="middle" fill="#888" font-size="9">本地模型 large-v3</text>
+<text x="410" y="340" text-anchor="middle" fill="#888" font-size="9">ASR语音识别</text>
+<text x="410" y="352" text-anchor="middle" fill="#888" font-size="8">~1.5GB 首次下载</text>
+
+<rect x="560" y="290" width="200" height="65" rx="8" fill="#6f42c118" stroke="#6f42c188" stroke-width="1.5" opacity="0.6"></rect>
+<text x="660" y="310" text-anchor="middle" fill="#c084f1" font-size="11" font-weight="bold">Playwright</text>
+<text x="660" y="325" text-anchor="middle" fill="#888" font-size="9">Chromium (Headless)</text>
+<text x="660" y="340" text-anchor="middle" fill="#888" font-size="9">网页自动化</text>
+<text x="660" y="352" text-anchor="middle" fill="#888" font-size="8">需单独网络白名单</text>
+
+<!-- 端口规划+MQTT Topic -->
+<rect x="60" y="375" width="700" height="185" rx="8" fill="#1a1a2e" stroke="#333" stroke-width="1"></rect>
+<text x="410" y="395" text-anchor="middle" fill="#00d4ff" font-size="11" font-weight="bold">📋 端口规划</text>
+<text x="80" y="415" fill="#5db1fe" font-size="9">:5173  Vue前端（Vite dev）</text>
+<text x="80" y="432" fill="#4cd583" font-size="9">:8080  SpringBoot（Java后端）</text>
+<text x="80" y="449" fill="#c084f1" font-size="9">:8000  FastAPI（Python AI核心）</text>
+<text x="80" y="466" fill="#d4a8ff" font-size="9">:3306  MySQL（数据库）</text>
+<text x="80" y="483" fill="#ffb347" font-size="9">:1883  Mosquitto（MQTT TCP）</text>
+<text x="80" y="500" fill="#ffb347" font-size="9">:9001  Mosquitto（MQTT WebSocket）</text>
+<text x="80" y="517" fill="#4dd0e1" font-size="9">ChromaDB = 嵌入式（无端口）</text>
+
+<text x="80" y="540" fill="#feca57" font-size="10" font-weight="bold">📡 MQTT Topic 规划：</text>
+<text x="300" y="415" fill="#ccc" font-size="9">verbot/voice/audio      ↑ ESP32→Python（音频数据）</text>
+<text x="300" y="432" fill="#ccc" font-size="9">verbot/wake/trigger      ↑ ESP32→Python（唤醒触发）</text>
+<text x="300" y="449" fill="#ccc" font-size="9">verbot/agent/status     ↓ Python→ESP32（Agent状态）</text>
+<text x="300" y="466" fill="#ccc" font-size="9">verbot/tts/audio         ↓ Python→ESP32（TTS音频）</text>
+<text x="300" y="483" fill="#ccc" font-size="9">verbot/led/control       ↓ Python→ESP32（LED控制）</text>
+<text x="300" y="540" fill="#888" font-size="8">QoS: 语音音频=0(最多一次) / 状态=1(至少一次)</text>
+<text x="300" y="555" fill="#888" font-size="8">认证: 用户名密码 / 禁止匿名访问</text>
+
+<!-- WiFi -->
+<rect x="350" y="590" width="200" height="40" rx="20" fill="#feca5718" stroke="#feca57" stroke-width="2.5"></rect>
+<text x="450" y="616" text-anchor="middle" fill="#feca57" font-size="14" font-weight="bold">📡 WiFi 802.11 b/g/n</text>
+<line x1="410" y1="580" x2="410" y2="590" stroke="#feca57" stroke-width="2" marker-end="url(#m3y)"></line>
+<line x1="490" y1="630" x2="490" y2="660" stroke="#feca57" stroke-width="2" marker-end="url(#m3y)"></line>
+<text x="570" y="610" fill="#feca57" font-size="9">MQTT v3.1.1 over WiFi</text>
+
+<!-- ESP32大框 -->
+<rect x="30" y="660" width="800" height="220" rx="12" fill="#2d0a0e" stroke="#ee5253" stroke-width="2.5"></rect>
+<text x="430" y="685" text-anchor="middle" fill="#ee5253" font-size="16" font-weight="bold">🤖 ESP32-S3 硬件终端</text>
+
+<!-- 硬件组件 -->
+<rect x="60" y="700" width="160" height="70" rx="8" fill="#ee525318" stroke="#ee525355" stroke-width="1.5"></rect>
+<text x="140" y="720" text-anchor="middle" fill="#ff8a8a" font-size="11" font-weight="bold">3.2寸 TFT屏</text>
+<text x="140" y="735" text-anchor="middle" fill="#888" font-size="9">ST7789 / SPI接口</text>
+<text x="140" y="750" text-anchor="middle" fill="#888" font-size="9">240×320 状态面板</text>
+<text x="140" y="765" text-anchor="middle" fill="#888" font-size="8">自动轮播5s/个</text>
+
+<rect x="240" y="700" width="160" height="70" rx="8" fill="#ee525318" stroke="#ee525355" stroke-width="1.5"></rect>
+<text x="320" y="720" text-anchor="middle" fill="#ff8a8a" font-size="11" font-weight="bold">I2S喇叭</text>
+<text x="320" y="735" text-anchor="middle" fill="#888" font-size="9">MAX98357A功放</text>
+<text x="320" y="750" text-anchor="middle" fill="#888" font-size="9">3W 4Ω / TTS播报</text>
+<text x="320" y="765" text-anchor="middle" fill="#888" font-size="8">BCLK/LRC/DIN</text>
+
+<rect x="420" y="700" width="160" height="70" rx="8" fill="#ee525318" stroke="#ee525355" stroke-width="1.5"></rect>
+<text x="500" y="720" text-anchor="middle" fill="#ff8a8a" font-size="11" font-weight="bold">I2S麦克风</text>
+<text x="500" y="735" text-anchor="middle" fill="#888" font-size="9">INMP441 数字输出</text>
+<text x="500" y="750" text-anchor="middle" fill="#888" font-size="9">音频采集 16kHz</text>
+<text x="500" y="765" text-anchor="middle" fill="#888" font-size="8">唤醒词+语音输入</text>
+
+<rect x="600" y="700" width="160" height="70" rx="8" fill="#ee525318" stroke="#ee525355" stroke-width="1.5"></rect>
+<text x="680" y="720" text-anchor="middle" fill="#ff8a8a" font-size="11" font-weight="bold">WS2812B LED</text>
+<text x="680" y="735" text-anchor="middle" fill="#888" font-size="9">×4 RGB全彩</text>
+<text x="680" y="750" text-anchor="middle" fill="#888" font-size="9">绿=空闲/黄=执行</text>
+<text x="680" y="765" text-anchor="middle" fill="#888" font-size="8">红=错误/蓝=等待输入</text>
+
+<!-- ESP32 MQTT说明 -->
+<rect x="60" y="785" width="700" height="80" rx="8" fill="#1a1a2e" stroke="#333" stroke-width="1"></rect>
+<text x="410" y="805" text-anchor="middle" fill="#ee5253" font-size="10" font-weight="bold">MQTT Client（WiFi连接Mosquitto :1883）</text>
+<text x="410" y="822" text-anchor="middle" fill="#ccc" font-size="9">订阅: verbot/agent/status · verbot/tts/audio · verbot/led/control</text>
+<text x="410" y="838" text-anchor="middle" fill="#ccc" font-size="9">发布: verbot/voice/audio · verbot/wake/trigger</text>
+<text x="410" y="855" text-anchor="middle" fill="#888" font-size="8">供电: USB Type-C 5V/2A（调试阶段）｜ 固件: Arduino-ESP32 3.x / PlatformIO构建</text>
+
+<!-- 外部云服务 -->
+<rect x="30" y="900" width="800" height="40" rx="8" fill="none" stroke="#888" stroke-width="1.5" stroke-dasharray="6,4"></rect>
+<text x="430" y="918" text-anchor="middle" fill="#888" font-size="10" font-weight="bold">☁️ 外部云服务</text>
+<text x="430" y="933" text-anchor="middle" fill="#888" font-size="9">LLM API（DeepSeek/Qwen/Claude）HTTPS:443 需联网  ｜  edge-tts（微软TTS）HTTPS:443 需联网  ｜  Python AI层通过HTTPS调用</text>
+</svg>
+</div>
+</div>
+
+<!-- ================================================================ -->
+<!-- 漏洞与风险分析表 -->
+<!-- ================================================================ -->
+<div class="vuln">
+<h2>⚠️ 漏洞与风险分析</h2>
+<table>
+<tbody><tr><th style="width:5%">#</th><th style="width:12%">风险点</th><th style="width:15%">位置</th><th style="width:25%">风险描述</th><th style="width:33%">防护措施</th><th style="width:8%">优先级</th><th style="width:12%">引入阶段</th></tr>
+<tr><td>1</td><td>API Key泄露</td><td>MySQL→SpringBoot→Python</td><td>明文存储或传输中被截获</td><td>AES-256加密存储，传输用HTTPS，Python内存中解密使用</td><td>🔴高</td><td>P2</td></tr>
+<tr><td>2</td><td>Agent执行恶意命令</td><td>Python→shell_exec</td><td>LLM生成rm -rf等危险命令</td><td>SandboxGuard白名单+Docker容器隔离+非root用户</td><td>🔴高</td><td>P1白名单/P2容器</td></tr>
+<tr><td>3</td><td>文件越权访问</td><td>Python→file工具</td><td>Agent读写系统目录或他人文件</td><td>路径白名单(Desktop/Documents/Downloads)+用户自定义扩展</td><td>🔴高</td><td>P1</td></tr>
+<tr><td>4</td><td>MQTT未认证访问</td><td>Mosquitto :1883</td><td>同网段设备可未授权连接，伪造ESP32指令</td><td>Mosquitto配置用户名密码+禁止匿名访问</td><td>🔴高</td><td>P2</td></tr>
+<tr><td>5</td><td>多用户数据隔离</td><td>MySQL+ChromaDB</td><td>Agent配置/记忆/产出跨用户泄露</td><td>所有查询带user_id+ChromaDB按user_id分collection</td><td>🔴高</td><td>P2/P3</td></tr>
+<tr><td>6</td><td>WebSocket劫持</td><td>FastAPI :8000 WS</td><td>跨站WebSocket劫持(CSWSH)</td><td>Origin头校验+JWT Token验证</td><td>🟡中</td><td>P2</td></tr>
+<tr><td>7</td><td>SQL注入</td><td>SpringBoot→MySQL</td><td>用户输入拼接SQL</td><td>MyBatis-Plus参数化查询+输入校验</td><td>🟡中</td><td>P2</td></tr>
+<tr><td>8</td><td>XSS跨站脚本</td><td>Vue前端</td><td>Agent输出含恶意脚本</td><td>Vue默认转义+DOMPurify过滤+CSP策略</td><td>🟡中</td><td>P2</td></tr>
+<tr><td>9</td><td>LLM Prompt注入</td><td>Python AI层</td><td>用户输入或网页内容含恶意指令操控Agent</td><td>系统提示词约束+输入输出过滤+工具调用前二次确认</td><td>🟡中</td><td>P1/P4</td></tr>
+<tr><td>10</td><td>ESP32 WiFi安全</td><td>ESP32→Mosquitto</td><td>WiFi密码弱或MQTT明文传输</td><td>WiFi WPA2+MQTT TLS(可选)+禁止匿名</td><td>🟡中</td><td>P4</td></tr>
+<tr><td>11</td><td>Docker逃逸</td><td>Docker容器</td><td>Agent通过容器漏洞访问宿主</td><td>非root运行+无privileged模式+资源限制(cpu/mem)</td><td>🟢低</td><td>P2</td></tr>
+<tr><td>12</td><td>edge-tts隐私</td><td>Python→微软服务器</td><td>TTS内容经过微软服务器可能被记录</td><td>敏感内容不播报+后续可换本地TTS(VITS)</td><td>🟢低</td><td>P1</td></tr>
+</tbody></table>
+</div>
+
+
+
+</body></html>

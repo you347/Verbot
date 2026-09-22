@@ -1,0 +1,72 @@
+# ============================================
+# Verbot 本地依赖服务
+# MySQL 8.0 + Redis Stack
+#
+# 启动：docker compose -f scripts/docker-compose.yml up -d
+# 停止：docker compose -f scripts/docker-compose.yml down
+# 查看：docker compose -f scripts/docker-compose.yml ps
+# 清空数据：docker compose -f scripts/docker-compose.yml down -v
+#
+# 注意：Mosquitto（1883/9001）按架构决策 P0-P3 不启用，
+#      待 P5 恢复 ESP32 硬件时再取消注释。
+# ============================================
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: verbot-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: verbot123
+      MYSQL_DATABASE: verbot
+      TZ: Asia/Shanghai
+    ports:
+      - "3306:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # 首次启动自动执行 database/ 下的 schema.sql 与 seed.sql
+      - ../database:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pverbot123"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis/redis-stack:latest
+    container_name: verbot-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "6379:6379"   # Redis 服务端口
+      - "8001:8001"   # RedisInsight 可视化
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------- P5 硬件阶段启用 ----------
+  # mosquitto:
+  #   image: eclipse-mosquitto:2
+  #   container_name: verbot-mosquitto
+  #   restart: unless-stopped
+  #   ports:
+  #     - "1883:1883"   # MQTT
+  #     - "9001:9001"   # MQTT over WebSocket（前端调试用）
+  #   volumes:
+  #     - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+  #     - mosquitto-data:/mosquitto/data
+
+volumes:
+  mysql-data:
+  redis-data:
+  # mosquitto-data:

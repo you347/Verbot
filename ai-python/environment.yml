@@ -1,0 +1,63 @@
+name: verbot
+# Verbot AI 服务环境（FastAPI + LangGraph）
+# 创建方式：conda env create -f ai-python/environment.yml
+# 激活方式：conda activate verbot
+#
+# 包来源原则：
+#   1. 优先 conda-forge（含 Python 解释器与原生依赖）
+#   2. 仅 PyPI 有 wheel 的包走同环境内的 pip（faster-whisper 等）
+#      注意：conda install 必须全部写在前面，pip 段必须放在最后
+channels:
+  - conda-forge
+
+dependencies:
+  # ----- 解释器与包管理 -----
+  - python=3.13
+  - pip
+
+  # ----- 原生依赖（conda 的二进制分发更省事） -----
+  - numpy
+  - psutil
+
+  # ----- Web 框架 -----
+  - fastapi
+  - uvicorn
+  - pydantic
+  - pydantic-settings
+  - python-dotenv
+  - httpx
+
+  # ----- Agent 编排（conda-forge 有现成包） -----
+  - langgraph
+  - langchain
+  - langchain-openai
+
+  # ----- 语音合成（conda-forge 有现成包） -----
+  - edge-tts
+
+  # ----- 数据层 -----
+  - sqlalchemy
+  - pymysql
+
+  # ----- 文件解析 -----
+  - pypdf
+  - python-docx
+  - openpyxl
+
+  # ----- 仅 PyPI 可用，走同环境 pip -----
+  - pip:
+      - redis
+      - chromadb
+      - faster-whisper>=1.0
+      - langchain-sandbox
+      - playwright
+
+variables:
+  # 避免 Windows 下中文路径与编码问题
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+# 若 conda 求解冲突导致创建失败，按以下顺序降级：
+#   1. 先把 sqlalchemy / pymysql / pypdf / python-docx / openpyxl 移入 pip 段
+#   2. 再把 langchain / langchain-openai 移入 pip 段
+#   3. 若仍失败，考虑把 python 降到 3.12
