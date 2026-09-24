@@ -570,11 +570,11 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>密钥ID</td></tr>
   <tr><td class="field-name">user_id</td><td class="field-type">BIGINT</td><td class="fk nn">FK→users.id</td><td>所属用户</td></tr>
-  <tr><td class="field-name">provider</td><td class="field-type">VARCHAR(30)</td><td class="nn"></td><td>提供商：deepseek/qwen/claude</td></tr>
+  <tr><td class="field-name">provider</td><td class="field-type">VARCHAR(30)</td><td class="nn"></td><td>提供商：bailian/qwen/deepseek/claude（P0 默认 bailian 阿里云百炼）</td></tr>
   <tr><td class="field-name">alias</td><td class="field-type">VARCHAR(50)</td><td class="nn"></td><td>用户自定义别名</td></tr>
   <tr><td class="field-name">encrypted_key</td><td class="field-type">VARCHAR(512)</td><td class="nn"></td><td>AES-256加密后的API Key</td></tr>
   <tr><td class="field-name">key_mask</td><td class="field-type">VARCHAR(20)</td><td class="nn"></td><td>掩码显示用（sk-***xyz）</td></tr>
-  <tr><td class="field-name">model_name</td><td class="field-type">VARCHAR(50)</td><td class="nn"></td><td>默认模型名：deepseek-chat等</td></tr>
+  <tr><td class="field-name">model_name</td><td class="field-type">VARCHAR(50)</td><td class="nn"></td><td>默认模型名：如 qwen3.8-flash</td></tr>
   <tr><td class="field-name">base_url</td><td class="field-type">VARCHAR(200)</td><td></td><td>API基础URL（可选自定义）</td></tr>
   <tr><td class="field-name">is_active</td><td class="field-type">TINYINT</td><td class="nn">DEFAULT 1</td><td>1=启用 0=禁用</td></tr>
   <tr><td class="field-name">created_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW</td><td>创建时间</td></tr>
@@ -640,7 +640,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>Agent ID</td></tr>
   <tr><td class="field-name">user_id</td><td class="field-type">BIGINT</td><td class="fk nn">FK→users.id</td><td>所属用户</td></tr>
-  <tr><td class="field-name">name</td><td class="field-type">VARCHAR(50)</td><td class="nn"></td><td>Agent名称（如"DeepSeek助手"）</td></tr>
+  <tr><td class="field-name">name</td><td class="field-type">VARCHAR(50)</td><td class="nn"></td><td>Agent名称（如"百炼助手"）</td></tr>
   <tr><td class="field-name">role_description</td><td class="field-type">VARCHAR(500)</td><td class="nn"></td><td>身份职能描述</td></tr>
   <tr><td class="field-name">system_prompt</td><td class="field-type">TEXT</td><td class="nn"></td><td>系统提示词</td></tr>
   <tr><td class="field-name">api_key_id</td><td class="field-type">BIGINT</td><td class="fk nn">FK→api_keys.id</td><td>绑定的API Key</td></tr>
@@ -1055,7 +1055,7 @@ users ─┬─ api_keys ─── agent_configs ─┬─ agent_skills ──�
 </table>
 
 <div class="info-box info-blue">
-<strong>全局短期记忆设计：</strong>这是四象限中"共享+短期"象限的实现。当用户和 DeepSeek Agent 对话后转头对 Claude Agent 说话时，Claude 可以从 Redis 的 <code>session:global:{user_id}</code> 中读取最近N条跨Agent对话上下文，实现无缝衔接。会话结束后自动过期清除。引入阶段 <span class="phase-tag phase-p3">P3后期或P4</span>。
+<strong>全局短期记忆设计：</strong>这是四象限中"共享+短期"象限的实现。当用户和「百炼 Agent」对话后转头对另一个 Agent 说话时，后者可以从 Redis 的 <code>session:global:{user_id}</code> 中读取最近N条跨Agent对话上下文，实现无缝衔接。会话结束后自动过期清除。引入阶段 <span class="phase-tag phase-p3">P3后期或P4</span>。
 </div>
 
 <h4>Redis 部署配置（已确认）</h4>
@@ -1443,7 +1443,7 @@ CREATE TABLE users (
 CREATE TABLE api_keys (
   id             BIGINT       NOT NULL AUTO_INCREMENT COMMENT '密钥ID',
   user_id        BIGINT       NOT NULL COMMENT '所属用户',
-  provider       VARCHAR(30) NOT NULL COMMENT '提供商: deepseek/qwen/claude',
+  provider       VARCHAR(30) NOT NULL COMMENT '提供商: bailian/qwen/deepseek/claude',
   alias          VARCHAR(50) NOT NULL COMMENT '用户自定义别名',
   encrypted_key  VARCHAR(512) NOT NULL COMMENT 'AES-256加密后的API Key',
   key_mask       VARCHAR(20) NOT NULL COMMENT '掩码显示用(sk-***xyz)',

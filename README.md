@@ -16,13 +16,17 @@
 | 数据库 | MySQL | 8.0（Docker） | 3306 |
 | 缓存 | Redis Stack（含 RedisInsight） | latest（Docker） | 6379 / 8001 |
 | 向量库 | ChromaDB | 本地持久化目录，不做独立服务 | — |
-| 云端 LLM | DeepSeek | `model=deepseek-flash` | — |
-| 本地兜底 | llama.cpp + Gemma 4 | E4B Q4（默认） | — |
+| 云端 LLM | 阿里云百炼（DashScope） | `model=qwen3.8-flash` | — |
+| 云端 ASR | 阿里云百炼 | `qwen-audio-3.1-asr-flash-streaming`（WebSocket 实时流式） | — |
+| 云端 TTS | 阿里云百炼 | `qwen-audio-3.1-tts-flash` + 音色 `longanwen_v3.1` | — |
+| 本地兜底 | llama.cpp + Gemma 4 | E4B Q4（LLM 断网兜底，默认不启用） | — |
+| 本地兜底 ASR | faster-whisper | `base`（由 `ASR_FALLBACK_ENABLED` 控制） | — |
 | 硬件 | ESP32 + Mosquitto | **P5 阶段启用，当前不部署** | 1883 / 9001 |
 
 **关键约束**
 
-- `deepseek-flash` 是官方要求的 `model` 参数值。`DeepSeek-V4.1-Flash` 是模型版本号，写进代码会返回 400。
+- 云端大模型统一走**阿里云百炼**。密钥通过环境变量 `DASHSCOPE_API_KEY` 注入，禁止写入代码或 `.env` 后提交。
+- ASR / TTS 走百炼**原生 WebSocket 通道**（dashscope SDK），**不能复用 OpenAI 兼容客户端**；且 TTS 的模型与音色必须同系列配对，跨系列会返回 `InvalidParameter`。
 - Spring Boot 4 基于 Jakarta EE 11，包名是 `jakarta.*` 而非 `javax.*`，网上多数教程仍是 Boot 3 写法，参考时须核对。
 - Java 类内部字段用 camelCase，对外 JSON 由 Jackson 全局映射为 snake_case，**不要为了对外格式把字段写成下划线**。
 
@@ -44,8 +48,9 @@ Verbot/
 ├─ backend-java/        Spring Boot                :8080
 │   └─ src/main/java/com/verbot/  13 个业务模块
 ├─ frontend/            Vue 3                       :5173
+├─ prototype/           前端 UI 原型（单文件 HTML，可直接双击打开对照）
 ├─ hardware-esp32/      P5 占位，当前不开发
-├─ database/            schema.sql / seed.sql
+├─ database/            schema.sql / seed.sql（17 张表）
 ├─ output/              运行时产出文件落盘（不进版本库）
 └─ scripts/             docker-compose.yml / dev.ps1
 ```

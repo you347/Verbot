@@ -135,7 +135,7 @@
       <li><b>文档一致</b>：《架构决策记录》中 R1-R11 共 11 处修订全部落到原有 P0 文档，且经 B 逐条复核。</li>
       <li><b>契约冻结</b>：统一响应体、双通道鉴权、Redis 键规范、WebSocket 事件格式四项契约经全员确认，写入 <code>contracts/</code>。</li>
       <li><b>环境可跑</b>：四名成员本机均能通过 <code>scripts/dev.ps1</code> 启动本地服务，健康检查全绿。</li>
-      <li><b>模型可用</b>：<code>deepseek-flash</code> 已验证可调用，API Key 已写入 <code>.env</code> 且未进入版本库。</li>
+      <li><b>模型可用</b>：阿里云百炼 <code>qwen3.8-flash</code>、<code>qwen-audio-3.1-asr-flash-streaming</code>、<code>qwen-audio-3.1-tts-flash</code> 已验证可调用，<code>DASHSCOPE_API_KEY</code> 只从环境变量读取且未进入版本库。</li>
       <li><b>骨架就位</b>：Java 空项目在 8080 启动、前端空项目在 5173 启动、Python 骨架在 8000 启动。</li>
     </ul>
   </section>
@@ -179,7 +179,7 @@
       <tbody>
         <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T13"></td><td class="id">T13</td><td class="task">编写根目录 <code>README.md</code>：环境准备、服务启动步骤、目录说明</td><td class="out">README.md</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
         <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T14"></td><td class="id">T14</td><td class="task">编写 <code>.gitignore</code>：排除 <code>output/</code>、<code>ai-python/data/</code>、<code>target/</code>、<code>node_modules/</code>、<code>.env</code></td><td class="out">.gitignore</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
-        <tr data-group="G2" data-owner="A"><td class="cb"><input type="checkbox" data-id="T15"></td><td class="id">T15</td><td class="task">编写 <code>ai-python/environment.yml</code>：conda 环境 <code>verbot</code>、Python 3.13、faster-whisper 走 pip</td><td class="out">environment.yml</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="A"><td class="cb"><input type="checkbox" data-id="T15"></td><td class="id">T15</td><td class="task">编写 <code>ai-python/environment.yml</code>：conda 环境 <code>verbot</code>、Python 3.13、faster-whisper（本地兜底 ASR，走 pip）</td><td class="out">environment.yml</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
         <tr data-group="G2" data-owner="C"><td class="cb"><input type="checkbox" data-id="T16"></td><td class="id">T16</td><td class="task">编写 <code>scripts/docker-compose.yml</code>：MySQL 8.0 + Redis Stack 两个容器</td><td class="out">docker-compose.yml</td><td class="who"><span class="tag c">C</span></td><td class="dep">—</td></tr>
         <tr data-group="G2" data-owner="C"><td class="cb"><input type="checkbox" data-id="T17"></td><td class="id">T17</td><td class="task">编写 <code>scripts/dev.ps1</code>：一键启停本地服务并输出各端口健康检查结果</td><td class="out">dev.ps1</td><td class="who"><span class="tag c">C</span></td><td class="dep">T16</td></tr>
         <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T18"></td><td class="id">T18</td><td class="task">生成 <code>contracts/openapi/java-api.yaml</code>（Java 对外全部接口）</td><td class="out">yaml</td><td class="who"><span class="tag b">B</span></td><td class="dep">T01-T05</td></tr>
@@ -201,7 +201,7 @@
         <tr data-group="G3" data-owner="C"><td class="cb"><input type="checkbox" data-id="T27"></td><td class="id">T27</td><td class="task">Redis 容器启动，RedisInsight（8001）可正常访问</td><td class="out">—</td><td class="who"><span class="tag c">C</span></td><td class="dep">T25</td></tr>
         <tr data-group="G3" data-owner="B"><td class="cb"><input type="checkbox" data-id="T28"></td><td class="id">T28</td><td class="task">JDK 17 + Maven 就绪，空 Spring Boot 4.0.8 项目在 8080 启动</td><td class="out">—</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
         <tr data-group="G3" data-owner="A"><td class="cb"><input type="checkbox" data-id="T29"></td><td class="id">T29</td><td class="task">Node 环境就绪，空 Vite 前端项目在 5173 启动</td><td class="out">—</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
-        <tr data-group="G3" data-owner="A"><td class="cb"><input type="checkbox" data-id="T30"></td><td class="id">T30</td><td class="task">验证 <code>deepseek-flash</code> 模型名可调用，Key 写入 <code>.env</code><span class="tag risk">高风险</span></td><td class="out">调用日志</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G3" data-owner="A"><td class="cb"><input type="checkbox" data-id="T30"></td><td class="id">T30</td><td class="task">验证阿里云百炼模型可调用（<code>qwen3.8-flash</code> / <code>qwen-audio-3.1-asr-flash-streaming</code> / <code>qwen-audio-3.1-tts-flash</code>），<code>DASHSCOPE_API_KEY</code> 只从环境变量读取<span class="tag risk">高风险</span></td><td class="out">调用日志</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
         <tr data-group="G3" data-owner="全员"><td class="cb"><input type="checkbox" data-id="T31"></td><td class="id">T31</td><td class="task">四名成员本机跑通 <code>dev.ps1</code>，各自输出环境就绪确认</td><td class="out">确认记录</td><td class="who"><span class="tag all">全员</span></td><td class="dep">T17,T24,T28,T29</td></tr>
       </tbody>
     </table>
@@ -247,7 +247,7 @@
       </tbody>
     </table>
     <div class="note warn">
-      <strong>节奏提示</strong>：T30（验证 <code>deepseek-flash</code> 可调用）建议在第 1 周就做掉，不要等到第 2 周。它是全项目唯一可能推翻技术选型的点，越早暴露代价越小。
+      <strong>节奏提示</strong>：T30（验证阿里云百炼三个模型可调用）建议在第 1 周就做掉，不要等到第 2 周。它是全项目唯一可能推翻语音／LLM 选型的点，越早暴露代价越小。
     </div>
   </section>
 
@@ -293,9 +293,9 @@
       <thead><tr><th>风险项</th><th>触发条件</th><th>应对动作</th><th>责任人</th></tr></thead>
       <tbody>
         <tr>
-          <td><code>deepseek-flash</code> 模型名失效</td>
-          <td>调用返回 400</td>
-          <td>改回 <code>deepseek-v4-flash</code>，并同步更新《架构决策记录》</td>
+          <td>百炼模型名或音色失效（400 / <code>InvalidParameter</code>）</td>
+          <td>调用返回 400 或提示音色不合法</td>
+          <td>以百炼控制台「模型广场」当前模型名为准回填；TTS 确保 <code>model</code> 与 <code>voice</code> 同系列，并同步更新《架构决策记录》</td>
           <td class="who"><span class="tag a">A</span></td>
         </tr>
         <tr>

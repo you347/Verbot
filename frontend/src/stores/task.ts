@@ -1,0 +1,199 @@
+/**
+ * 本文件用途：任务中心与实时对话的全局状态。
+ * 依据契约：
+ *   - contracts/ws/events.md          —— task_progress / conversation_message / plan_review 事件消费方
+ *   - contracts/openapi/java-api.yaml —— 第七节 task / 第八节 conversation
+ * 主要责任：
+ *   1. 维护任务列表、当前任务详情与执行步骤时间线；
+ *   2. 维护 plan 模式待确认计划（plan_review），确认后经 HTTP 回执；
+ *   3. 维护实时对话气泡列表（conversation_message 增量追加）。
+ */
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import * as taskApi from '@/api/task'
+import type {
+  ConversationMessage,
+  TaskConfirmRequest,
+  TaskCreateData,
+  TaskCreateRequest,
+  TaskDetail,
+  TaskInputRequest,
+  TaskListItem,
+  TaskListQuery
+} from '@/api/task'
+import type { PageResult } from '@/api/request'
+import type {
+  ConversationMessageEventData,
+  PlanReviewEventData,
+  TaskProgressEventData
+} from '@/ws/client'
+
+export const useTaskStore = defineStore('task', () => {
+  /* ---------------------------------- state --------------------------------- */
+  /** 任务列表 */
+  const tasks = ref<TaskListItem[]>([])
+  /** 当前任务详情（含 steps 时间线） */
+  const current_task = ref<TaskDetail | null>(null)
+  /** 实时对话气泡（按到达顺序追加） */
+  const messages = ref<ConversationMessage[]>([])
+  /** 最近一次任务的实时进度（task_progress 事件） */
+  const live_progress = ref<TaskProgressEventData | null>(null)
+  /** plan 模式待确认计划（plan_review 事件） */
+  const plan_review = ref<PlanReviewEventData | null>(null)
+  /** 列表分页信息 */
+  const pagination = ref({ page: 1, size: 20, total: 0 })
+  /** 加载态 */
+  const loading = ref(false)
+
+  /* --------------------------------- getters -------------------------------- */
+  /** 进行中任务 */
+  const runningTasks = computed(() =>
+    tasks.value.filter((task) =>
+      ['created', 'running', 'waiting_input', 'planning'].includes(String(task.status))
+    )
+  )
+  /** 等待用户输入的任务 */
+  const waitingTasks = computed(() =>
+    tasks.value.filter((task) => task.status === 'waiting_input')
+  )
+  /** 是否存在待确认计划（驱动计划确认弹窗） */
+  const hasPendingPlan = computed(() => plan_review.value !== null)
+
+  /* --------------------------------- actions -------------------------------- */
+
+  /** 拉取任务列表 */
+  async function fetchTasks(query: TaskListQuery = {}): Promise<void> {
+    loading.value = true
+    try {
+      const result: PageResult<TaskListItem> = await taskApi.listTasks({
+        ...query,
+        page: query.page ?? pagination.value.page,
+        size: query.size ?? pagination.value.size
+      })
+      tasks.value = result.records
+      pagination.value = { page: result.page, size: result.size, total: result.total }
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** 拉取任务详情（含步骤时间线） */
+  async function fetchTaskDetail(task_id: number): Promise<void> {
+    current_task.value = await taskApi.getTask(task_id)
+  }
+
+  /** 创建任务（plan/goal 两种命令模式） */
+  async function createTask(payload: TaskCreateRequest): Promise<TaskCreateData> {
+    const data = await taskApi.createTask(payload)
+    await fetchTasks()
+    return data
+  }
+
+  /** 启动任务执行 */
+  async function executeTask(task_id: number): Promise<void> {
+    await taskApi.executeTask(task_id)
+    await fetchTaskDetail(task_id)
+  }
+
+  /**
+   * 确认 / 取消计划（plan 模式）。
+   * WebSocket plan_review 事件的 HTTP 回执通道（events.md 5.5）。
+   */
+  async function confirmPlan(task_id: number, payload: TaskConfirmRequest): Promise<void> {
+    await taskApi.confirmTaskPlan(task_id, payload)
+    plan_review.value = null
+  }
+
+  /** 停止任务 */
+  async function stopTask(task_id: number): Promise<void> {
+    await taskApi.stopTask(task_id)
+    await fetchTaskDetail(task_id)
+  }
+
+  /** 重试任务 */
+  async function retryTask(task_id: number): Promise<void> {
+    await taskApi.retryTask(task_id)
+    await fetchTaskDetail(task_id)
+  }
+
+  /** 提交用户输入回复（Agent 等待输入时） */
+  async function submitInput(task_id: number, payload: TaskInputRequest): Promise<void> {
+    await taskApi.submitTaskInput(task_id, payload)
+  }
+
+  /** 拉取指定 Agent 的历史对话（分页，倒序展示前需前端排序） */
+  async function fetchConversations(agent_id: number, page = 1, size = 50): Promise<void> {
+    const result = await taskApi.listConversations(agent_id, { page, size })
+    messages.value = result.records
+  }
+
+  /* --------------------------- WebSocket 事件消费 --------------------------- */
+
+  /** 消费 task_progress：更新实时进度并同步当前任务步骤状态（events.md 5.2） */
+  function applyProgress(data: TaskProgressEventData): void {
+    live_progress.value = data
+    if (current_task.value?.id === data.task_id) {
+      const step = current_task.value.steps.find((s) => s.step_order === data.step_order)
+      if (step) {
+        step.status = 'running'
+        step.description = data.step_description
+        step.tool_used = data.tool_used
+      }
+    }
+  }
+
+  /** 消费 conversation_message：向当前对话追加气泡（events.md 5.3） */
+  function applyConversation(data: ConversationMessageEventData): void {
+    // 仅接收当前查看任务的实时消息，避免串台；其余交由消息中心列表刷新
+    if (current_task.value && data.task_id !== current_task.value.id) {
+      return
+    }
+    messages.value.push({
+      id: 0, // 实时消息暂无落库 ID，落库后由 HTTP 拉取覆盖
+      task_id: data.task_id,
+      role: data.role,
+      content: data.content,
+      created_at: new Date().toISOString(),
+      metadata: data.metadata
+    })
+  }
+
+  /** 消费 plan_review：挂起待确认计划，驱动确认弹窗（events.md 5.5） */
+  function applyPlanReview(data: PlanReviewEventData): void {
+    plan_review.value = data
+  }
+
+  /** 用户关闭计划确认弹窗 */
+  function clearPlanReview(): void {
+    plan_review.value = null
+  }
+
+  return {
+    // state
+    tasks,
+    current_task,
+    messages,
+    live_progress,
+    plan_review,
+    pagination,
+    loading,
+    // getters
+    runningTasks,
+    waitingTasks,
+    hasPendingPlan,
+    // actions
+    fetchTasks,
+    fetchTaskDetail,
+    createTask,
+    executeTask,
+    confirmPlan,
+    stopTask,
+    retryTask,
+    submitInput,
+    fetchConversations,
+    applyProgress,
+    applyConversation,
+    applyPlanReview,
+    clearPlanReview
+  }
+})

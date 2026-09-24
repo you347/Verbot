@@ -88,7 +88,7 @@
   "timestamp": "2026-09-13T10:30:00.000Z",
   "data": {
     "agent_id": 1,
-    "agent_name": "DeepSeek助手",
+    "agent_name": "百炼助手",
     "status": "running",
     "task_id": 42,
     "message": "正在执行文件搜索..."
@@ -180,7 +180,7 @@
   "data": {
     "notification_type": "agent_error",
     "agent_id": 1,
-    "agent_name": "DeepSeek助手",
+    "agent_name": "百炼助手",
     "title": "Agent遇到错误",
     "content": "Agent在执行文件搜索时遇到权限不足错误",
     "priority": "high"

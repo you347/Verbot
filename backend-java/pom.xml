@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ============================================================================
+  Verbot Java 后端（backend-java）Maven 构建文件
+  ----------------------------------------------------------------------------
+  用途     ：构建 Spring Boot 4.0.8 + JDK 21 后端服务
+             （端口 8080，仅提供 HTTP REST，不提供任何 WebSocket 端点）
+  依据契约 ：contracts/openapi/java-api.yaml        Java 对外接口（唯一真源）
+             contracts/openapi/python-internal.yaml Java -> Python 内部接口
+             doc/架构决策记录.md                    技术选型、端口与职责边界（已冻结）
+             scaffold_spec.md                       本脚手架的生成规范（唯一依据）
+  主要模块 ：common / auth / user / apikey / agent / skill / task / conversation /
+             output / notification / memory / search / callback（共 13 个）
+  ----------------------------------------------------------------------------
+  【重要风险提示（必读）】
+  1. Spring Boot 4 基于 Jakarta EE 11（Tomcat 11 + Hibernate ORM 7），
+     所有 Servlet / Validation / Persistence 包名一律为 `jakarta.*`，不是 `javax.*`。
+     参考网上教程（绝大多数仍是 Boot 3 写法）时必须核对包名。
+  2. Spring Boot 4 默认使用 Jackson 3（包名 `tools.jackson.*`）；
+     注解仍来自 `com.fasterxml.jackson.annotation.*`。本项目 JSON 字段统一 snake_case，
+     由 application.yml 的 `spring.jackson.property-naming-strategy: SNAKE_CASE` 全局生效。
+  3. Spring Boot 4 官方 starter 已模块化：原 `spring-boot-starter-web`
+     更名为 `spring-boot-starter-webmvc`。
+  ----------------------------------------------------------------------------
+  【版本号核对提醒】
+  <properties> 中带「TODO(版本核对)」注释的第三方 starter 版本号无法在本机确认，
+  依赖中央仓库实际发布情况，联调前必须到 https://central.sonatype.com 逐一核对后固定。
+  未确认前不要据此判断依赖可用性。禁止在未加注释的情况下编造版本号。
+  ============================================================================
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.0.8</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.verbot</groupId>
+    <artifactId>verbot-backend</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <name>verbot-backend</name>
+    <description>Verbot 多智能体桌面 AI 协作助手 —— Java 后端（Spring Boot 4.0.8 / JDK 21 / :8080）</description>
+
+    <properties>
+        <java.version>21</java.version>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+        <!-- ====================================================================
+             TODO(版本核对)：以下第三方 starter 版本号需在联调时到中央仓库核对后固定。
+             Spring Boot 4 为 Jakarta EE 11 新代系，第三方 starter 的 Boot 4 适配版本
+             发布节奏不一致，当前取值仅作为线索，未经本机验证。
+             ==================================================================== -->
+
+        <!-- TODO(版本核对): MyBatis-Plus 面向 Spring Boot 4 的 starter。
+             规范要求 artifactId 固定为 mybatis-plus-spring-boot4-starter；
+             其可用版本号待核对中央仓库（com.baomidou）。 -->
+        <mybatis-plus.version>3.5.9</mybatis-plus.version>
+
+        <!-- TODO(版本核对): Sa-Token 面向 Spring Boot 4 的 starter。
+             规范要求版本 >= 1.46.0；确切可用版本待核对中央仓库（cn.dev33）。 -->
+        <sa-token.version>1.46.0</sa-token.version>
+
+        <!-- TODO(版本核对): SpringDoc OpenAPI 适配 Spring Boot 4 的 starter。
+             3.x 代系声明支持 Spring Boot v4，确切补丁版本待核对中央仓库（org.springdoc）。 -->
+        <springdoc.version>3.1.1</springdoc.version>
+    </properties>
+
+    <dependencies>
+        <!-- Web：Spring MVC + 内嵌 Tomcat 11（Boot 4 中 starter 名为 webmvc，非 web） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+
+        <!-- 参数校验：jakarta.validation（Boot 4 下注解包名为 jakarta.validation.*） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
+        <!-- Redis：Agent 实时状态读取（Java 只读 Redis，写入归 Python） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
+        <!-- JDBC：为 MyBatis-Plus 提供 DataSource / HikariCP -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+
+        <!-- MySQL 驱动：版本由 Spring Boot BOM 统一管理，无需显式声明 -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- MyBatis-Plus：数据访问层（SQL 全部走 MyBatis-Plus 参数化，禁止字符串拼接） -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+
+        <!-- Sa-Token：用户侧认证（Authorization: Bearer <JWT>），与 X-Internal-Key 通道彻底分离 -->
+        <dependency>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-spring-boot4-starter</artifactId>
+            <version>${sa-token.version}</version>
+        </dependency>
+
+        <!-- Spring Security Crypto：仅取 BCryptPasswordEncoder（密码 BCrypt cost=10），
+             不引入 Spring Security 过滤器链，避免与 Sa-Token 鉴权通道冲突。版本由 Boot BOM 管理。 -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-crypto</artifactId>
+        </dependency>
+
+        <!-- SpringDoc OpenAPI：接口文档（/swagger-ui.html） -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>${springdoc.version}</version>
+        </dependency>
+
+        <!-- 测试 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

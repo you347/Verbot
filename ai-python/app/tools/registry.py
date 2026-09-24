@@ -1,0 +1,181 @@
+"""本文件用途
+------------
+工具（Skill）注册表：登记 Agent 可调用的工具、暴露查询接口，并在调用前统一过门禁。
+
+依据契约
+--------
+- ``scaffold_spec.md``
+  - §10.6：P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」
+  - §11：骨架用 TODO 标注，不写假实现/假数据
+- ``contracts/ws/events.md`` §5.2 / §5.5：``tool_used`` / ``steps[].tool`` 使用工具名
+  （契约示例出现 ``file_search`` / ``file_read`` / ``code_exec``）
+- ``database/seed.sql``：``skills`` 表种子数据（``skill_code`` 与 ``phase`` 字段）
+- ``contracts/openapi/java-api.yaml``：``GET /api/v1/skills``（Skills 页面只读展示）
+
+主要责任模块
+------------
+tools 层；由 ``app/core/orchestrator.py`` 在规划与执行步骤时查询，
+调用前必须经 ``app/safety/sandbox_guard.py`` 门禁。
+
+说明
+----
+本注册表登记的是**执行层工具**（可被 Agent 真正调用的原子能力），
+与 ``skills`` 表里的**业务技能**（如 ``frontend_design``，见 seed.sql）是不同粒度：
+业务技能通常由多个执行层工具组合而成。
+
+TODO(P1)：执行层工具的最终清单需与 ``database/seed.sql`` 的 skills 种子、
+          Skills 页面（只读展示）以及计划生成的工具命名对齐后冻结；
+          当前清单仅覆盖契约中已出现或安全基线明确点名的工具。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from app.safety.sandbox_guard import guard_tool_call, is_tool_blocked
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """单个执行层工具的元数据。"""
+
+    code: str
+    name: str
+    description: str
+    category: str
+    phase: str
+    #: 是否需要沙箱隔离执行（P2 起生效）
+    requires_sandbox: bool = False
+    #: 参数说明（{参数名: 说明}），供 LLM 工具调用 schema 生成
+    parameters: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def enabled(self) -> bool:
+        """当前阶段是否可用（受 P0/P1 门禁约束）。"""
+        return not is_tool_blocked(self.code)
+
+
+# ---------------------------------------------------------------------------
+# 内置工具清单
+# ---------------------------------------------------------------------------
+# 依据：contracts/ws/events.md §5.5（file_search / file_read / code_exec）
+#       scaffold_spec.md §10.6（shell_exec / code_exec 于 P0/P1 禁用）
+# TODO(P1)：与 database/seed.sql 的 skills 种子及 Skills 页面清单对齐后冻结完整列表。
+_BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec(
+        code="file_search",
+        name="文件搜索",
+        description="在 Agent 工作区内按名称/类型检索文件。",
+        category="file",
+        phase="P1",
+        parameters={"path": "检索根目录（须在工作区白名单内）", "pattern": "匹配模式"},
+    ),
+    ToolSpec(
+        code="file_read",
+        name="文件读取",
+        description="读取工作区内文本类文件内容。",
+        category="file",
+        phase="P1",
+        parameters={"path": "文件路径（须在工作区白名单内）"},
+    ),
+    ToolSpec(
+        code="file_write",
+        name="文件写入",
+        description="在产出目录内写出文件（产出经回调 Java 落库 outputs）。",
+        category="file",
+        phase="P1",
+        parameters={"path": "目标路径（须在白名单内）", "content": "写入内容"},
+    ),
+    ToolSpec(
+        code="code_exec",
+        name="代码执行",
+        description="在隔离沙箱中执行代码（P0/P1 禁用）。",
+        category="compute",
+        phase="P2",
+        requires_sandbox=True,
+        parameters={"language": "语言", "source": "源代码"},
+    ),
+    ToolSpec(
+        code="shell_exec",
+        name="Shell 命令执行",
+        description="在隔离沙箱中执行 Shell 命令（P0/P1 禁用）。",
+        category="compute",
+        phase="P2",
+        requires_sandbox=True,
+        parameters={"command": "命令", "cwd": "工作目录（须在白名单内）"},
+    ),
+)
+
+
+class ToolRegistry:
+    """工具注册表。"""
+
+    def __init__(self, tools: Optional[tuple[ToolSpec, ...]] = None) -> None:
+        self._tools: dict[str, ToolSpec] = {}
+        for spec in tools if tools is not None else _BUILTIN_TOOLS:
+            self.register(spec)
+
+    def register(self, spec: ToolSpec) -> None:
+        """登记一个工具（同名覆盖）。"""
+        self._tools[spec.code] = spec
+
+    def get(self, code: str) -> Optional[ToolSpec]:
+        """按 code 查询工具。"""
+        return self._tools.get(code)
+
+    def list_all(self) -> list[ToolSpec]:
+        """列出全部工具（含当前阶段被禁用的）。"""
+        return list(self._tools.values())
+
+    def list_enabled(self) -> list[ToolSpec]:
+        """列出当前阶段可用的工具（已过滤 P0/P1 门禁工具）。"""
+        return [spec for spec in self._tools.values() if spec.enabled]
+
+    def assert_invokable(self, code: str) -> ToolSpec:
+        """调用前校验：工具存在且未被当前阶段门禁拦截。
+
+        Raises:
+            app.schemas.common.ApiError: 工具不存在（40401）。
+            app.safety.sandbox_guard.ToolBlockedError: 工具在当前阶段被禁用（40301，「P2 阶段开放」）。
+        """
+        from app.schemas.common import ApiError, ErrorCode
+
+        spec = self.get(code)
+        if spec is None:
+            raise ApiError(ErrorCode.NOT_FOUND, "资源不存在", http_status=404)
+        guard_tool_call(code)
+        return spec
+
+    def to_catalog(self) -> list[dict[str, Any]]:
+        """导出为只读目录（供 Skills 页面 / 自检使用；字段为 snake_case）。"""
+        return [
+            {
+                "skill_code": spec.code,
+                "name": spec.name,
+                "description": spec.description,
+                "category": spec.category,
+                "phase": spec.phase,
+                "requires_sandbox": spec.requires_sandbox,
+                "enabled": spec.enabled,
+                "parameters": dict(spec.parameters),
+            }
+            for spec in self._tools.values()
+        ]
+
+
+_registry: Optional[ToolRegistry] = None
+
+
+def get_tool_registry() -> ToolRegistry:
+    """获取进程内单例工具注册表。"""
+    global _registry
+    if _registry is None:
+        _registry = ToolRegistry()
+    return _registry
+
+
+__all__ = ["ToolRegistry", "ToolSpec", "get_tool_registry"]

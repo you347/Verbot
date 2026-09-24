@@ -1,0 +1,179 @@
+/**
+ * 本文件用途：任务中心与对话记录的 HTTP 接口封装。
+ * 依据契约：contracts/openapi/java-api.yaml（第七节 task / 第八节 conversation）
+ * 主要责任：任务创建 / 详情 / 执行 / 计划确认 / 停止 / 重试 / 用户输入回复，以及 Agent 历史对话分页查询。
+ * 说明：plan 模式下 `POST /api/v1/tasks/{task_id}/confirm` 是 WebSocket plan_review 事件的 HTTP 回执通道
+ *       （contracts/ws/events.md 5.5）。
+ */
+import { http, type PageQuery, type PageResult } from './request'
+
+/* -------------------------------------------------------------------------- */
+/* 类型定义                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** 输入方式 */
+export type InputType = 'text' | 'voice'
+
+/** 命令模式：plan（先出计划待确认）/ goal（目标直达） */
+export type CommandMode = 'plan' | 'goal'
+
+/** 任务附件（契约字段同时保留 path 与 id，待确认，见 java-api.yaml Attachment） */
+export interface Attachment {
+  type: string
+  path?: string | null
+  id?: number | null
+}
+
+/** POST /api/v1/tasks 请求体 */
+export interface TaskCreateRequest {
+  agent_id: number
+  input_text: string
+  input_type: InputType
+  command_mode: CommandMode
+  workspace_path: string
+  attachments?: Attachment[] | null
+}
+
+/** 创建任务响应 data */
+export interface TaskCreateData {
+  task_id: number
+  status: string
+  created_at: string
+}
+
+/** 任务步骤（文档 7.8 steps 项） */
+export interface TaskStep {
+  id: number
+  step_order: number
+  description: string
+  tool_used: string
+  status: string
+  duration_ms: number
+}
+
+/** 任务详情（文档 7.8） */
+export interface TaskDetail {
+  id: number
+  agent_id: number
+  title: string
+  input_text: string
+  input_type: InputType | string
+  command_mode: CommandMode | string
+  status: string
+  workspace_path: string
+  attachments: Attachment[] | null
+  result_summary: string | null
+  error_message: string | null
+  retry_count: number
+  parent_task_id: number | null
+  started_at: string | null
+  completed_at: string | null
+  steps: TaskStep[]
+}
+
+/**
+ * 任务列表项。
+ * TODO(联调核对)：java-api.yaml 对 `GET /api/v1/tasks` 的响应 data 标注了「列表项字段未定义」，
+ * 此处先按 TaskDetail 的可选子集声明，待契约补齐后回填（勿凭猜测写死字段）。
+ */
+export type TaskListItem = Partial<Omit<TaskDetail, 'steps'>> & { id: number }
+
+/** GET /api/v1/tasks 查询参数 */
+export interface TaskListQuery extends PageQuery {
+  agent_id?: number
+  /** created / running / waiting_input / done / failed */
+  status?: string
+}
+
+/** POST /api/v1/tasks/{task_id}/confirm 请求体（plan 模式计划确认） */
+export interface TaskConfirmRequest {
+  /** true=确认执行, false=取消 */
+  confirmed: boolean
+  /** 用户修改后的步骤列表（可选）。TODO(联调核对)：步骤项字段契约未定义，暂用通用对象。 */
+  modified_steps?: Record<string, unknown>[] | null
+}
+
+/** POST /api/v1/tasks/{task_id}/input 请求体（等待输入时用户回复） */
+export interface TaskInputRequest {
+  content: string
+  input_type: InputType
+}
+
+/** 对话消息附加信息 */
+export interface ConversationMetadata {
+  tool_name?: string
+  tool_input?: Record<string, unknown> | null
+  tool_output?: Record<string, unknown> | null
+  latency_ms?: number
+  [key: string]: unknown
+}
+
+/** 对话消息 */
+export interface ConversationMessage {
+  id: number
+  task_id: number | null
+  /** user / assistant / system / tool */
+  role: string
+  content: string
+  created_at: string
+  metadata?: ConversationMetadata
+}
+
+/* -------------------------------------------------------------------------- */
+/* 任务接口                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** 获取任务列表 */
+export function listTasks(query: TaskListQuery = {}): Promise<PageResult<TaskListItem>> {
+  return http.get<PageResult<TaskListItem>>('/api/v1/tasks', { ...query })
+}
+
+/** 创建任务 */
+export function createTask(payload: TaskCreateRequest): Promise<TaskCreateData> {
+  return http.post<TaskCreateData>('/api/v1/tasks', payload)
+}
+
+/** 获取任务详情（含步骤列表） */
+export function getTask(task_id: number): Promise<TaskDetail> {
+  return http.get<TaskDetail>(`/api/v1/tasks/${task_id}`)
+}
+
+/** 启动任务执行（Java 转发 Python 执行） */
+export function executeTask(task_id: number): Promise<null> {
+  return http.post<null>(`/api/v1/tasks/${task_id}/execute`)
+}
+
+/** 确认 / 取消计划（plan 模式） */
+export function confirmTaskPlan(task_id: number, payload: TaskConfirmRequest): Promise<null> {
+  return http.post<null>(`/api/v1/tasks/${task_id}/confirm`, payload)
+}
+
+/** 停止任务 */
+export function stopTask(task_id: number): Promise<null> {
+  return http.post<null>(`/api/v1/tasks/${task_id}/stop`)
+}
+
+/** 重试任务 */
+export function retryTask(task_id: number): Promise<null> {
+  return http.post<null>(`/api/v1/tasks/${task_id}/retry`)
+}
+
+/** 提交用户输入回复（Agent 等待输入时） */
+export function submitTaskInput(task_id: number, payload: TaskInputRequest): Promise<null> {
+  return http.post<null>(`/api/v1/tasks/${task_id}/input`, payload)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 对话接口                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** 获取指定 Agent 的历史对话（分页） */
+export function listConversations(
+  agent_id: number,
+  query: PageQuery = {}
+): Promise<PageResult<ConversationMessage>> {
+  return http.get<PageResult<ConversationMessage>>(
+    `/api/v1/agents/${agent_id}/conversations`,
+    { ...query }
+  )
+}

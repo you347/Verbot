@@ -1,0 +1,133 @@
+# ============================================================================
+# Verbot Java 后端 —— 主配置（application.yml）
+# ----------------------------------------------------------------------------
+# 用途     ：Spring Boot 4.0.8 后端服务（端口 8080，HTTP REST only）的公共配置
+# 依据契约 ：scaffold_spec.md §1 端口/§3 命名规范/§4 响应与错误码/§10 安全基线
+#            contracts/openapi/java-api.yaml（对外接口）
+# 覆盖关系 ：application-dev.yml 中的同名项会覆盖本文件（dev 为默认激活 profile）
+# ----------------------------------------------------------------------------
+# 【安全基线】所有密钥一律从环境变量读取（${ENV:default} 语法），禁止硬编码真实密钥。
+#             `.env` 不入库；本文件仅承载本地开发可用的公开默认值。
+# ============================================================================
+
+server:
+  port: 8080
+  # 仅 HTTP REST，不启用任何 WebSocket 端点（WebSocket 唯一入口在 Python :8000）
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: verbot-backend
+  profiles:
+    # 默认激活 dev；生产环境以 -Dspring.profiles.active=prod 覆盖
+    active: dev
+
+  # ---------------------------------------------------------------------------
+  # Jackson：全局 snake_case（Java 实体字段保持 camelCase，由 Jackson 负责对外映射）
+  # Spring Boot 4 默认使用 Jackson 3（tools.jackson），本配置项与 Jackson 版本无关。
+  # ---------------------------------------------------------------------------
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: non_null
+    time-zone: Asia/Shanghai
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+
+  # ---------------------------------------------------------------------------
+  # 数据源（MySQL 8.0，Docker；库名 verbot，see scripts/docker-compose.yml）
+  # detail 见 application-dev.yml
+  # ---------------------------------------------------------------------------
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  data:
+    redis:
+      # Java 只读 Redis 中的 Agent 实时状态（写入归 Python）
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      database: ${REDIS_DATABASE:0}
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 1
+
+  # 上传/请求体大小上限（产出文件回调等场景）
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+# ============================================================================
+# MyBatis-Plus
+# ============================================================================
+mybatis-plus:
+  configuration:
+    # 数据库列名 snake_case <-> Java 字段 camelCase 自动映射
+    map-underscore-to-camel-case: true
+    # 开发期打印 SQL；生产应关闭（见 application-dev.yml）
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      # 逻辑删除未在全局启用：各表软删字段语义不同（users.is_deleted / outputs.is_deleted 等）
+      # 由各模块显式处理，避免误伤 agent_configs 回收站逻辑。
+  mapper-locations: classpath*:mapper/**/*.xml
+
+# ============================================================================
+# Sa-Token：用户侧认证（Authorization: Bearer <JWT>）
+# ----------------------------------------------------------------------------
+# 与 Python -> Java 回调的 X-Internal-Key 通道彻底分离（ADR R1 / D1）
+# ============================================================================
+sa-token:
+  token-name: Authorization
+  token-prefix: Bearer
+  # Token 有效期 2 小时（契约 java-api.yaml：expires_in = 7200 秒）
+  timeout: 7200
+  # 最低活跃频率，-1 表示不限制
+  active-timeout: -1
+  # 允许同一账号多端登录
+  is-concurrent: true
+  is-share: false
+  token-style: uuid
+  # 仅从请求头读取 Token，不读取 Cookie
+  is-read-cookie: false
+  is-read-header: true
+  is-log: false
+
+# ============================================================================
+# Verbot 自定义配置
+# ============================================================================
+verbot:
+  # Python -> Java 回调共享密钥（X-Internal-Key）。
+  # 必须由环境变量注入；留空时 InternalKeyInterceptor 会拒绝所有回调请求（安全优先）。
+  internal-key: ${VERBOT_INTERNAL_KEY:}
+  cors:
+    # 前端开发服务器地址（仅放行该来源，见 scaffold_spec.md §1）
+    allowed-origins: http://localhost:5173
+  # Java -> Python 内部接口基址（P1 联调时使用）
+  python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
+
+# ============================================================================
+# SpringDoc OpenAPI
+# ============================================================================
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+  default-produces-media-type: application/json
+
+logging:
+  level:
+    root: info
+    com.verbot: info

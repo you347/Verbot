@@ -1,0 +1,25 @@
+"""routers 包：Verbot Python 服务的全部 HTTP / WebSocket 路由。
+
+子模块
+------
+- ``internal``  Java → Python 内部接口（/api/v1/**，X-Internal-Key 鉴权）
+- ``voice``     桌面语音助手语音识别 / 合成接口（TODO(P1)：dashscope WebSocket 实现）
+- ``ws``        唯一 WebSocket 端点 ``/ws/agent_status``（token + Origin 校验 + 30s 心跳）
+
+边界：业务表只有 Java 能写，Python 仅直连 ``agent_memories`` / ``memory_vectors``，
+其余经 ``/api/v1/callback/**`` 回调 Java 落库（scaffold_spec.md §1 铁律 1）。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from app.routers import internal, voice, ws
+
+#: HTTP 路由（供 app/main.py 注册）；WebSocket 路由由 ws.router 单独注册。
+http_routers: tuple[APIRouter, ...] = (internal.router, voice.router)
+
+#: WebSocket 路由
+websocket_routers: tuple[APIRouter, ...] = (ws.router,)
+
+__all__ = ["http_routers", "internal", "voice", "websocket_routers", "ws"]

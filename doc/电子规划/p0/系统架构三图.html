@@ -134,12 +134,12 @@ tr:nth-child(even){background:#1a1a2e}
 <rect x="345" y="295" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
 <text x="402" y="310" text-anchor="middle" fill="#c084f1" font-size="9">LLM API调用</text>
 <rect x="345" y="322" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
-<text x="402" y="337" text-anchor="middle" fill="#c084f1" font-size="9">DeepSeek/Qwen/Claude</text>
+<text x="402" y="337" text-anchor="middle" fill="#c084f1" font-size="9">阿里云百炼 LLM</text>
 <!-- Python模块：语音 -->
 <rect x="345" y="349" width="115" height="22" rx="4" fill="#6f42c130" stroke="#6f42c1"></rect>
-<text x="402" y="364" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">ASR(whisper)</text>
+<text x="402" y="364" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">ASR(百炼云端)</text>
 <rect x="345" y="376" width="115" height="22" rx="4" fill="#6f42c130" stroke="#6f42c1"></rect>
-<text x="402" y="391" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">TTS(edge-tts)</text>
+<text x="402" y="391" text-anchor="middle" fill="#c084f1" font-size="9" font-weight="bold">TTS(百炼云端)</text>
 <rect x="345" y="403" width="115" height="22" rx="4" fill="#6f42c120" stroke="#6f42c155"></rect>
 <text x="402" y="418" text-anchor="middle" fill="#c084f1" font-size="9">唤醒词检测</text>
 <!-- Python模块：工具 -->
@@ -180,8 +180,8 @@ tr:nth-child(even){background:#1a1a2e}
 <!-- 外部LLM -->
 <rect x="860" y="310" width="130" height="65" rx="8" fill="none" stroke="#888" stroke-width="1.5" stroke-dasharray="5,3"></rect>
 <text x="925" y="330" text-anchor="middle" fill="#888" font-size="11" font-weight="bold">外部LLM API</text>
-<text x="925" y="346" text-anchor="middle" fill="#888" font-size="9">DeepSeek / Qwen</text>
-<text x="925" y="360" text-anchor="middle" fill="#888" font-size="9">Claude</text>
+<text x="925" y="346" text-anchor="middle" fill="#888" font-size="9">阿里云百炼</text>
+<text x="925" y="360" text-anchor="middle" fill="#888" font-size="9">(DashScope)</text>
 <text x="925" y="374" text-anchor="middle" fill="#888" font-size="8">HTTPS:443 需联网</text>
 <line x1="840" y1="340" x2="860" y2="340" stroke="#888" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#m1d)"></line>
 <text x="850" y="333" fill="#888" font-size="8">HTTPS</text>
@@ -330,7 +330,7 @@ tr:nth-child(even){background:#1a1a2e}
 <text x="295" y="280" fill="#1dd1a1" font-size="10" font-weight="bold">Y</text>
 <rect x="200" y="285" width="160" height="40" rx="6" fill="#48dbfb18" stroke="#48dbfb" stroke-width="1.5"></rect>
 <text x="280" y="303" text-anchor="middle" fill="#48dbfb" font-size="11" font-weight="bold">ASR语音识别</text>
-<text x="280" y="318" text-anchor="middle" fill="#888" font-size="9">faster-whisper large-v3</text>
+<text x="280" y="318" text-anchor="middle" fill="#888" font-size="9">百炼 ASR 实时流式（云端）</text>
 
 <line x1="280" y1="325" x2="280" y2="345" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
 <polygon points="280,345 370,375 280,405 190,375" fill="#feca5730" stroke="#feca57" stroke-width="1.5"></polygon>
@@ -502,7 +502,7 @@ tr:nth-child(even){background:#1a1a2e}
 <line x1="280" y1="1210" x2="280" y2="1230" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
 <rect x="200" y="1230" width="160" height="40" rx="6" fill="#1dd1a118" stroke="#1dd1a1" stroke-width="1.5"></rect>
 <text x="280" y="1248" text-anchor="middle" fill="#1dd1a1" font-size="11" font-weight="bold">🔊 TTS语音播报</text>
-<text x="280" y="1263" text-anchor="middle" fill="#888" font-size="9">edge-tts → MQTT → ESP32喇叭</text>
+<text x="280" y="1263" text-anchor="middle" fill="#888" font-size="9">百炼 TTS（云端）→ MQTT → ESP32喇叭</text>
 
 <!-- 最终输出 -->
 <line x1="280" y1="1270" x2="280" y2="1290" stroke="#666" stroke-width="1.5" marker-end="url(#m2)"></line>
@@ -624,9 +624,9 @@ tr:nth-child(even){background:#1a1a2e}
 
 <rect x="310" y="290" width="200" height="65" rx="8" fill="#6f42c118" stroke="#6f42c188" stroke-width="1.5" opacity="0.6"></rect>
 <text x="410" y="310" text-anchor="middle" fill="#c084f1" font-size="11" font-weight="bold">faster-whisper</text>
-<text x="410" y="325" text-anchor="middle" fill="#888" font-size="9">本地模型 large-v3</text>
-<text x="410" y="340" text-anchor="middle" fill="#888" font-size="9">ASR语音识别</text>
-<text x="410" y="352" text-anchor="middle" fill="#888" font-size="8">~1.5GB 首次下载</text>
+<text x="410" y="325" text-anchor="middle" fill="#888" font-size="9">本地 ASR 兜底 base</text>
+<text x="410" y="340" text-anchor="middle" fill="#888" font-size="9">云端不可用时降级</text>
+<text x="410" y="352" text-anchor="middle" fill="#888" font-size="8">ASR_FALLBACK_ENABLED（默认关）</text>
 
 <rect x="560" y="290" width="200" height="65" rx="8" fill="#6f42c118" stroke="#6f42c188" stroke-width="1.5" opacity="0.6"></rect>
 <text x="660" y="310" text-anchor="middle" fill="#c084f1" font-size="11" font-weight="bold">Playwright</text>
@@ -700,7 +700,7 @@ tr:nth-child(even){background:#1a1a2e}
 <!-- 外部云服务 -->
 <rect x="30" y="900" width="800" height="40" rx="8" fill="none" stroke="#888" stroke-width="1.5" stroke-dasharray="6,4"></rect>
 <text x="430" y="918" text-anchor="middle" fill="#888" font-size="10" font-weight="bold">☁️ 外部云服务</text>
-<text x="430" y="933" text-anchor="middle" fill="#888" font-size="9">LLM API（DeepSeek/Qwen/Claude）HTTPS:443 需联网  ｜  edge-tts（微软TTS）HTTPS:443 需联网  ｜  Python AI层通过HTTPS调用</text>
+<text x="430" y="933" text-anchor="middle" fill="#888" font-size="9">阿里云百炼 DashScope（LLM + ASR + TTS）HTTPS/WSS 需联网  ｜  Python AI层通过 HTTPS/WebSocket 调用  ｜  Key 从环境变量读取</text>
 </svg>
 </div>
 </div>
@@ -723,7 +723,8 @@ tr:nth-child(even){background:#1a1a2e}
 <tr><td>9</td><td>LLM Prompt注入</td><td>Python AI层</td><td>用户输入或网页内容含恶意指令操控Agent</td><td>系统提示词约束+输入输出过滤+工具调用前二次确认</td><td>🟡中</td><td>P1/P4</td></tr>
 <tr><td>10</td><td>ESP32 WiFi安全</td><td>ESP32→Mosquitto</td><td>WiFi密码弱或MQTT明文传输</td><td>WiFi WPA2+MQTT TLS(可选)+禁止匿名</td><td>🟡中</td><td>P4</td></tr>
 <tr><td>11</td><td>Docker逃逸</td><td>Docker容器</td><td>Agent通过容器漏洞访问宿主</td><td>非root运行+无privileged模式+资源限制(cpu/mem)</td><td>🟢低</td><td>P2</td></tr>
-<tr><td>12</td><td>edge-tts隐私</td><td>Python→微软服务器</td><td>TTS内容经过微软服务器可能被记录</td><td>敏感内容不播报+后续可换本地TTS(VITS)</td><td>🟢低</td><td>P1</td></tr>
+<tr><td>12</td><td>云端语音隐私</td><td>Python→阿里云百炼</td><td>ASR 音频与 TTS 文本经过云端可能被记录</td><td>敏感内容不送云端（可切本地 faster-whisper 兜底）；脱敏后再播报</td><td>🟡中</td><td>P1</td></tr>
+<tr><td>13</td><td>DASHSCOPE_API_KEY 泄漏</td><td>Python→环境变量</td><td>密钥误提交进版本库导致被盗刷</td><td>只从环境变量读取 + <code>.env</code> 入 <code>.gitignore</code> + 提交前复核 <code>git status</code></td><td>🟡中</td><td>P0</td></tr>
 </tbody></table>
 </div>
 

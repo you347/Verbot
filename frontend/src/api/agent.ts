@@ -1,0 +1,198 @@
+/**
+ * 本文件用途：Agent 管理与 Skill（只读）的 HTTP 接口封装。
+ * 依据契约：contracts/openapi/java-api.yaml（第五节 agent / 第六节 skill）
+ * 主要责任：Agent CRUD、启停、回收站、实时状态全量拉取（Redis 快照），以及内置 Skill 只读查询。
+ * 说明：`GET /api/v1/agents/status` 是 WebSocket 重连后的「全量恢复」数据源
+ *       （contracts/ws/events.md 第 6 节，Java 直连 Redis，不经过 Python）。
+ */
+import { http, type PageQuery, type PageResult } from './request'
+
+/* -------------------------------------------------------------------------- */
+/* 类型定义                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** Agent 实时/持久状态枚举（events.md 5.1 与 java-api.yaml AgentListItem.status 一致） */
+export type AgentStatus = 'idle' | 'running' | 'waiting_input' | 'error' | 'done'
+
+/** Agent 绑定的 Skill 简要信息 */
+export interface AgentSkillRef {
+  id: number
+  skill_code: string
+  name: string
+}
+
+/** Agent 列表项（文档 5.1） */
+export interface AgentListItem {
+  id: number
+  name: string
+  role_description: string
+  status: AgentStatus | string
+  last_run_at: string | null
+  is_deleted: boolean
+  memory_enabled: boolean
+  created_at: string
+}
+
+/** 回收站 Agent 列表项（含回收站清除倒计时） */
+export interface TrashAgentItem extends AgentListItem {
+  /** 回收站自动清除时间（NOW()+2 天） */
+  expire_at: string
+}
+
+/** Agent 完整配置（文档 5.2） */
+export interface AgentDetail {
+  id: number
+  name: string
+  role_description: string
+  system_prompt: string
+  api_key_id: number
+  api_key_alias: string
+  model_name: string
+  max_turns: number
+  memory_enabled: boolean
+  temperature: number
+  workspace_path: string
+  status: AgentStatus | string
+  last_run_at: string | null
+  is_deleted: boolean
+  expire_at: string | null
+  skills: AgentSkillRef[]
+  task_count: number
+  created_at: string
+}
+
+/** 创建 Agent 请求体（name/role_description/system_prompt/api_key_id 必填） */
+export interface AgentCreateRequest {
+  name: string
+  role_description: string
+  system_prompt: string
+  api_key_id: number
+  model_name?: string
+  max_turns?: number
+  memory_enabled?: boolean
+  temperature?: number
+  workspace_path?: string
+  skill_ids?: number[]
+}
+
+/** 更新 Agent 请求体（全部可选，部分更新；Agent 运行中需重启生效） */
+export type AgentUpdateRequest = Partial<AgentCreateRequest>
+
+/** 删除 Agent 响应 data */
+export interface AgentDeleteData {
+  expire_at: string
+}
+
+/** GET /api/v1/agents 查询参数 */
+export interface AgentListQuery extends PageQuery {
+  status?: string
+  /** 是否包含回收站 Agent，默认 false */
+  include_deleted?: boolean
+}
+
+/** Agent 实时状态项（数据源为 Redis，亦为 WebSocket agent_status 的 HTTP 快照） */
+export interface AgentRealtimeStatus {
+  agent_id: number
+  name: string
+  status: AgentStatus | string
+  /** 当前任务 ID，无则为 null */
+  task_id: number | null
+  /** 任务进度百分比 0-100 */
+  progress: number
+  message: string
+}
+
+/** GET /api/v1/agents/status 响应 data */
+export interface AgentStatusData {
+  agents: AgentRealtimeStatus[]
+}
+
+/** Skill 列表项（内置 Skill，只读） */
+export interface SkillListItem {
+  id: number
+  skill_code: string
+  name: string
+  description: string
+  /** 开放阶段，如 P0 */
+  phase: string
+  is_active: boolean
+}
+
+/** Skill 详情（含参数定义） */
+export interface SkillDetail extends SkillListItem {
+  /** 参数定义：键为参数名，值为类型字符串 */
+  parameters: Record<string, string>
+}
+
+/* -------------------------------------------------------------------------- */
+/* Agent 接口                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/** 获取当前用户 Agent 列表（默认不含回收站） */
+export function listAgents(query: AgentListQuery = {}): Promise<PageResult<AgentListItem>> {
+  return http.get<PageResult<AgentListItem>>('/api/v1/agents', { ...query })
+}
+
+/** 获取 Agent 完整配置 */
+export function getAgent(agent_id: number): Promise<AgentDetail> {
+  return http.get<AgentDetail>(`/api/v1/agents/${agent_id}`)
+}
+
+/** 创建 Agent */
+export function createAgent(payload: AgentCreateRequest): Promise<null> {
+  return http.post<null>('/api/v1/agents', payload)
+}
+
+/** 更新 Agent 配置（部分更新） */
+export function updateAgent(agent_id: number, payload: AgentUpdateRequest): Promise<null> {
+  return http.put<null>(`/api/v1/agents/${agent_id}`, payload)
+}
+
+/** 删除 Agent（软删除，进入回收站宽限期 2 天） */
+export function deleteAgent(agent_id: number): Promise<AgentDeleteData> {
+  return http.delete<AgentDeleteData>(`/api/v1/agents/${agent_id}`)
+}
+
+/** 从回收站恢复 Agent */
+export function restoreAgent(agent_id: number): Promise<null> {
+  return http.post<null>(`/api/v1/agents/${agent_id}/restore`)
+}
+
+/** 获取回收站 Agent 列表 */
+export function listTrashAgents(
+  query: PageQuery = {}
+): Promise<PageResult<TrashAgentItem>> {
+  return http.get<PageResult<TrashAgentItem>>('/api/v1/agents/trash', { ...query })
+}
+
+/** 启动 Agent */
+export function startAgent(agent_id: number): Promise<null> {
+  return http.post<null>(`/api/v1/agents/${agent_id}/start`)
+}
+
+/** 停止 Agent */
+export function stopAgent(agent_id: number): Promise<null> {
+  return http.post<null>(`/api/v1/agents/${agent_id}/stop`)
+}
+
+/**
+ * 拉取全部 Agent 实时状态（全量恢复）。
+ * 用途：WebSocket 断线重连成功后调用，避免断线期间状态遗漏（events.md 第 6 节）。
+ */
+export function getAgentsStatus(): Promise<AgentStatusData> {
+  return http.get<AgentStatusData>('/api/v1/agents/status')
+}
+
+/* -------------------------------------------------------------------------- */
+/* Skill 接口（只读）                                                         */
+/* -------------------------------------------------------------------------- */
+
+/** 获取内置 Skill 列表 */
+export function listSkills(): Promise<SkillListItem[]> {
+  return http.get<SkillListItem[]>('/api/v1/skills')
+}
+
+/** 获取 Skill 详情（含参数说明） */
+export function getSkill(skill_id: number): Promise<SkillDetail> {
+  return http.get<SkillDetail>(`/api/v1/skills/${skill_id}`)
+}

@@ -89,7 +89,7 @@ MQTT 用于 Python(FastAPI) 与 ESP32 硬件终端之间的通信。Mosquitto 2.
   "agents": [
     {
       "agent_id": 1,
-      "name": "DeepSeek助手",
+      "name": "百炼助手",
       "status": "running",
       "task_name": "搜索财务报告",
       "progress": 65

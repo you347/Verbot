@@ -1,0 +1,115 @@
+/**
+ * 本文件用途：全局基础样式（引入设计令牌、重置默认样式、提供通用布局工具类）。
+ * 依据契约：scaffold_spec.md 第 0 / 9 节（桌面端应用界面）
+ * 主要责任：统一字体、背景、卡片与滚动条表现，避免各页面重复样式。
+ */
+
+@import './variables.css';
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--verbot-color-text);
+  background-color: var(--verbot-color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--verbot-color-primary);
+  text-decoration: none;
+}
+
+/* ---------- 通用页面骨架 ---------- */
+.verbot-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--verbot-space-lg);
+  padding: var(--verbot-space-lg);
+  min-height: 100%;
+}
+
+.verbot-page__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--verbot-space-md);
+  flex-wrap: wrap;
+}
+
+.verbot-page__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.verbot-page__subtitle {
+  margin: var(--verbot-space-xs) 0 0;
+  color: var(--verbot-color-text-secondary);
+  font-size: 13px;
+}
+
+.verbot-page__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--verbot-space-sm);
+}
+
+/* ---------- 卡片 ---------- */
+.verbot-card {
+  background: var(--verbot-color-surface);
+  border: 1px solid var(--verbot-color-border);
+  border-radius: var(--verbot-radius-md);
+  box-shadow: var(--verbot-shadow-card);
+  padding: var(--verbot-space-md);
+}
+
+/* ---------- 空态 / 占位提示 ---------- */
+.verbot-empty {
+  padding: var(--verbot-space-xl) var(--verbot-space-md);
+  text-align: center;
+  color: var(--verbot-color-text-secondary);
+}
+
+.verbot-todo {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: var(--verbot-radius-sm);
+  background: var(--verbot-color-primary-soft);
+  color: var(--verbot-color-primary-dark);
+  font-size: 12px;
+}
+
+/* ---------- 网格 ---------- */
+.verbot-grid {
+  display: grid;
+  gap: var(--verbot-space-md);
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c7ccd8;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #aab1c0;
+}

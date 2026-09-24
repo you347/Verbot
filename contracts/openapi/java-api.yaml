@@ -2096,7 +2096,7 @@ components:
           description: API Key ID
         provider:
           type: string
-          description: "提供商: deepseek/qwen/claude"
+          description: "提供商: bailian/qwen/deepseek/claude（P0 默认 bailian 阿里云百炼）"
         alias:
           type: string
           description: 自定义别名
@@ -2105,7 +2105,7 @@ components:
           description: Key 掩码（如 sk-***xyz）
         model_name:
           type: string
-          description: 默认模型名（如 deepseek-chat）
+          description: 默认模型名（如 qwen3.8-flash）
         base_url:
           type: string
           nullable: true
@@ -2139,7 +2139,7 @@ components:
       properties:
         provider:
           type: string
-          description: "提供商: deepseek/qwen/claude"
+          description: "提供商: bailian/qwen/deepseek/claude（P0 默认 bailian 阿里云百炼）"
         alias:
           type: string
           description: 自定义别名
@@ -2148,7 +2148,7 @@ components:
           description: API Key 明文（Java 端 AES-256 加密后存储）
         model_name:
           type: string
-          description: "默认模型名: deepseek-chat 等"
+          description: "默认模型名: qwen3.8-flash 等"
         base_url:
           type: string
           nullable: true

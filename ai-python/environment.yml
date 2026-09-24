@@ -5,7 +5,7 @@ name: verbot
 #
 # 包来源原则：
 #   1. 优先 conda-forge（含 Python 解释器与原生依赖）
-#   2. 仅 PyPI 有 wheel 的包走同环境内的 pip（faster-whisper 等）
+#   2. 仅 PyPI 有 wheel 的包走同环境内的 pip（dashscope、chromadb 等）
 #      注意：conda install 必须全部写在前面，pip 段必须放在最后
 channels:
   - conda-forge
@@ -32,9 +32,6 @@ dependencies:
   - langchain
   - langchain-openai
 
-  # ----- 语音合成（conda-forge 有现成包） -----
-  - edge-tts
-
   # ----- 数据层 -----
   - sqlalchemy
   - pymysql
@@ -46,11 +43,15 @@ dependencies:
 
   # ----- 仅 PyPI 可用，走同环境 pip -----
   - pip:
+      - openai                # 百炼 OpenAI 兼容接口底层 SDK（langchain-openai 依赖它）
+      - dashscope             # 百炼原生 SDK：实时语音识别与语音合成均走 WebSocket，必须用它
       - redis
       - chromadb
-      - faster-whisper>=1.0
       - langchain-sandbox
       - playwright
+      - faster-whisper>=1.0   # 本地 ASR 断网兜底（由 ASR_FALLBACK_ENABLED 控制启用）
+      # 已改用百炼 TTS，确需 edge-tts 时取消注释并重建环境：
+      # - edge-tts            # 微软在线 TTS
 
 variables:
   # 避免 Windows 下中文路径与编码问题

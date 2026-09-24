@@ -1,0 +1,111 @@
+package com.verbot.callback.controller;
+
+import com.verbot.callback.dto.CallbackConversationRequest;
+import com.verbot.callback.dto.CallbackMemoryRequest;
+import com.verbot.callback.dto.CallbackNotificationRequest;
+import com.verbot.callback.dto.CallbackOutputRequest;
+import com.verbot.callback.service.CallbackService;
+import com.verbot.common.api.ApiResponse;
+
+import jakarta.validation.Valid;
+
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+/**
+ * Python -> Java 回调统一入口（tag: callback，共 6 个）。
+ *
+ * <p>用途：接收 Python 侧回调，由 Java 落库（业务表只有 Java 能写）。</p>
+ *
+ * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十五节；
+ * 全部挂载于 {@code /api/v1/callback/**}，由 X-Internal-Key 拦截器鉴权，与用户侧 JWT 通道分离。</p>
+ *
+ * <p>调用方向：{@code Python(:8000) --HTTP + X-Internal-Key--> Java(:8080)}。</p>
+ *
+ * <p>鉴权说明：本模块不走 Sa-Token；请求头 {@code X-Internal-Key} 必须与环境变量
+ * {@code VERBOT_INTERNAL_KEY} 一致，否则直接 401（见 InternalKeyInterceptor）。</p>
+ */
+@RestController
+@RequestMapping("/api/v1/callback")
+public class CallbackController {
+
+    private final CallbackService callbackService;
+
+    public CallbackController(CallbackService callbackService) {
+        this.callbackService = callbackService;
+    }
+
+    /**
+     * 回调任务状态（写入表 {@code tasks}）。
+     *
+     * <p>{@code PUT /api/v1/callback/tasks/{task_id}/status}；请求体 schema 契约未定义，暂以 Map 承接。</p>
+     */
+    @PutMapping("/tasks/{task_id}/status")
+    public ApiResponse<Void> callbackTaskStatus(@PathVariable("task_id") Long taskId,
+                                                @RequestBody(required = false) Map<String, Object> body) {
+        callbackService.callbackTaskStatus(taskId, body);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调任务步骤（写入表 {@code task_steps}）。
+     *
+     * <p>{@code POST /api/v1/callback/tasks/{task_id}/steps}；请求体 schema 契约未定义，暂以 Map 承接。</p>
+     */
+    @PostMapping("/tasks/{task_id}/steps")
+    public ApiResponse<Void> callbackTaskStep(@PathVariable("task_id") Long taskId,
+                                              @RequestBody(required = false) Map<String, Object> body) {
+        callbackService.callbackTaskStep(taskId, body);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调对话日志（写入表 {@code conversation_logs}）。
+     *
+     * <p>{@code POST /api/v1/callback/conversations}</p>
+     */
+    @PostMapping("/conversations")
+    public ApiResponse<Void> callbackConversation(@Valid @RequestBody CallbackConversationRequest request) {
+        callbackService.callbackConversation(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调产出文件（写入表 {@code outputs}）。
+     *
+     * <p>{@code POST /api/v1/callback/outputs}</p>
+     */
+    @PostMapping("/outputs")
+    public ApiResponse<Void> callbackOutput(@Valid @RequestBody CallbackOutputRequest request) {
+        callbackService.callbackOutput(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调发送通知（写入表 {@code notifications}）。
+     *
+     * <p>{@code POST /api/v1/callback/notifications}</p>
+     */
+    @PostMapping("/notifications")
+    public ApiResponse<Void> callbackNotification(@Valid @RequestBody CallbackNotificationRequest request) {
+        callbackService.callbackNotification(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调全局记忆（写入表 {@code global_memories}）。
+     *
+     * <p>{@code POST /api/v1/callback/memories}</p>
+     */
+    @PostMapping("/memories")
+    public ApiResponse<Void> callbackMemory(@Valid @RequestBody CallbackMemoryRequest request) {
+        callbackService.callbackMemory(request);
+        return ApiResponse.ok();
+    }
+}

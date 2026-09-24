@@ -1,11 +1,12 @@
 -- ============================================================================
 -- Verbot 数据库结构初始化脚本（schema.sql）
 -- ----------------------------------------------------------------------------
--- 用途   ：创建 Verbot 项目 MySQL 库 `verbot` 及其全部 16 张业务表（含索引与外键）
+-- 用途   ：创建 Verbot 项目 MySQL 库 `verbot` 及其全部 17 张业务表（含索引与外键）
 -- 依据   ：doc/电子规划/p0/数据库设计.html（权威文档：字段定义 / 索引策略 / Redis 键设计）
 --          doc/架构决策记录.md「六、数据归属」「七、命名规范（D5）」
+--          doc/电子规划/p0/API接口文档.docx 第二节「认证」（手机号+验证码注册/登录/重置）
 -- 数据库 ：MySQL 8.0+ / InnoDB / utf8mb4 / utf8mb4_unicode_ci
--- 生成日期：2026-09-22
+-- 生成日期：2026-09-22（2026-09-24 增补手机号认证与验证码表）
 -- ----------------------------------------------------------------------------
 -- 【重要提醒】
 --   本文件是「初始化脚本」，每张表建表前都会执行 DROP TABLE IF EXISTS，
@@ -37,28 +38,65 @@ USE verbot;
 
 
 -- ============================================================================
--- 一、业务域表（users / api_keys / user_settings）
+-- 一、业务域表（users / verification_codes / api_keys / user_settings）
 --     注：outputs、notifications 虽属业务域，但依赖 agent_configs 与 tasks，
 --         为保证「被引用表先建」，统一放到「三、Agent 运行域」之后创建。
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
 -- 1. users — 用户表
+--     认证方式（API接口文档 第二节）：账号+密码 / 手机号+短信验证码 / 邮箱+邮箱验证码
+--     注册必填：username + password + phone + phone_code
+--     注册可选：email（推荐绑定，可跳过，后续在设置页 bind-email 补绑）
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS users;
 CREATE TABLE users (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID，主键',
-  username      VARCHAR(50)     NOT NULL COMMENT '用户名，唯一，用于登录',
-  password_hash VARCHAR(255)    NOT NULL COMMENT 'BCrypt 加密后的密码哈希',
-  email         VARCHAR(100)    DEFAULT NULL COMMENT '邮箱（可选）',
+  username      VARCHAR(50)     NOT NULL COMMENT '账号（类似昵称，3-50 字符，全局唯一）',
+  password_hash VARCHAR(255)    NOT NULL COMMENT 'BCrypt 加密后的密码哈希（cost=10，禁止明文/可逆加密存储）',
+  phone         VARCHAR(20)     NOT NULL COMMENT '手机号（注册必填，登录/找回密码凭证）。默认中国大陆 11 位；含国际区号时存 E.164 形态如 +8613800138000',
+  phone_code    VARCHAR(8)      DEFAULT '+86' COMMENT '手机号国际区号，默认 +86（中国大陆）',
+  phone_verified_at DATETIME    DEFAULT NULL COMMENT '手机号完成验证的时间（注册成功即写入）',
+  email         VARCHAR(100)    DEFAULT NULL COMMENT '邮箱（可选绑定，可用于登录与找回密码；未绑定时为 NULL）',
+  email_verified_at DATETIME    DEFAULT NULL COMMENT '邮箱完成验证的时间（bind-email 成功即写入）',
   avatar_url    VARCHAR(500)    DEFAULT NULL COMMENT '头像文件路径',
-  status        TINYINT         NOT NULL DEFAULT 1 COMMENT '账号状态：1=正常 0=禁用',
+  status        TINYINT         NOT NULL DEFAULT 1 COMMENT '账号状态：1=正常 0=禁用（管理员封禁，用户不可自解）',
+  is_deleted    TINYINT         NOT NULL DEFAULT 0 COMMENT '注销标记：1=已注销（软注销，注销后全部关联数据不可见）',
+  deleted_at    DATETIME        DEFAULT NULL COMMENT '注销时间（软注销起算，保留 30 天后由定时任务物理清除）',
   created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   last_login_at DATETIME        DEFAULT NULL COMMENT '最后登录时间',
   PRIMARY KEY (id),
-  UNIQUE KEY uk_users_username (username)
+  UNIQUE KEY uk_users_username (username),
+  UNIQUE KEY uk_users_phone (phone),
+  UNIQUE KEY uk_users_email (email),
+  KEY idx_users_is_deleted_deleted_at (is_deleted, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
+
+-- ----------------------------------------------------------------------------
+-- 1.1 verification_codes — 验证码表（短信 / 邮箱通用）
+--     支撑 /api/v1/auth/send-code 与注册、登录、重置密码、绑定邮箱四类校验流程
+--     安全约定：库中只存验证码的 SHA-256 摘要，不存明文；过期与使用状态双重校验
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS verification_codes;
+CREATE TABLE verification_codes (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '验证码记录ID，主键',
+  user_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联用户ID，外键→users.id（注册场景用户尚未创建，为 NULL）',
+  target      VARCHAR(120)    NOT NULL COMMENT '接收方：手机号或邮箱',
+  target_type VARCHAR(10)     NOT NULL COMMENT '接收方类型：phone/email',
+  scene       VARCHAR(20)     NOT NULL COMMENT '用途：register/login/reset_password/bind_email',
+  code_hash   CHAR(64)        NOT NULL COMMENT '验证码明文的 SHA-256 十六进制摘要（禁止存明文）',
+  expires_at  DATETIME        NOT NULL COMMENT '过期时间（签发后 5 分钟）',
+  used        TINYINT         NOT NULL DEFAULT 0 COMMENT '是否已使用：1=已核销（同一码不可复用）',
+  used_at     DATETIME        DEFAULT NULL COMMENT '核销时间',
+  attempts    TINYINT         NOT NULL DEFAULT 0 COMMENT '已校验失败次数（达到 5 次即作废，防暴力枚举）',
+  send_ip     VARCHAR(45)     DEFAULT NULL COMMENT '签发请求来源 IP（IPv4/IPv6），用于风控限流',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_verification_codes_target_scene (target, scene),
+  KEY idx_verification_codes_expires_at (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='验证码表（短信/邮箱通用）';
 
 -- ----------------------------------------------------------------------------
 -- 2. api_keys — API 密钥管理表
@@ -67,11 +105,11 @@ DROP TABLE IF EXISTS api_keys;
 CREATE TABLE api_keys (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '密钥ID，主键',
   user_id       BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
-  provider      VARCHAR(30)     NOT NULL COMMENT '模型提供商：deepseek/qwen/claude',
+  provider      VARCHAR(30)     NOT NULL COMMENT '模型提供商：bailian/qwen/deepseek/claude（P0 默认 bailian）',
   alias         VARCHAR(50)     NOT NULL COMMENT '用户自定义别名',
   encrypted_key VARCHAR(512)    NOT NULL COMMENT 'AES-256-GCM 加密后的 API Key 密文（密钥不落库）',
   key_mask      VARCHAR(20)     NOT NULL COMMENT '掩码显示用（如 sk-***xyz）',
-  model_name    VARCHAR(50)     NOT NULL COMMENT '默认模型名（如 deepseek-chat）',
+  model_name    VARCHAR(50)     NOT NULL COMMENT '默认模型名（如 qwen3.8-flash）',
   base_url      VARCHAR(200)    DEFAULT NULL COMMENT 'API 基础 URL（可选自定义）',
   is_active     TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用 0=禁用',
   created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -111,7 +149,7 @@ DROP TABLE IF EXISTS agent_configs;
 CREATE TABLE agent_configs (
   id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Agent ID，主键',
   user_id          BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
-  name             VARCHAR(50)     NOT NULL COMMENT 'Agent 名称（如"DeepSeek助手"）',
+  name             VARCHAR(50)     NOT NULL COMMENT 'Agent 名称（如"百炼助手"）',
   role_description VARCHAR(500)    NOT NULL COMMENT '身份职能描述',
   system_prompt    TEXT            NOT NULL COMMENT '系统提示词',
   api_key_id       BIGINT UNSIGNED NOT NULL COMMENT '绑定的 API Key ID，外键→api_keys.id',
@@ -398,6 +436,9 @@ CREATE TABLE system_logs (
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- 业务域
+ALTER TABLE verification_codes
+  ADD CONSTRAINT fk_verification_codes_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
 ALTER TABLE api_keys
   ADD CONSTRAINT fk_api_keys_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
 
@@ -486,10 +527,11 @@ ALTER TABLE system_logs
 
 
 -- ============================================================================
--- 八、本脚本创建的 MySQL 表清单（共 16 张）
+-- 九、本脚本创建的 MySQL 表清单（共 17 张）
 -- ============================================================================
---   业务域（5 张）
---     1.  users              用户表
+--   业务域（6 张）
+--     1.  users              用户表（手机号必填 + 邮箱可选；软注销：is_deleted + deleted_at）
+--     1.1 verification_codes 验证码表（短信/邮箱通用，注册/登录/重置密码/绑定邮箱）
 --     2.  api_keys           API 密钥管理表
 --     3.  user_settings      用户设置表（与 users 一对一）
 --     4.  outputs            产出文件表（软删除：is_deleted）
@@ -510,7 +552,7 @@ ALTER TABLE system_logs
 --   系统域（1 张）
 --     16. system_logs        系统日志表
 --   --------------------------------------------------------------
---   合计：16 张表；外键约束 27 个（ALTER TABLE 统一添加）；索引/唯一键 22 个。
+--   合计：17 张表；外键约束 28 个（ALTER TABLE 统一添加）；索引/唯一键若干（随表定义内联）。
 --
 --   数据库访问边界（依据 架构决策记录.md 六、数据归属）：
 --     - Java 直连：除 agent_memories、memory_vectors 之外的全部表
@@ -518,7 +560,7 @@ ALTER TABLE system_logs
 --     - Agent 实时状态不入 MySQL，仅 agent_configs.status 做启停持久化
 --
 -- ============================================================================
--- 九、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
+-- 十、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
 -- ============================================================================
 --   agent:status:{user_id}:{agent_id}    Hash    无 TTL      Agent 实时状态（status/task_id/progress/message）
 --   task:progress:{user_id}:{task_id}    Hash    任务结束删除 任务实时进度

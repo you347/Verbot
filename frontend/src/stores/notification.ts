@@ -1,0 +1,118 @@
+/**
+ * 本文件用途：消息中心与未读角标的全局状态。
+ * 依据契约：
+ *   - contracts/ws/events.md          —— notification 事件消费方（未读 +1）
+ *   - contracts/openapi/java-api.yaml —— 第十节 notification
+ * 主要责任：
+ *   1. 维护通知列表分页与未读计数（顶部角标 + 消息中心共用）；
+ *   2. 消费 WebSocket notification 事件，实时插入并累加未读数。
+ */
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import * as notificationApi from '@/api/notification'
+import type {
+  NotificationItem,
+  NotificationListQuery
+} from '@/api/notification'
+import type { PageResult } from '@/api/request'
+import type { NotificationEventData } from '@/ws/client'
+
+export const useNotificationStore = defineStore('notification', () => {
+  /* ---------------------------------- state --------------------------------- */
+  /** 通知列表 */
+  const notifications = ref<NotificationItem[]>([])
+  /** 未读数量（顶部角标） */
+  const unread_count = ref(0)
+  /** 列表分页信息 */
+  const pagination = ref({ page: 1, size: 20, total: 0 })
+  /** 加载态 */
+  const loading = ref(false)
+  /** 实时推送得到但尚未落库确认的通知计数（供调试观察） */
+  const pushed_count = ref(0)
+
+  /* --------------------------------- getters -------------------------------- */
+  const hasUnread = computed(() => unread_count.value > 0)
+  const highPriorityList = computed(() =>
+    notifications.value.filter((item) => item.priority === 'high' && !item.is_read)
+  )
+
+  /* --------------------------------- actions -------------------------------- */
+
+  /** 拉取通知列表 */
+  async function fetchNotifications(query: NotificationListQuery = {}): Promise<void> {
+    loading.value = true
+    try {
+      const result: PageResult<NotificationItem> = await notificationApi.listNotifications({
+        ...query,
+        page: query.page ?? pagination.value.page,
+        size: query.size ?? pagination.value.size
+      })
+      notifications.value = result.records
+      pagination.value = { page: result.page, size: result.size, total: result.total }
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** 拉取未读数量 */
+  async function fetchUnreadCount(): Promise<void> {
+    const data = await notificationApi.getUnreadCount()
+    unread_count.value = data.count
+  }
+
+  /** 标记单条已读 */
+  async function markRead(id: number): Promise<void> {
+    await notificationApi.markNotificationRead(id)
+    const target = notifications.value.find((item) => item.id === id)
+    if (target && !target.is_read) {
+      target.is_read = true
+      unread_count.value = Math.max(0, unread_count.value - 1)
+    }
+  }
+
+  /** 标记全部已读 */
+  async function markAllRead(): Promise<void> {
+    await notificationApi.markAllNotificationsRead()
+    for (const item of notifications.value) {
+      item.is_read = true
+    }
+    unread_count.value = 0
+  }
+
+  /* --------------------------- WebSocket 事件消费 --------------------------- */
+
+  /** 消费 notification 事件：插入列表头部并累加未读（events.md 5.4） */
+  function applyNotification(data: NotificationEventData): void {
+    notifications.value.unshift({
+      id: 0, // 实时通知暂无落库 ID，落库后由 HTTP 拉取覆盖
+      notification_type: data.notification_type,
+      agent_id: data.agent_id,
+      agent_name: data.agent_name,
+      title: data.title,
+      content: data.content,
+      priority: data.priority,
+      is_read: false,
+      created_at: new Date().toISOString()
+    })
+    unread_count.value += 1
+    pushed_count.value += 1
+  }
+
+  return {
+    // state
+    notifications,
+    unread_count,
+    pagination,
+    loading,
+    pushed_count,
+    // getters
+    hasUnread,
+    highPriorityList,
+    // actions
+    fetchNotifications,
+    fetchUnreadCount,
+    markRead,
+    markAllRead,
+    applyNotification
+  }
+})
