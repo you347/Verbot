@@ -348,6 +348,8 @@
     </table>
     <div class="note warn">
       <strong>两项未做机器验证</strong>：<code>database/schema.sql</code> 与 <code>seed.sql</code> 只做了静态校验，未在真实 MySQL 上执行过（本机 Docker 守护进程未启动）；<code>contracts/openapi/java-api.yaml</code> 中有 41 处、<code>python-internal.yaml</code> 中有 8 处请求体或响应体在源文档中缺失，已用 TODO 标注。详见《架构决策记录》第十五节。
+      <br><br>
+      <strong>2026-10-01 更新</strong>：数据库一项<strong>已关闭</strong>——<code>schema.sql</code> + <code>seed.sql</code> 已在本机 MySQL <strong>8.0.46</strong> 实跑通过（17 表 / 28 外键 / 8 JSON 列 / 6 行 skills），复现脚本 <code>scripts/import-db.ps1</code> 已落盘，本机 MySQL 亦被定为 P1 唯一数据源（ADR v1.7 §15 第 24 条）。契约 TODO 一项仍归 <strong>Gate 0 G0-3</strong> 处理。
     </div>
   </section>
   <footer class="doc-foot">Verbot 项目组 · 2026-09-22 · 本清单状态以每周评审会记录为准</footer>

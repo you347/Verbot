@@ -1,12 +1,13 @@
-# Gate 0 · 六份可直接投喂的任务提示词
+# Gate 0 · 七份可直接投喂的任务提示词
 
 | 项目 | 内容 |
 |---|---|
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 制定日期 | 2026-10-01 |
+| 最近更新 | 2026-10-01（新增 **G0-7 本地语音通道（SenseVoice-Small 独立服务）**；G0-5 的「本地兜底」改为双通道口径；G0-2 改按【本机 MySQL】口径并标注其 (a) 部分已实测通过；附录 A/B/C 同步扩容。G0-7 补记：模型定为 **`iic/SenseVoiceSmall`**、官方 **`funasr-server`** 自带 OpenAI 兼容端点（默认 8000 须覆盖）、权重约 940MB、输出标签须清理；**权重已预下载**（路径见该卡）；实测**本机无 conda** 已写入 **G0-6 与 G0-7** 的陷阱与上报项） |
 | 效力等级 | **L2**（P1 阶段的派工附件，见 `doc/文档索引与效力等级.md`） |
-| 上游依据 | `架构决策记录.md` v1.6（D1-D39）、`多Agent执行计划.md` v2.0 第二章、`安全沙箱设计.md` v2.0、`P1落地设计.md` v1.0 |
-| 用途 | 六段提示词**逐字复制**投喂给智能体，执行 Gate 0 的 G0-1 ~ G0-6 |
+| 上游依据 | `架构决策记录.md` **v1.7**（D1-D40）、`多Agent执行计划.md` **v2.1** 第二章、`安全沙箱设计.md` v2.0、`P1落地设计.md` **v1.1** |
+| 用途 | 七段提示词**逐字复制**投喂给智能体，执行 Gate 0 的 G0-1 ~ G0-7 |
 
 ---
 
@@ -15,12 +16,16 @@
 1. **每段提示词都是自包含的**，可以单独复制给一个智能体，不需要额外补充上下文。
    但仍需保证该智能体能读到仓库文件（提示词里引用的路径都是仓库内真实路径）。
 2. **执行顺序**：G0-5 与 G0-1 可以立刻并行启动（互不依赖）；G0-6 依赖 G0-5 的模型结论；
-   G0-2 依赖 Docker 就绪；G0-3 依赖 G0-5 的 `enable_search` 结论；G0-4 可全程并行。
-   推荐顺序见文末「附录 C 执行时序」。
+   **G0-7 依赖 G0-6 之后的独立环境决策，但可与 G0-2/G0-3/G0-4 并行**；
+   G0-2 依赖 **本机 MySQL 与 Docker 的 Redis 就绪**；G0-3 依赖 G0-5 的 `enable_search` 结论；
+   G0-4 可全程并行。推荐顺序见文末「附录 C 执行时序」。
 3. **G0-5 是全项目最高风险项**，必须最先启动。它已经查出一个可能推翻语音选型的疑点（见该节开头的红色警告）。
-4. 提示词中的「上报条件」是硬约束：智能体命中任一条**必须停下**，不得自行决定。
+4. **G0-7 由 ADR v1.7 的 D40 新增**：本地语音通道由 faster-whisper 改为
+   **SenseVoice-Small 独立 HTTP 服务**，主 `environment.yml` 不得引入 `funasr`/`torch`。
+   它与 G0-5 共同决定「云端通道 / 本地通道谁是主」。
+5. 提示词中的「上报条件」是硬约束：智能体命中任一条**必须停下**，不得自行决定。
    这是防止多智能体各自假设、互相冲突的唯一有效手段。
-5. 每个智能体完成后应产出一份**执行报告**（提示词末尾有格式要求），汇总到
+6. 每个智能体完成后应产出一份**执行报告**（提示词末尾有格式要求），汇总到
    `doc/电子规划/p1/gate0-报告/` 下，供 Gate 0 出口评审使用。
 
 ---
@@ -38,9 +43,9 @@
 以及一个【缺失的必需依赖】。
 
 【权威依据】（冲突时按此优先级裁决，不得自行选择）
-1. doc/架构决策记录.md v1.6 —— §2 技术栈与版本锁定、§3 服务拓扑与端口、D8/D39、§13 已知风险
+1. doc/架构决策记录.md v1.7 —— §2 技术栈与版本锁定、§3 服务拓扑与端口、D8/D39、§13 已知风险
 2. doc/文档索引与效力等级.md —— L1/L2/L3 效力分级
-3. doc/多Agent执行计划.md v2.0 —— §1.4 通用交付规范、§2.2 G0-1
+3. doc/多Agent执行计划.md v2.1 —— §1.4 通用交付规范、§2.2 G0-1
 4. backend-java/pom.xml 现有内容
 
 【已核实的事实，直接采用，不要再查证】
@@ -174,29 +179,42 @@
 
 【任务目标】
 两件互相独立的事，都要做完：
-(a) 让 schema.sql 与 seed.sql 第一次在真实 MySQL 8.0 上跑通——这两份脚本至今只做过
-    静态校验，从未在真实数据库执行过（ADR §15 末尾与 p0-handover.html 都明确记录了这一点）。
+(a) 让 schema.sql 与 seed.sql 在真实 MySQL 8.0 上跑通，并把校验固化为可重复脚本。
+    【2026-10-01 更新：这一步已由规划方在本机 MySQL 8.0.46 上实际执行过一次并成功】
+    实测：17 表（全部 InnoDB / utf8mb4_unicode_ci）、28 条外键、8 个 JSON 列、
+    0 视图 / 0 触发器、skills 6 行、users 0 行；并已落盘复现脚本 `scripts/import-db.ps1`。
+    因此第 (a) 部分从「首次导入」降级为「独立复验」：跑 `scripts/verify-db.ps1` 把校验项
+    完整走一遍、确认结论可复现、把实际输出记进报告即可。
 (b) 冻结内置工具清单，消除 seed.sql 与 tools/registry.py 之间三处互斥的 phase 标注。
+    **这是本任务的主要工作量**：当前 skills 表只有 6 条，缺 `file_write` 与 `shell_exec`；
+    且 `file_search` / `file_read` / `web_search` 的 phase 仍是 P0、`code_exec` 仍是 P1，
+    需按 §4.8 冻结表改成 **8 条**（6 条 P1 可用 + 2 条 P2 门禁）。
 
 【权威依据】
-1. doc/架构决策记录.md v1.6 —— D5 命名规范、D15 沙箱阶段、D16 产出落盘、D36 P1 工具范围、
-   §6 数据归属与 Redis 键规范、§15 第 4/6/7 条
+1. doc/架构决策记录.md **v1.7** —— D5 命名规范、D15 沙箱阶段、D16 产出落盘、D36 P1 工具范围、
+   **D40 与 §15 第 24 条（本机 MySQL 为 P1 唯一数据源）**、§6 数据归属与 Redis 键规范、
+   §15 第 4/6/7/13 条
 2. doc/电子规划/p1/P1落地设计.md —— §4.8「工具清单一致性」冻结表（这是本任务的直接依据）
 3. doc/安全沙箱设计.md v2.0 —— §3.1 三处白名单根、§3.4 工具门禁
-4. database/schema.sql、database/seed.sql、scripts/docker-compose.yml、scripts/dev.ps1
+4. database/schema.sql、database/seed.sql、scripts/import-db.ps1、scripts/dev.ps1、
+   scripts/docker-compose.yml
 
 【已核实的事实】
 - schema.sql 含 17 张表，表名全部 snake_case：users、verification_codes、api_keys、
   user_settings、agent_configs、skills、agent_skills、tasks、task_steps、task_snapshots、
   conversation_logs、outputs、notifications、global_memories、agent_memories、
   memory_vectors、system_logs。
+- 【数据库已实跑通过】2026-10-01 在本机 MySQL **8.0.46** 上执行 schema.sql + seed.sql 成功。
+  静态校验阶段担心的 DDL 语法问题**未出现**。此结论已写入 ADR v1.7 §15，原「未在真实
+  MySQL 上执行过」的风险条目**已关闭**。
+- 【数据源已定为本机 MySQL】ADR v1.7 §15 第 24 条：本机安装的 MySQL 8.0 是 P1【唯一数据源】，
+  3306 由 `mysqld` 常驻占用。`scripts/docker-compose.yml` 的 `mysql` 服务已移入
+  `profiles: ["docker-mysql"]`，`docker compose up -d` **默认不启动它**，只拉起 Redis。
+  → 因此本任务【不要再】起容器 MySQL。若确需重建数据，执行 `.\scripts\import-db.ps1`（幂等）。
+- 本机 MySQL 的 root 密码由人另行提供，【不得】写入仓库任何文件或报告。
 - seed.sql 当前只有 6 条 skills，且 phase 值有误（详见下方冻结表）。
-- docker-compose.yml 把 ../database 挂载到 /docker-entrypoint-initdb.d:ro，
-  会在【数据卷为空时】按文件名字母序自动执行 schema.sql 然后 seed.sql。
-  这意味着：修改 SQL 后必须 docker compose down -v 删卷重建才会生效，
-  单纯 restart 不会重新执行初始化脚本。
-- scripts/dev.ps1 已实现完整（start/stop/restart/status/check/logs/reset 七个动作，
-  reset 带二次确认），可以直接用，不需要自己拼 docker 命令。
+- Redis 现由 Docker 提供（容器 `verbot-redis`，6379 + RedisInsight 8001），
+  已实测 `docker exec verbot-redis redis-cli ping` → `PONG`、healthcheck 为 `healthy`。
 - Redis 键 session:global:{user_id} 的类型为 List（ADR v1.6 已回填，此前 §6 写 Hash 是过期的）。
 
 【可写路径】
@@ -213,46 +231,59 @@
   约束错误。若需修改，必须同时满足：① 只做最小必要修改；② 在报告中逐条说明改了什么、
     为什么、是否需要同步 doc/电子规划/p0/数据库设计.html；③ 不得为了绕过报错而删除字段、
     删除外键、放宽约束或改字段类型。
-- 不得修改 scripts/docker-compose.yml 的服务定义、端口、镜像版本。
-  仅允许在文件顶部注释区补充「初始化脚本只在数据卷为空时执行一次，改 SQL 后需 down -v」
-  这一句说明。
+- 不得修改 scripts/docker-compose.yml 的【服务定义、profile、端口、镜像版本】。
+  该文件已按 ADR v1.7 调整完毕（`mysql` 挂 `profiles: ["docker-mysql"]`、`redis` 默认启动），
+  仅允许在顶部注释区补充说明文字。
+- 不得修改 scripts/import-db.ps1 与 scripts/dev.ps1（本任务只【新增】scripts/verify-db.ps1）。
 - 不得修改 .gitignore。
 - 不得把任何真实密钥、密码写入 seed.sql 或提交到仓库。
   docker-compose.yml 里的 MYSQL_ROOT_PASSWORD: verbot123 是本地开发用值，保持不变。
 
 【已知陷阱】
-1. MySQL 8.0 的 --default-authentication-plugin=mysql_native_password 已被标记废弃，
-   启动时会有 warning，这是正常的，不要试图"修复"它。
-2. 若之前启动过容器但初始化失败，数据卷里会残留半成品，导致后续 start 不再执行初始化脚本。
-   遇到「表不存在」但 schema.sql 明明有定义时，先 down -v 再 start。
-3. seed.sql 用了 INSERT ... ON DUPLICATE KEY UPDATE 并以 uk_skills_skill_code 为幂等键，
-   同时开头有 DELETE FROM skills。注意 DELETE 会级联清除 agent_skills 的绑定关系
-   （这是设计如此，seed.sql 注释里写了），重复执行是安全的。
-4. ADR §15 第 6 条备案：schema.sql 为全部表补齐了 updated_at，但数据库设计.html 中有
+1. 【3306 已被本机 MySQL 占用】不要再起容器 MySQL，否则端口冲突。
+   判断当前占用者：
+   Get-NetTCPConnection -LocalPort 3306 -State Listen -ErrorAction SilentlyContinue |
+     Select-Object -First 1 -ExpandProperty OwningProcess |
+     ForEach-Object { (Get-Process -Id $_).ProcessName }
+   期望输出 `mysqld`。
+2. 【本机 MySQL 没有"数据卷"概念】所以原文里的「down -v 重建」在本项目【不适用】。
+   需要重建数据时用 `.\scripts\import-db.ps1`（幂等，可重复跑）；
+   只有确实要清库时才加 `-Drop`（脚本自带二次确认）。
+3. 【连接参数】本机 MySQL 8.0 端口 3306，客户端在
+   `C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe`（`import-db.ps1` 会自动探测，
+   也可用 `-MysqlExe` 显式指定）。密码通过 `MYSQL_PWD` 环境变量传入，
+   **不要写在命令行上**（会触发 mysql 的 insecure 警告，也会暴露在进程命令行里）。
+4. seed.sql 开头有 `DELETE FROM skills;`，会级联清除 agent_skills 的绑定关系
+   （这是设计如此，seed.sql 注释里写了）。注意 skills 的插入是**普通 `INSERT`**
+   （**没有** `ON DUPLICATE KEY UPDATE`），幂等性**完全依赖开头那条 DELETE**，
+   因此**不要删掉它**，也不要给它加 WHERE 条件。
+5. ADR §15 第 6 条备案：schema.sql 为全部表补齐了 updated_at，但数据库设计.html 中有
    9 张表只定义了 created_at。这是【已备案的规范化差异】，不要试图"对齐"回去。
-5. ADR §15 第 7 条备案：schema.sql 相对 html 做了三处规范化（主键改 BIGINT UNSIGNED、
+6. ADR §15 第 7 条备案：schema.sql 相对 html 做了三处规范化（主键改 BIGINT UNSIGNED、
    索引外键统一命名、补入 2 条遗漏外键）。同样是已备案差异，以 schema.sql 为准。
 
 【动作】
-第一部分：真实导入验证
-1. 确认 Docker Desktop 已启动（docker info 能返回）。若未启动，停止并上报——
-   不要尝试改用本机安装的 MySQL，环境不一致会引入新变量。
-2. 执行 scripts/dev.ps1 reset（会二次确认，输入 yes）清空旧卷，
-   然后 scripts/dev.ps1 start，等待 MySQL 与 Redis 的 healthcheck 转为 healthy。
-3. 用 scripts/dev.ps1 status 与 check 确认 3306、6379、8001 三个端口均已监听。
-4. 查看 MySQL 容器日志，确认 /docker-entrypoint-initdb.d 下的 schema.sql 与 seed.sql
-   都被执行且无报错。命令示例：
-   docker logs verbot-mysql 2>&1 | Select-String -Pattern "error|ERROR|initdb" -Context 2
-5. 连进容器逐项校验（把命令与输出都记进报告）：
+第一部分：数据库复验（第 (a) 部分，工作量已大幅缩小）
+1. 确认 【本机 MySQL 已就绪】，**不是** Docker：
+   - `Get-NetTCPConnection -LocalPort 3306 -State Listen` → 期望占用进程为 `mysqld`
+   - 若未监听：先 `net start MySQL80`；仍失败则【停止并上报】。
+     **不要**在未经许可的情况下改用容器 MySQL（数据源变更会与 `.env` 不一致）。
+2. 确认 Redis 由 Docker 提供且可用：
+   - `docker compose -f scripts/docker-compose.yml ps` → 期望**只有** `verbot-redis`，状态 healthy
+   - `docker exec verbot-redis redis-cli ping` → 期望 `PONG`
+   - **不要**执行 `dev.ps1 reset`（它删的是 Redis 卷，与本任务的数据库无关）
+3. 用 `.\scripts\import-db.ps1` 对本机库做一次**幂等重跑**（它会重新执行 schema.sql +
+   seed.sql 并打印 7 组校验表），把它**完整输出**记进报告。该脚本会自动探测 `mysql.exe`、
+   自动检查 3306、密码可交互输入或用 `-Password` 传入。
+4. 逐项校验（命令用**本机 mysql 客户端**执行，不要进容器；命令与输出都记进报告）：
    - SHOW DATABASES; 确认 verbot 库存在
    - USE verbot; SHOW TABLES; 确认返回 17 行，且表名与上方【已核实的事实】列表完全一致
    - 校验字符集：SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME
      FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='verbot';
      期望 utf8mb4 / utf8mb4_unicode_ci
-   - 校验外键数量与命名：SELECT CONSTRAINT_NAME, TABLE_NAME, REFERENCED_TABLE_NAME
-     FROM information_schema.KEY_COLUMN_USAGE
-     WHERE TABLE_SCHEMA='verbot' AND REFERENCED_TABLE_NAME IS NOT NULL
-     ORDER BY CONSTRAINT_NAME;  确认全部以 fk_ 开头
+   - 校验外键数量与命名：SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+     WHERE TABLE_SCHEMA='verbot' AND CONSTRAINT_TYPE='FOREIGN KEY';  期望 **28**
+     再列出 CONSTRAINT_NAME，确认全部以 fk_ 开头
    - 校验索引命名：SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS
      WHERE TABLE_SCHEMA='verbot' AND INDEX_NAME<>'PRIMARY' ORDER BY INDEX_NAME;
      确认全部以 idx_ 或 uk_ 开头
@@ -261,10 +292,13 @@
      期望返回 0 行
    - 确认无旧表名残留：SHOW TABLES LIKE '%agent_states%'; 与 '%action_logs%'; 与
      '%user_memories%'; 三者都应返回 0 行（R7 已废弃这些表名）
-6. 把上述校验固化为 scripts/verify-db.ps1，使其可重复执行并输出通过/失败汇总。
+   - 备案值（与基线对照）：JSON 列 **8** 个、视图 **0** 个、触发器 **0** 个、users **0** 行
+5. 把上述校验固化为 scripts/verify-db.ps1，使其可重复执行并输出通过/失败汇总。
+   （`import-db.ps1` 内置了一部分校验，但它是**导入**脚本；
+   `verify-db.ps1` 应当是**只读**的独立校验脚本，两者职责分开。）
 
 第二部分：冻结工具清单
-7. 按 doc/电子规划/p1/P1落地设计.md §4.8 的冻结表修改 database/seed.sql 的 skills 插入语句，
+6. 按 doc/电子规划/p1/P1落地设计.md §4.8 的冻结表修改 database/seed.sql 的 skills 插入语句，
    目标是 8 条记录，字段为 (skill_code, name, description, parameters, phase, is_active)：
 
    | skill_code     | phase | is_active | 当前 seed.sql 状态 | 需要的动作 |
@@ -284,19 +318,20 @@
    shell_exec 的 parameters 建议为 {"command":"string","cwd":"string"}。
    code_exec 的 phase 改为 P2 的依据是 ADR D15（P0/P1 禁用 exec 类工具）。
    is_active 置 0 表示前端 Skills 页只读展示时不显示为可用。
-8. 更新 seed.sql 的注释：把「共 6 条」改为「共 8 条（6 条 P1 可用 + 2 条 P2 门禁）」，
+7. 更新 seed.sql 的注释：把「共 6 条」改为「共 8 条（6 条 P1 可用 + 2 条 P2 门禁）」，
    并把末尾校验注释里的「应返回 6 行」改为「应返回 8 行」。
-9. down -v 重建数据库，重新执行导入，确认：
-   SELECT skill_code, phase, is_active FROM skills ORDER BY skill_code;
-   返回 8 行且与上表完全一致。
-10. 在报告中列出 ai-python/app/tools/registry.py 需要做的对应改动（供 T1 执行）：
+8. 重新执行导入（本机 MySQL，**不要**用 down -v），然后确认：
+   `.\scripts\import-db.ps1`
+   `SELECT skill_code, phase, is_active FROM skills ORDER BY skill_code;`
+   返回 **8 行**且与上表完全一致。
+9. 在报告中列出 ai-python/app/tools/registry.py 需要做的对应改动（供 T1 执行）：
     需补登记 system_monitor、web_search、web_scrape 三个 ToolSpec；
     file_write 已存在但需确认 phase 为 P1；
     code_exec 与 shell_exec 的 phase 已是 P2，确认不变。
     【只列出，不要动手改】。
 
 第三部分：演示 Agent 种子数据
-11. 按 ADR 纠正项 C2，在 seed.sql 增加一个 P1 演示用的 Agent 配置，使其 workspace_path
+10. 按 ADR 纠正项 C2，在 seed.sql 增加一个 P1 演示用的 Agent 配置，使其 workspace_path
     指向一个可演示的目录（建议当前用户的 Desktop）。这样 P1 的标志性演示
     「帮我看看桌面上有哪些 PDF 文件」才能通过沙箱白名单——
     注意【不要】通过放宽 sandbox_guard 的白名单来实现，安全边界由数据配置决定。
@@ -307,33 +342,39 @@
     若 agent_configs 有 is_deleted / expire_at 等回收站字段，按默认未删除填写。
 
 【验收标准】
-- [ ] docker compose 起来后 MySQL(3306)、Redis(6379)、RedisInsight(8001) 三端口均监听
-- [ ] schema.sql 与 seed.sql 在真实 MySQL 上执行【无报错】，附容器日志中的执行证据
+- [ ] 3306 由**本机 `mysqld`** 监听（附 `Get-NetTCPConnection` 的输出），
+      **未**启动容器 MySQL（`docker compose ps` 中不出现 verbot-mysql）
+- [ ] Redis(6379) 与 RedisInsight(8001) 两端口监听，`redis-cli ping` 返回 PONG
+- [ ] schema.sql 与 seed.sql 在**本机 MySQL 8.0** 上执行【无报错】，
+      附 `import-db.ps1` 的完整输出作为证据
 - [ ] SHOW TABLES 返回【17 行】，表名与清单完全一致
 - [ ] 字符集为 utf8mb4 / utf8mb4_unicode_ci
-- [ ] 外键全部 fk_ 前缀、索引全部 idx_/uk_ 前缀、无驼峰列名（三条校验命令均附输出）
+- [ ] 外键共 **28** 条且全部 `fk_` 前缀、索引全部 `idx_`/`uk_` 前缀、
+      无驼峰列名（三条校验命令均附输出）
+- [ ] JSON 列 8 个、视图 0 个、触发器 0 个（与基线一致）
 - [ ] agent_states / action_logs / user_memories 三个旧表名均不存在
 - [ ] SELECT skill_code, phase, is_active FROM skills ORDER BY skill_code 返回【8 行】
-      且与冻结表逐项一致
-- [ ] seed.sql 可重复执行（连续跑两次，第二次无报错且结果一致）
-- [ ] scripts/verify-db.ps1 存在且可独立运行，输出通过/失败汇总
+      且与冻结表逐项一致（对照：当前实际是 6 行且 phase 有误，改动后必须为 8 行）
+- [ ] seed.sql 可重复执行（连续跑两次 `import-db.ps1`，第二次无报错且结果一致）
+- [ ] scripts/verify-db.ps1 存在且可独立运行，输出通过/失败汇总（**只读**，不改数据）
 - [ ] 演示 Agent 已插入，其 workspace_path 是一个真实存在的目录
 - [ ] 报告中已列出 registry.py 需要的改动清单（但未实际修改该文件）
-- [ ] git status 显示：只有 database/seed.sql、scripts/verify-db.ps1、
-      scripts/docker-compose.yml（仅注释）、报告文件被修改/新增；
+- [ ] git status 显示：只有 database/seed.sql、scripts/verify-db.ps1、报告文件被修改/新增；
       schema.sql 若被修改需单独说明原因
 
 【上报条件】
-- Docker Desktop 无法启动，或 docker info 失败
-- schema.sql 在真实 MySQL 上报错，且报错原因不是「数据卷残留」这类环境问题
+- 本机 MySQL 服务无法启动（`net start MySQL80` 失败），或 3306 被非 mysqld 进程占用
+- schema.sql 在本机 MySQL 上报错，且报错原因不是「库已存在」这类幂等性问题
 - agent_configs 表的必填字段与 P1落地设计 §4.8 或 schema.sql 的注释描述不符
 - 需要修改 schema.sql 的表结构（加字段/改类型/删约束）才能完成演示 Agent 的插入
 - seed.sql 中 skills 表的字段与 schema.sql 定义不一致
+- 需要把本机 MySQL 的 root 密码写进仓库任何文件或报告——**这属于禁止事项，直接停止**
 
 【执行报告格式】
 # G0-2 执行报告
 ## 一、结论
-## 二、数据库导入结果（含全部校验命令与实际输出）
+## 二、数据库复验结果（本机 MySQL 8.0.x；含全部校验命令与实际输出；
+##     对照基线：17 表 / 28 外键 / 8 JSON 列 / 6→8 行 skills）
 ## 三、schema.sql 是否被修改（若修改，逐条说明原因与影响）
 ## 四、工具清单冻结结果（8 行 skills 的实际查询输出）
 ## 五、registry.py 待改清单（交 T1 执行）
@@ -365,7 +406,7 @@ P0 的完成定义里「契约冻结」这一条至今未达成，本任务是�
     请求体/响应体缺失。
 
 【权威依据】
-1. doc/架构决策记录.md v1.6 —— §8 接口与契约修订项（R1-R15）、D1/D2/D3/D5/D26/D31/D36/D37/D39、
+1. doc/架构决策记录.md v1.7 —— §8 接口与契约修订项（R1-R15）、D1/D2/D3/D5/D26/D31/D36/D37/D39、
    §15 第 3/5/11/12 条
 2. doc/电子规划/p1/P1落地设计.md —— §三 语音链路设计、§7.2 API Key 传递、§九 错误码
 3. contracts/ws/events.md —— 第 1-3、6-7 节【已冻结，不得修改】；§5.6 是本任务要回填的
@@ -601,11 +642,11 @@ scaffold_spec.md 的小节号（§8/§9/§10.3/§10.6/§10.7/§11），
 【权威依据】
 1. doc/文档索引与效力等级.md —— §七「代码内文档引用的清理规则」给出了【逐文件对照表】，
    这是本任务的直接执行依据，务必先完整读一遍
-2. doc/架构决策记录.md v1.6 —— D15/D18/D19/D27/D28/D31/D32/D36/D37（注释要改指向这些决策号）、
+2. doc/架构决策记录.md v1.7 —— D15/D18/D19/D27/D28/D31/D32/D36/D37/D40（注释要改指向这些决策号）、
    §9 阶段规划、§11 沙箱策略、§14 修订历史
 3. doc/安全沙箱设计.md v2.0 —— §2 两层隔离、§3 L1 六维度、§3.4 工具门禁
 4. doc/电子规划/p1/P1落地设计.md —— §三 语音链路、§四 工具规格
-5. doc/多Agent执行计划.md v2.0 —— §1.3 禁止改动区、§1.4 通用交付规范
+5. doc/多Agent执行计划.md v2.1 —— §1.3 禁止改动区、§1.4 通用交付规范
 
 【已完成，只需核对，不要重做】
 以下工作在 2026-10-01 已完成，本任务只需【逐条核对确实到位】，发现缺漏才补：
@@ -613,10 +654,10 @@ scaffold_spec.md 的小节号（§8/§9/§10.3/§10.6/§10.7/§11），
 - doc/安全沙箱设计.md v2.0 已建立，替代《安全沙箱架构设计.docx》，Pyodide 已彻底移除
 - doc/电子规划/p1/P1落地设计.md 已建立，填补了原本为空的 p1/ 目录
 - 14 份 docx 的 markdown 副本已落盘 doc/电子规划/_L3归档_md/，每份顶部带过期水印
-- doc/架构决策记录.md 已升级到 v1.6：新增 D29-D39、§6 的 session:global 类型已由 Hash
+- doc/架构决策记录.md 已升级到 v1.7：新增 D29-D40、§6 的 session:global 类型已由 Hash
   回填为 List（消除与 §15 第 2 条的矛盾）、§9 已重排并新增 §9.2/§9.3、
   §10 已新增智能体角色映射表、§11 已重写为两层隔离、§15 已新增第 9-18 条
-- doc/多Agent执行计划.md 已升级到 v2.0
+- doc/多Agent执行计划.md 已升级到 v2.1
 
 【可写路径】
 - ai-python/app/safety/sandbox_guard.py（仅注释与 docstring）
@@ -775,11 +816,24 @@ P0待办清单 T30 是全清单唯一标注「高风险」的任务，且第 92 
 另外官方页面的 tab 里还有一个不带 filetrans 后缀的「千问3-ASR-Flash」，
 可能是同步版本，**也要一并试**。
 
+【⚠️ 2026-10-01 新裁决 D40：本项目是【双通道】语音，不是「云 + 一个兜底」⚠️】
+ADR v1.7 新增决策 **D40**，改变了本地语音的定位：
+- **云端通道** = 本任务验证的百炼实时型号（D18），是**通道**；
+- **本地通道** = **SenseVoice-Small**，以**独立 HTTP 服务**形态部署（D40，由 **G0-7** 负责），
+  也是**通道**——两条通道地位对等；
+- **谁是 P1 主通道，由 G0-5（云端指标）+ G0-7（本地指标）两份报告一起拍板**；
+  拍板前 `config.asr_provider` 默认值维持 `cloud`，P1 主链路不变。
+- 因此：**本任务不再验证 faster-whisper**（D20 的该部分已作废），
+  也**不要**在本任务里装 `funasr` / `torch` / `faster-whisper`。
+  本地通道的一切工作归 G0-7。第 21 步已按此改写。
+- 本任务要额外做的一件事：把云端侧的**量化指标**（首字延迟 / 准确率 / 是否额外计费 / 离线可用性）
+  填进第 30 步的【双通道裁决表】，供下游拍板。
+
 【⚠️⚠️ 本任务已经查出一个可能推翻选型的疑点，请务必优先核实 ⚠️⚠️】
 查阅阿里云百炼官方文档（2026-09-28 更新）发现，官方 Python SDK 示例中使用的模型名与
 接入地址，与 ADR D18/D19 记录的【不一致】：
 
-| 项 | ADR v1.6 记录 | 官方文档当前示例 | 说明 |
+| 项 | ADR v1.7 记录 | 官方文档当前示例 | 说明 |
 |---|---|---|---|
 | ASR 模型名 | qwen-audio-3.1-asr-flash-streaming | **qwen3-asr-flash-realtime** | 命名规律不同（-streaming vs -realtime） |
 | ASR 接入地址 | wss://dashscope.aliyuncs.com/api-ws/v1/inference | **wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime** | 路径末段 inference vs realtime；且官方推荐迁移到业务空间专属域名 |
@@ -801,10 +855,14 @@ T6（编排）的全部实现细节都要跟着改，越晚发现代价越大。
 3. 确认 ASR 的【手动提交模式】可用（P1 是 push-to-talk 整段上传，D31，
    对应官方参数 enable_turn_detection=False + 手动调 commit()）。
 4. 把实测结论回填到 ADR（新增或修订 D10/D18/D19），并记录首字延迟等实测指标。
+5. 【为 D40 的双通道裁决提供云端侧量化指标】本任务测出的 ASR **首字延迟、准确率、
+   是否额外计费、能否离线**，将与 **G0-7** 测出的本地通道指标一起决定谁是 P1 主通道。
+   因此这四项**必须给出数字或明确结论**，不能只写"可用"。
+   （你只负责**填表与给建议**，【不要】自己改 `config.py` 的 `asr_provider`。）
 
 【权威依据】
-1. doc/架构决策记录.md v1.6 —— D10（云端 LLM）、D18（云端 ASR）、D19（云端 TTS）、
-   D20（本地兜底 ASR）、D37（web_search 用 enable_search）、§13 已知风险第 1/2/3 条
+1. doc/架构决策记录.md v1.7 —— D10（云端 LLM）、D18（云端 ASR）、D19（云端 TTS）、
+   D20（本地兜底默认关闭；**其 faster-whisper 部分已由 D40 取代**）、D37（web_search 用 enable_search）、§13 已知风险第 1/2/3 条
 2. doc/电子规划/p1/P1落地设计.md —— §3.3 ASR 实现、§3.4 TTS 实现、§4.5 web_search
 3. ai-python/app/core/config.py —— 【受保护文件，只读】。
    注意它已实现「把 BASE_URL 里的 {WorkspaceId} 占位符替换为真实业务空间 ID」的逻辑
@@ -959,11 +1017,14 @@ TTS（DashScope Python SDK）：
       请查证当前型号是否支持热词（非实时系列支持 vocabulary 即时热词与预编译热词表，
       实时系列可能不同），并给出结论：**支持则记录传参方式，不支持则明确说明
       "config.py 的这两个配置项在当前型号下无效"**——这会直接影响 T2 的实现。
-21. 验证本地兜底（D20）：设 ASR_FALLBACK_ENABLED=true，
-    确认 faster-whisper base 模型能加载并对同一音频给出识别结果。
-    注意 faster-whisper 走 pip 安装（conda-forge 无此包），首次运行会下载模型权重。
-    若下载耗时过长或失败，记录现象即可，【这不算本任务失败】
-    （兜底默认关闭，不阻塞 P1 主链路）。
+21. 【本地通道不归本任务 —— 2026-10-01 改写，依据 ADR v1.7 D40】
+    原文此处要求「验证本地兜底（D20）：faster-whisper base」——**该要求已作废**：
+    ① faster-whisper 方案被 **D40** 取代；② 本地通道改为 **SenseVoice-Small 独立服务**，
+    部署与实测全部归 **Gate 0 G0-7**。
+    本任务【不要】安装 `funasr` / `torch` / `faster-whisper`，
+    也【不要】在 `ai-python` 环境或任何临时环境里做本地模型实验（那是 G0-7 的范围）。
+    本任务只需在第 30 步的【双通道裁决表】里**引用** G0-7 的本地通道指标；
+    若 G0-7 尚未完成，就写「本地通道指标待 G0-7 补充」——**【不阻塞本任务验收】**。
 
 第 4 步：验证 TTS（D19）
 22. 【先试 ADR 记录的配对】model=qwen-audio-3.1-tts-flash + voice=longanwen_v3.1。
@@ -994,12 +1055,20 @@ TTS（DashScope Python SDK）：
     |---|---|---|---|---|---|
     | LLM 对话 | qwen3.8-flash | ? | ? | ? | 延迟 ?ms |
     | LLM 推理 | qwen3.8-max | ? | ? | ? | 延迟 ?ms |
-    | ASR | qwen-audio-3.1-asr-flash-streaming | ? | ? | ? | 首字 ?ms，准确率 ? |
-    | ASR 兜底 | faster-whisper base | ? | ? | 本地 | ? |
+    | ASR 云端通道（D18） | qwen-audio-3.1-asr-flash-streaming | ? | ? | ? | 首字 ?ms，准确率 ? |
+    | ASR 本地通道（D40） | （非本任务）SenseVoice-Small | 见 G0-7 | — | 本地 HTTP | 见 G0-7 |
     | TTS | qwen-audio-3.1-tts-flash + longanwen_v3.1 | ? | ? | ? | 首包 ?ms |
     | 联网搜索 | enable_search | ? | ? | ? | 是否额外计费 |
 
-29. 在报告末尾给出【ADR 回填建议】：若实测值与 ADR 记录不一致，
+    并在表下**另补一张【双通道裁决表】**（D40 要求），交给下游拍板：
+
+    | 通道 | 首字延迟 | 准确率 | 是否额外计费 | 能否离线 | 依据报告 |
+    |---|---|---|---|---|---|
+    | 云端（百炼实时型号） | ? ms | ? | ? | 否 | 本报告 §六 |
+    | 本地（SenseVoice-Small） | 见 G0-7 | 见 G0-7 | 否 | 是 | G0-7 报告 |
+    | **建议主通道** | ?（写明理由，但**【不要自己改 config】**） | | | | |
+
+31. 在报告末尾给出【ADR 回填建议】：若实测值与 ADR 记录不一致，
     明确写出 D10/D18/D19 应改成什么，并列出连带影响
     （哪些代码文件的哪些配置项、哪些文档段落需要同步改）。
     【但不要自己去改 ADR】，交人确认。
@@ -1014,6 +1083,9 @@ TTS（DashScope Python SDK）：
 - [ ] ASR：ADR 记录值与官方文档值都实际试过，两者的结果都有记录
       （包括失败的完整错误码与消息）
 - [ ] ASR：首字延迟、总耗时、识别准确率有实测数字
+- [ ] 报告含 **【双通道裁决表】**（云端列填实测数字；本地列若 G0-7 未完成则标注「待 G0-7」）
+- [ ] 本任务 **未安装 / 未运行** `funasr`、`torch`、`faster-whisper`，
+      也未改动 `ai-python` 环境（D40 把本地通道划给 G0-7）
 - [ ] TTS：至少一个 model + voice 配对验证成功，音频已实际播放确认可听
 - [ ] TTS：跨系列配对返回 InvalidParameter 已复现并记录完整错误消息
 - [ ] dashscope SDK 版本已确认 >= 1.25.6，记录了实际版本
@@ -1040,11 +1112,12 @@ TTS（DashScope Python SDK）：
 ## 二、实测结论表（上方第 30 步的表格）
 ## 三、ADR 记录值 vs 官方文档值 vs 实测值 的三方对照与差异分析
 ## 三之二、ASR 选型结论：明确说明【未采用】filetrans / message 的原因（异步 + 仅接受公网 URL）
+## 三之三、双通道裁决表（D40：云端 vs 本地 SenseVoice，主通道建议与理由）
 ## 四、LLM 验证明细（含思考模式参数名、JSON Output、Tool Calls）
 ## 五、enable_search 验证明细（含计费说明）
 ## 六、ASR 验证明细（含手动模式与 VAD 模式、各事件的字段名、延迟与准确率）
 ## 七、TTS 验证明细（含跨系列报错的实际错误消息）
-## 八、本地兜底（faster-whisper）验证情况
+## 八、本地通道（SenseVoice-Small）对接说明（本任务不实施，仅引用 G0-7 结论；D40）
 ## 九、ADR 回填建议（D10/D18/D19 应改为什么，连带影响哪些文件）
 ## 十、安全自查（密钥脱敏、仓库无新增文件、git status 输出）
 ## 十一、遗留问题与需人确认事项
@@ -1068,9 +1141,10 @@ TTS（DashScope Python SDK）：
 与 playwright（P1 不需要，D37 定 P2 才随联网沙箱引入）。
 
 【权威依据】
-1. doc/架构决策记录.md v1.6 —— D9（conda 环境 verbot / Python 3.13 / conda-forge 为主）、
+1. doc/架构决策记录.md **v1.7** —— D9（conda 环境 verbot / Python 3.13 / conda-forge 为主）、
    §2 技术栈与版本锁定（LangGraph 要求 conda-forge 1.2.11+）、
-   D11/D20（本地兜底默认关闭）、D15/D27/D37（沙箱与抓取方案的阶段归属）、§11.1
+   **D40（本地语音通道改为 SenseVoice-Small 独立服务，主环境不得引入 funasr/torch，
+   faster-whisper 作废）**、D15/D27/D37（沙箱与抓取方案的阶段归属）、§11.1
 2. doc/电子规划/p1/P1落地设计.md —— §十「环境依赖变更」给出了本任务的【完整增删清单】，
    这是直接执行依据
 3. ai-python/environment.yml 现有内容（含文件末尾已写好的三级降级预案）
@@ -1083,7 +1157,11 @@ TTS（DashScope Python SDK）：
 - conda 段必须全部写在 pip 段之前（environment.yml 的注释已说明这个约束，
   顺序错了 conda 会忽略 pip 段或求解异常）。
 - 包来源原则：优先 conda-forge（含解释器与原生依赖），仅 PyPI 有 wheel 的走同环境 pip
-  （dashscope、chromadb、redis、faster-whisper 等）。
+  （dashscope、chromadb、redis 等）。
+- 【D40 硬约束】本地语音通道是**独立服务**，**不在**本环境内。因此：
+  `environment.yml` 里**不得**出现 `funasr`、`torch`、`torchaudio`、`modelscope`、`faster-whisper`
+  中的任何一个；本环境与语音模型彻底解耦。若求解过程中某个包**间接**拉入 `torch`
+  （例如某 NLP 库），必须在上报条件命中时停止并上报，不要默默接受。
 
 【可写路径】
 - ai-python/environment.yml
@@ -1102,8 +1180,14 @@ TTS（DashScope Python SDK）：
 - 不得引入 ADR §2 技术栈表之外的新框架级依赖
 
 【已知陷阱】
-1. faster-whisper 在 conda-forge 上【没有】包，必须走 pip（ADR §2 已注明）。
-   不要试图把它移到 conda 段。
+1. 【faster-whisper 必须移除，且不要换成 funasr】`environment.yml` 第 52 行现有
+   `faster-whisper>=1.0`，其注释写「本地 ASR 断网兜底」——**该方案已被 ADR v1.7 的 D40 作废**。
+   本地语音通道改为 **SenseVoice-Small 独立 HTTP 服务**（由 G0-7 部署），
+   与主 conda 环境**物理隔离**。因此：
+   - 【移除】`faster-whisper`（它在 conda-forge 上本来也没有包，只能走 pip）；
+   - 【不要】把它换成 `funasr` / `torch` / `modelscope` 等任何本地推理依赖；
+   - 在注释里写明「本地 ASR 已改为独立服务，见 ADR D40 与 Gate 0 G0-7」，
+     避免以后有人以为漏了兜底。
 2. langchain-sandbox 是 Pyodide 方案的包，ADR §11.1 已明确废除该方案
    （doc/安全沙箱设计.md §2.1 给了四条废弃理由）。移除它。
    注意 environment.yml 里它现在在 pip 段，移除时不要误删相邻的包。
@@ -1117,16 +1201,23 @@ TTS（DashScope Python SDK）：
    （conda list --explicit 或 pip freeze），或者官方文档的明确建议
    （如 langgraph 的 1.2.11+ 下界来自 ADR §2、dashscope 的 1.25.6 下界来自官方文档）。
    写一个不存在或互相冲突的版本号，比不写版本号危害更大。
-6. numpy 在 conda 段，而 chromadb / faster-whisper 在 pip 段也可能拉 numpy，
-   容易出现版本冲突。若求解失败，按文件末尾的三级降级预案处理并记录。
+6. numpy 在 conda 段，而 chromadb 在 pip 段也可能拉 numpy，容易出现版本冲突。
+   若求解失败，按文件末尾的三级降级预案处理并记录。
 7. 环境创建可能很慢（几分钟到十几分钟），尤其首次求解。
    用后台方式跑并耐心等待，不要中途 kill 然后重试——那样永远跑不完。
+8. 【本机没有 conda —— 开工前必检】实测本机**未安装** Miniconda / Anaconda
+   （常见安装路径与 PATH 里均无），只有 Python 3.12 / 3.13 两个独立安装。
+   本卡以下步骤**全部假定有 conda**（`conda env create` / `conda list -n verbot`）。
+   **不要自行替换成 venv**——那是技术选型变更（ADR §2 与《P1 落地设计》§十 写的是 conda），
+   属 L1 变更，须先改文档。命中即**停止并上报**，由人决定「装 Miniconda」还是「改选型」。
 
 【动作】
 1. 读 environment.yml 全文与 G0-5 报告，弄清当前依赖清单与 dashscope 的版本下界。
 2. 按 P1落地设计 §十 的清单执行增删：
    【移除】langchain-sandbox（Pyodide 方案已废弃，ADR §11.1）
    【移除】playwright（P1 不做渲染型抓取，D37；注释标明 P2 随联网沙箱重新引入）
+   【移除】**faster-whisper**（D40 已作废该方案；本地 ASR 改走独立服务，见 G0-7。
+                   注释标明「本地 ASR = SenseVoice 独立服务，不在本环境内」）
    【新增，pip 段】websockets（dashscope 原生 WS 通道需要）
    【新增，pip 段】python-multipart（FastAPI 处理表单/文件上传必需，
                    voice 接口若改用 UploadFile 会用到）
@@ -1134,6 +1225,7 @@ TTS（DashScope Python SDK）：
                    若求解有问题可改用标准库 html.parser 并说明）
    【不加】silero-vad（VAD 属 P2，ADR §9.5）
    【不加】任何音频采集库（P1 是浏览器采集后整段上传，D31，Python 侧不需要采音）
+   【不加】funasr / torch / torchaudio / modelscope（D40 硬约束，见【已裁决】段）
 3. 执行 conda env create -f ai-python/environment.yml（若环境已存在，
    先 conda env remove -n verbot 再创建，确保是从零验证）。
    完整记录求解过程与是否出现冲突。若冲突，按文件末尾的三级降级预案逐级处理，
@@ -1165,6 +1257,8 @@ TTS（DashScope Python SDK）：
 【验收标准】
 - [ ] environment.yml 中已无 langchain-sandbox，且移除处有注释说明废弃依据（ADR §11.1）
 - [ ] environment.yml 中已无 playwright，且注释标明「P2 随联网沙箱重新引入（D27/D37）」
+- [ ] environment.yml 中已无 **faster-whisper**，且注释标明「本地 ASR 已改为独立服务（D40 / G0-7）」
+- [ ] environment.yml 中 **无** `funasr` / `torch` / `torchaudio` / `modelscope`（D40 硬约束）
 - [ ] 已新增 websockets、python-multipart、selectolax（或说明改用标准库的理由）
 - [ ] 未新增 silero-vad 与任何音频采集库
 - [ ] python=3.13、name: verbot、channels、variables 段、末尾降级预案注释均未改动
@@ -1184,7 +1278,9 @@ TTS（DashScope Python SDK）：
 - langgraph 在 conda-forge 上的可用版本低于 1.2.11（与 ADR §2 冲突，需重新裁决）
 - dashscope 的最新版本低于 1.25.6，或装上了但缺少
   dashscope.audio.qwen_omni 模块（G0-5 依赖它）
-- numpy / chromadb / faster-whisper 之间存在无法调和的版本冲突
+- numpy / chromadb 之间存在无法调和的版本冲突
+- 某个依赖**间接**拉入 `torch` 或 `nvidia-*` 系列包（违反 D40 的"主环境与语音模型解耦"，
+  会使环境体积暴涨），需上报后再决定是否替换该依赖
 - pytest 出现失败（说明环境变更影响了既有代码）
 - 需要引入 ADR §2 技术栈表之外的新依赖才能跑通
 - G0-5 的结论显示 dashscope 需要与本清单不同的版本
@@ -1203,18 +1299,218 @@ TTS（DashScope Python SDK）：
 
 ---
 
+## G0-7 · 部署本地语音通道（SenseVoice-Small 独立服务）
+
+````markdown
+【任务编号】G0-7
+【智能体角色】AG-INFRA（环境与数据）+ 人（决定是否下载权重、装在哪个目录、用 CPU 还是 GPU）
+【驱动者】成员 C
+
+【为什么会有这个任务】
+ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是与云端通道（D18）**地位对等的一条通道**；
+模型由 faster-whisper 改为 **SenseVoice-Small**；且**不以 Python 库形式装进 `ai-python` 主环境**，
+而是部署为**独立 HTTP 服务**。本任务负责把它跑起来、测出指标，供"谁是主通道"的裁决使用。
+
+【任务目标】
+1. 在 **`ai-python` 主 conda 环境之外**（独立进程 / 独立 conda 环境 / 独立目录）
+   部署 SenseVoice-Small 推理服务，对外暴露 **OpenAI 兼容**的
+   `POST /v1/audio/transcriptions`，输入 16kHz 单声道 PCM/WAV，输出文本。
+2. 用与 G0-5 **完全相同**的测试音频与参考文本，实测
+   **首字延迟、整段耗时、识别准确率、CPU/内存占用、P50/P95**。
+3. 把结果填进【双通道裁决表】（与 G0-5 的云端指标并列），给出**主通道建议 + 理由**。
+4. 记录服务地址与端口，**建议**一个 `asr_local_base_url` 值供 T5 写入 `.env.example`。
+   （**不要自己改 `config.py`**，那是 T0 的范围。）
+
+【已完成的准备工作（2026-10-01 由规划方代做；**不计入本任务工期，也不要重做**）】
+- **权重已下载完毕**，不必再向人确认「是否下载」。落盘位置（ModelScope 官方缓存，**在仓库外**）：
+  `C:\Users\Lenovo\.cache\modelscope\models\iic--SenseVoiceSmall\snapshots\master`
+  实测 20 个文件 / 合计 **896.5 MiB（≈940 MB）**，其中 `model.pt` 892.92 MiB；
+  `configuration.json`、`config.yaml`、`chn_jpn_yue_eng_ko_spectok.bpe.model`、
+  `tokens.json`、`am.mvn` 均已齐全。`AutoModel(model="iic/SenseVoiceSmall")` 与
+  `funasr-server --model sensevoice` 会命中同一缓存，**不会重复下载**。
+- **下载用的独立环境已建雏形**：`C:\Users\Lenovo\verbot-asr\.venv`（Python 3.12.10，
+  **仅装了 modelscope**）。它**不含** funasr / torch —— 本任务仍须另建真正的推理环境。
+- 因此本任务可**直接从【动作】3 开始**。
+
+【权威依据】
+1. doc/架构决策记录.md **v1.7** —— **D40**（本任务的直接依据）、§15 第 23 条、
+   D18（云端通道）、D20（"兜底默认关闭"语义保留）、D31（P1 整段上传）
+2. doc/电子规划/p1/P1落地设计.md —— §3.3 ASR 实现（云端通道部分）
+3. ai-python/environment.yml ——【只读】，确认它**没有** funasr/torch（G0-6 的产出）
+4. ai-python/app/services/asr.py 与 app/core/config.py ——【只读】，
+   弄清 T2 将来会怎么调本地通道、`asr_*` 配置项叫什么
+5. G0-5 的执行报告 —— 云端通道实测指标（用于对比）
+
+【候选实现（按推荐度排序，选一个跑通即可）】
+| 方案 | 形态 | 优点 | 风险 |
+|---|---|---|---|
+| **A. 官方 `funasr-server`（首选）** | 独立 conda 环境里 `pip install -U funasr`，直接跑 `funasr-server --model sensevoice --device cpu`——**官方自带** OpenAI 兼容 `POST /v1/audio/transcriptions`，**不必自己写 FastAPI 封装** | 一行起服务、官方维护、接口形态与 D40 **完全一致**，省掉自封装一层；`funasr audio.wav --model sensevoice` 还能先离线验一遍 | 默认监听 **8000**——那是本项目 FastAPI 的端口，**必须用 `--port` 改**；仍依赖 funasr + torch（独立环境，约 1-2GB） |
+| B. `funasr` + FastAPI 自封装 | 独立环境装 funasr + torch(CPU)，自己包一层 OpenAI 兼容接口 + 线程池 | 可控性最高，便于加日志/鉴权 | 多写一层代码；线程池与**标签清理**都要自己做（A 已内建） |
+| C. 官方 `runtime/llama.cpp`（GGUF 纯二进制） | `FunASR/tree/main/runtime/llama.cpp` 的预编译二进制 + 量化权重，**无需 GPU、无需 Python**，内置 VAD | **完全不引入 Python 依赖**，体积小、启动快、CPU 友好 | Windows 侧预编译产物需现场确认可用 |
+| D. 其他 OpenAI 兼容 ASR 服务 | 任意 | — | 需重新核对底层是否真是 SenseVoice |
+
+**首选 A**（官方已提供 OpenAI 兼容端点，与 D40 文字完全贴合、代码量最小）；
+若 A 的独立环境体积不可接受，再试 **C**（官方 GGUF 二进制，连 Python 都不需要）。
+**不要**换成 Whisper-large 之类的其他大模型——那与本决策无关。
+
+【模型与参数】
+- 模型：**SenseVoice-Small**，ModelScope 仓库名 **`iic/SenseVoiceSmall`**（已核对，就是这个）。
+  权重合计约 **940MB**（量化版更小）；许可 **Apache License 2.0**，本项目可用。
+- **不要**默认使用 `Fun-ASR-Nano-2512`（830M，需 `trust_remote_code=True`：供应链风险 + 推理更慢）。
+  若确要把它作为**第三档对照**评测，必须上报并在报告中单列，不得默认启用。
+- 语言固定中文：SenseVoice 的参数取值是 **`"zh"`**，**不是** `"中文"`
+  （官方也支持 `"auto"/"en"/"yue"/"ja"/"ko"/"nospeech"`，本任务只用 `"zh"`）。
+  这与 `config.py` 的 `asr_language="zh"` 一致。
+- **禁止 `trust_remote_code=True`**：它会执行远端仓库自带的 `model.py`。
+  若某模型非它不可，**停止并上报**。
+- `device` 必须是 **`"cpu"`**（除非人明确要求并确认本机有可用 CUDA 卡）。
+  **不得**照抄示例里的 `"cuda:0"`。
+- 建议开启 `use_itn=True`（逆文本正则化，把"三点五"转成"3.5"），与 P1 演示语句更匹配。
+- 【输出含富文本标签 —— 必读】SenseVoice 的**原始输出带标签**，形如
+  `<|zh|><|NEUTRAL|><|Speech|><|woitn|>文本`（语种 LID / 情感 SER / 事件 AED / ITN 四个前置嵌入）。
+  **必须**经官方 `rich_transcription_postprocess()` 清成纯文本后才能对外返回。
+  官方 `funasr-server`（方案 A）**已内建**这一步；若走方案 B 自封装，**必须自己调**。
+  标签若混进 `AsrResult.text`，会污染前端展示，也会打乱 T2 的断言。
+
+【可写路径】
+- 服务端一切文件放到【仓库外】（例如 `C:\Users\Lenovo\verbot-asr\`，
+  或临时目录下的子目录）。**不得**写入仓库。
+- doc/电子规划/p1/gate0-报告/G0-7-报告.md（新建，唯一允许写入仓库的产出）
+- `asr_local_base_url` 的**建议值**写在报告里即可；写进 `.env.example` 是 T5 的工作。
+
+【禁止改动 —— 本任务对仓库是只读的】
+- 不得修改 `ai-python/` 下任何文件（含 `environment.yml`、`app/core/config.py`、
+  `app/services/asr.py`、`.env.example`）。本任务只部署与实测。
+- **不得把 `funasr` / `torch` 装进 `verbot` 主环境**——这是 D40 的核心约束。
+  任务结束前必须跑 `conda list -n verbot | Select-String -Pattern "torch|funasr"`，
+  期望**无输出**，并把该命令的实际输出记进报告。
+- 不得修改 `doc/架构决策记录.md`、`contracts/**`、`database/**`、
+  `backend-java/**`、`frontend/**`。
+- 不得修改 `scripts/**`（含 `docker-compose.yml`；本任务的服务**不进** compose）。
+- 【绝对禁止】把任何密钥写入仓库、报告或服务代码。本任务本不需要密钥，
+  但若你顺带调云端做对比，密钥只能从环境变量读，报告里脱敏为 `sk-****`。
+
+【已知陷阱】
+1. 【事件循环阻塞】`AutoModel.generate()` 是**同步阻塞**调用。即使把服务包成 FastAPI，
+   也**必须**用 `await run_in_threadpool(...)` 或把路由写成 `def`（FastAPI 会自动放线程池），
+   **不要**写成 `async def` 里直接调同步 `generate()`——那样一次推理就能把整个服务卡死。
+   这正是 D40 要求"独立服务"的第二个理由。
+2. 【一次构建、全局复用】`AutoModel(...)` 加载模型很慢（数秒到数十秒）。
+   **必须在服务启动时构建一次并全局复用**，不要每次请求都重新 `AutoModel(...)`。
+3. 【输入格式】服务对外只收 **16kHz / 16bit / 单声道 PCM 或 WAV**；
+   客户端给 mp3/webm 时先用 ffmpeg 转：
+   `ffmpeg -i in.webm -ar 16000 -ac 1 -f s16le out.pcm`
+   接口里要**明确报错**而不是静默识别失败。
+4. 【首次下载慢】权重首次拉取可能几分钟到十几分钟，属正常，不要 kill 后反复重试。
+5. 【热词】SenseVoice-Small **不直接支持** `asr_hot_words` 那种热词传参
+   （那更像 Paraformer / 非实时系列的 `vocabulary` 能力）。
+   实测确认后必须在报告里明确写：**"`config.py` 的 `asr_hot_words` 与 `asr_context_prompt`
+   对本地通道无效"**——这会直接影响 T2 的实现，**不要含糊其辞**。
+6. 【不要与 8000/8080/3306/6379/8001 抢端口】建议用 10095 之类的高位端口，
+   并在报告里写明确认过的端口（附 `netstat -ano | Select-String <port>` 的输出）。
+   ⚠ **官方 `funasr-server` 默认监听 `localhost:8000`**——正好撞上本项目 FastAPI，
+   **必须**显式 `--port 10095`（或别的高位端口）把默认值覆盖掉，否则你自己的服务起不来。
+7. 【服务不是常驻交付物】本任务只要求"能按文档一键启动"（启动脚本 + README 片段放仓库外），
+   不要求开机自启、不要求容器化。
+8. 【响应体取 `text` 字段】OpenAI 兼容端点返回的是 `{"text": "..."}`，不是裸字符串，
+   也不是百炼那种 `output.sentence.text` 结构。G0-7 报告里请把**真实响应 JSON 原文**贴出来，
+   T2 要照它写解析代码。同时确认 `model` 字段该填什么（官方示例用 `sensevoice`）。
+9. 【本机没有 conda —— 开工前先解决】实测本机**未安装** Miniconda / Anaconda
+   （常见安装路径与 PATH 里都没有），只有 Python 3.12 与 3.13 两个独立安装。
+   而 G0-6 与本卡原文都假定用 `conda create -n verbot-asr`。
+   **不要擅自换技术选型**：先上报，由人决定「装 Miniconda」还是「改用 venv」。
+   若已获准用 venv，可用 `python -m venv C:\Users\Lenovo\verbot-asr\.venv-rt`，
+   但**必须**在报告里写明这处偏离（ADR 与《P1 落地设计》写的是 conda）。
+
+【动作】
+1. 读 ADR 的 D40 与 §15 第 23 条、`P1落地设计` §3.3、`config.py` 的 `asr_*` 配置项，
+   确认 T2 将来期望的调用形态（尤其 `asr_local_base_url` 应该是什么形状）。
+2. 【下载这一步已代做】权重**已经下好**（见上方【已完成的准备工作】），
+   「是否下载」「装在哪个目录」**都不必再问**。只剩一句要确认：**用 CPU**。
+   然后从第 3 步继续。
+3. 按【候选实现】选 A（官方 `funasr-server`；若独立环境体积不可接受则选 C 的官方 GGUF 二进制）
+   搭建**独立**环境 / 二进制，把依赖清单与版本号记进报告。
+   注意：独立环境意味着 `conda create -n verbot-asr python=3.11` 这种，
+   **不是**往 `verbot` 里装。选 A 时启动命令形如
+   `funasr-server --model sensevoice --device cpu --port 10095`（**端口必须显式指定**）。
+4. 启动服务，验证 `POST /v1/audio/transcriptions` 可被 OpenAI 客户端风格调用
+   （`file` + `model` 两个字段），返回 `{"text": ...}`；并确认返回文本**已无** `<|...|>` 标签。
+5. 准备与 G0-5 **完全相同**的测试音频（同一段中文语音，建议句：
+   「帮我看看桌面上有哪些PDF文件」），分别测：
+   - 首字延迟、整段耗时
+   - 识别准确率（逐字对比，记录错字）
+   - 空闲与推理时的 CPU / 内存占用
+   - 连续 5 次调用的 P50 / P95（避免单次偶然值）
+6. **断网测试**：临时断开网络后（或改 hosts 屏蔽外网）再调一次，
+   确认本地通道**仍可用**——这是本地通道存在的核心价值，必须给出证据。
+   测完**立即恢复网络**并在报告里说明已恢复。
+7. 再次确认主环境干净：
+   `conda list -n verbot | Select-String -Pattern "torch|funasr"` → 期望无输出。
+8. 填写【双通道裁决表】：云端列引用 G0-5 的实测数字，本地列填本任务数字，
+   给出**主通道建议 + 理由**（例：演示现场网络不稳 → 建议 local；
+   追求准确率与热词 → 建议 cloud）。
+   **只给建议，不要自己改 `asr_provider` 的默认值**。
+9. 撰写执行报告。
+
+【验收标准】
+- [ ] 服务可一键启动，`POST /v1/audio/transcriptions` 返回正确文本（附**真实响应 JSON 原文**）
+- [ ] 返回文本**已无** `<|...|>` 语种/情感/事件标签（附清理前后对照）
+- [ ] 服务端口**不是 8000**（已显式覆盖官方默认值，附 `netstat` 证据）
+- [ ] 模型确认为 **SenseVoice-Small**，记录仓库名 `iic/SenseVoiceSmall`、权重体积与许可
+- [ ] 语言参数为 `zh`，`device` 为 `cpu`（或已确认并记录的 cuda），
+      **未使用 `trust_remote_code=True`**
+- [ ] 模型对象在启动时**构建一次**并复用（附代码片段证明）
+- [ ] 推理调用**未阻塞**事件循环（附代码片段证明用了线程池或同步路由）
+- [ ] 首字延迟 / 整段耗时 / 准确率 / CPU 内存 / P50 / P95 均有实测数字
+- [ ] **断网后仍可识别**，附证据，且已恢复网络
+- [ ] `conda list -n verbot | Select-String "torch|funasr"` 输出为空
+      （主环境未被污染，D40 核心约束）
+- [ ] 报告含【双通道裁决表】与**主通道建议 + 理由**
+- [ ] 明确写出「`asr_hot_words` / `asr_context_prompt` 对本地通道是否有效」的结论
+- [ ] 建议的 `asr_local_base_url` 值已给出（含端口占用确认输出）
+- [ ] 【服务端一切文件均在仓库外】，`git status` 证明仓库只新增了报告
+- [ ] 未修改 `ai-python/`、`scripts/`、`contracts/`、`database/`、
+      `backend-java/`、`frontend/`
+
+【上报条件 —— 命中任一条立即停止并上报】
+- 部署 SenseVoice **必须** `trust_remote_code=True` 才能跑通
+- 部署过程**必须**把 `torch`/`funasr` 装进 `verbot` 主环境才能完成（与 D40 硬冲突）
+- 权重下载失败、体积远超预期（> 2GB）、或需要付费/申请权限
+- 本机 CPU 推理延迟无法接受（例如 P95 > 3 秒）——这会让本地通道在演示中不可用，
+  需人决定是否放弃本地通道
+- 无法做到"断网可用"
+- 服务需要对外开放端口或常驻后台才能完成验证（超出本地开发范围）
+- **本机无 conda**（已实测）：需人决定「装 Miniconda」还是「改用 venv」，**不要自行决定**
+
+【执行报告格式】
+# G0-7 执行报告
+## 一、结论（本地通道是否可用、主通道建议）
+## 二、部署方案与目录（选 A 还是 C、为什么、仓库外路径、启动命令）
+## 三、依赖与环境（独立环境名、包与版本；主环境未被污染的证明）
+## 四、服务接口验证（请求 / 响应样例）
+## 五、实测指标（首字延迟 / 整段耗时 / 准确率 / CPU 内存 / P50 / P95）
+## 六、断网可用性验证（方法与证据、网络已恢复说明）
+## 七、热词与上下文参数结论（对本地通道是否有效）
+## 八、双通道裁决表与主通道建议
+## 九、建议的 asr_local_base_url（含端口确认输出）
+## 十、遗留问题与需人确认事项
+## 十一、git status 原始输出（证明仓库只新增报告）
+````
+
+---
+
 ## 附录 A：Gate 0 出口总验收清单
 
-六份报告齐备后，逐条核对下表。**全绿才可派发 P1 Wave 1 的任务卡**
+**七份报告**齐备后，逐条核对下表。**全绿才可派发 P1 Wave 1 的任务卡**
 （见 `doc/多Agent执行计划.md` 第三章）。
 
 | # | 出口条件 | 依据 | 证据来源 |
 |---|---|---|---|
-| 1 | D29-D39 已写入 ADR v1.6 的 §1 与 §14 | — | ✅ 已完成，核对 ADR 即可 |
+| 1 | D29-D40 已写入 ADR **v1.7** 的 §1 与 §14 | — | ✅ 已完成，核对 ADR 即可 |
 | 2 | `pom.xml` 的 `mybatis-plus.version` = 3.5.17，无 `TODO(版本核对)` 残留 | G0-1 | G0-1 报告 §二 |
 | 3 | `mvn compile` 与 `mvn package -DskipTests` 退出码 0 | G0-1 | G0-1 报告 §三 |
 | 4 | Java 8080 可启动，`GET /health` 返回 `{code,message,data}` 且 `data.status="UP"` | G0-1 | G0-1 报告 §三 |
-| 5 | MySQL 真实导入 17 张表无报错，字符集 utf8mb4 | G0-2 | G0-2 报告 §二 |
+| 5 | ~~MySQL 真实导入 17 张表无报错，字符集 utf8mb4~~ **✅ 已于 2026-10-01 在本机 MySQL 8.0.46 实测通过**（17 表 / 28 外键 / 8 JSON 列 / 6 行 skills）；G0-2 只需**复验**并产出 `verify-db.ps1` | G0-2 | G0-2 报告 §二 + `scripts/import-db.ps1` |
 | 6 | 外键全 `fk_` 前缀、索引全 `idx_`/`uk_` 前缀、无驼峰列名、无三个旧表名 | G0-2 | G0-2 报告 §二 |
 | 7 | `skills` 表 8 行，`phase`/`is_active` 与《P1落地设计》§4.8 冻结表逐项一致 | G0-2 | G0-2 报告 §四 |
 | 8 | `scripts/verify-db.ps1` 可独立运行 | G0-2 | G0-2 报告 §二 |
@@ -1236,6 +1532,10 @@ TTS（DashScope Python SDK）：
 | 24 | `conda env create` 从零成功两次，导入自检 all ok | G0-6 | G0-6 报告 §四、§五 |
 | 25 | `G0-6-环境锁定.txt` 已存档（四人环境可复现基线） | G0-6 | 文件存在 |
 | 26 | 全程无密钥入库：`git status` 干净，报告中密钥已脱敏 | G0-5 / 全部 | 各报告的 git status |
+| 27 | **本地语音通道（SenseVoice-Small 独立服务）可一键启动并返回正确文本** | G0-7 | G0-7 报告 §四 |
+| 28 | **断网后本地通道仍可识别**（附证据，且网络已恢复） | G0-7 | G0-7 报告 §六 |
+| 29 | `conda list -n verbot` 中 **无** `torch` / `funasr`（D40 核心约束：主环境与语音模型解耦） | G0-6 / G0-7 | G0-7 报告 §三 |
+| 30 | **【双通道裁决表】已填齐**（云端列来自 G0-5、本地列来自 G0-7），主通道建议已给出 | G0-5 / G0-7 | 两份报告 |
 
 ## 附录 B：任务间的所有权与冲突检查
 
@@ -1250,35 +1550,51 @@ TTS（DashScope Python SDK）：
 | `ai-python/app/**` 注释 | G0-4 独占 | G0-5/G0-6 明确禁止改 app/ 下文件，无冲突 |
 | `ai-python/app/tools/registry.py` | **G0-2 不得改** | G0-2 只改 `seed.sql` 并在报告中列出 registry 待改项，实际修改由 P1 的 T1（AG-PY-TOOL）执行 |
 | `ai-python/.env.example` | 本批任务均不改 | 4 个新变量占位由 P1 Wave 1 的 T5 负责，避免与 G0-2 撞车 |
+| **本地 ASR 服务的部署目录（仓库外）** | **G0-7 独占** | G0-6 只改仓库内的 `environment.yml`；G0-7 只在仓库外建独立环境（如 `conda create -n verbot-asr`），两者**不冲突**。但 **G0-7 收尾必须验证 `verbot` 主环境里没有 torch/funasr**（D40），这一验收项要等 G0-6 完成后才有意义 |
+| `ai-python/app/core/config.py` | 本批任务均不改 | `asr_provider` / `asr_local_base_url` 两个新字段由 P1 Wave 1 的 **T0** 统一加入；G0-5 与 G0-7 都只在报告里给建议值 |
+| 本机 MySQL（3306） | **G0-2 独占** | G0-7 不涉及数据库；G0-2 是**唯一**允许连本机库做写入的任务（且只写 `verbot` 库） |
 
 **推荐派发组合**：
-- 第一批（可同时）：G0-1、G0-5、G0-6（G0-6 需等 G0-5 的 dashscope 版本结论，可先做增删后锁版本）
+- 第一批（可同时）：G0-1、G0-5、G0-6、**G0-7**
+  （G0-6 需等 G0-5 的 dashscope 版本结论，可先做增删后锁版本；
+   G0-7 只写仓库外的独立目录，可与 G0-6 并行，
+   但其「主环境干净」验收项需在 G0-6 完成后复验；G0-7 开始前须待人确认是否下载权重）
 - 第二批（可同时）：G0-2、G0-3、G0-4（G0-4 需等 G0-1 完成以避免 HealthController 冲突）
 
 ## 附录 C：执行时序建议
 
+【已完成，不计入工期】本机 MySQL 8.0.46 已导入 17 表（`scripts/import-db.ps1`，幂等可复跑）；
+Redis Stack 已由 Docker 拉起（`verbot-redis`，healthy，6379 + 8001）；
+D40 与 §15 第 23-24 条已写入 ADR v1.7。
+
 ```
-Day 1  ┌─ G0-5 模型验证（最高风险，最先启动，可能需要人提供密钥与 WorkspaceId）
+Day 1  ┌─ G0-5 百炼模型验证（最高风险，最先启动，需要人提供密钥与 WorkspaceId）
        ├─ G0-1 Java 版本修复与首次编译（独立，可并行）
-       └─ G0-6 依赖增删 + 首次 conda env create（独立，可并行）
+       ├─ G0-6 依赖增删 + 首次 conda env create（独立，可并行；含移除 faster-whisper）
+       └─ G0-7 本地语音通道部署（可并行：仓库外独立环境，不碰仓库；
+                须先向人确认是否下载权重，再开始）
 
 Day 2  ┌─ G0-5 续（ASR/TTS 逐个型号试，最耗时）
-       ├─ G0-2 Docker 起库 + 17 表校验 + 工具清单冻结（依赖 Docker 就绪）
+       ├─ G0-2 数据库复验 + verify-db.ps1 + 工具清单冻结（本机 MySQL 已就绪，无需起容器）
        ├─ G0-6 版本锁定 + 二次创建验证（依赖 G0-5 的 dashscope 版本结论）
+       ├─ G0-7 续（实测指标 + 断网测试 + 主环境干净复验）
        └─ G0-4 注释清理（依赖 G0-1 完成，避免 HealthController 冲突）
 
 Day 3  ┌─ G0-3 契约补齐（依赖 G0-5 的 enable_search 结论、G0-2 的 agent_configs 确认）
-       └─ G0-5 报告定稿 + ADR 回填建议提交给人确认
+       └─ G0-5 / G0-7 报告定稿 → 合并出一张【双通道裁决表】提交给人确认
 
-Day 4  ┌─ 人确认 G0-5 的回填建议 → AG-ARCH 修订 ADR 的 D10/D18/D19（若需要）
+Day 4  ┌─ 人确认双通道裁决 → AG-ARCH 修订 ADR（D18/D19 型号回填、asr_provider 默认值）
        └─ G0-3 收尾 + OpenAPI lint
 
-Day 5  └─ Gate 0 出口评审：逐条核对附录 A 的 26 项，全绿则派发 P1 Wave 1
+Day 5  └─ Gate 0 出口评审：逐条核对附录 A 的 30 项，全绿则派发 P1 Wave 1
 ```
 
-**关键路径**：`G0-5（模型验证）→ G0-3（契约补齐）→ Gate 0 出口 → T2（ASR/TTS 实现）`。
-G0-5 若发现 ADR 记录的型号不可用，会连带影响 D10/D18/D19 与 T2/T3/T6 的实现细节，
-**这是唯一可能推翻选型的节点，所以必须最先做**——这一点 P0待办清单第 92 行早就提示过了。
+**关键路径**：`G0-5（云端模型验证）+ G0-7（本地通道）→ 双通道裁决 → G0-3（契约补齐）
+→ Gate 0 出口 → T2（ASR/TTS 实现）`。
+G0-5 若发现 ADR 记录的型号不可用，会连带影响 D10/D18/D19 与 T2/T3/T6 的实现细节；
+G0-7 若发现本地通道不可用（如 CPU 推理 P95 > 3 秒），则会改变 D40 的主通道建议。
+**这两个是全项目唯一可能推翻语音选型的节点，所以必须最先做**——
+这一点 P0待办清单第 92 行早就提示过了。
 
 ---
 

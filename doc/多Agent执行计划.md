@@ -2,10 +2,10 @@
 
 | 项目 | 内容 |
 |---|---|
-| 版本 | **v2.0**（v1.0 的 H1-H6 待决项已全部裁决，据 D29-D39 重写第二、三章） |
+| 版本 | **v2.1**（v2.0 的 H1-H6 待决项已全部裁决，据 D29-D39 重写第二、三章；v2.1 据 **ADR v1.7 的 D40** 把语音改为**双通道**、Gate 0 由 6 份增至 **7 份**、本机 MySQL 为唯一数据源） |
 | 制定日期 | 2026-10-01 |
 | 当前阶段 | P0 已交付、P1 刚起步 |
-| 裁决基准 | `doc/架构决策记录.md` **v1.6**（D1-D39 / R1-R15） |
+| 裁决基准 | `doc/架构决策记录.md` **v1.7**（D1-D40 / R1-R15） |
 | 配套文档 | `doc/文档索引与效力等级.md`（文档分层）、`doc/安全沙箱设计.md`（L1 沙箱）、`doc/电子规划/p1/P1落地设计.md`（L2 技术设计） |
 | 用途 | 交由 AI 智能体（多 Agent）执行 P1 及后续阶段的代码生产 |
 | 阅读顺序 | 第零章（审查结论与裁决）→ 第一章（执行总则）→ 第二章（Gate 0）→ 第三章（P1 波次） |
@@ -299,7 +299,7 @@ P1 的核心交付物之一就是这两个工具，需从零实现，不要误�
 按 D29 的文档分层治理，效力等级已由 `doc/文档索引与效力等级.md` 定死：
 
 ```
-L1  1. doc/架构决策记录.md（v1.6，D1-D39 / R1-R15）   ← 最高，唯一裁决依据
+L1  1. doc/架构决策记录.md（**v1.7**，D1-D40 / R1-R15）   ← 最高，唯一裁决依据
     2. contracts/（openapi/*.yaml、ws/events.md、mqtt/topics.md）  ← 接口字段唯一真源
     3. database/schema.sql + database/seed.sql        ← 数据面唯一真源
     4. doc/安全沙箱设计.md（v2.0）                     ← 沙箱唯一真源（替代原 docx）
@@ -328,8 +328,8 @@ L3  8. 现有代码中"已做实"的部分（common/、auth/、schemas/、sandbo
 | `AG-INFRA` 环境与数据 | `database/**`、`scripts/**`、`.gitignore`、`README.md`、`backend-java/pom.xml`、`ai-python/environment.yml`、`ai-python/requirements.txt`、`ai-python/.env.example` | `contracts/**` |
 | `AG-JAVA` Java 后端 | `backend-java/src/**`（`common/` 除外；`auth/` 仅限新增 SMTP 发信实现，见 T4） | `contracts/openapi/java-api.yaml`、`database/schema.sql` |
 | `AG-PY-CORE` Python 核心 | `ai-python/app/core/**`、`ai-python/app/routers/internal.py` | `contracts/openapi/python-internal.yaml` |
-| `AG-PY-TOOL` Python 工具与安全 | `ai-python/app/tools/**`、`ai-python/app/safety/**`（含新增 `net_guard.py`）、`app/schemas/common.py` 的 `ErrorCode` | `doc/安全沙箱设计.md`、`sandbox_guard.py` 现有实现 |
-| `AG-PY-VOICE` Python 语音 | `ai-python/app/services/asr.py`、`tts.py`、`ai-python/app/routers/voice.py`、`ai-python/app/schemas/voice.py` | `contracts/openapi/python-voice.yaml` |
+| `AG-PY-TOOL` Python 工具与安全 | `ai-python/app/tools/**`、`ai-python/app/safety/**`（含新增 `net_guard.py`）、`app/schemas/common.py` 的**新增异常类**（**不得改 `ErrorCode` 类本身**） | `doc/安全沙箱设计.md`、`sandbox_guard.py` 现有实现 |
+| `AG-PY-VOICE` Python 语音 | `ai-python/app/services/asr.py`、`tts.py`、`ai-python/app/routers/voice.py`（**`app/schemas/voice.py` 属禁止改动区**，只读） | `contracts/openapi/python-voice.yaml` |
 | `AG-PY-STATE` Python 状态与回调 | `ai-python/app/routers/ws.py`、`app/services/java_callback.py`、`app/services/vector_store.py`、`app/core/state.py` | `contracts/ws/events.md` |
 | `AG-WEB` 前端 | `frontend/src/**` | `prototype/ui-prototype.html`（L3，仅视觉参照）、`contracts/**` |
 | `AG-QA` 测试与验收 | `ai-python/tests/**`、`backend-java/src/test/**`、`scripts/verify-*.ps1` | 全部 |
@@ -338,6 +338,9 @@ L3  8. 现有代码中"已做实"的部分（common/、auth/、schemas/、sandbo
 > `AG-PY-CORE`（T6 编排）**只调用不修改**；若需改状态字段，走 `AG-ARCH` 转交。
 > 同理 `AG-PY-TOOL` 与 `AG-PY-CORE` 都涉及 `tools/registry.py`：归 `AG-PY-TOOL`，
 > `AG-PY-CORE` 只通过 `assert_invokable()` / `list_enabled()` 读取。
+> **Wave 1 的 T0**（`AG-PY-CORE`）获一次性受限授权可写 `app/core/config.py` 与 `.env.example`
+> 的**指定增量**（见 §1.3 的例外说明与 §3.1 的 T0 卡）；T0 之外任何人不得写这两个文件。
+> `.env.example` 在 T5 只做**核对与补漏**，且必须在 T0 合并之后（见 §3.1）。
 
 ### 1.3 禁止改动区
 
@@ -352,6 +355,11 @@ L3  8. 现有代码中"已做实"的部分（common/、auth/、schemas/、sandbo
 - `backend-java/src/main/java/com/verbot/auth/**`（唯一写满逻辑的模块）
 - `frontend/src/ws/client.ts`、`frontend/src/api/request.ts`、`frontend/vite.config.ts`
 - `contracts/ws/events.md` 第 1-3、6-7 节（已冻结的端点、鉴权、通用格式、重连策略）
+
+> **已获批准的例外（一次，限定范围）**：`ai-python/app/core/config.py` 与 `ai-python/.env.example`
+> 在 **Wave 1 的 T0 卡**中获得 `AG-ARCH` 的**受限修改授权**——**只允许按 T0 卡【动作】列出的
+> 增量字段与那一处默认值修正**，其他一律视为越权。T0 是唯一可动它们的卡，
+> 且**必须串行执行在 T1-T5 之前**（见 §3.1）。除 T0 外的任何智能体仍不得改写这两个文件。
 
 **密钥铁律**（D10 / ADR §13）：`DASHSCOPE_API_KEY` 只从环境变量读取，
 **禁止写入仓库任何文件**，包括示例、注释、测试固件、日志。提交前 `git status` 复核。
@@ -405,7 +413,7 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 
 ### 2.1 已裁决决策表（原 H1-H6，2026-10-01 全部拍板）
 
-以下决策已写入 `架构决策记录.md` **v1.6**，智能体**直接执行，不得再当作开放问题重新讨论**。
+以下决策已写入 `架构决策记录.md`（现 **v1.7**；**D40 为 v1.7 新增，见 §2.1 与 §3.1**），智能体**直接执行，不得再当作开放问题重新讨论**。
 
 | 决策号 | 原编号 | 结论 | 影响 |
 |---|---|---|---|
@@ -449,15 +457,15 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 | 禁止 | 不得改 `spring-boot-starter-parent` 4.0.8 与 `java.version` 21（已核实）；不得动 `common/`、`auth/` 代码；除 ③ 之外不得新增任何其他依赖 |
 | 验收 | `mvn compile` 退出码 0；`mvn dependency:tree` 中可见 `spring-boot-starter-mail`；`mvn spring-boot:run` 后 `curl http://localhost:8080/health` 返回统一响应体（**注意：`HealthController` 映射的是 `/health`，不带 `/api/v1` 前缀**，且已在 `SaTokenConfig` 中放行免鉴权）；`pom.xml` 内不再残留 `TODO(版本核对)`；报告含「给 T4 的移交说明」 |
 
-#### G0-2 · `AG-INFRA` · 真实导入数据库并冻结工具清单（闭合 A2 / B1）
+#### G0-2 · `AG-INFRA` · 复验本机数据库并冻结工具清单（闭合 A2 / B1）
 
 | 项 | 内容 |
 |---|---|
-| 输入 | `scripts/docker-compose.yml`、`database/schema.sql`、`database/seed.sql`、`ai-python/app/tools/registry.py` |
-| 动作 | ① `docker compose -f scripts/docker-compose.yml up -d`（或 `scripts/dev.ps1 start`），等 healthcheck 转 healthy；② 导入 `schema.sql` + `seed.sql`，**记录真实报错**（ADR §15 末尾明确此项从未做过）；③ 校验 17 张表、外键、索引；④ 按《P1 落地设计》**§4.8 冻结表**修 `seed.sql`：补 `file_write` 与 `shell_exec`、`code_exec` 的 `phase` 由 P1 改为 **P2**（纠正项 C3，依 D15）、`file_search`/`file_read`/`web_search` 的 `phase` 统一为 **P1**，共 **8 条**；⑤ 在 `registry.py` 补登记 `web_search`/`web_scrape`/`system_monitor`，与 seed 逐项对齐（D36） |
-| 注意 | `docker-entrypoint-initdb.d` **只在数据卷为空时执行**，改 SQL 后必须 `down -v` 重建，否则库不会变 |
-| 禁止 | 不得为绕过报错而删字段/删外键；如需改 `schema.sql` 必须同步 `数据库设计.html`（handover §6"想加字段"三处同改规则） |
-| 验收 | `SHOW TABLES` 返回 17 行；`SELECT skill_code, phase, is_active FROM skills ORDER BY skill_code` 返回 **8 行**且与 `registry.py` 的 `_BUILTIN_TOOLS` **逐项一致**；附导入日志 |
+| 输入 | `database/schema.sql`、`database/seed.sql`、`scripts/import-db.ps1`、`ai-python/app/tools/registry.py` |
+| 动作 | ① **本机 MySQL 已是 P1 唯一数据源**（ADR v1.7 §15 第 24 条；`docker-compose.yml` 的 mysql 服务已挂 `profiles: [docker-mysql]` 不默认启动）；用 `scripts/import-db.ps1` 做一次**幂等重跑**并留存完整输出——**该脚本已于 2026-10-01 在本机 MySQL 8.0.46 实测通过**（17 表 / 28 外键 / 8 JSON 列 / 6 行 skills / 0 视图 / 0 触发器），ADR §15 末尾「未在真实 MySQL 上执行过」的风险条目**已关闭**；② 新建**只读**校验脚本 `scripts/verify-db.ps1`，覆盖 17 表、28 外键、索引/列命名、旧表名残留、字符集、JSON 列数；③ 按《P1 落地设计》**§4.8 冻结表**修 `seed.sql`：补 `file_write` 与 `shell_exec`、`code_exec` 的 `phase` 由 P1 改为 **P2**（纠正项 C3，依 D15）、`file_search`/`file_read`/`web_search` 的 `phase` 统一为 **P1**，共 **8 条**；④ 再跑一次 `import-db.ps1` 验证幂等；⑤ 在 `registry.py` 补登记 `web_search`/`web_scrape`/`system_monitor`，与 seed 逐项对齐（D36） |
+| 注意 | 本机 MySQL **没有"数据卷"概念**，**不要**执行 `dev.ps1 reset`（它删的是 Redis 卷，与本库无关）；重建数据用 `import-db.ps1`（幂等），仅需清库时才加 `-Drop`。root 密码由人提供，**不得写入仓库任何文件或报告** |
+| 禁止 | 不得为绕过报错而删字段/删外键；如需改 `schema.sql` 必须同步 `数据库设计.html`（handover §6"想加字段"三处同改规则）；不得修改 `app/tools/registry.py`（只列待改清单，实际改动由 T1 执行） |
+| 验收 | `SHOW TABLES` 返回 17 行；**外键 28 条**；`SELECT skill_code, phase, is_active FROM skills ORDER BY skill_code` 返回 **8 行**且与 `registry.py` 的 `_BUILTIN_TOOLS` **逐项一致**；`verify-db.ps1` 可独立运行；附 `import-db.ps1` 的完整输出 |
 
 #### G0-3 · `AG-ARCH` · 补齐语音契约、API Key 传递与 48 处 TODO（闭合 A4 / N1 / A2）
 
@@ -481,29 +489,42 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 
 | 项 | 内容 |
 |---|---|
-| 动作 | ① 在 `.env`（**不入库**）配置 `DASHSCOPE_API_KEY`；② 写一次性探针脚本（放临时目录，不进仓库）分别调用 `qwen3.8-flash`（OpenAI 兼容）、`qwen-audio-3.1-asr-flash-streaming`（**DashScope 原生 WebSocket**）、`qwen-audio-3.1-tts-flash` + 音色 `longanwen_v3.1`（同系列，跨系列会直接 `InvalidParameter`）；③ **额外验证 `enable_search: true` 与 `forced_search: true` 可用**（D37 的 `web_search` 完全依赖此项，若不可用则 D36 的"6 个工具全做"需重新裁决）；④ 记录实际模型名与延迟 |
-| 关键 | ADR §13 把此项列为第一条风险；`P0待办清单` 注明"建议第 1 周就做掉，它是全项目唯一可能推翻语音/LLM 选型的点"。**ASR/TTS 必须走 DashScope 原生 WebSocket，误用 OpenAI 兼容客户端会直接失败** |
+| 动作 | ① 在 `.env`（**不入库**）配置 `DASHSCOPE_API_KEY`；② 写一次性探针脚本（放临时目录，不进仓库）分别调用 `qwen3.8-flash`（OpenAI 兼容）、ASR（**DashScope 原生 WebSocket**，型号按下方"候选顺序"逐个试）、`qwen-audio-3.1-tts-flash` + 音色 `longanwen_v3.1`（同系列，跨系列会直接 `InvalidParameter`）；③ **额外验证 `enable_search: true` 与 `forced_search: true` 可用**（D37 的 `web_search` 完全依赖此项，若不可用则 D36 的"6 个工具全做"需重新裁决）；④ 记录实际模型名与延迟；⑤ 产出 **【双通道裁决表】的云端列**（首字延迟 / 准确率 / 是否额外计费 / 能否离线），供与 G0-7 的本地通道指标对比 |
+| 候选顺序 | ADR 记的 `qwen-audio-3.1-asr-flash-streaming` → 官方文档当前的 `qwen3-asr-flash-realtime`（地址 `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime`，**最可能成功，优先试**）→ 控制台里不带 filetrans 后缀的「千问3-ASR-Flash」。**明确排除** `qwen-audio-3.1-asr-flash-filetrans` 与 `-message`：两者属「非实时语音识别」分类，其中 filetrans 是**异步任务模型**且**仅接受公网音频 URL**（不支持本地文件上传），与 D31「浏览器整段上传」架构完全错配（详见 ADR §15 第 22 条） |
+| 关键 | ADR §13 把此项列为第一条风险；`P0待办清单` 注明"建议第 1 周就做掉，它是全项目唯一可能推翻语音/LLM 选型的点"。**ASR/TTS 必须走 DashScope 原生 WebSocket，误用 OpenAI 兼容客户端会直接失败**；ASR 的**手动模式**（`enable_turn_detection=False` + `commit()`）必须验证通过——它正是 D31 整段上传的形态。本任务**不验证本地语音通道**（faster-whisper 已由 D40 作废，本地通道改 SenseVoice 独立服务，见 G0-7） |
 | 失败预案 | 若返回 400/`InvalidParameter`，以百炼控制台"模型广场"当前模型名为准回填，并由 `AG-ARCH` 同步更新 ADR D10/D18/D19。**若 `enable_search` 不可用**，`web_search` 需改走第三方搜索 API，此时必须上报由人重新裁决 D37（会引入新密钥与新计费账号） |
-| 验收 | 三个模型 + `enable_search` 各有一次成功调用日志（含返回片段，**日志中密钥必须脱敏**）；`git status` 确认 `.env` 未被跟踪 |
+| 验收 | 三个模型 + `enable_search` 各有一次成功调用日志（含返回片段，**日志中密钥必须脱敏**）；ASR 的手动模式验证通过；【双通道裁决表】的云端列已填数字；`git status` 确认 `.env` 未被跟踪 |
 
 #### G0-6 · `AG-INFRA` · 锁定 Python 环境（闭合 C 级第 1 项）
 
 | 项 | 内容 |
 |---|---|
-| 动作 | 按《P1 落地设计》**§十**执行：① `conda env create -f ai-python/environment.yml`，记录求解是否冲突（文件末尾已写好三级降级预案）；② **移除** `langchain-sandbox`（Pyodide 方案已作废，ADR §11.1 / D15）与 `playwright`（D37：P1 不做渲染型抓取，P2 再随联网沙箱引入）；③ **新增** `websockets`（dashscope 原生 WS 通道）、`python-multipart`（FastAPI 表单/文件上传必需）、`selectolax`（`web_scrape` 的 HTML 解析）；④ 为关键依赖补**确切版本**：fastapi / uvicorn / langgraph（ADR 要求 conda-forge **1.2.11+**）/ langchain / dashscope / chromadb / redis / httpx；⑤ **不加** `silero-vad`（VAD 属 P2，ADR §9.5） |
-| 禁止 | 不得改 `python=3.13` 与 conda 段在 pip 段之前的顺序（文件注释已说明该约束）；不得因求解冲突擅自降级 Python |
-| 验收 | `conda activate verbot` 成功；`python -c "import fastapi, langgraph, dashscope, chromadb, redis, httpx, psutil, selectolax"` 无报错；`pytest` 现有 **39 个用例保持全通过**；导出 `conda list --explicit` 存档以保证四人环境可复现；`environment.yml` 中已无 `langchain-sandbox` 与 `playwright` |
+| 动作 | 按《P1 落地设计》**§十**执行：① `conda env create -f ai-python/environment.yml`，记录求解是否冲突（文件末尾已写好三级降级预案）；② **移除** `langchain-sandbox`（Pyodide 方案已作废，ADR §11.1 / D15）、`playwright`（D37：P1 不做渲染型抓取，P2 再随联网沙箱引入）与 **`faster-whisper`**（D40：本地 ASR 改为 SenseVoice 独立服务，**不在本环境内**，见 G0-7）；③ **新增** `websockets`（dashscope 原生 WS 通道）、`python-multipart`（FastAPI 表单/文件上传必需）、`selectolax`（`web_scrape` 的 HTML 解析）；④ 为关键依赖补**确切版本**：fastapi / uvicorn / langgraph（ADR 要求 conda-forge **1.2.11+**）/ langchain / dashscope / chromadb / redis / httpx；⑤ **不加** `silero-vad`（VAD 属 P2，ADR §9.5）、**不加**任何音频采集库（D31）、**不加** `funasr`/`torch`/`torchaudio`/`modelscope`（D40 硬约束） |
+| 禁止 | 不得改 `python=3.13` 与 conda 段在 pip 段之前的顺序（文件注释已说明该约束）；不得因求解冲突擅自降级 Python；**不得**把任何本地语音推理依赖装进本环境（D40） |
+| 验收 | `conda activate verbot` 成功；`python -c "import fastapi, langgraph, dashscope, chromadb, redis, httpx, psutil, selectolax"` 无报错；`pytest` 现有 **39 个用例保持全通过**；导出 `conda list --explicit` 存档以保证四人环境可复现；`environment.yml` 中已无 `langchain-sandbox`、`playwright`、**`faster-whisper`**，且 `conda list -n verbot` 中**无** `torch`/`funasr` |
+
+#### G0-7 · `AG-INFRA` + 人 · 部署本地语音通道（SenseVoice-Small 独立服务）
+
+| 项 | 内容 |
+|---|---|
+| 背景 | **ADR v1.7 新增 D40**：本地语音通道**不再是"兜底"**，而是与 D18 云端通道**地位对等的一条通道**；模型由 faster-whisper 改为 **SenseVoice-Small**；且**不以 Python 库形式装进主环境**，而是部署为**独立 HTTP 服务**（理由：① 避免 torch 把 `environment.yml` 体积翻数倍与 conda 解算冲突；② `AutoModel.generate()` 同步阻塞会卡死 FastAPI 事件循环） |
+| 动作 | ① 在 **`ai-python` 主 conda 环境之外**（如 `conda create -n verbot-asr`）部署 SenseVoice-Small（**首选官方 `funasr-server`**——它自带 OpenAI 兼容端点，须用 `--port` 覆盖其默认的 8000；纯二进制备选为官方 `runtime/llama.cpp`），暴露**OpenAI 兼容**的 `POST /v1/audio/transcriptions`；② 用与 G0-5 **完全相同**的测试音频，实测首字延迟 / 整段耗时 / 准确率 / CPU 内存 / P50 / P95；③ **断网测试**并留证据；④ 确认主环境干净（`conda list -n verbot \| Select-String "torch\|funasr"` 无输出）；⑤ 产出 **【双通道裁决表】的本地列**与**主通道建议 + 理由**；⑥ 建议一个 `asr_local_base_url` 值供 T0/T5 使用 |
+| 禁止 | 不得修改 `ai-python/` 下任何文件（含 `environment.yml`、`config.py`、`asr.py`、`.env.example`）；不得修改 `scripts/**`、`contracts/**`、`database/**`、`backend-java/**`、`frontend/**`；**服务端一切文件必须放仓库外**；**禁止** `trust_remote_code=True`；`device` 必须为 `cpu`（除非人确认有 CUDA）；**不得把 `funasr`/`torch` 装进 `verbot` 主环境**；不得自行修改 `asr_provider` 默认值 |
+| 验收 | 服务可一键启动并返回正确文本；模型确认为 SenseVoice-Small；模型对象**启动时构建一次**并复用、推理**不阻塞**事件循环（附代码片段）；指标齐全；**断网仍可识别**；`conda list -n verbot` 无 `torch`/`funasr`；报告含【双通道裁决表】与主通道建议；`git status` 证明仓库只新增报告 |
 
 ### 2.3 Gate 0 出口标准
 
 全部满足才可进入第三章：
 
-- [x] ~~H1-H6 六个决策有书面答案~~ → **已完成**：D29-D39 已写入 `架构决策记录.md` v1.6 的 §1 与 §14 修订历史
+- [x] ~~H1-H6 六个决策有书面答案~~ → **已完成**：D29-D39 已写入 `架构决策记录.md`（现 **v1.7**，并含 **D40** 语音双通道）的 §1 与 §14 修订历史
+- [x] ~~数据库只在静态层面校验过~~ → **已完成（2026-10-01）**：`schema.sql` + `seed.sql` 已在本机 MySQL **8.0.46** 实跑通过（17 表 / 28 外键 / 8 JSON 列 / 6 行 skills / 0 视图 / 0 触发器），复现脚本 `scripts/import-db.ps1` 已落盘；ADR §15 末尾该风险条目**已关闭**。G0-2 只需**复验**并产出 `verify-db.ps1`
 - [ ] `mvn compile` 通过（`mybatis-plus` 已改 3.5.17、已补 `spring-boot-starter-mail`），Java 8080 可启动并响应 `GET /health`
-- [ ] MySQL 真实导入 17 表成功，`skills` 8 条记录与 `registry.py` 的 `_BUILTIN_TOOLS` **逐项一致**（含 `phase`）
+- [ ] `skills` 表由 6 条改为 **8 条**（补 `file_write`/`shell_exec`、`code_exec` 改 P2、三条 P0 改 P1），与 `registry.py` 的 `_BUILTIN_TOOLS` **逐项一致**（含 `phase`；核对基线：外键 28 条）
 - [ ] P1 链路上 5 个接口的契约 TODO 清零；**新建 `contracts/openapi/python-voice.yaml`**；`AgentConfig.api_key` 与 `TaskExecuteRequest.user_id` 写入 `python-internal.yaml`（N1，见《P1 落地设计》§7.2）；`tts_request` payload 正式化；40402 语义统一为「Agent 不存在」
-- [ ] 百炼三模型各有一次成功调用记录；**ASR 型号已从「实时语音识别」分类中实测确定**（明确排除 filetrans / message，见 ADR §15 第 22 条）；**并验证 `enable_search: true` 可用**（D37 依赖此项）
-- [ ] `conda env create` 成功且 39 个 pytest 用例全通过；`langchain-sandbox` 与 `playwright` 已从 `environment.yml` 移除；关键依赖已锁版本
+- [ ] 百炼三模型各有一次成功调用记录；**ASR 型号已从「实时语音识别」分类中实测确定**（明确排除 filetrans / message，见 ADR §15 第 22 条）；ASR 的**手动模式**（`commit()`）验证通过；**并验证 `enable_search: true` 可用**（D37 依赖此项）
+- [ ] `conda env create` 成功且 39 个 pytest 用例全通过；`langchain-sandbox`、`playwright`、**`faster-whisper`** 已从 `environment.yml` 移除，且其中**无** `funasr`/`torch`；关键依赖已锁版本
+- [ ] **本地语音通道（SenseVoice-Small 独立服务）已可用**（D40 / G0-7）：可一键启动、断网仍可识别、主环境未被污染
+- [ ] **【双通道裁决表】已填齐**（云端列来自 G0-5、本地列来自 G0-7），主通道建议已给出（**默认值变更由人拍板后由 AG-ARCH 改 ADR 与 T0 落码**）
 - [ ] 全仓库无 `scaffold_spec` 引用；`doc/文档索引与效力等级.md` 已就位；14 份 docx 的 md 副本已落盘并带过期水印
 - [ ] **QQ 邮箱 SMTP 通道可用**（D38）：能真实发出验证码邮件，`verification_codes` 表落库正确
 
@@ -517,7 +538,22 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 
 三个波次串行，波次内任务并行。**波次内并行的前提是文件所有权不重叠**（见 1.2）。
 
-### 3.1 Wave 1（第 1 周）：五个互不依赖的能力，可完全并行
+### 3.1 Wave 1（第 1 周）：五个互不依赖的能力，可完全并行（**前置一张 T0，串行**）
+
+> **T0 是前置卡，必须最先完成并合并**：T1/T2/T3 都需要 `config.py` 里目前不存在的配置项，
+> 而 `config.py` 属 §1.3 的禁止改动区。若三张卡直接并行，会各自去改同一个受保护文件而冲突。
+> 因此先串行做一张 **T0（受控扩展 `config.py`，`AG-PY-CORE` 执行、`AG-ARCH` 批准）**，
+> 完成后 T1-T5 才可并行。T0 的完整提示词见 `doc/电子规划/p1/P1-Wave1任务提示词.md`。
+
+#### T0 · `AG-PY-CORE` · 受控扩展 `config.py`（**前置，串行，必须先合并**）
+
+| 项 | 内容 |
+|---|---|
+| 输入 | `app/core/config.py`（192 行，**本卡获受限授权修改**）、`app/.env.example`、《P1 落地设计》**§10.1/§10.2/§10.3/§10.4**（+ **D40 相关的 §10.0/§10.5**）、`doc/多Agent执行计划.md` §1.3 |
+| 动作 | ① **新增** JWT 相关（`jwt_secret: SecretStr`、`jwt_algorithms` + `require_jwt_secret()`）；② **新增** L1 沙箱文件与限流（`file_read_max_mb=100`、`file_read_max_chars=20000`、`file_type_blocklist`、`tool_rate_limit_per_min=60`、`sandbox_temp_dirname`）；③ **新增** 出站校验（`web_scrape_allowed_domains`/`_ports`/`_max_response_mb`/`_timeout_*`）；④ **新增** 语音上传上限（`voice_upload_max_mb=5`、`voice_upload_max_seconds=60`）；⑤ **新增 D40 的 `asr_local_base_url: str = ""`**（本地语音通道地址，**默认留空，端口由 G0-7 回填**）；⑥ **修正** `asr_fallback_enabled` 默认值 `True` → `False`（与 D20/D40 一致，**唯一被授权的既有默认值改动**）；⑦ 为 `tts_provider` 的废弃 `edge` 分支、`asr_fallback_model_size`/`asr_fallback_device` 的 D40 新语义**只加注释、不改类型与默认值**；⑧ 补 8 个解析/判定计算属性（含 **`asr_uses_local_channel`**、**`asr_local_base_url_normalized`**）；⑨ 更新 `.env.example` 占位与单测 |
+| 关键 | **只做增量**：既有字段的名称/类型/默认值一个都不许动（除第 ⑥ 项与第 ⑦ 项的注释）。**`asr_provider` 的 Literal 取值 `"bailian_streaming"` 不得改名为 `"cloud"`**——D40 文中的 "cloud" 只是叙述用语，改名会连带破坏受保护文件 `asr.py` 的分派与既有 `.env`。`asr_local_base_url` 的端口**不得猜写**（6379/8001 属 Redis Stack，3306 属本机 MySQL，8000/8080/5173 属本项目服务） |
+| 禁止 | 不得改 `llm.py`、`asr.py`、`sandbox_guard.py` 等受保护文件；不得改 `environment.yml`（G0-6 范围）；不得把任何真实密钥写入默认值或 `.env.example` |
+| 验收 | 既有字段全部未变（附 `git diff`）；新增 5 组 15 个字段 + 8 个计算属性；`asr_fallback_enabled` 默认 `False`；**`asr_local_base_url` 默认 `""` 且 `asr_provider` 取值未改名**；`pytest` 原 39 用例不回归；报告给出给 G0-7 的端口回填约定 |
 
 #### T1 · `AG-PY-TOOL` · 六个工具执行层 + L1 沙箱补齐
 
@@ -531,7 +567,7 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 | 现状 | `tools/registry.py` 只有 `ToolSpec` **元数据**，6 个工具的执行函数**全部不存在**；`sandbox_guard.py` 的 6 个 L1 维度**只实现了 1 个**（文件路径），且三处白名单根**缺临时目录 `%TEMP%/verbot/`** |
 | 输入 | `app/tools/registry.py`、`app/safety/sandbox_guard.py`（`resolve_safe_path` 已可用且质量良好）、`environment.yml`（`pypdf`/`python-docx`/`openpyxl`/`psutil`/`httpx` 已就位）、G0-5 的 `enable_search` 验证结论 |
 | 动作 ①②③ | **file 三件**：新建 `app/tools/file_tools.py` 实现 `file_search`/`file_read`/`file_write`。每次文件访问前必须调 `resolve_safe_path()`；`file_read` 支持 PDF/Word/Excel/TXT/MD/CSV/JSON；**`file_write` 只允许写 `output/`**，写完经 `java_callback` 登记到 `outputs` 表；在 `registry.py` 的 `ToolSpec` 增 `handler` 字段绑定执行体，并定义统一的 `ToolResult` 返回结构 |
-| 动作 ④⑤ | **L1 沙箱补齐**（D32）：在 `default_allowed_roots()` 补第三处根 `%TEMP%/verbot/`；实现文件类型黑名单（`.exe`/`.bat`/`.ps1`/`.cmd`/`.com`/`.scr` → 403）、100MB 上限（→ **413**，D28）、每 Agent 每分钟 60 次限流（→ **429**）；在 `schemas/common.py` 的 `ErrorCode` 补 40303/40304/41301/42901 |
+| 动作 ④⑤ | **L1 沙箱补齐**（D32）：在 `default_allowed_roots()` 补第三处根 `%TEMP%/verbot/`；实现文件类型黑名单（`.exe`/`.bat`/`.ps1`/`.cmd`/`.com`/`.scr`）、100MB 上限（**413**，D28）、每 Agent 每分钟 60 次限流（**429**）；**错误码一律复用既有冻结码值，不得新增**（ADR §15 第 19 条）：文件类型拦截与 SSRF 拦截用 `FORBIDDEN`(40301)，100MB 超限用 `PARAM_INVALID`(40001) + `http_status=413`，限流用 `RATE_LIMITED`(42901)；另新增 4 个继承 `ApiError` 的**异常类**（`FileTypeBlockedError` / `OutboundBlockedError` / `RateLimitedError` / `UpstreamError`）承载，风格与既有 `ToolBlockedError` 一致，详见《P1 落地设计》§9.1-§9.2 |
 | 动作 ⑥⑦⑧ | **web 两件 + 监控**（D36/D37）：新建 `app/safety/net_guard.py` 实现 `assert_outbound_allowed()`——协议限 http(s)、端口限 80/443、域名白名单从 `.env` 的 `WEB_SCRAPE_ALLOWED_DOMAINS` 读（**不硬编码**）、**DNS 解析后逐个校验全部 A/AAAA 记录**拒绝内网/环回/链路本地（含 `169.254.169.254`）/组播/保留段；`web_scrape` 用 `httpx` 直抓且 `follow_redirects` **每跳重新校验**；`web_search` 走百炼 `enable_search: true` 并抽象 `SearchProvider` 协议；`system_monitor` 用 `psutil`，进程明细**不得含其他用户的命令行** |
 | 禁止 | 不得实现 `shell_exec`/`code_exec`（P0/P1 禁用，D15）；**不得放宽 `sandbox_guard` 的任何现有校验，只能新增维度**；不得改现有函数签名；**不得把 `resolve()`+`normcase`+`commonpath` 退化为 `startswith`**（P1 阶段规划 §3.4 的示例写法是错的，可被大小写与前缀绕过）；不得引入 Pyodide / `langchain-sandbox` / Playwright（前两者已废弃，后者属 P2）；**不得为绕过 SSRF 校验而只校验域名字符串不解析 IP** |
 | 验收 | 覆盖《P1 落地设计》§1.2 的 **S1-S10 全部安全用例**；6 个工具各有一个真实调用用例（`file_read` 需覆盖 PDF/DOCX/XLSX/TXT 四种）；`registry.py` 的工具清单与 `seed.sql` 的 8 条 `skills` **逐项一致**；`pytest` 全绿且原 39 用例不回归 |
@@ -541,11 +577,11 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 | 项 | 内容 |
 |---|---|
 | 现状 | `asr.py`(155 行)/`tts.py`(112 行) 全是骨架，所有方法抛 `NotImplementedYetError`。`schemas/voice.py` 的模型**已经是整段上传形态**（`audio_base64` 一次性提交），与 D31 一致，**无需改 schema** |
-| 输入 | G0-3 新建的 `contracts/openapi/python-voice.yaml`、G0-5 的模型验证结论、`app/core/config.py`（受保护，只读）、《P1 落地设计》**§三** |
-| 动作 | ① `asr.py`：接 dashscope **原生 WebSocket**（`qwen-audio-3.1-asr-flash-streaming`，端点 `wss://dashscope.aliyuncs.com/api-ws/v1/inference`），实现握手/鉴权/音频帧封装/结果拼接；`ASR_FALLBACK_ENABLED=true` 时降级 faster-whisper `base`（默认关闭，D20）；② `tts.py`：接 dashscope 实时合成（`qwen-audio-3.1-tts-flash` + 音色 `longanwen_v3.1`），P1 拼接全部分片后一次性返回 `audio_base64`，P2 再改边合成边播；③ **`voice.py` 鉴权由 `require_internal_key` 改为 JWT**（纠正项 C1，依 ADR §8 铁律），复用 `routers/ws.py` 的校验逻辑；④ 音频格式对齐 D26：`pcm_16bit_16khz_mono`、16kHz；⑤ 加上传上限（建议 ≤5MB / ≤60 秒，超限 413） |
-| 关键 | **ASR/TTS 必须走 DashScope 原生 WebSocket，不能复用 OpenAI 兼容客户端**（ADR §13）；TTS 的 `model` 与 `voice` **必须同系列**，跨系列直接 `InvalidParameter`（D19）。注意 D31 的区分：**传输形态是整段上传，但模型仍用 `-streaming` 版本**，两者不矛盾 |
-| 禁止 | **不得用静音音频或占位音频冒充合成结果**（`tts.py` 第 103 行已明令）；不得返回空字符串冒充识别结果，失败必须抛错由 `main.py` 转 501/502；不得改 `config.py`；**不得保留 `X-Internal-Key` 作为 voice 接口的鉴权**（前端持不了内部密钥，写进前端等于泄漏） |
-| 验收 | 录音文件 → 正确中文文本；文本 → 可播放音频（附实际时长与采样率）；断网时 `ASR_FALLBACK_ENABLED=true` 能走本地兜底；无 JWT / 过期 JWT 访问 voice 接口返回 401；密钥只从环境变量读取，日志无泄漏 |
+| 输入 | G0-3 新建的 `contracts/openapi/python-voice.yaml`、G0-5 的**云端**模型验证结论、**G0-7 的本地通道实测结论（端口/接口形态/断网可用性）**、T0 扩展后的 `app/core/config.py`（受保护，只读）、《P1 落地设计》**§三 + §10.0/§10.2/§10.5** |
+| 动作 | ① `asr.py`：**按 D40 实现双通道**。**云通道**（`asr_provider="bailian_streaming"`）接 dashscope **原生 WebSocket**（型号与端点**以 G0-5 实测为准**），实现握手/鉴权/音频帧封装/结果拼接；**本地通道**（`asr_provider="local"`）用 **httpx** 调 G0-7 部署的 **SenseVoice-Small 独立 HTTP 服务**（OpenAI 兼容 `POST {asr_local_base_url}/v1/audio/transcriptions`，multipart），返回 `provider="sensevoice_local"`；`ASR_FALLBACK_ENABLED=true` 时才做主通道失败切换（**默认关闭**，D20/D40 精神）；② `tts.py`：接 dashscope 实时合成（`qwen-audio-3.1-tts-flash` + 音色 `longanwen_v3.1`），P1 拼接全部分片后一次性返回 `audio_base64`，P2 再改边合成边播；③ **`voice.py` 鉴权由 `require_internal_key` 改为 JWT**（纠正项 C1，依 ADR §8 铁律），新建**真实校验签名**的依赖（**不要**复用 `ws.py` 那个只验结构不验签名的旧逻辑）；④ 音频格式对齐 D26：`pcm_16bit_16khz_mono`、16kHz；本地服务若要求 WAV 容器则由 `asr.py` 封装；⑤ 加上传上限（≤5MB / ≤60 秒，超限 413） |
+| 关键 | **云通道** ASR/TTS 必须走 DashScope 原生 WebSocket，不能复用 OpenAI 兼容客户端（ADR §13）；**本地通道恰恰是 OpenAI 兼容接口**，但用 `httpx` 直连、**不引入 `openai` 包**、两条通道**不共用**客户端配置。TTS 的 `model` 与 `voice` **必须同系列**，跨系列直接 `InvalidParameter`（D19）。注意 D31 的区分：**传输形态是整段上传，但云通道模型仍用实时版本**，两者不矛盾。**本地通道未配置（`asr_local_base_url` 为空）或服务不可用时必须给明确报错，不得静默返回空文本** |
+| 禁止 | **不得用静音音频或占位音频冒充合成结果**（`tts.py` 第 103 行已明令）；不得返回空字符串冒充识别结果，失败必须抛错由 `main.py` 转 501/502；不得改 `config.py`；**不得保留 `X-Internal-Key` 作为 voice 接口的鉴权**（前端持不了内部密钥，写进前端等于泄漏）；**不得在 `asr.py` 里导入或加载 `faster-whisper`/`funasr`/`torch`/`torchaudio`**（D40），也不得把本地服务起在本进程内 |
+| 验收 | 录音文件 → 正确中文文本；文本 → 可播放音频（附实际时长与采样率）；**双通道对照表**（同一录音下云/本地两条通道的文本、耗时、成功率）；本地服务停止时得到**明确报错**而非空文本；`ASR_FALLBACK_ENABLED=true` 时按可判定失败切到另一条且 `is_fallback=True`；无 JWT / 过期 JWT 访问 voice 接口返回 401；密钥只从环境变量读取，日志无泄漏 |
 
 #### T3 · `AG-PY-CORE` · 意图识别实现
 
@@ -632,24 +668,28 @@ v1.0 把 Gate 0 分为"需人拍板"与"智能体可执行"两类。**需人拍�
 ### 3.4 P1 波次依赖图
 
 ```
-Gate 0 (G0-1..G0-6 + H1..H5)
+Gate 0 (G0-1..G0-7 + H1..H5)   ← G0-7 = 本地语音通道（SenseVoice-Small 独立服务，D40）
    │
-   ├─ Wave 1（并行）
-   │    T1 工具执行层 ──┐
-   │    T2 ASR/TTS ─────┤
-   │    T3 意图识别 ────┼──→ Wave 2（并行）
-   │    T4 Java task/agent ┤    T6 LangGraph 编排（依赖 T1+T2+T3+T4）
-   │    T5 演示数据/Redis ─┘    T7 回调+WS鉴权（依赖 T4+G0-3）
-   │                            T8 Voice.vue（依赖 T2+G0-3）
-   │                            T9 callback 模块（依赖 T4）
-   │                                 │
-   └─────────────────────────────────┴──→ Wave 3
-                                        T10 双重验收（依赖 T6+T7+T8+T9）
-                                        T11 三页数据绑定（可选，依赖 T4）
+   ├─ T0 受控扩展 config.py（**串行，必须先合并**）
+   │      │
+   │      └─ Wave 1（并行，均在 T0 之后）
+   │           T1 工具执行层 ──┐
+   │           T2 ASR/TTS ─────┤   ← T2 另需 G0-5（云端）+ G0-7（本地）
+   │           T3 意图识别 ────┼──→ Wave 2（并行）
+   │           T4 Java task/agent ┤    T6 LangGraph 编排（依赖 T1+T2+T3+T4）
+   │           T5 演示数据/Redis ─┘    T7 回调+WS鉴权（依赖 T4+G0-3）
+   │                                  T8 Voice.vue（依赖 T2+G0-3）
+   │                                  T9 callback 模块（依赖 T4）
+   │                                       │
+   └───────────────────────────────────────┴──→ Wave 3
+                                              T10 双重验收（依赖 T6+T7+T8+T9）
+                                              T11 三页数据绑定（可选，依赖 T4）
 ```
 
-**关键路径**：`G0-5 验模型 → T2 ASR/TTS → T6 编排 → T10 验收`。
-G0-5 若失败会推翻语音选型，**必须最先做**（`P0待办清单` 第 92 行也是这么提示的）。
+**关键路径**：`G0-5 验云端模型 + G0-7 部署本地通道 → T0 扩展配置 → T2 ASR/TTS → T6 编排 → T10 验收`。
+G0-5/G0-7 若失败会推翻语音选型，**必须最先做**（`P0待办清单` 第 92 行也是这么提示的）。
+**T2 有一个跨卡依赖链**：`G0-7 实测端口 → T0 的 asr_local_base_url → T2 的 httpx 调用`；
+T2 若发现 `asr_local_base_url` 为空，应**停止并上报**，不要自己猜端口。
 
 ---
 
@@ -684,7 +724,7 @@ G0-5 若失败会推翻语音选型，**必须最先做**（`P0待办清单` 第
 ### 4.3 P4 桌面助手与优化（12-22 → 2027-01-11，3 周）
 
 唤醒词打磨、电脑/机器双模式预留（仅字段与开关，**不实现机器监听音频采集**）、
-性能优化、断网兜底演练（本地 Gemma 4 E4B Q4 + faster-whisper `base`）、答辩材料。
+性能优化、断网演练（本地 Gemma 4 E4B Q4 + **SenseVoice-Small 独立服务**，D40）、答辩材料。
 
 > **`P4_多Agent编排阶段规划.docx` 的 §3（ESP32 固件）与 §5（硬件组装）整章作废**——
 > D13 已把硬件推迟到 P5，D7 规定 Mosquitto P0-P3 不启动。
@@ -732,7 +772,7 @@ G0-5 若失败会推翻语音选型，**必须最先做**（`P0待办清单` 第
 | 门禁 | 位置 | 通过条件 |
 |---|---|---|
 | G0 出口 | 第二章 2.3 | 7 项全绿 |
-| Wave 1 出口 | 第 1 周末 | T1-T5 各自验收通过；三工程编译/构建全绿；39 个原有用例不回归 |
+| Wave 1 出口 | 第 1 周末 | **T0 已合并**；T1-T5 各自验收通过（含 **T2 的双通道对照表**）；三工程编译/构建全绿；39 个原有用例不回归。**逐条核对 `doc/电子规划/p1/P1-Wave1任务提示词.md` 附录 A 的 26 项** |
 | Wave 2 出口 | 第 2 周末 | T6-T9 验收通过；控制台能跑通完整单 Agent 链路 |
 | **P1 出口** | 第 3 周末 | **ADR §9 双重标准全部通过**（语音问答闭环 + 本地文件读写）；安全用例全绿；`scripts/verify-p1.ps1` 可复跑 |
 

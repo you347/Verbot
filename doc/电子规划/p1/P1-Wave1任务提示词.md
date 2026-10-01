@@ -2,12 +2,13 @@
 
 | 项目 | 内容 |
 |---|---|
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 制定日期 | 2026-10-01 |
+| 最近更新 | 2026-10-01（据 ADR **v1.7 / D40** 更新 T0（新增 `asr_local_base_url` + 双通道语义）与 T2（本地通道改为 **SenseVoice-Small 独立服务**）；因 `config.py` 与 `asr.py` 既有取值不变，**未新增卡**，仍为 6 张。T2 补记：本地服务响应取 `text` 字段、须清理 `<|...|>` 标签、模型 `iic/SenseVoiceSmall`） |
 | 效力等级 | **L2**（P1 阶段派工附件） |
 | 覆盖范围 | **T0（前置）+ Wave 1 的 T1-T5**，共 6 张任务卡 |
-| 上游依据 | `架构决策记录.md` v1.6、`P1落地设计.md` v1.1、`安全沙箱设计.md` v2.0、`多Agent执行计划.md` v2.0 |
-| 前置条件 | **Gate 0 六项出口条件全绿**（见 `Gate0任务提示词.md` 附录 A 的 26 项） |
+| 上游依据 | `架构决策记录.md` **v1.7**（D1-D40）、`P1落地设计.md` v1.1、`安全沙箱设计.md` v2.0、`多Agent执行计划.md` v2.1 |
+| 前置条件 | **Gate 0 七项出口条件全绿**（见 `Gate0任务提示词.md` 附录 A 的 30 项，含 **G0-7 本地语音通道部署**） |
 
 ---
 
@@ -15,7 +16,7 @@
 
 ### 为什么多了一张 T0
 
-《多 Agent 执行计划》v2.0 第三章的 Wave 1 原本是 T1-T5 五张卡。在按真实代码逐行核对
+《多 Agent 执行计划》第三章的 Wave 1 原本是 T1-T5 五张卡。在按真实代码逐行核对
 `app/core/config.py` 之后发现：**T1、T2、T3 三张卡都需要 `config.py` 里目前不存在的配置项**
 （限流阈值、文件大小上限、域名白名单、JWT 密钥、语音上传上限），而 `config.py` 属
 《多 Agent 执行计划》§1.3 的**禁止改动区**。
@@ -23,9 +24,13 @@
 如果直接并行派发 T1-T3，三个智能体会各自去改同一个受保护文件，必然冲突。
 因此新增 **T0：受控扩展 `config.py`**，串行执行在 T1-T5 之前，一次把所有新增配置项做完。
 
-T0 顺带解决两个读代码才发现的问题（详见该卡）：
-- `asr_fallback_enabled` 默认值是 `True`，与 ADR **D20「默认关闭」相反**；
-- `tts_provider` 仍保留已废弃的 `"edge"` 选项。
+T0 顺带解决三个读代码才发现的问题（详见该卡）：
+- `asr_fallback_enabled` 默认值是 `True`，与 ADR **D20/D40「默认关闭」相反**；
+- `tts_provider` 仍保留已废弃的 `"edge"` 选项；
+- **【v1.1 新增】ADR D40 把语音改为双通道后，`config.py` 缺 `asr_local_base_url`**
+  （本地 SenseVoice-Small 独立服务的地址）。它必须在 T0 补齐，否则 T2 无配置可用。
+  同时 `asr_fallback_device` / `asr_fallback_model_size` 的语义已变（见该卡），
+  **只改注释、不改类型与默认值**，以保持受保护文件的兼容性。
 
 ### 派发规则
 
@@ -64,11 +69,12 @@ T0 顺带解决两个读代码才发现的问题（详见该卡）：
 必须先于 T1-T5 完成并合并——否则三个智能体会同时去改这个受保护文件，必然冲突。
 
 【权威依据】
-1. doc/电子规划/p1/P1落地设计.md —— §10.1（需要新增的 6 个配置项及其用途）、
-   §10.2（asr_fallback_enabled 冲突）、§10.3（asr_streaming_url 依赖 G0-5 结论）、
-   §10.4（tts_provider 残留）、§3.2（语音上传上限）、§4.2（文件读取上限与截断）、
-   §4.7（出站域名白名单）、§6.3（JWT 签名校验）、§9.2（错误码映射）
-2. doc/架构决策记录.md v1.6 —— D9/D10/D18/D19/D20/D28/D32/D37、§6 Redis 键规范、§7 命名规范
+1. doc/电子规划/p1/P1落地设计.md —— §10.1（需要新增的配置项及其用途）、
+   **§10.0（D40 双通道语音的配置项语义）**、§10.2（asr_fallback_enabled 冲突，含 D40 语义修正）、
+   §10.3（asr_streaming_url 依赖 G0-5 结论）、§10.4（tts_provider 残留）、
+   **§10.5（本地语音通道对接约定）**、§3.2（语音上传上限）、§3.3（ASR 双通道）、
+   §4.2（文件读取上限与截断）、§4.7（出站域名白名单）、§6.3（JWT 签名校验）、§9.2（错误码映射）
+2. doc/架构决策记录.md v1.7 —— D9/D10/D18/D19/D20/**D40**/D28/D32/D37、§6 Redis 键规范、§7 命名规范
 3. doc/安全沙箱设计.md v2.0 —— §3.1 三处白名单根、§3.3 出站校验、§3.4 工具门禁
 4. ai-python/app/core/config.py 现有 192 行（【先完整读一遍再动手】）
 5. ai-python/.env.example（需同步补占位）
@@ -84,9 +90,14 @@ config.py 现有字段（不得改名、不得改类型、不得改默认值，�
 - Redis：redis_host/redis_port/redis_db
 - 向量库：chroma_persist_dir="./data/chroma"
 - 服务自身：service_host、service_port=8000、java_api_base_url、internal_key(SecretStr)
-- ASR：asr_provider、asr_streaming_url、asr_model、asr_language="zh"、asr_enable_itn=True、
+- ASR（**逐项核对过类型，不得改动**）：asr_provider(`Literal["bailian_streaming","local"]="bailian_streaming"`)、
+  asr_streaming_url、asr_model、asr_language="zh"、asr_enable_itn=True、
   asr_hot_words、asr_context_prompt、asr_fallback_enabled=True、
-  asr_fallback_model_size="base"、asr_fallback_device="cpu"
+  asr_fallback_model_size="base"、asr_fallback_device(`Literal["cpu","cuda"]="cpu"`)
+  【**缺** asr_local_base_url：D40 新增，本地语音通道地址，本任务补齐】
+  【注意】`asr_provider` 的取值 **不得新增、不得重命名**：`"bailian_streaming"` 就是
+  D40 所说的「云端通道」，`"local"` 是「本地通道」；`asr.py` 的分派是
+  `== "local"` 走本地、否则走云端，**改取值会连带破坏受保护文件 `asr.py` 与既有 `.env`**。
 - TTS：tts_provider、bailian_tts_model、bailian_tts_voice、bailian_tts_format="mp3"、
   bailian_tts_sample_rate=24000、bailian_tts_instruction、tts_voice
 - 沙箱：sandbox_enabled=False、sandbox_output_dir="../output"
@@ -111,6 +122,11 @@ config.py 已有的良好约定，新增字段必须遵循：
 
 【禁止改动】
 - 不得修改任何既有字段的【名称】【类型】【默认值】，除下方【动作】第 2、3 步明确列出的两项
+- 【D40 特别约束】**不得把 `asr_provider` 的 Literal 取值 `"bailian_streaming"` 改成
+  `"cloud"` 或任何其它值**。D40 文中的「cloud」只是叙述用语，代码取值必须保持不变——
+  改了会连带破坏受保护文件 `asr.py` 的分派逻辑与既有 `.env` 文件
+- 【D40 特别约束】`asr_fallback_model_size` / `asr_fallback_device` 的**类型与默认值不得改动**，
+  本任务只允许**加/改注释**说明其语义已随 D40 变化（前者仅兼容保留、后者作用于独立服务的部署设备）
 - 不得修改 AI_PYTHON_DIR / ENV_FILE / model_config / get_settings() / settings 的定义方式
 - 不得修改 resolved_dashscope_base_url、chroma_path、sandbox_output_path、
   asr_hot_word_list、mysql_url 这五个既有计算属性的实现
@@ -125,9 +141,11 @@ config.py 已有的良好约定，新增字段必须遵循：
 【已知陷阱】
 1. 这是受保护文件，改动的正当性来自"只做增量"。任何一处对既有字段的修改
    （除了明确授权的两处默认值）都属于越权，会被 review 打回。
-2. asr_fallback_enabled 从 True 改为 False 是【修正与 ADR D20 的冲突】，不是偏好问题。
-   ADR D20、§2 技术栈、§13 风险表三处都写明本地兜底"默认关闭"，
-   理由是"平时不占显存、不拖慢云端链路"。改的时候要在字段旁加注释写明依据 D20。
+2. asr_fallback_enabled 从 True 改为 False 是【修正与 ADR D20/D40 的冲突】，不是偏好问题。
+   ADR D20、**D40**、§13 风险表都写明该开关"**默认关闭**"，
+   理由是"平时不做无谓的失败重试、不拖慢主链路"。
+   改的时候要在字段旁加注释，**按 D40 的新语义**写（主通道失败切另一条通道），
+   不要再写 faster-whisper。
 3. 新增的域名白名单字段要做【解析属性】，参照现有 asr_hot_word_list 的写法
    （它兼容换行、中英文逗号、分号分隔）。域名白名单同样应该容忍这些分隔符，
    因为运维手写 .env 时很容易用中文逗号。
@@ -144,20 +162,37 @@ config.py 已有的良好约定，新增字段必须遵循：
    在报告里提示 T1 需要更新该快照函数即可。
 7. .env.example 里新增的变量要写清楚：用途、默认值、是否必填、以及"不要填真实密钥"的提醒。
    参照文件里已有条目的行文风格。
+8. 【D40 新增】**`asr_local_base_url` 的默认值必须留空字符串 `""`**，不要猜一个端口写死。
+   原因：本地语音通道的端口由 **G0-7 实测后**决定并回填 `.env.example`，
+   而这个端口**有明确的禁用区**：6379 / 8001 已被 Redis Stack 占用、3306 已被本机 MySQL 占用、
+   8000 / 8080 / 5173 已被本项目三个服务占用。猜端口会导致 G0-7 部署时冲突、
+   或让 T2 在错误地址上反复重试。
+   `.env.example` 里该变量的注释要写明：「**由 G0-7 实测端口后填写，例如
+   `http://127.0.0.1:<port>`；留空表示本地通道未配置**」。
+9. 【D40 新增】`asr_fallback_enabled` 的语义在 D40 后已从「云端失败→加载 faster-whisper」
+   改为「**主通道失败→切到另一条通道**」。第 2 步改默认值时，注释要按新语义写，
+   不要再写 faster-whisper——那句话现在已经过时，会被 review 打回。
+   同时 `asr_fallback_model_size` 的注释要标明「**D40 后仅兼容保留，新代码不得读取**」，
+   `asr_fallback_device` 的注释要标明「**作用于本地独立服务的部署设备**」。
 
 【动作】
 1. 完整读 ai-python/app/core/config.py（192 行）与 ai-python/.env.example，
    确认现有字段清单与注释风格。
 2. 【修正冲突】把 asr_fallback_enabled 的默认值由 True 改为 False，
-   并在字段上方加注释：「依据 ADR D20：本地兜底默认关闭，断网演示时才手动启用，
-   平时不占显存、不拖慢云端链路」。
-3. 【清理残留】把 tts_provider 的类型由 Literal["bailian", "edge"] 收窄为 Literal["bailian"]，
-   并删除仅为 edge 服务的 tts_voice 字段？【不要删 tts_voice】——删字段属破坏性变更，
-   可能有代码在读它。正确做法：保留 tts_voice 字段，但在其注释里标明
-   「edge-tts 分支已废弃（ADR D19 定为百炼 TTS），本字段仅为兼容保留，勿在新代码中使用」；
-   tts_provider 的 Literal 也【保留 "edge"】以免破坏既有校验，
-   只在注释里标明该分支已废弃。
-   （即：第 3 步实际只改注释，不改类型。这是更保守的做法，避免破坏受保护文件的兼容性。）
+   并按 **D40 的新语义**加注释：「依据 ADR D20 + D40：本开关表示**主通道失败时
+   是否自动切到另一条通道**（云端主→切本地；本地主→切云端）。默认关闭，
+   断网演示或排障时才手动启用，平时不做无谓的失败重试、不拖慢主链路」。
+   【不要】再提 faster-whisper——D40 已把本地通道改为独立服务，旧措辞过时。
+3. 【清理残留 + 标注语义，只改注释、不改类型与默认值】分三处：
+   a) tts_provider 的类型由 Literal["bailian", "edge"] 【保留不动】，
+      在注释里标明「edge-tts 分支已废弃（ADR D19 定为百炼 TTS），仅兼容保留，勿在新代码中使用」；
+      tts_voice 字段同样【保留】，注释同上。
+   b) asr_fallback_model_size 【保留】其 `"base"` 默认值与 `str` 类型，
+      注释改为「**D40 后仅兼容保留**：本地通道型号由 G0-7 固定为 SenseVoice-Small，
+      本字段不再被新代码读取」。
+   c) asr_fallback_device 【保留】其 `Literal["cpu","cuda"]` 类型与 `"cpu"` 默认值，
+      注释改为「**D40 后语义变化**：作用于**本地语音独立服务**的部署设备，
+      不再是本进程内加载模型的设备」。
 4. 【新增字段】在 Settings 类中按现有分组风格插入以下字段，每组前加分隔注释：
 
    # ---------- JWT（WS 与语音接口的签名校验，P1 起启用） ----------
@@ -182,6 +217,13 @@ config.py 已有的良好约定，新增字段必须遵循：
    voice_upload_max_mb: int = 5
    voice_upload_max_seconds: int = 60
 
+   # ---------- 语音双通道：本地通道地址（D40） ----------
+   # 本地语音通道 = SenseVoice-Small 独立 HTTP 服务（OpenAI 兼容 POST /v1/audio/transcriptions）。
+   # 留空表示本地通道未配置（T2 应给出明确的不可用错误，而非静默失败）。
+   # 端口由 G0-7 实测后写入 .env；注意 6379/8001（Redis Stack）、3306（本机 MySQL）、
+   # 8000/8080/5173（本项目服务）均已被占用，不得与之冲突。
+   asr_local_base_url: str = ""
+
 5. 【新增计算属性】参照 asr_hot_word_list 与 sandbox_output_path 的写法，补：
    - jwt_algorithm_list -> list[str]：解析 jwt_algorithms
    - file_type_blocklist_set -> frozenset[str]：解析并统一小写、确保带前导点
@@ -193,6 +235,12 @@ config.py 已有的良好约定，新增字段必须遵循：
      解析为绝对路径。【注意】只返回路径，不要在本任务里创建目录
      （创建时机由 T1 决定，因为要不要自动创建涉及安全策略）
    - voice_upload_max_bytes -> int：由 voice_upload_max_mb 换算
+   - asr_uses_local_channel -> bool：**D40 双通道判定的唯一入口**，即
+     `self.asr_provider == "local"`。在 config.py 里集中定义，避免 `asr.py` 与自检代码
+     各处重复写字符串比较、也避免有人误写成 `"cloud"`。
+   - asr_local_base_url_normalized -> str：规范化本地通道地址——
+     去掉首尾空白与**末尾的 `/`**（便于与 `/v1/audio/transcriptions` 拼接）；
+     未配置（空串或仅空白）时返回 `""`。**不做任何联网/端口探测**。
 6. 【新增方法】require_jwt_secret() -> str，参照 require_dashscope_key() 的风格：
    未配置时抛出 RuntimeError，消息要可读、指明去 .env 或系统环境变量设置、
    并说明"缺失时不得跳过 JWT 签名校验"。
@@ -212,46 +260,63 @@ config.py 已有的良好约定，新增字段必须遵循：
    - voice_upload_max_bytes == voice_upload_max_mb * 1024 * 1024
    - require_jwt_secret() 在未配置时抛 RuntimeError（用 monkeypatch 或 cache_clear 构造场景）
    - 密钥字段的 repr/str 中不出现明文（验证 SecretStr 生效）
+   - **【D40】`asr_local_base_url` 的默认值是 `""`；`asr_local_base_url_normalized`
+     对 `"  http://127.0.0.1:8770/  "` 返回 `"http://127.0.0.1:8770"`、对 `""`/`"   "` 返回 `""`**
+   - **【D40】`asr_uses_local_channel` 仅在 `asr_provider == "local"` 时为 True；
+     且 `asr_provider` 的 Literal 取值**没有**被改成 `"cloud"`（断言默认值仍是 `"bailian_streaming"`）**
+   - **【D40】`asr_fallback_model_size` / `asr_fallback_device` 的类型与默认值未被改动
+     （断言 `"base"` 与 `"cpu"`，防止被"顺手清理"）**
    注意 get_settings() 有 lru_cache，测试中需用 get_settings.cache_clear() 重置。
 10. 跑 pytest，确认新增用例通过【且原有 39 个用例不回归】。
 11. 撰写执行报告。
 
 【验收标准】
 - [ ] config.py 中既有字段的名称/类型/默认值【全部未变】，唯一例外是
-      asr_fallback_enabled 由 True 改为 False（附 git diff 证明改动范围）
-- [ ] 新增了 4 组共 15 个配置字段（JWT 2 个、沙箱文件与限流 5 个、出站校验 5 个、语音上传 2 个，
-      另 sandbox_temp_dirname 已计入），命名全部 snake_case
+      asr_fallback_enabled 由 True 改为 False（附 git diff 证明改动范围）；
+      **`asr_provider` 的 Literal 取值仍为 `"bailian_streaming"`，未被改成 `"cloud"`**
+- [ ] 新增了 5 组共 15 个配置字段（JWT 2 个、沙箱文件与限流 5 个、出站校验 5 个、
+      语音上传 2 个、**ASR 本地通道 1 个（`asr_local_base_url`，D40）**），命名全部 snake_case
+- [ ] **【D40】`asr_local_base_url` 默认值为 `""`（未写死任何端口）；
+      `asr_fallback_model_size` / `asr_fallback_device` 的类型与默认值未被改动，
+      只在注释中标明了 D40 语义变化**
 - [ ] jwt_secret 为 SecretStr 类型，且新增了 require_jwt_secret() 方法
-- [ ] 新增 6 个计算属性，均能正确处理多种分隔符与空值
+- [ ] 新增 8 个计算属性，均能正确处理多种分隔符与空值
+      （含 **`asr_uses_local_channel`** 与 **`asr_local_base_url_normalized`**）
 - [ ] sandbox_temp_path 基于 tempfile.gettempdir()，返回绝对路径
 - [ ] asr_streaming_url 的默认值【未被修改】，报告中说明了原因与后续处理方式
 - [ ] tts_provider 的类型【未被收窄】，只在注释中标明 edge 分支已废弃
-- [ ] .env.example 已为全部新变量补占位与注释，且【无任何真实密钥值】
-- [ ] tests/test_config.py 新建，覆盖上述 9 类断言
+- [ ] .env.example 已为全部新变量补占位与注释，且【无任何真实密钥值】；
+      **`ASR_LOCAL_BASE_URL` 的注释明确写出「由 G0-7 实测端口后填写，留空表示本地通道未配置」**
+- [ ] tests/test_config.py 新建，覆盖上述 12 类断言
 - [ ] pytest 全部通过（原 39 个 + 新增），附输出末尾
 - [ ] 未修改 config.py 与 .env.example、tests/test_config.py 之外的任何文件（附 git status）
 - [ ] 报告含：给 T1 的提示（sandbox_config_snapshot 需补新字段）、
-      给 T2 的提示（voice_upload_max_* 与 require_jwt_secret 已就位）、
+      给 T2 的提示（voice_upload_max_*、require_jwt_secret **、`asr_local_base_url` 与
+      `asr_uses_local_channel` 已就位；本地通道地址需从 G0-7 回填后才能联调**）、
       给 T7 的提示（jwt_secret / jwt_algorithm_list 已就位）
 
 【上报条件】
 - 发现 llm.py / asr.py / sandbox_guard.py 等文件读取了本任务要改的字段，
   且改默认值会导致它们行为变化（asr_fallback_enabled 除外，那项已授权）
 - 需要在 config.py 中新增本卡未列出的字段才能满足 T1-T3 的需求
-- .env.example 的现有结构与预期不符（例如它已经包含了 jwt_secret）
+- .env.example 的现有结构与预期不符（例如它已经包含了 jwt_secret，
+  或**已经存在 asr_local_base_url / 已写死了某个端口**）
+- **G0-7 已产出本地服务端口，但该端口与 6379/8001/3306/8000/8080/5173 冲突**
 - G0-5 的报告显示 asr_streaming_url 必须立即修改（那需要重新授权）
 - pytest 原有 39 个用例出现任何失败
 
 【执行报告格式】
 # T0 执行报告
 ## 一、结论
-## 二、config.py 改动明细（新增字段清单 + 两处修正 + git diff）
+## 二、config.py 改动明细（新增字段清单 + 三处注释修正 + 一处默认值修正 + git diff）
 ## 三、新增计算属性与方法说明
 ## 四、.env.example 改动明细
 ## 五、新增单测清单与 pytest 结果
 ## 六、给下游任务的提示（T1 / T2 / T7 各自需要注意什么）
 ## 七、asr_streaming_url 的待处理说明（依赖 G0-5）
-## 八、遗留问题与需人确认事项
+## 八、D40 相关改动说明（asr_local_base_url / 双通道属性 / 语义注释），
+      以及【给 G0-7 的接口约定】：请把实测好的本地服务端口回填到 .env.example
+## 九、遗留问题与需人确认事项
 ````
 
 ---
@@ -282,7 +347,7 @@ app/safety/sandbox_guard.py 的 6 个 L1 维度只实现了 1 个（文件路径
    §9.1-§9.2（错误码映射，【错误码已冻结不得新增】）
 2. doc/安全沙箱设计.md v2.0 —— §3.1（三处白名单根）、§3.2（路径校验的正确实现，不得退化）、
    §3.3（出站校验要拦哪些地址段）、§3.4（工具门禁）
-3. doc/架构决策记录.md v1.6 —— D15（exec 类工具 P0/P1 禁用）、D16（产出落盘 output/）、
+3. doc/架构决策记录.md v1.7 —— D15（exec 类工具 P0/P1 禁用）、D16（产出落盘 output/）、
    D28（100MB 上限、不支持视频）、D32（L1 四维 P1 落地）、D36（P1 六个工具）、
    D37（web_search 用百炼 enable_search、web_scrape 用 httpx 直抓）、§11.2、§11.3
 4. 现有代码（【先逐个读完再动手】）：
@@ -562,15 +627,24 @@ app/schemas/common.py 已提供：
 【任务编号】T2
 【智能体角色】AG-PY-VOICE（Python 语音）
 【驱动者】成员 A
-【前置依赖】T0 已合并（voice_upload_max_* 与 require_jwt_secret 已就位）；
+【前置依赖】T0 已合并（voice_upload_max_*、require_jwt_secret、
+            **asr_local_base_url 与 asr_uses_local_channel 已就位**）；
             G0-3 已产出 contracts/openapi/python-voice.yaml；
-            G0-5 已给出【实测可用的】模型名、音色与接入地址
+            G0-5 已给出【实测可用的】云端模型名、音色与接入地址；
+            **G0-7 已把本地语音通道（SenseVoice-Small 独立服务）跑起来，
+            并给出实测端口与 `asr_local_base_url` 的回填值**
 
 【任务目标】
 把 asr.py 与 tts.py 从骨架变成真实现，并把 voice.py 的鉴权从内部密钥改为 JWT。
 现状：asr.py(155 行) 与 tts.py(112 行) 的实质函数全部抛 NotImplementedYetError；
 voice.py 挂的是 X-Internal-Key，而它要被浏览器里的 Vue 页面调用（D14），
 前端持不了内部密钥，写进前端等于泄漏——这违反 ADR §8 的既有铁律。
+【D40 变更】本任务的 ASR 要按**双通道**实现，**不是**"云端 + 一个库形式的兜底"：
+- 云端通道 = 百炼实时型号（DashScope WebSocket，D18）
+- 本地通道 = **SenseVoice-Small 独立 HTTP 服务**（OpenAI 兼容，D40），
+  **不是** faster-whisper，也**不是**把 funasr/torch 装进主环境
+- `config.asr_provider` 选主通道（取值只有 `"bailian_streaming"` 与 `"local"`），
+  另一条为切换目标；`ASR_FALLBACK_ENABLED=true` 时才做自动切换
 
 【⚠️ 开工前必读：G0-5 的实测结论优先于一切文档】
 ADR D18/D19 记录的模型名与接入地址，与百炼官方文档当前示例【不一致】：
@@ -584,13 +658,26 @@ ADR D18/D19 记录的模型名与接入地址，与百炼官方文档当前示�
 若实测结果与 config.py 的默认值不同，需要改 config.py 的默认值，
 那属于修改受保护文件，【上报由 AG-ARCH 授权】，不要自己改。
 
+【⚠️ 同样必读：G0-7 的本地通道实测结论】
+本地通道**不是**在 asr.py 里加载模型，而是调用一个**已由 G0-7 部署好的独立 HTTP 服务**：
+- 服务地址从 `settings.asr_local_base_url` 读（T0 已加此字段，默认空串）
+- **若 `asr_local_base_url` 为空**，说明 G0-7 尚未回填端口 →
+  `"local"` 通道应返回**明确的不可用错误**（`UpstreamError(50001, http 502)`，
+  message 说明"本地语音通道未配置"），**不得**静默返回空文本、**不得**改走云端冒充成功
+- G0-7 的验收里已包含"**断网后仍能用本地文件启动**"，本任务应据此
+  设计断网场景下的可用性判断（断网 ≠ 本地通道不可用）
+
 【权威依据】
 1. G0-5 执行报告（doc/电子规划/p1/gate0-报告/G0-5-报告.md）——【最高优先】，
    实测可用的模型名、音色、接入地址、SDK 版本、手动模式是否可用
+   **+ G0-7 执行报告（doc/电子规划/p1/gate0-报告/G0-7-报告.md）——【本地通道最高优先】**，
+   实测端口与 `asr_local_base_url` 回填值、接口形态、断网可用性、CPU 占用
 2. doc/电子规划/p1/P1落地设计.md —— §3.1（传输形态与鉴权）、§3.2（音频参数）、
-   §3.3（ASR 实现要点）、§3.4（TTS 实现要点）、§9.2（错误码映射）
-3. doc/架构决策记录.md v1.6 —— D18（云端 ASR）、D19（云端 TTS，model 与 voice 必须同系列）、
-   D20（本地兜底默认关闭）、D26（音频格式）、D31（P1 整段上传，流式推 P2）、
+   §3.3（ASR 双通道实现要点）、§3.4（TTS 实现要点）、**§10.0（双通道配置语义）**、
+   **§10.2（兜底开关的新语义）**、**§10.5（本地通道对接约定）**、§9.2（错误码映射）
+3. doc/架构决策记录.md v1.7 —— D18（云端 ASR 通道）、D19（云端 TTS，model 与 voice 必须同系列）、
+   **D40（双通道 + 本地通道为 SenseVoice-Small 独立服务；D20 的 faster-whisper 部分已作废）**、
+   D26（音频格式）、D31（P1 整段上传，流式推 P2）、
    D37、§8（用户侧全部走 JWT）、§13 已知风险第 1/2 条
 4. contracts/openapi/python-voice.yaml（G0-3 产出，接口契约唯一真源）
 5. 现有代码：ai-python/app/services/asr.py、tts.py、app/routers/voice.py、
@@ -607,20 +694,32 @@ asr.py 已有：
   open() / push_audio_chunk(chunk: bytes) -> Optional[str] / finish() -> AsrResult / close()
   【这是 P2 的流式形态，D31 定 P1 不做。本任务可保持其骨架状态，
    但要把 TODO 注释从 TODO(P1) 改为 TODO(P2) 并说明依据 D31】
-- _transcribe_via_dashscope(payload: VoiceAsrRequest) -> AsrResult   ← 【要实现】
-- _transcribe_local_fallback(payload: VoiceAsrRequest) -> AsrResult  ← 【要实现】
+- _transcribe_via_dashscope(payload: VoiceAsrRequest) -> AsrResult   ← 【要实现】（云端通道）
+- _transcribe_local_fallback(payload: VoiceAsrRequest) -> AsrResult  ← 【要实现】（本地通道）
+  【D40 重要】这个函数名里的 "fallback" 是历史命名，**现在它就是本地通道的实现**：
+  它既会在 `asr_provider == "local"`（本地为主通道）时被调用，
+  也会在自动切换时被调用。**不要**在这里加载 faster-whisper / funasr / torch——
+  它是**一个 httpx 调用**，目标地址是 G0-7 部署的独立服务。
+  函数名可以保留（避免无谓改动），但**必须重写 docstring**，去掉 faster-whisper 的描述。
 - transcribe(payload: VoiceAsrRequest) -> VoiceAsrResponse
   【已实现分派逻辑】：按 settings.asr_provider 选通道，再组装 VoiceAsrResponse。
   这个函数【不要改】，只填它调用的两个内部函数。
+  【D40 提醒】现有分派是 `if settings.asr_provider == "local": 本地 else: 云端`。
+  **保持它**——这与双通道语义完全一致。若你要新增「主通道失败自动切另一条」，
+  **必须挂在 `settings.asr_fallback_enabled` 为真的前提下**（见【已知陷阱】第 10 条）。
 schemas/voice.py 已有（受保护，不要改）：
 - VoiceAsrRequest(audio_base64, audio_format="pcm", sample_rate=16000, language=None, session_id=None)
 - VoiceAsrResponse(text, session_id=None, provider="bailian_streaming", is_fallback=False)
 - VoiceTtsRequest(text, session_id=None, instruction=None)
 - VoiceTtsResponse(audio_base64, audio_format="mp3", sample_rate=24000, session_id=None)
 config.py 已有（T0 之后）：
-- asr_provider / asr_streaming_url / asr_model / asr_language / asr_enable_itn /
+- asr_provider(`"bailian_streaming"|"local"`，默认 `"bailian_streaming"`) / asr_streaming_url /
+  asr_model / asr_language / asr_enable_itn /
   asr_hot_word_list / asr_context_prompt / asr_fallback_enabled(默认已改 False) /
-  asr_fallback_model_size / asr_fallback_device
+  asr_fallback_model_size(**D40 后仅兼容保留，勿读**) / asr_fallback_device(**作用于本地独立服务**)
+- **asr_local_base_url（T0 新增，D40；默认 `""`）
+  + asr_local_base_url_normalized（属性，已去掉末尾 `/`；空串=未配置）
+  + asr_uses_local_channel（属性，= `asr_provider == "local"`）**
 - tts_provider / bailian_tts_model / bailian_tts_voice / bailian_tts_format /
   bailian_tts_sample_rate / bailian_tts_instruction
 - voice_upload_max_mb / voice_upload_max_bytes / voice_upload_max_seconds（T0 新增）
@@ -645,10 +744,18 @@ config.py 已有（T0 之后）：
   失败就抛 UpstreamError(502) 或 NotImplementedYetError(501)，让调用方知道真相。
 - 【绝对禁止】把 DASHSCOPE_API_KEY 或任何密钥写入代码、注释、日志、测试固件。
   取密钥一律用 settings.require_dashscope_key()，且只在真正发起调用处取用。
-- 不得改用 OpenAI 兼容客户端调 ASR/TTS——百炼语音模型不在 OpenAI 兼容协议内，
-  误用会直接失败（ADR §13 第 2 条）。必须走 dashscope 原生 SDK。
+- 不得改用 OpenAI 兼容客户端调**百炼** ASR/TTS——百炼语音模型不在 OpenAI 兼容协议内，
+  误用会直接失败（ADR §13 第 2 条）。**云端通道**必须走 dashscope 原生 SDK。
+  【D40 例外】**本地通道恰恰是 OpenAI 兼容接口**（`/v1/audio/transcriptions`），
+  但它**不是**百炼、也**不经过 dashscope SDK**——用 httpx 直接打 multipart
+  请求即可，**不要**为它引入 `openai` 包，也**不要**把两条通道共用一个客户端配置。
+- 【D40】**不得在 asr.py 里导入或加载 faster-whisper / funasr / torch / torchaudio /
+  modelscope**，也不得把它们加进 `environment.yml`（那是 G0-6 的范围，且已被 D40 明令禁止）。
+  本地通道是**独立服务 + httpx 调用**，本仓库只做客户端。
+- 不得引入 environment.yml 之外的新依赖（若 G0-6 已装好 dashscope/websockets/httpx 则够用）。
 - 不得实现流式音频 WebSocket 端点（D31：属 P2）。
-- 不得引入 environment.yml 之外的新依赖（若 G0-6 已装好 dashscope/websockets 则够用）。
+- 不得修改 app/core/config.py 中 `asr_provider` 的取值集合
+  （只有 `"bailian_streaming"` 与 `"local"`；D40 文中的 "cloud" 只是叙述用语）。
 
 【已知陷阱】
 1. 【最重要的坑】TTS 的 model 与 voice 必须【同系列】，跨系列直接返回
@@ -686,18 +793,40 @@ config.py 已有（T0 之后）：
    热词可能在别处或不被这个模型支持。若不支持，【不要硬塞】，
    在代码里注明"当前模型不支持热词，配置项保留待后续模型支持"，并在报告里说明。
    同理 asr_enable_itn（逆文本标准化）也要先确认是否有对应参数。
-9. 本地兜底 faster-whisper：模型加载很慢（首次要下载权重），必须【常驻缓存】
-   （asr.py 第 120 行的 TODO 已注明"模型需常驻缓存以避免每次调用重复加载"）。
-   用模块级 lru_cache 或全局单例。注意 faster-whisper 是同步库，
-   在 async 函数里调用要用 asyncio.to_thread 或 run_in_executor 包一层，
-   否则会阻塞事件循环。
-10. 兜底的触发条件要想清楚：settings.asr_provider == "local" 是【显式指定】走本地；
-    而"云端不可达时自动降级"是另一回事。asr.py 现有的 transcribe() 只处理了前者。
-    自动降级（云端抛网络错误 → 尝试本地）需要额外逻辑，
-    且只在 settings.asr_fallback_enabled 为真时才做（T0 已把默认值改为 False）。
-    【建议】P1 只实现显式指定 + 可选的自动降级，若实现自动降级，
-    必须在 AsrResult.is_fallback 与 VoiceAsrResponse.is_fallback 里如实反映，
-    并在日志里记录降级原因。
+9. 【D40 重写】本地通道 = **调 G0-7 部署的独立 HTTP 服务**，不再是 faster-whisper。
+   实现要点：
+   - 地址：`settings.asr_local_base_url_normalized`；**为空即"未配置"**，
+     直接给明确的不可用错误，不要拼出一个畸形 URL（如 `/v1/audio/transcriptions` 相对路径）去请求
+   - 请求：`POST {base}/v1/audio/transcriptions`，multipart 传 `file`（音频字节）
+     + `model`（G0-7 实测的服务端要求的模型名，如 `sensevoice-small`）+ `language=zh`
+   - 用 **httpx.AsyncClient**（或同步 client 包 `run_in_threadpool`）。
+     【关键】该服务本身是**同步阻塞**的单进程推理服务——这正是 D40 不让它进主环境的理由。
+     你的调用**绝不能**阻塞 FastAPI 事件循环；同时要给**足够大的 read timeout**
+     （CPU 推理首包可能数秒，超时太短会误判为不可用），并把超时值写在代码常量里、报告里说明。
+   - 响应：OpenAI 风格 `{"text": "..."}`，**取 `text` 字段**（**不是**百炼的 `output.sentence.text`）。
+     ⚠ SenseVoice 原始输出带 `<|zh|><|NEUTRAL|><|Speech|><|woitn|>` 这类语种/情感/事件标签，
+     **必须**确认服务端已用官方 `rich_transcription_postprocess()` 清理过；若响应里仍带标签，
+     **在 `asr.py` 侧再清一道**，绝不能让标签进入 `AsrResult.text`
+     （会污染前端展示，也会让本卡的断言失败）。
+   - **不需要**任何模型缓存/常驻逻辑（那是服务端的事，不是客户端的事）——
+     `asr.py` 第 120 行原来那条"模型需常驻缓存"的 TODO 是针对 faster-whisper 的，
+     **重写该函数时必须删掉它**。
+   - 音频格式：百炼链路用 PCM（D26）。本地服务若要求 WAV 容器或文件扩展名，
+     由你在调用前**封装/转换**（不要改 `schemas/voice.py`，也不要让前端感知差异）。
+     转换方式（如给 PCM 加 44 字节 WAV 头，标准库 `wave` 即可）要在报告里写清楚。
+10. 【D40 重写】触发条件要分清**两件不同的事**：
+    - **主通道选择**：`settings.asr_provider`（`"local"` / `"bailian_streaming"`）。
+      `transcribe()` 已实现，**不要改**。
+    - **自动切换**：主通道失败时改用另一条。**只在 `settings.asr_fallback_enabled` 为真时**才做
+      （T0 已把默认值改为 `False`，且 D40 明确了新语义：主→另一条，两个方向都算）。
+      只在**可判定的失败**（连接失败 / 超时 / 上游 5xx）上切换；**参数错误、鉴权缺失不切换**
+      （切了也是同样失败，只会把错误信息弄丢）。
+      切换后必须：`AsrResult.is_fallback=True`、`provider` 写**实际使用**的通道、
+      日志记录切换原因与两次耗时，**不记录音频内容**。
+      【建议】P1 实现显式指定 + 可选自动切换，但**两条通道的失败信息都要保留**，
+      不要用一个笼统的"识别失败"覆盖掉真正的根因（否则排障时会很难受）。
+    - 【D40 边界】`asr_fallback_model_size` / `asr_fallback_device` **不要再读**（前者仅兼容保留、
+      后者作用于服务端部署），读了会让 review 认为你没对齐 D40。
 11. voice.py 改鉴权时：现在是
     router = APIRouter(prefix="/api/v1/voice", tags=["voice"],
                        dependencies=[Depends(require_internal_key)])
@@ -727,6 +856,11 @@ config.py 已有（T0 之后）：
 1. 读 G0-5 报告，把实测可用的模型名、音色、接入地址、SDK 版本、
    手动模式结论、以及各类错误的实际形态抄录到自己的工作笔记里。
    【若报告缺失或结论不明，立即停止并上报】。
+   **再读 G0-7 报告**：本地通道的服务地址、端口、接口路径、要求的 `model` 字段值、
+   音频格式要求（是否需要 WAV 容器）、健康检查方式、断网启动方式、实测耗时与超时建议。
+   【若 G0-7 报告缺失或端口未回填到 .env（`asr_local_base_url` 仍为空），
+   立即停止并上报】——本地通道**必须**有可用的服务地址才能实现，
+   不要自己猜一个端口或自己顺手把服务起起来（那超出本任务所有权）。
 2. 读 asr.py、tts.py、voice.py、schemas/voice.py、config.py 全文，
    以及 contracts/openapi/python-voice.yaml。
 3. 查阅官方 ASR / TTS Python SDK 文档，核对 G0-5 用到的 API 形态。
@@ -737,9 +871,18 @@ config.py 已有（T0 之后）：
    close() → 组装 AsrResult(provider="bailian_streaming", is_fallback=False)。
    全过程要有超时保护与异常转换（百炼错误 → UpstreamError，
    InvalidParameter 特别处理为可读提示）。
-5. 实现 _transcribe_local_fallback(payload)：faster-whisper，
-   模型常驻缓存，同步调用包 asyncio.to_thread，
-   返回 AsrResult(provider="whisper_local", is_fallback=True)。
+5. 【D40 重写】实现 _transcribe_local_fallback(payload)：**调用 G0-7 的独立 HTTP 服务**。
+   流程：base64 解码 → 上限校验 → 若 `asr_local_base_url_normalized` 为空则抛
+   明确的 `UpstreamError(50001, http 502)`（message："本地语音通道未配置"）→
+   按 G0-7 要求把音频封装成所需格式（如 PCM 加 WAV 头）→
+   `httpx` 发 `POST {base}/v1/audio/transcriptions`（multipart：`file` + `model` + `language`）→
+   解析响应里的 `text` → 组装 `AsrResult(provider="sensevoice_local", is_fallback=<按是否切换触发>)`。
+   - 【不要】加载 faster-whisper / funasr / torch，【不要】写模型缓存逻辑
+   - 必须设**较长的 read timeout**（CPU 推理首包可能数秒），并把常量与理由写进报告
+   - 非 200 或响应体缺 `text` → 抛 `UpstreamError`，message 带上服务端状态码，
+     **绝不**返回空字符串冒充成功
+   - 同时**重写该函数的 docstring**（原来的 docstring 写的是 faster-whisper，
+     D40 后已失真），并删掉 asr.py 第 120 行那条过时的 "模型需常驻缓存" TODO
 6. 把 StreamingAsrSession 的 TODO(P1) 注释改为 TODO(P2)，注明依据 D31
    （P1 用整段上传，流式端点属 P2）。【不要实现它】。
 7. 实现 tts.py 的 synthesize()（以及它内部的百炼调用函数）：
@@ -757,15 +900,26 @@ config.py 已有（T0 之后）：
      【注意】若 G0-4 已经改过这个 docstring，不要重复改或改回去，先读现状
 9. 写 tests/test_voice_asr.py 与 test_voice_tts.py：
    - 【必须 mock 掉 dashscope 与 httpx，不得发真实网络请求、不得消耗额度】
-   - 覆盖：正常识别返回文本、正常合成返回音频、上游失败转 UpstreamError(502)、
-     InvalidParameter 转可读提示、超上限转 413、provider="local" 走兜底、
-     兜底关闭时不尝试加载 faster-whisper、鉴权缺失返回 401、
-     【断言绝不返回静音/空结果冒充成功】
+   - 覆盖（云端）：正常识别返回文本、上游失败转 UpstreamError(502)、
+     InvalidParameter 转可读提示、超上限转 413、鉴权缺失返回 401
+   - 覆盖（本地，D40）：`asr_provider="local"` 走**本地通道**并返回 `provider="sensevoice_local"`；
+     `asr_local_base_url` 为空时抛**明确的不可用错误**（不返回空文本）；
+     本地服务返回非 200 时转 UpstreamError，message 含服务端状态码；
+     请求路径正确拼成 `{base}/v1/audio/transcriptions`（**断言末尾斜杠不会导致双斜杠**）
+   - 覆盖（切换）：`asr_fallback_enabled=False` 时**不做**切换（云端失败就报错）；
+     `=True` 时按可判定失败切到另一条，且 `is_fallback=True`、`provider` 是**实际使用**的通道
+   - 【断言】代码里**没有任何** faster-whisper / funasr / torch 的导入或引用
+   - 【断言绝不返回静音/空结果冒充成功】
    - voice.py 的路由测试用 FastAPI TestClient，验证 JWT 依赖生效
 10. 跑 pytest，确认原有用例不回归。
 11. 若环境允许且已配置真实密钥，做一次【真实端到端手工验证】
     （一段录音 → 识别 → 合成 → 播放），把结果记进报告。
     【这一步不是单测，是人工确认，密钥从环境变量读，验证完不要留下任何音频文件在仓库里】。
+    **【D40 另做一项】双通道对照验证**：用同一段录音分别走 `asr_provider="bailian_streaming"`
+    与 `"local"`，记录**两条通道各自的**识别文本、耗时、是否成功，填出对照表。
+    如果条件允许，**把网线/代理断开**再走一次本地通道，验证"断网仍可用"
+    （这是 D40 双通道的核心价值，也是 P4 验收项）。若无法断网，
+    至少把本地服务停止后走一次，确认失败是**明确的报错**而不是静默空结果。
 12. 撰写执行报告。
 
 【验收标准】
@@ -775,7 +929,15 @@ config.py 已有（T0 之后）：
       与 D31 的整段上传形态一致
 - [ ] 使用的模型名、音色、接入地址与 G0-5 报告的实测结论【完全一致】
       （报告中给出三方对照：ADR 记录值 / G0-5 实测值 / 代码实际使用值）
-- [ ] ASR/TTS 均通过 dashscope 原生 SDK 调用，代码中【无】OpenAI 兼容客户端调用语音的痕迹
+- [ ] **云端通道** ASR/TTS 均通过 dashscope 原生 SDK 调用，代码中【无】用 OpenAI 兼容客户端
+      调百炼的痕迹；**本地通道**通过 `httpx` 调 G0-7 的独立服务，
+      【没有】引入 `openai` 包、【没有】导入 faster-whisper / funasr / torch
+- [ ] **【D40】`_transcribe_local_fallback` 已按独立服务形态实现**：
+      从 `asr_local_base_url_normalized` 取地址、`httpx` 打 `/v1/audio/transcriptions`、
+      返回 `provider="sensevoice_local"`；`asr_local_base_url` 为空时给**明确报错**而非空文本；
+      该函数 docstring 已重写，asr.py 中不再出现 "模型需常驻缓存" 之类的 faster-whisper 残留
+- [ ] **【D40】自动切换只在 `asr_fallback_enabled=True` 时发生**，只在可判定失败上触发，
+      `is_fallback` 与 `provider` 如实反映实际使用的通道
 - [ ] TTS 的 model 与 voice 取自 settings，未硬编码；InvalidParameter 有专门的异常转换
 - [ ] tts.py 的 synthesize() 已实现，返回真实音频；【代码中无任何生成静音/占位音频的逻辑】
 - [ ] transcribe() 的公开签名与分派逻辑未被修改；schemas/voice.py 未被修改
@@ -784,7 +946,9 @@ config.py 已有（T0 之后）：
 - [ ] 上传超限返回 http 413 + code 40001；上游失败返回 http 502 + code 50001；
       未实现能力返回 501；【ErrorCode 类未被修改】
 - [ ] StreamingAsrSession 保持骨架，TODO 已改为 TODO(P2) 并注明依据 D31
-- [ ] 单测全部 mock 外部调用，不发真实网络请求；覆盖上述 9 类场景
+- [ ] 单测全部 mock 外部调用，不发真实网络请求；覆盖上述**云端 / 本地 / 切换**三类场景
+- [ ] **【D40】报告中含"双通道对照表"**（同一录音下两条通道的文本、耗时、成功率），
+      以及本地通道在**服务不可用**时的报错样例
 - [ ] 日志中无密钥、无音频内容、无识别文本全文（附日志样例）
 - [ ] config.py、llm.py、ws.py、contracts/**、schemas/voice.py 均未被修改（附 git status）
 - [ ] pytest 全部通过（原有 + T0 + T1 + 本任务新增），附输出末尾
@@ -793,6 +957,9 @@ config.py 已有（T0 之后）：
 【上报条件】
 - G0-5 报告缺失、结论不明确，或实测可用的模型名与 ADR/config.py 默认值不同
   （需要改受保护的 config.py）
+- **G0-7 报告缺失、本地服务未部署，或 `asr_local_base_url` 未被回填（仍为空）**
+- **G0-7 的服务接口形态与本卡假设不符**（例如不是 OpenAI 兼容路径、
+  返回体里没有 `text` 字段、要求先做一次热加载/预热调用）
 - dashscope SDK 缺少 G0-5 用到的模块或类（版本不匹配）
 - 手动模式（enable_turn_detection=False + commit）在实际实现中不工作
 - 需要修改 app/schemas/voice.py 才能完成实现（它是受保护文件）
@@ -806,14 +973,16 @@ config.py 已有（T0 之后）：
 # T2 执行报告
 ## 一、结论
 ## 二、模型名/音色/接入地址的三方对照（ADR 记录 vs G0-5 实测 vs 代码实际使用）
-## 三、ASR 实现说明（会话生命周期、手动模式、分帧策略、超时保护、事件字段）
+      以及**本地通道的地址与接口三方对照（G0-7 报告 vs .env 实际值 vs 代码实际拼接）**
+## 三、ASR 云端通道实现说明（会话生命周期、手动模式、分帧策略、超时保护、事件字段）
 ## 四、TTS 实现说明（合成方式、首包延迟、instruction 参数处理）
-## 五、本地兜底实现说明（模型缓存、异步包装、触发条件、is_fallback 语义）
+## 五、**本地通道（D40）实现说明**：httpx 调用、格式封装、超时取值与理由、
+      未配置时的报错形态、is_fallback 语义、**双通道对照表**
 ## 六、voice.py 鉴权改造说明（新 JWT 依赖的位置与实现，给 T7 的移交说明）
 ## 七、错误处理与错误码映射（含 InvalidParameter 的专门处理）
 ## 八、日志与隐私取舍（记录了什么、刻意不记录什么）
 ## 九、单测清单与 pytest 结果
-## 十、真实端到端手工验证结果（若已做）
+## 十、真实端到端手工验证结果（含断网/服务停止场景，若已做）
 ## 十一、遗留问题、TODO(P2) 清单、需人确认事项
 ````
 
@@ -840,7 +1009,7 @@ P1 用 LLM 做意图识别，P4 才换 BERT（ADR §5）。所以这里不要引
 1. ai-python/app/core/intent.py 第 75-81 行的 TODO(P1) 实现要点 —— 【最直接的依据】
 2. doc/电子规划/p1/P1落地设计.md —— §5.2（图结构中 intent 节点的位置）、
    §5.3（LLM 调用约定：模型档位、思考模式、JSON Output、解析失败兜底）、§9.2（错误码）
-3. doc/架构决策记录.md v1.6 —— D10（qwen3.8-flash / qwen3.8-max 的分工）、
+3. doc/架构决策记录.md v1.7 —— D10（qwen3.8-flash / qwen3.8-max 的分工）、
    §2 版本决策理由（非推理类节点显式关闭思考模式）、§5（core/intent.py 的职责：
    意图识别与路由，P1 用 LLM，P4 换 BERT）
 4. contracts/openapi/python-internal.yaml —— command_mode 枚举为 plan / goal
@@ -1083,7 +1252,7 @@ QQ 邮箱 SMTP 真实发信通道。这是 P1 语音闭环里 Java 侧的全部�
    以及 G0-3 补入的 AgentConfig.api_key 与 TaskExecuteRequest.user_id
 3. database/schema.sql —— agent_configs / tasks / task_steps / task_snapshots /
    api_keys / verification_codes 表的字段定义
-4. doc/架构决策记录.md v1.6 —— D1（回调统一入口）、D2/R2/R3（Java 直连 Redis 取状态，
+4. doc/架构决策记录.md v1.7 —— D1（回调统一入口）、D2/R2/R3（Java 直连 Redis 取状态，
    不调 Python）、D4（私有记忆 Java 只读+软删）、D5/D39（命名规范与 kebab-case 例外）、
    D22（验证码形态：6 位数字、5 分钟过期、按 scene 各 5 次/天、仅 +86、
    【不保留回显验证码的调试接口】）、D38（邮箱通道 P1、短信通道 P3）、
@@ -1366,7 +1535,7 @@ callback/：DTO 已齐（CallbackConversationRequest 101 行、CallbackOutputReq
 (c) 补齐 .env.example 的 4 个新变量占位，并产出 P1 的一键自检脚本。
 
 【权威依据】
-1. doc/架构决策记录.md v1.6 —— §6 数据归属与 Redis 键规范（含 v1.6 回填的
+1. doc/架构决策记录.md v1.7 —— §6 数据归属与 Redis 键规范（含 v1.6 回填的
    session:global 类型为 **List**）、D2/R3（Java 直连 Redis）、D16（产出落盘 output/）、
    D22（验证码形态）、D38（邮箱通道 P1）、§11.3（三处白名单根）、纠正项 C2/C4
 2. doc/安全沙箱设计.md v2.0 —— §3.1（三处根：workspace_path / %TEMP%/verbot/ / output/，
@@ -1450,13 +1619,18 @@ callback/：DTO 已齐（CallbackConversationRequest 101 行、CallbackOutputReq
    注意：P1 阶段这些键由 Python 侧（T6/T7，Wave 2）写入，
    所以本任务的脚本要支持"键不存在时给出清晰提示"而不是报错退出——
    Wave 1 结束时它们本来就该是空的。
-5. .env.example 要新增的 4 个变量（P1落地设计 §十）：
-   JWT_SECRET、WEB_SCRAPE_ALLOWED_DOMAINS、TOOL_RATE_LIMIT_PER_MIN、VOICE_UPLOAD_MAX_MB。
+5. .env.example 要新增的 5 个变量（P1落地设计 §十）：
+   JWT_SECRET、WEB_SCRAPE_ALLOWED_DOMAINS、TOOL_RATE_LIMIT_PER_MIN、VOICE_UPLOAD_MAX_MB、
+   **ASR_LOCAL_BASE_URL（D40）**。
+   `ASR_LOCAL_BASE_URL` 的注释要写明「**本地语音通道（SenseVoice-Small 独立服务）地址，
+   由 G0-7 实测端口后填写，形如 `http://127.0.0.1:<port>`；留空 = 本地通道未配置**」，
+   并**核对它与 G0-7 报告里的端口一致**、且不与 6379/8001/3306/8000/8080/5173 冲突。
+   （G0-7 的服务在本仓库之外，只校验配置值，不校验进程是否存在。）
    但 T0 实际新增的配置项可能更多（还有 jwt_algorithms、file_read_max_mb、
    file_read_max_chars、file_type_blocklist、sandbox_temp_dirname、
    web_scrape_allowed_ports、web_scrape_max_response_mb、web_scrape_timeout_*、
    voice_upload_max_seconds）。【以 T0 报告与实际 config.py 为准】，
-   逐个核对补全，不要只补 P1落地设计 里列的 4 个。
+   逐个核对补全，不要只补 P1落地设计 里列的这几项。
    JWT_SECRET 的注释必须写明【从系统环境变量注入，不要填在此文件里】。
    WEB_SCRAPE_ALLOWED_DOMAINS 要给出示例格式（逗号分隔的域名，不含协议前缀），
    并注明"留空表示拒绝全部出站抓取"（这是 T0 里定义的语义）。
@@ -1587,11 +1761,11 @@ callback/：DTO 已齐（CallbackConversationRequest 101 行、CallbackOutputReq
 
 ## 附录 A：Wave 1 出口门禁
 
-T0-T5 全部完成后逐条核对。**全绿才派发 Wave 2（T6-T9）**。
+T0-T5 全部完成后逐条核对（共 **26 项**）。**全绿才派发 Wave 2（T6-T9）**。
 
 | # | 出口条件 | 来源 |
 |---|---|---|
-| 1 | `config.py` 已扩展且既有字段未变；`asr_fallback_enabled` 默认已改为 `False` | T0 |
+| 1 | `config.py` 已扩展且既有字段未变；`asr_fallback_enabled` 默认已改为 `False`；**【D40】`asr_local_base_url` 已新增且默认 `""`，`asr_provider` 取值未被改名** | T0 |
 | 2 | 6 个工具全部可执行，与 `seed.sql` 的 8 条 `skills` 逐项一致 | T1 |
 | 3 | `P1落地设计` §1.2 的 **S1-S10** 安全用例全部有单测且通过 | T1 |
 | 4 | `ErrorCode` 类未被修改；4 个新异常类复用冻结码值 | T1 |
@@ -1600,21 +1774,23 @@ T0-T5 全部完成后逐条核对。**全绿才派发 Wave 2（T6-T9）**。
 | 7 | TTS 返回真实音频，代码中无任何静音/占位音频生成逻辑 | T2 |
 | 8 | `voice.py` 鉴权已改为**真实校验签名**的 JWT，未复用 `ws.py` 的旧逻辑 | T2 |
 | 9 | 模型名/音色/接入地址与 G0-5 实测结论完全一致（三方对照表已给出） | T2 |
-| 10 | `classify()` 已实现，签名与 `IntentResult` 字段未变 | T3 |
-| 11 | 意图标签集为固定常量；`suggested_skills` 经双重过滤 | T3 |
-| 12 | JSON 解析失败有兜底（重试 1 次 → 降级纯问答，不抛异常、不伪造置信度） | T3 |
-| 13 | `agent` + `task` 模块覆盖 `java-api.yaml` 全部对应路径 | T4 |
-| 14 | `GET /api/v1/agents/status` 直连 Redis，未调 Python、未查 `agent_configs.status` | T4 |
-| 15 | 调 Python 的请求体含 `user_id` 与解密后的 `api_key`，且明文不落日志不回前端 | T4 |
-| 16 | 无 WebSocket 端点、无 `agent_states` 表/Entity、无回显验证码的调试接口 | T4 |
-| 17 | QQ 邮箱 SMTP 通道可用，`verification_codes` 落库为 SHA-256 摘要 | T4 |
-| 18 | 演示 Agent 的 `workspace_path` 指向真实目录，且方案不依赖个人机器路径 | T5 |
-| 19 | `verify-redis.ps1` 与 `verify-p1-env.ps1` 可独立运行并已实际跑通 | T5 |
-| 20 | `.env.example` 已补全 T0 的全部新配置项，既有条目未改，无真实密钥 | T5 |
-| 21 | `pytest` 全部通过（原 39 + T0/T1/T2/T3 新增），无回归 | T0-T3 |
-| 22 | `mvn compile` 与 `mvn test` 通过，`mvn spring-boot:run` 可启动 | T4 |
-| 23 | 各卡的 `git status` 证明未越界修改他人所有权范围的文件 | 全部 |
-| 24 | 六份执行报告齐备，且"给下游任务的移交说明"章节均已填写 | 全部 |
+| 10 | **【D40】本地通道按独立服务实现**：`httpx` 打 `{asr_local_base_url}/v1/audio/transcriptions`，返回 `provider="sensevoice_local"`；未配置/服务不可用时给**明确报错**而非空文本；仓库内**无** faster-whisper / funasr / torch 的导入；**双通道对照表**已给出 | T2 |
+| 11 | `classify()` 已实现，签名与 `IntentResult` 字段未变 | T3 |
+| 12 | 意图标签集为固定常量；`suggested_skills` 经双重过滤 | T3 |
+| 13 | JSON 解析失败有兜底（重试 1 次 → 降级纯问答，不抛异常、不伪造置信度） | T3 |
+| 14 | `agent` + `task` 模块覆盖 `java-api.yaml` 全部对应路径 | T4 |
+| 15 | `GET /api/v1/agents/status` 直连 Redis，未调 Python、未查 `agent_configs.status` | T4 |
+| 16 | 调 Python 的请求体含 `user_id` 与解密后的 `api_key`，且明文不落日志不回前端 | T4 |
+| 17 | 无 WebSocket 端点、无 `agent_states` 表/Entity、无回显验证码的调试接口 | T4 |
+| 18 | QQ 邮箱 SMTP 通道可用，`verification_codes` 落库为 SHA-256 摘要 | T4 |
+| 19 | 演示 Agent 的 `workspace_path` 指向真实目录，且方案不依赖个人机器路径 | T5 |
+| 20 | `verify-redis.ps1` 与 `verify-p1-env.ps1` 可独立运行并已实际跑通 | T5 |
+| 21 | `.env.example` 已补全 T0 的全部新配置项（**含 `ASR_LOCAL_BASE_URL`**），既有条目未改，无真实密钥 | T5 |
+| 22 | `pytest` 全部通过（原 39 + T0/T1/T2/T3 新增），无回归 | T0-T3 |
+| 23 | `mvn compile` 与 `mvn test` 通过，`mvn spring-boot:run` 可启动 | T4 |
+| 24 | 各卡的 `git status` 证明未越界修改他人所有权范围的文件 | 全部 |
+| 25 | 六份执行报告齐备，且"给下游任务的移交说明"章节均已填写 | 全部 |
+| 26 | **【D40】`.env` / `.env.example` 里的 `ASR_LOCAL_BASE_URL` 与 G0-7 实测端口一致，且该端口不与 6379/8001/3306/8000/8080/5173 冲突** | T0 + T5 |
 
 ## 附录 B：Wave 1 文件所有权与冲突检查
 
@@ -1622,7 +1798,7 @@ T0-T5 全部完成后逐条核对。**全绿才派发 Wave 2（T6-T9）**。
 |---|---|---|
 | `AG-PY-CORE`（T0，串行） | `app/core/config.py`、`.env.example`、`tests/test_config.py` | **必须先完成并合并**，T1/T2/T3 都依赖新配置项 |
 | `AG-PY-TOOL`（T1） | `app/tools/**`、`app/safety/**`、`app/schemas/common.py`（仅新增 4 个异常类）、5 个测试文件 | 不得改 `app/core/**`（T0/T3）；不得改 `schemas/internal.py`（T6） |
-| `AG-PY-VOICE`（T2） | `app/services/asr.py`、`tts.py`、`app/routers/voice.py`、2 个测试文件 | 不得改 `schemas/voice.py`、`config.py`、`llm.py`、`ws.py` |
+| `AG-PY-VOICE`（T2） | `app/services/asr.py`、`tts.py`、`app/routers/voice.py`、2 个测试文件 | 不得改 `schemas/voice.py`、`config.py`、`llm.py`、`ws.py`；**【D40】本地通道依赖 G0-7 已部署的独立服务，以及 `.env` 中回填的 `ASR_LOCAL_BASE_URL`——G0-7 未完成则本卡不得开工** |
 | `AG-PY-CORE`（T3） | `app/core/intent.py`、`app/core/prompts/`、`tests/test_intent.py` | 不得改 `llm.py`、`orchestrator.py`、`memory.py`、`state.py`、`schemas/internal.py` |
 | `AG-JAVA`（T4） | `backend-java/.../agent/**`、`task/**`、`auth/service/`（仅新增发信类）、`application*.yml`（仅新增）、`resources/mapper/`、Java 测试 | 不得改 `common/**`、`auth/` 既有文件、`callback/**`、`pom.xml` |
 | `AG-INFRA`（T5） | `database/seed.sql`（仅新增演示数据段）、`scripts/verify-redis.ps1`、`scripts/verify-p1-env.ps1`、`.env.example` | 不得改 `schema.sql`、`skills` 段落、`app/**`、`environment.yml`、`dev.ps1` |
@@ -1634,6 +1810,12 @@ T0-T5 全部完成后逐条核对。**全绿才派发 Wave 2（T6-T9）**。
 2. **`AG-PY-CORE` 同时承担 T0 与 T3**：这两张卡是同一个智能体角色，
    **必须串行**（T0 → T3），不能并行。这也意味着 A 在 Wave 1 的实际并发上限是
    4 个智能体（PY-TOOL / PY-VOICE / PY-CORE / JAVA / INFRA 中，PY-CORE 串行执行两张卡）。
+3. **【D40】T2 多了一个 Gate 0 前置**：本地通道要调 **G0-7 部署的独立服务**，
+   服务地址经 **T0 的 `asr_local_base_url`** 落到 `.env`。
+   因此存在一条跨卡链：**G0-7 实测端口 → T0 新增字段并回填 `.env.example` → T2 实现调用**。
+   T2 若发现 `asr_local_base_url` 仍为空，应**停止并上报**，不要自己起服务或猜端口。
+   另外 G0-7 的**服务本身不在本仓库**（独立环境/独立进程），
+   所以它**不进**本附录的文件所有权表，也不受 Wave 1 的 `git status` 校验约束。
 
 **推荐派发顺序**：
 

@@ -3,11 +3,12 @@
     Verbot 本地开发服务管理脚本
 
 .DESCRIPTION
-    统一管理 MySQL 8.0 与 Redis Stack 两个本地依赖服务，
+    统一管理本地依赖服务：Redis Stack（Docker，默认启动）
+    与 MySQL 8.0（【本机安装】，由 profile docker-mysql 提供容器化备选）。
     并在 status / check 时输出各服务端口的可用性。
 
 .PARAMETER Action
-    start   启动依赖服务（MySQL + Redis）
+    start   启动依赖服务（Redis Stack；本机 MySQL 只做就绪探测，不由本脚本启动）
     stop    停止依赖服务（保留数据）
     restart 重启依赖服务
     status  查看容器状态与端口可用性
@@ -22,7 +23,10 @@
 
 .NOTES
     P0-P3 阶段本地常驻服务共 3 个：
-      MySQL(3306) / Redis(6379, RedisInsight 8001) / FastAPI(8000)
+      MySQL(3306, 本机安装的 MySQL 8.0 服务) / Redis(6379, RedisInsight 8001, Docker) / FastAPI(8000)
+    【数据源约定】本机 MySQL 为 P1 唯一数据源（ADR D40 / §15 第 24 条），
+    Docker 里的 mysql 服务已挂 profile 不默认启动；仅换机或纯容器化时才用：
+      docker compose -f scripts/docker-compose.yml --profile docker-mysql up -d
     Mosquitto 按架构决策暂不启用，待 P5 恢复硬件。
 #>
 [CmdletBinding()]
@@ -86,7 +90,7 @@ function Invoke-Compose {
 function Show-Ports {
     Write-Head '端口可用性'
     $targets = @(
-        @{ Name = 'MySQL';        Port = 3306; Note = 'Java / Python 数据访问' },
+        @{ Name = 'MySQL';        Port = 3306; Note = '本机安装的 MySQL 8.0（P1 唯一数据源）' },
         @{ Name = 'Redis';        Port = 6379; Note = 'Agent 实时状态（Python 写 / Java 读）' },
         @{ Name = 'RedisInsight'; Port = 8001; Note = '浏览器打开可视化界面' },
         @{ Name = 'SpringBoot';   Port = 8080; Note = 'Java 后端（需 IDE 或 mvnw 启动）' },
@@ -101,20 +105,38 @@ function Show-Ports {
     }
 }
 
+function Show-DataSource {
+    Write-Head '数据源检查'
+    if (Test-Port -Port 3306) {
+        $owner = Get-NetTCPConnection -LocalPort 3306 -State Listen -ErrorAction SilentlyContinue |
+                 Select-Object -First 1 -ExpandProperty OwningProcess |
+                 ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName }
+        Write-Host ("3306 已监听，占用进程 = {0}" -f $owner) -ForegroundColor Green
+        Write-Host '  → 本机 MySQL 已就绪，作为 P1 唯一数据源。' -ForegroundColor DarkGray
+        Write-Host '  → 若需重建 17 张表：.\scripts\import-db.ps1' -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host '3306 未监听：本机 MySQL 服务可能未启动。' -ForegroundColor Yellow
+        Write-Host '  → 先执行 net start MySQL80' -ForegroundColor DarkGray
+        Write-Host '  → 或改用容器化 MySQL：docker compose -f scripts/docker-compose.yml --profile docker-mysql up -d' -ForegroundColor DarkGray
+    }
+}
+
 function Wait-Healthy {
     Write-Head "等待依赖服务就绪（最多 $TimeoutSec 秒）"
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
-        $mysqlOk = Test-Port -Port 3306
-        $redisOk = Test-Port -Port 6379
-        if ($mysqlOk -and $redisOk) {
-            Write-Host 'MySQL 与 Redis 均已就绪。' -ForegroundColor Green
-            return
+        if (Test-Port -Port 6379) {
+            Write-Host 'Redis 已就绪。' -ForegroundColor Green
+            break
         }
-        Write-Host ("  等待中... MySQL:{0} Redis:{1}" -f $mysqlOk, $redisOk) -ForegroundColor DarkGray
+        Write-Host '  等待中... Redis 未就绪' -ForegroundColor DarkGray
         Start-Sleep -Seconds 3
     }
-    Write-Host '[警告] 等待超时，请执行 .\dev.ps1 logs 查看容器日志。' -ForegroundColor Yellow
+    if (-not (Test-Port -Port 6379)) {
+        Write-Host '[警告] Redis 等待超时，请执行 .\dev.ps1 logs 查看容器日志。' -ForegroundColor Yellow
+    }
+    Show-DataSource
 }
 
 switch ($Action) {
@@ -146,9 +168,11 @@ switch ($Action) {
         Write-Head '容器状态'
         Invoke-Compose -ComposeArgs @('ps')
         Show-Ports
+        Show-DataSource
     }
     'check' {
         Show-Ports
+        Show-DataSource
     }
     'logs' {
         Assert-Docker
@@ -156,13 +180,15 @@ switch ($Action) {
     }
     'reset' {
         Assert-Docker
-        Write-Host '[警告] 此操作会删除 MySQL 与 Redis 的全部数据卷！' -ForegroundColor Yellow
+        Write-Host '[警告] 此操作会删除 Redis 与（若曾启用过 docker-mysql）MySQL 的数据卷！' -ForegroundColor Yellow
+        Write-Host '        本机安装的 MySQL 不受影响，不会被删除。' -ForegroundColor DarkGray
         $answer = Read-Host '确认请输入 yes'
         if ($answer -ne 'yes') {
             Write-Host '已取消。' -ForegroundColor DarkGray
             exit 0
         }
         Invoke-Compose -ComposeArgs @('down', '-v')
-        Write-Host '数据卷已删除。下次 start 会重新执行 database/ 下的初始化脚本。' -ForegroundColor Green
+        Write-Host '数据卷已删除。' -ForegroundColor Green
+        Write-Host '注意：本机 MySQL 的数据不在数据卷内。如需重建 17 张表，请执行 .\scripts\import-db.ps1。' -ForegroundColor DarkGray
     }
 }

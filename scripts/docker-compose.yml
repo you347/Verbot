@@ -1,18 +1,47 @@
 # ============================================
 # Verbot 本地依赖服务
-# MySQL 8.0 + Redis Stack
+# Redis Stack（默认启动）+ MySQL 8.0（profile 可选）
 #
 # 启动：docker compose -f scripts/docker-compose.yml up -d
+#       → 只拉起 Redis（本机已装 MySQL 8.0，占用 3306，见 ADR D40/VII §15 第 24 条）
 # 停止：docker compose -f scripts/docker-compose.yml down
 # 查看：docker compose -f scripts/docker-compose.yml ps
 # 清空数据：docker compose -f scripts/docker-compose.yml down -v
+#
+# 【换机 / 需要纯容器化环境时】再显式启用 mysql 服务：
+#   docker compose -f scripts/docker-compose.yml --profile docker-mysql up -d
+#   注意：启用前必须先停掉本机 MySQL 服务（net stop MySQL80），否则 3306 端口冲突。
 #
 # 注意：Mosquitto（1883/9001）按架构决策 P0-P3 不启用，
 #      待 P5 恢复 ESP32 硬件时再取消注释。
 # ============================================
 
 services:
+  # ---------- 默认启动 ----------
+  redis:
+    image: redis/redis-stack:latest
+    container_name: verbot-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "6379:6379"   # Redis 服务端口
+      - "8001:8001"   # RedisInsight 可视化
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------- 默认不启动（profile: docker-mysql）----------
+  # P1 的唯一数据源是【本机 MySQL 8.0】（已装好并完成 17 表导入）。
+  # 本服务仅在换机或需要纯容器化环境时显式启用。
+  # 另注意：此处的 MYSQL_ROOT_PASSWORD 是 verbot123，与本机实例的密码不同，
+  # 启用后须同步改 .env 的 MYSQL_PASSWORD，避免"代码连的是哪个库"的混乱。
   mysql:
+    profiles: ["docker-mysql"]
     image: mysql:8.0
     container_name: verbot-mysql
     restart: unless-stopped
@@ -36,23 +65,6 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
-
-  redis:
-    image: redis/redis-stack:latest
-    container_name: verbot-redis
-    restart: unless-stopped
-    environment:
-      TZ: Asia/Shanghai
-    ports:
-      - "6379:6379"   # Redis 服务端口
-      - "8001:8001"   # RedisInsight 可视化
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   # ---------- P5 硬件阶段启用 ----------
   # mosquitto:
