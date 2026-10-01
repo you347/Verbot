@@ -4,7 +4,7 @@
 |---|---|
 | 版本 | v1.1 |
 | 制定日期 | 2026-10-01 |
-| 最近更新 | 2026-10-01（新增 **G0-7 本地语音通道（SenseVoice-Small 独立服务）**；G0-5 的「本地兜底」改为双通道口径；G0-2 改按【本机 MySQL】口径并标注其 (a) 部分已实测通过；附录 A/B/C 同步扩容。G0-7 补记：模型定为 **`iic/SenseVoiceSmall`**、官方 **`funasr-server`** 自带 OpenAI 兼容端点（默认 8000 须覆盖）、权重约 940MB、输出标签须清理；**权重已预下载**（路径见该卡）；实测**本机无 conda** 已写入 **G0-6 与 G0-7** 的陷阱与上报项） |
+| 最近更新 | 2026-10-01（新增 **G0-7 本地语音通道（SenseVoice-Small 独立服务）**；G0-5 的「本地兜底」改为双通道口径；G0-2 改按【本机 MySQL】口径并标注其 (a) 部分已实测通过；附录 A/B/C 同步扩容。G0-7 补记：模型定为 **`iic/SenseVoiceSmall`**、官方 **`funasr-server`** 自带 OpenAI 兼容端点（默认 8000 须覆盖）、权重约 940MB、输出标签须清理；**权重已预下载**（路径见该卡）；实测本机 conda = **Anaconda Desktop 自带的 micromamba 2.8.0**（**不在 PATH**，且已有一个须先删后建的旧 `verbot` 环境），已写入 **G0-6 与 G0-7** 的陷阱；**G0-7 按人要求改走 GPU**（须装 CUDA 版 torch，见该卡）） |
 | 效力等级 | **L2**（P1 阶段的派工附件，见 `doc/文档索引与效力等级.md`） |
 | 上游依据 | `架构决策记录.md` **v1.7**（D1-D40）、`多Agent执行计划.md` **v2.1** 第二章、`安全沙箱设计.md` v2.0、`P1落地设计.md` **v1.1** |
 | 用途 | 七段提示词**逐字复制**投喂给智能体，执行 Gate 0 的 G0-1 ~ G0-7 |
@@ -27,6 +27,10 @@
    这是防止多智能体各自假设、互相冲突的唯一有效手段。
 6. 每个智能体完成后应产出一份**执行报告**（提示词末尾有格式要求），汇总到
    `doc/电子规划/p1/gate0-报告/` 下，供 Gate 0 出口评审使用。
+7. **七张卡的独立投喂文件**已导出到 `doc/电子规划/p1/gate0-提示词/G0-1.md` ~ `G0-7.md`，
+   可逐个复制给 code 模式。它们是**派生副本**：**以本文件为唯一权威**。
+   若两者不一致，说明导出已过期 —— 请改本文件后重新导出，
+   **不要反向修改独立文件**（否则两处内容会悄悄分叉）。
 
 ---
 
@@ -1205,11 +1209,25 @@ TTS（DashScope Python SDK）：
    若求解失败，按文件末尾的三级降级预案处理并记录。
 7. 环境创建可能很慢（几分钟到十几分钟），尤其首次求解。
    用后台方式跑并耐心等待，不要中途 kill 然后重试——那样永远跑不完。
-8. 【本机没有 conda —— 开工前必检】实测本机**未安装** Miniconda / Anaconda
-   （常见安装路径与 PATH 里均无），只有 Python 3.12 / 3.13 两个独立安装。
-   本卡以下步骤**全部假定有 conda**（`conda env create` / `conda list -n verbot`）。
-   **不要自行替换成 venv**——那是技术选型变更（ADR §2 与《P1 落地设计》§十 写的是 conda），
-   属 L1 变更，须先改文档。命中即**停止并上报**，由人决定「装 Miniconda」还是「改选型」。
+8. 【conda 装在哪 —— 不在 PATH 上】本机用的是 **Anaconda Desktop**，CLI 是
+   **micromamba 2.8.0**，位置：
+   `C:\Users\Lenovo\AppData\Local\Programs\anaconda-desktop\resources\micromamba.exe`
+   （root prefix = `C:\Users\Lenovo\AppData\Roaming\mamba`）。
+   **`conda` / `micromamba` 都不在 PATH 里** —— 直接敲 `conda` 会提示找不到命令，
+   这不是没装。请把本卡的命令换成 micromamba 等价形式，例如：
+   `& "<上面的完整路径>" create -y -n verbot -f ai-python/environment.yml`
+   `& "<上面的完整路径>" list -n verbot`
+   `& "<上面的完整路径>" run -n verbot python -c "..."`
+   **报告里必须写明你实际执行的完整命令**（含那个长路径），其余三人要照抄。
+9. 【`verbot` 环境已存在，且不是从本 environment.yml 建的】实测已有一个 env 名为 `verbot`
+   （`C:\Users\Lenovo\.conda\envs\verbot`，Python 3.13.15，**249 个包**），
+   里面 `fastapi / langgraph 1.2.11 / langchain / dashscope 1.27.6 / chromadb / redis /
+   pydantic-settings / pymysql / httpx` 等已在，
+   但**含 `faster-whisper 1.2.1`、`playwright 1.62.0`、`ctranslate2 4.7.1 (cuda128)`**——
+   这三个正是本卡要移除的。它**不含** torch / funasr / modelscope（D40 约束满足）。
+   按【动作】3 的要求，**必须先删再从零重建**（`remove -n verbot` 再 create），
+   否则「从零创建成功两次」这条验收无从谈起。
+   **人已确认（2026-10-01）：该环境仅供本项目使用，可直接删除重建，无需再问。**
 
 【动作】
 1. 读 environment.yml 全文与 G0-5 报告，弄清当前依赖清单与 dashscope 的版本下界。
@@ -1303,7 +1321,7 @@ TTS（DashScope Python SDK）：
 
 ````markdown
 【任务编号】G0-7
-【智能体角色】AG-INFRA（环境与数据）+ 人（决定是否下载权重、装在哪个目录、用 CPU 还是 GPU）
+【智能体角色】AG-INFRA（环境与数据）+ 人（**权重已预下载、设备已定走 GPU**；人只需确认部署目录）
 【驱动者】成员 C
 
 【为什么会有这个任务】
@@ -1316,7 +1334,7 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
    部署 SenseVoice-Small 推理服务，对外暴露 **OpenAI 兼容**的
    `POST /v1/audio/transcriptions`，输入 16kHz 单声道 PCM/WAV，输出文本。
 2. 用与 G0-5 **完全相同**的测试音频与参考文本，实测
-   **首字延迟、整段耗时、识别准确率、CPU/内存占用、P50/P95**。
+   **首字延迟、整段耗时、识别准确率、GPU 显存 / CPU / 内存占用、P50/P95**。
 3. 把结果填进【双通道裁决表】（与 G0-5 的云端指标并列），给出**主通道建议 + 理由**。
 4. 记录服务地址与端口，**建议**一个 `asr_local_base_url` 值供 T5 写入 `.env.example`。
    （**不要自己改 `config.py`**，那是 T0 的范围。）
@@ -1344,7 +1362,7 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
 【候选实现（按推荐度排序，选一个跑通即可）】
 | 方案 | 形态 | 优点 | 风险 |
 |---|---|---|---|
-| **A. 官方 `funasr-server`（首选）** | 独立 conda 环境里 `pip install -U funasr`，直接跑 `funasr-server --model sensevoice --device cpu`——**官方自带** OpenAI 兼容 `POST /v1/audio/transcriptions`，**不必自己写 FastAPI 封装** | 一行起服务、官方维护、接口形态与 D40 **完全一致**，省掉自封装一层；`funasr audio.wav --model sensevoice` 还能先离线验一遍 | 默认监听 **8000**——那是本项目 FastAPI 的端口，**必须用 `--port` 改**；仍依赖 funasr + torch（独立环境，约 1-2GB） |
+| **A. 官方 `funasr-server`（首选）** | 独立 conda 环境里装 `funasr` + **CUDA 版 torch**，跑 `funasr-server --model sensevoice --device cuda`——**官方自带** OpenAI 兼容 `POST /v1/audio/transcriptions`，**不必自己写 FastAPI 封装** | 一行起服务、官方维护、接口形态与 D40 **完全一致**，省掉自封装一层；`funasr audio.wav --model sensevoice` 还能先离线验一遍 | 默认监听 **8000**——那是本项目 FastAPI 的端口，**必须用 `--port` 改**；依赖 funasr + **CUDA 版 torch（独立环境约 3-5GB）** |
 | B. `funasr` + FastAPI 自封装 | 独立环境装 funasr + torch(CPU)，自己包一层 OpenAI 兼容接口 + 线程池 | 可控性最高，便于加日志/鉴权 | 多写一层代码；线程池与**标签清理**都要自己做（A 已内建） |
 | C. 官方 `runtime/llama.cpp`（GGUF 纯二进制） | `FunASR/tree/main/runtime/llama.cpp` 的预编译二进制 + 量化权重，**无需 GPU、无需 Python**，内置 VAD | **完全不引入 Python 依赖**，体积小、启动快、CPU 友好 | Windows 侧预编译产物需现场确认可用 |
 | D. 其他 OpenAI 兼容 ASR 服务 | 任意 | — | 需重新核对底层是否真是 SenseVoice |
@@ -1363,8 +1381,15 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
   这与 `config.py` 的 `asr_language="zh"` 一致。
 - **禁止 `trust_remote_code=True`**：它会执行远端仓库自带的 `model.py`。
   若某模型非它不可，**停止并上报**。
-- `device` 必须是 **`"cpu"`**（除非人明确要求并确认本机有可用 CUDA 卡）。
-  **不得**照抄示例里的 `"cuda:0"`。
+- `device` 用 **`"cuda"`**（**人已于 2026-10-01 明确要求走 GPU**）。
+  【实测事实】本机为 **NVIDIA GeForce RTX 3080 Laptop GPU（16 GiB / 驱动 610.88）**，
+  与 ADR §2 的记载一致。三条硬要求：
+  ① **必须装 CUDA 版 torch** —— 装 CPU 版会让 `device="cuda"` 失败或静默退回 CPU
+     （见【已知陷阱】11），装完必须验证 `torch.cuda.is_available()` 为 `True`；
+  ② 设备写 `"cuda"` 即可，**不要把 `"cuda:0"` 这类设备序号当模板照抄**（本机只有一块卡）；
+  ③ 报告里给出 `torch.cuda.is_available()` 的**原文输出** + 推理时**显存占用**（`nvidia-smi` 快照）。
+  16 GiB 显存后续还要容纳本地 LLM 兜底；SenseVoice-Small 占用很小（数百 MB 量级），
+  但仍请记录实测值，供 ADR 判断余量。
 - 建议开启 `use_itn=True`（逆文本正则化，把"三点五"转成"3.5"），与 P1 演示语句更匹配。
 - 【输出含富文本标签 —— 必读】SenseVoice 的**原始输出带标签**，形如
   `<|zh|><|NEUTRAL|><|Speech|><|woitn|>文本`（语种 LID / 情感 SER / 事件 AED / ITN 四个前置嵌入）。
@@ -1415,31 +1440,51 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
 8. 【响应体取 `text` 字段】OpenAI 兼容端点返回的是 `{"text": "..."}`，不是裸字符串，
    也不是百炼那种 `output.sentence.text` 结构。G0-7 报告里请把**真实响应 JSON 原文**贴出来，
    T2 要照它写解析代码。同时确认 `model` 字段该填什么（官方示例用 `sensevoice`）。
-9. 【本机没有 conda —— 开工前先解决】实测本机**未安装** Miniconda / Anaconda
-   （常见安装路径与 PATH 里都没有），只有 Python 3.12 与 3.13 两个独立安装。
-   而 G0-6 与本卡原文都假定用 `conda create -n verbot-asr`。
-   **不要擅自换技术选型**：先上报，由人决定「装 Miniconda」还是「改用 venv」。
-   若已获准用 venv，可用 `python -m venv C:\Users\Lenovo\verbot-asr\.venv-rt`，
-   但**必须**在报告里写明这处偏离（ADR 与《P1 落地设计》写的是 conda）。
+9. 【conda 装在哪 —— 不在 PATH 上】本机用 **Anaconda Desktop**，CLI 是
+   **micromamba 2.8.0**：
+   `C:\Users\Lenovo\AppData\Local\Programs\anaconda-desktop\resources\micromamba.exe`
+   （root prefix = `C:\Users\Lenovo\AppData\Roaming\mamba`）。它**不在 PATH 上**，
+   直接敲 `conda` 会提示找不到命令，**这不是没装**。
+   若按方案 A 建独立环境，用：
+   `& "<上面的完整路径>" create -y -n verbot-asr python=3.12`
+   `& "<上面的完整路径>" run -n verbot-asr pip install -U funasr`
+   权重缓存 `C:\Users\Lenovo\.cache\modelscope` 与环境无关，**任何环境都直接命中，不要重下**。
+   报告里写明你实际执行的完整命令（含那个长路径）。
+10. 【不要误删 `verbot` 主环境】本机已存在 `verbot`（`C:\Users\Lenovo\.conda\envs\verbot`）。
+   **本任务不碰它**——那是 G0-6 的范围。本任务只新建仓库外的 `verbot-asr` 之类独立环境。
+   唯一例外是收尾时用 `list -n verbot` 复验它没有 torch/funasr（见【验收标准】）。
+11. 【走 GPU 就必须装 CUDA 版 torch】`pip install torch` 默认装的是 **CPU 版**，
+   `device="cuda"` 会失败或静默退回 CPU。装 CUDA 版：
+   `& "<micromamba 完整路径>" run -n verbot-asr pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128`
+   （cu12x 与驱动 610.88 兼容；若该索引不可达，改用 conda 段 `pytorch-cuda`，并在报告里写明）。
+   装完**必须**验证并把原文记进报告：
+   `& "<micromamba 完整路径>" run -n verbot-asr python -c "import torch;print(torch.cuda.is_available(), torch.version.cuda, torch.cuda.get_device_name(0))"`
+   期望 `True` + 一个 CUDA 版本号 + 卡名。
+   另：`funasr-server` 的设备参数写法以实际 `--help` 为准，先确认再写进启动脚本。
+   显存基线：推理前后各记一次 `nvidia-smi`。
 
 【动作】
 1. 读 ADR 的 D40 与 §15 第 23 条、`P1落地设计` §3.3、`config.py` 的 `asr_*` 配置项，
    确认 T2 将来期望的调用形态（尤其 `asr_local_base_url` 应该是什么形状）。
-2. 【下载这一步已代做】权重**已经下好**（见上方【已完成的准备工作】），
-   「是否下载」「装在哪个目录」**都不必再问**。只剩一句要确认：**用 CPU**。
+2. 【下载与设备都已定】权重**已经下好**（见上方【已完成的准备工作】），
+   设备**已定走 GPU**（人于 2026-10-01 拍板）。「是否下载」「用 CPU 还是 GPU」都不必再问，
+   只剩「装在哪个目录」可自行选在仓库外（建议 `C:\Users\Lenovo\verbot-asr\`）。
    然后从第 3 步继续。
-3. 按【候选实现】选 A（官方 `funasr-server`；若独立环境体积不可接受则选 C 的官方 GGUF 二进制）
-   搭建**独立**环境 / 二进制，把依赖清单与版本号记进报告。
-   注意：独立环境意味着 `conda create -n verbot-asr python=3.11` 这种，
-   **不是**往 `verbot` 里装。选 A 时启动命令形如
-   `funasr-server --model sensevoice --device cpu --port 10095`（**端口必须显式指定**）。
+3. 按【候选实现】选 A（官方 `funasr-server`）搭建**独立**环境，把依赖清单与版本号记进报告。
+   本机 conda 是 Anaconda Desktop 的 **micromamba**（**不在 PATH**，见【已知陷阱】9），
+   命令形如：
+   `& "<micromamba 完整路径>" create -y -n verbot-asr python=3.12`
+   `& "<micromamba 完整路径>" run -n verbot-asr pip install -U funasr`
+   `& "<micromamba 完整路径>" run -n verbot-asr pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128`
+   **不是**往 `verbot` 里装。启动服务时形如
+   `funasr-server --model sensevoice --device cuda --port 10095`（**端口必须显式指定**）。
 4. 启动服务，验证 `POST /v1/audio/transcriptions` 可被 OpenAI 客户端风格调用
    （`file` + `model` 两个字段），返回 `{"text": ...}`；并确认返回文本**已无** `<|...|>` 标签。
 5. 准备与 G0-5 **完全相同**的测试音频（同一段中文语音，建议句：
    「帮我看看桌面上有哪些PDF文件」），分别测：
    - 首字延迟、整段耗时
    - 识别准确率（逐字对比，记录错字）
-   - 空闲与推理时的 CPU / 内存占用
+   - 空闲与推理时的 **GPU 显存** / CPU / 内存占用
    - 连续 5 次调用的 P50 / P95（避免单次偶然值）
 6. **断网测试**：临时断开网络后（或改 hosts 屏蔽外网）再调一次，
    确认本地通道**仍可用**——这是本地通道存在的核心价值，必须给出证据。
@@ -1457,11 +1502,12 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
 - [ ] 返回文本**已无** `<|...|>` 语种/情感/事件标签（附清理前后对照）
 - [ ] 服务端口**不是 8000**（已显式覆盖官方默认值，附 `netstat` 证据）
 - [ ] 模型确认为 **SenseVoice-Small**，记录仓库名 `iic/SenseVoiceSmall`、权重体积与许可
-- [ ] 语言参数为 `zh`，`device` 为 `cpu`（或已确认并记录的 cuda），
-      **未使用 `trust_remote_code=True`**
+- [ ] 语言参数为 `zh`；`device` 为 **`cuda`**，且 `torch.cuda.is_available()` 返回 **`True`**
+      （附原文输出，不得只贴代码）；**未使用 `trust_remote_code=True`**
+- [ ] **推理时显存占用已实测**（附推理前后 `nvidia-smi` 快照）
 - [ ] 模型对象在启动时**构建一次**并复用（附代码片段证明）
 - [ ] 推理调用**未阻塞**事件循环（附代码片段证明用了线程池或同步路由）
-- [ ] 首字延迟 / 整段耗时 / 准确率 / CPU 内存 / P50 / P95 均有实测数字
+- [ ] 首字延迟 / 整段耗时 / 准确率 / **GPU 显存** / CPU 内存 / P50 / P95 均有实测数字
 - [ ] **断网后仍可识别**，附证据，且已恢复网络
 - [ ] `conda list -n verbot | Select-String "torch|funasr"` 输出为空
       （主环境未被污染，D40 核心约束）
@@ -1476,19 +1522,19 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
 - 部署 SenseVoice **必须** `trust_remote_code=True` 才能跑通
 - 部署过程**必须**把 `torch`/`funasr` 装进 `verbot` 主环境才能完成（与 D40 硬冲突）
 - 权重下载失败、体积远超预期（> 2GB）、或需要付费/申请权限
-- 本机 CPU 推理延迟无法接受（例如 P95 > 3 秒）——这会让本地通道在演示中不可用，
-  需人决定是否放弃本地通道
+- **CUDA 版 torch 装不上**，或 `torch.cuda.is_available()` 为 `False`（走 GPU 的前提不成立）
+- **显存不足**，无法同时容纳 SenseVoice-Small 常驻服务与本地 LLM 兜底
+- 本机推理延迟仍无法接受（例如 P95 > 3 秒）——需人决定是否放弃本地通道
 - 无法做到"断网可用"
 - 服务需要对外开放端口或常驻后台才能完成验证（超出本地开发范围）
-- **本机无 conda**（已实测）：需人决定「装 Miniconda」还是「改用 venv」，**不要自行决定**
 
 【执行报告格式】
 # G0-7 执行报告
 ## 一、结论（本地通道是否可用、主通道建议）
 ## 二、部署方案与目录（选 A 还是 C、为什么、仓库外路径、启动命令）
-## 三、依赖与环境（独立环境名、包与版本；主环境未被污染的证明）
+## 三、依赖与环境（独立环境名、包与版本；**CUDA / torch 版本与 `torch.cuda.is_available()` 原文输出**；主环境未被污染的证明）
 ## 四、服务接口验证（请求 / 响应样例）
-## 五、实测指标（首字延迟 / 整段耗时 / 准确率 / CPU 内存 / P50 / P95）
+## 五、实测指标（首字延迟 / 整段耗时 / 准确率 / **GPU 显存** / CPU 内存 / P50 / P95）
 ## 六、断网可用性验证（方法与证据、网络已恢复说明）
 ## 七、热词与上下文参数结论（对本地通道是否有效）
 ## 八、双通道裁决表与主通道建议
@@ -1558,7 +1604,8 @@ ADR v1.7 新增决策 **D40**：本地语音通道**不再是"兜底"**，而是
 - 第一批（可同时）：G0-1、G0-5、G0-6、**G0-7**
   （G0-6 需等 G0-5 的 dashscope 版本结论，可先做增删后锁版本；
    G0-7 只写仓库外的独立目录，可与 G0-6 并行，
-   但其「主环境干净」验收项需在 G0-6 完成后复验；G0-7 开始前须待人确认是否下载权重）
+   但其「主环境干净」验收项需在 G0-6 完成后复验；
+  G0-7 的权重已预下载、micromamba 路径已知，可直接开工，只需用 CUDA 版 torch）
 - 第二批（可同时）：G0-2、G0-3、G0-4（G0-4 需等 G0-1 完成以避免 HealthController 冲突）
 
 ## 附录 C：执行时序建议
@@ -1572,7 +1619,7 @@ Day 1  ┌─ G0-5 百炼模型验证（最高风险，最先启动，需要人�
        ├─ G0-1 Java 版本修复与首次编译（独立，可并行）
        ├─ G0-6 依赖增删 + 首次 conda env create（独立，可并行；含移除 faster-whisper）
        └─ G0-7 本地语音通道部署（可并行：仓库外独立环境，不碰仓库；
-                须先向人确认是否下载权重，再开始）
+                权重已预下载、micromamba 路径已知，可直接开工；须用 CUDA 版 torch）
 
 Day 2  ┌─ G0-5 续（ASR/TTS 逐个型号试，最耗时）
        ├─ G0-2 数据库复验 + verify-db.ps1 + 工具清单冻结（本机 MySQL 已就绪，无需起容器）
