@@ -305,7 +305,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
     <li class="sub"><a href="#sec1-2">1.2 为什么这样分？</a></li>
     <li class="sub"><a href="#sec1-3">1.3 业务域与Agent域的划分</a></li>
     <li class="sub"><a href="#sec1-4">1.4 Java与Python的数据库访问边界</a></li>
-    <li><a href="#sec2">二、MySQL 表结构设计（16张表）</a></li>
+    <li><a href="#sec2">二、MySQL 表结构设计（17张表）</a></li>
     <li class="sub"><a href="#sec2-1">2.1 业务域表（5张）</a></li>
     <li class="sub"><a href="#sec2-2">2.2 Agent配置域表（3张）</a></li>
     <li class="sub"><a href="#sec2-3">2.3 Agent运行域表（4张）</a></li>
@@ -418,8 +418,8 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   </tr>
   <tr>
     <td><span class="domain-badge domain-business">业务域</span></td>
-    <td>5张</td>
-    <td>users, api_keys, user_settings, outputs, notifications</td>
+    <td>6张</td>
+    <td>users, verification_codes, api_keys, user_settings, outputs, notifications</td>
     <td>Java 独占 CRUD</td>
     <td>稳态数据，低频读写，需要强一致性</td>
   </tr>
@@ -536,7 +536,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 </div>
 
 <!-- ==================== 二、MySQL表结构 ==================== -->
-<h2 id="sec2">二、MySQL 表结构设计（16张表）</h2>
+<h2 id="sec2">二、MySQL 表结构设计（17张表）</h2>
 
 <div class="legend">
   <div class="legend-item"><div class="legend-dot" style="background:var(--accent-yellow)"></div> PK 主键</div>
@@ -549,23 +549,56 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 </div>
 
 <!-- ===== 2.1 业务域 ===== -->
-<h3 id="sec2-1">2.1 业务域表（5张）<span class="domain-badge domain-business">业务域</span></h3>
+<h3 id="sec2-1">2.1 业务域表（6张）<span class="domain-badge domain-business">业务域</span></h3>
 
 <h4>表1：users — 用户表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>用户ID</td></tr>
-  <tr><td class="field-name">username</td><td class="field-type">VARCHAR(50)</td><td class="nn">UNIQUE</td><td>用户名</td></tr>
-  <tr><td class="field-name">password_hash</td><td class="field-type">VARCHAR(255)</td><td class="nn"></td><td>BCrypt加密密码</td></tr>
-  <tr><td class="field-name">email</td><td class="field-type">VARCHAR(100)</td><td></td><td>邮箱（可选）</td></tr>
+  <tr><td class="field-name">username</td><td class="field-type">VARCHAR(50)</td><td class="nn">UNIQUE</td><td>账号（类昵称，3-50字符，全局唯一）</td></tr>
+  <tr><td class="field-name">password_hash</td><td class="field-type">VARCHAR(255)</td><td class="nn"></td><td>BCrypt加密密码（cost=10）</td></tr>
+  <tr><td class="field-name">phone</td><td class="field-type">VARCHAR(20)</td><td class="nn">UNIQUE</td><td>手机号（注册必填，登录/找回密码凭证）</td></tr>
+  <tr><td class="field-name">phone_code</td><td class="field-type">VARCHAR(8)</td><td class="nn">DEFAULT '+86'</td><td>手机号国际区号（仅中国大陆，固定 +86）</td></tr>
+  <tr><td class="field-name">phone_verified_at</td><td class="field-type">DATETIME</td><td></td><td>手机号验证完成时间</td></tr>
+  <tr><td class="field-name">email</td><td class="field-type">VARCHAR(100)</td><td class="nn">UNIQUE</td><td>邮箱（可选绑定，未绑定时为 NULL）</td></tr>
+  <tr><td class="field-name">email_verified_at</td><td class="field-type">DATETIME</td><td></td><td>邮箱验证完成时间</td></tr>
   <tr><td class="field-name">avatar_url</td><td class="field-type">VARCHAR(500)</td><td></td><td>头像路径</td></tr>
   <tr><td class="field-name">status</td><td class="field-type">TINYINT</td><td class="nn">DEFAULT 1</td><td>1=正常 0=禁用</td></tr>
+  <tr><td class="field-name">is_deleted</td><td class="field-type">TINYINT</td><td class="nn">DEFAULT 0</td><td>1=已注销（软注销，保留30天后物理清除）</td></tr>
+  <tr><td class="field-name">deleted_at</td><td class="field-type">DATETIME</td><td></td><td>注销时间</td></tr>
   <tr><td class="field-name">created_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW</td><td>创建时间</td></tr>
   <tr><td class="field-name">updated_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW ON UPDATE</td><td>更新时间</td></tr>
   <tr><td class="field-name">last_login_at</td><td class="field-type">DATETIME</td><td></td><td>最后登录时间</td></tr>
 </table>
+<div class="info-box info-blue">
+<strong>三通道认证（依据 API接口文档 第二节）：</strong>注册必填 <code>账号 + 密码 + 手机号 + 短信验证码</code>；邮箱为推荐绑定项，可跳过，后续在设置页补绑。登录支持三种方式：账号+密码 / 手机号+短信验证码 / 邮箱+邮箱验证码；忘记密码走手机号验证码重置。账号允许用户随意填写（类昵称），但必须全局唯一。
+</div>
 
-<h4>表2：api_keys — API密钥管理表</h4>
+<h4>表2：verification_codes — 验证码表（短信/邮箱通用）</h4>
+<table>
+  <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
+  <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>验证码记录ID</td></tr>
+  <tr><td class="field-name">user_id</td><td class="field-type">BIGINT</td><td class="fk">FK→users.id</td><td>关联用户（注册场景尚未创建，为 NULL）</td></tr>
+  <tr><td class="field-name">target</td><td class="field-type">VARCHAR(120)</td><td class="nn"></td><td>接收方：手机号或邮箱</td></tr>
+  <tr><td class="field-name">target_type</td><td class="field-type">VARCHAR(10)</td><td class="nn"></td><td>接收方类型：phone/email</td></tr>
+  <tr><td class="field-name">scene</td><td class="field-type">VARCHAR(20)</td><td class="nn"></td><td>用途：register/login/reset_password/bind_email</td></tr>
+  <tr><td class="field-name">code_hash</td><td class="field-type">CHAR(64)</td><td class="nn"></td><td>验证码明文的 SHA-256 摘要（禁止存明文）</td></tr>
+  <tr><td class="field-name">expires_at</td><td class="field-type">DATETIME</td><td class="nn"></td><td>过期时间（签发后 5 分钟）</td></tr>
+  <tr><td class="field-name">used</td><td class="field-type">TINYINT</td><td class="nn">DEFAULT 0</td><td>1=已核销（同一码不可复用）</td></tr>
+  <tr><td class="field-name">used_at</td><td class="field-type">DATETIME</td><td></td><td>核销时间</td></tr>
+  <tr><td class="field-name">attempts</td><td class="field-type">TINYINT</td><td class="nn">DEFAULT 0</td><td>已校验失败次数（达 5 次即作废，防暴力枚举）</td></tr>
+  <tr><td class="field-name">send_ip</td><td class="field-type">VARCHAR(45)</td><td></td><td>签发请求来源 IP（IPv4/IPv6），用于风控限流</td></tr>
+  <tr><td class="field-name">created_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW</td><td>创建时间</td></tr>
+  <tr><td class="field-name">updated_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW ON UPDATE</td><td>更新时间</td></tr>
+</table>
+<div class="info-box info-red">
+<strong>安全设计：</strong>库中只存 <code>code_hash</code>（SHA-256 摘要），永不落明文；<code>expires_at</code> 与 <code>used</code> 双重校验，<code>attempts</code> 达到 5 次即作废；<code>send_ip</code> 仅用于风控追溯，不参与业务判定。
+</div>
+<div class="info-box info-blue">
+<strong>发送通道与形态（2026-09-28 定）：</strong>短信走<strong>阿里云短信服务</strong>，邮件走 <strong>QQ 邮箱 SMTP</strong>（授权码登录）；两者均由 Java 服务端直连，凭证只从环境变量读取、不进版本库。验证码为<strong>6 位纯数字</strong>，按 <code>scene</code> 区分场景（register / login / reset_password / bind_email），<strong>每个场景每人每天各 5 次</strong>（同一 target 每分钟最多 1 次）。手机号<strong>只支持中国大陆</strong>（<code>phone_code</code> 固定 <code>+86</code>，不开放国际区号）。接口一律只返回「已发送」，<strong>不提供回显验证码的调试接口</strong>——联调期从服务端日志与测试库读取，杜绝调试口被带上生产。
+</div>
+
+<h4>表3：api_keys — API密钥管理表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>密钥ID</td></tr>
@@ -584,7 +617,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <strong>安全设计：</strong>API Key 使用 AES-256-GCM 加密后存入 encrypted_key 字段。加密密钥存在 Java 的 application.yml 中（不落库）。前端只展示 key_mask 掩码。Python 通过 HTTP 从 Java 获取解密后的 Key，仅存在内存中，不落盘。
 </div>
 
-<h4>表3：user_settings — 用户设置表</h4>
+<h4>表4：user_settings — 用户设置表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>设置ID</td></tr>
@@ -599,12 +632,12 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><td class="field-name">updated_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW ON UPDATE</td><td>更新时间</td></tr>
 </table>
 
-<h4>表4：outputs — 产出文件表</h4>
+<h4>表5：outputs — 产出文件表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>产出ID</td></tr>
   <tr><td class="field-name">user_id</td><td class="field-type">BIGINT</td><td class="fk nn">FK→users.id</td><td>所属用户</td></tr>
-  <tr><td class="field-name">agent_id</td><td class="field-type">BIGINT</td><td class="fk nn">FK→agent_configs.id</td><td>来源Agent</td></tr>
+  <tr><td class="field-name">agent_id</td><td class="field-type">BIGINT</td><td class="fk nn">FK→agent_configs.id</td><td>来源Agent（NOT NULL；Agent 被物理清除时随外键级联删除）</td></tr>
   <tr><td class="field-name">task_id</td><td class="field-type">BIGINT</td><td class="fk">FK→tasks.id</td><td>来源任务</td></tr>
   <tr><td class="field-name">file_name</td><td class="field-type">VARCHAR(200)</td><td class="nn"></td><td>文件名</td></tr>
   <tr><td class="field-name">file_type</td><td class="field-type">VARCHAR(20)</td><td class="nn"></td><td>类型：pdf/word/excel/txt/md/csv/json/image</td></tr>
@@ -617,7 +650,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><td class="field-name">created_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW</td><td>创建时间</td></tr>
 </table>
 
-<h4>表5：notifications — 消息通知表</h4>
+<h4>表6：notifications — 消息通知表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>通知ID</td></tr>
@@ -635,7 +668,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <!-- ===== 2.2 Agent配置域 ===== -->
 <h3 id="sec2-2">2.2 Agent配置域表（3张）<span class="domain-badge domain-agent">Agent域</span></h3>
 
-<h4>表6：agent_configs — 智能体配置表</h4>
+<h4>表7：agent_configs — 智能体配置表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>Agent ID</td></tr>
@@ -665,14 +698,14 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <br><strong>恢复流程：</strong>用户在回收站恢复Agent → <code>is_deleted=0</code>, <code>expire_at=NULL</code> → Agent恢复，历史数据可用
 <br><strong>过期清除：</strong>定时任务扫描 <code>expire_at &lt; NOW()</code> 且 <code>is_deleted=1</code> 的记录 → 物理删除 MySQL + Redis + ChromaDB 全部关联数据：
 <br><span style="margin-left:20px;">• MySQL: agent_configs, agent_skills, tasks, task_steps, task_snapshots, conversation_logs, agent_memories, memory_vectors → 物理删除</span>
-<br><span style="margin-left:20px;">• MySQL: outputs.agent_id → 设为NULL（产出文件保留，断开Agent关联）</span>
-<br><span style="margin-left:20px;">• MySQL: notifications.agent_id → 设为NULL（通知保留，断开关联）</span>
+<br><span style="margin-left:20px;">• MySQL: outputs → 物理删除（<code>agent_id</code> 为 NOT NULL 且外键 <code>ON DELETE CASCADE</code>，不保留孤儿产出记录，对应本地文件一并清除）</span>
+<br><span style="margin-left:20px;">• MySQL: notifications.agent_id → 设为 NULL（该列可空，通知记录保留）</span>
 <br><span style="margin-left:20px;">• Redis: <code>agent:status:{user_id}:{agent_id}</code>, <code>task:progress:*</code> → DEL</span>
 <br><span style="margin-left:20px;">• ChromaDB: <code>user_{user_id}_agent_{agent_id}</code> collection → 删除整个collection</span>
 <br><strong>宽限期：2天</strong>
 </div>
 
-<h4>表7：skills — 内置技能定义表</h4>
+<h4>表8：skills — 内置技能定义表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>技能ID</td></tr>
@@ -685,7 +718,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><td class="field-name">created_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW</td><td>创建时间</td></tr>
 </table>
 
-<h4>表8：agent_skills — Agent技能关联表（多对多）</h4>
+<h4>表9：agent_skills — Agent技能关联表（多对多）</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>关联ID</td></tr>
@@ -700,7 +733,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <!-- ===== 2.3 Agent运行域 ===== -->
 <h3 id="sec2-3">2.3 Agent运行域表（4张）<span class="domain-badge domain-agent">Agent域</span></h3>
 
-<h4>表9：tasks — 任务记录表</h4>
+<h4>表10：tasks — 任务记录表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>任务ID</td></tr>
@@ -723,7 +756,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><td class="field-name">updated_at</td><td class="field-type">DATETIME</td><td class="nn">DEFAULT NOW ON UPDATE</td><td>更新时间</td></tr>
 </table>
 
-<h4>表10：task_steps — 任务执行步骤表</h4>
+<h4>表11：task_steps — 任务执行步骤表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>步骤ID</td></tr>
@@ -740,7 +773,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <tr><td class="field-name">completed_at</td><td class="field-type">DATETIME</td><td></td><td>完成时间</td></tr>
 </table>
 
-<h4>表11：task_snapshots — 任务快照表（复原用）</h4>
+<h4>表12：task_snapshots — 任务快照表（复原用）</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>快照ID</td></tr>
@@ -753,7 +786,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <strong>引入阶段：</strong><span class="phase-tag phase-p1">P1</span> 任务复原功能。P0 阶段不需要快照，但表结构预留。
 </div>
 
-<h4>表12：conversation_logs — 对话日志表</h4>
+<h4>表13：conversation_logs — 对话日志表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>日志ID</td></tr>
@@ -773,7 +806,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <!-- ===== 2.4 记忆域 ===== -->
 <h3 id="sec2-4">2.4 记忆域表（3张）<span class="domain-badge domain-memory">记忆域</span></h3>
 
-<h4>表13：global_memories — 全局长期记忆表（共享+长期）</h4>
+<h4>表14：global_memories — 全局长期记忆表（共享+长期）</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>记忆ID</td></tr>
@@ -790,7 +823,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <strong>对应记忆象限：</strong>全局长期记忆（共享+长期）。当前账户下所有 Agent 可读。只能用户手动删除，AI 不可自动删除。存储方式：P3 阶段 MySQL 存结构化内容 + ChromaDB 存向量化内容。
 </div>
 
-<h4>表14：agent_memories — 私有长期记忆表（私有+长期）</h4>
+<h4>表15：agent_memories — 私有长期记忆表（私有+长期）</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>记忆ID</td></tr>
@@ -809,7 +842,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <strong>对应记忆象限：</strong>私有长期记忆（私有+长期）。仅当前 Agent 可读。AI 可自动更新和清理。存储方式同上。Python 直连 MySQL 读写此表（唯一 Python 直连的表之一）。
 </div>
 
-<h4>表15：memory_vectors — 向量记忆索引表（ChromaDB元数据映射）</h4>
+<h4>表16：memory_vectors — 向量记忆索引表（ChromaDB元数据映射）</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>索引ID</td></tr>
@@ -831,7 +864,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <!-- ===== 2.5 系统域 ===== -->
 <h3 id="sec2-5">2.5 系统域表（1张）<span class="domain-badge domain-system">系统域</span></h3>
 
-<h4>表16：system_logs — 系统日志表</h4>
+<h4>表17：system_logs — 系统日志表</h4>
 <table>
   <tr><th>字段名</th><th>类型</th><th>约束</th><th>说明</th></tr>
   <tr><td class="field-name">id</td><td class="field-type">BIGINT</td><td class="pk">PK, AUTO_INC</td><td>日志ID</td></tr>
@@ -851,6 +884,8 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
   <div class="er-group">
     <div class="er-group-title er-group-business">业务域</div>
     <div class="relation">
+<span class="rel-table">users</span> (1) ─── (<span class="rel-n">N</span>) <span class="rel-table">verification_codes</span>
+    <span style="color:var(--text-muted);">注册场景 user_id 暂为 NULL，注册成功后回填</span>
 <span class="rel-table">users</span> (1) ─── (<span class="rel-n">N</span>) <span class="rel-table">api_keys</span>
 <span class="rel-table">users</span> (1) ─── (1) <span class="rel-table">user_settings</span>
 <span class="rel-table">users</span> (1) ─── (<span class="rel-n">N</span>) <span class="rel-table">outputs</span>
@@ -909,6 +944,7 @@ code { font-family: 'Consolas', 'Courier New', monospace; }
 <div class="card-title">完整关系链路</div>
 <div class="relation" style="line-height:2.2;">
 users ─┬─ api_keys ─── agent_configs ─┬─ agent_skills ─── skills
+       ├─ verification_codes
        │                             ├─ tasks ─┬─ task_steps
        ├─ user_settings              │         ├─ task_snapshots
        ├─ agent_configs              │         ├─ conversation_logs
@@ -1013,10 +1049,10 @@ users ─┬─ api_keys ─── agent_configs ─┬─ agent_skills ──�
     <td>Java(WS推送) / Python</td>
   </tr>
   <tr>
-    <td><code>task:progress:{task_id}</code></td>
-    <td>String</td>
+    <td><code>task:progress:{user_id}:{task_id}</code></td>
+    <td>Hash</td>
     <td>任务结束删除</td>
-    <td>任务实时进度百分比</td>
+    <td>任务实时进度：{progress, step_order, total_steps, step_description, tool_used}（与 WS task_progress 事件字段一一对应）</td>
     <td>Python</td>
     <td>Java / Python</td>
   </tr>
@@ -1052,10 +1088,27 @@ users ─┬─ api_keys ─── agent_configs ─┬─ agent_skills ──�
     <td>Java</td>
     <td>Python</td>
   </tr>
+  <tr>
+    <td><code>agent:heartbeat:{agent_id}</code></td>
+    <td>String</td>
+    <td>约30秒</td>
+    <td>Agent存活心跳（超时判离线）</td>
+    <td>Python</td>
+    <td>Python / Java</td>
+  </tr>
 </table>
 
 <div class="info-box info-blue">
 <strong>全局短期记忆设计：</strong>这是四象限中"共享+短期"象限的实现。当用户和「百炼 Agent」对话后转头对另一个 Agent 说话时，后者可以从 Redis 的 <code>session:global:{user_id}</code> 中读取最近N条跨Agent对话上下文，实现无缝衔接。会话结束后自动过期清除。引入阶段 <span class="phase-tag phase-p3">P3后期或P4</span>。
+</div>
+
+<div class="info-box info-blue">
+<strong>已确认（2026-09-28 定）：</strong><code>task:progress:{user_id}:{task_id}</code> 采用 <code>Hash</code> 结构，字段 <code>progress</code> / <code>step_order</code> / <code>total_steps</code> / <code>step_description</code> / <code>tool_used</code> 与 WebSocket <code>task_progress</code> 事件字段一一对应，可整批更新而不覆盖。<strong>键名含 user_id 已定</strong>，理由：task_id 为全局自增，不含 user_id 时理论上存在跨用户撞键风险。
+<br><strong>本次已一并消除的两处历史不一致：</strong><span style="margin-left:8px;">① 本表原写 <code>task:progress:{task_id}</code>(String)，与 schema.sql / 架构决策记录 的 <code>{user_id}:{task_id}</code>(Hash) 冲突 → 已统一；</span><span style="margin-left:8px;">② <code>session:global:{user_id}</code> 在 schema.sql 记为 Hash，本表为 List → 保留 <code>List</code>（按 LPUSH + LTRIM 存最近 N 条消息更自然），schema.sql 备注已同步。</span>
+</div>
+
+<div class="info-box info-orange">
+<strong>P2 将新增的 Key（随消息队列引入，2026-09-28 定方向 / D21）：</strong>任务派发与结果回调改走 Redis Stream。消费侧用 <code>XREADGROUP</code> + <code>XACK</code>，滞留消息用 <code>XAUTOCLAIM</code> 回收；重试耗尽后转入死信流待人工排查。<strong>以下命名为建议值，P2 实现时确认：</strong><code>mq:task:{user_id}</code>（Java 派发 → Python 消费）、<code>mq:result:{user_id}</code>（Python 回调 → Java 消费）、<code>mq:dlq:{user_id}</code>（死信流）。<strong>当前 P0 的 7 个 Key 不受影响。</strong>
 </div>
 
 <h4>Redis 部署配置（已确认）</h4>
@@ -1137,7 +1190,42 @@ docker run -d \
     <td>uk_username</td>
     <td>username</td>
     <td>UNIQUE</td>
-    <td>登录查询、防止重复注册</td>
+    <td>账号登录查询、防止重复注册</td>
+  </tr>
+  <tr>
+    <td>users</td>
+    <td>uk_phone</td>
+    <td>phone</td>
+    <td>UNIQUE</td>
+    <td>手机号登录与重置密码入口，兼防重复注册</td>
+  </tr>
+  <tr>
+    <td>users</td>
+    <td>uk_email</td>
+    <td>email</td>
+    <td>UNIQUE</td>
+    <td>邮箱登录与找回（未绑定的 NULL 不受唯一约束限制）</td>
+  </tr>
+  <tr>
+    <td>users</td>
+    <td>idx_is_deleted_deleted_at</td>
+    <td>is_deleted, deleted_at</td>
+    <td>COMPOSITE</td>
+    <td>注销账号满 30 天的物理清除扫描</td>
+  </tr>
+  <tr>
+    <td>verification_codes</td>
+    <td>idx_target_scene</td>
+    <td>target, scene</td>
+    <td>COMPOSITE</td>
+    <td>校验时按「接收方 + 用途」取最新一条未核销记录</td>
+  </tr>
+  <tr>
+    <td>verification_codes</td>
+    <td>idx_expires_at</td>
+    <td>expires_at</td>
+    <td>NORMAL</td>
+    <td>定时任务清理过期验证码</td>
   </tr>
   <tr>
     <td>api_keys</td>
@@ -1293,6 +1381,12 @@ docker run -d \
     <td><span style="color:var(--accent-orange);font-weight:600;">🟡 中</span></td>
   </tr>
   <tr>
+    <td>验证码被枚举 / 重放</td>
+    <td>库中只存 SHA-256 摘要，不落明文<br>5 分钟过期 + 一次性核销<br>同一验证码累计 5 次失败即作废<br>按 target + scene 限流（每场景每人每天 5 次）并记录来源 IP</td>
+    <td>Java VerificationCodeServiceImpl + Redis 计数器</td>
+    <td><span style="color:var(--accent-red);font-weight:600;">🔴 高</span></td>
+  </tr>
+  <tr>
     <td>对话日志隐私</td>
     <td>对话内容可能含敏感信息<br>日志定期清理（P2引入归档策略）<br>用户可在设置页清除历史</td>
     <td>Java 定时任务 + 设置页</td>
@@ -1321,7 +1415,7 @@ docker run -d \
   <tr>
     <td><span class="phase-tag phase-p0">P0</span></td>
     <td>MySQL 建库建表 + 初始化数据</td>
-    <td>全部16张表</td>
+    <td>全部17张表</td>
     <td>表结构全部建立，即使某些功能 P1/P3 才用，但表结构先建好，避免后期改表</td>
   </tr>
   <tr>
@@ -1426,20 +1520,50 @@ USE verbot;
 
 -- 1.1 用户表
 CREATE TABLE users (
-  id            BIGINT       NOT NULL AUTO_INCREMENT COMMENT '用户ID',
-  username      VARCHAR(50) NOT NULL COMMENT '用户名',
-  password_hash VARCHAR(255) NOT NULL COMMENT 'BCrypt加密密码',
-  email         VARCHAR(100) DEFAULT NULL COMMENT '邮箱',
-  avatar_url    VARCHAR(500) DEFAULT NULL COMMENT '头像路径',
-  status        TINYINT      NOT NULL DEFAULT 1 COMMENT '1=正常 0=禁用',
-  created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-  updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  last_login_at DATETIME     DEFAULT NULL COMMENT '最后登录时间',
+  id                BIGINT       NOT NULL AUTO_INCREMENT COMMENT '用户ID',
+  username          VARCHAR(50)  NOT NULL COMMENT '账号(类昵称,3-50字符,全局唯一)',
+  password_hash     VARCHAR(255) NOT NULL COMMENT 'BCrypt加密密码(cost=10)',
+  phone             VARCHAR(20)  NOT NULL COMMENT '手机号(注册必填,登录/找回密码凭证)',
+  phone_code        VARCHAR(8)   DEFAULT '+86' COMMENT '手机号国际区号,仅中国大陆,固定+86',
+  phone_verified_at DATETIME     DEFAULT NULL COMMENT '手机号验证完成时间',
+  email             VARCHAR(100) DEFAULT NULL COMMENT '邮箱(可选绑定)',
+  email_verified_at DATETIME     DEFAULT NULL COMMENT '邮箱验证完成时间',
+  avatar_url        VARCHAR(500) DEFAULT NULL COMMENT '头像路径',
+  status            TINYINT      NOT NULL DEFAULT 1 COMMENT '1=正常 0=禁用',
+  is_deleted        TINYINT      NOT NULL DEFAULT 0 COMMENT '1=已注销(软注销)',
+  deleted_at        DATETIME     DEFAULT NULL COMMENT '注销时间(保留30天后物理清除)',
+  created_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  last_login_at     DATETIME     DEFAULT NULL COMMENT '最后登录时间',
   PRIMARY KEY (id),
-  UNIQUE KEY uk_username (username)
+  UNIQUE KEY uk_username (username),
+  UNIQUE KEY uk_phone (phone),
+  UNIQUE KEY uk_email (email),
+  KEY idx_is_deleted_deleted_at (is_deleted, deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
 
--- 1.2 API密钥管理表
+-- 1.2 验证码表(短信/邮箱通用)
+CREATE TABLE verification_codes (
+  id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '验证码记录ID',
+  user_id     BIGINT       DEFAULT NULL COMMENT '关联用户(注册场景尚未创建,为NULL)',
+  target      VARCHAR(120) NOT NULL COMMENT '接收方: 手机号或邮箱',
+  target_type VARCHAR(10)  NOT NULL COMMENT '接收方类型: phone/email',
+  scene       VARCHAR(20)  NOT NULL COMMENT '用途: register/login/reset_password/bind_email',
+  code_hash   CHAR(64)     NOT NULL COMMENT '验证码SHA-256摘要(禁止存明文)',
+  expires_at  DATETIME     NOT NULL COMMENT '过期时间(签发后5分钟)',
+  used        TINYINT      NOT NULL DEFAULT 0 COMMENT '1=已核销(同一码不可复用)',
+  used_at     DATETIME     DEFAULT NULL COMMENT '核销时间',
+  attempts    TINYINT      NOT NULL DEFAULT 0 COMMENT '已失败次数(达5次作废)',
+  send_ip     VARCHAR(45)  DEFAULT NULL COMMENT '签发来源IP(风控限流用)',
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_target_scene (target, scene),
+  KEY idx_expires_at (expires_at),
+  CONSTRAINT fk_vcode_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='验证码表(短信/邮箱通用)';
+
+-- 1.3 API密钥管理表
 CREATE TABLE api_keys (
   id             BIGINT       NOT NULL AUTO_INCREMENT COMMENT '密钥ID',
   user_id        BIGINT       NOT NULL COMMENT '所属用户',
@@ -1457,7 +1581,7 @@ CREATE TABLE api_keys (
   CONSTRAINT fk_api_keys_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='API密钥管理表';
 
--- 1.3 用户设置表
+-- 1.4 用户设置表
 CREATE TABLE user_settings (
   id              BIGINT      NOT NULL AUTO_INCREMENT COMMENT '设置ID',
   user_id         BIGINT      NOT NULL COMMENT '所属用户',
@@ -1474,7 +1598,7 @@ CREATE TABLE user_settings (
   CONSTRAINT fk_settings_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户设置表';
 
--- 1.4 产出文件表
+-- 1.5 产出文件表
 CREATE TABLE outputs (
   id              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '产出ID',
   user_id         BIGINT       NOT NULL COMMENT '所属用户',
@@ -1492,11 +1616,11 @@ CREATE TABLE outputs (
   PRIMARY KEY (id),
   KEY idx_user_agent (user_id, agent_id, is_deleted),
   CONSTRAINT fk_outputs_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT fk_outputs_agent FOREIGN KEY (agent_id) REFERENCES agent_configs(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_outputs_agent FOREIGN KEY (agent_id) REFERENCES agent_configs(id) ON DELETE CASCADE,
   CONSTRAINT fk_outputs_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='产出文件表';
 
--- 1.5 消息通知表
+-- 1.6 消息通知表
 CREATE TABLE notifications (
   id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '通知ID',
   user_id     BIGINT       NOT NULL COMMENT '接收用户',
@@ -1868,16 +1992,82 @@ import os
     <td style="color:var(--accent-green);font-weight:600;">2天</td>
     <td>删除Agent后2天内可恢复，过期后物理清除MySQL+Redis+ChromaDB全部关联数据</td>
   </tr>
+  <tr>
+    <td>13</td>
+    <td>注册与登录认证方式</td>
+    <td style="color:var(--accent-green);font-weight:600;">手机号必填 + 三通道登录</td>
+    <td>注册必填 账号+密码+手机号+短信验证码，邮箱可跳过后续补绑；登录支持 账号+密码 / 手机号+验证码 / 邮箱+验证码；找回密码走手机号</td>
+  </tr>
+  <tr>
+    <td>14</td>
+    <td>验证码存储与校验规则</td>
+    <td style="color:var(--accent-green);font-weight:600;">只存 SHA-256 摘要</td>
+    <td>5 分钟过期、一次性核销、同一码累计 5 次失败作废，并记录来源 IP 供风控；表名 verification_codes</td>
+  </tr>
+  <tr>
+    <td>15</td>
+    <td><code>outputs.agent_id</code> 可空性</td>
+    <td style="color:var(--accent-green);font-weight:600;">保持 NOT NULL + 级联删除</td>
+    <td>2026-09-24 定：保持 NOT NULL；外键由 <code>ON DELETE RESTRICT</code> 改为 <code>ON DELETE CASCADE</code>，Agent 被物理清除时产出记录随删（NOT NULL 下无法保留孤儿记录）</td>
+  </tr>
+  <tr>
+    <td>16</td>
+    <td>内置 Skill 口径</td>
+    <td style="color:var(--accent-green);font-weight:600;">以工具型 6 条为准</td>
+    <td>2026-09-28 定：<code>skills</code> 种子数据统一为工具型 6 条（file_search / file_read / web_search / web_scrape / system_monitor / code_exec），与 database/seed.sql 对齐；原 5 条业务型（前端设计类）改由「自定义 Skill」承载</td>
+  </tr>
+  <tr>
+    <td>17</td>
+    <td>Redis <code>task:progress</code> 值类型</td>
+    <td style="color:var(--accent-green);font-weight:600;">Hash</td>
+    <td>2026-09-28 定：键名 <code>task:progress:{user_id}:{task_id}</code>，值用 Hash 存 progress / step_order / total_steps / step_description / tool_used，与 WS 事件字段对齐</td>
+  </tr>
+  <tr>
+    <td>18</td>
+    <td>doc/ 下 .docx 存量文档口径</td>
+    <td style="color:var(--accent-green);font-weight:600;">全部同步为百炼口径</td>
+    <td>2026-09-28 定：14 份 .docx 中的 DeepSeek / edge-tts / Snowboy 等旧表述统一改为阿里云百炼（qwen3.8-flash / qwen-audio-3.1-asr-flash-streaming / qwen-audio-3.1-tts-flash）+ openWakeWord</td>
+  </tr>
+  <tr>
+    <td>19</td>
+    <td>验证码发送通道</td>
+    <td style="color:var(--accent-green);font-weight:600;">阿里云短信 + QQ 邮箱 SMTP</td>
+    <td>2026-09-28 定：短信走阿里云短信服务；邮件走 QQ 邮箱 SMTP（授权码方式）。均由 Java 服务端直连，凭证只从环境变量读取</td>
+  </tr>
+  <tr>
+    <td>20</td>
+    <td>验证码形态与发送频次</td>
+    <td style="color:var(--accent-green);font-weight:600;">6 位纯数字；分场景各 5 次/天</td>
+    <td>2026-09-28 定：6 位纯数字（配 5 分钟过期 + 一次性核销 + 5 次失败作废）；按 scene（register / login / reset_password / bind_email）区分，每个场景每人每天各 5 次，同一 target 每分钟最多 1 次</td>
+  </tr>
+  <tr>
+    <td>21</td>
+    <td>手机号范围与调试接口</td>
+    <td style="color:var(--accent-green);font-weight:600;">仅中国大陆；不保留调试接口</td>
+    <td>2026-09-28 定：只支持中国大陆手机号，phone_code 固定 +86；接口一律只返回「已发送」，不提供回显验证码的调试接口</td>
+  </tr>
+  <tr>
+    <td>22</td>
+    <td>前端 UI 组件库</td>
+    <td style="color:var(--accent-green);font-weight:600;">Element Plus</td>
+    <td>2026-09-28 定：与 prototype/ui-prototype.html、frontend/ 脚手架（main.ts 已注册 ElementPlus）保持一致</td>
+  </tr>
+  <tr>
+    <td>23</td>
+    <td>日志保留时长</td>
+    <td style="color:var(--accent-green);font-weight:600;">普通日志与安全审计日志均 30 天</td>
+    <td>2026-09-28 定：<code>system_logs</code> 保留 30 天 + 定期归档清理；安全审计日志<strong>不额外延长</strong>，与普通日志一致（原方案已如此，本次确认）。见《架构决策记录》D23</td>
+  </tr>
 </table>
 </div>
 
 <div style="margin:40px 0;padding:20px;background:rgba(76,175,80,0.08);border-radius:var(--radius);border:1px solid rgba(76,175,80,0.3);">
 <h3 style="margin-top:0;color:var(--accent-green);">✓ 全部问题已确认完毕</h3>
-<p style="color:var(--text-secondary);font-size:0.9em;">数据库设计文档v1.0所有待确认问题均已解决。如需调整任何决策，随时提出。</p>
+<p style="color:var(--text-secondary);font-size:0.9em;">数据库设计文档 v1.1（2026-09-28 同步）。全部待确认项均已拍板完毕，无遗留待定项。</p>
 </div>
 
 <div style="margin:32px 0;padding:16px;background:rgba(74,158,255,0.08);border-radius:var(--radius);border:1px solid rgba(74,158,255,0.3);text-align:center;color:var(--text-muted);font-size:0.85em;">
-Verbot 数据库设计文档 v1.0 | 16张MySQL表 + 3类ChromaDB Collection + 6种Redis Key + Agent回收站 | 2026-09-13
+Verbot 数据库设计文档 v1.1 | 17张MySQL表 + 3类ChromaDB Collection + 7种Redis Key + Agent回收站 | 2026-09-24
 </div>
 
 </div>

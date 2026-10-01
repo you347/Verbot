@@ -19,7 +19,7 @@
 --   - 全部外键约束在全部建表语句之后统一用 ALTER TABLE 添加，避免建表顺序依赖问题
 --
 -- 【废弃表名说明】
---   本脚本不创建任何历史遗留表，表清单严格以 数据库设计.html 的 16 张表为准，
+--   本脚本不创建任何历史遗留表，表清单严格以 数据库设计.html 的 17 张表为准，
 --   无任何复数形式的历史 Agent 表、无统一的用户记忆表、无独立操作日志表、无 Agent 状态表。
 --
 -- 【不在本文件范围内】
@@ -77,6 +77,11 @@ CREATE TABLE users (
 -- 1.1 verification_codes — 验证码表（短信 / 邮箱通用）
 --     支撑 /api/v1/auth/send-code 与注册、登录、重置密码、绑定邮箱四类校验流程
 --     安全约定：库中只存验证码的 SHA-256 摘要，不存明文；过期与使用状态双重校验
+--     发送通道（2026-09-28 定）：短信=阿里云短信服务；邮件=QQ 邮箱 SMTP（授权码），
+--               均由 Java 服务端直连，凭证只从环境变量读取，不进版本库
+--     形态与频次（2026-09-28 定）：6 位纯数字；按 scene 区分场景，每个场景每人每天各 5 次，
+--               同一 target 每分钟最多 1 次；接口不回显验证码，不提供调试接口
+--     范围（2026-09-28 定）：手机号仅中国大陆，users.phone_code 固定 +86
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS verification_codes;
 CREATE TABLE verification_codes (
@@ -563,9 +568,12 @@ ALTER TABLE system_logs
 -- 十、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
 -- ============================================================================
 --   agent:status:{user_id}:{agent_id}    Hash    无 TTL      Agent 实时状态（status/task_id/progress/message）
---   task:progress:{user_id}:{task_id}    Hash    任务结束删除 任务实时进度
---   session:global:{user_id}             Hash    30 分钟     全局短期记忆（共享+短期，跨 Agent 上下文）
---   agent:heartbeat:{agent_id}           String  约 30 秒    Agent 存活心跳
+--   task:progress:{user_id}:{task_id}    Hash    任务结束删除 任务实时进度（progress/step_order/total_steps/step_description/tool_used）
+--   session:global:{user_id}             List    30 分钟     全局短期记忆（共享+短期，跨 Agent 上下文，最近 N 条消息）
+--   ws:conn:{user_id}                    Set     断开即删    WebSocket 连接管理（记录活跃连接）
+--   agent:queue:{user_id}                List    无          Agent 工作队列（ESP32 屏幕展示用）
+--   agent:heartbeat:{agent_id}           String  约 30 秒    Agent 存活心跳（超时判离线）
+--   config:agent:{agent_id}              Hash    1 小时      Agent 配置缓存（减少 MySQL 查询）
 --
 --   说明：上述键由 Python 写入、Java/Python 读取，存储在 Redis（RedisStack），
 --         与本文件定义的 MySQL 表结构完全独立，不产生任何 DDL。

@@ -39,6 +39,8 @@ MQTT 用于 Python(FastAPI) 与 ESP32 硬件终端之间的通信。Mosquitto 2.
 | QoS 0（最多一次） | 发完即弃，不保证送达 | `voice/audio`、`tts/audio` | 音频流对实时性要求高，丢包可接受（音频有冗余），ESP32 内存有限不缓存 |
 | QoS 1（至少一次） | 保证至少送达一次，可能重复 | `agent/status`、`led/control`、`wake/trigger` | 状态和控制指令不能丢，丢了会导致屏幕显示过时或 LED 状态错误 |
 
+> **已定（2026-09-28，D25）：**上述分级即最终方案——音频类走 QoS 0、状态/控制/唤醒类走 QoS 1，不再变更。
+
 ---
 
 ## 3. 逐条 Topic 定义
@@ -70,7 +72,7 @@ MQTT 用于 Python(FastAPI) 与 ESP32 硬件终端之间的通信。Mosquitto 2.
 | `sequence` | Integer | 当前 chunk 序号，从 1 开始 |
 | `total_chunks` | Integer | 总 chunk 数（最后一块时用于通知 Python 开始 ASR） |
 | `format` | String | 音频格式：`pcm_16bit_16khz_mono`（16 位 PCM，16kHz 采样率，单声道） |
-| `data` | String | Base64 编码的音频数据块（每块约 200ms=3200 字节 → Base64 约 4267 字符） |
+| `data` | String | Base64 编码的音频数据块。**分块大小已定 200ms**（2026-09-28，D26）：`pcm_16bit_16khz_mono` 为 32 字节/毫秒，故每块 **6400 字节** → Base64 约 **8533 字符**。ESP32 侧必须把 MQTT 包上限从 PubSubClient 默认的 256 字节调大，否则收不下 |
 | `timestamp` | Long | Unix 时间戳（秒） |
 
 ---
@@ -148,7 +150,7 @@ MQTT 用于 Python(FastAPI) 与 ESP32 硬件终端之间的通信。Mosquitto 2.
 | `sequence` | Integer | 当前 chunk 序号，从 1 开始 |
 | `total_chunks` | Integer | 总 chunk 数 |
 | `format` | String | 音频格式：`pcm_16bit_16khz_mono` |
-| `data` | String | Base64 编码的音频数据块 |
+| `data` | String | Base64 编码的音频数据块（分块 200ms = 6400 字节 → Base64 约 8533 字符，与上行 `voice/audio` 一致） |
 | `timestamp` | Long | Unix 时间戳（秒） |
 
 > 支持语音打断：用户说话时 ESP32 检测到人声，立即停止播放并发送打断通知。
