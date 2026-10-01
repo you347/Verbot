@@ -16,40 +16,45 @@ dependencies:
   - pip
 
   # ----- 原生依赖（conda 的二进制分发更省事） -----
-  - numpy
-  - psutil
+  - numpy=2.5.3              # 实测解析（现有 verbot env micromamba list）
+  - psutil=7.2.2             # 实测解析（现有 verbot env micromamba list）
 
   # ----- Web 框架 -----
-  - fastapi
-  - uvicorn
-  - pydantic
-  - pydantic-settings
-  - python-dotenv
-  - httpx
+  - fastapi=0.138.0          # 实测解析（现有 verbot env micromamba list）
+  - uvicorn=0.52.4           # 实测解析（现有 verbot env micromamba list）
+  - pydantic=2.13.4          # 实测解析（现有 verbot env micromamba list）
+  - pydantic-settings=2.14.2 # 实测解析（现有 verbot env micromamba list）
+  - python-dotenv=1.2.2      # 实测解析（现有 verbot env micromamba list）
+  - httpx=0.28.1             # 实测解析（现有 verbot env micromamba list）
 
   # ----- Agent 编排（conda-forge 有现成包） -----
-  - langgraph
-  - langchain
-  - langchain-openai
+  - langgraph=1.2.11         # ADR §2 下界 1.2.11+，实测解析同为 1.2.11
+  - langchain=1.4.0          # 实测解析（现有 verbot env micromamba list）
+  - langchain-openai=1.4.1   # 实测解析（现有 verbot env micromamba list）
 
   # ----- 数据层 -----
-  - sqlalchemy
-  - pymysql
+  - sqlalchemy=2.0.52        # 实测解析（现有 verbot env micromamba list）
+  - pymysql=1.2.0            # 实测解析（现有 verbot env micromamba list）
 
   # ----- 文件解析 -----
-  - pypdf
-  - python-docx
-  - openpyxl
+  - pypdf=6.16.2             # 实测解析（现有 verbot env micromamba list）
+  - python-docx=1.2.0        # 实测解析（现有 verbot env micromamba list）
+  - openpyxl=3.1.5           # 实测解析（现有 verbot env micromamba list）
 
   # ----- 仅 PyPI 可用，走同环境 pip -----
   - pip:
-      - openai                # 百炼 OpenAI 兼容接口底层 SDK（langchain-openai 依赖它）
-      - dashscope             # 百炼原生 SDK：实时语音识别与语音合成均走 WebSocket，必须用它
-      - redis
-      - chromadb
-      - langchain-sandbox
-      - playwright
-      - faster-whisper>=1.0   # 本地 ASR 断网兜底（由 ASR_FALLBACK_ENABLED 控制启用）
+      - openai==2.49.0              # 百炼 OpenAI 兼容接口底层 SDK（langchain-openai 依赖它）；实测解析
+      - dashscope==1.27.6           # 百炼原生 SDK：实时语音识别与语音合成均走 WebSocket；官方下界 >= 1.25.6（G0-5），实测解析 1.27.6
+      - redis==3.5.3                # Agent 实时状态读写；实测解析
+      - chromadb==1.5.9             # 【依赖保留】ADR D12 自 P0 引入、services/vector_store.py 已存在；但按 D38 其功能实现推到 P3，P1 不会用到，勿删
+      # ----- P1 新增（G0-6） -----
+      - websockets==15.0.1          # dashscope 原生 WS 通道需要（P1落地设计 §十）；实测解析
+      - python-multipart==0.0.32    # FastAPI 处理表单/文件上传必需，voice 接口若改用 UploadFile 会用到；实测解析
+      - selectolax                  # web_scrape 的 HTML 解析（P1落地设计 §十）；版本待从零求解后锁定（本卡复跑步骤因用户暂不执行测试而推迟）
+      # ----- 已移除（勿加回） -----
+      # - langchain-sandbox         # 【已移除】Pyodide WASM 沙箱方案已按 ADR §11.1 废弃（安全沙箱设计.md §2.1 四条否决理由）
+      # - playwright                # 【已移除】P1 的 web_scrape 用 httpx 直抓（D37）；渲染型抓取属 P2，随联网沙箱重新引入（D27/D37）
+      # - faster-whisper>=1.0       # 【已移除】D40 已作废该方案；本地 ASR 已改为 SenseVoice-Small 独立服务（见 ADR D40 与 Gate 0 G0-7），不在本环境内
       # 已改用百炼 TTS，确需 edge-tts 时取消注释并重建环境：
       # - edge-tts            # 微软在线 TTS
 

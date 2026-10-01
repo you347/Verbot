@@ -4,9 +4,10 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §10.6：P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」
-  - §11：骨架用 TODO 标注，不写假实现/假数据
+- ``doc/安全沙箱设计.md`` §3.4（工具门禁）：P0/P1 禁用 ``shell_exec`` / ``code_exec``，
+  调用即返回「P2 阶段开放」
+- ``doc/架构决策记录.md`` D15（P0/P1 禁用 exec 类工具）、D36（P1 六个执行层工具全量清单）
+- ``doc/多Agent执行计划.md`` §1.4 通用交付规范第 1 条：骨架用 TODO 标注，不写假实现/假数据
 - ``contracts/ws/events.md`` §5.2 / §5.5：``tool_used`` / ``steps[].tool`` 使用工具名
   （契约示例出现 ``file_search`` / ``file_read`` / ``code_exec``）
 - ``database/seed.sql``：``skills`` 表种子数据（``skill_code`` 与 ``phase`` 字段）
@@ -63,7 +64,7 @@ class ToolSpec:
 # 内置工具清单
 # ---------------------------------------------------------------------------
 # 依据：contracts/ws/events.md §5.5（file_search / file_read / code_exec）
-#       scaffold_spec.md §10.6（shell_exec / code_exec 于 P0/P1 禁用）
+#       doc/安全沙箱设计.md §3.4 / ADR D15（shell_exec / code_exec 于 P0/P1 禁用）
 # TODO(P1)：与 database/seed.sql 的 skills 种子及 Skills 页面清单对齐后冻结完整列表。
 _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(

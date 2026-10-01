@@ -1,59 +1,68 @@
 # =============================================================================
-# Verbot AI 服务依赖（pip 兜底清单）
+# Verbot AI 服务依赖（pip 回退清单）
 # -----------------------------------------------------------------------------
-# 职责边界：
-#   - 【首选】ai-python/environment.yml（conda 环境 `verbot`，Python 3.13）是主依赖清单。
-#   - 本文件与其保持同步，仅用于「不使用 conda、只用 pip」的兜底场景，
-#     例如 CI 或纯 pip 虚拟环境：pip install -r ai-python/requirements.txt
+# 【定位】权威清单是 ai-python/environment.yml（conda 环境 `verbot`，Python 3.13）。
+#   本文件仅为「不使用 conda、只用 pip」的兜底场景提供等价安装：
+#       pip install -r ai-python/requirements.txt
+#   两份清单若有出入，一律以 environment.yml 为准；本文件保持与其同步。
 #
-# 版本号约定（对齐 scaffold_spec.md §2「最新稳定」）：
-#   除明确要求下限的包外，此处不写死具体版本号；联调通过后再统一回填 pin，
-#   避免现在编造未经核验的版本号。若需精确复现，请以 conda 环境导出为准：
-#       conda activate verbot ; pip freeze > requirements.lock.txt
+# 版本号约定：
+#   版本与 environment.yml 对齐（同源于现有 verbot 环境的实测解析）。
+#   唯一例外是 selectolax——它在现有环境中不存在，版本待「从零求解」后锁定
+#   （G0-6 的复跑步骤因用户暂不执行测试而推迟），此处先不锁，避免编造未核验的版本号。
 #
 # 依据：
-#   - ai-python/environment.yml（同源清单）
-#   - scaffold_spec.md §2 技术栈、§8 模型与语音（dashscope 走 WebSocket）
+#   - ai-python/environment.yml（同源清单，权威）
+#   - ADR v1.7 §2 技术栈与版本锁定（langgraph 需 1.2.11+）
+#   - ADR D40（本地 ASR 改为 SenseVoice-Small 独立服务，主环境严禁 funasr/torch）
 # =============================================================================
 
 # ---------- Web 框架（FastAPI + Uvicorn） ----------
-fastapi                 # HTTP + 唯一 WebSocket 端点 /ws/agent_status
-uvicorn[standard]       # ASGI 服务器；standard 额外带 websockets / watchfiles（热重载）
-pydantic                # 数据模型（app/schemas/**）
-pydantic-settings       # 配置读取（app/core/config.py 依赖）
-python-dotenv           # .env 加载
-httpx                   # 回调 Java 的异步 HTTP 客户端（app/services/java_callback.py）
+fastapi==0.138.0        # HTTP + 唯一 WebSocket 端点 /ws/agent_status
+uvicorn[standard]==0.52.4  # ASGI 服务器；standard 额外带 websockets / watchfiles（热重载）
+python-multipart==0.0.32   # FastAPI 处理表单/文件上传必需（voice 接口 UploadFile）
+pydantic==2.13.4        # 数据模型（app/schemas/**）
+pydantic-settings==2.14.2  # 配置读取（app/core/config.py 依赖）
+python-dotenv==1.2.2    # .env 加载
+httpx==0.28.1           # 回调 Java 的异步 HTTP 客户端（app/services/java_callback.py）
+websockets==15.0.1      # dashscope 原生 WS 通道需要（P1落地设计 §十）
 
 # ---------- Agent 编排（LangGraph） ----------
-langgraph
-langchain
-langchain-openai        # 百炼 OpenAI 兼容接口（app/core/llm.py 依赖）
-openai                  # langchain-openai 的底层 SDK
+langgraph==1.2.11       # ADR §2 下界 1.2.11+
+langchain==1.4.0
+langchain-openai==1.4.1 # 百炼 OpenAI 兼容接口（app/core/llm.py 依赖）
+openai==2.49.0          # langchain-openai 的底层 SDK
 
 # ---------- 语音（阿里云百炼 DashScope） ----------
 # ASR（qwen-audio-3.1-asr-flash-streaming）与 TTS（qwen-audio-3.1-tts-flash）
 # 均走 dashscope 原生 WebSocket 协议，必须用本 SDK，不能用 OpenAI 兼容客户端。
-dashscope
-faster-whisper>=1.0     # 本地 ASR 断网兜底（由 ASR_FALLBACK_ENABLED 控制）
+# 【已移除 faster-whisper】D40 已作废该方案；本地 ASR 改为 SenseVoice-Small
+#   独立服务（见 ADR D40 与 Gate 0 G0-7），与主环境物理隔离，不在本清单内。
+#   同时严禁引入 funasr / torch / torchaudio / modelscope（D40 硬约束）。
+dashscope==1.27.6       # 官方下界 >= 1.25.6（G0-5）
 
 # ---------- 数据层 ----------
-redis                   # Agent 实时状态：Python 写 / Java 读（app/core/state.py）
-sqlalchemy              # agent_memories / memory_vectors 直连（app/core/memory.py）
-pymysql                 # MySQL 驱动（SQLAlchemy 连接串使用 mysql+pymysql）
-chromadb                # 本地向量库（本地持久化目录，非独立服务）
+redis==3.5.3            # Agent 实时状态：Python 写 / Java 读（app/core/state.py）
+sqlalchemy==2.0.52      # agent_memories / memory_vectors 直连（app/core/memory.py）
+pymysql==1.2.0          # MySQL 驱动（SQLAlchemy 连接串使用 mysql+pymysql）
+chromadb==1.5.9         # 本地向量库（本地持久化目录，非独立服务）
+# 【chromadb 依赖保留】ADR D12 自 P0 引入、services/vector_store.py 已存在；
+#   但按 D38 其功能实现推到 P3，P1 不会用到，勿删。
 
 # ---------- 文件解析 ----------
-pypdf
-python-docx
-openpyxl
+pypdf==6.16.2
+python-docx==1.2.0
+openpyxl==3.1.5
+selectolax              # web_scrape 的 HTML 解析（P1落地设计 §十）；版本待从零求解后锁定（G0-6 复跑推迟）
 
 # ---------- 原生依赖 ----------
-numpy
-psutil
+numpy==2.5.3
+psutil==7.2.2
 
-# ---------- 沙箱 / 浏览器（P2 起启用，见 scaffold_spec.md §10.6） ----------
-langchain-sandbox
-playwright
+# ---------- 沙箱 / 浏览器（P2 起启用） ----------
+# 【已移除 langchain-sandbox】Pyodide WASM 沙箱方案已按 ADR §11.1 废弃。
+# 【已移除 playwright】P1 的 web_scrape 用 httpx 直抓（D37）；
+#   渲染型抓取属 P2，随联网沙箱重新引入（D27/D37）。
 
 # ---------- 测试（开发期；conda environment.yml 未含，单列以便 CI 安装） ----------
 pytest

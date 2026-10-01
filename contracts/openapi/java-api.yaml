@@ -37,7 +37,7 @@ info:
       records / total / page / size（文档 1.4）。
     - 业务错误码（文档 1.5）：200 成功；40001 参数校验失败；40002 验证码错误或过期；
       40003 手机号格式错误；40101 未登录或 Token 过期；40301 无权限；
-      40401 资源不存在；40402 用户不存在；40901 用户名已被占用；40902 手机号已被注册；
+      40401 资源不存在（含用户不存在）；40402 Agent 不存在；40901 用户名已被占用；40902 手机号已被注册；
       40903 邮箱已被绑定；42901 发送验证码太频繁。
     - Python -> Java 回调统一入口为 /api/v1/callback/**，由 X-Internal-Key 拦截器鉴权。
     - Java 不提供任何 WebSocket 端点；唯一 WS 入口为 Python 的
@@ -166,7 +166,7 @@ paths:
         '400':
           description: 验证码错误或过期（业务码 40002）
         '404':
-          description: 用户不存在（业务码 40402）
+          description: 用户不存在（业务码 40401）
 
   /api/v1/auth/refresh:
     post:
@@ -195,6 +195,7 @@ paths:
       description: |
         需携带当前有效 Token。（文档 2.5）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -218,6 +219,7 @@ paths:
       description: |
         用户忘记密码时，通过已注册的手机号 + 验证码重置密码。（文档 2.6）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -243,6 +245,7 @@ paths:
       description: |
         注册时跳过的邮箱可在用户设置中后续绑定。（文档 2.7）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -292,6 +295,7 @@ paths:
         软注销，设置 is_deleted=1；注销后所有关联数据不可见，保留 30 天后物理清除。
         （文档 2.9）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       responses:
         '200':
           description: 注销成功
@@ -325,6 +329,7 @@ paths:
       description: |
         所有字段可选，部分更新。（文档 3.2）
         # TODO 待确认：文档未给出该接口的响应 data 结构（仅给出请求体示例）。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -362,6 +367,7 @@ paths:
         可更新 username / email / avatar_url，均为可选；重新绑定邮箱走 bind_email 流程
         （需验证码）。（文档 3.4）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -402,6 +408,7 @@ paths:
       description: |
         api_key 明文由 Java 端 AES-256 加密后存储。（文档 4.2）
         # TODO 待确认：文档未给出该接口的响应 data 结构（返回 id？还是完整对象？）。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -416,7 +423,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
 
-  /api/v1/api_keys/{id}:
+  /api/v1/api_keys/{key_id}:
     put:
       operationId: apikeyUpdate
       tags:
@@ -426,8 +433,9 @@ paths:
         可更新 alias / model_name / base_url / is_active 字段；不支持更新 api_key
         （需删除后重新添加）。（文档 4.3）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
-        - name: id
+        - name: key_id
           in: path
           required: true
           description: API Key ID
@@ -455,7 +463,7 @@ paths:
       description: |
         如果该 API Key 被某个 Agent 绑定，返回 409 冲突，需先解除绑定。（文档 4.4）
       parameters:
-        - name: id
+        - name: key_id
           in: path
           required: true
           description: API Key ID
@@ -526,6 +534,7 @@ paths:
       description: |
         创建新 Agent；name 在同一用户下唯一。（文档 5.3）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       requestBody:
         required: true
         content:
@@ -573,6 +582,7 @@ paths:
         所有字段可选，部分更新；更新后如果 Agent 正在运行，需要重启 Agent 才能生效。
         （文档 5.4）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: agent_id
           in: path
@@ -629,6 +639,7 @@ paths:
       description: |
         设置 is_deleted=0、expire_at=NULL；Agent 恢复，历史数据可用。（文档 5.6）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: agent_id
           in: path
@@ -671,6 +682,7 @@ paths:
         Java 调用 Python FastAPI 接口启动 Agent；Agent 启动时从 Java 拉取配置和 API Key。
         （文档 5.8）
         # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其请求体/响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: agent_id
           in: path
@@ -696,6 +708,7 @@ paths:
       description: |
         Java 调用 Python FastAPI 接口停止 Agent。（文档 5.8）
         # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其请求体/响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: agent_id
           in: path
@@ -783,6 +796,7 @@ paths:
       description: |
         分页获取任务列表，可按 agent_id / status 过滤。（文档 7.7）
         # TODO 待确认：文档未给出该接口的响应 data 结构（任务列表项字段未定义）。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: agent_id
           in: query
@@ -877,6 +891,7 @@ paths:
         Java 通过 HTTP 调用 Python POST http://localhost:8000/api/v1/tasks/execute
         下发完整任务信息。（文档 7.2；Python 侧契约见 python-internal.yaml）
         # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其请求体/响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: task_id
           in: path
@@ -902,6 +917,7 @@ paths:
       description: |
         用户确认 Agent 生成的执行计划。（文档 7.3）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: task_id
           in: path
@@ -933,6 +949,7 @@ paths:
       description: |
         停止正在执行的任务。（文档 7.4）
         # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其请求体/响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: task_id
           in: path
@@ -958,6 +975,7 @@ paths:
       description: |
         重试失败的任务。（文档 7.5）
         # TODO 待确认：文档未给出该接口的请求体与响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其请求体/响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: task_id
           in: path
@@ -983,6 +1001,7 @@ paths:
       description: |
         用户对 waiting_input 状态的 Agent 提供回复。（文档 7.6）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: task_id
           in: path
@@ -1059,6 +1078,7 @@ paths:
       description: |
         分页获取产出文件列表，可按 agent_id / file_type 过滤。（文档 9.1）
         # TODO 待确认：文档未给出该接口的响应 data 结构（产出列表项字段未定义）。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: page
           in: query
@@ -1104,6 +1124,7 @@ paths:
       description: |
         获取单个产出文件的详情。（文档 9.2）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: output_id
           in: path
@@ -1129,6 +1150,7 @@ paths:
       description: |
         更新产出文件信息。（文档 9.4）
         # TODO 待确认：文档未给出该接口的可更新字段定义与请求体/响应 data 结构，
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其请求体/响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
         #               故此处暂不声明 requestBody，待文档补齐后再填。
       parameters:
         - name: output_id
@@ -1153,6 +1175,7 @@ paths:
       description: |
         软删除产出文件记录。（文档 9.5）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: output_id
           in: path
@@ -1183,6 +1206,7 @@ paths:
       description: |
         分页获取通知列表，可按 type / is_read 过滤。（文档 10.1）
         # TODO 待确认：文档未给出该接口的响应 data 结构（通知列表项字段未定义）。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
         - name: page
           in: query
@@ -1218,7 +1242,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
 
-  /api/v1/notifications/{id}/read:
+  /api/v1/notifications/{notification_id}/read:
     put:
       operationId: notificationMarkRead
       tags:
@@ -1227,8 +1251,9 @@ paths:
       description: |
         标记指定通知为已读。（文档 10.2）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       parameters:
-        - name: id
+        - name: notification_id
           in: path
           required: true
           description: 通知 ID
@@ -1252,6 +1277,7 @@ paths:
       description: |
         全部标记已读。（文档 10.3）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P2，理由：该接口不在 P1 语音链路上，其响应体随对应业务模块在 P2 落地时一并回填（不虚构字段）。
       responses:
         '200':
           description: 标记成功
@@ -1322,6 +1348,7 @@ paths:
       description: |
         用户手动添加全局记忆。（文档 11.2）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其响应体随该模块在 P3 落地时一并回填。
       requestBody:
         required: true
         content:
@@ -1336,7 +1363,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
 
-  /api/v1/memories/global/{id}:
+  /api/v1/memories/global/{memory_id}:
     put:
       operationId: memoryUpdateGlobal
       tags:
@@ -1345,8 +1372,9 @@ paths:
       description: |
         修改指定的全局记忆内容。（文档 11.3）
         # TODO 待确认：文档未给出该接口的请求体字段定义（暂按 content）与响应 data 结构。
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其请求体/响应体随该模块在 P3 落地时一并回填。
       parameters:
-        - name: id
+        - name: memory_id
           in: path
           required: true
           description: 全局记忆 ID
@@ -1374,8 +1402,9 @@ paths:
       description: |
         删除全局记忆，仅用户可删。（文档 11.4）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其响应体随该模块在 P3 落地时一并回填。
       parameters:
-        - name: id
+        - name: memory_id
           in: path
           required: true
           description: 全局记忆 ID
@@ -1400,6 +1429,7 @@ paths:
         获取 Agent 私有长期记忆。Java 侧只做读取与软删除，写入由 Python 直连 MySQL 完成，
         Java 不参与写入。（文档 11.5；ADR D4 / R4）
         # TODO 待确认：文档未给出该接口的响应 data 结构（私有记忆列表项字段未定义）。
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其响应体随该模块在 P3 落地时一并回填。
       parameters:
         - name: agent_id
           in: path
@@ -1426,6 +1456,7 @@ paths:
         删除 Agent 私有记忆（Java 侧只做软删除，写入由 Python 直连 MySQL 完成，
         Java 不参与写入）。（文档 11.6；ADR D4 / R4）
         # TODO 待确认：文档未给出该接口的响应 data 结构。
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其响应体随该模块在 P3 落地时一并回填。
       parameters:
         - name: agent_id
           in: path
@@ -1508,7 +1539,10 @@ paths:
       summary: 回调任务状态
       description: |
         任务状态变更时由 Python 回调 Java，写入表 tasks。（文档第十五节表 24）
-        # TODO 待确认：文档未给出该回调的请求体字段定义与响应结构。
+        决策依据（G0-3，2026-10-01）：源文档未给出该回调的请求体字段定义。按 ADR §5
+        铁律 1（业务表只有 Java 能写，Python 经回调落库）与 database/schema.sql#tasks
+        的状态相关列（status / result_summary / error_message / started_at / completed_at）
+        定义请求体 CallbackTaskStatusRequest；task_id 由路径参数传入，不在请求体重传。
       security:
         - internalKey: []
       parameters:
@@ -1519,6 +1553,12 @@ paths:
           schema:
             type: integer
             format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackTaskStatusRequest'
       responses:
         '200':
           description: 回调成功
@@ -1535,7 +1575,11 @@ paths:
       summary: 回调任务步骤
       description: |
         Agent 完成一个执行步骤时由 Python 回调 Java，写入表 task_steps。（文档第十五节表 24）
-        # TODO 待确认：文档未给出该回调的请求体字段定义与响应结构。
+        决策依据（G0-3，2026-10-01）：源文档未给出该回调的请求体字段定义。字段与
+        contracts/ws/events.md §5.2 task_progress 的 data 字段一一对应
+        （step_order / total_steps / progress / step_description / tool_used），
+        见请求体 CallbackTaskStepRequest；Java 落库时 step_description→task_steps.description，
+        task_id 由路径参数传入，不在请求体重传。
       security:
         - internalKey: []
       parameters:
@@ -1546,6 +1590,12 @@ paths:
           schema:
             type: integer
             format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackTaskStepRequest'
       responses:
         '200':
           description: 回调成功
@@ -1639,6 +1689,7 @@ paths:
         AI 从对话中提取用户记忆时由 Python 回调 Java，写入表 global_memories。
         （文档 11.7 / 第十五节表 24）
         # TODO 待确认：文档未给出该回调的请求体字段定义（是否含 user_id 未明确，
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其请求体随该模块在 P3 落地时一并回填。
         #               暂参照 11.2 的 category/content 与回调惯例补 user_id）。
       security:
         - internalKey: []
@@ -2583,6 +2634,7 @@ components:
         任务附件对象。文档 7.1 参数表定义为 "附件列表: [{type, path/id}]"，
         即附件包含 type 与 path（或 id）字段。
         # TODO 待确认：文档未明确附件对象的具体字段是 path 还是 id，此处两者并列。
+        # 计划清除阶段：P2，理由：该附件结构随任务模块（P2）落地时随文档确认后收敛为单一字段（不虚构字段）。
       properties:
         type:
           type: string
@@ -2910,6 +2962,7 @@ components:
       description: |
         修改全局记忆请求体（文档 11.3）。
         # TODO 待确认：文档未给出该接口的请求体字段定义，此处暂按 content（沿用 11.2 字段名）。
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其请求体随该模块在 P3 落地时一并回填。
       properties:
         content:
           type: string
@@ -2959,6 +3012,7 @@ components:
       description: |
         全局搜索结果（文档 14.1 响应示例）。
         # TODO 待确认：文档仅以 [...] 占位，未给出各类目结果项的字段结构。
+        # 计划清除阶段：P3，理由：全局搜索聚合产出/任务/对话/Skill，依赖 D33/D38（记忆与向量检索推至 P3），其响应结构随该模块在 P3 落地时一并回填。
       properties:
         outputs:
           type: array
@@ -3105,6 +3159,7 @@ components:
       description: |
         Python 回调写入全局记忆请求体（文档 11.7）。
         # TODO 待确认：文档未给出该回调请求体字段定义；user_id 是否随回调传入未明确，
+        # 计划清除阶段：P3，理由：记忆与全局搜索依赖 D33/D38（向量检索、全局短期记忆推至 P3），其请求体随该模块在 P3 落地时一并回填。
         #               此处参照 11.2 的 category/content 与回调惯例补 user_id。
       required:
         - category
@@ -3126,9 +3181,82 @@ components:
           type: string
           description: 记忆内容
 
-    # TODO 待确认：回调任务状态 PUT /api/v1/callback/tasks/{task_id}/status 的请求体字段定义
-    #              文档第十五节仅给出路径、方法与写入表（tasks），未定义 body 结构，
-    #              故不在此虚构 schema，待文档补齐后新增 CallbackTaskStatusRequest。
-    # TODO 待确认：回调任务步骤 POST /api/v1/callback/tasks/{task_id}/steps 的请求体字段定义
-    #              文档第十五节仅给出路径、方法与写入表（task_steps），未定义 body 结构，
-    #              故不在此虚构 schema，待文档补齐后新增 CallbackTaskStepRequest。
+    CallbackTaskStatusRequest:
+      type: object
+      description: |
+        Python 回调更新任务状态请求体（文档第十五节表 24；写入表 tasks）。
+        决策依据（G0-3，2026-10-01）：源文档未给出该请求体字段定义，已于本次冻结。
+        字段按 database/schema.sql#tasks 的状态相关列（status / result_summary /
+        error_message / started_at / completed_at）逐列展开；user_id 必传，与其它
+        回调模型（CallbackConversationRequest 等）惯例一致，且 tasks.user_id 为 NOT NULL。
+        task_id 由路径参数传入，不在请求体重传。
+      required:
+        - user_id
+        - status
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 所属用户 ID（tasks.user_id）
+        status:
+          type: string
+          enum:
+            - created
+            - planning
+            - executing
+            - waiting_input
+            - done
+            - error
+            - retrying
+            - cancelled
+          description: "任务状态（tasks.status）: created/planning/executing/waiting_input/done/error/retrying/cancelled"
+        result_summary:
+          type: string
+          nullable: true
+          description: 任务结果摘要（tasks.result_summary；status=done 时）
+        error_message:
+          type: string
+          nullable: true
+          description: 错误信息（tasks.error_message；status=error 时）
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 开始执行时间（tasks.started_at）
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 完成/取消时间（tasks.completed_at）
+
+    CallbackTaskStepRequest:
+      type: object
+      description: |
+        Python 回调写入任务步骤请求体（文档第十五节表 24；写入表 task_steps）。
+        决策依据（G0-3，2026-10-01）：源文档未给出该请求体字段定义，已于本次冻结。
+        字段与 contracts/ws/events.md §5.2 task_progress 的 data 字段一一对应
+        （step_order / total_steps / progress / step_description / tool_used）；
+        Java 侧落库时 step_description→task_steps.description。task_id 由路径参数传入，
+        task_steps 无 user_id 列，故请求体不含 user_id。
+      required:
+        - step_order
+        - step_description
+      properties:
+        step_order:
+          type: integer
+          description: 步骤序号（从 1 开始；task_steps.step_order）
+        total_steps:
+          type: integer
+          nullable: true
+          description: 总步骤数（对齐 events.md §5.2）
+        progress:
+          type: integer
+          nullable: true
+          description: 进度百分比，0-100（对齐 events.md §5.2）
+        step_description:
+          type: string
+          description: 步骤描述（落库至 task_steps.description）
+        tool_used:
+          type: string
+          nullable: true
+          description: 该步骤使用的工具名（task_steps.tool_used）

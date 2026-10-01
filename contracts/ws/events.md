@@ -70,9 +70,9 @@
 | 3 | `conversation_message` | Python → Vue | Agent 产生新的对话消息时 | `task_id`, `agent_id`, `role`, `content`, `metadata` |
 | 4 | `notification` | Python → Vue | 系统通知（错误/完成/需输入等）时 | `notification_type`, `agent_id`, `agent_name`, `title`, `content`, `priority` |
 | 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]` |
-| 6 | `tts_request` | Python → Vue（可选） | TTS 播报请求时 | 见 4.6（源文档未给出字段明细） |
+| 6 | `tts_request` | Python → Vue（可选） | TTS 播报请求时 | `agent_id`, `agent_name`, `text`, `session_id`, `priority`, `trigger`（见 5.6） |
 
-> 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档未给出其 payload 字段明细，详见 4.6 存疑说明。
+> 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 2026-10-01 按 ADR D31 在 §5.6 正式定义。
 
 ---
 
@@ -234,27 +234,41 @@
 
 ### 5.6 `tts_request` — TTS 播报请求（可选）
 
-触发时机：需要前端播放语音播报时（事件速查表中标注为「可选」）。前端处理方式为「前端播放语音」。
+触发时机：**Agent 主动要求前端播报**时推送（事件速查表中标注为「可选」）。用于 Agent 状态变化
+（`waiting_input` / `error` / `done`）等场景的语音提示（见《P1 语音闭环 · 落地设计》§6.1）。前端收到后
+调用 `POST /api/v1/voice/tts`（Python :8000，JWT 鉴权）合成音频并播放。
+
+> 语义边界（ADR D31）：P1 的 TTS 主链路是「前端主动调用 HTTP 合成接口拿音频」，本事件**不替代**
+> `POST /api/v1/voice/tts`，只承载「Agent 侧希望前端播报」的提示信号（`text` 交由前端合成播放）。
 
 ```json
 {
   "type": "tts_request",
-  "timestamp": "2026-09-13T10:30:00.000Z",
+  "timestamp": "2026-10-01T10:30:00.000Z",
   "data": {
     "agent_id": 1,
+    "agent_name": "文件助手",
     "text": "搜索完成",
-    "session_id": "uuid-xxx"
+    "session_id": "uuid-xxx",
+    "priority": "normal",
+    "trigger": "task_done"
   }
 }
 ```
 
 | data 字段 | 类型 | 说明 |
 |---|---|---|
-| `agent_id` | Long | 关联 Agent ID（参考同族事件约定） |
-| `text` | String | 待播报文本（参考同族事件约定） |
-| `session_id` | String | 播报会话 ID（参考 MQTT `verbot/tts/audio` 会话约定） |
+| `agent_id` | Long | 关联 Agent ID |
+| `agent_name` | String | Agent 名称（供前端提示展示） |
+| `text` | String | 待播报文本 |
+| `session_id` | String | 播报会话 ID；与 `POST /api/v1/voice/tts` 的 `session_id` 同源 |
+| `priority` | String | 可选。播报优先级：`normal` / `high`；缺省按 `normal` 处理 |
+| `trigger` | String | 触发来源：`status_change` / `task_done` / `agent_error` |
 
-> **存疑说明（待契约冻结前确认）**：源文档《API接口文档.docx》第十三章事件速查表仅列出了 `tts_request` 的事件名、方向 `Python->Vue(可选)`、触发场景「TTS 播报请求」、前端处理「前端播放语音」，**未给出 payload 字段明细**；《通信协议设计.docx》3.3 亦未收录该事件。上表字段与 JSON 示例为按同族事件与 MQTT `verbot/tts/audio` 载荷风格推导的**最小占位**，**非源文档原文**，实现前必须与 Python / 前端确认后回填本文件。
+> 本节字段已于 2026-10-01 按 ADR D31 与 `ai-python/app/services/tts.py` 实际实现正式定义。
+> 其中 `text` / `session_id` 与既有实现（`VoiceTtsRequest` / `TtsResult`）一致；`agent_id` /
+> `agent_name` / `priority` / `trigger` 为对齐同族事件（§5.1 `agent_status`、§5.4 `notification`）
+> 风格补齐的展示与路由字段。原「按同族事件与 MQTT 载荷风格推导的最小占位」说明已作废。
 
 ---
 

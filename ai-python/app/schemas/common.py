@@ -7,7 +7,7 @@ Verbot Python 服务的「统一响应体」与通用异常定义。
 - ``contracts/openapi/python-internal.yaml`` → ``components/schemas/InternalResponse``
   （占位结构，字段为 ``code`` / ``message`` / ``data``）
 - ``contracts/openapi/java-api.yaml`` → ``components/schemas/ApiResponse``
-- ``scaffold_spec.md`` §4「统一响应体与错误码」（错误码已冻结，不得增删语义）
+- ``doc/电子规划/p1/P1落地设计.md`` §九「错误码与响应体」（错误码冻结且跨语言共用，不得新增）
 
 主要责任模块
 ------------
@@ -16,7 +16,7 @@ schemas 层公共设施，被 ``app/routers/*`` 与 ``app/services/*`` 引用。
 
     { "code": 200, "message": "成功", "data": { } }
 
-注意：``ErrorCode`` 中的码值全部来自 scaffold_spec.md §4 的冻结清单，
+注意：``ErrorCode`` 中的码值全部来自 doc/电子规划/p1/P1落地设计.md §九 的冻结清单，
 本文件不得新增码值语义；未实现能力一律复用 ``INTERNAL_ERROR``。
 """
 
@@ -27,7 +27,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 # ---------------------------------------------------------------------------
-# 冻结错误码（scaffold_spec.md §4，禁止增删语义）
+# 冻结错误码（doc/电子规划/p1/P1落地设计.md §九，禁止增删语义）
 # ---------------------------------------------------------------------------
 
 
@@ -49,7 +49,7 @@ class ErrorCode:
     INTERNAL_ERROR = 50001  # 服务器内部错误
 
 
-#: 阶段门禁提示语（scaffold_spec.md §10.6：P0/P1 禁用 shell_exec / code_exec，调用即返回此语）
+#: 阶段门禁提示语（doc/安全沙箱设计.md §3.4 / ADR D15：P0/P1 禁用 shell_exec / code_exec，调用即返回此语）
 PHASE_GATE_MESSAGE = "P2 阶段开放"
 
 
@@ -88,7 +88,7 @@ class ApiError(Exception):
     """业务异常：携带统一响应体的 code 与对应的 HTTP 状态码。
 
     Args:
-        code: scaffold_spec.md §4 中冻结的错误码。
+        code: doc/电子规划/p1/P1落地设计.md §九 中冻结的错误码。
         message: 面向客户端的可读信息（严禁包含堆栈、密钥、Token）。
         http_status: HTTP 状态码。
     """
@@ -103,7 +103,7 @@ class ApiError(Exception):
 class NotImplementedYetError(ApiError):
     """骨架阶段的「尚未实现」标记。
 
-    scaffold_spec.md §11 明确要求：骨架代码用 ``TODO(P1)/TODO(P2)`` 标注待实现点，
+    doc/多Agent执行计划.md §1.4 第 1 条明确要求：骨架代码用 ``TODO(P1)/TODO(P2)`` 标注待实现点，
     **不要写假实现或占位假数据**。因此未实现能力不返回伪造的成功结果，
     而是抛出本异常，由 app/main.py 统一转为 HTTP 501 + 统一响应体。
     """

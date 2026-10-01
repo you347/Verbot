@@ -4,13 +4,14 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §1 边界铁律：Python 管动态（Agent 运行时、推理、实时推送）；业务表只有 Java 能写；
+- ``doc/架构决策记录.md``
+  - §5 边界铁律：Python 管动态（Agent 运行时、推理、实时推送）；业务表只有 Java 能写；
     实时链路不绕 Java（状态由 Python 直推 WebSocket）
-  - §2 技术栈：LangGraph（最新稳定）
-  - §8 模型与语音：LLM 默认 ``qwen3.8-flash``，推理/规划用 ``qwen3.8-max``
-  - §10.6：P0/P1 禁用 ``shell_exec`` / ``code_exec``
-  - §11：骨架用 TODO(P1)/TODO(P2) 标注，不写假实现
+  - §2 技术栈与版本锁定：LangGraph（最新稳定）
+  - D10：LLM 默认 ``qwen3.8-flash``，推理/规划用 ``qwen3.8-max``
+  - §9 阶段规划：编排器自 P1（单 Agent）跨 P2（沙箱与多 Agent）
+- ``doc/安全沙箱设计.md`` §3.4 / ADR D15：P0/P1 禁用 ``shell_exec`` / ``code_exec``
+- ``doc/多Agent执行计划.md`` §1.4 通用交付规范第 1 条：骨架用 TODO(P1)/TODO(P2) 标注，不写假实现
 - ``contracts/openapi/python-internal.yaml``：本编排器由 ``app/routers/internal.py`` 驱动
 - ``contracts/ws/events.md`` §5：执行过程中推送 ``task_progress`` / ``conversation_message`` /
   ``notification`` / ``plan_review`` / ``agent_status``
@@ -23,7 +24,7 @@
 - TODO(P4)：多 Agent 并行编排（一个任务拆给多个 Agent 并行执行）
 
 现状：本文件的编排方法均为骨架，抛 ``NotImplementedYetError``（HTTP 501），
-      不返回伪造的成功结果（scaffold_spec.md §11）。
+      不返回伪造的成功结果（doc/多Agent执行计划.md §1.4 第 1 条）。
 """
 
 from __future__ import annotations
@@ -96,7 +97,9 @@ async def stop_task(task_id: int) -> dict[str, Any]:
 async def start_agent(agent_id: int) -> dict[str, Any]:
     """启动 Agent（``POST /api/v1/agents/{agent_id}/start``，文档 12.3）。
 
-    TODO(P1)：启动时从 Java 拉取 Agent 配置与 API Key（契约 5.8 / 12.3）。
+    TODO(P1)：启动时从 Java 接收 Agent 配置；API Key 的传递已按 N1 裁决定为
+      「随 ``POST /api/v1/agents/{agent_id}/start`` 请求体下发」（字段 ``api_key``，``SecretStr``），
+      不再走独立的 decrypt 端点（契约见 ``contracts/openapi/python-internal.yaml``，G0-3 补充）。
     """
     raise NotImplementedYetError("TODO(P1)：启动 Agent 尚未实现")
 

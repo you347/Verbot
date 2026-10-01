@@ -4,10 +4,12 @@
 
 依据契约
 --------
-- ``scaffold_spec.md`` §10「安全基线」
-  - §10.6：**P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」**
-  - §10.3：SQL/文件操作须参数化、最小权限
-  - §10.7：统一异常处理，不把堆栈/密钥回显给客户端
+- ``doc/安全沙箱设计.md``（L1 活文档）
+  - §2 两层隔离：**P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」**
+  - §3 L1 白名单拦截：SQL/文件操作须参数化、最小权限
+  - §3.4 工具门禁：统一异常处理，不把堆栈/密钥回显给客户端
+- ``doc/架构决策记录.md`` D15（P0/P1 禁用 exec 类工具，P2 上 Docker 沙箱）、
+  D32（L1 六个拦截维度的阶段归属）
 - ``ai-python/app/core/config.py``（已存在，禁止改写）：
   ``settings.sandbox_enabled``（P2 启用）、``settings.sandbox_output_path``（产出落盘目录，白名单必填项）
 - ``database/schema.sql`` 表 4 ``agent_configs.workspace_path``：工作区路径（文件操作白名单）
@@ -37,7 +39,7 @@ from app.schemas.common import PHASE_GATE_MESSAGE, ApiError, ErrorCode
 
 logger = logging.getLogger(__name__)
 
-#: P0/P1 阶段禁用、计划 P2 开放的高危工具（scaffold_spec.md §10.6）
+#: P0/P1 阶段禁用、计划 P2 开放的高危工具（doc/安全沙箱设计.md §3.4 / ADR D15）
 PHASE_BLOCKED_TOOLS: frozenset[str] = frozenset({"shell_exec", "code_exec"})
 
 #: 各被禁工具的开放阶段说明
@@ -102,7 +104,7 @@ def guard_tools(tool_names: Iterable[str]) -> None:
 def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
     """返回默认允许读写的根目录列表。
 
-    - 产出落盘目录：``settings.sandbox_output_path``（scaffold_spec.md §10.6 / .env.example）
+    - 产出落盘目录：``settings.sandbox_output_path``（doc/安全沙箱设计.md §3.1 / .env.example）
     - Agent 工作区：``workspace_path``（``agent_configs.workspace_path``）
     """
     roots: list[Path] = [settings.sandbox_output_path]

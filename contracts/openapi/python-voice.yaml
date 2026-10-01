@@ -1,0 +1,284 @@
+# =============================================================================
+# Verbot Python Voice API —— 桌面语音助手（ASR / TTS）用户侧接口契约（OpenAPI 3.0.3）
+# -----------------------------------------------------------------------------
+# 依据文档 : doc/架构决策记录.md
+#              D18（云端 ASR 走 DashScope 原生 WebSocket 实时流式）、
+#              D19（云端 TTS，model 与 voice 必须同系列）、
+#              D31（P1 语音传输形态 = HTTP 整段上传）、
+#              D37（P1 工具与链路实现取向）、D40（语音双通道）
+#            doc/电子规划/p1/P1落地设计.md §三（语音链路设计）
+#            ai-python/app/schemas/voice.py（入参出参【既有实现】，本契约向其逐字段对齐）
+# 生成日期 : 2026-10-01（Gate 0 · G0-3 · AG-ARCH）
+# 命名规范 : snake_case —— JSON 字段统一使用 snake_case（文档 1.6；ADR 第七节 D5）
+#
+# 【重要边界声明】
+# 1) 本文件是语音接口的唯一真源。代码实现（ai-python/app/routers/voice.py、
+#    app/services/asr.py / tts.py）与本文件不一致时，以本文件为准。
+# 2) 鉴权：本组接口是【用户侧】接口，由浏览器内的 Vue 页面
+#    （frontend/src/views/Voice.vue）直接调用，统一使用 JWT（securityScheme: bearerAuth）。
+#    【本文件不定义 X-Internal-Key / internalKey】——内部密钥仅用于 /api/v1/callback/**
+#    （ADR §8 R1「用户侧全部走 JWT，X-Internal-Key 仅用于回调」；P1落地设计纠正项 C1）。
+# 3) 调用路径：桌面语音助手页直接调用 Python :8000 的这两个接口，【不经 Java 代理】。
+#    依据 D3（WebSocket 端点只保留 Python 8000 一个）的同源思路，以及 D14
+#    （桌面语音助手是 Vue 内置功能页，不新增独立前端工程）。
+# 4) 传输形态：P1 为 HTTP 整段上传（push-to-talk 松键即传，D31）；
+#    流式音频 WebSocket 端点推迟到 P2，本期不做。
+# 5) 底层通道：ASR / TTS 均走 DashScope 原生 WebSocket，【不能】复用 OpenAI 兼容客户端
+#    （百炼语音模型不在 OpenAI 兼容协议内，误用会直接失败，见 ADR §13）。
+# =============================================================================
+openapi: 3.0.3
+
+info:
+  title: Verbot Python Voice API
+  version: 1.0.0
+  description: |
+    Verbot（沃博特）多智能体桌面 AI 协作助手 —— 桌面语音助手（ASR / TTS）用户侧接口契约。
+    服务：Python FastAPI，端口 8000。浏览器内的 Vue 页面直接调用，不经 Java 代理。
+
+    本文件是语音接口的唯一真源，任何接口改动必须先改本文件，再改实现。
+
+    关键约定：
+    - 传输形态：P1 采用 HTTP 整段上传（push-to-talk，松键后一次性提交整段录音，D31）；
+      服务端内部仍可用 -streaming 版本型号边识别边返回，但客户端一次性提交录音。
+    - 音频格式：上行 pcm_16bit_16khz_mono（16kHz 单声道 16bit，D26）或 wav 录音文件；
+      下行默认 mp3（24000 Hz）。
+      注意：D26 的「200ms/块 = 6400 字节」是针对 MQTT / ESP32（P5）的分块规定，
+      【不适用于本组 HTTP 接口】——本组为整段上传，不分块。
+    - 上传上限：建议单次上传 ≤ 5MB 且 ≤ 60 秒，超限返回 413
+      （对应用户侧统一响应体业务码 40001 + HTTP 413）。该上限与 L1 沙箱的 100MB
+      文件上限是两套不同的上限，勿混。
+    - 鉴权：用户侧 JWT（Authorization: Bearer <JWT_TOKEN>）；无有效 JWT 返回 HTTP 401。
+    - 上游：ASR / TTS 底层均走 DashScope 原生 WebSocket；TTS 的 model 与 voice
+      必须同系列，跨系列会返回 InvalidParameter（D19 / ADR §13）。
+    - 阶段：骨架阶段 services 抛 NotImplementedYetError，本组接口返回 HTTP 501，
+      不返回任何伪造的识别 / 合成结果（P1落地设计 §3.3 / §3.4 明令禁止占位结果）。
+    - 响应体形态：200 直接返回 VoiceAsrResponse / VoiceTtsResponse（与
+      ai-python/app/schemas/voice.py 逐字段一致）。
+
+    # 配置现值（ai-python/app/core/config.py），待 G0-5 实测核实：
+    #   ASR（云端通道）: provider=bailian_streaming
+    #                    model=qwen-audio-3.1-asr-flash-streaming
+    #                    url=wss://dashscope.aliyuncs.com/api-ws/v1/inference
+    #   TTS（云端通道）: provider=bailian
+    #                    model=qwen-audio-3.1-tts-flash
+    #                    voice=longanwen_v3.1
+    #                    format=mp3 / sample_rate=24000
+    # 以上型号名与接入地址为当前配置值，最终以 Gate 0 G0-5 的真实密钥实测结论为准
+    # （ADR §15 第 22 条已记录 ASR 型号名待实测，且已排除 -filetrans / -message 两个非实时型号）。
+
+servers:
+  - url: http://localhost:8000
+    description: 本地开发环境（Python FastAPI；桌面语音助手页直连）
+
+tags:
+  - name: voice
+    description: 桌面语音助手（ASR / TTS）用户侧接口；浏览器 Vue 页面以 JWT 直连 Python :8000，不经 Java 代理
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/voice/asr:
+    post:
+      operationId: voiceAsr
+      tags:
+        - voice
+      summary: 语音识别（一次完整录音 → 文本）
+      description: |
+        把一段完整录音转写为文本（P1落地设计 §3.3 语音识别链路）。
+
+        - 传输形态：整段上传（D31）。前端 push-to-talk，松键后提交 audio_base64。
+        - 上行音频：pcm_16bit_16khz_mono（D26）或 wav 录音文件，sample_rate 默认 16000。
+        - 识别通道：云端通道走百炼实时型号（DashScope 原生 WebSocket，D18 / D40）；
+          主通道失败且 ASR_FALLBACK_ENABLED=true 时可切另一条通道，返回体 is_fallback 置位。
+        - 请求体字段与 ai-python/app/schemas/voice.py#VoiceAsrRequest 逐字段一致。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoiceAsrRequest'
+      responses:
+        '200':
+          description: 识别成功（响应体为 VoiceAsrResponse，字段与 schemas/voice.py 逐字段一致）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceAsrResponse'
+        '401':
+          description: 未认证（JWT 缺失或失效，业务码 40101）
+        '413':
+          description: 音频超过上传上限（建议 ≤5MB / ≤60 秒，业务码 40001，HTTP 413）
+        '501':
+          description: 能力未实现（骨架阶段未接入真实 ASR，业务码 50001，HTTP 501）
+        '502':
+          description: 上游百炼调用失败（业务码 50001）
+
+  /api/v1/voice/tts:
+    post:
+      operationId: voiceTts
+      tags:
+        - voice
+      summary: 语音合成（文本 → 音频）
+      description: |
+        把待播报文本合成为可播放音频（P1落地设计 §3.4 语音合成链路）。
+
+        - 合成通道：百炼 DashScope 原生 WebSocket（D19 / D40），文本分片上行、音频分片下行；
+          P1 拼接全部分片后一次性返回 audio_base64（P2 再改「边合成边播」）。
+        - 硬约束：model 与 voice 必须同系列，跨系列返回 InvalidParameter（D19 / ADR §13）。
+        - instruction：用自然语言控制语速与情绪，留空则不启用。
+        - 请求体字段与 ai-python/app/schemas/voice.py#VoiceTtsRequest 逐字段一致。
+        - 与 WS 事件 tts_request 的关系（contracts/ws/events.md §5.6）：
+          tts_request 用于【Agent 主动要求前端播报】（如状态变为 waiting_input / error / done 时）；
+          本接口才是【前端主动合成音频】的入口。二者语义不同，不可互相替代。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoiceTtsRequest'
+      responses:
+        '200':
+          description: 合成成功（响应体为 VoiceTtsResponse，字段与 schemas/voice.py 逐字段一致）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceTtsResponse'
+        '401':
+          description: 未认证（JWT 缺失或失效，业务码 40101）
+        '413':
+          description: 请求超过上限（文本或音频超限，业务码 40001，HTTP 413）
+        '501':
+          description: 能力未实现（骨架阶段未接入真实 TTS，业务码 50001，HTTP 501）
+        '502':
+          description: 上游百炼调用失败（业务码 50001）
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        用户侧 JWT。值为用户登录后由 Java 返回的登录令牌，前端以
+        `Authorization: Bearer <JWT_TOKEN>` 携带。桌面语音助手页与 WebSocket
+        （ws://localhost:8000/ws/agent_status?token={JWT}）使用同一份令牌。
+        【本组接口不定义 X-Internal-Key】——内部密钥仅用于 /api/v1/callback/**（ADR §8 R1）。
+
+  schemas:
+    # -------------------------------------------------------------------------
+    # 语音识别入参 —— 与 ai-python/app/schemas/voice.py#VoiceAsrRequest 逐字段一致
+    # 既有实现 model_config = ConfigDict(extra="ignore")：多余字段被忽略，不报错
+    # -------------------------------------------------------------------------
+    VoiceAsrRequest:
+      type: object
+      description: |
+        语音识别入参（按键说话 / 一次完整录音）。
+        字段与 ai-python/app/schemas/voice.py#VoiceAsrRequest 逐字段一致；
+        Python 侧 model_config extra="ignore"，多余字段被忽略。
+      required:
+        - audio_base64
+      properties:
+        audio_base64:
+          type: string
+          description: Base64 编码的音频数据
+        audio_format:
+          type: string
+          enum:
+            - pcm
+            - mp3
+            - wav
+            - opus
+          default: pcm
+          description: 音频格式
+        sample_rate:
+          type: integer
+          default: 16000
+          description: 采样率（Hz）
+        language:
+          type: string
+          nullable: true
+          description: 语种；留空（缺省）表示不指定（中英混说时更准），已知纯中文可填 zh
+        session_id:
+          type: string
+          nullable: true
+          description: 语音会话 ID（可选；缺省为 null）
+
+    # -------------------------------------------------------------------------
+    # 语音识别出参 —— 与 ai-python/app/schemas/voice.py#VoiceAsrResponse 逐字段一致
+    # -------------------------------------------------------------------------
+    VoiceAsrResponse:
+      type: object
+      description: |
+        语音识别出参。字段与 ai-python/app/schemas/voice.py#VoiceAsrResponse 逐字段一致。
+      required:
+        - text
+      properties:
+        text:
+          type: string
+          description: 识别文本
+        session_id:
+          type: string
+          nullable: true
+          description: 语音会话 ID（请求未传时为 null）
+        provider:
+          type: string
+          default: bailian_streaming
+          description: 实际使用的识别通道（云端通道 bailian_streaming；本地通道 sensevoice_local）
+        is_fallback:
+          type: boolean
+          default: false
+          description: 是否走了兜底通道（主通道失败且 ASR_FALLBACK_ENABLED=true 时置 true）
+
+    # -------------------------------------------------------------------------
+    # 语音合成入参 —— 与 ai-python/app/schemas/voice.py#VoiceTtsRequest 逐字段一致
+    # -------------------------------------------------------------------------
+    VoiceTtsRequest:
+      type: object
+      description: |
+        语音合成入参。字段与 ai-python/app/schemas/voice.py#VoiceTtsRequest 逐字段一致。
+      required:
+        - text
+      properties:
+        text:
+          type: string
+          description: 待播报文本
+        session_id:
+          type: string
+          nullable: true
+          description: 播报会话 ID（缺省为 null）
+        instruction:
+          type: string
+          nullable: true
+          description: 指令控制：用自然语言控制语速与情绪；留空则不启用
+
+    # -------------------------------------------------------------------------
+    # 语音合成出参 —— 与 ai-python/app/schemas/voice.py#VoiceTtsResponse 逐字段一致
+    # -------------------------------------------------------------------------
+    VoiceTtsResponse:
+      type: object
+      description: |
+        语音合成出参。字段与 ai-python/app/schemas/voice.py#VoiceTtsResponse 逐字段一致。
+      required:
+        - audio_base64
+      properties:
+        audio_base64:
+          type: string
+          description: Base64 编码的合成音频
+        audio_format:
+          type: string
+          enum:
+            - pcm
+            - mp3
+            - wav
+            - opus
+          default: mp3
+          description: 音频格式
+        sample_rate:
+          type: integer
+          default: 24000
+          description: 采样率（Hz）
+        session_id:
+          type: string
+          nullable: true
+          description: 播报会话 ID（请求未传时为 null）

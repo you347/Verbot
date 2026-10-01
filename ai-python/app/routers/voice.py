@@ -4,10 +4,15 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §8：ASR ``qwen-audio-3.1-asr-flash-streaming``、TTS ``qwen-audio-3.1-tts-flash``
-    + 音色 ``longanwen_v3.1``；两者均走 **dashscope WebSocket**（不是 OpenAI 兼容客户端）
-  - §9 Voice 页面：按键说话、波形、识别文本、播报开关、模式切换（机器监听 P5）
+- ``doc/架构决策记录.md`` D18（云端 ASR ``qwen-audio-3.1-asr-flash-streaming``）、
+  D19（云端 TTS ``qwen-audio-3.1-tts-flash`` + 音色 ``longanwen_v3.1``）；
+  两者均走 **DashScope 原生 WebSocket**（不是 OpenAI 兼容客户端）
+- ``doc/架构决策记录.md`` D31（P1 传输形态：HTTP 整段上传，``POST /api/v1/voice/asr``）、
+  D37（P1 工具/链路实现取向）、D40（语音双通道：云端 ``bailian_streaming`` /
+  本地 SenseVoice-Small 独立服务）
+- ``contracts/openapi/python-voice.yaml``（G0-3 产出）：本组接口的路径与鉴权契约
+- ``doc/电子规划/p1/P1落地设计.md`` §三（语音链路设计 D31 / D37；§3.1 鉴权改 JWT）
+  与 §八（Voice.vue：按键说话、波形、识别文本、播报开关、模式切换）
 - ``app/schemas/voice.py``（本组接口的入参出参模型）
 
 主要责任模块
@@ -18,10 +23,13 @@ routers 层；实现委托 ``app/services/asr.py`` / ``app/services/tts.py``。
 --------------------------------
 ASR/TTS 的真实实现（dashscope 实时流式 WebSocket）属 **TODO(P1)**；
 本层只做参数校验与转发，services 抛 ``NotImplementedYetError``，由 app/main.py
-统一转为 HTTP 501 + 统一响应体（scaffold_spec.md §11：不要写假实现或占位假数据）。
+统一转为 HTTP 501 + 统一响应体
+（doc/电子规划/p1/P1落地设计.md §3.3 / §3.4：不得返回空字符串、静音或占位结果冒充）。
 
-TODO(P1)：语音接口的 URL 路径与鉴权通道在 ``contracts/openapi/`` 中尚未定义，
-          当前暂挂在 Python 内部通道（``X-Internal-Key``），联调前必须与 Java/前端确认。
+TODO(P1)：语音接口的 URL 路径与鉴权通道已按 D31 与纠正项 C1 定案——路径为
+          ``POST /api/v1/voice/asr`` / ``POST /api/v1/voice/tts``，鉴权由原 ``X-Internal-Key``
+          改为 **JWT**（契约见 ``contracts/openapi/python-voice.yaml``，G0-3 产出）。
+          ``dependencies=[Depends(require_internal_key)]`` 的代码改写归 T2，本任务仅更新注释。
 """
 
 from __future__ import annotations
