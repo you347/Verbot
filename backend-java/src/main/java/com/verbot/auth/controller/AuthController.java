@@ -31,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>用途：注册、三种登录、刷新 Token、改密、重置密码、绑定邮箱、手机号检查、注销。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第二节（tag: auth）；
- * {@code scaffold_spec.md §5 认证流程}。</p>
+ * {@code doc/架构决策记录.md §15 第 8 条 认证流程（注册/登录/找回密码形态）}。</p>
  *
  * <p>鉴权说明：本模块全部接口免登录（已在 {@code SaTokenConfig} 放行 {@code /api/v1/auth/**}）；
  * 其中 refresh / password / bind-email / account 仍依赖请求头中的有效 Token 完成用户识别，

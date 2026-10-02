@@ -9,7 +9,7 @@ import jakarta.validation.constraints.NotBlank;
  * <p>用途：{@code POST /api/v1/auth/bind-email} 的入参（注册时跳过的邮箱可在此补绑）。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} → {@code components.schemas.BindEmailRequest}；
- * {@code scaffold_spec.md §5}（email 可选，推荐绑定）。</p>
+ * {@code doc/架构决策记录.md §15 第 8 条}（email 可选，推荐绑定）。</p>
  *
  * <p>命名说明：Java 字段 camelCase，对外 snake_case（{@code email_code}）。</p>
  *

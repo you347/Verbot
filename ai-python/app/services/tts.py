@@ -4,9 +4,9 @@
 
 依据契约
 --------
-- ``scaffold_spec.md`` §8：TTS 选型 ``qwen-audio-3.1-tts-flash`` + 音色 ``longanwen_v3.1``，
-  **模型与音色必须同系列配对**，走 dashscope **WebSocket 实时合成**；与 ASR 共用端点
-  ``/api-ws/v1/inference``。
+- ``doc/架构决策记录.md`` D19（TTS 选型 ``qwen-audio-3.1-tts-flash`` + 音色 ``longanwen_v3.1``，
+  **模型与音色必须同系列配对**）、D31（P1 传输形态见 ``doc/电子规划/p1/P1落地设计.md`` §3.4），
+  走 dashscope **WebSocket 实时合成**；与 ASR 共用端点 ``/api-ws/v1/inference``。
 - ``ai-python/.env.example``：TTS_* 全部配置项（provider、模型、音色、格式、采样率、指令控制）。
 - ``ai-python/app/core/config.py``（已存在，禁止改写）：配置读取入口 ``settings``。
 - ``contracts/ws/events.md`` §5.6：``tts_request`` 事件（Python → Vue，可选）约定 ``session_id``。

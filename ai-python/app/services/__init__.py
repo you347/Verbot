@@ -12,7 +12,7 @@
 1. 重量级第三方依赖（dashscope / chromadb / httpx 等）一律在**函数内部**导入，
    保证 ``import app.main`` 在未安装这些包时也能完成，便于骨架期与单元测试。
 2. 未实现能力抛 ``app.schemas.common.NotImplementedYetError`` 并标注 TODO(Pn)，
-   禁止返回伪造结果（scaffold_spec.md §11）。
+   禁止返回伪造结果（doc/多Agent执行计划.md §1.4 第 1 条）。
 """
 
 from __future__ import annotations

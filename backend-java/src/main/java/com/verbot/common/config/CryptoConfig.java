@@ -10,8 +10,8 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
  * <p>用途：提供密码哈希器。安全基线要求 <b>密码使用 BCrypt（cost=10）</b>，
  * 禁止明文或可逆加密存储。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §10.2 安全基线}；
- * {@code database/schema.sql} users.password_hash 列注释（BCrypt cost=10）。</p>
+ * <p>依据契约：{@code database/schema.sql} users.password_hash 列注释
+ * （BCrypt cost=10，禁止明文或可逆存储）。</p>
  *
  * <p>说明：仅引入 {@code spring-security-crypto} 的 BCrypt 实现，不引入 Spring Security
  * 过滤器链，以免与 Sa-Token 的鉴权体系冲突。</p>

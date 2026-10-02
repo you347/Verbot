@@ -8,7 +8,8 @@ import com.verbot.common.api.ResultCode;
  * <p>用途：Service 层抛出可预期的业务错误（如验证码错误、手机号已注册），
  * 由 {@link GlobalExceptionHandler} 统一转换为 {@code ApiResponse}，不向客户端回显堆栈。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4 错误码}、{@code §10.7 统一异常处理}。</p>
+ * <p>依据契约：{@code doc/电子规划/p1/P1落地设计.md §9.2 错误码映射}、
+ * {@code doc/安全沙箱设计.md §八 安全审计日志}。</p>
  *
  * <p>安全说明：message 面向客户端，禁止携带 Token / 密码 / API Key / SQL 等敏感信息。</p>
  */

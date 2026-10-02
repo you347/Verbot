@@ -27,7 +27,7 @@ import org.springframework.util.StringUtils;
  * 其余方法为 P0 骨架，方法体标有 TODO(P1) 并抛出统一业务异常（50001 + TODO 文案），
  * 未返回任何伪造的 Token 或用户数据。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §5 认证流程}、
+ * <p>依据契约：{@code doc/架构决策记录.md §15 第 8 条 认证流程}、
  * {@code contracts/openapi/java-api.yaml} 第二节（tag: auth）。</p>
  *
  * <p>实现依赖提示（供 P1 接手）：</p>
@@ -36,7 +36,7 @@ import org.springframework.util.StringUtils;
  *   <li>Token：使用 Sa-Token（{@code StpUtil.login(userId)} / {@code StpUtil.getTokenValue()} /
  *       {@code StpUtil.getTokenTimeout()}），有效期 7200 秒；</li>
  *   <li>验证码：调用 {@link VerificationCodeService#verifyCode}；</li>
- *   <li>多用户隔离：所有查询必须带 user_id 条件（scaffold_spec.md §10.4）。</li>
+ *   <li>多用户隔离：所有查询必须带 user_id 条件（doc/安全沙箱设计.md §六 多用户数据隔离）。</li>
  * </ul>
  */
 @Service

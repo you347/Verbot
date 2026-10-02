@@ -4,7 +4,7 @@ package com.verbot.common.api;
  * 统一响应体。
  *
  * <p>用途：所有 HTTP 接口（含用户侧与内部回调）统一返回
- * {@code { "code": 200, "message": "成功", "data": { } }}（scaffold_spec.md §4）。</p>
+ * {@code { "code": 200, "message": "成功", "data": { } }}（doc/电子规划/p1/P1落地设计.md §九）。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} → {@code components.schemas.ApiResponse}；
  * 分页时 {@code data} 为 {@link PageResult}。</p>

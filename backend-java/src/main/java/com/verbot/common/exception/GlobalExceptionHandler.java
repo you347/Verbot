@@ -26,8 +26,8 @@ import java.util.stream.Collectors;
  * <p>用途：把 Service/Controller 抛出的异常统一转换为项目统一响应体
  * {@code {code, message, data}}，并映射恰当的 HTTP 状态码。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4 错误码}、{@code §10.7 统一异常处理，
- * 不把堆栈/密钥回显给客户端}。</p>
+ * <p>依据契约：{@code doc/电子规划/p1/P1落地设计.md §9.2 错误码映射}、
+ * {@code doc/安全沙箱设计.md §八 安全审计日志，不把堆栈/密钥回显给客户端}。</p>
  *
  * <p>安全说明：仅对非预期异常记录完整堆栈到服务端日志；返回给客户端的 message
  * 一律为业务文案或固定提示，绝不回显堆栈、SQL、Token、密钥。</p>

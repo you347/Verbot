@@ -12,7 +12,7 @@ import java.time.LocalDateTime;
  * <p>用途：注册/登录/绑定邮箱/注销等认证流程的数据载体。</p>
  *
  * <p>依据契约：{@code database/schema.sql} users 表定义、
- * {@code scaffold_spec.md §6 数据库}。</p>
+ * {@code doc/架构决策记录.md §6 数据归属}。</p>
  *
  * <p>命名说明（硬约束）：Java 字段一律 camelCase，MyBatis-Plus 依赖
  * {@code map-underscore-to-camel-case} 完成与 snake_case 列名的映射；

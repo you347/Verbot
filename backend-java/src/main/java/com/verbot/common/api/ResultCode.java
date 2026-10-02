@@ -5,7 +5,7 @@ package com.verbot.common.api;
  *
  * <p>用途：统一响应体 {@link ApiResponse#getCode()} 的取值来源。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4 统一响应体与错误码}（权威）。</p>
+ * <p>依据契约：{@code doc/电子规划/p1/P1落地设计.md §九 错误码与响应体}（权威）。</p>
  *
  * <p>命名说明：枚举常量名用 UPPER_SNAKE_CASE，取值为契约冻结的整型错误码。</p>
  */
@@ -36,8 +36,8 @@ public enum ResultCode {
      * Agent 不存在。
      *
      * <p>注：契约文件 {@code contracts/openapi/java-api.yaml} 将该码描述为「用户不存在」，
-     * 与规范文件 {@code scaffold_spec.md §4}（「Agent 不存在」）存在表述冲突。
-     * 本次以规范文件为准，联调前需与契约维护人（B）确认后统一。</p>
+     * 与 {@code doc/电子规划/p1/P1落地设计.md §9.3}（「Agent 不存在」）存在表述冲突。
+     * 本次以后者为准，联调前需与契约维护人（B）确认后统一。</p>
      */
     AGENT_NOT_FOUND(40402, "Agent 不存在"),
 

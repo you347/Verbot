@@ -7,7 +7,7 @@
 - ``callback``   Python → Java 回调（java-api.yaml tag: callback）请求模型
 - ``ws_events``  WebSocket 6 个事件（contracts/ws/events.md）字段模型与构造 helper
 
-约定：所有 JSON 字段一律 snake_case（scaffold_spec.md §3 D5）。
+约定：所有 JSON 字段一律 snake_case（doc/架构决策记录.md §7 D5）。
 """
 
 from app.schemas.callback import (

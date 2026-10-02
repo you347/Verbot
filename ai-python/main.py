@@ -4,7 +4,8 @@ Verbot AI 服务的本地启动入口（等价于 ``uvicorn app.main:app`` 的�
 
 依据契约
 --------
-- ``scaffold_spec.md`` §1（Python 服务固定 :8000）、§11（「拿到就能跑」）
+- ``doc/架构决策记录.md`` §3 服务拓扑（Python 服务固定 :8000）、
+  根 ``README.md`` §五 验证清单（「拿到就能跑」：入口 + 健康检查齐全）
 - ``ai-python/app/core/config.py``（已存在，禁止改写）：``settings.service_host`` / ``service_port``
 - ``contracts/ws/events.md`` §2：心跳 30 秒（此处同时把协议层 ping 间隔设为 30s 作为双保险）
 

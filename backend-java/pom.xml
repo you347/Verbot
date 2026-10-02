@@ -2,7 +2,7 @@
 <!--
   ============================================================================
   Verbot Java 后端（backend-java）Maven 构建文件
-  ----------------------------------------------------------------------------
+  ====
   用途     ：构建 Spring Boot 4.0.8 + JDK 21 后端服务
              （端口 8080，仅提供 HTTP REST，不提供任何 WebSocket 端点）
   依据契约 ：contracts/openapi/java-api.yaml        Java 对外接口（唯一真源）
@@ -11,7 +11,7 @@
              scaffold_spec.md                       本脚手架的生成规范（唯一依据）
   主要模块 ：common / auth / user / apikey / agent / skill / task / conversation /
              output / notification / memory / search / callback（共 13 个）
-  ----------------------------------------------------------------------------
+  ====
   【重要风险提示（必读）】
   1. Spring Boot 4 基于 Jakarta EE 11（Tomcat 11 + Hibernate ORM 7），
      所有 Servlet / Validation / Persistence 包名一律为 `jakarta.*`，不是 `javax.*`。
@@ -21,7 +21,7 @@
      由 application.yml 的 `spring.jackson.property-naming-strategy: SNAKE_CASE` 全局生效。
   3. Spring Boot 4 官方 starter 已模块化：原 `spring-boot-starter-web`
      更名为 `spring-boot-starter-webmvc`。
-  ----------------------------------------------------------------------------
+  ====
   【版本号核对状态】
   <properties> 中的第三方 starter 版本号已于 2026-10-01 核实（依据见各条注释）。
   取值依据中央仓库实际发布情况确定；后续调整前仍应到 https://central.sonatype.com

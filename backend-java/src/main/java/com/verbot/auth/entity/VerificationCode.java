@@ -12,7 +12,7 @@ import java.time.LocalDateTime;
  * <p>用途：支撑 send-code 与注册、登录、重置密码、绑定邮箱四类校验流程。</p>
  *
  * <p>依据契约：{@code database/schema.sql} verification_codes 表定义、
- * {@code scaffold_spec.md §5 认证流程}（6 位数字 / 5 分钟有效 / 只存 SHA-256 摘要 /
+ * {@code doc/架构决策记录.md D22 / §15 第 8 条}（6 位数字 / 5 分钟有效 / 只存 SHA-256 摘要 /
  * 失败 5 次作废 / 同 target+scene 60 秒内不可重复发送）。</p>
  *
  * <p>命名说明（硬约束）：Java 字段 camelCase，由 MyBatis-Plus 映射到 snake_case 列名。</p>

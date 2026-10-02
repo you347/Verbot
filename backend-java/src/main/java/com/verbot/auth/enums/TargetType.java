@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
  * <p>用途：对应 {@code verification_codes.target_type} 列，标识 target 是手机号还是邮箱。</p>
  *
  * <p>依据契约：{@code database/schema.sql} verification_codes.target_type 列注释
- * （phone/email）、{@code scaffold_spec.md §5}。</p>
+ * （phone/email）、{@code doc/架构决策记录.md D22}。</p>
  */
 public enum TargetType {
 

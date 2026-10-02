@@ -13,7 +13,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * <p>用途：对 {@code /api/v1/**} 的用户侧接口统一做登录校验
  * （请求头 {@code Authorization: Bearer <JWT>}，Token 有效期 2 小时）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4 两条鉴权通道}、
+ * <p>依据契约：{@code doc/架构决策记录.md §8 两条鉴权通道（D1）}、
  * {@code contracts/openapi/java-api.yaml} securityScheme {@code bearerAuth}。</p>
  *
  * <p>通道分离：内部回调 {@code /api/v1/callback/**} 不走本拦截器，

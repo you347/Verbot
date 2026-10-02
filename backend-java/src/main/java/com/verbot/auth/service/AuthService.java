@@ -17,7 +17,7 @@ import com.verbot.auth.dto.response.TokenData;
  * <p>用途：承载 {@code /api/v1/auth/**} 全部 9 个接口的业务逻辑。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第二节（tag: auth）、
- * {@code scaffold_spec.md §5 认证流程}（已冻结）。</p>
+ * {@code doc/架构决策记录.md §15 第 8 条 认证流程}（已冻结）。</p>
  *
  * <p>实现状态：{@link #sendCode}（委托验证码服务）与 {@link #checkPhone} 已实现；
  * 其余方法为骨架，方法体内标有 TODO(P1) 并抛出统一业务异常，未编造任何返回数据。</p>

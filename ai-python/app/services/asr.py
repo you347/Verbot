@@ -4,9 +4,10 @@
 
 依据契约
 --------
-- ``scaffold_spec.md`` §8：ASR 选型 ``qwen-audio-3.1-asr-flash-streaming``，
-  **WebSocket 实时流式**，必须走 dashscope SDK（不能用 OpenAI 兼容客户端）；
-  本地断网兜底 ``faster-whisper``，由 ``ASR_FALLBACK_ENABLED`` 控制。
+- ``doc/架构决策记录.md`` D18（云端 ASR ``qwen-audio-3.1-asr-flash-streaming``，
+  **DashScope 原生 WebSocket 实时流式**，不能用 OpenAI 兼容客户端）、
+  D40（本地通道改 SenseVoice-Small 独立服务，取代原 faster-whisper）、
+  D20（``ASR_FALLBACK_ENABLED`` 默认关闭）。
 - ``ai-python/.env.example``：ASR_* 全部配置项（端点、模型、语种、ITN、热词、上下文、兜底）。
 - ``ai-python/app/core/config.py``（已存在，禁止改写）：配置读取入口 ``settings``。
 - ``contracts/mqtt/topics.md`` §3.1：音频块格式 ``pcm_16bit_16khz_mono``（P5 硬件侧约定，可作参考）。

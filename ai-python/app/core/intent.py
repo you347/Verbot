@@ -4,9 +4,9 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §1 边界铁律 3：Java 不做 AI 判断，Python 不做身份认证（意图判断属 AI 侧职责，归 Python）
-  - §8 模型与语音：LLM 默认 ``qwen3.8-flash``，复杂推理用 ``qwen3.8-max``
+- ``doc/架构决策记录.md``
+  - §5 边界铁律 3：Java 不做 AI 判断，Python 不做身份认证（意图判断属 AI 侧职责，归 Python）
+  - D10：LLM 默认 ``qwen3.8-flash``，复杂推理用 ``qwen3.8-max``
 - ``contracts/openapi/python-internal.yaml``：
   ``command_mode`` 枚举为 ``plan`` / ``goal``（TaskExecuteRequest）
 - ``contracts/ws/events.md`` §5.5：``plan`` 模式下需生成计划并发 ``plan_review`` 事件待用户确认

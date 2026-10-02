@@ -12,7 +12,8 @@ Java → Python 内部接口路由（``/api/v1/**``），仅允许 Java 服务�
   - ``POST /api/v1/agents/{agent_id}/stop``     文档 12.4 停止 Agent
   - ``POST /api/v1/tasks/{task_id}/input``      文档 12.5 用户输入回复
   - 全局 securityScheme ``internalKey``：请求头 ``X-Internal-Key``
-- ``scaffold_spec.md`` §4（两条鉴权通道彻底分离）、§10.1（密钥只从环境变量读）
+- ``doc/架构决策记录.md`` §8（D1：两条鉴权通道彻底分离）；
+  ``doc/安全沙箱设计.md`` §5（密钥只从环境变量读、不落日志）
 
 主要责任模块
 ------------
@@ -22,7 +23,7 @@ routers 层；业务实现委托给 ``app/core/orchestrator.py``。
 ----
 P0 为工程准备阶段，编排能力属 ``TODO(P1)``。orchestrator 的占位方法抛
 ``NotImplementedYetError``，由 app/main.py 统一转为 HTTP 501 + 统一响应体，
-**不返回伪造的成功结果**（scaffold_spec.md §11）。
+**不返回伪造的成功结果**（doc/多Agent执行计划.md §1.4 第 1 条）。
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ async def require_internal_key(
         ),
     ] = None,
 ) -> None:
-    """校验 ``X-Internal-Key`` 请求头（scaffold_spec.md §4 内部回调通道）。
+    """校验 ``X-Internal-Key`` 请求头（doc/架构决策记录.md §8 D1 内部回调通道）。
 
     密钥从环境变量读取（``settings.internal_key``，SecretStr），
     使用 ``hmac.compare_digest`` 做常量时间比较；日志中绝不打印密钥明文。

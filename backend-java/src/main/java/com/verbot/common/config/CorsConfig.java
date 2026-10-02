@@ -10,7 +10,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  *
  * <p>用途：仅放行前端开发服务器来源，支撑 {@code Vue(:5173) --HTTP--> Java(:8080)} 的数据流。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §1 架构与端口}（前端固定 5173）、
+ * <p>依据契约：{@code doc/架构决策记录.md §3 服务拓扑与端口}（前端固定 5173）、
  * {@code README.md}「前端跨端口请求被拦」说明。</p>
  *
  * <p>安全说明：生产环境须把 {@code verbot.cors.allowed-origins} 收敛为真实前端域名，

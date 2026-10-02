@@ -11,14 +11,14 @@ Python → Java 回调（``/api/v1/callback/**``）的出站请求体模型。
   - ``CallbackMemoryRequest``（11.7）→ ``global_memories``
   - ``/api/v1/callback/tasks/{task_id}/status``（PUT）与
     ``/api/v1/callback/tasks/{task_id}/steps``（POST）的请求体契约未定义
-- ``scaffold_spec.md`` §1（边界铁律 1：业务表只有 Java 能写，Python 经回调落库）
+- ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写，Python 经回调落库）
 
 主要责任模块
 ------------
 ``app/services/java_callback.py``（httpx 回调客户端）。
 
 边界说明：回调统一挂载 ``/api/v1/callback/**``，使用 ``X-Internal-Key`` 鉴权，
-与用户侧 JWT 通道彻底分离（scaffold_spec.md §4）。
+与用户侧 JWT 通道彻底分离（doc/架构决策记录.md §8 D1）。
 """
 
 from __future__ import annotations

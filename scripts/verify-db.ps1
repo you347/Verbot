@@ -236,11 +236,11 @@ $fkBad = Get-Scalar "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS W
 Add-Result -Name '外键命名全部 fk_ 前缀' -Ok ("$fkBad" -eq '0') -Detail "非 fk_ 前缀数量=$fkBad（期望 0）"
 
 # 5. 索引命名前缀
-$idxBad = Get-Scalar "SELECT COUNT(*) FROM (SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$Database' AND INDEX_NAME<>'PRIMARY') t WHERE INDEX_NAME NOT LIKE 'idx\\_%' AND INDEX_NAME NOT LIKE 'uk\\_%';"
-Add-Result -Name '索引名全部 idx_/uk_ 前缀' -Ok ("$idxBad" -eq '0') -Detail "非 idx_/uk_ 前缀数量=$idxBad（期望 0）"
+$idxBad = Get-Scalar "SELECT COUNT(*) FROM (SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$Database' AND INDEX_NAME<>'PRIMARY') t WHERE INDEX_NAME NOT LIKE 'idx\\_%' AND INDEX_NAME NOT LIKE 'uk\\_%' AND INDEX_NAME NOT LIKE 'fk\\_%';"
+Add-Result -Name '索引名全部 idx_/uk_/fk_ 前缀' -Ok ("$idxBad" -eq '0') -Detail "非 idx_/uk_/fk_ 前缀数量=$idxBad（期望 0；fk_ 为外键自动索引，与外键约束同名）"
 
 # 6. 无驼峰列名
-$camel = Get-Scalar "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$Database' AND BINARY COLUMN_NAME REGEXP '[A-Z]';"
+$camel = Get-Scalar "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$Database' AND REGEXP_LIKE(COLUMN_NAME, '[A-Z]', 'c');"
 Add-Result -Name '无驼峰列名（无大写字母）' -Ok ("$camel" -eq '0') -Detail "含大写列名数量=$camel（期望 0）"
 
 # 7. 旧表名不存在

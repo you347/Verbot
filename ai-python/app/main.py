@@ -4,12 +4,12 @@ FastAPI 应用工厂：装配中间件、路由、异常处理与生命周期钩
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §1 端口与数据流：Python 服务监听 8000；唯一 WebSocket 端点为 ``/ws/agent_status``
-  - §4 统一响应体 ``{code, message, data}`` 与冻结错误码
-  - §10.7 统一异常处理，不把堆栈/密钥回显给客户端
-  - §10.8 日志不打印 Token、密码、API Key 明文
-  - §11 每个工程「拿到就能跑」：入口 + 健康检查接口齐全
+- ``doc/架构决策记录.md`` §3 服务拓扑 / ``contracts/ws/events.md`` §1 端点与归属
+  - Python 服务监听 8000；唯一 WebSocket 端点为 ``/ws/agent_status``
+- ``doc/电子规划/p1/P1落地设计.md`` §九 统一响应体 ``{code, message, data}`` 与冻结错误码
+- ``doc/安全沙箱设计.md`` §3.4 统一异常处理，不把堆栈/密钥回显给客户端
+- ``doc/安全沙箱设计.md`` §5 / §8 日志不打印 Token、密码、API Key 明文
+- 根 ``README.md`` §五 验证清单：每个工程「拿到就能跑」：入口 + 健康检查接口齐全
 - ``contracts/ws/events.md``：WebSocket 端点归属 Python(:8000)
 - ``contracts/openapi/python-internal.yaml``：内部接口挂载 ``/api/v1/**``
 
@@ -195,7 +195,7 @@ def _register_exception_handlers(application: FastAPI) -> None:
 
     @application.exception_handler(Exception)
     async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
-        # 堆栈只进服务端日志，绝不回显给客户端（scaffold_spec.md §10.7）
+        # 堆栈只进服务端日志，绝不回显给客户端（doc/安全沙箱设计.md §3.4）
         logger.error("未处理异常", exc_info=exc)
         return JSONResponse(
             status_code=500,
