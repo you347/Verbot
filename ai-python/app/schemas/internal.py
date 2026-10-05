@@ -48,7 +48,9 @@ class AgentConfig(BaseModel):
     API Key 的传递方式（明文/密文、字段名）」尚未定义，联调前必须与 Java 确认后回填契约。
     """
 
-    model_config = ConfigDict(extra="ignore")
+    # protected_namespaces=() 关闭 pydantic 对 model_ 前缀字段的保护警告
+    # （AgentConfig.model_name 是业务字段，不是 pydantic 的 ModelConfig）
+    model_config = ConfigDict(extra="ignore", protected_namespaces=())
 
     id: int = Field(description="Agent ID")
     name: str = Field(description="Agent 名称")
@@ -68,19 +70,24 @@ class AgentConfig(BaseModel):
 
 
 class TaskExecuteRequest(BaseModel):
-    """Java 下发任务到 Python 执行 —— python-internal.yaml#TaskExecuteRequest（文档 12.1）。"""
+    """Java 下发任务到 Python 执行 —— python-internal.yaml#TaskExecuteRequest（文档 12.1）。
+
+    P1 编码期决策（2026-10-06）：补 ``user_id`` 字段为必填。
+    依据：``app/core/state.py`` 写 Redis 状态键、``app/routers/ws.py`` 推送事件、
+    回调 Java 落库（``CallbackConversationRequest.user_id`` 等）均需要 user_id。
+    scaffold_spec.md §1 边界铁律 3「Python 信任 Java 传入的 user_id」也隐含 Java 必须传入。
+    契约 ``python-internal.yaml`` 暂未同步该字段，待 P1 联调前与 Java 校对后回填契约。
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     task_id: int = Field(description="任务 ID")
     agent_id: int = Field(description="Agent ID")
+    user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
     agent_config: AgentConfig = Field(description="Agent 完整配置")
     input_text: str = Field(description="用户输入")
     command_mode: CommandMode = Field(description="命令模式：plan/goal")
     workspace_path: str = Field(description="工作区路径")
-
-    # TODO(P1)：契约未定义 user_id 是否随 12.1 传入；Python 侧做记忆隔离需要 user_id，
-    #           联调确认后若需要，应在此补充 user_id 字段并同步更新契约。
 
 
 class TaskInputRequest(BaseModel):

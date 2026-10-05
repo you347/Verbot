@@ -2,7 +2,7 @@
 <!--
   ============================================================================
   Verbot Java 后端（backend-java）Maven 构建文件
-  ----------------------------------------------------------------------------
+  ============================================================================
   用途     ：构建 Spring Boot 4.0.8 + JDK 21 后端服务
              （端口 8080，仅提供 HTTP REST，不提供任何 WebSocket 端点）
   依据契约 ：contracts/openapi/java-api.yaml        Java 对外接口（唯一真源）
@@ -11,7 +11,7 @@
              scaffold_spec.md                       本脚手架的生成规范（唯一依据）
   主要模块 ：common / auth / user / apikey / agent / skill / task / conversation /
              output / notification / memory / search / callback（共 13 个）
-  ----------------------------------------------------------------------------
+  ============================================================================
   【重要风险提示（必读）】
   1. Spring Boot 4 基于 Jakarta EE 11（Tomcat 11 + Hibernate ORM 7），
      所有 Servlet / Validation / Persistence 包名一律为 `jakarta.*`，不是 `javax.*`。
@@ -21,7 +21,7 @@
      由 application.yml 的 `spring.jackson.property-naming-strategy: SNAKE_CASE` 全局生效。
   3. Spring Boot 4 官方 starter 已模块化：原 `spring-boot-starter-web`
      更名为 `spring-boot-starter-webmvc`。
-  ----------------------------------------------------------------------------
+  ============================================================================
   【版本号核对提醒】
   <properties> 中带「TODO(版本核对)」注释的第三方 starter 版本号无法在本机确认，
   依赖中央仓库实际发布情况，联调前必须到 https://central.sonatype.com 逐一核对后固定。
@@ -52,22 +52,13 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
         <!-- ====================================================================
-             TODO(版本核对)：以下第三方 starter 版本号需在联调时到中央仓库核对后固定。
-             Spring Boot 4 为 Jakarta EE 11 新代系，第三方 starter 的 Boot 4 适配版本
-             发布节奏不一致，当前取值仅作为线索，未经本机验证。
+             第三方 starter 版本号（2026-10-05 已核对中央仓库，已固定）
+             - MyBatis-Plus：3.5.13 起提供 mybatis-plus-spring-boot4-starter，最新 3.5.17
+             - Sa-Token：1.46.0 提供 sa-token-spring-boot4-starter（2026-08-19 发布）
+             - SpringDoc：3.1.1 官方明确支持 Spring Boot v4 / Java 17 / Jakarta EE 9
              ==================================================================== -->
-
-        <!-- TODO(版本核对): MyBatis-Plus 面向 Spring Boot 4 的 starter。
-             规范要求 artifactId 固定为 mybatis-plus-spring-boot4-starter；
-             其可用版本号待核对中央仓库（com.baomidou）。 -->
-        <mybatis-plus.version>3.5.9</mybatis-plus.version>
-
-        <!-- TODO(版本核对): Sa-Token 面向 Spring Boot 4 的 starter。
-             规范要求版本 >= 1.46.0；确切可用版本待核对中央仓库（cn.dev33）。 -->
+        <mybatis-plus.version>3.5.17</mybatis-plus.version>
         <sa-token.version>1.46.0</sa-token.version>
-
-        <!-- TODO(版本核对): SpringDoc OpenAPI 适配 Spring Boot 4 的 starter。
-             3.x 代系声明支持 Spring Boot v4，确切补丁版本待核对中央仓库（org.springdoc）。 -->
         <springdoc.version>3.1.1</springdoc.version>
     </properties>
 

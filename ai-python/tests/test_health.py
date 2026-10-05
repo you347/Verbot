@@ -108,6 +108,7 @@ class TestInternalKeyGuard:
     _EXECUTE_BODY = {
         "task_id": 42,
         "agent_id": 1,
+        "user_id": 1,
         "agent_config": {"id": 1, "name": "测试Agent"},
         "input_text": "帮我检索文件",
         "command_mode": "goal",
@@ -138,10 +139,21 @@ class TestInternalKeyGuard:
         assert response.status_code == 403
         assert response.json()["code"] == 40301
 
-    def test_valid_key_reaches_skeleton_and_returns_501(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """鉴权通过后进入骨架方法：编排未实现 → HTTP 501 + 50001（不是伪造的成功）。"""
+    def test_valid_key_reaches_orchestrator_and_returns_running(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """鉴权通过后进入编排器：P1 已实现 submit_task → HTTP 200 + status=running。
+
+        P1 编码（2026-10-06）：orchestrator.submit_task 已实现，不再抛 501。
+        图执行（_run_task_graph）依赖 Redis/LLM/Java 回调，单测里 mock 为 no-op。
+        """
         from pydantic import SecretStr
 
+        # noqa: E402 - mock 图执行，避免依赖 Redis/LLM/Java
+        import app.core.orchestrator as orch_module
+
+        async def _noop(_ctx):
+            return None
+
+        monkeypatch.setattr(orch_module, "_run_task_graph", _noop)
         monkeypatch.setattr(settings, "internal_key", SecretStr("unit-test-key"))
         with TestClient(app) as client:
             response = client.post(
@@ -150,8 +162,13 @@ class TestInternalKeyGuard:
                 headers={"X-Internal-Key": "unit-test-key"},
             )
 
-        assert response.status_code == 501
-        assert response.json()["code"] == 50001
+        assert response.status_code == 200
+        body = response.json()
+        assert body["code"] == 200
+        assert body["data"]["task_id"] == 42
+        assert body["data"]["status"] == "running"
+        # 清理进程内任务表
+        orch_module._running_tasks.pop(42, None)
 
 
 # ---------------------------------------------------------------------------
