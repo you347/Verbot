@@ -26,10 +26,18 @@ routers 层；连接管理器 ``ConnectionManager`` 供 core/services 层推送�
 -------------------------
 scaffold_spec.md §1 边界铁律 3 规定「Python 不做身份认证，信任 Java 传入的 user_id」；
 ``contracts/ws/events.md`` §2 规定 Python 侧「仅校验 JWT 有效性，不重复做登录鉴权」。
-因此本模块校验 JWT 的结构与有效期并解析出 ``user_id``，**不校验签名**：
-``app/core/config.py``（已存在，禁止改写）未定义 JWT 共享密钥。
-TODO(P1)：与 Java 约定签名算法与共享密钥后，在 config.py 增加 ``JWT_SECRET``，
-          在此补上 HMAC/RSA 签名校验；在此之前不要把本模块当作完整的可信身份验证。
+本模块校验 JWT 的结构、有效期、签名并解析出 ``user_id``：
+
+- **签名校验**：``settings.jwt_secret`` 已配置时按 ``header.alg`` 做真实 HMAC
+  校验（HS256/HS384/HS512，``hmac.compare_digest`` 常量时间比较）；未配置时退化为
+  只校验结构与有效期（开发/测试期模式，生产部署必须配置 ``JWT_SECRET`` 后启用）。
+- **算法白名单**：拒绝 ``alg=none``；非 HMAC 算法（RS256 等）当前不支持。
+- **过期校验**：``exp`` 已过则拒绝。
+- **身份解析**：从 ``user_id`` / ``userId`` / ``uid`` / ``sub`` / ``loginId`` 等
+  claim 中解析出 ``user_id``，无法解析则拒绝。
+
+依赖 SaToken（Java 端）签发与密钥约定：SaToken 默认 HS256 + base64url，
+签名格式遵循 RFC 7519 标准 JWT，本模块据此校验。
 """
 
 from __future__ import annotations
@@ -37,6 +45,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -48,6 +58,7 @@ from fastapi import APIRouter, WebSocket
 from starlette import status as ws_status
 from starlette.websockets import WebSocketState
 
+from app.core.config import settings
 from app.schemas.ws_events import (
     HEARTBEAT_INTERVAL_SECONDS,
     WsControlType,
@@ -105,7 +116,11 @@ def _b64url_decode(segment: str) -> bytes:
 
 
 def decode_jwt_claims(token: str) -> dict[str, Any]:
-    """解析 JWT 的 header/payload，**不校验签名**（见模块 docstring）。"""
+    """解析 JWT 的 payload（**不校验签名**，仅低层 helper）。
+
+    警告：本函数不校验签名，仅供低层调试/兼容入口使用；正式校验必须走
+    ``validate_token``。保留本函数是为了 ``__all__`` 的兼容性。
+    """
     parts = token.split(".")
     if len(parts) != 3:
         raise WsAuthError("token 格式非法")
@@ -118,6 +133,60 @@ def decode_jwt_claims(token: str) -> dict[str, Any]:
     if not isinstance(header, dict) or not isinstance(payload, dict):
         raise WsAuthError("token 载荷非法")
     return payload
+
+
+#: 当前支持的 HMAC 算法 → hashlib 构造器映射（RS256 等非对称算法当前不支持）
+_HMAC_ALGS: dict[str, Any] = {
+    "HS256": hashlib.sha256,
+    "HS384": hashlib.sha384,
+    "HS512": hashlib.sha512,
+}
+
+
+def _verify_signature(
+    header_segment: str,
+    payload_segment: str,
+    signature_segment: str,
+    header: dict[str, Any],
+) -> None:
+    """校验 JWT 签名（HS256/HS384/HS512）。
+
+    ``settings.jwt_secret`` 未配置时退化为只校验结构与有效期（开发/测试期模式），
+    生产部署必须配置 ``JWT_SECRET`` 后启用真实校验。已配置时按 ``header.alg``
+    做真实 HMAC 校验，用 ``hmac.compare_digest`` 做常量时间比较。
+
+    Raises:
+        WsAuthError: ``alg=none`` / 算法不支持 / 签名段非法 / 签名校验失败。
+    """
+    secret = settings.jwt_secret.get_secret_value()
+    alg = header.get("alg")
+
+    if alg is None or str(alg).lower() == "none":
+        # alg=none 在任何模式下都拒绝（无签名 JWT 永远不可信）
+        raise WsAuthError("token 不允许 alg=none")
+
+    if not secret:
+        # 开发/测试期退化模式：跳过真实签名校验，仅校验结构（已在调用方完成）
+        logger.debug("JWT_SECRET 未配置，跳过签名校验（仅开发期模式）")
+        return
+
+    if alg not in _HMAC_ALGS:
+        raise WsAuthError(f"token 算法不支持：{alg}")
+
+    signing_input = f"{header_segment}.{payload_segment}".encode("ascii")
+    expected_sig = hmac.new(
+        secret.encode("utf-8"),
+        signing_input,
+        _HMAC_ALGS[alg],
+    ).digest()
+
+    try:
+        actual_sig = _b64url_decode(signature_segment)
+    except (binascii.Error, ValueError) as exc:
+        raise WsAuthError("token 签名段非法") from exc
+
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise WsAuthError("token 签名校验失败")
 
 
 def _extract_user_id(claims: dict[str, Any]) -> int:
@@ -135,20 +204,36 @@ def _extract_user_id(claims: dict[str, Any]) -> int:
 def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtIdentity:
     """校验连接 URL 的 ``token`` 查询参数，返回连接身份。
 
+    流程：解析三段 → 校验签名 → 校验 exp → 解析 user_id。
+    签名校验的具体行为见 ``_verify_signature``（密钥未配置时退化）。
+
     Args:
         token: 查询参数中的 JWT 字符串。
         now: 当前 Unix 秒；仅供测试注入。
 
     Raises:
-        WsAuthError: 缺失、格式非法、已过期或缺少用户标识。
+        WsAuthError: 缺失、格式非法、签名校验失败、已过期或缺少用户标识。
     """
     if token is None or not token.strip():
         raise WsAuthError("缺少 token 查询参数")
 
     token = token.strip()
-    claims = decode_jwt_claims(token)
 
-    exp = claims.get("exp")
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise WsAuthError("token 格式非法")
+    header_segment, payload_segment, signature_segment = parts
+    try:
+        header = json.loads(_b64url_decode(header_segment))
+        payload = json.loads(_b64url_decode(payload_segment))
+    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+        raise WsAuthError("token 无法解析") from exc
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        raise WsAuthError("token 载荷非法")
+
+    _verify_signature(header_segment, payload_segment, signature_segment, header)
+
+    exp = payload.get("exp")
     if exp is not None:
         try:
             exp_seconds = int(exp)
@@ -158,8 +243,8 @@ def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtI
         if exp_seconds <= current:
             raise WsAuthError("token 已过期")
 
-    user_id = _extract_user_id(claims)
-    return JwtIdentity(user_id=user_id, claims=claims, raw_token=token)
+    user_id = _extract_user_id(payload)
+    return JwtIdentity(user_id=user_id, claims=payload, raw_token=token)
 
 
 # ---------------------------------------------------------------------------

@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     service_port: int = 8000
     java_api_base_url: str = "http://127.0.0.1:8080"
     internal_key: SecretStr = SecretStr("")
+    # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；留空时 ws.py 退化为只校验
+    # 结构与有效期，仅供开发/测试期；生产部署必须配置后启用真实签名校验）
+    jwt_secret: SecretStr = SecretStr("")
 
     # ---------- 语音识别 ASR（云端实时流式为主，本地断网兜底） ----------
     asr_provider: Literal["bailian_streaming", "local"] = "bailian_streaming"
