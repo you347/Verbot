@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verbot P0 阶段待办清单</title>
+<style>
+  :root{
+    --bg:#f6f7f9;--panel:#fff;--line:#e3e6ea;--line2:#cfd4da;--ink:#1c2024;--ink2:#4a5158;
+    --ink3:#838b93;--accent:#2f5d9e;--accent-soft:#eaf0f9;--done:#3f8a5f;--done-soft:#edf6f0;
+    --warn:#b0631c;--warn-soft:#fdf3e7;--danger:#b03a3a;--danger-soft:#fbeeee;--radius:8px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:32px 20px 64px;background:var(--bg);color:var(--ink);
+    font-family:'Noto Sans CJK SC','WenQuanYi Micro Hei','Microsoft YaHei','PingFang SC',-apple-system,sans-serif;
+    font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1180px;margin:0 auto}
+  header.doc-head,section.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:24px 28px;margin-bottom:20px}
+  h1{margin:0 0 4px;font-size:22px;font-weight:700}
+  .sub{color:var(--ink3);font-size:13px;margin-bottom:18px}
+  .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px 22px;border-top:1px solid var(--line);padding-top:16px}
+  .meta-item{font-size:13px}
+  .meta-item .k{color:var(--ink3);display:block;font-size:12px}
+  .meta-item .v{font-weight:600}
+  h2{font-size:16px;font-weight:700;margin:0 0 6px;padding-bottom:10px;border-bottom:2px solid var(--accent-soft)}
+  h2 .idx{color:var(--accent);margin-right:8px}
+  h3{font-size:14px;margin:22px 0 10px;color:var(--ink2);font-weight:700}
+  .hint{color:var(--ink3);font-size:12.5px;margin:0 0 18px}
+  .overview{display:grid;grid-template-columns:1.3fr 1fr;gap:26px;align-items:start}
+  @media(max-width:820px){.overview{grid-template-columns:1fr}}
+  .big-bar-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+  .big-num{font-size:30px;font-weight:700;color:var(--accent);line-height:1}
+  .big-num span{font-size:15px;color:var(--ink3);font-weight:500}
+  .bar{height:10px;background:#eceff2;border-radius:99px;overflow:hidden}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#4c7cc0,var(--accent));border-radius:99px;transition:width .35s ease}
+  .stat-line{display:flex;gap:18px;font-size:13px;color:var(--ink2);margin-top:12px;flex-wrap:wrap}
+  .stat-line b{color:var(--ink)}
+  .owner-stats{display:flex;flex-direction:column;gap:9px}
+  .owner-row{display:grid;grid-template-columns:44px 1fr 52px;gap:10px;align-items:center;font-size:12.5px}
+  .owner-row .who{font-weight:700;color:var(--ink2)}
+  .owner-row .frac{text-align:right;color:var(--ink3);font-variant-numeric:tabular-nums}
+  .mini-bar{height:7px;background:#eceff2;border-radius:99px;overflow:hidden}
+  .mini-bar>i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .35s ease}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
+  .chip{border:1px solid var(--line2);background:#fff;color:var(--ink2);padding:5px 13px;border-radius:99px;
+    font-size:12.5px;cursor:pointer;font-family:inherit;transition:all .15s ease}
+  .chip:hover{border-color:var(--accent);color:var(--accent)}
+  .chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .toolbar .spacer{flex:1}
+  .btn-reset{border:1px solid var(--line2);background:#fff;color:var(--ink3);padding:5px 13px;border-radius:99px;
+    font-size:12.5px;cursor:pointer;font-family:inherit}
+  .btn-reset:hover{color:var(--danger);border-color:var(--danger)}
+  table{width:100%;border-collapse:collapse;margin-bottom:4px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;font-size:13px}
+  th{font-size:12px;color:var(--ink3);font-weight:600;background:#fafbfc;border-bottom:1px solid var(--line2);white-space:nowrap}
+  td.id{font-family:Consolas,monospace;font-size:12px;color:var(--ink3);white-space:nowrap;font-weight:600}
+  td.who,th.cb,td.cb{white-space:nowrap}
+  td.dep{font-family:Consolas,monospace;font-size:11.5px;color:var(--ink3)}
+  td.out{color:var(--ink2);font-size:12.5px}
+  tbody tr:hover{background:#fafbfc}
+  tbody tr.done{background:var(--done-soft)}
+  tbody tr.done td.task{text-decoration:line-through;color:var(--ink3)}
+  tbody tr.hidden{display:none}
+  input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;margin:0;vertical-align:middle}
+  th.cb,td.cb{width:34px;text-align:center}
+  .tag{display:inline-block;padding:1px 8px;border-radius:4px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .tag.a{background:#eef4fd;color:#2f5d9e}
+  .tag.b{background:#f0f0fb;color:#4b4ea8}
+  .tag.c{background:#edf6f0;color:#35785a}
+  .tag.d{background:#fdf3e7;color:#96601f}
+  .tag.all{background:#f0f1f3;color:#5b6169}
+  .tag.risk{background:var(--danger-soft);color:var(--danger);margin-left:6px}
+  table.sched td,table.sched th{text-align:center}
+  table.sched td.left,table.sched th.left{text-align:left}
+  ul.dod{margin:0;padding-left:0;list-style:none}
+  ul.dod li{position:relative;padding-left:24px;margin-bottom:9px;font-size:13px}
+  ul.dod li::before{content:"";position:absolute;left:4px;top:9px;width:7px;height:7px;border-radius:2px;background:var(--accent)}
+  ul.dod li b{color:var(--accent)}
+  .note{background:var(--accent-soft);border-left:3px solid var(--accent);padding:12px 16px;
+    border-radius:0 6px 6px 0;font-size:13px;color:var(--ink2);margin-top:16px}
+  .note.warn{background:var(--warn-soft);border-left-color:var(--warn)}
+  .note strong{color:var(--ink)}
+  footer.doc-foot{color:var(--ink3);font-size:12px;text-align:center;padding:8px 0 0}
+  @media print{
+    body{background:#fff;padding:0;font-size:11.5pt}
+    header.doc-head,section.card{border:none;padding:0 0 12px;margin-bottom:12px;break-inside:avoid}
+    .toolbar{display:none}
+    tbody tr.hidden{display:table-row}
+    .bar>i,.mini-bar>i{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="doc-head">
+    <h1>Verbot 项目 · P0 阶段待办清单</h1>
+    <div class="sub">本清单为 P0 收尾的唯一执行依据，与《架构决策记录》v1.0 配套使用</div>
+    <div class="meta-grid">
+      <div class="meta-item"><span class="k">文档版本</span><span class="v">v1.0</span></div>
+      <div class="meta-item"><span class="k">制定日期</span><span class="v">2026-09-22</span></div>
+      <div class="meta-item"><span class="k">P0 结束日期</span><span class="v">2026-10-05</span></div>
+      <div class="meta-item"><span class="k">任务总数</span><span class="v">41 项（6 组）</span></div>
+      <div class="meta-item"><span class="k">依据文档</span><span class="v">架构决策记录 v1.0</span></div>
+      <div class="meta-item"><span class="k">更新方式</span><span class="v">每周一评审会更新</span></div>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2><span class="idx">00</span>进度总览</h2>
+    <p class="hint">勾选状态保存在本机浏览器中，刷新不丢失。换机器或换浏览器后需重新勾选。</p>
+    <div class="overview">
+      <div>
+        <div class="big-bar-wrap">
+          <div class="big-bar-top">
+            <div class="big-num" id="pct">0<span>%</span></div>
+            <div style="font-size:13px;color:var(--ink3)" id="frac">已完成 0 / 41</div>
+          </div>
+          <div class="bar"><i id="pct-bar"></i></div>
+        </div>
+        <div class="stat-line">
+          <span>未完成 <b id="cnt-todo">41</b></span>
+          <span>已完成 <b id="cnt-done">0</b></span>
+          <span>含高风险标记 <b id="cnt-risk">1</b></span>
+        </div>
+      </div>
+      <div class="owner-stats" id="owner-stats"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="idx">01</span>P0 完成定义（DoD）</h2>
+    <p class="hint">以下五条全部满足，P0 才算结束，可进入 P1 语音闭环阶段。</p>
+    <ul class="dod">
+      <li><b>文档一致</b>：《架构决策记录》中 R1-R11 共 11 处修订全部落到原有 P0 文档，且经 B 逐条复核。</li>
+      <li><b>契约冻结</b>：统一响应体、双通道鉴权、Redis 键规范、WebSocket 事件格式四项契约经全员确认，写入 <code>contracts/</code>。</li>
+      <li><b>环境可跑</b>：四名成员本机均能通过 <code>scripts/dev.ps1</code> 启动本地服务，健康检查全绿。</li>
+      <li><b>模型可用</b>：阿里云百炼 <code>qwen3.8-flash</code>、<code>qwen-audio-3.1-asr-flash-streaming</code>、<code>qwen-audio-3.1-tts-flash</code> 已验证可调用，<code>DASHSCOPE_API_KEY</code> 只从环境变量读取且未进入版本库。</li>
+      <li><b>骨架就位</b>：Java 空项目在 8080 启动、前端空项目在 5173 启动、Python 骨架在 8000 启动。</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2><span class="idx">02</span>任务清单</h2>
+    <p class="hint">按责任人筛选可快速定位各自任务。「依赖」列中的编号需先完成。</p>
+    <div class="toolbar">
+      <button class="chip on" data-filter="all">全部</button>
+      <button class="chip" data-filter="A">A</button>
+      <button class="chip" data-filter="B">B</button>
+      <button class="chip" data-filter="C">C</button>
+      <button class="chip" data-filter="D">D</button>
+      <button class="chip" data-filter="全员">全员</button>
+      <button class="chip" data-filter="undone">仅看未完成</button>
+      <span class="spacer"></span>
+      <button class="btn-reset" id="reset">重置勾选</button>
+    </div>
+    <h3 data-group-title="G1" data-base="G1 文档修订">G1 文档修订</h3>
+    <table>
+      <thead><tr><th class="cb"></th><th>编号</th><th>任务</th><th>产出物</th><th>责任人</th><th>依赖</th></tr></thead>
+      <tbody>
+        <tr data-group="G1" data-owner="B"><td class="cb"><input type="checkbox" data-id="T01"></td><td class="id">T01</td><td class="task">修订《API接口文档》：6 个内部回调全部迁移到 <code>/api/v1/callback/**</code></td><td class="out">修订版 docx</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="B"><td class="cb"><input type="checkbox" data-id="T02"></td><td class="id">T02</td><td class="task">修订《API接口文档》：删除 12.6「Java 调 Python 获取 Agent 状态」</td><td class="out">同上</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="B"><td class="cb"><input type="checkbox" data-id="T03"></td><td class="id">T03</td><td class="task">修订《API接口文档》：5.9 明确标注「Java 直连 Redis 读取」</td><td class="out">同上</td><td class="who"><span class="tag b">B</span></td><td class="dep">T34</td></tr>
+        <tr data-group="G1" data-owner="C"><td class="cb"><input type="checkbox" data-id="T04"></td><td class="id">T04</td><td class="task">修订《API接口文档》11.5/11.6 与《数据库设计》：私有记忆改为「Java 只读 + 软删，写入归 Python」</td><td class="out">docx + html</td><td class="who"><span class="tag c">C</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="B"><td class="cb"><input type="checkbox" data-id="T05"></td><td class="id">T05</td><td class="task">统一 API 路径段与 Redis 键为 snake_case（含 <code>/api/v1/api_keys</code>、<code>/ws/agent_status</code>）</td><td class="out">修订版 docx</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="C"><td class="cb"><input type="checkbox" data-id="T06"></td><td class="id">T06</td><td class="task">修订《技术选型表》：删除 Java WS 表述、补入 Redis 7.x 与端口 6379/8001、Mosquitto 标注 P5</td><td class="out">修订版 docx</td><td class="who"><span class="tag c">C</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="A"><td class="cb"><input type="checkbox" data-id="T07"></td><td class="id">T07</td><td class="task">修订《通信协议设计》：协议矩阵删除 Java WS 表述、MQTT 章节标注 P5 冻结</td><td class="out">修订版 docx</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="A"><td class="cb"><input type="checkbox" data-id="T08"></td><td class="id">T08</td><td class="task">修订《系统架构设计》：WS 端口 8081 改为 8000、唤醒词 Snowboy 换为 openWakeWord</td><td class="out">修订版 docx</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G1" data-owner="C"><td class="cb"><input type="checkbox" data-id="T09"></td><td class="id">T09</td><td class="task">修订《项目先导文档》与《需求文档》：表名更名，删除 <code>agent_states</code>、<code>action_logs</code></td><td class="out">修订版 docx</td><td class="who"><span class="tag c">C</span></td><td class="dep">T37</td></tr>
+        <tr data-group="G1" data-owner="C"><td class="cb"><input type="checkbox" data-id="T10"></td><td class="id">T10</td><td class="task">复核《数据库设计.html》：16 张表命名与 snake_case 一致，无遗留旧表名</td><td class="out">复核记录</td><td class="who"><span class="tag c">C</span></td><td class="dep">T37</td></tr>
+        <tr data-group="G1" data-owner="B"><td class="cb"><input type="checkbox" data-id="T11"></td><td class="id">T11</td><td class="task">逐条对照《架构决策记录》R1-R11 复核全部修订结果</td><td class="out">复核清单</td><td class="who"><span class="tag b">B</span></td><td class="dep">T01-T10</td></tr>
+        <tr data-group="G1" data-owner="D"><td class="cb"><input type="checkbox" data-id="T12"></td><td class="id">T12</td><td class="task">整理 P0 文档目录结构（doc/ 下按编号重排，便于全员查找）</td><td class="out">目录调整</td><td class="who"><span class="tag d">D</span></td><td class="dep">T11</td></tr>
+      </tbody>
+    </table>
+
+    <h3 data-group-title="G2" data-base="G2 工程文件补齐">G2 工程文件补齐</h3>
+    <table>
+      <thead><tr><th class="cb"></th><th>编号</th><th>任务</th><th>产出物</th><th>责任人</th><th>依赖</th></tr></thead>
+      <tbody>
+        <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T13"></td><td class="id">T13</td><td class="task">编写根目录 <code>README.md</code>：环境准备、服务启动步骤、目录说明</td><td class="out">README.md</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T14"></td><td class="id">T14</td><td class="task">编写 <code>.gitignore</code>：排除 <code>output/</code>、<code>ai-python/data/</code>、<code>target/</code>、<code>node_modules/</code>、<code>.env</code></td><td class="out">.gitignore</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="A"><td class="cb"><input type="checkbox" data-id="T15"></td><td class="id">T15</td><td class="task">编写 <code>ai-python/environment.yml</code>：conda 环境 <code>verbot</code>、Python 3.13、faster-whisper（本地兜底 ASR，走 pip）</td><td class="out">environment.yml</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="C"><td class="cb"><input type="checkbox" data-id="T16"></td><td class="id">T16</td><td class="task">编写 <code>scripts/docker-compose.yml</code>：MySQL 8.0 + Redis Stack 两个容器</td><td class="out">docker-compose.yml</td><td class="who"><span class="tag c">C</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="C"><td class="cb"><input type="checkbox" data-id="T17"></td><td class="id">T17</td><td class="task">编写 <code>scripts/dev.ps1</code>：一键启停本地服务并输出各端口健康检查结果</td><td class="out">dev.ps1</td><td class="who"><span class="tag c">C</span></td><td class="dep">T16</td></tr>
+        <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T18"></td><td class="id">T18</td><td class="task">生成 <code>contracts/openapi/java-api.yaml</code>（Java 对外全部接口）</td><td class="out">yaml</td><td class="who"><span class="tag b">B</span></td><td class="dep">T01-T05</td></tr>
+        <tr data-group="G2" data-owner="A"><td class="cb"><input type="checkbox" data-id="T19"></td><td class="id">T19</td><td class="task">生成 <code>contracts/openapi/python-internal.yaml</code>（Java→Python 的 4 个入口）</td><td class="out">yaml</td><td class="who"><span class="tag a">A</span></td><td class="dep">T01</td></tr>
+        <tr data-group="G2" data-owner="A"><td class="cb"><input type="checkbox" data-id="T20"></td><td class="id">T20</td><td class="task">编写 <code>contracts/ws/events.md</code>：6 条 WebSocket 事件格式与重连恢复流程</td><td class="out">md</td><td class="who"><span class="tag a">A</span></td><td class="dep">T05</td></tr>
+        <tr data-group="G2" data-owner="A"><td class="cb"><input type="checkbox" data-id="T21"></td><td class="id">T21</td><td class="task">编写 <code>contracts/mqtt/topics.md</code>：Topic 与 payload 定义，整体标注 P5 启用</td><td class="out">md</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="C"><td class="cb"><input type="checkbox" data-id="T22"></td><td class="id">T22</td><td class="task">为 <code>contracts/</code>、<code>database/</code>、<code>scripts/</code> 等空目录补 <code>.gitkeep</code></td><td class="out">.gitkeep</td><td class="who"><span class="tag c">C</span></td><td class="dep">—</td></tr>
+        <tr data-group="G2" data-owner="B"><td class="cb"><input type="checkbox" data-id="T23"></td><td class="id">T23</td><td class="task">Gitee 私有仓库初始化、四路分支策略（<code>feat/ai-*</code> 等）、首次提交</td><td class="out">仓库</td><td class="who"><span class="tag b">B</span></td><td class="dep">T13,T14</td></tr>
+      </tbody>
+    </table>
+
+    <h3 data-group-title="G3" data-base="G3 环境搭建">G3 环境搭建</h3>
+    <table>
+      <thead><tr><th class="cb"></th><th>编号</th><th>任务</th><th>产出物</th><th>责任人</th><th>依赖</th></tr></thead>
+      <tbody>
+        <tr data-group="G3" data-owner="A"><td class="cb"><input type="checkbox" data-id="T24"></td><td class="id">T24</td><td class="task">创建并验证 conda 环境（<code>conda activate verbot</code> 成功）</td><td class="out">验证记录</td><td class="who"><span class="tag a">A</span></td><td class="dep">T15</td></tr>
+        <tr data-group="G3" data-owner="C"><td class="cb"><input type="checkbox" data-id="T25"></td><td class="id">T25</td><td class="task">Docker Desktop 就绪，拉取 <code>mysql:8.0</code> 与 <code>redis/redis-stack</code> 镜像</td><td class="out">—</td><td class="who"><span class="tag c">C</span></td><td class="dep">—</td></tr>
+        <tr data-group="G3" data-owner="C"><td class="cb"><input type="checkbox" data-id="T26"></td><td class="id">T26</td><td class="task">MySQL 容器启动，建库 <code>verbot</code>，导入 <code>schema.sql</code></td><td class="out">—</td><td class="who"><span class="tag c">C</span></td><td class="dep">T25,T37</td></tr>
+        <tr data-group="G3" data-owner="C"><td class="cb"><input type="checkbox" data-id="T27"></td><td class="id">T27</td><td class="task">Redis 容器启动，RedisInsight（8001）可正常访问</td><td class="out">—</td><td class="who"><span class="tag c">C</span></td><td class="dep">T25</td></tr>
+        <tr data-group="G3" data-owner="B"><td class="cb"><input type="checkbox" data-id="T28"></td><td class="id">T28</td><td class="task">JDK 17 + Maven 就绪，空 Spring Boot 4.0.8 项目在 8080 启动</td><td class="out">—</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G3" data-owner="A"><td class="cb"><input type="checkbox" data-id="T29"></td><td class="id">T29</td><td class="task">Node 环境就绪，空 Vite 前端项目在 5173 启动</td><td class="out">—</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G3" data-owner="A"><td class="cb"><input type="checkbox" data-id="T30"></td><td class="id">T30</td><td class="task">验证阿里云百炼模型可调用（<code>qwen3.8-flash</code> / <code>qwen-audio-3.1-asr-flash-streaming</code> / <code>qwen-audio-3.1-tts-flash</code>），<code>DASHSCOPE_API_KEY</code> 只从环境变量读取<span class="tag risk">高风险</span></td><td class="out">调用日志</td><td class="who"><span class="tag a">A</span></td><td class="dep">—</td></tr>
+        <tr data-group="G3" data-owner="全员"><td class="cb"><input type="checkbox" data-id="T31"></td><td class="id">T31</td><td class="task">四名成员本机跑通 <code>dev.ps1</code>，各自输出环境就绪确认</td><td class="out">确认记录</td><td class="who"><span class="tag all">全员</span></td><td class="dep">T17,T24,T28,T29</td></tr>
+      </tbody>
+    </table>
+    <h3 data-group-title="G4" data-base="G4 契约冻结">G4 契约冻结</h3>
+    <table>
+      <thead><tr><th class="cb"></th><th>编号</th><th>任务</th><th>产出物</th><th>责任人</th><th>依赖</th></tr></thead>
+      <tbody>
+        <tr data-group="G4" data-owner="B"><td class="cb"><input type="checkbox" data-id="T32"></td><td class="id">T32</td><td class="task">锁定统一响应体结构与错误码规范</td><td class="out">契约条目</td><td class="who"><span class="tag b">B</span></td><td class="dep">—</td></tr>
+        <tr data-group="G4" data-owner="B"><td class="cb"><input type="checkbox" data-id="T33"></td><td class="id">T33</td><td class="task">锁定双通道鉴权：用户侧 JWT、内部 <code>X-Internal-Key</code></td><td class="out">契约条目</td><td class="who"><span class="tag b">B</span></td><td class="dep">T01</td></tr>
+        <tr data-group="G4" data-owner="C"><td class="cb"><input type="checkbox" data-id="T34"></td><td class="id">T34</td><td class="task">锁定 Redis 键规范：4 个键 + 心跳 TTL 30 秒</td><td class="out">契约条目</td><td class="who"><span class="tag c">C</span></td><td class="dep">T27</td></tr>
+        <tr data-group="G4" data-owner="A"><td class="cb"><input type="checkbox" data-id="T35"></td><td class="id">T35</td><td class="task">锁定 WebSocket 事件格式（6 条）与断线重连恢复流程</td><td class="out">契约条目</td><td class="who"><span class="tag a">A</span></td><td class="dep">T20</td></tr>
+        <tr data-group="G4" data-owner="全员"><td class="cb"><input type="checkbox" data-id="T36"></td><td class="id">T36</td><td class="task">契约评审会，四项契约全员确认并留痕</td><td class="out">会议记录</td><td class="who"><span class="tag all">全员</span></td><td class="dep">T32-T35</td></tr>
+      </tbody>
+    </table>
+
+    <h3 data-group-title="G5" data-base="G5 数据库与种子数据">G5 数据库与种子数据</h3>
+    <table>
+      <thead><tr><th class="cb"></th><th>编号</th><th>任务</th><th>产出物</th><th>责任人</th><th>依赖</th></tr></thead>
+      <tbody>
+        <tr data-group="G5" data-owner="C"><td class="cb"><input type="checkbox" data-id="T37"></td><td class="id">T37</td><td class="task">编写 <code>database/schema.sql</code>：16 张表，全部 snake_case，以《数据库设计.html》为准</td><td class="out">schema.sql</td><td class="who"><span class="tag c">C</span></td><td class="dep">T04</td></tr>
+        <tr data-group="G5" data-owner="D"><td class="cb"><input type="checkbox" data-id="T38"></td><td class="id">T38</td><td class="task">编写 <code>database/seed.sql</code>：5 个内置 Skill（前端设计 ×2、Agent 代码编程规范 ×2、浏览器使用 ×1），命名与参数待定</td><td class="out">seed.sql</td><td class="who"><span class="tag d">D</span></td><td class="dep">T37</td></tr>
+      </tbody>
+    </table>
+
+    <h3 data-group-title="G6" data-base="G6 评审与验收">G6 评审与验收</h3>
+    <table>
+      <thead><tr><th class="cb"></th><th>编号</th><th>任务</th><th>产出物</th><th>责任人</th><th>依赖</th></tr></thead>
+      <tbody>
+        <tr data-group="G6" data-owner="全员"><td class="cb"><input type="checkbox" data-id="T39"></td><td class="id">T39</td><td class="task">P0 验收：通过 <code>dev.ps1</code> 启动全部服务，8080 / 8000 / 5173 均可访问</td><td class="out">验收记录</td><td class="who"><span class="tag all">全员</span></td><td class="dep">T31</td></tr>
+        <tr data-group="G6" data-owner="B"><td class="cb"><input type="checkbox" data-id="T40"></td><td class="id">T40</td><td class="task">P0 验收：契约自查，OpenAPI 文件可正常解析，前端可据此生成 mock</td><td class="out">自查记录</td><td class="who"><span class="tag b">B</span></td><td class="dep">T18,T19</td></tr>
+        <tr data-group="G6" data-owner="全员"><td class="cb"><input type="checkbox" data-id="T41"></td><td class="id">T41</td><td class="task">P0 评审会：逐条核对完成定义（DoD），判定是否进入 P1</td><td class="out">会议记录</td><td class="who"><span class="tag all">全员</span></td><td class="dep">T39,T40</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section class="card">
+    <h2><span class="idx">03</span>两周节奏</h2>
+    <p class="hint">P0 共 14 天，分两批推进。第 1 周以文档和工程文件为主，第 2 周以环境和验收为主。</p>
+    <table class="sched">
+      <thead><tr><th class="left">批次</th><th>日期</th><th class="left">重点</th><th class="left">涉及任务</th><th class="left">周内完成目标</th></tr></thead>
+      <tbody>
+        <tr><td class="left">第 1 周</td><td>09-22 → 09-28</td><td class="left">文档修订 + 工程文件补齐</td><td class="left">T01 - T23</td><td class="left">R1-R11 全部落地，仓库可提交</td></tr>
+        <tr><td class="left">第 2 周</td><td>09-29 → 10-05</td><td class="left">环境搭建 + 契约冻结 + 验收</td><td class="left">T24 - T41</td><td class="left">服务可跑，契约签字，P0 关闭</td></tr>
+      </tbody>
+    </table>
+    <div class="note warn">
+      <strong>节奏提示</strong>：T30（验证阿里云百炼三个模型可调用）建议在第 1 周就做掉，不要等到第 2 周。它是全项目唯一可能推翻语音／LLM 选型的点，越早暴露代价越小。
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="idx">04</span>按成员视图</h2>
+    <p class="hint">纸质打勾时用这张表定位。网页筛选按钮可得到同样结果。</p>
+    <table>
+      <thead><tr><th>成员</th><th>任务数</th><th>任务编号</th><th>本轮核心职责</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="who"><span class="tag a">A</span></td><td>10</td>
+          <td class="dep">T07 T08 T15 T19 T20 T21 T24 T29 T30 T35</td>
+          <td class="out">文档修订（架构与通信）、conda 环境、Python 侧契约、模型验证、前端骨架</td>
+        </tr>
+        <tr>
+          <td class="who"><span class="tag b">B</span></td><td>13</td>
+          <td class="dep">T01 T02 T03 T05 T11 T13 T14 T18 T23 T28 T32 T33 T40</td>
+          <td class="out">API 文档修订与总复核、仓库初始化、Java 对外契约、Java 骨架、契约自查</td>
+        </tr>
+        <tr>
+          <td class="who"><span class="tag c">C</span></td><td>12</td>
+          <td class="dep">T04 T06 T09 T10 T16 T17 T22 T25 T26 T27 T34 T37</td>
+          <td class="out">技术选型与数据文档、部署脚本、三服务搭建、Redis 契约、schema.sql</td>
+        </tr>
+        <tr>
+          <td class="who"><span class="tag d">D</span></td><td>2</td>
+          <td class="dep">T12 T38</td>
+          <td class="out">文档目录整理、seed.sql 种子数据（低耦合、可独立验收）</td>
+        </tr>
+        <tr>
+          <td class="who"><span class="tag all">全员</span></td><td>4</td>
+          <td class="dep">T31 T36 T39 T41</td>
+          <td class="out">环境就绪确认、契约评审、P0 验收、P0 关闭评审</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2><span class="idx">05</span>风险与阻塞</h2>
+    <p class="hint">以下三项若在 P0 内未闭环，会直接拖累 P1 起步。</p>
+    <table>
+      <thead><tr><th>风险项</th><th>触发条件</th><th>应对动作</th><th>责任人</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>百炼模型名或音色失效（400 / <code>InvalidParameter</code>）</td>
+          <td>调用返回 400 或提示音色不合法</td>
+          <td>以百炼控制台「模型广场」当前模型名为准回填；TTS 确保 <code>model</code> 与 <code>voice</code> 同系列，并同步更新《架构决策记录》</td>
+          <td class="who"><span class="tag a">A</span></td>
+        </tr>
+        <tr>
+          <td>Spring Boot 4 资料稀少导致踩坑</td>
+          <td>MyBatis-Plus 或 Sa-Token 集成报错</td>
+          <td>严格核对 <code>jakarta.*</code> 包名，优先查官方文档而非博客</td>
+          <td class="who"><span class="tag b">B</span></td>
+        </tr>
+        <tr>
+          <td>部分成员机器 Docker 不可用</td>
+          <td>Docker Desktop 无法安装或启动</td>
+          <td>该成员改用本机安装版 MySQL 8.0 与 Redis，端口保持 3306 / 6379 一致</td>
+          <td class="who"><span class="tag c">C</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2><span class="idx">06</span>更新记录</h2>
+    <table>
+      <thead><tr><th>日期</th><th>更新内容</th><th>更新人</th></tr></thead>
+      <tbody>
+        <tr><td class="dep">2026-09-22</td><td>首版创建，41 项任务，6 个分组</td><td class="who"><span class="tag all">—</span></td></tr>
+        <tr><td class="dep">2026-09-22</td><td>本轮执行完成 28 项（T01-T11、T13-T23、T32-T35、T37-T38），剩余 13 项需人工或环境支撑，详见第 07 节</td><td class="who"><span class="tag all">—</span></td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      <strong>维护约定</strong>：每周一评审会由 B 更新本表并同步进度；任务范围发生增删时，需同时在《架构决策记录》的修订历史中留痕。
+    </div>
+  </section>
+  <section class="card">
+    <h2><span class="idx">07</span>本轮执行结果（2026-09-22）</h2>
+    <p class="hint">下表记录本轮已落地的任务与产出物路径，供逐项复核。已完成 28 项，待处理 13 项。</p>
+    <table>
+      <thead><tr><th>状态</th><th>任务编号</th><th>产出物</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T01 - T11</td><td class="out">7 份 P0 文档原地修订完毕，共落地 R1-R14。修订前的原始版本已由 git 基线提交保留，可用 git diff 逐条回看</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T13 T14</td><td class="out"><code>README.md</code>、<code>.gitignore</code></td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T15</td><td class="out"><code>ai-python/environment.yml</code></td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T16 T17</td><td class="out"><code>scripts/docker-compose.yml</code>、<code>scripts/dev.ps1</code>（已修正 PowerShell 编码，可直接运行）</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T18 T19 T20 T21</td><td class="out"><code>contracts/openapi/java-api.yaml</code>（47 路径 / 59 操作 / 70 模型）、<code>python-internal.yaml</code>（5 接口）、<code>contracts/ws/events.md</code>（6 事件）、<code>contracts/mqtt/topics.md</code>（5 Topic，标注 P5）</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T22 T23</td><td class="out">61 个 <code>.gitkeep</code>；Gitee 私有仓库已初始化并提交原始基线（86 个文件、含 12 份 docx）</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T32 - T35</td><td class="out">统一响应体、双通道鉴权、Redis 键规范、WebSocket 事件格式四项契约已成文，待 T36 评审会签字</td></tr>
+        <tr><td><span class="tag c">已完成</span></td><td class="dep">T37 T38</td><td class="out"><code>database/schema.sql</code>（16 表 / 173 字段 / 27 外键）、<code>database/seed.sql</code>（5 条内置 Skill）</td></tr>
+        <tr><td><span class="tag d">待人工</span></td><td class="dep">T12</td><td class="out">doc/ 目录按编号整理，需要你确认是否重命名现有文件夹，我未擅自移动</td></tr>
+        <tr><td><span class="tag d">待环境</span></td><td class="dep">T24 - T31</td><td class="out">需先装 Miniconda、启动 Docker Desktop、装 Maven 或使用 Maven Wrapper。配置与指引已写好，装好后我可以接着验证</td></tr>
+        <tr><td><span class="tag d">待人工</span></td><td class="dep">T36 T39 T40 T41</td><td class="out">契约评审会、环境验收、契约自查、P0 关闭评审，均需四人到齐</td></tr>
+      </tbody>
+    </table>
+    <div class="note warn">
+      <strong>两项未做机器验证</strong>：<code>database/schema.sql</code> 与 <code>seed.sql</code> 只做了静态校验，未在真实 MySQL 上执行过（本机 Docker 守护进程未启动）；<code>contracts/openapi/java-api.yaml</code> 中有 41 处、<code>python-internal.yaml</code> 中有 8 处请求体或响应体在源文档中缺失，已用 TODO 标注。详见《架构决策记录》第十五节。
+    </div>
+  </section>
+  <footer class="doc-foot">Verbot 项目组 · 2026-09-22 · 本清单状态以每周评审会记录为准</footer>
+</div>
+
+<script>
+(function(){
+  var KEY='verbot-p0-todo-v1';
+  var state={};
+  try{state=JSON.parse(localStorage.getItem(KEY)||'{}')||{};}catch(e){state={};}
+  var rows=[].slice.call(document.querySelectorAll('tbody tr[data-owner]'));
+
+  function render(){
+    var total=rows.length,done=0,byOwner={},byGroup={};
+    rows.forEach(function(tr){
+      var id=tr.querySelector('input[type=checkbox]').dataset.id;
+      var ok=!!state[id];
+      tr.classList.toggle('done',ok);
+      if(ok)done++;
+      var o=tr.dataset.owner;byOwner[o]=byOwner[o]||[0,0];byOwner[o][0]+=ok?1:0;byOwner[o][1]++;
+      var g=tr.dataset.group;byGroup[g]=byGroup[g]||[0,0];byGroup[g][0]+=ok?1:0;byGroup[g][1]++;
+    });
+    var pct=total?Math.round(done/total*100):0;
+    document.getElementById('pct').innerHTML=pct+'<span>%</span>';
+    document.getElementById('frac').textContent='已完成 '+done+' / '+total;
+    document.getElementById('pct-bar').style.width=pct+'%';
+    document.getElementById('cnt-todo').textContent=total-done;
+    document.getElementById('cnt-done').textContent=done;
+
+    var host=document.getElementById('owner-stats');
+    host.innerHTML='';
+    Object.keys(byOwner).sort().forEach(function(o){
+      var d=byOwner[o][0],t=byOwner[o][1],p=t?Math.round(d/t*100):0;
+      var div=document.createElement('div');div.className='owner-row';
+      div.innerHTML='<span class="who">'+o+'</span><span class="mini-bar"><i style="width:'+p+'%"></i></span>'+
+                    '<span class="frac">'+d+'/'+t+'</span>';
+      host.appendChild(div);
+    });
+
+    document.querySelectorAll('h3[data-group-title]').forEach(function(h){
+      var g=h.dataset.groupTitle,b=byGroup[g]||[0,0];
+      h.innerHTML=h.dataset.base+' <span style="color:var(--ink3);font-weight:400;font-size:12.5px">('+b[0]+'/'+b[1]+')</span>';
+    });
+  }
+
+  rows.forEach(function(tr){
+    var cb=tr.querySelector('input[type=checkbox]');
+    cb.checked=!!state[cb.dataset.id];
+    cb.addEventListener('change',function(){
+      state[cb.dataset.id]=cb.checked;
+      try{localStorage.setItem(KEY,JSON.stringify(state));}catch(e){}
+      render();applyFilter();
+    });
+  });
+
+  var current='all';
+  function applyFilter(){
+    rows.forEach(function(tr){
+      var show=true;
+      var id=tr.querySelector('input[type=checkbox]').dataset.id;
+      if(current==='undone')show=!state[id];
+      else if(current!=='all')show=(tr.dataset.owner===current);
+      tr.classList.toggle('hidden',!show);
+    });
+    document.querySelectorAll('table').forEach(function(tb){
+      var tbody=tb.querySelector('tbody');
+      if(!tbody)return;
+      var visible=[].slice.call(tbody.querySelectorAll('tr[data-owner]')).some(function(tr){return !tr.classList.contains('hidden');});
+      var wrap=tb.previousElementSibling;
+      tb.style.display=visible?'':'none';
+      if(wrap&&wrap.tagName==='H3')wrap.style.display=visible?'':'none';
+    });
+  }
+
+  document.querySelectorAll('.chip').forEach(function(c){
+    c.addEventListener('click',function(){
+      document.querySelectorAll('.chip').forEach(function(x){x.classList.remove('on');});
+      c.classList.add('on');current=c.dataset.filter;applyFilter();
+    });
+  });
+
+  document.getElementById('reset').addEventListener('click',function(){
+    if(!confirm('确定清空所有勾选记录？'))return;
+    state={};try{localStorage.removeItem(KEY);}catch(e){}
+    rows.forEach(function(tr){tr.querySelector('input[type=checkbox]').checked=false;});
+    render();applyFilter();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

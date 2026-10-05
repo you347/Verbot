@@ -1,0 +1,62 @@
+# =============================================================================
+# Verbot AI 服务依赖（pip 兜底清单）
+# -----------------------------------------------------------------------------
+# 职责边界：
+#   - 【首选】ai-python/environment.yml（conda 环境 `verbot`，Python 3.13）是主依赖清单。
+#   - 本文件与其保持同步，仅用于「不使用 conda、只用 pip」的兜底场景，
+#     例如 CI 或纯 pip 虚拟环境：pip install -r ai-python/requirements.txt
+#
+# 版本号约定（对齐 scaffold_spec.md §2「最新稳定」）：
+#   除明确要求下限的包外，此处不写死具体版本号；联调通过后再统一回填 pin，
+#   避免现在编造未经核验的版本号。若需精确复现，请以 conda 环境导出为准：
+#       conda activate verbot ; pip freeze > requirements.lock.txt
+#
+# 依据：
+#   - ai-python/environment.yml（同源清单）
+#   - scaffold_spec.md §2 技术栈、§8 模型与语音（dashscope 走 WebSocket）
+# =============================================================================
+
+# ---------- Web 框架（FastAPI + Uvicorn） ----------
+fastapi                 # HTTP + 唯一 WebSocket 端点 /ws/agent_status
+uvicorn[standard]       # ASGI 服务器；standard 额外带 websockets / watchfiles（热重载）
+pydantic                # 数据模型（app/schemas/**）
+pydantic-settings       # 配置读取（app/core/config.py 依赖）
+python-dotenv           # .env 加载
+httpx                   # 回调 Java 的异步 HTTP 客户端（app/services/java_callback.py）
+
+# ---------- Agent 编排（LangGraph） ----------
+langgraph
+langchain
+langchain-openai        # 百炼 OpenAI 兼容接口（app/core/llm.py 依赖）
+openai                  # langchain-openai 的底层 SDK
+
+# ---------- 语音（阿里云百炼 DashScope） ----------
+# ASR（qwen-audio-3.1-asr-flash-streaming）与 TTS（qwen-audio-3.1-tts-flash）
+# 均走 dashscope 原生 WebSocket 协议，必须用本 SDK，不能用 OpenAI 兼容客户端。
+dashscope
+faster-whisper>=1.0     # 本地 ASR 断网兜底（由 ASR_FALLBACK_ENABLED 控制）
+
+# ---------- 数据层 ----------
+redis                   # Agent 实时状态：Python 写 / Java 读（app/core/state.py）
+sqlalchemy              # agent_memories / memory_vectors 直连（app/core/memory.py）
+pymysql                 # MySQL 驱动（SQLAlchemy 连接串使用 mysql+pymysql）
+chromadb                # 本地向量库（本地持久化目录，非独立服务）
+
+# ---------- 文件解析 ----------
+pypdf
+python-docx
+openpyxl
+
+# ---------- 原生依赖 ----------
+numpy
+psutil
+
+# ---------- 沙箱 / 浏览器（P2 起启用，见 scaffold_spec.md §10.6） ----------
+langchain-sandbox
+playwright
+
+# ---------- 测试（开发期；conda environment.yml 未含，单列以便 CI 安装） ----------
+pytest
+
+# ---------- 已改用百炼 TTS，确需 edge-tts 时再启用 ----------
+# edge-tts

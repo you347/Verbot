@@ -1,0 +1,44 @@
+/**
+ * 本文件用途：前端应用入口（装配 Pinia / Router / Element Plus 与全局副作用）。
+ * 依据契约：
+ *   - scaffold_spec.md 第 1 节   —— 前端 :5173；HTTP 只访问 Java :8080、WebSocket 只连 Python :8000
+ *   - contracts/ws/events.md    —— 第 6 节「重连后全量恢复」
+ *   - scaffold_spec.md 第 4 节   —— 401 / 40101 统一跳登录
+ * 主要责任：安装插件、注入未授权跳转回调、注入 WebSocket 全量恢复回调、恢复本地登录会话。
+ */
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import ElementPlus from 'element-plus'
+import 'element-plus/dist/index.css'
+
+import App from './App.vue'
+import router from './router'
+import { wsClient } from './ws/client'
+import { setUnauthorizedHandler } from './api/request'
+import { useAgentStore } from './stores/agent'
+import { useAuthStore } from './stores/auth'
+import './styles/index.css'
+
+const app = createApp(App)
+const pinia = createPinia()
+
+app.use(pinia)
+app.use(router)
+app.use(ElementPlus)
+
+/* 401 / 40101（未登录或 Token 失效）统一跳登录页，并保留回跳地址 */
+setUnauthorizedHandler(() => {
+  const current = router.currentRoute.value
+  if (current.name === 'login') return
+  void router.replace({ name: 'login', query: { redirect: current.fullPath } })
+})
+
+/* WebSocket 重连成功后的全量恢复：GET /api/v1/agents/status（events.md 第 6 节） */
+wsClient.setFullRestoreHandler(async () => {
+  await useAgentStore().fetchRealtimeStatus()
+})
+
+/* 会话恢复：本地存在 Token 时校验有效性并建立实时连接 */
+void useAuthStore().restoreSession()
+
+app.mount('#app')

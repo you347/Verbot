@@ -1,0 +1,577 @@
+-- ============================================================================
+-- Verbot 数据库结构初始化脚本（schema.sql）
+-- ----------------------------------------------------------------------------
+-- 用途   ：创建 Verbot 项目 MySQL 库 `verbot` 及其全部 17 张业务表（含索引与外键）
+-- 依据   ：doc/电子规划/p0/数据库设计.html（权威文档：字段定义 / 索引策略 / Redis 键设计）
+--          doc/架构决策记录.md「六、数据归属」「七、命名规范（D5）」
+--          doc/电子规划/p0/API接口文档.docx 第二节「认证」（手机号+验证码注册/登录/重置）
+-- 数据库 ：MySQL 8.0+ / InnoDB / utf8mb4 / utf8mb4_unicode_ci
+-- 生成日期：2026-09-22（2026-09-24 增补手机号认证与验证码表）
+-- ----------------------------------------------------------------------------
+-- 【重要提醒】
+--   本文件是「初始化脚本」，每张表建表前都会执行 DROP TABLE IF EXISTS，
+--   运行后会清空库内既有数据，仅用于全新环境初始化或开发环境重建，禁止在生产库直接执行。
+--
+-- 【命名规范】
+--   本项目所有表名与列名统一使用 snake_case（下划线小写），禁止驼峰。
+--   - 主键统一为 id BIGINT UNSIGNED AUTO_INCREMENT
+--   - 外键命名 fk_{表名}_{字段名}；普通索引 idx_{表名}_{字段名}；唯一索引 uk_{表名}_{字段名}
+--   - 全部外键约束在全部建表语句之后统一用 ALTER TABLE 添加，避免建表顺序依赖问题
+--
+-- 【废弃表名说明】
+--   本脚本不创建任何历史遗留表，表清单严格以 数据库设计.html 的 16 张表为准，
+--   无任何复数形式的历史 Agent 表、无统一的用户记忆表、无独立操作日志表、无 Agent 状态表。
+--
+-- 【不在本文件范围内】
+--   Agent 实时状态、任务进度、全局短期记忆等存放于 Redis，不属于 MySQL 结构；
+--   ChromaDB 向量数据存放于本地目录 ./data/chroma_db，不属于 MySQL 结构。
+-- ============================================================================
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+CREATE DATABASE IF NOT EXISTS verbot
+  DEFAULT CHARACTER SET utf8mb4
+  DEFAULT COLLATE utf8mb4_unicode_ci;
+
+USE verbot;
+
+
+-- ============================================================================
+-- 一、业务域表（users / verification_codes / api_keys / user_settings）
+--     注：outputs、notifications 虽属业务域，但依赖 agent_configs 与 tasks，
+--         为保证「被引用表先建」，统一放到「三、Agent 运行域」之后创建。
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 1. users — 用户表
+--     认证方式（API接口文档 第二节）：账号+密码 / 手机号+短信验证码 / 邮箱+邮箱验证码
+--     注册必填：username + password + phone + phone_code
+--     注册可选：email（推荐绑定，可跳过，后续在设置页 bind-email 补绑）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS users;
+CREATE TABLE users (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID，主键',
+  username      VARCHAR(50)     NOT NULL COMMENT '账号（类似昵称，3-50 字符，全局唯一）',
+  password_hash VARCHAR(255)    NOT NULL COMMENT 'BCrypt 加密后的密码哈希（cost=10，禁止明文/可逆加密存储）',
+  phone         VARCHAR(20)     NOT NULL COMMENT '手机号（注册必填，登录/找回密码凭证）。默认中国大陆 11 位；含国际区号时存 E.164 形态如 +8613800138000',
+  phone_code    VARCHAR(8)      DEFAULT '+86' COMMENT '手机号国际区号，默认 +86（中国大陆）',
+  phone_verified_at DATETIME    DEFAULT NULL COMMENT '手机号完成验证的时间（注册成功即写入）',
+  email         VARCHAR(100)    DEFAULT NULL COMMENT '邮箱（可选绑定，可用于登录与找回密码；未绑定时为 NULL）',
+  email_verified_at DATETIME    DEFAULT NULL COMMENT '邮箱完成验证的时间（bind-email 成功即写入）',
+  avatar_url    VARCHAR(500)    DEFAULT NULL COMMENT '头像文件路径',
+  status        TINYINT         NOT NULL DEFAULT 1 COMMENT '账号状态：1=正常 0=禁用（管理员封禁，用户不可自解）',
+  is_deleted    TINYINT         NOT NULL DEFAULT 0 COMMENT '注销标记：1=已注销（软注销，注销后全部关联数据不可见）',
+  deleted_at    DATETIME        DEFAULT NULL COMMENT '注销时间（软注销起算，保留 30 天后由定时任务物理清除）',
+  created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  last_login_at DATETIME        DEFAULT NULL COMMENT '最后登录时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_users_username (username),
+  UNIQUE KEY uk_users_phone (phone),
+  UNIQUE KEY uk_users_email (email),
+  KEY idx_users_is_deleted_deleted_at (is_deleted, deleted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
+
+-- ----------------------------------------------------------------------------
+-- 1.1 verification_codes — 验证码表（短信 / 邮箱通用）
+--     支撑 /api/v1/auth/send-code 与注册、登录、重置密码、绑定邮箱四类校验流程
+--     安全约定：库中只存验证码的 SHA-256 摘要，不存明文；过期与使用状态双重校验
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS verification_codes;
+CREATE TABLE verification_codes (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '验证码记录ID，主键',
+  user_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联用户ID，外键→users.id（注册场景用户尚未创建，为 NULL）',
+  target      VARCHAR(120)    NOT NULL COMMENT '接收方：手机号或邮箱',
+  target_type VARCHAR(10)     NOT NULL COMMENT '接收方类型：phone/email',
+  scene       VARCHAR(20)     NOT NULL COMMENT '用途：register/login/reset_password/bind_email',
+  code_hash   CHAR(64)        NOT NULL COMMENT '验证码明文的 SHA-256 十六进制摘要（禁止存明文）',
+  expires_at  DATETIME        NOT NULL COMMENT '过期时间（签发后 5 分钟）',
+  used        TINYINT         NOT NULL DEFAULT 0 COMMENT '是否已使用：1=已核销（同一码不可复用）',
+  used_at     DATETIME        DEFAULT NULL COMMENT '核销时间',
+  attempts    TINYINT         NOT NULL DEFAULT 0 COMMENT '已校验失败次数（达到 5 次即作废，防暴力枚举）',
+  send_ip     VARCHAR(45)     DEFAULT NULL COMMENT '签发请求来源 IP（IPv4/IPv6），用于风控限流',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_verification_codes_target_scene (target, scene),
+  KEY idx_verification_codes_expires_at (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='验证码表（短信/邮箱通用）';
+
+-- ----------------------------------------------------------------------------
+-- 2. api_keys — API 密钥管理表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS api_keys;
+CREATE TABLE api_keys (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '密钥ID，主键',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  provider      VARCHAR(30)     NOT NULL COMMENT '模型提供商：bailian/qwen/deepseek/claude（P0 默认 bailian）',
+  alias         VARCHAR(50)     NOT NULL COMMENT '用户自定义别名',
+  encrypted_key VARCHAR(512)    NOT NULL COMMENT 'AES-256-GCM 加密后的 API Key 密文（密钥不落库）',
+  key_mask      VARCHAR(20)     NOT NULL COMMENT '掩码显示用（如 sk-***xyz）',
+  model_name    VARCHAR(50)     NOT NULL COMMENT '默认模型名（如 qwen3.8-flash）',
+  base_url      VARCHAR(200)    DEFAULT NULL COMMENT 'API 基础 URL（可选自定义）',
+  is_active     TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用 0=禁用',
+  created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_api_keys_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='API密钥管理表';
+
+-- ----------------------------------------------------------------------------
+-- 3. user_settings — 用户设置表（与 users 一对一）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS user_settings;
+CREATE TABLE user_settings (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '设置ID，主键',
+  user_id         BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id（一对一唯一）',
+  tts_enabled     TINYINT         NOT NULL DEFAULT 1 COMMENT '语音播报开关：1=开启 0=关闭',
+  tts_volume      TINYINT         NOT NULL DEFAULT 80 COMMENT '音量 0-100',
+  tts_scenes      JSON            DEFAULT NULL COMMENT '播报场景配置，如 {"error":true,"waiting_input":true,"done":false,"status_change":true}',
+  theme           VARCHAR(20)     NOT NULL DEFAULT 'dark' COMMENT '主题：dark/light',
+  language        VARCHAR(10)     NOT NULL DEFAULT 'zh-CN' COMMENT '界面语言',
+  workspace_paths JSON            DEFAULT NULL COMMENT '工作区路径白名单，如 ["C:/Users/.../Desktop","C:/Users/.../Documents"]',
+  created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_settings_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户设置表';
+
+
+-- ============================================================================
+-- 二、Agent 配置域表（agent_configs / skills / agent_skills）
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 4. agent_configs — 智能体配置表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS agent_configs;
+CREATE TABLE agent_configs (
+  id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Agent ID，主键',
+  user_id          BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  name             VARCHAR(50)     NOT NULL COMMENT 'Agent 名称（如"百炼助手"）',
+  role_description VARCHAR(500)    NOT NULL COMMENT '身份职能描述',
+  system_prompt    TEXT            NOT NULL COMMENT '系统提示词',
+  api_key_id       BIGINT UNSIGNED NOT NULL COMMENT '绑定的 API Key ID，外键→api_keys.id',
+  model_name       VARCHAR(50)     DEFAULT NULL COMMENT '覆盖 API Key 默认模型（可选）',
+  max_turns        INT             NOT NULL DEFAULT 20 COMMENT '最大对话轮数',
+  memory_enabled   TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用记忆系统：1=启用 0=关闭',
+  temperature      DECIMAL(3,2)    NOT NULL DEFAULT 0.70 COMMENT 'LLM 温度参数',
+  workspace_path   VARCHAR(500)    DEFAULT NULL COMMENT '工作区路径（文件操作白名单）',
+  status           VARCHAR(20)     NOT NULL DEFAULT 'idle' COMMENT '持久化运行状态：idle/running/waiting_input/error/done（实时状态以 Redis 为准）',
+  last_run_at      DATETIME        DEFAULT NULL COMMENT '最近运行时间',
+  is_deleted       TINYINT         NOT NULL DEFAULT 0 COMMENT '回收站标记：0=正常存在 1=已进回收站（用户可恢复）',
+  expire_at        DATETIME        DEFAULT NULL COMMENT '过期清除时间（is_deleted=1 时设为删除时间+2 天，恢复时置 NULL）',
+  created_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_agent_configs_user_id_is_deleted (user_id, is_deleted),
+  KEY idx_agent_configs_user_id_status (user_id, status),
+  KEY idx_agent_configs_is_deleted_expire_at (is_deleted, expire_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='智能体配置表';
+
+-- ----------------------------------------------------------------------------
+-- 5. skills — 内置技能定义表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS skills;
+CREATE TABLE skills (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '技能ID，主键',
+  skill_code  VARCHAR(30)     NOT NULL COLLATE utf8mb4_bin COMMENT '技能代码（区分大小写，全小写 snake_case），如 file_search',
+  name        VARCHAR(50)     NOT NULL COMMENT '展示名称（中文）',
+  description VARCHAR(500)    NOT NULL COMMENT '技能说明：用途与适用场景',
+  parameters  JSON            DEFAULT NULL COMMENT '参数定义（JSON Schema 风格），如 {"path":"string","pattern":"string","recursive":"boolean"}',
+  phase       VARCHAR(10)     NOT NULL COMMENT '引入阶段：P0/P1/P2',
+  is_active   TINYINT         NOT NULL DEFAULT 1 COMMENT '是否可用：1=可用 0=停用',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_skills_skill_code (skill_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='内置技能定义表';
+
+-- ----------------------------------------------------------------------------
+-- 6. agent_skills — Agent 技能关联表（多对多）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS agent_skills;
+CREATE TABLE agent_skills (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '关联ID，主键',
+  agent_id   BIGINT UNSIGNED NOT NULL COMMENT 'Agent ID，外键→agent_configs.id',
+  skill_id   BIGINT UNSIGNED NOT NULL COMMENT '技能ID，外键→skills.id',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '绑定时间',
+  updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_agent_skills_agent_id_skill_id (agent_id, skill_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent技能关联表';
+
+
+-- ============================================================================
+-- 三、Agent 运行域表（tasks / task_steps / task_snapshots / conversation_logs）
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 7. tasks — 任务记录表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS tasks;
+CREATE TABLE tasks (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '任务ID，主键',
+  user_id        BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  agent_id       BIGINT UNSIGNED NOT NULL COMMENT '执行 Agent ID，外键→agent_configs.id',
+  title          VARCHAR(200)    NOT NULL COMMENT '任务标题（AI 生成或用户指定）',
+  input_text     TEXT            NOT NULL COMMENT '用户输入文本',
+  input_type     VARCHAR(10)     NOT NULL COMMENT '输入方式：text/voice',
+  command_mode   VARCHAR(10)     NOT NULL COMMENT '命令模式：plan/goal',
+  workspace_path VARCHAR(500)    NOT NULL COMMENT '任务工作区（文件操作范围）',
+  attachments    JSON            DEFAULT NULL COMMENT '附件列表，如 [{"type":"file","path":"..."},{"type":"skill","id":3},{"type":"output","id":5}]',
+  status         VARCHAR(20)     NOT NULL DEFAULT 'created' COMMENT '任务状态：created/planning/executing/waiting_input/done/error/retrying/cancelled',
+  result_summary TEXT            DEFAULT NULL COMMENT '任务结果摘要',
+  error_message  TEXT            DEFAULT NULL COMMENT '错误信息（status=error 时）',
+  retry_count    INT             NOT NULL DEFAULT 0 COMMENT '重试次数',
+  parent_task_id BIGINT UNSIGNED DEFAULT NULL COMMENT '父任务ID，外键→tasks.id（Auto 模式拆解时）',
+  started_at     DATETIME        DEFAULT NULL COMMENT '开始执行时间',
+  completed_at   DATETIME        DEFAULT NULL COMMENT '完成/取消时间',
+  created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_tasks_user_id_agent_id (user_id, agent_id),
+  KEY idx_tasks_user_id_status (user_id, status),
+  KEY idx_tasks_parent_task_id (parent_task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务记录表';
+
+-- ----------------------------------------------------------------------------
+-- 8. task_steps — 任务执行步骤表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS task_steps;
+CREATE TABLE task_steps (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '步骤ID，主键',
+  task_id       BIGINT UNSIGNED NOT NULL COMMENT '所属任务ID，外键→tasks.id',
+  step_order    INT             NOT NULL COMMENT '步骤序号（从 1 开始）',
+  description   VARCHAR(500)    NOT NULL COMMENT '步骤描述（Agent 规划生成）',
+  tool_used     VARCHAR(50)     DEFAULT NULL COMMENT '使用的工具：file_search/web_search/shell_exec 等',
+  input_params  JSON            DEFAULT NULL COMMENT '工具输入参数',
+  output_result TEXT            DEFAULT NULL COMMENT '执行结果',
+  status        VARCHAR(20)     NOT NULL DEFAULT 'pending' COMMENT '步骤状态：pending/executing/done/error/skipped',
+  duration_ms   INT             DEFAULT NULL COMMENT '执行耗时（毫秒）',
+  created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  started_at    DATETIME        DEFAULT NULL COMMENT '开始执行时间',
+  completed_at  DATETIME        DEFAULT NULL COMMENT '完成时间',
+  updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_task_steps_task_id_step_order (task_id, step_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行步骤表';
+
+-- ----------------------------------------------------------------------------
+-- 9. task_snapshots — 任务快照表（P1 复原功能，P0 仅预留结构）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS task_snapshots;
+CREATE TABLE task_snapshots (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '快照ID，主键',
+  task_id       BIGINT UNSIGNED NOT NULL COMMENT '所属任务ID，外键→tasks.id',
+  step_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '在哪个步骤后创建快照，外键→task_steps.id',
+  snapshot_data JSON            NOT NULL COMMENT '快照内容：Agent 状态、记忆上下文、文件变更列表',
+  created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_task_snapshots_task_id (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务快照表（复原用）';
+
+-- ----------------------------------------------------------------------------
+-- 10. conversation_logs — 对话日志表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS conversation_logs;
+CREATE TABLE conversation_logs (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '日志ID，主键',
+  user_id     BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  agent_id    BIGINT UNSIGNED NOT NULL COMMENT '对话 Agent ID，外键→agent_configs.id',
+  task_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID，外键→tasks.id（纯聊天类型可为空）',
+  role        VARCHAR(20)     NOT NULL COMMENT '角色：user/assistant/system/tool',
+  content     TEXT            NOT NULL COMMENT '消息内容',
+  token_count INT             DEFAULT NULL COMMENT 'Token 数量（用于统计）',
+  metadata    JSON            DEFAULT NULL COMMENT '附加信息：{tool_name, tool_input, tool_output, latency_ms}',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_conversation_logs_agent_id_task_id_created_at (agent_id, task_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='对话日志表';
+
+
+-- ============================================================================
+-- 四、业务域表（续）：outputs / notifications
+--     依赖 agent_configs 与 tasks，故置于其后创建。
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 11. outputs — 产出文件表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS outputs;
+CREATE TABLE outputs (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '产出ID，主键',
+  user_id         BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  agent_id        BIGINT UNSIGNED DEFAULT NULL COMMENT '来源 Agent ID，外键→agent_configs.id（Agent 软删时置 NULL 以保留产出记录）',
+  task_id         BIGINT UNSIGNED DEFAULT NULL COMMENT '来源任务ID，外键→tasks.id',
+  file_name       VARCHAR(200)    NOT NULL COMMENT '文件名',
+  file_type       VARCHAR(20)     NOT NULL COMMENT '文件类型：pdf/word/excel/txt/md/csv/json/image',
+  file_path       VARCHAR(500)    NOT NULL COMMENT '本地存储路径',
+  file_size       BIGINT          DEFAULT NULL COMMENT '文件大小（字节）',
+  cloud_url       VARCHAR(500)    DEFAULT NULL COMMENT '云端 URL（P2 阶段启用）',
+  is_cloud_synced TINYINT         NOT NULL DEFAULT 0 COMMENT '云端同步标记：1=已同步云端 0=仅本地',
+  tags            JSON            DEFAULT NULL COMMENT '自定义标签数组，如 ["报告","财务"]',
+  is_deleted      TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记：1=已删除 0=正常',
+  created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_outputs_user_id_agent_id_is_deleted (user_id, agent_id, is_deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='产出文件表';
+
+-- ----------------------------------------------------------------------------
+-- 12. notifications — 消息通知表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS notifications;
+CREATE TABLE notifications (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '通知ID，主键',
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '接收用户ID，外键→users.id',
+  type       VARCHAR(20)     NOT NULL COMMENT '通知类型：agent_error/task_done/system_update/waiting_input',
+  title      VARCHAR(200)    NOT NULL COMMENT '通知标题',
+  content    TEXT            NOT NULL COMMENT '通知内容',
+  agent_id   BIGINT UNSIGNED DEFAULT NULL COMMENT '关联 Agent ID，外键→agent_configs.id（可选）',
+  task_id    BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID，外键→tasks.id（可选）',
+  is_read    TINYINT         NOT NULL DEFAULT 0 COMMENT '阅读标记：0=未读 1=已读',
+  read_at    DATETIME        DEFAULT NULL COMMENT '阅读时间',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_notifications_user_id_is_read_created_at (user_id, is_read, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='消息通知表';
+
+
+-- ============================================================================
+-- 五、记忆域表（global_memories / agent_memories / memory_vectors）
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 13. global_memories — 全局长期记忆表（共享 + 长期；本表不含 agent_id）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS global_memories;
+CREATE TABLE global_memories (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记忆ID，主键',
+  user_id    BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  category   VARCHAR(30)     NOT NULL COMMENT '记忆分类：preference/personal_info/habit/special_memory',
+  content    TEXT            NOT NULL COMMENT '记忆内容',
+  source     VARCHAR(20)     NOT NULL DEFAULT 'manual' COMMENT '来源：manual=手动添加 / ai_extracted=AI 提取',
+  vector_id  VARCHAR(100)    DEFAULT NULL COMMENT 'ChromaDB 中对应的向量ID（P3 阶段填充）',
+  is_deleted TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记（仅用户可手动删除，AI 不可删）',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_global_memories_user_id_is_deleted (user_id, is_deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='全局长期记忆表（共享+长期）';
+
+-- ----------------------------------------------------------------------------
+-- 14. agent_memories — 私有长期记忆表（私有 + 长期；Python 直连读写）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS agent_memories;
+CREATE TABLE agent_memories (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '记忆ID，主键',
+  user_id     BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  agent_id    BIGINT UNSIGNED NOT NULL COMMENT '所属 Agent ID，外键→agent_configs.id',
+  category    VARCHAR(30)     NOT NULL COMMENT '记忆分类：task_preference/experience/user_interaction_pattern',
+  content     TEXT            NOT NULL COMMENT '记忆内容',
+  source      VARCHAR(20)     NOT NULL DEFAULT 'ai_auto' COMMENT '来源：ai_auto=AI 自动提取',
+  vector_id   VARCHAR(100)    DEFAULT NULL COMMENT 'ChromaDB 中对应的向量ID',
+  expiry_type VARCHAR(20)     NOT NULL DEFAULT 'permanent' COMMENT '过期策略：permanent/temporary（AI 可清理 temporary）',
+  is_deleted  TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_agent_memories_agent_id_is_deleted (agent_id, is_deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='私有长期记忆表（私有+长期）';
+
+-- ----------------------------------------------------------------------------
+-- 15. memory_vectors — 向量记忆索引表（MySQL 侧元数据，ChromaDB 存向量本体）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS memory_vectors;
+CREATE TABLE memory_vectors (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '索引ID，主键',
+  user_id         BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  memory_type     VARCHAR(20)     NOT NULL COMMENT '记忆类型：global_memory/agent_memory/conversation_summary',
+  source_id       BIGINT UNSIGNED NOT NULL COMMENT '来源记录ID（global_memories.id 或 agent_memories.id），逻辑关联，不设物理外键',
+  agent_id        BIGINT UNSIGNED DEFAULT NULL COMMENT '关联 Agent ID，外键→agent_configs.id（memory_type=agent_memory 时填充）',
+  chroma_id       VARCHAR(100)    NOT NULL COMMENT 'ChromaDB 中的唯一向量ID',
+  collection_name VARCHAR(200)    NOT NULL COMMENT 'ChromaDB collection 名称（如 user_{user_id}_global）',
+  embedding_model VARCHAR(50)     NOT NULL COMMENT '嵌入模型名（如 text2vec-large-chinese）',
+  content_preview VARCHAR(200)    DEFAULT NULL COMMENT '内容预览（前 200 字符）',
+  is_deleted      TINYINT         NOT NULL DEFAULT 0 COMMENT 'ChromaDB 中是否已删除标记：1=已删除 0=有效',
+  created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_memory_vectors_chroma_id (chroma_id),
+  KEY idx_memory_vectors_user_id_memory_type (user_id, memory_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='向量记忆索引表（ChromaDB元数据映射）';
+
+
+-- ============================================================================
+-- 六、系统域表（system_logs，已合并原「操作日志」能力）
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 16. system_logs — 系统日志表
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS system_logs;
+CREATE TABLE system_logs (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '日志ID，主键',
+  user_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联用户ID，外键→users.id（系统级日志可为空）',
+  level       VARCHAR(10)     NOT NULL COMMENT '日志级别：DEBUG/INFO/WARN/ERROR/FATAL',
+  module      VARCHAR(50)     NOT NULL COMMENT '模块：springboot/fastapi/agent/mqtt/sandbox',
+  message     TEXT            NOT NULL COMMENT '日志内容',
+  stack_trace TEXT            DEFAULT NULL COMMENT '异常堆栈（ERROR 级别时填充）',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_system_logs_level_created_at (level, created_at),
+  KEY idx_system_logs_user_id_created_at (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='系统日志表';
+
+
+-- ============================================================================
+-- 七、外键约束（全部建表完成后统一添加，避免建表顺序依赖）
+-- ============================================================================
+SET FOREIGN_KEY_CHECKS = 1;
+
+-- 业务域
+ALTER TABLE verification_codes
+  ADD CONSTRAINT fk_verification_codes_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE api_keys
+  ADD CONSTRAINT fk_api_keys_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE user_settings
+  ADD CONSTRAINT fk_user_settings_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+-- Agent 配置域
+ALTER TABLE agent_configs
+  ADD CONSTRAINT fk_agent_configs_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE agent_configs
+  ADD CONSTRAINT fk_agent_configs_api_key_id FOREIGN KEY (api_key_id) REFERENCES api_keys (id) ON DELETE RESTRICT;
+
+ALTER TABLE agent_skills
+  ADD CONSTRAINT fk_agent_skills_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE CASCADE;
+
+ALTER TABLE agent_skills
+  ADD CONSTRAINT fk_agent_skills_skill_id FOREIGN KEY (skill_id) REFERENCES skills (id) ON DELETE CASCADE;
+
+-- Agent 运行域
+ALTER TABLE tasks
+  ADD CONSTRAINT fk_tasks_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE tasks
+  ADD CONSTRAINT fk_tasks_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE RESTRICT;
+
+ALTER TABLE tasks
+  ADD CONSTRAINT fk_tasks_parent_task_id FOREIGN KEY (parent_task_id) REFERENCES tasks (id) ON DELETE SET NULL;
+
+ALTER TABLE task_steps
+  ADD CONSTRAINT fk_task_steps_task_id FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE;
+
+ALTER TABLE task_snapshots
+  ADD CONSTRAINT fk_task_snapshots_task_id FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE;
+
+ALTER TABLE task_snapshots
+  ADD CONSTRAINT fk_task_snapshots_step_id FOREIGN KEY (step_id) REFERENCES task_steps (id) ON DELETE SET NULL;
+
+ALTER TABLE conversation_logs
+  ADD CONSTRAINT fk_conversation_logs_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE conversation_logs
+  ADD CONSTRAINT fk_conversation_logs_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE RESTRICT;
+
+ALTER TABLE conversation_logs
+  ADD CONSTRAINT fk_conversation_logs_task_id FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL;
+
+-- 业务域（续）
+ALTER TABLE outputs
+  ADD CONSTRAINT fk_outputs_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE outputs
+  ADD CONSTRAINT fk_outputs_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE SET NULL;
+
+ALTER TABLE outputs
+  ADD CONSTRAINT fk_outputs_task_id FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL;
+
+ALTER TABLE notifications
+  ADD CONSTRAINT fk_notifications_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE notifications
+  ADD CONSTRAINT fk_notifications_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE SET NULL;
+
+ALTER TABLE notifications
+  ADD CONSTRAINT fk_notifications_task_id FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE SET NULL;
+
+-- 记忆域
+ALTER TABLE global_memories
+  ADD CONSTRAINT fk_global_memories_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE agent_memories
+  ADD CONSTRAINT fk_agent_memories_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE agent_memories
+  ADD CONSTRAINT fk_agent_memories_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE CASCADE;
+
+ALTER TABLE memory_vectors
+  ADD CONSTRAINT fk_memory_vectors_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+ALTER TABLE memory_vectors
+  ADD CONSTRAINT fk_memory_vectors_agent_id FOREIGN KEY (agent_id) REFERENCES agent_configs (id) ON DELETE SET NULL;
+
+-- 系统域
+ALTER TABLE system_logs
+  ADD CONSTRAINT fk_system_logs_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL;
+
+
+-- ============================================================================
+-- 九、本脚本创建的 MySQL 表清单（共 17 张）
+-- ============================================================================
+--   业务域（6 张）
+--     1.  users              用户表（手机号必填 + 邮箱可选；软注销：is_deleted + deleted_at）
+--     1.1 verification_codes 验证码表（短信/邮箱通用，注册/登录/重置密码/绑定邮箱）
+--     2.  api_keys           API 密钥管理表
+--     3.  user_settings      用户设置表（与 users 一对一）
+--     4.  outputs            产出文件表（软删除：is_deleted）
+--     5.  notifications      消息通知表
+--   Agent 配置域（3 张）
+--     6.  agent_configs      智能体配置表（软删除：is_deleted + 回收站 expire_at）
+--     7.  skills             内置技能定义表
+--     8.  agent_skills       Agent 技能关联表（多对多）
+--   Agent 运行域（4 张）
+--     9.  tasks              任务记录表
+--     10. task_steps         任务执行步骤表
+--     11. task_snapshots     任务快照表（复原用，P1 引入）
+--     12. conversation_logs  对话日志表
+--   记忆域（3 张）
+--     13. global_memories    全局长期记忆表（共享+长期，本表不含 agent_id）
+--     14. agent_memories     私有长期记忆表（私有+长期，Python 直连）
+--     15. memory_vectors     向量记忆索引表（ChromaDB 元数据映射，Python 直连）
+--   系统域（1 张）
+--     16. system_logs        系统日志表
+--   --------------------------------------------------------------
+--   合计：17 张表；外键约束 28 个（ALTER TABLE 统一添加）；索引/唯一键若干（随表定义内联）。
+--
+--   数据库访问边界（依据 架构决策记录.md 六、数据归属）：
+--     - Java 直连：除 agent_memories、memory_vectors 之外的全部表
+--     - Python 直连：仅 agent_memories、memory_vectors 两张表
+--     - Agent 实时状态不入 MySQL，仅 agent_configs.status 做启停持久化
+--
+-- ============================================================================
+-- 十、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
+-- ============================================================================
+--   agent:status:{user_id}:{agent_id}    Hash    无 TTL      Agent 实时状态（status/task_id/progress/message）
+--   task:progress:{user_id}:{task_id}    Hash    任务结束删除 任务实时进度
+--   session:global:{user_id}             Hash    30 分钟     全局短期记忆（共享+短期，跨 Agent 上下文）
+--   agent:heartbeat:{agent_id}           String  约 30 秒    Agent 存活心跳
+--
+--   说明：上述键由 Python 写入、Java/Python 读取，存储在 Redis（RedisStack），
+--         与本文件定义的 MySQL 表结构完全独立，不产生任何 DDL。
+--   ChromaDB 向量数据存放于本地目录 ./data/chroma_db，按 user_{user_id}_global、
+--         user_{user_id}_agent_{agent_id}、user_{user_id}_summary 划分 collection，
+--         同样不属于 MySQL 结构；MySQL 侧仅由 memory_vectors 表记录映射关系。
+-- ============================================================================
+-- 脚本结束（schema.sql）
+-- ============================================================================

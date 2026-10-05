@@ -1,0 +1,134 @@
+package com.verbot.common.exception;
+
+import com.verbot.common.api.ApiResponse;
+import com.verbot.common.api.ResultCode;
+
+import jakarta.validation.ConstraintViolationException;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.BindException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.util.stream.Collectors;
+
+/**
+ * 全局异常处理器。
+ *
+ * <p>用途：把 Service/Controller 抛出的异常统一转换为项目统一响应体
+ * {@code {code, message, data}}，并映射恰当的 HTTP 状态码。</p>
+ *
+ * <p>依据契约：{@code scaffold_spec.md §4 错误码}、{@code §10.7 统一异常处理，
+ * 不把堆栈/密钥回显给客户端}。</p>
+ *
+ * <p>安全说明：仅对非预期异常记录完整堆栈到服务端日志；返回给客户端的 message
+ * 一律为业务文案或固定提示，绝不回显堆栈、SQL、Token、密钥。</p>
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** 业务异常：按冻结错误码返回。 */
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException ex) {
+        log.warn("业务异常 code={} message={}", ex.getCode(), ex.getMessage());
+        return ResponseEntity.status(resolveHttpStatus(ex.getCode()))
+                .body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
+    }
+
+    /** 请求体校验失败（@RequestBody + @Valid）。 */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodArgumentNotValid(MethodArgumentNotValidException ex) {
+        String detail = ex.getBindingResult().getFieldErrors().stream()
+                .map(this::formatFieldError)
+                .collect(Collectors.joining("; "));
+        return badRequest(detail);
+    }
+
+    /** 表单/参数绑定失败。 */
+    @ExceptionHandler(BindException.class)
+    public ResponseEntity<ApiResponse<Void>> handleBindException(BindException ex) {
+        String detail = ex.getBindingResult().getFieldErrors().stream()
+                .map(this::formatFieldError)
+                .collect(Collectors.joining("; "));
+        return badRequest(detail);
+    }
+
+    /** 方法参数级约束校验失败（@Validated + @RequestParam 等）。 */
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleConstraintViolation(ConstraintViolationException ex) {
+        String detail = ex.getConstraintViolations().stream()
+                .map(v -> v.getPropertyPath() + " " + v.getMessage())
+                .collect(Collectors.joining("; "));
+        return badRequest(detail);
+    }
+
+    /** 缺少必填查询参数。 */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingParameter(MissingServletRequestParameterException ex) {
+        return badRequest("缺少必填参数: " + ex.getParameterName());
+    }
+
+    /** 请求体不可读（JSON 解析失败 / 类型不匹配）。 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotReadable(HttpMessageNotReadableException ex) {
+        log.warn("请求体解析失败: {}", ex.getMessage());
+        return badRequest("请求体格式错误");
+    }
+
+    /** HTTP 方法不被支持（如误用 GET 调用 POST 接口）。 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
+        log.warn("不支持的 HTTP 方法: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .body(ApiResponse.fail(ResultCode.NOT_FOUND));
+    }
+
+    /** 兜底：不向客户端暴露内部细节。 */
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnexpected(Exception ex) {
+        log.error("未预期异常", ex);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ApiResponse.fail(ResultCode.INTERNAL_ERROR));
+    }
+
+    private ResponseEntity<ApiResponse<Void>> badRequest(String detail) {
+        String message = ResultCode.PARAM_INVALID.getMessage();
+        if (detail != null && !detail.isBlank()) {
+            message = message + ": " + detail;
+        }
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.fail(ResultCode.PARAM_INVALID, message));
+    }
+
+    private String formatFieldError(FieldError error) {
+        return error.getField() + " " + error.getDefaultMessage();
+    }
+
+    /**
+     * 冻结业务码 -> HTTP 状态码映射。
+     *
+     * <p>契约 {@code java-api.yaml} 在响应定义中使用了 400/401/409/429 等 HTTP 状态，
+     * 而 body 始终为统一响应体，故此处按业务码前缀映射 HTTP 状态。</p>
+     */
+    private HttpStatus resolveHttpStatus(int code) {
+        return switch (code) {
+            case 40001, 40002, 40003 -> HttpStatus.BAD_REQUEST;
+            case 40101 -> HttpStatus.UNAUTHORIZED;
+            case 40301 -> HttpStatus.FORBIDDEN;
+            case 40401, 40402 -> HttpStatus.NOT_FOUND;
+            case 40901, 40902, 40903 -> HttpStatus.CONFLICT;
+            case 42901 -> HttpStatus.TOO_MANY_REQUESTS;
+            default -> HttpStatus.INTERNAL_SERVER_ERROR;
+        };
+    }
+}

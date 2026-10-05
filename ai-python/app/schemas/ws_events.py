@@ -1,0 +1,372 @@
+"""本文件用途
+------------
+Verbot WebSocket 事件的「字段唯一映射层」：把 ``contracts/ws/events.md`` 中
+6 个事件（agent_status / task_progress / conversation_message / notification /
+plan_review / tts_request）逐字落为 pydantic 模型，并提供构造信封的 helper。
+
+依据契约
+--------
+- ``contracts/ws/events.md``（唯一真源）
+  - §3 消息通用格式：``{ "type", "timestamp", "data" }``
+  - §4 事件总表
+  - §5.1 ~ §5.6 逐条事件 data 字段定义
+  - §6 断线重连退避序列 ``[1000,2000,4000,8000,16000,30000]``，最多 10 次
+- ``scaffold_spec.md`` §7、§1（端口/端点）、§3（命名规范 snake_case）
+
+主要责任模块
+------------
+- ``app/routers/ws.py``（连接管理与推送）
+- ``app/core/state.py``、``app/core/orchestrator.py``（状态变更时构造事件）
+
+设计要点
+--------
+1. 所有 data 模型启用 ``extra="forbid"``：多写字段会直接报错，
+   从机制上保证与契约「逐字对齐」，避免悄悄漂移。
+2. ``timestamp`` 统一按契约格式 ``yyyy-MM-ddTHH:mm:ss.SSSZ``（UTC）生成。
+3. ``tts_request`` 的 payload 已于 2026-10-05 冻结为 ``agent_id`` + ``text``
+   + ``session_id`` 三字段最小集（契约 §5.6 字段冻结说明），本模型逐字对齐。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# ---------------------------------------------------------------------------
+# 契约常量
+# ---------------------------------------------------------------------------
+
+#: 心跳间隔（秒）—— contracts/ws/events.md §2
+HEARTBEAT_INTERVAL_SECONDS = 30
+
+#: 断线重连指数退避序列（毫秒）—— contracts/ws/events.md §6（前端使用）
+RECONNECT_BACKOFF_MS: tuple[int, ...] = (1000, 2000, 4000, 8000, 16000, 30000)
+
+#: 最大重连次数 —— contracts/ws/events.md §6
+RECONNECT_MAX_RETRIES = 10
+
+#: Agent 运行时状态枚举 —— contracts/ws/events.md §5.1
+AGENT_STATUS_VALUES = ("idle", "running", "waiting_input", "error", "done")
+
+AgentStatus = Literal["idle", "running", "waiting_input", "error", "done"]
+MessageRole = Literal["user", "assistant", "system", "tool"]
+NotificationPriority = Literal["high", "normal", "low"]
+
+
+class WsMessageType(str, Enum):
+    """``type`` 字段的 6 个取值（contracts/ws/events.md §4）。"""
+
+    AGENT_STATUS = "agent_status"
+    TASK_PROGRESS = "task_progress"
+    CONVERSATION_MESSAGE = "conversation_message"
+    NOTIFICATION = "notification"
+    PLAN_REVIEW = "plan_review"
+    TTS_REQUEST = "tts_request"
+
+
+# ---------------------------------------------------------------------------
+# 心跳控制帧（非 6 个业务事件）
+# ---------------------------------------------------------------------------
+# contracts/ws/events.md §2 规定「心跳：30 秒，服务端发送 ping，客户端需回复 pong」，
+# 但 §4 的 6 个业务事件不包含心跳。故心跳作为独立的运维控制帧，
+# 使用同一信封格式但不进入业务事件总表。
+
+
+class WsControlType(str, Enum):
+    """连接层控制帧类型（心跳 / 退出提示）。"""
+
+    PING = "ping"
+    PONG = "pong"
+
+
+# ---------------------------------------------------------------------------
+# 时间戳 helper
+# ---------------------------------------------------------------------------
+
+
+def utc_now_iso8601_ms() -> str:
+    """返回契约要求的 ISO 8601 时间串：``yyyy-MM-ddTHH:mm:ss.SSSZ``（UTC）。
+
+    contracts/ws/events.md §3 规定 timestamp 形如 ``2026-09-13T10:30:00.000Z``。
+    """
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
+# ---------------------------------------------------------------------------
+# 各事件 data 模型（字段逐字对齐 contracts/ws/events.md §5）
+# ---------------------------------------------------------------------------
+
+_STRICT = ConfigDict(extra="forbid")
+
+
+class PlanStep(BaseModel):
+    """plan_review.steps[] 单项 —— contracts/ws/events.md §5.5。"""
+
+    model_config = _STRICT
+
+    order: int = Field(description="步骤序号（从 1 开始）")
+    description: str = Field(description="步骤描述")
+    tool: str = Field(description="该步骤使用的工具名")
+
+
+class AgentStatusData(BaseModel):
+    """``agent_status`` 事件 data —— contracts/ws/events.md §5.1。"""
+
+    model_config = _STRICT
+
+    agent_id: int = Field(description="Agent ID")
+    agent_name: str = Field(description="Agent 名称")
+    status: AgentStatus = Field(description="状态枚举 idle/running/waiting_input/error/done")
+    task_id: Optional[int] = Field(default=None, description="当前任务 ID（idle 时为 null）")
+    message: str = Field(description="状态描述信息（显示在 UI 上）")
+
+
+class TaskProgressData(BaseModel):
+    """``task_progress`` 事件 data —— contracts/ws/events.md §5.2。"""
+
+    model_config = _STRICT
+
+    task_id: int = Field(description="任务 ID")
+    agent_id: int = Field(description="执行 Agent ID")
+    step_order: int = Field(description="当前步骤序号")
+    total_steps: int = Field(description="总步骤数")
+    progress: int = Field(ge=0, le=100, description="进度百分比，0-100")
+    step_description: str = Field(description="当前步骤描述")
+    tool_used: str = Field(description="使用的工具名")
+
+
+class ConversationMessageData(BaseModel):
+    """``conversation_message`` 事件 data —— contracts/ws/events.md §5.3。"""
+
+    model_config = _STRICT
+
+    task_id: int = Field(description="任务 ID")
+    agent_id: int = Field(description="Agent ID")
+    role: MessageRole = Field(description="消息角色 user/assistant/tool")
+    content: str = Field(description="消息正文")
+    metadata: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="附加元数据，可选；示例含 tool_name、latency_ms",
+    )
+
+
+class NotificationData(BaseModel):
+    """``notification`` 事件 data —— contracts/ws/events.md §5.4。"""
+
+    model_config = _STRICT
+
+    notification_type: str = Field(description="通知类型，如 agent_error、task_done")
+    agent_id: int = Field(description="关联 Agent ID")
+    agent_name: str = Field(description="关联 Agent 名称")
+    title: str = Field(description="通知标题")
+    content: str = Field(description="通知正文")
+    priority: NotificationPriority = Field(description="优先级 high/normal/low")
+
+
+class PlanReviewData(BaseModel):
+    """``plan_review`` 事件 data —— contracts/ws/events.md §5.5。"""
+
+    model_config = _STRICT
+
+    task_id: int = Field(description="任务 ID")
+    agent_id: int = Field(description="Agent ID")
+    steps: list[PlanStep] = Field(description="计划步骤数组")
+
+
+class TtsRequestData(BaseModel):
+    """``tts_request`` 事件 data —— contracts/ws/events.md §5.6。
+
+    字段已冻结（2026-10-05）：``agent_id`` + ``text`` + ``session_id`` 三字段最小集。
+    后续若需扩展（如 ``audio_format`` / ``priority``），在契约 §5.6 表内追加字段，
+    再同步本模型与 ``build_tts_request``。
+    """
+
+    model_config = _STRICT
+
+    agent_id: int = Field(description="关联 Agent ID（与 agent_status / notification 同族约定一致）")
+    text: str = Field(description="待播报文本（前端收到后调 POST /api/v1/voice/tts 合成并播放）")
+    session_id: str = Field(description="播报会话 ID，用于前端关联同一段播报的多次推送")
+
+
+class WsEnvelope(BaseModel):
+    """通用消息信封 —— contracts/ws/events.md §3。"""
+
+    type: str = Field(description="事件名（snake_case）")
+    timestamp: str = Field(description="ISO 8601，yyyy-MM-ddTHH:mm:ss.SSSZ")
+    data: dict[str, Any] = Field(default_factory=dict, description="事件负载")
+
+
+# ---------------------------------------------------------------------------
+# 信封构造 helper（保证字段与时间戳格式统一）
+# ---------------------------------------------------------------------------
+
+
+def _envelope(message_type: str, data: BaseModel) -> dict[str, Any]:
+    """把已校验的 data 模型包进统一信封。"""
+    return WsEnvelope(
+        type=message_type,
+        timestamp=utc_now_iso8601_ms(),
+        data=data.model_dump(exclude_none=False),
+    ).model_dump()
+
+
+def build_agent_status(
+    *,
+    agent_id: int,
+    agent_name: str,
+    status: AgentStatus,
+    task_id: Optional[int] = None,
+    message: str = "",
+) -> dict[str, Any]:
+    """构造 ``agent_status`` 消息（contracts/ws/events.md §5.1）。"""
+    return _envelope(
+        WsMessageType.AGENT_STATUS.value,
+        AgentStatusData(
+            agent_id=agent_id,
+            agent_name=agent_name,
+            status=status,
+            task_id=task_id,
+            message=message,
+        ),
+    )
+
+
+def build_task_progress(
+    *,
+    task_id: int,
+    agent_id: int,
+    step_order: int,
+    total_steps: int,
+    progress: int,
+    step_description: str,
+    tool_used: str,
+) -> dict[str, Any]:
+    """构造 ``task_progress`` 消息（contracts/ws/events.md §5.2）。"""
+    return _envelope(
+        WsMessageType.TASK_PROGRESS.value,
+        TaskProgressData(
+            task_id=task_id,
+            agent_id=agent_id,
+            step_order=step_order,
+            total_steps=total_steps,
+            progress=progress,
+            step_description=step_description,
+            tool_used=tool_used,
+        ),
+    )
+
+
+def build_conversation_message(
+    *,
+    task_id: int,
+    agent_id: int,
+    role: MessageRole,
+    content: str,
+    metadata: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """构造 ``conversation_message`` 消息（contracts/ws/events.md §5.3）。"""
+    return _envelope(
+        WsMessageType.CONVERSATION_MESSAGE.value,
+        ConversationMessageData(
+            task_id=task_id,
+            agent_id=agent_id,
+            role=role,
+            content=content,
+            metadata=metadata,
+        ),
+    )
+
+
+def build_notification(
+    *,
+    notification_type: str,
+    agent_id: int,
+    agent_name: str,
+    title: str,
+    content: str,
+    priority: NotificationPriority = "normal",
+) -> dict[str, Any]:
+    """构造 ``notification`` 消息（contracts/ws/events.md §5.4）。"""
+    return _envelope(
+        WsMessageType.NOTIFICATION.value,
+        NotificationData(
+            notification_type=notification_type,
+            agent_id=agent_id,
+            agent_name=agent_name,
+            title=title,
+            content=content,
+            priority=priority,
+        ),
+    )
+
+
+def build_plan_review(
+    *,
+    task_id: int,
+    agent_id: int,
+    steps: list[PlanStep | dict[str, Any]],
+) -> dict[str, Any]:
+    """构造 ``plan_review`` 消息（contracts/ws/events.md §5.5）。"""
+    normalized = [s if isinstance(s, PlanStep) else PlanStep(**s) for s in steps]
+    return _envelope(
+        WsMessageType.PLAN_REVIEW.value,
+        PlanReviewData(task_id=task_id, agent_id=agent_id, steps=normalized),
+    )
+
+
+def build_tts_request(
+    *,
+    agent_id: int,
+    text: str,
+    session_id: str,
+) -> dict[str, Any]:
+    """构造 ``tts_request`` 消息（contracts/ws/events.md §5.6，字段已冻结 2026-10-05）。"""
+    return _envelope(
+        WsMessageType.TTS_REQUEST.value,
+        TtsRequestData(agent_id=agent_id, text=text, session_id=session_id),
+    )
+
+
+def build_ping() -> dict[str, Any]:
+    """构造心跳 ping 控制帧（服务端 → 客户端，30s 一次）。
+
+    携带 ``interval_seconds`` 便于客户端自检，不进入业务事件总表。
+    """
+    return {
+        "type": WsControlType.PING.value,
+        "timestamp": utc_now_iso8601_ms(),
+        "data": {"interval_seconds": HEARTBEAT_INTERVAL_SECONDS},
+    }
+
+
+__all__ = [
+    "AGENT_STATUS_VALUES",
+    "AgentStatus",
+    "AgentStatusData",
+    "ConversationMessageData",
+    "HEARTBEAT_INTERVAL_SECONDS",
+    "MessageRole",
+    "NotificationData",
+    "NotificationPriority",
+    "PlanReviewData",
+    "PlanStep",
+    "RECONNECT_BACKOFF_MS",
+    "RECONNECT_MAX_RETRIES",
+    "TaskProgressData",
+    "TtsRequestData",
+    "WsControlType",
+    "WsEnvelope",
+    "WsMessageType",
+    "build_agent_status",
+    "build_conversation_message",
+    "build_notification",
+    "build_ping",
+    "build_plan_review",
+    "build_task_progress",
+    "build_tts_request",
+    "utc_now_iso8601_ms",
+]
