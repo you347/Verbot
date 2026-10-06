@@ -182,7 +182,7 @@ SELECT
   id,
   'bailian',
   '演示密钥（占位）',
-  'DEMO_ONLY_PLACEHOLDER_NOT_A_REAL_CIPHERTEXT',
+  'bgYjX3uVJaiVbYNRzTWa5CpelkTxMXIkSgBPe1Yk1Q9ylb+OepgzkQ/LVDw+hoSKZaLE9w==',
   'sk-demo-****',
   'qwen-plus',
   0

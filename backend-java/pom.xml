@@ -107,6 +107,17 @@
             <version>${mybatis-plus.version}</version>
         </dependency>
 
+        <!-- MyBatis-Plus 分页插件支撑模块：自 3.5.9 起 PaginationInnerInterceptor 从
+             mybatis-plus-extension 拆分到 mybatis-plus-jsqlparser（依赖 JSqlParser 5.x）。
+             缺少此依赖时 selectPage 不会真正分页（无分页拦截器），故显式引入；
+             版本始终与 mybatis-plus 对齐，禁止单独写死。
+             依据：https://baomidou.com/plugins/pagination/（v3.5.9 起需单独引入） -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+
         <!-- Sa-Token：用户侧认证（Authorization: Bearer <JWT>），与 X-Internal-Key 通道彻底分离 -->
         <dependency>
             <groupId>cn.dev33</groupId>
