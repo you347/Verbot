@@ -8,14 +8,14 @@ Java → Python 内部接口的请求/响应模型（入参侧）。
   - ``TaskExecuteRequest``（文档 12.1）
   - ``TaskInputRequest``（文档 12.5）
   - ``AgentConfig`` / ``SkillRef``（agent_config 完整配置）
-- ``scaffold_spec.md`` §1（数据流 Java → Python）、§3（snake_case 命名）、
-  §4（统一响应体，见 app/schemas/common.py）
+- ``doc/架构决策记录.md`` §3（数据流 Java → Python）/§7（snake_case 命名，D5）、
+  ``doc/电子规划/p1/P1落地设计.md`` §九（统一响应体，见 app/schemas/common.py）
 
 主要责任模块
 ------------
 ``app/routers/internal.py``（内部接口路由）与 ``app/core/orchestrator.py``。
 
-注意：Python 信任 Java 传入的 ``user_id``，不重复做身份认证（scaffold_spec.md §1 边界铁律 3）。
+注意：Python 信任 Java 传入的 ``user_id``，不重复做身份认证（doc/架构决策记录.md §5 边界铁律 3）。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ class AgentConfig(BaseModel):
     """Agent 完整配置 —— python-internal.yaml#AgentConfig。
 
     字段对照 ``database/schema.sql`` 的 ``agent_configs`` 表；
-    Python 对 ``agent_configs`` 只读（scaffold_spec.md §1 边界铁律 1）。
+    Python 对 ``agent_configs`` 只读（doc/架构决策记录.md §5 边界铁律 1 / §6 数据归属）。
 
     TODO(P1)：契约标注 ``agent_config`` 未逐字展开字段清单，且「Python 调用 LLM 所需
     API Key 的传递方式（明文/密文、字段名）」尚未定义，联调前必须与 Java 确认后回填契约。
@@ -75,7 +75,7 @@ class TaskExecuteRequest(BaseModel):
     P1 编码期决策（2026-10-06）：补 ``user_id`` 字段为必填。
     依据：``app/core/state.py`` 写 Redis 状态键、``app/routers/ws.py`` 推送事件、
     回调 Java 落库（``CallbackConversationRequest.user_id`` 等）均需要 user_id。
-    scaffold_spec.md §1 边界铁律 3「Python 信任 Java 传入的 user_id」也隐含 Java 必须传入。
+    doc/架构决策记录.md §5 边界铁律 3「Python 信任 Java 传入的 user_id」也隐含 Java 必须传入。
     契约 ``python-internal.yaml`` 暂未同步该字段，待 P1 联调前与 Java 校对后回填契约。
     """
 

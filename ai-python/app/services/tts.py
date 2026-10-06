@@ -1,35 +1,34 @@
 """本文件用途
 ------------
-语音合成（TTS）服务封装。
+语音合成（TTS）服务封装 —— 百炼云端通道。
 
 依据契约
 --------
-- ``scaffold_spec.md`` §8：TTS 选型 ``qwen-audio-3.1-tts-flash`` + 音色 ``longanwen_v3.1``，
-  **模型与音色必须同系列配对**，混用会返回 InvalidParameter；
-  走 dashscope **WebSocket 实时合成**（包路径 ``dashscope.audio.tts_v2``）。
-- ``ai-python/.env.example``：TTS_* 全部配置项（provider、模型、音色、格式、采样率、指令控制）。
-- ``ai-python/app/core/config.py``（已存在，禁止改写）：配置读取入口 ``settings``。
-- ``contracts/ws/events.md`` §5.6：``tts_request`` 事件（Python → Vue，可选）约定 ``session_id``。
+- ``doc/架构决策记录.md`` §2（D19 云端 TTS：model 与 voice 必须**同系列**）、
+  D31（P1 文本 → 音频整段返回）、D40（语音链路）
+- ``doc/电子规划/p1/P1落地设计.md`` §3.4（TTS 实现要点）、§9.2（错误码映射）
+- ``contracts/openapi/python-voice.yaml``（接口契约唯一真源）
+- **G0-5 报告（实测）**：正确入口是 ``dashscope.audio.http_tts.HttpSpeechSynthesizer``，
+  非流式调用返回 **``audio_url``（阿里 OSS 链接，24h 有效）**，
+  ``get_audio_data()`` 在非流式下为空——需按 URL 下载取字节；
+  ``qwen-audio-*-tts-flash`` **不能**用 ``dashscope.audio.tts.SpeechSynthesizer``
+  或 ``dashscope.audio.tts_v2.SpeechSynthesizer``（会报 SDK 内部错 / ``400 url error``）。
 
 主要责任模块
 ------------
-services 层；由 ``app/routers/voice.py`` 调用，并可能被 Agent 状态播报链路触发。
+services 层；由 ``app/routers/voice.py`` 调用（用户侧 JWT 鉴权），
+并可能被 Agent 状态播报链路触发。
 
-实现说明（P1 第四刀，2026-10-06）
---------------------------------
-1. ``synthesize`` 主入口：用 ``dashscope.audio.tts_v2.SpeechSynthesizer`` 的 ``call(text)``
-   非流式同步阻塞调用，一次性返回完整音频 bytes；用 ``asyncio.to_thread`` 包装为 async。
-2. 参数：``model=settings.bailian_tts_model``、``voice=settings.bailian_tts_voice``、
-   ``format`` 通过 ``_resolve_audio_format_enum`` 把 settings 字符串映射到 SDK 的 AudioFormat 枚举；
-   ``instruction`` 通过 ``additional_params={'instruction': ...}`` 注入（payload 优先于 settings）。
-3. **model 与 voice 必须同系列**（settings 已配对 qwen-audio-3.1-tts-flash + longanwen_v3.1）。
-4. SDK 拒收 ``additional_params`` 时降级重试（捕获 TypeError 后移除该参数再调一次）。
-5. 失败兜底：TTS 没有 local fallback（不像 ASR 有 faster-whisper），失败直接抛
-   ``ApiError(ErrorCode.INTERNAL_ERROR, ..., http_status=502)``；SDK 未安装抛 503。
-6. ``StreamingTtsSession`` 为真流式会话（边缘 API），P1 保留最小实现供 P2 与 LLM
-   边生成边合成对接（``streaming_call`` + ``streaming_complete``）。
-7. dashscope 在函数内部导入，避免未装依赖时本模块导入即失败。
-8. 不再抛 ``NotImplementedYetError``；保留 ``tts_config_snapshot()`` 自检函数。
+硬约束
+------
+- model 与 voice 取自 ``settings``，**不硬编码**；
+- 跨系列会返回 ``InvalidParameter``，本模块对其做**专门的异常转换**（可读提示，
+  而不是把百炼原始报错直接抛给前端）；
+- **绝不**生成静音 / 占位音频冒充合成结果，失败就抛 ``ApiError(50001, http 502)``。
+
+隐私约定
+--------
+日志只记录 model / voice / 文本长度 / 耗时，**绝不**记录待合成文本全文或密钥。
 """
 
 from __future__ import annotations
@@ -37,14 +36,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
+import httpx
+
 from app.core.config import settings
-from app.schemas.common import ApiError, ErrorCode
+from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 from app.schemas.voice import VoiceTtsRequest, VoiceTtsResponse
 
 logger = logging.getLogger(__name__)
+
+#: ``HttpSpeechSynthesizer.call`` 的总超时（秒）。
+TTS_CALL_TIMEOUT_SECONDS = 60.0
+
+#: 下载合成音频（OSS 链接）的建连 / 读取超时（秒）。
+TTS_DOWNLOAD_CONNECT_TIMEOUT = 5.0
+TTS_DOWNLOAD_READ_TIMEOUT = 30.0
 
 
 @dataclass
@@ -69,100 +78,82 @@ def tts_config_snapshot() -> dict[str, Any]:
     }
 
 
-def _resolve_audio_format_enum(format_str: str, sample_rate: int) -> Any:
-    """把 settings 的字符串格式 + 采样率映射到 SDK 的 ``AudioFormat`` 枚举。
+class TtsUpstreamError(ApiError):
+    """TTS 上游失败（code 50001，HTTP 502）。"""
 
-    SDK 的 ``AudioFormat`` 枚举命名约定为 ``<FORMAT>_<SR>HZ_MONO_<BITRATE_OR_BIT>``，
-    例如 ``MP3_24000HZ_MONO_256KBPS`` / ``PCM_22050HZ_MONO_16BIT``。
-    本函数仅匹配项目当前支持的 mp3/pcm/wav/opus × 24000/16000 组合；
-    找不到匹配时返回 ``None``，调用方据此跳过 format 参数让 SDK 用默认值。
+    def __init__(self, message: str, *, http_status: int = 502) -> None:
+        super().__init__(ErrorCode.INTERNAL_ERROR, message, http_status=http_status)
+
+
+def _translate_tts_error(status_code: int, code: str, message: str) -> TtsUpstreamError:
+    """把百炼 TTS 的错误响应转成可读的 ``TtsUpstreamError``。
+
+    重点：``InvalidParameter``（含 ``Engine error [411]``）表示 **model 与 voice 跨系列**，
+    给出明确的可读提示，而不是把原始报错直接甩给前端（D19 / ADR §13）。
     """
-    try:
-        from dashscope.audio.tts_v2 import AudioFormat as SdkAudioFormat  # noqa: WPS433
-    except ImportError:
-        return None
-
-    fmt_upper = format_str.upper()
-    sr = int(sample_rate)
-    candidates: list[str] = []
-    if fmt_upper == "MP3":
-        candidates = [f"MP3_{sr}HZ_MONO_256KBPS", f"MP3_{sr}HZ_MONO_128KBPS"]
-    elif fmt_upper == "PCM":
-        candidates = [f"PCM_{sr}HZ_MONO_16BIT"]
-    elif fmt_upper == "WAV":
-        candidates = [f"WAV_{sr}HZ_MONO_16BIT"]
-    elif fmt_upper == "OPUS":
-        candidates = [f"OPUS_{sr}HZ_MONO_24KBPS"]
-
-    for name in candidates:
-        if hasattr(SdkAudioFormat, name):
-            return getattr(SdkAudioFormat, name)
-    return None
-
-
-def _build_synth_kwargs(*, callback: Any, instruction: Optional[str]) -> dict[str, Any]:
-    """构造 SpeechSynthesizer 初始化参数。
-
-    Args:
-        callback: ``ResultCallback`` 子类实例。
-        instruction: 自然语言控制语速情绪；为空表示不启用。
-
-    Returns:
-        传入 ``SpeechSynthesizer(**kwargs)`` 的参数字典。
-    """
-    kwargs: dict[str, Any] = {
-        "model": settings.bailian_tts_model,
-        "voice": settings.bailian_tts_voice,
-        "callback": callback,
-    }
-    fmt_enum = _resolve_audio_format_enum(
-        settings.bailian_tts_format,
-        settings.bailian_tts_sample_rate,
-    )
-    if fmt_enum is not None:
-        kwargs["format"] = fmt_enum
-    if instruction:
-        # SDK 1.23.4+ 支持 additional_params；拒收时由调用方降级重试
-        kwargs["additional_params"] = {"instruction": instruction}
-    return kwargs
-
-
-def _instantiate_synthesizer(kwargs: dict[str, Any]) -> Any:
-    """构造 ``SpeechSynthesizer`` 实例，``additional_params`` 不被接受时降级重试。
-
-    SDK 老版本构造方法不接受 ``additional_params`` 关键字，会抛 ``TypeError``；
-    捕获后移除该参数再试一次，仅记录 warning，不阻断主流程。
-    """
-    try:
-        from dashscope.audio.tts_v2 import SpeechSynthesizer  # noqa: WPS433
-    except ImportError as exc:
-        raise ApiError(
-            ErrorCode.INTERNAL_ERROR,
-            f"dashscope SDK 未安装：{exc}",
-            http_status=503,
-        ) from exc
-
-    try:
-        return SpeechSynthesizer(**kwargs)
-    except TypeError as exc:
-        if "additional_params" not in kwargs:
-            raise
-        logger.warning(
-            "当前 dashscope SDK 不支持 additional_params，已降级移除 instruction： %s",
-            exc,
+    combined = f"{code} {message}"
+    if "InvalidParameter" in combined or "Engine error" in combined:
+        return TtsUpstreamError(
+            "TTS 模型与音色不匹配（请检查 BAILIAN_TTS_MODEL 与 BAILIAN_TTS_VOICE 是否同系列）"
+            f"：{message or code}"
         )
-        kwargs.pop("additional_params", None)
-        return SpeechSynthesizer(**kwargs)
+    return TtsUpstreamError(
+        f"dashscope TTS 上游返回异常（status={status_code} code={code}）：{message}"
+    )
+
+
+async def _download_audio(audio_url: str) -> bytes:
+    """按 G0-5 结论从 OSS 链接下载合成音频字节。
+
+    非 200 或空体 → 抛 502，**绝不**返回空 / 静音冒充成功。
+    """
+    timeout = httpx.Timeout(TTS_DOWNLOAD_READ_TIMEOUT, connect=TTS_DOWNLOAD_CONNECT_TIMEOUT)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            response = await client.get(audio_url)
+    except httpx.HTTPError as exc:
+        raise TtsUpstreamError(f"下载合成音频失败（连接异常）：{exc}") from exc
+
+    if response.status_code != 200:
+        raise TtsUpstreamError(f"下载合成音频失败，上游状态码 {response.status_code}")
+
+    audio = response.content
+    if not audio:
+        raise TtsUpstreamError("下载的合成音频为空")
+    return audio
+
+
+def _call_synthesizer(text: str, *, api_key: str, instruction: str) -> Any:
+    """同步调用 ``HttpSpeechSynthesizer.call``（供 ``asyncio.to_thread`` 包装）。
+
+    ``instruction`` 通过 kwargs 透传到请求体 ``input``（SDK 会把非 None 的 kwargs
+    合并进 ``input``）。若该模型不支持该字段，上游会返回错误，由调用方做一次
+    「去除 instruction」的重试（见 ``_synthesize_via_dashscope``）。
+    """
+    from dashscope.audio.http_tts import HttpSpeechSynthesizer  # noqa: WPS433
+
+    kwargs: dict[str, Any] = {}
+    if instruction:
+        kwargs["instruction"] = instruction
+    return HttpSpeechSynthesizer.call(
+        model=settings.bailian_tts_model,
+        text=text,
+        voice=settings.bailian_tts_voice,
+        audio_format=settings.bailian_tts_format,
+        sample_rate=settings.bailian_tts_sample_rate,
+        api_key=api_key,
+        **kwargs,
+    )
 
 
 async def _synthesize_via_dashscope(payload: VoiceTtsRequest) -> TtsResult:
-    """云端主通道：dashscope TTS 实时合成（非流式阻塞调用）。
+    """云端主通道：``dashscope.audio.http_tts.HttpSpeechSynthesizer`` 非流式合成。
 
-    实现：``SpeechSynthesizer.call(text)`` 同步阻塞返回完整音频 bytes，
-    用 ``asyncio.to_thread`` 包装为 async；callback 仅用于事件追踪与兜底音频收集。
+    流程：``call(text)`` → 校验 ``status_code`` → 取 ``audio_url`` →
+    ``httpx`` 下载 → 返回字节。全程超时保护与异常转换。
     """
     try:
-        from dashscope.audio.tts_v2 import ResultCallback  # noqa: WPS433
+        from dashscope.audio.http_tts import HttpSpeechSynthesizer  # noqa: F401,WPS433
     except ImportError as exc:
         raise ApiError(
             ErrorCode.INTERNAL_ERROR,
@@ -171,86 +162,70 @@ async def _synthesize_via_dashscope(payload: VoiceTtsRequest) -> TtsResult:
         ) from exc
 
     api_key = settings.require_dashscope_key()
-    audio_chunks: list[bytes] = []
-    error_box: dict[str, Any] = {"error": None}
+    instruction = (payload.instruction or settings.bailian_tts_instruction or "").strip()
 
-    class _Callback(ResultCallback):  # type: ignore[misc]
-        def on_open(self) -> None:
-            logger.debug("TTS WebSocket 已连接")
+    async def _invoke(with_instruction: bool) -> Any:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                _call_synthesizer,
+                payload.text,
+                api_key=api_key,
+                instruction=instruction if with_instruction else "",
+            ),
+            timeout=TTS_CALL_TIMEOUT_SECONDS,
+        )
 
-        def on_complete(self) -> None:
-            logger.debug("TTS 合成 onComplete")
-
-        def on_close(self) -> None:
-            logger.debug("TTS WebSocket 已关闭")
-
-        def on_error(self, message: str) -> None:
-            error_box["error"] = message
-            logger.warning("TTS onError: %s", message)
-
-        def on_event(self, result: Any) -> None:
-            try:
-                frame = (
-                    result.get_audio_frame()
-                    if hasattr(result, "get_audio_frame")
-                    else None
-                )
-                if frame:
-                    audio_chunks.append(frame)
-            except Exception:  # noqa: BLE001
-                logger.exception("TTS callback on_event 解析失败")
-
-        def on_data(self, data: bytes) -> None:
-            # v2 新版回调（部分 SDK 版本用 on_data 替代 on_event 出音频帧）
-            if data:
-                audio_chunks.append(data)
-
-    callback = _Callback()
-    instruction = (payload.instruction or settings.bailian_tts_instruction).strip()
-    kwargs = _build_synth_kwargs(callback=callback, instruction=instruction)
-
-    def _run_sync() -> bytes:
-        synthesizer = _instantiate_synthesizer(kwargs)
-        # call() 阻塞返回完整音频 bytes（None 表示无音频）
-        return synthesizer.call(payload.text) or b""
-
+    started = time.monotonic()
     try:
-        result_bytes = await asyncio.to_thread(_run_sync)
+        result = await _invoke(with_instruction=True)
+    except asyncio.TimeoutError as exc:
+        raise TtsUpstreamError("dashscope TTS 调用超时") from exc
     except ApiError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise ApiError(
-            ErrorCode.INTERNAL_ERROR,
-            f"dashscope TTS 调用失败：{exc}",
-            http_status=502,
-        ) from exc
+        raise TtsUpstreamError(f"dashscope TTS 调用失败：{exc}") from exc
 
-    # 优先用 call() 返回的 bytes；为空则用 callback 收集的 chunks
-    if not result_bytes and audio_chunks:
-        result_bytes = b"".join(audio_chunks)
+    # instruction 不被当前模型接受时（上游 400），去掉后重试一次并忽略该参数。
+    status_code = int(getattr(result, "status_code", 0) or 0)
+    if status_code != 200 and instruction:
+        logger.warning(
+            "TTS 携带 instruction 失败（status=%s），去除 instruction 重试一次",
+            status_code,
+        )
+        try:
+            result = await _invoke(with_instruction=False)
+        except asyncio.TimeoutError as exc:
+            raise TtsUpstreamError("dashscope TTS 调用超时") from exc
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise TtsUpstreamError(f"dashscope TTS 调用失败：{exc}") from exc
+        status_code = int(getattr(result, "status_code", 0) or 0)
 
-    if error_box["error"] is not None:
-        raise ApiError(
-            ErrorCode.INTERNAL_ERROR,
-            f"dashscope TTS 回调报错：{error_box['error']}",
-            http_status=502,
+    if status_code != 200:
+        raise _translate_tts_error(
+            status_code,
+            str(getattr(result, "code", "") or ""),
+            str(getattr(result, "message", "") or ""),
         )
 
-    if not result_bytes:
-        raise ApiError(
-            ErrorCode.INTERNAL_ERROR,
-            "dashscope TTS 未返回音频数据",
-            http_status=502,
-        )
+    audio_url = getattr(result, "audio_url", None)
+    if not audio_url:
+        raise TtsUpstreamError("dashscope TTS 未返回音频链接（audio_url 为空）")
 
+    audio = await _download_audio(str(audio_url))
+    elapsed = time.monotonic() - started
     logger.info(
-        "TTS 合成成功：model=%s voice=%s audio_bytes=%d",
+        "TTS 合成完成：model=%s voice=%s format=%s sample_rate=%s audio_bytes=%d elapsed=%.2fs",
         settings.bailian_tts_model,
         settings.bailian_tts_voice,
-        len(result_bytes),
+        settings.bailian_tts_format,
+        settings.bailian_tts_sample_rate,
+        len(audio),
+        elapsed,
     )
     return TtsResult(
-        audio=result_bytes,
+        audio=audio,
         audio_format=settings.bailian_tts_format,
         sample_rate=settings.bailian_tts_sample_rate,
         session_id=payload.session_id,
@@ -258,11 +233,10 @@ async def _synthesize_via_dashscope(payload: VoiceTtsRequest) -> TtsResult:
 
 
 class StreamingTtsSession:
-    """dashscope 实时合成会话（边缘 API）。
+    """P2 实时流式合成会话（**骨架，本任务不实现**）。
 
-    生命周期：``open()`` → 多次 ``push_text()`` → ``finish()``。
-    内部维护一个 ``SpeechSynthesizer`` 实例 + 结果收集 callback。
-    P1 边缘 API：本类为后续 P2 与 LLM 边生成边合成对接预留，本刀不深度联调。
+    TODO(P2)：依据 ADR D31，P1 采用整段合成后一次性返回音频；
+    「边合成边播」的流式形态推迟到 P2，本类仅保留接口占位。
     """
 
     def __init__(
@@ -273,116 +247,22 @@ class StreamingTtsSession:
     ) -> None:
         self.session_id = session_id
         self.instruction = instruction
-        self._synthesizer: Any = None
-        self._closed = False
-        self._audio_chunks: list[bytes] = []
-        self._error: Optional[str] = None
 
     async def open(self) -> None:
-        """建立与 dashscope 的实时合成 WebSocket 会话。"""
-        if self._closed:
-            raise ApiError(ErrorCode.PARAM_INVALID, "TTS 会话已关闭", http_status=400)
+        """TODO(P2)：建立流式合成会话（ADR D31，P1 不做）。"""
+        raise NotImplementedYetError("TTS 流式会话属 P2（ADR D31）")
 
-        try:
-            from dashscope.audio.tts_v2 import ResultCallback  # noqa: WPS433
-        except ImportError as exc:
-            raise ApiError(
-                ErrorCode.INTERNAL_ERROR,
-                f"dashscope SDK 未安装：{exc}",
-                http_status=503,
-            ) from exc
-
-        settings.require_dashscope_key()
-        outer = self
-
-        class _Callback(ResultCallback):  # type: ignore[misc]
-            def on_open(self) -> None:
-                logger.debug("TTS streaming WebSocket 已连接")
-
-            def on_complete(self) -> None:
-                logger.debug("TTS streaming 合成完成")
-
-            def on_close(self) -> None:
-                logger.debug("TTS streaming WebSocket 已关闭")
-
-            def on_error(self, message: str) -> None:
-                outer._error = message
-                logger.warning("TTS streaming onError: %s", message)
-
-            def on_event(self, result: Any) -> None:
-                try:
-                    frame = (
-                        result.get_audio_frame()
-                        if hasattr(result, "get_audio_frame")
-                        else None
-                    )
-                    if frame:
-                        outer._audio_chunks.append(frame)
-                except Exception:  # noqa: BLE001
-                    logger.exception("TTS streaming on_event 解析失败")
-
-            def on_data(self, data: bytes) -> None:
-                if data:
-                    outer._audio_chunks.append(data)
-
-        instruction = (self.instruction or settings.bailian_tts_instruction).strip()
-        kwargs = _build_synth_kwargs(callback=_Callback(), instruction=instruction)
-        # SpeechSynthesizer 实例化本身不会立即建连，调用 streaming_call/call 时才握手
-        self._synthesizer = _instantiate_synthesizer(kwargs)
-
-    async def push_text(self, text_chunk: str) -> None:
-        """流式追加文本片段。"""
-        if self._synthesizer is None or self._closed:
-            raise ApiError(
-                ErrorCode.PARAM_INVALID,
-                "TTS 会话未开启或已关闭",
-                http_status=400,
-            )
-        # streaming_call 同步入队，用 to_thread 避免阻塞事件循环
-        await asyncio.to_thread(self._synthesizer.streaming_call, text_chunk)
+    async def push_text(self, text_chunk: str) -> None:  # noqa: ARG002
+        """TODO(P2)：流式追加文本片段（ADR D31，P1 不做）。"""
+        raise NotImplementedYetError("TTS 流式会话属 P2（ADR D31）")
 
     async def finish(self) -> TtsResult:
-        """结束文本上行并返回完整音频。"""
-        if self._synthesizer is None:
-            raise ApiError(
-                ErrorCode.PARAM_INVALID,
-                "TTS 会话未开启",
-                http_status=400,
-            )
-        await asyncio.to_thread(self._synthesizer.streaming_complete)
-        self._closed = True
-
-        if self._error is not None:
-            raise ApiError(
-                ErrorCode.INTERNAL_ERROR,
-                f"dashscope TTS 流式回调报错：{self._error}",
-                http_status=502,
-            )
-
-        audio = b"".join(self._audio_chunks)
-        if not audio:
-            raise ApiError(
-                ErrorCode.INTERNAL_ERROR,
-                "dashscope TTS 流式未返回音频数据",
-                http_status=502,
-            )
-        return TtsResult(
-            audio=audio,
-            audio_format=settings.bailian_tts_format,
-            sample_rate=settings.bailian_tts_sample_rate,
-            session_id=self.session_id,
-        )
+        """TODO(P2)：结束文本上行并返回音频（ADR D31，P1 不做）。"""
+        raise NotImplementedYetError("TTS 流式会话属 P2（ADR D31）")
 
     async def close(self) -> None:
-        """关闭会话（幂等）。"""
-        if self._closed:
-            return
-        self._closed = True
-        if self._synthesizer is not None:
-            try:
-                await asyncio.to_thread(self._synthesizer.streaming_cancel)
-            except Exception:  # noqa: BLE001
-                logger.debug("TTS 会话 close 异常（已忽略）")
+        """TODO(P2)：关闭会话（幂等，ADR D31，P1 不做）。"""
+        return None
 
 
 async def synthesize(payload: VoiceTtsRequest) -> VoiceTtsResponse:
@@ -402,10 +282,10 @@ async def synthesize(payload: VoiceTtsRequest) -> VoiceTtsResponse:
         settings.tts_provider,
         settings.bailian_tts_model,
         settings.bailian_tts_voice,
-        len(payload.text),
+        len(payload.text or ""),
     )
 
-    if not payload.text.strip():
+    if not payload.text or not payload.text.strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "待合成文本不能为空", http_status=400)
 
     result = await _synthesize_via_dashscope(payload)
@@ -422,6 +302,7 @@ async def synthesize(payload: VoiceTtsRequest) -> VoiceTtsResponse:
 __all__ = [
     "StreamingTtsSession",
     "TtsResult",
+    "TtsUpstreamError",
     "synthesize",
     "tts_config_snapshot",
 ]

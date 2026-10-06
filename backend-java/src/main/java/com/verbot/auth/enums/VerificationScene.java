@@ -8,7 +8,7 @@ import com.verbot.common.exception.BusinessException;
  *
  * <p>用途：对应 {@code verification_codes.scene} 列与 send-code 请求体的 {@code type} 字段。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §5 认证流程}（取值已冻结）、
+ * <p>依据契约：{@code doc/架构决策记录.md §十五 第 8 条}（取值已冻结）、
  * {@code database/schema.sql} verification_codes.scene 列注释、
  * {@code contracts/openapi/java-api.yaml} → {@code SendCodeRequest.type}。</p>
  *

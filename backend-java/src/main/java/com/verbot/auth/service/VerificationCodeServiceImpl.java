@@ -22,11 +22,11 @@ import java.time.LocalDateTime;
 /**
  * 验证码服务实现。
  *
- * <p>用途：完整实现验证码的签发与校验规则（scaffold_spec.md §5）。
+ * <p>用途：完整实现验证码的签发与校验规则（doc/架构决策记录.md §十五 第 8 条）。
  * 已实现部分：格式校验、发送间隔限制、6 位码生成、SHA-256 摘要入库、过期/次数/摘要校验。</p>
  *
- * <p>待实现部分（TODO(P1)）：短信与邮箱的实际投递渠道（阿里云百炼 / 短信服务），
- * 该方法已把验证码生成并入库，仅缺少「把明文送达用户」这一外部集成。</p>
+ * <p>投递通道：由 {@link VerificationCodeSender} 完成（P1 邮箱；短信属 P3）。本类仅负责
+ * 调用投递通道，渠道实现与安全约束分离。</p>
  *
  * <p>安全：日志不打印验证码明文；target 仅以掩码形式记录。</p>
  */
@@ -54,13 +54,20 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
 
     private final VerificationCodeMapper verificationCodeMapper;
 
-    public VerificationCodeServiceImpl(VerificationCodeMapper verificationCodeMapper) {
+    /** 验证码投递通道（P1=邮箱；短信属 P3）。新增依赖，不改变既有校验逻辑。 */
+    private final VerificationCodeSender verificationCodeSender;
+
+    public VerificationCodeServiceImpl(VerificationCodeMapper verificationCodeMapper,
+                                       VerificationCodeSender verificationCodeSender) {
         this.verificationCodeMapper = verificationCodeMapper;
+        this.verificationCodeSender = verificationCodeSender;
     }
 
     @Override
     public void sendCode(String target, VerificationScene scene, String areaCode, String sendIp) {
         verifyTargetFormat(target);
+        // 通道可用性前置校验：PHONE 分支在此直接返回明确「P3 未实现」提示，避免无意义入库
+        verificationCodeSender.ensureSupported(TargetType.detect(target));
         LocalDateTime now = LocalDateTime.now();
         ensureSendInterval(target, scene, now);
 
@@ -77,9 +84,10 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         entity.setSendIp(sendIp);
         verificationCodeMapper.insert(entity);
 
-        // TODO(P1): 接入实际发送渠道（短信 / 邮箱）后，把 code 明文投递给用户。
-        //           在此之前，验证码已生成入库，但无法送达用户，属预期中的未完成项。
-        log.info("验证码已生成并入库: scene={} target={} areaCode={}（发送渠道待接入，日志不打印验证码）",
+        // 接入实际发送渠道：P1 邮箱（D38）；短信通道属 P3，见 SmtpVerificationCodeSender。
+        // 日志不打印验证码明文，收件地址由发送实现做掩码。
+        verificationCodeSender.send(target, code, scene);
+        log.info("验证码已生成并入库: scene={} target={} areaCode={}（日志不打印验证码）",
                 scene.getValue(), maskTarget(target), areaCode == null ? "+86" : areaCode);
     }
 

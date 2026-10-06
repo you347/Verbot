@@ -12,7 +12,7 @@ import com.verbot.auth.entity.User;
  * 无需在接口上再加 {@code @Mapper}。继承 {@link BaseMapper} 即获得参数化 CRUD 能力，
  * 复杂查询在对应模块用 Wrapper 或 XML 实现（禁止字符串拼接 SQL）。</p>
  *
- * <p>安全约束：所有查询必须带 user_id 条件做多用户隔离（scaffold_spec.md §10.4）。</p>
+ * <p>安全约束：所有查询必须带 user_id 条件做多用户隔离（doc/安全沙箱设计.md §六 多用户数据隔离）。</p>
  */
 public interface UserMapper extends BaseMapper<User> {
 }

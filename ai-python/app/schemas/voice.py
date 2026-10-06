@@ -4,10 +4,10 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §8 模型与语音：ASR ``qwen-audio-3.1-asr-flash-streaming``（WebSocket 实时流式，走
+- ``doc/架构决策记录.md``
+  - §2 技术栈（D18/D19）：ASR ``qwen-audio-3.1-asr-flash-streaming``（WebSocket 实时流式，走
     dashscope SDK）、TTS ``qwen-audio-3.1-tts-flash`` + 音色 ``longanwen_v3.1``
-  - §9 Voice 页面：按键说话、波形、识别文本、播报开关、模式切换
+- ``doc/电子规划/p1/P1落地设计.md`` §三（语音链路，D31/D37）与 §八（Voice.vue 前端）
 - ``contracts/mqtt/topics.md`` §3.1 / §3.3（音频块 ``format`` 约定：``pcm_16bit_16khz_mono``）
 
 主要责任模块
@@ -15,7 +15,7 @@
 ``app/routers/voice.py``（路由）与 ``app/services/asr.py`` / ``app/services/tts.py``（实现）。
 
 TODO(P1)：``contracts/openapi/`` 目前未定义语音接口（ASR/TTS）的路径与鉴权通道，
-          Java ↔ Python 的数据流（scaffold_spec.md §1）也未说明音频如何抵达 Python。
+          Java ↔ Python 的数据流（doc/架构决策记录.md §3）也未说明音频如何抵达 Python。
           本组模型为骨架期的最小入参约定，联调前必须与 Java / 前端确认后回填契约，
           并同步修正 ``app/routers/voice.py`` 的路径与鉴权。
 """

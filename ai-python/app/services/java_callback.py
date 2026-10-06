@@ -13,8 +13,8 @@ Python → Java 回调客户端：把 Agent 运行时产生的业务数据经
   - ``POST /api/v1/callback/notifications``           写 notifications
   - ``POST /api/v1/callback/memories``                写 global_memories
   - securityScheme ``internalKey``：请求头 ``X-Internal-Key``
-- ``scaffold_spec.md`` §1（边界铁律 1：业务表只有 Java 能写）、§10.1（密钥只从环境变量读）、
-  §10.8（日志不打印密钥明文）
+- ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写）/§8（D1 内部回调）、
+  ``doc/安全沙箱设计.md`` §五（密钥只从环境变量读）与 §八（日志不打印密钥明文）
 
 主要责任模块
 ------------
@@ -109,7 +109,7 @@ class JavaCallbackClient:
     ) -> dict[str, Any]:
         """发送一次回调请求并返回 Java 的统一响应体。
 
-        失败时抛出 ``ApiError``；异常信息中不包含密钥与请求头细节（scaffold_spec.md §10.7/§10.8）。
+        失败时抛出 ``ApiError``；异常信息中不包含密钥与请求头细节（doc/安全沙箱设计.md §八）。
         """
         client = self._ensure_client()
         try:

@@ -12,7 +12,7 @@ import tools.jackson.databind.PropertyNamingStrategies;
  * <p>用途：Java 实体/DTO 字段一律保持 camelCase（硬约束），对外 JSON 由 Jackson
  * 全局映射为 snake_case（如类内 {@code agentId} → 对外 {@code agent_id}）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §3 命名规范}、
+ * <p>依据契约：{@code doc/架构决策记录.md §七（D5）}、
  * {@code contracts/openapi/java-api.yaml} 文档 1.6 字段命名约定。</p>
  *
  * <p>版本背景：Spring Boot 4 默认使用 <b>Jackson 3</b>（包名 {@code tools.jackson.*}），

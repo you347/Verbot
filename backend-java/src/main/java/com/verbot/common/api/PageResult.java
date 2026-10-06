@@ -6,7 +6,7 @@ import java.util.List;
  * 统一分页结构。
  *
  * <p>用途：分页接口的 {@code data} 统一为
- * {@code { "records": [], "total": 0, "page": 1, "size": 20 }}（scaffold_spec.md §4）。</p>
+ * {@code { "records": [], "total": 0, "page": 1, "size": 20 }}（doc/电子规划/p1/P1落地设计.md §九）。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 文档 1.4「分页响应」。</p>
  *

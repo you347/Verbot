@@ -11,7 +11,7 @@ import jakarta.validation.constraints.Size;
  * <p>用途：{@code POST /api/v1/auth/register} 的入参。手机号与验证码必填，邮箱可选。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} → {@code components.schemas.RegisterRequest}；
- * {@code scaffold_spec.md §5}（注册必填 username + password + phone + phone_code）。</p>
+ * {@code doc/架构决策记录.md §十五 第 8 条}（注册必填 username + password + phone + phone_code）。</p>
  *
  * <p>命名说明：Java 字段 camelCase，对外 snake_case（{@code phone_code} 等）。</p>
  */

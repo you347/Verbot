@@ -4,10 +4,10 @@
 
 依据契约
 --------
-- ``scaffold_spec.md`` §10「安全基线」
-  - §10.6：**P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」**
-  - §10.3：SQL/文件操作须参数化、最小权限
-  - §10.7：统一异常处理，不把堆栈/密钥回显给客户端
+- ``doc/安全沙箱设计.md`` §二（两层隔离）/§三（L1 白名单拦截）
+  - §3.4 工具门禁：**P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」**（ADR D15）
+  - §3.1/§3.2 文件路径白名单：SQL/文件操作须参数化、最小权限
+  - §八 安全审计日志：统一异常处理，不把堆栈/密钥回显给客户端
 - ``ai-python/app/core/config.py``（已存在，禁止改写）：
   ``settings.sandbox_enabled``（P2 启用）、``settings.sandbox_output_path``（产出落盘目录，白名单必填项）
 - ``database/schema.sql`` 表 4 ``agent_configs.workspace_path``：工作区路径（文件操作白名单）
@@ -33,11 +33,11 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from app.core.config import settings
-from app.schemas.common import PHASE_GATE_MESSAGE, ApiError, ErrorCode
+from app.schemas.common import PHASE_GATE_MESSAGE, ApiError, ErrorCode, FileTypeBlockedError
 
 logger = logging.getLogger(__name__)
 
-#: P0/P1 阶段禁用、计划 P2 开放的高危工具（scaffold_spec.md §10.6）
+#: P0/P1 阶段禁用、计划 P2 开放的高危工具（doc/安全沙箱设计.md §3.4，ADR D15）
 PHASE_BLOCKED_TOOLS: frozenset[str] = frozenset({"shell_exec", "code_exec"})
 
 #: 各被禁工具的开放阶段说明
@@ -100,14 +100,21 @@ def guard_tools(tool_names: Iterable[str]) -> None:
 
 
 def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
-    """返回默认允许读写的根目录列表。
+    """返回默认允许读写的根目录列表（doc/安全沙箱设计.md §3.1「三处根，不多不少」）。
 
-    - 产出落盘目录：``settings.sandbox_output_path``（scaffold_spec.md §10.6 / .env.example）
-    - Agent 工作区：``workspace_path``（``agent_configs.workspace_path``）
+    - 根 #3 产出落盘目录：``settings.sandbox_output_path``
+    - 根 #1 Agent 工作区：``workspace_path``（``agent_configs.workspace_path``）
+    - 根 #2 临时目录：``settings.sandbox_temp_path``（``%TEMP%/verbot/``，P1 补齐）
+
+    说明：本函数【只返回路径】，不创建目录（安全策略：创建时机由实际写入方决定，
+    且只允许创建 ``sandbox_temp_path`` 自身及其子目录，见 file_write）。
     """
     roots: list[Path] = [settings.sandbox_output_path]
     if workspace_path:
         roots.append(Path(workspace_path))
+    temp_root = settings.sandbox_temp_path
+    if temp_root not in [Path(r).expanduser().resolve(strict=False) for r in roots]:
+        roots.append(temp_root)
     return roots
 
 
@@ -167,12 +174,76 @@ def resolve_safe_path(
     return resolved
 
 
+# ---------------------------------------------------------------------------
+# L1 维度 2：文件类型黑名单（D32 / 安全沙箱设计 §三 维度 2）
+# ---------------------------------------------------------------------------
+
+
+def assert_file_type_allowed(path: str | Path, *, mode: str = "read") -> None:
+    """按扩展名做文件类型黑名单校验（大小写不敏感，Windows 下 ``.EXE`` 等价 ``.exe``）。
+
+    Args:
+        path: 目标文件路径。
+        mode: ``"read"`` 或 ``"write"``，仅用于生成不同的提示语。
+
+    Raises:
+        FileTypeBlockedError: 扩展名命中 ``settings.file_type_blocklist_set``（40301 / 403）。
+    """
+    extension = Path(path).suffix.lower()
+    if extension and extension in settings.file_type_blocklist_set:
+        logger.warning("拦截黑名单文件类型：%s（mode=%s）", extension, mode)
+        raise FileTypeBlockedError(extension, mode=mode)
+
+
+# ---------------------------------------------------------------------------
+# L1 维度 3：文件大小上限（D28：单文件 100MB，不按类型放宽）
+# ---------------------------------------------------------------------------
+
+
+def assert_file_size_allowed(path: str | Path, *, max_mb: Optional[int] = None) -> None:
+    """在读取【之前】用 ``os.path.getsize()`` 校验单文件大小，超限即拒绝。
+
+    必须先判大小再读内容：读一个 2GB 文件会直接把进程内存打爆（卡内已知陷阱第 8 条）。
+
+    Args:
+        path: 目标文件路径（应已存在）。
+        max_mb: 覆盖默认上限（MB）；默认取 ``settings.file_read_max_mb``。
+
+    Raises:
+        ApiError: 超限，``PARAM_INVALID``(40001) + HTTP 413，message 说明具体上限。
+    """
+    limit_mb = settings.file_read_max_mb if max_mb is None else max_mb
+    limit_bytes = limit_mb * 1024 * 1024
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        logger.warning("无法获取文件大小：%s", exc)
+        raise ApiError(ErrorCode.NOT_FOUND, "资源不存在", http_status=404) from exc
+    if size > limit_bytes:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"文件大小超过上限 {limit_mb}MB",
+            http_status=413,
+        )
+
+
 def sandbox_config_snapshot() -> dict:
-    """导出沙箱相关配置快照（不含密钥），用于日志与自检。"""
+    """导出沙箱相关配置快照（不含密钥），用于日志与自检。
+
+    只增字段、不删既有字段（``tests/test_health.py`` 可能断言既有键）。
+    """
     return {
         "sandbox_enabled": settings.sandbox_enabled,
         "sandbox_output_dir": str(settings.sandbox_output_path),
+        "sandbox_temp_dir": str(settings.sandbox_temp_path),
         "blocked_tools": sorted(PHASE_BLOCKED_TOOLS),
+        # L1 新增维度（只增不删）
+        "file_type_blocklist": sorted(settings.file_type_blocklist_set),
+        "file_read_max_mb": settings.file_read_max_mb,
+        "file_read_max_chars": settings.file_read_max_chars,
+        "tool_rate_limit_per_min": settings.tool_rate_limit_per_min,
+        "web_scrape_allowed_domain_count": len(settings.web_scrape_allowed_domain_list),
+        "web_scrape_allowed_ports": sorted(settings.web_scrape_allowed_port_set),
     }
 
 
@@ -181,6 +252,8 @@ __all__ = [
     "PHASE_BLOCKED_TOOLS",
     "PathNotAllowedError",
     "ToolBlockedError",
+    "assert_file_size_allowed",
+    "assert_file_type_allowed",
     "default_allowed_roots",
     "guard_tool_call",
     "guard_tools",

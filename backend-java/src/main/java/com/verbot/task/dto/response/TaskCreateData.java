@@ -1,0 +1,48 @@
+package com.verbot.task.dto.response;
+
+import java.time.LocalDateTime;
+
+/**
+ * 创建任务响应 data，对应 {@code java-api.yaml#TaskCreateData}（文档 7.1）。
+ */
+public class TaskCreateData {
+
+    private Long taskId;
+
+    private String status;
+
+    private LocalDateTime createdAt;
+
+    public TaskCreateData() {
+    }
+
+    public TaskCreateData(Long taskId, String status, LocalDateTime createdAt) {
+        this.taskId = taskId;
+        this.status = status;
+        this.createdAt = createdAt;
+    }
+
+    public Long getTaskId() {
+        return taskId;
+    }
+
+    public void setTaskId(Long taskId) {
+        this.taskId = taskId;
+    }
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public void setCreatedAt(LocalDateTime createdAt) {
+        this.createdAt = createdAt;
+    }
+}

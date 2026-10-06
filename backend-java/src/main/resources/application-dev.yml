@@ -12,7 +12,7 @@
 spring:
   datasource:
     # 本地 MySQL（Docker：container=verbot-mysql，库=verbot）
-    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/verbot?useUnicode=true&characterEncoding=utf8mb4&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/verbot?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
     username: ${MYSQL_USERNAME:root}
     # 本地开发默认密码，与 scripts/docker-compose.yml 的 MYSQL_ROOT_PASSWORD 一致；生产务必覆盖
     password: ${MYSQL_PASSWORD:verbot123}
@@ -28,6 +28,15 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+
+  # ---------------------------------------------------------------------------
+  # 邮箱 SMTP（开发）。授权码/账号一律从环境变量读；本机可用既有 QQ_Mail 作授权码回退。
+  # ---------------------------------------------------------------------------
+  mail:
+    host: ${VERBOT_MAIL_HOST:smtp.qq.com}
+    port: ${VERBOT_MAIL_PORT:465}
+    username: ${VERBOT_MAIL_USERNAME:}
+    password: ${VERBOT_MAIL_AUTH_CODE:${QQ_Mail:}}
 
 # 开发期打印 MyBatis-Plus SQL（含参数），便于排查；生产必须关闭
 mybatis-plus:

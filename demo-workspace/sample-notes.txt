@@ -1,0 +1,5 @@
+Verbot P1 Demo Workspace - sample notes
+=======================================
+This is a harmless placeholder text file used as a demo fixture.
+It exercises the file_read TXT branch and the file_search listing.
+No real personal data is contained here.

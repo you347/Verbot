@@ -17,38 +17,69 @@ import com.verbot.auth.mapper.UserMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 
+import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.stp.StpUtil;
+
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDateTime;
+
 /**
- * 认证服务实现（骨架）。
+ * 认证服务实现。
  *
- * <p>用途：实现 {@link AuthService}。已可运行的方法为 {@link #sendCode} 与 {@link #checkPhone}；
- * 其余方法为 P0 骨架，方法体标有 TODO(P1) 并抛出统一业务异常（50001 + TODO 文案），
- * 未返回任何伪造的 Token 或用户数据。</p>
+ * <p>用途：实现 {@link AuthService} 的全部 9 个接口。已实现：{@link #sendCode}、{@link #checkPhone}、
+ * {@link #register}、{@link #login}、{@link #refreshToken}、{@link #changePassword}、
+ * {@link #resetPassword}、{@link #bindEmail}、{@link #deleteAccount}。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §5 认证流程}、
+ * <p>依据契约：{@code doc/架构决策记录.md §十五 第 8 条}、
  * {@code contracts/openapi/java-api.yaml} 第二节（tag: auth）。</p>
  *
- * <p>实现依赖提示（供 P1 接手）：</p>
+ * <p>实现要点：</p>
  * <ul>
- *   <li>密码：注入 {@code BCryptPasswordEncoder}（见 CryptoConfig）；</li>
- *   <li>Token：使用 Sa-Token（{@code StpUtil.login(userId)} / {@code StpUtil.getTokenValue()} /
+ *   <li>密码：{@code BCryptPasswordEncoder(cost=10)}（见 {@code CryptoConfig}）；</li>
+ *   <li>Token：Sa-Token（{@code StpUtil.login(userId)} / {@code StpUtil.getTokenValue()} /
  *       {@code StpUtil.getTokenTimeout()}），有效期 7200 秒；</li>
- *   <li>验证码：调用 {@link VerificationCodeService#verifyCode}；</li>
- *   <li>多用户隔离：所有查询必须带 user_id 条件（scaffold_spec.md §10.4）。</li>
+ *   <li>验证码：调用 {@link VerificationCodeService#verifyCode} 一次性核销（成功即作废，失败累计）；</li>
+ *   <li>多用户隔离：账号态接口（refresh/password/bind-email/account）一律从 Sa-Token 当前登录态
+ *       取 userId，并以 {@code id = userId AND is_deleted = 0} 过滤
+ *       （见 doc/安全沙箱设计.md §六 多用户数据隔离）。</li>
  * </ul>
+ *
+ * <p>安全说明：不返回伪造 Token；错误码仅复用冻结的 {@link ResultCode}，未新增码值。</p>
  */
 @Service
 public class AuthServiceImpl implements AuthService {
+
+    /** Token 有效期（秒），与契约 java-api.yaml（expires_in = 7200）及 sa-token.timeout 一致。 */
+    private static final int TOKEN_TIMEOUT_SECONDS = 7200;
+
+    /** 手机号默认国际区号（注册请求体不含区号，按 schema 默认 +86）。 */
+    private static final String DEFAULT_AREA_CODE = "+86";
+
+    /** 登录方式：账号 + 密码。 */
+    private static final String METHOD_PASSWORD = "password";
+
+    /** 登录方式：手机号 + 验证码。 */
+    private static final String METHOD_PHONE = "phone";
+
+    /** 登录方式：邮箱 + 验证码。 */
+    private static final String METHOD_EMAIL = "email";
 
     private final VerificationCodeService verificationCodeService;
 
     private final UserMapper userMapper;
 
-    public AuthServiceImpl(VerificationCodeService verificationCodeService, UserMapper userMapper) {
+    private final BCryptPasswordEncoder passwordEncoder;
+
+    public AuthServiceImpl(VerificationCodeService verificationCodeService,
+                           UserMapper userMapper,
+                           BCryptPasswordEncoder passwordEncoder) {
         this.verificationCodeService = verificationCodeService;
         this.userMapper = userMapper;
+        this.passwordEncoder = passwordEncoder;
     }
 
     @Override
@@ -71,57 +102,254 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @Transactional
     public RegisterData register(RegisterRequest request) {
-        // TODO(P1): 支持手机号+区号拼接（area_code）与 username/phone/email 唯一性预检，
-        //  TODO(P1): 校验 phone_code（scene=register），BCrypt 加密后写入 users，
-        //  TODO(P1): 置 phone_verified_at 与可选 email/email_verified_at，随后签发 JWT。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 注册流程待实现（BCrypt 加密 + 验证码核销 + 唯一性校验 + JWT 签发）");
+        String username = request.getUsername();
+        String phone = request.getPhone();
+        String email = request.getEmail();
+
+        // 1. 唯一性预检（先于验证码核销，避免用户改名字/换号时白白浪费验证码）。
+        //    唯一索引含软删记录，故此处不加 is_deleted 过滤。
+        ensureUsernameAvailable(username);
+        ensurePhoneAvailable(phone);
+        if (StringUtils.hasText(email)) {
+            ensureEmailAvailable(email);
+        }
+
+        // 2. 核销手机验证码（scene=register），一次性使用
+        verificationCodeService.verifyCode(phone, VerificationScene.REGISTER, request.getPhoneCode());
+
+        // 3. 落库：密码只存 BCrypt 哈希；注册以手机验证为准，邮箱此环节未经验证
+        User user = new User();
+        user.setUsername(username);
+        user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+        user.setPhone(phone);
+        user.setPhoneCode(DEFAULT_AREA_CODE);
+        user.setPhoneVerifiedAt(LocalDateTime.now());
+        if (StringUtils.hasText(email)) {
+            user.setEmail(email);
+        }
+        user.setStatus(1);
+        user.setIsDeleted(false);
+        userMapper.insert(user);
+
+        // 4. 签发 Token（Sa-Token，7200 秒）
+        Long userId = user.getId();
+        StpUtil.login(userId);
+        return new RegisterData(userId, username, phone, StpUtil.getTokenValue(), resolveExpiresIn());
     }
 
     @Override
+    @Transactional
     public LoginData login(LoginRequest request) {
-        // TODO(P1): 按 method 分派：password 校验密码、phone/email 核销验证码，
-        //  TODO(P1): 校验账号状态（status=1、is_deleted=false），更新 last_login_at，签发 JWT。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 登录流程待实现（三种方式分派 + JWT 签发）");
+        String method = request.getMethod();
+        if (!StringUtils.hasText(method)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "登录方式(method)不能为空");
+        }
+
+        User user = switch (method) {
+            case METHOD_PASSWORD -> loginByPassword(request);
+            case METHOD_PHONE -> loginByPhone(request);
+            case METHOD_EMAIL -> loginByEmail(request);
+            default -> throw new BusinessException(ResultCode.PARAM_INVALID, "不支持的登录方式(method): " + method);
+        };
+
+        // 账号状态校验（禁用账号不可登录）
+        if (user.getStatus() == null || user.getStatus() != 1) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "账号已被禁用");
+        }
+
+        // 更新最后登录时间（带 user_id 隔离条件）
+        userMapper.update(null, Wrappers.<User>lambdaUpdate()
+                .eq(User::getId, user.getId())
+                .eq(User::getIsDeleted, false)
+                .set(User::getLastLoginAt, LocalDateTime.now()));
+
+        StpUtil.login(user.getId());
+        String token = StpUtil.getTokenValue();
+        boolean hasEmail = StringUtils.hasText(user.getEmail());
+        return new LoginData(user.getId(), user.getUsername(), user.getPhone(),
+                user.getEmail(), hasEmail, token, resolveExpiresIn());
     }
 
     @Override
     public TokenData refreshToken() {
-        // TODO(P1): 基于当前登录态（StpUtil.getLoginId()）重新签发 Token，
-        //  TODO(P1): expires_in 返回 Sa-Token 剩余有效期或配置值（7200 秒）。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 刷新 Token 待实现");
+        long userId = requireLoginUserId();
+        // 重新签发以换取新 Token（旧 Token 在有效期内仍可继续使用）
+        StpUtil.login(userId);
+        return new TokenData(StpUtil.getTokenValue(), resolveExpiresIn());
     }
 
     @Override
     public void changePassword(ChangePasswordRequest request) {
-        // TODO(P1): 取当前登录用户 -> 校验旧密码 -> BCrypt 加密新密码 -> 更新 password_hash。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 修改密码待实现（需旧密码校验）");
+        long userId = requireLoginUserId();
+        User user = findActiveById(userId);
+        if (user.getPasswordHash() == null
+                || !passwordEncoder.matches(request.getOldPassword(), user.getPasswordHash())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "旧密码错误");
+        }
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        userMapper.updateById(user);
     }
 
     @Override
+    @Transactional
     public void resetPassword(ResetPasswordRequest request) {
-        // TODO(P1): 按 phone 查用户 -> 核销 phone_code（scene=reset_password）-> 更新 password_hash。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 手机验证码重置密码待实现");
+        User user = findActiveByPhone(request.getPhone());
+        if (user == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        }
+        verificationCodeService.verifyCode(
+                request.getPhone(), VerificationScene.RESET_PASSWORD, request.getPhoneCode());
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        userMapper.updateById(user);
     }
 
     @Override
+    @Transactional
     public void bindEmail(BindEmailRequest request) {
-        // TODO(P1): 取当前登录用户 -> 核销 email_code（scene=bind_email）-> 邮箱唯一性校验
-        //  TODO(P1): （已绑定他人返回 40903）-> 写入 email 与 email_verified_at。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 绑定邮箱待实现");
+        long userId = requireLoginUserId();
+        User user = findActiveById(userId);
+
+        // 邮箱唯一性：不得被其他账号占用（唯一索引含软删记录，故不加 is_deleted 过滤）
+        Long boundByOthers = userMapper.selectCount(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getEmail, request.getEmail())
+                        .ne(User::getId, userId));
+        if (boundByOthers != null && boundByOthers > 0) {
+            throw new BusinessException(ResultCode.EMAIL_BOUND);
+        }
+
+        verificationCodeService.verifyCode(
+                request.getEmail(), VerificationScene.BIND_EMAIL, request.getEmailCode());
+
+        user.setEmail(request.getEmail());
+        user.setEmailVerifiedAt(LocalDateTime.now());
+        userMapper.updateById(user);
     }
 
     @Override
     public void deleteAccount() {
-        // TODO(P1): 取当前登录用户 -> 置 is_deleted=1 与 deleted_at（软注销，保留 30 天），
-        //  TODO(P1): 并使当前 Token 失效（StpUtil.logout()）。
-        throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                "TODO(P1): 账号软注销待实现");
+        long userId = requireLoginUserId();
+        User user = findActiveById(userId);
+        user.setIsDeleted(true);
+        user.setDeletedAt(LocalDateTime.now());
+        userMapper.updateById(user);
+        // Token 立即失效
+        StpUtil.logout();
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部方法
+    // ---------------------------------------------------------------------
+
+    private User loginByPassword(LoginRequest request) {
+        if (!StringUtils.hasText(request.getUsername()) || !StringUtils.hasText(request.getPassword())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "账号与密码不能为空");
+        }
+        User user = userMapper.selectOne(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getUsername, request.getUsername())
+                        .eq(User::getIsDeleted, false)
+                        .last("LIMIT 1"));
+        if (user == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        }
+        if (user.getPasswordHash() == null
+                || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "账号或密码错误");
+        }
+        return user;
+    }
+
+    private User loginByPhone(LoginRequest request) {
+        if (!StringUtils.hasText(request.getPhone()) || !StringUtils.hasText(request.getPhoneCode())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "手机号与验证码不能为空");
+        }
+        User user = findActiveByPhone(request.getPhone());
+        if (user == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        }
+        verificationCodeService.verifyCode(
+                request.getPhone(), VerificationScene.LOGIN, request.getPhoneCode());
+        return user;
+    }
+
+    private User loginByEmail(LoginRequest request) {
+        if (!StringUtils.hasText(request.getEmail()) || !StringUtils.hasText(request.getEmailCode())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "邮箱与验证码不能为空");
+        }
+        User user = userMapper.selectOne(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getEmail, request.getEmail())
+                        .eq(User::getIsDeleted, false)
+                        .last("LIMIT 1"));
+        if (user == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        }
+        verificationCodeService.verifyCode(
+                request.getEmail(), VerificationScene.LOGIN, request.getEmailCode());
+        return user;
+    }
+
+    /** 取当前登录用户 ID；未登录时转统一业务码 40101。 */
+    private long requireLoginUserId() {
+        try {
+            return StpUtil.getLoginIdAsLong();
+        } catch (NotLoginException e) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+    }
+
+    /** 按主键 + user_id 隔离条件取未注销用户。 */
+    private User findActiveById(long userId) {
+        User user = userMapper.selectOne(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getId, userId)
+                        .eq(User::getIsDeleted, false)
+                        .last("LIMIT 1"));
+        if (user == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        }
+        return user;
+    }
+
+    private User findActiveByPhone(String phone) {
+        return userMapper.selectOne(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getPhone, phone)
+                        .eq(User::getIsDeleted, false)
+                        .last("LIMIT 1"));
+    }
+
+    private void ensureUsernameAvailable(String username) {
+        if (userMapper.selectCount(Wrappers.<User>lambdaQuery().eq(User::getUsername, username)) > 0) {
+            throw new BusinessException(ResultCode.ACCOUNT_EXISTS);
+        }
+    }
+
+    private void ensurePhoneAvailable(String phone) {
+        if (userMapper.selectCount(Wrappers.<User>lambdaQuery().eq(User::getPhone, phone)) > 0) {
+            throw new BusinessException(ResultCode.PHONE_REGISTERED);
+        }
+    }
+
+    private void ensureEmailAvailable(String email) {
+        if (userMapper.selectCount(Wrappers.<User>lambdaQuery().eq(User::getEmail, email)) > 0) {
+            throw new BusinessException(ResultCode.EMAIL_BOUND);
+        }
+    }
+
+    /** Token 剩余有效期（秒）；无法取得或为"永不过期(-1)"时回落到契约值 7200。 */
+    private int resolveExpiresIn() {
+        try {
+            long timeout = StpUtil.getTokenTimeout();
+            if (timeout > 0 && timeout <= Integer.MAX_VALUE) {
+                return (int) timeout;
+            }
+        } catch (RuntimeException ignored) {
+            // 仅影响 expires_in 展示，不影响安全，回落到契约默认值
+        }
+        return TOKEN_TIMEOUT_SECONDS;
     }
 }

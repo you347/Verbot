@@ -110,6 +110,8 @@ paths:
       description: |
         Java 通知 Python 停止指定任务（文档 12.2）。
         对应 Java 侧触发接口：POST /api/v1/tasks/{task_id}/stop（见 java-api.yaml）。
+        请求体携带 user_id（Python 信任 Java 传入，不再校验 Token），
+        用于定位 Redis 任务进度键 task:progress:{user_id}:{task_id}。
       parameters:
         - name: task_id
           in: path
@@ -118,6 +120,12 @@ paths:
           schema:
             type: integer
             format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskStopRequest'
       responses:
         '200':
           description: 已接收停止指令
@@ -150,7 +158,9 @@ paths:
         - internal
       summary: 启动 Agent
       description: |
-        Java 通知 Python 启动 Agent。Agent 启动时从 Java 拉取配置和 API Key（文档 5.8 / 12.3）。
+        Java 通知 Python 启动 Agent（文档 5.8 / 12.3）。
+        配置与解密后的模型密钥由 Java 在本请求体内一次性下发（N1 裁决：
+        不新增 /decrypt 端点，避免多一个密钥泄漏面）。
         对应 Java 侧触发接口：POST /api/v1/agents/{agent_id}/start（见 java-api.yaml）。
       parameters:
         - name: agent_id
@@ -160,6 +170,12 @@ paths:
           schema:
             type: integer
             format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentStartRequest'
       responses:
         '200':
           description: 已接收启动指令
@@ -350,63 +366,83 @@ components:
       type: object
       description: |
         Agent 完整配置（文档 12.1 参数表定义 agent_config 为「Agent 完整配置」）。
-        字段清单按文档 5.2「获取 Agent 详情」响应中已定义的 Agent 配置字段填充
-        （推断字段，待 B 联调前校对）。Python 调用 LLM 所需 API Key 通过
-        api_key_secret 字段以明文形式由 Java 内网传递，仅用于本次会话调用 LLM。
+        字段清单与 database/schema.sql 的 agent_configs 表逐列对应（snake_case 直转）；
+        Python 对 agent_configs 只读（ADR §5 边界铁律 1）。
+        模型密钥（api_key）不在本对象内传递，改由 AgentStartRequest.api_key 单列下发
+        （N1 裁决：不新增 /decrypt 端点，避免多一个密钥泄漏面）。
       properties:
         id:
           type: integer
           format: int64
-          description: Agent ID
+          description: Agent ID（agent_configs.id，主键）
+        user_id:
+          type: integer
+          format: int64
+          description: 所属用户 ID（agent_configs.user_id）
         name:
           type: string
-          description: Agent 名称
+          description: Agent 名称（agent_configs.name）
         role_description:
           type: string
-          description: 身份职能描述
+          description: 身份职能描述（agent_configs.role_description）
         system_prompt:
           type: string
-          description: 系统提示词
+          description: 系统提示词（agent_configs.system_prompt）
         api_key_id:
           type: integer
           format: int64
-          description: 绑定的 API Key ID
-        api_key_alias:
-          type: string
-          description: 绑定 API Key 的别名
-        api_key_secret:
-          type: string
-          description: |
-            解密后的 API Key 明文，由 Java 解密后通过内网传递给 Python 调用 LLM
-            （仅限内部通道，禁止落库 / 落日志）（推断字段，待 B 联调前校对）
+          description: 绑定的 API Key ID（agent_configs.api_key_id）
         model_name:
           type: string
-          description: 模型名
-        base_url:
-          type: string
           nullable: true
-          description: API 基础 URL（可选自定义）（推断字段，待 B 联调前校对）
+          description: 覆盖 API Key 默认模型（agent_configs.model_name，可空）
         max_turns:
           type: integer
-          description: 最大对话轮数
+          description: 最大对话轮数（agent_configs.max_turns，默认 20）
         memory_enabled:
           type: boolean
-          description: 是否启用记忆
+          description: 是否启用记忆（agent_configs.memory_enabled，TINYINT 0/1，默认 1）
         temperature:
           type: number
           format: double
-          description: LLM 温度
+          description: LLM 温度（agent_configs.temperature，DECIMAL(3,2)，默认 0.70）
         workspace_path:
           type: string
-          description: 工作区路径
+          nullable: true
+          description: 工作区路径（文件操作白名单）（agent_configs.workspace_path，可空）
         status:
           type: string
-          description: Agent 持久状态
+          description: 持久化运行状态 idle/running/waiting_input/error/done（agent_configs.status）
+        last_run_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 最近运行时间（agent_configs.last_run_at，可空）
+        is_deleted:
+          type: boolean
+          description: 回收站标记（agent_configs.is_deleted，TINYINT 0/1，默认 0）
+        expire_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 过期清除时间（agent_configs.expire_at，可空）
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间（agent_configs.created_at）
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新时间（agent_configs.updated_at）
+        api_key_alias:
+          type: string
+          nullable: true
+          description: 派生字段（非表列）：join api_keys 的别名，仅展示用
         skills:
           type: array
           items:
             $ref: '#/components/schemas/SkillRef'
-          description: 绑定的 Skill 列表
+          description: 派生字段（非表列）：join agent_skills 的技能列表
 
     SkillRef:
       type: object
@@ -422,6 +458,55 @@ components:
         name:
           type: string
           description: Skill 名称
+
+    # ---------------------------------------------------------------------
+    # 12.3 启动 Agent 请求体（文档 12.3；API Key 传递方式依 N1 裁决）
+    # ---------------------------------------------------------------------
+    AgentStartRequest:
+      type: object
+      description: |
+        启动 Agent 请求体（文档 5.8 / 12.3）。
+        Java 在请求体内一次性下发 user_id、Agent 配置与解密后的模型密钥 api_key；
+        Python 不再另行拉取（N1 裁决：不新增 /decrypt 端点）。
+      required:
+        - user_id
+        - agent_config
+        - api_key
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: |
+            用户 ID。Python 侧用于记忆隔离与 Redis 状态键构造
+            （agent:status:{user_id}:{agent_id}）。
+            依据 ADR §5 边界铁律 3「Python 信任 Java 传入的 user_id，不再校验 Token」。
+        agent_config:
+          $ref: '#/components/schemas/AgentConfig'
+        api_key:
+          type: string
+          description: |
+            解密后的模型密钥。Python 侧用 pydantic SecretStr 承载，序列化与日志中自动遮蔽。
+            仅在本请求体内传递，不落盘、不回显、不写入任何日志。
+            依据 ADR §5 API Key 密文的数据归属（Java 写入，Java + Python 内存解密）
+            与 doc/安全沙箱设计.md §5。
+
+    # ---------------------------------------------------------------------
+    # 12.2 停止任务请求体（文档 12.2）
+    # ---------------------------------------------------------------------
+    TaskStopRequest:
+      type: object
+      description: |
+        停止任务请求体（文档 12.2）。任务 ID 由路径参数传入，请求体仅携带归属信息。
+      required:
+        - user_id
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: |
+            用户 ID。Python 侧用于定位 Redis 任务进度键
+            （task:progress:{user_id}:{task_id}）。
+            依据 ADR §5 边界铁律 3「Python 信任 Java 传入的 user_id，不再校验 Token」。
 
     # ---------------------------------------------------------------------
     # 12.5 用户输入回复请求体（文档第十一节 12.5 参数表）

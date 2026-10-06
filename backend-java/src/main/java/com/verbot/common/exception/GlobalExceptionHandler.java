@@ -1,5 +1,7 @@
 package com.verbot.common.exception;
 
+import cn.dev33.satoken.exception.NotLoginException;
+
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.ResultCode;
 
@@ -26,8 +28,8 @@ import java.util.stream.Collectors;
  * <p>用途：把 Service/Controller 抛出的异常统一转换为项目统一响应体
  * {@code {code, message, data}}，并映射恰当的 HTTP 状态码。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4 错误码}、{@code §10.7 统一异常处理，
- * 不把堆栈/密钥回显给客户端}。</p>
+ * <p>依据契约：{@code doc/电子规划/p1/P1落地设计.md §九（错误码）}、
+ * {@code doc/架构决策记录.md §五（common 模块：统一响应体、全局异常，不把堆栈/密钥回显给客户端）}。</p>
  *
  * <p>安全说明：仅对非预期异常记录完整堆栈到服务端日志；返回给客户端的 message
  * 一律为业务文案或固定提示，绝不回显堆栈、SQL、Token、密钥。</p>
@@ -43,6 +45,14 @@ public class GlobalExceptionHandler {
         log.warn("业务异常 code={} message={}", ex.getCode(), ex.getMessage());
         return ResponseEntity.status(resolveHttpStatus(ex.getCode()))
                 .body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
+    }
+
+    /** Sa-Token 未登录 / Token 失效：返回 401 + 冻结码 40101（契约 java-api.yaml）。 */
+    @ExceptionHandler(NotLoginException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotLogin(NotLoginException ex) {
+        log.warn("未登录或 Token 失效: type={} message={}", ex.getType(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(ApiResponse.fail(ResultCode.UNAUTHORIZED));
     }
 
     /** 请求体校验失败（@RequestBody + @Valid）。 */

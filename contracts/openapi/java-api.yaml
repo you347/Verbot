@@ -522,7 +522,7 @@ paths:
                       data:
                         $ref: '#/components/schemas/ApiKey'
 
-  /api/v1/api_keys/{id}:
+  /api/v1/api_keys/{key_id}:
     put:
       operationId: apikeyUpdate
       tags:
@@ -532,7 +532,7 @@ paths:
         可更新 alias / model_name / base_url / is_active 字段；不支持更新 api_key
         （需删除后重新添加）。（文档 4.3）
       parameters:
-        - name: id
+        - name: key_id
           in: path
           required: true
           description: API Key ID
@@ -565,7 +565,7 @@ paths:
       description: |
         如果该 API Key 被某个 Agent 绑定，返回 409 冲突，需先解除绑定。（文档 4.4）
       parameters:
-        - name: id
+        - name: key_id
           in: path
           required: true
           description: API Key ID
@@ -1760,7 +1760,7 @@ paths:
                           size:
                             type: integer
 
-  /api/v1/notifications/{id}/read:
+  /api/v1/notifications/{notification_id}/read:
     put:
       operationId: notificationMarkRead
       tags:
@@ -1769,7 +1769,7 @@ paths:
       description: |
         标记指定通知为已读。（文档 10.2）
       parameters:
-        - name: id
+        - name: notification_id
           in: path
           required: true
           description: 通知 ID
@@ -1912,7 +1912,7 @@ paths:
                       data:
                         $ref: '#/components/schemas/GlobalMemoryItem'
 
-  /api/v1/memories/global/{id}:
+  /api/v1/memories/global/{memory_id}:
     put:
       operationId: memoryUpdateGlobal
       tags:
@@ -1921,7 +1921,7 @@ paths:
       description: |
         修改指定的全局记忆内容。（文档 11.3）
       parameters:
-        - name: id
+        - name: memory_id
           in: path
           required: true
           description: 全局记忆 ID
@@ -1954,7 +1954,7 @@ paths:
       description: |
         删除全局记忆，仅用户可删。（文档 11.4）
       parameters:
-        - name: id
+        - name: memory_id
           in: path
           required: true
           description: 全局记忆 ID

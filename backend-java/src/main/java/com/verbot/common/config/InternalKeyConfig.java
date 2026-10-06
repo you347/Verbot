@@ -13,7 +13,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * <p>用途：把 {@link InternalKeyInterceptor} 挂载到 {@code /api/v1/callback/**}，
  * 与 Sa-Token 的用户侧 JWT 通道彻底分离（两条鉴权通道互不干涉）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4}、
+ * <p>依据契约：{@code doc/架构决策记录.md §八（D1：回调统一收敛 + X-Internal-Key 鉴权）}、
  * {@code contracts/openapi/java-api.yaml} 第十五节「Python -> Java 回调接口汇总」。</p>
  */
 @Configuration

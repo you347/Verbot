@@ -10,7 +10,7 @@ import jakarta.validation.constraints.Size;
  * <p>用途：{@code POST /api/v1/auth/reset-password} 的入参（忘记密码场景，免登录）。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} → {@code components.schemas.ResetPasswordRequest}；
- * {@code scaffold_spec.md §5}（找回密码走手机号 + 验证码）。</p>
+ * {@code doc/架构决策记录.md §十五 第 8 条}（找回密码走手机号 + 验证码）。</p>
  *
  * <p>命名说明：Java 字段 camelCase，对外 snake_case（{@code phone_code} / {@code new_password}）。</p>
  */

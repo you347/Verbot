@@ -10,13 +10,13 @@ Verbot 唯一的 WebSocket 端点：``/ws/agent_status``。
     心跳 **30 秒**，服务端发 ping、客户端回 pong
   - §3 消息格式 ``{ "type", "timestamp", "data" }``（由 app/schemas/ws_events.py 生成）
   - §6 断线重连指数退避（前端职责，常量见 ws_events.RECONNECT_BACKOFF_MS）
-- ``scaffold_spec.md`` §1（端口/数据流）、§7（WebSocket 事件）、§10.5（WS 校验 Origin + JWT）
+- ``doc/架构决策记录.md`` §3（端口/数据流）、``contracts/ws/events.md`` §1–§5（WebSocket 事件）、§2（WS 校验 Origin + JWT）
 
 主要责任模块
 ------------
 routers 层；连接管理器 ``ConnectionManager`` 供 core/services 层推送事件复用。
 
-硬约束实现清单（scaffold_spec.md §10.5 + 本次任务要求）
+硬约束实现清单（contracts/ws/events.md §2 + 本次任务要求）
 ------------------------------------------------------
 1. **token 查询参数校验**：缺失/格式非法/过期/无用户标识 → 以 1008 关闭。
 2. **Origin 头校验**：默认仅放行 ``http://localhost:5173`` 与 ``http://127.0.0.1:5173``。
@@ -24,7 +24,7 @@ routers 层；连接管理器 ``ConnectionManager`` 供 core/services 层推送�
 
 关于 JWT 校验范围（重要）
 -------------------------
-scaffold_spec.md §1 边界铁律 3 规定「Python 不做身份认证，信任 Java 传入的 user_id」；
+doc/架构决策记录.md §5 边界铁律 3 规定「Python 不做身份认证，信任 Java 传入的 user_id」；
 ``contracts/ws/events.md`` §2 规定 Python 侧「仅校验 JWT 有效性，不重复做登录鉴权」。
 本模块校验 JWT 的结构、有效期、签名并解析出 ``user_id``：
 
@@ -291,7 +291,7 @@ def is_origin_allowed(origin: Optional[str]) -> bool:
 class ConnectionManager:
     """按 ``user_id`` 维护 WebSocket 连接，供 Agent 运行时推送实时事件。
 
-    身份来源为 Java 已校验的 JWT（Python 信任 Java，scaffold_spec.md §1 铁律 3）。
+    身份来源为 Java 已校验的 JWT（Python 信任 Java，doc/架构决策记录.md §5 铁律 3）。
     """
 
     def __init__(self) -> None:

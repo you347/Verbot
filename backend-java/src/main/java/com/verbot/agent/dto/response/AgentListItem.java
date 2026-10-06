@@ -1,0 +1,89 @@
+package com.verbot.agent.dto.response;
+
+import java.time.LocalDateTime;
+
+/**
+ * Agent 列表项，对应 {@code java-api.yaml#AgentListItem}（文档 5.1）。
+ */
+public class AgentListItem {
+
+    private Long id;
+
+    private String name;
+
+    private String roleDescription;
+
+    private String status;
+
+    private LocalDateTime lastRunAt;
+
+    private Boolean isDeleted;
+
+    private Boolean memoryEnabled;
+
+    private LocalDateTime createdAt;
+
+    public Long getId() {
+        return id;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public void setName(String name) {
+        this.name = name;
+    }
+
+    public String getRoleDescription() {
+        return roleDescription;
+    }
+
+    public void setRoleDescription(String roleDescription) {
+        this.roleDescription = roleDescription;
+    }
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public LocalDateTime getLastRunAt() {
+        return lastRunAt;
+    }
+
+    public void setLastRunAt(LocalDateTime lastRunAt) {
+        this.lastRunAt = lastRunAt;
+    }
+
+    public Boolean getIsDeleted() {
+        return isDeleted;
+    }
+
+    public void setIsDeleted(Boolean isDeleted) {
+        this.isDeleted = isDeleted;
+    }
+
+    public Boolean getMemoryEnabled() {
+        return memoryEnabled;
+    }
+
+    public void setMemoryEnabled(Boolean memoryEnabled) {
+        this.memoryEnabled = memoryEnabled;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public void setCreatedAt(LocalDateTime createdAt) {
+        this.createdAt = createdAt;
+    }
+}

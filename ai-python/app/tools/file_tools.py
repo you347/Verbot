@@ -1,0 +1,313 @@
+"""本文件用途
+------------
+P1 文件类工具执行层：``file_search`` / ``file_read`` / ``file_write`` 的真实实现。
+
+依据契约
+--------
+- ``doc/电子规划/p1/P1落地设计.md`` §四 / §4.1 / §4.2 / §4.3（逐工具规格与安全约束）
+- ``doc/安全沙箱设计.md`` §3.1（三处白名单根）/ §3.2（路径校验不得退化）/ §3.3
+- ``doc/架构决策记录.md`` D16（产出落盘 output/）/ D28（100MB 上限、不支持视频）
+- ``app/safety/sandbox_guard.py``：``resolve_safe_path`` / ``is_path_allowed`` /
+  ``assert_file_type_allowed`` / ``assert_file_size_allowed``（复用，不另写一套）
+
+安全约定
+--------
+1. 每个 handler 入口先过工具门禁（``assert_tool_invokable``），涉及路径先 ``resolve_safe_path``，
+   再做实际 IO。失败抛 ``ApiError`` 子类，不吞异常、不返回假成功。
+2. ``file_write`` 的根**严格限定在 ``settings.sandbox_output_path``**，不得写 workspace。
+3. 文本类超过 ``file_read_max_chars`` 必须截断并置 ``truncated=True``（禁止静默截断）。
+4. 落库 ``outputs`` 表由 ``services/java_callback.py``（AG-PY-STATE / T7）负责，本层只在
+   ``ToolResult.data`` 返回足够信息，**不调用 java_callback**。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from app.core.config import settings
+from app.safety.sandbox_guard import (
+    PathNotAllowedError,
+    assert_file_size_allowed,
+    assert_file_type_allowed,
+    is_path_allowed,
+    resolve_safe_path,
+)
+from app.schemas.common import ApiError, ErrorCode
+from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
+
+logger = logging.getLogger(__name__)
+
+#: file_search 结果上限（P1落地设计 §4.1）
+FILE_SEARCH_MAX_RESULTS = 50
+
+#: P1 支持解析的文档/表格格式
+_PDF_EXTS = frozenset({".pdf"})
+_DOCX_EXTS = frozenset({".docx"})
+_XLSX_EXTS = frozenset({".xlsx"})
+_TEXT_EXTS = frozenset({".txt", ".md", ".csv", ".json"})
+
+#: 旧格式：需 LibreOffice 转换，P1 不做（P1落地设计 §4.2）
+_LEGACY_OFFICE_EXTS = frozenset({".doc", ".xls"})
+#: 视频：D28 明确不进沙箱
+_VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm", ".m4v", ".mpg", ".mpeg"})
+
+_SUPPORTED_DESC = "PDF / DOCX / XLSX / TXT / MD / CSV / JSON"
+
+
+def _elapsed_ms(start: float) -> int:
+    return int((time.perf_counter() - start) * 1000)
+
+
+def _entry(path: Path) -> dict[str, Any]:
+    try:
+        stat = path.stat()
+        size = stat.st_size
+        modified_at = datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds")
+    except OSError:
+        size = 0
+        modified_at = ""
+    return {
+        "path": str(path),
+        "name": path.name,
+        "size": size,
+        "modified_at": modified_at,
+        "is_dir": path.is_dir(),
+    }
+
+
+def _decode_text(raw: bytes) -> str:
+    for encoding in ("utf-8", "utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_pdf(path: Path, page: Optional[int]) -> tuple[str, Optional[int]]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(path))
+    page_count = len(reader.pages)
+    if page is not None:
+        if page < 1 or page > page_count:
+            raise ApiError(ErrorCode.PARAM_INVALID, f"页码超出范围（共 {page_count} 页）", http_status=400)
+        return (reader.pages[page - 1].extract_text() or ""), page_count
+    parts = [(p.extract_text() or "") for p in reader.pages]
+    return "\n".join(parts), page_count
+
+
+def _read_docx(path: Path) -> str:
+    import docx  # python-docx，导入名为 docx
+
+    document = docx.Document(str(path))
+    lines = [p.text for p in document.paragraphs]
+    for table in document.tables:
+        for row in table.rows:
+            lines.append("\t".join(cell.text for cell in row.cells))
+    return "\n".join(lines)
+
+
+def _read_xlsx(path: Path) -> str:
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    lines: list[str] = []
+    try:
+        for sheet in workbook.worksheets:
+            lines.append(f"[{sheet.title}]")
+            for row in sheet.iter_rows(values_only=True):
+                lines.append("\t".join("" if v is None else str(v) for v in row))
+    finally:
+        workbook.close()
+    return "\n".join(lines)
+
+
+def _truncate(text: str, message_prefix: str) -> tuple[str, bool, str]:
+    limit = settings.file_read_max_chars
+    if len(text) <= limit:
+        return text, False, ""
+    total = len(text)
+    message = f"{message_prefix}内容超过 {limit} 字符上限，已在第 {limit} 字符处截断（原文共 {total} 字符）"
+    return text[:limit], True, message
+
+
+async def file_search(
+    path: str,
+    pattern: str,
+    recursive: bool = True,
+    *,
+    workspace_path: Optional[str] = None,
+    agent_id: Optional[int] = None,
+) -> ToolResult:
+    """在检索根内按通配符查找文件，返回匹配项元数据（上限 50 条）。"""
+    start = time.perf_counter()
+    assert_tool_invokable("file_search")
+    enforce_rate_limit(agent_id)
+
+    root = resolve_safe_path(path, workspace_path=workspace_path, must_exist=True)
+    if not root.is_dir():
+        raise ApiError(ErrorCode.PARAM_INVALID, "检索根不是目录", http_status=400)
+
+    iterator = root.rglob(pattern) if recursive else root.glob(pattern)
+    entries: list[dict[str, Any]] = []
+    truncated = False
+    for item in iterator:
+        # 对每个命中项再校验一次路径：白名单内的 junction/符号链接可能指向外部
+        try:
+            resolved = resolve_safe_path(item, workspace_path=workspace_path)
+        except PathNotAllowedError:
+            logger.warning("file_search 跳过越界命中：%s", item)
+            continue
+        entries.append(_entry(resolved))
+        if len(entries) > FILE_SEARCH_MAX_RESULTS:
+            truncated = True
+            break
+    entries = entries[:FILE_SEARCH_MAX_RESULTS]
+    entries.sort(key=lambda e: e["path"])
+
+    message = f"共匹配 {len(entries)} 项" + ("（已截断至上限 50 条）" if truncated else "")
+    return ToolResult(
+        tool="file_search",
+        ok=True,
+        data=entries,
+        message=message,
+        truncated=truncated,
+        elapsed_ms=_elapsed_ms(start),
+    )
+
+
+async def file_read(
+    path: str,
+    page: Optional[int] = None,
+    *,
+    workspace_path: Optional[str] = None,
+    agent_id: Optional[int] = None,
+) -> ToolResult:
+    """读取白名单内文件并按扩展名分派解析器，返回抽取文本。"""
+    start = time.perf_counter()
+    assert_tool_invokable("file_read")
+    enforce_rate_limit(agent_id)
+
+    resolved = resolve_safe_path(path, workspace_path=workspace_path, must_exist=True)
+    if resolved.is_dir():
+        raise ApiError(ErrorCode.PARAM_INVALID, "目标是目录，无法读取", http_status=400)
+
+    # 类型黑名单 → 大小上限（先判大小再读，防大文件打爆内存）
+    assert_file_type_allowed(resolved, mode="read")
+    assert_file_size_allowed(resolved)
+
+    ext = resolved.suffix.lower()
+
+    if ext in _VIDEO_EXTS:
+        return ToolResult(
+            tool="file_read",
+            ok=False,
+            message=f"不支持视频文件（{ext}）：按 D28 视频不进沙箱",
+            elapsed_ms=_elapsed_ms(start),
+        )
+    if ext in _LEGACY_OFFICE_EXTS:
+        return ToolResult(
+            tool="file_read",
+            ok=False,
+            message=f"不支持的格式（{ext}）：旧版 Office 需 LibreOffice 转换，P1 不做，请转存为 {_SUPPORTED_DESC}",
+            elapsed_ms=_elapsed_ms(start),
+        )
+
+    page_count: Optional[int] = None
+    if ext in _PDF_EXTS:
+        content, page_count = _read_pdf(resolved, page)
+    elif ext in _DOCX_EXTS:
+        content = _read_docx(resolved)
+    elif ext in _XLSX_EXTS:
+        content = _read_xlsx(resolved)
+    elif ext in _TEXT_EXTS:
+        content = _decode_text(resolved.read_bytes())
+    else:
+        return ToolResult(
+            tool="file_read",
+            ok=False,
+            message=f"不支持的格式（{ext or '无扩展名'}）：P1 支持 {_SUPPORTED_DESC}",
+            elapsed_ms=_elapsed_ms(start),
+        )
+
+    content, truncated, message = _truncate(content, "")
+    data: dict[str, Any] = {
+        "path": str(resolved),
+        "ext": ext,
+        "content": content,
+        "char_count": len(content),
+    }
+    if page_count is not None:
+        data["page_count"] = page_count
+    if not message:
+        message = f"读取成功，共 {len(content)} 字符"
+    return ToolResult(
+        tool="file_read",
+        ok=True,
+        data=data,
+        message=message,
+        truncated=truncated,
+        elapsed_ms=_elapsed_ms(start),
+    )
+
+
+async def file_write(
+    path: str,
+    content: str,
+    mode: str = "w",
+    *,
+    workspace_path: Optional[str] = None,
+    agent_id: Optional[int] = None,
+) -> ToolResult:
+    """把文本写入 **产出目录 output/**（不得写 workspace），返回路径与字节数。
+
+    Args:
+        workspace_path: 仅为保持 handler 签名一致而接受，**在此被忽略**——
+            file_write 的根严格限定为 ``settings.sandbox_output_path``。
+    """
+    start = time.perf_counter()
+    assert_tool_invokable("file_write")
+    enforce_rate_limit(agent_id)
+
+    if mode not in ("w", "a"):
+        raise ApiError(ErrorCode.PARAM_INVALID, "mode 只支持 'w' 或 'a'", http_status=400)
+
+    # 先走通用白名单（fail-closed），再叠加"仅产出目录"的严格限定
+    resolved = resolve_safe_path(path, must_exist=False)
+    if not is_path_allowed(resolved, [settings.sandbox_output_path]):
+        logger.warning("file_write 拒绝写入产出目录之外的路径：%s", path)
+        raise PathNotAllowedError(str(path))
+
+    assert_file_type_allowed(resolved, mode="write")
+
+    payload = content.encode("utf-8")
+    limit_bytes = settings.file_read_max_mb * 1024 * 1024
+    if len(payload) > limit_bytes:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"写入内容超过上限 {settings.file_read_max_mb}MB",
+            http_status=413,
+        )
+
+    # 仅允许在产出目录内创建父目录（resolved 已被限定在 output/ 内，故 parent 亦在 output/ 内）
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    with resolved.open(mode, encoding="utf-8", newline="") as fh:
+        fh.write(content)
+
+    size = resolved.stat().st_size
+    # 落库 outputs 表由 services/java_callback.py 负责（T7 接手），此处仅返回落库所需信息
+    return ToolResult(
+        tool="file_write",
+        ok=True,
+        data={"path": str(resolved), "size": size, "bytes_written": len(payload), "mode": mode},
+        message=f"写入成功，{len(payload)} 字节",
+        elapsed_ms=_elapsed_ms(start),
+    )
+
+
+__all__ = ["FILE_SEARCH_MAX_RESULTS", "file_read", "file_search", "file_write"]

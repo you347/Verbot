@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -84,6 +85,8 @@ class Settings(BaseSettings):
     # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；留空时 ws.py 退化为只校验
     # 结构与有效期，仅供开发/测试期；生产部署必须配置后启用真实签名校验）
     jwt_secret: SecretStr = SecretStr("")
+    # 允许的 JWT 签名算法列表（逗号分隔），需与 Java 侧一致；解析见 jwt_algorithm_list
+    jwt_algorithms: str = "HS256"
 
     # ---------- 语音识别 ASR（云端实时流式为主，本地断网兜底） ----------
     asr_provider: Literal["bailian_streaming", "local"] = "bailian_streaming"
@@ -95,14 +98,20 @@ class Settings(BaseSettings):
     # 热词以逗号或换行分隔；解析见 asr_hot_word_list
     asr_hot_words: str = ""
     asr_context_prompt: str = ""
-    # 本地断网兜底：云端不可达时启用本地识别，保证断网仍能语音输入。
-    # 依赖 environment.yml 中的 faster-whisper。
-    asr_fallback_enabled: bool = True
+    # 兜底开关：依据 ADR D20 + D40，本开关表示【主通道失败时是否自动切到另一条通道】
+    # （云端主 → 切本地；本地主 → 切云端）。默认关闭，断网演示或排障时才手动启用，
+    # 平时不做无谓的失败重试、不拖慢主链路。
+    asr_fallback_enabled: bool = False
+    # D40 后【仅兼容保留】：本地通道型号由 G0-7 固定为 SenseVoice-Small，
+    # 本字段不再被新代码读取。
     asr_fallback_model_size: str = "base"
+    # D40 后语义变化：作用于【本地语音独立服务】的部署设备，
+    # 不再是本进程内加载模型的设备。
     asr_fallback_device: Literal["cpu", "cuda"] = "cpu"
 
     # ---------- 语音合成 TTS（云端，百炼 DashScope） ----------
     # 实时合成走 WebSocket，与 ASR 共用端点 /api-ws/v1/inference。
+    # edge-tts 分支已废弃（ADR D19 定为百炼 TTS），仅兼容保留，勿在新代码中使用。
     tts_provider: Literal["bailian", "edge"] = "bailian"
     # 注意：model 与 voice 必须同属一个模型系列，混用会返回 InvalidParameter
     bailian_tts_model: str = "qwen-audio-3.1-tts-flash"
@@ -111,12 +120,37 @@ class Settings(BaseSettings):
     bailian_tts_sample_rate: int = 24000
     # 指令控制：用自然语言控制语速与情绪，留空表示不启用
     bailian_tts_instruction: str = ""
-    # 仅 tts_provider="edge" 时生效
+    # 仅 tts_provider="edge" 时生效；edge 分支已废弃（ADR D19），仅兼容保留
     tts_voice: str = "zh-CN-XiaoxiaoNeural"
 
     # ---------- 沙箱 ----------
     sandbox_enabled: bool = False
     sandbox_output_dir: str = "../output"
+
+    # ---------- L1 沙箱：文件与限流（D32） ----------
+    file_read_max_mb: int = 100          # 单文件上限，ADR D28
+    file_read_max_chars: int = 20000     # 文本截断阈值，超出置 truncated=True
+    file_type_blocklist: str = ".exe,.bat,.ps1,.cmd,.com,.scr"   # 逗号分隔；解析见 file_type_blocklist_set
+    tool_rate_limit_per_min: int = 60    # 每 Agent 每分钟工具调用上限
+    sandbox_temp_dirname: str = "verbot" # %TEMP% 下的子目录名，见安全沙箱设计 §3.1 根 #2
+
+    # ---------- L1 沙箱：出站请求校验（D32 / D37，SSRF 防护） ----------
+    web_scrape_allowed_domains: str = ""     # 逗号/换行分隔；空表示拒绝全部出站抓取
+    web_scrape_allowed_ports: str = "80,443" # 对齐 ADR D27
+    web_scrape_max_response_mb: int = 10
+    web_scrape_timeout_connect: float = 5.0
+    web_scrape_timeout_read: float = 15.0
+
+    # ---------- 语音上传（D31） ----------
+    voice_upload_max_mb: int = 5
+    voice_upload_max_seconds: int = 60
+
+    # ---------- 语音双通道：本地通道地址（D40） ----------
+    # 本地语音通道 = SenseVoice-Small 独立 HTTP 服务（OpenAI 兼容 POST /v1/audio/transcriptions）。
+    # 留空表示本地通道未配置（T2 应给出明确的不可用错误，而非静默失败）。
+    # 端口由 G0-7 实测后写入 .env；注意 6379/8001（Redis Stack）、3306（本机 MySQL）、
+    # 8000/8080/5173（本项目服务）均已被占用，不得与之冲突。
+    asr_local_base_url: str = ""
 
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
@@ -167,6 +201,90 @@ class Settings(BaseSettings):
             f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"
         )
 
+    # ---- T0 新增计算属性（均参照 asr_hot_word_list / sandbox_output_path 写法） ----
+
+    @property
+    def jwt_algorithm_list(self) -> list[str]:
+        """解析 jwt_algorithms，兼容逗号与分号分隔。"""
+        raw = self.jwt_algorithms.replace(";", ",")
+        return [a.strip() for a in raw.split(",") if a.strip()]
+
+    @property
+    def file_type_blocklist_set(self) -> frozenset[str]:
+        """解析文件类型黑名单：统一小写，并确保每项带前导点。"""
+        raw = self.file_type_blocklist.replace(";", ",").replace("，", ",")
+        items: list[str] = []
+        for token in raw.split(","):
+            token = token.strip().lower()
+            if not token:
+                continue
+            if not token.startswith("."):
+                token = "." + token
+            items.append(token)
+        return frozenset(items)
+
+    @property
+    def web_scrape_allowed_domain_list(self) -> list[str]:
+        """解析出站域名白名单：兼容换行/中英文逗号/分号，去协议前缀与路径，统一小写。"""
+        raw = (
+            self.web_scrape_allowed_domains.replace(";", "\n")
+            .replace("，", "\n")
+            .replace(",", "\n")
+        )
+        domains: list[str] = []
+        for token in raw.split("\n"):
+            token = token.strip().lower()
+            if not token:
+                continue
+            for prefix in ("https://", "http://", "//"):
+                if token.startswith(prefix):
+                    token = token[len(prefix):]
+                    break
+            token = token.split("/", 1)[0].split("?", 1)[0].strip()
+            if token:
+                domains.append(token)
+        return domains
+
+    @property
+    def web_scrape_allowed_port_set(self) -> frozenset[int]:
+        """解析出站端口白名单，忽略非数字项。"""
+        raw = self.web_scrape_allowed_ports.replace(";", ",").replace("，", ",")
+        ports: set[int] = set()
+        for token in raw.split(","):
+            token = token.strip()
+            if token.isdigit():
+                ports.add(int(token))
+        return frozenset(ports)
+
+    @property
+    def sandbox_temp_path(self) -> Path:
+        """系统临时目录下的沙箱工作子目录（Windows 即 %TEMP%\\<sandbox_temp_dirname>）。
+
+        只返回路径，不创建目录（创建时机由 T1 决定，涉及安全策略）。
+        """
+        return (Path(tempfile.gettempdir()) / self.sandbox_temp_dirname).resolve()
+
+    @property
+    def voice_upload_max_bytes(self) -> int:
+        """语音上传大小上限（字节），由 voice_upload_max_mb 换算。"""
+        return self.voice_upload_max_mb * 1024 * 1024
+
+    @property
+    def asr_uses_local_channel(self) -> bool:
+        """D40 双通道判定的唯一入口：仅当 asr_provider == "local" 时走本地通道。"""
+        return self.asr_provider == "local"
+
+    @property
+    def asr_local_base_url_normalized(self) -> str:
+        """规范化本地通道地址（去首尾空白与末尾斜杠）；未配置时返回空串。
+
+        仅做字符串处理，不做任何联网/端口探测，便于与 /v1/audio/transcriptions 拼接。
+        """
+        raw = (self.asr_local_base_url or "").strip()
+        if not raw:
+            return ""
+        return raw.rstrip("/")
+
     # ---------------- 按需校验 ----------------
 
     def require_dashscope_key(self) -> str:
@@ -184,6 +302,20 @@ class Settings(BaseSettings):
         if not key:
             raise RuntimeError("缺少 INTERNAL_KEY，必须与 Java 侧配置保持一致。")
         return key
+
+    def require_jwt_secret(self) -> str:
+        """取用 JWT 签名密钥；未配置时抛出可读错误。
+
+        缺失时【不得】跳过 JWT 签名校验，因此这里直接抛错而不是返回空串。
+        """
+        secret = self.jwt_secret.get_secret_value()
+        if not secret:
+            raise RuntimeError(
+                "缺少 JWT_SECRET。请设置为系统环境变量后重开终端，"
+                "或在 ai-python/.env 中填写。设置方法见 ai-python/.env.example。"
+                "缺失时不得跳过 JWT 签名校验。"
+            )
+        return secret
 
 
 @lru_cache(maxsize=1)

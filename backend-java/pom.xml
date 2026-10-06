@@ -22,10 +22,10 @@
   3. Spring Boot 4 官方 starter 已模块化：原 `spring-boot-starter-web`
      更名为 `spring-boot-starter-webmvc`。
   ============================================================================
-  【版本号核对提醒】
-  <properties> 中带「TODO(版本核对)」注释的第三方 starter 版本号无法在本机确认，
-  依赖中央仓库实际发布情况，联调前必须到 https://central.sonatype.com 逐一核对后固定。
-  未确认前不要据此判断依赖可用性。禁止在未加注释的情况下编造版本号。
+  【版本号核对状态】
+  <properties> 中的第三方 starter 版本号已于 2026-10-05 核对中央仓库并固定，
+  取值依据见 <properties> 段注释；后续调整前仍应到 https://central.sonatype.com
+  逐一核对后固定。禁止在未加注释的情况下编造版本号。
   ============================================================================
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -79,6 +79,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
+        <!-- QQ 邮箱 SMTP 验证码通道（ADR D38：邮箱通道 P1，短信通道 P3）；版本由 Boot BOM 统一管理 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
         </dependency>
 
         <!-- JDBC：为 MyBatis-Plus 提供 DataSource / HikariCP -->

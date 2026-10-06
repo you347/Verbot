@@ -1,11 +1,19 @@
 -- ============================================================================
 -- Verbot 初始化数据脚本（seed.sql）
 -- ----------------------------------------------------------------------------
--- 用途   ：填充 built-in（内置）技能数据，唯一目标表为 skills
--- 依据   ：doc/电子规划/p0/数据库设计.html 第 9 节（6 条工具型内置技能）
---          doc/架构决策记录.md「七、命名规范（D5）」「十一、沙箱策略」
+-- 用途   ：填充内置（built-in）技能数据，以及 P1 演示用的演示用户 / 演示 API Key / 演示 Agent 种子数据
+-- 依据   ：doc/电子规划/p1/P1落地设计.md §4.8（工具清单一致性冻结表）
+--          doc/架构决策记录.md v1.7（纠正项 C2 演示 Agent、D15 沙箱阶段、D5 命名规范）
+--          doc/电子规划/p0/数据库设计.html（表8：skills — 内置技能定义表）
 -- 前置   ：必须先执行 database/schema.sql 创建库表
--- 生成日期：2026-09-22（2026-10-05 改为以 6 条工具型 Skill 为准）
+-- 生成日期：2026-09-22（2026-10-05 G0-2 按 §4.8 冻结为 8 条并补演示数据）
+-- ----------------------------------------------------------------------------
+-- 【口径说明（2026-10-05 冻结）】
+--   内置 Skill 统一以「工具型」为准，冻结为 8 条（6 条 P1 可用 + 2 条 P2 门禁）：
+--     P1 可用：file_search / file_read / file_write / system_monitor / web_search / web_scrape
+--     P2 门禁：code_exec / shell_exec（P0/P1 禁用，is_active=0，依据 ADR D15）
+--   理由：skills 表服务于 agent_skills 绑定关系，Agent 启动时按绑定关系加载可调工具；
+--         若把「前端设计」「编程规范」这类业务规范写进同一张表，会与工具白名单混淆。
 -- ----------------------------------------------------------------------------
 -- 【可重复执行说明】
 --   本脚本先执行 DELETE FROM skills 再插入，可反复执行而不会产生主键冲突；
@@ -21,20 +29,19 @@
 --   skill_code 统一为全小写 snake_case；name 为中文；parameters 为可执行语义的 JSON。
 --
 -- 【关于 phase / is_active 与实际可调用性的关系】
---   is_active=1 表示「已登记到 skills 表」，不代表「立即可被 Agent 调用」。
+--   is_active=1 表示「已登记到 skills 表并对外呈现为可用」，不代表「立即可被 Agent 调用」。
 --   实际可调用性由 ai-python/app/safety/sandbox_guard.py 控制（架构决策记录 §11）：
---     - file_search / file_read / web_search / web_scrape / system_monitor
---       属只读低危工具，P0 即开放；
---     - code_exec 在 P0/P1 由 sandbox_guard 直接拒绝并提示「P2 阶段开放」，
---       登记在表但实际调用会被拦截，待 P2 Docker 沙箱就位后放开。
---     - shell_exec 暂未登记为 Skill（架构决策记录 §11 同样标 P2 开放，
---       后续若纳入可在此追加一行，phase='P2'）。
+--     - file_search / file_read / file_write / web_search / web_scrape / system_monitor
+--       属只读或产出的低危工具，P1 开放；
+--     - code_exec / shell_exec 在 P0/P1 由 sandbox_guard 直接拒绝并提示「P2 阶段开放」，
+--       登记在表（phase='P2'、is_active=0）但实际调用会被拦截，待 P2 Docker 沙箱就位后放开。
 --
 -- 【与 HTML 第 9 节的差异】
---   6 条工具型 Skill 的 skill_code / name / description / parameters / is_active
---   严格按数据库设计.html 第 9 节原文；仅将 code_exec 的 phase 由 HTML 原文的 'P1'
---   调整为 'P2'，以与架构决策记录第十一节沙箱策略（P2 起开放 code_exec）一致——
---   ADR 是真源，与旧文档冲突时以 ADR 为准。
+--   内置技能名 / description / parameters 按数据库设计.html 第 9 节的语义整理；
+--   phase / is_active 以本任务依据的 P1落地设计 §4.8 冻结表为准——
+--   code_exec 由 P1 调整为 'P2' 且 is_active=0，并补入 file_write / shell_exec，
+--   以与架构决策记录第十一节沙箱策略（P2 起开放 exec 类工具）一致。ADR 是真源，
+--   与旧文档冲突时以 ADR 为准。
 -- ============================================================================
 
 SET NAMES utf8mb4;
@@ -44,56 +51,75 @@ USE verbot;
 DELETE FROM skills;
 
 -- ----------------------------------------------------------------------------
--- 内置技能初始化（共 6 条工具型 Skill，依据数据库设计.html 第 9 节）
+-- 内置技能初始化（共 8 条（6 条 P1 可用 + 2 条 P2 门禁）；依据 P1落地设计 §4.8 冻结表）
+--   顺序与 §4.8 冻结表一致：
+--     P1：file_search / file_read / file_write / system_monitor / web_search / web_scrape
+--     P2：code_exec / shell_exec（P0/P1 禁用，is_active=0）
 -- ----------------------------------------------------------------------------
 INSERT INTO skills (skill_code, name, description, parameters, phase, is_active) VALUES
 (
   'file_search',
   '文件搜索',
-  '搜索指定路径下的文件',
+  '在指定目录内按名称或通配符检索文件，返回匹配路径与文件元信息（大小、修改时间）。适用场景：定位工程内文件、按类型汇总资料目录、为后续读取确定目标文件。',
   '{"path":"string","pattern":"string","recursive":"boolean"}',
-  'P0',
+  'P1',
   1
 ),
 (
   'file_read',
   '文件读取',
-  '读取文件内容(PDF/Word/Excel/TXT)',
+  '读取本地文件内容并做文本抽取，支持 PDF / Word / Excel / TXT / Markdown。适用场景：分析用户提供的文档、提取表格与正文数据、为总结改写准备素材。',
   '{"path":"string","page":"int"}',
-  'P0',
+  'P1',
   1
 ),
 (
-  'web_search',
-  '网页搜索',
-  '搜索互联网信息',
-  '{"query":"string","max_results":"int"}',
-  'P0',
-  1
-),
-(
-  'web_scrape',
-  '网页抓取',
-  '抓取网页内容并解析',
-  '{"url":"string"}',
+  'file_write',
+  '文件写入',
+  '在受限产出目录内新建或覆写文本文件并返回落盘路径与字节数。适用场景：生成报告与数据文件、保存中间结果、把分析结论落盘为可交付产出（产出经回调 Java 落库 outputs）。',
+  '{"path":"string","content":"string","mode":"string"}',
   'P1',
   1
 ),
 (
   'system_monitor',
   '系统监控',
-  '获取CPU/内存/进程状态',
+  '读取本机 CPU / 内存 / 磁盘 / 进程状态。适用场景：任务执行前的资源检查、长时间任务的负载观察、异常发生时的环境排查。',
   '{"metric":"string"}',
+  'P1',
+  1
+),
+(
+  'web_search',
+  '网页搜索',
+  '检索互联网信息并返回标题、摘要与链接列表。适用场景：补充实时事实、查证资料出处、为报告类任务搜集外部素材。',
+  '{"query":"string","max_results":"int"}',
+  'P1',
+  1
+),
+(
+  'web_scrape',
+  '网页抓取',
+  '抓取指定 URL 的网页内容并抽取标题与正文文本。适用场景：获取指定页面原始内容、为搜索补充正文、抓取需要二次处理的数据页。',
+  '{"url":"string"}',
   'P1',
   1
 ),
 (
   'code_exec',
   '代码执行',
-  '动态生成并执行Python代码(沙箱隔离)',
+  '在安全沙箱内动态生成并执行 Python 代码，返回标准输出与异常信息。适用场景：数据清洗与计算、一次性脚本验证、需要程序化处理的中间步骤（P0/P1 禁用，P2 阶段经沙箱门禁开放）。',
   '{"code":"string","language":"string"}',
   'P2',
-  1
+  0
+),
+(
+  'shell_exec',
+  '命令行执行',
+  '在隔离沙箱内执行系统 Shell 命令并返回标准输出与退出码。适用场景：调用外部命令行工具的批处理、环境检查与脚本编排（P0/P1 禁用，P2 阶段经沙箱门禁开放）。',
+  '{"command":"string","cwd":"string"}',
+  'P2',
+  0
 )
 ON DUPLICATE KEY UPDATE
   name        = VALUES(name),
@@ -103,9 +129,133 @@ ON DUPLICATE KEY UPDATE
   is_active   = VALUES(is_active);
 
 -- ============================================================================
--- 校验（执行后应返回 6 行）
+-- 演示数据（P1 演示用；依据 ADR v1.7 纠正项 C2 / D36 与 P1落地设计 §4.8）
+-- ----------------------------------------------------------------------------
+-- 目的：让 P1 标志性演示「帮我看看桌面上有哪些 PDF 文件」能通过沙箱白名单——
+--       安全边界由【数据配置】决定，禁止为此放宽 sandbox_guard 白名单。
+-- 组成：1 个演示用户 + 1 个演示 API Key（占位）+ 1 个演示 Agent
+--       + 6 条 P1 技能绑定（不绑 code_exec / shell_exec）+ 1 条 user_settings。
+-- 依据：
+--   · 纠正项 C2：~/Desktop、~/Documents、~/Downloads 不进全局白名单；
+--     改为把演示 Agent 的 workspace_path 指向可演示目录。
+--   · D36：工作区白名单随 Agent 配置（agent_configs.workspace_path）。
+--   · P1落地设计 §4.8：P1 可用技能为 file_search / file_read / file_write /
+--     system_monitor / web_search / web_scrape 共 6 条。
+-- ----------------------------------------------------------------------------
+-- 约束与安全说明：
+--   · agent_configs.api_key_id 为 NOT NULL 且外键 fk_agent_configs_api_key_id
+--     （ON DELETE RESTRICT），因此演示 Agent 必须有一个 api_keys 父行。
+--   · 演示用户仅作外键父行，不用于真实登录；password_hash 为 BCrypt(cost=10) 的
+--     【演示占位哈希】（对应一个固定演示口令，见 T5 报告；明文口令不落在本文件），
+--     正式环境必须修改或删除。
+--   · api_keys.encrypted_key 为【明确的演示占位】字符串，不是真实密文，
+--     需用 Java CryptoConfig 的 AES-256-GCM 加密真实 Key 后替换。
+--   · workspace_path 写【占位值 C:/Users/Public/VerbotDemo】：SQL 无法得知本机仓库
+--     绝对路径，导入后请执行 scripts/setup-demo.ps1 改写成仓库内 demo-workspace/
+--     的绝对路径（不改写就过不了沙箱 must_exist 校验）。
+-- 幂等：先按用户名清理旧演示数据（子表→父表，规避 RESTRICT 外键），再重新插入。
+-- ============================================================================
+
+-- 清理旧演示数据（先子后父；agent_configs 引用 api_keys 为 RESTRICT）
+-- 注：DELETE agent_configs 会经外键 fk_agent_skills_agent_id（ON DELETE CASCADE）
+--     级联清除其 agent_skills 绑定。
+DELETE FROM agent_configs WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
+DELETE FROM user_settings WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
+DELETE FROM api_keys      WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
+DELETE FROM users         WHERE username = 'demo';
+
+-- 演示用户（仅作演示 Agent 的外键父行）
+INSERT INTO users (username, password_hash, phone, phone_code, email, status, is_deleted)
+VALUES (
+  'demo',
+  '$2b$10$yyH6o9P3FXhUnpjsW75Up.uhxLlx4wfAn1rjL/Lboc9mxY6U/z8wO',
+  '13800000000',
+  '+86',
+  'demo@example.com',
+  1,
+  0
+);
+
+-- 演示 API Key（占位，供演示 Agent 的 api_key_id 外键引用；is_active=0 表示非可用密钥）
+INSERT INTO api_keys (user_id, provider, alias, encrypted_key, key_mask, model_name, is_active)
+SELECT
+  id,
+  'bailian',
+  '演示密钥（占位）',
+  'DEMO_ONLY_PLACEHOLDER_NOT_A_REAL_CIPHERTEXT',
+  'sk-demo-****',
+  'qwen-plus',
+  0
+FROM users
+WHERE username = 'demo';
+
+-- 演示 Agent（P1 文件助手；workspace_path 指向本机真实存在的目录）
+INSERT INTO agent_configs (
+  user_id, name, role_description, system_prompt, api_key_id, model_name,
+  max_turns, memory_enabled, temperature, workspace_path, status, is_deleted, expire_at
+)
+SELECT
+  u.id,
+  '百炼助手',
+  'P1 演示用的文件助手 Agent：帮助用户检索、读取与整理本地工作区内的文件。',
+  '你是一个本地文件助手。用户会让你查看工作区内的文件并做整理。请先使用 file_search 定位文件，再用 file_read 读取内容；所有文件操作都必须限制在 workspace_path 指定的目录内。',
+  k.id,
+  'qwen-plus',
+  20,
+  1,
+  0.70,
+  'C:/Users/Public/VerbotDemo',
+  'idle',
+  0,
+  NULL
+FROM users u
+JOIN api_keys k ON k.user_id = u.id
+WHERE u.username = 'demo';
+
+-- 演示 Agent 技能绑定（P1 可用的 6 条；【不绑】code_exec / shell_exec）
+-- 依据 P1落地设计 §4.8；uk_agent_skills_agent_id_skill_id 保证幂等，INSERT IGNORE 防重。
+INSERT IGNORE INTO agent_skills (agent_id, skill_id)
+SELECT a.id, s.id
+FROM agent_configs a
+JOIN skills s ON s.skill_code IN (
+  'file_search', 'file_read', 'file_write',
+  'system_monitor', 'web_search', 'web_scrape'
+)
+WHERE a.name = '百炼助手'
+  AND a.user_id = (SELECT id FROM users WHERE username = 'demo');
+
+-- 演示用户设置（播报开关 / 音量 / 播报场景 / 主题 / 语言 / 工作区白名单）
+-- uk_user_settings_user_id 一对一；tts_scenes / workspace_paths 按 schema 的 JSON 字段给合理默认值。
+-- workspace_paths 亦写占位值，同样由 scripts/setup-demo.ps1 改写为仓库内 demo-workspace/ 绝对路径。
+INSERT INTO user_settings (user_id, tts_enabled, tts_volume, tts_scenes, theme, language, workspace_paths)
+SELECT
+  id,
+  1,
+  80,
+  '{"error":true,"waiting_input":true,"done":false,"status_change":true}',
+  'dark',
+  'zh-CN',
+  '["C:/Users/Public/VerbotDemo"]'
+FROM users
+WHERE username = 'demo'
+ON DUPLICATE KEY UPDATE
+  tts_enabled     = VALUES(tts_enabled),
+  tts_volume      = VALUES(tts_volume),
+  tts_scenes      = VALUES(tts_scenes),
+  theme           = VALUES(theme),
+  language        = VALUES(language),
+  workspace_paths = VALUES(workspace_paths);
+
+-- ============================================================================
+-- 校验（skills 执行后应返回 8 行；演示数据应各返回 1 行）
 -- ============================================================================
 -- SELECT id, skill_code, name, phase, is_active FROM skills ORDER BY skill_code;
+-- SELECT id, username FROM users WHERE username = 'demo';
+-- SELECT id, name, workspace_path FROM agent_configs WHERE name = '百炼助手';
+-- SELECT COUNT(*) AS bound FROM agent_skills WHERE agent_id = (
+--   SELECT id FROM agent_configs WHERE name = '百炼助手'
+--     AND user_id = (SELECT id FROM users WHERE username = 'demo'));
+-- SELECT * FROM user_settings WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
 -- ============================================================================
 -- 脚本结束（seed.sql）
 -- ============================================================================

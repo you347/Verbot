@@ -1,0 +1,542 @@
+package com.verbot.task.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.client.PythonInternalClient;
+import com.verbot.agent.client.dto.AgentConfigPayload;
+import com.verbot.agent.client.dto.TaskExecutePayload;
+import com.verbot.agent.client.dto.TaskInputPayload;
+import com.verbot.agent.client.dto.TaskStopPayload;
+import com.verbot.agent.entity.Agent;
+import com.verbot.agent.entity.ApiKey;
+import com.verbot.agent.mapper.AgentMapper;
+import com.verbot.agent.mapper.ApiKeyMapper;
+import com.verbot.agent.support.AgentConfigAssembler;
+import com.verbot.common.api.PageResult;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.common.util.AesUtils;
+import com.verbot.task.dto.Attachment;
+import com.verbot.task.dto.request.TaskConfirmRequest;
+import com.verbot.task.dto.request.TaskCreateRequest;
+import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.response.TaskActionData;
+import com.verbot.task.dto.response.TaskCreateData;
+import com.verbot.task.dto.response.TaskDetail;
+import com.verbot.task.dto.response.TaskListItem;
+import com.verbot.task.dto.response.TaskRetryData;
+import com.verbot.task.dto.response.TaskStepData;
+import com.verbot.task.dto.response.TaskStopData;
+import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskStep;
+import com.verbot.task.mapper.TaskMapper;
+import com.verbot.task.mapper.TaskStepMapper;
+
+import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.stp.StpUtil;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 任务服务实现。
+ *
+ * <p>实现要点：</p>
+ * <ul>
+ *   <li>多用户隔离：所有查询/写入强制带 {@code user_id}（越权即 404 {@code NOT_FOUND}）；</li>
+ *   <li>下发执行：解密 Agent 绑定的 API Key（AES-256-GCM）后随
+ *       {@code agent_config} 一并下发 Python {@code POST /api/v1/tasks/execute}，走
+ *       {@code X-Internal-Key} 内部通道（{@code PythonInternalClient}）；</li>
+ *   <li>硬上限：单 Agent 活跃任务数 &lt; 8（Auto 模式子任务不计入），超限返回参数错误；</li>
+ *   <li>步骤时间线：由 Python 回调（T9 范围）写入 {@code task_steps}，本类另在 execute 时
+ *       写入一条初始步骤；详情按 {@code step_order} 升序读取。</li>
+ * </ul>
+ *
+ * <p>契约差异（记录待联调确认）：{@code python-internal.yaml} 未定义 confirm / retry 入口，
+ * 故 confirm 仅在本地落库状态、retry 复用 execute 的下发通道；HTTP 409（任务数超限）因
+ * 冻结错误码表无冲突码，暂以 {@code PARAM_INVALID(40001)} 表达，详见执行报告。</p>
+ *
+ * <p>安全说明：错误码仅复用冻结的 {@link ResultCode}；解密后的密钥只短暂驻留内存，
+ * 不落盘、不写日志、不返回前端。</p>
+ */
+@Service
+public class TaskServiceImpl implements TaskService {
+
+    private static final Logger log = LoggerFactory.getLogger(TaskServiceImpl.class);
+
+    private static final int DEFAULT_PAGE_SIZE = 20;
+
+    private static final int MAX_PAGE_SIZE = 100;
+
+    private static final int MAX_TASKS_PER_AGENT = 8;
+
+    private static final int TITLE_MAX_LENGTH = 60;
+
+    private static final String STATUS_CREATED = "created";
+
+    private static final String STATUS_EXECUTING = "executing";
+
+    private static final String STATUS_WAITING_INPUT = "waiting_input";
+
+    private static final String STATUS_ERROR = "error";
+
+    private static final String STATUS_RETRYING = "retrying";
+
+    private static final String STATUS_CANCELLED = "cancelled";
+
+    private static final Set<String> TERMINAL_STATUSES = Set.of("done", "cancelled", "error");
+
+    private static final String INPUT_TYPE_TEXT = "text";
+
+    private static final String INPUT_TYPE_VOICE = "voice";
+
+    private static final Set<String> INPUT_TYPES = Set.of(INPUT_TYPE_TEXT, INPUT_TYPE_VOICE);
+
+    private static final Set<String> COMMAND_MODES = Set.of("plan", "goal");
+
+    private final TaskMapper taskMapper;
+
+    private final TaskStepMapper taskStepMapper;
+
+    private final AgentMapper agentMapper;
+
+    private final ApiKeyMapper apiKeyMapper;
+
+    private final PythonInternalClient pythonInternalClient;
+
+    private final AesUtils aesUtils;
+
+    private final AgentConfigAssembler agentConfigAssembler;
+
+    private final ObjectMapper objectMapper;
+
+    public TaskServiceImpl(TaskMapper taskMapper,
+                           TaskStepMapper taskStepMapper,
+                           AgentMapper agentMapper,
+                           ApiKeyMapper apiKeyMapper,
+                           PythonInternalClient pythonInternalClient,
+                           AesUtils aesUtils,
+                           AgentConfigAssembler agentConfigAssembler,
+                           ObjectMapper objectMapper) {
+        this.taskMapper = taskMapper;
+        this.taskStepMapper = taskStepMapper;
+        this.agentMapper = agentMapper;
+        this.apiKeyMapper = apiKeyMapper;
+        this.pythonInternalClient = pythonInternalClient;
+        this.aesUtils = aesUtils;
+        this.agentConfigAssembler = agentConfigAssembler;
+        this.objectMapper = objectMapper;
+    }
+
+    // ---------------------------------------------------------------------
+    // 对外接口：从登录态取 userId 后委托给带 userId 的内部实现（便于单测）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public PageResult<TaskListItem> list(int page, int size, Long agentId, String status) {
+        return list(requireLoginUserId(), page, size, agentId, status);
+    }
+
+    @Override
+    public TaskCreateData create(TaskCreateRequest request) {
+        return create(requireLoginUserId(), request);
+    }
+
+    @Override
+    public TaskDetail getDetail(long taskId) {
+        return getDetail(requireLoginUserId(), taskId);
+    }
+
+    @Override
+    public TaskActionData execute(long taskId) {
+        return execute(requireLoginUserId(), taskId);
+    }
+
+    @Override
+    public TaskActionData confirm(long taskId, TaskConfirmRequest request) {
+        return confirm(requireLoginUserId(), taskId, request);
+    }
+
+    @Override
+    public TaskStopData stop(long taskId) {
+        return stop(requireLoginUserId(), taskId);
+    }
+
+    @Override
+    public TaskRetryData retry(long taskId) {
+        return retry(requireLoginUserId(), taskId);
+    }
+
+    @Override
+    public TaskActionData replyInput(long taskId, TaskInputRequest request) {
+        return replyInput(requireLoginUserId(), taskId, request);
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部实现（显式 userId，便于单元测试；生产由上方方法注入登录态 userId）
+    // ---------------------------------------------------------------------
+
+    PageResult<TaskListItem> list(long userId, int page, int size, Long agentId, String status) {
+        int p = normalizePage(page);
+        int s = normalizeSize(size);
+        LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery().eq(Task::getUserId, userId);
+        if (agentId != null) {
+            wrapper.eq(Task::getAgentId, agentId);
+        }
+        if (StringUtils.hasText(status)) {
+            wrapper.eq(Task::getStatus, status);
+        }
+        long total = taskMapper.selectCount(wrapper);
+        wrapper.orderByDesc(Task::getCreatedAt);
+        List<TaskListItem> records = taskMapper.selectList(wrapper.last(buildLimitSql(p, s)))
+                .stream().map(this::toListItem).toList();
+        return PageResult.of(records, total, p, s);
+    }
+
+    @Transactional
+    TaskCreateData create(long userId, TaskCreateRequest request) {
+        String inputType = normalizeInputType(request.getInputType());
+        String commandMode = normalizeCommandMode(request.getCommandMode());
+        findOwnedAgent(userId, request.getAgentId());
+        ensureTaskQuota(userId, request.getAgentId());
+
+        LocalDateTime now = LocalDateTime.now();
+        Task task = new Task();
+        task.setUserId(userId);
+        task.setAgentId(request.getAgentId());
+        task.setTitle(deriveTitle(request.getInputText()));
+        task.setInputText(request.getInputText());
+        task.setInputType(inputType);
+        task.setCommandMode(commandMode);
+        task.setWorkspacePath(request.getWorkspacePath());
+        task.setAttachments(serializeAttachments(request.getAttachments()));
+        task.setStatus(STATUS_CREATED);
+        task.setRetryCount(0);
+        task.setCreatedAt(now);
+        task.setUpdatedAt(now);
+        taskMapper.insert(task);
+
+        return new TaskCreateData(task.getId(), task.getStatus(), now);
+    }
+
+    TaskDetail getDetail(long userId, long taskId) {
+        return buildDetail(userId, taskId);
+    }
+
+    @Transactional
+    TaskActionData execute(long userId, long taskId) {
+        Task task = findOwnedTask(userId, taskId);
+        if (STATUS_EXECUTING.equals(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务已在执行中");
+        }
+        dispatchExecution(task, userId);
+        return new TaskActionData(taskId, STATUS_EXECUTING, "已下发执行指令");
+    }
+
+    @Transactional
+    TaskActionData confirm(long userId, long taskId, TaskConfirmRequest request) {
+        findOwnedTask(userId, taskId);
+        boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
+        String status = confirmed ? STATUS_EXECUTING : STATUS_CANCELLED;
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .set(Task::getStatus, status)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        return new TaskActionData(taskId, status, confirmed ? "已确认执行计划" : "已取消执行计划");
+    }
+
+    @Transactional
+    TaskStopData stop(long userId, long taskId) {
+        findOwnedTask(userId, taskId);
+        pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+        LocalDateTime now = LocalDateTime.now();
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .set(Task::getStatus, STATUS_CANCELLED)
+                .set(Task::getCompletedAt, now)
+                .set(Task::getUpdatedAt, now));
+        return new TaskStopData(taskId, STATUS_CANCELLED, now, "已下发停止指令");
+    }
+
+    @Transactional
+    TaskRetryData retry(long userId, long taskId) {
+        Task task = findOwnedTask(userId, taskId);
+        if (!STATUS_ERROR.equals(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "仅失败（error）状态的任务可重试");
+        }
+        int retryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .set(Task::getRetryCount, retryCount)
+                .set(Task::getStatus, STATUS_RETRYING)
+                .set(Task::getErrorMessage, null)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+
+        task.setRetryCount(retryCount);
+        dispatchExecution(task, userId);
+        return new TaskRetryData(taskId, STATUS_EXECUTING, retryCount, "已重新下发执行指令");
+    }
+
+    @Transactional
+    TaskActionData replyInput(long userId, long taskId, TaskInputRequest request) {
+        Task task = findOwnedTask(userId, taskId);
+        if (!STATUS_WAITING_INPUT.equals(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务当前不在等待输入（waiting_input）状态");
+        }
+        String inputType = normalizeInputType(request.getInputType());
+        pythonInternalClient.submitTaskInput(taskId, new TaskInputPayload(request.getContent(), inputType));
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .set(Task::getStatus, STATUS_EXECUTING)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        return new TaskActionData(taskId, STATUS_EXECUTING, "已提交用户输入");
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部工具
+    // ---------------------------------------------------------------------
+
+    /** 组装下发请求并调用 Python，随后更新任务状态并写入初始步骤。 */
+    private void dispatchExecution(Task task, long userId) {
+        Agent agent = findOwnedAgent(userId, task.getAgentId());
+        ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+        if (apiKey == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
+        }
+        String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
+        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
+
+        TaskExecutePayload payload = new TaskExecutePayload();
+        payload.setTaskId(task.getId());
+        payload.setAgentId(task.getAgentId());
+        payload.setUserId(userId);
+        payload.setAgentConfig(config);
+        payload.setInputText(task.getInputText());
+        payload.setCommandMode(task.getCommandMode());
+        payload.setWorkspacePath(task.getWorkspacePath());
+        pythonInternalClient.executeTask(payload);
+
+        LocalDateTime now = LocalDateTime.now();
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, task.getId())
+                .eq(Task::getUserId, userId)
+                .set(Task::getStatus, STATUS_EXECUTING)
+                .set(Task::getStartedAt, task.getStartedAt() != null ? task.getStartedAt() : now)
+                .set(Task::getUpdatedAt, now));
+
+        recordInitialStep(task.getId(), now);
+    }
+
+    private void recordInitialStep(long taskId, LocalDateTime now) {
+        Integer existing = Math.toIntExact(taskStepMapper.selectCount(
+                Wrappers.<TaskStep>lambdaQuery().eq(TaskStep::getTaskId, taskId)));
+        TaskStep step = new TaskStep();
+        step.setTaskId(taskId);
+        step.setStepOrder(existing + 1);
+        step.setDescription("任务已下发执行");
+        step.setStatus(STATUS_EXECUTING);
+        step.setStartedAt(now);
+        step.setCreatedAt(now);
+        step.setUpdatedAt(now);
+        taskStepMapper.insert(step);
+    }
+
+    private long requireLoginUserId() {
+        try {
+            return StpUtil.getLoginIdAsLong();
+        } catch (NotLoginException e) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+    }
+
+    private Task findOwnedTask(long userId, long taskId) {
+        Task task = taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .last("LIMIT 1"));
+        if (task == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        return task;
+    }
+
+    private Agent findOwnedAgent(long userId, Long agentId) {
+        Agent agent = agentMapper.selectOne(Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getIsDeleted, false)
+                .last("LIMIT 1"));
+        if (agent == null) {
+            throw new BusinessException(ResultCode.AGENT_NOT_FOUND);
+        }
+        return agent;
+    }
+
+    private ApiKey loadOwnedApiKey(long userId, Long apiKeyId) {
+        if (apiKeyId == null) {
+            return null;
+        }
+        return apiKeyMapper.selectOne(Wrappers.<ApiKey>lambdaQuery()
+                .eq(ApiKey::getId, apiKeyId)
+                .eq(ApiKey::getUserId, userId)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 单 Agent 活跃任务数上限校验。
+     *
+     * <p>不计入 Auto 模式子任务（{@code parent_task_id} 非空），且仅统计未终结
+     * （非 done/cancelled/error）的父任务，与「8 条」语义（并发上限）一致。</p>
+     */
+    private void ensureTaskQuota(long userId, Long agentId) {
+        LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery()
+                .eq(Task::getUserId, userId)
+                .eq(Task::getAgentId, agentId)
+                .isNull(Task::getParentTaskId);
+        if (!TERMINAL_STATUSES.isEmpty()) {
+            wrapper.notIn(Task::getStatus, TERMINAL_STATUSES);
+        }
+        if (taskMapper.selectCount(wrapper) >= MAX_TASKS_PER_AGENT) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "该 Agent 活跃任务数已达上限（" + MAX_TASKS_PER_AGENT + " 条）");
+        }
+    }
+
+    private TaskDetail buildDetail(long userId, long taskId) {
+        Task task = findOwnedTask(userId, taskId);
+        TaskDetail detail = new TaskDetail();
+        detail.setId(task.getId());
+        detail.setAgentId(task.getAgentId());
+        detail.setTitle(task.getTitle());
+        detail.setInputText(task.getInputText());
+        detail.setInputType(task.getInputType());
+        detail.setCommandMode(task.getCommandMode());
+        detail.setStatus(task.getStatus());
+        detail.setWorkspacePath(task.getWorkspacePath());
+        detail.setAttachments(parseAttachments(task.getAttachments()));
+        detail.setResultSummary(task.getResultSummary());
+        detail.setErrorMessage(task.getErrorMessage());
+        detail.setRetryCount(task.getRetryCount());
+        detail.setParentTaskId(task.getParentTaskId());
+        detail.setStartedAt(task.getStartedAt());
+        detail.setCompletedAt(task.getCompletedAt());
+        detail.setSteps(loadSteps(taskId));
+        return detail;
+    }
+
+    private List<TaskStepData> loadSteps(long taskId) {
+        List<TaskStep> steps = taskStepMapper.selectList(Wrappers.<TaskStep>lambdaQuery()
+                .eq(TaskStep::getTaskId, taskId)
+                .orderByAsc(TaskStep::getStepOrder));
+        return steps.stream().map(this::toStepData).toList();
+    }
+
+    private TaskStepData toStepData(TaskStep step) {
+        TaskStepData data = new TaskStepData();
+        data.setId(step.getId());
+        data.setStepOrder(step.getStepOrder());
+        data.setDescription(step.getDescription());
+        data.setToolUsed(step.getToolUsed());
+        data.setStatus(step.getStatus());
+        data.setDurationMs(step.getDurationMs());
+        return data;
+    }
+
+    private TaskListItem toListItem(Task task) {
+        TaskListItem item = new TaskListItem();
+        item.setId(task.getId());
+        item.setAgentId(task.getAgentId());
+        item.setTitle(task.getTitle());
+        item.setStatus(task.getStatus());
+        item.setCommandMode(task.getCommandMode());
+        item.setInputType(task.getInputType());
+        item.setRetryCount(task.getRetryCount());
+        item.setStartedAt(task.getStartedAt());
+        item.setCompletedAt(task.getCompletedAt());
+        item.setCreatedAt(task.getCreatedAt());
+        return item;
+    }
+
+    private String normalizeInputType(String inputType) {
+        if (inputType == null || !INPUT_TYPES.contains(inputType)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "input_type 仅支持 text/voice");
+        }
+        return inputType;
+    }
+
+    private String normalizeCommandMode(String commandMode) {
+        if (commandMode == null || !COMMAND_MODES.contains(commandMode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "command_mode 仅支持 plan/goal");
+        }
+        return commandMode;
+    }
+
+    private String deriveTitle(String inputText) {
+        if (inputText == null) {
+            return null;
+        }
+        String trimmed = inputText.strip();
+        return trimmed.length() > TITLE_MAX_LENGTH ? trimmed.substring(0, TITLE_MAX_LENGTH) : trimmed;
+    }
+
+    private String serializeAttachments(List<Attachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(attachments);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "附件序列化失败");
+        }
+    }
+
+    private List<Attachment> parseAttachments(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            Attachment[] array = objectMapper.readValue(json, Attachment[].class);
+            return List.of(array);
+        } catch (RuntimeException e) {
+            log.warn("任务附件反序列化失败，返回空附件列表");
+            return null;
+        }
+    }
+
+    private int normalizePage(int page) {
+        return page < 1 ? 1 : page;
+    }
+
+    private int normalizeSize(int size) {
+        if (size < 1) {
+            return DEFAULT_PAGE_SIZE;
+        }
+        return Math.min(size, MAX_PAGE_SIZE);
+    }
+
+    /**
+     * 手工分页 SQL。
+     *
+     * <p>说明：MyBatis-Plus 3.5.17 起 {@code PaginationInnerInterceptor} 迁至独立的
+     * {@code mybatis-plus-jsqlparser} 模块，而本项目 pom 未引入（且 T4 不可改 pom），
+     * 故不用 {@code selectPage}，改由 count + LIMIT/OFFSET 手工分页（分页参数已归一化，
+     * 不拼接外部输入）。</p>
+     */
+    private String buildLimitSql(int page, int size) {
+        long offset = (long) (page - 1) * size;
+        return "LIMIT " + size + " OFFSET " + offset;
+    }
+}

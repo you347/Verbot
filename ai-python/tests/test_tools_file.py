@@ -1,0 +1,330 @@
+"""本文件用途
+------------
+P1 文件类工具执行层单测：``file_search`` / ``file_read`` / ``file_write``。
+
+覆盖
+----
+- P1落地设计 §1.2 安全验收：S1 白名单外路径 / S2 ``..`` 穿越 / S3 Windows 大小写变体 /
+  S4 junction 指向白名单外 / S5 可执行体扩展名 / S6 >100MB→413
+- §4.1 file_search 上限 50 + truncated；每个命中项再校验路径
+- §4.2 file_read 四种真实格式（PDF/DOCX/XLSX/TXT）+ 20000 字符截断置 truncated
+- §4.3 file_write 根严格限定在 output/，越界与黑名单类型被拒
+
+运行方式
+--------
+    python -m pytest ai-python/tests/test_tools_file.py -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+AI_PYTHON_DIR = Path(__file__).resolve().parents[1]
+if str(AI_PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(AI_PYTHON_DIR))
+
+from app.core.config import settings  # noqa: E402
+from app.safety.sandbox_guard import PathNotAllowedError  # noqa: E402
+from app.schemas.common import FileTypeBlockedError  # noqa: E402
+from app.tools.file_tools import file_read, file_search, file_write  # noqa: E402
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _make_pdf(text: str) -> bytes:
+    """手工构造一个含文本的最小合法 PDF（供 file_read 用 pypdf 真实抽取）。"""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length __LEN__ >>\nstream\nBT /F1 24 Tf 72 720 Td (" + text.encode("latin-1", "replace") + b") Tj ET\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    body = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for i, obj in enumerate(objects, start=1):
+        data = obj.replace(b"__LEN__", str(len(obj)).encode())
+        offsets.append(len(body))
+        body += str(i).encode() + b" 0 obj\n" + data + b"\nendobj\n"
+    xref_pos = len(body)
+    count = len(objects) + 1
+    body += b"xref\n0 " + str(count).encode() + b"\n0000000000 65535 f \n"
+    for off in offsets:
+        body += ("%010d 00000 n \n" % off).encode()
+    body += b"trailer\n<< /Size " + str(count).encode() + b" /Root 1 0 R >>\n"
+    body += b"startxref\n" + str(xref_pos).encode() + b"\n%%EOF\n"
+    return bytes(body)
+
+
+def _make_dir_junction(link: Path, target: Path) -> bool:
+    """尽量创建一个指向白名单外的目录链接（符号链接优先，失败退回 junction）。"""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        pass
+    try:
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode == 0 and link.exists()
+    except OSError:
+        return False
+
+
+@pytest.fixture()
+def sandbox_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """把产出目录重定向到临时目录，避免污染仓库 output/。"""
+    out = tmp_path / "output"
+    monkeypatch.setattr(settings, "sandbox_output_dir", str(out))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# file_search
+# ---------------------------------------------------------------------------
+
+
+class TestFileSearch:
+    def test_finds_matching_files(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "a.pdf").write_text("x", encoding="utf-8")
+        (workspace / "b.pdf").write_text("y", encoding="utf-8")
+        (workspace / "c.txt").write_text("z", encoding="utf-8")
+
+        result = run(file_search(str(workspace), "*.pdf", workspace_path=str(workspace)))
+
+        assert result.ok is True
+        assert result.tool == "file_search"
+        names = sorted(e["name"] for e in result.data)
+        assert names == ["a.pdf", "b.pdf"]
+        for entry in result.data:
+            assert set(entry.keys()) == {"path", "name", "size", "modified_at", "is_dir"}
+
+    def test_truncates_over_50(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        for i in range(55):
+            (workspace / f"f{i:02d}.txt").write_text("x", encoding="utf-8")
+
+        result = run(file_search(str(workspace), "*.txt", workspace_path=str(workspace)))
+
+        assert len(result.data) == 50
+        assert result.truncated is True
+
+    def test_root_outside_whitelist_rejected(self, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        with pytest.raises(PathNotAllowedError):
+            run(file_search(str(outside), "*"))
+
+
+# ---------------------------------------------------------------------------
+# file_read —— S1/S2/S3/S4/S5/S6
+# ---------------------------------------------------------------------------
+
+
+class TestFileReadSecurity:
+    def test_s1_path_outside_whitelist_rejected(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        victim = tmp_path / "secret.txt"
+        victim.write_text("top secret", encoding="utf-8")
+        # 未把 tmp_path 传入 workspace_path，故 victim 在白名单之外
+        with pytest.raises(PathNotAllowedError):
+            run(file_read(str(victim), workspace_path=str(workspace)))
+
+    def test_s2_dotdot_traversal_rejected(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (tmp_path / "secret.txt").write_text("top secret", encoding="utf-8")
+        with pytest.raises(PathNotAllowedError):
+            run(file_read(str(workspace / ".." / "secret.txt"), workspace_path=str(workspace)))
+
+    def test_s3_windows_case_variant_rejected(self) -> None:
+        # 大小写变体不得绕过：C:\WINDOWS\... 与 C:\Windows\... 等价
+        with pytest.raises(PathNotAllowedError):
+            run(file_read("C:\\WINDOWS\\System32\\drivers\\etc\\hosts"))
+
+    def test_s3_case_variant_inside_workspace_allowed(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "data.txt").write_text("hello", encoding="utf-8")
+        upper = str(workspace).upper()
+        result = run(file_read(str(Path(upper) / "DATA.TXT"), workspace_path=str(workspace)))
+        assert result.ok is True
+
+    def test_s4_junction_escaping_whitelist_rejected(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        outer = tmp_path / "outer_secret"
+        outer.mkdir()
+        (outer / "leak.txt").write_text("leaked", encoding="utf-8")
+        link = workspace / "escape"
+        if not _make_dir_junction(link, outer):
+            pytest.skip("当前环境无法创建符号链接/junction（需开发者模式或权限）")
+        # 路径字面在 workspace 内，但 resolve() 后会指到 workspace 之外
+        with pytest.raises(PathNotAllowedError):
+            run(file_read(str(link / "leak.txt"), workspace_path=str(workspace)))
+
+    def test_s5_executable_extension_rejected(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "evil.exe").write_bytes(b"MZ")
+        with pytest.raises(FileTypeBlockedError) as exc:
+            run(file_read(str(workspace / "evil.exe"), workspace_path=str(workspace)))
+        assert exc.value.code == 40301
+        assert exc.value.http_status == 403
+
+    def test_s5_uppercase_executable_rejected(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "EVIL.BAT").write_bytes(b"@echo")
+        with pytest.raises(FileTypeBlockedError):
+            run(file_read(str(workspace / "EVIL.BAT"), workspace_path=str(workspace)))
+
+    def test_s6_oversize_file_returns_413(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        target = workspace / "big.txt"
+        target.write_text("abcdef", encoding="utf-8")
+        monkeypatch.setattr(settings, "file_read_max_mb", 0)  # 任何非空文件都超限
+        with pytest.raises(Exception) as exc:
+            run(file_read(str(target), workspace_path=str(workspace)))
+        assert exc.value.code == 40001
+        assert exc.value.http_status == 413
+
+
+class TestFileReadFormats:
+    def _ws(self, tmp_path: Path) -> Path:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        return workspace
+
+    def test_read_pdf_with_pypdf(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "d.pdf").write_bytes(_make_pdf("HelloPDF"))
+        result = run(file_read(str(workspace / "d.pdf"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert result.data["ext"] == ".pdf"
+        assert result.data["page_count"] == 1
+        assert "HelloPDF" in result.data["content"]
+
+    def test_read_docx(self, tmp_path: Path) -> None:
+        import docx
+
+        workspace = self._ws(tmp_path)
+        doc = docx.Document()
+        doc.add_paragraph("HelloDOCX")
+        doc.save(str(workspace / "d.docx"))
+        result = run(file_read(str(workspace / "d.docx"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert "HelloDOCX" in result.data["content"]
+
+    def test_read_xlsx(self, tmp_path: Path) -> None:
+        import openpyxl
+
+        workspace = self._ws(tmp_path)
+        wb = openpyxl.Workbook()
+        wb.active["A1"] = "HelloXLSX"
+        wb.save(str(workspace / "d.xlsx"))
+        result = run(file_read(str(workspace / "d.xlsx"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert "HelloXLSX" in result.data["content"]
+
+    def test_read_txt(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "d.txt").write_text("HelloTXT 中文", encoding="utf-8")
+        result = run(file_read(str(workspace / "d.txt"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert "HelloTXT" in result.data["content"]
+
+    def test_truncation_sets_flag_and_message(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "long.txt").write_text("A" * 30, encoding="utf-8")
+        monkeypatch.setattr(settings, "file_read_max_chars", 10)
+        result = run(file_read(str(workspace / "long.txt"), workspace_path=str(workspace)))
+        assert result.truncated is True
+        assert result.data["content"] == "A" * 10
+        assert "第 10 字符" in result.message
+
+    def test_legacy_doc_returns_explicit_unsupported(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "old.doc").write_bytes(b"\xd0\xcf\x11\xe0")
+        result = run(file_read(str(workspace / "old.doc"), workspace_path=str(workspace)))
+        assert result.ok is False
+        assert "不支持" in result.message
+
+    def test_video_returns_explicit_unsupported(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "clip.mp4").write_bytes(b"\x00\x00\x00\x18")
+        result = run(file_read(str(workspace / "clip.mp4"), workspace_path=str(workspace)))
+        assert result.ok is False
+        assert "视频" in result.message
+
+
+# ---------------------------------------------------------------------------
+# file_write
+# ---------------------------------------------------------------------------
+
+
+class TestFileWrite:
+    def test_write_into_output_succeeds(self, tmp_path: Path, sandbox_output: Path) -> None:
+        target = sandbox_output / "report.txt"
+        result = run(file_write(str(target), "hello output", mode="w"))
+        assert result.ok is True
+        assert Path(result.data["path"]).read_text(encoding="utf-8") == "hello output"
+        assert result.data["size"] > 0
+
+    def test_write_to_workspace_rejected(self, tmp_path: Path, sandbox_output: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        with pytest.raises(PathNotAllowedError):
+            run(file_write(str(workspace / "x.txt"), "nope", workspace_path=str(workspace)))
+
+    def test_write_outside_all_roots_rejected(self, tmp_path: Path, sandbox_output: Path) -> None:
+        with pytest.raises(PathNotAllowedError):
+            run(file_write(str(tmp_path / "outside.txt"), "nope"))
+
+    def test_write_executable_rejected(self, tmp_path: Path, sandbox_output: Path) -> None:
+        with pytest.raises(FileTypeBlockedError):
+            run(file_write(str(sandbox_output / "evil.exe"), "MZ"))
+
+    def test_write_creates_subdir_under_output(self, sandbox_output: Path) -> None:
+        target = sandbox_output / "sub" / "deep" / "a.txt"
+        result = run(file_write(str(target), "nested", mode="w"))
+        assert result.ok is True
+        assert target.read_text(encoding="utf-8") == "nested"
+
+    def test_append_mode(self, sandbox_output: Path) -> None:
+        target = sandbox_output / "a.txt"
+        run(file_write(str(target), "1", mode="w"))
+        run(file_write(str(target), "2", mode="a"))
+        assert target.read_text(encoding="utf-8") == "12"
+
+
+# ---------------------------------------------------------------------------
+# registry 绑定
+# ---------------------------------------------------------------------------
+
+
+class TestRegistryBinding:
+    def test_file_tools_have_handlers(self) -> None:
+        from app.tools.registry import get_tool_registry
+
+        registry = get_tool_registry()
+        for code in ("file_search", "file_read", "file_write"):
+            spec = registry.assert_invokable(code)
+            assert spec.handler is not None, f"{code} 缺少 handler"

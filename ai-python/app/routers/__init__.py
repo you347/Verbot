@@ -7,7 +7,7 @@
 - ``ws``        唯一 WebSocket 端点 ``/ws/agent_status``（token + Origin 校验 + 30s 心跳）
 
 边界：业务表只有 Java 能写，Python 仅直连 ``agent_memories`` / ``memory_vectors``，
-其余经 ``/api/v1/callback/**`` 回调 Java 落库（scaffold_spec.md §1 铁律 1）。
+其余经 ``/api/v1/callback/**`` 回调 Java 落库（doc/架构决策记录.md §5 铁律 1 / §8 D1）。
 """
 
 from __future__ import annotations

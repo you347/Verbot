@@ -12,7 +12,7 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
  * <p>用途：Agent 实时状态与任务进度的读取通道。按架构决策，<b>Redis 中的实时状态由 Python 写入、
  * Java 只读</b>（Java 不提供 WebSocket，实时推送由 Python 直连前端）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §1 数据流}、{@code doc/架构决策记录.md D2/D6}；
+ * <p>依据契约：{@code doc/架构决策记录.md §六 数据归属与 Redis 键规范（D2/D6）}；
  * Redis 键规范（snake_case + 冒号分层，如 {@code agent:status:{user_id}:{agent_id}}）
  * 见 {@code database/schema.sql} 第十节备注。</p>
  *

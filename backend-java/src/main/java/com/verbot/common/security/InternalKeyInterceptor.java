@@ -20,7 +20,7 @@ import java.security.MessageDigest;
  * <p>用途：校验 Python -> Java 回调请求头 {@code X-Internal-Key} 是否为约定的共享密钥，
  * 仅作用于 {@code /api/v1/callback/**}（由 {@link com.verbot.common.config.InternalKeyConfig} 注册）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §4 两条鉴权通道（彻底分离）}，
+ * <p>依据契约：{@code doc/架构决策记录.md §八（D1：用户侧 JWT 与回调 X-Internal-Key 两条通道彻底分离）}，
  * {@code contracts/openapi/java-api.yaml} securityScheme {@code internalKey}（ADR R1/D1）。</p>
  *
  * <p>安全说明：</p>

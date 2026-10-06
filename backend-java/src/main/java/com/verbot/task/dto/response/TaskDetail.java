@@ -1,0 +1,172 @@
+package com.verbot.task.dto.response;
+
+import com.verbot.task.dto.Attachment;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 任务详情，对应 {@code java-api.yaml#TaskDetail}（文档 7.8）。
+ */
+public class TaskDetail {
+
+    private Long id;
+
+    private Long agentId;
+
+    private String title;
+
+    private String inputText;
+
+    private String inputType;
+
+    private String commandMode;
+
+    private String status;
+
+    private String workspacePath;
+
+    private List<Attachment> attachments;
+
+    private String resultSummary;
+
+    private String errorMessage;
+
+    private Integer retryCount;
+
+    private Long parentTaskId;
+
+    private LocalDateTime startedAt;
+
+    private LocalDateTime completedAt;
+
+    private List<TaskStepData> steps;
+
+    public Long getId() {
+        return id;
+    }
+
+    public void setId(Long id) {
+        this.id = id;
+    }
+
+    public Long getAgentId() {
+        return agentId;
+    }
+
+    public void setAgentId(Long agentId) {
+        this.agentId = agentId;
+    }
+
+    public String getTitle() {
+        return title;
+    }
+
+    public void setTitle(String title) {
+        this.title = title;
+    }
+
+    public String getInputText() {
+        return inputText;
+    }
+
+    public void setInputText(String inputText) {
+        this.inputText = inputText;
+    }
+
+    public String getInputType() {
+        return inputType;
+    }
+
+    public void setInputType(String inputType) {
+        this.inputType = inputType;
+    }
+
+    public String getCommandMode() {
+        return commandMode;
+    }
+
+    public void setCommandMode(String commandMode) {
+        this.commandMode = commandMode;
+    }
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public String getWorkspacePath() {
+        return workspacePath;
+    }
+
+    public void setWorkspacePath(String workspacePath) {
+        this.workspacePath = workspacePath;
+    }
+
+    public List<Attachment> getAttachments() {
+        return attachments;
+    }
+
+    public void setAttachments(List<Attachment> attachments) {
+        this.attachments = attachments;
+    }
+
+    public String getResultSummary() {
+        return resultSummary;
+    }
+
+    public void setResultSummary(String resultSummary) {
+        this.resultSummary = resultSummary;
+    }
+
+    public String getErrorMessage() {
+        return errorMessage;
+    }
+
+    public void setErrorMessage(String errorMessage) {
+        this.errorMessage = errorMessage;
+    }
+
+    public Integer getRetryCount() {
+        return retryCount;
+    }
+
+    public void setRetryCount(Integer retryCount) {
+        this.retryCount = retryCount;
+    }
+
+    public Long getParentTaskId() {
+        return parentTaskId;
+    }
+
+    public void setParentTaskId(Long parentTaskId) {
+        this.parentTaskId = parentTaskId;
+    }
+
+    public LocalDateTime getStartedAt() {
+        return startedAt;
+    }
+
+    public void setStartedAt(LocalDateTime startedAt) {
+        this.startedAt = startedAt;
+    }
+
+    public LocalDateTime getCompletedAt() {
+        return completedAt;
+    }
+
+    public void setCompletedAt(LocalDateTime completedAt) {
+        this.completedAt = completedAt;
+    }
+
+    public List<TaskStepData> getSteps() {
+        return steps;
+    }
+
+    public void setSteps(List<TaskStepData> steps) {
+        this.steps = steps;
+    }
+}

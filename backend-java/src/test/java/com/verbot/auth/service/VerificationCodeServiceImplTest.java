@@ -1,0 +1,83 @@
+package com.verbot.auth.service;
+
+import com.verbot.auth.entity.VerificationCode;
+import com.verbot.auth.enums.TargetType;
+import com.verbot.auth.enums.VerificationScene;
+import com.verbot.auth.mapper.VerificationCodeMapper;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.common.util.HashUtils;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link VerificationCodeServiceImpl} 通道接入验证（证明"只接发信通道、未动安全约束"）。
+ *
+ * <p>断言：EMAIL 走发送通道且入库为 SHA-256 摘要（非明文）；PHONE 在入库前即被通道
+ * 前置校验拦下（不产生记录）。</p>
+ */
+@ExtendWith(MockitoExtension.class)
+class VerificationCodeServiceImplTest {
+
+    @Mock
+    private VerificationCodeMapper verificationCodeMapper;
+
+    @Mock
+    private VerificationCodeSender verificationCodeSender;
+
+    private VerificationCodeServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        service = new VerificationCodeServiceImpl(verificationCodeMapper, verificationCodeSender);
+    }
+
+    @Test
+    @DisplayName("EMAIL：生成 6 位码 → 入库 SHA-256 摘要 → 交给发送通道")
+    void sendCode_email_hashesAndDispatches() {
+        when(verificationCodeMapper.selectOne(any())).thenReturn(null);
+
+        service.sendCode("user@qq.com", VerificationScene.REGISTER, "+86", "127.0.0.1");
+
+        ArgumentCaptor<String> codeCaptor = ArgumentCaptor.forClass(String.class);
+        verify(verificationCodeSender).send(eq("user@qq.com"), codeCaptor.capture(), eq(VerificationScene.REGISTER));
+        String plainCode = codeCaptor.getValue();
+        assertEquals(6, plainCode.length());
+
+        ArgumentCaptor<VerificationCode> entityCaptor = ArgumentCaptor.forClass(VerificationCode.class);
+        verify(verificationCodeMapper).insert(entityCaptor.capture());
+        VerificationCode saved = entityCaptor.getValue();
+        assertEquals("email", saved.getTargetType());
+        assertEquals(HashUtils.sha256Hex(plainCode), saved.getCodeHash(), "入库必须是明文摘要");
+        assertNotEquals(plainCode, saved.getCodeHash(), "严禁入库明文");
+    }
+
+    @Test
+    @DisplayName("PHONE：通道前置校验拦截，入库前即返回未实现")
+    void sendCode_phone_rejectedBeforeInsert() {
+        doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "短信通道 P3"))
+                .when(verificationCodeSender).ensureSupported(TargetType.PHONE);
+
+        assertThrows(BusinessException.class,
+                () -> service.sendCode("13800138000", VerificationScene.REGISTER, "+86", "127.0.0.1"));
+
+        verify(verificationCodeMapper, never()).insert(any(VerificationCode.class));
+        verify(verificationCodeSender, never()).send(any(), any(), any());
+    }
+}

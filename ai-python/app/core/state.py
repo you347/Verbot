@@ -4,10 +4,10 @@ Agent 运行时状态存储与实时推送：写 Redis 供 Java 读取，同时�
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §1 数据流：``Python --WebSocket--> Vue`` 实时链路**不绕 Java**（边界铁律 2）
-  - §3 命名规范：Redis 键 ``snake_case`` + 冒号分层，示例 ``agent:status:{user_id}:{agent_id}``
-  - §1 边界：Java 直连 Redis 读取 Agent 状态（ADR D2 / R3），TTL 约 30 秒
+- ``doc/架构决策记录.md``
+  - §3 服务拓扑：``Python --WebSocket--> Vue`` 实时链路**不绕 Java**（§5 边界铁律 2）
+  - §7 命名规范（D5）：Redis 键 ``snake_case`` + 冒号分层，示例 ``agent:status:{user_id}:{agent_id}``
+  - §5/§6 边界与数据归属：Java 直连 Redis 读取 Agent 状态（ADR D2 / R3），TTL 约 30 秒
 - ``contracts/ws/events.md`` §5.1：``agent_status`` 事件字段（agent_id/agent_name/status/task_id/message）
 - ``database/schema.sql`` 表 4 ``agent_configs.status``：
   ``idle/running/waiting_input/error/done``（实时状态以 Redis 为准）
@@ -18,7 +18,7 @@ core 层；由 ``app/core/orchestrator.py`` 与 ``app/routers/ws.py`` 协同使�
 
 写入方 / 读取方
 ---------------
-Python 写、Java 读（scaffold_spec.md §1）。Python 对 ``agent_configs`` 表只读，
+Python 写、Java 读（doc/架构决策记录.md §5 边界铁律 / §6 数据归属）。Python 对 ``agent_configs`` 表只读，
 本模块不写任何 MySQL 业务表。
 """
 
@@ -35,7 +35,7 @@ from app.schemas.ws_events import AgentStatus, build_agent_status, utc_now_iso86
 
 logger = logging.getLogger(__name__)
 
-#: Redis 键模板 —— scaffold_spec.md §3（示例键即 agent:status:{user_id}:{agent_id}）
+#: Redis 键模板 —— doc/架构决策记录.md §7 命名规范（D5，示例键即 agent:status:{user_id}:{agent_id}）
 AGENT_STATUS_KEY_TEMPLATE = "agent:status:{user_id}:{agent_id}"
 
 #: Redis 中 Agent 心跳 TTL（秒）—— contracts/ws/events.md §6 说明「TTL 约 30 秒」

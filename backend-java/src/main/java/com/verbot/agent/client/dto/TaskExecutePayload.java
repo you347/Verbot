@@ -1,0 +1,81 @@
+package com.verbot.agent.client.dto;
+
+/**
+ * 任务执行请求体，对应 {@code python-internal.yaml#TaskExecuteRequest}。
+ *
+ * <p>说明：{@link #userId} 在契约（python-internal.yaml）中尚未列入，但 Python 侧
+ * {@code TaskExecuteRequest} 已将其设为必填（用于写 Redis 键与回调落库）。
+ * 依据 T4 卡「已知陷阱 7」与 ADR §5 边界铁律 3，本请求体一律携带 {@code user_id}。</p>
+ */
+public class TaskExecutePayload {
+
+    private Long taskId;
+
+    private Long agentId;
+
+    private Long userId;
+
+    private AgentConfigPayload agentConfig;
+
+    private String inputText;
+
+    private String commandMode;
+
+    private String workspacePath;
+
+    public Long getTaskId() {
+        return taskId;
+    }
+
+    public void setTaskId(Long taskId) {
+        this.taskId = taskId;
+    }
+
+    public Long getAgentId() {
+        return agentId;
+    }
+
+    public void setAgentId(Long agentId) {
+        this.agentId = agentId;
+    }
+
+    public Long getUserId() {
+        return userId;
+    }
+
+    public void setUserId(Long userId) {
+        this.userId = userId;
+    }
+
+    public AgentConfigPayload getAgentConfig() {
+        return agentConfig;
+    }
+
+    public void setAgentConfig(AgentConfigPayload agentConfig) {
+        this.agentConfig = agentConfig;
+    }
+
+    public String getInputText() {
+        return inputText;
+    }
+
+    public void setInputText(String inputText) {
+        this.inputText = inputText;
+    }
+
+    public String getCommandMode() {
+        return commandMode;
+    }
+
+    public void setCommandMode(String commandMode) {
+        this.commandMode = commandMode;
+    }
+
+    public String getWorkspacePath() {
+        return workspacePath;
+    }
+
+    public void setWorkspacePath(String workspacePath) {
+        this.workspacePath = workspacePath;
+    }
+}

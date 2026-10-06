@@ -4,13 +4,13 @@ ChromaDB 向量库封装（本地持久化目录，非独立服务）。
 
 依据契约
 --------
-- ``scaffold_spec.md`` §2（存储：ChromaDB 本地目录，非独立服务）、
-  §8（向量化默认本地方案，可切百炼）、§10.1（配置只从环境变量读）
+- ``doc/架构决策记录.md`` §2 技术栈（D12：ChromaDB 本地目录，非独立服务）、
+  §2（向量化默认本地方案，可切百炼）、``doc/安全沙箱设计.md`` §五（配置只从环境变量读）
 - ``ai-python/app/core/config.py``（已存在，禁止改写）：
   ``settings.chroma_path``（本地持久化目录）+ ``settings.bailian_embedding_enabled`` / ``_model``
 - ``database/schema.sql`` 表 15 ``memory_vectors``：
   ``chroma_id`` / ``collection_name``（示例 ``user_{user_id}_global``）/ ``embedding_model`` 等元数据
-- ``scaffold_spec.md`` §1（边界铁律 1）：Python 仅对 ``agent_memories`` / ``memory_vectors``
+- ``doc/架构决策记录.md`` §5（边界铁律 1）/§6（数据归属）：Python 仅对 ``agent_memories`` / ``memory_vectors``
   两张表有直连读写权限；向量本体存 ChromaDB，MySQL 侧只存索引元数据。
 
 主要责任模块

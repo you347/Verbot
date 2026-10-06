@@ -11,7 +11,7 @@ plan_review / tts_request）逐字落为 pydantic 模型，并提供构造信封
   - §4 事件总表
   - §5.1 ~ §5.6 逐条事件 data 字段定义
   - §6 断线重连退避序列 ``[1000,2000,4000,8000,16000,30000]``，最多 10 次
-- ``scaffold_spec.md`` §7、§1（端口/端点）、§3（命名规范 snake_case）
+- ``doc/架构决策记录.md`` §7（命名规范 snake_case，D5）；``contracts/ws/events.md`` §1（端点/归属）
 
 主要责任模块
 ------------

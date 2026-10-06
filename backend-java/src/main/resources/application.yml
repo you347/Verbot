@@ -33,8 +33,8 @@ spring:
     property-naming-strategy: SNAKE_CASE
     default-property-inclusion: non_null
     time-zone: Asia/Shanghai
-    serialization:
-      write-dates-as-timestamps: false
+    # 注：Jackson 3 已移除 SerializationFeature.WRITE_DATES_AS_TIMESTAMPS，日期默认序列化为
+    # ISO-8601，故不再设置该枚举（Boot 4 + Jackson 3 下设置它会导致启动失败）。
     deserialization:
       fail-on-unknown-properties: false
 
@@ -63,6 +63,29 @@ spring:
     multipart:
       max-file-size: 50MB
       max-request-size: 50MB
+
+  # ---------------------------------------------------------------------------
+  # 邮箱 SMTP（P1 验证码投递通道；ADR D38 邮箱 P1 / 短信 P3）
+  # ---------------------------------------------------------------------------
+  # 【安全基线】真实口令/授权码不得写入本文件，一律从环境变量注入：
+  #   password = VERBOT_MAIL_AUTH_CODE（优先）；兼容本机既有的 QQ_Mail（QQ 邮箱 SMTP 授权码）
+  #   username = VERBOT_MAIL_USERNAME（QQ 邮箱账号，形如 xxx@qq.com）
+  # QQ 邮箱需使用「授权码」而非登录密码；465 使用 SSL（或 587 + STARTTLS）。
+  mail:
+    host: ${VERBOT_MAIL_HOST:smtp.qq.com}
+    port: ${VERBOT_MAIL_PORT:465}
+    username: ${VERBOT_MAIL_USERNAME:}
+    password: ${VERBOT_MAIL_AUTH_CODE:${QQ_Mail:}}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: true
+          ssl:
+            enable: true
+          connectiontimeout: 5000
+          timeout: 5000
+          writetimeout: 5000
 
 # ============================================================================
 # MyBatis-Plus
@@ -114,6 +137,10 @@ verbot:
     allowed-origins: http://localhost:5173
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
+  # 邮箱验证码发信参数（P1 验证码通道；from 缺省回落到 SMTP 账号）
+  mail:
+    from: ${VERBOT_MAIL_FROM:${VERBOT_MAIL_USERNAME:}}
+    subject: ${VERBOT_MAIL_SUBJECT:[Verbot] 邮箱验证码}
 
 # ============================================================================
 # SpringDoc OpenAPI

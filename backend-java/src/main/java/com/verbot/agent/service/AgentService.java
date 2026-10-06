@@ -1,20 +1,45 @@
 package com.verbot.agent.service;
 
-import org.springframework.stereotype.Service;
+import com.verbot.agent.dto.request.AgentCreateRequest;
+import com.verbot.agent.dto.request.AgentUpdateRequest;
+import com.verbot.agent.dto.response.AgentActionData;
+import com.verbot.agent.dto.response.AgentDeleteData;
+import com.verbot.agent.dto.response.AgentDetail;
+import com.verbot.agent.dto.response.AgentListItem;
+import com.verbot.agent.dto.response.AgentRestoreData;
+import com.verbot.agent.dto.response.AgentStatusData;
+import com.verbot.agent.dto.response.TrashAgentItem;
+import com.verbot.common.api.PageResult;
 
 /**
- * Agent 模块服务（空骨架）。
+ * Agent 服务接口。
  *
- * <p>用途：承载 Agent 配置 CRUD、启停、回收站与实时状态读取，对应表 {@code agent_configs}
- * 与 {@code agent_skills}，实时状态读 Redis。</p>
+ * <p>用途：Agent 配置 CRUD、启停、软删除与回收站、实时状态查询（直连 Redis 读取）。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第五节（tag: agent）；
- * {@code database/schema.sql} agent_configs（is_deleted + expire_at 回收站，宽限期 2 天）。</p>
+ * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第五节（tag: agent）。</p>
  *
- * <p>TODO(P1)：实现 CRUD/启停/恢复；启停经内部接口下发 Python
- * （{@code python-internal.yaml}：POST /api/v1/agents/{agent_id}/start|stop），
- * 实时状态经 {@code RedisTemplate} 读取。本文件为骨架，未包含任何方法或伪造数据。</p>
+ * <p>隔离约束：本接口所有方法均从 Sa-Token 当前登录态取 userId，
+ * 一切查询/写入强制带 {@code user_id} 过滤，防止越权访问他人 Agent。</p>
  */
-@Service
-public class AgentService {
+public interface AgentService {
+
+    PageResult<AgentListItem> list(int page, int size, String status, boolean includeDeleted);
+
+    AgentDetail getDetail(long agentId);
+
+    AgentDetail create(AgentCreateRequest request);
+
+    AgentDetail update(long agentId, AgentUpdateRequest request);
+
+    AgentDeleteData delete(long agentId);
+
+    PageResult<TrashAgentItem> listTrash(int page, int size);
+
+    AgentRestoreData restore(long agentId);
+
+    AgentActionData start(long agentId);
+
+    AgentActionData stop(long agentId);
+
+    AgentStatusData status();
 }

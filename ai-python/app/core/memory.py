@@ -4,11 +4,12 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §1 边界铁律 1：业务表只有 Java 能写；Python **仅**对 ``agent_memories``、``memory_vectors``
+- ``doc/架构决策记录.md``
+  - §5 边界铁律 1：业务表只有 Java 能写；Python **仅**对 ``agent_memories``、``memory_vectors``
     两张表有直连读写权限；``agent_configs`` 只读
-  - §6 数据库：表 14 ``agent_memories``（私有 + 长期）、表 15 ``memory_vectors``（向量索引元数据）
-  - §10.3 SQL 全部参数化；§10.4 所有查询必须带 ``user_id`` 条件做多用户隔离
+  - §6 数据归属：表 14 ``agent_memories``（私有 + 长期）、表 15 ``memory_vectors``（向量索引元数据）
+- ``doc/安全沙箱设计.md``
+  - §3.4 SQL 全部参数化、最小权限；§六 所有查询必须带 ``user_id`` 条件做多用户隔离
 - ``database/schema.sql``：
   - ``agent_memories``：``user_id`` / ``agent_id`` / ``category`` / ``content`` / ``source`` /
     ``vector_id`` / ``expiry_type`` / ``is_deleted``
@@ -103,7 +104,7 @@ async def write_agent_memory(record: AgentMemoryRecord) -> int:
     """写入一条私有长期记忆，返回 ``agent_memories.id``。
 
     TODO(P3)：
-      1. 使用 SQLAlchemy 参数化 INSERT（禁止字符串拼接，scaffold_spec.md §10.3）；
+      1. 使用 SQLAlchemy 参数化 INSERT（禁止字符串拼接，doc/安全沙箱设计.md §3.4）；
       2. 写入后调用 ``app/services/vector_store.py`` 生成向量，
          并在 ``memory_vectors`` 回填 ``vector_id`` / ``chroma_id``。
     """
@@ -118,7 +119,7 @@ async def list_agent_memories(
 ) -> list[dict[str, Any]]:
     """列出一个 Agent 的私有长期记忆。
 
-    所有查询必须带 ``user_id`` 条件做多用户隔离（scaffold_spec.md §10.4）。
+    所有查询必须带 ``user_id`` 条件做多用户隔离（doc/安全沙箱设计.md §六）。
     """
     raise NotImplementedYetError("TODO(P3)：私有长期记忆查询尚未实现")
 

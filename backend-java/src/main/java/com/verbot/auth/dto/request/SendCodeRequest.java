@@ -8,7 +8,7 @@ import jakarta.validation.constraints.NotBlank;
  * <p>用途：{@code POST /api/v1/auth/send-code} 的入参。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} → {@code components.schemas.SendCodeRequest}；
- * {@code scaffold_spec.md §5}（同一 target+scene 60 秒内不可重复发送）。</p>
+ * {@code doc/架构决策记录.md §十五 第 8 条}（同一 target+scene 60 秒内不可重复发送）。</p>
  *
  * <p>命名说明：Java 字段 camelCase，对外 JSON 由 Jackson 映射为 snake_case
  * （{@code target} / {@code type} / {@code area_code}）。</p>

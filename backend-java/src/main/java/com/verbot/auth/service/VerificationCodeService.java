@@ -5,7 +5,7 @@ import com.verbot.auth.enums.VerificationScene;
 /**
  * 验证码服务（短信/邮箱通用）。
  *
- * <p>用途：验证码的签发与校验。规则已冻结（scaffold_spec.md §5）：</p>
+ * <p>用途：验证码的签发与校验。规则已冻结（doc/架构决策记录.md §十五 第 8 条）：</p>
  * <ul>
  *   <li>6 位数字，有效期 5 分钟；</li>
  *   <li>库内只存 SHA-256 摘要（不存明文）；</li>
@@ -13,8 +13,8 @@ import com.verbot.auth.enums.VerificationScene;
  *   <li>同一 target+scene 60 秒内不可重复发送。</li>
  * </ul>
  *
- * <p>依据契约：{@code scaffold_spec.md §5}、{@code database/schema.sql} verification_codes 表、
- * {@code §10.2 安全基线}。</p>
+ * <p>依据契约：{@code doc/架构决策记录.md §十五 第 8 条}、{@code database/schema.sql} verification_codes 表、
+ * {@code doc/安全沙箱设计.md §五（API Key 安全策略）}。</p>
  */
 public interface VerificationCodeService {
 

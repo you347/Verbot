@@ -1,17 +1,35 @@
 package com.verbot.task.controller;
 
+import com.verbot.common.api.ApiResponse;
+import com.verbot.common.api.PageResult;
+import com.verbot.task.dto.request.TaskConfirmRequest;
+import com.verbot.task.dto.request.TaskCreateRequest;
+import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.response.TaskActionData;
+import com.verbot.task.dto.response.TaskCreateData;
+import com.verbot.task.dto.response.TaskDetail;
+import com.verbot.task.dto.response.TaskListItem;
+import com.verbot.task.dto.response.TaskRetryData;
+import com.verbot.task.dto.response.TaskStopData;
+import com.verbot.task.service.TaskService;
+
+import jakarta.validation.Valid;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 任务模块接口（空骨架）。
+ * 任务模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第七节严格一致。
  *
- * <p>用途：任务 CRUD、确认计划、执行、停止、重试、用户输入回复。</p>
+ * <p>鉴权：全部需登录（{@code SaTokenConfig} 仅放行 {@code /api/v1/auth/**} 等）；
+ * 未登录返回 40101，越权访问他人任务返回 40401。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第七节（tag: task）；职责见
- * {@code doc/架构决策记录.md} 五、Java 侧模块（责任：B）。</p>
- *
- * <p>契约端点清单：</p>
+ * <p>端点清单：</p>
  * <ul>
  *   <li>GET  /api/v1/tasks                    任务列表</li>
  *   <li>POST /api/v1/tasks                    新建任务（command_mode = plan/goal）</li>
@@ -22,12 +40,60 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>POST /api/v1/tasks/{task_id}/retry    重试任务</li>
  *   <li>POST /api/v1/tasks/{task_id}/input    用户输入回复（调 Python）</li>
  * </ul>
- *
- * <p>TODO(P1)：补全端点与 Service。执行/停止/输入回复需调用 Python 内部接口
- * （{@code python-internal.yaml}）并携带 X-Internal-Key；任务状态落库 {@code tasks}，
- * 步骤落库 {@code task_steps}（由回调写入，见 callback 模块）。</p>
  */
 @RestController
 @RequestMapping("/api/v1/tasks")
 public class TaskController {
+
+    private final TaskService taskService;
+
+    public TaskController(TaskService taskService) {
+        this.taskService = taskService;
+    }
+
+    @GetMapping
+    public ApiResponse<PageResult<TaskListItem>> list(
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size,
+            @RequestParam(value = "agent_id", required = false) Long agentId,
+            @RequestParam(value = "status", required = false) String status) {
+        return ApiResponse.ok(taskService.list(page, size, agentId, status));
+    }
+
+    @PostMapping
+    public ApiResponse<TaskCreateData> create(@Valid @RequestBody TaskCreateRequest request) {
+        return ApiResponse.ok(taskService.create(request));
+    }
+
+    @GetMapping("/{task_id}")
+    public ApiResponse<TaskDetail> getDetail(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(taskService.getDetail(taskId));
+    }
+
+    @PostMapping("/{task_id}/execute")
+    public ApiResponse<TaskActionData> execute(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(taskService.execute(taskId));
+    }
+
+    @PostMapping("/{task_id}/confirm")
+    public ApiResponse<TaskActionData> confirm(@PathVariable("task_id") long taskId,
+                                               @Valid @RequestBody TaskConfirmRequest request) {
+        return ApiResponse.ok(taskService.confirm(taskId, request));
+    }
+
+    @PostMapping("/{task_id}/stop")
+    public ApiResponse<TaskStopData> stop(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(taskService.stop(taskId));
+    }
+
+    @PostMapping("/{task_id}/retry")
+    public ApiResponse<TaskRetryData> retry(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(taskService.retry(taskId));
+    }
+
+    @PostMapping("/{task_id}/input")
+    public ApiResponse<TaskActionData> replyInput(@PathVariable("task_id") long taskId,
+                                                  @Valid @RequestBody TaskInputRequest request) {
+        return ApiResponse.ok(taskService.replyInput(taskId, request));
+    }
 }

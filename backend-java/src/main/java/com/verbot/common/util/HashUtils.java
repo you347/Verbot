@@ -8,9 +8,9 @@ import java.security.NoSuchAlgorithmException;
  * 摘要工具。
  *
  * <p>用途：计算 SHA-256 十六进制摘要。当前用于验证码入库
- * （安全基线要求：验证码库内只存 SHA-256 摘要，不存明文，scaffold_spec.md §5）。</p>
+ * （安全基线要求：验证码库内只存 SHA-256 摘要，不存明文，doc/架构决策记录.md §十五 第 8 条）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §5 认证流程}、{@code §10.2 安全基线}。</p>
+ * <p>依据契约：{@code doc/架构决策记录.md §十五 第 8 条}、{@code doc/安全沙箱设计.md §五（API Key 安全策略）}。</p>
  *
  * <p>说明：本类为纯函数工具，无外部依赖，可直接复用（如后续 API Key 校验摘要）。</p>
  */

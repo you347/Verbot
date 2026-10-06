@@ -1,0 +1,548 @@
+package com.verbot.agent.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.client.PythonInternalClient;
+import com.verbot.agent.client.dto.AgentConfigPayload;
+import com.verbot.agent.client.dto.AgentStartPayload;
+import com.verbot.agent.dto.request.AgentCreateRequest;
+import com.verbot.agent.dto.request.AgentUpdateRequest;
+import com.verbot.agent.dto.response.AgentActionData;
+import com.verbot.agent.dto.response.AgentDeleteData;
+import com.verbot.agent.dto.response.AgentDetail;
+import com.verbot.agent.dto.response.AgentListItem;
+import com.verbot.agent.dto.response.AgentRealtimeStatus;
+import com.verbot.agent.dto.response.AgentRestoreData;
+import com.verbot.agent.dto.response.AgentStatusData;
+import com.verbot.agent.dto.response.TrashAgentItem;
+import com.verbot.agent.entity.Agent;
+import com.verbot.agent.entity.AgentSkill;
+import com.verbot.agent.entity.ApiKey;
+import com.verbot.agent.mapper.AgentMapper;
+import com.verbot.agent.mapper.AgentSkillMapper;
+import com.verbot.agent.mapper.ApiKeyMapper;
+import com.verbot.agent.support.AgentConfigAssembler;
+import com.verbot.common.api.PageResult;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.common.util.AesUtils;
+import com.verbot.task.entity.Task;
+import com.verbot.task.mapper.TaskMapper;
+
+import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.stp.StpUtil;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Agent 服务实现。
+ *
+ * <p>实现要点：</p>
+ * <ul>
+ *   <li>多用户隔离：所有查询/写入强制带 {@code user_id}（越权即 404 {@code AGENT_NOT_FOUND}）；</li>
+ *   <li>软删除：写入 {@code is_deleted=1} 且 {@code expire_at=NOW()+2 天}（宽限期 2 天）；</li>
+ *   <li>启停：写 {@code agent_configs.status}（持久状态）并调 Python
+ *       （{@code /api/v1/agents/{agent_id}/start|stop}，带 {@code X-Internal-Key}）；</li>
+ *   <li>实时状态：{@code GET /api/v1/agents/status} 直连 Redis 读
+ *       {@code agent:status:{user_id}:{agent_id}}，<b>不</b>调 Python、<b>不</b>查
+ *       {@code agent_configs.status}；</li>
+ *   <li>API Key：解密后仅在内存中短暂存在，仅用于下发 Python，不落盘、不写日志、不返回前端。</li>
+ * </ul>
+ *
+ * <p>安全说明：错误码仅复用冻结的 {@link ResultCode}，未新增码值；解密失败会由
+ * {@link AesUtils} 抛 50001，本类不吞异常、不返回伪造结果。</p>
+ */
+@Service
+public class AgentServiceImpl implements AgentService {
+
+    private static final int DEFAULT_PAGE_SIZE = 20;
+
+    private static final int MAX_PAGE_SIZE = 100;
+
+    private static final int DEFAULT_MAX_TURNS = 20;
+
+    private static final BigDecimal DEFAULT_TEMPERATURE = new BigDecimal("0.70");
+
+    private static final long TRASH_GRACE_DAYS = 2L;
+
+    private static final String STATUS_IDLE = "idle";
+
+    private static final String STATUS_RUNNING = "running";
+
+    private static final String REDIS_STATUS_KEY_PREFIX = "agent:status:";
+
+    private final AgentMapper agentMapper;
+
+    private final AgentSkillMapper agentSkillMapper;
+
+    private final ApiKeyMapper apiKeyMapper;
+
+    private final TaskMapper taskMapper;
+
+    private final PythonInternalClient pythonInternalClient;
+
+    private final AesUtils aesUtils;
+
+    private final AgentConfigAssembler agentConfigAssembler;
+
+    private final RedisTemplate<String, String> redisTemplate;
+
+    public AgentServiceImpl(AgentMapper agentMapper,
+                            AgentSkillMapper agentSkillMapper,
+                            ApiKeyMapper apiKeyMapper,
+                            TaskMapper taskMapper,
+                            PythonInternalClient pythonInternalClient,
+                            AesUtils aesUtils,
+                            AgentConfigAssembler agentConfigAssembler,
+                            @Qualifier("verbotRedisTemplate") RedisTemplate<String, String> redisTemplate) {
+        this.agentMapper = agentMapper;
+        this.agentSkillMapper = agentSkillMapper;
+        this.apiKeyMapper = apiKeyMapper;
+        this.taskMapper = taskMapper;
+        this.pythonInternalClient = pythonInternalClient;
+        this.aesUtils = aesUtils;
+        this.agentConfigAssembler = agentConfigAssembler;
+        this.redisTemplate = redisTemplate;
+    }
+
+    // ---------------------------------------------------------------------
+    // 对外接口：从登录态取 userId 后委托给带 userId 的内部实现（便于单测）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public PageResult<AgentListItem> list(int page, int size, String status, boolean includeDeleted) {
+        return list(requireLoginUserId(), page, size, status, includeDeleted);
+    }
+
+    @Override
+    public AgentDetail getDetail(long agentId) {
+        return getDetail(requireLoginUserId(), agentId);
+    }
+
+    @Override
+    public AgentDetail create(AgentCreateRequest request) {
+        return create(requireLoginUserId(), request);
+    }
+
+    @Override
+    public AgentDetail update(long agentId, AgentUpdateRequest request) {
+        return update(requireLoginUserId(), agentId, request);
+    }
+
+    @Override
+    public AgentDeleteData delete(long agentId) {
+        return delete(requireLoginUserId(), agentId);
+    }
+
+    @Override
+    public PageResult<TrashAgentItem> listTrash(int page, int size) {
+        return listTrash(requireLoginUserId(), page, size);
+    }
+
+    @Override
+    public AgentRestoreData restore(long agentId) {
+        return restore(requireLoginUserId(), agentId);
+    }
+
+    @Override
+    public AgentActionData start(long agentId) {
+        return start(requireLoginUserId(), agentId);
+    }
+
+    @Override
+    public AgentActionData stop(long agentId) {
+        return stop(requireLoginUserId(), agentId);
+    }
+
+    @Override
+    public AgentStatusData status() {
+        return status(requireLoginUserId());
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部实现（显式 userId，便于单元测试；生产由上方方法注入登录态 userId）
+    // ---------------------------------------------------------------------
+
+    PageResult<AgentListItem> list(long userId, int page, int size, String status, boolean includeDeleted) {
+        int p = normalizePage(page);
+        int s = normalizeSize(size);
+        LambdaQueryWrapper<Agent> wrapper = Wrappers.<Agent>lambdaQuery().eq(Agent::getUserId, userId);
+        if (!includeDeleted) {
+            wrapper.eq(Agent::getIsDeleted, false);
+        }
+        if (StringUtils.hasText(status)) {
+            wrapper.eq(Agent::getStatus, status);
+        }
+        long total = agentMapper.selectCount(wrapper);
+        wrapper.orderByDesc(Agent::getCreatedAt);
+        List<AgentListItem> records = agentMapper.selectList(wrapper.last(buildLimitSql(p, s)))
+                .stream().map(this::toListItem).toList();
+        return PageResult.of(records, total, p, s);
+    }
+
+    AgentDetail getDetail(long userId, long agentId) {
+        return buildDetail(userId, agentId);
+    }
+
+    @Transactional
+    AgentDetail create(long userId, AgentCreateRequest request) {
+        ensureNameAvailable(userId, request.getName(), null);
+        ensureApiKeyOwned(userId, request.getApiKeyId());
+
+        Agent agent = new Agent();
+        agent.setUserId(userId);
+        agent.setName(request.getName());
+        agent.setRoleDescription(request.getRoleDescription());
+        agent.setSystemPrompt(request.getSystemPrompt());
+        agent.setApiKeyId(request.getApiKeyId());
+        agent.setModelName(request.getModelName());
+        agent.setMaxTurns(request.getMaxTurns() != null ? request.getMaxTurns() : DEFAULT_MAX_TURNS);
+        agent.setMemoryEnabled(request.getMemoryEnabled() != null ? request.getMemoryEnabled() : Boolean.TRUE);
+        agent.setTemperature(request.getTemperature() != null ? request.getTemperature() : DEFAULT_TEMPERATURE);
+        agent.setWorkspacePath(request.getWorkspacePath());
+        agent.setStatus(STATUS_IDLE);
+        agent.setIsDeleted(false);
+        agentMapper.insert(agent);
+
+        replaceSkills(agent.getId(), request.getSkillIds());
+        return buildDetail(userId, agent.getId());
+    }
+
+    @Transactional
+    AgentDetail update(long userId, long agentId, AgentUpdateRequest request) {
+        findOwnedAgent(userId, agentId, true);
+
+        Agent update = new Agent();
+        update.setId(agentId);
+        boolean changed = false;
+        if (request.getName() != null) {
+            ensureNameAvailable(userId, request.getName(), agentId);
+            update.setName(request.getName());
+            changed = true;
+        }
+        if (request.getRoleDescription() != null) {
+            update.setRoleDescription(request.getRoleDescription());
+            changed = true;
+        }
+        if (request.getSystemPrompt() != null) {
+            update.setSystemPrompt(request.getSystemPrompt());
+            changed = true;
+        }
+        if (request.getApiKeyId() != null) {
+            ensureApiKeyOwned(userId, request.getApiKeyId());
+            update.setApiKeyId(request.getApiKeyId());
+            changed = true;
+        }
+        if (request.getModelName() != null) {
+            update.setModelName(request.getModelName());
+            changed = true;
+        }
+        if (request.getMaxTurns() != null) {
+            update.setMaxTurns(request.getMaxTurns());
+            changed = true;
+        }
+        if (request.getMemoryEnabled() != null) {
+            update.setMemoryEnabled(request.getMemoryEnabled());
+            changed = true;
+        }
+        if (request.getTemperature() != null) {
+            update.setTemperature(request.getTemperature());
+            changed = true;
+        }
+        if (request.getWorkspacePath() != null) {
+            update.setWorkspacePath(request.getWorkspacePath());
+            changed = true;
+        }
+        if (changed) {
+            agentMapper.updateById(update);
+        }
+        if (request.getSkillIds() != null) {
+            replaceSkills(agentId, request.getSkillIds());
+        }
+        return buildDetail(userId, agentId);
+    }
+
+    @Transactional
+    AgentDeleteData delete(long userId, long agentId) {
+        findOwnedAgent(userId, agentId, true);
+        LocalDateTime expireAt = LocalDateTime.now().plusDays(TRASH_GRACE_DAYS);
+        agentMapper.update(null, Wrappers.<Agent>lambdaUpdate()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId)
+                .set(Agent::getIsDeleted, true)
+                .set(Agent::getExpireAt, expireAt)
+                .set(Agent::getStatus, STATUS_IDLE));
+        return new AgentDeleteData(expireAt);
+    }
+
+    PageResult<TrashAgentItem> listTrash(long userId, int page, int size) {
+        int p = normalizePage(page);
+        int s = normalizeSize(size);
+        LambdaQueryWrapper<Agent> wrapper = Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getIsDeleted, true);
+        long total = agentMapper.selectCount(wrapper);
+        wrapper.orderByAsc(Agent::getExpireAt);
+        List<TrashAgentItem> records = agentMapper.selectList(wrapper.last(buildLimitSql(p, s)))
+                .stream().map(this::toTrashItem).toList();
+        return PageResult.of(records, total, p, s);
+    }
+
+    @Transactional
+    AgentRestoreData restore(long userId, long agentId) {
+        Agent agent = agentMapper.selectOne(Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getIsDeleted, true)
+                .last("LIMIT 1"));
+        if (agent == null) {
+            throw new BusinessException(ResultCode.AGENT_NOT_FOUND);
+        }
+        agentMapper.update(null, Wrappers.<Agent>lambdaUpdate()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId)
+                .set(Agent::getIsDeleted, false)
+                .set(Agent::getExpireAt, null));
+        return new AgentRestoreData(agent.getId(), agent.getName(), agent.getStatus(), false, null);
+    }
+
+    @Transactional
+    AgentActionData start(long userId, long agentId) {
+        Agent agent = findOwnedAgent(userId, agentId, true);
+        ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+        if (apiKey == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
+        }
+        String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
+        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
+        pythonInternalClient.startAgent(agentId, new AgentStartPayload(userId, config, plainKey));
+
+        agentMapper.update(null, Wrappers.<Agent>lambdaUpdate()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId)
+                .set(Agent::getStatus, STATUS_RUNNING)
+                .set(Agent::getLastRunAt, LocalDateTime.now()));
+        return new AgentActionData(agentId, STATUS_RUNNING, "已下发启动指令");
+    }
+
+    @Transactional
+    AgentActionData stop(long userId, long agentId) {
+        findOwnedAgent(userId, agentId, true);
+        pythonInternalClient.stopAgent(agentId);
+        agentMapper.update(null, Wrappers.<Agent>lambdaUpdate()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId)
+                .set(Agent::getStatus, STATUS_IDLE));
+        return new AgentActionData(agentId, STATUS_IDLE, "已下发停止指令");
+    }
+
+    AgentStatusData status(long userId) {
+        List<Agent> agents = agentMapper.selectList(Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getIsDeleted, false));
+        List<AgentRealtimeStatus> list = new ArrayList<>();
+        for (Agent agent : agents) {
+            String key = REDIS_STATUS_KEY_PREFIX + userId + ":" + agent.getId();
+            Map<String, String> hash = redisTemplate.<String, String>opsForHash().entries(key);
+            if (hash == null || hash.isEmpty()) {
+                continue;
+            }
+            AgentRealtimeStatus realtime = new AgentRealtimeStatus();
+            realtime.setAgentId(agent.getId());
+            realtime.setName(hash.getOrDefault("agent_name", agent.getName()));
+            realtime.setStatus(hash.get("status"));
+            realtime.setTaskId(parseLong(hash.get("task_id")));
+            realtime.setProgress(parseInt(hash.get("progress")));
+            realtime.setMessage(hash.get("message"));
+            list.add(realtime);
+        }
+        return new AgentStatusData(list);
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部工具
+    // ---------------------------------------------------------------------
+
+    private long requireLoginUserId() {
+        try {
+            return StpUtil.getLoginIdAsLong();
+        } catch (NotLoginException e) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+    }
+
+    private Agent findOwnedAgent(long userId, long agentId, boolean mustActive) {
+        LambdaQueryWrapper<Agent> wrapper = Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId);
+        if (mustActive) {
+            wrapper.eq(Agent::getIsDeleted, false);
+        }
+        wrapper.last("LIMIT 1");
+        Agent agent = agentMapper.selectOne(wrapper);
+        if (agent == null) {
+            throw new BusinessException(ResultCode.AGENT_NOT_FOUND);
+        }
+        return agent;
+    }
+
+    private ApiKey loadOwnedApiKey(long userId, Long apiKeyId) {
+        if (apiKeyId == null) {
+            return null;
+        }
+        return apiKeyMapper.selectOne(Wrappers.<ApiKey>lambdaQuery()
+                .eq(ApiKey::getId, apiKeyId)
+                .eq(ApiKey::getUserId, userId)
+                .last("LIMIT 1"));
+    }
+
+    private void ensureApiKeyOwned(long userId, Long apiKeyId) {
+        if (loadOwnedApiKey(userId, apiKeyId) == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "API Key 不存在或不属于当前用户");
+        }
+    }
+
+    private void ensureNameAvailable(long userId, String name, Long excludeAgentId) {
+        LambdaQueryWrapper<Agent> wrapper = Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getName, name)
+                .eq(Agent::getIsDeleted, false);
+        if (excludeAgentId != null) {
+            wrapper.ne(Agent::getId, excludeAgentId);
+        }
+        if (agentMapper.selectCount(wrapper) > 0) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 名称已存在");
+        }
+    }
+
+    private void replaceSkills(long agentId, List<Long> skillIds) {
+        agentSkillMapper.delete(Wrappers.<AgentSkill>lambdaQuery().eq(AgentSkill::getAgentId, agentId));
+        if (skillIds == null || skillIds.isEmpty()) {
+            return;
+        }
+        Set<Long> distinct = new LinkedHashSet<>(skillIds);
+        for (Long skillId : distinct) {
+            if (skillId == null) {
+                continue;
+            }
+            AgentSkill relation = new AgentSkill();
+            relation.setAgentId(agentId);
+            relation.setSkillId(skillId);
+            agentSkillMapper.insert(relation);
+        }
+    }
+
+    private AgentDetail buildDetail(long userId, long agentId) {
+        Agent agent = findOwnedAgent(userId, agentId, false);
+        AgentDetail detail = new AgentDetail();
+        detail.setId(agent.getId());
+        detail.setName(agent.getName());
+        detail.setRoleDescription(agent.getRoleDescription());
+        detail.setSystemPrompt(agent.getSystemPrompt());
+        detail.setApiKeyId(agent.getApiKeyId());
+        detail.setModelName(agent.getModelName());
+        detail.setMaxTurns(agent.getMaxTurns());
+        detail.setMemoryEnabled(agent.getMemoryEnabled());
+        detail.setTemperature(agent.getTemperature());
+        detail.setWorkspacePath(agent.getWorkspacePath());
+        detail.setStatus(agent.getStatus());
+        detail.setLastRunAt(agent.getLastRunAt());
+        detail.setIsDeleted(agent.getIsDeleted());
+        detail.setExpireAt(agent.getExpireAt());
+        detail.setCreatedAt(agent.getCreatedAt());
+        detail.setSkills(agentConfigAssembler.loadSkillRefs(agentId));
+        detail.setTaskCount(taskMapper.selectCount(
+                Wrappers.<Task>lambdaQuery().eq(Task::getAgentId, agentId)));
+        ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+        if (apiKey != null) {
+            detail.setApiKeyAlias(apiKey.getAlias());
+            detail.setApiKeyMask(apiKey.getKeyMask());
+        }
+        return detail;
+    }
+
+    private AgentListItem toListItem(Agent agent) {
+        AgentListItem item = new AgentListItem();
+        item.setId(agent.getId());
+        item.setName(agent.getName());
+        item.setRoleDescription(agent.getRoleDescription());
+        item.setStatus(agent.getStatus());
+        item.setLastRunAt(agent.getLastRunAt());
+        item.setIsDeleted(agent.getIsDeleted());
+        item.setMemoryEnabled(agent.getMemoryEnabled());
+        item.setCreatedAt(agent.getCreatedAt());
+        return item;
+    }
+
+    private TrashAgentItem toTrashItem(Agent agent) {
+        TrashAgentItem item = new TrashAgentItem();
+        item.setId(agent.getId());
+        item.setName(agent.getName());
+        item.setRoleDescription(agent.getRoleDescription());
+        item.setStatus(agent.getStatus());
+        item.setLastRunAt(agent.getLastRunAt());
+        item.setIsDeleted(agent.getIsDeleted());
+        item.setMemoryEnabled(agent.getMemoryEnabled());
+        item.setCreatedAt(agent.getCreatedAt());
+        item.setExpireAt(agent.getExpireAt());
+        return item;
+    }
+
+    private int normalizePage(int page) {
+        return page < 1 ? 1 : page;
+    }
+
+    private int normalizeSize(int size) {
+        if (size < 1) {
+            return DEFAULT_PAGE_SIZE;
+        }
+        return Math.min(size, MAX_PAGE_SIZE);
+    }
+
+    /**
+     * 手工分页 SQL。
+     *
+     * <p>说明：MyBatis-Plus 3.5.17 起 {@code PaginationInnerInterceptor} 迁至独立的
+     * {@code mybatis-plus-jsqlparser} 模块，而本项目 pom 未引入（且 T4 不可改 pom），
+     * 故不用 {@code selectPage}，改由 count + LIMIT/OFFSET 手工分页（分页参数已归一化，
+     * 不拼接外部输入）。</p>
+     */
+    private String buildLimitSql(int page, int size) {
+        long offset = (long) (page - 1) * size;
+        return "LIMIT " + size + " OFFSET " + offset;
+    }
+
+    private Long parseLong(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private Integer parseInt(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

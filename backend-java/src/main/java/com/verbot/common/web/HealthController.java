@@ -16,7 +16,7 @@ import java.util.Map;
  * <p>用途：供 {@code scripts/dev.ps1} 端口检查与联调自检使用
  * （{@code README.md} 验证清单要求访问 {@code http://localhost:8080/health}）。</p>
  *
- * <p>依据契约：{@code scaffold_spec.md §11 产出要求（健康检查接口齐全）}。</p>
+ * <p>依据契约：{@code doc/架构决策记录.md §三 服务拓扑}；{@code README.md} 验证清单。</p>
  *
  * <p>说明：本接口免鉴权（已在 {@link com.verbot.common.config.SaTokenConfig} 放行）。
  * 只回显服务名/端口/时间等非敏感信息，绝不探测或回显数据库、Redis、密钥状态。</p>

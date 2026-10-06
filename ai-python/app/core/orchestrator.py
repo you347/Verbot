@@ -4,13 +4,13 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §1 边界铁律：Python 管动态（Agent 运行时、推理、实时推送）；业务表只有 Java 能写；
+- ``doc/架构决策记录.md``
+  - §5 边界铁律：Python 管动态（Agent 运行时、推理、实时推送）；业务表只有 Java 能写；
     实时链路不绕 Java（状态由 Python 直推 WebSocket）
   - §2 技术栈：LangGraph（最新稳定）
-  - §8 模型与语音：LLM 默认 ``qwen3.8-flash``，推理/规划用 ``qwen3.8-max``
-  - §10.6：P0/P1 禁用 ``shell_exec`` / ``code_exec``
-  - §11：骨架用 TODO(P1)/TODO(P2) 标注，不写假实现
+  - §2 技术栈（D10）：LLM 默认 ``qwen3.8-flash``，推理/规划用 ``qwen3.8-max``
+- ``doc/安全沙箱设计.md`` §3.4（工具门禁）：P0/P1 禁用 ``shell_exec`` / ``code_exec``（ADR D15）
+- ``doc/多Agent执行计划.md`` §1.4 第 1 条 / ``doc/架构决策记录.md`` §9（验收标准）：骨架用 TODO(P1)/TODO(P2) 标注，不写假实现
 - ``contracts/openapi/python-internal.yaml``：本编排器由 ``app/routers/internal.py`` 驱动
 - ``contracts/ws/events.md`` §5：执行过程中推送 ``task_progress`` / ``conversation_message`` /
   ``notification`` / ``plan_review`` / ``agent_status`` / ``tts_request``
@@ -290,7 +290,7 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
 async def persist_node(state: TaskGraphState) -> dict[str, Any]:
     """节点 5：持久化（回调 Java 落 conversation_logs + task_status）。
 
-    Python 不直接写业务表（scaffold_spec.md §1 边界铁律 1）。
+    Python 不直接写业务表（doc/架构决策记录.md §5 边界铁律 1）。
     """
     task_id: int = state["task_id"]
     agent_config: AgentConfig = state["agent_config"]

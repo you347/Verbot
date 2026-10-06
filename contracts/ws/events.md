@@ -70,9 +70,9 @@
 | 3 | `conversation_message` | Python → Vue | Agent 产生新的对话消息时 | `task_id`, `agent_id`, `role`, `content`, `metadata` |
 | 4 | `notification` | Python → Vue | 系统通知（错误/完成/需输入等）时 | `notification_type`, `agent_id`, `agent_name`, `title`, `content`, `priority` |
 | 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]` |
-| 6 | `tts_request` | Python → Vue（可选） | TTS 播报请求时 | 见 4.6（源文档未给出字段明细） |
+| 6 | `tts_request` | Python → Vue（可选） | Agent 主动要求前端播报时（如状态变为 `waiting_input` / `error` / `done`） | `agent_id`, `text`, `session_id`（见 5.6） |
 
-> 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档未给出其 payload 字段明细，详见 4.6 存疑说明。
+> 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
 
 ---
 
@@ -234,7 +234,9 @@
 
 ### 5.6 `tts_request` — TTS 播报请求（可选）
 
-触发时机：需要前端播放语音播报时（事件速查表中标注为「可选」）。前端处理方式为「前端播放语音」。
+触发时机：Agent 主动要求前端播报时（事件速查表中标注为「可选」；前端处理方式为「前端播放语音」），例如 Agent 状态变为 `waiting_input` / `error` / `done` 时的语音提示（《P1落地设计.md》§6.1）。
+
+语义边界（依据 ADR D31）：本事件用于 **Agent 主动要求前端播报** 的场景，**不替代** HTTP `POST /api/v1/voice/tts` —— 后者才是「前端主动合成音频」的入口（D31）。前端收到本事件后，自行调用 `POST /api/v1/voice/tts` 合成并播放音频。二者语义不同，不可互相替代。
 
 ```json
 {
@@ -254,7 +256,7 @@
 | `text` | String | 待播报文本（前端收到后调 `POST /api/v1/voice/tts` 合成并播放） |
 | `session_id` | String | 播报会话 ID，用于前端关联同一段播报的多次推送（参考 MQTT `verbot/tts/audio` 会话约定，P5 启用后沿用） |
 
-> **字段冻结说明（2026-10-05）**：`tts_request` 事件 payload 字段已冻结为 `agent_id` + `text` + `session_id` 三字段最小集。源文档《API接口文档.docx》第十三章事件速查表与《通信协议设计.docx》3.3 均未给出明细，本定义为按同族事件（`agent_status` / `notification`）与 MQTT `verbot/tts/audio` 载荷风格推导的最小可用集，已与 Python / 前端两侧对齐。后续若需扩展（如 `audio_format` / `priority`），在 `data` 内追加字段并同步本表与 `ai-python/app/schemas/ws_events.py`。
+> **正式定义说明（2026-10-05）**：`tts_request` 事件 payload 字段已冻结为 `agent_id` + `text` + `session_id` 三字段最小集。决策依据：ADR D31（P1 语音走「前端主动 HTTP 合成」，本 WS 事件只承载「Agent 主动要求前端播报」的触发语义）与 `ai-python/app/services/tts.py`（`TtsResult` 实际返回 `session_id`）、`ai-python/app/schemas/ws_events.py#TtsRequestData`（唯一字段映射层，实际实现即此三字段）。原「存疑说明」已删除；后续若需扩展（如 `audio_format` / `priority`），在 `data` 内追加字段并同步本表与 `ws_events.py`。
 
 ---
 

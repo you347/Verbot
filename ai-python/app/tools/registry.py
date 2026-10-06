@@ -4,9 +4,9 @@
 
 依据契约
 --------
-- ``scaffold_spec.md``
-  - §10.6：P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」
-  - §11：骨架用 TODO 标注，不写假实现/假数据
+- ``doc/安全沙箱设计.md`` §3.4（工具门禁，ADR D15）
+  - P0/P1 禁用 ``shell_exec`` / ``code_exec``，调用即返回「P2 阶段开放」
+- ``doc/多Agent执行计划.md`` §1.4 第 1 条（ADR D36）：骨架用 TODO 标注，不写假实现/假数据
 - ``contracts/ws/events.md`` §5.2 / §5.5：``tool_used`` / ``steps[].tool`` 使用工具名
   （契约示例出现 ``file_search`` / ``file_read`` / ``code_exec``）
 - ``database/seed.sql``：``skills`` 表种子数据（``skill_code`` 与 ``phase`` 字段）
@@ -32,16 +32,20 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from app.safety.sandbox_guard import guard_tool_call, is_tool_blocked
+from app.tools.base import ToolResult
+from app.tools.file_tools import file_read, file_search, file_write
+from app.tools.system_tools import system_monitor
+from app.tools.web_tools import web_scrape, web_search
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """单个执行层工具的元数据。"""
+    """单个执行层工具的元数据 + 执行体绑定。"""
 
     code: str
     name: str
@@ -52,6 +56,9 @@ class ToolSpec:
     requires_sandbox: bool = False
     #: 参数说明（{参数名: 说明}），供 LLM 工具调用 schema 生成
     parameters: dict[str, str] = field(default_factory=dict)
+    #: 执行函数绑定（P1 新增：把"只有元数据"变成"真能执行"）。
+    #: 保持 Optional 且默认 None，不破坏既有 ToolSpec(...) 构造调用。
+    handler: Optional[Callable[..., Awaitable[ToolResult]]] = None
 
     @property
     def enabled(self) -> bool:
@@ -63,7 +70,7 @@ class ToolSpec:
 # 内置工具清单
 # ---------------------------------------------------------------------------
 # 依据：contracts/ws/events.md §5.5（file_search / file_read / code_exec）
-#       scaffold_spec.md §10.6（shell_exec / code_exec 于 P0/P1 禁用）
+#       doc/安全沙箱设计.md §3.4（shell_exec / code_exec 于 P0/P1 禁用，ADR D15）
 # TODO(P1)：与 database/seed.sql 的 skills 种子及 Skills 页面清单对齐后冻结完整列表。
 _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
@@ -72,7 +79,8 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description="在 Agent 工作区内按名称/类型检索文件。",
         category="file",
         phase="P1",
-        parameters={"path": "检索根目录（须在工作区白名单内）", "pattern": "匹配模式"},
+        parameters={"path": "检索根目录（须在工作区白名单内）", "pattern": "匹配模式", "recursive": "是否递归"},
+        handler=file_search,
     ),
     ToolSpec(
         code="file_read",
@@ -80,7 +88,8 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description="读取工作区内文本类文件内容。",
         category="file",
         phase="P1",
-        parameters={"path": "文件路径（须在工作区白名单内）"},
+        parameters={"path": "文件路径（须在工作区白名单内）", "page": "PDF 页码（从 1 起，可选）"},
+        handler=file_read,
     ),
     ToolSpec(
         code="file_write",
@@ -88,7 +97,35 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description="在产出目录内写出文件（产出经回调 Java 落库 outputs）。",
         category="file",
         phase="P1",
-        parameters={"path": "目标路径（须在白名单内）", "content": "写入内容"},
+        parameters={"path": "目标路径（须在产出目录内）", "content": "写入内容", "mode": "写入模式 w/a"},
+        handler=file_write,
+    ),
+    ToolSpec(
+        code="system_monitor",
+        name="系统监控",
+        description="读取本机 CPU / 内存 / 磁盘 / 进程状态（只读）。",
+        category="system",
+        phase="P1",
+        parameters={"metric": "cpu/memory/disk/process/all"},
+        handler=system_monitor,
+    ),
+    ToolSpec(
+        code="web_search",
+        name="网页搜索",
+        description="经百炼 enable_search 检索互联网信息，返回模型汇总文本。",
+        category="web",
+        phase="P1",
+        parameters={"query": "查询词", "max_results": "返回条数上限"},
+        handler=web_search,
+    ),
+    ToolSpec(
+        code="web_scrape",
+        name="网页抓取",
+        description="抓取指定 URL 的静态网页内容并抽取标题与正文文本。",
+        category="web",
+        phase="P1",
+        parameters={"url": "目标 URL（须过出站白名单）"},
+        handler=web_scrape,
     ),
     ToolSpec(
         code="code_exec",

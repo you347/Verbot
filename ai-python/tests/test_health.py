@@ -4,9 +4,9 @@ Verbot Python 服务的基础健康检查与硬约束回归测试。
 
 依据契约
 --------
-- ``scaffold_spec.md`` §11（每个工程「拿到就能跑」：健康检查接口齐全）、
-  §4（统一响应体与错误码）、§7 + ``contracts/ws/events.md``（WS 事件字段）、
-  §10.5（WebSocket 校验 Origin + JWT）、§10.6（P0/P1 禁用 shell_exec / code_exec）
+- ``doc/多Agent执行计划.md`` §1.4（每个工程「拿到就能跑」：健康检查接口齐全）、
+  ``doc/电子规划/p1/P1落地设计.md`` §九（统一响应体与错误码）、``contracts/ws/events.md``（WS 事件字段）、
+  ``contracts/ws/events.md`` §2（WebSocket 校验 Origin + JWT）、``doc/安全沙箱设计.md`` §3.4（P0/P1 禁用 shell_exec / code_exec，ADR D15）
 - ``contracts/openapi/python-internal.yaml``（内部接口鉴权 X-Internal-Key）
 - 根 ``README.md``：FastAPI 探活地址为 ``http://localhost:8000/health``
 
@@ -75,7 +75,7 @@ class TestHealth:
 
         assert response.status_code == 200
         body = response.json()
-        # 统一响应体：{ code, message, data }（scaffold_spec.md §4）
+        # 统一响应体：{ code, message, data }（doc/电子规划/p1/P1落地设计.md §九）
         assert set(body.keys()) == {"code", "message", "data"}
         assert body["code"] == 200
         assert body["data"]["status"] == "ok"
@@ -103,7 +103,7 @@ class TestHealth:
 
 
 class TestInternalKeyGuard:
-    """内部接口鉴权通道（scaffold_spec.md §4：与用户侧 JWT 通道彻底分离）。"""
+    """内部接口鉴权通道（doc/电子规划/p1/P1落地设计.md §九：与用户侧 JWT 通道彻底分离）。"""
 
     _EXECUTE_BODY = {
         "task_id": 42,
@@ -222,7 +222,7 @@ class TestWsTokenValidation:
 
 
 class TestWsOriginValidation:
-    """Origin 头校验（防 CSWSH，scaffold_spec.md §10.5）。"""
+    """Origin 头校验（防 CSWSH，contracts/ws/events.md §2）。"""
 
     def test_allowed_origin_accepted(self) -> None:
         assert is_origin_allowed("http://localhost:5173") is True
@@ -381,7 +381,7 @@ class TestWsEventShape:
 
 
 class TestSandboxGuard:
-    """scaffold_spec.md §10.6：P0/P1 禁用 shell_exec / code_exec，调用即返回「P2 阶段开放」。"""
+    """doc/安全沙箱设计.md §3.4（ADR D15）：P0/P1 禁用 shell_exec / code_exec，调用即返回「P2 阶段开放」。"""
 
     @pytest.mark.parametrize("tool", ["shell_exec", "code_exec"])
     def test_blocked_tools_are_flagged(self, tool: str) -> None:
