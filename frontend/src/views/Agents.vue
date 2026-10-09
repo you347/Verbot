@@ -23,6 +23,8 @@ const agent_store = useAgentStore()
 
 /** API Key 选项（真实拉取，用于 Agent 绑定的下拉） */
 const api_keys = ref<ApiKey[]>([])
+/** 列表加载失败信息（页内可见，不静默吞掉） */
+const error_message = ref('')
 /** 新建/编辑弹窗 */
 const dialog_visible = ref(false)
 /** 编辑中的 Agent ID，null 表示新建 */
@@ -52,8 +54,8 @@ const skill_options = computed(() =>
 )
 
 onMounted(async () => {
+  await load_agents()
   await Promise.all([
-    agent_store.fetchAgents().catch(() => undefined),
     agent_store.fetchSkills().catch(() => undefined),
     load_api_keys()
   ])
@@ -62,6 +64,16 @@ onMounted(async () => {
     await open_edit(Number(route.params.agent_id))
   }
 })
+
+/** 加载 Agent 列表；失败时在页内保留可见错误并提供重试（不静默吞掉） */
+async function load_agents(): Promise<void> {
+  error_message.value = ''
+  try {
+    await agent_store.fetchAgents()
+  } catch (error) {
+    error_message.value = error instanceof Error ? error.message : '加载 Agent 列表失败'
+  }
+}
 
 watch(
   () => route.params.agent_id,
@@ -189,20 +201,31 @@ async function handle_restore(agent_id: number): Promise<void> {
       </div>
     </div>
 
-    <div v-if="agent_store.agents.length" class="verbot-grid">
-      <AgentCard
-        v-for="agent in agent_store.agents"
-        :key="agent.id"
-        :agent="agent"
-        :realtime="realtime_of(agent.id)"
-        @start="handle_start"
-        @stop="handle_stop"
-        @edit="open_edit"
-        @remove="handle_remove"
-      />
-    </div>
-    <div v-else class="verbot-empty">
-      暂无 Agent。点击「新建 Agent」开始配置；data 为空是因为未从后端取到数据，不做本地造数。
+    <el-alert
+      v-if="error_message"
+      type="error"
+      :closable="false"
+      :title="`加载 Agent 列表失败：${error_message}`"
+    >
+      <el-button size="small" @click="load_agents">重试</el-button>
+    </el-alert>
+
+    <div v-loading="agent_store.loading" class="agents__list">
+      <div v-if="agent_store.agents.length" class="verbot-grid">
+        <AgentCard
+          v-for="agent in agent_store.agents"
+          :key="agent.id"
+          :agent="agent"
+          :realtime="realtime_of(agent.id)"
+          @start="handle_start"
+          @stop="handle_stop"
+          @edit="open_edit"
+          @remove="handle_remove"
+        />
+      </div>
+      <div v-else-if="!agent_store.loading" class="verbot-empty">
+        暂无 Agent。点击「新建 Agent」开始配置；data 为空是因为未从后端取到数据，不做本地造数。
+      </div>
     </div>
 
     <!-- 新建 / 编辑 -->
@@ -282,6 +305,10 @@ async function handle_restore(agent_id: number): Promise<void> {
 </template>
 
 <style scoped>
+.agents__list {
+  min-height: 120px;
+}
+
 .agents__form-row {
   display: flex;
   gap: var(--verbot-space-lg);

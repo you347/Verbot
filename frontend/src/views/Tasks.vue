@@ -30,6 +30,8 @@ const create_visible = ref(false)
 const submitting = ref(false)
 /** 用户对等待输入任务的回复内容 */
 const reply_text = ref('')
+/** 列表加载失败信息（页内可见，不静默吞掉） */
+const error_message = ref('')
 
 const create_form = reactive({
   agent_id: null as number | null,
@@ -56,14 +58,22 @@ const plan_visible = computed({
 })
 
 onMounted(async () => {
-  await Promise.all([
-    task_store.fetchTasks().catch(() => undefined),
-    agent_store.fetchAgents().catch(() => undefined)
-  ])
+  await load_tasks()
+  await agent_store.fetchAgents().catch(() => undefined)
   if (route.params.task_id) {
     await task_store.fetchTaskDetail(Number(route.params.task_id)).catch(() => undefined)
   }
 })
+
+/** 加载任务列表；失败时页内保留可见错误并提供重试（不静默吞掉） */
+async function load_tasks(): Promise<void> {
+  error_message.value = ''
+  try {
+    await task_store.fetchTasks()
+  } catch (error) {
+    error_message.value = error instanceof Error ? error.message : '加载任务列表失败'
+  }
+}
 
 watch(
   () => route.params.task_id,
@@ -161,8 +171,18 @@ async function handle_reply(): Promise<void> {
       </div>
     </div>
 
+    <el-alert
+      v-if="error_message"
+      type="error"
+      :closable="false"
+      :title="`加载任务列表失败：${error_message}`"
+    >
+      <el-button size="small" @click="load_tasks">重试</el-button>
+    </el-alert>
+
     <!-- 任务列表 -->
     <el-table
+      v-loading="task_store.loading"
       :data="task_store.tasks"
       style="width: 100%"
       empty-text="暂无任务"

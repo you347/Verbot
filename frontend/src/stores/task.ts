@@ -46,10 +46,16 @@ export const useTaskStore = defineStore('task', () => {
   const loading = ref(false)
 
   /* --------------------------------- getters -------------------------------- */
-  /** 进行中任务 */
+  /**
+   * 进行中任务（非终态）。
+   * 状态取值依据 java-api.yaml 3938-9433 的 TaskStatus 枚举：
+   *   created / planning / executing / waiting_input / retrying 为进行中；
+   *   done / error / cancelled 为终态。
+   * 注意：任务状态用 `executing`（不是 Agent 五态的 `running`），此前误写 `running` 会导致筛不到数据。
+   */
   const runningTasks = computed(() =>
     tasks.value.filter((task) =>
-      ['created', 'running', 'waiting_input', 'planning'].includes(String(task.status))
+      ['created', 'planning', 'executing', 'waiting_input', 'retrying'].includes(String(task.status))
     )
   )
   /** 等待用户输入的任务 */

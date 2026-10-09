@@ -24,6 +24,11 @@ const router = useRouter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
 
+/** 工作台数据加载失败信息（页内可见，不静默吞掉） */
+const error_message = ref('')
+/** 工作台数据加载态（Agent 列表 + 任务列表并行拉取） */
+const loading = ref(false)
+
 /** 快捷指令输入 */
 const quick_input = reactive({
   agent_id: null as number | null,
@@ -45,13 +50,45 @@ const agent_options = computed(() =>
 /** 进行中任务概览 */
 const running_tasks = computed(() => task_store.runningTasks)
 
+/**
+ * 汇总指标（全部取自真实接口数据，不做本地造数）：
+ *   - Agent 总数：GET /api/v1/agents 的 total；
+ *   - 运行中 Agent：Agent 列表 status 为 running/waiting_input 的条数；
+ *   - 任务总数：GET /api/v1/tasks 的 total；
+ *   - 进行中任务：任务列表按非终态状态归类的条数。
+ */
+const metrics = computed(() => ({
+  agent_total: agent_store.pagination.total,
+  agent_active: agent_store.agents.filter(
+    (agent) => agent.status === 'running' || agent.status === 'waiting_input'
+  ).length,
+  task_total: task_store.pagination.total,
+  task_running: task_store.runningTasks.length
+}))
+
 onMounted(async () => {
-  // 真实数据：并行拉取 Agent 列表与任务列表；实时状态随后由 WebSocket 全量恢复/增量补齐
-  await Promise.all([
-    agent_store.fetchAgents().catch(() => undefined),
-    task_store.fetchTasks({ page: 1, size: 5, status: 'running' }).catch(() => undefined)
-  ])
+  await load_dashboard()
 })
+
+/** 加载工作台真实数据：Agent 列表 + 任务列表并行拉取，任一失败在页内可见并支持重试 */
+async function load_dashboard(): Promise<void> {
+  error_message.value = ''
+  loading.value = true
+  const results = await Promise.allSettled([
+    agent_store.fetchAgents(),
+    // 不做 status 过滤：后端任务状态为 created/planning/executing/...，无 running；
+    // 进行中任务由 task_store.runningTasks（本地按状态归类）得出。
+    task_store.fetchTasks({ page: 1, size: 50 })
+  ])
+  const failed = results.find((result) => result.status === 'rejected')
+  if (failed && failed.status === 'rejected') {
+    const reason: unknown = failed.reason
+    error_message.value = reason instanceof Error ? reason.message : '加载工作台数据失败'
+  }
+  loading.value = false
+}
+
+/* 实时状态与任务进度由 WebSocket 增量补齐/全量恢复，见 ws/client.ts 与 stores/agent.ts */
 
 /** 实时状态快照 */
 function realtime_of(agent_id: number) {
@@ -141,6 +178,35 @@ async function handle_remove_agent(agent_id: number): Promise<void> {
       </div>
     </div>
 
+    <el-alert
+      v-if="error_message"
+      type="error"
+      :closable="false"
+      :title="`加载工作台数据失败：${error_message}`"
+    >
+      <el-button size="small" @click="load_dashboard">重试</el-button>
+    </el-alert>
+
+    <!-- 汇总指标（真实数据：Agent 列表 total / 任务列表 total / 实时状态） -->
+    <section class="dashboard__metrics" v-loading="loading">
+      <div class="verbot-card dashboard__stat">
+        <span class="dashboard__stat-value">{{ metrics.agent_total }}</span>
+        <span class="dashboard__stat-label">Agent 总数</span>
+      </div>
+      <div class="verbot-card dashboard__stat">
+        <span class="dashboard__stat-value">{{ metrics.agent_active }}</span>
+        <span class="dashboard__stat-label">运行中 Agent</span>
+      </div>
+      <div class="verbot-card dashboard__stat">
+        <span class="dashboard__stat-value">{{ metrics.task_total }}</span>
+        <span class="dashboard__stat-label">任务总数</span>
+      </div>
+      <div class="verbot-card dashboard__stat">
+        <span class="dashboard__stat-value">{{ metrics.task_running }}</span>
+        <span class="dashboard__stat-label">进行中任务</span>
+      </div>
+    </section>
+
     <!-- 快捷指令输入 -->
     <section class="verbot-card">
       <h3 class="dashboard__section-title">快捷指令</h3>
@@ -196,22 +262,24 @@ async function handle_remove_agent(agent_id: number): Promise<void> {
     <!-- 实时状态面板 -->
     <section>
       <h3 class="dashboard__section-title">智能体实时状态</h3>
-      <div v-if="agent_store.agents.length" class="verbot-grid">
-        <AgentCard
-          v-for="agent in agent_store.agents"
-          :key="agent.id"
-          :agent="agent"
-          :realtime="realtime_of(agent.id)"
-          @start="handle_start_agent"
-          @stop="handle_stop_agent"
-          @edit="router.push({ name: 'agent_detail', params: { agent_id: agent.id } })"
-          @remove="handle_remove_agent"
-        />
-      </div>
-      <div v-else class="verbot-empty">
-        暂无 Agent 数据。请先到「智能体」页创建，或检查后端 :8080 与登录状态。
-        <div class="dashboard__empty-action">
-          <el-button type="primary" @click="router.push({ name: 'agents' })">去创建 Agent</el-button>
+      <div v-loading="loading" class="dashboard__panel">
+        <div v-if="agent_store.agents.length" class="verbot-grid">
+          <AgentCard
+            v-for="agent in agent_store.agents"
+            :key="agent.id"
+            :agent="agent"
+            :realtime="realtime_of(agent.id)"
+            @start="handle_start_agent"
+            @stop="handle_stop_agent"
+            @edit="router.push({ name: 'agent_detail', params: { agent_id: agent.id } })"
+            @remove="handle_remove_agent"
+          />
+        </div>
+        <div v-else-if="!loading" class="verbot-empty">
+          暂无 Agent 数据。请先到「智能体」页创建，或检查后端 :8080 与登录状态。
+          <div class="dashboard__empty-action">
+            <el-button type="primary" @click="router.push({ name: 'agents' })">去创建 Agent</el-button>
+          </div>
         </div>
       </div>
     </section>
@@ -219,7 +287,12 @@ async function handle_remove_agent(agent_id: number): Promise<void> {
     <!-- 进行中任务概览 -->
     <section>
       <h3 class="dashboard__section-title">进行中任务</h3>
-      <el-table :data="running_tasks" style="width: 100%" empty-text="暂无进行中任务">
+      <el-table
+        v-loading="loading"
+        :data="running_tasks"
+        style="width: 100%"
+        empty-text="暂无进行中任务"
+      >
         <el-table-column prop="title" label="任务" min-width="200">
           <template #default="{ row }">
             <span>{{ row.title || `任务 #${row.id}` }}</span>
@@ -248,6 +321,34 @@ async function handle_remove_agent(agent_id: number): Promise<void> {
 </template>
 
 <style scoped>
+.dashboard__metrics {
+  display: grid;
+  gap: var(--verbot-space-md);
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
+.dashboard__stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--verbot-space-xs);
+}
+
+.dashboard__stat-value {
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--verbot-color-primary);
+  line-height: 1.2;
+}
+
+.dashboard__stat-label {
+  font-size: 13px;
+  color: var(--verbot-color-text-secondary);
+}
+
+.dashboard__panel {
+  min-height: 120px;
+}
+
 .dashboard__section-title {
   margin: 0 0 var(--verbot-space-sm);
   font-size: 15px;
