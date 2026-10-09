@@ -9,8 +9,9 @@ Python → Java 回调（``/api/v1/callback/**``）的出站请求体模型。
   - ``CallbackOutputRequest``（9.3）→ ``outputs``
   - ``CallbackNotificationRequest``（10.5）→ ``notifications``
   - ``CallbackMemoryRequest``（11.7）→ ``global_memories``
-  - ``/api/v1/callback/tasks/{task_id}/status``（PUT）与
-    ``/api/v1/callback/tasks/{task_id}/steps``（POST）的请求体契约未定义
+  - ``CallbackTaskStatusRequest`` → ``PUT /api/v1/callback/tasks/{task_id}/status``（写 ``tasks``）
+  - ``CallbackTaskStepRequest`` → ``POST /api/v1/callback/tasks/{task_id}/steps``（写 ``task_steps``）
+    （二者由 G0-3 在 java-api.yaml 补齐，字段按 tasks / task_steps 表推断）
 - ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写，Python 经回调落库）/§8（D1 内部回调）
 
 主要责任模块
@@ -29,6 +30,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 NotificationCallbackType = Literal["agent_error", "task_done", "waiting_input"]
 MemoryCategory = Literal["preference", "personal_info", "habit", "special_memory"]
+#: 任务状态枚举 —— java-api.yaml#CallbackTaskStatusRequest.status
+TaskStatusValue = Literal[
+    "planning",
+    "executing",
+    "waiting_input",
+    "done",
+    "error",
+    "retrying",
+    "cancelled",
+]
+#: 任务步骤状态枚举 —— java-api.yaml#CallbackTaskStepRequest.status
+TaskStepStatusValue = Literal["pending", "executing", "done", "error", "skipped"]
 
 
 class CallbackConversationRequest(BaseModel):
@@ -77,24 +90,57 @@ class CallbackNotificationRequest(BaseModel):
 class CallbackMemoryRequest(BaseModel):
     """写入全局记忆 —— java-api.yaml#CallbackMemoryRequest（文档 11.7）。
 
-    TODO(P1)：契约标注 user_id 是否随回调传入「待确认」，此处按回调惯例补 user_id。
+    契约要求 ``user_id``、``category``、``content`` 必填；``source`` 回调固定为
+    ``ai_extracted``（契约 default）。
     """
 
     model_config = ConfigDict(extra="ignore")
 
+    user_id: int = Field(description="用户 ID（回调传入）")
     category: MemoryCategory = Field(description="分类：preference/personal_info/habit/special_memory")
     content: str = Field(description="记忆内容")
-    user_id: Optional[int] = Field(default=None, description="用户 ID（待确认是否随回调传入）")
+    source: Literal["ai_extracted"] = Field(default="ai_extracted", description="来源，回调固定为 ai_extracted")
 
 
 # ---------------------------------------------------------------------------
-# 契约未定义请求体的回调（仅约定路径/方法/落库表）
+# 任务状态 / 步骤回调请求体（G0-3 已在 java-api.yaml 补齐，T7 据此强类型化）
 # ---------------------------------------------------------------------------
-# TODO(P1)：java-api.yaml 已显式标注以下两个回调的请求体字段未定义，禁止虚构 schema：
-#   - PUT  /api/v1/callback/tasks/{task_id}/status  （写入 tasks）
-#   - POST /api/v1/callback/tasks/{task_id}/steps   （写入 task_steps）
-#   在契约补齐前，java_callback 服务对这两个回调仅接受已组装的 dict 载荷，
-#   待文档补齐后新增 CallbackTaskStatusRequest / CallbackTaskStepRequest 强类型模型。
+
+
+class CallbackTaskStatusRequest(BaseModel):
+    """回调任务状态 —— java-api.yaml#CallbackTaskStatusRequest（写入 tasks）。
+
+    字段与枚举严格照契约：``status`` 必填（planning/executing/waiting_input/done/
+    error/retrying/cancelled），其余可选。注意：契约请求体 **不含** ``task_id``
+    （它在路径参数中），也不含 ``agent_id``/``user_id``。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: TaskStatusValue = Field(description="任务状态")
+    result_summary: Optional[str] = Field(default=None, description="任务结果摘要（status=done 时填充）")
+    error_message: Optional[str] = Field(default=None, description="错误信息（status=error 时填充）")
+    retry_count: Optional[int] = Field(default=None, description="重试次数")
+    started_at: Optional[str] = Field(default=None, description="开始执行时间（date-time）")
+    completed_at: Optional[str] = Field(default=None, description="完成/取消时间（date-time）")
+
+
+class CallbackTaskStepRequest(BaseModel):
+    """回调任务步骤 —— java-api.yaml#CallbackTaskStepRequest（写入 task_steps）。
+
+    字段与枚举严格照契约：``step_order``/``description``/``status`` 必填
+    （status: pending/executing/done/error/skipped），其余可选。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    step_order: int = Field(description="步骤序号（从 1 开始）")
+    description: str = Field(description="步骤描述（Agent 规划生成）")
+    status: TaskStepStatusValue = Field(description="步骤状态")
+    tool_used: Optional[str] = Field(default=None, description="使用的工具（file_search/web_search/shell_exec 等）")
+    input_params: Optional[dict[str, Any]] = Field(default=None, description="工具输入参数")
+    output_result: Optional[str] = Field(default=None, description="执行结果")
+    duration_ms: Optional[int] = Field(default=None, description="执行耗时（毫秒）")
 
 
 __all__ = [
@@ -102,6 +148,10 @@ __all__ = [
     "CallbackMemoryRequest",
     "CallbackNotificationRequest",
     "CallbackOutputRequest",
+    "CallbackTaskStatusRequest",
+    "CallbackTaskStepRequest",
     "MemoryCategory",
     "NotificationCallbackType",
+    "TaskStatusValue",
+    "TaskStepStatusValue",
 ]

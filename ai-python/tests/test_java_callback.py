@@ -1,0 +1,323 @@
+"""本文件用途
+------------
+T7（P1 Wave 2）Python → Java 回调客户端单测：锁定
+``app/services/java_callback.py`` 的**有限次指数退避重试**与**强类型入参**，
+以及 ``app/schemas/callback.py`` 新增/修正的契约模型。
+
+覆盖：
+- ``report_task_status`` / ``report_task_step`` 使用强类型模型序列化（并兼容 dict 载荷）；
+- 5xx / 网络异常 → 重试；4xx → 立即失败不重试；重试耗尽 → 抛 ``ApiError``(502)；
+- 指数退避延迟序列（``base * 2**(n-1)``），**零真实等待**；
+- ``CallbackMemoryRequest``：``user_id`` 必填、``source`` 默认 ``ai_extracted``；
+- 未引入重量级队列/并发依赖（静态导入检查）。
+
+依据
+----
+- ``contracts/openapi/java-api.yaml``（callback 六入口 + 六个 Request schema）
+- ``doc/电子规划/p1/P1落地设计.md`` §4.1 / ADR D38（P1 不做失败队列，P2 才上）
+- ``ai-python/app/schemas/callback.py``、``ai-python/app/services/java_callback.py``
+
+运行方式
+--------
+    & "<micromamba>" run -p "<env>" python -m pytest tests/test_java_callback.py -v
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+AI_PYTHON_DIR = Path(__file__).resolve().parents[1]
+if str(AI_PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(AI_PYTHON_DIR))
+
+import httpx  # noqa: E402
+
+from app.core.config import settings  # noqa: E402
+from app.schemas.callback import (  # noqa: E402
+    CallbackMemoryRequest,
+    CallbackTaskStatusRequest,
+    CallbackTaskStepRequest,
+)
+from app.schemas.common import ApiError, ErrorCode  # noqa: E402
+from app.services import java_callback as jc  # noqa: E402
+
+_HTTP: dict[str, object] = {}
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: object) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> object:
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+class _FakeAsyncClient:
+    def __init__(self, **kwargs: object) -> None:
+        _HTTP["client_kwargs"] = kwargs
+
+    async def __aenter__(self) -> "_FakeAsyncClient":
+        return self
+
+    async def __aexit__(self, *args: object) -> bool:
+        return False
+
+    async def aclose(self) -> None:
+        return None
+
+    async def request(self, method: str, path: str, json: object = None) -> _FakeResponse:
+        calls = _HTTP.setdefault("calls", [])
+        assert isinstance(calls, list)
+        calls.append({"method": method, "path": path, "json": json})
+
+        queue = _HTTP["queue"]
+        assert isinstance(queue, list)
+        if queue:
+            action = queue.pop(0)
+        else:
+            action = {"status_code": 200, "payload": {"code": 0, "message": "ok", "data": None}}
+
+        if isinstance(action, BaseException):
+            raise action
+        return _FakeResponse(action["status_code"], action["payload"])
+
+
+@pytest.fixture()
+def callback_env(monkeypatch: pytest.MonkeyPatch):
+    _HTTP.clear()
+    _HTTP["queue"] = []
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr(settings, "internal_key", SecretStr("unit-internal-key"))
+
+    def _build(*, max_attempts: int = 3, retry_base_delay: float = 0.0) -> jc.JavaCallbackClient:
+        return jc.JavaCallbackClient(
+            base_url="http://java.test",
+            max_attempts=max_attempts,
+            retry_base_delay=retry_base_delay,
+        )
+
+    yield _build
+    _HTTP.clear()
+
+
+def _calls() -> list[dict]:
+    calls = _HTTP.get("calls", [])
+    assert isinstance(calls, list)
+    return calls
+
+
+def _run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------------------
+# 一、强类型序列化
+# ---------------------------------------------------------------------------
+
+
+def test_report_task_status_serializes_contract_fields(callback_env) -> None:
+    client = callback_env()
+    _run(client.report_task_status(7, status="done", result_summary="完成"))
+
+    calls = _calls()
+    assert len(calls) == 1
+    assert calls[0]["method"] == "PUT"
+    assert calls[0]["path"] == "/api/v1/callback/tasks/7/status"
+    assert calls[0]["json"] == {"status": "done", "result_summary": "完成"}
+
+
+def test_report_task_status_rejects_invalid_status(callback_env) -> None:
+    """强类型：契约枚举外的取值（如 "completed"）在构造模型时即被拒。"""
+    client = callback_env()
+    with pytest.raises(ValidationError):
+        _run(client.report_task_status(1, status="completed"))
+    assert _calls() == []
+
+
+def test_report_task_step_serializes_contract_fields(callback_env) -> None:
+    client = callback_env()
+    _run(
+        client.report_task_step(
+            9, step_order=1, description="搜索文件", status="done", tool_used="file_search"
+        )
+    )
+
+    call = _calls()[0]
+    assert call["method"] == "POST"
+    assert call["path"] == "/api/v1/callback/tasks/9/steps"
+    assert call["json"] == {
+        "step_order": 1,
+        "description": "搜索文件",
+        "status": "done",
+        "tool_used": "file_search",
+    }
+
+
+def test_report_task_step_accepts_t6_keyword_shape(callback_env) -> None:
+    """锁定与 orchestrator（T6）关键字节点的兼容性（全字段 kwargs）。"""
+    client = callback_env()
+    _run(
+        client.report_task_step(
+            42,
+            step_order=2,
+            description="执行工具 file_search",
+            status="done",
+            tool_used="file_search",
+            input_params={"query": "*.pdf"},
+            output_result="找到 3 个文件",
+            duration_ms=128,
+        )
+    )
+
+    call = _calls()[0]
+    assert call["path"] == "/api/v1/callback/tasks/42/steps"
+    assert call["json"] == {
+        "step_order": 2,
+        "description": "执行工具 file_search",
+        "status": "done",
+        "tool_used": "file_search",
+        "input_params": {"query": "*.pdf"},
+        "output_result": "找到 3 个文件",
+        "duration_ms": 128,
+    }
+
+
+def test_task_status_enum_rejects_unknown_value() -> None:
+    with pytest.raises(ValidationError):
+        CallbackTaskStatusRequest(status="completed")  # 契约枚举无 "completed"
+
+
+def test_task_step_requires_contract_fields() -> None:
+    with pytest.raises(ValidationError):
+        CallbackTaskStepRequest(description="d", status="done")  # 缺 step_order
+
+
+# ---------------------------------------------------------------------------
+# 二、重试与退避
+# ---------------------------------------------------------------------------
+
+
+def test_retry_on_5xx_then_success(callback_env) -> None:
+    _HTTP["queue"] = [
+        {"status_code": 503, "payload": None},
+        {"status_code": 502, "payload": None},
+        {"status_code": 200, "payload": {"code": 0, "message": "ok", "data": {"received": True}}},
+    ]
+    client = callback_env()
+    result = _run(client.report_task_status(1, status="executing"))
+
+    assert result["code"] == 0
+    assert len(_calls()) == 3
+
+
+def test_retry_on_network_exception_then_success(callback_env) -> None:
+    _HTTP["queue"] = [
+        ConnectionError("boom"),
+        {"status_code": 200, "payload": {"code": 0, "message": "ok", "data": None}},
+    ]
+    client = callback_env()
+    _run(client.report_task_step(1, step_order=1, description="d", status="executing"))
+
+    assert len(_calls()) == 2
+
+
+def test_retry_exhausted_raises_api_error(callback_env) -> None:
+    _HTTP["queue"] = [
+        {"status_code": 500, "payload": None},
+        {"status_code": 500, "payload": None},
+        {"status_code": 500, "payload": None},
+    ]
+    client = callback_env(max_attempts=3)
+    with pytest.raises(ApiError) as excinfo:
+        _run(client.report_task_status(1, status="error"))
+
+    assert excinfo.value.code == ErrorCode.INTERNAL_ERROR
+    assert excinfo.value.http_status == 502
+    assert len(_calls()) == 3
+
+
+def test_client_error_is_not_retried(callback_env) -> None:
+    _HTTP["queue"] = [{"status_code": 400, "payload": None}]
+    client = callback_env(max_attempts=3)
+    with pytest.raises(ApiError):
+        _run(client.report_task_status(1, status="done"))
+
+    assert len(_calls()) == 1
+
+
+def test_exponential_backoff_delays(callback_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    delays: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(jc.asyncio, "sleep", _fake_sleep)
+    _HTTP["queue"] = [
+        {"status_code": 500, "payload": None},
+        {"status_code": 500, "payload": None},
+        {"status_code": 500, "payload": None},
+    ]
+    client = callback_env(max_attempts=3, retry_base_delay=0.5)
+    with pytest.raises(ApiError):
+        _run(client.report_task_status(1, status="done"))
+
+    assert delays == [0.5, 1.0]  # base * 2**(n-1)
+
+
+def test_default_attempts_is_three() -> None:
+    assert jc.DEFAULT_MAX_ATTEMPTS == 3
+
+
+# ---------------------------------------------------------------------------
+# 三、CallbackMemoryRequest 契约修正
+# ---------------------------------------------------------------------------
+
+
+def test_memory_requires_user_id() -> None:
+    with pytest.raises(ValidationError):
+        CallbackMemoryRequest(category="preference", content="喜欢深色主题")
+
+
+def test_memory_source_defaults_to_ai_extracted(callback_env) -> None:
+    client = callback_env()
+    payload = CallbackMemoryRequest(user_id=3, category="habit", content="每天跑步")
+    assert payload.source == "ai_extracted"
+    _run(client.report_memory(payload))
+
+    call = _calls()[0]
+    assert call["path"] == "/api/v1/callback/memories"
+    assert call["json"] == {
+        "user_id": 3,
+        "category": "habit",
+        "content": "每天跑步",
+        "source": "ai_extracted",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 四、无重量级队列/并发依赖（静态导入检查）
+# ---------------------------------------------------------------------------
+
+
+def test_no_heavy_queue_imports() -> None:
+    source = (AI_PYTHON_DIR / "app" / "services" / "java_callback.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+
+    forbidden = {"celery", "arq", "rq", "dramatiq", "kombu"}
+    assert not (imported & forbidden)

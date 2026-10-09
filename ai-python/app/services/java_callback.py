@@ -22,15 +22,19 @@ services 层；由 ``app/core/orchestrator.py`` 与 ``app/safety/sandbox_guard.p
 
 实现状态
 --------
-本客户端为**真实实现**（httpx 直连 Java）。但以下两点受契约限制：
-- ``tasks/{task_id}/status`` 与 ``tasks/{task_id}/steps`` 的请求体字段在契约中标注为「待确认」
-  （java-api.yaml 第 3125~3130 行），因此这两个方法只接受已组装的 dict 载荷，不做强类型约束；
-- TODO(P1)：落库可靠性与可观测性仍需补齐 —— 失败重试/退避、失败队列持久化、指标上报。
-  当前实现为「单次请求 + 失败抛出 ApiError」，调用方（orchestrator）需自行决定补偿策略。
+本客户端为**真实实现**（httpx 直连 Java）：
+- 六个回调均已 **强类型化**（模型见 ``app/schemas/callback.py``）；``tasks/status`` 与
+  ``tasks/steps`` 的请求体已由 G0-3 在 java-api.yaml 补齐，对应
+  ``CallbackTaskStatusRequest`` / ``CallbackTaskStepRequest``；
+- 可靠性：``_request`` 内置**有限次指数退避重试**（默认 3 次），失败打结构化日志
+  （回调类型 / task_id / 状态码），**最终失败仍抛 ``ApiError``**，调用方可决定是否补偿。
+- 按 D38 / P1落地设计 §4.1，P1 **不做**失败队列持久化、不引入 Redis Stream 或重量级
+  并发/重试依赖（celery/arq 等），推 P2/P3。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Literal, Optional
 
@@ -40,6 +44,8 @@ from app.schemas.callback import (
     CallbackMemoryRequest,
     CallbackNotificationRequest,
     CallbackOutputRequest,
+    CallbackTaskStatusRequest,
+    CallbackTaskStepRequest,
 )
 from app.schemas.common import ApiError, ErrorCode
 
@@ -48,15 +54,33 @@ logger = logging.getLogger(__name__)
 #: 回调统一前缀（与 java-api.yaml 对齐）
 CALLBACK_PREFIX = "/api/v1/callback"
 
+#: 回调失败最大尝试次数（含首次）—— 有限次，避免无限重试
+DEFAULT_MAX_ATTEMPTS = 3
+
+#: 指数退避基准（秒）：第 n 次重试前等待 ``base * 2**(n-1)``
+DEFAULT_RETRY_BASE_DELAY = 0.5
+
+#: 可重试的 HTTP 状态码（服务端错误 / 限流）；其余 4xx 为客户端错误，立即失败不重试
+RETRIABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE"]
 
 
 class JavaCallbackClient:
     """Java 内部回调客户端（X-Internal-Key 鉴权，与用户侧 JWT 通道分离）。"""
 
-    def __init__(self, base_url: Optional[str] = None, *, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        *,
+        timeout: float = 10.0,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        retry_base_delay: float = DEFAULT_RETRY_BASE_DELAY,
+    ) -> None:
         self._base_url = (base_url or settings.java_api_base_url).rstrip("/")
         self._timeout = timeout
+        self._max_attempts = max(1, int(max_attempts))
+        self._retry_base_delay = max(0.0, float(retry_base_delay))
         self._client: Any = None  # httpx.AsyncClient，惰性创建
 
     # ---------------- 连接管理 ----------------
@@ -106,27 +130,61 @@ class JavaCallbackClient:
         path: str,
         *,
         json_body: Optional[dict[str, Any]] = None,
+        op: str = "callback",
+        task_id: Optional[int] = None,
     ) -> dict[str, Any]:
-        """发送一次回调请求并返回 Java 的统一响应体。
+        """发送回调请求并返回 Java 的统一响应体（带有限次指数退避重试）。
 
-        失败时抛出 ``ApiError``；异常信息中不包含密钥与请求头细节（doc/安全沙箱设计.md §八）。
+        重试策略：网络异常与 HTTP ``RETRIABLE_STATUS``（429/5xx）视为可重试，最多
+        ``self._max_attempts`` 次（默认 3），第 n 次重试前等待 ``base * 2**(n-1)`` 秒；
+        其余 4xx 为客户端错误，立即失败不重试。失败日志为结构化字段
+        （op / task_id / HTTP 状态或异常类型），**不含**密钥与请求头明文
+        （doc/安全沙箱设计.md §八）。
+
+        Raises:
+            ApiError: 重试耗尽或不可重试的失败；``http_status=502``，message 不泄露细节。
         """
         client = self._ensure_client()
-        try:
-            response = await client.request(method, path, json=json_body)
-        except Exception as exc:  # noqa: BLE001 - 网络异常统一转为 ApiError，不回显堆栈
-            logger.error("回调 Java 失败：%s %s（网络异常）", method, path)
-            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from exc
+        last_status: Optional[int] = None
+        last_exc: Optional[BaseException] = None
 
-        if response.status_code >= 400:
-            logger.error("回调 Java 失败：%s %s → HTTP %s", method, path, response.status_code)
-            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
+        for attempt in range(1, self._max_attempts + 1):
+            try:
+                response = await client.request(method, path, json=json_body)
+            except Exception as exc:  # noqa: BLE001 - 网络异常统一收敛，不回显堆栈
+                last_exc, last_status = exc, None
+            else:
+                last_status = response.status_code
+                if response.status_code < 400:
+                    try:
+                        return response.json()
+                    except ValueError:
+                        # Java 侧返回了非 JSON，按统一响应体降级处理
+                        return {"code": ErrorCode.SUCCESS, "message": "成功", "data": None}
+                if response.status_code not in RETRIABLE_STATUS:
+                    logger.error(
+                        "回调 Java 失败（不可重试）：op=%s task_id=%s %s %s → HTTP %s",
+                        op, task_id, method, path, response.status_code,
+                    )
+                    raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
 
-        try:
-            return response.json()
-        except ValueError:
-            # Java 侧返回了非 JSON，按统一响应体降级处理
-            return {"code": ErrorCode.SUCCESS, "message": "成功", "data": None}
+            if attempt < self._max_attempts:
+                delay = self._retry_base_delay * (2 ** (attempt - 1))
+                logger.warning(
+                    "回调 Java 失败，将重试：op=%s task_id=%s %s %s "
+                    "attempt=%d/%d http_status=%s error=%s delay=%.2fs",
+                    op, task_id, method, path, attempt, self._max_attempts,
+                    last_status, type(last_exc).__name__ if last_exc else None, delay,
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+
+        logger.error(
+            "回调 Java 失败（重试耗尽）：op=%s task_id=%s %s %s attempts=%d http_status=%s error=%s",
+            op, task_id, method, path, self._max_attempts, last_status,
+            type(last_exc).__name__ if last_exc else None,
+        )
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from last_exc
 
     # ---------------- 契约已定义请求体的回调 ----------------
 
@@ -136,7 +194,9 @@ class JavaCallbackClient:
     ) -> dict[str, Any]:
         """回调对话日志 → conversation_logs（文档 8.2）。"""
         body = _dump(payload)
-        return await self._request("POST", f"{CALLBACK_PREFIX}/conversations", json_body=body)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/conversations", json_body=body, op="conversations"
+        )
 
     async def report_output(
         self,
@@ -144,7 +204,9 @@ class JavaCallbackClient:
     ) -> dict[str, Any]:
         """回调产出文件 → outputs（文档 9.3）。"""
         body = _dump(payload)
-        return await self._request("POST", f"{CALLBACK_PREFIX}/outputs", json_body=body)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/outputs", json_body=body, op="outputs"
+        )
 
     async def report_notification(
         self,
@@ -152,7 +214,9 @@ class JavaCallbackClient:
     ) -> dict[str, Any]:
         """回调系统通知 → notifications（文档 10.5）。"""
         body = _dump(payload)
-        return await self._request("POST", f"{CALLBACK_PREFIX}/notifications", json_body=body)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/notifications", json_body=body, op="notifications"
+        )
 
     async def report_memory(
         self,
@@ -160,23 +224,77 @@ class JavaCallbackClient:
     ) -> dict[str, Any]:
         """回调全局记忆 → global_memories（文档 11.7）。"""
         body = _dump(payload)
-        return await self._request("POST", f"{CALLBACK_PREFIX}/memories", json_body=body)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/memories", json_body=body, op="memories"
+        )
 
-    # ---------------- 契约未定义请求体的回调 ----------------
+    # ---------------- 任务状态 / 步骤回调（强类型，G0-3 契约已补齐） ----------------
 
-    async def report_task_status(self, task_id: int, body: dict[str, Any]) -> dict[str, Any]:
+    async def report_task_status(
+        self,
+        task_id: int,
+        *,
+        status: str,
+        result_summary: Optional[str] = None,
+        error_message: Optional[str] = None,
+        retry_count: Optional[int] = None,
+        started_at: Optional[str] = None,
+        completed_at: Optional[str] = None,
+    ) -> dict[str, Any]:
         """回调任务状态 → tasks（文档第十五节表 24）。
 
-        TODO(P1)：契约未定义请求体字段（java-api.yaml L3125），联调补齐后改为强类型模型。
+        入参**按契约 ``CallbackTaskStatusRequest`` 字段命名**（强类型模型在方法内构造
+        并校验枚举），与 ``orchestrator``（T6）的关键字调用形式一致。
         """
-        return await self._request("PUT", f"{CALLBACK_PREFIX}/tasks/{task_id}/status", json_body=body)
+        payload = CallbackTaskStatusRequest(
+            status=status,
+            result_summary=result_summary,
+            error_message=error_message,
+            retry_count=retry_count,
+            started_at=started_at,
+            completed_at=completed_at,
+        )
+        return await self._request(
+            "PUT",
+            f"{CALLBACK_PREFIX}/tasks/{task_id}/status",
+            json_body=_dump(payload),
+            op="task_status",
+            task_id=task_id,
+        )
 
-    async def report_task_step(self, task_id: int, body: dict[str, Any]) -> dict[str, Any]:
+    async def report_task_step(
+        self,
+        task_id: int,
+        *,
+        step_order: int,
+        description: str,
+        status: str,
+        tool_used: Optional[str] = None,
+        input_params: Optional[dict[str, Any]] = None,
+        output_result: Optional[str] = None,
+        duration_ms: Optional[int] = None,
+    ) -> dict[str, Any]:
         """回调任务步骤 → task_steps（文档第十五节表 24）。
 
-        TODO(P1)：契约未定义请求体字段（java-api.yaml L3128），联调补齐后改为强类型模型。
+        入参**按契约 ``CallbackTaskStepRequest`` 字段命名**（强类型模型在方法内构造
+        并校验枚举），与 ``orchestrator``（T6）的关键字调用形式一致。
         """
-        return await self._request("POST", f"{CALLBACK_PREFIX}/tasks/{task_id}/steps", json_body=body)
+        payload = CallbackTaskStepRequest(
+            step_order=step_order,
+            description=description,
+            status=status,
+            tool_used=tool_used,
+            input_params=input_params,
+            output_result=output_result,
+            duration_ms=duration_ms,
+        )
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/tasks/{task_id}/steps",
+            json_body=_dump(payload),
+            op="task_step",
+            task_id=task_id,
+        )
 
 
 def _dump(payload: Any) -> dict[str, Any]:

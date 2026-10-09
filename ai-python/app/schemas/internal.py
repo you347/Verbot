@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 CommandMode = Literal["plan", "goal"]
 InputType = Literal["text", "voice"]
@@ -65,8 +65,11 @@ class AgentConfig(BaseModel):
     workspace_path: Optional[str] = Field(default=None, description="工作区路径（文件操作白名单）")
     status: Optional[str] = Field(default=None, description="Agent 持久状态")
     skills: list[SkillRef] = Field(default_factory=list, description="绑定的 Skill 列表")
-
-    # TODO(P1)：契约未定义 API Key 的传递字段；确认后再补充 api_key 字段（SecretStr）。
+    # Java 在下发 Agent 配置时一并下发解密后的模型密钥（doc/电子规划/p1/P1落地设计.md §7.2）。
+    # 用 SecretStr 承载：序列化与 repr 自动遮蔽，不落盘、不回显、不写日志。
+    api_key: Optional[SecretStr] = Field(
+        default=None, description="解密后的模型密钥（SecretStr，自动遮蔽）"
+    )
 
 
 class TaskExecuteRequest(BaseModel):

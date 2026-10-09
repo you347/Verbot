@@ -1,0 +1,87 @@
+package com.verbot.callback.dto;
+
+import jakarta.validation.constraints.NotBlank;
+
+import java.time.LocalDateTime;
+
+/**
+ * 回调任务状态请求体。
+ *
+ * <p>用途：{@code PUT /api/v1/callback/tasks/{task_id}/status}，Python 在执行/规划/等待输入/
+ * 完成/失败/重试/取消时回调，由 Java 更新 {@code tasks} 表状态字段。</p>
+ *
+ * <p>依据契约：{@code contracts/openapi/java-api.yaml} →
+ * {@code components.schemas.CallbackTaskStatusRequest}（G0-3 补齐，第十五节表 24）。</p>
+ *
+ * <p>命名说明：Java 字段 camelCase，对外 snake_case（{@code result_summary} /
+ * {@code error_message} / {@code retry_count} / {@code started_at} / {@code completed_at}）。</p>
+ */
+public class CallbackTaskStatusRequest {
+
+    /** 任务状态：planning/executing/waiting_input/done/error/retrying/cancelled。 */
+    @NotBlank(message = "不能为空")
+    private String status;
+
+    /** 任务结果摘要（status=done 时填充）。 */
+    private String resultSummary;
+
+    /** 错误信息（status=error 时填充）。 */
+    private String errorMessage;
+
+    /** 重试次数。 */
+    private Integer retryCount;
+
+    /** 开始执行时间。 */
+    private LocalDateTime startedAt;
+
+    /** 完成/取消时间。 */
+    private LocalDateTime completedAt;
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public String getResultSummary() {
+        return resultSummary;
+    }
+
+    public void setResultSummary(String resultSummary) {
+        this.resultSummary = resultSummary;
+    }
+
+    public String getErrorMessage() {
+        return errorMessage;
+    }
+
+    public void setErrorMessage(String errorMessage) {
+        this.errorMessage = errorMessage;
+    }
+
+    public Integer getRetryCount() {
+        return retryCount;
+    }
+
+    public void setRetryCount(Integer retryCount) {
+        this.retryCount = retryCount;
+    }
+
+    public LocalDateTime getStartedAt() {
+        return startedAt;
+    }
+
+    public void setStartedAt(LocalDateTime startedAt) {
+        this.startedAt = startedAt;
+    }
+
+    public LocalDateTime getCompletedAt() {
+        return completedAt;
+    }
+
+    public void setCompletedAt(LocalDateTime completedAt) {
+        this.completedAt = completedAt;
+    }
+}

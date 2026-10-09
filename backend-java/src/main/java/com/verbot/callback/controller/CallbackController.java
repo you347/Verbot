@@ -4,6 +4,8 @@ import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
+import com.verbot.callback.dto.CallbackTaskStatusRequest;
+import com.verbot.callback.dto.CallbackTaskStepRequest;
 import com.verbot.callback.service.CallbackService;
 import com.verbot.common.api.ApiResponse;
 
@@ -15,8 +17,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.Map;
 
 /**
  * Python -> Java 回调统一入口（tag: callback，共 6 个）。
@@ -44,24 +44,26 @@ public class CallbackController {
     /**
      * 回调任务状态（写入表 {@code tasks}）。
      *
-     * <p>{@code PUT /api/v1/callback/tasks/{task_id}/status}；请求体 schema 契约未定义，暂以 Map 承接。</p>
+     * <p>{@code PUT /api/v1/callback/tasks/{task_id}/status}；请求体为强类型
+     * {@link CallbackTaskStatusRequest}（契约 G0-3 已定义）。</p>
      */
     @PutMapping("/tasks/{task_id}/status")
     public ApiResponse<Void> callbackTaskStatus(@PathVariable("task_id") Long taskId,
-                                                @RequestBody(required = false) Map<String, Object> body) {
-        callbackService.callbackTaskStatus(taskId, body);
+                                                @Valid @RequestBody CallbackTaskStatusRequest request) {
+        callbackService.callbackTaskStatus(taskId, request);
         return ApiResponse.ok();
     }
 
     /**
      * 回调任务步骤（写入表 {@code task_steps}）。
      *
-     * <p>{@code POST /api/v1/callback/tasks/{task_id}/steps}；请求体 schema 契约未定义，暂以 Map 承接。</p>
+     * <p>{@code POST /api/v1/callback/tasks/{task_id}/steps}；请求体为强类型
+     * {@link CallbackTaskStepRequest}（契约 G0-3 已定义）。</p>
      */
     @PostMapping("/tasks/{task_id}/steps")
     public ApiResponse<Void> callbackTaskStep(@PathVariable("task_id") Long taskId,
-                                              @RequestBody(required = false) Map<String, Object> body) {
-        callbackService.callbackTaskStep(taskId, body);
+                                              @Valid @RequestBody CallbackTaskStepRequest request) {
+        callbackService.callbackTaskStep(taskId, request);
         return ApiResponse.ok();
     }
 

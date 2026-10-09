@@ -1,31 +1,55 @@
 <script setup lang="ts">
 /**
- * 本文件用途：桌面语音助手页（按键说话、实时波形、识别文本、播报开关、模式切换）。
+ * 本文件用途：桌面语音助手页（按键说话、实时波形、识别文本、实时状态展示、播报）。
  * 依据契约：
- *   - scaffold_spec.md §9 Voice（机器监听为 P5）与 §8（ASR/TTS 走 DashScope）
- *   - contracts/ws/events.md §5.6（tts_request 播报请求）
- *   - scaffold_spec.md §1（拓扑铁律：Vue → Java(:8080) → Python(:8000)）
+ *   - doc/电子规划/p1/P1落地设计.md §8（前端 P1 范围：push-to-talk、16kHz 单声道采集、
+ *     波形、播报开关、模式切换仅 UI 预留）、§3.1（voice 接口 JWT 鉴权）、
+ *     §3.2（音频参数：上行 16kHz 单声道 16bit，上限 ≤5MB/≤60s 超限 413）
+ *   - contracts/ws/events.md §5（六类事件；§5.6 tts_request 字段 agent_id/text/session_id）
+ *   - contracts/openapi/python-voice.yaml（/api/v1/voice/asr、/tts 的请求/响应字段）
  * 主要责任：
- *   1. push-to-talk 按住说话：MediaRecorder 录音 → base64 → 调 voice API（Java 转发）；
+ *   1. push-to-talk 按住说话：MediaRecorder 录音 → 重采样 16kHz 单声道 → WAV → base64 → ASR；
  *   2. Web Audio API AnalyserNode 实时驱动 24 根条形频谱（灵动效果）；
- *   3. 订阅 tts_request 事件，调 TTS 合成并播放，失败时用浏览器原生 SpeechSynthesis 兜底；
- *   4. 播报开关与音量与个人中心设置同源；
- *   5. 「电脑监听 / 机器监听」模式切换（机器监听 P5 启用，当前禁用）。
- * 阶段说明（诚实标注）：
- *   Java 端 voice 转发接口 P1 阶段尚未补齐，调用会失败；UI 在失败时优雅降级，
- *   提示「链路对接中」，不伪造识别结果（scaffold_spec.md §11）。
+ *   3. 通过受保护的 src/ws/client.ts 订阅 agent_status / task_progress / notification / tts_request，
+ *      展示 Agent 五态、任务进度与最近通知；tts_request 触发 TTS 合成并播放；
+ *   4. 播报开关与音量与个人中心设置（user_settings）同源；
+ *   5. 「电脑监听 / 机器监听」模式切换（机器监听 P5 启用，当前置灰禁用）。
+ * 说明：
+ *   ASR/TTS 经 frontend/src/api/voice.ts 的独立客户端**直连 Python :8000**
+ *   （ADR §5 铁律 2「实时链路不绕 Java」；仅复用 api/request.ts 的 JWT 读取与 401 清理语义，
+ *   响应为裸 VoiceAsr/TtsResponse、不套 {code,message,data}）；
+ *   全部失败路径给出可见提示，不伪造识别 / 播报结果（P1落地设计 §3.3/§3.4）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { wsClient, type WsConnectionState, type TtsRequestEventData } from '@/ws/client'
+import {
+  wsClient,
+  type WsConnectionState,
+  type TtsRequestEventData,
+  type AgentStatusEventData,
+  type TaskProgressEventData,
+  type NotificationEventData
+} from '@/ws/client'
+import type { AgentStatus } from '@/api/agent'
 import { useAuthStore } from '@/stores/auth'
 import { recognizeSpeech, synthesizeSpeech } from '@/api/voice'
+import StatusDot from '@/components/StatusDot.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
 
 const auth = useAuthStore()
 
+/* ------------------------------- 采集参数（P1落地设计 §3.2 / D26） ------------------------------- */
+
+/** 上行采样率：16kHz（D26） */
+const TARGET_SAMPLE_RATE = 16000
+/** 单次上传上限 5MB（§3.2，超限服务端返回 413） */
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+/** 单次录音上限 60 秒（§3.2，超限服务端返回 413） */
+const MAX_RECORDING_MS = 60_000
+
 /* ------------------------------- state ------------------------------- */
 
-/** 监听模式：电脑监听（P0-P4）/ 机器监听（P5 硬件） */
+/** 监听模式：电脑监听（P0-P4）/ 机器监听（P5 硬件，当前禁用） */
 const mode = ref<'computer' | 'machine'>('computer')
 /** 录音中（MediaRecorder 真实采集） */
 const recording = ref(false)
@@ -49,6 +73,33 @@ const bar_heights = ref<number[]>(Array.from({ length: 24 }, () => 10))
 /** 录音按钮的呼吸光圈强度（0-1，由动画驱动） */
 const pulse_intensity = ref(0)
 
+/* --------------------------- 实时状态（经 ws/client.ts 订阅） --------------------------- */
+
+/** Agent 实时状态视图（agent_id -> 最新快照，合并 agent_status 与 task_progress） */
+interface RealtimeAgentView {
+  agent_id: number
+  agent_name: string
+  status: AgentStatus | string
+  task_id: number | null
+  message: string
+  progress: number
+}
+
+/** Agent 实时状态表（agent_status 五态 + task_progress 进度） */
+const realtime_agents = ref<Record<number, RealtimeAgentView>>({})
+/** 最近收到的通知（notification 事件，最多保留 5 条） */
+const recent_notifications = ref<NotificationEventData[]>([])
+
+/** Agent 实时状态数组视图，便于模板遍历（busy 优先、其余按 id 排序） */
+const realtime_agent_list = computed<RealtimeAgentView[]>(() => {
+  const list = Object.values(realtime_agents.value)
+  return list.sort((a, b) => {
+    const rank = (s: string) => (s === 'running' || s === 'waiting_input' ? 0 : 1)
+    const diff = rank(String(a.status)) - rank(String(b.status))
+    return diff !== 0 ? diff : a.agent_id - b.agent_id
+  })
+})
+
 /* ------------------------------- 音频上下文 ------------------------------- */
 
 let mediaRecorder: MediaRecorder | null = null
@@ -57,6 +108,7 @@ let audio_context: AudioContext | null = null
 let analyser: AnalyserNode | null = null
 let waveform_animation_id: number | null = null
 let pulse_animation_id: number | null = null
+let max_duration_timer: ReturnType<typeof setTimeout> | null = null
 let recorded_chunks: Blob[] = []
 const audio_player = ref<HTMLAudioElement | null>(null)
 
@@ -67,13 +119,92 @@ function encode_base64(blob: Blob): Promise<string> {
     const reader = new FileReader()
     reader.onload = () => {
       const result = reader.result as string
-      // data:audio/webm;base64,xxxx → 取 base64 部分
+      // data:audio/xxx;base64,xxxx → 取 base64 部分
       const base64 = result.includes(',') ? result.split(',')[1] : result
       resolve(base64)
     }
     reader.onerror = reject
     reader.readAsDataURL(blob)
   })
+}
+
+/** 把 Float32 采样编码为 16bit 单声道 WAV（PCM） */
+function encode_wav_pcm16(samples: Float32Array, sample_rate: number): Blob {
+  const bytes_per_sample = 2
+  const data_size = samples.length * bytes_per_sample
+  const buffer = new ArrayBuffer(44 + data_size)
+  const view = new DataView(buffer)
+  const write_str = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i))
+  }
+  write_str(0, 'RIFF')
+  view.setUint32(4, 36 + data_size, true)
+  write_str(8, 'WAVE')
+  write_str(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true) // PCM
+  view.setUint16(22, 1, true) // 单声道
+  view.setUint32(24, sample_rate, true)
+  view.setUint32(28, sample_rate * bytes_per_sample, true) // byte rate
+  view.setUint16(32, bytes_per_sample, true) // block align
+  view.setUint16(34, 16, true) // bits per sample
+  write_str(36, 'data')
+  view.setUint32(40, data_size, true)
+  let offset = 44
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]))
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+    offset += 2
+  }
+  return new Blob([view], { type: 'audio/wav' })
+}
+
+/**
+ * 把 MediaRecorder 录制的音频解码后重采样为 16kHz 单声道 16bit WAV（§3.2 / D26）。
+ * 步骤：decodeAudioData → 下混为单声道 → 线性插值重采样到 16kHz → WAV PCM16。
+ */
+async function blob_to_wav_16k_mono(blob: Blob): Promise<Blob> {
+  const array_buffer = await blob.arrayBuffer()
+  const decode_context = new AudioContext()
+  let decoded: AudioBuffer
+  try {
+    decoded = await decode_context.decodeAudioData(array_buffer.slice(0))
+  } finally {
+    decode_context.close().catch(() => undefined)
+  }
+
+  const channels = decoded.numberOfChannels
+  const length = decoded.length
+  const mono = new Float32Array(length)
+  for (let c = 0; c < channels; c++) {
+    const data = decoded.getChannelData(c)
+    for (let i = 0; i < length; i++) mono[i] += data[i]
+  }
+  if (channels > 1) {
+    for (let i = 0; i < length; i++) mono[i] /= channels
+  }
+
+  const src_rate = decoded.sampleRate
+  const ratio = src_rate / TARGET_SAMPLE_RATE
+  const out_len = Math.max(1, Math.round(length / ratio))
+  const resampled = new Float32Array(out_len)
+  for (let i = 0; i < out_len; i++) {
+    const pos = i * ratio
+    const i0 = Math.floor(pos)
+    const i1 = Math.min(length - 1, i0 + 1)
+    const frac = pos - i0
+    resampled[i] = mono[i0] * (1 - frac) + mono[i1] * frac
+  }
+  return encode_wav_pcm16(resampled, TARGET_SAMPLE_RATE)
+}
+
+/** 从业务异常对象中提取 code / message（不打印内部细节，避免信息泄漏） */
+function read_api_error(err: unknown): { code?: number; message?: string } {
+  if (err && typeof err === 'object') {
+    const e = err as { code?: number; message?: string }
+    return { code: e.code, message: e.message }
+  }
+  return {}
 }
 
 function stop_waveform_loop() {
@@ -141,6 +272,13 @@ function stop_pulse_loop() {
   pulse_intensity.value = 0
 }
 
+function clear_max_duration_timer() {
+  if (max_duration_timer !== null) {
+    clearTimeout(max_duration_timer)
+    max_duration_timer = null
+  }
+}
+
 function cleanup_audio_input() {
   if (audio_stream) {
     audio_stream.getTracks().forEach((t) => t.stop())
@@ -162,7 +300,7 @@ async function start_recording() {
   try {
     audio_stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        sampleRate: 16000,
+        sampleRate: TARGET_SAMPLE_RATE,
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
@@ -197,9 +335,19 @@ async function start_recording() {
   stop_waveform_loop()
   start_active_waveform()
   start_pulse_loop()
+
+  // 录音 60 秒上限：到点自动停止并提示（§3.2 上限，超限应得 413）
+  clear_max_duration_timer()
+  max_duration_timer = setTimeout(() => {
+    if (recording.value) {
+      ElMessage.warning('录音已达 60 秒上限，已自动停止上传')
+      void stop_recording()
+    }
+  }, MAX_RECORDING_MS)
 }
 
 function stop_recording(): Promise<void> {
+  clear_max_duration_timer()
   return new Promise((resolve) => {
     if (!mediaRecorder || mediaRecorder.state === 'inactive') {
       recording.value = false
@@ -209,7 +357,8 @@ function stop_recording(): Promise<void> {
       resolve()
       return
     }
-    mediaRecorder.onstop = async () => {
+    const recorder = mediaRecorder
+    recorder.onstop = async () => {
       recording.value = false
       stop_pulse_loop()
       stop_waveform_loop()
@@ -220,11 +369,11 @@ function stop_recording(): Promise<void> {
         resolve()
         return
       }
-      const blob = new Blob(recorded_chunks, { type: mediaRecorder?.mimeType || 'audio/webm' })
+      const blob = new Blob(recorded_chunks, { type: recorder.mimeType || 'audio/webm' })
       await send_asr(blob)
       resolve()
     }
-    mediaRecorder.stop()
+    recorder.stop()
   })
 }
 
@@ -232,20 +381,41 @@ async function send_asr(blob: Blob) {
   recognizing.value = true
   display_text.value = ''
   try {
-    const base64 = await encode_base64(blob)
-    const fmt = blob.type.includes('webm') ? 'opus' : 'pcm'
+    // 重采样为 16kHz 单声道 16bit WAV（§3.2 / D26）
+    let wav: Blob
+    try {
+      wav = await blob_to_wav_16k_mono(blob)
+    } catch {
+      ElMessage.error('音频处理失败：无法解析录音，请重试')
+      return
+    }
+    if (wav.size > MAX_UPLOAD_BYTES) {
+      ElMessage.error('音频超过上传上限（≤5MB / ≤60 秒），请缩短录音后重试')
+      return
+    }
+    const base64 = await encode_base64(wav)
+    const session_id =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `voice-${Date.now()}`
     const response = await recognizeSpeech({
       audio_base64: base64,
-      audio_format: fmt,
-      sample_rate: 16000,
+      audio_format: 'wav',
+      sample_rate: TARGET_SAMPLE_RATE,
+      session_id,
     })
     recognized_text.value = response.text
     typewriter_text(response.text)
   } catch (err) {
     recognized_text.value = ''
-    ElMessage.warning('语音识别链路对接中（Java 转发接口待补）')
-    // 不打印 err 详情，避免泄露可能的内部错误
-    void err
+    const { code, message } = read_api_error(err)
+    if (code === 401 || code === 40101) {
+      ElMessage.error('登录已失效，请重新登录后再使用语音识别')
+    } else if (code === 40001 || code === 413) {
+      ElMessage.error('音频超过上传上限（≤5MB / ≤60 秒），请缩短录音后重试')
+    } else {
+      ElMessage.error('语音识别失败：' + (message || '请稍后重试'))
+    }
   } finally {
     recognizing.value = false
   }
@@ -274,15 +444,13 @@ async function handle_tts_request(data: TtsRequestEventData) {
       session_id: data.session_id,
     })
     await play_audio(response.audio_base64, response.audio_format)
-  } catch {
-    // 兜底：浏览器原生 SpeechSynthesis（P1 临时方案，标注非真实 TTS）
-    if ('speechSynthesis' in window) {
-      const utter = new SpeechSynthesisUtterance(data.text)
-      utter.lang = 'zh-CN'
-      utter.volume = tts_volume.value / 100
-      window.speechSynthesis.speak(utter)
+  } catch (err) {
+    // TTS 失败必须可见（§8：不使用静音/占位冒充真实 TTS）
+    const { code, message } = read_api_error(err)
+    if (code === 401 || code === 40101) {
+      ElMessage.error('登录已失效，请重新登录后再使用语音播报')
     } else {
-      ElMessage.warning('播报链路对接中（TTS 服务未就绪）')
+      ElMessage.error('语音播报失败：' + (message || 'TTS 服务暂不可用'))
     }
   } finally {
     tts_playing.value = false
@@ -332,6 +500,45 @@ function on_ws_state_change(state: WsConnectionState) {
   ws_state.value = state
 }
 
+/* --------------------------- WebSocket 事件处理（经受保护的 ws/client.ts） --------------------------- */
+
+/** 消费 agent_status：更新 Agent 五态（events.md 5.1） */
+function handle_agent_status(data: AgentStatusEventData) {
+  const prev = realtime_agents.value[data.agent_id]
+  realtime_agents.value = {
+    ...realtime_agents.value,
+    [data.agent_id]: {
+      agent_id: data.agent_id,
+      agent_name: data.agent_name,
+      status: data.status,
+      task_id: data.task_id,
+      message: data.message,
+      progress: prev?.progress ?? 0,
+    },
+  }
+}
+
+/** 消费 task_progress：更新对应 Agent 的进度与当前步骤（events.md 5.2） */
+function handle_task_progress(data: TaskProgressEventData) {
+  const prev = realtime_agents.value[data.agent_id]
+  realtime_agents.value = {
+    ...realtime_agents.value,
+    [data.agent_id]: {
+      agent_id: data.agent_id,
+      agent_name: prev?.agent_name ?? `Agent ${data.agent_id}`,
+      status: prev?.status ?? 'running',
+      task_id: data.task_id,
+      message: data.step_description,
+      progress: data.progress,
+    },
+  }
+}
+
+/** 消费 notification：保留最近 5 条提示（events.md 5.4） */
+function handle_notification(data: NotificationEventData) {
+  recent_notifications.value = [data, ...recent_notifications.value].slice(0, 5)
+}
+
 const ws_state_text = computed(() => {
   switch (ws_state.value) {
     case 'open': return '在线'
@@ -366,6 +573,9 @@ const recording_button_style = computed(() => {
 
 onMounted(async () => {
   wsClient.on<TtsRequestEventData>('tts_request', handle_tts_request)
+  wsClient.on<AgentStatusEventData>('agent_status', handle_agent_status)
+  wsClient.on<TaskProgressEventData>('task_progress', handle_task_progress)
+  wsClient.on<NotificationEventData>('notification', handle_notification)
   wsClient.onStateChange(on_ws_state_change)
   ws_state.value = wsClient.currentState
   await auth.fetchSettings().catch(() => undefined)
@@ -376,15 +586,17 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   wsClient.off<TtsRequestEventData>('tts_request', handle_tts_request)
+  wsClient.off<AgentStatusEventData>('agent_status', handle_agent_status)
+  wsClient.off<TaskProgressEventData>('task_progress', handle_task_progress)
+  wsClient.off<NotificationEventData>('notification', handle_notification)
   stop_waveform_loop()
   stop_pulse_loop()
+  clear_max_duration_timer()
   if (recording.value) {
     stop_recording()
   }
   cleanup_audio_input()
 })
-
-watch(() => wsClient.currentState, (s) => { ws_state.value = s })
 </script>
 
 <template>
@@ -399,7 +611,7 @@ watch(() => wsClient.currentState, (s) => { ws_state.value = s })
           </span>
         </h2>
         <p class="verbot-page__subtitle">
-          按住说话 → 实时频谱 → 流式 ASR → 下达指令；Agent 状态变化时按设置播报
+          按住说话 → 实时频谱 → ASR 识别 → Agent 执行；实时状态经 WebSocket 展示，状态变化时按设置播报
         </p>
       </div>
     </div>
@@ -435,7 +647,7 @@ watch(() => wsClient.currentState, (s) => { ws_state.value = s })
           {{ recording ? '松开识别' : recognizing ? '识别中…' : '按住说话' }}
         </el-button>
         <p class="voice__hint">
-          {{ recording ? '正在采集音频…松开按钮后调用 ASR' : recognizing ? '识别中，请稍候…' : '按住按钮说话，松开后自动识别' }}
+          {{ recording ? '正在采集音频…松开按钮后重采样为 16kHz 并调用 ASR' : recognizing ? '识别中，请稍候…' : '按住按钮说话（上限 60 秒 / 5MB），松开后自动识别' }}
         </p>
       </section>
 
@@ -447,7 +659,7 @@ watch(() => wsClient.currentState, (s) => { ws_state.value = s })
           type="textarea"
           :rows="5"
           readonly
-          placeholder="识别结果将逐字显示在此处（ASR 链路对接 Java 转发后回填）"
+          placeholder="识别结果将逐字显示在此处"
         />
 
         <el-divider />
@@ -480,7 +692,7 @@ watch(() => wsClient.currentState, (s) => { ws_state.value = s })
         <h3 class="voice__section-title">监听模式</h3>
         <el-radio-group v-model="mode" @change="handle_mode_change">
           <el-radio-button value="computer">电脑监听</el-radio-button>
-          <el-radio-button value="machine">机器监听（P5）</el-radio-button>
+          <el-radio-button value="machine" disabled>机器监听（P5）</el-radio-button>
         </el-radio-group>
 
         <div v-if="last_tts" class="voice__last-tts">
@@ -490,6 +702,47 @@ watch(() => wsClient.currentState, (s) => { ws_state.value = s })
         <p v-else class="voice__hint">尚未收到 tts_request 播报请求。</p>
       </section>
     </div>
+
+    <!-- 实时状态（经 ws/client.ts 订阅 agent_status / task_progress / notification） -->
+    <section class="verbot-card voice__realtime">
+      <div class="voice__realtime-col">
+        <h3 class="voice__section-title">Agent 实时状态</h3>
+        <div v-if="realtime_agent_list.length" class="voice__agents">
+          <div v-for="agent in realtime_agent_list" :key="agent.agent_id" class="voice__agent">
+            <div class="voice__agent-head">
+              <StatusDot :status="agent.status" show_text />
+              <span class="voice__agent-name">{{ agent.agent_name }}</span>
+              <el-tag v-if="agent.task_id" size="small" effect="plain">任务 #{{ agent.task_id }}</el-tag>
+            </div>
+            <p class="voice__agent-msg">{{ agent.message || '—' }}</p>
+            <ProgressBar :progress="agent.progress" :status="String(agent.status)" />
+          </div>
+        </div>
+        <p v-else class="voice__hint">尚未收到 agent_status / task_progress 事件。</p>
+      </div>
+
+      <div class="voice__realtime-col">
+        <h3 class="voice__section-title">最近通知</h3>
+        <ul v-if="recent_notifications.length" class="voice__notices">
+          <li
+            v-for="(notice, i) in recent_notifications"
+            :key="i"
+            class="voice__notice"
+          >
+            <el-tag
+              size="small"
+              effect="plain"
+              :type="notice.priority === 'high' ? 'danger' : 'info'"
+            >
+              {{ notice.notification_type }}
+            </el-tag>
+            <span class="voice__notice-title">{{ notice.title }}</span>
+            <span class="voice__notice-content">{{ notice.content }}</span>
+          </li>
+        </ul>
+        <p v-else class="voice__hint">尚未收到 notification 事件。</p>
+      </div>
+    </section>
 
     <!-- 隐藏的音频播放器，TTS 播报时由 play_audio 注入 src -->
     <audio ref="audio_player" preload="auto" />
@@ -662,8 +915,83 @@ watch(() => wsClient.currentState, (s) => { ws_state.value = s })
   word-break: break-all;
 }
 
+/* 实时状态区（Agent 五态 + 进度 + 通知） */
+.voice__realtime {
+  margin-top: var(--verbot-space-lg);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--verbot-space-lg);
+  align-items: start;
+}
+
+.voice__realtime-col {
+  min-width: 0;
+}
+
+.voice__agents {
+  display: flex;
+  flex-direction: column;
+  gap: var(--verbot-space-md);
+}
+
+.voice__agent {
+  padding: var(--verbot-space-sm) var(--verbot-space-md);
+  border: 1px solid var(--verbot-color-border);
+  border-radius: var(--verbot-radius-md);
+  background: var(--verbot-color-bg);
+}
+
+.voice__agent-head {
+  display: flex;
+  align-items: center;
+  gap: var(--verbot-space-sm);
+  margin-bottom: 6px;
+}
+
+.voice__agent-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.voice__agent-msg {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--verbot-color-text-secondary);
+  word-break: break-all;
+}
+
+.voice__notices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--verbot-space-sm);
+}
+
+.voice__notice {
+  display: flex;
+  align-items: center;
+  gap: var(--verbot-space-sm);
+  font-size: 13px;
+  min-width: 0;
+}
+
+.voice__notice-title {
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.voice__notice-content {
+  color: var(--verbot-color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 1080px) {
-  .voice__body {
+  .voice__body,
+  .voice__realtime {
     grid-template-columns: 1fr;
   }
 }

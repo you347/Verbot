@@ -22,6 +22,8 @@ Verbot Python 服务的基础健康检查与硬约束回归测试。
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import re
 import sys
@@ -180,10 +182,21 @@ def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
+def _sign(header_segment: str, payload_segment: str) -> str:
+    """用真实的 ``JWT_SECRET`` 对 HS256 载荷签名（对齐 ws.py 的 fail-closed 契约）。"""
+    signing_input = f"{header_segment}.{payload_segment}".encode("ascii")
+    digest = hmac.new(
+        settings.require_jwt_secret().encode("utf-8"),
+        signing_input,
+        hashlib.sha256,
+    ).digest()
+    return _b64url(digest)
+
+
 def _make_jwt(payload: dict, *, header: dict | None = None) -> str:
     head = _b64url(json.dumps(header or {"alg": "HS256", "typ": "JWT"}).encode())
     body = _b64url(json.dumps(payload).encode())
-    return f"{head}.{body}.{_b64url(b'signature-not-verified-in-p0')}"
+    return f"{head}.{body}.{_sign(head, body)}"
 
 
 class TestWsTokenValidation:
@@ -219,6 +232,22 @@ class TestWsTokenValidation:
     def test_alternate_identity_claims_supported(self) -> None:
         token = _make_jwt({"sub": "99", "exp": int(time.time()) + 3600})
         assert validate_token(token).user_id == 99
+
+    def test_tampered_signature_rejected(self) -> None:
+        """签名被篡改（或非真实签名）时必须拒绝——T7 起 ws.py 为 fail-closed。"""
+        token = _make_jwt({"user_id": 88, "exp": int(time.time()) + 3600})
+        head, body, _ = token.split(".")
+        forged = f"{head}.{body}.{_b64url(b'forged-signature')}"
+        with pytest.raises(WsAuthError):
+            validate_token(forged)
+
+    def test_unsigned_legacy_token_rejected(self) -> None:
+        """T7 之前测试用的「未验签名」占位签名字段必须被拒。"""
+        head = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+        body = _b64url(json.dumps({"user_id": 88, "exp": int(time.time()) + 3600}).encode())
+        legacy = f"{head}.{body}.{_b64url(b'signature-not-verified-in-p0')}"
+        with pytest.raises(WsAuthError):
+            validate_token(legacy)
 
 
 class TestWsOriginValidation:

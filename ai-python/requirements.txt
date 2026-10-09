@@ -34,10 +34,10 @@ openai                  # langchain-openai 的底层 SDK
 # ASR（qwen-audio-3.1-asr-flash-streaming）与 TTS（qwen-audio-3.1-tts-flash）
 # 均走 dashscope 原生 WebSocket 协议，必须用本 SDK，不能用 OpenAI 兼容客户端。
 dashscope
-faster-whisper>=1.0     # 本地 ASR 断网兜底（由 ASR_FALLBACK_ENABLED 控制）
+# faster-whisper 已移除：D40 本地 ASR 改为 SenseVoice-Small 独立 HTTP 服务（见 G0-7）
 
 # ---------- 数据层 ----------
-redis                   # Agent 实时状态：Python 写 / Java 读（app/core/state.py）
+redis>=5.0              # Agent 实时状态：Python 写 / Java 读（app/core/state.py 用 redis.asyncio + protocol=2）；实测 8.1.0
 sqlalchemy              # agent_memories / memory_vectors 直连（app/core/memory.py）
 pymysql                 # MySQL 驱动（SQLAlchemy 连接串使用 mysql+pymysql）
 chromadb                # 本地向量库（本地持久化目录，非独立服务）
@@ -51,9 +51,9 @@ openpyxl
 numpy
 psutil
 
-# ---------- 沙箱 / 浏览器（P2 起启用，见 scaffold_spec.md §10.6） ----------
-langchain-sandbox
-playwright
+# ---------- 沙箱 / 浏览器：均已移除，P2 再引入 ----------
+# langchain-sandbox：Pyodide 方案废弃（ADR §11.1）
+# playwright：P2 随联网沙箱重新引入（D27 / D37）
 
 # ---------- 测试（开发期；conda environment.yml 未含，单列以便 CI 安装） ----------
 pytest

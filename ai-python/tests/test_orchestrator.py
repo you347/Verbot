@@ -1,0 +1,474 @@
+"""本文件用途
+------------
+T6 单测：``app/core/orchestrator.py`` 的 ReAct 工具循环、门禁协作、max_turns 上限、
+异常不吞、persist 状态取值与 ``AgentConfig.api_key``。
+
+覆盖（T6 验收标准）
+------------------
+- goal 模式 execute 走真实工具循环：file_search 经 registry 取到并执行、结果回填、循环终止
+- 工具循环受 ``agent_config.max_turns`` 限制，不会死循环
+- 工具抛 ``ApiError`` → 异常不被吞（向上冒泡）；``_handle_task_error`` 把状态转 ``error``
+- persist_node 回调的状态取值为契约枚举内的 ``"done"``（非 ``"completed"``）
+- ``AgentConfig.api_key`` 为可空 SecretStr 且 repr 脱敏
+
+运行方式
+--------
+    python -m pytest ai-python/tests/test_orchestrator.py -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+import pytest
+
+AI_PYTHON_DIR = Path(__file__).resolve().parents[1]
+if str(AI_PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(AI_PYTHON_DIR))
+
+from app.core import orchestrator as orch  # noqa: E402
+from app.schemas.common import ApiError, ErrorCode  # noqa: E402
+from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.tools.base import ToolResult  # noqa: E402
+from app.tools.registry import ToolRegistry, ToolSpec, get_tool_registry  # noqa: E402
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------------------
+# 测试替身
+# ---------------------------------------------------------------------------
+
+
+class _FakeConnectionManager:
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, Any]] = []
+
+    async def send_to_user(self, user_id: int, event: Any) -> int:
+        self.sent.append((user_id, event))
+        return 0
+
+
+class _FakeChatModel:
+    """假的 ChatOpenAI：``bind_tools`` 返回自身，按脚本依次返回响应。"""
+
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.calls = 0
+        self.bound_schemas: Optional[list[dict[str, Any]]] = None
+
+    def bind_tools(self, schemas: list[dict[str, Any]]):
+        self.bound_schemas = schemas
+        return self
+
+    async def ainvoke(self, messages: list[Any]):
+        self.calls += 1
+        idx = min(self.calls - 1, len(self._responses) - 1)
+        item = self._responses[idx]
+        return item(messages) if callable(item) else item
+
+
+class _SpyHandler:
+    """假的工具 handler：记录入参，可返回结果或抛异常。"""
+
+    def __init__(self, *, result: Optional[ToolResult] = None, exc: Optional[Exception] = None) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._result = result
+        self._exc = exc
+
+    async def __call__(self, **kwargs: Any) -> ToolResult:
+        self.calls.append(kwargs)
+        if self._exc is not None:
+            raise self._exc
+        assert self._result is not None
+        return self._result
+
+
+class _FakeJavaClient:
+    def __init__(self) -> None:
+        self.status_calls: list[tuple[int, dict[str, Any]]] = []
+        self.step_calls: list[tuple[int, dict[str, Any]]] = []
+        self.conv_calls: list[Any] = []
+        self.output_calls: list[Any] = []
+
+    async def report_task_status(self, task_id: int, **kwargs: Any) -> dict[str, Any]:
+        self.status_calls.append((task_id, kwargs))
+        return {}
+
+    async def report_task_step(self, task_id: int, **kwargs: Any) -> dict[str, Any]:
+        self.step_calls.append((task_id, kwargs))
+        return {}
+
+    async def report_conversation(self, payload: Any) -> dict[str, Any]:
+        self.conv_calls.append(payload)
+        return {}
+
+    async def report_output(self, payload: Any) -> dict[str, Any]:
+        self.output_calls.append(payload)
+        return {}
+
+
+def _patch_ws(monkeypatch: pytest.MonkeyPatch) -> _FakeConnectionManager:
+    manager = _FakeConnectionManager()
+    monkeypatch.setattr("app.routers.ws.get_connection_manager", lambda: manager)
+    return manager
+
+
+def _ai_tool_call(name: str, args: dict[str, Any], call_id: str = "call_1"):
+    from langchain_core.messages import AIMessage
+
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
+    )
+
+
+def _ai_text(text: str):
+    from langchain_core.messages import AIMessage
+
+    return AIMessage(content=text)
+
+
+def _file_search_spec(handler: Any) -> ToolSpec:
+    return ToolSpec(
+        code="file_search",
+        name="文件搜索",
+        description="在 Agent 工作区内按名称检索文件。",
+        category="file",
+        phase="P1",
+        parameters={"path": "检索根目录", "pattern": "匹配模式", "recursive": "是否递归"},
+        handler=handler,
+    )
+
+
+def _file_write_spec(handler: Any) -> ToolSpec:
+    return ToolSpec(
+        code="file_write",
+        name="写文件",
+        description="在产出目录内写出文件。",
+        category="file",
+        phase="P1",
+        parameters={"path": "相对路径", "content": "内容", "mode": "写入模式"},
+        handler=handler,
+    )
+
+
+def _agent_config(*, max_turns: int = 5, skills: Optional[list[SkillRef]] = None) -> AgentConfig:
+    return AgentConfig(
+        id=1,
+        name="测试Agent",
+        system_prompt="你是一个助手。",
+        max_turns=max_turns,
+        temperature=0.2,
+        skills=skills if skills is not None else [SkillRef(id=1, skill_code="file_search", name="文件搜索")],
+    )
+
+
+def _execute_state(agent_config: Optional[AgentConfig] = None) -> dict[str, Any]:
+    return {
+        "task_id": 1001,
+        "agent_id": 1,
+        "user_id": 7,
+        "command_mode": "goal",
+        "agent_config": agent_config or _agent_config(),
+        "input_text": "帮我找一下工作区里的 txt 文件",
+        "workspace_path": "ws",
+        "conversation_history": [],
+        "final_output": "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# execute：ReAct 工具循环
+# ---------------------------------------------------------------------------
+
+
+def test_execute_runs_file_search_via_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LLM 发出 file_search tool_call → 经 registry 取 handler 执行 → 结果回填 → 循环终止。"""
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_search",
+            ok=True,
+            data=[{"path": "ws/a.txt", "name": "a.txt"}],
+            message="共匹配 1 项",
+            elapsed_ms=3,
+        )
+    )
+    registry = ToolRegistry((_file_search_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    fake_model = _FakeChatModel(
+        [
+            _ai_tool_call("file_search", {"path": "ws", "pattern": "*.txt"}),
+            _ai_text("工作区里找到 1 个 txt 文件：a.txt"),
+        ]
+    )
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+
+    out = run(orch.execute_node(_execute_state()))
+
+    assert out["final_output"] == "工作区里找到 1 个 txt 文件：a.txt"
+    assert fake_model.calls == 2  # 一轮工具 + 一轮最终回复
+    assert spy.calls and spy.calls[0]["pattern"] == "*.txt"
+    assert spy.calls[0]["path"] == "ws"
+    assert spy.calls[0]["workspace_path"] == "ws"  # 工作区透传给 T1 handler
+    # 工具 schema 确实被绑定（原生 tool calling）
+    assert fake_model.bound_schemas is not None
+    assert fake_model.bound_schemas[0]["function"]["name"] == "file_search"
+    # 每执行一个工具回调一次 task_step（关键字参数，字段名对齐 T7 强类型模型）
+    assert fake_java.step_calls
+    _, step_kwargs = fake_java.step_calls[0]
+    assert step_kwargs["tool_used"] == "file_search"
+    assert step_kwargs["status"] == "done"
+    assert step_kwargs["step_order"] == 1
+
+
+def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """file_write 成功后必须回调 Java 落 outputs（补齐 P1落地设计 §4.3 链路）。"""
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_write",
+            ok=True,
+            data={"path": "ws/output/report.md", "size": 42, "bytes_written": 42, "mode": "overwrite"},
+            message="已写入",
+            elapsed_ms=2,
+        )
+    )
+    registry = ToolRegistry((_file_write_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    fake_model = _FakeChatModel(
+        [
+            _ai_tool_call("file_write", {"path": "output/report.md", "content": "hi", "mode": "overwrite"}),
+            _ai_text("已为你写出 report.md"),
+        ]
+    )
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+
+    config = _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
+    out = run(orch.execute_node(_execute_state(config)))
+
+    assert out["final_output"] == "已为你写出 report.md"
+    assert fake_java.output_calls, "file_write 成功后必须回调 outputs"
+    payload = fake_java.output_calls[0]
+    assert payload.user_id == 7
+    assert payload.agent_id == 1
+    assert payload.file_name == "report.md"
+    assert payload.file_type == "md"
+    assert payload.file_path == "ws/output/report.md"
+    assert payload.file_size == 42
+    assert payload.task_id == 1001
+
+
+def test_execute_rejects_unbound_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型幻觉出未绑定工具时，不执行、以 tool 消息忽略，循环仍可终止。"""
+    spy = _SpyHandler(result=ToolResult(tool="file_search", ok=True, data=[], message="ok"))
+    registry = ToolRegistry((_file_search_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    fake_model = _FakeChatModel(
+        [
+            _ai_tool_call("shell_exec", {"command": "whoami"}),
+            _ai_text("我不执行该工具。"),
+        ]
+    )
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    out = run(orch.execute_node(_execute_state()))
+
+    assert out["final_output"] == "我不执行该工具。"
+    assert spy.calls == []  # 未授权工具未被调用
+
+
+def test_max_turns_bounds_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """持续返回 tool_calls 的模型不会死循环：最多执行 max_turns 轮工具后强制汇总。"""
+    spy = _SpyHandler(result=ToolResult(tool="file_search", ok=True, data=[], message="ok"))
+    registry = ToolRegistry((_file_search_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    always_tool = lambda messages: _ai_tool_call("file_search", {"path": "ws", "pattern": "*"})
+    fake_model = _FakeChatModel([always_tool])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    run(orch.execute_node(_execute_state(_agent_config(max_turns=3))))
+
+    assert len(spy.calls) == 3  # 工具执行次数 = max_turns
+    assert fake_model.calls == 4  # 3 轮工具 + 1 次强制汇总，未死循环
+
+
+def test_tool_api_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """工具抛 ApiError 时不被吞：execute_node 向上冒泡。"""
+    spy = _SpyHandler(exc=ApiError(ErrorCode.FORBIDDEN, "无权限访问", http_status=403))
+    registry = ToolRegistry((_file_search_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    fake_model = _FakeChatModel([_ai_tool_call("file_search", {"path": "..", "pattern": "*"})])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    with pytest.raises(ApiError) as excinfo:
+        run(orch.execute_node(_execute_state()))
+    assert excinfo.value.code == ErrorCode.FORBIDDEN
+
+
+def test_handle_task_error_sets_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """任务异常 → Agent 状态转 ``error``（且清理运行表）。"""
+    captured: dict[str, Any] = {}
+
+    async def fake_set_status(**kwargs: Any):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr("app.core.state.set_agent_status", fake_set_status)
+    _patch_ws(monkeypatch)
+
+    ctx = orch.TaskRunContext(
+        task_id=2002,
+        agent_id=1,
+        user_id=7,
+        command_mode="goal",
+        workspace_path="ws",
+        input_text="x",
+        agent_config=_agent_config(),
+    )
+    orch._running_tasks[2002] = ctx
+
+    run(orch._handle_task_error(ctx, RuntimeError("boom")))
+
+    assert captured["status"] == "error"
+    assert captured["task_id"] == 2002
+    assert 2002 not in orch._running_tasks
+
+
+# ---------------------------------------------------------------------------
+# persist：状态取值 + 落库
+# ---------------------------------------------------------------------------
+
+
+def test_persist_reports_status_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    """persist_node 回调状态为契约枚举内的 ``"done"``（非 ``"completed"``）+ result_summary。"""
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+
+    state: dict[str, Any] = {
+        "task_id": 3003,
+        "agent_id": 1,
+        "user_id": 7,
+        "command_mode": "goal",
+        "agent_config": _agent_config(),
+        "conversation_history": [
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "你好，有什么可以帮你"},
+        ],
+        "final_output": "你好，有什么可以帮你",
+    }
+    run(orch.persist_node(state))
+
+    assert fake_java.status_calls
+    task_id, status_kwargs = fake_java.status_calls[0]
+    assert task_id == 3003
+    assert status_kwargs["status"] == "done"
+    assert "completed" not in status_kwargs.values()
+    assert status_kwargs["result_summary"].startswith("你好")
+    # user + assistant 两条消息均落 conversation_logs
+    assert len(fake_java.conv_calls) == 2
+
+
+# ---------------------------------------------------------------------------
+# 工具集选择与 schema 生成
+# ---------------------------------------------------------------------------
+
+
+def test_select_skill_specs_filters_by_skills_and_gate() -> None:
+    """工具集 = skills ∩ list_enabled()：门禁工具与未知技能被剔除。"""
+    registry = get_tool_registry()
+    cfg = _agent_config(
+        skills=[
+            SkillRef(id=1, skill_code="file_search", name="文件搜索"),
+            SkillRef(id=2, skill_code="code_exec", name="代码执行"),  # P0/P1 门禁
+            SkillRef(id=3, skill_code="not_a_tool", name="不存在"),
+        ]
+    )
+    specs = orch._select_enabled_skill_specs(cfg, registry)
+    assert [s.code for s in specs] == ["file_search"]
+
+
+def test_build_tool_schemas_required_and_types() -> None:
+    """schema 生成：必填与参数类型正确（供原生 tool calling）。"""
+    spec = get_tool_registry().get("file_search")
+    assert spec is not None
+    [schema] = orch._build_tool_schemas([spec])
+    assert schema["type"] == "function"
+    assert schema["function"]["name"] == "file_search"
+    params = schema["function"]["parameters"]
+    assert set(params["required"]) == {"path", "pattern"}
+    assert params["properties"]["recursive"]["type"] == "boolean"
+
+
+def test_tool_result_to_content_flags_truncated() -> None:
+    """截断结果在回填文本中显式体现（禁止静默截断）。"""
+    result = ToolResult(tool="file_read", ok=True, data={"content": "x"}, message="读取成功", truncated=True)
+    text = orch._tool_result_to_content(result)
+    assert "已截断" in text
+
+
+def test_tool_result_to_content_flags_soft_failure() -> None:
+    """软性失败（ok=False）回填为明确的未成功提示。"""
+    result = ToolResult(tool="file_read", ok=False, message="不支持的格式（.doc）")
+    text = orch._tool_result_to_content(result)
+    assert "未成功" in text
+
+
+# ---------------------------------------------------------------------------
+# AgentConfig.api_key
+# ---------------------------------------------------------------------------
+
+
+def test_agent_config_api_key_is_secret_and_optional() -> None:
+    cfg = AgentConfig(id=1, name="a", api_key="sk-very-secret")
+    assert cfg.api_key is not None
+    assert cfg.api_key.get_secret_value() == "sk-very-secret"
+    assert "sk-very-secret" not in repr(cfg)
+    assert "**********" in repr(cfg)
+
+    cfg_none = AgentConfig(id=1, name="a")
+    assert cfg_none.api_key is None
+
+    # extra="ignore"：Java 多传字段不报错
+    cfg_extra = AgentConfig(id=1, name="a", some_new_field=123)
+    assert cfg_extra.api_key is None
+
+
+def test_task_execute_request_user_id_not_duplicated() -> None:
+    """TaskExecuteRequest.user_id 已存在且必填（不应被重复添加）。"""
+    from app.schemas.internal import TaskExecuteRequest
+
+    fields = TaskExecuteRequest.model_fields
+    assert "user_id" in fields and fields["user_id"].is_required()
+
+
+# ---------------------------------------------------------------------------
+# 图骨架：checkpointer
+# ---------------------------------------------------------------------------
+
+
+def test_build_task_graph_has_checkpointer() -> None:
+    """build_task_graph 已挂 MemorySaver checkpointer（P1落地设计 §5.2）。"""
+    graph = orch.build_task_graph()
+    assert graph.checkpointer is not None

@@ -45,11 +45,11 @@ dependencies:
   - pip:
       - openai                # 百炼 OpenAI 兼容接口底层 SDK（langchain-openai 依赖它）
       - dashscope             # 百炼原生 SDK：实时语音识别与语音合成均走 WebSocket，必须用它
-      - redis
+      - redis>=5.0         # Agent 实时状态（app/core/state.py 用 redis.asyncio + protocol=2）；实测 8.1.0
       - chromadb
-      - langchain-sandbox
-      - playwright
-      - faster-whisper>=1.0   # 本地 ASR 断网兜底（由 ASR_FALLBACK_ENABLED 控制启用）
+      # langchain-sandbox：Pyodide 方案废弃（ADR §11.1）
+      # playwright：P2 随联网沙箱重新引入（D27 / D37）
+      # faster-whisper：D40 本地 ASR 改为 SenseVoice-Small 独立服务（见 G0-7）
       # 已改用百炼 TTS，确需 edge-tts 时取消注释并重建环境：
       # - edge-tts            # 微软在线 TTS
 

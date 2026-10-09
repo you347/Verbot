@@ -20,7 +20,8 @@
 --------
 - P1（本文件实现）：单 Agent 任务执行闭环
   - 节点链：``fetch_agent_config`` → ``classify_intent`` → ``plan``（plan 模式，发 plan_review 后图终止等用户确认）/ ``execute``（goal 模式或 plan 确认后）→ ``persist`` → ``notify``
-  - ``execute`` 节点 P1 仅调 LLM 生成回复，工具调用链留 TODO（P1 后期补全 ReAct 工具循环）
+  - ``execute`` 节点走 **ReAct 工具循环**（百炼原生 tool calling + ``app/tools/registry.py`` 门禁），
+    受 ``agent_config.max_turns`` 限制
 - TODO(P2)：沙箱化工具执行（``app/safety/sandbox_guard.py`` + Docker 沙箱）
 - TODO(P4)：多 Agent 并行编排（一个任务拆给多个 Agent 并行执行）
 
@@ -250,19 +251,20 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
 
 
 async def execute_node(state: TaskGraphState) -> dict[str, Any]:
-    """节点 4：执行（调 LLM 生成回复）。
+    """节点 4：执行（ReAct 工具循环 → 汇总回复）。
 
-    P1 简化：单轮 LLM 调用，不接工具循环。
-    TODO(P1 后期)：接入 ``app/tools/registry.py`` + LangChain ``bind_tools`` 做 ReAct 工具循环，
-                  满足「本地文件读写」验收要求。
+    P1 实现：goal 模式下走真正的 ReAct 工具循环（见 ``_call_llm_for_reply``）——
+    把 Agent 绑定的技能映射为可用工具，用百炼【原生 tool calling】驱动 LLM 选择工具，
+    经 ``app/tools/registry.py`` 门禁执行并回填结果，直到无 tool_calls 或达到
+    ``agent_config.max_turns`` 上限，最后生成可播报的最终回复。
     """
     task_id: int = state["task_id"]
     agent_config: AgentConfig = state["agent_config"]
-    user_id: int = state["user_id"]
     input_text: str = state["input_text"]
     conversation_history: list[dict[str, str]] = list(state.get("conversation_history", []))
+    workspace_path: str = state.get("workspace_path") or (agent_config.workspace_path or "")
 
-    logger.info("节点 execute：task_id=%s 调 LLM 生成回复", task_id)
+    logger.info("节点 execute：task_id=%s 调 LLM 生成回复（ReAct 工具循环）", task_id)
 
     # 把用户输入追加到对话历史
     conversation_history.append({"role": "user", "content": input_text})
@@ -276,8 +278,15 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     # 推送 conversation_message（user 消息，让前端实时显示）
     await _emit_conversation_message(state, role="user", content=input_text)
 
-    # 调 LLM 生成回复
-    assistant_content = await _call_llm_for_reply(agent_config, conversation_history)
+    # 调 LLM 生成回复（内部走 ReAct 工具循环）
+    assistant_content = await _call_llm_for_reply(
+        agent_config,
+        conversation_history,
+        workspace_path=workspace_path,
+        agent_id=state["agent_id"],
+        task_id=task_id,
+        state=state,
+    )
 
     # 推送 assistant 消息
     await _emit_conversation_message(state, role="assistant", content=assistant_content)
@@ -323,11 +332,15 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
                         task_id, msg["role"], exc.code,
                     )
 
-        # 任务状态回调（契约未定义请求体，P1 用最小 dict 标记完成）
+        # 任务状态回调：status 必须落在契约枚举内（CallbackTaskStatusRequest 枚举：
+        # planning/executing/waiting_input/done/error/retrying/cancelled），完成态取 "done"。
+        # 调用采用【关键字参数，参数名与 T7 强类型化的模型字段同名】——T7 会把本方法的
+        # 入参由 dict 改为强类型模型（见 P1-Wave2任务提示词.md 附录 B #2 的交叉点约定）。
         try:
             await client.report_task_status(
                 task_id,
-                {"status": "completed", "agent_id": agent_config.id, "user_id": user_id},
+                status="done",
+                result_summary=(state.get("final_output", "") or "")[:200],
             )
         except ApiError as exc:
             logger.warning("回调 task_status 失败（task_id=%s code=%s）", task_id, exc.code)
@@ -426,7 +439,11 @@ def build_task_graph() -> Any:
     graph.add_edge("persist", "notify")
     graph.add_edge("notify", END)
 
-    return graph.compile()
+    # 短期上下文存于进程内 MemorySaver（P1落地设计 §5.2；进程重启即丢，长期记忆属 P2/P3）。
+    # 导入路径必须是 langgraph.checkpoint.memory（P3 文档写的 langgraph.checkpoint 是错的）。
+    from langgraph.checkpoint.memory import MemorySaver
+
+    return graph.compile(checkpointer=MemorySaver())
 
 
 def _route_after_intent(state: TaskGraphState) -> Literal["plan", "execute"]:
@@ -502,8 +519,14 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
 
     try:
         graph = build_task_graph()
-        # plan 模式下，图在 plan 节点终止；goal 模式跑完整链路
-        await graph.ainvoke(initial_state)
+        # plan 模式下，图在 plan 节点终止；goal 模式跑完整链路。
+        # thread_id = f"{user_id}:{agent_id}"（P1落地设计 §5.2 / ADR §5）。
+        config = {"configurable": {"thread_id": f"{ctx.user_id}:{ctx.agent_id}"}}
+        result = await graph.ainvoke(initial_state, config=config)
+        # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
+        if isinstance(result, dict):
+            ctx.final_output = result.get("final_output") or ""
+            ctx.error = result.get("error")
     except Exception as exc:  # noqa: BLE001 - 任意异常都置 Agent 状态为 error，不外抛
         ctx.error = str(exc)
         logger.exception("任务图执行异常：task_id=%s", ctx.task_id)
@@ -576,6 +599,7 @@ async def _run_post_confirmation(ctx: TaskRunContext) -> None:
         state.update(await execute_node(state))
         state.update(await persist_node(state))
         state.update(await notify_node(state))
+        ctx.final_output = state.get("final_output") or ""
     except Exception as exc:  # noqa: BLE001
         ctx.error = str(exc)
         logger.exception("plan 确认后执行异常：task_id=%s", ctx.task_id)
@@ -845,25 +869,338 @@ async def _generate_plan_steps(
 async def _call_llm_for_reply(
     agent_config: AgentConfig,
     conversation_history: list[dict[str, str]],
+    *,
+    workspace_path: str = "",
+    agent_id: Optional[int] = None,
+    task_id: Optional[int] = None,
+    state: Optional[TaskGraphState] = None,
 ) -> str:
-    """调用 LLM 生成回复（P1 单轮，无工具循环）。
+    """调 LLM 生成最终回复：**ReAct 工具循环**（P1 落地设计 §5.2 / §5.3）。
 
-    TODO(P1 后期)：接入 ``app/tools/registry.py`` + LangChain ``bind_tools`` 做 ReAct 工具循环。
+    【§5.3 二选一的抉择】：本实现选用 **百炼原生 tool calling**（``model.bind_tools``），
+    而非手写 plan/reflect 结构。理由：① registry 的工具元数据（``ToolSpec.parameters``）
+    可直接生成 OpenAI function schema，无需另写一套解析器；② 原生 tool calling 由模型
+    自主决定调用与终止，配合 ``max_turns`` 上限即可防死循环；③ 与 ``intent.py`` 已采用的
+    ``function_calling`` 承载 schema 的做法一致。
+
+    循环约定：
+      - 工具集 = ``agent_config.skills`` ∩ ``registry.list_enabled()``，执行前逐个过
+        ``registry.assert_invokable`` 门禁（不复制任何工具实现）；
+      - 每轮 LLM 返回 ``tool_calls`` 则逐个执行、以 ``ToolMessage`` 回填，直到无 ``tool_calls``；
+      - 循环轮数受 ``agent_config.max_turns`` 限制（防死循环）；达到上限后强制汇总；
+      - 工具抛 ``ApiError``（含门禁/越界/类型/限流/上游）**不吞**，向上冒泡给
+        ``_run_task_graph`` → ``_handle_task_error``，把 Agent 状态转 ``error``。
     """
     from app.core.llm import build_chat_model
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+    from app.tools.registry import get_tool_registry
 
+    registry = get_tool_registry()
+    specs = _select_enabled_skill_specs(agent_config, registry)
+    tool_codes = {spec.code for spec in specs}
+
+    # chat 档即默认档（settings.bailian_model，D10）；工具循环属非推理节点，
+    # llm.py 已对非 reasoning 档硬关闭思考模式（§5.3）。
     model = build_chat_model("chat", temperature=agent_config.temperature)
+    bound_model = model.bind_tools(_build_tool_schemas(specs)) if specs else model
+
     messages: list[Any] = []
     if agent_config.system_prompt:
         messages.append(SystemMessage(content=agent_config.system_prompt))
     for msg in conversation_history:
-        if msg["role"] == "user":
-            messages.append(HumanMessage(content=msg["content"]))
-        elif msg["role"] == "assistant":
-            messages.append(AIMessage(content=msg["content"]))
-    result = await model.ainvoke(messages)
-    return result.content if hasattr(result, "content") else str(result)
+        role = msg.get("role")
+        if role == "user":
+            messages.append(HumanMessage(content=msg.get("content", "")))
+        elif role == "assistant":
+            messages.append(AIMessage(content=msg.get("content", "")))
+
+    max_turns = max(1, int(agent_config.max_turns or 1))
+    final_text: Optional[str] = None
+    step_order = 0
+
+    for _turn in range(max_turns):
+        ai = await bound_model.ainvoke(messages)
+        messages.append(ai)
+        tool_calls = list(getattr(ai, "tool_calls", None) or [])
+        if not tool_calls:
+            final_text = _message_text(getattr(ai, "content", ""))
+            break
+
+        for call in tool_calls:
+            name = call.get("name") or ""
+            raw_args = call.get("args") or {}
+            call_id = call.get("id")
+
+            # 只允许调用本次绑定的技能集（防模型幻觉出未授权/未绑定工具）
+            if name not in tool_codes:
+                messages.append(
+                    ToolMessage(
+                        content=f"[工具 {name} 未在本 Agent 的技能范围内，已忽略]",
+                        tool_call_id=call_id,
+                    )
+                )
+                continue
+
+            # 调用前必过 registry 门禁（工具不存在 / P0-P1 禁用均在此拦下）
+            spec = registry.assert_invokable(name)
+            handler = spec.handler
+            if handler is None:
+                messages.append(
+                    ToolMessage(content=f"[工具 {name} 当前不可执行]", tool_call_id=call_id)
+                )
+                continue
+
+            # 只保留工具声明过的参数，防止模型多传字段导致 TypeError
+            call_args = {k: v for k, v in dict(raw_args).items() if k in spec.parameters}
+            result = await handler(
+                **call_args,
+                workspace_path=workspace_path or None,
+                agent_id=agent_id,
+            )
+            logger.info(
+                "ReAct 执行工具：task_id=%s tool=%s ok=%s elapsed_ms=%s args=%s",
+                task_id, name, result.ok, result.elapsed_ms, call_args,
+            )
+
+            # file_write 成功后回调 Java 落 outputs 表（P1落地设计 §4.3；best-effort）。
+            # 补齐 file_write → outputs 链路：file_tools 只返回落库所需信息，落库由本层负责。
+            if name == "file_write" and result.ok and state is not None and state.get("user_id"):
+                output_data = result.data or {}
+                await _report_output(
+                    user_id=int(state["user_id"]),
+                    agent_id=agent_id or state.get("agent_id"),
+                    file_path=str(output_data.get("path") or ""),
+                    file_size=output_data.get("size"),
+                    task_id=task_id,
+                )
+
+            step_order += 1
+            if state is not None:
+                await _emit_task_progress(
+                    state,
+                    step_order=step_order,
+                    total_steps=max(max_turns, step_order),
+                    progress=min(90, 50 + step_order * 10),
+                    step_description=f"执行工具 {name}",
+                    tool_used=name,
+                )
+            if task_id is not None:
+                await _report_task_step(
+                    task_id=task_id,
+                    step_order=step_order,
+                    description=f"执行工具 {name}",
+                    status="done" if result.ok else "error",
+                    tool_used=name,
+                    input_params=call_args,
+                    output_result=result.message,
+                    duration_ms=result.elapsed_ms,
+                )
+
+            messages.append(
+                ToolMessage(content=_tool_result_to_content(result), tool_call_id=call_id)
+            )
+
+    if final_text is None:
+        # 达到 max_turns 仍有工具调用：强制收口，避免死循环
+        logger.warning(
+            "ReAct 循环达到 max_turns=%s 上限（task_id=%s），强制汇总", max_turns, task_id
+        )
+        messages.append(
+            HumanMessage(content="已达到工具调用轮数上限，请基于以上已知信息直接给出最终回复。")
+        )
+        summary = await model.ainvoke(messages)
+        final_text = _message_text(getattr(summary, "content", ""))
+
+    return final_text or ""
+
+
+def _select_enabled_skill_specs(agent_config: AgentConfig, registry: Any) -> list[Any]:
+    """取本次可绑定的工具集：``agent_config.skills`` ∩ ``registry.list_enabled()``。
+
+    执行前用 ``registry.assert_invokable`` 逐个过滤（被门禁拦截的技能剔除并记日志）。
+    """
+    enabled = {spec.code for spec in registry.list_enabled()}
+    selected: list[Any] = []
+    seen: set[str] = set()
+    for skill in agent_config.skills:
+        code = skill.skill_code
+        if code in seen or code not in enabled:
+            continue
+        seen.add(code)
+        try:
+            selected.append(registry.assert_invokable(code))
+        except ApiError:
+            logger.warning("技能 %s 未通过工具门禁，已从本次工具集剔除", code)
+    return selected
+
+
+#: 每个工具向 LLM 暴露的必填参数（OpenAI function schema 的 required）
+_TOOL_REQUIRED_PARAMS: dict[str, list[str]] = {
+    "file_search": ["path", "pattern"],
+    "file_read": ["path"],
+    "file_write": ["path", "content"],
+    "web_search": ["query"],
+    "web_scrape": ["url"],
+}
+
+#: 参数类型覆盖（默认 string）；仅登记非字符串参数
+_TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {
+    "file_search": {"recursive": "boolean"},
+    "file_read": {"page": "integer"},
+    "web_search": {"max_results": "integer"},
+}
+
+
+def _build_tool_schemas(specs: list[Any]) -> list[dict[str, Any]]:
+    """由 ``ToolSpec`` 元数据生成 OpenAI function-calling schema（供 ``bind_tools``）。
+
+    这里只做**元数据到 schema** 的转换，不含任何工具实现（实现始终取自 registry）。
+    """
+    schemas: list[dict[str, Any]] = []
+    for spec in specs:
+        overrides = _TOOL_PARAM_TYPES.get(spec.code, {})
+        properties: dict[str, Any] = {}
+        for param_name, param_desc in spec.parameters.items():
+            properties[param_name] = {
+                "type": overrides.get(param_name, "string"),
+                "description": param_desc,
+            }
+        schemas.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.code,
+                    "description": spec.description,
+                    "parameters": {
+                        "type": "object",
+                        "properties": properties,
+                        "required": _TOOL_REQUIRED_PARAMS.get(spec.code, []),
+                    },
+                },
+            }
+        )
+    return schemas
+
+
+def _tool_result_to_content(result: Any) -> str:
+    """把 ``ToolResult`` 转为回填给 LLM 的 tool 消息文本。
+
+    ``ok=False`` 的软性失败与 ``truncated=True`` 的截断都在文本中显式体现（禁止静默）。
+    """
+    if not result.ok:
+        return f"[工具 {result.tool} 未成功] {result.message or '未知原因'}"
+    import json
+
+    try:
+        payload = json.dumps(result.data, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        payload = str(result.data)
+    suffix = "（结果已截断）" if result.truncated else ""
+    return f"{result.message}{suffix}\n{payload}"
+
+
+def _message_text(content: Any) -> str:
+    """把 LLM 返回的 content（str 或结构化块列表）归一为纯文本。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        return "".join(parts)
+    return str(content or "")
+
+
+async def _report_task_step(
+    *,
+    task_id: int,
+    step_order: int,
+    description: str,
+    status: str,
+    tool_used: str = "",
+    input_params: Optional[dict[str, Any]] = None,
+    output_result: str = "",
+    duration_ms: Optional[int] = None,
+) -> None:
+    """回调 Java 落 ``task_steps``（best-effort：失败仅记日志，不阻塞工具循环）。
+
+    调用采用【关键字参数，参数名与 T7 强类型化的 ``CallbackTaskStepRequest`` 字段同名】，
+    与 T7 的签名对齐约定见 P1-Wave2任务提示词.md 附录 B #2。
+    """
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        client = get_java_callback_client()
+        await client.report_task_step(
+            task_id,
+            step_order=step_order,
+            description=description,
+            status=status,
+            tool_used=tool_used or None,
+            input_params=input_params,
+            output_result=output_result or None,
+            duration_ms=duration_ms,
+        )
+    except Exception:  # noqa: BLE001 - 步骤回调为 best-effort，失败不得中断工具循环
+        logger.warning("回调 task_step 失败（task_id=%s step_order=%s）", task_id, step_order)
+
+
+_OUTPUT_FILE_TYPES: dict[str, str] = {
+    ".pdf": "pdf",
+    ".doc": "word",
+    ".docx": "word",
+    ".xls": "excel",
+    ".xlsx": "excel",
+    ".txt": "txt",
+    ".md": "md",
+    ".csv": "csv",
+    ".json": "json",
+    ".png": "image",
+    ".jpg": "image",
+    ".jpeg": "image",
+    ".gif": "image",
+    ".webp": "image",
+}
+
+
+async def _report_output(
+    *,
+    user_id: int,
+    agent_id: Optional[int],
+    file_path: str,
+    file_size: Optional[int] = None,
+    task_id: Optional[int] = None,
+) -> None:
+    """回调 Java 落 ``outputs``（``file_write`` 成功后；best-effort，失败仅记日志）。
+
+    补齐 **``file_write`` → ``outputs``** 落库链路（P1落地设计 §4.3）：
+    ``file_tools.file_write`` 只返回落库所需信息（其 docstring 明示不在本层调用回调），
+    落库由本层经 ``app/services/java_callback.py`` 的 ``report_output`` 完成。
+    """
+    try:
+        from pathlib import Path
+
+        from app.schemas.callback import CallbackOutputRequest
+        from app.services.java_callback import get_java_callback_client
+
+        file_name = Path(file_path).name
+        file_type = _OUTPUT_FILE_TYPES.get(Path(file_path).suffix.lower(), "txt")
+        payload = CallbackOutputRequest(
+            user_id=user_id,
+            agent_id=int(agent_id),
+            file_name=file_name,
+            file_type=file_type,
+            file_path=file_path,
+            task_id=task_id,
+            file_size=file_size,
+        )
+        client = get_java_callback_client()
+        await client.report_output(payload)
+    except Exception:  # noqa: BLE001 - 产出回调为 best-effort，失败不得中断工具循环
+        logger.warning("回调 output 失败（file_path=%s）", file_path)
 
 
 # ---------------------------------------------------------------------------

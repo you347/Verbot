@@ -28,9 +28,10 @@ doc/架构决策记录.md §5 边界铁律 3 规定「Python 不做身份认证�
 ``contracts/ws/events.md`` §2 规定 Python 侧「仅校验 JWT 有效性，不重复做登录鉴权」。
 本模块校验 JWT 的结构、有效期、签名并解析出 ``user_id``：
 
-- **签名校验**：``settings.jwt_secret`` 已配置时按 ``header.alg`` 做真实 HMAC
-  校验（HS256/HS384/HS512，``hmac.compare_digest`` 常量时间比较）；未配置时退化为
-  只校验结构与有效期（开发/测试期模式，生产部署必须配置 ``JWT_SECRET`` 后启用）。
+- **签名校验（fail-closed）**：按 ``header.alg`` 做真实 HMAC 校验
+  （HS256/HS384/HS512，``hmac.compare_digest`` 常量时间比较）；密钥经
+  ``settings.require_jwt_secret()`` 强制要求存在，**未配置时直接拒绝连接**，
+  绝不退化为「只校验结构」（对齐 ``app/routers/voice.py::require_jwt_user``）。
 - **算法白名单**：拒绝 ``alg=none``；非 HMAC 算法（RS256 等）当前不支持。
 - **过期校验**：``exp`` 已过则拒绝。
 - **身份解析**：从 ``user_id`` / ``userId`` / ``uid`` / ``sub`` / ``loginId`` 等
@@ -149,26 +150,28 @@ def _verify_signature(
     signature_segment: str,
     header: dict[str, Any],
 ) -> None:
-    """校验 JWT 签名（HS256/HS384/HS512）。
+    """校验 JWT 签名（HS256/HS384/HS512，fail-closed）。
 
-    ``settings.jwt_secret`` 未配置时退化为只校验结构与有效期（开发/测试期模式），
-    生产部署必须配置 ``JWT_SECRET`` 后启用真实校验。已配置时按 ``header.alg``
-    做真实 HMAC 校验，用 ``hmac.compare_digest`` 做常量时间比较。
+    密钥经 ``settings.require_jwt_secret()`` **强制要求存在**；未配置时直接拒绝
+    （抛 ``WsAuthError``），**绝不**退化为「只校验结构并放行」——这是 P1 安全缺口
+    的修复点，语义对齐 ``app/routers/voice.py::require_jwt_user``。
 
     Raises:
-        WsAuthError: ``alg=none`` / 算法不支持 / 签名段非法 / 签名校验失败。
+        WsAuthError: ``JWT_SECRET`` 未配置 / ``alg=none`` / 算法不支持 /
+            签名段非法 / 签名校验失败。
     """
-    secret = settings.jwt_secret.get_secret_value()
     alg = header.get("alg")
 
     if alg is None or str(alg).lower() == "none":
-        # alg=none 在任何模式下都拒绝（无签名 JWT 永远不可信）
+        # alg=none 永远拒绝（无签名 JWT 不可信）
         raise WsAuthError("token 不允许 alg=none")
 
-    if not secret:
-        # 开发/测试期退化模式：跳过真实签名校验，仅校验结构（已在调用方完成）
-        logger.debug("JWT_SECRET 未配置，跳过签名校验（仅开发期模式）")
-        return
+    # fail-closed：密钥缺失不得跳过签名校验，直接拒绝连接
+    try:
+        secret = settings.require_jwt_secret()
+    except RuntimeError as exc:
+        logger.error("WebSocket 鉴权失败：JWT_SECRET 未配置（不得跳过签名校验）")
+        raise WsAuthError("服务端未配置 JWT 签名密钥") from exc
 
     if alg not in _HMAC_ALGS:
         raise WsAuthError(f"token 算法不支持：{alg}")
@@ -204,15 +207,15 @@ def _extract_user_id(claims: dict[str, Any]) -> int:
 def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtIdentity:
     """校验连接 URL 的 ``token`` 查询参数，返回连接身份。
 
-    流程：解析三段 → 校验签名 → 校验 exp → 解析 user_id。
-    签名校验的具体行为见 ``_verify_signature``（密钥未配置时退化）。
+    流程：解析三段 → 校验签名（fail-closed，密钥缺失即拒绝）→ 校验 exp → 解析 user_id。
+    签名校验的具体行为见 ``_verify_signature``。
 
     Args:
         token: 查询参数中的 JWT 字符串。
         now: 当前 Unix 秒；仅供测试注入。
 
     Raises:
-        WsAuthError: 缺失、格式非法、签名校验失败、已过期或缺少用户标识。
+        WsAuthError: 缺失、格式非法、密钥未配置、签名校验失败、已过期或缺少用户标识。
     """
     if token is None or not token.strip():
         raise WsAuthError("缺少 token 查询参数")

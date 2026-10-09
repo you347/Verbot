@@ -4,8 +4,8 @@ import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
-
-import java.util.Map;
+import com.verbot.callback.dto.CallbackTaskStatusRequest;
+import com.verbot.callback.dto.CallbackTaskStepRequest;
 
 /**
  * Python -> Java 回调服务。
@@ -18,30 +18,26 @@ import java.util.Map;
  * <p>边界铁律（违反即架构错误）：业务表只有 Java 能写；Python 仅对
  * {@code agent_memories}、{@code memory_vectors} 有直连读写权限，其余数据全部经本模块落库。</p>
  *
- * <p>实现状态：本类为 P0 骨架，全部方法体内标 TODO(P1) 并抛出统一业务异常，未编造任何落库结果。</p>
+ * <p>实现状态：六入口均已实现真实落库（T9）；请求体全部为强类型 DTO
+ * （schema 见 {@code java-api.yaml} 第十五节）。</p>
  */
 public interface CallbackService {
 
     /**
-     * 回调任务状态（{@code PUT /api/v1/callback/tasks/{task_id}/status}），写入表 {@code tasks}。
+     * 回调任务状态（{@code PUT /api/v1/callback/tasks/{task_id}/status}），更新表 {@code tasks}。
      *
-     * <p>注：契约未定义该请求体字段（java-api.yaml 已标 TODO），故以 Map 承接原始 JSON，
-     * P1 补齐 schema 后再替换为 DTO。</p>
-     *
-     * @param taskId 任务 ID（路径参数）
-     * @param body   原始请求体
+     * @param taskId  任务 ID（路径参数）
+     * @param request 强类型请求体 {@link CallbackTaskStatusRequest}
      */
-    void callbackTaskStatus(Long taskId, Map<String, Object> body);
+    void callbackTaskStatus(Long taskId, CallbackTaskStatusRequest request);
 
     /**
      * 回调任务步骤（{@code POST /api/v1/callback/tasks/{task_id}/steps}），写入表 {@code task_steps}。
      *
-     * <p>注：契约未定义该请求体字段（java-api.yaml 已标 TODO），暂以 Map 承接。</p>
-     *
-     * @param taskId 任务 ID（路径参数）
-     * @param body   原始请求体
+     * @param taskId  任务 ID（路径参数）
+     * @param request 强类型请求体 {@link CallbackTaskStepRequest}
      */
-    void callbackTaskStep(Long taskId, Map<String, Object> body);
+    void callbackTaskStep(Long taskId, CallbackTaskStepRequest request);
 
     /** 回调对话日志（{@code POST /api/v1/callback/conversations}），写入表 {@code conversation_logs}。 */
     void callbackConversation(CallbackConversationRequest request);
