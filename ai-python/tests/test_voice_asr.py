@@ -523,9 +523,8 @@ def test_router_success_with_valid_jwt(fake_cloud, monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert body["code"] == 200
-    assert body["data"]["text"] == "云端识别"
-    assert body["data"]["provider"] == "bailian_streaming"
+    assert body["text"] == "云端识别"
+    assert body["provider"] == "bailian_streaming"
 
 
 def test_router_over_limit_returns_413(fake_cloud, monkeypatch):

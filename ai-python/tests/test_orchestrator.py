@@ -271,6 +271,44 @@ def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch
     assert payload.task_id == 1001
 
 
+def test_run_task_graph_releases_goal_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """goal 模式跑完必须释放 _running_tasks；否则任务「滞留」且同 task_id 重投被判 40001。"""
+    from app.core import orchestrator as o
+
+    class _FakeGraph:
+        async def ainvoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            return {"final_output": "ok"}
+
+    monkeypatch.setattr(o, "build_task_graph", lambda: _FakeGraph())
+    ctx = o.TaskRunContext(
+        task_id=777001, agent_id=1, user_id=7, command_mode="goal",
+        workspace_path="ws", input_text="x", agent_config=_agent_config(),
+    )
+    o._running_tasks[777001] = ctx
+    run(o._run_task_graph(ctx))
+    assert o.get_run_context(777001) is None
+
+
+def test_run_task_graph_keeps_plan_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """plan 模式图止于 plan 节点、等用户确认：必须保留 ctx 供后续续跑。"""
+    from app.core import orchestrator as o
+
+    class _FakeGraph:
+        async def ainvoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr(o, "build_task_graph", lambda: _FakeGraph())
+    ctx = o.TaskRunContext(
+        task_id=777002, agent_id=1, user_id=7, command_mode="plan",
+        workspace_path="ws", input_text="x", agent_config=_agent_config(),
+    )
+    ctx.waiting_confirmation = True
+    o._running_tasks[777002] = ctx
+    run(o._run_task_graph(ctx))
+    assert o.get_run_context(777002) is ctx
+    o._running_tasks.pop(777002, None)
+
+
 def test_execute_rejects_unbound_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     """模型幻觉出未绑定工具时，不执行、以 tool 消息忽略，循环仍可终止。"""
     spy = _SpyHandler(result=ToolResult(tool="file_search", ok=True, data=[], message="ok"))

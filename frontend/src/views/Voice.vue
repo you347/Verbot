@@ -404,6 +404,12 @@ async function send_asr(blob: Blob) {
       sample_rate: TARGET_SAMPLE_RATE,
       session_id,
     })
+    if (typeof response.text !== 'string') {
+      // 契约要求 200 直接返回 VoiceAsrResponse（裸响应）；形状异常给出可见提示，不静默、不伪造
+      recognized_text.value = ''
+      ElMessage.error('语音识别返回格式异常，请稍后重试')
+      return
+    }
     recognized_text.value = response.text
     typewriter_text(response.text)
   } catch (err) {

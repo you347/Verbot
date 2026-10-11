@@ -1,28 +1,54 @@
 package com.verbot.user.controller;
 
+import com.verbot.common.api.ApiResponse;
+import com.verbot.user.dto.request.UserProfileUpdateRequest;
+import com.verbot.user.dto.request.UserSettingsUpdateRequest;
+import com.verbot.user.dto.response.UserProfile;
+import com.verbot.user.dto.response.UserSettings;
+import com.verbot.user.service.UserService;
+
+import jakarta.validation.Valid;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 用户模块接口（空骨架）。
+ * 用户模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第三节（tag: user）严格一致。
  *
- * <p>用途：个人资料与用户设置（播报开关、播报场景、音量、主题、工作区路径）。</p>
- *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第三节（tag: user）；职责见
- * {@code doc/架构决策记录.md} 五、Java 侧模块（责任：B）。</p>
- *
- * <p>契约端点清单：</p>
- * <ul>
- *   <li>GET  /api/v1/users/settings  查询用户设置</li>
- *   <li>PUT  /api/v1/users/settings  更新用户设置</li>
- *   <li>GET  /api/v1/users/profile   查询个人资料</li>
- *   <li>PUT  /api/v1/users/profile   更新个人资料</li>
- * </ul>
- *
- * <p>TODO(P1)：补全上述端点的映射、DTO 与 Service 调用；所有查询必须带 user_id 做多用户隔离。
- * 本文件为路由入口骨架，刻意不含任何方法或返回数据。</p>
+ * <p>鉴权：全部需登录（{@code SaTokenConfig} 仅放行 {@code /api/v1/auth/**} 等）；
+ * 当前用户由 {@link UserService} 内部从 Sa-Token 登录态取得，所有查询带 {@code user_id}
+ * 做多用户隔离。</p>
  */
 @RestController
 @RequestMapping("/api/v1/users")
 public class UserController {
+
+    private final UserService userService;
+
+    public UserController(UserService userService) {
+        this.userService = userService;
+    }
+
+    @GetMapping("/profile")
+    public ApiResponse<UserProfile> getProfile() {
+        return ApiResponse.ok(userService.getProfile());
+    }
+
+    @PutMapping("/profile")
+    public ApiResponse<UserProfile> updateProfile(@Valid @RequestBody UserProfileUpdateRequest request) {
+        return ApiResponse.ok(userService.updateProfile(request));
+    }
+
+    @GetMapping("/settings")
+    public ApiResponse<UserSettings> getSettings() {
+        return ApiResponse.ok(userService.getSettings());
+    }
+
+    @PutMapping("/settings")
+    public ApiResponse<UserSettings> updateSettings(@Valid @RequestBody UserSettingsUpdateRequest request) {
+        return ApiResponse.ok(userService.updateSettings(request));
+    }
 }

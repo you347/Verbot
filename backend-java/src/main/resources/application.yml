@@ -119,7 +119,13 @@ sa-token:
   # 允许同一账号多端登录
   is-concurrent: true
   is-share: false
-  token-style: uuid
+  # token 采用 JWT 形式（HS256）：用户侧 token 即 JWT，供 Python ws.py 用共享密钥校验
+  token-style: jwt
+  # JWT 签名密钥（与 Python settings.jwt_secret / 环境变量 JWT_SECRET 必须完全一致）
+  # 【安全基线】真实密钥由环境变量 JWT_SECRET 注入，不得硬编码
+  jwt-secret-key: ${JWT_SECRET:}
+  # JWT 签名算法（与 Python settings.jwt_algorithms 一致）
+  jwt-algorithm: HS256
   # 仅从请求头读取 Token，不读取 Cookie
   is-read-cookie: false
   is-read-header: true

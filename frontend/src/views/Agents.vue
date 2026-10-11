@@ -94,6 +94,20 @@ function realtime_of(agent_id: number) {
   return agent_store.realtime_status[agent_id] ?? null
 }
 
+/**
+ * 最近运行时间展示（真实字段 `AgentListItem.last_run_at`）。
+ * 空值 / 非法值统一显示占位「—」，不做本地造数。
+ */
+function format_last_run(value: string | null | undefined): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 function reset_form(): void {
   form.name = ''
   form.role_description = ''
@@ -212,16 +226,19 @@ async function handle_restore(agent_id: number): Promise<void> {
 
     <div v-loading="agent_store.loading" class="agents__list">
       <div v-if="agent_store.agents.length" class="verbot-grid">
-        <AgentCard
-          v-for="agent in agent_store.agents"
-          :key="agent.id"
-          :agent="agent"
-          :realtime="realtime_of(agent.id)"
-          @start="handle_start"
-          @stop="handle_stop"
-          @edit="open_edit"
-          @remove="handle_remove"
-        />
+        <div v-for="agent in agent_store.agents" :key="agent.id" class="agents__cell">
+          <AgentCard
+            :agent="agent"
+            :realtime="realtime_of(agent.id)"
+            @start="handle_start"
+            @stop="handle_stop"
+            @edit="open_edit"
+            @remove="handle_remove"
+          />
+          <p class="agents__last-run">
+            最近运行时间：{{ format_last_run(agent.last_run_at) }}
+          </p>
+        </div>
       </div>
       <div v-else-if="!agent_store.loading" class="verbot-empty">
         暂无 Agent。点击「新建 Agent」开始配置；data 为空是因为未从后端取到数据，不做本地造数。
@@ -313,5 +330,18 @@ async function handle_restore(agent_id: number): Promise<void> {
   display: flex;
   gap: var(--verbot-space-lg);
   flex-wrap: wrap;
+}
+
+.agents__cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--verbot-space-xs);
+}
+
+.agents__last-run {
+  margin: 0;
+  padding: 0 var(--verbot-space-xs);
+  font-size: 12px;
+  color: var(--verbot-color-text-secondary);
 }
 </style>

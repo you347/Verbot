@@ -28,6 +28,23 @@ import type {
   TaskProgressEventData
 } from '@/ws/client'
 
+/**
+ * 非终态任务状态集合（与 java-api.yaml TaskStatus 一致）：
+ *   created / planning / executing / waiting_input / retrying 为「进行中」；
+ *   done / error / cancelled 为终态。
+ * 注意：任务状态用 `executing`（不是 Agent 五态的 `running`），无 `running`。
+ */
+export const RUNNING_TASK_STATUSES = [
+  'created',
+  'planning',
+  'executing',
+  'waiting_input',
+  'retrying'
+] as const
+
+/** 进行中任务列表每状态展示上限（计数不以它为准，取后端返回的 total） */
+const RUNNING_TASK_PAGE_SIZE = 50
+
 export const useTaskStore = defineStore('task', () => {
   /* ---------------------------------- state --------------------------------- */
   /** 任务列表 */
@@ -44,6 +61,10 @@ export const useTaskStore = defineStore('task', () => {
   const pagination = ref({ page: 1, size: 20, total: 0 })
   /** 加载态 */
   const loading = ref(false)
+  /** 进行中任务概览列表（由 fetchRunningTasks 按状态过滤拉取，非全局窗口截断） */
+  const running_tasks = ref<TaskListItem[]>([])
+  /** 进行中任务精确计数（各非终态状态后端 total 之和） */
+  const running_total = ref(0)
 
   /* --------------------------------- getters -------------------------------- */
   /**
@@ -55,7 +76,7 @@ export const useTaskStore = defineStore('task', () => {
    */
   const runningTasks = computed(() =>
     tasks.value.filter((task) =>
-      ['created', 'planning', 'executing', 'waiting_input', 'retrying'].includes(String(task.status))
+      (RUNNING_TASK_STATUSES as readonly string[]).includes(String(task.status))
     )
   )
   /** 等待用户输入的任务 */
@@ -81,6 +102,23 @@ export const useTaskStore = defineStore('task', () => {
     } finally {
       loading.value = false
     }
+  }
+
+  /**
+   * 精确拉取「进行中任务」并计数（替代旧的「fetchTasks(size=50) 后本地归类」口径）。
+   * 做法：对非终态状态集合（created/planning/executing/waiting_input/retrying）各并行发一次
+   *   `GET /api/v1/tasks?status={s}&page=1&size=...`，计数 = 各响应 total 之和。
+   * 关键点：计数取后端 total（与分页窗口无关），任务量 >50 也不会少计；
+   *   同一轮并行请求返回的 records 用于「进行中任务」表，避免再依赖单一全局 size=50 窗口。
+   */
+  async function fetchRunningTasks(): Promise<void> {
+    const results = await Promise.all(
+      RUNNING_TASK_STATUSES.map((status) =>
+        taskApi.listTasks({ page: 1, size: RUNNING_TASK_PAGE_SIZE, status })
+      )
+    )
+    running_total.value = results.reduce((sum, result) => sum + result.total, 0)
+    running_tasks.value = results.flatMap((result) => result.records)
   }
 
   /** 拉取任务详情（含步骤时间线） */
@@ -183,12 +221,15 @@ export const useTaskStore = defineStore('task', () => {
     plan_review,
     pagination,
     loading,
+    running_tasks,
+    running_total,
     // getters
     runningTasks,
     waitingTasks,
     hasPendingPlan,
     // actions
     fetchTasks,
+    fetchRunningTasks,
     fetchTaskDetail,
     createTask,
     executeTask,

@@ -4,6 +4,8 @@ import cn.dev33.satoken.interceptor.SaInterceptor;
 import cn.dev33.satoken.stp.StpUtil;
 
 import org.springframework.context.annotation.Configuration;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -24,7 +26,17 @@ public class SaTokenConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new SaInterceptor(handle -> StpUtil.checkLogin()))
+        registry.addInterceptor(new SaInterceptor(handle -> {
+                    // 防御性放行 CORS 预检（OPTIONS）：正常路径下预检已由 CorsConfig 的
+                    // CorsFilter 在最前端短路应答；此处兜底，避免任何遗漏的 OPTIONS 请求
+                    // 落入登录校验而抛 NotLoginException → 500。
+                    ServletRequestAttributes attributes =
+                            (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+                    if (attributes != null && "OPTIONS".equalsIgnoreCase(attributes.getRequest().getMethod())) {
+                        return;
+                    }
+                    StpUtil.checkLogin();
+                }))
                 // 用户侧接口统一鉴权
                 .addPathPatterns("/api/v1/**")
                 // 放行：认证类接口（登录/注册/验证码等本身免登录）

@@ -81,7 +81,7 @@ export type TaskListItem = Partial<Omit<TaskDetail, 'steps'>> & { id: number }
 /** GET /api/v1/tasks 查询参数 */
 export interface TaskListQuery extends PageQuery {
   agent_id?: number
-  /** created / running / waiting_input / done / failed */
+  /** 任务状态过滤，取值：created / planning / executing / waiting_input / done / error / retrying / cancelled（无 running） */
   status?: string
 }
 

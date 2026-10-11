@@ -125,6 +125,13 @@
             <version>${sa-token.version}</version>
         </dependency>
 
+        <!-- Sa-Token JWT 插件：用户侧 token 改为 HS256 JWT，与 Python ws.py 共享 JWT_SECRET 校验 -->
+        <dependency>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-jwt</artifactId>
+            <version>${sa-token.version}</version>
+        </dependency>
+
         <!-- Spring Security Crypto：仅取 BCryptPasswordEncoder（密码 BCrypt cost=10），
              不引入 Spring Security 过滤器链，避免与 Sa-Token 鉴权通道冲突。版本由 Boot BOM 管理。 -->
         <dependency>

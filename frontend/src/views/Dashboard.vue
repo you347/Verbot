@@ -47,15 +47,15 @@ const agent_options = computed(() =>
   agent_store.agents.map((agent) => ({ label: agent.name, value: agent.id }))
 )
 
-/** 进行中任务概览 */
-const running_tasks = computed(() => task_store.runningTasks)
+/** 进行中任务概览（精确：由 store.fetchRunningTasks 按状态过滤拉取） */
+const running_tasks = computed(() => task_store.running_tasks)
 
 /**
  * 汇总指标（全部取自真实接口数据，不做本地造数）：
  *   - Agent 总数：GET /api/v1/agents 的 total；
  *   - 运行中 Agent：Agent 列表 status 为 running/waiting_input 的条数；
  *   - 任务总数：GET /api/v1/tasks 的 total；
- *   - 进行中任务：任务列表按非终态状态归类的条数。
+ *   - 进行中任务：对非终态状态各发一次 status 过滤查询并累加 total（精确，不依赖 size=50 窗口）。
  */
 const metrics = computed(() => ({
   agent_total: agent_store.pagination.total,
@@ -63,22 +63,23 @@ const metrics = computed(() => ({
     (agent) => agent.status === 'running' || agent.status === 'waiting_input'
   ).length,
   task_total: task_store.pagination.total,
-  task_running: task_store.runningTasks.length
+  task_running: task_store.running_total
 }))
 
 onMounted(async () => {
   await load_dashboard()
 })
 
-/** 加载工作台真实数据：Agent 列表 + 任务列表并行拉取，任一失败在页内可见并支持重试 */
+/** 加载工作台真实数据：Agent 列表 + 任务总数 + 进行中任务精确计数并行拉取，任一失败在页内可见并支持重试 */
 async function load_dashboard(): Promise<void> {
   error_message.value = ''
   loading.value = true
   const results = await Promise.allSettled([
     agent_store.fetchAgents(),
-    // 不做 status 过滤：后端任务状态为 created/planning/executing/...，无 running；
-    // 进行中任务由 task_store.runningTasks（本地按状态归类）得出。
-    task_store.fetchTasks({ page: 1, size: 50 })
+    // 取「任务总数」：size=1 即可拿到 total，避免拉回大列表。
+    task_store.fetchTasks({ page: 1, size: 1 }),
+    // 取「进行中任务」精确计数与概览：对非终态状态各发一次 status 过滤查询并累加 total。
+    task_store.fetchRunningTasks()
   ])
   const failed = results.find((result) => result.status === 'rejected')
   if (failed && failed.status === 'rejected') {
@@ -128,7 +129,11 @@ async function handle_quick_submit(): Promise<void> {
       quick_input.command_mode === 'plan' ? '任务已创建，等待计划确认' : '任务已启动'
     )
     quick_input.input_text = ''
-    await task_store.fetchTasks({ page: 1, size: 5 })
+    // 刷新任务总数与进行中任务精确计数（新建/启动后立即反映）
+    await Promise.all([
+      task_store.fetchTasks({ page: 1, size: 1 }),
+      task_store.fetchRunningTasks()
+    ])
   } catch {
     // 统一错误提示（409 任务数达上限等）
   } finally {

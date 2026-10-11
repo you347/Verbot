@@ -316,5 +316,4 @@ def test_tts_router_success_with_valid_jwt(fake_synth, fake_httpx, monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert body["code"] == 200
-    assert base64.b64decode(body["data"]["audio_base64"]) == b"REALAUDIO"
+    assert base64.b64decode(body["audio_base64"]) == b"REALAUDIO"

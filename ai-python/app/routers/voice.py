@@ -53,7 +53,7 @@ from fastapi import APIRouter, Depends, Header
 
 from app.core.config import settings
 from app.routers.ws import JwtIdentity, WsAuthError, validate_token
-from app.schemas.common import ApiError, ErrorCode, InternalResponse
+from app.schemas.common import ApiError, ErrorCode
 from app.schemas.voice import (
     VoiceAsrRequest,
     VoiceAsrResponse,
@@ -132,10 +132,10 @@ router = APIRouter(
 
 @router.post(
     "/asr",
-    response_model=InternalResponse,
+    response_model=VoiceAsrResponse,
     summary="语音识别（一次完整录音 → 文本，D31 整段上传）",
 )
-async def recognize_speech(payload: VoiceAsrRequest) -> InternalResponse:
+async def recognize_speech(payload: VoiceAsrRequest) -> VoiceAsrResponse:
     """把一段录音转写为文本（P1 整段上传形态，D31）。
 
     通道由 ``settings.asr_provider`` 决定：``bailian_streaming``（云端，DashScope）或
@@ -156,15 +156,15 @@ async def recognize_speech(payload: VoiceAsrRequest) -> InternalResponse:
         result.is_fallback,
         len(result.text),
     )
-    return InternalResponse(data=result.model_dump())
+    return result
 
 
 @router.post(
     "/tts",
-    response_model=InternalResponse,
+    response_model=VoiceTtsResponse,
     summary="语音合成（文本 → 音频）",
 )
-async def synthesize_speech(payload: VoiceTtsRequest) -> InternalResponse:
+async def synthesize_speech(payload: VoiceTtsRequest) -> VoiceTtsResponse:
     """把文本合成为可播放音频。
 
     走 DashScope ``HttpSpeechSynthesizer``（G0-5 实测入口），返回 ``audio_url`` 后由
@@ -184,7 +184,7 @@ async def synthesize_speech(payload: VoiceTtsRequest) -> InternalResponse:
         result.sample_rate,
         len(result.audio_base64) * 3 // 4,
     )
-    return InternalResponse(data=result.model_dump())
+    return result
 
 
 __all__ = ["require_jwt_user", "router"]

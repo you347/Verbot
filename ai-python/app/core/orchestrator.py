@@ -531,6 +531,13 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         ctx.error = str(exc)
         logger.exception("任务图执行异常：task_id=%s", ctx.task_id)
         await _handle_task_error(ctx, exc)
+    finally:
+        # 释放运行上下文：否则 goal 模式任务「跑完却滞留」在 ``_running_tasks``——
+        # 既不从列表消失，也会让同 task_id 重投被误判「已在运行中」(40001)。
+        # plan 模式图止于 plan 节点、等用户确认，须保留 ctx 供
+        # ``submit_user_input`` → ``_run_post_confirmation``（其自身 finally 负责释放）。
+        if not ctx.waiting_confirmation:
+            _running_tasks.pop(ctx.task_id, None)
 
 
 async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
