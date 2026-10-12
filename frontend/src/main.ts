@@ -17,7 +17,9 @@ import { wsClient } from './ws/client'
 import { setUnauthorizedHandler } from './api/request'
 import { useAgentStore } from './stores/agent'
 import { useAuthStore } from './stores/auth'
+import { useUiStore } from './stores/ui'
 import './styles/index.css'
+import './styles/theme.css'
 
 const app = createApp(App)
 const pinia = createPinia()
@@ -40,5 +42,8 @@ wsClient.setFullRestoreHandler(async () => {
 
 /* 会话恢复：本地存在 Token 时校验有效性并建立实时连接 */
 void useAuthStore().restoreSession()
+
+/* 主题：在挂载前把已持久化的主题应用到 <html data-theme>，避免首屏闪烁 */
+useUiStore()
 
 app.mount('#app')

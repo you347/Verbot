@@ -1,0 +1,435 @@
+/**
+ * 本文件用途：Verbot 设计令牌（双主题）+ 基础样式 + 通用元件 + 流光玻璃工具类。
+ * 依据契约：
+ *   - 本地Agent系统前端页面.pdf（设计基线：深色双主题、#7c3aed 主色）
+ *   - fronted_example/src/styles/theme.css（参考实现的设计令牌）
+ *   - contracts/mqtt/topics.md 3.4（Agent 状态色与 LED 状态对照表一致）
+ * 主要责任：
+ *   1. 集中声明颜色/字体/圆角/阴影令牌，禁止组件内硬编码色值；
+ *   2. 提供 .btn/.card/.chip/.badge 等通用元件与 .glass/.sheen 流光玻璃；
+ *   3. 将旧的 --verbot-* 与 Element Plus 变量映射到新令牌，使未改造页面自动跟随主题。
+ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700&display=swap');
+
+/* ============ Verbot 设计 Token（双主题） ============ */
+:root,
+:root[data-theme='dark'] {
+  --bg: #0a0a0b;
+  --surface: #141417;
+  --surface-2: #1a1a1e;
+  --surface-3: #26262e;
+  --border: #26262b;
+  --border-strong: #38383f;
+
+  --text: #fafafa;
+  --text-2: #a1a1aa;
+  --text-3: #71717a;
+  --text-4: #52525b;
+
+  --accent: #7c3aed;
+  --accent-hover: #8b5cf6;
+  --accent-tint: #241a3d;
+  --accent-text: #c4b5fd;
+
+  /* 任务状态色（与设计稿语义一致） */
+  --st-idle: #71717a;
+  --st-running: #22c55e;
+  --st-waiting: #f59e0b;
+  --st-done: #3b82f6;
+  --st-error: #f43f43;
+
+  --st-idle-tint: rgba(113, 113, 122, 0.14);
+  --st-running-tint: rgba(34, 197, 94, 0.14);
+  --st-waiting-tint: rgba(245, 158, 11, 0.16);
+  --st-done-tint: rgba(59, 130, 246, 0.16);
+  --st-error-tint: rgba(244, 63, 67, 0.16);
+
+  --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* 流光玻璃：表面透明度与高光 */
+  --glass-bg: rgba(20, 20, 23, 0.62);
+  --glass-bg-2: rgba(26, 26, 30, 0.5);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-highlight: rgba(255, 255, 255, 0.14);
+}
+
+:root[data-theme='light'] {
+  --bg: #eef0f7;
+  --surface: #ffffff;
+  --surface-2: #f1f2f6;
+  --surface-3: #e9ebf2;
+  --border: #e5e7eb;
+  --border-strong: #d4d7e0;
+
+  --text: #18181b;
+  --text-2: #52525b;
+  --text-3: #9ca3af;
+  --text-4: #c4c8d4;
+
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+  --accent-tint: #ede9fe;
+  --accent-text: #6d28d9;
+
+  --st-idle: #9ca3af;
+  --st-running: #16a34a;
+  --st-waiting: #d97706;
+  --st-done: #2563eb;
+  --st-error: #dc2626;
+
+  --st-idle-tint: #f1f2f6;
+  --st-running-tint: #dcfce7;
+  --st-waiting-tint: #fef3c7;
+  --st-done-tint: #dbeafe;
+  --st-error-tint: #fee2e2;
+
+  --shadow-lg: 0 16px 48px rgba(24, 24, 27, 0.14);
+  --shadow-sm: 0 2px 8px rgba(24, 24, 27, 0.06);
+
+  --glass-bg: rgba(255, 255, 255, 0.55);
+  --glass-bg-2: rgba(255, 255, 255, 0.4);
+  --glass-border: rgba(255, 255, 255, 0.7);
+  --glass-highlight: rgba(255, 255, 255, 0.9);
+}
+
+:root {
+  --font-ui: 'Noto Sans SC', 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-latin: 'Inter', 'Noto Sans SC', sans-serif;
+}
+
+/* ============ 基础 ============ */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+  padding: 8px 12px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+/* ============ 通用元件 ============ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.15s;
+  white-space: nowrap;
+}
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.btn-primary:hover {
+  background: var(--accent-hover);
+}
+.btn-ghost {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+}
+.btn-ghost:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+}
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border: 1px solid transparent;
+}
+
+.kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+}
+
+/* ============ 状态徽章 ============ */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+.badge .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.badge.is-idle {
+  color: var(--st-idle);
+  background: var(--st-idle-tint);
+}
+.badge.is-running {
+  color: var(--st-running);
+  background: var(--st-running-tint);
+}
+.badge.is-running .dot {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.badge.is-waiting_input {
+  color: var(--st-waiting);
+  background: var(--st-waiting-tint);
+}
+.badge.is-done {
+  color: var(--st-done);
+  background: var(--st-done-tint);
+}
+.badge.is-error {
+  color: var(--st-error);
+  background: var(--st-error-tint);
+}
+.badge.is-planning,
+.badge.is-executing,
+.badge.is-retrying {
+  color: var(--st-running);
+  background: var(--st-running-tint);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* ============ 流光玻璃（Glassmorphism） ============ */
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid var(--glass-border);
+}
+
+/* 带内侧高光的玻璃卡片：顶部高光 + 柔和投影 */
+.glass-panel {
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-highlight);
+  overflow: hidden;
+}
+
+/* 流光描边：随鼠标/时间流动的渐变高光（配合 @property 亦可） */
+.glass-panel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    color-mix(in srgb, var(--accent) 70%, transparent) 45%,
+    color-mix(in srgb, #38bdf8 60%, transparent) 55%,
+    transparent 80%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  background-size: 260% 260%;
+  animation: sheen 7s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes sheen {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+/* 流光文字（用于品牌标题/高亮数字） */
+.text-aurora {
+  background: linear-gradient(100deg, var(--accent-text), #7dd3fc 45%, var(--accent-text) 90%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: sheen 6s linear infinite;
+}
+
+/* ============ 兼容层：旧令牌 + Element Plus 映射到新主题 ============ */
+:root {
+  /* 旧 --verbot-* 令牌 → 新令牌（未改造页面自动跟随主题） */
+  --verbot-color-primary: var(--accent);
+  --verbot-color-primary-soft: var(--accent-tint);
+  --verbot-color-primary-dark: var(--accent-hover);
+  --verbot-color-text: var(--text);
+  --verbot-color-text-secondary: var(--text-2);
+  --verbot-color-text-inverse: #ffffff;
+  --verbot-color-bg: var(--bg);
+  --verbot-color-surface: var(--surface);
+  --verbot-color-border: var(--border);
+  --verbot-color-sidebar: var(--surface);
+  --verbot-status-idle: var(--st-idle);
+  --verbot-status-running: var(--st-running);
+  --verbot-status-waiting-input: var(--st-waiting);
+  --verbot-status-error: var(--st-error);
+  --verbot-status-done: var(--st-done);
+  --verbot-radius-sm: var(--radius-sm);
+  --verbot-radius-md: var(--radius-md);
+  --verbot-radius-lg: var(--radius-lg);
+  --verbot-shadow-card: var(--shadow-sm);
+  --verbot-space-xs: 4px;
+  --verbot-space-sm: 8px;
+  --verbot-space-md: 16px;
+  --verbot-space-lg: 24px;
+  --verbot-space-xl: 32px;
+
+  /* Element Plus → 新令牌（次要页 EP 组件随主题变化） */
+  --el-color-primary: var(--accent);
+  --el-color-primary-dark-2: var(--accent-hover);
+  --el-color-primary-light-9: var(--accent-tint);
+  --el-border-radius-base: var(--radius-sm);
+  --el-font-size-base: 14px;
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--bg);
+  --el-bg-color-overlay: var(--surface-2);
+  --el-fill-color-blank: var(--surface);
+  --el-fill-color-light: var(--surface-2);
+  --el-fill-color: var(--surface-2);
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: var(--text-2);
+  --el-text-color-secondary: var(--text-3);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+}
+
+/* ============ 页面过渡 ============ */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.15s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.slide-enter-active,
+.slide-leave-active {
+  transition: transform 0.25s ease, opacity 0.25s ease;
+}
+.slide-enter-from,
+.slide-leave-to {
+  transform: translateX(24px);
+  opacity: 0;
+}
+
+.drop-enter-active,
+.drop-leave-active {
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+.drop-enter-from,
+.drop-leave-to {
+  transform: translateY(-8px);
+  opacity: 0;
+}
