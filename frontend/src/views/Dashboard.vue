@@ -1,388 +1,410 @@
 <script setup lang="ts">
 /**
- * 本文件用途：工作台（WebSocket 实时状态面板 + 快捷语音输入 + 进行中任务概览）。
+ * 本文件用途：Verbot「任务工作台」—— 桌面三栏（左：导航/对话/后台任务；中：任务头+会话流+输入条；右：追踪/技能/记忆/终端）。
  * 依据契约：
- *   - scaffold_spec.md 第 9 节 Dashboard
- *   - contracts/ws/events.md 5.1 / 5.2（实时状态与进度由此页面呈现）
- *   - contracts/openapi/java-api.yaml（POST /api/v1/tasks 创建、/{task_id}/execute 启动）
- * 主要责任：
- *   1. 展示所有 Agent 的实时状态卡片（数据源 stores/agent 的 realtime_status）；
- *   2. 提供快捷指令输入（text/voice + plan/goal）并创建、启动任务；
- *   3. 展示进行中任务概览。
+ *   - 本地Agent系统前端页面.pdf 第 1 页（深色三栏工作台）
+ *   - contracts/openapi/java-api.yaml（task / agent / skill / output / memory）
+ *   - contracts/ws/events.md（agent_status / task_progress / conversation_message 实时驱动）
+ * 数据真实性（硬约束）：
+ *   1. 任务列表/详情/步骤、Agent、Skill、记忆一律走真实接口；
+ *   2. 会话与进度由既有 WebSocket 事件（stores 消费）实时更新；
+ *   3. 无后端来源的内容显示空态/占位并说明（如四象限短期记忆、桌面终端），加载中/失败可见；
+ *   4. 底部输入条：等待输入任务直接回复（POST /tasks/{id}/input）；否则以「创建任务」方式提交
+ *      （会话内追问暂无对应接口，绝不臆造）。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import AgentCard from '@/components/AgentCard.vue'
-import ProgressBar from '@/components/ProgressBar.vue'
-import StatusDot from '@/components/StatusDot.vue'
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import WorkbenchSidebar from '@/components/workbench/WorkbenchSidebar.vue'
+import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
+import ComposerBar from '@/components/workbench/ComposerBar.vue'
+import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
+import type {
+  WorkbenchBackgroundTask,
+  WorkbenchConversationItem,
+  WorkbenchMemoryQuadrant,
+  WorkbenchMessage,
+  WorkbenchMessageMetadata,
+  WorkbenchStep,
+  WorkbenchTaskHeader,
+  WorkbenchTrackerRow
+} from '@/components/workbench/types'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
-import type { CommandMode, InputType } from '@/api/task'
+import { useAuthStore } from '@/stores/auth'
+import { listAgentMemories, listGlobalMemories } from '@/api/resource'
 
-const router = useRouter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
+const auth = useAuthStore()
 
-/** 工作台数据加载失败信息（页内可见，不静默吞掉） */
+/* --------------------------------- 页面状态 -------------------------------- */
+/** 当前选中任务 ID */
+const selected_task_id = ref<number | null>(null)
+/** 页内可见的加载失败信息（不静默吞掉） */
 const error_message = ref('')
-/** 工作台数据加载态（Agent 列表 + 任务列表并行拉取） */
-const loading = ref(false)
-
-/** 快捷指令输入 */
-const quick_input = reactive({
-  agent_id: null as number | null,
-  input_text: '',
-  input_type: 'text' as InputType,
-  command_mode: 'plan' as CommandMode,
-  workspace_path: ''
+/** 提交中 */
+const submitting = ref(false)
+/** 记忆计数（真实：仅长期记忆有接口，短期为 null 占位） */
+const memory = ref<{ global_long: number | null; private_long: number | null }>({
+  global_long: null,
+  private_long: null
 })
 
-const submitting = ref(false)
-/** 录音状态（真实录音依赖浏览器 MediaRecorder，见 Voice 页 TODO） */
-const recording = ref(false)
+/* ------------------------------ 输入条双向绑定 ----------------------------- */
+const composer_agent_id = ref<number | null>(null)
+const composer_workspace = ref('')
+const composer_mode = ref<'plan' | 'goal'>('plan')
 
-/** Agent 选项 */
-const agent_options = computed(() =>
-  agent_store.agents.map((agent) => ({ label: agent.name, value: agent.id }))
+/* -------------------------------- 数据派生 -------------------------------- */
+
+/** 左栏「对话」列表：真实任务列表（每个任务视为一条会话线程） */
+const conversations = computed<WorkbenchConversationItem[]>(() =>
+  task_store.tasks.map((t) => ({ id: t.id, title: t.title || '', status: String(t.status) }))
 )
 
-/** 进行中任务概览（精确：由 store.fetchRunningTasks 按状态过滤拉取） */
-const running_tasks = computed(() => task_store.running_tasks)
-
-/**
- * 汇总指标（全部取自真实接口数据，不做本地造数）：
- *   - Agent 总数：GET /api/v1/agents 的 total；
- *   - 运行中 Agent：Agent 列表 status 为 running/waiting_input 的条数；
- *   - 任务总数：GET /api/v1/tasks 的 total；
- *   - 进行中任务：对非终态状态各发一次 status 过滤查询并累加 total（精确，不依赖 size=50 窗口）。
- */
-const metrics = computed(() => ({
-  agent_total: agent_store.pagination.total,
-  agent_active: agent_store.agents.filter(
-    (agent) => agent.status === 'running' || agent.status === 'waiting_input'
-  ).length,
-  task_total: task_store.pagination.total,
-  task_running: task_store.running_total
-}))
-
-onMounted(async () => {
-  await load_dashboard()
+/** 任务 ID -> 标题 映射（供后台任务/追踪反查展示） */
+const task_title_map = computed<Record<number, string>>(() => {
+  const map: Record<number, string> = {}
+  for (const t of task_store.tasks) {
+    map[t.id] = t.title || ''
+  }
+  return map
 })
 
-/** 加载工作台真实数据：Agent 列表 + 任务总数 + 进行中任务精确计数并行拉取，任一失败在页内可见并支持重试 */
-async function load_dashboard(): Promise<void> {
+/** 左栏「后台任务」：Agent 实时状态中正在执行的任务（GET /agents/status + WS） */
+const background_tasks = computed<WorkbenchBackgroundTask[]>(() =>
+  agent_store.realtimeList
+    .filter((rt) => rt.task_id != null)
+    .map((rt) => ({
+      agent_id: rt.agent_id,
+      agent_name: rt.name || agent_store.agentNameMap[rt.agent_id] || '',
+      task_id: rt.task_id as number,
+      task_title: task_title_map.value[rt.task_id as number] ?? '',
+      status: String(rt.status),
+      progress: rt.progress
+    }))
+)
+
+/** 中栏任务头（真实：TaskDetail + AgentDetail） */
+const header = computed<WorkbenchTaskHeader | null>(() => {
+  const task = task_store.current_task
+  if (!task) return null
+  const agent = agent_store.current_agent
+  const matched = agent && agent.id === task.agent_id ? agent : null
+  return {
+    id: task.id,
+    title: task.title,
+    status: String(task.status),
+    command_mode: String(task.command_mode),
+    workspace_path: task.workspace_path,
+    agent_name: matched?.name ?? agent_store.agentNameMap[task.agent_id] ?? '',
+    model_name: matched?.model_name ?? '',
+    skills: matched
+      ? matched.skills.map((s) => ({ id: s.id, skill_code: s.skill_code, name: s.name }))
+      : []
+  }
+})
+
+/** 中栏会话消息：按当前任务过滤（历史来自 conversations 接口，增量来自 WS） */
+const messages = computed<WorkbenchMessage[]>(() => {
+  const task = task_store.current_task
+  if (!task) return []
+  const list: WorkbenchMessage[] = task_store.messages
+    .filter((m) => m.task_id === task.id)
+    .map((m) => ({
+      id: m.id,
+      task_id: m.task_id,
+      role: m.role,
+      content: m.content,
+      created_at: m.created_at,
+      metadata: m.metadata as WorkbenchMessageMetadata | undefined
+    }))
+  // 任务原始指令作为首条用户气泡（真实：TaskDetail.input_text）
+  if (task.input_text) {
+    list.unshift({
+      id: -1,
+      task_id: task.id,
+      role: 'user',
+      content: task.input_text,
+      created_at: task.started_at ?? new Date().toISOString(),
+      metadata: undefined
+    })
+  }
+  return list
+})
+
+/** 中栏执行步骤（真实：TaskDetail.steps） */
+const steps = computed<WorkbenchStep[]>(() =>
+  (task_store.current_task?.steps ?? []).map((s) => ({
+    id: s.id,
+    step_order: s.step_order,
+    description: s.description,
+    tool_used: s.tool_used,
+    status: String(s.status),
+    duration_ms: s.duration_ms
+  }))
+)
+
+/** 实时进度（仅当 WS task_progress 对应当前任务时有效） */
+const live = computed<{ order: number | null; progress: number | null }>(() => {
+  const lp = task_store.live_progress
+  const task = task_store.current_task
+  if (lp && task && lp.task_id === task.id) {
+    return { order: lp.step_order, progress: lp.progress }
+  }
+  return { order: null, progress: null }
+})
+
+/** 右栏任务追踪：每个 Agent 一行（真实：Agent 列表 + 实时状态） */
+const trackers = computed<WorkbenchTrackerRow[]>(() =>
+  agent_store.agents.map((a) => {
+    const rt = agent_store.realtime_status[a.id]
+    const task_id = rt?.task_id ?? null
+    return {
+      agent_id: a.id,
+      name: a.name,
+      status: String(rt?.status ?? a.status),
+      task_id,
+      task_title: task_id != null ? task_title_map.value[task_id] ?? '' : '',
+      progress: rt?.progress ?? 0
+    }
+  })
+)
+
+/** 右栏已绑定 Skill（真实：当前任务 Agent 的 AgentDetail.skills） */
+const bound_skills = computed(() => header.value?.skills ?? [])
+
+/** 右栏四象限记忆（2×2）；短期记忆当前契约未提供接口 → 占位 null */
+const memory_quadrants = computed<WorkbenchMemoryQuadrant[]>(() => [
+  {
+    key: 'shared-long',
+    name: '共享长期',
+    desc: '全局记忆 · 用户可维护',
+    count: memory.value.global_long
+  },
+  {
+    key: 'private-long',
+    name: '私有长期',
+    desc: 'Agent 私有记忆 · 只读',
+    count: memory.value.private_long
+  },
+  {
+    key: 'shared-short',
+    name: '共享短期',
+    desc: '接口未提供 · P2 规划',
+    count: null
+  },
+  {
+    key: 'private-short',
+    name: '私有短期',
+    desc: '接口未提供 · P2 规划',
+    count: null
+  }
+])
+
+/** 输入条可选 Agent（真实：Agent 列表） */
+const agent_options = computed(() => agent_store.agents.map((a) => ({ id: a.id, name: a.name })))
+
+/** 当前任务是否等待用户输入（决定输入条提交语义） */
+const waiting_input = computed(() => task_store.current_task?.status === 'waiting_input')
+
+/** 输入条提交语义提示（明确告知提交方式，不臆造会话内追问接口） */
+const composer_hint = computed(() => {
+  if (waiting_input.value) {
+    return '当前任务正在等待输入：发送将直接回复该任务（POST /api/v1/tasks/{id}/input）。'
+  }
+  return '会话内追问暂无对应接口：发送将以「创建任务」方式提交（执行 Agent + 命令模式 + 工作区），随后由实时事件填充会话。'
+})
+
+const composer_disabled = computed(() => !waiting_input.value && !composer_agent_id.value)
+const composer_submit_label = computed(() => (waiting_input.value ? '回复' : '创建任务'))
+
+/* --------------------------------- 生命周期 -------------------------------- */
+
+onMounted(() => {
+  void load_all()
+})
+
+/** 首次加载：任务列表 + Agent 列表 + 实时状态 + 全局记忆计数 并行拉取 */
+async function load_all(): Promise<void> {
   error_message.value = ''
-  loading.value = true
   const results = await Promise.allSettled([
-    agent_store.fetchAgents(),
-    // 取「任务总数」：size=1 即可拿到 total，避免拉回大列表。
-    task_store.fetchTasks({ page: 1, size: 1 }),
-    // 取「进行中任务」精确计数与概览：对非终态状态各发一次 status 过滤查询并累加 total。
-    task_store.fetchRunningTasks()
+    task_store.fetchTasks({ page: 1, size: 50 }),
+    agent_store.fetchAgents({ page: 1, size: 50 }),
+    agent_store.fetchRealtimeStatus(),
+    load_global_memory()
   ])
-  const failed = results.find((result) => result.status === 'rejected')
+  const failed = results.find((r) => r.status === 'rejected')
   if (failed && failed.status === 'rejected') {
     const reason: unknown = failed.reason
     error_message.value = reason instanceof Error ? reason.message : '加载工作台数据失败'
   }
-  loading.value = false
+  if (selected_task_id.value == null && task_store.tasks.length) {
+    await select_task(task_store.tasks[0].id)
+  }
 }
 
-/* 实时状态与任务进度由 WebSocket 增量补齐/全量恢复，见 ws/client.ts 与 stores/agent.ts */
-
-/** 实时状态快照 */
-function realtime_of(agent_id: number) {
-  return agent_store.realtime_status[agent_id] ?? null
-}
-
-/** 任务实时进度：仅当实时事件对应当前行时返回，否则为 0 */
-function task_progress_of(task_id: number): number {
-  const live = task_store.live_progress
-  return live && live.task_id === task_id ? live.progress : 0
-}
-
-/** 创建并启动任务（快捷语音/文本输入） */
-async function handle_quick_submit(): Promise<void> {
-  if (!quick_input.agent_id) {
-    ElMessage.warning('请先选择执行任务的 Agent')
+/** 选择任务：拉详情 + 该 Agent 的历史对话 + Agent 详情（模型/Skill）+ 私有记忆计数 */
+async function select_task(task_id: number): Promise<void> {
+  selected_task_id.value = task_id
+  error_message.value = ''
+  try {
+    await task_store.fetchTaskDetail(task_id)
+  } catch (error) {
+    error_message.value = error instanceof Error ? error.message : '加载任务详情失败'
     return
   }
-  if (!quick_input.input_text.trim()) {
-    ElMessage.warning('请输入指令内容')
+  const task = task_store.current_task
+  if (!task) return
+
+  composer_workspace.value = task.workspace_path || ''
+  composer_agent_id.value = task.agent_id
+  if (task.command_mode === 'plan' || task.command_mode === 'goal') {
+    composer_mode.value = task.command_mode
+  }
+
+  await Promise.allSettled([
+    agent_store.fetchAgentDetail(task.agent_id),
+    task_store.fetchConversations(task.agent_id, 1, 50),
+    load_private_memory(task.agent_id)
+  ])
+}
+
+/** 全局长期记忆计数（真实：GET /api/v1/memories/global） */
+async function load_global_memory(): Promise<void> {
+  const result = await listGlobalMemories({ page: 1, size: 1 })
+  memory.value.global_long = result.total
+}
+
+/** 指定 Agent 私有长期记忆计数（真实：GET /api/v1/agents/{id}/memories） */
+async function load_private_memory(agent_id: number): Promise<void> {
+  const result = await listAgentMemories(agent_id, { page: 1, size: 1 })
+  memory.value.private_long = result.total
+}
+
+/* --------------------------------- 提交动作 -------------------------------- */
+
+/** 输入条提交：等待输入 → 回复任务；否则 → 真实创建任务（plan/goal） */
+async function handle_submit(text: string): Promise<void> {
+  const task = task_store.current_task
+
+  if (waiting_input.value && task) {
+    submitting.value = true
+    try {
+      await task_store.submitInput(task.id, { content: text, input_type: 'text' })
+      ElMessage.success('已回复，等待 Agent 继续执行')
+    } catch {
+      // 统一错误提示（request.ts）
+    } finally {
+      submitting.value = false
+    }
     return
   }
+
+  if (!composer_agent_id.value) {
+    ElMessage.warning('请选择执行 Agent')
+    return
+  }
+
   submitting.value = true
   try {
     const created = await task_store.createTask({
-      agent_id: quick_input.agent_id,
-      input_text: quick_input.input_text.trim(),
-      input_type: quick_input.input_type,
-      command_mode: quick_input.command_mode,
-      workspace_path: quick_input.workspace_path
+      agent_id: composer_agent_id.value,
+      input_text: text,
+      input_type: 'text',
+      command_mode: composer_mode.value,
+      workspace_path: composer_workspace.value
     })
-    // plan 模式等待用户在任务中心确认；goal 模式直接启动执行
-    if (quick_input.command_mode === 'goal') {
+    if (composer_mode.value === 'goal') {
       await task_store.executeTask(created.task_id)
     }
-    ElMessage.success(
-      quick_input.command_mode === 'plan' ? '任务已创建，等待计划确认' : '任务已启动'
-    )
-    quick_input.input_text = ''
-    // 刷新任务总数与进行中任务精确计数（新建/启动后立即反映）
-    await Promise.all([
-      task_store.fetchTasks({ page: 1, size: 1 }),
-      task_store.fetchRunningTasks()
-    ])
+    ElMessage.success(composer_mode.value === 'plan' ? '任务已创建，等待计划确认' : '任务已启动')
+    await task_store.fetchTasks({ page: 1, size: 50 })
+    await select_task(created.task_id)
   } catch {
-    // 统一错误提示（409 任务数达上限等）
+    // 统一错误提示
   } finally {
     submitting.value = false
   }
 }
-
-/** TODO(P1)：接入 MediaRecorder 采集音频 -> 走 ASR 流式识别（DashScope WebSocket）；当前仅切换 UI 状态 */
-function toggle_recording(): void {
-  recording.value = !recording.value
-}
-
-async function handle_start_agent(agent_id: number): Promise<void> {
-  await agent_store.startAgent(agent_id).catch(() => undefined)
-}
-
-async function handle_stop_agent(agent_id: number): Promise<void> {
-  await agent_store.stopAgent(agent_id).catch(() => undefined)
-}
-
-async function handle_remove_agent(agent_id: number): Promise<void> {
-  try {
-    await ElMessageBox.confirm('删除后 Agent 进入回收站，2 天后自动清除。确定删除？', '删除确认', {
-      type: 'warning'
-    })
-  } catch {
-    return
-  }
-  await agent_store.deleteAgent(agent_id).catch(() => undefined)
-}
 </script>
 
 <template>
-  <div class="verbot-page">
-    <div class="verbot-page__header">
-      <div>
-        <h2 class="verbot-page__title">工作台</h2>
-        <p class="verbot-page__subtitle">
-          实时状态由 Python 直推 WebSocket（{{
-            agent_store.realtime_connected ? '在线' : '离线'
-          }}），断线重连后自动全量恢复
-        </p>
+  <div class="workbench">
+    <WorkbenchSidebar
+      :conversations="conversations"
+      :background_tasks="background_tasks"
+      :active_task_id="selected_task_id"
+      :username="auth.profile?.username ?? ''"
+      :realtime_connected="agent_store.realtime_connected"
+      :loading="task_store.loading"
+      @select="select_task"
+    />
+
+    <div class="workbench__center-col">
+      <div v-if="error_message" class="workbench__error">
+        <span>加载失败：{{ error_message }}</span>
+        <button class="btn btn-ghost btn-sm" @click="load_all()">重试</button>
       </div>
-      <div class="verbot-page__actions">
-        <el-button @click="router.push({ name: 'tasks' })">任务中心</el-button>
-        <el-button type="primary" @click="router.push({ name: 'voice' })">语音助手</el-button>
-      </div>
+
+      <ConversationPanel
+        :header="header"
+        :messages="messages"
+        :steps="steps"
+        :live_step_order="live.order"
+        :live_progress="live.progress"
+      />
+
+      <ComposerBar
+        v-model:agent_id="composer_agent_id"
+        v-model:workspace_path="composer_workspace"
+        v-model:mode="composer_mode"
+        :agents="agent_options"
+        :attachments="task_store.current_task?.attachments ?? []"
+        :disabled="composer_disabled"
+        :submitting="submitting"
+        :hint="composer_hint"
+        :submit_label="composer_submit_label"
+        @submit="handle_submit"
+      />
     </div>
 
-    <el-alert
-      v-if="error_message"
-      type="error"
-      :closable="false"
-      :title="`加载工作台数据失败：${error_message}`"
-    >
-      <el-button size="small" @click="load_dashboard">重试</el-button>
-    </el-alert>
-
-    <!-- 汇总指标（真实数据：Agent 列表 total / 任务列表 total / 实时状态） -->
-    <section class="dashboard__metrics" v-loading="loading">
-      <div class="verbot-card dashboard__stat">
-        <span class="dashboard__stat-value">{{ metrics.agent_total }}</span>
-        <span class="dashboard__stat-label">Agent 总数</span>
-      </div>
-      <div class="verbot-card dashboard__stat">
-        <span class="dashboard__stat-value">{{ metrics.agent_active }}</span>
-        <span class="dashboard__stat-label">运行中 Agent</span>
-      </div>
-      <div class="verbot-card dashboard__stat">
-        <span class="dashboard__stat-value">{{ metrics.task_total }}</span>
-        <span class="dashboard__stat-label">任务总数</span>
-      </div>
-      <div class="verbot-card dashboard__stat">
-        <span class="dashboard__stat-value">{{ metrics.task_running }}</span>
-        <span class="dashboard__stat-label">进行中任务</span>
-      </div>
-    </section>
-
-    <!-- 快捷指令输入 -->
-    <section class="verbot-card">
-      <h3 class="dashboard__section-title">快捷指令</h3>
-      <el-form class="dashboard__quick" label-position="top">
-        <el-form-item label="执行 Agent">
-          <el-select v-model="quick_input.agent_id" placeholder="选择 Agent" style="width: 200px">
-            <el-option
-              v-for="option in agent_options"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="命令模式">
-          <el-radio-group v-model="quick_input.command_mode">
-            <el-radio-button value="plan">先出计划(plan)</el-radio-button>
-            <el-radio-button value="goal">目标直达(goal)</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="工作区路径">
-          <el-input v-model="quick_input.workspace_path" placeholder="任务工作区绝对路径" />
-        </el-form-item>
-      </el-form>
-
-      <div class="dashboard__input-row">
-        <el-input
-          v-model="quick_input.input_text"
-          type="textarea"
-          :rows="2"
-          placeholder="输入或语音说出你的指令，例如：整理桌面上所有 PDF 并生成汇总报告"
-        />
-        <div class="dashboard__input-actions">
-          <el-button
-            :type="recording ? 'danger' : 'default'"
-            @click="toggle_recording"
-          >
-            {{ recording ? '停止录音' : '按住说话' }}
-          </el-button>
-          <el-button type="primary" :loading="submitting" @click="handle_quick_submit">
-            下达指令
-          </el-button>
-        </div>
-      </div>
-      <el-alert
-        class="dashboard__note"
-        type="info"
-        :closable="false"
-        title="语音输入链路（ASR 流式识别）在 P1 接入，当前为文本输入；此处不使用模拟数据。"
-      />
-    </section>
-
-    <!-- 实时状态面板 -->
-    <section>
-      <h3 class="dashboard__section-title">智能体实时状态</h3>
-      <div v-loading="loading" class="dashboard__panel">
-        <div v-if="agent_store.agents.length" class="verbot-grid">
-          <AgentCard
-            v-for="agent in agent_store.agents"
-            :key="agent.id"
-            :agent="agent"
-            :realtime="realtime_of(agent.id)"
-            @start="handle_start_agent"
-            @stop="handle_stop_agent"
-            @edit="router.push({ name: 'agent_detail', params: { agent_id: agent.id } })"
-            @remove="handle_remove_agent"
-          />
-        </div>
-        <div v-else-if="!loading" class="verbot-empty">
-          暂无 Agent 数据。请先到「智能体」页创建，或检查后端 :8080 与登录状态。
-          <div class="dashboard__empty-action">
-            <el-button type="primary" @click="router.push({ name: 'agents' })">去创建 Agent</el-button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 进行中任务概览 -->
-    <section>
-      <h3 class="dashboard__section-title">进行中任务</h3>
-      <el-table
-        v-loading="loading"
-        :data="running_tasks"
-        style="width: 100%"
-        empty-text="暂无进行中任务"
-      >
-        <el-table-column prop="title" label="任务" min-width="200">
-          <template #default="{ row }">
-            <span>{{ row.title || `任务 #${row.id}` }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="140">
-          <template #default="{ row }">
-            <StatusDot :status="row.status" show_text />
-          </template>
-        </el-table-column>
-        <el-table-column label="进度" width="220">
-          <template #default="{ row }">
-            <ProgressBar :progress="task_progress_of(row.id)" />
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="120">
-          <template #default="{ row }">
-            <el-button size="small" @click="router.push({ name: 'task_detail', params: { task_id: row.id } })">
-              查看
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </section>
+    <TaskTrackerPanel
+      :trackers="trackers"
+      :agent_name="header?.agent_name ?? ''"
+      :skills="bound_skills"
+      :memory="memory_quadrants"
+      :loading="agent_store.loading"
+    />
   </div>
 </template>
 
 <style scoped>
-.dashboard__metrics {
-  display: grid;
-  gap: var(--verbot-space-md);
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+.workbench {
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg);
 }
 
-.dashboard__stat {
+.workbench__center-col {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-xs);
+  overflow: hidden;
 }
 
-.dashboard__stat-value {
-  font-size: 26px;
-  font-weight: 600;
-  color: var(--verbot-color-primary);
-  line-height: 1.2;
-}
-
-.dashboard__stat-label {
-  font-size: 13px;
-  color: var(--verbot-color-text-secondary);
-}
-
-.dashboard__panel {
-  min-height: 120px;
-}
-
-.dashboard__section-title {
-  margin: 0 0 var(--verbot-space-sm);
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.dashboard__quick {
+.workbench__error {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--verbot-space-md);
-}
-
-.dashboard__input-row {
-  display: flex;
-  gap: var(--verbot-space-md);
-  align-items: flex-start;
-}
-
-.dashboard__input-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--verbot-space-sm);
-}
-
-.dashboard__note {
-  margin-top: var(--verbot-space-md);
-}
-
-.dashboard__empty-action {
-  margin-top: var(--verbot-space-md);
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--st-error-tint);
+  color: var(--st-error);
+  font-size: 12px;
 }
 </style>

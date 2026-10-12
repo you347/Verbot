@@ -1,15 +1,15 @@
 <script setup lang="ts">
 /**
- * 本文件用途：登录 / 注册 / 找回密码页（三 Tab 三登录方式）。
- * 依据契约：scaffold_spec.md 第 5 节 + contracts/openapi/java-api.yaml 第二节 auth
- *   - 注册必填 username + password + phone + phone_code，email 可选
- *   - 三种登录：password / phone / email，由 method 区分
- *   - 找回密码走手机号 + 验证码
- *   - 验证码 6 位、5 分钟有效、同一 target 60 秒内不可重复发送
- * 主要责任：组装请求体、校验基础格式、驱动验证码倒计时、登录成功回跳。
- * 视觉：流光玻璃卡片 + 粒子星座背景 + 极光氛围，全部复用 theme.css 设计令牌。
+ * 本文件用途：登录 / 注册 / 找回密码页 —— 三玻璃球「凝聚」转场（球 ↔ 居中玻璃卡片）。
+ * 依据契约：
+ *   - 用户提供的《玻璃拟态球体·三态切换》设计稿：hover 缩放≤1.08、上浮≤-4px；转场 0.35~0.45s ease-out；
+ *     凝聚粒子 12~20 片、扩散 40~80px、寿命≤0.3s；无任何自动循环动画
+ *   - contracts/openapi/java-api.yaml 第二节 auth：登录 password/phone/email；注册 username+password+phone+phone_code；
+ *     找回密码 phone+phone_code+new_password；验证码 6 位/5 分钟、同一 target 60s 不可重发
+ * 主要责任：三态转场编排（凝聚粒子 / 球↔卡片变形 / 次级球切换）、真实表单逻辑、可访问性与 reduced-motion 兜底。
+ * 说明：认证请求体组装、校验、倒计时、回跳逻辑与原实现保持一致，仅重塑交互与视觉；颜色一律取自 theme.css 令牌。
  */
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import ParticleField from '@/components/ParticleField.vue'
@@ -25,23 +25,77 @@ type PageMode = 'login' | 'register' | 'reset'
 /** 登录方式 */
 type LoginMethod = 'password' | 'phone' | 'email'
 
+interface ModeMeta {
+  value: PageMode
+  label: string
+  /** 球下方副标题（信息密度） */
+  sub: string
+  /** 球内图标（24×24 path） */
+  icon: string
+}
+const modes: ModeMeta[] = [
+  {
+    value: 'login',
+    label: '登录',
+    sub: '使用已有账户',
+    icon: 'M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm0 2c-3 0-5.5 1.6-5.5 3.5V18h11v-1.5C17.5 14.6 15 13 12 13Z'
+  },
+  {
+    value: 'register',
+    label: '注册',
+    sub: '创建新账户',
+    icon: 'M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm0 2c-3 0-5.5 1.6-5.5 3.5V18h8v-1.5c0-1 .4-1.9 1.1-2.7A11 11 0 0 0 10 13Zm8-3V8h-2v2h-2v2h2v2h2v-2h2v-2h-2Z'
+  },
+  {
+    value: 'reset',
+    label: '找回密码',
+    sub: '重置登录密码',
+    icon: 'M14.5 5a4.5 4.5 0 1 0 3.2 7.7l-1 1 1 1-1 1 1 1-1.6 1.6-1.4-1.4-1 1 1.4 1.4-1.6 1.6L10 19.6 17.7 12A4.5 4.5 0 0 0 14.5 5Zm1.4 3.2a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z'
+  }
+]
+const method_tabs: { value: LoginMethod; label: string }[] = [
+  { value: 'password', label: '账号密码' },
+  { value: 'phone', label: '手机验证码' },
+  { value: 'email', label: '邮箱验证码' }
+]
+
+/** 视图状态：三球横排（balls）/ 激活卡片（form） */
+const stage = ref<'balls' | 'form'>('balls')
 const mode = ref<PageMode>('login')
 const method = ref<LoginMethod>('password')
 const loading = ref(false)
 
-/** 分段 Tab 元数据 */
-const modes: { value: PageMode; label: string }[] = [
-  { value: 'login', label: '登录' },
-  { value: 'register', label: '注册' },
-  { value: 'reset', label: '找回密码' }
-]
+const active_label = computed(() => modes.find((m) => m.value === mode.value)?.label ?? '')
+/** 卡片下方次级球（除当前激活项外的另外两个选项） */
+const other_modes = computed(() => modes.filter((m) => m.value !== mode.value))
+/** 卡片入场起点横向偏移（从被点击球体位置凝聚而来） */
+const form_from_x = ref(0)
+
+/** 指针跟随高光：每个球独立，最大 ±6px，克制不扰操作 */
+const ball_off = reactive<Record<PageMode, { x: number; y: number }>>({
+  login: { x: 0, y: 0 },
+  register: { x: 0, y: 0 },
+  reset: { x: 0, y: 0 }
+})
+const MAX_TILT = 6
+function on_ball_move(target: PageMode, e: MouseEvent): void {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  const nx = (e.clientX - r.left - r.width / 2) / (r.width / 2)
+  const ny = (e.clientY - r.top - r.height / 2) / (r.height / 2)
+  ball_off[target] = { x: Math.round(nx * MAX_TILT), y: Math.round(ny * MAX_TILT) }
+}
+function on_ball_leave(target: PageMode): void {
+  ball_off[target] = { x: 0, y: 0 }
+}
 
 /** 克制的成功 / 失败反馈 */
 type FeedbackState = '' | 'ok' | 'err'
 const card_state = ref<FeedbackState>('')
 let feedback_timer: ReturnType<typeof setTimeout> | null = null
 
-/** 验证码倒计时秒数（同一 target 60 秒内不可重发） */
+/** 验证码倒计时秒数 */
 const countdown = ref(0)
 let countdown_timer: ReturnType<typeof setInterval> | null = null
 
@@ -53,7 +107,6 @@ const login_form = reactive({
   email: '',
   email_code: ''
 })
-
 const register_form = reactive({
   username: '',
   password: '',
@@ -61,7 +114,6 @@ const register_form = reactive({
   phone_code: '',
   email: ''
 })
-
 const reset_form = reactive({
   phone: '',
   phone_code: '',
@@ -70,6 +122,76 @@ const reset_form = reactive({
 
 /** 中国大陆 11 位手机号基础校验 */
 const PHONE_PATTERN = /^1[3-9]\d{9}$/
+
+/** 注册 / 找回的步骤完成态（微状态，仅反映已填内容，不做假进度） */
+const register_steps = computed(() => [
+  { label: '手机号', done: PHONE_PATTERN.test(register_form.phone) },
+  { label: '验证码', done: register_form.phone_code.length === 6 },
+  { label: '账户', done: register_form.username.length > 0 && register_form.password.length >= 6 }
+])
+const reset_steps = computed(() => [
+  { label: '手机号', done: PHONE_PATTERN.test(reset_form.phone) },
+  { label: '验证码', done: reset_form.phone_code.length === 6 },
+  { label: '新密码', done: reset_form.new_password.length >= 6 }
+])
+const active_steps = computed(() => (mode.value === 'register' ? register_steps.value : reset_steps.value))
+
+/** reduced-motion：禁用破裂粒子与变形，改为即时切换 */
+const reduced_motion = ref(false)
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  reduced_motion.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+/** 凝聚粒子（从 40~80px 环向球心收拢，≤0.3s 淡出） */
+interface Burst {
+  x: number
+  y: number
+  n: number
+}
+const burst = ref<Burst | null>(null)
+let burst_timer: ReturnType<typeof setTimeout> | null = null
+
+function spawn_burst(offset_x: number): void {
+  if (reduced_motion.value || typeof window === 'undefined') return
+  burst.value = { x: window.innerWidth / 2 + offset_x, y: window.innerHeight / 2, n: 16 }
+  if (burst_timer) clearTimeout(burst_timer)
+  burst_timer = setTimeout(() => {
+    burst.value = null
+    burst_timer = null
+  }, 320)
+}
+
+function burst_span_style(i: number): Record<string, string> {
+  const angle = (360 / 16) * i + (i % 2) * 9
+  const radius = 44 + (i % 5) * 9
+  const size = 5 + (i % 3) * 2
+  return {
+    '--a': `${angle}deg`,
+    '--r': `${radius}px`,
+    '--s': `${size}px`,
+    'animation-delay': `${(i % 4) * 12}ms`
+  }
+}
+
+/** 三个球体的横向偏移（与球径+间距一致，用于卡片凝聚起点） */
+function offset_for(m: PageMode): number {
+  return m === 'login' ? -142 : m === 'register' ? 0 : 142
+}
+
+/** 选中某个选项：凝聚 → 变形为卡片 */
+function enter_form(next: PageMode): void {
+  form_from_x.value = offset_for(next)
+  spawn_burst(form_from_x.value)
+  mode.value = next
+  if (next === 'login') method.value = 'password'
+  stage.value = 'form'
+}
+
+/** 反向：凝聚收回 → 三球回到初始横排 */
+function back_to_balls(): void {
+  spawn_burst(form_from_x.value)
+  stage.value = 'balls'
+}
 
 function start_countdown(): void {
   countdown.value = 60
@@ -95,6 +217,7 @@ function flash(state: Exclude<FeedbackState, ''>): void {
 onBeforeUnmount(() => {
   if (countdown_timer) clearInterval(countdown_timer)
   if (feedback_timer) clearTimeout(feedback_timer)
+  if (burst_timer) clearTimeout(burst_timer)
 })
 
 /** 发送验证码（注册 / 登录 / 重置密码共用） */
@@ -229,187 +352,245 @@ async function handle_reset(): Promise<void> {
     </div>
 
     <main class="auth__stage">
-      <section class="auth__card glass-panel" :class="{ 'is-ok': card_state === 'ok', 'is-err': card_state === 'err' }">
-        <header class="auth__brand">
-          <span class="auth__logo" aria-hidden="true">V</span>
-          <div class="auth__brand-text">
-            <h1 class="auth__title text-aurora">Verbot 沃博特</h1>
-            <p class="auth__subtitle">多智能体桌面 AI 协作助手</p>
-          </div>
+      <!-- 初始：三个玻璃球 -->
+      <section class="balls-view" :class="{ out: stage === 'form' }" :aria-hidden="stage === 'form'">
+        <header class="brand">
+          <span class="brand__logo" aria-hidden="true">V</span>
+          <h1 class="brand__name text-aurora">Verbot 沃博特</h1>
+          <p class="brand__tag">多智能体桌面 AI 协作助手</p>
         </header>
+        <div class="balls">
+          <div v-for="m in modes" :key="m.value" class="ball-item">
+            <button
+              type="button"
+              class="ball"
+              :class="`ball--${m.value}`"
+              :style="{ '--mx': `${ball_off[m.value].x}px`, '--my': `${ball_off[m.value].y}px` }"
+              :tabindex="stage === 'form' ? -1 : 0"
+              :aria-label="`${m.label}入口`"
+              @click="enter_form(m.value)"
+              @mousemove="on_ball_move(m.value, $event)"
+              @mouseleave="on_ball_leave(m.value)"
+            >
+              <span class="ball__glow" aria-hidden="true" />
+              <svg class="ball__icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path :d="m.icon" />
+              </svg>
+              <span class="ball__label">{{ m.label }}</span>
+            </button>
+            <span class="ball-cap">{{ m.sub }}</span>
+          </div>
+        </div>
+        <p class="balls__hint">点选其一以继续</p>
+      </section>
 
-        <nav class="auth__seg" role="tablist" aria-label="账户操作">
-          <span class="auth__seg-thumb" :data-mode="mode" aria-hidden="true" />
-          <button
-            v-for="item in modes"
-            :key="item.value"
-            type="button"
-            role="tab"
-            class="auth__seg-btn"
-            :class="{ 'is-active': mode === item.value }"
-            :aria-selected="mode === item.value"
-            @click="mode = item.value"
-          >
-            {{ item.label }}
-          </button>
-        </nav>
+      <!-- 激活：居中玻璃卡片 + 卡片下方次级玻璃球 -->
+      <section
+        class="form-view"
+        :class="{ in: stage === 'form', 'no-motion': reduced_motion }"
+        :style="{ '--from-x': `${form_from_x}px` }"
+        :aria-hidden="stage !== 'form'"
+      >
+        <div
+          class="card glass-panel"
+          :class="{ 'is-ok': card_state === 'ok', 'is-err': card_state === 'err' }"
+        >
+          <span class="card__bloodline" aria-hidden="true" />
+          <h2 class="card__title">{{ active_label }}</h2>
 
-        <!-- 登录：三种方式三 Tab -->
-        <template v-if="mode === 'login'">
-          <el-tabs v-model="method" class="auth__tabs">
-            <el-tab-pane label="账号密码" name="password">
-              <el-form label-position="top" @submit.prevent="handle_login">
-                <el-form-item label="用户名">
-                  <el-input v-model="login_form.username" placeholder="注册时填写的用户名" />
-                </el-form-item>
-                <el-form-item label="密码">
-                  <el-input
-                    v-model="login_form.password"
-                    type="password"
-                    show-password
-                    placeholder="6-32 位密码"
-                  />
-                </el-form-item>
-              </el-form>
-            </el-tab-pane>
+          <ol v-if="mode !== 'login'" class="steps">
+            <li v-for="(s, i) in active_steps" :key="s.label" class="steps__i" :class="{ done: s.done }">
+              <span class="steps__n">{{ i + 1 }}</span>
+              <span class="steps__t">{{ s.label }}</span>
+            </li>
+          </ol>
 
-            <el-tab-pane label="手机验证码" name="phone">
-              <el-form label-position="top" @submit.prevent="handle_login">
-                <el-form-item label="手机号">
-                  <el-input v-model="login_form.phone" placeholder="中国大陆 11 位手机号" />
-                </el-form-item>
-                <el-form-item label="验证码">
-                  <div class="auth__code-row">
-                    <el-input v-model="login_form.phone_code" maxlength="6" placeholder="6 位数字" />
-                    <el-button
-                      :disabled="countdown > 0"
-                      @click="handle_send_code(login_form.phone, 'login')"
-                    >
-                      {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
-                    </el-button>
-                  </div>
-                </el-form-item>
-              </el-form>
-            </el-tab-pane>
+          <template v-if="mode === 'login'">
+            <div class="seg" role="tablist" aria-label="登录方式">
+              <button
+                v-for="t in method_tabs"
+                :key="t.value"
+                type="button"
+                role="tab"
+                class="seg__btn"
+                :class="{ on: method === t.value }"
+                :aria-selected="method === t.value"
+                :tabindex="stage === 'form' ? 0 : -1"
+                @click="method = t.value"
+              >
+                {{ t.label }}
+              </button>
+            </div>
 
-            <el-tab-pane label="邮箱验证码" name="email">
-              <el-form label-position="top" @submit.prevent="handle_login">
-                <el-form-item label="邮箱">
-                  <el-input v-model="login_form.email" placeholder="已绑定的邮箱" />
-                </el-form-item>
-                <el-form-item label="验证码">
-                  <div class="auth__code-row">
-                    <el-input v-model="login_form.email_code" maxlength="6" placeholder="6 位数字" />
-                    <el-button
-                      :disabled="countdown > 0"
-                      @click="handle_send_code(login_form.email, 'login')"
-                    >
-                      {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
-                    </el-button>
-                  </div>
-                </el-form-item>
-              </el-form>
-            </el-tab-pane>
-          </el-tabs>
+            <template v-if="method === 'password'">
+              <label class="field">
+                <span class="field__lb">用户名</span>
+                <input
+                  v-model="login_form.username"
+                  class="field__in"
+                  type="text"
+                  autocomplete="username"
+                  placeholder="注册时填写的用户名"
+                />
+              </label>
+              <label class="field">
+                <span class="field__lb">密码</span>
+                <input
+                  v-model="login_form.password"
+                  class="field__in"
+                  type="password"
+                  autocomplete="current-password"
+                  placeholder="6-32 位密码"
+                />
+              </label>
+            </template>
 
-          <el-button
-            class="auth__submit"
-            type="primary"
-            :loading="loading"
-            @click="handle_login"
-          >
-            登录
-          </el-button>
-        </template>
+            <template v-else-if="method === 'phone'">
+              <label class="field">
+                <span class="field__lb">手机号</span>
+                <input v-model="login_form.phone" class="field__in" type="tel" placeholder="中国大陆 11 位手机号" />
+              </label>
+              <label class="field">
+                <span class="field__lb">验证码</span>
+                <span class="code-row">
+                  <input v-model="login_form.phone_code" class="field__in" maxlength="6" placeholder="6 位数字" />
+                  <button
+                    type="button"
+                    class="code-btn"
+                    :disabled="countdown > 0"
+                    @click="handle_send_code(login_form.phone, 'login')"
+                  >
+                    {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
+                  </button>
+                </span>
+              </label>
+            </template>
 
-        <!-- 注册 -->
-        <template v-else-if="mode === 'register'">
-          <el-form label-position="top" @submit.prevent="handle_register">
-            <el-form-item label="用户名">
-              <el-input v-model="register_form.username" placeholder="3-50 字符，系统内唯一" />
-            </el-form-item>
-            <el-form-item label="密码">
-              <el-input
-                v-model="register_form.password"
-                type="password"
-                show-password
-                placeholder="6-32 位密码"
-              />
-            </el-form-item>
-            <el-form-item label="手机号">
-              <el-input v-model="register_form.phone" placeholder="中国大陆 11 位手机号（必填）" />
-            </el-form-item>
-            <el-form-item label="短信验证码">
-              <div class="auth__code-row">
-                <el-input v-model="register_form.phone_code" maxlength="6" placeholder="6 位数字" />
-                <el-button
+            <template v-else>
+              <label class="field">
+                <span class="field__lb">邮箱</span>
+                <input v-model="login_form.email" class="field__in" type="email" placeholder="已绑定的邮箱" />
+              </label>
+              <label class="field">
+                <span class="field__lb">验证码</span>
+                <span class="code-row">
+                  <input v-model="login_form.email_code" class="field__in" maxlength="6" placeholder="6 位数字" />
+                  <button
+                    type="button"
+                    class="code-btn"
+                    :disabled="countdown > 0"
+                    @click="handle_send_code(login_form.email, 'login')"
+                  >
+                    {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
+                  </button>
+                </span>
+              </label>
+            </template>
+
+            <button type="button" class="submit" :disabled="loading" @click="handle_login">
+              {{ loading ? '处理中…' : '登录' }}
+            </button>
+          </template>
+
+          <template v-else-if="mode === 'register'">
+            <label class="field">
+              <span class="field__lb">用户名</span>
+              <input v-model="register_form.username" class="field__in" type="text" placeholder="3-50 字符，系统内唯一" />
+            </label>
+            <label class="field">
+              <span class="field__lb">密码</span>
+              <input v-model="register_form.password" class="field__in" type="password" placeholder="6-32 位密码" />
+            </label>
+            <label class="field">
+              <span class="field__lb">手机号</span>
+              <input v-model="register_form.phone" class="field__in" type="tel" placeholder="中国大陆 11 位手机号（必填）" />
+            </label>
+            <label class="field">
+              <span class="field__lb">短信验证码</span>
+              <span class="code-row">
+                <input v-model="register_form.phone_code" class="field__in" maxlength="6" placeholder="6 位数字" />
+                <button
+                  type="button"
+                  class="code-btn"
                   :disabled="countdown > 0"
                   @click="handle_send_code(register_form.phone, 'register')"
                 >
                   {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
-                </el-button>
-              </div>
-            </el-form-item>
-            <el-form-item label="邮箱（可选，推荐绑定）">
-              <el-input v-model="register_form.email" placeholder="可跳过，后续在个人中心绑定" />
-            </el-form-item>
-          </el-form>
-          <el-button
-            class="auth__submit"
-            type="primary"
-            :loading="loading"
-            @click="handle_register"
-          >
-            注册并登录
-          </el-button>
-        </template>
+                </button>
+              </span>
+            </label>
+            <label class="field">
+              <span class="field__lb">邮箱（可选，推荐绑定）</span>
+              <input v-model="register_form.email" class="field__in" type="email" placeholder="可跳过，后续在个人中心绑定" />
+            </label>
+            <button type="button" class="submit" :disabled="loading" @click="handle_register">
+              {{ loading ? '处理中…' : '注册并登录' }}
+            </button>
+          </template>
 
-        <!-- 找回密码 -->
-        <template v-else>
-          <el-form label-position="top" @submit.prevent="handle_reset">
-            <el-form-item label="已注册手机号">
-              <el-input v-model="reset_form.phone" placeholder="中国大陆 11 位手机号" />
-            </el-form-item>
-            <el-form-item label="短信验证码">
-              <div class="auth__code-row">
-                <el-input v-model="reset_form.phone_code" maxlength="6" placeholder="6 位数字" />
-                <el-button
+          <template v-else>
+            <label class="field">
+              <span class="field__lb">已注册手机号</span>
+              <input v-model="reset_form.phone" class="field__in" type="tel" placeholder="中国大陆 11 位手机号" />
+            </label>
+            <label class="field">
+              <span class="field__lb">短信验证码</span>
+              <span class="code-row">
+                <input v-model="reset_form.phone_code" class="field__in" maxlength="6" placeholder="6 位数字" />
+                <button
+                  type="button"
+                  class="code-btn"
                   :disabled="countdown > 0"
                   @click="handle_send_code(reset_form.phone, 'reset_password')"
                 >
                   {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
-                </el-button>
-              </div>
-            </el-form-item>
-            <el-form-item label="新密码">
-              <el-input
-                v-model="reset_form.new_password"
-                type="password"
-                show-password
-                placeholder="6-32 位新密码"
-              />
-            </el-form-item>
-          </el-form>
-          <el-button
-            class="auth__submit"
-            type="primary"
-            :loading="loading"
-            @click="handle_reset"
+                </button>
+              </span>
+            </label>
+            <label class="field">
+              <span class="field__lb">新密码</span>
+              <input v-model="reset_form.new_password" class="field__in" type="password" placeholder="6-32 位新密码" />
+            </label>
+            <button type="button" class="submit" :disabled="loading" @click="handle_reset">
+              {{ loading ? '处理中…' : '重置密码' }}
+            </button>
+          </template>
+
+          <!-- TODO(P1)：接入图形验证码/滑块与人机校验，降低短信轰炸风险 -->
+          <p class="card__note">多用户数据隔离 · 每个账户独立管理自己的 Agent 集群与全局记忆</p>
+        </div>
+
+        <div class="minis">
+          <button
+            v-for="m in other_modes"
+            :key="m.value"
+            type="button"
+            class="mini"
+            :class="`mini--${m.value}`"
+            :tabindex="stage === 'form' ? 0 : -1"
+            @click="enter_form(m.value)"
           >
-            重置密码
-          </el-button>
-        </template>
-
-        <!-- TODO(P1)：接入图形验证码/滑块与人机校验，降低短信轰炸风险 -->
-        <p class="auth__note">
-          多用户数据隔离 · 每个账户独立管理自己的 Agent 集群与全局记忆
-        </p>
+            <svg class="mini__icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path :d="m.icon" />
+            </svg>
+            <span>{{ m.label }}</span>
+          </button>
+          <button type="button" class="mini mini--back" :tabindex="stage === 'form' ? 0 : -1" @click="back_to_balls">
+            返回
+          </button>
+        </div>
       </section>
-
-      <footer class="auth__foot">
-        Verbot v0.1.0 · Vue 3 · SpringBoot 3 · 仅支持 Windows / Chrome · Edge
-      </footer>
     </main>
+
+    <footer class="auth__foot">
+      <span class="auth__dot" aria-hidden="true" />
+      Verbot v0.1.0 · Vue 3 · SpringBoot 3 · 仅支持 Windows / Chrome · Edge
+    </footer>
+
+    <!-- 破裂粒子：从球心向四周扩散 -->
+    <div v-if="burst" class="burst" :style="{ left: `${burst.x}px`, top: `${burst.y}px` }" aria-hidden="true">
+      <span v-for="i in burst.n" :key="i" class="burst__shard" :style="burst_span_style(i - 1)" />
+    </div>
   </div>
 </template>
 
@@ -418,6 +599,10 @@ async function handle_reset(): Promise<void> {
 .auth {
   position: relative;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
   min-height: 100vh;
   padding: 32px 20px;
   background: radial-gradient(
@@ -494,32 +679,231 @@ async function handle_reset(): Promise<void> {
   }
 }
 
-/* ============================ 舞台 / 玻璃卡片 ============================ */
+/* ============================ 舞台（两视图叠放） ============================ */
 .auth__stage {
   position: relative;
   z-index: 1;
-  width: 380px;
+  display: grid;
+  place-items: center;
+  width: 400px;
   max-width: 100%;
-  margin: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
 }
 
-.auth__card {
+.balls-view,
+.form-view {
+  grid-area: 1 / 1;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 30px 28px;
-  transition: box-shadow 0.3s ease;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
 }
-.auth__card.is-ok {
+
+/* ============================ 品牌（三球视图上方） ============================ */
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.brand__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 20px;
+  color: #fff;
+  background: linear-gradient(145deg, var(--accent), var(--accent-hover));
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.brand__name {
+  margin: 6px 0 0;
+  font-size: 23px;
+  font-weight: 600;
+}
+.brand__tag {
+  margin: 0;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* ============================ 三玻璃球 ============================ */
+.balls {
+  display: flex;
+  align-items: flex-start;
+  gap: 32px;
+}
+.ball-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 每个选项一个低饱和主色（虹彩细边 / 底部折射光斑 / hover 提亮取它） */
+.ball--login {
+  --ball-hue: 167, 139, 250;
+}
+.ball--register {
+  --ball-hue: 103, 232, 249;
+}
+.ball--reset {
+  --ball-hue: 252, 211, 153;
+}
+
+.ball {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  overflow: hidden;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    inset 0 -10px 22px rgba(0, 0, 0, 0.16);
+  transition:
+    transform 0.25s ease-out,
+    background 0.25s ease-out,
+    border-color 0.25s ease-out,
+    box-shadow 0.25s ease-out;
+}
+/* 静态体积：右下暗 + 底部色彩 caustic（内折射光斑） */
+.ball::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 68% 80%, rgba(0, 0, 0, 0.3) 0%, rgba(0, 0, 0, 0) 62%),
+    radial-gradient(circle at 50% 118%, rgba(var(--ball-hue, 167, 139, 250), 0.5) 0%, rgba(0, 0, 0, 0) 55%);
+  pointer-events: none;
+}
+/* 虹彩细边（棱镜折射感） */
+.ball::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  padding: 1px;
+  background: conic-gradient(
+    from 210deg,
+    rgba(255, 255, 255, 0.55),
+    rgba(var(--ball-hue, 167, 139, 250), 0.4),
+    rgba(255, 255, 255, 0.15),
+    rgba(var(--ball-hue, 167, 139, 250), 0.45),
+    rgba(255, 255, 255, 0.55)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.6;
+  transition: opacity 0.25s ease-out;
+  pointer-events: none;
+}
+/* 指针跟随高光（±6px，克制） */
+.ball__glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 26%, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0) 30%);
+  transform: translate(var(--mx, 0), var(--my, 0));
+  transition: transform 0.18s ease-out;
+  pointer-events: none;
+}
+.ball__icon {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  fill: rgba(255, 255, 255, 0.92);
+}
+.ball__label {
+  position: relative;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.ball:hover {
+  transform: translateY(-4px) scale(1.06);
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(var(--ball-hue, 180, 210, 255), 0.5);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.4),
+    0 0 22px rgba(var(--ball-hue, 180, 210, 255), 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.ball:hover::after {
+  opacity: 0.95;
+}
+.ball:focus-visible {
+  outline: 2px solid rgba(var(--ball-hue, 180, 210, 255), 0.95);
+  outline-offset: 4px;
+}
+.ball-cap {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+}
+.balls__hint {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+/* ============================ 视图转场（只动 transform/opacity） ============================ */
+.balls-view {
+  transition: opacity 0.3s ease-out, transform 0.4s ease-out;
+}
+.balls-view.out {
+  opacity: 0;
+  transform: scale(1.12);
+  pointer-events: none;
+}
+
+.form-view {
+  opacity: 0;
+  transform: translateX(var(--from-x, 0px)) scale(0.28);
+  transition: opacity 0.3s ease-out, transform 0.4s ease-out;
+  pointer-events: none;
+}
+.form-view.in {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.form-view.no-motion {
+  transition: none;
+}
+
+/* ============================ 玻璃卡片 ============================ */
+.card {
+  position: relative;
+  width: 384px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 30px 28px;
+}
+.card.is-ok {
   animation: card-ok 0.72s ease;
 }
-.auth__card.is-err {
+.card.is-err {
   animation: card-shake 0.42s ease;
 }
-
 @keyframes card-ok {
   0% {
     box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-highlight), 0 0 0 0 color-mix(in srgb, var(--st-running) 60%, transparent);
@@ -539,276 +923,314 @@ async function handle_reset(): Promise<void> {
   20% {
     transform: translateX(-6px);
   }
-  45% {
+  40% {
     transform: translateX(5px);
   }
-  70% {
+  60% {
     transform: translateX(-3px);
   }
+  80% {
+    transform: translateX(2px);
+  }
 }
-
-/* ============================ 品牌区 ============================ */
-.auth__brand {
+.card__title {
+  margin: 0 0 2px;
+  text-align: center;
+  font-size: 19px;
+  font-weight: 500;
+  color: #fff;
+}
+/* 卡片顶部血脉：一道从原球高光延伸进来的亮边 */
+.card__bloodline {
+  position: absolute;
+  top: 0;
+  left: 12%;
+  right: 12%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0),
+    rgba(var(--accent-rgb, 167, 139, 250), 0.75),
+    rgba(255, 255, 255, 0)
+  );
+}
+/* 步骤指示（注册 / 找回，仅反映已填内容） */
+.steps {
   display: flex;
-  align-items: center;
+  justify-content: center;
   gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.auth__logo {
+.steps__i {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.5);
+  transition: color 0.2s ease;
+}
+.steps__i.done {
+  color: rgba(255, 255, 255, 0.92);
+}
+.steps__n {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 48px;
-  flex-shrink: 0;
-  border-radius: 14px;
-  font-family: var(--font-latin);
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--verbot-color-text-inverse);
-  background: linear-gradient(140deg, var(--accent), var(--accent-hover));
-  animation: logo-breathe 4.5s ease-in-out infinite;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  transition: background 0.2s ease, border-color 0.2s ease;
 }
-@keyframes logo-breathe {
-  0%,
-  100% {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent),
-      0 6px 18px color-mix(in srgb, var(--accent) 22%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
-      0 10px 30px color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-}
-.auth__brand-text {
-  min-width: 0;
-}
-.auth__title {
-  margin: 0;
-  font-family: var(--font-latin);
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-.auth__subtitle {
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  color: var(--text-3);
+.steps__i.done .steps__n {
+  background: var(--accent);
+  border-color: transparent;
 }
 
-/* ============================ 分段 Tab ============================ */
-.auth__seg {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  padding: 4px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-.auth__seg-thumb {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  left: 4px;
-  width: calc((100% - 8px) / 3);
-  border-radius: 999px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 40%, transparent);
-  transition: transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
-}
-.auth__seg-thumb[data-mode='login'] {
-  transform: translateX(0);
-}
-.auth__seg-thumb[data-mode='register'] {
-  transform: translateX(calc(100% + 4px));
-}
-.auth__seg-thumb[data-mode='reset'] {
-  transform: translateX(calc(200% + 8px));
-}
-.auth__seg-btn {
-  position: relative;
-  z-index: 1;
-  padding: 7px 6px;
-  border-radius: 999px;
-  font-size: 13px;
-  color: var(--text-2);
-  transition: color 0.2s ease;
-}
-.auth__seg-btn.is-active {
-  color: var(--verbot-color-text-inverse);
-}
-
-/* ============================ 表单（Element Plus 深度定制） ============================ */
-.auth__code-row {
+/* 登录方式分段 */
+.seg {
   display: flex;
-  gap: var(--verbot-space-sm);
-  width: 100%;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
 }
-.auth__code-row :deep(.el-input) {
+.seg__btn {
+  flex: 1;
+  padding: 6px 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.seg__btn:hover {
+  color: #fff;
+}
+.seg__btn.on {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+/* 表单 */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.field__lb {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.65);
+}
+.field__in {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #fff;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.field__in::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+.field__in:focus {
+  border-color: rgba(180, 210, 255, 0.6);
+  background: rgba(255, 255, 255, 0.19);
+}
+.code-row {
+  display: flex;
+  gap: 8px;
+}
+.code-row .field__in {
   flex: 1;
 }
-.auth__code-row :deep(.el-button) {
+.code-btn {
   flex-shrink: 0;
-  white-space: nowrap;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  transition: background 0.15s ease;
 }
-
-.auth__card :deep(.el-tabs__header) {
-  margin: 0 0 14px;
+.code-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
 }
-.auth__card :deep(.el-tabs__nav-wrap::after) {
-  height: 1px;
-  background-color: var(--border);
+.code-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
-.auth__card :deep(.el-tabs__active-bar) {
-  height: 2px;
-  border-radius: 2px;
-  background-color: var(--accent);
-}
-.auth__card :deep(.el-tabs__item) {
-  height: 34px;
-  line-height: 34px;
-  padding: 0 12px;
-  font-size: 13px;
-  color: var(--text-3);
-}
-.auth__card :deep(.el-tabs__item:hover) {
-  color: var(--text);
-}
-.auth__card :deep(.el-tabs__item.is-active) {
-  color: var(--accent-text);
-}
-
-.auth__card :deep(.el-form-item) {
-  margin-bottom: 14px;
-}
-.auth__card :deep(.el-form-item__label) {
-  padding-bottom: 4px;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--text-2);
-}
-
-.auth__card :deep(.el-input__wrapper) {
-  padding: 4px 12px;
-  border-radius: var(--radius-md);
-  background-color: var(--glass-bg-2);
-  box-shadow: 0 0 0 1px var(--border) inset;
-  transition: box-shadow 0.22s ease, background-color 0.22s ease;
-}
-.auth__card :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px var(--border-strong) inset;
-}
-.auth__card :deep(.el-input__wrapper.is-focus) {
-  background-color: var(--surface);
-  box-shadow: 0 0 0 1px var(--accent) inset,
-    0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
-}
-.auth__card :deep(.el-input__inner) {
-  height: 34px;
-  color: var(--text);
-}
-.auth__card :deep(.el-input__inner::placeholder) {
-  color: var(--text-4);
-}
-.auth__card :deep(.el-input__password),
-.auth__card :deep(.el-input__suffix) {
-  color: var(--text-3);
-}
-
-/* 次级按钮（获取验证码） */
-.auth__card :deep(.el-button:not(.auth__submit)) {
-  border-radius: var(--radius-md);
-  border-color: var(--border-strong);
-  background-color: var(--surface-2);
-  color: var(--text-2);
-}
-.auth__card :deep(.el-button:not(.auth__submit):hover),
-.auth__card :deep(.el-button:not(.auth__submit):focus) {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border-strong));
-  background-color: var(--accent-tint);
-  color: var(--accent-text);
-}
-
-/* ============================ 主按钮 + shimmer 流光 ============================ */
-.auth__submit {
-  position: relative;
-  overflow: hidden;
+.submit {
   width: 100%;
-  height: 44px;
   margin-top: 4px;
-  border: none;
-  border-radius: var(--radius-md);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--verbot-color-text-inverse);
-  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
-  box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 38%, transparent);
-  transition: transform 0.16s ease, box-shadow 0.26s ease, filter 0.26s ease;
+  padding: 11px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #fff;
+  background: var(--accent);
+  transition: background 0.15s ease, opacity 0.15s ease;
 }
-.auth__submit::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    100deg,
-    transparent 28%,
-    color-mix(in srgb, var(--glass-highlight) 70%, transparent) 50%,
-    transparent 72%
-  );
-  transform: translateX(-130%);
-  transition: transform 0.75s ease;
+.submit:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.card__note {
+  margin: 2px 0 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* ============================ 卡片下方次级玻璃球 ============================ */
+.minis {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.mini {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 0.25s ease-out, background 0.25s ease-out, border-color 0.25s ease-out;
+}
+.mini__icon {
+  width: 16px;
+  height: 16px;
+  fill: rgba(255, 255, 255, 0.85);
+}
+.mini--login {
+  --ball-hue: 167, 139, 250;
+}
+.mini--register {
+  --ball-hue: 103, 232, 249;
+}
+.mini--reset {
+  --ball-hue: 252, 211, 153;
+}
+.mini:hover {
+  transform: translateY(-4px) scale(1.06);
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(var(--ball-hue, 180, 210, 255), 0.5);
+}
+.mini:focus-visible {
+  outline: 2px solid rgba(180, 210, 255, 0.9);
+  outline-offset: 4px;
+}
+.mini--back {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 12px;
+}
+
+/* ============================ 凝聚粒子 ============================ */
+.burst {
+  position: fixed;
+  z-index: 5;
+  width: 0;
+  height: 0;
   pointer-events: none;
 }
-.auth__submit:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.06);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--accent) 48%, transparent);
+.burst__shard {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--s, 6px);
+  height: var(--s, 6px);
+  border-radius: var(--br, 2px);
+  background: rgba(255, 255, 255, 0.5);
+  transform: translate(-50%, -50%);
+  animation: shatter 0.3s ease-out forwards;
 }
-.auth__submit:hover::before {
-  transform: translateX(130%);
-}
-.auth__submit:active {
-  transform: translateY(0) scale(0.99);
-}
-
-/* ============================ 说明行 / 页脚 ============================ */
-.auth__note {
-  margin: 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
-  line-height: 1.6;
-  text-align: center;
-  color: var(--text-3);
-}
-
-.auth__foot {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  letter-spacing: 0.01em;
-  text-align: center;
-  color: var(--text-4);
-}
-
-/* ============================ 无障碍：减弱动态 ============================ */
-@media (prefers-reduced-motion: reduce) {
-  .auth__logo,
-  .auth__blob,
-  .auth__card.is-ok,
-  .auth__card.is-err {
-    animation: none;
+@keyframes shatter {
+  from {
+    transform: translate(-50%, -50%) rotate(var(--a, 0deg)) translateX(0);
+    opacity: 0.6;
   }
-  .auth__seg-thumb,
-  .auth__submit,
-  .auth__submit::before {
+  to {
+    transform: translate(-50%, -50%) rotate(var(--a, 0deg)) translateX(var(--r, 60px)) rotate(120deg);
+    opacity: 0;
+  }
+}
+
+/* ============================ 页脚 ============================ */
+.auth__foot {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.42);
+  text-align: center;
+}
+.auth__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* ============================ reduced-motion / 移动端 ============================ */
+@media (prefers-reduced-motion: reduce) {
+  .ball:hover,
+  .mini:hover {
+    transform: none;
+  }
+  .balls-view,
+  .form-view {
     transition: none;
   }
-  .auth__card::after,
-  .auth__title {
+  .burst {
+    display: none;
+  }
+  .auth__blob {
     animation: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .balls {
+    gap: 16px;
+  }
+  .ball {
+    width: 92px;
+    height: 92px;
+  }
+  .ball__label {
+    font-size: 13px;
+  }
+  .card {
+    padding: 24px 20px;
+  }
+  .mini {
+    width: 76px;
+    height: 76px;
   }
 }
 </style>

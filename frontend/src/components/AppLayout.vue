@@ -26,16 +26,22 @@ const agent_store = useAgentStore()
 const notification_store = useNotificationStore()
 const ui = useUiStore()
 
-/** 顶部主导航（与设计稿一致；消息为独立按钮） */
+/** 顶部主导航（与设计稿一致；消息/技能/个人中心已收敛到头像弹窗） */
 const navs = [
   { to: '/agents', label: '智能体管理' },
   { to: '/tasks', label: '任务' },
-  { to: '/outputs', label: '产出' },
-  { to: '/skills', label: 'Skill' },
-  { to: '/profile', label: '个人中心' }
+  { to: '/outputs', label: '产出' }
 ]
 
-const avatar_menu = ref(false)
+/** 头像弹窗内的二级入口（消息/技能/个人中心等） */
+const menu_items = [
+  { name: 'messages', label: '消息' },
+  { name: 'skills', label: '技能' },
+  { name: 'profile', label: '个人中心' },
+  { name: 'memory', label: '全局记忆' },
+  { name: 'voice', label: '桌面语音助手' },
+  { name: 'help', label: '帮助' }
+]
 
 const active_nav = computed(() => {
   if (route.path.startsWith('/agents')) return '/agents'
@@ -44,6 +50,10 @@ const active_nav = computed(() => {
 })
 
 const username = computed(() => auth.profile?.username ?? '未登录')
+/** 页眉标题：跟随当前路由的 meta.title（动态页面名） */
+const page_title = computed(() => (route.meta.title as string | undefined) ?? 'Verbot')
+/** 工作台（/dashboard）为独立三栏布局：隐藏顶栏，由页面自身渲染左栏导航 */
+const is_workbench = computed(() => route.path.startsWith('/dashboard'))
 const unread_count = computed(() => notification_store.unread_count)
 const realtime_connected = computed(() => agent_store.realtime_connected)
 const search_text = ref('')
@@ -53,13 +63,13 @@ onMounted(() => {
 })
 
 function handle_logout(): void {
-  avatar_menu.value = false
+  ui.closeUserMenu()
   auth.logout()
   void router.replace({ name: 'login' })
 }
 
 function go(name: string): void {
-  avatar_menu.value = false
+  ui.closeUserMenu()
   void router.push({ name })
 }
 
@@ -71,11 +81,17 @@ function submit_search(): void {
 </script>
 
 <template>
-  <div class="shell" @click="avatar_menu = false">
-    <header class="topbar" @click.stop>
+  <div class="shell" @click="ui.closeUserMenu()">
+    <header v-if="!is_workbench" class="topbar" @click.stop>
+      <button class="back-btn" title="返回工作台" @click="router.push({ name: 'dashboard' })">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M19 12H5m0 0 6-6m-6 6 6 6" />
+        </svg>
+        工作台
+      </button>
       <div class="brand">
         <span class="logo">V</span>
-        <span class="brand-name">智能体管理</span>
+        <span class="brand-name">{{ page_title }}</span>
       </div>
 
       <nav class="nav">
@@ -87,14 +103,6 @@ function submit_search(): void {
           :class="{ active: active_nav === n.to }"
         >
           {{ n.label }}
-        </RouterLink>
-
-        <RouterLink
-          to="/messages"
-          class="nav-item"
-          :class="{ active: route.path.startsWith('/messages') }"
-        >
-          消息<em v-if="unread_count" class="unread">{{ unread_count > 99 ? '99+' : unread_count }}</em>
         </RouterLink>
       </nav>
 
@@ -124,31 +132,44 @@ function submit_search(): void {
           </svg>
         </button>
 
-        <div class="avatar-wrap">
-          <button class="avatar" :title="username" @click.stop="avatar_menu = !avatar_menu">
-            {{ (username || 'U').slice(0, 1).toUpperCase() }}
-          </button>
-          <Transition name="drop">
-            <div v-if="avatar_menu" class="menu glass-panel" @click.stop>
-              <div class="menu-head">
-                <div class="menu-name">{{ username }}</div>
-                <div class="menu-sub mono">{{ realtime_connected ? '实时通道在线' : '实时通道离线' }}</div>
-              </div>
-              <button class="menu-item" @click="go('profile')">个人中心</button>
-              <button class="menu-item" @click="go('memory')">全局记忆</button>
-              <button class="menu-item" @click="go('voice')">桌面语音助手</button>
-              <button class="menu-item" @click="go('help')">帮助</button>
-              <div class="menu-sep" />
-              <button class="menu-item danger" @click="handle_logout">退出登录</button>
-            </div>
-          </Transition>
-        </div>
+        <button class="avatar" :title="username" @click.stop="ui.toggleUserMenu($event)">
+          {{ (username || 'U').slice(0, 1).toUpperCase() }}
+        </button>
       </div>
     </header>
 
-    <main class="main">
+    <main class="main" :class="{ 'is-workbench': is_workbench }">
       <RouterView />
     </main>
+
+    <Transition name="drop">
+      <div v-if="ui.user_menu_open" class="menu glass-panel" :style="ui.userMenuStyle()" @click.stop>
+        <div class="menu-head">
+          <span class="menu-avatar">{{ (username || 'U').slice(0, 1).toUpperCase() }}</span>
+          <div class="menu-id">
+            <div class="menu-name">{{ username }}</div>
+            <div class="menu-sub mono">
+              <i class="dot" :class="{ on: realtime_connected }" />
+              {{ realtime_connected ? '实时通道在线' : '实时通道离线' }}
+            </div>
+          </div>
+        </div>
+        <div class="menu-list">
+          <button v-for="m in menu_items" :key="m.name" class="menu-item" @click="go(m.name)">
+            <span>{{ m.label }}</span>
+            <span v-if="m.name === 'messages' && unread_count" class="menu-badge">
+              {{ unread_count > 99 ? '99+' : unread_count }}
+            </span>
+          </button>
+        </div>
+        <div class="menu-sep" />
+        <button class="menu-item" @click="ui.toggleTheme()">
+          <span>外观</span>
+          <span class="menu-hint mono">{{ ui.theme === 'dark' ? '深色' : '浅色' }}</span>
+        </button>
+        <button class="menu-item danger" @click="handle_logout">退出登录</button>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -172,6 +193,21 @@ function submit_search(): void {
   border-bottom: 1px solid var(--border);
 }
 
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.back-btn:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+}
 .brand {
   display: flex;
   align-items: center;
@@ -288,29 +324,60 @@ function submit_search(): void {
   justify-content: center;
 }
 .menu {
-  position: absolute;
-  top: 40px;
-  right: 0;
-  width: 190px;
+  position: fixed;
+  width: 230px;
   padding: 6px;
-  z-index: 60;
+  z-index: 80;
+}
+.menu-list {
+  display: flex;
+  flex-direction: column;
 }
 .menu-head {
-  padding: 8px 10px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 4px;
+}
+.menu-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .menu-name {
   font-weight: 600;
   font-size: 13px;
 }
 .menu-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
   color: var(--text-3);
   margin-top: 2px;
 }
+.menu-sub .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-idle);
+}
+.menu-sub .dot.on {
+  background: var(--st-running);
+  animation: pulse 1.4s ease-in-out infinite;
+}
 .menu-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   width: 100%;
   text-align: left;
   padding: 8px 10px;
@@ -325,6 +392,22 @@ function submit_search(): void {
 .menu-item.danger:hover {
   color: var(--st-error);
 }
+.menu-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--st-error);
+  color: #fff;
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.menu-hint {
+  font-size: 11px;
+  color: var(--text-3);
+}
 .menu-sep {
   height: 1px;
   background: var(--border);
@@ -335,5 +418,8 @@ function submit_search(): void {
   flex: 1;
   overflow-y: auto;
   background: var(--bg);
+}
+.main.is-workbench {
+  overflow: hidden;
 }
 </style>
