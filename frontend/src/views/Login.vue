@@ -71,23 +71,29 @@ const other_modes = computed(() => modes.filter((m) => m.value !== mode.value))
 /** 卡片入场起点横向偏移（从被点击球体位置凝聚而来） */
 const form_from_x = ref(0)
 
-/** 指针跟随高光：每个球独立，最大 ±6px，克制不扰操作 */
-const ball_off = reactive<Record<PageMode, { x: number; y: number }>>({
-  login: { x: 0, y: 0 },
-  register: { x: 0, y: 0 },
-  reset: { x: 0, y: 0 }
+/** 指针跟随：高光位移 ±6px + 球体 3D 倾斜 ±4°（克制不扰操作） */
+const ball_off = reactive<Record<PageMode, { x: number; y: number; rx: number; ry: number }>>({
+  login: { x: 0, y: 0, rx: 0, ry: 0 },
+  register: { x: 0, y: 0, rx: 0, ry: 0 },
+  reset: { x: 0, y: 0, rx: 0, ry: 0 }
 })
 const MAX_TILT = 6
+const MAX_ROT = 4
 function on_ball_move(target: PageMode, e: MouseEvent): void {
   const el = e.currentTarget as HTMLElement | null
   if (!el) return
   const r = el.getBoundingClientRect()
   const nx = (e.clientX - r.left - r.width / 2) / (r.width / 2)
   const ny = (e.clientY - r.top - r.height / 2) / (r.height / 2)
-  ball_off[target] = { x: Math.round(nx * MAX_TILT), y: Math.round(ny * MAX_TILT) }
+  ball_off[target] = {
+    x: Math.round(nx * MAX_TILT),
+    y: Math.round(ny * MAX_TILT),
+    rx: Math.round(-ny * MAX_ROT),
+    ry: Math.round(nx * MAX_ROT)
+  }
 }
 function on_ball_leave(target: PageMode): void {
-  ball_off[target] = { x: 0, y: 0 }
+  ball_off[target] = { x: 0, y: 0, rx: 0, ry: 0 }
 }
 
 /** 克制的成功 / 失败反馈 */
@@ -359,29 +365,51 @@ async function handle_reset(): Promise<void> {
           <h1 class="brand__name text-aurora">Verbot 沃博特</h1>
           <p class="brand__tag">多智能体桌面 AI 协作助手</p>
         </header>
-        <div class="balls">
-          <div v-for="m in modes" :key="m.value" class="ball-item">
-            <button
-              type="button"
-              class="ball"
-              :class="`ball--${m.value}`"
-              :style="{ '--mx': `${ball_off[m.value].x}px`, '--my': `${ball_off[m.value].y}px` }"
-              :tabindex="stage === 'form' ? -1 : 0"
-              :aria-label="`${m.label}入口`"
-              @click="enter_form(m.value)"
-              @mousemove="on_ball_move(m.value, $event)"
-              @mouseleave="on_ball_leave(m.value)"
-            >
-              <span class="ball__glow" aria-hidden="true" />
-              <svg class="ball__icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path :d="m.icon" />
-              </svg>
-              <span class="ball__label">{{ m.label }}</span>
-            </button>
-            <span class="ball-cap">{{ m.sub }}</span>
+
+        <div class="balls-stage">
+          <span class="orbit" aria-hidden="true" />
+          <svg class="constellation" viewBox="0 0 560 180" aria-hidden="true">
+            <path class="arc" d="M104 70 Q280 8 456 70" />
+            <path class="arc" d="M104 70 Q280 132 456 70" />
+          </svg>
+          <div class="balls">
+            <div v-for="m in modes" :key="m.value" class="ball-item">
+              <button
+                type="button"
+                class="ball"
+                :class="`ball--${m.value}`"
+                :style="{
+                  '--mx': `${ball_off[m.value].x}px`,
+                  '--my': `${ball_off[m.value].y}px`,
+                  '--rx': `${ball_off[m.value].rx}deg`,
+                  '--ry': `${ball_off[m.value].ry}deg`
+                }"
+                :tabindex="stage === 'form' ? -1 : 0"
+                :aria-label="`${m.label}入口`"
+                @click="enter_form(m.value)"
+                @mousemove="on_ball_move(m.value, $event)"
+                @mouseleave="on_ball_leave(m.value)"
+              >
+                <span class="ball__glow" aria-hidden="true" />
+                <span class="ball__shine" aria-hidden="true" />
+                <span class="ball__badge">
+                  <svg class="ball__icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path :d="m.icon" />
+                  </svg>
+                </span>
+                <span class="ball__label">{{ m.label }}</span>
+              </button>
+              <span class="ball__ground" aria-hidden="true" />
+              <span class="ball-cap">{{ m.sub }}</span>
+            </div>
           </div>
         </div>
-        <p class="balls__hint">点选其一以继续</p>
+
+        <ul class="features">
+          <li>本地优先</li>
+          <li>多智能体协作</li>
+          <li>多用户数据隔离</li>
+        </ul>
       </section>
 
       <!-- 激活：居中玻璃卡片 + 卡片下方次级玻璃球 -->
@@ -685,7 +713,7 @@ async function handle_reset(): Promise<void> {
   z-index: 1;
   display: grid;
   place-items: center;
-  width: 400px;
+  width: 640px;
   max-width: 100%;
 }
 
@@ -732,10 +760,47 @@ async function handle_reset(): Promise<void> {
 }
 
 /* ============================ 三玻璃球 ============================ */
+/* 星座轨道：淡轨道环 + 细亮弧，承接负空间 */
+.balls-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.orbit {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 620px;
+  height: 258px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.constellation {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 560px;
+  height: 180px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  overflow: visible;
+}
+.arc {
+  fill: none;
+  stroke: rgba(var(--accent-rgb, 167, 139, 250), 0.5);
+  stroke-width: 1;
+  stroke-dasharray: 3 7;
+  stroke-linecap: round;
+}
 .balls {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: flex-start;
-  gap: 32px;
+  gap: 36px;
 }
 .ball-item {
   display: flex;
@@ -757,26 +822,30 @@ async function handle_reset(): Promise<void> {
 
 .ball {
   position: relative;
-  width: 112px;
-  height: 112px;
+  width: 140px;
+  height: 140px;
   border-radius: 50%;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   color: #fff;
-  background: rgba(255, 255, 255, 0.12);
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E"),
+    rgba(255, 255, 255, 0.12);
   border: 1px solid rgba(255, 255, 255, 0.2);
   backdrop-filter: blur(14px) saturate(150%);
   -webkit-backdrop-filter: blur(14px) saturate(150%);
   overflow: hidden;
+  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform-style: preserve-3d;
   box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.25),
-    inset 0 -10px 22px rgba(0, 0, 0, 0.16);
+    0 14px 34px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -14px 28px rgba(0, 0, 0, 0.18);
   transition:
-    transform 0.25s ease-out,
+    transform 0.2s ease-out,
     background 0.25s ease-out,
     border-color 0.25s ease-out,
     box-shadow 0.25s ease-out;
@@ -788,8 +857,8 @@ async function handle_reset(): Promise<void> {
   inset: 0;
   border-radius: 50%;
   background:
-    radial-gradient(circle at 68% 80%, rgba(0, 0, 0, 0.3) 0%, rgba(0, 0, 0, 0) 62%),
-    radial-gradient(circle at 50% 118%, rgba(var(--ball-hue, 167, 139, 250), 0.5) 0%, rgba(0, 0, 0, 0) 55%);
+    radial-gradient(circle at 68% 82%, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 62%),
+    radial-gradient(circle at 50% 120%, rgba(var(--ball-hue, 167, 139, 250), 0.62) 0%, rgba(0, 0, 0, 0) 58%);
   pointer-events: none;
 }
 /* 虹彩细边（棱镜折射感） */
@@ -825,11 +894,47 @@ async function handle_reset(): Promise<void> {
   transition: transform 0.18s ease-out;
   pointer-events: none;
 }
+/* 窗口高光：球面弧形亮 streak（玻璃球最强识别特征） */
+.ball__shine {
+  position: absolute;
+  top: 11%;
+  left: 15%;
+  width: 48%;
+  height: 26%;
+  border-radius: 50%;
+  background: linear-gradient(120deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0));
+  transform: rotate(-22deg);
+  filter: blur(5px);
+  pointer-events: none;
+}
+/* 图标徽章：内层微玻璃圆盘，形成"壳 / 芯"层次 */
+.ball__badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
 .ball__icon {
   position: relative;
-  width: 20px;
-  height: 20px;
-  fill: rgba(255, 255, 255, 0.92);
+  width: 22px;
+  height: 22px;
+  fill: rgba(255, 255, 255, 0.95);
+}
+/* 地面投影：模糊椭圆，让球"悬浮"而非"贴纸" */
+.ball__ground {
+  width: 100px;
+  height: 16px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0) 70%);
+  filter: blur(4px);
+  pointer-events: none;
 }
 .ball__label {
   position: relative;
@@ -838,13 +943,14 @@ async function handle_reset(): Promise<void> {
   letter-spacing: 0.02em;
 }
 .ball:hover {
-  transform: translateY(-4px) scale(1.06);
-  background: rgba(255, 255, 255, 0.18);
+  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-4px)
+    scale(1.06);
+  background-color: rgba(255, 255, 255, 0.18);
   border-color: rgba(var(--ball-hue, 180, 210, 255), 0.5);
   box-shadow:
-    0 12px 30px rgba(0, 0, 0, 0.4),
-    0 0 22px rgba(var(--ball-hue, 180, 210, 255), 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    0 16px 36px rgba(0, 0, 0, 0.45),
+    0 0 26px rgba(var(--ball-hue, 180, 210, 255), 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
 }
 .ball:hover::after {
   opacity: 0.95;
@@ -861,6 +967,23 @@ async function handle_reset(): Promise<void> {
   margin: 0;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.55);
+}
+/* 特性条：承接下方负空间（均为项目真实主张） */
+.features {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.features li {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 /* ============================ 视图转场（只动 transform/opacity） ============================ */
