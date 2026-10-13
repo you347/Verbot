@@ -3,6 +3,7 @@
  * 依据契约：
  *   - contracts/ws/events.md          —— notification 事件消费方（未读 +1）
  *   - contracts/openapi/java-api.yaml —— 第十节 notification
+ *   - database/schema.sql             —— notifications 表（REST 通知项字段以此为准）
  * 主要责任：
  *   1. 维护通知列表分页与未读计数（顶部角标 + 消息中心共用）；
  *   2. 消费 WebSocket notification 事件，实时插入并累加未读数。
@@ -32,9 +33,7 @@ export const useNotificationStore = defineStore('notification', () => {
 
   /* --------------------------------- getters -------------------------------- */
   const hasUnread = computed(() => unread_count.value > 0)
-  const highPriorityList = computed(() =>
-    notifications.value.filter((item) => item.priority === 'high' && !item.is_read)
-  )
+  const unreadList = computed(() => notifications.value.filter((item) => !item.is_read))
 
   /* --------------------------------- actions -------------------------------- */
 
@@ -66,6 +65,7 @@ export const useNotificationStore = defineStore('notification', () => {
     const target = notifications.value.find((item) => item.id === id)
     if (target && !target.is_read) {
       target.is_read = true
+      target.read_at = new Date().toISOString()
       unread_count.value = Math.max(0, unread_count.value - 1)
     }
   }
@@ -73,25 +73,32 @@ export const useNotificationStore = defineStore('notification', () => {
   /** 标记全部已读 */
   async function markAllRead(): Promise<void> {
     await notificationApi.markAllNotificationsRead()
+    const now = new Date().toISOString()
     for (const item of notifications.value) {
       item.is_read = true
+      item.read_at = item.read_at ?? now
     }
     unread_count.value = 0
   }
 
   /* --------------------------- WebSocket 事件消费 --------------------------- */
 
-  /** 消费 notification 事件：插入列表头部并累加未读（events.md 5.4） */
+  /**
+   * 消费 notification 事件：插入列表头部并累加未读（events.md 5.4）。
+   * 注意：WS 事件字段（notification_type / agent_name / priority）与 REST 通知项
+   * 是**两套字段**，此处归一化为 REST 形状（type / task_id / read_at），
+   * 并丢弃 REST 与 DB 中不存在的 agent_name / priority。
+   */
   function applyNotification(data: NotificationEventData): void {
     notifications.value.unshift({
       id: 0, // 实时通知暂无落库 ID，落库后由 HTTP 拉取覆盖
-      notification_type: data.notification_type,
+      type: data.notification_type,
       agent_id: data.agent_id,
-      agent_name: data.agent_name,
       title: data.title,
       content: data.content,
-      priority: data.priority,
+      task_id: null,
       is_read: false,
+      read_at: null,
       created_at: new Date().toISOString()
     })
     unread_count.value += 1
@@ -107,7 +114,7 @@ export const useNotificationStore = defineStore('notification', () => {
     pushed_count,
     // getters
     hasUnread,
-    highPriorityList,
+    unreadList,
     // actions
     fetchNotifications,
     fetchUnreadCount,

@@ -138,14 +138,17 @@ export function getAgent(agent_id: number): Promise<AgentDetail> {
   return http.get<AgentDetail>(`/api/v1/agents/${agent_id}`)
 }
 
-/** 创建 Agent */
-export function createAgent(payload: AgentCreateRequest): Promise<null> {
-  return http.post<null>('/api/v1/agents', payload)
+/** 创建 Agent（后端返回 AgentDetail，契约 agents create 段） */
+export function createAgent(payload: AgentCreateRequest): Promise<AgentDetail> {
+  return http.post<AgentDetail>('/api/v1/agents', payload)
 }
 
-/** 更新 Agent 配置（部分更新） */
-export function updateAgent(agent_id: number, payload: AgentUpdateRequest): Promise<null> {
-  return http.put<null>(`/api/v1/agents/${agent_id}`, payload)
+/** 更新 Agent 配置（部分更新，后端返回 AgentDetail） */
+export function updateAgent(
+  agent_id: number,
+  payload: AgentUpdateRequest
+): Promise<AgentDetail> {
+  return http.put<AgentDetail>(`/api/v1/agents/${agent_id}`, payload)
 }
 
 /** 删除 Agent（软删除，进入回收站宽限期 2 天） */
@@ -153,9 +156,17 @@ export function deleteAgent(agent_id: number): Promise<AgentDeleteData> {
   return http.delete<AgentDeleteData>(`/api/v1/agents/${agent_id}`)
 }
 
-/** 从回收站恢复 Agent */
-export function restoreAgent(agent_id: number): Promise<null> {
-  return http.post<null>(`/api/v1/agents/${agent_id}/restore`)
+/** 回收站 Agent 摘要（契约 java-api.yaml agentRestore 响应 data：id/name/status/is_deleted/expire_at） */
+export interface AgentRestoreData {
+  id: number
+  name: string
+  status: string
+  is_deleted: boolean
+  expire_at: string | null
+}
+
+export function restoreAgent(agent_id: number): Promise<AgentRestoreData> {
+  return http.put<AgentRestoreData>(`/api/v1/agents/${agent_id}/restore`)
 }
 
 /** 获取回收站 Agent 列表 */

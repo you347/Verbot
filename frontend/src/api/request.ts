@@ -33,7 +33,7 @@ export interface PageQuery {
 }
 
 /**
- * 业务错误码（scaffold_spec 第 4 节，语义已冻结，不得增删语义）
+ * 业务错误码（以 contracts/openapi/java-api.yaml「文档 1.5」为唯一真源）
  */
 export const ErrorCode = {
   SUCCESS: 200,
@@ -43,7 +43,7 @@ export const ErrorCode = {
   UNAUTHORIZED: 40101,
   FORBIDDEN: 40301,
   NOT_FOUND: 40401,
-  AGENT_NOT_FOUND: 40402,
+  USER_NOT_FOUND: 40402,
   ACCOUNT_EXISTS: 40901,
   PHONE_REGISTERED: 40902,
   EMAIL_BOUND: 40903,

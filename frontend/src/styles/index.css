@@ -37,7 +37,7 @@ a {
   display: flex;
   flex-direction: column;
   gap: var(--verbot-space-lg);
-  padding: var(--verbot-space-lg);
+  padding: 22px 26px 34px;
   min-height: 100%;
 }
 
@@ -47,16 +47,24 @@ a {
   justify-content: space-between;
   gap: var(--verbot-space-md);
   flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--verbot-color-border);
 }
 
+/* 标题：与登录页品牌、工作台同一「极光」语言（主题安全：主色 → 青） */
 .verbot-page__title {
   margin: 0;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
+  color: var(--accent);
+  background: linear-gradient(100deg, var(--accent), #7dd3fc 62%, var(--accent));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .verbot-page__subtitle {
-  margin: var(--verbot-space-xs) 0 0;
+  margin: 6px 0 0;
   color: var(--verbot-color-text-secondary);
   font-size: 13px;
 }
@@ -67,13 +75,21 @@ a {
   gap: var(--verbot-space-sm);
 }
 
-/* ---------- 卡片 ---------- */
+/* ---------- 卡片（与登录页 / 工作台同一玻璃语言） ---------- */
 .verbot-card {
-  background: var(--verbot-color-surface);
-  border: 1px solid var(--verbot-color-border);
-  border-radius: var(--verbot-radius-md);
-  box-shadow: var(--verbot-shadow-card);
-  padding: var(--verbot-space-md);
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-highlight);
+  padding: 18px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.verbot-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--glass-border));
 }
 
 /* ---------- 空态 / 占位提示 ---------- */
@@ -81,6 +97,40 @@ a {
   padding: var(--verbot-space-xl) var(--verbot-space-md);
   text-align: center;
   color: var(--verbot-color-text-secondary);
+  font-size: 13px;
+}
+
+/* ---------- 表格：玻璃外框（与卡片同一语言） ---------- */
+.verbot-page .el-table {
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  box-shadow: var(--shadow-lg);
+}
+.verbot-page .el-table th.el-table__cell {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.verbot-page .el-table__empty-block {
+  background: transparent;
+}
+.verbot-page .el-table__empty-text {
+  color: var(--verbot-color-text-secondary);
+  font-size: 13px;
+}
+
+/* ---------- 表单控件统一为胶囊（对标 Copilot 的 chips 观感） ---------- */
+.verbot-page .el-button,
+.verbot-page .el-tag {
+  border-radius: 999px;
+}
+.verbot-page .el-select__wrapper,
+.verbot-page .el-input__wrapper,
+.verbot-page .el-textarea__inner {
+  border-radius: 999px;
+}
+.verbot-page .el-textarea__inner {
+  border-radius: var(--radius-lg);
 }
 
 .verbot-todo {

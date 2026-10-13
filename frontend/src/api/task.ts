@@ -138,29 +138,57 @@ export function getTask(task_id: number): Promise<TaskDetail> {
   return http.get<TaskDetail>(`/api/v1/tasks/${task_id}`)
 }
 
+/**
+ * 任务动作响应 data（执行 / 确认 / 回复共用）。
+ * 契约 java-api.yaml：{ task_id, status, message }（原文标注「推断字段，待联调校对」）。
+ */
+export interface TaskActionData {
+  task_id: number
+  status: string
+  message: string
+}
+
+/** 停止任务响应 data（契约 java-api.yaml taskStop） */
+export interface TaskStopData extends TaskActionData {
+  /** 停止时间，可能为 null */
+  completed_at: string | null
+}
+
+/** 重试任务响应 data（契约 java-api.yaml taskRetry） */
+export interface TaskRetryData extends TaskActionData {
+  /** 当前重试次数 */
+  retry_count: number
+}
+
 /** 启动任务执行（Java 转发 Python 执行） */
-export function executeTask(task_id: number): Promise<null> {
-  return http.post<null>(`/api/v1/tasks/${task_id}/execute`)
+export function executeTask(task_id: number): Promise<TaskActionData> {
+  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/execute`)
 }
 
 /** 确认 / 取消计划（plan 模式） */
-export function confirmTaskPlan(task_id: number, payload: TaskConfirmRequest): Promise<null> {
-  return http.post<null>(`/api/v1/tasks/${task_id}/confirm`, payload)
+export function confirmTaskPlan(
+  task_id: number,
+  payload: TaskConfirmRequest
+): Promise<TaskActionData> {
+  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/confirm`, payload)
 }
 
 /** 停止任务 */
-export function stopTask(task_id: number): Promise<null> {
-  return http.post<null>(`/api/v1/tasks/${task_id}/stop`)
+export function stopTask(task_id: number): Promise<TaskStopData> {
+  return http.post<TaskStopData>(`/api/v1/tasks/${task_id}/stop`)
 }
 
 /** 重试任务 */
-export function retryTask(task_id: number): Promise<null> {
-  return http.post<null>(`/api/v1/tasks/${task_id}/retry`)
+export function retryTask(task_id: number): Promise<TaskRetryData> {
+  return http.post<TaskRetryData>(`/api/v1/tasks/${task_id}/retry`)
 }
 
 /** 提交用户输入回复（Agent 等待输入时） */
-export function submitTaskInput(task_id: number, payload: TaskInputRequest): Promise<null> {
-  return http.post<null>(`/api/v1/tasks/${task_id}/input`, payload)
+export function submitTaskInput(
+  task_id: number,
+  payload: TaskInputRequest
+): Promise<TaskActionData> {
+  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/input`, payload)
 }
 
 /* -------------------------------------------------------------------------- */

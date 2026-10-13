@@ -39,10 +39,12 @@ export interface OutputListQuery extends PageQuery {
 
 /**
  * PUT /api/v1/outputs/{output_id} 请求体。
- * TODO(联调核对)：契约未给出可更新字段定义，暂按 file_name 声明，待补。
+ * 契约未给出明细；按 DB `outputs` 表可写列（file_name、tags）声明（tags 为 JSON 字符串数组）。
  */
 export interface OutputUpdateRequest {
   file_name?: string
+  /** 自定义标签数组（DB outputs.tags，JSON 数组） */
+  tags?: string[]
 }
 
 /** 获取产出文件列表 */
@@ -75,8 +77,8 @@ export function deleteOutput(output_id: number): Promise<null> {
 /** 记忆分类（全局长期记忆） */
 export type MemoryCategory = 'preference' | 'personal_info' | 'habit' | 'special_memory'
 
-/** 记忆来源：manual（用户手动）/ ai_extracted（AI 提取） */
-export type MemorySource = 'manual' | 'ai_extracted' | string
+/** 记忆来源：manual（用户手动）/ ai_extracted（AI 提取）/ ai_auto（Agent 私有记忆自动写入，DB 默认值） */
+export type MemorySource = 'manual' | 'ai_extracted' | 'ai_auto' | string
 
 /** 全局长期记忆项 */
 export interface GlobalMemoryItem {
@@ -93,9 +95,9 @@ export interface GlobalMemoryCreateRequest {
   content: string
 }
 
-/** 修改全局记忆请求体 */
+/** 修改全局记忆请求体（契约 PUT /memories/global/{memory_id}：content 必填） */
 export interface GlobalMemoryUpdateRequest {
-  content?: string
+  content: string
 }
 
 /** GET /api/v1/memories/global 查询参数 */
@@ -113,6 +115,8 @@ export interface AgentPrivateMemoryItem {
   category?: string
   content: string
   source?: MemorySource
+  /** 有效期类型（契约 java-api.yaml 私有记忆项 + schema.sql agent_memories.expiry_type） */
+  expiry_type?: 'permanent' | 'temporary' | string
   created_at: string
 }
 

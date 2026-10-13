@@ -13,20 +13,24 @@ import { http, type PageQuery, type PageResult } from './request'
 export type NotificationPriority = 'high' | 'normal' | 'low' | string
 
 /**
- * 通知列表项。
- * TODO(联调核对)：java-api.yaml 对 `GET /api/v1/notifications` 响应 data 标注「列表项字段未定义」，
- * 此处字段按 WebSocket notification 事件（events.md 5.4）与已读标记接口推导，待契约补齐后回填。
+ * 通知列表项（REST）。
+ * 字段以 DB `notifications` 表（database/schema.sql）与 java-api.yaml 为准：
+ *   type / agent_id / title / content / task_id / is_read / read_at / created_at。
+ * 注意：WebSocket notification 事件（events.md 5.4）是**另一套字段**
+ *   （notification_type / agent_name / priority），在 stores/notification.ts 归一化到此形状。
  */
 export interface NotificationItem {
   id: number
-  /** agent_error / task_done / waiting_input */
-  notification_type: string
+  /** agent_error / task_done / waiting_input（DB 列名即 type） */
+  type: string
   agent_id: number | null
-  agent_name: string | null
   title: string
   content: string
-  priority: NotificationPriority
+  /** 关联任务（DB notifications.task_id） */
+  task_id: number | null
   is_read: boolean
+  /** 已读时间（DB notifications.read_at），未读为 null */
+  read_at: string | null
   created_at: string
 }
 

@@ -21,11 +21,14 @@ import { ErrorCode, clearToken, getToken } from './request'
 /** 音频格式（与 ai-python AudioFormat 对齐） */
 export type VoiceAudioFormat = 'pcm' | 'mp3' | 'wav' | 'opus'
 
-/** 语音识别入参（与 ai-python VoiceAsrRequest 逐字对齐） */
+/**
+ * 语音识别入参（与 ai-python VoiceAsrRequest 对齐）。
+ * audio_format / sample_rate 在契约 python-voice.yaml 中为**可选且带默认值**（pcm / 16000），故此处可选。
+ */
 export interface VoiceAsrRequest {
   audio_base64: string
-  audio_format: VoiceAudioFormat
-  sample_rate: number
+  audio_format?: VoiceAudioFormat
+  sample_rate?: number
   language?: string | null
   session_id?: string | null
 }

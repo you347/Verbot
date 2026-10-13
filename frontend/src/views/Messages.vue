@@ -86,12 +86,12 @@ async function handle_mark_all_read(): Promise<void> {
           >
             <div class="messages__notice-head">
               <span class="messages__notice-title">{{ item.title }}</span>
-              <el-tag size="small" effect="plain">{{ item.notification_type }}</el-tag>
+              <el-tag size="small" effect="plain">{{ item.type }}</el-tag>
             </div>
             <p class="messages__notice-content">{{ item.content }}</p>
             <div class="messages__notice-foot">
               <span class="messages__notice-meta">
-                {{ item.agent_name || '系统' }} · {{ item.created_at }}
+                {{ item.created_at }}
               </span>
               <el-button
                 v-if="!item.is_read"

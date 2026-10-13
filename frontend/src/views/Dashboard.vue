@@ -12,7 +12,7 @@
  *   4. 底部输入条：等待输入任务直接回复（POST /tasks/{id}/input）；否则以「创建任务」方式提交
  *      （会话内追问暂无对应接口，绝不臆造）。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import WorkbenchSidebar from '@/components/workbench/WorkbenchSidebar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
@@ -31,11 +31,13 @@ import type {
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
 import { listAgentMemories, listGlobalMemories } from '@/api/resource'
 
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
 const auth = useAuthStore()
+const ui = useUiStore()
 
 /* --------------------------------- 页面状态 -------------------------------- */
 /** 当前选中任务 ID */
@@ -54,6 +56,18 @@ const memory = ref<{ global_long: number | null; private_long: number | null }>(
 const composer_agent_id = ref<number | null>(null)
 const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
+/** 输入条文本（可被首页建议 chips 预填） */
+const composer_text = ref('')
+
+/** 空态建议 chips：与 P1 真实 Skill 对应，不臆造能力 */
+const starter_chips = [
+  '读一下工作区里的文件',
+  '在工作区里搜索一份文件',
+  '看一下当前的系统资源占用',
+  '把结果写成一份报告',
+  '搜索今天的 AI 新闻',
+  '抓取某个网页的内容'
+]
 
 /* -------------------------------- 数据派生 -------------------------------- */
 
@@ -87,6 +101,8 @@ const background_tasks = computed<WorkbenchBackgroundTask[]>(() =>
 
 /** 中栏任务头（真实：TaskDetail + AgentDetail） */
 const header = computed<WorkbenchTaskHeader | null>(() => {
+  // 未选中任务 → 空态英雄区（不展示会话头）
+  if (selected_task_id.value == null) return null
   const task = task_store.current_task
   if (!task) return null
   const agent = agent_store.current_agent
@@ -206,7 +222,9 @@ const memory_quadrants = computed<WorkbenchMemoryQuadrant[]>(() => [
 const agent_options = computed(() => agent_store.agents.map((a) => ({ id: a.id, name: a.name })))
 
 /** 当前任务是否等待用户输入（决定输入条提交语义） */
-const waiting_input = computed(() => task_store.current_task?.status === 'waiting_input')
+const waiting_input = computed(
+  () => selected_task_id.value != null && task_store.current_task?.status === 'waiting_input'
+)
 
 /** 输入条提交语义提示（明确告知提交方式，不臆造会话内追问接口） */
 const composer_hint = computed(() => {
@@ -225,6 +243,21 @@ onMounted(() => {
   void load_all()
 })
 
+/** 「+ 新建任务」：清空选择回到空态英雄区（由 ui.store 开关驱动，与侧栏解耦） */
+function start_new_task(): void {
+  selected_task_id.value = null
+  composer_text.value = ''
+}
+watch(
+  () => ui.new_task_open,
+  (open) => {
+    if (open) {
+      start_new_task()
+      ui.closeNewTask()
+    }
+  }
+)
+
 /** 首次加载：任务列表 + Agent 列表 + 实时状态 + 全局记忆计数 并行拉取 */
 async function load_all(): Promise<void> {
   error_message.value = ''
@@ -239,8 +272,9 @@ async function load_all(): Promise<void> {
     const reason: unknown = failed.reason
     error_message.value = reason instanceof Error ? reason.message : '加载工作台数据失败'
   }
-  if (selected_task_id.value == null && task_store.tasks.length) {
-    await select_task(task_store.tasks[0].id)
+  // 不自动选中历史任务：首屏停留「空态英雄区」，由用户点选对话 / 新建任务进入会话态
+  if (composer_agent_id.value == null && agent_store.agents.length === 1) {
+    composer_agent_id.value = agent_store.agents[0].id
   }
 }
 
@@ -347,26 +381,58 @@ async function handle_submit(text: string): Promise<void> {
         <button class="btn btn-ghost btn-sm" @click="load_all()">重试</button>
       </div>
 
-      <ConversationPanel
-        :header="header"
-        :messages="messages"
-        :steps="steps"
-        :live_step_order="live.order"
-        :live_progress="live.progress"
-      />
+      <!-- 空态：Copilot 式居中英雄区（问候 + 输入卡 + 建议 chips + 极光光晕） -->
+      <div v-if="!header" class="hero">
+        <span class="hero__glow" aria-hidden="true" />
+        <h2 class="hero__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h2>
+        <p class="hero__sub">用自然语言描述任务，或从下面选一个开始。</p>
 
-      <ComposerBar
-        v-model:agent_id="composer_agent_id"
-        v-model:workspace_path="composer_workspace"
-        v-model:mode="composer_mode"
-        :agents="agent_options"
-        :attachments="task_store.current_task?.attachments ?? []"
-        :disabled="composer_disabled"
-        :submitting="submitting"
-        :hint="composer_hint"
-        :submit_label="composer_submit_label"
-        @submit="handle_submit"
-      />
+        <div class="hero__composer">
+          <ComposerBar
+            v-model:agent_id="composer_agent_id"
+            v-model:workspace_path="composer_workspace"
+            v-model:mode="composer_mode"
+            v-model:text="composer_text"
+            :agents="agent_options"
+            :attachments="[]"
+            :disabled="composer_disabled"
+            :submitting="submitting"
+            :hint="composer_hint"
+            :submit_label="'创建任务'"
+            @submit="handle_submit"
+          />
+        </div>
+
+        <ul class="hero__chips">
+          <li v-for="c in starter_chips" :key="c">
+            <button type="button" @click="composer_text = c">{{ c }}</button>
+          </li>
+        </ul>
+      </div>
+
+      <template v-else>
+        <ConversationPanel
+          :header="header"
+          :messages="messages"
+          :steps="steps"
+          :live_step_order="live.order"
+          :live_progress="live.progress"
+        />
+
+        <ComposerBar
+          v-model:agent_id="composer_agent_id"
+          v-model:workspace_path="composer_workspace"
+          v-model:mode="composer_mode"
+          v-model:text="composer_text"
+          :agents="agent_options"
+          :attachments="task_store.current_task?.attachments ?? []"
+          :disabled="composer_disabled"
+          :submitting="submitting"
+          :hint="composer_hint"
+          :submit_label="composer_submit_label"
+          @submit="handle_submit"
+        />
+      </template>
     </div>
 
     <TaskTrackerPanel
@@ -406,5 +472,85 @@ async function handle_submit(text: string): Promise<void> {
   background: var(--st-error-tint);
   color: var(--st-error);
   font-size: 12px;
+}
+
+/* ======================= 空态英雄区（Copilot 骨架 + Gemini 光晕） ======================= */
+.hero {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 32px 48px;
+  overflow: auto;
+}
+.hero__glow {
+  position: absolute;
+  top: 40%;
+  left: 50%;
+  width: 640px;
+  height: 320px;
+  max-width: 90vw;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--accent) 26%, transparent) 0%,
+    transparent 68%
+  );
+  filter: blur(28px);
+}
+.hero__title {
+  position: relative;
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--text-1);
+  text-align: center;
+}
+.hero__sub {
+  position: relative;
+  margin: -8px 0 6px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.hero__composer {
+  position: relative;
+  width: min(720px, 100%);
+}
+.hero__composer :deep(.composer) {
+  border-top: none;
+  padding: 0;
+}
+.hero__composer :deep(.composer__box) {
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+}
+.hero__chips {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  max-width: 720px;
+}
+.hero__chips button {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.hero__chips button:hover {
+  color: var(--text-1);
+  border-color: var(--accent);
+  background: var(--accent-tint);
 }
 </style>

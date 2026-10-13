@@ -33,8 +33,8 @@ const emit = defineEmits<{ submit: [text: string] }>()
 const agent_id = defineModel<number | null>('agent_id', { default: null })
 const workspace_path = defineModel<string>('workspace_path', { default: '' })
 const mode = defineModel<'plan' | 'goal'>('mode', { default: 'plan' })
-
-const text = ref('')
+/** 输入文本（可被父级预填，如首页建议 chips） */
+const text = defineModel<string>('text', { default: '' })
 
 /** 附件展示名（真实路径优先，退化为附件 ID） */
 function attachment_label(item: Attachment): string {
