@@ -11,7 +11,10 @@ Python → Java 回调客户端：把 Agent 运行时产生的业务数据经
   - ``POST /api/v1/callback/conversations``           写 conversation_logs
   - ``POST /api/v1/callback/outputs``                 写 outputs
   - ``POST /api/v1/callback/notifications``           写 notifications
-  - ``POST /api/v1/callback/memories``                写 global_memories
+  - ``POST  /api/v1/callback/memories``                写 global_memories
+  - ``POST  /api/v1/callback/messages``                写 agent_messages（M1-D 新增）
+  - ``POST  /api/v1/callback/reports``                 写 work_reports（M1-F 新增）
+  - ``POST  /api/v1/callback/usage``                   写 llm_usage（M1-G 新增）
   - securityScheme ``internalKey``：请求头 ``X-Internal-Key``
 - ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写）/§8（D1 内部回调）、
   ``doc/安全沙箱设计.md`` §五（密钥只从环境变量读）与 §八（日志不打印密钥明文）
@@ -23,9 +26,10 @@ services 层；由 ``app/core/orchestrator.py`` 与 ``app/safety/sandbox_guard.p
 实现状态
 --------
 本客户端为**真实实现**（httpx 直连 Java）：
-- 六个回调均已 **强类型化**（模型见 ``app/schemas/callback.py``）；``tasks/status`` 与
+- 已定义回调均已 **强类型化**（模型见 ``app/schemas/callback.py``）；``tasks/status`` 与
   ``tasks/steps`` 的请求体已由 G0-3 在 java-api.yaml 补齐，对应
   ``CallbackTaskStatusRequest`` / ``CallbackTaskStepRequest``；
+  M1-D 新增 ``messages``（``CallbackMessageRequest`` → ``agent_messages``）；
 - 可靠性：``_request`` 内置**有限次指数退避重试**（默认 3 次），失败打结构化日志
   （回调类型 / task_id / 状态码），**最终失败仍抛 ``ApiError``**，调用方可决定是否补偿。
 - 按 D38 / P1落地设计 §4.1，P1 **不做**失败队列持久化、不引入 Redis Stream 或重量级
@@ -42,10 +46,13 @@ from app.core.config import settings
 from app.schemas.callback import (
     CallbackConversationRequest,
     CallbackMemoryRequest,
+    CallbackMessageRequest,
     CallbackNotificationRequest,
     CallbackOutputRequest,
+    CallbackReportRequest,
     CallbackTaskStatusRequest,
     CallbackTaskStepRequest,
+    CallbackUsageRequest,
 )
 from app.schemas.common import ApiError, ErrorCode
 
@@ -226,6 +233,48 @@ class JavaCallbackClient:
         body = _dump(payload)
         return await self._request(
             "POST", f"{CALLBACK_PREFIX}/memories", json_body=body, op="memories"
+        )
+
+    async def report_message(
+        self,
+        payload: CallbackMessageRequest | dict[str, Any],
+    ) -> dict[str, Any]:
+        """回调通信审计消息 → agent_messages（M1-D，java-api.yaml#CallbackMessageRequest）。
+
+        入参按契约 ``CallbackMessageRequest``（``message_type`` 必填）；
+        也可直接传入 ``AgentMessage.to_callback_payload()`` 的结果（dict）。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/messages", json_body=body, op="messages"
+        )
+
+    async def report_work_report(
+        self,
+        payload: CallbackReportRequest | dict[str, Any],
+    ) -> dict[str, Any]:
+        """回调结构化工作报告 → work_reports（M1-F，java-api.yaml#CallbackReportRequest）。
+
+        业务 Agent 完成并提交结构化报告时调用；报告含交付物/结论/证据/未决问题等，
+        由 Java 落 ``work_reports``（业务表只有 Java 能写）。**证据来源必须保留**。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/reports", json_body=body, op="reports"
+        )
+
+    async def report_usage(
+        self,
+        payload: CallbackUsageRequest | dict[str, Any],
+    ) -> dict[str, Any]:
+        """回调成本统计 → llm_usage（M1-G，java-api.yaml#CallbackUsageRequest）。
+
+        采集 LLM / 通信 / 缓存用量后回调落库。**模型未提供 usage 时 ``is_estimated`` 必须
+        为 ``True``，不得伪装为实测**（M1-G 已知陷阱①）——由调用方在载荷中如实设置。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST", f"{CALLBACK_PREFIX}/usage", json_body=body, op="usage"
         )
 
     # ---------------- 任务状态 / 步骤回调（强类型，G0-3 契约已补齐） ----------------

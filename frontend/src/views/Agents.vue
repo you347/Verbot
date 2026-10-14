@@ -17,9 +17,12 @@ import AgentCard from '@/components/AgentCard.vue'
 import { useAgentStore } from '@/stores/agent'
 import { listApiKeys, type ApiKey } from '@/api/auth'
 import {
+  draftAgent,
   getAgent,
   type AgentCreateRequest,
   type AgentDetail,
+  type AgentDraftData,
+  type AgentDraftDefinition,
   type AgentRealtimeStatus
 } from '@/api/agent'
 import { listTasks } from '@/api/task'
@@ -54,6 +57,20 @@ const dialog_visible = ref(false)
 const editing_id = ref<number | null>(null)
 const submitting = ref(false)
 
+/* --- 自然语言生成草稿（M1-B，仅新建时使用） --- */
+/** 自然语言描述输入 */
+const draft_description = ref('')
+/** 草稿生成中 */
+const drafting = ref(false)
+/** 草稿结果（含 fallback 标记） */
+const draft_result = ref<AgentDraftData | null>(null)
+/** 草稿生成失败信息（页内可见，不静默） */
+const draft_error = ref('')
+/** 能力契约 JSON 文本（来自草稿 io_schema，可编辑/清空） */
+const capability_contract_text = ref('')
+/** 通信权限 JSON 文本（来自草稿 comm_permissions，可编辑/清空） */
+const comm_permissions_text = ref('')
+
 const form = reactive<AgentCreateRequest>({
   name: '',
   role_description: '',
@@ -64,7 +81,8 @@ const form = reactive<AgentCreateRequest>({
   memory_enabled: true,
   temperature: 0.7,
   workspace_path: '',
-  skill_ids: []
+  skill_ids: [],
+  capability_tags: []
 })
 
 /* -------------------------------------------------------------------------- */
@@ -233,12 +251,24 @@ function reset_form(): void {
   form.temperature = 0.7
   form.workspace_path = ''
   form.skill_ids = []
+  form.capability_tags = []
 }
 
-/** 打开「创建 Agent」弹窗 */
+/** 重置「自然语言生成草稿」相关状态 */
+function reset_draft_state(): void {
+  draft_description.value = ''
+  drafting.value = false
+  draft_result.value = null
+  draft_error.value = ''
+  capability_contract_text.value = ''
+  comm_permissions_text.value = ''
+}
+
+/** 打开「创建 Agent」弹窗（从自然语言草稿开始） */
 function open_create(): void {
   editing_id.value = null
   reset_form()
+  reset_draft_state()
   dialog_visible.value = true
 }
 
@@ -265,9 +295,88 @@ async function open_detail(agent_id: number): Promise<void> {
     form.temperature = detail.temperature
     form.workspace_path = detail.workspace_path
     form.skill_ids = detail.skills.map((skill) => skill.id)
+    form.capability_tags = detail.capability_tags ?? []
+    capability_contract_text.value = detail.capability_contract
+      ? JSON.stringify(detail.capability_contract, null, 2)
+      : ''
+    comm_permissions_text.value = detail.comm_permissions
+      ? JSON.stringify(detail.comm_permissions, null, 2)
+      : ''
+    draft_result.value = null
     dialog_visible.value = true
   } catch {
     // 40401/40402 等由 request.ts 统一提示
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 自然语言草稿（M1-B：预览 → 编辑 → 保存，不强制接受 LLM 结果）             */
+/* -------------------------------------------------------------------------- */
+
+/** 调用草稿接口；成功后把结构化定义回填表单，用户可自由编辑或忽略 */
+async function handle_generate_draft(): Promise<void> {
+  const description = draft_description.value.trim()
+  if (!description) {
+    ElMessage.warning('请先输入对 Agent 的自然语言描述')
+    return
+  }
+  drafting.value = true
+  draft_error.value = ''
+  try {
+    const data = await draftAgent({ description })
+    draft_result.value = data
+    apply_draft(data.draft)
+    if (data.fallback) {
+      ElMessage.warning('LLM 未返回稳定结果，已生成兜底草稿，请核对并编辑后再保存')
+    } else {
+      ElMessage.success('已生成结构化定义草稿，请预览并编辑后保存')
+    }
+  } catch (error) {
+    draft_error.value = error instanceof Error ? error.message : '生成草稿失败'
+  } finally {
+    drafting.value = false
+  }
+}
+
+/** 「跳过」：不使用草稿，直接手动填写（不强制接受 LLM 结果） */
+function handle_skip_draft(): void {
+  reset_draft_state()
+}
+
+/** 把草稿结构化定义回填到可编辑表单（持久化字段 + 能力契约/通信权限 JSON） */
+function apply_draft(draft: AgentDraftDefinition): void {
+  if (draft.name) form.name = draft.name
+  if (draft.duty) form.role_description = draft.duty
+  form.capability_tags = Array.isArray(draft.capabilities) ? [...draft.capabilities] : []
+  if (draft.memory_scope) form.memory_enabled = draft.memory_scope !== 'none'
+  capability_contract_text.value = draft.io_schema
+    ? JSON.stringify(draft.io_schema, null, 2)
+    : ''
+  comm_permissions_text.value =
+    draft.comm_permissions && Object.keys(draft.comm_permissions).length
+      ? JSON.stringify(draft.comm_permissions, null, 2)
+      : ''
+}
+
+/** 解析可选的 JSON 对象文本；空文本视为「不设置」，非法则提示并返回 ok=false */
+function parse_json_object(
+  text: string,
+  label: string
+): { ok: boolean; value?: Record<string, unknown> } {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return { ok: true }
+  }
+  try {
+    const value = JSON.parse(trimmed)
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return { ok: true, value: value as Record<string, unknown> }
+    }
+    ElMessage.warning(`${label}需为 JSON 对象`)
+    return { ok: false }
+  } catch {
+    ElMessage.warning(`${label}不是合法 JSON`)
+    return { ok: false }
   }
 }
 
@@ -276,13 +385,33 @@ async function handle_submit(): Promise<void> {
     ElMessage.warning('名称、职能描述、系统提示词、API Key 为必填项')
     return
   }
+  const contract = parse_json_object(capability_contract_text.value, '能力契约')
+  if (!contract.ok) return
+  const permissions = parse_json_object(comm_permissions_text.value, '通信权限')
+  if (!permissions.ok) return
+
+  const payload: AgentCreateRequest = { ...form }
+  if (contract.value) {
+    payload.capability_contract = contract.value
+  } else {
+    delete payload.capability_contract
+  }
+  if (permissions.value) {
+    payload.comm_permissions = permissions.value
+  } else {
+    delete payload.comm_permissions
+  }
+  if (!payload.capability_tags || payload.capability_tags.length === 0) {
+    delete payload.capability_tags
+  }
+
   submitting.value = true
   try {
     if (editing_id.value === null) {
-      await agent_store.createAgent({ ...form })
+      await agent_store.createAgent(payload)
       ElMessage.success('Agent 已创建')
     } else {
-      await agent_store.updateAgent(editing_id.value, { ...form })
+      await agent_store.updateAgent(editing_id.value, payload)
       ElMessage.success('Agent 已更新（运行中需重启生效）')
     }
     dialog_visible.value = false
@@ -394,6 +523,55 @@ async function handle_remove(): Promise<void> {
       :title="editing_id === null ? '创建 Agent' : 'Agent 详情 / 配置'"
       width="560px"
     >
+      <div v-if="editing_id === null" class="agents-page__draft">
+        <el-form-item label="自然语言描述（一句话说明你想要的 Agent）">
+          <el-input
+            v-model="draft_description"
+            type="textarea"
+            :rows="3"
+            placeholder="例如：帮我做一个财务分析助手，读取财报并输出关键指标与结论"
+          />
+        </el-form-item>
+        <div class="agents-page__draft-actions">
+          <button
+            class="btn btn-primary btn-sm"
+            type="button"
+            :disabled="drafting"
+            @click="handle_generate_draft"
+          >
+            {{ drafting ? '生成中…' : '生成草稿' }}
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" @click="handle_skip_draft">
+            跳过，手动填写
+          </button>
+          <span class="agents-page__draft-hint">
+            草稿仅作建议，可自由编辑或忽略（不强制接受 LLM 结果）
+          </span>
+        </div>
+        <el-alert
+          v-if="draft_error"
+          type="error"
+          :closable="false"
+          :title="`生成草稿失败：${draft_error}`"
+        />
+        <div v-if="draft_result" class="agents-page__draft-preview">
+          <div class="agents-page__draft-preview-head">
+            <span>结构化定义草稿</span>
+            <span class="chip">{{ draft_result.fallback ? '兜底草稿' : 'LLM 生成' }}</span>
+          </div>
+          <ul class="agents-page__draft-list">
+            <li><b>职责边界：</b>{{ draft_result.draft.boundaries.join('；') || '—' }}</li>
+            <li><b>建议工具/Skill：</b>{{ draft_result.draft.tools.join('、') || '—' }}</li>
+            <li><b>记忆范围：</b>{{ draft_result.draft.memory_scope || '—' }}</li>
+            <li><b>完成条件：</b>{{ draft_result.draft.done_conditions.join('；') || '—' }}</li>
+            <li><b>错误策略：</b>{{ draft_result.draft.error_policy || '—' }}</li>
+          </ul>
+          <p class="agents-page__draft-hint">
+            输入/输出 Schema 已填入下方「能力契约」，能力标签已填入「能力标签」，均可编辑或清空。
+          </p>
+        </div>
+      </div>
+
       <el-form label-position="top">
         <el-form-item label="名称（同一用户下唯一）">
           <el-input v-model="form.name" placeholder="如：财务分析助手" />
@@ -426,6 +604,33 @@ async function handle_remove(): Promise<void> {
               :value="option.value"
             />
           </el-select>
+        </el-form-item>
+        <el-form-item label="能力标签（capability_tags）">
+          <el-select
+            v-model="form.capability_tags"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            placeholder="来自草稿或手动输入"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="能力契约 · 输入/输出 JSON Schema（capability_contract）">
+          <el-input
+            v-model="capability_contract_text"
+            type="textarea"
+            :rows="4"
+            placeholder='如 {"input":{...},"output":{...}}；留空则不设置'
+          />
+        </el-form-item>
+        <el-form-item label="通信权限（comm_permissions）">
+          <el-input
+            v-model="comm_permissions_text"
+            type="textarea"
+            :rows="2"
+            placeholder='如 {"can_request":[],"can_be_requested_by":[]}；留空则不设置'
+          />
         </el-form-item>
         <el-form-item label="工作区路径">
           <el-input v-model="form.workspace_path" placeholder="Agent 可访问的工作区绝对路径" />
@@ -592,6 +797,54 @@ async function handle_remove(): Promise<void> {
 .agents-page__danger {
   color: var(--st-error);
   border-color: var(--st-error);
+}
+
+.agents-page__draft {
+  margin-bottom: var(--verbot-space-md);
+  padding: var(--verbot-space-md);
+  border: 1px dashed var(--border-2, var(--border-1, #dcdfe6));
+  border-radius: var(--verbot-radius-md, 8px);
+  background: var(--bg-2, transparent);
+}
+
+.agents-page__draft-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--verbot-space-sm);
+  flex-wrap: wrap;
+  margin-bottom: var(--verbot-space-sm);
+}
+
+.agents-page__draft-hint {
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.agents-page__draft-preview {
+  margin-top: var(--verbot-space-sm);
+  padding: var(--verbot-space-sm) var(--verbot-space-md);
+  border-radius: var(--verbot-radius-md, 8px);
+  background: var(--bg-3, transparent);
+}
+
+.agents-page__draft-preview-head {
+  display: flex;
+  align-items: center;
+  gap: var(--verbot-space-sm);
+  margin-bottom: 6px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.agents-page__draft-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.agents-page__draft-list li {
+  line-height: 1.7;
 }
 
 @media (max-width: 720px) {

@@ -4,6 +4,7 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 更新 Agent 请求体，对应 {@code java-api.yaml#AgentUpdateRequest}。
@@ -35,6 +36,18 @@ public class AgentUpdateRequest {
     private String workspacePath;
 
     private List<Long> skillIds;
+
+    /** 能力契约：输入/输出 JSON Schema（可选，object，部分更新）。 */
+    private Map<String, Object> capabilityContract;
+
+    /** 能力标签（可选，string 数组，部分更新）。 */
+    private List<String> capabilityTags;
+
+    /** 可提供的信息类型（可选，string 数组，部分更新）。 */
+    private List<String> infoTypes;
+
+    /** 通信权限策略（可选，object，部分更新）。 */
+    private Map<String, Object> commPermissions;
 
     public String getName() {
         return name;
@@ -114,5 +127,37 @@ public class AgentUpdateRequest {
 
     public void setSkillIds(List<Long> skillIds) {
         this.skillIds = skillIds;
+    }
+
+    public Map<String, Object> getCapabilityContract() {
+        return capabilityContract;
+    }
+
+    public void setCapabilityContract(Map<String, Object> capabilityContract) {
+        this.capabilityContract = capabilityContract;
+    }
+
+    public List<String> getCapabilityTags() {
+        return capabilityTags;
+    }
+
+    public void setCapabilityTags(List<String> capabilityTags) {
+        this.capabilityTags = capabilityTags;
+    }
+
+    public List<String> getInfoTypes() {
+        return infoTypes;
+    }
+
+    public void setInfoTypes(List<String> infoTypes) {
+        this.infoTypes = infoTypes;
+    }
+
+    public Map<String, Object> getCommPermissions() {
+        return commPermissions;
+    }
+
+    public void setCommPermissions(Map<String, Object> commPermissions) {
+        this.commPermissions = commPermissions;
     }
 }

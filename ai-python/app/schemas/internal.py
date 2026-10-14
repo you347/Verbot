@@ -20,7 +20,7 @@ Java → Python 内部接口的请求/响应模型（入参侧）。
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -64,6 +64,24 @@ class AgentConfig(BaseModel):
     temperature: float = Field(default=0.7, description="LLM 温度")
     workspace_path: Optional[str] = Field(default=None, description="工作区路径（文件操作白名单）")
     status: Optional[str] = Field(default=None, description="Agent 持久状态")
+    # M1-A 注册表能力契约（新增可选字段，向后兼容）。
+    # 说明：Java 侧 agent_configs 的 JSON 列（capability_contract/capability_tags/info_types/
+    # comm_permissions）以**原始 JSON 文本**下发，故此处一律用 str 承载、不做强类型化
+    # （任务书 M1-A 已知陷阱①：能力契约是 JSON Schema 字符串，勿强类型化过度）。
+    # 信息类型（info_types）供通信中心做候选筛选，避免每次通信读全量角色提示词（陷阱②）。
+    workspace_id: Optional[int] = Field(default=None, description="工作区 ID（M1 单工作区，暂可空）")
+    capability_contract: Optional[str] = Field(
+        default=None, description="能力契约：输入/输出 JSON Schema（原始 JSON 文本）"
+    )
+    capability_tags: Optional[str] = Field(
+        default=None, description="能力标签数组（原始 JSON 数组文本）"
+    )
+    info_types: Optional[str] = Field(
+        default=None, description="可提供的信息类型数组（原始 JSON 数组文本，用于候选筛选）"
+    )
+    comm_permissions: Optional[str] = Field(
+        default=None, description="通信权限策略（原始 JSON 文本）"
+    )
     skills: list[SkillRef] = Field(default_factory=list, description="绑定的 Skill 列表")
     # Java 在下发 Agent 配置时一并下发解密后的模型密钥（doc/电子规划/p1/P1落地设计.md §7.2）。
     # 用 SecretStr 承载：序列化与 repr 自动遮蔽，不落盘、不回显、不写日志。
@@ -102,11 +120,98 @@ class TaskInputRequest(BaseModel):
     input_type: InputType = Field(description="输入方式：text/voice")
 
 
+class AgentStartRequest(BaseModel):
+    """启动 Agent 请求体 —— python-internal.yaml#AgentStartRequest（文档 12.3）。
+
+    Java 在请求体内一次性下发 ``user_id`` / ``agent_config`` / 解密后的 ``api_key``。
+    M1-H 阻塞 C 修复：本请求体此前被路由忽略，导致 ``WorkspaceRegistry`` 未填充；
+    现据 ``agent_config.workspace_id`` 在启动时登记工作区，使跨工作区隔离运行期生效。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
+    agent_config: AgentConfig = Field(description="Agent 完整配置（含 workspace_id）")
+    api_key: Optional[SecretStr] = Field(
+        default=None, description="解密后的模型密钥（SecretStr，自动遮蔽）"
+    )
+
+
+class SubtaskDescriptor(BaseModel):
+    """子任务描述符（M1-E）—— Java 已在 ``tasks`` 表建行后按此下发。
+
+    业务表只有 Java 能写（ADR §5）：子任务行（``parent_task_id`` 非空）由 Java 创建，
+    Python 仅接收 ``task_id`` 执行并经回调更新状态。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_id: int = Field(description="子任务在 tasks 表中的主键（由 Java 分配）")
+    agent_id: int = Field(description="执行该子任务的 Agent ID")
+    description: str = Field(default="", description="子任务描述")
+    parent_task_id: Optional[int] = Field(default=None, description="父任务 ID")
+    depends_on: list[int] = Field(default_factory=list, description="依赖的子任务 ID 列表")
+    workspace_id: Optional[int] = Field(default=None, description="工作区 ID")
+    command_mode: CommandMode = Field(default="goal", description="命令模式：plan/goal")
+
+
+class SupervisorTaskRequest(BaseModel):
+    """多 Agent 编排请求（M1-E）—— Java → Python 内部端点。
+
+    触发 ``orchestrator.run_supervisor_task``：调度器排程 → 参数化 worker 并行 → 管理者汇总。
+    子任务行已由 Java 落库（``parent_task_id`` 非空），故此处仅下发其在 ``tasks`` 中的 ``task_id``。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    parent_task_id: int = Field(description="父任务 ID（tasks.id）")
+    user_id: int = Field(description="用户 ID（Python 信任 Java）")
+    workspace_path: str = Field(default="", description="工作区路径")
+    command_mode: CommandMode = Field(default="goal", description="命令模式：plan/goal")
+    subtasks: list[SubtaskDescriptor] = Field(default_factory=list, description="子任务描述符")
+    agent_configs: list[AgentConfig] = Field(
+        default_factory=list, description="各子任务执行 Agent 的完整配置（含 api_key）"
+    )
+    report_status: bool = Field(default=True, description="是否回调 Java 更新子任务状态")
+
+
+class CommMessageRequest(BaseModel):
+    """通信中心请求（M1-D）—— Java → Python 内部端点。
+
+    触发 ``CommunicationHub.send`` 的 8 步流程：
+    ``权限 → 共享记忆命中 → 去重/复用 → 规则放行｜转管理者 → 转发 → Schema 校验 →
+    通信日志 → 按需回写共享记忆``。字段与 ``agent_messages`` 表对齐。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    workspace_id: Optional[int] = Field(default=None, description="工作区 ID")
+    sender_agent_id: int = Field(description="发送方 Agent ID")
+    recipient_agent_id: Optional[int] = Field(default=None, description="接收方 Agent ID")
+    message_type: str = Field(description="消息类型（见 agent_messages 枚举）")
+    task_id: Optional[int] = Field(default=None, description="关联任务 ID")
+    request_id: Optional[str] = Field(default=None, description="关联请求 ID")
+    purpose: Optional[str] = Field(default=None, description="请求目的")
+    info_scope: Optional[dict[str, Any]] = Field(default=None, description="所需信息范围")
+    body: Optional[dict[str, Any]] = Field(default=None, description="消息正文")
+    priority: int = Field(default=0, description="优先级：0=普通 1=高")
+    token_budget: Optional[int] = Field(default=None, description="单次响应 Token 预算")
+    chain: list[int] = Field(default_factory=list, description="调用链（循环检测）")
+    write_back: bool = Field(default=False, description="是否按需回写共享记忆（第 8 步）")
+    user_id: Optional[int] = Field(
+        default=None, description="用户 ID（write_back=true 时用于记忆归属，必填）"
+    )
+
+
 __all__ = [
     "AgentConfig",
+    "AgentStartRequest",
     "CommandMode",
+    "CommMessageRequest",
     "InputType",
     "SkillRef",
+    "SubtaskDescriptor",
+    "SupervisorTaskRequest",
     "TaskExecuteRequest",
     "TaskInputRequest",
 ]

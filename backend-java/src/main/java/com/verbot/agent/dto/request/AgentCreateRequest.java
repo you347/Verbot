@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 创建 Agent 请求体，对应 {@code java-api.yaml#AgentCreateRequest}。
@@ -41,6 +42,25 @@ public class AgentCreateRequest {
     private String workspacePath;
 
     private List<Long> skillIds;
+
+    /** 能力契约：输入/输出 JSON Schema（可选；契约 AgentDetail.capability_contract 为 object，勿强类型化）。 */
+    private Map<String, Object> capabilityContract;
+
+    /** 能力标签（可选，string 数组）。 */
+    private List<String> capabilityTags;
+
+    /** 可提供的信息类型（可选，string 数组，用于候选筛选）。 */
+    private List<String> infoTypes;
+
+    /** 通信权限策略（可选，object）。 */
+    private Map<String, Object> commPermissions;
+
+    /**
+     * 所属工作区 ID（可选；{@code null} 时由服务端自动绑定当前用户的默认工作区）。
+     *
+     * <p>不同工作区的 Agent 之间禁止通信；工作区须属于当前用户，否则 404。</p>
+     */
+    private Long workspaceId;
 
     public String getName() {
         return name;
@@ -120,5 +140,45 @@ public class AgentCreateRequest {
 
     public void setSkillIds(List<Long> skillIds) {
         this.skillIds = skillIds;
+    }
+
+    public Map<String, Object> getCapabilityContract() {
+        return capabilityContract;
+    }
+
+    public void setCapabilityContract(Map<String, Object> capabilityContract) {
+        this.capabilityContract = capabilityContract;
+    }
+
+    public List<String> getCapabilityTags() {
+        return capabilityTags;
+    }
+
+    public void setCapabilityTags(List<String> capabilityTags) {
+        this.capabilityTags = capabilityTags;
+    }
+
+    public List<String> getInfoTypes() {
+        return infoTypes;
+    }
+
+    public void setInfoTypes(List<String> infoTypes) {
+        this.infoTypes = infoTypes;
+    }
+
+    public Map<String, Object> getCommPermissions() {
+        return commPermissions;
+    }
+
+    public void setCommPermissions(Map<String, Object> commPermissions) {
+        this.commPermissions = commPermissions;
+    }
+
+    public Long getWorkspaceId() {
+        return workspaceId;
+    }
+
+    public void setWorkspaceId(Long workspaceId) {
+        this.workspaceId = workspaceId;
     }
 }

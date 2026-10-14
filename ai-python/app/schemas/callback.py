@@ -12,6 +12,9 @@ Python → Java 回调（``/api/v1/callback/**``）的出站请求体模型。
   - ``CallbackTaskStatusRequest`` → ``PUT /api/v1/callback/tasks/{task_id}/status``（写 ``tasks``）
   - ``CallbackTaskStepRequest`` → ``POST /api/v1/callback/tasks/{task_id}/steps``（写 ``task_steps``）
     （二者由 G0-3 在 java-api.yaml 补齐，字段按 tasks / task_steps 表推断）
+  - ``CallbackMessageRequest`` → ``POST /api/v1/callback/messages``（写 ``agent_messages``，M1-D 新增）
+  - ``CallbackReportRequest`` → ``POST /api/v1/callback/reports``（写 ``work_reports``，M1-F 新增）
+  - ``CallbackUsageRequest`` → ``POST /api/v1/callback/usage``（写 ``llm_usage``，M1-G 新增）
 - ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写，Python 经回调落库）/§8（D1 内部回调）
 
 主要责任模块
@@ -143,13 +146,108 @@ class CallbackTaskStepRequest(BaseModel):
     duration_ms: Optional[int] = Field(default=None, description="执行耗时（毫秒）")
 
 
+# ---------------------------------------------------------------------------
+# 结构化工作报告 / 成本统计回调请求体（M1-F / M1-G 新增）
+# ---------------------------------------------------------------------------
+
+
+class CallbackReportRequest(BaseModel):
+    """回调结构化工作报告 —— java-api.yaml#CallbackReportRequest（写入 work_reports）。
+
+    字段严格照契约：``agent_id`` / ``task_id`` / ``status`` / ``summary`` 必填；
+    其余为可选（``request_id`` 为可选幂等键）。数组字段承载结构化交付物/结论/证据/未决问题，
+    **证据来源（evidence）必须保留**，不得因"多份报告雷同"即认定结论正确（M1-F 已知陷阱③）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    request_id: Optional[str] = Field(default=None, description="幂等键（可选），Java 侧按它去重")
+    workspace_id: Optional[int] = Field(default=None, description="工作区 ID")
+    agent_id: int = Field(description="产出报告的 Agent ID")
+    task_id: int = Field(description="关联任务 ID")
+    status: str = Field(description="报告状态（如 done/partial/failed）")
+    summary: str = Field(description="报告摘要")
+    deliverables: Optional[list[dict[str, Any]]] = Field(default=None, description="交付物列表")
+    conclusions: Optional[list[dict[str, Any]]] = Field(default=None, description="结论列表（含来源）")
+    evidence: Optional[list[dict[str, Any]]] = Field(default=None, description="证据/来源列表（须保留来源）")
+    open_issues: Optional[list[dict[str, Any]]] = Field(default=None, description="未决问题列表")
+    blockers: Optional[str] = Field(default=None, description="阻塞项")
+    follow_ups: Optional[str] = Field(default=None, description="后续跟进事项")
+    info_updated_at: Optional[str] = Field(default=None, description="报告所基于信息的更新时间（date-time）")
+
+
+class CallbackUsageRequest(BaseModel):
+    """回调成本统计 —— java-api.yaml#CallbackUsageRequest（写入 llm_usage）。
+
+    字段严格照契约：仅 ``model_name`` 必填。**模型未提供 usage 时，``is_estimated`` 必须为
+    ``True``，不得伪装为实测**（M1-G 已知陷阱①）。本模型不臆造 usage 值，缺什么传什么，
+    由 Java 侧按 ``is_estimated`` 语义落库。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    request_id: Optional[str] = Field(default=None, description="幂等键（可选），Java 侧按它去重")
+    workspace_id: Optional[int] = Field(default=None, description="工作区 ID")
+    user_id: Optional[int] = Field(default=None, description="用户 ID")
+    agent_id: Optional[int] = Field(default=None, description="Agent ID")
+    task_id: Optional[int] = Field(default=None, description="关联任务 ID")
+    model_name: str = Field(description="模型名")
+    input_tokens: Optional[int] = Field(default=None, description="输入 token 数")
+    output_tokens: Optional[int] = Field(default=None, description="输出 token 数")
+    llm_calls: Optional[int] = Field(default=None, description="LLM 调用次数")
+    comm_requests: Optional[int] = Field(default=None, description="通信请求次数")
+    cache_hits: Optional[int] = Field(default=None, description="缓存命中次数")
+    wait_ms: Optional[int] = Field(default=None, description="等待耗时（毫秒）")
+    duration_ms: Optional[int] = Field(default=None, description="总耗时（毫秒）")
+    success: Optional[bool] = Field(default=None, description="是否成功")
+    fail_reason: Optional[str] = Field(default=None, description="失败原因")
+    is_estimated: Optional[bool] = Field(
+        default=None,
+        description="是否为估算值（模型未提供 usage 时必须为 true）",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 通信审计回调请求体（M1-D 新增，java-api.yaml#CallbackMessageRequest）
+# ---------------------------------------------------------------------------
+
+
+class CallbackMessageRequest(BaseModel):
+    """回调通信审计消息 —— java-api.yaml#CallbackMessageRequest（写入 agent_messages）。
+
+    字段严格照契约：仅 ``message_type`` 必填，其余可选（``request_id`` 兼作幂等键）。
+    注意契约将 ``info_scope`` / ``priority`` 定义为 **string**（与 ``agent_messages``
+    表中 JSON / TINYINT 不同），转换由 ``app/core/comm/message.py``
+    ``AgentMessage.to_callback_payload()`` 负责。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    message_type: str = Field(description="消息类型")
+    request_id: Optional[str] = Field(default=None, description="幂等键（可选），Java 侧按它去重")
+    workspace_id: Optional[int] = Field(default=None, description="工作区 ID")
+    sender_agent_id: Optional[int] = Field(default=None, description="发送方 Agent ID")
+    recipient_agent_id: Optional[int] = Field(default=None, description="接收方 Agent ID")
+    task_id: Optional[int] = Field(default=None, description="关联任务 ID")
+    dedup_key: Optional[str] = Field(default=None, description="去重键（SHA-256）")
+    purpose: Optional[str] = Field(default=None, description="通信目的")
+    info_scope: Optional[str] = Field(default=None, description="请求的信息范围（契约定义为 string）")
+    body: Optional[dict[str, Any]] = Field(default=None, description="消息体（JSON）")
+    status: Optional[str] = Field(default=None, description="通信状态")
+    priority: Optional[str] = Field(default=None, description="优先级（契约定义为 string）")
+    token_budget: Optional[int] = Field(default=None, description="token 预算")
+
+
 __all__ = [
     "CallbackConversationRequest",
     "CallbackMemoryRequest",
+    "CallbackMessageRequest",
     "CallbackNotificationRequest",
     "CallbackOutputRequest",
+    "CallbackReportRequest",
     "CallbackTaskStatusRequest",
     "CallbackTaskStepRequest",
+    "CallbackUsageRequest",
     "MemoryCategory",
     "NotificationCallbackType",
     "TaskStatusValue",

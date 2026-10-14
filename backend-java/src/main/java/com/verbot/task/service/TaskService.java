@@ -4,12 +4,14 @@ import com.verbot.common.api.PageResult;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
+import com.verbot.task.dto.response.TaskSuperviseData;
 
 /**
  * 任务模块服务接口。
@@ -49,4 +51,12 @@ public interface TaskService {
 
     /** 用户输入回复（调 Python {@code POST /api/v1/tasks/{task_id}/input}）。 */
     TaskActionData replyInput(long taskId, TaskInputRequest request);
+
+    /**
+     * 多 Agent 编排：依据子任务描述建子任务行（{@code parent_task_id} 非空）并派发（M1-E）。
+     *
+     * <p>调 Python {@code POST /api/v1/tasks/supervisor}；子任务行由 Java 落库，
+     * Python 仅据 {@code task_id} 执行并经回调更新状态（ADR §5 业务表只 Java 写）。</p>
+     */
+    TaskSuperviseData supervise(long taskId, TaskSuperviseRequest request);
 }

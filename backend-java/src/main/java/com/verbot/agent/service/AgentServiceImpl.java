@@ -4,12 +4,18 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.client.dto.AgentConfigPayload;
+import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.dto.request.AgentCreateRequest;
+import com.verbot.agent.dto.request.AgentDraftRequest;
 import com.verbot.agent.dto.request.AgentUpdateRequest;
 import com.verbot.agent.dto.response.AgentActionData;
+import com.verbot.agent.dto.response.AgentCandidate;
 import com.verbot.agent.dto.response.AgentDeleteData;
 import com.verbot.agent.dto.response.AgentDetail;
+import com.verbot.agent.dto.response.AgentDraftData;
+import com.verbot.agent.dto.response.AgentDraftDefinition;
+import com.verbot.agent.dto.response.AgentDraftIOSchema;
 import com.verbot.agent.dto.response.AgentListItem;
 import com.verbot.agent.dto.response.AgentRealtimeStatus;
 import com.verbot.agent.dto.response.AgentRestoreData;
@@ -28,10 +34,15 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
+import com.verbot.workspace.service.WorkspaceService;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
 
+import tools.jackson.databind.ObjectMapper;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -67,11 +78,23 @@ import java.util.Set;
 @Service
 public class AgentServiceImpl implements AgentService {
 
+    private static final Logger log = LoggerFactory.getLogger(AgentServiceImpl.class);
+
     private static final int DEFAULT_PAGE_SIZE = 20;
 
     private static final int MAX_PAGE_SIZE = 100;
 
     private static final int DEFAULT_MAX_TURNS = 20;
+
+    /** Agent 名称长度上限（与 AgentCreateRequest.name 校验一致）。 */
+    private static final int DRAFT_NAME_MAX_LEN = 50;
+
+    /** 职能描述长度上限（与 AgentCreateRequest.roleDescription 校验一致）。 */
+    private static final int DRAFT_DUTY_MAX_LEN = 500;
+
+    /** 兜底草稿的默认错误处理策略。 */
+    private static final String DRAFT_FALLBACK_ERROR_POLICY =
+            "执行失败时记录错误并返回可读信息，不静默中断。";
 
     private static final BigDecimal DEFAULT_TEMPERATURE = new BigDecimal("0.70");
 
@@ -99,6 +122,10 @@ public class AgentServiceImpl implements AgentService {
 
     private final RedisTemplate<String, String> redisTemplate;
 
+    private final ObjectMapper objectMapper;
+
+    private final WorkspaceService workspaceService;
+
     public AgentServiceImpl(AgentMapper agentMapper,
                             AgentSkillMapper agentSkillMapper,
                             ApiKeyMapper apiKeyMapper,
@@ -106,7 +133,9 @@ public class AgentServiceImpl implements AgentService {
                             PythonInternalClient pythonInternalClient,
                             AesUtils aesUtils,
                             AgentConfigAssembler agentConfigAssembler,
-                            @Qualifier("verbotRedisTemplate") RedisTemplate<String, String> redisTemplate) {
+                            @Qualifier("verbotRedisTemplate") RedisTemplate<String, String> redisTemplate,
+                            ObjectMapper objectMapper,
+                            WorkspaceService workspaceService) {
         this.agentMapper = agentMapper;
         this.agentSkillMapper = agentSkillMapper;
         this.apiKeyMapper = apiKeyMapper;
@@ -115,6 +144,8 @@ public class AgentServiceImpl implements AgentService {
         this.aesUtils = aesUtils;
         this.agentConfigAssembler = agentConfigAssembler;
         this.redisTemplate = redisTemplate;
+        this.objectMapper = objectMapper;
+        this.workspaceService = workspaceService;
     }
 
     // ---------------------------------------------------------------------
@@ -134,6 +165,84 @@ public class AgentServiceImpl implements AgentService {
     @Override
     public AgentDetail create(AgentCreateRequest request) {
         return create(requireLoginUserId(), request);
+    }
+
+    @Override
+    public AgentDraftData draft(AgentDraftRequest request) {
+        String description = request.getDescription() == null ? "" : request.getDescription().strip();
+        if (description.isEmpty()) {
+            return new AgentDraftData(buildFallbackDraft(description), true);
+        }
+        try {
+            AgentDraftData data = pythonInternalClient.draftAgent(
+                    new AgentDraftPayload(description, request.getLanguage()));
+            if (data == null || data.getDraft() == null) {
+                log.warn("自然语言创建 Agent：Python 返回空草稿，转本地兜底");
+                return new AgentDraftData(buildFallbackDraft(description), true);
+            }
+            return data;
+        } catch (BusinessException e) {
+            log.warn("自然语言创建 Agent：调用 Python 草稿接口失败，转本地兜底：{}", e.getMessage());
+            return new AgentDraftData(buildFallbackDraft(description), true);
+        }
+    }
+
+    /**
+     * 构造本地兜底草稿（Python 不可用 / 返回空时使用，不阻塞创建）。
+     *
+     * <p>与 Python {@code build_fallback_draft} 保持一致：仍<b>包含</b>输入/输出 JSON Schema，
+     * 并保留用户原始描述作为 {@code duty}，供前端预览编辑（M1-B 陷阱②③）。</p>
+     */
+    private AgentDraftDefinition buildFallbackDraft(String description) {
+        String text = description == null ? "" : description.strip();
+        AgentDraftDefinition draft = new AgentDraftDefinition();
+        draft.setName(deriveDraftName(text));
+        draft.setDuty(clipDraftDuty(text));
+        draft.setCapabilities(List.of());
+        draft.setBoundaries(List.of());
+        draft.setTools(List.of());
+        draft.setMemoryScope("private");
+        draft.setCommPermissions(Map.of());
+        draft.setIoSchema(defaultIoSchema());
+        draft.setDoneConditions(List.of());
+        draft.setErrorPolicy(DRAFT_FALLBACK_ERROR_POLICY);
+        return draft;
+    }
+
+    /** 从描述首行派生合法（非空、≤50 字）的 Agent 名称。 */
+    private String deriveDraftName(String description) {
+        String firstLine = description == null || description.isEmpty()
+                ? "" : description.split("\\R", 2)[0].strip();
+        String candidate = stripTrailingPunctuation(firstLine);
+        if (candidate.isEmpty()) {
+            candidate = "新 Agent";
+        }
+        return candidate.length() > DRAFT_NAME_MAX_LEN
+                ? candidate.substring(0, DRAFT_NAME_MAX_LEN) : candidate;
+    }
+
+    /** 裁剪描述为职能文本（≤500 字，空则给默认文案）。 */
+    private String clipDraftDuty(String description) {
+        if (description == null || description.isEmpty()) {
+            return "由用户描述创建的 Agent";
+        }
+        return description.length() > DRAFT_DUTY_MAX_LEN
+                ? description.substring(0, DRAFT_DUTY_MAX_LEN) : description;
+    }
+
+    private String stripTrailingPunctuation(String value) {
+        return value.replaceAll("[。！？.!?，,;；]+$", "").strip();
+    }
+
+    private AgentDraftIOSchema defaultIoSchema() {
+        AgentDraftIOSchema ioSchema = new AgentDraftIOSchema();
+        ioSchema.setInput(defaultJsonSchema());
+        ioSchema.setOutput(defaultJsonSchema());
+        return ioSchema;
+    }
+
+    private Map<String, Object> defaultJsonSchema() {
+        return Map.of("type", "object", "properties", Map.of(), "additionalProperties", true);
     }
 
     @Override
@@ -169,6 +278,11 @@ public class AgentServiceImpl implements AgentService {
     @Override
     public AgentStatusData status() {
         return status(requireLoginUserId());
+    }
+
+    @Override
+    public List<AgentCandidate> findCandidates(String infoType, String capabilityTag) {
+        return findCandidates(requireLoginUserId(), infoType, capabilityTag);
     }
 
     // ---------------------------------------------------------------------
@@ -212,6 +326,11 @@ public class AgentServiceImpl implements AgentService {
         agent.setMemoryEnabled(request.getMemoryEnabled() != null ? request.getMemoryEnabled() : Boolean.TRUE);
         agent.setTemperature(request.getTemperature() != null ? request.getTemperature() : DEFAULT_TEMPERATURE);
         agent.setWorkspacePath(request.getWorkspacePath());
+        agent.setWorkspaceId(resolveWorkspaceId(userId, request.getWorkspaceId()));
+        agent.setCapabilityContract(serializeJson(request.getCapabilityContract()));
+        agent.setCapabilityTags(serializeJson(request.getCapabilityTags()));
+        agent.setInfoTypes(serializeJson(request.getInfoTypes()));
+        agent.setCommPermissions(serializeJson(request.getCommPermissions()));
         agent.setStatus(STATUS_IDLE);
         agent.setIsDeleted(false);
         agentMapper.insert(agent);
@@ -263,6 +382,22 @@ public class AgentServiceImpl implements AgentService {
         }
         if (request.getWorkspacePath() != null) {
             update.setWorkspacePath(request.getWorkspacePath());
+            changed = true;
+        }
+        if (request.getCapabilityContract() != null) {
+            update.setCapabilityContract(serializeJson(request.getCapabilityContract()));
+            changed = true;
+        }
+        if (request.getCapabilityTags() != null) {
+            update.setCapabilityTags(serializeJson(request.getCapabilityTags()));
+            changed = true;
+        }
+        if (request.getInfoTypes() != null) {
+            update.setInfoTypes(serializeJson(request.getInfoTypes()));
+            changed = true;
+        }
+        if (request.getCommPermissions() != null) {
+            update.setCommPermissions(serializeJson(request.getCommPermissions()));
             changed = true;
         }
         if (changed) {
@@ -371,6 +506,96 @@ public class AgentServiceImpl implements AgentService {
         return new AgentStatusData(list);
     }
 
+    /**
+     * 按信息类型/能力标签筛选候选 Agent（显式 userId，便于单测）。
+     *
+     * <p>实现要点：</p>
+     * <ul>
+     *   <li>仅取当前用户、未软删的 Agent；</li>
+     *   <li>SQL 只投影候选筛选所需列，<b>不</b>读 {@code system_prompt} / {@code capability_contract}，
+     *       避免每次通信读全量角色提示词（任务书 M1-A 已知陷阱②）；</li>
+     *   <li>JSON 数组列的匹配在内存中以「精确整词」完成（简单内存过滤，不引 JSON 解析器）。</li>
+     * </ul>
+     */
+    List<AgentCandidate> findCandidates(long userId, String infoType, String capabilityTag) {
+        LambdaQueryWrapper<Agent> wrapper = Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getIsDeleted, false)
+                .select(Agent::getId, Agent::getName, Agent::getRoleDescription, Agent::getStatus,
+                        Agent::getWorkspaceId, Agent::getCapabilityTags, Agent::getInfoTypes,
+                        Agent::getCommPermissions)
+                .orderByDesc(Agent::getCreatedAt);
+        List<AgentCandidate> candidates = new ArrayList<>();
+        for (Agent agent : agentMapper.selectList(wrapper)) {
+            if (!containsValue(parseStringArray(agent.getInfoTypes()), infoType)) {
+                continue;
+            }
+            if (!containsValue(parseStringArray(agent.getCapabilityTags()), capabilityTag)) {
+                continue;
+            }
+            candidates.add(toCandidate(agent));
+        }
+        return candidates;
+    }
+
+    /** 候选筛选匹配：空过滤值视为「该维度不过滤」；否则要求精确整词命中。 */
+    private boolean containsValue(List<String> values, String value) {
+        if (value == null || value.isBlank()) {
+            return true;
+        }
+        return values != null && values.contains(value.trim());
+    }
+
+    private AgentCandidate toCandidate(Agent agent) {
+        AgentCandidate candidate = new AgentCandidate();
+        candidate.setId(agent.getId());
+        candidate.setName(agent.getName());
+        candidate.setRoleDescription(agent.getRoleDescription());
+        candidate.setStatus(agent.getStatus());
+        candidate.setWorkspaceId(agent.getWorkspaceId());
+        candidate.setCapabilityTags(parseStringArray(agent.getCapabilityTags()));
+        candidate.setInfoTypes(parseStringArray(agent.getInfoTypes()));
+        candidate.setCommPermissions(parseObject(agent.getCommPermissions()));
+        return candidate;
+    }
+
+    /** 序列化任意对象为 JSON 文本（{@code null} 返回 {@code null}）；失败抛 40001（不静默吞错）。 */
+    private String serializeJson(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "能力元数据序列化失败");
+        }
+    }
+
+    /** 解析 JSON 对象字符串（空值或解析失败返回 {@code null}，不伪造）。 */
+    private Map<String, Object> parseObject(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, Map.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 解析 JSON 字符串数组（空值或解析失败返回 {@code null}，不伪造）。 */
+    private List<String> parseStringArray(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            String[] array = objectMapper.readValue(json, String[].class);
+            return List.of(array);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     // ---------------------------------------------------------------------
     // 内部工具
     // ---------------------------------------------------------------------
@@ -427,6 +652,21 @@ public class AgentServiceImpl implements AgentService {
         }
     }
 
+    /**
+     * 解析创建 Agent 时要绑定的工作区 ID。
+     *
+     * <p>显式传入 {@code requestedWorkspaceId} 时校验其存在且属于当前用户（否则 404）；
+     * 缺省（{@code null}）时取用户默认工作区，不存在则自动创建。</p>
+     *
+     * <p>隔离说明：不同工作区的 Agent 之间禁止通信，本方法确保 Agent 一定有工作区归属。</p>
+     */
+    private Long resolveWorkspaceId(long userId, Long requestedWorkspaceId) {
+        if (requestedWorkspaceId != null) {
+            return workspaceService.requireOwnedWorkspaceId(userId, requestedWorkspaceId);
+        }
+        return workspaceService.getOrCreateDefaultWorkspaceId(userId);
+    }
+
     private void replaceSkills(long agentId, List<Long> skillIds) {
         agentSkillMapper.delete(Wrappers.<AgentSkill>lambdaQuery().eq(AgentSkill::getAgentId, agentId));
         if (skillIds == null || skillIds.isEmpty()) {
@@ -463,6 +703,11 @@ public class AgentServiceImpl implements AgentService {
         detail.setExpireAt(agent.getExpireAt());
         detail.setCreatedAt(agent.getCreatedAt());
         detail.setSkills(agentConfigAssembler.loadSkillRefs(agentId));
+        detail.setWorkspaceId(agent.getWorkspaceId());
+        detail.setCapabilityContract(parseObject(agent.getCapabilityContract()));
+        detail.setCapabilityTags(parseStringArray(agent.getCapabilityTags()));
+        detail.setInfoTypes(parseStringArray(agent.getInfoTypes()));
+        detail.setCommPermissions(parseObject(agent.getCommPermissions()));
         detail.setTaskCount(taskMapper.selectCount(
                 Wrappers.<Task>lambdaQuery().eq(Task::getAgentId, agentId)));
         ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());

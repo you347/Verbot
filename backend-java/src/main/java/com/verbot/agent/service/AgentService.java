@@ -1,15 +1,20 @@
 package com.verbot.agent.service;
 
 import com.verbot.agent.dto.request.AgentCreateRequest;
+import com.verbot.agent.dto.request.AgentDraftRequest;
 import com.verbot.agent.dto.request.AgentUpdateRequest;
 import com.verbot.agent.dto.response.AgentActionData;
+import com.verbot.agent.dto.response.AgentCandidate;
 import com.verbot.agent.dto.response.AgentDeleteData;
 import com.verbot.agent.dto.response.AgentDetail;
+import com.verbot.agent.dto.response.AgentDraftData;
 import com.verbot.agent.dto.response.AgentListItem;
 import com.verbot.agent.dto.response.AgentRestoreData;
 import com.verbot.agent.dto.response.AgentStatusData;
 import com.verbot.agent.dto.response.TrashAgentItem;
 import com.verbot.common.api.PageResult;
+
+import java.util.List;
 
 /**
  * Agent 服务接口。
@@ -29,6 +34,15 @@ public interface AgentService {
 
     AgentDetail create(AgentCreateRequest request);
 
+    /**
+     * 自然语言生成 Agent 定义草稿（M1-B，{@code POST /api/v1/agents/draft}）。
+     *
+     * <p><b>仅草稿、不落库</b>：调用 Python 生成结构化定义（含输入/输出 JSON Schema），
+     * 前端预览/编辑后再调用 {@link #create} 保存。LLM 失败或 Python 不可用时返回
+     * <b>兜底草稿</b>（{@code fallback=true}），<b>不阻塞创建</b>。</p>
+     */
+    AgentDraftData draft(AgentDraftRequest request);
+
     AgentDetail update(long agentId, AgentUpdateRequest request);
 
     AgentDeleteData delete(long agentId);
@@ -42,4 +56,15 @@ public interface AgentService {
     AgentActionData stop(long agentId);
 
     AgentStatusData status();
+
+    /**
+     * 按「可提供的信息类型」/「能力标签」筛选候选 Agent（M1-A 注册表只读查询）。
+     *
+     * <p>两个参数均可为 {@code null}（该维度不过滤）；仅返回当前登录用户的、未软删的 Agent。
+     * 用于通信中心选择接收方，避免每次通信读全量角色提示词。</p>
+     *
+     * @param infoType      需要的信息类型（匹配 {@code info_types}，可选）
+     * @param capabilityTag 需要的能力标签（匹配 {@code capability_tags}，可选）
+     */
+    List<AgentCandidate> findCandidates(String infoType, String capabilityTag);
 }

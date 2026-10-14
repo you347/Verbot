@@ -23,7 +23,9 @@
   - ``execute`` 节点走 **ReAct 工具循环**（百炼原生 tool calling + ``app/tools/registry.py`` 门禁），
     受 ``agent_config.max_turns`` 限制
 - TODO(P2)：沙箱化工具执行（``app/safety/sandbox_guard.py`` + Docker 沙箱）
-- TODO(P4)：多 Agent 并行编排（一个任务拆给多个 Agent 并行执行）
+- P2（M1-E 已实现）：多 Agent 编排 —— ``run_supervisor_task``（调度器排程 + 参数化 worker
+  子图并行 + 管理者汇总）；子任务用 ``tasks.parent_task_id`` 关联，**不建** ``agent_states`` 表。
+  ``build_worker_graph`` 即既有单 Agent 图的参数化复用（``build_task_graph`` 为其兼容封装）。
 
 plan 模式确认机制（P1 简化方案）
 ------------------------------
@@ -41,11 +43,18 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Literal, Optional, TypedDict
+from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, TypedDict
 
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
-from app.schemas.internal import AgentConfig, CommandMode, InputType, TaskExecuteRequest
+from app.schemas.internal import (
+    AgentConfig,
+    AgentStartRequest,
+    CommandMode,
+    InputType,
+    SupervisorTaskRequest,
+    TaskExecuteRequest,
+)
 from app.schemas.ws_events import (
     AgentStatus,
     PlanStep,
@@ -88,7 +97,9 @@ class TaskRunContext:
     plan_confirmed_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-#: 运行中的任务表：``task_id -> TaskRunContext``（进程内；TODO(P2) 迁至 Redis 以支持多进程）
+#: 运行中的任务表：``task_id -> TaskRunContext``（进程内单 Agent 链路）。
+#: P2（M1-E）：多 Agent 运行中任务的**多进程可见性**改由 ``state.RunningTaskRegistry``
+#: 承载（默认内存、可选 Redis 镜像）；本表保留以兼容既有单 Agent 语义。
 _running_tasks: dict[int, TaskRunContext] = {}
 
 
@@ -125,6 +136,12 @@ class TaskGraphState(TypedDict, total=False):
     conversation_history: list[dict[str, str]]
     final_output: str
     error: Optional[str]
+    # ---- M1-E（多 Agent）扩展字段：均为可选，不改变既有单 Agent 链路语义 ----
+    parent_task_id: Optional[int]
+    subtask_reports: list[dict[str, Any]]
+    aggregation: dict[str, Any]
+    manager_agent: Any
+    manager_used_llm: bool
 
 
 # ---------------------------------------------------------------------------
@@ -402,8 +419,16 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def build_task_graph() -> Any:
-    """构建任务执行的 LangGraph 图。
+def build_worker_graph(*, thread_namespace: str = "task") -> Any:
+    """构建**单 Agent 任务图**（M1-E：本图即「worker 子图」，按参数化复用）。
+
+    该图是既有单 Agent 图的**唯一实现**：``build_task_graph()``（单 Agent 链路）
+    与多 Agent 的每个 worker 都复用本函数产出的图，**不复制第二份图代码**
+    （P2落地设计 §3.1.2 约束 4：worker 子图 = 现有单 Agent 图的参数化实例）。
+
+    Args:
+        thread_namespace: 线程命名空间；worker 传各自 ``worker:{task_id}`` 以隔离
+            LangGraph checkpoint（多 worker 并行时互不串状态）。
 
     节点链：
       - ``fetch_agent_config`` → ``classify_intent`` → conditional
@@ -443,7 +468,30 @@ def build_task_graph() -> Any:
     # 导入路径必须是 langgraph.checkpoint.memory（P3 文档写的 langgraph.checkpoint 是错的）。
     from langgraph.checkpoint.memory import MemorySaver
 
-    return graph.compile(checkpointer=MemorySaver())
+    compiled = graph.compile(checkpointer=MemorySaver())
+    # 命名空间仅用于可观测性/调试（checkpoint 隔离另有 thread_id，见 _worker_thread_id）。
+    compiled.name = thread_namespace  # type: ignore[attr-defined]
+    return compiled
+
+
+def build_task_graph() -> Any:
+    """构建任务执行的 LangGraph 图（单 Agent 链路；对 ``build_worker_graph`` 的向后兼容封装）。
+
+    保留原签名与行为：返回挂了 MemorySaver checkpointer 的编译图
+    （既有测试 ``test_build_task_graph_has_checkpointer`` 依赖此契约）。
+    """
+    return build_worker_graph(thread_namespace="task")
+
+
+def _worker_thread_id(user_id: int, agent_id: int, task_id: Optional[int] = None) -> str:
+    """worker 子图的 LangGraph ``thread_id``（多 worker 并行时按子任务隔离 checkpoint）。
+
+    - 单 Agent 链路：``{user_id}:{agent_id}``（P1落地设计 §5.2 / ADR §5，保持既有语义）；
+    - 多 Agent worker：``{user_id}:{agent_id}:{task_id}``，避免同 Agent 多子任务串状态。
+    """
+    if task_id is None:
+        return f"{user_id}:{agent_id}"
+    return f"{user_id}:{agent_id}:{task_id}"
 
 
 def _route_after_intent(state: TaskGraphState) -> Literal["plan", "execute"]:
@@ -458,6 +506,15 @@ def _route_after_intent(state: TaskGraphState) -> Literal["plan", "execute"]:
 # ---------------------------------------------------------------------------
 # 任务提交与编排
 # ---------------------------------------------------------------------------
+
+
+def _register_agent_workspace(agent_id: int, workspace_id: Optional[int]) -> None:
+    """据 ``workspace_id`` 登记 Agent 工作区（M1-H 阻塞 C；``None`` 时跳过）。"""
+    if workspace_id is None:
+        return
+    from app.core.comm.hub import get_workspace_registry
+
+    get_workspace_registry().register(agent_id=agent_id, workspace_id=workspace_id)
 
 
 async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
@@ -491,6 +548,10 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
     )
     _running_tasks[task_id] = ctx
 
+    # M1-H 阻塞 C 修复：任务下发时据 agent_config.workspace_id 填充工作区注册表，
+    # 使通信中心第 0 步隔离判定在真实运行期生效（Agent 启动接口亦可登记，双保险）。
+    _register_agent_workspace(payload.agent_id, payload.agent_config.workspace_id)
+
     logger.info(
         "编排器收到任务：task_id=%s agent_id=%s user_id=%s mode=%s",
         task_id, payload.agent_id, payload.user_id, payload.command_mode,
@@ -520,8 +581,8 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
     try:
         graph = build_task_graph()
         # plan 模式下，图在 plan 节点终止；goal 模式跑完整链路。
-        # thread_id = f"{user_id}:{agent_id}"（P1落地设计 §5.2 / ADR §5）。
-        config = {"configurable": {"thread_id": f"{ctx.user_id}:{ctx.agent_id}"}}
+        # thread_id = ``{user_id}:{agent_id}``（P1落地设计 §5.2 / ADR §5）。
+        config = {"configurable": {"thread_id": _worker_thread_id(ctx.user_id, ctx.agent_id)}}
         result = await graph.ainvoke(initial_state, config=config)
         # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
         if isinstance(result, dict):
@@ -645,17 +706,23 @@ async def stop_task(task_id: int) -> dict[str, Any]:
     return {"task_id": task_id, "status": "stopped"}
 
 
-async def start_agent(agent_id: int) -> dict[str, Any]:
+async def start_agent(
+    agent_id: int, payload: Optional[AgentStartRequest] = None
+) -> dict[str, Any]:
     """启动 Agent（``POST /api/v1/agents/{agent_id}/start``，文档 12.3）。
 
-    P1 简化：Agent 启动只置 Redis 状态为 ``idle``；真实拉取 Agent 配置（含 API Key）
-    由 Java 在 ``TaskExecuteRequest.agent_config`` 中带过来，本接口不主动拉。
+    真实拉取 Agent 配置（含 API Key）由 Java 在请求体 ``AgentStartRequest`` 中带过来，本接口不主动拉。
 
-    TODO(P1 联调)：若 Java 期望本接口返回 Agent 配置快照，需在此调 Java 取配置后回传。
+    M1-H 阻塞 C 修复：据 ``agent_config.workspace_id`` 填充进程内 ``WorkspaceRegistry``，
+    使通信中心第 0 步「工作区隔离」在运行期生效（不同工作区 Agent 之间拒绝通信）。
     """
     logger.info("启动 Agent：agent_id=%s", agent_id)
-    # Agent 配置在 P1 由 Java 经 TaskExecuteRequest 传入，本接口暂不知 user_id
-    # 故仅记录日志，状态置 idle 由首次任务时设置
+    workspace_id = payload.agent_config.workspace_id if payload is not None else None
+    if workspace_id is not None:
+        from app.core.comm.hub import get_workspace_registry
+
+        get_workspace_registry().register(agent_id=agent_id, workspace_id=workspace_id)
+        logger.info("已登记 Agent 工作区：agent_id=%s workspace_id=%s", agent_id, workspace_id)
     return {"agent_id": agent_id, "status": "idle", "message": "Agent 已就绪，等待任务下发"}
 
 
@@ -667,6 +734,11 @@ async def stop_agent(agent_id: int) -> dict[str, Any]:
     """
     logger.info("停止 Agent：agent_id=%s", agent_id)
     from app.core.state import clear_agent_status
+
+    # 移除工作区登记（M1-H 阻塞 C：停止后不再参与隔离判定）
+    from app.core.comm.hub import get_workspace_registry
+
+    get_workspace_registry().unregister(agent_id=agent_id)
 
     # 收集该 Agent 的所有运行中任务
     related = [ctx for ctx in _running_tasks.values() if ctx.agent_id == agent_id]
@@ -1221,12 +1293,960 @@ async def _mark_waiting_confirmation(ctx: TaskRunContext, plan_steps: list[dict[
     ctx.confirmed_plan_steps = plan_steps
 
 
+# ===========================================================================
+# M1-E · 管理者 Agent + 轻量调度器（多 Agent 最小闭环）
+# ---------------------------------------------------------------------------
+# 职责拆分（M1-E 已知陷阱②，严格边界）：
+#   - 管理者（``ManagerAgent`` / ``manager_node``）：**唯一使用 LLM 的角色**，
+#     只做「语义审批 / 冲突裁决 / 报告汇总」，不逐条重写消息、不做调度。
+#   - 调度器（``TaskScheduler``）：**纯规则、零 LLM、零 IO**，只管
+#     任务状态 / 依赖 / 排队 / 超时 / 预算。
+#   - worker：既有单 Agent 图的**参数化实例**（见 ``build_worker_graph``），
+#     一个子任务 = 一个 worker，子任务用 ``tasks.parent_task_id`` 关联父任务。
+#
+# 依据：``doc/电子规划/p2/M1_最小闭环任务书.md`` M1-E；``doc/电子规划/p2/P2落地设计.md``
+#       §3.1（T21：supervisor + ≤4 worker，参数化复用，子任务落 ``parent_task_id``）。
+# 上报项：子任务行由 Java 依 ``Subtask.to_descriptor()`` 落库（Python 只回调状态）；
+#        Redis 镜像键 ``task:run:*`` 须 ADR §6 补录后方可启用（默认关闭）。
+# ===========================================================================
+
+#: 调度器内部任务状态（含调度专用态；回调时映射到契约 tasks.status 枚举）
+TaskState = Literal[
+    "pending", "ready", "running", "waiting_input", "done", "error", "cancelled", "timeout"
+]
+
+#: 终止态（到达即不再被调度）
+TERMINAL_TASK_STATES: frozenset[str] = frozenset({"done", "error", "cancelled", "timeout"})
+
+#: 失败态（依赖方据此感知阻塞）
+FAILED_TASK_STATES: frozenset[str] = frozenset({"error", "timeout", "cancelled"})
+
+#: 调度器状态 → 契约 ``tasks.status`` 枚举（planning/executing/waiting_input/done/error/retrying/cancelled）
+_CONTRACT_TASK_STATUS: dict[str, str] = {
+    "pending": "planning",
+    "ready": "planning",
+    "running": "executing",
+    "waiting_input": "waiting_input",
+    "done": "done",
+    "error": "error",
+    "timeout": "error",
+    "cancelled": "cancelled",
+}
+
+
+@dataclass
+class Subtask:
+    """一个子任务（Auto 模式下由父任务拆解而来）。
+
+    落库对齐：``task_id`` 为子任务在 ``tasks`` 表中的主键；``parent_task_id`` 指向父任务
+    （``schema.sql`` 已有该列，``fk_tasks_parent_task_id ON DELETE SET NULL``）——
+    **不新建表**（M1-E / T21）。
+    """
+
+    task_id: int
+    agent_id: int
+    description: str
+    parent_task_id: Optional[int] = None
+    depends_on: tuple[int, ...] = ()
+    workspace_id: Optional[int] = None
+    command_mode: CommandMode = "goal"
+    status: TaskState = "pending"
+    result: Optional[str] = None
+    error: Optional[str] = None
+    attempts: int = 0
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
+
+    def is_terminal(self) -> bool:
+        return self.status in TERMINAL_TASK_STATES
+
+    def to_descriptor(self) -> dict[str, Any]:
+        """子任务描述符（含 ``parent_task_id``）：供 Java 据此在 ``tasks`` 建子任务行。
+
+        Python 不写业务表（ADR §5），故以描述符形式向 Java 暴露父子关系；
+        状态更新仍走既有 ``PUT /api/v1/callback/tasks/{task_id}/status`` 回调。
+        """
+        return {
+            "task_id": self.task_id,
+            "parent_task_id": self.parent_task_id,
+            "agent_id": self.agent_id,
+            "workspace_id": self.workspace_id,
+            "description": self.description,
+            "depends_on": list(self.depends_on),
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True)
+class SchedulerLimits:
+    """调度器预算上限（纯规则）。"""
+
+    #: 单父任务子任务数上限（P2落地设计 §3.1.2 约束 2：≤4）
+    max_children_per_parent: int = 4
+    #: 最大并行 worker 数（≤4，ADR §9）
+    max_concurrent: int = 4
+    #: 单子任务超时（秒）：超时即转 ``timeout``（预算硬兜底，先于任何语义判断）
+    task_timeout_seconds: float = 600.0
+    #: 同一 Agent 同时运行的任务数上限（约束 2：≤1，避免 ``_running_tasks`` 冲突）
+    max_concurrent_per_agent: int = 1
+
+
+class TaskScheduler:
+    """轻量任务调度器：任务状态 / 依赖 / 排队 / 超时 / 预算（**纯规则，零 LLM / 零 IO**）。
+
+    设计要点（M1-E）：
+      - 只处理「可判定」的调度决策：依赖满足即入队、达到并发上限即排队、超时即兜底、超预算即拒；
+      - **绝不**调用 LLM（语义审批/冲突/汇总属 ``ManagerAgent``，本类不引用）；
+      - 时间源可注入（``time_source``），便于离线单测超时逻辑。
+    """
+
+    def __init__(
+        self,
+        *,
+        limits: Optional[SchedulerLimits] = None,
+        time_source: Optional[Callable[[], float]] = None,
+    ) -> None:
+        import time as _time
+
+        self._limits = limits or SchedulerLimits()
+        self._now = time_source or _time.monotonic
+        self._tasks: dict[int, Subtask] = {}
+        self._order: list[int] = []
+
+    @property
+    def limits(self) -> SchedulerLimits:
+        return self._limits
+
+    # ---------------- 登记 ----------------
+
+    def add(self, subtask: Subtask) -> Subtask:
+        """登记一个子任务（校验父子预算与 ID 唯一）。"""
+        if subtask.task_id in self._tasks:
+            raise ApiError(
+                ErrorCode.PARAM_INVALID,
+                f"子任务 {subtask.task_id} 已登记",
+                http_status=400,
+            )
+        if subtask.parent_task_id is not None:
+            siblings = self.children_of(subtask.parent_task_id)
+            if len(siblings) + 1 > self._limits.max_children_per_parent:
+                raise ApiError(
+                    ErrorCode.PARAM_INVALID,
+                    f"父任务 {subtask.parent_task_id} 子任务数超过上限 "
+                    f"{self._limits.max_children_per_parent}",
+                    http_status=400,
+                )
+        self._tasks[subtask.task_id] = subtask
+        self._order.append(subtask.task_id)
+        return subtask
+
+    def add_many(self, subtasks: Sequence[Subtask]) -> list[Subtask]:
+        return [self.add(s) for s in subtasks]
+
+    # ---------------- 查询 ----------------
+
+    def get(self, task_id: int) -> Optional[Subtask]:
+        return self._tasks.get(task_id)
+
+    def all(self) -> list[Subtask]:
+        return [self._tasks[t] for t in self._order]
+
+    def children_of(self, parent_task_id: int) -> list[Subtask]:
+        return [t for t in self.all() if t.parent_task_id == parent_task_id]
+
+    def running(self) -> list[Subtask]:
+        return [t for t in self.all() if t.status == "running"]
+
+    def running_count(self) -> int:
+        return len(self.running())
+
+    def waiting_subtasks(self) -> list[Subtask]:
+        """仍在 ``pending`` 且依赖未满足（且未被阻塞）的任务。"""
+        done = {t.task_id for t in self.all() if t.status == "done"}
+        return [
+            t
+            for t in self.all()
+            if t.status == "pending" and not set(t.depends_on).issubset(done)
+        ]
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """全量快照（供 WS/调试展示多 Agent 并发进度）。"""
+        return [
+            {
+                "task_id": t.task_id,
+                "parent_task_id": t.parent_task_id,
+                "agent_id": t.agent_id,
+                "status": t.status,
+                "depends_on": list(t.depends_on),
+                "attempts": t.attempts,
+                "result": t.result,
+                "error": t.error,
+            }
+            for t in self.all()
+        ]
+
+    # ---------------- 就绪 / 排队 ----------------
+
+    def ready(self) -> list[Subtask]:
+        """依赖全部满足、可立即执行的 ``pending`` 任务（按登记顺序）。"""
+        done = {t.task_id for t in self.all() if t.status == "done"}
+        return [
+            t
+            for t in self.all()
+            if t.status == "pending" and set(t.depends_on).issubset(done)
+        ]
+
+    def next_batch(self) -> list[Subtask]:
+        """取下一批可并行执行的任务（受并发上限与「同一 Agent ≤1」约束）。
+
+        纯规则：① 先传播依赖阻塞；② 按剩余并发额度取就绪任务；
+        ③ ``max_concurrent_per_agent`` 限制同一 Agent 并行度（含同批去重）。
+        """
+        self._propagate_blocks()
+        capacity = self._limits.max_concurrent - self.running_count()
+        if capacity <= 0:
+            return []
+        running_agents = {t.agent_id for t in self.running()}
+        batch: list[Subtask] = []
+        picked_agents = set(running_agents)
+        for task in self.ready():
+            if len(batch) >= capacity:
+                break
+            if self._limits.max_concurrent_per_agent <= 0:
+                batch.append(task)
+                continue
+            if task.agent_id in picked_agents:
+                continue
+            batch.append(task)
+            picked_agents.add(task.agent_id)
+        return batch
+
+    # ---------------- 状态迁移 ----------------
+
+    def mark_running(self, task_id: int) -> Optional[Subtask]:
+        task = self._tasks.get(task_id)
+        if task is None or task.is_terminal():
+            return task
+        task.status = "running"
+        task.attempts += 1
+        task.started_at = self._now()
+        return task
+
+    def mark_done(self, task_id: int, result: str = "") -> Optional[Subtask]:
+        task = self._tasks.get(task_id)
+        if task is None:
+            return None
+        task.status = "done"
+        task.result = result
+        task.finished_at = self._now()
+        return task
+
+    def mark_error(self, task_id: int, reason: str = "") -> Optional[Subtask]:
+        task = self._tasks.get(task_id)
+        if task is None:
+            return None
+        task.status = "error"
+        task.error = reason
+        task.finished_at = self._now()
+        return task
+
+    def mark_timeout(self, task_id: int) -> Optional[Subtask]:
+        task = self._tasks.get(task_id)
+        if task is None:
+            return None
+        task.status = "timeout"
+        task.error = task.error or "子任务执行超时"
+        task.finished_at = self._now()
+        return task
+
+    def mark_cancelled(self, task_id: int) -> Optional[Subtask]:
+        task = self._tasks.get(task_id)
+        if task is None:
+            return None
+        task.status = "cancelled"
+        task.finished_at = self._now()
+        return task
+
+    def tick(self) -> list[int]:
+        """超时巡检（纯规则）：把超过 ``task_timeout_seconds`` 的运行中任务转 ``timeout``。
+
+        Returns:
+            被判定超时的任务 ID 列表。
+        """
+        now = self._now()
+        timed_out: list[int] = []
+        for task in self.running():
+            if task.started_at is None:
+                continue
+            if now - task.started_at > self._limits.task_timeout_seconds:
+                self.mark_timeout(task.task_id)
+                timed_out.append(task.task_id)
+        return timed_out
+
+    # ---------------- 终态判定 ----------------
+
+    def is_finished(self) -> bool:
+        """是否所有任务都已到终止态（含依赖阻塞传播）。"""
+        self._propagate_blocks()
+        return all(t.is_terminal() for t in self.all())
+
+    def has_failure(self) -> bool:
+        return any(t.status in FAILED_TASK_STATES for t in self.all())
+
+    # ---------------- 内部：依赖阻塞传播 ----------------
+
+    def _propagate_blocks(self) -> None:
+        """依赖方失败 → 下游 ``pending`` 任务标记为 ``error``（阻塞，不再调度）。"""
+        changed = True
+        while changed:
+            changed = False
+            failed = {t.task_id for t in self.all() if t.status in FAILED_TASK_STATES}
+            for task in self.all():
+                if task.status != "pending":
+                    continue
+                if set(task.depends_on) & failed:
+                    task.status = "error"
+                    task.error = "上游依赖失败，任务被阻塞"
+                    task.finished_at = self._now()
+                    changed = True
+
+
+# ---------------------------------------------------------------------------
+# 管理者 Agent（唯一使用 LLM 的角色）
+# ---------------------------------------------------------------------------
+
+
+def _parse_json_object(text: str) -> Optional[dict[str, Any]]:
+    """从 LLM 输出中稳健提取一个 JSON 对象（容忍 ```json 包裹与前后噪声）。"""
+    import json
+    import re
+
+    match = re.search(r"\{.*\}", text or "", re.DOTALL)
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+class ManagerAgent:
+    """管理者 Agent：仅做**语义审批 / 冲突裁决 / 报告汇总**（复用 ``app.core.llm``）。
+
+    边界（M1-E 已知陷阱②④）：
+      - 只在**语义分支**出现（``CommunicationHub`` 的 ESCALATE 分支 / 汇总阶段）；
+      - **不逐条重写**消息、不参与规则调度；
+      - 模型可注入（``model``），便于单测在不触网、不调真实 LLM 的前提下验证行为。
+    """
+
+    def __init__(
+        self,
+        *,
+        model: Any = None,
+        model_role: str = "reasoning",
+        temperature: float = 0.2,
+    ) -> None:
+        self._model = model
+        self._role = model_role
+        self._temperature = temperature
+        #: 本次管理者交互是否真实发生了 LLM 调用（供「规则请求零 LLM」证据使用）
+        self.used_llm = False
+
+    def _get_model(self) -> Any:
+        if self._model is None:
+            from app.core.llm import build_chat_model
+
+            self._model = build_chat_model(self._role, temperature=self._temperature)
+        return self._model
+
+    async def _ask_json(self, system_prompt: str, user_prompt: str) -> Optional[dict[str, Any]]:
+        """单次 LLM 调用并解析 JSON 对象；失败返回 ``None``（由调用方降级）。"""
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        model = self._get_model()
+        self.used_llm = True
+        result = await model.ainvoke(
+            [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+        )
+        content = result.content if hasattr(result, "content") else str(result)
+        return _parse_json_object(_message_text(content))
+
+    # ---------------- 1) 语义审批（实现 M1-D Hub 的 ManagerApprover 协议） ----------------
+
+    async def approve(self, *, message: Any) -> Any:
+        """对模糊通信请求做语义审批，返回 ``comm.hub.ApprovalResult``。
+
+        仅处理规则引擎无法判定（ESCALATE）的请求；规则请求零 LLM 直达，不经此路径。
+        审批失败（LLM 异常/输出非法）时**保守拒绝**，绝不默认放行。
+        """
+        from app.core.comm.hub import ApprovalResult
+
+        try:
+            payload = await self._ask_json(
+                "你是多 Agent 系统的管理者，只做**通信请求的语义审批**。"
+                "判断请求是否有明确目的、是否越权或冗余。"
+                '只返回 JSON：{"approved": true|false, "reason": "简述"}。',
+                (
+                    f"发送方={message.sender_agent_id} 接收方={message.recipient_agent_id} "
+                    f"类型={message.message_type} 目的={message.purpose} "
+                    f"信息范围={message.info_scope} 正文={message.body}"
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - 审批失败保守拒绝，不外抛
+            logger.warning("管理者语义审批调用失败：%s", type(exc).__name__)
+            payload = None
+
+        if not isinstance(payload, dict) or "approved" not in payload:
+            return ApprovalResult(
+                approved=False,
+                reason="管理者审批：未取得有效判定，保守拒绝",
+                used_llm=self.used_llm,
+            )
+        return ApprovalResult(
+            approved=bool(payload.get("approved")),
+            reason=str(payload.get("reason") or ""),
+            used_llm=True,
+        )
+
+    # ---------------- 2) 冲突裁决 ----------------
+
+    async def arbitrate(self, *, reports: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """冲突裁决：识别多个 worker 报告间相互矛盾的结论。
+
+        LLM 不可用时降级为**确定性检测**（同一 ``topic`` 出现不同 ``value`` 即冲突），
+        保证「不调用 LLM 也能给出可解释结果」且**保留来源**。
+        """
+        try:
+            payload = await self._ask_json(
+                "你是多 Agent 系统的管理者，只做**结论冲突裁决**。"
+                "请找出各报告之间相互矛盾或需要人工关注的结论。"
+                '只返回 JSON：{"conflicts": [{"topic": "...", "detail": "...", '
+                '"sources": [任务ID...]}]}。',
+                _reports_to_prompt(reports),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("管理者冲突裁决调用失败，降级为确定性检测：%s", type(exc).__name__)
+            payload = None
+
+        if isinstance(payload, dict) and isinstance(payload.get("conflicts"), list):
+            return {"conflicts": payload["conflicts"], "used_llm": True}
+        return {"conflicts": _detect_conflicts(reports), "used_llm": False}
+
+    # ---------------- 3) 报告汇总 ----------------
+
+    async def aggregate(
+        self,
+        *,
+        reports: Sequence[dict[str, Any]],
+        parent_task_id: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """汇总多个 worker 的结构化报告为父任务结果（**必须保留来源**）。
+
+        返回：
+          - ``summary``：汇总摘要；
+          - ``conclusions``：结论（每条带 ``sources``）；
+          - ``conflicts``：冲突（见 ``arbitrate``）；
+          - ``open_issues``：未决问题；
+          - ``sources``：逐条报告来源（task_id/agent_id/status）；
+          - ``used_llm``：本次汇总是否用到 LLM。
+        LLM 不可用时降级为确定性拼接（仍保留来源与冲突检测结果）。
+        """
+        conflicts = await self.arbitrate(reports=reports)
+        sources = _report_sources(reports)
+
+        payload: Optional[dict[str, Any]] = None
+        try:
+            payload = await self._ask_json(
+                "你是多 Agent 系统的管理者，只做**报告汇总**（不重写各条消息）。"
+                "基于已有结构化报告，产出父任务的汇总结论；**每条结论必须标注来源任务 ID**，"
+                "不得因多份报告雷同即认定结论正确。"
+                '只返回 JSON：{"summary": "...", "conclusions": '
+                '[{"claim": "...", "sources": [任务ID...]}], "open_issues": ["..."]}。',
+                _reports_to_prompt(reports),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("管理者报告汇总调用失败，降级为确定性汇总：%s", type(exc).__name__)
+            payload = None
+
+        if isinstance(payload, dict) and payload.get("summary") is not None:
+            return {
+                "parent_task_id": parent_task_id,
+                "summary": str(payload.get("summary") or ""),
+                "conclusions": payload.get("conclusions") or _fallback_conclusions(reports),
+                "conflicts": conflicts["conflicts"],
+                "open_issues": payload.get("open_issues") or _collect_open_issues(reports),
+                "sources": sources,
+                "used_llm": bool(conflicts.get("used_llm") or self.used_llm),
+            }
+
+        return {
+            "parent_task_id": parent_task_id,
+            "summary": _fallback_summary(reports, parent_task_id),
+            "conclusions": _fallback_conclusions(reports),
+            "conflicts": conflicts["conflicts"],
+            "open_issues": _collect_open_issues(reports),
+            "sources": sources,
+            "used_llm": bool(conflicts.get("used_llm")),
+        }
+
+
+def _reports_to_prompt(reports: Sequence[dict[str, Any]]) -> str:
+    """把结构化报告序列化为给管理者的紧凑提示文本（含来源标注）。"""
+    import json
+
+    lines: list[str] = []
+    for r in reports:
+        lines.append(
+            json.dumps(
+                {
+                    "task_id": r.get("task_id"),
+                    "agent_id": r.get("agent_id"),
+                    "status": r.get("status"),
+                    "summary": r.get("summary"),
+                    "conclusions": r.get("conclusions") or [],
+                    "open_issues": r.get("open_issues") or [],
+                },
+                ensure_ascii=False,
+            )
+        )
+    return "\n".join(lines)
+
+
+def _report_sources(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """逐条报告来源（**保留来源**，不得因雷同即认定正确）。"""
+    return [
+        {
+            "task_id": r.get("task_id"),
+            "agent_id": r.get("agent_id"),
+            "status": r.get("status"),
+        }
+        for r in reports
+    ]
+
+
+def _collect_open_issues(reports: Sequence[dict[str, Any]]) -> list[Any]:
+    issues: list[Any] = []
+    for r in reports:
+        for issue in r.get("open_issues") or []:
+            issues.append({"task_id": r.get("task_id"), "issue": issue})
+    return issues
+
+
+def _fallback_conclusions(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """确定性结论降级：把各报告的结论原样带来源汇总（不合并、不臆断）。"""
+    conclusions: list[dict[str, Any]] = []
+    for r in reports:
+        for c in r.get("conclusions") or []:
+            conclusions.append({"claim": c, "sources": [r.get("task_id")]})
+    return conclusions
+
+
+def _detect_conflicts(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """确定性冲突检测：同一 ``topic`` 出现不同 ``value``（或报告状态失败）→ 冲突。"""
+    by_topic: dict[str, dict[str, Any]] = {}
+    conflicts: list[dict[str, Any]] = []
+    for r in reports:
+        for c in r.get("conclusions") or []:
+            if not isinstance(c, dict) or "topic" not in c:
+                continue
+            topic = str(c.get("topic"))
+            value = c.get("value")
+            seen = by_topic.get(topic)
+            if seen is None:
+                by_topic[topic] = {"value": value, "sources": [r.get("task_id")]}
+            elif seen["value"] != value:
+                conflicts.append(
+                    {
+                        "topic": topic,
+                        "detail": f"结论不一致：{seen['value']!r} vs {value!r}",
+                        "sources": seen["sources"] + [r.get("task_id")],
+                    }
+                )
+    return conflicts
+
+
+def _fallback_summary(reports: Sequence[dict[str, Any]], parent_task_id: Optional[int]) -> str:
+    """确定性汇总降级：逐条列出「来源: 摘要」，不做语义合并（保留来源）。"""
+    parts = [
+        f"[任务{r.get('task_id')}/Agent{r.get('agent_id')}] {r.get('summary') or r.get('status')}"
+        for r in reports
+    ]
+    header = f"父任务 {parent_task_id} 共 {len(reports)} 份子任务报告：" if parent_task_id is not None else f"共 {len(reports)} 份报告："
+    return header + "；".join(parts)
+
+
+async def manager_node(state: TaskGraphState) -> dict[str, Any]:
+    """管理者节点：对 worker 报告做冲突裁决 + 汇总（复用 ``ManagerAgent``，用 LLM）。
+
+    **仅出现于语义分支**（supervisor 汇总阶段）；规则调度路径（``TaskScheduler``）
+    绝不经过本节点。产出写入 ``final_output`` / ``aggregation`` 供父任务落库与播报。
+    """
+    reports = list(state.get("subtask_reports", []) or [])
+    manager: ManagerAgent = state.get("manager_agent") or ManagerAgent()
+    aggregation = await manager.aggregate(
+        reports=reports,
+        parent_task_id=state.get("parent_task_id") or state.get("task_id"),
+    )
+    logger.info(
+        "管理者节点完成汇总：reports=%d conflicts=%d used_llm=%s",
+        len(reports), len(aggregation.get("conflicts", [])), aggregation.get("used_llm"),
+    )
+    return {
+        "aggregation": aggregation,
+        "final_output": aggregation.get("summary", ""),
+        "manager_used_llm": bool(aggregation.get("used_llm")),
+    }
+
+
+# ---------------------------------------------------------------------------
+# worker 执行（既有单 Agent 图的参数化实例）
+# ---------------------------------------------------------------------------
+
+#: worker 运行器签名：``(subtask, agent_config) -> 结构化结果``
+WorkerRunner = Callable[[Subtask, AgentConfig], Awaitable[dict[str, Any]]]
+
+
+async def _run_worker_subtask(
+    subtask: Subtask,
+    agent_config: AgentConfig,
+    *,
+    user_id: int,
+    workspace_path: str,
+    command_mode: CommandMode,
+) -> dict[str, Any]:
+    """默认 worker 运行器：用**参数化的单 Agent 图**跑一个子任务。"""
+    graph = build_worker_graph(thread_namespace=f"worker:{subtask.task_id}")
+    state: TaskGraphState = {
+        "task_id": subtask.task_id,
+        "agent_id": agent_config.id,
+        "user_id": user_id,
+        "command_mode": command_mode,
+        "agent_config": agent_config,
+        "input_text": subtask.description,
+        "workspace_path": workspace_path,
+        "conversation_history": [],
+        "final_output": "",
+        "error": None,
+        "parent_task_id": subtask.parent_task_id,
+    }
+    config = {
+        "configurable": {
+            "thread_id": _worker_thread_id(user_id, agent_config.id, subtask.task_id)
+        }
+    }
+    result = await graph.ainvoke(state, config=config)
+    result = result or {}
+    return {
+        "task_id": subtask.task_id,
+        "agent_id": agent_config.id,
+        "output": result.get("final_output") or "",
+        "error": result.get("error"),
+    }
+
+
+def _build_subtask_report(
+    subtask: Subtask,
+    *,
+    runner_result: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """把子任务终态组装为**结构化工作报告**（字段对齐 M1-F ``work_reports``）。"""
+    status = subtask.status
+    output = (runner_result or {}).get("output") if runner_result else subtask.result
+    return {
+        "task_id": subtask.task_id,
+        "parent_task_id": subtask.parent_task_id,
+        "agent_id": subtask.agent_id,
+        "status": "done" if status == "done" else status,
+        "summary": (output or subtask.result or subtask.error or subtask.description or "")[:500],
+        "deliverables": [],
+        "conclusions": [],
+        "evidence": [{"source": "worker", "task_id": subtask.task_id, "agent_id": subtask.agent_id}],
+        "open_issues": [] if status == "done" else [subtask.error or status],
+    }
+
+
+async def _persist_subtask_status(subtask: Subtask) -> None:
+    """回调 Java 更新子任务状态（best-effort）。
+
+    子任务行由 Java 依 ``Subtask.to_descriptor()``（含 ``parent_task_id``）落库；
+    本函数只发既有 ``PUT /api/v1/callback/tasks/{task_id}/status`` 状态更新。
+    """
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        client = get_java_callback_client()
+        await client.report_task_status(
+            subtask.task_id,
+            status=_CONTRACT_TASK_STATUS.get(subtask.status, "executing"),
+            result_summary=(subtask.result or subtask.error or "")[:200] or None,
+        )
+    except Exception as exc:  # noqa: BLE001 - 状态回调 best-effort，失败不阻断闭环
+        logger.debug(
+            "子任务状态回调失败：task_id=%s status=%s error=%s",
+            subtask.task_id, subtask.status, type(exc).__name__,
+        )
+
+
+async def _emit_worker_status(
+    *,
+    user_id: int,
+    subtask: Subtask,
+    agent_config: Optional[AgentConfig],
+    status: Any,
+    message: str,
+) -> None:
+    """推送某 worker 的 ``agent_status``（多 Agent 状态 WS 可见；best-effort）。"""
+    if agent_config is None:
+        return
+    try:
+        from app.core.state import set_agent_status
+
+        await set_agent_status(
+            user_id=user_id,
+            agent_id=agent_config.id,
+            agent_name=agent_config.name,
+            status=status,
+            task_id=subtask.task_id,
+            message=message,
+        )
+    except Exception as exc:  # noqa: BLE001 - 状态推送 best-effort
+        logger.debug("worker 状态推送失败：task_id=%s error=%s", subtask.task_id, type(exc).__name__)
+
+
+async def run_supervisor_task(
+    *,
+    parent_task_id: int,
+    user_id: int,
+    workspace_path: str,
+    subtasks: Sequence[Subtask],
+    agent_configs: Mapping[int, AgentConfig],
+    command_mode: CommandMode = "goal",
+    scheduler: Optional[TaskScheduler] = None,
+    manager: Optional[ManagerAgent] = None,
+    worker_runner: Optional[WorkerRunner] = None,
+    registry: Optional[Any] = None,
+    report_status: bool = True,
+) -> dict[str, Any]:
+    """多 Agent 编排入口：调度器排程 → 并行 worker（参数化单 Agent 图）→ 管理者汇总。
+
+    分层职责（严格）：
+      1. **调度（纯规则）**：``TaskScheduler`` 负责依赖/排队/并发/超时/预算，**零 LLM**；
+      2. **执行（worker）**：每个子任务跑一份参数化单 Agent 图，携带 ``parent_task_id``；
+      3. **汇总（语义）**：全部完成后由 ``ManagerAgent`` 做冲突裁决 + 报告汇总（**唯一 LLM 分支**）。
+
+    Args:
+        worker_runner: worker 运行器（默认跑参数化单 Agent 图）；单测可注入假运行器。
+        manager: 管理者（默认 ``ManagerAgent()``）；传 ``None`` 则跳过语义汇总（纯调度）。
+        registry: 运行中任务注册表（默认进程内单例）；用于多 Agent 并发可见性。
+        report_status: 是否回调 Java 更新子任务状态（单测可关闭）。
+    """
+    from app.core.state import get_running_task_registry
+
+    scheduler = scheduler or TaskScheduler()
+    scheduler.add_many(subtasks)
+    registry = registry or get_running_task_registry()
+
+    if worker_runner is None:
+
+        async def _default_runner(st: Subtask, cfg: AgentConfig) -> dict[str, Any]:
+            return await _run_worker_subtask(
+                st, cfg,
+                user_id=user_id,
+                workspace_path=workspace_path,
+                command_mode=command_mode,
+            )
+
+        runner: WorkerRunner = _default_runner
+    else:
+        runner = worker_runner
+
+    for st in subtasks:
+        registry.register(
+            task_id=st.task_id,
+            parent_task_id=st.parent_task_id,
+            agent_id=st.agent_id,
+            user_id=user_id,
+            status="pending",
+        )
+
+    reports: list[dict[str, Any]] = []
+
+    while not scheduler.is_finished():
+        # ① 超时巡检（纯规则，先于任何语义判断）
+        for task_id in scheduler.tick():
+            task = scheduler.get(task_id)
+            if task is not None:
+                reports.append(_build_subtask_report(task))
+                registry.update_status(task_id, task.status)
+                if report_status:
+                    await _persist_subtask_status(task)
+                await _emit_worker_status(
+                    user_id=user_id, subtask=task,
+                    agent_config=agent_configs.get(task.agent_id),
+                    status="error", message="子任务执行超时",
+                )
+                registry.unregister(task_id)
+
+        batch = scheduler.next_batch()
+        if not batch:
+            break  # 无可调度任务（依赖阻塞或达到终态）
+
+        # ② 置 running + 推送多 Agent 状态
+        for st in batch:
+            scheduler.mark_running(st.task_id)
+            registry.update_status(st.task_id, "running")
+            if report_status:
+                await _persist_subtask_status(st)
+            await _emit_worker_status(
+                user_id=user_id, subtask=st,
+                agent_config=agent_configs.get(st.agent_id),
+                status="running", message="子任务开始执行",
+            )
+
+        # ③ 并行执行（≥2 子任务可同时跑）
+        results = await asyncio.gather(
+            *[_run_single(runner, st, agent_configs.get(st.agent_id)) for st in batch],
+            return_exceptions=True,
+        )
+
+        for st, res in zip(batch, results):
+            if isinstance(res, Exception):
+                scheduler.mark_error(st.task_id, str(res))
+                runner_result = None
+            else:
+                runner_result = res
+                scheduler.mark_done(st.task_id, result=str(res.get("output") or ""))
+            task = scheduler.get(st.task_id)
+            assert task is not None
+            reports.append(_build_subtask_report(task, runner_result=runner_result))
+            registry.update_status(st.task_id, task.status)
+            if report_status:
+                await _persist_subtask_status(task)
+            await _emit_worker_status(
+                user_id=user_id, subtask=task,
+                agent_config=agent_configs.get(task.agent_id),
+                status="done" if task.status == "done" else "error",
+                message="子任务完成" if task.status == "done" else "子任务失败",
+            )
+            registry.unregister(st.task_id)
+
+    # ④ 汇总（语义分支）：仅在配置了管理者且存在报告时触发
+    aggregation: dict[str, Any] = {}
+    if manager is not None and reports:
+        aggregation = await manager.aggregate(reports=reports, parent_task_id=parent_task_id)
+
+    final_status = "error" if scheduler.has_failure() else "done"
+    if report_status:
+        await _report_parent_status(parent_task_id, final_status, aggregation)
+
+    return {
+        "parent_task_id": parent_task_id,
+        "status": final_status,
+        "subtasks": scheduler.snapshot(),
+        "reports": reports,
+        "aggregation": aggregation,
+        "used_llm": bool(aggregation.get("used_llm")),
+    }
+
+
+async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, Any]:
+    """多 Agent 编排入口（HTTP 内部端点）—— 由 ``SupervisorTaskRequest`` 触发。
+
+    M1-H 阻塞 A 修复：把 ``run_supervisor_task`` 接入真实 HTTP 链路。
+    - 据各 ``agent_config.workspace_id`` 登记工作区（阻塞 C，worker 亦纳入隔离判定）；
+    - 校验每个子任务均有对应 ``agent_config``（缺配置直接 400，不用错 Agent）；
+    - 子任务行（``parent_task_id`` 非空）已由 Java 落库，此处仅据其 ``task_id`` 执行；
+    - 汇总阶段由 ``ManagerAgent`` 产出（保留来源），并回调更新父/子任务状态。
+    """
+    configs: dict[int, AgentConfig] = {}
+    for cfg in payload.agent_configs:
+        configs[cfg.id] = cfg
+        _register_agent_workspace(cfg.id, cfg.workspace_id)
+
+    subtasks: list[Subtask] = []
+    for item in payload.subtasks:
+        if item.agent_id not in configs:
+            raise ApiError(
+                ErrorCode.PARAM_INVALID,
+                f"子任务 {item.task_id} 的 Agent {item.agent_id} 未提供 agent_config",
+                http_status=400,
+            )
+        subtasks.append(
+            Subtask(
+                task_id=item.task_id,
+                agent_id=item.agent_id,
+                description=item.description,
+                parent_task_id=(
+                    item.parent_task_id
+                    if item.parent_task_id is not None
+                    else payload.parent_task_id
+                ),
+                depends_on=tuple(item.depends_on),
+                workspace_id=item.workspace_id,
+                command_mode=item.command_mode,
+            )
+        )
+
+    return await run_supervisor_task(
+        parent_task_id=payload.parent_task_id,
+        user_id=payload.user_id,
+        workspace_path=payload.workspace_path,
+        subtasks=subtasks,
+        agent_configs=configs,
+        command_mode=payload.command_mode,
+        manager=ManagerAgent(),
+        report_status=payload.report_status,
+    )
+
+
+async def _run_single(
+    runner: WorkerRunner,
+    subtask: Subtask,
+    agent_config: Optional[AgentConfig],
+) -> dict[str, Any]:
+    """执行单个子任务；缺配置时直接失败（避免用错 Agent）。"""
+    if agent_config is None:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"子任务 {subtask.task_id} 未提供 Agent 配置（agent_id={subtask.agent_id}）",
+            http_status=400,
+        )
+    return await runner(subtask, agent_config)
+
+
+async def _report_parent_status(
+    parent_task_id: int, status: str, aggregation: dict[str, Any]
+) -> None:
+    """回调 Java 更新**父任务**状态 + 汇总摘要（best-effort）。"""
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        client = get_java_callback_client()
+        await client.report_task_status(
+            parent_task_id,
+            status=_CONTRACT_TASK_STATUS.get(status, status),
+            result_summary=(aggregation.get("summary") or "")[:200] or None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("父任务状态回调失败：task_id=%s error=%s", parent_task_id, type(exc).__name__)
+
+
 __all__ = [
+    "ManagerAgent",
+    "SchedulerLimits",
+    "Subtask",
     "TaskGraphState",
     "TaskRunContext",
+    "TaskScheduler",
+    "TaskState",
     "build_task_graph",
+    "build_worker_graph",
     "get_run_context",
     "list_running_tasks",
+    "manager_node",
+    "run_supervisor_request",
+    "run_supervisor_task",
     "start_agent",
     "stop_agent",
     "stop_task",

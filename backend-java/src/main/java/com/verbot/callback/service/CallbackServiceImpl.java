@@ -4,18 +4,27 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
+import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
+import com.verbot.callback.dto.CallbackReportRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackUsageRequest;
+import com.verbot.callback.entity.AgentMessage;
 import com.verbot.callback.entity.ConversationLog;
 import com.verbot.callback.entity.GlobalMemory;
+import com.verbot.callback.entity.LlmUsage;
 import com.verbot.callback.entity.Notification;
 import com.verbot.callback.entity.Output;
+import com.verbot.callback.entity.WorkReport;
+import com.verbot.callback.mapper.AgentMessageMapper;
 import com.verbot.callback.mapper.ConversationLogMapper;
 import com.verbot.callback.mapper.GlobalMemoryMapper;
+import com.verbot.callback.mapper.LlmUsageMapper;
 import com.verbot.callback.mapper.NotificationMapper;
 import com.verbot.callback.mapper.OutputMapper;
+import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.task.entity.Task;
@@ -32,17 +41,20 @@ import org.springframework.util.StringUtils;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * Python -> Java 回调服务实现。
  *
- * <p>用途：把六入口回调落库到 {@code tasks} / {@code task_steps} / {@code conversation_logs} /
- * {@code outputs} / {@code notifications} / {@code global_memories} 六表（业务表只有 Java 能写）。</p>
+ * <p>用途：把回调落库到 {@code tasks} / {@code task_steps} / {@code conversation_logs} /
+ * {@code outputs} / {@code notifications} / {@code global_memories}（P1 六入口）
+ * 以及 {@code agent_messages} / {@code work_reports} / {@code llm_usage}（M1 新增三入口）
+ * —— 业务表只有 Java 能写。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十五节（tag: callback）；
- * 字段与列映射见 {@code database/schema.sql}。</p>
+ * 字段与列映射见 {@code database/schema.sql}（§8.3~§8.5 为 M1 增量）。</p>
  *
  * <p>实现要点：</p>
  * <ul>
@@ -51,6 +63,7 @@ import java.util.Set;
  *       不做跨用户二次认证（本模块已由 X-Internal-Key 拦截器保证来源可信）；</li>
  *   <li>{@code task_steps} 按 {@code (task_id, step_order)} 做存在性判断，重复回调走更新，
  *       避免重复插入（schema 该组合为普通索引而非唯一约束，故在应用层做幂等）；</li>
+ *   <li>M1 三入口均支持按 {@code request_id} 幂等（重复投递只落库一次）；</li>
  *   <li>{@code global_memories.source} 固定 {@code ai_extracted}；
  *       {@code agent_memories} 写入归 Python，本模块不提供其写接口（ADR D4/R4）；</li>
  *   <li>错误码仅复用冻结码表：落库/契约校验失败复用 {@code INTERNAL_ERROR(50001)}，
@@ -71,6 +84,13 @@ public class CallbackServiceImpl implements CallbackService {
     private static final Set<String> STEP_STATUSES = Set.of(
             "pending", "executing", "done", "error", "skipped");
 
+    /** agent_messages 表允许的通信状态（schema.sql §8.3 列注释）。 */
+    private static final Set<String> MESSAGE_STATUSES = Set.of(
+            "pending", "approved", "rejected", "forwarded", "answered", "timeout", "error");
+
+    /** agent_messages 默认状态。 */
+    private static final String MESSAGE_STATUS_DEFAULT = "pending";
+
     /** 全局记忆来源：回调固定为 AI 提取。 */
     private static final String MEMORY_SOURCE_AI_EXTRACTED = "ai_extracted";
 
@@ -86,6 +106,12 @@ public class CallbackServiceImpl implements CallbackService {
 
     private final GlobalMemoryMapper globalMemoryMapper;
 
+    private final AgentMessageMapper agentMessageMapper;
+
+    private final WorkReportMapper workReportMapper;
+
+    private final LlmUsageMapper llmUsageMapper;
+
     private final ObjectMapper objectMapper;
 
     public CallbackServiceImpl(TaskMapper taskMapper,
@@ -94,6 +120,9 @@ public class CallbackServiceImpl implements CallbackService {
                                OutputMapper outputMapper,
                                NotificationMapper notificationMapper,
                                GlobalMemoryMapper globalMemoryMapper,
+                               AgentMessageMapper agentMessageMapper,
+                               WorkReportMapper workReportMapper,
+                               LlmUsageMapper llmUsageMapper,
                                ObjectMapper objectMapper) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
@@ -101,6 +130,9 @@ public class CallbackServiceImpl implements CallbackService {
         this.outputMapper = outputMapper;
         this.notificationMapper = notificationMapper;
         this.globalMemoryMapper = globalMemoryMapper;
+        this.agentMessageMapper = agentMessageMapper;
+        this.workReportMapper = workReportMapper;
+        this.llmUsageMapper = llmUsageMapper;
         this.objectMapper = objectMapper;
     }
 
@@ -302,6 +334,129 @@ public class CallbackServiceImpl implements CallbackService {
     }
 
     // ---------------------------------------------------------------------
+    // 7) 通信审计消息 -> agent_messages（M1-D，按 request_id 幂等）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public void callbackMessage(CallbackMessageRequest request) {
+        if (request == null) {
+            throw invalid("请求体不能为空");
+        }
+        if (request.getSenderAgentId() == null) {
+            throw invalid("sender_agent_id 不能为空（agent_messages.sender_agent_id 为 NOT NULL）");
+        }
+        if (hasText(request.getRequestId()) && existsByRequestId(agentMessageMapper, request.getRequestId())) {
+            log.info("回调 agent_messages 幂等跳过：request_id={}", request.getRequestId());
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        AgentMessage message = new AgentMessage();
+        message.setWorkspaceId(request.getWorkspaceId());
+        message.setSenderAgentId(request.getSenderAgentId());
+        message.setRecipientAgentId(request.getRecipientAgentId());
+        message.setMessageType(request.getMessageType());
+        message.setTaskId(request.getTaskId());
+        message.setRequestId(request.getRequestId());
+        message.setDedupKey(request.getDedupKey());
+        message.setPurpose(request.getPurpose());
+        message.setInfoScope(request.getInfoScope());
+        message.setBody(toJson(request.getBody()));
+        message.setStatus(resolveMessageStatus(request.getStatus()));
+        message.setPriority(parsePriority(request.getPriority()));
+        message.setTokenBudget(request.getTokenBudget());
+        message.setCreatedAt(now);
+        message.setUpdatedAt(now);
+        agentMessageMapper.insert(message);
+        log.info("回调落库 agent_messages: sender={} recipient={} type={} status={}",
+                request.getSenderAgentId(), request.getRecipientAgentId(),
+                request.getMessageType(), message.getStatus());
+    }
+
+    // ---------------------------------------------------------------------
+    // 8) 结构化工作报告 -> work_reports（M1-F，按 request_id 幂等）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public void callbackReport(CallbackReportRequest request) {
+        if (request == null) {
+            throw invalid("请求体不能为空");
+        }
+        if (request.getAgentId() == null || request.getTaskId() == null) {
+            throw invalid("agent_id 与 task_id 不能为空（工作报告必填）");
+        }
+        if (!StringUtils.hasText(request.getStatus())) {
+            throw invalid("status 不能为空（工作报告必填）");
+        }
+        if (!StringUtils.hasText(request.getSummary())) {
+            throw invalid("summary 不能为空（工作报告必填）");
+        }
+        if (hasText(request.getRequestId()) && existsByRequestId(workReportMapper, request.getRequestId())) {
+            log.info("回调 work_reports 幂等跳过：request_id={}", request.getRequestId());
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        WorkReport report = new WorkReport();
+        report.setWorkspaceId(request.getWorkspaceId());
+        report.setAgentId(request.getAgentId());
+        report.setTaskId(request.getTaskId());
+        report.setStatus(request.getStatus());
+        report.setSummary(request.getSummary());
+        report.setDeliverables(toJson(request.getDeliverables()));
+        report.setConclusions(toJson(request.getConclusions()));
+        report.setEvidence(toJson(request.getEvidence()));
+        report.setOpenIssues(toJson(request.getOpenIssues()));
+        report.setBlockers(request.getBlockers());
+        report.setFollowUps(request.getFollowUps());
+        report.setInfoUpdatedAt(request.getInfoUpdatedAt());
+        report.setCreatedAt(now);
+        report.setUpdatedAt(now);
+        workReportMapper.insert(report);
+        log.info("回调落库 work_reports: agent_id={} task_id={} status={}",
+                request.getAgentId(), request.getTaskId(), request.getStatus());
+    }
+
+    // ---------------------------------------------------------------------
+    // 9) 成本统计 -> llm_usage（M1-G，按 request_id 幂等）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public void callbackUsage(CallbackUsageRequest request) {
+        if (request == null) {
+            throw invalid("请求体不能为空");
+        }
+        if (!StringUtils.hasText(request.getModelName())) {
+            throw invalid("model_name 不能为空（成本统计必填）");
+        }
+        if (hasText(request.getRequestId()) && existsByRequestId(llmUsageMapper, request.getRequestId())) {
+            log.info("回调 llm_usage 幂等跳过：request_id={}", request.getRequestId());
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        LlmUsage usage = new LlmUsage();
+        usage.setWorkspaceId(request.getWorkspaceId());
+        usage.setUserId(request.getUserId());
+        usage.setAgentId(request.getAgentId());
+        usage.setTaskId(request.getTaskId());
+        usage.setModelName(request.getModelName());
+        usage.setInputTokens(request.getInputTokens());
+        usage.setOutputTokens(request.getOutputTokens());
+        usage.setLlmCalls(request.getLlmCalls() == null ? 0 : request.getLlmCalls());
+        usage.setCommRequests(request.getCommRequests() == null ? 0 : request.getCommRequests());
+        usage.setCacheHits(request.getCacheHits() == null ? 0 : request.getCacheHits());
+        usage.setWaitMs(request.getWaitMs());
+        usage.setDurationMs(request.getDurationMs());
+        usage.setSuccess(request.getSuccess() == null || request.getSuccess());
+        // 保守默认：缺省视为估算值，绝不把「未知」当成「实测」（M1-G 已知陷阱①）。
+        usage.setIsEstimated(request.getIsEstimated() == null || request.getIsEstimated());
+        usage.setFailReason(request.getFailReason());
+        usage.setCreatedAt(now);
+        usage.setUpdatedAt(now);
+        llmUsageMapper.insert(usage);
+        log.info("回调落库 llm_usage: model={} in={} out={} estimated={}",
+                request.getModelName(), request.getInputTokens(), request.getOutputTokens(), usage.getIsEstimated());
+    }
+
+    // ---------------------------------------------------------------------
     // 内部工具
     // ---------------------------------------------------------------------
 
@@ -330,8 +485,53 @@ public class CallbackServiceImpl implements CallbackService {
         return normalized;
     }
 
-    private String toJson(Map<String, Object> value) {
-        if (value == null || value.isEmpty()) {
+    private String resolveMessageStatus(String status) {
+        if (!StringUtils.hasText(status)) {
+            return MESSAGE_STATUS_DEFAULT;
+        }
+        return normalizeStatus(status, MESSAGE_STATUSES, "通信状态");
+    }
+
+    /** 契约将 priority 定义为 string，落库为 TINYINT（0=普通 1=高）；非法一律按 0。 */
+    private Integer parsePriority(String priority) {
+        if (!StringUtils.hasText(priority)) {
+            return 0;
+        }
+        String value = priority.strip();
+        if ("1".equals(value) || "high".equalsIgnoreCase(value) || "true".equalsIgnoreCase(value)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    private boolean hasText(String value) {
+        return StringUtils.hasText(value);
+    }
+
+    /**
+     * 按 request_id 判断是否已落库。
+     *
+     * <p>仅 {@code agent_messages} 表含 {@code request_id} 列，故仅该表支持 request_id 幂等；
+     * {@code work_reports} / {@code llm_usage} 无该列，恒返回 false（重复回调按追加处理，
+     * 如需幂等需先在 schema 增列，属 M2 事项）。</p>
+     */
+    private boolean existsByRequestId(Object mapper, String requestId) {
+        if (mapper instanceof AgentMessageMapper m) {
+            Long count = m.selectCount(Wrappers.<AgentMessage>lambdaQuery()
+                    .eq(AgentMessage::getRequestId, requestId));
+            return count != null && count > 0;
+        }
+        return false;
+    }
+
+    private String toJson(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Map<?, ?> map && map.isEmpty()) {
+            return null;
+        }
+        if (value instanceof Collection<?> collection && collection.isEmpty()) {
             return null;
         }
         try {

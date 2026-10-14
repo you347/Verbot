@@ -5,12 +5,14 @@ import com.verbot.common.api.PageResult;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
+import com.verbot.task.dto.response.TaskSuperviseData;
 import com.verbot.task.service.TaskService;
 
 import jakarta.validation.Valid;
@@ -39,6 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>POST /api/v1/tasks/{task_id}/stop     停止任务（调 Python）</li>
  *   <li>POST /api/v1/tasks/{task_id}/retry    重试任务</li>
  *   <li>POST /api/v1/tasks/{task_id}/input    用户输入回复（调 Python）</li>
+ *   <li>POST /api/v1/tasks/{task_id}/supervise 多 Agent 编排：拆子任务并派发（M1-E，调 Python）</li>
  * </ul>
  */
 @RestController
@@ -95,5 +98,11 @@ public class TaskController {
     public ApiResponse<TaskActionData> replyInput(@PathVariable("task_id") long taskId,
                                                   @Valid @RequestBody TaskInputRequest request) {
         return ApiResponse.ok(taskService.replyInput(taskId, request));
+    }
+
+    @PostMapping("/{task_id}/supervise")
+    public ApiResponse<TaskSuperviseData> supervise(@PathVariable("task_id") long taskId,
+                                                    @Valid @RequestBody TaskSuperviseRequest request) {
+        return ApiResponse.ok(taskService.supervise(taskId, request));
     }
 }

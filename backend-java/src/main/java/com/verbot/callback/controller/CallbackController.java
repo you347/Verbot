@@ -2,10 +2,13 @@ package com.verbot.callback.controller;
 
 import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
+import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
+import com.verbot.callback.dto.CallbackReportRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.service.CallbackService;
 import com.verbot.common.api.ApiResponse;
 
@@ -108,6 +111,42 @@ public class CallbackController {
     @PostMapping("/memories")
     public ApiResponse<Void> callbackMemory(@Valid @RequestBody CallbackMemoryRequest request) {
         callbackService.callbackMemory(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调通信审计消息（写入表 {@code agent_messages}，M1-D）。
+     *
+     * <p>{@code POST /api/v1/callback/messages}；请求体为强类型
+     * {@link CallbackMessageRequest}（M1-G0 契约新增）。</p>
+     */
+    @PostMapping("/messages")
+    public ApiResponse<Void> callbackMessage(@Valid @RequestBody CallbackMessageRequest request) {
+        callbackService.callbackMessage(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调结构化工作报告（写入表 {@code work_reports}，M1-F）。
+     *
+     * <p>{@code POST /api/v1/callback/reports}；请求体为强类型
+     * {@link CallbackReportRequest}（M1-G0 契约新增）。</p>
+     */
+    @PostMapping("/reports")
+    public ApiResponse<Void> callbackReport(@Valid @RequestBody CallbackReportRequest request) {
+        callbackService.callbackReport(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调成本统计（写入表 {@code llm_usage}，M1-G）。
+     *
+     * <p>{@code POST /api/v1/callback/usage}；请求体为强类型
+     * {@link CallbackUsageRequest}（M1-G0 契约新增）。</p>
+     */
+    @PostMapping("/usage")
+    public ApiResponse<Void> callbackUsage(@Valid @RequestBody CallbackUsageRequest request) {
+        callbackService.callbackUsage(request);
         return ApiResponse.ok();
     }
 }

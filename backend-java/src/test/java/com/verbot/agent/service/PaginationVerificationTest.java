@@ -22,6 +22,7 @@ import com.verbot.common.api.PageResult;
 import com.verbot.common.util.AesUtils;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
+import com.verbot.workspace.service.WorkspaceService;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
@@ -33,6 +34,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.RedisTemplate;
+
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.util.List;
@@ -79,6 +82,10 @@ class PaginationVerificationTest {
     private AgentConfigAssembler agentConfigAssembler;
     @Mock
     private RedisTemplate<String, String> redisTemplate;
+    @Mock
+    private ObjectMapper objectMapper;
+    @Mock
+    private WorkspaceService workspaceService;
 
     private AgentServiceImpl service;
 
@@ -94,7 +101,8 @@ class PaginationVerificationTest {
     @BeforeEach
     void setUp() {
         service = new AgentServiceImpl(agentMapper, agentSkillMapper, apiKeyMapper, taskMapper,
-                pythonInternalClient, aesUtils, agentConfigAssembler, redisTemplate);
+                pythonInternalClient, aesUtils, agentConfigAssembler, redisTemplate, objectMapper,
+                workspaceService);
     }
 
     @Test

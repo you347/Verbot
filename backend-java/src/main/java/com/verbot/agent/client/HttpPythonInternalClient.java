@@ -1,9 +1,13 @@
 package com.verbot.agent.client;
 
+import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
+import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
+import com.verbot.agent.dto.response.AgentDraftData;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 
@@ -11,10 +15,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
+
+import java.net.http.HttpClient;
+import java.time.Duration;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,6 +37,12 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>安全说明：请求体含解密后的 {@code api_key}，本类<b>不打印请求体</b>，
  * 日志仅记录动作与路径。Python 侧当前（Wave1）返回 501 属预期，本类将其转成明确的业务错误。</p>
+ *
+ * <p><b>HTTP 版本（M1-H 阻塞 B 修复）：</b>默认 {@code RestClient.builder()} 在无 Apache/Jetty
+ * 客户端时会选用 JDK {@link HttpClient}，对明文 HTTP 会发起 h2c 升级
+ * （{@code Connection: Upgrade, HTTP2-Settings} / {@code Upgrade: h2c}），而 uvicorn 不处理该升级
+ * 导致请求体丢失、FastAPI 返回 400。此处显式将 JDK {@link HttpClient} 固定为 HTTP/1.1，
+ * 关闭 h2c 明文升级，保证内部接口按 HTTP/1.1 投递完整请求体。</p>
  */
 @Component
 public class HttpPythonInternalClient implements PythonInternalClient {
@@ -46,7 +60,16 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     public HttpPythonInternalClient(ObjectMapper objectMapper,
                                     @Value("${verbot.python-base-url:http://localhost:8000}") String pythonBaseUrl,
                                     @Value("${verbot.internal-key:}") String internalKey) {
-        this.restClient = RestClient.builder().baseUrl(pythonBaseUrl).build();
+        HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(30));
+        this.restClient = RestClient.builder()
+                .baseUrl(pythonBaseUrl)
+                .requestFactory(requestFactory)
+                .build();
         this.objectMapper = objectMapper;
         this.internalKey = internalKey;
     }
@@ -62,6 +85,11 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     }
 
     @Override
+    public AgentDraftData draftAgent(AgentDraftPayload payload) {
+        return postForDraft("/api/v1/agents/draft", payload);
+    }
+
+    @Override
     public void executeTask(TaskExecutePayload payload) {
         post("/api/v1/tasks/execute", payload, "下发任务执行");
     }
@@ -74,6 +102,16 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     @Override
     public void submitTaskInput(long taskId, TaskInputPayload payload) {
         post("/api/v1/tasks/" + taskId + "/input", payload, "转发用户输入");
+    }
+
+    @Override
+    public void runSupervisor(SupervisorTaskPayload payload) {
+        post("/api/v1/tasks/supervisor", payload, "下发多 Agent 编排");
+    }
+
+    @Override
+    public void sendCommMessage(CommMessagePayload payload) {
+        post("/api/v1/comm/messages", payload, "下发通信中心转发");
     }
 
     private void post(String path, Object payload, String action) {
@@ -104,6 +142,55 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
     }
 
+    /**
+     * 读取返回体的 POST（M1-B draft）：Python 内部接口统一返回
+     * {@code {code, message, data}}，本方法解析 {@code data} 并返回。
+     *
+     * <p>与 {@link #post} 一致地携带 {@code X-Internal-Key}；失败抛明确的业务错误
+     * （不静默、不伪造）。是否转兜底由上层服务决定。</p>
+     */
+    private AgentDraftData postForDraft(String path, AgentDraftPayload payload) {
+        String body = serialize(payload);
+        try {
+            RestClient.RequestBodySpec spec = restClient.post()
+                    .uri(path)
+                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (body != null) {
+                spec = spec.body(body);
+            }
+            String responseBody = spec.retrieve().body(String.class);
+            return parseDraftData(responseBody);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            log.warn("Python 内部接口非成功响应：生成 Agent 定义草稿 path={} status={}", path, status);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "调用 Python 内部接口失败（HTTP " + status + "）");
+        } catch (RestClientException e) {
+            log.warn("无法连接 Python 内部服务：生成 Agent 定义草稿 path={}", path);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "无法连接 Python 内部服务，请确认 Python 服务已启动");
+        }
+    }
+
+    /** 解析 Python {@code {code, message, data}} 响应体中的 data（draft + fallback）。 */
+    private AgentDraftData parseDraftData(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 草稿接口返回空响应");
+        }
+        try {
+            InternalEnvelope envelope = objectMapper.readValue(responseBody, InternalEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 草稿接口返回数据为空");
+            }
+            return envelope.getData();
+        } catch (BusinessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 草稿响应失败");
+        }
+    }
+
     private String serialize(Object payload) {
         if (payload == null) {
             return null;
@@ -112,6 +199,45 @@ public class HttpPythonInternalClient implements PythonInternalClient {
             return objectMapper.writeValueAsString(payload);
         } catch (RuntimeException e) {
             throw new BusinessException(ResultCode.INTERNAL_ERROR, "序列化下发请求失败");
+        }
+    }
+
+    /**
+     * Python 内部接口统一响应体外壳 {@code {code, message, data}}。
+     *
+     * <p>仅用于读取，故仅声明字段与只读 getter；字段名与 Python
+     * {@code app.schemas.common.InternalResponse} 一致。</p>
+     */
+    private static final class InternalEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private AgentDraftData data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public AgentDraftData getData() {
+            return data;
+        }
+
+        public void setData(AgentDraftData data) {
+            this.data = data;
         }
     }
 }

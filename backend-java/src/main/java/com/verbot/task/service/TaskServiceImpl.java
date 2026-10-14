@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.client.dto.AgentConfigPayload;
+import com.verbot.agent.client.dto.SubtaskDescriptorPayload;
+import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
@@ -20,6 +22,8 @@ import com.verbot.task.dto.Attachment;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.SubtaskSpec;
+import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
@@ -27,6 +31,7 @@ import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStepData;
 import com.verbot.task.dto.response.TaskStopData;
+import com.verbot.task.dto.response.TaskSuperviseData;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
@@ -44,7 +49,10 @@ import org.springframework.util.StringUtils;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -181,6 +189,11 @@ public class TaskServiceImpl implements TaskService {
         return replyInput(requireLoginUserId(), taskId, request);
     }
 
+    @Override
+    public TaskSuperviseData supervise(long taskId, TaskSuperviseRequest request) {
+        return supervise(requireLoginUserId(), taskId, request);
+    }
+
     // ---------------------------------------------------------------------
     // 内部实现（显式 userId，便于单元测试；生产由上方方法注入登录态 userId）
     // ---------------------------------------------------------------------
@@ -303,6 +316,127 @@ public class TaskServiceImpl implements TaskService {
                 .set(Task::getStatus, STATUS_EXECUTING)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
         return new TaskActionData(taskId, STATUS_EXECUTING, "已提交用户输入");
+    }
+
+    /**
+     * 多 Agent 编排（M1-E，阻塞 D 修复）：依据子任务描述建子任务行后派发 Python 编排。
+     *
+     * <p>步骤：</p>
+     * <ol>
+     *   <li>校验父任务归属；</li>
+     *   <li>为每个子任务描述在 {@code tasks} 建行（{@code parent_task_id} = 父任务 id，
+     *       即阻塞 D 要求的「{@code parent_task_id} 非空」）；</li>
+     *   <li>把子任务依赖下标映射为实际 {@code task_id}，装配去重后的 Agent 配置；</li>
+     *   <li>调 Python {@code POST /api/v1/tasks/supervisor} 触发编排，父任务置 executing。</li>
+     * </ol>
+     *
+     * <p>业务表只有 Java 能写（ADR §5）：子任务行由本方法落库，Python 仅据 {@code task_id} 执行。</p>
+     */
+    @Transactional
+    TaskSuperviseData supervise(long userId, long taskId, TaskSuperviseRequest request) {
+        Task parent = findOwnedTask(userId, taskId);
+        List<SubtaskSpec> specs = request.getSubtasks();
+        if (specs == null || specs.isEmpty()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "subtasks 不能为空");
+        }
+        String defaultMode = request.getCommandMode() != null
+                ? normalizeCommandMode(request.getCommandMode())
+                : parent.getCommandMode();
+
+        LocalDateTime now = LocalDateTime.now();
+        Map<Long, Agent> agentCache = new LinkedHashMap<>();
+        List<Long> createdIds = new ArrayList<>(specs.size());
+        List<TaskSuperviseData.SubtaskItem> items = new ArrayList<>(specs.size());
+
+        for (SubtaskSpec spec : specs) {
+            Agent agent = resolveSubtaskAgent(userId, spec, agentCache);
+            String mode = spec.getCommandMode() != null
+                    ? normalizeCommandMode(spec.getCommandMode())
+                    : defaultMode;
+            Task child = new Task();
+            child.setUserId(userId);
+            child.setAgentId(agent.getId());
+            child.setTitle(deriveTitle(spec.getDescription()));
+            child.setInputText(spec.getDescription());
+            child.setInputType(INPUT_TYPE_TEXT);
+            child.setCommandMode(mode);
+            child.setWorkspacePath(parent.getWorkspacePath());
+            child.setStatus(STATUS_CREATED);
+            child.setRetryCount(0);
+            child.setParentTaskId(parent.getId());
+            child.setCreatedAt(now);
+            child.setUpdatedAt(now);
+            taskMapper.insert(child);
+            createdIds.add(child.getId());
+            items.add(new TaskSuperviseData.SubtaskItem(child.getId(), agent.getId(), spec.getDescription()));
+        }
+
+        List<SubtaskDescriptorPayload> descriptors = new ArrayList<>(specs.size());
+        Map<Long, AgentConfigPayload> configByAgent = new LinkedHashMap<>();
+        for (int i = 0; i < specs.size(); i++) {
+            SubtaskSpec spec = specs.get(i);
+            Agent agent = resolveSubtaskAgent(userId, spec, agentCache);
+            SubtaskDescriptorPayload descriptor = new SubtaskDescriptorPayload();
+            descriptor.setTaskId(createdIds.get(i));
+            descriptor.setAgentId(agent.getId());
+            descriptor.setDescription(spec.getDescription());
+            descriptor.setParentTaskId(parent.getId());
+            descriptor.setWorkspaceId(agent.getWorkspaceId());
+            descriptor.setCommandMode(spec.getCommandMode() != null
+                    ? normalizeCommandMode(spec.getCommandMode())
+                    : defaultMode);
+            descriptor.setDependsOn(mapDependsOn(spec.getDependsOn(), createdIds));
+            descriptors.add(descriptor);
+            if (!configByAgent.containsKey(agent.getId())) {
+                ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+                configByAgent.put(agent.getId(),
+                        agentConfigAssembler.assemble(agent, apiKey != null ? apiKey.getAlias() : null));
+            }
+        }
+
+        SupervisorTaskPayload payload = new SupervisorTaskPayload();
+        payload.setParentTaskId(parent.getId());
+        payload.setUserId(userId);
+        payload.setWorkspacePath(parent.getWorkspacePath());
+        payload.setCommandMode(defaultMode);
+        payload.setSubtasks(descriptors);
+        payload.setAgentConfigs(new ArrayList<>(configByAgent.values()));
+        payload.setReportStatus(request.getReportStatus() == null ? Boolean.TRUE : request.getReportStatus());
+        pythonInternalClient.runSupervisor(payload);
+
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, parent.getId())
+                .eq(Task::getUserId, userId)
+                .set(Task::getStatus, STATUS_EXECUTING)
+                .set(Task::getStartedAt, parent.getStartedAt() != null ? parent.getStartedAt() : now)
+                .set(Task::getUpdatedAt, now));
+
+        log.info("多 Agent 编排已下发：parent_task_id={} 子任务数={}", parent.getId(), items.size());
+        return new TaskSuperviseData(parent.getId(), items, STATUS_EXECUTING);
+    }
+
+    /** 解析并缓存子任务执行 Agent（校验归属；{@code agent_id} 为空抛参数错误）。 */
+    private Agent resolveSubtaskAgent(long userId, SubtaskSpec spec, Map<Long, Agent> cache) {
+        Long agentId = spec.getAgentId();
+        if (agentId == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "子任务 agent_id 不能为空");
+        }
+        return cache.computeIfAbsent(agentId, id -> findOwnedAgent(userId, id));
+    }
+
+    /** 把「本请求内子任务下标」依赖映射为实际 {@code task_id}；下标越界抛参数错误。 */
+    private List<Long> mapDependsOn(List<Integer> indices, List<Long> createdIds) {
+        if (indices == null || indices.isEmpty()) {
+            return List.of();
+        }
+        List<Long> mapped = new ArrayList<>(indices.size());
+        for (Integer index : indices) {
+            if (index == null || index < 0 || index >= createdIds.size()) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "subtasks.depends_on 下标越界");
+            }
+            mapped.add(createdIds.get(index));
+        }
+        return mapped;
     }
 
     // ---------------------------------------------------------------------

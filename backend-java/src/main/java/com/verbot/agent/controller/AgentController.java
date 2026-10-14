@@ -1,10 +1,12 @@
 package com.verbot.agent.controller;
 
 import com.verbot.agent.dto.request.AgentCreateRequest;
+import com.verbot.agent.dto.request.AgentDraftRequest;
 import com.verbot.agent.dto.request.AgentUpdateRequest;
 import com.verbot.agent.dto.response.AgentActionData;
 import com.verbot.agent.dto.response.AgentDeleteData;
 import com.verbot.agent.dto.response.AgentDetail;
+import com.verbot.agent.dto.response.AgentDraftData;
 import com.verbot.agent.dto.response.AgentListItem;
 import com.verbot.agent.dto.response.AgentRestoreData;
 import com.verbot.agent.dto.response.AgentStatusData;
@@ -53,6 +55,17 @@ public class AgentController {
     @PostMapping
     public ApiResponse<AgentDetail> create(@Valid @RequestBody AgentCreateRequest request) {
         return ApiResponse.ok(agentService.create(request));
+    }
+
+    /**
+     * {@code POST /api/v1/agents/draft} —— 自然语言生成 Agent 定义草稿（M1-B）。
+     *
+     * <p>仅返回草稿、<b>不落库</b>；保存仍走 {@code POST /api/v1/agents}。
+     * LLM 失败/Python 不可用时返回兜底草稿（{@code fallback=true}），不阻塞创建。</p>
+     */
+    @PostMapping("/draft")
+    public ApiResponse<AgentDraftData> draft(@Valid @RequestBody AgentDraftRequest request) {
+        return ApiResponse.ok(agentService.draft(request));
     }
 
     @GetMapping("/{agent_id}")

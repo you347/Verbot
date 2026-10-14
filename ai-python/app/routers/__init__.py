@@ -3,6 +3,7 @@
 子模块
 ------
 - ``internal``  Java → Python 内部接口（/api/v1/**，X-Internal-Key 鉴权）
+- ``agent_draft``  自然语言 → Agent 定义草稿（/api/v1/agents/draft，M1-B，仅草稿不落库）
 - ``voice``     桌面语音助手语音识别 / 合成接口（TODO(P1)：dashscope WebSocket 实现）
 - ``ws``        唯一 WebSocket 端点 ``/ws/agent_status``（token + Origin 校验 + 30s 心跳）
 
@@ -14,12 +15,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.routers import internal, voice, ws
+from app.routers import agent_draft, internal, voice, ws
 
 #: HTTP 路由（供 app/main.py 注册）；WebSocket 路由由 ws.router 单独注册。
-http_routers: tuple[APIRouter, ...] = (internal.router, voice.router)
+http_routers: tuple[APIRouter, ...] = (internal.router, agent_draft.router, voice.router)
 
 #: WebSocket 路由
 websocket_routers: tuple[APIRouter, ...] = (ws.router,)
 
-__all__ = ["http_routers", "internal", "voice", "websocket_routers", "ws"]
+__all__ = ["agent_draft", "http_routers", "internal", "voice", "websocket_routers", "ws"]
