@@ -1,19 +1,26 @@
 package com.verbot.search.service;
 
-import org.springframework.stereotype.Service;
+import com.verbot.search.dto.response.SearchData;
 
 /**
- * 搜索模块服务（空骨架）。
+ * 搜索服务接口。
  *
- * <p>用途：承载全局搜索的聚合查询逻辑。</p>
+ * <p>用途：全局搜索，聚合四类结果：产出 / 任务 / 历史对话 / Skill。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十四节（tag: search）；
- * 聚合来源：产出 {@code outputs} / 进行中任务 {@code tasks} / 历史对话 {@code conversation_logs} /
- * Skill {@code skills}。</p>
+ * 聚合来源：{@code outputs} / {@code tasks} / {@code conversation_logs} / {@code skills}。</p>
  *
- * <p>TODO(P1)：实现 keyword 搜索与四类结果聚合；注意分页与 user_id 隔离，
- * 并使用参数化查询（禁止字符串拼接 SQL）。本文件为骨架，未包含任何方法或伪造数据。</p>
+ * <p>隔离约束：产出 / 任务 / 对话均强制带 {@code user_id} 过滤；Skill 为全局内置，不隔离。</p>
  */
-@Service
-public class SearchService {
+public interface SearchService {
+
+    /**
+     * 全局搜索。
+     *
+     * @param keyword 搜索关键词（必填）
+     * @param type    搜索范围：{@code all} 或 {@code outputs/tasks/conversations/skills}（默认 all）
+     * @param page    页码（从 1 开始）
+     * @param size    每类结果条数上限
+     */
+    SearchData search(String keyword, String type, int page, int size);
 }
