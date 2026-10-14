@@ -23,6 +23,7 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
+import com.verbot.workspace.service.WorkspaceService;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
@@ -35,6 +36,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
+
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -78,6 +81,10 @@ class AgentServiceImplTest {
     private AgentConfigAssembler agentConfigAssembler;
     @Mock
     private RedisTemplate<String, String> redisTemplate;
+    @Mock
+    private ObjectMapper objectMapper;
+    @Mock
+    private WorkspaceService workspaceService;
 
     private AgentServiceImpl service;
 
@@ -94,7 +101,8 @@ class AgentServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new AgentServiceImpl(agentMapper, agentSkillMapper, apiKeyMapper, taskMapper,
-                pythonInternalClient, aesUtils, agentConfigAssembler, redisTemplate);
+                pythonInternalClient, aesUtils, agentConfigAssembler, redisTemplate, objectMapper,
+                workspaceService);
     }
 
     private Agent agent(long id, long userId) {

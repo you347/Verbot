@@ -74,6 +74,12 @@ public class AgentConfigAssembler {
         config.setSkills(loadSkillRefs(agent.getId()).stream()
                 .map(ref -> new SkillRefPayload(ref.getId(), ref.getSkillCode(), ref.getName()))
                 .toList());
+        config.setWorkspaceId(agent.getWorkspaceId());
+        // M1 能力元数据以原始 JSON 文本原样下发 Python（Python 侧 AgentConfig 以 str 承载）。
+        config.setCapabilityContract(agent.getCapabilityContract());
+        config.setCapabilityTags(agent.getCapabilityTags());
+        config.setInfoTypes(agent.getInfoTypes());
+        config.setCommPermissions(agent.getCommPermissions());
         return config;
     }
 }

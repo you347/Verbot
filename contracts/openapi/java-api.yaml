@@ -66,10 +66,16 @@ tags:
     description: 产出 —— 产出文件记录、分类、软删除（文档第九节）
   - name: notification
     description: 通知 —— 消息通知、已读标记、未读计数（文档第十节）
+  - name: message
+    description: 通信审计 —— 多 Agent 通信消息查询（工作台展示，M1 新增；写入侧为回调 /api/v1/callback/messages）
+  - name: workspace
+    description: 工作区 —— 多工作区隔离：工作区列表与创建（M1 新增）。不同工作区的 Agent 之间禁止通信（代码强制拒绝）
   - name: memory
     description: 记忆 —— 全局记忆增删改查；Agent 私有记忆只读 + 软删（写入归 Python）（文档第十一节）
   - name: search
     description: 搜索 —— 全局搜索（产出 / 进行中任务 / 历史对话 / Skill）（文档第十四节）
+  - name: report
+    description: 工作报告 —— 结构化工作报告用户侧只读查询（M1-F 补缺；写入侧为回调 /api/v1/callback/reports）
   - name: callback
     description: 内部回调 —— Python -> Java 回调统一入口，挂载于 /api/v1/callback/**，由 X-Internal-Key 鉴权（文档第十五节、ADR R1）
 
@@ -557,6 +563,31 @@ paths:
                       data:
                         $ref: '#/components/schemas/AgentDetail'
 
+  /api/v1/agents/draft:
+    post:
+      operationId: agentDraft
+      tags:
+        - agent
+      summary: 自然语言生成 Agent 结构化定义草稿（仅草稿，不落库）
+      description: |
+        M1 新增（M1-B）。输入一段自然语言描述（中/英文），返回结构化的 Agent 定义草稿，
+        含输入/输出 JSON Schema。**仅返回草稿，不落库**；前端可预览/编辑后再调用
+        POST /api/v1/agents 保存（不得强制用户接受 LLM 结果）。LLM 失败时返回兜底草稿
+        （fallback=true），不阻塞创建。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentDraftRequest'
+      responses:
+        '200':
+          description: 生成成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDraftResponse'
+
   /api/v1/agents/{agent_id}:
     get:
       operationId: agentGetDetail
@@ -805,6 +836,119 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentStatusResponse'
+
+  # ===========================================================================
+  # 五·补、通信审计查询接口（tag: message，M1 新增）
+  # ===========================================================================
+  /api/v1/messages:
+    get:
+      operationId: messageList
+      tags:
+        - message
+      summary: 获取通信审计消息列表（工作台展示）
+      description: |
+        M1 新增（M1-D）。分页查询 Agent 间通信审计消息（表 agent_messages），
+        可按 task_id / agent_id / message_type / status 过滤。写入侧为 Python 回调
+        POST /api/v1/callback/messages。
+      parameters:
+        - name: workspace_id
+          in: query
+          required: false
+          description: 按工作区 ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: task_id
+          in: query
+          required: false
+          description: 按任务 ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: agent_id
+          in: query
+          required: false
+          description: 按 Agent ID 过滤（匹配发送方或接收方）
+          schema:
+            type: integer
+            format: int64
+        - name: message_type
+          in: query
+          required: false
+          description: 按消息类型过滤
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          description: 按通信状态过滤
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentMessageListResponse'
+
+  # ===========================================================================
+  # 五·二、工作区接口（tag: workspace，M1 新增）
+  # ===========================================================================
+  /api/v1/workspaces:
+    get:
+      operationId: workspaceList
+      tags:
+        - workspace
+      summary: 获取当前用户的工作区列表
+      description: |
+        M1 新增。返回当前用户的工作区列表（不含已删除）。用户创建 Agent 时若尚无工作区，
+        系统会自动创建名为 default 的默认工作区；同一用户下 name 唯一。
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceListResponse'
+    post:
+      operationId: workspaceCreate
+      tags:
+        - workspace
+      summary: 创建新工作区
+      description: 创建新工作区；name 在同一用户下唯一。（M1 新增）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WorkspaceItem'
 
   # ===========================================================================
   # 六、Skill 管理接口（tag: skill，只读）
@@ -1224,6 +1368,48 @@ paths:
                           message:
                             type: string
                             description: 状态描述
+
+  # ---------------------------------------------------------------------------
+  # 新增（M1-H 阻塞 D 修复，只增不改）：多 Agent 编排（拆子任务并派发）
+  #   Java 依据子任务描述在 tasks 表建子任务行（parent_task_id 非空）后，
+  #   调 Python POST /api/v1/tasks/supervisor 触发编排闭环（M1_最小闭环任务书 M1-E）。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/supervise:
+    post:
+      operationId: taskSupervise
+      tags:
+        - task
+      summary: 多 Agent 编排：拆子任务并派发
+      description: |
+        依据子任务描述在 tasks 表创建子任务行（parent_task_id 非空）并派发 Python 编排：
+        调度器排程（零 LLM）→ 参数化 worker 并行 → 管理者汇总（唯一 LLM 分支）。
+        业务表只有 Java 能写（ADR §5），Python 仅据 task_id 执行并经回调更新状态。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskSuperviseRequest'
+      responses:
+        '200':
+          description: 已派发编排
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskSuperviseData'
 
   # ===========================================================================
   # 八、对话日志接口（tag: conversation）
@@ -1954,6 +2140,21 @@ paths:
                                   type: string
                                   format: date-time
                                   description: 创建时间
+                                version:
+                                  type: integer
+                                  description: 版本号（M1 新增；并发乐观锁）
+                                confidence:
+                                  type: string
+                                  nullable: true
+                                  description: 置信度（M1 新增）
+                                verified:
+                                  type: boolean
+                                  description: 是否已被验证（M1 新增，默认 false）
+                                valid_until:
+                                  type: string
+                                  format: date-time
+                                  nullable: true
+                                  description: 有效期截止时间（M1 新增，可空表示长期有效）
                           total:
                             type: integer
                           page:
@@ -2054,6 +2255,150 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SearchResponse'
+
+  # ===========================================================================
+  # 十六、结构化工作报告（tag: report）—— 用户侧只读查询
+  # M1-F 补缺：此前仅定义了回调 POST /api/v1/callback/reports，遗漏了用户侧 GET。
+  # ===========================================================================
+  /api/v1/reports:
+    get:
+      operationId: workReportList
+      tags:
+        - report
+      summary: 获取结构化工作报告列表
+      description: |
+        M1-F 补缺：用户侧只读查询。分页获取结构化工作报告，可按
+        workspace_id / task_id / agent_id / status 过滤；数据按 Token 内 user_id 隔离。
+        写入侧为回调 POST /api/v1/callback/reports（写入表 work_reports）。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+        - name: workspace_id
+          in: query
+          required: false
+          description: 按工作区 ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: task_id
+          in: query
+          required: false
+          description: 按关联任务 ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: agent_id
+          in: query
+          required: false
+          description: 按产出报告的 Agent ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: status
+          in: query
+          required: false
+          description: 按报告状态过滤（如 done/partial/failed）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 分页结果（records/total/page/size，文档 1.4）
+                        properties:
+                          records:
+                            type: array
+                            items:
+                              type: object
+                              description: 结构化工作报告项（字段对齐表 work_reports 与 WorkReportItem）
+                              properties:
+                                id:
+                                  type: integer
+                                  format: int64
+                                  description: 报告 ID
+                                workspace_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                  description: 工作区 ID
+                                agent_id:
+                                  type: integer
+                                  format: int64
+                                  description: 产出报告的 Agent ID
+                                task_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                  description: 关联任务 ID
+                                status:
+                                  type: string
+                                  description: 报告状态（如 done/partial/failed）
+                                summary:
+                                  type: string
+                                  description: 报告摘要
+                                deliverables:
+                                  type: object
+                                  nullable: true
+                                  description: 交付物列表（JSON 列；Java 侧以 Object 回传）
+                                conclusions:
+                                  type: object
+                                  nullable: true
+                                  description: 关键结论（JSON 列，含来源；Java 侧以 Object 回传）
+                                evidence:
+                                  type: object
+                                  nullable: true
+                                  description: 证据/来源（JSON 列；Java 侧以 Object 回传）
+                                open_issues:
+                                  type: object
+                                  nullable: true
+                                  description: 未决问题（JSON 列；Java 侧以 Object 回传）
+                                blockers:
+                                  type: string
+                                  nullable: true
+                                  description: 阻塞项
+                                follow_ups:
+                                  type: string
+                                  nullable: true
+                                  description: 后续跟进事项
+                                info_updated_at:
+                                  type: string
+                                  format: date-time
+                                  nullable: true
+                                  description: 报告所基于信息的更新时间
+                                created_at:
+                                  type: string
+                                  format: date-time
+                                  description: 创建时间
+                                updated_at:
+                                  type: string
+                                  format: date-time
+                                  description: 更新时间
+                          total:
+                            type: integer
+                          page:
+                            type: integer
+                          size:
+                            type: integer
 
   # ===========================================================================
   # 十五、Python -> Java 回调接口汇总（tag: callback）
@@ -2224,6 +2569,84 @@ paths:
             application/json:
               schema:
                 # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ---------------------------------------------------------------------------
+  # 下列三个回调为 M1 新增（通信审计 / 结构化报告 / 成本统计）
+  # ---------------------------------------------------------------------------
+  /api/v1/callback/messages:
+    post:
+      operationId: callbackMessage
+      tags:
+        - callback
+      summary: 回调通信审计消息
+      description: |
+        M1 新增（M1-D）。通信中心产生/转发一条 Agent 间消息时由 Python 回调 Java，
+        写入表 agent_messages。由 X-Internal-Key 拦截器鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackMessageRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/reports:
+    post:
+      operationId: callbackReport
+      tags:
+        - callback
+      summary: 回调结构化工作报告
+      description: |
+        M1 新增（M1-F）。业务 Agent 完成并提交结构化工作报告时由 Python 回调 Java，
+        写入表 work_reports。由 X-Internal-Key 拦截器鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackReportRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/usage:
+    post:
+      operationId: callbackUsage
+      tags:
+        - callback
+      summary: 回调成本统计
+      description: |
+        M1 新增（M1-G）。采集 LLM / 通信 / 缓存用量后由 Python 回调 Java，
+        写入表 llm_usage。由 X-Internal-Key 拦截器鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackUsageRequest'
+      responses:
+        '200':
+          description: 回调成功
+          content:
+            application/json:
+              schema:
                 $ref: '#/components/schemas/ApiResponse'
 
 components:
@@ -2876,6 +3299,31 @@ components:
           type: string
           format: date-time
           description: 创建时间
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 所属工作区 ID（M1 新增，可空）
+        capability_contract:
+          type: object
+          nullable: true
+          description: 能力契约（M1 新增；输入/输出 JSON Schema，agent_configs.capability_contract）
+        capability_tags:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 能力标签（M1 新增；agent_configs.capability_tags）
+        info_types:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 可提供的信息类型（M1 新增，用于候选筛选；agent_configs.info_types）
+        comm_permissions:
+          type: object
+          nullable: true
+          description: 通信权限（M1 新增；agent_configs.comm_permissions）
 
     AgentCreateRequest:
       type: object
@@ -2921,6 +3369,31 @@ components:
             type: integer
             format: int64
           description: 绑定的 Skill ID 列表
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 所属工作区 ID（M1 新增，可空；缺省时自动绑定当前用户的默认工作区）。不同工作区的 Agent 之间禁止通信
+        capability_contract:
+          type: object
+          nullable: true
+          description: 能力契约（M1 新增，可选；输入/输出 JSON Schema，agent_configs.capability_contract）
+        capability_tags:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 能力标签（M1 新增，可选；agent_configs.capability_tags）
+        info_types:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 可提供的信息类型（M1 新增，可选，用于候选筛选；agent_configs.info_types）
+        comm_permissions:
+          type: object
+          nullable: true
+          description: 通信权限（M1 新增，可选；agent_configs.comm_permissions）
 
     AgentUpdateRequest:
       type: object
@@ -2961,6 +3434,26 @@ components:
             type: integer
             format: int64
           description: 绑定的 Skill ID 列表
+        capability_contract:
+          type: object
+          nullable: true
+          description: 能力契约（M1 新增，可选；输入/输出 JSON Schema，agent_configs.capability_contract）
+        capability_tags:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 能力标签（M1 新增，可选；agent_configs.capability_tags）
+        info_types:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 可提供的信息类型（M1 新增，可选，用于候选筛选；agent_configs.info_types）
+        comm_permissions:
+          type: object
+          nullable: true
+          description: 通信权限（M1 新增，可选；agent_configs.comm_permissions）
 
     AgentListResponse:
       allOf:
@@ -2995,6 +3488,71 @@ components:
                   type: array
                   items:
                     $ref: '#/components/schemas/TrashAgentItem'
+                total:
+                  type: integer
+                page:
+                  type: integer
+                size:
+                  type: integer
+
+    WorkspaceItem:
+      type: object
+      description: 工作区（M1 新增，多工作区隔离）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 工作区 ID
+        user_id:
+          type: integer
+          format: int64
+          description: 所属用户 ID
+        name:
+          type: string
+          description: 工作区名称（同一用户下唯一）
+        description:
+          type: string
+          nullable: true
+          description: 工作区描述
+        is_deleted:
+          type: boolean
+          description: 是否已删除（软删除）
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新时间
+
+    WorkspaceCreateRequest:
+      type: object
+      description: 创建工作区请求体（M1 新增）
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: 工作区名称（同一用户下唯一，最长 50 字符）
+        description:
+          type: string
+          nullable: true
+          description: 工作区描述（最长 255 字符）
+
+    WorkspaceListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 工作区分页结果
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/WorkspaceItem'
                 total:
                   type: integer
                 page:
@@ -3069,6 +3627,98 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/AgentStatusData'
+
+    # ---------------------------------------------------------------------
+    # Agent 定义草稿（M1 新增，POST /api/v1/agents/draft，不落库）
+    # ---------------------------------------------------------------------
+    AgentDraftRequest:
+      type: object
+      description: 自然语言生成 Agent 定义草稿请求体（M1-B，仅草稿不落库）
+      required:
+        - description
+      properties:
+        description:
+          type: string
+          description: 自然语言描述（中/英文），描述期望的 Agent 职能与边界
+        language:
+          type: string
+          enum:
+            - zh
+            - en
+          description: 描述语言（可选，用于提示词与输出本地化）
+
+    AgentDraftIOSchema:
+      type: object
+      description: Agent 草稿的输入/输出 JSON Schema（均为 JSON Schema 对象）
+      properties:
+        input:
+          type: object
+          nullable: true
+          description: 输入 JSON Schema
+        output:
+          type: object
+          nullable: true
+          description: 输出 JSON Schema
+
+    AgentDraftDefinition:
+      type: object
+      description: |
+        结构化 Agent 定义草稿（M1 新增）。字段与 M1-B 提示词输出契约一致：
+        {name, duty, capabilities[], boundaries, tools[], memory_scope,
+        comm_permissions, io_schema, done_conditions, error_policy}。
+      properties:
+        name:
+          type: string
+          description: Agent 名称建议
+        duty:
+          type: string
+          description: 身份职能描述（对应 agent_configs.role_description）
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: 能力列表（能力标签）
+        boundaries:
+          type: array
+          items:
+            type: string
+          description: 职责边界 / 禁止事项
+        tools:
+          type: array
+          items:
+            type: string
+          description: 建议使用的工具 / Skill 编码
+        memory_scope:
+          type: string
+          description: 记忆范围（如 private/shared/none）
+        comm_permissions:
+          type: object
+          description: 通信权限（谁可向本 Agent 请求、本 Agent 可向谁请求；JSON 对象）
+        io_schema:
+          $ref: '#/components/schemas/AgentDraftIOSchema'
+        done_conditions:
+          type: array
+          items:
+            type: string
+          description: 完成条件
+        error_policy:
+          type: string
+          description: 错误处理策略
+
+    AgentDraftResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 草稿结果（不落库）
+              properties:
+                draft:
+                  $ref: '#/components/schemas/AgentDraftDefinition'
+                fallback:
+                  type: boolean
+                  description: 是否走了兜底（LLM 失败或无稳定 Schema 时为 true，不阻塞创建）
 
     # ---------------------------------------------------------------------
     # Skill（文档第六节，只读）
@@ -3267,6 +3917,85 @@ components:
             - voice
           description: "输入方式: text/voice"
 
+    # ---------------------------------------------------------------------
+    # 新增（M1-H 阻塞 D 修复，只增不改）：多 Agent 编排请求/响应
+    # ---------------------------------------------------------------------
+    SubtaskSpec:
+      type: object
+      description: 子任务描述（拆子任务请求项）；Java 据此在 tasks 表建 parent_task_id 非空的子任务行
+      required:
+        - agent_id
+        - description
+      properties:
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行该子任务的 Agent ID
+        description:
+          type: string
+          description: 子任务描述
+        depends_on:
+          type: array
+          items:
+            type: integer
+          description: 依赖的其它子任务下标（本请求内 0 起）；Java 落库后映射为实际 task_id
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+          description: "命令模式: plan/goal（缺省继承父任务）"
+
+    TaskSuperviseRequest:
+      type: object
+      description: 多 Agent 编排请求体（M1-E）
+      required:
+        - subtasks
+      properties:
+        subtasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubtaskSpec'
+          description: 子任务描述列表（至少 1 项）
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+          description: "默认命令模式: plan/goal（可被单项覆盖）"
+        report_status:
+          type: boolean
+          description: 是否回调 Java 更新子任务状态（默认 true）
+
+    TaskSuperviseData:
+      type: object
+      description: 多 Agent 编排响应 data
+      properties:
+        parent_task_id:
+          type: integer
+          format: int64
+          description: 父任务 ID
+        subtasks:
+          type: array
+          items:
+            type: object
+            properties:
+              task_id:
+                type: integer
+                format: int64
+                description: 已创建的子任务 ID（tasks.parent_task_id 非空）
+              agent_id:
+                type: integer
+                format: int64
+                description: 执行 Agent ID
+              description:
+                type: string
+                description: 子任务描述
+          description: 已创建的子任务行
+        status:
+          type: string
+          description: 父任务派发后状态（如 executing）
+
     TaskStep:
       type: object
       description: 任务步骤（文档 7.8 响应示例 steps 项）
@@ -3459,6 +4188,21 @@ components:
           type: string
           format: date-time
           description: 创建时间
+        version:
+          type: integer
+          description: 版本号（M1 新增；并发乐观锁，更新带 WHERE version=?）
+        confidence:
+          type: string
+          nullable: true
+          description: 置信度（M1 新增，如 high/medium/low 或数值字符串）
+        verified:
+          type: boolean
+          description: 是否已被验证（M1 新增，默认 false）
+        valid_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 有效期截止时间（M1 新增，可空表示长期有效）
 
     GlobalMemoryCreateRequest:
       type: object
@@ -3806,6 +4550,21 @@ components:
             - ai_extracted
           default: ai_extracted
           description: 来源，回调固定为 ai_extracted
+        version:
+          type: integer
+          description: 版本号（M1 新增，可选；用于并发写入的乐观锁）
+        confidence:
+          type: string
+          nullable: true
+          description: 置信度（M1 新增，可选）
+        verified:
+          type: boolean
+          description: 是否已被验证（M1 新增，可选，默认 false）
+        valid_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 有效期截止时间（M1 新增，可选）
 
     CallbackTaskStatusRequest:
       type: object
@@ -3913,3 +4672,304 @@ components:
           format: date-time
           nullable: true
           description: 完成时间
+
+    # ---------------------------------------------------------------------
+    # 通信审计消息（M1 新增，表 agent_messages；读 /api/v1/messages，写 /api/v1/callback/messages）
+    # ---------------------------------------------------------------------
+    AgentMessageItem:
+      type: object
+      description: 通信审计消息项（M1-D 落库；字段对应表 agent_messages）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 消息 ID
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 工作区 ID
+        sender_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 发送方 Agent ID
+        recipient_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 接收方 Agent ID
+        message_type:
+          type: string
+          description: 消息类型
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务 ID
+        request_id:
+          type: string
+          nullable: true
+          description: 请求关联 ID（串起一次通信请求与响应）
+        purpose:
+          type: string
+          nullable: true
+          description: 通信目的
+        info_scope:
+          type: string
+          nullable: true
+          description: 请求的信息范围
+        body:
+          type: object
+          nullable: true
+          description: 消息体（JSON）
+        status:
+          type: string
+          description: 通信状态（如 pending/forwarded/approved/rejected/reused）
+        priority:
+          type: string
+          nullable: true
+          description: 优先级
+        token_budget:
+          type: integer
+          nullable: true
+          description: 该消息允许的 token 预算
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新时间
+
+    AgentMessageListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 分页结果（文档 1.4）
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/AgentMessageItem'
+                total:
+                  type: integer
+                page:
+                  type: integer
+                size:
+                  type: integer
+
+    CallbackMessageRequest:
+      type: object
+      description: |
+        Python 回调写入通信审计消息请求体（M1-D，写入表 agent_messages，M1 新增）。
+        与既有回调一致，可选 request_id 作为幂等键。
+      required:
+        - message_type
+      properties:
+        request_id:
+          type: string
+          nullable: true
+          description: 幂等键（可选），Java 侧按它去重
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 工作区 ID
+        sender_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 发送方 Agent ID
+        recipient_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 接收方 Agent ID
+        message_type:
+          type: string
+          description: 消息类型
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务 ID
+        dedup_key:
+          type: string
+          nullable: true
+          description: 去重键（workspace_id+task_id+requester+recipient+type+参数摘要）
+        purpose:
+          type: string
+          nullable: true
+          description: 通信目的
+        info_scope:
+          type: string
+          nullable: true
+          description: 请求的信息范围
+        body:
+          type: object
+          nullable: true
+          description: 消息体（JSON）
+        status:
+          type: string
+          nullable: true
+          description: 通信状态
+        priority:
+          type: string
+          nullable: true
+          description: 优先级
+        token_budget:
+          type: integer
+          nullable: true
+          description: token 预算
+
+    CallbackReportRequest:
+      type: object
+      description: |
+        Python 回调写入结构化工作报告请求体（M1-F，写入表 work_reports，M1 新增）。
+        报告需保留证据来源，字段对应 M1-F §九报告定义。
+      required:
+        - agent_id
+        - task_id
+        - status
+        - summary
+      properties:
+        request_id:
+          type: string
+          nullable: true
+          description: 幂等键（可选），Java 侧按它去重
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 工作区 ID
+        agent_id:
+          type: integer
+          format: int64
+          description: 产出报告的 Agent ID
+        task_id:
+          type: integer
+          format: int64
+          description: 关联任务 ID
+        status:
+          type: string
+          description: 报告状态（如 done/partial/failed）
+        summary:
+          type: string
+          description: 报告摘要
+        deliverables:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: 交付物列表（JSON）
+        conclusions:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: 结论列表（JSON）
+        evidence:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: 证据/来源列表（JSON，须保留来源）
+        open_issues:
+          type: array
+          nullable: true
+          items:
+            type: object
+          description: 未决问题列表（JSON）
+        blockers:
+          type: string
+          nullable: true
+          description: 阻塞项
+        follow_ups:
+          type: string
+          nullable: true
+          description: 后续跟进事项
+        info_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 报告所基于信息的更新时间
+
+    CallbackUsageRequest:
+      type: object
+      description: |
+        Python 回调写入成本统计请求体（M1-G，写入表 llm_usage，M1 新增）。
+        模型未提供 usage 时必须标记 is_estimated=true，不得伪装为实测。
+      required:
+        - model_name
+      properties:
+        request_id:
+          type: string
+          nullable: true
+          description: 幂等键（可选），Java 侧按它去重
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 工作区 ID
+        user_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 用户 ID
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: Agent ID
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务 ID
+        model_name:
+          type: string
+          description: 模型名
+        input_tokens:
+          type: integer
+          nullable: true
+          description: 输入 token 数
+        output_tokens:
+          type: integer
+          nullable: true
+          description: 输出 token 数
+        llm_calls:
+          type: integer
+          nullable: true
+          description: LLM 调用次数
+        comm_requests:
+          type: integer
+          nullable: true
+          description: 通信请求次数
+        cache_hits:
+          type: integer
+          nullable: true
+          description: 缓存命中次数
+        wait_ms:
+          type: integer
+          nullable: true
+          description: 等待耗时（毫秒）
+        duration_ms:
+          type: integer
+          nullable: true
+          description: 总耗时（毫秒）
+        success:
+          type: boolean
+          nullable: true
+          description: 是否成功
+        fail_reason:
+          type: string
+          nullable: true
+          description: 失败原因
+        is_estimated:
+          type: boolean
+          description: 是否为估算值（模型未提供 usage 时必须为 true）

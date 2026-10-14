@@ -52,6 +52,28 @@ public class AgentConfigPayload {
 
     private List<SkillRefPayload> skills;
 
+    /** 工作区 ID（M1 单工作区，暂可空）。 */
+    private Long workspaceId;
+
+    /**
+     * 能力契约：输入/输出 JSON Schema（M1 新增）。
+     *
+     * <p>以<b>原始 JSON 文本</b>下发 Python：python-internal.yaml#AgentConfig 尚未展开 M1 字段，
+     * Python 侧 {@code AgentConfig}（app/schemas/internal.py）以 {@code str} 承载，故此处保持
+     * JSON 文本、不做强类型化（任务书 M1-A 已知陷阱①）。与 Java API 面
+     * （{@code java-api.yaml#AgentDetail.capability_contract} 定义为 object）各自按其契约表达。</p>
+     */
+    private String capabilityContract;
+
+    /** 能力标签（M1 新增；下发 Python 侧为原始 JSON 数组文本）。 */
+    private String capabilityTags;
+
+    /** 可提供的信息类型（M1 新增；下发 Python 侧为原始 JSON 数组文本）。 */
+    private String infoTypes;
+
+    /** 通信权限策略（M1 新增；下发 Python 侧为原始 JSON 文本）。 */
+    private String commPermissions;
+
     public Long getId() {
         return id;
     }
@@ -202,5 +224,45 @@ public class AgentConfigPayload {
 
     public void setSkills(List<SkillRefPayload> skills) {
         this.skills = skills;
+    }
+
+    public Long getWorkspaceId() {
+        return workspaceId;
+    }
+
+    public void setWorkspaceId(Long workspaceId) {
+        this.workspaceId = workspaceId;
+    }
+
+    public String getCapabilityContract() {
+        return capabilityContract;
+    }
+
+    public void setCapabilityContract(String capabilityContract) {
+        this.capabilityContract = capabilityContract;
+    }
+
+    public String getCapabilityTags() {
+        return capabilityTags;
+    }
+
+    public void setCapabilityTags(String capabilityTags) {
+        this.capabilityTags = capabilityTags;
+    }
+
+    public String getInfoTypes() {
+        return infoTypes;
+    }
+
+    public void setInfoTypes(String infoTypes) {
+        this.infoTypes = infoTypes;
+    }
+
+    public String getCommPermissions() {
+        return commPermissions;
+    }
+
+    public void setCommPermissions(String commPermissions) {
+        this.commPermissions = commPermissions;
     }
 }

@@ -82,9 +82,12 @@
 | 7 | `asr_partial` | Python → Vue | **流式音频端点** `ws/voice_stream` 产生增量识别文本时（P2 新增） | `session_id`, `text`, `seq`（见 5.7） |
 | 8 | `asr_final` | Python → Vue | 一句话结束（silero-VAD 断句或前端 `commit`）时（P2 新增） | `session_id`, `text`, `is_fallback`（见 5.7） |
 | 9 | `asr_error` | Python → Vue | 流式识别失败时（P2 新增） | `session_id`, `code`, `message`（见 5.7） |
+| 10 | `agent_message` | Python → Vue | 多 Agent 通信中心产生/转发一条消息时（**M1 新增**） | `message_id`, `from`, `to`, `message_type`, `task_id`, `status`（见 5.8） |
+| 11 | `report_ready` | Python → Vue | 业务 Agent 提交结构化工作报告后（**M1 新增**） | `report_id`, `agent_id`, `task_id`（见 5.9） |
 
 > 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
 > 事件 **7-9 为 P2 新增**（依据 D31 / D42），仅出现在 `ws/voice_stream` 端点上，**不在** `ws/agent_status` 端点出现——两个端点的消息类型互不混用。
+> 事件 **10-11 为 M1 新增**（依据 `doc/电子规划/p2/M1_最小闭环任务书.md` M1-D / M1-F 与 M1-G0），仅出现在 `ws/agent_status` 端点上，**不在** `ws/voice_stream` 端点出现。既有 6 类事件（1-6）字段未做任何改动。
 
 ---
 
@@ -335,6 +338,72 @@
 
 > **本节为 P2 新增，2026-10-14 由 `AG-ARCH` 冻结**。实现前不得改动字段名；
 > 如需扩展（如 `audio_format`），在 `data` 内追加字段并同步本表与 `app/schemas/ws_events.py`。
+
+---
+
+### 5.8 `agent_message` — 多 Agent 通信审计（**M1 新增**）
+
+> **所属端点**：`ws://localhost:8000/ws/agent_status?token={JWT}`（**不是** `ws/voice_stream`）。
+> 引入依据：M1-D 通信中心（`doc/电子规划/p2/M1_最小闭环任务书.md` M1-D 与 【G0 增量设计】C 节）。
+> 本事件仅承载「某条 Agent 间通信已产生/转发/落库」的通知语义，**不替代** HTTP `GET /api/v1/messages` 的审计查询。
+
+触发时机：通信中心（Hub）产生并转发一条 Agent 间消息、且完成落库（表 `agent_messages`）后推送，用于工作台实时展示通信流。
+
+```json
+{
+  "type": "agent_message",
+  "timestamp": "2026-10-14T10:30:00.000Z",
+  "data": {
+    "message_id": 1001,
+    "from": 1,
+    "to": 2,
+    "message_type": "info_request",
+    "task_id": 42,
+    "status": "forwarded"
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `message_id` | Long | 通信消息 ID（表 `agent_messages.id`） |
+| `from` | Long | 发送方 Agent ID |
+| `to` | Long | 接收方 Agent ID |
+| `message_type` | String | 消息类型（如 `info_request` / `info_response`） |
+| `task_id` | Long | 关联任务 ID |
+| `status` | String | 通信状态（如 `forwarded` / `approved` / `rejected` / `reused`） |
+
+> **字段冻结（M1-G0）**：本事件 payload 冻结为上表 6 字段最小集；如需扩展，在 `data` 内追加字段并同步本表与 `app/schemas/ws_events.py`。
+
+---
+
+### 5.9 `report_ready` — 结构化工作报告就绪（**M1 新增**）
+
+> **所属端点**：`ws://localhost:8000/ws/agent_status?token={JWT}`（**不是** `ws/voice_stream`）。
+> 引入依据：M1-F 结构化工作报告与管理者汇总（`doc/电子规划/p2/M1_最小闭环任务书.md` M1-F 与 【G0 增量设计】C 节）。
+> 本事件仅通知「某 Agent 已提交结构化报告」，报告正文由 HTTP 侧读取（表 `work_reports`）。
+
+触发时机：业务 Agent 完成任务并提交结构化工作报告、且完成落库（表 `work_reports`）后推送，管理者据此触发汇总。
+
+```json
+{
+  "type": "report_ready",
+  "timestamp": "2026-10-14T10:30:05.000Z",
+  "data": {
+    "report_id": 501,
+    "agent_id": 2,
+    "task_id": 42
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `report_id` | Long | 工作报告 ID（表 `work_reports.id`） |
+| `agent_id` | Long | 产出报告的 Agent ID |
+| `task_id` | Long | 关联任务 ID |
+
+> **字段冻结（M1-G0）**：本事件 payload 冻结为 `report_id` + `agent_id` + `task_id` 三字段最小集；如需扩展，在 `data` 内追加字段并同步本表与 `app/schemas/ws_events.py`。
 
 ---
 

@@ -56,6 +56,26 @@ public class Agent {
 
     private LocalDateTime updatedAt;
 
+    /** 工作区 ID（M1 单工作区，暂可空；对应列 agent_configs.workspace_id）。 */
+    private Long workspaceId;
+
+    /**
+     * 能力契约：输入/输出 JSON Schema（对应列 agent_configs.capability_contract）。
+     *
+     * <p>刻意以 {@code String} 承载<b>原始 JSON 文本</b>，不建强类型模型
+     * （任务书 M1-A 已知陷阱①：能力契约是 JSON Schema 字符串，勿强类型化过度）。</p>
+     */
+    private String capabilityContract;
+
+    /** 能力标签数组（对应列 agent_configs.capability_tags，原始 JSON 数组文本）。 */
+    private String capabilityTags;
+
+    /** 可提供的信息类型数组（对应列 agent_configs.info_types，原始 JSON 数组文本，用于候选筛选）。 */
+    private String infoTypes;
+
+    /** 通信权限策略（对应列 agent_configs.comm_permissions，原始 JSON 文本）。 */
+    private String commPermissions;
+
     public Long getId() {
         return id;
     }
@@ -190,5 +210,45 @@ public class Agent {
 
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public Long getWorkspaceId() {
+        return workspaceId;
+    }
+
+    public void setWorkspaceId(Long workspaceId) {
+        this.workspaceId = workspaceId;
+    }
+
+    public String getCapabilityContract() {
+        return capabilityContract;
+    }
+
+    public void setCapabilityContract(String capabilityContract) {
+        this.capabilityContract = capabilityContract;
+    }
+
+    public String getCapabilityTags() {
+        return capabilityTags;
+    }
+
+    public void setCapabilityTags(String capabilityTags) {
+        this.capabilityTags = capabilityTags;
+    }
+
+    public String getInfoTypes() {
+        return infoTypes;
+    }
+
+    public void setInfoTypes(String infoTypes) {
+        this.infoTypes = infoTypes;
+    }
+
+    public String getCommPermissions() {
+        return commPermissions;
+    }
+
+    public void setCommPermissions(String commPermissions) {
+        this.commPermissions = commPermissions;
     }
 }

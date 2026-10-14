@@ -12,10 +12,13 @@ import com.verbot.callback.entity.ConversationLog;
 import com.verbot.callback.entity.GlobalMemory;
 import com.verbot.callback.entity.Notification;
 import com.verbot.callback.entity.Output;
+import com.verbot.callback.mapper.AgentMessageMapper;
 import com.verbot.callback.mapper.ConversationLogMapper;
 import com.verbot.callback.mapper.GlobalMemoryMapper;
+import com.verbot.callback.mapper.LlmUsageMapper;
 import com.verbot.callback.mapper.NotificationMapper;
 import com.verbot.callback.mapper.OutputMapper;
+import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.task.entity.Task;
@@ -69,6 +72,12 @@ class CallbackServiceImplTest {
     @Mock
     private GlobalMemoryMapper globalMemoryMapper;
     @Mock
+    private AgentMessageMapper agentMessageMapper;
+    @Mock
+    private WorkReportMapper workReportMapper;
+    @Mock
+    private LlmUsageMapper llmUsageMapper;
+    @Mock
     private ObjectMapper objectMapper;
 
     private CallbackServiceImpl service;
@@ -88,7 +97,8 @@ class CallbackServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
-                outputMapper, notificationMapper, globalMemoryMapper, objectMapper);
+                outputMapper, notificationMapper, globalMemoryMapper,
+                agentMessageMapper, workReportMapper, llmUsageMapper, objectMapper);
     }
 
     private Task existingTask() {

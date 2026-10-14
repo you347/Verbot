@@ -2,10 +2,13 @@ package com.verbot.callback.service;
 
 import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
+import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
+import com.verbot.callback.dto.CallbackReportRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackUsageRequest;
 
 /**
  * Python -> Java 回调服务。
@@ -50,4 +53,17 @@ public interface CallbackService {
 
     /** 回调全局记忆（{@code POST /api/v1/callback/memories}），写入表 {@code global_memories}。 */
     void callbackMemory(CallbackMemoryRequest request);
+
+    /**
+     * 回调通信审计消息（{@code POST /api/v1/callback/messages}），写入表 {@code agent_messages}（M1-D）。
+     *
+     * <p>幂等：若携带 {@code request_id} 且已存在同 {@code request_id} 的记录，则跳过重复落库。</p>
+     */
+    void callbackMessage(CallbackMessageRequest request);
+
+    /** 回调结构化工作报告（{@code POST /api/v1/callback/reports}），写入表 {@code work_reports}（M1-F）。 */
+    void callbackReport(CallbackReportRequest request);
+
+    /** 回调成本统计（{@code POST /api/v1/callback/usage}），写入表 {@code llm_usage}（M1-G）。 */
+    void callbackUsage(CallbackUsageRequest request);
 }

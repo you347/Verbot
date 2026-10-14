@@ -291,6 +291,73 @@ paths:
                             type: string
                             description: 状态描述
 
+  # ---------------------------------------------------------------------------
+  # 新增（M1-H 阻塞 A 修复，只增不改）：多 Agent 编排与通信中心内部端点
+  #   这两条端点为 M1-E / M1-D 闭环经真实 HTTP 触发的最小暴露面；
+  #   仅允许 Java 携带 X-Internal-Key 调用（全局 security），不对外暴露。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/supervisor:
+    post:
+      operationId: pythonRunSupervisorTask
+      tags:
+        - internal
+      summary: 多 Agent 编排（管理者汇总 + 子任务 worker）（M1-E）
+      description: |
+        Java 依据子任务描述在 tasks 表建好子任务行（parent_task_id 非空）后，
+        下发各子任务 task_id 与对应 Agent 完整配置，触发多 Agent 编排闭环：
+        调度器排程（纯规则，零 LLM）→ 参数化 worker 并行 → 管理者（唯一 LLM 分支）汇总。
+        依据 M1_最小闭环任务书 M1-E；业务表仅 Java 可写（ADR §5），Python 经回调更新状态。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupervisorTaskRequest'
+      responses:
+        '200':
+          description: 编排完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 编排结果（parent_task_id/status/subtasks/reports/aggregation）
+
+  /api/v1/comm/messages:
+    post:
+      operationId: pythonDispatchCommMessage
+      tags:
+        - internal
+      summary: 通信中心转发（8 步流程）（M1-D）
+      description: |
+        触发通信中心 8 步流程：工作区隔离 → 权限 → 共享记忆命中 → 去重/复用 →
+        规则放行｜转管理者 → 转发 → Schema 校验 → 通信日志 → 按需回写共享记忆。
+        规则放行为零 LLM；仅 ESCALATE 分支转管理者语义审批（唯一 LLM 分支）。
+        write_back=true 时经第 8 步按需回写 agent_memories（ADR §5 允许 Python 直写）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommMessageRequest'
+      responses:
+        '200':
+          description: 通信处理完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 通信结果（outcome/status/reason/steps/reported/used_llm/response）
+
 components:
   securitySchemes:
     internalKey:
@@ -527,3 +594,158 @@ components:
             - text
             - voice
           description: "输入方式: text/voice"
+
+    # ---------------------------------------------------------------------
+    # 新增（M1-H 阻塞 A 修复，只增不改）：多 Agent 编排 / 通信中心请求体
+    # ---------------------------------------------------------------------
+    SubtaskDescriptor:
+      type: object
+      description: |
+        子任务描述符（M1-E）。业务表只有 Java 能写（ADR §5）：子任务行
+        （tasks.parent_task_id 非空）由 Java 创建，Python 仅接收其在 tasks 中的 task_id 执行。
+      required:
+        - task_id
+        - agent_id
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 子任务在 tasks 表中的主键（由 Java 分配）
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行该子任务的 Agent ID
+        description:
+          type: string
+          description: 子任务描述
+        parent_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父任务 ID（tasks.parent_task_id，非空表示子任务）
+        depends_on:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 依赖的子任务 ID 列表（调度器按此排程）
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 工作区 ID（用于第 0 步隔离判定）
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+          description: "命令模式: plan/goal（默认 goal）"
+
+    SupervisorTaskRequest:
+      type: object
+      description: |
+        多 Agent 编排请求体（M1-E）。触发 orchestrator.run_supervisor_task：
+        调度器排程（零 LLM）→ 参数化 worker 并行 → 管理者汇总（唯一 LLM 分支）。
+      required:
+        - parent_task_id
+        - user_id
+      properties:
+        parent_task_id:
+          type: integer
+          format: int64
+          description: 父任务 ID（tasks.id）
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID（Python 信任 Java 传入，不再校验 Token）
+        workspace_path:
+          type: string
+          description: 工作区路径（文件操作白名单）
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+          description: "命令模式: plan/goal（默认 goal）"
+        subtasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubtaskDescriptor'
+          description: 子任务描述符列表
+        agent_configs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentConfig'
+          description: 各子任务执行 Agent 的完整配置（含解密后的 api_key）
+        report_status:
+          type: boolean
+          description: 是否回调 Java 更新子任务状态（默认 true）
+
+    CommMessageRequest:
+      type: object
+      description: |
+        通信中心请求体（M1-D）。触发 CommunicationHub.send 的 8 步流程，字段与
+        agent_messages 表对齐；info_scope/priority 以表结构为准（JSON/TINYINT）。
+      required:
+        - sender_agent_id
+        - message_type
+      properties:
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 工作区 ID（第 0 步隔离判定）
+        sender_agent_id:
+          type: integer
+          format: int64
+          description: 发送方 Agent ID
+        recipient_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 接收方 Agent ID（未定/广播可空）
+        message_type:
+          type: string
+          description: 消息类型（见 agent_messages 枚举：info_request/info_response/...）
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 关联任务 ID
+        request_id:
+          type: string
+          nullable: true
+          description: 关联请求 ID（响应关联其请求）
+        purpose:
+          type: string
+          nullable: true
+          description: 请求目的（无明确目的不得进入通信流程）
+        info_scope:
+          type: object
+          nullable: true
+          description: 所需信息范围（结构化）
+        body:
+          type: object
+          nullable: true
+          description: 消息正文/结构化数据
+        priority:
+          type: integer
+          description: "优先级: 0=普通 1=高"
+        token_budget:
+          type: integer
+          nullable: true
+          description: 单次响应最大 Token 预算
+        chain:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 调用链（循环检测）
+        write_back:
+          type: boolean
+          description: 是否按需回写共享记忆（第 8 步，默认 false）
+        user_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 用户 ID（write_back=true 时用于记忆归属，必填）

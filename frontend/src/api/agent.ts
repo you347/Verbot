@@ -59,6 +59,14 @@ export interface AgentDetail {
   skills: AgentSkillRef[]
   task_count: number
   created_at: string
+  /** 能力契约：输入/输出 JSON Schema（M1 新增） */
+  capability_contract?: Record<string, unknown> | null
+  /** 能力标签（M1 新增） */
+  capability_tags?: string[] | null
+  /** 可提供的信息类型（M1 新增） */
+  info_types?: string[] | null
+  /** 通信权限（M1 新增） */
+  comm_permissions?: Record<string, unknown> | null
 }
 
 /** 创建 Agent 请求体（name/role_description/system_prompt/api_key_id 必填） */
@@ -73,10 +81,57 @@ export interface AgentCreateRequest {
   temperature?: number
   workspace_path?: string
   skill_ids?: number[]
+  /** 能力契约：输入/输出 JSON Schema（M1；后端已支持，创建/更新可选） */
+  capability_contract?: Record<string, unknown>
+  /** 能力标签（M1） */
+  capability_tags?: string[]
+  /** 可提供的信息类型（M1，用于候选筛选） */
+  info_types?: string[]
+  /** 通信权限策略（M1） */
+  comm_permissions?: Record<string, unknown>
 }
 
 /** 更新 Agent 请求体（全部可选，部分更新；Agent 运行中需重启生效） */
 export type AgentUpdateRequest = Partial<AgentCreateRequest>
+
+/* -------------------------------------------------------------------------- */
+/* 自然语言生成 Agent 定义草稿（M1-B，仅草稿不落库）                          */
+/* -------------------------------------------------------------------------- */
+
+/** 草稿输入/输出 JSON Schema（契约 AgentDraftIOSchema） */
+export interface AgentDraftIOSchema {
+  input: Record<string, unknown> | null
+  output: Record<string, unknown> | null
+}
+
+/** 结构化 Agent 定义草稿（契约 AgentDraftDefinition） */
+export interface AgentDraftDefinition {
+  name: string
+  duty: string
+  capabilities: string[]
+  boundaries: string[]
+  tools: string[]
+  memory_scope: string
+  comm_permissions: Record<string, unknown>
+  io_schema: AgentDraftIOSchema
+  done_conditions: string[]
+  error_policy: string
+}
+
+/** POST /api/v1/agents/draft 请求体 */
+export interface AgentDraftRequest {
+  /** 自然语言描述（中/英文），描述期望的 Agent 职能与边界 */
+  description: string
+  /** 描述语言（可选，用于提示词与输出本地化） */
+  language?: 'zh' | 'en'
+}
+
+/** POST /api/v1/agents/draft 响应 data */
+export interface AgentDraftData {
+  draft: AgentDraftDefinition
+  /** 是否走了兜底（LLM 失败/Python 不可用时为 true，不阻塞创建） */
+  fallback: boolean
+}
 
 /** 删除 Agent 响应 data */
 export interface AgentDeleteData {
@@ -141,6 +196,15 @@ export function getAgent(agent_id: number): Promise<AgentDetail> {
 /** 创建 Agent（后端返回 AgentDetail，契约 agents create 段） */
 export function createAgent(payload: AgentCreateRequest): Promise<AgentDetail> {
   return http.post<AgentDetail>('/api/v1/agents', payload)
+}
+
+/**
+ * 自然语言生成 Agent 定义草稿（M1-B，{@code POST /api/v1/agents/draft}）。
+ * 仅返回草稿、不落库；前端预览/编辑后再调用 {@link createAgent} 保存。
+ * LLM 失败时返回兜底草稿（fallback=true），不阻塞创建。
+ */
+export function draftAgent(payload: AgentDraftRequest): Promise<AgentDraftData> {
+  return http.post<AgentDraftData>('/api/v1/agents/draft', payload)
 }
 
 /** 更新 Agent 配置（部分更新，后端返回 AgentDetail） */

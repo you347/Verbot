@@ -36,7 +36,13 @@ from fastapi import APIRouter, Depends, Header, Path
 from app.core import orchestrator
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, InternalResponse
-from app.schemas.internal import TaskExecuteRequest, TaskInputRequest
+from app.schemas.internal import (
+    AgentStartRequest,
+    CommMessageRequest,
+    SupervisorTaskRequest,
+    TaskExecuteRequest,
+    TaskInputRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,10 +137,20 @@ async def stop_task(
 )
 async def start_agent(
     agent_id: Annotated[int, Path(description="Agent ID")],
+    payload: Optional[AgentStartRequest] = None,
 ) -> InternalResponse:
-    """启动 Agent（启动时由 orchestrator 从 Java 拉取配置与 API Key 引用）。"""
-    logger.info("收到启动 Agent 请求：agent_id=%s", agent_id)
-    data = await orchestrator.start_agent(agent_id)
+    """启动 Agent。
+
+    Java 在请求体内下发 ``user_id`` / ``agent_config`` / 解密后的 ``api_key``；
+    M1-H 阻塞 C 修复：据 ``agent_config.workspace_id`` 填充 ``WorkspaceRegistry``，
+    使跨工作区隔离在运行期生效（``payload`` 缺省时保持向后兼容）。
+    """
+    logger.info(
+        "收到启动 Agent 请求：agent_id=%s workspace_id=%s",
+        agent_id,
+        payload.agent_config.workspace_id if payload is not None else None,
+    )
+    data = await orchestrator.start_agent(agent_id, payload)
     return InternalResponse(data=data)
 
 
@@ -179,6 +195,98 @@ async def submit_task_input(
         input_type=payload.input_type,
     )
     return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# M1-E 多 Agent 编排（管理者 + worker）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/tasks/supervisor",
+    response_model=InternalResponse,
+    summary="多 Agent 编排：管理者汇总 + 子任务 worker（M1-E）",
+)
+async def run_supervisor(payload: SupervisorTaskRequest) -> InternalResponse:
+    """触发多 Agent 编排闭环（M1-H 阻塞 A）。
+
+    Java 侧已依据子任务描述建好 ``tasks`` 行（``parent_task_id`` 非空，见阻塞 D），
+    此处仅下发子任务 ``task_id`` 与各 Agent 配置；编排委托给
+    ``orchestrator.run_supervisor_task``（调度器排程 → 参数化 worker 并行 → 管理者汇总）。
+    """
+    logger.info(
+        "收到多 Agent 编排请求：parent_task_id=%s subtasks=%s",
+        payload.parent_task_id,
+        len(payload.subtasks),
+    )
+    data = await orchestrator.run_supervisor_request(payload)
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# M1-D 通信中心（8 步流程）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/comm/messages",
+    response_model=InternalResponse,
+    summary="通信中心转发：8 步流程（M1-D）",
+)
+async def dispatch_comm_message(payload: CommMessageRequest) -> InternalResponse:
+    """触发通信中心 8 步流程（M1-H 阻塞 A）。
+
+    ```
+    工作区隔离 → 权限 → 共享记忆命中 → 去重/复用 → 规则放行｜转管理者 →
+    转发 → Schema 校验 → 通信日志 → 按需回写共享记忆
+    ```
+
+    使用 ``get_communication_hub``（默认注入 Java 回调上报器、工作区注册表、
+    管理者审批器）；``write_back=True`` 时经 ``CommunicationHub`` 的第 8 步按需回写
+    ``agent_memories``（ADR §5 允许 Python 直写该表）。
+    """
+    from app.core.comm.hub import build_communication_hub
+    from app.core.comm.message import AgentMessage
+
+    if payload.write_back and payload.user_id is None:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "write_back=true 时必须提供 user_id 以归属共享记忆",
+            http_status=400,
+        )
+    hub = build_communication_hub(write_back=payload.write_back, user_id=payload.user_id)
+    message = AgentMessage(
+        workspace_id=payload.workspace_id,
+        sender_agent_id=payload.sender_agent_id,
+        recipient_agent_id=payload.recipient_agent_id,
+        message_type=payload.message_type,
+        task_id=payload.task_id,
+        request_id=payload.request_id,
+        purpose=payload.purpose,
+        info_scope=payload.info_scope,
+        body=payload.body,
+        priority=payload.priority,
+        token_budget=payload.token_budget,
+    ).stamp_created()
+    logger.info(
+        "收到通信请求：dedup_key=%s type=%s sender=%s recipient=%s",
+        message.ensure_dedup_key(),
+        message.message_type,
+        message.sender_agent_id,
+        message.recipient_agent_id,
+    )
+    result = await hub.send(message, chain=payload.chain)
+    return InternalResponse(
+        data={
+            "outcome": result.outcome,
+            "status": result.status,
+            "reason": result.reason,
+            "steps": result.steps,
+            "reported": result.reported,
+            "used_llm": result.used_llm,
+            "response": result.response.model_dump() if result.response else None,
+        }
+    )
 
 
 __all__ = ["require_internal_key", "router"]
