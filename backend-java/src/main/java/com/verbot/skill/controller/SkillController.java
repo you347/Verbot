@@ -1,26 +1,41 @@
 package com.verbot.skill.controller;
 
+import com.verbot.common.api.ApiResponse;
+import com.verbot.skill.dto.response.SkillDetail;
+import com.verbot.skill.dto.response.SkillListItem;
+import com.verbot.skill.service.SkillService;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 /**
- * Skill 模块接口（空骨架，只读）。
+ * Skill 模块接口（只读），路径与 {@code contracts/openapi/java-api.yaml} 第六节严格一致。
  *
- * <p>用途：内置 Skill 列表与参数定义（只读，不做写操作）。</p>
- *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第六节（tag: skill）；职责见
- * {@code doc/架构决策记录.md} 五、Java 侧模块（责任：D）。</p>
- *
- * <p>契约端点清单：</p>
- * <ul>
- *   <li>GET /api/v1/skills             内置 Skill 列表</li>
- *   <li>GET /api/v1/skills/{skill_id}  单个 Skill 详情（含参数定义）</li>
- * </ul>
- *
- * <p>TODO(P1)：补全只读查询，数据源为 {@code skills} 表（seed.sql 预置）。
- * 注意：内置 Skill 口径存在待确认项（工具型 vs 业务型），见 ADR 遗留问题第 4 条。</p>
+ * <p>鉴权：需登录（{@code SaTokenConfig} 统一拦截 {@code /api/v1/**}）。</p>
  */
 @RestController
 @RequestMapping("/api/v1/skills")
 public class SkillController {
+
+    private final SkillService skillService;
+
+    public SkillController(SkillService skillService) {
+        this.skillService = skillService;
+    }
+
+    /** GET /api/v1/skills —— 内置 Skill 列表。 */
+    @GetMapping
+    public ApiResponse<List<SkillListItem>> list() {
+        return ApiResponse.ok(skillService.list());
+    }
+
+    /** GET /api/v1/skills/{skill_id} —— Skill 详情（含参数定义）。 */
+    @GetMapping("/{skill_id}")
+    public ApiResponse<SkillDetail> getDetail(@PathVariable("skill_id") long skillId) {
+        return ApiResponse.ok(skillService.getDetail(skillId));
+    }
 }

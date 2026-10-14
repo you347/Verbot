@@ -102,37 +102,9 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        description: 发送结果（推断字段，待 B 联调前校对）
-                        properties:
-                          target:
-                            type: string
-                            description: 接收方（手机号或邮箱）
-                          target_type:
-                            type: string
-                            enum:
-                              - phone
-                              - email
-                            description: 接收方类型
-                          scene:
-                            type: string
-                            enum:
-                              - register
-                              - login
-                              - reset_password
-                              - bind_email
-                            description: 验证码用途
-                          expires_in:
-                            type: integer
-                            description: 验证码有效期（秒），300
-                          retry_after:
-                            type: integer
-                            description: 下次可重发秒数，60
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                # 发送频率限制信息由 429 响应（业务码 42901）承载。
+                $ref: '#/components/schemas/ApiResponse'
         '429':
           description: 发送验证码太频繁（业务码 42901），同一 target 发送间隔不足 60 秒
 
@@ -231,25 +203,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        description: 修改结果（推断字段，待 B 联调前校对）
-                        properties:
-                          user_id:
-                            type: integer
-                            format: int64
-                            description: 用户 ID
-                          username:
-                            type: string
-                            description: 账号
-                          updated_at:
-                            type: string
-                            format: date-time
-                            description: 修改时间
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
 
   /api/v1/auth/reset-password:
     post:
@@ -271,25 +226,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        description: 重置结果（推断字段，待 B 联调前校对）
-                        properties:
-                          user_id:
-                            type: integer
-                            format: int64
-                            description: 用户 ID
-                          phone:
-                            type: string
-                            description: 重置密码的手机号（脱敏显示，如 138****0000）
-                          updated_at:
-                            type: string
-                            format: date-time
-                            description: 重置时间
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
         '400':
           description: 验证码错误或过期（业务码 40002）
 
@@ -313,25 +251,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        description: 绑定结果（推断字段，待 B 联调前校对）
-                        properties:
-                          user_id:
-                            type: integer
-                            format: int64
-                            description: 用户 ID
-                          email:
-                            type: string
-                            description: 已绑定的邮箱
-                          email_verified_at:
-                            type: string
-                            format: date-time
-                            description: 邮箱验证完成时间
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
         '409':
           description: 邮箱已被绑定（业务码 40903）
 
@@ -373,26 +294,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        nullable: true
-                        description: 注销结果（推断字段，待 B 联调前校对）
-                        properties:
-                          user_id:
-                            type: integer
-                            format: int64
-                            description: 已注销的用户 ID
-                          is_deleted:
-                            type: boolean
-                            description: 软注销标记，true=已注销
-                          deleted_at:
-                            type: string
-                            format: date-time
-                            description: 注销时间
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
 
   # ===========================================================================
   # 三、用户设置接口（tag: user）
@@ -766,7 +669,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 恢复结果（推断字段，待 B 联调前校对）
+                        description: 恢复结果
                         properties:
                           id:
                             type: integer
@@ -832,7 +735,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 启动结果（推断字段，待 B 联调前校对）
+                        description: 启动结果
                         properties:
                           agent_id:
                             type: integer
@@ -840,7 +743,7 @@ paths:
                             description: Agent ID
                           status:
                             type: string
-                            description: Agent 启动后状态（如 starting/running）
+                            description: Agent 启动后状态（running）
                           message:
                             type: string
                             description: 状态描述
@@ -873,7 +776,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 停止结果（推断字段，待 B 联调前校对）
+                        description: 停止结果
                         properties:
                           agent_id:
                             type: integer
@@ -881,7 +784,7 @@ paths:
                             description: Agent ID
                           status:
                             type: string
-                            description: Agent 停止后状态（如 idle/stopping）
+                            description: Agent 停止后状态（idle）
                           message:
                             type: string
                             description: 状态描述
@@ -981,7 +884,7 @@ paths:
         - name: status
           in: query
           required: false
-          description: 任务状态过滤（如 created / running / waiting_input / done / failed）
+          description: 任务状态过滤（created / planning / executing / waiting_input / done / error / retrying / cancelled；与 database/schema.sql tasks.status 一致，无 running / failed）
           schema:
             type: string
       responses:
@@ -996,7 +899,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 分页结果（推断字段，待 B 联调前校对）
+                        description: 分页结果
                         properties:
                           records:
                             type: array
@@ -1125,7 +1028,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 下发结果（推断字段，待 B 联调前校对）
+                        description: 下发结果
                         properties:
                           task_id:
                             type: integer
@@ -1133,7 +1036,7 @@ paths:
                             description: 任务 ID
                           status:
                             type: string
-                            description: 任务状态（如 executing/accepted）
+                            description: 任务状态（executing）
                           message:
                             type: string
                             description: 状态描述
@@ -1172,7 +1075,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 确认结果（推断字段，待 B 联调前校对）
+                        description: 确认结果
                         properties:
                           task_id:
                             type: integer
@@ -1213,7 +1116,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 停止结果（推断字段，待 B 联调前校对）
+                        description: 停止结果
                         properties:
                           task_id:
                             type: integer
@@ -1221,7 +1124,7 @@ paths:
                             description: 任务 ID
                           status:
                             type: string
-                            description: 任务停止后状态（如 cancelled/stopping）
+                            description: 任务停止后状态（cancelled）
                           completed_at:
                             type: string
                             format: date-time
@@ -1259,7 +1162,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 重试结果（推断字段，待 B 联调前校对）
+                        description: 重试结果
                         properties:
                           task_id:
                             type: integer
@@ -1267,7 +1170,7 @@ paths:
                             description: 任务 ID
                           status:
                             type: string
-                            description: 任务重试后状态（如 retrying/executing）
+                            description: 任务重试后状态（executing）
                           retry_count:
                             type: integer
                             description: 当前重试次数
@@ -1309,7 +1212,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 回复结果（推断字段，待 B 联调前校对）
+                        description: 回复结果
                         properties:
                           task_id:
                             type: integer
@@ -1415,7 +1318,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 分页结果（推断字段，待 B 联调前校对）
+                        description: 分页结果
                         properties:
                           records:
                             type: array
@@ -1443,6 +1346,9 @@ paths:
                                 file_type:
                                   type: string
                                   description: 文件类型
+                                file_path:
+                                  type: string
+                                  description: 本地存储路径
                                 file_size:
                                   type: integer
                                   format: int64
@@ -1454,6 +1360,9 @@ paths:
                                     type: string
                                   nullable: true
                                   description: 自定义标签
+                                is_deleted:
+                                  type: boolean
+                                  description: 软删除标记（列表默认只返回 false 记录）
                                 created_at:
                                   type: string
                                   format: date-time
@@ -1493,7 +1402,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 产出详情（推断字段，待 B 联调前校对）
+                        description: 产出详情
                         properties:
                           id:
                             type: integer
@@ -1571,7 +1480,7 @@ paths:
           application/json:
             schema:
               type: object
-              description: 更新产出请求体（推断字段，待 B 联调前校对）
+              description: 更新产出请求体
               properties:
                 file_name:
                   type: string
@@ -1595,7 +1504,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 更新后的产出详情（推断字段，待 B 联调前校对）
+                        description: 更新后的产出详情
                         properties:
                           id:
                             type: integer
@@ -1648,7 +1557,7 @@ paths:
                       data:
                         type: object
                         nullable: true
-                        description: 删除结果（推断字段，待 B 联调前校对）
+                        description: 删除结果
                         properties:
                           id:
                             type: integer
@@ -1710,7 +1619,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 分页结果（推断字段，待 B 联调前校对）
+                        description: 分页结果
                         properties:
                           records:
                             type: array
@@ -1788,7 +1697,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 标记结果（推断字段，待 B 联调前校对）
+                        description: 标记结果
                         properties:
                           id:
                             type: integer
@@ -1822,7 +1731,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 全部已读结果（推断字段，待 B 联调前校对）
+                        description: 全部已读结果
                         properties:
                           marked_count:
                             type: integer
@@ -1974,7 +1883,7 @@ paths:
                       data:
                         type: object
                         nullable: true
-                        description: 删除结果（推断字段，待 B 联调前校对）
+                        description: 删除结果
                         properties:
                           id:
                             type: integer
@@ -2013,7 +1922,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 分页结果（推断字段，待 B 联调前校对）
+                        description: 分页结果
                         properties:
                           records:
                             type: array
@@ -2089,7 +1998,7 @@ paths:
                       data:
                         type: object
                         nullable: true
-                        description: 删除结果（推断字段，待 B 联调前校对）
+                        description: 删除结果
                         properties:
                           id:
                             type: integer
@@ -2180,22 +2089,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        nullable: true
-                        description: 回调确认（推断字段，待 B 联调前校对）
-                        properties:
-                          task_id:
-                            type: integer
-                            format: int64
-                            description: 任务 ID
-                          received:
-                            type: boolean
-                            description: 是否已接收
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
 
   /api/v1/callback/tasks/{task_id}/steps:
     post:
@@ -2227,22 +2122,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        description: 回调结果（推断字段，待 B 联调前校对）
-                        properties:
-                          step_id:
-                            type: integer
-                            format: int64
-                            description: 新建的步骤 ID
-                          task_id:
-                            type: integer
-                            format: int64
-                            description: 任务 ID
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
 
   /api/v1/callback/conversations:
     post:
@@ -2342,22 +2223,8 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/ApiResponse'
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        description: 回调结果（推断字段，待 B 联调前校对）
-                        properties:
-                          id:
-                            type: integer
-                            format: int64
-                            description: 新建的全局记忆 ID
-                          user_id:
-                            type: integer
-                            format: int64
-                            description: 所属用户 ID
+                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                $ref: '#/components/schemas/ApiResponse'
 
 components:
   securitySchemes:
@@ -3285,8 +3152,7 @@ components:
       description: |
         任务附件对象。文档 7.1 参数表定义为 "附件列表: [{type, path/id}]"，
         即附件包含 type 与 path（或 id）字段；type 决定后续字段：
-        type=file 携带 path，type=skill / output 携带 id
-        （推断字段，待 B 联调前校对）。
+        type=file 携带 path，type=skill / output 携带 id。
       properties:
         type:
           type: string
@@ -3617,7 +3483,7 @@ components:
       type: object
       description: |
         修改全局记忆请求体（文档 11.3）。沿用 11.2 字段名，content 必填、
-        category 可选用于同步调整分类（推断字段，待 B 联调前校对）。
+        category 可选用于同步调整分类。
       required:
         - content
       properties:
@@ -3676,7 +3542,7 @@ components:
       type: object
       description: |
         全局搜索结果（文档 14.1 响应示例）。各类目结果项字段按对应表的关键字段
-        推断填充（推断字段，待 B 联调前校对）。
+        推断填充。
       properties:
         outputs:
           type: array
@@ -3782,6 +3648,13 @@ components:
         - role
         - content
       properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
+            重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
+            见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
         user_id:
           type: integer
           format: int64
@@ -3817,6 +3690,13 @@ components:
         - file_type
         - file_path
       properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
+            重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
+            见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
         user_id:
           type: integer
           format: int64
@@ -3853,6 +3733,13 @@ components:
         - title
         - content
       properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
+            重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
+            见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
         user_id:
           type: integer
           format: int64
@@ -3885,12 +3772,19 @@ components:
       type: object
       description: |
         Python 回调写入全局记忆请求体（文档 11.7）。参照 11.2 的 category/content
-        与回调惯例补 user_id 与 source 字段（推断字段，待 B 联调前校对）。
+        与回调惯例补 user_id 与 source 字段。
       required:
         - user_id
         - category
         - content
       properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
+            重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
+            见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
         user_id:
           type: integer
           format: int64
@@ -3917,10 +3811,17 @@ components:
       type: object
       description: |
         Python 回调任务状态请求体（文档第十五节表 24，写入表 tasks）。
-        字段按 tasks 表可更新状态字段推断（推断字段，待 B 联调前校对）。
+        字段按 tasks 表可更新状态字段推断。
       required:
         - status
       properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
+            重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
+            见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
         status:
           type: string
           enum:
@@ -3958,12 +3859,19 @@ components:
       type: object
       description: |
         Python 回调任务步骤请求体（文档第十五节表 24，写入表 task_steps）。
-        字段按 task_steps 表字段推断（推断字段，待 B 联调前校对）。
+        字段按 task_steps 表字段推断。
       required:
         - step_order
         - description
         - status
       properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
+            重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
+            见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
         step_order:
           type: integer
           description: 步骤序号（从 1 开始）

@@ -1,0 +1,232 @@
+package com.verbot.memory.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.entity.Agent;
+import com.verbot.agent.mapper.AgentMapper;
+import com.verbot.callback.entity.GlobalMemory;
+import com.verbot.callback.mapper.GlobalMemoryMapper;
+import com.verbot.common.api.PageResult;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.memory.dto.request.GlobalMemoryCreateRequest;
+import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
+import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
+import com.verbot.memory.dto.response.GlobalMemoryItem;
+import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.entity.AgentMemory;
+import com.verbot.memory.mapper.AgentMemoryMapper;
+
+import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.stp.StpUtil;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.util.List;
+
+/**
+ * 记忆服务实现。
+ *
+ * <p>实现要点：</p>
+ * <ul>
+ *   <li>多用户隔离：全局记忆与私有记忆的一切查询/写入强制带 {@code user_id}；
+ *       私有记忆查询前先校验 {@code agent_id} 归属当前用户（不属于即 40402）；</li>
+ *   <li>边界：{@code agent_memories} 写入归 Python，本实现<b>只读 + 软删</b>，不含任何新增/更新私有记忆的路径；</li>
+ *   <li>软删除：仅置 {@code is_deleted=1}，不物理删除；</li>
+ *   <li>分页：手工 {@code LIMIT/OFFSET}（与 agent/task 模块一致）。</li>
+ * </ul>
+ */
+@Service
+public class MemoryServiceImpl implements MemoryService {
+
+    /** 全局记忆来源：用户手动添加。 */
+    private static final String SOURCE_MANUAL = "manual";
+
+    private static final int DEFAULT_PAGE_SIZE = 20;
+
+    private static final int MAX_PAGE_SIZE = 100;
+
+    private final GlobalMemoryMapper globalMemoryMapper;
+
+    private final AgentMemoryMapper agentMemoryMapper;
+
+    private final AgentMapper agentMapper;
+
+    public MemoryServiceImpl(GlobalMemoryMapper globalMemoryMapper,
+                             AgentMemoryMapper agentMemoryMapper,
+                             AgentMapper agentMapper) {
+        this.globalMemoryMapper = globalMemoryMapper;
+        this.agentMemoryMapper = agentMemoryMapper;
+        this.agentMapper = agentMapper;
+    }
+
+    // ---------------------------------------------------------------------
+    // 全局长期记忆
+    // ---------------------------------------------------------------------
+
+    @Override
+    public PageResult<GlobalMemoryItem> listGlobal(String category, int page, int size) {
+        long userId = requireLoginUserId();
+        int p = page < 1 ? 1 : page;
+        int s = size < 1 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+
+        LambdaQueryWrapper<GlobalMemory> wrapper = Wrappers.<GlobalMemory>lambdaQuery()
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false);
+        if (StringUtils.hasText(category)) {
+            wrapper.eq(GlobalMemory::getCategory, category);
+        }
+        long total = globalMemoryMapper.selectCount(wrapper);
+        wrapper.orderByDesc(GlobalMemory::getCreatedAt).orderByDesc(GlobalMemory::getId);
+        List<GlobalMemoryItem> records = globalMemoryMapper
+                .selectList(wrapper.last("LIMIT " + s + " OFFSET " + (long) (p - 1) * s))
+                .stream().map(this::toGlobalItem).toList();
+        return PageResult.of(records, total, p, s);
+    }
+
+    @Override
+    @Transactional
+    public GlobalMemoryItem createGlobal(GlobalMemoryCreateRequest request) {
+        long userId = requireLoginUserId();
+        GlobalMemory memory = new GlobalMemory();
+        memory.setUserId(userId);
+        memory.setCategory(request.getCategory().trim());
+        memory.setContent(request.getContent().trim());
+        memory.setSource(SOURCE_MANUAL);
+        memory.setIsDeleted(false);
+        globalMemoryMapper.insert(memory);
+        return toGlobalItem(memory);
+    }
+
+    @Override
+    @Transactional
+    public GlobalMemoryItem updateGlobal(long memoryId, GlobalMemoryUpdateRequest request) {
+        long userId = requireLoginUserId();
+        findOwnedGlobal(userId, memoryId);
+
+        GlobalMemory update = new GlobalMemory();
+        update.setId(memoryId);
+        update.setContent(request.getContent().trim());
+        if (StringUtils.hasText(request.getCategory())) {
+            update.setCategory(request.getCategory().trim());
+        }
+        globalMemoryMapper.updateById(update);
+        return toGlobalItem(findOwnedGlobal(userId, memoryId));
+    }
+
+    @Override
+    @Transactional
+    public MemoryDeleteData deleteGlobal(long memoryId) {
+        long userId = requireLoginUserId();
+        findOwnedGlobal(userId, memoryId);
+        globalMemoryMapper.update(null, Wrappers.<GlobalMemory>lambdaUpdate()
+                .eq(GlobalMemory::getId, memoryId)
+                .eq(GlobalMemory::getUserId, userId)
+                .set(GlobalMemory::getIsDeleted, true));
+        return new MemoryDeleteData(memoryId, Boolean.TRUE);
+    }
+
+    // ---------------------------------------------------------------------
+    // Agent 私有记忆（只读 + 软删）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public PageResult<AgentPrivateMemoryItem> listAgentPrivate(long agentId, int page, int size) {
+        long userId = requireLoginUserId();
+        ensureAgentOwned(userId, agentId);
+
+        int p = page < 1 ? 1 : page;
+        int s = size < 1 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+
+        LambdaQueryWrapper<AgentMemory> wrapper = Wrappers.<AgentMemory>lambdaQuery()
+                .eq(AgentMemory::getUserId, userId)
+                .eq(AgentMemory::getAgentId, agentId)
+                .eq(AgentMemory::getIsDeleted, false);
+        long total = agentMemoryMapper.selectCount(wrapper);
+        wrapper.orderByDesc(AgentMemory::getCreatedAt).orderByDesc(AgentMemory::getId);
+        List<AgentPrivateMemoryItem> records = agentMemoryMapper
+                .selectList(wrapper.last("LIMIT " + s + " OFFSET " + (long) (p - 1) * s))
+                .stream().map(this::toAgentPrivateItem).toList();
+        return PageResult.of(records, total, p, s);
+    }
+
+    @Override
+    @Transactional
+    public MemoryDeleteData deleteAgentPrivate(long agentId, long memoryId) {
+        long userId = requireLoginUserId();
+        ensureAgentOwned(userId, agentId);
+
+        AgentMemory memory = agentMemoryMapper.selectOne(Wrappers.<AgentMemory>lambdaQuery()
+                .eq(AgentMemory::getId, memoryId)
+                .eq(AgentMemory::getAgentId, agentId)
+                .eq(AgentMemory::getUserId, userId)
+                .eq(AgentMemory::getIsDeleted, false)
+                .last("LIMIT 1"));
+        if (memory == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "私有记忆不存在");
+        }
+        agentMemoryMapper.update(null, Wrappers.<AgentMemory>lambdaUpdate()
+                .eq(AgentMemory::getId, memoryId)
+                .eq(AgentMemory::getAgentId, agentId)
+                .eq(AgentMemory::getUserId, userId)
+                .set(AgentMemory::getIsDeleted, true));
+        return new MemoryDeleteData(memoryId, Boolean.TRUE);
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部工具
+    // ---------------------------------------------------------------------
+
+    private long requireLoginUserId() {
+        try {
+            return StpUtil.getLoginIdAsLong();
+        } catch (NotLoginException e) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+    }
+
+    private void ensureAgentOwned(long userId, long agentId) {
+        long owned = agentMapper.selectCount(Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getId, agentId)
+                .eq(Agent::getUserId, userId));
+        if (owned == 0) {
+            throw new BusinessException(ResultCode.AGENT_NOT_FOUND);
+        }
+    }
+
+    private GlobalMemory findOwnedGlobal(long userId, long memoryId) {
+        GlobalMemory memory = globalMemoryMapper.selectOne(Wrappers.<GlobalMemory>lambdaQuery()
+                .eq(GlobalMemory::getId, memoryId)
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false)
+                .last("LIMIT 1"));
+        if (memory == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "记忆不存在");
+        }
+        return memory;
+    }
+
+    private GlobalMemoryItem toGlobalItem(GlobalMemory memory) {
+        GlobalMemoryItem item = new GlobalMemoryItem();
+        item.setId(memory.getId());
+        item.setCategory(memory.getCategory());
+        item.setContent(memory.getContent());
+        item.setSource(memory.getSource());
+        item.setCreatedAt(memory.getCreatedAt());
+        return item;
+    }
+
+    private AgentPrivateMemoryItem toAgentPrivateItem(AgentMemory memory) {
+        AgentPrivateMemoryItem item = new AgentPrivateMemoryItem();
+        item.setId(memory.getId());
+        item.setAgentId(memory.getAgentId());
+        item.setCategory(memory.getCategory());
+        item.setContent(memory.getContent());
+        item.setSource(memory.getSource());
+        item.setExpiryType(memory.getExpiryType());
+        item.setCreatedAt(memory.getCreatedAt());
+        return item;
+    }
+}

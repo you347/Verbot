@@ -72,11 +72,26 @@ export interface TaskDetail {
 }
 
 /**
- * 任务列表项。
- * TODO(联调核对)：java-api.yaml 对 `GET /api/v1/tasks` 的响应 data 标注了「列表项字段未定义」，
- * 此处先按 TaskDetail 的可选子集声明，待契约补齐后回填（勿凭猜测写死字段）。
+ * 任务列表项（`GET /api/v1/tasks` 响应 data 的 records 项）。
+ *
+ * 字段已按契约 `java-api.yaml` taskList 列表项定义写死，与后端 `TaskListItem` DTO 逐字段一致
+ * （2026-10-14 联调核对：实测 `GET /api/v1/tasks?page=1&size=20` 返回 200，字段全部命中）。
+ *
+ * 注意：列表项**不含** `input_text / workspace_path / result_summary / error_message / steps`，
+ * 这些仅存在于任务详情（{@link TaskDetail}），列表页请勿依赖。
  */
-export type TaskListItem = Partial<Omit<TaskDetail, 'steps'>> & { id: number }
+export interface TaskListItem {
+  id: number
+  agent_id: number
+  title: string
+  status: string
+  command_mode: CommandMode | string
+  input_type: InputType | string
+  retry_count: number
+  started_at: string | null
+  completed_at: string | null
+  created_at: string
+}
 
 /** GET /api/v1/tasks 查询参数 */
 export interface TaskListQuery extends PageQuery {
@@ -89,7 +104,13 @@ export interface TaskListQuery extends PageQuery {
 export interface TaskConfirmRequest {
   /** true=确认执行, false=取消 */
   confirmed: boolean
-  /** 用户修改后的步骤列表（可选）。TODO(联调核对)：步骤项字段契约未定义，暂用通用对象。 */
+  /**
+   * 用户修改后的步骤列表（可选）。
+   *
+   * 2026-10-14 联调核对：契约 `TaskConfirmRequest.modified_steps` 定义为
+   * `array / items: { type: object }`——**契约本身未定义步骤项字段**，故此处保持通用对象数组，
+   * 与契约一致，不做臆测。
+   */
   modified_steps?: Record<string, unknown>[] | null
 }
 

@@ -18,6 +18,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAgentStore } from '@/stores/agent'
 import { useNotificationStore } from '@/stores/notification'
 import { useUiStore } from '@/stores/ui'
+import VoiceOrb from '@/components/VoiceOrb.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -170,6 +171,9 @@ function submit_search(): void {
         <button class="menu-item danger" @click="handle_logout">退出登录</button>
       </div>
     </Transition>
+
+    <!-- 全局语音助手「加速球」浮窗（浏览器内浮动；仅登录后的页面可见） -->
+    <VoiceOrb />
   </div>
 </template>
 

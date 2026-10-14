@@ -1,19 +1,32 @@
 package com.verbot.notification.service;
 
-import org.springframework.stereotype.Service;
+import com.verbot.common.api.PageResult;
+import com.verbot.notification.dto.response.NotificationItem;
+import com.verbot.notification.dto.response.NotificationReadAllData;
+import com.verbot.notification.dto.response.NotificationReadData;
+import com.verbot.notification.dto.response.UnreadCountData;
 
 /**
- * 通知模块服务（空骨架）。
+ * 通知服务接口。
  *
- * <p>用途：承载通知查询与已读标记，对应表 {@code notifications}。</p>
+ * <p>用途：通知查询、已读标记、未读计数，对应表 {@code notifications}。
+ * 写入侧由 Python 回调 {@code POST /api/v1/callback/notifications} 完成，不属本模块。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十节（tag: notification）；
- * {@code database/schema.sql} notifications 表（type: agent_error/task_done/system_update/
- * waiting_input；is_read / read_at）。</p>
+ * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十节（tag: notification）。</p>
  *
- * <p>TODO(P1)：实现 list / markRead / markAllRead / unreadCount；
- * 查询与更新必须带 user_id 隔离。本文件为骨架，未包含任何方法或伪造数据。</p>
+ * <p>隔离约束：一切查询/更新强制带 {@code user_id} 过滤。</p>
  */
-@Service
-public class NotificationService {
+public interface NotificationService {
+
+    /** 分页查询通知列表（可按 type / is_read 过滤）。 */
+    PageResult<NotificationItem> list(int page, int size, String type, Boolean isRead);
+
+    /** 标记单条通知已读。 */
+    NotificationReadData markRead(long notificationId);
+
+    /** 标记当前用户全部未读通知为已读。 */
+    NotificationReadAllData markAllRead();
+
+    /** 当前用户未读通知数量。 */
+    UnreadCountData unreadCount();
 }

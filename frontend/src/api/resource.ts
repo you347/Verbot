@@ -11,9 +11,10 @@ import { http, type PageQuery, type PageResult } from './request'
 /* -------------------------------------------------------------------------- */
 
 /**
- * 产出文件列表项。
- * TODO(联调核对)：java-api.yaml 对 `/api/v1/outputs` 响应 data 标注「列表项字段未定义」，
- * 此处字段按文档第九节的产出属性（来源 Agent / 类型 / 路径）推导，待契约补齐后回填。
+ * 产出文件列表项（契约 `java-api.yaml` outputList 响应 records 项）。
+ *
+ * 2026-10-14 联调核对：契约已补齐列表项字段（含 `file_path` / `tags` / `is_deleted`），
+ * 与后端 `OutputListItem` DTO、本类型三方一致（实测 `GET /api/v1/outputs` 返回 200，字段全部命中）。
  */
 export interface OutputItem {
   id: number
@@ -26,7 +27,9 @@ export interface OutputItem {
   file_type: string
   file_path: string
   /** 字节数 */
-  file_size?: number
+  file_size?: number | null
+  /** 自定义标签（DB `outputs.tags`，JSON 数组） */
+  tags?: string[] | null
   is_deleted: boolean
   created_at: string
 }
@@ -106,8 +109,11 @@ export interface GlobalMemoryListQuery extends PageQuery {
 }
 
 /**
- * Agent 私有记忆项。
- * TODO(联调核对)：契约对 Agent 私有记忆列表项字段未给出明细，暂与全局记忆同构 + agent_id，待补。
+ * Agent 私有记忆项（契约 `java-api.yaml` memoryListAgentPrivate 响应 records 项）。
+ *
+ * 2026-10-14 联调核对：契约已给出明细字段（`id / agent_id / category / content / source /
+ * expiry_type / created_at`），与后端 `AgentPrivateMemoryItem` DTO 一致；
+ * 实测 `GET /api/v1/agents/1/memories?page=1&size=50` 返回 200。
  */
 export interface AgentPrivateMemoryItem {
   id: number
@@ -168,15 +174,57 @@ export function deleteAgentMemory(agent_id: number, memory_id: number): Promise<
 /** 搜索范围：all 或单类 */
 export type SearchScope = 'all' | 'outputs' | 'tasks' | 'conversations' | 'skills'
 
+/** 全局搜索：命中产出项（契约 `SearchData.outputs` 项） */
+export interface SearchOutputItem {
+  id: number
+  file_name: string
+  file_type: string
+  created_at: string
+}
+
+/** 全局搜索：命中任务项（契约 `SearchData.tasks` 项） */
+export interface SearchTaskItem {
+  id: number
+  title: string
+  status: string
+  created_at: string
+}
+
+/** 全局搜索：命中历史对话项（契约 `SearchData.conversations` 项） */
+export interface SearchConversationItem {
+  id: number
+  /** user / assistant / system / tool */
+  role: string
+  content: string
+  created_at: string
+}
+
+/** 全局搜索：命中 Skill 项（契约 `SearchData.skills` 项） */
+export interface SearchSkillItem {
+  id: number
+  skill_code: string
+  name: string
+  description: string
+}
+
+/** 四类结果项的联合类型（供统一渲染） */
+export type SearchItem =
+  | SearchOutputItem
+  | SearchTaskItem
+  | SearchConversationItem
+  | SearchSkillItem
+
 /**
- * 全局搜索结果。
- * TODO(联调核对)：契约对四类结果项字段标注「结构待确认」，此处保留为通用对象数组，待补齐后细化。
+ * 全局搜索结果（契约 `java-api.yaml#SearchData`）。
+ *
+ * 2026-10-14 联调核对：契约已为四类结果项给出明确字段，后端 `SearchData` DTO 与之逐字段一致
+ * （实测 `GET /api/v1/search?q=file&type=all` 返回 200）。
  */
 export interface SearchData {
-  outputs: Record<string, unknown>[]
-  tasks: Record<string, unknown>[]
-  conversations: Record<string, unknown>[]
-  skills: Record<string, unknown>[]
+  outputs: SearchOutputItem[]
+  tasks: SearchTaskItem[]
+  conversations: SearchConversationItem[]
+  skills: SearchSkillItem[]
 }
 
 /** GET /api/v1/search 查询参数 */
