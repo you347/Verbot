@@ -1,18 +1,24 @@
 package com.verbot.conversation.service;
 
-import org.springframework.stereotype.Service;
+import com.verbot.common.api.PageResult;
+import com.verbot.conversation.dto.response.ConversationMessage;
 
 /**
- * 对话模块服务（空骨架）。
+ * 对话服务接口（只读）。
  *
- * <p>用途：承载 Agent 历史对话的只读查询，对应表 {@code conversation_logs}。</p>
+ * <p>用途：Agent 历史对话查询，对应表 {@code conversation_logs}。
+ * 写入侧由 Python 回调 {@code POST /api/v1/callback/conversations} 完成，不属本模块。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第八节（tag: conversation）；
- * {@code database/schema.sql} conversation_logs 表。</p>
- *
- * <p>TODO(P1)：实现按 agent_id + 分页查询；所有查询必须带 user_id 做多用户隔离，
- * 并校验 agent 归属当前用户。本文件为骨架，未包含任何方法或伪造数据。</p>
+ * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第八节（tag: conversation）。</p>
  */
-@Service
-public class ConversationService {
+public interface ConversationService {
+
+    /**
+     * 分页查询指定 Agent 的历史对话。
+     *
+     * @param agentId Agent ID（须归属当前登录用户，否则 40402）
+     * @param page    页码（从 1 开始）
+     * @param size    每页条数（默认 50）
+     */
+    PageResult<ConversationMessage> listByAgent(long agentId, int page, int size);
 }

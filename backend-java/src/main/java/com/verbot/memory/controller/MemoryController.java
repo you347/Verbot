@@ -1,34 +1,95 @@
 package com.verbot.memory.controller;
 
-import org.springframework.web.bind.annotation.RequestMapping;
+import com.verbot.common.api.ApiResponse;
+import com.verbot.common.api.PageResult;
+import com.verbot.memory.dto.request.GlobalMemoryCreateRequest;
+import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
+import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
+import com.verbot.memory.dto.response.GlobalMemoryItem;
+import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.service.MemoryService;
+
+import jakarta.validation.Valid;
+
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 记忆模块接口（空骨架）。
+ * 记忆模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第十一节严格一致。
  *
- * <p>用途：全局记忆（共享+长期）的用户侧增删改查；Agent 私有记忆只读 + 软删
- * （私有记忆的写入归 Python 直连 {@code agent_memories}）。</p>
+ * <p>本控制器同时覆盖两类路径（{@code /api/v1/memories/**} 与
+ * {@code /api/v1/agents/{agent_id}/memories/**}），故<b>不使用类级 {@code @RequestMapping}</b>，
+ * 由各方法声明完整路径。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十一节（tag: memory）；
- * 职责见 {@code doc/架构决策记录.md} 五、Java 侧模块（责任：C/D）。</p>
+ * <p>鉴权：需登录；越权访问他人记忆 / Agent 返回 40401 / 40402。</p>
  *
- * <p>契约端点清单：</p>
- * <ul>
- *   <li>GET    /api/v1/memories/global                       全局记忆列表</li>
- *   <li>POST   /api/v1/memories/global                       新增全局记忆</li>
- *   <li>PUT    /api/v1/memories/global/{id}                  更新全局记忆</li>
- *   <li>DELETE /api/v1/memories/global/{id}                  软删除全局记忆</li>
- *   <li>GET    /api/v1/agents/{agent_id}/memories            Agent 私有记忆（只读）</li>
- *   <li>DELETE /api/v1/agents/{agent_id}/memories/{memory_id} 软删私有记忆</li>
- * </ul>
- *
- * <p>边界说明：私有记忆（{@code agent_memories}）的写入权限归 Python；Java 侧仅只读与软删。
- * 笔记：四象限记忆 = 共享/私有 × 长期/短期；全局长期记忆落 {@code global_memories}，
- * 全局短期记忆在 Redis（{@code session:global:{user_id}}）。</p>
- *
- * <p>TODO(P1)：补全端点与 Service，全部查询带 user_id 隔离。</p>
+ * <p>边界：私有记忆写入归 Python；本控制器对私有记忆仅提供查询与软删除。</p>
  */
 @RestController
-@RequestMapping("/api/v1/memories")
 public class MemoryController {
+
+    private final MemoryService memoryService;
+
+    public MemoryController(MemoryService memoryService) {
+        this.memoryService = memoryService;
+    }
+
+    // ---------------------------------------------------------------------
+    // 全局长期记忆
+    // ---------------------------------------------------------------------
+
+    /** GET /api/v1/memories/global —— 全局记忆列表（分页，可按 category 过滤）。 */
+    @GetMapping("/api/v1/memories/global")
+    public ApiResponse<PageResult<GlobalMemoryItem>> listGlobal(
+            @RequestParam(value = "category", required = false) String category,
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
+        return ApiResponse.ok(memoryService.listGlobal(category, page, size));
+    }
+
+    /** POST /api/v1/memories/global —— 用户手动添加全局记忆。 */
+    @PostMapping("/api/v1/memories/global")
+    public ApiResponse<GlobalMemoryItem> createGlobal(@Valid @RequestBody GlobalMemoryCreateRequest request) {
+        return ApiResponse.ok(memoryService.createGlobal(request));
+    }
+
+    /** PUT /api/v1/memories/global/{memory_id} —— 修改全局记忆。 */
+    @PutMapping("/api/v1/memories/global/{memory_id}")
+    public ApiResponse<GlobalMemoryItem> updateGlobal(@PathVariable("memory_id") long memoryId,
+                                                      @Valid @RequestBody GlobalMemoryUpdateRequest request) {
+        return ApiResponse.ok(memoryService.updateGlobal(memoryId, request));
+    }
+
+    /** DELETE /api/v1/memories/global/{memory_id} —— 软删除全局记忆。 */
+    @DeleteMapping("/api/v1/memories/global/{memory_id}")
+    public ApiResponse<MemoryDeleteData> deleteGlobal(@PathVariable("memory_id") long memoryId) {
+        return ApiResponse.ok(memoryService.deleteGlobal(memoryId));
+    }
+
+    // ---------------------------------------------------------------------
+    // Agent 私有记忆（只读 + 软删）
+    // ---------------------------------------------------------------------
+
+    /** GET /api/v1/agents/{agent_id}/memories —— 私有记忆列表（分页，只读）。 */
+    @GetMapping("/api/v1/agents/{agent_id}/memories")
+    public ApiResponse<PageResult<AgentPrivateMemoryItem>> listAgentPrivate(
+            @PathVariable("agent_id") long agentId,
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
+        return ApiResponse.ok(memoryService.listAgentPrivate(agentId, page, size));
+    }
+
+    /** DELETE /api/v1/agents/{agent_id}/memories/{memory_id} —— 软删除私有记忆。 */
+    @DeleteMapping("/api/v1/agents/{agent_id}/memories/{memory_id}")
+    public ApiResponse<MemoryDeleteData> deleteAgentPrivate(
+            @PathVariable("agent_id") long agentId,
+            @PathVariable("memory_id") long memoryId) {
+        return ApiResponse.ok(memoryService.deleteAgentPrivate(agentId, memoryId));
+    }
 }

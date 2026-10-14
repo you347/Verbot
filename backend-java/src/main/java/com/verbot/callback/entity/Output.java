@@ -36,6 +36,15 @@ public class Output {
 
     private Long fileSize;
 
+    /** 云端 URL（P2 阶段启用；P1 恒为 NULL）。 */
+    private String cloudUrl;
+
+    /** 云端同步标记：true=已同步云端 false=仅本地。 */
+    private Boolean isCloudSynced;
+
+    /** 自定义标签数组，库中为 JSON 数组字符串（如 ["报告","财务"]），实体以字符串承接。 */
+    private String tags;
+
     private Boolean isDeleted;
 
     private LocalDateTime createdAt;
@@ -104,6 +113,30 @@ public class Output {
 
     public void setFileSize(Long fileSize) {
         this.fileSize = fileSize;
+    }
+
+    public String getCloudUrl() {
+        return cloudUrl;
+    }
+
+    public void setCloudUrl(String cloudUrl) {
+        this.cloudUrl = cloudUrl;
+    }
+
+    public Boolean getIsCloudSynced() {
+        return isCloudSynced;
+    }
+
+    public void setIsCloudSynced(Boolean isCloudSynced) {
+        this.isCloudSynced = isCloudSynced;
+    }
+
+    public String getTags() {
+        return tags;
+    }
+
+    public void setTags(String tags) {
+        this.tags = tags;
     }
 
     public Boolean getIsDeleted() {

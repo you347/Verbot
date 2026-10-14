@@ -22,9 +22,15 @@
 #    依据 D3（WebSocket 端点只保留 Python 8000 一个）的同源思路，以及 D14
 #    （桌面语音助手是 Vue 内置功能页，不新增独立前端工程）。
 # 4) 传输形态：P1 为 HTTP 整段上传（push-to-talk 松键即传，D31）；
-#    流式音频 WebSocket 端点推迟到 P2，本期不做。
+#    流式音频 WebSocket 端点【P2 新增】，见下方第 6 条。
 # 5) 底层通道：ASR / TTS 均走 DashScope 原生 WebSocket，【不能】复用 OpenAI 兼容客户端
 #    （百炼语音模型不在 OpenAI 兼容协议内，误用会直接失败，见 ADR §13）。
+# 6) 【P2 新增 2026-10-14，ADR v1.8】流式音频 WebSocket 端点
+#    `ws://localhost:8000/ws/voice_stream?token={JWT}` 的【权威定义在
+#    contracts/ws/events.md §1 与 §5.7】（含上行帧格式，以及 asr_partial / asr_final /
+#    asr_error 三个下行事件）。OpenAPI 3.0 无法描述双向流式 WS，故本文件【不重复定义】，
+#    以免出现第二处真源。依据 ADR D31（流式端点从 P1 移入 P2）与 D42（WS 端点数量澄清）。
+#    落地任务见 doc/电子规划/p2/P2落地设计.md §3.3 与 T23。
 # =============================================================================
 openapi: 3.0.3
 
