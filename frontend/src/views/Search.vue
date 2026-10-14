@@ -6,7 +6,7 @@
  * 说明：契约标注四类结果项字段「结构待确认」，故此处以通用对象渲染，待契约补齐后细化列。
  */
 import { computed, ref } from 'vue'
-import { searchGlobal, type SearchData, type SearchScope } from '@/api/resource'
+import { searchGlobal, type SearchData, type SearchItem, type SearchScope } from '@/api/resource'
 
 const keyword = ref('')
 const scope = ref<SearchScope>('all')
@@ -48,10 +48,11 @@ async function handle_search(): Promise<void> {
   }
 }
 
-/** 结果项摘要展示：优先取常见字段，取不到则回退为 JSON 片段 */
-function summarize(item: Record<string, unknown>): string {
+/** 结果项摘要展示：四类结果项字段已知（见 api/resource.ts），按类取主字段，取不到则回退 JSON 片段 */
+function summarize(item: SearchItem): string {
+  const rec = item as unknown as Record<string, unknown>
   const candidate =
-    item.file_name ?? item.title ?? item.content ?? item.name ?? item.description ?? ''
+    rec.file_name ?? rec.title ?? rec.content ?? rec.name ?? rec.description ?? ''
   if (candidate) return String(candidate)
   return JSON.stringify(item)
 }

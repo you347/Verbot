@@ -14,13 +14,21 @@
 
 | 项目 | 内容 |
 |---|---|
-| WebSocket 端点 | **只有一个**：`ws://localhost:8000/ws/agent_status?token={JWT}` |
-| 服务提供方 | **Python（FastAPI，端口 8000）** |
-| Java 侧 | **不提供任何 WebSocket 端点**；SpringBoot（端口 8080）只提供 HTTP REST |
+| WebSocket **服务** | **唯一**：Python（FastAPI，端口 8000）。**Java 侧不提供任何 WebSocket 端点**；SpringBoot（端口 8080）只提供 HTTP REST |
+| 端点 1 · 状态推送 | `ws://localhost:8000/ws/agent_status?token={JWT}` |
+| 端点 2 · 流式音频（**P2 新增**） | `ws://localhost:8000/ws/voice_stream?token={JWT}` |
 | 说明 | Java 与前端之间、Java 与 Python 之间全部走 HTTP REST |
 
-> 依据《架构决策记录》D3：「WebSocket 端点只保留 Python 8000 一个，Java 不提供 WS。」
-> 路径段 `agent_status` 使用 snake_case（D5 / R11）。
+> 依据《架构决策记录》**D3**：「WebSocket 端点只保留 Python 8000 一个，Java 不提供 WS。」
+> 该决策的**本意是「只有 Python 提供 WS 服务，Java 不提供」**；经 **D42**（ADR v1.8）澄清为
+> **「WS 服务唯一（Python:8000），其下可挂多个端点」**。
+> 因此本节由「端点**只有一个**」修订为「**WS 服务只有一个，端点现有两个**」。
+> **Java 侧仍不提供任何 WS 端点**，D3 的硬约束未被放宽。
+>
+> 端点 2 `ws/voice_stream` 的引入依据 **D31**（流式音频 WS 端点从 P1 移入 P2）。
+> 路径段一律 snake_case（D5 / R11）。
+>
+> **本节修订记录**：2026-10-14（v1.8），由 `AG-ARCH` 批准，同步 ADR D42。
 
 ---
 
@@ -71,8 +79,12 @@
 | 4 | `notification` | Python → Vue | 系统通知（错误/完成/需输入等）时 | `notification_type`, `agent_id`, `agent_name`, `title`, `content`, `priority` |
 | 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]` |
 | 6 | `tts_request` | Python → Vue（可选） | Agent 主动要求前端播报时（如状态变为 `waiting_input` / `error` / `done`） | `agent_id`, `text`, `session_id`（见 5.6） |
+| 7 | `asr_partial` | Python → Vue | **流式音频端点** `ws/voice_stream` 产生增量识别文本时（P2 新增） | `session_id`, `text`, `seq`（见 5.7） |
+| 8 | `asr_final` | Python → Vue | 一句话结束（silero-VAD 断句或前端 `commit`）时（P2 新增） | `session_id`, `text`, `is_fallback`（见 5.7） |
+| 9 | `asr_error` | Python → Vue | 流式识别失败时（P2 新增） | `session_id`, `code`, `message`（见 5.7） |
 
 > 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
+> 事件 **7-9 为 P2 新增**（依据 D31 / D42），仅出现在 `ws/voice_stream` 端点上，**不在** `ws/agent_status` 端点出现——两个端点的消息类型互不混用。
 
 ---
 
@@ -257,6 +269,72 @@
 | `session_id` | String | 播报会话 ID，用于前端关联同一段播报的多次推送（参考 MQTT `verbot/tts/audio` 会话约定，P5 启用后沿用） |
 
 > **正式定义说明（2026-10-05）**：`tts_request` 事件 payload 字段已冻结为 `agent_id` + `text` + `session_id` 三字段最小集。决策依据：ADR D31（P1 语音走「前端主动 HTTP 合成」，本 WS 事件只承载「Agent 主动要求前端播报」的触发语义）与 `ai-python/app/services/tts.py`（`TtsResult` 实际返回 `session_id`）、`ai-python/app/schemas/ws_events.py#TtsRequestData`（唯一字段映射层，实际实现即此三字段）。原「存疑说明」已删除；后续若需扩展（如 `audio_format` / `priority`），在 `data` 内追加字段并同步本表与 `ws_events.py`。
+
+---
+
+### 5.7 `asr_partial` / `asr_final` / `asr_error` — 流式语音识别（**P2 新增**）
+
+> **所属端点**：`ws://localhost:8000/ws/voice_stream?token={JWT}`（**不是** `ws/agent_status`）。
+> 引入依据：ADR **D31**（流式音频 WS 端点从 P1 移入 P2）、**D42**（WS 端点澄清）；
+> 落地任务见 `doc/电子规划/p2/P2落地设计.md` §3.3 与 T23。
+
+#### 5.7.1 上行（Vue → Python）
+
+| 帧类型 | 内容 | 说明 |
+|---|---|---|
+| 二进制帧 | PCM 音频分片 | `pcm_16bit_16khz_mono`（与 P1 音频参数一致，D26）；**边录边传** |
+| 文本帧 | `{"type":"commit"}` | 要求立即结束当前句并出终稿（push-to-talk 松键时发送；VAD 开启时由 VAD 自动触发） |
+| 文本帧 | `{"type":"close"}` | 主动结束本次流式会话 |
+
+#### 5.7.2 下行（Python → Vue）
+
+事件 7 · `asr_partial`（增量文本）
+
+```json
+{
+  "type": "asr_partial",
+  "timestamp": "2026-10-14T10:30:00.000Z",
+  "data": { "session_id": "uuid-xxx", "text": "你好今天", "seq": 3 }
+}
+```
+
+事件 8 · `asr_final`（终稿）
+
+```json
+{
+  "type": "asr_final",
+  "timestamp": "2026-10-14T10:30:02.000Z",
+  "data": { "session_id": "uuid-xxx", "text": "你好，今天天气怎么样？", "is_fallback": false }
+}
+```
+
+事件 9 · `asr_error`（失败）
+
+```json
+{
+  "type": "asr_error",
+  "timestamp": "2026-10-14T10:30:03.000Z",
+  "data": { "session_id": "uuid-xxx", "code": 50001, "message": "上游语音服务不可用" }
+}
+```
+
+| data 字段 | 类型 | 适用事件 | 说明 |
+|---|---|---|---|
+| `session_id` | String | 全部 | 本次流式会话 ID，由前端在连接建立时生成或由服务端下发 |
+| `text` | String | `asr_partial` / `asr_final` | 识别文本。`asr_partial` 为增量文本（按 `seq` 顺序拼接），`asr_final` 为该句终稿 |
+| `seq` | Integer | `asr_partial` | 分片序号，从 1 递增；前端据此丢弃乱序包 |
+| `is_fallback` | Boolean | `asr_final` | 是否走了本地兜底通道（与 `POST /api/v1/voice/asr` 的 `is_fallback` 语义一致） |
+| `code` / `message` | Integer / String | `asr_error` | 复用 P1 冻结错误码表，**不得新增码值**（`P1落地设计.md` §9.1） |
+
+#### 5.7.3 语义边界（不得混用）
+
+1. 本组事件**只**在 `ws/voice_stream` 上出现；若在 `ws/agent_status` 上收到，视为协议违规。
+2. 流式链路**不替代** `POST /api/v1/voice/asr`（整段上传，D31）：整段形态仍是 push-to-talk 的兜底路径。
+3. 鉴权与 `ws/agent_status` **同一套** JWT 校验（含签名与 `exp`）；失败按 §2 拒绝握手。
+4. VAD（silero-VAD）只影响**何时**触发 `commit`，不改变本组事件的字段定义。
+
+> **本节为 P2 新增，2026-10-14 由 `AG-ARCH` 冻结**。实现前不得改动字段名；
+> 如需扩展（如 `audio_format`），在 `data` 内追加字段并同步本表与 `app/schemas/ws_events.py`。
 
 ---
 

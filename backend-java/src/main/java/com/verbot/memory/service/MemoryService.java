@@ -1,20 +1,40 @@
 package com.verbot.memory.service;
 
-import org.springframework.stereotype.Service;
+import com.verbot.common.api.PageResult;
+import com.verbot.memory.dto.request.GlobalMemoryCreateRequest;
+import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
+import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
+import com.verbot.memory.dto.response.GlobalMemoryItem;
+import com.verbot.memory.dto.response.MemoryDeleteData;
 
 /**
- * 记忆模块服务（空骨架）。
+ * 记忆服务接口。
  *
- * <p>用途：承载全局记忆增删改查与 Agent 私有记忆的只读/软删，对应表
- * {@code global_memories} 与 {@code agent_memories}（后者 Python 直连写入）。</p>
+ * <p>用途：全局长期记忆（{@code global_memories}）的用户侧增删改查；
+ * Agent 私有记忆（{@code agent_memories}）的<b>只读 + 软删</b>。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十一节（tag: memory）；
- * {@code database/schema.sql} global_memories / agent_memories 表。</p>
+ * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十一节（tag: memory）。</p>
  *
- * <p>边界：Java 对 {@code agent_memories} 只读 + 软删（is_deleted=1），不负责写入。
- * TODO(P1)：实现 listGlobal / createGlobal / updateGlobal / deleteGlobal /
- * listAgentPrivate / softDeleteAgentPrivate。本文件为骨架，未包含任何方法或伪造数据。</p>
+ * <p>边界（ADR §5 / D4 / R4）：私有记忆写入权限归 Python（Python 直连 MySQL），
+ * Java 侧<b>不参与写入</b>，仅提供查询与软删除。</p>
  */
-@Service
-public class MemoryService {
+public interface MemoryService {
+
+    /** 分页查询全局长期记忆（可按 category 过滤）。 */
+    PageResult<GlobalMemoryItem> listGlobal(String category, int page, int size);
+
+    /** 用户手动添加全局记忆（source=manual）。 */
+    GlobalMemoryItem createGlobal(GlobalMemoryCreateRequest request);
+
+    /** 修改全局记忆内容 / 分类。 */
+    GlobalMemoryItem updateGlobal(long memoryId, GlobalMemoryUpdateRequest request);
+
+    /** 软删除全局记忆（仅用户可删）。 */
+    MemoryDeleteData deleteGlobal(long memoryId);
+
+    /** 分页查询指定 Agent 的私有记忆（只读）。 */
+    PageResult<AgentPrivateMemoryItem> listAgentPrivate(long agentId, int page, int size);
+
+    /** 软删除指定 Agent 的私有记忆。 */
+    MemoryDeleteData deleteAgentPrivate(long agentId, long memoryId);
 }

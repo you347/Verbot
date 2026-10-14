@@ -1,28 +1,67 @@
 package com.verbot.output.controller;
 
+import com.verbot.common.api.ApiResponse;
+import com.verbot.common.api.PageResult;
+import com.verbot.output.dto.request.OutputUpdateRequest;
+import com.verbot.output.dto.response.OutputDeleteData;
+import com.verbot.output.dto.response.OutputDetail;
+import com.verbot.output.dto.response.OutputListItem;
+import com.verbot.output.service.OutputService;
+
+import jakarta.validation.Valid;
+
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 产出模块接口（空骨架）。
+ * 产出模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第九节严格一致。
  *
- * <p>用途：产出文件记录查询、分类更新、软删除（写入侧由 Python 回调
- * POST /api/v1/callback/outputs 完成）。</p>
+ * <p>鉴权：需登录；越权访问他人产出返回 40401。</p>
  *
- * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第九节（tag: output）；职责见
- * {@code doc/架构决策记录.md} 五、Java 侧模块（责任：D）。</p>
- *
- * <p>契约端点清单：</p>
- * <ul>
- *   <li>GET    /api/v1/outputs                产出列表（可按类型/标签筛选）</li>
- *   <li>GET    /api/v1/outputs/{output_id}    产出详情</li>
- *   <li>PUT    /api/v1/outputs/{output_id}    更新（分类/标签）</li>
- *   <li>DELETE /api/v1/outputs/{output_id}    软删除（is_deleted=1）</li>
- * </ul>
- *
- * <p>TODO(P1)：补全端点与 Service，数据源 {@code outputs} 表（软删：is_deleted）。</p>
+ * <p>写入侧（新建产出记录）由 Python 回调 {@code POST /api/v1/callback/outputs} 完成，不属本模块。</p>
  */
 @RestController
 @RequestMapping("/api/v1/outputs")
 public class OutputController {
+
+    private final OutputService outputService;
+
+    public OutputController(OutputService outputService) {
+        this.outputService = outputService;
+    }
+
+    /** GET /api/v1/outputs —— 产出列表（分页，可按 agent_id / file_type 过滤）。 */
+    @GetMapping
+    public ApiResponse<PageResult<OutputListItem>> list(
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size,
+            @RequestParam(value = "agent_id", required = false) Long agentId,
+            @RequestParam(value = "file_type", required = false) String fileType) {
+        return ApiResponse.ok(outputService.list(page, size, agentId, fileType));
+    }
+
+    /** GET /api/v1/outputs/{output_id} —— 产出详情。 */
+    @GetMapping("/{output_id}")
+    public ApiResponse<OutputDetail> getDetail(@PathVariable("output_id") long outputId) {
+        return ApiResponse.ok(outputService.getDetail(outputId));
+    }
+
+    /** PUT /api/v1/outputs/{output_id} —— 更新产出（file_name / tags）。 */
+    @PutMapping("/{output_id}")
+    public ApiResponse<OutputDetail> update(@PathVariable("output_id") long outputId,
+                                            @Valid @RequestBody OutputUpdateRequest request) {
+        return ApiResponse.ok(outputService.update(outputId, request));
+    }
+
+    /** DELETE /api/v1/outputs/{output_id} —— 软删除产出。 */
+    @DeleteMapping("/{output_id}")
+    public ApiResponse<OutputDeleteData> delete(@PathVariable("output_id") long outputId) {
+        return ApiResponse.ok(outputService.delete(outputId));
+    }
 }
