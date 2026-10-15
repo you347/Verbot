@@ -359,10 +359,10 @@ public class CallbackServiceImpl implements CallbackService {
         message.setRequestId(request.getRequestId());
         message.setDedupKey(request.getDedupKey());
         message.setPurpose(request.getPurpose());
-        message.setInfoScope(request.getInfoScope());
+        message.setInfoScope(toJson(request.getInfoScope()));
         message.setBody(toJson(request.getBody()));
         message.setStatus(resolveMessageStatus(request.getStatus()));
-        message.setPriority(parsePriority(request.getPriority()));
+        message.setPriority(request.getPriority() == null ? 0 : request.getPriority());
         message.setTokenBudget(request.getTokenBudget());
         message.setCreatedAt(now);
         message.setUpdatedAt(now);
@@ -490,18 +490,6 @@ public class CallbackServiceImpl implements CallbackService {
             return MESSAGE_STATUS_DEFAULT;
         }
         return normalizeStatus(status, MESSAGE_STATUSES, "通信状态");
-    }
-
-    /** 契约将 priority 定义为 string，落库为 TINYINT（0=普通 1=高）；非法一律按 0。 */
-    private Integer parsePriority(String priority) {
-        if (!StringUtils.hasText(priority)) {
-            return 0;
-        }
-        String value = priority.strip();
-        if ("1".equals(value) || "high".equalsIgnoreCase(value) || "true".equalsIgnoreCase(value)) {
-            return 1;
-        }
-        return 0;
     }
 
     private boolean hasText(String value) {

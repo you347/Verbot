@@ -134,6 +134,10 @@ class TaskGraphState(TypedDict, total=False):
     intent_result: dict[str, Any]
     plan_steps: list[dict[str, Any]]
     conversation_history: list[dict[str, str]]
+    #: 私有短期记忆（``session:agent:*``，ADR **D43**）注入 LLM 的历史上下文。
+    #: **只喂给 LLM，不并入 ``conversation_history``** —— 后者会被 ``persist_node``
+    #: 整条回调 Java 落 ``conversation_logs``，混入历史轮次会导致重复落库。
+    short_term_context: list[dict[str, str]]
     final_output: str
     error: Optional[str]
     # ---- M1-E（多 Agent）扩展字段：均为可选，不改变既有单 Agent 链路语义 ----
@@ -267,6 +271,61 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
     return {"plan_steps": plan_steps}
 
 
+#: 私有短期记忆注入 LLM 的最近消息条数（1 轮 = user + assistant）。
+SHORT_TERM_CONTEXT_MESSAGES = 12
+
+
+async def _load_short_term_context(user_id: int, agent_id: int) -> list[dict[str, str]]:
+    """读取**私有短期记忆**（``session:agent:{user_id}:{agent_id}``，D43）供 LLM 使用。
+
+    fail-soft：Redis 不可用/解析异常时返回空列表，**绝不**因此阻塞任务（与 M1-B 同类兜底原则）。
+    只保留契约允许的 ``user`` / ``assistant`` 两种角色。
+    """
+    try:
+        from app.core.state import list_short_term_memories  # noqa: WPS433
+
+        items = await list_short_term_memories(
+            user_id=user_id, agent_id=agent_id, limit=SHORT_TERM_CONTEXT_MESSAGES
+        )
+    except Exception as exc:  # noqa: BLE001 - 记忆不可用不影响主链路
+        logger.warning("读取私有短期记忆失败，降级为空上下文：%s", type(exc).__name__)
+        return []
+
+    messages: list[dict[str, str]] = []
+    for item in items:
+        role = item.get("role")
+        content = item.get("content")
+        if role in ("user", "assistant") and content:
+            messages.append({"role": str(role), "content": str(content)})
+    return messages
+
+
+async def _remember_turn(
+    *,
+    user_id: int,
+    agent_id: int,
+    input_text: str,
+    output_text: str,
+) -> None:
+    """把本轮 user / assistant 写入**私有短期记忆**（D43，TTL 30 分钟）。
+
+    fail-soft：任何异常只记日志，**不影响任务完成**。
+    """
+    try:
+        from app.core.state import append_short_term_memory  # noqa: WPS433
+
+        if input_text:
+            await append_short_term_memory(
+                user_id=user_id, agent_id=agent_id, role="user", content=input_text
+            )
+        if output_text:
+            await append_short_term_memory(
+                user_id=user_id, agent_id=agent_id, role="assistant", content=output_text
+            )
+    except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞
+        logger.warning("写入私有短期记忆失败（不阻塞）：%s", type(exc).__name__)
+
+
 async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     """节点 4：执行（ReAct 工具循环 → 汇总回复）。
 
@@ -296,9 +355,15 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     await _emit_conversation_message(state, role="user", content=input_text)
 
     # 调 LLM 生成回复（内部走 ReAct 工具循环）
+    # 【注意】私有短期记忆（D43）只作为**上下文**喂给 LLM，**不并入** conversation_history：
+    # 后者会被 persist_node 整条回调 Java，混入历史轮次会导致 conversation_logs 重复落库。
+    llm_history: list[dict[str, str]] = [
+        *state.get("short_term_context", []),
+        *conversation_history,
+    ]
     assistant_content = await _call_llm_for_reply(
         agent_config,
-        conversation_history,
+        llm_history,
         workspace_path=workspace_path,
         agent_id=state["agent_id"],
         task_id=task_id,
@@ -363,6 +428,15 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
             logger.warning("回调 task_status 失败（task_id=%s code=%s）", task_id, exc.code)
     except Exception:  # noqa: BLE001 - 落库失败不阻塞主流程，仅记录
         logger.exception("persist 节点异常（task_id=%s）", task_id)
+
+    # 私有短期记忆（D43）：把本轮 user/assistant 写入 session:agent:*（TTL 30 分钟）。
+    # 放在 Java 回调之外、且自身 fail-soft —— 记忆失败绝不影响任务完成。
+    await _remember_turn(
+        user_id=user_id,
+        agent_id=agent_config.id,
+        input_text=state.get("input_text", "") or "",
+        output_text=state.get("final_output", "") or "",
+    )
 
     return {}
 
@@ -574,6 +648,8 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "input_text": ctx.input_text,
         "workspace_path": ctx.workspace_path,
         "conversation_history": [],
+        # 私有短期记忆（D43）：会话内跨任务的上下文；读取失败降级为空列表
+        "short_term_context": await _load_short_term_context(ctx.user_id, ctx.agent_id),
         "final_output": "",
         "error": None,
     }

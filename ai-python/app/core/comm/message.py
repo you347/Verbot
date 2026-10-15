@@ -11,7 +11,7 @@
   request_id / dedup_key / purpose / info_scope / body / status / priority /
   token_budget``；``message_type`` 与 ``status`` 枚举见列注释。
 - ``contracts/openapi/java-api.yaml`` ``CallbackMessageRequest``（回调请求体，
-  其中 ``info_scope`` / ``priority`` 为字符串，见下「类型差异说明」）。
+  ``info_scope`` 为 object、``priority`` 为 integer，见下「类型口径」）。
 - ``doc/电子规划/p2/M1_最小闭环任务书.md`` M1-D 已知陷阱②：去重键 =
   ``workspace_id+task_id+requester+recipient+type+参数摘要``，
   **不得**把「同两 Agent 的所有请求」一概判重（故必须含参数摘要）。
@@ -21,12 +21,13 @@
 ------------
 ``app/core/comm/hub.py``（8 步流程）、``app/core/comm/guard.py``（去重缓存）。
 
-类型差异说明（上报项，不在本卡修改范围内）
-------------------------------------------
+类型口径（E-1 已闭合，2026-10-15）
+--------------------------------
 ``agent_messages`` 表中 ``info_scope`` 为 ``JSON``、``priority`` 为 ``TINYINT``；
-而回调契约 ``CallbackMessageRequest`` 将二者定义为 ``string``。
-本模型**以 G0 表结构为准**（``info_scope: dict``、``priority: int``），
-在 ``to_callback_payload()`` 中转换为契约要求的字符串形态供回调使用。
+回调契约 ``CallbackMessageRequest`` **原将二者定义为 ``string``**，经 **E-1** 裁决
+（用户授权豁免 D52「只增不改」）**契约已对齐表结构**：``info_scope`` → ``object``、
+``priority`` → ``integer``。本模型（``info_scope: dict``、``priority: int``）
+与契约、表**三方一致**，``to_callback_payload()`` **不再做两侧兼容转换**。
 """
 
 from __future__ import annotations
@@ -214,8 +215,9 @@ class AgentMessage(BaseModel):
     def to_callback_payload(self) -> dict[str, Any]:
         """转换为 ``CallbackMessageRequest`` 载荷（写 ``agent_messages``）。
 
-        按契约把 ``info_scope``（dict→JSON 字符串）与 ``priority``（int→字符串）
-        转换；``None`` 字段不发送（``exclude_none`` 语义）。
+        E-1（2026-10-15）：契约已对齐表结构（``info_scope`` = object、
+        ``priority`` = integer），故此处**不再做两侧兼容转换**、原样传递；
+        ``None`` 字段不发送（``exclude_none`` 语义）。
         """
         payload: dict[str, Any] = {
             "request_id": self.request_id,
@@ -226,14 +228,10 @@ class AgentMessage(BaseModel):
             "task_id": self.task_id,
             "dedup_key": self.dedup_key,
             "purpose": self.purpose,
-            "info_scope": (
-                json.dumps(self.info_scope, ensure_ascii=False)
-                if self.info_scope is not None
-                else None
-            ),
+            "info_scope": self.info_scope,
             "body": self.body,
             "status": self.status,
-            "priority": str(self.priority),
+            "priority": self.priority,
             "token_budget": self.token_budget,
         }
         return {key: value for key, value in payload.items() if value is not None}
