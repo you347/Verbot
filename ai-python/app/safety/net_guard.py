@@ -23,14 +23,21 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import socket
+from dataclasses import dataclass
 from typing import Callable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from app.core.config import settings
 from app.schemas.common import OutboundBlockedError
 
 logger = logging.getLogger(__name__)
+
+#: 环境变量中代表「已配置出站代理」的键（httpx 默认 ``trust_env=True`` 会读取它们）。
+_PROXY_ENV_KEYS = (
+    "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY",
+)
 
 #: 禁止出站访问的网段（安全沙箱设计 §3.3 / P1落地设计 §4.7）
 DENIED_NETWORKS: tuple[ipaddress._BaseNetwork, ...] = tuple(
@@ -147,10 +154,137 @@ def assert_outbound_allowed(url: str, *, resolver: Optional[Resolver] = None) ->
             logger.warning("拦截解析到拒网段的出站目标：%s -> %s", host_lower, ip)
             raise OutboundBlockedError(f"目标解析到受限网段: {ip}")
 
-    # TODO(P2)：DNS 校验与实际连接之间存在 TOCTOU 窗口。P1 接受该残余风险；
-    #           P2 在联网沙箱内用容器网络策略（出站仅允许白名单 + 固定 DNS）彻底解决，
-    #           并可改为用此处返回的 IP 直连 + 设置 Host 头。
+    # DNS 校验与实际连接之间存在 TOCTOU 窗口（P1 接受该残余风险）。
+    # P2/T25：把校验结果**钉住** —— 见 ``build_pinned_target`` / ``assert_outbound_allowed_pinned``，
+    #         调用方用返回的 IP 直连 + 设 ``Host`` 头，消除「二次解析」窗口。
     return ips
 
 
-__all__ = ["DENIED_NETWORKS", "assert_outbound_allowed"]
+# ---------------------------------------------------------------------------
+# TOCTOU 缓解（P2 / T25 动作①）：用**已校验的 IP 直连** + 设 ``Host`` 头
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PinnedTarget:
+    """一次出站请求的「钉住」结果。
+
+    ``pinned=False`` 表示**无法钉住**（检测到出站代理 / 无可用 IP），
+    调用方应回退为「按原始 URL 请求」——即 P1 行为（保留 TOCTOU 残余风险）。
+    """
+
+    logical_url: str
+    """原始（逻辑）URL；用于日志与结果回显，**不得**回显 IP（ADR §13）。"""
+
+    pinned: bool
+    """是否成功钉住。``False`` 时其余字段为回退值。"""
+
+    pinned_url: str
+    """host 已被替换为**已校验 IP** 的 URL（直连用）；未钉住时等于 ``logical_url``。"""
+
+    host_header: str
+    """原始 ``Host`` 头（``host`` 或 ``host:port``）。"""
+
+    sni_hostname: str
+    """TLS SNI 主机名（= 原始域名），供支持 ``extensions={"sni_hostname": ...}`` 的客户端使用。"""
+
+    ip: Optional[str]
+    """选中的 IP（未钉住时为 ``None``）。"""
+
+
+def proxy_in_use(env: Optional[dict[str, str]] = None) -> bool:
+    """是否检测到**出站代理**环境变量。
+
+    httpx 默认 ``trust_env=True``，会经 ``https_proxy`` 等变量走代理。此时
+    「用 IP 直连」并不成立（请求实际发给代理，由代理再解析域名），钉住会**破坏连通性**，
+    故调用方须回退为普通请求。
+    """
+    source = os.environ if env is None else env
+    return any(str(source.get(key) or "").strip() for key in _PROXY_ENV_KEYS)
+
+
+def build_pinned_target(
+    url: str,
+    ips: list[str],
+    *,
+    allow_pin: Optional[bool] = None,
+    env: Optional[dict[str, str]] = None,
+) -> PinnedTarget:
+    """据**已校验**的 IP 列表构造「钉住」请求信息。
+
+    Args:
+        url: 已通过 :func:`assert_outbound_allowed` 校验的原始 URL。
+        ips: 该校验返回的 IP 列表（全部已确认非拒网段）。
+        allow_pin: 是否允许钉住；``None`` 时自动判断（检测到代理则不钉）。
+        env: 覆盖环境变量（仅供单测注入）。
+
+    Returns:
+        PinnedTarget: ``pinned=True`` 时调用方应用 ``pinned_url`` 直连，
+        并带上 ``Host: host_header`` 头与 ``sni_hostname`` 扩展。
+    """
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    port = parsed.port
+    scheme = (parsed.scheme or "").lower()
+
+    host_header = host if port is None else f"{host}:{port}"
+
+    def _fallback() -> PinnedTarget:
+        return PinnedTarget(
+            logical_url=url,
+            pinned=False,
+            pinned_url=url,
+            host_header=host_header,
+            sni_hostname=host,
+            ip=None,
+        )
+
+    # 经代理时「IP 直连」不成立 → 回退（保持 P1 行为，不破坏连通性）
+    if allow_pin is None:
+        allow_pin = not proxy_in_use(env)
+    if not allow_pin or not ips:
+        return _fallback()
+
+    ip = ips[0]
+    # IPv6 字面量在 URL 中必须加方括号
+    literal = f"[{ip}]" if ":" in ip else ip
+    netloc = literal if port is None else f"{literal}:{port}"
+    pinned_url = urlunsplit((scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+    return PinnedTarget(
+        logical_url=url,
+        pinned=True,
+        pinned_url=pinned_url,
+        host_header=host_header,
+        sni_hostname=host,
+        ip=ip,
+    )
+
+
+def assert_outbound_allowed_pinned(
+    url: str,
+    *,
+    resolver: Optional[Resolver] = None,
+    allow_pin: Optional[bool] = None,
+    env: Optional[dict[str, str]] = None,
+) -> PinnedTarget:
+    """**校验 + 钉住**一步到位：返回可直接用于直连的 :class:`PinnedTarget`。
+
+    等价于 ``build_pinned_target(url, assert_outbound_allowed(url, resolver=...))``，
+    供调用方在「逐跳校验」循环中替换 :func:`assert_outbound_allowed`。
+
+    Raises:
+        OutboundBlockedError: 同 :func:`assert_outbound_allowed`。
+    """
+    ips = assert_outbound_allowed(url, resolver=resolver)
+    return build_pinned_target(url, ips, allow_pin=allow_pin, env=env)
+
+
+__all__ = [
+    "DENIED_NETWORKS",
+    "PinnedTarget",
+    "assert_outbound_allowed",
+    "assert_outbound_allowed_pinned",
+    "build_pinned_target",
+    "proxy_in_use",
+]

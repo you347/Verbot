@@ -16,6 +16,10 @@ import jakarta.validation.constraints.NotBlank;
  */
 public class CallbackMemoryRequest {
 
+    /** 幂等键（可选）：Python 每次回调生成唯一值，Java 侧按它去重——
+     * 重复投递同一 request_id 只落库一次（P2/T22，见 doc/电子规划/p2/P2落地设计.md §4.2）。 */
+    private String requestId;
+
     /** 用户 ID（契约标注「待确认是否随回调传入」）。 */
     private Long userId;
 
@@ -49,5 +53,13 @@ public class CallbackMemoryRequest {
 
     public void setContent(String content) {
         this.content = content;
+    }
+
+    public String getRequestId() {
+        return requestId;
+    }
+
+    public void setRequestId(String requestId) {
+        this.requestId = requestId;
     }
 }

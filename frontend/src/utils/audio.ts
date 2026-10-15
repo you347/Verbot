@@ -106,3 +106,96 @@ export async function blob_to_wav_16k_mono(blob: Blob): Promise<Blob> {
   }
   return encode_wav_pcm16(resampled, TARGET_SAMPLE_RATE)
 }
+
+/* -------------------------------------------------------------------------- */
+/* P2 流式采集（ws/voice_stream，契约 contracts/ws/events.md §5.7）              */
+/* -------------------------------------------------------------------------- */
+
+/** 流式单帧字节数：512 采样 × 2 字节 = 1024 字节（与后端 `asr.STREAM_FRAME_BYTES` 对齐） */
+export const STREAM_FRAME_BYTES = 1024
+
+/** 流式 PCM 采集句柄 */
+export interface PcmStreamer {
+  /** 实际输出采样率（固定 16kHz） */
+  readonly sample_rate: number
+  /** 停止采集并释放音频资源 */
+  stop(): Promise<void>
+}
+
+/**
+ * 把麦克风流**实时**转成 16kHz / 16bit / 单声道 PCM 分片（契约 §5.7.1）。
+ *
+ * 与 `blob_to_wav_16k_mono` 的区别：本函数是**边采边发**（每 1024 字节回调一次），
+ * 用于 `ws/voice_stream` 的「边说边出字」；后者是录完整段再转换，用于 push-to-talk 兜底。
+ *
+ * 实现说明：
+ * - 用 `ScriptProcessorNode`（已废弃但兼容性最好，无需额外 AudioWorklet 资源文件）；
+ * - 重采样用**带相位延续的线性插值**，跨回调块边界不会产生咔哒声；
+ * - 处理器接到零增益节点再进 destination —— ScriptProcessor 必须连到目的地才会触发，
+ *   但直接连会把麦克风声音回放出来（啸叫），故插一个 `gain=0` 的汇点。
+ */
+export async function create_pcm_streamer(
+  stream: MediaStream,
+  on_frame: (frame: ArrayBuffer) => void,
+  options: { frameBytes?: number } = {}
+): Promise<PcmStreamer> {
+  const frame_bytes = options.frameBytes ?? STREAM_FRAME_BYTES
+  const ctx = new AudioContext()
+  const source = ctx.createMediaStreamSource(stream)
+  // eslint-disable-next-line deprecation/deprecation -- 见上方「实现说明」
+  const processor = ctx.createScriptProcessor(4096, 1, 1)
+
+  const ratio = ctx.sampleRate / TARGET_SAMPLE_RATE
+  let pending = new Float32Array(0)
+  let next_pos = 0
+  let out = new Int16Array(Math.max(1, Math.floor(frame_bytes / 2)))
+  let out_len = 0
+
+  const emit = (sample: number): void => {
+    const s = Math.max(-1, Math.min(1, sample))
+    out[out_len++] = s < 0 ? s * 0x8000 : s * 0x7fff
+    if (out_len >= out.length) {
+      on_frame(out.buffer.slice(0, out_len * 2))
+      out_len = 0
+    }
+  }
+
+  processor.onaudioprocess = (event) => {
+    const input = event.inputBuffer.getChannelData(0)
+    const merged = new Float32Array(pending.length + input.length)
+    merged.set(pending)
+    merged.set(input, pending.length)
+
+    let pos = next_pos
+    while (pos + 1 < merged.length) {
+      const i0 = Math.floor(pos)
+      const frac = pos - i0
+      emit(merged[i0] * (1 - frac) + merged[i0 + 1] * frac)
+      pos += ratio
+    }
+    const consumed = Math.floor(pos)
+    pending = merged.slice(consumed)
+    next_pos = pos - consumed
+  }
+
+  const sink = ctx.createGain()
+  sink.gain.value = 0
+  source.connect(processor)
+  processor.connect(sink)
+  sink.connect(ctx.destination)
+
+  return {
+    sample_rate: TARGET_SAMPLE_RATE,
+    async stop(): Promise<void> {
+      processor.onaudioprocess = null
+      try {
+        source.disconnect()
+        processor.disconnect()
+        sink.disconnect()
+      } catch {
+        /* 已断开则忽略 */
+      }
+      await ctx.close().catch(() => undefined)
+    }
+  }
+}

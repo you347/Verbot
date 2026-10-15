@@ -19,22 +19,30 @@
 阶段划分
 --------
 - P1（本文件实现）：单 Agent 任务执行闭环
-  - 节点链：``fetch_agent_config`` → ``classify_intent`` → ``plan``（plan 模式，发 plan_review 后图终止等用户确认）/ ``execute``（goal 模式或 plan 确认后）→ ``persist`` → ``notify``
+  - 节点链：``fetch_agent_config`` → ``classify_intent`` → ``plan`` → ``await_confirmation``
+    （plan 模式，``interrupt`` 挂起等用户确认）/ ``execute``（goal 模式或 plan 确认后）
+    → ``persist`` → ``notify``
   - ``execute`` 节点走 **ReAct 工具循环**（百炼原生 tool calling + ``app/tools/registry.py`` 门禁），
     受 ``agent_config.max_turns`` 限制
-- TODO(P2)：沙箱化工具执行（``app/safety/sandbox_guard.py`` + Docker 沙箱）
+- P2（T20 已实现）：沙箱化工具执行（``app/safety/sandbox_guard.py`` + Docker 沙箱）
 - P2（M1-E 已实现）：多 Agent 编排 —— ``run_supervisor_task``（调度器排程 + 参数化 worker
   子图并行 + 管理者汇总）；子任务用 ``tasks.parent_task_id`` 关联，**不建** ``agent_states`` 表。
   ``build_worker_graph`` 即既有单 Agent 图的参数化复用（``build_task_graph`` 为其兼容封装）。
 
-plan 模式确认机制（P1 简化方案）
-------------------------------
-plan 模式下，``plan`` 节点生成计划 + 发 ``plan_review`` 后，**图直接终止**，
-``TaskRunContext`` 标记为 ``waiting_confirmation``，Agent 状态置为 ``waiting_input``。
-用户经 HTTP ``POST /api/v1/tasks/{task_id}/input`` 回复确认后，
-``submit_user_input`` 触发 ``_run_post_confirmation`` 跑 ``execute → persist → notify`` 子链。
+plan 模式确认机制（P2/T21 起改为 LangGraph ``interrupt``）
+---------------------------------------------------------
+``plan`` 节点生成计划 + 发 ``plan_review`` 后，图进入 ``await_confirmation`` 节点并用
+``interrupt()`` **真正挂起**（状态由 checkpointer 按 ``thread_id`` 持久化）。
+用户经 HTTP ``POST /api/v1/tasks/{task_id}/input`` 回复确认后，``submit_user_input``
+用 ``Command(resume=...)`` 在**同一 thread** 上续跑，直接进入 ``execute`` → ``persist``
+→ ``notify``，**无需**重建状态或手工串节点。
 
-TODO(P2)：迁至 LangGraph ``interrupt`` 机制实现真正的暂停-恢复，避免进程内状态丢失。
+> 与 P1 的差异：P1 是「图止于 plan + 进程内 ``asyncio.Event`` + 手工跑子链」。
+> 迁到 ``interrupt`` 后，挂起点与恢复点由 LangGraph 统一管理，进程内不再需要
+> 手工同步事件（``plan_confirmed_event`` 保留仅为 ``stop_task`` 唤醒用途）。
+>
+> 【实现约束】续跑**必须**复用共享图单例（``_get_task_graph``）：spike 实测若用新建的
+> compiled graph 去 resume，**不报错但会静默从 START 重跑并再次 interrupt**。
 """
 
 from __future__ import annotations
@@ -102,6 +110,12 @@ class TaskRunContext:
 #: 承载（默认内存、可选 Redis 镜像）；本表保留以兼容既有单 Agent 语义。
 _running_tasks: dict[int, TaskRunContext] = {}
 
+#: 运行中**任务图协程句柄**：``task_id -> asyncio.Task``（P2/T21）。
+#: 用途：``stop_task`` / ``stop_agent`` 调 ``Task.cancel()`` **真正中断图执行**
+#: （LangGraph 1.2.11 **无** ``cancel`` API，已实测；取消由 asyncio 层完成，
+#:  比 P1 的「置标志位等节点自查」更可靠，也不会残留半执行状态）。
+_task_handles: dict[int, "asyncio.Task[None]"] = {}
+
 
 def list_running_tasks() -> list[TaskRunContext]:
     """列出当前进程内运行中的任务（供自检/调试）。"""
@@ -133,7 +147,13 @@ class TaskGraphState(TypedDict, total=False):
     workspace_path: str
     intent_result: dict[str, Any]
     plan_steps: list[dict[str, Any]]
+    #: plan 模式：用户对计划的确认结果（由 ``await_confirmation`` 节点的 ``interrupt`` 续跑时写入）。
+    plan_confirmed: bool
     conversation_history: list[dict[str, str]]
+    #: 私有短期记忆（``session:agent:*``，ADR **D43**）注入 LLM 的历史上下文。
+    #: **只喂给 LLM，不并入 ``conversation_history``** —— 后者会被 ``persist_node``
+    #: 整条回调 Java 落 ``conversation_logs``，混入历史轮次会导致重复落库。
+    short_term_context: list[dict[str, str]]
     final_output: str
     error: Optional[str]
     # ---- M1-E（多 Agent）扩展字段：均为可选，不改变既有单 Agent 链路语义 ----
@@ -259,12 +279,146 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
         message="等待用户确认执行计划",
     )
 
-    # 标记 TaskRunContext 为等待用户确认（plan 模式 P1 简化方案核心）
-    ctx = get_run_context(task_id)
-    if ctx is not None:
-        await _mark_waiting_confirmation(ctx, plan_steps)
-
+    # 标记「等待用户确认」不再由本节点写进程内 ctx（P2/T21）：
+    # 图会在紧随其后的 ``await_confirmation`` 节点用 LangGraph ``interrupt`` 真正暂停，
+    # 由 ``_run_task_graph`` 依 ``__interrupt__`` 统一置位——节点保持无副作用、可独立测试。
     return {"plan_steps": plan_steps}
+
+
+async def await_confirmation_node(state: TaskGraphState) -> dict[str, Any]:
+    """节点 3.5（plan 模式）：LangGraph ``interrupt`` 暂停点，等用户确认计划后原线程续跑。
+
+    P2/T21：替代 P1 的「进程内 ``asyncio.Event`` + 手工续跑」方案（原 TODO(P2)）。
+    图在此**真正挂起**（由 checkpointer 持久化状态），用户确认后经 ``Command(resume=...)``
+    在同一 ``thread_id`` 上续跑，直接进入 ``execute`` —— 无需重建状态、无需手工串节点。
+
+    ``interrupt()`` 的返回值即 ``Command(resume=...)`` 传入的值；解析规则：
+      - ``dict``：取 ``confirmed`` 字段（缺省视为确认，兼容 P1「任何回复都算确认」语义）；
+      - 其它标量：非假值即确认（``True`` / 非空串 / 非零）。
+    """
+    from langgraph.types import interrupt  # noqa: WPS433
+
+    plan_steps = list(state.get("plan_steps") or [])
+    decision = interrupt(
+        {
+            "task_id": state.get("task_id"),
+            "plan_steps": plan_steps,
+            "ask": "是否确认执行该计划？",
+        }
+    )
+    return {"plan_confirmed": _is_confirmation(decision)}
+
+
+def _is_confirmation(decision: Any) -> bool:
+    """解析 ``interrupt`` 的续跑值，判断用户是否确认计划。
+
+    兼容三种形态：``dict``（取 ``confirmed``）、布尔、以及任意标量（非假值即确认）。
+    缺省（``None``）按 **确认** 处理，保持 P1「任何回复都视为确认」的既有行为。
+    """
+    if decision is None:
+        return True
+    if isinstance(decision, dict):
+        value = decision.get("confirmed", True)
+        return bool(value)
+    return bool(decision)
+
+
+#: 私有短期记忆注入 LLM 的最近消息条数（1 轮 = user + assistant）。
+SHORT_TERM_CONTEXT_MESSAGES = 12
+
+
+async def _load_short_term_context(user_id: int, agent_id: int) -> list[dict[str, str]]:
+    """读取**私有短期记忆**（``session:agent:{user_id}:{agent_id}``，D43）供 LLM 使用。
+
+    fail-soft：Redis 不可用/解析异常时返回空列表，**绝不**因此阻塞任务（与 M1-B 同类兜底原则）。
+    只保留契约允许的 ``user`` / ``assistant`` 两种角色。
+    """
+    try:
+        from app.core.state import list_short_term_memories  # noqa: WPS433
+
+        items = await list_short_term_memories(
+            user_id=user_id, agent_id=agent_id, limit=SHORT_TERM_CONTEXT_MESSAGES
+        )
+    except Exception as exc:  # noqa: BLE001 - 记忆不可用不影响主链路
+        logger.warning("读取私有短期记忆失败，降级为空上下文：%s", type(exc).__name__)
+        return []
+
+    messages: list[dict[str, str]] = []
+    for item in items:
+        role = item.get("role")
+        content = item.get("content")
+        if role in ("user", "assistant") and content:
+            messages.append({"role": str(role), "content": str(content)})
+    return messages
+
+
+async def _remember_turn(
+    *,
+    user_id: int,
+    agent_id: int,
+    input_text: str,
+    output_text: str,
+) -> None:
+    """把本轮 user / assistant 写入**私有短期记忆**（D43，TTL 30 分钟）。
+
+    fail-soft：任何异常只记日志，**不影响任务完成**。
+    """
+    try:
+        from app.core.state import append_short_term_memory  # noqa: WPS433
+
+        if input_text:
+            await append_short_term_memory(
+                user_id=user_id, agent_id=agent_id, role="user", content=input_text
+            )
+        if output_text:
+            await append_short_term_memory(
+                user_id=user_id, agent_id=agent_id, role="assistant", content=output_text
+            )
+    except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞
+        logger.warning("写入私有短期记忆失败（不阻塞）：%s", type(exc).__name__)
+
+
+async def _extract_long_term_memories(
+    *,
+    user_id: int,
+    agent_id: int,
+    input_text: str,
+    output_text: str,
+    workspace_id: Optional[int] = None,
+) -> list[int]:
+    """把本轮对话交给 LLM 抽取**私有长期记忆**并直连写入 ``agent_memories``（D33 / T24 动作③）。
+
+    仅在 ``settings.memory_extraction_enabled`` 为真时执行；默认关闭，避免
+    每轮额外一次 LLM 调用造成成本超预期（T24 上报条件之一）。
+
+    fail-soft：开关关闭 / LLM 失败 / 落库失败一律返回空列表并记日志，**不影响任务完成**。
+    """
+    try:
+        from app.core.config import settings  # noqa: WPS433
+
+        if not settings.memory_extraction_enabled:
+            return []
+        if not input_text and not output_text:
+            return []
+
+        from app.core import memory  # noqa: WPS433
+
+        conversation = [
+            {"role": "user", "content": input_text},
+            {"role": "assistant", "content": output_text},
+        ]
+        ids = await memory.extract_and_store_memories(
+            user_id=user_id,
+            agent_id=agent_id,
+            conversation=[m for m in conversation if m["content"]],
+            workspace_id=workspace_id,
+        )
+        if ids:
+            logger.info("私有长期记忆提取落库：agent_id=%s 新增 %s 条", agent_id, len(ids))
+        return ids
+    except Exception as exc:  # noqa: BLE001 - 提取失败不阻塞任务
+        logger.warning("私有长期记忆提取失败（不阻塞）：%s", type(exc).__name__)
+        return []
 
 
 async def execute_node(state: TaskGraphState) -> dict[str, Any]:
@@ -296,9 +450,15 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     await _emit_conversation_message(state, role="user", content=input_text)
 
     # 调 LLM 生成回复（内部走 ReAct 工具循环）
+    # 【注意】私有短期记忆（D43）只作为**上下文**喂给 LLM，**不并入** conversation_history：
+    # 后者会被 persist_node 整条回调 Java，混入历史轮次会导致 conversation_logs 重复落库。
+    llm_history: list[dict[str, str]] = [
+        *state.get("short_term_context", []),
+        *conversation_history,
+    ]
     assistant_content = await _call_llm_for_reply(
         agent_config,
-        conversation_history,
+        llm_history,
         workspace_path=workspace_path,
         agent_id=state["agent_id"],
         task_id=task_id,
@@ -363,6 +523,25 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
             logger.warning("回调 task_status 失败（task_id=%s code=%s）", task_id, exc.code)
     except Exception:  # noqa: BLE001 - 落库失败不阻塞主流程，仅记录
         logger.exception("persist 节点异常（task_id=%s）", task_id)
+
+    # 私有短期记忆（D43）：把本轮 user/assistant 写入 session:agent:*（TTL 30 分钟）。
+    # 放在 Java 回调之外、且自身 fail-soft —— 记忆失败绝不影响任务完成。
+    await _remember_turn(
+        user_id=user_id,
+        agent_id=agent_config.id,
+        input_text=state.get("input_text", "") or "",
+        output_text=state.get("final_output", "") or "",
+    )
+
+    # 私有长期记忆（D33 / T24 动作③）：LLM 抽取 → 直连写 agent_memories。
+    # 【默认关闭】settings.memory_extraction_enabled 为 false 时直接返回，零额外成本。
+    await _extract_long_term_memories(
+        user_id=user_id,
+        agent_id=agent_config.id,
+        input_text=state.get("input_text", "") or "",
+        output_text=state.get("final_output", "") or "",
+        workspace_id=agent_config.workspace_id,
+    )
 
     return {}
 
@@ -432,8 +611,12 @@ def build_worker_graph(*, thread_namespace: str = "task") -> Any:
 
     节点链：
       - ``fetch_agent_config`` → ``classify_intent`` → conditional
-      - plan 模式：→ ``plan`` → END（等用户确认后由 ``submit_user_input`` 触发后续子链）
+      - plan 模式：→ ``plan`` → ``await_confirmation``（``interrupt`` 暂停）→ ``execute``
+        → ``persist`` → ``notify`` → END
       - goal 模式：→ ``execute`` → ``persist`` → ``notify`` → END
+
+    P2/T21：plan 模式改为**同一条图内**用 ``interrupt`` 暂停、``Command(resume=...)`` 续跑，
+    取代 P1 的「图止于 plan + 手工串 execute/persist/notify」方案。
     """
     from langgraph.graph import END, START, StateGraph
 
@@ -442,6 +625,7 @@ def build_worker_graph(*, thread_namespace: str = "task") -> Any:
     graph.add_node("fetch_agent_config", fetch_agent_config_node)
     graph.add_node("classify_intent", classify_intent_node)
     graph.add_node("plan", plan_node)
+    graph.add_node("await_confirmation", await_confirmation_node)
     graph.add_node("execute", execute_node)
     graph.add_node("persist", persist_node)
     graph.add_node("notify", notify_node)
@@ -459,7 +643,9 @@ def build_worker_graph(*, thread_namespace: str = "task") -> Any:
             "execute": "execute",
         },
     )
-    graph.add_edge("plan", END)
+    graph.add_edge("plan", "await_confirmation")
+    # 用户确认后由同一线程续跑，直接进入 execute（interrupt 的续跑语义见 await_confirmation_node）。
+    graph.add_edge("await_confirmation", "execute")
     graph.add_edge("execute", "persist")
     graph.add_edge("persist", "notify")
     graph.add_edge("notify", END)
@@ -481,6 +667,33 @@ def build_task_graph() -> Any:
     （既有测试 ``test_build_task_graph_has_checkpointer`` 依赖此契约）。
     """
     return build_worker_graph(thread_namespace="task")
+
+
+#: 单 Agent 任务链路的**共享编译图**（P2/T21）。
+#:
+#: 为什么必须共享：``interrupt`` 的续跑依赖 **checkpointer 中该 ``thread_id`` 的已存状态**。
+#: spike 实测（2026-10-16）：若换一个新建的 compiled graph（= 新的 ``MemorySaver``）去
+#: ``Command(resume=...)``，**不会报错**，而是因无 checkpoint 而**静默从 START 重跑并再次
+#: 命中 interrupt** —— 表现为「确认后毫无进展」。故 task 链路必须复用同一实例。
+_task_graph_singleton: Any = None
+
+
+def _get_task_graph() -> Any:
+    """取单 Agent 任务链路的**共享**编译图（懒加载单例，供 ``interrupt`` 续跑复用）。
+
+    与 ``build_task_graph()`` 的区别：后者每次返回**全新**图（既有测试依赖该契约），
+    仅适合「一次跑完」的场景；需要 ``interrupt`` 暂停-续跑时必须用本函数。
+    """
+    global _task_graph_singleton
+    if _task_graph_singleton is None:
+        _task_graph_singleton = build_task_graph()
+    return _task_graph_singleton
+
+
+def _reset_task_graph() -> None:
+    """丢弃共享图单例（测试用；亦可在需要清空全部 checkpoint 时调用）。"""
+    global _task_graph_singleton
+    _task_graph_singleton = None
 
 
 def _worker_thread_id(user_id: int, agent_id: int, task_id: Optional[int] = None) -> str:
@@ -557,14 +770,20 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         task_id, payload.agent_id, payload.user_id, payload.command_mode,
     )
 
-    # 异步跑图（不阻塞 HTTP 响应）
-    asyncio.create_task(_run_task_graph(ctx))
+    # 异步跑图（不阻塞 HTTP 响应）；登记协程句柄，供 stop 真正中断（P2/T21）。
+    handle = asyncio.create_task(_run_task_graph(ctx))
+    _task_handles[task_id] = handle
 
     return {"task_id": task_id, "status": "running", "command_mode": payload.command_mode}
 
 
 async def _run_task_graph(ctx: TaskRunContext) -> None:
-    """运行 LangGraph 任务图，异常时置 Agent 状态为 error 并发通知。"""
+    """运行 LangGraph 任务图，异常时置 Agent 状态为 error 并发通知。
+
+    P2/T21：改用**共享图单例**（``_get_task_graph``），使 plan 模式的 ``interrupt``
+    可在同一 ``thread_id`` 上被 ``Command(resume=...)`` 续跑；并支持被 ``stop_task``
+    **真正中断**（``asyncio.Task.cancel()`` → 本协程抛 ``CancelledError``）。
+    """
     initial_state: TaskGraphState = {
         "task_id": ctx.task_id,
         "agent_id": ctx.agent_id,
@@ -574,29 +793,45 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "input_text": ctx.input_text,
         "workspace_path": ctx.workspace_path,
         "conversation_history": [],
+        # 私有短期记忆（D43）：会话内跨任务的上下文；读取失败降级为空列表
+        "short_term_context": await _load_short_term_context(ctx.user_id, ctx.agent_id),
         "final_output": "",
         "error": None,
     }
 
     try:
-        graph = build_task_graph()
-        # plan 模式下，图在 plan 节点终止；goal 模式跑完整链路。
+        graph = _get_task_graph()
         # thread_id = ``{user_id}:{agent_id}``（P1落地设计 §5.2 / ADR §5）。
+        # plan 模式在此 thread 上被 interrupt 挂起，续跑须复用同一 thread_id。
         config = {"configurable": {"thread_id": _worker_thread_id(ctx.user_id, ctx.agent_id)}}
         result = await graph.ainvoke(initial_state, config=config)
-        # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
         if isinstance(result, dict):
-            ctx.final_output = result.get("final_output") or ""
-            ctx.error = result.get("error")
+            if "__interrupt__" in result:
+                # plan 模式：图已挂起在 await_confirmation，等 submit_user_input 续跑。
+                # 保留 ctx（finally 依据 waiting_confirmation 决定是否释放）。
+                ctx.waiting_confirmation = True
+                ctx.confirmed_plan_steps = list(result.get("plan_steps") or [])
+                logger.info("任务已挂起等待用户确认（interrupt）：task_id=%s", ctx.task_id)
+            else:
+                # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
+                ctx.final_output = result.get("final_output") or ""
+                ctx.error = result.get("error")
+    except asyncio.CancelledError:
+        # P2/T21：被 stop_task/stop_agent 真正中断（非异常，需向上传播以完成取消语义）。
+        ctx.cancelled = True
+        logger.info("任务图已被取消：task_id=%s", ctx.task_id)
+        await _mark_task_cancelled(ctx)
+        raise
     except Exception as exc:  # noqa: BLE001 - 任意异常都置 Agent 状态为 error，不外抛
         ctx.error = str(exc)
         logger.exception("任务图执行异常：task_id=%s", ctx.task_id)
         await _handle_task_error(ctx, exc)
     finally:
+        _task_handles.pop(ctx.task_id, None)
         # 释放运行上下文：否则 goal 模式任务「跑完却滞留」在 ``_running_tasks``——
         # 既不从列表消失，也会让同 task_id 重投被误判「已在运行中」(40001)。
-        # plan 模式图止于 plan 节点、等用户确认，须保留 ctx 供
-        # ``submit_user_input`` → ``_run_post_confirmation``（其自身 finally 负责释放）。
+        # plan 模式图挂起在 interrupt、等用户确认，须保留 ctx 供
+        # ``submit_user_input`` → ``_resume_task_graph``（其自身 finally 负责释放）。
         if not ctx.waiting_confirmation:
             _running_tasks.pop(ctx.task_id, None)
 
@@ -633,54 +868,70 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
         _running_tasks.pop(ctx.task_id, None)
 
 
-async def _run_post_confirmation(ctx: TaskRunContext) -> None:
-    """plan 模式用户确认后，跑 execute → persist → notify 子链。
+async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
+    """任务被取消：置 Agent 状态 + 记录日志。
 
-    P1 简化方案：复用节点函数，按顺序手动调用。
-    TODO(P2)：迁至 LangGraph ``interrupt`` 机制以支持进程内状态恢复。
+    契约的 Agent 状态枚举无 ``cancelled``（idle/running/waiting_input/error/done），
+    故沿用 P1 的 ``done`` + message 区分（``tasks.status`` 侧的 ``cancelled`` 由 Java 落库）。
     """
-    state: TaskGraphState = {
-        "task_id": ctx.task_id,
-        "agent_id": ctx.agent_id,
-        "user_id": ctx.user_id,
-        "command_mode": ctx.command_mode,
-        "agent_config": ctx.agent_config,
-        "input_text": ctx.input_text,
-        "workspace_path": ctx.workspace_path,
-        "plan_steps": ctx.confirmed_plan_steps,
-        "conversation_history": ctx.conversation_history,
-        "final_output": ctx.final_output,
-        "error": None,
-    }
+    from app.core.state import set_agent_status
 
     try:
-        # 置回 running
-        from app.core.state import set_agent_status
         await set_agent_status(
             user_id=ctx.user_id,
             agent_id=ctx.agent_id,
             agent_name=ctx.agent_config.name,
-            status="running",
+            status="done",
             task_id=ctx.task_id,
-            message="用户已确认计划，开始执行",
+            message="任务已停止",
         )
-        state.update(await execute_node(state))
-        state.update(await persist_node(state))
-        state.update(await notify_node(state))
-        ctx.final_output = state.get("final_output") or ""
+    except Exception as exc:  # noqa: BLE001 - 状态写入失败不影响取消语义
+        logger.warning("取消任务时写 Agent 状态失败（task_id=%s）：%s", ctx.task_id, exc)
+
+
+async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> None:
+    """plan 模式用户确认后，用 ``Command(resume=...)`` 续跑**同一 thread** 上挂起的图。
+
+    P2/T21：取代 P1 的「手工依次调用 execute/persist/notify」（原 TODO(P2)）。
+    **必须**复用共享图单例 + 原 ``thread_id``：否则 checkpointer 找不到挂起点，
+    会从 START 重跑并再次命中 interrupt（spike 实测的静默失败模式）。
+    """
+    from langgraph.types import Command  # noqa: WPS433
+
+    graph = _get_task_graph()
+    config = {"configurable": {"thread_id": _worker_thread_id(ctx.user_id, ctx.agent_id)}}
+
+    try:
+        result = await graph.ainvoke(Command(resume=decision), config=config)
+        if isinstance(result, dict) and "__interrupt__" not in result:
+            ctx.final_output = result.get("final_output") or ""
+            ctx.error = result.get("error")
+    except asyncio.CancelledError:
+        ctx.cancelled = True
+        logger.info("plan 续跑被取消：task_id=%s", ctx.task_id)
+        await _mark_task_cancelled(ctx)
+        raise
     except Exception as exc:  # noqa: BLE001
         ctx.error = str(exc)
-        logger.exception("plan 确认后执行异常：task_id=%s", ctx.task_id)
+        logger.exception("plan 确认后续跑异常：task_id=%s", ctx.task_id)
         await _handle_task_error(ctx, exc)
     finally:
+        ctx.waiting_confirmation = False
+        _task_handles.pop(ctx.task_id, None)
         _running_tasks.pop(ctx.task_id, None)
 
 
 async def stop_task(task_id: int) -> dict[str, Any]:
     """停止指定任务（``POST /api/v1/tasks/{task_id}/stop``，文档 12.2）。
 
-    P1 简化：置 ``cancelled=True``，正在运行的节点会在下次检查点退出。
-    TODO(P2)：用 LangGraph 的 ``cancel`` 机制真正中断图执行。
+    P2/T21：由「置 ``cancelled=True`` 等节点自查」升级为**真正中断图执行** ——
+    对运行中的图协程调 ``Task.cancel()``，协程在下一次 ``await`` 处抛
+    ``CancelledError`` 并释放上下文。
+
+    【与卡片的偏差】T21 卡写「用 LangGraph 的 ``cancel`` 机制」，但实测
+    **LangGraph 1.2.11 并无 ``cancel`` API**（``langgraph.types`` 只有
+    ``interrupt`` / ``Command`` / 各类 Policy，无 cancel）。故落地为等价实现：
+    **asyncio 层取消**，同样是「真正中断」，且不残留半执行状态。
     """
     ctx = _running_tasks.get(task_id)
     if ctx is None:
@@ -691,15 +942,15 @@ async def stop_task(task_id: int) -> dict[str, Any]:
     if not ctx.plan_confirmed_event.is_set():
         ctx.plan_confirmed_event.set()
 
-    from app.core.state import set_agent_status
-    await set_agent_status(
-        user_id=ctx.user_id,
-        agent_id=ctx.agent_id,
-        agent_name=ctx.agent_config.name,
-        status="done",
-        task_id=task_id,
-        message="任务已停止",
-    )
+    handle = _task_handles.pop(task_id, None)
+    if handle is not None and not handle.done():
+        # 图正在跑（goal 模式 / plan 续跑中）→ 真正取消协程；
+        # 状态置位由 _run_task_graph 的 CancelledError 分支负责，避免重复写。
+        handle.cancel()
+        logger.info("已请求取消任务图协程：task_id=%s", task_id)
+    else:
+        # 图已结束（含挂起在 interrupt、协程早已返回的 plan 模式）→ 直接置状态。
+        await _mark_task_cancelled(ctx)
 
     _running_tasks.pop(task_id, None)
     logger.info("任务已停止：task_id=%s", task_id)
@@ -729,8 +980,8 @@ async def start_agent(
 async def stop_agent(agent_id: int) -> dict[str, Any]:
     """停止 Agent（``POST /api/v1/agents/{agent_id}/stop``，文档 12.4）。
 
-    P1 简化：清除该 Agent 的所有运行中任务 + 清 Redis 状态。
-    TODO(P2)：用 LangGraph 的 ``cancel`` 真正中断图执行。
+    P2/T21：对该 Agent 的所有运行中任务**真正中断图执行**（取消图协程，见 ``stop_task``
+    中关于「LangGraph 无 ``cancel`` API」的偏差说明），再清 Redis 状态。
     """
     logger.info("停止 Agent：agent_id=%s", agent_id)
     from app.core.state import clear_agent_status
@@ -746,6 +997,12 @@ async def stop_agent(agent_id: int) -> dict[str, Any]:
         ctx.cancelled = True
         if not ctx.plan_confirmed_event.is_set():
             ctx.plan_confirmed_event.set()
+        handle = _task_handles.pop(ctx.task_id, None)
+        if handle is not None and not handle.done():
+            # 运行中 → 真正取消协程；状态置位由 CancelledError 分支负责
+            handle.cancel()
+        else:
+            await _mark_task_cancelled(ctx)
         _running_tasks.pop(ctx.task_id, None)
 
     # 清 Redis 状态（按 user_id 维度逐个清；P1 简化：遍历相关任务上下文）
@@ -767,8 +1024,9 @@ async def submit_user_input(
     """把用户回复转给 waiting_input 状态的任务（``POST /api/v1/tasks/{task_id}/input``，文档 12.5）。
 
     P1 用例：plan 模式下用户确认计划后，Java 转发确认消息到本接口。
+    P2/T21：改为用 ``Command(resume=...)`` 续跑挂起在 ``await_confirmation`` 上的图。
     本接口解析用户回复：
-      - 文本为「确认/同意/yes/ok」等 → 触发 ``_run_post_confirmation``
+      - 文本为「确认/同意/yes/ok」等 → 续跑图（进入 ``execute``）
       - 其他文本 → 暂按确认处理（TODO(P1 后期)：支持计划修改）
     """
     ctx = _running_tasks.get(task_id)
@@ -784,10 +1042,17 @@ async def submit_user_input(
 
     logger.info("用户输入回复：task_id=%s input_type=%s content=%r", task_id, input_type, content[:50])
 
-    # P1 简化：任何回复都视为确认计划，触发后续执行
-    # TODO(P1 后期)：解析 content 判断是「确认」还是「修改计划」
+    # P2/T21：用 ``Command(resume=...)`` 续跑**挂起在同一 thread 上**的图
+    # （取代 P1「手工依次调用 execute/persist/notify」）。
+    # P1 语义保留：任何回复都视为确认计划（TODO(P1 后期)：解析 content 区分「确认」与「修改计划」）。
+    decision: dict[str, Any] = {
+        "confirmed": True,
+        "content": content,
+        "input_type": str(input_type),
+    }
     ctx.waiting_confirmation = False
-    asyncio.create_task(_run_post_confirmation(ctx))
+    handle = asyncio.create_task(_resume_task_graph(ctx, decision=decision))
+    _task_handles[task_id] = handle
 
     return {"task_id": task_id, "status": "confirmed", "next": "execute"}
 

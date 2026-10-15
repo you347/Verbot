@@ -30,16 +30,24 @@ services 层；由 ``app/core/orchestrator.py`` 与 ``app/safety/sandbox_guard.p
   ``tasks/steps`` 的请求体已由 G0-3 在 java-api.yaml 补齐，对应
   ``CallbackTaskStatusRequest`` / ``CallbackTaskStepRequest``；
   M1-D 新增 ``messages``（``CallbackMessageRequest`` → ``agent_messages``）；
-- 可靠性：``_request`` 内置**有限次指数退避重试**（默认 3 次），失败打结构化日志
-  （回调类型 / task_id / 状态码），**最终失败仍抛 ``ApiError``**，调用方可决定是否补偿。
-- 按 D38 / P1落地设计 §4.1，P1 **不做**失败队列持久化、不引入 Redis Stream 或重量级
-  并发/重试依赖（celery/arq 等），推 P2/P3。
+- 可靠性（P2 / **T22**）：``_request`` 内置**有限次指数退避重试** —— 1 次首发 + **3 次重试**，
+  退避 **1s / 3s / 9s**（``base * factor**(n-1)``，factor=3）；失败打结构化日志
+  （回调类型 / task_id / **request_id** / 状态码）；重试耗尽后落**死信文件**
+  （``<settings.sandbox_output_path>/deadletter/callback-YYYY-MM-DD.jsonl``）并仍抛 ``ApiError``，
+  调用方可决定是否补偿。
+- 幂等（P2 / **T22**）：每次回调生成**唯一 ``request_id``** 注入请求体；
+  **同一次逻辑回调的所有重试复用同一个值**，Java 侧据此去重（重复投递只落库一次）。
+- 按 D38 / P1落地设计 §4.1，**不**引入 Redis Stream 或重量级并发/重试依赖（celery/arq 等）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 from app.core.config import settings
@@ -61,14 +69,20 @@ logger = logging.getLogger(__name__)
 #: 回调统一前缀（与 java-api.yaml 对齐）
 CALLBACK_PREFIX = "/api/v1/callback"
 
-#: 回调失败最大尝试次数（含首次）—— 有限次，避免无限重试
-DEFAULT_MAX_ATTEMPTS = 3
+#: 回调最大尝试次数（含首次）：1 次首发 + **3 次重试**（T22 要求「退避重试 3 次」）
+DEFAULT_MAX_ATTEMPTS = 4
 
-#: 指数退避基准（秒）：第 n 次重试前等待 ``base * 2**(n-1)``
-DEFAULT_RETRY_BASE_DELAY = 0.5
+#: 退避基准（秒）：第 n 次重试前等待 ``base * factor**(n-1)`` → 默认 **1s / 3s / 9s**
+DEFAULT_RETRY_BASE_DELAY = 1.0
+
+#: 退避倍数（T22 明确要求 1s / 3s / 9s，故倍数取 3 而非 2）
+DEFAULT_RETRY_FACTOR = 3.0
 
 #: 可重试的 HTTP 状态码（服务端错误 / 限流）；其余 4xx 为客户端错误，立即失败不重试
 RETRIABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+#: 死信目录名（位于 ``settings.sandbox_output_path`` 之下；最终失败时落 JSONL）
+DEAD_LETTER_DIRNAME = "deadletter"
 
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE"]
 
@@ -83,11 +97,13 @@ class JavaCallbackClient:
         timeout: float = 10.0,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         retry_base_delay: float = DEFAULT_RETRY_BASE_DELAY,
+        retry_factor: float = DEFAULT_RETRY_FACTOR,
     ) -> None:
         self._base_url = (base_url or settings.java_api_base_url).rstrip("/")
         self._timeout = timeout
         self._max_attempts = max(1, int(max_attempts))
         self._retry_base_delay = max(0.0, float(retry_base_delay))
+        self._retry_factor = max(1.0, float(retry_factor))
         self._client: Any = None  # httpx.AsyncClient，惰性创建
 
     # ---------------- 连接管理 ----------------
@@ -140,24 +156,35 @@ class JavaCallbackClient:
         op: str = "callback",
         task_id: Optional[int] = None,
     ) -> dict[str, Any]:
-        """发送回调请求并返回 Java 的统一响应体（带有限次指数退避重试）。
+        """发送回调请求并返回 Java 的统一响应体（带有限次指数退避重试 + 幂等键）。
 
-        重试策略：网络异常与 HTTP ``RETRIABLE_STATUS``（429/5xx）视为可重试，最多
-        ``self._max_attempts`` 次（默认 3），第 n 次重试前等待 ``base * 2**(n-1)`` 秒；
-        其余 4xx 为客户端错误，立即失败不重试。失败日志为结构化字段
-        （op / task_id / HTTP 状态或异常类型），**不含**密钥与请求头明文
-        （doc/安全沙箱设计.md §八）。
+        重试策略（T22）：网络异常与 HTTP ``RETRIABLE_STATUS``（429/5xx）视为可重试，最多
+        ``self._max_attempts`` 次（默认 4 = 1 首发 + 3 重试），第 n 次重试前等待
+        ``base * factor**(n-1)`` 秒（默认 **1s / 3s / 9s**）；其余 4xx 为客户端错误，
+        立即失败不重试。失败日志为结构化字段（op / task_id / HTTP 状态或异常类型），
+        **不含**密钥与请求头明文（doc/安全沙箱设计.md §八）。
+
+        幂等（T22）：每次调用生成**唯一 ``request_id``** 并注入请求体（已存在则不覆盖），
+        **同一次逻辑回调的所有重试共用同一个 request_id** —— Java 侧据此去重，
+        重复投递只落库一次。
+
+        死信（T22）：重试耗尽后，把该次回调写入 ``<output>/deadletter/callback-YYYY-MM-DD.jsonl``
+        （best-effort，写失败只记日志、不影响抛错）。
 
         Raises:
             ApiError: 重试耗尽或不可重试的失败；``http_status=502``，message 不泄露细节。
         """
         client = self._ensure_client()
+        # 幂等键：同一次逻辑回调的重试必须复用同一个值，故在循环外生成一次。
+        request_id = str(uuid.uuid4())
+        body = _with_request_id(json_body, request_id)
+
         last_status: Optional[int] = None
         last_exc: Optional[BaseException] = None
 
         for attempt in range(1, self._max_attempts + 1):
             try:
-                response = await client.request(method, path, json=json_body)
+                response = await client.request(method, path, json=body)
             except Exception as exc:  # noqa: BLE001 - 网络异常统一收敛，不回显堆栈
                 last_exc, last_status = exc, None
             else:
@@ -176,20 +203,25 @@ class JavaCallbackClient:
                     raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
 
             if attempt < self._max_attempts:
-                delay = self._retry_base_delay * (2 ** (attempt - 1))
+                delay = self._retry_base_delay * (self._retry_factor ** (attempt - 1))
                 logger.warning(
-                    "回调 Java 失败，将重试：op=%s task_id=%s %s %s "
+                    "回调 Java 失败，将重试：op=%s task_id=%s request_id=%s %s %s "
                     "attempt=%d/%d http_status=%s error=%s delay=%.2fs",
-                    op, task_id, method, path, attempt, self._max_attempts,
+                    op, task_id, request_id, method, path, attempt, self._max_attempts,
                     last_status, type(last_exc).__name__ if last_exc else None, delay,
                 )
                 if delay > 0:
                     await asyncio.sleep(delay)
 
         logger.error(
-            "回调 Java 失败（重试耗尽）：op=%s task_id=%s %s %s attempts=%d http_status=%s error=%s",
-            op, task_id, method, path, self._max_attempts, last_status,
+            "回调 Java 失败（重试耗尽）：op=%s task_id=%s request_id=%s %s %s attempts=%d http_status=%s error=%s",
+            op, task_id, request_id, method, path, self._max_attempts, last_status,
             type(last_exc).__name__ if last_exc else None,
+        )
+        _write_dead_letter(
+            op=op, method=method, path=path, task_id=task_id, request_id=request_id,
+            attempts=self._max_attempts, last_status=last_status,
+            error=type(last_exc).__name__ if last_exc else None, body=body,
         )
         raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from last_exc
 
@@ -351,6 +383,71 @@ def _dump(payload: Any) -> dict[str, Any]:
     if hasattr(payload, "model_dump"):
         return payload.model_dump(exclude_none=True)
     return dict(payload)
+
+
+def _with_request_id(
+    body: Optional[dict[str, Any]], request_id: str
+) -> Optional[dict[str, Any]]:
+    """把幂等键注入请求体（**已存在则不覆盖**；``None`` 体原样返回）。
+
+    注入到 dict 而非逐个 pydantic 模型，可覆盖全部 9 个回调入口，
+    且不要求每个模型都声明该字段（契约里它是可选字段）。
+    """
+    if body is None:
+        return None
+    if body.get("request_id"):
+        return body
+    merged = dict(body)
+    merged["request_id"] = request_id
+    return merged
+
+
+def _dead_letter_dir() -> Path:
+    """死信目录：``<settings.sandbox_output_path>/deadletter``。"""
+    return Path(settings.sandbox_output_path) / DEAD_LETTER_DIRNAME
+
+
+def _write_dead_letter(
+    *,
+    op: str,
+    method: str,
+    path: str,
+    task_id: Optional[int],
+    request_id: str,
+    attempts: int,
+    last_status: Optional[int],
+    error: Optional[str],
+    body: Optional[dict[str, Any]],
+) -> None:
+    """重试耗尽后落死信（JSONL，按天分文件）。
+
+    best-effort：任何异常只记日志，**不影响**向上抛 ``ApiError``（死信是补充手段，
+    不是主链路）。载荷为业务回调体，**不含** ``X-Internal-Key`` 等鉴权信息。
+    """
+    try:
+        directory = _dead_letter_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        record = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "op": op,
+            "method": method,
+            "path": path,
+            "task_id": task_id,
+            "request_id": request_id,
+            "attempts": attempts,
+            "last_status": last_status,
+            "error": error,
+            "body": body,
+        }
+        with (directory / f"callback-{stamp}.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        logger.warning(
+            "回调失败已落死信：op=%s request_id=%s file=%s",
+            op, request_id, directory / f"callback-{stamp}.jsonl",
+        )
+    except Exception as exc:  # noqa: BLE001 - 死信写入失败不得影响主流程
+        logger.error("死信写入失败（不影响回调结果）：op=%s error=%s", op, type(exc).__name__)
 
 
 _client: Optional[JavaCallbackClient] = None

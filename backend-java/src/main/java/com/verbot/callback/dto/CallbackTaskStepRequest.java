@@ -21,6 +21,10 @@ import java.util.Map;
  */
 public class CallbackTaskStepRequest {
 
+    /** 幂等键（可选）：Python 每次回调生成唯一值，Java 侧按它去重——
+     * 重复投递同一 request_id 只落库一次（P2/T22，见 doc/电子规划/p2/P2落地设计.md §4.2）。 */
+    private String requestId;
+
     /** 步骤序号（从 1 开始）。 */
     @NotNull(message = "不能为空")
     private Integer stepOrder;
@@ -121,5 +125,13 @@ public class CallbackTaskStepRequest {
 
     public void setCompletedAt(LocalDateTime completedAt) {
         this.completedAt = completedAt;
+    }
+
+    public String getRequestId() {
+        return requestId;
+    }
+
+    public void setRequestId(String requestId) {
+        this.requestId = requestId;
     }
 }

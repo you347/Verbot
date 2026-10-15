@@ -477,6 +477,31 @@ components:
           type: string
           nullable: true
           description: 工作区路径（文件操作白名单）（agent_configs.workspace_path，可空）
+        workspace_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 所属工作区 ID（agent_configs.workspace_id，M1 新增，可空；不同工作区 Agent 禁止通信）
+        capability_contract:
+          type: object
+          nullable: true
+          description: 能力契约（输入/输出 JSON Schema）（agent_configs.capability_contract，M1 新增，可空）
+        capability_tags:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 能力标签（agent_configs.capability_tags，M1 新增，可空；用于候选 Agent 筛选）
+        info_types:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 可提供的信息类型（agent_configs.info_types，M1 新增，可空；用于候选筛选）
+        comm_permissions:
+          type: object
+          nullable: true
+          description: 通信权限（agent_configs.comm_permissions，M1 新增，可空）
         status:
           type: string
           description: 持久化运行状态 idle/running/waiting_input/error/done（agent_configs.status）

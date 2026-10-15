@@ -53,7 +53,14 @@ psutil
 
 # ---------- 沙箱 / 浏览器：均已移除，P2 再引入 ----------
 # langchain-sandbox：Pyodide 方案废弃（ADR §11.1）
-# playwright：P2 随联网沙箱重新引入（D27 / D37）
+# playwright：P2 随联网沙箱重新引入（D27 / D37）——注意它装在**联网沙箱镜像内**，不装在宿主环境
+
+# ---------- 语音活动检测（P2，D31 / T23）：torch-free ONNX 路径（2026-10-15 已裁决） ----------
+# silero-vad 的 base 依赖含 torch>=1.12（硬依赖），且其 utils_vad.py 第 1 行即 import torch，
+# 与 D40「不得含 torch」冲突 → 本清单**不声明**它，改由依赖安装完成后执行：
+#     pip install --no-deps silero-vad
+# 代码只取 wheel 内的 ONNX 资产（silero_vad/data/silero_vad.onnx），用已有 onnxruntime 推理。
+# 见 ai-python/app/services/vad.py 与 doc/电子规划/p2/P2落地设计.md §3.3.2 / §九。
 
 # ---------- 测试（开发期；conda environment.yml 未含，单列以便 CI 安装） ----------
 pytest

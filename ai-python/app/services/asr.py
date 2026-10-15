@@ -42,6 +42,7 @@ import io
 import logging
 import re
 import time
+import uuid
 import wave
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -49,8 +50,9 @@ from typing import Any, Optional
 import httpx
 
 from app.core.config import settings
-from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
+from app.schemas.common import ApiError, ErrorCode
 from app.schemas.voice import VoiceAsrRequest, VoiceAsrResponse
+from app.schemas.voice_stream import build_asr_error, build_asr_final, build_asr_partial
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,12 @@ LOCAL_ASR_MODEL_NAME = "sensevoice"
 
 #: 本地通道 OpenAI 兼容路径（相对 base_url）。
 LOCAL_ASR_PATH = "/v1/audio/transcriptions"
+
+#: 流式会话（P2，契约 §5.7.1）的音频参数：``pcm_16bit_16khz_mono``（与 D26 一致）。
+STREAM_AUDIO_FORMAT = "pcm"
+STREAM_SAMPLE_RATE = 16000
+#: 流式会话单帧字节数：512 采样 × 2 字节 = 1024 字节（与 silero-VAD 帧对齐）。
+STREAM_FRAME_BYTES = 1024
 
 #: 调试日志中识别文本的最大保留字符数（隐私取舍：只保留前缀用于排障）。
 _LOG_TEXT_PREFIX = 20
@@ -448,31 +456,255 @@ async def _transcribe_local_fallback(payload: VoiceAsrRequest) -> AsrResult:
 
 
 class StreamingAsrSession:
-    """P2 实时流式识别会话（**骨架，本任务不实现**）。
+    """P2 实时流式识别会话（ADR **D31**）——「边说边出字」。
 
-    TODO(P2)：依据 ADR **D31**，P1 采用 HTTP 整段上传（见 ``transcribe``），
-    「边说边出字」的流式音频 WebSocket 端点推迟到 P2，本类仅保留接口占位。
+    上游与映射
+    ----------
+    上游是 ``dashscope.audio.asr.Recognition``（**该接口没有 ``commit`` 概念**，
+    见 ``_transcribe_via_dashscope`` 的说明）。本类把上游 sentence 映射为
+    ``contracts/ws/events.md`` §5.7 的事件：
+
+    | 上游 sentence | 本协议事件 |
+    |---|---|
+    | ``end_time is None``（进行中） | ``asr_partial``（**增量文本** + ``seq``） |
+    | ``end_time`` 非空（已定稿） | ``asr_final``（**该句**终稿） |
+
+    ``commit`` 的语义（契约 §5.7.3 第 4 条）
+    ----------------------------------------
+    契约明确「VAD 只影响**何时**触发 ``commit``」——即 ``commit`` 是**本协议的逻辑边界**
+    （"立即结束当前句并出终稿"），**不要求上游 SDK 具备同名能力**。
+    实现：把「当前进行中的句子」升格为终稿并发出 ``asr_final``。
+
+    增量文本的正确性
+    ----------------
+    只发「**前缀扩展**」产生的增量；若上游改写为**非前缀扩展**（ASR 常见的中途修正），
+    **跳过本次增量、等终稿**——避免前端按 ``seq`` 拼接时出现重复片段。
+
+    线程安全
+    --------
+    上游回调运行在 SDK 自己的线程；事件经 ``loop.call_soon_threadsafe`` 投递到
+    ``events`` 队列，由 ``routers/voice.py`` 的 WS 端点消费并发送。
     """
 
-    def __init__(self, *, language: Optional[str] = None, session_id: Optional[str] = None) -> None:
-        self.language = language
-        self.session_id = session_id
+    def __init__(
+        self,
+        *,
+        language: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> None:
+        self.language = language or settings.asr_language
+        self.session_id = session_id or uuid.uuid4().hex
+        #: 下行事件队列（``dict``，形如 ``{"type": ..., "timestamp": ..., "data": {...}}``）
+        self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+        self._recognition: Any = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._opened = False
+        self._closed = False
+        self._seq = 0
+        self._finalized: list[str] = []
+        self._partial = ""
+        self._error: Optional[str] = None
+
+    # -- 状态 ---------------------------------------------------------------
+
+    @property
+    def opened(self) -> bool:
+        return self._opened
+
+    @property
+    def error(self) -> Optional[str]:
+        """上游回调报错信息（仅内部排障用，不回显给客户端）。"""
+        return self._error
+
+    def current_text(self) -> str:
+        """当前完整文本 = 已定稿句 + 进行中的增量。"""
+        return "".join([*self._finalized, self._partial]).strip()
+
+    # -- 事件投递（SDK 线程 → asyncio，线程安全） ---------------------------
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        """把事件投递到 ``events`` 队列（线程安全）。
+
+        - 事件循环在跑 → ``call_soon_threadsafe``（回调来自 SDK 线程）；
+        - 循环未绑定或未运行（如单测直接喂 sentence）→ 直接入队。
+        """
+        loop = self._loop
+        if loop is None:
+            self.events.put_nowait(event)
+            return
+        if loop.is_closed():
+            logger.debug("流式会话事件循环已关闭，丢弃事件：%s", event.get("type"))
+            return
+        if loop.is_running():
+            loop.call_soon_threadsafe(self.events.put_nowait, event)
+        else:
+            self.events.put_nowait(event)
+
+    def _handle_sentence(self, sentence: Any) -> None:
+        """把一条上游 sentence 映射为 ``asr_partial`` / ``asr_final``。"""
+        if not isinstance(sentence, dict):
+            return
+        text = sentence.get("text") or ""
+        if not text:
+            return
+
+        if sentence.get("end_time") is None:
+            # 进行中：只发前缀扩展产生的增量
+            if text.startswith(self._partial):
+                delta = text[len(self._partial) :]
+                self._partial = text
+                if delta:
+                    self._seq += 1
+                    self._emit(build_asr_partial(self.session_id, delta, self._seq))
+            else:
+                # 上游改写（非前缀扩展）：跳过增量，等终稿，避免前端拼接出重复片段
+                self._partial = text
+                logger.debug("流式 ASR 结果非前缀扩展，跳过本次增量")
+            return
+
+        # 已定稿：该句作为终稿发出
+        self._finalized.append(text)
+        self._partial = ""
+        self._emit(build_asr_final(self.session_id, text))
+
+    # -- 生命周期 -----------------------------------------------------------
 
     async def open(self) -> None:
-        """TODO(P2)：建立流式会话（ADR D31，P1 不做）。"""
-        raise NotImplementedYetError("ASR 流式会话属 P2（ADR D31）")
+        """建立流式会话（幂等）。"""
+        if self._opened:
+            return
+        try:
+            from dashscope.audio.asr import Recognition, RecognitionCallback  # noqa: WPS433
+        except ImportError as exc:
+            raise ApiError(
+                ErrorCode.INTERNAL_ERROR,
+                f"dashscope SDK 未安装：{exc}",
+                http_status=503,
+            ) from exc
 
-    async def push_audio_chunk(self, chunk: bytes) -> Optional[str]:  # noqa: ARG002
-        """TODO(P2)：上行音频块并返回增量文本（ADR D31，P1 不做）。"""
-        raise NotImplementedYetError("ASR 流式会话属 P2（ADR D31）")
+        try:
+            api_key = settings.require_dashscope_key()
+        except RuntimeError as exc:
+            # 配置缺失属服务端问题：转成统一 ApiError，端点会回一条 asr_error（而非裸抛）
+            raise ApiError(
+                ErrorCode.INTERNAL_ERROR,
+                "服务器未配置语音服务密钥",
+                http_status=503,
+            ) from exc
+        self._loop = asyncio.get_running_loop()
+        session = self
+
+        class _Callback(RecognitionCallback):  # type: ignore[misc]
+            """把上游回调转成会话事件（运行在 SDK 线程）。"""
+
+            def on_open(self) -> None:  # noqa: D401
+                logger.debug("流式 ASR 会话已连接：session_id=%s", session.session_id)
+
+            def on_complete(self) -> None:  # noqa: D401
+                logger.debug("流式 ASR 会话已完成：session_id=%s", session.session_id)
+
+            def on_close(self) -> None:  # noqa: D401
+                logger.debug("流式 ASR 会话已关闭：session_id=%s", session.session_id)
+
+            def on_error(self, result: Any) -> None:  # noqa: D401
+                message = getattr(result, "message", None) or str(result)
+                session._error = message
+                logger.warning("流式 ASR 回调报错：%s", message)
+                session._emit(
+                    build_asr_error(
+                        session.session_id,
+                        ErrorCode.INTERNAL_ERROR,
+                        "上游语音服务不可用",
+                    )
+                )
+
+            def on_event(self, result: Any) -> None:  # noqa: D401
+                try:
+                    sentence = result.get_sentence()
+                except Exception:  # noqa: BLE001
+                    logger.debug("流式 ASR 回调 get_sentence 解析失败", exc_info=True)
+                    return
+                session._handle_sentence(sentence)
+
+        kwargs: dict[str, Any] = {
+            "model": settings.asr_model,
+            "format": STREAM_AUDIO_FORMAT,
+            "sample_rate": STREAM_SAMPLE_RATE,
+            "api_key": api_key,
+            "callback": _Callback(),
+        }
+        if self.language:
+            kwargs["language_hints"] = [self.language]
+
+        self._recognition = Recognition(**kwargs)
+        try:
+            await asyncio.to_thread(self._recognition.start)
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_cloud_error(exc) from exc
+        self._opened = True
+        logger.info(
+            "流式 ASR 会话已建立：session_id=%s model=%s format=%s sample_rate=%s",
+            self.session_id,
+            settings.asr_model,
+            STREAM_AUDIO_FORMAT,
+            STREAM_SAMPLE_RATE,
+        )
+
+    async def push_audio_chunk(self, chunk: bytes) -> Optional[str]:
+        """上行一块 PCM 音频；返回当前进行中的句子文本（无则 ``None``）。
+
+        ``send_audio_frame`` 在 SDK 内是**入队**语义（非阻塞），故直接调用；
+        异常统一翻译为可读的上游错误。
+        """
+        if not self._opened or self._recognition is None:
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "流式 ASR 会话未打开", http_status=409)
+        if self._closed:
+            return None
+        try:
+            self._recognition.send_audio_frame(chunk)
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_cloud_error(exc) from exc
+        return self._partial or None
+
+    async def commit(self) -> str:
+        """**本协议的逻辑边界**：立即结束当前句并发出 ``asr_final``。
+
+        无进行中的句子时**不**发空终稿（避免噪声），直接返回当前累积文本。
+        """
+        text = self._partial.strip()
+        if not text:
+            logger.debug("commit 时无进行中的句子，跳过 asr_final：session_id=%s", self.session_id)
+            return self.current_text()
+        self._finalized.append(text)
+        self._partial = ""
+        await self.events.put(build_asr_final(self.session_id, text))
+        return self.current_text()
 
     async def finish(self) -> AsrResult:
-        """TODO(P2)：结束上行并返回最终结果（ADR D31，P1 不做）。"""
-        raise NotImplementedYetError("ASR 流式会话属 P2（ADR D31）")
+        """结束上行并返回最终结果（会停止上游会话，幂等）。"""
+        await self.close()
+        return AsrResult(
+            text=self.current_text(),
+            provider="bailian_streaming",
+            is_fallback=False,
+            session_id=self.session_id,
+        )
 
     async def close(self) -> None:
-        """TODO(P2)：关闭会话（幂等，ADR D31，P1 不做）。"""
-        return None
+        """关闭会话（幂等）；异常一律吞掉，不阻塞主链路。"""
+        if self._closed:
+            return
+        self._closed = True
+        if self._recognition is not None:
+            try:
+                await asyncio.to_thread(self._recognition.stop)
+            except Exception:  # noqa: BLE001
+                logger.debug("流式 ASR stop 异常（已忽略）", exc_info=True)
 
 
 async def transcribe(payload: VoiceAsrRequest) -> VoiceAsrResponse:
