@@ -65,22 +65,51 @@ def _make_pdf(text: str) -> bytes:
     return bytes(body)
 
 
+def _remove_link_placeholder(link: Path) -> None:
+    """清理失败的链接创建留下的空目录 / 坏链接（符号链接与 junction 统一处理）。"""
+    try:
+        if link.is_symlink() or link.is_file():
+            link.unlink()
+        elif link.is_dir():
+            link.rmdir()
+    except OSError:
+        pass
+
+
 def _make_dir_junction(link: Path, target: Path) -> bool:
-    """尽量创建一个指向白名单外的目录链接（符号链接优先，失败退回 junction）。"""
+    """尽量创建一个指向白名单外的目录链接（符号链接优先，失败退回 junction）。
+
+    **必须校验链接真的解析到 target**：部分 Windows 环境（未开启开发者模式）下
+    ``os.symlink`` **不抛异常，但实际创建的是一个空目录**（非重分析点）。
+    若只用 ``link.exists()`` 判断，会被这个空目录骗过、误判为"创建成功"，
+    进而在断言处失败，而不是按预期 ``skip``。
+    """
+
+    def _resolves_to_target() -> bool:
+        try:
+            return link.resolve(strict=False) == target.resolve(strict=False)
+        except OSError:
+            return False
+
     try:
         os.symlink(target, link, target_is_directory=True)
-        return True
+        if _resolves_to_target():
+            return True
     except (OSError, NotImplementedError):
         pass
+
+    # 符号链接失败，或被环境静默降级为普通空目录：清理后改用 junction
+    _remove_link_placeholder(link)
+
     try:
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target)],
             capture_output=True,
             text=True,
         )
-        return result.returncode == 0 and link.exists()
     except OSError:
         return False
+    return result.returncode == 0 and _resolves_to_target()
 
 
 @pytest.fixture()

@@ -36,6 +36,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from app.safety.sandbox_guard import guard_tool_call, is_tool_blocked
 from app.tools.base import ToolResult
+from app.tools.exec_tools import code_exec, shell_exec
 from app.tools.file_tools import file_read, file_search, file_write
 from app.tools.system_tools import system_monitor
 from app.tools.web_tools import web_scrape, web_search
@@ -130,20 +131,22 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         code="code_exec",
         name="代码执行",
-        description="在隔离沙箱中执行代码（P0/P1 禁用）。",
+        description="在 L2 Docker 沙箱（断网）中执行代码（P0/P1 禁用，P2 起开放）。",
         category="compute",
         phase="P2",
         requires_sandbox=True,
-        parameters={"language": "语言", "source": "源代码"},
+        parameters={"language": "语言（当前仅 python）", "source": "源代码"},
+        handler=code_exec,
     ),
     ToolSpec(
         code="shell_exec",
         name="Shell 命令执行",
-        description="在隔离沙箱中执行 Shell 命令（P0/P1 禁用）。",
+        description="在 L2 Docker 沙箱（断网）中执行 Shell 命令（P0/P1 禁用，P2 起开放）。",
         category="compute",
         phase="P2",
         requires_sandbox=True,
-        parameters={"command": "命令", "cwd": "工作目录（须在白名单内）"},
+        parameters={"command": "命令", "cwd": "工作目录（须在工作区内）"},
+        handler=shell_exec,
     ),
 )
 

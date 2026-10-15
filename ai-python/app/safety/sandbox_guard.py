@@ -21,8 +21,9 @@ safety 层；由 ``app/tools/registry.py`` 与 ``app/core/orchestrator.py`` 在�
 1. **失败关闭（fail-closed）**：无法判定是否安全时一律拒绝，不做「默认放行」。
 2. 门禁与路径校验都是**真实逻辑**，不含占位返回；未启用的能力以明确的
    「P2 阶段开放」拒绝，而不是静默假装成功。
-3. TODO(P2)：接入 Docker 沙箱执行器（``ai-python/sandbox/``），
-   把被门禁拦截的工具迁到隔离容器中执行。
+3. **P2 已闭环**：``code_exec`` / ``shell_exec`` 在 ``SANDBOX_ENABLED=true`` 时放行，
+   改由 ``ai-python/sandbox/runner.py`` 的 L2 容器执行（**D44**：门禁放开与容器落地必须同批交付）；
+   未登记工具一律拒绝，不再「隐式放行」。
 """
 
 from __future__ import annotations
@@ -69,23 +70,44 @@ class PathNotAllowedError(ApiError):
 # ---------------------------------------------------------------------------
 
 
+def sandbox_exec_enabled() -> bool:
+    """L2 执行沙箱是否已启用（``SANDBOX_ENABLED``，默认 False）。
+
+    - ``False``：P0/P1 形态 —— ``shell_exec`` / ``code_exec`` 一律拦截；
+    - ``True`` ：P2 形态 —— 放行，改由 L2 Docker 容器执行（D15 / D44）。
+    """
+    return bool(settings.sandbox_enabled)
+
+
 def is_tool_blocked(tool_name: str) -> bool:
-    """判断工具是否在当前阶段被门禁拦截。"""
-    return tool_name in PHASE_BLOCKED_TOOLS
+    """判断工具是否在当前阶段被门禁拦截。
+
+    ``PHASE_BLOCKED_TOOLS`` 内的工具仅在**沙箱未启用**时被拦截；
+    沙箱启用后放行（执行隔离交给 L2 容器，见 ``sandbox/runner.py``）。
+    """
+    if tool_name in PHASE_BLOCKED_TOOLS:
+        return not sandbox_exec_enabled()
+    return False
 
 
 def guard_tool_call(tool_name: str) -> None:
-    """工具调用前门禁：P0/P1 命中 ``shell_exec`` / ``code_exec`` 即拒绝。
+    """工具调用前门禁：阶段禁用 + 未登记工具兜底（fail-closed）。
 
     Raises:
-        ToolBlockedError: 工具在当前阶段被禁用（message 为「P2 阶段开放」）。
+        ToolBlockedError: 工具在当前阶段被禁用（message 为「P2 阶段开放」），
+            或工具**未登记**在 ``tools/registry.py``（避免「隐式放行」）。
     """
     if is_tool_blocked(tool_name):
         logger.warning("拦截被门禁的工具调用：%s", tool_name)
         raise ToolBlockedError(tool_name, PHASE_BLOCKED_REASON.get(tool_name, PHASE_GATE_MESSAGE))
 
-    # TODO(P2)：沙箱未启用前的兜底策略 —— 未登记的工具也应拒绝，避免「隐式放行」。
-    #           当前仅在 tools/registry.py 中存在显式清单，故此处不额外拦截。
+    # TODO(P2) 已闭环：未登记的工具一律拒绝，避免「隐式放行」。
+    # 延迟导入 registry，避免 registry ←→ sandbox_guard 的模块级循环依赖。
+    from app.tools.registry import get_tool_registry  # noqa: WPS433
+
+    if get_tool_registry().get(tool_name) is None:
+        logger.warning("拦截未登记的工具调用：%s", tool_name)
+        raise ToolBlockedError(tool_name, f"未登记的工具：{tool_name}")
 
 
 def guard_tools(tool_names: Iterable[str]) -> None:
@@ -237,6 +259,8 @@ def sandbox_config_snapshot() -> dict:
         "sandbox_output_dir": str(settings.sandbox_output_path),
         "sandbox_temp_dir": str(settings.sandbox_temp_path),
         "blocked_tools": sorted(PHASE_BLOCKED_TOOLS),
+        # L2 执行沙箱开关（P2 新增，只增不删）
+        "exec_tools_open": sandbox_exec_enabled(),
         # L1 新增维度（只增不删）
         "file_type_blocklist": sorted(settings.file_type_blocklist_set),
         "file_read_max_mb": settings.file_read_max_mb,
@@ -261,4 +285,5 @@ __all__ = [
     "is_tool_blocked",
     "resolve_safe_path",
     "sandbox_config_snapshot",
+    "sandbox_exec_enabled",
 ]

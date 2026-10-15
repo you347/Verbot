@@ -50,6 +50,13 @@ dependencies:
       # langchain-sandbox：Pyodide 方案废弃（ADR §11.1）
       # playwright：P2 随联网沙箱重新引入（D27 / D37）
       # faster-whisper：D40 本地 ASR 改为 SenseVoice-Small 独立服务（见 G0-7）
+      # silero-vad（P2 语音活动检测，D31 / T23）：**torch-free ONNX 路径（2026-10-15 已裁决）**
+      #   其 base 依赖含 torch>=1.12（硬依赖），且 utils_vad.py 第 1 行即 import torch，
+      #   与 D40「environment.yml 不得含 torch」冲突
+      #   → **本文件不声明该依赖**，改由环境创建后手动执行：
+      #         pip install --no-deps silero-vad
+      #   代码只取 wheel 内的 ONNX 资产 silero_vad/data/silero_vad.onnx，
+      #   用本环境已有的 onnxruntime 直接推理（见 app/services/vad.py）
       # 已改用百炼 TTS，确需 edge-tts 时取消注释并重建环境：
       # - edge-tts            # 微软在线 TTS
 

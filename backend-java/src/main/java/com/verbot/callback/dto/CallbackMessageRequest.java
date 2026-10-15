@@ -13,10 +13,11 @@ import java.util.Map;
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} →
  * {@code components.schemas.CallbackMessageRequest}（M1 新增）。仅 {@code message_type} 必填。</p>
  *
- * <p>类型差异说明：契约将 {@code info_scope} / {@code priority} 定义为 <b>string</b>，
- * 而 {@code agent_messages} 表中 {@code info_scope} 为 JSON、{@code priority} 为 TINYINT；
- * 转换由本服务落库时完成（Python 侧 {@code AgentMessage.to_callback_payload()} 已把
- * {@code info_scope} 序列化为 JSON 字符串、{@code priority} 转为字符串）。</p>
+ * <p>类型口径（E-1 已闭合，2026-10-15）：契约原先将 {@code info_scope} / {@code priority}
+ * 定义为 <b>string</b>，与 {@code agent_messages} 表的 JSON / TINYINT 不符；经用户授权
+ * 豁免 D52「只增不改」后，<b>契约已对齐表结构</b>——{@code info_scope} 为 object、
+ * {@code priority} 为 integer。故本 DTO 与 Python 侧均<b>不再做兼容转换</b>，
+ * 仅在落库时把 {@code info_scope} 序列化为 JSON 文本写入列。</p>
  *
  * <p>命名说明：Java 字段 camelCase，对外 snake_case。</p>
  */
@@ -47,8 +48,8 @@ public class CallbackMessageRequest {
     /** 通信目的（无明确目的不得进入通信流程）。 */
     private String purpose;
 
-    /** 所需信息范围（契约定义为 string，实为 JSON 文本）。 */
-    private String infoScope;
+    /** 所需信息范围（契约已改为 object；落库序列化为 JSON 文本）。 */
+    private Map<String, Object> infoScope;
 
     /** 消息正文/结构化数据（JSON）。 */
     private Map<String, Object> body;
@@ -56,8 +57,8 @@ public class CallbackMessageRequest {
     /** 通信状态。 */
     private String status;
 
-    /** 优先级（契约定义为 string，落库转 TINYINT）。 */
-    private String priority;
+    /** 优先级（契约已改为 integer，0=普通 1=高，对齐 agent_messages.priority TINYINT）。 */
+    private Integer priority;
 
     /** 单次响应最大 Token 预算。 */
     private Integer tokenBudget;
@@ -126,11 +127,11 @@ public class CallbackMessageRequest {
         this.purpose = purpose;
     }
 
-    public String getInfoScope() {
+    public Map<String, Object> getInfoScope() {
         return infoScope;
     }
 
-    public void setInfoScope(String infoScope) {
+    public void setInfoScope(Map<String, Object> infoScope) {
         this.infoScope = infoScope;
     }
 
@@ -150,11 +151,11 @@ public class CallbackMessageRequest {
         this.status = status;
     }
 
-    public String getPriority() {
+    public Integer getPriority() {
         return priority;
     }
 
-    public void setPriority(String priority) {
+    public void setPriority(Integer priority) {
         this.priority = priority;
     }
 

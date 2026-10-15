@@ -177,12 +177,13 @@ def test_message_priority_validation() -> None:
 
 
 def test_to_callback_payload_matches_contract_types() -> None:
+    """E-1（2026-10-15）：契约已对齐表结构，info_scope=object、priority=integer，不再转换。"""
     m = _msg(info_scope={"capability": "search"}, priority=1)
     m.ensure_dedup_key()
     payload = m.to_callback_payload()
     assert payload["message_type"] == "info_request"
-    assert payload["priority"] == "1"  # 契约定义为 string
-    assert isinstance(payload["info_scope"], str)  # 契约定义为 string（JSON 文本）
+    assert payload["priority"] == 1  # 契约已改为 integer（对齐 agent_messages.priority TINYINT）
+    assert payload["info_scope"] == {"capability": "search"}  # 契约已改为 object（对齐 JSON 列）
     assert payload["dedup_key"] == m.dedup_key
     assert "created_at" not in payload  # 表默认值/非契约字段不回调
 
