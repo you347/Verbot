@@ -41,7 +41,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.core.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
-from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError  # noqa: E402
+from app.schemas.common import ApiError, ErrorCode  # noqa: E402
 from app.schemas.voice import VoiceAsrRequest  # noqa: E402
 from app.services import asr  # noqa: E402
 from app.routers.voice import require_jwt_user  # noqa: E402
@@ -566,12 +566,95 @@ def test_no_heavy_ml_imports_in_asr():
     assert not (imported & forbidden), imported & forbidden
 
 
-def test_streaming_asr_session_is_p2_skeleton():
+def test_streaming_asr_session_is_implemented_in_p2():
+    """P2（ADR D31）：流式会话已实现，**不再是** P1 的骨架占位。"""
     session = asr.StreamingAsrSession(language="zh", session_id="s-1")
-    with pytest.raises(NotImplementedYetError):
-        asyncio.run(session.open())
-    with pytest.raises(NotImplementedYetError):
+    assert session.session_id == "s-1"
+    assert session.language == "zh"
+    assert session.opened is False
+    assert session.current_text() == ""
+
+    # 未 open 前推流必须 fail-closed（而非静默丢弃）
+    with pytest.raises(ApiError):
         asyncio.run(session.push_audio_chunk(b"\x00\x01"))
-    with pytest.raises(NotImplementedYetError):
-        asyncio.run(session.finish())
-    assert asyncio.run(session.close()) is None
+
+    # close 幂等且安全（未 open 也可调用）
+    asyncio.run(session.close())
+    asyncio.run(session.close())
+
+
+def test_streaming_sentence_mapping_partial_and_final():
+    """上游 sentence → ``asr_partial``（增量）/ ``asr_final``（该句终稿）。"""
+    session = asr.StreamingAsrSession(session_id="s-2")
+    for text in ("你好", "你好今天"):
+        session._handle_sentence({"text": text, "end_time": None})
+    session._handle_sentence({"text": "你好，今天天气怎么样？", "end_time": 1200})
+
+    events = []
+    while not session.events.empty():
+        events.append(session.events.get_nowait())
+
+    partials = [e for e in events if e["type"] == "asr_partial"]
+    finals = [e for e in events if e["type"] == "asr_final"]
+    # 契约 §5.7.2：partial 为**增量**文本（按 seq 拼接）
+    assert [p["data"]["text"] for p in partials] == ["你好", "今天"]
+    assert [p["data"]["seq"] for p in partials] == [1, 2]
+    # 契约 §5.7.2：final 为**该句**终稿
+    assert len(finals) == 1
+    assert finals[0]["data"]["text"] == "你好，今天天气怎么样？"
+    assert session.current_text() == "你好，今天天气怎么样？"
+
+
+def test_streaming_non_prefix_revision_is_skipped():
+    """上游改写（非前缀扩展）时跳过增量，避免前端按 seq 拼接出重复片段。"""
+    session = asr.StreamingAsrSession(session_id="s-3")
+    session._handle_sentence({"text": "嗯不对", "end_time": None})
+    session._handle_sentence({"text": "嗯，不对", "end_time": None})  # 非前缀扩展 → 跳过
+
+    partials = []
+    while not session.events.empty():
+        event = session.events.get_nowait()
+        if event["type"] == "asr_partial":
+            partials.append(event["data"]["text"])
+    assert partials == ["嗯不对"]
+
+
+def test_streaming_commit_is_logical_boundary():
+    """契约 §5.7.3 第 4 条：``commit`` 是本协议的逻辑边界，不要求上游具备同名能力。"""
+    session = asr.StreamingAsrSession(session_id="s-4")
+    session._handle_sentence({"text": "测试一下", "end_time": None})
+    while not session.events.empty():
+        session.events.get_nowait()
+
+    text = asyncio.run(session.commit())
+    assert text == "测试一下"
+    event = session.events.get_nowait()
+    assert event["type"] == "asr_final"
+    assert event["data"]["text"] == "测试一下"
+
+    # 无进行中的句子时不再发空终稿
+    asyncio.run(session.commit())
+    assert session.events.empty()
+
+
+def test_streaming_finish_returns_result():
+    session = asr.StreamingAsrSession(session_id="s-5")
+    session._handle_sentence({"text": "结束语", "end_time": 1})
+    while not session.events.empty():
+        session.events.get_nowait()
+
+    result = asyncio.run(session.finish())
+    assert result.text == "结束语"
+    assert result.session_id == "s-5"
+    assert result.provider == "bailian_streaming"
+    assert result.is_fallback is False
+
+
+def test_streaming_open_fails_closed_without_api_key(monkeypatch: pytest.MonkeyPatch):
+    """未配置 ``DASHSCOPE_API_KEY`` 时 fail-closed，且抛统一 ``ApiError``（不是裸 RuntimeError）。"""
+    from pydantic import SecretStr
+
+    monkeypatch.setattr(settings, "dashscope_api_key", SecretStr(""))
+    session = asr.StreamingAsrSession(session_id="s-6")
+    with pytest.raises(ApiError):
+        asyncio.run(session.open())

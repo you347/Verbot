@@ -4716,9 +4716,9 @@ components:
           nullable: true
           description: 通信目的
         info_scope:
-          type: string
+          type: object
           nullable: true
-          description: 请求的信息范围
+          description: 请求的信息范围（结构化 JSON；E-1 已对齐 agent_messages.info_scope JSON 列）
         body:
           type: object
           nullable: true
@@ -4727,9 +4727,9 @@ components:
           type: string
           description: 通信状态（如 pending/forwarded/approved/rejected/reused）
         priority:
-          type: string
+          type: integer
           nullable: true
-          description: 优先级
+          description: 优先级（0=普通 1=高；E-1 已对齐 agent_messages.priority TINYINT）
         token_budget:
           type: integer
           nullable: true
@@ -4807,9 +4807,9 @@ components:
           nullable: true
           description: 通信目的
         info_scope:
-          type: string
+          type: object
           nullable: true
-          description: 请求的信息范围
+          description: 请求的信息范围（结构化 JSON；E-1 已对齐 agent_messages.info_scope JSON 列）
         body:
           type: object
           nullable: true
@@ -4819,9 +4819,9 @@ components:
           nullable: true
           description: 通信状态
         priority:
-          type: string
+          type: integer
           nullable: true
-          description: 优先级
+          description: 优先级（0=普通 1=高；E-1 已对齐 agent_messages.priority TINYINT）
         token_budget:
           type: integer
           nullable: true

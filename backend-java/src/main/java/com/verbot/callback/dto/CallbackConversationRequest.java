@@ -18,6 +18,10 @@ import java.util.Map;
  */
 public class CallbackConversationRequest {
 
+    /** 幂等键（可选）：Python 每次回调生成唯一值，Java 侧按它去重——
+     * 重复投递同一 request_id 只落库一次（P2/T22，见 doc/电子规划/p2/P2落地设计.md §4.2）。 */
+    private String requestId;
+
     /** 用户 ID（Python 信任 Java 传入值，不重复做身份认证）。 */
     @NotNull(message = "不能为空")
     private Long userId;
@@ -97,5 +101,13 @@ public class CallbackConversationRequest {
 
     public void setMetadata(Map<String, Object> metadata) {
         this.metadata = metadata;
+    }
+
+    public String getRequestId() {
+        return requestId;
+    }
+
+    public void setRequestId(String requestId) {
+        this.requestId = requestId;
     }
 }

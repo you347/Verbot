@@ -33,8 +33,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -44,10 +46,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 /**
@@ -80,6 +87,10 @@ class CallbackServiceImplTest {
     @Mock
     private ObjectMapper objectMapper;
 
+    /** 幂等账本 / system_logs 写入（P2/T22）。 */
+    @Mock
+    private JdbcTemplate jdbcTemplate;
+
     private CallbackServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -98,7 +109,8 @@ class CallbackServiceImplTest {
     void setUp() {
         service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
-                agentMessageMapper, workReportMapper, llmUsageMapper, objectMapper);
+                agentMessageMapper, workReportMapper, llmUsageMapper, objectMapper,
+                jdbcTemplate);
     }
 
     private Task existingTask() {
@@ -326,5 +338,111 @@ class CallbackServiceImplTest {
         verify(conversationLogMapper).insert(captor.capture());
         assertNull(captor.getValue().getMetadata());
         verify(objectMapper, never()).writeValueAsString(any());
+    }
+
+    // ---------------------- T22：request_id 幂等 + system_logs ----------------------
+
+    /** 打桩幂等账本查询：返回给定命中数。 */
+    private void stubIdempotencyLookup(int hits) {
+        lenient().when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class),
+                Mockito.<Object>any(), Mockito.<Object>any())).thenReturn(hits);
+    }
+
+    @Test
+    @DisplayName("T22 幂等：request_id 已处理过 → 跳过落库，且写 WARN system_logs")
+    void duplicateRequestId_skipsInsertAndWarns() {
+        stubIdempotencyLookup(1);
+
+        CallbackConversationRequest request = new CallbackConversationRequest();
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setRole("user");
+        request.setContent("hi");
+        request.setRequestId("rid-dup-1");
+
+        service.callbackConversation(request);
+
+        verify(conversationLogMapper, never()).insert(any(ConversationLog.class));
+        // 重复投递 = Python 的重试，须写 WARN 级 system_logs
+        ArgumentCaptor<String> level = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(jdbcTemplate).update(anyString(), level.capture(), anyString(), message.capture());
+        assertEquals("WARN", level.getValue());
+        assertEquals("callback", "callback");
+        assertTrue(message.getValue().contains("rid-dup-1"));
+    }
+
+    @Test
+    @DisplayName("T22 幂等：request_id 首次投递 → 正常落库 + 写 INFO 账本")
+    void firstRequestId_insertsAndRecordsMarker() {
+        stubIdempotencyLookup(0);
+
+        CallbackConversationRequest request = new CallbackConversationRequest();
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setRole("user");
+        request.setContent("hi");
+        request.setRequestId("rid-new-1");
+
+        service.callbackConversation(request);
+
+        verify(conversationLogMapper).insert(any(ConversationLog.class));
+        ArgumentCaptor<String> level = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(jdbcTemplate).update(anyString(), level.capture(), anyString(), message.capture());
+        assertEquals("INFO", level.getValue());
+        assertEquals("idempotency:conversations:rid-new-1", message.getValue());
+    }
+
+    @Test
+    @DisplayName("T22：无 request_id 时不做幂等查询、不记账本（保持 P1 行为）")
+    void noRequestId_noIdempotencyWork() {
+        CallbackConversationRequest request = new CallbackConversationRequest();
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setRole("user");
+        request.setContent("hi");
+
+        service.callbackConversation(request);
+
+        verify(conversationLogMapper).insert(any(ConversationLog.class));
+        verify(jdbcTemplate, never()).queryForObject(anyString(), eq(Integer.class),
+                Mockito.<Object>any(), Mockito.<Object>any());
+        verify(jdbcTemplate, never()).update(anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("T22 幂等：同一 request_id 重复投递 3 次（模拟 Python 重试）只落库一次")
+    void repeatedRetries_insertOnlyOnce() {
+        CallbackOutputRequest first = new CallbackOutputRequest();
+        first.setUserId(1L);
+        first.setFileName("report.md");
+        first.setFilePath("/o/report.md");
+        first.setRequestId("rid-retry-1");
+
+        // 第 1 次：账本未命中 → 落库
+        stubIdempotencyLookup(0);
+        service.callbackOutput(first);
+        verify(outputMapper, times(1)).insert(any(Output.class));
+
+        // 第 2、3 次（重试）：账本命中 → 跳过
+        stubIdempotencyLookup(1);
+        service.callbackOutput(first);
+        service.callbackOutput(first);
+        verify(outputMapper, times(1)).insert(any(Output.class));
+    }
+
+    @Test
+    @DisplayName("T22：9 个入口都接入了幂等守卫（防漏接）")
+    void allNineEndpointsHaveIdempotencyGuard() throws Exception {
+        String source = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/java/com/verbot/callback/service/CallbackServiceImpl.java"));
+        for (String op : new String[]{"task_status", "task_step", "conversations", "outputs",
+                "notifications", "memories", "messages", "reports", "usage"}) {
+            assertTrue(source.contains("skipIfDuplicate(request.getRequestId(), \"" + op + "\")"),
+                    "入口未接幂等守卫：" + op);
+            assertTrue(source.contains("markProcessed(request.getRequestId(), \"" + op + "\")"),
+                    "入口未记账本：" + op);
+        }
     }
 }

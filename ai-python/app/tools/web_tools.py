@@ -31,7 +31,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
-from app.safety.net_guard import assert_outbound_allowed
+from app.safety.net_guard import assert_outbound_allowed, assert_outbound_allowed_pinned
 from app.schemas.common import ApiError, ErrorCode, UpstreamError
 from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
 
@@ -236,9 +236,20 @@ async def web_scrape(
         async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
             redirects = 0
             while True:
-                # 每一跳（含初始与每次重定向）都重新做出站校验
-                assert_outbound_allowed(current)
-                async with client.stream("GET", current, headers={"User-Agent": _USER_AGENT}) as response:
+                # 每一跳（含初始与每次重定向）都重新做出站校验。
+                # P2/T25（TOCTOU 缓解）：校验同时给出「钉住」信息 —— 无出站代理时
+                # 用**已校验的 IP 直连**并显式设 Host 头（+ TLS SNI），使「校验用的解析结果」
+                # 与「实际连接用的解析结果」一致，消除二次解析窗口；
+                # 检测到代理时 pinned=False，回退为普通请求（经代理时 IP 直连不成立）。
+                target = assert_outbound_allowed_pinned(current)
+                request_headers: dict[str, str] = {"User-Agent": _USER_AGENT}
+                stream_kwargs: dict[str, Any] = {}
+                if target.pinned:
+                    request_headers["Host"] = target.host_header
+                    stream_kwargs["extensions"] = {"sni_hostname": target.sni_hostname}
+                async with client.stream(
+                    "GET", target.pinned_url, headers=request_headers, **stream_kwargs
+                ) as response:
                     if response.status_code in _REDIRECT_CODES:
                         location = response.headers.get("location")
                         redirects += 1

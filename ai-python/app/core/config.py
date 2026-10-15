@@ -155,6 +155,14 @@ class Settings(BaseSettings):
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
 
+    # ---------- 2 象限记忆（D33 / T24） ----------
+    # 私有**长期**记忆的 LLM 自动提取（``memory.extract_and_store_memories``）。
+    # 【默认 false】—— 提取是**每轮额外一次 LLM 调用**，T24 上报条件明确把
+    #   「记忆提取的 LLM 成本超预期」列为需上报项，故不默认开启、不静默增加成本。
+    #   置 true 后：任务收尾（persist_node）会把本轮 user/assistant 交给 LLM 抽取
+    #   偏好类记忆并直连写入 ``agent_memories``；任何失败均 fail-soft，不影响任务。
+    memory_extraction_enabled: bool = False
+
     # ---------------- 校验与派生 ----------------
 
     @field_validator("dashscope_base_url", "java_api_base_url")

@@ -33,6 +33,8 @@ import {
 import type { AgentStatus } from '@/api/agent'
 import { useAuthStore } from '@/stores/auth'
 import { recognizeSpeech, synthesizeSpeech } from '@/api/voice'
+import { getToken } from '@/api/request'
+import { create_pcm_streamer, type PcmStreamer } from '@/utils/audio'
 import StatusDot from '@/components/StatusDot.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 
@@ -47,12 +49,31 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 /** 单次录音上限 60 秒（§3.2，超限服务端返回 413） */
 const MAX_RECORDING_MS = 60_000
 
+/**
+ * P2 流式语音 WebSocket 基址（直连 Python :8000，**不经 Java**，ADR §5 铁律 2）。
+ * 与 `api/voice.ts` 的 PY_BASE_URL 同源，只是把 http(s) 换成 ws(s)。
+ */
+const PY_WS_BASE = (import.meta.env.VITE_PY_BASE_URL || 'http://localhost:8000').replace(
+  /^http/,
+  'ws'
+)
+/** 流式语音端点路径（契约 contracts/ws/events.md §5.7） */
+const STREAM_WS_PATH = '/ws/voice_stream'
+/** 松键后等待终稿的宽限时间（毫秒） */
+const STREAM_COMMIT_GRACE_MS = 300
+
 /* ------------------------------- state ------------------------------- */
 
 /** 监听模式：电脑监听（P0-P4）/ 机器监听（P5 硬件，当前禁用） */
 const mode = ref<'computer' | 'machine'>('computer')
 /** 录音中（MediaRecorder 真实采集） */
 const recording = ref(false)
+/** 流式识别开关（P2，契约 §5.7）：开启后边走边传、边说边出字；关闭则用整段上传兜底 */
+const streaming_enabled = ref(false)
+/** 流式会话「当前句」预览（由 asr_partial 增量按 seq 累积） */
+const partial_text = ref('')
+/** 流式通道状态 */
+const stream_state = ref<'idle' | 'connecting' | 'open' | 'closed'>('idle')
 /** ASR 调用中（录音已结束、识别未返回） */
 const recognizing = ref(false)
 /** 识别文本（ASR 回填的真实结果） */
@@ -110,6 +131,9 @@ let waveform_animation_id: number | null = null
 let pulse_animation_id: number | null = null
 let max_duration_timer: ReturnType<typeof setTimeout> | null = null
 let recorded_chunks: Blob[] = []
+/** P2 流式语音：WebSocket 句柄与 PCM 采集句柄（非响应式） */
+let stream_ws: WebSocket | null = null
+let pcm_streamer: PcmStreamer | null = null
 const audio_player = ref<HTMLAudioElement | null>(null)
 
 /* ------------------------------- 工具函数 ------------------------------- */
@@ -317,6 +341,26 @@ async function start_recording() {
   const source = audio_context.createMediaStreamSource(audio_stream)
   source.connect(analyser)
 
+  // ---- P2 流式模式：边走边传 PCM，静音由服务端 VAD 自动断句（契约 §5.7）----
+  if (streaming_enabled.value) {
+    if (!(await start_streaming())) {
+      cleanup_audio_input()
+      return
+    }
+    recording.value = true
+    stop_waveform_loop()
+    start_active_waveform()
+    start_pulse_loop()
+    clear_max_duration_timer()
+    max_duration_timer = setTimeout(() => {
+      if (recording.value) {
+        ElMessage.warning('录音已达 60 秒上限，已自动停止上传')
+        void stop_recording()
+      }
+    }, MAX_RECORDING_MS)
+    return
+  }
+
   const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
     ? 'audio/webm;codecs=opus'
     : 'audio/webm'
@@ -348,6 +392,18 @@ async function start_recording() {
 
 function stop_recording(): Promise<void> {
   clear_max_duration_timer()
+
+  // ---- P2 流式模式：松键 commit → 收终稿 → 关闭会话 ----
+  if (streaming_enabled.value && stream_ws) {
+    return stop_streaming().then(() => {
+      recording.value = false
+      stop_pulse_loop()
+      stop_waveform_loop()
+      start_idle_waveform()
+      cleanup_audio_input()
+    })
+  }
+
   return new Promise((resolve) => {
     if (!mediaRecorder || mediaRecorder.state === 'inactive') {
       recording.value = false
@@ -375,6 +431,145 @@ function stop_recording(): Promise<void> {
     }
     recorder.stop()
   })
+}
+
+/* ----------------------- P2 流式识别（契约 §5.7 / D31） ----------------------- */
+
+/** 关闭流式 WebSocket（幂等；先摘回调避免误触发） */
+function close_stream_ws(): void {
+  const ws = stream_ws
+  stream_ws = null
+  stream_state.value = 'idle'
+  if (!ws) return
+  ws.onmessage = null
+  ws.onerror = null
+  ws.onclose = null
+  try {
+    ws.close()
+  } catch {
+    /* 已关闭则忽略 */
+  }
+}
+
+/** 处理下行事件：asr_partial / asr_final / asr_error（契约 §5.7.2）。 */
+function handle_stream_event(event: MessageEvent): void {
+  let payload: { type?: string; data?: Record<string, unknown> }
+  try {
+    payload = JSON.parse(String(event.data))
+  } catch {
+    return
+  }
+  const data = (payload.data ?? {}) as { text?: string; message?: string }
+
+  switch (payload.type) {
+    case 'asr_partial':
+      // 契约：partial 为**增量文本**，按 seq 顺序拼接（服务端只发前缀扩展的增量）
+      partial_text.value += data.text ?? ''
+      display_text.value = recognized_text.value + partial_text.value
+      break
+    case 'asr_final':
+      // 契约：final 为「该句」终稿 → 追加到已识别文本，并清空当前句预览
+      if (data.text) {
+        recognized_text.value = (recognized_text.value + data.text).trim()
+      }
+      partial_text.value = ''
+      display_text.value = recognized_text.value
+      break
+    case 'asr_error':
+      ElMessage.error('流式识别失败：' + (data.message || '请稍后重试'))
+      break
+    default:
+      break
+  }
+}
+
+/** 建立流式会话；返回是否就绪。 */
+async function open_stream_ws(): Promise<boolean> {
+  const token = getToken()
+  if (!token) {
+    ElMessage.error('登录已失效，请重新登录后再使用语音识别')
+    return false
+  }
+  stream_state.value = 'connecting'
+  const session_id =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `voice-${Date.now()}`
+  const url =
+    `${PY_WS_BASE}${STREAM_WS_PATH}?token=${encodeURIComponent(token)}` +
+    `&session_id=${encodeURIComponent(session_id)}`
+
+  const ws = new WebSocket(url)
+  stream_ws = ws
+  const opened = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 8000)
+    ws.onopen = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    ws.onerror = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    ws.onclose = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+  })
+  if (!opened) {
+    ElMessage.error('无法连接流式语音服务（请确认 Python 服务已启动）')
+    close_stream_ws()
+    return false
+  }
+  stream_state.value = 'open'
+  ws.onmessage = handle_stream_event
+  ws.onclose = () => {
+    stream_state.value = 'closed'
+  }
+  return true
+}
+
+/** 启动流式采集：建立 WS + 把麦克风 PCM 分片实时上行。 */
+async function start_streaming(): Promise<boolean> {
+  if (!(await open_stream_ws())) return false
+  if (!audio_stream) return false
+  try {
+    pcm_streamer = await create_pcm_streamer(audio_stream, (frame) => {
+      if (stream_ws && stream_ws.readyState === WebSocket.OPEN) {
+        stream_ws.send(frame)
+      }
+    })
+  } catch (err) {
+    ElMessage.error('流式采集初始化失败：' + (err as Error).message)
+    close_stream_ws()
+    return false
+  }
+  return true
+}
+
+/** 结束流式采集：松键 commit → 宽限收终稿 → close（契约 §5.7.1）。 */
+async function stop_streaming(): Promise<void> {
+  if (pcm_streamer) {
+    await pcm_streamer.stop()
+    pcm_streamer = null
+  }
+  const ws = stream_ws
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify({ type: 'commit' })) // push-to-talk 兜底
+      await new Promise((resolve) => setTimeout(resolve, STREAM_COMMIT_GRACE_MS))
+      ws.send(JSON.stringify({ type: 'close' }))
+    } catch {
+      /* 连接已断则忽略 */
+    }
+  }
+  // 终稿未及时到达时把当前句预览落地，避免用户看到的内容丢失
+  if (partial_text.value) {
+    recognized_text.value = (recognized_text.value + partial_text.value).trim()
+    partial_text.value = ''
+  }
+  display_text.value = recognized_text.value
+  close_stream_ws()
 }
 
 async function send_asr(blob: Blob) {
@@ -565,6 +760,16 @@ const ws_state_color = computed(() => {
   }
 })
 
+/** 流式通道状态文案（P2，契约 §5.7） */
+const stream_state_text = computed(() => {
+  switch (stream_state.value) {
+    case 'connecting': return '流式通道连接中…'
+    case 'open': return '流式通道已就绪：按住说话，边说边出字；静音自动断句'
+    case 'closed': return '流式通道已断开：可重试，或关闭流式改用整段识别'
+    default: return '按住说话；开启后边录边传，静音由服务端 VAD 自动断句'
+  }
+})
+
 const recording_button_style = computed(() => {
   if (!recording.value) return {}
   const spread = 8 + pulse_intensity.value * 14
@@ -601,6 +806,7 @@ onBeforeUnmount(() => {
   if (recording.value) {
     stop_recording()
   }
+  close_stream_ws()
   cleanup_audio_input()
 })
 </script>
@@ -655,6 +861,13 @@ onBeforeUnmount(() => {
         <p class="voice__hint">
           {{ recording ? '正在采集音频…松开按钮后重采样为 16kHz 并调用 ASR' : recognizing ? '识别中，请稍候…' : '按住按钮说话（上限 60 秒 / 5MB），松开后自动识别' }}
         </p>
+
+        <!-- P2 流式识别开关（契约 contracts/ws/events.md §5.7） -->
+        <div class="voice__setting-row">
+          <span>流式识别（边说边出字）</span>
+          <el-switch v-model="streaming_enabled" :disabled="recording" />
+        </div>
+        <p v-if="streaming_enabled" class="voice__hint">{{ stream_state_text }}</p>
       </section>
 
       <!-- 识别与播报设置 -->
@@ -667,6 +880,8 @@ onBeforeUnmount(() => {
           readonly
           placeholder="识别结果将逐字显示在此处"
         />
+        <!-- 流式模式下的「当前句」实时预览（asr_partial 累积） -->
+        <p v-if="partial_text" class="voice__hint">当前句：{{ partial_text }}</p>
 
         <el-divider />
 

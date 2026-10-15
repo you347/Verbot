@@ -46,13 +46,17 @@ routers 层；实现委托 ``app/services/asr.py`` / ``app/services/tts.py``。
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import uuid
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Header
+import numpy as np
+from fastapi import APIRouter, Depends, Header, WebSocket
+from starlette import status as ws_status
 
 from app.core.config import settings
-from app.routers.ws import JwtIdentity, WsAuthError, validate_token
+from app.routers.ws import JwtIdentity, WsAuthError, is_origin_allowed, validate_token
 from app.schemas.common import ApiError, ErrorCode
 from app.schemas.voice import (
     VoiceAsrRequest,
@@ -60,7 +64,15 @@ from app.schemas.voice import (
     VoiceTtsRequest,
     VoiceTtsResponse,
 )
+from app.schemas.voice_stream import (
+    UPSTREAM_CLOSE,
+    UPSTREAM_COMMIT,
+    UpstreamFrameError,
+    build_asr_error,
+    parse_upstream_frame,
+)
 from app.services import asr, tts
+from app.services.vad import get_vad
 
 logger = logging.getLogger(__name__)
 
@@ -187,4 +199,156 @@ async def synthesize_speech(payload: VoiceTtsRequest) -> VoiceTtsResponse:
     return result
 
 
-__all__ = ["require_jwt_user", "router"]
+# ---------------------------------------------------------------------------
+# P2 流式语音识别端点（契约 contracts/ws/events.md §5.7，ADR D31 / D42）
+# ---------------------------------------------------------------------------
+# 路径必须是 ``/ws/voice_stream``（**无** ``/api/v1/voice`` 前缀），故单列一个 router。
+voice_ws_router = APIRouter(tags=["voice"])
+
+#: VAD 处理缓冲上限（字节）。超出即丢弃，避免超大帧在事件循环里长时间阻塞。
+_MAX_VAD_BUFFER_BYTES = 256 * 1024
+#: 单条消息内最多处理的 VAD 帧数（余量留到下一条消息）。
+_MAX_VAD_FRAMES_PER_MESSAGE = 64
+
+
+async def _safe_send(websocket: WebSocket, payload: dict) -> None:
+    """发送 JSON，连接已断开时静默返回（不抛给主链路）。"""
+    try:
+        await websocket.send_json(payload)
+    except (RuntimeError, ConnectionError):
+        logger.debug("流式语音发送失败（连接已关闭）")
+
+
+async def _forward_events(websocket: WebSocket, session: asr.StreamingAsrSession) -> None:
+    """把会话事件队列转发给客户端（独立任务，避免与接收循环互相阻塞）。"""
+    try:
+        while True:
+            event = await session.events.get()
+            await websocket.send_json(event)
+    except asyncio.CancelledError:
+        raise
+    except (RuntimeError, ConnectionError):
+        logger.debug("流式语音事件转发终止（连接已关闭）")
+
+
+def _feed_vad(session: asr.StreamingAsrSession, buffer: bytearray, vad) -> bool:  # noqa: ANN001
+    """把缓冲里的完整帧喂给 VAD；返回**是否检测到静音断句**。
+
+    VAD 不可用时直接返回 ``False``（静默降级为松键 ``commit``，不阻塞主链路）。
+    """
+    if not vad.available():
+        buffer.clear()
+        return False
+
+    frame_bytes = asr.STREAM_FRAME_BYTES
+    speech_end = False
+    processed = 0
+    while len(buffer) >= frame_bytes and processed < _MAX_VAD_FRAMES_PER_MESSAGE:
+        frame = np.frombuffer(bytes(buffer[:frame_bytes]), dtype=np.int16)
+        del buffer[:frame_bytes]
+        processed += 1
+        if vad.process(frame).speech_end:
+            speech_end = True
+    if len(buffer) > _MAX_VAD_BUFFER_BYTES:
+        logger.warning("流式语音缓冲超过上限，丢弃积压：%d 字节", len(buffer))
+        buffer.clear()
+    return speech_end
+
+
+async def _receive_loop(websocket: WebSocket, session: asr.StreamingAsrSession, vad) -> None:  # noqa: ANN001
+    """接收循环：二进制帧 = PCM 音频；文本帧 = ``commit`` / ``close``。"""
+    buffer = bytearray()
+    while True:
+        message = await websocket.receive()
+        if message.get("type") == "websocket.disconnect":
+            return
+
+        data = message.get("bytes")
+        if data is not None:
+            await session.push_audio_chunk(data)
+            buffer.extend(data)
+            if _feed_vad(session, buffer, vad):
+                logger.info("VAD 静音断句，自动 commit：session_id=%s", session.session_id)
+                await session.commit()
+            continue
+
+        raw_text = message.get("text")
+        if raw_text is None:
+            continue
+        try:
+            frame = parse_upstream_frame(raw_text)
+        except UpstreamFrameError as exc:
+            logger.warning("流式语音收到非法上行帧（已忽略）：%s", exc)
+            continue
+
+        if frame.type == UPSTREAM_COMMIT:
+            await session.commit()
+        elif frame.type == UPSTREAM_CLOSE:
+            return
+
+
+@voice_ws_router.websocket("/ws/voice_stream")
+async def voice_stream_endpoint(websocket: WebSocket) -> None:
+    """P2 流式语音识别：``/ws/voice_stream?token={JWT}``（契约 §5.7）。
+
+    与 ``ws/agent_status`` **分离**（避免状态推送与音频流互相阻塞），
+    但鉴权与它**同一套**（Origin 白名单 + JWT 签名/``exp``，见 §5.7.3 第 3 条）。
+
+    - 上行：二进制帧 = ``pcm_16bit_16khz_mono`` 音频分片；文本帧 = ``commit`` / ``close``；
+    - 下行：``asr_partial`` / ``asr_final`` / ``asr_error``；
+    - 断句：silero-VAD 检测到静音自动 ``commit``；**VAD 不可用时静默降级为松键 ``commit``**。
+    """
+    # 1) Origin 校验（防 CSWSH）
+    origin = websocket.headers.get("origin")
+    if not is_origin_allowed(origin):
+        logger.warning("流式语音连接被拒：Origin 不在白名单（origin=%r）", origin)
+        await websocket.close(code=ws_status.WS_1008_POLICY_VIOLATION, reason="origin not allowed")
+        return
+
+    # 2) token 校验（日志中绝不打印 token 明文）
+    token = websocket.query_params.get("token")
+    try:
+        identity = validate_token(token)
+    except WsAuthError as exc:
+        logger.warning("流式语音连接被拒：%s", exc)
+        await websocket.close(code=ws_status.WS_1008_POLICY_VIOLATION, reason=str(exc))
+        return
+
+    # 3) 接受连接并建立会话
+    await websocket.accept()
+    session_id = websocket.query_params.get("session_id") or uuid.uuid4().hex
+    language = websocket.query_params.get("language")
+    session = asr.StreamingAsrSession(language=language, session_id=session_id)
+    vad = get_vad()
+    vad.reset()
+
+    logger.info(
+        "流式语音会话开始：user_id=%s session_id=%s vad_available=%s",
+        identity.user_id,
+        session_id,
+        vad.available(),
+    )
+
+    sender = asyncio.create_task(_forward_events(websocket, session))
+    try:
+        try:
+            await session.open()
+        except ApiError as exc:
+            # 上游不可用：回一条 asr_error 后结束（不抛给客户端堆栈）
+            logger.warning("流式语音会话建立失败：%s", exc.message)
+            await _safe_send(websocket, build_asr_error(session_id, exc.code, exc.message))
+            return
+        await _receive_loop(websocket, session, vad)
+    except Exception:  # noqa: BLE001 - 连接异常统一清理，不回显堆栈
+        logger.debug("流式语音会话异常退出", exc_info=True)
+    finally:
+        sender.cancel()
+        try:
+            await sender
+        except asyncio.CancelledError:
+            pass
+        await session.close()
+        logger.info("流式语音会话结束：user_id=%s session_id=%s", identity.user_id, session_id)
+
+
+__all__ = ["require_jwt_user", "router", "voice_ws_router"]

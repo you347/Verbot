@@ -1,0 +1,277 @@
+"""本文件用途
+------------
+silero-VAD（语音活动检测）—— **torch-free 的 ONNX 路径**，用于流式音频的静音自动断句。
+
+为什么不用 ``silero_vad`` 包的 Python API
+------------------------------------------
+``silero-vad`` 6.2.3 的 **base 依赖含 `torch>=1.12.0`（硬依赖）**，且
+``silero_vad/utils_vad.py`` 第 1 行即 ``import torch`` —— 直接 ``import silero_vad`` 必然拉入 torch，
+与 **ADR D40**「``environment.yml`` 不得含 ``funasr``/``torch``」冲突。
+
+因此本模块**只取该 wheel 内附带的 ONNX 模型资产**（``silero_vad/data/silero_vad.onnx``，
+约 2.3MB），用环境内**已有**的 ``onnxruntime`` 直接推理：
+
+- 安装：``pip install --no-deps silero-vad``（**必须 --no-deps**，否则会拉 torch）
+- 取模型：``importlib.util.find_spec("silero_vad")`` 只定位包目录、**不执行** ``__init__.py``
+  （已实测：不会连带导入 torch）
+- 推理：``onnxruntime.InferenceSession``，输入 ``input[1,512] float32`` / ``state[2,1,128] float32`` /
+  ``sr`` int64，输出 ``output[1,1]``（语音概率）与 ``stateN``
+
+依据
+----
+- ``doc/电子规划/p2/P2落地设计.md`` §3.3.2（VAD 触发 ``commit()``；**VAD 不可用时退回松键**）
+- ``doc/架构决策记录.md`` **D31**（流式 WS 推 P2）/ **D40**（主环境不得含 torch）
+- ``contracts/ws/events.md`` §5.7（``asr_partial`` / ``asr_final`` / ``asr_error``）
+
+设计原则
+--------
+1. **fail-soft**：模型或 onnxruntime 缺失时 ``available()`` 返回 False，
+   调用方（``routers/voice.py``）**退回 push-to-talk**，绝不因此阻塞主链路。
+2. **判定逻辑与模型解耦**：``SpeechEndDetector`` 是纯逻辑、可单测；
+   ``SileroVad`` 只负责「取概率」。
+3. 16kHz 下单帧固定 **512 采样**（silero v5 要求），不足则右侧补零。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+#: 16kHz 下单帧采样数（silero v5 ONNX 固定要求）
+FRAME_SAMPLES = 512
+#: 采样率（与 P1 §3.2 音频参数一致：pcm_16bit_16khz_mono）
+SAMPLING_RATE = 16000
+#: 模型在 wheel 内的相对路径
+_MODEL_RELATIVE = ("data", "silero_vad.onnx")
+
+
+# ---------------------------------------------------------------------------
+# 判定逻辑（纯函数式，可脱离模型单测）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VadEvent:
+    """一帧的处理结果。"""
+
+    probability: float
+    is_speech: bool
+    #: 本帧是否**刚刚**结束一段语音（连续静音已达 ``min_silence_ms``）
+    speech_end: bool
+
+
+class SpeechEndDetector:
+    """把逐帧语音概率转成「说话中 / 语音结束」判定（纯逻辑）。
+
+    Args:
+        threshold: 语音概率阈值，``>=`` 视为语音帧。
+        min_silence_ms: 连续静音达到该时长才判「语音结束」（防抖）。
+        min_speech_ms: 一段语音至少持续该时长才算有效（过滤瞬时噪声）。
+        frame_ms: 单帧时长（毫秒），用于把帧数换算成毫秒。
+    """
+
+    def __init__(
+        self,
+        *,
+        threshold: float = 0.5,
+        min_silence_ms: int = 500,
+        min_speech_ms: int = 250,
+        frame_ms: float = 32.0,
+    ) -> None:
+        self.threshold = threshold
+        self.min_silence_frames = max(1, int(round(min_silence_ms / frame_ms)))
+        self.min_speech_frames = max(1, int(round(min_speech_ms / frame_ms)))
+        self.reset()
+
+    def reset(self) -> None:
+        """清空状态（每次新会话调用）。"""
+        self._silence_run = 0
+        self._speech_run = 0
+        self._in_speech = False
+        self._speech_frames_total = 0
+
+    @property
+    def in_speech(self) -> bool:
+        return self._in_speech
+
+    def push(self, probability: float) -> VadEvent:
+        """喂入一帧的语音概率，返回判定结果。"""
+        is_speech = probability >= self.threshold
+        speech_end = False
+
+        if is_speech:
+            self._speech_run += 1
+            self._silence_run = 0
+            if not self._in_speech and self._speech_run >= self.min_speech_frames:
+                self._in_speech = True
+                self._speech_frames_total = self._speech_run
+        else:
+            self._speech_run = 0
+            if self._in_speech:
+                self._silence_run += 1
+                self._speech_frames_total += 1
+                if self._silence_run >= self.min_silence_frames:
+                    self._in_speech = False
+                    speech_end = True
+                    self._silence_run = 0
+
+        return VadEvent(probability=probability, is_speech=is_speech, speech_end=speech_end)
+
+
+# ---------------------------------------------------------------------------
+# 模型封装
+# ---------------------------------------------------------------------------
+
+
+def model_path() -> Optional[Path]:
+    """定位 wheel 内附带的 ONNX 模型；找不到返回 ``None``。
+
+    用 ``importlib.util.find_spec`` **只定位包目录、不执行包**——
+    否则 ``silero_vad/__init__.py`` 会链式 ``import torch``（已实测）。
+    """
+    try:
+        spec = importlib.util.find_spec("silero_vad")
+    except (ImportError, ValueError, ModuleNotFoundError):
+        return None
+    locations = getattr(spec, "submodule_search_locations", None)
+    if not locations:
+        return None
+    candidate = Path(list(locations)[0]).joinpath(*_MODEL_RELATIVE)
+    return candidate if candidate.is_file() else None
+
+
+class SileroVad:
+    """silero-VAD 的 torch-free ONNX 封装（进程内单例，惰性加载）。
+
+    用法::
+
+        vad = get_vad()
+        if vad.available():
+            event = vad.process(pcm_frame_int16_or_float)
+            if event.speech_end:
+                await session.commit()
+    """
+
+    def __init__(
+        self,
+        *,
+        threshold: float = 0.5,
+        min_silence_ms: int = 500,
+        min_speech_ms: int = 250,
+    ) -> None:
+        self.detector = SpeechEndDetector(
+            threshold=threshold,
+            min_silence_ms=min_silence_ms,
+            min_speech_ms=min_speech_ms,
+            frame_ms=FRAME_SAMPLES / SAMPLING_RATE * 1000.0,  # 512/16000 = 32ms
+        )
+        self._session = None
+        self._state: Optional[np.ndarray] = None
+        self._load_failed = False
+
+    # -- 可用性 -------------------------------------------------------------
+
+    def available(self) -> bool:
+        """模型与 onnxruntime 是否都就绪（首次调用会尝试加载）。"""
+        return self._ensure_session()
+
+    def _ensure_session(self) -> bool:
+        if self._session is not None:
+            return True
+        if self._load_failed:
+            return False
+        path = model_path()
+        if path is None:
+            logger.warning("未找到 silero-vad ONNX 模型，VAD 不可用（将退回 push-to-talk）")
+            self._load_failed = True
+            return False
+        try:
+            import onnxruntime as ort  # 延迟导入，避免拖慢启动
+
+            self._session = ort.InferenceSession(
+                str(path), providers=["CPUExecutionProvider"]
+            )
+        except Exception as exc:  # noqa: BLE001 - 任何加载失败都降级为不可用
+            logger.warning("加载 silero-vad ONNX 失败：%s（将退回 push-to-talk）", type(exc).__name__)
+            self._load_failed = True
+            return False
+        self.reset()
+        logger.info("silero-vad（ONNX, torch-free）已就绪：%s", path)
+        return True
+
+    # -- 推理 ---------------------------------------------------------------
+
+    def reset(self) -> None:
+        """重置模型状态与判定器（每次新会话调用）。"""
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.detector.reset()
+
+    def probability(self, frame: np.ndarray) -> float:
+        """对**单帧**（512 采样）返回语音概率；模型不可用时返回 0.0。"""
+        if not self._ensure_session():
+            return 0.0
+        x = _to_frame(frame)
+        outputs = self._session.run(
+            None,
+            {
+                "input": x,
+                "state": self._state,
+                "sr": np.array(SAMPLING_RATE, dtype=np.int64),
+            },
+        )
+        self._state = np.asarray(outputs[1], dtype=np.float32)
+        return float(np.asarray(outputs[0]).ravel()[0])
+
+    def process(self, frame: np.ndarray) -> VadEvent:
+        """处理一帧并返回判定结果；模型不可用时返回「非语音」且永不触发断句。"""
+        if not self._ensure_session():
+            return VadEvent(probability=0.0, is_speech=False, speech_end=False)
+        return self.detector.push(self.probability(frame))
+
+
+def _to_frame(frame: np.ndarray) -> np.ndarray:
+    """把任意长度/类型的 PCM 片段规整为 ``(1, 512) float32``（不足右侧补零）。
+
+    - int16（``pcm_16bit``）按 32768 归一化到 ``[-1, 1]``；
+    - 超长只取前 512；过短补零。
+    """
+    arr = np.asarray(frame)
+    if arr.dtype == np.int16:
+        arr = arr.astype(np.float32) / 32768.0
+    else:
+        arr = arr.astype(np.float32, copy=False)
+    arr = arr.reshape(-1)
+    if arr.size > FRAME_SAMPLES:
+        arr = arr[:FRAME_SAMPLES]
+    elif arr.size < FRAME_SAMPLES:
+        arr = np.pad(arr, (0, FRAME_SAMPLES - arr.size))
+    return arr.reshape(1, FRAME_SAMPLES)
+
+
+_vad: Optional[SileroVad] = None
+
+
+def get_vad() -> SileroVad:
+    """获取进程内单例 VAD。"""
+    global _vad
+    if _vad is None:
+        _vad = SileroVad()
+    return _vad
+
+
+__all__ = [
+    "FRAME_SAMPLES",
+    "SAMPLING_RATE",
+    "SileroVad",
+    "SpeechEndDetector",
+    "VadEvent",
+    "get_vad",
+    "model_path",
+]
