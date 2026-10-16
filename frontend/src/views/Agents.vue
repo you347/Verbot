@@ -14,6 +14,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AgentCard from '@/components/AgentCard.vue'
+import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import { useAgentStore } from '@/stores/agent'
 import { listApiKeys, type ApiKey } from '@/api/auth'
 import {
@@ -489,6 +490,9 @@ async function handle_remove(): Promise<void> {
         <span class="agents-page__stat-note">{{ item.note }}</span>
       </div>
     </section>
+
+    <!-- P2/T27：多 Agent 并发状态（按 parent_task_id 分组，每 worker 一行） -->
+    <MultiAgentPanel />
 
     <!-- 内置 Skill -->
     <section class="agents-page__section">
