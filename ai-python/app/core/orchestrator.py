@@ -66,6 +66,7 @@ from app.schemas.internal import (
 from app.schemas.ws_events import (
     AgentStatus,
     PlanStep,
+    StepTagData,
     build_agent_status,
     build_conversation_message,
     build_notification,
@@ -1070,6 +1071,9 @@ async def _emit_task_progress(
     progress: int,
     step_description: str,
     tool_used: str,
+    step_type: Optional[str] = None,
+    parent_step_id: Optional[int] = None,
+    tags: Optional[Sequence[dict[str, Any]]] = None,
 ) -> None:
     """推送 ``task_progress`` 事件（contracts/ws/events.md §5.2）。"""
     from app.routers.ws import get_connection_manager
@@ -1082,6 +1086,9 @@ async def _emit_task_progress(
         progress=progress,
         step_description=step_description,
         tool_used=tool_used,
+        step_type=step_type,
+        parent_step_id=parent_step_id,
+        tags=[StepTagData(**tag) for tag in tags] if tags else None,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
 
@@ -1319,6 +1326,8 @@ async def _call_llm_for_reply(
                 )
 
             step_order += 1
+            step_type = _derive_step_type(name)
+            step_tags = _derive_step_tags(name, call_args)
             if state is not None:
                 await _emit_task_progress(
                     state,
@@ -1327,6 +1336,8 @@ async def _call_llm_for_reply(
                     progress=min(90, 50 + step_order * 10),
                     step_description=f"执行工具 {name}",
                     tool_used=name,
+                    step_type=step_type,
+                    tags=step_tags or None,
                 )
             if task_id is not None:
                 await _report_task_step(
@@ -1334,7 +1345,9 @@ async def _call_llm_for_reply(
                     step_order=step_order,
                     description=f"执行工具 {name}",
                     status="done" if result.ok else "error",
+                    step_type=step_type,
                     tool_used=name,
+                    tags=step_tags or None,
                     input_params=call_args,
                     output_result=result.message,
                     duration_ms=result.elapsed_ms,
@@ -1464,7 +1477,10 @@ async def _report_task_step(
     step_order: int,
     description: str,
     status: str,
+    parent_step_id: Optional[int] = None,
+    step_type: Optional[str] = None,
     tool_used: str = "",
+    tags: Optional[Sequence[dict[str, Any]]] = None,
     input_params: Optional[dict[str, Any]] = None,
     output_result: str = "",
     duration_ms: Optional[int] = None,
@@ -1473,6 +1489,8 @@ async def _report_task_step(
 
     调用采用【关键字参数，参数名与 T7 强类型化的 ``CallbackTaskStepRequest`` 字段同名】，
     与 T7 的签名对齐约定见 P1-Wave2任务提示词.md 附录 B #2。
+
+    P2.7：``parent_step_id`` / ``step_type`` / ``tags`` 用于思考链可视化（分层/类型/标签）。
     """
     try:
         from app.services.java_callback import get_java_callback_client
@@ -1481,15 +1499,83 @@ async def _report_task_step(
         await client.report_task_step(
             task_id,
             step_order=step_order,
+            parent_step_id=parent_step_id,
             description=description,
+            step_type=step_type,
             status=status,
             tool_used=tool_used or None,
+            tags=tags,
             input_params=input_params,
             output_result=output_result or None,
             duration_ms=duration_ms,
         )
     except Exception:  # noqa: BLE001 - 步骤回调为 best-effort，失败不得中断工具循环
         logger.warning("回调 task_step 失败（task_id=%s step_order=%s）", task_id, step_order)
+
+
+#: 工具名 → 思考链步骤类型（thinking-chain-spec §12.2）。search 类工具视为「检索」，
+#: 其余（读/写/执行）视为「动作」。
+_STEP_TYPE_BY_TOOL: dict[str, str] = {
+    "web_search": "search",
+    "web_scrape": "search",
+    "file_search": "search",
+    "file_read": "action",
+    "file_write": "action",
+    "shell_exec": "action",
+}
+
+#: 文件扩展名 → 标签图标编码（thinking-chain-spec §4.2）。
+_TAG_ICON_BY_EXT: dict[str, str] = {
+    ".ts": "ts",
+    ".tsx": "ts",
+    ".js": "js",
+    ".jsx": "js",
+    ".vue": "vue",
+    ".py": "py",
+    ".java": "java",
+    ".go": "go",
+    ".rs": "rs",
+    ".md": "md",
+    ".json": "json",
+    ".html": "html",
+    ".css": "css",
+    ".sql": "sql",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+}
+
+
+def _derive_step_type(tool_name: str) -> str:
+    """按工具名推导步骤类型；未知工具回落到 ``action``。"""
+    return _STEP_TYPE_BY_TOOL.get(tool_name, "action")
+
+
+def _tag_icon_for_name(name: str) -> str:
+    """按文件名后缀推导标签图标编码；未知后缀回落 ``file``。"""
+    lower = name.lower()
+    for ext, icon in _TAG_ICON_BY_EXT.items():
+        if lower.endswith(ext):
+            return icon
+    return "file"
+
+
+def _derive_step_tags(tool_name: str, args: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """按工具与入参推导步骤标签（文件/来源）；无可用信息时返回空列表。"""
+    tags: list[dict[str, Any]] = []
+    if tool_name in ("file_read", "file_write", "file_search"):
+        raw = args.get("path") or args.get("pattern")
+        if isinstance(raw, str) and raw.strip():
+            name = raw.strip().replace("\\", "/").rsplit("/", 1)[-1]
+            tags.append({"icon": _tag_icon_for_name(name), "label": name})
+    elif tool_name == "web_search":
+        query = args.get("query")
+        if isinstance(query, str) and query.strip():
+            tags.append({"icon": "web", "label": query.strip()})
+    elif tool_name == "web_scrape":
+        url = args.get("url")
+        if isinstance(url, str) and url.strip():
+            tags.append({"icon": "web", "label": url.strip()})
+    return tags
 
 
 _OUTPUT_FILE_TYPES: dict[str, str] = {

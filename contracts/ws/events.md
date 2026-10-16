@@ -74,7 +74,7 @@
 | # | 事件名（`type`） | 方向 | 触发时机 | 关键字段 |
 |---|---|---|---|---|
 | 1 | `agent_status` | Python → Vue | Agent 状态发生变更时 | `agent_id`, `agent_name`, `status`, `task_id`, `message` |
-| 2 | `task_progress` | Python → Vue | 任务执行步骤/进度更新时 | `task_id`, `agent_id`, `step_order`, `total_steps`, `progress`, `step_description`, `tool_used` |
+| 2 | `task_progress` | Python → Vue | 任务执行步骤/进度更新时 | `task_id`, `agent_id`, `step_order`, `total_steps`, `progress`, `step_description`, `tool_used`, `step_type`, `parent_step_id`, `tags` |
 | 3 | `conversation_message` | Python → Vue | Agent 产生新的对话消息时 | `task_id`, `agent_id`, `role`, `content`, `metadata` |
 | 4 | `notification` | Python → Vue | 系统通知（错误/完成/需输入等）时 | `notification_type`, `agent_id`, `agent_name`, `title`, `content`, `priority` |
 | 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]` |
@@ -136,7 +136,10 @@
     "total_steps": 5,
     "progress": 40,
     "step_description": "正在搜索指定路径下的文件...",
-    "tool_used": "file_search"
+    "tool_used": "file_search",
+    "step_type": "search",
+    "parent_step_id": null,
+    "tags": [{"icon": "ts", "label": "router.ts"}]
   }
 }
 ```
@@ -150,6 +153,9 @@
 | `progress` | Integer | 进度百分比，0-100 |
 | `step_description` | String | 当前步骤描述 |
 | `tool_used` | String | 使用的工具名 |
+| `step_type` | String | 步骤类型：`search`/`action`/`subaction`/`deadend`/`running`/`finish`（P2.7；缺省 `action`） |
+| `parent_step_id` | Long | 父步骤 ID（分层/嵌套；P2.7，可为 `null`） |
+| `tags` | Array | 步骤标签（文件/来源，元素 `{icon,label,color?}`；P2.7，可为 `null`） |
 
 ---
 

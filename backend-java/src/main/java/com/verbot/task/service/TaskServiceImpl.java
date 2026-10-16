@@ -19,6 +19,7 @@ import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.task.dto.Attachment;
+import com.verbot.task.dto.StepTag;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
@@ -110,6 +111,9 @@ public class TaskServiceImpl implements TaskService {
     private static final Set<String> INPUT_TYPES = Set.of(INPUT_TYPE_TEXT, INPUT_TYPE_VOICE);
 
     private static final Set<String> COMMAND_MODES = Set.of("plan", "goal");
+
+    /** 初始占位步骤的步骤类型（P2.7：task_steps.step_type，缺省 action）。 */
+    private static final String STEP_TYPE_ACTION = "action";
 
     private final TaskMapper taskMapper;
 
@@ -481,6 +485,7 @@ public class TaskServiceImpl implements TaskService {
         step.setTaskId(taskId);
         step.setStepOrder(existing + 1);
         step.setDescription("任务已下发执行");
+        step.setStepType(STEP_TYPE_ACTION);
         step.setStatus(STATUS_EXECUTING);
         step.setStartedAt(now);
         step.setCreatedAt(now);
@@ -582,11 +587,27 @@ public class TaskServiceImpl implements TaskService {
         TaskStepData data = new TaskStepData();
         data.setId(step.getId());
         data.setStepOrder(step.getStepOrder());
+        data.setParentStepId(step.getParentStepId());
         data.setDescription(step.getDescription());
+        data.setStepType(step.getStepType());
         data.setToolUsed(step.getToolUsed());
+        data.setTags(parseTags(step.getTags()));
         data.setStatus(step.getStatus());
         data.setDurationMs(step.getDurationMs());
         return data;
+    }
+
+    private List<StepTag> parseTags(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            StepTag[] array = objectMapper.readValue(json, StepTag[].class);
+            return List.of(array);
+        } catch (RuntimeException e) {
+            log.warn("任务步骤标签反序列化失败，返回空标签列表");
+            return null;
+        }
     }
 
     private TaskListItem toListItem(Task task) {

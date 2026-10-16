@@ -13,7 +13,6 @@
  *      （会话内追问暂无对应接口，绝不臆造）。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import WorkbenchSidebar from '@/components/workbench/WorkbenchSidebar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
@@ -33,6 +32,7 @@ import { useTaskStore } from '@/stores/task'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { listAgentMemories, listGlobalMemories } from '@/api/resource'
+import type { Attachment } from '@/api/task'
 
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
@@ -58,6 +58,8 @@ const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
 /** 输入条文本（可被首页建议 chips 预填） */
 const composer_text = ref('')
+/** 输入条附件（用户可增删；随「创建任务」提交为 attachments） */
+const composer_attachments = ref<Attachment[]>([])
 
 /** 空态建议 chips：与 P1 真实 Skill 对应，不臆造能力 */
 const starter_chips = [
@@ -154,8 +156,11 @@ const steps = computed<WorkbenchStep[]>(() =>
   (task_store.current_task?.steps ?? []).map((s) => ({
     id: s.id,
     step_order: s.step_order,
+    parent_step_id: s.parent_step_id ?? null,
     description: s.description,
+    step_type: s.step_type ?? null,
     tool_used: s.tool_used,
+    tags: s.tags ?? null,
     status: String(s.status),
     duration_ms: s.duration_ms
   }))
@@ -247,6 +252,7 @@ onMounted(() => {
 function start_new_task(): void {
   selected_task_id.value = null
   composer_text.value = ''
+  composer_attachments.value = []
 }
 watch(
   () => ui.new_task_open,
@@ -293,6 +299,7 @@ async function select_task(task_id: number): Promise<void> {
 
   composer_workspace.value = task.workspace_path || ''
   composer_agent_id.value = task.agent_id
+  composer_attachments.value = task.attachments ?? []
   if (task.command_mode === 'plan' || task.command_mode === 'goal') {
     composer_mode.value = task.command_mode
   }
@@ -347,7 +354,8 @@ async function handle_submit(text: string): Promise<void> {
       input_text: text,
       input_type: 'text',
       command_mode: composer_mode.value,
-      workspace_path: composer_workspace.value
+      workspace_path: composer_workspace.value,
+      attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
     if (composer_mode.value === 'goal') {
       await task_store.executeTask(created.task_id)
@@ -394,7 +402,7 @@ async function handle_submit(text: string): Promise<void> {
             v-model:mode="composer_mode"
             v-model:text="composer_text"
             :agents="agent_options"
-            :attachments="[]"
+            v-model:attachments="composer_attachments"
             :disabled="composer_disabled"
             :submitting="submitting"
             :hint="composer_hint"
@@ -425,7 +433,7 @@ async function handle_submit(text: string): Promise<void> {
           v-model:mode="composer_mode"
           v-model:text="composer_text"
           :agents="agent_options"
-          :attachments="task_store.current_task?.attachments ?? []"
+          v-model:attachments="composer_attachments"
           :disabled="composer_disabled"
           :submitting="submitting"
           :hint="composer_hint"

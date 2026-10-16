@@ -13,7 +13,6 @@
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'

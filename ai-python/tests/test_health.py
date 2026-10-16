@@ -350,6 +350,9 @@ class TestWsEventShape:
             "progress",
             "step_description",
             "tool_used",
+            "step_type",
+            "parent_step_id",
+            "tags",
         }
 
     def test_conversation_message_fields(self) -> None:

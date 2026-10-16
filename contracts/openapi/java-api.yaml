@@ -49,7 +49,7 @@ servers:
 
 tags:
   - name: auth
-    description: 认证 —— 三类登录（密码 / 手机验证码 / 邮箱验证码）、注册、刷新 Token、改密、重置密码、绑定邮箱、注销（文档第二节）
+    description: 认证 —— 三类登录（密码 / 手机验证码 / 邮箱验证码）、注册、刷新 Token、改密、重置密码、绑定邮箱、注销（文档第二节）；设备授权码（网页端登录授权到本地）
   - name: user
     description: 用户 —— 个人资料、用户设置（播报开关、场景、音量、主题、工作区路径）（文档第三节）
   - name: apikey
@@ -78,6 +78,8 @@ tags:
     description: 工作报告 —— 结构化工作报告用户侧只读查询（M1-F 补缺；写入侧为回调 /api/v1/callback/reports）
   - name: callback
     description: 内部回调 —— Python -> Java 回调统一入口，挂载于 /api/v1/callback/**，由 X-Internal-Key 鉴权（文档第十五节、ADR R1）
+  - name: files
+    description: 文件 —— 用户上传任务附件（multipart/form-data）；落盘到本地可配置目录并登记 uploaded_files 表，返回服务端绝对路径供任务 attachments(type=file) 引用
 
 security:
   - bearerAuth: []
@@ -302,6 +304,108 @@ paths:
               schema:
                 # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
                 $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/auth/device/code:
+    post:
+      operationId: authDeviceCode
+      tags:
+        - auth
+      summary: 申请设备授权码（网页登录授权到本地）
+      description: |
+        本地客户端发起「网页端登录、授权同步到本地」的设备码流程（参考 RFC 8628）。
+        本接口免登录；返回 device_code（客户端轮询用，保密）与 user_code（人读短码）。
+        客户端展示 user_code 并引导用户在网页端登录后确认授权。
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceCodeRequest'
+      responses:
+        '200':
+          description: 申请成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCodeResponse'
+
+  /api/v1/auth/device/approve:
+    post:
+      operationId: authDeviceApprove
+      tags:
+        - auth
+      summary: 网页端确认设备授权（需已登录）
+      description: |
+        网页端用户在完成登录后，凭当前 Token 提交 user_code，将该设备与本账号绑定授权。
+        请求头需携带网页端登录得到的有效 Token。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceApproveRequest'
+      responses:
+        '200':
+          description: 授权成功
+          content:
+            application/json:
+              schema:
+                # 成功仅返回 {code, message}，不含 data（与既有 Void 接口一致）。
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 授权码不存在或已过期（业务码 40401）
+
+  /api/v1/auth/device/info:
+    get:
+      operationId: authDeviceInfo
+      tags:
+        - auth
+      summary: 查询设备授权码状态（网页端展示用）
+      description: |
+        网页端在确认页展示当前 user_code 对应的设备信息与状态。本接口免登录。
+      security: []
+      parameters:
+        - name: user_code
+          in: query
+          required: true
+          description: 人读短码
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceInfoResponse'
+
+  /api/v1/auth/device/token:
+    post:
+      operationId: authDeviceToken
+      tags:
+        - auth
+      summary: 本地客户端轮询领取授权 Token
+      description: |
+        本地客户端按 interval 轮询此接口，以 device_code 换取登录 Token。
+        未授权时返回 data.status=pending；授权后返回 data.status=approved 且携带 Token；
+        过期返回 expired；拒绝返回 denied。本接口免登录。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceTokenRequest'
+      responses:
+        '200':
+          description: 查询成功（是否已授权由 data.status 区分）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceTokenResponse'
 
   # ===========================================================================
   # 三、用户设置接口（tag: user）
@@ -2649,6 +2753,46 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
 
+  # ===========================================================================
+  # 十七、文件上传接口（tag: files）
+  # ===========================================================================
+  /api/v1/files/upload:
+    post:
+      operationId: fileUpload
+      tags:
+        - files
+      summary: 上传任务附件文件
+      description: |
+        用户在工作台「+ 添加文件」时上传附件（multipart/form-data，字段名 file）。
+        文件落盘到本地服务端（目录由 verbot.file.upload-dir 配置，默认 ${user.home}/verbot/uploads/{user_id}/），
+        并登记 uploaded_files 表；返回服务端**绝对路径**，供创建任务时以
+        attachments(type=file, path=file_path) 引用。需登录（Bearer）。
+        单文件大小上限由 spring.servlet.multipart.max-file-size 控制（默认 50MB），超出返回 40001。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 待上传的文件
+      responses:
+        '200':
+          description: 上传成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileUploadResponse'
+        '400':
+          description: 文件为空或超出大小限制（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3996,6 +4140,23 @@ components:
           type: string
           description: 父任务派发后状态（如 executing）
 
+    StepTag:
+      type: object
+      description: |
+        步骤标签（思考链可视化用；文件/来源）。P2.7 引入，对齐
+        thinking-chain-spec §4.2（TS/⚛️/🌐 等 pill）。
+      properties:
+        icon:
+          type: string
+          description: 前缀图标编码（ts/react/web 等）
+        label:
+          type: string
+          description: 标签文本
+        color:
+          type: string
+          nullable: true
+          description: 可选自定义颜色
+
     TaskStep:
       type: object
       description: 任务步骤（文档 7.8 响应示例 steps 项）
@@ -4007,12 +4168,26 @@ components:
         step_order:
           type: integer
           description: 步骤顺序
+        parent_step_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父步骤 ID（分层/嵌套；NULL 为顶层。P2.7）
         description:
           type: string
           description: 步骤描述
+        step_type:
+          type: string
+          description: 步骤类型（search/action/subaction/deadend/running/finish。P2.7）
         tool_used:
           type: string
           description: 使用的工具/Skill 编码
+        tags:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/StepTag'
+          description: 步骤标签（文件/来源，用于思考链可视化。P2.7）
         status:
           type: string
           description: 步骤状态
@@ -4634,13 +4809,37 @@ components:
         step_order:
           type: integer
           description: 步骤序号（从 1 开始）
+        parent_step_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父步骤 ID（分层/嵌套；NULL 为顶层。P2.7）
         description:
           type: string
           description: 步骤描述（Agent 规划生成）
+        step_type:
+          type: string
+          nullable: true
+          enum:
+            - search
+            - action
+            - subaction
+            - deadend
+            - running
+            - finish
+          description: |
+            步骤类型（对齐 thinking-chain-spec §12.2）。P2.7 引入；
+            缺省时 Java 按 action 落库。
         tool_used:
           type: string
           nullable: true
           description: 使用的工具（如 file_search/web_search/shell_exec）
+        tags:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/StepTag'
+          description: 步骤标签（文件/来源，用于思考链可视化。P2.7）
         input_params:
           type: object
           nullable: true
@@ -4973,3 +5172,180 @@ components:
         is_estimated:
           type: boolean
           description: 是否为估算值（模型未提供 usage 时必须为 true）
+
+    # =========================================================================
+    # 设备授权（网页端登录授权到本地，RFC 8628 设备码流）— P2.5 新增
+    # =========================================================================
+    DeviceCodeRequest:
+      type: object
+      description: 申请设备授权码请求体（可空）
+      properties:
+        client_name:
+          type: string
+          description: 客户端名称（展示在网页端确认页，可选）
+
+    DeviceCodeData:
+      type: object
+      description: 设备授权码响应 data
+      required:
+        - device_code
+        - user_code
+        - verification_uri
+        - verification_uri_complete
+        - expires_in
+        - interval
+      properties:
+        device_code:
+          type: string
+          description: 设备码（长随机串，本地客户端轮询用，保密，不得展示给用户）
+        user_code:
+          type: string
+          description: 用户码（人读短码，形如 ABCD-EFGH，展示给用户）
+        verification_uri:
+          type: string
+          description: 网页端授权地址（用户在此登录并确认授权）
+        verification_uri_complete:
+          type: string
+          description: 携带 user_code 的完整授权地址（可直接打开）
+        expires_in:
+          type: integer
+          description: 设备码有效期（秒），示例 600
+        interval:
+          type: integer
+          description: 客户端轮询间隔（秒），示例 5
+
+    DeviceCodeResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DeviceCodeData'
+
+    DeviceApproveRequest:
+      type: object
+      description: 网页端确认设备授权请求体
+      required:
+        - user_code
+      properties:
+        user_code:
+          type: string
+          description: 用户码（网页端展示的短码）
+
+    DeviceInfoData:
+      type: object
+      description: 设备授权码状态响应 data（网页端展示用）
+      required:
+        - user_code
+        - status
+      properties:
+        user_code:
+          type: string
+          description: 用户码
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - expired
+          description: 授权状态
+        client_name:
+          type: string
+          nullable: true
+          description: 客户端名称（可选）
+        expires_in:
+          type: integer
+          description: 剩余有效期（秒）
+
+    DeviceInfoResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DeviceInfoData'
+
+    DeviceTokenRequest:
+      type: object
+      description: 本地客户端轮询领取 Token 请求体
+      required:
+        - device_code
+      properties:
+        device_code:
+          type: string
+          description: 申请设备码时返回的 device_code
+
+    DeviceTokenData:
+      type: object
+      description: 设备授权轮询响应 data
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - expired
+          description: 授权状态；approved 时携带 token 等字段
+        token:
+          type: string
+          nullable: true
+          description: JWT Token（status=approved 时存在）
+        user_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 用户 ID（status=approved 时存在）
+        username:
+          type: string
+          nullable: true
+          description: 账号（status=approved 时存在）
+        expires_in:
+          type: integer
+          nullable: true
+          description: Token 有效期（秒，status=approved 时存在）
+
+    DeviceTokenResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DeviceTokenData'
+
+    # ---------------------------------------------------------------------
+    # 文件上传（tag: files）
+    # ---------------------------------------------------------------------
+    FileUploadData:
+      type: object
+      description: 文件上传结果
+      properties:
+        file_id:
+          type: integer
+          format: int64
+          description: 上传文件ID（uploaded_files.id）
+        file_name:
+          type: string
+          description: 原始文件名（展示用）
+        file_path:
+          type: string
+          description: 服务端绝对路径（供 attachments(type=file).path 引用）
+        file_size:
+          type: integer
+          format: int64
+          description: 文件大小（字节）
+        mime_type:
+          type: string
+          nullable: true
+          description: MIME 类型
+
+    FileUploadResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/FileUploadData'

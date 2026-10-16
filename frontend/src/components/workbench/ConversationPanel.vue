@@ -7,11 +7,15 @@
  * 参考实现：fronted_example/src/views/WorkbenchView.vue（布局与视觉权威）
  * 数据来源：全部由父级传入（真实接口 + WS 增量），本组件不取数、不造数。
  */
+import { computed } from 'vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { format_time_hm } from '@/utils/format'
 import ToolCallCard from './ToolCallCard.vue'
+import ThinkingChain from './ThinkingChain.vue'
+import { buildThinkingChain } from './thinkingChainMapper'
 import type { WorkbenchMessage, WorkbenchStep, WorkbenchTaskHeader } from './types'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** 任务头（null 表示当前无选中任务） */
     header?: WorkbenchTaskHeader | null
@@ -37,23 +41,13 @@ withDefaults(
   }
 )
 
+/** 执行步骤 → 思考链视图（真实 TaskDetail.steps，含分层/类型/标签；P2.7） */
+const thinking = computed(() => buildThinkingChain(props.steps))
+
 /** 命令模式中文标签（契约枚举 plan / goal） */
 const MODE_LABEL: Record<string, string> = {
   plan: '计划优先',
   goal: '自主完成'
-}
-
-/** 时间格式化：仅展示 HH:mm，避免伪造日期 */
-function time_of(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
-
-/** 该步骤是否为当前实时步骤（决定是否显示进度条） */
-function step_progress(step_order: number, live_order: number | null, progress: number | null): number | null {
-  if (live_order == null || progress == null) return null
-  return step_order === live_order ? progress : null
 }
 </script>
 
@@ -89,14 +83,14 @@ function step_progress(step_order: number, live_order: number | null, progress: 
 
       <template v-for="m in messages" :key="m.id">
         <div v-if="m.role === 'user'" class="msg user">
-          <div class="msg__head mono">你 <span class="msg__time">{{ time_of(m.created_at) }}</span></div>
+          <div class="msg__head mono">你 <span class="msg__time">{{ format_time_hm(m.created_at) }}</span></div>
           <div class="msg__bubble">{{ m.content }}</div>
         </div>
 
         <div v-else-if="m.role === 'tool'" class="msg agent">
           <div class="msg__head mono">
             <span class="agent-badge">A</span> 工具
-            <span class="msg__time">{{ time_of(m.created_at) }}</span>
+            <span class="msg__time">{{ format_time_hm(m.created_at) }}</span>
           </div>
           <ToolCallCard :tool="String(m.metadata?.tool_name || 'tool')" :target="m.content" status="done" />
         </div>
@@ -104,30 +98,19 @@ function step_progress(step_order: number, live_order: number | null, progress: 
         <div v-else class="msg agent">
           <div class="msg__head mono">
             <span class="agent-badge">A</span> Agent
-            <span class="msg__time">{{ time_of(m.created_at) }}</span>
+            <span class="msg__time">{{ format_time_hm(m.created_at) }}</span>
           </div>
           <div class="msg__text">{{ m.content }}</div>
         </div>
       </template>
 
-      <!-- 执行步骤（真实：TaskDetail.steps）；有 tool_used 的渲染为工具调用卡 -->
-      <div v-if="header && steps.length" class="steps">
-        <div class="steps__title">执行步骤</div>
-        <template v-for="s in steps" :key="s.id">
-          <ToolCallCard
-            v-if="s.tool_used"
-            :tool="s.tool_used"
-            :target="s.description"
-            :status="s.status"
-            :duration_ms="s.duration_ms"
-            :progress="step_progress(s.step_order, live_step_order, live_progress)"
-          />
-          <div v-else class="step-line mono">
-            <span class="step-line__no">{{ s.step_order }}</span>
-            <span class="step-line__desc">{{ s.description }}</span>
-            <span class="step-line__st">{{ s.status }}</span>
-          </div>
-        </template>
+      <!-- 执行步骤（真实：TaskDetail.steps）→ 思考链时间线（分层/类型/标签；P2.7） -->
+      <div v-if="header && thinking.steps.length" class="steps">
+        <ThinkingChain
+          :steps="thinking.steps"
+          :is_thinking="thinking.is_thinking"
+          :duration="thinking.duration"
+        />
       </div>
 
       <div v-else-if="header" class="steps__empty mono">
@@ -227,7 +210,7 @@ function step_progress(step_order: number, live_order: number | null, progress: 
   height: 18px;
   border-radius: 5px;
   background: var(--accent);
-  color: #fff;
+  color: var(--text-inverse);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -254,37 +237,8 @@ function step_progress(step_order: number, live_order: number | null, progress: 
   flex-direction: column;
   gap: 10px;
 }
-.steps__title {
-  font-size: 12px;
-  color: var(--text-3);
-}
 .steps__empty {
   font-size: 12px;
-  color: var(--text-3);
-}
-.step-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--text-2);
-  padding: 6px 2px;
-}
-.step-line__no {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-3);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.step-line__desc {
-  flex: 1;
-}
-.step-line__st {
   color: var(--text-3);
 }
 </style>

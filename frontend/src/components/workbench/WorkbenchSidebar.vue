@@ -9,6 +9,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
+import { bar_width } from '@/utils/format'
 import type { WorkbenchBackgroundTask, WorkbenchConversationItem } from './types'
 
 defineProps<{
@@ -44,13 +45,6 @@ const active_nav = computed(() => navs.find((n) => route.path.startsWith(n.to))?
 
 function go(path: string): void {
   void router.push(path)
-}
-
-/** 进度条宽度（越界裁剪，避免异常值溢出） */
-function bar_width(progress: number): string {
-  const value = Number(progress)
-  const safe = Number.isNaN(value) ? 0 : Math.min(100, Math.max(0, Math.round(value)))
-  return `${safe}%`
 }
 </script>
 

@@ -22,6 +22,11 @@ export interface Attachment {
   type: string
   path?: string | null
   id?: number | null
+  /**
+   * 前端展示用文件名（由上传接口 file_name 回填，非契约字段）。
+   * 后端 Attachment 仅解析 type/path/id，忽略未知字段（fail-on-unknown-properties=false）。
+   */
+  name?: string | null
 }
 
 /** POST /api/v1/tasks 请求体 */
@@ -41,12 +46,26 @@ export interface TaskCreateData {
   created_at: string
 }
 
+/** 步骤标签（文件/来源，思考链可视化；java-api.yaml#StepTag，P2.7） */
+export interface TaskStepTag {
+  /** 前缀图标编码：ts / react / web 等 */
+  icon: string
+  label: string
+  color?: string | null
+}
+
 /** 任务步骤（文档 7.8 steps 项） */
 export interface TaskStep {
   id: number
   step_order: number
+  /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7） */
+  parent_step_id?: number | null
   description: string
+  /** 步骤类型：search/action/subaction/deadend/running/finish（P2.7） */
+  step_type?: string | null
   tool_used: string
+  /** 步骤标签（文件/来源，思考链可视化；P2.7） */
+  tags?: TaskStepTag[] | null
   status: string
   duration_ms: number
 }

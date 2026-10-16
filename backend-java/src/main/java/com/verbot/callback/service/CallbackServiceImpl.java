@@ -85,6 +85,28 @@ public class CallbackServiceImpl implements CallbackService {
     private static final Set<String> STEP_STATUSES = Set.of(
             "pending", "executing", "done", "error", "skipped");
 
+    /** task_steps 表允许的步骤类型（schema.sql / java-api.yaml#CallbackTaskStepRequest：P2.7）。 */
+    private static final Set<String> STEP_TYPES = Set.of(
+            "search", "action", "subaction", "deadend", "running", "finish");
+
+    /** 步骤类型缺省值（P2.7：契约 step_type 缺省时按 action 落库）。 */
+    private static final String STEP_TYPE_DEFAULT = "action";
+
+    /** 任务终态（进入后不再变更）：用于收口未闭合步骤与兜底 completed_at。 */
+    private static final Set<String> TERMINAL_TASK_STATUSES = Set.of("done", "error", "cancelled");
+
+    /** 未闭合步骤状态（进入终态时一并收口）。 */
+    private static final Set<String> OPEN_STEP_STATUSES = Set.of("pending", "executing");
+
+    /** 终态任务映射到的步骤收口状态：error→error，cancelled→skipped，其余→done。 */
+    private static String terminalStepStatus(String taskStatus) {
+        return switch (taskStatus) {
+            case "error" -> "error";
+            case "cancelled" -> "skipped";
+            default -> "done";
+        };
+    }
+
     /** agent_messages 表允许的通信状态（schema.sql §8.3 列注释）。 */
     private static final Set<String> MESSAGE_STATUSES = Set.of(
             "pending", "approved", "rejected", "forwarded", "answered", "timeout", "error");
@@ -183,6 +205,10 @@ public class CallbackServiceImpl implements CallbackService {
         }
         if (request.getCompletedAt() != null) {
             update.set(Task::getCompletedAt, request.getCompletedAt());
+        } else if (TERMINAL_TASK_STATUSES.contains(status)) {
+            // 兜底：进入终态但 Python 未回传 completed_at 时，以回调到达时刻补齐，
+            // 避免 tasks.completed_at 在 done/error/cancelled 后仍为 NULL。
+            update.set(Task::getCompletedAt, now);
         }
 
         int rows = taskMapper.update(null, update);
@@ -191,6 +217,23 @@ public class CallbackServiceImpl implements CallbackService {
                     "回调任务状态落库失败：未更新任何任务（task_id=" + taskId + "）");
         }
         log.info("回调落库 tasks: task_id={} status={}", taskId, status);
+
+        // 终态收口：任务已结束，把仍处于 pending/executing 的步骤一并关闭。
+        // 背景（冒烟发现）：Java 在 execute 时建了占位步骤「任务已下发执行 / executing」，
+        // 而纯对话任务不跑工具循环 → Python 不回调 steps → 该步骤会永远卡在 executing。
+        if (TERMINAL_TASK_STATUSES.contains(status)) {
+            int closed = taskStepMapper.update(null, Wrappers.<TaskStep>lambdaUpdate()
+                    .eq(TaskStep::getTaskId, taskId)
+                    .in(TaskStep::getStatus, OPEN_STEP_STATUSES)
+                    .set(TaskStep::getStatus, terminalStepStatus(status))
+                    .set(TaskStep::getCompletedAt, now)
+                    .set(TaskStep::getUpdatedAt, now));
+            if (closed > 0) {
+                log.info("终态收口 task_steps: task_id={} 关闭 {} 个未闭合步骤 -> {}",
+                        taskId, closed, terminalStepStatus(status));
+            }
+        }
+
         markProcessed(request.getRequestId(), "task_status");
     }
 
@@ -209,6 +252,7 @@ public class CallbackServiceImpl implements CallbackService {
             throw invalid("step_order 必须为不小于 1 的整数");
         }
         String status = normalizeStatus(request.getStatus(), STEP_STATUSES, "步骤状态");
+        String stepType = resolveStepType(request.getStepType());
         requireTaskExists(taskId);
         if (skipIfDuplicate(request.getRequestId(), "task_step")) {
             return;
@@ -216,6 +260,7 @@ public class CallbackServiceImpl implements CallbackService {
 
         LocalDateTime now = LocalDateTime.now();
         String inputParamsJson = toJson(request.getInputParams());
+        String tagsJson = toJson(request.getTags());
 
         TaskStep existing = taskStepMapper.selectOne(Wrappers.<TaskStep>lambdaQuery()
                 .eq(TaskStep::getTaskId, taskId)
@@ -223,10 +268,13 @@ public class CallbackServiceImpl implements CallbackService {
                 .last("LIMIT 1"));
 
         if (existing != null) {
+            existing.setParentStepId(request.getParentStepId());
             existing.setDescription(request.getDescription());
+            existing.setStepType(stepType);
             existing.setToolUsed(request.getToolUsed());
             existing.setInputParams(inputParamsJson);
             existing.setOutputResult(request.getOutputResult());
+            existing.setTags(tagsJson);
             existing.setStatus(status);
             existing.setDurationMs(request.getDurationMs());
             existing.setStartedAt(request.getStartedAt());
@@ -237,11 +285,14 @@ public class CallbackServiceImpl implements CallbackService {
         } else {
             TaskStep step = new TaskStep();
             step.setTaskId(taskId);
+            step.setParentStepId(request.getParentStepId());
             step.setStepOrder(stepOrder);
             step.setDescription(request.getDescription());
+            step.setStepType(stepType);
             step.setToolUsed(request.getToolUsed());
             step.setInputParams(inputParamsJson);
             step.setOutputResult(request.getOutputResult());
+            step.setTags(tagsJson);
             step.setStatus(status);
             step.setDurationMs(request.getDurationMs());
             step.setStartedAt(request.getStartedAt());
@@ -526,6 +577,14 @@ public class CallbackServiceImpl implements CallbackService {
             return MESSAGE_STATUS_DEFAULT;
         }
         return normalizeStatus(status, MESSAGE_STATUSES, "通信状态");
+    }
+
+    /** 解析步骤类型：缺省回落 {@code action}，非法取值抛参数校验失败（不写脏值）。 */
+    private String resolveStepType(String stepType) {
+        if (!StringUtils.hasText(stepType)) {
+            return STEP_TYPE_DEFAULT;
+        }
+        return normalizeStatus(stepType, STEP_TYPES, "步骤类型");
     }
 
     private boolean hasText(String value) {

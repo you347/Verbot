@@ -9,9 +9,25 @@
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import AutoImport from 'unplugin-auto-import/vite'
+import Components from 'unplugin-vue-components/vite'
+import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    // Element Plus 按需自动引入（含 v-loading 等指令）与按需样式，替代全量引入
+    AutoImport({
+      // ElMessageBox 未被 ElementPlusResolver 覆盖，显式加入自动导入
+      imports: [{ 'element-plus': ['ElMessageBox'] }],
+      resolvers: [ElementPlusResolver()],
+      dts: 'src/auto-imports.d.ts'
+    }),
+    Components({
+      resolvers: [ElementPlusResolver()],
+      dts: 'src/components.d.ts'
+    })
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url))

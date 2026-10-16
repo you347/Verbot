@@ -121,6 +121,32 @@ export const useAuthStore = defineStore('auth', () => {
     wsClient.connect()
   }
 
+  /**
+   * 设备授权登录：用户在网页端确认授权后，本地凭 device flow 领取的 Token 建立会话。
+   * 与 login 等价，仅来源不同（不经过本地密码表单）。
+   */
+  async function loginByDeviceToken(data: {
+    token: string
+    user_id: number
+    username: string
+    expires_in?: number
+  }): Promise<void> {
+    applyToken(data.token)
+    applyProfile({
+      user_id: data.user_id,
+      username: data.username,
+      token: data.token,
+      expires_in: data.expires_in ?? 7200
+    })
+    wsClient.connect()
+    try {
+      await fetchProfile()
+      await fetchSettings()
+    } catch {
+      // 资料/设置拉取失败不阻断登录，后续页面会自行重试
+    }
+  }
+
   /** 刷新 JWT */
   async function refresh(): Promise<void> {
     const data = await authApi.refreshToken()
@@ -220,6 +246,7 @@ export const useAuthStore = defineStore('auth', () => {
     checkPhone,
     register,
     login,
+    loginByDeviceToken,
     refresh,
     changePassword,
     resetPassword,

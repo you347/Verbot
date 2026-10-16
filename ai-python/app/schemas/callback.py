@@ -45,6 +45,21 @@ TaskStatusValue = Literal[
 ]
 #: 任务步骤状态枚举 —— java-api.yaml#CallbackTaskStepRequest.status
 TaskStepStatusValue = Literal["pending", "executing", "done", "error", "skipped"]
+#: 任务步骤类型枚举 —— java-api.yaml#CallbackTaskStepRequest.step_type（P2.7，对齐 thinking-chain-spec §12.2）
+TaskStepTypeValue = Literal["search", "action", "subaction", "deadend", "running", "finish"]
+
+
+class StepTag(BaseModel):
+    """步骤标签 —— java-api.yaml#StepTag（思考链可视化，P2.7，对齐 thinking-chain-spec §4.2）。
+
+    ``icon`` 为前缀图标编码（ts/react/web 等），``label`` 为标签文本，``color`` 可选。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    icon: str = Field(description="前缀图标编码（ts/react/web 等）")
+    label: str = Field(description="标签文本")
+    color: Optional[str] = Field(default=None, description="可选自定义颜色")
 
 
 class CallbackConversationRequest(BaseModel):
@@ -138,9 +153,12 @@ class CallbackTaskStepRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     step_order: int = Field(description="步骤序号（从 1 开始）")
+    parent_step_id: Optional[int] = Field(default=None, description="父步骤 ID（分层/嵌套；NULL 为顶层，P2.7）")
     description: str = Field(description="步骤描述（Agent 规划生成）")
+    step_type: Optional[TaskStepTypeValue] = Field(default=None, description="步骤类型（P2.7；缺省 Java 按 action 落库）")
     status: TaskStepStatusValue = Field(description="步骤状态")
     tool_used: Optional[str] = Field(default=None, description="使用的工具（file_search/web_search/shell_exec 等）")
+    tags: Optional[list[StepTag]] = Field(default=None, description="步骤标签（文件/来源，思考链可视化，P2.7）")
     input_params: Optional[dict[str, Any]] = Field(default=None, description="工具输入参数")
     output_result: Optional[str] = Field(default=None, description="执行结果")
     duration_ms: Optional[int] = Field(default=None, description="执行耗时（毫秒）")
@@ -250,6 +268,8 @@ __all__ = [
     "CallbackUsageRequest",
     "MemoryCategory",
     "NotificationCallbackType",
+    "StepTag",
     "TaskStatusValue",
     "TaskStepStatusValue",
+    "TaskStepTypeValue",
 ]

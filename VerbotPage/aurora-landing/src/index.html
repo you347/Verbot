@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aurora — 把琐碎交给 AI，把创造留给你</title>
+<meta name="description" content="Aurora 把任务、文档、审批和数据收进一个工作台，让 AI 处理重复劳动。" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+<script>
+  document.documentElement.className += ' js';
+  try{
+    var t = localStorage.getItem('aurora-theme');
+    if (t) document.documentElement.setAttribute('data-theme', t);
+  }catch(e){}
+</script>
+</head>
+<body>
+
+<!-- ===== chrome ===== -->
+<div class="cur-ring" id="curRing"><b id="curLabel">click</b></div>
+<div class="cur-dot" id="curDot"></div>
+<div class="grain" aria-hidden="true"></div>
+<div class="progress" id="progress" aria-hidden="true"></div>
+
+<nav class="dots" id="dots" aria-label="章节导航"></nav>
+
+<!-- ===== preloader ===== -->
+<div class="pre" id="pre">
+  <div class="pre-panel top"></div>
+  <div class="pre-panel bot"></div>
+  <div class="pre-inner">
+    <span class="pre-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v18M3 12h18" opacity=".3"/>
+        <path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+      </svg>
+    </span>
+    <div class="pre-count" id="preCount">0<span>%</span></div>
+    <div class="pre-bar"><i id="preBar"></i></div>
+    <div class="pre-label">Aurora · 正在装载工作台</div>
+  </div>
+</div>
+
+<!-- ===== nav ===== -->
+<header class="nav" id="nav">
+  <a class="brand" href="#hero" data-cursor="回到顶部">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v18M3 12h18" opacity=".3"/>
+        <path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+      </svg>
+    </span>
+    <span class="brand-name">Aurora<small>Workspace</small></span>
+  </a>
+
+  <div class="nav-links">
+    <a href="#capabilities">能力</a>
+    <a href="#features">特性</a>
+    <a href="#workflow">工作流</a>
+    <a href="#voices">客户</a>
+  </div>
+
+  <div class="nav-right">
+    <button class="icon-btn sound-btn" id="soundBtn" type="button" aria-label="切换音效" data-cursor="音效">
+      <span class="eq"><i></i><i></i><i></i><i></i></span>
+    </button>
+    <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-label="切换主题" data-cursor="主题">
+      <span class="ring"></span><span class="dot"></span>
+    </button>
+    <button class="btn btn-ghost btn-sm" data-auth="login" data-cursor="登录">登录</button>
+    <button class="btn btn-primary btn-sm" data-auth="register" data-cursor="免费开始">免费开始</button>
+  </div>
+</header>
+
+<main>
+  <!-- ================= HERO ================= -->
+  <section class="hero" id="hero">
+    <div class="hero-bg">
+      <div class="mesh"></div>
+      <div class="grid"></div>
+      <div class="ring-deco"></div>
+      <div class="ring-deco"></div>
+      <div class="ring-deco"></div>
+    </div>
+
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <span class="eyebrow" data-hero="1"><span class="dot"></span>Aurora 3.0 · AI 协作工作台</span>
+
+        <h1 class="hero-title" id="heroTitle">
+          <span class="line">把琐碎交给 AI</span>
+          <span class="line">把<em>创造</em>留给你</span>
+        </h1>
+
+        <p class="hero-sub" data-hero="2">Aurora 把任务、文档、审批与数据收进同一个工作台。AI 接手重复劳动，你只处理真正需要判断的部分。</p>
+
+        <div class="hero-cta" data-hero="3">
+          <button class="btn btn-primary btn-lg" data-auth="register" data-cursor="免费开始">
+            免费开始使用
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-lg" id="demoBtn" data-cursor="播放演示">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
+            观看 90 秒演示
+          </button>
+        </div>
+
+        <div class="hero-meta" data-hero="4">
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>无需信用卡</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>5 分钟上手</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>SOC 2 · 数据不出境</div>
+        </div>
+      </div>
+
+      <div class="device" id="device" data-hero="5">
+        <div class="device-inner" id="deviceInner">
+          <div class="device-bar">
+            <span class="d"></span><span class="d"></span><span class="d"></span>
+            <span class="url">aurora.app / workspace / inbox</span>
+          </div>
+          <div class="device-body">
+            <div class="device-side">
+              <i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="device-main" id="deviceMain">
+              <div class="device-msg user">
+                <span class="av" style="background:linear-gradient(140deg,#94a3b8,#64748b)"></span>
+                <span class="bub">帮我把本周 128 封客户邮件按优先级整理一下</span>
+              </div>
+              <div class="device-msg ai">
+                <span class="av"></span>
+                <span class="bub"><span id="aiText"></span><span class="caret"></span></span>
+              </div>
+              <div class="device-eq" id="deviceEq"></div>
+            </div>
+          </div>
+        </div>
+        <div class="device-badge b1" data-float="1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7z"/></svg>
+          AI 已处理 128 条
+        </div>
+        <div class="device-badge b2" data-float="-1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+          每周节省 6.4 小时
+        </div>
+      </div>
+    </div>
+
+    <div class="scroll-hint">
+      <span class="orb"><i></i></span>
+      scroll
+    </div>
+  </section>
+
+  <!-- ================= LOGOS / MARQUEE ================= -->
+  <section class="mq-sec" id="logos">
+    <div class="wrap"><p class="mq-label">被 12,800+ 团队每天使用</p></div>
+    <div class="mq" data-mq="1" data-speed="46">
+      <div class="mq-inner">
+        <span class="mq-item"><span></span>Northwind</span><span class="mq-item"><span></span>Lumen Labs</span>
+        <span class="mq-item"><span></span>Vertex</span><span class="mq-item"><span></span>Kite &amp; Co</span>
+        <span class="mq-item"><span></span>Orbital</span><span class="mq-item"><span></span>Pinewood</span>
+        <span class="mq-item"><span></span>Helios</span><span class="mq-item"><span></span>Mono Studio</span>
+      </div>
+    </div>
+    <div class="mq" data-mq="-1" data-speed="34">
+      <div class="mq-inner">
+        <span class="mq-item"><span></span>端到端加密</span><span class="mq-item"><span></span>实时协同</span>
+        <span class="mq-item"><span></span>权限审计</span><span class="mq-item"><span></span>版本历史</span>
+        <span class="mq-item"><span></span>开放 API</span><span class="mq-item"><span></span>私有化部署</span>
+        <span class="mq-item"><span></span>SOC 2 Type II</span><span class="mq-item"><span></span>99.98% SLA</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= CAPABILITIES (horizontal) ================= -->
+  <section class="hsec" id="capabilities">
+    <div class="h-head">
+      <div class="sec-head">
+        <span class="sec-idx rv">( 01 ) — 核心能力</span>
+        <h2 class="sec-title rv rv-d1">三件事，<em>一次做完</em></h2>
+      </div>
+      <span class="sec-idx rv rv-d2" style="opacity:.7">横向滚动 →</span>
+    </div>
+
+    <div class="hsec-viewport" id="hViewport">
+      <div class="h-track" id="hTrack">
+        <article class="hcard">
+          <span class="glow"></span>
+          <span class="num">( 01 / 03 )</span>
+          <div class="viz">
+            <div class="viz-bars">
+              <i style="animation-delay:0s"></i><i style="animation-delay:.15s"></i><i style="animation-delay:.3s"></i>
+              <i style="animation-delay:.45s"></i><i style="animation-delay:.6s"></i><i style="animation-delay:.75s"></i>
+              <i style="animation-delay:.9s"></i><i style="animation-delay:1.05s"></i><i style="animation-delay:1.2s"></i>
+              <i style="animation-delay:1.35s"></i><i style="animation-delay:1.5s"></i><i style="animation-delay:1.65s"></i>
+            </div>
+          </div>
+          <h3>AI 任务编排</h3>
+          <p>用一句话描述目标，Aurora 自动拆解成任务、指派负责人、跟踪进度，并在阻塞时提醒你。</p>
+          <div class="tags"><span>自然语言</span><span>自动拆解</span><span>依赖识别</span></div>
+        </article>
+
+        <article class="hcard">
+          <span class="glow"></span>
+          <span class="num">( 02 / 03 )</span>
+          <div class="viz">
+            <div class="viz-orbit"><div class="o"><span></span><span></span><span></span><b></b></div></div>
+          </div>
+          <h3>实时协同空间</h3>
+          <p>文档、白板、任务表在同一处。多人光标实时可见，历史版本可回溯到任意一秒。</p>
+          <div class="tags"><span>多人光标</span><span>秒级同步</span><span>版本回溯</span></div>
+        </article>
+
+        <article class="hcard">
+          <span class="glow"></span>
+          <span class="num">( 03 / 03 )</span>
+          <div class="viz">
+            <div class="viz-dots" id="vizDots"></div>
+          </div>
+          <h3>数据洞察</h3>
+          <p>把散落在各处的指标收进一块看板，异常自动标注，周报自动生成并推送。</p>
+          <div class="tags"><span>实时看板</span><span>异常检测</span><span>自动周报</span></div>
+        </article>
+      </div>
+    </div>
+
+    <div class="h-progress"><i id="hProgress"></i></div>
+  </section>
+
+  <!-- ================= MANIFESTO ================= -->
+  <section class="manifesto" id="manifesto">
+    <div class="wrap">
+      <p id="manifestoText">大多数团队并不缺工具，缺的是<em class="acc-src">注意力</em>。当通知、表格和会议把一天切成碎片，真正重要的判断就被挤到了最后。Aurora 把这些碎片收拢起来，让 AI 处理可以被规则描述的部分，把需要人来决定的部分留出完整的时间。</p>
+    </div>
+  </section>
+
+  <!-- ================= STATS ================= -->
+  <section class="stats" id="stats">
+    <div class="wrap stats-grid">
+      <div class="stat rv">
+        <div class="val"><span data-count="12800" data-suffix="">0</span><span>+</span></div>
+        <div class="k">活跃团队正在使用</div>
+        <div class="line"><i data-line="88"></i></div>
+      </div>
+      <div class="stat rv rv-d1">
+        <div class="val"><span data-count="2.4" data-suffix="M" data-dec="1">0</span></div>
+        <div class="k">每日被处理的任务</div>
+        <div class="line"><i data-line="72"></i></div>
+      </div>
+      <div class="stat rv rv-d2">
+        <div class="val"><span data-count="68" data-suffix="">0</span><span>%</span></div>
+        <div class="k">重复工作被自动化</div>
+        <div class="line"><i data-line="68"></i></div>
+      </div>
+      <div class="stat rv rv-d3">
+        <div class="val"><span data-count="99.98" data-suffix="" data-dec="2">0</span><span>%</span></div>
+        <div class="k">过去 12 个月可用性</div>
+        <div class="line"><i data-line="99"></i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= BENTO ================= -->
+  <section class="bento-sec" id="features">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="sec-idx rv">( 02 ) — 产品特性</span>
+        <h2 class="sec-title rv rv-d1">一个工作台，<em>装下整条链路</em></h2>
+        <p class="sec-desc rv rv-d2">从收到需求到交付上线，中间那些琐碎的搬运、对齐和记录，交给 Aurora。</p>
+      </div>
+
+      <div class="bento">
+        <div class="bcard w3 tall rv" data-tilt>
+          <span class="spot"></span>
+          <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v12H3z"/><path d="m3 7 9 6 9-6"/></svg></span>
+          <h4>智能收件箱</h4>
+          <p>邮件、IM、工单汇成一条流，AI 自动分类、摘要、指派，并识别出真正需要你亲自回复的那几封。</p>
+          <div class="demo">
+            <div class="demo-type" id="inboxDemo"><span class="caret"></span></div>
+          </div>
+        </div>
+
+        <div class="bcard w3 rv rv-d1" data-tilt>
+          <span class="spot"></span>
+          <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><circle cx="17" cy="10" r="2.6"/><path d="M3 20a6 6 0 0 1 12 0M15 20a5 5 0 0 1 6-4.9"/></svg></span>
+          <h4>多人实时协同</h4>
+          <p>光标、选区、评论实时同步，延迟低于 60ms。</p>
+          <div class="demo">
+            <div class="demo-stack">
+              <div class="row"><i></i>林可 正在编辑 · 第 3 段</div>
+              <div class="row"><i></i>陈舟 添加了评论</div>
+              <div class="row"><i></i>AI 已合并冲突</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bcard w3 rv rv-d2" data-tilt>
+          <span class="spot"></span>
+          <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6M12 15v6M3 12h6M15 12h6"/><circle cx="12" cy="12" r="3"/></svg></span>
+          <h4>自动化规则</h4>
+          <p>用自然语言写规则，Aurora 编译成可审计的执行流程。</p>
+          <div class="demo">
+            <div class="demo-keys">
+              <span>当</span><span>工单.优先级 = 高</span><span>则</span><span>通知值班人</span>
+              <span>并</span><span>写入日报</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="bcard w2 rv rv-d3" data-tilt>
+          <span class="spot"></span>
+          <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-5 3 3 5-7"/></svg></span>
+          <h4>指标看板</h4>
+          <p>异常自动标注，无需手动拉数。</p>
+          <div class="demo">
+            <div class="demo-dial">
+              <span class="ring"><b>72%</b></span>
+              <small>本周自动化覆盖率<br />环比 +12%</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="bcard w2 rv rv-d4" data-tilt>
+          <span class="spot"></span>
+          <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.4"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+          <h4>权限与审计</h4>
+          <p>细粒度权限、完整操作日志，随时导出。</p>
+          <div class="demo">
+            <div class="demo-keys"><span>SOC 2</span><span>SSO</span><span>SCIM</span><span>审计日志</span></div>
+          </div>
+        </div>
+
+        <div class="bcard w2 rv rv-d5" data-tilt>
+          <span class="spot"></span>
+          <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M9 21H5a2 2 0 0 1-2-2v-4M15 21h4a2 2 0 0 0 2-2v-4"/></svg></span>
+          <h4>开放集成</h4>
+          <p>120+ 现成连接器，或用自己的 API。</p>
+          <div class="demo">
+            <div class="demo-keys"><span>Slack</span><span>Notion</span><span>GitHub</span><span>Figma</span><span>+116</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= WORKFLOW (sticky) ================= -->
+  <section class="flow" id="workflow" style="height:320vh">
+    <div class="flow-sticky">
+      <div class="wrap flow-grid">
+        <div>
+          <span class="sec-idx" style="display:block;margin-bottom:16px">( 03 ) — 工作流</span>
+          <div class="flow-steps" id="flowSteps">
+            <div class="fstep is-on" data-step="0">
+              <span class="n"><i></i>STEP 01</span>
+              <h4>接入你的工具</h4>
+              <p>用现成连接器把 Slack、Notion、GitHub 接进来，五分钟完成，不动现有数据。</p>
+            </div>
+            <div class="fstep" data-step="1">
+              <span class="n"><i></i>STEP 02</span>
+              <h4>描述你的规则</h4>
+              <p>用自然语言写下「什么情况下该做什么」，Aurora 编译成可审计的自动化流程。</p>
+            </div>
+            <div class="fstep" data-step="2">
+              <span class="n"><i></i>STEP 03</span>
+              <h4>看着它自己跑</h4>
+              <p>每次执行都有记录、可回滚、可观测。你只需要在真正需要判断时被叫醒。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="flow-visual">
+          <div class="fpanel is-on" data-panel="0">
+            <div class="fhead"><b>连接器</b><span>已连接 6</span></div>
+            <div class="fbody">
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">已连接</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">已连接</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">同步中</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">已连接</span></div>
+            </div>
+          </div>
+
+          <div class="fpanel" data-panel="1">
+            <div class="fhead"><b>规则编辑器</b><span>已启用</span></div>
+            <div class="fbody">
+              <div class="demo-type" style="font-size:12.5px;line-height:2">
+                <span class="grad-text">当</span> 工单.优先级 = 高 <span class="grad-text">且</span> 客户.等级 = VIP<br />
+                <span class="grad-text">则</span> 通知 值班人 <span class="grad-text">并</span> 创建 跟进任务<br />
+                <span class="grad-text">否则</span> 加入 每日摘要
+              </div>
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">校验通过</span></div>
+            </div>
+          </div>
+
+          <div class="fpanel" data-panel="2">
+            <div class="fhead"><b>执行记录</b><span>近 24 小时</span></div>
+            <div class="fbody">
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">1,284 次</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">0 失败</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i></i><i></i></span><span class="st">省 6.4h</span></div>
+              <div class="device-eq" style="height:30px">
+                <i style="animation-delay:0s"></i><i style="animation-delay:.1s"></i><i style="animation-delay:.2s"></i>
+                <i style="animation-delay:.3s"></i><i style="animation-delay:.4s"></i><i style="animation-delay:.5s"></i>
+                <i style="animation-delay:.6s"></i><i style="animation-delay:.7s"></i><i style="animation-delay:.8s"></i>
+                <i style="animation-delay:.9s"></i><i style="animation-delay:1s"></i><i style="animation-delay:1.1s"></i>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= VOICES ================= -->
+  <section class="voices" id="voices">
+    <div class="wrap" style="margin-bottom:44px">
+      <div class="sec-head">
+        <span class="sec-idx rv">( 04 ) — 客户怎么说</span>
+        <h2 class="sec-title rv rv-d1">把时间还给人，<em>不是口号</em></h2>
+      </div>
+    </div>
+
+    <div class="mq" data-mq="1" data-speed="38">
+      <div class="mq-inner" id="voiceRow1"></div>
+    </div>
+    <div class="mq" data-mq="-1" data-speed="30" style="margin-top:18px">
+      <div class="mq-inner" id="voiceRow2"></div>
+    </div>
+  </section>
+
+  <!-- ================= CTA ================= -->
+  <section class="cta" id="cta">
+    <div class="halo"></div>
+    <div class="wrap cta-inner">
+      <span class="eyebrow rv"><span class="dot"></span>14 天全功能试用</span>
+      <h2 class="rv rv-d1" id="ctaTitle">现在开始，让 AI 接手琐事</h2>
+      <p class="rv rv-d2">注册即用，无需信用卡。5 分钟接入你的第一个工具，当天就能看到第一条自动化跑起来。</p>
+      <div class="cta-row rv rv-d3">
+        <button class="btn btn-primary btn-lg" data-auth="register" data-cursor="免费开始">
+          免费开始使用
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+        <button class="btn btn-ghost btn-lg" data-auth="login" data-cursor="登录">我已有账号</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= FOOTER ================= -->
+  <footer class="foot">
+    <div class="wrap">
+      <div class="foot-grid">
+        <div>
+          <a class="brand" href="#hero">
+            <span class="brand-mark">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v18M3 12h18" opacity=".3"/>
+                <path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+              </svg>
+            </span>
+            <span class="brand-name">Aurora<small>Workspace</small></span>
+          </a>
+          <p class="sec-desc" style="margin-top:18px;font-size:13.5px;max-width:320px">把任务、文档、审批与数据收进同一个工作台。</p>
+        </div>
+        <div><h5>产品</h5><ul><li><a href="#capabilities">核心能力</a></li><li><a href="#features">特性</a></li><li><a href="#workflow">工作流</a></li><li><a href="#">更新日志</a></li></ul></div>
+        <div><h5>资源</h5><ul><li><a href="#">开发文档</a></li><li><a href="#">API 参考</a></li><li><a href="#">集成市场</a></li><li><a href="#">状态页</a></li></ul></div>
+        <div><h5>公司</h5><ul><li><a href="#">关于我们</a></li><li><a href="#">安全合规</a></li><li><a href="#">隐私政策</a></li><li><a href="#">联系我们</a></li></ul></div>
+      </div>
+      <div class="foot-word">AURORA</div>
+      <div class="foot-note">
+        <span>© 2026 Aurora Workspace. 保留所有权利。</span>
+        <span style="font-family:var(--mono);letter-spacing:1px">MADE WITH MOTION · GSAP + LENIS</span>
+      </div>
+    </div>
+  </footer>
+</main>
+
+<!-- ================= AUTH OVERLAY ================= -->
+<div class="auth" id="auth" aria-hidden="true" role="dialog" aria-modal="true">
+  <div class="auth-brand">
+    <span class="auth-blob a"></span>
+    <span class="auth-blob b"></span>
+    <div class="inner" style="display:flex;align-items:center;gap:11px">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v18M3 12h18" opacity=".3"/>
+          <path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+        </svg>
+      </span>
+      <span class="brand-name" style="color:#eafff7">Aurora<small style="color:rgba(234,255,247,.6)">Workspace</small></span>
+    </div>
+    <div class="inner">
+      <h3>让每一次登录，<br />都成为<em>愉悦的开始</em></h3>
+      <p>把复杂留给系统，把清爽交还给你。一个账号，串联你的全部项目、团队与灵感。</p>
+    </div>
+    <div class="inner" style="font-family:var(--mono);font-size:10.5px;letter-spacing:1.6px;color:rgba(234,255,247,.5)">
+      端到端加密 · 数据不出境 · SOC 2 TYPE II
+    </div>
+  </div>
+
+  <div class="auth-side">
+    <button class="auth-close" id="authClose" type="button" aria-label="关闭" data-cursor="关闭">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+
+    <div class="auth-card">
+      <h2 style="font-size:23px;font-weight:800;letter-spacing:-.4px" id="authTitle">欢迎回来</h2>
+      <p style="font-size:13.5px;color:var(--muted);margin-top:6px" id="authSub">登录你的账号，继续未完成的工作</p>
+
+      <div class="auth-tabs" data-active="login" id="authTabs">
+        <span class="auth-ind"></span>
+        <button class="auth-tab is-active" data-atab="login" data-cursor="切换">登录</button>
+        <button class="auth-tab" data-atab="register" data-cursor="切换">注册</button>
+      </div>
+
+      <div class="aviews" id="aViews">
+        <div class="aview is-in" data-aview="login">
+          <div class="stg" style="--sd:0s">
+            <div class="fld">
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+              <input id="lg-id" type="text" placeholder=" " autocomplete="username" data-cursor="输入" />
+              <label for="lg-id">邮箱或手机号</label><span class="ul"></span>
+            </div>
+          </div>
+          <div class="stg" style="--sd:.06s">
+            <div class="fld">
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.6"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              <input id="lg-pwd" type="password" placeholder=" " autocomplete="current-password" data-cursor="输入" />
+              <label for="lg-pwd">密码</label><span class="ul"></span>
+              <button class="eye" type="button" data-eye="lg-pwd" aria-label="显示密码"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+          </div>
+          <div class="rowb stg" style="--sd:.12s">
+            <label class="chk"><input type="checkbox" checked /><span class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>记住我</label>
+            <a class="lnk" href="#">忘记密码？</a>
+          </div>
+          <button class="auth-submit stg" style="--sd:.18s" data-asubmit="login">
+            <span class="lbl">登 录</span><span class="sp"></span>
+            <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+          </button>
+          <div class="auth-div stg" style="--sd:.24s">或使用</div>
+          <div class="auth-soc stg" style="--sd:.3s">
+            <button type="button" data-cursor="微信"><svg viewBox="0 0 24 24" fill="#07C160"><path d="M8.7 3C4.9 3 1.8 5.6 1.8 8.8c0 1.8 1 3.4 2.6 4.5l-.7 2.1 2.4-1.2c.8.2 1.6.4 2.6.4h.6a5.6 5.6 0 0 1-.2-1.5c0-3.1 3-5.6 6.7-5.6h.6C15.7 4.7 12.5 3 8.7 3Zm-2.3 3a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Zm4.6 0a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Z"/><path d="M22.2 13.1c0-2.7-2.7-4.9-6-4.9s-6 2.2-6 4.9 2.7 4.9 6 4.9c.7 0 1.4-.1 2-.3l1.9.9-.5-1.6c1.6-.9 2.6-2.3 2.6-3.9Zm-8-1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm4 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/></svg></button>
+            <button type="button" data-cursor="Google"><svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23 12.2c0-.8-.1-1.6-.2-2.3H12v4.4h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7C21.7 18.8 23 15.8 23 12.2Z"/><path fill="#34A853" d="M12 23c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.6-2-6.5-4.8H1.7v3C3.6 20.4 7.5 23 12 23Z"/><path fill="#FBBC05" d="M5.5 13.6a6.9 6.9 0 0 1 0-4.4v-3H1.7a11.5 11.5 0 0 0 0 10.4l3.8-3Z"/><path fill="#EA4335" d="M12 5.4c1.7 0 3.2.6 4.4 1.7l3.3-3.3A11.6 11.6 0 0 0 12 1C7.5 1 3.6 3.6 1.7 7.2l3.8 3C6.4 7.4 9 5.4 12 5.4Z"/></svg></button>
+            <button type="button" data-cursor="GitHub"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.8A10.2 10.2 0 0 0 8.8 21.6c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.7.3-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.3.2 2.3.1 2.6.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7 1 .7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/></svg></button>
+          </div>
+          <p class="auth-foot stg" style="--sd:.36s" id="authFoot">还没有账号？<button type="button" data-aswitch="register">免费注册</button></p>
+        </div>
+
+        <div class="aview" data-aview="register" hidden>
+          <div class="stg" style="--sd:0s">
+            <div class="fld">
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+              <input id="rg-name" type="text" placeholder=" " autocomplete="nickname" data-cursor="输入" />
+              <label for="rg-name">昵称</label><span class="ul"></span>
+            </div>
+          </div>
+          <div class="stg" style="--sd:.06s">
+            <div class="fld">
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+              <input id="rg-email" type="email" placeholder=" " autocomplete="email" data-cursor="输入" />
+              <label for="rg-email">邮箱</label><span class="ul"></span>
+            </div>
+          </div>
+          <div class="stg" style="--sd:.12s">
+            <div class="fld">
+              <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.6"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              <input id="rg-pwd" type="password" placeholder=" " autocomplete="new-password" data-cursor="输入" />
+              <label for="rg-pwd">设置密码</label><span class="ul"></span>
+              <button class="eye" type="button" data-eye="rg-pwd" aria-label="显示密码"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+            <div class="strength" id="rgStrength" data-level="0" style="display:grid;gap:7px;margin-top:8px">
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px" id="rgBars">
+                <i style="height:4px;border-radius:99px;background:var(--line)"></i><i style="height:4px;border-radius:99px;background:var(--line)"></i><i style="height:4px;border-radius:99px;background:var(--line)"></i><i style="height:4px;border-radius:99px;background:var(--line)"></i>
+              </div>
+              <small style="font-family:var(--mono);font-size:11px;color:var(--muted-2)" id="rgStrengthText">强度：等待输入</small>
+            </div>
+          </div>
+          <label class="chk stg" style="--sd:.18s"><input type="checkbox" id="rgAgree" /><span class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>我已阅读并同意 <a href="#">《服务条款》</a></label>
+          <button class="auth-submit stg" style="--sd:.24s" data-asubmit="register">
+            <span class="lbl">创建账号</span><span class="sp"></span>
+            <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+          </button>
+          <div class="auth-div stg" style="--sd:.3s">或使用</div>
+          <div class="auth-soc stg" style="--sd:.36s">
+            <button type="button" data-cursor="微信"><svg viewBox="0 0 24 24" fill="#07C160"><path d="M8.7 3C4.9 3 1.8 5.6 1.8 8.8c0 1.8 1 3.4 2.6 4.5l-.7 2.1 2.4-1.2c.8.2 1.6.4 2.6.4h.6a5.6 5.6 0 0 1-.2-1.5c0-3.1 3-5.6 6.7-5.6h.6C15.7 4.7 12.5 3 8.7 3Zm-2.3 3a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Zm4.6 0a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Z"/><path d="M22.2 13.1c0-2.7-2.7-4.9-6-4.9s-6 2.2-6 4.9 2.7 4.9 6 4.9c.7 0 1.4-.1 2-.3l1.9.9-.5-1.6c1.6-.9 2.6-2.3 2.6-3.9Zm-8-1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm4 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/></svg></button>
+            <button type="button" data-cursor="Google"><svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23 12.2c0-.8-.1-1.6-.2-2.3H12v4.4h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7C21.7 18.8 23 15.8 23 12.2Z"/><path fill="#34A853" d="M12 23c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.6-2-6.5-4.8H1.7v3C3.6 20.4 7.5 23 12 23Z"/><path fill="#FBBC05" d="M5.5 13.6a6.9 6.9 0 0 1 0-4.4v-3H1.7a11.5 11.5 0 0 0 0 10.4l3.8-3Z"/><path fill="#EA4335" d="M12 5.4c1.7 0 3.2.6 4.4 1.7l3.3-3.3A11.6 11.6 0 0 0 12 1C7.5 1 3.6 3.6 1.7 7.2l3.8 3C6.4 7.4 9 5.4 12 5.4Z"/></svg></button>
+            <button type="button" data-cursor="GitHub"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.8A10.2 10.2 0 0 0 8.8 21.6c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.7.3-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.3.2 2.3.1 2.6.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7 1 .7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/></svg></button>
+          </div>
+          <p class="auth-foot stg" style="--sd:.42s" id="authFoot2">已经有账号了？<button type="button" data-aswitch="login">直接登录</button></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+  <span id="toastMsg">操作成功</span>
+</div>
+
+<script src="../vendor/gsap.min.js"></script>
+<script src="../vendor/ScrollTrigger.min.js"></script>
+<script src="../vendor/lenis.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

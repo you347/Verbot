@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Verbot 沃博特 — 你的桌面 AI Agent 集群</title>
+<meta name="description" content="Verbot 把多个 AI Agent 收进一屏桌面终端：语音免切屏指挥、多 Agent 并行、本地安全沙箱、自动化办公。不切窗口，也能掌控全局。" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="preload" href="landscape.jpg" as="image" />
+<link rel="stylesheet" href="style.css" />
+<script>
+  document.documentElement.className += ' js';
+  try{ var t = localStorage.getItem('verbot-theme'); if (t) document.documentElement.setAttribute('data-theme', t); }catch(e){}
+</script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%238FC2FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231B6FE0%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M32%2012l5.5%2012L50%2030l-12.5%206L32%2048l-5.5-12L14%2030l12.5-6z%22%20fill%3D%22%230B2440%22%2F%3E%3C%2Fsvg%3E" />
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%238FC2FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231B6FE0%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M32%2012l5.5%2012L50%2030l-12.5%206L32%2048l-5.5-12L14%2030l12.5-6z%22%20fill%3D%22%230B2440%22%2F%3E%3C%2Fsvg%3E" />
+<meta name="theme-color" content="#0b5c47" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#06231b" media="(prefers-color-scheme: dark)" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Verbot 沃博特" />
+<meta property="og:title" content="Verbot — 不切屏，指挥你的 AI Agent 集群" />
+<meta property="og:description" content="多智能体桌面 AI 协作助手：语音免切屏调度、多 Agent 并行、本地安全沙箱。Windows 11 桌面端。" />
+<meta property="og:image" content="og.png" />
+<meta property="og:image:width" content="1200" /><meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="Verbot — 不切屏，指挥你的 AI Agent 集群" />
+<meta name="twitter:description" content="多智能体桌面 AI 协作助手：语音免切屏调度、多 Agent 并行、本地安全沙箱。" />
+<meta name="twitter:image" content="og.png" />
+<link rel="canonical" href="https://verbot.app/" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Verbot","alternateName":"沃博特","applicationCategory":"DesktopApplication","operatingSystem":"Windows 11","description":"多智能体桌面 AI 协作助手：语音免切屏调度、多 Agent 并行、本地安全沙箱。","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}</script>
+<!--__META_INSERTED__-->
+</head>
+<body>
+
+<a class="skip-link" href="#hero">跳到主要内容</a>
+<div class="cur-ring" id="curRing"><b id="curLabel">click</b></div>
+<div class="cur-dot" id="curDot"></div>
+<div class="cursor-spot" id="cursorSpot"></div>
+<div class="grain" aria-hidden="true"></div>
+<div class="progress" id="progress" aria-hidden="true"></div>
+
+<nav class="dots" id="dots" aria-label="章节导航"></nav>
+
+<div class="pre" id="pre">
+  <div class="pre-panel top"></div>
+  <div class="pre-panel bot"></div>
+  <div class="pre-inner">
+    <span class="pre-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v18M3 12h18" opacity=".3"/><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+      </svg>
+    </span>
+    <div class="pre-count" id="preCount">0<span>%</span></div>
+    <div class="pre-bar"><i id="preBar"></i></div>
+    <div class="pre-label">Verbot · 正在装载工作台</div>
+  </div>
+</div>
+
+<header class="nav" id="nav">
+  <a class="brand" href="#hero" data-cursor="回到顶部">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v18M3 12h18" opacity=".3"/><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+      </svg>
+    </span>
+    <span class="brand-name">Verbot<small>沃博特 Workspace</small></span>
+  </a>
+
+  <div class="nav-links">
+    <a href="#highlights">亮点</a>
+    <a href="#capabilities">核心能力</a>
+    <a href="#features">特性</a>
+    <a href="#preview">预览</a>
+    <a href="#scenes">使用场景</a>
+    <a href="#voices">用户评价</a>
+  </div>
+
+  <div class="nav-right">
+    <button class="icon-btn sound-btn" id="soundBtn" type="button" aria-label="切换音效" data-cursor="音效">
+      <span class="eq"><i></i><i></i><i></i><i></i></span>
+    </button>
+    <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-label="切换主题" data-cursor="主题">
+      <span class="ring"></span><span class="dot"></span>
+    </button>
+    <a class="btn btn-ghost btn-sm" href="login.html" data-cursor="登录">登录</a>
+    <a class="btn btn-primary btn-sm" href="login.html?mode=register" data-cursor="免费开始">免费开始</a>
+  </div>
+</header>
+
+<main>
+  <!-- ===================== 01 · HERO ===================== -->
+  <section class="hero" id="hero">
+    <div class="hero-bg">
+      <div class="hero-land"></div>
+      <div class="hero-veil"></div>
+    </div>
+
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <div class="proof" data-hero="1">
+          <span class="proof-avs"><i class="pv-av"></i><i class="pv-av"></i><i class="pv-av"></i><i class="pv-av"></i></span>
+          深受 <b>AI 团队</b> 信赖的桌面指挥台
+        </div>
+
+        <div class="hero-title-wrap">
+          <h1 class="hero-title" id="heroTitle">
+            <span class="line">把混乱的桌面操作</span>
+            <span class="line">变成<em>一句话的结果</em></span>
+          </h1>
+          <b class="hl-chip c-orange ch-1">文件</b>
+          <b class="hl-chip c-blue ch-2">检索</b>
+          <b class="hl-chip c-green ch-3">代码</b>
+        </div>
+
+        <p class="hero-sub" data-hero="2">Verbot 把多个 AI Agent 收进一屏桌面终端——说话就能调度，结果自动播报。</p>
+
+        <div class="hero-cta" data-hero="3">
+          <a class="btn btn-white btn-lg" href="login.html?mode=register" data-cursor="免费开始">免费开始
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+          <a class="btn btn-peri btn-lg" href="#capabilities" data-cursor="查看能力">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
+            查看核心能力
+          </a>
+        </div>
+
+        <div class="hero-meta" data-hero="4">
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>Windows 11 桌面端</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>语音免切屏控制</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>本地安全沙箱</div>
+        </div>
+      </div>
+
+      <div class="device" id="device" data-hero="5">
+        <div class="device-inner" id="deviceInner">
+          <div class="device-bar">
+            <span class="d"></span><span class="d"></span><span class="d"></span>
+            <span class="url"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg> verbot.app · 桌面终端</span>
+            <span class="win"><i></i><i></i></span>
+          </div>
+          <div class="device-body">
+            <div class="device-side">
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <div class="device-main" id="deviceMain">
+              <div class="device-msg"><span class="device-typing"><i></i><i></i><i></i></span>「你好 Verbot，帮我整理桌面上的 PDF 文件」</div>
+              <div class="agent-row on">
+                <span class="av" style="background:linear-gradient(140deg,#5AA9FF,#1B6FE0)"></span>
+                <span class="tx"><b>整理助手</b><small>归档桌面文件 · running</small></span>
+                <span class="pill run">运行</span>
+              </div>
+              <div class="agent-row">
+                <span class="av" style="background:linear-gradient(140deg,#38BDF8,#0EA5E9)"></span>
+                <span class="tx"><b>检索助手</b><small>采集网页资料 · idle</small></span>
+                <span class="pill idle">空闲</span>
+              </div>
+              <div class="agent-row">
+                <span class="av" style="background:linear-gradient(140deg,#A9BFFF,#5AA9FF)"></span>
+                <span class="tx"><b>开发助手</b><small>监控进程 · standby</small></span>
+                <span class="pill wait">待命</span>
+              </div>
+              <div class="device-eq" id="deviceEq"></div>
+            </div>
+          </div>
+        </div>
+        <div class="device-badge b1" data-float="1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7z"/></svg>
+          3 个 Agent 并行
+        </div>
+        <div class="device-badge b2" data-float="-1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+          语音免切屏控制
+        </div>
+      </div>
+    </div>
+
+    <div class="scroll-hint">
+      <span class="orb"><i></i></span>
+      scroll
+    </div>
+  </section>
+
+  <!-- ===================== 02 · HIGHLIGHTS MARQUEE ===================== -->
+  <section class="mq-sec" id="highlights">
+    <div class="mq-label">Verbot 能为你做什么</div>
+    <div class="mq" data-speed="42" data-mq="1">
+      <div class="mq-inner">
+        <div class="mq-item"><span></span>语音免切屏指挥</div>
+        <div class="mq-item"><span></span>多 Agent 并行</div>
+        <div class="mq-item"><span></span>本地安全沙箱</div>
+        <div class="mq-item"><span></span>文件与桌面自动化</div>
+        <div class="mq-item"><span></span>网页自动化</div>
+        <div class="mq-item"><span></span>系统监控与代码执行</div>
+        <div class="mq-item"><span></span>实时语音播报</div>
+        <div class="mq-item"><span></span>个性化记忆</div>
+      </div>
+    </div>
+    <div class="mq" data-speed="38" data-mq="-1">
+      <div class="mq-inner">
+        <div class="mq-item"><span></span>工作区白名单</div>
+        <div class="mq-item"><span></span>多用户隔离</div>
+        <div class="mq-item"><span></span>毫秒级响应</div>
+        <div class="mq-item"><span></span>一键登录多端</div>
+        <div class="mq-item"><span></span>可视化进度</div>
+        <div class="mq-item"><span></span>可审计可追溯</div>
+        <div class="mq-item"><span></span>Windows 11 原生</div>
+        <div class="mq-item"><span></span>隐私不出域</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 03 · CAPABILITIES (HORIZONTAL) ===================== -->
+  <section class="hsec" id="capabilities">
+    <div class="hsec-viewport">
+      <div class="h-head">
+        <div class="sec-head">
+          <span class="sec-idx">核心能力</span>
+          <h2 class="sec-title">一个终端，<em>调度一切</em></h2>
+          <p class="sec-desc">不切窗口，也能让多个 Agent 并行替你干活。横向滑动，看 Verbot 如何在你的桌面上接管重复劳动。</p>
+        </div>
+        <div class="sec-idx" style="font-size:11px">横向滑动 →</div>
+      </div>
+
+      <div class="h-track" id="hTrack">
+        <article class="hcard">
+          <div class="glow"></div>
+          <div class="num">01</div>
+          <h3>多 Agent 并行编排</h3>
+          <p>在桌面同时跑多个 Agent：整理文件、分析数据、搜索资料各司其职。每个 Agent 的状态与进度，一屏掌握，互不干扰。</p>
+          <div class="tags"><span>并行</span><span>状态可见</span><span>实时推送</span></div>
+          <div class="viz viz-orbit"><div class="o"><span></span><span></span><span></span><b></b></div></div>
+        </article>
+
+        <article class="hcard">
+          <div class="glow"></div>
+          <div class="num">02</div>
+          <h3>语音免切屏控制</h3>
+          <p>不用切窗口。对桌面终端说话，指令被理解后路由到对应 Agent，结果再由语音播报回来。心流，不再被打断。</p>
+          <div class="tags"><span>语音输入</span><span>语音播报</span><span>免切屏</span></div>
+          <div class="viz viz-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </article>
+
+        <article class="hcard">
+          <div class="glow"></div>
+          <div class="num">03</div>
+          <h3>文件与桌面自动化</h3>
+          <p>Agent 帮你搜索、读取、整理本地文件，按规则重命名、分类、移动。一切操作都被限制在你授权的工作区之内。</p>
+          <div class="tags"><span>文件整理</span><span>自动分类</span><span>白名单</span></div>
+          <div class="viz viz-dots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </article>
+
+        <article class="hcard">
+          <div class="glow"></div>
+          <div class="num">04</div>
+          <h3>网页自动化</h3>
+          <p>浏览器 Agent 帮你搜索、抓取网页并提炼关键信息；选中一段文字，一键发给 Verbot 继续处理，省去复制粘贴。</p>
+          <div class="tags"><span>网摘</span><span>信息提炼</span><span>插件</span></div>
+          <div class="viz viz-orbit"><div class="o"><span></span><span></span><span></span><b></b></div></div>
+        </article>
+
+        <article class="hcard">
+          <div class="glow"></div>
+          <div class="num">05</div>
+          <h3>系统监控与代码执行</h3>
+          <p>查看 CPU / 内存 / 进程状态，让 Agent 动态生成代码在隔离沙箱中安全执行；需要跑命令时，也全程在沙箱里完成。</p>
+          <div class="tags"><span>系统洞察</span><span>代码执行</span><span>沙箱隔离</span></div>
+          <div class="viz viz-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </article>
+      </div>
+
+      <div class="h-progress"><i id="hProgress"></i></div>
+    </div>
+  </section>
+
+  <!-- ===================== 04 · MANIFESTO ===================== -->
+  <section class="manifesto" id="manifesto">
+    <div class="wrap">
+      <p id="manifestoText">电脑深度使用者的日常，是多任务并行、反复切窗口、心流被打断。Verbot 把多个 AI Agent 的状态与指令收进一屏桌面终端——说话就能调度，结果自动播报，你终于可以 <span class="acc-src">不切屏，也掌控全局</span>。</p>
+    </div>
+  </section>
+
+  <!-- ===================== 产品预览 ===================== -->
+  <section class="preview-sec" id="preview">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <span class="eyebrow"><span class="dot"></span>产品预览</span>
+        <h2 class="sec-title">你的桌面，<em>一座指挥中心</em></h2>
+        <p class="sec-desc">多 Agent 状态、语音指令、执行进度一屏掌握。以下为界面示意，展示真实使用场景。</p>
+      </div>
+      <figure class="preview-frame rv rv-d1" data-tilt>
+        <img src="preview.png" alt="Verbot 桌面终端界面示意：侧边栏、语音指令与多个 Agent 的运行状态" width="1440" height="900" loading="lazy" />
+        <figcaption class="preview-cap"><span class="cap-dot"></span> 3 个 Agent 并行 · 全部在本地安全沙箱内执行</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ===================== 05 · IMPACT STATS ===================== -->
+  <section class="stats" id="stats">
+    <div class="wrap">
+      <div class="stats-grid">
+        <div class="stat rv">
+          <div class="val" data-count="10" data-suffix="+">0</div>
+          <div class="k">个 Agent 并行（一屏掌控多个助手的状态与进度）</div>
+          <div class="line"><i data-line="94"></i></div>
+        </div>
+        <div class="stat rv rv-d1">
+          <div class="val" data-count="500" data-prefix="&lt;">0</div>
+          <div class="k">ms 内指令响应延迟，说话即调度</div>
+          <div class="line"><i data-line="88"></i></div>
+        </div>
+        <div class="stat rv rv-d2">
+          <div class="val" data-count="70" data-suffix="%">0</div>
+          <div class="k">重复劳动可被自动化接管，把时间还给创造</div>
+          <div class="line"><i data-line="80"></i></div>
+        </div>
+        <div class="stat rv rv-d3">
+          <div class="val" data-count="100" data-suffix="%">0</div>
+          <div class="k">本地沙箱执行，数据不出你的设备</div>
+          <div class="line"><i data-line="76"></i></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 06 · FEATURES BENTO ===================== -->
+  <section class="bento-sec" id="features">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <span class="eyebrow"><span class="dot"></span>产品特性</span>
+        <h2 class="sec-title">安全、记忆、<em>始终在线</em></h2>
+        <p class="sec-desc">真正能落地的设计：工具调用先过安全闸，记住你的偏好与上下文，状态实时可见，多用户互不干扰。</p>
+      </div>
+
+      <div class="bento">
+        <article class="bcard w3" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4v5c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
+          </div>
+          <h4>本地安全沙箱</h4>
+          <p>每次工具调用先过白名单校验：越权访问直接拦截，合规操作才放行。代码执行走隔离沙箱，文件与命令也都在受控环境里完成——你的数据，不出设备。</p>
+          <div class="demo">
+            <div class="demo-stack">
+              <div class="row bad"><i></i>越权访问 — 拦截 ✕</div>
+              <div class="row good"><i></i>授权操作 — 放行 ✓</div>
+              <div class="row bad"><i></i>危险命令 — 拦截 ✕</div>
+            </div>
+          </div>
+        </article>
+
+        <article class="bcard w3" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>
+          </div>
+          <h4>个性化记忆</h4>
+          <p>记住你的偏好与工作上下文：长期记忆沉淀你的习惯，短期记忆串联本次任务的来龙去脉。下次开口，Verbot 已经懂你说到哪了。</p>
+          <div class="demo">
+            <div class="demo-keys">
+              <span>共享·长期</span><span>私有·长期</span><span>私有·短期</span><span>共享·短期</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="bcard w2" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
+          </div>
+          <h4>语音 TTS 播报</h4>
+          <p>任务完成、遇到异常，按你设置的场景自动语音播报，不必一直盯着屏幕。</p>
+          <div class="demo">
+            <div class="demo-dial">
+              <div class="ring"><b>80</b></div>
+              <small>音量默认 80，可分级开关播报场景</small>
+            </div>
+          </div>
+        </article>
+
+        <article class="bcard w2" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="M7.6 7.6 11 16M16.4 7.6 13 16M8.4 6h7.2"/></svg>
+          </div>
+          <h4>智能意图路由</h4>
+          <p>理解你真正想要什么，自动分派给合适的 Agent，并判断该直接执行还是先出计划等你确认。</p>
+        </article>
+
+        <article class="bcard w2" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14h6"/></svg>
+          </div>
+          <h4>工作区白名单</h4>
+          <p>每个 Agent 只在你授权的目录与范围内行动，越界即拦截，数据安全可控。</p>
+        </article>
+
+        <article class="bcard w2" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.4"/><path d="M15.5 14.5A5 5 0 0 1 21 19"/></svg>
+          </div>
+          <h4>多用户隔离</h4>
+          <p>团队各自独立，互不干扰；可审计、可追溯，谁做了什么一目了然。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 07 · USE CASES ===================== -->
+  <section class="bento-sec" id="scenes">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <span class="eyebrow"><span class="dot"></span>使用场景</span>
+        <h2 class="sec-title">谁在用 Verbot，<em>用在哪里</em></h2>
+        <p class="sec-desc">无论是研究、运营、开发还是管理，把重复劳动交给 Agent，把判断力留给你自己。</p>
+      </div>
+
+      <div class="bento">
+        <article class="bcard w3" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 9h7M8 13h7M8 17h4"/></svg>
+          </div>
+          <h4>研究与分析</h4>
+          <p>批量汇总文献、整理实验数据、生成可读摘要。让 Agent 先把资料读薄，你只做最后的判断。</p>
+        </article>
+
+        <article class="bcard w3" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l18-5v12L3 14v-3z"/><path d="M11 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg>
+          </div>
+          <h4>内容与运营</h4>
+          <p>采集网页资讯、生成多版文案、定时播报进展。日常运营动作，交给 Agent 按计划跑。</p>
+        </article>
+
+        <article class="bcard w3" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg>
+          </div>
+          <h4>开发与工程</h4>
+          <p>本地跑脚本、管理文件、监控进程状态。代码执行全程隔离，出错也不怕污染本机。</p>
+        </article>
+
+        <article class="bcard w3" data-tilt>
+          <div class="spot"></div>
+          <div class="ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </div>
+          <h4>管理与协作</h4>
+          <p>团队成员共享 Agent、按需隔离权限；每一步操作可审计，协作更安心。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 08 · VOICE WORKFLOW (STICKY) ===================== -->
+  <section class="flow" id="workflow" style="height:360vh">
+    <div class="flow-sticky">
+      <div class="wrap flow-grid">
+        <div class="flow-steps">
+          <div class="fstep is-on">
+            <div class="n"><i></i>步骤 01</div>
+            <h4>说出 / 输入指令</h4>
+            <p>对桌面终端说话，或直接在面板里打字。语音经本地识别转成文本，说出你的需求即可。</p>
+          </div>
+          <div class="fstep">
+            <div class="n"><i></i>步骤 02</div>
+            <h4>智能理解并路由</h4>
+            <p>Verbot 理解你的真实意图，自动分派给最合适的 Agent，并判断该直接执行，还是先出计划等你确认。</p>
+          </div>
+          <div class="fstep">
+            <div class="n"><i></i>步骤 03</div>
+            <h4>Agent 执行（沙箱守护）</h4>
+            <p>目标 Agent 结合上下文调用工具（文件 / 网页 / 系统 / 代码）。每次操作先过安全闸，通过才执行，结果写回记忆。</p>
+          </div>
+          <div class="fstep">
+            <div class="n"><i></i>步骤 04</div>
+            <h4>结果回传 + 语音播报</h4>
+            <p>状态与进度实时推送到桌面面板，结果由语音播报回来——你不必一直盯着屏幕，也能跟进全程。</p>
+          </div>
+        </div>
+
+        <div class="flow-visual">
+          <div class="fpanel is-on">
+            <div class="fhead"><b>语音输入</b><span>ASR</span></div>
+            <div class="fbody">
+              <div class="frow"><span class="av"></span><span class="tx"><i style="width:62%"></i><i style="width:38%"></i></span><span class="st">采集</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i style="width:70%"></i><i style="width:48%"></i></span><span class="st">转写</span></div>
+              <div class="demo-type">「你好 Verbot，帮我整理桌面上的 PDF 文件」<span class="caret"></span></div>
+            </div>
+          </div>
+          <div class="fpanel">
+            <div class="fhead"><b>意图路由</b><span>Router</span></div>
+            <div class="fbody">
+              <div class="frow"><span class="av"></span><span class="tx"><i style="width:50%"></i><i style="width:80%"></i></span><span class="st">解析</span></div>
+              <div class="frow"><span class="av" style="background:linear-gradient(140deg,#34d399,#0f766e)"></span><span class="tx"><i style="width:44%"></i><i style="width:60%"></i></span><span class="st">→ 整理助手</span></div>
+              <div class="demo-type">mode = plan · 先出执行计划<span class="caret"></span></div>
+            </div>
+          </div>
+          <div class="fpanel">
+            <div class="fhead"><b>Agent 执行</b><span>Guard</span></div>
+            <div class="fbody">
+              <div class="frow"><span class="av" style="background:linear-gradient(140deg,#34d399,#0f766e)"></span><span class="tx"><i style="width:66%"></i><i style="width:52%"></i></span><span class="st">running</span></div>
+              <div class="frow"><span class="av"></span><span class="tx"><i style="width:40%"></i><i style="width:72%"></i></span><span class="st">Guard ✓</span></div>
+              <div class="demo-type">整理桌面 PDF → 已归档 12 个<span class="caret"></span></div>
+            </div>
+          </div>
+          <div class="fpanel">
+            <div class="fhead"><b>结果播报</b><span>TTS</span></div>
+            <div class="fbody">
+              <div class="frow"><span class="av"></span><span class="tx"><i style="width:58%"></i><i style="width:46%"></i></span><span class="st">推送</span></div>
+              <div class="frow"><span class="av" style="background:linear-gradient(140deg,#22d3ee,#0e7490)"></span><span class="tx"><i style="width:50%"></i><i style="width:64%"></i></span><span class="st">TTS</span></div>
+              <div class="demo-type">「已按日期分类完成，共 12 个文件」<span class="caret"></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 09 · TESTIMONIALS ===================== -->
+  <section class="voices" id="voices">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <span class="eyebrow"><span class="dot"></span>用户评价</span>
+        <h2 class="sec-title">他们把重复劳动，<em>交给了 Verbot</em></h2>
+        <p class="sec-desc">真实使用者的反馈——不是减少工作量，而是那件事本身消失了。</p>
+      </div>
+    </div>
+    <div class="mq" data-mq="1"><div class="mq-inner" id="voiceRow1"></div></div>
+    <div class="mq" data-mq="-1"><div class="mq-inner" id="voiceRow2"></div></div>
+  </section>
+
+  <!-- ===================== 10 · CTA ===================== -->
+  <section class="cta" id="cta">
+    <div class="halo"></div>
+    <div class="wrap cta-inner">
+      <span class="eyebrow" data-cursor=""><span class="dot"></span>Verbot 沃博特 · 桌面 AI Agent 集群</span>
+      <h2 id="ctaTitle">把指挥权，交还你这一屏</h2>
+      <p>不切窗口，也能让多个 AI Agent 并行干活。现在就免费开始，创建你的第一个 Agent 集群。</p>
+      <div class="cta-row">
+        <a class="btn btn-primary btn-lg" href="login.html?mode=register" data-cursor="免费开始">免费开始
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </a>
+        <a class="btn btn-ghost btn-lg" href="login.html" data-cursor="登录">登录控制台</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== FOOTER ===================== -->
+  <footer class="foot">
+    <div class="wrap">
+      <div class="foot-grid">
+        <div>
+          <a class="brand" href="#hero">
+            <span class="brand-mark">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18" opacity=".3"/><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/></svg>
+            </span>
+            <span class="brand-name">Verbot<small>沃博特 Workspace</small></span>
+          </a>
+          <p style="font-size:13px;color:var(--muted);line-height:1.7;margin-top:18px;max-width:320px">桌面 AI Agent 集群——不切屏，也能指挥你的 AI 助手们并行工作。</p>
+        </div>
+        <div>
+          <h5>产品</h5>
+          <ul>
+            <li><a href="#highlights">产品亮点</a></li>
+            <li><a href="#capabilities">核心能力</a></li>
+            <li><a href="#features">产品特性</a></li>
+            <li><a href="#scenes">使用场景</a></li>
+          </ul>
+        </div>
+        <div>
+          <h5>资源</h5>
+          <ul>
+            <li><a href="#voices">用户评价</a></li>
+            <li><a href="login.html">登录</a></li>
+            <li><a href="login.html?mode=register">免费注册</a></li>
+            <li><a href="#workflow">工作流</a></li>
+          </ul>
+        </div>
+        <div>
+          <h5>原则</h5>
+          <ul>
+            <li><a href="#features">本地安全沙箱</a></li>
+            <li><a href="#features">个性化记忆</a></li>
+            <li><a href="#features">多用户隔离</a></li>
+            <li><a href="#capabilities">语音免切屏</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="foot-word">VERBOT</div>
+      <div class="foot-note">
+        <span>© 2026 Verbot 沃博特 · 桌面 AI Agent 集群</span>
+        <span>Windows 11 桌面端 · 数据本地隔离</span>
+      </div>
+    </div>
+  </footer>
+</main>
+
+  <script src="vendor/gsap.min.js"></script>
+  <script src="vendor/ScrollTrigger.min.js"></script>
+  <script src="vendor/lenis.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

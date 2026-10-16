@@ -10,6 +10,7 @@
  *   - 桌面终端（ESP32 / MQTT）无 P1 后端，仅显示「P4 规划中」占位，绝不伪造在线或 MQTT 状态。
  */
 import StatusBadge from '@/components/StatusBadge.vue'
+import { bar_width } from '@/utils/format'
 import type { WorkbenchMemoryQuadrant, WorkbenchSkillRef, WorkbenchTrackerRow } from './types'
 
 defineProps<{
@@ -23,13 +24,6 @@ defineProps<{
   memory: WorkbenchMemoryQuadrant[]
   loading?: boolean
 }>()
-
-/** 进度条宽度（越界裁剪） */
-function bar_width(progress: number): string {
-  const value = Number(progress)
-  const safe = Number.isNaN(value) ? 0 : Math.min(100, Math.max(0, Math.round(value)))
-  return `${safe}%`
-}
 </script>
 
 <template>

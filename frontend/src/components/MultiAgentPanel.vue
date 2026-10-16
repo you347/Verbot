@@ -30,6 +30,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import * as taskApi from '@/api/task'
 import type { TaskDetail } from '@/api/task'
 import { useAgentStore } from '@/stores/agent'
+import { RUNNING_TASK_STATUSES } from '@/stores/task'
+import { TASK_STATUS_TO_AGENT } from '@/utils/status'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
 
@@ -50,21 +52,6 @@ const props = withDefaults(
 )
 
 const agent_store = useAgentStore()
-
-/** 非终态任务状态（与 java-api.yaml TaskStatus 一致；注意任务态用 executing，无 running） */
-const RUNNING_TASK_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying'] as const
-
-/** 任务状态 -> Agent 五态的降级映射（实时表缺失时使用） */
-const TASK_TO_AGENT_STATUS: Record<string, string> = {
-  created: 'idle',
-  planning: 'running',
-  executing: 'running',
-  waiting_input: 'waiting_input',
-  retrying: 'running',
-  done: 'done',
-  error: 'error',
-  cancelled: 'idle'
-}
 
 /** 一个 worker 的展示行 */
 interface WorkerRow {
@@ -124,7 +111,7 @@ function to_worker(task: TaskDetail): WorkerRow {
   const rt = realtime_of(task)
   const { done, total } = steps_progress(task)
 
-  const fallback_status = TASK_TO_AGENT_STATUS[String(task.status)] ?? 'idle'
+  const fallback_status = TASK_STATUS_TO_AGENT[String(task.status)] ?? 'idle'
   const status = rt?.status ?? fallback_status
 
   // 进度：优先实时表；否则按步骤完成比例；再否则按任务态粗估
@@ -155,15 +142,28 @@ function to_worker(task: TaskDetail): WorkerRow {
  * 只展示**真正的多 Agent 任务**（父任务下有 ≥1 个子任务），避免与任务列表重复；
  * 子任务用 `parent_task_id` 归组，父任务详情缺失（如已结束）时降级为 `父任务 #id`。
  */
+/**
+ * 解析任务的父任务 ID。
+ * 仅当 parent_task_id 为有限数字时视为「子任务归属」；null / undefined / 非法值（NaN）
+ * 一律视为顶层任务，避免产生 NaN 分组键（Vue 会告警 "VNode created with invalid key"）。
+ */
+function parent_id_of(task: TaskDetail): number | null {
+  const raw = task.parent_task_id
+  if (raw === null || raw === undefined) return null
+  const pid = Number(raw)
+  return Number.isFinite(pid) ? pid : null
+}
+
 const groups = computed<ParentGroup[]>(() => {
-  const children = running_details.value.filter((d) => d.parent_task_id !== null)
+  const children = running_details.value
+    .map((task) => ({ task, pid: parent_id_of(task) }))
+    .filter((item): item is { task: TaskDetail; pid: number } => item.pid !== null)
   const parents = new Map(
-    running_details.value.filter((d) => d.parent_task_id === null).map((d) => [d.id, d])
+    running_details.value.filter((d) => parent_id_of(d) === null).map((d) => [d.id, d])
   )
 
   const bucket = new Map<number, ParentGroup>()
-  for (const child of children) {
-    const pid = Number(child.parent_task_id)
+  for (const { task: child, pid } of children) {
     let group = bucket.get(pid)
     if (!group) {
       const parent = parents.get(pid)

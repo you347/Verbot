@@ -8,8 +8,6 @@
  */
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
-import 'element-plus/dist/index.css'
 
 import App from './App.vue'
 import router from './router'
@@ -21,12 +19,15 @@ import { useUiStore } from './stores/ui'
 import './styles/index.css'
 import './styles/theme.css'
 
+/* Element Plus 按需样式：ElMessageBox 为函数式组件，需显式引入其样式
+   （普通 <el-*> 组件与 ElMessage 由 unplugin 解析器按需注入样式） */
+import 'element-plus/es/components/message-box/style/css'
+
 const app = createApp(App)
 const pinia = createPinia()
 
 app.use(pinia)
 app.use(router)
-app.use(ElementPlus)
 
 /* 401 / 40101（未登录或 Token 失效）统一跳登录页，并保留回跳地址 */
 setUnauthorizedHandler(() => {

@@ -243,11 +243,14 @@ DROP TABLE IF EXISTS task_steps;
 CREATE TABLE task_steps (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '步骤ID，主键',
   task_id       BIGINT UNSIGNED NOT NULL COMMENT '所属任务ID，外键→tasks.id',
+  parent_step_id BIGINT UNSIGNED DEFAULT NULL COMMENT '父步骤ID（分层/嵌套；NULL 为顶层，P2.7 引入）',
   step_order    INT             NOT NULL COMMENT '步骤序号（从 1 开始）',
   description   VARCHAR(500)    NOT NULL COMMENT '步骤描述（Agent 规划生成）',
+  step_type     VARCHAR(32)     NOT NULL DEFAULT 'action' COMMENT '步骤类型：search/action/subaction/deadend/running/finish（对齐 thinking-chain-spec §12.2，P2.7 引入）',
   tool_used     VARCHAR(50)     DEFAULT NULL COMMENT '使用的工具：file_search/web_search/shell_exec 等',
   input_params  JSON            DEFAULT NULL COMMENT '工具输入参数',
   output_result TEXT            DEFAULT NULL COMMENT '执行结果',
+  tags          JSON            DEFAULT NULL COMMENT '步骤标签（文件/来源，如 [{"icon":"ts","label":"router.ts"}]，P2.7 引入）',
   status        VARCHAR(20)     NOT NULL DEFAULT 'pending' COMMENT '步骤状态：pending/executing/done/error/skipped',
   duration_ms   INT             DEFAULT NULL COMMENT '执行耗时（毫秒）',
   created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -255,7 +258,8 @@ CREATE TABLE task_steps (
   completed_at  DATETIME        DEFAULT NULL COMMENT '完成时间',
   updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
-  KEY idx_task_steps_task_id_step_order (task_id, step_order)
+  KEY idx_task_steps_task_id_step_order (task_id, step_order),
+  KEY idx_task_steps_task_id_parent (task_id, parent_step_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行步骤表';
 
 -- ----------------------------------------------------------------------------
@@ -689,7 +693,76 @@ ALTER TABLE llm_usage
 
 
 -- ============================================================================
--- 九、本脚本创建的 MySQL 表清单（共 17 张）
+-- 九、P2.5 增量（网页端登录 → 授权同步到本地 · 设备授权码，RFC 8628）
+--     原则：只增不改、向后兼容；新增列均可空或有默认值。
+--     用途：本地客户端申请设备码 → 用户在网页端登录并确认授权 → 本地轮询领取 Token。
+-- ============================================================================
+
+-- 8.8 device_authorizations — 设备授权码表
+DROP TABLE IF EXISTS device_authorizations;
+CREATE TABLE device_authorizations (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '授权记录ID，主键',
+  device_code   CHAR(64)        NOT NULL COMMENT '设备码（长随机串，本地客户端轮询用，保密，不展示给用户）',
+  user_code     VARCHAR(16)     NOT NULL COMMENT '用户码（人读短码，形如 ABCD-EFGH，展示给用户）',
+  user_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '授权用户ID（未授权时为空），外键→users.id',
+  client_name   VARCHAR(100)    DEFAULT NULL COMMENT '客户端名称（展示在网页端确认页）',
+  status        VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT '状态：pending/approved/denied/expired/consumed',
+  interval_secs INT             NOT NULL DEFAULT 5 COMMENT '客户端轮询间隔（秒）',
+  expires_at    DATETIME        NOT NULL COMMENT '设备码过期时间',
+  approved_at   DATETIME        DEFAULT NULL COMMENT '授权确认时间',
+  consumed_at   DATETIME        DEFAULT NULL COMMENT 'Token 领取时间（领取后置 consumed，防重放）',
+  created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_device_authorizations_device_code (device_code),
+  UNIQUE KEY uk_device_authorizations_user_code (user_code),
+  KEY idx_device_authorizations_status_expires (status, expires_at),
+  KEY idx_device_authorizations_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备授权码表（网页端登录授权到本地，P2.5 引入）';
+
+-- 9.1 设备授权表外键
+ALTER TABLE device_authorizations
+  ADD CONSTRAINT fk_device_authorizations_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+-- P2.5 增量合计：新增 1 张表（device_authorizations）、新外键 1 个。
+--   表总数 21 → 22。
+
+
+-- ============================================================================
+-- 十、P2.6 增量（任务附件文件上传）
+--     原则：只增不改、向后兼容；新增列均可空或有默认值。
+--     用途：用户在工作台上传附件 → Java 落盘到本地目录并登记本表 →
+--           返回服务端绝对路径，供任务 attachments(type=file, path) 引用。
+-- ============================================================================
+
+-- 10.1 uploaded_files — 用户上传附件表
+DROP TABLE IF EXISTS uploaded_files;
+CREATE TABLE uploaded_files (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '上传文件ID，主键',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '上传用户ID，外键→users.id',
+  original_name VARCHAR(255)    NOT NULL COMMENT '原始文件名（用户上传时的名称，展示用）',
+  stored_name   VARCHAR(255)    NOT NULL COMMENT '落盘文件名（已做路径与非法字符净化，目录内唯一）',
+  file_path     VARCHAR(1024)   NOT NULL COMMENT '服务端绝对路径（供任务 attachments type=file 引用）',
+  file_size     BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '文件大小（字节）',
+  mime_type     VARCHAR(128)    DEFAULT NULL COMMENT 'MIME 类型',
+  is_deleted    TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记：1=已删除',
+  created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_uploaded_files_user_created (user_id, created_at),
+  KEY idx_uploaded_files_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户上传附件表（P2.6 引入）';
+
+-- 10.2 上传附件表外键
+ALTER TABLE uploaded_files
+  ADD CONSTRAINT fk_uploaded_files_user_id FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+
+-- P2.6 增量合计：新增 1 张表（uploaded_files）、新外键 1 个。
+--   表总数 22 → 23。
+
+
+-- ============================================================================
+-- 十一、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6 增量见各增量小节）
 -- ============================================================================
 --   业务域（6 张）
 --     1.  users              用户表（手机号必填 + 邮箱可选；软注销：is_deleted + deleted_at）
@@ -713,8 +786,12 @@ ALTER TABLE llm_usage
 --     15. memory_vectors     向量记忆索引表（ChromaDB 元数据映射，Python 直连）
 --   系统域（1 张）
 --     16. system_logs        系统日志表
+--   上传域（增量）
+--     17. uploaded_files     用户上传附件表（P2.6 引入，Java 直连）
 --   --------------------------------------------------------------
---   合计：17 张表；外键约束 28 个（ALTER TABLE 统一添加）；索引/唯一键若干（随表定义内联）。
+--   合计：原始 17 张表（外键约束 28 个）；另含 M1/P2.5/P2.6 增量表
+--     （workspaces / agent_messages / work_reports / llm_usage / device_authorizations / uploaded_files）。
+--   全部外键约束由 ALTER TABLE 统一添加；索引/唯一键若干（随表定义内联）。
 --
 --   数据库访问边界（依据 架构决策记录.md 六、数据归属）：
 --     - Java 直连：除 agent_memories、memory_vectors 之外的全部表
@@ -722,7 +799,7 @@ ALTER TABLE llm_usage
 --     - Agent 实时状态不入 MySQL，仅 agent_configs.status 做启停持久化
 --
 -- ============================================================================
--- 十、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
+-- 十二、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
 -- ============================================================================
 --   agent:status:{user_id}:{agent_id}    Hash    无 TTL      Agent 实时状态（status/task_id/progress/message）
 --   task:progress:{user_id}:{task_id}    Hash    任务结束删除 任务实时进度

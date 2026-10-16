@@ -18,22 +18,10 @@ withDefaults(
     label: ''
   }
 )
-
-/** 状态原文映射（与后端枚举一致，直接透出便于对照契约） */
-const LABELS: Record<string, string> = {
-  idle: 'idle',
-  running: 'running',
-  planning: 'planning',
-  executing: 'executing',
-  waiting_input: 'waiting_input',
-  done: 'done',
-  error: 'error',
-  retrying: 'retrying'
-}
 </script>
 
 <template>
   <span class="badge" :class="`is-${status}`">
-    <i class="dot" />{{ label || LABELS[status] || status }}
+    <i class="dot" />{{ label || status }}
   </span>
 </template>

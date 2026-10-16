@@ -1,0 +1,47 @@
+# =============================================================================
+# Verbot 沙箱服务（P2 · T20）
+#
+# 两个容器 **必须物理隔离**（ADR D27 / 安全沙箱设计 §2.2）：
+#   - sandbox-exec：完全断网（network_mode: none），挂载工作区只读 + output/ 可写
+#   - sandbox-net ：允许出网，**不挂载任何宿主目录**
+#
+# 本文件的职责是「构建镜像 + 手工调试」；
+# 真正的单次执行由 ai-python/sandbox/runner.py 用 `docker run --rm` 按次拉起
+# （`docker run` 没有 --timeout 参数，超时由 Python subprocess + docker kill 实现）。
+#
+# 构建：docker compose -f ai-python/sandbox/docker-compose.yml build
+# 自检：docker compose -f ai-python/sandbox/docker-compose.yml run --rm sandbox-exec
+# =============================================================================
+services:
+  sandbox-exec:
+    build:
+      context: .
+      dockerfile: Dockerfile.prebuilt
+    image: verbot-sandbox:py3.13-prebuilt
+    container_name: verbot-sandbox-exec
+    # ---- 与 runner.py 的运行参数保持一致（D28 / §四） ----
+    network_mode: none          # 完全断网
+    read_only: true             # 容器内不可写持久存储
+    mem_limit: 256m
+    cpus: 0.5
+    user: "1000:1000"
+    tmpfs:
+      - /tmp:rw,size=64m        # 唯一可写的临时区（只读根文件系统下的必要临时挂载）
+    working_dir: /workspace
+    # 卷由 runner 按次挂载（工作区 ro + output rw）；此处不预设，避免与隔离原则混淆
+    command: ["python", "-c", "print('verbot-sandbox exec ready')"]
+
+  sandbox-net:
+    build:
+      context: .
+      dockerfile: Dockerfile.net
+    image: verbot-sandbox:py3.13-net
+    container_name: verbot-sandbox-net
+    # 允许出网；端口白名单（仅 80/443）由调用侧 L1 net_guard 控制
+    mem_limit: 512m
+    cpus: 0.5
+    user: "1000:1000"
+    tmpfs:
+      - /tmp:rw,size=128m
+    # 【硬约束】不挂载任何宿主目录（D27）
+    command: ["python", "-c", "print('verbot-sandbox net ready')"]

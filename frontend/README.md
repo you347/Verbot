@@ -86,7 +86,7 @@ frontend/
    │  └─ ProgressBar.vue    # 进度条
    ├─ views/                # 12 个页面骨架（见下表）
    └─ styles/
-      ├─ variables.css      # 设计令牌（含 Agent 状态色）
+      ├─ theme.css          # 设计令牌（双主题 + Agent 状态色 + --verbot-* 兼容层）
       └─ index.css          # 全局基础样式
 ```
 

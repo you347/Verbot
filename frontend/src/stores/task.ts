@@ -182,6 +182,10 @@ export const useTaskStore = defineStore('task', () => {
         step.status = 'running'
         step.description = data.step_description
         step.tool_used = data.tool_used
+        // P2.7：实时步骤类型/层级/标签一并并入，驱动思考链可视化
+        if (data.step_type != null) step.step_type = data.step_type
+        if (data.parent_step_id != null) step.parent_step_id = data.parent_step_id
+        if (data.tags != null) step.tags = data.tags
       }
     }
   }

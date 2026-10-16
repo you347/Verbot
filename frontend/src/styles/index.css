@@ -1,10 +1,9 @@
 /**
- * 本文件用途：全局基础样式（引入设计令牌、重置默认样式、提供通用布局工具类）。
+ * 本文件用途：全局基础样式（重置默认样式、提供通用布局工具类）。
  * 依据契约：scaffold_spec.md 第 0 / 9 节（桌面端应用界面）
  * 主要责任：统一字体、背景、卡片与滚动条表现，避免各页面重复样式。
+ * 说明：设计令牌唯一来源为 theme.css（含 --verbot-* 兼容层），此处不再重复声明。
  */
-
-@import './variables.css';
 
 * {
   box-sizing: border-box;
@@ -57,7 +56,7 @@ a {
   font-size: 22px;
   font-weight: 600;
   color: var(--accent);
-  background: linear-gradient(100deg, var(--accent), #7dd3fc 62%, var(--accent));
+  background: linear-gradient(100deg, var(--accent), var(--accent-2) 62%, var(--accent));
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -156,10 +155,10 @@ a {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #c7ccd8;
+  background: var(--border-strong);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #aab1c0;
+  background: var(--text-4);
 }

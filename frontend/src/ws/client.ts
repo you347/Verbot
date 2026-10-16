@@ -58,6 +58,12 @@ export interface TaskProgressEventData {
   progress: number
   step_description: string
   tool_used: string
+  /** 步骤类型（search/action/subaction/deadend/running/finish；P2.7） */
+  step_type?: string | null
+  /** 父步骤 ID（分层/嵌套；P2.7） */
+  parent_step_id?: number | null
+  /** 步骤标签（文件/来源；P2.7） */
+  tags?: { icon: string; label: string; color?: string | null }[] | null
 }
 
 /** events.md 5.3 conversation_message 的 metadata 字段 */

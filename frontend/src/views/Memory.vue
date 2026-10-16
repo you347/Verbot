@@ -8,7 +8,6 @@
  *   短期记忆接口在当前契约中未提供（标 TODO(P2)），此处不造数据。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAgentStore } from '@/stores/agent'
 import {
   createGlobalMemory,

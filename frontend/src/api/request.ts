@@ -9,7 +9,6 @@
  *   3. 401（HTTP 状态）或 40101（业务码「未登录或 Token 失效」）统一清理 Token 并跳转登录页。
  */
 import axios, { AxiosError, type AxiosInstance, type AxiosRequestConfig } from 'axios'
-import { ElMessage } from 'element-plus'
 
 /** 统一响应体（scaffold_spec 第 4 节，字段一律 snake_case） */
 export interface ApiResponse<T = unknown> {
