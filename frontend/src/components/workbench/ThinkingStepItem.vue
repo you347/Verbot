@@ -1,0 +1,313 @@
+<script setup lang="ts">
+/**
+ * 本文件用途：思考链的单个步骤项（节点图标 + 标题 + 标签 + 递归子步骤）。
+ * 依据：thinking-chain-spec.md §3.2（节点类型）/ §4（步骤内容）/ §4.2（标签）/ §4.3（嵌套）。
+ * 说明：纯表现层组件，递归渲染 children；自身不取数。
+ */
+import { computed, ref } from 'vue'
+import type { StepTag, ThinkingStep } from './thinkingChain.types'
+
+const props = withDefaults(
+  defineProps<{
+    step: ThinkingStep
+    /** 是否为同级最后一项（决定是否绘制向下连接线） */
+    is_last?: boolean
+    /** 嵌套深度（0=主步骤，>0=子步骤，用于缩进与虚线连接） */
+    depth?: number
+  }>(),
+  { is_last: false, depth: 0 }
+)
+
+/** 「+N more」是否已展开 */
+const show_extra = ref(false)
+
+/** 当前展示的标签 = 已展示标签 +（展开后的）额外标签 */
+const visible_tags = computed<StepTag[]>(() => {
+  const base = props.step.tags ?? []
+  if (show_extra.value) {
+    return [...base, ...(props.step.extraTags ?? [])]
+  }
+  return base
+})
+
+/** 是否显示「+N more」入口 */
+const has_more = computed(
+  () => !show_extra.value && (props.step.extraTagsCount ?? 0) > 0 && !!props.step.extraTags?.length
+)
+
+/** 标签前缀图标（spec §4.2：TS 文字 / ⚛️ React / 🌐 文档） */
+function tag_glyph(icon: string): string {
+  if (icon === 'ts') return 'TS'
+  if (icon === 'react') return '⚛'
+  if (icon === 'web') return '🌐'
+  return '•'
+}
+
+/** 节点无障碍描述 */
+function node_aria(step: ThinkingStep): string {
+  const status = { pending: '待开始', active: '执行中', completed: '已完成', failed: '失败' }[step.status]
+  const type = {
+    search: '搜索',
+    action: '步骤',
+    subaction: '子步骤',
+    deadend: '死路',
+    running: '运行中',
+    finish: '完成'
+  }[step.type]
+  return `${type}：${step.title}（${status}）`
+}
+
+function expand_tags(): void {
+  show_extra.value = true
+}
+</script>
+
+<template>
+  <div class="tc-item" :class="[`tc-item--${step.type}`, { 'tc-item--child': depth > 0 }]">
+    <!-- 左侧轨道列：节点图标 + 向下连接线 -->
+    <div class="tc-item__rail">
+      <span class="tc-node" role="img" :class="[`tc-node--${step.icon}`, { 'is-spinning': step.icon === 'spinner' && step.status === 'active' }]" :aria-label="node_aria(step)">
+        <svg v-if="step.icon === 'search'" viewBox="0 0 16 16" class="tc-node__svg" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <svg v-else-if="step.icon === 'x'" viewBox="0 0 12 12" class="tc-node__svg" aria-hidden="true">
+          <line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          <line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <svg v-else-if="step.icon === 'check-circle'" viewBox="0 0 16 16" class="tc-node__svg" aria-hidden="true">
+          <circle cx="8" cy="8" r="8" fill="currentColor" />
+          <path d="M4.6 8.2 L7 10.5 L11.4 5.9" fill="none" stroke="var(--text-inverse)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span v-else-if="step.icon === 'spinner'" class="tc-node__ring" />
+        <span v-else class="tc-node__dot" :class="{ 'tc-node__dot--hollow': step.icon === 'hollow-dot' }" />
+      </span>
+      <span v-if="!is_last" class="tc-item__line" aria-hidden="true" />
+    </div>
+
+    <!-- 右侧内容区 -->
+    <div class="tc-item__body">
+      <div class="tc-item__title">{{ step.title }}</div>
+      <div v-if="step.subtitle" class="tc-item__subtitle">{{ step.subtitle }}</div>
+
+      <div v-if="visible_tags.length || has_more" class="tc-tags">
+        <span v-for="(t, i) in visible_tags" :key="`${t.icon}-${t.label}-${i}`" class="tc-tag">
+          <span class="tc-tag__icon" :class="`tc-tag__icon--${t.icon}`">{{ tag_glyph(t.icon) }}</span>
+          <span class="tc-tag__label">{{ t.label }}</span>
+        </span>
+        <button v-if="has_more" type="button" class="tc-tag tc-tag--more" @click="expand_tags">
+          +{{ step.extraTagsCount }} more
+        </button>
+      </div>
+
+      <!-- 递归子步骤 -->
+      <div v-if="step.children && step.children.length" class="tc-children">
+        <ThinkingStepItem
+          v-for="(c, i) in step.children"
+          :key="c.id"
+          :step="c"
+          :is_last="i === step.children.length - 1"
+          :depth="depth + 1"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.tc-item {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  animation: tc-enter 200ms ease-out;
+}
+
+/* 子步骤：列更窄、整体更淡 */
+.tc-item--child {
+  grid-template-columns: 20px 1fr;
+}
+
+.tc-item__rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.tc-item__line {
+  position: absolute;
+  top: 12px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--tc-rail);
+}
+.tc-item--child .tc-item__line {
+  background: repeating-linear-gradient(to bottom, var(--tc-rail) 0 2px, transparent 2px 5px);
+}
+
+/* ---------------------------- 节点图标 ---------------------------- */
+.tc-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 3px;
+  color: var(--tc-node-default);
+}
+.tc-node__svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  color: var(--tc-node-default);
+}
+.tc-node--search .tc-node__svg {
+  color: var(--tc-text-secondary);
+}
+.tc-node--check-circle .tc-node__svg {
+  color: var(--tc-node-active);
+}
+.tc-node--x .tc-node__svg {
+  width: 12px;
+  height: 12px;
+  color: var(--tc-text-muted);
+}
+.tc-node--x {
+  margin-top: 5px;
+}
+
+.tc-node__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tc-node-default);
+}
+.tc-node__dot--hollow {
+  background: var(--tc-bg-card);
+  border: 1px solid var(--tc-node-hollow-border);
+  box-sizing: border-box;
+}
+.tc-node--dot,
+.tc-node--hollow-dot {
+  margin-top: 7px;
+}
+.tc-item--child .tc-node--hollow-dot {
+  margin-top: 6px;
+}
+
+.tc-node__ring {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--tc-border-medium);
+  border-top-color: var(--tc-text-secondary);
+  box-sizing: border-box;
+}
+.tc-node.is-spinning .tc-node__ring {
+  animation: tc-spin 1s linear infinite;
+}
+
+/* ---------------------------- 内容 ---------------------------- */
+.tc-item__body {
+  min-width: 0;
+  padding-bottom: 12px;
+}
+.tc-item__title {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--tc-text-primary);
+}
+.tc-item--child .tc-item__title {
+  font-size: 13px;
+  color: var(--tc-text-secondary);
+}
+.tc-item--deadend .tc-item__title {
+  color: var(--tc-text-muted);
+}
+.tc-item__subtitle {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--tc-text-muted);
+}
+
+/* ---------------------------- 标签 ---------------------------- */
+.tc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.tc-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--tc-tag-bg);
+  border: 1px solid var(--tc-tag-border);
+  font-size: 12px;
+  color: var(--tc-tag-text);
+  line-height: 1.2;
+}
+.tc-tag__icon {
+  font-size: 11px;
+  color: var(--tc-text-secondary);
+  font-weight: 700;
+}
+.tc-tag__icon--react {
+  font-size: 12px;
+  font-weight: 400;
+}
+.tc-tag__icon--web {
+  font-weight: 400;
+}
+.tc-tag--more {
+  border-style: dashed;
+  background: transparent;
+  color: var(--tc-text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.tc-tag--more:hover {
+  background: var(--tc-tag-bg);
+}
+.tc-tag:hover {
+  background: var(--tc-border-light);
+}
+
+/* ---------------------------- 子步骤缩进 ---------------------------- */
+.tc-children {
+  margin-top: 8px;
+  padding-left: 20px;
+}
+
+/* ---------------------------- 动画 ---------------------------- */
+@keyframes tc-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes tc-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tc-item {
+    animation: none;
+  }
+  .tc-node.is-spinning .tc-node__ring {
+    animation: none;
+  }
+}
+</style>
