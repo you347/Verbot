@@ -5,7 +5,6 @@
  * 主要责任：分页展示产出记录、按 Agent 与文件类型过滤、软删除文件记录。
  */
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAgentStore } from '@/stores/agent'
 import { deleteOutput, listOutputs, type OutputItem } from '@/api/resource'
 

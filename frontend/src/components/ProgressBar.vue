@@ -7,6 +7,7 @@
  * 主要责任：把 0-100 的进度值安全地渲染为进度条（含越界裁剪）。
  */
 import { computed } from 'vue'
+import { clamp_progress } from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -25,11 +26,7 @@ const props = withDefaults(
 )
 
 /** 越界裁剪，避免后端异常值导致 UI 溢出 */
-const safe_progress = computed(() => {
-  const value = Number(props.progress)
-  if (Number.isNaN(value)) return 0
-  return Math.min(100, Math.max(0, Math.round(value)))
-})
+const safe_progress = computed(() => clamp_progress(props.progress))
 
 const bar_status = computed(() =>
   props.status === 'error' ? 'exception' : props.status === 'done' ? 'success' : undefined

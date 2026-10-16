@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>登录 / 注册 · Aurora</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  /* ============ Design Tokens ============ */
+  :root{
+    --emerald-300:#6ee7b7;
+    --emerald-400:#34d399;
+    --emerald-500:#10b981;
+    --emerald-600:#059669;
+    --teal-400:#2dd4bf;
+    --teal-500:#14b8a6;
+    --cyan-400:#22d3ee;
+
+    --ink:#062a20;
+    --text:#0b2b22;
+    --muted:#5f7d73;
+    --muted-2:#8aa79d;
+
+    --glass:rgba(255,255,255,.62);
+    --glass-2:rgba(255,255,255,.78);
+    --stroke:rgba(255,255,255,.7);
+    --stroke-soft:rgba(6,60,44,.10);
+
+    --r-xl:30px;
+    --r-lg:18px;
+    --r-md:13px;
+
+    --shadow-card:0 34px 70px -28px rgba(4,58,44,.45), 0 8px 24px -12px rgba(4,58,44,.18);
+    --shadow-soft:0 10px 30px -14px rgba(4,58,44,.35);
+    --shadow-btn:0 14px 26px -12px rgba(16,185,129,.75);
+
+    --ease:cubic-bezier(.22,.61,.36,1);
+  }
+
+  *,*::before,*::after{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    font-family:"Plus Jakarta Sans","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    color:var(--text);
+    background:#e9fbf4;
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  button{font-family:inherit;cursor:pointer;border:0;background:none;}
+  input{font-family:inherit;}
+  a{color:inherit;}
+
+  /* ============ Shell ============ */
+  .shell{
+    min-height:100vh;
+    min-height:100dvh;
+    display:grid;
+    grid-template-columns:1.02fr 1fr;
+  }
+
+  /* ============ Left · Brand ============ */
+  .brand{
+    position:relative;
+    overflow:hidden;
+    padding:52px 60px;
+    display:flex;
+    flex-direction:column;
+    justify-content:space-between;
+    color:#eafff7;
+    background:
+      radial-gradient(120% 90% at 8% 6%, #12876a 0%, transparent 55%),
+      radial-gradient(110% 100% at 100% 100%, #0d5f7a 0%, transparent 58%),
+      linear-gradient(150deg,#08352a 0%,#0b5c47 46%,#0f8f6d 100%);
+  }
+  /* animated aurora blobs */
+  .blob{
+    position:absolute;border-radius:50%;filter:blur(70px);
+    opacity:.55;pointer-events:none;
+    animation:drift 22s var(--ease) infinite;
+  }
+  .blob.a{width:460px;height:460px;top:-140px;left:-120px;background:radial-gradient(circle,#4ade80,transparent 65%);}
+  .blob.b{width:520px;height:520px;bottom:-200px;right:-160px;background:radial-gradient(circle,#22d3ee,transparent 65%);animation-delay:-7s;}
+  .blob.c{width:320px;height:320px;top:38%;right:14%;background:radial-gradient(circle,#a3e635,transparent 68%);animation-delay:-13s;opacity:.35;}
+  @keyframes drift{
+    0%,100%{transform:translate3d(0,0,0) scale(1);}
+    33%{transform:translate3d(34px,-26px,0) scale(1.08);}
+    66%{transform:translate3d(-24px,22px,0) scale(.95);}
+  }
+  /* fine grid texture */
+  .grid-tex{
+    position:absolute;inset:0;pointer-events:none;opacity:.16;
+    background-image:linear-gradient(rgba(255,255,255,.5) 1px,transparent 1px),
+                     linear-gradient(90deg,rgba(255,255,255,.5) 1px,transparent 1px);
+    background-size:56px 56px;
+    mask-image:radial-gradient(120% 100% at 20% 10%,#000 0%,transparent 78%);
+    -webkit-mask-image:radial-gradient(120% 100% at 20% 10%,#000 0%,transparent 78%);
+  }
+
+  .brand-top{position:relative;z-index:2;display:flex;align-items:center;gap:12px;}
+  .logo-mark{
+    width:42px;height:42px;border-radius:13px;
+    display:grid;place-items:center;
+    background:linear-gradient(150deg,rgba(255,255,255,.9),rgba(255,255,255,.55));
+    box-shadow:0 10px 24px -10px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.9);
+    color:#0b5c47;
+  }
+  .logo-mark svg{width:22px;height:22px;}
+  .logo-text{font-size:19px;font-weight:800;letter-spacing:.4px;}
+  .logo-text small{display:block;font-size:11px;font-weight:500;letter-spacing:2.4px;opacity:.62;text-transform:uppercase;margin-top:1px;}
+
+  .brand-body{position:relative;z-index:2;max-width:520px;}
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:7px 14px 7px 9px;border-radius:999px;
+    font-size:12.5px;font-weight:600;letter-spacing:.3px;
+    background:rgba(255,255,255,.14);
+    border:1px solid rgba(255,255,255,.28);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    margin-bottom:26px;
+  }
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:#a7f3d0;box-shadow:0 0 0 4px rgba(167,243,208,.25);}
+  .headline{
+    font-size:clamp(30px,3.4vw,46px);
+    line-height:1.18;font-weight:800;letter-spacing:-.6px;
+    margin:0 0 18px;
+  }
+  .headline em{
+    font-style:normal;
+    background:linear-gradient(100deg,#d9fbe9,#7ff0c4 45%,#8ee9ff);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  .lede{font-size:15.5px;line-height:1.75;color:rgba(234,255,247,.78);margin:0 0 34px;max-width:440px;}
+
+  .feature-list{list-style:none;padding:0;margin:0 0 40px;display:grid;gap:14px;}
+  .feature-list li{display:flex;align-items:center;gap:12px;font-size:14.5px;color:rgba(234,255,247,.92);}
+  .tick{
+    flex:none;width:24px;height:24px;border-radius:8px;display:grid;place-items:center;
+    background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);
+  }
+  .tick svg{width:13px;height:13px;color:#a7f3d0;}
+
+  /* floating glass stat card */
+  .glass-stat{
+    position:relative;z-index:2;
+    display:flex;align-items:center;gap:16px;
+    padding:16px 20px;border-radius:var(--r-lg);
+    background:rgba(255,255,255,.12);
+    border:1px solid rgba(255,255,255,.26);
+    backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    box-shadow:0 20px 44px -24px rgba(0,0,0,.6);
+    max-width:400px;
+  }
+  .avatars{display:flex;}
+  .avatars span{
+    width:30px;height:30px;border-radius:50%;border:2px solid rgba(11,92,71,.85);margin-left:-9px;
+    background:linear-gradient(140deg,#34d399,#22d3ee);
+  }
+  .avatars span:first-child{margin-left:0;}
+  .avatars span:nth-child(2){background:linear-gradient(140deg,#a3e635,#34d399);}
+  .avatars span:nth-child(3){background:linear-gradient(140deg,#22d3ee,#60a5fa);}
+  .avatars span:nth-child(4){background:linear-gradient(140deg,#fbbf24,#34d399);}
+  .glass-stat p{margin:0;font-size:13.5px;line-height:1.5;color:rgba(234,255,247,.9);}
+  .glass-stat strong{color:#fff;}
+
+  /* ============ Right · Form ============ */
+  .panel{
+    position:relative;overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+    padding:48px 40px;
+    background:
+      radial-gradient(90% 70% at 100% 0%, #ccfbf1 0%, transparent 60%),
+      radial-gradient(80% 70% at 0% 100%, #e0f2fe 0%, transparent 62%),
+      linear-gradient(160deg,#f4fffb,#e9fbf4);
+  }
+  .panel::after{
+    content:"";position:absolute;width:300px;height:300px;border-radius:50%;
+    right:-90px;top:-90px;filter:blur(60px);opacity:.5;
+    background:radial-gradient(circle,#6ee7b7,transparent 68%);
+    animation:drift 20s var(--ease) infinite;pointer-events:none;
+  }
+
+  .card{
+    position:relative;z-index:2;
+    width:100%;max-width:452px;
+    padding:38px 38px 34px;
+    border-radius:var(--r-xl);
+    background:var(--glass);
+    border:1px solid var(--stroke);
+    backdrop-filter:blur(26px) saturate(160%);
+    -webkit-backdrop-filter:blur(26px) saturate(160%);
+    box-shadow:var(--shadow-card);
+  }
+  /* top highlight line */
+  .card::before{
+    content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+    background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(255,255,255,0) 32%);
+    mix-blend-mode:overlay;
+  }
+
+  .card-head{margin-bottom:24px;}
+  .card-head h2{margin:0 0 6px;font-size:24px;font-weight:800;letter-spacing:-.3px;}
+  .card-head p{margin:0;font-size:13.5px;color:var(--muted);}
+
+  /* Tabs */
+  .tabs{
+    position:relative;display:grid;grid-template-columns:1fr 1fr;
+    padding:5px;border-radius:15px;margin-bottom:26px;
+    background:rgba(255,255,255,.55);
+    border:1px solid rgba(6,60,44,.07);
+  }
+  .tab-indicator{
+    position:absolute;top:5px;left:5px;
+    width:calc(50% - 5px);height:calc(100% - 10px);
+    border-radius:11px;background:#fff;
+    box-shadow:0 8px 18px -10px rgba(4,58,44,.5);
+    transition:transform .38s var(--ease);
+  }
+  .tabs[data-active="register"] .tab-indicator{transform:translateX(100%);}
+  .tab{
+    position:relative;z-index:2;padding:11px 0;border-radius:11px;
+    font-size:14.5px;font-weight:700;color:var(--muted-2);
+    transition:color .3s var(--ease);
+  }
+  .tab.is-active{color:var(--emerald-600);}
+
+  /* Form panels (height animated) */
+  .views{position:relative;transition:height .42s var(--ease);}
+  .view{transition:opacity .3s var(--ease), transform .42s var(--ease);}
+  .view[hidden]{display:none;}
+  .view.leaving{position:absolute;top:0;left:0;width:100%;opacity:0;transform:translateY(8px);pointer-events:none;}
+
+  form{display:grid;gap:16px;}
+
+  .field{display:grid;gap:7px;}
+  .field > label{font-size:12.8px;font-weight:700;color:var(--muted);letter-spacing:.2px;}
+  .row-between{display:flex;align-items:center;justify-content:space-between;}
+
+  .control{position:relative;display:flex;align-items:center;}
+  .control .lead{
+    position:absolute;left:14px;width:18px;height:18px;
+    color:var(--muted-2);pointer-events:none;transition:color .25s var(--ease);
+  }
+  .control input{
+    width:100%;height:50px;padding:0 44px 0 43px;
+    font-size:14.5px;color:var(--text);
+    background:rgba(255,255,255,.72);
+    border:1px solid rgba(6,60,44,.12);
+    border-radius:var(--r-md);
+    outline:none;
+    transition:border-color .25s var(--ease), box-shadow .25s var(--ease), background .25s var(--ease);
+  }
+  .control input::placeholder{color:#a9c0b8;}
+  .control input:hover{border-color:rgba(16,185,129,.4);}
+  .control input:focus{
+    background:#fff;
+    border-color:var(--emerald-500);
+    box-shadow:0 0 0 4px rgba(16,185,129,.16);
+  }
+  .control input:focus ~ .lead{color:var(--emerald-500);}
+  .control .trail{
+    position:absolute;right:8px;width:34px;height:34px;border-radius:9px;
+    display:grid;place-items:center;color:var(--muted-2);
+    transition:color .2s var(--ease), background .2s var(--ease);
+  }
+  .control .trail:hover{color:var(--emerald-600);background:rgba(16,185,129,.1);}
+  .control .trail svg{width:18px;height:18px;}
+
+  /* checkbox */
+  .check{display:inline-flex;align-items:center;gap:9px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none;}
+  .check input{position:absolute;opacity:0;width:0;height:0;}
+  .box{
+    width:18px;height:18px;border-radius:6px;flex:none;
+    border:1.5px solid rgba(6,60,44,.24);background:rgba(255,255,255,.8);
+    display:grid;place-items:center;transition:all .22s var(--ease);
+  }
+  .box svg{width:11px;height:11px;color:#fff;opacity:0;transform:scale(.6);transition:all .22s var(--ease);}
+  .check input:checked + .box{background:var(--emerald-500);border-color:var(--emerald-500);}
+  .check input:checked + .box svg{opacity:1;transform:scale(1);}
+  .check input:focus-visible + .box{box-shadow:0 0 0 4px rgba(16,185,129,.2);}
+  .check a{color:var(--emerald-600);font-weight:600;text-decoration:none;}
+  .check a:hover{text-decoration:underline;}
+
+  .link{font-size:13px;font-weight:600;color:var(--emerald-600);text-decoration:none;transition:opacity .2s;}
+  .link:hover{opacity:.72;}
+
+  /* primary button */
+  .btn{
+    position:relative;overflow:hidden;
+    width:100%;height:52px;border-radius:var(--r-md);
+    font-size:15px;font-weight:700;letter-spacing:.3px;color:#fff;
+    background:linear-gradient(120deg,var(--emerald-500),var(--teal-500) 55%,#0ea5a5);
+    box-shadow:var(--shadow-btn);
+    transition:transform .22s var(--ease), box-shadow .28s var(--ease), filter .22s;
+    margin-top:4px;
+  }
+  .btn:hover{transform:translateY(-2px);box-shadow:0 20px 34px -14px rgba(16,185,129,.85);filter:saturate(1.08);}
+  .btn:active{transform:translateY(0) scale(.99);}
+  .btn::after{
+    content:"";position:absolute;top:0;left:-120%;width:60%;height:100%;
+    background:linear-gradient(100deg,transparent,rgba(255,255,255,.45),transparent);
+    transform:skewX(-20deg);transition:left .6s var(--ease);
+  }
+  .btn:hover::after{left:130%;}
+
+  /* divider */
+  .divider{display:flex;align-items:center;gap:14px;color:var(--muted-2);font-size:12px;margin:22px 0 18px;}
+  .divider::before,.divider::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,transparent,rgba(6,60,44,.16),transparent);}
+
+  .socials{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;}
+  .social{
+    height:48px;border-radius:var(--r-md);
+    display:flex;align-items:center;justify-content:center;gap:8px;
+    font-size:13.5px;font-weight:600;color:var(--text);
+    background:rgba(255,255,255,.72);
+    border:1px solid rgba(6,60,44,.1);
+    transition:all .22s var(--ease);
+  }
+  .social:hover{background:#fff;transform:translateY(-2px);border-color:rgba(16,185,129,.35);box-shadow:var(--shadow-soft);}
+  .social svg{width:18px;height:18px;}
+
+  .foot-note{text-align:center;font-size:13.5px;color:var(--muted);margin:24px 0 0;}
+  .foot-note button{color:var(--emerald-600);font-weight:700;font-size:13.5px;}
+  .foot-note button:hover{text-decoration:underline;}
+
+  /* password strength */
+  .strength{display:grid;gap:7px;margin-top:2px;}
+  .bars{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;}
+  .bars i{height:4px;border-radius:99px;background:rgba(6,60,44,.12);transition:background .3s var(--ease);}
+  .strength small{font-size:11.5px;color:var(--muted-2);font-weight:600;}
+  .strength[data-level="1"] .bars i:nth-child(-n+1){background:#ef4444;}
+  .strength[data-level="2"] .bars i:nth-child(-n+2){background:#f59e0b;}
+  .strength[data-level="3"] .bars i:nth-child(-n+3){background:#22c55e;}
+  .strength[data-level="4"] .bars i{background:var(--emerald-500);}
+
+  /* toast */
+  .toast{
+    position:fixed;left:50%;bottom:34px;transform:translate(-50%,140%);
+    display:flex;align-items:center;gap:10px;
+    padding:13px 20px;border-radius:14px;
+    font-size:13.5px;font-weight:600;color:#eafff7;
+    background:rgba(8,53,42,.94);
+    border:1px solid rgba(167,243,208,.3);
+    backdrop-filter:blur(12px);
+    box-shadow:0 20px 44px -18px rgba(0,0,0,.6);
+    transition:transform .5s var(--ease);z-index:99;
+  }
+  .toast.show{transform:translate(-50%,0);}
+  .toast svg{width:17px;height:17px;color:var(--emerald-300);}
+
+  /* ============ Responsive ============ */
+  @media (max-width:1024px){
+    .shell{grid-template-columns:1fr;}
+    .brand{padding:40px 32px;min-height:auto;gap:34px;}
+    .brand-body{max-width:100%;}
+    .feature-list,.glass-stat{display:none;}
+    .lede{margin-bottom:0;}
+    .panel{padding:40px 20px 56px;}
+  }
+  @media (max-width:520px){
+    .card{padding:28px 22px 26px;border-radius:24px;}
+    .headline{font-size:27px;}
+    .socials{grid-template-columns:1fr;}
+    .social{justify-content:center;}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none !important;transition-duration:.01ms !important;}
+  }
+</style>
+</head>
+<body>
+  <main class="shell">
+    <!-- ================= LEFT · BRAND ================= -->
+    <section class="brand">
+      <div class="grid-tex"></div>
+      <span class="blob a"></span>
+      <span class="blob b"></span>
+      <span class="blob c"></span>
+
+      <header class="brand-top">
+        <span class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v18M3 12h18" opacity=".35"/>
+            <path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
+          </svg>
+        </span>
+        <div class="logo-text">Aurora<small>Workspace</small></div>
+      </header>
+
+      <div class="brand-body">
+        <span class="eyebrow"><span class="dot"></span>全新 3.0 · 更轻盈的工作方式</span>
+        <h1 class="headline">让每一次登录，<br />都成为<em>愉悦的开始</em></h1>
+        <p class="lede">把复杂留给系统，把清爽交还给你。一个账号，串联你的全部项目、团队与灵感。</p>
+
+        <ul class="feature-list">
+          <li><span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>端到端加密，隐私默认受保护</li>
+          <li><span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>一次登录，多端实时同步</li>
+          <li><span class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>团队协作与权限，开箱即用</li>
+        </ul>
+      </div>
+
+      <div class="glass-stat">
+        <div class="avatars" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+        <p>已有 <strong>12,800+</strong> 位创作者正在使用 Aurora 协作</p>
+      </div>
+    </section>
+
+    <!-- ================= RIGHT · FORM ================= -->
+    <section class="panel">
+      <div class="card">
+        <div class="card-head">
+          <h2 id="card-title">欢迎回来</h2>
+          <p id="card-sub">登录你的账号，继续未完成的工作</p>
+        </div>
+
+        <div class="tabs" data-active="login" role="tablist" aria-label="登录或注册">
+          <span class="tab-indicator" aria-hidden="true"></span>
+          <button class="tab is-active" role="tab" aria-selected="true" data-target="login">登录</button>
+          <button class="tab" role="tab" aria-selected="false" data-target="register">注册</button>
+        </div>
+
+        <div class="views" id="views">
+          <!-- ---------- LOGIN ---------- -->
+          <div class="view" data-view="login">
+            <form novalidate>
+              <div class="field">
+                <label for="login-id">邮箱或手机号</label>
+                <div class="control">
+                  <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+                  <input id="login-id" type="text" placeholder="you@example.com" autocomplete="username" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="login-pwd">密码</label>
+                <div class="control">
+                  <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.6"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                  <input id="login-pwd" type="password" placeholder="请输入密码" autocomplete="current-password" />
+                  <button type="button" class="trail" data-toggle="login-pwd" aria-label="显示密码">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="row-between">
+                <label class="check">
+                  <input type="checkbox" checked />
+                  <span class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+                  记住我
+                </label>
+                <a class="link" href="#">忘记密码？</a>
+              </div>
+
+              <button class="btn" type="submit">登 录</button>
+
+              <div class="divider">或使用以下方式</div>
+              <div class="socials">
+                <button class="social" type="button">
+                  <svg viewBox="0 0 24 24" fill="#07C160"><path d="M8.7 3C4.9 3 1.8 5.6 1.8 8.8c0 1.8 1 3.4 2.6 4.5l-.7 2.1 2.4-1.2c.8.2 1.6.4 2.6.4h.6a5.6 5.6 0 0 1-.2-1.5c0-3.1 3-5.6 6.7-5.6h.6C15.7 4.7 12.5 3 8.7 3Zm-2.3 3a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Zm4.6 0a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Z"/><path d="M22.2 13.1c0-2.7-2.7-4.9-6-4.9s-6 2.2-6 4.9 2.7 4.9 6 4.9c.7 0 1.4-.1 2-.3l1.9.9-.5-1.6c1.6-.9 2.6-2.3 2.6-3.9Zm-8-1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm4 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/></svg>
+                  微信
+                </button>
+                <button class="social" type="button">
+                  <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23 12.2c0-.8-.1-1.6-.2-2.3H12v4.4h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7C21.7 18.8 23 15.8 23 12.2Z"/><path fill="#34A853" d="M12 23c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.6-2-6.5-4.8H1.7v3C3.6 20.4 7.5 23 12 23Z"/><path fill="#FBBC05" d="M5.5 13.6a6.9 6.9 0 0 1 0-4.4v-3H1.7a11.5 11.5 0 0 0 0 10.4l3.8-3Z"/><path fill="#EA4335" d="M12 5.4c1.7 0 3.2.6 4.4 1.7l3.3-3.3A11.6 11.6 0 0 0 12 1C7.5 1 3.6 3.6 1.7 7.2l3.8 3C6.4 7.4 9 5.4 12 5.4Z"/></svg>
+                  Google
+                </button>
+                <button class="social" type="button">
+                  <svg viewBox="0 0 24 24" fill="#181717"><path d="M12 1.8A10.2 10.2 0 0 0 8.8 21.6c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.7.3-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.3.2 2.3.1 2.6.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7 1 .7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/></svg>
+                  GitHub
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- ---------- REGISTER ---------- -->
+          <div class="view" data-view="register" hidden>
+            <form novalidate>
+              <div class="field">
+                <label for="reg-name">昵称</label>
+                <div class="control">
+                  <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+                  <input id="reg-name" type="text" placeholder="怎么称呼你" autocomplete="nickname" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="reg-email">邮箱</label>
+                <div class="control">
+                  <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+                  <input id="reg-email" type="email" placeholder="you@example.com" autocomplete="email" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="reg-pwd">设置密码</label>
+                <div class="control">
+                  <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.6"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                  <input id="reg-pwd" type="password" placeholder="至少 8 位，含字母与数字" autocomplete="new-password" />
+                  <button type="button" class="trail" data-toggle="reg-pwd" aria-label="显示密码">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                </div>
+                <div class="strength" id="strength" data-level="0">
+                  <div class="bars"><i></i><i></i><i></i><i></i></div>
+                  <small id="strength-text">强度：等待输入</small>
+                </div>
+              </div>
+
+              <label class="check">
+                <input type="checkbox" id="agree" />
+                <span class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+                我已阅读并同意 <a href="#">《服务条款》</a> 与 <a href="#">《隐私政策》</a>
+              </label>
+
+              <button class="btn" type="submit">创建账号</button>
+
+              <div class="divider">或使用以下方式</div>
+              <div class="socials">
+                <button class="social" type="button">
+                  <svg viewBox="0 0 24 24" fill="#07C160"><path d="M8.7 3C4.9 3 1.8 5.6 1.8 8.8c0 1.8 1 3.4 2.6 4.5l-.7 2.1 2.4-1.2c.8.2 1.6.4 2.6.4h.6a5.6 5.6 0 0 1-.2-1.5c0-3.1 3-5.6 6.7-5.6h.6C15.7 4.7 12.5 3 8.7 3Zm-2.3 3a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Zm4.6 0a.95.95 0 1 1 0 1.9.95.95 0 0 1 0-1.9Z"/><path d="M22.2 13.1c0-2.7-2.7-4.9-6-4.9s-6 2.2-6 4.9 2.7 4.9 6 4.9c.7 0 1.4-.1 2-.3l1.9.9-.5-1.6c1.6-.9 2.6-2.3 2.6-3.9Zm-8-1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm4 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/></svg>
+                  微信
+                </button>
+                <button class="social" type="button">
+                  <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23 12.2c0-.8-.1-1.6-.2-2.3H12v4.4h6.2a5.3 5.3 0 0 1-2.3 3.5v2.9h3.7C21.7 18.8 23 15.8 23 12.2Z"/><path fill="#34A853" d="M12 23c3.1 0 5.7-1 7.6-2.8l-3.7-2.9c-1 .7-2.3 1.1-3.9 1.1-3 0-5.6-2-6.5-4.8H1.7v3C3.6 20.4 7.5 23 12 23Z"/><path fill="#FBBC05" d="M5.5 13.6a6.9 6.9 0 0 1 0-4.4v-3H1.7a11.5 11.5 0 0 0 0 10.4l3.8-3Z"/><path fill="#EA4335" d="M12 5.4c1.7 0 3.2.6 4.4 1.7l3.3-3.3A11.6 11.6 0 0 0 12 1C7.5 1 3.6 3.6 1.7 7.2l3.8 3C6.4 7.4 9 5.4 12 5.4Z"/></svg>
+                  Google
+                </button>
+                <button class="social" type="button">
+                  <svg viewBox="0 0 24 24" fill="#181717"><path d="M12 1.8A10.2 10.2 0 0 0 8.8 21.6c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.7.3-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.3.2 2.3.1 2.6.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7 1 .7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/></svg>
+                  GitHub
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <p class="foot-note" id="foot-note">还没有账号？<button type="button" data-switch="register">免费注册</button></p>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+    <span id="toast-msg">操作成功</span>
+  </div>
+
+<script>
+(function () {
+  var views   = document.getElementById('views');
+  var tabs    = document.querySelector('.tabs');
+  var title   = document.getElementById('card-title');
+  var sub     = document.getElementById('card-sub');
+  var note    = document.getElementById('foot-note');
+  var toast   = document.getElementById('toast');
+  var toastMsg= document.getElementById('toast-msg');
+  var current = 'login';
+  var busy    = false;
+
+  var COPY = {
+    login:    { title: '欢迎回来', sub: '登录你的账号，继续未完成的工作', note: '还没有账号？<button type="button" data-switch="register">免费注册</button>' },
+    register: { title: '创建账号', sub: '只需 30 秒，开启你的 Aurora 之旅',   note: '已经有账号了？<button type="button" data-switch="login">直接登录</button>' }
+  };
+
+  function panelOf(name) { return views.querySelector('[data-view="' + name + '"]'); }
+
+  /* smooth height: freeze current height, then animate to target */
+  function setHeight(px) { views.style.height = px + 'px'; }
+
+  function switchTo(name) {
+    if (busy || name === current) return;
+    busy = true;
+
+    var from = panelOf(current);
+    var to   = panelOf(name);
+
+    /* 1. lock the current height */
+    setHeight(from.offsetHeight);
+
+    /* 2. let the leaving panel fade out */
+    from.classList.add('leaving');
+
+    /* 3. reveal target so we can measure it */
+    to.hidden = false;
+    to.style.position = 'absolute';
+    to.style.top = '0';
+    to.style.left = '0';
+    to.style.width = '100%';
+    to.style.opacity = '0';
+    to.style.transform = 'translateY(10px)';
+
+    requestAnimationFrame(function () {
+      var target = to.offsetHeight;
+
+      /* 4. animate the wrapper to the new height */
+      requestAnimationFrame(function () { setHeight(target); });
+
+      to.style.position = '';
+      to.style.top = '';
+      to.style.left = '';
+      to.style.width = '';
+      to.style.opacity = '1';
+      to.style.transform = 'translateY(0)';
+
+      window.setTimeout(function () {
+        from.classList.remove('leaving');
+        from.hidden = true;
+        from.style.opacity = '';
+        from.style.transform = '';
+        views.style.height = '';
+        busy = false;
+      }, 440);
+    });
+
+    /* 5. tabs + copy */
+    current = name;
+    tabs.dataset.active = name;
+    Array.prototype.forEach.call(tabs.querySelectorAll('.tab'), function (t) {
+      var on = t.dataset.target === name;
+      t.classList.toggle('is-active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    title.textContent = COPY[name].title;
+    sub.textContent   = COPY[name].sub;
+    note.innerHTML    = COPY[name].note;
+  }
+
+  /* tab clicks + footer switch + any [data-switch] */
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('.tab');
+    if (t) { switchTo(t.dataset.target); return; }
+    var s = e.target.closest('[data-switch]');
+    if (s) { switchTo(s.dataset.switch); }
+  });
+
+  /* password visibility */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-toggle]');
+    if (!b) return;
+    var input = document.getElementById(b.dataset.toggle);
+    var show  = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    b.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+    b.style.color = show ? 'var(--emerald-600)' : '';
+  });
+
+  /* password strength */
+  var regPwd = document.getElementById('reg-pwd');
+  var meter  = document.getElementById('strength');
+  var meterT = document.getElementById('strength-text');
+  var LABEL  = { 0: '强度：等待输入', 1: '强度：偏弱', 2: '强度：一般', 3: '强度：较强', 4: '强度：非常安全' };
+
+  regPwd.addEventListener('input', function () {
+    var v = regPwd.value, score = 0;
+    if (v.length >= 8) score++;
+    if (/[a-zA-Z]/.test(v) && /\d/.test(v)) score++;
+    if (/[^a-zA-Z0-9]/.test(v)) score++;
+    if (v.length >= 12) score++;
+    if (!v) score = 0;
+    meter.dataset.level = score;
+    meterT.textContent = LABEL[score];
+  });
+
+  /* demo submit */
+  function showToast(msg) {
+    toastMsg.textContent = msg;
+    toast.classList.add('show');
+    window.clearTimeout(showToast._t);
+    showToast._t = window.setTimeout(function () { toast.classList.remove('show'); }, 2400);
+  }
+
+  views.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var form = e.target;
+    var view = form.closest('.view').dataset.view;
+    var inputs = form.querySelectorAll('input[type="text"],input[type="email"],input[type="password"]');
+    var ok = true;
+
+    inputs.forEach(function (i) {
+      if (!i.value.trim()) { i.style.borderColor = '#ef4444'; ok = false; }
+      else { i.style.borderColor = ''; }
+    });
+    if (!ok) { showToast('请先补全带 * 的必填项'); return; }
+
+    if (view === 'register' && !document.getElementById('agree').checked) {
+      showToast('请先勾选并同意服务条款'); return;
+    }
+
+    showToast(view === 'login' ? '登录成功，正在进入工作台…' : '账号创建成功，欢迎加入 Aurora');
+  });
+})();
+</script>
+</body>
+</html>

@@ -45,10 +45,6 @@ export const useAgentStore = defineStore('agent', () => {
   const realtime_connected = ref(false)
 
   /* --------------------------------- getters -------------------------------- */
-  /** 正在进行任务的 Agent（idle/done 之外均视为占用中） */
-  const busyAgents = computed(() =>
-    agents.value.filter((agent) => agent.status !== 'idle' && agent.status !== 'done')
-  )
   /** 实时状态数组视图，便于面板直接遍历 */
   const realtimeList = computed(() => Object.values(realtime_status.value))
   /** agent_id -> 名称 映射，供任务/消息页反查展示 */
@@ -198,7 +194,6 @@ export const useAgentStore = defineStore('agent', () => {
     loading,
     realtime_connected,
     // getters
-    busyAgents,
     realtimeList,
     agentNameMap,
     // actions

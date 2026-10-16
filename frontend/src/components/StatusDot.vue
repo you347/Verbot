@@ -5,10 +5,11 @@
  *   - contracts/ws/events.md 5.1（status 枚举：idle/running/waiting_input/error/done）
  *   - contracts/mqtt/topics.md 3.4（LED 状态对照表，颜色与语义保持一致）
  * 主要责任：按状态渲染颜色圆点，running 时带呼吸动画。
- * 说明：颜色取自 styles/variables.css 的设计令牌，组件内不硬编码色值。
+ * 说明：颜色 / 中文标签统一取自 utils/status.ts（引用 theme.css 的 --st-* 令牌），组件内不硬编码色值。
  */
 import { computed } from 'vue'
 import type { AgentStatus } from '@/api/agent'
+import { status_meta } from '@/utils/status'
 
 const props = withDefaults(
   defineProps<{
@@ -23,22 +24,7 @@ const props = withDefaults(
   }
 )
 
-/** 状态 -> 颜色令牌 / 中文标签映射 */
-const STATUS_META: Record<string, { color: string; label: string }> = {
-  idle: { color: 'var(--verbot-status-idle)', label: '空闲' },
-  running: { color: 'var(--verbot-status-running)', label: '执行中' },
-  waiting_input: { color: 'var(--verbot-status-waiting-input)', label: '等待输入' },
-  error: { color: 'var(--verbot-status-error)', label: '错误' },
-  done: { color: 'var(--verbot-status-done)', label: '已完成' }
-}
-
-const meta = computed(
-  () =>
-    STATUS_META[String(props.status)] ?? {
-      color: 'var(--verbot-color-text-secondary)',
-      label: String(props.status)
-    }
-)
+const meta = computed(() => status_meta(String(props.status)))
 
 const isRunning = computed(() => props.status === 'running')
 </script>
@@ -74,7 +60,7 @@ const isRunning = computed(() => props.status === 'running')
 
 .status-dot__label {
   font-size: 12px;
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-2);
 }
 
 @keyframes status-dot-pulse {

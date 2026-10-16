@@ -20,15 +20,24 @@ public class TaskStep {
 
     private Long taskId;
 
+    /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7 引入）。 */
+    private Long parentStepId;
+
     private Integer stepOrder;
 
     private String description;
+
+    /** 步骤类型：search/action/subaction/deadend/running/finish（P2.7 引入）。 */
+    private String stepType;
 
     private String toolUsed;
 
     private String inputParams;
 
     private String outputResult;
+
+    /** 步骤标签 JSON（文件/来源，如 [{"icon":"ts","label":"router.ts"}]，P2.7 引入）。 */
+    private String tags;
 
     private String status;
 
@@ -58,6 +67,14 @@ public class TaskStep {
         this.taskId = taskId;
     }
 
+    public Long getParentStepId() {
+        return parentStepId;
+    }
+
+    public void setParentStepId(Long parentStepId) {
+        this.parentStepId = parentStepId;
+    }
+
     public Integer getStepOrder() {
         return stepOrder;
     }
@@ -72,6 +89,14 @@ public class TaskStep {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public String getStepType() {
+        return stepType;
+    }
+
+    public void setStepType(String stepType) {
+        this.stepType = stepType;
     }
 
     public String getToolUsed() {
@@ -96,6 +121,14 @@ public class TaskStep {
 
     public void setOutputResult(String outputResult) {
         this.outputResult = outputResult;
+    }
+
+    public String getTags() {
+        return tags;
+    }
+
+    public void setTags(String tags) {
+        this.tags = tags;
     }
 
     public String getStatus() {

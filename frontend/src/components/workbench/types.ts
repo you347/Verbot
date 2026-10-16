@@ -5,6 +5,7 @@
  *   - contracts/ws/events.md（task_progress / conversation_message 字段）
  * 说明：字段一律 snake_case，与后端统一响应体保持一致；本文件仅声明类型，不含任何造数。
  */
+import type { StepTag } from './thinkingChain.types'
 
 /** Agent 绑定的 Skill 引用（java-api.yaml AgentSkillRef） */
 export interface WorkbenchSkillRef {
@@ -73,8 +74,14 @@ export interface WorkbenchMessage {
 export interface WorkbenchStep {
   id: number
   step_order: number
+  /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7） */
+  parent_step_id?: number | null
   description: string
+  /** 步骤类型：search/action/subaction/deadend/running/finish（P2.7） */
+  step_type?: string | null
   tool_used: string
+  /** 步骤标签（文件/来源；P2.7） */
+  tags?: StepTag[] | null
   status: string
   duration_ms: number
 }

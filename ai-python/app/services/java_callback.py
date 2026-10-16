@@ -61,6 +61,7 @@ from app.schemas.callback import (
     CallbackTaskStatusRequest,
     CallbackTaskStepRequest,
     CallbackUsageRequest,
+    StepTag,
 )
 from app.schemas.common import ApiError, ErrorCode
 
@@ -350,7 +351,10 @@ class JavaCallbackClient:
         step_order: int,
         description: str,
         status: str,
+        parent_step_id: Optional[int] = None,
+        step_type: Optional[str] = None,
         tool_used: Optional[str] = None,
+        tags: Optional[list[StepTag]] = None,
         input_params: Optional[dict[str, Any]] = None,
         output_result: Optional[str] = None,
         duration_ms: Optional[int] = None,
@@ -359,12 +363,18 @@ class JavaCallbackClient:
 
         入参**按契约 ``CallbackTaskStepRequest`` 字段命名**（强类型模型在方法内构造
         并校验枚举），与 ``orchestrator``（T6）的关键字调用形式一致。
+
+        P2.7 起支持分层与可视化：``parent_step_id``（嵌套父步骤）、``step_type``
+        （search/action/subaction/deadend/running/finish）、``tags``（文件/来源标签）。
         """
         payload = CallbackTaskStepRequest(
             step_order=step_order,
+            parent_step_id=parent_step_id,
             description=description,
+            step_type=step_type,
             status=status,
             tool_used=tool_used,
+            tags=tags,
             input_params=input_params,
             output_result=output_result,
             duration_ms=duration_ms,

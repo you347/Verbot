@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Verbot · 登录 / 注册</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --emerald-400:#34d399; --emerald-500:#10b981; --emerald-600:#059669;
+    --teal-400:#2dd4bf;    --teal-500:#14b8a6;    --cyan-400:#22d3ee;
+    --ink:#062a20; --text:#0b2b22; --muted:#5f7d73; --muted-2:#8aa79d;
+    --glass:rgba(255,255,255,.62); --glass-2:rgba(255,255,255,.78);
+    --stroke:rgba(255,255,255,.7); --stroke-soft:rgba(6,60,44,.10);
+    --r-xl:30px; --r-lg:18px; --r-md:13px;
+    --shadow-card:0 34px 70px -28px rgba(4,58,44,.45), 0 8px 24px -12px rgba(4,58,44,.18);
+    --shadow-btn:0 14px 26px -12px rgba(16,185,129,.75);
+    --ease:cubic-bezier(.22,.61,.36,1);
+  }
+  *,*::before,*::after{box-sizing:border-box;}
+  html,body{height:100%; margin:0;}
+  body{
+    font-family:"Plus Jakarta Sans","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    color:var(--text); background:#e9fbf4; -webkit-font-smoothing:antialiased;
+  }
+  button{font-family:inherit;cursor:pointer;border:0;background:none;color:inherit;}
+  input{font-family:inherit;}
+  .shell{min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:1.02fr 1fr;}
+
+  /* ---------- 左侧品牌 ---------- */
+  .brand{position:relative;overflow:hidden;padding:52px 60px;display:flex;flex-direction:column;
+    justify-content:space-between;color:#eafff7;
+    background:radial-gradient(120% 90% at 8% 6%,#12876a 0,transparent 55%),
+               radial-gradient(110% 100% at 100% 100%,#0d5f7a 0,transparent 58%),
+               linear-gradient(150deg,#08352a 0,#0b5c47 46%,#0f8f6d 100%);}
+  .blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;pointer-events:none;animation:drift 22s var(--ease) infinite;}
+  .blob.a{width:460px;height:460px;top:-140px;left:-120px;background:radial-gradient(circle,#4ade80,transparent 65%);}
+  .blob.b{width:520px;height:520px;bottom:-200px;right:-160px;background:radial-gradient(circle,#22d3ee,transparent 65%);animation-delay:-7s;}
+  .blob.c{width:320px;height:320px;top:38%;right:14%;background:radial-gradient(circle,#a3e635,transparent 68%);animation-delay:-13s;opacity:.35;}
+  @keyframes drift{0%,100%{transform:translate3d(0,0,0) scale(1);}33%{transform:translate3d(34px,-26px,0) scale(1.08);}66%{transform:translate3d(-24px,22px,0) scale(.95);}}
+  .grid-tex{position:absolute;inset:0;pointer-events:none;opacity:.16;
+    background-image:linear-gradient(rgba(255,255,255,.5) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.5) 1px,transparent 1px);
+    background-size:56px 56px;mask-image:radial-gradient(120% 100% at 20% 10%,#000 0,transparent 78%);
+    -webkit-mask-image:radial-gradient(120% 100% at 20% 10%,#000 0,transparent 78%);}
+  .brand-top{position:relative;z-index:2;display:flex;align-items:center;gap:12px;}
+  .logo-mark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;
+    background:linear-gradient(150deg,rgba(255,255,255,.9),rgba(255,255,255,.55));
+    box-shadow:0 10px 24px -10px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.9);color:#0b5c47;}
+  .logo-mark svg{width:22px;height:22px;}
+  .logo-text{font-size:19px;font-weight:800;letter-spacing:.4px;}
+  .logo-text small{display:block;font-size:11px;font-weight:500;letter-spacing:2.4px;opacity:.62;text-transform:uppercase;margin-top:1px;}
+  .brand-body{position:relative;z-index:2;max-width:520px;}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;font-size:12.5px;font-weight:600;
+    background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.28);margin-bottom:22px;}
+  .brand-body h1{font-size:40px;line-height:1.15;margin:0 0 16px;font-weight:800;letter-spacing:-.5px;}
+  .brand-body h1 em{font-style:normal;background:linear-gradient(90deg,#6ee7b7,#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .brand-body p{margin:0;font-size:15px;line-height:1.7;color:rgba(234,255,247,.78);max-width:440px;}
+  .status-card{position:relative;z-index:2;margin-top:30px;padding:18px 20px;border-radius:var(--r-lg);
+    background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(10px);}
+  .status-card .row{display:flex;align-items:center;justify-content:space-between;font-size:13px;padding:7px 0;color:rgba(234,255,247,.9);}
+  .status-card .row + .row{border-top:1px solid rgba(255,255,255,.12);}
+  .dot{width:8px;height:8px;border-radius:50%;background:#6ee7b7;box-shadow:0 0 10px #6ee7b7;display:inline-block;margin-right:8px;}
+  .brand-foot{position:relative;z-index:2;font-size:12.5px;color:rgba(234,255,247,.55);}
+
+  /* ---------- 右侧表单 ---------- */
+  .panel{position:relative;display:grid;place-items:center;padding:40px 32px;
+    background:radial-gradient(120% 100% at 100% 0,#d7f7ec 0,transparent 60%),#eefbf5;}
+  .card{position:relative;width:100%;max-width:430px;padding:34px 32px 30px;border-radius:var(--r-xl);
+    background:var(--glass-2);border:1px solid var(--stroke);backdrop-filter:blur(22px) saturate(1.4);
+    box-shadow:var(--shadow-card);}
+  .card h2{margin:0 0 6px;font-size:24px;font-weight:800;letter-spacing:-.3px;}
+  .card .sub{margin:0 0 22px;font-size:13.5px;color:var(--muted);}
+
+  .device-banner{display:flex;gap:12px;align-items:flex-start;padding:13px 15px;border-radius:var(--r-md);margin-bottom:20px;
+    background:linear-gradient(135deg,rgba(16,185,129,.14),rgba(34,211,238,.12));border:1px solid rgba(16,185,129,.3);}
+  .device-banner .ico{flex:none;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:rgba(16,185,129,.2);color:#0b5c47;}
+  .device-banner .txt{font-size:13px;line-height:1.5;color:#0b4a3a;}
+  .device-banner code{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:700;letter-spacing:1.5px;font-size:14px;color:#065f46;background:rgba(255,255,255,.6);padding:1px 7px;border-radius:6px;}
+
+  .tabs{position:relative;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:5px;border-radius:999px;
+    background:rgba(6,60,44,.06);margin-bottom:22px;}
+  .tabs button{padding:9px 6px;border-radius:999px;font-size:13.5px;font-weight:600;color:var(--muted);transition:color .25s var(--ease);}
+  .tabs button.on{color:#065f46;}
+  .tab-ind{position:absolute;top:5px;bottom:5px;left:5px;width:calc((100% - 10px)/3);border-radius:999px;
+    background:#fff;box-shadow:0 4px 14px -6px rgba(4,58,44,.35);transition:transform .32s var(--ease);}
+
+  .methods{position:relative;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;border-radius:var(--r-md);
+    background:rgba(6,60,44,.05);margin-bottom:16px;}
+  .methods button{padding:7px 4px;border-radius:9px;font-size:12.5px;font-weight:600;color:var(--muted);}
+  .methods button.on{background:#fff;color:#0b5c47;box-shadow:0 4px 12px -8px rgba(4,58,44,.5);}
+
+  .fld{position:relative;margin-bottom:14px;}
+  .fld input{width:100%;padding:15px 15px 15px 44px;border-radius:var(--r-md);font-size:14px;color:var(--ink);
+    background:rgba(255,255,255,.75);border:1px solid var(--stroke-soft);outline:none;transition:border-color .2s,box-shadow .2s;}
+  .fld input:focus{border-color:var(--emerald-500);box-shadow:0 0 0 4px rgba(16,185,129,.14);}
+  .fld .fi{position:absolute;left:15px;top:50%;transform:translateY(-50%);color:var(--muted-2);display:grid;place-items:center;}
+  .fld .fi svg{width:17px;height:17px;}
+  .fld .send{position:absolute;right:7px;top:50%;transform:translateY(-50%);padding:8px 12px;border-radius:9px;font-size:12.5px;font-weight:600;
+    color:#fff;background:linear-gradient(135deg,var(--emerald-500),var(--teal-500));white-space:nowrap;}
+  .fld .send[disabled]{opacity:.5;cursor:not-allowed;}
+  .fld.has-send input{padding-right:130px;}
+
+  .row-between{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--muted);margin:2px 0 18px;}
+  .row-between a{color:var(--emerald-600);font-weight:600;text-decoration:none;}
+  .submit{width:100%;padding:15px;border-radius:var(--r-md);font-size:15px;font-weight:700;color:#fff;letter-spacing:.3px;
+    background:linear-gradient(135deg,var(--emerald-500),var(--teal-500));box-shadow:var(--shadow-btn);
+    transition:transform .15s var(--ease),opacity .2s;}
+  .submit:active{transform:scale(.98);}
+  .submit[disabled]{opacity:.6;cursor:not-allowed;}
+  .hint{font-size:12px;color:var(--muted-2);margin:14px 0 0;text-align:center;line-height:1.6;}
+  .view[hidden]{display:none;}
+
+  .done{text-align:center;padding:10px 0 4px;}
+  .done .ring{width:74px;height:74px;margin:0 auto 16px;border-radius:50%;display:grid;place-items:center;
+    background:radial-gradient(circle,rgba(16,185,129,.2),transparent 70%);border:2px solid var(--emerald-500);color:var(--emerald-600);}
+  .done .ring svg{width:34px;height:34px;}
+  .done h3{margin:0 0 8px;font-size:19px;font-weight:800;}
+  .done p{margin:0;font-size:13.5px;color:var(--muted);line-height:1.6;}
+
+  #toast{position:fixed;left:50%;bottom:34px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;
+    padding:12px 20px;border-radius:12px;font-size:13.5px;font-weight:600;color:#fff;background:#0b4a3a;box-shadow:0 14px 30px -12px rgba(0,0,0,.5);
+    transition:opacity .25s,transform .25s;max-width:88vw;text-align:center;z-index:99;}
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+  #toast.err{background:#8a1f2b;}
+
+  @media(max-width:900px){
+    .shell{grid-template-columns:1fr;}
+    .brand{display:none;}
+    .panel{padding:28px 18px;}
+  }
+  @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="brand">
+    <span class="blob a"></span><span class="blob b"></span><span class="blob c"></span><span class="grid-tex"></span>
+    <div class="brand-top">
+      <span class="logo-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6v6c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+      </span>
+      <span class="logo-text">Verbot<small>Local Agents</small></span>
+    </div>
+    <div class="brand-body">
+      <span class="eyebrow"><span class="dot"></span>本地多 Agent 系统</span>
+      <h1>一个账号，<em>授权到本地</em>的智能体工作台</h1>
+      <p>网页端完成登录，本地客户端即刻获得授权。所有智能体、记忆与产出都运行在你自己的机器上。</p>
+      <div class="status-card">
+        <div class="row"><span>本地运行时</span><span>● 已连接</span></div>
+        <div class="row"><span>数据边界</span><span>仅本机</span></div>
+        <div class="row"><span>授权方式</span><span>设备码 · 一次性</span></div>
+      </div>
+    </div>
+    <div class="brand-foot">© Verbot · 本地优先 · 隐私安全</div>
+  </aside>
+
+  <main class="panel">
+    <div class="card">
+      <div class="device-banner" id="deviceBanner" hidden>
+        <span class="ico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
+        </span>
+        <div class="txt">正在为本地设备授权，授权码 <code id="deviceCodeText">----</code><br/>请使用你的账号登录以确认授权。</div>
+      </div>
+
+      <h2 id="cardTitle">欢迎回来</h2>
+      <p class="sub" id="cardSub">登录你的 Verbot 账号</p>
+
+      <div class="tabs" id="tabs">
+        <span class="tab-ind" id="tabInd"></span>
+        <button data-tab="login" class="on">登录</button>
+        <button data-tab="register">注册</button>
+        <button data-tab="reset">找回密码</button>
+      </div>
+
+      <!-- 登录视图 -->
+      <section class="view" id="view-login">
+        <div class="methods" id="methods">
+          <button data-m="password" class="on">账号密码</button>
+          <button data-m="phone">手机验证码</button>
+          <button data-m="email">邮箱验证码</button>
+        </div>
+        <form id="loginForm" autocomplete="off">
+          <div class="fld" id="lUser">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 21a8 8 0 1 0-16 0"/><circle cx="12" cy="7" r="4"/></svg></span>
+            <input id="loginUsername" placeholder="账号 / 用户名" />
+          </div>
+          <div class="fld" id="lPhone" hidden>
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg></span>
+            <input id="loginPhone" placeholder="手机号" />
+          </div>
+          <div class="fld" id="lEmail" hidden>
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+            <input id="loginEmail" placeholder="邮箱" />
+          </div>
+          <div class="fld" id="lPass">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+            <input id="loginPassword" type="password" placeholder="密码" />
+          </div>
+          <div class="fld has-send" id="lCode" hidden>
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16v10H4z"/><path d="M9 12h6"/></svg></span>
+            <input id="loginCode" placeholder="验证码" maxlength="6" />
+            <button type="button" class="send" id="loginSend">发送验证码</button>
+          </div>
+          <div class="row-between">
+            <span>安全登录 · 数据仅存本机</span>
+            <a href="#" id="toReset">忘记密码？</a>
+          </div>
+          <button class="submit" type="submit" id="loginSubmit">登 录</button>
+        </form>
+      </section>
+
+      <!-- 注册视图 -->
+      <section class="view" id="view-register" hidden>
+        <form id="registerForm" autocomplete="off">
+          <div class="fld">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 21a8 8 0 1 0-16 0"/><circle cx="12" cy="7" r="4"/></svg></span>
+            <input id="regUsername" placeholder="账号（昵称）" />
+          </div>
+          <div class="fld">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg></span>
+            <input id="regPhone" placeholder="手机号（必填）" />
+          </div>
+          <div class="fld has-send">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16v10H4z"/><path d="M9 12h6"/></svg></span>
+            <input id="regCode" placeholder="手机验证码" maxlength="6" />
+            <button type="button" class="send" id="regSend">发送验证码</button>
+          </div>
+          <div class="fld">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+            <input id="regEmail" placeholder="邮箱（可选）" />
+          </div>
+          <div class="fld">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+            <input id="regPassword" type="password" placeholder="密码（6-32 位）" />
+          </div>
+          <button class="submit" type="submit" id="regSubmit">创建账号</button>
+        </form>
+        <p class="hint">注册即表示同意本地数据仅用于本机智能体运行</p>
+      </section>
+
+      <!-- 找回密码视图 -->
+      <section class="view" id="view-reset" hidden>
+        <form id="resetForm" autocomplete="off">
+          <div class="fld">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg></span>
+            <input id="resetPhone" placeholder="注册手机号" />
+          </div>
+          <div class="fld has-send">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16v10H4z"/><path d="M9 12h6"/></svg></span>
+            <input id="resetCode" placeholder="手机验证码" maxlength="6" />
+            <button type="button" class="send" id="resetSend">发送验证码</button>
+          </div>
+          <div class="fld">
+            <span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+            <input id="resetPassword" type="password" placeholder="新密码（6-32 位）" />
+          </div>
+          <button class="submit" type="submit" id="resetSubmit">重置密码</button>
+        </form>
+      </section>
+
+      <!-- 完成视图（设备授权成功） -->
+      <section class="view" id="view-done" hidden>
+        <div class="done">
+          <div class="ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg></div>
+          <h3 id="doneTitle">授权成功</h3>
+          <p id="doneText">已授权到本地设备，可以回到 Verbot 客户端继续使用。</p>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<div id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+  var API = ""; // 同源，直接打 /api/v1
+  var TAB_ORDER = ["login","register","reset"];
+
+  var $ = function(id){ return document.getElementById(id); };
+  function toast(msg, isErr){
+    var t = $("toast");
+    t.textContent = msg;
+    t.className = "show" + (isErr ? " err" : "");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function(){ t.className = ""; }, 2600);
+  }
+
+  function api(path, body, token){
+    var headers = { "Content-Type": "application/json" };
+    if (token) headers["Authorization"] = "Bearer " + token;
+    return fetch(API + path, {
+      method: "POST", headers: headers,
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function(r){
+      return r.json().catch(function(){ return { code: r.status, message: "请求失败(" + r.status + ")" }; });
+    }).then(function(j){
+      if (j.code !== 200) { throw new Error(j.message || "请求失败"); }
+      return j.data;
+    });
+  }
+
+  // ---- 设备授权上下文 ----
+  var params = new URLSearchParams(window.location.search);
+  var USER_CODE = (params.get("user_code") || "").trim();
+  var TOKEN_KEY = "verbot-web-token";
+  if (USER_CODE) {
+    $("deviceBanner").hidden = false;
+    $("deviceCodeText").textContent = USER_CODE;
+    $("cardTitle").textContent = "确认设备授权";
+    $("cardSub").textContent = "登录后即可将本账号授权给本地设备";
+  }
+
+  function saveSession(data){
+    try { localStorage.setItem(TOKEN_KEY, data.token || ""); } catch(e){}
+  }
+
+  // 登录成功后：若为设备授权场景则确认授权
+  function afterLogin(data){
+    saveSession(data);
+    if (USER_CODE) {
+      return api("/api/v1/auth/device/approve", { user_code: USER_CODE }, data.token)
+        .then(function(){
+          showDone("授权成功", "设备已授权给账号 " + (data.username || "") + "，可以回到 Verbot 客户端继续使用。");
+        })
+        .catch(function(err){
+          toast("登录成功，但授权失败：" + err.message, true);
+        });
+    }
+    showDone("登录成功", "已登录账号 " + (data.username || "") + "。");
+  }
+
+  function showDone(title, text){
+    $("view-login").hidden = true;
+    $("view-register").hidden = true;
+    $("view-reset").hidden = true;
+    $("view-done").hidden = false;
+    $("tabs").style.display = "none";
+    $("cardTitle").textContent = title;
+    $("cardSub").textContent = "";
+    $("doneTitle").textContent = title;
+    $("doneText").textContent = text;
+  }
+
+  // ---- Tab 切换 ----
+  var tabsEl = $("tabs");
+  tabsEl.addEventListener("click", function(e){
+    var b = e.target.closest("button[data-tab]");
+    if (!b) return;
+    setTab(b.getAttribute("data-tab"));
+  });
+  function setTab(tab){
+    var idx = TAB_ORDER.indexOf(tab);
+    $("tabInd").style.transform = "translateX(calc(" + idx + " * 100%))";
+    Array.prototype.forEach.call(tabsEl.querySelectorAll("button[data-tab]"), function(b){
+      b.classList.toggle("on", b.getAttribute("data-tab") === tab);
+    });
+    $("view-login").hidden = tab !== "login";
+    $("view-register").hidden = tab !== "register";
+    $("view-reset").hidden = tab !== "reset";
+  }
+  $("toReset").addEventListener("click", function(e){ e.preventDefault(); setTab("reset"); });
+
+  // ---- 登录方式切换 ----
+  var methodsEl = $("methods");
+  var LOGIN_METHOD = "password";
+  methodsEl.addEventListener("click", function(e){
+    var b = e.target.closest("button[data-m]");
+    if (!b) return;
+    LOGIN_METHOD = b.getAttribute("data-m");
+    Array.prototype.forEach.call(methodsEl.querySelectorAll("button[data-m]"), function(x){
+      x.classList.toggle("on", x === b);
+    });
+    var m = LOGIN_METHOD;
+    $("lUser").hidden = m !== "password";
+    $("lPass").hidden = m !== "password";
+    $("lPhone").hidden = m !== "phone";
+    $("lEmail").hidden = m !== "email";
+    $("lCode").hidden = m === "password";
+  });
+
+  // ---- 发送验证码（通用） ----
+  function bindSend(btnId, targetInputId, type, requirePhone){
+    var btn = $(btnId);
+    btn.addEventListener("click", function(){
+      var target = $(targetInputId).value.trim();
+      if (!target) { toast("请先填写手机号/邮箱", true); return; }
+      var isPhone = /^1\d{10}$/.test(target);
+      if (requirePhone && !isPhone) { toast("请输入正确的手机号", true); return; }
+      var payload = { target: target, type: type };
+      if (isPhone) payload.area_code = "+86";
+      btn.disabled = true;
+      api("/api/v1/auth/send-code", payload)
+        .then(function(){ toast("验证码已发送"); startCountdown(btn); })
+        .catch(function(err){ toast(err.message, true); btn.disabled = false; });
+    });
+  }
+  function startCountdown(btn){
+    var n = 60;
+    var original = "发送验证码";
+    btn.textContent = n + "s";
+    var t = setInterval(function(){
+      n--;
+      if (n <= 0) { clearInterval(t); btn.textContent = original; btn.disabled = false; }
+      else { btn.textContent = n + "s"; }
+    }, 1000);
+  }
+  bindSend("regSend", "regPhone", "register", true);
+  bindSend("resetSend", "resetPhone", "reset_password", true);
+
+  // 登录验证码：按当前登录方式取手机号或邮箱
+  $("loginSend").addEventListener("click", function(){
+    var btn = $("loginSend");
+    var target = (LOGIN_METHOD === "email") ? $("loginEmail").value.trim() : $("loginPhone").value.trim();
+    if (!target) { toast("请先填写手机号/邮箱", true); return; }
+    var isPhone = /^1\d{10}$/.test(target);
+    if (LOGIN_METHOD !== "email" && !isPhone) { toast("请输入正确的手机号", true); return; }
+    var payload = { target: target, type: "login" };
+    if (isPhone) payload.area_code = "+86";
+    btn.disabled = true;
+    api("/api/v1/auth/send-code", payload)
+      .then(function(){ toast("验证码已发送"); startCountdown(btn); })
+      .catch(function(err){ toast(err.message, true); btn.disabled = false; });
+  });
+
+  // ---- 登录提交 ----
+  $("loginForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var m = LOGIN_METHOD;
+    var payload = { method: m };
+    if (m === "password") {
+      payload.username = $("loginUsername").value.trim();
+      payload.password = $("loginPassword").value;
+      if (!payload.username || !payload.password) { toast("请输入账号与密码", true); return; }
+    } else if (m === "phone") {
+      payload.phone = $("loginPhone").value.trim();
+      payload.phone_code = $("loginCode").value.trim();
+      if (!payload.phone || !payload.phone_code) { toast("请输入手机号与验证码", true); return; }
+    } else {
+      payload.email = $("loginEmail").value.trim();
+      payload.email_code = $("loginCode").value.trim();
+      if (!payload.email || !payload.email_code) { toast("请输入邮箱与验证码", true); return; }
+    }
+    var btn = $("loginSubmit");
+    btn.disabled = true; btn.textContent = "登录中...";
+    api("/api/v1/auth/login", payload)
+      .then(afterLogin)
+      .catch(function(err){ toast(err.message, true); })
+      .then(function(){ btn.disabled = false; btn.textContent = "登 录"; });
+  });
+
+  // ---- 注册提交 ----
+  $("registerForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var payload = {
+      username: $("regUsername").value.trim(),
+      phone: $("regPhone").value.trim(),
+      phone_code: $("regCode").value.trim(),
+      password: $("regPassword").value
+    };
+    var email = $("regEmail").value.trim();
+    if (email) payload.email = email;
+    if (!payload.username || !payload.phone || !payload.phone_code || !payload.password) {
+      toast("请完整填写注册信息", true); return;
+    }
+    var btn = $("regSubmit");
+    btn.disabled = true; btn.textContent = "注册中...";
+    api("/api/v1/auth/register", payload)
+      .then(afterLogin)
+      .catch(function(err){ toast(err.message, true); })
+      .then(function(){ btn.disabled = false; btn.textContent = "创建账号"; });
+  });
+
+  // ---- 重置密码提交 ----
+  $("resetForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var payload = {
+      phone: $("resetPhone").value.trim(),
+      phone_code: $("resetCode").value.trim(),
+      new_password: $("resetPassword").value
+    };
+    if (!payload.phone || !payload.phone_code || !payload.new_password) {
+      toast("请完整填写重置信息", true); return;
+    }
+    var btn = $("resetSubmit");
+    btn.disabled = true; btn.textContent = "提交中...";
+    api("/api/v1/auth/reset-password", payload)
+      .then(function(){ toast("密码已重置，请登录"); setTab("login"); })
+      .catch(function(err){ toast(err.message, true); })
+      .then(function(){ btn.disabled = false; btn.textContent = "重置密码"; });
+  });
+
+  // 设备授权场景：自动预填时查询一次状态用于校验（可选）
+  if (USER_CODE) {
+    fetch(API + "/api/v1/auth/device/info?user_code=" + encodeURIComponent(USER_CODE))
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if (j.code === 200 && j.data && j.data.status && j.data.status !== "pending") {
+          toast("该授权码当前状态：" + j.data.status, true);
+        }
+      }).catch(function(){});
+  }
+})();
+</script>
+</body>
+</html>

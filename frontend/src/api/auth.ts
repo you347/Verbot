@@ -243,6 +243,42 @@ export function deleteAccount(): Promise<null> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 设备授权（网页端登录 → 授权同步到本地，device flow）                        */
+/* -------------------------------------------------------------------------- */
+
+/** POST /api/v1/auth/device/code 响应 data */
+export interface DeviceCodeData {
+  device_code: string
+  user_code: string
+  verification_uri: string
+  verification_uri_complete: string
+  expires_in: number
+  interval: number
+}
+
+/** 设备授权状态 */
+export type DeviceStatus = 'pending' | 'approved' | 'denied' | 'expired'
+
+/** POST /api/v1/auth/device/token 响应 data */
+export interface DeviceTokenData {
+  status: DeviceStatus
+  token?: string
+  user_id?: number
+  username?: string
+  expires_in?: number
+}
+
+/** 申请设备授权码（本地客户端发起，免登录） */
+export function requestDeviceCode(client_name?: string): Promise<DeviceCodeData> {
+  return http.post<DeviceCodeData>('/api/v1/auth/device/code', client_name ? { client_name } : {})
+}
+
+/** 轮询领取授权 Token（silent：pending/expired 为正常状态流转，不弹错误） */
+export function pollDeviceToken(device_code: string): Promise<DeviceTokenData> {
+  return http.post<DeviceTokenData>('/api/v1/auth/device/token', { device_code }, { silent: true })
+}
+
+/* -------------------------------------------------------------------------- */
 /* 用户资料 / 设置                                                            */
 /* -------------------------------------------------------------------------- */
 

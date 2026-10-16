@@ -1,0 +1,90 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1440px;height:900px;overflow:hidden}
+  body{font-family:"Plus Jakarta Sans",system-ui,sans-serif;color:#0E2A4D;
+    background:radial-gradient(120% 100% at 10% 0%,#DCEAFF 0%,transparent 55%),radial-gradient(100% 100% at 100% 100%,#D8F1FF 0%,transparent 58%),linear-gradient(155deg,#EEF5FF 0%,#E3EEFC 55%,#DCE9FA 100%);position:relative;padding:44px}
+  .app{position:relative;z-index:2;width:100%;height:100%;border-radius:26px;background:#fff;border:1px solid rgba(14,42,77,.07);box-shadow:0 40px 90px -40px rgba(14,42,77,.3);display:grid;grid-template-columns:246px 1fr;overflow:hidden}
+  .bar{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;gap:8px;padding:0 18px;border-bottom:1px solid rgba(14,42,77,.06);z-index:3;background:#F7FAFF}
+  .bar i{width:11px;height:11px;border-radius:50%}
+  .bar i:nth-child(1){background:#FF5F57}.bar i:nth-child(2){background:#FEBC2E}.bar i:nth-child(3){background:#28C840}
+  .bar span{margin-left:auto;font-family:"JetBrains Mono",monospace;font-size:12px;color:#8496AE}
+  aside{border-right:1px solid rgba(14,42,77,.06);padding:64px 18px 22px;display:flex;flex-direction:column;gap:8px;background:#F9FBFF}
+  .lg{display:flex;align-items:center;gap:11px;margin-bottom:20px;padding:0 6px}
+  .lgm{width:34px;height:34px;border-radius:11px;background:linear-gradient(150deg,#5AA9FF,#1B6FE0);display:grid;place-items:center;box-shadow:0 10px 20px -8px rgba(46,139,246,.5)}
+  .lgm svg{width:19px;height:19px}
+  .lg b{font-size:16px;color:#0E2A4D}.lg small{display:block;font-family:"JetBrains Mono",monospace;font-size:8px;letter-spacing:2px;color:#8496AE}
+  .nav{padding:10px 12px;border-radius:11px;font-size:13.5px;color:#5A7392;display:flex;align-items:center;gap:11px}
+  .nav.on{background:rgba(46,139,246,.1);color:#1B6FE0;font-weight:600}
+  .nav .d{width:8px;height:8px;border-radius:3px;background:rgba(14,42,77,.2)}
+  .nav.on .d{background:#2E8BF6;box-shadow:0 0 8px #2E8BF6}
+  main{padding:64px 26px 24px;display:flex;flex-direction:column;gap:18px;overflow:hidden;background:#fff}
+  .hero{margin-bottom:2px}
+  .hero h2{font-size:26px;font-weight:800;letter-spacing:-.6px;color:#0E2A4D}
+  .hero p{font-size:13px;color:#5A7392;margin-top:5px}
+  .cmd{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:15px;background:#F2F7FE;border:1px solid rgba(14,42,77,.07)}
+  .cmd .mic{width:38px;height:38px;border-radius:11px;background:linear-gradient(150deg,#5AA9FF,#1B6FE0);display:grid;place-items:center;flex:none;box-shadow:0 10px 20px -8px rgba(46,139,246,.5)}
+  .cmd .mic svg{width:19px;height:19px}
+  .cmd .txt{flex:1;font-size:14px;color:#274B73}
+  .cmd .caret{display:inline-block;width:2px;height:16px;background:#2E8BF6;vertical-align:-3px;animation:blink 1s steps(2) infinite}
+  .cmd .go{padding:9px 16px;border-radius:999px;background:linear-gradient(120deg,#2E8BF6,#38BDF8);color:#fff;font-size:12.5px;font-weight:700;box-shadow:0 10px 22px -10px rgba(46,139,246,.5)}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .card{padding:16px;border-radius:16px;background:#fff;border:1px solid rgba(14,42,77,.07);box-shadow:0 16px 36px -28px rgba(14,42,77,.35)}
+  .card .hd{display:flex;align-items:center;gap:11px;margin-bottom:12px}
+  .av{width:38px;height:38px;border-radius:12px;flex:none;box-shadow:0 8px 18px -8px rgba(14,42,77,.3)}
+  .hd b{font-size:14px;display:block;color:#0E2A4D}.hd small{font-size:11.5px;color:#8496AE}
+  .pill{margin-left:auto;font-family:"JetBrains Mono",monospace;font-size:9.5px;font-weight:700;padding:4px 9px;border-radius:20px;display:inline-flex;align-items:center;gap:5px}
+  .pill::before{content:"";width:6px;height:6px;border-radius:50%}
+  .pill.run{color:#22A45D;background:rgba(52,199,89,.12)}.pill.run::before{background:#34C759;box-shadow:0 0 8px rgba(52,199,89,.8)}
+  .pill.wait{color:#1B6FE0;background:rgba(46,139,246,.1)}.pill.wait::before{background:#2E8BF6}
+  .pill.idle{color:#5A7392;background:#F2F7FE}.pill.idle::before{background:#8496AE}
+  .prog{height:6px;border-radius:6px;background:#EEF3FA;overflow:hidden}
+  .prog i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#2E8BF6,#38BDF8)}
+  .meta{margin-top:9px;font-family:"JetBrains Mono",monospace;font-size:10.5px;color:#8496AE;display:flex;justify-content:space-between}
+  .eq{display:flex;align-items:flex-end;gap:3px;height:26px;margin-top:14px}
+  .eq i{flex:1;border-radius:3px 3px 0 0;background:linear-gradient(180deg,#5AA9FF,#2E8BF6);opacity:.8;animation:eq 1.4s ease-in-out infinite}
+  @keyframes eq{0%,100%{height:24%}50%{height:100%}}
+  @keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
+</style></head><body>
+<div class="app">
+  <div class="bar"><i></i><i></i><i></i><span>verbot.app · 桌面终端</span></div>
+  <aside>
+    <div class="lg"><span class="lgm"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/></svg></span><span><b>Verbot</b><small>WORKSPACE</small></span></div>
+    <div class="nav on"><span class="d"></span>总仪表盘</div>
+    <div class="nav"><span class="d"></span>Agent 集群</div>
+    <div class="nav"><span class="d"></span>语音指挥</div>
+    <div class="nav"><span class="d"></span>工作区白名单</div>
+    <div class="nav"><span class="d"></span>API Key</div>
+    <div class="nav"><span class="d"></span>记忆与偏好</div>
+    <div class="nav"><span class="d"></span>设备授权</div>
+    <div class="nav"><span class="d"></span>设置</div>
+  </aside>
+  <main>
+    <div class="hero"><h2>欢迎回来，Phil</h2><p>3 个 Agent 并行运行中 · 全部在安全沙箱内</p></div>
+    <div class="cmd">
+      <span class="mic"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+      <span class="txt">「整理桌面 PDF，按日期归档，完成后读给我听」<span class="caret"></span></span>
+      <span class="go">执行 ⏎</span>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <div class="hd"><span class="av" style="background:linear-gradient(140deg,#5AA9FF,#1B6FE0)"></span><span><b>整理助手</b><small>file · running</small></span><span class="pill run">运行</span></div>
+        <div class="prog"><i style="width:72%"></i></div>
+        <div class="meta"><span>归档 12 / 16 个文件</span><span>72%</span></div>
+      </div>
+      <div class="card">
+        <div class="hd"><span class="av" style="background:linear-gradient(140deg,#38BDF8,#0EA5E9)"></span><span><b>检索助手</b><small>web · running</small></span><span class="pill run">运行</span></div>
+        <div class="prog"><i style="width:48%"></i></div>
+        <div class="meta"><span>已提炼 8 篇网页</span><span>48%</span></div>
+      </div>
+      <div class="card">
+        <div class="hd"><span class="av" style="background:linear-gradient(140deg,#A9BFFF,#5AA9FF)"></span><span><b>开发助手</b><small>code · waiting</small></span><span class="pill wait">待命</span></div>
+        <div class="prog"><i style="width:0%"></i></div>
+        <div class="meta"><span>等待指令</span><span>沙箱就绪</span></div>
+      </div>
+    </div>
+    <div class="eq"><i style="animation-delay:0s"></i><i style="animation-delay:.1s"></i><i style="animation-delay:.2s"></i><i style="animation-delay:.3s"></i><i style="animation-delay:.4s"></i><i style="animation-delay:.5s"></i><i style="animation-delay:.6s"></i><i style="animation-delay:.7s"></i><i style="animation-delay:.8s"></i><i style="animation-delay:.9s"></i><i style="animation-delay:1s"></i><i style="animation-delay:1.1s"></i><i style="animation-delay:1.2s"></i></div>
+  </main>
+</div>
+</body></html>

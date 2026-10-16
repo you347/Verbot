@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" class="login-page">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>登录 · Verbot 沃博特</title>
+<meta name="description" content="登录 Verbot 沃博特控制台，管理你的多智能体桌面 AI 集群。" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="preload" href="landscape.jpg" as="image" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  body.login-page{overflow-y:auto;}
+  .lp-nav{position:sticky;top:14px;z-index:50;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 12px 10px 20px;width:calc(100% - 28px);max-width:1240px;margin:14px auto 0;border-radius:var(--r-pill);background:rgba(255,255,255,.72);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid var(--line-2);box-shadow:0 18px 44px -22px rgba(14,42,77,.28);}
+  [data-theme="dark"] .lp-nav{background:rgba(10,24,48,.72);}
+  .lp-main{min-height:calc(100dvh - 96px);display:grid;grid-template-columns:1.02fr 1fr;}
+  .lp-brand{position:relative;overflow:hidden;padding:56px clamp(36px,5vw,76px);color:#fff;display:flex;flex-direction:column;justify-content:space-between;background:linear-gradient(180deg,rgba(10,36,74,.32),rgba(10,36,74,.14)),url("landscape.jpg") center/cover no-repeat;}
+  [data-theme="dark"] .lp-brand{background:linear-gradient(180deg,rgba(4,12,28,.64),rgba(4,12,28,.4)),url("landscape.jpg") center/cover no-repeat;}
+  .lp-blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.42;pointer-events:none;}
+  .lp-blob.a{width:380px;height:380px;top:-130px;left:-110px;background:radial-gradient(circle,#8FC2FF,transparent 65%);}
+  .lp-blob.b{width:440px;height:440px;bottom:-180px;right:-150px;background:radial-gradient(circle,#38BDF8,transparent 65%);}
+  .lp-brand .inner{position:relative;z-index:2;display:flex;flex-direction:column;height:100%;}
+  .lp-brand h1{font-size:clamp(26px,2.8vw,38px);font-weight:800;letter-spacing:-1px;line-height:1.25;color:#fff;text-shadow:0 3px 24px rgba(8,28,60,.35);}
+  .lp-brand h1 em{font-family:"Plus Jakarta Sans",sans-serif;font-style:normal;font-weight:800;background:linear-gradient(100deg,#FFFFFF,#BFD9FF);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .lp-brand p{color:rgba(255,255,255,.85);line-height:1.8;font-size:14.5px;margin-top:14px;max-width:420px;text-shadow:0 2px 12px rgba(8,28,60,.35);}
+  .lp-stories{display:flex;flex-direction:column;gap:12px;margin-top:32px;}
+  .lp-story{display:flex;gap:13px;align-items:flex-start;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);}
+  .lp-story .ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:rgba(143,194,255,.24);color:#DCEBFF;flex:none;flex-shrink:0;}
+  .lp-story .ic svg{width:18px;height:18px;}
+  .lp-story b{display:block;font-size:14px;margin-bottom:3px;color:#fff;}
+  .lp-story small{font-size:12.5px;color:rgba(255,255,255,.78);line-height:1.6;}
+  .lp-foot{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-top:40px;padding-top:18px;border-top:1px solid rgba(255,255,255,.22);font-size:12px;color:rgba(255,255,255,.6);font-family:var(--mono);}
+
+  .lp-side{display:grid;place-items:center;padding:44px clamp(18px,4vw,46px);}
+  .lp-card{width:100%;max-width:440px;padding:32px;border-radius:var(--r-lg);background:var(--surface-solid);border:1px solid var(--line-2);backdrop-filter:blur(26px) saturate(160%);box-shadow:var(--shadow-lg);}
+  .lp-tabs{position:relative;display:grid;grid-template-columns:1fr 1fr;padding:5px;border-radius:var(--r-pill);background:var(--bg-2);border:1px solid var(--line-2);margin:14px 0 20px;overflow:hidden;}
+  .lp-tabs-ind{position:absolute;top:5px;left:5px;width:calc(50% - 5px);height:calc(100% - 10px);border-radius:10px;background:var(--surface-solid);box-shadow:var(--shadow-md);transition:transform .44s var(--ease-out);}
+  .lp-tabs[data-on="register"] .lp-tabs-ind{transform:translateX(100%);}
+  .lp-tab{position:relative;z-index:2;padding:10px 0;border-radius:10px;font-size:13.5px;font-weight:700;color:var(--muted-2);transition:color .3s var(--ease);}
+  .lp-tab.on{color:var(--brand-600);}
+  [data-theme="dark"] .lp-tab.on{color:var(--brand-300);}
+
+  .lp-views{position:relative;transition:height .42s var(--ease-out);}
+  .lp-view[hidden]{display:none;}
+  .lp-view{display:grid;gap:13px;}
+  .lp-view .stg{display:grid;gap:13px;opacity:0;transform:translateY(10px);transition:opacity .45s var(--ease-out),transform .55s var(--ease-out);}
+  .lp-view .stg[hidden]{display:none;}
+  .lp-view.in .stg{opacity:1;transform:none;}
+
+  .lp-methods{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:4px;border-radius:var(--r-pill);background:var(--bg-2);border:1px solid var(--line-2);margin-bottom:10px;}
+  .lp-method{position:relative;padding:8px 0;border-radius:8px;font-size:12.5px;font-weight:700;color:var(--muted-2);transition:color .3s,background .3s;cursor:pointer;}
+  .lp-method.on{color:var(--brand-600);background:var(--surface-solid);box-shadow:0 4px 12px -6px var(--glow);}
+  [data-theme="dark"] .lp-method.on{color:var(--brand-300);}
+
+  .lp-send{position:absolute;right:6px;top:50%;transform:translateY(-50%);height:40px;padding:0 12px;border-radius:10px;font-size:12px;font-weight:700;color:var(--brand-600);background:var(--line-2);transition:background .25s,color .25s;border:0;cursor:pointer;}
+  .lp-send:hover:not(:disabled){background:color-mix(in srgb,var(--brand-500) 18%,transparent);}
+  .lp-send:disabled{color:var(--muted-2);cursor:not-allowed;background:transparent;}
+  [data-theme="dark"] .lp-send{color:var(--brand-300);}
+
+  .lp-strength{display:flex;align-items:center;gap:9px;margin-top:-2px;padding:0 4px;}
+  .lp-strength .bars{display:flex;gap:4px;flex:1;}
+  .lp-strength .bars i{flex:1;height:3px;border-radius:3px;background:var(--line);transition:background .3s;}
+  .lp-strength small{font-size:11px;color:var(--muted);font-family:var(--mono);}
+
+  .lp-toast{position:fixed;left:50%;bottom:30px;transform:translate(-50%,180%);z-index:200;display:flex;align-items:center;gap:9px;padding:12px 20px;border-radius:var(--r-pill);font-size:13.5px;font-weight:600;color:#fff;background:rgba(14,42,77,.95);border:1px solid rgba(143,194,255,.35);backdrop-filter:blur(10px);box-shadow:0 20px 40px -16px rgba(8,28,60,.55);transition:transform .5s var(--ease-out);}
+  .lp-toast.show{transform:translate(-50%,0);}
+
+  @media(max-width:900px){
+    .lp-main{grid-template-columns:1fr;}
+    .lp-brand{display:none;}
+    .lp-side{padding:28px 16px;}
+    .lp-card{padding:26px 22px;}
+  }
+
+  /* ===================== Enrichment ===================== */
+  .lp-main{position:relative;z-index:1;}
+  .lp-brand .inner .lp-foot{margin-top:auto;}
+
+  /* entrance (html.js gated; if JS off, everything stays visible) */
+  html.js [data-anim]{opacity:0;transform:translateY(16px);animation:lpIn .75s var(--ease-out) forwards;}
+  html.js [data-anim="1"]{animation-delay:.10s}
+  html.js [data-anim="2"]{animation-delay:.20s}
+  html.js [data-anim="3"]{animation-delay:.32s}
+  @keyframes lpIn{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+  html.js .lp-card{animation:cardIn .9s var(--ease-out) .05s both;}
+  @keyframes cardIn{from{opacity:0;transform:translateY(34px) scale(.965)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){html.js [data-anim],html.js .lp-card{animation:none!important;opacity:1!important;transform:none!important;}}
+
+  /* animated aurora behind the glass */
+  .lp-aurora{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;}
+  .lp-aurora .o{position:absolute;border-radius:50%;filter:blur(70px);opacity:.5;will-change:transform;}
+  .lp-aurora .o1{width:44vmax;height:44vmax;left:-14vmax;top:-16vmax;background:radial-gradient(circle,#8FC2FF,transparent 62%);animation:lpDrift1 24s var(--ease) infinite alternate;}
+  .lp-aurora .o2{width:40vmax;height:40vmax;right:-12vmax;top:20vmax;background:radial-gradient(circle,#38BDF8,transparent 62%);opacity:.42;animation:lpDrift2 28s var(--ease) infinite alternate;}
+  .lp-aurora .o3{width:36vmax;height:36vmax;left:30vmax;bottom:-18vmax;background:radial-gradient(circle,#5AA9FF,transparent 62%);opacity:.38;animation:lpDrift3 32s var(--ease) infinite alternate;}
+  [data-theme="dark"] .lp-aurora .o{opacity:.4;}
+  .lp-aurora .lp-gridbg{position:absolute;inset:0;background-image:linear-gradient(var(--line-2) 1px,transparent 1px),linear-gradient(90deg,var(--line-2) 1px,transparent 1px);background-size:46px 46px;mask-image:radial-gradient(72% 62% at 50% 40%,#000,transparent 82%);-webkit-mask-image:radial-gradient(72% 62% at 50% 40%,#000,transparent 82%);opacity:.55;}
+  @keyframes lpDrift1{to{transform:translate3d(9vmax,7vmax,0) scale(1.12)}}
+  @keyframes lpDrift2{to{transform:translate3d(-10vmax,6vmax,0) scale(1.08)}}
+  @keyframes lpDrift3{to{transform:translate3d(7vmax,-9vmax,0) scale(1.16)}}
+  @media (prefers-reduced-motion:reduce){.lp-aurora .o{animation:none;}}
+
+  /* rotating light sweep around the glass card */
+  @property --ang{syntax:'<angle>';initial-value:0deg;inherits:false;}
+  .lp-card{position:relative;isolation:isolate;}
+  .lp-card::before{
+    content:"";position:absolute;inset:-1.5px;border-radius:calc(var(--r-lg) + 1.5px);z-index:-1;padding:1.5px;
+    background:conic-gradient(from var(--ang),transparent 0 34%,color-mix(in srgb,var(--brand-500) 75%,transparent) 48%,transparent 64% 100%);
+    -webkit-mask:linear-gradient(#000,#000) content-box,linear-gradient(#000,#000);
+    -webkit-mask-composite:xor;mask:linear-gradient(#000,#000) content-box,linear-gradient(#000,#000);mask-composite:exclude;
+    animation:lpAng 6.5s linear infinite;opacity:.5;transition:opacity .5s var(--ease);
+  }
+  html.js .lp-card:focus-within::before{opacity:.95;}
+  @keyframes lpAng{to{--ang:360deg}}
+  @media (prefers-reduced-motion:reduce){.lp-card::before{animation:none;opacity:.4;}}
+
+  /* magnetic + ripple targets */
+  .auth-submit,.auth-soc button{position:relative;overflow:hidden;}
+  .lp-send{overflow:hidden;}
+  body.login-page .fld:has(> .lp-send) input{padding-right:120px;}
+  .auth-submit .ripple,.auth-soc button .ripple,.lp-send .ripple{
+    position:absolute;border-radius:50%;transform:scale(0);pointer-events:none;
+    background:rgba(255,255,255,.5);animation:ripple .7s var(--ease-out) forwards;
+  }
+  .auth-soc button .ripple,.lp-send .ripple{background:color-mix(in srgb,var(--brand-500) 26%,transparent);}
+  .auth-submit,.auth-soc button{transition:transform .45s var(--ease-out),box-shadow .45s var(--ease),filter .35s var(--ease);}
+
+  /* story rotator emphasis */
+  .lp-story{transition:transform .5s var(--ease-out),background .5s var(--ease),border-color .5s var(--ease);}
+  .lp-story.is-on{transform:translateX(6px);border-color:rgba(143,194,255,.5);background:rgba(255,255,255,.16);}
+
+  /* floating product status card (reuses .agent-row + .device-eq) */
+  html.js .lp-float{animation:lpFloatIn 1s var(--ease-out) both, lpFloat 6.5s var(--ease) 1s infinite;}
+  .lp-float{
+    position:relative;margin-top:26px;padding:16px;border-radius:18px;max-width:430px;
+    background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);
+    backdrop-filter:blur(14px);box-shadow:0 26px 60px -30px rgba(0,0,0,.55);
+    display:flex;flex-direction:column;gap:11px;will-change:transform;
+  }
+  @keyframes lpFloatIn{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes lpFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-11px)}}
+  @media (prefers-reduced-motion:reduce){html.js .lp-float{animation:none;}}
+  .lp-float .lf-head{display:flex;align-items:center;gap:9px;font-family:var(--mono);font-size:10.5px;letter-spacing:1px;text-transform:uppercase;color:rgba(234,255,247,.82);}
+  .lp-float .lf-head .lf-dot{width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80;animation:pulse 2.2s infinite;}
+  .lp-float .agent-row{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);color:#fff;}
+  .lp-float .agent-row.on{background:rgba(143,194,255,.18);border-color:rgba(143,194,255,.45);}
+  .lp-float .agent-row .tx b{color:#fff;}
+  .lp-float .agent-row .tx small{color:rgba(234,255,247,.72);}
+  .lp-float .agent-row .pill.run{color:#a7f3d0;background:rgba(74,222,128,.2);}
+  .lp-float .agent-row .pill.run::before{background:#4ade80;box-shadow:0 0 8px #4ade80;}
+  .lp-float .agent-row .pill.wait{color:#a5f3fc;background:rgba(34,211,238,.18);}
+  .lp-float .agent-row .pill.wait::before{background:#22d3ee;}
+  .lp-float .agent-row .pill.idle{color:rgba(234,255,247,.78);background:rgba(255,255,255,.12);}
+  .lp-float .agent-row .pill.idle::before{background:rgba(234,255,247,.6);}
+  .lp-float .device-eq{height:26px;margin-top:2px;}
+  .lp-float .device-eq i{background:linear-gradient(180deg,#8FC2FF,#2E8BF6);opacity:.85;}
+
+  /* ---- centered type + readability ---- */
+  #lpTitle,#lpSub{text-align:center;width:100%;}
+  body.login-page .fld input{padding:23px 46px 9px;text-align:center;}
+  body.login-page .fld label{left:0;right:0;text-align:center;transform-origin:center;}
+  body.login-page .fld input:focus ~ label,
+  body.login-page .fld input:not(:placeholder-shown) ~ label{left:0;right:0;text-align:center;transform-origin:center;}
+  body.login-page .lp-view p{text-align:center;}
+  body.login-page .lp-method, body.login-page .lp-tab{text-align:center;}
+  /* keep the interactive spotlight behind the glass on this page so it never washes text */
+  body.login-page .cursor-spot{width:360px;height:360px;margin:-180px 0 0 -180px;z-index:0;opacity:.8;}
+
+  /* ---- mobile brand header (desktop uses the left panel) ---- */
+  .lp-mobile-hero{display:none;}
+  @media(max-width:900px){
+    .lp-mobile-hero{display:flex;align-items:center;gap:13px;margin:4px auto 18px;padding:13px 16px;border-radius:16px;width:100%;max-width:440px;
+      background:var(--surface);border:1px solid var(--stroke);backdrop-filter:blur(16px);box-shadow:var(--shadow-md);}
+    .lp-mobile-hero .mh-mark{width:42px;height:42px;border-radius:13px;flex:none;display:grid;place-items:center;
+      background:linear-gradient(150deg,var(--brand-400),var(--brand-600));box-shadow:0 14px 30px -14px var(--glow);color:#fff;}
+    .lp-mobile-hero .mh-mark svg{width:21px;height:21px;}
+    .lp-mobile-hero b{display:block;font-size:15px;font-weight:800;letter-spacing:-.3px;line-height:1.25;}
+    .lp-mobile-hero small{display:block;font-size:11px;color:var(--muted);margin-top:3px;letter-spacing:.2px;}
+  }
+</style>
+<script>
+  document.documentElement.className += ' js';
+  try{ var t = localStorage.getItem('verbot-theme'); if (t) document.documentElement.setAttribute('data-theme', t); }catch(e){}
+</script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%238FC2FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231B6FE0%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M32%2012l5.5%2012L50%2030l-12.5%206L32%2048l-5.5-12L14%2030l12.5-6z%22%20fill%3D%22%230B2440%22%2F%3E%3C%2Fsvg%3E" />
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%238FC2FF%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%231B6FE0%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M32%2012l5.5%2012L50%2030l-12.5%206L32%2048l-5.5-12L14%2030l12.5-6z%22%20fill%3D%22%230B2440%22%2F%3E%3C%2Fsvg%3E" />
+<meta name="theme-color" content="#0b5c47" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#06231b" media="(prefers-color-scheme: dark)" />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="登录 · Verbot 沃博特" />
+<meta property="og:description" content="登录 Verbot 控制台，管理你的 Agent 集群与设备授权。" />
+<!--__META_INSERTED__-->
+</head>
+<body class="login-page">
+
+<div class="lp-aurora" aria-hidden="true"><span class="o o1"></span><span class="o o2"></span><span class="o o3"></span><span class="lp-gridbg"></span></div>
+<div class="cur-dot" id="curDot"></div>
+<div class="cur-ring" id="curRing"><b id="curLabel">click</b></div>
+<div class="cursor-spot" id="cursorSpot"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<header class="lp-nav">
+  <a class="brand" href="index.html" data-cursor="返回首页">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18" opacity=".3"/><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/></svg>
+    </span>
+    <span class="brand-name">Verbot<small>沃博特 Workspace</small></span>
+  </a>
+  <div class="nav-right">
+    <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-label="切换主题">
+      <span class="ring"></span><span class="dot"></span>
+    </button>
+    <a class="btn btn-ghost btn-sm" href="index.html">← 返回 Verbot</a>
+  </div>
+</header>
+
+<main class="lp-main">
+  <!-- left brand panel -->
+  <section class="lp-brand">
+    <div class="lp-blob a"></div>
+    <div class="lp-blob b"></div>
+    <div class="inner">
+      <div>
+        <h1 data-anim="1">不切屏，<em>指挥你的</em><br/>AI Agent 集群</h1>
+        <p data-anim="2">登录后即可创建专属智能体、绑定 API Key、配置工作区白名单、查看实时状态。Windows 11 桌面端，语音免切屏控制。</p>
+        <div class="lp-stories" data-anim="3">
+          <div class="lp-story">
+            <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7z"/></svg></span>
+            <div><b>多 Agent 并行</b><small>DeepSeek / Claude / Browser 一起跑，一屏掌握状态。</small></div>
+          </div>
+          <div class="lp-story">
+            <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span>
+            <div><b>语音免切屏</b><small>说话就能调度，结果由 TTS 自动播报回来。</small></div>
+          </div>
+          <div class="lp-story">
+            <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4v5c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg></span>
+            <div><b>本地安全沙箱</b><small>工具调用先过白名单，代码隔离执行，安心托付。</small></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lp-float">
+        <div class="lf-head"><span class="lf-dot"></span> Verbot 桌面终端 · 运行中</div>
+        <div class="agent-row on">
+          <span class="av" style="background:linear-gradient(140deg,#5AA9FF,#1B6FE0)"></span>
+          <span class="tx"><b>整理助手</b><small>归档桌面文件 · running</small></span>
+          <span class="pill run">运行</span>
+        </div>
+        <div class="agent-row">
+          <span class="av" style="background:linear-gradient(140deg,#38BDF8,#0EA5E9)"></span>
+          <span class="tx"><b>检索助手</b><small>采集网页资料 · idle</small></span>
+          <span class="pill idle">空闲</span>
+        </div>
+        <div class="agent-row">
+          <span class="av" style="background:linear-gradient(140deg,#A9BFFF,#5AA9FF)"></span>
+          <span class="tx"><b>开发助手</b><small>监控进程 · standby</small></span>
+          <span class="pill wait">待命</span>
+        </div>
+        <div class="device-eq"><i style="animation-delay:0s"></i><i style="animation-delay:.15s"></i><i style="animation-delay:.3s"></i><i style="animation-delay:.45s"></i><i style="animation-delay:.6s"></i><i style="animation-delay:.75s"></i><i style="animation-delay:.9s"></i><i style="animation-delay:1.05s"></i></div>
+      </div>
+      <div class="lp-foot">
+        <span>VERBOT · 沃博特</span>
+        <span>v2.0 · 2026</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- right form panel -->
+  <section class="lp-side">
+    <div class="lp-mobile-hero" aria-hidden="true">
+      <span class="mh-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/></svg></span>
+      <div><b>不切屏，指挥你的 AI Agent 集群</b><small>语音免切屏 · 多 Agent 并行 · 本地安全沙箱</small></div>
+    </div>
+    <div class="lp-card">
+      <h3 id="lpTitle" style="font-size:22px;font-weight:800;letter-spacing:-.5px;line-height:1.2">欢迎回来</h3>
+      <p id="lpSub" style="font-size:13.5px;color:var(--muted);margin-top:6px;line-height:1.6">登录你的账号，继续未完成的工作</p>
+
+      <div class="lp-tabs" id="lpTabs" data-on="login">
+        <div class="lp-tabs-ind"></div>
+        <button type="button" class="lp-tab on" data-tab="login">登录</button>
+        <button type="button" class="lp-tab" data-tab="register">注册</button>
+      </div>
+
+      <div class="lp-views" id="lpViews">
+        <!-- LOGIN VIEW -->
+        <div class="lp-view in" data-view="login">
+          <div class="lp-methods" id="lpMethods">
+            <div class="lp-method on" data-m="pwd">账号密码</div>
+            <div class="lp-method" data-m="phone">手机验证码</div>
+            <div class="lp-method" data-m="email">邮箱验证码</div>
+          </div>
+
+          <!-- method: 账号密码 -->
+          <form data-form="pwd" class="stg">
+            <div class="fld">
+              <input type="text" id="lp_user" placeholder=" " autocomplete="username" required />
+              <label>用户名 / 手机号 / 邮箱</label>
+              <span class="ul"></span>
+            </div>
+            <div class="fld">
+              <input type="password" id="lp_pwd" placeholder=" " autocomplete="current-password" required />
+              <label>登录密码</label>
+              <span class="ul"></span>
+              <button type="button" class="fld eye" data-eye="lp_pwd" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--muted-2);background:transparent;border:0;cursor:pointer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <label class="chk"><input type="checkbox" /><span class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span> 7 天内自动登录</label>
+              <a class="lnk" href="#" data-aswitch="forgot">忘记密码？</a>
+            </div>
+            <button type="submit" class="auth-submit" data-asubmit="login" style="height:50px">
+              <span class="lbl">登录控制台</span>
+              <span class="sp"></span>
+              <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+            </button>
+          </form>
+
+          <!-- method: 手机验证码 -->
+          <form data-form="phone" class="stg" hidden>
+            <div class="fld">
+              <input type="tel" id="lp_phone" placeholder=" " inputmode="numeric" pattern="1[3-9]\d{9}" maxlength="11" required />
+              <label>手机号</label>
+              <span class="ul"></span>
+              <button type="button" class="lp-send" data-send="phone">发送验证码</button>
+            </div>
+            <div class="fld">
+              <input type="text" id="lp_phone_code" placeholder=" " inputmode="numeric" maxlength="6" required />
+              <label>6 位验证码</label>
+              <span class="ul"></span>
+            </div>
+            <p style="font-size:11.5px;color:var(--muted-2);font-family:var(--mono)">同一手机号每分钟 1 次、每天 10 次</p>
+            <button type="submit" class="auth-submit" data-asubmit="login" style="height:50px">
+              <span class="lbl">登录控制台</span>
+              <span class="sp"></span>
+              <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+            </button>
+          </form>
+
+          <!-- method: 邮箱验证码 -->
+          <form data-form="email" class="stg" hidden>
+            <div class="fld">
+              <input type="email" id="lp_email" placeholder=" " autocomplete="email" required />
+              <label>邮箱</label>
+              <span class="ul"></span>
+              <button type="button" class="lp-send" data-send="email">发送验证码</button>
+            </div>
+            <div class="fld">
+              <input type="text" id="lp_email_code" placeholder=" " inputmode="numeric" maxlength="6" required />
+              <label>6 位验证码</label>
+              <span class="ul"></span>
+            </div>
+            <p style="font-size:11.5px;color:var(--muted-2);font-family:var(--mono)">验证码 5 分钟内有效</p>
+            <button type="submit" class="auth-submit" data-asubmit="login" style="height:50px">
+              <span class="lbl">登录控制台</span>
+              <span class="sp"></span>
+              <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+            </button>
+          </form>
+
+          <div class="auth-div">其他方式</div>
+          <div class="auth-soc">
+            <button type="button"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5 3.3 9.4 7.8 10.9.6.1.8-.2.8-.6v-2.1c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.4-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2.9-.3 1.9-.4 2.9-.4s2 .1 2.9.4c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.5-1.5 7.8-5.9 7.8-10.9C23.5 5.7 18.3.5 12 .5z"/></svg> GitHub</button>
+            <button type="button"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-1 14H8v-7h3v7zm-1.5-8a1.7 1.7 0 1 1 0-3.4 1.7 1.7 0 0 1 0 3.4zM18 16h-3v-3.5c0-.9-.3-1.5-1.2-1.5-.6 0-1 .4-1.2.9-.1.2-.1.5-.1.8V16h-3v-7h3v1c.4-.7 1.1-1.5 2.5-1.5 1.8 0 3 1.2 3 3.7V16z"/></svg> 企业微信</button>
+            <button type="button"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10"/></svg> 飞书</button>
+          </div>
+
+          <p class="auth-foot">还没有账号？ <button type="button" data-aswitch="register">立即注册</button></p>
+        </div>
+
+        <!-- REGISTER VIEW -->
+        <div class="lp-view" data-view="register" hidden>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.6">注册时<strong style="color:var(--brand-600)">手机号必填</strong>，邮箱为推荐但可选。username 类似昵称，同一系统内唯一。</p>
+
+          <form data-form="register" class="stg">
+            <div class="fld">
+              <input type="tel" id="rg_phone" placeholder=" " inputmode="numeric" maxlength="11" required />
+              <label>手机号（必填）</label>
+              <span class="ul"></span>
+              <button type="button" class="lp-send" data-send="phone">发送验证码</button>
+            </div>
+            <div class="fld">
+              <input type="text" id="rg_phone_code" placeholder=" " inputmode="numeric" maxlength="6" required />
+              <label>手机验证码</label>
+              <span class="ul"></span>
+            </div>
+
+            <div class="fld">
+              <input type="email" id="rg_email" placeholder=" " autocomplete="email" />
+              <label>邮箱（可选）</label>
+              <span class="ul"></span>
+              <button type="button" class="lp-send" data-send="email" id="rg_send_email" disabled>发送验证码</button>
+            </div>
+            <div class="fld" id="rg_email_code_box" hidden>
+              <input type="text" id="rg_email_code" placeholder=" " inputmode="numeric" maxlength="6" />
+              <label>邮箱验证码（可选）</label>
+              <span class="ul"></span>
+            </div>
+
+            <div class="fld">
+              <input type="text" id="rg_name" placeholder=" " maxlength="50" required />
+              <label>昵称（系统内唯一）</label>
+              <span class="ul"></span>
+            </div>
+
+            <div class="fld">
+              <input type="password" id="rg_pwd" placeholder=" " autocomplete="new-password" required />
+              <label>设置密码（≥ 8 位）</label>
+              <span class="ul"></span>
+              <button type="button" class="fld eye" data-eye="rg_pwd" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--muted-2);background:transparent;border:0;cursor:pointer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+            <div class="lp-strength">
+              <div class="bars" id="rg_bars"><i></i><i></i><i></i><i></i></div>
+              <small id="rg_strength">强度：等待输入</small>
+            </div>
+
+            <div class="fld">
+              <input type="password" id="rg_pwd2" placeholder=" " autocomplete="new-password" required />
+              <label>再次输入密码</label>
+              <span class="ul"></span>
+            </div>
+
+            <label class="chk" style="margin-top:2px">
+              <input type="checkbox" id="rg_agree" />
+              <span class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+              我已阅读并同意 <a href="#">《服务条款》</a> 与 <a href="#">《隐私协议》</a>
+            </label>
+
+            <button type="submit" class="auth-submit" data-asubmit="register" style="height:50px">
+              <span class="lbl">创建账号</span>
+              <span class="sp"></span>
+              <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+            </button>
+          </form>
+
+          <p class="auth-foot">已有账号？ <button type="button" data-aswitch="login">直接登录</button></p>
+        </div>
+
+        <!-- FORGOT PASSWORD VIEW (lightweight) -->
+        <div class="lp-view" data-view="forgot" hidden>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.6">通过已注册的手机号 + 验证码重置密码。</p>
+          <form data-form="forgot" class="stg">
+            <div class="fld">
+              <input type="tel" id="fp_phone" placeholder=" " inputmode="numeric" maxlength="11" required />
+              <label>已注册手机号</label>
+              <span class="ul"></span>
+              <button type="button" class="lp-send" data-send="phone">发送验证码</button>
+            </div>
+            <div class="fld">
+              <input type="text" id="fp_code" placeholder=" " inputmode="numeric" maxlength="6" required />
+              <label>6 位验证码</label>
+              <span class="ul"></span>
+            </div>
+            <div class="fld">
+              <input type="password" id="fp_pwd" placeholder=" " required />
+              <label>新密码</label>
+              <span class="ul"></span>
+            </div>
+            <button type="submit" class="auth-submit" data-asubmit="forgot" style="height:50px">
+              <span class="lbl">重置密码</span>
+              <span class="sp"></span>
+              <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+            </button>
+          </form>
+          <p class="auth-foot">想起密码了？ <button type="button" data-aswitch="login">返回登录</button></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="lp-toast" id="lpToast"></div>
+
+<script src="login.js"></script>
+</body>
+</html>

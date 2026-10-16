@@ -12,7 +12,6 @@
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import AgentCard from '@/components/AgentCard.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import { useAgentStore } from '@/stores/agent'
@@ -806,9 +805,9 @@ async function handle_remove(): Promise<void> {
 .agents-page__draft {
   margin-bottom: var(--verbot-space-md);
   padding: var(--verbot-space-md);
-  border: 1px dashed var(--border-2, var(--border-1, #dcdfe6));
+  border: 1px dashed var(--border-strong);
   border-radius: var(--verbot-radius-md, 8px);
-  background: var(--bg-2, transparent);
+  background: var(--surface-2);
 }
 
 .agents-page__draft-actions {

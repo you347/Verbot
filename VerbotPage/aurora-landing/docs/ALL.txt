@@ -1,0 +1,673 @@
+
+======================================================================
+# API接口文档
+======================================================================
+[Paragraph] API接口文档
+[Paragraph] Verbot 沃博特 - 多智能体桌面AI协作助手系统
+[Paragraph] 文档版本：v2.0  | 更新日期：2026-09-21  | 阶段：P0 产品设计
+[Heading] 一、通用规范
+[Heading] 1.1 基础信息
+[Heading] 1.2 认证方式
+[Paragraph] 除登录注册和验证码接口外，所有接口都需要在请求头携带 JWT Token：
+[Paragraph] Authorization: Bearer <JWT_TOKEN>
+[Paragraph] JWT Token 有效期 2 小时，过期后需通过刷新接口获取新 Token。Token 中包含 user_id，服务端自动提取用于数据隔离。
+[Heading] 1.3 统一响应格式
+[Paragraph] {
+[Heading] 1.4 分页响应格式
+[Paragraph] {
+[Heading] 1.5 错误码定义
+[Heading] 1.6 字段命名约定
+[Paragraph] 字段命名：所有 JSON 字段名与 URL 查询参数名统一使用 snake_case（下划线分隔），不使用 camelCase。Java 侧类字段仍按 Java 惯例使用 camelCase，由 Jackson 全局
+[Heading] 二、用户认证接口
+[Paragraph] Verbot 支持三种登录方式：账号密码登录、手机号验证码登录、邮箱验证码登录。注册时必须提供手机号并进行验证，邮箱为推荐但可选绑定。
+[Heading] 2.1 发送验证码
+[Paragraph] POST  /api/v1/auth/send-code  发送手机或邮箱验证码
+[Paragraph] 用户注册、登录、重置密码时先调用此接口获取验证码。
+[Paragraph] 验证码有效期为 5 分钟。同一target每分钟最多发送1次，每天最多10次。超出返回42901。
+[Heading] 2.2 用户注册
+[Paragraph] POST  /api/v1/auth/register  用户注册（手机号必填，邮箱推荐可选）
+[Paragraph] 说明：注册时手机号和验证码为必填，验证通过才能注册。邮箱为推荐填写项，用户可以选择跳过。username类似昵称，同一系统内必须唯一。
+[Paragraph] 响应 data：
+[Paragraph] {  "user_id": 1,  "username": "我的助手小A",  "phone": "13800138000",  "token": "eyJhbGciOiJIUzI1NiJ9...",  "expires_in": 7200}
+[Heading] 2.3 用户登录（三种方式）
+[Paragraph] POST  /api/v1/auth/login  用户登录，支持三种方式
+[Heading] 方式一：账号 + 密码登录
+[Paragraph] // 请求体
+[Heading] 方式二：手机号 + 验证码登录
+[Paragraph] // 请求体{  "method": "phone",  "phone": "13800138000",  "phone_code": "123456"}
+[Heading] 方式三：邮箱 + 验证码登录
+[Paragraph] // 请求体{  "method": "email",  "email": "user@example.com",  "email_code": "123456"}
+[Paragraph] 响应 data（三种方式统一）：
+[Paragraph] {  "user_id": 1,  "username": "我的助手小A",  "phone": "13800138000",  "email": "user@example.com",  "has_email": true,  "token": "eyJhbGciOiJIUzI1NiJ9...",  "expires_in": 7200}
+[Heading] 2.4 刷新Token
+[Paragraph] POST  /api/v1/auth/refresh  刷新JWT Token
+[Paragraph] 请求头携带当前有效Token，返回新Token。响应 data：
+[Paragraph] {  "token": "eyJhbGciOiJIUzI1NiJ9...",  "expires_in": 7200}
+[Heading] 2.5 修改密码
+[Paragraph] PUT  /api/v1/auth/password  修改密码（需旧密码验证）
+[Heading] 2.6 通过手机号重置密码
+[Paragraph] POST  /api/v1/auth/reset-password  通过手机验证码重置密码
+[Paragraph] 用户忘记密码时，通过已注册的手机号 + 验证码重置密码。
+[Heading] 2.7 绑定邮箱
+[Paragraph] POST  /api/v1/auth/bind-email  为已注册用户绑定邮箱
+[Paragraph] 注册时跳过的邮箱可在用户设置中后续绑定。
+[Heading] 2.8 检查手机号是否已注册
+[Paragraph] GET  /api/v1/auth/check-phone?phone=13800138000  检查手机号是否已被注册
+[Paragraph] {
+[Heading] 2.9 注销账号
+[Paragraph] DELETE  /api/v1/auth/account  注销当前用户账号
+[Paragraph] 软注销，设置 is_deleted=1。注销后所有关联数据不可见，但保留30天后物理清除。
+[Heading] 三、用户设置接口
+[Heading] 3.1 获取用户设置
+[Paragraph] GET  /api/v1/users/settings  获取当前用户设置
+[Paragraph] {  "tts_enabled": true,  "tts_volume": 80,  "tts_scenes": {    "error": true,    "waiting_input": true,    "done": false,    "status_change": true  },  "theme": "dark",  "language": "zh-CN",  "workspa
+[Heading] 3.2 更新用户设置
+[Paragraph] PUT  /api/v1/users/settings  更新用户设置
+[Paragraph] 请求体（所有字段可选，部分更新）：
+[Paragraph] {  "tts_enabled": false,  "tts_volume": 60,  "tts_scenes": { "done": true },  "theme": "light",  "workspace_paths": ["C:/Users/Lenovo/Desktop"]}
+[Heading] 3.3 获取用户基本信息
+[Paragraph] GET  /api/v1/users/profile  获取当前用户信息
+[Paragraph] { "user_id": 1, "username": "testuser", "phone": "13800138000", "email": "test@example.com", "has_email": true, "avatar_url": null }
+[Heading] 3.4 更新用户基本信息（含重新绑定邮箱）
+[Paragraph] PUT  /api/v1/users/profile  更新用户信息
+[Heading] 四、API Key 管理接口
+[Heading] 4.1 获取API Key列表
+[Paragraph] GET  /api/v1/api_keys  获取当前用户所有API Key
+[Paragraph] [  {    "id": 1,    "provider": "deepseek",    "alias": "DeepSeek主力",    "key_mask": "sk-***xyz",    "model_name": "deepseek-chat",    "base_url": null,    "is_active": true,    "created_at": "202
+[Heading] 4.2 添加API Key
+[Paragraph] POST  /api/v1/api_keys  添加新的API Key
+[Heading] 4.3 更新API Key
+[Paragraph] PUT  /api/v1/api_keys/{id}  更新API Key信息
+[Paragraph] 可更新 alias, model_name, base_url, is_active 字段。不支持更新 api_key（需删除后重新添加）。
+[Heading] 4.4 删除API Key
+[Paragraph] DELETE  /api/v1/api_keys/{id}  删除API Key
+[Paragraph] 如果该API Key被某个Agent绑定，返回409冲突，需先解除绑定。
+[Heading] 五、Agent 管理接口
+[Heading] 5.1 获取Agent列表
+[Paragraph] GET  /api/v1/agents?page=1&size=20&status=idle  获取当前用户的Agent列表
+[Paragraph] 查询参数：page(页码), size(每页条数), status(可选状态筛选), include_deleted(是否包含回收站Agent，默认false)
+[Paragraph] 响应 data（分页）：
+[Paragraph] {  "records": [    {      "id": 1,      "name": "DeepSeek助手",      "role_description": "资料检索专家",      "status": "idle",      "last_run_at": "2026-09-13T09:00:00.000Z",      "is_deleted
+[Heading] 5.2 获取Agent详情
+[Paragraph] GET  /api/v1/agents/{agent_id}  获取Agent完整配置
+[Paragraph] {  "id": 1,  "name": "DeepSeek助手",  "role_description": "资料检索专家",  "system_prompt": "你是一个资料检索助手...",  "api_key_id": 1,  "api_key_alias": "DeepSeek主力",  "model_n
+[Heading] 5.3 创建Agent
+[Paragraph] POST  /api/v1/agents  创建新Agent
+[Heading] 5.4 更新Agent
+[Paragraph] PUT  /api/v1/agents/{agent_id}  更新Agent配置
+[Paragraph] 所有字段可选，部分更新。更新后如果Agent正在运行，需要重启Agent才能生效。
+[Heading] 5.5 删除Agent（进回收站）
+[Paragraph] DELETE  /api/v1/agents/{agent_id}  删除Agent（软删除，进回收站）
+[Paragraph] 设置 is_deleted=1, expire_at=NOW()+2天。Agent从列表消失，停止运行，数据保留2天可恢复。
+[Paragraph] // 响应{ "code": 200, "message": "Agent已移入回收站，2天后自动清除", "data": { "expire_at": "2026-09-15T10:00:00.000Z" } }
+[Heading] 5.6 恢复Agent（从回收站）
+[Paragraph] PUT  /api/v1/agents/{agent_id}/restore  从回收站恢复Agent
+[Paragraph] 设置 is_deleted=0, expire_at=NULL。Agent恢复，历史数据可用。
+[Heading] 5.7 获取回收站列表
+[Paragraph] GET  /api/v1/agents/trash  获取回收站中的Agent列表
+[Paragraph] 返回 is_deleted=1 的Agent列表，包含 expire_at 倒计时信息。
+[Heading] 5.8 启动/停止Agent
+[Paragraph] POST  /api/v1/agents/{agent_id}/start  启动Agent运行
+[Paragraph] POST  /api/v1/agents/{agent_id}/stop  停止Agent运行
+[Paragraph] Java调用Python FastAPI接口启动/停止Agent。Agent启动时从Java拉取配置和API Key。
+[Heading] 5.9 获取所有Agent实时状态
+[Paragraph] GET  /api/v1/agents/status  获取所有Agent实时状态（从 Redis 读取，数据源键为 agent:status:{user_id}:{agent_id}，由 Python 写入）
+[Paragraph] {  "agents": [    {"agent_id": 1, "name": "DeepSeek助手", "status": "running", "task_id": 42, "progress": 65, "message": "正在搜索文件..."},    {"agent_id": 2, "name": "Claude助手", "status"
+[Heading] 六、Skill 管理接口
+[Heading] 6.1 获取内置Skill列表
+[Paragraph] GET  /api/v1/skills  获取所有内置Skill
+[Paragraph] [  {"id": 1, "skill_code": "file_search", "name": "文件搜索", "description": "搜索指定路径下的文件", "phase": "P0", "is_active": true},  {"id": 2, "skill_code": "file_read", "name": "文
+[Heading] 6.2 获取Skill详情
+[Paragraph] GET  /api/v1/skills/{skill_id}  获取Skill详情含参数定义
+[Paragraph] {  "id": 1, "skill_code": "file_search", "name": "文件搜索",  "description": "搜索指定路径下的文件",  "parameters": {"path": "string", "pattern": "string", "recursive": "boolean"},  "pha
+[Heading] 七、任务管理接口
+[Heading] 7.1 创建任务
+[Paragraph] POST  /api/v1/tasks  创建新任务
+[Paragraph] 创建前校验：Agent已有任务数 < 8，否则返回409。Auto模式子任务按父任务算1条，不计入8条限制。
+[Paragraph] // 响应{ "code": 200, "data": { "task_id": 42, "status": "created", "created_at": "..." } }
+[Heading] 7.2 启动任务执行
+[Paragraph] POST  /api/v1/tasks/{task_id}/execute  Java通知Python开始执行任务
+[Paragraph] Java通过HTTP调用Python POST /api/v1/tasks/execute，下发完整任务信息。
+[Heading] 7.3 确认计划（plan模式）
+[Paragraph] POST  /api/v1/tasks/{task_id}/confirm  用户确认Agent生成的执行计划
+[Heading] 7.4 停止任务
+[Paragraph] POST  /api/v1/tasks/{task_id}/stop  停止正在执行的任务
+[Heading] 7.5 重试任务
+[Paragraph] POST  /api/v1/tasks/{task_id}/retry  重试失败的任务
+[Heading] 7.6 用户输入回复
+[Paragraph] POST  /api/v1/tasks/{task_id}/input  用户对waiting_input状态的Agent提供回复
+[Heading] 7.7 获取任务列表
+[Paragraph] GET  /api/v1/tasks?agent_id=1&page=1&size=20&status=done  获取任务列表
+[Heading] 7.8 获取任务详情
+[Paragraph] GET  /api/v1/tasks/{task_id}  获取任务详情含步骤列表
+[Paragraph] {  "id": 42, "agent_id": 1, "title": "搜索桌面PDF文件",  "input_text": "帮我搜索桌面上的PDF文件", "input_type": "voice",  "command_mode": "plan", "status": "done",  "workspace_path": "
+[Heading] 八、对话日志接口
+[Heading] 8.1 获取Agent对话历史
+[Paragraph] GET  /api/v1/agents/{agent_id}/conversations?page=1&size=50  获取Agent历史对话
+[Paragraph] {  "records": [    {"id": 1, "task_id": 42, "role": "user", "content": "搜索桌面PDF", "created_at": "2026-09-13T10:00:00.000Z"},    {"id": 2, "task_id": 42, "role": "assistant", "content": "我已
+[Heading] 8.2 Python回调写入对话日志
+[Paragraph] POST  /api/v1/callback/conversations  Python回调Java写入对话日志
+[Heading] 九、产出管理接口
+[Heading] 9.1 获取产出列表
+[Paragraph] GET  /api/v1/outputs?page=1&size=20&agent_id=1&file_type=pdf  获取产出文件列表
+[Heading] 9.2 获取产出详情
+[Paragraph] GET  /api/v1/outputs/{output_id}  获取产出文件详情
+[Heading] 9.3 Python回调创建产出记录
+[Paragraph] POST  /api/v1/callback/outputs  Agent生成产出文件后回调Java记录
+[Heading] 9.4 更新产出
+[Paragraph] PUT  /api/v1/outputs/{output_id}  更新产出文件信息
+[Heading] 9.5 删除产出
+[Paragraph] DELETE  /api/v1/outputs/{output_id}  删除产出文件（软删除）
+[Heading] 十、消息通知接口
+[Heading] 10.1 获取通知列表
+[Paragraph] GET  /api/v1/notifications?page=1&size=20&type=agent_error&is_read=false  获取通知列表
+[Heading] 10.2 标记通知已读
+[Paragraph] PUT  /api/v1/notifications/{id}/read  标记单条通知已读
+[Heading] 10.3 全部标记已读
+[Paragraph] PUT  /api/v1/notifications/read-all  标记所有未读通知为已读
+[Heading] 10.4 获取未读数量
+[Paragraph] GET  /api/v1/notifications/unread-count  获取未读通知数量
+[Paragraph] { "code": 200, "data": { "count": 3 } }
+[Heading] 10.5 Python回调发送通知
+[Paragraph] POST  /api/v1/callback/notifications  Python回调Java发送通知
+[Heading] 十一、记忆系统接口
+[Heading] 11.1 获取全局长期记忆列表
+[Paragraph] GET  /api/v1/memories/global?category=preference&page=1&size=20  获取用户全局记忆
+[Paragraph] {  "records": [    {"id": 1, "category": "preference", "content": "用户喜欢用Markdown格式", "source": "manual", "created_at": "..."},    {"id": 2, "category": "personal_info", "content": "用
+[Heading] 11.2 添加全局记忆
+[Paragraph] POST  /api/v1/memories/global  用户手动添加全局记忆
+[Heading] 11.3 修改全局记忆
+[Paragraph] PUT  /api/v1/memories/global/{id}  修改全局记忆内容
+[Heading] 11.4 删除全局记忆
+[Paragraph] DELETE  /api/v1/memories/global/{id}  删除全局记忆（仅用户可删）
+[Heading] 11.5 获取Agent私有记忆列表
+[Paragraph] GET  /api/v1/agents/{agent_id}/memories  获取Agent私有长期记忆（Java 侧只做读取与软删除，写入由 Python 直连 MySQL 完成，Java 不参与写入）
+[Heading] 11.6 删除Agent私有记忆
+[Paragraph] DELETE  /api/v1/agents/{agent_id}/memories/{memory_id}  删除Agent私有记忆（Java 侧只做读取与软删除，写入由 Python 直连 MySQL 完成，Java 不参与写入）
+[Heading] 11.7 Python回调写入全局记忆
+[Paragraph] POST  /api/v1/callback/memories  AI提取记忆后回调Java写入
+[Heading] 十二、Python(FastAPI) 内部接口
+[Heading] 12.1 Java->Python 任务执行
+[Paragraph] POST  http://localhost:8000/api/v1/tasks/execute  Java下发任务到Python执行
+[Heading] 12.2 Java->Python 停止任务
+[Paragraph] POST  http://localhost:8000/api/v1/tasks/{task_id}/stop  停止指定任务
+[Heading] 12.3 Java->Python 启动Agent
+[Paragraph] POST  http://localhost:8000/api/v1/agents/{agent_id}/start  启动Agent
+[Heading] 12.4 Java->Python 停止Agent
+[Paragraph] POST  http://localhost:8000/api/v1/agents/{agent_id}/stop  停止Agent
+[Heading] 12.5 Java->Python 用户输入回复
+[Paragraph] POST  http://localhost:8000/api/v1/tasks/{task_id}/input  转发用户回复给Python
+[Heading] 12.6 （本项已删除）
+[Paragraph] （本项已删除：Agent 实时状态由 Java 直连 Redis 读取，见 5.9）
+[Heading] 十三、WebSocket 事件定义
+[Paragraph] WebSocket连接: ws://localhost:8000/ws/agent_status?token={JWT_TOKEN}
+[Paragraph] 详细消息格式参见通信协议设计文档第三章。以下为事件速查表：
+[Heading] 十四、全局搜索接口
+[Heading] 14.1 全局搜索
+[Paragraph] GET  /api/v1/search?q=关键词&type=all&page=1&size=20  全局搜索
+[Paragraph] {
+[Heading] 十五、Python->Java 回调接口汇总
+[Paragraph] 以下接口由 Java SpringBoot 提供，Python FastAPI 调用。请求头需携带 X-Internal-Key 共享密钥。本节所有接口统一挂载在 /api/v1/callback/** 下，由 X-Internal-Key 拦截
+[Heading] 十六、待确认项
+
+======================================================================
+# agent配置数据模型
+======================================================================
+[Paragraph] Agent 配置数据模型
+[Paragraph] Verbot 沃博特 - 多智能体桌面AI协作助手系统
+[Paragraph] 文档版本：v1.0  | 更新日期：2026-09-21  | 阶段：P0 产品设计
+[Heading] 一、概述
+[Paragraph] 本文档定义 Verbot 中 Agent 的核心配置数据模型。Agent 配置是连接 Java 后端和 Python AI 核心的桥梁：Java 负责存储和管理配置（CRUD），Python 在 Agent 启动时
+[Heading] 二、Agent 配置总览
+[Paragraph] 一个完整的 Agent 配置包含以下五大模块：
+[Heading] 三、基础配置字段详解
+[Heading] 3.1 agent_configs 表核心字段
+[Heading] 3.2 API Key 关联字段
+[Heading] 3.3 Skill 绑定字段
+[Heading] 四、系统提示词(Sytem Prompt)设计
+[Heading] 4.1 提示词模板结构
+[Paragraph] Agent 的 system_prompt 由三部分组成，最终拼接后传给 LLM：
+[Heading] 4.2 固定前缀内容
+[Paragraph] 以下固定前缀在每个Agent的system_prompt中自动注入，用户不可修改：
+[Paragraph] 你是一个运行在 Verbot 桌面AI助手系统中的智能体。
+[Heading] 4.3 角色定义编写建议
+[Paragraph] 用户在创建 Agent 时填写 role_description 字段，建议遵循以下模板：
+[Paragraph] 完整示例："你是一个代码审查专家，专门负责检查Java SpringBoot项目的代码质量。你擅长发现潜在的内存泄漏和并发问题。请使用Markdown格式输出审查结
+[Heading] 4.4 最终拼接逻辑（Python端实现）
+[Paragraph] # Python 端提示词拼接伪代码
+[Heading] 五、Python 端 Agent 运行态配置
+[Heading] 5.1 Python 启动 Agent 时拉取的完整配置
+[Paragraph] 当 Java 通知 Python 启动 Agent 时，Java 通过 HTTP 将以下完整配置下发给 Python：
+[Paragraph] {
+[Heading] 5.2 Python Agent 生命周期中的配置使用
+[Heading] 六、记忆配置
+[Heading] 6.1 记忆开关对 Agent 行为的影响
+[Heading] 6.2 记忆相关数据模型
+[Heading] 七、Agent 状态机
+[Heading] 7.1 状态定义
+[Heading] 7.2 状态迁移图
+[Paragraph] idle --[用户创建任务]--> running --[遇到问题]--> waiting_input --[用户回复]--> running
+[Paragraph] running --[执行完成]--> done --[自动/手动]--> idle
+[Paragraph] running --[执行出错]--> error --[重试]--> running
+[Paragraph] running --[用户停止]--> idle
+[Paragraph] running --[agent.stop()]--> error (转为不可用状态)
+[Heading] 7.3 状态存储策略
+[Heading] 八、Agent 配置的 CRUD 操作映射
+
+======================================================================
+# 技术选型表
+======================================================================
+[Title] Verbot 沃博特
+[Heading] 技术选型表
+[Paragraph] 文档版本：v1.0    更新日期：2026-09-11    阶段：P0 产品设计
+[Heading] 一、技术栈总览
+[Heading] 二、前端技术选型
+[Heading] 三、后端技术选型（Java）
+[Heading] 四、AI智能核心技术选型（Python）
+[Heading] 五、通信技术选型
+[Heading] 5.1 端口规划
+[Heading] 六、硬件技术选型
+[Heading] 七、数据库技术选型
+[Heading] 八、安全沙箱技术选型
+[Heading] 九、开发工具与协作
+[Heading] 十、关键决策汇总
+
+======================================================================
+# 系统架构设计
+======================================================================
+[Title] Verbot 沃博特
+[Heading] 系统架构设计
+[Paragraph] 文档版本：v1.0  ｜  更新日期：2026-09-12  ｜  阶段：P0 产品设计
+[Heading] 一、设计原则
+[Paragraph] 分层解耦：五层架构各司其职，层间通过标准协议通信，单层故障不影响其他层
+[Paragraph] AI与业务分离：Java管数据存储和用户管理（稳态），Python管AI推理和Agent执行（动态），两者通过HTTP API通信
+[Paragraph] 实时与离线分离：实时状态推送走WebSocket/MQTT直达前端和ESP32，不经过Java；日志存储异步写入MySQL
+[Paragraph] 安全优先：Agent所有工具调用经过SandboxGuard白名单拦截，代码执行在WASM/Docker隔离环境
+[Paragraph] 渐进式开发：P1只做单Agent语音闭环，P2加平台层，P3加记忆系统，P4加多Agent和硬件
+[Paragraph] 多用户隔离：所有数据查询带user_id条件，ChromaDB按user_id分collection，确保用户间数据隔离
+[Heading] 二、系统架构图（五层）
+[Paragraph] （请参考"系统架构设计_绘制指南.html"中的图1可视化参考）
+[Paragraph] 外部系统（AI层右侧虚线连接）：LLM API（DeepSeek / 通义千问 / Claude）通过HTTPS调用，API Key从MySQL读取后在Python内存中解密使用。
+[Heading] 三、核心数据流图
+[Paragraph] （请参考"系统架构设计_绘制指南.html"中的图2可视化参考）
+[Heading] 3.1 双输入汇合
+[Paragraph] 系统支持两种输入方式，最终汇合为文本进入意图识别：
+[Heading] 3.2 容错机制
+[Paragraph] 语音输入链路设两道校验：
+[Paragraph] 音频采集校验：检测是否有声音、信噪比是否达标。失败→PC端提醒"未检测到声音，请检查麦克风"
+[Paragraph] ASR识别校验：检测识别置信度、空文本。失败→PC端提醒"识别失败，请重新说"
+[Heading] 3.3 意图识别与路由
+[Paragraph] 文本结果进入意图识别（LLM判断），判断Auto模式：
+[Heading] 3.4 三大意图分支
+[Heading] 3.5 Agent执行与沙箱拦截
+[Paragraph] Agent执行流程：
+[Paragraph] Agent调用工具（文件搜索/网页自动化/系统监控/shell执行）
+[Paragraph] SandboxGuard拦截：检查路径白名单、命令白名单
+[Paragraph] 通过 → 执行操作 → 读写记忆（四象限记忆系统）
+[Paragraph] 拦截 → 拒绝执行 → 返回错误信息 → 状态变更为ERROR → 通知用户
+[Heading] 3.6 多路输出
+[Heading] 四、部署架构图
+[Paragraph] （请参考"系统架构设计_绘制指南.html"中的图3可视化参考）
+[Heading] 4.1 PC端部署（Windows 11）
+[Heading] 4.2 ESP32硬件终端部署
+[Heading] 4.3 外部云服务
+[Heading] 4.4 MQTT Topic规划（P5 阶段启用，P0-P3 不部署）
+[Heading] 五、Java与Python协作设计
+[Heading] 5.1 职责边界
+[Heading] 5.2 协作模式
+[Paragraph] 配置流：Java存Agent配置和API Key → Python启动时读取配置 → 运行Agent
+[Paragraph] 状态流：Python产生Agent状态和任务日志 → HTTP回调Java → Java存入MySQL
+[Paragraph] 控制流：Java发指令（启动任务/停止任务）→ HTTP调Python接口 → Python执行
+[Paragraph] 实时流：Python直接推 → WebSocket→Vue + MQTT→ESP32（不经过Java，减少延迟）
+[Heading] 六、漏洞与风险分析
+[Paragraph] 以下是系统设计中识别的潜在安全风险及防护措施：
+[Heading] 七、性能设计
+[Heading] 八、可扩展性设计
+[Paragraph] Agent能力扩展：新增Agent只需在Python层封装新的工具函数 + 在LangGraph注册节点 + 在SpringBoot配置表添加记录。不需要改通信层和前端。
+[Paragraph] LLM切换：LangChain统一LLM接口，切换DeepSeek/Qwen/Claude只需改API Key和model_name配置，不改代码。
+[Paragraph] 硬件扩展：ESP32通过MQTT订阅Topic，新增硬件外设只需新增Topic和对应的ESP32处理逻辑，不影响PC端。
+[Paragraph] 前端页面扩展：Vue Router懒加载，新增页面只需添加路由配置和组件，不影响已有页面。
+[Paragraph] 记忆系统扩展：ChromaDB collection按维度划分（user_id + memory_type），新增记忆类型只需新增collection。
+[Paragraph] 插件系统(未来)：预留插件接口：Agent工具层定义为标准接口(Tool)，未来第三方插件实现该接口即可接入。
+[Heading] 九、设计不足与待确认项
+[Paragraph] 说明：以上三张图的可视化参考请打开"系统架构设计_绘制指南.html"查看。在ProcessOn中绘制时，参照HTML中的颜色、形状、箭头方向和标注文字即可。
+
+======================================================================
+# 通信协议设计
+======================================================================
+[Paragraph] 通信协议设计
+[Paragraph] Verbot 沃博特 - 多智能体桌面AI协作助手系统
+[Paragraph] 文档版本：v1.0 ｜ 更新日期：2026-09-13 ｜ 阶段：P0 产品设计
+[Heading] 一、概述
+[Paragraph] 本文档定义 Verbot 系统中各组件之间的通信协议规范。系统采用五层架构，层间通过标准协议通信。
+[Heading] 1.1 通信架构总览
+[Paragraph] 系统包含五条通信链路，每条链路使用不同的协议：
+[Heading] 1.2 端口规划（MQTT / Mosquitto 相关端口 P5 阶段启用，P0-P3 不部署）
+[Heading] 二、HTTP REST API 协议
+[Paragraph] SpringBoot(Java) 与 FastAPI(Python) 之间、Vue前端与 SpringBoot 之间使用 HTTP REST API 通信。
+[Heading] 2.1 通用规范
+[Heading] 2.1.1 请求格式
+[Heading] 2.1.2 统一响应格式
+[Paragraph] {"code": 200, "message": "success", "data": { ... }}
+[Heading] 2.1.3 错误码定义
+[Heading] 2.2 Java ↔ Python 核心接口
+[Paragraph] Java(SpringBoot) 与 Python(FastAPI) 之间的 HTTP 接口定义。
+[Heading] 2.2.1 配置流：Java → Python（Agent启动时读取配置）
+[Heading] 2.2.2 控制流：Java → Python（下发任务指令）
+[Heading] 2.2.3 状态流：Python → Java（HTTP回调）
+[Paragraph] Python Agent执行过程中，通过HTTP回调Java接口写入日志和状态。以下接口由Java提供，Python调用。
+[Heading] 三、WebSocket 协议
+[Paragraph] WebSocket 用于 Python(FastAPI) 向 Vue 前端实时推送 Agent 状态、任务进度和消息通知，延迟目标 < 500ms。
+[Heading] 3.1 连接建立
+[Paragraph] ws://localhost:8000/ws/agent_status?token={JWT_TOKEN}
+[Heading] 3.2 消息格式
+[Paragraph] 所有 WebSocket 消息使用 JSON 格式，统一包含 type 字段标识消息类型：
+[Paragraph] {
+[Heading] 3.3 消息类型定义
+[Heading] 3.3.1 agent_status — Agent状态变更
+[Paragraph] {
+[Heading] 3.3.2 task_progress — 任务进度更新
+[Paragraph] {
+[Heading] 3.3.3 conversation_message — 实时对话消息
+[Paragraph] {
+[Heading] 3.3.4 notification — 系统通知
+[Paragraph] {
+[Heading] 3.3.5 plan_review — 计划审核（plan模式）
+[Paragraph] {
+[Paragraph] 前端收到 plan_review 后展示计划列表，用户确认或修改后通过 HTTP POST /api/v1/tasks/{taskId}/confirm 提交。
+[Heading] 四、MQTT 协议（Python ↔ ESP32，P5 阶段启用，P0-P3 不部署）
+[Paragraph] MQTT 用于 Python(FastAPI) 与 ESP32 硬件终端之间的通信。Mosquitto 2.x 作为 MQTT Broker，运行在 PC 端。（说明：MQTT / Mosquitto 及 1883 / 9001 端口为 P5 阶段启用项，P0
+[Heading] 4.1 MQTT Broker 配置
+[Heading] 4.2 Topic 规划（P5 阶段启用，P0-P3 不部署）
+[Heading] 4.2.1 QoS 策略说明
+[Heading] 4.3 消息格式定义
+[Heading] 4.3.1 verbot/voice/audio — 语音上行
+[Paragraph] {
+[Heading] 4.3.2 verbot/agent/status — 状态下行
+[Paragraph] {
+[Heading] 4.3.3 verbot/tts/audio — TTS音频下行
+[Paragraph] {
+[Paragraph] TTS音频分块下发，ESP32收到后通过I2S(MAX98357A)播放。支持语音打断：用户说话时ESP32检测到人声，立即停止播放并发送打断通知。
+[Heading] 4.3.4 verbot/led/control — LED控制下行
+[Paragraph] {
+[Heading] 4.3.5 verbot/wake/trigger — 唤醒词上行
+[Paragraph] {
+[Paragraph] ESP32检测到唤醒词后发送。Python收到后切换到监听模式，开始接收 verbot/voice/audio 的音频数据。
+[Heading] 4.4 断线重连机制
+[Paragraph] ESP32 WiFi不稳定时的重连策略：
+[Heading] 五、数据序列化规范
+[Paragraph] 统一使用 JSON 格式的理由：轻量、易解析、跨语言支持好（Java/Python/ESP32(ArduinoJSON)均原生支持）。音频数据通过 Base64 编码后嵌入 JSON 传输。
+[Heading] 六、错误处理与容错机制
+[Heading] 6.1 HTTP 错误处理
+[Heading] 6.2 WebSocket 断线处理
+[Paragraph] // Vue前端断线重连策略（指数退避）
+[Paragraph] 重连成功后，前端通过 HTTP 请求 GET /api/v1/agents/status 从 Redis 恢复最新状态，避免断线期间遗漏的状态更新。
+[Heading] 6.3 MQTT 容错机制
+[Heading] 七、通信安全设计
+[Heading] 7.1 MQTT 认证配置
+[Paragraph] # mosquitto.conf 配置
+[Heading] 7.2 Python回调Java的认证方案
+[Paragraph] Python调用Java HTTP接口时，在请求头中携带共享密钥：
+[Paragraph] # Python端请求头
+[Heading] 八、典型通信流程示例
+[Heading] 8.1 语音输入→任务执行→状态推送 完整流程
+[Paragraph] 以用户通过 ESP32 语音输入'搜索桌面上的PDF文件'为例：
+[Heading] 8.2 Agent遇到问题→需要用户输入 流程
+[Heading] 8.3 Agent删除→回收站→过期清除 流程
+[Heading] 九、待确认项
+
+======================================================================
+# 需求文档
+======================================================================
+[Paragraph] 需求文档
+[Paragraph] Verbot 沃博特 - 多智能体桌面AI协作助手系统 | P0阶段产出 | 2026
+[Paragraph] 目录
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Paragraph] [Hyperlink]
+[Heading] 一、项目概述
+[Heading] 1.1 项目名称
+[Paragraph] Verbot（沃博特）—— 多智能体桌面AI协作助手系统
+[Heading] 1.2 项目背景
+[Paragraph] 电脑深度用户（办公、编码、设计创新）在日常工作中面临一个普遍痛点：多任务并行时需要频繁切换窗口查看各程序状态，打断心流。现有AI工具（如
+[Paragraph] Verbot旨在通过一个桌面物理终端（ESP32 + 屏幕 + 语音）作为AI智能体集群的交互面板，让用户在不切屏的情况下实时感知和指挥多个Agent。
+[Heading] 1.3 目标用户
+[Paragraph] 使用电脑进行办公、编码或设计创新的通用人群。系统支持多用户，每个用户可以管理自己的智能体集群。
+[Heading] 1.4 核心价值
+[Paragraph] 方便和加快电脑办公、编码或设计创新工作。更方便地同时运行多个Agent和监控Agent状态，通过桌面机器人的语音播报和屏幕显示，用户无需切换窗口即
+[Paragraph] 未来扩展：机器人加入拍照功能，能识别桌面或放置在特定位置的文件，直接解析给到Agent。
+[Heading] 1.5 项目定位
+[Heading] 1.6 产品化目标
+[Paragraph] 本项目的最终目标不是做一个Demo，而是能落地、能应用的产品。所有设计决策都应考虑可落地性。
+[Heading] 二、功能优先级总览
+[Heading] 三、范围边界
+[Heading] 3.1 明确不做的功能
+[Heading] 3.2 未来扩展功能（架构预留，当前不做）
+[Heading] 3.3 分阶段实现功能
+[Heading] 四、软件功能详细需求
+[Heading] 4.1 智能体管理
+[Paragraph] 功能描述：用户可以创建、编辑、删除、启停Agent，查看Agent运行状态和历史。
+[Heading] 4.2 新建任务
+[Paragraph] 功能描述：用户创建任务，指定Agent执行，设置工作区权限，支持规划和执行全流程。
+[Heading] 4.3 任务状态流转
+[Paragraph] 任务从创建到完成的状态流转定义如下：
+[Heading] 4.4 消息
+[Paragraph] 功能描述：系统通知中心，集中展示所有系统级消息。
+[Heading] 4.5 搜索
+[Paragraph] 功能描述：全局搜索框，一处搜索所有内容。
+[Paragraph] 搜索结果按类型分类展示，支持关键词高亮。
+[Heading] 4.6 产出
+[Paragraph] 功能描述：管理Agent执行任务生成的产出文件。P0阶段只做本地，云端存储留到P2。
+[Heading] 4.7 插件（内置Skill展示）
+[Paragraph] 功能描述：P0阶段展示系统内置的几个核心Skill，不做真·插件市场。
+[Paragraph] 插件页展示以上Skill列表，用户可查看每个Skill的说明和参数。Agent创建时从这里选择绑定的工具。真·插件市场（用户上传第三方插件）明确不做。
+[Heading] 4.8 个人中心
+[Heading] 4.9 帮助
+[Paragraph] 帮助模块P0阶段不做，优先级最低。
+[Heading] 4.10 浏览器插件
+[Paragraph] 功能描述：浏览器扩展插件，让Agent可以操作浏览器页面。
+[Heading] 五、记忆系统
+[Heading] 5.1 记忆架构总览
+[Paragraph] Agent记忆系统采用四象限模型，按"共享/私有"和"长期/短期"两个维度划分：
+[Heading] 5.2 各象限详细定义
+[Paragraph] 5.2.1 全局长期记忆（共享 + 长期）
+[Paragraph] 5.2.2 私有长期记忆（私有 + 长期）
+[Paragraph] 5.2.3 私有短期记忆（私有 + 短期）
+[Paragraph] 5.2.4 全局短期记忆（共享 + 短期）
+[Heading] 5.3 记忆写入与分类逻辑
+[Paragraph] AI通过系统提示词约束，自动判断信息的重要性和归属分区：
+[Paragraph] 记忆分类判断由AI完成，但全局记忆的删除权始终在用户手中。AI只能写入和修改，不能删除全局记忆。
+[Heading] 5.4 记忆管理分阶段计划
+[Heading] 5.5 用户对记忆的权限
+[Heading] 六、硬件功能详细需求
+[Paragraph] P0阶段先完善软件端，硬件部分在P4阶段开发。以下为硬件功能规格定义。
+[Heading] 6.1 WiFi传输
+[Heading] 6.2 语音输入
+[Heading] 6.3 声音播放
+[Heading] 6.4 屏幕显示
+[Paragraph] 屏幕UI布局示意
+[Heading] 6.5 物理运动（P2待定）
+[Paragraph] 舵机数量和运动方案待定，P2阶段再决策。不影响核心功能闭环。
+[Heading] 七、非功能需求
+[Heading] 7.1 性能
+[Heading] 7.2 安全
+[Heading] 7.3 兼容性
+[Heading] 7.4 可扩展性
+[Heading] 7.5 约束与假设
+[Heading] 八、云端存储建议（P2阶段参考）
+[Paragraph] 产出先做本地，云端后面考虑。以下是三个方案建议，P2阶段再决策：
+[Paragraph] 建议P2阶段选WebDAV方案：用户在个人设置里填入WebDAV地址和账号，产出模块自动同步。开发量小、灵活度高。
+[Heading] 九、用户角色
+[Paragraph] P0阶段做多用户系统：支持注册、登录、各自管理自己的Agent。管理员角色P1阶段再细化。
+[Heading] 十、核心用户故事
+[Heading] 故事1：免切屏查资料
+[Paragraph] 用户正在写文档，需要查一个数据。不用切到浏览器，直接对桌面机器人说"你好Verbot，帮我查一下2025年中国GDP是多少"。Browser Agent开始搜索，几秒后机
+[Heading] 故事2：多Agent并行监控
+[Paragraph] 用户同时启动了3个Agent：DeepSeek整理文件、Claude分析数据、Browser搜索资料。通过机器人屏幕和语音播报，用户不用切窗口就知道每个Agent的进度。当DeepSe
+[Heading] 故事3：任务规划再执行
+[Paragraph] 用户说"帮我整理桌面上的PDF文件，按日期分类"。Agent先输出执行计划：扫描桌面PDF -> 按日期分组 -> 创建文件夹 -> 移动文件。用户确认后Agent开始执行
+[Heading] 故事4：Agent问题处理
+[Paragraph] Agent执行任务时遇到错误，状态变为error。机器人播报"Claude遇到问题：文件格式不支持"。用户不用切屏，直接语音说"跳过这个文件继续"。Agent收到指令
+[Heading] 故事5：拍照识别文件（未来扩展）
+[Paragraph] 用户把一份纸质文件放在机器人前面，说"识别这个文件的内容"。机器人摄像头拍照，识别文字内容，解析给Agent处理。Agent根据内容自动执行后续任务
+[Heading] 故事6：多用户各自管理Agent集群
+[Paragraph] 小明和小红都使用Verbot。小明注册账号后创建了自己的3个Agent（DeepSeek、Claude、Browser），配置了自己的API Key和全局记忆。小红有自己独立的Agent集群和
+[Heading] 故事7：浏览器插件联动
+[Paragraph] 用户在浏览器中阅读一篇长文，选中一段文字，右键选择"发送给Verbot"。浏览器插件将选中的文字传给Verbot系统，用户说"帮我总结这段话的核心观点"。C
+[Heading] 故事8：任务失败重试
+[Paragraph] DeepSeek Agent在执行"读取桌面所有PDF"任务时，某个PDF文件加密无法读取，任务状态变为error。机器人播报"DeepSeek遇到问题：文件xxx.pdf无法读取"。用户语音
+[Heading] 十一、术语表
+[Paragraph] Verbot 沃博特 - 多智能体桌面AI协作助手系统 | 需求文档 | 2026
+
+======================================================================
+# 项目先导文档
+======================================================================
+[Paragraph] 项目先导文档
+[Paragraph] 多智能体桌面AI协作助手系统 | 技术栈 · 架构设计 · 执行流程 · 开发计划
+[Heading] 一、项目概述
+[Paragraph] 本项目是一个基于多智能体的桌面AI协作助手系统，核心目标是为电脑深度使用者提供一种不切换窗口即可监控和指挥多个AI Agent的交互方式。
+[Paragraph] 系统在PC端运行多个AI Agent并行执行任务（文件操作、网页搜索、系统监控等），通过桌面物理终端（ESP32 + 屏幕 + 喇叭 + 麦克风）实时显示各Agent状态并
+[Paragraph] 核心差异化：项目的创新点不在于单个Agent能力多强，而在于"多Agent并行 + 物理终端实时感知 + 语音免切换控制"这一交互模式。
+[Heading] 二、技术栈
+[Heading] 三、系统架构
+[Paragraph] V  HTTP / WebSocket
+[Paragraph] V  HTTP / 消息队列
+[Paragraph] V  MQTT
+[Paragraph] 架构说明：SpringBoot负责"稳态业务"（配置管理、日志存储、用户鉴权），Python负责"智能运行时"（Agent执行、推理、语音处理）。两者通过HTTP通信，Java
+[Heading] 四、核心执行流程
+[Paragraph] 4.1 用户语音指令流程
+[Paragraph] 1. 用户语音输入
+[Paragraph] 用户对ESP32桌面终端说话，麦克风采集音频
+[Paragraph] 技术: ESP32 -> MQTT -> Python
+[Paragraph] 2. ASR语音转文本
+[Paragraph] Python端将音频转为文字，如"告诉DeepSeek用方案B"
+[Paragraph] 技术: Whisper / 在线ASR
+[Paragraph] 3. 意图识别 + Agent路由
+[Paragraph] 解析用户指令意图，确定目标Agent和操作类型
+[Paragraph] 技术: LLM意图解析 / BERT分类
+[Paragraph] 4. Agent执行任务
+[Paragraph] 目标Agent接收指令，结合记忆上下文执行任务
+[Paragraph] 技术: LangGraph -> LLM API -> 工具调用
+[Paragraph] 5. 状态实时推送
+[Paragraph] Agent状态变化实时推送到Vue面板和ESP32屏幕
+[Paragraph] 技术: WebSocket -> Vue | MQTT -> ESP32
+[Paragraph] 6. 语音播报结果
+[Paragraph] Agent执行结果通过TTS合成语音，ESP32喇叭播报
+[Paragraph] 技术: TTS -> MQTT -> ESP32 Speaker
+[Paragraph] 7. 日志持久化
+[Paragraph] 对话和动作日志存入MySQL，更新用户记忆
+[Paragraph] 技术: Python -> HTTP -> SpringBoot -> MySQL
+[Paragraph] 4.2 Agent状态变化自动播报流程
+[Paragraph] 1. Agent状态变更
+[Paragraph] 某Agent在执行过程中遇到问题，状态变为"等待用户输入"
+[Paragraph] 技术: LangGraph状态机触发
+[Paragraph] 2. 状态推送
+[Paragraph] 状态变更推送到Vue面板（高亮显示）和ESP32屏幕
+[Paragraph] 技术: WebSocket + MQTT
+[Paragraph] 3. 语音播报
+[Paragraph] "DeepSeek Agent遇到问题，需要您提供信息"自动播报
+[Paragraph] 技术: TTS -> ESP32
+[Paragraph] 4. 用户语音回应
+[Paragraph] 用户不用切屏，直接语音回答，回到流程4.1
+[Paragraph] 技术: ASR -> 意图解析 -> Agent
+[Heading] 五、Agent状态定义
+[Paragraph] 每个Agent在运行时具有以下状态，状态变化触发界面更新和语音播报：
+[Paragraph] o idle 空闲，等待任务
+[Paragraph] o running 执行中
+[Paragraph] o waiting_input 等待用户输入
+[Paragraph] o error 出错
+[Paragraph] o done 任务完成
+[Heading] 六、Agent配置数据模型
+[Paragraph] 用户可在前端自定义Agent，每个Agent的配置结构如下：
+[Heading] 七、数据库核心表设计
+[Heading] 八、通信协议设计
+[Paragraph] 8.1 MQTT Topic 定义
+[Paragraph] 8.2 RESTful API 接口
+[Paragraph] 8.3 WebSocket 事件
+[Heading] 九、Agent工具层设计
+[Paragraph] 每个Agent可绑定以下工具，工具层封装为标准化接口供LangGraph调用。所有工具调用前必须经过SandboxGuard安全检查：
+[Paragraph] 安全注意：shell_exec 工具需要白名单机制+Docker容器隔离，限制可执行的命令范围和文件访问路径。code_exec 工具使用LangChain Sandbox（Pyodide WASM环境），Agent
+[Heading] 十、安全沙箱设计
+[Paragraph] 10.1 沙箱架构总览
+[Paragraph] Agent工具层不直接暴露给LLM，中间隔一层SandboxGuard。LLM生成的指令先过Guard检查，通过才执行，不通过直接拒绝返回错误信息。采用两层防护：
+[Paragraph] V
+[Paragraph] 10.2 SandboxGuard 白名单机制
+[Paragraph] 所有Agent工具调用的入口拦截器，负责检查文件路径和命令安全性：
+[Paragraph] 10.3 LangChain Sandbox（代码执行隔离）
+[Paragraph] Agent动态生成的Python代码在Pyodide（WebAssembly）沙箱中执行，无法访问宿主文件系统。安装即用，pip install langchain-sandbox：
+[Paragraph] 优势：零配置，pip install即用，与LangChain生态原生兼容，Agent生成的代码在WebAssembly沙箱里执行。
+[Paragraph] 10.4 Docker容器隔离（文件/shell操作）
+[Paragraph] Agent的文件操作和shell命令在Docker容器内执行，通过volume挂载限定可访问目录：
+[Paragraph] 10.5 沙箱落地时间线
+[Paragraph] 核心原则：Agent的工具层永远不直接暴露给LLM，中间隔一层SandboxGuard。LLM生成的指令先过Guard检查，通过才执行，不通过直接拒绝返回错误信息。
+[Heading] 十一、开发阶段计划
+[Paragraph] P0 产品设计 (W1-2) | P1 AI原型 (W3-5) | P2 平台层 (W6-9) | P3 记忆系统 (W10-12) | P4 多Agent编排 (W13-16)
+[Paragraph] P0 产品设计（W1-2）
+[Paragraph] 需求定稿、架构图、数据库设计、接口定义、沙箱架构设计。全员参与，产出三份核心文档：数据库设计文档 + API接口文档 + 沙箱架构设计。
+[Paragraph] P1 AI原型（W3-5）
+[Paragraph] Python单Agent跑通"语音指令 -> 执行 -> 返回"完整链路。LLM用云端API，ASR用Whisper，TTS用edge-tts。同时完成SandboxGuard白名单安全机制。
+[Paragraph] P1验收标准：能用语音与单Agent对话，Agent能读取本地文件并返回结果，白名单拦截非法路径访问。
+[Paragraph] P2 平台层（W6-9）
+[Paragraph] SpringBoot后端实现Agent配置CRUD、API Key管理、用户鉴权。Vue前端实现Agent配置页面和实时状态面板。同时集成LangChain Sandbox和Docker容器化Agent执行环境。
+[Paragraph] P2验收标准：Vue前端能创建/编辑Agent配置，SpringBoot接口跑通，WebSocket实时状态推送正常，Agent代码执行走LangChain Sandbox隔离。
+[Paragraph] P3 记忆系统（W10-12）
+[Paragraph] 短期记忆用LangGraph自带机制，长期记忆先用MySQL + JSON字段存储用户偏好。完成沙箱安全测试，验证容器内Agent操作不影响宿主系统。
+[Paragraph] P3验收标准：Agent能多轮对话保持上下文，用户偏好持久化到数据库，沙箱安全测试通过。
+[Paragraph] P4 多Agent编排（W13-16）
+[Paragraph] LangGraph多Agent状态机编排，Agent Router意图路由，ESP32固件开发与硬件组装，系统全链路联调。可选接入AgentGuard多Agent安全拦截。
+[Paragraph] P4验收标准：多Agent并行工作，ESP32屏幕显示Agent状态，语音播报状态变化，用户语音指令可路由到指定Agent。
+[Heading] 十二、关键技术决策
+[Heading] 十三、风险识别与应对
+[Heading] 十四、未来展望
+[Paragraph] 以下功能不在当前4个月计划范围内，但架构预留了扩展空间：
+[Paragraph] 多智能体桌面AI协作助手系统 · 项目先导文档 · 2026

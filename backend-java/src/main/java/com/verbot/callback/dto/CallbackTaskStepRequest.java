@@ -3,7 +3,10 @@ package com.verbot.callback.dto;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
+import com.verbot.task.dto.StepTag;
+
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -29,12 +32,21 @@ public class CallbackTaskStepRequest {
     @NotNull(message = "不能为空")
     private Integer stepOrder;
 
+    /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7 引入）。 */
+    private Long parentStepId;
+
     /** 步骤描述（Agent 规划生成）。 */
     @NotBlank(message = "不能为空")
     private String description;
 
+    /** 步骤类型：search/action/subaction/deadend/running/finish（P2.7 引入，缺省按 action 落库）。 */
+    private String stepType;
+
     /** 使用的工具（如 file_search/web_search/shell_exec）。 */
     private String toolUsed;
+
+    /** 步骤标签（文件/来源，用于思考链可视化，P2.7 引入）。 */
+    private List<StepTag> tags;
 
     /** 工具输入参数。 */
     private Map<String, Object> inputParams;
@@ -63,12 +75,36 @@ public class CallbackTaskStepRequest {
         this.stepOrder = stepOrder;
     }
 
+    public Long getParentStepId() {
+        return parentStepId;
+    }
+
+    public void setParentStepId(Long parentStepId) {
+        this.parentStepId = parentStepId;
+    }
+
     public String getDescription() {
         return description;
     }
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public String getStepType() {
+        return stepType;
+    }
+
+    public void setStepType(String stepType) {
+        this.stepType = stepType;
+    }
+
+    public List<StepTag> getTags() {
+        return tags;
+    }
+
+    public void setTags(List<StepTag> tags) {
+        this.tags = tags;
     }
 
     public String getToolUsed() {

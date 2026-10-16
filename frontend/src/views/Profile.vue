@@ -11,7 +11,6 @@
  * 安全提示：API Key 明文仅在提交时短暂存在于内存，不回显、不写入日志（scaffold_spec 第 10 节）。
  */
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createApiKey,
   deleteApiKey,

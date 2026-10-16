@@ -143,6 +143,9 @@ verbot:
     allowed-origins: http://localhost:5173
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
+  # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
+  file:
+    upload-dir: ${VERBOT_FILE_UPLOAD_DIR:${user.home}/verbot/uploads}
   # 邮箱验证码发信参数（P1 验证码通道；from 缺省回落到 SMTP 账号）
   mail:
     from: ${VERBOT_MAIL_FROM:${VERBOT_MAIL_USERNAME:}}

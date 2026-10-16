@@ -18,7 +18,6 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 
 import { useAgentStore } from '@/stores/agent'
 import { getAgent } from '@/api/agent'

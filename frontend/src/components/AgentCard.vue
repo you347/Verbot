@@ -12,6 +12,7 @@
  */
 import { computed } from 'vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { format_datetime } from '@/utils/format'
 import type { AgentDetail, AgentListItem, AgentRealtimeStatus } from '@/api/agent'
 
 const props = withDefaults(
@@ -60,25 +61,11 @@ const info_desc = computed(() => {
     const progress = props.realtime?.progress ?? 0
     return message ? `${message} · ${progress}%` : `进度 ${progress}%`
   }
-  return format_time(props.agent.last_run_at)
+  return format_datetime(props.agent.last_run_at, '暂无运行记录')
 })
 
 /** Skill 文本：详情已加载则显示真实数量，否则占位「—」 */
 const skill_text = computed(() => (props.detail ? `${props.detail.skills.length} Skill` : '— Skill'))
-
-/**
- * 最近运行时间展示（真实字段 last_run_at）。
- * 空值 / 非法值统一显示占位「暂无运行记录」，不做本地造数。
- */
-function format_time(value: string | null | undefined): string {
-  if (!value) return '暂无运行记录'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`
-}
 </script>
 
 <template>

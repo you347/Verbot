@@ -125,6 +125,16 @@ class AgentStatusData(BaseModel):
     message: str = Field(description="状态描述信息（显示在 UI 上）")
 
 
+class StepTagData(BaseModel):
+    """``task_progress.tags[]`` 单项 —— contracts/ws/events.md §5.2（P2.7）。"""
+
+    model_config = _STRICT
+
+    icon: str = Field(description="前缀图标编码（ts/react/web 等）")
+    label: str = Field(description="标签文本")
+    color: Optional[str] = Field(default=None, description="可选自定义颜色")
+
+
 class TaskProgressData(BaseModel):
     """``task_progress`` 事件 data —— contracts/ws/events.md §5.2。"""
 
@@ -137,6 +147,9 @@ class TaskProgressData(BaseModel):
     progress: int = Field(ge=0, le=100, description="进度百分比，0-100")
     step_description: str = Field(description="当前步骤描述")
     tool_used: str = Field(description="使用的工具名")
+    step_type: Optional[str] = Field(default=None, description="步骤类型（P2.7；缺省 action）")
+    parent_step_id: Optional[int] = Field(default=None, description="父步骤 ID（分层/嵌套；P2.7）")
+    tags: Optional[list[StepTagData]] = Field(default=None, description="步骤标签（文件/来源；P2.7）")
 
 
 class ConversationMessageData(BaseModel):
@@ -244,6 +257,9 @@ def build_task_progress(
     progress: int,
     step_description: str,
     tool_used: str,
+    step_type: Optional[str] = None,
+    parent_step_id: Optional[int] = None,
+    tags: Optional[list[StepTagData]] = None,
 ) -> dict[str, Any]:
     """构造 ``task_progress`` 消息（contracts/ws/events.md §5.2）。"""
     return _envelope(
@@ -256,6 +272,9 @@ def build_task_progress(
             progress=progress,
             step_description=step_description,
             tool_used=tool_used,
+            step_type=step_type,
+            parent_step_id=parent_step_id,
+            tags=tags,
         ),
     )
 
@@ -356,6 +375,7 @@ __all__ = [
     "PlanStep",
     "RECONNECT_BACKOFF_MS",
     "RECONNECT_MAX_RETRIES",
+    "StepTagData",
     "TaskProgressData",
     "TtsRequestData",
     "WsControlType",

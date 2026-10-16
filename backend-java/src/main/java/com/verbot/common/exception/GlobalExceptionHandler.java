@@ -17,6 +17,8 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -87,6 +89,20 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ApiResponse<Void>> handleMissingParameter(MissingServletRequestParameterException ex) {
         return badRequest("缺少必填参数: " + ex.getParameterName());
+    }
+
+    /** 缺少 multipart 文件 part（如未选择文件）：返回 400 + 冻结码 40001。 */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingPart(MissingServletRequestPartException ex) {
+        log.warn("缺少上传文件 part: {}", ex.getRequestPartName());
+        return badRequest("缺少上传文件: " + ex.getRequestPartName());
+    }
+
+    /** 上传文件超出大小限制（spring.servlet.multipart.max-file-size）：返回 400 + 冻结码 40001。 */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        log.warn("上传文件超出大小限制: {}", ex.getMessage());
+        return badRequest("上传文件超出大小限制");
     }
 
     /** 请求体不可读（JSON 解析失败 / 类型不匹配）。 */

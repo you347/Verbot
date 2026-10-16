@@ -10,7 +10,6 @@
  *   2. 展示指定 Agent 的对话记录，并接住 WebSocket 实时追加的气泡。
  */
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import { useNotificationStore } from '@/stores/notification'

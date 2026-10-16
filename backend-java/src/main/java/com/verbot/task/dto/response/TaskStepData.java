@@ -1,5 +1,9 @@
 package com.verbot.task.dto.response;
 
+import com.verbot.task.dto.StepTag;
+
+import java.util.List;
+
 /**
  * 任务步骤，对应 {@code java-api.yaml#TaskStep}（文档 7.8）。
  */
@@ -9,9 +13,18 @@ public class TaskStepData {
 
     private Integer stepOrder;
 
+    /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7）。 */
+    private Long parentStepId;
+
     private String description;
 
+    /** 步骤类型：search/action/subaction/deadend/running/finish（P2.7）。 */
+    private String stepType;
+
     private String toolUsed;
+
+    /** 步骤标签（文件/来源，用于思考链可视化，P2.7）。 */
+    private List<StepTag> tags;
 
     private String status;
 
@@ -33,6 +46,14 @@ public class TaskStepData {
         this.stepOrder = stepOrder;
     }
 
+    public Long getParentStepId() {
+        return parentStepId;
+    }
+
+    public void setParentStepId(Long parentStepId) {
+        this.parentStepId = parentStepId;
+    }
+
     public String getDescription() {
         return description;
     }
@@ -41,12 +62,28 @@ public class TaskStepData {
         this.description = description;
     }
 
+    public String getStepType() {
+        return stepType;
+    }
+
+    public void setStepType(String stepType) {
+        this.stepType = stepType;
+    }
+
     public String getToolUsed() {
         return toolUsed;
     }
 
     public void setToolUsed(String toolUsed) {
         this.toolUsed = toolUsed;
+    }
+
+    public List<StepTag> getTags() {
+        return tags;
+    }
+
+    public void setTags(List<StepTag> tags) {
+        this.tags = tags;
     }
 
     public String getStatus() {

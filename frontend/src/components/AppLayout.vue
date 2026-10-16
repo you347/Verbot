@@ -12,7 +12,7 @@
  *   4. 头像菜单：个人中心 / 全局记忆 / 语音助手 / 全局搜索 / 帮助 / 退出。
  * 说明：未改造页面仍走 Element Plus 与 @/styles/index.css；本壳使用 @/styles/theme.css 令牌。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAgentStore } from '@/stores/agent'
@@ -79,6 +79,37 @@ function submit_search(): void {
   if (!q) return
   void router.push({ name: 'search', query: { q } })
 }
+
+/** 用户菜单容器引用（打开后聚焦首项用） */
+const menu_ref = ref<HTMLElement | null>(null)
+
+/** 打开用户菜单后聚焦第一个菜单项（无障碍：键盘可直接操作） */
+watch(
+  () => ui.user_menu_open,
+  async (open) => {
+    if (!open) return
+    await nextTick()
+    menu_ref.value?.querySelector<HTMLElement>('.menu-item')?.focus()
+  }
+)
+
+/** 用户菜单键盘操作：Esc 关闭，上下方向键循环移动焦点 */
+function on_menu_keydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    ui.closeUserMenu()
+    return
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  const items = Array.from(
+    (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('.menu-item')
+  )
+  if (!items.length) return
+  event.preventDefault()
+  const current = items.indexOf(document.activeElement as HTMLElement)
+  const delta = event.key === 'ArrowDown' ? 1 : -1
+  const next = current === -1 ? 0 : (current + delta + items.length) % items.length
+  items[next]?.focus()
+}
 </script>
 
 <template>
@@ -115,6 +146,8 @@ function submit_search(): void {
         <input
           v-model="search_text"
           class="search mono"
+          type="search"
+          aria-label="全局搜索"
           placeholder="⌕ 全局搜索…"
           @keyup.enter="submit_search"
         />
@@ -122,6 +155,7 @@ function submit_search(): void {
         <button
           class="icon-btn"
           :title="ui.theme === 'dark' ? '切换浅色' : '切换深色'"
+          :aria-label="ui.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
           @click.stop="ui.toggleTheme()"
         >
           <svg v-if="ui.theme === 'dark'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -133,7 +167,14 @@ function submit_search(): void {
           </svg>
         </button>
 
-        <button class="avatar" :title="username" @click.stop="ui.toggleUserMenu($event)">
+        <button
+          class="avatar"
+          :title="username"
+          aria-haspopup="menu"
+          :aria-expanded="ui.user_menu_open"
+          aria-label="用户菜单"
+          @click.stop="ui.toggleUserMenu($event)"
+        >
           {{ (username || 'U').slice(0, 1).toUpperCase() }}
         </button>
       </div>
@@ -144,7 +185,16 @@ function submit_search(): void {
     </main>
 
     <Transition name="drop">
-      <div v-if="ui.user_menu_open" class="menu glass-panel" :style="ui.userMenuStyle()" @click.stop>
+      <div
+        v-if="ui.user_menu_open"
+        ref="menu_ref"
+        class="menu glass-panel"
+        role="menu"
+        aria-label="用户菜单"
+        :style="ui.userMenuStyle()"
+        @click.stop
+        @keydown="on_menu_keydown"
+      >
         <div class="menu-head">
           <span class="menu-avatar">{{ (username || 'U').slice(0, 1).toUpperCase() }}</span>
           <div class="menu-id">
@@ -156,7 +206,7 @@ function submit_search(): void {
           </div>
         </div>
         <div class="menu-list">
-          <button v-for="m in menu_items" :key="m.name" class="menu-item" @click="go(m.name)">
+          <button v-for="m in menu_items" :key="m.name" class="menu-item" role="menuitem" @click="go(m.name)">
             <span>{{ m.label }}</span>
             <span v-if="m.name === 'messages' && unread_count" class="menu-badge">
               {{ unread_count > 99 ? '99+' : unread_count }}
@@ -164,11 +214,11 @@ function submit_search(): void {
           </button>
         </div>
         <div class="menu-sep" />
-        <button class="menu-item" @click="ui.toggleTheme()">
+        <button class="menu-item" role="menuitem" @click="ui.toggleTheme()">
           <span>外观</span>
           <span class="menu-hint mono">{{ ui.theme === 'dark' ? '深色' : '浅色' }}</span>
         </button>
-        <button class="menu-item danger" @click="handle_logout">退出登录</button>
+        <button class="menu-item danger" role="menuitem" @click="handle_logout">退出登录</button>
       </div>
     </Transition>
 
@@ -222,7 +272,7 @@ function submit_search(): void {
   height: 24px;
   border-radius: 6px;
   background: var(--accent);
-  color: #fff;
+  color: var(--text-inverse);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -256,21 +306,6 @@ function submit_search(): void {
   color: var(--accent-text);
   background: var(--accent-tint);
 }
-.unread {
-  font-style: normal;
-  margin-left: 5px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--st-error);
-  color: #fff;
-  font-size: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .right {
   display: flex;
   align-items: center;
@@ -312,15 +347,12 @@ function submit_search(): void {
   color: var(--text);
 }
 
-.avatar-wrap {
-  position: relative;
-}
 .avatar {
   width: 28px;
   height: 28px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--text-inverse);
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;
@@ -350,7 +382,7 @@ function submit_search(): void {
   height: 34px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--text-inverse);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -402,7 +434,7 @@ function submit_search(): void {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--st-error);
-  color: #fff;
+  color: var(--text-inverse);
   font-size: 10px;
   display: inline-flex;
   align-items: center;
