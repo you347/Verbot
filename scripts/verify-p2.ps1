@@ -107,14 +107,15 @@ function Test-ImageReady {
 function Invoke-Pytest {
     param([string[]]$Targets, [string[]]$ExtraArgs = @(), [string]$Tag = 'run')
     $logFile = Join-Path $LogDir ("pytest-$Tag.log")
+    $errFile = Join-Path $LogDir ("pytest-$Tag.err")
     $pytestArgs = @('-m', 'pytest') + $Targets + @('-v', '--no-header', '-p', 'no:cacheprovider') + $ExtraArgs
-    # 原生命令的 stderr（如 pytest 的 warning）在 EAP=Stop 下会被当成致命错误中断脚本，
-    # 故执行期间临时放宽（与 verify-m1.ps1 同一处理）。
+    # PowerShell 对原生命令 stderr 的 NativeCommandError 会截断 Tee-Object 管道，
+    # 故彻底绕过管道：stdout/stderr 直接重定向到文件，脚本只读文件判断结果。
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     Push-Location $AiPython
     try {
-        & $PythonExe @pytestArgs *>&1 | Tee-Object -FilePath $logFile | Out-Null
+        & $PythonExe @pytestArgs > $logFile 2>$errFile
         $code = $LASTEXITCODE
     } finally {
         Pop-Location

@@ -16,6 +16,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
+import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import type { CommandMode, InputType } from '@/api/task'
@@ -179,6 +180,9 @@ async function handle_reply(): Promise<void> {
     >
       <el-button size="small" @click="load_tasks">重试</el-button>
     </el-alert>
+
+    <!-- P2/T27：多 Agent 并发状态（按 parent_task_id 分组，每 worker 一行） -->
+    <MultiAgentPanel />
 
     <!-- 任务列表 -->
     <el-table
