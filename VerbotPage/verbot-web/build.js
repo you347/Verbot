@@ -55,4 +55,17 @@ function build(srcName, outName) {
 }
 
 pages.forEach(([s, o]) => build(s, o));
+
+/* 介绍页由 Vite 宿主从 frontend/public 直出：构建完顺手同步一份过去，
+   并把「同目录的登录页」链接改写成宿主的路由，本地打开才不会出现 404 */
+const SERVE_TARGET = path.resolve(root, '../../frontend/public/verbot.html');
+if (process.argv.indexOf('--no-sync') < 0 && fs.existsSync(path.dirname(SERVE_TARGET))) {
+  const built = read(path.join(outDir, 'verbot.html'));
+  const served = built
+    .split('href="verbot-login.html?mode=register"').join('href="/login?mode=register"')
+    .split('href="verbot-login.html"').join('href="/login"');
+  fs.writeFileSync(SERVE_TARGET, served, 'utf8');
+  console.log('synced ->', SERVE_TARGET);
+}
+
 console.log('done.');
