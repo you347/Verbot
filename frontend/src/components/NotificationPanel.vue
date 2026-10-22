@@ -162,37 +162,37 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: var(--sp-3) 14px 10px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
   border-bottom: 1px solid var(--border);
 }
 .np__title {
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: var(--sp-2);
   font-family: var(--font-latin);
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .np__count {
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--st-error);
   border-radius: var(--radius-sm);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   color: var(--st-error);
 }
 .np__acts {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .np__act {
-  padding: 3px 8px;
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
     border-color var(--dur-fast) var(--ease-out),
@@ -210,7 +210,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   justify-content: center;
   border-radius: var(--radius-sm);
   color: var(--text-3);
-  font-size: 15px;
+  font-size: var(--fs-md);
   line-height: 1;
 }
 .np__close:hover {
@@ -225,7 +225,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   overflow-y: auto;
 }
 .np__hint {
-  padding: 20px 14px;
+  padding: var(--sp-5) var(--sp-3);
   font-size: var(--fs-sm);
   color: var(--text-3);
 }
@@ -234,9 +234,9 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr) 8px;
   align-items: start;
-  gap: 10px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 10px 14px;
+  padding: var(--sp-2) var(--sp-3);
   text-align: left;
   border-bottom: 1px solid var(--border);
   border-left: 2px solid transparent;
@@ -263,7 +263,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   border: 1px solid currentColor;
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
   color: var(--text-3);
@@ -282,7 +282,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--sp-1);
 }
 .np-row__title {
   font-size: var(--fs-sm);
@@ -293,7 +293,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   text-overflow: ellipsis;
 }
 .np-row__content {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--text-3);
   display: -webkit-box;
@@ -302,14 +302,14 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   overflow: hidden;
 }
 .np-row__meta {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 .np-row__dot {
   width: 5px;
   height: 5px;
-  margin-top: 6px;
+  margin-top: var(--sp-1);
   border-radius: 50%;
   background: var(--accent);
 }
@@ -319,11 +319,11 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 56px 20px;
+  gap: var(--sp-1);
+  padding: var(--sp-12) var(--sp-5);
 }
 .np__empty-mark {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .np__empty p {
@@ -332,7 +332,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   color: var(--text-2);
 }
 .np__empty-hint {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   text-align: center;
   line-height: 1.6;
@@ -344,11 +344,11 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 14px;
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border);
   background: var(--surface-2);
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
   color: var(--text-4);
 }
 </style>

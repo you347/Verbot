@@ -146,9 +146,9 @@ onBeforeUnmount(stop_timer)
 .tc__header {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px 4px 4px;
-  margin-left: -4px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
+  margin-left: calc(var(--sp-1) * -1);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -176,10 +176,10 @@ onBeforeUnmount(stop_timer)
   transform: rotate(-90deg);
 }
 .tc__label {
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .tc__time {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--tc-text-muted);
   opacity: 0.9;
 }
@@ -207,7 +207,7 @@ onBeforeUnmount(stop_timer)
   transition:
     grid-template-rows 260ms var(--ease-over),
     opacity 180ms var(--ease-out);
-  padding-left: 6px;
+  padding-left: var(--sp-1);
 }
 .tc__timeline.is-collapsed {
   grid-template-rows: 0fr;
@@ -216,9 +216,9 @@ onBeforeUnmount(stop_timer)
 .tc__track {
   min-height: 0;
   overflow: hidden;
-  padding: 6px 0 2px 10px;
+  padding: var(--sp-1) 0 2px var(--sp-2);
   border-left: 1px solid var(--tc-border-light);
-  margin-left: 6px;
+  margin-left: var(--sp-1);
 }
 
 @media (prefers-reduced-motion: reduce) {

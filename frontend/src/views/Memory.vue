@@ -469,19 +469,20 @@ function on_form_key(event: KeyboardEvent): void {
 }
 .qcell__label {
   font-family: var(--font-cond);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-2);
   white-space: nowrap;
 }
 .qcell__count {
+  /* 纯数字，留在微号档 */
   font-size: var(--fs-micro);
   color: var(--accent);
 }
 .qcell__src {
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
   white-space: nowrap;
@@ -536,12 +537,12 @@ function on_form_key(event: KeyboardEvent): void {
   padding: 0 var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: var(--fs-nano);
-  letter-spacing: 0.08em;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
   color: var(--text-3);
 }
 .mcard__no {
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   color: var(--text-4);
   overflow: hidden;
   white-space: nowrap;
@@ -564,7 +565,7 @@ function on_form_key(event: KeyboardEvent): void {
   border-top: 1px solid var(--border);
 }
 .mcard__time {
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }

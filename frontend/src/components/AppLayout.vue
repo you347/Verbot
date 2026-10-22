@@ -406,7 +406,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: var(--sp-4);
   padding: 0 var(--sp-5);
   background: var(--glass-bg);
   backdrop-filter: blur(var(--glass-blur)) saturate(180%);
@@ -419,8 +419,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .back-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   color: var(--text-2);
@@ -441,8 +441,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .brand {
   display: flex;
   align-items: baseline;
-  gap: 7px;
-  padding-right: 4px;
+  gap: var(--sp-2);
+  padding-right: var(--sp-1);
   flex: none;
 }
 .logo {
@@ -457,11 +457,11 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .brand-name {
   font-family: var(--font-latin);
   font-weight: var(--fw-bold);
-  font-size: 16px;
+  font-size: var(--fs-lg);
   letter-spacing: 0.01em;
 }
 .brand-tag {
-  font-size: 9px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.2em;
   color: var(--text-3);
 }
@@ -487,8 +487,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 13px;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-3);
   white-space: nowrap;
   color: var(--text-2);
   font-size: var(--fs-sm);
@@ -497,7 +497,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
     background var(--dur-mid) var(--ease-out);
 }
 .nav-no {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-4);
   letter-spacing: 0.06em;
   transition: color var(--dur-mid) var(--ease-out);
@@ -532,15 +532,15 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2);
   flex: none;
 }
 .realtime {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.06em;
   color: var(--text-3);
 }
@@ -558,10 +558,10 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .search-trigger {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   width: 216px;
   height: 30px;
-  padding: 0 var(--sp-2) 0 9px;
+  padding: 0 var(--sp-2) 0 var(--sp-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -578,24 +578,24 @@ function on_menu_keydown(event: KeyboardEvent): void {
   background: var(--surface-elevated);
 }
 .search-trigger__glyph {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   flex: none;
 }
 .search-trigger__text {
   flex: 1;
   min-width: 0;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .search-trigger__kbd {
   flex: none;
-  padding: 1px 5px;
+  padding: 1px var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.06em;
   color: var(--text-4);
 }
@@ -627,14 +627,14 @@ function on_menu_keydown(event: KeyboardEvent): void {
   right: 1px;
   min-width: 13px;
   height: 13px;
-  padding: 0 3px;
+  padding: 0 var(--sp-1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
   background: var(--st-error);
-  color: #fff;
-  font-size: 9px;
+  color: var(--accent-contrast);
+  font-size: var(--fs-nano);
   line-height: 1;
 }
 .icon-btn {
@@ -662,7 +662,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   background: var(--accent);
   color: var(--accent-contrast);
   font-family: var(--font-latin);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   display: inline-flex;
   align-items: center;
@@ -676,7 +676,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .menu {
   position: fixed;
   width: 226px;
-  padding: 5px;
+  padding: var(--sp-1);
   z-index: 80;
   background: var(--surface-elevated);
   border: none;
@@ -690,10 +690,10 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .menu-head {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
   border-bottom: 1px solid var(--border);
-  margin-bottom: 3px;
+  margin-bottom: var(--sp-1);
 }
 .menu-avatar {
   width: 30px;
@@ -714,8 +714,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .menu-sub {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 9.5px;
+  gap: var(--sp-1);
+  font-size: var(--fs-nano);
   letter-spacing: 0.12em;
   color: var(--text-3);
   margin-top: 2px;
@@ -735,7 +735,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   justify-content: space-between;
   width: 100%;
   text-align: left;
-  padding: 7px 9px;
+  padding: var(--sp-2) var(--sp-2);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   color: var(--text-2);
@@ -753,25 +753,25 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .menu-badge {
   min-width: 15px;
   height: 15px;
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   border-radius: var(--radius-sm);
   background: var(--st-error);
   color: var(--text-inverse);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 .menu-hint {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.12em;
   color: var(--text-3);
 }
 .menu-sep {
   height: 1px;
   background: var(--border);
-  margin: 3px 0;
+  margin: var(--sp-1) 0;
 }
 
 /* 底部状态栏：26px，常驻玻璃浮层，全等宽小字 */
@@ -781,13 +781,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
   height: 26px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 14px;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-3);
   border-top: 1px solid var(--border);
   background: var(--glass-bg);
   backdrop-filter: blur(var(--glass-blur)) saturate(180%);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-3);
   user-select: none;
@@ -795,7 +795,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .statusbar__item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   color: var(--text-3);
 }
 .statusbar__item b {
@@ -831,16 +831,16 @@ function on_menu_keydown(event: KeyboardEvent): void {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   color: var(--text-4);
 }
 .statusbar__act {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   font: inherit;
   color: var(--text-3);
-  padding: 1px 5px;
+  padding: 1px var(--sp-1);
   border-radius: var(--radius-sm);
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
@@ -849,10 +849,10 @@ function on_menu_keydown(event: KeyboardEvent): void {
   color: var(--text);
 }
 .statusbar__kbd {
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   color: var(--text-3);
 }
 .statusbar__sep {
@@ -890,7 +890,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
  * 而不是把每一档都压成看不懂的碎片。 */
 @media (max-width: 1180px) {
   .topbar {
-    gap: 12px;
+    gap: var(--sp-3);
   }
   .brand-tag,
   .realtime {
@@ -904,11 +904,11 @@ function on_menu_keydown(event: KeyboardEvent): void {
   /* 只收文字、留箭头：返回工作台是功能，不能因为窄屏就消失 */
   .back-btn {
     gap: 0;
-    padding: 5px 7px;
+    padding: var(--sp-1) var(--sp-2);
     font-size: 0;
   }
   .nav-item {
-    padding: 0 10px;
+    padding: 0 var(--sp-2);
   }
   .search-trigger {
     width: 92px;

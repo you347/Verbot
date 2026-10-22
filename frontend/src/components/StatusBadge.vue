@@ -71,38 +71,7 @@ watch(
 </template>
 
 <style scoped>
-.stamp {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border: 1.5px solid currentColor;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-cond);
-  font-size: 10.5px;
-  font-weight: var(--fw-bold);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  line-height: 1.5;
-  white-space: nowrap;
-  opacity: 0.94;
-}
-.stamp.is-idle {
-  color: var(--st-idle);
-}
-.stamp.is-running {
-  color: var(--st-running);
-}
-.stamp.is-waiting_input {
-  color: var(--st-waiting);
-}
-.stamp.is-done {
-  color: var(--st-done);
-}
-.stamp.is-error {
-  color: var(--st-error);
-}
-
+/* 章的外形归 theme.css §5（.stamp），组件只补自己的记号与盖章动效 */
 .stamp__mark {
   width: 5px;
   height: 5px;

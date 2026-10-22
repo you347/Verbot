@@ -126,8 +126,8 @@ withDefaults(defineProps<Props>(), {
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px;
-  padding: 10px 8px 10px 0;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
   border-bottom: 1px solid var(--border);
 }
 .sk-list__mark {
@@ -139,7 +139,7 @@ withDefaults(defineProps<Props>(), {
 .sk-list__body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--sp-1);
   min-width: 0;
 }
 .sk-list__acts {
@@ -153,7 +153,7 @@ withDefaults(defineProps<Props>(), {
 .sk-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  gap: var(--sp-2);
 }
 .sk-card {
   border: 1px solid var(--border);
@@ -167,10 +167,10 @@ withDefaults(defineProps<Props>(), {
   border-bottom: 1px solid var(--border);
 }
 .sk-card__body {
-  padding: 10px;
+  padding: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-1);
 }
 .sk-card__foot {
   height: 30px;
@@ -188,8 +188,8 @@ withDefaults(defineProps<Props>(), {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 14px 16px 12px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--border-strong);
 }
 .sk-detail__fields {
@@ -203,16 +203,16 @@ withDefaults(defineProps<Props>(), {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface);
 }
 .sk-detail__step {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
-  padding: 8px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
   border-top: 1px solid var(--border);
 }
 
@@ -223,7 +223,7 @@ withDefaults(defineProps<Props>(), {
   flex-direction: column;
 }
 .sk-table__row {
-  padding: 8px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--border);
 }
 </style>

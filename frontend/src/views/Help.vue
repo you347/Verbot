@@ -156,13 +156,14 @@ function toggle_faq(i: number): void {
 .phead {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
 }
 .phead__label {
   margin: 0;
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  /* 中文眉标不是纯装饰，最小 12px */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -174,7 +175,7 @@ function toggle_faq(i: number): void {
   background: var(--border);
 }
 .phead .mono {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -187,8 +188,8 @@ function toggle_faq(i: number): void {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
   align-items: flex-start;
-  gap: 10px;
-  padding: 8px 0;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
   border-top: 1px solid var(--border);
 }
 .gstep:first-child {
@@ -205,8 +206,8 @@ function toggle_faq(i: number): void {
 }
 .gstep__detail {
   margin-top: 2px;
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-3);
 }
 
@@ -220,7 +221,7 @@ function toggle_faq(i: number): void {
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.02em;
   color: var(--text-3);
@@ -241,15 +242,15 @@ function toggle_faq(i: number): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 8px 12px;
+  gap: var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface);
   min-height: 38px;
 }
 .krow__keys {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--sp-1);
   flex: none;
 }
 .kcap {
@@ -257,11 +258,11 @@ function toggle_faq(i: number): void {
   align-items: center;
   justify-content: center;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 var(--sp-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text);
   box-shadow: 0 1px 0 var(--border-strong);
@@ -288,9 +289,9 @@ function toggle_faq(i: number): void {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) 22px;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-3);
   width: 100%;
-  padding: 9px 0;
+  padding: var(--sp-2) 0;
   text-align: left;
   color: var(--text);
   transition: color var(--dur-fast) var(--ease-out);
@@ -307,7 +308,7 @@ function toggle_faq(i: number): void {
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   color: var(--text-3);
 }
@@ -324,7 +325,7 @@ function toggle_faq(i: number): void {
 }
 .faq-q__arrow {
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: var(--fs-base);
   color: var(--text-4);
   text-align: center;
   transition: transform var(--dur-mid) var(--ease-out), color var(--dur-mid) var(--ease-out);
@@ -335,12 +336,12 @@ function toggle_faq(i: number): void {
 }
 
 .faq-a {
-  padding: 0 0 10px 32px;
+  padding: 0 0 var(--sp-3) var(--sp-8);
 }
 .faq-a p {
   margin: 0;
-  font-size: 11px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-3);
 }
 

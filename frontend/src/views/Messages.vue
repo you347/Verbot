@@ -252,7 +252,7 @@ async function handle_mark_all_read(): Promise<void> {
   min-height: 0;
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--sp-3);
 }
 
 /* ---------------- 来源列表 ---------------- */
@@ -262,21 +262,23 @@ async function handle_mark_all_read(): Promise<void> {
   gap: 2px;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding-right: 2px;
 }
 
 .sources__head {
-  padding: 10px 8px 5px;
+  padding: var(--sp-3) var(--sp-2) var(--sp-1);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  /* 眉标是中文（Agent 会话），12px 是地板 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .sources__empty {
-  padding: 8px;
-  font-size: 10.5px;
+  padding: var(--sp-2);
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -284,9 +286,9 @@ async function handle_mark_all_read(): Promise<void> {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 9px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 7px 8px;
+  padding: var(--sp-2);
   text-align: left;
   border-left: 2px solid transparent;
   border-radius: var(--radius-sm);
@@ -310,7 +312,8 @@ async function handle_mark_all_read(): Promise<void> {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 10px;
+  /* 头像里的字取自 Agent 中文名，10px 会糊成一团 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
   color: var(--text-3);
 }
@@ -336,7 +339,7 @@ async function handle_mark_all_read(): Promise<void> {
   font-weight: var(--fw-semibold);
 }
 .source__sub {
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-4);
   overflow: hidden;
@@ -346,14 +349,16 @@ async function handle_mark_all_read(): Promise<void> {
 .source__badge {
   min-width: 15px;
   height: 15px;
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
   background: var(--st-error);
-  color: #fff;
-  font-size: 9px;
+  /* 实底色块上的字走 --accent-contrast（暗色深墨 / 亮色白）：
+     写死 #fff 的话暗色主题下白字压亮红只有 2.5:1 */
+  color: var(--accent-contrast);
+  font-size: var(--fs-nano);
   line-height: 1;
 }
 
@@ -363,8 +368,8 @@ async function handle_mark_all_read(): Promise<void> {
   flex-direction: column;
   min-height: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
@@ -373,8 +378,8 @@ async function handle_mark_all_read(): Promise<void> {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px 9px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) var(--sp-2);
   border-bottom: 1px solid var(--border-strong);
 }
 .stream-bar__title {
@@ -384,8 +389,8 @@ async function handle_mark_all_read(): Promise<void> {
   color: var(--text);
 }
 .stream-bar__meta {
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
   color: var(--text-4);
 }
 
@@ -393,7 +398,8 @@ async function handle_mark_all_read(): Promise<void> {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 14px 14px;
+  scrollbar-gutter: stable;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
 }
 
 /* ---------------- 通知条目 ---------------- */
@@ -401,13 +407,13 @@ async function handle_mark_all_read(): Promise<void> {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr) 8px;
   align-items: start;
-  gap: 10px;
+  gap: var(--sp-3);
   width: 100%;
-  padding: 10px 0;
+  padding: var(--sp-3) 0;
   text-align: left;
   border-bottom: 1px solid var(--border);
   border-left: 2px solid transparent;
-  padding-left: 8px;
+  padding-left: var(--sp-2);
   transition: background var(--dur-fast) var(--ease-out);
 }
 .notice:hover {
@@ -426,7 +432,7 @@ async function handle_mark_all_read(): Promise<void> {
   border: 1px solid currentColor;
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
   color: var(--text-3);
@@ -445,7 +451,7 @@ async function handle_mark_all_read(): Promise<void> {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--sp-1);
 }
 .notice__title {
   font-size: var(--fs-sm);
@@ -453,19 +459,19 @@ async function handle_mark_all_read(): Promise<void> {
   color: var(--text);
 }
 .notice__content {
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-3);
 }
 .notice__meta {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 .notice__dot {
   width: 5px;
   height: 5px;
-  margin-top: 6px;
+  margin-top: var(--sp-2);
   border-radius: 50%;
   background: var(--accent);
 }
@@ -474,8 +480,8 @@ async function handle_mark_all_read(): Promise<void> {
 .msg {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 0 8px 11px;
+  gap: var(--sp-1);
+  padding: var(--sp-2) 0 var(--sp-2) var(--sp-3);
   border-left: 2px solid var(--border);
 }
 .msg.is-user {
@@ -488,14 +494,14 @@ async function handle_mark_all_read(): Promise<void> {
 .msg__head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .msg__badge {
-  padding: 1px 6px;
+  padding: 1px var(--sp-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -506,34 +512,33 @@ async function handle_mark_all_read(): Promise<void> {
   color: var(--accent-text);
 }
 .msg__time {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 
 .msg__bubble {
   max-width: 78ch;
-  padding: 9px 12px;
+  padding: var(--sp-2) var(--sp-3);
+  /* 消息流本体是 --surface，气泡沿色阶走一档，不再描边 */
   background: var(--surface-2);
-  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
 .msg.is-user .msg__bubble {
   background: var(--accent-tint);
-  border-color: var(--border-accent);
 }
 .msg__text {
   font-size: var(--fs-sm);
-  line-height: 1.62;
+  line-height: var(--lh-base);
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .msg__tool {
-  margin-top: 6px;
-  padding-top: 5px;
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-1);
   border-top: 1px solid var(--border);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--accent-text);
 }
@@ -543,12 +548,12 @@ async function handle_mark_all_read(): Promise<void> {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 60px 16px;
+  gap: var(--sp-1);
+  padding: var(--sp-16) var(--sp-4);
   text-align: center;
 }
 .stream__empty-mark {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .stream__empty p {
@@ -557,8 +562,8 @@ async function handle_mark_all_read(): Promise<void> {
   color: var(--text-2);
 }
 .stream__empty span:last-child {
-  font-size: 10px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-3);
 }
 

@@ -270,7 +270,7 @@ const MODE_LABEL: Record<string, string> = {
 }
 
 .wb-center__state {
-  padding: 16px 20px;
+  padding: var(--sp-4) var(--sp-5);
   font-size: var(--fs-base);
   color: var(--text-3);
 }
@@ -281,7 +281,7 @@ const MODE_LABEL: Record<string, string> = {
   flex: 1;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: var(--sp-6);
   font-size: var(--fs-base);
   color: var(--text-3);
 }
@@ -291,8 +291,8 @@ const MODE_LABEL: Record<string, string> = {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 20px 11px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5) var(--sp-3);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
   flex-wrap: wrap;
@@ -307,23 +307,25 @@ const MODE_LABEL: Record<string, string> = {
 }
 .task-bar__id {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
+  /* 「任务 #」是中文，不是编号记号 */
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
   color: var(--text-3);
 }
 .task-bar__mode {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 /* 模式标记：方形、全大写、等宽 */
 .mode {
-  padding: 3px 8px;
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  /* 芯片里跟着 plan/goal 的是中文（计划优先 / 自主完成） */
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-3);
   border: 1px solid var(--border);
@@ -342,18 +344,18 @@ const MODE_LABEL: Record<string, string> = {
 .stream {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 20px 8px;
+  padding: var(--sp-4) var(--sp-5) var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--sp-3);
 }
 
 .msg {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-left: 12px;
+  gap: var(--sp-1);
+  padding-left: var(--sp-3);
   border-left: 2px solid var(--border);
 }
 /* 用户消息：引线变主色，位置右移，与 Agent 记录区分 */
@@ -367,13 +369,13 @@ const MODE_LABEL: Record<string, string> = {
 .msg__head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   font-size: var(--fs-sm);
   color: var(--text-3);
 }
 .msg__time {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
@@ -382,11 +384,11 @@ const MODE_LABEL: Record<string, string> = {
 .agent-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 1px var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -403,7 +405,7 @@ const MODE_LABEL: Record<string, string> = {
   background: var(--surface);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
-  padding: 10px 13px;
+  padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-md);
   line-height: var(--lh-base);
   color: var(--text);
@@ -424,8 +426,8 @@ const MODE_LABEL: Record<string, string> = {
 .round-divider {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 4px 0;
+  gap: var(--sp-2);
+  margin: var(--sp-1) 0;
 }
 .round-divider__line {
   flex: 1;
@@ -434,15 +436,16 @@ const MODE_LABEL: Record<string, string> = {
 }
 .round-divider__text {
   font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.14em;
+  /* 「本轮 · 任务 #」是中文分节线，nano 留给拉丁记号 */
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-4);
   white-space: nowrap;
 }
 
 .steps__empty {
-  padding: 10px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px dashed var(--border);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);

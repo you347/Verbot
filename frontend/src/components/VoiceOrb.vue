@@ -333,7 +333,7 @@ onBeforeUnmount(() => {
     <Transition name="orb-panel">
       <section
         v-if="expanded"
-        class="voice-orb__panel"
+        class="voice-orb__panel glass-panel"
         :class="{ 'is-left': panel_on_left }"
         role="dialog"
         aria-label="语音助手快捷操作"
@@ -407,33 +407,40 @@ onBeforeUnmount(() => {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  border: 1px solid var(--verbot-color-border);
-  background: var(--verbot-color-surface);
-  box-shadow: var(--verbot-shadow-card);
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-lg);
   display: grid;
   place-items: center;
   cursor: grab;
   padding: 0;
   touch-action: none;
-  transition: transform 0.16s ease-out, border-color 0.16s ease-out;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
 }
 .voice-orb__ball:active {
   cursor: grabbing;
+  transform: translateY(1px);
 }
 .voice-orb__ball:hover,
 .voice-orb__ball.is-open {
-  border-color: var(--verbot-color-primary);
+  border-color: var(--accent);
   transform: scale(1.05);
 }
 .voice-orb__ball.is-recording {
-  border-color: var(--verbot-status-error);
+  border-color: var(--st-error);
+}
+.voice-orb__ball:focus-visible {
+  box-shadow: var(--shadow-lg), 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .voice-orb__glow {
   position: absolute;
   inset: -6px;
   border-radius: 50%;
-  background: radial-gradient(circle, var(--verbot-color-primary-soft), transparent 70%);
+  background: radial-gradient(circle, var(--accent-tint), transparent 70%);
   opacity: 0.7;
   pointer-events: none;
 }
@@ -442,15 +449,15 @@ onBeforeUnmount(() => {
   position: relative;
   width: 24px;
   height: 24px;
-  fill: var(--verbot-color-primary);
+  fill: var(--accent);
 }
 
 .voice-orb__pulse {
   position: absolute;
   inset: -4px;
   border-radius: 50%;
-  border: 2px solid var(--verbot-status-error);
-  animation: orb-pulse 1.1s ease-out infinite;
+  border: 2px solid var(--st-error);
+  animation: orb-pulse 1.1s var(--ease-out) infinite;
   pointer-events: none;
 }
 @keyframes orb-pulse {
@@ -469,14 +476,10 @@ onBeforeUnmount(() => {
   bottom: 68px;
   right: 0;
   width: 304px;
-  padding: 14px;
-  border-radius: var(--verbot-radius-lg);
-  border: 1px solid var(--verbot-color-border);
-  background: var(--verbot-color-surface);
-  box-shadow: var(--verbot-shadow-card);
+  padding: var(--sp-4);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-3);
 }
 .voice-orb__panel.is-left {
   right: 0;
@@ -490,64 +493,78 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: var(--verbot-color-text);
-  font-size: 14px;
+  color: var(--text);
+  font-size: var(--fs-base);
 }
 
 .voice-orb__hint {
   margin: 0;
-  font-size: 12px;
-  color: var(--verbot-color-text-secondary);
-  line-height: 1.5;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  line-height: var(--lh-base);
 }
 
 .voice-orb__input {
   width: 100%;
   box-sizing: border-box;
   resize: vertical;
-  padding: 8px 10px;
-  border-radius: var(--verbot-radius-md);
-  border: 1px solid var(--verbot-color-border);
-  background: var(--verbot-color-bg);
-  color: var(--verbot-color-text);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
   font-family: inherit;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-base);
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
 }
 .voice-orb__input:focus {
   outline: none;
-  border-color: var(--verbot-color-primary);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .voice-orb__actions {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .voice-orb__ptt,
 .voice-orb__submit {
   flex: 1;
-  padding: 8px 10px;
-  border-radius: var(--verbot-radius-md);
-  border: 1px solid var(--verbot-color-border);
-  font-size: 13px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  font-size: var(--fs-sm);
   cursor: pointer;
-  transition: border-color 0.16s ease-out, opacity 0.16s ease-out;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
 }
 .voice-orb__ptt {
-  background: var(--verbot-color-bg);
-  color: var(--verbot-color-text);
+  background: var(--surface-2);
+  color: var(--text);
   user-select: none;
   touch-action: none;
 }
 .voice-orb__ptt.is-recording {
-  border-color: var(--verbot-status-error);
-  color: var(--verbot-status-error);
+  border-color: var(--st-error);
+  background: var(--st-error-tint);
+  color: var(--st-error);
 }
 .voice-orb__submit {
-  background: var(--verbot-color-primary);
-  border-color: var(--verbot-color-primary);
-  color: var(--verbot-color-text-inverse);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-inverse);
+  font-weight: var(--fw-semibold);
+}
+.voice-orb__ptt:active:not(:disabled),
+.voice-orb__submit:active:not(:disabled) {
+  transform: translateY(1px);
 }
 .voice-orb__ptt:disabled,
 .voice-orb__submit:disabled {
@@ -557,30 +574,30 @@ onBeforeUnmount(() => {
 
 .voice-orb__error {
   margin: 0;
-  font-size: 12px;
-  color: var(--verbot-status-error);
-  line-height: 1.5;
+  font-size: var(--fs-xs);
+  color: var(--st-error);
+  line-height: var(--lh-base);
 }
 
 .voice-orb__ok {
   margin: 0;
-  font-size: 12px;
-  color: var(--verbot-status-done);
+  font-size: var(--fs-xs);
+  color: var(--st-done);
 }
 
 .voice-orb__foot {
   display: flex;
-  gap: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--verbot-color-border);
+  gap: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
 }
 
 .voice-orb__link {
   background: none;
   border: none;
   padding: 0;
-  font-size: 12px;
-  color: var(--verbot-color-primary);
+  font-size: var(--fs-xs);
+  color: var(--accent-text);
   cursor: pointer;
 }
 .voice-orb__link:hover {
@@ -589,7 +606,9 @@ onBeforeUnmount(() => {
 
 .orb-panel-enter-active,
 .orb-panel-leave-active {
-  transition: opacity 0.16s ease-out, transform 0.16s ease-out;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 .orb-panel-enter-from,
 .orb-panel-leave-to {

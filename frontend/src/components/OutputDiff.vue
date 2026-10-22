@@ -347,11 +347,11 @@ const overwritten = computed(
   flex-direction: column;
   align-items: center;
   gap: var(--sp-2);
-  padding: 36px var(--sp-4);
+  padding: var(--sp-8) var(--sp-4);
   text-align: center;
 }
 .none__mark {
-  font-size: 22px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .none__title {
@@ -393,7 +393,7 @@ const overwritten = computed(
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
   letter-spacing: 0.1em;
   color: var(--text-3);
@@ -412,7 +412,7 @@ const overwritten = computed(
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
 }
@@ -462,7 +462,7 @@ const overwritten = computed(
   min-height: 0;
 }
 .body__state {
-  padding: 28px 0;
+  padding: var(--sp-6) 0;
   text-align: center;
   font-size: var(--fs-xs);
   color: var(--text-3);
@@ -482,8 +482,8 @@ const overwritten = computed(
   padding: var(--sp-1) 0;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
-  font-size: var(--fs-nano);
-  letter-spacing: 0.14em;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }

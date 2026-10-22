@@ -160,15 +160,15 @@ onMounted(() => {
   width: 300px;
   flex-shrink: 0;
   overflow-y: auto;
-  padding: 12px 16px 16px 0;
+  padding: var(--sp-3) var(--sp-4) var(--sp-4) 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
   transition: width var(--dur-slow) var(--ease-out);
 }
 .wb-tracker.is-collapsed {
   width: 44px;
-  padding: 12px 0 12px 0;
+  padding: var(--sp-3) 0 var(--sp-3) 0;
   align-items: center;
 }
 
@@ -176,7 +176,7 @@ onMounted(() => {
 @media (max-width: 1280px) {
   .wb-tracker {
     width: 264px;
-    padding-right: 12px;
+    padding-right: var(--sp-3);
   }
 }
 @media (max-width: 1080px) {
@@ -197,9 +197,9 @@ onMounted(() => {
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   line-height: 1;
-  margin-bottom: -6px;
+  margin-bottom: calc(var(--sp-1) * -1);
   transition:
     background var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
@@ -223,7 +223,7 @@ onMounted(() => {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   line-height: 1;
   transition:
     background var(--dur-fast) var(--ease-out),
@@ -247,20 +247,20 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 10px;
+  padding: var(--sp-2) var(--sp-2);
   background: var(--surface-2);
 }
 .block__title {
   font-family: var(--font-cond);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-2);
 }
 .block__hint {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-3);
 }
@@ -270,7 +270,7 @@ onMounted(() => {
   flex-direction: column;
 }
 .tracker__row {
-  padding: 9px 10px;
+  padding: var(--sp-2) var(--sp-2);
   border-bottom: 1px solid var(--border);
 }
 .tracker__row:last-child {
@@ -283,18 +283,18 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .tracker__task {
-  margin-top: 3px;
-  font-size: 11.5px;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs);
   color: var(--text-3);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .tracker__bar {
-  margin-top: 6px;
+  margin-top: var(--sp-1);
   height: 4px;
   border-radius: var(--radius-xs);
   background: var(--surface-3);
@@ -316,17 +316,17 @@ onMounted(() => {
 .skill {
   display: flex;
   align-items: baseline;
-  gap: 7px;
-  padding: 7px 10px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2);
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .skill:last-child {
   border-bottom: 0;
 }
 .skill__code {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--accent-text);
   letter-spacing: 0.02em;
 }
@@ -337,7 +337,7 @@ onMounted(() => {
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 /* 四象限：1px 网格分隔，像图例表 */
@@ -349,41 +349,41 @@ onMounted(() => {
 }
 .quad {
   background: var(--surface);
-  padding: 8px 10px;
+  padding: var(--sp-2) var(--sp-2);
 }
 .quad__name {
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .quad__desc {
-  margin-top: 4px;
-  font-size: 10.5px;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-micro);
   color: var(--text-4);
   line-height: 1.45;
 }
 .quad__count {
-  margin-top: 5px;
+  margin-top: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   color: var(--text);
 }
 
 /* 终端占位：虚线框，明确"这里没有真实数据" */
 .terminal {
-  padding: 9px 10px;
+  padding: var(--sp-2) var(--sp-2);
   border-top: 1px dashed var(--border);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .terminal__line {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   line-height: 1.55;
   color: var(--text-4);
 }

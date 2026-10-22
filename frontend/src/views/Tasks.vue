@@ -624,8 +624,8 @@ async function handle_reply(): Promise<void> {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
-  padding: 14px 16px 12px;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--border-strong);
 }
 .detail__title {
@@ -650,8 +650,8 @@ async function handle_reply(): Promise<void> {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface);
   min-width: 0;
 }
@@ -661,7 +661,7 @@ async function handle_reply(): Promise<void> {
 .detail__field span {
   flex: none;
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -672,31 +672,31 @@ async function handle_reply(): Promise<void> {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text);
 }
 
 /* 进度条：剖面线填充 */
 .detail__progress {
-  padding: 10px 16px 12px;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--border);
 }
 .detail__progress-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: var(--sp-1);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .detail__progress-head b {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   letter-spacing: 0;
   color: var(--accent-text);
 }
@@ -726,7 +726,7 @@ async function handle_reply(): Promise<void> {
 }
 .plan-block__head {
   width: 100%;
-  padding: 9px 16px 7px;
+  padding: var(--sp-2) var(--sp-4) var(--sp-2);
   text-align: left;
   transition: color var(--dur-fast) var(--ease-out);
 }
@@ -736,26 +736,26 @@ async function handle_reply(): Promise<void> {
 .plan-block__right {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .plan-block__caret {
   width: 14px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 .plan-block__caret.on {
   color: var(--accent);
 }
 .plan-block__body {
-  padding: 0 16px 4px;
+  padding: 0 var(--sp-4) var(--sp-1);
 }
 .plan-step {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
   align-items: flex-start;
-  gap: 10px;
-  padding: 6px 0;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0;
   border-top: 1px solid var(--border);
 }
 .plan-step:first-child {
@@ -775,29 +775,29 @@ async function handle_reply(): Promise<void> {
 .plan-step__meta {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 3px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
 }
 
 /* 步骤链 */
 .detail__steps {
-  padding: 10px 16px 4px;
+  padding: var(--sp-2) var(--sp-4) var(--sp-1);
 }
 .detail__steps-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 7px;
+  padding-bottom: var(--sp-2);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .detail__steps-head span:last-child {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0;
   color: var(--text-4);
 }
@@ -806,8 +806,8 @@ async function handle_reply(): Promise<void> {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 8px 0;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
   border-top: 1px solid var(--border);
 }
 /* 失败步骤：编号圆转红 */
@@ -826,36 +826,36 @@ async function handle_reply(): Promise<void> {
 .step__meta {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 3px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
 }
 .step__tool {
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--accent-text);
 }
 .step__no {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 
 .detail__empty {
-  padding: 12px 0 14px;
+  padding: var(--sp-3) 0 var(--sp-3);
   border-top: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.6;
   color: var(--text-3);
 }
 
 /* 结果摘要 */
 .detail__result {
-  margin: 0 16px 12px;
-  padding: 9px 12px;
+  margin: 0 var(--sp-4) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-left: 2px solid var(--accent);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--accent-tint);
@@ -863,14 +863,14 @@ async function handle_reply(): Promise<void> {
 .detail__result-label {
   display: block;
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--accent-text);
 }
 .detail__result p {
-  margin: 5px 0 0;
+  margin: var(--sp-1) 0 0;
   font-size: var(--fs-sm);
   line-height: 1.6;
   color: var(--text);
@@ -880,8 +880,8 @@ async function handle_reply(): Promise<void> {
 .detail__reply {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 16px 14px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
   border-top: 1px solid var(--border);
 }
 .detail__reply :deep(.el-input) {
@@ -890,7 +890,7 @@ async function handle_reply(): Promise<void> {
 
 /* 详情内的错误提示留出边距 */
 .detail :deep(.el-alert) {
-  margin: 0 16px 12px;
+  margin: 0 var(--sp-4) var(--sp-3);
 }
 
 /* ============ 任务清单（图纸式记录） ============ */
@@ -907,8 +907,8 @@ async function handle_reply(): Promise<void> {
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px;
-  padding: 11px 8px 11px 0;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-2) var(--sp-3) 0;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out);
@@ -954,10 +954,10 @@ async function handle_reply(): Promise<void> {
 .rec-row__meta {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 3px;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-3);
   white-space: nowrap;
@@ -967,10 +967,10 @@ async function handle_reply(): Promise<void> {
   color: var(--text-4);
 }
 .rec-row__mode {
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.1em;
   color: var(--text-3);
 }
@@ -985,7 +985,7 @@ async function handle_reply(): Promise<void> {
 .rec-row__right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   flex: none;
 }
 
@@ -993,7 +993,7 @@ async function handle_reply(): Promise<void> {
 .rec-row__acts {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--sp-1);
   opacity: 0.6;
   transition: opacity var(--dur-mid) var(--ease-out);
 }
@@ -1003,10 +1003,10 @@ async function handle_reply(): Promise<void> {
   opacity: 1;
 }
 .rec-row__act {
-  padding: 4px 9px;
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
     background var(--dur-fast) var(--ease-out),
@@ -1034,10 +1034,10 @@ async function handle_reply(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 0 0;
+  padding: var(--sp-2) 0 0;
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
   color: var(--text-4);
 }
 
@@ -1046,11 +1046,11 @@ async function handle_reply(): Promise<void> {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 44px 16px;
+  gap: var(--sp-1);
+  padding: var(--sp-10) var(--sp-4);
 }
 .ledger__empty-mark {
-  font-size: 22px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .ledger__empty-title {
@@ -1062,7 +1062,7 @@ async function handle_reply(): Promise<void> {
 .ledger__empty-desc {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 /* ============ 详情抽屉 ============ */
@@ -1101,22 +1101,22 @@ async function handle_reply(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--border-strong);
 }
 .drawer__label {
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .drawer__tools {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--sp-1);
 }
 .drawer__btn {
   width: 24px;
@@ -1126,7 +1126,7 @@ async function handle_reply(): Promise<void> {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1;
   transition:
     border-color var(--dur-fast) var(--ease-out),
@@ -1141,7 +1141,7 @@ async function handle_reply(): Promise<void> {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: var(--sp-3);
 }
 
 /* 抽屉窄，字段栏从 4 列改 2 列，否则「开始」这种长值会被截断 */

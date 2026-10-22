@@ -721,13 +721,13 @@ async function handle_pin(task_id: number): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 10px 16px 0;
-  padding: 8px 12px;
+  gap: var(--sp-3);
+  margin: var(--sp-2) var(--sp-4) 0;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-sm);
   background: var(--st-error-tint);
   color: var(--st-error);
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 /* ======================= 空态英雄区（图纸上的空白页） ======================= */
@@ -738,8 +738,8 @@ async function handle_pin(task_id: number): Promise<void> {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  padding: 24px 32px 56px;
+  gap: var(--sp-3);
+  padding: var(--sp-6) var(--sp-8) var(--sp-12);
   overflow: auto;
   /* 中间区铺图纸方格，与页面骨架同一语言（疏密配方在 theme.css） */
   background-image: var(--grid-bg);
@@ -782,9 +782,9 @@ async function handle_pin(task_id: number): Promise<void> {
 
 .hero__sub {
   position: relative;
-  margin: -4px 0 8px;
+  margin: calc(var(--sp-1) * -1) 0 var(--sp-2);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.06em;
   color: var(--text-3);
 }
@@ -808,8 +808,8 @@ async function handle_pin(task_id: number): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
-  margin: 6px 0 0;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0 0;
   padding: 0;
   list-style: none;
   max-width: 780px;
@@ -821,10 +821,10 @@ async function handle_pin(task_id: number): Promise<void> {
 .hero__chips button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-2);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -837,12 +837,12 @@ async function handle_pin(task_id: number): Promise<void> {
 .hero__chips button::before {
   content: counter(chip, decimal-leading-zero);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-4);
   transition: color var(--dur-mid) var(--ease-out);
 }
 .hero__chip-icon {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1;
   color: var(--text-3);
   transition: color var(--dur-mid) var(--ease-out);
@@ -863,20 +863,21 @@ async function handle_pin(task_id: number): Promise<void> {
 /* 标题栏：图纸右下角的信息块 */
 .titleblock {
   position: absolute;
-  right: 20px;
-  bottom: 14px;
+  right: var(--sp-5);
+  /* 图框本来就是贴着右下角长的：让到 8px，既贴角又给 chips 留出 4px 净空 */
+  bottom: var(--sp-2);
   display: grid;
   grid-template-columns: 1fr 1fr;
   border: 1px solid var(--ink-line);
   background: var(--surface);
-  font-size: 10px;
+  font-size: var(--fs-xs);
 }
 .titleblock div {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
-  padding: 4px 8px;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
@@ -888,15 +889,16 @@ async function handle_pin(task_id: number): Promise<void> {
 }
 .titleblock span {
   font-family: var(--font-cond);
-  font-size: 9px;
+  /* 图框的字也是给人读的中文，不再是 9px 的图纸密写 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .titleblock b {
   font-weight: var(--fw-medium);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text);
   letter-spacing: 0.02em;
 }

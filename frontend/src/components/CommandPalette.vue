@@ -450,7 +450,7 @@ watch(
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: 10vh 24px 24px;
+  padding: 10vh var(--sp-6) var(--sp-6);
   background: rgba(2, 6, 10, 0.5);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
@@ -477,14 +477,14 @@ watch(
 .cp__input {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 14px;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-3);
   height: 52px;
   border-bottom: 1px solid var(--border);
   flex: none;
 }
 .cp__glyph {
-  font-size: 15px;
+  font-size: var(--fs-md);
   color: var(--text-3);
 }
 .cp__field {
@@ -502,10 +502,10 @@ watch(
 }
 .cp__esc {
   flex: none;
-  padding: 1px 6px;
+  padding: 1px var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.1em;
   color: var(--text-3);
 }
@@ -515,18 +515,19 @@ watch(
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 0 6px;
+  padding: var(--sp-1) 0 var(--sp-1);
 }
 
 .cp__group-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 14px 4px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  /* 分组名是中文（动作 / 页面 / 最近访问），最小 12px；字距随之收到 0.08em */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-3);
 }
@@ -542,9 +543,9 @@ watch(
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 7px 14px;
+  padding: var(--sp-2) var(--sp-3);
   text-align: left;
   border-left: 2px solid transparent;
   transition: background var(--dur-fast) var(--ease-out);
@@ -564,7 +565,7 @@ watch(
   height: 20px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-3);
 }
@@ -580,7 +581,7 @@ watch(
   text-overflow: ellipsis;
 }
 .cp-row__meta {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-4);
   max-width: 220px;
@@ -594,11 +595,11 @@ watch(
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 40px 16px;
+  gap: var(--sp-1);
+  padding: var(--sp-10) var(--sp-4);
 }
 .cp__empty-mark {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .cp__empty p {
@@ -607,7 +608,7 @@ watch(
   color: var(--text-2);
 }
 .cp__empty-hint {
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 
@@ -615,11 +616,11 @@ watch(
 .cp__foot {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 7px 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border);
   background: var(--surface-2);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.06em;
   color: var(--text-3);
   flex: none;

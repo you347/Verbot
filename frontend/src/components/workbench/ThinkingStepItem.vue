@@ -152,7 +152,7 @@ function expand_tags(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-top: 3px;
+  margin-top: var(--sp-1);
   color: var(--tc-node-default);
 }
 .tc-node__svg {
@@ -173,7 +173,7 @@ function expand_tags(): void {
   color: var(--tc-text-muted);
 }
 .tc-node--x {
-  margin-top: 5px;
+  margin-top: var(--sp-1);
 }
 
 .tc-node__dot {
@@ -189,10 +189,10 @@ function expand_tags(): void {
 }
 .tc-node--dot,
 .tc-node--hollow-dot {
-  margin-top: 7px;
+  margin-top: var(--sp-2);
 }
 .tc-item--child .tc-node--hollow-dot {
-  margin-top: 6px;
+  margin-top: var(--sp-1);
 }
 
 .tc-node__ring {
@@ -210,15 +210,15 @@ function expand_tags(): void {
 /* ---------------------------- 内容 ---------------------------- */
 .tc-item__body {
   min-width: 0;
-  padding-bottom: 12px;
+  padding-bottom: var(--sp-3);
 }
 .tc-item__title {
-  font-size: 14px;
+  font-size: var(--fs-base);
   line-height: 1.5;
   color: var(--tc-text-primary);
 }
 .tc-item--child .tc-item__title {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--tc-text-secondary);
 }
 .tc-item--deadend .tc-item__title {
@@ -226,7 +226,7 @@ function expand_tags(): void {
 }
 .tc-item__subtitle {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--tc-text-muted);
 }
@@ -235,14 +235,14 @@ function expand_tags(): void {
 .tc-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
 }
 .tc-tag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-sm);
   background: var(--tc-tag-bg);
   border: 1px solid var(--tc-tag-border);
@@ -251,12 +251,12 @@ function expand_tags(): void {
   line-height: 1.2;
 }
 .tc-tag__icon {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--tc-text-secondary);
   font-weight: var(--fw-bold);
 }
 .tc-tag__icon--react {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: 400;
 }
 .tc-tag__icon--web {
@@ -268,7 +268,7 @@ function expand_tags(): void {
   color: var(--tc-text-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .tc-tag--more:hover {
   background: var(--tc-tag-bg);
@@ -279,8 +279,8 @@ function expand_tags(): void {
 
 /* ---------------------------- 子步骤缩进 ---------------------------- */
 .tc-children {
-  margin-top: 8px;
-  padding-left: 20px;
+  margin-top: var(--sp-2);
+  padding-left: var(--sp-5);
 }
 
 /* ---------------------------- 动画 ---------------------------- */

@@ -51,21 +51,21 @@ withDefaults(defineProps<Props>(), {
   text-align: center;
 }
 .es--md {
-  padding: 44px 16px;
-  gap: 6px;
+  padding: var(--sp-10) var(--sp-4);
+  gap: var(--sp-1);
 }
 .es--sm {
-  padding: 24px 12px;
-  gap: 4px;
+  padding: var(--sp-6) var(--sp-3);
+  gap: var(--sp-1);
 }
 
 .es__mark {
-  font-size: 22px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
   line-height: 1;
 }
 .es--sm .es__mark {
-  font-size: 16px;
+  font-size: var(--fs-lg);
 }
 
 .es__title {
@@ -81,22 +81,20 @@ withDefaults(defineProps<Props>(), {
 .es__desc {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  /* 说明句是中文正文，紧凑档也不再往下掉 —— 12px 是地板 */
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--text-3);
 }
-.es--sm .es__desc {
-  font-size: 10px;
-}
 
 .es__act {
-  margin-top: 6px;
+  margin-top: var(--sp-1);
   height: 30px;
-  padding: 0 14px;
+  padding: 0 var(--sp-3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text-2);
   transition:

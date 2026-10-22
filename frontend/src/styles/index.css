@@ -202,6 +202,11 @@ a {
     box-shadow 200ms ease,
     background 200ms ease;
 }
+/* EP 的 .el-input--small 自带 1px 7px，与上一条同特异性且加载更晚，会赢 —— 尺寸变体单列一档 */
+.verbot-page .el-input--small .el-input__wrapper,
+.verbot-page .el-input--small .el-select__wrapper {
+  padding: 0 var(--sp-2);
+}
 .verbot-page .el-input__wrapper:hover,
 .verbot-page .el-select__wrapper:hover {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent) inset;
@@ -221,6 +226,22 @@ a {
 }
 .verbot-page .el-select__placeholder.is-transparent {
   color: var(--text-3);
+}
+/* EP 内部件自带的 6px 间隙落在 4 网格外：只收数值，不碰结构 */
+.verbot-page .el-select__wrapper,
+.verbot-page .el-select__selection,
+.verbot-page .el-select__suffix {
+  gap: var(--sp-1);
+}
+/* 单选按钮组：15px 横向内边距收进网格；EP 给选中/禁用档画的常驻 outline 一律去掉 */
+.verbot-page .el-radio-button__inner {
+  padding-left: var(--sp-4);
+  padding-right: var(--sp-4);
+  outline: none;
+}
+/* outline 杀掉之后焦点环得自己补上 —— 真正的 input 是隐藏的，样式要落在同组的可视壳上 */
+.verbot-page .el-radio-button__original-radio:focus-visible + .el-radio-button__inner {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 /* 下拉面板：12px 圆角 + 分层阴影 */
@@ -345,7 +366,7 @@ a {
 .verbot-page .el-tag {
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   background: transparent;
