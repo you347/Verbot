@@ -130,6 +130,8 @@ export const useTaskStore = defineStore('task', () => {
   async function createTask(payload: TaskCreateRequest): Promise<TaskCreateData> {
     const data = await taskApi.createTask(payload)
     await fetchTasks()
+    // 新任务不应携带旧对话历史（避免串台）
+    messages.value = []
     return data
   }
 
@@ -176,17 +178,32 @@ export const useTaskStore = defineStore('task', () => {
   /** 消费 task_progress：更新实时进度并同步当前任务步骤状态（events.md 5.2） */
   function applyProgress(data: TaskProgressEventData): void {
     live_progress.value = data
-    if (current_task.value?.id === data.task_id) {
-      const step = current_task.value.steps.find((s) => s.step_order === data.step_order)
-      if (step) {
-        step.status = 'running'
-        step.description = data.step_description
-        step.tool_used = data.tool_used
-        // P2.7：实时步骤类型/层级/标签一并并入，驱动思考链可视化
-        if (data.step_type != null) step.step_type = data.step_type
-        if (data.parent_step_id != null) step.parent_step_id = data.parent_step_id
-        if (data.tags != null) step.tags = data.tags
+    const task = current_task.value
+    if (task?.id !== data.task_id) return
+
+    // 推进到第 N 步 ⇒ 之前的步骤已经完成。
+    // WS 只推「当前步」的进度，没有「单步完成」事件；若不在此处收口，
+    // 所有被推过的步骤会永远停在 running（思考链因此一直转）。
+    for (const s of task.steps) {
+      if (
+        s.step_order < data.step_order &&
+        s.status !== 'done' &&
+        s.status !== 'error' &&
+        s.status !== 'skipped'
+      ) {
+        s.status = 'done'
       }
+    }
+
+    const step = task.steps.find((s) => s.step_order === data.step_order)
+    if (step) {
+      step.status = 'running'
+      step.description = data.step_description
+      step.tool_used = data.tool_used
+      // P2.7：实时步骤类型/层级/标签一并并入，驱动思考链可视化
+      if (data.step_type != null) step.step_type = data.step_type
+      if (data.parent_step_id != null) step.parent_step_id = data.parent_step_id
+      if (data.tags != null) step.tags = data.tags
     }
   }
 

@@ -6,13 +6,13 @@
  * 数据来源：全部由父级（Dashboard）以真实接口数据传入，本组件不自行取数。
  * 视觉：复用 theme.css 令牌类（.btn/.badge/.chip），不硬编码色值。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
-import { bar_width } from '@/utils/format'
+import { bar_width, clean_title, format_relative_time } from '@/utils/format'
 import type { WorkbenchBackgroundTask, WorkbenchConversationItem } from './types'
 
-defineProps<{
+const props = defineProps<{
   /** 对话列表（真实：任务列表） */
   conversations: WorkbenchConversationItem[]
   /** 后台任务（真实：Agent 实时状态中正在执行的任务） */
@@ -27,7 +27,15 @@ defineProps<{
   loading?: boolean
 }>()
 
-const emit = defineEmits<{ select: [task_id: number] }>()
+const emit = defineEmits<{
+  select: [task_id: number]
+  /** 置顶 / 取消置顶 */
+  pin: [task_id: number, pinned: boolean]
+  /** 重命名（父级弹窗并调接口） */
+  rename: [task_id: number, current_title: string]
+  /** 删除（父级二次确认并调接口） */
+  remove: [task_id: number, title: string]
+}>()
 
 const route = useRoute()
 const router = useRouter()
@@ -46,45 +54,153 @@ const active_nav = computed(() => navs.find((n) => route.path.startsWith(n.to))?
 function go(path: string): void {
   void router.push(path)
 }
+
+/** 非终态：仍在进行中（与 stores/task 的 RUNNING_TASK_STATUSES 保持一致） */
+const RUNNING = ['created', 'planning', 'executing', 'waiting_input', 'retrying']
+
+/** 进行中的任务（置顶，带状态点） */
+const running_convs = computed(() =>
+  props.conversations.filter((c) => RUNNING.includes(c.status))
+)
+
+/** 已结束的任务（按最近活动时间倒序，列表接口本身已按创建时间倒序） */
+const recent_convs = computed(() =>
+  props.conversations
+    .filter((c) => !RUNNING.includes(c.status))
+    .slice(0, 20)
+)
+
+/** 状态点的颜色类（只表达「进行中 / 出错」两种需要被注意的状态，完成不额外标记） */
+function dot_class(status: string): string {
+  if (status === 'error' || status === 'failed') return 's-error'
+  if (status === 'waiting_input') return 's-waiting'
+  return 's-running'
+}
+
+/* ------------------------------ 右键菜单 ------------------------------ */
+
+/** 右键菜单状态（位置 + 目标任务） */
+const menu = ref<{
+  visible: boolean
+  x: number
+  y: number
+  item: WorkbenchConversationItem | null
+}>({ visible: false, x: 0, y: 0, item: null })
+
+function open_menu(event: MouseEvent, item: WorkbenchConversationItem): void {
+  event.preventDefault()
+  // 菜单宽约 190px、高约 180px：靠近右/下边缘时向内收，避免被视口裁掉
+  const width = 190
+  const height = 190
+  const x = Math.min(event.clientX, window.innerWidth - width - 8)
+  const y = Math.min(event.clientY, window.innerHeight - height - 8)
+  menu.value = { visible: true, x, y, item }
+}
+
+function close_menu(): void {
+  menu.value.visible = false
+}
+
+function act_pin(): void {
+  const item = menu.value.item
+  if (!item) return
+  emit('pin', item.id, !item.pinned)
+  close_menu()
+}
+
+function act_rename(): void {
+  const item = menu.value.item
+  if (!item) return
+  emit('rename', item.id, item.title)
+  close_menu()
+}
+
+/** 在独立窗口中打开：新标签页直接定位到该任务 */
+function act_open_window(): void {
+  const item = menu.value.item
+  if (!item) return
+  window.open(`/dashboard?task=${item.id}`, '_blank', 'noopener')
+  close_menu()
+}
+
+function act_remove(): void {
+  const item = menu.value.item
+  if (!item) return
+  emit('remove', item.id, item.title)
+  close_menu()
+}
+
+onMounted(() => document.addEventListener('click', close_menu))
+onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 </script>
 
 <template>
   <aside class="wb-side">
     <div class="wb-side__head">
       <button class="brand" title="返回智能体管理" @click="go('/agents')">
-        <span class="brand__logo">V</span>
+        <span class="brand__logo" aria-hidden="true" />
         <span class="brand__name">Verbot</span>
       </button>
 
       <nav class="nav">
         <button
-          v-for="n in navs"
+          v-for="(n, i) in navs"
           :key="n.to"
           class="nav__item"
           :class="{ on: active_nav === n.to }"
           @click="go(n.to)"
         >
+          <span class="nav__no mono">{{ String(i + 1).padStart(2, '0') }}</span>
           {{ n.label }}
         </button>
       </nav>
 
-      <button class="btn btn-primary wb-side__new" @click="ui.openNewTask()">+ 新建任务</button>
+      <button v-ripple class="btn btn-primary wb-side__new" @click="ui.openNewTask()">+ 新建任务</button>
     </div>
 
     <div class="wb-side__section">
-      <div class="wb-side__title">对话</div>
       <div v-if="loading" class="wb-side__hint">加载中…</div>
-      <div v-else-if="!conversations.length" class="wb-side__hint">暂无任务会话</div>
-      <button
-        v-for="c in conversations"
-        :key="c.id"
-        class="conv"
-        :class="{ on: c.id === active_task_id }"
-        @click="emit('select', c.id)"
-      >
-        <span class="conv__t">{{ c.title || `任务 #${c.id}` }}</span>
-        <span class="conv__meta mono">{{ c.status }}</span>
-      </button>
+      <div v-else-if="!conversations.length" class="wb-side__hint">暂无任务</div>
+
+      <!-- 进行中：置顶，带状态点 -->
+      <template v-if="running_convs.length">
+        <div class="wb-side__title">
+          进行中<span class="wb-side__count">{{ running_convs.length }}</span>
+        </div>
+        <button
+          v-for="c in running_convs"
+          :key="c.id"
+          class="conv"
+          :class="{ on: c.id === active_task_id }"
+          @click="emit('select', c.id)"
+          @contextmenu="open_menu($event, c)"
+        >
+          <i class="conv__dot" :class="dot_class(c.status)" aria-hidden="true" />
+          <span class="conv__t">{{ clean_title(c.title) || `任务 #${c.id}` }}</span>
+          <span class="conv__time">{{ format_relative_time(c.updated_at) }}</span>
+        </button>
+      </template>
+
+      <!-- 最近：已结束的任务，标题 + 相对时间 -->
+      <template v-if="recent_convs.length">
+        <div class="wb-side__title">最近</div>
+        <button
+          v-for="c in recent_convs"
+          :key="c.id"
+          class="conv"
+          :class="{ on: c.id === active_task_id }"
+          @click="emit('select', c.id)"
+          @contextmenu="open_menu($event, c)"
+        >
+          <span v-if="c.pinned" class="conv__pin" aria-label="已置顶">
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+              <path d="M7.2 1.2 10.8 4.8 8.6 5.4 6.6 7.4 6 10.2 1.8 6 4.6 5.4 6.6 3.4z" />
+            </svg>
+          </span>
+          <span class="conv__t">{{ clean_title(c.title) || `任务 #${c.id}` }}</span>
+          <span class="conv__time">{{ format_relative_time(c.updated_at) }}</span>
+        </button>
+      </template>
     </div>
 
     <div class="wb-side__section">
@@ -109,12 +225,54 @@ function go(path: string): void {
         <i class="rt__dot" />{{ realtime_connected ? '实时在线' : '实时离线' }}
       </span>
     </button>
+
+    <!-- 任务右键菜单（Teleport 到 body，避免被 aside 的 overflow 裁剪） -->
+    <Teleport to="body">
+      <div
+        v-if="menu.visible"
+        class="ctx"
+        :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+        role="menu"
+        @click.stop
+      >
+        <button class="ctx__item" role="menuitem" @click="act_pin">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9.5 1.5 14.5 6.5 11.6 7.3 9.2 9.7 8.4 13.2 2.8 7.6 6.3 6.8 8.7 4.4z" />
+          </svg>
+          {{ menu.item?.pinned ? '取消置顶' : '置顶' }}
+        </button>
+        <button class="ctx__item" role="menuitem" @click="act_rename">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11.2 2.2 13.8 4.8 5.4 13.2 2 14 2.8 10.6z" />
+          </svg>
+          重命名
+        </button>
+        <div class="ctx__sep" />
+        <button class="ctx__item" role="menuitem" @click="act_open_window">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 2h5v5M14 2 7.5 8.5M12 10v3.5H2.5V4H6" />
+          </svg>
+          在独立窗口中打开
+        </button>
+        <div class="ctx__sep" />
+        <button class="ctx__item is-danger" role="menuitem" @click="act_remove">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 4.5h10M6.5 4.5V2.8h3v1.7M4.5 4.5 5.2 13h5.6l.7-8.5M6.8 7v3.5M9.2 7v3.5" />
+          </svg>
+          删除任务
+        </button>
+      </div>
+    </Teleport>
   </aside>
 </template>
 
 <style scoped>
+/*
+ * 左栏（制图世界）：导航带图号，任务条目是"图纸清单"的一行。
+ * 状态用方形色标而不是圆点 —— 制图里没有圆角图标。
+ */
 .wb-side {
-  width: 240px;
+  width: 264px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -128,201 +286,341 @@ function go(path: string): void {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  border-bottom: 2px solid var(--text);
 }
 
 .brand {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 7px;
+  padding: 0 2px;
 }
 .brand__logo {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: #fff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-latin);
-  font-weight: 700;
-  font-size: 14px;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  align-self: center;
+  background-color: var(--accent);
+  -webkit-mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
+  mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
 }
 .brand__name {
+  font-family: var(--font-latin);
   font-weight: 700;
-  font-size: 15px;
+  font-size: 16px;
+  letter-spacing: 0.01em;
 }
 
+/* 导航：竖向清单 + 图号 */
 .nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  gap: 0;
 }
 .nav__item {
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 0;
+  font-size: var(--fs-sm);
   color: var(--text-2);
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--border);
+  transition:
+    color var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out),
+    border-color var(--dur-mid) var(--ease-out);
+}
+.nav__no {
+  font-size: 9.5px;
+  color: var(--text-4);
+  letter-spacing: 0.04em;
+  transition: color var(--dur-mid) var(--ease-out);
 }
 .nav__item:hover {
   color: var(--text);
   background: var(--surface-2);
 }
+.nav__item:hover .nav__no {
+  color: var(--text-3);
+}
 .nav__item.on {
-  color: var(--accent-text);
-  background: var(--accent-tint);
+  color: var(--text);
+  font-weight: 600;
+  border-left-color: var(--accent);
+  background: var(--surface-2);
+}
+.nav__item.on .nav__no {
+  color: var(--accent);
 }
 
 .wb-side__new {
   width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: 600;
 }
 
 .wb-side__section {
-  padding: 6px 8px;
-}
-.wb-side__title {
-  font-size: 12px;
-  color: var(--text-3);
-  padding: 6px 8px;
-}
-.wb-side__hint {
-  font-size: 12px;
-  color: var(--text-3);
-  padding: 4px 8px 8px;
-  line-height: 1.5;
+  padding: 10px 10px 4px;
 }
 
-.conv {
+.wb-side__title {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-cond);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  padding: 6px 6px 7px;
+}
+.wb-side__count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0;
+  color: var(--accent);
+  padding: 0 4px;
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-xs);
+}
+
+.wb-side__hint {
+  padding: 4px 6px 10px;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  line-height: 1.55;
+}
+
+/* 任务条目：一行清单 */
+.conv {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
   width: 100%;
+  padding: 6px 7px 6px 6px;
+  border-radius: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
   text-align: left;
-  padding: 9px 10px;
-  border-radius: var(--radius-sm);
-  margin-bottom: 2px;
+  border-left: 2px solid transparent;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
 }
 .conv:hover {
   background: var(--surface-2);
+  color: var(--text);
 }
 .conv.on {
-  background: var(--surface-3);
+  background: var(--accent-tint);
+  border-left-color: var(--accent);
+  color: var(--text);
+}
+.conv.on .conv__t {
+  font-weight: 600;
 }
 .conv__t {
-  font-size: 13px;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
 }
-.conv__meta {
-  font-size: 11px;
-  color: var(--text-3);
+.conv__time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-4);
+}
+.conv__dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 0;
+  background: var(--st-idle);
+}
+.conv__dot.s-running {
+  background: var(--st-running);
+}
+.conv__dot.s-waiting {
+  background: var(--st-waiting);
+}
+.conv__dot.s-error {
+  background: var(--st-error);
+}
+.conv__dot.s-done {
+  background: var(--st-done);
+}
+.conv__pin {
+  flex: none;
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
 }
 
-.bt {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
+/* 右键菜单 */
+.ctx {
+  position: fixed;
+  z-index: 200;
+  min-width: 172px;
+  padding: 4px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.ctx__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.ctx__item:hover {
   background: var(--surface-2);
-  margin: 0 4px 6px;
+  color: var(--text);
+}
+.ctx__item svg {
+  flex: none;
+  opacity: 0.7;
+}
+.ctx__item.is-danger {
+  color: var(--st-error);
+}
+.ctx__item.is-danger svg {
+  opacity: 0.9;
+}
+.ctx__sep {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border);
+}
+
+/* 后台任务：进度用剖面线填充 */
+.bt {
+  padding: 6px 6px 8px;
 }
 .bt__row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-size: 12px;
-}
-.bt__t {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-2);
 }
 .bt__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  flex: none;
   background: var(--st-idle);
 }
-.bt__dot.s-running,
-.bt__dot.s-executing,
-.bt__dot.s-planning,
-.bt__dot.s-retrying {
+.bt__dot.s-running {
   background: var(--st-running);
 }
-.bt__dot.s-waiting_input {
+.bt__dot.s-waiting {
   background: var(--st-waiting);
-}
-.bt__dot.s-done {
-  background: var(--st-done);
 }
 .bt__dot.s-error {
   background: var(--st-error);
 }
+.bt__t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .bt__pct {
-  font-size: 11px;
+  flex: none;
+  font-size: 10px;
   color: var(--text-3);
 }
 .bt__bar {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--border);
-  margin-top: 7px;
+  margin-top: 5px;
+  height: 4px;
+  background: var(--surface-3);
+  position: relative;
   overflow: hidden;
 }
 .bt__bar i {
   display: block;
   height: 100%;
-  background: var(--accent);
-  border-radius: 2px;
+  background: var(--st-running);
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.28) 0 1px,
+    transparent 1px 4px
+  );
+  transition: width var(--dur-slow) var(--ease-out);
 }
 
+/* 底部账户行 */
 .wb-side__foot {
   margin-top: auto;
-  padding: 12px;
-  border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
+  gap: 7px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
   font-size: 12px;
-  color: var(--text-3);
+  color: var(--text-2);
+  transition: background var(--dur-fast) var(--ease-out);
 }
 .wb-side__foot:hover {
   background: var(--surface-2);
 }
 .wb-side__avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
+  width: 21px;
+  height: 21px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-contrast);
+  font-family: var(--font-latin);
   font-size: 11px;
   font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 .wb-side__user {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
   text-align: left;
+  font-size: 11px;
+  color: var(--text-2);
 }
 .wb-side__rt {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex-shrink: 0;
-  color: var(--text-3);
+  flex: none;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--text-4);
 }
 .rt__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 0;
   background: var(--st-idle);
+}
+.wb-side__rt.on {
+  color: var(--st-running);
 }
 .wb-side__rt.on .rt__dot {
   background: var(--st-running);

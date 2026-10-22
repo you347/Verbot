@@ -12,13 +12,16 @@
  *   - 附件由「+ 添加文件」经 POST /api/v1/files/upload 真实上传，落盘后以服务端绝对路径
  *     按 Attachment{type:'file', path} 提交（file_name 仅用于 chip 展示）。
  * 已知限制（浏览器安全模型）：
- *   - 网页端无法获取所选文件夹的真实绝对路径：工作区优先调起系统文件夹选择器
- *     （File System Access API，回退 webkitdirectory），取到的仅为文件夹名，故 chip 支持点击手动补全为绝对路径
- *     （后端 workspace_path 需绝对路径）。
+ *   - 网页端无法获取所选文件夹的真实绝对路径：故「选择工作区」改为弹出自研目录树
+ *     （`WorkspacePicker`，数据源 `GET /api/v1/files/browse`，由后端列本机目录），
+ *     点选后直接得到绝对路径；chip 仍支持点击手动编辑。
  */
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { Attachment } from '@/api/task'
 import { uploadFile } from '@/api/file'
+import { listSkills } from '@/api/agent'
+import { listOutputs } from '@/api/resource'
+import WorkspacePicker from '@/components/WorkspacePicker.vue'
 
 defineProps<{
   /** 可选执行 Agent（真实：GET /api/v1/agents） */
@@ -31,9 +34,17 @@ defineProps<{
   hint: string
   /** 提交按钮文案 */
   submit_label?: string
+  /**
+   * 当前任务是否正在执行（可停止）。
+   * 产品原则「可干预」要求停止按钮在手指可及处 —— 看着 Agent 跑的时候，
+   * 不该让人回到列表里去找停止。
+   */
+  can_stop?: boolean
+  /** 停止中 */
+  stopping?: boolean
 }>()
 
-const emit = defineEmits<{ submit: [text: string] }>()
+const emit = defineEmits<{ submit: [text: string]; stop: [] }>()
 
 /** 双向绑定：执行 Agent / 工作区 / 命令模式 / 输入文本 / 附件 */
 const agent_id = defineModel<number | null>('agent_id', { default: null })
@@ -43,8 +54,7 @@ const text = defineModel<string>('text', { default: '' })
 /** 任务附件（真实：TaskDetail.attachments 初始化，用户可增删） */
 const attachments = defineModel<Attachment[]>('attachments', { default: () => [] })
 
-/** 隐藏的原生选择器：目录（webkitdirectory 回退）与文件（附件） */
-const dir_input = ref<HTMLInputElement | null>(null)
+/** 隐藏的原生文件选择器（附件上传） */
 const file_input = ref<HTMLInputElement | null>(null)
 /** 附件上传中（上传为异步，按钮据此禁用并提示） */
 const uploading = ref(false)
@@ -63,6 +73,14 @@ function attachment_label(item: Attachment): string {
     return parts[parts.length - 1] || item.path
   }
   return item.id != null ? `附件 #${item.id}` : item.type
+}
+
+/** 附件类型的中文名（契约 type：file / skill / output） */
+function attach_type_label(type: string): string {
+  if (type === 'file') return '文件'
+  if (type === 'skill') return '技能'
+  if (type === 'output') return '产出'
+  return type
 }
 
 /* ------------------------------ 工作区 ------------------------------ */
@@ -89,36 +107,18 @@ function clear_ws(): void {
   ws_editing.value = false
 }
 
-/** 选择结果落地：浏览器只给到文件夹名，先填入并进入编辑态方便补全绝对路径 */
-function apply_picked_dir(name: string): void {
-  workspace_path.value = name
-  void start_edit_ws()
-}
+/** 目录树选择器显隐 */
+const picker_open = ref(false)
 
-/** 点击工作区按钮：优先系统文件夹选择器，回退 webkitdirectory，再回退手动编辑 */
+/** 点击工作区按钮：打开目录树选择器（后端列目录，点选即得绝对路径） */
 function pick_workspace(): void {
-  const win = window as Window & { showDirectoryPicker?: () => Promise<{ name?: string }> }
-  if (typeof win.showDirectoryPicker === 'function') {
-    win
-      .showDirectoryPicker()
-      .then((handle) => apply_picked_dir(handle?.name ?? ''))
-      .catch(() => undefined)
-    return
-  }
-  if (dir_input.value) {
-    dir_input.value.click()
-    return
-  }
-  void start_edit_ws()
+  picker_open.value = true
 }
 
-/** webkitdirectory 回退：从首个文件相对路径推导顶层文件夹名 */
-function on_dir_picked(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const first = input.files && input.files[0]
-  const rel = first?.webkitRelativePath || first?.name || ''
-  apply_picked_dir(rel.split('/')[0] || '')
-  input.value = ''
+/** 目录树选中回调 */
+function on_workspace_picked(path: string): void {
+  workspace_path.value = path
+  ws_editing.value = false
 }
 
 /* ------------------------------ 附件 ------------------------------ */
@@ -160,12 +160,268 @@ function remove_attachment(index: number): void {
   attachments.value = attachments.value.filter((_, i) => i !== index)
 }
 
+/* ==========================================================================
+ * 输入条内联菜单：`/` 斜杠命令 与 `@` 上下文引用
+ * --------------------------------------------------------------------------
+ * 这两样是主流 Agent 客户端的共同语法（Claude Code / Codex / Trae / Cursor）：
+ *   /  声明"我要对会话本身做一件事"（切模式、清空、选文件）
+ *   @  声明"这条指令要带上某个已有对象"（产出文件、技能）
+ * 二者共用一个弹层，避免在输入条里堆两套交互。
+ * ========================================================================== */
+
+type MenuKind = 'none' | 'at' | 'slash'
+
+/** 菜单里的一行 */
+interface MenuItem {
+  key: string
+  /** 主标签 */
+  label: string
+  /** 右侧等宽元信息 */
+  meta: string
+  /** 左侧角标（2–4 字符） */
+  badge: string
+  run: () => void
+}
+
+const menu_kind = ref<MenuKind>('none')
+/** 触发符之后的查询串（用于过滤） */
+const menu_query = ref('')
+const menu_index = ref(0)
+
+/** @ 引用的候选（真实数据：产出 + 技能），首次触发时懒加载 */
+const at_pool = ref<{ label: string; meta: string; badge: string; attach: Attachment }[]>([])
+const at_loading = ref(false)
+const at_loaded = ref(false)
+
+/** 斜杠命令：全部是输入条自己就能完成的动作，不需要父级配合 */
+const slash_items: MenuItem[] = [
+  {
+    key: 'plan',
+    label: '/plan',
+    meta: '计划优先：先出计划再执行',
+    badge: 'P',
+    run: () => {
+      mode.value = 'plan'
+    }
+  },
+  {
+    key: 'goal',
+    label: '/goal',
+    meta: '自主完成：一口气做到结束',
+    badge: 'G',
+    run: () => {
+      mode.value = 'goal'
+    }
+  },
+  {
+    key: 'file',
+    label: '/file',
+    meta: '上传文件作为附件',
+    badge: 'F',
+    run: () => pick_files()
+  },
+  {
+    key: 'workspace',
+    label: '/workspace',
+    meta: '选择工作区目录',
+    badge: 'W',
+    run: () => pick_workspace()
+  },
+  {
+    key: 'clear',
+    label: '/clear',
+    meta: '清空当前输入',
+    badge: 'C',
+    run: () => {
+      text.value = ''
+    }
+  }
+]
+
+/** 当前可选项（已按查询串过滤） */
+const menu_items = computed<MenuItem[]>(() => {
+  const q = menu_query.value.toLowerCase()
+  if (menu_kind.value === 'slash') {
+    return slash_items.filter((i) => !q || i.label.toLowerCase().includes(q) || i.meta.includes(q))
+  }
+  if (menu_kind.value === 'at') {
+    return at_pool.value
+      .filter((i) => !q || i.label.toLowerCase().includes(q) || i.meta.toLowerCase().includes(q))
+      .slice(0, 8)
+      .map((i) => ({
+        key: `${i.attach.type}-${i.attach.id ?? i.attach.path}`,
+        label: i.label,
+        meta: i.meta,
+        badge: i.badge,
+        run: () => add_attachment(i.attach)
+      }))
+  }
+  return []
+})
+
+/** 懒加载 @ 候选：产出文件 + 技能 */
+async function load_at_pool(): Promise<void> {
+  if (at_loaded.value || at_loading.value) return
+  at_loading.value = true
+  try {
+    const [outputs, skills] = await Promise.all([
+      listOutputs({ size: 20 }).catch(() => ({ records: [], total: 0, page: 1, size: 20 })),
+      listSkills().catch(() => [])
+    ])
+    const rows: { label: string; meta: string; badge: string; attach: Attachment }[] = []
+    for (const o of outputs.records ?? []) {
+      rows.push({
+        label: o.file_name,
+        meta: `${o.file_type ?? 'file'} · 产出 #${o.id}`,
+        badge: 'OUT',
+        // 契约：type=output 携带 id；同时带 path 以便后端按路径引用
+        attach: { type: 'output', id: o.id, path: o.file_path, name: o.file_name }
+      })
+    }
+    for (const sk of skills) {
+      rows.push({
+        label: sk.name,
+        meta: `${sk.skill_code} · ${sk.phase}`,
+        badge: 'SKL',
+        attach: { type: 'skill', id: sk.id, name: sk.name }
+      })
+    }
+    at_pool.value = rows
+    at_loaded.value = true
+  } finally {
+    at_loading.value = false
+  }
+}
+
+/** 追加一个附件 chip（去重：同 type + 同 id/路径只保留一个） */
+function add_attachment(item: Attachment): void {
+  const exists = attachments.value.some(
+    (a) => a.type === item.type && (item.id != null ? a.id === item.id : a.path === item.path)
+  )
+  if (!exists) attachments.value = [...attachments.value, item]
+}
+
+/**
+ * 根据光标位置识别触发符。
+ * 只在"词首"触发：`/` 必须在第 0 位，`@` 必须位于行首或空白之后 ——
+ * 否则邮箱里的 @、路径里的 / 都会误触发。
+ */
+function detect_trigger(): void {
+  const el = textarea_ref.value
+  if (!el) return
+  const caret = el.selectionStart ?? 0
+  // 读 DOM 的 value：input 事件里 v-model 的同步顺序不可依赖
+  const before = el.value.slice(0, caret)
+
+  const slash = /(^|\s)\/([^\s]*)$/.exec(before)
+  if (slash) {
+    menu_kind.value = 'slash'
+    menu_query.value = slash[2] ?? ''
+    menu_index.value = 0
+    return
+  }
+
+  const at = /(^|\s)@([^\s]*)$/.exec(before)
+  if (at) {
+    menu_kind.value = 'at'
+    menu_query.value = at[2] ?? ''
+    menu_index.value = 0
+    void load_at_pool()
+    return
+  }
+
+  close_menu()
+}
+
+function close_menu(): void {
+  menu_kind.value = 'none'
+  menu_query.value = ''
+  menu_index.value = 0
+}
+
+/** 把触发符及其查询串从输入里抹掉（选中菜单项后调用） */
+function strip_trigger(): void {
+  const el = textarea_ref.value
+  const raw = el?.value ?? text.value
+  const caret = el?.selectionStart ?? raw.length
+  const before = raw.slice(0, caret)
+  const after = raw.slice(caret)
+  const pattern = menu_kind.value === 'slash' ? /(^|\s)\/[^\s]*$/ : /(^|\s)@[^\s]*$/
+  text.value = before.replace(pattern, '$1') + after
+  void nextTick(auto_resize)
+}
+
+/** 选中当前项 */
+function accept_menu(): void {
+  const item = menu_items.value[menu_index.value]
+  if (!item) {
+    close_menu()
+    return
+  }
+  strip_trigger()
+  close_menu()
+  item.run()
+  textarea_ref.value?.focus()
+}
+
+/** 键盘：菜单打开时接管 ↑↓ / Enter / Tab / Esc */
+function on_keydown(event: KeyboardEvent): void {
+  // 菜单关闭时只管导航之外的事（打开由 input 事件负责，那里字符已经落进 DOM）
+  if (menu_kind.value === 'none') return
+  const count = menu_items.value.length
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (count) menu_index.value = (menu_index.value + 1) % count
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    if (count) menu_index.value = (menu_index.value - 1 + count) % count
+  } else if (event.key === 'Enter' || event.key === 'Tab') {
+    // Ctrl+Enter 是发送，不抢
+    if (event.ctrlKey || event.metaKey) return
+    event.preventDefault()
+    accept_menu()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    close_menu()
+  }
+}
+
 function submit(): void {
   const value = text.value.trim()
   if (!value) return
   emit('submit', value)
   text.value = ''
 }
+
+/* ------------------------- 输入框自适应高度（1~10 行） ------------------------ */
+
+/** 输入区 textarea 引用（用于按内容测量高度） */
+const textarea_ref = ref<HTMLTextAreaElement | null>(null)
+
+/** 单行高度（15px × 1.65 行高 ≈ 25px） */
+const LINE_HEIGHT_PX = 25
+/** 最大展示 10 行，超出后内部滚动（主流 Agent 应用的一致做法） */
+const MAX_ROWS = 10
+
+/**
+ * 按内容重算 textarea 高度。
+ * 关键点：先把 height 置 auto 才能拿到真实 scrollHeight（否则只会越撑越大）。
+ */
+function auto_resize(): void {
+  const el = textarea_ref.value
+  if (!el) return
+  el.style.height = 'auto'
+  const max = LINE_HEIGHT_PX * MAX_ROWS
+  const next = Math.min(el.scrollHeight, max)
+  el.style.height = `${next}px`
+  el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
+}
+
+watch(text, () => {
+  void nextTick(auto_resize)
+})
+
+onMounted(auto_resize)
 </script>
 
 <template>
@@ -207,7 +463,7 @@ function submit(): void {
 
       <!-- 附件 chips（可移除） -->
       <span v-for="(a, i) in attachments" :key="`${a.type}-${i}`" class="chip mono chip--att">
-        <span class="chip__key">{{ a.type === 'file' ? '文件' : a.type }}</span>
+        <span class="chip__key">{{ attach_type_label(a.type) }}</span>
         <span class="chip__val">{{ attachment_label(a) }}</span>
         <button type="button" class="chip__x" title="移除附件" @click="remove_attachment(i)">×</button>
       </span>
@@ -224,16 +480,6 @@ function submit(): void {
       </button>
 
       <input
-        ref="dir_input"
-        type="file"
-        class="composer__hidden"
-        :webkitdirectory="true"
-        multiple
-        tabindex="-1"
-        aria-hidden="true"
-        @change="on_dir_picked"
-      />
-      <input
         ref="file_input"
         type="file"
         class="composer__hidden"
@@ -242,14 +488,61 @@ function submit(): void {
         aria-hidden="true"
         @change="on_files_picked"
       />
+
+      <!-- 工作区目录树选择器（数据源 GET /api/v1/files/browse） -->
+      <WorkspacePicker
+        v-model="picker_open"
+        :initial-path="workspace_path"
+        @select="on_workspace_picked"
+      />
     </div>
 
     <div class="composer__box">
+      <!-- 内联菜单：/ 斜杠命令 与 @ 上下文引用（挂在输入框上方，不遮内容） -->
+      <Transition name="cmenu">
+        <div
+          v-if="menu_kind !== 'none'"
+          class="cmenu"
+          role="listbox"
+          :aria-label="menu_kind === 'slash' ? '斜杠命令' : '引用上下文'"
+        >
+          <div class="cmenu__head">
+            <span class="cmenu__kind mono">{{ menu_kind === 'slash' ? '命令' : '引用' }}</span>
+            <span class="cmenu__hint mono">
+              {{ menu_kind === 'at' && at_loading ? '读取中…' : `${menu_items.length} 项` }}
+            </span>
+          </div>
+          <button
+            v-for="(item, i) in menu_items"
+            :key="item.key"
+            type="button"
+            class="cmenu__row"
+            :class="{ 'is-active': i === menu_index }"
+            role="option"
+            :aria-selected="i === menu_index"
+            @mouseenter="menu_index = i"
+            @mousedown.prevent="menu_index = i; accept_menu()"
+          >
+            <span class="cmenu__badge mono">{{ item.badge }}</span>
+            <span class="cmenu__label">{{ item.label }}</span>
+            <span class="cmenu__meta mono">{{ item.meta }}</span>
+          </button>
+          <div v-if="!menu_items.length" class="cmenu__empty mono">
+            {{ menu_kind === 'at' ? '没有可引用的产出或技能' : '没有匹配的命令' }}
+          </div>
+        </div>
+      </Transition>
+
       <textarea
+        ref="textarea_ref"
         v-model="text"
-        rows="2"
-        placeholder="描述任务…（Ctrl+Enter 发送）"
+        rows="1"
+        placeholder="描述任务…（/ 命令 · @ 引用 · Ctrl+Enter 发送）"
+        @input="detect_trigger"
+        @keydown="on_keydown"
         @keydown.enter.ctrl.prevent="submit"
+        @click="detect_trigger"
+        @blur="close_menu"
       />
       <div class="composer__bar">
         <div class="composer__modes">
@@ -257,15 +550,30 @@ function submit(): void {
             <option :value="null" disabled>选择执行 Agent</option>
             <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
           </select>
-          <button class="mode" :class="{ on: mode === 'plan' }" @click="mode = 'plan'">
+          <button v-ripple class="mode" :class="{ on: mode === 'plan' }" @click="mode = 'plan'">
             <span class="mono">plan</span> 计划优先
           </button>
-          <button class="mode" :class="{ on: mode === 'goal' }" @click="mode = 'goal'">
+          <button v-ripple class="mode" :class="{ on: mode === 'goal' }" @click="mode = 'goal'">
             <span class="mono">goal</span> 自主完成
           </button>
         </div>
         <div class="composer__acts">
+          <!-- 执行中：停止就在发送键旁边，不藏在列表里 -->
           <button
+            v-if="can_stop"
+            v-ripple
+            type="button"
+            class="btn composer__stop"
+            :disabled="stopping"
+            title="停止当前任务"
+            @click="emit('stop')"
+          >
+            <span class="composer__stop-mark" aria-hidden="true" />
+            {{ stopping ? '停止中…' : '停止' }}
+          </button>
+          <button
+            v-ripple
+            v-magnetic="4"
             class="btn btn-primary composer__send"
             :disabled="disabled || submitting"
             @click="submit"
@@ -280,32 +588,48 @@ function submit(): void {
 </template>
 
 <style scoped>
+/*
+ * 输入条（制图世界）：
+ *   - 输入框是一张"待填写的字段"：直角、细线、聚焦时加 3px 方环，不是圆角卡片；
+ *   - 模式切换是分段控件，选中项用 2px 底线 + 浅底，不用实心色块；
+ *   - 发送按钮实底直角，带涟漪与轻微磁吸。
+ */
 .composer {
-  border-top: 1px solid var(--border);
-  padding: 10px 0 14px;
+  border-top: 2px solid var(--text);
+  padding: 10px 0 13px;
   flex-shrink: 0;
 }
 .composer__ctx {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 .composer__ctx-label {
+  font-family: var(--font-cond);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
   color: var(--text-3);
+  margin-right: 2px;
 }
 
-/* 按钮式 chip：icon/标签 + 值 + 移除 */
+/* chip：方形细线标签 */
 .chip--ws,
 .chip--att {
-  padding: 2px 4px 2px 10px;
+  padding: 2px 4px 2px 8px;
   gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
 }
 .chip--ws.is-editing {
-  padding: 2px 8px;
+  padding: 2px 7px;
+  border-color: var(--accent);
 }
 .chip__key {
   display: inline-flex;
@@ -313,9 +637,11 @@ function submit(): void {
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--accent-text);
-  opacity: 0.75;
+  color: var(--text-3);
   font: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   cursor: pointer;
 }
 .chip__val {
@@ -334,28 +660,29 @@ function submit(): void {
 }
 .chip__val:hover,
 .chip__key:hover {
-  text-decoration: underline;
+  color: var(--accent);
 }
 .chip__x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   padding: 0;
   border: none;
-  border-radius: 50%;
+  border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--accent-text);
+  color: var(--text-3);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  opacity: 0.7;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .chip__x:hover {
   opacity: 1;
-  background: rgb(255 255 255 / 0.12);
+  color: var(--st-error);
+  background: var(--surface-3);
 }
 .chip__input {
   width: 190px;
@@ -364,25 +691,32 @@ function submit(): void {
   background: transparent;
   color: var(--accent-text);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .chip__input:focus {
   outline: none;
+  box-shadow: none;
 }
 
-/* 虚线「添加」chip 按钮 */
+/* 「+」chip：虚线 = 待补充字段，制图里的常见约定 */
 .chip--add {
-  padding: 3px 12px;
+  padding: 2px 10px;
+  border-radius: var(--radius-xs);
   background: transparent;
   border: 1px dashed var(--border-strong);
   color: var(--text-3);
   font-family: var(--font-mono);
+  font-size: 11.5px;
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  transition:
+    border-color var(--dur-mid) var(--ease-out),
+    color var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out);
 }
 .chip--add:hover:not(:disabled) {
   border-color: var(--accent);
-  color: var(--accent-text);
+  border-style: solid;
+  color: var(--accent);
   background: var(--accent-tint);
 }
 .chip--add:disabled {
@@ -390,7 +724,113 @@ function submit(): void {
   cursor: not-allowed;
 }
 
-/* 隐藏的原生选择器（保留可编程 click） */
+/* ---------- 内联菜单：/ 命令 与 @ 引用 ---------- */
+/*
+ * 它是一张"弹出的字段表"，不是浮夸的卡片：
+ * 直角、发丝边、顶部 2px 主线收口，行内角标等宽、元信息右对齐。
+ */
+.cmenu {
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  max-height: 268px;
+  overflow-y: auto;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid var(--text);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+  padding: 0 0 4px;
+}
+.cmenu__head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 9px 4px;
+  background: var(--surface-elevated);
+  border-bottom: 1px solid var(--border);
+}
+.cmenu__kind {
+  font-family: var(--font-cond);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.cmenu__hint {
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-4);
+}
+.cmenu__row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 9px;
+  text-align: left;
+  color: var(--text-2);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.cmenu__row.is-active {
+  background: var(--accent-tint);
+  color: var(--text);
+}
+.cmenu__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 17px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+}
+.cmenu__row.is-active .cmenu__badge {
+  border-color: var(--border-accent);
+  color: var(--accent-text);
+}
+.cmenu__label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
+}
+.cmenu__meta {
+  flex: none;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+.cmenu__empty {
+  padding: 10px 9px;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+
+/* 弹层出现：从下往上"贴"上来，140ms，不弹 */
+.cmenu-enter-active,
+.cmenu-leave-active {
+  transition:
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+.cmenu-enter-from,
+.cmenu-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
 .composer__hidden {
   position: absolute;
   width: 1px;
@@ -399,65 +839,187 @@ function submit(): void {
   pointer-events: none;
 }
 
+/* 输入框：一个待填写的字段 */
 .composer__box {
+  position: relative;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 11px 13px 9px;
+  transition:
+    border-color var(--dur-mid) var(--ease-out),
+    box-shadow var(--dur-mid) var(--ease-out);
+}
+/* 左上角刻线：提示"这是可输入区域" */
+.composer__box::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  width: 9px;
+  height: 9px;
+  border-left: 2px solid var(--text-3);
+  border-top: 2px solid var(--text-3);
+  transition: border-color var(--dur-mid) var(--ease-out);
+  pointer-events: none;
+}
+.composer__box:hover {
+  border-color: var(--text-4);
+}
+.composer__box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.composer__box:focus-within::before {
+  border-color: var(--accent);
 }
 .composer__box textarea {
+  display: block;
   width: 100%;
   background: none;
   border: none;
-  padding: 2px 0;
+  padding: 1px 0;
   resize: none;
+  font-size: var(--fs-md);
+  line-height: var(--lh-base);
+  color: var(--text);
+  min-height: 25px;
+  max-height: 250px;
+  overflow-y: hidden;
+  transition: height var(--dur-fast) var(--ease-out);
+}
+.composer__box textarea:focus {
+  box-shadow: none;
+  background: none;
 }
 .composer__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
   flex-wrap: wrap;
 }
 .composer__modes {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 .composer__select {
   padding: 5px 8px;
-  font-size: 12px;
-  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-2);
+  transition: border-color var(--dur-mid) var(--ease-out), color var(--dur-mid) var(--ease-out);
 }
+.composer__select:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* 模式切换：分段控件，选中项用底线而非实心块 */
 .mode {
-  padding: 5px 12px;
-  border-radius: 999px;
-  font-size: 12px;
+  position: relative;
+  overflow: hidden;
+  padding: 5px 11px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-sm);
+  font-weight: 500;
   color: var(--text-3);
   border: 1px solid transparent;
+  transition:
+    background var(--dur-mid) var(--ease-out),
+    color var(--dur-mid) var(--ease-out),
+    border-color var(--dur-mid) var(--ease-out);
+}
+.mode .mono {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}
+.mode:hover:not(.on) {
+  background: var(--surface-2);
+  color: var(--text-2);
 }
 .mode.on {
   background: var(--accent-tint);
+  border-color: var(--border-accent);
   color: var(--accent-text);
+  font-weight: 600;
 }
+.mode.on .mono {
+  opacity: 1;
+}
+.mode.on::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
 .composer__acts {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+/* 发送按钮：实底直角 */
 .composer__send {
-  padding: 7px 18px;
+  padding: 8px 20px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
-.composer__send:disabled {
+.composer__stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--st-error) 42%, transparent);
+  background: transparent;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--st-error);
+  transition:
+    background var(--dur-mid) var(--ease-out),
+    border-color var(--dur-mid) var(--ease-out);
+}
+.composer__stop:hover:not(:disabled) {
+  background: var(--st-error-tint);
+  border-color: var(--st-error);
+}
+.composer__stop:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* 停止标记：一个方点，制图里的"终止符" */
+.composer__stop-mark {
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 1px;
+}
+
+.composer__send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
 .composer__hint {
-  margin-top: 8px;
-  font-size: 11px;
+  margin-top: var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
   color: var(--text-3);
-  line-height: 1.5;
+  line-height: var(--lh-tight);
 }
 </style>

@@ -1,8 +1,11 @@
 /**
- * 本文件用途：全局基础样式（重置默认样式、提供通用布局工具类）。
- * 依据契约：scaffold_spec.md 第 0 / 9 节（桌面端应用界面）
- * 主要责任：统一字体、背景、卡片与滚动条表现，避免各页面重复样式。
- * 说明：设计令牌唯一来源为 theme.css（含 --verbot-* 兼容层），此处不再重复声明。
+ * 全局基础样式与页面骨架（工程制图世界）
+ *
+ * 约定：设计令牌唯一来源为 theme.css，本文件只做布局与 Element Plus 对齐。
+ * 关键决定：
+ *   - 页面底铺极淡的图纸方格（8px / 40px），让内容像画在纸上而不是飘在黑里；
+ *   - 页头用 2px 主线收口（制图的"标题栏分隔线"），不是 1px 灰线；
+ *   - 所有控件取消胶囊圆角，改为 3px 直角 —— 胶囊属于上一个视觉世界。
  */
 
 * {
@@ -18,147 +21,412 @@ body,
 }
 
 body {
-  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--verbot-color-text);
-  background-color: var(--verbot-color-bg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  color: var(--text);
+  background-color: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
 
 a {
-  color: var(--verbot-color-primary);
+  color: var(--accent);
   text-decoration: none;
 }
 
-/* ---------- 通用页面骨架 ---------- */
+/* ---------- 页面骨架 ---------- */
 .verbot-page {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-lg);
-  padding: 22px 26px 34px;
+  gap: var(--sp-4);
+  padding: 20px 24px 28px;
   min-height: 100%;
+}
+
+/* 图纸方格：铺在页面底上，透明度极低，只在余光里存在 */
+.verbot-page::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
+  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+}
+
+.verbot-page > * {
+  position: relative;
 }
 
 .verbot-page__header {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
   flex-wrap: wrap;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--verbot-color-border);
+  padding-bottom: 11px;
+  border-bottom: var(--line-main) solid var(--text);
 }
 
-/* 标题：与登录页品牌、工作台同一「极光」语言（主题安全：主色 → 青） */
+/* 页标题：Barlow 600，字距微收；不用渐变（渐变会显得廉价） */
 .verbot-page__title {
   margin: 0;
-  font-size: 22px;
+  font-family: var(--font-latin);
+  font-size: var(--fs-xl);
   font-weight: 600;
-  color: var(--accent);
-  background: linear-gradient(100deg, var(--accent), var(--accent-2) 62%, var(--accent));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--text);
 }
 
+/* 页副标题：等宽全大写，像图纸上的字段行 */
 .verbot-page__subtitle {
-  margin: 6px 0 0;
-  color: var(--verbot-color-text-secondary);
-  font-size: 13px;
+  margin: 7px 0 0;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .verbot-page__actions {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
-/* ---------- 卡片（与登录页 / 工作台同一玻璃语言） ---------- */
+/* ---------- 卡片：平面 + 发丝边 ---------- */
 .verbot-card {
   position: relative;
-  background: var(--glass-bg);
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-highlight);
-  padding: 18px;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  background: var(--surface);
+  border: var(--line-hair) solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  transition:
+    border-color var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out);
 }
 
 .verbot-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--glass-border));
+  border-color: var(--border-strong);
 }
 
-/* ---------- 空态 / 占位提示 ---------- */
+/* ---------- 空态 ---------- */
 .verbot-empty {
-  padding: var(--verbot-space-xl) var(--verbot-space-md);
+  padding: var(--sp-8) var(--sp-4);
   text-align: center;
-  color: var(--verbot-color-text-secondary);
-  font-size: 13px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
 }
 
-/* ---------- 表格：玻璃外框（与卡片同一语言） ---------- */
+/* ---------- 表格：图纸式（细线格，表头全大写） ---------- */
 .verbot-page .el-table {
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  border: 1px solid var(--glass-border);
-  background: var(--glass-bg);
-  box-shadow: var(--shadow-lg);
+  border: var(--line-hair) solid var(--border);
+  background: var(--surface);
+  font-family: var(--font-ui);
 }
 .verbot-page .el-table th.el-table__cell {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  background: var(--surface-2);
+  font-family: var(--font-cond);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  border-bottom: var(--line-hair) solid var(--border-strong);
+}
+.verbot-page .el-table td.el-table__cell {
+  border-bottom: var(--line-hair) solid var(--border);
 }
 .verbot-page .el-table__empty-block {
   background: transparent;
 }
 .verbot-page .el-table__empty-text {
-  color: var(--verbot-color-text-secondary);
-  font-size: 13px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
 }
 
-/* ---------- 表单控件统一为胶囊（对标 Copilot 的 chips 观感） ---------- */
+/* ---------- Element Plus 控件：直角，不用胶囊 ---------- */
 .verbot-page .el-button,
-.verbot-page .el-tag {
-  border-radius: 999px;
-}
+.verbot-page .el-tag,
 .verbot-page .el-select__wrapper,
 .verbot-page .el-input__wrapper,
 .verbot-page .el-textarea__inner {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
 }
-.verbot-page .el-textarea__inner {
-  border-radius: var(--radius-lg);
+.verbot-page .el-button {
+  font-weight: 500;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.verbot-page .el-button:active {
+  transform: translateY(1px) scale(0.985);
 }
 
 .verbot-todo {
   display: inline-block;
-  padding: 2px 6px;
-  border-radius: var(--verbot-radius-sm);
-  background: var(--verbot-color-primary-soft);
-  color: var(--verbot-color-primary-dark);
-  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 /* ---------- 网格 ---------- */
 .verbot-grid {
   display: grid;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-3);
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 
-/* ---------- 滚动条 ---------- */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* 滚动条样式统一在 theme.css 的「浏览器表面」段，此处不再重复定义 */
+
+/* ============ Element Plus：制图风格覆盖 ============ */
+/*
+ * 目标：让 EP 控件（筛选、分页、标签、弹窗）看起来和自制元件是同一套语言 ——
+ * 直角、发丝边、等宽数值、聚焦 3px 方环。
+ */
+
+/* ---------- 输入 / 选择 ---------- */
+.verbot-page .el-input__wrapper,
+.verbot-page .el-select__wrapper,
+.verbot-page .el-textarea__inner {
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--border) inset;
+  min-height: 32px;
+  padding: 0 10px;
+  transition:
+    box-shadow var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out);
+}
+.verbot-page .el-input__wrapper:hover,
+.verbot-page .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--border-strong) inset;
+}
+.verbot-page .el-input__wrapper.is-focus,
+.verbot-page .el-select__wrapper.is-focused,
+.verbot-page .el-textarea__inner:focus {
+  box-shadow:
+    0 0 0 1px var(--accent) inset,
+    0 0 0 3px var(--ring);
+}
+.verbot-page .el-input__inner,
+.verbot-page .el-select__placeholder {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.verbot-page .el-select__placeholder.is-transparent {
+  color: var(--text-3);
 }
 
-::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 4px;
+/* 下拉面板：细线 + 直角 */
+.el-select-dropdown,
+.el-popper.is-light {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-lg);
+}
+.el-select-dropdown__item {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  height: 30px;
+  line-height: 30px;
+}
+.el-select-dropdown__item.is-selected {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.el-select-dropdown__item.is-hovering {
+  background: var(--surface-2);
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-4);
+/* ---------- 按钮 ---------- */
+.verbot-page .el-button {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-2);
+  transition:
+    background var(--dur-mid) var(--ease-out),
+    border-color var(--dur-mid) var(--ease-out),
+    color var(--dur-mid) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.verbot-page .el-button:hover {
+  background: var(--surface-2);
+  border-color: var(--text-3);
+  color: var(--text);
+}
+.verbot-page .el-button:active {
+  transform: translateY(1px) scale(0.985);
+}
+.verbot-page .el-button--primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+.verbot-page .el-button--primary:hover {
+  background: var(--accent-hover);
+  border-color: transparent;
+  color: var(--accent-contrast);
+}
+.verbot-page .el-button.is-disabled,
+.verbot-page .el-button.is-disabled:hover {
+  opacity: 0.42;
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-4);
+}
+.verbot-page .el-button--small {
+  height: 26px;
+  padding: 0 9px;
+  font-size: var(--fs-xs);
+}
+
+/* ---------- 分页 ---------- */
+.verbot-page .el-pagination {
+  --el-pagination-bg-color: transparent;
+  --el-pagination-text-color: var(--text-3);
+  --el-pagination-button-disabled-bg-color: transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  gap: 2px;
+}
+.verbot-page .el-pagination .el-pager li,
+.verbot-page .el-pagination .btn-prev,
+.verbot-page .el-pagination .btn-next {
+  min-width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.verbot-page .el-pagination .el-pager li:hover,
+.verbot-page .el-pagination .btn-prev:hover,
+.verbot-page .el-pagination .btn-next:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.verbot-page .el-pagination .el-pager li.is-active {
+  background: var(--accent-tint);
+  border-color: var(--border-accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.verbot-page .el-pagination__sizes .el-select__wrapper {
+  min-height: 26px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* ---------- 标签 ---------- */
+.verbot-page .el-tag {
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: transparent;
+  border: 1px solid currentColor;
+  color: var(--text-3);
+  height: 18px;
+  padding: 0 5px;
+}
+.verbot-page .el-tag--primary {
+  color: var(--accent-text);
+}
+.verbot-page .el-tag--success {
+  color: var(--st-done);
+}
+.verbot-page .el-tag--danger {
+  color: var(--st-error);
+}
+
+/* ---------- 提示条 ---------- */
+.verbot-page .el-alert {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  padding: 9px 12px;
+  background: var(--surface);
+}
+.verbot-page .el-alert--error {
+  border-color: color-mix(in srgb, var(--st-error) 42%, transparent);
+  background: var(--st-error-tint);
+}
+.verbot-page .el-alert__title {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.verbot-page .el-alert__description {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+/* ---------- 弹窗 ---------- */
+.el-dialog {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  padding: 0;
+}
+.el-dialog__header {
+  padding: 13px 18px 11px;
+  margin: 0;
+  border-bottom: 2px solid var(--text);
+}
+.el-dialog__title {
+  font-family: var(--font-latin);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+.el-dialog__body {
+  padding: 16px 18px;
+  color: var(--text);
+}
+.el-dialog__footer {
+  padding: 0 18px 16px;
+}
+.el-form-item__label {
+  font-family: var(--font-cond);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+/* ---------- 消息提示 ---------- */
+.el-message {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-md);
+}
+.el-message__content {
+  font-size: var(--fs-sm);
+  color: var(--text);
 }

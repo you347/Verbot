@@ -179,6 +179,8 @@ export const http = {
     request<T>({ url, method: 'POST', data }, options),
   put: <T>(url: string, data?: unknown, options?: RequestOptions) =>
     request<T>({ url, method: 'PUT', data }, options),
+  patch: <T>(url: string, data?: unknown, options?: RequestOptions) =>
+    request<T>({ url, method: 'PATCH', data }, options),
   delete: <T>(url: string, params?: Record<string, unknown>, options?: RequestOptions) =>
     request<T>({ url, method: 'DELETE', params }, options)
 }

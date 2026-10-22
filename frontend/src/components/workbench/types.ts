@@ -29,6 +29,10 @@ export interface WorkbenchTaskHeader {
   model_name: string
   /** Agent 绑定 Skill（AgentDetail.skills） */
   skills: WorkbenchSkillRef[]
+  /** 任务开始时间（TaskDetail.started_at）；用于思考链「用时」兜底 */
+  started_at?: string | null
+  /** 任务完成时间（TaskDetail.completed_at） */
+  completed_at?: string | null
 }
 
 /** 左栏「对话」列表项；真实来源：GET /api/v1/tasks 的任务（每个任务视为一条会话线程） */
@@ -36,6 +40,10 @@ export interface WorkbenchConversationItem {
   id: number
   title: string
   status: string
+  /** 最近活动时间（用于右侧相对时间；优先 updated_at，退化 created_at） */
+  updated_at?: string | null
+  /** 是否置顶（侧边栏任务管理，2026-10-17） */
+  pinned?: boolean
 }
 
 /** 左栏「后台任务」项；真实来源：GET /api/v1/agents/status + WS task_progress（Agent 正在执行的任务） */

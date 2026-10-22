@@ -118,7 +118,8 @@ function expand_tags(): void {
 .tc-item {
   display: grid;
   grid-template-columns: 32px 1fr;
-  animation: tc-enter 200ms ease-out;
+  /* 落笔：新步骤是被画上纸面的，不是淡入的（见 styles/motion.css） */
+  animation: plot-draw 260ms var(--ease-out) both;
 }
 
 /* 子步骤：列更窄、整体更淡 */
@@ -241,11 +242,11 @@ function expand_tags(): void {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 3px 7px;
+  border-radius: var(--radius-sm);
   background: var(--tc-tag-bg);
   border: 1px solid var(--tc-tag-border);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--tc-tag-text);
   line-height: 1.2;
 }
@@ -283,16 +284,6 @@ function expand_tags(): void {
 }
 
 /* ---------------------------- 动画 ---------------------------- */
-@keyframes tc-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 @keyframes tc-spin {
   from {
     transform: rotate(0deg);

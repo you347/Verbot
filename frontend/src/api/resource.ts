@@ -73,6 +73,34 @@ export function deleteOutput(output_id: number): Promise<null> {
   return http.delete<null>(`/api/v1/outputs/${output_id}`)
 }
 
+/** 产出文件文本内容（GET /api/v1/outputs/{id}/content） */
+export interface OutputContentData {
+  id: number
+  file_name: string
+  file_type: string
+  /** 文本内容；超过后端上限时为前 512 KB */
+  content: string
+  /** 文件实际字节数 */
+  size_bytes: number
+  /** 是否因超出上限被截断 */
+  truncated: boolean
+  /**
+   * 内容来源：
+   * - `snapshot`：登记产出时的快照（历史版本的真实内容）
+   * - `live`：磁盘上的当前内容（该产出没有快照，读到的是文件现在的样子）
+   */
+  source: 'snapshot' | 'live'
+}
+
+/**
+ * 读取产出文件的文本内容（预览与版本对比用）。
+ *
+ * <p>后端只接受文本类扩展名，二进制类型会返回 40001 —— 调用方应改走下载。</p>
+ */
+export function getOutputContent(output_id: number): Promise<OutputContentData> {
+  return http.get<OutputContentData>(`/api/v1/outputs/${output_id}/content`)
+}
+
 /* -------------------------------------------------------------------------- */
 /* 记忆（memory）                                                             */
 /* -------------------------------------------------------------------------- */

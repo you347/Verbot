@@ -20,6 +20,9 @@
  *   故本组件**不需要**自己订阅 WebSocket —— 只把它作为 computed 依赖，即可随事件**自动重渲染**。
  * - **父子结构**（`parent_task_id`）只能从任务详情取得（列表项不含该字段），
  *   故结构按 `refresh_ms` 周期刷新，并支持手动刷新。
+ * - **数据窗口**：优先取「运行中」任务；再补取最近任务，使**刚结束**的多 Agent 任务
+ *   仍能在面板停留（否则子任务秒级完成时，面板会瞬间回到空态，用户看不到结果）。
+ *   最终只展示最近 {@link MAX_GROUPS} 组父任务，避免历史堆积。
  *
  * 边界
  * ----
@@ -52,6 +55,9 @@ const props = withDefaults(
 )
 
 const agent_store = useAgentStore()
+
+/** 面板最多展示的父任务组数（只保留最近的几组，避免历史堆积） */
+const MAX_GROUPS = 3
 
 /** 一个 worker 的展示行 */
 interface WorkerRow {
@@ -189,7 +195,8 @@ const groups = computed<ParentGroup[]>(() => {
     }
     group.workers.sort((a, b) => a.task_id - b.task_id)
   }
-  return list.sort((a, b) => a.parent_task_id - b.parent_task_id)
+  // 最近的父任务排在前面，只保留 MAX_GROUPS 组
+  return list.sort((a, b) => b.parent_task_id - a.parent_task_id).slice(0, MAX_GROUPS)
 })
 
 /** 全部 worker 数（用于副标题） */
@@ -206,15 +213,22 @@ async function load_structure(): Promise<void> {
   loading.value = true
   error_message.value = ''
   try {
-    const pages = await Promise.all(
+    // ① 运行中任务优先：保证正在跑的多 Agent 任务永远可见
+    const running_pages = await Promise.all(
       RUNNING_TASK_STATUSES.map((status) =>
         taskApi.listTasks({ page: 1, size: 50, status }).catch(() => null)
       )
     )
-    const ids = pages
+    const running_ids = running_pages
       .filter((p): p is NonNullable<typeof p> => p !== null)
       .flatMap((p) => p.records.map((t) => t.id))
-      .slice(0, props.max_details)
+
+    // ② 补最近任务：子任务可能在数秒内完成，若只查「运行中」，
+    //    面板会在用户刚点完拆解后立刻回到空态，看不到任何结果。
+    const recent_page = await taskApi.listTasks({ page: 1, size: 50 }).catch(() => null)
+    const recent_ids = recent_page?.records.map((t) => t.id) ?? []
+
+    const ids = [...new Set([...running_ids, ...recent_ids])].slice(0, props.max_details)
 
     if (ids.length === 0) {
       running_details.value = []
@@ -258,6 +272,9 @@ onUnmounted(() => {
     timer = null
   }
 })
+
+/** 供父组件在「刚发起拆解」后立即刷新，无需等下一个 refresh_ms 周期 */
+defineExpose({ refresh: load_structure })
 </script>
 
 <template>
@@ -288,12 +305,13 @@ onUnmounted(() => {
       :title="`加载失败：${error_message}`"
     />
 
-    <!-- 空态 -->
-    <el-empty
-      v-else-if="groups.length === 0 && !loading"
-      description="暂无多 Agent 并发任务（父任务下有子任务时在此展示）"
-      :image-size="72"
-    />
+    <!-- 空态：紧凑一行（原来 el-empty 占 ~300px，浪费大量纵向空间） -->
+    <div v-else-if="groups.length === 0 && !loading" class="multi-agent__empty">
+      <span class="multi-agent__empty-icon" aria-hidden="true">⌘</span>
+      <span class="multi-agent__empty-text">
+        暂无并发子任务 · 在「任务」列表点<b>拆解</b>即可让多个 Agent 并行
+      </span>
+    </div>
 
     <!-- 分组：一个父任务一块，块内每个 worker 一行 -->
     <div v-else class="multi-agent__groups">
@@ -368,7 +386,7 @@ onUnmounted(() => {
 
 .multi-agent__subtitle {
   margin: var(--verbot-space-xs) 0 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--verbot-color-text-secondary);
   display: flex;
   align-items: center;
@@ -412,36 +430,59 @@ onUnmounted(() => {
 
 .multi-agent__parent-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--verbot-color-text);
 }
 
 .multi-agent__counts {
   display: inline-flex;
   gap: var(--verbot-space-sm);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--verbot-color-text-secondary);
 }
 
 .multi-agent__worker-name {
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--verbot-color-text);
 }
 
 .multi-agent__worker-id {
   margin-left: var(--verbot-space-xs);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--verbot-color-text-secondary);
 }
 
 .multi-agent__step {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--verbot-color-text-secondary);
 }
 
 .multi-agent__foot {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--verbot-color-text-secondary);
+}
+
+/* 紧凑空态：一行高度，把纵向空间还给任务列表 */
+.multi-agent__empty {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 14px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.multi-agent__empty-icon {
+  flex: 0 0 auto;
+  font-size: 15px;
+  color: var(--text-4);
+}
+.multi-agent__empty-text b {
+  color: var(--accent-text);
+  font-weight: 600;
 }
 </style>

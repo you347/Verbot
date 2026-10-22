@@ -37,7 +37,11 @@ export const TASK_STATUS_TO_AGENT: Record<string, string> = {
   retrying: 'running',
   done: 'done',
   error: 'error',
-  cancelled: 'idle'
+  cancelled: 'idle',
+  /* 任务步骤（TaskStep.status）也走同一套降级，避免详情里出现英文原文 */
+  pending: 'idle',
+  failed: 'error',
+  skipped: 'idle'
 }
 
 const FALLBACK: StatusMeta = { color: 'var(--text-2)', tint: 'transparent', label: '未知' }

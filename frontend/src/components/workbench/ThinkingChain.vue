@@ -25,6 +25,13 @@ const props = withDefaults(
 /** 折叠/展开（spec §7.1）；支持 v-model:expanded 双向绑定 */
 const expanded = defineModel<boolean>('expanded', { default: true })
 
+/** 用户是否手动点过折叠头（手动后不再自动收起，避免打断阅读） */
+const user_toggled = ref(false)
+function toggle_expanded(): void {
+  user_toggled.value = true
+  expanded.value = !expanded.value
+}
+
 /** 时间计数（spec §5.1：每秒更新） */
 const elapsed = ref(props.duration)
 let timer: number | null = null
@@ -54,6 +61,7 @@ watch(
 )
 
 // 思考中 → 从基础耗时起算并每秒计数；完成 → 停止并定格为传入耗时（spec §5.1/§5.2）
+// 同时：进行中自动展开、完成后自动收起（参考 DeepSeek；用户手动操作过则不再自动切换）
 watch(
   () => props.is_thinking,
   (v) => {
@@ -64,6 +72,9 @@ watch(
       stop_timer()
       elapsed.value = props.duration
     }
+    if (!user_toggled.value) {
+      expanded.value = v
+    }
   },
   { immediate: true }
 )
@@ -72,19 +83,22 @@ onBeforeUnmount(stop_timer)
 </script>
 
 <template>
-  <section class="tc">
-    <!-- 头部：折叠箭头 + 标题 + 时间（spec §2.2） -->
+  <section class="tc" :class="{ 'is-thinking': is_thinking, 'is-expanded': expanded }">
+    <!-- 折叠头：参考 DeepSeek 的紧凑样式（灰色小字 + 箭头，无卡片边框） -->
     <button
       type="button"
       class="tc__header"
       :aria-expanded="expanded"
-      @click="expanded = !expanded"
+      @click="toggle_expanded"
     >
       <span class="tc__arrow" :class="{ 'is-collapsed': !expanded }" aria-hidden="true">
-        {{ expanded ? '▼' : '▶' }}
+        <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 4.5 6 7.5 9 4.5" />
+        </svg>
       </span>
-      <span class="tc__title">{{ is_thinking ? 'Thinking' : 'Thought for' }}</span>
-      <span class="tc__time">{{ elapsed }}s</span>
+      <span v-if="is_thinking" class="tc__pulse" aria-hidden="true" />
+      <span class="tc__label">{{ is_thinking ? '思考中' : '已深度思考' }}</span>
+      <span class="tc__time">（用时 {{ elapsed }} 秒）</span>
     </button>
 
     <!-- 时间线（可折叠） -->
@@ -102,95 +116,113 @@ onBeforeUnmount(stop_timer)
 </template>
 
 <style scoped>
-/* 颜色系统（spec §8）作用域内定义，避免污染全局主题 */
+/* 参考 DeepSeek：无白底卡片、不居中、跟随主题变量，作为助手消息上方的紧凑区块 */
 .tc {
-  --tc-bg-card: #ffffff;
-  --tc-bg-hover: #f9fafb;
-  --tc-text-primary: #1f2937;
-  --tc-text-secondary: #6b7280;
-  --tc-text-muted: #9ca3af;
-  --tc-text-link: #3b82f6;
-  --tc-border-light: #e5e7eb;
-  --tc-border-medium: #d1d5db;
-  --tc-node-active: #3b82f6;
-  --tc-node-default: #9ca3af;
-  --tc-node-hollow-border: #d1d5db;
-  --tc-tag-bg: #f3f4f6;
-  --tc-tag-border: #e5e7eb;
-  --tc-tag-text: #374151;
-  --tc-rail: #d1d5db;
+  --tc-node-active: var(--accent, #3b82f6);
+  --tc-node-default: var(--text-4, #9ca3af);
+  --tc-text-primary: var(--text, #1f2937);
+  --tc-text-secondary: var(--text-2, #6b7280);
+  --tc-text-muted: var(--text-3, #9ca3af);
+  --tc-text-link: var(--accent, #3b82f6);
+  --tc-border-light: var(--border, #e5e7eb);
+  --tc-border-medium: var(--border-strong, #d1d5db);
+  --tc-node-hollow-border: var(--border-strong, #d1d5db);
+  --tc-tag-bg: var(--surface-2, #f3f4f6);
+  --tc-tag-border: var(--border, #e5e7eb);
+  --tc-tag-text: var(--text-2, #374151);
+  --tc-rail: var(--border, #d1d5db);
 
-  max-width: 480px;
-  margin: 0 auto;
+  width: 100%;
   box-sizing: border-box;
-  padding: 8px 24px 16px;
-  background: var(--tc-bg-card);
-  border-radius: 12px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  font-size: 14px;
+  padding: 0;
+  background: transparent;
+  font-size: 13px;
   line-height: 1.5;
-  color: var(--tc-text-primary);
+  color: var(--tc-text-secondary);
   text-align: left;
 }
 
-/* 头部 */
+/* 折叠头：一行灰色小字，hover 才略微加深 */
 .tc__header {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 0;
+  gap: 6px;
+  padding: 4px 8px 4px 4px;
+  margin-left: -4px;
   border: none;
+  border-radius: 6px;
   background: transparent;
   font: inherit;
-  color: var(--tc-text-primary);
+  font-size: 13px;
+  color: var(--tc-text-muted);
   cursor: pointer;
   text-align: left;
+  transition: background 140ms ease, color 140ms ease;
 }
 .tc__header:hover {
-  background: var(--tc-bg-hover);
-  border-radius: 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.1));
+  color: var(--tc-text-secondary);
 }
 .tc__arrow {
   display: inline-flex;
-  width: 12px;
+  align-items: center;
   justify-content: center;
-  font-size: 9px;
+  width: 14px;
+  height: 14px;
   color: var(--tc-text-muted);
-  transition: transform 150ms ease;
+  transition: transform 180ms ease;
 }
 .tc__arrow.is-collapsed {
-  transform: rotate(0deg);
+  transform: rotate(-90deg);
 }
-.tc__title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--tc-text-primary);
+.tc__label {
+  font-size: 13px;
 }
 .tc__time {
   font-size: 12px;
   color: var(--tc-text-muted);
+  opacity: 0.9;
+}
+
+/* 进行中的呼吸点（替代整块卡片的高亮） */
+.tc__pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tc-node-active);
+  animation: tc-pulse 1.2s ease-in-out infinite;
+}
+@keyframes tc-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
 }
 
 /* 时间线 + 折叠动画（spec §11.3） */
 .tc__timeline {
-  max-height: 1200px;
+  max-height: 1600px;
   opacity: 1;
   overflow: hidden;
-  transition: max-height 200ms ease, opacity 200ms ease;
+  transition: max-height 220ms ease, opacity 180ms ease;
+  padding-left: 6px;
 }
 .tc__timeline.is-collapsed {
   max-height: 0;
   opacity: 0;
 }
 .tc__track {
-  padding-top: 4px;
+  padding: 6px 0 2px 10px;
+  border-left: 1px solid var(--tc-border-light);
+  margin-left: 6px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .tc__timeline,
   .tc__arrow {
     transition: none;
+  }
+  .tc__pulse {
+    animation: none;
+    opacity: 1;
   }
 }
 </style>
