@@ -135,12 +135,13 @@ function on_close(): void {
 .preview__pre {
   max-height: 420px;
   overflow: auto;
-  padding: 10px 12px;
+  scrollbar-gutter: stable;
+  padding: var(--sp-2) var(--sp-3);
+  /* 色阶下沉一档即为"井"，不再描边 */
   background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: 11px;
-  line-height: 1.55;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;

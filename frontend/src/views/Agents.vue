@@ -717,13 +717,13 @@ async function handle_remove(): Promise<void> {
 
 .agents-page__grid {
   display: grid;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
 }
 
 .agents-page__stats {
   display: grid;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
   grid-template-columns: repeat(4, 1fr);
 }
 
@@ -731,11 +731,11 @@ async function handle_remove(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--verbot-space-md);
+  padding: var(--sp-4);
 }
 
 .agents-page__stat-value {
-  font-size: 26px;
+  font-size: var(--fs-2xl);
   font-weight: var(--fw-semibold);
   font-family: var(--font-latin);
   color: var(--accent-text);
@@ -749,12 +749,12 @@ async function handle_remove(): Promise<void> {
 
 .agents-page__stat-note {
   font-size: var(--fs-xs);
-  color: var(--text-4);
+  color: var(--text-3);
 }
 
 .agents-page__section-title {
-  margin: 0 0 var(--verbot-space-md);
-  font-size: 15px;
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
 }
 
@@ -764,15 +764,15 @@ async function handle_remove(): Promise<void> {
 
 .agents-page__skills {
   display: grid;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
 }
 
 .agents-page__skill {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: var(--verbot-space-md);
+  gap: var(--sp-1);
+  padding: var(--sp-4);
 }
 
 .agents-page__skill-code {
@@ -794,7 +794,7 @@ async function handle_remove(): Promise<void> {
 .agents-page__skill-meta {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
 .agents-page__skill-state {
@@ -804,7 +804,7 @@ async function handle_remove(): Promise<void> {
 
 .agents-page__form-row {
   display: flex;
-  gap: var(--verbot-space-lg);
+  gap: var(--sp-6);
   flex-wrap: wrap;
 }
 
@@ -812,12 +812,12 @@ async function handle_remove(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
 .agents-page__dialog-foot-right {
   display: flex;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
 .agents-page__danger {
@@ -826,51 +826,51 @@ async function handle_remove(): Promise<void> {
 }
 
 .agents-page__draft {
-  margin-bottom: var(--verbot-space-md);
-  padding: var(--verbot-space-md);
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-4);
   border: 1px dashed var(--border-strong);
-  border-radius: var(--verbot-radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--surface-2);
 }
 
 .agents-page__draft-actions {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
   flex-wrap: wrap;
-  margin-bottom: var(--verbot-space-sm);
+  margin-bottom: var(--sp-2);
 }
 
 .agents-page__draft-hint {
   font-size: var(--fs-xs);
-  color: var(--text-4);
+  color: var(--text-3);
 }
 
 .agents-page__draft-preview {
-  margin-top: var(--verbot-space-sm);
-  padding: var(--verbot-space-sm) var(--verbot-space-md);
-  border-radius: var(--verbot-radius-md, 8px);
-  background: var(--bg-3, transparent);
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
 }
 
 .agents-page__draft-preview-head {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
-  margin-bottom: 6px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
   font-weight: var(--fw-semibold);
   font-size: var(--fs-base);
 }
 
 .agents-page__draft-list {
   margin: 0;
-  padding-left: 18px;
+  padding-left: var(--sp-5);
   font-size: var(--fs-sm);
   color: var(--text-3);
 }
 
 .agents-page__draft-list li {
-  line-height: 1.7;
+  line-height: var(--lh-loose);
 }
 
 @media (max-width: 720px) {
@@ -882,7 +882,7 @@ async function handle_remove(): Promise<void> {
 /* 工作区路径：输入框 + 浏览按钮 */
 .ws-field {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
 }
 </style>

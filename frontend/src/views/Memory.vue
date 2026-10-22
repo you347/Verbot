@@ -356,15 +356,15 @@ function on_form_key(event: KeyboardEvent): void {
 .memory__search {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 9px;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
 }
 .memory__search-glyph {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .memory__search-input {
@@ -372,7 +372,7 @@ function on_form_key(event: KeyboardEvent): void {
   border: 0;
   padding: 0;
   background: transparent;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text);
 }
 .memory__search-input:focus {
@@ -384,35 +384,35 @@ function on_form_key(event: KeyboardEvent): void {
 .memory__add {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   flex: none;
 }
 .memory__add-cat {
-  height: 30px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.08em;
   color: var(--text-2);
 }
 .memory__add-input {
   flex: 1;
-  height: 30px;
+  height: 32px;
   font-size: var(--fs-sm);
 }
 .memory__add-cancel {
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 var(--sp-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .memory__add-btn {
-  height: 30px;
-  padding: 0 16px;
+  height: 32px;
+  padding: 0 var(--sp-4);
   font-size: var(--fs-sm);
 }
 
@@ -424,7 +424,7 @@ function on_form_key(event: KeyboardEvent): void {
   grid-template-columns: 1fr 1fr;
   /* 上排（长期）承载真实数据，下排（短期）只放说明 —— 按 1.55 : 1 分配，减少死白 */
   grid-template-rows: minmax(0, 1.55fr) minmax(0, 1fr);
-  gap: 10px;
+  gap: var(--sp-3);
 }
 
 .qcell {
@@ -432,13 +432,21 @@ function on_form_key(event: KeyboardEvent): void {
   flex-direction: column;
   min-height: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  /* 描边留成透明：与缺数据的虚线格同一盒模，两态切换时不跳动 */
+  border: 1px dashed transparent;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
-/* 缺接口的两格：虚线 + 降透明度，明确"这里没有数据"而不是"没加载出来" */
+/* 缺接口的两格：透明底 + 虚线框 + 无投影，明确"这里没有数据"而不是"没加载出来" */
 .qcell.is-missing {
-  border-style: dashed;
+  background: transparent;
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+.qcell.is-missing .qcell__head {
+  /* 整格是"没有数据"，头部带色也得跟着退掉，否则像渲染坏了 */
+  background: transparent;
 }
 .qcell.is-missing .qcell__label {
   color: var(--text-3);
@@ -449,20 +457,19 @@ function on_form_key(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--border);
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface-2);
 }
 .qcell__title {
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 .qcell__label {
   font-family: var(--font-cond);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -470,11 +477,11 @@ function on_form_key(event: KeyboardEvent): void {
   white-space: nowrap;
 }
 .qcell__count {
-  font-size: 10px;
+  font-size: var(--fs-micro);
   color: var(--accent);
 }
 .qcell__src {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-4);
   white-space: nowrap;
@@ -483,12 +490,12 @@ function on_form_key(event: KeyboardEvent): void {
 }
 .qcell__agent {
   max-width: 150px;
-  height: 22px;
-  padding: 0 5px;
+  height: 24px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 
@@ -496,51 +503,54 @@ function on_form_key(event: KeyboardEvent): void {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: var(--sp-2);
 }
 
 /* 记忆卡 */
 .mcard {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
-  background: var(--surface);
+  border-radius: var(--radius-md);
+  padding: var(--sp-2) var(--sp-3);
+  /* 父级 .qcell 已是 --surface，记忆条沿色阶走一档才分得出层 */
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    background var(--dur-mid) var(--ease-out),
+    box-shadow var(--dur-mid) var(--ease-out),
+    transform var(--dur-mid) var(--ease-out);
 }
 .mcard:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
+  background: var(--surface-3);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
 }
 .mcard__top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .mcard__badge {
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
 .mcard__no {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-4);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .mcard__text {
-  margin: 6px 0 0;
+  margin: var(--sp-2) 0 0;
   font-size: var(--fs-sm);
-  line-height: 1.55;
+  line-height: var(--lh-base);
   color: var(--text);
   word-break: break-word;
 }
@@ -548,20 +558,20 @@ function on_form_key(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 7px;
-  padding-top: 6px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
 }
 .mcard__time {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 .mcard__acts {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--sp-1);
   opacity: 0.45;
   transition: opacity var(--dur-mid) var(--ease-out);
 }
@@ -569,10 +579,10 @@ function on_form_key(event: KeyboardEvent): void {
   opacity: 1;
 }
 .mcard__act {
-  padding: 2px 7px;
+  padding: 2px var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
     border-color var(--dur-fast) var(--ease-out),
@@ -594,17 +604,17 @@ function on_form_key(event: KeyboardEvent): void {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 18px 12px;
+  gap: var(--sp-1);
+  padding: var(--sp-5) var(--sp-3);
   text-align: center;
 }
 .qcell__empty span:first-child {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .qcell__empty-hint {
-  font-size: 10px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-4);
 }
 

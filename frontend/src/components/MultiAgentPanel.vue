@@ -367,118 +367,119 @@ defineExpose({ refresh: load_structure })
 .multi-agent {
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
 .multi-agent__head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
 .multi-agent__title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
-  color: var(--verbot-color-text);
+  color: var(--text);
 }
 
 .multi-agent__subtitle {
-  margin: var(--verbot-space-xs) 0 0;
+  margin: var(--sp-1) 0 0;
   font-size: var(--fs-sm);
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-2);
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
   flex-wrap: wrap;
 }
 
 .multi-agent__channel.is-online {
-  color: var(--verbot-status-done);
+  color: var(--st-done);
 }
 
 .multi-agent__channel.is-offline {
-  color: var(--verbot-status-error);
+  color: var(--st-error);
 }
 
 .multi-agent__groups {
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
 }
 
+/* 面板本体已是 --surface 卡片，组内格只沿色阶走一档做嵌套分层。
+   不叠阴影：阴影表示"浮起"，内嵌格是"嵌在面板里"。外圆角 ≥ 内圆角。 */
 .multi-agent__group {
-  border: 1px solid var(--verbot-color-border);
-  border-radius: var(--verbot-radius-md);
-  padding: var(--verbot-space-sm);
+  padding: var(--sp-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
 }
 
 .multi-agent__parent {
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-xs);
-  margin-bottom: var(--verbot-space-xs);
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-1);
 }
 
 .multi-agent__parent-line {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
   flex-wrap: wrap;
 }
 
 .multi-agent__parent-title {
   font-weight: var(--fw-semibold);
   font-size: var(--fs-base);
-  color: var(--verbot-color-text);
+  color: var(--text);
 }
 
 .multi-agent__counts {
   display: inline-flex;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
   font-size: var(--fs-sm);
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-2);
 }
 
 .multi-agent__worker-name {
   font-size: var(--fs-base);
-  color: var(--verbot-color-text);
+  color: var(--text);
 }
 
 .multi-agent__worker-id {
-  margin-left: var(--verbot-space-xs);
+  margin-left: var(--sp-1);
   font-size: var(--fs-sm);
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-3);
 }
 
 .multi-agent__step {
   font-size: var(--fs-sm);
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-2);
 }
 
 .multi-agent__foot {
   margin: 0;
   font-size: var(--fs-sm);
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-3);
 }
 
 /* 紧凑空态：一行高度，把纵向空间还给任务列表 */
 .multi-agent__empty {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 14px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
+  border-radius: var(--radius-lg);
   color: var(--text-3);
   font-size: var(--fs-sm);
-  line-height: 1.5;
+  line-height: var(--lh-tight);
 }
 .multi-agent__empty-icon {
   flex: 0 0 auto;
-  font-size: 15px;
+  font-size: var(--fs-md);
   color: var(--text-4);
 }
 .multi-agent__empty-text b {

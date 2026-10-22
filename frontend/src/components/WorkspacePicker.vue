@@ -174,23 +174,23 @@ watch(
 .wp {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-3);
 }
 
 .wp__bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
 }
 
 .wp__up {
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -204,7 +204,7 @@ watch(
 
 .wp__path {
   flex: 1 1 auto;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -213,39 +213,41 @@ watch(
 
 .wp__manual {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
+/* 目录视口：对话框本体已是 surface，这里下沉一档做"井"，不描边。
+   滚动条留位固定，条目增减时左边缘不跳。 */
 .wp__list {
   height: 320px;
   overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 6px;
-  background: var(--surface);
+  scrollbar-gutter: stable;
+  border-radius: var(--radius-lg);
+  padding: var(--sp-2);
+  background: var(--surface-2);
 }
 
 .wp__item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
   text-align: left;
-  padding: 7px 9px;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-sm);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   cursor: pointer;
   border: none;
   background: transparent;
 }
 .wp__item:hover {
-  background: var(--surface-2);
+  background: var(--surface-3);
 }
 
 .wp__icon {
   flex: 0 0 auto;
-  font-size: 14px;
+  font-size: var(--fs-base);
 }
 
 .wp__name {
@@ -256,12 +258,12 @@ watch(
 }
 
 .wp__hint {
-  padding: 10px;
-  font-size: 12px;
+  padding: var(--sp-3);
+  font-size: var(--fs-xs);
   color: var(--text-3);
   text-align: center;
 }
 .wp__hint--err {
-  color: var(--st-error, #d33);
+  color: var(--st-error);
 }
 </style>
