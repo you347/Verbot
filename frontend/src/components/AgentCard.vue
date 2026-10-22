@@ -72,7 +72,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   <button
     v-ripple
     v-tilt="2"
-    class="card agent-card"
+    class="card card--hover agent-card"
     type="button"
     @click="emit('open', agent.id)"
   >
@@ -105,7 +105,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 <style scoped>
 /*
  * Agent 卡片 = 一张图幅：顶部角标（图号 + 状态章）、中段身份、下段当前任务、底部字段栏。
- * 全部用发丝线分区，没有圆角块和投影。
+ * 外框（圆角 / 阴影 / 上浮）交给全局 .card 与 .card--hover，这里只管内容与色阶分区。
  */
 .agent-card {
   display: flex;
@@ -115,27 +115,22 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   text-align: left;
   cursor: pointer;
   overflow: hidden;
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+  transition: background var(--dur-mid) var(--ease-out);
 }
 .agent-card:hover {
-  border-color: var(--border-strong);
   background: var(--surface-hover);
 }
 
-/* 角标条 */
+/* 角标条：靠色阶与主体分开，不画线 */
 .agent-card__strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 11px;
-  border-bottom: 1px solid var(--border);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface-2);
 }
 .agent-card__no {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.14em;
   color: var(--text-3);
 }
@@ -143,14 +138,14 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 .agent-card__head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 11px 10px;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
 }
 
-/* 头像：方形，制图世界里没有圆形头像 */
+/* 头像：方形小片 —— 高定制世界里同样不做圆形头像 */
 .agent-card__avatar {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
@@ -161,7 +156,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   justify-content: center;
   font-family: var(--font-cond);
   font-weight: var(--fw-bold);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   letter-spacing: 0.04em;
 }
 
@@ -181,7 +176,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 
 .agent-card__role {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -190,19 +185,20 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 
 /* 当前任务：左侧 2px 引线，表示"这一条正在被标注" */
 .agent-card__current {
-  margin: 0 11px 10px;
-  padding: 7px 10px;
+  margin: 0 var(--sp-3) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-left: 2px solid var(--border-accent);
   background: var(--accent-tint);
 }
 .agent-card__cur-title {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 .agent-card__cur-desc {
-  margin-top: 3px;
-  font-size: 10.5px;
+  margin-top: var(--sp-1);
+  /* 当前任务摘要决定"这个 agent 现在在干什么"，不许降到微读数档 */
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-3);
   overflow: hidden;
@@ -210,15 +206,15 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   white-space: nowrap;
 }
 
-/* 底部字段栏 */
+/* 底部字段栏：色阶分区，不描线。字段是要拿来核对的，读得清优先于小 */
 .agent-card__foot {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 11px;
-  border-top: 1px solid var(--border);
-  font-size: 10px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-2);
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
-  color: var(--text-4);
+  color: var(--text-3);
 }
 </style>

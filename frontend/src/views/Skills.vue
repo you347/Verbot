@@ -207,16 +207,16 @@ function phase_tone(phase: string): string {
 .skills__phases {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .skills__phase {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
     border-color var(--dur-mid) var(--ease-out),
@@ -224,7 +224,7 @@ function phase_tone(phase: string): string {
     background var(--dur-mid) var(--ease-out);
 }
 .skills__phase span {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-4);
 }
 .skills__phase:hover {
@@ -244,40 +244,48 @@ function phase_tone(phase: string): string {
 .skills__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
-  gap: 10px;
+  gap: var(--sp-3);
   align-content: start;
 }
 
 .scard {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 11px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
   text-align: left;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    background var(--dur-mid) var(--ease-out),
+    box-shadow var(--dur-mid) var(--ease-out),
+    /* 卡片是"确认打开"的落点：欠阻尼微回弹，和拖拽的过阻尼相反 */
+    transform 160ms var(--ease-spring);
 }
 .scard:hover {
-  border-color: var(--border-strong);
   background: var(--surface-hover);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
+}
+.scard:active {
+  transform: translateY(1px);
 }
 .scard.is-open {
-  border-color: var(--border-accent);
   background: var(--accent-tint);
+  box-shadow:
+    var(--shadow-card-hover),
+    0 0 0 1px var(--border-accent);
 }
 
 .scard__top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .scard__code {
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent-text);
@@ -287,11 +295,11 @@ function phase_tone(phase: string): string {
 }
 .scard__state {
   flex: none;
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.1em;
   color: var(--text-4);
@@ -308,28 +316,28 @@ function phase_tone(phase: string): string {
 }
 .scard__desc {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-3);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  min-height: 37px;
+  min-height: 40px;
 }
 .scard__foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-top: 2px;
-  padding-top: 7px;
+  padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
 }
 .scard__phase {
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
@@ -342,7 +350,7 @@ function phase_tone(phase: string): string {
   color: var(--text-4);
 }
 .scard__hint {
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
   opacity: 0;
@@ -357,8 +365,8 @@ function phase_tone(phase: string): string {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 60px 16px;
+  gap: var(--sp-1);
+  padding: 60px var(--sp-4);
 }
 .skills__empty-mark {
   font-size: 22px;
@@ -371,7 +379,7 @@ function phase_tone(phase: string): string {
   color: var(--text-2);
 }
 .skills__empty span:last-child {
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 
@@ -394,25 +402,25 @@ function phase_tone(phase: string): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--border-strong);
 }
 .sdrawer__label {
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .sdrawer__close {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
   color: var(--text-3);
-  font-size: 15px;
+  font-size: var(--fs-md);
   line-height: 1;
 }
 .sdrawer__close:hover {
@@ -424,30 +432,30 @@ function phase_tone(phase: string): string {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: var(--sp-4);
 }
 
 .sdrawer__head {
-  padding-bottom: 12px;
+  padding-bottom: var(--sp-3);
   border-bottom: 1px solid var(--border);
 }
 .sdrawer__code {
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--accent-text);
 }
 .sdrawer__name {
-  margin: 5px 0 0;
+  margin: var(--sp-1) 0 0;
   font-family: var(--font-latin);
   font-size: var(--fs-lg);
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .sdrawer__desc {
-  margin: 6px 0 0;
+  margin: var(--sp-2) 0 0;
   font-size: var(--fs-sm);
-  line-height: 1.6;
+  line-height: var(--lh-base);
   color: var(--text-2);
 }
 
@@ -457,26 +465,26 @@ function phase_tone(phase: string): string {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   background: var(--border);
-  margin: 12px 0;
+  margin: var(--sp-3) 0;
   border: 1px solid var(--border);
 }
 .sdrawer__fields div {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 7px 9px;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
   background: var(--surface);
 }
 .sdrawer__fields span {
   font-family: var(--font-cond);
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .sdrawer__fields b {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text);
 }
@@ -485,9 +493,9 @@ function phase_tone(phase: string): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 6px;
+  padding-bottom: var(--sp-2);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -503,44 +511,44 @@ function phase_tone(phase: string): string {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 0;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
   border-top: 1px solid var(--border);
 }
 .params__name {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text);
 }
 .params__type {
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   color: var(--accent-text);
 }
 .params__empty {
-  padding: 10px 0;
+  padding: var(--sp-3) 0;
   border-top: 1px solid var(--border);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
 .sdrawer__note {
-  margin: 14px 0 0;
-  padding: 8px 10px;
+  margin: var(--sp-4) 0 0;
+  padding: var(--sp-2) var(--sp-3);
   border-left: 2px solid var(--st-waiting);
   background: var(--st-waiting-tint);
-  font-size: 11px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-2);
 }
 
 .sdrawer__foot {
   flex: none;
-  padding: 10px 14px;
+  padding: var(--sp-3) var(--sp-4);
   border-top: 1px solid var(--border);
   background: var(--surface-2);
 }
 .sdrawer__use {
   width: 100%;
-  padding: 8px 12px;
+  padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-sm);
 }
 

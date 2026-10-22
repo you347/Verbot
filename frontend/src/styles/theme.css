@@ -213,6 +213,11 @@
   --fs-xl: clamp(17px, 1.6vw + 8px, 21px);
   --fs-2xl: clamp(20px, 2.4vw + 8px, 26px);
 
+  /* 微读数档：只有坐标/角标/列头这类装饰文字能进来。
+     11/11.5px 是死区 —— 汉字在这个尺寸既不小也不清楚，一律上提到 --fs-xs */
+  --fs-micro: 10px;
+  --fs-nano: 9px;
+
   /* clamp 平滑缩放的大标题（英雄区 / 页头用） */
   --fs-display: clamp(1.75rem, 4vw + 0.5rem, 3rem);
   --fs-h2: clamp(1.25rem, 3vw + 0.25rem, 2rem);
@@ -318,7 +323,7 @@ a {
 /* 全大写标签：字段名 / 区块题 */
 .label-caps {
   font-family: var(--font-cond);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -526,7 +531,7 @@ select:focus {
 
 .kbd {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 1px 6px;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
@@ -558,7 +563,7 @@ select:focus {
   border: var(--line-hair) solid currentColor;
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -615,7 +620,7 @@ select:focus {
   padding: 2px 8px;
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;

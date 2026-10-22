@@ -281,8 +281,8 @@ function can_diff(row: OutputItem): boolean {
   display: grid;
   grid-template-columns: 60px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px;
-  padding: 10px 8px 10px 0;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-2) var(--sp-3) 0;
   border-bottom: 1px solid var(--border);
   transition: background var(--dur-fast) var(--ease-out);
 }
@@ -305,7 +305,7 @@ function can_diff(row: OutputItem): boolean {
   border-radius: var(--radius-sm);
   border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
   font-family: var(--font-cond);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-bold);
   letter-spacing: 0.1em;
   color: var(--text-3);
@@ -363,10 +363,10 @@ function can_diff(row: OutputItem): boolean {
 .out-row__meta {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 3px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.02em;
   color: var(--text-3);
   white-space: nowrap;
@@ -381,19 +381,20 @@ function can_diff(row: OutputItem): boolean {
 .out-row__acts {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--sp-1);
   flex: none;
   opacity: 0.6;
   transition: opacity var(--dur-mid) var(--ease-out);
 }
-.out-row:hover .out-row__acts {
+.out-row:hover .out-row__acts,
+.out-row:focus-within .out-row__acts {
   opacity: 1;
 }
 .out-row__act {
-  padding: 4px 9px;
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
     background var(--dur-fast) var(--ease-out),
@@ -416,8 +417,8 @@ function can_diff(row: OutputItem): boolean {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 44px 16px;
+  gap: var(--sp-2);
+  padding: 44px var(--sp-4);
 }
 .out-ledger__empty-mark {
   font-size: 22px;
@@ -432,7 +433,7 @@ function can_diff(row: OutputItem): boolean {
 .out-ledger__empty-desc {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 </style>

@@ -311,7 +311,7 @@ const overwritten = computed(
 .dh {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
 }
 .dh__title {
   font-family: var(--font-latin);
@@ -322,8 +322,9 @@ const overwritten = computed(
 .dh__stat {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
+  gap: var(--sp-1);
+  /* 增删行数是要据此决定接不接受这次改动的读数，不许低于 12px */
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-3);
 }
@@ -331,7 +332,7 @@ const overwritten = computed(
   width: 6px;
   height: 6px;
   display: inline-block;
-  margin-left: 6px;
+  margin-left: var(--sp-2);
 }
 .dh__sq.is-add {
   background: var(--st-running);
@@ -345,8 +346,8 @@ const overwritten = computed(
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 36px 16px;
+  gap: var(--sp-2);
+  padding: 36px var(--sp-4);
   text-align: center;
 }
 .none__mark {
@@ -362,8 +363,8 @@ const overwritten = computed(
 .none__desc {
   margin: 0;
   max-width: 460px;
-  font-size: 11px;
-  line-height: 1.6;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
   color: var(--text-3);
 }
 
@@ -372,27 +373,27 @@ const overwritten = computed(
   display: grid;
   grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  padding-bottom: 9px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  padding-bottom: var(--sp-2);
   border-bottom: 1px solid var(--border);
 }
 .vers__side {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 .vers__tag {
   flex: none;
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   height: 16px;
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.1em;
   color: var(--text-3);
@@ -404,14 +405,14 @@ const overwritten = computed(
 /* 内容来源标记：快照=主色描边，当前文件=警示色描边（提醒"这不是历史版本"） */
 .vers__src {
   flex: none;
-  padding: 0 4px;
-  height: 15px;
+  padding: 0 var(--sp-1);
+  height: 16px;
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 8.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
 }
@@ -435,23 +436,24 @@ const overwritten = computed(
 }
 .vers__meta {
   flex: none;
-  font-size: 10px;
-  color: var(--text-4);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 .vers__select {
   min-width: 0;
   flex: 1;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  font-size: 10.5px;
+  /* 这是要点的下拉，不是角标读数：低于 12px 看不清版本号 */
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .vers__arrow {
   text-align: center;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -462,33 +464,35 @@ const overwritten = computed(
 .body__state {
   padding: 28px 0;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 
 .diff {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  /* 对话框本体是 --surface，diff 面板沿色阶走一档浮起：
+     浅色主题下正文底最亮（代码要在上面读），头部band压深一档 */
+  background: var(--surface-elevated);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
-  background: var(--surface);
 }
 .diff__head {
   display: grid;
   grid-template-columns: 42px 42px 14px minmax(0, 1fr);
-  padding: 5px 0;
+  padding: var(--sp-1) 0;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
-  font-size: 9px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .diff__col {
-  padding: 0 8px;
+  padding: 0 var(--sp-2);
 }
 .diff__col--no {
   text-align: right;
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
 }
 .diff__col--mark {
   padding: 0;
@@ -497,9 +501,10 @@ const overwritten = computed(
 .diff__scroll {
   max-height: 420px;
   overflow: auto;
+  scrollbar-gutter: stable;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
 }
 
 .line {
@@ -508,19 +513,19 @@ const overwritten = computed(
   align-items: start;
 }
 .line__no {
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
   text-align: right;
-  font-size: 10px;
+  font-size: var(--fs-micro);
   color: var(--text-4);
   user-select: none;
 }
 .line__mark {
   width: 6px;
   height: 6px;
-  margin: 5px 0 0 4px;
+  margin: var(--sp-1) 0 0 var(--sp-1);
 }
 .line__text {
-  padding: 0 8px 0 2px;
+  padding: 0 var(--sp-2) 0 2px;
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-2);
@@ -547,9 +552,9 @@ const overwritten = computed(
 .fold {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 4px 10px;
+  padding: var(--sp-1) var(--sp-3);
   color: var(--text-3);
   transition: color var(--dur-fast) var(--ease-out);
 }
@@ -563,15 +568,16 @@ const overwritten = computed(
 }
 .fold__text {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
 }
 
 /* ---------- 脚注 ---------- */
 .note {
-  margin-top: 8px;
-  font-size: 10px;
+  margin-top: var(--sp-2);
+  /* 这一行要么是错误原文要么是对比范围（超出 3000 行的告警），都是要读的 */
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
-  color: var(--text-4);
+  color: var(--text-3);
 }
 </style>
