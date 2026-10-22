@@ -741,13 +741,9 @@ async function handle_pin(task_id: number): Promise<void> {
   gap: 14px;
   padding: 24px 32px 56px;
   overflow: auto;
-  /* 中间区铺图纸方格，与页面骨架同一语言 */
-  background-image:
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
-  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+  /* 中间区铺图纸方格，与页面骨架同一语言（疏密配方在 theme.css） */
+  background-image: var(--grid-bg);
+  background-size: var(--grid-size);
 }
 
 /* 原来的弥散光晕换成一条中心定位十字：制图里定位靠十字，不靠光 */
@@ -777,7 +773,7 @@ async function handle_pin(task_id: number): Promise<void> {
   margin: 0;
   font-family: var(--font-latin);
   font-size: var(--fs-2xl);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.015em;
   line-height: 1.25;
   text-align: center;
@@ -827,7 +823,7 @@ async function handle_pin(task_id: number): Promise<void> {
   align-items: center;
   gap: 7px;
   padding: 6px 12px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 12.5px;
   color: var(--text-2);
   background: var(--surface);
@@ -836,7 +832,7 @@ async function handle_pin(task_id: number): Promise<void> {
     border-color var(--dur-mid) var(--ease-out),
     color var(--dur-mid) var(--ease-out),
     background var(--dur-mid) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+    transform 160ms var(--ease-spring);
 }
 .hero__chips button::before {
   content: counter(chip, decimal-leading-zero);
@@ -893,13 +889,13 @@ async function handle_pin(task_id: number): Promise<void> {
 .titleblock span {
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .titleblock b {
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   font-size: 10.5px;
   color: var(--text);
   letter-spacing: 0.02em;

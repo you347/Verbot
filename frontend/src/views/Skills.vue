@@ -215,7 +215,7 @@ function phase_tone(phase: string): string {
   gap: 5px;
   padding: 4px 9px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11.5px;
   color: var(--text-3);
   transition:
@@ -289,10 +289,10 @@ function phase_tone(phase: string): string {
   flex: none;
   padding: 0 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.1em;
   color: var(--text-4);
 }
@@ -303,7 +303,7 @@ function phase_tone(phase: string): string {
 
 .scard__name {
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .scard__desc {
@@ -328,7 +328,7 @@ function phase_tone(phase: string): string {
 .scard__phase {
   padding: 0 5px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9px;
   letter-spacing: 0.08em;
   color: var(--text-3);
@@ -367,7 +367,7 @@ function phase_tone(phase: string): string {
 .skills__empty p {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .skills__empty span:last-child {
@@ -395,12 +395,12 @@ function phase_tone(phase: string): string {
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 .sdrawer__label {
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -410,7 +410,7 @@ function phase_tone(phase: string): string {
   height: 22px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   color: var(--text-3);
   font-size: 15px;
   line-height: 1;
@@ -441,7 +441,7 @@ function phase_tone(phase: string): string {
   margin: 5px 0 0;
   font-family: var(--font-latin);
   font-size: var(--fs-lg);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .sdrawer__desc {
@@ -470,14 +470,14 @@ function phase_tone(phase: string): string {
 .sdrawer__fields span {
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .sdrawer__fields b {
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 
@@ -488,7 +488,7 @@ function phase_tone(phase: string): string {
   padding-bottom: 6px;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);

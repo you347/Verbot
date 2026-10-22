@@ -286,19 +286,20 @@ const MODE_LABEL: Record<string, string> = {
   color: var(--text-3);
 }
 
-/* 任务头 */
+/* 任务头：用色阶 + 投影和下方对话区分层，不再画一条 border-strong */
 .task-bar {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
   padding: 14px 20px 11px;
-  border-bottom: 2px solid var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
   flex-wrap: wrap;
 }
 .task-bar__title {
   font-family: var(--font-latin);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-size: var(--fs-lg);
   letter-spacing: -0.005em;
   color: var(--text);
@@ -319,7 +320,7 @@ const MODE_LABEL: Record<string, string> = {
 /* 模式标记：方形、全大写、等宽 */
 .mode {
   padding: 3px 8px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.08em;
@@ -383,10 +384,10 @@ const MODE_LABEL: Record<string, string> = {
   align-items: center;
   padding: 1px 6px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-2);
@@ -400,8 +401,8 @@ const MODE_LABEL: Record<string, string> = {
   align-self: flex-start;
   max-width: 78ch;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   padding: 10px 13px;
   font-size: var(--fs-md);
   line-height: var(--lh-base);
@@ -409,7 +410,6 @@ const MODE_LABEL: Record<string, string> = {
 }
 .msg.is-user .msg__bubble {
   background: var(--accent-tint);
-  border-color: var(--border-accent);
 }
 .msg__text {
   white-space: pre-wrap;
@@ -444,7 +444,7 @@ const MODE_LABEL: Record<string, string> = {
 .steps__empty {
   padding: 10px 12px;
   border: 1px dashed var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   color: var(--text-3);
 }

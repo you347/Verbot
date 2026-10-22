@@ -1,83 +1,61 @@
 /* ============================================================================
- * 动效层：绘图机落笔
+ * 动效层：落笔与晕染（高指定制 v2）
  * ----------------------------------------------------------------------------
- * 本世界的动效主张只有一句话：**内容是被画上去的，不是淡入的。**
+ * 主张更新为两条：
+ *   1. 新内容出现 = blur 晕染显影（draw-in），不是逐字硬蹦，也不是硬裁切；
+ *      线状装置（引线/墨线）仍从左到右"画"出去，保留制图身份。
+ *   2. 动效有性格：拖拽过阻尼零回弹（--ease-over），确认欠阻尼微回弹
+ *      （--ease-spring，见 theme.css），反馈自熄。
  *
- * 技术制图的过程是先落笔再成形：一条发丝线从左到右划过纸面，被它划过的部分
- * 才显出内容。所以本项目所有"新内容出现"都用 clip-path 从左向右揭开，
- * 前面带一条 1px 的墨线 —— 而不是通用的 fade + translateY。
- *
- * 三层：
- *   1. 落笔（plot-draw）：新内容进入。思考链步骤、消息、清单行。
- *   2. 换图纸（sheet-swap）：主题切换。从按钮位置圆形揭开另一张纸。
- *   3. 标尺（dimension）：滚动位置。顶部一条 2px 主色线按进度伸缩。
+ * 三层机制不变：
+ *   1. 落笔/显影（draw-in）：新内容进入；流式未落定用 tail-settling。
+ *   2. 换图纸（sheet-swap）：主题切换。从按钮位置圆形揭开。
+ *   3. 标尺（dimension）：滚动进度线。
  *
  * 约束：
- *   - 只用 clip-path / transform / opacity，不碰 width/height/top/left。
- *   - 时长 200–320ms，退出比进入快。
- *   - 每个动效都有 prefers-reduced-motion 路径：去掉位移与裁切，保留不透明度与颜色。
+ *   - 只用 clip-path / transform / opacity / filter，不碰 width/height/top/left。
+ *   - 动画元素声明 will-change。
+ *   - 每个动效都有 prefers-reduced-motion 路径。
  * ========================================================================== */
 
 /* ---------------------------------------------------------------- 落笔 */
 
 /**
- * plot-draw：从左向右揭开。
- * 用 inset(0 100% 0 0) → inset(0 0 0 0)，相当于一支笔把这块区域涂出来。
+ * plot-draw：显影式进入（blur 晕染 + 淡入，替代硬裁切）。
  */
 @keyframes plot-draw {
   from {
-    clip-path: inset(0 100% 0 0);
-    opacity: 0.35;
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(2px);
   }
   to {
-    clip-path: inset(0 0 0 0);
     opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
   }
+}
+
+/** 显影工具类：给任意块级元素加"晕染进入" */
+.draw-in {
+  animation: plot-draw 260ms var(--ease-out) both;
+  will-change: opacity, filter, transform;
 }
 
 /**
- * plot-rule：落笔时那条墨线。
- * 一条 1px 的线跟着揭开边缘扫过去，扫完即消失。
+ * 流式文本的"还没落定"（规范 §8.1）
+ * ----------------------------------------------------------------------------
+ * 本项目只有**一处**真正的逐字流：ASR 增量识别（contracts/ws/events.md §5.7 事件 7
+ * `asr_partial`）。思考链步骤是整条推送的，不是逐 token —— 给它做逐字 span 拆分
+ * 只会让每次增量都从头重放动画。所以这里不发明"打字机字符类"，
+ * 只提供落点：正在识别的尾巴糊、说完的清楚。见 views/Voice.vue。
  */
-@keyframes plot-rule {
-  0% {
-    transform: scaleX(0);
-    opacity: 0;
-  }
-  12% {
-    opacity: 1;
-  }
-  78% {
-    opacity: 1;
-  }
-  100% {
-    transform: scaleX(1);
-    opacity: 0;
-  }
-}
-
-/** 落笔工具类：给任意块级元素加"被画出来"的进入方式 */
-.draw-in {
-  animation: plot-draw 260ms var(--ease-out) both;
-}
-
-/** 带墨线的落笔：需要元素自身 position: relative */
-.draw-in--inked {
-  position: relative;
-  animation: plot-draw 260ms var(--ease-out) both;
-}
-.draw-in--inked::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 100%;
-  transform-origin: left center;
-  background: var(--accent);
-  opacity: 0;
-  pointer-events: none;
-  animation: plot-rule 300ms var(--ease-out) both;
+.tail-settling {
+  filter: blur(1.6px);
+  opacity: 0.72;
+  transition:
+    filter var(--dur-mid) var(--ease-out),
+    opacity var(--dur-mid) var(--ease-out);
 }
 
 /* ------------------------------------------------------------ 换图纸 */
@@ -190,45 +168,21 @@
   white-space: nowrap;
 }
 
-/* -------------------------------------------------- 数值落定（计数） */
-
-/**
- * 数字变化时的"落定"：极短的纵向位移，只用于状态栏与标题栏的读数。
- * 120ms，比落笔更快 —— 它只是确认，不是叙事。
- */
-@keyframes numeral-settle {
-  from {
-    transform: translateY(-0.5em);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
-}
-.numeral-settle {
-  display: inline-block;
-  animation: numeral-settle 140ms var(--ease-out) both;
-}
-
 /* ------------------------------------------------------ 减弱动效路径 */
 
 @media (prefers-reduced-motion: reduce) {
-  .draw-in,
-  .draw-in--inked {
+  .draw-in {
     animation: none;
   }
-  .draw-in--inked::after {
-    display: none;
+  .tail-settling {
+    /* 减弱动效时不做"糊→清"的过渡，但尾巴仍用低不透明度标出"未落定" */
+    transition: none;
   }
   ::view-transition-new(root) {
     animation: none;
   }
   .xhair {
     display: none;
-  }
-  .numeral-settle {
-    animation: none;
   }
   /* 标尺保留 —— 它是信息，不是动效 */
 }

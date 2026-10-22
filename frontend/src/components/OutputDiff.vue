@@ -316,7 +316,7 @@ const overwritten = computed(
 .dh__title {
   font-family: var(--font-latin);
   font-size: var(--fs-lg);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .dh__stat {
@@ -356,7 +356,7 @@ const overwritten = computed(
 .none__title {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .none__desc {
@@ -390,10 +390,10 @@ const overwritten = computed(
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.1em;
   color: var(--text-3);
 }
@@ -409,10 +409,10 @@ const overwritten = computed(
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 8.5px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
 }
 .vers__src.is-snap {
@@ -430,7 +430,7 @@ const overwritten = computed(
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 .vers__meta {
@@ -444,7 +444,7 @@ const overwritten = computed(
   height: 24px;
   padding: 0 6px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   font-size: 10.5px;
   color: var(--text-2);

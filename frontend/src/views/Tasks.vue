@@ -613,12 +613,11 @@ async function handle_reply(): Promise<void> {
  * 详情不是"弹窗里的时间线"，而是一张展开的剖面图：
  * 顶部标题 + 状态章，下面是一格一项的字段栏（像图纸标题栏），
  * 再往下是步骤链 —— 编号圆 + 说明 + 工具 + 状态章。
+ *
+ * 它只渲染在右侧抽屉里，外框/圆角/底色由抽屉给，这里不再画第二层框。
  */
 .detail {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
+  background: transparent;
 }
 
 .detail__head {
@@ -627,13 +626,13 @@ async function handle_reply(): Promise<void> {
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px 12px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 .detail__title {
   margin: 0;
   font-family: var(--font-latin);
   font-size: var(--fs-lg);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.005em;
   color: var(--text);
   line-height: 1.3;
@@ -663,7 +662,7 @@ async function handle_reply(): Promise<void> {
   flex: none;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -674,7 +673,7 @@ async function handle_reply(): Promise<void> {
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 
@@ -690,7 +689,7 @@ async function handle_reply(): Promise<void> {
   margin-bottom: 6px;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -703,13 +702,16 @@ async function handle_reply(): Promise<void> {
 }
 .detail__bar {
   height: 6px;
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
   overflow: hidden;
 }
 .detail__bar i {
   display: block;
   height: 100%;
+  border-radius: var(--radius-xs);
   background: var(--accent);
+  /* 剖面线：叠在饱和主色上的白色细线，双主题都成立（--hatch 是淡蓝，铺在蓝底上会看不见） */
   background-image: repeating-linear-gradient(
     45deg,
     rgba(255, 255, 255, 0.3) 0 1px,
@@ -788,7 +790,7 @@ async function handle_reply(): Promise<void> {
   padding-bottom: 7px;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -830,7 +832,7 @@ async function handle_reply(): Promise<void> {
 .step__tool {
   padding: 0 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9.5px;
   letter-spacing: 0.04em;
   color: var(--accent-text);
@@ -855,13 +857,14 @@ async function handle_reply(): Promise<void> {
   margin: 0 16px 12px;
   padding: 9px 12px;
   border-left: 2px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--accent-tint);
 }
 .detail__result-label {
   display: block;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--accent-text);
@@ -896,7 +899,7 @@ async function handle_reply(): Promise<void> {
  * 右侧是一枚状态章。行与行之间只有一条发丝线，没有外框 —— 像一页清单。
  */
 .ledger {
-  border-top: 2px solid var(--text);
+  border-top: 1px solid var(--border-strong);
   min-height: 120px;
 }
 
@@ -939,14 +942,14 @@ async function handle_reply(): Promise<void> {
 }
 .rec-row__title {
   font-size: var(--fs-md);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rec-row.is-active .rec-row__title {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .rec-row__meta {
   display: flex;
@@ -966,7 +969,7 @@ async function handle_reply(): Promise<void> {
 .rec-row__mode {
   padding: 0 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9.5px;
   letter-spacing: 0.1em;
   color: var(--text-3);
@@ -986,21 +989,22 @@ async function handle_reply(): Promise<void> {
   flex: none;
 }
 
-/* 操作区：默认半透明，悬停整行时完全显现（降低噪音） */
+/* 操作区：默认半透明，悬停或键盘落入整行时完全显现（降低噪音） */
 .rec-row__acts {
   display: flex;
   align-items: center;
   gap: 3px;
-  opacity: 0.42;
+  opacity: 0.6;
   transition: opacity var(--dur-mid) var(--ease-out);
 }
 .rec-row:hover .rec-row__acts,
-.rec-row.is-active .rec-row__acts {
+.rec-row.is-active .rec-row__acts,
+.rec-row:focus-within .rec-row__acts {
   opacity: 1;
 }
 .rec-row__act {
   padding: 4px 9px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-3);
@@ -1052,7 +1056,7 @@ async function handle_reply(): Promise<void> {
 .ledger__empty-title {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .ledger__empty-desc {
@@ -1071,8 +1075,10 @@ async function handle_reply(): Promise<void> {
   z-index: 700;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  border-left: 1px solid var(--border);
+  border-top-left-radius: var(--radius-xl);
+  border-bottom-left-radius: var(--radius-xl);
   box-shadow: var(--shadow-lg);
 }
 
@@ -1097,12 +1103,12 @@ async function handle_reply(): Promise<void> {
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 .drawer__label {
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -1118,7 +1124,7 @@ async function handle_reply(): Promise<void> {
   display: grid;
   place-items: center;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   color: var(--text-3);
   font-size: 12px;
   line-height: 1;
@@ -1138,13 +1144,6 @@ async function handle_reply(): Promise<void> {
   padding: 12px;
 }
 
-/* 抽屉里的详情不再自带外框（外框由抽屉提供） */
-.drawer .detail {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
 /* 抽屉窄，字段栏从 4 列改 2 列，否则「开始」这种长值会被截断 */
 .drawer .detail__fields {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1154,11 +1153,16 @@ async function handle_reply(): Promise<void> {
 }
 
 /* 抽屉滑入 */
-.drawer-enter-active,
+/* 抽屉是"被推到位"的，不是弹出来的：过阻尼、零回弹，退出比进入快 */
+.drawer-enter-active {
+  transition:
+    transform 280ms var(--ease-over),
+    opacity 200ms var(--ease-over);
+}
 .drawer-leave-active {
   transition:
-    transform 220ms var(--ease-out),
-    opacity 220ms var(--ease-out);
+    transform 200ms var(--ease-over),
+    opacity 160ms var(--ease-over);
 }
 .drawer-enter-from,
 .drawer-leave-to {

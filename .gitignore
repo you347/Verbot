@@ -83,3 +83,5 @@ backend-java/output/
 logs/
 # Playwright CLI 临时快照与截图（本地验证产物，不入库）
 .playwright-cli/
+# UI 验证用一次性脚本与临时凭据散件（本地验证产物，不入库）
+.tmp-ui-verify/

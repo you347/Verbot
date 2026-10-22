@@ -879,8 +879,11 @@ onBeforeUnmount(() => {
           readonly
           placeholder="识别结果将逐字显示在此处"
         />
-        <!-- 流式模式下的「当前句」实时预览（asr_partial 累积） -->
-        <p v-if="partial_text" class="voice__hint">当前句：{{ partial_text }}</p>
+        <!-- 流式模式下的「当前句」实时预览（asr_partial 累积）：
+             最后 8 个字是"还在落定"的尾巴，糊着；前面的已经认全了。 -->
+        <p v-if="partial_text" class="voice__hint">
+          当前句：{{ partial_text.slice(0, -8) }}<span class="tail-settling">{{ partial_text.slice(-8) }}</span>
+        </p>
 
         <el-divider />
 
@@ -987,7 +990,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   margin-left: 12px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--state-color, #64748b);
   vertical-align: middle;
 }
@@ -1020,7 +1023,7 @@ onBeforeUnmount(() => {
 .voice__section-title {
   margin: 0 0 var(--verbot-space-md);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1065,7 +1068,7 @@ onBeforeUnmount(() => {
   width: 240px;
   height: 56px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
   user-select: none;
 }
@@ -1170,7 +1173,7 @@ onBeforeUnmount(() => {
 
 .voice__agent-name {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .voice__agent-msg {
@@ -1198,7 +1201,7 @@ onBeforeUnmount(() => {
 }
 
 .voice__notice-title {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   flex: 0 0 auto;
 }
 

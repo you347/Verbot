@@ -77,10 +77,10 @@ watch(
   gap: 5px;
   padding: 2px 7px;
   border: 1.5px solid currentColor;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   line-height: 1.5;

@@ -149,20 +149,22 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   max-width: 92vw;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  border-left: 1px solid var(--border);
+  border-top-left-radius: var(--radius-xl);
+  border-bottom-left-radius: var(--radius-xl);
   box-shadow: var(--shadow-lg);
 }
 
-/* 头部：2px 主线收口 */
+/* 头部：发丝收口（2px 墨线版退役） */
 .np__head {
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px 10px;
-  border-bottom: 2px solid var(--text);
+  padding: var(--sp-3) 14px 10px;
+  border-bottom: 1px solid var(--border);
 }
 .np__title {
   display: flex;
@@ -170,15 +172,15 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   gap: 7px;
   font-family: var(--font-latin);
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .np__count {
   padding: 0 5px;
   border: 1px solid var(--st-error);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--st-error);
 }
 .np__acts {
@@ -189,7 +191,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
 .np__act {
   padding: 3px 8px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--text-3);
   transition:
@@ -206,7 +208,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   color: var(--text-3);
   font-size: 15px;
   line-height: 1;
@@ -259,10 +261,10 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
   height: 18px;
   margin-top: 1px;
   border: 1px solid currentColor;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
@@ -284,7 +286,7 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
 }
 .np-row__title {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
   overflow: hidden;
   white-space: nowrap;

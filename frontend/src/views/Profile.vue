@@ -516,7 +516,7 @@ async function handle_save_settings(): Promise<void> {
   margin: 0;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -557,7 +557,7 @@ async function handle_save_settings(): Promise<void> {
   flex: none;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -570,7 +570,7 @@ async function handle_save_settings(): Promise<void> {
 .pfield b {
   text-align: right;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
   overflow: hidden;
   white-space: nowrap;
@@ -588,7 +588,7 @@ async function handle_save_settings(): Promise<void> {
   flex: none;
   padding: 2px 7px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--accent-text);
   transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
@@ -612,7 +612,7 @@ async function handle_save_settings(): Promise<void> {
   border: 1px solid var(--border-strong);
   background: transparent;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   transition:
     background var(--dur-mid) var(--ease-out),
@@ -632,7 +632,7 @@ async function handle_save_settings(): Promise<void> {
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-contrast);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .pbtn--primary:hover {
   background: var(--accent-hover);
@@ -689,10 +689,10 @@ async function handle_save_settings(): Promise<void> {
 .keycard__status {
   padding: 1px 6px;
   border: 1px solid currentColor;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
@@ -707,7 +707,7 @@ async function handle_save_settings(): Promise<void> {
 }
 .keycard__name {
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow: hidden;
   white-space: nowrap;
@@ -723,7 +723,7 @@ async function handle_save_settings(): Promise<void> {
 .keycard__tag {
   padding: 1px 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9.5px;
   letter-spacing: 0.04em;
   color: var(--text-3);
@@ -755,7 +755,7 @@ async function handle_save_settings(): Promise<void> {
 .pempty__title {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .pempty__desc {
@@ -804,7 +804,7 @@ async function handle_save_settings(): Promise<void> {
 }
 .srow__title {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 .srow__desc {
@@ -817,7 +817,7 @@ async function handle_save_settings(): Promise<void> {
   width: 36px;
   height: 20px;
   flex: none;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface-3);
   position: relative;
@@ -834,7 +834,7 @@ async function handle_save_settings(): Promise<void> {
   width: 14px;
   height: 14px;
   background: var(--text);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   transition: transform var(--dur-mid) var(--ease-out), background var(--dur-mid) var(--ease-out);
 }
 .sw.on i {
@@ -854,14 +854,14 @@ async function handle_save_settings(): Promise<void> {
   height: 4px;
   appearance: none;
   background: var(--surface-3);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   outline: none;
 }
 .vol__track::-webkit-slider-thumb {
   appearance: none;
   width: 12px;
   height: 12px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--accent);
   cursor: pointer;
 }
@@ -884,7 +884,7 @@ async function handle_save_settings(): Promise<void> {
   gap: 5px;
   padding: 3px 8px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--text-3);
   cursor: pointer;
@@ -900,7 +900,7 @@ async function handle_save_settings(): Promise<void> {
   width: 12px;
   height: 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   margin: 0;
   flex: none;
   background: var(--surface);
@@ -926,7 +926,7 @@ async function handle_save_settings(): Promise<void> {
   height: 26px;
   padding: 0 11px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--text-3);
   background: transparent;
@@ -936,7 +936,7 @@ async function handle_save_settings(): Promise<void> {
   background: var(--accent-tint);
   border-color: var(--border-accent);
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 /* ============ 弹窗内行 ============ */

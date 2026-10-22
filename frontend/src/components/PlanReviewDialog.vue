@@ -102,7 +102,7 @@ const total = computed(() => plan.value?.steps.length ?? 0)
 .ph__title {
   font-family: var(--font-latin);
   font-size: var(--fs-lg);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .ph__no {
@@ -114,18 +114,18 @@ const total = computed(() => plan.value?.steps.length ?? 0)
 .intro {
   margin: 0 0 10px;
   font-size: var(--fs-sm);
-  line-height: 1.6;
+  line-height: var(--lh-base);
   color: var(--text-2);
 }
 .intro b {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
 /* ---------- 计划表 ---------- */
 .plan {
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
   background: var(--surface);
   overflow: hidden;
 }
@@ -138,7 +138,7 @@ const total = computed(() => plan.value?.steps.length ?? 0)
   border-bottom: 1px solid var(--border);
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -177,7 +177,7 @@ const total = computed(() => plan.value?.steps.length ?? 0)
 .step__tool {
   padding: 0 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9.5px;
   letter-spacing: 0.04em;
   color: var(--accent-text);
@@ -192,22 +192,6 @@ const total = computed(() => plan.value?.steps.length ?? 0)
   padding: 14px 12px;
   font-size: 11px;
   color: var(--text-3);
-}
-
-/* 编号圆：与任务详情的步骤链同一套 */
-.callout {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 50%;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--text-3);
-  flex: none;
 }
 
 .note {

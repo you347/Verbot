@@ -1,11 +1,11 @@
 /**
- * 全局基础样式与页面骨架（工程制图世界）
+ * 全局基础样式与页面骨架（高指定制世界 v2）
  *
  * 约定：设计令牌唯一来源为 theme.css，本文件只做布局与 Element Plus 对齐。
- * 关键决定：
- *   - 页面底铺极淡的图纸方格（8px / 40px），让内容像画在纸上而不是飘在黑里；
- *   - 页头用 2px 主线收口（制图的"标题栏分隔线"），不是 1px 灰线；
- *   - 所有控件取消胶囊圆角，改为 3px 直角 —— 胶囊属于上一个视觉世界。
+ * 关键决定（对齐《高定UI前端开发规范 v1.0》）：
+ *   - 区块分隔靠 1%–3% 背景色差 + 分层阴影，页头收口从 2px 墨线降为发丝线；
+ *   - 圆角体系 6–24px，外层 ≥ 内层（按钮 6 / 输入 8 / 下拉 12 / 弹窗 16）；
+ *   - 暗色字重走 --fw-* 补偿变量，不允许写死 600/700。
  */
 
 * {
@@ -44,18 +44,15 @@ a {
   min-height: 100%;
 }
 
-/* 图纸方格：铺在页面底上，透明度极低，只在余光里存在 */
+/* 图纸方格：铺在页面底上，透明度极低，只在余光里存在。
+   双主题的疏密差异收在 --grid-bg / --grid-size 里，这里只负责铺。 */
 .verbot-page::before {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image:
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
-  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+  background-image: var(--grid-bg);
+  background-size: var(--grid-size);
 }
 
 .verbot-page > * {
@@ -68,16 +65,16 @@ a {
   justify-content: space-between;
   gap: var(--sp-4);
   flex-wrap: wrap;
-  padding-bottom: 11px;
-  border-bottom: var(--line-main) solid var(--text);
+  padding-bottom: var(--sp-3);
+  border-bottom: var(--line-hair) solid var(--border-strong);
 }
 
-/* 页标题：Barlow 600，字距微收；不用渐变（渐变会显得廉价） */
+/* 页标题：字重走补偿变量，clamp 平滑 */
 .verbot-page__title {
   margin: 0;
   font-family: var(--font-latin);
   font-size: var(--fs-xl);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   line-height: 1.2;
   color: var(--text);
@@ -99,20 +96,21 @@ a {
   gap: var(--sp-2);
 }
 
-/* ---------- 卡片：平面 + 发丝边 ---------- */
+/* ---------- 卡片：无边框，色差 + 三层阴影 ---------- */
 .verbot-card {
   position: relative;
   background: var(--surface);
-  border: var(--line-hair) solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px;
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: var(--sp-4);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    box-shadow 300ms var(--ease-out),
+    transform 300ms var(--ease-out);
 }
 
 .verbot-card:hover {
-  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card-hover);
 }
 
 /* ---------- 空态 ---------- */
@@ -123,11 +121,12 @@ a {
   font-size: var(--fs-sm);
 }
 
-/* ---------- 表格：图纸式（细线格，表头全大写） ---------- */
+/* ---------- 表格：外层圆角 ≥ 单元格，表头全大写 ---------- */
 .verbot-page .el-table {
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
   overflow: hidden;
-  border: var(--line-hair) solid var(--border);
+  border: none;
+  box-shadow: var(--shadow-card);
   background: var(--surface);
   font-family: var(--font-ui);
 }
@@ -135,7 +134,7 @@ a {
   background: var(--surface-2);
   font-family: var(--font-cond);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -152,7 +151,7 @@ a {
   font-size: var(--fs-sm);
 }
 
-/* ---------- Element Plus 控件：直角，不用胶囊 ---------- */
+/* ---------- Element Plus 控件：6px 按钮 / 8px 输入，禁胶囊 ---------- */
 .verbot-page .el-button,
 .verbot-page .el-tag,
 .verbot-page .el-select__wrapper,
@@ -160,18 +159,16 @@ a {
 .verbot-page .el-textarea__inner {
   border-radius: var(--radius-sm);
 }
-.verbot-page .el-button {
-  font-weight: 500;
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-.verbot-page .el-button:active {
-  transform: translateY(1px) scale(0.985);
+.verbot-page .el-select__wrapper,
+.verbot-page .el-input__wrapper,
+.verbot-page .el-textarea__inner {
+  border-radius: var(--radius-md);
 }
 
 .verbot-todo {
   display: inline-block;
   padding: 1px 6px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--accent-tint);
   color: var(--accent-text);
   font-family: var(--font-mono);
@@ -187,35 +184,35 @@ a {
 
 /* 滚动条样式统一在 theme.css 的「浏览器表面」段，此处不再重复定义 */
 
-/* ============ Element Plus：制图风格覆盖 ============ */
+/* ============ Element Plus：高指定制覆盖 ============ */
 /*
- * 目标：让 EP 控件（筛选、分页、标签、弹窗）看起来和自制元件是同一套语言 ——
- * 直角、发丝边、等宽数值、聚焦 3px 方环。
+ * 目标：EP 控件与自制元件同一语言 —— 聚焦咬合环（禁 outline）、
+ * 下拉 12px / 弹窗 16px 圆角、分层阴影。
  */
 
-/* ---------- 输入 / 选择 ---------- */
+/* ---------- 输入 / 选择：聚焦咬合感 ---------- */
 .verbot-page .el-input__wrapper,
 .verbot-page .el-select__wrapper,
 .verbot-page .el-textarea__inner {
-  border-radius: var(--radius-sm);
   background: var(--surface);
-  box-shadow: 0 0 0 1px var(--border) inset;
+  box-shadow: 0 0 0 1px var(--border-strong) inset;
   min-height: 32px;
-  padding: 0 10px;
+  padding: 0 var(--sp-3);
   transition:
-    box-shadow var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    box-shadow 200ms ease,
+    background 200ms ease;
 }
 .verbot-page .el-input__wrapper:hover,
 .verbot-page .el-select__wrapper:hover {
-  box-shadow: 0 0 0 1px var(--border-strong) inset;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent) inset;
 }
 .verbot-page .el-input__wrapper.is-focus,
 .verbot-page .el-select__wrapper.is-focused,
 .verbot-page .el-textarea__inner:focus {
+  background: var(--surface-elevated);
   box-shadow:
-    0 0 0 1px var(--accent) inset,
-    0 0 0 3px var(--ring);
+    0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .verbot-page .el-input__inner,
 .verbot-page .el-select__placeholder {
@@ -226,11 +223,11 @@ a {
   color: var(--text-3);
 }
 
-/* 下拉面板：细线 + 直角 */
+/* 下拉面板：12px 圆角 + 分层阴影 */
 .el-select-dropdown,
 .el-popper.is-light {
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  border: none;
   background: var(--surface-elevated);
   box-shadow: var(--shadow-lg);
 }
@@ -242,7 +239,7 @@ a {
 }
 .el-select-dropdown__item.is-selected {
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .el-select-dropdown__item.is-hovering {
   background: var(--surface-2);
@@ -251,10 +248,10 @@ a {
 /* ---------- 按钮 ---------- */
 .verbot-page .el-button {
   height: 32px;
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   border: 1px solid var(--border-strong);
   background: transparent;
   color: var(--text-2);
@@ -262,7 +259,9 @@ a {
     background var(--dur-mid) var(--ease-out),
     border-color var(--dur-mid) var(--ease-out),
     color var(--dur-mid) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+    box-shadow var(--dur-fast) var(--ease-out),
+    /* 按钮是"确认"动作：欠阻尼微回弹，和拖拽的过阻尼相反 */
+    transform 160ms var(--ease-spring);
 }
 .verbot-page .el-button:hover {
   background: var(--surface-2);
@@ -270,13 +269,14 @@ a {
   color: var(--text);
 }
 .verbot-page .el-button:active {
-  transform: translateY(1px) scale(0.985);
+  transform: translateY(1px);
+  box-shadow: var(--shadow-sm);
 }
 .verbot-page .el-button--primary {
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-contrast);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .verbot-page .el-button--primary:hover {
   background: var(--accent-hover);
@@ -311,7 +311,7 @@ a {
 .verbot-page .el-pagination .btn-next {
   min-width: 26px;
   height: 26px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-3);
@@ -333,7 +333,7 @@ a {
   background: var(--accent-tint);
   border-color: var(--border-accent);
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .verbot-page .el-pagination__sizes .el-select__wrapper {
   min-height: 26px;
@@ -343,7 +343,7 @@ a {
 
 /* ---------- 标签 ---------- */
 .verbot-page .el-tag {
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.06em;
@@ -366,9 +366,10 @@ a {
 
 /* ---------- 提示条 ---------- */
 .verbot-page .el-alert {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: none;
+  box-shadow: var(--shadow-sm);
+  padding: 9px var(--sp-3);
   background: var(--surface);
 }
 .verbot-page .el-alert--error {
@@ -384,36 +385,36 @@ a {
   color: var(--text-3);
 }
 
-/* ---------- 弹窗 ---------- */
+/* ---------- 弹窗：16px 圆角 + 深分层阴影，头部收口降为发丝线 ---------- */
 .el-dialog {
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border-radius: var(--radius-xl);
+  border: none;
+  background: var(--surface-elevated);
   box-shadow: var(--shadow-lg);
   padding: 0;
 }
 .el-dialog__header {
-  padding: 13px 18px 11px;
+  padding: var(--sp-4) var(--sp-5) var(--sp-3);
   margin: 0;
-  border-bottom: 2px solid var(--text);
+  border-bottom: var(--line-hair) solid var(--border);
 }
 .el-dialog__title {
   font-family: var(--font-latin);
   font-size: var(--fs-lg);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .el-dialog__body {
-  padding: 16px 18px;
+  padding: var(--sp-4) var(--sp-5);
   color: var(--text);
 }
 .el-dialog__footer {
-  padding: 0 18px 16px;
+  padding: 0 var(--sp-5) var(--sp-4);
 }
 .el-form-item__label {
   font-family: var(--font-cond);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -421,10 +422,10 @@ a {
 
 /* ---------- 消息提示 ---------- */
 .el-message {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  border: none;
   background: var(--surface-elevated);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-lg);
 }
 .el-message__content {
   font-size: var(--fs-sm);

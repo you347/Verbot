@@ -152,7 +152,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   width: 34px;
   height: 34px;
   flex-shrink: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface-2);
   color: var(--text);
@@ -160,7 +160,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   align-items: center;
   justify-content: center;
   font-family: var(--font-cond);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   font-size: 12.5px;
   letter-spacing: 0.04em;
 }
@@ -172,7 +172,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 
 .agent-card__name {
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -197,7 +197,7 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 }
 .agent-card__cur-title {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 .agent-card__cur-desc {
