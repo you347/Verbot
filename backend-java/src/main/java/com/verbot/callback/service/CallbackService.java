@@ -6,6 +6,7 @@ import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
+import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
@@ -41,6 +42,14 @@ public interface CallbackService {
      * @param request 强类型请求体 {@link CallbackTaskStepRequest}
      */
     void callbackTaskStep(Long taskId, CallbackTaskStepRequest request);
+
+    /**
+     * 回调任务计划（plan 模式）：把已生成的计划步骤写入 {@code tasks.plan_steps}。
+     *
+     * <p>单独一个入口而不是复用 status：计划只写一次，状态会反复更新，
+     * 混在一起会让幂等与并发都变复杂。</p>
+     */
+    void callbackTaskPlan(Long taskId, CallbackTaskPlanRequest request);
 
     /** 回调对话日志（{@code POST /api/v1/callback/conversations}），写入表 {@code conversation_logs}。 */
     void callbackConversation(CallbackConversationRequest request);

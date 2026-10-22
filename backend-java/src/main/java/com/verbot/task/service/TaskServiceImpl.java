@@ -20,11 +20,13 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.task.dto.Attachment;
 import com.verbot.task.dto.StepTag;
+import com.verbot.task.dto.TaskPlanStep;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.SubtaskSpec;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
+import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
@@ -123,6 +125,13 @@ public class TaskServiceImpl implements TaskService {
 
     private final ApiKeyMapper apiKeyMapper;
 
+    /**
+     * 计划确认时转发给 Python 的文本。
+     * Python 的 {@code submit_user_input} 当前把任何回复都视为"确认"，
+     * 这里仍写一句明确的话，便于日志与后续区分「确认 / 修改计划」。
+     */
+    private static final String CONFIRM_MESSAGE = "确认执行计划";
+
     private final PythonInternalClient pythonInternalClient;
 
     private final AesUtils aesUtils;
@@ -205,7 +214,9 @@ public class TaskServiceImpl implements TaskService {
     PageResult<TaskListItem> list(long userId, int page, int size, Long agentId, String status) {
         int p = normalizePage(page);
         int s = normalizeSize(size);
-        LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery().eq(Task::getUserId, userId);
+        LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery()
+                .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0);
         if (agentId != null) {
             wrapper.eq(Task::getAgentId, agentId);
         }
@@ -213,7 +224,8 @@ public class TaskServiceImpl implements TaskService {
             wrapper.eq(Task::getStatus, status);
         }
         long total = taskMapper.selectCount(wrapper);
-        wrapper.orderByDesc(Task::getCreatedAt);
+        // 置顶优先，其次按创建时间倒序
+        wrapper.orderByDesc(Task::getPinned).orderByDesc(Task::getCreatedAt);
         List<TaskListItem> records = taskMapper.selectList(wrapper.last(buildLimitSql(p, s)))
                 .stream().map(this::toListItem).toList();
         return PageResult.of(records, total, p, s);
@@ -259,10 +271,33 @@ public class TaskServiceImpl implements TaskService {
         return new TaskActionData(taskId, STATUS_EXECUTING, "已下发执行指令");
     }
 
+    /**
+     * 计划确认 / 取消。
+     *
+     * <p><b>必须通知 Python</b>：plan 模式下编排图用 LangGraph {@code interrupt()} 真正挂起，
+     * 只改数据库状态不会让它继续跑 —— 任务会永远停在 executing 却没有任何进展。
+     * Python 侧的恢复通道是 {@code POST /api/v1/tasks/{task_id}/input}（12.5），
+     * 内部用 {@code Command(resume=...)} 在同一 thread 上续跑。</p>
+     *
+     * <p>取消时调用 stop 让 Python 丢掉挂起的上下文（幂等：404 视为已无上下文）。</p>
+     */
     @Transactional
     TaskActionData confirm(long userId, long taskId, TaskConfirmRequest request) {
         findOwnedTask(userId, taskId);
         boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
+
+        if (confirmed) {
+            // 先恢复图再落库：恢复失败时抛错、事务回滚，任务仍是 waiting_input，用户可重试
+            pythonInternalClient.submitTaskInput(taskId, new TaskInputPayload(CONFIRM_MESSAGE, "text"));
+        } else {
+            try {
+                pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+            } catch (RuntimeException ex) {
+                // 与 stop 一致：Python 可能已无运行上下文（重启后内存态丢失），按已取消处理
+                log.warn("取消计划时 Python 侧未找到运行上下文（task_id={}），按已取消处理", taskId, ex);
+            }
+        }
+
         String status = confirmed ? STATUS_EXECUTING : STATUS_CANCELLED;
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
@@ -275,7 +310,14 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     TaskStopData stop(long userId, long taskId) {
         findOwnedTask(userId, taskId);
-        pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+        try {
+            pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+        } catch (RuntimeException ex) {
+            // 停止是**幂等**操作：Python 侧可能已无该任务的运行上下文
+            // （如服务重启后内存态丢失 → 404），此时仍应把本地状态收口为 cancelled，
+            // 否则任务会永久卡在 executing。
+            log.warn("停止任务时 Python 侧未找到运行上下文（task_id={}），按已停止处理", taskId, ex);
+        }
         LocalDateTime now = LocalDateTime.now();
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
@@ -406,8 +448,9 @@ public class TaskServiceImpl implements TaskService {
         payload.setSubtasks(descriptors);
         payload.setAgentConfigs(new ArrayList<>(configByAgent.values()));
         payload.setReportStatus(request.getReportStatus() == null ? Boolean.TRUE : request.getReportStatus());
-        pythonInternalClient.runSupervisor(payload);
 
+        // 先置 executing 再下发：Python 侧已改为异步返回（立即 executing），
+        // 这里若后置更新，一旦下发异常父任务会停留在 created，造成「已派发却显示未开始」。
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, parent.getId())
                 .eq(Task::getUserId, userId)
@@ -415,8 +458,78 @@ public class TaskServiceImpl implements TaskService {
                 .set(Task::getStartedAt, parent.getStartedAt() != null ? parent.getStartedAt() : now)
                 .set(Task::getUpdatedAt, now));
 
+        try {
+            pythonInternalClient.runSupervisor(payload);
+        } catch (RuntimeException ex) {
+            // 下发失败：父任务回滚为 error，便于用户重试（子任务行保留，状态由回调/重试处理）
+            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                    .eq(Task::getId, parent.getId())
+                    .eq(Task::getUserId, userId)
+                    .set(Task::getStatus, STATUS_ERROR)
+                    .set(Task::getUpdatedAt, LocalDateTime.now()));
+            log.error("多 Agent 编排下发失败：parent_task_id={}", parent.getId(), ex);
+            throw ex;
+        }
+
         log.info("多 Agent 编排已下发：parent_task_id={} 子任务数={}", parent.getId(), items.size());
         return new TaskSuperviseData(parent.getId(), items, STATUS_EXECUTING);
+    }
+
+    // ---------------------------------------------------------------------
+    // 任务管理（侧边栏右键菜单，2026-10-17）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public TaskDetail updateTask(long taskId, TaskUpdateRequest request) {
+        return updateTask(requireLoginUserId(), taskId, request);
+    }
+
+    @Override
+    public void deleteTask(long taskId) {
+        deleteTask(requireLoginUserId(), taskId);
+    }
+
+    @Transactional
+    TaskDetail updateTask(long userId, long taskId, TaskUpdateRequest request) {
+        findOwnedTask(userId, taskId);
+
+        boolean changed = false;
+        var update = Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .set(Task::getUpdatedAt, LocalDateTime.now());
+
+        if (request.getTitle() != null) {
+            String title = request.getTitle().strip();
+            if (title.isEmpty()) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "任务标题不能为空");
+            }
+            if (title.length() > TITLE_MAX_LENGTH) {
+                title = title.substring(0, TITLE_MAX_LENGTH);
+            }
+            update.set(Task::getTitle, title);
+            changed = true;
+        }
+        if (request.getPinned() != null) {
+            update.set(Task::getPinned, request.getPinned() ? 1 : 0);
+            changed = true;
+        }
+        if (changed) {
+            taskMapper.update(null, update);
+        }
+        return buildDetail(userId, taskId);
+    }
+
+    /** 软删除：仅置标记，保留任务/步骤/对话数据以便追溯。 */
+    @Transactional
+    void deleteTask(long userId, long taskId) {
+        findOwnedTask(userId, taskId);
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .set(Task::getIsDeleted, 1)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        log.info("任务已软删除：task_id={} user_id={}", taskId, userId);
     }
 
     /** 解析并缓存子任务执行 Agent（校验归属；{@code agent_id} 为空抛参数错误）。 */
@@ -505,6 +618,7 @@ public class TaskServiceImpl implements TaskService {
         Task task = taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
                 .eq(Task::getId, taskId)
                 .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0)
                 .last("LIMIT 1"));
         if (task == null) {
             throw new BusinessException(ResultCode.NOT_FOUND);
@@ -569,10 +683,12 @@ public class TaskServiceImpl implements TaskService {
         detail.setResultSummary(task.getResultSummary());
         detail.setErrorMessage(task.getErrorMessage());
         detail.setRetryCount(task.getRetryCount());
+        detail.setPinned(task.getPinned());
         detail.setParentTaskId(task.getParentTaskId());
         detail.setStartedAt(task.getStartedAt());
         detail.setCompletedAt(task.getCompletedAt());
         detail.setSteps(loadSteps(taskId));
+        detail.setPlanSteps(parsePlanSteps(task.getPlanSteps()));
         return detail;
     }
 
@@ -619,6 +735,7 @@ public class TaskServiceImpl implements TaskService {
         item.setCommandMode(task.getCommandMode());
         item.setInputType(task.getInputType());
         item.setRetryCount(task.getRetryCount());
+        item.setPinned(task.getPinned() != null && task.getPinned() == 1);
         item.setStartedAt(task.getStartedAt());
         item.setCompletedAt(task.getCompletedAt());
         item.setCreatedAt(task.getCreatedAt());
@@ -655,6 +772,25 @@ public class TaskServiceImpl implements TaskService {
             return objectMapper.writeValueAsString(attachments);
         } catch (RuntimeException e) {
             throw new BusinessException(ResultCode.INTERNAL_ERROR, "附件序列化失败");
+        }
+    }
+
+    /**
+     * 解析已确认的计划步骤。
+     *
+     * <p>解析失败返回 null 而不是抛错：计划是"参考资料"，
+     * 坏掉的计划不该让整个任务详情打不开。</p>
+     */
+    private List<TaskPlanStep> parsePlanSteps(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            TaskPlanStep[] array = objectMapper.readValue(json, TaskPlanStep[].class);
+            return array.length == 0 ? null : List.of(array);
+        } catch (RuntimeException e) {
+            log.warn("任务计划步骤反序列化失败，按无计划处理");
+            return null;
         }
     }
 

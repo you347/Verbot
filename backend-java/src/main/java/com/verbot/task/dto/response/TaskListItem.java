@@ -21,6 +21,9 @@ public class TaskListItem {
 
     private Integer retryCount;
 
+    /** 是否置顶（侧边栏任务管理，2026-10-17） */
+    private Boolean pinned;
+
     private LocalDateTime startedAt;
 
     private LocalDateTime completedAt;
@@ -81,6 +84,14 @@ public class TaskListItem {
 
     public void setRetryCount(Integer retryCount) {
         this.retryCount = retryCount;
+    }
+
+    public Boolean getPinned() {
+        return pinned;
+    }
+
+    public void setPinned(Boolean pinned) {
+        this.pinned = pinned;
     }
 
     public LocalDateTime getStartedAt() {

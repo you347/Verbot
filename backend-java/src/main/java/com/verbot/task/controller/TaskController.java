@@ -6,6 +6,7 @@ import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
+import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
@@ -17,7 +18,9 @@ import com.verbot.task.service.TaskService;
 
 import jakarta.validation.Valid;
 
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -104,5 +107,29 @@ public class TaskController {
     public ApiResponse<TaskSuperviseData> supervise(@PathVariable("task_id") long taskId,
                                                     @Valid @RequestBody TaskSuperviseRequest request) {
         return ApiResponse.ok(taskService.supervise(taskId, request));
+    }
+
+    /**
+     * 更新任务（重命名 / 置顶）。两个字段均可选，只更新传入的字段。
+     *
+     * @param taskId  任务 ID
+     * @param request 待更新字段（title / pinned）
+     * @return 更新后的任务详情
+     */
+    @PatchMapping("/{task_id}")
+    public ApiResponse<TaskDetail> updateTask(@PathVariable("task_id") long taskId,
+                                              @RequestBody TaskUpdateRequest request) {
+        return ApiResponse.ok(taskService.updateTask(taskId, request));
+    }
+
+    /**
+     * 删除任务（**软删除**：置 {@code is_deleted=1}，数据保留可追溯）。
+     *
+     * @param taskId 任务 ID
+     */
+    @DeleteMapping("/{task_id}")
+    public ApiResponse<Void> deleteTask(@PathVariable("task_id") long taskId) {
+        taskService.deleteTask(taskId);
+        return ApiResponse.ok(null);
     }
 }

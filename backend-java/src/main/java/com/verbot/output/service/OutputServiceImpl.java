@@ -8,6 +8,7 @@ import com.verbot.common.api.PageResult;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.output.dto.request.OutputUpdateRequest;
+import com.verbot.output.dto.response.OutputContentData;
 import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputListItem;
@@ -21,7 +22,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * 产出服务实现。
@@ -41,13 +49,34 @@ public class OutputServiceImpl implements OutputService {
 
     private static final int MAX_PAGE_SIZE = 100;
 
+    /** 预览/对比允许的最大读取字节数：超过则截断并标记，避免一次拉爆浏览器。 */
+    private static final int MAX_CONTENT_BYTES = 512 * 1024;
+
+    /**
+     * 可读取内容的文本类扩展名白名单。
+     *
+     * <p>为什么用白名单而不是黑名单：产出可能包含任意文件，二进制按文本解码会得到乱码，
+     * 与其猜不如明确拒绝 —— 拒绝时前端走下载，用户仍拿得到文件。</p>
+     */
+    private static final Set<String> TEXT_TYPES = Set.of(
+            "txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "log",
+            "py", "js", "ts", "tsx", "jsx", "vue", "java", "kt", "go", "rs",
+            "c", "h", "cpp", "hpp", "cs", "rb", "php", "sh", "ps1", "bat",
+            "sql", "yaml", "yml", "toml", "ini", "conf", "properties",
+            "html", "htm", "css", "scss", "xml", "svg", "diff", "patch");
+
     private final OutputMapper outputMapper;
 
     private final ObjectMapper objectMapper;
 
-    public OutputServiceImpl(OutputMapper outputMapper, ObjectMapper objectMapper) {
+    private final OutputSnapshotStore snapshotStore;
+
+    public OutputServiceImpl(OutputMapper outputMapper,
+                             ObjectMapper objectMapper,
+                             OutputSnapshotStore snapshotStore) {
         this.outputMapper = outputMapper;
         this.objectMapper = objectMapper;
+        this.snapshotStore = snapshotStore;
     }
 
     @Override
@@ -113,9 +142,92 @@ public class OutputServiceImpl implements OutputService {
         return new OutputDeleteData(outputId, Boolean.TRUE);
     }
 
+    @Override
+    public OutputContentData readContent(long outputId) {
+        Output output = findOwnedOutput(requireLoginUserId(), outputId);
+
+        String type = normalizeType(output.getFileType(), output.getFileName());
+        if (!TEXT_TYPES.contains(type)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "该文件类型不支持文本预览：" + (type.isEmpty() ? "未知" : type));
+        }
+
+        String raw = output.getFilePath();
+        if (!StringUtils.hasText(raw)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出记录缺少文件路径");
+        }
+
+        /*
+         * 优先读登记时的快照：Agent 会就地改写同一路径，
+         * 直接读磁盘只能拿到"当前内容"，历史版本早已被覆盖。
+         */
+        boolean fromSnapshot = snapshotStore.exists(outputId);
+        Path path = fromSnapshot ? snapshotStore.pathOf(outputId) : Paths.get(raw);
+        // 只接受绝对路径：相对路径会随进程工作目录漂移，读到的可能不是同一份文件
+        if (!path.isAbsolute()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "产出文件路径不是绝对路径");
+        }
+        if (!Files.isRegularFile(path)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出文件已不在磁盘上：" + raw);
+        }
+
+        long size;
+        try {
+            size = Files.size(path);
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "无法读取产出文件大小");
+        }
+
+        boolean truncated = size > MAX_CONTENT_BYTES;
+        String content;
+        try {
+            byte[] bytes = Files.readAllBytes(path);
+            if (truncated) {
+                bytes = java.util.Arrays.copyOf(bytes, MAX_CONTENT_BYTES);
+            }
+            content = new String(bytes, StandardCharsets.UTF_8);
+            // UTF-8 解码遇到非法字节会得到替换符；去掉末尾可能被截断的半个字符
+            if (truncated && content.endsWith("\uFFFD")) {
+                content = content.substring(0, content.length() - 1);
+            }
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "读取产出文件失败");
+        }
+
+        return new OutputContentData(
+                output.getId(),
+                output.getFileName(),
+                type,
+                content,
+                size,
+                truncated,
+                fromSnapshot ? "snapshot" : "live");
+    }
+
     // ---------------------------------------------------------------------
     // 内部工具
     // ---------------------------------------------------------------------
+
+    /**
+     * 归一化扩展名：优先取库里的 file_type，缺失时退回文件名后缀。
+     * 统一小写并去掉可能的前导点。
+     */
+    private String normalizeType(String fileType, String fileName) {
+        String t = fileType == null ? "" : fileType.trim().toLowerCase(Locale.ROOT);
+        if (t.startsWith(".")) {
+            t = t.substring(1);
+        }
+        if (!t.isEmpty()) {
+            return t;
+        }
+        if (fileName == null) {
+            return "";
+        }
+        int dot = fileName.lastIndexOf('.');
+        return dot >= 0 && dot < fileName.length() - 1
+                ? fileName.substring(dot + 1).toLowerCase(Locale.ROOT)
+                : "";
+    }
 
     private long requireLoginUserId() {
         try {

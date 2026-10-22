@@ -37,6 +37,9 @@ public class Task {
 
     private String attachments;
 
+    /** 已确认的计划步骤（JSON 数组字符串；plan 模式生成，null 表示无计划）。 */
+    private String planSteps;
+
     private String status;
 
     private String resultSummary;
@@ -44,6 +47,12 @@ public class Task {
     private String errorMessage;
 
     private Integer retryCount;
+
+    /** 是否置顶：0-否 1-是（侧边栏任务管理，2026-10-17） */
+    private Integer pinned;
+
+    /** 软删除标记：0-正常 1-已删除（侧边栏任务管理，2026-10-17） */
+    private Integer isDeleted;
 
     private Long parentTaskId;
 
@@ -127,6 +136,14 @@ public class Task {
         this.attachments = attachments;
     }
 
+    public String getPlanSteps() {
+        return planSteps;
+    }
+
+    public void setPlanSteps(String planSteps) {
+        this.planSteps = planSteps;
+    }
+
     public String getStatus() {
         return status;
     }
@@ -157,6 +174,22 @@ public class Task {
 
     public void setRetryCount(Integer retryCount) {
         this.retryCount = retryCount;
+    }
+
+    public Integer getPinned() {
+        return pinned;
+    }
+
+    public void setPinned(Integer pinned) {
+        this.pinned = pinned;
+    }
+
+    public Integer getIsDeleted() {
+        return isDeleted;
+    }
+
+    public void setIsDeleted(Integer isDeleted) {
+        this.isDeleted = isDeleted;
     }
 
     public Long getParentTaskId() {

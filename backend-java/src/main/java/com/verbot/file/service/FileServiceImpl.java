@@ -2,6 +2,8 @@ package com.verbot.file.service;
 
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.file.dto.response.FileBrowseData;
+import com.verbot.file.dto.response.FileBrowseEntry;
 import com.verbot.file.dto.response.FileUploadData;
 import com.verbot.file.entity.UploadedFile;
 import com.verbot.file.mapper.UploadedFileMapper;
@@ -16,12 +18,18 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -42,6 +50,9 @@ public class FileServiceImpl implements FileService {
 
     /** 原始文件名入库上限（对齐 uploaded_files.original_name VARCHAR(255)）。 */
     private static final int MAX_NAME_LENGTH = 255;
+
+    /** 目录浏览单层返回上限（超出置 truncated，防大目录刷爆前端）。 */
+    private static final int BROWSE_MAX_ENTRIES = 500;
 
     private final UploadedFileMapper uploadedFileMapper;
 
@@ -144,6 +155,104 @@ public class FileServiceImpl implements FileService {
         data.setFileSize(entity.getFileSize());
         data.setMimeType(entity.getMimeType());
         return data;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 目录浏览（工作区路径选择器）                                        */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 浏览本地目录：**只返回子目录**，不返回文件列表与文件内容。
+     *
+     * <p>安全约束：</p>
+     * <ul>
+     *   <li>无权限/不存在的子目录**静默跳过**，不暴露其存在性；</li>
+     *   <li>单层最多 {@value #BROWSE_MAX_ENTRIES} 条，超出置 {@code truncated=true}；</li>
+     *   <li>隐藏目录（以 {@code .} 开头）不返回，避免刷屏与误选。</li>
+     * </ul>
+     */
+    @Override
+    public FileBrowseData browse(String path) {
+        // 显式校验登录态：该接口能列本机目录，必须确保调用者已登录
+        requireLoginUserId();
+
+        if (path == null || path.isBlank()) {
+            return listRoots();
+        }
+
+        Path dir;
+        try {
+            dir = Paths.get(path.trim()).toAbsolutePath().normalize();
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "路径非法");
+        }
+        if (!Files.exists(dir)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "路径不存在");
+        }
+        if (!Files.isDirectory(dir)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "路径不是目录");
+        }
+
+        List<FileBrowseEntry> entries = new ArrayList<>();
+        boolean truncated = false;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            List<Path> dirs = new ArrayList<>();
+            for (Path child : stream) {
+                try {
+                    if (!Files.isDirectory(child)) {
+                        continue;
+                    }
+                } catch (SecurityException ignored) {
+                    continue;
+                }
+                String name = child.getFileName() == null ? "" : child.getFileName().toString();
+                if (name.startsWith(".")) {
+                    continue;
+                }
+                dirs.add(child);
+            }
+            dirs.sort(Comparator.comparing(
+                    p -> p.getFileName() == null ? "" : p.getFileName().toString().toLowerCase(Locale.ROOT)));
+            for (Path child : dirs) {
+                if (entries.size() >= BROWSE_MAX_ENTRIES) {
+                    truncated = true;
+                    break;
+                }
+                String name = child.getFileName() == null ? "" : child.getFileName().toString();
+                entries.add(new FileBrowseEntry(name, child.toAbsolutePath().normalize().toString(), false));
+            }
+        } catch (IOException | SecurityException e) {
+            log.warn("浏览目录失败：path={} reason={}", path, e.getMessage());
+            throw new BusinessException(ResultCode.PARAM_INVALID, "目录不可访问");
+        }
+
+        Path parent = dir.getParent();
+        return new FileBrowseData(
+                dir.toString(),
+                parent == null ? null : parent.toString(),
+                entries,
+                truncated);
+    }
+
+    /** 根列表：Windows 返回就绪盘符；Unix 返回 {@code /}。 */
+    private FileBrowseData listRoots() {
+        List<FileBrowseEntry> entries = new ArrayList<>();
+        File[] roots = File.listRoots();
+        if (roots != null) {
+            for (File root : roots) {
+                if (!root.exists()) {
+                    continue;
+                }
+                String name = root.getPath();
+                // 去掉结尾分隔符，展示更干净（C:\ -> C:）
+                String display = name.length() > 1 && (name.endsWith("\\") || name.endsWith("/"))
+                        ? name.substring(0, name.length() - 1)
+                        : name;
+                entries.add(new FileBrowseEntry(display, root.getAbsolutePath(), true));
+            }
+        }
+        entries.sort(Comparator.comparing(FileBrowseEntry::getPath));
+        return new FileBrowseData("", null, entries, false);
     }
 
     private long requireLoginUserId() {

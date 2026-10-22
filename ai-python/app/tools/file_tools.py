@@ -264,12 +264,7 @@ async def file_write(
     workspace_path: Optional[str] = None,
     agent_id: Optional[int] = None,
 ) -> ToolResult:
-    """把文本写入 **产出目录 output/**（不得写 workspace），返回路径与字节数。
-
-    Args:
-        workspace_path: 仅为保持 handler 签名一致而接受，**在此被忽略**——
-            file_write 的根严格限定为 ``settings.sandbox_output_path``。
-    """
+    """把文本写入白名单路径（产出目录 output/ 或当前工作区），返回路径与字节数。"""
     start = time.perf_counter()
     assert_tool_invokable("file_write")
     enforce_rate_limit(agent_id)
@@ -277,10 +272,13 @@ async def file_write(
     if mode not in ("w", "a"):
         raise ApiError(ErrorCode.PARAM_INVALID, "mode 只支持 'w' 或 'a'", http_status=400)
 
-    # 先走通用白名单（fail-closed），再叠加"仅产出目录"的严格限定
-    resolved = resolve_safe_path(path, must_exist=False)
-    if not is_path_allowed(resolved, [settings.sandbox_output_path]):
-        logger.warning("file_write 拒绝写入产出目录之外的路径：%s", path)
+    # 通用白名单（含 workspace），再叠加"仅产出目录或工作区"的限定
+    resolved = resolve_safe_path(path, workspace_path=workspace_path, must_exist=False)
+    allowed_roots = [settings.sandbox_output_path]
+    if workspace_path:
+        allowed_roots.append(Path(workspace_path))
+    if not is_path_allowed(resolved, allowed_roots):
+        logger.warning("file_write 拒绝写入允许目录之外的路径：%s", path)
         raise PathNotAllowedError(str(path))
 
     assert_file_type_allowed(resolved, mode="write")

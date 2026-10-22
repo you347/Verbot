@@ -317,11 +317,27 @@ class TestFileWrite:
         assert Path(result.data["path"]).read_text(encoding="utf-8") == "hello output"
         assert result.data["size"] > 0
 
-    def test_write_to_workspace_rejected(self, tmp_path: Path, sandbox_output: Path) -> None:
+    def test_write_to_workspace_allowed(self, tmp_path: Path, sandbox_output: Path) -> None:
+        """契约变更（产品需要）：file_write 允许写入**当前工作区**。
+
+        早先的实现把写入根严格限定为 ``output/``，Agent 无法改用户自己的文件 ——
+        而"在真实工作区里干活"正是本产品的定位。现在白名单 = output/ + workspace_path。
+        对应地，越界写入仍必须拒绝（见下一个用例）。
+        """
         workspace = tmp_path / "ws"
         workspace.mkdir()
+        result = run(file_write(str(workspace / "x.txt"), "ok", workspace_path=str(workspace)))
+        assert result.ok is True
+        assert (workspace / "x.txt").read_text(encoding="utf-8") == "ok"
+
+    def test_write_to_workspace_without_context_rejected(
+        self, tmp_path: Path, sandbox_output: Path
+    ) -> None:
+        """未提供 workspace_path 时，工作区路径不在白名单内 —— 仍须拒绝。"""
+        workspace = tmp_path / "ws2"
+        workspace.mkdir()
         with pytest.raises(PathNotAllowedError):
-            run(file_write(str(workspace / "x.txt"), "nope", workspace_path=str(workspace)))
+            run(file_write(str(workspace / "x.txt"), "nope"))
 
     def test_write_outside_all_roots_rejected(self, tmp_path: Path, sandbox_output: Path) -> None:
         with pytest.raises(PathNotAllowedError):

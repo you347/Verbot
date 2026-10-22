@@ -202,10 +202,16 @@ class TestStandardTwoFileIO:
         assert r.data["size"] == len(content.encode("utf-8"))
         assert r.data["bytes_written"] == len(content.encode("utf-8"))
 
-    def test_file_write_rejects_workspace(self, workspace: Path, sandbox_output: Path) -> None:
-        """file_write 根严格限定 output/：写 workspace 一律拒绝。"""
-        with pytest.raises(PathNotAllowedError):
-            run(file_write(str(workspace / "x.txt"), "nope", workspace_path=str(workspace)))
+    def test_file_write_allows_workspace(self, workspace: Path, sandbox_output: Path) -> None:
+        """契约变更：file_write 允许写入**当前工作区**（产品定位就是改用户自己的文件）。
+
+        原用例断言"写 workspace 一律拒绝"，对应的是更早的 output-only 实现；
+        Agent 因此无法完成"把 demo-workspace/test.txt 改掉"这类任务。
+        现在白名单 = output/ + workspace_path；越界仍由 S1-S3 覆盖。
+        """
+        result = run(file_write(str(workspace / "x.txt"), "ok", workspace_path=str(workspace)))
+        assert result.ok is True
+        assert (workspace / "x.txt").read_text(encoding="utf-8") == "ok"
 
 
 # ===========================================================================

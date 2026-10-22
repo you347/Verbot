@@ -3,6 +3,8 @@ package com.verbot.task.dto.response;
 import com.verbot.task.dto.Attachment;
 
 import java.time.LocalDateTime;
+import com.verbot.task.dto.TaskPlanStep;
+
 import java.util.List;
 
 /**
@@ -34,6 +36,21 @@ public class TaskDetail {
 
     private Integer retryCount;
 
+    /** 是否置顶（侧边栏任务管理） */
+    private Boolean pinned;
+
+    public Boolean getPinned() {
+        return pinned;
+    }
+
+    public void setPinned(Integer pinned) {
+        this.pinned = pinned != null && pinned != 0;
+    }
+
+    public void setPinned(Boolean pinned) {
+        this.pinned = pinned;
+    }
+
     private Long parentTaskId;
 
     private LocalDateTime startedAt;
@@ -41,6 +58,9 @@ public class TaskDetail {
     private LocalDateTime completedAt;
 
     private List<TaskStepData> steps;
+
+    /** 已确认的计划步骤（plan 模式；null 表示无计划）。 */
+    private List<TaskPlanStep> planSteps;
 
     public Long getId() {
         return id;
@@ -168,5 +188,13 @@ public class TaskDetail {
 
     public void setSteps(List<TaskStepData> steps) {
         this.steps = steps;
+    }
+
+    public List<TaskPlanStep> getPlanSteps() {
+        return planSteps;
+    }
+
+    public void setPlanSteps(List<TaskPlanStep> planSteps) {
+        this.planSteps = planSteps;
     }
 }

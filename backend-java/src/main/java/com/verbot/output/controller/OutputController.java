@@ -3,6 +3,7 @@ package com.verbot.output.controller;
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.PageResult;
 import com.verbot.output.dto.request.OutputUpdateRequest;
+import com.verbot.output.dto.response.OutputContentData;
 import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputListItem;
@@ -57,6 +58,16 @@ public class OutputController {
     public ApiResponse<OutputDetail> update(@PathVariable("output_id") long outputId,
                                             @Valid @RequestBody OutputUpdateRequest request) {
         return ApiResponse.ok(outputService.update(outputId, request));
+    }
+
+    /**
+     * GET /api/v1/outputs/{output_id}/content —— 读取产出文件的文本内容。
+     *
+     * <p>供前端预览与"同名产出版本对比"使用。仅文本类扩展名；二进制返回 40001。</p>
+     */
+    @GetMapping("/{output_id}/content")
+    public ApiResponse<OutputContentData> getContent(@PathVariable("output_id") long outputId) {
+        return ApiResponse.ok(outputService.readContent(outputId));
     }
 
     /** DELETE /api/v1/outputs/{output_id} —— 软删除产出。 */

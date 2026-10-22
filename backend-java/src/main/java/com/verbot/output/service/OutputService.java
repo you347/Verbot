@@ -2,6 +2,7 @@ package com.verbot.output.service;
 
 import com.verbot.common.api.PageResult;
 import com.verbot.output.dto.request.OutputUpdateRequest;
+import com.verbot.output.dto.response.OutputContentData;
 import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputListItem;
@@ -30,4 +31,12 @@ public interface OutputService {
 
     /** 软删除产出（is_deleted=1）。 */
     OutputDeleteData delete(long outputId);
+
+    /**
+     * 读取产出文件的文本内容（用于预览与版本对比）。
+     *
+     * <p>只支持文本类扩展名；二进制类型抛 40001，由前端改走下载。
+     * 超过上限时截断并置 {@code truncated=true}，不静默返回半截却声称完整。</p>
+     */
+    OutputContentData readContent(long outputId);
 }

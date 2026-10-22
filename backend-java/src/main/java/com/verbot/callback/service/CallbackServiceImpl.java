@@ -8,6 +8,7 @@ import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
+import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
@@ -131,6 +132,9 @@ public class CallbackServiceImpl implements CallbackService {
 
     private final OutputMapper outputMapper;
 
+    /** 产出版本快照：登记时复制一份，供后续版本对比。 */
+    private final com.verbot.output.service.OutputSnapshotStore outputSnapshotStore;
+
     private final NotificationMapper notificationMapper;
 
     private final GlobalMemoryMapper globalMemoryMapper;
@@ -156,7 +160,8 @@ public class CallbackServiceImpl implements CallbackService {
                                WorkReportMapper workReportMapper,
                                LlmUsageMapper llmUsageMapper,
                                ObjectMapper objectMapper,
-                               JdbcTemplate jdbcTemplate) {
+                               JdbcTemplate jdbcTemplate,
+                               com.verbot.output.service.OutputSnapshotStore outputSnapshotStore) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.conversationLogMapper = conversationLogMapper;
@@ -168,11 +173,41 @@ public class CallbackServiceImpl implements CallbackService {
         this.llmUsageMapper = llmUsageMapper;
         this.objectMapper = objectMapper;
         this.jdbcTemplate = jdbcTemplate;
+        this.outputSnapshotStore = outputSnapshotStore;
     }
 
     // ---------------------------------------------------------------------
     // 1) 任务状态 -> tasks
     // ---------------------------------------------------------------------
+
+    @Override
+    public void callbackTaskPlan(Long taskId, CallbackTaskPlanRequest request) {
+        requireTaskId(taskId);
+        if (request == null || request.getSteps() == null) {
+            throw invalid("请求体不能为空");
+        }
+        requireTaskExists(taskId);
+        if (skipIfDuplicate(request.getRequestId(), "task_plan")) {
+            return;
+        }
+
+        // 空列表视为"没有计划"：存 null，前端据此不显示计划区
+        String json = null;
+        if (!request.getSteps().isEmpty()) {
+            try {
+                json = objectMapper.writeValueAsString(request.getSteps());
+            } catch (RuntimeException e) {
+                throw invalid("计划步骤序列化失败");
+            }
+        }
+
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .set(Task::getPlanSteps, json)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        log.info("回调落库任务计划：task_id={} steps={}", taskId, request.getSteps().size());
+        markProcessed(request.getRequestId(), "task_plan");
+    }
 
     @Override
     public void callbackTaskStatus(Long taskId, CallbackTaskStatusRequest request) {
@@ -359,6 +394,8 @@ public class CallbackServiceImpl implements CallbackService {
         output.setCreatedAt(now);
         output.setUpdatedAt(now);
         outputMapper.insert(output);
+        // 立刻快照：Agent 可能马上改写同一路径，晚一步就只剩"当前内容"了
+        outputSnapshotStore.save(output.getId(), request.getFilePath());
         log.info("回调落库 outputs: user_id={} file_name={}", request.getUserId(), request.getFileName());
         markProcessed(request.getRequestId(), "outputs");
     }

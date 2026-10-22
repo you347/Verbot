@@ -257,7 +257,17 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
     logger.info("节点 plan：task_id=%s 生成执行计划", task_id)
 
     # P1 简化：用 LLM 生成步骤列表（若 LLM 调用失败，降级为单步 goal）
-    plan_steps = await _generate_plan_steps(agent_config, input_text)
+    plan_steps = await _generate_plan_steps(
+        agent_config, input_text, state.get("workspace_path") or ""
+    )
+
+    # 落库：计划只在 WS 事件里出现一次，刷新页面就没了
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_plan(task_id, plan_steps)
+    except Exception as exc:  # noqa: BLE001 - 落库失败不阻断确认流程
+        logger.warning("计划落库失败（不阻断确认流程）：%s", type(exc).__name__)
 
     # 发 plan_review 事件
     await _emit_plan_review(state, plan_steps)
@@ -464,6 +474,7 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         agent_id=state["agent_id"],
         task_id=task_id,
         state=state,
+        plan_steps=list(state.get("plan_steps") or []),
     )
 
     # 推送 assistant 消息
@@ -813,6 +824,18 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
                 ctx.waiting_confirmation = True
                 ctx.confirmed_plan_steps = list(result.get("plan_steps") or [])
                 logger.info("任务已挂起等待用户确认（interrupt）：task_id=%s", ctx.task_id)
+                # 回调 Java 置 tasks.status = waiting_input：
+                # 此前只更新了 Agent 状态（Redis + WS），Java 侧任务仍停在 executing，
+                # 导致前端「进行中」分组永远挂着、输入条也不走「回复」分支。
+                try:
+                    from app.services.java_callback import get_java_callback_client
+
+                    await get_java_callback_client().report_task_status(
+                        task_id=ctx.task_id,
+                        status="waiting_input",
+                    )
+                except Exception:  # noqa: BLE001 - 回调失败不阻断挂起语义
+                    logger.warning("plan 挂起状态回调 Java 失败：task_id=%s", ctx.task_id)
             else:
                 # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
                 ctx.final_output = result.get("final_output") or ""
@@ -838,7 +861,11 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
 
 
 async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
-    """任务执行出错：置 Agent 状态为 error + 发 notification。"""
+    """任务执行出错：置 Agent 状态为 error + 发 notification + **回调 Java 置 task 为 error**。
+
+    注意最后一步不可省：`persist_node` 只在成功路径执行，异常时若不做状态回调，
+    Java 侧的 ``tasks.status`` 会永远停在 ``executing``（前端表现为「思考动画一直转」）。
+    """
     from app.core.state import set_agent_status
 
     try:
@@ -865,6 +892,20 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
         await get_connection_manager().send_to_user(ctx.user_id, event)
     except Exception:  # noqa: BLE001 - 错误处理中再出错也不能让任务卡死
         logger.exception("错误处理本身失败：task_id=%s", ctx.task_id)
+
+    # 任务状态回调：把 task 置 error，否则 tasks.status 会停留在 executing
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_status(
+            ctx.task_id,
+            status="error",
+            error_message=f"{type(exc).__name__}: {exc}"[:500],
+        )
+    except Exception as cb_exc:  # noqa: BLE001 - 回调失败不改变「已出错」事实
+        logger.warning(
+            "回调 task_status(error) 失败（task_id=%s）：%s", ctx.task_id, type(cb_exc).__name__
+        )
     finally:
         _running_tasks.pop(ctx.task_id, None)
 
@@ -1167,54 +1208,202 @@ def _estimate_total_steps(command_mode: CommandMode) -> int:
     return 3 if command_mode == "plan" else 2
 
 
+#: 规划失败时的降级步骤描述。刻意写成"没生成出来"而不是"直接执行用户请求" ——
+#: 后者看起来像一份合法计划，会把规划故障伪装成正常流程。
+PLAN_FALLBACK_DESC = "（未能生成分步计划，将直接执行）"
+
+
+def _build_plan_system_prompt(
+    agent_config: AgentConfig,
+    workspace_path: str,
+    tools: list[Any],
+) -> str:
+    """拼规划用的系统提示词。
+
+    <p><b>为什么不能直接用 agent_config.system_prompt</b>：那是"怎么回答用户"的人设，
+    不含"输出 JSON 计划"的约束。早先的写法是 ``agent_config.system_prompt or 规划指令``，
+    结果只要 Agent 配了人设，规划指令就被整段丢掉，模型回散文 → 解析失败 → 永远降级单步。
+    现在人设只作为**角色背景**，规划约束恒定存在，且放在最后（近因效应）。</p>
+    """
+    parts: list[str] = []
+
+    if agent_config.system_prompt or agent_config.role_description:
+        parts.append("【你的角色】")
+        if agent_config.name:
+            parts.append(f"名称：{agent_config.name}")
+        if agent_config.role_description:
+            parts.append(f"职能：{agent_config.role_description}")
+        if agent_config.system_prompt:
+            parts.append(agent_config.system_prompt.strip())
+        parts.append("")
+
+    if tools:
+        parts.append("【可用工具】")
+        for spec in tools:
+            parts.append(f"- {spec.code}：{spec.description}")
+        parts.append("")
+    else:
+        parts.append("【可用工具】无（本次未绑定任何工具，所有步骤的 tool 一律填 none）")
+        parts.append("")
+
+    if workspace_path:
+        parts.append("【当前工作区】")
+        parts.append(workspace_path)
+        parts.append("所有文件路径都在此目录下；步骤描述里可以直接引用具体文件名。")
+        parts.append("")
+
+    parts.append("【任务】")
+    parts.append("把用户的请求拆成 1-5 个**可执行**步骤。要求：")
+    parts.append("1. 每步是一个动作，不是一类目标（写「读取 test.txt」而不是「处理文件」）；")
+    parts.append("2. 步骤按实际执行顺序排列，后一步可以依赖前一步的结果；")
+    parts.append("3. tool 只能取上面【可用工具】里列出的代码；不需要工具时填 none；")
+    parts.append("4. 只做用户要求的事，不要臆造额外的清理/备份/汇报步骤。")
+    parts.append("")
+    parts.append("【输出格式】")
+    parts.append('只输出一个 JSON 数组，不要任何解释、不要 Markdown 代码块：')
+    parts.append('[{"order":1,"description":"读取 test.txt 当前内容","tool":"file_read"}]')
+
+    return "\n".join(parts)
+
+
+def _extract_plan_json(content: str) -> list[Any]:
+    """从模型输出里取出步骤数组。
+
+    <p>兼容三种常见形态：纯 JSON 数组、```json 围栏、以及 ``{"steps": [...]}`` 包装。
+    解析不出来时抛 ValueError，由调用方决定重试还是降级 —— 不在解析层做静默兜底。</p>
+    """
+    import json
+    import re
+
+    text = content.strip()
+
+    # 去掉 Markdown 代码围栏
+    fence = re.search(r"```(?:json)?\s*(.+?)```", text, re.DOTALL)
+    if fence:
+        text = fence.group(1).strip()
+
+    # 先按整体解析（可能是数组，也可能是 {"steps": [...]}）
+    try:
+        data = json.loads(text)
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            for key in ("steps", "plan", "plan_steps"):
+                value = data.get(key)
+                if isinstance(value, list):
+                    return value
+    except json.JSONDecodeError:
+        pass
+
+    # 退回"截取第一个数组"
+    match = re.search(r"\[.*\]", text, re.DOTALL)
+    if not match:
+        raise ValueError("模型输出中没有 JSON 数组")
+    return json.loads(match.group(0))
+
+
+def _normalize_plan_steps(
+    raw: list[Any],
+    allowed_tools: set[str],
+) -> list[dict[str, Any]]:
+    """把模型给的步骤规整成契约形状，并修正不合法的 tool。
+
+    <p>模型常把 tool 写成中文名或大写；这里统一小写匹配，匹配不上就退回 none ——
+    宁可少一个工具标注，也不要让前端显示一个实际不存在的工具。</p>
+    """
+    steps: list[dict[str, Any]] = []
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            continue
+        description = str(item.get("description") or "").strip()
+        if not description:
+            continue
+        tool = str(item.get("tool") or "none").strip().lower()
+        if tool and tool != "none" and tool not in allowed_tools:
+            tool = "none"
+        steps.append({
+            "order": i,
+            "description": description,
+            "tool": tool or "none",
+        })
+    return steps
+
+
 async def _generate_plan_steps(
     agent_config: AgentConfig,
     input_text: str,
+    workspace_path: str = "",
 ) -> list[dict[str, Any]]:
     """用 LLM 生成执行计划步骤列表。
 
-    P1 简化：单次 LLM 调用，要求返回 JSON 数组。
-    失败时降级为单步 goal（直接 execute）。
-    TODO(P1 后期)：用 ``reasoning`` 档模型 + Tool Catalog 做真实规划。
+    <p>流程：组装提示词 → 调用 reasoning 档模型 → 解析 JSON → 规整。
+    解析失败时**重试一次**（追加"只返回 JSON"的强约束）；仍失败才降级，
+    且降级步骤的文案明确说明"未生成分步计划"，不伪装成正常计划。</p>
     """
+    import logging
+
+    logger_ = logging.getLogger(__name__)
+
     try:
         from app.core.llm import build_chat_model
+        from app.tools.registry import get_tool_registry
         from langchain_core.messages import HumanMessage, SystemMessage
+    except Exception as exc:  # noqa: BLE001 - 依赖缺失时降级
+        logger_.warning("规划依赖不可用，降级：%s", type(exc).__name__)
+        return [{"order": 1, "description": PLAN_FALLBACK_DESC, "tool": "none"}]
 
+    # 只把 Agent 真正绑定的、当前阶段可用的工具交给规划器
+    try:
+        registry = get_tool_registry()
+        specs = _select_enabled_skill_specs(agent_config, registry)
+    except Exception:  # noqa: BLE001 - 工具目录异常不应阻断规划
+        specs = []
+    allowed_tools = {spec.code for spec in specs}
+
+    system_prompt = _build_plan_system_prompt(agent_config, workspace_path, specs)
+    user_prompt = f"用户输入：{input_text}"
+
+    try:
         model = build_chat_model("reasoning", temperature=0.2)
-        system_prompt = (
-            agent_config.system_prompt
-            or "你是一个任务规划助手。根据用户输入，生成 1-5 个执行步骤。"
-            "每步含 description（步骤描述）和 tool（工具名，从 file_search/file_read/file_write/web_search/web_scrape/system_monitor 中选，无工具用 none）。"
-            '返回 JSON 数组，如 [{"order":1,"description":"搜索文件","tool":"file_search"}]。'
-            "只返回 JSON 数组，不要其他文本。"
-        )
-        messages = [
+    except Exception as exc:  # noqa: BLE001
+        logger_.warning("规划模型不可用，降级：%s", type(exc).__name__)
+        return [{"order": 1, "description": PLAN_FALLBACK_DESC, "tool": "none"}]
+
+    attempts = [
+        [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
+        [
             SystemMessage(content=system_prompt),
-            HumanMessage(content=f"用户输入：{input_text}"),
-        ]
-        result = await model.ainvoke(messages)
-        content = result.content if hasattr(result, "content") else str(result)
-        # 解析 JSON 数组
-        import json
-        import re
-        # 兼容 LLM 输出可能包裹 ```json ... ``` 的情况
-        match = re.search(r"\[.*\]", content, re.DOTALL)
-        if not match:
-            raise ValueError("LLM 输出未找到 JSON 数组")
-        steps = json.loads(match.group(0))
-        # 校验字段
-        normalized = []
-        for i, step in enumerate(steps, 1):
-            normalized.append({
-                "order": int(step.get("order", i)),
-                "description": str(step.get("description", "")),
-                "tool": str(step.get("tool", "none")),
-            })
-        return normalized or [{"order": 1, "description": "直接执行用户请求", "tool": "none"}]
-    except Exception as exc:  # noqa: BLE001 - 规划失败降级为单步
-        logger.warning("生成计划失败，降级为单步 goal：%s", type(exc).__name__)
-        return [{"order": 1, "description": "直接执行用户请求", "tool": "none"}]
+            HumanMessage(content=user_prompt),
+            HumanMessage(
+                content="上一次输出不是合法 JSON。现在只输出 JSON 数组本身，"
+                        "不要解释、不要 Markdown 围栏、不要前后缀文字。"
+            ),
+        ],
+    ]
+
+    last_error: Optional[Exception] = None
+    for attempt, messages in enumerate(attempts, 1):
+        try:
+            result = await model.ainvoke(messages)
+            content = result.content if hasattr(result, "content") else str(result)
+            if not isinstance(content, str):
+                # 部分模型把内容拆成 [{type:text,text:...}] 片段
+                content = "".join(
+                    part.get("text", "") if isinstance(part, dict) else str(part)
+                    for part in content
+                )
+            raw = _extract_plan_json(content)
+            steps = _normalize_plan_steps(raw, allowed_tools)
+            if steps:
+                logger_.info("计划生成成功：%s 步（第 %s 次尝试）", len(steps), attempt)
+                return steps
+            last_error = ValueError("解析出的步骤为空")
+        except Exception as exc:  # noqa: BLE001 - 逐次尝试，最后一次仍失败才降级
+            last_error = exc
+            logger_.warning("计划生成第 %s 次尝试失败：%s", attempt, type(exc).__name__)
+
+    logger_.warning("生成计划失败，降级为单步：%s", last_error)
+    return [{"order": 1, "description": PLAN_FALLBACK_DESC, "tool": "none"}]
 
 
 async def _call_llm_for_reply(
@@ -1225,6 +1414,7 @@ async def _call_llm_for_reply(
     agent_id: Optional[int] = None,
     task_id: Optional[int] = None,
     state: Optional[TaskGraphState] = None,
+    plan_steps: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """调 LLM 生成最终回复：**ReAct 工具循环**（P1 落地设计 §5.2 / §5.3）。
 
@@ -1256,8 +1446,38 @@ async def _call_llm_for_reply(
     bound_model = model.bind_tools(_build_tool_schemas(specs)) if specs else model
 
     messages: list[Any] = []
+    # 组装系统提示词：Agent 配置 + 工作区上下文
+    system_parts: list[str] = []
     if agent_config.system_prompt:
-        messages.append(SystemMessage(content=agent_config.system_prompt))
+        system_parts.append(agent_config.system_prompt)
+    if workspace_path:
+        system_parts.append(
+            f"\n\n【当前工作区】\n"
+            f"你已被授权访问以下工作目录，所有文件操作（读取、写入、搜索）"
+            f"都应在此目录下进行，无需再询问用户路径：\n"
+            f"{workspace_path}"
+        )
+    if plan_steps:
+        # 已确认的计划注入执行提示词：让 ReAct 循环按计划走，而不是重新自由发挥。
+        # 注意措辞是"按此顺序推进"而非"严格逐步执行"—— 计划是指导，不是脚本；
+        # 中途发现计划不可行时，允许调整并在最终回复里说明。
+        lines = ["\n\n【已确认的执行计划】"]
+        lines.append("用户已确认以下计划，请按此顺序推进：")
+        for i, step in enumerate(plan_steps, 1):
+            tool = step.get("tool") or "none"
+            suffix = "" if tool == "none" else f"（工具：{tool}）"
+            lines.append(f"{i}. {step.get('description', '')}{suffix}")
+        lines.append("如果某一步实际不可行，可以调整并说明原因，不要为了对齐计划而做无意义的事。")
+        system_parts.append("\n".join(lines))
+    if system_parts:
+        # ReAct 约束必须放在 system prompt 里，否则模型只描述不调用。
+        # "每次回复只能做一个动作"限制并行幻觉；"必须输出工具调用"把描述转为行动。
+        system_parts.insert(0, "【系统指令】")
+        system_parts.append(
+            "\n\n【注意】每次回复只能做一个动作。"
+            "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
+        )
+        messages.append(SystemMessage(content="\n".join(system_parts)))
     for msg in conversation_history:
         role = msg.get("role")
         if role == "user":

@@ -31,7 +31,7 @@ import hmac
 import logging
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Header, Path
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path
 
 from app.core import orchestrator
 from app.core.config import settings
@@ -202,25 +202,56 @@ async def submit_task_input(
 # ---------------------------------------------------------------------------
 
 
+async def _run_supervisor_background(payload: SupervisorTaskRequest) -> None:
+    """后台执行多 Agent 编排，异常只记日志（不冒泡到 HTTP 层）。
+
+    编排含多次 LLM 调用（各 worker 的 ReAct 循环 + 管理者汇总），耗时可能远超
+    Java 侧 30s 的 readTimeout；故必须与 HTTP 响应解耦，否则调用方必然超时。
+    子任务/父任务状态由 ``run_supervisor_task`` 内部回调 Java 更新。
+    """
+    try:
+        await orchestrator.run_supervisor_request(payload)
+    except Exception:  # noqa: BLE001 - 后台任务不得让异常逃逸
+        logger.exception("多 Agent 编排后台执行失败：parent_task_id=%s", payload.parent_task_id)
+
+
 @router.post(
     "/tasks/supervisor",
     response_model=InternalResponse,
     summary="多 Agent 编排：管理者汇总 + 子任务 worker（M1-E）",
 )
-async def run_supervisor(payload: SupervisorTaskRequest) -> InternalResponse:
+async def run_supervisor(
+    payload: SupervisorTaskRequest,
+    background_tasks: BackgroundTasks,
+) -> InternalResponse:
     """触发多 Agent 编排闭环（M1-H 阻塞 A）。
 
     Java 侧已依据子任务描述建好 ``tasks`` 行（``parent_task_id`` 非空，见阻塞 D），
     此处仅下发子任务 ``task_id`` 与各 Agent 配置；编排委托给
     ``orchestrator.run_supervisor_task``（调度器排程 → 参数化 worker 并行 → 管理者汇总）。
+
+    **异步语义**：立即返回 ``executing``，编排在后台跑；进度经 WS 与 Java 回调推送。
     """
     logger.info(
         "收到多 Agent 编排请求：parent_task_id=%s subtasks=%s",
         payload.parent_task_id,
         len(payload.subtasks),
     )
-    data = await orchestrator.run_supervisor_request(payload)
-    return InternalResponse(data=data)
+    background_tasks.add_task(_run_supervisor_background, payload)
+    return InternalResponse(
+        data={
+            "parent_task_id": payload.parent_task_id,
+            "subtasks": [
+                {
+                    "task_id": item.task_id,
+                    "agent_id": item.agent_id,
+                    "description": item.description,
+                }
+                for item in payload.subtasks
+            ],
+            "status": "executing",
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
