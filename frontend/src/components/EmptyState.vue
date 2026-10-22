@@ -1,0 +1,116 @@
+<script setup lang="ts">
+/**
+ * 统一空态：符号 + 标题 + 说明 + 可选操作按钮。
+ * 制图风格：不用插画，用几何符号（◇ ▤ ○ 等），保持和整体设计系统一致。
+ */
+interface Props {
+  /** 几何符号（默认 ◇） */
+  mark?: string
+  /** 主标题 */
+  title: string
+  /** 说明文案 */
+  desc?: string
+  /** 操作按钮文字（为空时不显示按钮） */
+  actionLabel?: string
+  /** 操作点击回调 */
+  onAction?: () => void
+  /** 尺寸：sm（紧凑，用于卡片内）/ md（默认，用于页面主体） */
+  size?: 'sm' | 'md'
+}
+
+withDefaults(defineProps<Props>(), {
+  mark: '◇',
+  desc: '',
+  actionLabel: '',
+  size: 'md'
+})
+</script>
+
+<template>
+  <div class="es" :class="`es--${size}`">
+    <span class="es__mark" aria-hidden="true">{{ mark }}</span>
+    <p class="es__title">{{ title }}</p>
+    <p v-if="desc" class="es__desc">{{ desc }}</p>
+    <button
+      v-if="actionLabel && onAction"
+      v-ripple
+      type="button"
+      class="es__act"
+      @click="onAction"
+    >
+      {{ actionLabel }}
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.es {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.es--md {
+  padding: 44px 16px;
+  gap: 6px;
+}
+.es--sm {
+  padding: 24px 12px;
+  gap: 4px;
+}
+
+.es__mark {
+  font-size: 22px;
+  color: var(--text-4);
+  line-height: 1;
+}
+.es--sm .es__mark {
+  font-size: 16px;
+}
+
+.es__title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.es--sm .es__title {
+  font-size: var(--fs-sm);
+}
+
+.es__desc {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+.es--sm .es__desc {
+  font-size: 10px;
+}
+
+.es__act {
+  margin-top: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  transition:
+    background var(--dur-mid) var(--ease-out),
+    border-color var(--dur-mid) var(--ease-out),
+    color var(--dur-mid) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.es__act:hover {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--text-3);
+}
+.es__act:active {
+  transform: translateY(1px) scale(0.985);
+}
+</style>

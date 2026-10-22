@@ -1,0 +1,234 @@
+/* ============================================================================
+ * 动效层：绘图机落笔
+ * ----------------------------------------------------------------------------
+ * 本世界的动效主张只有一句话：**内容是被画上去的，不是淡入的。**
+ *
+ * 技术制图的过程是先落笔再成形：一条发丝线从左到右划过纸面，被它划过的部分
+ * 才显出内容。所以本项目所有"新内容出现"都用 clip-path 从左向右揭开，
+ * 前面带一条 1px 的墨线 —— 而不是通用的 fade + translateY。
+ *
+ * 三层：
+ *   1. 落笔（plot-draw）：新内容进入。思考链步骤、消息、清单行。
+ *   2. 换图纸（sheet-swap）：主题切换。从按钮位置圆形揭开另一张纸。
+ *   3. 标尺（dimension）：滚动位置。顶部一条 2px 主色线按进度伸缩。
+ *
+ * 约束：
+ *   - 只用 clip-path / transform / opacity，不碰 width/height/top/left。
+ *   - 时长 200–320ms，退出比进入快。
+ *   - 每个动效都有 prefers-reduced-motion 路径：去掉位移与裁切，保留不透明度与颜色。
+ * ========================================================================== */
+
+/* ---------------------------------------------------------------- 落笔 */
+
+/**
+ * plot-draw：从左向右揭开。
+ * 用 inset(0 100% 0 0) → inset(0 0 0 0)，相当于一支笔把这块区域涂出来。
+ */
+@keyframes plot-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+    opacity: 0.35;
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+  }
+}
+
+/**
+ * plot-rule：落笔时那条墨线。
+ * 一条 1px 的线跟着揭开边缘扫过去，扫完即消失。
+ */
+@keyframes plot-rule {
+  0% {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+/** 落笔工具类：给任意块级元素加"被画出来"的进入方式 */
+.draw-in {
+  animation: plot-draw 260ms var(--ease-out) both;
+}
+
+/** 带墨线的落笔：需要元素自身 position: relative */
+.draw-in--inked {
+  position: relative;
+  animation: plot-draw 260ms var(--ease-out) both;
+}
+.draw-in--inked::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 100%;
+  transform-origin: left center;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  animation: plot-rule 300ms var(--ease-out) both;
+}
+
+/* ------------------------------------------------------------ 换图纸 */
+
+/**
+ * sheet-swap：圆形揭开。
+ * 由 JS 在按钮位置写入 --swap-x / --swap-y / --swap-r，再调用 document.startViewTransition。
+ * 新主题从点击点向外"揭开"，像把一张图纸换成另一张。
+ *
+ * 关键：old 层保持静止（不淡出），new 层用 clip-path 圆形扩张盖住它 ——
+ * 这样看到的是"另一张纸被铺上来"，而不是两层图交叉淡化。
+ */
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-new(root) {
+  animation: sheet-reveal 380ms var(--ease-out) both;
+  mix-blend-mode: normal;
+}
+@keyframes sheet-reveal {
+  from {
+    clip-path: circle(0 at var(--swap-x, 50%) var(--swap-y, 0%));
+  }
+  to {
+    clip-path: circle(var(--swap-r, 140vmax) at var(--swap-x, 50%) var(--swap-y, 0%));
+  }
+}
+
+/**
+ * 不支持 View Transitions 时的降级：整页 120ms 交叉淡化。
+ * 它比圆形揭开弱，但比瞬间闪白好 —— 而且不假装自己做不到的事。
+ */
+@supports not (view-transition-name: none) {
+  html.is-theme-swapping,
+  html.is-theme-swapping * {
+    transition:
+      background-color 160ms var(--ease-out),
+      border-color 160ms var(--ease-out),
+      color 160ms var(--ease-out) !important;
+  }
+}
+
+/* -------------------------------------------------------------- 标尺 */
+
+/**
+ * 滚动标尺：main 顶部一条 2px 主色线，按滚动进度伸缩。
+ * 这不是装饰 —— 长清单里它回答"我在哪"。
+ */
+.scroll-dimension {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 2px;
+  width: 100%;
+  transform: scaleX(var(--scroll-progress, 0));
+  transform-origin: left center;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-mid) var(--ease-out);
+  z-index: 3;
+}
+.scroll-dimension.is-active {
+  opacity: 0.85;
+}
+
+/* ------------------------------------------------------------ 十字准星 */
+
+/**
+ * 图纸准星：指针在方格纸上移动时，两缕极淡的主色线跟随，
+ * 右下角给一组等宽坐标读数。只在英雄区（空态）出现 —— 有内容时它是噪音。
+ */
+.xhair {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms var(--ease-out);
+  z-index: 1;
+}
+.xhair.is-on {
+  opacity: 1;
+}
+.xhair__v,
+.xhair__h {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.xhair__v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(calc(var(--xh-x, 0) * 1px));
+}
+.xhair__h {
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: translateY(calc(var(--xh-y, 0) * 1px));
+}
+.xhair__readout {
+  position: absolute;
+  left: calc(var(--xh-x, 0) * 1px + 12px);
+  top: calc(var(--xh-y, 0) * 1px + 10px);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+/* -------------------------------------------------- 数值落定（计数） */
+
+/**
+ * 数字变化时的"落定"：极短的纵向位移，只用于状态栏与标题栏的读数。
+ * 120ms，比落笔更快 —— 它只是确认，不是叙事。
+ */
+@keyframes numeral-settle {
+  from {
+    transform: translateY(-0.5em);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.numeral-settle {
+  display: inline-block;
+  animation: numeral-settle 140ms var(--ease-out) both;
+}
+
+/* ------------------------------------------------------ 减弱动效路径 */
+
+@media (prefers-reduced-motion: reduce) {
+  .draw-in,
+  .draw-in--inked {
+    animation: none;
+  }
+  .draw-in--inked::after {
+    display: none;
+  }
+  ::view-transition-new(root) {
+    animation: none;
+  }
+  .xhair {
+    display: none;
+  }
+  .numeral-settle {
+    animation: none;
+  }
+  /* 标尺保留 —— 它是信息，不是动效 */
+}

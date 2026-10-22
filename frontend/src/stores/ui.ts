@@ -30,6 +30,12 @@ export const useUiStore = defineStore('ui', () => {
   const drawer_agent_id = ref<string | null>(null)
   const message_open = ref(false)
   const user_menu_open = ref(false)
+  /** 命令面板（Ctrl/⌘+K） */
+  const palette_open = ref(false)
+  /** 通知中心弹层 */
+  const notification_open = ref(false)
+  /** 工作台输入条的预填文本（由技能页等页面写入，Dashboard 消费后清空） */
+  const composer_prefill = ref('')
   const user_menu_anchor = ref<UserMenuAnchor | null>(null)
 
   function applyTheme(next: Theme): void {
@@ -84,6 +90,32 @@ export const useUiStore = defineStore('ui', () => {
     user_menu_open.value = false
   }
 
+  /* ------------------------------ 命令面板 ------------------------------ */
+  function openPalette(): void {
+    // 面板与通知中心互斥，避免两层弹层叠在一起
+    notification_open.value = false
+    palette_open.value = true
+  }
+
+  function closePalette(): void {
+    palette_open.value = false
+  }
+
+  function togglePalette(): void {
+    if (palette_open.value) closePalette()
+    else openPalette()
+  }
+
+  /* ------------------------------ 通知中心 ------------------------------ */
+  function toggleNotification(): void {
+    palette_open.value = false
+    notification_open.value = !notification_open.value
+  }
+
+  function closeNotification(): void {
+    notification_open.value = false
+  }
+
   /** 弹层内联定位：触发元素在视口下半部时弹出到其上方，否则到其下方；水平对齐触发元素左缘 */
   function userMenuStyle(): Record<string, string> {
     const a = user_menu_anchor.value
@@ -122,6 +154,14 @@ export const useUiStore = defineStore('ui', () => {
     closeMessages,
     toggleUserMenu,
     closeUserMenu,
+    palette_open,
+    openPalette,
+    closePalette,
+    togglePalette,
+    notification_open,
+    toggleNotification,
+    closeNotification,
+    composer_prefill,
     userMenuStyle
   }
 })

@@ -50,3 +50,57 @@ export function format_time_hm(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return ''
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
 }
+
+/**
+ * ISO8601 -> 相对时间（列表右侧的「刚刚 / 3 分钟前 / 昨天 / 3 天前」）。
+ *
+ * 规则（与主流对话产品一致）：
+ *   <1 分钟 → 刚刚；<1 小时 → N 分钟前；当天 → N 小时前；
+ *   昨天 → 昨天；<7 天 → N 天前；同年 → M月D日；跨年 → YYYY年M月D日。
+ * 空值/非法值返回空串（不伪造时间）。
+ */
+export function format_relative_time(
+  value: string | null | undefined,
+  now: Date = new Date()
+): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+
+  const diff_ms = now.getTime() - date.getTime()
+  const diff_min = Math.floor(diff_ms / 60000)
+
+  if (diff_min < 1) return '刚刚'
+  if (diff_min < 60) return `${diff_min} 分钟前`
+
+  // 按「自然日」判断昨天，而不是按 24 小时
+  const start_of_today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const start_of_date = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate()
+  ).getTime()
+  const day_diff = Math.round((start_of_today - start_of_date) / 86400000)
+
+  if (day_diff === 0) return `${Math.floor(diff_min / 60)} 小时前`
+  if (day_diff === 1) return '昨天'
+  if (day_diff < 7) return `${day_diff} 天前`
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日`
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+}
+
+/**
+ * 任务标题清洗：去换行、压缩连续空白、去掉开头客套词，并按字符数截断（列表展示用）。
+ * 仅做展示层处理，不改写后端数据；清洗后若为空则回退原文。
+ */
+export function clean_title(value: string | null | undefined, max = 28): string {
+  if (!value) return ''
+  const raw = value.replace(/\s+/g, ' ').trim()
+  if (!raw) return ''
+  // 「请帮我看看…」→「看看…」：让列表更像任务名而不是对话原文
+  const stripped = raw.replace(/^(请|麻烦|帮我|帮忙)\s*/, '').trim()
+  const text = stripped || raw
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}

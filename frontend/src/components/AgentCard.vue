@@ -69,14 +69,25 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 </script>
 
 <template>
-  <button class="card agent-card" type="button" @click="emit('open', agent.id)">
+  <button
+    v-ripple
+    v-tilt="2"
+    class="card agent-card"
+    type="button"
+    @click="emit('open', agent.id)"
+  >
+    <!-- 图幅头：图号 + 状态章，像一张图纸的角标 -->
+    <div class="agent-card__strip">
+      <span class="agent-card__no mono">№ {{ String(agent.id).padStart(3, '0') }}</span>
+      <StatusBadge :status="status" />
+    </div>
+
     <div class="agent-card__head">
       <span class="agent-card__avatar mono">{{ avatar_text }}</span>
       <div class="agent-card__who">
         <div class="agent-card__name">{{ agent.name }}</div>
         <div class="agent-card__role">{{ agent.role_description || '—' }}</div>
       </div>
-      <StatusBadge :status="status" />
     </div>
 
     <div class="agent-card__current">
@@ -85,46 +96,73 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
     </div>
 
     <div class="agent-card__foot mono">
-      <span>API：{{ api_key_mask || '—' }}</span>
+      <span>API {{ api_key_mask || '—' }}</span>
       <span>{{ skill_text }} · 记忆 {{ agent.memory_enabled ? 'ON' : 'OFF' }}</span>
     </div>
   </button>
 </template>
 
 <style scoped>
+/*
+ * Agent 卡片 = 一张图幅：顶部角标（图号 + 状态章）、中段身份、下段当前任务、底部字段栏。
+ * 全部用发丝线分区，没有圆角块和投影。
+ */
 .agent-card {
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-sm);
   width: 100%;
-  padding: var(--verbot-space-md);
+  padding: 0;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  transition:
+    border-color var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out);
+}
+.agent-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
-.agent-card:hover {
-  border-color: var(--accent);
+/* 角标条 */
+.agent-card__strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.agent-card__no {
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: var(--text-3);
 }
 
 .agent-card__head {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
+  gap: 10px;
+  padding: 12px 11px 10px;
 }
 
+/* 头像：方形，制图世界里没有圆形头像 */
 .agent-card__avatar {
   width: 34px;
   height: 34px;
   flex-shrink: 0;
-  border-radius: var(--radius-sm);
-  background: var(--accent-tint);
-  color: var(--accent-text);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-weight: 600;
-  font-size: 12px;
+  font-family: var(--font-cond);
+  font-weight: 700;
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
 }
 
 .agent-card__who {
@@ -133,33 +171,16 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
 }
 
 .agent-card__name {
+  font-size: var(--fs-md);
   font-weight: 600;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .agent-card__role {
-  margin-top: 1px;
-  font-size: 12px;
-  color: var(--text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-card__current {
-  padding: 10px 12px;
-  background: var(--surface-2);
-  border-radius: var(--radius-sm);
-}
-
-.agent-card__cur-title {
-  font-size: 12.5px;
-}
-
-.agent-card__cur-desc {
-  margin-top: 4px;
+  margin-top: 2px;
   font-size: 11.5px;
   color: var(--text-3);
   overflow: hidden;
@@ -167,11 +188,37 @@ const skill_text = computed(() => (props.detail ? `${props.detail.skills.length}
   white-space: nowrap;
 }
 
+/* 当前任务：左侧 2px 引线，表示"这一条正在被标注" */
+.agent-card__current {
+  margin: 0 11px 10px;
+  padding: 7px 10px;
+  border-left: 2px solid var(--border-accent);
+  background: var(--accent-tint);
+}
+.agent-card__cur-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.agent-card__cur-desc {
+  margin-top: 3px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 底部字段栏 */
 .agent-card__foot {
   display: flex;
   justify-content: space-between;
-  gap: var(--verbot-space-sm);
-  font-size: 11px;
-  color: var(--text-3);
+  gap: 8px;
+  padding: 7px 11px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
 }
 </style>

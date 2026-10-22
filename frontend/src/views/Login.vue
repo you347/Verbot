@@ -514,11 +514,8 @@ onBeforeUnmount(() => {
 
     <header class="lp-nav">
       <span class="brand">
-        <span class="brand-mark">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3v18M3 12h18" opacity=".3" />
-            <path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z" />
-          </svg>
+        <span class="brand-mark" aria-hidden="true">
+          <span class="brand-mark__glyph" />
         </span>
         <span class="brand-name">Verbot<small>沃博特 Workspace</small></span>
       </span>
@@ -859,7 +856,7 @@ onBeforeUnmount(() => {
   min-height: 100vh;
   min-height: 100dvh;
   overflow-x: hidden;
-  font-family: "Plus Jakarta Sans", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-ui);
   background: var(--bg-3);
   color: var(--text);
   line-height: 1.6;
@@ -904,6 +901,8 @@ body.lp-cur-on .cur-dot, body.lp-cur-on .cur-ring { opacity: 1; }
 .brand { display: flex; align-items: center; gap: 11px; flex: none; }
 .brand-mark { width: 38px; height: 38px; border-radius: 13px; display: grid; place-items: center; flex: none; background: linear-gradient(140deg, var(--brand-400), var(--brand-600)); color: #fff; box-shadow: 0 14px 28px -12px var(--glow); }
 .brand-mark svg { width: 21px; height: 21px; }
+/* 真实品牌 mark：蓝底块内用 mask 填白，尺寸对齐原 SVG 占位 */
+.brand-mark__glyph { width: 22px; height: 22px; background: #fff; -webkit-mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat; mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat; }
 .brand-name { font-size: 17px; font-weight: 800; letter-spacing: -.4px; line-height: 1.15; color: var(--text); }
 .brand-name small { display: block; font-size: 9.5px; font-weight: 600; letter-spacing: 1.6px; color: var(--muted); text-transform: uppercase; }
 .nav-right { display: flex; align-items: center; gap: 10px; flex: none; }
@@ -1001,7 +1000,7 @@ body.lp-cur-on .cur-dot, body.lp-cur-on .cur-ring { opacity: 1; }
 @keyframes lpDrift3 { to { transform: translate3d(7vmax, -9vmax, 0) scale(1.16); } }
 
 /* ========================= 10 · 主布局 ========================= */
-.lp-main { position: relative; z-index: 1; min-height: calc(100dvh - 96px); display: grid; grid-template-columns: 1.02fr 1fr; }
+.lp-main { position: relative; z-index: 1; min-height: calc(100dvh - 63px); display: grid; grid-template-columns: 1.02fr 1fr; }
 .lp-brand { position: relative; overflow: hidden; padding: 56px clamp(36px, 5vw, 76px); color: #fff; display: flex; flex-direction: column; justify-content: space-between; background: linear-gradient(180deg, rgba(10, 36, 74, .32), rgba(10, 36, 74, .14)), url("/landscape.jpg") center/cover no-repeat; }
 .login-page[data-theme="dark"] .lp-brand { background: linear-gradient(180deg, rgba(4, 12, 28, .64), rgba(4, 12, 28, .4)), url("/landscape.jpg") center/cover no-repeat; }
 .lp-blob { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .42; pointer-events: none; }
@@ -1009,7 +1008,7 @@ body.lp-cur-on .cur-dot, body.lp-cur-on .cur-ring { opacity: 1; }
 .lp-blob.b { width: 440px; height: 440px; bottom: -180px; right: -150px; background: radial-gradient(circle, #38BDF8, transparent 65%); }
 .lp-brand .inner { position: relative; z-index: 2; display: flex; flex-direction: column; height: 100%; }
 .lp-brand h1 { font-size: clamp(26px, 2.8vw, 38px); font-weight: 800; letter-spacing: -1px; line-height: 1.25; color: #fff; text-shadow: 0 3px 24px rgba(8, 28, 60, .35); }
-.lp-brand h1 em { font-style: normal; font-weight: 800; background: linear-gradient(100deg, #FFFFFF, #BFD9FF); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lp-brand h1 em { font-style: normal; font-weight: 700; color: #8fdcf7; }
 .lp-brand p { color: rgba(255, 255, 255, .85); line-height: 1.8; font-size: 14.5px; margin-top: 14px; max-width: 420px; text-shadow: 0 2px 12px rgba(8, 28, 60, .35); }
 .lp-stories { display: flex; flex-direction: column; gap: 12px; margin-top: 32px; }
 .lp-story { display: flex; gap: 13px; align-items: flex-start; padding: 14px 16px; border-radius: 16px; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .22); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); transition: transform .5s var(--ease-out), background .5s var(--ease), border-color .5s var(--ease); }
@@ -1130,5 +1129,441 @@ body.lp-cur-on .cur-dot, body.lp-cur-on .cur-ring { opacity: 1; }
   .lp-card::before { animation: none; opacity: .4; }
   .lp-aurora .o { animation: none; }
   .lf-dot { animation: none; }
+}
+
+/* ========================= 17 · 工程制图重绘 ========================= */
+/*
+ * 登录页原本是「SKYLINE · 晴空蓝」：山景照片 + 玻璃拟态 + 渐变大字。
+ * 那是另一套视觉世界，与登录后的制图控制台不连戏。
+ * 本节只覆盖外观令牌与关键元件，不动任何模板结构与交互逻辑。
+ */
+.login-page {
+  --brand-300: #7fb3dd;
+  --brand-400: #4c8fc7;
+  --brand-500: #1b5fa8;
+  --brand-600: #14497f;
+  --sky-400: #4fc3e8;
+  --sky-500: #2e9fc4;
+  --lake-500: #38bdf8;
+  --acc-orange: #c8372d;
+  --acc-orange-deep: #a82a21;
+  --acc-green: #0f8a5f;
+  --acc-green-deep: #0b6e4b;
+  --peri: #8fb3d9;
+  --peri-deep: #5b87b5;
+  --bg: #f5f6f7;
+  --bg-2: #e9edf0;
+  --bg-3: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f7f9fa;
+  --surface-solid: #ffffff;
+  --stroke: rgba(16, 26, 38, 0.14);
+  --line: rgba(16, 26, 38, 0.12);
+  --line-2: rgba(16, 26, 38, 0.08);
+  --text: #10161d;
+  --text-2: #33414d;
+  --muted: #5c6874;
+  --muted-2: #8a95a1;
+  --glow: rgba(27, 95, 168, 0.18);
+  --shadow-lg: 0 18px 48px -30px rgba(16, 26, 38, 0.26);
+  --shadow-md: 0 8px 24px -16px rgba(16, 26, 38, 0.2);
+  --nav-bg: #ffffff;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --r-xs: 2px;
+  --r-sm: 3px;
+  --r-md: 5px;
+  --r-lg: 7px;
+  --r-xl: 9px;
+  --r-pill: 3px;
+  font-family: var(--font-ui);
+}
+.login-page[data-theme='dark'] {
+  --bg: #060b12;
+  --bg-2: #0e1721;
+  --bg-3: #0a1119;
+  --surface: #0a1119;
+  --surface-2: #0e1721;
+  --surface-solid: #0a1119;
+  --stroke: rgba(110, 175, 215, 0.18);
+  --line: rgba(110, 175, 215, 0.14);
+  --line-2: rgba(110, 175, 215, 0.09);
+  --text: #e6eff5;
+  --text-2: #b6c6d2;
+  --muted: #8b9dab;
+  --muted-2: #5f7383;
+  --brand-300: #8fdcf7;
+  --brand-400: #6fd6f5;
+  --brand-500: #4fc3e8;
+  --brand-600: #8fdcf7;
+  --glow: rgba(79, 195, 232, 0.2);
+  --shadow-lg: 0 18px 48px -30px rgba(0, 0, 0, 0.7);
+  --nav-bg: #0a1119;
+}
+
+/* 去掉极光球与噪点：制图世界没有弥散光 */
+.lp-aurora .o,
+.grain,
+.cursor-spot {
+  display: none !important;
+}
+
+/* 底图换成真正的图纸方格（8px 细格 / 40px 粗格） */
+.lp-aurora .lp-gridbg {
+  opacity: 1;
+  background-image:
+    linear-gradient(90deg, var(--line-2) 1px, transparent 1px),
+    linear-gradient(0deg, var(--line-2) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px),
+    linear-gradient(0deg, var(--line) 1px, transparent 1px);
+  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+/* 顶部导航：去掉悬浮胶囊，改成图纸的标题栏 */
+.lp-nav {
+  border-radius: var(--r-sm);
+  background: var(--nav-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--line);
+  border-bottom: 2px solid var(--text);
+  box-shadow: none;
+  top: 0;
+  margin-top: 0;
+  width: 100%;
+  max-width: none;
+}
+.brand-mark {
+  border-radius: var(--r-sm);
+  background: var(--brand-500);
+  box-shadow: none;
+}
+.brand-name {
+  font-family: var(--font-latin);
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.brand-name small {
+  font-family: var(--font-mono);
+  letter-spacing: 0.2em;
+}
+.icon-btn {
+  border-radius: var(--r-sm);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.icon-btn:hover {
+  transform: none;
+  border-color: var(--brand-500);
+}
+
+/* 左侧品牌区：从山景照片改为蓝图 */
+.lp-brand {
+  background: #0d2b4d;
+  color: #eaf4fb;
+  border-right: 1px solid rgba(110, 175, 215, 0.2);
+  background-image:
+    linear-gradient(90deg, rgba(110, 175, 215, 0.055) 1px, transparent 1px),
+    linear-gradient(0deg, rgba(110, 175, 215, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(110, 175, 215, 0.12) 1px, transparent 1px),
+    linear-gradient(0deg, rgba(110, 175, 215, 0.12) 1px, transparent 1px);
+  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+}
+.login-page[data-theme='dark'] .lp-brand {
+  background: #08131f;
+  background-image:
+    linear-gradient(90deg, rgba(110, 175, 215, 0.07) 1px, transparent 1px),
+    linear-gradient(0deg, rgba(110, 175, 215, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(110, 175, 215, 0.13) 1px, transparent 1px),
+    linear-gradient(0deg, rgba(110, 175, 215, 0.13) 1px, transparent 1px);
+  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+}
+.lp-blob {
+  display: none;
+}
+.lp-brand h1 {
+  font-family: var(--font-latin);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-shadow: none;
+  color: #fff;
+}
+.lp-brand h1 em {
+  background: none;
+  -webkit-text-fill-color: currentColor;
+  color: #8fdcf7;
+}
+.lp-brand p {
+  color: rgba(234, 244, 251, 0.76);
+  text-shadow: none;
+  font-size: 14px;
+}
+
+/* 三条卖点：从玻璃块改为带编号的制图条目 */
+.lp-stories {
+  gap: 0;
+  margin-top: 26px;
+  border-top: 1px solid rgba(110, 175, 215, 0.24);
+}
+.lp-story {
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid rgba(110, 175, 215, 0.24);
+  border-left: 2px solid transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 13px 12px 13px 14px;
+  transition: border-color 0.24s var(--ease-out), background 0.24s var(--ease-out);
+}
+.lp-story.is-on {
+  transform: none;
+  border-left-color: #4fc3e8;
+  background: rgba(79, 195, 232, 0.07);
+}
+.lp-story .ic {
+  border-radius: 50%;
+  background: transparent;
+  border: 1.3px solid rgba(143, 220, 247, 0.55);
+  color: #8fdcf7;
+  width: 28px;
+  height: 28px;
+}
+.lp-story b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.lp-story small {
+  font-size: 12.5px;
+  color: rgba(234, 244, 251, 0.66);
+}
+.lp-foot {
+  border-top-color: rgba(110, 175, 215, 0.24);
+  color: rgba(234, 244, 251, 0.5);
+}
+
+/* 右侧卡片：纸面 + 发丝边，去掉旋转光边 */
+.lp-card {
+  border-radius: var(--r-md);
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+  border-top: 2px solid var(--text);
+  padding: 28px;
+}
+.lp-card::before {
+  display: none;
+}
+#lpTitle {
+  font-family: var(--font-latin);
+  font-weight: 600;
+  font-size: 20px;
+  letter-spacing: 0;
+}
+#lpSub {
+  font-size: 13px;
+}
+
+/* 标签页：分段控件改成"下划线指示" */
+.lp-tabs {
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0;
+  gap: 0;
+  margin: 14px 0 18px;
+}
+.lp-tabs-ind {
+  top: auto;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  border-radius: 0;
+  background: var(--brand-500);
+  box-shadow: none;
+  width: calc(100% / 4);
+}
+.lp-tab {
+  border-radius: 0;
+  padding: 9px 0;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.lp-tab.on {
+  font-weight: 600;
+}
+.lp-methods {
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0;
+  gap: 0;
+}
+.lp-method {
+  border-radius: 0;
+  padding: 7px 0;
+  font-weight: 500;
+  position: relative;
+}
+.lp-method.on {
+  background: transparent;
+  box-shadow: none;
+  font-weight: 600;
+}
+.lp-method.on::after {
+  content: '';
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: -1px;
+  height: 2px;
+  background: var(--brand-500);
+}
+
+/* 输入框：直角、细线、聚焦加方框 */
+.fld input {
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+}
+.fld input:focus {
+  border-color: var(--brand-500);
+  box-shadow: 0 0 0 3px var(--glow);
+}
+.fld .ul {
+  display: none;
+}
+.fld .eye {
+  border-radius: var(--r-xs);
+}
+.chk .bx {
+  border-radius: var(--r-xs);
+}
+.lp-send {
+  border-radius: var(--r-xs);
+}
+
+/* 按钮：实底、直角、按下凹陷 */
+.btn,
+.auth-submit,
+.auth-soc button {
+  border-radius: var(--r-sm);
+}
+.btn-ghost {
+  background: transparent;
+  border: 1px solid var(--line);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.btn-ghost:hover {
+  border-color: var(--brand-500);
+  color: var(--brand-500);
+}
+.btn:active,
+.auth-submit:active,
+.auth-soc button:active {
+  transform: translateY(1px) scale(0.988);
+}
+/* 注意：`.login-page button` 的特异性是 0,1,1，高于 `.auth-submit` 的 0,1,0，
+   所以必须写成 `.login-page .auth-submit` 才能压过它 —— 否则主按钮背景会被重置成透明。 */
+.login-page .auth-submit {
+  background: var(--brand-500);
+  color: #fff;
+  box-shadow: none;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.login-page .auth-submit:hover {
+  filter: none;
+  background: var(--brand-600);
+  color: #fff;
+  box-shadow: 0 0 0 1px var(--brand-500), 0 6px 20px -10px var(--glow);
+}
+.login-page .auth-submit .lbl,
+.login-page .auth-submit .ck {
+  color: #fff;
+}
+.auth-soc button {
+  background: transparent;
+  border: 1px solid var(--line);
+}
+.auth-soc button:hover {
+  transform: none;
+  border-color: var(--brand-500);
+}
+.auth-div {
+  font-size: 10.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+/* 浮动状态卡：从玻璃改为纸面面板 */
+.lp-float {
+  border-radius: var(--r-md);
+  background: rgba(8, 24, 40, 0.72);
+  border: 1px solid rgba(110, 175, 215, 0.28);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+  animation: lpFloatIn 0.9s var(--ease-out) both;
+}
+.lp-float .lf-head {
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+}
+.agent-row {
+  border-radius: var(--r-xs);
+  border: 1px solid rgba(110, 175, 215, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+}
+.agent-row .av {
+  border-radius: var(--r-xs);
+  box-shadow: none;
+}
+.agent-row .pill {
+  border-radius: var(--r-xs);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.lp-float .agent-row .pill {
+  border: 1px solid currentColor;
+  background: transparent;
+}
+
+/* Toast：直角深底 */
+.lp-toast {
+  border-radius: var(--r-sm);
+  background: #0a1119;
+  border: 1px solid var(--brand-500);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 设备码：虚线框改成实线 */
+.lp-device-banner,
+.lp-device-code {
+  border-radius: var(--r-sm);
+}
+.lp-device-code {
+  border-style: solid;
+}
+
+/* 入场动画保持克制 */
+@keyframes lpFloatIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 </style>

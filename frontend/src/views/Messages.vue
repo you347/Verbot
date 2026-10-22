@@ -1,31 +1,72 @@
 <script setup lang="ts">
 /**
- * 本文件用途：消息中心（对话记录 + 实时消息气泡 + 未读通知）。
+ * 本文件用途：消息中心（统一收件箱：通知 + 各 Agent 会话）。
  * 依据契约：
  *   - scaffold_spec.md 第 9 节 Messages
  *   - contracts/openapi/java-api.yaml（第十节 notification / 第八节 conversation）
  *   - contracts/ws/events.md 5.3 / 5.4（实时消息与通知）
- * 主要责任：
- *   1. 展示通知列表并支持单条/全部已读；
- *   2. 展示指定 Agent 的对话记录，并接住 WebSocket 实时追加的气泡。
+ *
+ * 布局决定（2026-10-20 第二期 G）：
+ *   原来是「左通知 + 右对话」两个并排区块，两边各自滚动、互不相关。
+ *   改成「一个来源列表 + 一个消息流」：来源列表第一行是「通知」，其余是各 Agent 会话；
+ *   右侧始终只有一个流，读起来像收件箱而不是两个面板。
+ *
+ * 同时修掉一个旧问题：气泡背景原写死 #f2f5fb（浅色值），深色主题下不可读。
  */
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { useAgentStore } from '@/stores/agent'
+import EmptyState from '@/components/EmptyState.vue'
+import Skeleton from '@/components/Skeleton.vue'
 import { useTaskStore } from '@/stores/task'
 import { useNotificationStore } from '@/stores/notification'
+import { format_relative_time } from '@/utils/format'
+import type { NotificationItem } from '@/api/notification'
 
+const router = useRouter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
 const notification_store = useNotificationStore()
 
-/** 当前查看对话的 Agent */
-const selected_agent_id = ref<number | null>(null)
+/** 当前来源：'notifications' 或 Agent id */
+const source = ref<'notifications' | number>('notifications')
+const stream_loading = ref(false)
 
-const agent_options = computed(() =>
-  agent_store.agents.map((agent) => ({ label: agent.name, value: agent.id }))
-)
-/** 对话气泡列表（历史 + 实时追加） */
+const agent_options = computed(() => agent_store.agents)
+
 const messages = computed(() => task_store.messages)
+
+/** 通知类型 → 角标 */
+const TYPE_BADGE: Record<string, string> = {
+  agent_error: 'ERR',
+  task_done: 'DONE',
+  waiting_input: 'WAIT'
+}
+function type_badge(type: string): string {
+  return TYPE_BADGE[type] ?? 'INFO'
+}
+function type_tone(type: string): string {
+  if (type === 'agent_error') return 'is-error'
+  if (type === 'task_done') return 'is-done'
+  if (type === 'waiting_input') return 'is-waiting'
+  return 'is-idle'
+}
+
+/** 会话角色 → 显示名 */
+const ROLE_LABEL: Record<string, string> = {
+  user: '我',
+  assistant: 'Agent',
+  system: '系统',
+  tool: '工具'
+}
+function role_label(role: string): string {
+  return ROLE_LABEL[role] ?? role
+}
+
+const current_title = computed(() => {
+  if (source.value === 'notifications') return '通知'
+  return agent_options.value.find((a) => a.id === source.value)?.name ?? '会话'
+})
 
 onMounted(async () => {
   await Promise.all([
@@ -33,21 +74,24 @@ onMounted(async () => {
     notification_store.fetchUnreadCount().catch(() => undefined),
     agent_store.fetchAgents().catch(() => undefined)
   ])
-  if (agent_store.agents.length) {
-    selected_agent_id.value = agent_store.agents[0].id
-    await load_conversations()
-  }
 })
 
-async function load_conversations(): Promise<void> {
-  if (!selected_agent_id.value) return
-  await task_store
-    .fetchConversations(selected_agent_id.value)
-    .catch(() => undefined)
+async function select_source(next: 'notifications' | number): Promise<void> {
+  source.value = next
+  if (next === 'notifications') return
+  stream_loading.value = true
+  try {
+    await task_store.fetchConversations(next)
+  } catch {
+    // 统一错误提示（request 层已弹）
+  } finally {
+    stream_loading.value = false
+  }
 }
 
-async function handle_mark_read(id: number): Promise<void> {
-  await notification_store.markRead(id).catch(() => undefined)
+async function handle_mark_read(item: NotificationItem): Promise<void> {
+  if (item.is_read) return
+  await notification_store.markRead(item.id).catch(() => undefined)
 }
 
 async function handle_mark_all_read(): Promise<void> {
@@ -57,212 +101,474 @@ async function handle_mark_all_read(): Promise<void> {
 </script>
 
 <template>
-  <div class="verbot-page">
+  <div class="verbot-page inbox">
     <div class="verbot-page__header">
       <div>
-        <h2 class="verbot-page__title">消息中心</h2>
+        <h2 class="verbot-page__title">消息</h2>
         <p class="verbot-page__subtitle">
-          未读通知 {{ notification_store.unread_count }} 条；实时消息经 WebSocket 直接追加
+          通知 {{ notification_store.notifications.length }} 条 · 未读
+          {{ notification_store.unread_count }} 条 · 实时消息经 WebSocket 追加
         </p>
       </div>
       <div class="verbot-page__actions">
-        <el-button :disabled="!notification_store.hasUnread" @click="handle_mark_all_read">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          :disabled="!notification_store.hasUnread"
+          @click="handle_mark_all_read"
+        >
           全部已读
-        </el-button>
+        </button>
       </div>
     </div>
 
-    <div class="messages__body">
-      <!-- 通知列表 -->
-      <section class="verbot-card messages__notifications">
-        <h3 class="messages__section-title">系统通知</h3>
-        <div v-if="notification_store.notifications.length" class="messages__notice-list">
-          <div
+    <div class="inbox__body">
+      <!-- 来源列表 -->
+      <nav class="sources" aria-label="消息来源">
+        <button
+          type="button"
+          class="source"
+          :class="{ on: source === 'notifications' }"
+          @click="select_source('notifications')"
+        >
+          <span class="source__mark mono">N</span>
+          <span class="source__body">
+            <span class="source__title">通知</span>
+            <span class="source__sub mono">系统 / 任务事件</span>
+          </span>
+          <span v-if="notification_store.unread_count" class="source__badge mono">
+            {{ notification_store.unread_count > 99 ? '99+' : notification_store.unread_count }}
+          </span>
+        </button>
+
+        <div class="sources__head mono">Agent 会话</div>
+
+        <button
+          v-for="agent in agent_options"
+          :key="agent.id"
+          type="button"
+          class="source"
+          :class="{ on: source === agent.id }"
+          @click="select_source(agent.id)"
+        >
+          <span class="source__mark mono">{{ agent.name.slice(0, 1).toUpperCase() }}</span>
+          <span class="source__body">
+            <span class="source__title">{{ agent.name }}</span>
+            <span class="source__sub mono">{{ agent.role_description || '—' }}</span>
+          </span>
+        </button>
+
+        <div v-if="!agent_options.length" class="sources__empty mono">暂无 Agent</div>
+      </nav>
+
+      <!-- 消息流 -->
+      <section class="stream-wrap">
+        <header class="stream-bar">
+          <span class="stream-bar__title">{{ current_title }}</span>
+          <span class="stream-bar__meta mono">
+            <template v-if="source === 'notifications'">
+              {{ notification_store.notifications.length }} 条
+            </template>
+            <template v-else>{{ messages.length }} 条消息</template>
+          </span>
+        </header>
+
+        <!-- 通知流 -->
+        <div v-if="source === 'notifications'" class="stream">
+          <div v-if="!notification_store.notifications.length" class="stream__empty">
+            <span class="stream__empty-mark" aria-hidden="true">◇</span>
+            <p>暂无通知</p>
+            <span class="mono">任务完成、等待输入、Agent 报错时会出现在这里</span>
+          </div>
+
+          <button
             v-for="item in notification_store.notifications"
             :key="item.id"
-            class="messages__notice"
-            :class="{ 'messages__notice--unread': !item.is_read }"
+            type="button"
+            class="notice"
+            :class="{ 'is-unread': !item.is_read }"
+            @click="handle_mark_read(item)"
           >
-            <div class="messages__notice-head">
-              <span class="messages__notice-title">{{ item.title }}</span>
-              <el-tag size="small" effect="plain">{{ item.type }}</el-tag>
-            </div>
-            <p class="messages__notice-content">{{ item.content }}</p>
-            <div class="messages__notice-foot">
-              <span class="messages__notice-meta">
-                {{ item.created_at }}
+            <span class="notice__badge mono" :class="type_tone(item.type)">
+              {{ type_badge(item.type) }}
+            </span>
+            <span class="notice__body">
+              <span class="notice__title">{{ item.title }}</span>
+              <span class="notice__content">{{ item.content }}</span>
+              <span class="notice__meta mono">
+                {{ format_relative_time(item.created_at) }}
+                <template v-if="item.task_id">· 任务 № {{ item.task_id }}</template>
               </span>
-              <el-button
-                v-if="!item.is_read"
-                size="small"
-                text
-                type="primary"
-                @click="handle_mark_read(item.id)"
-              >
-                标记已读
-              </el-button>
-            </div>
-          </div>
-        </div>
-        <div v-else class="verbot-empty">暂无通知</div>
-      </section>
-
-      <!-- 对话记录 -->
-      <section class="verbot-card messages__conversation">
-        <div class="messages__conversation-head">
-          <h3 class="messages__section-title">对话记录</h3>
-          <el-select
-            v-model="selected_agent_id"
-            placeholder="选择 Agent"
-            style="width: 200px"
-            @change="load_conversations"
-          >
-            <el-option
-              v-for="option in agent_options"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
+            </span>
+            <i v-if="!item.is_read" class="notice__dot" aria-label="未读" />
+          </button>
         </div>
 
-        <div v-if="messages.length" class="messages__bubbles">
-          <div
+        <!-- 会话流 -->
+        <div v-else class="stream">
+          <Skeleton v-if="stream_loading" type="table" :rows="5" />
+          <EmptyState
+            v-else-if="!messages.length"
+            mark="◇"
+            title="该 Agent 还没有对话记录"
+            desc="去工作台给它派一个任务，消息会实时出现在这里"
+            action-label="去工作台"
+            :on-action="() => router.push('/dashboard')"
+          />
+          <template v-else>
+          <article
             v-for="(message, index) in messages"
             :key="message.id || `live-${index}`"
-            class="messages__bubble"
-            :class="`messages__bubble--${message.role}`"
+            class="msg"
+            :class="`is-${message.role}`"
           >
-            <div class="messages__bubble-meta">
-              {{ message.role }} · {{ message.created_at }}
+            <header class="msg__head">
+              <span class="msg__badge">{{ role_label(message.role) }}</span>
+              <span class="msg__time mono">{{ format_relative_time(message.created_at) }}</span>
+            </header>
+            <div class="msg__bubble">
+              <div class="msg__text">{{ message.content }}</div>
+              <div v-if="message.metadata?.tool_name" class="msg__tool mono">
+                工具 {{ message.metadata.tool_name }}
+              </div>
             </div>
-            <div class="messages__bubble-content">{{ message.content }}</div>
-            <div v-if="message.metadata?.tool_name" class="messages__bubble-tool">
-              工具：{{ message.metadata.tool_name }}
-            </div>
-          </div>
+          </article>
+          </template>
         </div>
-        <div v-else class="verbot-empty">选择 Agent 后加载历史对话；实时消息会自动追加在此处</div>
       </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.messages__body {
+/* 本页占满高度：左右各自滚动，而不是整页滚 */
+.verbot-page.inbox {
+  height: 100%;
+  min-height: 0;
+}
+
+.inbox__body {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 1.2fr;
-  gap: var(--verbot-space-lg);
+  grid-template-columns: 268px minmax(0, 1fr);
+  gap: 12px;
+}
+
+/* ---------------- 来源列表 ---------------- */
+.sources {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.sources__head {
+  padding: 10px 8px 5px;
+  font-family: var(--font-cond);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.sources__empty {
+  padding: 8px;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+
+.source {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  text-align: left;
+  border-left: 2px solid transparent;
+  border-radius: var(--radius-xs);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+.source:hover {
+  background: var(--surface-2);
+}
+.source.on {
+  background: var(--accent-tint);
+  border-left-color: var(--accent);
+}
+
+.source__mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-cond);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+.source.on .source__mark {
+  border-color: var(--border-accent);
+  color: var(--accent);
+}
+
+.source__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.source__title {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.source.on .source__title {
+  font-weight: 600;
+}
+.source__sub {
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.source__badge {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  background: var(--st-error);
+  color: #fff;
+  font-size: 9px;
+  line-height: 1;
+}
+
+/* ---------------- 消息流容器 ---------------- */
+.stream-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.stream-bar {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px 9px;
+  border-bottom: 2px solid var(--text);
+}
+.stream-bar__title {
+  font-family: var(--font-latin);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text);
+}
+.stream-bar__meta {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text-4);
+}
+
+.stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 14px;
+}
+
+/* ---------------- 通知条目 ---------------- */
+.notice {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 8px;
   align-items: start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  border-left: 2px solid transparent;
+  padding-left: 8px;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+.notice:hover {
+  background: var(--surface-2);
+}
+.notice.is-unread {
+  border-left-color: var(--accent);
 }
 
-.messages__section-title {
-  margin: 0 0 var(--verbot-space-md);
-  font-size: 15px;
-  font-weight: 600;
+.notice__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  margin-top: 1px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-cond);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+}
+.notice__badge.is-error {
+  color: var(--st-error);
+}
+.notice__badge.is-done {
+  color: var(--st-done);
+}
+.notice__badge.is-waiting {
+  color: var(--st-waiting);
 }
 
-.messages__notice-list {
+.notice__body {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-sm);
-  max-height: 62vh;
-  overflow-y: auto;
+  gap: 3px;
+}
+.notice__title {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+}
+.notice__content {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+.notice__meta {
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-4);
+}
+.notice__dot {
+  width: 5px;
+  height: 5px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
-.messages__notice {
-  border: 1px solid var(--verbot-color-border);
-  border-radius: var(--verbot-radius-sm);
-  padding: var(--verbot-space-sm) var(--verbot-space-md);
-  background: var(--verbot-color-surface);
-}
-
-.messages__notice--unread {
-  border-left: 3px solid var(--verbot-color-primary);
-}
-
-.messages__notice-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--verbot-space-sm);
-}
-
-.messages__notice-title {
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.messages__notice-content {
-  margin: var(--verbot-space-xs) 0;
-  font-size: 13px;
-  color: var(--verbot-color-text-secondary);
-}
-
-.messages__notice-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.messages__notice-meta {
-  font-size: 12px;
-  color: var(--verbot-color-text-secondary);
-}
-
-.messages__conversation-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--verbot-space-md);
-}
-
-.messages__bubbles {
+/* ---------------- 会话气泡 ---------------- */
+.msg {
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-md);
-  max-height: 62vh;
-  overflow-y: auto;
-  padding-right: var(--verbot-space-xs);
+  gap: 5px;
+  padding: 8px 0 8px 11px;
+  border-left: 2px solid var(--border);
+}
+.msg.is-user {
+  border-left-color: var(--accent);
+}
+.msg.is-tool {
+  border-left-style: dashed;
 }
 
-.messages__bubble {
-  border-radius: var(--verbot-radius-md);
-  padding: var(--verbot-space-sm) var(--verbot-space-md);
-  background: #f2f5fb;
-  max-width: 88%;
+.msg__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.msg__badge {
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-cond);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.msg.is-user .msg__badge {
+  border-color: var(--border-accent);
+  color: var(--accent-text);
+}
+.msg__time {
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-4);
 }
 
-.messages__bubble--user {
-  align-self: flex-end;
-  background: var(--verbot-color-primary-soft);
+.msg__bubble {
+  max-width: 78ch;
+  padding: 9px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
-
-.messages__bubble--tool {
-  background: #f6f7f9;
-  border: 1px dashed var(--verbot-color-border);
+.msg.is-user .msg__bubble {
+  background: var(--accent-tint);
+  border-color: var(--border-accent);
 }
-
-.messages__bubble-meta {
-  font-size: 11px;
-  color: var(--verbot-color-text-secondary);
-  margin-bottom: 2px;
-}
-
-.messages__bubble-content {
+.msg__text {
+  font-size: var(--fs-sm);
+  line-height: 1.62;
+  color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
 }
+.msg__tool {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--accent-text);
+}
 
-.messages__bubble-tool {
-  margin-top: var(--verbot-space-xs);
-  font-size: 12px;
-  color: var(--verbot-color-primary-dark);
+/* ---------------- 空态 ---------------- */
+.stream__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 60px 16px;
+  text-align: center;
+}
+.stream__empty-mark {
+  font-size: 20px;
+  color: var(--text-4);
+}
+.stream__empty p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.stream__empty span:last-child {
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--text-3);
 }
 
 @media (max-width: 1080px) {
-  .messages__body {
+  .inbox__body {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .sources {
+    max-height: 180px;
   }
 }
 </style>

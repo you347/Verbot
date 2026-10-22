@@ -11,13 +11,17 @@ import { createPinia } from 'pinia'
 
 import App from './App.vue'
 import router from './router'
+import { registerInteractionDirectives } from './directives/interaction'
 import { wsClient } from './ws/client'
 import { setUnauthorizedHandler } from './api/request'
 import { useAgentStore } from './stores/agent'
 import { useAuthStore } from './stores/auth'
 import { useUiStore } from './stores/ui'
+import './styles/fonts.css'
 import './styles/index.css'
 import './styles/theme.css'
+import './styles/interactions.css'
+import './styles/motion.css'
 
 /* Element Plus 按需样式：ElMessageBox 为函数式组件，需显式引入其样式
    （普通 <el-*> 组件与 ElMessage 由 unplugin 解析器按需注入样式） */
@@ -28,6 +32,9 @@ const pinia = createPinia()
 
 app.use(pinia)
 app.use(router)
+
+/* 点击/指针反馈指令：v-ripple / v-magnetic / v-tilt / v-glow / v-press */
+registerInteractionDirectives(app as unknown as Parameters<typeof registerInteractionDirectives>[0])
 
 /* 401 / 40101（未登录或 Token 失效）统一跳登录页，并保留回跳地址 */
 setUnauthorizedHandler(() => {

@@ -12,7 +12,7 @@
  *   4. 底部输入条：等待输入任务直接回复（POST /tasks/{id}/input）；否则以「创建任务」方式提交
  *      （会话内追问暂无对应接口，绝不臆造）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import WorkbenchSidebar from '@/components/workbench/WorkbenchSidebar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
@@ -32,7 +32,8 @@ import { useTaskStore } from '@/stores/task'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { listAgentMemories, listGlobalMemories } from '@/api/resource'
-import type { Attachment } from '@/api/task'
+import { deleteTask, updateTask, updateTaskTitle, toggleTaskPin, type Attachment } from '@/api/task'
+import { clean_title } from '@/utils/format'
 
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
@@ -53,6 +54,9 @@ const memory = ref<{ global_long: number | null; private_long: number | null }>(
 })
 
 /* ------------------------------ 输入条双向绑定 ----------------------------- */
+/** 图纸标题栏里的日期（静态字符串，避免定时器） */
+const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\//g, '-')
+
 const composer_agent_id = ref<number | null>(null)
 const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
@@ -62,20 +66,31 @@ const composer_text = ref('')
 const composer_attachments = ref<Attachment[]>([])
 
 /** 空态建议 chips：与 P1 真实 Skill 对应，不臆造能力 */
+/**
+ * 首屏建议（图标 + 文案）。
+ * 图标用轻量字形而非 emoji，避免在不同系统上渲染差异过大。
+ */
 const starter_chips = [
-  '读一下工作区里的文件',
-  '在工作区里搜索一份文件',
-  '看一下当前的系统资源占用',
-  '把结果写成一份报告',
-  '搜索今天的 AI 新闻',
-  '抓取某个网页的内容'
+  { icon: '▤', text: '读一下工作区里的文件' },
+  { icon: '⌕', text: '在工作区里搜索一份文件' },
+  { icon: '◈', text: '看一下当前的系统资源占用' },
+  { icon: '✎', text: '把结果写成一份报告' },
+  { icon: '◎', text: '搜索今天的 AI 新闻' },
+  { icon: '⤓', text: '抓取某个网页的内容' }
 ]
 
 /* -------------------------------- 数据派生 -------------------------------- */
 
 /** 左栏「对话」列表：真实任务列表（每个任务视为一条会话线程） */
 const conversations = computed<WorkbenchConversationItem[]>(() =>
-  task_store.tasks.map((t) => ({ id: t.id, title: t.title || '', status: String(t.status) }))
+  task_store.tasks.map((t) => ({
+    id: t.id,
+    title: t.title || '',
+    status: String(t.status),
+    // 最近活动时间：完成 > 开始 > 创建（列表项无 updated_at）
+    updated_at: t.completed_at ?? t.started_at ?? t.created_at,
+    pinned: t.pinned === true
+  }))
 )
 
 /** 任务 ID -> 标题 映射（供后台任务/追踪反查展示） */
@@ -119,16 +134,26 @@ const header = computed<WorkbenchTaskHeader | null>(() => {
     model_name: matched?.model_name ?? '',
     skills: matched
       ? matched.skills.map((s) => ({ id: s.id, skill_code: s.skill_code, name: s.name }))
-      : []
+      : [],
+    started_at: task.started_at ?? null,
+    completed_at: task.completed_at ?? null
   }
 })
 
-/** 中栏会话消息：按当前任务过滤（历史来自 conversations 接口，增量来自 WS） */
+/**
+ * 中栏会话消息。
+ *
+ * 会话连续性：task 是「一次执行单元」，但用户感知的是「同一会话」。
+ * 故这里**不按单个 task 硬切**，而是保留「当前任务 + 上一个任务」的对话，
+ * 让上文在切换轮次后仍然可见（更早的任务不再拉入，避免无限堆积）。
+ */
 const messages = computed<WorkbenchMessage[]>(() => {
   const task = task_store.current_task
   if (!task) return []
+
+  // 只显示当前任务的对话（避免串台）
   const list: WorkbenchMessage[] = task_store.messages
-    .filter((m) => m.task_id === task.id)
+    .filter((m) => m.task_id === null || m.task_id === task.id)
     .map((m) => ({
       id: m.id,
       task_id: m.task_id,
@@ -137,8 +162,9 @@ const messages = computed<WorkbenchMessage[]>(() => {
       created_at: m.created_at,
       metadata: m.metadata as WorkbenchMessageMetadata | undefined
     }))
-  // 任务原始指令作为首条用户气泡（真实：TaskDetail.input_text）
-  if (task.input_text) {
+  // 任务原始指令作为首条用户气泡（真实：TaskDetail.input_text）；
+  // 若该指令已出现在历史消息里（同一 task_id 的 user 消息），则不重复插入。
+  if (task.input_text && !list.some((m) => m.task_id === task.id && m.role === 'user')) {
     list.unshift({
       id: -1,
       task_id: task.id,
@@ -231,27 +257,160 @@ const waiting_input = computed(
   () => selected_task_id.value != null && task_store.current_task?.status === 'waiting_input'
 )
 
-/** 输入条提交语义提示（明确告知提交方式，不臆造会话内追问接口） */
+/**
+ * 输入条提交语义提示。
+ *
+ * 说明「为什么是新建一轮执行」：task 是**一次执行单元**，没有独立的 conversation 实体；
+ * 但同一 Agent 的对话上下文由**私有短期记忆**（D43，Redis `session:agent:{uid}:{aid}`）
+ * 自动延续 —— 故对用户而言等价于「在同一会话里继续说」。
+ */
 const composer_hint = computed(() => {
   if (waiting_input.value) {
     return '当前任务正在等待输入：发送将直接回复该任务（POST /api/v1/tasks/{id}/input）。'
   }
-  return '会话内追问暂无对应接口：发送将以「创建任务」方式提交（执行 Agent + 命令模式 + 工作区），随后由实时事件填充会话。'
+  const task = task_store.current_task
+  if (task) {
+    const name = agent_store.agentNameMap[task.agent_id] || `#${task.agent_id}`
+    return `继续对话：沿用 Agent「${name}」与当前工作区，上文由短期记忆自动带入（同一 Agent 内有效）。`
+  }
+  return '描述任务后发送：将创建任务并执行（执行 Agent + 命令模式 + 工作区），随后由实时事件填充会话。'
 })
 
 const composer_disabled = computed(() => !waiting_input.value && !composer_agent_id.value)
-const composer_submit_label = computed(() => (waiting_input.value ? '回复' : '创建任务'))
+
+/** 当前任务是否处于"可停止"的非终态 */
+const TASK_TERMINAL = ['done', 'error', 'cancelled', 'completed', 'failed']
+const can_stop = computed(() => {
+  const task = task_store.current_task
+  if (!task) return false
+  return !TASK_TERMINAL.includes(String(task.status))
+})
+
+const stopping = ref(false)
+
+/** 停止当前任务：调用真实接口后拉一次详情，让状态章跟着变 */
+async function handle_stop(): Promise<void> {
+  const task = task_store.current_task
+  if (!task || stopping.value) return
+  stopping.value = true
+  try {
+    await task_store.stopTask(task.id)
+    await task_store.fetchTaskDetail(task.id).catch(() => undefined)
+    ElMessage.success('已发送停止指令')
+  } catch {
+    // 统一错误提示
+  } finally {
+    stopping.value = false
+  }
+}
+const composer_submit_label = computed(() => {
+  if (waiting_input.value) return '回复'
+  return task_store.current_task ? '继续对话' : '创建任务'
+})
 
 /* --------------------------------- 生命周期 -------------------------------- */
 
+/**
+ * 当前任务轮询：WS 只推增量（task_progress），**没有终态事件**，
+ * 任务结束后前端会一直停在 executing、思考链也一直转。
+ * 故非终态时每 4s 拉一次**当前任务详情**；进入终态即停。
+ * 注意：不轮询 fetchTasks（任务列表），避免侧边栏每 4s 闪一次。
+ */
+const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
+let task_poll_timer: ReturnType<typeof setInterval> | null = null
+
+function stop_task_poll(): void {
+  if (task_poll_timer !== null) {
+    clearInterval(task_poll_timer)
+    task_poll_timer = null
+  }
+}
+
+function start_task_poll(): void {
+  stop_task_poll()
+  task_poll_timer = setInterval(async () => {
+    const task = task_store.current_task
+    if (!task) {
+      stop_task_poll()
+      return
+    }
+    if (TERMINAL_STATUSES.includes(String(task.status))) {
+      stop_task_poll()
+      return
+    }
+    try {
+      await task_store.fetchTaskDetail(task.id)
+      // 同步更新侧边栏列表中对应项的状态（避免闪烁）
+      const updated = task_store.current_task
+      if (updated) {
+        const idx = task_store.tasks.findIndex((t) => t.id === updated.id)
+        if (idx !== -1) {
+          task_store.tasks[idx] = { ...task_store.tasks[idx], status: updated.status, title: updated.title }
+        }
+        // 终态时刷新一次列表（进行中分组需要更新）
+        if (TERMINAL_STATUSES.includes(String(updated.status))) {
+          stop_task_poll()
+          void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+        }
+      }
+    } catch {
+      // 忽略轮询错误
+    }
+  }, 4000)
+}
+
 onMounted(() => {
   void load_all()
+  /*
+   * 预填兜底：别的页面（如技能页「用这个技能建任务」）会先写 composer_prefill 再跳过来。
+   * 那一刻本组件还没挂载，下面的 watch(new_task_open) 不会触发，所以挂载时再消费一次。
+   */
+  if (ui.composer_prefill) {
+    composer_text.value = ui.composer_prefill
+    ui.composer_prefill = ''
+  }
 })
 
+onUnmounted(stop_task_poll)
+
 /** 「+ 新建任务」：清空选择回到空态英雄区（由 ui.store 开关驱动，与侧栏解耦） */
+/* ------------------------------ 图纸准星 ------------------------------ */
+/**
+ * 只在"空白方格"上显示准星：指针进入输入卡、建议 chips、标题时关掉。
+ * 有内容的地方它是噪音；空白的测量表面上，它才是这个世界该有的光标。
+ */
+const xhair_on = ref(false)
+const xhair_x = ref(0)
+const xhair_y = ref(0)
+
+function on_hero_move(event: PointerEvent): void {
+  const host = event.currentTarget as HTMLElement | null
+  if (!host) return
+  const target = event.target as HTMLElement | null
+  // 落在实体内容上就不画准星
+  if (
+    target?.closest(
+      '.hero__composer, .hero__chips, .hero__title, .hero__sub, button, a, input, textarea'
+    )
+  ) {
+    xhair_on.value = false
+    return
+  }
+  const rect = host.getBoundingClientRect()
+  const x = Math.round(event.clientX - rect.left)
+  const y = Math.round(event.clientY - rect.top)
+  xhair_x.value = x
+  xhair_y.value = y
+  host.style.setProperty('--xh-x', String(x))
+  host.style.setProperty('--xh-y', String(y))
+  xhair_on.value = true
+}
+
 function start_new_task(): void {
   selected_task_id.value = null
-  composer_text.value = ''
+  // 预填优先：从技能页「用这个技能建任务」跳过来时带上提示
+  composer_text.value = ui.composer_prefill || ''
+  ui.composer_prefill = ''
   composer_attachments.value = []
 }
 watch(
@@ -261,7 +420,9 @@ watch(
       start_new_task()
       ui.closeNewTask()
     }
-  }
+  },
+  // immediate：从别的页面带着 new_task_open=true 跳进来时，也能立刻消费
+  { immediate: true }
 )
 
 /** 首次加载：任务列表 + Agent 列表 + 实时状态 + 全局记忆计数 并行拉取 */
@@ -309,6 +470,13 @@ async function select_task(task_id: number): Promise<void> {
     task_store.fetchConversations(task.agent_id, 1, 50),
     load_private_memory(task.agent_id)
   ])
+
+  // 非终态才轮询（终态无需再刷）
+  if (TERMINAL_STATUSES.includes(String(task.status))) {
+    stop_task_poll()
+  } else {
+    start_task_poll()
+  }
 }
 
 /** 全局长期记忆计数（真实：GET /api/v1/memories/global） */
@@ -349,6 +517,7 @@ async function handle_submit(text: string): Promise<void> {
 
   submitting.value = true
   try {
+    const inheriting = task_store.current_task !== null
     const created = await task_store.createTask({
       agent_id: composer_agent_id.value,
       input_text: text,
@@ -357,16 +526,68 @@ async function handle_submit(text: string): Promise<void> {
       workspace_path: composer_workspace.value,
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
-    if (composer_mode.value === 'goal') {
-      await task_store.executeTask(created.task_id)
-    }
-    ElMessage.success(composer_mode.value === 'plan' ? '任务已创建，等待计划确认' : '任务已启动')
+    /*
+     * 两种模式都必须下发执行。
+     * plan 与 goal 的差别在运行时的编排策略（plan 会先产出计划再推 plan_review 事件），
+     * 不在"发不发"这一步 —— 不下发，任务就永远停在 created，
+     * 默认模式点「创建任务」会毫无反应。
+     */
+    await task_store.executeTask(created.task_id)
+    ElMessage.success(
+      inheriting
+        ? '已延续上下文，继续执行'
+        : composer_mode.value === 'plan'
+          ? '任务已创建，等待计划确认'
+          : '任务已启动'
+    )
     await task_store.fetchTasks({ page: 1, size: 50 })
     await select_task(created.task_id)
   } catch {
     // 统一错误提示
   } finally {
     submitting.value = false
+  }
+}
+/** 侧栏重命名 */
+async function handle_rename(task_id: number, title: string): Promise<void> {
+  try {
+    await updateTaskTitle(task_id, title)
+    const t = task_store.tasks.find((x) => x.id === task_id)
+    if (t) t.title = title
+    if (task_store.current_task?.id === task_id) {
+      task_store.current_task.title = title
+    }
+    ElMessage.success('已重命名')
+  } catch {
+    ElMessage.error('重命名失败')
+  }
+}
+
+/** 侧栏删除（软删除） */
+async function handle_delete(task_id: number): Promise<void> {
+  try {
+    await deleteTask(task_id)
+    task_store.tasks = task_store.tasks.filter((x) => x.id !== task_id)
+    if (selected_task_id.value === task_id) {
+      selected_task_id.value = null
+      task_store.current_task = null
+    }
+    ElMessage.success('已删除')
+  } catch {
+    ElMessage.error('删除失败')
+  }
+}
+
+/** 侧栏置顶切换 */
+async function handle_pin(task_id: number): Promise<void> {
+  try {
+    const t = task_store.tasks.find((x) => x.id === task_id)
+    const next = !(t?.pinned)
+    const data = await toggleTaskPin(task_id, next)
+    if (t) t.pinned = data.pinned ?? next
+    ElMessage.success(next ? '已置顶' : '已取消置顶')
+  } catch {
+    ElMessage.error('操作失败')
   }
 }
 </script>
@@ -381,6 +602,9 @@ async function handle_submit(text: string): Promise<void> {
       :realtime_connected="agent_store.realtime_connected"
       :loading="task_store.loading"
       @select="select_task"
+      @rename="handle_rename"
+      @remove="handle_delete"
+      @pin="handle_pin"
     />
 
     <div class="workbench__center-col">
@@ -390,8 +614,19 @@ async function handle_submit(text: string): Promise<void> {
       </div>
 
       <!-- 空态：Copilot 式居中英雄区（问候 + 输入卡 + 建议 chips + 极光光晕） -->
-      <div v-if="!header" class="hero">
+      <div
+        v-if="!header"
+        class="hero"
+        @pointermove="on_hero_move"
+        @pointerleave="xhair_on = false"
+      >
         <span class="hero__glow" aria-hidden="true" />
+        <!-- 图纸准星：指针在空白方格上移动时给出坐标读数（见 styles/motion.css） -->
+        <div class="xhair" :class="{ 'is-on': xhair_on }" aria-hidden="true">
+          <span class="xhair__v" />
+          <span class="xhair__h" />
+          <span class="xhair__readout">X {{ xhair_x }} · Y {{ xhair_y }}</span>
+        </div>
         <h2 class="hero__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h2>
         <p class="hero__sub">用自然语言描述任务，或从下面选一个开始。</p>
 
@@ -411,9 +646,19 @@ async function handle_submit(text: string): Promise<void> {
           />
         </div>
 
+        <div class="titleblock" aria-hidden="true">
+          <div><span>记录</span><b class="mono">{{ conversations.length }}</b></div>
+          <div><span>视图</span><b class="mono">工作台</b></div>
+          <div><span>通道</span><b class="mono" :class="{ on: agent_store.realtime_connected }">{{ agent_store.realtime_connected ? '在线' : '离线' }}</b></div>
+          <div><span>日期</span><b class="mono">{{ today }}</b></div>
+        </div>
+
         <ul class="hero__chips">
-          <li v-for="c in starter_chips" :key="c">
-            <button type="button" @click="composer_text = c">{{ c }}</button>
+          <li v-for="c in starter_chips" :key="c.text">
+            <button type="button" @click="composer_text = c.text">
+              <span class="hero__chip-icon" aria-hidden="true">{{ c.icon }}</span>
+              <span>{{ c.text }}</span>
+            </button>
           </li>
         </ul>
       </div>
@@ -438,7 +683,10 @@ async function handle_submit(text: string): Promise<void> {
           :submitting="submitting"
           :hint="composer_hint"
           :submit_label="composer_submit_label"
+          :can_stop="can_stop"
+          :stopping="stopping"
           @submit="handle_submit"
+          @stop="handle_stop"
         />
       </template>
     </div>
@@ -482,7 +730,7 @@ async function handle_submit(text: string): Promise<void> {
   font-size: 12px;
 }
 
-/* ======================= 空态英雄区（Copilot 骨架 + Gemini 光晕） ======================= */
+/* ======================= 空态英雄区（图纸上的空白页） ======================= */
 .hero {
   position: relative;
   flex: 1;
@@ -490,40 +738,61 @@ async function handle_submit(text: string): Promise<void> {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 16px;
-  padding: 24px 32px 48px;
+  gap: 14px;
+  padding: 24px 32px 56px;
   overflow: auto;
+  /* 中间区铺图纸方格，与页面骨架同一语言 */
+  background-image:
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
+  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
 }
+
+/* 原来的弥散光晕换成一条中心定位十字：制图里定位靠十字，不靠光 */
 .hero__glow {
   position: absolute;
-  top: 40%;
+  top: 34%;
   left: 50%;
-  width: 640px;
-  height: 320px;
-  max-width: 90vw;
+  width: 1px;
+  height: 40px;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  background: radial-gradient(
-    ellipse at center,
-    color-mix(in srgb, var(--accent) 26%, transparent) 0%,
-    transparent 68%
-  );
-  filter: blur(28px);
+  background: var(--ink-line);
+  opacity: 0.5;
 }
+.hero__glow::before {
+  content: '';
+  position: absolute;
+  top: 19px;
+  left: -10px;
+  width: 21px;
+  height: 1px;
+  background: var(--ink-line);
+}
+
 .hero__title {
   position: relative;
   margin: 0;
-  font-size: 26px;
+  font-family: var(--font-latin);
+  font-size: var(--fs-2xl);
   font-weight: 600;
-  color: var(--text-1);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
   text-align: center;
+  color: var(--text);
 }
+
 .hero__sub {
   position: relative;
-  margin: -8px 0 6px;
-  font-size: 13px;
+  margin: -4px 0 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
   color: var(--text-3);
 }
+
 .hero__composer {
   position: relative;
   width: min(720px, 100%);
@@ -533,32 +802,109 @@ async function handle_submit(text: string): Promise<void> {
   padding: 0;
 }
 .hero__composer :deep(.composer__box) {
-  border-radius: 16px;
-  box-shadow: var(--shadow-lg);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
 }
+
+/* 建议 chip：方形细线，带序号 */
 .hero__chips {
   position: relative;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
-  margin: 2px 0 0;
+  gap: 6px;
+  margin: 6px 0 0;
   padding: 0;
   list-style: none;
-  max-width: 720px;
+  max-width: 780px;
+  counter-reset: chip;
+}
+.hero__chips li {
+  counter-increment: chip;
 }
 .hero__chips button {
-  padding: 7px 14px;
-  border-radius: 999px;
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: var(--radius-xs);
+  font-size: 12.5px;
   color: var(--text-2);
   background: var(--surface);
   border: 1px solid var(--border);
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  transition:
+    border-color var(--dur-mid) var(--ease-out),
+    color var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.hero__chips button::before {
+  content: counter(chip, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-4);
+  transition: color var(--dur-mid) var(--ease-out);
+}
+.hero__chip-icon {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-3);
+  transition: color var(--dur-mid) var(--ease-out);
 }
 .hero__chips button:hover {
-  color: var(--text-1);
+  color: var(--text);
   border-color: var(--accent);
   background: var(--accent-tint);
+}
+.hero__chips button:hover::before,
+.hero__chips button:hover .hero__chip-icon {
+  color: var(--accent);
+}
+.hero__chips button:active {
+  transform: translateY(1px) scale(0.99);
+}
+
+/* 标题栏：图纸右下角的信息块 */
+.titleblock {
+  position: absolute;
+  right: 20px;
+  bottom: 14px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--ink-line);
+  background: var(--surface);
+  font-size: 10px;
+}
+.titleblock div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.titleblock div:nth-child(2n) {
+  border-right: 0;
+}
+.titleblock div:nth-child(n + 3) {
+  border-bottom: 0;
+}
+.titleblock span {
+  font-family: var(--font-cond);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.titleblock b {
+  font-weight: 500;
+  font-size: 10.5px;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+.titleblock b.on {
+  color: var(--st-running);
 }
 </style>

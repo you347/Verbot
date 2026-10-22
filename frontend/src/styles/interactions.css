@@ -1,0 +1,170 @@
+/**
+ * 交互反馈层（配合 src/directives/interaction.ts）
+ *
+ * 这里只放"手感"相关的规则，不放任何视觉世界的东西 —— 换世界时本文件可原样复用。
+ */
+
+/* ------------------------------------------------------------ 点击涟漪 */
+.fx-ripple-host {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.fx-ripple {
+  position: absolute;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.2;
+  transform: scale(0);
+  pointer-events: none;
+  animation: fx-ripple-out 520ms var(--ease-out) forwards;
+}
+
+@keyframes fx-ripple-out {
+  0% {
+    transform: scale(0);
+    opacity: 0.24;
+  }
+  60% {
+    opacity: 0.1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+/* -------------------------------------------------------------- 磁吸 */
+/* JS 只写 --fx-mx/--fx-my，transform 留给 CSS，避免与 :active 打架 */
+.fx-magnetic {
+  transform: translate3d(var(--fx-mx, 0px), var(--fx-my, 0px), 0) scale(var(--fx-scale, 1));
+  transition: transform 150ms var(--ease-out);
+}
+.fx-magnetic:active {
+  --fx-scale: 0.97;
+}
+
+/* -------------------------------------------------------------- 倾斜 */
+.fx-tilt {
+  transform: perspective(900px) rotateX(var(--fx-rx, 0deg)) rotateY(var(--fx-ry, 0deg));
+  transition: transform 220ms var(--ease-out);
+  will-change: transform;
+}
+
+/* ------------------------------------------------------------ 光标光斑 */
+.fx-glow {
+  position: relative;
+}
+.fx-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms var(--ease-out);
+  background: radial-gradient(
+    180px 140px at var(--fx-gx, 50%) var(--fx-gy, 50%),
+    var(--accent-tint),
+    transparent 72%
+  );
+}
+.fx-glow:hover::after {
+  opacity: 1;
+}
+
+/* ------------------------------------------------------------ 按下联动 */
+.is-pressed {
+  --fx-scale: 0.985;
+}
+
+/* -------------------------------------------------- 引线绘制（签名动作） */
+/* 悬停一行时，引线从编号圆重新"画"到内容端 */
+.rec-row:hover .leader,
+.is-hover-leader:hover .leader {
+  animation: leader-draw 300ms var(--ease-out) both;
+  background: var(--accent);
+}
+
+@keyframes leader-draw {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* 悬停时编号圆跟着亮起 */
+.rec-row:hover .callout {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-tint);
+}
+
+/* -------------------------------------------------------- 状态切换盖章 */
+/* JS 给元素加 .is-stamping 一次，播放"压下来"的动画 */
+@keyframes stamp-press {
+  0% {
+    transform: scale(1.45) rotate(-3deg);
+    opacity: 0;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.94;
+  }
+}
+
+/* ---------------------------------------------------------- 数字滚动 */
+/* 用 CSS 计数无法通用，这里给一个"换值时闪一下"的轻反馈 */
+@keyframes value-tick {
+  0% {
+    transform: translateY(-4px);
+    opacity: 0.2;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.is-ticking {
+  animation: value-tick 200ms var(--ease-out);
+}
+
+/* -------------------------------------------------- 只淡入（不碰 transform） */
+/* 带 v-tilt 的元素不能用位移动画：animation 的 fill 会永久压住 transform，
+   导致倾斜失效。这里只动 opacity。 */
+@keyframes fx-fade-only {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.anim-fade-only {
+  animation: fx-fade-only 300ms var(--ease-out) both;
+}
+
+/* ---------------------------------------------------------- 键盘可达 */
+/* 用 Tab 聚焦时给一圈可见的方框，与鼠标 hover 区分 */
+:where(button, a, [role='button'], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-ripple,
+  .rec-row:hover .leader,
+  .is-hover-leader:hover .leader {
+    animation: none !important;
+  }
+  .fx-magnetic,
+  .fx-tilt {
+    transform: none !important;
+  }
+}

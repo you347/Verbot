@@ -85,9 +85,27 @@ export interface TaskDetail {
   error_message: string | null
   retry_count: number
   parent_task_id: number | null
+  /** 是否置顶（侧边栏任务管理，2026-10-17） */
+  pinned?: boolean
   started_at: string | null
   completed_at: string | null
   steps: TaskStep[]
+  /**
+   * 已确认的计划步骤（plan 模式）。
+   *
+   * 与 `steps` 的区别：`plan_steps` 是**打算怎么做**（用户确认过），
+   * `steps` 是**实际做了什么**（工具调用日志）。编排器是 ReAct 循环，
+   * 两者步数可能不同，不强行对齐。
+   */
+  plan_steps?: TaskPlanStep[] | null
+}
+
+/** 计划步骤（tasks.plan_steps） */
+export interface TaskPlanStep {
+  order: number
+  description: string
+  /** 预期工具代码；不需要工具时为 none */
+  tool: string
 }
 
 /**
@@ -107,6 +125,8 @@ export interface TaskListItem {
   command_mode: CommandMode | string
   input_type: InputType | string
   retry_count: number
+  /** 是否置顶（侧边栏任务管理，2026-10-17） */
+  pinned?: boolean
   started_at: string | null
   completed_at: string | null
   created_at: string
@@ -229,6 +249,84 @@ export function submitTaskInput(
   payload: TaskInputRequest
 ): Promise<TaskActionData> {
   return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/input`, payload)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 任务管理（侧边栏右键菜单，2026-10-17）                                      */
+/* -------------------------------------------------------------------------- */
+
+/** `PATCH /api/v1/tasks/{task_id}` 请求体：两个字段均可选，只更新传入的 */
+export interface TaskUpdateRequest {
+  /** 新标题（去首尾空白后不得为空） */
+  title?: string
+  /** 是否置顶 */
+  pinned?: boolean
+}
+
+/** 更新任务（重命名 / 置顶），返回更新后的详情 */
+export function updateTask(task_id: number, payload: TaskUpdateRequest): Promise<TaskDetail> {
+  return http.patch<TaskDetail>(`/api/v1/tasks/${task_id}`, payload)
+}
+
+/** 快捷重命名 */
+export function updateTaskTitle(task_id: number, title: string): Promise<TaskDetail> {
+  return updateTask(task_id, { title })
+}
+
+/** 快捷置顶切换（后端无独立 /pin 端点，复用 PATCH /tasks/{id}） */
+export function toggleTaskPin(task_id: number, pinned: boolean): Promise<TaskDetail> {
+  return updateTask(task_id, { pinned })
+}
+
+/** 删除任务（软删除：列表与详情不再返回，数据保留可追溯） */
+export function deleteTask(task_id: number): Promise<void> {
+  return http.delete<void>(`/api/v1/tasks/${task_id}`)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 多 Agent 编排（M1-E）                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** 子任务规格（`POST /tasks/{id}/supervise` 的 subtasks 项，见 java-api.yaml SubtaskSpec） */
+export interface SubtaskSpec {
+  /** 执行该子任务的 Agent ID */
+  agent_id: number
+  /** 子任务描述 */
+  description: string
+  /** 依赖的其它子任务下标（本请求内 0 起）；Java 落库后映射为实际 task_id */
+  depends_on?: number[] | null
+  /** 命令模式，缺省继承父任务 */
+  command_mode?: CommandMode | null
+}
+
+/** `POST /api/v1/tasks/{task_id}/supervise` 请求体（TaskSuperviseRequest） */
+export interface TaskSuperviseRequest {
+  subtasks: SubtaskSpec[]
+  /** 默认命令模式（可被单项覆盖） */
+  command_mode?: CommandMode | null
+  /** 是否回调 Java 更新子任务状态，默认 true */
+  report_status?: boolean | null
+}
+
+/** supervise 响应 data（TaskSuperviseData） */
+export interface TaskSuperviseData {
+  parent_task_id: number
+  subtasks: { task_id: number; agent_id: number; description: string }[]
+  status?: string
+}
+
+/**
+ * 多 Agent 编排：把父任务拆为多个子任务并行执行。
+ *
+ * Java 侧会为每个子任务在 `tasks` 表建一行（`parent_task_id` 非空），
+ * 再把整批下发给 Python `run_supervisor_task`（规则调度 + 并行 worker + 管理者汇总）。
+ * 前端据此可在 `MultiAgentPanel` 中看到并发状态。
+ */
+export function superviseTask(
+  task_id: number,
+  payload: TaskSuperviseRequest
+): Promise<TaskSuperviseData> {
+  return http.post<TaskSuperviseData>(`/api/v1/tasks/${task_id}/supervise`, payload)
 }
 
 /* -------------------------------------------------------------------------- */

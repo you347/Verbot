@@ -9,6 +9,7 @@
  *   - 任务追踪 / 已绑定 Skill / 四象限计数均来自真实接口；
  *   - 桌面终端（ESP32 / MQTT）无 P1 后端，仅显示「P4 规划中」占位，绝不伪造在线或 MQTT 状态。
  */
+import { onMounted, ref } from 'vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { bar_width } from '@/utils/format'
 import type { WorkbenchMemoryQuadrant, WorkbenchSkillRef, WorkbenchTrackerRow } from './types'
@@ -24,16 +25,62 @@ defineProps<{
   memory: WorkbenchMemoryQuadrant[]
   loading?: boolean
 }>()
+
+/* ------------------------------ 折叠（右栏收纳） ----------------------------- */
+
+const COLLAPSE_KEY = 'verbot-wb-tracker-collapsed'
+
+/** 是否折叠（折叠后只留 44px 竖条，把横向空间还给中间工作区） */
+const collapsed = ref(false)
+
+function toggle(): void {
+  collapsed.value = !collapsed.value
+  try {
+    localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0')
+  } catch {
+    // 隐私模式下 localStorage 不可写，忽略即可（仅失去持久化）
+  }
+}
+
+onMounted(() => {
+  try {
+    collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1'
+  } catch {
+    collapsed.value = false
+  }
+})
 </script>
 
 <template>
-  <aside class="wb-tracker">
-    <!-- 任务追踪 -->
-    <section class="card block">
-      <div class="block__head">
-        <span class="block__title">任务追踪</span>
-        <span class="block__hint mono">{{ trackers.length }} Agent</span>
-      </div>
+  <aside class="wb-tracker" :class="{ 'is-collapsed': collapsed }">
+    <!-- 折叠态：只留一条竖边 + 展开按钮（把横向空间还给中间工作区） -->
+    <button
+      v-if="collapsed"
+      type="button"
+      class="wb-tracker__expand"
+      title="展开右侧面板"
+      @click="toggle"
+    >
+      «
+    </button>
+
+    <template v-else>
+      <!-- 折叠按钮（贴右栏右上角） -->
+      <button
+        type="button"
+        class="wb-tracker__collapse"
+        title="收起右侧面板"
+        @click="toggle"
+      >
+        »
+      </button>
+
+      <!-- 任务追踪 -->
+      <section class="card block">
+        <div class="block__head">
+          <span class="block__title">任务追踪</span>
+          <span class="block__hint mono">{{ trackers.length }} Agent</span>
+        </div>
       <div v-if="loading" class="block__hint">加载中…</div>
       <div v-else-if="!trackers.length" class="block__hint">暂无 Agent 状态数据</div>
       <div class="tracker-list">
@@ -91,11 +138,16 @@ defineProps<{
         <div class="terminal__line mono">ESP32 / MQTT 终端为 P4–P5 阶段能力，当前无后端接口。</div>
         <div class="terminal__line mono">不显示在线 / 离线或 MQTT 连接状态（避免伪造实时状态）。</div>
       </div>
-    </section>
+      </section>
+    </template>
   </aside>
 </template>
 
 <style scoped>
+/*
+ * 右栏（制图世界）：三块"图例"——追踪、技能、记忆，外加一块说明性的终端占位。
+ * 所有区块都是细线框 + 全大写标题，像一个图纸右侧的注释栏。
+ */
 .wb-tracker {
   width: 300px;
   flex-shrink: 0;
@@ -104,123 +156,212 @@ defineProps<{
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transition: width var(--dur-slow) var(--ease-out);
 }
+.wb-tracker.is-collapsed {
+  width: 44px;
+  padding: 12px 0 12px 0;
+  align-items: center;
+}
+
+.wb-tracker__collapse {
+  align-self: flex-end;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1;
+  margin-bottom: -6px;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+.wb-tracker__collapse:hover {
+  background: var(--surface-3);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.wb-tracker__expand {
+  position: sticky;
+  top: 0;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.wb-tracker__expand:hover {
+  background: var(--surface-3);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .block {
-  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
 }
 .block__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
 }
 .block__title {
+  font-family: var(--font-cond);
+  font-size: 10px;
   font-weight: 600;
-  font-size: 13px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-2);
 }
 .block__hint {
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
   color: var(--text-3);
 }
 
 .tracker-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
 .tracker__row {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tracker__row:last-child {
+  border-bottom: 0;
+}
+.tracker__name {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-.tracker__name {
-  font-size: 12.5px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .tracker__task {
-  font-size: 11px;
+  margin-top: 3px;
+  font-size: 11.5px;
   color: var(--text-3);
-  margin-top: 4px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .tracker__bar {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--border);
   margin-top: 6px;
+  height: 4px;
+  background: var(--surface-3);
   overflow: hidden;
 }
 .tracker__bar i {
   display: block;
   height: 100%;
   background: var(--st-running);
-  border-radius: 2px;
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.26) 0 1px,
+    transparent 1px 4px
+  );
+  transition: width var(--dur-slow) var(--ease-out);
 }
 
 .skill {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  padding: 5px 0;
+  gap: 7px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.skill:last-child {
+  border-bottom: 0;
 }
 .skill__code {
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
   color: var(--accent-text);
-  flex-shrink: 0;
+  letter-spacing: 0.02em;
 }
 .skill__name {
-  font-size: 12px;
-  color: var(--text-3);
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-3);
+  font-size: 11.5px;
 }
 
+/* 四象限：1px 网格分隔，像图例表 */
 .quads {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 1px;
+  background: var(--border);
 }
 .quad {
-  background: var(--accent-tint);
-  border-radius: var(--radius-sm);
-  padding: 8px;
+  background: var(--surface);
+  padding: 8px 10px;
 }
 .quad__name {
-  font-size: 12px;
+  font-family: var(--font-cond);
+  font-size: 9.5px;
   font-weight: 600;
-  color: var(--accent-text);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-3);
 }
 .quad__desc {
+  margin-top: 4px;
   font-size: 10.5px;
-  color: var(--text-3);
-  margin-top: 2px;
+  color: var(--text-4);
+  line-height: 1.45;
 }
 .quad__count {
-  font-size: 10.5px;
-  color: var(--text-2);
-  margin-top: 6px;
+  margin-top: 5px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
 }
 
+/* 终端占位：虚线框，明确"这里没有真实数据" */
 .terminal {
-  background: var(--bg);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 9px 10px;
+  border-top: 1px dashed var(--border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .terminal__line {
-  font-size: 11px;
-  color: var(--text-3);
-  line-height: 1.6;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.55;
+  color: var(--text-4);
 }
 </style>

@@ -13,7 +13,10 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentCard from '@/components/AgentCard.vue'
+import EmptyState from '@/components/EmptyState.vue'
+import Skeleton from '@/components/Skeleton.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
+import WorkspacePicker from '@/components/WorkspacePicker.vue'
 import { useAgentStore } from '@/stores/agent'
 import { listApiKeys, type ApiKey } from '@/api/auth'
 import {
@@ -70,6 +73,9 @@ const draft_error = ref('')
 const capability_contract_text = ref('')
 /** 通信权限 JSON 文本（来自草稿 comm_permissions，可编辑/清空） */
 const comm_permissions_text = ref('')
+
+/** 工作区目录树选择器显隐 */
+const ws_picker_open = ref(false)
 
 const form = reactive<AgentCreateRequest>({
   name: '',
@@ -464,8 +470,17 @@ async function handle_remove(): Promise<void> {
     </el-alert>
 
     <!-- 智能体卡片网格 -->
-    <div v-loading="agent_store.loading" class="agents-page__grid-wrap">
-      <div v-if="agent_store.agents.length" class="agents-page__grid">
+    <div class="agents-page__grid-wrap">
+      <Skeleton v-if="agent_store.loading" type="cards" :rows="4" />
+      <EmptyState
+        v-else-if="!agent_store.agents.length && !agents_error"
+        mark="○"
+        title="暂无 Agent"
+        desc="点击上方「+ 创建 Agent」开始配置"
+        action-label="创建 Agent"
+        :on-action="() => open_create()"
+      />
+      <div v-else-if="agent_store.agents.length" class="agents-page__grid">
         <AgentCard
           v-for="agent in agent_store.agents"
           :key="agent.id"
@@ -475,9 +490,6 @@ async function handle_remove(): Promise<void> {
           :api_key_mask="mask_map[agent.id] ?? null"
           @open="handle_open_card"
         />
-      </div>
-      <div v-else-if="!agent_store.loading && !agents_error" class="verbot-empty">
-        暂无 Agent。点击「+ 创建 Agent」开始配置（列表为空来自真实接口返回，不做本地造数）。
       </div>
     </div>
 
@@ -496,8 +508,16 @@ async function handle_remove(): Promise<void> {
     <!-- 内置 Skill -->
     <section class="agents-page__section">
       <h3 class="agents-page__section-title">内置 Skill · 创建 Agent 时可绑定</h3>
-      <div v-loading="skills_loading" class="agents-page__skills-wrap">
-        <div v-if="agent_store.skills.length" class="agents-page__skills">
+      <div class="agents-page__skills-wrap">
+        <Skeleton v-if="skills_loading" type="cards" :rows="3" />
+        <EmptyState
+          v-else-if="!agent_store.skills.length"
+          mark="▤"
+          :title="skills_error ? '加载失败' : '暂无内置 Skill'"
+          :desc="skills_error ? skills_error : '创建 Agent 时可绑定 Skill'"
+          :size="'sm'"
+        />
+        <div v-else class="agents-page__skills">
           <div v-for="skill in agent_store.skills" :key="skill.id" class="card agents-page__skill">
             <div class="agents-page__skill-code mono">{{ skill.skill_code }}</div>
             <div class="agents-page__skill-name">{{ skill.name }}</div>
@@ -509,13 +529,6 @@ async function handle_remove(): Promise<void> {
               </span>
             </div>
           </div>
-        </div>
-        <div v-else-if="!skills_loading" class="verbot-empty">
-          {{
-            skills_error
-              ? `加载内置 Skill 失败：${skills_error}`
-              : '暂无内置 Skill（来自真实接口返回为空）'
-          }}
         </div>
       </div>
     </section>
@@ -636,7 +649,10 @@ async function handle_remove(): Promise<void> {
           />
         </el-form-item>
         <el-form-item label="工作区路径">
-          <el-input v-model="form.workspace_path" placeholder="Agent 可访问的工作区绝对路径" />
+          <div class="ws-field">
+            <el-input v-model="form.workspace_path" placeholder="Agent 可访问的工作区绝对路径" />
+            <el-button @click="ws_picker_open = true">浏览…</el-button>
+          </div>
         </el-form-item>
         <div class="agents-page__form-row">
           <el-form-item label="最大对话轮数">
@@ -678,6 +694,13 @@ async function handle_remove(): Promise<void> {
         </div>
       </template>
     </el-dialog>
+
+    <!-- 工作区目录树选择器（数据源 GET /api/v1/files/browse） -->
+    <WorkspacePicker
+      v-model="ws_picker_open"
+      :initial-path="form.workspace_path"
+      @select="(p: string) => (form.workspace_path = p)"
+    />
   </div>
 </template>
 
@@ -720,12 +743,12 @@ async function handle_remove(): Promise<void> {
 }
 
 .agents-page__stat-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 
 .agents-page__stat-note {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -753,18 +776,18 @@ async function handle_remove(): Promise<void> {
 }
 
 .agents-page__skill-code {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--accent-text);
 }
 
 .agents-page__skill-name {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .agents-page__skill-desc {
   min-height: 32px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 
@@ -775,7 +798,7 @@ async function handle_remove(): Promise<void> {
 }
 
 .agents-page__skill-state {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 
@@ -819,7 +842,7 @@ async function handle_remove(): Promise<void> {
 }
 
 .agents-page__draft-hint {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -836,13 +859,13 @@ async function handle_remove(): Promise<void> {
   gap: var(--verbot-space-sm);
   margin-bottom: 6px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .agents-page__draft-list {
   margin: 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 
@@ -854,5 +877,12 @@ async function handle_remove(): Promise<void> {
   .agents-page__stats {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* 工作区路径：输入框 + 浏览按钮 */
+.ws-field {
+  display: flex;
+  gap: 8px;
+  width: 100%;
 }
 </style>
