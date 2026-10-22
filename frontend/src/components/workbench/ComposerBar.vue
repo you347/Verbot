@@ -595,7 +595,7 @@ onMounted(auto_resize)
  *   - 发送按钮实底直角，带涟漪与轻微磁吸。
  */
 .composer {
-  border-top: 2px solid var(--text);
+  border-top: 1px solid var(--border-strong);
   padding: 10px 0 13px;
   flex-shrink: 0;
 }
@@ -611,7 +611,7 @@ onMounted(auto_resize)
 .composer__ctx-label {
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -624,12 +624,13 @@ onMounted(auto_resize)
   padding: 2px 4px 2px 8px;
   gap: 4px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface);
 }
 .chip--ws.is-editing {
   padding: 2px 7px;
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 .chip__key {
   display: inline-flex;
@@ -670,7 +671,7 @@ onMounted(auto_resize)
   height: 15px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-3);
   font: inherit;
@@ -701,7 +702,7 @@ onMounted(auto_resize)
 /* 「+」chip：虚线 = 待补充字段，制图里的常见约定 */
 .chip--add {
   padding: 2px 10px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   border: 1px dashed var(--border-strong);
   color: var(--text-3);
@@ -739,7 +740,7 @@ onMounted(auto_resize)
   overflow-y: auto;
   background: var(--surface-elevated);
   border: 1px solid var(--border-strong);
-  border-top: 2px solid var(--text);
+  border-top: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-lg);
   padding: 0 0 4px;
@@ -757,7 +758,7 @@ onMounted(auto_resize)
 .cmenu__kind {
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -788,9 +789,9 @@ onMounted(auto_resize)
   justify-content: center;
   height: 17px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 8.5px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
@@ -844,13 +845,13 @@ onMounted(auto_resize)
   position: relative;
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   padding: 11px 13px 9px;
   transition:
     border-color var(--dur-mid) var(--ease-out),
     box-shadow var(--dur-mid) var(--ease-out);
 }
-/* 左上角刻线：提示"这是可输入区域" */
+/* 左上角刻线：提示"这是可输入区域"（柔化：2px 墨角 → 发丝角） */
 .composer__box::before {
   content: '';
   position: absolute;
@@ -858,8 +859,8 @@ onMounted(auto_resize)
   top: -1px;
   width: 9px;
   height: 9px;
-  border-left: 2px solid var(--text-3);
-  border-top: 2px solid var(--text-3);
+  border-left: var(--line-hair) solid var(--text-4);
+  border-top: var(--line-hair) solid var(--text-4);
   transition: border-color var(--dur-mid) var(--ease-out);
   pointer-events: none;
 }
@@ -911,7 +912,7 @@ onMounted(auto_resize)
 .composer__select {
   padding: 5px 8px;
   font-size: var(--fs-sm);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   border-color: var(--border);
   color: var(--text-2);
@@ -927,9 +928,9 @@ onMounted(auto_resize)
   position: relative;
   overflow: hidden;
   padding: 5px 11px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-3);
   border: 1px solid transparent;
   transition:
@@ -950,7 +951,7 @@ onMounted(auto_resize)
   background: var(--accent-tint);
   border-color: var(--border-accent);
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .mode.on .mono {
   opacity: 1;
@@ -975,7 +976,7 @@ onMounted(auto_resize)
   padding: 8px 20px;
   border-radius: var(--radius-sm);
   font-size: var(--fs-base);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
 }
 .composer__stop {
@@ -987,7 +988,7 @@ onMounted(auto_resize)
   border: 1px solid color-mix(in srgb, var(--st-error) 42%, transparent);
   background: transparent;
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--st-error);
   transition:
     background var(--dur-mid) var(--ease-out),

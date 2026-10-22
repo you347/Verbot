@@ -442,7 +442,7 @@ watch(
 </template>
 
 <style scoped>
-/* 遮罩：不模糊，只压暗 —— 制图世界不用玻璃 */
+/* 遮罩：压暗 + 轻度模糊（弹窗层允许玻璃，规范 §13.2） */
 .cp-overlay {
   position: fixed;
   inset: 0;
@@ -451,10 +451,12 @@ watch(
   justify-content: center;
   align-items: flex-start;
   padding: 10vh 24px 24px;
-  background: rgba(2, 6, 10, 0.55);
+  background: rgba(2, 6, 10, 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 :global([data-theme='light']) .cp-overlay {
-  background: rgba(16, 26, 38, 0.26);
+  background: rgba(16, 20, 26, 0.22);
 }
 
 .cp {
@@ -462,11 +464,12 @@ watch(
   display: flex;
   flex-direction: column;
   max-height: 70vh;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-top: 2px solid var(--text);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--glass-shadow), var(--shadow-lg);
   overflow: hidden;
 }
 
@@ -501,7 +504,7 @@ watch(
   flex: none;
   padding: 1px 6px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9.5px;
   letter-spacing: 0.1em;
   color: var(--text-3);
@@ -522,7 +525,7 @@ watch(
   padding: 9px 14px 4px;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -560,7 +563,7 @@ watch(
   width: 22px;
   height: 20px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9px;
   letter-spacing: 0.04em;
   color: var(--text-3);
@@ -622,7 +625,7 @@ watch(
   flex: none;
 }
 .cp__foot b {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .cp__foot-right {

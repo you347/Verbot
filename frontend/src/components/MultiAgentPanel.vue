@@ -380,7 +380,7 @@ defineExpose({ refresh: load_structure })
 .multi-agent__title {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--verbot-color-text);
 }
 
@@ -429,7 +429,7 @@ defineExpose({ refresh: load_structure })
 }
 
 .multi-agent__parent-title {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-size: var(--fs-base);
   color: var(--verbot-color-text);
 }
@@ -483,6 +483,6 @@ defineExpose({ refresh: load_structure })
 }
 .multi-agent__empty-text b {
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 </style>

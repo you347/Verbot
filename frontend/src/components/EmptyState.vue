@@ -71,7 +71,7 @@ withDefaults(defineProps<Props>(), {
 .es__title {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .es--sm .es__title {
@@ -97,7 +97,7 @@ withDefaults(defineProps<Props>(), {
   border: 1px solid var(--border-strong);
   background: transparent;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   transition:
     background var(--dur-mid) var(--ease-out),

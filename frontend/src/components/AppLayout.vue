@@ -291,9 +291,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
     >
       <!-- 滚动标尺：长清单里回答"我在哪"（见 styles/motion.css） -->
       <div class="scroll-dimension" :class="{ 'is-active': scroll_progress > 0.01 }" aria-hidden="true" />
-      <Transition name="page" mode="out-in">
-        <RouterView />
-      </Transition>
+      <!-- vue-router 4.1+ 不再允许 RouterView 直接放在 Transition 里：用插槽取到组件再包。
+           不加 :key —— 同一组件换参数（打开任务详情）应该复用实例，不该整页重挂。 -->
+      <RouterView v-slot="{ Component }">
+        <Transition name="page" mode="out-in">
+          <component :is="Component" />
+        </Transition>
+      </RouterView>
     </main>
 
     <!-- 底部状态栏：服务可达性 / 实时通道 / 执行中任务 / 快捷键提示 -->
@@ -393,45 +397,23 @@ function on_menu_keydown(event: KeyboardEvent): void {
   position: relative;
 }
 
-/* 图框：不挡点击，只做视觉边界 */
-.frame {
-  position: fixed;
-  inset: 8px;
-  pointer-events: none;
-  z-index: 40;
-  border: 1px solid var(--border);
-}
-.frame::before,
-.frame::after {
-  content: '';
-  position: absolute;
-  width: 13px;
-  height: 13px;
-  border: 1.5px solid var(--ink-line);
-}
-.frame::before {
-  left: -4px;
-  top: -4px;
-  border-right: 0;
-  border-bottom: 0;
-}
-.frame::after {
-  right: -4px;
-  bottom: -4px;
-  border-left: 0;
-  border-top: 0;
-}
+/* 图框角标：全局装置，定义在 styles/theme.css（此处不再重复定义，避免同名规则打架） */
 
-/* 顶栏：2px 主线收口，与页面标题的分隔线同一语言 */
+/* 顶栏：玻璃导航 + 发丝收口（2px 墨线版退役，分隔靠色差与阴影） */
 .topbar {
+  position: relative;
   height: 54px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 0 18px;
-  background: var(--surface);
-  border-bottom: 2px solid var(--text);
+  padding: 0 var(--sp-5);
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border-bottom: var(--line-hair) solid var(--border);
+  box-shadow: var(--shadow-sm);
+  z-index: 30;
 }
 
 .back-btn {
@@ -461,6 +443,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   align-items: baseline;
   gap: 7px;
   padding-right: 4px;
+  flex: none;
 }
 .logo {
   width: 22px;
@@ -473,7 +456,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
 }
 .brand-name {
   font-family: var(--font-latin);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   font-size: 16px;
   letter-spacing: 0.01em;
 }
@@ -483,20 +466,30 @@ function on_menu_keydown(event: KeyboardEvent): void {
   color: var(--text-3);
 }
 
-/* 导航：带编号，像图纸的图号索引 */
+/* 导航：带编号，像图纸的图号索引。
+   min-width:0 + 自身横向滚动，保证窄屏时是"划着看"而不是逐字竖排。 */
 .nav {
   display: flex;
   align-items: stretch;
   gap: 2px;
   flex: 1;
+  min-width: 0;
   height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.nav::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 .nav-item {
   position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   padding: 0 13px;
+  white-space: nowrap;
   color: var(--text-2);
   font-size: var(--fs-sm);
   transition:
@@ -516,18 +509,20 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .nav-item:hover .nav-no {
   color: var(--text-3);
 }
-/* 选中：底部 2px 主线 + 文字转实色（不是整块底色） */
+/* 选中：底部 2px 主色指示条（圆角端点）+ 文字转实色。
+   贴在 bottom:0 而不是 -2px —— nav 现在会横向滚动，越界的伪元素会被裁掉。 */
 .nav-item.active {
   color: var(--text);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 .nav-item.active::after {
   content: '';
   position: absolute;
   left: 10px;
   right: 10px;
-  bottom: -2px;
+  bottom: 0;
   height: 2px;
+  border-radius: 2px;
   background: var(--accent);
 }
 .nav-item.active .nav-no {
@@ -538,6 +533,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: none;
 }
 .realtime {
   display: inline-flex;
@@ -565,20 +561,21 @@ function on_menu_keydown(event: KeyboardEvent): void {
   gap: 7px;
   width: 216px;
   height: 30px;
-  padding: 0 8px 0 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  padding: 0 var(--sp-2) 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
   color: var(--text-3);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out);
+    box-shadow 200ms ease,
+    border-color 200ms ease,
+    background 200ms ease,
+    color 200ms ease;
 }
 .search-trigger:hover {
-  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--text) 22%, transparent);
   color: var(--text-2);
-  background: var(--surface-3);
+  background: var(--surface-elevated);
 }
 .search-trigger__glyph {
   font-size: 12px;
@@ -597,7 +594,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   flex: none;
   padding: 1px 5px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9px;
   letter-spacing: 0.06em;
   color: var(--text-4);
@@ -634,7 +631,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--st-error);
   color: #fff;
   font-size: 9px;
@@ -657,16 +654,16 @@ function on_menu_keydown(event: KeyboardEvent): void {
   color: var(--text);
 }
 
-/* 头像：方形圆角，与直角世界一致 */
+/* 头像 */
 .avatar {
   width: 27px;
   height: 27px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--accent-contrast);
   font-family: var(--font-latin);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -682,8 +679,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
   padding: 5px;
   z-index: 80;
   background: var(--surface-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  border: none;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
 }
 .menu-list {
@@ -701,17 +698,17 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .menu-avatar {
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--accent-contrast);
   font-family: var(--font-latin);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 .menu-name {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-size: var(--fs-sm);
 }
 .menu-sub {
@@ -739,7 +736,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   width: 100%;
   text-align: left;
   padding: 7px 9px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   color: var(--text-2);
   transition:
@@ -757,7 +754,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   min-width: 15px;
   height: 15px;
   padding: 0 4px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--st-error);
   color: var(--text-inverse);
   font-family: var(--font-mono);
@@ -777,8 +774,9 @@ function on_menu_keydown(event: KeyboardEvent): void {
   margin: 3px 0;
 }
 
-/* 底部状态栏：26px，全等宽小字 */
+/* 底部状态栏：26px，常驻玻璃浮层，全等宽小字 */
 .statusbar {
+  position: relative;
   flex: none;
   height: 26px;
   display: flex;
@@ -786,7 +784,9 @@ function on_menu_keydown(event: KeyboardEvent): void {
   gap: 14px;
   padding: 0 14px;
   border-top: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
   font-size: 10px;
   letter-spacing: 0.04em;
   color: var(--text-3);
@@ -799,13 +799,14 @@ function on_menu_keydown(event: KeyboardEvent): void {
   color: var(--text-3);
 }
 .statusbar__item b {
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 .statusbar__dot {
   width: 5px;
   height: 5px;
   flex: none;
+  border-radius: 50%;
   background: var(--st-idle);
 }
 .statusbar__item.is-ok .statusbar__dot {
@@ -840,7 +841,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   font: inherit;
   color: var(--text-3);
   padding: 1px 5px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .statusbar__act:hover {
@@ -850,7 +851,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .statusbar__kbd {
   padding: 0 4px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9px;
   color: var(--text-3);
 }
@@ -881,5 +882,39 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .page-leave-to {
   opacity: 0;
   transform: translateY(5px);
+}
+
+/* ---------- 窄屏让位 ----------
+ * 顶栏的可读优先级只有三档：导航 > 搜索 > 其余。
+ * 实时状态与返回按钮在状态栏和导航里已有等价物，窄屏时先退场，
+ * 而不是把每一档都压成看不懂的碎片。 */
+@media (max-width: 1180px) {
+  .topbar {
+    gap: 12px;
+  }
+  .brand-tag,
+  .realtime {
+    display: none;
+  }
+  .search-trigger {
+    width: 168px;
+  }
+}
+@media (max-width: 960px) {
+  /* 只收文字、留箭头：返回工作台是功能，不能因为窄屏就消失 */
+  .back-btn {
+    gap: 0;
+    padding: 5px 7px;
+    font-size: 0;
+  }
+  .nav-item {
+    padding: 0 10px;
+  }
+  .search-trigger {
+    width: 92px;
+  }
+  .search-trigger__text {
+    display: none;
+  }
 }
 </style>

@@ -1,46 +1,54 @@
 /**
- * Verbot 设计系统 —— 工程制图（Technical Drawing）
+ * Verbot 设计系统 v2 —— 高指定制（Quiet Precision）
  *
- * 视觉世界：控制台是一张正在绘制的图纸。
- *   - 双主题：科技黑 = 蓝图（深蓝黑底 + 青色发丝线）；高级白 = 绘图纸（冷白底 + 蓝墨线）。
- *   - 结构靠线分级：1px 发丝线是辅助，2px 主线是分区。
- *   - 圆角极小（3–9px）：制图是直角的世界，圆角只用于消解生硬。
- *   - 签名动作：引线标注（编号圆 + 发丝引线）与尺寸链。
+ * 依据《高定UI前端开发规范 v1.0》重构世界：
+ *   - 禁纯黑：暗色用带微弱色偏的高级灰阶。
+ *   - 分层靠 1%–3% 背景色差 + 三层阴影，不靠边框划线。
+ *   - 圆角体系 6–24px，外层 ≥ 内层。
+ *   - 玻璃只用于导航 / 弹窗 / 浮动面板（blur ≤ 24px）。
+ *   - 动效有性格：拖拽过阻尼零回弹，确认欠阻尼微回弹，反馈自熄。
+ *   - 暗色字重补偿、等宽数字、clamp 平滑字号、grid 折叠、reduced-motion 全局回退。
  *
- * 约束（来自 PRODUCT.md）：功能与接口不动，只换视觉语言与信息组织。
- * 令牌命名保持向后兼容：所有 --verbot-* 与 --el-* 仍映射到本文件。
+ * 主动装置（引线 / 印章 / 编号圆 / 图框 / 尺寸链）保留身份但重制为柔和版本。
+ * 品牌双主题命名不变：科技黑（dark）/ 高级白（light）。
+ * 状态语义不变：执行中绿 / 等待黄 / 完成蓝 / 错误红 / 空闲灰。
+ *
+ * 兼容约束：令牌名与类名是组件的唯一依赖面，全部保留；只改值与样式。
+ * 主题切换是 data-theme 属性（非 prefers-color-scheme），字重补偿走变量。
  */
 
 /* ============ 1. 令牌 ============ */
 
 :root,
 :root[data-theme='dark'] {
-  /* 蓝图底：深蓝黑，不是中性黑 —— 这是"科技黑"的来源 */
-  --bg: #060b12;
-  --surface: #0a1119;
-  --surface-2: #0e1721;
-  --surface-3: #13202c;
-  --surface-hover: #0d1620;
-  --surface-elevated: #16232f;
+  /* 科技黑：微弱冷灰偏的高级黑，禁纯黑 */
+  --bg: #0b0b0a;
+  --surface: #151515;
+  --surface-2: #1a1a19;
+  --surface-3: #20201e;
+  --surface-hover: #1c1c1b;
+  --surface-elevated: #20201e;
 
-  /* 线：带蓝调，叠在任意底色上都像墨线 */
-  --border: rgba(110, 175, 215, 0.13);
-  --border-strong: rgba(110, 175, 215, 0.24);
-  --border-accent: rgba(79, 195, 232, 0.45);
+  /* 边框只给输入类控件，区块分隔靠色阶 */
+  --border: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.1);
+  --border-accent: rgba(96, 165, 250, 0.4);
 
-  --text: #e6eff5;
-  --text-2: #9cb0bf;
-  --text-3: #667c8d;
-  --text-4: #3f5567;
+  --text: #f0f0ef;
+  --text-2: #b4b4b3;
+  /* text-3 承载标签/时间戳/元信息这些**要读**的字，AA 4.5:1 是底线（旧 #6e6e6d 只有 3.9:1） */
+  --text-3: #8b8b8a;
+  /* text-4 只给发丝分隔线与装饰读数，允许降到 3:1 档 */
+  --text-4: #6b6b6a;
 
-  --accent: #4fc3e8;
-  --accent-hover: #6fd6f5;
-  --accent-tint: rgba(79, 195, 232, 0.13);
-  --accent-text: #8fddf7;
-  --ring: rgba(79, 195, 232, 0.34);
-  --glow-accent: 0 0 0 1px rgba(79, 195, 232, 0.45), 0 6px 24px rgba(79, 195, 232, 0.18);
-  /* 主色实底上的文字色：深色主题的主色是亮青，必须用深字才够对比（白字仅 1.8:1） */
-  --accent-contrast: #04121a;
+  --accent: #60a5fa;
+  --accent-hover: #82bbfb;
+  --accent-tint: rgba(96, 165, 250, 0.13);
+  --accent-text: #93c5fd;
+  --ring: rgba(96, 165, 250, 0.3);
+  --glow-accent: 0 0 0 1px rgba(96, 165, 250, 0.35), 0 8px 24px rgba(96, 165, 250, 0.16);
+  /* 主色实底上的字：亮蓝底必须配深字 */
+  --accent-contrast: #0b1220;
 
   /* 状态色：语义不变（绿=执行中 黄=等待 蓝=完成 红=错误 灰=空闲） */
   --st-idle: #667c8d;
@@ -55,51 +63,69 @@
   --st-done-tint: rgba(91, 155, 255, 0.16);
   --st-error-tint: rgba(255, 90, 71, 0.16);
 
-  /* 图纸网格（铺在工作区底上的方格） */
-  --grid-line: rgba(110, 175, 215, 0.055);
-  --grid-line-strong: rgba(110, 175, 215, 0.1);
-  /* 制图主线色（比正文弱，比边框强） */
-  --ink-line: rgba(230, 239, 245, 0.5);
-  /* 剖面填充 */
-  --hatch: rgba(79, 195, 232, 0.22);
+  /* 测量底纹：从"图纸方格"降为几乎不可见的纹理，分层仍靠色阶。
+     整张底纹打包成两个变量 —— 白底要换配方，但只有这一处需要知道差异。 */
+  --grid-line: rgba(255, 255, 255, 0.025);
+  --grid-line-strong: rgba(255, 255, 255, 0.045);
+  --grid-bg:
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
+  --grid-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
+  --ink-line: rgba(240, 240, 239, 0.42);
+  --hatch: rgba(96, 165, 250, 0.18);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.46);
-  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.62);
+  /* 分层阴影（暗色以描边 + 深影为主） */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 8px rgba(0, 0, 0, 0.26), 0 12px 24px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.3), 0 8px 16px rgba(0, 0, 0, 0.3), 0 24px 48px rgba(0, 0, 0, 0.4);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 8px rgba(0, 0, 0, 0.22), 0 12px 24px rgba(0, 0, 0, 0.24);
+  --shadow-card-hover: 0 2px 4px rgba(96, 165, 250, 0.08), 0 8px 16px rgba(0, 0, 0, 0.3), 0 24px 48px rgba(0, 0, 0, 0.36);
 
-  --glass-bg: rgba(10, 17, 25, 0.8);
-  --glass-bg-2: rgba(14, 23, 33, 0.66);
-  --glass-border: rgba(110, 175, 215, 0.16);
-  --glass-highlight: rgba(230, 239, 245, 0.08);
+  /* 液态玻璃：只允许出现在导航 / 弹窗 / 浮动面板 */
+  --glass-bg: rgba(255, 255, 255, 0.06);
+  --glass-bg-2: rgba(255, 255, 255, 0.04);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-highlight: rgba(255, 255, 255, 0.1);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 8px 32px rgba(0, 0, 0, 0.36);
+  --glass-blur: 20px;
 
-  --ambient-1: rgba(79, 195, 232, 0.1);
-  --ambient-2: rgba(27, 95, 168, 0.12);
+  --ambient-1: rgba(96, 165, 250, 0.08);
+  --ambient-2: rgba(47, 208, 138, 0.05);
+
+  /* 暗色字重补偿：白字防发胖，全部降一档 */
+  --fw-normal: 400;
+  --fw-medium: 450;
+  --fw-semibold: 550;
+  --fw-bold: 600;
 }
 
 :root[data-theme='light'] {
-  /* 绘图纸：冷白，不是米白 —— "高级白"靠冷调 + 极细蓝墨线 */
-  --bg: #f5f6f7;
-  --surface: #ffffff;
-  --surface-2: #f2f4f6;
-  --surface-3: #e9edf0;
-  --surface-hover: #f7f9fa;
+  /* 高级白：暖中性纸白，1%–2% 微色差分层 */
+  --bg: #fafafa;
+  --surface: #fcfcfb;
+  --surface-2: #f5f5f3;
+  --surface-3: #efefec;
+  --surface-hover: #f3f3f1;
   --surface-elevated: #ffffff;
 
-  --border: rgba(16, 26, 38, 0.11);
-  --border-strong: rgba(16, 26, 38, 0.2);
-  --border-accent: rgba(27, 95, 168, 0.38);
+  --border: rgba(0, 0, 0, 0.06);
+  --border-strong: rgba(0, 0, 0, 0.1);
+  --border-accent: rgba(59, 130, 246, 0.35);
 
-  --text: #10161d;
-  --text-2: #4c5864;
-  --text-3: #7e8a96;
-  --text-4: #b3bcc5;
+  --text: #1a1a19;
+  /* 白底要读得清，四级灰必须整体压深：旧 #8a8a89 在 #fafafa 上只有 3.3:1 */
+  --text-2: #4a4a49;
+  --text-3: #6a6a69;
+  --text-4: #858584;
 
-  --accent: #1b5fa8;
-  --accent-hover: #14497f;
-  --accent-tint: #e8f0f8;
-  --accent-text: #1b5fa8;
-  --ring: rgba(27, 95, 168, 0.22);
-  --glow-accent: 0 0 0 1px rgba(27, 95, 168, 0.32), 0 6px 20px rgba(27, 95, 168, 0.12);
+  --accent: #3b82f6;
+  --accent-hover: #2f6fe0;
+  --accent-tint: #e8f0fe;
+  --accent-text: #2f6fe0;
+  --ring: rgba(59, 130, 246, 0.22);
+  --glow-accent: 0 0 0 1px rgba(59, 130, 246, 0.3), 0 8px 20px rgba(59, 130, 246, 0.12);
   --accent-contrast: #ffffff;
 
   --st-idle: #7e8a96;
@@ -114,31 +140,42 @@
   --st-done-tint: #e8f0f8;
   --st-error-tint: #fbeae8;
 
-  --grid-line: rgba(27, 95, 168, 0.05);
-  --grid-line-strong: rgba(27, 95, 168, 0.09);
-  --ink-line: rgba(16, 26, 38, 0.46);
-  --hatch: rgba(27, 95, 168, 0.2);
+  --grid-line: rgba(26, 26, 25, 0.03);
+  --grid-line-strong: rgba(26, 26, 25, 0.05);
+  /* 白底上 8px 细格会读成噪点（黑底不会），只留 40px 主格 */
+  --grid-bg:
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px);
+  --grid-size: 40px 40px, 40px 40px;
+  --ink-line: rgba(26, 26, 25, 0.42);
+  --hatch: rgba(59, 130, 246, 0.16);
 
-  --shadow-sm: 0 1px 2px rgba(16, 26, 38, 0.05);
-  --shadow-md: 0 4px 14px rgba(16, 26, 38, 0.07);
-  --shadow-lg: 0 18px 44px rgba(16, 26, 38, 0.12);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 8px rgba(0, 0, 0, 0.04), 0 12px 24px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.05), 0 8px 16px rgba(0, 0, 0, 0.06), 0 24px 48px rgba(0, 0, 0, 0.09);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 8px rgba(0, 0, 0, 0.04), 0 12px 24px rgba(0, 0, 0, 0.06);
+  --shadow-card-hover: 0 2px 4px rgba(59, 130, 246, 0.06), 0 8px 16px rgba(59, 130, 246, 0.08), 0 24px 48px rgba(59, 130, 246, 0.12);
 
-  --glass-bg: rgba(255, 255, 255, 0.82);
-  --glass-bg-2: rgba(255, 255, 255, 0.66);
-  --glass-border: rgba(16, 26, 38, 0.1);
-  --glass-highlight: rgba(255, 255, 255, 0.95);
+  --glass-bg: rgba(255, 255, 255, 0.7);
+  --glass-bg-2: rgba(255, 255, 255, 0.55);
+  --glass-border: rgba(255, 255, 255, 0.5);
+  --glass-highlight: rgba(255, 255, 255, 0.8);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 8px 32px rgba(0, 0, 0, 0.08);
+  --glass-blur: 20px;
 
-  --ambient-1: rgba(27, 95, 168, 0.06);
-  --ambient-2: rgba(79, 195, 232, 0.06);
+  --ambient-1: rgba(59, 130, 246, 0.05);
+  --ambient-2: rgba(15, 138, 95, 0.04);
+
+  /* 浅色用标准字重 */
+  --fw-normal: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
 }
 
 :root {
   /* ==========================================================================
-   * 思考链令牌别名（--tc-*）
-   * --------------------------------------------------------------------------
-   * ThinkingChain / ThinkingStepItem / ToolCallCard 早期按 --tc-* 命名编写，
-   * 但这些令牌从未在任何地方定义 —— 深色主题下文字实际落在浏览器默认黑色上。
-   * 这里把它们映射到本设计系统的语义令牌，组件无需改动即可正确取色。
+   * 思考链令牌别名（--tc-*）—— ThinkingChain / ToolCallCard 的取色面
    * ========================================================================== */
   --tc-bg-card: var(--surface);
   --tc-border-light: var(--border);
@@ -164,24 +201,30 @@
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
 
   --text-inverse: #ffffff;
-  --accent-contrast: #ffffff;
   --accent-2: #7dd3fc;
   --accent-3: #38bdf8;
 
-  /* 字号阶梯：正文 14px 是底线（12px 只给徽章与时间戳） */
+  /* 字号阶梯：工具型界面正文 14px 是底线 */
   --fs-xs: 12px;
   --fs-sm: 13px;
   --fs-base: 14px;
   --fs-md: 15px;
   --fs-lg: 17px;
-  --fs-xl: 21px;
-  --fs-2xl: 26px;
+  --fs-xl: clamp(17px, 1.6vw + 8px, 21px);
+  --fs-2xl: clamp(20px, 2.4vw + 8px, 26px);
+
+  /* clamp 平滑缩放的大标题（英雄区 / 页头用） */
+  --fs-display: clamp(1.75rem, 4vw + 0.5rem, 3rem);
+  --fs-h2: clamp(1.25rem, 3vw + 0.25rem, 2rem);
+  --fs-h3: clamp(1.1rem, 2vw + 0.2rem, 1.5rem);
 
   --lh-tight: 1.4;
   --lh-base: 1.62;
   --lh-loose: 1.78;
 
-  /* 间距：4px 基数，模块只跨整数格 */
+  --letter-pretty: 0.01em;
+
+  /* 间距：4px 基数，禁止 13px/17px 这类野值 */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -190,25 +233,32 @@
   --sp-6: 24px;
   --sp-8: 32px;
   --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
 
-  /* 圆角：制图是直角世界，只留消解生硬的量 */
-  --radius-xs: 2px;
-  --radius-sm: 3px;
-  --radius-md: 5px;
-  --radius-lg: 7px;
-  --radius-xl: 9px;
+  /* 圆角体系：外层 ≥ 内层（旧 2–9px 直角世界退役） */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 24px;
 
   /* 线宽 */
   --line-hair: 1px;
   --line-main: 2px;
 
-  /* 动效：短、准、不弹 —— 手感的来源是"立刻响应"，不是"弹得好看" */
+  /* 动效：基础档 + 两种性格缓动 */
   --dur-fast: 110ms;
   --dur-mid: 190ms;
   --dur-slow: 300ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out: cubic-bezier(0.215, 0.61, 0.355, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --ease-stamp: cubic-bezier(0.16, 1, 0.3, 1);
+  /* 过阻尼：拖拽零回弹，咬死 */
+  --ease-over: cubic-bezier(0.1, 0.9, 0.2, 1);
+  /* 欠阻尼：确认/点赞微回弹（旧"禁止弹性"退役，仅给确认类时刻） */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-stamp: cubic-bezier(0.34, 1.56, 0.64, 1);
 
   --text-process: var(--text-2);
 }
@@ -217,6 +267,10 @@
 
 * {
   box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 html,
@@ -230,84 +284,91 @@ body,
 body {
   font-family: var(--font-ui);
   font-size: var(--fs-base);
+  font-weight: var(--fw-normal);
   line-height: var(--lh-base);
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  transition: background var(--dur-slow) ease, color var(--dur-slow) ease;
+  scrollbar-gutter: stable;
+  transition:
+    background var(--dur-slow) ease,
+    color var(--dur-slow) ease;
+}
+
+h1,
+h2,
+h3,
+p {
+  text-wrap: pretty;
+  letter-spacing: var(--letter-pretty);
 }
 
 a {
   color: var(--accent-text);
   text-decoration: none;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
 }
 
 .mono {
   font-family: var(--font-mono);
 }
 
-/* 全大写标签：制图里的字段名 */
+/* 全大写标签：字段名 / 区块题 */
 .label-caps {
   font-family: var(--font-cond);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 
 /* ============================================================================
- * 浏览器表面（text selection / caret / scrollbar / 下划线 / 表格数字）
- * ----------------------------------------------------------------------------
- * 这些是"你没画但会一起出货"的部分。默认值属于任何设计系统，唯独不属于本项目。
- * 在制图世界里：选中是一片主色薄墨，光标是一根主色细线，滚动条是直角滑槽。
+ * 浏览器表面
+ * 选中 = 品牌薄墨；光标 = 笔尖；滚动条 = 圆角滑槽（直角版退役）。
  * ========================================================================== */
 
 ::selection {
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  color: inherit;
+}
+::-moz-selection {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  color: inherit;
 }
 
-/* 光标 = 制图笔尖 */
 input,
 textarea,
 [contenteditable='true'] {
   caret-color: var(--accent);
 }
 
-/* 下划线留出与降部字的呼吸，并弱化默认粗细 */
-a {
-  text-underline-offset: 2px;
-  text-decoration-thickness: 1px;
-}
-
-/* 数据与测量：等宽数字，避免数值变化时左右抖动 */
+/* 数据与测量：等宽数字，全局锁定 */
 .mono,
 .num,
+.numeric,
+.count,
+.time,
+.price,
 td,
 th,
 output {
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
 }
 
-/*
- * 滚动条：直角滑槽 + 发丝描边。
- * 原先用 999px 胶囊圆角，属于上一个视觉世界（见 DESIGN.md 反模式），此处改回直角。
- */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  background-clip: padding-box;
-  border: 3px solid transparent;
-  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: var(--radius-sm);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-4);
-  background-clip: padding-box;
+  background: color-mix(in srgb, var(--text) 30%, transparent);
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -318,7 +379,7 @@ output {
 /* Firefox */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
 }
 
 button {
@@ -330,21 +391,23 @@ button {
   cursor: pointer;
 }
 
+/* ============ 3. 输入控件：聚焦咬合，禁 outline ============ */
+
 input,
 textarea,
 select {
   font-family: inherit;
   font-size: inherit;
   color: var(--text);
-  background: var(--surface-2);
-  border: var(--line-hair) solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: var(--line-hair) solid var(--border-strong);
+  border-radius: var(--radius-md);
   outline: none;
-  padding: 7px 11px;
+  padding: var(--sp-2) var(--sp-3);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    box-shadow var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    box-shadow 200ms ease,
+    background 200ms ease,
+    border-color 200ms ease;
 }
 input::placeholder,
 textarea::placeholder {
@@ -353,24 +416,29 @@ textarea::placeholder {
 input:hover,
 textarea:hover,
 select:hover {
-  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--text) 22%, transparent);
 }
 input:focus,
 textarea:focus,
 select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--ring);
-  background: var(--surface-3);
+  background: var(--surface-elevated);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
+/* 键盘导航无障碍：焦点环只在键盘路径出现 */
+*:focus:not(:focus-visible) {
+  outline: none;
+}
 :where(a, button, [role='button'], [role='menuitem'], [role='tab'], [tabindex]:not([tabindex='-1'])):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: var(--radius-sm);
 }
 
-/* ============ 3. 通用元件 ============ */
+/* ============ 4. 通用元件 ============ */
 
-/* 按钮：直角、发丝边、按下真的凹下去 */
+/* 按钮：按下有深度 */
 .btn {
   position: relative;
   display: inline-flex;
@@ -379,18 +447,19 @@ select:focus {
   gap: 6px;
   padding: 7px 14px;
   border-radius: var(--radius-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   overflow: hidden;
   transition:
     background var(--dur-mid) var(--ease-out),
     border-color var(--dur-mid) var(--ease-out),
     color var(--dur-mid) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
+    transform 100ms ease,
     box-shadow var(--dur-mid) var(--ease-out);
   white-space: nowrap;
 }
 .btn:active {
-  transform: translateY(1px) scale(0.985);
+  transform: translateY(1px);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 .btn-primary {
   background: var(--accent);
@@ -413,30 +482,38 @@ select:focus {
 .btn-sm {
   padding: 4px 9px;
   font-size: var(--fs-xs);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
+}
+.btn[disabled],
+.btn.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  pointer-events: none;
 }
 
-/* 卡片：平面 + 发丝线，没有浮夸阴影 */
+/* 卡片：无边框，1%–3% 色差 + 三层阴影；悬浮上浮 */
 .card {
   background: var(--surface);
-  border: var(--line-hair) solid var(--border);
-  border-radius: var(--radius-md);
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    box-shadow 300ms var(--ease-out),
+    transform 300ms var(--ease-out),
+    background 300ms var(--ease-out);
 }
 .card--hover:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
 }
 
-/* 小标签：制图里的字段值，方形、等宽 */
+/* 小标签 */
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 7px;
-  border-radius: var(--radius-xs);
+  padding: 2px var(--sp-2);
+  border-radius: var(--radius-sm);
   font-size: var(--fs-xs);
   font-family: var(--font-mono);
   background: var(--accent-tint);
@@ -451,24 +528,38 @@ select:focus {
   font-family: var(--font-mono);
   font-size: 11px;
   padding: 1px 6px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   border: var(--line-hair) solid var(--border-strong);
   color: var(--text-2);
 }
 
-/* ============ 4. 状态：印章（本世界的签名装置之一） ============ */
-/* 状态不是一颗圆点，而是一枚盖在记录上的章：方框、全大写、字距拉开。 */
+/* 光标状态语义 */
+.draggable {
+  cursor: grab;
+}
+.draggable:active {
+  cursor: grabbing;
+}
+.selectable {
+  cursor: text;
+}
+.clickable {
+  cursor: pointer;
+}
+
+/* ============ 5. 状态：印章（柔和重制版） ============ */
+/* 状态仍是一枚章，但从"硬描边框"变为圆角色底 + 细描边。 */
 .stamp {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 7px;
-  border: 1.5px solid currentColor;
-  border-radius: var(--radius-xs);
+  padding: 2px 8px;
+  border: var(--line-hair) solid currentColor;
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   line-height: 1.5;
@@ -497,13 +588,14 @@ select:focus {
 .stamp.is-error {
   color: var(--st-error);
 }
-/* 盖下的动作：从大到小压下来，带一点过冲（状态变化时由 JS 加类） */
+/* 盖章：微回弹欠阻尼（确认时刻的动效性格）；由状态变化驱动，不由挂载驱动 */
 @keyframes stamp-press {
   0% {
-    transform: scale(1.5) rotate(-4deg);
+    transform: scale(1.35) rotate(-3deg);
     opacity: 0;
   }
-  60% {
+  50% {
+    transform: scale(0.97) rotate(0.5deg);
     opacity: 1;
   }
   100% {
@@ -512,22 +604,22 @@ select:focus {
   }
 }
 .stamp.is-stamping {
-  animation: stamp-press var(--dur-slow) var(--ease-stamp) both;
+  animation: stamp-press var(--dur-slow) var(--ease-spring) both;
 }
 
-/* 兼容：旧的 .badge 保留语义，外观改成印章 */
+/* 兼容：旧的 .badge 保留语义，外观同步柔化 */
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 7px;
-  border-radius: var(--radius-xs);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  border: 1.5px solid currentColor;
+  border: var(--line-hair) solid currentColor;
 }
 .badge .dot {
   width: 5px;
@@ -575,26 +667,21 @@ select:focus {
   }
 }
 
-/* ============ 5. 图框与标注（本世界专有） ============ */
+/* ============ 6. 主动装置（柔化重制） ============ */
 
-/* 图纸网格：铺在工作区底上，8px 细格 / 40px 粗格 */
+/* 测量底纹：保留身份，降为微纹理（配方在 --grid-bg / --grid-size，双主题各一套） */
 .sheet-grid {
-  background-image:
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
-  background-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
-  background-position: 0 0, 0 0, 0 0, 0 0;
+  background-image: var(--grid-bg);
+  background-size: var(--grid-size);
 }
 
-/* 图框：视口内一圈细线 + 四角刻线 */
+/* 图框：一圈描边退役了 —— 全视口边框正是"用 border 分隔"的反模式，
+   现在只留两枚定位角标，并沉到玻璃层之下，不再压在顶栏/状态栏上。 */
 .frame {
   position: fixed;
   inset: 10px;
   pointer-events: none;
-  z-index: 40;
-  border: var(--line-hair) solid var(--border);
+  z-index: 20;
 }
 .frame::before,
 .frame::after {
@@ -602,19 +689,21 @@ select:focus {
   position: absolute;
   width: 14px;
   height: 14px;
-  border: 1.5px solid var(--ink-line);
+  border: var(--line-hair) solid var(--ink-line);
 }
 .frame::before {
-  left: -4px;
-  top: -4px;
+  left: -3px;
+  top: -3px;
   border-right: 0;
   border-bottom: 0;
+  border-top-left-radius: var(--radius-sm);
 }
 .frame::after {
-  right: -4px;
-  bottom: -4px;
+  right: -3px;
+  bottom: -3px;
   border-left: 0;
   border-top: 0;
+  border-bottom-right-radius: var(--radius-sm);
 }
 
 /* 编号圆：引线的起点 */
@@ -623,11 +712,11 @@ select:focus {
   place-items: center;
   width: 20px;
   height: 20px;
-  border: 1.4px solid var(--ink-line);
+  border: var(--line-hair) solid var(--ink-line);
   border-radius: 50%;
   font-family: var(--font-mono);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   background: var(--surface);
   transition:
@@ -636,7 +725,7 @@ select:focus {
     background var(--dur-mid) var(--ease-out);
 }
 
-/* 引线：默认是一条实线，悬停时从圆点"画"出去 */
+/* 引线：更细的墨线 + 端点圆，悬停重画逻辑不变 */
 .leader {
   position: relative;
   height: var(--line-hair);
@@ -654,7 +743,7 @@ select:focus {
   background: var(--ink-line);
 }
 
-/* 尺寸链：横贯时间轴，刻度向下 */
+/* 尺寸链：时间轴刻度 */
 .dim-chain {
   position: relative;
   height: 30px;
@@ -678,16 +767,29 @@ select:focus {
   white-space: nowrap;
 }
 
-/* 剖面填充：斜线表示"已完成的实体" */
+/* 剖面填充 */
 .hatch {
-  background-image: repeating-linear-gradient(
-    45deg,
-    var(--hatch) 0 1px,
-    transparent 1px 6px
-  );
+  background-image: repeating-linear-gradient(45deg, var(--hatch) 0 1px, transparent 1px 6px);
 }
 
-/* ============ 6. 兼容层 ============ */
+/* ============ 7. 玻璃面板（解禁：仅导航/弹窗/浮动面板） ============ */
+
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border: var(--line-hair) solid var(--glass-border);
+}
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border: var(--line-hair) solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--glass-shadow);
+}
+
+/* ============ 8. 兼容层 ============ */
 :root {
   --verbot-color-primary: var(--accent);
   --verbot-color-primary-soft: var(--accent-tint);
@@ -707,7 +809,7 @@ select:focus {
   --verbot-radius-sm: var(--radius-sm);
   --verbot-radius-md: var(--radius-md);
   --verbot-radius-lg: var(--radius-lg);
-  --verbot-shadow-card: var(--shadow-sm);
+  --verbot-shadow-card: var(--shadow-card);
   --verbot-space-xs: 4px;
   --verbot-space-sm: 8px;
   --verbot-space-md: 16px;
@@ -721,31 +823,20 @@ select:focus {
   --el-font-size-base: 14px;
   --el-bg-color: var(--surface);
   --el-bg-color-page: var(--bg);
-  --el-bg-color-overlay: var(--surface-2);
+  --el-bg-color-overlay: var(--surface-elevated);
   --el-fill-color-blank: var(--surface);
   --el-fill-color-light: var(--surface-2);
   --el-fill-color: var(--surface-2);
   --el-text-color-primary: var(--text);
   --el-text-color-regular: var(--text-2);
   --el-text-color-secondary: var(--text-3);
-  --el-border-color: var(--border);
+  --el-border-color: var(--border-strong);
   --el-border-color-light: var(--border);
   --el-border-color-lighter: var(--border);
+  --el-box-shadow-light: var(--shadow-md);
 }
 
-/* 玻璃：在本世界里退化为"半透纸面 + 发丝边"，不再用模糊霓虹 */
-.glass {
-  background: var(--glass-bg);
-  border: var(--line-hair) solid var(--glass-border);
-}
-.glass-panel {
-  background: var(--glass-bg);
-  border: var(--line-hair) solid var(--glass-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
-}
-
-/* ============ 7. 过渡 ============ */
+/* ============ 9. 路由过渡 ============ */
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity var(--dur-mid) ease;
@@ -757,7 +848,9 @@ select:focus {
 
 .slide-enter-active,
 .slide-leave-active {
-  transition: transform var(--dur-mid) var(--ease-out), opacity var(--dur-mid) var(--ease-out);
+  transition:
+    transform var(--dur-slow) var(--ease-over),
+    opacity var(--dur-mid) var(--ease-out);
 }
 .slide-enter-from,
 .slide-leave-to {
@@ -767,7 +860,9 @@ select:focus {
 
 .drop-enter-active,
 .drop-leave-active {
-  transition: transform var(--dur-mid) var(--ease-out), opacity var(--dur-mid) var(--ease-out);
+  transition:
+    transform var(--dur-mid) var(--ease-out),
+    opacity var(--dur-mid) var(--ease-out);
 }
 .drop-enter-from,
 .drop-leave-to {
@@ -775,53 +870,16 @@ select:focus {
   opacity: 0;
 }
 
-/* 渐入 */
-@keyframes vb-fade-up {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.anim-fade-up {
-  animation: vb-fade-up var(--dur-slow) var(--ease-out) both;
-}
+/* ============ 10. 骨架屏（扫光由 components/Skeleton.vue 自带） ============ */
 
-/* 骨架屏 */
-@keyframes vb-shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-.skeleton {
-  border-radius: var(--radius-xs);
-  background: linear-gradient(
-    90deg,
-    var(--surface-2) 25%,
-    var(--surface-3) 37%,
-    var(--surface-2) 63%
-  );
-  background-size: 200% 100%;
-  animation: vb-shimmer 1.4s ease-in-out infinite;
-}
-
-/* 无障碍：尊重"减少动效" */
+/* ============ 11. 无障碍：减弱动效（全局兜底） ============ */
 @media (prefers-reduced-motion: reduce) {
-  .anim-fade-up,
-  .skeleton,
-  .stamp.is-stamping {
-    animation: none !important;
-  }
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

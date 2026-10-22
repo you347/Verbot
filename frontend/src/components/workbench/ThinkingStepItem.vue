@@ -183,7 +183,7 @@ function expand_tags(): void {
   background: var(--tc-node-default);
 }
 .tc-node__dot--hollow {
-  background: var(--tc-bg-card);
+  background: transparent;
   border: 1px solid var(--tc-node-hollow-border);
   box-sizing: border-box;
 }
@@ -253,7 +253,7 @@ function expand_tags(): void {
 .tc-tag__icon {
   font-size: 11px;
   color: var(--tc-text-secondary);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
 }
 .tc-tag__icon--react {
   font-size: 12px;

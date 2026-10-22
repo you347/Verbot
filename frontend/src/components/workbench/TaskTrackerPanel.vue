@@ -42,12 +42,20 @@ function toggle(): void {
   }
 }
 
-onMounted(() => {
+/** 首访默认值：窄屏先收右栏，别把中栏挤成逐字竖排；用户手动展开后记住他的选择 */
+function default_collapsed(): boolean {
   try {
-    collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1'
+    const stored = localStorage.getItem(COLLAPSE_KEY)
+    if (stored === '1') return true
+    if (stored === '0') return false
   } catch {
-    collapsed.value = false
+    // 隐私模式读不到，走视口判断
   }
+  return window.innerWidth < 1180
+}
+
+onMounted(() => {
+  collapsed.value = default_collapsed()
 })
 </script>
 
@@ -145,8 +153,8 @@ onMounted(() => {
 
 <style scoped>
 /*
- * 右栏（制图世界）：三块"图例"——追踪、技能、记忆，外加一块说明性的终端占位。
- * 所有区块都是细线框 + 全大写标题，像一个图纸右侧的注释栏。
+ * 右栏：三块"图例"——追踪、技能、记忆，外加一块说明性的终端占位。
+ * 栏身不铺底（它是页面留白），块靠色阶 + 阴影浮起来，标题走全大写窄体。
  */
 .wb-tracker {
   width: 300px;
@@ -164,6 +172,19 @@ onMounted(() => {
   align-items: center;
 }
 
+/* 窄屏：右栏先瘦身，中栏（对话 + 输入条）才是主角，不能被挤成竖排 */
+@media (max-width: 1280px) {
+  .wb-tracker {
+    width: 264px;
+    padding-right: 12px;
+  }
+}
+@media (max-width: 1080px) {
+  .wb-tracker {
+    width: 236px;
+  }
+}
+
 .wb-tracker__collapse {
   align-self: flex-end;
   flex: 0 0 auto;
@@ -172,7 +193,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
@@ -198,7 +219,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-2);
@@ -215,10 +236,11 @@ onMounted(() => {
   color: var(--accent);
 }
 
+/* 区块分级靠色阶 + 阴影，不画描边（描边只留给输入控件和表格线） */
 .block {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 .block__head {
@@ -226,13 +248,12 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 7px 10px;
-  border-bottom: 1px solid var(--border);
   background: var(--surface-2);
 }
 .block__title {
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-2);
@@ -257,7 +278,7 @@ onMounted(() => {
 }
 .tracker__name {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
   display: flex;
   align-items: center;
@@ -275,12 +296,14 @@ onMounted(() => {
 .tracker__bar {
   margin-top: 6px;
   height: 4px;
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
   overflow: hidden;
 }
 .tracker__bar i {
   display: block;
   height: 100%;
+  border-radius: var(--radius-xs);
   background: var(--st-running);
   background-image: repeating-linear-gradient(
     45deg,
@@ -331,7 +354,7 @@ onMounted(() => {
 .quad__name {
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -346,7 +369,7 @@ onMounted(() => {
   margin-top: 5px;
   font-family: var(--font-mono);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 

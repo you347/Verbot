@@ -463,7 +463,7 @@ function on_form_key(event: KeyboardEvent): void {
 .qcell__label {
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-2);
@@ -486,7 +486,7 @@ function on_form_key(event: KeyboardEvent): void {
   height: 22px;
   padding: 0 5px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface);
   font-size: 10px;
   color: var(--text-2);
@@ -525,7 +525,7 @@ function on_form_key(event: KeyboardEvent): void {
 .mcard__badge {
   padding: 0 5px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 9px;
   letter-spacing: 0.08em;
   color: var(--text-3);
@@ -571,7 +571,7 @@ function on_form_key(event: KeyboardEvent): void {
 .mcard__act {
   padding: 2px 7px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11px;
   color: var(--text-3);
   transition:

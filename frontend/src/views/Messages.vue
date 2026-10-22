@@ -269,7 +269,7 @@ async function handle_mark_all_read(): Promise<void> {
   padding: 10px 8px 5px;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -289,7 +289,7 @@ async function handle_mark_all_read(): Promise<void> {
   padding: 7px 8px;
   text-align: left;
   border-left: 2px solid transparent;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   transition:
     background var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out);
@@ -308,10 +308,10 @@ async function handle_mark_all_read(): Promise<void> {
   width: 22px;
   height: 22px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   color: var(--text-3);
 }
 .source.on .source__mark {
@@ -333,7 +333,7 @@ async function handle_mark_all_read(): Promise<void> {
   text-overflow: ellipsis;
 }
 .source.on .source__title {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .source__sub {
   font-size: 9.5px;
@@ -350,7 +350,7 @@ async function handle_mark_all_read(): Promise<void> {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--st-error);
   color: #fff;
   font-size: 9px;
@@ -375,12 +375,12 @@ async function handle_mark_all_read(): Promise<void> {
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px 9px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 .stream-bar__title {
   font-family: var(--font-latin);
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .stream-bar__meta {
@@ -424,10 +424,10 @@ async function handle_mark_all_read(): Promise<void> {
   height: 18px;
   margin-top: 1px;
   border: 1px solid currentColor;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
@@ -449,7 +449,7 @@ async function handle_mark_all_read(): Promise<void> {
 }
 .notice__title {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 .notice__content {
@@ -493,10 +493,10 @@ async function handle_mark_all_read(): Promise<void> {
 .msg__badge {
   padding: 1px 6px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-2);

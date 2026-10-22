@@ -163,7 +163,7 @@ function toggle_faq(i: number): void {
   margin: 0;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -200,7 +200,7 @@ function toggle_faq(i: number): void {
 }
 .gstep__title {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 .gstep__detail {
@@ -221,7 +221,7 @@ function toggle_faq(i: number): void {
   border-radius: 50%;
   font-family: var(--font-mono);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.02em;
   color: var(--text-3);
   flex: none;
@@ -259,7 +259,7 @@ function toggle_faq(i: number): void {
   height: 22px;
   padding: 0 7px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   font-size: 10.5px;
   letter-spacing: 0.02em;
@@ -308,7 +308,7 @@ function toggle_faq(i: number): void {
   border-radius: 50%;
   font-family: var(--font-mono);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-3);
 }
 .faq-item.open .faq-q__mark {
@@ -317,7 +317,7 @@ function toggle_faq(i: number): void {
 }
 .faq-q__text {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

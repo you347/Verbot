@@ -118,26 +118,26 @@ onBeforeUnmount(stop_timer)
 <style scoped>
 /* 参考 DeepSeek：无白底卡片、不居中、跟随主题变量，作为助手消息上方的紧凑区块 */
 .tc {
-  --tc-node-active: var(--accent, #3b82f6);
-  --tc-node-default: var(--text-4, #9ca3af);
-  --tc-text-primary: var(--text, #1f2937);
-  --tc-text-secondary: var(--text-2, #6b7280);
-  --tc-text-muted: var(--text-3, #9ca3af);
-  --tc-text-link: var(--accent, #3b82f6);
-  --tc-border-light: var(--border, #e5e7eb);
-  --tc-border-medium: var(--border-strong, #d1d5db);
-  --tc-node-hollow-border: var(--border-strong, #d1d5db);
-  --tc-tag-bg: var(--surface-2, #f3f4f6);
-  --tc-tag-border: var(--border, #e5e7eb);
-  --tc-tag-text: var(--text-2, #374151);
-  --tc-rail: var(--border, #d1d5db);
+  --tc-node-active: var(--accent);
+  --tc-node-default: var(--text-4);
+  --tc-text-primary: var(--text);
+  --tc-text-secondary: var(--text-2);
+  --tc-text-muted: var(--text-3);
+  --tc-text-link: var(--accent);
+  --tc-border-light: var(--border);
+  --tc-border-medium: var(--border-strong);
+  --tc-node-hollow-border: var(--border-strong);
+  --tc-tag-bg: var(--surface-2);
+  --tc-tag-border: var(--border);
+  --tc-tag-text: var(--text-2);
+  --tc-rail: var(--border-strong);
 
   width: 100%;
   box-sizing: border-box;
   padding: 0;
   background: transparent;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
   color: var(--tc-text-secondary);
   text-align: left;
 }
@@ -150,10 +150,10 @@ onBeforeUnmount(stop_timer)
   padding: 4px 8px 4px 4px;
   margin-left: -4px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--tc-text-muted);
   cursor: pointer;
   text-align: left;
@@ -197,19 +197,25 @@ onBeforeUnmount(stop_timer)
   50% { opacity: 1; transform: scale(1); }
 }
 
-/* 时间线 + 折叠动画（spec §11.3） */
+/* 时间线折叠：grid-template-rows 0fr↔1fr，不是 max-height 猜一个够大的值。
+ * max-height: 1600px 的动画时长是假的 —— 真实内容远短于 1600px 时，
+ * 视觉上早就收完了，transition 还在跑；内容超过 1600px 时又收不干净。 */
 .tc__timeline {
-  max-height: 1600px;
+  display: grid;
+  grid-template-rows: 1fr;
   opacity: 1;
-  overflow: hidden;
-  transition: max-height 220ms ease, opacity 180ms ease;
+  transition:
+    grid-template-rows 260ms var(--ease-over),
+    opacity 180ms var(--ease-out);
   padding-left: 6px;
 }
 .tc__timeline.is-collapsed {
-  max-height: 0;
+  grid-template-rows: 0fr;
   opacity: 0;
 }
 .tc__track {
+  min-height: 0;
+  overflow: hidden;
   padding: 6px 0 2px 10px;
   border-left: 1px solid var(--tc-border-light);
   margin-left: 6px;

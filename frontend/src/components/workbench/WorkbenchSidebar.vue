@@ -268,8 +268,8 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 
 <style scoped>
 /*
- * 左栏（制图世界）：导航带图号，任务条目是"图纸清单"的一行。
- * 状态用方形色标而不是圆点 —— 制图里没有圆角图标。
+ * 左栏：导航带图号，任务条目是清单的一行。
+ * 与中栏的分隔靠 --surface / --bg 色差，不画 border。
  */
 .wb-side {
   width: 264px;
@@ -277,8 +277,19 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   display: flex;
   flex-direction: column;
   background: var(--surface);
-  border-right: 1px solid var(--border);
   overflow-y: auto;
+}
+
+/* 窄屏：左栏瘦身，把宽度让给中栏 */
+@media (max-width: 1280px) {
+  .wb-side {
+    width: 232px;
+  }
+}
+@media (max-width: 1080px) {
+  .wb-side {
+    width: 208px;
+  }
 }
 
 .wb-side__head {
@@ -286,7 +297,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   display: flex;
   flex-direction: column;
   gap: 10px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .brand {
@@ -306,7 +317,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 .brand__name {
   font-family: var(--font-latin);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   font-size: 16px;
   letter-spacing: 0.01em;
 }
@@ -347,7 +358,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 .nav__item.on {
   color: var(--text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   border-left-color: var(--accent);
   background: var(--surface-2);
 }
@@ -360,7 +371,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .wb-side__section {
@@ -373,7 +384,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   justify-content: space-between;
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -386,7 +397,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   color: var(--accent);
   padding: 0 4px;
   border: 1px solid var(--border-accent);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
 }
 
 .wb-side__hint {
@@ -424,7 +435,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   color: var(--text);
 }
 .conv.on .conv__t {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .conv__t {
   flex: 1;
@@ -483,7 +494,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   gap: 8px;
   width: 100%;
   padding: 7px 9px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   color: var(--text-2);
   text-align: left;
@@ -587,12 +598,12 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--accent);
   color: var(--accent-contrast);
   font-family: var(--font-latin);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .wb-side__user {
   flex: 1;

@@ -75,7 +75,7 @@ withDefaults(defineProps<Props>(), {
 /* ---------- 通用骨架元素 ---------- */
 .sk-line {
   height: 10px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-3);
 }
 .sk-line--short {
@@ -84,7 +84,7 @@ withDefaults(defineProps<Props>(), {
 .sk-box {
   width: 22px;
   height: 22px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-3);
 }
 .sk-box--round {
@@ -120,7 +120,7 @@ withDefaults(defineProps<Props>(), {
 .sk-list {
   display: flex;
   flex-direction: column;
-  border-top: 2px solid var(--text);
+  border-top: 1px solid var(--border-strong);
 }
 .sk-list__row {
   display: grid;
@@ -145,7 +145,7 @@ withDefaults(defineProps<Props>(), {
 .sk-list__acts {
   width: 80px;
   height: 18px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: var(--surface-3);
 }
 
@@ -190,7 +190,7 @@ withDefaults(defineProps<Props>(), {
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px 12px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 .sk-detail__fields {
   display: grid;
@@ -218,7 +218,7 @@ withDefaults(defineProps<Props>(), {
 
 /* ---------- 表格 ---------- */
 .sk-table {
-  border-top: 2px solid var(--text);
+  border-top: 1px solid var(--border-strong);
   display: flex;
   flex-direction: column;
 }

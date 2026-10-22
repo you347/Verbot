@@ -736,7 +736,7 @@ async function handle_remove(): Promise<void> {
 
 .agents-page__stat-value {
   font-size: 26px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-family: var(--font-latin);
   color: var(--accent-text);
   line-height: 1.2;
@@ -755,7 +755,7 @@ async function handle_remove(): Promise<void> {
 .agents-page__section-title {
   margin: 0 0 var(--verbot-space-md);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .agents-page__skills-wrap {
@@ -777,7 +777,7 @@ async function handle_remove(): Promise<void> {
 
 .agents-page__skill-code {
   font-size: var(--fs-base);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--accent-text);
 }
 
@@ -858,7 +858,7 @@ async function handle_remove(): Promise<void> {
   align-items: center;
   gap: var(--verbot-space-sm);
   margin-bottom: 6px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-size: var(--fs-base);
 }
 

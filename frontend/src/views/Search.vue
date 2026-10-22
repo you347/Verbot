@@ -352,7 +352,7 @@ onMounted(() => {
   height: 22px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   color: var(--text-3);
   font-size: 15px;
   line-height: 1;
@@ -380,7 +380,7 @@ onMounted(() => {
   gap: 5px;
   padding: 4px 10px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: 11.5px;
   color: var(--text-3);
   transition:
@@ -424,12 +424,12 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   padding: 0 0 6px;
-  border-bottom: 2px solid var(--text);
+  border-bottom: 1px solid var(--border-strong);
 }
 .group__name {
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-2);
@@ -504,7 +504,7 @@ onMounted(() => {
 .idle__title {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .idle__hint {
@@ -519,7 +519,7 @@ onMounted(() => {
   padding-bottom: 6px;
   font-family: var(--font-cond);
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -532,7 +532,7 @@ onMounted(() => {
 .idle__chip {
   padding: 5px 11px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-2);

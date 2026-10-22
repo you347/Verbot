@@ -273,7 +273,7 @@ function can_diff(row: OutputItem): boolean {
  * 一条发丝引线连到文件名，右侧是操作。行间只有一条发丝线，没有外框。
  */
 .out-ledger {
-  border-top: 2px solid var(--text);
+  border-top: 1px solid var(--border-strong);
   min-height: 120px;
 }
 
@@ -302,11 +302,11 @@ function can_diff(row: OutputItem): boolean {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
   font-family: var(--font-cond);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.1em;
   color: var(--text-3);
 }
@@ -354,7 +354,7 @@ function can_diff(row: OutputItem): boolean {
 }
 .out-row__name {
   font-size: var(--fs-md);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -377,13 +377,13 @@ function can_diff(row: OutputItem): boolean {
   color: var(--text-4);
 }
 
-/* 操作：默认半透明，悬停整行显现 */
+/* 操作：默认收着，悬停整行显现。0.6 是下限 —— 再低白底上就读不出了 */
 .out-row__acts {
   display: flex;
   align-items: center;
   gap: 3px;
   flex: none;
-  opacity: 0.42;
+  opacity: 0.6;
   transition: opacity var(--dur-mid) var(--ease-out);
 }
 .out-row:hover .out-row__acts {
@@ -391,7 +391,7 @@ function can_diff(row: OutputItem): boolean {
 }
 .out-row__act {
   padding: 4px 9px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-3);
@@ -426,7 +426,7 @@ function can_diff(row: OutputItem): boolean {
 .out-ledger__empty-title {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .out-ledger__empty-desc {
