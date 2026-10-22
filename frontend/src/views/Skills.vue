@@ -299,9 +299,10 @@ function phase_tone(phase: string): string {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: var(--fs-nano);
+  /* 「启用 / 未启用」是中文状态词，不是记号 —— 从 nano 提到最小可读档 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.1em;
+  letter-spacing: 0.04em;
   color: var(--text-4);
 }
 .scard__state.on {
@@ -366,10 +367,10 @@ function phase_tone(phase: string): string {
   flex-direction: column;
   align-items: center;
   gap: var(--sp-1);
-  padding: 60px var(--sp-4);
+  padding: var(--sp-16) var(--sp-4);
 }
 .skills__empty-mark {
-  font-size: 22px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .skills__empty p {
@@ -407,9 +408,9 @@ function phase_tone(phase: string): string {
 }
 .sdrawer__label {
   font-family: var(--font-cond);
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }
@@ -495,9 +496,9 @@ function phase_tone(phase: string): string {
   justify-content: space-between;
   padding-bottom: var(--sp-2);
   font-family: var(--font-cond);
-  font-size: var(--fs-nano);
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }

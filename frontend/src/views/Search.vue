@@ -315,9 +315,9 @@ onMounted(() => {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: var(--sp-2);
   height: 42px;
-  padding: 0 6px 0 12px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -330,7 +330,7 @@ onMounted(() => {
   box-shadow: 0 0 0 3px var(--ring);
 }
 .sbox__glyph {
-  font-size: 14px;
+  font-size: var(--fs-base);
   color: var(--text-3);
 }
 .sbox__input {
@@ -354,7 +354,7 @@ onMounted(() => {
   place-items: center;
   border-radius: var(--radius-sm);
   color: var(--text-3);
-  font-size: 15px;
+  font-size: var(--fs-md);
   line-height: 1;
 }
 .sbox__clear:hover {
@@ -363,7 +363,7 @@ onMounted(() => {
 }
 .sbox__go {
   height: 30px;
-  padding: 0 16px;
+  padding: 0 var(--sp-4);
   font-size: var(--fs-sm);
 }
 
@@ -372,16 +372,16 @@ onMounted(() => {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .scope {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
     border-color var(--dur-mid) var(--ease-out),
@@ -389,7 +389,7 @@ onMounted(() => {
     background var(--dur-mid) var(--ease-out);
 }
 .scope span {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-4);
 }
 .scope:hover {
@@ -410,37 +410,38 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .groups {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding-bottom: 8px;
+  gap: var(--sp-4);
+  padding-bottom: var(--sp-2);
 }
 
 .group__head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 0 6px;
+  gap: var(--sp-2);
+  padding: 0 0 var(--sp-2);
   border-bottom: 1px solid var(--border-strong);
 }
 .group__name {
   font-family: var(--font-cond);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-2);
 }
 .group__count {
-  font-size: 10px;
+  font-size: var(--fs-micro);
   color: var(--accent);
 }
 .group__more {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--accent);
 }
 .group__more:hover {
@@ -452,9 +453,10 @@ onMounted(() => {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 14px;
+  gap: var(--sp-4);
   width: 100%;
-  padding: 8px 8px 8px 6px;
+  /* 左侧少 2px：那 2px 被 border-left 的引线吃掉，视觉缩进仍是一档 sp-2 */
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) calc(var(--sp-2) - 2px);
   text-align: left;
   border-bottom: 1px solid var(--border);
   border-left: 2px solid transparent;
@@ -480,7 +482,7 @@ onMounted(() => {
 }
 .hit__meta {
   flex: none;
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
   max-width: 40%;
@@ -494,11 +496,11 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 44px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-10) var(--sp-4);
 }
 .idle__mark {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .idle__title {
@@ -508,7 +510,7 @@ onMounted(() => {
   color: var(--text-2);
 }
 .idle__hint {
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .idle__block {
@@ -516,25 +518,26 @@ onMounted(() => {
   max-width: 620px;
 }
 .idle__head {
-  padding-bottom: 6px;
+  padding-bottom: var(--sp-2);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  /* 眉标是中文，12px 是地板；字号上来后字距收一档，免得散 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .idle__chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 .idle__chip {
-  padding: 5px 11px;
+  padding: var(--sp-1) var(--sp-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
   transition:
     border-color var(--dur-mid) var(--ease-out),

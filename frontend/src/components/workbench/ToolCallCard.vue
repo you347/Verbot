@@ -65,8 +65,8 @@ const SANDBOX_NOTE = '沙箱说明：SandboxGuard 路径白名单校验 · 工�
 .tool__head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--border);
 }
 .tool__name {
@@ -85,15 +85,15 @@ const SANDBOX_NOTE = '沙箱说明：SandboxGuard 路径白名单校验 · 工�
 .tool__right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 .tool__elapsed {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .tool__body {
-  padding: 12px 14px;
+  padding: var(--sp-3) var(--sp-3);
   font-size: var(--fs-xs);
   line-height: var(--lh-loose);
 }
@@ -104,7 +104,7 @@ const SANDBOX_NOTE = '沙箱说明：SandboxGuard 路径白名单校验 · 工�
   height: 4px;
   border-radius: var(--radius-xs);
   background: var(--border);
-  margin-top: 8px;
+  margin-top: var(--sp-2);
   overflow: hidden;
 }
 .tool__bar i {

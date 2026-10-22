@@ -366,7 +366,7 @@ function can_diff(row: OutputItem): boolean {
   gap: var(--sp-2);
   margin-top: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-3);
   white-space: nowrap;
@@ -418,10 +418,10 @@ function can_diff(row: OutputItem): boolean {
   flex-direction: column;
   align-items: center;
   gap: var(--sp-2);
-  padding: 44px var(--sp-4);
+  padding: var(--sp-10) var(--sp-4);
 }
 .out-ledger__empty-mark {
-  font-size: 22px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .out-ledger__empty-title {

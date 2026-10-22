@@ -749,13 +749,15 @@ const ws_state_text = computed(() => {
   }
 })
 
+/* 状态色走令牌不走字面量：写死 hex 的话浅色主题拿到的是一版深色配色，
+   白底上"在线"只剩 2.2:1。语义仍按全局约定（绿=运行 黄=等待 灰=空闲）。 */
 const ws_state_color = computed(() => {
   switch (ws_state.value) {
-    case 'open': return '#22c55e'
+    case 'open': return 'var(--st-running)'
     case 'connecting':
-    case 'reconnecting': return '#f59e0b'
-    case 'closed': return '#94a3b8'
-    default: return '#64748b'
+    case 'reconnecting': return 'var(--st-waiting)'
+    case 'closed':
+    default: return 'var(--st-idle)'
   }
 })
 
@@ -987,11 +989,11 @@ onBeforeUnmount(() => {
 .voice-state {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-left: 12px;
-  font-size: 13px;
+  gap: var(--sp-2);
+  margin-left: var(--sp-3);
+  font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
-  color: var(--state-color, #64748b);
+  color: var(--state-color, var(--st-idle));
   vertical-align: middle;
 }
 
@@ -999,9 +1001,9 @@ onBeforeUnmount(() => {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--state-color, #64748b);
-  box-shadow: 0 0 8px var(--state-color, #64748b);
-  animation: voice-state-breathe 2s ease-in-out infinite;
+  background: var(--state-color, var(--st-idle));
+  box-shadow: 0 0 8px var(--state-color, var(--st-idle));
+  animation: voice-state-breathe 2s var(--ease-in-out) infinite;
 }
 
 .voice-state__text {
@@ -1016,79 +1018,87 @@ onBeforeUnmount(() => {
 .voice__body {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--verbot-space-lg);
+  gap: var(--sp-6);
   align-items: start;
 }
 
 .voice__section-title {
-  margin: 0 0 var(--verbot-space-md);
-  font-size: 15px;
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .voice__capture {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
 }
 
 .voice__waveform {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   height: 90px;
   width: 100%;
   justify-content: center;
-  background: var(--verbot-color-bg);
-  border-radius: var(--verbot-radius-md);
-  padding: 12px;
-  transition: background 0.3s ease;
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
+  padding: var(--sp-3);
+  transition: background var(--dur-mid) var(--ease-out);
 }
 
 .voice__waveform--active {
-  background: linear-gradient(180deg, rgba(239, 68, 68, 0.08), rgba(239, 68, 68, 0.02));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--st-error) 8%, transparent),
+    color-mix(in srgb, var(--st-error) 2%, transparent)
+  );
 }
 
 .voice__bar {
   width: 6px;
   border-radius: 3px;
-  background: #c7ccd8;
-  transition: height 60ms linear, background 0.3s ease;
+  background: var(--border-strong);
+  transition:
+    height 60ms linear,
+    background var(--dur-mid) var(--ease-out);
 }
 
 .voice__waveform--active .voice__bar {
-  background: var(--verbot-color-primary);
+  background: var(--accent);
 }
 
 .voice__talk {
   width: 240px;
   height: 56px;
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
   user-select: none;
 }
 
 .voice__talk--recording {
-  background: #ef4444 !important;
-  border-color: #ef4444 !important;
+  background: var(--st-error) !important;
+  border-color: var(--st-error) !important;
 }
 
 .voice__talk-icon {
   display: inline-block;
-  margin-right: 6px;
-  font-size: 14px;
+  margin-right: var(--sp-2);
+  font-size: var(--fs-base);
   line-height: 1;
 }
 
 .voice__hint {
   margin: 0;
-  color: var(--verbot-color-text-secondary);
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
   text-align: center;
   min-height: 18px;
 }
@@ -1096,13 +1106,13 @@ onBeforeUnmount(() => {
 .voice__setting-row {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-md);
-  margin-bottom: var(--verbot-space-sm);
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-2);
 }
 
 .voice__slider {
   flex: 1;
-  margin-left: var(--verbot-space-md);
+  margin-left: var(--sp-4);
 }
 
 /* 播报指示灯 */
@@ -1111,14 +1121,14 @@ onBeforeUnmount(() => {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #cbd5e1;
-  transition: background 0.3s ease;
+  background: var(--st-idle);
+  transition: background var(--dur-mid) var(--ease-out);
 }
 
 .voice__indicator--playing {
-  background: #22c55e;
-  box-shadow: 0 0 12px #22c55e;
-  animation: voice-indicator-pulse 1.4s ease-in-out infinite;
+  background: var(--st-running);
+  box-shadow: 0 0 12px var(--st-running);
+  animation: voice-indicator-pulse 1.4s var(--ease-in-out) infinite;
 }
 
 @keyframes voice-indicator-pulse {
@@ -1129,21 +1139,21 @@ onBeforeUnmount(() => {
 .voice__last-tts {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
-  margin-top: var(--verbot-space-md);
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
 }
 
 .voice__last-tts-text {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   word-break: break-all;
 }
 
 /* 实时状态区（Agent 五态 + 进度 + 通知） */
 .voice__realtime {
-  margin-top: var(--verbot-space-lg);
+  margin-top: var(--sp-6);
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--verbot-space-lg);
+  gap: var(--sp-6);
   align-items: start;
 }
 
@@ -1154,32 +1164,32 @@ onBeforeUnmount(() => {
 .voice__agents {
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-md);
+  gap: var(--sp-4);
 }
 
 .voice__agent {
-  padding: var(--verbot-space-sm) var(--verbot-space-md);
-  border: 1px solid var(--verbot-color-border);
-  border-radius: var(--verbot-radius-md);
-  background: var(--verbot-color-bg);
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--radius-md);
+  /* 父级 .verbot-card 已是 --surface，Agent 状态格沿色阶走一档 */
+  background: var(--surface-2);
 }
 
 .voice__agent-head {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
-  margin-bottom: 6px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
 }
 
 .voice__agent-name {
-  font-size: 14px;
+  font-size: var(--fs-base);
   font-weight: var(--fw-semibold);
 }
 
 .voice__agent-msg {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--verbot-color-text-secondary);
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
   word-break: break-all;
 }
 
@@ -1189,14 +1199,14 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--verbot-space-sm);
+  gap: var(--sp-2);
 }
 
 .voice__notice {
   display: flex;
   align-items: center;
-  gap: var(--verbot-space-sm);
-  font-size: 13px;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
   min-width: 0;
 }
 
@@ -1206,7 +1216,7 @@ onBeforeUnmount(() => {
 }
 
 .voice__notice-content {
-  color: var(--verbot-color-text-secondary);
+  color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

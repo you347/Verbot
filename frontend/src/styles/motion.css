@@ -162,7 +162,7 @@
   left: calc(var(--xh-x, 0) * 1px + 12px);
   top: calc(var(--xh-y, 0) * 1px + 10px);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.06em;
   color: var(--text-4);
   white-space: nowrap;

@@ -293,18 +293,18 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 
 .wb-side__head {
-  padding: 14px 12px 10px;
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-2);
   border-bottom: 1px solid var(--border-strong);
 }
 
 .brand {
   display: flex;
   align-items: baseline;
-  gap: 7px;
-  padding: 0 2px;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-1);
 }
 .brand__logo {
   width: 22px;
@@ -318,7 +318,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 .brand__name {
   font-family: var(--font-latin);
   font-weight: var(--fw-bold);
-  font-size: 16px;
+  font-size: var(--fs-lg);
   letter-spacing: 0.01em;
 }
 
@@ -331,8 +331,8 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 .nav__item {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  padding: 5px 8px;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
   border-radius: 0;
   font-size: var(--fs-sm);
   color: var(--text-2);
@@ -344,7 +344,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
     border-color var(--dur-mid) var(--ease-out);
 }
 .nav__no {
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-4);
   letter-spacing: 0.04em;
   transition: color var(--dur-mid) var(--ease-out);
@@ -368,14 +368,14 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 
 .wb-side__new {
   width: 100%;
-  padding: 8px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
 }
 
 .wb-side__section {
-  padding: 10px 10px 4px;
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
 }
 
 .wb-side__title {
@@ -383,25 +383,25 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   align-items: center;
   justify-content: space-between;
   font-family: var(--font-cond);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text-3);
-  padding: 6px 6px 7px;
+  padding: var(--sp-1) var(--sp-1) var(--sp-2);
 }
 .wb-side__count {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0;
   color: var(--accent);
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border-accent);
   border-radius: var(--radius-sm);
 }
 
 .wb-side__hint {
-  padding: 4px 6px 10px;
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
   font-size: var(--fs-sm);
   color: var(--text-3);
   line-height: 1.55;
@@ -412,9 +412,9 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 6px 7px 6px 6px;
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
   border-radius: 0;
   font-size: var(--fs-sm);
   color: var(--text-2);
@@ -448,7 +448,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 .conv__time {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 .conv__dot {
@@ -482,7 +482,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   position: fixed;
   z-index: 200;
   min-width: 172px;
-  padding: 4px;
+  padding: var(--sp-1);
   background: var(--surface-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -491,9 +491,9 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 .ctx__item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 7px 9px;
+  padding: var(--sp-2) var(--sp-2);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   color: var(--text-2);
@@ -516,19 +516,19 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 .ctx__sep {
   height: 1px;
-  margin: 3px 0;
+  margin: var(--sp-1) 0;
   background: var(--border);
 }
 
 /* 后台任务：进度用剖面线填充 */
 .bt {
-  padding: 6px 6px 8px;
+  padding: var(--sp-1) var(--sp-1) var(--sp-2);
 }
 .bt__row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .bt__dot {
@@ -555,11 +555,11 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 .bt__pct {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .bt__bar {
-  margin-top: 5px;
+  margin-top: var(--sp-1);
   height: 4px;
   background: var(--surface-3);
   position: relative;
@@ -582,10 +582,10 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   margin-top: auto;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 10px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
   transition: background var(--dur-fast) var(--ease-out);
 }
@@ -602,7 +602,7 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   background: var(--accent);
   color: var(--accent-contrast);
   font-family: var(--font-latin);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 .wb-side__user {
@@ -612,15 +612,15 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   white-space: nowrap;
   text-overflow: ellipsis;
   text-align: left;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .wb-side__rt {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   flex: none;
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.06em;
   color: var(--text-4);
 }

@@ -596,13 +596,13 @@ onMounted(auto_resize)
  */
 .composer {
   border-top: 1px solid var(--border-strong);
-  padding: 10px 0 13px;
+  padding: var(--sp-2) 0 var(--sp-3);
   flex-shrink: 0;
 }
 .composer__ctx {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   flex-wrap: wrap;
   font-size: var(--fs-xs);
   color: var(--text-3);
@@ -610,9 +610,10 @@ onMounted(auto_resize)
 }
 .composer__ctx-label {
   font-family: var(--font-cond);
-  font-size: 10px;
+  /* 眉标是中文，不吃「微号仅装饰」的豁免；字距随之收窄，否则 12px 会散开 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-3);
   margin-right: 2px;
@@ -621,14 +622,14 @@ onMounted(auto_resize)
 /* chip：方形细线标签 */
 .chip--ws,
 .chip--att {
-  padding: 2px 4px 2px 8px;
-  gap: 4px;
+  padding: 2px var(--sp-1) 2px var(--sp-2);
+  gap: var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
 }
 .chip--ws.is-editing {
-  padding: 2px 7px;
+  padding: 2px var(--sp-2);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--ring);
 }
@@ -640,7 +641,7 @@ onMounted(auto_resize)
   background: transparent;
   color: var(--text-3);
   font: inherit;
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   cursor: pointer;
@@ -675,7 +676,7 @@ onMounted(auto_resize)
   background: transparent;
   color: var(--text-3);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -701,13 +702,13 @@ onMounted(auto_resize)
 
 /* 「+」chip：虚线 = 待补充字段，制图里的常见约定 */
 .chip--add {
-  padding: 2px 10px;
+  padding: 2px var(--sp-2);
   border-radius: var(--radius-sm);
   background: transparent;
   border: 1px dashed var(--border-strong);
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   cursor: pointer;
   transition:
     border-color var(--dur-mid) var(--ease-out),
@@ -743,7 +744,7 @@ onMounted(auto_resize)
   border-top: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-lg);
-  padding: 0 0 4px;
+  padding: 0 0 var(--sp-1);
 }
 .cmenu__head {
   position: sticky;
@@ -751,20 +752,20 @@ onMounted(auto_resize)
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 9px 4px;
+  padding: var(--sp-1) var(--sp-2) var(--sp-1);
   background: var(--surface-elevated);
   border-bottom: 1px solid var(--border);
 }
 .cmenu__kind {
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .cmenu__hint {
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
@@ -772,9 +773,9 @@ onMounted(auto_resize)
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 9px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 6px 9px;
+  padding: var(--sp-1) var(--sp-2);
   text-align: left;
   color: var(--text-2);
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -790,7 +791,7 @@ onMounted(auto_resize)
   height: 17px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  font-size: 8.5px;
+  font-size: var(--fs-nano);
   font-weight: var(--fw-bold);
   letter-spacing: 0.08em;
   color: var(--text-3);
@@ -808,14 +809,14 @@ onMounted(auto_resize)
 }
 .cmenu__meta {
   flex: none;
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.02em;
   color: var(--text-4);
   white-space: nowrap;
 }
 .cmenu__empty {
-  padding: 10px 9px;
-  font-size: 10.5px;
+  padding: var(--sp-2) var(--sp-2);
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -846,7 +847,7 @@ onMounted(auto_resize)
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  padding: 11px 13px 9px;
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
   transition:
     border-color var(--dur-mid) var(--ease-out),
     box-shadow var(--dur-mid) var(--ease-out);
@@ -897,20 +898,20 @@ onMounted(auto_resize)
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 9px;
-  padding-top: 9px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
 }
 .composer__modes {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   flex-wrap: wrap;
 }
 .composer__select {
-  padding: 5px 8px;
+  padding: var(--sp-1) var(--sp-2);
   font-size: var(--fs-sm);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
@@ -927,7 +928,7 @@ onMounted(auto_resize)
 .mode {
   position: relative;
   overflow: hidden;
-  padding: 5px 11px;
+  padding: var(--sp-1) var(--sp-3);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
@@ -939,7 +940,7 @@ onMounted(auto_resize)
     border-color var(--dur-mid) var(--ease-out);
 }
 .mode .mono {
-  font-size: 10.5px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.04em;
   opacity: 0.75;
 }
@@ -969,11 +970,11 @@ onMounted(auto_resize)
 .composer__acts {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 /* 发送按钮：实底直角 */
 .composer__send {
-  padding: 8px 20px;
+  padding: var(--sp-2) var(--sp-5);
   border-radius: var(--radius-sm);
   font-size: var(--fs-base);
   font-weight: var(--fw-semibold);
@@ -982,8 +983,8 @@ onMounted(auto_resize)
 .composer__stop {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-sm);
   border: 1px solid color-mix(in srgb, var(--st-error) 42%, transparent);
   background: transparent;
@@ -1018,7 +1019,7 @@ onMounted(auto_resize)
 .composer__hint {
   margin-top: var(--sp-2);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-3);
   line-height: var(--lh-tight);

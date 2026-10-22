@@ -97,7 +97,7 @@ const total = computed(() => plan.value?.steps.length ?? 0)
 .ph {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: var(--sp-2);
 }
 .ph__title {
   font-family: var(--font-latin);
@@ -106,13 +106,13 @@ const total = computed(() => plan.value?.steps.length ?? 0)
   color: var(--text);
 }
 .ph__no {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 
 .intro {
-  margin: 0 0 10px;
+  margin: 0 0 var(--sp-2);
   font-size: var(--fs-sm);
   line-height: var(--lh-base);
   color: var(--text-2);
@@ -133,13 +133,14 @@ const total = computed(() => plan.value?.steps.length ?? 0)
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 12px;
+  padding: var(--sp-1) var(--sp-3);
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  /* 「执行步骤」是中文表头，nano 只能留给记号 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-3);
 }
@@ -153,8 +154,8 @@ const total = computed(() => plan.value?.steps.length ?? 0)
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
   align-items: flex-start;
-  gap: 10px;
-  padding: 9px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border);
 }
 .step:first-of-type {
@@ -171,32 +172,32 @@ const total = computed(() => plan.value?.steps.length ?? 0)
 .step__meta {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 3px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
 }
 .step__tool {
-  padding: 0 5px;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--accent-text);
 }
 .step__no {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 
 .plan__empty {
-  padding: 14px 12px;
-  font-size: 11px;
+  padding: var(--sp-3) var(--sp-3);
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 
 .note {
-  margin: 8px 0 0;
-  font-size: 10px;
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-4);
 }

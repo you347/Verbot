@@ -392,6 +392,8 @@ button {
   font-size: inherit;
   border: none;
   background: none;
+  /* UA 默认 1px 6px：不显式归零的图标按钮会继承这个野值，4px 网格就在这一刻破掉 */
+  padding: 0;
   color: inherit;
   cursor: pointer;
 }
@@ -449,8 +451,9 @@ select:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 7px 14px;
+  gap: var(--sp-1);
+  /* 横向内边距不能向 12px 靠拢：按钮一旦横向 ≤ 纵向就不像可点的了 */
+  padding: var(--sp-2) var(--sp-4);
   border-radius: var(--radius-sm);
   font-weight: var(--fw-medium);
   overflow: hidden;
@@ -485,7 +488,7 @@ select:focus {
   background: var(--surface-2);
 }
 .btn-sm {
-  padding: 4px 9px;
+  padding: var(--sp-1) var(--sp-2);
   font-size: var(--fs-xs);
   border-radius: var(--radius-sm);
 }
@@ -516,7 +519,7 @@ select:focus {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   padding: 2px var(--sp-2);
   border-radius: var(--radius-sm);
   font-size: var(--fs-xs);
@@ -532,7 +535,7 @@ select:focus {
 .kbd {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  padding: 1px 6px;
+  padding: 1px var(--sp-2);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   border: var(--line-hair) solid var(--border-strong);
@@ -558,14 +561,15 @@ select:focus {
 .stamp {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
+  gap: var(--sp-1);
+  padding: 2px var(--sp-2);
   border: var(--line-hair) solid currentColor;
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: var(--fs-micro);
+  /* 状态章写的是中文（执行中 / 等待输入），12px 是地板；字距收一档补回紧凑感 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   line-height: 1.5;
   white-space: nowrap;
@@ -610,56 +614,6 @@ select:focus {
 }
 .stamp.is-stamping {
   animation: stamp-press var(--dur-slow) var(--ease-spring) both;
-}
-
-/* 兼容：旧的 .badge 保留语义，外观同步柔化 */
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-cond);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  border: var(--line-hair) solid currentColor;
-}
-.badge .dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.badge.is-idle {
-  color: var(--st-idle);
-  background: var(--st-idle-tint);
-}
-.badge.is-running {
-  color: var(--st-running);
-  background: var(--st-running-tint);
-}
-.badge.is-running .dot {
-  animation: pulse 1.4s ease-in-out infinite;
-}
-.badge.is-waiting_input {
-  color: var(--st-waiting);
-  background: var(--st-waiting-tint);
-}
-.badge.is-done {
-  color: var(--st-done);
-  background: var(--st-done-tint);
-}
-.badge.is-error {
-  color: var(--st-error);
-  background: var(--st-error-tint);
-}
-.badge.is-planning,
-.badge.is-executing,
-.badge.is-retrying {
-  color: var(--st-running);
-  background: var(--st-running-tint);
 }
 
 @keyframes pulse {
@@ -720,7 +674,7 @@ select:focus {
   border: var(--line-hair) solid var(--ink-line);
   border-radius: 50%;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
   color: var(--text-2);
   background: var(--surface);
@@ -767,7 +721,7 @@ select:focus {
   transform: translateX(-50%);
   top: 9px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -794,33 +748,8 @@ select:focus {
   box-shadow: var(--glass-shadow);
 }
 
-/* ============ 8. 兼容层 ============ */
+/* ============ 8. Element Plus 桥接 ============ */
 :root {
-  --verbot-color-primary: var(--accent);
-  --verbot-color-primary-soft: var(--accent-tint);
-  --verbot-color-primary-dark: var(--accent-hover);
-  --verbot-color-text: var(--text);
-  --verbot-color-text-secondary: var(--text-2);
-  --verbot-color-text-inverse: var(--text-inverse);
-  --verbot-color-bg: var(--bg);
-  --verbot-color-surface: var(--surface);
-  --verbot-color-border: var(--border);
-  --verbot-color-sidebar: var(--surface);
-  --verbot-status-idle: var(--st-idle);
-  --verbot-status-running: var(--st-running);
-  --verbot-status-waiting-input: var(--st-waiting);
-  --verbot-status-error: var(--st-error);
-  --verbot-status-done: var(--st-done);
-  --verbot-radius-sm: var(--radius-sm);
-  --verbot-radius-md: var(--radius-md);
-  --verbot-radius-lg: var(--radius-lg);
-  --verbot-shadow-card: var(--shadow-card);
-  --verbot-space-xs: 4px;
-  --verbot-space-sm: 8px;
-  --verbot-space-md: 16px;
-  --verbot-space-lg: 24px;
-  --verbot-space-xl: 32px;
-
   --el-color-primary: var(--accent);
   --el-color-primary-dark-2: var(--accent-hover);
   --el-color-primary-light-9: var(--accent-tint);

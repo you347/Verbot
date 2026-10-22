@@ -509,15 +509,16 @@ async function handle_save_settings(): Promise<void> {
 .phead {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
 }
 .phead__label {
   margin: 0;
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  /* 中文眉标不是纯装饰，最小 12px */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-3);
 }
@@ -527,7 +528,7 @@ async function handle_save_settings(): Promise<void> {
   background: var(--border);
 }
 .phead .mono {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -545,8 +546,8 @@ async function handle_save_settings(): Promise<void> {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface);
   min-width: 0;
 }
@@ -556,7 +557,7 @@ async function handle_save_settings(): Promise<void> {
 .pfield > span:first-child {
   flex: none;
   font-family: var(--font-cond);
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -569,7 +570,7 @@ async function handle_save_settings(): Promise<void> {
 }
 .pfield b {
   text-align: right;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text);
   overflow: hidden;
@@ -579,17 +580,17 @@ async function handle_save_settings(): Promise<void> {
 .pfield__row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
 /* 内联链接 */
 .plink {
   flex: none;
-  padding: 2px 7px;
+  padding: 2px var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--accent-text);
   transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
@@ -602,16 +603,16 @@ async function handle_save_settings(): Promise<void> {
 .pacts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 .pbtn {
   height: 30px;
-  padding: 0 13px;
+  padding: 0 var(--sp-3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text-2);
   transition:
@@ -649,25 +650,26 @@ async function handle_save_settings(): Promise<void> {
 }
 .pbtn--small {
   height: 24px;
-  padding: 0 9px;
-  font-size: 11px;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
 }
 
 /* ============ API Key 卡片网格 ============ */
 .key-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
+  gap: var(--sp-3);
 }
 .keycard {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  /* 外层 section 已是 --surface 卡片，密钥卡沿色阶走一档，不再重复描边 */
+  background: var(--surface-2);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
-  transition: border-color var(--dur-mid) var(--ease-out);
+  transition: background var(--dur-mid) var(--ease-out);
 }
 .keycard:hover {
-  border-color: var(--border-strong);
+  background: var(--surface-3);
 }
 .keycard--off {
   opacity: 0.62;
@@ -676,24 +678,24 @@ async function handle_save_settings(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  background: var(--surface-2);
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--border);
 }
 .keycard__no {
-  font-size: 10px;
+  font-size: var(--fs-micro);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 .keycard__status {
-  padding: 1px 6px;
+  padding: 1px var(--sp-2);
   border: 1px solid currentColor;
   border-radius: var(--radius-sm);
   font-family: var(--font-cond);
-  font-size: 9px;
+  /* 状态词是中文（启用/停用），不吃微号豁免 */
+  font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
-  letter-spacing: 0.12em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 .keycard__status.is-running {
@@ -703,7 +705,7 @@ async function handle_save_settings(): Promise<void> {
   color: var(--st-idle);
 }
 .keycard__body {
-  padding: 9px 10px 7px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2);
 }
 .keycard__name {
   font-size: var(--fs-md);
@@ -717,26 +719,26 @@ async function handle_save_settings(): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  margin-top: 5px;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
 }
 .keycard__tag {
-  padding: 1px 5px;
+  padding: 1px var(--sp-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 9.5px;
+  font-size: var(--fs-nano);
   letter-spacing: 0.04em;
   color: var(--text-3);
 }
 .keycard__mask {
-  font-size: 9.5px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--text-4);
 }
 .keycard__acts {
   display: flex;
-  gap: 4px;
-  padding: 7px 10px;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
   border-top: 1px solid var(--border);
 }
 
@@ -745,11 +747,11 @@ async function handle_save_settings(): Promise<void> {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 32px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-8) var(--sp-4);
 }
 .pempty__mark {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   color: var(--text-4);
 }
 .pempty__title {
@@ -761,7 +763,7 @@ async function handle_save_settings(): Promise<void> {
 .pempty__desc {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 
@@ -779,8 +781,8 @@ async function handle_save_settings(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 10px 12px;
+  gap: var(--sp-4);
+  padding: var(--sp-3);
   background: var(--surface);
   min-height: 46px;
 }
@@ -808,7 +810,7 @@ async function handle_save_settings(): Promise<void> {
   color: var(--text);
 }
 .srow__desc {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-4);
 }
 
@@ -817,6 +819,7 @@ async function handle_save_settings(): Promise<void> {
   width: 36px;
   height: 20px;
   flex: none;
+  padding: 0; /* 否则继承 UA 的 button 默认 1px 6px */
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--surface-3);
@@ -846,7 +849,7 @@ async function handle_save_settings(): Promise<void> {
 .vol {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex: none;
 }
 .vol__track {
@@ -868,7 +871,7 @@ async function handle_save_settings(): Promise<void> {
 .vol__val {
   width: 28px;
   text-align: right;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 
@@ -876,16 +879,16 @@ async function handle_save_settings(): Promise<void> {
 .schecks {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 .scheck {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -920,14 +923,14 @@ async function handle_save_settings(): Promise<void> {
 /* 单选 */
 .sradios {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 .sradio {
   height: 26px;
-  padding: 0 11px;
+  padding: 0 var(--sp-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   background: transparent;
   transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -942,7 +945,7 @@ async function handle_save_settings(): Promise<void> {
 /* ============ 弹窗内行 ============ */
 .profile__code-row {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
 }
 </style>
