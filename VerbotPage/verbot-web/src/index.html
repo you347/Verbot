@@ -69,6 +69,7 @@
   </a>
 
   <div class="nav-links">
+    <a href="#starmap">能力星图</a>
     <a href="#highlights">亮点</a>
     <a href="#capabilities">核心能力</a>
     <a href="#features">特性</a>
@@ -120,9 +121,9 @@
           <a class="btn btn-white btn-lg" href="login.html?mode=register" data-cursor="免费开始">免费开始
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           </a>
-          <a class="btn btn-peri btn-lg" href="#capabilities" data-cursor="查看能力">
+          <a class="btn btn-peri btn-lg" href="#starmap" data-cursor="看能力星图">
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
-            查看核心能力
+            看能力星图
           </a>
         </div>
 
@@ -149,7 +150,7 @@
               <div class="agent-row on">
                 <span class="av" style="background:linear-gradient(140deg,#5AA9FF,#1B6FE0)"></span>
                 <span class="tx"><b>整理助手</b><small>归档桌面文件 · running</small></span>
-                <span class="pill run">运行</span>
+                <span class="pill run">执行中</span>
               </div>
               <div class="agent-row">
                 <span class="av" style="background:linear-gradient(140deg,#38BDF8,#0EA5E9)"></span>
@@ -158,8 +159,8 @@
               </div>
               <div class="agent-row">
                 <span class="av" style="background:linear-gradient(140deg,#A9BFFF,#5AA9FF)"></span>
-                <span class="tx"><b>开发助手</b><small>监控进程 · standby</small></span>
-                <span class="pill wait">待命</span>
+                <span class="tx"><b>开发助手</b><small>等待你补充范围 · waiting_input</small></span>
+                <span class="pill wait">等待输入</span>
               </div>
               <div class="device-eq" id="deviceEq"></div>
             </div>
@@ -182,7 +183,30 @@
     </div>
   </section>
 
-  <!-- ===================== 02 · HIGHLIGHTS MARQUEE ===================== -->
+  <!-- ===================== 02 · 能力星图 ===================== -->
+  <section class="starmap" id="starmap">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <span class="eyebrow"><span class="dot"></span>能力星图</span>
+        <h2 class="sec-title">一次爆发，<em>看清它能替你做什么</em></h2>
+        <p class="sec-desc">中间的亮点就是 Verbot 本身。光线伸到哪里，哪件事就在你的桌面上发生——点开任意一条，看它具体怎么做；全屏展开，一次看完整片星图。</p>
+      </div>
+
+      <div class="sm-stage" id="smStage">
+        <canvas class="sm-cv" id="smCv" aria-hidden="true"></canvas>
+        <div class="bang-labels sm-labels" id="smLabels"></div>
+        <span class="sm-hint" aria-hidden="true"><i></i>点一条光线试试</span>
+        <button class="btn btn-bang btn-sm sm-expand" type="button" data-bang data-cursor="全屏爆发">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 1.8v3.4M12 18.8v3.4M1.8 12h3.4M18.8 12h3.4M4.9 4.9l2.4 2.4M16.7 16.7l2.4 2.4M19.1 4.9l-2.4 2.4M7.3 16.7l-2.4 2.4"/></svg>
+          全屏展开 · 看完整星图
+        </button>
+      </div>
+
+      <div class="bang-detail sm-detail" id="smDetail" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <!-- ===================== 03 · HIGHLIGHTS MARQUEE ===================== -->
   <section class="mq-sec" id="highlights">
     <div class="mq-label">Verbot 能为你做什么</div>
     <div class="mq" data-speed="42" data-mq="1">
@@ -211,7 +235,7 @@
     </div>
   </section>
 
-  <!-- ===================== 03 · CAPABILITIES (HORIZONTAL) ===================== -->
+  <!-- ===================== 04 · CAPABILITIES (HORIZONTAL) ===================== -->
   <section class="hsec" id="capabilities">
     <div class="hsec-viewport">
       <div class="h-head">
@@ -274,7 +298,7 @@
     </div>
   </section>
 
-  <!-- ===================== 04 · MANIFESTO ===================== -->
+  <!-- ===================== 05 · MANIFESTO ===================== -->
   <section class="manifesto" id="manifesto">
     <div class="wrap">
       <p id="manifestoText">电脑深度使用者的日常，是多任务并行、反复切窗口、心流被打断。Verbot 把多个 AI Agent 的状态与指令收进一屏桌面终端——说话就能调度，结果自动播报，你终于可以 <span class="acc-src">不切屏，也掌控全局</span>。</p>
@@ -296,7 +320,7 @@
     </div>
   </section>
 
-  <!-- ===================== 05 · IMPACT STATS ===================== -->
+  <!-- ===================== 06 · IMPACT STATS ===================== -->
   <section class="stats" id="stats">
     <div class="wrap">
       <div class="stats-grid">
@@ -324,7 +348,7 @@
     </div>
   </section>
 
-  <!-- ===================== 06 · FEATURES BENTO ===================== -->
+  <!-- ===================== 07 · FEATURES BENTO ===================== -->
   <section class="bento-sec" id="features">
     <div class="wrap">
       <div class="sec-head rv">
@@ -409,7 +433,7 @@
     </div>
   </section>
 
-  <!-- ===================== 07 · USE CASES ===================== -->
+  <!-- ===================== 08 · USE CASES ===================== -->
   <section class="bento-sec" id="scenes">
     <div class="wrap">
       <div class="sec-head rv">
@@ -458,7 +482,7 @@
     </div>
   </section>
 
-  <!-- ===================== 08 · VOICE WORKFLOW (STICKY) ===================== -->
+  <!-- ===================== 09 · VOICE WORKFLOW (STICKY) ===================== -->
   <section class="flow" id="workflow" style="height:360vh">
     <div class="flow-sticky">
       <div class="wrap flow-grid">
@@ -523,7 +547,36 @@
     </div>
   </section>
 
-  <!-- ===================== 09 · TESTIMONIALS ===================== -->
+  <!-- ===================== 10 · 怎么开口 ===================== -->
+  <section class="say" id="say">
+    <div class="wrap">
+      <div class="sec-head rv">
+        <span class="eyebrow"><span class="dot"></span>怎么开口</span>
+        <h2 class="sec-title">不用学指令，<em>说人话就行</em></h2>
+        <p class="sec-desc">下面每一句都是工作台里的起手式。点一句，看 Verbot 怎么想、调哪个工具、把什么交回给你。</p>
+      </div>
+
+      <div class="say-grid rv rv-d1">
+        <div class="say-chips" id="sayChips" role="tablist" aria-label="起手式"></div>
+        <figure class="say-term">
+          <div class="st-bar">
+            <span class="st-dots"><i></i><i></i><i></i></span>
+            <span class="st-title">Verbot · 工作台</span>
+            <b class="st-mode" id="sayMode">goal 自主完成</b>
+          </div>
+          <div class="st-body" id="sayBody"></div>
+          <div class="st-foot">
+            <span class="st-in"><em id="sayType"></em><i class="st-caret"></i></span>
+            <span class="st-send">Ctrl <b>+</b> Enter</span>
+          </div>
+        </figure>
+      </div>
+
+      <div class="say-keys rv rv-d2" id="sayKeys"></div>
+    </div>
+  </section>
+
+  <!-- ===================== 11 · TESTIMONIALS ===================== -->
   <section class="voices" id="voices">
     <div class="wrap">
       <div class="sec-head rv">
@@ -536,7 +589,7 @@
     <div class="mq" data-mq="-1"><div class="mq-inner" id="voiceRow2"></div></div>
   </section>
 
-  <!-- ===================== 10 · CTA ===================== -->
+  <!-- ===================== 12 · CTA ===================== -->
   <section class="cta" id="cta">
     <div class="halo"></div>
     <div class="wrap cta-inner">
@@ -602,9 +655,44 @@
   </footer>
 </main>
 
+<!-- ===================== 宇宙大爆发（星图章节常驻 + 全屏爆发浮层） ===================== -->
+<div class="bang" id="bang" role="dialog" aria-modal="true" aria-label="Verbot 宇宙大爆发：一次爆发看完产品能力" aria-hidden="true">
+  <div class="bang-bg"></div>
+  <canvas class="bang-cv" id="bangCv" aria-hidden="true"></canvas>
+  <div class="bang-flash" id="bangFlash" aria-hidden="true"></div>
+  <div class="bang-labels" id="bangLabels"></div>
+
+  <div class="bang-ui">
+    <div class="bang-head">
+      <span class="bh-k">Verbot · Big Bang</span>
+      <span class="bh-t">一次爆发，<em>把能力送到你眼前</em></span>
+      <span class="bh-c" id="bangCount">已点亮 00 / 12</span>
+    </div>
+    <button class="bang-x" id="bangClose" type="button" aria-label="关闭宇宙大爆发">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <div class="bang-foot">
+      <button class="bang-btn" id="bangReplay" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+        重播
+      </button>
+      <span class="bang-hint">点光线看详情 · ← → 切换 · ESC 退出</span>
+    </div>
+  </div>
+  <div class="bang-detail" id="bangDetail" aria-live="polite"></div>
+</div>
+
+<!-- 悬浮球：滚过星图之后，随时还能再爆一次 -->
+<button class="bang-orb" id="bangOrb" type="button" data-bang aria-label="打开能力星图" data-cursor="能力星图">
+  <span class="ob-ring" aria-hidden="true"></span>
+  <span class="ob-core" aria-hidden="true"></span>
+  <span class="ob-tx">能力<br>星图</span>
+</button>
+
   <script src="vendor/gsap.min.js"></script>
   <script src="vendor/ScrollTrigger.min.js"></script>
   <script src="vendor/lenis.min.js"></script>
   <script src="app.js"></script>
+  <script src="bang.js"></script>
 </body>
 </html>

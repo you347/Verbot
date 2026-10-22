@@ -172,9 +172,18 @@
     if (lenis) lenis.scrollTo(el, { offset: -70, duration: 1.2 });
     else el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  /* 宇宙大爆发浮层借道滚动锁（见 bang.js） */
+  window.addEventListener('verbot:scroll-lock', function (e) {
+    if (!lenis) return;
+    if (e.detail && e.detail.locked) lenis.stop(); else lenis.start();
+  });
+  /* 详情面板的「去看看」：浮层收起后再由这里滚动，原生 scrollIntoView 会被 Lenis 拽回去 */
+  window.addEventListener('verbot:scroll-to', function (e) {
+    if (e.detail && e.detail.target) scrollToEl(e.detail.target);
+  });
   document.addEventListener('click', function (e) {
     var a = e.target.closest('a[href^="#"]');
-    if (!a) return;
+    if (!a || a.closest('.bang-detail')) return;
     var href = a.getAttribute('href');
     if (!href || href === '#') return;
     e.preventDefault();
@@ -197,9 +206,9 @@
   }
 
   var SECTIONS = [
-    ['#hero', '封面'], ['#highlights', '亮点'], ['#capabilities', '能力'],
+    ['#hero', '封面'], ['#starmap', '星图'], ['#highlights', '亮点'], ['#capabilities', '能力'],
     ['#manifesto', '理念'], ['#preview', '预览'], ['#stats', '数据'], ['#features', '特性'],
-    ['#scenes', '场景'], ['#workflow', '工作流'], ['#voices', '评价'], ['#cta', '开始']
+    ['#scenes', '场景'], ['#workflow', '工作流'], ['#say', '开口'], ['#voices', '评价'], ['#cta', '开始']
   ];
   var dotsEl = qs('#dots');
   SECTIONS.forEach(function (s) {
@@ -236,7 +245,11 @@
       .to('.pre-panel.top', { yPercent: -101, duration: .9, ease: 'power4.inOut' }, '-=.05')
       .to('.pre-panel.bot', { yPercent: 101, duration: .9, ease: 'power4.inOut' }, '<')
       .set(pre, { display: 'none' })
-      .add(heroIntro, '-=.5');
+      .add(heroIntro, '-=.5')
+      .add(function () {
+        /* 幕布落定 —— 能力星图的首次自动爆发等这个信号（见 bang.js） */
+        window.dispatchEvent(new CustomEvent('verbot:pre-done'));
+      });
   }
 
   if (!hasGSAP) {
@@ -762,7 +775,193 @@
   }
 
   /* ======================================================================
-     20 · REFRESH
+     20 · 怎么开口 —— 点击起手式，看真实的一条链路
+     ====================================================================== */
+  var sayChips = qs('#sayChips'), sayBody = qs('#sayBody'),
+      sayType = qs('#sayType'), sayMode = qs('#sayMode'), sayKeys = qs('#sayKeys');
+
+  /* 起手式与工具名 / 状态名 / 提示语均取自产品实现 */
+  var SAYS = [
+    {
+      q: '读一下工作区里的文件', mode: 'goal 自主完成',
+      rows: [
+        { k: 'think', t: '已深度思考（用时 3 秒）', s: '先摸清有哪些文件，再决定读几页' },
+        { k: 'tool', t: '⌁ file_search', s: '工作区 · *.pdf', st: 'done', ms: '0.4s' },
+        { k: 'tool', t: '⌁ file_read', s: '按页读取 12 个文件', st: 'done', ms: '1.8s' },
+        { k: 'msg', t: '工作区里有 12 个 PDF，分三类：合同 5 份、说明书 4 份、发票 3 份。要我按哪一类整理？' }
+      ]
+    },
+    {
+      q: '整理桌面 PDF，按日期归档', mode: 'plan 计划优先',
+      rows: [
+        { k: 'think', t: '已深度思考（用时 5 秒）', s: '要移动文件，先出计划等你确认' },
+        { k: 'plan', t: '计划确认 · 任务 № 24', s: '执行步骤 / 5 步' },
+        { k: 'msg', t: '确认即开始执行；执行中仍可随时停止。' },
+        { k: 'tool', t: '⌁ file_write', s: '归档 12 个文件 → 桌面/2026-10/', st: 'done', ms: '2.1s' }
+      ]
+    },
+    {
+      q: '看一下当前的资源占用', mode: 'goal 自主完成',
+      rows: [
+        { k: 'tool', t: '⌁ system_monitor', s: 'metric = cpu / memory / process', st: 'done', ms: '0.2s' },
+        { k: 'msg', t: 'CPU 37%，内存 11.2 / 16 GB，占得最多的是浏览器（2.4 GB）。没有异常进程。' },
+        { k: 'note', t: '只读采集，不会终止或修改任何进程' }
+      ]
+    },
+    {
+      q: '搜索今天的 AI 新闻', mode: 'goal 自主完成',
+      rows: [
+        { k: 'tool', t: '⌁ web_search', s: 'query = 今日 AI 要闻', st: 'done', ms: '1.1s' },
+        { k: 'tool', t: '⌁ web_scrape', s: '白名单内 3 个来源', st: 'done', ms: '2.6s' },
+        { k: 'msg', t: '挑了 3 条：模型发布、监管进展、一笔融资。要我把哪一条读薄成摘要？' }
+      ]
+    },
+    {
+      q: '删掉工作区外面那个文件夹', mode: 'plan 计划优先',
+      rows: [
+        { k: 'tool', t: '⌁ file_write', s: '目标在授权工作区之外', st: 'error', ms: '0.0s' },
+        { k: 'guard', t: 'SandboxGuard 拦截 · 路径白名单校验未通过', s: '越界访问 · 已拒绝' },
+        { k: 'msg', t: '那个位置不在你授权的工作区里，我不动它。确实要处理的话，先把目录加进工作区。' }
+      ]
+    }
+  ];
+  var SAYKEYS = [
+    ['Ctrl / ⌘ + K', '命令面板：任务、智能体、产出、页面一处搜'],
+    ['Ctrl + Enter', '发送指令'],
+    ['/plan /goal', '切换「先出计划」与「自主完成」'],
+    ['/workspace', '就地更换授权工作区'],
+    ['@', '引用产出或技能'],
+    ['按住语音球', '说话 → 松开发送 → 结果播报回来']
+  ];
+
+  function mk(tag, cls, txt) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+  }
+
+  function sayRow(r) {
+    if (r.k === 'you') {
+      var y = mk('div', 'st-you');
+      y.appendChild(mk('span', 'who', '你'));
+      y.appendChild(mk('p', null, r.t));
+      return y;
+    }
+    if (r.k === 'msg') {
+      var m = mk('div', 'st-msg');
+      m.appendChild(mk('span', 'who', 'Agent'));
+      m.appendChild(mk('p', null, r.t));
+      return m;
+    }
+    if (r.k === 'think') {
+      var th = mk('div', 'st-think');
+      th.appendChild(mk('b', null, r.t));
+      if (r.s) th.appendChild(mk('small', null, r.s));
+      return th;
+    }
+    if (r.k === 'tool') {
+      var tc = mk('div', 'st-tool');
+      var head = mk('div', 'th');
+      head.appendChild(mk('b', null, r.t));
+      head.appendChild(mk('span', 'tg', r.s));
+      head.appendChild(mk('i', 'st ' + r.st, r.st));
+      head.appendChild(mk('em', 'ms', r.ms));
+      tc.appendChild(head);
+      var pg = mk('div', 'pg');
+      pg.appendChild(mk('i', null, null));
+      pg.firstChild.style.width = r.st === 'error' ? '22%' : '100%';
+      tc.appendChild(pg);
+      return tc;
+    }
+    if (r.k === 'plan') {
+      var pl = mk('div', 'st-plan');
+      pl.appendChild(mk('b', null, r.t));
+      pl.appendChild(mk('span', 'steps', r.s));
+      var act = mk('div', 'acts');
+      act.appendChild(mk('button', 'no', '取消计划'));
+      act.appendChild(mk('button', 'go', '确认执行'));
+      pl.appendChild(act);
+      return pl;
+    }
+    var g = mk('div', 'st-' + (r.k === 'guard' ? 'guard' : 'note'));
+    g.appendChild(mk('b', null, r.t));
+    if (r.s) g.appendChild(mk('span', null, r.s));
+    return g;
+  }
+
+  var sayTok = 0;
+  function playSay(n) {
+    var d = SAYS[n];
+    var tok = ++sayTok;
+    qsa('button', sayChips).forEach(function (c, i) {
+      c.classList.toggle('is-on', i === n);
+      c.setAttribute('aria-selected', i === n ? 'true' : 'false');
+    });
+    sayMode.textContent = d.mode;
+    sayMode.classList.toggle('plan', d.mode.indexOf('plan') === 0);
+    sayBody.textContent = '';
+    sayType.textContent = '';
+
+    function dumpRows() {
+      d.rows.forEach(function (r) { sayBody.appendChild(sayRow(r)); });
+    }
+    if (REDUCE) { sayType.textContent = d.q; dumpRows(); return; }
+
+    var k = 0;
+    (function typeIn() {
+      if (tok !== sayTok) return;
+      sayType.textContent = d.q.slice(0, ++k);
+      if (k < d.q.length) { setTimeout(typeIn, 36); return; }
+      setTimeout(function () {
+        if (tok !== sayTok) return;
+        sayType.textContent = '';
+        sayBody.appendChild(sayRow({ k: 'you', t: d.q }));
+        var i = 0;
+        (function next() {
+          if (tok !== sayTok) return;
+          if (i >= d.rows.length) return;
+          sayBody.appendChild(sayRow(d.rows[i++]));
+          beep(660, 0.03, 0.012);
+          setTimeout(next, 560);
+        })();
+      }, 420);
+    })();
+  }
+
+  if (sayChips && sayBody) {
+    SAYS.forEach(function (d, i) {
+      var b = mk('button', 'say-chip');
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.appendChild(mk('span', 'q', '「' + d.q + '」'));
+      b.appendChild(mk('small', null, d.mode));
+      b.addEventListener('click', function () { playSay(i); });
+      sayChips.appendChild(b);
+    });
+
+    if (sayKeys) {
+      SAYKEYS.forEach(function (kv) {
+        var e = mk('div', 'sk');
+        e.appendChild(mk('kbd', null, kv[0]));
+        e.appendChild(mk('span', null, kv[1]));
+        sayKeys.appendChild(e);
+      });
+    }
+
+    var sayPlayed = false;
+    if (hasST) {
+      ScrollTrigger.create({
+        trigger: '#say', start: 'top 62%', once: true,
+        onEnter: function () { if (!sayPlayed) { sayPlayed = true; playSay(0); } }
+      });
+    }
+    /* 没滚到也先备好第一屏，不留空框 */
+    setTimeout(function () { if (!sayPlayed) { sayPlayed = true; playSay(0); } }, 2600);
+  }
+
+  /* ======================================================================
+     21 · REFRESH
      ====================================================================== */
   window.addEventListener('load', function () {
     if (hasST) ScrollTrigger.refresh();
