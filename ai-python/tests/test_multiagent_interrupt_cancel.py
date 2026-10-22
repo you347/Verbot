@@ -491,7 +491,10 @@ def _patch_graph_io(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _fake_classify(text: str, *, agent_config: Any, explicit_command_mode: Any):
         return _FakeIntent()
 
-    async def _fake_plan(agent_config: Any, input_text: str) -> list[dict[str, Any]]:
+    async def _fake_plan(
+        agent_config: Any, input_text: str, workspace_path: str = ""
+    ) -> list[dict[str, Any]]:
+        # 签名须与 app.core.orchestrator._generate_plan_steps 一致（含 workspace_path）
         return [{"description": "读取文件", "tool": "file_read"}]
 
     async def _fake_reply(agent_config: Any, history: Any, **kwargs: Any) -> str:

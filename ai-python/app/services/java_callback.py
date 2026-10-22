@@ -344,6 +344,27 @@ class JavaCallbackClient:
             task_id=task_id,
         )
 
+    async def report_task_plan(
+        self,
+        task_id: int,
+        steps: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """回调已生成的计划步骤 → tasks.plan_steps（plan 模式）。
+
+        为什么单独一个回调：计划此前只出现在 WebSocket ``plan_review`` 事件里，
+        刷新页面就没了 —— 任务详情只剩"执行工具 file_read"这类日志，
+        看不到"原本打算做什么"。落库后计划才是可回看的。
+
+        空列表表示"生成失败/无计划"，Java 侧存 null。
+        """
+        return await self._request(
+            "PUT",
+            f"{CALLBACK_PREFIX}/tasks/{task_id}/plan",
+            json_body={"steps": steps},
+            op="task_plan",
+            task_id=task_id,
+        )
+
     async def report_task_step(
         self,
         task_id: int,

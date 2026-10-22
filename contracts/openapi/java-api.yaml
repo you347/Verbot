@@ -1246,6 +1246,60 @@ paths:
                 $ref: '#/components/schemas/TaskDetailResponse'
         '404':
           description: 资源不存在（业务码 40401）
+    patch:
+      operationId: taskUpdate
+      tags:
+        - task
+      summary: 更新任务（重命名 / 置顶）
+      description: |
+        侧边栏任务管理（2026-10-17 新增）。两个字段均可选，**只更新传入的字段**；
+        两者都为空时直接返回当前详情（幂等无副作用）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDetailResponse'
+        '400':
+          description: 参数校验失败（如标题为空，业务码 40001）
+        '404':
+          description: 资源不存在（业务码 40401）
+    delete:
+      operationId: taskDelete
+      tags:
+        - task
+      summary: 删除任务（软删除）
+      description: |
+        侧边栏任务管理（2026-10-17 新增）。**软删除**：置 `is_deleted=1`，
+        任务/步骤/对话数据保留以便追溯；列表与详情接口均不再返回该任务。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+        '404':
+          description: 资源不存在（业务码 40401）
 
   /api/v1/tasks/{task_id}/execute:
     post:
@@ -1663,6 +1717,82 @@ paths:
                             type: integer
                           size:
                             type: integer
+
+  /api/v1/outputs/{output_id}/content:
+    get:
+      operationId: outputGetContent
+      tags:
+        - output
+      summary: 读取产出文件的文本内容
+      description: |
+        读取产出文件的文本内容，用于预览与版本对比。
+
+        - 仅支持文本类扩展名（txt/md/json/csv/log 及常见源码后缀）；
+          二进制类型（pdf/docx/xlsx/图片）返回 40001，调用方应改走下载。
+        - 文件超过 512 KB 时只返回前 512 KB，并置 `truncated=true`。
+        - 越权访问他人产出返回 40401；磁盘文件已不存在同样返回 40401。
+      parameters:
+        - name: output_id
+          in: path
+          required: true
+          description: 产出文件 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 读取成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 产出文件文本内容
+                        required:
+                          - id
+                          - file_name
+                          - file_type
+                          - content
+                          - size_bytes
+                          - truncated
+                        properties:
+                          id:
+                            type: integer
+                            format: int64
+                            description: 产出 ID
+                          file_name:
+                            type: string
+                            description: 文件名
+                          file_type:
+                            type: string
+                            description: 归一化后的文件类型（小写扩展名）
+                          content:
+                            type: string
+                            description: 文本内容（UTF-8）；超限时为前 512 KB
+                          size_bytes:
+                            type: integer
+                            format: int64
+                            description: 文件实际字节数
+                          truncated:
+                            type: boolean
+                            description: 是否因超出上限被截断
+                          source:
+                            type: string
+                            enum:
+                              - snapshot
+                              - live
+                            description: |
+                              内容来源。`snapshot` = 登记产出时留存的快照（历史版本的真实内容）；
+                              `live` = 该产出没有快照，读到的是磁盘上的当前内容。
+                              两条记录指向同一路径且任一侧为 `live` 时，对比结果不可信（旧字节已被覆盖）。
+        '400':
+          description: 文件类型不支持文本读取（40001）
+        '404':
+          description: 产出不存在、越权，或磁盘文件已丢失（40401）
 
   /api/v1/outputs/{output_id}:
     get:
@@ -2790,6 +2920,41 @@ paths:
                 $ref: '#/components/schemas/FileUploadResponse'
         '400':
           description: 文件为空或超出大小限制（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/files/browse:
+    get:
+      operationId: fileBrowse
+      tags:
+        - files
+      summary: 浏览服务端本地目录（工作区选择器）
+      description: |
+        列出指定目录下的**子目录**（不返回文件内容），供前端「工作区路径选择器」逐级点选，
+        解决浏览器 `showDirectoryPicker()` 无法获取绝对路径的安全限制。
+        需登录（Bearer）。
+
+        - `path` 省略或为空：返回**根列表**（Windows 返回所有就绪盘符，Unix 返回 `/`）。
+        - `path` 指定目录：返回该目录下的子目录列表（隐藏目录/无权限目录跳过）。
+        - 仅返回目录元数据（名称、绝对路径），**不返回文件内容、不返回文件列表**。
+        - 单层最多返回 500 条，超出置 `truncated=true`。
+        - 路径不存在或不是目录 → 40001。
+      parameters:
+        - name: path
+          in: query
+          required: false
+          description: 待浏览的目录绝对路径；省略则返回根列表
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileBrowseResponse'
+        '400':
+          description: 路径不存在或不是目录（业务码 40001）
         '401':
           description: 未登录或 Token 失效（业务码 40101）
 
@@ -4003,6 +4168,20 @@ components:
           items:
             $ref: '#/components/schemas/Attachment'
           description: 附件列表
+
+    TaskUpdateRequest:
+      type: object
+      description: |
+        更新任务请求体（侧边栏任务管理，2026-10-17 新增）。
+        两个字段均可选，**只更新传入的字段**；都为空时幂等返回当前详情。
+      properties:
+        title:
+          type: string
+          maxLength: 200
+          description: 新标题（去首尾空白后不得为空）
+        pinned:
+          type: boolean
+          description: 是否置顶（列表按置顶优先排序）
 
     TaskCreateData:
       type: object
@@ -5349,3 +5528,58 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/FileUploadData'
+
+    # ---------------------------------------------------------------------
+    # 工作区目录浏览（GET /api/v1/files/browse）
+    # ---------------------------------------------------------------------
+    FileBrowseEntry:
+      type: object
+      description: 目录项（仅目录，不含文件）
+      required:
+        - name
+        - path
+      properties:
+        name:
+          type: string
+          description: 目录名（不含父路径）
+        path:
+          type: string
+          description: 目录绝对路径
+        is_drive:
+          type: boolean
+          description: 是否为盘符根（Windows 盘符列表场景为 true）
+
+    FileBrowseData:
+      type: object
+      description: 目录浏览结果
+      required:
+        - current_path
+        - parent_path
+        - entries
+      properties:
+        current_path:
+          type: string
+          description: 当前浏览的目录绝对路径；根列表场景为空串
+        parent_path:
+          type: string
+          nullable: true
+          description: |
+            上一级目录绝对路径；已在根或当前为根列表时为 null。
+            **注意**：服务端全局 `default-property-inclusion: non_null`，值为 null 时该字段可能**缺省**，
+            调用方应以「字段缺失或为 null」统一视为「无上一级」。
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/FileBrowseEntry'
+          description: 子目录列表
+        truncated:
+          type: boolean
+          description: 是否因超出单层上限（500）被截断
+
+    FileBrowseResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/FileBrowseData'

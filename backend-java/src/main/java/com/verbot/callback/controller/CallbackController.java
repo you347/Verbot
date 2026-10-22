@@ -6,6 +6,7 @@ import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
+import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
@@ -75,6 +76,15 @@ public class CallbackController {
      *
      * <p>{@code POST /api/v1/callback/conversations}</p>
      */
+    /** PUT /api/v1/callback/tasks/{task_id}/plan —— Python 回调已生成的计划步骤。 */
+    @PutMapping("/tasks/{task_id}/plan")
+    public ApiResponse<Void> callbackTaskPlan(
+            @PathVariable("task_id") Long taskId,
+            @Valid @RequestBody CallbackTaskPlanRequest request) {
+        callbackService.callbackTaskPlan(taskId, request);
+        return ApiResponse.ok(null);
+    }
+
     @PostMapping("/conversations")
     public ApiResponse<Void> callbackConversation(@Valid @RequestBody CallbackConversationRequest request) {
         callbackService.callbackConversation(request);

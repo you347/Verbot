@@ -221,10 +221,13 @@ CREATE TABLE tasks (
   command_mode   VARCHAR(10)     NOT NULL COMMENT '命令模式：plan/goal',
   workspace_path VARCHAR(500)    NOT NULL COMMENT '任务工作区（文件操作范围）',
   attachments    JSON            DEFAULT NULL COMMENT '附件列表，如 [{"type":"file","path":"..."},{"type":"skill","id":3},{"type":"output","id":5}]',
+  plan_steps     JSON            DEFAULT NULL COMMENT '已确认的计划步骤，如 [{"order":1,"description":"读取 test.txt","tool":"file_read"}]（plan 模式；null 表示无计划）',
   status         VARCHAR(20)     NOT NULL DEFAULT 'created' COMMENT '任务状态：created/planning/executing/waiting_input/done/error/retrying/cancelled',
   result_summary TEXT            DEFAULT NULL COMMENT '任务结果摘要',
   error_message  TEXT            DEFAULT NULL COMMENT '错误信息（status=error 时）',
   retry_count    INT             NOT NULL DEFAULT 0 COMMENT '重试次数',
+  pinned         TINYINT         NOT NULL DEFAULT 0 COMMENT '是否置顶：0-否 1-是（侧边栏任务管理）',
+  is_deleted     TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记：0-正常 1-已删除（列表过滤，数据保留）',
   parent_task_id BIGINT UNSIGNED DEFAULT NULL COMMENT '父任务ID，外键→tasks.id（Auto 模式拆解时）',
   started_at     DATETIME        DEFAULT NULL COMMENT '开始执行时间',
   completed_at   DATETIME        DEFAULT NULL COMMENT '完成/取消时间',
@@ -233,7 +236,8 @@ CREATE TABLE tasks (
   PRIMARY KEY (id),
   KEY idx_tasks_user_id_agent_id (user_id, agent_id),
   KEY idx_tasks_user_id_status (user_id, status),
-  KEY idx_tasks_parent_task_id (parent_task_id)
+  KEY idx_tasks_parent_task_id (parent_task_id),
+  KEY idx_tasks_user_deleted_pinned (user_id, is_deleted, pinned, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务记录表';
 
 -- ----------------------------------------------------------------------------
