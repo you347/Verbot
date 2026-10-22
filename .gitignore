@@ -71,7 +71,15 @@ Desktop.ini
 # ---------- 工具临时目录 ----------
 .trae-cn/
 .trae-temp/
+.impeccable/
+.workbuddy-ai/
+
+# ---------- 本地数据备份与模块级运行时产出 ----------
+database/backup/
+backend-java/output/
 
 # ---------- 日志 ----------
 *.log
 logs/
+# Playwright CLI 临时快照与截图（本地验证产物，不入库）
+.playwright-cli/
