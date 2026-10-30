@@ -1,12 +1,17 @@
 <script setup lang="ts">
 /**
- * 帮助页：上手引导、快捷键、FAQ。
- * 改绘后：
- *   - 上手引导 → 编号圆 + 引线 + 标题 + 说明（类似任务详情步骤链）
- *   - 快捷键   → 等宽键帽 + 动作描述
- *   - FAQ      → 可折叠清单（展开时像剖面图展开）
+ * 帮助（设置型：左侧分组锚点 200px + 右侧单列 max 720）。
+ * 三组：上手引导 / 快捷键 / 常见问题（手风琴：标题 14px，正文 13px）。
+ * 文案沿用原有说明，不新增未经核实的内容。
  */
 import { ref } from 'vue'
+import SettingsLayout from '@/components/pages/SettingsLayout.vue'
+
+const GROUPS = [
+  { id: 'guide', label: '上手引导' },
+  { id: 'shortcuts', label: '快捷键' },
+  { id: 'faq', label: '常见问题' }
+]
 
 /** 上手引导步骤 */
 const steps = [
@@ -20,11 +25,11 @@ const steps = [
   },
   {
     title: '启动 Java 后端',
-    detail: '进入 backend-java，执行 .\\mvnw spring-boot:run，对外提供 HTTP REST(:8080)。'
+    detail: '进入 backend-java，执行 .\\mvnw spring-boot:run，对外提供 HTTP REST(:8082)。'
   },
   {
     title: '启动前端',
-    detail: '在前端目录执行 npm install 与 npm run dev，浏览器打开 http://localhost:5173。'
+    detail: '在前端目录执行 npm install 与 npm run dev，浏览器打开 http://localhost:5175。'
   },
   {
     title: '验证实时通道',
@@ -45,15 +50,15 @@ const shortcuts = [
 const faqs = [
   {
     q: '为什么页面没有数据？',
-    a: '工作台/列表页的数据全部来自后端真实接口（Java :8080）与实时事件（Python :8000）。若后端未启动、未登录或 Token 失效，页面会显示空态而不使用任何模拟数据。'
+    a: '工作台/列表页的数据全部来自后端真实接口（Java :8082）与实时事件（Python :8000）。若后端未启动、未登录或 Token 失效，页面会显示空态而不使用任何模拟数据。'
   },
   {
     q: '实时状态不更新怎么办？',
     a: '检查底部状态栏「实时通道」指示灯。断开后客户端会按 1s→2s→4s→8s→16s→30s 退避重连，最多 10 次；重连成功后会调用 GET /api/v1/agents/status 做全量恢复。'
   },
   {
-    q: '前端为什么只请求 8080，不直接连 8000？',
-    a: '架构边界：业务数据只经 Java REST（:8080）；实时链路不绕 Java，Python 直接通过 WebSocket 推送状态给前端。'
+    q: '前端为什么只请求 8082，不直接连 8000？',
+    a: '架构边界：业务数据只经 Java REST（:8082）；实时链路不绕 Java，Python 直接通过 WebSocket 推送状态给前端。'
   },
   {
     q: '验证码有什么限制？',
@@ -78,281 +83,257 @@ function toggle_faq(i: number): void {
 </script>
 
 <template>
-  <div class="verbot-page">
-    <div class="verbot-page__header">
-      <div>
-        <h2 class="verbot-page__title">帮助</h2>
-        <p class="verbot-page__subtitle">上手引导、快捷键与常见问题</p>
-      </div>
-    </div>
-
-    <!-- ========== 上手引导：编号圆 + 引线 + 说明 ========== -->
-    <section class="verbot-card">
-      <div class="phead">
-        <h3 class="phead__label">上手引导</h3>
-        <div class="phead__sep" />
-        <span class="mono">{{ steps.length }} 步</span>
-      </div>
-      <div class="guide">
-        <div v-for="(step, i) in steps" :key="step.title" class="gstep">
-          <span class="callout" aria-hidden="true">{{ String(i + 1).padStart(2, '0') }}</span>
-          <div class="gstep__body">
-            <div class="gstep__title">{{ step.title }}</div>
-            <div class="gstep__detail">{{ step.detail }}</div>
+  <SettingsLayout title="帮助" desc="上手引导、快捷键与常见问题" :groups="GROUPS">
+    <!-- ==================== 上手引导 ==================== -->
+    <section id="guide" class="sp-sec">
+      <h2 class="sp-sec__title">上手引导</h2>
+      <div class="hp-steps">
+        <div v-for="(step, i) in steps" :key="step.title" class="hp-step">
+          <span class="hp-step__no">{{ String(i + 1).padStart(2, '0') }}</span>
+          <div class="hp-step__body">
+            <div class="hp-step__title">{{ step.title }}</div>
+            <div class="hp-step__detail">{{ step.detail }}</div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ========== 快捷键：键帽 + 动作 ========== -->
-    <section class="verbot-card">
-      <div class="phead">
-        <h3 class="phead__label">快捷键</h3>
-        <div class="phead__sep" />
-        <span class="mono">{{ shortcuts.length }} 条</span>
-      </div>
-      <div class="kgrid">
-        <div v-for="sc in shortcuts" :key="sc.keys" class="krow">
-          <span class="krow__keys">
-            <span v-for="k in sc.keys.split(' / ').map(s=>s.trim())" :key="k" class="kcap mono">{{ k }}</span>
+    <!-- ==================== 快捷键 ==================== -->
+    <section id="shortcuts" class="sp-sec">
+      <h2 class="sp-sec__title">快捷键</h2>
+      <div class="hp-keys">
+        <div v-for="sc in shortcuts" :key="sc.keys" class="hp-key">
+          <span class="hp-key__caps">
+            <kbd v-for="k in sc.keys.split(' / ').map((s) => s.trim())" :key="k" class="hp-cap">
+              {{ k }}
+            </kbd>
           </span>
-          <span class="krow__action">{{ sc.action }}</span>
+          <span class="hp-key__action">{{ sc.action }}</span>
         </div>
       </div>
     </section>
 
-    <!-- ========== FAQ：可折叠清单 ========== -->
-    <section class="verbot-card">
-      <div class="phead">
-        <h3 class="phead__label">常见问题</h3>
-        <div class="phead__sep" />
-        <span class="mono">{{ faqs.length }} 条</span>
-      </div>
-      <div class="faq-list">
-        <div
-          v-for="(item, i) in faqs"
-          :key="item.q"
-          class="faq-item"
-          :class="{ open: open_idx === i }"
-        >
-          <button type="button" class="faq-q" @click="toggle_faq(i)">
-            <span class="faq-q__mark" aria-hidden="true">?</span>
-            <span class="faq-q__text">{{ item.q }}</span>
-            <span class="faq-q__arrow" aria-hidden="true">+</span>
+    <!-- ==================== 常见问题 ==================== -->
+    <section id="faq" class="sp-sec">
+      <h2 class="sp-sec__title">常见问题</h2>
+      <div class="hp-faq">
+        <div v-for="(item, i) in faqs" :key="item.q" class="hp-faq__item" :class="{ 'is-open': open_idx === i }">
+          <button
+            type="button"
+            class="hp-faq__q"
+            :aria-expanded="open_idx === i"
+            @click="toggle_faq(i)"
+          >
+            <span class="hp-faq__text">{{ item.q }}</span>
+            <span class="hp-faq__arrow" aria-hidden="true">+</span>
           </button>
-          <Transition name="expand">
-            <div v-show="open_idx === i" class="faq-a">
+          <Transition name="hp-expand">
+            <div v-show="open_idx === i" class="hp-faq__a">
               <p>{{ item.a }}</p>
             </div>
           </Transition>
         </div>
       </div>
     </section>
-  </div>
+  </SettingsLayout>
 </template>
 
 <style scoped>
-/* ============ 节头（与 Profile 同构） ============ */
-.phead {
+/* ============ 分组 ============ */
+.sp-sec {
   display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-3);
+  flex-direction: column;
+  gap: 12px;
+  scroll-margin-top: 16px;
 }
-.phead__label {
+.sp-sec__title {
   margin: 0;
-  font-family: var(--font-cond);
-  /* 中文眉标不是纯装饰，最小 12px */
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.phead__sep {
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
-.phead .mono {
-  font-size: var(--fs-xs);
-  color: var(--text-4);
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-3, #9b9b9b);
 }
 
-/* ============ 上手引导步骤 ============ */
-.guide {
+/* ============ 上手引导 ============ */
+.hp-steps {
   display: flex;
   flex-direction: column;
 }
-.gstep {
+.hp-step {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  align-items: flex-start;
-  gap: var(--sp-3);
-  padding: var(--sp-2) 0;
-  border-top: 1px solid var(--border);
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
-.gstep:first-child {
-  border-top: none;
-  padding-top: 0;
+.hp-step:last-child {
+  border-bottom: none;
 }
-.gstep__body {
-  min-width: 0;
-}
-.gstep__title {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  color: var(--text);
-}
-.gstep__detail {
-  margin-top: 2px;
-  font-size: var(--fs-xs);
-  line-height: var(--lh-base);
-  color: var(--text-3);
-}
-
-/* 编号圆（复用全局 .callout） */
-.callout {
-  width: 22px;
-  height: 22px;
+.hp-step__no {
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 50%;
-  font-family: var(--font-mono);
-  font-size: var(--fs-nano);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.02em;
-  color: var(--text-3);
-  flex: none;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.18));
+  border-radius: var(--radius-pill, 999px);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.hp-step__body {
+  min-width: 0;
+}
+.hp-step__title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text, #ececec);
+}
+.hp-step__detail {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2, #5d5d5d);
+  word-break: break-word;
 }
 
-/* ============ 快捷键网格 ============ */
-.kgrid {
+/* ============ 快捷键 ============ */
+.hp-keys {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  background: var(--border);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
 }
-.krow {
+.hp-key {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-4);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--surface);
-  min-height: 38px;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
-.krow__keys {
+.hp-key:last-child {
+  border-bottom: none;
+}
+.hp-key__caps {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-1);
+  gap: 4px;
   flex: none;
 }
-.kcap {
+.hp-cap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 22px;
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.02em;
-  color: var(--text);
-  box-shadow: 0 1px 0 var(--border-strong);
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.18));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, #262626);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text, #ececec);
 }
-.krow__action {
+.hp-key__action {
   min-width: 0;
-  font-size: var(--fs-sm);
-  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2, #5d5d5d);
   text-align: right;
 }
 
-/* ============ FAQ 清单 ============ */
-.faq-list {
+/* ============ 手风琴 ============ */
+.hp-faq {
   display: flex;
   flex-direction: column;
 }
-.faq-item {
-  border-top: 1px solid var(--border);
+.hp-faq__item {
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
-.faq-item:first-child {
-  border-top: none;
+.hp-faq__item:first-child {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
-.faq-q {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) 22px;
+.hp-faq__q {
+  display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  justify-content: space-between;
+  gap: 12px;
   width: 100%;
-  padding: var(--sp-2) 0;
+  padding: 12px 0;
+  border: none;
+  background: transparent;
   text-align: left;
-  color: var(--text);
-  transition: color var(--dur-fast) var(--ease-out);
+  color: var(--text, #ececec);
+  transition: color var(--dur-fast, 110ms) var(--ease-out, ease);
 }
-.faq-q:hover {
-  color: var(--accent);
+.hp-faq__q:hover {
+  color: var(--accent-text, #ececec);
+  opacity: 0.88;
 }
-.faq-q__mark {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 50%;
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  color: var(--text-3);
+.hp-faq__q:focus-visible {
+  outline: 2px solid var(--accent, #ececec);
+  outline-offset: 2px;
 }
-.faq-item.open .faq-q__mark {
-  border-color: var(--accent);
-  color: var(--accent);
+.hp-faq__text {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
 }
-.faq-q__text {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.hp-faq__arrow {
+  flex: none;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 16px;
+  color: var(--text-3, #9b9b9b);
+  transition:
+    transform var(--dur-mid, 190ms) var(--ease-out, ease),
+    color var(--dur-mid, 190ms) var(--ease-out, ease);
 }
-.faq-q__arrow {
-  font-family: var(--font-mono);
-  font-size: var(--fs-base);
-  color: var(--text-4);
-  text-align: center;
-  transition: transform var(--dur-mid) var(--ease-out), color var(--dur-mid) var(--ease-out);
-}
-.faq-item.open .faq-q__arrow {
+.hp-faq__item.is-open .hp-faq__arrow {
   transform: rotate(45deg);
-  color: var(--accent);
+  color: var(--text, #ececec);
 }
-
-.faq-a {
-  padding: 0 0 var(--sp-3) var(--sp-8);
+.hp-faq__a {
+  padding: 0 0 14px;
 }
-.faq-a p {
+.hp-faq__a p {
   margin: 0;
-  font-size: var(--fs-xs);
-  line-height: var(--lh-base);
-  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2, #5d5d5d);
 }
 
-/* 展开过渡 */
-.expand-enter-active,
-.expand-leave-active {
-  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+.hp-expand-enter-active,
+.hp-expand-leave-active {
+  transition:
+    opacity 180ms var(--ease-out, ease),
+    transform 180ms var(--ease-out, ease);
 }
-.expand-enter-from,
-.expand-leave-to {
+.hp-expand-enter-from,
+.hp-expand-leave-to {
   opacity: 0;
   transform: translateY(-4px);
+}
+
+@media (max-width: 640px) {
+  .hp-key {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .hp-key__action {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hp-faq__q,
+  .hp-faq__arrow,
+  .hp-expand-enter-active,
+  .hp-expand-leave-active {
+    transition: none;
+  }
 }
 </style>

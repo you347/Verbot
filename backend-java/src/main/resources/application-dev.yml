@@ -3,7 +3,7 @@
 # ----------------------------------------------------------------------------
 # 用途     ：本地开发 profile（默认激活，见 application.yml spring.profiles.active）
 # 覆盖关系 ：仅覆盖与本地环境相关的项，其余继承 application.yml
-# 前置条件 ：先执行 `.\scripts\dev.ps1 start` 启动 MySQL(3306) 与 Redis(6379)
+# 前置条件 ：先执行 `.\scripts\dev.ps1 start` 启动 MySQL(3307) 与 Redis(6380)
 # ----------------------------------------------------------------------------
 # 【说明】本文件中的默认值均为「本地开发公开值」，与 scripts/docker-compose.yml 保持一致，
 #         生产环境必须通过环境变量覆盖（见 application.yml 顶部安全基线）。
@@ -12,7 +12,7 @@
 spring:
   datasource:
     # 本地 MySQL（Docker：container=verbot-mysql，库=verbot）
-    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/verbot?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/verbot?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
     username: ${MYSQL_USERNAME:root}
     # 本地开发默认密码，与 scripts/docker-compose.yml 的 MYSQL_ROOT_PASSWORD 一致；生产务必覆盖
     password: ${MYSQL_PASSWORD:verbot123}
@@ -27,7 +27,7 @@ spring:
   data:
     redis:
       host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
+      port: ${REDIS_PORT:6380}
 
   # ---------------------------------------------------------------------------
   # 邮箱 SMTP（开发）。授权码/账号一律从环境变量读；本机可用既有 QQ_Mail 作授权码回退。
@@ -49,3 +49,13 @@ logging:
     com.verbot: debug
     # 打开 Sa-Token 调试日志（仅开发）
     cn.dev33.satoken: info
+
+# ============================================================================
+# 开发环境的 Verbot 自定义配置（覆盖 application.yml / 类内默认值）
+# ============================================================================
+verbot:
+  device:
+    # 设备码「网页端确认授权」页：T35 起指向 Vue 的 /device/authorize。
+    # 旧默认值 http://localhost:8082/web-login.html 是静态页，已不再作为主入口。
+    # 生产环境可通过 VERBOT_DEVICE_VERIFICATION_URI 覆盖为实际前端地址。
+    verification-uri: ${VERBOT_DEVICE_VERIFICATION_URI:http://localhost:5175/device/authorize}

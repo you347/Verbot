@@ -3,8 +3,11 @@ package com.verbot.agent.client;
 import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.MemorySearchData;
+import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
+import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.dto.response.AgentDraftData;
@@ -43,6 +46,13 @@ public interface PythonInternalClient {
     void submitTaskInput(long taskId, TaskInputPayload payload);
 
     /**
+     * {@code POST /api/v1/tasks/{task_id}/permission} —— 转发操作许可决定。
+     *
+     * <p>高风险工具执行前 Python 会挂起并发 WS 事件，用户在前端选择后经此回执。</p>
+     */
+    void submitToolPermission(long taskId, TaskPermissionPayload payload);
+
+    /**
      * {@code POST /api/v1/tasks/supervisor} —— 多 Agent 编排（M1-E）。
      *
      * <p>Java 已建好子任务行（{@code parent_task_id} 非空）后调用；
@@ -52,4 +62,11 @@ public interface PythonInternalClient {
 
     /** {@code POST /api/v1/comm/messages} —— 通信中心 8 步流程（M1-D）。 */
     void sendCommMessage(CommMessagePayload payload);
+
+    /**
+     * {@code POST /api/v1/memories/search} —— 记忆语义检索（P3 / T38）。
+     *
+     * <p>Python 信任 Java 传入的 {@code user_id}；失败抛业务错误，不降级为关键词匹配。</p>
+     */
+    MemorySearchData searchMemories(MemorySearchPayload payload);
 }

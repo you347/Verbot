@@ -7,7 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 /**
  * Verbot Java 后端启动类。
  *
- * <p>用途：Spring Boot 4.0.8 + JDK 21 后端服务的唯一入口，监听 8080，
+ * <p>用途：Spring Boot 4.0.8 + JDK 21 后端服务的唯一入口，监听 8082，
  * 仅提供 HTTP REST 接口（不提供任何 WebSocket 端点）。</p>
  *
  * <p>依据契约：</p>

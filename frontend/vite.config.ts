@@ -3,8 +3,8 @@
  * 依据契约：
  *   - contracts/openapi/java-api.yaml   —— 前端 HTTP 只访问 Java :8080
  *   - contracts/ws/events.md            —— 前端 WebSocket 只连接 Python :8000
- *   - scaffold_spec.md 第 1 节          —— 前端端口固定 5173
- * 主要责任：锁定开发端口 5173、注册 Vue 插件、配置 @ -> src 别名。
+ *   - scaffold_spec.md 第 1 节          —— 前端端口固定 5175（2026-10-23 由 5173 迁移，5173 被其他项目占用）
+ * 主要责任：锁定开发端口 5175、注册 Vue 插件、配置 @ -> src 别名。
  */
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
@@ -34,11 +34,24 @@ export default defineConfig({
     }
   },
   server: {
-    // 架构冻结：前端开发服务器固定 5173（scaffold_spec 第 1 节端口表）
+    // 架构冻结：前端开发服务器固定 5175（原 5173，因端口冲突迁移；后端 CORS / WS Origin 白名单已同步）
     host: 'localhost',
-    port: 5173,
+    port: 5175,
     // 端口被占用时直接报错，避免静默切换端口导致后端 CORS 放行失效
-    strictPort: true
+    strictPort: true,
+    // 开发期同源代理：浏览器只访问 5175，避免依赖 8082/8000 的直连可达性。
+    // 目标用 127.0.0.1（Java/Tomcat 同时监听 IPv4/IPv6），Origin 保持 5175 以通过 Python WS 白名单。
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8082',
+        changeOrigin: false
+      },
+      '/ws': {
+        target: 'ws://127.0.0.1:8000',
+        ws: true,
+        changeOrigin: false
+      }
+    }
   },
   build: {
     outDir: 'dist',

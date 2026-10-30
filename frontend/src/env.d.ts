@@ -13,7 +13,7 @@ declare module '*.vue' {
 }
 
 interface ImportMetaEnv {
-  /** Java 后端基础地址（HTTP REST，默认 http://localhost:8080） */
+  /** Java 后端基础地址（HTTP REST，默认 http://localhost:8082） */
   readonly VITE_API_BASE_URL: string
   /** Python WebSocket 端点（默认 ws://localhost:8000/ws/agent_status） */
   readonly VITE_WS_URL: string

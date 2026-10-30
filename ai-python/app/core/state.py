@@ -5,6 +5,11 @@ Agent 运行时状态存储与实时推送：写 Redis 供 Java 读取，同时�
 同时承载**私有短期记忆**（四象限之「私有 + 短期」，第 3 象限）：
 Redis 键 ``session:agent:{user_id}:{agent_id}``（**List**，**TTL 30 分钟**，ADR D43）。
 
+以及**共享短期记忆**（四象限之「共享 + 短期」，第 2 象限，T30）：
+Redis 键 ``session:global:{user_id}``（**Hash**，**TTL 30 分钟**，最多 20 条，
+字段名 ``e{13 位毫秒}{4 位 hex}``，值 ``{"content","source","at"}``）；
+由 orchestrator 在任务收尾时写入结论摘要，跨 Agent 共享。
+
 依据契约
 --------
 - ``doc/架构决策记录.md``
@@ -33,8 +38,12 @@ Python 写、Java 读（doc/架构决策记录.md §5 边界铁律 / §6 数据�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -55,6 +64,18 @@ AGENT_SHORT_TERM_TTL_SECONDS = 30 * 60
 
 #: 单个 Agent 私有短期记忆保留的最大条数（超出丢弃最旧项，避免 List 无界增长）
 AGENT_SHORT_TERM_MAX_ITEMS = 50
+
+#: 共享短期记忆 Redis 键模板 —— schema.sql §十二 / P3落地设计 §3.4（**Hash**）
+GLOBAL_SHORT_TERM_KEY_TEMPLATE = "session:global:{user_id}"
+
+#: 共享短期记忆 TTL（秒）—— schema.sql §十二：**30 分钟**（每次写入刷新，不累加）
+GLOBAL_SHORT_TERM_TTL_SECONDS = 30 * 60
+
+#: 共享短期记忆最大条数（超出按字段名升序淘汰最旧，ADR/§3.4 定案：20 条）
+GLOBAL_SHORT_TERM_MAX_ITEMS = 20
+
+#: 共享短期记忆来源枚举（字段值 ``source``）
+GLOBAL_SHORT_TERM_SOURCES: tuple[str, ...] = ("auto_summary", "manual")
 
 
 @dataclass
@@ -93,25 +114,34 @@ def agent_status_key(user_id: int, agent_id: int) -> str:
 _redis_client: Any = None
 
 
+def create_redis():
+    """新建一个 Redis 异步客户端（**不与进程内单例共享**）。
+
+    给「自己有独立事件循环」的线程用——典型是唤醒守护进程：它跑在线程里，
+    复用 ``get_redis()`` 的单例会抛 ``Future attached to a different loop``。
+    """
+    try:
+        import redis.asyncio as aioredis
+    except ImportError as exc:  # pragma: no cover - 依赖缺失时的可读报错
+        logger.error("redis 客户端未安装，无法写入 Agent 实时状态")
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+    return aioredis.Redis(
+        host=settings.redis_host,
+        port=settings.redis_port,
+        db=settings.redis_db,
+        decode_responses=True,
+        # 本机 Redis server 为 5.0（RESP2-only），而 redis-py 新版默认走 RESP3
+        # （连接即发 HELLO 3，被 5.0 拒绝）；显式回落 RESP2 以兼容既有服务端。
+        # 若日后服务端升级到 ≥6，可删除本参数恢复 RESP3。
+        protocol=2,
+    )
+
+
 def get_redis():
     """获取进程内 Redis 异步客户端（惰性创建、按需导入）。"""
     global _redis_client
     if _redis_client is None:
-        try:
-            import redis.asyncio as aioredis
-        except ImportError as exc:  # pragma: no cover - 依赖缺失时的可读报错
-            logger.error("redis 客户端未安装，无法写入 Agent 实时状态")
-            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
-        _redis_client = aioredis.Redis(
-            host=settings.redis_host,
-            port=settings.redis_port,
-            db=settings.redis_db,
-            decode_responses=True,
-            # 本机 Redis server 为 5.0（RESP2-only），而 redis-py 新版默认走 RESP3
-            # （连接即发 HELLO 3，被 5.0 拒绝）；显式回落 RESP2 以兼容既有服务端。
-            # 若日后服务端升级到 ≥6，可删除本参数恢复 RESP3。
-            protocol=2,
-        )
+        _redis_client = create_redis()
     return _redis_client
 
 
@@ -192,9 +222,29 @@ async def clear_agent_status(user_id: int, agent_id: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def agent_short_term_key(user_id: int, agent_id: int) -> str:
-    """构造私有短期记忆 Redis 键，如 ``session:agent:1:2``（D43）。"""
-    return AGENT_SHORT_TERM_KEY_TEMPLATE.format(user_id=user_id, agent_id=agent_id)
+def _workspace_digest(workspace_path: Optional[str]) -> str:
+    """把工作区路径压成 12 位摘要，用作短期记忆的隔离段。
+
+    为什么必须隔离：短期记忆原本只按「用户 + Agent」存。
+    换一个工作区再问"这里有什么文件"，模型会拿上一个工作区的答案直接回
+    —— 实测就发生过（在 demo-workspace 问过的结果被复述到另一个目录）。
+    用摘要而不是原路径：路径含 ``:`` / ``\\``，直接拼进 Redis 键既不安全也不好读。
+    """
+    if not workspace_path:
+        return "none"
+    normalized = os.path.normcase(os.path.abspath(os.path.expanduser(str(workspace_path))))
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:12]
+
+
+def agent_short_term_key(
+    user_id: int, agent_id: int, workspace_path: Optional[str] = None
+) -> str:
+    """构造私有短期记忆 Redis 键，如 ``session:agent:1:2:ws:9f3a...``（D43）。
+
+    ``workspace_path`` 参与键构造：不同工作区的上下文互不可见。
+    """
+    base = AGENT_SHORT_TERM_KEY_TEMPLATE.format(user_id=user_id, agent_id=agent_id)
+    return f"{base}:ws:{_workspace_digest(workspace_path)}"
 
 
 def _encode_short_term_entry(
@@ -226,6 +276,7 @@ async def append_short_term_memory(
     user_id: int,
     agent_id: int,
     content: str,
+    workspace_path: Optional[str] = None,
     role: str = "user",
     extra: Optional[dict[str, Any]] = None,
     ttl: int = AGENT_SHORT_TERM_TTL_SECONDS,
@@ -241,7 +292,7 @@ async def append_short_term_memory(
     if not content:
         raise ApiError(ErrorCode.PARAM_INVALID, "短期记忆内容不能为空", http_status=400)
     redis = get_redis()
-    key = agent_short_term_key(user_id, agent_id)
+    key = agent_short_term_key(user_id, agent_id, workspace_path)
     await redis.rpush(key, _encode_short_term_entry(role=role, content=content, extra=extra))
     if max_items > 0:
         await redis.ltrim(key, -max_items, -1)
@@ -253,11 +304,15 @@ async def list_short_term_memories(
     *,
     user_id: int,
     agent_id: int,
+    workspace_path: Optional[str] = None,
     limit: Optional[int] = None,
 ) -> list[dict[str, Any]]:
-    """读取私有短期记忆（时间升序）；``limit`` 给定则只返回**最近** ``limit`` 条。"""
+    """读取私有短期记忆（时间升序）；``limit`` 给定则只返回**最近** ``limit`` 条。
+
+    ``workspace_path`` 必须与写入时一致，否则读到的是别的工作区的上下文。
+    """
     redis = get_redis()
-    key = agent_short_term_key(user_id, agent_id)
+    key = agent_short_term_key(user_id, agent_id, workspace_path)
     raw_items = await redis.lrange(key, 0, -1)
     items = [_decode_short_term_entry(item) for item in raw_items]
     if limit is not None and limit >= 0:
@@ -265,10 +320,122 @@ async def list_short_term_memories(
     return items
 
 
-async def clear_short_term_memories(*, user_id: int, agent_id: int) -> int:
+async def clear_short_term_memories(
+    *, user_id: int, agent_id: int, workspace_path: Optional[str] = None
+) -> int:
     """清空私有短期记忆（会话结束时调用），返回删除的键数量。"""
     redis = get_redis()
-    return int(await redis.delete(agent_short_term_key(user_id, agent_id)))
+    return int(await redis.delete(agent_short_term_key(user_id, agent_id, workspace_path)))
+
+
+# ---------------------------------------------------------------------------
+# 共享短期记忆（第 2 象限；schema.sql §十二 / P3落地设计 §3.4：Hash + TTL 30 分钟）
+# ---------------------------------------------------------------------------
+#
+# ``session:global:{user_id}`` 是**跨服务契约**（Java / Python 都会读）：
+#   field = entry_id = ``e{13 位毫秒时间戳}{4 位随机十六进制}``，等宽前缀保证
+#           按字段名升序即时间序，淘汰最旧无需解析字段值；
+#   value = ``{"content": "...", "source": "auto_summary"|"manual", "at": "ISO8601ms"}``。
+# 只存**跨 Agent 有效**的结论摘要，不塞对话流水（那是私有短期）。
+
+
+def global_short_term_key(user_id: int) -> str:
+    """构造共享短期记忆 Redis 键，如 ``session:global:1``。"""
+    return GLOBAL_SHORT_TERM_KEY_TEMPLATE.format(user_id=user_id)
+
+
+_entry_id_lock = threading.Lock()
+_last_entry_millis = -1
+_entry_seq = 0
+
+
+def _new_global_entry_id(now_ms: Optional[int] = None) -> str:
+    """生成共享短期记忆字段名：``e{13 位毫秒}{4 位 hex}``（等宽、可排序）。
+
+    同一毫秒内用递增序号（0,1,2…）填充后 4 位，而不是随机 hex：
+    写入顺序与字段名字典序一致，「最近 N 条」才不会因随机后缀取错。
+    时钟回拨时沿用上次毫秒并继续递增，保证单调。
+    """
+    global _last_entry_millis, _entry_seq
+    millis = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    with _entry_id_lock:
+        if millis > _last_entry_millis:
+            _last_entry_millis = millis
+            _entry_seq = 0
+        else:
+            millis = _last_entry_millis
+            _entry_seq += 1
+            if _entry_seq > 0xFFFF:
+                _last_entry_millis = millis + 1
+                millis = _last_entry_millis
+                _entry_seq = 0
+        return f"e{millis:013d}{_entry_seq:04x}"
+
+
+async def append_global_short_term_memory(
+    user_id: int,
+    content: str,
+    source: str = "auto_summary",
+    *,
+    ttl: int = GLOBAL_SHORT_TERM_TTL_SECONDS,
+    max_items: int = GLOBAL_SHORT_TERM_MAX_ITEMS,
+) -> str:
+    """向**共享短期记忆**（``session:global:{user_id}``，Hash）追加一条结论摘要。
+
+    - ``hset`` 写入 ``entry_id -> {"content","source","at"}``；
+    - 条数超过 ``max_items`` 时按字段名升序删除最旧项（不解析值）；
+    - 每次写入都 ``expire`` 刷新 **TTL 1800 秒**（不累加）；
+    - 返回写入的 ``entry_id``。
+    """
+    text = (content or "").strip()
+    if not text:
+        raise ApiError(ErrorCode.PARAM_INVALID, "共享短期记忆内容不能为空", http_status=400)
+    if source not in GLOBAL_SHORT_TERM_SOURCES:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID, f"不支持的来源：{source}", http_status=400
+        )
+    redis = get_redis()
+    key = global_short_term_key(user_id)
+    entry_id = _new_global_entry_id()
+    payload = json.dumps(
+        {"content": text, "source": source, "at": utc_now_iso8601_ms()},
+        ensure_ascii=False,
+    )
+    await redis.hset(key, entry_id, payload)
+    if max_items > 0:
+        size = int(await redis.hlen(key))
+        if size > max_items:
+            field_names = sorted(await redis.hkeys(key))
+            overdue = field_names[: size - max_items]
+            if overdue:
+                await redis.hdel(key, *overdue)
+    await redis.expire(key, ttl)
+    return entry_id
+
+
+async def list_global_short_term_memories(
+    user_id: int, limit: int = GLOBAL_SHORT_TERM_MAX_ITEMS
+) -> list[dict[str, Any]]:
+    """读取共享短期记忆（**时间升序**）；``limit`` 给定则只返回**最近**若干条。
+
+    每项形如 ``{"entry_id": ..., "content": ..., "source": ..., "at": ...}``。
+    """
+    redis = get_redis()
+    mapping = await redis.hgetall(global_short_term_key(user_id)) or {}
+    items: list[dict[str, Any]] = []
+    for entry_id in sorted(mapping):
+        entry = dict(_decode_short_term_entry(mapping[entry_id]))
+        entry["entry_id"] = entry_id
+        items.append(entry)
+    if limit is not None and limit >= 0:
+        return items[-limit:] if limit else []
+    return items
+
+
+async def clear_global_short_term_memories(user_id: int) -> int:
+    """清空某用户的共享短期记忆，返回删除的键数量。"""
+    redis = get_redis()
+    return int(await redis.delete(global_short_term_key(user_id)))
 
 
 # ---------------------------------------------------------------------------
@@ -493,6 +660,7 @@ __all__ = [
     "clear_agent_status",
     "clear_short_term_memories",
     "close_redis",
+    "create_redis",
     "get_agent_status",
     "get_redis",
     "get_running_task_registry",

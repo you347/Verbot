@@ -80,7 +80,7 @@ withDefaults(defineProps<Props>(), {
 
 .es__desc {
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   /* 说明句是中文正文，紧凑档也不再往下掉 —— 12px 是地板 */
   font-size: var(--fs-xs);
   line-height: 1.5;
@@ -88,13 +88,13 @@ withDefaults(defineProps<Props>(), {
 }
 
 .es__act {
-  margin-top: var(--sp-1);
-  height: 30px;
+  margin-top: var(--sp-2);
+  height: 32px;
   padding: 0 var(--sp-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background: transparent;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   color: var(--text-2);
   transition:
@@ -110,5 +110,16 @@ withDefaults(defineProps<Props>(), {
 }
 .es__act:active {
   transform: translateY(1px) scale(0.985);
+}
+
+/* 降低动效：系统开启「减少动态效果」时一律立即到位 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }
 </style>

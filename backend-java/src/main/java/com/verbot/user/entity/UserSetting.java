@@ -42,6 +42,9 @@ public class UserSetting {
     /** 界面语言（如 zh-CN）。 */
     private String language;
 
+    /** 新建任务的默认 token 预算（null = 不限制）。 */
+    private Integer defaultTokenBudget;
+
     /** 工作区路径白名单，原始 JSON 数组字符串。 */
     private String workspacePaths;
 
@@ -105,6 +108,14 @@ public class UserSetting {
 
     public void setLanguage(String language) {
         this.language = language;
+    }
+
+    public Integer getDefaultTokenBudget() {
+        return defaultTokenBudget;
+    }
+
+    public void setDefaultTokenBudget(Integer defaultTokenBudget) {
+        this.defaultTokenBudget = defaultTokenBudget;
     }
 
     public String getWorkspacePaths() {

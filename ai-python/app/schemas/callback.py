@@ -141,6 +141,9 @@ class CallbackTaskStatusRequest(BaseModel):
     retry_count: Optional[int] = Field(default=None, description="重试次数")
     started_at: Optional[str] = Field(default=None, description="开始执行时间（date-time）")
     completed_at: Optional[str] = Field(default=None, description="完成/取消时间（date-time）")
+    budget_exceeded: Optional[bool] = Field(
+        default=None, description="是否因超出 token 预算而停止（落 tasks.budget_exceeded）"
+    )
 
 
 class CallbackTaskStepRequest(BaseModel):

@@ -65,7 +65,7 @@ from app.tools.registry import get_tool_registry  # noqa: E402
 _SECRET = "t10-acceptance-secret"
 
 #: 真实浏览器同源白名单（与 ws.DEFAULT_ALLOWED_ORIGINS 一致）
-_ORIGIN = "http://localhost:5173"
+_ORIGIN = "http://localhost:5175"
 _WS_URL = "/ws/agent_status"
 
 

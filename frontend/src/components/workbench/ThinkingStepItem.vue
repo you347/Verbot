@@ -117,14 +117,23 @@ function expand_tags(): void {
 <style scoped>
 .tc-item {
   display: grid;
-  grid-template-columns: 32px 1fr;
-  /* 落笔：新步骤是被画上纸面的，不是淡入的（见 styles/motion.css） */
-  animation: plot-draw 260ms var(--ease-out) both;
+  grid-template-columns: 22px 1fr;
+  animation: tc-draw 220ms ease both;
+}
+@keyframes tc-draw {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* 子步骤：列更窄、整体更淡 */
 .tc-item--child {
-  grid-template-columns: 20px 1fr;
+  grid-template-columns: 18px 1fr;
 }
 
 .tc-item__rail {
@@ -136,13 +145,17 @@ function expand_tags(): void {
 
 .tc-item__line {
   position: absolute;
-  top: 12px;
-  bottom: -2px;
+  top: 18px;
+  bottom: 0;
   width: 1px;
-  background: var(--tc-rail);
+  background: var(--tc-rail, var(--border, rgba(255, 255, 255, 0.1)));
 }
 .tc-item--child .tc-item__line {
-  background: repeating-linear-gradient(to bottom, var(--tc-rail) 0 2px, transparent 2px 5px);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--tc-rail, var(--border)) 0 2px,
+    transparent 2px 5px
+  );
 }
 
 /* ---------------------------- 节点图标 ---------------------------- */
@@ -152,55 +165,45 @@ function expand_tags(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-top: var(--sp-1);
-  color: var(--tc-node-default);
+  margin-top: 3px;
+  color: var(--tc-node-default, var(--text-3, #9b9b9b));
 }
 .tc-node__svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   display: block;
-  color: var(--tc-node-default);
+  color: var(--tc-node-default, var(--text-3, #9b9b9b));
 }
 .tc-node--search .tc-node__svg {
-  color: var(--tc-text-secondary);
+  color: var(--tc-text-secondary, var(--text-2, #b4b4b4));
 }
 .tc-node--check-circle .tc-node__svg {
-  color: var(--tc-node-active);
+  color: var(--st-done, #5b9bff);
 }
 .tc-node--x .tc-node__svg {
   width: 12px;
   height: 12px;
-  color: var(--tc-text-muted);
-}
-.tc-node--x {
-  margin-top: var(--sp-1);
+  color: var(--st-error, #ff5a47);
 }
 
 .tc-node__dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--tc-node-default);
+  background: var(--tc-node-default, var(--text-3, #9b9b9b));
 }
 .tc-node__dot--hollow {
   background: transparent;
-  border: 1px solid var(--tc-node-hollow-border);
+  border: 1px solid var(--tc-node-hollow-border, var(--border-strong, rgba(255, 255, 255, 0.16)));
   box-sizing: border-box;
-}
-.tc-node--dot,
-.tc-node--hollow-dot {
-  margin-top: var(--sp-2);
-}
-.tc-item--child .tc-node--hollow-dot {
-  margin-top: var(--sp-1);
 }
 
 .tc-node__ring {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
-  border: 2px solid var(--tc-border-medium);
-  border-top-color: var(--tc-text-secondary);
+  border: 2px solid var(--tc-border-medium, var(--border-strong, rgba(255, 255, 255, 0.16)));
+  border-top-color: var(--st-running, #2fd08a);
   box-sizing: border-box;
 }
 .tc-node.is-spinning .tc-node__ring {
@@ -210,80 +213,74 @@ function expand_tags(): void {
 /* ---------------------------- 内容 ---------------------------- */
 .tc-item__body {
   min-width: 0;
-  padding-bottom: var(--sp-3);
+  padding-bottom: 12px;
 }
 .tc-item__title {
-  font-size: var(--fs-base);
+  font-size: 14px;
   line-height: 1.5;
-  color: var(--tc-text-primary);
+  color: var(--tc-text-primary, var(--text, #ececec));
+  overflow-wrap: anywhere;
 }
 .tc-item--child .tc-item__title {
-  font-size: var(--fs-sm);
-  color: var(--tc-text-secondary);
+  font-size: 13px;
+  color: var(--tc-text-secondary, var(--text-2, #b4b4b4));
 }
 .tc-item--deadend .tc-item__title {
-  color: var(--tc-text-muted);
+  color: var(--tc-text-muted, var(--text-3, #9b9b9b));
 }
 .tc-item__subtitle {
-  margin-top: 2px;
-  font-size: var(--fs-xs);
+  margin-top: 1px;
+  font-size: 12px;
   line-height: 1.5;
-  color: var(--tc-text-muted);
+  color: var(--tc-text-muted, var(--text-3, #9b9b9b));
 }
 
 /* ---------------------------- 标签 ---------------------------- */
 .tc-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
+  gap: 6px;
+  margin-top: 6px;
 }
 .tc-tag {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--radius-sm);
-  background: var(--tc-tag-bg);
-  border: 1px solid var(--tc-tag-border);
-  font-size: var(--fs-xs);
-  color: var(--tc-tag-text);
-  line-height: 1.2;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--tc-tag-bg, var(--surface-2, #2b2b2b));
+  border: 1px solid var(--tc-tag-border, var(--border, rgba(255, 255, 255, 0.1)));
+  font-size: 12px;
+  color: var(--tc-tag-text, var(--text-2, #b4b4b4));
+  line-height: 1.4;
 }
 .tc-tag__icon {
-  font-size: var(--fs-xs);
-  color: var(--tc-text-secondary);
-  font-weight: var(--fw-bold);
+  font-size: 12px;
+  color: var(--tc-text-secondary, var(--text-2, #b4b4b4));
+  font-weight: 600;
 }
-.tc-tag__icon--react {
-  font-size: var(--fs-xs);
-  font-weight: 400;
-}
+.tc-tag__icon--react,
 .tc-tag__icon--web {
   font-weight: 400;
 }
 .tc-tag--more {
   border-style: dashed;
   background: transparent;
-  color: var(--tc-text-muted);
+  color: var(--tc-text-muted, var(--text-3, #9b9b9b));
   cursor: pointer;
   font: inherit;
-  font-size: var(--fs-xs);
-}
-.tc-tag--more:hover {
-  background: var(--tc-tag-bg);
+  font-size: 12px;
 }
 .tc-tag:hover {
-  background: var(--tc-border-light);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
 }
 
 /* ---------------------------- 子步骤缩进 ---------------------------- */
 .tc-children {
-  margin-top: var(--sp-2);
-  padding-left: var(--sp-5);
+  margin-top: 8px;
+  padding-left: 14px;
 }
 
-/* ---------------------------- 动画 ---------------------------- */
 @keyframes tc-spin {
   from {
     transform: rotate(0deg);

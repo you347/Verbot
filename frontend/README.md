@@ -2,7 +2,7 @@
 
 Verbot 沃博特 —— 多智能体桌面 AI 协作助手的前端工程。
 
-技术栈：**Vue 3 + Vite + Pinia + Vue Router + Axios + Element Plus**，开发端口固定 **5173**。
+技术栈：**Vue 3 + Vite + Pinia + Vue Router + Axios + Element Plus**，开发端口固定 **5175**。
 
 > 本工程的接口、事件、命名规范全部以仓库契约为唯一真源，禁止以文档口径自行扩展。
 > 依据：`scaffold_spec.md`（第 1/3/4/5/7/9/10 节）、`contracts/openapi/java-api.yaml`、`contracts/ws/events.md`。
@@ -13,7 +13,7 @@ Verbot 沃博特 —— 多智能体桌面 AI 协作助手的前端工程。
 
 | 方向 | 地址 | 说明 |
 |---|---|---|
-| 前端自身 | `http://localhost:5173` | Vite 开发服务器，`strictPort: true` |
+| 前端自身 | `http://localhost:5175` | Vite 开发服务器，`strictPort: true` |
 | HTTP 业务请求 | `http://localhost:8080` | 只访问 Java 后端（REST），带 `Authorization: Bearer {JWT}` |
 | WebSocket 实时流 | `ws://localhost:8000/ws/agent_status?token={JWT}` | 只连 Python(FastAPI)，Java 不提供 WS |
 
@@ -32,14 +32,14 @@ copy .env.example .env
 
 # 3) 启动开发服务器
 npm run dev
-# 浏览器打开 http://localhost:5173
+# 浏览器打开 http://localhost:5175
 ```
 
 其他脚本：
 
 | 命令 | 用途 |
 |---|---|
-| `npm run dev` | 启动开发服务器（:5173） |
+| `npm run dev` | 启动开发服务器（:5175） |
 | `npm run build` | 类型检查 + 生产构建（`vue-tsc --noEmit && vite build`） |
 | `npm run preview` | 预览构建产物 |
 | `npm run type-check` | 仅做类型检查 |
@@ -58,7 +58,7 @@ npm run dev
 ```
 frontend/
 ├─ index.html
-├─ vite.config.ts           # 端口 5173 + @ 别名
+├─ vite.config.ts           # 端口 5175 + @ 别名
 ├─ tsconfig.json
 ├─ .env.example
 └─ src/

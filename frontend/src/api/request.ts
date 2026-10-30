@@ -2,13 +2,18 @@
  * 本文件用途：Axios 实例与统一请求封装（所有 HTTP 请求的唯一出口）。
  * 依据契约：
  *   - scaffold_spec.md 第 4 节  —— 统一响应体 { code, message, data }、分页 Page、错误码表、Bearer 鉴权
- *   - contracts/openapi/java-api.yaml —— 所有路径挂载于 Java :8080
+ *   - contracts/openapi/java-api.yaml —— 所有路径挂载于 Java :8082
  * 主要责任：
  *   1. 统一响应体拆包（code !== 200 抛 ApiError 并提示 message）；
  *   2. 请求拦截注入 `Authorization: Bearer {JWT}`；
  *   3. 401（HTTP 状态）或 40101（业务码「未登录或 Token 失效」）统一清理 Token 并跳转登录页。
  */
-import axios, { AxiosError, type AxiosInstance, type AxiosRequestConfig } from 'axios'
+import axios, {
+  AxiosError,
+  type AxiosInstance,
+  type AxiosRequestConfig,
+  type AxiosResponse
+} from 'axios'
 
 /** 统一响应体（scaffold_spec 第 4 节，字段一律 snake_case） */
 export interface ApiResponse<T = unknown> {
@@ -104,8 +109,13 @@ function handleUnauthorized(): void {
 /* Axios 实例                                                                 */
 /* -------------------------------------------------------------------------- */
 
+// 开发期走 Vite 同源代理（见 vite.config.ts 的 /api），浏览器无需直连 8082；
+// 生产仍由 VITE_API_BASE_URL 显式指定，未配置时保持旧默认。
+const BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? '' : 'http://localhost:8082')
+
 const service: AxiosInstance = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080',
+  baseURL: BASE_URL,
   timeout: 15000,
   headers: { 'Content-Type': 'application/json' }
 })
@@ -119,12 +129,95 @@ service.interceptors.request.use((config) => {
   return config
 })
 
-// 响应拦截：HTTP 层异常统一处理；401 / 40101 统一跳登录
+/* -------------------------------------------------------------------------- */
+/* Token 静默续期（T34）                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** 请求配置的内部标记：`_retried` 表示已经用刷新后的 Token 重放过一次 */
+interface RetryableConfig extends AxiosRequestConfig {
+  _retried?: boolean
+}
+
+/**
+ * 不触发静默续期的认证接口。
+ *
+ * 原因：这些接口本身就是「拿 Token 的地方」或「登录失败的正常路径」，
+ * 对它们再发起 refresh 会递归（refresh 401 → 再 refresh）或把用户踢回登录页。
+ */
+const REFRESH_EXEMPT_PATHS = [
+  '/api/v1/auth/login',
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/send-code',
+  '/api/v1/auth/register',
+  '/api/v1/auth/password',
+  '/api/v1/auth/reset-password',
+  '/api/v1/auth/device/'
+]
+
+/** 是否值得尝试一次静默续期：有 Token、未重放过、且不是认证接口 */
+function shouldTryRefresh(config?: AxiosRequestConfig): boolean {
+  if (!config || (config as RetryableConfig)._retried) return false
+  const url = config.url || ''
+  if (REFRESH_EXEMPT_PATHS.some((path) => url.includes(path))) return false
+  return Boolean(getToken())
+}
+
+/** 单飞刷新：并发 401 共用同一个 Promise，避免同时打多次 refresh */
+let refreshPromise: Promise<string> | null = null
+
+function refreshAccessToken(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      const current = getToken()
+      if (!current) throw new Error('无可用 Token')
+      // 走裸 axios，不经过本实例拦截器：否则刷新失败会再次触发刷新，形成递归
+      const response = await axios.post<ApiResponse<{ token: string; expires_in: number }>>(
+        `${BASE_URL}/api/v1/auth/refresh`,
+        null,
+        { headers: { Authorization: `Bearer ${current}` }, timeout: 15000 }
+      )
+      const body = response.data
+      if (body.code !== ErrorCode.SUCCESS || !body.data?.token) {
+        throw new Error(body.message || 'Token 刷新失败')
+      }
+      setToken(body.data.token)
+      return body.data.token
+    })()
+      .catch(() => {
+        // 刷新失败只在单飞链里清一次 Token / 跳一次登录，等待中的请求直接失败即可
+        handleUnauthorized()
+        throw new Error('登录已过期，请重新登录')
+      })
+      .finally(() => {
+        refreshPromise = null
+      })
+  }
+  return refreshPromise
+}
+
+/** 用刷新后的 Token 重放原请求（最多一次） */
+async function retryAfterRefresh(config: AxiosRequestConfig): Promise<AxiosResponse> {
+  const retryConfig = config as RetryableConfig
+  retryConfig._retried = true
+  await refreshAccessToken()
+  return service.request(retryConfig)
+}
+
+// 响应拦截：401 / 40101 先尝试静默续期；失败才统一跳登录
 service.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const body = response.data as ApiResponse | undefined
+    if (body && body.code === ErrorCode.UNAUTHORIZED && shouldTryRefresh(response.config)) {
+      return retryAfterRefresh(response.config)
+    }
+    return response
+  },
   (error: AxiosError<ApiResponse>) => {
     const status = error.response?.status
     const code = error.response?.data?.code
+    if ((status === 401 || code === ErrorCode.UNAUTHORIZED) && shouldTryRefresh(error.config)) {
+      return retryAfterRefresh(error.config as AxiosRequestConfig)
+    }
     if (status === 401 || code === ErrorCode.UNAUTHORIZED) {
       handleUnauthorized()
     }

@@ -100,16 +100,16 @@ function on_stamp_end(): void {
   animation: stamp-pulse 1.4s ease-in-out infinite;
 }
 
-/* 无文字时：方形色标 */
+/* 无文字时：圆形色标（与 .stamp 内的 5px 圆点同构） */
 .status-mark {
   display: inline-flex;
   align-items: center;
 }
 .status-mark__sq {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   flex: none;
-  border-radius: 0;
+  border-radius: 50%;
 }
 .status-mark__sq--pulse {
   animation: stamp-pulse 1.4s ease-in-out infinite;
@@ -140,6 +140,17 @@ function on_stamp_end(): void {
   }
   50% {
     opacity: 0.3;
+  }
+}
+
+/* 降低动效：系统开启「减少动态效果」时一律立即到位 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
 }
 </style>

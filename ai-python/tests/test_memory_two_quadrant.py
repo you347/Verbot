@@ -26,6 +26,7 @@ Redis 用**内存假件**；LLM / Java 回调全部 monkeypatch，**不连接任
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -51,10 +52,11 @@ def run(coro):
 
 
 class _FakeRedis:
-    """内存版异步 Redis 假件（仅 List + expire + delete）。"""
+    """内存版异步 Redis 假件（List + Hash + expire + delete）。"""
 
     def __init__(self) -> None:
         self.lists: dict[str, list[str]] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
         self.ttls: dict[str, int] = {}
 
     async def rpush(self, key: str, *values: str) -> int:
@@ -87,9 +89,37 @@ class _FakeRedis:
         self.ttls[key] = seconds
         return True
 
+    async def hset(self, key: str, field: str, value: str) -> int:
+        store = self.hashes.setdefault(key, {})
+        is_new = field not in store
+        store[field] = value
+        return 1 if is_new else 0
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        return dict(self.hashes.get(key, {}))
+
+    async def hkeys(self, key: str) -> list[str]:
+        return list(self.hashes.get(key, {}).keys())
+
+    async def hlen(self, key: str) -> int:
+        return len(self.hashes.get(key, {}))
+
+    async def hdel(self, key: str, *fields: str) -> int:
+        store = self.hashes.get(key)
+        if store is None:
+            return 0
+        removed = 0
+        for field in fields:
+            if store.pop(field, None) is not None:
+                removed += 1
+        return removed
+
     async def delete(self, key: str) -> int:
         self.ttls.pop(key, None)
-        return 1 if self.lists.pop(key, None) is not None else 0
+        removed = 1 if self.lists.pop(key, None) is not None else 0
+        if self.hashes.pop(key, None) is not None:
+            removed = 1
+        return removed
 
 
 @pytest.fixture()
@@ -102,12 +132,14 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
 class _FakeJavaClient:
     def __init__(self) -> None:
         self.conv_calls: list[Any] = []
+        self.status_calls: list[dict[str, Any]] = []
 
     async def report_conversation(self, payload: Any) -> dict[str, Any]:
         self.conv_calls.append(payload)
         return {}
 
     async def report_task_status(self, task_id: int, **kwargs: Any) -> dict[str, Any]:
+        self.status_calls.append({"task_id": task_id, **kwargs})
         return {}
 
 
@@ -348,10 +380,122 @@ def test_persist_writes_short_term_memory(
 
     run(orch.persist_node(_persist_state()))
 
-    items = fake_redis.lists[state.agent_short_term_key(7, 1)]
+    # 键必须带工作区：persist 用 state["workspace_path"]（此处为 "ws"）分桶
+    items = fake_redis.lists[state.agent_short_term_key(7, 1, "ws")]
     assert len(items) == 2
     assert "我喜欢用 Python 写脚本" in items[0]
     assert "好的，记住了" in items[1]
+
+    # 换一个工作区读不到这轮上下文（跨工作区污染回归）
+    assert state.agent_short_term_key(7, 1, "ws-other") not in fake_redis.lists
+
+
+def test_persist_budget_exceeded_reports_error_not_waiting_input(
+    fake_redis: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """预算用尽必须回 error，不能回 waiting_input。
+
+    回归的是「僵尸 waiting_input」：这条路径的图已经跑完、运行上下文会被
+    _run_task_graph 的 finally 释放，报 waiting_input 会让前端出现一个
+    submit_user_input 必然 404 的输入框（见 orchestrator.persist_node 注释）。
+    """
+    fake = _patch_java(monkeypatch)
+    state = _persist_state(final_output="")
+    state["budget_exceeded"] = True
+    state["tokens_used"] = 2600
+    state["token_budget"] = 2500
+
+    run(orch.persist_node(state))
+
+    assert len(fake.status_calls) == 1
+    call = fake.status_calls[0]
+    assert call["status"] == "error"
+    assert call["budget_exceeded"] is True
+    # 没有最终输出时，摘要也要说明中止原因，不能留空
+    assert "预算" in call["result_summary"]
+    assert "2600" in call["result_summary"]
+
+
+def test_persist_normal_run_reports_done(
+    fake_redis: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未超预算的正常收尾仍然回 done（别把 error 分支写成默认分支）。"""
+    fake = _patch_java(monkeypatch)
+
+    run(orch.persist_node(_persist_state()))
+
+    call = fake.status_calls[0]
+    assert call["status"] == "done"
+    assert call["budget_exceeded"] is False
+    assert call["result_summary"] == "好的，记住了"
+
+
+# ---------------------------------------------------------------------------
+# 写：共享短期记忆（第 2 象限 / T30）
+# ---------------------------------------------------------------------------
+
+
+def _disable_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "memory_extraction_enabled", False, raising=False)
+
+
+def test_persist_writes_global_short_term_summary(
+    fake_redis: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """任务成功收尾时，向 ``session:global:{user_id}`` 写一条结论摘要。"""
+    _patch_java(monkeypatch)
+    _disable_extraction(monkeypatch)
+
+    run(orch.persist_node(_persist_state(final_output="已生成周报并归档")))
+
+    key = state.global_short_term_key(7)
+    store = fake_redis.hashes[key]
+    assert len(store) == 1
+    entry = json.loads(next(iter(store.values())))
+    assert entry["content"] == "已生成周报并归档"
+    assert entry["source"] == "auto_summary"
+    assert entry["at"].endswith("Z")
+    assert fake_redis.ttls[key] == 1800
+
+
+def test_persist_skips_global_summary_when_budget_exceeded(
+    fake_redis: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """预算中止不是成功收尾，不写共享短期结论。"""
+    _patch_java(monkeypatch)
+    _disable_extraction(monkeypatch)
+    state_dict = _persist_state(final_output="")
+    state_dict["budget_exceeded"] = True
+
+    run(orch.persist_node(state_dict))
+
+    assert state.global_short_term_key(7) not in fake_redis.hashes
+
+
+def test_persist_truncates_global_summary(
+    fake_redis: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """结论摘要上限 500 字，避免把长文塞进共享短期。"""
+    _patch_java(monkeypatch)
+    _disable_extraction(monkeypatch)
+
+    run(orch.persist_node(_persist_state(final_output="结" * 800)))
+
+    entry = json.loads(next(iter(fake_redis.hashes[state.global_short_term_key(7)].values())))
+    assert len(entry["content"]) == 500
+
+
+def test_remember_result_summary_is_fail_soft(monkeypatch: pytest.MonkeyPatch) -> None:
+    """共享短期写入异常不得影响收尾（只记 warning）。"""
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("redis down")
+
+    monkeypatch.setattr(state, "get_redis", _boom)
+
+    assert run(orch._remember_result_summary(user_id=7, summary="结论")) is None
 
 
 def test_persist_skips_extraction_when_disabled(

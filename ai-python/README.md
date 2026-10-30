@@ -1,7 +1,7 @@
 # Verbot AI 服务（ai-python）
 
 FastAPI + LangGraph 实现的 Python 侧服务，负责 Agent 运行时、推理编排、语音识别/合成与实时推送。
-**唯一 WebSocket 端点**在本服务（端口 8000），Java（8080）只提供 HTTP REST。
+**唯一 WebSocket 端点**在本服务（端口 8000），Java（8082）只提供 HTTP REST。
 
 当前处于 **P1（工程初步构建）**：应用可启动、健康检查可用、WebSocket 通道可连；
 编排与语音能力以 `TODO(P1)` 标注，骨架方法一律抛错（HTTP 501），不返回伪造结果。
@@ -18,8 +18,8 @@ FastAPI + LangGraph 实现的 Python 侧服务，负责 Agent 运行时、推理
 | 健康检查 | `GET http://127.0.0.1:8000/health` |
 
 数据流（`doc/架构决策记录.md`）：
-`Vue(:5173) --HTTP--> Java(:8080) --HTTP + X-Internal-Key--> Python(:8000)`，
-实时流 `Python(:8000) --WebSocket--> Vue(:5173)`（**不绕 Java**）。
+`Vue(:5175) --HTTP--> Java(:8082) --HTTP + X-Internal-Key--> Python(:8000)`，
+实时流 `Python(:8000) --WebSocket--> Vue(:5175)`（**不绕 Java**）。
 
 ---
 
@@ -126,7 +126,7 @@ uvicorn app.main:app --reload --port 8000
 
 - **鉴权**：`token` 查询参数（Java 登录返回的 JWT），Python 仅校验有效性与 `user_id`，
   不重复做登录鉴权；签名校验待与 Java 约定密钥后补（`TODO(P1)`，见 `app/routers/ws.py` 顶部说明）。
-- **Origin 校验**：默认仅放行 `http://localhost:5173` 与 `http://127.0.0.1:5173`（防 CSWSH）；
+- **Origin 校验**：默认仅放行 `http://localhost:5175` 与 `http://127.0.0.1:5175`（防 CSWSH）；
   可用 `WS_ALLOWED_ORIGINS` 覆盖；非浏览器客户端可设 `WS_ALLOW_MISSING_ORIGIN=true`。
 - **心跳**：服务端每 **30s** 发 `ping`，客户端回 `{"type":"pong"}`；超过 2 个周期未收到客户端帧即关闭。
 - **消息格式**：`{ "type": "...", "timestamp": "yyyy-MM-ddTHH:mm:ss.SSSZ", "data": { } }`
@@ -193,7 +193,7 @@ python -m pytest tests/test_health.py -v
 正常现象：P0 骨架，编排能力属 `TODO(P1)`。
 
 **WebSocket 连接被拒（1008）**
-Origin 不在白名单或缺 `token` 查询参数。检查前端来源是否为 `http://localhost:5173`。
+Origin 不在白名单或缺 `token` 查询参数。检查前端来源是否为 `http://localhost:5175`。
 
 **`conda` / `uvicorn` 命令找不到**
 分别执行 `conda init powershell` 后重开终端、`pip install "uvicorn[standard]"`。

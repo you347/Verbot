@@ -1,7 +1,7 @@
 # ============================================================================
 # Verbot Java 后端 —— 主配置（application.yml）
 # ----------------------------------------------------------------------------
-# 用途     ：Spring Boot 4.0.8 后端服务（端口 8080，HTTP REST only）的公共配置
+# 用途     ：Spring Boot 4.0.8 后端服务（端口 8082，HTTP REST only）的公共配置
 # 依据契约 ：scaffold_spec.md §1 端口/§3 命名规范/§4 响应与错误码/§10 安全基线
 #            contracts/openapi/java-api.yaml（对外接口）
 # 覆盖关系 ：application-dev.yml 中的同名项会覆盖本文件（dev 为默认激活 profile）
@@ -11,7 +11,7 @@
 # ============================================================================
 
 server:
-  port: 8080
+  port: 8082
   # 仅 HTTP REST，不启用任何 WebSocket 端点（WebSocket 唯一入口在 Python :8000）
   servlet:
     encoding:
@@ -49,7 +49,7 @@ spring:
     redis:
       # Java 只读 Redis 中的 Agent 实时状态（写入归 Python）
       host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
+      port: ${REDIS_PORT:6380}
       database: ${REDIS_DATABASE:0}
       timeout: 3s
       lettuce:
@@ -139,8 +139,8 @@ verbot:
   # 必须由环境变量注入；留空时 InternalKeyInterceptor 会拒绝所有回调请求（安全优先）。
   internal-key: ${VERBOT_INTERNAL_KEY:}
   cors:
-    # 前端开发服务器地址（仅放行该来源，见 scaffold_spec.md §1）
-    allowed-origins: http://localhost:5173
+    # 前端开发服务器地址（仅放行该来源；2026-10-23 由 5173 迁至 5175，与 vite.config.ts 保持一致）
+    allowed-origins: http://localhost:5175
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
@@ -150,6 +150,18 @@ verbot:
   mail:
     from: ${VERBOT_MAIL_FROM:${VERBOT_MAIL_USERNAME:}}
     subject: ${VERBOT_MAIL_SUBJECT:[Verbot] 邮箱验证码}
+  # 执行超时看门狗（TaskWatchdog）：把长时间无心跳的 planning/executing/retrying 任务标记为 error。
+  # 心跳口径 = max(tasks.updated_at, 最近一条 task_steps.updated_at)；
+  # 因 task_steps 在「工具执行完成」后才写入，stale-minutes 必须大于
+  # 单个工具调用 / 单轮 LLM 的最长耗时，否则长任务会被误杀。
+  task:
+    watchdog:
+      enabled: ${VERBOT_TASK_WATCHDOG_ENABLED:true}
+      # 超过该分钟数没有任何心跳即判定卡死
+      stale-minutes: ${VERBOT_TASK_WATCHDOG_STALE_MINUTES:15}
+      # 扫描间隔与首次延迟（毫秒）
+      scan-interval-ms: ${VERBOT_TASK_WATCHDOG_SCAN_INTERVAL_MS:120000}
+      initial-delay-ms: ${VERBOT_TASK_WATCHDOG_INITIAL_DELAY_MS:45000}
 
 # ============================================================================
 # SpringDoc OpenAPI

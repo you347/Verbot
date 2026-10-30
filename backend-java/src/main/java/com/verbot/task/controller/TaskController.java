@@ -3,14 +3,17 @@ package com.verbot.task.controller;
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.PageResult;
 import com.verbot.task.dto.request.TaskConfirmRequest;
+import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskPlanStepsUpdateRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
+import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
@@ -23,6 +26,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -76,6 +80,20 @@ public class TaskController {
         return ApiResponse.ok(taskService.getDetail(taskId));
     }
 
+    /**
+     * 回执高风险工具的操作许可。
+     *
+     * <p>用户在前端看到命令原文后选择「允许一次 / 本任务内允许 / 拒绝」，
+     * 决定经 Java 转发给挂起中的 Python 工具循环。</p>
+     */
+    @PostMapping("/{task_id}/permission")
+    public ApiResponse<Void> submitPermission(
+            @PathVariable("task_id") long taskId,
+            @Valid @RequestBody TaskPermissionRequest request) {
+        taskService.submitPermission(taskId, request);
+        return ApiResponse.ok(null);
+    }
+
     @PostMapping("/{task_id}/execute")
     public ApiResponse<TaskActionData> execute(@PathVariable("task_id") long taskId) {
         return ApiResponse.ok(taskService.execute(taskId));
@@ -85,6 +103,18 @@ public class TaskController {
     public ApiResponse<TaskActionData> confirm(@PathVariable("task_id") long taskId,
                                                @Valid @RequestBody TaskConfirmRequest request) {
         return ApiResponse.ok(taskService.confirm(taskId, request));
+    }
+
+    /**
+     * 修改计划步骤（只保存、不触发执行；T32 / L1-P3-2）。
+     *
+     * <p>仅在计划尚未执行时可改；已开始执行或已结束返回 HTTP 409。</p>
+     */
+    @PutMapping("/{task_id}/plan-steps")
+    public ApiResponse<TaskPlanStepsData> updatePlanSteps(
+            @PathVariable("task_id") long taskId,
+            @Valid @RequestBody TaskPlanStepsUpdateRequest request) {
+        return ApiResponse.ok(taskService.updatePlanSteps(taskId, request.getSteps()));
     }
 
     @PostMapping("/{task_id}/stop")

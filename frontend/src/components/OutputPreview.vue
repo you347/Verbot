@@ -163,4 +163,12 @@ function on_close(): void {
   border-radius: var(--radius-sm);
   background: var(--surface-2);
 }
+
+/* 弹窗操作区：与页面按钮同档 36px / --radius-md */
+:deep(.el-dialog__footer .el-button) {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+}
 </style>

@@ -143,7 +143,7 @@ def test_missing_jwt_secret_fails_closed(monkeypatch: pytest.MonkeyPatch) -> Non
 # ---------------------------------------------------------------------------
 
 _URL = "/ws/agent_status"
-_ORIGIN = "http://localhost:5173"
+_ORIGIN = "http://localhost:5175"
 
 
 def _connect_headers(origin: str | None = _ORIGIN) -> dict[str, str]:
@@ -223,9 +223,9 @@ def test_router_path_unchanged() -> None:
 
 def test_allowed_origins_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WS_ALLOWED_ORIGINS", raising=False)
-    assert ws.DEFAULT_ALLOWED_ORIGINS == ("http://localhost:5173", "http://127.0.0.1:5173")
-    assert ws.is_origin_allowed("http://localhost:5173") is True
-    assert ws.is_origin_allowed("http://127.0.0.1:5173") is True
+    assert ws.DEFAULT_ALLOWED_ORIGINS == ("http://localhost:5175", "http://127.0.0.1:5175")
+    assert ws.is_origin_allowed("http://localhost:5175") is True
+    assert ws.is_origin_allowed("http://127.0.0.1:5175") is True
     assert ws.is_origin_allowed("http://evil.example") is False
 
 

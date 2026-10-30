@@ -46,7 +46,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
@@ -58,6 +58,15 @@ AGENT_MEMORY_CATEGORIES: tuple[str, ...] = (
     "task_preference",
     "experience",
     "user_interaction_pattern",
+)
+
+#: 记忆分类（global_memories.category）—— database/schema.sql 表 13；
+#: 由 ``contracts/openapi/java-api.yaml#CallbackMemoryRequest`` 的 enum 固定，与私有分类**不同**
+GLOBAL_MEMORY_CATEGORIES: tuple[str, ...] = (
+    "preference",
+    "personal_info",
+    "habit",
+    "special_memory",
 )
 
 #: 记忆类型（memory_vectors.memory_type）—— database/schema.sql 表 15
@@ -461,7 +470,9 @@ async def write_agent_memory(record: AgentMemoryRecord) -> int:
     - 全参数化 INSERT（禁止字符串拼接，doc/安全沙箱设计.md §3.4）；
     - 多用户隔离：强制携带 ``user_id``；
     - ``version`` 初始为 1（乐观锁基线），``is_deleted`` 恒为 0；
-    - 向量索引（``memory_vectors`` / ChromaDB）属 **P3**，此处**不**生成向量。
+    - 落库成功后同步向量索引（Chroma + ``memory_vectors``）并回写 ``vector_id``；
+      索引失败 **fail-soft**（记忆已保存，只记 ``logger.error``，可经
+      ``reindex_agent_memories`` 补偿）。
     """
     if not record.content:
         raise ApiError(ErrorCode.PARAM_INVALID, "记忆内容不能为空", http_status=400)
@@ -498,7 +509,15 @@ async def write_agent_memory(record: AgentMemoryRecord) -> int:
         "created_at": now,
         "updated_at": now,
     }
-    return _execute(sql, params, want_id=True)
+    memory_id = _execute(sql, params, want_id=True)
+    await _sync_agent_memory_vector(
+        user_id=record.user_id,
+        agent_id=record.agent_id,
+        memory_id=memory_id,
+        content=record.content,
+        chroma_id=record.vector_id,
+    )
+    return memory_id
 
 
 async def get_agent_memory(
@@ -682,6 +701,15 @@ async def update_agent_memory(
             )
             if updated is None:  # pragma: no cover - 更新后必存在
                 raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500)
+            content = str(updated.get("content") or "")
+            if content and ("content" in changes or not updated.get("vector_id")):
+                await _sync_agent_memory_vector(
+                    user_id=user_id,
+                    agent_id=agent_id,
+                    memory_id=memory_id,
+                    content=content,
+                    chroma_id=updated.get("vector_id"),
+                )
             return updated
 
     raise MemoryConflictError(memory_id, expected_version)
@@ -697,6 +725,7 @@ async def delete_agent_memory(
     """删除私有长期记忆（默认**软删** ``is_deleted=1``；``hard=True`` 才物理删除）。
 
     软删同时 ``version = version + 1``，使并发的旧版本更新立即失效。
+    删除成功后同步清理 Chroma 向量（**fail-soft**，不影响删除本身）。
     """
     conditions = "id = :memory_id AND user_id = :user_id"
     params: dict[str, Any] = {"memory_id": memory_id, "user_id": user_id}
@@ -704,9 +733,21 @@ async def delete_agent_memory(
         conditions += " AND agent_id = :agent_id"
         params["agent_id"] = agent_id
 
+    existing = _fetch_one(
+        f"SELECT vector_id, agent_id FROM agent_memories WHERE {conditions}", params
+    )
+    vector_id = (existing or {}).get("vector_id")
+    owner_agent_id = (existing or {}).get("agent_id") or agent_id
+
     if hard:
         sql = f"DELETE FROM agent_memories WHERE {conditions}"
         _execute(sql, params)
+        await _drop_agent_memory_vector(
+            user_id=user_id,
+            memory_id=memory_id,
+            vector_id=vector_id,
+            agent_id=owner_agent_id,
+        )
         return
 
     sql = (
@@ -715,6 +756,12 @@ async def delete_agent_memory(
     )
     params["updated_at"] = _now_str()
     _execute(sql, params)
+    await _drop_agent_memory_vector(
+        user_id=user_id,
+        memory_id=memory_id,
+        vector_id=vector_id,
+        agent_id=owner_agent_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -722,11 +769,16 @@ async def delete_agent_memory(
 # ---------------------------------------------------------------------------
 
 _EXTRACT_PROMPT_HEADER = (
-    "你是记忆抽取器。请从下面的对话中抽取**值得长期记住**的私有记忆条目，"
-    "只输出 JSON 数组，不要解释、不要代码块。每个元素形如："
-    '{"category": "task_preference|experience|user_interaction_pattern", '
-    '"content": "…", "confidence": "low|medium|high"}。'
-    "若无可抽取内容，输出 []。\n\n对话：\n"
+    "你是记忆抽取器。请从下面的对话中**一次**抽取两类值得长期记住的条目，"
+    "只输出一个 JSON 对象，不要解释、不要代码块，形如："
+    '{"private": [{"category": "task_preference|experience|user_interaction_pattern", '
+    '"content": "…", "confidence": "low|medium|high"}], '
+    '"shared": [{"category": "preference|personal_info|habit|special_memory", '
+    '"content": "…", "confidence": "low|medium|high"}]}。'
+    "private = 只与当前 Agent 的协作方式有关（任务偏好 / 经验 / 交互模式）；"
+    "shared = 跨 Agent 都成立的用户长期画像（偏好 / 个人信息 / 习惯 / 特殊记忆）。"
+    "两类都允许为空数组；若完全无可抽取内容，输出 "
+    '{"private": [], "shared": []}。\n\n对话：\n'
 )
 
 
@@ -737,35 +789,65 @@ def _build_extract_prompt(dialogue: str) -> str:
 
 def _parse_extract_json(raw: str) -> list[dict[str, Any]]:
     """解析 LLM 返回的 JSON 数组（容忍 ```json 代码块与前后噪声）。"""
+    return _parse_extract_payload(raw)[0]
+
+
+def _parse_extract_payload(raw: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """解析抽取结果，返回 ``(私有条目, 共享条目)``。
+
+    - 主路径：``{"private": [...], "shared": [...]}`` —— 一次 LLM 调用同时产出两类；
+    - 兼容路径：纯数组（旧提示词 / 模型未按对象输出）按**私有**条目处理。
+    """
     text = (raw or "").strip()
     if text.startswith("```"):
         text = text.strip("`")
         if text.lower().startswith("json"):
             text = text[4:]
-    start, end = text.find("["), text.rfind("]")
-    if start == -1 or end == -1 or end < start:
-        return []
+    text = text.strip()
+    if not text:
+        return [], []
+
+    parsed: Any
     try:
-        parsed = json.loads(text[start : end + 1])
+        parsed = json.loads(text)
     except (TypeError, ValueError):
-        return []
-    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+        starts = [pos for pos in (text.find("["), text.find("{")) if pos != -1]
+        if not starts:
+            return [], []
+        start = min(starts)
+        end = text.rfind("]" if text[start] == "[" else "}")
+        if end <= start:
+            return [], []
+        try:
+            parsed = json.loads(text[start : end + 1])
+        except (TypeError, ValueError):
+            return [], []
+
+    if isinstance(parsed, list):
+        return [item for item in parsed if isinstance(item, dict)], []
+    if isinstance(parsed, dict):
+        private = parsed.get("private")
+        shared = parsed.get("shared")
+        return (
+            [item for item in private if isinstance(item, dict)]
+            if isinstance(private, list)
+            else [],
+            [item for item in shared if isinstance(item, dict)]
+            if isinstance(shared, list)
+            else [],
+        )
+    return [], []
 
 
-async def extract_memories(
-    *,
-    user_id: int,
-    agent_id: int,
+async def _extract_payload_items(
     conversation: list[dict[str, Any]],
-    workspace_id: Optional[int] = None,
-) -> list[AgentMemoryRecord]:
-    """用 LLM 从对话中抽取私有长期记忆（返回记录，**不落库**）。
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """**一次** LLM 调用抽取两类记忆，返回 ``(私有条目, 共享条目)``（不落库）。
 
-    LLM 失败或输出不可解析时**降级为空列表**（不阻塞主链路，M1-B 同类兜底原则）。
-    共享长期记忆经 ``/api/v1/callback/memories`` 回调 Java 落库，不在此处写入。
+    LLM 失败或输出不可解析时**降级为两个空列表**（不阻塞主链路，M1-B 同类兜底原则）。
     """
     if not conversation:
-        return []
+        return [], []
 
     from app.core import llm  # 局部导入：便于单测 monkeypatch app.core.llm.build_chat_model
 
@@ -776,13 +858,22 @@ async def extract_memories(
         model = llm.build_chat_model("chat", temperature=0.2)
         response = await model.ainvoke(_build_extract_prompt(dialogue))
     except Exception as exc:  # noqa: BLE001 - LLM 失败降级，不回显堆栈
-        logger.warning("记忆提取失败，降级为空列表：%s", type(exc).__name__)
-        return []
+        logger.warning("记忆提取失败，降级为空结果：%s", type(exc).__name__)
+        return [], []
 
     content = getattr(response, "content", None)
     raw = content if isinstance(content, str) else str(content or "")
-    items = _parse_extract_json(raw)
+    return _parse_extract_payload(raw)
 
+
+def _build_agent_records(
+    *,
+    user_id: int,
+    agent_id: int,
+    workspace_id: Optional[int],
+    items: Sequence[dict[str, Any]],
+) -> list[AgentMemoryRecord]:
+    """把 LLM 的私有条目转成 ``AgentMemoryRecord``（非法分类/空内容直接丢弃）。"""
     records: list[AgentMemoryRecord] = []
     for item in items:
         category = item.get("category")
@@ -806,6 +897,36 @@ async def extract_memories(
     return records
 
 
+def _build_shared_items(items: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
+    """把 LLM 的共享条目转成回调载荷（分类必须落在 ``GLOBAL_MEMORY_CATEGORIES``）。"""
+    shared: list[dict[str, str]] = []
+    for item in items:
+        category = item.get("category")
+        text = (item.get("content") or "").strip()
+        if not text or category not in GLOBAL_MEMORY_CATEGORIES:
+            continue
+        shared.append({"category": str(category), "content": text})
+    return shared
+
+
+async def extract_memories(
+    *,
+    user_id: int,
+    agent_id: int,
+    conversation: list[dict[str, Any]],
+    workspace_id: Optional[int] = None,
+) -> list[AgentMemoryRecord]:
+    """用 LLM 从对话中抽取**私有**长期记忆（返回记录，**不落库**）。
+
+    与 ``extract_and_store_memories`` 共用同一套提示词与解析；本函数只取私有那一半，
+    共享长期记忆经 ``/api/v1/callback/memories`` 回调 Java 落库，不在此处写入。
+    """
+    private_items, _ = await _extract_payload_items(conversation)
+    return _build_agent_records(
+        user_id=user_id, agent_id=agent_id, workspace_id=workspace_id, items=private_items
+    )
+
+
 async def extract_and_store_memories(
     *,
     user_id: int,
@@ -814,21 +935,124 @@ async def extract_and_store_memories(
     workspace_id: Optional[int] = None,
     acl: Optional[dict[str, Any]] = None,
 ) -> list[int]:
-    """抽取私有长期记忆并**直连写入** ``agent_memories``，返回新增记忆 id 列表。"""
-    records = await extract_memories(
-        user_id=user_id, agent_id=agent_id, conversation=conversation, workspace_id=workspace_id
-    )
+    """一次 LLM 抽取 → 私有**直连写** ``agent_memories`` + 共享经回调写 ``global_memories``。
+
+    - 私有：直连 ``agent_memories``（表 14），写入时同步建向量索引；
+    - 共享：**不直写** ``global_memories``（架构决策记录 §5 铁律 1），改经
+      ``POST /api/v1/callback/memories`` 由 Java 落库，再用其回传的 id 建向量索引；
+      共享侧任一步失败都**只记日志**，不影响私有记忆与对话主链路。
+
+    返回**私有**长期记忆 id 列表（共享记忆 id 只进日志）。
+    """
+    private_items, shared_items = await _extract_payload_items(conversation)
     ids: list[int] = []
-    for record in records:
+    for record in _build_agent_records(
+        user_id=user_id, agent_id=agent_id, workspace_id=workspace_id, items=private_items
+    ):
         if acl is not None and record.acl is None:
             record.acl = acl
         ids.append(await write_agent_memory(record))
+    shared = _build_shared_items(shared_items)
+    if shared:
+        await _store_shared_memories(user_id=user_id, items=shared)
     return ids
 
 
+async def _store_shared_memories(
+    *, user_id: int, items: Sequence[dict[str, str]]
+) -> list[int]:
+    """把共享长期记忆经 Java 回调落库，并随即建向量索引（逐条 fail-soft）。
+
+    返回成功落库并拿到 id 的条目对应的 ``global_memories.id`` 列表。
+    索引失败**不**影响 id 返回：记忆已落库，可经 ``reindex_global_memories`` 补偿。
+    """
+    if not items:
+        return []
+
+    from app.services.java_callback import get_java_callback_client  # noqa: WPS433
+
+    client = get_java_callback_client()
+    memory_ids: list[int] = []
+    for item in items:
+        try:
+            response = await client.report_memory(
+                {
+                    "user_id": user_id,
+                    "category": item["category"],
+                    "content": item["content"],
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 共享记忆失败不影响私有与主链路
+            logger.error(
+                "共享长期记忆回调失败（跳过本条）：category=%s type=%s",
+                item.get("category"),
+                type(exc).__name__,
+            )
+            continue
+
+        raw_id = (response or {}).get("data")
+        try:
+            memory_id = int(raw_id) if raw_id is not None else 0
+        except (TypeError, ValueError):
+            memory_id = 0
+        if memory_id <= 0:
+            logger.warning(
+                "共享长期记忆回调未回传 memory_id，跳过索引：category=%s",
+                item.get("category"),
+            )
+            continue
+
+        memory_ids.append(memory_id)
+        await index_global_memory(
+            user_id=user_id,
+            memory_id=memory_id,
+            content=item["content"],
+            category=item["category"],
+        )
+    if memory_ids:
+        logger.info("共享长期记忆提取落库：user_id=%s 新增 %s 条", user_id, len(memory_ids))
+    return memory_ids
+
+
 # ---------------------------------------------------------------------------
-# 向量索引元数据（memory_vectors）—— **P3 启用**（D38：ChromaDB 推后）
+# 向量索引元数据（memory_vectors）+ Chroma 同步 —— T29（P3 Wave 1）
+#
+# D38 / P3落地设计 §3.2「Chroma 单主」：向量本体只存在 ChromaDB，
+# ``memory_vectors`` 只存元数据（不双写、不同事务）；MySQL 成功而 Chroma
+# 失败时记忆仍在，只是「搜不到」，由 ``reindex_agent_memories`` 反查补偿。
 # ---------------------------------------------------------------------------
+
+_MEMORY_VECTOR_INSERT_SQL = (
+    "INSERT INTO memory_vectors ("
+    "user_id, memory_type, source_id, agent_id, chroma_id, collection_name, "
+    "embedding_model, content_preview, is_deleted, created_at, updated_at) VALUES ("
+    ":user_id, :memory_type, :source_id, :agent_id, :chroma_id, :collection_name, "
+    ":embedding_model, :content_preview, 0, :created_at, :updated_at)"
+)
+
+_MEMORY_VECTOR_UPDATE_SQL = (
+    "UPDATE memory_vectors SET user_id = :user_id, memory_type = :memory_type, "
+    "source_id = :source_id, agent_id = :agent_id, collection_name = :collection_name, "
+    "embedding_model = :embedding_model, content_preview = :content_preview, "
+    "is_deleted = 0, updated_at = :updated_at WHERE chroma_id = :chroma_id"
+)
+
+#: ``chroma_id`` 上有 UNIQUE 键，冲突即更新（幂等；schema.sql 表 15）
+_MEMORY_VECTOR_UPSERT_SQL = _MEMORY_VECTOR_INSERT_SQL + (
+    " ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), "
+    "memory_type = VALUES(memory_type), source_id = VALUES(source_id), "
+    "agent_id = VALUES(agent_id), collection_name = VALUES(collection_name), "
+    "embedding_model = VALUES(embedding_model), content_preview = VALUES(content_preview), "
+    "is_deleted = 0, updated_at = VALUES(updated_at)"
+)
+
+#: ``content_preview`` 列宽（VARCHAR(200)）
+_CONTENT_PREVIEW_LEN = 200
+
+
+def _agent_memory_chroma_id(memory_id: int) -> str:
+    """私有长期记忆的 ``chroma_id`` 约定（全局唯一，便于回查）。"""
+    return f"agent_memory:{memory_id}"
 
 
 async def record_vector_index(
@@ -842,18 +1066,555 @@ async def record_vector_index(
     agent_id: Optional[int] = None,
     content_preview: Optional[str] = None,
 ) -> int:
-    """在 ``memory_vectors`` 写入向量索引元数据，返回其主键 id。
+    """在 ``memory_vectors`` 写入（或幂等更新）向量索引元数据，返回其主键 id。
 
-    TODO(P3)：D38 将 ChromaDB 向量检索推至 P3，本函数随向量能力一并启用，
-    当前保持未实现（不写假实现，doc/多Agent执行计划.md §1.4）。
+    - ``chroma_id`` 命中 UNIQUE 键时走 ``ON DUPLICATE KEY UPDATE``（重建索引幂等）；
+    - SQLite（测试替身）不支持该语法，退化为「先查后插/改」，语义等价；
+    - **只写元数据**，向量本体在 ChromaDB（P3落地设计 §3.2）。
     """
-    raise NotImplementedYetError("TODO(P3)：向量索引元数据写入随 ChromaDB（D38）在 P3 启用")
+    if memory_type not in MEMORY_VECTOR_TYPES:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"不支持的记忆类型：{memory_type}",
+            http_status=400,
+        )
+    if not chroma_id:
+        raise ApiError(ErrorCode.PARAM_INVALID, "chroma_id 不能为空", http_status=400)
+    if not collection_name:
+        raise ApiError(ErrorCode.PARAM_INVALID, "collection_name 不能为空", http_status=400)
+
+    now = _now_str()
+    preview = (content_preview or "").strip()[:_CONTENT_PREVIEW_LEN] or None
+    params: dict[str, Any] = {
+        "user_id": user_id,
+        "memory_type": memory_type,
+        "source_id": source_id,
+        "agent_id": agent_id,
+        "chroma_id": chroma_id,
+        "collection_name": collection_name,
+        "embedding_model": embedding_model,
+        "content_preview": preview,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    if get_engine().dialect.name == "mysql":
+        _execute(_MEMORY_VECTOR_UPSERT_SQL, params)
+    elif _fetch_one(
+        "SELECT id FROM memory_vectors WHERE chroma_id = :chroma_id",
+        {"chroma_id": chroma_id},
+    ):
+        _execute(_MEMORY_VECTOR_UPDATE_SQL, params)
+    else:
+        _execute(_MEMORY_VECTOR_INSERT_SQL, params)
+
+    row = _fetch_one(
+        "SELECT id FROM memory_vectors WHERE chroma_id = :chroma_id",
+        {"chroma_id": chroma_id},
+    )
+    if row is None:  # pragma: no cover - 写入后必存在
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500)
+    return int(row["id"])
+
+
+async def _sync_agent_memory_vector(
+    *,
+    user_id: int,
+    agent_id: int,
+    memory_id: int,
+    content: str,
+    chroma_id: Optional[str] = None,
+) -> None:
+    """把一条私有长期记忆同步进 Chroma + ``memory_vectors``，并回写 ``vector_id``。
+
+    **fail-soft**：记忆行此时已落库，索引失败只记 ``logger.error``，
+    绝不把「记忆没保存」报给调用方（P3落地设计 §3.2）。
+    """
+    try:
+        from app.services import vector_store
+
+        vector_id = chroma_id or _agent_memory_chroma_id(memory_id)
+        collection_name = vector_store.agent_collection_name(user_id, agent_id)
+        vector_store.upsert_memory(
+            collection_name=collection_name,
+            vector_id=vector_id,
+            document=content,
+            memory_type="agent_memory",
+            metadata={"user_id": user_id, "agent_id": agent_id, "source_id": memory_id},
+        )
+        await record_vector_index(
+            user_id=user_id,
+            memory_type="agent_memory",
+            source_id=memory_id,
+            chroma_id=vector_id,
+            collection_name=collection_name,
+            embedding_model=settings.bailian_embedding_model,
+            agent_id=agent_id,
+            content_preview=content,
+        )
+        _execute(
+            "UPDATE agent_memories SET vector_id = :vector_id "
+            "WHERE id = :memory_id AND user_id = :user_id",
+            {"vector_id": vector_id, "memory_id": memory_id, "user_id": user_id},
+        )
+    except Exception as exc:  # noqa: BLE001 - 索引失败不得影响记忆写入
+        logger.error(
+            "私有长期记忆向量索引失败（记忆已落库，可用 reindex_agent_memories 补偿）："
+            "memory_id=%s type=%s",
+            memory_id,
+            type(exc).__name__,
+        )
+
+
+async def _drop_agent_memory_vector(
+    *,
+    user_id: int,
+    memory_id: int,
+    vector_id: Optional[str],
+    agent_id: Optional[int],
+) -> None:
+    """删除记忆时同步清理 Chroma 向量并把 ``memory_vectors`` 标记为已删（fail-soft）。"""
+    try:
+        from app.services import vector_store
+
+        chroma_id = vector_id or _agent_memory_chroma_id(memory_id)
+        collection_name: Optional[str] = None
+        if agent_id is not None:
+            collection_name = vector_store.agent_collection_name(user_id, agent_id)
+        else:
+            row = _fetch_one(
+                "SELECT collection_name FROM memory_vectors WHERE chroma_id = :chroma_id",
+                {"chroma_id": chroma_id},
+            )
+            collection_name = (row or {}).get("collection_name")
+        if collection_name:
+            vector_store.delete_vector(
+                collection_name=str(collection_name), vector_id=chroma_id
+            )
+        _execute(
+            "UPDATE memory_vectors SET is_deleted = 1, updated_at = :updated_at "
+            "WHERE chroma_id = :chroma_id",
+            {"updated_at": _now_str(), "chroma_id": chroma_id},
+        )
+    except Exception as exc:  # noqa: BLE001 - 记忆已删除，索引清理失败只记日志
+        logger.error(
+            "私有长期记忆向量清理失败（记忆已删除）：memory_id=%s type=%s",
+            memory_id,
+            type(exc).__name__,
+        )
+
+
+async def search_agent_memories(
+    user_id: int,
+    agent_id: int,
+    query: str,
+    memory_types: Sequence[str] = ("agent_memory",),
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    """在一个 Agent 的 collection 内做**语义检索**（T29 动作④）。
+
+    - **必须**显式给 ``memory_types``：不带类型过滤会让对话摘要污染事实召回
+      （P3落地设计 §3.2 硬约束），空列表直接拒；
+    - Chroma 不可用**抛错**，**禁止**降级成关键词匹配（会静默给出错误结果）；
+    - 命中后按 ``chroma_id`` 回查 ``memory_vectors``，再回查 ``agent_memories``，
+      只返回**未删除**的记忆；``global_memory`` 不在 Agent collection 内，直接拒。
+    """
+    text = (query or "").strip()
+    if not text:
+        raise ApiError(ErrorCode.PARAM_INVALID, "语义检索需要非空查询文本", http_status=400)
+    if top_k <= 0:
+        raise ApiError(ErrorCode.PARAM_INVALID, "top_k 必须为正整数", http_status=400)
+    types = tuple(memory_types or ())
+    if not types:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "检索必须显式指定 memory_types（避免对话摘要污染事实召回）",
+            http_status=400,
+        )
+    unknown = [name for name in types if name not in MEMORY_VECTOR_TYPES]
+    if unknown:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID, f"不支持的记忆类型：{unknown}", http_status=400
+        )
+    if "global_memory" in types:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "共享长期记忆不在 Agent collection 内，请勿在此检索",
+            http_status=400,
+        )
+
+    from app.services import vector_store
+
+    collection_name = vector_store.agent_collection_name(user_id, agent_id)
+    try:
+        raw = vector_store.query_similar(
+            collection_name=collection_name,
+            memory_types=types,
+            query_text=text,
+            n_results=top_k,
+        )
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - Chroma 异常必须显式上报
+        logger.error("语义检索失败（Chroma 不可用）：%s", type(exc).__name__)
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            f"语义检索不可用（Chroma）：{type(exc).__name__}",
+            http_status=500,
+        ) from exc
+
+    ids = (raw.get("ids") or [[]])[0]
+    documents = (raw.get("documents") or [[]])[0]
+    distances = (raw.get("distances") or [[]])[0]
+
+    hits: list[dict[str, Any]] = []
+    for index, chroma_id in enumerate(ids):
+        row = _fetch_one(
+            "SELECT memory_type, source_id, agent_id, is_deleted FROM memory_vectors "
+            "WHERE chroma_id = :chroma_id AND user_id = :user_id",
+            {"chroma_id": chroma_id, "user_id": user_id},
+        )
+        if row is None or int(row.get("is_deleted") or 0):
+            continue
+        document = documents[index] if index < len(documents) else ""
+        hit: dict[str, Any] = {
+            "chroma_id": chroma_id,
+            "memory_type": row.get("memory_type"),
+            "source_id": int(row.get("source_id") or 0),
+            "agent_id": row.get("agent_id"),
+            "collection_name": collection_name,
+            "distance": distances[index] if index < len(distances) else None,
+            "content": document,
+            "memory": None,
+        }
+        if hit["memory_type"] == "agent_memory":
+            memory = await get_agent_memory(
+                user_id=user_id,
+                agent_id=agent_id,
+                memory_id=int(hit["source_id"]),
+            )
+            if memory is None:
+                continue
+            hit["memory"] = memory
+            hit["content"] = memory["content"]
+        hits.append(hit)
+    return hits
+
+
+async def reindex_agent_memories(user_id: int, agent_id: int) -> dict[str, Any]:
+    """按 ``agent_memories`` 反查缺失向量并**批量补建**（T29 动作⑤，补偿入口）。
+
+    返回 ``{"indexed": n, "skipped": m, "collection_name": ...}``。
+    与写入路径相反：这里**不** fail-soft —— 补偿任务必须知道失败。
+    """
+    from app.services import vector_store
+
+    collection_name = vector_store.agent_collection_name(user_id, agent_id)
+    memories = await list_agent_memories(user_id=user_id, agent_id=agent_id)
+    if not memories:
+        return {"indexed": 0, "skipped": 0, "collection_name": collection_name}
+
+    rows = _fetch_all(
+        "SELECT source_id, is_deleted FROM memory_vectors "
+        "WHERE user_id = :user_id AND agent_id = :agent_id AND memory_type = :memory_type",
+        {"user_id": user_id, "agent_id": agent_id, "memory_type": "agent_memory"},
+    )
+    indexed_ids = {
+        int(row["source_id"]) for row in rows if not int(row.get("is_deleted") or 0)
+    }
+    pending = [memory for memory in memories if int(memory["id"]) not in indexed_ids]
+
+    batch_size = max(1, int(settings.bailian_embedding_batch))
+    indexed = 0
+    for start in range(0, len(pending), batch_size):
+        chunk = pending[start : start + batch_size]
+        vector_store.upsert_memories_batch(
+            collection_name=collection_name,
+            items=[
+                (
+                    _agent_memory_chroma_id(int(memory["id"])),
+                    str(memory["content"]),
+                    "agent_memory",
+                )
+                for memory in chunk
+            ],
+            metadata=[
+                {"user_id": user_id, "agent_id": agent_id, "source_id": int(memory["id"])}
+                for memory in chunk
+            ],
+        )
+        for memory in chunk:
+            memory_id = int(memory["id"])
+            chroma_id = _agent_memory_chroma_id(memory_id)
+            await record_vector_index(
+                user_id=user_id,
+                memory_type="agent_memory",
+                source_id=memory_id,
+                chroma_id=chroma_id,
+                collection_name=collection_name,
+                embedding_model=settings.bailian_embedding_model,
+                agent_id=agent_id,
+                content_preview=str(memory["content"]),
+            )
+            _execute(
+                "UPDATE agent_memories SET vector_id = :vector_id "
+                "WHERE id = :memory_id AND user_id = :user_id",
+                {"vector_id": chroma_id, "memory_id": memory_id, "user_id": user_id},
+            )
+            indexed += 1
+
+    return {
+        "indexed": indexed,
+        "skipped": len(memories) - indexed,
+        "collection_name": collection_name,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 共享长期记忆（global_memories）向量化 —— 与私有同构，但**边界不同**
+#
+# 铁律 1：``global_memories`` 的写入归属 Java，Python 不直连该表（架构决策记录 §5）。
+# 因此：
+# - 写路径用 Java 回调回传的 ``memory_id`` 作 ``source_id``，只写 Chroma + memory_vectors；
+# - 补偿路径无法反查原表，只能以 ``memory_vectors`` 已登记的行为准，
+#   先核验 Chroma 是否真有向量、缺了才补（因此重复调用幂等）。
+# ---------------------------------------------------------------------------
+
+
+def _global_memory_chroma_id(memory_id: int) -> str:
+    """共享长期记忆的 ``chroma_id`` 约定（与私有的 ``agent_memory:`` 前缀区分）。"""
+    return f"global_memory:{memory_id}"
+
+
+async def index_global_memory(
+    *,
+    user_id: int,
+    memory_id: int,
+    content: str,
+    category: Optional[str] = None,
+    chroma_id: Optional[str] = None,
+) -> None:
+    """把一条共享长期记忆同步进 Chroma + ``memory_vectors``（**fail-soft**）。
+
+    与 ``_sync_agent_memory_vector`` 的两点差异：
+
+    - collection 是 ``user_{user_id}_global``，``agent_id`` 恒为 ``None``；
+    - **不回写** ``global_memories.vector_id`` —— 该表属 Java 侧，Python 不直连。
+
+    记忆此时已由 Java 落库，索引失败只记 ``logger.error``，可用
+    ``reindex_global_memories`` 补偿。
+    """
+    try:
+        from app.services import vector_store
+
+        vector_id = chroma_id or _global_memory_chroma_id(memory_id)
+        collection_name = vector_store.global_collection_name(user_id)
+        await record_vector_index(
+            user_id=user_id,
+            memory_type="global_memory",
+            source_id=memory_id,
+            chroma_id=vector_id,
+            collection_name=collection_name,
+            embedding_model=settings.bailian_embedding_model,
+            agent_id=None,
+            content_preview=content,
+        )
+        metadata: dict[str, Any] = {"user_id": user_id, "source_id": memory_id}
+        if category:
+            metadata["category"] = category
+        vector_store.upsert_memory(
+            collection_name=collection_name,
+            vector_id=vector_id,
+            document=content,
+            memory_type="global_memory",
+            metadata=metadata,
+        )
+    except Exception as exc:  # noqa: BLE001 - 索引失败不得影响记忆写入
+        logger.error(
+            "共享长期记忆向量索引失败（记忆已落库，可用 reindex_global_memories 补偿）："
+            "memory_id=%s type=%s",
+            memory_id,
+            type(exc).__name__,
+        )
+
+
+async def search_global_memories(
+    user_id: int,
+    query: str,
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    """在用户的共享 collection 内做**语义检索**（固定 ``memory_type=global_memory``）。
+
+    - Chroma 不可用**抛错**，禁止降级成关键词匹配；
+    - ``memory`` 字段恒为 ``None``：共享记忆内容归属 Java（铁律 1），
+      命中内容取自 Chroma 的 ``documents``；
+    - 命中后按 ``chroma_id`` 回查 ``memory_vectors``（带 ``user_id`` 隔离），
+      跳过已软删的索引。
+    """
+    text = (query or "").strip()
+    if not text:
+        raise ApiError(ErrorCode.PARAM_INVALID, "语义检索需要非空查询文本", http_status=400)
+    if top_k <= 0:
+        raise ApiError(ErrorCode.PARAM_INVALID, "top_k 必须为正整数", http_status=400)
+
+    from app.services import vector_store
+
+    collection_name = vector_store.global_collection_name(user_id)
+    try:
+        raw = vector_store.query_similar(
+            collection_name=collection_name,
+            memory_types=("global_memory",),
+            query_text=text,
+            n_results=top_k,
+        )
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - Chroma 异常必须显式上报
+        logger.error("共享记忆语义检索失败（Chroma 不可用）：%s", type(exc).__name__)
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            f"语义检索不可用（Chroma）：{type(exc).__name__}",
+            http_status=500,
+        ) from exc
+
+    ids = (raw.get("ids") or [[]])[0]
+    documents = (raw.get("documents") or [[]])[0]
+    distances = (raw.get("distances") or [[]])[0]
+
+    hits: list[dict[str, Any]] = []
+    for index, chroma_id in enumerate(ids):
+        row = _fetch_one(
+            "SELECT memory_type, source_id, is_deleted FROM memory_vectors "
+            "WHERE chroma_id = :chroma_id AND user_id = :user_id",
+            {"chroma_id": chroma_id, "user_id": user_id},
+        )
+        if row is None or int(row.get("is_deleted") or 0):
+            continue
+        hits.append(
+            {
+                "chroma_id": chroma_id,
+                "memory_type": row.get("memory_type"),
+                "source_id": int(row.get("source_id") or 0),
+                "agent_id": None,
+                "collection_name": collection_name,
+                "distance": distances[index] if index < len(distances) else None,
+                "content": documents[index] if index < len(documents) else "",
+                "memory": None,
+            }
+        )
+    return hits
+
+
+async def reindex_global_memories(
+    user_id: int,
+    *,
+    items: Optional[Sequence[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """按 ``memory_vectors`` 登记反查缺失向量并补建（共享侧补偿入口，**不** fail-soft）。
+
+    - 不传 ``items``：只核验已登记行在 Chroma 里是否真有向量，缺了才用
+      ``content_preview``（≤200 字）重灌，返回 ``degraded=True`` ——
+      Python 不能直连 ``global_memories`` 取全文（铁律 1）；
+    - 传 ``items``（``{"id"|"memory_id", "content", "category"}``）：用**全文**重建，
+      用于整条索引丢失或 ``memory_vectors`` 行也不存在的情形，``degraded=False``。
+
+    返回 ``{"indexed", "skipped", "collection_name", "degraded"}``。
+    """
+    from app.services import vector_store
+
+    collection_name = vector_store.global_collection_name(user_id)
+    batch_size = max(1, int(settings.bailian_embedding_batch))
+
+    candidates: list[dict[str, Any]] = []
+    if items is not None:
+        for item in items:
+            raw_id = item.get("id", item.get("memory_id"))
+            try:
+                memory_id = int(raw_id) if raw_id is not None else 0
+            except (TypeError, ValueError):
+                memory_id = 0
+            content = str(item.get("content") or "").strip()
+            if memory_id <= 0 or not content:
+                continue
+            candidates.append(
+                {
+                    "memory_id": memory_id,
+                    "chroma_id": _global_memory_chroma_id(memory_id),
+                    "content": content,
+                    "category": item.get("category"),
+                }
+            )
+        pending = candidates
+        degraded = False
+    else:
+        rows = _fetch_all(
+            "SELECT source_id, chroma_id, content_preview FROM memory_vectors "
+            "WHERE user_id = :user_id AND memory_type = :memory_type AND is_deleted = 0",
+            {"user_id": user_id, "memory_type": "global_memory"},
+        )
+        for row in rows:
+            content = str(row.get("content_preview") or "").strip()
+            if not content:
+                continue
+            memory_id = int(row["source_id"])
+            candidates.append(
+                {
+                    "memory_id": memory_id,
+                    "chroma_id": str(row.get("chroma_id") or _global_memory_chroma_id(memory_id)),
+                    "content": content,
+                    "category": None,
+                }
+            )
+        existing = vector_store.existing_vector_ids(
+            collection_name=collection_name,
+            vector_ids=[item["chroma_id"] for item in candidates],
+        )
+        pending = [item for item in candidates if item["chroma_id"] not in existing]
+        degraded = True
+
+    indexed = 0
+    for start in range(0, len(pending), batch_size):
+        chunk = pending[start : start + batch_size]
+        vector_store.upsert_memories_batch(
+            collection_name=collection_name,
+            items=[
+                (item["chroma_id"], item["content"], "global_memory") for item in chunk
+            ],
+            metadata=[
+                (
+                    {"user_id": user_id, "source_id": item["memory_id"], "category": item["category"]}
+                    if item["category"]
+                    else {"user_id": user_id, "source_id": item["memory_id"]}
+                )
+                for item in chunk
+            ],
+        )
+        for item in chunk:
+            await record_vector_index(
+                user_id=user_id,
+                memory_type="global_memory",
+                source_id=item["memory_id"],
+                chroma_id=item["chroma_id"],
+                collection_name=collection_name,
+                embedding_model=settings.bailian_embedding_model,
+                agent_id=None,
+                content_preview=item["content"],
+            )
+            indexed += 1
+
+    return {
+        "indexed": indexed,
+        "skipped": len(candidates) - indexed,
+        "collection_name": collection_name,
+        "degraded": degraded,
+    }
 
 
 __all__ = [
     "ACL_ENTRY_SCOPES",
     "AGENT_MEMORY_CATEGORIES",
     "AGENT_MEMORY_EXPIRY_TYPES",
+    "GLOBAL_MEMORY_CATEGORIES",
     "MEMORY_CONFIDENCE_LEVELS",
     "MEMORY_VECTOR_TYPES",
     "MUTABLE_MEMORY_FIELDS",
@@ -870,11 +1631,16 @@ __all__ = [
     "extract_memories",
     "get_agent_memory",
     "get_engine",
+    "index_global_memory",
     "is_field_readable",
     "list_agent_memories",
     "normalize_acl",
     "read_agent_memory",
     "record_vector_index",
+    "reindex_agent_memories",
+    "reindex_global_memories",
+    "search_agent_memories",
+    "search_global_memories",
     "update_agent_memory",
     "write_agent_memory",
 ]

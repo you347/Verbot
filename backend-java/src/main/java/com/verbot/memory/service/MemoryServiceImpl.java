@@ -2,6 +2,9 @@ package com.verbot.memory.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.client.PythonInternalClient;
+import com.verbot.agent.client.dto.MemorySearchData;
+import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.callback.entity.GlobalMemory;
@@ -14,6 +17,8 @@ import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
 import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
 import com.verbot.memory.dto.response.GlobalMemoryItem;
 import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.dto.response.MemorySemanticItem;
+import com.verbot.memory.dto.response.MemorySemanticSearchData;
 import com.verbot.memory.entity.AgentMemory;
 import com.verbot.memory.mapper.AgentMemoryMapper;
 
@@ -24,6 +29,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -48,18 +54,31 @@ public class MemoryServiceImpl implements MemoryService {
 
     private static final int MAX_PAGE_SIZE = 100;
 
+    /** 语义检索范围：共享长期。 */
+    private static final String SCOPE_GLOBAL = "global";
+
+    /** 语义检索范围：Agent 私有长期。 */
+    private static final String SCOPE_AGENT = "agent";
+
+    /** 语义检索返回条数上限（与契约一致）。 */
+    private static final int MAX_SEMANTIC_TOP_K = 20;
+
     private final GlobalMemoryMapper globalMemoryMapper;
 
     private final AgentMemoryMapper agentMemoryMapper;
 
     private final AgentMapper agentMapper;
 
+    private final PythonInternalClient pythonInternalClient;
+
     public MemoryServiceImpl(GlobalMemoryMapper globalMemoryMapper,
                              AgentMemoryMapper agentMemoryMapper,
-                             AgentMapper agentMapper) {
+                             AgentMapper agentMapper,
+                             PythonInternalClient pythonInternalClient) {
         this.globalMemoryMapper = globalMemoryMapper;
         this.agentMemoryMapper = agentMemoryMapper;
         this.agentMapper = agentMapper;
+        this.pythonInternalClient = pythonInternalClient;
     }
 
     // ---------------------------------------------------------------------
@@ -173,6 +192,92 @@ public class MemoryServiceImpl implements MemoryService {
                 .eq(AgentMemory::getUserId, userId)
                 .set(AgentMemory::getIsDeleted, true));
         return new MemoryDeleteData(memoryId, Boolean.TRUE);
+    }
+
+    // ---------------------------------------------------------------------
+    // 语义检索（P3 / T38）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public MemorySemanticSearchData semanticSearch(String query, String scope, Long agentId, int topK) {
+        long userId = requireLoginUserId();
+        String text = query == null ? "" : query.trim();
+        if (!StringUtils.hasText(text)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "语义检索需要非空查询文本");
+        }
+        String normalizedScope = StringUtils.hasText(scope) ? scope.trim().toLowerCase() : SCOPE_GLOBAL;
+        if (!SCOPE_GLOBAL.equals(normalizedScope) && !SCOPE_AGENT.equals(normalizedScope)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "scope 只能是 global 或 agent");
+        }
+        if (topK < 1 || topK > MAX_SEMANTIC_TOP_K) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "top_k 必须在 1-" + MAX_SEMANTIC_TOP_K + " 之间");
+        }
+        if (SCOPE_AGENT.equals(normalizedScope)) {
+            if (agentId == null) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "scope=agent 时必须提供 agent_id");
+            }
+            ensureAgentOwned(userId, agentId);
+        }
+
+        MemorySearchData raw = pythonInternalClient.searchMemories(
+                new MemorySearchPayload(userId, normalizedScope, agentId, text, topK));
+
+        List<MemorySemanticItem> items = new ArrayList<>();
+        if (raw.getItems() != null) {
+            for (MemorySearchData.Item hit : raw.getItems()) {
+                MemorySemanticItem item = SCOPE_AGENT.equals(normalizedScope)
+                        ? findAgentSemanticItem(userId, agentId, hit)
+                        : findGlobalSemanticItem(userId, hit);
+                if (item != null) {
+                    items.add(item);
+                }
+            }
+        }
+        return new MemorySemanticSearchData(text, normalizedScope, items);
+    }
+
+    /** 共享长期命中：以本库当前值为准，已删 / 不属于当前用户则跳过。 */
+    private MemorySemanticItem findGlobalSemanticItem(long userId, MemorySearchData.Item hit) {
+        GlobalMemory memory = globalMemoryMapper.selectOne(Wrappers.<GlobalMemory>lambdaQuery()
+                .eq(GlobalMemory::getId, hit.getMemoryId())
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false)
+                .last("LIMIT 1"));
+        if (memory == null) {
+            return null;
+        }
+        MemorySemanticItem item = new MemorySemanticItem();
+        item.setId(memory.getId());
+        item.setAgentId(null);
+        item.setCategory(memory.getCategory());
+        item.setContent(memory.getContent());
+        item.setSource(memory.getSource());
+        item.setCreatedAt(memory.getCreatedAt());
+        item.setDistance(hit.getDistance());
+        return item;
+    }
+
+    /** 私有长期命中：同样以本库当前值为准，且强制 agent_id + user_id 归属。 */
+    private MemorySemanticItem findAgentSemanticItem(long userId, long agentId, MemorySearchData.Item hit) {
+        AgentMemory memory = agentMemoryMapper.selectOne(Wrappers.<AgentMemory>lambdaQuery()
+                .eq(AgentMemory::getId, hit.getMemoryId())
+                .eq(AgentMemory::getAgentId, agentId)
+                .eq(AgentMemory::getUserId, userId)
+                .eq(AgentMemory::getIsDeleted, false)
+                .last("LIMIT 1"));
+        if (memory == null) {
+            return null;
+        }
+        MemorySemanticItem item = new MemorySemanticItem();
+        item.setId(memory.getId());
+        item.setAgentId(memory.getAgentId());
+        item.setCategory(memory.getCategory());
+        item.setContent(memory.getContent());
+        item.setSource(memory.getSource());
+        item.setCreatedAt(memory.getCreatedAt());
+        item.setDistance(hit.getDistance());
+        return item;
     }
 
     // ---------------------------------------------------------------------

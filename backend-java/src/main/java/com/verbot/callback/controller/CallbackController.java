@@ -30,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十五节；
  * 全部挂载于 {@code /api/v1/callback/**}，由 X-Internal-Key 拦截器鉴权，与用户侧 JWT 通道分离。</p>
  *
- * <p>调用方向：{@code Python(:8000) --HTTP + X-Internal-Key--> Java(:8080)}。</p>
+ * <p>调用方向：{@code Python(:8000) --HTTP + X-Internal-Key--> Java(:8082)}。</p>
  *
  * <p>鉴权说明：本模块不走 Sa-Token；请求头 {@code X-Internal-Key} 必须与环境变量
  * {@code VERBOT_INTERNAL_KEY} 一致，否则直接 401（见 InternalKeyInterceptor）。</p>
@@ -117,11 +117,12 @@ public class CallbackController {
      * 回调全局记忆（写入表 {@code global_memories}）。
      *
      * <p>{@code POST /api/v1/callback/memories}</p>
+     *
+     * <p>响应 {@code data} 为新建记录 id（幂等命中时为已有记录 id），供 Python 建向量索引。</p>
      */
     @PostMapping("/memories")
-    public ApiResponse<Void> callbackMemory(@Valid @RequestBody CallbackMemoryRequest request) {
-        callbackService.callbackMemory(request);
-        return ApiResponse.ok();
+    public ApiResponse<Long> callbackMemory(@Valid @RequestBody CallbackMemoryRequest request) {
+        return ApiResponse.ok(callbackService.callbackMemory(request));
     }
 
     /**

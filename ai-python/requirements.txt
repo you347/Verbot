@@ -26,6 +26,9 @@ httpx                   # 回调 Java 的异步 HTTP 客户端（app/services/ja
 
 # ---------- Agent 编排（LangGraph） ----------
 langgraph
+# 检查点落盘（2026-10-28）：plan 模式 interrupt 后 Python 重启仍能按 thread_id 续跑。
+# 该包强制 langgraph-checkpoint>=4.3.0，会连带升级它——已验证 660 个测试全绿。
+langgraph-checkpoint-sqlite>=3.1.2
 langchain
 langchain-openai        # 百炼 OpenAI 兼容接口（app/core/llm.py 依赖）
 openai                  # langchain-openai 的底层 SDK

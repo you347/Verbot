@@ -29,6 +29,23 @@ export type WsEventType =
   | 'notification'
   | 'plan_review'
   | 'tts_request'
+  | 'tool_permission_request'
+
+/** 操作许可事件（高风险工具执行前） */
+export interface ToolPermissionEventData {
+  request_id: string
+  task_id: number
+  agent_id: number
+  /** shell_exec / code_exec */
+  tool: string
+  /** 工具入参（含命令原文） */
+  args: Record<string, unknown>
+  workspace_path: string
+  risk: string
+  /** 等待秒数，超时按拒绝 */
+  expires_in: number
+  reason: string
+}
 
 /** 通用消息信封（events.md 第 3 节） */
 export interface WsEnvelope<T> {
@@ -206,7 +223,12 @@ class WsClient {
     this.manualClose = false
     this.setState(this.retries > 0 ? 'reconnecting' : 'connecting')
 
-    const baseUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:8000/ws/agent_status'
+    // 开发期经 Vite 的 /ws 代理（同源 5175）；生产仍用 VITE_WS_URL 或旧默认。
+    const baseUrl =
+      import.meta.env.VITE_WS_URL ||
+      (import.meta.env.DEV
+        ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/agent_status`
+        : 'ws://localhost:8000/ws/agent_status')
     const url = `${baseUrl}?token=${encodeURIComponent(token)}`
 
     try {
@@ -367,6 +389,11 @@ class WsClient {
           break
         case 'plan_review':
           useTaskStore().applyPlanReview(envelope.data as PlanReviewEventData)
+          break
+        case 'tool_permission_request':
+          useTaskStore().applyToolPermission(
+            envelope.data as ToolPermissionEventData
+          )
           break
         case 'tts_request':
           // TODO(P1)：tts_request 由 Voice 页/播报模块通过 on('tts_request') 订阅并播放语音；

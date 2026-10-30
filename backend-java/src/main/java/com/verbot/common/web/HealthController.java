@@ -14,7 +14,7 @@ import java.util.Map;
  * 健康检查接口。
  *
  * <p>用途：供 {@code scripts/dev.ps1} 端口检查与联调自检使用
- * （{@code README.md} 验证清单要求访问 {@code http://localhost:8080/health}）。</p>
+ * （{@code README.md} 验证清单要求访问 {@code http://localhost:8082/health}）。</p>
  *
  * <p>依据契约：{@code doc/架构决策记录.md §三 服务拓扑}；{@code README.md} 验证清单。</p>
  *
@@ -28,7 +28,7 @@ public class HealthController {
     private final String serverPort;
 
     public HealthController(@Value("${spring.application.name:verbot-backend}") String applicationName,
-                            @Value("${server.port:8080}") String serverPort) {
+                            @Value("${server.port:8082}") String serverPort) {
         this.applicationName = applicationName;
         this.serverPort = serverPort;
     }

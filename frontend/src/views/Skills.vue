@@ -2,30 +2,39 @@
 /**
  * 本文件用途：技能中心（内置 Skill 目录 + 参数说明 + 「用这个技能建任务」）。
  * 依据契约：scaffold_spec.md 第 9 节 Skills + contracts/openapi/java-api.yaml 第六节 skill（只读）
+ * 形态：列表型（52 标题区 + 48 筛选条 + max 1080 内容区 + 56 分页）
  *
- * 布局决定（2026-10-20 第二期 F）：
- *   原来是「左侧列表 + 右侧 el-descriptions/el-table」，参数表占了大半屏却没有层级。
- *   改成「能力卡网格 + 右侧详情抽屉」：卡上先给足扫读信息（编码/名称/说明/阶段/状态），
- *   点开才看参数，并且能一键把这个技能带进任务。
+ * 字段现实：SkillListItem 只有 id / skill_code / name / description / phase / is_active。
+ *   契约里没有「风险等级」，所以本页不按 skill_code 前缀猜高危，也不硬编码高危名单；
+ *   唯一可见的安全信号就是 is_active（是否已启用、能被任务调用），本页把它做成表格里的显式列。
  *
  * 真实性约束：Skill 目录只读，不提供任何写操作；阶段禁用如实标注。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSkill, type SkillDetail, type SkillListItem } from '@/api/agent'
 import { useAgentStore } from '@/stores/agent'
 import { useUiStore } from '@/stores/ui'
+import PageHeader from '@/components/pages/PageHeader.vue'
+import FilterBar from '@/components/pages/FilterBar.vue'
+import DataTable from '@/components/pages/DataTable.vue'
 
 const router = useRouter()
 const agent_store = useAgentStore()
 const ui = useUiStore()
 
+const loading = ref(false)
 const selected = ref<SkillDetail | null>(null)
 const detail_loading = ref(false)
 const drawer_open = ref(false)
 
 /** 阶段筛选（'' = 全部） */
 const phase_filter = ref('')
+/** 本地关键词（技能代码 / 名称 / 说明） */
+const keyword = ref('')
+/** 本地分页（/api/v1/skills 返回数组，不分页；这里只切真实数组，不造数据） */
+const page = ref(1)
+const PAGE_SIZE = 20
 
 const skills = computed(() => agent_store.skills)
 
@@ -35,15 +44,50 @@ const phases = computed(() => {
   return [...set].sort()
 })
 
-const filtered = computed(() =>
-  phase_filter.value ? skills.value.filter((s) => s.phase === phase_filter.value) : skills.value
-)
+const phase_counts = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {}
+  for (const s of skills.value) map[s.phase] = (map[s.phase] ?? 0) + 1
+  return map
+})
+
+const filtered = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return skills.value.filter((s) => {
+    if (phase_filter.value && s.phase !== phase_filter.value) return false
+    if (!kw) return true
+    return [s.skill_code, s.name, s.description].some((t) =>
+      String(t ?? '').toLowerCase().includes(kw)
+    )
+  })
+})
+
+const paged = computed(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return filtered.value.slice(start, start + PAGE_SIZE)
+})
 
 const active_count = computed(() => skills.value.filter((s) => s.is_active).length)
 
-onMounted(async () => {
-  await agent_store.fetchSkills().catch(() => undefined)
+watch([phase_filter, keyword], () => {
+  page.value = 1
 })
+
+onMounted(async () => {
+  loading.value = true
+  try {
+    await agent_store.fetchSkills()
+  } catch {
+    // request 层已弹出可见错误提示，此处保持页面可重试
+  } finally {
+    loading.value = false
+  }
+})
+
+function reset_filters(): void {
+  phase_filter.value = ''
+  keyword.value = ''
+  page.value = 1
+}
 
 async function open_detail(skill: SkillListItem): Promise<void> {
   drawer_open.value = true
@@ -82,78 +126,117 @@ function use_in_task(): void {
 function phase_tone(phase: string): string {
   return phase === 'P0' || phase === 'P1' ? 'is-open' : 'is-later'
 }
+
+function phase_hint(phase: string): string {
+  return phase_tone(phase) === 'is-open' ? '当前阶段已开放' : '当前阶段未开放，调用会被拒绝'
+}
 </script>
 
 <template>
-  <div class="verbot-page skills">
-    <div class="verbot-page__header">
-      <div>
-        <h2 class="verbot-page__title">技能</h2>
-        <p class="verbot-page__subtitle">
-          共 {{ skills.length }} 个 · 启用 {{ active_count }} 个 · 内置目录只读
-        </p>
-      </div>
-      <div class="verbot-page__actions">
-        <div class="skills__phases">
-          <button
-            type="button"
-            class="skills__phase"
-            :class="{ on: phase_filter === '' }"
-            @click="phase_filter = ''"
-          >
-            全部 <span class="mono">{{ skills.length }}</span>
-          </button>
-          <button
-            v-for="p in phases"
-            :key="p"
-            type="button"
-            class="skills__phase"
-            :class="{ on: phase_filter === p }"
-            @click="phase_filter = p"
-          >
-            {{ p }}
-            <span class="mono">{{ skills.filter((s) => s.phase === p).length }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
+  <div class="verbot-page lp">
+    <PageHeader
+      title="技能"
+      :desc="`共 ${skills.length} 个 · 启用 ${active_count} 个 · 内置目录只读，调用阶段受 phase 限制`"
+    />
 
-    <!-- 能力卡网格 -->
-    <div v-if="filtered.length" class="skills__grid">
-      <button
-        v-for="skill in filtered"
-        :key="skill.id"
-        type="button"
-        class="scard"
-        :class="{ 'is-open': drawer_open && selected?.id === skill.id }"
-        @click="open_detail(skill)"
+    <FilterBar>
+      <el-radio-group v-model="phase_filter" class="lp__seg">
+        <el-radio-button label="">全部 {{ skills.length }}</el-radio-button>
+        <el-radio-button v-for="p in phases" :key="p" :label="p">
+          {{ p }} {{ phase_counts[p] ?? 0 }}
+        </el-radio-button>
+      </el-radio-group>
+
+      <el-input
+        v-model="keyword"
+        class="lp__search"
+        placeholder="搜索技能代码 / 名称 / 说明"
+        clearable
+      />
+      <el-button @click="reset_filters">重置</el-button>
+
+      <template #end>
+        <span class="lp__count num">{{ filtered.length }} 项</span>
+      </template>
+    </FilterBar>
+
+    <div class="lp__content">
+      <DataTable
+        :loading="loading"
+        :empty="!loading && !filtered.length"
+        :empty-title="skills.length ? '没有匹配的技能' : '没有读到 Skill 目录'"
+        :empty-desc="
+          skills.length ? '换个阶段或关键词再试' : '请确认后端 :8082 已启动且已登录'
+        "
+        empty-action="清除筛选"
+        :on-empty-action="reset_filters"
       >
-        <div class="scard__top">
-          <span class="scard__code mono">{{ skill.skill_code }}</span>
-          <span class="scard__state" :class="{ on: skill.is_active }">
-            {{ skill.is_active ? '启用' : '未启用' }}
-          </span>
-        </div>
-        <div class="scard__name">{{ skill.name }}</div>
-        <p class="scard__desc">{{ skill.description || '—' }}</p>
-        <div class="scard__foot">
-          <span class="scard__phase mono" :class="phase_tone(skill.phase)">{{ skill.phase }}</span>
-          <span class="scard__hint mono">查看参数 →</span>
-        </div>
-      </button>
-    </div>
-    <div v-else class="skills__empty">
-      <span class="skills__empty-mark" aria-hidden="true">◇</span>
-      <p>暂无 Skill 数据</p>
-      <span class="mono">请确认后端 :8080 与登录状态</span>
+        <el-table :data="paged" row-key="id">
+          <el-table-column label="技能代码" width="180">
+            <template #default="{ row }">
+              <span class="sk-code">{{ row.skill_code }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="名称" width="180">
+            <template #default="{ row }">
+              <span class="sk-name">{{ row.name }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="说明" min-width="320">
+            <template #default="{ row }">
+              <span class="sk-desc" :title="row.description">{{ row.description || '—' }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="阶段" width="92">
+            <template #default="{ row }">
+              <span class="sk-phase" :class="phase_tone(row.phase)" :title="phase_hint(row.phase)">
+                {{ row.phase }}
+              </span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="启用态" width="110">
+            <template #default="{ row }">
+              <span
+                class="sk-state"
+                :class="{ 'is-on': row.is_active }"
+                :title="row.is_active ? '已启用，可被任务调用' : '未启用，任务无法调用'"
+              >
+                <i class="sk-state__dot" aria-hidden="true" />
+                {{ row.is_active ? '已启用' : '未启用' }}
+              </span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="92" align="right">
+            <template #default="{ row }">
+              <button type="button" class="act" @click="open_detail(row as SkillListItem)">
+                看参数
+              </button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </DataTable>
     </div>
 
-    <!-- 详情抽屉 -->
+    <div v-if="filtered.length > PAGE_SIZE" class="lp__pager">
+      <el-pagination
+        v-model:current-page="page"
+        :page-size="PAGE_SIZE"
+        :total="filtered.length"
+        layout="total, prev, pager, next"
+      />
+    </div>
+
+    <!-- 详情抽屉：只读 + 一键带进任务 -->
     <Teleport to="body">
       <Transition name="drawer">
         <aside v-if="drawer_open && selected" class="sdrawer">
           <header class="sdrawer__bar">
-            <span class="sdrawer__label mono">技能详情</span>
+            <span class="sdrawer__label">技能详情</span>
             <button type="button" class="sdrawer__close" aria-label="关闭" @click="close_drawer">
               ×
             </button>
@@ -161,29 +244,36 @@ function phase_tone(phase: string): string {
 
           <div v-loading="detail_loading" class="sdrawer__scroll">
             <div class="sdrawer__head">
-              <span class="sdrawer__code mono">{{ selected.skill_code }}</span>
+              <span class="sdrawer__code">{{ selected.skill_code }}</span>
               <h3 class="sdrawer__name">{{ selected.name }}</h3>
               <p class="sdrawer__desc">{{ selected.description || '—' }}</p>
             </div>
 
             <div class="sdrawer__fields">
-              <div><span>阶段</span><b class="mono">{{ selected.phase }}</b></div>
-              <div><span>状态</span><b class="mono">{{ selected.is_active ? '启用' : '未启用' }}</b></div>
-              <div><span>参数</span><b class="mono">{{ parameter_entries.length }}</b></div>
+              <div>
+                <span>阶段</span><b class="num">{{ selected.phase }}</b>
+              </div>
+              <div>
+                <span>启用态</span>
+                <b class="num">{{ selected.is_active ? '已启用' : '未启用' }}</b>
+              </div>
+              <div>
+                <span>参数</span><b class="num">{{ parameter_entries.length }}</b>
+              </div>
             </div>
 
             <div class="sdrawer__section">
               <div class="sdrawer__section-head">
                 <span>参数定义</span>
-                <span class="mono">{{ parameter_entries.length }} 项</span>
+                <span class="num">{{ parameter_entries.length }} 项</span>
               </div>
               <div v-if="parameter_entries.length">
                 <div v-for="[name, type] in parameter_entries" :key="name" class="params__row">
-                  <span class="params__name mono">{{ name }}</span>
-                  <span class="params__type mono">{{ type }}</span>
+                  <span class="params__name">{{ name }}</span>
+                  <span class="params__type">{{ type }}</span>
                 </div>
               </div>
-              <div v-else class="params__empty mono">该技能无参数</div>
+              <div v-else class="params__empty">该技能无参数</div>
             </div>
 
             <p class="sdrawer__note">
@@ -203,366 +293,347 @@ function phase_tone(phase: string): string {
 </template>
 
 <style scoped>
-/* 阶段筛选 chips */
-.skills__phases {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-.skills__phase {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  transition:
-    border-color var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
-}
-.skills__phase span {
-  font-size: var(--fs-nano);
-  color: var(--text-4);
-}
-.skills__phase:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-.skills__phase.on {
-  border-color: var(--border-accent);
-  background: var(--accent-tint);
-  color: var(--accent-text);
-}
-.skills__phase.on span {
-  color: var(--accent);
+/* ---------- 列表型骨架 ---------- */
+.lp {
+  padding: 0;
+  gap: 0;
 }
 
-/* 能力卡网格 */
-.skills__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
-  gap: var(--sp-3);
-  align-content: start;
+.lp__content {
+  flex: 1;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px;
+  min-height: 200px;
 }
 
-.scard {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  text-align: left;
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    box-shadow var(--dur-mid) var(--ease-out),
-    /* 卡片是"确认打开"的落点：欠阻尼微回弹，和拖拽的过阻尼相反 */
-    transform 160ms var(--ease-spring);
-}
-.scard:hover {
-  background: var(--surface-hover);
-  box-shadow: var(--shadow-card-hover);
-  transform: translateY(-2px);
-}
-.scard:active {
-  transform: translateY(1px);
-}
-.scard.is-open {
-  background: var(--accent-tint);
-  box-shadow:
-    var(--shadow-card-hover),
-    0 0 0 1px var(--border-accent);
-}
-
-.scard__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-}
-.scard__code {
-  font-size: var(--fs-micro);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent-text);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.scard__state {
+.lp__pager {
   flex: none;
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-cond);
-  /* 「启用 / 未启用」是中文状态词，不是记号 —— 从 nano 提到最小可读档 */
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
-}
-.scard__state.on {
-  border-color: color-mix(in srgb, var(--st-running) 46%, transparent);
-  color: var(--st-running);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 1080px;
+  min-height: 56px;
+  margin: 0 auto;
+  padding: 0 24px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 
-.scard__name {
-  font-size: var(--fs-md);
-  font-weight: var(--fw-semibold);
-  color: var(--text);
+.lp__pager :deep(.el-pagination .el-pager li),
+.lp__pager :deep(.el-pagination .btn-prev),
+.lp__pager :deep(.el-pagination .btn-next) {
+  min-width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md, 8px);
 }
-.scard__desc {
-  margin: 0;
+
+.lp__pager :deep(.el-pagination .el-pager li.is-active) {
+  background: var(--accent, #ececec);
+  border-color: transparent;
+  color: var(--accent-contrast, #0d0d0d);
+}
+
+/* ---------- 筛选条 ---------- */
+.lp__seg :deep(.el-radio-button__inner) {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.lp__search {
+  width: 240px;
+}
+
+.lp__count {
+  font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  line-height: var(--lh-base);
-  color: var(--text-3);
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 表格单元 ---------- */
+.sk-code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
+}
+
+.sk-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text, #ececec);
+}
+
+.sk-desc {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  min-height: 40px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
 }
-.scard__foot {
-  display: flex;
+
+.sk-phase {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  margin-top: 2px;
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--border);
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-sm, 6px);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
-.scard__phase {
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-nano);
-  letter-spacing: 0.08em;
-  color: var(--text-3);
-}
-.scard__phase.is-open {
+
+.sk-phase.is-open {
   border-color: color-mix(in srgb, var(--st-done) 44%, transparent);
   color: var(--st-done);
 }
-.scard__phase.is-later {
+
+.sk-phase.is-later {
   border-style: dashed;
-  color: var(--text-4);
-}
-.scard__hint {
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
-  opacity: 0;
-  transition: opacity var(--dur-mid) var(--ease-out);
-}
-.scard:hover .scard__hint {
-  opacity: 1;
+  color: var(--text-4, #7a7a7a);
 }
 
-/* 空态 */
-.skills__empty {
-  display: flex;
-  flex-direction: column;
+/* is_active：契约里唯一的安全信号，做成表格里显式可见的一列 */
+.sk-state {
+  display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-16) var(--sp-4);
-}
-.skills__empty-mark {
-  font-size: var(--fs-xl);
-  color: var(--text-4);
-}
-.skills__empty p {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: var(--fw-semibold);
-  color: var(--text-2);
-}
-.skills__empty span:last-child {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
 
-/* 详情抽屉 */
+.sk-state__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--text-4, #7a7a7a);
+}
+
+.sk-state.is-on {
+  color: var(--st-running);
+}
+
+.sk-state.is-on .sk-state__dot {
+  background: var(--st-running);
+}
+
+.act {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+  transition:
+    background var(--dur-fast, 110ms) var(--ease-out, ease),
+    color var(--dur-fast, 110ms) var(--ease-out, ease),
+    border-color var(--dur-fast, 110ms) var(--ease-out, ease);
+}
+
+.act:hover {
+  background: var(--surface-3, #303030);
+  border-color: var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+
+/* ---------- 详情抽屉 ---------- */
 .sdrawer {
   position: fixed;
-  top: 54px;
+  top: var(--topbar-h, 52px);
   right: 0;
-  bottom: 26px;
+  bottom: 0;
   z-index: 700;
   width: 400px;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-lg);
+  background: var(--surface, #262626);
+  border-left: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
+
 .sdrawer__bar {
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--sp-2) var(--sp-3);
-  border-bottom: 1px solid var(--border-strong);
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
+
 .sdrawer__label {
-  font-family: var(--font-cond);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
 }
+
 .sdrawer__close {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
-  color: var(--text-3);
-  font-size: var(--fs-md);
+  border-radius: var(--radius-md, 8px);
+  font-size: 16px;
   line-height: 1;
+  color: var(--text-3, #9b9b9b);
 }
+
 .sdrawer__close:hover {
-  background: var(--surface-2);
-  color: var(--text);
+  background: var(--surface-hover, #2f2f2f);
+  color: var(--text, #ececec);
 }
 
 .sdrawer__scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-4);
+  padding: 16px;
 }
 
 .sdrawer__head {
-  padding-bottom: var(--sp-3);
-  border-bottom: 1px solid var(--border);
-}
-.sdrawer__code {
-  font-size: var(--fs-micro);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--accent-text);
-}
-.sdrawer__name {
-  margin: var(--sp-1) 0 0;
-  font-family: var(--font-latin);
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-semibold);
-  color: var(--text);
-}
-.sdrawer__desc {
-  margin: var(--sp-2) 0 0;
-  font-size: var(--fs-sm);
-  line-height: var(--lh-base);
-  color: var(--text-2);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 
-/* 字段栏：1px 网格 */
+.sdrawer__code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.sdrawer__name {
+  margin: 6px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text, #ececec);
+}
+
+.sdrawer__desc {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2, #b4b4b4);
+}
+
 .sdrawer__fields {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
-  background: var(--border);
-  margin: var(--sp-3) 0;
-  border: 1px solid var(--border);
+  margin: 12px 0;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  overflow: hidden;
+  background: var(--border, rgba(255, 255, 255, 0.1));
 }
+
 .sdrawer__fields div {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
-  padding: var(--sp-2);
-  background: var(--surface);
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--surface, #262626);
 }
+
 .sdrawer__fields span {
-  font-family: var(--font-cond);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-3);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
+
 .sdrawer__fields b {
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text, #ececec);
 }
 
 .sdrawer__section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: var(--sp-2);
-  font-family: var(--font-cond);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-3);
+  padding-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
 }
+
 .sdrawer__section-head span:last-child {
   font-family: var(--font-mono);
-  letter-spacing: 0;
-  color: var(--text-4);
+  color: var(--text-4, #7a7a7a);
 }
 
 .params__row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--sp-3);
-  padding: var(--sp-2) 0;
-  border-top: 1px solid var(--border);
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
+
 .params__name {
-  font-size: var(--fs-xs);
-  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text, #ececec);
 }
+
 .params__type {
-  font-size: var(--fs-micro);
-  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
+
 .params__empty {
-  padding: var(--sp-3) 0;
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-xs);
-  color: var(--text-4);
+  padding: 12px 0;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  font-size: 13px;
+  color: var(--text-4, #7a7a7a);
 }
 
 .sdrawer__note {
-  margin: var(--sp-4) 0 0;
-  padding: var(--sp-2) var(--sp-3);
+  margin: 16px 0 0;
+  padding: 8px 12px;
   border-left: 2px solid var(--st-waiting);
+  border-radius: 0 var(--radius-sm, 6px) var(--radius-sm, 6px) 0;
   background: var(--st-waiting-tint);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-base);
-  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2, #b4b4b4);
 }
 
 .sdrawer__foot {
   flex: none;
-  padding: var(--sp-3) var(--sp-4);
-  border-top: 1px solid var(--border);
-  background: var(--surface-2);
-}
-.sdrawer__use {
-  width: 100%;
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-sm);
+  padding: 12px 16px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 
-/* 抽屉滑入（与任务抽屉同一套过渡） */
+.sdrawer__use {
+  width: 100%;
+  height: 36px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+}
+
 .drawer-enter-active,
 .drawer-leave-active {
   transition:
-    transform 220ms var(--ease-out),
-    opacity 220ms var(--ease-out);
+    transform 200ms var(--ease-out, ease),
+    opacity 200ms var(--ease-out, ease);
 }
+
 .drawer-enter-from,
 .drawer-leave-to {
-  transform: translateX(26px);
+  transform: translateX(24px);
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act,
+  .drawer-enter-active,
+  .drawer-leave-active {
+    transition: none;
+  }
 }
 </style>

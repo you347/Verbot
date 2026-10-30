@@ -91,6 +91,10 @@ class CallbackServiceImplTest {
     @Mock
     private JdbcTemplate jdbcTemplate;
 
+    /** 产出原文快照（落盘），单测中不写磁盘。 */
+    @Mock
+    private com.verbot.output.service.OutputSnapshotStore outputSnapshotStore;
+
     private CallbackServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -110,7 +114,7 @@ class CallbackServiceImplTest {
         service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
                 agentMessageMapper, workReportMapper, llmUsageMapper, objectMapper,
-                jdbcTemplate);
+                jdbcTemplate, outputSnapshotStore);
     }
 
     private Task existingTask() {
@@ -294,15 +298,22 @@ class CallbackServiceImplTest {
     // ---------------------- 6. callbackMemory ----------------------
 
     @Test
-    @DisplayName("全局记忆：插入 global_memories，source 固定 ai_extracted")
+    @DisplayName("全局记忆：插入 global_memories，source 固定 ai_extracted，并回传自增 id")
     void memory_insertsWithAiExtracted() {
         CallbackMemoryRequest request = new CallbackMemoryRequest();
         request.setUserId(1L);
         request.setCategory("preference");
         request.setContent("喜欢深色主题");
+        // 模拟 MyBatis-Plus IdType.AUTO 的 insert 行为：把自增主键回填到实体上。
+        when(globalMemoryMapper.insert(any(GlobalMemory.class))).thenAnswer(invocation -> {
+            GlobalMemory entity = invocation.getArgument(0);
+            entity.setId(88L);
+            return 1;
+        });
 
-        service.callbackMemory(request);
+        Long memoryId = service.callbackMemory(request);
 
+        assertEquals(88L, memoryId);
         ArgumentCaptor<GlobalMemory> captor = ArgumentCaptor.forClass(GlobalMemory.class);
         verify(globalMemoryMapper).insert(captor.capture());
         assertEquals(1L, captor.getValue().getUserId());

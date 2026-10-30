@@ -306,12 +306,13 @@ defineExpose({ refresh: load_structure })
     />
 
     <!-- 空态：紧凑一行（原来 el-empty 占 ~300px，浪费大量纵向空间） -->
-    <div v-else-if="groups.length === 0 && !loading" class="multi-agent__empty">
-      <span class="multi-agent__empty-icon" aria-hidden="true">⌘</span>
-      <span class="multi-agent__empty-text">
-        暂无并发子任务 · 在「任务」列表点<b>拆解</b>即可让多个 Agent 并行
-      </span>
-    </div>
+    <EmptyState
+      v-else-if="groups.length === 0 && !loading"
+      size="sm"
+      mark="⌘"
+      title="暂无并发子任务"
+      desc="在「任务」列表点「拆解」即可让多个 Agent 并行"
+    />
 
     <!-- 分组：一个父任务一块，块内每个 worker 一行 -->
     <div v-else class="multi-agent__groups">
@@ -416,6 +417,12 @@ defineExpose({ refresh: load_structure })
   border-radius: var(--radius-md);
 }
 
+/* 组内表格走全局 .verbot-page .el-table 的 radius-lg(12)，大于组外壳 md(8)——内外反转。
+   组 padding 12 下公式允许的内圆角 ≤ 0，取 xs(4) 保住「外 > 内」的层级。 */
+.multi-agent__workers {
+  border-radius: var(--radius-xs);
+}
+
 .multi-agent__parent {
   display: flex;
   flex-direction: column;
@@ -465,25 +472,12 @@ defineExpose({ refresh: load_structure })
   color: var(--text-3);
 }
 
-/* 紧凑空态：一行高度，把纵向空间还给任务列表 */
-.multi-agent__empty {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-lg);
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-tight);
+/* 静态容器：抵消全局 .verbot-card 的投影与 hover 抬升 */
+.multi-agent {
+  box-shadow: none;
 }
-.multi-agent__empty-icon {
-  flex: 0 0 auto;
-  font-size: var(--fs-md);
-  color: var(--text-4);
-}
-.multi-agent__empty-text b {
-  color: var(--accent-text);
-  font-weight: var(--fw-semibold);
+.multi-agent:hover {
+  box-shadow: none;
+  transform: none;
 }
 </style>

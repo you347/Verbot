@@ -322,6 +322,7 @@ class JavaCallbackClient:
         retry_count: Optional[int] = None,
         started_at: Optional[str] = None,
         completed_at: Optional[str] = None,
+        budget_exceeded: Optional[bool] = None,
     ) -> dict[str, Any]:
         """回调任务状态 → tasks（文档第十五节表 24）。
 
@@ -335,6 +336,7 @@ class JavaCallbackClient:
             retry_count=retry_count,
             started_at=started_at,
             completed_at=completed_at,
+            budget_exceeded=budget_exceeded,
         )
         return await self._request(
             "PUT",

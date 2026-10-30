@@ -6,6 +6,7 @@ import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
 import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
 import com.verbot.memory.dto.response.GlobalMemoryItem;
 import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.dto.response.MemorySemanticSearchData;
 
 /**
  * 记忆服务接口。
@@ -37,4 +38,14 @@ public interface MemoryService {
 
     /** 软删除指定 Agent 的私有记忆。 */
     MemoryDeleteData deleteAgentPrivate(long agentId, long memoryId);
+
+    /**
+     * 语义检索记忆（P3 / T38）：Java 转发 Python ChromaDB 检索，再按 memory_id 回查本库。
+     *
+     * @param query 自然语言查询文本（非空）
+     * @param scope global / agent
+     * @param agentId scope=agent 时必填
+     * @param topK 返回条数（1-20）
+     */
+    MemorySemanticSearchData semanticSearch(String query, String scope, Long agentId, int topK);
 }

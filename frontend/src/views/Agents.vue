@@ -1,13 +1,15 @@
 <script setup lang="ts">
 /**
- * 本文件用途：智能体管理（设计稿第 2 页）：Agent 卡片网格 + 统计行 + 内置 Skill。
+ * 本文件用途：智能体管理（卡片墙 + 统计行 + 内置 Skill + 新建/详情弹窗）。
  * 依据契约：
  *   - scaffold_spec.md 第 9 节 Agents
  *   - contracts/openapi/java-api.yaml 第五节 agent / 第六节 skill（只读）
- * 主要责任：
- *   1. 「我的智能体」页头（数量 + 运行中数量）与创建入口；
- *   2. 以卡片网格展示 Agent（状态徽章 / 当前任务 / API 掩码 / Skill 数 / 记忆）；
- *   3. 统计行与内置 Skill 目录（数据一律取自真实接口）。
+ * 形态：列表型（52 标题区 + 48 筛选条 + max 1080 内容区 + 56 分页）
+ *
+ * 字段现实（2026-10-28）：
+ *   AgentListItem 只有 id / name / role_description / status / last_run_at / is_deleted /
+ *   memory_enabled / created_at —— **没有「技能数」**。因此本页不再为了技能数逐条调详情接口，
+ *   卡片只展示列表项真实字段 + WebSocket 实时快照。
  * 数据真实性铁律：能取到的用真实值，无后端来源的指标显示「—」并给出解释，绝不本地造数。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -17,13 +19,13 @@ import EmptyState from '@/components/EmptyState.vue'
 import Skeleton from '@/components/Skeleton.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
+import PageHeader from '@/components/pages/PageHeader.vue'
+import FilterBar from '@/components/pages/FilterBar.vue'
 import { useAgentStore } from '@/stores/agent'
 import { listApiKeys, type ApiKey } from '@/api/auth'
 import {
   draftAgent,
-  getAgent,
   type AgentCreateRequest,
-  type AgentDetail,
   type AgentDraftData,
   type AgentDraftDefinition,
   type AgentRealtimeStatus
@@ -35,15 +37,23 @@ const route = useRoute()
 const router = useRouter()
 const agent_store = useAgentStore()
 
-/** API Key 列表（真实拉取，用于把详情 api_key_id 映射为真实掩码，并供创建表单下拉） */
+/** API Key 列表（真实拉取，供创建表单下拉） */
 const api_keys = ref<ApiKey[]>([])
-/** Agent 详情缓存：agent_id -> 详情（用于 Skill 数量与 api_key_id） */
-const details = ref<Record<number, AgentDetail | undefined>>({})
 /** 列表加载失败信息（页内可见，不静默吞掉） */
 const agents_error = ref('')
 /** 内置 Skill 加载态与失败信息（页内可见） */
 const skills_loading = ref(false)
 const skills_error = ref('')
+
+/** 筛选 / 排序（全部基于真实字段，不引入不存在的度量） */
+const keyword = ref('')
+const memory_filter = ref<'all' | 'on' | 'off'>('all')
+const sort_by = ref<'recent' | 'name'>('recent')
+
+/** 本地分页（Agent 列表接口不分页；只切真实数组，不造数据） */
+const page = ref(1)
+const PAGE_SIZE = 20
+
 /**
  * 统计指标（仅保留有真实后端来源的项，其余为 null → 展示「—」）：
  *   - tasks：GET /api/v1/tasks 的 total（累计执行任务）；
@@ -61,17 +71,11 @@ const editing_id = ref<number | null>(null)
 const submitting = ref(false)
 
 /* --- 自然语言生成草稿（M1-B，仅新建时使用） --- */
-/** 自然语言描述输入 */
 const draft_description = ref('')
-/** 草稿生成中 */
 const drafting = ref(false)
-/** 草稿结果（含 fallback 标记） */
 const draft_result = ref<AgentDraftData | null>(null)
-/** 草稿生成失败信息（页内可见，不静默） */
 const draft_error = ref('')
-/** 能力契约 JSON 文本（来自草稿 io_schema，可编辑/清空） */
 const capability_contract_text = ref('')
-/** 通信权限 JSON 文本（来自草稿 comm_permissions，可编辑/清空） */
 const comm_permissions_text = ref('')
 
 /** 工作区目录树选择器显隐 */
@@ -103,21 +107,6 @@ const running_count = computed(
     ).length
 )
 
-/** API Key 掩码映射：agent_id -> key_mask（由详情 api_key_id 关联真实 Key 列表） */
-const mask_map = computed<Record<number, string>>(() => {
-  const key_mask_by_id: Record<number, string> = {}
-  for (const key of api_keys.value) {
-    key_mask_by_id[key.id] = key.key_mask
-  }
-  const map: Record<number, string> = {}
-  for (const detail of Object.values(details.value)) {
-    if (!detail) continue
-    const mask = key_mask_by_id[detail.api_key_id]
-    if (mask) map[detail.id] = mask
-  }
-  return map
-})
-
 /** 统计卡定义：有真实来源给真实值，无来源显「—」并解释 */
 interface StatItem {
   label: string
@@ -147,6 +136,34 @@ const stat_items = computed<StatItem[]>(() => [
   }
 ])
 
+/** 过滤 + 排序（只用列表项真实字段） */
+const filtered_agents = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  const rows = agent_store.agents.filter((agent) => {
+    if (memory_filter.value === 'on' && !agent.memory_enabled) return false
+    if (memory_filter.value === 'off' && agent.memory_enabled) return false
+    if (!kw) return true
+    return [agent.name, agent.role_description].some((t) =>
+      String(t ?? '').toLowerCase().includes(kw)
+    )
+  })
+  return [...rows].sort((a, b) => {
+    if (sort_by.value === 'name') return a.name.localeCompare(b.name, 'zh-Hans-CN')
+    const at = a.last_run_at ? Date.parse(a.last_run_at) : 0
+    const bt = b.last_run_at ? Date.parse(b.last_run_at) : 0
+    return bt - at
+  })
+})
+
+const paged_agents = computed(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return filtered_agents.value.slice(start, start + PAGE_SIZE)
+})
+
+watch([keyword, memory_filter, sort_by], () => {
+  page.value = 1
+})
+
 /** 创建表单：API Key 下拉选项 */
 const api_key_options = computed(() =>
   api_keys.value.map((key) => ({ label: `${key.alias}（${key.key_mask}）`, value: key.id }))
@@ -171,26 +188,14 @@ onMounted(async () => {
   }
 })
 
-/** 加载 Agent 列表；成功后补齐各 Agent 详情；失败时页内可见并支持重试 */
+/** 加载 Agent 列表；失败时页内可见并支持重试 */
 async function load_agents(): Promise<void> {
   agents_error.value = ''
   try {
     await agent_store.fetchAgents()
-    await load_details()
   } catch (error) {
     agents_error.value = error instanceof Error ? error.message : '加载 Agent 列表失败'
   }
-}
-
-/** 并行补齐尚未缓存的 Agent 详情（用于 Skill 数量与 api_key_id → 掩码映射） */
-async function load_details(): Promise<void> {
-  const pending = agent_store.agents.filter((agent) => !details.value[agent.id])
-  await Promise.allSettled(
-    pending.map(async (agent) => {
-      const detail = await getAgent(agent.id)
-      details.value = { ...details.value, [agent.id]: detail }
-    })
-  )
 }
 
 /** 加载内置 Skill 目录（真实接口） */
@@ -206,12 +211,12 @@ async function load_skills(): Promise<void> {
   }
 }
 
-/** 加载 API Key 列表（用于掩码映射；未登录或后端未就绪时保持空） */
+/** 加载 API Key 列表（供创建表单） */
 async function load_api_keys(): Promise<void> {
   try {
     api_keys.value = await listApiKeys()
   } catch {
-    // 保持空列表，掩码相关展示回退为「—」
+    // 保持空列表，下拉为空
   }
 }
 
@@ -245,6 +250,13 @@ watch(
     if (value) void open_detail(Number(value))
   }
 )
+
+function reset_filters(): void {
+  keyword.value = ''
+  memory_filter.value = 'all'
+  sort_by.value = 'recent'
+  page.value = 1
+}
 
 function reset_form(): void {
   form.name = ''
@@ -283,14 +295,13 @@ function handle_template(): void {
   ElMessage.info('模板创建需后端模板接口，当前版本未提供；请使用「+ 创建 Agent」。')
 }
 
-/** 打开详情 / 编辑（复用既有详情路由约定） */
+/** 打开详情 / 编辑（复用既有详情路由约定；深链 /agents/:id 也走这里） */
 async function open_detail(agent_id: number): Promise<void> {
   editing_id.value = agent_id
   try {
     await agent_store.fetchAgentDetail(agent_id)
     const detail = agent_store.current_agent
     if (!detail) return
-    details.value = { ...details.value, [agent_id]: detail }
     form.name = detail.name
     form.role_description = detail.role_description
     form.system_prompt = detail.system_prompt
@@ -421,7 +432,6 @@ async function handle_submit(): Promise<void> {
       ElMessage.success('Agent 已更新（运行中需重启生效）')
     }
     dialog_visible.value = false
-    await load_details()
   } catch {
     // 统一错误提示
   } finally {
@@ -446,69 +456,99 @@ async function handle_remove(): Promise<void> {
 </script>
 
 <template>
-  <div class="verbot-page agents-page">
-    <div class="verbot-page__header">
-      <div>
-        <h2 class="verbot-page__title">我的智能体</h2>
-        <p class="verbot-page__subtitle">
-          {{ agent_store.agents.length }} 个 Agent · {{ running_count }} 运行中
-        </p>
-      </div>
-      <div class="verbot-page__actions">
-        <button class="btn btn-primary" type="button" @click="open_create">+ 创建 Agent</button>
-        <button class="btn btn-ghost" type="button" @click="handle_template">从模板创建</button>
-      </div>
-    </div>
-
-    <el-alert
-      v-if="agents_error"
-      type="error"
-      :closable="false"
-      :title="`加载智能体失败：${agents_error}`"
+  <div class="verbot-page lp">
+    <PageHeader
+      title="我的智能体"
+      :desc="`${agent_store.agents.length} 个 Agent · ${running_count} 运行中 · 点击卡片进入详情与配置`"
     >
-      <button class="btn btn-ghost btn-sm" type="button" @click="load_agents">重试</button>
-    </el-alert>
+      <button class="btn btn-primary pg-btn" type="button" @click="open_create">
+        + 创建 Agent
+      </button>
+      <button class="btn btn-ghost pg-btn" type="button" @click="handle_template">
+        从模板创建
+      </button>
+    </PageHeader>
 
-    <!-- 智能体卡片网格 -->
-    <div class="agents-page__grid-wrap">
+    <FilterBar>
+      <el-radio-group v-model="memory_filter" class="lp__seg">
+        <el-radio-button label="all">全部</el-radio-button>
+        <el-radio-button label="on">记忆开启</el-radio-button>
+        <el-radio-button label="off">记忆关闭</el-radio-button>
+      </el-radio-group>
+
+      <el-input
+        v-model="keyword"
+        class="lp__search"
+        placeholder="搜索名称 / 职能描述"
+        clearable
+      />
+
+      <el-select v-model="sort_by" class="lp__select lp__select--sm">
+        <el-option label="最近运行优先" value="recent" />
+        <el-option label="按名称排序" value="name" />
+      </el-select>
+
+      <el-button @click="reset_filters">重置</el-button>
+
+      <template #end>
+        <span class="lp__count num">{{ filtered_agents.length }} 个</span>
+      </template>
+    </FilterBar>
+
+    <div class="lp__content">
+      <el-alert
+        v-if="agents_error"
+        type="error"
+        :closable="false"
+        :title="`加载智能体失败：${agents_error}`"
+        class="ag__alert"
+      >
+        <button class="btn btn-ghost btn-sm" type="button" @click="load_agents">重试</button>
+      </el-alert>
+
+      <!-- 智能体卡片墙 -->
       <Skeleton v-if="agent_store.loading" type="cards" :rows="4" />
       <EmptyState
         v-else-if="!agent_store.agents.length && !agents_error"
         mark="○"
         title="暂无 Agent"
-        desc="点击上方「+ 创建 Agent」开始配置"
+        desc="点击右上角「+ 创建 Agent」开始配置"
         action-label="创建 Agent"
         :on-action="() => open_create()"
       />
-      <div v-else-if="agent_store.agents.length" class="agents-page__grid">
+      <EmptyState
+        v-else-if="agent_store.agents.length && !filtered_agents.length"
+        mark="?"
+        title="没有匹配的 Agent"
+        desc="换个关键词或记忆状态再试"
+        action-label="清除筛选"
+        :on-action="reset_filters"
+      />
+      <div v-else class="ag-grid">
         <AgentCard
-          v-for="agent in agent_store.agents"
+          v-for="agent in paged_agents"
           :key="agent.id"
           :agent="agent"
           :realtime="realtime_of(agent.id)"
-          :detail="details[agent.id] ?? null"
-          :api_key_mask="mask_map[agent.id] ?? null"
           @open="handle_open_card"
         />
       </div>
-    </div>
 
-    <!-- 统计行（无后端来源的指标显示「—」） -->
-    <section class="agents-page__stats">
-      <div v-for="item in stat_items" :key="item.label" class="card agents-page__stat">
-        <span class="agents-page__stat-value">{{ item.value }}</span>
-        <span class="agents-page__stat-label">{{ item.label }}</span>
-        <span class="agents-page__stat-note">{{ item.note }}</span>
-      </div>
-    </section>
+      <!-- 统计行（无后端来源的指标显示「—」） -->
+      <section class="ag-stats">
+        <div v-for="item in stat_items" :key="item.label" class="ag-stat">
+          <span class="ag-stat__value num">{{ item.value }}</span>
+          <span class="ag-stat__label">{{ item.label }}</span>
+          <span class="ag-stat__note">{{ item.note }}</span>
+        </div>
+      </section>
 
-    <!-- P2/T27：多 Agent 并发状态（按 parent_task_id 分组，每 worker 一行） -->
-    <MultiAgentPanel />
+      <!-- P2/T27：多 Agent 并发状态（按 parent_task_id 分组，每 worker 一行） -->
+      <MultiAgentPanel />
 
-    <!-- 内置 Skill -->
-    <section class="agents-page__section">
-      <h3 class="agents-page__section-title">内置 Skill · 创建 Agent 时可绑定</h3>
-      <div class="agents-page__skills-wrap">
+      <!-- 内置 Skill -->
+      <section class="ag-section">
+        <h3 class="ag-section__title">内置 Skill · 创建 Agent 时可绑定</h3>
         <Skeleton v-if="skills_loading" type="cards" :rows="3" />
         <EmptyState
           v-else-if="!agent_store.skills.length"
@@ -517,21 +557,30 @@ async function handle_remove(): Promise<void> {
           :desc="skills_error ? skills_error : '创建 Agent 时可绑定 Skill'"
           :size="'sm'"
         />
-        <div v-else class="agents-page__skills">
-          <div v-for="skill in agent_store.skills" :key="skill.id" class="card agents-page__skill">
-            <div class="agents-page__skill-code mono">{{ skill.skill_code }}</div>
-            <div class="agents-page__skill-name">{{ skill.name }}</div>
-            <div class="agents-page__skill-desc">{{ skill.description || '—' }}</div>
-            <div class="agents-page__skill-meta">
-              <span class="chip">{{ skill.phase }}</span>
-              <span class="agents-page__skill-state">
+        <div v-else class="ag-skills">
+          <div v-for="skill in agent_store.skills" :key="skill.id" class="ag-skill">
+            <div class="ag-skill__code">{{ skill.skill_code }}</div>
+            <div class="ag-skill__name">{{ skill.name }}</div>
+            <div class="ag-skill__desc">{{ skill.description || '—' }}</div>
+            <div class="ag-skill__meta">
+              <span class="ag-skill__phase">{{ skill.phase }}</span>
+              <span class="ag-skill__state" :class="{ 'is-on': skill.is_active }">
                 {{ skill.is_active ? '启用' : '未启用' }}
               </span>
             </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </div>
+
+    <div v-if="filtered_agents.length > PAGE_SIZE" class="lp__pager">
+      <el-pagination
+        v-model:current-page="page"
+        :page-size="PAGE_SIZE"
+        :total="filtered_agents.length"
+        layout="total, prev, pager, next"
+      />
+    </div>
 
     <!-- 创建 / 详情（编辑）弹窗 -->
     <el-dialog
@@ -539,7 +588,7 @@ async function handle_remove(): Promise<void> {
       :title="editing_id === null ? '创建 Agent' : 'Agent 详情 / 配置'"
       width="560px"
     >
-      <div v-if="editing_id === null" class="agents-page__draft">
+      <div v-if="editing_id === null" class="ag-draft">
         <el-form-item label="自然语言描述（一句话说明你想要的 Agent）">
           <el-input
             v-model="draft_description"
@@ -548,7 +597,7 @@ async function handle_remove(): Promise<void> {
             placeholder="例如：帮我做一个财务分析助手，读取财报并输出关键指标与结论"
           />
         </el-form-item>
-        <div class="agents-page__draft-actions">
+        <div class="ag-draft__actions">
           <button
             class="btn btn-primary btn-sm"
             type="button"
@@ -560,9 +609,7 @@ async function handle_remove(): Promise<void> {
           <button class="btn btn-ghost btn-sm" type="button" @click="handle_skip_draft">
             跳过，手动填写
           </button>
-          <span class="agents-page__draft-hint">
-            草稿仅作建议，可自由编辑或忽略（不强制接受 LLM 结果）
-          </span>
+          <span class="ag-draft__hint">草稿仅作建议，可自由编辑或忽略（不强制接受 LLM 结果）</span>
         </div>
         <el-alert
           v-if="draft_error"
@@ -570,19 +617,19 @@ async function handle_remove(): Promise<void> {
           :closable="false"
           :title="`生成草稿失败：${draft_error}`"
         />
-        <div v-if="draft_result" class="agents-page__draft-preview">
-          <div class="agents-page__draft-preview-head">
+        <div v-if="draft_result" class="ag-draft__preview">
+          <div class="ag-draft__preview-head">
             <span>结构化定义草稿</span>
-            <span class="chip">{{ draft_result.fallback ? '兜底草稿' : 'LLM 生成' }}</span>
+            <span class="ag-draft__flag">{{ draft_result.fallback ? '兜底草稿' : 'LLM 生成' }}</span>
           </div>
-          <ul class="agents-page__draft-list">
+          <ul class="ag-draft__list">
             <li><b>职责边界：</b>{{ draft_result.draft.boundaries.join('；') || '—' }}</li>
             <li><b>建议工具/Skill：</b>{{ draft_result.draft.tools.join('、') || '—' }}</li>
             <li><b>记忆范围：</b>{{ draft_result.draft.memory_scope || '—' }}</li>
             <li><b>完成条件：</b>{{ draft_result.draft.done_conditions.join('；') || '—' }}</li>
             <li><b>错误策略：</b>{{ draft_result.draft.error_policy || '—' }}</li>
           </ul>
-          <p class="agents-page__draft-hint">
+          <p class="ag-draft__hint">
             输入/输出 Schema 已填入下方「能力契约」，能力标签已填入「能力标签」，均可编辑或清空。
           </p>
         </div>
@@ -654,7 +701,7 @@ async function handle_remove(): Promise<void> {
             <el-button @click="ws_picker_open = true">浏览…</el-button>
           </div>
         </el-form-item>
-        <div class="agents-page__form-row">
+        <div class="ag-form-row">
           <el-form-item label="最大对话轮数">
             <el-input-number v-model="form.max_turns" :min="1" :max="100" />
           </el-form-item>
@@ -667,18 +714,18 @@ async function handle_remove(): Promise<void> {
         </div>
       </el-form>
       <template #footer>
-        <div class="agents-page__dialog-foot">
+        <div class="ag-dialog-foot">
           <div>
             <button
               v-if="editing_id !== null"
-              class="btn btn-ghost agents-page__danger"
+              class="btn btn-ghost ag-danger"
               type="button"
               @click="handle_remove"
             >
               删除
             </button>
           </div>
-          <div class="agents-page__dialog-foot-right">
+          <div class="ag-dialog-foot__right">
             <button class="btn btn-ghost" type="button" @click="dialog_visible = false">
               取消
             </button>
@@ -705,184 +752,292 @@ async function handle_remove(): Promise<void> {
 </template>
 
 <style scoped>
-.agents-page {
-  width: 100%;
-  max-width: 1120px;
-  margin: 0 auto;
+/* ---------- 列表型骨架 ---------- */
+.lp {
+  padding: 0;
+  gap: 0;
 }
 
-.agents-page__grid-wrap {
+.lp__content {
+  flex: 1;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px;
+  min-height: 200px;
+}
+
+.lp__pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 1080px;
+  min-height: 56px;
+  margin: 0 auto;
+  padding: 0 24px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.lp__pager :deep(.el-pagination .el-pager li),
+.lp__pager :deep(.el-pagination .btn-prev),
+.lp__pager :deep(.el-pagination .btn-next) {
+  min-width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md, 8px);
+}
+
+.lp__pager :deep(.el-pagination .el-pager li.is-active) {
+  background: var(--accent, #ececec);
+  border-color: transparent;
+  color: var(--accent-contrast, #0d0d0d);
+}
+
+/* ---------- 标题区主操作 / 筛选条 ---------- */
+.pg-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+}
+
+.lp__seg :deep(.el-radio-button__inner) {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.lp__search {
+  width: 240px;
+}
+
+.lp__select--sm {
+  width: 160px;
+}
+
+.lp__count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
+.ag__alert {
+  margin-bottom: 16px;
+}
+
+/* ---------- 卡片墙 ---------- */
+.ag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
   min-height: 120px;
 }
 
-.agents-page__grid {
+/* ---------- 统计行 ---------- */
+.ag-stats {
   display: grid;
-  gap: var(--sp-4);
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-}
-
-.agents-page__stats {
-  display: grid;
-  gap: var(--sp-4);
+  gap: 16px;
   grid-template-columns: repeat(4, 1fr);
+  margin-top: 24px;
 }
 
-.agents-page__stat {
+.ag-stat {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: var(--sp-4);
+  gap: 4px;
+  padding: 16px;
+  background: var(--surface, #262626);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
 }
 
-.agents-page__stat-value {
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-semibold);
-  font-family: var(--font-latin);
-  color: var(--accent-text);
+.ag-stat__value {
+  font-size: 24px;
+  font-weight: 600;
   line-height: 1.2;
+  color: var(--text, #ececec);
+  font-variant-numeric: tabular-nums;
 }
 
-.agents-page__stat-label {
-  font-size: var(--fs-sm);
-  color: var(--text-3);
+.ag-stat__label {
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
 }
 
-.agents-page__stat-note {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+.ag-stat__note {
+  font-size: 13px;
+  color: var(--text-4, #7a7a7a);
 }
 
-.agents-page__section-title {
-  margin: 0 0 var(--sp-4);
-  font-size: var(--fs-md);
-  font-weight: var(--fw-semibold);
+/* ---------- 内置 Skill ---------- */
+.ag-section {
+  margin-top: 24px;
 }
 
-.agents-page__skills-wrap {
-  min-height: 80px;
+.ag-section__title {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
 }
 
-.agents-page__skills {
+.ag-skills {
   display: grid;
-  gap: var(--sp-4);
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
 }
 
-.agents-page__skill {
+.ag-skill {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
-  padding: var(--sp-4);
+  gap: 4px;
+  padding: 16px;
+  background: var(--surface, #262626);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
 }
 
-.agents-page__skill-code {
-  font-size: var(--fs-base);
-  font-weight: var(--fw-semibold);
-  color: var(--accent-text);
+.ag-skill__code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
 
-.agents-page__skill-name {
-  font-size: var(--fs-base);
+.ag-skill__name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text, #ececec);
 }
 
-.agents-page__skill-desc {
-  min-height: 32px;
-  font-size: var(--fs-sm);
-  color: var(--text-3);
+.ag-skill__desc {
+  min-height: 34px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
-.agents-page__skill-meta {
+.ag-skill__meta {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 8px;
+  margin-top: 4px;
 }
 
-.agents-page__skill-state {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+.ag-skill__phase {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-sm, 6px);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
 
-.agents-page__form-row {
+.ag-skill__state {
+  font-size: 13px;
+  color: var(--text-4, #7a7a7a);
+}
+
+.ag-skill__state.is-on {
+  color: var(--st-running);
+}
+
+/* ---------- 弹窗 ---------- */
+.ag-form-row {
   display: flex;
-  gap: var(--sp-6);
+  gap: 24px;
   flex-wrap: wrap;
 }
 
-.agents-page__dialog-foot {
+.ag-dialog-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: 8px;
 }
 
-.agents-page__dialog-foot-right {
+.ag-dialog-foot__right {
   display: flex;
-  gap: var(--sp-2);
+  gap: 8px;
 }
 
-.agents-page__danger {
+.ag-danger {
   color: var(--st-error);
   border-color: var(--st-error);
 }
 
-.agents-page__draft {
-  margin-bottom: var(--sp-4);
-  padding: var(--sp-4);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
+.ag-draft {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px dashed var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface-2, #2b2b2b);
 }
 
-.agents-page__draft-actions {
+.ag-draft__actions {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: var(--sp-2);
+  margin-bottom: 8px;
 }
 
-.agents-page__draft-hint {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+.ag-draft__hint {
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
 
-.agents-page__draft-preview {
-  margin-top: var(--sp-2);
-  padding: var(--sp-2) var(--sp-4);
-  border-radius: var(--radius-md);
-  background: var(--surface-3);
+.ag-draft__preview {
+  margin-top: 8px;
+  padding: 8px 16px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface-3, #303030);
 }
 
-.agents-page__draft-preview-head {
+.ag-draft__preview-head {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-2);
-  font-weight: var(--fw-semibold);
-  font-size: var(--fs-base);
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #ececec);
 }
 
-.agents-page__draft-list {
+.ag-draft__flag {
+  padding: 0 6px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-sm, 6px);
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-3, #9b9b9b);
+}
+
+.ag-draft__list {
   margin: 0;
-  padding-left: var(--sp-5);
-  font-size: var(--fs-sm);
-  color: var(--text-3);
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-3, #9b9b9b);
 }
 
-.agents-page__draft-list li {
-  line-height: var(--lh-loose);
+.ws-field {
+  display: flex;
+  gap: 8px;
+  width: 100%;
 }
 
 @media (max-width: 720px) {
-  .agents-page__stats {
+  .ag-stats {
     grid-template-columns: repeat(2, 1fr);
   }
-}
-
-/* 工作区路径：输入框 + 浏览按钮 */
-.ws-field {
-  display: flex;
-  gap: var(--sp-2);
-  width: 100%;
 }
 </style>

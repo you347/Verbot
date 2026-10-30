@@ -110,4 +110,15 @@ watch(
     opacity: 0.3;
   }
 }
+
+/* 降低动效：系统开启「减少动态效果」时一律立即到位 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
 </style>

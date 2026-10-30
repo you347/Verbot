@@ -41,6 +41,8 @@ export interface ThinkingStep {
   type: ThinkingStepType
   title: string
   subtitle?: string
+  /** 该步骤调用的工具名（真实：TaskStep.tool_used；用于流式阶段标签） */
+  tool_name?: string
   icon: ThinkingStepIcon
   /** 已展示的标签 */
   tags?: StepTag[]

@@ -30,6 +30,21 @@ public class TaskStepData {
 
     private Integer durationMs;
 
+    /**
+     * 工具输入参数（对应 {@code task_steps.input_params}）。
+     *
+     * <p>库里是 JSON 列，这里由 {@code TaskServiceImpl#parseInputParams} 反序列化成对象再对外——
+     * 不让前端拿到转义过的 JSON 字符串再 parse 一次。前端 L3 工具卡的「参数」区依赖它。</p>
+     */
+    private Object inputParams;
+
+    /**
+     * 工具执行结果（对应 {@code task_steps.output_result}）。
+     *
+     * <p>成功时为结果摘要，被拒绝/越界/执行失败时为原因文本。前端 L3 工具卡的「结果 / 错误」区依赖它。</p>
+     */
+    private String outputResult;
+
     public Long getId() {
         return id;
     }
@@ -100,5 +115,21 @@ public class TaskStepData {
 
     public void setDurationMs(Integer durationMs) {
         this.durationMs = durationMs;
+    }
+
+    public Object getInputParams() {
+        return inputParams;
+    }
+
+    public void setInputParams(Object inputParams) {
+        this.inputParams = inputParams;
+    }
+
+    public String getOutputResult() {
+        return outputResult;
+    }
+
+    public void setOutputResult(String outputResult) {
+        this.outputResult = outputResult;
     }
 }

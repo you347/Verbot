@@ -254,8 +254,8 @@ class TestWsOriginValidation:
     """Origin 头校验（防 CSWSH，contracts/ws/events.md §2）。"""
 
     def test_allowed_origin_accepted(self) -> None:
-        assert is_origin_allowed("http://localhost:5173") is True
-        assert is_origin_allowed("http://127.0.0.1:5173") is True
+        assert is_origin_allowed("http://localhost:5175") is True
+        assert is_origin_allowed("http://127.0.0.1:5175") is True
 
     def test_disallowed_origin_rejected(self) -> None:
         assert is_origin_allowed("http://evil.example.com") is False
@@ -271,7 +271,7 @@ class TestWsOriginValidation:
     def test_custom_origin_allowlist(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("WS_ALLOWED_ORIGINS", "http://localhost:4300")
         assert is_origin_allowed("http://localhost:4300") is True
-        assert is_origin_allowed("http://localhost:5173") is False
+        assert is_origin_allowed("http://localhost:5175") is False
 
 
 class TestWsEndpointIntegration:
@@ -282,7 +282,7 @@ class TestWsEndpointIntegration:
         with TestClient(app) as client:
             with client.websocket_connect(
                 f"/ws/agent_status?token={token}",
-                headers={"Origin": "http://localhost:5173"},
+                headers={"Origin": "http://localhost:5175"},
             ) as websocket:
                 # 连接已建立：回复一次 pong（契约要求客户端回 pong）
                 websocket.send_json({"type": "pong"})
@@ -302,7 +302,7 @@ class TestWsEndpointIntegration:
             with pytest.raises(Exception):
                 with client.websocket_connect(
                     "/ws/agent_status",
-                    headers={"Origin": "http://localhost:5173"},
+                    headers={"Origin": "http://localhost:5175"},
                 ):
                     pass
 

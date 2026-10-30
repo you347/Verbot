@@ -21,34 +21,41 @@
 
 :root,
 :root[data-theme='dark'] {
-  /* 科技黑：微弱冷灰偏的高级黑，禁纯黑 */
-  --bg: #0b0b0a;
-  --surface: #151515;
-  --surface-2: #1a1a19;
-  --surface-3: #20201e;
-  --surface-hover: #1c1c1b;
-  --surface-elevated: #20201e;
+  /* 科技黑：复刻 clone 的中性灰阶（#212121 主底），仍禁纯黑 */
+  --bg: #212121;
+  --surface: #262626;
+  --surface-2: #2b2b2b;
+  --surface-3: #303030;
+  --surface-hover: #2f2f2f;
+  --surface-elevated: #303030;
+
+  /* 左侧栏：比主底更深一档（clone dark:bg-[#171717]） */
+  --shell-bg: #171717;
+  --shell-border: rgba(255, 255, 255, 0.1);
+  --composer-shadow: none;
 
   /* 边框只给输入类控件，区块分隔靠色阶 */
-  --border: rgba(255, 255, 255, 0.06);
-  --border-strong: rgba(255, 255, 255, 0.1);
-  --border-accent: rgba(96, 165, 250, 0.4);
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-accent: rgba(255, 255, 255, 0.22);
 
-  --text: #f0f0ef;
-  --text-2: #b4b4b3;
-  /* text-3 承载标签/时间戳/元信息这些**要读**的字，AA 4.5:1 是底线（旧 #6e6e6d 只有 3.9:1） */
-  --text-3: #8b8b8a;
+  --text: #ececec;
+  --text-2: #b4b4b4;
+  /* text-3 承载标签/时间戳/元信息这些**要读**的字，AA 4.5:1 是底线（#9b9b9b on #212121 ≈ 5.9:1） */
+  --text-3: #9b9b9b;
   /* text-4 只给发丝分隔线与装饰读数，允许降到 3:1 档 */
-  --text-4: #6b6b6a;
+  --text-4: #7a7a7a;
+  /* 主色实底上的字：暗色主色是浅灰，必须配深字 */
+  --text-inverse: #0d0d0d;
 
-  --accent: #60a5fa;
-  --accent-hover: #82bbfb;
-  --accent-tint: rgba(96, 165, 250, 0.13);
-  --accent-text: #93c5fd;
-  --ring: rgba(96, 165, 250, 0.3);
-  --glow-accent: 0 0 0 1px rgba(96, 165, 250, 0.35), 0 8px 24px rgba(96, 165, 250, 0.16);
-  /* 主色实底上的字：亮蓝底必须配深字 */
-  --accent-contrast: #0b1220;
+  --accent: #ececec;
+  --accent-hover: #ffffff;
+  --accent-tint: rgba(255, 255, 255, 0.1);
+  --accent-text: #ececec;
+  --ring: rgba(255, 255, 255, 0.3);
+  --glow-accent: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 8px 24px rgba(0, 0, 0, 0.5);
+  /* 主色实底上的字：亮灰底必须配深字 */
+  --accent-contrast: #0d0d0d;
 
   /* 状态色：语义不变（绿=执行中 黄=等待 蓝=完成 红=错误 灰=空闲） */
   --st-idle: #667c8d;
@@ -63,36 +70,32 @@
   --st-done-tint: rgba(91, 155, 255, 0.16);
   --st-error-tint: rgba(255, 90, 71, 0.16);
 
-  /* 测量底纹：从"图纸方格"降为几乎不可见的纹理，分层仍靠色阶。
-     整张底纹打包成两个变量 —— 白底要换配方，但只有这一处需要知道差异。 */
-  --grid-line: rgba(255, 255, 255, 0.025);
-  --grid-line-strong: rgba(255, 255, 255, 0.045);
-  --grid-bg:
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line-strong) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line-strong) 1px, transparent 1px);
+  /* 测量底纹：复刻目标没有图纸方格，`--grid-bg` 直接置 none。
+     变量名与 `--grid-size` 全部保留 —— 组件仍在读它们，改名即崩。 */
+  --grid-line: rgba(255, 255, 255, 0.018);
+  --grid-line-strong: rgba(255, 255, 255, 0.03);
+  --grid-bg: none;
   --grid-size: 8px 8px, 8px 8px, 40px 40px, 40px 40px;
-  --ink-line: rgba(240, 240, 239, 0.42);
-  --hatch: rgba(96, 165, 250, 0.18);
+  --ink-line: rgba(236, 236, 236, 0.42);
+  --hatch: rgba(255, 255, 255, 0.14);
 
   /* 分层阴影（暗色以描边 + 深影为主） */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px rgba(0, 0, 0, 0.24);
   --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 8px rgba(0, 0, 0, 0.26), 0 12px 24px rgba(0, 0, 0, 0.3);
   --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.3), 0 8px 16px rgba(0, 0, 0, 0.3), 0 24px 48px rgba(0, 0, 0, 0.4);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 8px rgba(0, 0, 0, 0.22), 0 12px 24px rgba(0, 0, 0, 0.24);
-  --shadow-card-hover: 0 2px 4px rgba(96, 165, 250, 0.08), 0 8px 16px rgba(0, 0, 0, 0.3), 0 24px 48px rgba(0, 0, 0, 0.36);
+  --shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.3), 0 8px 16px rgba(0, 0, 0, 0.32), 0 24px 48px rgba(0, 0, 0, 0.36);
 
   /* 液态玻璃：只允许出现在导航 / 弹窗 / 浮动面板 */
-  --glass-bg: rgba(255, 255, 255, 0.06);
-  --glass-bg-2: rgba(255, 255, 255, 0.04);
+  --glass-bg: rgba(23, 23, 23, 0.72);
+  --glass-bg-2: rgba(23, 23, 23, 0.6);
   --glass-border: rgba(255, 255, 255, 0.12);
   --glass-highlight: rgba(255, 255, 255, 0.1);
   --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 8px 32px rgba(0, 0, 0, 0.36);
-  --glass-blur: 20px;
+  --glass-blur: 16px;
 
-  --ambient-1: rgba(96, 165, 250, 0.08);
-  --ambient-2: rgba(47, 208, 138, 0.05);
+  --ambient-1: rgba(255, 255, 255, 0.04);
+  --ambient-2: rgba(255, 255, 255, 0.02);
 
   /* 暗色字重补偿：白字防发胖，全部降一档 */
   --fw-normal: 400;
@@ -102,30 +105,37 @@
 }
 
 :root[data-theme='light'] {
-  /* 高级白：暖中性纸白，1%–2% 微色差分层 */
-  --bg: #fafafa;
-  --surface: #fcfcfb;
-  --surface-2: #f5f5f3;
-  --surface-3: #efefec;
-  --surface-hover: #f3f3f1;
+  /* 高级白：复刻 clone 的纯白主底，分层靠描边而非色阶 */
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f7f7f7;
+  --surface-3: #f0f0f0;
+  --surface-hover: #f7f7f7;
   --surface-elevated: #ffffff;
 
-  --border: rgba(0, 0, 0, 0.06);
-  --border-strong: rgba(0, 0, 0, 0.1);
-  --border-accent: rgba(59, 130, 246, 0.35);
+  /* 左侧栏：clone light:bg-[#f9f9f9] */
+  --shell-bg: #f9f9f9;
+  --shell-border: rgba(0, 0, 0, 0.06);
+  --composer-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
 
-  --text: #1a1a19;
-  /* 白底要读得清，四级灰必须整体压深：旧 #8a8a89 在 #fafafa 上只有 3.3:1 */
-  --text-2: #4a4a49;
-  --text-3: #6a6a69;
-  --text-4: #858584;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --border-accent: rgba(13, 13, 13, 0.22);
 
-  --accent: #3b82f6;
-  --accent-hover: #2f6fe0;
-  --accent-tint: #e8f0fe;
-  --accent-text: #2f6fe0;
-  --ring: rgba(59, 130, 246, 0.22);
-  --glow-accent: 0 0 0 1px rgba(59, 130, 246, 0.3), 0 8px 20px rgba(59, 130, 246, 0.12);
+  --text: #0d0d0d;
+  /* 白底要读得清，四级灰必须整体压深 */
+  --text-2: #5d5d5d;
+  /* 刻意偏离 clone 的 #8f8f8f：白底仅 3.1:1 不过 AA，#6f6f6f 为 5.2:1 */
+  --text-3: #6f6f6f;
+  --text-4: #9b9b9b;
+  --text-inverse: #ffffff;
+
+  --accent: #0d0d0d;
+  --accent-hover: #2f2f2f;
+  --accent-tint: rgba(13, 13, 13, 0.06);
+  --accent-text: #0d0d0d;
+  --ring: rgba(13, 13, 13, 0.25);
+  --glow-accent: 0 0 0 1px rgba(13, 13, 13, 0.18), 0 8px 20px rgba(0, 0, 0, 0.08);
   --accent-contrast: #ffffff;
 
   --st-idle: #7e8a96;
@@ -140,31 +150,29 @@
   --st-done-tint: #e8f0f8;
   --st-error-tint: #fbeae8;
 
-  --grid-line: rgba(26, 26, 25, 0.03);
-  --grid-line-strong: rgba(26, 26, 25, 0.05);
-  /* 白底上 8px 细格会读成噪点（黑底不会），只留 40px 主格 */
-  --grid-bg:
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px);
+  --grid-line: rgba(13, 13, 13, 0.02);
+  --grid-line-strong: rgba(13, 13, 13, 0.03);
+  /* 复刻目标没有图纸方格 */
+  --grid-bg: none;
   --grid-size: 40px 40px, 40px 40px;
-  --ink-line: rgba(26, 26, 25, 0.42);
-  --hatch: rgba(59, 130, 246, 0.16);
+  --ink-line: rgba(13, 13, 13, 0.42);
+  --hatch: rgba(13, 13, 13, 0.12);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 8px rgba(0, 0, 0, 0.04), 0 12px 24px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.05), 0 8px 16px rgba(0, 0, 0, 0.06), 0 24px 48px rgba(0, 0, 0, 0.09);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 8px rgba(0, 0, 0, 0.04), 0 12px 24px rgba(0, 0, 0, 0.06);
-  --shadow-card-hover: 0 2px 4px rgba(59, 130, 246, 0.06), 0 8px 16px rgba(59, 130, 246, 0.08), 0 24px 48px rgba(59, 130, 246, 0.12);
+  --shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.05), 0 8px 16px rgba(0, 0, 0, 0.06), 0 24px 48px rgba(0, 0, 0, 0.09);
 
-  --glass-bg: rgba(255, 255, 255, 0.7);
-  --glass-bg-2: rgba(255, 255, 255, 0.55);
+  --glass-bg: rgba(255, 255, 255, 0.78);
+  --glass-bg-2: rgba(255, 255, 255, 0.6);
   --glass-border: rgba(255, 255, 255, 0.5);
   --glass-highlight: rgba(255, 255, 255, 0.8);
   --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 8px 32px rgba(0, 0, 0, 0.08);
-  --glass-blur: 20px;
+  --glass-blur: 16px;
 
-  --ambient-1: rgba(59, 130, 246, 0.05);
-  --ambient-2: rgba(15, 138, 95, 0.04);
+  --ambient-1: rgba(13, 13, 13, 0.03);
+  --ambient-2: rgba(13, 13, 13, 0.02);
 
   /* 浅色用标准字重 */
   --fw-normal: 400;
@@ -201,17 +209,17 @@
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
 
   --text-inverse: #ffffff;
-  --accent-2: #7dd3fc;
-  --accent-3: #38bdf8;
+  --accent-2: #b4b4b4;
+  --accent-3: #8f8f8f;
 
-  /* 字号阶梯：工具型界面正文 14px 是底线 */
+  /* 字号阶梯：正文 14–16px，标题档 20/24–28 */
   --fs-xs: 12px;
   --fs-sm: 13px;
   --fs-base: 14px;
-  --fs-md: 15px;
-  --fs-lg: 17px;
-  --fs-xl: clamp(17px, 1.6vw + 8px, 21px);
-  --fs-2xl: clamp(20px, 2.4vw + 8px, 26px);
+  --fs-md: 16px;
+  --fs-lg: 20px;
+  --fs-xl: 20px;
+  --fs-2xl: clamp(24px, 2.4vw + 8px, 28px);
 
   /* 微读数档：只有坐标/角标/列头这类装饰文字能进来。
      11/11.5px 是死区 —— 汉字在这个尺寸既不小也不清楚，一律上提到 --fs-xs */
@@ -248,6 +256,8 @@
   --radius-lg: 12px;
   --radius-xl: 16px;
   --radius-2xl: 24px;
+  /* 同心圆角公式（子元素贴容器四角时）：外圆角 = 子圆角 + 容器 padding。
+     公式结果落在两档之间时，优先把「内圆角下调」到精确档位；内 ≥ 外是硬伤。 */
 
   /* 线宽 */
   --line-hair: 1px;
@@ -266,6 +276,17 @@
   --ease-stamp: cubic-bezier(0.34, 1.56, 0.64, 1);
 
   --text-process: var(--text-2);
+}
+
+:root {
+  /* 布局几何：clone 的固定栏宽与正文列宽（现有令牌无对应项，新增） */
+  --shell-w: 260px;
+  --topbar-h: 52px;
+  --content-w: 768px;
+
+  /* 圆角只补两个缺档；控件 8px 用 --radius-md、卡片 12px 用 --radius-lg */
+  --radius-composer: 26px;
+  --radius-pill: 999px;
 }
 
 /* ============ 2. 基础 ============ */
@@ -562,18 +583,18 @@ select:focus {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  padding: 2px var(--sp-2);
-  border: var(--line-hair) solid currentColor;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-cond);
-  /* 状态章写的是中文（执行中 / 等待输入），12px 是地板；字距收一档补回紧凑感 */
+  padding: 1px var(--sp-2);
+  border: none;
+  border-radius: var(--radius-pill);
+  /* 胶囊底色由状态色自身调出来：黑白 chrome + 彩色状态点，不需要额外令牌 */
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-family: var(--font-ui);
+  /* 状态章写的是中文（执行中 / 等待输入），12px 是地板 */
   font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
   line-height: 1.5;
   white-space: nowrap;
-  opacity: 0.94;
 }
 .stamp .dot {
   width: 5px;
@@ -624,6 +645,22 @@ select:focus {
   50% {
     opacity: 0.28;
   }
+}
+
+/* 消息流「跳至最新」：聊天类滚动区的通用出口，浮层控件用实底 + 三层阴影，不上玻璃
+   （玻璃只给导航/弹窗/浮动面板这一级）。基边框常驻，hover 只换色 —— 加边框会把尺寸顶动。 */
+.jump-latest {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 20;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+}
+
+.jump-latest__mark {
+  line-height: 1;
 }
 
 /* ============ 6. 主动装置（柔化重制） ============ */
@@ -753,8 +790,16 @@ select:focus {
   --el-color-primary: var(--accent);
   --el-color-primary-dark-2: var(--accent-hover);
   --el-color-primary-light-9: var(--accent-tint);
-  --el-border-radius-base: var(--radius-sm);
+  --el-border-radius-base: var(--radius-md);
+  --el-border-radius-small: var(--radius-sm);
+  --el-border-radius-round: var(--radius-pill);
   --el-font-size-base: 14px;
+  /* 语义色接状态色：el-tag / el-alert / el-result 跟随任务状态，不用 EP 默认蓝绿 */
+  --el-color-success: var(--st-running);
+  --el-color-warning: var(--st-waiting);
+  --el-color-danger: var(--st-error);
+  --el-color-error: var(--st-error);
+  --el-color-info: var(--st-idle);
   --el-bg-color: var(--surface);
   --el-bg-color-page: var(--bg);
   --el-bg-color-overlay: var(--surface-elevated);

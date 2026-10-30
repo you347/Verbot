@@ -1,13 +1,13 @@
 # backend-java —— Verbot Java 后端（Spring Boot 4.0.8 / JDK 21）
 
-Verbot（沃博特）多智能体桌面 AI 协作助手的 Java 后端，监听 **8080**，
+Verbot（沃博特）多智能体桌面 AI 协作助手的 Java 后端，监听 **8082**，
 **仅提供 HTTP REST 接口，不提供任何 WebSocket 端点**（实时链路唯一 WS 端点在 Python :8000）。
 
 - 工程定位：Java 管稳态（用户、配置、审计数据），**不做 AI 判断**；
 - 依据契约：`contracts/openapi/java-api.yaml`（对外接口唯一真源）、
   `contracts/openapi/python-internal.yaml`（Java → Python 内部接口）、
   `doc/架构决策记录.md`、`scaffold_spec.md`；
-- 数据流：`Vue(:5173) --HTTP--> Java(:8080) --HTTP + X-Internal-Key--> Python(:8000)`。
+- 数据流：`Vue(:5175) --HTTP--> Java(:8082) --HTTP + X-Internal-Key--> Python(:8000)`。
 
 ---
 
@@ -24,9 +24,9 @@ cd backend-java
 .\mvnw spring-boot:run        # 若尚无 mvnw 包装器，见下方「关于 mvnw」
 ```
 
-启动成功后访问健康检查：<http://localhost:8080/health>
+启动成功后访问健康检查：<http://localhost:8082/health>
 
-接口文档（SpringDoc Swagger UI）：<http://localhost:8080/swagger-ui.html>
+接口文档（SpringDoc Swagger UI）：<http://localhost:8082/swagger-ui.html>
 
 ### 关于 mvnw
 
@@ -48,11 +48,11 @@ cd backend-java ; .\mvnw spring-boot:run
 
 | 项 | 值 | 来源 |
 |---|---|---|
-| HTTP 端口 | 8080 | `application.yml` → `server.port` |
+| HTTP 端口 | 8082 | `application.yml` → `server.port` |
 | MySQL | localhost:3306 / 库 `verbot` | `application-dev.yml` → `spring.datasource` |
 | Redis | localhost:6379 | `spring.data.redis` |
 | Python 内部接口 | http://localhost:8000 | `verbot.python-base-url` |
-| 前端放行来源（CORS） | http://localhost:5173 | `verbot.cors.allowed-origins` |
+| 前端放行来源（CORS） | http://localhost:5175 | `verbot.cors.allowed-origins` |
 | 默认激活 profile | `dev` | `spring.profiles.active` |
 
 ### 必须通过环境变量注入的密钥（安全基线，禁止硬编码）
@@ -184,5 +184,5 @@ Spring Boot 本体版本固定为 **4.0.8**、JDK 固定为 **21**，不得自�
 | 启动即报数据库连接失败 | 未执行 `.\scripts\dev.ps1 start`；或 MySQL 未就绪。dev profile 已设 `initialization-fail-timeout: -1`，一般不影响启动 |
 | 回调接口返回 401 `{code:40101}` | `VERBOT_INTERNAL_KEY` 未设置或与 Python 侧不一致 |
 | 用户侧接口返回 401 `{code:40101}` | 未带 `Authorization: Bearer <JWT>` 或 Token 过期 |
-| 前端请求被 CORS 拦截 | 后端只放行 `http://localhost:5173`，改端口后需同步 `verbot.cors.allowed-origins` |
+| 前端请求被 CORS 拦截 | 后端只放行 `http://localhost:5175`，改端口后需同步 `verbot.cors.allowed-origins` |
 | 找不到 `mvnw` | 见第一节「关于 mvnw」，先执行 `mvn -N wrapper:wrapper` |

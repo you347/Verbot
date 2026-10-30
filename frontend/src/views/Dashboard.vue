@@ -1,90 +1,126 @@
 <script setup lang="ts">
 /**
- * 本文件用途：Verbot「任务工作台」—— 桌面三栏（左：导航/对话/后台任务；中：任务头+会话流+输入条；右：追踪/技能/记忆/终端）。
+ * 本文件用途：Verbot 工作台（/dashboard）—— 三栏：左栏导航/会话、中栏会话流 + Composer、右栏任务追踪。
  * 依据契约：
- *   - 本地Agent系统前端页面.pdf 第 1 页（深色三栏工作台）
- *   - contracts/openapi/java-api.yaml（task / agent / skill / output / memory）
+ *   - contracts/openapi/java-api.yaml（task / agent / output）
  *   - contracts/ws/events.md（agent_status / task_progress / conversation_message 实时驱动）
  * 数据真实性（硬约束）：
- *   1. 任务列表/详情/步骤、Agent、Skill、记忆一律走真实接口；
- *   2. 会话与进度由既有 WebSocket 事件（stores 消费）实时更新；
- *   3. 无后端来源的内容显示空态/占位并说明（如四象限短期记忆、桌面终端），加载中/失败可见；
- *   4. 底部输入条：等待输入任务直接回复（POST /tasks/{id}/input）；否则以「创建任务」方式提交
- *      （会话内追问暂无对应接口，绝不臆造）。
+ *   1. 任务列表/详情/步骤/产出/Agent 一律走真实接口，进度只来自 task_progress WS；
+ *   2. 停止是两个瞬间：点击 →「停止请求已发出」→ 独立 GET 详情确认 status=cancelled →「已安全停止」；
+ *   3. budget_exceeded 直接读字段，不猜摘要；错误原因外露在会话流与输入条上方；
+ *   4. 轮询只用于「拉真实状态」，不用于推进任何步骤/百分比。
+ * 说明：窄屏（<1080）右栏变抽屉；<768 左栏变抽屉（01 的侧栏只服务非 dashboard 路由，本页保留自有的 WorkbenchSidebar）。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import WorkbenchSidebar from '@/components/workbench/WorkbenchSidebar.vue'
+import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
+import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
+import OutputPreview from '@/components/OutputPreview.vue'
+import { request_plan_edit } from '@/components/workbench/planEditor'
 import type {
   WorkbenchBackgroundTask,
   WorkbenchConversationItem,
-  WorkbenchMemoryQuadrant,
   WorkbenchMessage,
   WorkbenchMessageMetadata,
   WorkbenchStep,
-  WorkbenchTaskHeader,
-  WorkbenchTrackerRow
+  WorkbenchTaskHeader
 } from '@/components/workbench/types'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
-import { listAgentMemories, listGlobalMemories } from '@/api/resource'
-import { deleteTask, updateTask, updateTaskTitle, toggleTaskPin, type Attachment } from '@/api/task'
-import { clean_title } from '@/utils/format'
+import { listOutputs, type OutputItem } from '@/api/resource'
+import {
+  deleteTask,
+  updateTaskTitle,
+  toggleTaskPin,
+  stopTask as stopTask_api,
+  sendSessionMessage,
+  submitTaskInput,
+  type Attachment
+} from '@/api/task'
+import { ApiError } from '@/api/request'
 
+const route = useRoute()
+const router = useRouter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
 const auth = useAuthStore()
 const ui = useUiStore()
 
 /* --------------------------------- 页面状态 -------------------------------- */
-/** 当前选中任务 ID */
+/** 当前选中任务 ID（null = 空态） */
 const selected_task_id = ref<number | null>(null)
 /** 页内可见的加载失败信息（不静默吞掉） */
 const error_message = ref('')
 /** 提交中 */
 const submitting = ref(false)
-/** 记忆计数（真实：仅长期记忆有接口，短期为 null 占位） */
-const memory = ref<{ global_long: number | null; private_long: number | null }>({
-  global_long: null,
-  private_long: null
-})
+
+/**
+ * 当前聊天区的会话标识（同一会话的多轮任务共用）。
+ * - 新会话：null → 第一次 POST /tasks 不带 session_id，由服务端生成 UUID，响应里取回；
+ * - 之后的每一轮：原样带回这个 session_id，侧栏按 session 聚合并显示轮次；
+ * - 选中历史任务：采用该任务的 session_id（legacy-<id> 也照用，继续聊就并入那一行）。
+ */
+const chat_session_id = ref<string | null>(null)
 
 /* ------------------------------ 输入条双向绑定 ----------------------------- */
-/** 图纸标题栏里的日期（静态字符串，避免定时器） */
-const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\//g, '-')
-
 const composer_agent_id = ref<number | null>(null)
 const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
-/** 输入条文本（可被首页建议 chips 预填） */
+/** 输入条文本（可被空态建议胶囊预填） */
 const composer_text = ref('')
 /** 输入条附件（用户可增删；随「创建任务」提交为 attachments） */
 const composer_attachments = ref<Attachment[]>([])
 
-/** 空态建议 chips：与 P1 真实 Skill 对应，不臆造能力 */
+/* ------------------------------ 空态建议（真实可跑） ----------------------------- */
 /**
- * 首屏建议（图标 + 文案）。
- * 图标用轻量字形而非 emoji，避免在不同系统上渲染差异过大。
+ * 四个胶囊的提示词必须是当前系统真能执行的指令（02 任务书 §2.5）。
+ * 图标色是 clone 里唯一的彩色装饰，写成页面局部变量（--pill-i1..4），不进 styles/ 令牌表。
  */
-const starter_chips = [
-  { icon: '▤', text: '读一下工作区里的文件' },
-  { icon: '⌕', text: '在工作区里搜索一份文件' },
-  { icon: '◈', text: '看一下当前的系统资源占用' },
-  { icon: '✎', text: '把结果写成一份报告' },
-  { icon: '◎', text: '搜索今天的 AI 新闻' },
-  { icon: '⤓', text: '抓取某个网页的内容' }
-]
+const starter_pills = [
+  {
+    key: 'files',
+    label: '整理文件',
+    prompt: '把 demo-workspace 下的 txt 文件按主题归类，并列出归类结果',
+    icon: 'folder'
+  },
+  {
+    key: 'search',
+    label: '检索资料',
+    prompt: '搜索最近关于本地部署的要点，整理成三条结论',
+    icon: 'search'
+  },
+  {
+    key: 'brief',
+    label: '生成简报',
+    prompt: '汇总今天的任务执行情况，生成一份不超过 300 字的简报',
+    icon: 'doc'
+  },
+  {
+    key: 'code',
+    label: '代码检查',
+    prompt: '检查 demo-workspace 下的文件里有没有明显问题，逐条列出',
+    icon: 'code'
+  }
+] as const
+
+/** 胶囊点击：填入输入框（不自动发送，用户仍可修改） */
+function apply_pill(prompt: string): void {
+  composer_text.value = prompt
+}
 
 /* -------------------------------- 数据派生 -------------------------------- */
 
-/** 左栏「对话」列表：真实任务列表（每个任务视为一条会话线程） */
+/** 左栏「对话」列表：真实任务列表（同一 session 的多轮由侧栏归并成一行） */
 const conversations = computed<WorkbenchConversationItem[]>(() =>
   task_store.tasks.map((t) => ({
     id: t.id,
+    session_id: t.session_id ?? null,
     title: t.title || '',
     status: String(t.status),
     // 最近活动时间：完成 > 开始 > 创建（列表项无 updated_at）
@@ -93,7 +129,7 @@ const conversations = computed<WorkbenchConversationItem[]>(() =>
   }))
 )
 
-/** 任务 ID -> 标题 映射（供后台任务/追踪反查展示） */
+/** 任务 ID -> 标题 映射（供后台任务反查展示） */
 const task_title_map = computed<Record<number, string>>(() => {
   const map: Record<number, string> = {}
   for (const t of task_store.tasks) {
@@ -116,12 +152,11 @@ const background_tasks = computed<WorkbenchBackgroundTask[]>(() =>
     }))
 )
 
-/** 中栏任务头（真实：TaskDetail + AgentDetail） */
+/** 中栏会话头（真实：TaskDetail + AgentDetail；八态/预算/错误字段一并带出） */
 const header = computed<WorkbenchTaskHeader | null>(() => {
-  // 未选中任务 → 空态英雄区（不展示会话头）
   if (selected_task_id.value == null) return null
   const task = task_store.current_task
-  if (!task) return null
+  if (!task || task.id !== selected_task_id.value) return null
   const agent = agent_store.current_agent
   const matched = agent && agent.id === task.agent_id ? agent : null
   return {
@@ -136,24 +171,25 @@ const header = computed<WorkbenchTaskHeader | null>(() => {
       ? matched.skills.map((s) => ({ id: s.id, skill_code: s.skill_code, name: s.name }))
       : [],
     started_at: task.started_at ?? null,
-    completed_at: task.completed_at ?? null
+    completed_at: task.completed_at ?? null,
+    error_message: task.error_message ?? null,
+    result_summary: task.result_summary ?? null,
+    retry_count: task.retry_count ?? 0,
+    token_budget: task.token_budget ?? null,
+    tokens_used: task.tokens_used ?? null,
+    budget_exceeded: task.budget_exceeded === true,
+    plan_steps: task.plan_steps ?? null
   }
 })
 
-/**
- * 中栏会话消息。
- *
- * 会话连续性：task 是「一次执行单元」，但用户感知的是「同一会话」。
- * 故这里**不按单个 task 硬切**，而是保留「当前任务 + 上一个任务」的对话，
- * 让上文在切换轮次后仍然可见（更早的任务不再拉入，避免无限堆积）。
- */
+/** 中栏会话消息（只显示当前任务的对话，避免串台） */
 const messages = computed<WorkbenchMessage[]>(() => {
   const task = task_store.current_task
   if (!task) return []
 
-  // 只显示当前任务的对话（避免串台）
+  // 只显示当前任务的对话（task_id 为 null 的历史消息不属于任何任务，不能串进来）
   const list: WorkbenchMessage[] = task_store.messages
-    .filter((m) => m.task_id === null || m.task_id === task.id)
+    .filter((m) => m.task_id === task.id)
     .map((m) => ({
       id: m.id,
       task_id: m.task_id,
@@ -162,7 +198,7 @@ const messages = computed<WorkbenchMessage[]>(() => {
       created_at: m.created_at,
       metadata: m.metadata as WorkbenchMessageMetadata | undefined
     }))
-  // 任务原始指令作为首条用户气泡（真实：TaskDetail.input_text）；
+  // 任务原始指令作为首条用户消息（真实：TaskDetail.input_text）
   // 若该指令已出现在历史消息里（同一 task_id 的 user 消息），则不重复插入。
   if (task.input_text && !list.some((m) => m.task_id === task.id && m.role === 'user')) {
     list.unshift({
@@ -177,7 +213,7 @@ const messages = computed<WorkbenchMessage[]>(() => {
   return list
 })
 
-/** 中栏执行步骤（真实：TaskDetail.steps） */
+/** 中栏执行步骤（真实：TaskDetail.steps，含 input_params / output_result） */
 const steps = computed<WorkbenchStep[]>(() =>
   (task_store.current_task?.steps ?? []).map((s) => ({
     id: s.id,
@@ -188,135 +224,249 @@ const steps = computed<WorkbenchStep[]>(() =>
     tool_used: s.tool_used,
     tags: s.tags ?? null,
     status: String(s.status),
-    duration_ms: s.duration_ms
+    duration_ms: s.duration_ms,
+    input_params: s.input_params ?? null,
+    output_result: s.output_result ?? null
   }))
 )
 
 /** 实时进度（仅当 WS task_progress 对应当前任务时有效） */
-const live = computed<{ order: number | null; progress: number | null }>(() => {
+const live = computed<{ order: number | null; progress: number | null; total: number | null }>(() => {
   const lp = task_store.live_progress
   const task = task_store.current_task
   if (lp && task && lp.task_id === task.id) {
-    return { order: lp.step_order, progress: lp.progress }
+    return { order: lp.step_order, progress: lp.progress, total: lp.total_steps }
   }
-  return { order: null, progress: null }
+  return { order: null, progress: null, total: null }
 })
-
-/** 右栏任务追踪：每个 Agent 一行（真实：Agent 列表 + 实时状态） */
-const trackers = computed<WorkbenchTrackerRow[]>(() =>
-  agent_store.agents.map((a) => {
-    const rt = agent_store.realtime_status[a.id]
-    const task_id = rt?.task_id ?? null
-    return {
-      agent_id: a.id,
-      name: a.name,
-      status: String(rt?.status ?? a.status),
-      task_id,
-      task_title: task_id != null ? task_title_map.value[task_id] ?? '' : '',
-      progress: rt?.progress ?? 0
-    }
-  })
-)
-
-/** 右栏已绑定 Skill（真实：当前任务 Agent 的 AgentDetail.skills） */
-const bound_skills = computed(() => header.value?.skills ?? [])
-
-/** 右栏四象限记忆（2×2）；短期记忆当前契约未提供接口 → 占位 null */
-const memory_quadrants = computed<WorkbenchMemoryQuadrant[]>(() => [
-  {
-    key: 'shared-long',
-    name: '共享长期',
-    desc: '全局记忆 · 用户可维护',
-    count: memory.value.global_long
-  },
-  {
-    key: 'private-long',
-    name: '私有长期',
-    desc: 'Agent 私有记忆 · 只读',
-    count: memory.value.private_long
-  },
-  {
-    key: 'shared-short',
-    name: '共享短期',
-    desc: '接口未提供 · P2 规划',
-    count: null
-  },
-  {
-    key: 'private-short',
-    name: '私有短期',
-    desc: '接口未提供 · P2 规划',
-    count: null
-  }
-])
 
 /** 输入条可选 Agent（真实：Agent 列表） */
 const agent_options = computed(() => agent_store.agents.map((a) => ({ id: a.id, name: a.name })))
 
-/** 当前任务是否等待用户输入（决定输入条提交语义） */
+/**
+ * 预算叫停：只看 budget_exceeded 字段，不看 status。
+ * 引擎可能把预算停止落成 waiting_input，也可能改成 error；两种都必须按预算处理。
+ */
+const budget_stopped = computed(() => task_store.current_task?.budget_exceeded === true)
+
+/** 真正等用户说话：waiting_input 且不是预算叫停（plan 确认 / Agent 追问） */
 const waiting_input = computed(
-  () => selected_task_id.value != null && task_store.current_task?.status === 'waiting_input'
+  () =>
+    selected_task_id.value != null &&
+    task_store.current_task?.status === 'waiting_input' &&
+    !budget_stopped.value
 )
 
 /**
- * 输入条提交语义提示。
- *
- * 说明「为什么是新建一轮执行」：task 是**一次执行单元**，没有独立的 conversation 实体；
- * 但同一 Agent 的对话上下文由**私有短期记忆**（D43，Redis `session:agent:{uid}:{aid}`）
- * 自动延续 —— 故对用户而言等价于「在同一会话里继续说」。
+ * 输入条提交语义提示（真实）。
+ * 说明「为什么是新建一轮执行」：task 是一次执行单元，没有独立 conversation 实体；
+ * 同一 Agent 的对话上下文由私有短期记忆自动延续，故对用户等价于「在同一会话里继续说」。
  */
 const composer_hint = computed(() => {
+  if (budget_stopped.value) {
+    return '预算已用尽，无法在此续跑：请在「用量与成本」调高预算后重试，或新建任务。'
+  }
   if (waiting_input.value) {
-    return '当前任务正在等待输入：发送将直接回复该任务（POST /api/v1/tasks/{id}/input）。'
+    return '当前任务正在等待输入：发送将直接回复它（同一个 session，不新增任务）。'
+  }
+  if (composer_send_blocked.value) {
+    return '当前会话最新一轮仍在执行：发送暂不可用，请等待完成或先停止。'
   }
   const task = task_store.current_task
   if (task) {
     const name = agent_store.agentNameMap[task.agent_id] || `#${task.agent_id}`
-    return `继续对话：沿用 Agent「${name}」与当前工作区，上文由短期记忆自动带入（同一 Agent 内有效）。`
+    return `继续对话：沿用 Agent「${name}」与当前工作区；再发一条会归并到侧栏同一会话行。`
   }
   return '描述任务后发送：将创建任务并执行（执行 Agent + 命令模式 + 工作区），随后由实时事件填充会话。'
 })
 
-const composer_disabled = computed(() => !waiting_input.value && !composer_agent_id.value)
-
-/** 当前任务是否处于"可停止"的非终态 */
-const TASK_TERMINAL = ['done', 'error', 'cancelled', 'completed', 'failed']
-const can_stop = computed(() => {
-  const task = task_store.current_task
-  if (!task) return false
-  return !TASK_TERMINAL.includes(String(task.status))
+/**
+ * 会话最新一轮任务：后端按它决定「续写」还是「新开」。
+ * 它还在 planning/executing/retrying 时，POST /sessions/{id}/messages 会返回 40001，
+ * 因此前端提前禁用发送（不是等报错再重试）。
+ */
+const session_latest = computed(() => {
+  const sid = chat_session_id.value
+  if (!sid) return null
+  const list = task_store.tasks.filter((t) => t.session_id === sid)
+  if (!list.length) return task_store.current_task
+  return list.reduce((a, b) => {
+    const ta = Date.parse(a.created_at) || a.id
+    const tb = Date.parse(b.created_at) || b.id
+    return tb > ta ? b : a
+  })
 })
 
-const stopping = ref(false)
+/** 与后端 RUNNING_STATUSES（planning/executing/retrying）保持一致；waiting_input 允许续写 */
+const SESSION_BLOCKING = ['planning', 'executing', 'retrying']
+const composer_send_blocked = computed(() => {
+  const latest = session_latest.value
+  if (!latest) return false
+  return SESSION_BLOCKING.includes(String(latest.status))
+})
 
-/** 停止当前任务：调用真实接口后拉一次详情，让状态章跟着变 */
-async function handle_stop(): Promise<void> {
-  const task = task_store.current_task
-  if (!task || stopping.value) return
-  stopping.value = true
-  try {
-    await task_store.stopTask(task.id)
-    await task_store.fetchTaskDetail(task.id).catch(() => undefined)
-    ElMessage.success('已发送停止指令')
-  } catch {
-    // 统一错误提示
-  } finally {
-    stopping.value = false
-  }
-}
+/** 预算叫停时禁止发送（回复无处可去）；其余场景要求先选 Agent */
+const composer_disabled = computed(() =>
+  budget_stopped.value ? true : !waiting_input.value && !composer_agent_id.value
+)
+
 const composer_submit_label = computed(() => {
   if (waiting_input.value) return '回复'
   return task_store.current_task ? '继续对话' : '创建任务'
 })
 
+/** 非终态：可停止 */
+const RUNNING_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying']
+const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
+
+const can_stop = computed(() => {
+  const task = task_store.current_task
+  if (!task || budget_stopped.value) return false
+  return RUNNING_STATUSES.includes(String(task.status))
+})
+
+/** 终态：可重试（error / cancelled / done）；预算叫停不提供重试（没有改预算的接口，点了也没用） */
+const can_retry = computed(() => {
+  const task = task_store.current_task
+  if (!task || budget_stopped.value) return false
+  return ['error', 'cancelled', 'done'].includes(String(task.status))
+})
+
+/* ------------------------------ 停止：两个瞬间 ----------------------------- */
+
+/**
+ * 停止的两个瞬间（唯一真源）：
+ *   idle      → 可点
+ *   requested → 已发出请求（POST /tasks/{id}/stop 已受理），等独立详情确认
+ *   stopped   → 独立 GET /tasks/{id} 返回 status=cancelled 后才置位
+ *   failed    → 请求本身失败（错误可见）
+ */
+type StopPhase = 'idle' | 'requested' | 'stopped' | 'failed'
+const stop_phase = ref<StopPhase>('idle')
+const stop_error = ref('')
+
+/** 停止确认轮询（真实状态确认；不推进任何进度/打勾） */
+const STOP_CONFIRM_INTERVAL_MS = 900
+const STOP_CONFIRM_MAX_TRIES = 20
+let stop_confirm_timer: ReturnType<typeof setInterval> | null = null
+let stop_confirm_tries = 0
+
+function stop_stop_confirm(): void {
+  if (stop_confirm_timer !== null) {
+    clearInterval(stop_confirm_timer)
+    stop_confirm_timer = null
+  }
+  stop_confirm_tries = 0
+}
+
+/**
+ * 开始确认：每 900ms 拉一次真实详情，看到 status=cancelled 才切「已安全停止」。
+ * 第一次确认刻意等到第一个周期之后 —— 让用户真实看到「停止请求已发出」这一瞬间；
+ * 这不是用定时器演状态，状态仍由服务端返回决定。
+ */
+function start_stop_confirm(task_id: number): void {
+  stop_stop_confirm()
+  stop_confirm_timer = setInterval(async () => {
+    stop_confirm_tries += 1
+    try {
+      await task_store.fetchTaskDetail(task_id)
+    } catch {
+      // 单次拉取失败不改变停止请求状态，下一个周期继续确认
+    }
+    const status = String(task_store.current_task?.status ?? '')
+    if (status === 'cancelled') {
+      stop_phase.value = 'stopped'
+      stop_stop_confirm()
+      ElMessage.success('已安全停止（服务端已确认）')
+      void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+      void load_outputs()
+      return
+    }
+    if (TERMINAL_STATUSES.includes(status) || stop_confirm_tries >= STOP_CONFIRM_MAX_TRIES) {
+      // 没等到 cancelled：保留「请求已发出」，交给主轮询继续确认（绝不伪造「已停止」）
+      stop_stop_confirm()
+    }
+  }, STOP_CONFIRM_INTERVAL_MS)
+}
+
+/** 点击停止：POST /tasks/{id}/stop（受理即显示「请求已发出」，不直接宣告停止） */
+async function handle_stop(): Promise<void> {
+  const task = task_store.current_task
+  if (!task || stop_phase.value === 'requested') return
+  stop_phase.value = 'requested'
+  stop_error.value = ''
+  try {
+    await stopTask_api(task.id)
+    start_stop_confirm(task.id)
+  } catch (error) {
+    stop_phase.value = 'failed'
+    stop_error.value = error instanceof Error ? error.message : '停止请求失败'
+  }
+}
+
+/** 重试：真实 POST /tasks/{id}/retry，随后恢复轮询 */
+async function handle_retry(): Promise<void> {
+  const task = task_store.current_task
+  if (!task) return
+  stop_phase.value = 'idle'
+  stop_error.value = ''
+  try {
+    await task_store.retryTask(task.id)
+    ElMessage.success('已发起重试')
+    start_task_poll()
+    void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+  } catch {
+    // 统一错误提示（request.ts）
+  }
+}
+
+/* --------------------------------- 产出 -------------------------------- */
+
+/** 当前任务的产出文件（GET /outputs 按 task_id 过滤；不做假条目） */
+const outputs = ref<OutputItem[]>([])
+const outputs_error = ref('')
+
+async function load_outputs(): Promise<void> {
+  const task_id = task_store.current_task?.id
+  outputs_error.value = ''
+  if (!task_id) {
+    outputs.value = []
+    return
+  }
+  try {
+    const result = await listOutputs({ page: 1, size: 100 })
+    outputs.value = (result.records ?? []).filter(
+      (o) => o.task_id === task_id && !o.is_deleted
+    )
+  } catch (error) {
+    outputs.value = []
+    outputs_error.value = error instanceof Error ? error.message : '产出列表加载失败'
+  }
+}
+
+/** 产出预览（只读引用 OutputPreview，不改那个组件） */
+const preview_output = ref<OutputItem | null>(null)
+const preview_visible = ref(false)
+
+function open_preview(output: OutputItem): void {
+  preview_output.value = output
+  preview_visible.value = true
+}
+function close_preview(): void {
+  preview_visible.value = false
+}
+/** 下载通道与产出页保持一致：契约未提供下载接口，不拼假 URL */
+function handle_download(output: OutputItem): void {
+  ElMessage.info(`下载通道待后端确认：${output.file_path}`)
+}
+
 /* --------------------------------- 生命周期 -------------------------------- */
 
 /**
- * 当前任务轮询：WS 只推增量（task_progress），**没有终态事件**，
- * 任务结束后前端会一直停在 executing、思考链也一直转。
- * 故非终态时每 4s 拉一次**当前任务详情**；进入终态即停。
- * 注意：不轮询 fetchTasks（任务列表），避免侧边栏每 4s 闪一次。
+ * 当前任务轮询：WS 只推增量（task_progress），没有终态事件，
+ * 任务结束后前端会一直停在 executing。故非终态时每 4s 拉一次**当前任务详情**；
+ * 进入终态即停。这是「读真实状态」，不是「推进进度」。
  */
-const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
 let task_poll_timer: ReturnType<typeof setInterval> | null = null
 
 function stop_task_poll(): void {
@@ -340,18 +490,26 @@ function start_task_poll(): void {
     }
     try {
       await task_store.fetchTaskDetail(task.id)
-      // 同步更新侧边栏列表中对应项的状态（避免闪烁）
       const updated = task_store.current_task
-      if (updated) {
-        const idx = task_store.tasks.findIndex((t) => t.id === updated.id)
-        if (idx !== -1) {
-          task_store.tasks[idx] = { ...task_store.tasks[idx], status: updated.status, title: updated.title }
+      if (!updated) return
+      // 停止请求已发出：主轮询看到 cancelled 也切到「已安全停止」
+      if (String(updated.status) === 'cancelled' && stop_phase.value === 'requested') {
+        stop_phase.value = 'stopped'
+        stop_stop_confirm()
+      }
+      // 同步侧栏列表状态（避免闪烁）
+      const idx = task_store.tasks.findIndex((t) => t.id === updated.id)
+      if (idx !== -1) {
+        task_store.tasks[idx] = {
+          ...task_store.tasks[idx],
+          status: updated.status,
+          title: updated.title
         }
-        // 终态时刷新一次列表（进行中分组需要更新）
-        if (TERMINAL_STATUSES.includes(String(updated.status))) {
-          stop_task_poll()
-          void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
-        }
+      }
+      if (TERMINAL_STATUSES.includes(String(updated.status))) {
+        stop_task_poll()
+        void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+        void load_outputs()
       }
     } catch {
       // 忽略轮询错误
@@ -359,7 +517,90 @@ function start_task_poll(): void {
   }, 4000)
 }
 
+/* ------------------------------ 响应式（三栏） ------------------------------ */
+/** <1080：右栏变抽屉 */
+const narrow = ref(false)
+/** <768：左栏变抽屉 */
+const narrow_sidebar = ref(false)
+const tracker_drawer = ref(false)
+const sidebar_drawer = ref(false)
+
+const TRACKER_KEY = 'verbot.wb.tracker.visible'
+const tracker_visible = ref(true)
+
+/* ---------------- 多 Agent 并发面板（原任务中心迁移到工作台） ---------------- */
+const COLLAB_KEY = 'verbot.wb.collab_open'
+const collab_open = ref(false)
+
+function read_collab_pref(): void {
+  try {
+    collab_open.value = localStorage.getItem(COLLAB_KEY) === '1'
+  } catch {
+    collab_open.value = false
+  }
+}
+
+function toggle_collab(): void {
+  collab_open.value = !collab_open.value
+  try {
+    localStorage.setItem(COLLAB_KEY, collab_open.value ? '1' : '0')
+  } catch {
+    // 隐私模式下只失去持久化
+  }
+}
+
+function read_tracker_pref(): void {
+  try {
+    tracker_visible.value = localStorage.getItem(TRACKER_KEY) !== '0'
+  } catch {
+    tracker_visible.value = true
+  }
+}
+
+function toggle_tracker(): void {
+  if (narrow.value) {
+    tracker_drawer.value = !tracker_drawer.value
+    return
+  }
+  tracker_visible.value = !tracker_visible.value
+  try {
+    localStorage.setItem(TRACKER_KEY, tracker_visible.value ? '1' : '0')
+  } catch {
+    // 隐私模式下只失去持久化
+  }
+}
+
+let mq_narrow: MediaQueryList | null = null
+let mq_sidebar: MediaQueryList | null = null
+
+function on_narrow_change(event: MediaQueryListEvent): void {
+  narrow.value = event.matches
+  if (!narrow.value) tracker_drawer.value = false
+}
+function on_sidebar_change(event: MediaQueryListEvent): void {
+  narrow_sidebar.value = event.matches
+  if (!narrow_sidebar.value) sidebar_drawer.value = false
+}
+
+/** Esc 关闭本页抽屉（弹窗各自处理自己的 Esc，不抢） */
+function on_global_key(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  if (tracker_drawer.value) {
+    tracker_drawer.value = false
+    return
+  }
+  if (sidebar_drawer.value) {
+    sidebar_drawer.value = false
+  }
+}
+
+/* --------------------------------- 加载 -------------------------------- */
+
 onMounted(() => {
+  read_tracker_pref()
+  read_collab_pref()
+  sync_media()
+  window.addEventListener('keydown', on_global_key)
   void load_all()
   /*
    * 预填兜底：别的页面（如技能页「用这个技能建任务」）会先写 composer_prefill 再跳过来。
@@ -369,86 +610,69 @@ onMounted(() => {
     composer_text.value = ui.composer_prefill
     ui.composer_prefill = ''
   }
-})
-
-onUnmounted(stop_task_poll)
-
-/** 「+ 新建任务」：清空选择回到空态英雄区（由 ui.store 开关驱动，与侧栏解耦） */
-/* ------------------------------ 图纸准星 ------------------------------ */
-/**
- * 只在"空白方格"上显示准星：指针进入输入卡、建议 chips、标题时关掉。
- * 有内容的地方它是噪音；空白的测量表面上，它才是这个世界该有的光标。
- */
-const xhair_on = ref(false)
-const xhair_x = ref(0)
-const xhair_y = ref(0)
-
-function on_hero_move(event: PointerEvent): void {
-  const host = event.currentTarget as HTMLElement | null
-  if (!host) return
-  const target = event.target as HTMLElement | null
-  // 落在实体内容上就不画准星
-  if (
-    target?.closest(
-      '.hero__composer, .hero__chips, .hero__title, .hero__sub, button, a, input, textarea'
-    )
-  ) {
-    xhair_on.value = false
+  // 独立窗口打开：/dashboard?task=123
+  const query_task = Number(route.query.task)
+  if (Number.isFinite(query_task) && query_task > 0) {
+    void select_task(query_task)
     return
   }
-  const rect = host.getBoundingClientRect()
-  const x = Math.round(event.clientX - rect.left)
-  const y = Math.round(event.clientY - rect.top)
-  xhair_x.value = x
-  xhair_y.value = y
-  host.style.setProperty('--xh-x', String(x))
-  host.style.setProperty('--xh-y', String(y))
-  xhair_on.value = true
+  /*
+   * /tasks?new=1（侧栏「新建任务」）与 /tasks/new 都重定向到这里。
+   * 消费后把查询串抹掉，避免刷新时又进入新会话态。
+   */
+  if (route.query.new != null) {
+    start_new_task()
+    void router.replace({ name: 'dashboard' })
+  }
+})
+
+function sync_media(): void {
+  const tracker_mq = window.matchMedia('(max-width: 1079px)')
+  const sidebar_mq = window.matchMedia('(max-width: 767px)')
+  narrow.value = tracker_mq.matches
+  narrow_sidebar.value = sidebar_mq.matches
+  mq_narrow = tracker_mq
+  mq_sidebar = sidebar_mq
+  tracker_mq.addEventListener('change', on_narrow_change)
+  sidebar_mq.addEventListener('change', on_sidebar_change)
 }
 
-function start_new_task(): void {
-  selected_task_id.value = null
-  // 预填优先：从技能页「用这个技能建任务」跳过来时带上提示
-  composer_text.value = ui.composer_prefill || ''
-  ui.composer_prefill = ''
-  composer_attachments.value = []
-}
-watch(
-  () => ui.new_task_open,
-  (open) => {
-    if (open) {
-      start_new_task()
-      ui.closeNewTask()
-    }
-  },
-  // immediate：从别的页面带着 new_task_open=true 跳进来时，也能立刻消费
-  { immediate: true }
-)
+onUnmounted(() => {
+  stop_task_poll()
+  stop_stop_confirm()
+  window.removeEventListener('keydown', on_global_key)
+  mq_narrow?.removeEventListener('change', on_narrow_change)
+  mq_sidebar?.removeEventListener('change', on_sidebar_change)
+})
 
-/** 首次加载：任务列表 + Agent 列表 + 实时状态 + 全局记忆计数 并行拉取 */
+/** 首次加载：任务列表 + Agent 列表 + 实时状态 并行拉取 */
 async function load_all(): Promise<void> {
   error_message.value = ''
   const results = await Promise.allSettled([
     task_store.fetchTasks({ page: 1, size: 50 }),
     agent_store.fetchAgents({ page: 1, size: 50 }),
-    agent_store.fetchRealtimeStatus(),
-    load_global_memory()
+    agent_store.fetchRealtimeStatus()
   ])
   const failed = results.find((r) => r.status === 'rejected')
   if (failed && failed.status === 'rejected') {
     const reason: unknown = failed.reason
     error_message.value = reason instanceof Error ? reason.message : '加载工作台数据失败'
   }
-  // 不自动选中历史任务：首屏停留「空态英雄区」，由用户点选对话 / 新建任务进入会话态
+  // 不自动选中历史任务：首屏停留空态，由用户点选对话 / 新建任务进入会话态
   if (composer_agent_id.value == null && agent_store.agents.length === 1) {
     composer_agent_id.value = agent_store.agents[0].id
   }
 }
 
-/** 选择任务：拉详情 + 该 Agent 的历史对话 + Agent 详情（模型/Skill）+ 私有记忆计数 */
+/** 选择任务：拉详情 + 该 Agent 的历史对话 + Agent 详情 + 产出 */
 async function select_task(task_id: number): Promise<void> {
+  stop_stop_confirm()
   selected_task_id.value = task_id
   error_message.value = ''
+  stop_phase.value = 'idle'
+  stop_error.value = ''
+  tracker_drawer.value = false
+  sidebar_drawer.value = false
   try {
     await task_store.fetchTaskDetail(task_id)
   } catch (error) {
@@ -458,6 +682,8 @@ async function select_task(task_id: number): Promise<void> {
   const task = task_store.current_task
   if (!task) return
 
+  // 采用该任务所属的会话：后续在同一聊天区提交时原样带回，侧栏才归并得出轮次
+  chat_session_id.value = task.session_id ?? null
   composer_workspace.value = task.workspace_path || ''
   composer_agent_id.value = task.agent_id
   composer_attachments.value = task.attachments ?? []
@@ -468,10 +694,9 @@ async function select_task(task_id: number): Promise<void> {
   await Promise.allSettled([
     agent_store.fetchAgentDetail(task.agent_id),
     task_store.fetchConversations(task.agent_id, 1, 50),
-    load_private_memory(task.agent_id)
+    load_outputs()
   ])
 
-  // 非终态才轮询（终态无需再刷）
   if (TERMINAL_STATUSES.includes(String(task.status))) {
     stop_task_poll()
   } else {
@@ -479,31 +704,84 @@ async function select_task(task_id: number): Promise<void> {
   }
 }
 
-/** 全局长期记忆计数（真实：GET /api/v1/memories/global） */
-async function load_global_memory(): Promise<void> {
-  const result = await listGlobalMemories({ page: 1, size: 1 })
-  memory.value.global_long = result.total
+/**
+ * 侧栏选择：进入任务详情路由（/tasks/:task_id）。
+ * 新的信息架构里「一条会话 = 详情页」，刷新后仍停在该任务；工作台只负责新建会话与本次创建后的即时会话。
+ */
+function handle_select(task_id: number): void {
+  sidebar_drawer.value = false
+  void router.push({ name: 'task_detail', params: { task_id } })
 }
 
-/** 指定 Agent 私有长期记忆计数（真实：GET /api/v1/agents/{id}/memories） */
-async function load_private_memory(agent_id: number): Promise<void> {
-  const result = await listAgentMemories(agent_id, { page: 1, size: 1 })
-  memory.value.private_long = result.total
+/** 「新建任务」：清空选择回到空态（由 ui.store 开关驱动，与侧栏解耦） */
+function start_new_task(): void {
+  stop_stop_confirm()
+  stop_task_poll()
+  selected_task_id.value = null
+  task_store.current_task = null
+  // 新聊天区 = 新会话：第一次提交不带 session_id，由服务端生成，响应里再取回
+  chat_session_id.value = null
+  composer_text.value = ui.composer_prefill || ''
+  ui.composer_prefill = ''
+  composer_attachments.value = []
+  stop_phase.value = 'idle'
+  stop_error.value = ''
+  outputs.value = []
 }
+
+watch(
+  () => ui.new_task_open,
+  (open) => {
+    if (open) {
+      start_new_task()
+      ui.closeNewTask()
+    }
+  },
+  { immediate: true }
+)
 
 /* --------------------------------- 提交动作 -------------------------------- */
 
-/** 输入条提交：等待输入 → 回复任务；否则 → 真实创建任务（plan/goal） */
-async function handle_submit(text: string): Promise<void> {
-  const task = task_store.current_task
+/** 新会话标识：后端允许客户端先建会话（未使用的 session_id 直接可用） */
+function new_session_id(): string {
+  const c = globalThis.crypto
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID()
+  return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
 
-  if (waiting_input.value && task) {
+/**
+ * 输入条提交：统一走会话消息接口。
+ *
+ * - 同一聊天区再发一条 → POST /sessions/{session_id}/messages；
+ *   服务端按会话最新一条任务决定续写（action=input）或新开（action=created），
+ *   前端不再自己判断 waiting_input / done 等状态机。
+ * - 新聊天区 → 生成 session_id 后同样走该接口（服务端建任务并立即执行）。
+ * - 40001（最新一条还在执行）只提示等待，不重试；正常情况下发送键已被 send_blocked 禁用。
+ */
+async function handle_submit(text: string): Promise<void> {
+  if (composer_send_blocked.value || budget_stopped.value) return
+
+  /*
+   * 真正等用户说话（plan 确认 / Agent 追问）→ POST /tasks/{id}/input。
+   * 400/404 说明挂起的运行上下文已不在：提示「已无法续写」并刷新详情，不重试。
+   */
+  if (waiting_input.value && task_store.current_task) {
+    const task = task_store.current_task
     submitting.value = true
     try {
-      await task_store.submitInput(task.id, { content: text, input_type: 'text' })
+      await submitTaskInput(task.id, { content: text, input_type: 'text' }, { silent: true })
       ElMessage.success('已回复，等待 Agent 继续执行')
-    } catch {
-      // 统一错误提示（request.ts）
+      await task_store.fetchTaskDetail(task.id).catch(() => undefined)
+      await task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+      await load_outputs()
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : -1
+      if (code === 40001 || code === 40401 || code === 400 || code === 404) {
+        ElMessage.warning('该任务已无法续写')
+        await task_store.fetchTaskDetail(task.id).catch(() => undefined)
+      } else {
+        ElMessage.error(error instanceof Error ? error.message : '回复失败')
+      }
     } finally {
       submitting.value = false
     }
@@ -515,39 +793,44 @@ async function handle_submit(text: string): Promise<void> {
     return
   }
 
+  const sid = chat_session_id.value ?? new_session_id()
   submitting.value = true
   try {
-    const inheriting = task_store.current_task !== null
-    const created = await task_store.createTask({
-      agent_id: composer_agent_id.value,
-      input_text: text,
+    const data = await sendSessionMessage(sid, {
+      content: text,
       input_type: 'text',
+      // 新开任务时必填；续写时服务端忽略
+      agent_id: composer_agent_id.value,
       command_mode: composer_mode.value,
       workspace_path: composer_workspace.value,
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
-    /*
-     * 两种模式都必须下发执行。
-     * plan 与 goal 的差别在运行时的编排策略（plan 会先产出计划再推 plan_review 事件），
-     * 不在"发不发"这一步 —— 不下发，任务就永远停在 created，
-     * 默认模式点「创建任务」会毫无反应。
-     */
-    await task_store.executeTask(created.task_id)
-    ElMessage.success(
-      inheriting
-        ? '已延续上下文，继续执行'
-        : composer_mode.value === 'plan'
-          ? '任务已创建，等待计划确认'
-          : '任务已启动'
-    )
-    await task_store.fetchTasks({ page: 1, size: 50 })
-    await select_task(created.task_id)
-  } catch {
-    // 统一错误提示
+    chat_session_id.value = data.session_id || sid
+
+    await task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+    if (data.action === 'created') {
+      ElMessage.success(
+        composer_mode.value === 'plan'
+          ? '已开启新一轮执行（计划待确认）'
+          : '已开启新一轮执行'
+      )
+    } else {
+      ElMessage.success('已发送到当前任务')
+    }
+    // created=新任务；input=被续写的任务。两种都把聊天区切到响应里的 task_id
+    await select_task(data.task_id)
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 40001) {
+      // 后端唯一会出现的「等待」分支；不重试
+      ElMessage.warning(error.message || '会话里最新一条任务还在执行，请等待完成或先停止')
+    } else {
+      ElMessage.error(error instanceof Error ? error.message : '发送失败')
+    }
   } finally {
     submitting.value = false
   }
 }
+
 /** 侧栏重命名 */
 async function handle_rename(task_id: number, title: string): Promise<void> {
   try {
@@ -569,8 +852,7 @@ async function handle_delete(task_id: number): Promise<void> {
     await deleteTask(task_id)
     task_store.tasks = task_store.tasks.filter((x) => x.id !== task_id)
     if (selected_task_id.value === task_id) {
-      selected_task_id.value = null
-      task_store.current_task = null
+      start_new_task()
     }
     ElMessage.success('已删除')
   } catch {
@@ -590,47 +872,69 @@ async function handle_pin(task_id: number): Promise<void> {
     ElMessage.error('操作失败')
   }
 }
+
+/**
+ * 改计划：把全局计划确认弹窗切到编辑态。
+ * 若当前没有送达的 plan_review，明确告知，而不是弹一个空编辑器。
+ */
+function handle_edit_plan(): void {
+  if (task_store.plan_review) {
+    request_plan_edit()
+    return
+  }
+  ElMessage.info('计划尚未送达：请等待计划审核事件，或稍后刷新任务详情')
+}
+
+/** 预算叫停后去调预算 */
+function go_usage(): void {
+  void router.push('/usage')
+}
 </script>
 
 <template>
   <div class="workbench">
-    <WorkbenchSidebar
-      :conversations="conversations"
-      :background_tasks="background_tasks"
-      :active_task_id="selected_task_id"
-      :username="auth.profile?.username ?? ''"
-      :realtime_connected="agent_store.realtime_connected"
-      :loading="task_store.loading"
-      @select="select_task"
-      @rename="handle_rename"
-      @remove="handle_delete"
-      @pin="handle_pin"
-    />
+    <!-- 左栏：本页自有（01 的侧栏只服务非 dashboard 路由） -->
+    <div class="wb__side" :class="{ 'is-drawer-open': sidebar_drawer }">
+      <WorkbenchSidebar
+        :conversations="conversations"
+        :background_tasks="background_tasks"
+        :active_task_id="selected_task_id"
+        :username="auth.profile?.username ?? ''"
+        :realtime_connected="agent_store.realtime_connected"
+        :loading="task_store.loading"
+        @select="handle_select"
+        @rename="handle_rename"
+        @remove="handle_delete"
+        @pin="handle_pin"
+      />
+    </div>
 
-    <div class="workbench__center-col">
-      <div v-if="error_message" class="workbench__error">
+    <div class="wb__center">
+      <SessionTopBar
+        :header="header"
+        :stop_phase="stop_phase"
+        :stop_error="stop_error"
+        :can_stop="can_stop"
+        :can_retry="can_retry"
+        :live_step_order="live.order"
+        :total_steps="live.total ?? steps.length"
+        :tracker_visible="narrow ? tracker_drawer : tracker_visible"
+        @stop="handle_stop"
+        @retry="handle_retry"
+        @toggle_tracker="toggle_tracker"
+        @toggle_sidebar="sidebar_drawer = !sidebar_drawer"
+      />
+
+      <div v-if="error_message" class="wb__error">
         <span>加载失败：{{ error_message }}</span>
-        <button class="btn btn-ghost btn-sm" @click="load_all()">重试</button>
+        <button type="button" class="wb__error-act" @click="load_all()">重试</button>
       </div>
 
-      <!-- 空态：Copilot 式居中英雄区（问候 + 输入卡 + 建议 chips + 极光光晕） -->
-      <div
-        v-if="!header"
-        class="hero"
-        @pointermove="on_hero_move"
-        @pointerleave="xhair_on = false"
-      >
-        <span class="hero__glow" aria-hidden="true" />
-        <!-- 图纸准星：指针在空白方格上移动时给出坐标读数（见 styles/motion.css） -->
-        <div class="xhair" :class="{ 'is-on': xhair_on }" aria-hidden="true">
-          <span class="xhair__v" />
-          <span class="xhair__h" />
-          <span class="xhair__readout">X {{ xhair_x }} · Y {{ xhair_y }}</span>
-        </div>
-        <h2 class="hero__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h2>
-        <p class="hero__sub">用自然语言描述任务，或从下面选一个开始。</p>
+      <!-- 空态：居中标题 + 居中 Composer（max 720）+ 一行 36px 胶囊 -->
+      <div v-if="selected_task_id == null" class="empty">
+        <h1 class="empty__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h1>
 
-        <div class="hero__composer">
+        <div class="empty__composer">
           <ComposerBar
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
@@ -641,268 +945,540 @@ async function handle_pin(task_id: number): Promise<void> {
             :disabled="composer_disabled"
             :submitting="submitting"
             :hint="composer_hint"
-            :submit_label="'创建任务'"
+            submit_label="创建任务"
             @submit="handle_submit"
           />
         </div>
 
-        <div class="titleblock" aria-hidden="true">
-          <div><span>记录</span><b class="mono">{{ conversations.length }}</b></div>
-          <div><span>视图</span><b class="mono">工作台</b></div>
-          <div><span>通道</span><b class="mono" :class="{ on: agent_store.realtime_connected }">{{ agent_store.realtime_connected ? '在线' : '离线' }}</b></div>
-          <div><span>日期</span><b class="mono">{{ today }}</b></div>
+        <div class="empty__pills">
+          <button
+            v-for="(p, i) in starter_pills"
+            :key="p.key"
+            type="button"
+            class="pill"
+            @click="apply_pill(p.prompt)"
+          >
+            <svg
+              class="pill__icon"
+              :class="`pill__icon--${i + 1}`"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <template v-if="p.icon === 'folder'">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              </template>
+              <template v-else-if="p.icon === 'search'">
+                <circle cx="11" cy="11" r="6.5" />
+                <path d="m16 16 5 5" />
+              </template>
+              <template v-else-if="p.icon === 'doc'">
+                <path d="M7 3h7l4 4v14H7z" />
+                <path d="M14 3v4h4M10 12h5M10 16h5" />
+              </template>
+              <template v-else>
+                <path d="m8 8-4 4 4 4M16 8l4 4-4 4M13 5l-2 14" />
+              </template>
+            </svg>
+            {{ p.label }}
+          </button>
         </div>
-
-        <ul class="hero__chips">
-          <li v-for="c in starter_chips" :key="c.text">
-            <button type="button" @click="composer_text = c.text">
-              <span class="hero__chip-icon" aria-hidden="true">{{ c.icon }}</span>
-              <span>{{ c.text }}</span>
-            </button>
-          </li>
-        </ul>
       </div>
 
+      <!-- 会话态 -->
       <template v-else>
+        <!-- 多 Agent 并发状态（原任务中心的面板迁移到工作台，默认收起，选择记在本地） -->
+        <section class="collab">
+          <button
+            type="button"
+            class="collab__head"
+            :aria-expanded="collab_open"
+            aria-controls="wb-collab"
+            @click="toggle_collab"
+          >
+            <span class="collab__title">多 Agent 并发状态</span>
+            <span class="collab__hint">子任务拆解与并发进度 · 实时通道驱动</span>
+            <svg class="collab__chev" :class="{ 'is-closed': !collab_open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <div v-if="collab_open" id="wb-collab" class="collab__body">
+            <MultiAgentPanel :refresh_ms="0" />
+          </div>
+        </section>
+
         <ConversationPanel
           :header="header"
           :messages="messages"
           :steps="steps"
           :live_step_order="live.order"
           :live_progress="live.progress"
+          :loading="!header"
+          :error="error_message"
         />
 
-        <ComposerBar
-          v-model:agent_id="composer_agent_id"
-          v-model:workspace_path="composer_workspace"
-          v-model:mode="composer_mode"
-          v-model:text="composer_text"
-          :agents="agent_options"
-          v-model:attachments="composer_attachments"
-          :disabled="composer_disabled"
-          :submitting="submitting"
-          :hint="composer_hint"
-          :submit_label="composer_submit_label"
-          :can_stop="can_stop"
-          :stopping="stopping"
-          @submit="handle_submit"
-          @stop="handle_stop"
-        />
+        <div class="wb__notices">
+          <!-- 执行失败：错误根因外露（不藏在流里） -->
+          <div
+            v-if="!budget_stopped && task_store.current_task?.status === 'error' && task_store.current_task?.error_message"
+            class="notice notice--error"
+          >
+            <span>执行失败：{{ task_store.current_task.error_message }}</span>
+            <button v-if="can_retry" type="button" class="notice__act" @click="handle_retry">重试</button>
+          </div>
+        </div>
+
+        <!--
+          预算叫停：不渲染回复输入框（这里没有任何"还能说话"的暗示），
+          只显示「预算已用尽」+ 任务结果摘要 + 去调预算；不提供重试（没有改 token_budget 的接口）。
+          判断只看 budget_exceeded，引擎把它落成 waiting_input 还是 error 都一样。
+        -->
+        <div v-if="budget_stopped" class="wb__composer">
+          <section class="budget-panel">
+            <div class="budget-panel__head">
+              <span class="budget-panel__title">预算已用尽</span>
+              <button type="button" class="notice__act" @click="go_usage">去调预算</button>
+            </div>
+            <p v-if="task_store.current_task?.result_summary" class="budget-panel__summary">
+              {{ task_store.current_task.result_summary }}
+            </p>
+            <p v-else class="budget-panel__summary budget-panel__summary--muted">
+              本次执行已停止，任务结果以上方会话记录为准。
+            </p>
+          </section>
+        </div>
+
+        <div v-else class="wb__composer">
+          <ComposerBar
+            v-model:agent_id="composer_agent_id"
+            v-model:workspace_path="composer_workspace"
+            v-model:mode="composer_mode"
+            v-model:text="composer_text"
+            :agents="agent_options"
+            v-model:attachments="composer_attachments"
+            :disabled="composer_disabled"
+            :submitting="submitting"
+            :hint="composer_hint"
+            :submit_label="composer_submit_label"
+            :can_stop="can_stop"
+            :stop_phase="stop_phase === 'idle' || stop_phase === 'requested' ? stop_phase : 'idle'"
+            :send_blocked="composer_send_blocked"
+            @submit="handle_submit"
+            @stop="handle_stop"
+          />
+        </div>
       </template>
     </div>
 
+    <!-- 右栏：≥1080 内嵌 360px -->
     <TaskTrackerPanel
-      :trackers="trackers"
-      :agent_name="header?.agent_name ?? ''"
-      :skills="bound_skills"
-      :memory="memory_quadrants"
-      :loading="agent_store.loading"
+      v-if="!narrow && tracker_visible"
+      class="wb__tracker"
+      :task="header"
+      :steps="steps"
+      :outputs="outputs"
+      :outputs_error="outputs_error"
+      :stop_phase="stop_phase"
+      :can_stop="can_stop"
+      :can_retry="can_retry"
+      :loading="selected_task_id != null && !header"
+      @stop="handle_stop"
+      @retry="handle_retry"
+      @edit_plan="handle_edit_plan"
+      @preview="open_preview"
+    />
+
+    <!-- <1080：右栏抽屉 -->
+    <Teleport to="body">
+      <Transition name="wb-drawer">
+        <div v-if="narrow && tracker_drawer" class="wb-drawer-root">
+          <div class="wb-drawer-mask" @click="tracker_drawer = false" />
+          <aside class="wb-drawer">
+            <TaskTrackerPanel
+              overlay
+              :task="header"
+              :steps="steps"
+              :outputs="outputs"
+              :outputs_error="outputs_error"
+              :stop_phase="stop_phase"
+              :can_stop="can_stop"
+              :can_retry="can_retry"
+              :loading="selected_task_id != null && !header"
+              @stop="handle_stop"
+              @retry="handle_retry"
+              @edit_plan="handle_edit_plan"
+              @preview="open_preview"
+              @close="tracker_drawer = false"
+            />
+          </aside>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- <768：左栏抽屉遮罩 -->
+    <div
+      v-if="narrow_sidebar && sidebar_drawer"
+      class="wb__scrim"
+      aria-hidden="true"
+      @click="sidebar_drawer = false"
+    />
+
+    <!-- 产出预览（只读引用 OutputPreview） -->
+    <OutputPreview
+      :visible="preview_visible"
+      :output="preview_output"
+      @close="close_preview"
+      @download="handle_download"
     />
   </div>
 </template>
 
 <style scoped>
+/* ======================= 三栏骨架 ======================= */
 .workbench {
   height: 100%;
   display: flex;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--bg, #212121);
 }
 
-.workbench__center-col {
+.wb__side {
+  flex: none;
+  display: flex;
+  min-height: 0;
+}
+
+.wb__center {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
 }
 
-.workbench__error {
+.wb__tracker {
+  flex: none;
+}
+
+.wb__error {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-3);
-  margin: var(--sp-2) var(--sp-4) 0;
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--radius-sm);
-  background: var(--st-error-tint);
-  color: var(--st-error);
-  font-size: var(--fs-xs);
+  gap: 12px;
+  margin: 0 16px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
+  font-size: 12px;
+  color: var(--st-error, #ff5a47);
+}
+.wb__error-act {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  cursor: pointer;
 }
 
-/* ======================= 空态英雄区（图纸上的空白页） ======================= */
-.hero {
-  position: relative;
+/* ======================= 空态（clone 形体） ======================= */
+.empty {
+  /* 四个胶囊图标色：clone 里唯一的彩色装饰，只在本页局部生效 */
+  --pill-i1: #e0a300;
+  --pill-i2: #7a5af8;
+  --pill-i3: #3b82f6;
+  --pill-i4: #22b8a6;
+
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-3);
-  padding: var(--sp-6) var(--sp-8) var(--sp-12);
-  overflow: auto;
-  /* 中间区铺图纸方格，与页面骨架同一语言（疏密配方在 theme.css） */
-  background-image: var(--grid-bg);
-  background-size: var(--grid-size);
+  overflow-y: auto;
+  padding: 24px 16px 56px;
 }
 
-/* 原来的弥散光晕换成一条中心定位十字：制图里定位靠十字，不靠光 */
-.hero__glow {
-  position: absolute;
-  top: 34%;
-  left: 50%;
-  width: 1px;
-  height: 40px;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  background: var(--ink-line);
-  opacity: 0.5;
-}
-.hero__glow::before {
-  content: '';
-  position: absolute;
-  top: 19px;
-  left: -10px;
-  width: 21px;
-  height: 1px;
-  background: var(--ink-line);
-}
-
-.hero__title {
-  position: relative;
-  margin: 0;
-  font-family: var(--font-latin);
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-semibold);
-  letter-spacing: -0.015em;
-  line-height: 1.25;
+.empty__title {
+  margin: 0 0 32px;
   text-align: center;
-  color: var(--text);
+  font-size: 26px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  color: var(--text, #ececec);
+}
+@media (min-width: 640px) {
+  .empty__title {
+    font-size: 30px;
+  }
 }
 
-.hero__sub {
-  position: relative;
-  margin: calc(var(--sp-1) * -1) 0 var(--sp-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.06em;
-  color: var(--text-3);
+.empty__composer {
+  width: 100%;
+  max-width: 720px;
 }
 
-.hero__composer {
-  position: relative;
-  width: min(720px, 100%);
-}
-.hero__composer :deep(.composer) {
-  border-top: none;
-  padding: 0;
-}
-.hero__composer :deep(.composer__box) {
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-}
-
-/* 建议 chip：方形细线，带序号 */
-.hero__chips {
-  position: relative;
+.empty__pills {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--sp-1);
-  margin: var(--sp-1) 0 0;
-  padding: 0;
-  list-style: none;
-  max-width: 780px;
-  counter-reset: chip;
-}
-.hero__chips li {
-  counter-increment: chip;
-}
-.hero__chips button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  transition:
-    border-color var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out),
-    transform 160ms var(--ease-spring);
-}
-.hero__chips button::before {
-  content: counter(chip, decimal-leading-zero);
-  font-family: var(--font-mono);
-  font-size: var(--fs-nano);
-  color: var(--text-4);
-  transition: color var(--dur-mid) var(--ease-out);
-}
-.hero__chip-icon {
-  font-size: var(--fs-xs);
-  line-height: 1;
-  color: var(--text-3);
-  transition: color var(--dur-mid) var(--ease-out);
-}
-.hero__chips button:hover {
-  color: var(--text);
-  border-color: var(--accent);
-  background: var(--accent-tint);
-}
-.hero__chips button:hover::before,
-.hero__chips button:hover .hero__chip-icon {
-  color: var(--accent);
-}
-.hero__chips button:active {
-  transform: translateY(1px) scale(0.99);
+  gap: 8px;
+  margin-top: 20px;
+  max-width: 720px;
 }
 
-/* 标题栏：图纸右下角的信息块 */
-.titleblock {
-  position: absolute;
-  right: var(--sp-5);
-  /* 图框本来就是贴着右下角长的：让到 8px，既贴角又给 chips 留出 4px 净空 */
-  bottom: var(--sp-2);
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  border: 1px solid var(--ink-line);
-  background: var(--surface);
-  font-size: var(--fs-xs);
+/* 单个胶囊：36px / 全圆角 / 13px */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text, #ececec);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
-.titleblock div {
+.pill:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.pill__icon {
+  flex: none;
+}
+.pill__icon--1 {
+  color: var(--pill-i1);
+}
+.pill__icon--2 {
+  color: var(--pill-i2);
+}
+.pill__icon--3 {
+  color: var(--pill-i3);
+}
+.pill__icon--4 {
+  color: var(--pill-i4);
+}
+
+/* ======================= 多 Agent 并发面板（可折叠） ======================= */
+.collab {
+  flex: none;
+  padding: 0 16px;
+}
+.collab__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: var(--content-w, 768px);
+  margin: 0 auto;
+  padding: 6px 4px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-3, #9b9b9b);
+}
+.collab__head:hover {
+  color: var(--text-2, #b4b4b4);
+}
+.collab__title {
+  font-size: 12px;
+  font-weight: 500;
+}
+.collab__hint {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  opacity: 0.85;
+}
+.collab__chev {
+  margin-left: auto;
+  flex: none;
+  transition: transform 180ms ease;
+}
+.collab__chev.is-closed {
+  transform: rotate(-90deg);
+}
+.collab__body {
+  max-width: var(--content-w, 768px);
+  margin: 0 auto 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .collab__chev {
+    transition: none;
+  }
+}
+
+/* ======================= 会话态：提示条 + Composer ======================= */
+.wb__notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 16px;
+}
+.notice {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-2);
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  gap: 12px;
+  max-width: var(--content-w, 768px);
+  width: 100%;
+  margin: 0 auto;
+  padding: 8px 12px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+  line-height: 1.5;
 }
-.titleblock div:nth-child(2n) {
-  border-right: 0;
+.notice--error {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
+  color: var(--st-error, #ff5a47);
 }
-.titleblock div:nth-child(n + 3) {
-  border-bottom: 0;
+.notice__act {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  cursor: pointer;
 }
-.titleblock span {
-  font-family: var(--font-cond);
-  /* 图框的字也是给人读的中文，不再是 9px 的图纸密写 */
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-3);
+
+.wb__composer {
+  flex: none;
+  width: 100%;
+  max-width: var(--content-w, 768px);
+  margin: 0 auto;
+  padding: 8px 16px 16px;
 }
-.titleblock b {
-  font-weight: var(--fw-medium);
-  font-size: var(--fs-xs);
-  color: var(--text);
-  letter-spacing: 0.02em;
+
+/* 预算叫停面板：替代输入框，只给结论与下一步 */
+.budget-panel {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--st-error, #ff5a47) 38%, transparent);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
 }
-.titleblock b.on {
-  color: var(--st-running);
+.budget-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.budget-panel__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--st-error, #ff5a47);
+}
+.budget-panel__summary {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text, #ececec);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.budget-panel__summary--muted {
+  color: var(--text-3, #9b9b9b);
+}
+
+/* ======================= 右栏抽屉（<1080） ======================= */
+.wb-drawer-root {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  justify-content: flex-end;
+}
+.wb-drawer-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+}
+.wb-drawer {
+  position: relative;
+  width: min(380px, 92vw);
+  height: 100%;
+  display: flex;
+  min-height: 0;
+  background: var(--bg, #212121);
+}
+.wb-drawer-enter-active,
+.wb-drawer-leave-active {
+  transition: opacity 180ms ease;
+}
+.wb-drawer-enter-active .wb-drawer,
+.wb-drawer-leave-active .wb-drawer {
+  transition: transform 220ms cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+.wb-drawer-enter-from,
+.wb-drawer-leave-to {
+  opacity: 0;
+}
+.wb-drawer-enter-from .wb-drawer,
+.wb-drawer-leave-to .wb-drawer {
+  transform: translateX(24px);
+}
+
+/* ======================= 左栏抽屉（<768） ======================= */
+.wb__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 940;
+  background: rgba(0, 0, 0, 0.42);
+}
+
+@media (max-width: 767px) {
+  .wb__side {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 950;
+    transform: translateX(-100%);
+    transition: transform 220ms cubic-bezier(0.1, 0.9, 0.2, 1);
+  }
+  .wb__side.is-drawer-open {
+    transform: none;
+    box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.4));
+  }
+  .empty__title {
+    font-size: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-drawer-enter-active,
+  .wb-drawer-leave-active,
+  .wb-drawer-enter-active .wb-drawer,
+  .wb-drawer-leave-active .wb-drawer,
+  .wb__side {
+    transition: none;
+  }
 }
 </style>

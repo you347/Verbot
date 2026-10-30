@@ -39,9 +39,11 @@ from app.schemas.common import ApiError, ErrorCode, InternalResponse
 from app.schemas.internal import (
     AgentStartRequest,
     CommMessageRequest,
+    MemorySearchRequest,
     SupervisorTaskRequest,
     TaskExecuteRequest,
     TaskInputRequest,
+    TaskPermissionRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -198,6 +200,34 @@ async def submit_task_input(
 
 
 # ---------------------------------------------------------------------------
+# 操作许可回执（高风险工具单步确认）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/tasks/{task_id}/permission",
+    response_model=InternalResponse,
+    summary="转发用户对高风险工具的执行许可",
+)
+async def submit_task_permission(
+    payload: TaskPermissionRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """把用户决定交给等待中的工具调用；无等待请求时 404（多半已超时）。"""
+    resolved = orchestrator.resolve_tool_permission(
+        task_id=task_id, request_id=payload.request_id, decision=payload.decision
+    )
+    if not resolved:
+        raise ApiError(
+            ErrorCode.NOT_FOUND,
+            "没有等待中的许可请求（可能已超时或任务已结束）",
+            http_status=404,
+        )
+    logger.info("收到操作许可回执：task_id=%s decision=%s", task_id, payload.decision)
+    return InternalResponse(data={"resolved": True})
+
+
+# ---------------------------------------------------------------------------
 # M1-E 多 Agent 编排（管理者 + worker）
 # ---------------------------------------------------------------------------
 
@@ -318,6 +348,72 @@ async def dispatch_comm_message(payload: CommMessageRequest) -> InternalResponse
             "response": result.response.model_dump() if result.response else None,
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# 记忆语义检索（P3 / T38）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/memories/search",
+    response_model=InternalResponse,
+    summary="语义检索记忆（ChromaDB + 百炼嵌入）",
+)
+async def search_memories(payload: MemorySearchRequest) -> InternalResponse:
+    """按自然语言查询做**语义检索**，供 Java 对外代理（P3 验收第 4 条）。
+
+    - ``scope=global``：用户共享 collection（``global_memory``）；
+    - ``scope=agent``：指定 Agent 的私有 collection（``agent_memory``），``agent_id`` 必填；
+    - Chroma/嵌入不可用时**抛错**，绝不降级为关键词匹配。
+    """
+    from app.core import memory
+
+    text = (payload.query or "").strip()
+    if not text:
+        raise ApiError(ErrorCode.PARAM_INVALID, "语义检索需要非空查询文本", http_status=400)
+    if not 1 <= payload.top_k <= 20:
+        raise ApiError(ErrorCode.PARAM_INVALID, "top_k 必须在 1-20 之间", http_status=400)
+
+    if payload.scope == "agent":
+        if payload.agent_id is None:
+            raise ApiError(
+                ErrorCode.PARAM_INVALID,
+                "scope=agent 时必须提供 agent_id",
+                http_status=400,
+            )
+        hits = await memory.search_agent_memories(
+            user_id=payload.user_id,
+            agent_id=payload.agent_id,
+            query=text,
+            top_k=payload.top_k,
+        )
+    else:
+        hits = await memory.search_global_memories(
+            user_id=payload.user_id,
+            query=text,
+            top_k=payload.top_k,
+        )
+
+    logger.info(
+        "语义检索完成：user_id=%s scope=%s agent_id=%s top_k=%s hits=%d",
+        payload.user_id,
+        payload.scope,
+        payload.agent_id,
+        payload.top_k,
+        len(hits),
+    )
+    items = [
+        {
+            "memory_id": int(hit.get("source_id") or 0),
+            "memory_type": hit.get("memory_type"),
+            "agent_id": hit.get("agent_id"),
+            "content": hit.get("content") or "",
+            "distance": hit.get("distance"),
+        }
+        for hit in hits
+    ]
+    return InternalResponse(data={"items": items})
 
 
 __all__ = ["require_internal_key", "router"]

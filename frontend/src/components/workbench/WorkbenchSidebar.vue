@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
- * 本文件用途：工作台左栏（约 240px）—— 品牌 + 紧凑导航 + 新建任务 + 对话列表 + 后台任务列表 + 底部用户区。
+ * 本文件用途：工作台左栏（260px）—— 品牌 + 紧凑导航 + 新建任务 + 对话列表 + 后台任务列表 + 底部用户区。
  * 依据契约：本地Agent系统前端页面.pdf 第 1 页（三栏工作台左栏）
- * 参考实现：fronted_example/src/components/SideBar.vue（布局与视觉权威）
+ * 参考实现：chatgpt_ui 的 Sidebar（260px 左栏 / 36px 导航项 / 底部账号区）
  * 数据来源：全部由父级（Dashboard）以真实接口数据传入，本组件不自行取数。
- * 视觉：复用 theme.css 令牌类（.btn/.badge/.chip），不硬编码色值。
+ * 说明：与 01 的新侧栏并存 —— 本组件只用于 /dashboard（01 的侧栏用于其余路由）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -45,7 +45,7 @@ const ui = useUiStore()
 const navs = [
   { to: '/agents', label: '智能体管理' },
   { to: '/outputs', label: '产出' },
-  { to: '/skills', label: '技能' },
+  { to: '/skills', label: '技能中心' },
   { to: '/profile', label: '个人中心' }
 ]
 
@@ -58,19 +58,60 @@ function go(path: string): void {
 /** 非终态：仍在进行中（与 stores/task 的 RUNNING_TASK_STATUSES 保持一致） */
 const RUNNING = ['created', 'planning', 'executing', 'waiting_input', 'retrying']
 
-/** 进行中的任务（置顶，带状态点） */
-const running_convs = computed(() =>
-  props.conversations.filter((c) => RUNNING.includes(c.status))
-)
+/** 一行 = 一个聊天会话（key = session_id ?? id），多轮任务只占一行 */
+interface SessionRow {
+  key: string
+  /** 用于导航 / 右键菜单 / 标题：该会话里最近的一条任务 */
+  latest: WorkbenchConversationItem
+  /** 用于状态点：优先展示仍在进行的轮次 */
+  display: WorkbenchConversationItem
+  count: number
+  running: boolean
+  /** 当前正在查看的任务是否属于这个会话（含更早的轮次） */
+  contains_active: boolean
+}
 
-/** 已结束的任务（按最近活动时间倒序，列表接口本身已按创建时间倒序） */
-const recent_convs = computed(() =>
-  props.conversations
-    .filter((c) => !RUNNING.includes(c.status))
-    .slice(0, 20)
-)
+/** 排序用时间戳：解析不出就退化到 id（自增方向一致） */
+function time_of(item: WorkbenchConversationItem): number {
+  return Date.parse(item.updated_at ?? '') || item.id
+}
 
-/** 状态点的颜色类（只表达「进行中 / 出错」两种需要被注意的状态，完成不额外标记） */
+const session_rows = computed<SessionRow[]>(() => {
+  const map = new Map<string, SessionRow>()
+  for (const c of props.conversations) {
+    const key = c.session_id ?? String(c.id)
+    const hit = map.get(key)
+    if (!hit) {
+      map.set(key, {
+        key,
+        latest: c,
+        display: c,
+        count: 1,
+        running: RUNNING.includes(c.status),
+        contains_active: props.active_task_id != null && props.active_task_id === c.id
+      })
+      continue
+    }
+    hit.count += 1
+    if (props.active_task_id != null && props.active_task_id === c.id) {
+      hit.contains_active = true
+    }
+    if (RUNNING.includes(c.status)) {
+      hit.running = true
+      if (time_of(c) > time_of(hit.display)) hit.display = c
+    }
+    if (time_of(c) > time_of(hit.latest)) hit.latest = c
+  }
+  return [...map.values()]
+})
+
+/** 进行中的会话（置顶，带状态点） */
+const running_convs = computed(() => session_rows.value.filter((s) => s.running))
+
+/** 已结束的会话（按最近活动时间倒序，列表接口本身已按创建时间倒序） */
+const recent_convs = computed(() => session_rows.value.filter((s) => !s.running).slice(0, 20))
+
+/** 状态点的颜色类（只表达「进行中 / 出错 / 等待」三种需要被注意的状态） */
 function dot_class(status: string): string {
   if (status === 'error' || status === 'failed') return 's-error'
   if (status === 'waiting_input') return 's-waiting'
@@ -144,84 +185,87 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 
       <nav class="nav">
         <button
-          v-for="(n, i) in navs"
+          v-for="n in navs"
           :key="n.to"
           class="nav__item"
           :class="{ on: active_nav === n.to }"
           @click="go(n.to)"
         >
-          <span class="nav__no mono">{{ String(i + 1).padStart(2, '0') }}</span>
           {{ n.label }}
         </button>
       </nav>
 
-      <button v-ripple class="btn btn-primary wb-side__new" @click="ui.openNewTask()">+ 新建任务</button>
+      <button v-ripple class="wb-side__new" @click="ui.openNewTask()">＋ 新建任务</button>
     </div>
 
-    <div class="wb-side__section">
-      <div v-if="loading" class="wb-side__hint">加载中…</div>
-      <div v-else-if="!conversations.length" class="wb-side__hint">暂无任务</div>
+    <div class="wb-side__body">
+      <div class="wb-side__section">
+        <div v-if="loading" class="wb-side__hint">加载中…</div>
+        <div v-else-if="!conversations.length" class="wb-side__hint">暂无任务</div>
 
-      <!-- 进行中：置顶，带状态点 -->
-      <template v-if="running_convs.length">
-        <div class="wb-side__title">
-          进行中<span class="wb-side__count">{{ running_convs.length }}</span>
-        </div>
-        <button
-          v-for="c in running_convs"
-          :key="c.id"
+        <!-- 进行中：置顶，带状态点 -->
+        <template v-if="running_convs.length">
+          <div class="wb-side__title">
+            进行中<span class="wb-side__count">{{ running_convs.length }}</span>
+          </div>
+          <button
+          v-for="s in running_convs"
+          :key="s.key"
           class="conv"
-          :class="{ on: c.id === active_task_id }"
-          @click="emit('select', c.id)"
-          @contextmenu="open_menu($event, c)"
+          :class="{ on: s.contains_active }"
+          @click="emit('select', s.latest.id)"
+          @contextmenu="open_menu($event, s.latest)"
         >
-          <i class="conv__dot" :class="dot_class(c.status)" aria-hidden="true" />
-          <span class="conv__t">{{ clean_title(c.title) || `任务 #${c.id}` }}</span>
-          <span class="conv__time">{{ format_relative_time(c.updated_at) }}</span>
+          <i class="conv__dot" :class="dot_class(s.display.status)" aria-hidden="true" />
+          <span class="conv__t">{{ clean_title(s.latest.title) || `任务 #${s.latest.id}` }}</span>
+          <span v-if="s.count > 1" class="conv__turns">{{ s.count }} 轮</span>
+          <span class="conv__time">{{ format_relative_time(s.latest.updated_at) }}</span>
         </button>
       </template>
 
-      <!-- 最近：已结束的任务，标题 + 相对时间 -->
+      <!-- 最近：已结束的会话，标题 + 轮次 + 相对时间 -->
       <template v-if="recent_convs.length">
         <div class="wb-side__title">最近</div>
         <button
-          v-for="c in recent_convs"
-          :key="c.id"
+          v-for="s in recent_convs"
+          :key="s.key"
           class="conv"
-          :class="{ on: c.id === active_task_id }"
-          @click="emit('select', c.id)"
-          @contextmenu="open_menu($event, c)"
+          :class="{ on: s.contains_active }"
+          @click="emit('select', s.latest.id)"
+          @contextmenu="open_menu($event, s.latest)"
         >
-          <span v-if="c.pinned" class="conv__pin" aria-label="已置顶">
+          <span v-if="s.latest.pinned" class="conv__pin" aria-label="已置顶">
             <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
               <path d="M7.2 1.2 10.8 4.8 8.6 5.4 6.6 7.4 6 10.2 1.8 6 4.6 5.4 6.6 3.4z" />
             </svg>
           </span>
-          <span class="conv__t">{{ clean_title(c.title) || `任务 #${c.id}` }}</span>
-          <span class="conv__time">{{ format_relative_time(c.updated_at) }}</span>
+          <span class="conv__t">{{ clean_title(s.latest.title) || `任务 #${s.latest.id}` }}</span>
+          <span v-if="s.count > 1" class="conv__turns">{{ s.count }} 轮</span>
+          <span class="conv__time">{{ format_relative_time(s.latest.updated_at) }}</span>
         </button>
       </template>
-    </div>
-
-    <div class="wb-side__section">
-      <div class="wb-side__title">后台任务</div>
-      <div v-if="!background_tasks.length" class="wb-side__hint">
-        暂无执行中的后台任务（来源：Agent 实时状态）
       </div>
-      <div v-for="t in background_tasks" :key="t.agent_id" class="bt">
-        <div class="bt__row">
-          <i class="bt__dot" :class="`s-${t.status}`" />
-          <span class="bt__t">{{ t.task_title || `任务 #${t.task_id}` }}</span>
-          <span class="bt__pct mono">{{ t.progress }}%</span>
+
+      <div class="wb-side__section">
+        <div class="wb-side__title">后台任务</div>
+        <div v-if="!background_tasks.length" class="wb-side__hint">
+          暂无执行中的后台任务（来源：Agent 实时状态）
         </div>
-        <div class="bt__bar"><i :style="{ width: bar_width(t.progress) }" /></div>
+        <div v-for="t in background_tasks" :key="t.agent_id" class="bt">
+          <div class="bt__row">
+            <i class="bt__dot" :class="`s-${t.status}`" />
+            <span class="bt__t">{{ t.task_title || `任务 #${t.task_id}` }}</span>
+            <span class="bt__pct">{{ t.progress }}%</span>
+          </div>
+          <div class="bt__bar"><i :style="{ width: bar_width(t.progress) }" /></div>
+        </div>
       </div>
     </div>
 
     <button class="wb-side__foot" title="账户与更多" @click.stop="ui.toggleUserMenu($event)">
       <span class="wb-side__avatar">{{ (username || 'U').slice(0, 1).toUpperCase() }}</span>
-      <span class="wb-side__user mono">{{ username || '未登录' }}</span>
-      <span class="wb-side__rt mono" :class="{ on: realtime_connected }">
+      <span class="wb-side__user">{{ username || '未登录' }}</span>
+      <span class="wb-side__rt" :class="{ on: realtime_connected }">
         <i class="rt__dot" />{{ realtime_connected ? '实时在线' : '实时离线' }}
       </span>
     </button>
@@ -268,19 +312,25 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 
 <style scoped>
 /*
- * 左栏：导航带图号，任务条目是清单的一行。
- * 与中栏的分隔靠 --surface / --bg 色差，不画 border。
+ * 左栏（clone 形态）：260px、比主底更深一档、36px 导航行、13px 条目。
+ * 令牌全部带兜底：01 的 --shell-bg / --shell-border 合并前先用近似值。
  */
 .wb-side {
-  width: 264px;
+  width: var(--shell-w, 260px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  overflow-y: auto;
+  min-height: 0;
+  background: var(--shell-bg, #171717);
+  border-right: 1px solid var(--shell-border, rgba(255, 255, 255, 0.1));
+}
+/* 亮色下的兜底：即使 01 的 --shell-bg 还没落到 light 作用域，也不出现「亮底黑栏」 */
+:root[data-theme='light'] .wb-side {
+  background: var(--shell-bg, #f9f9f9);
+  border-right-color: var(--shell-border, rgba(0, 0, 0, 0.06));
 }
 
-/* 窄屏：左栏瘦身，把宽度让给中栏 */
+/* 宽屏才 260；中屏收窄，把空间给会话 */
 @media (max-width: 1280px) {
   .wb-side {
     width: 232px;
@@ -293,149 +343,153 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 
 .wb-side__head {
-  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  border-bottom: 1px solid var(--border-strong);
+  gap: 6px;
+  padding: 8px 8px 4px;
 }
 
 .brand {
   display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  padding: 0 var(--sp-1);
+  align-items: center;
+  gap: 8px;
+  height: var(--topbar-h, 52px);
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
 .brand__logo {
   width: 22px;
   height: 22px;
   flex: none;
-  align-self: center;
-  background-color: var(--accent);
+  background-color: var(--text, #ececec);
   -webkit-mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
   mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
 }
 .brand__name {
   font-family: var(--font-latin);
-  font-weight: var(--fw-bold);
-  font-size: var(--fs-lg);
-  letter-spacing: 0.01em;
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  color: var(--text, #ececec);
 }
 
-/* 导航：竖向清单 + 图号 */
+/* 导航：36px 行高 / 圆角 8 */
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 1px;
 }
 .nav__item {
   display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: 0;
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  border-left: 2px solid transparent;
-  border-bottom: 1px solid var(--border);
-  transition:
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out),
-    border-color var(--dur-mid) var(--ease-out);
-}
-.nav__no {
-  font-size: var(--fs-nano);
-  color: var(--text-4);
-  letter-spacing: 0.04em;
-  transition: color var(--dur-mid) var(--ease-out);
+  align-items: center;
+  height: 36px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text-2, #b4b4b4);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 .nav__item:hover {
-  color: var(--text);
-  background: var(--surface-2);
-}
-.nav__item:hover .nav__no {
-  color: var(--text-3);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
 .nav__item.on {
-  color: var(--text);
-  font-weight: var(--fw-semibold);
-  border-left-color: var(--accent);
-  background: var(--surface-2);
-}
-.nav__item.on .nav__no {
-  color: var(--accent);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+  font-weight: 500;
 }
 
+/* 新建任务：实底主色，36px */
 .wb-side__new {
-  width: 100%;
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-semibold);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  margin: 4px 0 2px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: var(--accent, #ececec);
+  color: var(--accent-contrast, #0d0d0d);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.wb-side__new:hover {
+  background: var(--accent-hover, #ffffff);
+}
+
+/* 列表区：独立滚动 */
+.wb-side__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 8px 8px;
 }
 
 .wb-side__section {
-  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+  padding: 0;
 }
 
 .wb-side__title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--font-cond);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  padding: var(--sp-1) var(--sp-1) var(--sp-2);
+  padding: 16px 8px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3, #9b9b9b);
 }
 .wb-side__count {
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  letter-spacing: 0;
-  color: var(--accent);
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--border-accent);
-  border-radius: var(--radius-sm);
+  padding: 0 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-3, #9b9b9b);
 }
-
 .wb-side__hint {
-  padding: var(--sp-1) var(--sp-2) var(--sp-2);
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-  line-height: 1.55;
+  padding: 6px 8px 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
 }
 
-/* 任务条目：一行清单 */
+/* 会话条目：34px 一行 */
 .conv {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 8px;
   width: 100%;
-  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
-  border-radius: 0;
-  font-size: var(--fs-sm);
-  color: var(--text-2);
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
   text-align: left;
-  border-left: 2px solid transparent;
-  transition:
-    background var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 .conv:hover {
-  background: var(--surface-2);
-  color: var(--text);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text, #ececec);
 }
 .conv.on {
-  background: var(--accent-tint);
-  border-left-color: var(--accent);
-  color: var(--text);
-}
-.conv.on .conv__t {
-  font-weight: var(--fw-semibold);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+  font-weight: 500;
 }
 .conv__t {
   flex: 1;
@@ -443,36 +497,41 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--fs-sm);
 }
 .conv__time {
   flex: none;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-4);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+/* 会话轮次：同一聊天区的多轮任务只占一行，右侧标出轮数 */
+.conv__turns {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3, #9b9b9b);
 }
 .conv__dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   flex: none;
-  border-radius: 0;
-  background: var(--st-idle);
+  border-radius: 50%;
+  background: var(--st-idle, #667c8d);
 }
 .conv__dot.s-running {
-  background: var(--st-running);
+  background: var(--st-running, #2fd08a);
 }
 .conv__dot.s-waiting {
-  background: var(--st-waiting);
+  background: var(--st-waiting, #e3a72f);
 }
 .conv__dot.s-error {
-  background: var(--st-error);
-}
-.conv__dot.s-done {
-  background: var(--st-done);
+  background: var(--st-error, #ff5a47);
 }
 .conv__pin {
   flex: none;
-  color: var(--accent);
+  color: var(--text-3, #9b9b9b);
   display: inline-flex;
   align-items: center;
 }
@@ -482,69 +541,71 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   position: fixed;
   z-index: 200;
   min-width: 172px;
-  padding: var(--sp-1);
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  padding: 4px;
+  background: var(--surface-elevated, #303030);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.35));
 }
 .ctx__item {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: 8px;
   width: 100%;
-  padding: var(--sp-2) var(--sp-2);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  color: var(--text-2);
+  padding: 8px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
   text-align: left;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 .ctx__item:hover {
-  background: var(--surface-2);
-  color: var(--text);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
 .ctx__item svg {
   flex: none;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 .ctx__item.is-danger {
-  color: var(--st-error);
-}
-.ctx__item.is-danger svg {
-  opacity: 0.9;
+  color: var(--st-error, #ff5a47);
 }
 .ctx__sep {
   height: 1px;
-  margin: var(--sp-1) 0;
-  background: var(--border);
+  margin: 4px 0;
+  background: var(--border, rgba(255, 255, 255, 0.1));
 }
 
-/* 后台任务：进度用剖面线填充 */
+/* 后台任务：状态点 + 真实进度 */
 .bt {
-  padding: var(--sp-1) var(--sp-1) var(--sp-2);
+  padding: 2px 8px 8px;
 }
 .bt__row {
   display: flex;
   align-items: center;
-  gap: var(--sp-1);
-  font-size: var(--fs-xs);
-  color: var(--text-2);
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
 }
 .bt__dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   flex: none;
-  background: var(--st-idle);
+  border-radius: 50%;
+  background: var(--st-idle, #667c8d);
 }
 .bt__dot.s-running {
-  background: var(--st-running);
+  background: var(--st-running, #2fd08a);
 }
 .bt__dot.s-waiting {
-  background: var(--st-waiting);
+  background: var(--st-waiting, #e3a72f);
 }
 .bt__dot.s-error {
-  background: var(--st-error);
+  background: var(--st-error, #ff5a47);
 }
 .bt__t {
   flex: 1;
@@ -555,55 +616,55 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
 }
 .bt__pct {
   flex: none;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
 }
 .bt__bar {
-  margin-top: var(--sp-1);
-  height: 4px;
-  background: var(--surface-3);
-  position: relative;
+  margin-top: 4px;
+  height: 3px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, #303030);
   overflow: hidden;
 }
 .bt__bar i {
   display: block;
   height: 100%;
-  background: var(--st-running);
-  background-image: repeating-linear-gradient(
-    45deg,
-    rgba(255, 255, 255, 0.28) 0 1px,
-    transparent 1px 4px
-  );
-  transition: width var(--dur-slow) var(--ease-out);
+  border-radius: inherit;
+  background: var(--st-running, #2fd08a);
 }
 
-/* 底部账户行 */
+/* 底部账户区 */
 .wb-side__foot {
-  margin-top: auto;
+  flex: none;
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-  transition: background var(--dur-fast) var(--ease-out);
+  gap: 8px;
+  height: 52px;
+  padding: 0 12px;
+  border: none;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+  transition: background 120ms ease;
 }
 .wb-side__foot:hover {
-  background: var(--surface-2);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
 }
 .wb-side__avatar {
-  width: 21px;
-  height: 21px;
+  width: 22px;
+  height: 22px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-contrast);
+  border-radius: 50%;
+  background: var(--accent, #ececec);
+  color: var(--accent-contrast, #0d0d0d);
   font-family: var(--font-latin);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
+  font-size: 12px;
+  font-weight: 600;
 }
 .wb-side__user {
   flex: 1;
@@ -612,29 +673,42 @@ onBeforeUnmount(() => document.removeEventListener('click', close_menu))
   white-space: nowrap;
   text-overflow: ellipsis;
   text-align: left;
-  font-size: var(--fs-xs);
-  color: var(--text-2);
+  font-size: 13px;
+  color: var(--text, #ececec);
 }
 .wb-side__rt {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
+  gap: 4px;
   flex: none;
-  font-size: var(--fs-xs);
-  letter-spacing: 0.06em;
-  color: var(--text-4);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
 }
 .rt__dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 0;
-  background: var(--st-idle);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-idle, #667c8d);
 }
 .wb-side__rt.on {
-  color: var(--st-running);
+  color: var(--st-running, #2fd08a);
 }
 .wb-side__rt.on .rt__dot {
-  background: var(--st-running);
-  animation: pulse 1.4s ease-in-out infinite;
+  background: var(--st-running, #2fd08a);
+  animation: wb-pulse 1.4s ease-in-out infinite;
+}
+@keyframes wb-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-side__rt.on .rt__dot {
+    animation: none;
+  }
 }
 </style>

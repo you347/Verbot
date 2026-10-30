@@ -1,24 +1,25 @@
 <script setup lang="ts">
 /**
- * 本文件用途：全局搜索（产出 / 任务 / 对话 / Skill 四类聚合）。
+ * 全局搜索（沉浸型：无标题区，大搜索框 48px + 分组结果）。
  * 依据契约：scaffold_spec.md 第 9 节 Search + contracts/openapi/java-api.yaml 第十四节 search
  *
- * 布局决定（2026-10-20 第二期 H）：
- *   原来是「一个输入框 + 一个 el-select + 一个扁平列表」，四类结果混在一起。
- *   改成：大输入框（自动聚焦）+ 范围 chips（带计数）+ 分组结果（每组最多 5 条 + 查看全部）
- *   + 关键词高亮 + 空输入时给「最近搜索」和「快捷入口」。
- *
- * 真实性约束：结果全部来自 /search；查不到就显示空态，不做模糊兜底造数据。
+ * 真实性约束：结果全部来自 /search（任务 / 产出 / 对话 / 技能四类，接口就这四类）；
+ * 查不到就显示空态，不做模糊兜底，也不伪造「记忆」分组 —— 该接口没有返回记忆。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { searchGlobal, type SearchData, type SearchScope } from '@/api/resource'
 import { format_relative_time } from '@/utils/format'
+import { useImeEnter } from '@/composables/useImeEnter'
+import EmptyState from '@/components/EmptyState.vue'
+import Skeleton from '@/components/Skeleton.vue'
 
 const route = useRoute()
 const router = useRouter()
 
 const keyword = ref('')
+/** 中文选字安全：选字期间的回车不搜索 */
+const ime = useImeEnter()
 const scope = ref<SearchScope>('all')
 const loading = ref(false)
 const result = ref<SearchData | null>(null)
@@ -155,6 +156,12 @@ function segments(text: string): { t: string; hit: boolean }[] {
 }
 
 /* ------------------------------ 搜索 ------------------------------ */
+/** 中文选字安全：选字中/刚选完字的 Enter 不算搜索 */
+function on_search_keydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || ime.is_ime_busy(event)) return
+  void handle_search()
+}
+
 async function handle_search(): Promise<void> {
   const q = kw.value
   if (!q) return
@@ -191,362 +198,420 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="verbot-page search-page">
-    <div class="verbot-page__header">
-      <div>
-        <h2 class="verbot-page__title">搜索</h2>
-        <p class="verbot-page__subtitle">
-          聚合产出 / 任务 / 对话 / 技能 · 也可以直接用 Ctrl/⌘ + K 命令面板
-        </p>
+  <div class="verbot-page sr">
+    <div class="sr__inner">
+      <!-- 大搜索框：48px / --radius-lg / 自动聚焦 -->
+      <div class="sr-box">
+        <span class="sr-box__glyph" aria-hidden="true">⌕</span>
+        <input
+          ref="input_ref"
+          v-model="keyword"
+          class="sr-box__input"
+          type="search"
+          placeholder="搜索任务、产出、对话、技能…"
+          aria-label="全局搜索"
+          @keydown="on_search_keydown"
+          @compositionend="ime.on_composition_end"
+        />
+        <button
+          v-if="keyword"
+          type="button"
+          class="sr-box__clear"
+          aria-label="清空关键词"
+          @click="keyword = ''"
+        >
+          ×
+        </button>
+        <button v-ripple type="button" class="sr-box__go" @click="handle_search">搜索</button>
       </div>
-    </div>
 
-    <!-- 搜索框：整行，自动聚焦 -->
-    <div class="sbox">
-      <span class="sbox__glyph mono" aria-hidden="true">⌕</span>
-      <input
-        ref="input_ref"
-        v-model="keyword"
-        class="sbox__input"
-        type="search"
-        placeholder="输入关键词后回车搜索…"
-        @keyup.enter="handle_search"
-      />
-      <button v-if="keyword" type="button" class="sbox__clear" aria-label="清空" @click="keyword = ''">
-        ×
-      </button>
-      <button type="button" class="btn btn-primary sbox__go" @click="handle_search">搜索</button>
-    </div>
+      <p class="sr-hint">回车搜索 · 选字时的回车不会触发 · 也可以按 Ctrl/⌘ + K 用命令面板</p>
 
-    <!-- 范围 chips -->
-    <div class="scopes">
-      <button
-        v-for="s in SCOPES"
-        :key="s.value"
-        type="button"
-        class="scope"
-        :class="{ on: scope === s.value }"
-        @click="switch_scope(s.value)"
-      >
-        {{ s.label }}
-        <span v-if="searched" class="mono">{{ scope_counts[s.value] ?? 0 }}</span>
-      </button>
-    </div>
+      <!-- 范围 chips -->
+      <div class="sr-scopes">
+        <button
+          v-for="s in SCOPES"
+          :key="s.value"
+          type="button"
+          class="sr-scope"
+          :class="{ 'is-on': scope === s.value }"
+          @click="switch_scope(s.value)"
+        >
+          {{ s.label }}
+          <span v-if="searched" class="sr-scope__count">{{ scope_counts[s.value] ?? 0 }}</span>
+        </button>
+      </div>
 
-    <!-- 结果 -->
-    <div v-loading="loading" class="results">
-      <!-- 未搜索：最近 + 快捷入口 -->
-      <div v-if="!searched" class="idle">
-        <div v-if="recent.length" class="idle__block">
-          <div class="idle__head mono">最近搜索</div>
-          <div class="idle__chips">
-            <button
-              v-for="r in recent"
-              :key="r"
-              type="button"
-              class="idle__chip"
-              @click="search_for(r)"
-            >
-              {{ r }}
-            </button>
+      <!-- 结果 -->
+      <div class="sr-results">
+        <Skeleton v-if="loading" type="list" :rows="5" />
+
+        <!-- 未搜索：最近 + 快捷入口 -->
+        <div v-else-if="!searched" class="sr-idle">
+          <div v-if="recent.length" class="sr-idle__block">
+            <div class="sr-idle__head">最近搜索</div>
+            <div class="sr-idle__chips">
+              <button
+                v-for="r in recent"
+                :key="r"
+                type="button"
+                class="sr-chip"
+                @click="search_for(r)"
+              >
+                {{ r }}
+              </button>
+            </div>
+          </div>
+          <div class="sr-idle__block">
+            <div class="sr-idle__head">试试这些</div>
+            <div class="sr-idle__chips">
+              <button type="button" class="sr-chip" @click="search_for('txt')">txt</button>
+              <button type="button" class="sr-chip" @click="search_for('readme')">readme</button>
+              <button type="button" class="sr-chip" @click="search_for('file')">file</button>
+            </div>
           </div>
         </div>
-        <div class="idle__block">
-          <div class="idle__head mono">试试这些</div>
-          <div class="idle__chips">
-            <button type="button" class="idle__chip" @click="search_for('txt')">txt</button>
-            <button type="button" class="idle__chip" @click="search_for('readme')">readme</button>
-            <button type="button" class="idle__chip" @click="search_for('file')">file</button>
-          </div>
-        </div>
-      </div>
 
-      <!-- 已搜索但无结果 -->
-      <div v-else-if="searched && !loading && !total" class="idle">
-        <span class="idle__mark" aria-hidden="true">◇</span>
-        <p class="idle__title">没有匹配「{{ kw }}」的结果</p>
-        <span class="idle__hint mono">换个关键词，或把范围切回「全部」</span>
-      </div>
+        <!-- 已搜索但无结果：复用 01 的 EmptyState -->
+        <EmptyState
+          v-else-if="!total"
+          mark="◇"
+          title="没有匹配的结果"
+          :desc="`换个关键词，或把范围切回「全部」——当前关键词「${kw}」`"
+        />
 
-      <!-- 分组结果 -->
-      <div v-else class="groups">
-        <section v-for="g in groups" :key="g.kind" class="group">
-          <header class="group__head">
-            <span class="group__name">{{ g.name }}</span>
-            <span class="group__count mono">{{ g.total }}</span>
+        <!-- 分组结果 -->
+        <div v-else class="sr-groups">
+          <section v-for="g in groups" :key="g.kind" class="sr-group">
+            <header class="sr-group__head">
+              <span class="sr-group__name">{{ g.name }}</span>
+              <span class="sr-group__count">{{ g.total }}</span>
+              <button
+                v-if="g.truncated"
+                type="button"
+                class="sr-group__more"
+                @click="switch_scope(g.kind)"
+              >
+                查看全部 →
+              </button>
+            </header>
             <button
-              v-if="g.truncated"
+              v-for="row in g.rows"
+              :key="row.key"
               type="button"
-              class="group__more"
-              @click="switch_scope(g.kind)"
+              class="sr-hit"
+              @click="row.go()"
             >
-              查看全部 →
+              <span class="sr-hit__label">
+                <template v-for="(seg, i) in segments(row.label)" :key="i">
+                  <mark v-if="seg.hit" class="sr-hit__mark">{{ seg.t }}</mark>
+                  <template v-else>{{ seg.t }}</template>
+                </template>
+              </span>
+              <span class="sr-hit__meta">{{ row.meta }}</span>
             </button>
-          </header>
-          <button
-            v-for="row in g.rows"
-            :key="row.key"
-            type="button"
-            class="hit"
-            @click="row.go()"
-          >
-            <span class="hit__label">
-              <template v-for="(seg, i) in segments(row.label)" :key="i">
-                <mark v-if="seg.hit" class="hit__mark">{{ seg.t }}</mark>
-                <template v-else>{{ seg.t }}</template>
-              </template>
-            </span>
-            <span class="hit__meta mono">{{ row.meta }}</span>
-          </button>
-        </section>
+          </section>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.verbot-page.search-page {
-  height: 100%;
-  min-height: 0;
+.verbot-page.sr {
+  padding: 40px var(--sp-6, 24px) 64px;
+  gap: 0;
+}
+.sr__inner {
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-/* 搜索框 */
-.sbox {
-  flex: none;
+/* ============ 大搜索框 48px ============ */
+.sr-box {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  height: 42px;
-  padding: 0 var(--sp-2) 0 var(--sp-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  transition:
-    border-color var(--dur-mid) var(--ease-out),
-    box-shadow var(--dur-mid) var(--ease-out);
+  gap: 8px;
+  height: 48px;
+  padding: 0 8px 0 14px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.18));
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface, #262626);
+  transition: border-color var(--dur-fast, 110ms) var(--ease-out, ease);
 }
-.sbox:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--ring);
+.sr-box:focus-within {
+  border-color: var(--accent, #ececec);
 }
-.sbox__glyph {
-  font-size: var(--fs-base);
-  color: var(--text-3);
+.sr-box__glyph {
+  flex: none;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-3, #9b9b9b);
 }
-.sbox__input {
+.sr-box__input {
   flex: 1;
   min-width: 0;
   height: 100%;
-  border: 0;
   padding: 0;
+  border: 0;
   background: transparent;
-  font-size: var(--fs-md);
-  color: var(--text);
+  font-size: 16px;
+  color: var(--text, #ececec);
 }
-.sbox__input:focus {
+.sr-box__input:focus {
+  outline: none;
   box-shadow: none;
   background: transparent;
 }
-.sbox__clear {
-  width: 22px;
-  height: 22px;
+.sr-box__input::placeholder {
+  color: var(--text-3, #9b9b9b);
+}
+.sr-box__clear {
+  flex: none;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
-  color: var(--text-3);
-  font-size: var(--fs-md);
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  font-size: 16px;
   line-height: 1;
+  color: var(--text-3, #9b9b9b);
 }
-.sbox__clear:hover {
-  background: var(--surface-2);
-  color: var(--text);
+.sr-box__clear:hover {
+  background: var(--surface-hover, #2f2f2f);
+  color: var(--text, #ececec);
 }
-.sbox__go {
-  height: 30px;
-  padding: 0 var(--sp-4);
-  font-size: var(--fs-sm);
+.sr-box__go {
+  flex: none;
+  height: 36px;
+  padding: 0 18px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: var(--accent, #ececec);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-contrast, #0d0d0d);
+  transition: opacity var(--dur-fast, 110ms) var(--ease-out, ease);
+}
+.sr-box__go:hover {
+  opacity: 0.86;
 }
 
-/* 范围 chips */
-.scopes {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
+.sr-hint {
+  margin: 0;
+  padding-left: 2px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
 }
-.scope {
+
+/* ============ 范围 chips ============ */
+.sr-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.sr-scope {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    border-color var(--dur-fast, 110ms) var(--ease-out, ease),
+    color var(--dur-fast, 110ms) var(--ease-out, ease),
+    background var(--dur-fast, 110ms) var(--ease-out, ease);
 }
-.scope span {
-  font-size: var(--fs-nano);
-  color: var(--text-4);
+.sr-scope:hover {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.18));
+  color: var(--text, #ececec);
 }
-.scope:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+.sr-scope.is-on {
+  border-color: var(--accent, #ececec);
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
-.scope.on {
-  border-color: var(--border-accent);
-  background: var(--accent-tint);
-  color: var(--accent-text);
+.sr-scope__count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
 }
-.scope.on span {
-  color: var(--accent);
-}
-
-/* 结果区 */
-.results {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
+.sr-scope.is-on .sr-scope__count {
+  color: var(--text, #ececec);
 }
 
-.groups {
+/* ============ 结果区 ============ */
+.sr-results {
+  margin-top: 12px;
+  min-height: 200px;
+}
+
+.sr-groups {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
-  padding-bottom: var(--sp-2);
+  gap: 28px;
 }
 
-.group__head {
+.sr-group__head {
   display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 0 0 var(--sp-2);
-  border-bottom: 1px solid var(--border-strong);
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
-.group__name {
-  font-family: var(--font-cond);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-2);
+.sr-group__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
 }
-.group__count {
-  font-size: var(--fs-micro);
-  color: var(--accent);
+.sr-group__count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
 }
-.group__more {
+.sr-group__more {
   margin-left: auto;
-  font-size: var(--fs-xs);
-  color: var(--accent);
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-2, #5d5d5d);
 }
-.group__more:hover {
+.sr-group__more:hover {
+  color: var(--text, #ececec);
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* 一条命中 */
-.hit {
+.sr-hit {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--sp-4);
+  gap: 16px;
   width: 100%;
-  /* 左侧少 2px：那 2px 被 border-left 的引线吃掉，视觉缩进仍是一档 sp-2 */
-  padding: var(--sp-2) var(--sp-2) var(--sp-2) calc(var(--sp-2) - 2px);
-  text-align: left;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 10px 10px 8px;
+  border: none;
   border-left: 2px solid transparent;
-  transition: background var(--dur-fast) var(--ease-out);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: transparent;
+  text-align: left;
+  transition:
+    background var(--dur-fast, 110ms) var(--ease-out, ease),
+    border-color var(--dur-fast, 110ms) var(--ease-out, ease);
 }
-.hit:hover {
-  background: var(--surface-2);
-  border-left-color: var(--accent);
+.sr-hit:hover {
+  background: var(--surface-hover, #2f2f2f);
+  border-left-color: var(--accent, #ececec);
 }
-.hit__label {
-  font-size: var(--fs-sm);
-  color: var(--text);
+.sr-hit:focus-visible {
+  outline: 2px solid var(--accent, #ececec);
+  outline-offset: -2px;
+}
+.sr-hit__label {
+  min-width: 0;
+  font-size: 14px;
+  color: var(--text, #ececec);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  min-width: 0;
 }
-.hit__mark {
-  background: var(--accent-tint);
-  color: var(--accent-text);
-  padding: 0 1px;
-  border-radius: 2px;
+.sr-hit__mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+  font-weight: 600;
 }
-.hit__meta {
+.sr-hit__meta {
   flex: none;
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
-  max-width: 40%;
+  max-width: 42%;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* 空 / 未搜索 */
-.idle {
+/* ============ 未搜索 ============ */
+.sr-idle {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-10) var(--sp-4);
+  gap: 24px;
+  padding: 8px 0;
 }
-.idle__mark {
-  font-size: var(--fs-xl);
-  color: var(--text-4);
+.sr-idle__block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.idle__title {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: var(--fw-semibold);
-  color: var(--text-2);
+.sr-idle__head {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-3, #9b9b9b);
 }
-.idle__hint {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.idle__block {
-  width: 100%;
-  max-width: 620px;
-}
-.idle__head {
-  padding-bottom: var(--sp-2);
-  font-family: var(--font-cond);
-  /* 眉标是中文，12px 是地板；字号上来后字距收一档，免得散 */
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.idle__chips {
+.sr-idle__chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: 8px;
 }
-.idle__chip {
-  padding: var(--sp-1) var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-2);
+.sr-chip {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-2, #5d5d5d);
   transition:
-    border-color var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
+    border-color var(--dur-fast, 110ms) var(--ease-out, ease),
+    color var(--dur-fast, 110ms) var(--ease-out, ease),
+    background var(--dur-fast, 110ms) var(--ease-out, ease);
 }
-.idle__chip:hover {
-  border-color: var(--accent);
-  background: var(--accent-tint);
-  color: var(--accent);
+.sr-chip:hover {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.18));
+  background: var(--surface-hover, #2f2f2f);
+  color: var(--text, #ececec);
+}
+
+@media (max-width: 640px) {
+  .verbot-page.sr {
+    padding-top: 20px;
+  }
+  .sr-hit {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .sr-hit__meta {
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sr-box,
+  .sr-box__go,
+  .sr-scope,
+  .sr-hit,
+  .sr-chip {
+    transition: none;
+  }
 }
 </style>

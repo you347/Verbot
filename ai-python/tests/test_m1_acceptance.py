@@ -24,7 +24,7 @@
 真实链路说明（诚实边界，勿伪造证据）
 ------------------------------------
 - 本文件的用例均为**进程内确定性断言**（不依赖真实外部服务，不 flaky）。
-- **真实 HTTP 端到端**由 ``scripts/verify-m1.ps1`` 对运行中的 Java(:8080) / Python(:8000)
+- **真实 HTTP 端到端**由 ``scripts/verify-m1.ps1`` 对运行中的 Java(:8082) / Python(:8000)
   取证；本文件仅在显式开启 ``M1_LIVE_E2E=1`` 时执行 ``test_m1_live_*`` 真实链路断言。
 - 已发现的**未接线项**：``CommunicationHub``/``run_supervisor_task`` 未挂载到任何 HTTP
   路由，无法经 HTTP 触发多 Agent 通信闭环；Java→Python ``/api/v1/tasks/execute`` 在运行时
@@ -34,7 +34,7 @@
 运行方式
 --------
     python -m pytest tests/test_m1_acceptance.py -v
-    # 真实链路（需 Java:8080 + Python:8000 已起）：
+    # 真实链路（需 Java:8082 + Python:8000 已起）：
     $env:M1_LIVE_E2E='1'; python -m pytest tests/test_m1_acceptance.py -v
 """
 
@@ -771,11 +771,11 @@ def test_m1_g_test10_usage_callback_keeps_is_estimated(monkeypatch: pytest.Monke
 
 
 # ---------------------------------------------------------------------------
-# 真实链路（默认 skip；需 Java:8080 + Python:8000 已起，``M1_LIVE_E2E=1``）
+# 真实链路（默认 skip；需 Java:8082 + Python:8000 已起，``M1_LIVE_E2E=1``）
 # ---------------------------------------------------------------------------
 
 _LIVE = os.environ.get("M1_LIVE_E2E") == "1"
-_LIVE_REASON = "真实链路用例：需 Java:8080 + Python:8000；设 M1_LIVE_E2E=1 启用"
+_LIVE_REASON = "真实链路用例：需 Java:8082 + Python:8000；设 M1_LIVE_E2E=1 启用"
 
 
 @pytest.mark.skipif(not _LIVE, reason=_LIVE_REASON)
@@ -788,7 +788,7 @@ def test_m1_live_java_execute_roundtrip() -> None:
     """
     import httpx
 
-    base = os.environ.get("JAVA_BASE_URL", "http://localhost:8080")
+    base = os.environ.get("JAVA_BASE_URL", "http://localhost:8082")
     with httpx.Client(base_url=base, timeout=15.0) as cli:
         login = cli.post(
             "/api/v1/auth/login",

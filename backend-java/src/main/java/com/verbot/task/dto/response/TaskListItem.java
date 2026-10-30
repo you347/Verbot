@@ -9,6 +9,9 @@ public class TaskListItem {
 
     private Long id;
 
+    /** 会话标识：同一聊天区的多轮任务共用（侧栏按它合并成一行）。 */
+    private String sessionId;
+
     private Long agentId;
 
     private String title;
@@ -36,6 +39,14 @@ public class TaskListItem {
 
     public void setId(Long id) {
         this.id = id;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public Long getAgentId() {

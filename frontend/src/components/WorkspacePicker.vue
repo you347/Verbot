@@ -15,6 +15,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { browseDirectory, type FileBrowseEntry } from '@/api/file'
+import { useImeEnter } from '@/composables/useImeEnter'
 
 const props = defineProps<{
   /** 弹窗显隐 */
@@ -28,6 +29,9 @@ const emit = defineEmits<{
   /** 用户确认选择，回传绝对路径 */
   select: [path: string]
 }>()
+
+/** 中文选字安全：路径里打中文时回车不该跳转 */
+const ime = useImeEnter()
 
 const visible = computed({
   get: () => props.modelValue,
@@ -90,6 +94,13 @@ function jump_manual(): void {
   void load(target)
 }
 
+/** 中文选字安全：选字中的 Enter 不算跳转 */
+function on_manual_keydown(event: Event | KeyboardEvent): void {
+  if (!(event instanceof KeyboardEvent)) return
+  if (event.key !== 'Enter' || ime.is_ime_busy(event)) return
+  jump_manual()
+}
+
 /** 确认选择当前目录 */
 function confirm_select(): void {
   if (!current_path.value) {
@@ -131,12 +142,12 @@ watch(
       </div>
 
       <!-- 手动输入跳转 -->
-      <div class="wp__manual">
+      <div class="wp__manual" @compositionend="ime.on_composition_end">
         <el-input
           v-model="manual_path"
           size="small"
           placeholder="粘贴绝对路径后回车跳转，如 C:/Users/xxx/project"
-          @keyup.enter="jump_manual"
+          @keydown="on_manual_keydown"
         />
         <el-button size="small" @click="jump_manual">跳转</el-button>
       </div>
@@ -234,7 +245,8 @@ watch(
   width: 100%;
   text-align: left;
   padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--radius-sm);
+  /* 同心圆角：外 12 - 列表井 padding 8 = 4 */
+  border-radius: var(--radius-xs);
   color: var(--text);
   font-size: var(--fs-sm);
   cursor: pointer;

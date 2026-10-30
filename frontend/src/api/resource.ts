@@ -4,7 +4,7 @@
  * 主要责任：产出文件列表与软删除、四象限记忆读写（全局长期记忆用户可写，Agent 私有记忆只读+软删）、全局聚合搜索。
  * 边界提醒（scaffold_spec 第 1 节铁律）：Agent 私有记忆的「写入」归 Python，前端只做读取与软删除。
  */
-import { http, type PageQuery, type PageResult } from './request'
+import { http, type PageQuery, type PageResult, type RequestOptions } from './request'
 
 /* -------------------------------------------------------------------------- */
 /* 产出（output）                                                             */
@@ -93,12 +93,20 @@ export interface OutputContentData {
 }
 
 /**
- * 读取产出文件的文本内容（预览与版本对比用）。
+ * 读取产出文件的文本内容（预览、版本对比与文本类下载用）。
  *
- * <p>后端只接受文本类扩展名，二进制类型会返回 40001 —— 调用方应改走下载。</p>
+ * <p>后端只接受文本类扩展名，二进制类型会返回 40001 —— 调用方应如实提示，不要伪造下载。</p>
+ * <p>`options.silent` 用于下载动作自行展示可读错误，避免与全局 toast 重复。</p>
  */
-export function getOutputContent(output_id: number): Promise<OutputContentData> {
-  return http.get<OutputContentData>(`/api/v1/outputs/${output_id}/content`)
+export function getOutputContent(
+  output_id: number,
+  options: RequestOptions = {}
+): Promise<OutputContentData> {
+  return http.get<OutputContentData>(
+    `/api/v1/outputs/${output_id}/content`,
+    undefined,
+    options
+  )
 }
 
 /* -------------------------------------------------------------------------- */
@@ -154,6 +162,50 @@ export interface AgentPrivateMemoryItem {
   created_at: string
 }
 
+/**
+ * 语义检索命中项（P3 / T38，契约 java-api.yaml#MemorySemanticItem）。
+ *
+ * 内容与归属以 Java 本库为准；`distance` 为向量距离（越小越相近，可空）。
+ */
+export interface MemorySemanticItem {
+  id: number
+  agent_id: number | null
+  category?: string
+  content: string
+  source?: MemorySource
+  created_at: string
+  distance?: number | null
+}
+
+/** GET /api/v1/memories/semantic-search 查询参数 */
+export interface MemorySemanticSearchQuery {
+  query: string
+  scope: 'global' | 'agent'
+  /** scope=agent 时必填 */
+  agent_id?: number
+  top_k?: number
+}
+
+/** 语义检索结果（P3 / T38） */
+export interface MemorySemanticSearchData {
+  query: string
+  scope: 'global' | 'agent'
+  items: MemorySemanticItem[]
+}
+
+/**
+ * 语义检索记忆（ChromaDB + 百炼嵌入）。
+ *
+ * 失败时后端返回 50001；**不得**在前端降级成关键词过滤冒充语义结果。
+ */
+export function semanticSearchMemories(
+  query: MemorySemanticSearchQuery
+): Promise<MemorySemanticSearchData> {
+  return http.get<MemorySemanticSearchData>('/api/v1/memories/semantic-search', {
+    ...query
+  })
+}
+
 /** 获取全局长期记忆列表 */
 export function listGlobalMemories(
   query: GlobalMemoryListQuery = {}
@@ -193,6 +245,124 @@ export function listAgentMemories(
 /** 软删除指定 Agent 的私有记忆（写入归 Python） */
 export function deleteAgentMemory(agent_id: number, memory_id: number): Promise<null> {
   return http.delete<null>(`/api/v1/agents/${agent_id}/memories/${memory_id}`)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 短期记忆（short-term，Redis）                                              */
+/* -------------------------------------------------------------------------- */
+/*
+ * 契约段落：java-api.yaml「short-term」三条路径 / 五个 schema。
+ * 两类短期记忆的存储结构不同，能力边界也不同（P3 落地设计 §4.1）：
+ * - 共享短期：Redis Hash `session:global:{user_id}`，字段名即 entry_id ⇒ 可查、可追加、可删单条、可清空；
+ * - 私有短期：Redis List `session:agent:{user_id}:{agent_id}:ws:*`，键含不可逆工作区摘要 ⇒ 只能按前缀扫描合并，
+ *   没有稳定 id，因此**契约不给写接口、不给单条删除**，前端不得自行补。
+ */
+
+/**
+ * 共享短期记忆项（契约 `GlobalShortTermItem`）。
+ *
+ * `entry_id` 即 Redis Hash 的字段名（`e{13位毫秒}{4位hex}`），是单条删除的唯一凭据。
+ */
+export interface GlobalShortTermItem {
+  entry_id: string
+  content: string
+  /** `manual` = 用户显式追加；`auto_summary` = 任务收尾自动写入的摘要 */
+  source: 'auto_summary' | 'manual' | string
+  /** ISO 8601 时间（date-time） */
+  at: string
+}
+
+/**
+ * GET /api/v1/memories/global/short-term 的 data。
+ *
+ * `ttl_seconds` 沿用 Redis TTL 语义，必须区分展示：
+ * `-1` = 键存在但未设置过期；`-2` = 键不存在（此时 `items` 为空数组）；`> 0` = 剩余秒数。
+ */
+export interface GlobalShortTermListData {
+  items: GlobalShortTermItem[]
+  total: number
+  ttl_seconds: number
+}
+
+/** POST /api/v1/memories/global/short-term 的 data */
+export interface GlobalShortTermCreateData {
+  entry_id: string
+  at: string
+  /** 追加后的总条数 */
+  total: number
+}
+
+/** DELETE /api/v1/memories/global/short-term/{entry_id} 的 data */
+export interface GlobalShortTermDeleteData {
+  entry_id: string
+  /** false 表示该 entry_id 原本就不存在（不视为错误） */
+  deleted: boolean
+}
+
+/** DELETE /api/v1/memories/global/short-term 的 data */
+export interface GlobalShortTermClearData {
+  /** 实际删除的字段数；键不存在时为 0 */
+  deleted: number
+}
+
+/** 私有短期记忆项（契约 `AgentShortTermItem`） */
+export interface AgentShortTermItem {
+  role: 'user' | 'assistant' | 'system' | string
+  content: string
+  /** ISO 8601 时间（date-time） */
+  at: string
+  /** 工作区摘要，**不可逆**：只能作为分组标识，不能还原成路径展示 */
+  workspace_digest?: string | null
+}
+
+/** GET /api/v1/agents/{agent_id}/memories/short-term 的 data（`ttl_seconds` 取多键最大值） */
+export interface AgentShortTermListData {
+  items: AgentShortTermItem[]
+  total: number
+  ttl_seconds: number
+}
+
+/** DELETE /api/v1/agents/{agent_id}/memories/short-term 的 data */
+export interface AgentShortTermClearData {
+  deleted_keys: number
+  deleted_items: number
+}
+
+/** 读取共享短期记忆（第 2 象限）；`limit` 契约上限 20 */
+export function listGlobalShortTerm(limit = 20): Promise<GlobalShortTermListData> {
+  return http.get<GlobalShortTermListData>('/api/v1/memories/global/short-term', { limit })
+}
+
+/** 用户显式追加一条共享短期记忆（1-500 字） */
+export function createGlobalShortTerm(content: string): Promise<GlobalShortTermCreateData> {
+  return http.post<GlobalShortTermCreateData>('/api/v1/memories/global/short-term', { content })
+}
+
+/** 删除共享短期的单条记录 */
+export function deleteGlobalShortTerm(entry_id: string): Promise<GlobalShortTermDeleteData> {
+  return http.delete<GlobalShortTermDeleteData>(
+    `/api/v1/memories/global/short-term/${encodeURIComponent(entry_id)}`
+  )
+}
+
+/** 清空共享短期记忆（整个 Hash 删除） */
+export function clearGlobalShortTerm(): Promise<GlobalShortTermClearData> {
+  return http.delete<GlobalShortTermClearData>('/api/v1/memories/global/short-term')
+}
+
+/** 读取指定 Agent 的私有短期记忆（第 3 象限）；`limit` 契约上限 50 */
+export function listAgentShortTerm(
+  agent_id: number,
+  limit = 20
+): Promise<AgentShortTermListData> {
+  return http.get<AgentShortTermListData>(`/api/v1/agents/${agent_id}/memories/short-term`, {
+    limit
+  })
+}
+
+/** 清空指定 Agent 的私有短期记忆（契约只有清空，没有单条删除） */
+export function clearAgentShortTerm(agent_id: number): Promise<AgentShortTermClearData> {
+  return http.delete<AgentShortTermClearData>(`/api/v1/agents/${agent_id}/memories/short-term`)
 }
 
 /* -------------------------------------------------------------------------- */

@@ -21,6 +21,13 @@ public class Task {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    /**
+     * 会话标识：同一聊天区的多轮任务共用（2026-10-28）。
+     *
+     * <p>一个 session 在前端就是一个侧栏条目；为空表示独立任务。</p>
+     */
+    private String sessionId;
+
     private Long userId;
 
     private Long agentId;
@@ -39,6 +46,12 @@ public class Task {
 
     /** 已确认的计划步骤（JSON 数组字符串；plan 模式生成，null 表示无计划）。 */
     private String planSteps;
+
+    /** token 预算（null = 不限制）。达 80% 提示，达 100% 停止。 */
+    private Integer tokenBudget;
+
+    /** 是否因超出预算而停止（0/1）。 */
+    private Boolean budgetExceeded;
 
     private String status;
 
@@ -70,6 +83,14 @@ public class Task {
 
     public void setId(Long id) {
         this.id = id;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public Long getUserId() {
@@ -142,6 +163,22 @@ public class Task {
 
     public void setPlanSteps(String planSteps) {
         this.planSteps = planSteps;
+    }
+
+    public Integer getTokenBudget() {
+        return tokenBudget;
+    }
+
+    public void setTokenBudget(Integer tokenBudget) {
+        this.tokenBudget = tokenBudget;
+    }
+
+    public Boolean getBudgetExceeded() {
+        return budgetExceeded;
+    }
+
+    public void setBudgetExceeded(Boolean budgetExceeded) {
+        this.budgetExceeded = budgetExceeded;
     }
 
     public String getStatus() {

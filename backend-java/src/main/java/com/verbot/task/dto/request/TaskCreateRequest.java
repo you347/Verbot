@@ -31,6 +31,16 @@ public class TaskCreateRequest {
 
     private List<Attachment> attachments;
 
+    /** 可选 token 预算；为空时取用户设置里的默认预算。 */
+    private Integer tokenBudget;
+
+    /**
+     * 可选会话标识：同一聊天区的多轮任务传同一个值。
+     *
+     * <p>为空表示开启新会话，由服务端生成 UUID；传了但属于其他用户的会话会被拒绝。</p>
+     */
+    private String sessionId;
+
     public Long getAgentId() {
         return agentId;
     }
@@ -75,7 +85,23 @@ public class TaskCreateRequest {
         return attachments;
     }
 
+    public Integer getTokenBudget() {
+        return tokenBudget;
+    }
+
+    public void setTokenBudget(Integer tokenBudget) {
+        this.tokenBudget = tokenBudget;
+    }
+
     public void setAttachments(List<Attachment> attachments) {
         this.attachments = attachments;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 }

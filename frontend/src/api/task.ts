@@ -5,7 +5,7 @@
  * 说明：plan 模式下 `POST /api/v1/tasks/{task_id}/confirm` 是 WebSocket plan_review 事件的 HTTP 回执通道
  *       （contracts/ws/events.md 5.5）。
  */
-import { http, type PageQuery, type PageResult } from './request'
+import { http, type PageQuery, type PageResult, type RequestOptions } from './request'
 
 /* -------------------------------------------------------------------------- */
 /* 类型定义                                                                   */
@@ -36,12 +36,21 @@ export interface TaskCreateRequest {
   input_type: InputType
   command_mode: CommandMode
   workspace_path: string
+  /**
+   * 会话标识（同一聊天区共用）。
+   * - 空 / 缺省：服务端生成新 UUID（新会话）；
+   * - 带上当前会话的 session_id：本轮任务归入同一会话，侧栏按 session 聚合并显示轮次。
+   * 契约见 java-api.yaml#TaskCreateRequest.session_id。
+   */
+  session_id?: string | null
   attachments?: Attachment[] | null
 }
 
 /** 创建任务响应 data */
 export interface TaskCreateData {
   task_id: number
+  /** 会话标识（服务端在请求未带时生成；下一次提交必须原样带回，否则永远归并不了） */
+  session_id?: string | null
   status: string
   created_at: string
 }
@@ -68,12 +77,18 @@ export interface TaskStep {
   tags?: TaskStepTag[] | null
   status: string
   duration_ms: number
+  /** 工具输入参数（task_steps.input_params，后端已反序列化为对象；L3 工具卡「参数」区数据源） */
+  input_params?: Record<string, unknown> | null
+  /** 工具执行结果（成功为结果摘要，被拒绝/越界/失败为原因文本；L3 工具卡「结果」区数据源） */
+  output_result?: string | null
 }
 
 /** 任务详情（文档 7.8） */
 export interface TaskDetail {
   id: number
   agent_id: number
+  /** 会话标识（同一聊天区共用；侧栏按 `session_id ?? id` 聚合） */
+  session_id?: string | null
   title: string
   input_text: string
   input_type: InputType | string
@@ -98,14 +113,25 @@ export interface TaskDetail {
    * 两者步数可能不同，不强行对齐。
    */
   plan_steps?: TaskPlanStep[] | null
+  /** token 预算（null = 不限制） */
+  token_budget?: number | null
+  /** 本任务已消耗 token（llm_usage 汇总） */
+  tokens_used?: number | null
+  /** 是否因超出预算而停止 */
+  budget_exceeded?: boolean
 }
 
-/** 计划步骤（tasks.plan_steps） */
+/**
+ * 计划步骤（`tasks.plan_steps`，契约 `java-api.yaml#TaskPlanStep`）。
+ *
+ * 字段约束以契约为准：`description` 必填（1-500 字），`order` 可空（提交时服务端按数组顺序重排为 1..N），
+ * `tool` 可空（步骤不需要工具时填 `none`）。
+ */
 export interface TaskPlanStep {
-  order: number
+  order?: number | null
   description: string
   /** 预期工具代码；不需要工具时为 none */
-  tool: string
+  tool?: string | null
 }
 
 /**
@@ -120,6 +146,8 @@ export interface TaskPlanStep {
 export interface TaskListItem {
   id: number
   agent_id: number
+  /** 会话标识（同一聊天区共用；侧栏按 `session_id ?? id` 聚合，null 表示旧数据/独立任务） */
+  session_id?: string | null
   title: string
   status: string
   command_mode: CommandMode | string
@@ -146,17 +174,70 @@ export interface TaskConfirmRequest {
   /**
    * 用户修改后的步骤列表（可选）。
    *
-   * 2026-10-14 联调核对：契约 `TaskConfirmRequest.modified_steps` 定义为
-   * `array / items: { type: object }`——**契约本身未定义步骤项字段**，故此处保持通用对象数组，
-   * 与契约一致，不做臆测。
+   * 2026-10-30 契约收口：`TaskConfirmRequest.modified_steps` 已类型化为 `TaskPlanStep[]`，
+   * 与 `PUT /tasks/{task_id}/plan-steps` 的 `steps` 共用同一套校验与状态约束
+   * （非空时先覆盖写 `tasks.plan_steps` 再执行）。
    */
-  modified_steps?: Record<string, unknown>[] | null
+  modified_steps?: TaskPlanStep[] | null
 }
 
 /** POST /api/v1/tasks/{task_id}/input 请求体（等待输入时用户回复） */
 export interface TaskInputRequest {
   content: string
   input_type: InputType
+}
+
+/* -------------------------------------------------------------------------- */
+/* 会话消息（2026-10-28：一个 session = 一个聊天区 = 侧栏一行）                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * POST /api/v1/sessions/{session_id}/messages 请求体。
+ *
+ * 服务端按该会话最新一条任务的状态决定「续写」还是「新开」，前端只调这一个入口：
+ * - waiting_input → 作为回复提交给它（action=input）
+ * - planning / executing / retrying → 40001（等它结束或先停止）
+ * - 会话为空 / done / error / cancelled / created → 同一 session 新开一条并立即执行（action=created）
+ */
+export interface SessionMessageRequest {
+  content: string
+  input_type: InputType
+  /** 新开任务时必填：执行 Agent */
+  agent_id?: number | null
+  /** 新开任务时必填：plan / goal */
+  command_mode?: CommandMode | null
+  /** 新开任务时必填：工作区绝对路径 */
+  workspace_path?: string | null
+  /** 附件（仅新开任务时生效） */
+  attachments?: Attachment[] | null
+}
+
+/** 会话消息响应（action 区分续写 / 新开） */
+export interface SessionMessageData {
+  session_id: string
+  /** 续写=被续写的任务；新开=新建的任务 */
+  task_id: number
+  /** 该任务当前状态（续写与新开均为 executing） */
+  status: string
+  /** input=续写已有任务；created=用同一会话新开一条并已下发 */
+  action: 'input' | 'created'
+}
+
+/**
+ * 会话内发一条消息。
+ *
+ * 说明：40001（会话里最新一条任务还在执行）是业务校验；调用方应把它当「等待提示」，
+ * 不要重试（重试必然同样失败）。故这里静默抛出，由页面按语义提示。
+ */
+export function sendSessionMessage(
+  session_id: string,
+  payload: SessionMessageRequest
+): Promise<SessionMessageData> {
+  return http.post<SessionMessageData>(
+    `/api/v1/sessions/${encodeURIComponent(session_id)}/messages`,
+    payload,
+    { silent: true }
+  )
 }
 
 /** 对话消息附加信息 */
@@ -221,6 +302,23 @@ export interface TaskRetryData extends TaskActionData {
 }
 
 /** 启动任务执行（Java 转发 Python 执行） */
+/**
+ * 回执高风险工具的操作许可（shell_exec / code_exec）。
+ *
+ * <p>决定三档：`allow_once` / `allow_task` / `deny`。Python 侧挂起等待，
+ * 超时按拒绝处理。</p>
+ */
+export function submitToolPermission(
+  task_id: number,
+  request_id: string,
+  decision: 'allow_once' | 'allow_task' | 'deny'
+): Promise<null> {
+  return http.post<null>(`/api/v1/tasks/${task_id}/permission`, {
+    request_id,
+    decision
+  })
+}
+
 export function executeTask(task_id: number): Promise<TaskActionData> {
   return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/execute`)
 }
@@ -246,9 +344,10 @@ export function retryTask(task_id: number): Promise<TaskRetryData> {
 /** 提交用户输入回复（Agent 等待输入时） */
 export function submitTaskInput(
   task_id: number,
-  payload: TaskInputRequest
+  payload: TaskInputRequest,
+  options?: RequestOptions
 ): Promise<TaskActionData> {
-  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/input`, payload)
+  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/input`, payload, options)
 }
 
 /* -------------------------------------------------------------------------- */

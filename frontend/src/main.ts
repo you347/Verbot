@@ -1,7 +1,7 @@
 /**
  * 本文件用途：前端应用入口（装配 Pinia / Router / Element Plus 与全局副作用）。
  * 依据契约：
- *   - scaffold_spec.md 第 1 节   —— 前端 :5173；HTTP 只访问 Java :8080、WebSocket 只连 Python :8000
+ *   - scaffold_spec.md 第 1 节   —— 前端 :5175；HTTP 只访问 Java :8082、WebSocket 只连 Python :8000
  *   - contracts/ws/events.md    —— 第 6 节「重连后全量恢复」
  *   - scaffold_spec.md 第 4 节   —— 401 / 40101 统一跳登录
  * 主要责任：安装插件、注入未授权跳转回调、注入 WebSocket 全量恢复回调、恢复本地登录会话。

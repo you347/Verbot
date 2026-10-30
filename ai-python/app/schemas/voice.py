@@ -82,10 +82,28 @@ class VoiceTtsResponse(BaseModel):
     session_id: Optional[str] = Field(default=None, description="播报会话 ID")
 
 
+class WakeLastResponse(BaseModel):
+    """最近一次全局唤醒指令（``verbot:wake:last`` 的存储体）。
+
+    由 ``app/services/wake.py`` 写入；``GET /api/v1/voice/wake/last`` 取走即消费，
+    因此同一 ``since`` 重复轮询不会再返回同一条。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: str = Field(description="唤醒后收到的指令文本（已剪掉唤醒词）")
+    matched: str = Field(
+        default="wake",
+        description="唤醒来源标记（publish_utterance 写入，当前固定为 wake）",
+    )
+    at: int = Field(default=0, description="写入时间（Unix 秒），也是 since 的比较基准")
+
+
 __all__ = [
     "AudioFormat",
     "VoiceAsrRequest",
     "VoiceAsrResponse",
     "VoiceTtsRequest",
     "VoiceTtsResponse",
+    "WakeLastResponse",
 ]

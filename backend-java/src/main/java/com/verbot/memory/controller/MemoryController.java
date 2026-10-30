@@ -7,6 +7,7 @@ import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
 import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
 import com.verbot.memory.dto.response.GlobalMemoryItem;
 import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.dto.response.MemorySemanticSearchData;
 import com.verbot.memory.service.MemoryService;
 
 import jakarta.validation.Valid;
@@ -70,6 +71,20 @@ public class MemoryController {
     @DeleteMapping("/api/v1/memories/global/{memory_id}")
     public ApiResponse<MemoryDeleteData> deleteGlobal(@PathVariable("memory_id") long memoryId) {
         return ApiResponse.ok(memoryService.deleteGlobal(memoryId));
+    }
+
+    /**
+     * GET /api/v1/memories/semantic-search —— 语义检索（P3 / T38）。
+     *
+     * <p>Java 转发 Python ChromaDB，再按 memory_id 回查本库；失败不降级为关键词匹配。</p>
+     */
+    @GetMapping("/api/v1/memories/semantic-search")
+    public ApiResponse<MemorySemanticSearchData> semanticSearch(
+            @RequestParam("query") String query,
+            @RequestParam(value = "scope", defaultValue = "global") String scope,
+            @RequestParam(value = "agent_id", required = false) Long agentId,
+            @RequestParam(value = "top_k", defaultValue = "5") int topK) {
+        return ApiResponse.ok(memoryService.semanticSearch(query, scope, agentId, topK));
     }
 
     // ---------------------------------------------------------------------

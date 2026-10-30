@@ -26,6 +26,9 @@ public class TaskDetail {
 
     private String status;
 
+    /** 会话标识：同一聊天区的多轮任务共用；为空表示独立任务。 */
+    private String sessionId;
+
     private String workspacePath;
 
     private List<Attachment> attachments;
@@ -61,6 +64,15 @@ public class TaskDetail {
 
     /** 已确认的计划步骤（plan 模式；null 表示无计划）。 */
     private List<TaskPlanStep> planSteps;
+
+    /** token 预算（null = 不限制）。 */
+    private Integer tokenBudget;
+
+    /** 本任务已消耗 token（来自 llm_usage 汇总，用于预算进度条）。 */
+    private Long tokensUsed;
+
+    /** 是否因超出预算而停止（前端据此区分"等待输入"与"预算叫停"）。 */
+    private Boolean budgetExceeded;
 
     public Long getId() {
         return id;
@@ -116,6 +128,14 @@ public class TaskDetail {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getWorkspacePath() {
@@ -196,5 +216,29 @@ public class TaskDetail {
 
     public void setPlanSteps(List<TaskPlanStep> planSteps) {
         this.planSteps = planSteps;
+    }
+
+    public Integer getTokenBudget() {
+        return tokenBudget;
+    }
+
+    public void setTokenBudget(Integer tokenBudget) {
+        this.tokenBudget = tokenBudget;
+    }
+
+    public Long getTokensUsed() {
+        return tokensUsed;
+    }
+
+    public void setTokensUsed(Long tokensUsed) {
+        this.tokensUsed = tokensUsed;
+    }
+
+    public Boolean getBudgetExceeded() {
+        return budgetExceeded;
+    }
+
+    public void setBudgetExceeded(Boolean budgetExceeded) {
+        this.budgetExceeded = budgetExceeded;
     }
 }

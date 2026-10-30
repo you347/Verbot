@@ -31,6 +31,12 @@
 #    asr_error 三个下行事件）。OpenAPI 3.0 无法描述双向流式 WS，故本文件【不重复定义】，
 #    以免出现第二处真源。依据 ADR D31（流式端点从 P1 移入 P2）与 D42（WS 端点数量澄清）。
 #    落地任务见 doc/电子规划/p2/P2落地设计.md §3.3 与 T23。
+# 7) 【2026-10-28 新增】全局唤醒回落（契约 A）
+#    `GET /api/v1/voice/wake/last?since=<int 可选>`：把全局唤醒守护进程写到 Redis
+#    `verbot:wake:last` 的最近一次指令交给页面轮询取走；同样走用户侧 JWT（bearerAuth）。
+#    【取走即消费】——同一条记录只返回一次，同一 since 重复轮询返回 null。
+#    页面没打开时的兜底不经过本接口：守护进程直接 POST Java 内部通道
+#    `/api/v1/callback/wake`（契约 B，X-Internal-Key），其定义在 java-api.yaml。
 # =============================================================================
 openapi: 3.0.3
 
@@ -158,6 +164,48 @@ paths:
           description: 能力未实现（骨架阶段未接入真实 TTS，业务码 50001，HTTP 501）
         '502':
           description: 上游百炼调用失败（业务码 50001）
+
+  /api/v1/voice/wake/last:
+    get:
+      operationId: voiceWakeLast
+      tags:
+        - voice
+      summary: 取走最近一次全局唤醒指令（无新数据返回 null）
+      description: |
+        全局唤醒守护进程（独立线程 + 独立事件循环）听到「你好，沃博特」并收到一句
+        指令后，把结果写到 Redis 键 `verbot:wake:last`；页面打开时由前端轮询本接口取走。
+
+        since 语义（客户端已消费的时间戳，Unix 秒）：
+          - 无记录，或记录 `at <= since` → HTTP 200 + `null`（**不是 204**，前端 axios
+            处理更统一）；
+          - 记录 `at > since` → HTTP 200 + WakeLastResponse，并**取走即消费**：
+            同一条记录只返回一次，带同一 since 再轮询返回 null；
+          - 省略 since 视为 0（取走现存记录；没有则 null）。
+
+        页面没打开时的兜底**不经过本接口**：守护进程直接 POST Java 内部通道
+        `/api/v1/callback/wake`（契约 B，X-Internal-Key），其定义在 java-api.yaml。
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: 上次取走的唤醒时间戳（Unix 秒）；省略时视为 0
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+      responses:
+        '200':
+          description: 有新指令时返回记录体；无新数据时返回 null
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/WakeLastResponse'
+                nullable: true
+        '401':
+          description: 未认证（JWT 缺失或失效，业务码 40101）
+        '500':
+          description: Redis 不可用（业务码 50001；不会伪装成「无新数据」）
 
 components:
   securitySchemes:
@@ -288,3 +336,27 @@ components:
           type: string
           nullable: true
           description: 播报会话 ID（请求未传时为 null）
+
+    # -------------------------------------------------------------------------
+    # 全局唤醒指令 —— 与 ai-python/app/services/wake.py 写入 verbot:wake:last 的存储体一致
+    # -------------------------------------------------------------------------
+    WakeLastResponse:
+      type: object
+      description: |
+        最近一次全局唤醒指令（Redis 键 `verbot:wake:last` 的存储体）。
+        取走即消费：同一条记录只会被返回一次。
+      required:
+        - text
+        - matched
+        - at
+      properties:
+        text:
+          type: string
+          description: 唤醒后收到的指令文本（已剪掉唤醒词）
+        matched:
+          type: string
+          description: 唤醒来源标记（由 publish_utterance 写入，当前固定为 wake）
+        at:
+          type: integer
+          format: int64
+          description: 写入时间（Unix 秒），也是 since 的比较基准

@@ -157,7 +157,7 @@ withDefaults(defineProps<Props>(), {
 }
 .sk-card {
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--surface);
 }
@@ -181,7 +181,7 @@ withDefaults(defineProps<Props>(), {
 .sk-detail {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   overflow: hidden;
 }
 .sk-detail__head {
@@ -225,5 +225,16 @@ withDefaults(defineProps<Props>(), {
 .sk-table__row {
   padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--border);
+}
+
+/* 降低动效：系统开启「减少动态效果」时一律立即到位 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }
 </style>

@@ -155,6 +155,12 @@ public class UserService {
             setting.setWorkspacePaths(toJson(request.getWorkspacePaths()));
             changed = true;
         }
+        if (request.getDefaultTokenBudget() != null) {
+            // 0 视为"清除限制"：前端传 0 比传 null 更明确（null 会被当成"不修改"）
+            setting.setDefaultTokenBudget(request.getDefaultTokenBudget() > 0
+                    ? request.getDefaultTokenBudget() : null);
+            changed = true;
+        }
         if (request.getTtsScenes() != null) {
             setting.setTtsScenes(toJson(mergeTtsScenes(setting.getTtsScenes(), request.getTtsScenes())));
             changed = true;
@@ -236,6 +242,7 @@ public class UserService {
         settings.setTheme(setting.getTheme());
         settings.setLanguage(setting.getLanguage());
         settings.setWorkspacePaths(parseWorkspacePaths(setting.getWorkspacePaths()));
+        settings.setDefaultTokenBudget(setting.getDefaultTokenBudget());
         return settings;
     }
 

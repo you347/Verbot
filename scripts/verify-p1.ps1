@@ -17,7 +17,7 @@
     每条断言的具体来源在输出的「详情」列中以「来源: ...」注明。
 
     本脚本【只做编排与取证】，不改任何业务实现：
-      - 真实链路断言经 Python 探针调用真实运行中的服务（:8000 / :8080）；
+      - 真实链路断言经 Python 探针调用真实运行中的服务（:8000 / :8082）；
       - 工具/安全边界断言调用被测实现（app/tools、app/safety、app/routers），非 mock；
       - 临时文件写入 %TEMP%\verbot\ 并在结束时清理；file_write 验收文件写 output/ 后删除。
 
@@ -26,7 +26,7 @@
     未显式传参时：Password 依次取环境变量 MYSQL_PASSWORD、ai-python\.env 的 MYSQL_PASSWORD。
 
 .PARAMETER BaseUrl / JavaBaseUrl
-    Python 服务与 Java 服务基址，默认 http://127.0.0.1:8000 / http://127.0.0.1:8080。
+    Python 服务与 Java 服务基址，默认 http://127.0.0.1:8000 / http://127.0.0.1:8082。
 
 .PARAMETER RedisPort
     Redis 端口，默认 6379（供 verify-p1-env.ps1 复用）。
@@ -47,7 +47,7 @@ param(
     [string]$Database = 'verbot',
     [string]$MysqlExe,
     [string]$BaseUrl = 'http://127.0.0.1:8000',
-    [string]$JavaBaseUrl = 'http://127.0.0.1:8080',
+    [string]$JavaBaseUrl = 'http://127.0.0.1:8082',
     [int]$RedisPort = 6379,
     [int]$WsWaitSeconds = 6,
     [string]$PythonExe
@@ -125,7 +125,7 @@ if (-not $Password) {
 $pyExe = Resolve-PythonExe -Explicit $PythonExe
 
 $py8000Up = Test-Port -Port 8000
-$java8080Up = Test-Port -Port 8080
+$java8082Up = Test-Port -Port 8082
 
 # ============================ A. 环境基线 ============================
 Write-Head 'A. 环境基线（复用 verify-p1-env.ps1）'
@@ -164,8 +164,8 @@ else {
     Add-Result -Name 'verbot Python 解释器' -Status '通过' -Detail "解释器：$pyExe" -Source '前置'
     if (-not $py8000Up) { Add-Result -Name 'Python 服务 :8000 监听' -Status '失败' -Detail '服务未启动，标准一真实链路无法取证' -Source '标准一 前置' }
     else { Add-Result -Name 'Python 服务 :8000 监听' -Status '通过' -Source '标准一 前置' }
-    if (-not $java8080Up) { Add-Result -Name 'Java 服务 :8080 监听' -Status '失败' -Detail '服务未启动，outputs 落库段无法取证' -Source '标准二(d) 前置' }
-    else { Add-Result -Name 'Java 服务 :8080 监听' -Status '通过' -Source '标准二(d) 前置' }
+    if (-not $java8082Up) { Add-Result -Name 'Java 服务 :8082 监听' -Status '失败' -Detail '服务未启动，outputs 落库段无法取证' -Source '标准二(d) 前置' }
+    else { Add-Result -Name 'Java 服务 :8082 监听' -Status '通过' -Source '标准二(d) 前置' }
 
     # ---- 探针：配置经环境变量传入，脚本本体为静态（不做变量插值） ----
     $env:PYTHONIOENCODING = 'utf-8'
@@ -189,7 +189,7 @@ BASE = os.environ["T10_BASE_URL"]
 JAVA = os.environ["T10_JAVA_BASE_URL"]
 WS_URL = os.environ["T10_WS_URL"]
 WS_WAIT = float(os.environ.get("T10_WS_WAIT", "6"))
-ORIGIN = "http://localhost:5173"
+ORIGIN = "http://localhost:5175"
 TMP = Path(tempfile.gettempdir()) / "verbot"
 
 sys.path.insert(0, str(Path(REPO) / "ai-python"))

@@ -50,6 +50,18 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
     }
 
+    /**
+     * 计划状态冲突（T32）：契约要求 HTTP 409，但冻结码表无「任务状态冲突」业务码。
+     *
+     * <p>按约定映射为 **409 + body code 40001 + 可读 message**，不擅自扩充 {@link ResultCode}。</p>
+     */
+    @ExceptionHandler(PlanStateConflictException.class)
+    public ResponseEntity<ApiResponse<Void>> handlePlanStateConflict(PlanStateConflictException ex) {
+        log.warn("计划状态冲突：{}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.fail(ResultCode.PARAM_INVALID, ex.getMessage()));
+    }
+
     /** Sa-Token 未登录 / Token 失效：返回 401 + 冻结码 40101（契约 java-api.yaml）。 */
     @ExceptionHandler(NotLoginException.class)
     public ResponseEntity<ApiResponse<Void>> handleNotLogin(NotLoginException ex) {

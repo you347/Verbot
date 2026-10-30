@@ -43,7 +43,7 @@ from app.services import asr as asr_service  # noqa: E402
 from app.services.vad import VadEvent  # noqa: E402
 
 _SECRET = "unit-secret"
-_ORIGIN = "http://localhost:5173"
+_ORIGIN = "http://localhost:5175"
 _PATH = "/ws/voice_stream"
 
 

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Verbot 沃博特 前端（Vue 3 + Vite + Pinia + Vue Router + Axios + Element Plus），开发端口 5173",
+  "description": "Verbot 沃博特 前端（Vue 3 + Vite + Pinia + Vue Router + Axios + Element Plus），开发端口 5175",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",

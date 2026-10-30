@@ -1,15 +1,19 @@
 <script setup lang="ts">
 /**
- * 本文件用途：工作台中栏 —— 任务头 + 会话流（用户气泡 / Agent 消息 / 工具调用卡）+ 执行步骤。
+ * 本文件用途：工作台/任务详情的中栏会话流 —— L1 对话 + L2 过程 + L3 工具卡。
  * 依据契约：
- *   - contracts/openapi/java-api.yaml（TaskDetail：title/status/command_mode/workspace_path/steps）
- *   - contracts/ws/events.md 5.3（conversation_message：role/content/metadata）5.2（task_progress）
- * 参考实现：fronted_example/src/views/WorkbenchView.vue（布局与视觉权威）
+ *   - contracts/openapi/java-api.yaml（TaskDetail：status/steps/result_summary/error_message）
+ *   - contracts/ws/events.md 5.3（conversation_message）/ 5.2（task_progress）
+ * 参考实现：chatgpt_ui/src/components/Message.jsx（消息形体权威）
+ *   - 用户消息：右对齐 24px 圆角气泡（--surface-3），16/24，padding 10 16，宽 ≤80%；
+ *   - Agent 消息：左对齐 **无气泡**，16/28，段落间距 16，行内 **xx** 加粗；
+ *   - 消息操作行：28×28 / 圆角 6 / 只有「复制」（不做没有后端的点赞）；
+ *   - 思考中：三个 6px 圆点，延迟 0 / 0.12 / 0.24s。
  * 数据来源：全部由父级传入（真实接口 + WS 增量），本组件不取数、不造数。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import StatusBadge from '@/components/StatusBadge.vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { format_time_hm } from '@/utils/format'
+import { useStreamFollow } from '@/composables/useStreamFollow'
 import ToolCallCard from './ToolCallCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
@@ -22,9 +26,9 @@ const props = withDefaults(
     header?: WorkbenchTaskHeader | null
     /** 当前任务会话消息（已按 task_id 过滤） */
     messages?: WorkbenchMessage[]
-    /** 当前任务执行步骤（TaskDetail.steps） */
+    /** 当前任务执行步骤（TaskDetail.steps，含 input_params / output_result） */
     steps?: WorkbenchStep[]
-    /** 实时进度所在步骤序号（WS task_progress.step_order），其余步骤不显示进度 */
+    /** 实时进度所在步骤序号（WS task_progress.step_order） */
     live_step_order?: number | null
     /** 实时进度 0-100 */
     live_progress?: number | null
@@ -49,6 +53,10 @@ const props = withDefaults(
  */
 const mounted_last_id = ref<number | string | null>(null)
 
+/** 会话流智能跟随（40px 阈值：贴底才跟，上滑冻结，回底恢复） */
+const stream_ref = ref<HTMLElement | null>(null)
+const { show_jump, jump_to_latest } = useStreamFollow(stream_ref)
+
 onMounted(() => {
   mounted_last_id.value = props.messages.at(-1)?.id ?? null
 })
@@ -69,11 +77,16 @@ const last_is_new = computed(() => {
 
 /**
  * 执行步骤 → 思考链视图（真实 TaskDetail.steps，含分层/类型/标签；P2.7）。
- * 若步骤未带 `duration_ms`，用任务的起止时间兜底，避免显示「用时 0 秒」。
+ * 任务还在跑且步骤未带 duration_ms 时，用任务起止时间兜底（这是真实经过的时间）；
+ * 但任务已暂停/结束（waiting_input/error/cancelled/done）时不再兜底 ——
+ * 否则一条 20:45 停下、21:18 才打开的任务会显示「用时 1867s」，那不是执行时间。
  */
+const RUNNING_FOR_ELAPSED = ['created', 'planning', 'executing', 'retrying']
 const thinking = computed(() => {
   const view = buildThinkingChain(props.steps)
   if (view.duration > 0) return view
+  const status = String(props.header?.status ?? '')
+  if (!RUNNING_FOR_ELAPSED.includes(status)) return view
   const started = props.header?.started_at
   if (!started) return view
   const start_ms = new Date(started).getTime()
@@ -84,7 +97,7 @@ const thinking = computed(() => {
   return seconds > 0 ? { ...view, duration: seconds } : view
 })
 
-/** 终态任务：思考过程一定已结束（兜底，避免后端漏更新某步状态导致计时器一直跑） */
+/** 终态任务：思考过程一定已结束（兜底，避免后端漏更新某步状态导致 spinner 一直转） */
 const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
 
 /**
@@ -100,11 +113,7 @@ const first_assistant_index = computed(() =>
 
 /**
  * 是否仍在思考。
- *
- * 三个信号按可靠性排序：
- *  1. 已收到本轮助手回复 → 必然结束（**最实时**：回答已产生，不必等任务状态回调落库）；
- *  2. 任务处于终态 → 必然结束；
- *  3. 否则看步骤里是否仍有执行中的（mapper 判定）。
+ * 三个信号按可靠性排序：本轮已有助手回复 → 必然结束；任务终态 → 必然结束；否则看步骤。
  */
 const is_thinking = computed(() => {
   if (first_assistant_index.value >= 0) return false
@@ -112,10 +121,7 @@ const is_thinking = computed(() => {
   return thinking.value.is_thinking
 })
 
-/**
- * 展示用步骤：思考已结束时，把数据仍标为 `active` 的步骤按「已完成」渲染。
- * 纯视觉兜底 —— WS 增量可能只推过 running，没有对应的完成事件。
- */
+/** 展示用步骤：思考已结束时，把数据仍标为 active 的步骤按「已完成」渲染 */
 const display_steps = computed(() => {
   if (is_thinking.value) return thinking.value.steps
   const finish = (step: ThinkingStep): ThinkingStep => {
@@ -136,10 +142,77 @@ const display_steps = computed(() => {
 /** 有步骤可展示 */
 const has_thinking = computed(() => thinking.value.steps.length > 0)
 
+/** L3 工具卡：每次带工具名的真实步骤一张卡 */
+const tool_steps = computed(() =>
+  props.steps.filter((s) => !!s.tool_used && s.tool_used !== 'none')
+)
+
+/** 阶段标签（真实任务状态驱动，不编造） */
+const phase_label = computed(() => {
+  const status = String(props.header?.status ?? '')
+  if (status === 'planning') return '正在规划'
+  if (status === 'retrying') return '正在重试'
+  return ''
+})
+
+/** 有失败步骤：失败必须在会话流里露出来（不折进思考链） */
+const failed_step = computed(() =>
+  props.steps.find((s) => ['error', 'failed'].includes(String(s.status))) ?? null
+)
+
+/** 任务级错误：错误根因外露（硬禁止第 3 条） */
+const task_error = computed(() => {
+  if (!props.header) return ''
+  if (!['error', 'failed'].includes(String(props.header.status))) return ''
+  return props.header.error_message || ''
+})
+
 /**
- * 是否「本轮任务」的起点（用于在上文与当前轮之间插入分隔线）。
- * 条件：与上一条消息属于不同 task，且本条已属于当前任务。
+ * L1 收尾结论：任务完成且没有 assistant 消息时，用 result_summary 作为 Agent 结论。
+ * 有 assistant 消息则以消息为准，不重复展示。
  */
+const conclusion_visible = computed(() => {
+  const h = props.header
+  if (!h) return false
+  if (!h.result_summary) return false
+  if (!['done', 'completed'].includes(String(h.status))) return false
+  return first_assistant_index.value < 0
+})
+
+/* ------------------------------ 富文本（仅 **加粗**） ------------------------------ */
+
+interface RichSeg {
+  text: string
+  bold: boolean
+}
+
+/** 把消息按空行分段；段内把 **xx** 解析为加粗（不引入 Markdown 渲染器，也不 v-html） */
+function rich_blocks(content: string): RichSeg[][] {
+  return String(content ?? '')
+    .split(/\n{2,}/)
+    .map((block) =>
+      block
+        .split(/(\*\*[^*]+\*\*)/g)
+        .filter((part) => part.length > 0)
+        .map((part) =>
+          part.startsWith('**') && part.endsWith('**')
+            ? { text: part.slice(2, -2), bold: true }
+            : { text: part, bold: false }
+        )
+    )
+}
+
+/** 复制消息（真实剪贴板；失败可见提示） */
+async function copy_message(content: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(content)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动选择文本')
+  }
+}
+
+/** 是否「本轮任务」的起点（用于在上文与当前轮之间插入分隔线） */
 function is_round_start(index: number): boolean {
   if (index === 0) return false
   const prev = props.messages[index - 1]
@@ -147,121 +220,213 @@ function is_round_start(index: number): boolean {
   return prev.task_id !== cur.task_id && cur.task_id === props.header?.id
 }
 
-/** 命令模式中文标签（契约枚举 plan / goal） */
-const MODE_LABEL: Record<string, string> = {
-  plan: '计划优先',
-  goal: '自主完成'
+/** 消息角色 → 展示形态（system 弱化，tool 走工具卡） */
+function role_kind(role: string): 'user' | 'agent' | 'system' | 'tool' {
+  if (role === 'user') return 'user'
+  if (role === 'system') return 'system'
+  if (role === 'tool') return 'tool'
+  return 'agent'
 }
+
+/** 内容到达后保持贴底（由 useStreamFollow 的 ResizeObserver 负责，此处只做首帧对齐） */
+function scroll_to_bottom_initial(): void {
+  void nextTick(() => jump_to_latest())
+}
+onMounted(scroll_to_bottom_initial)
 </script>
 
 <template>
-  <section class="wb-center">
+  <section class="conv">
     <!-- 加载 / 失败 可见状态 -->
-    <div v-if="loading" class="wb-center__state">加载任务详情中…</div>
-    <div v-else-if="error" class="wb-center__state is-error">加载失败：{{ error }}</div>
+    <div v-if="loading" class="conv__state">加载任务详情中…</div>
+    <div v-else-if="error" class="conv__state is-error">加载失败：{{ error }}</div>
 
-    <!-- 任务头 -->
-    <div v-if="header" class="task-bar">
-      <span class="task-bar__title">{{ header.title || `任务 #${header.id}` }}</span>
-      <span class="task-bar__id mono">任务 #{{ header.id }}</span>
-      <StatusBadge :status="header.status" />
-      <span v-if="header.model_name" class="chip mono">{{ header.model_name }}</span>
-      <span v-for="s in header.skills" :key="s.id" class="chip mono">{{ s.skill_code }}</span>
-      <span class="chip mono">{{ header.workspace_path || '未设置工作区' }}</span>
-      <span class="task-bar__mode">
-        <span class="mode" :class="{ on: header.command_mode === 'plan' }">
-          <span class="mono">plan</span> 计划优先
-        </span>
-        <span class="mode" :class="{ on: header.command_mode === 'goal' }">
-          <span class="mono">goal</span> 自主完成
-        </span>
-      </span>
+    <div ref="stream_ref" class="stream">
+      <div class="stream__inner">
+        <div v-if="!header && !loading" class="conv__empty">暂无选中任务。可在左栏选择，或点击「新建任务」。</div>
+
+        <template v-for="(m, idx) in messages" :key="`${m.id}-${idx}`">
+          <!-- 轮次分隔：上一轮上文 → 本轮（会话延续可见，但边界清晰） -->
+          <div v-if="is_round_start(idx)" class="round-divider">
+            <span class="round-divider__text">本轮 · 任务 #{{ m.task_id }}</span>
+          </div>
+
+          <!-- 过程 + 工具卡：插在**第一条助手消息上方**（先过程、后回答） -->
+          <div v-if="idx === first_assistant_index" class="process">
+            <ThinkingChain
+              v-if="has_thinking"
+              :steps="display_steps"
+              :is_thinking="is_thinking"
+              :duration="thinking.duration"
+              :phase_label="phase_label"
+            />
+            <div v-if="tool_steps.length" class="process__tools">
+              <ToolCallCard
+                v-for="s in tool_steps"
+                :key="s.id"
+                :tool="s.tool_used"
+                :description="s.description"
+                :status="s.status"
+                :duration_ms="s.duration_ms"
+                :progress="live_step_order === s.step_order ? live_progress : null"
+                :step_order="s.step_order"
+                :total_steps="steps.length"
+                :tags="s.tags"
+                :input_params="s.input_params"
+                :output_result="s.output_result"
+              />
+            </div>
+          </div>
+
+          <!-- 用户消息：右对齐 24px 圆角气泡 -->
+          <div
+            v-if="role_kind(m.role) === 'user'"
+            class="msg msg--user"
+            :class="{ 'is-past': m.task_id !== header?.id, 'is-new': last_is_new && idx === messages.length - 1 }"
+          >
+            <div class="bubble">{{ m.content }}</div>
+            <div class="acts">
+              <span class="acts__time">{{ format_time_hm(m.created_at) }}</span>
+              <button type="button" class="act" aria-label="复制这条消息" title="复制" @click="copy_message(m.content)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="9" width="11" height="11" rx="2" />
+                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 系统提示：弱化（13px + 次级色），不当正文 -->
+          <div v-else-if="role_kind(m.role) === 'system'" class="msg msg--system">{{ m.content }}</div>
+
+          <!-- 工具消息：一张真实工具卡 -->
+          <div
+            v-else-if="role_kind(m.role) === 'tool'"
+            class="msg msg--tool"
+            :class="{ 'is-past': m.task_id !== header?.id }"
+          >
+            <ToolCallCard
+              :tool="String(m.metadata?.tool_name || 'tool')"
+              :description="m.content"
+              status="done"
+              :duration_ms="m.metadata?.latency_ms ?? null"
+            />
+          </div>
+
+          <!-- Agent 消息：无气泡，16/28，段落间距 16 -->
+          <div
+            v-else
+            class="msg msg--agent"
+            :class="{ 'is-past': m.task_id !== header?.id, 'is-new': last_is_new && idx === messages.length - 1 }"
+          >
+            <div class="rich">
+              <p v-for="(block, bi) in rich_blocks(m.content)" :key="bi" class="rich__block">
+                <span
+                  v-for="(seg, si) in block"
+                  :key="si"
+                  :class="{ 'rich__bold': seg.bold }"
+                >{{ seg.text }}</span>
+              </p>
+            </div>
+            <div class="acts acts--left">
+              <button type="button" class="act" aria-label="复制这条回复" title="复制" @click="copy_message(m.content)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="9" width="11" height="11" rx="2" />
+                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 任务进行中（尚无助手消息）时，过程与工具卡落在流末尾 -->
+        <div v-if="header && first_assistant_index === -1" class="process">
+          <ThinkingChain
+            v-if="has_thinking"
+            :steps="display_steps"
+            :is_thinking="is_thinking"
+            :duration="thinking.duration"
+            :phase_label="phase_label"
+          />
+          <div v-if="tool_steps.length" class="process__tools">
+            <ToolCallCard
+              v-for="s in tool_steps"
+              :key="s.id"
+              :tool="s.tool_used"
+              :description="s.description"
+              :status="s.status"
+              :duration_ms="s.duration_ms"
+              :progress="live_step_order === s.step_order ? live_progress : null"
+              :step_order="s.step_order"
+              :total_steps="steps.length"
+              :tags="s.tags"
+              :input_params="s.input_params"
+              :output_result="s.output_result"
+            />
+          </div>
+
+          <!-- 思考中：三个 6px 圆点（clone 形体） -->
+          <div v-if="is_thinking" class="thinking" aria-label="Agent 正在思考">
+            <span class="thinking__dot" />
+            <span class="thinking__dot" />
+            <span class="thinking__dot" />
+          </div>
+
+          <p v-if="!has_thinking && !tool_steps.length" class="conv__hint">
+            {{ header.status === 'created' ? '任务已创建，等待开始执行。' : '尚无执行步骤。plan 模式下将推送计划审核事件，确认后在此展示。' }}
+          </p>
+        </div>
+
+        <!-- L1 结论（TaskDetail.result_summary；没有 assistant 消息时作为 Agent 结论） -->
+        <div v-if="conclusion_visible" class="conclusion">
+          <div class="conclusion__label">结论</div>
+          <div class="rich">
+            <p v-for="(block, bi) in rich_blocks(String(header?.result_summary))" :key="bi" class="rich__block">
+              <span
+                v-for="(seg, si) in block"
+                :key="si"
+                :class="{ 'rich__bold': seg.bold }"
+              >{{ seg.text }}</span>
+            </p>
+          </div>
+        </div>
+
+        <!-- 失败原因：不折叠、不外藏 -->
+        <div v-if="task_error" class="failure">
+          <div class="failure__label">失败原因</div>
+          <p class="failure__text">{{ task_error }}</p>
+        </div>
+        <div v-else-if="failed_step" class="failure">
+          <div class="failure__label">失败步骤</div>
+          <p class="failure__text">
+            步骤 {{ failed_step.step_order }} · {{ failed_step.tool_used || '工具' }}：
+            {{ failed_step.output_result || failed_step.description }}
+          </p>
+        </div>
+      </div>
     </div>
 
-    <!-- 会话流 -->
-    <div class="stream">
-      <div v-if="!header && !loading" class="wb-center__empty">
-        暂无选中任务。可在左栏「对话」中选择，或点击「+ 新建任务」创建。
-      </div>
-
-      <template v-for="(m, idx) in messages" :key="m.id">
-        <!-- 轮次分隔：上一轮上文 → 本轮（会话延续可见，但边界清晰） -->
-        <div v-if="is_round_start(idx)" class="round-divider">
-          <span class="round-divider__line" aria-hidden="true" />
-          <span class="round-divider__text mono">本轮 · 任务 #{{ m.task_id }}</span>
-          <span class="round-divider__line" aria-hidden="true" />
-        </div>
-
-        <!-- 思考链：插在**第一条助手消息上方**（参考 DeepSeek：先思考、后回答） -->
-        <ThinkingChain
-          v-if="idx === first_assistant_index && has_thinking"
-          :steps="display_steps"
-          :is_thinking="is_thinking"
-          :duration="thinking.duration"
-          class="thinking-slot"
-        />
-
-        <div
-          v-if="m.role === 'user'"
-          class="msg user"
-          :class="{ 'is-past': m.task_id !== header?.id, 'draw-in': last_is_new && idx === messages.length - 1 }"
-        >
-          <div class="msg__head mono">你 <span class="msg__time">{{ format_time_hm(m.created_at) }}</span></div>
-          <div class="msg__bubble">{{ m.content }}</div>
-        </div>
-
-        <div
-          v-else-if="m.role === 'tool'"
-          class="msg agent"
-          :class="{ 'is-past': m.task_id !== header?.id, 'draw-in': last_is_new && idx === messages.length - 1 }"
-        >
-          <div class="msg__head mono">
-            <span class="agent-badge">A</span> 工具
-            <span class="msg__time">{{ format_time_hm(m.created_at) }}</span>
-          </div>
-          <ToolCallCard :tool="String(m.metadata?.tool_name || 'tool')" :target="m.content" status="done" />
-        </div>
-
-        <div
-          v-else
-          class="msg agent"
-          :class="{ 'is-past': m.task_id !== header?.id, 'draw-in': last_is_new && idx === messages.length - 1 }"
-        >
-          <div class="msg__head mono">
-            <span class="agent-badge">A</span> Agent
-            <span class="msg__time">{{ format_time_hm(m.created_at) }}</span>
-          </div>
-          <div class="msg__text">{{ m.content }}</div>
-        </div>
-      </template>
-
-      <!-- 任务进行中（尚无助手消息）时，思考链落在流末尾 -->
-      <ThinkingChain
-        v-if="header && has_thinking && first_assistant_index === -1"
-        :steps="display_steps"
-        :is_thinking="is_thinking"
-        :duration="thinking.duration"
-        class="thinking-slot"
-      />
-
-      <div
-        v-if="header && !has_thinking && !messages.length"
-        class="steps__empty mono"
-      >
-        尚无执行步骤。plan 模式下将推送计划审核事件，取回后在此展示。
-      </div>
-    </div>
+    <!-- 离底超过 120px 才出现：新消息不再抢视线，但留一个回去的出口 -->
+    <button
+      v-if="show_jump"
+      type="button"
+      class="jump-latest"
+      @click="jump_to_latest"
+    >
+      <span aria-hidden="true">↓</span>
+      跳至最新
+    </button>
   </section>
 </template>
 
 <style scoped>
 /*
- * 会话区（制图世界）：
- *   - 任务头用 2px 主线收口，标题 Barlow 600，元信息等宽全大写；
- *   - 消息不做"聊天气泡"，改成带左侧引线标记的记录块 —— 这是记录，不是对话；
- *   - 轮次分隔是一条带文字的细线，像图纸上的分页线。
+ * 会话区（clone 形体）：
+ *   - 正文列 max 768 居中，消息间距 28；
+ *   - 用户 = 右侧 24px 圆角气泡；Agent = 无气泡正文；system = 弱化小字。
  */
-.wb-center {
+.conv {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -269,186 +434,289 @@ const MODE_LABEL: Record<string, string> = {
   overflow: hidden;
 }
 
-.wb-center__state {
-  padding: var(--sp-4) var(--sp-5);
-  font-size: var(--fs-base);
-  color: var(--text-3);
+.conv__state {
+  padding: 16px 20px;
+  font-size: 14px;
+  color: var(--text-3, #9b9b9b);
 }
-.wb-center__state.is-error {
-  color: var(--st-error);
+.conv__state.is-error {
+  color: var(--st-error, #ff5a47);
 }
-.wb-center__empty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding: var(--sp-6);
-  font-size: var(--fs-base);
-  color: var(--text-3);
+.conv__empty {
+  padding: 40px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--text-3, #9b9b9b);
 }
 
-/* 任务头：用色阶 + 投影和下方对话区分层，不再画一条 border-strong */
-.task-bar {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-5) var(--sp-3);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  flex-wrap: wrap;
-}
-.task-bar__title {
-  font-family: var(--font-latin);
-  font-weight: var(--fw-semibold);
-  font-size: var(--fs-lg);
-  letter-spacing: -0.005em;
-  color: var(--text);
-  line-height: 1.25;
-}
-.task-bar__id {
-  font-family: var(--font-mono);
-  /* 「任务 #」是中文，不是编号记号 */
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-}
-.task-bar__mode {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
-/* 模式标记：方形、全大写、等宽 */
-.mode {
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  /* 芯片里跟着 plan/goal 的是中文（计划优先 / 自主完成） */
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  border: 1px solid var(--border);
-  transition:
-    color var(--dur-mid) var(--ease-out),
-    border-color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
-}
-.mode.on {
-  color: var(--accent-text);
-  border-color: var(--border-accent);
-  background: var(--accent-tint);
-}
-
-/* 消息流 */
+/* 滚动壳只管滚，内容层负责排布 —— 智能跟随盯的是内容层的高度 */
 .stream {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: var(--sp-4) var(--sp-5) var(--sp-2);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
+  scrollbar-gutter: stable;
+  padding: 20px 16px 8px;
 }
 
-.msg {
-  position: relative;
+.stream__inner {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
-  padding-left: var(--sp-3);
-  border-left: 2px solid var(--border);
+  gap: 28px;
+  max-width: var(--content-w, 768px);
+  margin: 0 auto;
+  width: 100%;
 }
-/* 用户消息：引线变主色，位置右移，与 Agent 记录区分 */
-.msg.is-user {
-  border-left-color: var(--accent);
+
+/* ------------------------------ 消息 ------------------------------ */
+.msg {
+  min-width: 0;
 }
 .msg.is-past {
-  opacity: 0.72;
+  opacity: 0.74;
 }
 
-.msg__head {
+/* 用户：右对齐 + 24px 圆角气泡 */
+.msg--user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.bubble {
+  max-width: 80%;
+  padding: 10px 16px;
+  border-radius: 24px;
+  background: var(--surface-3, #303030);
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--text, #ececec);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Agent：无气泡，16 / 28，段落间距 16 */
+.msg--agent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.rich {
+  width: 100%;
+  font-size: 16px;
+  line-height: 28px;
+  color: var(--text, #ececec);
+}
+.rich__block {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.rich__block + .rich__block {
+  margin-top: 16px;
+}
+.rich__bold {
+  font-weight: 600;
+}
+
+/* 系统提示：弱化 */
+.msg--system {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-3, #9b9b9b);
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+.msg--tool {
+  width: 100%;
+}
+
+/* 消息操作行：28×28 / 圆角 6 */
+.acts {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  font-size: var(--fs-sm);
-  color: var(--text-3);
+  gap: 2px;
+  margin-top: -2px;
+  padding-right: 4px;
 }
-.msg__time {
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
+.acts--left {
+  margin-top: 2px;
+  padding-right: 0;
+  margin-left: -6px;
 }
-
-/* 说话者标记：方框 + 全大写，像图例里的符号 */
-.agent-badge {
+.acts__time {
+  margin-right: 4px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.act {
   display: inline-flex;
   align-items: center;
-  padding: 1px var(--sp-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-cond);
-  font-size: var(--fs-nano);
-  font-weight: var(--fw-bold);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--text-2);
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3, #9b9b9b);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
-.msg.is-user .agent-badge {
-  border-color: var(--border-accent);
-  color: var(--accent-text);
+.act:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
 
-.msg__bubble {
-  align-self: flex-start;
-  max-width: 78ch;
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-md);
-  line-height: var(--lh-base);
-  color: var(--text);
+/* ------------------------------ 过程 / 工具 ------------------------------ */
+.process {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
-.msg.is-user .msg__bubble {
-  background: var(--accent-tint);
+.process__tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.msg__text {
+
+/* 思考中：三个 6px 圆点 */
+.thinking {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+.thinking__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3, #9b9b9b);
+  animation: thinking-bounce 1.2s ease-in-out infinite;
+}
+.thinking__dot:nth-child(2) {
+  animation-delay: 0.12s;
+}
+.thinking__dot:nth-child(3) {
+  animation-delay: 0.24s;
+}
+@keyframes thinking-bounce {
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.conv__hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-3, #9b9b9b);
+}
+
+/* ------------------------------ 结论 / 失败 ------------------------------ */
+.conclusion {
+  padding: 14px 16px;
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface, #262626);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.conclusion__label {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3, #9b9b9b);
+}
+
+.failure {
+  padding: 12px 14px;
+  border-radius: var(--radius-lg, 12px);
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
+  border: 1px solid color-mix(in srgb, var(--st-error, #ff5a47) 38%, transparent);
+}
+.failure__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--st-error, #ff5a47);
+}
+.failure__text {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text, #ececec);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
-.thinking-slot {
-  margin-top: 2px;
-}
-
-/* 轮次分隔：一条带文字的细线 */
+/* 轮次分隔 */
 .round-divider {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin: var(--sp-1) 0;
+  gap: 12px;
 }
-.round-divider__line {
+.round-divider::before,
+.round-divider::after {
+  content: '';
   flex: 1;
   height: 1px;
-  background: var(--border);
+  background: var(--border, rgba(255, 255, 255, 0.1));
 }
 .round-divider__text {
-  font-family: var(--font-mono);
-  /* 「本轮 · 任务 #」是中文分节线，nano 留给拉丁记号 */
-  font-size: var(--fs-xs);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-4);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
   white-space: nowrap;
 }
 
-.steps__empty {
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  color: var(--text-3);
+/* 跳至最新 */
+.jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-elevated, #303030);
+  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.3));
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+}
+.jump-latest:hover {
+  color: var(--text, #ececec);
+}
+
+/* 新消息落笔：轻微上移 */
+.is-new {
+  animation: msg-in 200ms ease both;
+}
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-new,
+  .thinking__dot {
+    animation: none;
+  }
 }
 </style>
