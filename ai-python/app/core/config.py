@@ -58,20 +58,25 @@ class Settings(BaseSettings):
     local_llm_base_url: str = "http://127.0.0.1:8090/v1"
     local_llm_model: str = "gemma-4-26b-a4b-q4"
 
-    # ---------- 向量化（默认本地方案，可切百炼） ----------
+    # ---------- 向量化（P3 定为百炼云端，见 P3落地设计 L1-P3-5 / D-P3-16） ----------
+    # 默认关闭只为「不配 key 也能跑单测」；运行时由 .env 置 true 打开，缺 key 会显式报错。
     bailian_embedding_enabled: bool = False
     bailian_embedding_model: str = "qwen3.7-text-embedding-flash"
+    # 实测该模型只支持 1024 / 512 两档，传 2048 会被静默钳制成 1024，因此必须校验返回维度
+    bailian_embedding_dim: int = 1024
+    # 实测批量上限 25（text-embedding-v3/v4 只有 10）
+    bailian_embedding_batch: int = 25
 
     # ---------- MySQL ----------
     mysql_host: str = "127.0.0.1"
-    mysql_port: int = 3306
+    mysql_port: int = 3307
     mysql_database: str = "verbot"
     mysql_user: str = "root"
     mysql_password: SecretStr = SecretStr("")
 
     # ---------- Redis ----------
     redis_host: str = "127.0.0.1"
-    redis_port: int = 6379
+    redis_port: int = 6380
     redis_db: int = 0
 
     # ---------- 向量库（本地持久化目录） ----------
@@ -80,7 +85,7 @@ class Settings(BaseSettings):
     # ---------- 服务自身 ----------
     service_host: str = "127.0.0.1"
     service_port: int = 8000
-    java_api_base_url: str = "http://127.0.0.1:8080"
+    java_api_base_url: str = "http://127.0.0.1:8082"
     internal_key: SecretStr = SecretStr("")
     # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；留空时 ws.py 退化为只校验
     # 结构与有效期，仅供开发/测试期；生产部署必须配置后启用真实签名校验）
@@ -145,11 +150,20 @@ class Settings(BaseSettings):
     voice_upload_max_mb: int = 5
     voice_upload_max_seconds: int = 60
 
+    # ---------- 全局唤醒回落（页面没打开时把指令交给 Java 建任务） ----------
+    # 三要件 = URL + USER_ID + AGENT_ID，缺一即视为**未启用**：只记 warning，不伪造成功。
+    # 端点固定为 <VERBOT_WAKE_FALLBACK_URL>/api/v1/callback/wake（契约 B，X-Internal-Key 内部通道）。
+    verbot_wake_fallback_url: str = ""
+    verbot_wake_user_id: int = 0
+    verbot_wake_agent_id: int = 0
+    #: 可选：兜底建任务使用的工作区路径；留空表示不指定
+    verbot_wake_workspace: str = ""
+
     # ---------- 语音双通道：本地通道地址（D40） ----------
     # 本地语音通道 = SenseVoice-Small 独立 HTTP 服务（OpenAI 兼容 POST /v1/audio/transcriptions）。
     # 留空表示本地通道未配置（T2 应给出明确的不可用错误，而非静默失败）。
-    # 端口由 G0-7 实测后写入 .env；注意 6379/8001（Redis Stack）、3306（本机 MySQL）、
-    # 8000/8080/5173（本项目服务）均已被占用，不得与之冲突。
+    # 端口由 G0-7 实测后写入 .env；注意 6380/8002（Redis Stack）、3307（本机 MySQL 容器映射）、
+    # 8000/8082/5175（本项目服务）均已被占用，不得与之冲突；8080 为其他项目 gateway，也不得占用。
     asr_local_base_url: str = ""
 
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
@@ -163,12 +177,27 @@ class Settings(BaseSettings):
     #   偏好类记忆并直连写入 ``agent_memories``；任何失败均 fail-soft，不影响任务。
     memory_extraction_enabled: bool = False
 
+    # ---------------- 操作许可（高风险工具单步确认） ----------------
+    # 【默认开启】shell_exec / code_exec 能在真机执行任意命令，
+    #   没有事前确认等于把 rm -rf 的权限直接交给模型。
+    tool_permission_enabled: bool = True
+    #: 等待用户决定的秒数；超时按拒绝处理（安全默认）。
+    tool_permission_timeout_seconds: int = 120
+
     # ---------------- 校验与派生 ----------------
 
-    @field_validator("dashscope_base_url", "java_api_base_url")
+    @field_validator("dashscope_base_url", "java_api_base_url", "verbot_wake_fallback_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str) -> str:
         return v.rstrip("/")
+
+    @field_validator("verbot_wake_user_id", "verbot_wake_agent_id", mode="before")
+    @classmethod
+    def _empty_str_to_zero(cls, v: object) -> object:
+        """允许 .env 里留空（空串 → 0 = 未配置），否则 int 字段会让整份配置校验失败。"""
+        if isinstance(v, str) and not v.strip():
+            return 0
+        return v
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -292,6 +321,18 @@ class Settings(BaseSettings):
         if not raw:
             return ""
         return raw.rstrip("/")
+
+    @property
+    def wake_fallback_missing(self) -> list[str]:
+        """唤醒回落三要件里缺了哪些（空列表 = 已启用）。"""
+        missing: list[str] = []
+        if not self.verbot_wake_fallback_url.strip():
+            missing.append("VERBOT_WAKE_FALLBACK_URL")
+        if self.verbot_wake_user_id <= 0:
+            missing.append("VERBOT_WAKE_USER_ID")
+        if self.verbot_wake_agent_id <= 0:
+            missing.append("VERBOT_WAKE_AGENT_ID")
+        return missing
 
     # ---------------- 按需校验 ----------------
 

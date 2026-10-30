@@ -41,6 +41,9 @@ public class CallbackTaskStatusRequest {
     /** 完成/取消时间。 */
     private LocalDateTime completedAt;
 
+    /** 是否因超出 token 预算而停止；为空表示不修改。 */
+    private Boolean budgetExceeded;
+
     public String getStatus() {
         return status;
     }
@@ -95,5 +98,13 @@ public class CallbackTaskStatusRequest {
 
     public void setRequestId(String requestId) {
         this.requestId = requestId;
+    }
+
+    public Boolean getBudgetExceeded() {
+        return budgetExceeded;
+    }
+
+    public void setBudgetExceeded(Boolean budgetExceeded) {
+        this.budgetExceeded = budgetExceeded;
     }
 }

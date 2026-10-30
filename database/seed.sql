@@ -8,10 +8,13 @@
 -- 前置   ：必须先执行 database/schema.sql 创建库表
 -- 生成日期：2026-09-22（2026-10-05 G0-2 按 §4.8 冻结为 8 条并补演示数据）
 -- ----------------------------------------------------------------------------
--- 【口径说明（2026-10-05 冻结）】
---   内置 Skill 统一以「工具型」为准，冻结为 8 条（6 条 P1 可用 + 2 条 P2 门禁）：
+-- 【口径说明（2026-10-24 起：exec 工具通电）】
+--   内置 Skill 统一以「工具型」为准，共 8 条，全部 is_active=1：
 --     P1 可用：file_search / file_read / file_write / system_monitor / web_search / web_scrape
---     P2 门禁：code_exec / shell_exec（P0/P1 禁用，is_active=0，依据 ADR D15）
+--     P2 高危：code_exec / shell_exec（phase='P2'，is_active=1）
+--   is_active 只表达「已登记且对外可见」，**不是**运行时开关；两个 exec 工具是否真能被调用，
+--   由 ai-python 的 SANDBOX_ENABLED（L2 容器开关）决定，且每次调用还要过「单步操作许可」面板
+--   （超时按拒绝处理，见 contracts/ws/events.md §5.10）。
 --   理由：skills 表服务于 agent_skills 绑定关系，Agent 启动时按绑定关系加载可调工具；
 --         若把「前端设计」「编程规范」这类业务规范写进同一张表，会与工具白名单混淆。
 -- ----------------------------------------------------------------------------
@@ -33,15 +36,16 @@
 --   实际可调用性由 ai-python/app/safety/sandbox_guard.py 控制（架构决策记录 §11）：
 --     - file_search / file_read / file_write / web_search / web_scrape / system_monitor
 --       属只读或产出的低危工具，P1 开放；
---     - code_exec / shell_exec 在 P0/P1 由 sandbox_guard 直接拒绝并提示「P2 阶段开放」，
---       登记在表（phase='P2'、is_active=0）但实际调用会被拦截，待 P2 Docker 沙箱就位后放开。
+--     - code_exec / shell_exec 在 SANDBOX_ENABLED=false 时由 sandbox_guard 拒绝并提示
+--       「P2 阶段开放」；SANDBOX_ENABLED=true 时放行到 L2 容器执行，且每次调用前
+--       必须过「单步操作许可」（默认超时=拒绝）。
 --
 -- 【与 HTML 第 9 节的差异】
 --   内置技能名 / description / parameters 按数据库设计.html 第 9 节的语义整理；
 --   phase / is_active 以本任务依据的 P1落地设计 §4.8 冻结表为准——
---   code_exec 由 P1 调整为 'P2' 且 is_active=0，并补入 file_write / shell_exec，
+--   code_exec 由 P1 调整为 'P2'，并补入 file_write / shell_exec，
 --   以与架构决策记录第十一节沙箱策略（P2 起开放 exec 类工具）一致。ADR 是真源，
---   与旧文档冲突时以 ADR 为准。
+--   与旧文档冲突时以 ADR 为准；is_active 已于 2026-10-24 通电置 1（见文件头【口径说明】）。
 -- ============================================================================
 
 SET NAMES utf8mb4;
@@ -51,10 +55,10 @@ USE verbot;
 DELETE FROM skills;
 
 -- ----------------------------------------------------------------------------
--- 内置技能初始化（共 8 条（6 条 P1 可用 + 2 条 P2 门禁）；依据 P1落地设计 §4.8 冻结表）
+-- 内置技能初始化（共 8 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电）
 --   顺序与 §4.8 冻结表一致：
 --     P1：file_search / file_read / file_write / system_monitor / web_search / web_scrape
---     P2：code_exec / shell_exec（P0/P1 禁用，is_active=0）
+--     P2：code_exec / shell_exec（高危，运行时由 SANDBOX_ENABLED + 单步许可双重把关）
 -- ----------------------------------------------------------------------------
 INSERT INTO skills (skill_code, name, description, parameters, phase, is_active) VALUES
 (
@@ -108,18 +112,18 @@ INSERT INTO skills (skill_code, name, description, parameters, phase, is_active)
 (
   'code_exec',
   '代码执行',
-  '在安全沙箱内动态生成并执行 Python 代码，返回标准输出与异常信息。适用场景：数据清洗与计算、一次性脚本验证、需要程序化处理的中间步骤（P0/P1 禁用，P2 阶段经沙箱门禁开放）。',
+  '在安全沙箱内动态生成并执行 Python 代码，返回标准输出与异常信息。适用场景：数据清洗与计算、一次性脚本验证、需要程序化处理的中间步骤（高危：需 L2 容器就绪，且每次调用都要人工单步确认）。',
   '{"code":"string","language":"string"}',
   'P2',
-  0
+  1
 ),
 (
   'shell_exec',
   '命令行执行',
-  '在隔离沙箱内执行系统 Shell 命令并返回标准输出与退出码。适用场景：调用外部命令行工具的批处理、环境检查与脚本编排（P0/P1 禁用，P2 阶段经沙箱门禁开放）。',
+  '在隔离沙箱内执行系统 Shell 命令并返回标准输出与退出码。适用场景：调用外部命令行工具的批处理、环境检查与脚本编排（高危：需 L2 容器就绪，且每次调用都要人工单步确认）。',
   '{"command":"string","cwd":"string"}',
   'P2',
-  0
+  1
 )
 ON DUPLICATE KEY UPDATE
   name        = VALUES(name),
@@ -134,7 +138,8 @@ ON DUPLICATE KEY UPDATE
 -- 目的：让 P1 标志性演示「帮我看看桌面上有哪些 PDF 文件」能通过沙箱白名单——
 --       安全边界由【数据配置】决定，禁止为此放宽 sandbox_guard 白名单。
 -- 组成：1 个演示用户 + 1 个演示 API Key（占位）+ 1 个演示 Agent
---       + 6 条 P1 技能绑定（不绑 code_exec / shell_exec）+ 1 条 user_settings。
+--       + 8 条技能绑定（含 code_exec / shell_exec，运行时由沙箱门禁 + 单步许可把关）
+--       + 1 条 user_settings。
 -- 依据：
 --   · 纠正项 C2：~/Desktop、~/Documents、~/Downloads 不进全局白名单；
 --     改为把演示 Agent 的 workspace_path 指向可演示目录。
@@ -212,14 +217,21 @@ FROM users u
 JOIN api_keys k ON k.user_id = u.id
 WHERE u.username = 'demo';
 
--- 演示 Agent 技能绑定（P1 可用的 6 条；【不绑】code_exec / shell_exec）
--- 依据 P1落地设计 §4.8；uk_agent_skills_agent_id_skill_id 保证幂等，INSERT IGNORE 防重。
+-- 演示 Agent 技能绑定（8 条全绑，2026-10-24 起含 exec 类高危工具）
+-- 依据 P1落地设计 §4.8 + 2026-10-24 通电：`_select_enabled_skill_specs` 取的是
+--   agent_skills 绑定 ∩ registry 已启用，只把 is_active 改成 1 而不绑定，exec 工具
+--   在运行时依然拿不到 —— 这就是「护栏装好了没通电」。
+-- 通电后的实际防线有两道，都不在绑定这一层：
+--   · SANDBOX_ENABLED=false 时 sandbox_guard 直接拒绝（提示「P2 阶段开放」）；
+--   · =true 时每次调用都要过「单步操作许可」面板，默认超时即拒绝（events.md §5.10）。
+-- uk_agent_skills_agent_id_skill_id 保证幂等，INSERT IGNORE 防重。
 INSERT IGNORE INTO agent_skills (agent_id, skill_id)
 SELECT a.id, s.id
 FROM agent_configs a
 JOIN skills s ON s.skill_code IN (
   'file_search', 'file_read', 'file_write',
-  'system_monitor', 'web_search', 'web_scrape'
+  'system_monitor', 'web_search', 'web_scrape',
+  'code_exec', 'shell_exec'
 )
 WHERE a.name = '百炼助手'
   AND a.user_id = (SELECT id FROM users WHERE username = 'demo');

@@ -1,22 +1,27 @@
 <script setup lang="ts">
 /**
- * 本文件用途：登录后的主框架（Verbot 顶部导航壳）。
- * 依据契约：
- *   - 本地Agent系统前端页面.pdf（顶部导航：品牌 + 智能体管理/任务/产出/消息/Skill/个人中心 + 全局搜索 + 主题切换 + 头像）
- *   - fronted_example/src/components/TopBar.vue（参考实现外壳）
+ * 本文件用途：登录后的主框架（Verbot 左侧栏外壳）。
+ * 依据：
+ *   - doc/前端重构/01-基座与外壳-任务书.md §2.1/§2.4（顶栏 → 260px 左侧栏）
  *   - contracts/ws/events.md 5.4 —— 通知未读角标
  * 主要责任：
- *   1. 渲染顶部导航与内容区出口；
- *   2. 提供深/浅主题切换（stores/ui）与实时通道状态；
- *   3. 消息未读角标（HTTP 拉一次 + WebSocket notification 事件累加）；
- *   4. 头像菜单：个人中心 / 全局记忆 / 语音助手 / 全局搜索 / 帮助 / 退出。
- * 说明：未改造页面仍走 Element Plus 与 @/styles/index.css；本壳使用 @/styles/theme.css 令牌。
+ *   1. 组合左侧栏与内容区（≤768px 时侧栏转抽屉，顶栏给汉堡）；
+ *   2. 深/浅主题切换：从按钮位置圆形揭开（View Transitions API，降级为交叉淡化）；
+ *   3. 主区滚动标尺（--scroll-progress）；
+ *   4. 用户菜单（工作台 WorkbenchSidebar 也用它，故保留在壳里）；
+ *   5. 底部状态栏：API 探针 / 实时通道 / 执行中任务。
+ * 说明：/dashboard 为独立三栏布局，页面自带左栏导航 —— 此处不叠第二套侧栏。
  */
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 /** 计划确认按需加载（见模板注释） */
 const PlanReviewDialog = defineAsyncComponent(
   () => import('@/components/PlanReviewDialog.vue')
+)
+
+/** 操作许可同理：只有真收到高风险工具请求时才加载 */
+const ToolPermissionDialog = defineAsyncComponent(
+  () => import('@/components/ToolPermissionDialog.vue')
 )
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -26,6 +31,8 @@ import { useUiStore } from '@/stores/ui'
 import VoiceOrb from '@/components/VoiceOrb.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import NotificationPanel from '@/components/NotificationPanel.vue'
+import AppSidebar from '@/components/shell/AppSidebar.vue'
+import AppIcon from '@/components/shell/AppIcon.vue'
 
 import { useHealthStore } from '@/stores/health'
 import { useTaskStore } from '@/stores/task'
@@ -39,38 +46,38 @@ const health = useHealthStore()
 const task_store = useTaskStore()
 const ui = useUiStore()
 
-/** 顶部主导航（与设计稿一致；消息/技能/个人中心已收敛到头像弹窗） */
-const navs = [
-  { to: '/agents', label: '智能体管理' },
-  { to: '/tasks', label: '任务' },
-  { to: '/outputs', label: '产出' }
-]
-
-/** 头像弹窗内的二级入口（消息/技能/个人中心等） */
+/** 头像弹窗内的二级入口（工作台左栏也用它） */
 const menu_items = [
   { name: 'messages', label: '消息' },
   { name: 'skills', label: '技能' },
   { name: 'profile', label: '个人中心' },
   { name: 'memory', label: '全局记忆' },
+  { name: 'usage', label: '用量与成本' },
+  { name: 'schedules', label: '定时任务' },
   { name: 'voice', label: '桌面语音助手' },
   { name: 'help', label: '帮助' }
 ]
 
-const active_nav = computed(() => {
-  if (route.path.startsWith('/agents')) return '/agents'
-  if (route.path.startsWith('/tasks')) return '/tasks'
-  return route.path
-})
-
 const username = computed(() => auth.profile?.username ?? '未登录')
-/** 页眉标题：跟随当前路由的 meta.title（动态页面名） */
+/** 移动端顶栏标题：跟随当前路由的 meta.title */
 const page_title = computed(() => (route.meta.title as string | undefined) ?? 'Verbot')
-/** 工作台（/dashboard）为独立三栏布局：隐藏顶栏，由页面自身渲染左栏导航 */
+/** 工作台（/dashboard）为独立三栏布局：不叠外壳侧栏 */
 const is_workbench = computed(() => route.path.startsWith('/dashboard'))
 const unread_count = computed(() => notification_store.unread_count)
 const realtime_connected = computed(() => agent_store.realtime_connected)
 /** macOS 上把快捷键提示写成 ⌘K，其余写 Ctrl K */
 const is_mac = /mac/i.test(navigator.platform) || /mac/i.test(navigator.userAgent)
+
+/** 抽屉开关（仅 ≤768px 生效；桌面端侧栏常驻） */
+const drawer_open = ref(false)
+
+/** 切换路由后自动收起抽屉，避免"点完还在原地" */
+watch(
+  () => route.fullPath,
+  () => {
+    drawer_open.value = false
+  }
+)
 
 /**
  * 换图纸：主题切换时从按钮位置圆形揭开新主题。
@@ -200,136 +207,81 @@ function on_menu_keydown(event: KeyboardEvent): void {
 
 <template>
   <div class="shell" @click="ui.closeUserMenu(); ui.closeNotification()">
-    <!-- 图框：视口内一圈细线 + 四角刻线（工程制图的图纸边界） -->
+    <!-- 图框：视口内两枚定位角标（工程制图的图纸边界，本项目保留的身份装置） -->
     <div class="frame" aria-hidden="true" />
 
-    <header v-if="!is_workbench" class="topbar" @click.stop>
-      <button class="back-btn" title="返回工作台" @click="router.push({ name: 'dashboard' })">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M19 12H5m0 0 6-6m-6 6 6 6" />
-        </svg>
-        工作台
-      </button>
+    <AppSidebar
+      v-if="!is_workbench"
+      :open="drawer_open"
+      @close="drawer_open = false"
+      @toggle-theme="swap_theme"
+      @logout="handle_logout"
+    />
 
-      <div class="brand">
-        <span class="logo" aria-hidden="true" />
-        <span class="brand-name">Verbot</span>
-        <span class="brand-tag mono">CONSOLE</span>
-      </div>
+    <div v-if="drawer_open" class="scrim" aria-hidden="true" @click="drawer_open = false" />
 
-      <nav class="nav">
-        <RouterLink
-          v-for="(n, i) in navs"
-          :key="n.to"
-          :to="n.to"
-          class="nav-item"
-          :class="{ active: active_nav === n.to }"
-        >
-          <span class="nav-no mono">{{ String(i + 1).padStart(2, '0') }}</span>
-          {{ n.label }}
-        </RouterLink>
-      </nav>
-
-      <div class="right">
-        <span class="realtime" :class="{ on: realtime_connected }">
-          <i class="dot" />{{ realtime_connected ? '实时在线' : '实时离线' }}
-        </span>
-
+    <div class="body">
+      <!-- 移动端顶栏：桌面端侧栏常驻，这里只在 ≤768px 出现 -->
+      <header v-if="!is_workbench" class="mbar">
         <button
-          class="bell"
-          :class="{ 'has-unread': unread_count > 0 }"
           type="button"
-          :aria-label="`通知${unread_count ? `，${unread_count} 条未读` : ''}`"
-          @click.stop="ui.toggleNotification()"
+          class="mbar__btn"
+          aria-label="打开导航"
+          :aria-expanded="drawer_open"
+          @click.stop="drawer_open = true"
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-            <path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" />
-            <path d="M13.7 20a2 2 0 0 1-3.4 0" />
-          </svg>
-          <span v-if="unread_count" class="bell__badge mono">{{ unread_count > 99 ? '99+' : unread_count }}</span>
+          <AppIcon name="panelLeft" :size="18" />
         </button>
+        <span class="mbar__title">{{ page_title }}</span>
+      </header>
 
-        <button class="search-trigger" type="button" aria-label="打开命令面板" @click.stop="ui.openPalette()">
-          <span class="search-trigger__glyph mono" aria-hidden="true">⌕</span>
-          <span class="search-trigger__text">搜索或跳转…</span>
-          <span class="search-trigger__kbd mono">{{ is_mac ? '⌘K' : 'Ctrl K' }}</span>
-        </button>
+      <main
+        ref="main_ref"
+        class="main"
+        :class="{ 'is-workbench': is_workbench }"
+        @scroll.passive="on_main_scroll"
+      >
+        <!-- 滚动标尺：长清单里回答"我在哪"（见 styles/motion.css） -->
+        <div class="scroll-dimension" :class="{ 'is-active': scroll_progress > 0.01 }" aria-hidden="true" />
+        <!-- vue-router 4.1+ 不再允许 RouterView 直接放在 Transition 里：用插槽取到组件再包。
+             不加 :key —— 同一组件换参数（打开任务详情）应该复用实例，不该整页重挂。 -->
+        <RouterView v-slot="{ Component }">
+          <Transition name="page" mode="out-in">
+            <component :is="Component" />
+          </Transition>
+        </RouterView>
+      </main>
 
-        <button
-          class="icon-btn"
-          :title="ui.theme === 'dark' ? '切换浅色' : '切换深色'"
-          :aria-label="ui.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-          @click.stop="swap_theme"
-        >
-          <svg v-if="ui.theme === 'dark'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="4" />
-            <path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" />
-          </svg>
-          <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-          </svg>
-        </button>
-
-        <button
-          class="avatar"
-          :title="username"
-          aria-haspopup="menu"
-          :aria-expanded="ui.user_menu_open"
-          aria-label="用户菜单"
-          @click.stop="ui.toggleUserMenu($event)"
-        >
-          {{ (username || 'U').slice(0, 1).toUpperCase() }}
-        </button>
-      </div>
-    </header>
-
-    <main
-      ref="main_ref"
-      class="main"
-      :class="{ 'is-workbench': is_workbench }"
-      @scroll.passive="on_main_scroll"
-    >
-      <!-- 滚动标尺：长清单里回答"我在哪"（见 styles/motion.css） -->
-      <div class="scroll-dimension" :class="{ 'is-active': scroll_progress > 0.01 }" aria-hidden="true" />
-      <!-- vue-router 4.1+ 不再允许 RouterView 直接放在 Transition 里：用插槽取到组件再包。
-           不加 :key —— 同一组件换参数（打开任务详情）应该复用实例，不该整页重挂。 -->
-      <RouterView v-slot="{ Component }">
-        <Transition name="page" mode="out-in">
-          <component :is="Component" />
-        </Transition>
-      </RouterView>
-    </main>
-
-    <!-- 底部状态栏：服务可达性 / 实时通道 / 执行中任务 / 快捷键提示 -->
-    <footer class="statusbar mono">
-      <span class="statusbar__item" :class="api_tone" :title="api_title">
-        <i class="statusbar__dot" />API
-        <b v-if="health.api_latency != null">{{ health.api_latency }}ms</b>
-        <b v-else>{{ health.api_ok === null ? '探测中' : '连接失败' }}</b>
-      </span>
-      <span class="statusbar__item" :class="realtime_connected ? 'is-ok' : 'is-off'">
-        <i class="statusbar__dot" />实时通道
-        <b>{{ realtime_connected ? '已连接' : '未连接' }}</b>
-      </span>
-      <span class="statusbar__item">
-        <i class="statusbar__dot" />执行中
-        <b>{{ running_count }}</b>
-      </span>
-      <span v-if="unread_count" class="statusbar__item is-warn">
-        <i class="statusbar__dot" />未读
-        <b>{{ unread_count }}</b>
-      </span>
-
-      <span class="statusbar__right">
-        <button type="button" class="statusbar__act" @click="ui.openPalette()">
-          <span class="statusbar__kbd">{{ is_mac ? '⌘K' : 'Ctrl K' }}</span>命令面板
-        </button>
-        <span class="statusbar__sep" />
-        <span>{{ username }}</span>
-        <span class="statusbar__sep" />
-        <span>LOCAL</span>
-      </span>
-    </footer>
+      <!-- 底部状态栏：服务可达性 / 实时通道 / 执行中任务 / 快捷键提示 -->
+      <footer class="statusbar mono">
+        <span class="statusbar__item" :class="api_tone" :title="api_title">
+          <i class="statusbar__dot" />API
+          <b v-if="health.api_latency != null">{{ health.api_latency }}ms</b>
+          <b v-else>{{ health.api_ok === null ? '探测中' : '连接失败' }}</b>
+        </span>
+        <span class="statusbar__item" :class="realtime_connected ? 'is-ok' : 'is-off'">
+          <i class="statusbar__dot" />实时通道
+          <b>{{ realtime_connected ? '已连接' : '未连接' }}</b>
+        </span>
+        <span class="statusbar__item">
+          <i class="statusbar__dot" />执行中
+          <b>{{ running_count }}</b>
+        </span>
+        <span v-if="unread_count" class="statusbar__item is-warn">
+          <i class="statusbar__dot" />未读
+          <b>{{ unread_count }}</b>
+        </span>
+        <span class="statusbar__right">
+          <button type="button" class="statusbar__act" @click.stop="ui.openPalette()">
+            <span class="statusbar__kbd">{{ is_mac ? '⌘K' : 'Ctrl K' }}</span>命令面板
+          </button>
+          <span class="statusbar__sep" />
+          <span>{{ username }}</span>
+          <span class="statusbar__sep" />
+          <span>LOCAL</span>
+        </span>
+      </footer>
+    </div>
 
     <Transition name="drop">
       <div
@@ -382,6 +334,9 @@ function on_menu_keydown(event: KeyboardEvent): void {
     -->
     <PlanReviewDialog v-if="task_store.plan_review" />
 
+    <!-- 操作许可（高风险工具执行前，可能在任何页面到达） -->
+    <ToolPermissionDialog v-if="task_store.tool_permission" />
+
     <!-- 全局语音助手「加速球」浮窗（浏览器内浮动；仅登录后的页面可见） -->
     <VoiceOrb />
   </div>
@@ -391,295 +346,73 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .shell {
   height: 100vh;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   overflow: hidden;
   background: var(--bg);
   position: relative;
 }
 
-/* 图框角标：全局装置，定义在 styles/theme.css（此处不再重复定义，避免同名规则打架） */
-
-/* 顶栏：玻璃导航 + 发丝收口（2px 墨线版退役，分隔靠色差与阴影） */
-.topbar {
-  position: relative;
-  height: 54px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  padding: 0 var(--sp-5);
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
-  border-bottom: var(--line-hair) solid var(--border);
-  box-shadow: var(--shadow-sm);
-  z-index: 30;
-}
-
-.back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  border: 1px solid var(--border-strong);
-  transition:
-    color var(--dur-mid) var(--ease-out),
-    border-color var(--dur-mid) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-}
-.back-btn:hover {
-  color: var(--text);
-  border-color: var(--text-3);
-}
-.back-btn:active {
-  transform: translateY(1px);
-}
-
-.brand {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  padding-right: var(--sp-1);
-  flex: none;
-}
-.logo {
-  width: 22px;
-  height: 22px;
-  flex: none;
-  align-self: center;
-  background-color: var(--accent);
-  -webkit-mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
-  mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
-}
-.brand-name {
-  font-family: var(--font-latin);
-  font-weight: var(--fw-bold);
-  font-size: var(--fs-lg);
-  letter-spacing: 0.01em;
-}
-.brand-tag {
-  font-size: var(--fs-nano);
-  letter-spacing: 0.2em;
-  color: var(--text-3);
-}
-
-/* 导航：带编号，像图纸的图号索引。
-   min-width:0 + 自身横向滚动，保证窄屏时是"划着看"而不是逐字竖排。 */
-.nav {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
+/* 内容区：顶栏 + 主区 + 状态栏，纵向排布，独立滚动 */
+.body {
   flex: 1;
   min-width: 0;
-  height: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.nav::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-}
-.nav-item {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 0 var(--sp-3);
-  white-space: nowrap;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  transition:
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
-}
-.nav-no {
-  font-size: var(--fs-nano);
-  color: var(--text-4);
-  letter-spacing: 0.06em;
-  transition: color var(--dur-mid) var(--ease-out);
-}
-.nav-item:hover {
-  color: var(--text);
-  background: var(--surface-2);
-}
-.nav-item:hover .nav-no {
-  color: var(--text-3);
-}
-/* 选中：底部 2px 主色指示条（圆角端点）+ 文字转实色。
-   贴在 bottom:0 而不是 -2px —— nav 现在会横向滚动，越界的伪元素会被裁掉。 */
-.nav-item.active {
-  color: var(--text);
-  font-weight: var(--fw-medium);
-}
-.nav-item.active::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-.nav-item.active .nav-no {
-  color: var(--accent);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.right {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
+/* 抽屉遮罩（仅 ≤768px 出现） */
+.scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(0, 0, 0, 0.3);
 }
-.realtime {
+
+/* 移动端顶栏：52px，桌面端整体隐藏 */
+.mbar {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: var(--topbar-h);
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.mbar__btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.06em;
-  color: var(--text-3);
-}
-.realtime .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--st-idle);
-}
-.realtime.on .dot {
-  background: var(--st-running);
-  animation: pulse 1.4s ease-in-out infinite;
-}
-/* 搜索触发器：长得像输入框，但实际是命令面板入口 */
-.search-trigger {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 216px;
-  height: 30px;
-  padding: 0 var(--sp-2) 0 var(--sp-2);
-  border: 1px solid var(--border-strong);
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
   border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--text-3);
-  transition:
-    box-shadow 200ms ease,
-    border-color 200ms ease,
-    background 200ms ease,
-    color 200ms ease;
-}
-.search-trigger:hover {
-  border-color: color-mix(in srgb, var(--text) 22%, transparent);
   color: var(--text-2);
-  background: var(--surface-elevated);
+  transition: background var(--dur-fast) var(--ease-out);
 }
-.search-trigger__glyph {
-  font-size: var(--fs-xs);
-  flex: none;
+.mbar__btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
-.search-trigger__text {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  font-size: var(--fs-xs);
+.mbar__title {
+  font-size: 14px;
+  font-weight: var(--fw-medium);
+  color: var(--text);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.search-trigger__kbd {
-  flex: none;
-  padding: 1px var(--sp-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-nano);
-  letter-spacing: 0.06em;
-  color: var(--text-4);
-}
 
-/* 通知铃铛 */
-.bell {
-  position: relative;
-  width: 30px;
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-sm);
-  color: var(--text-2);
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out);
-}
-.bell:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-.bell.has-unread {
-  color: var(--text);
-}
-.bell__badge {
-  position: absolute;
-  top: 2px;
-  right: 1px;
-  min-width: 13px;
-  height: 13px;
-  padding: 0 var(--sp-1);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-sm);
-  background: var(--st-error);
-  color: var(--accent-contrast);
-  font-size: var(--fs-nano);
-  line-height: 1;
-}
-.icon-btn {
-  width: 30px;
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-sm);
-  color: var(--text-2);
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out);
-}
-.icon-btn:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-/* 头像 */
-.avatar {
-  width: 27px;
-  height: 27px;
-  border-radius: var(--radius-md);
-  background: var(--accent);
-  color: var(--accent-contrast);
-  font-family: var(--font-latin);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-.avatar:active {
-  transform: scale(0.94);
-}
-
+/* ---------- 用户菜单（工作台左栏也触发它，故保留在外壳里） ---------- */
 .menu {
   position: fixed;
   width: 226px;
   padding: var(--sp-1);
   z-index: 80;
   background: var(--surface-elevated);
-  border: none;
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
 }
@@ -698,7 +431,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .menu-avatar {
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--accent-contrast);
   font-family: var(--font-latin);
@@ -744,7 +477,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
     color var(--dur-fast) var(--ease-out);
 }
 .menu-item:hover {
-  background: var(--surface-2);
+  background: var(--surface-hover);
   color: var(--text);
 }
 .menu-item.danger:hover {
@@ -754,7 +487,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
   min-width: 15px;
   height: 15px;
   padding: 0 var(--sp-1);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--st-error);
   color: var(--text-inverse);
   font-family: var(--font-mono);
@@ -842,10 +575,12 @@ function on_menu_keydown(event: KeyboardEvent): void {
   color: var(--text-3);
   padding: 1px var(--sp-1);
   border-radius: var(--radius-sm);
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
 }
 .statusbar__act:hover {
-  background: var(--surface-2);
+  background: var(--surface-hover);
   color: var(--text);
 }
 .statusbar__kbd {
@@ -871,6 +606,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .main.is-workbench {
   overflow: hidden;
 }
+
 /* ---------- 页面转场 ---------- */
 .page-enter-active,
 .page-leave-active {
@@ -884,37 +620,34 @@ function on_menu_keydown(event: KeyboardEvent): void {
   transform: translateY(5px);
 }
 
-/* ---------- 窄屏让位 ----------
- * 顶栏的可读优先级只有三档：导航 > 搜索 > 其余。
- * 实时状态与返回按钮在状态栏和导航里已有等价物，窄屏时先退场，
- * 而不是把每一档都压成看不懂的碎片。 */
-@media (max-width: 1180px) {
-  .topbar {
-    gap: var(--sp-3);
+/* ---------- 断点 ---------- */
+/* 768 以下：侧栏转抽屉，顶栏出汉堡 */
+@media (max-width: 768px) {
+  .scrim {
+    display: block;
   }
-  .brand-tag,
-  .realtime {
+  .mbar {
+    display: flex;
+  }
+  .statusbar__right {
     display: none;
-  }
-  .search-trigger {
-    width: 168px;
   }
 }
-@media (max-width: 960px) {
-  /* 只收文字、留箭头：返回工作台是功能，不能因为窄屏就消失 */
-  .back-btn {
-    gap: 0;
-    padding: var(--sp-1) var(--sp-2);
-    font-size: 0;
+
+/* 1080 以下：状态栏只留三档核心读数，避免挤成碎片 */
+@media (max-width: 1080px) {
+  .statusbar {
+    gap: var(--sp-2);
   }
-  .nav-item {
-    padding: 0 var(--sp-2);
+  .statusbar__right {
+    gap: var(--sp-1);
   }
-  .search-trigger {
-    width: 92px;
-  }
-  .search-trigger__text {
-    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter-active,
+  .page-leave-active {
+    transition: none;
   }
 }
 </style>

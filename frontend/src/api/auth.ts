@@ -152,6 +152,8 @@ export interface UserSettings {
   /** zh-CN */
   language: string
   workspace_paths: string[]
+  /** 新建任务的默认 token 预算（null = 不限制） */
+  default_token_budget: number | null
 }
 
 /** PUT /api/v1/users/settings 请求体（全部可选，部分更新） */
@@ -161,6 +163,8 @@ export interface UserSettingsUpdateRequest {
   tts_scenes?: TtsScenes
   theme?: string
   workspace_paths?: string[]
+  /** 0 表示清除限制；null/省略表示不修改 */
+  default_token_budget?: number | null
 }
 
 /** API Key 列表项（后端仅返回掩码，不返回明文） */
@@ -268,6 +272,16 @@ export interface DeviceTokenData {
   expires_in?: number
 }
 
+/** GET /api/v1/auth/device/info 响应 data（网页端确认页展示） */
+export interface DeviceInfoData {
+  user_code: string
+  status: DeviceStatus
+  /** 客户端名称（展示在确认页，可选） */
+  client_name?: string | null
+  /** 剩余有效期（秒） */
+  expires_in?: number
+}
+
 /** 申请设备授权码（本地客户端发起，免登录） */
 export function requestDeviceCode(client_name?: string): Promise<DeviceCodeData> {
   return http.post<DeviceCodeData>('/api/v1/auth/device/code', client_name ? { client_name } : {})
@@ -276,6 +290,20 @@ export function requestDeviceCode(client_name?: string): Promise<DeviceCodeData>
 /** 轮询领取授权 Token（silent：pending/expired 为正常状态流转，不弹错误） */
 export function pollDeviceToken(device_code: string): Promise<DeviceTokenData> {
   return http.post<DeviceTokenData>('/api/v1/auth/device/token', { device_code }, { silent: true })
+}
+
+/** 查询授权码状态（网页端确认页；免登录，silent 由页面自行展示可读原因） */
+export function getDeviceInfo(user_code: string): Promise<DeviceInfoData> {
+  return http.get<DeviceInfoData>(
+    '/api/v1/auth/device/info',
+    { user_code },
+    { silent: true }
+  )
+}
+
+/** 网页端确认设备授权（需登录；成功后设备页轮询即可拿到 Token） */
+export function approveDevice(user_code: string): Promise<null> {
+  return http.post<null>('/api/v1/auth/device/approve', { user_code })
 }
 
 /* -------------------------------------------------------------------------- */

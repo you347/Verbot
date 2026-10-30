@@ -43,6 +43,8 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 .excludePathPatterns("/api/v1/auth/**")
                 // 放行：内部回调（由 X-Internal-Key 拦截器负责）
                 .excludePathPatterns("/api/v1/callback/**")
+                // 放行：内部命令通道（唤醒回落等，由 X-Internal-Key 拦截器负责）
+                .excludePathPatterns("/api/v1/internal/**")
                 // 放行：健康检查与接口文档
                 .excludePathPatterns("/health")
                 .excludePathPatterns("/v3/api-docs/**")

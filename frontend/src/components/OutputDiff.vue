@@ -17,6 +17,7 @@ import { computed, ref, watch } from 'vue'
 import { getOutputContent, listOutputs, type OutputItem } from '@/api/resource'
 import { count_lines, diff_lines, type DiffRow } from '@/utils/diff'
 import { format_datetime } from '@/utils/format'
+import FileName from '@/components/FileName.vue'
 
 interface Props {
   visible: boolean
@@ -245,23 +246,22 @@ const overwritten = computed(
             :class="right_source === 'live' ? 'is-live' : 'is-snap'"
             :title="right_source === 'live' ? '该产出没有快照，读到的是磁盘当前内容' : '登记产出时留存的快照'"
           >{{ right_source === 'live' ? '当前文件' : '快照' }}</span>
-          <span class="vers__name">{{ target.file_name }}</span>
+          <span class="vers__name"><FileName :name="target.file_name" /></span>
           <span class="vers__meta mono">№ {{ target.id }} · {{ format_datetime(target.created_at) }}</span>
         </div>
       </div>
 
       <div class="body">
-        <div v-if="loading" class="body__state mono">读取中…</div>
+        <Skeleton v-if="loading" type="table" :rows="8" />
 
         <!-- 同一路径 + 无快照：历史字节已被覆盖，对比不成立 -->
-        <div v-else-if="overwritten" class="none">
-          <span class="none__mark" aria-hidden="true">▨</span>
-          <p class="none__title">旧版本已被覆盖，无法对比</p>
-          <p class="none__desc mono">
-            这两条产出指向同一个文件路径，而较早那次没有留存快照 ——
-            磁盘上只剩当前内容。之后的产出会带版本快照，那时对比才成立。
-          </p>
-        </div>
+        <EmptyState
+          v-else-if="overwritten"
+          size="sm"
+          mark="▨"
+          title="旧版本已被覆盖，无法对比"
+          desc="这两条产出指向同一个文件路径，而较早那次没有留存快照 —— 磁盘上只剩当前内容。之后的产出会带版本快照，那时对比才成立。"
+        />
 
         <div v-else-if="identical" class="body__state mono">两份内容完全一致</div>
         <div v-else-if="!result.rows.length" class="body__state mono">没有可对比的内容</div>
@@ -427,9 +427,6 @@ const overwritten = computed(
 
 .vers__name {
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   color: var(--text);
@@ -579,5 +576,19 @@ const overwritten = computed(
   font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   color: var(--text-3);
+}
+
+/* 弹窗操作区：与页面按钮同档 36px / --radius-md */
+:deep(.el-dialog__footer .el-button) {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fold {
+    transition: none;
+  }
 }
 </style>

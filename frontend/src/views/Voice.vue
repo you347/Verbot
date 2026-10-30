@@ -20,7 +20,7 @@
  *   响应为裸 VoiceAsr/TtsResponse、不套 {code,message,data}）；
  *   全部失败路径给出可见提示，不伪造识别 / 播报结果（P1落地设计 §3.3/§3.4）。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   wsClient,
   type WsConnectionState,
@@ -29,13 +29,16 @@ import {
   type TaskProgressEventData,
   type NotificationEventData
 } from '@/ws/client'
-import type { AgentStatus } from '@/api/agent'
+import { getAgent, type AgentStatus } from '@/api/agent'
 import { useAuthStore } from '@/stores/auth'
-import { recognizeSpeech, synthesizeSpeech } from '@/api/voice'
+import { useAgentStore } from '@/stores/agent'
+import { createTask, executeTask } from '@/api/task'
+import { fetchWakeUtterance, recognizeSpeech, synthesizeSpeech, type WakeUtterance } from '@/api/voice'
 import { getToken } from '@/api/request'
 import { create_pcm_streamer, type PcmStreamer } from '@/utils/audio'
 import StatusDot from '@/components/StatusDot.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
+import VoiceAvatar from '@/components/VoiceAvatar.vue'
 
 const auth = useAuthStore()
 
@@ -77,8 +80,20 @@ const stream_state = ref<'idle' | 'connecting' | 'open' | 'closed'>('idle')
 const recognizing = ref(false)
 /** 识别文本（ASR 回填的真实结果） */
 const recognized_text = ref('')
-/** 打字机效果展示文本（逐字渲染） */
+/** 打字机效果展示文本（逐字渲染，可被用户手动改写） */
 const display_text = ref('')
+/** 打字机定时器句柄：用户开始手动编辑时立即取消，避免把改动冲掉 */
+let typewriter_timer: ReturnType<typeof setTimeout> | null = null
+/** Agent 列表（「提交执行」的目标选择） */
+const agent_store = useAgentStore()
+/** 选中的 Agent id */
+const selected_agent_id = ref<number | null>(null)
+/** 选中 Agent 的工作区（POST /tasks 要求非空，选 Agent 时自动带出） */
+const submit_workspace = ref('')
+/** 提交执行中 */
+const submitting_task = ref(false)
+/** 最近一次成功创建的任务 id（成功后给出跳转入口） */
+const last_created_task_id = ref<number | null>(null)
 /** 播报开关与音量（与个人中心设置同源） */
 const tts_enabled = ref(true)
 const tts_volume = ref(60)
@@ -92,6 +107,10 @@ const ws_state = ref<WsConnectionState>('idle')
 const bar_heights = ref<number[]>(Array.from({ length: 24 }, () => 10))
 /** 录音按钮的呼吸光圈强度（0-1，由动画驱动） */
 const pulse_intensity = ref(0)
+/** 麦克风实时能量（0-1，RMS 归一化后驱动形象的口型/光晕，不是识别结果） */
+const mic_level = ref(0)
+/** 形象短暂进入「异常」表情的截止时间戳（毫秒） */
+const avatar_error_until = ref(0)
 
 /* --------------------------- 实时状态（经 ws/client.ts 订阅） --------------------------- */
 
@@ -240,6 +259,7 @@ function stop_waveform_loop() {
 function start_active_waveform() {
   if (!analyser) return
   const buffer = new Uint8Array(analyser.frequencyBinCount)
+  const time_domain = new Uint8Array(analyser.fftSize)
   const step = Math.max(1, Math.floor(buffer.length / 24))
   const tick = () => {
     if (!analyser) return
@@ -255,6 +275,16 @@ function start_active_waveform() {
       heights.push(Math.max(8, Math.min(58, 8 + (avg / 255) * 50)))
     }
     bar_heights.value = heights
+
+    // 同一帧顺手取时域 RMS：驱动形象口型，比频域均值更贴近「说话有多响」
+    analyser.getByteTimeDomainData(time_domain)
+    let energy = 0
+    for (let i = 0; i < time_domain.length; i++) {
+      const v = (time_domain[i] - 128) / 128
+      energy += v * v
+    }
+    mic_level.value = Math.min(1, Math.sqrt(energy / time_domain.length) * 5)
+
     waveform_animation_id = requestAnimationFrame(tick)
   }
   tick()
@@ -263,6 +293,8 @@ function start_active_waveform() {
 function start_idle_waveform() {
   const tick = () => {
     const t = Date.now() / 1000
+    // 停止采集后能量归零：口型不该停在最后一口的张合上
+    mic_level.value = mic_level.value > 0.01 ? mic_level.value - 0.08 : 0
     const heights: number[] = []
     for (let i = 0; i < 24; i++) {
       const phase = (i / 24) * Math.PI * 2
@@ -331,6 +363,7 @@ async function start_recording() {
     })
   } catch (err) {
     ElMessage.error('无法访问麦克风：' + (err as Error).message)
+    flash_avatar_error()
     return
   }
 
@@ -616,32 +649,43 @@ async function send_asr(blob: Blob) {
     } else {
       ElMessage.error('语音识别失败：' + (message || '请稍后重试'))
     }
+    flash_avatar_error()
   } finally {
     recognizing.value = false
   }
 }
 
+/** 取消打字机动画：用户一旦手动改字就必须停，否则下一个 tick 会把改动覆盖掉 */
+function stop_typewriter(): void {
+  if (typewriter_timer !== null) {
+    clearTimeout(typewriter_timer)
+    typewriter_timer = null
+  }
+}
+
 function typewriter_text(text: string) {
+  stop_typewriter()
   display_text.value = ''
   let i = 0
   const tick = () => {
-    if (i >= text.length) return
+    if (i >= text.length) {
+      typewriter_timer = null
+      return
+    }
     display_text.value += text[i]
     i++
-    setTimeout(tick, 30)
+    typewriter_timer = setTimeout(tick, 30)
   }
   tick()
 }
 
-async function handle_tts_request(data: TtsRequestEventData) {
-  last_tts.value = data
-  if (!tts_enabled.value) return
-
+/** 合成并播放一段文本：Agent 主动播报与手动「朗读这段」共用同一条链路 */
+async function speak(text: string, session_id?: string | null): Promise<void> {
   tts_playing.value = true
   try {
     const response = await synthesizeSpeech({
-      text: data.text,
-      session_id: data.session_id,
+      text,
+      session_id: session_id ?? null,
     })
     await play_audio(response.audio_base64, response.audio_format)
   } catch (err) {
@@ -652,8 +696,80 @@ async function handle_tts_request(data: TtsRequestEventData) {
     } else {
       ElMessage.error('语音播报失败：' + (message || 'TTS 服务暂不可用'))
     }
+    flash_avatar_error()
   } finally {
     tts_playing.value = false
+  }
+}
+
+async function handle_tts_request(data: TtsRequestEventData) {
+  last_tts.value = data
+  if (!tts_enabled.value) return
+  await speak(data.text, data.session_id)
+}
+
+/** 手动朗读框里的文本：不依赖 tts_request，可用来先听一遍再提交 */
+async function speak_current_text(): Promise<void> {
+  const text = display_text.value.trim()
+  if (!text) {
+    ElMessage.warning('没有可朗读的文本')
+    return
+  }
+  await speak(text)
+}
+
+/* ------------------------- 提交执行（语音 → 任务） ------------------------- */
+
+/** 选中 Agent 后带出其工作区：POST /tasks 要求 workspace_path 非空 */
+async function handle_agent_change(agent_id: number): Promise<void> {
+  submit_workspace.value = ''
+  if (!agent_id) return
+  try {
+    const detail = await getAgent(agent_id)
+    submit_workspace.value = detail.workspace_path || ''
+  } catch {
+    // 具体错误由 request.ts 统一提示，这里只保证不会拿错工作区
+    submit_workspace.value = ''
+  }
+}
+
+/** 把（可能已被用户改过的）识别文本创建成任务并立即下发执行 */
+async function submit_task(): Promise<void> {
+  const content = display_text.value.trim()
+  if (!content) {
+    ElMessage.warning('文本为空，请先说话或手动输入')
+    return
+  }
+  if (!selected_agent_id.value) {
+    ElMessage.warning('请先选择要执行的 Agent')
+    return
+  }
+  submitting_task.value = true
+  try {
+    if (!submit_workspace.value) {
+      const detail = await getAgent(selected_agent_id.value)
+      submit_workspace.value = detail.workspace_path || ''
+    }
+    if (!submit_workspace.value) {
+      ElMessage.error('该 Agent 没有配置工作区，请先到「智能体管理」里设置')
+      return
+    }
+    const created = await createTask({
+      agent_id: selected_agent_id.value,
+      input_text: content,
+      input_type: 'voice',
+      command_mode: 'goal',
+      workspace_path: submit_workspace.value,
+    })
+    last_created_task_id.value = created.task_id
+    // 创建不等于执行：与任务页一致，再显式下发一次执行指令
+    await executeTask(created.task_id)
+    ElMessage.success(`已创建任务 #${created.task_id} 并下发执行`)
+  } catch {
+    // 409（Agent 并发上限）等由 request.ts 统一提示，不再重复弹窗
+    flash_avatar_error()
+  } finally {
+    submitting_task.value = false
   }
 }
 
@@ -781,6 +897,190 @@ const recording_button_style = computed(() => {
   }
 })
 
+/* ------------------------------- 形象状态 ------------------------------- */
+
+/** 形象当前状态：待机 / 聆听 / 思考（识别中）/ 播报 / 异常 */
+const avatar_state = ref<'idle' | 'listening' | 'thinking' | 'speaking' | 'error'>('idle')
+let avatar_error_timer: ReturnType<typeof setTimeout> | null = null
+
+/** 让形象短暂进入「异常」表情（失败必须可见，不静默） */
+function flash_avatar_error() {
+  avatar_state.value = 'error'
+  if (avatar_error_timer) clearTimeout(avatar_error_timer)
+  avatar_error_timer = setTimeout(() => {
+    avatar_error_timer = null
+    sync_avatar_state()
+  }, 2600)
+}
+
+function sync_avatar_state() {
+  if (avatar_error_timer) return
+  avatar_state.value = recording.value
+    ? 'listening'
+    : recognizing.value
+      ? 'thinking'
+      : tts_playing.value
+        ? 'speaking'
+        : 'idle'
+}
+
+watch([recording, recognizing, tts_playing], sync_avatar_state)
+
+const avatar_state_text = computed(
+  () =>
+    ({
+      idle: '待机 · 按住说话开始',
+      listening: '聆听中 · 说完松开',
+      thinking: '识别中 · 正在转写',
+      speaking: '播报中 · 正在朗读',
+      error: '出错了 · 见下方提示',
+    })[avatar_state.value]
+)
+
+/* ------------------- 全局唤醒（唤醒守护进程 → 页面回落） ------------------- */
+
+/** localStorage 键：唤醒监听开关 */
+const WAKE_LISTEN_KEY = 'verbot_voice_wake_listen'
+/** localStorage 键：唤醒后自动提交开关 */
+const WAKE_AUTOSUBMIT_KEY = 'verbot_voice_wake_autosubmit'
+/** 轮询间隔：2 秒 */
+const WAKE_POLL_MS = 2000
+
+/** 唤醒监听开关（默认关） */
+const wake_listen = ref(false)
+/** 唤醒后自动提交（默认关，仅当监听开启时可点） */
+const wake_autosubmit = ref(false)
+/** 最近一条已消费的唤醒指令（驱动状态提示） */
+const last_wake = ref<WakeUtterance | null>(null)
+/** 下次请求的 since（epoch 秒）：用上次的 at 回填，服务端据此去重；初次为 0 */
+let wake_since = 0
+/** 本次轮询会话的起点：早于它的指令视为历史遗留，只推进 since 不落文本 */
+let wake_session_started_at = 0
+/** 轮询定时器（关闭开关 / 卸载时必须清掉） */
+let wake_timer: ReturnType<typeof setInterval> | null = null
+/** 请求在途标记：避免慢请求与 2 秒节拍叠加 */
+let wake_polling = false
+
+/** 唤醒块的状态提示：只在真实开关状态与真实最近指令上做判断 */
+const wake_hint = computed(() => {
+  if (!wake_listen.value) {
+    return '开启后每 2 秒向唤醒守护进程取一次指令；关闭即停止轮询。'
+  }
+  if (recording.value || recognizing.value) {
+    return '正在按压说话，唤醒轮询已暂停（避免两路同时识别、重复提交）。'
+  }
+  if (last_wake.value) {
+    const at = new Date(last_wake.value.at * 1000).toLocaleTimeString()
+    return `唤醒监听中 · 最近一条指令（${at}）：${last_wake.value.text}`
+  }
+  return '唤醒监听中：说「你好，沃博特，…」即可把指令填进上方「识别文本」。'
+})
+
+function load_wake_prefs(): void {
+  try {
+    wake_listen.value = localStorage.getItem(WAKE_LISTEN_KEY) === '1'
+    wake_autosubmit.value = localStorage.getItem(WAKE_AUTOSUBMIT_KEY) === '1'
+  } catch {
+    // 隐私模式读写不了 storage：本页仍可用，只是不记忆偏好
+    wake_listen.value = false
+    wake_autosubmit.value = false
+  }
+  // 自动提交依附于监听开关：监听没开时它没有意义
+  if (!wake_listen.value) wake_autosubmit.value = false
+}
+
+function persist_wake_prefs(): void {
+  try {
+    localStorage.setItem(WAKE_LISTEN_KEY, wake_listen.value ? '1' : '0')
+    localStorage.setItem(WAKE_AUTOSUBMIT_KEY, wake_autosubmit.value ? '1' : '0')
+  } catch {
+    /* 存不了就不存，不伪造持久化成功 */
+  }
+}
+
+function start_wake_poll(): void {
+  stop_wake_poll()
+  if (!wake_listen.value) return
+  wake_session_started_at = Math.floor(Date.now() / 1000)
+  wake_timer = setInterval(() => {
+    void poll_wake()
+  }, WAKE_POLL_MS)
+  // 立即拉一次，避免开开关后还要空等一整个节拍
+  void poll_wake()
+}
+
+function stop_wake_poll(): void {
+  if (wake_timer !== null) {
+    clearInterval(wake_timer)
+    wake_timer = null
+  }
+}
+
+async function poll_wake(): Promise<void> {
+  if (!wake_listen.value) return
+  // C3：页面不可见时不动
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+  // C5：按压说话 / 识别中一律暂停，避免浏览器麦克风与守护进程两路同时识别
+  if (recording.value || recognizing.value) return
+  if (wake_polling) return
+  wake_polling = true
+  try {
+    const utterance = await fetchWakeUtterance(wake_since)
+    if (!utterance) return
+    // C5：请求在途期间用户开始录音 → 丢弃本轮结果
+    if (recording.value || recognizing.value) return
+
+    wake_since = utterance.at
+    // 冷启动不把历史遗留的指令当成刚唤醒的：只推进 since
+    if (utterance.at < wake_session_started_at) return
+
+    const text = (utterance.text ?? '').trim()
+    // C4：空文本 / 纯空白直接忽略（since 已推进，不会反复重试同一条）
+    if (!text) return
+
+    last_wake.value = utterance
+    // 覆盖而非追加：唤醒指令是新的意图，不跟上一段残留拼接
+    stop_typewriter()
+    recognized_text.value = text
+    display_text.value = text
+
+    ElMessage.info(`语音唤醒：「${text}」`)
+    if (wake_autosubmit.value) {
+      await submit_task()
+    }
+  } catch {
+    // 轮询失败不打扰用户：守护进程可能没起，下一拍继续试
+  } finally {
+    wake_polling = false
+  }
+}
+
+function handle_wake_listen_change(value: string | number | boolean): void {
+  wake_listen.value = Boolean(value)
+  if (!wake_listen.value) {
+    // 监听关闭时自动提交失去意义，一并复位，避免下次开启时静默自动提交
+    wake_autosubmit.value = false
+    wake_since = 0
+    stop_wake_poll()
+  } else {
+    wake_since = 0
+    start_wake_poll()
+  }
+  persist_wake_prefs()
+}
+
+function handle_wake_autosubmit_change(value: string | number | boolean): void {
+  wake_autosubmit.value = Boolean(value)
+  persist_wake_prefs()
+}
+
+/** 页面重新可见时立刻补拉一次，不必等下一拍 */
+function on_visibility_change(): void {
+  if (!wake_listen.value) return
+  if (document.visibilityState !== 'visible') return
+  void poll_wake()
+}
+
 /* ------------------------------- 生命周期 ------------------------------- */
 
 onMounted(async () => {
@@ -793,14 +1093,28 @@ onMounted(async () => {
   await auth.fetchSettings().catch(() => undefined)
   tts_enabled.value = auth.settings?.tts_enabled ?? true
   tts_volume.value = auth.settings?.tts_volume ?? 60
+  // 提交执行需要 Agent 列表：默认选中第一个，省得每次手动挑
+  await agent_store.fetchAgents().catch(() => undefined)
+  const first_agent = agent_store.agents[0]
+  if (first_agent) {
+    selected_agent_id.value = first_agent.id
+    await handle_agent_change(first_agent.id)
+  }
   start_idle_waveform()
+  // 全局唤醒：恢复上次偏好；上次若开着，进页面就开始轮询
+  load_wake_prefs()
+  document.addEventListener('visibilitychange', on_visibility_change)
+  if (wake_listen.value) start_wake_poll()
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', on_visibility_change)
+  stop_wake_poll()
   wsClient.off<TtsRequestEventData>('tts_request', handle_tts_request)
   wsClient.off<AgentStatusEventData>('agent_status', handle_agent_status)
   wsClient.off<TaskProgressEventData>('task_progress', handle_task_progress)
   wsClient.off<NotificationEventData>('notification', handle_notification)
+  stop_typewriter()
   stop_waveform_loop()
   stop_pulse_loop()
   clear_max_duration_timer()
@@ -832,7 +1146,13 @@ onBeforeUnmount(() => {
     <div class="voice__body">
       <!-- 采集区 -->
       <section class="verbot-card voice__capture">
-        <h3 class="voice__section-title">语音输入</h3>
+        <div class="voice__capture-head">
+          <h3 class="voice__section-title">语音输入</h3>
+          <span class="voice__stage-tag" :data-state="avatar_state">{{ avatar_state_text }}</span>
+        </div>
+        <div class="voice__stage">
+          <VoiceAvatar :state="avatar_state" :level="mic_level" />
+        </div>
         <div class="voice__waveform" :class="{ 'voice__waveform--active': recording }">
           <span
             v-for="(h, i) in bar_heights"
@@ -878,13 +1198,57 @@ onBeforeUnmount(() => {
           v-model="display_text"
           type="textarea"
           :rows="5"
-          readonly
-          placeholder="识别结果将逐字显示在此处"
+          placeholder="识别结果将逐字显示在此处，可直接修改错别字"
+          @input="stop_typewriter"
         />
+        <p class="voice__hint">识别结果可直接编辑，改完点下方「提交执行」交给 Agent。</p>
         <!-- 流式模式下的「当前句」实时预览（asr_partial 累积）：
              最后 8 个字是"还在落定"的尾巴，糊着；前面的已经认全了。 -->
         <p v-if="partial_text" class="voice__hint">
           当前句：{{ partial_text.slice(0, -8) }}<span class="tail-settling">{{ partial_text.slice(-8) }}</span>
+        </p>
+
+        <el-divider />
+
+        <h3 class="voice__section-title">提交执行</h3>
+        <div class="voice__setting-row">
+          <span>执行 Agent</span>
+          <el-select
+            v-model="selected_agent_id"
+            class="voice__agent-select"
+            placeholder="选择 Agent"
+            :loading="agent_store.loading"
+            @change="handle_agent_change"
+          >
+            <el-option
+              v-for="agent in agent_store.agents"
+              :key="agent.id"
+              :label="agent.name"
+              :value="agent.id"
+            />
+          </el-select>
+        </div>
+        <p class="voice__hint">
+          {{ submit_workspace ? `工作区：${submit_workspace}` : '选择 Agent 后会自动带出它的工作区' }}
+        </p>
+        <div class="voice__submit-actions">
+          <el-button :disabled="!display_text.trim()" :loading="tts_playing" @click="speak_current_text">
+            朗读这段
+          </el-button>
+          <el-button
+            type="primary"
+            :loading="submitting_task"
+            :disabled="!display_text.trim() || !selected_agent_id"
+            @click="submit_task"
+          >
+            提交执行
+          </el-button>
+        </div>
+        <p v-if="last_created_task_id" class="voice__hint">
+          已创建任务 #{{ last_created_task_id }}，
+          <RouterLink :to="{ name: 'task_detail', params: { task_id: last_created_task_id } }">
+            查看详情
+          </RouterLink>
         </p>
 
         <el-divider />
@@ -919,6 +1283,31 @@ onBeforeUnmount(() => {
           <el-radio-button value="computer">电脑监听</el-radio-button>
           <el-radio-button value="machine" disabled>机器监听（P5）</el-radio-button>
         </el-radio-group>
+
+        <el-divider />
+
+        <!-- 全局唤醒：唤醒守护进程识别到的指令在这里回落成「识别文本」 -->
+        <h3 class="voice__section-title">
+          全局唤醒
+          <span
+            class="voice__indicator"
+            :class="{ 'voice__indicator--playing': wake_listen }"
+            :title="wake_listen ? '唤醒监听中' : '未开启'"
+          />
+        </h3>
+        <div class="voice__setting-row">
+          <span>唤醒监听<template v-if="wake_listen">（唤醒监听中）</template></span>
+          <el-switch :model-value="wake_listen" @change="handle_wake_listen_change" />
+        </div>
+        <div class="voice__setting-row">
+          <span>唤醒后自动提交</span>
+          <el-switch
+            :model-value="wake_autosubmit"
+            :disabled="!wake_listen"
+            @change="handle_wake_autosubmit_change"
+          />
+        </div>
+        <p class="voice__hint">{{ wake_hint }}</p>
 
         <div v-if="last_tts" class="voice__last-tts">
           <el-tag size="small" effect="plain">最近播报请求</el-tag>
@@ -1023,9 +1412,11 @@ onBeforeUnmount(() => {
 }
 
 .voice__section-title {
-  margin: 0 0 var(--sp-4);
-  font-size: var(--fs-md);
-  font-weight: var(--fw-semibold);
+  margin: 0 0 var(--sp-3);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
+  letter-spacing: 0.01em;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -1038,11 +1429,62 @@ onBeforeUnmount(() => {
   gap: var(--sp-4);
 }
 
+.voice__capture-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+}
+
+.voice__capture-head .voice__section-title {
+  margin: 0;
+}
+
+/* 形象区：立绘本身就是「语音助手」，状态标签跟着表情一起变。
+   高度 420px / 响应式 300px 是已验收的取景参数，只换外框不动尺寸。 */
+.voice__stage {
+  width: 100%;
+  height: 420px;
+  border-radius: var(--radius-lg, 12px);
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--surface, #262626);
+}
+
+.voice__stage-tag {
+  --tag-color: var(--st-idle);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--sp-3);
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid color-mix(in srgb, var(--tag-color) 45%, transparent);
+  background: color-mix(in srgb, var(--tag-color) 12%, transparent);
+  color: var(--tag-color);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  transition:
+    color var(--dur-mid) var(--ease-out),
+    border-color var(--dur-mid) var(--ease-out),
+    background var(--dur-mid) var(--ease-out);
+}
+
+.voice__stage-tag[data-state='listening'],
+.voice__stage-tag[data-state='error'] {
+  --tag-color: var(--st-error);
+}
+.voice__stage-tag[data-state='thinking'] {
+  --tag-color: var(--st-waiting);
+}
+.voice__stage-tag[data-state='speaking'] {
+  --tag-color: var(--st-running);
+}
+
 .voice__waveform {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  height: 90px;
+  height: 64px;
   width: 100%;
   justify-content: center;
   background: var(--surface-2);
@@ -1115,6 +1557,53 @@ onBeforeUnmount(() => {
   margin-left: var(--sp-4);
 }
 
+/* 执行 Agent 选择（提交执行区） */
+.voice__agent-select {
+  width: 220px;
+}
+
+/* 控件密度：次级按钮统一 36px / --radius-md；「按住说话」是主交互，保留 240×56 体量 */
+.voice__panel :deep(.el-button),
+.voice__submit-actions :deep(.el-button),
+.voice__realtime :deep(.el-button) {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+}
+
+.voice__agent-select :deep(.el-select__wrapper),
+.voice__setting-row :deep(.el-select__wrapper) {
+  min-height: 36px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+}
+
+.voice__setting-row :deep(.el-slider) {
+  --el-slider-height: 4px;
+}
+
+/* 卡片是静态容器：去掉全局 .verbot-card 的投影与 hover 抬升，保持扁平 */
+.voice-page .voice__capture,
+.voice-page .voice__panel,
+.voice-page .voice__realtime {
+  box-shadow: none;
+}
+
+.voice-page .voice__capture:hover,
+.voice-page .voice__panel:hover,
+.voice-page .voice__realtime:hover {
+  box-shadow: none;
+  transform: none;
+}
+
+/* 朗读 / 提交执行 按钮排 */
+.voice__submit-actions {
+  display: flex;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+
 /* 播报指示灯 */
 .voice__indicator {
   display: inline-block;
@@ -1169,9 +1658,10 @@ onBeforeUnmount(() => {
 
 .voice__agent {
   padding: var(--sp-2) var(--sp-4);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-md, 8px);
   /* 父级 .verbot-card 已是 --surface，Agent 状态格沿色阶走一档 */
   background: var(--surface-2);
+  border: 1px solid var(--border);
 }
 
 .voice__agent-head {
@@ -1226,6 +1716,20 @@ onBeforeUnmount(() => {
   .voice__body,
   .voice__realtime {
     grid-template-columns: 1fr;
+  }
+  .voice__stage {
+    height: 300px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-state__dot,
+  .voice__indicator--playing {
+    animation: none;
+  }
+  .voice__talk,
+  .voice__bar {
+    transition: none;
   }
 }
 </style>

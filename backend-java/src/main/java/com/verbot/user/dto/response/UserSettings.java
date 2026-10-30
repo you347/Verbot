@@ -28,6 +28,9 @@ public class UserSettings {
     /** 工作区路径列表。 */
     private List<String> workspacePaths;
 
+    /** 新建任务的默认 token 预算（null = 不限制）。 */
+    private Integer defaultTokenBudget;
+
     public Boolean getTtsEnabled() {
         return ttsEnabled;
     }
@@ -74,5 +77,13 @@ public class UserSettings {
 
     public void setWorkspacePaths(List<String> workspacePaths) {
         this.workspacePaths = workspacePaths;
+    }
+
+    public Integer getDefaultTokenBudget() {
+        return defaultTokenBudget;
+    }
+
+    public void setDefaultTokenBudget(Integer defaultTokenBudget) {
+        this.defaultTokenBudget = defaultTokenBudget;
     }
 }

@@ -14,7 +14,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| WebSocket **服务** | **唯一**：Python（FastAPI，端口 8000）。**Java 侧不提供任何 WebSocket 端点**；SpringBoot（端口 8080）只提供 HTTP REST |
+| WebSocket **服务** | **唯一**：Python（FastAPI，端口 8000）。**Java 侧不提供任何 WebSocket 端点**；SpringBoot（端口 8082）只提供 HTTP REST |
 | 端点 1 · 状态推送 | `ws://localhost:8000/ws/agent_status?token={JWT}` |
 | 端点 2 · 流式音频（**P2 新增**） | `ws://localhost:8000/ws/voice_stream?token={JWT}` |
 | 说明 | Java 与前端之间、Java 与 Python 之间全部走 HTTP REST |
@@ -84,6 +84,7 @@
 | 9 | `asr_error` | Python → Vue | 流式识别失败时（P2 新增） | `session_id`, `code`, `message`（见 5.7） |
 | 10 | `agent_message` | Python → Vue | 多 Agent 通信中心产生/转发一条消息时（**M1 新增**） | `message_id`, `from`, `to`, `message_type`, `task_id`, `status`（见 5.8） |
 | 11 | `report_ready` | Python → Vue | 业务 Agent 提交结构化工作报告后（**M1 新增**） | `report_id`, `agent_id`, `task_id`（见 5.9） |
+| 12 | `tool_permission_request` | Python → Vue | 高风险工具（`shell_exec` / `code_exec`）执行前需用户许可时（2026-10-24 新增） | `request_id`, `task_id`, `agent_id`, `tool`, `args`, `workspace_path`, `risk`, `expires_in`, `reason`（见 5.10） |
 
 > 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
 > 事件 **7-9 为 P2 新增**（依据 D31 / D42），仅出现在 `ws/voice_stream` 端点上，**不在** `ws/agent_status` 端点出现——两个端点的消息类型互不混用。
@@ -410,6 +411,49 @@
 | `task_id` | Long | 关联任务 ID |
 
 > **字段冻结（M1-G0）**：本事件 payload 冻结为 `report_id` + `agent_id` + `task_id` 三字段最小集；如需扩展，在 `data` 内追加字段并同步本表与 `app/schemas/ws_events.py`。
+
+---
+
+### 5.10 `tool_permission_request` — 操作许可（高风险工具）
+
+触发时机：ReAct 循环即将执行 `shell_exec` / `code_exec` 时。这两个工具能在用户本机执行任意命令，
+**执行前必须由用户点头**；Python 会挂起该工具调用，等待前端回执。
+
+```json
+{
+  "type": "tool_permission_request",
+  "timestamp": "2026-10-24T02:10:00.000Z",
+  "data": {
+    "request_id": "9f3a1c22b7d4",
+    "task_id": 42,
+    "agent_id": 1,
+    "tool": "shell_exec",
+    "args": { "command": "rm -rf ./build && npm run build", "cwd": "C:/ws" },
+    "workspace_path": "C:/Users/demo/workspace",
+    "risk": "exec",
+    "expires_in": 120,
+    "reason": "shell_exec 可在本机执行任意命令，执行前需要你确认"
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `request_id` | String | 本次许可请求 ID，回执时原样带回 |
+| `task_id` / `agent_id` | Long | 归属 |
+| `tool` | String | `shell_exec` / `code_exec` |
+| `args` | Object | 工具入参（含命令原文，前端应完整展示） |
+| `workspace_path` | String | 当前工作区 |
+| `risk` | String | 风险级别，当前固定 `exec` |
+| `expires_in` | Int | 等待秒数；**超时按拒绝处理**（无人值守时默认"不做"） |
+| `reason` | String | 给用户看的说明 |
+
+**回执**：前端调用 `POST /api/v1/tasks/{task_id}/permission`，body
+`{ "request_id": "...", "decision": "allow_once | allow_task | deny" }`。
+`allow_task` 表示本任务内同类工具不再询问；授权不跨任务继承。
+
+> 拒绝后该工具不执行，Python 会把「用户拒绝」作为工具结果回灌给模型并继续循环
+> （模型应说明它为什么需要这个命令，而不是重试同一命令）。
 
 ---
 

@@ -238,6 +238,10 @@ public class CallbackServiceImpl implements CallbackService {
         if (request.getStartedAt() != null) {
             update.set(Task::getStartedAt, request.getStartedAt());
         }
+        if (request.getBudgetExceeded() != null) {
+            // 独立列而不是从摘要文案推断：改文案不该改变状态语义
+            update.set(Task::getBudgetExceeded, request.getBudgetExceeded());
+        }
         if (request.getCompletedAt() != null) {
             update.set(Task::getCompletedAt, request.getCompletedAt());
         } else if (TERMINAL_TASK_STATUSES.contains(status)) {
@@ -395,7 +399,9 @@ public class CallbackServiceImpl implements CallbackService {
         output.setUpdatedAt(now);
         outputMapper.insert(output);
         // 立刻快照：Agent 可能马上改写同一路径，晚一步就只剩"当前内容"了
-        outputSnapshotStore.save(output.getId(), request.getFilePath());
+        if (output.getId() != null) {
+            outputSnapshotStore.save(output.getId(), request.getFilePath());
+        }
         log.info("回调落库 outputs: user_id={} file_name={}", request.getUserId(), request.getFileName());
         markProcessed(request.getRequestId(), "outputs");
     }
@@ -433,7 +439,7 @@ public class CallbackServiceImpl implements CallbackService {
     // ---------------------------------------------------------------------
 
     @Override
-    public void callbackMemory(CallbackMemoryRequest request) {
+    public Long callbackMemory(CallbackMemoryRequest request) {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
@@ -441,7 +447,7 @@ public class CallbackServiceImpl implements CallbackService {
             throw invalid("user_id 不能为空（全局记忆必填）");
         }
         if (skipIfDuplicate(request.getRequestId(), "memories")) {
-            return;
+            return findExistingMemoryId(request);
         }
         LocalDateTime now = LocalDateTime.now();
         GlobalMemory memory = new GlobalMemory();
@@ -453,8 +459,31 @@ public class CallbackServiceImpl implements CallbackService {
         memory.setCreatedAt(now);
         memory.setUpdatedAt(now);
         globalMemoryMapper.insert(memory);
-        log.info("回调落库 global_memories: user_id={} category={}", request.getUserId(), request.getCategory());
+        log.info("回调落库 global_memories: id={} user_id={} category={}",
+                memory.getId(), request.getUserId(), request.getCategory());
         markProcessed(request.getRequestId(), "memories");
+        // 回传 id 供 Python 建向量索引（memory_vectors.source_id 为 NOT NULL）。
+        // MyBatis-Plus 的 IdType.AUTO 会在 insert 后把自增主键回填到实体上。
+        return memory.getId();
+    }
+
+    /**
+     * 幂等命中时回查首次落库的记录 id。
+     *
+     * <p>幂等账本（{@code system_logs}）只存 {@code request_id} 标记、不存业务 id，
+     * 故按「同 user_id + category + content 且未软删」回查最新一条。全局记忆由 LLM 抽取，
+     * 同一 request_id 的内容必然一致，故该回查在重试场景下是可靠的；查不到则返回 null。</p>
+     */
+    private Long findExistingMemoryId(CallbackMemoryRequest request) {
+        GlobalMemory existing = globalMemoryMapper.selectOne(
+                Wrappers.<GlobalMemory>lambdaQuery()
+                        .eq(GlobalMemory::getUserId, request.getUserId())
+                        .eq(GlobalMemory::getCategory, request.getCategory())
+                        .eq(GlobalMemory::getContent, request.getContent())
+                        .eq(GlobalMemory::getIsDeleted, false)
+                        .orderByDesc(GlobalMemory::getId)
+                        .last("LIMIT 1"));
+        return existing == null ? null : existing.getId();
     }
 
     // ---------------------------------------------------------------------

@@ -23,6 +23,9 @@ public class TaskExecutePayload {
 
     private String workspacePath;
 
+    /** token 预算（null = 不限制）。Python 每轮累计，达 80% 提示、达 100% 停止。 */
+    private Integer tokenBudget;
+
     public Long getTaskId() {
         return taskId;
     }
@@ -77,5 +80,13 @@ public class TaskExecutePayload {
 
     public void setWorkspacePath(String workspacePath) {
         this.workspacePath = workspacePath;
+    }
+
+    public Integer getTokenBudget() {
+        return tokenBudget;
+    }
+
+    public void setTokenBudget(Integer tokenBudget) {
+        this.tokenBudget = tokenBudget;
     }
 }

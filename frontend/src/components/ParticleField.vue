@@ -47,13 +47,15 @@ let view_height = 0
 let observer: MutationObserver | null = null
 
 const pointer = { x: -9999, y: -9999, active: false }
-let accent_rgb: Rgb = [27, 95, 168]
-let accent_text_rgb: Rgb = [196, 181, 253]
+/* 令牌读不到时的中性兜底：不预设蓝/紫，避免与黑白主色冲突 */
+const FALLBACK_RGB: Rgb = [128, 128, 128]
+let accent_rgb: Rgb = FALLBACK_RGB
+let accent_text_rgb: Rgb = FALLBACK_RGB
 
-/** 解析 hex / rgb() / rgba() 为 [r,g,b]，解析失败回退默认紫 */
+/** 解析 hex / rgb() / rgba() 为 [r,g,b]，解析失败回退中性灰 */
 function parse_color(input: string): Rgb {
   const value = input.trim()
-  if (!value) return [27, 95, 168]
+  if (!value) return FALLBACK_RGB
   if (value.startsWith('#')) {
     let hex = value.slice(1)
     if (hex.length === 3) {
@@ -63,7 +65,7 @@ function parse_color(input: string): Rgb {
         .join('')
     }
     const num = Number.parseInt(hex.slice(0, 6), 16)
-    if (Number.isNaN(num)) return [27, 95, 168]
+    if (Number.isNaN(num)) return FALLBACK_RGB
     return [(num >> 16) & 255, (num >> 8) & 255, num & 255]
   }
   const match = value.match(/rgba?\(([^)]+)\)/i)
@@ -71,7 +73,7 @@ function parse_color(input: string): Rgb {
     const parts = match[1].split(',').map((p) => Number.parseFloat(p))
     return [parts[0] || 0, parts[1] || 0, parts[2] || 0]
   }
-  return [27, 95, 168]
+  return FALLBACK_RGB
 }
 
 function rgba(rgb: Rgb, alpha: number): string {

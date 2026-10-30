@@ -74,7 +74,7 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
     private final SecureRandom random = new SecureRandom();
 
     /** 网页端授权地址（可配置；默认指向 Java 静态托管的登录确认页）。 */
-    @Value("${verbot.device.verification-uri:http://localhost:8080/web-login.html}")
+    @Value("${verbot.device.verification-uri:http://localhost:8082/web-login.html}")
     private String verificationUri;
 
     public DeviceAuthorizationServiceImpl(DeviceAuthorizationMapper deviceAuthorizationMapper,

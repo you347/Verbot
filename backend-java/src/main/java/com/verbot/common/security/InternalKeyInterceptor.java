@@ -53,7 +53,7 @@ public class InternalKeyInterceptor implements HandlerInterceptor {
         if (!StringUtils.hasText(expectedKey)) {
             if (!blankKeyWarned) {
                 blankKeyWarned = true;
-                log.error("verbot.internal-key 未配置，所有 /api/v1/callback/** 请求将被拒绝。"
+                log.error("verbot.internal-key 未配置，所有 /api/v1/callback/** 与 /api/v1/internal/** 请求将被拒绝。"
                         + "请通过环境变量 VERBOT_INTERNAL_KEY 注入共享密钥。");
             }
             writeUnauthorized(response);

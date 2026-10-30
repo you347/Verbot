@@ -45,12 +45,22 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '智能体详情' }
       },
       {
+        // 任务中心列表已下线：列表由侧栏按 session 聚合（AppSidebar）。
+        // - /tasks?new=1（侧栏「新建任务」）→ 工作台新会话态
+        // - /tasks（命令面板等旧入口）→ 工作台当前会话
         path: 'tasks',
-        name: 'tasks',
-        component: () => import('@/views/Tasks.vue'),
-        meta: { title: '任务中心' }
+        redirect: (to) =>
+          to.query.new != null
+            ? { name: 'dashboard', query: { new: '1' } }
+            : { name: 'dashboard' }
       },
       {
+        // 显式别名，避免把 "new" 当成 task_id；同样落到工作台新会话
+        path: 'tasks/new',
+        redirect: { name: 'dashboard', query: { new: '1' } }
+      },
+      {
+        // 任务详情必须保留：侧栏每一行都直链到这里（session 的 latest task）
         path: 'tasks/:task_id',
         name: 'task_detail',
         component: () => import('@/views/Tasks.vue'),
@@ -67,6 +77,24 @@ const routes: RouteRecordRaw[] = [
         name: 'outputs',
         component: () => import('@/views/Outputs.vue'),
         meta: { title: '产出管理' }
+      },
+      {
+        path: 'reports',
+        name: 'reports',
+        component: () => import('@/views/Reports.vue'),
+        meta: { title: '工作简报' }
+      },
+      {
+        path: 'usage',
+        name: 'usage',
+        component: () => import('@/views/Usage.vue'),
+        meta: { title: '用量与成本' }
+      },
+      {
+        path: 'schedules',
+        name: 'schedules',
+        component: () => import('@/views/Schedules.vue'),
+        meta: { title: '定时任务' }
       },
       {
         path: 'skills',
@@ -91,6 +119,13 @@ const routes: RouteRecordRaw[] = [
         name: 'profile',
         component: () => import('@/views/Profile.vue'),
         meta: { title: '个人中心' }
+      },
+      {
+        // 设备码登录闭环：网页端确认授权（需登录，未登录由守卫带 redirect 回来）
+        path: 'device/authorize',
+        name: 'device_authorize',
+        component: () => import('@/views/DeviceAuthorize.vue'),
+        meta: { title: '设备授权' }
       },
       {
         path: 'help',

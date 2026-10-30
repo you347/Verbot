@@ -564,3 +564,219 @@ def test_extract_and_store_writes_private_long_term(sqlite_engine, patch_llm) ->
     assert len(ids) == 1
     rows = _run(memory.list_agent_memories(user_id=1, agent_id=10))
     assert [r["content"] for r in rows] == ["记住这点"]
+
+
+# ---------------------------------------------------------------------------
+# 七、一次抽取双段解析 + 共享记忆回调（global_memories）
+# ---------------------------------------------------------------------------
+
+
+def test_parse_extract_payload_splits_private_and_shared() -> None:
+    private, shared = memory._parse_extract_payload(
+        '{"private": [{"category": "experience", "content": "私有"}],'
+        ' "shared": [{"category": "preference", "content": "共享"}]}'
+    )
+    assert [item["content"] for item in private] == ["私有"]
+    assert [item["content"] for item in shared] == ["共享"]
+
+
+def test_parse_extract_payload_treats_bare_array_as_private() -> None:
+    private, shared = memory._parse_extract_payload(
+        '[{"category": "experience", "content": "旧格式"}]'
+    )
+    assert [item["content"] for item in private] == ["旧格式"]
+    assert shared == []
+
+
+def test_parse_extract_payload_empty_result() -> None:
+    assert memory._parse_extract_payload('{"private": [], "shared": []}') == ([], [])
+    assert memory._parse_extract_payload("") == ([], [])
+    assert memory._parse_extract_payload("不是 JSON") == ([], [])
+
+
+def test_parse_extract_payload_drops_non_dict_items() -> None:
+    private, shared = memory._parse_extract_payload(
+        '{"private": ["字符串", {"content": "有效"}], "shared": null}'
+    )
+    assert [item["content"] for item in private] == ["有效"]
+    assert shared == []
+
+
+def test_build_shared_items_filters_global_categories() -> None:
+    items = memory._build_shared_items(
+        [
+            {"category": "preference", "content": "偏好中文"},
+            {"category": "experience", "content": "私有分类应丢弃"},
+            {"category": "habit", "content": "   "},
+            {"category": "habit", "content": "每天跑步"},
+        ]
+    )
+    assert items == [
+        {"category": "preference", "content": "偏好中文"},
+        {"category": "habit", "content": "每天跑步"},
+    ]
+
+
+class _FakeCallbackClient:
+    def __init__(self, response: Any = None, error: Optional[Exception] = None) -> None:
+        self.response = response
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def report_memory(self, payload: dict[str, Any]) -> Any:
+        self.calls.append(payload)
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+@pytest.fixture()
+def shared_callback(monkeypatch: pytest.MonkeyPatch):
+    def _apply(
+        response: Any = None, error: Optional[Exception] = None
+    ) -> _FakeCallbackClient:
+        client = _FakeCallbackClient(response=response, error=error)
+        monkeypatch.setattr(
+            "app.services.java_callback.get_java_callback_client", lambda: client
+        )
+        return client
+
+    return _apply
+
+
+@pytest.fixture()
+def indexed_global(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    async def _index(**kwargs: Any) -> None:
+        calls.append(kwargs)
+
+    monkeypatch.setattr(memory, "index_global_memory", _index)
+    return calls
+
+
+@pytest.fixture()
+def private_sync(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+
+    async def _sync(**kwargs: Any) -> None:
+        calls.append(kwargs["memory_id"])
+
+    monkeypatch.setattr(memory, "_sync_agent_memory_vector", _sync)
+    return calls
+
+
+def test_store_shared_memories_indexes_returned_id(
+    shared_callback, indexed_global: list[dict[str, Any]]
+) -> None:
+    client = shared_callback(response={"code": 0, "message": "成功", "data": 501})
+
+    ids = _run(
+        memory._store_shared_memories(
+            user_id=1, items=[{"category": "preference", "content": "喜欢深色主题"}]
+        )
+    )
+
+    assert ids == [501]
+    assert client.calls == [
+        {"user_id": 1, "category": "preference", "content": "喜欢深色主题"}
+    ]
+    assert indexed_global == [
+        {
+            "user_id": 1,
+            "memory_id": 501,
+            "content": "喜欢深色主题",
+            "category": "preference",
+        }
+    ]
+
+
+def test_store_shared_memories_is_fail_soft_on_callback_error(
+    shared_callback, indexed_global: list[dict[str, Any]]
+) -> None:
+    shared_callback(error=RuntimeError("java down"))
+
+    ids = _run(
+        memory._store_shared_memories(
+            user_id=1, items=[{"category": "habit", "content": "每天跑步"}]
+        )
+    )
+
+    assert ids == []
+    assert indexed_global == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"data": None},
+        {"data": "abc"},
+        {"data": 0},
+        {"data": -3},
+        {},
+    ],
+)
+def test_store_shared_memories_skips_without_usable_id(
+    shared_callback, indexed_global: list[dict[str, Any]], response: dict[str, Any]
+) -> None:
+    shared_callback(response=response)
+
+    ids = _run(
+        memory._store_shared_memories(
+            user_id=1, items=[{"category": "habit", "content": "每天跑步"}]
+        )
+    )
+
+    assert ids == []
+    assert indexed_global == []
+
+
+def test_store_shared_memories_returns_empty_for_no_items(indexed_global) -> None:
+    assert _run(memory._store_shared_memories(user_id=1, items=[])) == []
+    assert indexed_global == []
+
+
+def test_extract_and_store_routes_shared_through_callback(
+    sqlite_engine,
+    patch_llm,
+    shared_callback,
+    indexed_global: list[dict[str, Any]],
+    private_sync: list[int],
+) -> None:
+    patch_llm(
+        '{"private": [{"category": "experience", "content": "私有记忆"}],'
+        ' "shared": [{"category": "preference", "content": "偏好中文"}]}'
+    )
+    shared_callback(response={"data": 777})
+
+    ids = _run(
+        memory.extract_and_store_memories(
+            user_id=1,
+            agent_id=10,
+            conversation=[{"role": "user", "content": "x"}],
+        )
+    )
+
+    assert len(ids) == 1
+    assert private_sync == ids
+    rows = _run(memory.list_agent_memories(user_id=1, agent_id=10))
+    assert [r["content"] for r in rows] == ["私有记忆"]
+    assert indexed_global == [
+        {"user_id": 1, "memory_id": 777, "content": "偏好中文", "category": "preference"}
+    ]
+
+
+def test_extract_and_store_skips_shared_when_empty(sqlite_engine, patch_llm, shared_callback) -> None:
+    patch_llm('{"private": [], "shared": []}')
+    client = shared_callback(response={"data": 777})
+
+    ids = _run(
+        memory.extract_and_store_memories(
+            user_id=1,
+            agent_id=10,
+            conversation=[{"role": "user", "content": "x"}],
+        )
+    )
+
+    assert ids == []
+    assert client.calls == []

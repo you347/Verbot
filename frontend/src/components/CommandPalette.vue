@@ -13,6 +13,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
+import { useImeEnter } from '@/composables/useImeEnter'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import {
@@ -34,6 +35,8 @@ interface Row {
 
 const router = useRouter()
 const ui = useUiStore()
+/** 中文选字安全：面板里打中文时 Enter/↑↓ 都归输入法 */
+const ime = useImeEnter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
 
@@ -323,6 +326,8 @@ function run_active(): void {
 }
 
 function on_keydown(e: KeyboardEvent): void {
+  // 选字期间：Enter 是「确认候选词」，↑↓ 是翻候选 —— 一个都不能抢
+  if (e.key !== 'Escape' && ime.is_ime_busy(e)) return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
     move(1)
@@ -395,6 +400,7 @@ watch(
               placeholder="搜索任务 / 智能体 / 产出 / 页面，或输入动作…"
               aria-label="搜索或输入命令"
               @keydown="on_keydown"
+              @compositionend="ime.on_composition_end"
             />
             <span class="cp__esc mono">ESC</span>
           </div>
@@ -632,5 +638,16 @@ watch(
 .cp__foot-right {
   margin-left: auto;
   color: var(--text-4);
+}
+
+/* 降低动效：系统开启「减少动态效果」时一律立即到位 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }
 </style>

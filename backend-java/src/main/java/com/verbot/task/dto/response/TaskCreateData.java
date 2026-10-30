@@ -9,6 +9,9 @@ public class TaskCreateData {
 
     private Long taskId;
 
+    /** 本次任务所属会话；同一聊天区的下一次提交要把它带回来。 */
+    private String sessionId;
+
     private String status;
 
     private LocalDateTime createdAt;
@@ -28,6 +31,14 @@ public class TaskCreateData {
 
     public void setTaskId(Long taskId) {
         this.taskId = taskId;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getStatus() {

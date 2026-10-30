@@ -321,11 +321,14 @@ onBeforeUnmount(() => {
       @pointerdown="on_pointer_down"
     >
       <span class="voice-orb__glow" aria-hidden="true" />
-      <svg class="voice-orb__icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path
-          d="M12 3.5a2.6 2.6 0 0 1 2.6 2.6v5.2a2.6 2.6 0 0 1-5.2 0V6.1A2.6 2.6 0 0 1 12 3.5Zm6.2 7.6a.9.9 0 1 0-1.8 0 4.4 4.4 0 1 1-8.8 0 .9.9 0 1 0-1.8 0 6.2 6.2 0 0 0 5.3 6.1v2.3H9.3a.9.9 0 1 0 0 1.8h5.4a.9.9 0 1 0 0-1.8h-1.8v-2.3a6.2 6.2 0 0 0 5.3-6.1Z"
-        />
-      </svg>
+      <img class="voice-orb__face" src="/live2d/hutao/portrait.png" alt="" aria-hidden="true" />
+      <span class="voice-orb__badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path
+            d="M12 3.5a2.6 2.6 0 0 1 2.6 2.6v5.2a2.6 2.6 0 0 1-5.2 0V6.1A2.6 2.6 0 0 1 12 3.5Zm6.2 7.6a.9.9 0 1 0-1.8 0 4.4 4.4 0 1 1-8.8 0 .9.9 0 1 0-1.8 0 6.2 6.2 0 0 0 5.3 6.1v2.3H9.3a.9.9 0 1 0 0 1.8h5.4a.9.9 0 1 0 0-1.8h-1.8v-2.3a6.2 6.2 0 0 0 5.3-6.1Z"
+          />
+        </svg>
+      </span>
       <span v-if="recording" class="voice-orb__pulse" aria-hidden="true" />
     </button>
 
@@ -445,28 +448,58 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.voice-orb__icon {
-  position: relative;
-  width: 24px;
-  height: 24px;
-  fill: var(--accent);
+.voice-orb__face {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: 50% 20%;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
+/* 右下角的小麦克风徽标：形象是「人」，徽标负责说明她是语音入口 */
+.voice-orb__badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.voice-orb__badge svg {
+  width: 12px;
+  height: 12px;
+  fill: var(--accent);
+}
+.voice-orb__ball.is-recording .voice-orb__badge svg {
+  fill: var(--st-error);
+}
+
+/* 录音波纹：走 --st-error 的 tint 档，透明度压低，避免抢形象本身 */
 .voice-orb__pulse {
   position: absolute;
   inset: -4px;
-  border-radius: 50%;
-  border: 2px solid var(--st-error);
-  animation: orb-pulse 1.1s var(--ease-out) infinite;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid color-mix(in srgb, var(--st-error) 38%, transparent);
+  background: var(--st-error-tint);
+  animation: orb-pulse 1.4s var(--ease-out) infinite;
   pointer-events: none;
 }
 @keyframes orb-pulse {
   0% {
-    transform: scale(0.9);
-    opacity: 0.9;
+    transform: scale(0.92);
+    opacity: 0.55;
   }
   100% {
-    transform: scale(1.35);
+    transform: scale(1.3);
     opacity: 0;
   }
 }
@@ -614,5 +647,17 @@ onBeforeUnmount(() => {
 .orb-panel-leave-to {
   opacity: 0;
   transform: translateY(6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-orb__pulse {
+    animation: none;
+    opacity: 0.4;
+  }
+  .voice-orb__ball,
+  .orb-panel-enter-active,
+  .orb-panel-leave-active {
+    transition: none;
+  }
 }
 </style>

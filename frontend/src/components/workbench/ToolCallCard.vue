@@ -1,116 +1,419 @@
 <script setup lang="ts">
 /**
- * 本文件用途：工作台工具调用卡（中栏会话流内）—— 工具名 + 目标 + 沙箱说明 + 进度。
+ * 本文件用途：L3 工具调用卡（中栏会话流内）—— 每次工具调用一张独立卡片。
  * 依据契约：
- *   - contracts/ws/events.md 5.2（task_progress：step_description / tool_used / progress）
- *   - contracts/openapi/java-api.yaml（TaskStep：tool_used / description / duration_ms）
- * 参考实现：fronted_example/src/components/ToolCallCard.vue（布局与视觉权威）
- * 真实性约束：
- *   - 工具名（tool）、目标（step 描述）、耗时（duration_ms）、进度（progress）均来自真实数据；
- *   - 沙箱说明为「系统策略描述」（SandboxGuard 路径白名单校验，见 ai-python/app/safety/sandbox_guard.py），
- *     不代表单次调用的具体结果，避免伪造运行结果。
+ *   - contracts/openapi/java-api.yaml#TaskStep（tool_used / description / status / duration_ms / tags /
+ *     input_params / output_result）
+ *   - contracts/ws/events.md 5.2（task_progress 只带步序/描述/工具/进度，不带参数与结果）
+ * 真实性约束（硬红线）：
+ *   - 工具名 / 描述 / 状态 / 耗时 / 参数 / 结果全部来自 task_steps 与 WS 事件；
+ *   - `input_params` 已是 JSON 对象，直接格式化渲染，**不再 JSON.parse**；
+ *   - `output_result` 一个字段承担「成功结果」与「失败原因」两种语义，按 status 决定标签；
+ *   - `null` 字段整块不渲染 —— 不留「暂无数据」的空壳，也不用 description 冒充参数；
+ *   - 执行中的步骤可能还没有参数/结果（契约已知边界）：那就只渲染骨架，不填假文本。
+ * 关于「重试」：后端没有针对单步的重试接口，故卡片不出现重试按钮（不做点了没反应的假按钮）。
  */
-import StatusBadge from '@/components/StatusBadge.vue'
+import { computed, ref } from 'vue'
+import { status_meta } from '@/utils/status'
+import type { WorkbenchStep } from './types'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** 工具名（真实：TaskStep.tool_used） */
     tool: string
-    /** 目标/步骤描述（真实：TaskStep.description） */
-    target?: string
-    /** 步骤状态（真实：TaskStep.status） */
+    /** 步骤描述（真实：TaskStep.description） */
+    description?: string
+    /** 步骤状态（真实：TaskStep.status：pending/executing/running/done/error/failed/skipped） */
     status?: string
     /** 耗时毫秒（真实：TaskStep.duration_ms）；null 表示未知 */
     duration_ms?: number | null
     /** 实时进度 0-100（真实：WS task_progress.progress，仅当前步骤） */
     progress?: number | null
+    /** 步骤序号（真实：TaskStep.step_order） */
+    step_order?: number | null
+    /** 步骤总数（真实：WS task_progress.total_steps；详情里没有该字段时不传） */
+    total_steps?: number | null
+    /** 步骤标签（真实：TaskStep.tags，渲染为小 chip） */
+    tags?: WorkbenchStep['tags']
+    /** 工具输入参数（真实：TaskStep.input_params，已是对象） */
+    input_params?: Record<string, unknown> | null
+    /** 工具执行结果 / 失败原因（真实：TaskStep.output_result） */
+    output_result?: string | null
   }>(),
   {
-    target: '',
+    description: '',
     status: 'executing',
     duration_ms: null,
-    progress: null
+    progress: null,
+    step_order: null,
+    total_steps: null,
+    tags: null,
+    input_params: null,
+    output_result: null
   }
 )
 
-/** 沙箱策略说明（系统固定策略，非单次调用结果） */
-const SANDBOX_NOTE = '沙箱说明：SandboxGuard 路径白名单校验 · 工作区内读写'
+/** 状态元数据（颜色/中文标签唯一来源：utils/status.ts） */
+const meta = computed(() => status_meta(String(props.status)))
+
+/** 失败/被拒：原因必须外露，不折叠 */
+const is_failed = computed(() =>
+  ['error', 'failed', 'rejected', 'denied', 'timeout'].includes(String(props.status))
+)
+
+/** 已完成（结果显示） */
+const is_done = computed(() => ['done', 'completed', 'skipped'].includes(String(props.status)))
+
+/** 执行中（呼吸点 + 进度条） */
+const is_active = computed(() =>
+  ['pending', 'executing', 'running'].includes(String(props.status))
+)
+
+/** 参数区是否展开（默认折叠） */
+const params_open = ref(false)
+
+/** 参数格式化 JSON：字段已反序列化为对象，直接 stringify */
+const params_text = computed(() => {
+  if (props.input_params == null) return ''
+  try {
+    return JSON.stringify(props.input_params, null, 2)
+  } catch {
+    // 循环引用等极端情况：退回字符串化，绝不编造
+    return String(props.input_params)
+  }
+})
+
+/** 是否有参数可展示（null → 整块不渲染） */
+const has_params = computed(() => params_text.value.length > 0)
+
+/** 是否有结果可展示（null/空串 → 整块不渲染） */
+const has_result = computed(
+  () => props.output_result != null && String(props.output_result).trim().length > 0
+)
+
+/** 结果标签：失败时写「错误」，成功时写「结果」 */
+const result_label = computed(() => (is_failed.value ? '错误' : '结果'))
+
+/** 成功结果超过阈值就截断（失败原因永不截断） */
+const RESULT_LIMIT = 360
+const result_open = ref(false)
+
+const result_truncated = computed(() => {
+  if (!has_result.value || is_failed.value) return false
+  const text = String(props.output_result)
+  return text.length > RESULT_LIMIT || text.split('\n').length > 6
+})
+
+/** 展示的结果文本：失败全文；成功超长先截断，可展开 */
+const result_text = computed(() => {
+  const text = String(props.output_result ?? '')
+  if (!result_truncated.value || result_open.value) return text
+  return `${text.slice(0, RESULT_LIMIT)}…`
+})
+
+/** 耗时读数：<1s 用 ms，其余一位小数秒 */
+const duration_text = computed(() => {
+  if (props.duration_ms == null || !Number.isFinite(props.duration_ms)) return ''
+  const ms = Number(props.duration_ms)
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
+})
+
+/** 步序读数：仅当有真实 step_order 时展示 */
+const step_text = computed(() => {
+  if (props.step_order == null) return ''
+  if (props.total_steps != null && props.total_steps > 0) {
+    return `步骤 ${props.step_order}/${props.total_steps}`
+  }
+  return `步骤 ${props.step_order}`
+})
+
+/** 进度百分比（仅真实 WS progress；夹到 0-100） */
+const progress_pct = computed(() => {
+  if (props.progress == null || !Number.isFinite(props.progress)) return null
+  return Math.min(100, Math.max(0, Math.round(props.progress)))
+})
 </script>
 
 <template>
-  <div class="tool card">
-    <div class="tool__head">
-      <span class="tool__name mono">⌁ {{ tool }}</span>
-      <span class="tool__target">{{ target || '—' }}</span>
-      <span class="tool__right">
-        <StatusBadge :status="status" />
-        <span v-if="duration_ms != null" class="tool__elapsed mono">
-          {{ Math.round(duration_ms / 1000) }}s
-        </span>
+  <article class="tcard" :class="{ 'is-failed': is_failed, 'is-active': is_active }">
+    <header class="tcard__head">
+      <span
+        class="tcard__dot"
+        :class="{ 'tcard__dot--pulse': is_active }"
+        :style="{ backgroundColor: meta.color }"
+        :aria-label="meta.label"
+        role="img"
+      />
+
+      <span class="tcard__tool" :title="tool">{{ tool || '未知工具' }}</span>
+
+      <span v-if="step_text" class="tcard__step">{{ step_text }}</span>
+      <span class="tcard__status">{{ meta.label }}</span>
+      <span v-if="duration_text" class="tcard__dur">{{ duration_text }}</span>
+    </header>
+
+    <p v-if="description" class="tcard__desc">{{ description }}</p>
+
+    <!-- 标签：真实 TaskStep.tags -->
+    <div v-if="tags && tags.length" class="tcard__tags">
+      <span v-for="(t, i) in tags" :key="`${t.icon}-${t.label}-${i}`" class="tcard__tag">
+        {{ t.label }}
       </span>
     </div>
-    <div class="tool__body">
-      <div class="tool__line mono">{{ SANDBOX_NOTE }}</div>
-      <div v-if="progress != null" class="tool__bar">
-        <i :style="{ width: `${Math.min(100, Math.max(0, Math.round(progress)))}%` }" />
-      </div>
+
+    <!-- 实时进度条：只有 WS 真的推了 progress 才出现 -->
+    <div v-if="is_active && progress_pct != null" class="tcard__bar" role="progressbar" :aria-valuenow="progress_pct" aria-valuemin="0" aria-valuemax="100">
+      <i :style="{ width: `${progress_pct}%` }" />
     </div>
-  </div>
+
+    <!-- 参数：默认折叠；null 时整块不渲染 -->
+    <div v-if="has_params" class="tcard__section">
+      <button
+        type="button"
+        class="tcard__toggle"
+        :aria-expanded="params_open"
+        @click="params_open = !params_open"
+      >
+        <svg class="tcard__chevron" :class="{ 'is-open': params_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+        参数
+        <span class="tcard__hint">输入</span>
+      </button>
+      <pre v-if="params_open" class="tcard__pre">{{ params_text }}</pre>
+    </div>
+
+    <!-- 结果 / 错误：失败时永不折叠；null 时整块不渲染 -->
+    <div v-if="has_result" class="tcard__section" :class="{ 'tcard__section--error': is_failed }">
+      <div class="tcard__label" :class="{ 'is-error': is_failed }">{{ result_label }}</div>
+      <pre class="tcard__pre tcard__pre--result" :class="{ 'is-error': is_failed }">{{ result_text }}</pre>
+      <button
+        v-if="result_truncated"
+        type="button"
+        class="tcard__more"
+        @click="result_open = !result_open"
+      >
+        {{ result_open ? '收起' : '展开全部' }}
+      </button>
+    </div>
+
+    <!-- 执行中且尚无结果：只留一个真实的状态说明，不填占位假文本 -->
+    <p v-else-if="is_active" class="tcard__pending">
+      工具执行中：参数与结果会在任务详情刷新后显示。
+    </p>
+  </article>
 </template>
 
 <style scoped>
-.tool {
+/*
+ * L3 卡：一张独立的工具调用记录。
+ * 头部一行（状态点 + 工具名 + 步序 + 状态 + 耗时），下面是描述 / 标签 / 进度 / 参数 / 结果。
+ * 几何用 01 的令牌（radius-lg 12px / border / surface），颜色带兜底。
+ */
+.tcard {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface, #262626);
   overflow: hidden;
 }
-.tool__head {
+
+.tcard__head {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border-bottom: 1px solid var(--border);
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
 }
-.tool__name {
-  color: var(--accent-text);
-  font-size: var(--fs-xs);
-  flex-shrink: 0;
+
+.tcard__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
 }
-.tool__target {
-  flex: 1;
-  font-size: var(--fs-sm);
-  color: var(--text-2);
+.tcard__dot--pulse {
+  animation: tcard-pulse 1.4s ease-in-out infinite;
+}
+@keyframes tcard-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+
+.tcard__tool {
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text, #ececec);
 }
-.tool__right {
+
+.tcard__step {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.tcard__status {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.tcard.is-failed .tcard__status {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  color: var(--st-error, #ff5a47);
+}
+
+.tcard__dur {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
+.tcard__desc {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+
+.tcard__tags {
   display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 10px;
 }
-.tool__elapsed {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+.tcard__tag {
+  padding: 1px 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
 }
-.tool__body {
-  padding: var(--sp-3) var(--sp-3);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-loose);
-}
-.tool__line {
-  color: var(--text-3);
-}
-.tool__bar {
-  height: 4px;
-  border-radius: var(--radius-xs);
-  background: var(--border);
-  margin-top: var(--sp-2);
+
+.tcard__bar {
+  height: 3px;
+  margin: 0 12px 10px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, #303030);
   overflow: hidden;
 }
-.tool__bar i {
+.tcard__bar i {
   display: block;
   height: 100%;
-  background: var(--accent);
-  border-radius: var(--radius-xs);
+  border-radius: inherit;
+  background: var(--accent, #ececec);
+  transition: width 200ms ease;
+}
+
+.tcard__section {
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.tcard__section--error {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.1));
+}
+
+.tcard__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+}
+.tcard__toggle:hover {
+  color: var(--text, #ececec);
+}
+.tcard__chevron {
+  transition: transform 160ms ease;
+}
+.tcard__chevron.is-open {
+  transform: rotate(90deg);
+}
+.tcard__hint {
+  color: var(--text-3, #9b9b9b);
+  font-weight: 400;
+}
+
+.tcard__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3, #9b9b9b);
+}
+.tcard__label.is-error {
+  color: var(--st-error, #ff5a47);
+}
+
+.tcard__pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface-2, #2b2b2b);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2, #b4b4b4);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.tcard__pre--result {
+  max-height: 160px;
+}
+.tcard__pre.is-error {
+  color: var(--st-error, #ff5a47);
+  background: var(--surface, #262626);
+}
+
+.tcard__more {
+  margin-top: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent-text, #ececec);
+  cursor: pointer;
+}
+
+.tcard__pending {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tcard__dot--pulse,
+  .tcard__bar i,
+  .tcard__chevron {
+    animation: none;
+    transition: none;
+  }
 }
 </style>

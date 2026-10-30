@@ -48,9 +48,14 @@ plan 模式确认机制（P2/T21 起改为 LangGraph ``interrupt``）
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import sqlite3
+import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, TypedDict
 
 from app.core.config import settings
@@ -97,6 +102,7 @@ class TaskRunContext:
     workspace_path: str
     input_text: str
     agent_config: AgentConfig
+    token_budget: Optional[int] = None
     cancelled: bool = False
     waiting_confirmation: bool = False
     confirmed_plan_steps: list[dict[str, Any]] = field(default_factory=list)
@@ -110,6 +116,15 @@ class TaskRunContext:
 #: P2（M1-E）：多 Agent 运行中任务的**多进程可见性**改由 ``state.RunningTaskRegistry``
 #: 承载（默认内存、可选 Redis 镜像）；本表保留以兼容既有单 Agent 语义。
 _running_tasks: dict[int, TaskRunContext] = {}
+
+#: 需要用户事前许可的工具：能在真机执行任意命令，没有确认等于把 rm -rf 交给模型。
+_HIGH_RISK_TOOLS: set[str] = {"shell_exec", "code_exec"}
+
+#: 等待中的许可请求：``(task_id, request_id) -> Future[decision]``。
+_pending_permissions: dict[tuple[int, str], asyncio.Future] = {}
+
+#: 任务级"本任务内允许此类操作"的授权集合：``task_id -> {tool}``。
+_task_permission_grants: dict[int, set[str]] = {}
 
 #: 运行中**任务图协程句柄**：``task_id -> asyncio.Task``（P2/T21）。
 #: 用途：``stop_task`` / ``stop_agent`` 调 ``Task.cancel()`` **真正中断图执行**
@@ -156,6 +171,15 @@ class TaskGraphState(TypedDict, total=False):
     #: 整条回调 Java 落 ``conversation_logs``，混入历史轮次会导致重复落库。
     short_term_context: list[dict[str, str]]
     final_output: str
+    #: token 预算（None = 不限制）。达 80% 提示一次，达 100% 停止执行。
+    token_budget: Optional[int]
+    #: 本任务已累计 token（每次 LLM 调用后累加）
+    tokens_used: int
+    budget_warned: bool
+    budget_exceeded: bool
+    #: 本次任务的真实工具轨迹（工具名/入参/结果/耗时），工作简报的证据链只从这里取。
+    #: 必须声明在 TypedDict 里 —— 未声明的键会被 LangGraph 丢弃，报告就只剩摘要。
+    tool_trace: list[dict[str, Any]]
     error: Optional[str]
     # ---- M1-E（多 Agent）扩展字段：均为可选，不改变既有单 Agent 链路语义 ----
     parent_task_id: Optional[int]
@@ -258,7 +282,11 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
 
     # P1 简化：用 LLM 生成步骤列表（若 LLM 调用失败，降级为单步 goal）
     plan_steps = await _generate_plan_steps(
-        agent_config, input_text, state.get("workspace_path") or ""
+        agent_config,
+        input_text,
+        state.get("workspace_path") or "",
+        task_id=task_id,
+        user_id=state.get("user_id"),
     )
 
     # 落库：计划只在 WS 事件里出现一次，刷新页面就没了
@@ -338,7 +366,9 @@ def _is_confirmation(decision: Any) -> bool:
 SHORT_TERM_CONTEXT_MESSAGES = 12
 
 
-async def _load_short_term_context(user_id: int, agent_id: int) -> list[dict[str, str]]:
+async def _load_short_term_context(
+    user_id: int, agent_id: int, workspace_path: Optional[str] = None
+) -> list[dict[str, str]]:
     """读取**私有短期记忆**（``session:agent:{user_id}:{agent_id}``，D43）供 LLM 使用。
 
     fail-soft：Redis 不可用/解析异常时返回空列表，**绝不**因此阻塞任务（与 M1-B 同类兜底原则）。
@@ -348,7 +378,10 @@ async def _load_short_term_context(user_id: int, agent_id: int) -> list[dict[str
         from app.core.state import list_short_term_memories  # noqa: WPS433
 
         items = await list_short_term_memories(
-            user_id=user_id, agent_id=agent_id, limit=SHORT_TERM_CONTEXT_MESSAGES
+            user_id=user_id,
+            agent_id=agent_id,
+            workspace_path=workspace_path,
+            limit=SHORT_TERM_CONTEXT_MESSAGES,
         )
     except Exception as exc:  # noqa: BLE001 - 记忆不可用不影响主链路
         logger.warning("读取私有短期记忆失败，降级为空上下文：%s", type(exc).__name__)
@@ -369,6 +402,7 @@ async def _remember_turn(
     agent_id: int,
     input_text: str,
     output_text: str,
+    workspace_path: Optional[str] = None,
 ) -> None:
     """把本轮 user / assistant 写入**私有短期记忆**（D43，TTL 30 分钟）。
 
@@ -379,14 +413,40 @@ async def _remember_turn(
 
         if input_text:
             await append_short_term_memory(
-                user_id=user_id, agent_id=agent_id, role="user", content=input_text
+                user_id=user_id,
+                agent_id=agent_id,
+                workspace_path=workspace_path,
+                role="user",
+                content=input_text,
             )
         if output_text:
             await append_short_term_memory(
-                user_id=user_id, agent_id=agent_id, role="assistant", content=output_text
+                user_id=user_id,
+                agent_id=agent_id,
+                workspace_path=workspace_path,
+                role="assistant",
+                content=output_text,
             )
     except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞
         logger.warning("写入私有短期记忆失败（不阻塞）：%s", type(exc).__name__)
+
+
+async def _remember_result_summary(*, user_id: int, summary: str) -> None:
+    """把任务**结论摘要**写入**共享短期记忆**（第 2 象限 / T30，TTL 30 分钟）。
+
+    跨 Agent 共享：换一个 Agent 接着干活时还能看到上一个任务得出的结论。
+    只写结论，不写对话流水（流水属私有短期，见 ``_remember_turn``）。
+    fail-soft：任何异常只记日志，**不影响任务最终状态**。
+    """
+    try:
+        from app.core.state import append_global_short_term_memory  # noqa: WPS433
+
+        text = (summary or "").strip()[:500]
+        if not text:
+            return
+        await append_global_short_term_memory(user_id, text, "auto_summary")
+    except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞
+        logger.warning("写入共享短期记忆失败（不阻塞）：%s", type(exc).__name__)
 
 
 async def _extract_long_term_memories(
@@ -397,7 +457,12 @@ async def _extract_long_term_memories(
     output_text: str,
     workspace_id: Optional[int] = None,
 ) -> list[int]:
-    """把本轮对话交给 LLM 抽取**私有长期记忆**并直连写入 ``agent_memories``（D33 / T24 动作③）。
+    """把本轮对话交给 LLM **一次**抽取两类长期记忆（D33 / T24 动作③）。
+
+    - 私有：直连写入 ``agent_memories``（本函数返回其 id 列表）；
+    - 共享：同一次抽取的 ``shared`` 段经 ``POST /api/v1/callback/memories``
+      由 Java 落库 ``global_memories`` 并由 Python 补建向量索引
+      （Python 不直连该表，架构决策记录 §5 铁律 1）。
 
     仅在 ``settings.memory_extraction_enabled`` 为真时执行；默认关闭，避免
     每轮额外一次 LLM 调用造成成本超预期（T24 上报条件之一）。
@@ -425,10 +490,12 @@ async def _extract_long_term_memories(
             workspace_id=workspace_id,
         )
         if ids:
-            logger.info("私有长期记忆提取落库：agent_id=%s 新增 %s 条", agent_id, len(ids))
+            logger.info(
+                "长期记忆提取落库（私有）：agent_id=%s 新增 %s 条", agent_id, len(ids)
+            )
         return ids
     except Exception as exc:  # noqa: BLE001 - 提取失败不阻塞任务
-        logger.warning("私有长期记忆提取失败（不阻塞）：%s", type(exc).__name__)
+        logger.warning("长期记忆提取失败（不阻塞）：%s", type(exc).__name__)
         return []
 
 
@@ -467,6 +534,13 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         *state.get("short_term_context", []),
         *conversation_history,
     ]
+    tool_trace: list[dict[str, Any]] = []
+    budget_state: dict[str, Any] = {
+        "limit": state.get("token_budget"),
+        "used": int(state.get("tokens_used") or 0),
+        "warned": bool(state.get("budget_warned")),
+        "exceeded": False,
+    }
     assistant_content = await _call_llm_for_reply(
         agent_config,
         llm_history,
@@ -475,6 +549,8 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         task_id=task_id,
         state=state,
         plan_steps=list(state.get("plan_steps") or []),
+        trace=tool_trace,
+        budget=budget_state,
     )
 
     # 推送 assistant 消息
@@ -482,7 +558,14 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
 
     conversation_history.append({"role": "assistant", "content": assistant_content})
 
-    return {"conversation_history": conversation_history, "final_output": assistant_content}
+    return {
+        "conversation_history": conversation_history,
+        "final_output": assistant_content,
+        "tool_trace": tool_trace,
+        "tokens_used": int(budget_state["used"]),
+        "budget_warned": bool(budget_state["warned"]),
+        "budget_exceeded": bool(budget_state["exceeded"]),
+    }
 
 
 async def persist_node(state: TaskGraphState) -> dict[str, Any]:
@@ -496,6 +579,11 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
     conversation_history: list[dict[str, str]] = list(state.get("conversation_history", []))
 
     logger.info("节点 persist：task_id=%s 回调 Java 落库", task_id)
+
+    # 提前算好收尾结论（try 内还要用于回调，try 外还要写给共享短期记忆）
+    budget_exceeded = bool(state.get("budget_exceeded"))
+    final_status = "error" if budget_exceeded else "done"
+    summary = (state.get("final_output", "") or "").strip()
 
     try:
         from app.services.java_callback import get_java_callback_client
@@ -525,14 +613,43 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
         # planning/executing/waiting_input/done/error/retrying/cancelled），完成态取 "done"。
         # 调用采用【关键字参数，参数名与 T7 强类型化的模型字段同名】——T7 会把本方法的
         # 入参由 dict 改为强类型模型（见 P1-Wave2任务提示词.md 附录 B #2 的交叉点约定）。
+        #
+        # 预算用尽 → error，不是 waiting_input。区别在于「有没有人可以被等」：
+        # waiting_input 的语义是图挂起了、运行上下文还在（plan 模式的 interrupt），
+        # 用户回一句话就能续跑；而预算这条路是图已经跑完、_run_task_graph 的 finally
+        # 会释放 ctx（只有 ctx.waiting_confirmation 为真才保留），submit_user_input
+        # 查 _running_tasks 必然查不到而返回 404 —— 前端会出现一个永远点不通的输入框。
+        # 因此判 error（可调高预算后重试，retry 只接受 error），budget_exceeded 照旧上报，
+        # 前端靠这个标记区分「预算叫停」与真正的失败文案。
+        if budget_exceeded and not summary:
+            # 预算护栏是在 LLM 循环里直接 break 的，可能一个字都没产出（见
+            # _call_llm_for_reply 的 final_text）。摘要留空在列表里就是一片空白，
+            # 用真实读数补一句中止原因，不推断结果。
+            summary = (
+                f"token 预算已用尽（已用 {int(state.get('tokens_used') or 0)} / "
+                f"上限 {state.get('token_budget')}），任务中止"
+            )
         try:
             await client.report_task_status(
                 task_id,
-                status="done",
-                result_summary=(state.get("final_output", "") or "")[:200],
+                status=final_status,
+                result_summary=summary[:200],
+                budget_exceeded=budget_exceeded,
             )
         except ApiError as exc:
             logger.warning("回调 task_status 失败（task_id=%s code=%s）", task_id, exc.code)
+
+        # 结构化工作简报（work_reports）：此前表与接口都在，但从未有人写入。
+        # 只在 done 时发；报告内容全部来自真实工具轨迹，不推断。
+        try:
+            await client.report_work_report(
+                _build_work_report(
+                    state,
+                    status="partial" if state.get("budget_exceeded") else "done",
+                )
+            )
+        except ApiError as exc:
+            logger.warning("回调 work_report 失败（task_id=%s code=%s）", task_id, exc.code)
     except Exception:  # noqa: BLE001 - 落库失败不阻塞主流程，仅记录
         logger.exception("persist 节点异常（task_id=%s）", task_id)
 
@@ -543,6 +660,8 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
         agent_id=agent_config.id,
         input_text=state.get("input_text", "") or "",
         output_text=state.get("final_output", "") or "",
+        # 记忆按工作区分桶：换目录后再问文件，不该读到上一个目录的答案
+        workspace_path=state.get("workspace_path") or agent_config.workspace_path,
     )
 
     # 私有长期记忆（D33 / T24 动作③）：LLM 抽取 → 直连写 agent_memories。
@@ -554,6 +673,11 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
         output_text=state.get("final_output", "") or "",
         workspace_id=agent_config.workspace_id,
     )
+
+    # 共享短期记忆（第 2 象限 / T30）：任务**成功收尾**时写一条结论摘要
+    # （``source=auto_summary``）。只加这一次写入，不改任务状态机、事件序列与 WS 事件。
+    if final_status == "done":
+        await _remember_result_summary(user_id=user_id, summary=summary)
 
     return {}
 
@@ -610,7 +734,7 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def build_worker_graph(*, thread_namespace: str = "task") -> Any:
+def build_worker_graph(*, thread_namespace: str = "task", checkpointer: Any = None) -> Any:
     """构建**单 Agent 任务图**（M1-E：本图即「worker 子图」，按参数化复用）。
 
     该图是既有单 Agent 图的**唯一实现**：``build_task_graph()``（单 Agent 链路）
@@ -620,6 +744,8 @@ def build_worker_graph(*, thread_namespace: str = "task") -> Any:
     Args:
         thread_namespace: 线程命名空间；worker 传各自 ``worker:{task_id}`` 以隔离
             LangGraph checkpoint（多 worker 并行时互不串状态）。
+        checkpointer: 检查点后端；缺省为进程内 ``MemorySaver``（每次构建都是干净的，
+            测试依赖这一点）。生产链路由 ``_get_task_graph`` 传入落盘的检查点。
 
     节点链：
       - ``fetch_agent_config`` → ``classify_intent`` → conditional
@@ -662,11 +788,15 @@ def build_worker_graph(*, thread_namespace: str = "task") -> Any:
     graph.add_edge("persist", "notify")
     graph.add_edge("notify", END)
 
-    # 短期上下文存于进程内 MemorySaver（P1落地设计 §5.2；进程重启即丢，长期记忆属 P2/P3）。
-    # 导入路径必须是 langgraph.checkpoint.memory（P3 文档写的 langgraph.checkpoint 是错的）。
-    from langgraph.checkpoint.memory import MemorySaver
+    # 缺省内存检查点：进程重启即丢（只影响「一次跑完」的调用方与单测）。
+    # 需要跨重启续跑的场景走 _get_task_graph 注入的落盘检查点。
+    if checkpointer is None:
+        # 导入路径必须是 langgraph.checkpoint.memory（P3 文档写的 langgraph.checkpoint 是错的）。
+        from langgraph.checkpoint.memory import MemorySaver
 
-    compiled = graph.compile(checkpointer=MemorySaver())
+        checkpointer = MemorySaver()
+
+    compiled = graph.compile(checkpointer=checkpointer)
     # 命名空间仅用于可观测性/调试（checkpoint 隔离另有 thread_id，见 _worker_thread_id）。
     compiled.name = thread_namespace  # type: ignore[attr-defined]
     return compiled
@@ -689,23 +819,96 @@ def build_task_graph() -> Any:
 #: 命中 interrupt** —— 表现为「确认后毫无进展」。故 task 链路必须复用同一实例。
 _task_graph_singleton: Any = None
 
+#: 落盘检查点单例（2026-10-28）。
+#:
+#: 之前生产链路也用 ``MemorySaver``：plan 模式 interrupt 之后一旦重启 Python，
+#: checkpoint 与 ``_running_tasks`` 双双为空，用户点「确认」只能拿到 404 ——
+#: 任务永久卡在 waiting_input。改为 sqlite 落盘后，按 ``thread_id`` 就能重放。
+_checkpointer_singleton: Any = None
+
+
+def _checkpoint_db_path() -> Path:
+    """检查点数据库路径（默认 ``ai-python/data/checkpoints.sqlite``，可用环境变量覆盖）。"""
+    raw = os.getenv("VERBOT_CHECKPOINT_DB")
+    if raw:
+        return Path(raw)
+    return Path(__file__).resolve().parents[2] / "data" / "checkpoints.sqlite"
+
+
+def _get_durable_checkpointer() -> Any:
+    """取落盘检查点后端（懒加载单例）。
+
+    为什么不用官方 ``SqliteSaver`` 直接编译：它**不支持异步**（``graph.ainvoke`` 会走
+    ``aget_tuple`` → ``NotImplementedError``，实测），而官方 ``AsyncSqliteSaver`` 需要
+    ``await aiosqlite.connect(...)``，会让 ``_get_task_graph()`` 从同步变异步 ——
+    既有测试（``test_get_task_graph_is_singleton`` 等）直接同步调用它。
+
+    折中：用同步 ``sqlite3`` 连接 + 子类把异步接口丢进线程池（``asyncio.to_thread``）。
+    sqlite 自身串行化，单进程足够；图是单例，天然只有一个消费者。
+    """
+    global _checkpointer_singleton
+    if _checkpointer_singleton is None:
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        class _ThreadedSqliteSaver(SqliteSaver):
+            """同步 SqliteSaver 的异步外壳（见 _get_durable_checkpointer 注释）。"""
+
+            async def aget_tuple(self, config: Any) -> Any:
+                return await asyncio.to_thread(self.get_tuple, config)
+
+            async def alist(self, config: Any, **kwargs: Any) -> Any:
+                rows = await asyncio.to_thread(
+                    lambda: list(self.list(config, **kwargs))
+                )
+                for row in rows:
+                    yield row
+
+            async def aput(self, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
+                return await asyncio.to_thread(self.put, config, checkpoint, metadata, new_versions)
+
+            async def aput_writes(
+                self, config: Any, writes: Any, task_id: str, task_path: str = ""
+            ) -> None:
+                await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
+
+            async def adelete_thread(self, thread_id: str) -> None:
+                await asyncio.to_thread(self.delete_thread, thread_id)
+
+        path = _checkpoint_db_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), check_same_thread=False)
+        _checkpointer_singleton = _ThreadedSqliteSaver(conn)
+        logger.info("检查点已落盘：%s（Python 重启后可续跑 plan 任务）", path)
+    return _checkpointer_singleton
+
 
 def _get_task_graph() -> Any:
     """取单 Agent 任务链路的**共享**编译图（懒加载单例，供 ``interrupt`` 续跑复用）。
 
     与 ``build_task_graph()`` 的区别：后者每次返回**全新**图（既有测试依赖该契约），
     仅适合「一次跑完」的场景；需要 ``interrupt`` 暂停-续跑时必须用本函数。
+
+    本函数额外挂**落盘**检查点：共享单例只解决「同一进程内换图」的问题，
+    跨进程重启要靠 sqlite 里的 checkpoint 才能按 ``thread_id`` 重放。
     """
     global _task_graph_singleton
     if _task_graph_singleton is None:
-        _task_graph_singleton = build_task_graph()
+        _task_graph_singleton = build_worker_graph(
+            thread_namespace="task", checkpointer=_get_durable_checkpointer()
+        )
     return _task_graph_singleton
 
 
 def _reset_task_graph() -> None:
-    """丢弃共享图单例（测试用；亦可在需要清空全部 checkpoint 时调用）。"""
-    global _task_graph_singleton
+    """丢弃共享图单例并关闭检查点连接（测试用；亦可在需要清空全部 checkpoint 时调用）。"""
+    global _task_graph_singleton, _checkpointer_singleton
     _task_graph_singleton = None
+    if _checkpointer_singleton is not None:
+        try:
+            _checkpointer_singleton.conn.close()
+        except Exception:  # noqa: BLE001 - 关闭失败不影响重置
+            logger.debug("关闭检查点连接失败", exc_info=True)
+        _checkpointer_singleton = None
 
 
 def _worker_thread_id(user_id: int, agent_id: int, task_id: Optional[int] = None) -> str:
@@ -770,8 +973,11 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         workspace_path=payload.workspace_path,
         input_text=payload.input_text,
         agent_config=payload.agent_config,
+        token_budget=getattr(payload, "token_budget", None),
     )
     _running_tasks[task_id] = ctx
+    # 重启救援：把最小上下文留在 Redis，配合落盘 checkpoint 才能续跑（见 submit_user_input）
+    await _remember_ctx_breadcrumb(ctx)
 
     # M1-H 阻塞 C 修复：任务下发时据 agent_config.workspace_id 填充工作区注册表，
     # 使通信中心第 0 步隔离判定在真实运行期生效（Agent 启动接口亦可登记，双保险）。
@@ -796,6 +1002,9 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
     可在同一 ``thread_id`` 上被 ``Command(resume=...)`` 续跑；并支持被 ``stop_task``
     **真正中断**（``asyncio.Task.cancel()`` → 本协程抛 ``CancelledError``）。
     """
+    # 每次执行重新收集授权：任务级"允许此类"不跨任务继承
+    _task_permission_grants.pop(ctx.task_id, None)
+
     initial_state: TaskGraphState = {
         "task_id": ctx.task_id,
         "agent_id": ctx.agent_id,
@@ -806,8 +1015,14 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "workspace_path": ctx.workspace_path,
         "conversation_history": [],
         # 私有短期记忆（D43）：会话内跨任务的上下文；读取失败降级为空列表
-        "short_term_context": await _load_short_term_context(ctx.user_id, ctx.agent_id),
+        "short_term_context": await _load_short_term_context(
+            ctx.user_id, ctx.agent_id, ctx.workspace_path or ctx.agent_config.workspace_path
+        ),
         "final_output": "",
+        "token_budget": ctx.token_budget,
+        "tokens_used": 0,
+        "budget_warned": False,
+        "budget_exceeded": False,
         "error": None,
     }
 
@@ -1073,6 +1288,14 @@ async def submit_user_input(
     """
     ctx = _running_tasks.get(task_id)
     if ctx is None:
+        # 进程重启过：内存 ctx 没了，但 checkpoint 已落盘、面包屑还在 Redis，
+        # 按面包屑重建 ctx 后照常续跑（thread_id 由 user_id + agent_id 拼出）。
+        ctx = await _restore_ctx_breadcrumb(task_id)
+        if ctx is not None:
+            ctx.waiting_confirmation = True
+            _running_tasks[task_id] = ctx
+            logger.info("从面包屑恢复任务上下文（进程重启后续跑）：task_id=%s", task_id)
+    if ctx is None:
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
 
     if not ctx.waiting_confirmation:
@@ -1097,6 +1320,69 @@ async def submit_user_input(
     _task_handles[task_id] = handle
 
     return {"task_id": task_id, "status": "confirmed", "next": "execute"}
+
+
+#: 任务上下文面包屑：``task_id -> user_id/agent_id/workspace``（Redis，7 天）。
+#: 进程重启后 ``_running_tasks`` 为空，没有它就拼不出 ``thread_id``，
+#: 落盘 checkpoint 再全也续不上。
+_CTX_BREADCRUMB_KEY = "orchestrator:ctx:{task_id}"
+_CTX_BREADCRUMB_TTL = 7 * 24 * 3600
+
+
+async def _remember_ctx_breadcrumb(ctx: TaskRunContext) -> None:
+    """任务启动时留一份最小上下文（失败不影响主流程）。
+
+    ``get_redis()`` 是 asyncio 客户端：这里必须 await，否则协程不执行、静默丢数据
+    （第一版就是这么写的，重启后 key 为空、照样 404）。
+    """
+    try:
+        from app.core.state import get_redis
+
+        payload = json.dumps(
+            {
+                "user_id": ctx.user_id,
+                "agent_id": ctx.agent_id,
+                "workspace_path": ctx.workspace_path,
+                "input_text": ctx.input_text,
+                "command_mode": ctx.command_mode,
+                "token_budget": ctx.token_budget,
+            },
+            ensure_ascii=False,
+        )
+        await get_redis().setex(
+            _CTX_BREADCRUMB_KEY.format(task_id=ctx.task_id), _CTX_BREADCRUMB_TTL, payload
+        )
+    except Exception:  # noqa: BLE001 - 面包屑只是重启后的救援信息
+        logger.debug("写任务上下文面包屑失败：task_id=%s", ctx.task_id, exc_info=True)
+
+
+async def _restore_ctx_breadcrumb(task_id: int) -> Optional[TaskRunContext]:
+    """按面包屑重建运行上下文；没有面包屑返回 None（调用方照旧报 404）。"""
+    try:
+        from app.core.state import get_redis
+
+        raw = await get_redis().get(_CTX_BREADCRUMB_KEY.format(task_id=task_id))
+        if not raw:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        data = json.loads(raw)
+        agent_id = int(data["agent_id"])
+        return TaskRunContext(
+            task_id=task_id,
+            agent_id=agent_id,
+            user_id=int(data["user_id"]),
+            command_mode=data.get("command_mode") or "plan",
+            workspace_path=data.get("workspace_path") or "",
+            input_text=data.get("input_text") or "",
+            # 图状态由 checkpoint 提供，这里的 agent_config 只用于状态回调/报错，
+            # 不需要也不应该重新查库（重启后 agent 可能已被改过）。
+            agent_config=AgentConfig(id=agent_id, name="restored", system_prompt=""),
+            token_budget=data.get("token_budget"),
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("读任务上下文面包屑失败：task_id=%s", task_id, exc_info=True)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1152,6 +1438,85 @@ async def _emit_conversation_message(
         metadata=metadata,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
+
+
+async def _emit_tool_permission_request(
+    state: TaskGraphState,
+    *,
+    request_id: str,
+    tool: str,
+    args: dict[str, Any],
+    workspace_path: str,
+    expires_in: int,
+) -> None:
+    """推送 ``tool_permission_request`` 事件（操作许可）。"""
+    from app.routers.ws import get_connection_manager
+    from app.schemas.ws_events import build_tool_permission_request
+
+    event = build_tool_permission_request(
+        request_id=request_id,
+        task_id=int(state["task_id"]),
+        agent_id=int(state["agent_id"]),
+        tool=tool,
+        args=args,
+        workspace_path=workspace_path or "",
+        risk="exec",
+        expires_in=expires_in,
+        reason=f"{tool} 可在本机执行任意命令，执行前需要你确认",
+    )
+    await get_connection_manager().send_to_user(state["user_id"], event)
+
+
+async def _request_tool_permission(
+    *,
+    state: Optional[TaskGraphState],
+    task_id: Optional[int],
+    tool: str,
+    args: dict[str, Any],
+    workspace_path: str,
+) -> str:
+    """挂起等待用户对高风险工具的决定。
+
+    返回 ``allow_once`` / ``allow_task`` / ``deny``。
+    **超时按拒绝处理** —— 无人值守时默认"不做"才是安全的，
+    默认放行等于护栏失效。
+    """
+    if not task_id or state is None:
+        # 无任务上下文（单元测试/内部调用）不阻塞
+        return "allow_once"
+
+    request_id = uuid.uuid4().hex[:12]
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future = loop.create_future()
+    _pending_permissions[(int(task_id), request_id)] = future
+    timeout = int(getattr(settings, "tool_permission_timeout_seconds", 120) or 120)
+
+    try:
+        await _emit_tool_permission_request(
+            state,
+            request_id=request_id,
+            tool=tool,
+            args=args,
+            workspace_path=workspace_path,
+            expires_in=timeout,
+        )
+        logger.info("等待用户许可：task_id=%s tool=%s request_id=%s", task_id, tool, request_id)
+        return await asyncio.wait_for(future, timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning("操作许可超时，按拒绝处理：task_id=%s tool=%s", task_id, tool)
+        return "deny"
+    finally:
+        _pending_permissions.pop((int(task_id), request_id), None)
+
+
+def resolve_tool_permission(*, task_id: int, request_id: str, decision: str) -> bool:
+    """把用户决定交给等待中的工具调用；找不到/已结束时返回 False。"""
+    normalized = decision if decision in ("allow_once", "allow_task", "deny") else "deny"
+    future = _pending_permissions.get((int(task_id), request_id))
+    if future is None or future.done():
+        return False
+    future.set_result(normalized)
+    return True
 
 
 async def _emit_plan_review(
@@ -1333,6 +1698,8 @@ async def _generate_plan_steps(
     agent_config: AgentConfig,
     input_text: str,
     workspace_path: str = "",
+    task_id: Optional[int] = None,
+    user_id: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     """用 LLM 生成执行计划步骤列表。
 
@@ -1384,7 +1751,17 @@ async def _generate_plan_steps(
     last_error: Optional[Exception] = None
     for attempt, messages in enumerate(attempts, 1):
         try:
+            plan_started = time.perf_counter()
             result = await model.ainvoke(messages)
+            # 规划本身也是一次计费调用，同样计入用量（否则看板只看到执行、看不到计划）
+            await _report_llm_usage_from_message(
+                result,
+                fallback_model=agent_config.model_name,
+                task_id=task_id,
+                agent_id=agent_config.id,
+                user_id=user_id,
+                duration_ms=int((time.perf_counter() - plan_started) * 1000),
+            )
             content = result.content if hasattr(result, "content") else str(result)
             if not isinstance(content, str):
                 # 部分模型把内容拆成 [{type:text,text:...}] 片段
@@ -1415,6 +1792,8 @@ async def _call_llm_for_reply(
     task_id: Optional[int] = None,
     state: Optional[TaskGraphState] = None,
     plan_steps: Optional[list[dict[str, Any]]] = None,
+    trace: Optional[list[dict[str, Any]]] = None,
+    budget: Optional[dict[str, Any]] = None,
 ) -> str:
     """调 LLM 生成最终回复：**ReAct 工具循环**（P1 落地设计 §5.2 / §5.3）。
 
@@ -1434,6 +1813,7 @@ async def _call_llm_for_reply(
     """
     from app.core.llm import build_chat_model
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+    from app.safety.sandbox_guard import PathNotAllowedError
     from app.tools.registry import get_tool_registry
 
     registry = get_tool_registry()
@@ -1456,6 +1836,13 @@ async def _call_llm_for_reply(
             f"你已被授权访问以下工作目录，所有文件操作（读取、写入、搜索）"
             f"都应在此目录下进行，无需再询问用户路径：\n"
             f"{workspace_path}"
+        )
+        # 反"凭记忆作答"：历史对话里的文件信息属于当时的工作区，
+        # 用户问"这里有什么"时，必须重新看，而不是复述上一轮。
+        system_parts.append(
+            "\n\n【工作区纪律】\n"
+            "涉及文件的具体事实（有哪些文件、文件类型、文件内容）必须先用工具读取"
+            "当前工作区再回答；不要依据历史对话或记忆里的文件信息作答。"
         )
     if plan_steps:
         # 已确认的计划注入执行提示词：让 ReAct 循环按计划走，而不是重新自由发挥。
@@ -1490,8 +1877,45 @@ async def _call_llm_for_reply(
     step_order = 0
 
     for _turn in range(max_turns):
+        turn_started = time.perf_counter()
         ai = await bound_model.ainvoke(messages)
+        # 每次调用都记一条用量：成本看板的数据源，缺 usage 时如实标 is_estimated
+        reported = await _report_llm_usage_from_message(
+            ai,
+            fallback_model=agent_config.model_name,
+            task_id=task_id,
+            agent_id=agent_id,
+            user_id=(state or {}).get("user_id"),
+            duration_ms=int((time.perf_counter() - turn_started) * 1000),
+        )
         messages.append(ai)
+
+        # ---- 预算护栏 ----
+        # 先累加再判：宁可多花一次调用的钱，也不要在超限后继续跑下一轮。
+        if budget is not None and reported:
+            budget["used"] = int(budget.get("used") or 0) + sum(int(x or 0) for x in reported)
+            limit = budget.get("limit")
+            if limit and int(limit) > 0:
+                used = int(budget["used"])
+                if not budget.get("warned") and used >= int(limit) * 0.8:
+                    budget["warned"] = True
+                    if state is not None:
+                        await _emit_task_progress(
+                            state,
+                            step_order=max(1, step_order),
+                            total_steps=max(max_turns, step_order + 1),
+                            progress=min(90, 50 + step_order * 10),
+                            step_description=f"预算已用 {used} / {limit} token",
+                            tool_used="budget",
+                        )
+                if used >= int(limit):
+                    budget["exceeded"] = True
+                    final_text = (
+                        f"⛔ 已达 token 预算上限（{used} / {limit}），已停止执行。"
+                        "可在「个人中心 → 任务预算」调高默认预算后重新发起任务。"
+                    )
+                    messages.append(AIMessage(content=final_text))
+                    break
         tool_calls = list(getattr(ai, "tool_calls", None) or [])
         if not tool_calls:
             final_text = _message_text(getattr(ai, "content", ""))
@@ -1523,15 +1947,131 @@ async def _call_llm_for_reply(
 
             # 只保留工具声明过的参数，防止模型多传字段导致 TypeError
             call_args = {k: v for k, v in dict(raw_args).items() if k in spec.parameters}
-            result = await handler(
-                **call_args,
-                workspace_path=workspace_path or None,
-                agent_id=agent_id,
-            )
+
+            # ---- 操作许可：高风险工具执行前必须经用户点头 ----
+            if name in _HIGH_RISK_TOOLS and settings.tool_permission_enabled:
+                granted = _task_permission_grants.get(int(task_id or -1), set())
+                if name not in granted:
+                    decision = await _request_tool_permission(
+                        state=state,
+                        task_id=task_id,
+                        tool=name,
+                        args=call_args,
+                        workspace_path=workspace_path,
+                    )
+                    if decision == "allow_task":
+                        _task_permission_grants.setdefault(int(task_id or -1), set()).add(name)
+                    elif decision == "deny":
+                        messages.append(
+                            ToolMessage(
+                                content=(
+                                    f"[用户拒绝了 {name} 的执行请求，该操作已跳过。"
+                                    "不要重试同一命令；先用一句话说明你需要它做什么。]"
+                                ),
+                                tool_call_id=call_id,
+                            )
+                        )
+                        if trace is not None:
+                            trace.append({
+                                "tool": name,
+                                "ok": False,
+                                "elapsed_ms": 0,
+                                "args": call_args,
+                                "message": "用户拒绝执行（操作许可）",
+                                "data": None,
+                            })
+                        step_order += 1
+                        if state is not None:
+                            await _emit_task_progress(
+                                state,
+                                step_order=step_order,
+                                total_steps=max(max_turns, step_order),
+                                progress=min(90, 50 + step_order * 10),
+                                step_description=f"{name} 被用户拒绝",
+                                tool_used=name,
+                            )
+                        if task_id is not None:
+                            await _report_task_step(
+                                task_id=task_id,
+                                step_order=step_order,
+                                description=f"{name} 被用户拒绝",
+                                status="skipped",
+                                tool_used=name,
+                                input_params=call_args,
+                                output_result="用户拒绝执行",
+                                duration_ms=0,
+                            )
+                        continue
+
+            try:
+                result = await handler(
+                    **call_args,
+                    workspace_path=workspace_path or None,
+                    agent_id=agent_id,
+                )
+            except PathNotAllowedError:
+                # 模型常写相对路径（"demo-workspace/x.txt"），解析后落在工作区外被拒。
+                # 安全边界不动（仍然拒绝），但把「正确做法」回灌给模型，让它自己纠正 ——
+                # 因为一个路径笔误就整条任务失败，用户拿到的信息量是零。
+                messages.append(
+                    ToolMessage(
+                        content=(
+                            f"[路径被拒绝：{call_args.get('path') or call_args.get('file_path') or ''}。"
+                            f"请改用工作区内的**绝对路径**，工作区根目录是：{workspace_path or '（未设置）'}]"
+                        ),
+                        tool_call_id=call_id,
+                    )
+                )
+                if trace is not None:
+                    trace.append({
+                        "tool": name,
+                        "ok": False,
+                        "elapsed_ms": 0,
+                        "args": call_args,
+                        "message": "路径不在工作区内，已拒绝并回灌提示",
+                        "data": None,
+                    })
+                step_order += 1
+                if state is not None:
+                    await _emit_task_progress(
+                        state,
+                        step_order=step_order,
+                        total_steps=max(max_turns, step_order),
+                        progress=min(90, 50 + step_order * 10),
+                        step_description=f"执行工具 {name}（路径越界被拒）",
+                        tool_used=name,
+                    )
+                if task_id is not None:
+                    await _report_task_step(
+                        task_id=task_id,
+                        step_order=step_order,
+                        description=f"执行工具 {name}（路径越界被拒）",
+                        status="error",
+                        tool_used=name,
+                        input_params=call_args,
+                        output_result="路径不在工作区内",
+                        duration_ms=0,
+                    )
+                continue
             logger.info(
                 "ReAct 执行工具：task_id=%s tool=%s ok=%s elapsed_ms=%s args=%s",
                 task_id, name, result.ok, result.elapsed_ms, call_args,
             )
+
+            # 真实工具轨迹：工作简报的证据链只从这里来，不另行编造
+            if trace is not None:
+                raw_data = result.data if isinstance(result.data, dict) else None
+                slim = None
+                if raw_data is not None:
+                    slim = {k: raw_data.get(k) for k in ("path", "size", "file_name", "count") if k in raw_data}
+                trace.append({
+                    "tool": name,
+                    "ok": bool(result.ok),
+                    "elapsed_ms": result.elapsed_ms,
+                    "args": call_args,
+                    "message": (result.message or "")[:400],
+                    "data": slim,
+                })
 
             # file_write 成功后回调 Java 落 outputs 表（P1落地设计 §4.3；best-effort）。
             # 补齐 file_write → outputs 链路：file_tools 只返回落库所需信息，落库由本层负责。
@@ -1689,6 +2229,110 @@ def _message_text(content: Any) -> str:
                 parts.append(str(item["text"]))
         return "".join(parts)
     return str(content or "")
+
+
+async def _report_llm_usage_from_message(
+    ai: Any,
+    *,
+    fallback_model: Optional[str] = None,
+    task_id: Optional[int] = None,
+    agent_id: Optional[int] = None,
+    user_id: Optional[int] = None,
+    duration_ms: Optional[int] = None,
+) -> None:
+    """把一次 LLM 调用的 token 用量回调给 Java（写 ``llm_usage``）。
+
+    <p><b>为什么必须区分 is_estimated</b>：部分模型/网关不返回 ``usage_metadata``。
+    此时 token 数只能是 ``None``，并标 ``is_estimated=True`` —— 把未知当实测，
+    成本看板会给出一个看起来精确、实际编造的数字。</p>
+
+    <p>best-effort：用量上报失败不影响任务本身。</p>
+    """
+    try:
+        from app.schemas.callback import CallbackUsageRequest
+        from app.services.java_callback import get_java_callback_client
+
+        usage = getattr(ai, "usage_metadata", None) or {}
+        meta = getattr(ai, "response_metadata", None) or {}
+        model_name = str(
+            meta.get("model_name") or meta.get("model") or fallback_model or "unknown"
+        )
+        input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+        output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+        estimated = input_tokens is None or output_tokens is None
+
+        payload = CallbackUsageRequest(
+            # 每次调用天然唯一：不设幂等键，否则同一任务的多次调用会被去重成一条
+            request_id=None,
+            user_id=user_id,
+            agent_id=agent_id,
+            task_id=task_id,
+            model_name=model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            llm_calls=1,
+            success=True,
+            is_estimated=estimated,
+            duration_ms=duration_ms,
+        )
+        await get_java_callback_client().report_usage(payload)
+        return input_tokens, output_tokens
+    except Exception:  # noqa: BLE001 - 用量上报 best-effort
+        logger.debug(
+            "回调 llm_usage 失败（task_id=%s model=%s）", task_id, fallback_model
+        )
+        return None
+
+
+def _build_work_report(state: TaskGraphState, status: str = "done") -> Any:
+    """把一次任务的真实执行轨迹整理成结构化工作简报（``work_reports``）。
+
+    <p><b>只写事实</b>：摘要取最终回复原文，交付物只收 ``file_write`` 成功的那几次，
+    证据逐条来自工具轨迹。``conclusions`` 留空 —— 让模型"总结几条结论"很容易产出
+    听起来对、实际无来源的话；宁可空着，也不给交接的人假依据。</p>
+    """
+    from app.schemas.callback import CallbackReportRequest
+
+    trace: list[dict[str, Any]] = list(state.get("tool_trace") or [])
+    final_output = (state.get("final_output") or "").strip()
+    agent_config = state["agent_config"]
+
+    deliverables: list[dict[str, Any]] = []
+    evidence: list[dict[str, Any]] = []
+    for item in trace[:40]:
+        tool = str(item.get("tool") or "")
+        evidence.append({
+            "tool": tool,
+            "ok": bool(item.get("ok")),
+            "elapsed_ms": item.get("elapsed_ms"),
+            "args": item.get("args") or {},
+            "result": item.get("message") or "",
+        })
+        if tool == "file_write" and item.get("ok"):
+            data = item.get("data") or {}
+            path = str(data.get("path") or "")
+            name = str(data.get("file_name") or path.replace("\\", "/").split("/")[-1] or "")
+            deliverables.append({
+                "type": "file",
+                "name": name,
+                "path": path,
+                "size_bytes": data.get("size"),
+                "source_tool": "file_write",
+            })
+
+    return CallbackReportRequest(
+        # 幂等键按任务固定：同一任务重复回调不会堆出多份简报
+        request_id=f"report-{state['task_id']}",
+        workspace_id=agent_config.workspace_id,
+        agent_id=state["agent_id"],
+        task_id=state["task_id"],
+        status=status,
+        summary=final_output[:1000] or "任务已完成（模型未给出文字摘要）",
+        deliverables=deliverables or None,
+        conclusions=None,
+        evidence=evidence or None,
+        open_issues=None,
+    )
 
 
 async def _report_task_step(

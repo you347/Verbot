@@ -44,10 +44,10 @@ logger = logging.getLogger(__name__)
 APP_VERSION = "0.1.0"
 PROJECT_PHASE = "P0"
 
-#: 默认放行的前端来源（Vue 开发服务器）
+#: 默认放行的前端来源（Vue 开发服务器；2026-10-23 由 5173 迁至 5175）
 DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
+    "http://localhost:5175",
+    "http://127.0.0.1:5175",
 )
 
 

@@ -11,7 +11,7 @@
  *   1. 声明 VoiceAsr/Tts 请求与响应类型；
  *   2. 用【独立的 Python 客户端】直连 FastAPI :8000（JWT、裸响应、不拆 {code,data}）。
  * 阶段说明：
- *   不复用 api/request.ts 的 axios 实例（其 baseURL 绑死 Java:8080 且强制拆包）；
+ *   不复用 api/request.ts 的 axios 实例（其 baseURL 绑死 Java:8082 且强制拆包）；
  *   仅复用其 JWT 读取与 401 清理语义。错误由 Voice.vue 捕获并给出可见提示，不伪造结果。
  */
 import axios, { type AxiosError, type AxiosInstance } from 'axios'
@@ -54,6 +54,19 @@ export interface VoiceTtsResponse {
   audio_format: VoiceAudioFormat
   sample_rate: number
   session_id?: string | null
+}
+
+/**
+ * 全局唤醒指令出参（GET /api/v1/voice/wake/last）。
+ * 契约：200 返回该对象；无数据 / at <= since 时返回 `null`；未带 JWT 返回 401。
+ */
+export interface WakeUtterance {
+  /** 唤醒后被识别出的指令文本 */
+  text: string
+  /** 命中类型（如 wake） */
+  matched: string
+  /** 命中时间，epoch 秒 */
+  at: number
 }
 
 /**
@@ -103,4 +116,20 @@ export async function recognizeSpeech(payload: VoiceAsrRequest): Promise<VoiceAs
 export async function synthesizeSpeech(payload: VoiceTtsRequest): Promise<VoiceTtsResponse> {
   const response = await voiceClient.post<VoiceTtsResponse>('/api/v1/voice/tts', payload)
   return response.data
+}
+
+/**
+ * 拉取唤醒守护进程最近一条指令（页面轮询用）。
+ *
+ * `since` 为 epoch 秒，服务端只在 `at > since` 时返回指令，否则返回 `null`——
+ * 因此调用方用上一次的 `at` 回填即可天然去重。
+ * 走同一个 `voiceClient`，JWT 由请求拦截器统一注入（401 仍由响应拦截器清理 token）。
+ * 轮询场景单独收紧超时：不让一次卡住的请求把后续 2 秒一轮的节奏拖死。
+ */
+export async function fetchWakeUtterance(since?: number): Promise<WakeUtterance | null> {
+  const response = await voiceClient.get<WakeUtterance | null>('/api/v1/voice/wake/last', {
+    params: since === undefined ? {} : { since },
+    timeout: 8000
+  })
+  return response.data ?? null
 }

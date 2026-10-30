@@ -1,12 +1,15 @@
 <script setup lang="ts">
 /**
- * 本文件用途：AI 思考链可视化组件（时间线 + 折叠头 + 实时计数）。
- * 依据：thinking-chain-spec.md §2（头部）/ §3（时间线）/ §5（状态与动画）/ §7.1（折叠）/ §8（颜色）。
- * 参考结构：spec §12.1（ThinkingChain = Header + Timeline[Track + Step[]]）。
- * 说明：纯表现层组件——`steps` 等全部由外部传入（route A：先用样例数据驱动），组件不取数、不造数；
- *      后端补出分层步骤数据后，仅需把真实数据按其 shape 传入即可，组件零改动。
+ * 本文件用途：L2 过程时间轴（宁简勿繁）—— 流式时给阶段标签，完成后收拢为一行。
+ * 依据：thinking-chain-spec.md §2（头部）/ §3（时间线）/ §5（状态）/ §7.1（折叠）。
+ * 形态要求（02 任务书 B3）：
+ *   - 流式时头部显示真实阶段标签（「正在规划」/「正在调用 file_read」），不是空转的「思考中」；
+ *   - 完成后自动收拢为一行「已完成 N 步 · 用时 Xs」，可点开；
+ *   - 失败步骤不允许被折进去：只要存在失败，就保持展开并写明失败数。
+ * 真实性约束：N / 用时 / 阶段全部来自传入的真实步骤与耗时；本组件不取数、不造数。
+ * 计时说明：不做秒表自增（那是用定时器"演"进度）；「用时」只取真实 duration_ms 汇总。
  */
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import ThinkingStepItem from './ThinkingStepItem.vue'
 import type { ThinkingStep } from './thinkingChain.types'
 
@@ -14,96 +17,116 @@ const props = withDefaults(
   defineProps<{
     /** 时间线步骤（分层，顶层为 root steps） */
     steps: ThinkingStep[]
-    /** 是否思考进行中（true 显示 “Thinking Ns” 并每秒计数；false 显示 “Thought for Ns”） */
+    /** 是否思考进行中（true 显示真实阶段标签并展开） */
     is_thinking?: boolean
-    /** 基础耗时（秒） */
+    /** 基础耗时（秒，由真实 duration_ms 汇总） */
     duration?: number
+    /** 任务态阶段标签（如「正在规划」；由父级按真实任务状态传入） */
+    phase_label?: string
   }>(),
-  { is_thinking: false, duration: 0 }
+  { is_thinking: false, duration: 0, phase_label: '' }
 )
 
 /** 折叠/展开（spec §7.1）；支持 v-model:expanded 双向绑定 */
 const expanded = defineModel<boolean>('expanded', { default: true })
 
-/** 用户是否手动点过折叠头（手动后不再自动收起，避免打断阅读） */
+/** 用户是否手动点过折叠头（手动后不再自动切换，避免打断阅读） */
 const user_toggled = ref(false)
 function toggle_expanded(): void {
   user_toggled.value = true
   expanded.value = !expanded.value
 }
 
-/** 时间计数（spec §5.1：每秒更新） */
-const elapsed = ref(props.duration)
-let timer: number | null = null
-
-function stop_timer(): void {
-  if (timer !== null) {
-    window.clearInterval(timer)
-    timer = null
-  }
-}
-
-function start_timer(): void {
-  if (timer !== null) return
-  timer = window.setInterval(() => {
-    elapsed.value += 1
-  }, 1000)
-}
-
-// 外部注入的基础耗时变化时同步（计数进行中不打断）
-watch(
-  () => props.duration,
-  (v) => {
-    if (timer === null) {
-      elapsed.value = v
+/** 展平全部节点（含子步骤），用于计数与找当前步 */
+function flatten(list: ThinkingStep[]): ThinkingStep[] {
+  const out: ThinkingStep[] = []
+  const walk = (nodes: ThinkingStep[]): void => {
+    for (const node of nodes) {
+      out.push(node)
+      if (node.children?.length) walk(node.children)
     }
   }
+  walk(list)
+  return out
+}
+
+const flat = computed(() => flatten(props.steps))
+
+/** 总步数（真实节点数） */
+const total_count = computed(() => flat.value.length)
+
+/** 已完成步数 */
+const done_count = computed(
+  () => flat.value.filter((s) => s.status === 'completed').length
 )
 
-// 思考中 → 从基础耗时起算并每秒计数；完成 → 停止并定格为传入耗时（spec §5.1/§5.2）
-// 同时：进行中自动展开、完成后自动收起（参考 DeepSeek；用户手动操作过则不再自动切换）
+/** 失败步数（失败必须外露） */
+const failed_count = computed(() => flat.value.filter((s) => s.status === 'failed').length)
+
+/** 当前执行中的步骤（真实数据；用于阶段标签） */
+const active_step = computed(() => flat.value.find((s) => s.status === 'active') ?? null)
+
+/**
+ * 头部阶段标签：
+ *   进行中 → 父级给的「正在规划」，否则「正在调用 {tool}」/「正在执行」；
+ *   已完成 → 「已完成 N 步」。
+ */
+const head_label = computed(() => {
+  if (props.is_thinking) {
+    if (props.phase_label) return props.phase_label
+    const active = active_step.value
+    if (active?.tool_name) return `正在调用 ${active.tool_name}`
+    return '正在执行'
+  }
+  if (failed_count.value > 0 && done_count.value === 0) return '执行失败'
+  return `已完成 ${done_count.value} 步`
+})
+
+/** 头部右侧读数：失败数优先外露，其次用时 */
+const head_meta = computed(() => {
+  const parts: string[] = []
+  if (failed_count.value > 0) parts.push(`${failed_count.value} 步失败`)
+  if (props.is_thinking && total_count.value > 0) {
+    parts.push(`${done_count.value}/${total_count.value} 步`)
+  }
+  if (props.duration > 0) parts.push(`用时 ${props.duration}s`)
+  return parts.join(' · ')
+})
+
+/** 失败时不允许自动收起 */
+const has_failure = computed(() => failed_count.value > 0)
+
+// 进行中自动展开；完成后自动收起；存在失败则保持展开（用户手动操作过则不再自动切换）
 watch(
-  () => props.is_thinking,
-  (v) => {
-    if (v) {
-      elapsed.value = props.duration
-      start_timer()
-    } else {
-      stop_timer()
-      elapsed.value = props.duration
-    }
-    if (!user_toggled.value) {
-      expanded.value = v
-    }
+  () => [props.is_thinking, has_failure.value] as const,
+  ([thinking, failure]) => {
+    if (user_toggled.value) return
+    expanded.value = thinking || failure
   },
   { immediate: true }
 )
-
-onBeforeUnmount(stop_timer)
 </script>
 
 <template>
-  <section class="tc" :class="{ 'is-thinking': is_thinking, 'is-expanded': expanded }">
-    <!-- 折叠头：参考 DeepSeek 的紧凑样式（灰色小字 + 箭头，无卡片边框） -->
+  <section class="chain" :class="{ 'is-thinking': is_thinking, 'is-expanded': expanded, 'is-failed': has_failure }">
+    <!-- 折叠头：一行小字 + 箭头，无卡片边框（参考 DeepSeek / clone 的紧凑样式） -->
     <button
       type="button"
-      class="tc__header"
+      class="chain__head"
       :aria-expanded="expanded"
       @click="toggle_expanded"
     >
-      <span class="tc__arrow" :class="{ 'is-collapsed': !expanded }" aria-hidden="true">
-        <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 4.5 6 7.5 9 4.5" />
-        </svg>
-      </span>
-      <span v-if="is_thinking" class="tc__pulse" aria-hidden="true" />
-      <span class="tc__label">{{ is_thinking ? '思考中' : '已深度思考' }}</span>
-      <span class="tc__time">（用时 {{ elapsed }} 秒）</span>
+      <svg class="chain__arrow" :class="{ 'is-collapsed': !expanded }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+      <span v-if="is_thinking" class="chain__pulse" aria-hidden="true" />
+      <span class="chain__label">{{ head_label }}</span>
+      <span v-if="head_meta" class="chain__meta">{{ head_meta }}</span>
     </button>
 
     <!-- 时间线（可折叠） -->
-    <div class="tc__timeline" :class="{ 'is-collapsed': !expanded }">
-      <div class="tc__track">
+    <div class="chain__timeline" :class="{ 'is-collapsed': !expanded }">
+      <div class="chain__track">
         <ThinkingStepItem
           v-for="(s, i) in steps"
           :key="s.id"
@@ -116,117 +139,109 @@ onBeforeUnmount(stop_timer)
 </template>
 
 <style scoped>
-/* 参考 DeepSeek：无白底卡片、不居中、跟随主题变量，作为助手消息上方的紧凑区块 */
-.tc {
-  --tc-node-active: var(--accent);
-  --tc-node-default: var(--text-4);
-  --tc-text-primary: var(--text);
-  --tc-text-secondary: var(--text-2);
-  --tc-text-muted: var(--text-3);
-  --tc-text-link: var(--accent);
-  --tc-border-light: var(--border);
-  --tc-border-medium: var(--border-strong);
-  --tc-node-hollow-border: var(--border-strong);
-  --tc-tag-bg: var(--surface-2);
-  --tc-tag-border: var(--border);
-  --tc-tag-text: var(--text-2);
-  --tc-rail: var(--border-strong);
+.chain {
+  --tc-text-muted: var(--text-3, #9b9b9b);
+  --tc-rail: var(--border, rgba(255, 255, 255, 0.1));
 
   width: 100%;
   box-sizing: border-box;
   padding: 0;
   background: transparent;
-  font-size: var(--fs-sm);
-  line-height: var(--lh-tight);
-  color: var(--tc-text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
   text-align: left;
 }
 
 /* 折叠头：一行灰色小字，hover 才略微加深 */
-.tc__header {
+.chain__head {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
-  margin-left: calc(var(--sp-1) * -1);
+  gap: 6px;
+  padding: 4px 8px 4px 4px;
+  margin-left: -4px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md, 8px);
   background: transparent;
   font: inherit;
-  font-size: var(--fs-sm);
-  color: var(--tc-text-muted);
+  font-size: 14px;
+  color: var(--text-3, #9b9b9b);
   cursor: pointer;
   text-align: left;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
-.tc__header:hover {
-  background: var(--surface-2, rgba(127, 127, 127, 0.1));
-  color: var(--tc-text-secondary);
+.chain__head:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-2, #b4b4b4);
 }
-.tc__arrow {
+.chain__arrow {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: var(--tc-text-muted);
+  flex: none;
+  color: currentColor;
   transition: transform 180ms ease;
 }
-.tc__arrow.is-collapsed {
+.chain__arrow.is-collapsed {
   transform: rotate(-90deg);
 }
-.tc__label {
-  font-size: var(--fs-sm);
+.chain__label {
+  font-size: 14px;
 }
-.tc__time {
-  font-size: var(--fs-xs);
-  color: var(--tc-text-muted);
+.chain__meta {
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
   opacity: 0.9;
 }
+.chain.is-failed .chain__label,
+.chain.is-failed .chain__meta {
+  color: var(--st-error, #ff5a47);
+}
 
-/* 进行中的呼吸点（替代整块卡片的高亮） */
-.tc__pulse {
+/* 进行中的呼吸点 */
+.chain__pulse {
   width: 6px;
   height: 6px;
+  flex: none;
   border-radius: 50%;
-  background: var(--tc-node-active);
-  animation: tc-pulse 1.2s ease-in-out infinite;
+  background: var(--st-running, #2fd08a);
+  animation: chain-pulse 1.2s ease-in-out infinite;
 }
-@keyframes tc-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1); }
+@keyframes chain-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
-/* 时间线折叠：grid-template-rows 0fr↔1fr，不是 max-height 猜一个够大的值。
- * max-height: 1600px 的动画时长是假的 —— 真实内容远短于 1600px 时，
- * 视觉上早就收完了，transition 还在跑；内容超过 1600px 时又收不干净。 */
-.tc__timeline {
+/* 时间线折叠：grid-template-rows 0fr↔1fr，收起高度严格等于内容高度 */
+.chain__timeline {
   display: grid;
   grid-template-rows: 1fr;
   opacity: 1;
   transition:
-    grid-template-rows 260ms var(--ease-over),
-    opacity 180ms var(--ease-out);
-  padding-left: var(--sp-1);
+    grid-template-rows 240ms cubic-bezier(0.1, 0.9, 0.2, 1),
+    opacity 180ms ease;
 }
-.tc__timeline.is-collapsed {
+.chain__timeline.is-collapsed {
   grid-template-rows: 0fr;
   opacity: 0;
 }
-.tc__track {
+.chain__track {
   min-height: 0;
   overflow: hidden;
-  padding: var(--sp-1) 0 2px var(--sp-2);
-  border-left: 1px solid var(--tc-border-light);
-  margin-left: var(--sp-1);
+  padding: 4px 0 2px 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tc__timeline,
-  .tc__arrow {
+  .chain__timeline,
+  .chain__arrow {
     transition: none;
   }
-  .tc__pulse {
+  .chain__pulse {
     animation: none;
     opacity: 1;
   }

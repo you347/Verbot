@@ -21,7 +21,7 @@ services:
       MYSQL_DATABASE: verbot
       TZ: Asia/Shanghai
     ports:
-      - "3306:3306"
+      - "3307:3306"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -44,8 +44,8 @@ services:
     environment:
       TZ: Asia/Shanghai
     ports:
-      - "6379:6379"   # Redis 服务端口
-      - "8001:8001"   # RedisInsight 可视化
+      - "6380:6379"   # Redis 服务端口
+      - "8002:8001"   # RedisInsight 可视化
     volumes:
       - redis-data:/data
     healthcheck:

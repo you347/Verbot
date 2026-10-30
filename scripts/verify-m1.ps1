@@ -13,7 +13,7 @@
     （「警告 / 提示」不影响退出码，用于标注环境性阻塞与不适用项。）
 
     断言分组与来源：
-      A. 环境基线         —— Java:8080 / Python:8000 / MySQL / Redis 监听
+      A. 环境基线         —— Java:8082 / Python:8000 / MySQL / Redis 监听
       B. 确定性验收套件   —— ai-python/tests/test_m1_acceptance.py（进程内，逐条留证）
       C. 真实 HTTP 链路   —— 登录→创建 Agent→创建任务→下发执行（对真实服务取证）
       D. 未接线项与阻塞   —— 通信中心是否挂 HTTP 路由 / Java→Python 下发执行可用性
@@ -23,7 +23,7 @@
     结束时尽力清理（任务经 SQL 删除、Agent 经 DELETE 接口软删）。
 
 .PARAMETER JavaBaseUrl / PythonBaseUrl
-    Java / Python 服务基址，默认 http://127.0.0.1:8080 / http://127.0.0.1:8000。
+    Java / Python 服务基址，默认 http://127.0.0.1:8082 / http://127.0.0.1:8000。
 
 .PARAMETER AppUser / AppPassword
     应用登录账号，默认 demo / VerbotDemo2026!。
@@ -33,7 +33,7 @@
     ai-python\.env 的 MYSQL_PASSWORD。
 
 .PARAMETER RedisPort
-    Redis 端口，默认 6379。
+    Redis 端口，默认 6380。
 
 .PARAMETER PythonExe
     verbot conda 环境 python.exe；不传则自动探测。
@@ -43,7 +43,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$JavaBaseUrl = 'http://127.0.0.1:8080',
+    [string]$JavaBaseUrl = 'http://127.0.0.1:8082',
     [string]$PythonBaseUrl = 'http://127.0.0.1:8000',
     [string]$AppUser = 'demo',
     [string]$AppPassword = 'VerbotDemo2026!',
@@ -51,7 +51,7 @@ param(
     [string]$Password,
     [string]$Database = 'verbot',
     [string]$MysqlExe,
-    [int]$RedisPort = 6379,
+    [int]$RedisPort = 6380,
     [string]$PythonExe
 )
 
@@ -128,8 +128,8 @@ if ($Password) { $env:MYSQL_PASSWORD = $Password }
 $pyExe = Resolve-PythonExe -Explicit $PythonExe
 
 $py8000Up = Test-Port -Port 8000
-$java8080Up = Test-Port -Port 8080
-$mysqlUp = Test-Port -Port 3306
+$java8082Up = Test-Port -Port 8082
+$mysqlUp = Test-Port -Port 3307
 $redisUp = Test-Port -Port $RedisPort
 
 # ============================ A. 环境基线 ============================
@@ -140,11 +140,11 @@ else { Add-Result -Name 'verbot Python 解释器' -Status '失败' -Detail '未�
 
 Add-Result -Name 'Python 服务 :8000 监听' -Status $(if ($py8000Up) { '通过' } else { '失败' }) `
     -Detail $(if ($py8000Up) { '' } else { '服务未启动，真实链路与进程内验收无法取证' }) -Source '前置'
-Add-Result -Name 'Java 服务 :8080 监听' -Status $(if ($java8080Up) { '通过' } else { '失败' }) `
-    -Detail $(if ($java8080Up) { '' } else { '服务未启动，真实 HTTP 链路无法取证' }) -Source '前置'
-Add-Result -Name 'MySQL :3306 监听' -Status $(if ($mysqlUp) { '通过' } else { '警告' }) `
+Add-Result -Name 'Java 服务 :8082 监听' -Status $(if ($java8082Up) { '通过' } else { '失败' }) `
+    -Detail $(if ($java8082Up) { '' } else { '服务未启动，真实 HTTP 链路无法取证' }) -Source '前置'
+Add-Result -Name 'MySQL :3307 监听' -Status $(if ($mysqlUp) { '通过' } else { '警告' }) `
     -Detail $(if ($mysqlUp) { '' } else { '未监听，落库断言将跳过' }) -Source '前置'
-Add-Result -Name 'Redis :6379 监听' -Status $(if ($redisUp) { '通过' } else { '警告' }) `
+Add-Result -Name 'Redis :6380 监听' -Status $(if ($redisUp) { '通过' } else { '警告' }) `
     -Detail $(if ($redisUp) { '' } else { '未监听，私有短期记忆断言将降级' }) -Source '前置'
 
 # ============================ B. 确定性验收套件 ============================
@@ -186,9 +186,9 @@ else {
 # ============================ C/D. 真实链路探针 ============================
 Write-Head 'C/D. 真实 HTTP 链路 + 未接线项取证'
 
-if (-not $pyExe -or -not $java8080Up -or -not $py8000Up) {
+if (-not $pyExe -or -not $java8082Up -or -not $py8000Up) {
     Add-Result -Name '真实 HTTP 闭环链路' -Status '失败' `
-        -Detail 'Python:8000 与 Java:8080 均需运行，当前无法取证' -Source 'M1-H【动作】'
+        -Detail 'Python:8000 与 Java:8082 均需运行，当前无法取证' -Source 'M1-H【动作】'
 }
 else {
     $env:M1_REPO = $RepoRoot

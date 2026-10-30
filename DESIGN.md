@@ -33,8 +33,10 @@
 ## 令牌（theme.css 唯一真源）
 
 ```css
-/* 圆角体系：外层 ≥ 内层（旧 2–9px 直角版退役） */
---radius-xs: 4px;   /* 滚动条滑块 */
+/* 圆角体系：外层 ≥ 内层（旧 2–9px 直角版退役）
+   同心公式：子元素贴容器四角时，外圆角 = 子圆角 + 容器 padding；
+   结果落在两档之间时优先下调内圆角到精确档（如 wp__list 12 = wp__item 4 + padding 8） */
+--radius-xs: 4px;   /* 滚动条滑块、贴角列表项（井 padding 8 / 菜单 padding 4 下） */
 --radius-sm: 6px;   /* 按钮、Tag、印章 */
 --radius-md: 8px;   /* 输入框、小卡片 */
 --radius-lg: 12px;  /* 中等卡片、下拉、表格 */
@@ -149,6 +151,17 @@ transition 里（用 `--ease-over`），不再需要工具类。
 `v-ripple` / `v-magnetic` / `v-tilt` / `v-glow` / `v-press`（五条全部保留）。
 `stamp-press` 关键帧真源在 theme.css，interactions.css 不得重复定义（后声明会覆盖）。
 
+### 六条交互铁律（2026-10-24 落地）
+
+| # | 铁律 | 落点 |
+|---|---|---|
+| 1 | IME 安全回车：`isComposing / keyCode 229` 拦截 + compositionend 后 500ms 宽限（用时间戳而非 setTimeout，防后台标签页计时器节流拉长封锁） | `composables/useImeEnter.ts`，接入 ComposerBar / Tasks 回复 / Search / CommandPalette / WorkspacePicker / Memory |
+| 2 | 消息流跟随：贴底 40px 内自动跟随（`behavior:'auto'`，防 html 的 smooth 打断判定）；离底 >120px 显示「跳至最新」，点击平滑滚回；ResizeObserver 盯内容层（流式增高不产生 scroll 事件） | `composables/useStreamFollow.ts` + `.jump-latest`（theme.css）；Messages 会话流与 workbench ConversationPanel 接入，通知流刻意不接（新通知 unshift 顶置，跟底语义会拽走阅读者） |
+| 3 | 零布局抖动边框：`:hover/:active` 禁加 border；审计脚本 `frontend/scripts/audit-hover-border.mjs`（当前 0 硬违规） | 审计固化 |
+| 4 | 同心圆角：贴角子元素满足 `外圆角 = 子圆角 + 容器 padding`；两档之间优先下调内圆角到精确档；侧贴中间块不受约束 | theme.css 令牌注释；修正 WorkspacePicker 列表井、WorkbenchSidebar 右键菜单、MultiAgentPanel 组内表格（原内>外反转） |
+| 5 | 分屏交互：拖拽中透明遮罩蒙对侧；手柄双击 50/50；手柄聚焦时 Escape 复位初始宽（stopPropagation，不抢面板自己的 Esc 关闭）；松手占比 >82% 自动收起；上限按视口比例（92%）而非定值 | `composables/useSplitPane.ts`，Tasks 抽屉接入 |
+| 6 | 文件名后缀保真：`grid minmax(0,1fr) auto`，基础段省略、后缀列永不截断（点号留在后缀里，故不需 8px 间隔） | `components/FileName.vue` + `utils/filename.ts`；Outputs / OutputDiff / 附件 chip 接入 |
+
 ## 状态语义（不可改，PRODUCT.md 承诺）
 
 | 状态 | 深色 | 浅色 | 语义 |
@@ -166,6 +179,8 @@ transition 里（用 `--ease-over`），不再需要工具类。
 - 区块用 border 分隔 → 背景色差 + 阴影（border 只给输入类控件与表格线）
 - 随意野值间距（13px/17px） → 4px 基数
 - 内层圆角 > 外层圆角
+- 贴角子块不满足同心公式（外 = 内 + padding）→ 内圆角下调一档补齐；
+  侧贴（非贴角）的中间块不受公式约束，不必硬套
 - `outline: none` 后不给 focus 环 → 必须 `box-shadow` 咬合环
 - 数字区漏 `tabular-nums`（布局抖动）
 - 动效无 `prefers-reduced-motion` 回退
@@ -201,6 +216,12 @@ transition 里（用 `--ease-over`），不再需要工具类。
 | 骨架屏 | `components/Skeleton.vue` | 扫光渐变（规范 §11） |
 | 空态 | `components/EmptyState.vue` | 主行动按钮保留 |
 | 产出对比 | `components/OutputDiff.vue` | 行号等宽，变更标柔化为圆角 4px |
+| 工作简报 | `views/Reports.vue` | 清单行（№ + 状态章 + 摘要两行）+ 右侧详情面板；证据链用编号 + 成功/失败章，失败也照样展示 |
+| 用量与成本 | `views/Usage.vue` | 四读数条（色阶分层，不加边框）+ flex 柱状趋势（基线代替格子底色）+ 按 Agent/模型两张表 |
+| 个人中心 | `views/Profile.vue` | 顶部四格概览（任务/产出/简报/30 天 token）+ 任务预算 + 我的用量（读数 + Agent 占比条）；预算与用量限宽 640px，避免进度条像页面级进度 |
+| 任务预算条 | `views/Tasks.vue` | 4px 三段色阶（主色 / 预警黄 / 超限红）+ 百分比读数；超限时给出「去个人中心调预算」的具体指引 |
+| 操作许可 | `components/ToolPermissionDialog.vue` | 居中弹层（z 高于计划会签）；命令原文用 mono 块完整展示；三档按钮权重刻意不同——拒绝描边、允许一次主色、「本任务内允许」次级；Esc 与超时都按拒绝 |
+| 定时任务 | `views/Schedules.vue` | 清单行（名称 + 频率胶囊 + 提示词两行 + 下次/上次）+ 操作默认半显；频率表单按时段/间隔切换字段 |
 
 ## 文件
 
@@ -222,6 +243,9 @@ transition 里（用 `--ease-over`），不再需要工具类。
 - [x] 批次一：Dashboard 工作台 + Tasks（2026-10-22，双主题浏览器实测；含文字对比度四级灰整体压深）
 - [x] 批次二：Outputs / Agents / Memory / Skills（2026-10-22，双主题浏览器实测；字号收口为
       `--fs-micro`/`--fs-nano` 两档受控微读数，间距全部上 4px 网格，legacy `--verbot-*` 令牌清零）
+- [x] 批次六：操作许可 / 定时任务（2026-10-24，双主题实测；新页 0 反模式）
+- [x] 批次五：Profile 个人中心扩充（账号概览 / 任务预算 / 我的用量，2026-10-24，双主题实测）
+- [x] 批次四：Reports 工作简报 / Usage 用量与成本（2026-10-24，双主题浏览器实测；新页 0 反模式）
 - [x] 批次三：Messages / Search / Profile / Help / Login / Voice + 全量回归（2026-10-22；
       间距与字号全量吸附（`tokenize.mjs` 累计 345 条声明）、中文 12px 地板落到运行时、
       UA `button { padding: 0 }` 归零、EP 内部件在 `index.css` 桥接、`.stamp` 组件重复定义删除、
@@ -240,7 +264,15 @@ transition 里（用 `--ease-over`），不再需要工具类。
   「亮底配深墨」让实底改走 `--accent-contrast`。两条都会动每一页的主行动色，留给用户拍板。
   同理 `--st-idle/--st-running/--st-waiting` 在白纸上分别是 3.37 / 4.17 / 4.25:1，只在被当文字
   用时才破线（色点/描边不受 1.4.3 约束）。
-- 产出版本快照 / 内容接口 / 计划不落库等后端取舍不变，见 `doc/电子规划/前端升级规划-2026-10-20.md`。
+- 产出版本快照 / 内容接口等后端取舍不变，见 `doc/电子规划/前端升级规划-2026-10-20.md`。
+- 工作简报的 `conclusions` 当前为空：让模型"总结几条结论"很容易产出听起来对、实际无来源的话。
+  宁可空着，也不给交接的人假依据；要补就得同时补「结论 → 证据」的绑定，否则不如不做。
+- 用量页不折算金额：本机没有维护模型单价表，任何"估算成本"都会是编的。
+- 操作许可只覆盖 `shell_exec` / `code_exec`；`file_write` 已由沙箱白名单约束，不再叠一层确认
+  （否则每次落盘都要点一次，人会条件反射地点"允许"）。
+- 预算护栏是**硬停**不是**挂起续跑**：超限后任务置 `waiting_input`、本轮直接结束，
+  调高预算需要重新发起任务。做成"原地续跑"要保住 ReAct 的 messages 局部状态，
+  当前节点结构做不到 —— 与其假装能续，不如说清楚要重跑。
 - **浏览器实测的一个坑**：应用内浏览器标签处于 `visibilityState=hidden`，不产出渲染帧，
   因此 CSS `transition` 永远停在起始值 —— `getComputedStyle` 会读到**旧主题的颜色**，看起来像
   换肤失效。结构性验证时先注入 `*, *::before, *::after { transition: none !important }` 再取值。

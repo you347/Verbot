@@ -25,7 +25,8 @@ import type { PageResult } from '@/api/request'
 import type {
   ConversationMessageEventData,
   PlanReviewEventData,
-  TaskProgressEventData
+  TaskProgressEventData,
+  ToolPermissionEventData
 } from '@/ws/client'
 
 /**
@@ -57,6 +58,9 @@ export const useTaskStore = defineStore('task', () => {
   const live_progress = ref<TaskProgressEventData | null>(null)
   /** plan 模式待确认计划（plan_review 事件） */
   const plan_review = ref<PlanReviewEventData | null>(null)
+
+  /** 待回执的操作许可（tool_permission_request 事件） */
+  const tool_permission = ref<ToolPermissionEventData | null>(null)
   /** 列表分页信息 */
   const pagination = ref({ page: 1, size: 20, total: 0 })
   /** 加载态 */
@@ -97,6 +101,8 @@ export const useTaskStore = defineStore('task', () => {
         page: query.page ?? pagination.value.page,
         size: query.size ?? pagination.value.size
       })
+      // 原样落库：保留 session_id（侧栏按 session 聚合）等后端返回的全部列表字段，
+      // 这里不做二次 map —— 丢字段就等于丢掉会话归并能力。
       tasks.value = result.records
       pagination.value = { page: result.page, size: result.size, total: result.total }
     } finally {
@@ -228,6 +234,25 @@ export const useTaskStore = defineStore('task', () => {
     plan_review.value = data
   }
 
+  /** 收到操作许可请求：只保留最新一条（同一时刻只可能有一个工具在等） */
+  function applyToolPermission(data: ToolPermissionEventData): void {
+    tool_permission.value = data
+  }
+
+  function clearToolPermission(): void {
+    tool_permission.value = null
+  }
+
+  /** 回执许可决定；成功后立即关闭面板（超时的话后端会 404，交给统一错误提示） */
+  async function respondToolPermission(
+    decision: 'allow_once' | 'allow_task' | 'deny'
+  ): Promise<void> {
+    const pending = tool_permission.value
+    if (!pending) return
+    tool_permission.value = null
+    await taskApi.submitToolPermission(pending.task_id, pending.request_id, decision)
+  }
+
   /** 用户关闭计划确认弹窗 */
   function clearPlanReview(): void {
     plan_review.value = null
@@ -240,6 +265,7 @@ export const useTaskStore = defineStore('task', () => {
     messages,
     live_progress,
     plan_review,
+    tool_permission,
     pagination,
     loading,
     running_tasks,
@@ -262,6 +288,9 @@ export const useTaskStore = defineStore('task', () => {
     applyProgress,
     applyConversation,
     applyPlanReview,
-    clearPlanReview
+    clearPlanReview,
+    applyToolPermission,
+    clearToolPermission,
+    respondToolPermission
   }
 })

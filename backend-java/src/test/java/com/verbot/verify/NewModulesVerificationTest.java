@@ -2,6 +2,7 @@ package com.verbot.verify;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.entity.Skill;
@@ -32,6 +33,7 @@ import com.verbot.notification.service.NotificationServiceImpl;
 import com.verbot.output.dto.request.OutputUpdateRequest;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.service.OutputServiceImpl;
+import com.verbot.output.service.OutputSnapshotStore;
 import com.verbot.search.dto.response.SearchData;
 import com.verbot.search.service.SearchServiceImpl;
 import com.verbot.skill.dto.response.SkillDetail;
@@ -95,6 +97,8 @@ class NewModulesVerificationTest {
     @Mock
     private OutputMapper outputMapper;
     @Mock
+    private OutputSnapshotStore outputSnapshotStore;
+    @Mock
     private ConversationLogMapper conversationLogMapper;
     @Mock
     private GlobalMemoryMapper globalMemoryMapper;
@@ -102,6 +106,8 @@ class NewModulesVerificationTest {
     private AgentMemoryMapper agentMemoryMapper;
     @Mock
     private TaskMapper taskMapper;
+    @Mock
+    private PythonInternalClient pythonInternalClient;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -226,7 +232,8 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("memory.listAgentPrivate：Agent 不属于当前用户 → 40402")
     void memoryListAgentPrivate_notOwned_throwsAgentNotFound() {
-        MemoryServiceImpl service = new MemoryServiceImpl(globalMemoryMapper, agentMemoryMapper, agentMapper);
+        MemoryServiceImpl service = new MemoryServiceImpl(
+                globalMemoryMapper, agentMemoryMapper, agentMapper, pythonInternalClient);
         when(agentMapper.selectCount(any())).thenReturn(0L);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -240,7 +247,8 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("memory.deleteAgentPrivate：不属于该 Agent 的记忆 → 40401")
     void memoryDeleteAgentPrivate_notFound() {
-        MemoryServiceImpl service = new MemoryServiceImpl(globalMemoryMapper, agentMemoryMapper, agentMapper);
+        MemoryServiceImpl service = new MemoryServiceImpl(
+                globalMemoryMapper, agentMemoryMapper, agentMapper, pythonInternalClient);
         when(agentMapper.selectCount(any())).thenReturn(1L);
         when(agentMemoryMapper.selectOne(any())).thenReturn(null);
 
@@ -259,7 +267,7 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("output.update：tags 数组序列化为 JSON 落库，详情回读为数组")
     void outputUpdate_serializesTags() {
-        OutputServiceImpl service = new OutputServiceImpl(outputMapper, objectMapper);
+        OutputServiceImpl service = new OutputServiceImpl(outputMapper, objectMapper, outputSnapshotStore);
 
         Output existing = new Output();
         existing.setId(3L);
@@ -288,7 +296,7 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("output.delete：软删除置 is_deleted=1，不物理删除")
     void outputDelete_softDeletes() {
-        OutputServiceImpl service = new OutputServiceImpl(outputMapper, objectMapper);
+        OutputServiceImpl service = new OutputServiceImpl(outputMapper, objectMapper, outputSnapshotStore);
 
         Output existing = new Output();
         existing.setId(3L);
@@ -399,7 +407,7 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("output.parseTags：非法 JSON 降级为 null（不伪造）")
     void outputDetail_invalidTags_degradesToNull() {
-        OutputServiceImpl service = new OutputServiceImpl(outputMapper, objectMapper);
+        OutputServiceImpl service = new OutputServiceImpl(outputMapper, objectMapper, outputSnapshotStore);
 
         Output existing = new Output();
         existing.setId(4L);

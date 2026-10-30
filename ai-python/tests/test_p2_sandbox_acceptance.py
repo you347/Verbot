@@ -252,7 +252,7 @@ def test_a4_sandbox_has_no_network() -> None:
     to_host = run(
         exec_tools.code_exec(
             "python",
-            "import socket\nsocket.create_connection(('host.docker.internal', 8080), timeout=5)",
+            "import socket\nsocket.create_connection(('host.docker.internal', 8082), timeout=5)",
         )
     )
     assert to_host.ok is False, "执行沙箱必须无法访问宿主"

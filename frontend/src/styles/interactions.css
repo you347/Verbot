@@ -139,10 +139,13 @@
 }
 
 /* ---------------------------------------------------------- 键盘可达 */
-/* Tab 聚焦用品牌色环（禁 outline，见规范 §6.1），与鼠标 hover 区分 */
-:where(button, a, [role='button'], [tabindex]):focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+/* 焦点环统一形态：2px 外扩实线。主色改为黑白后，靠 --ring 的透明度才能
+   在两种主题里都立住；box-shadow 那版是蓝主色时代的产物，此处压掉。
+   本文件在 main.ts 里最后加载，同特异性可覆盖 theme.css 的同名规则。 */
+:where(a, button, [role='button'], [role='menuitem'], [role='tab'], [tabindex]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

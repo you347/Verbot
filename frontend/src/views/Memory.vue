@@ -1,34 +1,46 @@
 <script setup lang="ts">
 /**
- * 本文件用途：记忆管理（四象限看板：共享/私有 × 长期/短期）。
+ * 本文件用途：记忆管理（四象限：共享/私有 × 长期/短期）。
  * 依据契约：scaffold_spec.md 第 9 节 Memory + contracts/openapi/java-api.yaml 第十一节 memory
- * 边界（scaffold_spec 第 1 节铁律）：Python 仅对 agent_memories / memory_vectors 有直连读写；
- *   前端对 Agent 私有记忆只做「读取 + 软删除」，新增/修改由 Python 写入。
+ * 形态：列表型（分段）（52 标题区 + 48 筛选条 + max 1080 内容区 + 56 分页）
  *
- * 布局决定（2026-10-20 第二期 E）：
- *   原来是「四张概览卡 + 单选切换 + 表格」，看不出一屏内的象限关系。
- *   改成真正的 2×2 看板：四格常驻，每格自己滚动；共享/私有 × 长期/短期 的相对位置即语义。
- *
- * 真实性约束：
- *   - 共享长期 = 全局记忆（可增删改）；私有长期 = Agent 私有记忆（只读 + 软删）；
- *   - 短期两格接口未提供，明确标注「接口未提供」，不造数据、不画假进度。
+ * 字段现实与边界：
+ *   - 共享长期 = /api/v1/memories/global（可增删改）；私有长期 = /api/v1/agents/{id}/memories（只读 + 软删）。
+ *   - 共享短期（第 2 象限）= Redis Hash `session:global:{user_id}`，字段名即 entry_id，因此可读、可追加、可删单条、可清空。
+ *   - 私有短期（第 3 象限）= Redis List `session:agent:{user_id}:{agent_id}:ws:*`，键含不可逆工作区摘要，
+ *     **契约不给写接口、不给单条删除**，本页只做读取与清空，不自行补能力、不伪造条目。
+ *   - `ttl_seconds` 沿用 Redis 语义：-2 键不存在 / -1 未设过期 / >0 剩余秒数，三者分开展示。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
-import EmptyState from '@/components/EmptyState.vue'
-import Skeleton from '@/components/Skeleton.vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useAgentStore } from '@/stores/agent'
 import {
+  clearAgentShortTerm,
+  clearGlobalShortTerm,
   createGlobalMemory,
+  createGlobalShortTerm,
   deleteAgentMemory,
   deleteGlobalMemory,
+  deleteGlobalShortTerm,
   listAgentMemories,
+  listAgentShortTerm,
   listGlobalMemories,
+  listGlobalShortTerm,
+  semanticSearchMemories,
   updateGlobalMemory,
   type AgentPrivateMemoryItem,
+  type AgentShortTermItem,
   type GlobalMemoryItem,
-  type MemoryCategory
+  type GlobalShortTermItem,
+  type MemoryCategory,
+  type MemorySemanticItem
 } from '@/api/resource'
+import { ApiError } from '@/api/request'
 import { format_relative_time } from '@/utils/format'
+import PageHeader from '@/components/pages/PageHeader.vue'
+import FilterBar from '@/components/pages/FilterBar.vue'
+import DataTable from '@/components/pages/DataTable.vue'
+
+type Quadrant = 'shared_long' | 'private_long' | 'shared_short' | 'private_short'
 
 const agent_store = useAgentStore()
 
@@ -37,11 +49,51 @@ const agent_memories = ref<AgentPrivateMemoryItem[]>([])
 const loading = ref(false)
 const agent_loading = ref(false)
 
+/* ------------------------------ 短期两象限 ------------------------------ */
+/** 共享短期条目（已按 at 倒序） */
+const global_short = ref<GlobalShortTermItem[]>([])
+const global_short_total = ref(0)
+const global_short_ttl = ref(-2)
+const global_short_loading = ref(false)
+const global_short_loaded = ref(false)
+const global_short_error = ref('')
+
+/** 私有短期条目（已按 at 倒序） */
+const agent_short = ref<AgentShortTermItem[]>([])
+const agent_short_total = ref(0)
+const agent_short_ttl = ref(-2)
+const agent_short_loading = ref(false)
+const agent_short_loaded = ref(false)
+const agent_short_error = ref('')
+
+/** 共享短期的追加输入（契约 1-500 字） */
+const short_content = ref('')
+const short_submitting = ref(false)
+const SHORT_MAX = 500
+
+/** 四象限分段（默认落在唯一可写的共享·长期） */
+const quadrant = ref<Quadrant>('shared_long')
+
 /** 私有长期记忆所属 Agent（默认选第一个，避免空白象限） */
 const selected_agent_id = ref<number | null>(null)
 
 /** 搜索关键词（跨两个长期象限过滤） */
 const keyword = ref('')
+/** 分类筛选（仅共享长期有意义） */
+const category_filter = ref('')
+
+/* ------------------------------ 语义检索（P3 / T38） ------------------------------ */
+/** 已生效的语义查询；空串表示处于普通列表模式 */
+const semantic_query = ref('')
+/** 语义命中（已映射为与列表相同的行结构，复用表格与操作） */
+const semantic_items = ref<(GlobalMemoryItem | AgentPrivateMemoryItem)[]>([])
+const semantic_loading = ref(false)
+const semantic_error = ref('')
+const semantic_active = computed(() => semantic_query.value !== '')
+
+/** 本地分页（每个象限一次取 100 条，只切真实数组，不造数据） */
+const page = ref(1)
+const PAGE_SIZE = 20
 
 /** 快速添加表单（Ctrl/⌘+Enter 提交） */
 const form = reactive({
@@ -62,6 +114,15 @@ function category_badge(category: string | null | undefined): string {
   return CATEGORIES.find((c) => c.value === category)?.badge ?? 'MEM'
 }
 
+function category_label(category: string | null | undefined): string {
+  return CATEGORIES.find((c) => c.value === category)?.label ?? '未分类'
+}
+
+/** 当前是否落在短期象限（短期不参与关键词/分类过滤与本地分页） */
+const is_short = computed(
+  () => quadrant.value === 'shared_short' || quadrant.value === 'private_short'
+)
+
 const agent_options = computed(() =>
   agent_store.agents.map((agent) => ({ label: agent.name, value: agent.id }))
 )
@@ -72,12 +133,103 @@ function match(text: string): boolean {
   return !kw.value || text.toLowerCase().includes(kw.value)
 }
 
-const filtered_global = computed(() => global_memories.value.filter((m) => match(m.content)))
+const filtered_global = computed(() =>
+  global_memories.value.filter(
+    (m) =>
+      match(m.content) &&
+      (!category_filter.value || m.category === category_filter.value)
+  )
+)
 const filtered_agent = computed(() => agent_memories.value.filter((m) => match(m.content)))
+
+/** 当前象限的行（语义检索生效时用命中集，否则用普通列表） */
+const rows = computed<(GlobalMemoryItem | AgentPrivateMemoryItem)[]>(() => {
+  if (quadrant.value === 'shared_long') {
+    return semantic_active.value ? semantic_items.value : filtered_global.value
+  }
+  if (quadrant.value === 'private_long') {
+    return semantic_active.value ? semantic_items.value : filtered_agent.value
+  }
+  return []
+})
+
+const paged = computed(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return rows.value.slice(start, start + PAGE_SIZE)
+})
+
+const active_loading = computed(() => {
+  if (quadrant.value === 'private_long') {
+    return semantic_loading.value || agent_loading.value
+  }
+  return semantic_loading.value || loading.value
+})
+
+/** 空态文案随象限与筛选变化（仍然是 01 的 EmptyState，只是换词） */
+const empty_title = computed(() => {
+  if (semantic_active.value) return '没有语义命中'
+  if (quadrant.value === 'shared_long') {
+    return kw.value || category_filter.value ? '没有匹配的记忆' : '还没有共享记忆'
+  }
+  return kw.value ? '没有匹配的记忆' : '该 Agent 暂无私有记忆'
+})
+
+const empty_desc = computed(() => {
+  if (semantic_active.value) return '换个更自然的说法，或点「返回列表」继续浏览'
+  if (quadrant.value === 'shared_long') {
+    return kw.value || category_filter.value ? '换个关键词或分类试试' : '用上方输入框记一条'
+  }
+  return kw.value ? '换个关键词试试' : '写入由 Python 运行时负责，前端只读与软删'
+})
 
 const selected_agent_name = computed(
   () => agent_options.value.find((a) => a.value === selected_agent_id.value)?.label ?? '未选择'
 )
+
+/** TTL 三态文案：-2 键不存在 / -1 未设过期 / >0 剩余秒数（Redis 语义，三者不能混着说） */
+function ttl_text(ttl: number): string {
+  if (ttl === -2) return '暂无数据（Redis 键不存在）'
+  if (ttl === -1) return '未设置过期时间'
+  if (ttl <= 0) return `TTL 异常（${ttl}）`
+  const minutes = Math.floor(ttl / 60)
+  const seconds = ttl % 60
+  return minutes > 0 ? `${minutes} 分 ${seconds} 秒后过期` : `${seconds} 秒后过期`
+}
+
+const global_short_ttl_text = computed(() => ttl_text(global_short_ttl.value))
+const agent_short_ttl_text = computed(() => ttl_text(agent_short_ttl.value))
+
+/** 顶部计数：短期读服务端 total，长期读当前过滤后的行数 */
+const count_text = computed(() => {
+  if (quadrant.value === 'shared_short') return `${global_short_total.value} 条`
+  if (quadrant.value === 'private_short') return `${agent_short_total.value} 条`
+  return `${rows.value.length} 条`
+})
+
+/** 标题区计数：短期未加载过时显示 —，不把「还没请求」说成「0 条」 */
+const header_desc = computed(() => {
+  const short_part = (loaded: boolean, total: number): string =>
+    loaded ? `${total} 条` : '—'
+  return [
+    `共享长期 ${global_memories.value.length} 条`,
+    `私有长期 ${agent_memories.value.length} 条`,
+    `共享短期 ${short_part(global_short_loaded.value, global_short_total.value)}`,
+    `私有短期 ${short_part(agent_short_loaded.value, agent_short_total.value)}`
+  ].join(' · ')
+})
+
+watch([keyword, category_filter], () => {
+  page.value = 1
+  clear_semantic()
+})
+
+/** 切到短期象限时才请求（首次进入懒加载，失败保留错误态而不是空态） */
+watch(quadrant, (next) => {
+  page.value = 1
+  clear_semantic()
+  if (next === 'shared_short') void load_global_short()
+  if (next === 'private_short') void load_agent_short()
+})
 
 onMounted(async () => {
   await Promise.all([agent_store.fetchAgents().catch(() => undefined), load_global_memories()])
@@ -114,6 +266,159 @@ async function load_agent_memories(): Promise<void> {
   } finally {
     agent_loading.value = false
   }
+}
+
+/* ------------------------------ 短期两象限 ------------------------------ */
+/** 接口错误 → 可读文案（错误要写进错误态，不能退化成空数组） */
+function short_error_text(error: unknown, action: string): string {
+  if (error instanceof ApiError) {
+    if ((error.code === 40401 || error.code === 404) && action === '私有短期记忆') {
+      return '私有短期记忆加载失败：Agent 不存在或不属于当前用户（404）。'
+    }
+    return `${action}加载失败（${error.code}）：${error.message || '未知原因'}`
+  }
+  return `${action}加载失败：${error instanceof Error ? error.message : '未知错误'}`
+}
+
+/** 按 at 倒序（服务端顺序不作为契约保证，这里显式排） */
+function sort_desc<T extends { at: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) => String(b.at).localeCompare(String(a.at)))
+}
+
+async function load_global_short(): Promise<void> {
+  global_short_loading.value = true
+  global_short_error.value = ''
+  try {
+    const data = await listGlobalShortTerm(20)
+    global_short.value = sort_desc(data?.items ?? [])
+    global_short_total.value = data?.total ?? global_short.value.length
+    global_short_ttl.value = data?.ttl_seconds ?? -2
+    global_short_loaded.value = true
+  } catch (error) {
+    // 保留上一次的真实条目，同时把错误摆出来（模板里错误态优先于列表）
+    global_short_error.value = short_error_text(error, '共享短期记忆')
+  } finally {
+    global_short_loading.value = false
+  }
+}
+
+async function load_agent_short(): Promise<void> {
+  if (!selected_agent_id.value) {
+    agent_short.value = []
+    agent_short_total.value = 0
+    agent_short_ttl.value = -2
+    return
+  }
+  agent_short_loading.value = true
+  agent_short_error.value = ''
+  try {
+    const data = await listAgentShortTerm(selected_agent_id.value, 20)
+    agent_short.value = sort_desc(data?.items ?? [])
+    agent_short_total.value = data?.total ?? agent_short.value.length
+    agent_short_ttl.value = data?.ttl_seconds ?? -2
+    agent_short_loaded.value = true
+  } catch (error) {
+    agent_short_error.value = short_error_text(error, '私有短期记忆')
+  } finally {
+    agent_short_loading.value = false
+  }
+}
+
+/** 私有象限切换 Agent：按当前象限决定重载哪一份 */
+function on_agent_change(): void {
+  if (quadrant.value === 'private_short') {
+    void load_agent_short()
+  } else {
+    void load_agent_memories()
+  }
+}
+
+/** 追加一条共享短期（契约 1-500 字，超限在前端先拦） */
+async function handle_add_short(): Promise<void> {
+  const content = short_content.value.trim()
+  if (!content) {
+    ElMessage.warning('请填写要追加的内容')
+    return
+  }
+  if (content.length > SHORT_MAX) {
+    ElMessage.warning(`单条最多 ${SHORT_MAX} 字`)
+    return
+  }
+  short_submitting.value = true
+  try {
+    const data = await createGlobalShortTerm(content)
+    short_content.value = ''
+    ElMessage.success(`已追加，当前共 ${data?.total ?? 0} 条`)
+    await load_global_short()
+  } catch {
+    // request 层已弹错误，这里不吞成成功
+  } finally {
+    short_submitting.value = false
+  }
+}
+
+/** 删除共享短期的单条（Hash 字段名即 entry_id） */
+async function handle_delete_short(entry: GlobalShortTermItem): Promise<void> {
+  try {
+    await ElMessageBox.confirm('确定删除该条共享短期记忆？', '删除确认', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    const data = await deleteGlobalShortTerm(entry.entry_id)
+    if (!data?.deleted) {
+      ElMessage.warning('该条已不存在（可能已过期）')
+    }
+  } catch {
+    return
+  }
+  await load_global_short()
+}
+
+/** 清空共享短期（删整个 Redis Hash，二次确认） */
+async function handle_clear_short(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '清空共享短期记忆会删除 Redis 中的会话键，且无法恢复。确定继续？',
+      '清空确认',
+      { type: 'warning', confirmButtonText: '清空' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const data = await clearGlobalShortTerm()
+    ElMessage.success(`已清空（删除 ${data?.deleted ?? 0} 条）`)
+  } catch {
+    return
+  }
+  await load_global_short()
+}
+
+/** 清空私有短期（契约只有清空，没有单条删除） */
+async function handle_clear_agent_short(): Promise<void> {
+  if (!selected_agent_id.value) {
+    ElMessage.warning('请先选择 Agent')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `清空「${selected_agent_name.value}」的私有短期记忆？该操作无法恢复。`,
+      '清空确认',
+      { type: 'warning', confirmButtonText: '清空' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const data = await clearAgentShortTerm(selected_agent_id.value)
+    ElMessage.success(
+      `已清空（${data?.deleted_keys ?? 0} 个键 / ${data?.deleted_items ?? 0} 条）`
+    )
+  } catch {
+    return
+  }
+  await load_agent_short()
 }
 
 /* ------------------------------ 增删改 ------------------------------ */
@@ -171,462 +476,656 @@ async function handle_delete_agent_memory(memory_id: number): Promise<void> {
 }
 
 /** Ctrl/⌘ + Enter 提交（与工作台输入条同一套约定） */
-function on_form_key(event: KeyboardEvent): void {
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+function on_form_key(event: Event | KeyboardEvent): void {
+  const e = event as KeyboardEvent
+  // 选字期间的按键不算提交
+  if (e.isComposing || e.keyCode === 229) return
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     event.preventDefault()
     void handle_save_global()
   }
 }
+
+/** Ctrl/⌘ + Enter 提交共享短期（与共享长期同一套约定） */
+function on_short_key(event: Event | KeyboardEvent): void {
+  const e = event as KeyboardEvent
+  if (e.isComposing || e.keyCode === 229) return
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    event.preventDefault()
+    void handle_add_short()
+  }
+}
+
+/* ------------------------------ 语义检索 ------------------------------ */
+
+function clear_semantic(): void {
+  semantic_query.value = ''
+  semantic_items.value = []
+  semantic_error.value = ''
+}
+
+function semantic_error_text(error: unknown): string {
+  if (error instanceof ApiError) {
+    return `语义检索失败（${error.code}）：${error.message || '未知原因'}`
+  }
+  return `语义检索失败：${error instanceof Error ? error.message : '未知错误'}`
+}
+
+/** 把命中项映射成与列表相同的行结构，复用表格与编辑/删除操作 */
+function map_semantic_item(
+  item: MemorySemanticItem,
+  scope: 'global' | 'agent'
+): GlobalMemoryItem | AgentPrivateMemoryItem {
+  if (scope === 'global') {
+    return {
+      id: item.id,
+      category: item.category ?? '',
+      content: item.content,
+      source: item.source ?? 'manual',
+      created_at: item.created_at
+    }
+  }
+  return {
+    id: item.id,
+    agent_id: item.agent_id ?? selected_agent_id.value ?? 0,
+    category: item.category,
+    content: item.content,
+    source: item.source,
+    created_at: item.created_at
+  }
+}
+
+/** 语义检索：失败只在页面内显式报错，绝不退化成关键词过滤冒充结果 */
+async function run_semantic_search(): Promise<void> {
+  const text = keyword.value.trim()
+  if (!text || is_short.value) return
+  const scope: 'global' | 'agent' = quadrant.value === 'shared_long' ? 'global' : 'agent'
+  if (scope === 'agent' && !selected_agent_id.value) {
+    semantic_error.value = '请先在筛选条选择 Agent，再做私有记忆语义检索。'
+    return
+  }
+
+  semantic_loading.value = true
+  semantic_error.value = ''
+  try {
+    const data = await semanticSearchMemories({
+      query: text,
+      scope,
+      agent_id: scope === 'agent' ? selected_agent_id.value ?? undefined : undefined,
+      top_k: 10
+    })
+    semantic_items.value = (data.items ?? []).map((item) => map_semantic_item(item, scope))
+    semantic_query.value = text
+    page.value = 1
+  } catch (error) {
+    semantic_query.value = ''
+    semantic_items.value = []
+    semantic_error.value = semantic_error_text(error)
+  } finally {
+    semantic_loading.value = false
+  }
+}
+
+function reset_filters(): void {
+  keyword.value = ''
+  category_filter.value = ''
+  page.value = 1
+  clear_semantic()
+}
 </script>
 
 <template>
-  <div class="verbot-page memory">
-    <div class="verbot-page__header">
-      <div>
-        <h2 class="verbot-page__title">记忆</h2>
-        <p class="verbot-page__subtitle">
-          共享 {{ global_memories.length }} 条 · 私有 {{ agent_memories.length }} 条 ·
-          短期两格接口未提供
-        </p>
-      </div>
-      <div class="verbot-page__actions">
-        <div class="memory__search">
-          <span class="memory__search-glyph mono" aria-hidden="true">⌕</span>
-          <input v-model="keyword" class="memory__search-input" type="search" placeholder="过滤记忆内容…" />
-        </div>
-      </div>
-    </div>
+  <div class="verbot-page lp">
+    <PageHeader title="记忆" :desc="header_desc" />
 
-    <!-- 快速添加：只对共享长期可写 -->
-    <div class="memory__add">
-      <select v-model="form.category" class="memory__add-cat mono" aria-label="记忆分类">
-        <option v-for="c in CATEGORIES" :key="c.value" :value="c.value">{{ c.badge }}</option>
-      </select>
-      <input
-        v-model="form.content"
-        class="memory__add-input"
-        type="text"
-        :placeholder="form.id === null ? '记一条共享记忆…（Ctrl+Enter 添加）' : '修改中…'"
-        @keydown="on_form_key"
+    <FilterBar>
+      <el-radio-group v-model="quadrant" class="lp__seg">
+        <el-radio-button label="shared_long">共享 · 长期</el-radio-button>
+        <el-radio-button label="private_long">私有 · 长期</el-radio-button>
+        <el-radio-button label="shared_short">共享 · 短期</el-radio-button>
+        <el-radio-button label="private_short">私有 · 短期</el-radio-button>
+      </el-radio-group>
+
+      <el-select
+        v-if="quadrant === 'private_long' || quadrant === 'private_short'"
+        v-model="selected_agent_id"
+        class="lp__select"
+        placeholder="选择 Agent"
+        @change="on_agent_change"
+      >
+        <el-option
+          v-for="agent in agent_options"
+          :key="agent.value"
+          :label="agent.label"
+          :value="agent.value"
+        />
+      </el-select>
+
+      <el-select
+        v-if="quadrant === 'shared_long'"
+        v-model="category_filter"
+        class="lp__select lp__select--sm"
+        placeholder="全部分类"
+        clearable
+      >
+        <el-option v-for="c in CATEGORIES" :key="c.value" :label="c.label" :value="c.value" />
+      </el-select>
+
+      <el-input
+        v-model="keyword"
+        class="lp__search"
+        placeholder="关键词过滤（点「语义检索」按语义召回）"
+        clearable
+        :disabled="is_short"
       />
-      <button v-if="form.id !== null" type="button" class="memory__add-cancel" @click="cancel_edit">
-        取消
-      </button>
-      <button type="button" class="btn btn-primary memory__add-btn" @click="handle_save_global">
-        {{ form.id === null ? '添加' : '保存' }}
-      </button>
+      <el-button
+        :disabled="is_short || !keyword.trim()"
+        :loading="semantic_loading"
+        @click="run_semantic_search"
+      >
+        语义检索
+      </el-button>
+      <el-button :disabled="is_short" @click="reset_filters">重置</el-button>
+
+      <template #end>
+        <span class="lp__count num">{{ count_text }}</span>
+      </template>
+    </FilterBar>
+
+    <div class="lp__content">
+      <!-- 第 2 象限：共享短期（Redis Hash，可追加 / 删单条 / 清空） -->
+      <template v-if="quadrant === 'shared_short'">
+        <div class="mem__add">
+          <el-input
+            v-model="short_content"
+            class="mem__add-input"
+            type="textarea"
+            :rows="2"
+            :maxlength="SHORT_MAX"
+            show-word-limit
+            placeholder="追加一条共享短期记忆（1-500 字，会话维度，Ctrl/⌘+Enter 提交）…"
+            @keydown="on_short_key"
+          />
+          <button
+            type="button"
+            class="btn btn-primary mem__add-btn"
+            :disabled="short_submitting"
+            @click="handle_add_short"
+          >
+            追加
+          </button>
+        </div>
+
+        <div class="mem__hint">
+          <span>
+            共享短期 · <b>{{ global_short_ttl_text }}</b> · 共 {{ global_short_total }} 条
+          </span>
+          <button
+            type="button"
+            class="act act--danger mem__clear"
+            :disabled="!global_short.length"
+            @click="handle_clear_short"
+          >
+            清空
+          </button>
+        </div>
+
+        <div v-if="global_short_error" class="mem__error">
+          <span>{{ global_short_error }}</span>
+          <button type="button" class="act" @click="load_global_short">重试</button>
+        </div>
+
+        <DataTable
+          v-else
+          :loading="global_short_loading"
+          :empty="!global_short_loading && !global_short.length"
+          empty-title="还没有共享短期记忆"
+          empty-desc="在上方输入框追加一条；任务收尾时 Agent 也会自动写入摘要"
+        >
+          <el-table :data="global_short" row-key="entry_id">
+            <el-table-column label="内容" min-width="420">
+              <template #default="{ row }">
+                <span class="mem-text">{{ row.content }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="来源" width="120">
+              <template #default="{ row }">
+                <span class="mem-src">
+                  {{
+                    row.source === 'manual'
+                      ? '手动追加'
+                      : row.source === 'auto_summary'
+                        ? '自动摘要'
+                        : row.source || '—'
+                  }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="时间" width="130">
+              <template #default="{ row }">
+                <span class="mem-time num" :title="row.at">
+                  {{ format_relative_time(row.at) }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="操作" width="90" align="right">
+              <template #default="{ row }">
+                <div class="mem-acts">
+                  <button
+                    type="button"
+                    class="act act--danger"
+                    @click="handle_delete_short(row as GlobalShortTermItem)"
+                  >
+                    删除
+                  </button>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+        </DataTable>
+      </template>
+
+      <!-- 第 3 象限：私有短期（Redis List，只读 + 清空；契约不给写接口与单条删除） -->
+      <template v-else-if="quadrant === 'private_short'">
+        <div class="mem__hint">
+          <span>
+            当前 Agent：<b>{{ selected_agent_name }}</b> · 私有短期 ·
+            <b>{{ agent_short_ttl_text }}</b> · 共 {{ agent_short_total }} 条（由对话产生，本页只读与清空）
+          </span>
+          <button
+            type="button"
+            class="act act--danger mem__clear"
+            :disabled="!agent_short.length || !selected_agent_id"
+            @click="handle_clear_agent_short"
+          >
+            清空
+          </button>
+        </div>
+
+        <div v-if="agent_short_error" class="mem__error">
+          <span>{{ agent_short_error }}</span>
+          <button type="button" class="act" @click="load_agent_short">重试</button>
+        </div>
+
+        <DataTable
+          v-else
+          :loading="agent_short_loading"
+          :empty="!agent_short_loading && !agent_short.length"
+          :empty-title="selected_agent_id ? '该 Agent 暂无私有短期记忆' : '尚未选择 Agent'"
+          :empty-desc="
+            selected_agent_id
+              ? '私有短期由对话产生，跑一次任务后再回来看'
+              : '请先在筛选条选择要查看的 Agent'
+          "
+        >
+          <el-table :data="agent_short">
+            <el-table-column label="角色" width="96">
+              <template #default="{ row }">
+                <span class="mem-cat">
+                  {{ row.role === 'user' ? 'USER' : row.role === 'assistant' ? 'AI' : 'SYS' }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="内容" min-width="380">
+              <template #default="{ row }">
+                <span class="mem-text">{{ row.content }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="工作区" width="130">
+              <template #default="{ row }">
+                <span
+                  class="mem-src num"
+                  :title="
+                    row.workspace_digest
+                      ? '工作区摘要（不可逆，仅作分组标识）'
+                      : '无工作区摘要'
+                  "
+                >
+                  {{ row.workspace_digest ? row.workspace_digest.slice(0, 8) : '—' }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="时间" width="130">
+              <template #default="{ row }">
+                <span class="mem-time num" :title="row.at">
+                  {{ format_relative_time(row.at) }}
+                </span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </DataTable>
+      </template>
+
+      <template v-else>
+        <!-- 共享长期可写；私有长期由 Python 写入，前端只读 + 软删 -->
+        <div v-if="quadrant === 'shared_long'" class="mem__add">
+          <el-select v-model="form.category" class="mem__add-cat" aria-label="记忆分类">
+            <el-option v-for="c in CATEGORIES" :key="c.value" :label="c.label" :value="c.value" />
+          </el-select>
+          <el-input
+            v-model="form.content"
+            class="mem__add-input"
+            :placeholder="
+              form.id === null ? '记一条共享记忆…（Ctrl/⌘+Enter 添加）' : '修改中…'
+            "
+            @keydown="on_form_key"
+          />
+          <el-button v-if="form.id !== null" @click="cancel_edit">取消</el-button>
+          <button type="button" class="btn btn-primary mem__add-btn" @click="handle_save_global">
+            {{ form.id === null ? '添加' : '保存' }}
+          </button>
+        </div>
+
+        <div v-else class="mem__hint">
+          当前 Agent：<b>{{ selected_agent_name }}</b> · 私有记忆由 Python 运行时写入，前端只做只读与软删除
+        </div>
+
+        <div v-if="semantic_error" class="mem__error">
+          <span>{{ semantic_error }}</span>
+          <button type="button" class="act" @click="run_semantic_search">重试</button>
+        </div>
+
+        <div v-if="semantic_active" class="mem__hint">
+          <span>
+            语义检索：<b>{{ semantic_query }}</b> · {{ rows.length }} 条（按向量相关度召回，非关键词匹配）
+          </span>
+          <button type="button" class="act" @click="clear_semantic">返回列表</button>
+        </div>
+
+        <DataTable
+          :loading="active_loading"
+          :empty="!active_loading && !rows.length"
+          :empty-title="empty_title"
+          :empty-desc="empty_desc"
+        >
+          <el-table :data="paged" row-key="id">
+            <el-table-column label="分类" width="92">
+              <template #default="{ row }">
+                <span class="mem-cat" :title="category_label(row.category)">
+                  {{ category_badge(row.category) }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="内容" min-width="380">
+              <template #default="{ row }">
+                <span class="mem-text">{{ row.content }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="来源" width="120">
+              <template #default="{ row }">
+                <span class="mem-src">
+                  {{ quadrant === 'shared_long' ? row.source || '—' : selected_agent_name }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="时间" width="130">
+              <template #default="{ row }">
+                <span class="mem-time num" :title="row.created_at">
+                  {{ format_relative_time(row.created_at) }}
+                </span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="操作" width="120" align="right">
+              <template #default="{ row }">
+                <div class="mem-acts">
+                  <template v-if="quadrant === 'shared_long'">
+                    <button
+                      type="button"
+                      class="act"
+                      @click="handle_edit_global(row as GlobalMemoryItem)"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      class="act act--danger"
+                      @click="handle_delete_global(row.id as number)"
+                    >
+                      删除
+                    </button>
+                  </template>
+                  <button
+                    v-else
+                    type="button"
+                    class="act act--danger"
+                    @click="handle_delete_agent_memory(row.id as number)"
+                  >
+                    软删除
+                  </button>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+        </DataTable>
+      </template>
     </div>
 
-    <!-- 2×2 看板 -->
-    <div class="board">
-      <!-- ① 共享 · 长期 -->
-      <section class="qcell">
-        <header class="qcell__head">
-          <div class="qcell__title">
-            <span class="qcell__label">共享 · 长期</span>
-            <span class="qcell__count mono">{{ filtered_global.length }}</span>
-          </div>
-          <span class="qcell__src mono">全局记忆 · 可增删改</span>
-        </header>
-        <div class="qcell__body">
-          <Skeleton v-if="loading" type="table" :rows="3" />
-          <EmptyState
-            v-else-if="!filtered_global.length"
-            :mark="kw ? '?' : '◇'"
-            :title="kw ? '没有匹配的记忆' : '还没有共享记忆'"
-            :desc="kw ? '换个关键词试试' : '用上方输入框记一条'"
-            :size="'sm'"
-          />
-          <template v-else>
-          <article v-for="m in filtered_global" :key="m.id" class="mcard">
-            <div class="mcard__top">
-              <span class="mcard__badge mono">{{ category_badge(m.category) }}</span>
-              <span class="mcard__no mono">№ {{ m.id }}</span>
-            </div>
-            <p class="mcard__text">{{ m.content }}</p>
-            <div class="mcard__foot">
-              <span class="mcard__time mono">{{ format_relative_time(m.created_at) }}</span>
-              <span class="mcard__acts">
-                <button type="button" class="mcard__act" @click="handle_edit_global(m)">编辑</button>
-                <button type="button" class="mcard__act is-danger" @click="handle_delete_global(m.id)">
-                  删除
-                </button>
-              </span>
-            </div>
-          </article>
-          </template>
-        </div>
-      </section>
-
-      <!-- ② 私有 · 长期 -->
-      <section class="qcell">
-        <header class="qcell__head">
-          <div class="qcell__title">
-            <span class="qcell__label">私有 · 长期</span>
-            <span class="qcell__count mono">{{ filtered_agent.length }}</span>
-          </div>
-          <select
-            v-model="selected_agent_id"
-            class="qcell__agent mono"
-            aria-label="选择 Agent"
-            @change="load_agent_memories"
-          >
-            <option v-if="!agent_options.length" :value="null">无 Agent</option>
-            <option v-for="a in agent_options" :key="a.value" :value="a.value">{{ a.label }}</option>
-          </select>
-        </header>
-        <div class="qcell__body">
-          <Skeleton v-if="agent_loading" type="table" :rows="3" />
-          <EmptyState
-            v-else-if="!filtered_agent.length"
-            :mark="kw ? '?' : '○'"
-            :title="kw ? '没有匹配的记忆' : '该 Agent 暂无私有记忆'"
-            :desc="kw ? '换个关键词试试' : '写入由 Python 运行时负责，前端只读与软删'"
-            :size="'sm'"
-          />
-          <template v-else>
-          <article v-for="m in filtered_agent" :key="m.id" class="mcard">
-            <div class="mcard__top">
-              <span class="mcard__badge mono">{{ category_badge(m.category) }}</span>
-              <span class="mcard__no mono">{{ selected_agent_name }}</span>
-            </div>
-            <p class="mcard__text">{{ m.content }}</p>
-            <div class="mcard__foot">
-              <span class="mcard__time mono">{{ format_relative_time(m.created_at) }}</span>
-              <span class="mcard__acts">
-                <button
-                  type="button"
-                  class="mcard__act is-danger"
-                  @click="handle_delete_agent_memory(m.id)"
-                >
-                  软删除
-                </button>
-              </span>
-            </div>
-          </article>
-          </template>
-        </div>
-      </section>
-
-      <!-- ③ 共享 · 短期 -->
-      <section class="qcell is-missing">
-        <header class="qcell__head">
-          <div class="qcell__title">
-            <span class="qcell__label">共享 · 短期</span>
-            <span class="qcell__count mono">—</span>
-          </div>
-          <span class="qcell__src mono">接口未提供</span>
-        </header>
-        <div class="qcell__body">
-          <div class="qcell__empty">
-            <span class="mono">短期记忆浏览接口未在契约中提供</span>
-            <span class="qcell__empty-hint">待 Python 侧接口冻结后接入，此处不造数据</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- ④ 私有 · 短期 -->
-      <section class="qcell is-missing">
-        <header class="qcell__head">
-          <div class="qcell__title">
-            <span class="qcell__label">私有 · 短期</span>
-            <span class="qcell__count mono">—</span>
-          </div>
-          <span class="qcell__src mono">接口未提供</span>
-        </header>
-        <div class="qcell__body">
-          <div class="qcell__empty">
-            <span class="mono">会话级短期记忆暂不可浏览</span>
-            <span class="qcell__empty-hint">同上：等接口，不用假数据填充</span>
-          </div>
-        </div>
-      </section>
+    <div v-if="!is_short && rows.length > PAGE_SIZE" class="lp__pager">
+      <el-pagination
+        v-model:current-page="page"
+        :page-size="PAGE_SIZE"
+        :total="rows.length"
+        layout="total, prev, pager, next"
+      />
     </div>
   </div>
 </template>
 
 <style scoped>
-/* 本页占满高度：看板自己分配四格，而不是让整页滚动 */
-.verbot-page.memory {
-  height: 100%;
-  min-height: 0;
-}
-
-/* 过滤框 */
-.memory__search {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  height: 32px;
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-}
-.memory__search-glyph {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.memory__search-input {
-  width: 190px;
-  border: 0;
+/* ---------- 列表型骨架 ---------- */
+.lp {
   padding: 0;
-  background: transparent;
-  font-size: var(--fs-xs);
-  color: var(--text);
-}
-.memory__search-input:focus {
-  box-shadow: none;
-  background: transparent;
+  gap: 0;
 }
 
-/* 快速添加条 */
-.memory__add {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
-}
-.memory__add-cat {
-  height: 32px;
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.08em;
-  color: var(--text-2);
-}
-.memory__add-input {
+.lp__content {
   flex: 1;
-  height: 32px;
-  font-size: var(--fs-sm);
-}
-.memory__add-cancel {
-  height: 32px;
-  padding: 0 var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.memory__add-btn {
-  height: 32px;
-  padding: 0 var(--sp-4);
-  font-size: var(--fs-sm);
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px;
+  min-height: 200px;
 }
 
-/* 2×2 看板：四格常驻，各自滚动 */
-.board {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  /* 上排（长期）承载真实数据，下排（短期）只放说明 —— 按 1.55 : 1 分配，减少死白 */
-  grid-template-rows: minmax(0, 1.55fr) minmax(0, 1fr);
-  gap: var(--sp-3);
-}
-
-.qcell {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--surface);
-  /* 描边留成透明：与缺数据的虚线格同一盒模，两态切换时不跳动 */
-  border: 1px dashed transparent;
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-}
-/* 缺接口的两格：透明底 + 虚线框 + 无投影，明确"这里没有数据"而不是"没加载出来" */
-.qcell.is-missing {
-  background: transparent;
-  border-color: var(--border-strong);
-  box-shadow: none;
-}
-.qcell.is-missing .qcell__head {
-  /* 整格是"没有数据"，头部带色也得跟着退掉，否则像渲染坏了 */
-  background: transparent;
-}
-.qcell.is-missing .qcell__label {
-  color: var(--text-3);
-}
-
-.qcell__head {
+.lp__pager {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--surface-2);
-}
-.qcell__title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.qcell__label {
-  font-family: var(--font-cond);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-2);
-  white-space: nowrap;
-}
-.qcell__count {
-  /* 纯数字，留在微号档 */
-  font-size: var(--fs-micro);
-  color: var(--accent);
-}
-.qcell__src {
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.qcell__agent {
-  max-width: 150px;
-  height: 24px;
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  font-size: var(--fs-xs);
-  color: var(--text-2);
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 1080px;
+  min-height: 56px;
+  margin: 0 auto;
+  padding: 0 24px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 
-.qcell__body {
+.lp__pager :deep(.el-pagination .el-pager li),
+.lp__pager :deep(.el-pagination .btn-prev),
+.lp__pager :deep(.el-pagination .btn-next) {
+  min-width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md, 8px);
+}
+
+.lp__pager :deep(.el-pagination .el-pager li.is-active) {
+  background: var(--accent, #ececec);
+  border-color: transparent;
+  color: var(--accent-contrast, #0d0d0d);
+}
+
+/* ---------- 筛选条 ---------- */
+.lp__seg :deep(.el-radio-button__inner) {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.lp__select {
+  width: 180px;
+}
+
+.lp__select--sm {
+  width: 140px;
+}
+
+.lp__search {
+  width: 240px;
+}
+
+.lp__count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 快速添加条 ---------- */
+.mem__add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.mem__add-cat {
+  width: 120px;
+  flex: none;
+}
+
+.mem__add-input {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--sp-2);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
 }
 
-/* 记忆卡 */
-.mcard {
-  border-radius: var(--radius-md);
-  padding: var(--sp-2) var(--sp-3);
-  /* 父级 .qcell 已是 --surface，记忆条沿色阶走一档才分得出层 */
-  background: var(--surface-2);
-  box-shadow: var(--shadow-sm);
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    box-shadow var(--dur-mid) var(--ease-out),
-    transform var(--dur-mid) var(--ease-out);
+.mem__add-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
 }
-.mcard:hover {
-  background: var(--surface-3);
-  box-shadow: var(--shadow-card-hover);
-  transform: translateY(-2px);
-}
-.mcard__top {
+
+.mem__hint {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: 12px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
 }
-.mcard__badge {
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-3);
+
+.mem__hint b {
+  font-weight: 500;
+  color: var(--text, #ececec);
 }
-.mcard__no {
-  font-size: var(--fs-xs);
-  color: var(--text-4);
+
+/* 短期象限的清空入口：二次确认在 handle_clear_* 里做 */
+.mem__clear {
+  flex: none;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.mem__clear:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* 短期象限的错误态：与空态分开显示，失败不伪装成「暂无数据」 */
+.mem__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--st-error) 40%, transparent);
+  border-radius: var(--radius-md, 8px);
+  background: var(--st-error-tint);
+  font-size: 13px;
+  color: var(--text, #ececec);
+}
+
+/* ---------- 表格单元 ---------- */
+.mem-cat {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-sm, 6px);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.mem-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.mcard__text {
-  margin: var(--sp-2) 0 0;
-  font-size: var(--fs-sm);
-  line-height: var(--lh-base);
-  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text, #ececec);
   word-break: break-word;
 }
-.mcard__foot {
+
+.mem-src,
+.mem-time {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.mem-acts {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--border);
+  justify-content: flex-end;
+  gap: 2px;
 }
-.mcard__time {
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
-}
-.mcard__acts {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  opacity: 0.45;
-  transition: opacity var(--dur-mid) var(--ease-out);
-}
-.mcard:hover .mcard__acts {
-  opacity: 1;
-}
-.mcard__act {
-  padding: 2px var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
-  color: var(--text-3);
+
+.act {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    background var(--dur-fast, 110ms) var(--ease-out, ease),
+    color var(--dur-fast, 110ms) var(--ease-out, ease),
+    border-color var(--dur-fast, 110ms) var(--ease-out, ease);
 }
-.mcard__act:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+
+.act:hover {
+  background: var(--surface-3, #303030);
+  border-color: var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
-.mcard__act.is-danger:hover {
-  border-color: var(--st-error);
+
+.act--danger:hover {
+  background: var(--st-error-tint);
+  border-color: color-mix(in srgb, var(--st-error) 40%, transparent);
   color: var(--st-error);
 }
 
-/* 格内空态 */
-.qcell__empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-1);
-  padding: var(--sp-5) var(--sp-3);
-  text-align: center;
-}
-.qcell__empty span:first-child {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.qcell__empty-hint {
-  font-size: var(--fs-xs);
-  line-height: var(--lh-base);
-  color: var(--text-4);
-}
-
-@media (max-width: 1100px) {
-  .board {
-    grid-template-columns: 1fr;
-    grid-template-rows: none;
-    grid-auto-rows: minmax(200px, auto);
-  }
-  .verbot-page.memory {
-    height: auto;
+@media (prefers-reduced-motion: reduce) {
+  .act {
+    transition: none;
   }
 }
 </style>

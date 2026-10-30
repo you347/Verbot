@@ -10,8 +10,8 @@
 
 | 层 | 技术 | 版本 | 端口 |
 |---|---|---|---|
-| 前端 | Vue 3 + Vite + Pinia + Vue Router | 3.x | 5173 |
-| 后端 | JDK + Spring Boot + MyBatis-Plus + Sa-Token | **JDK 21 / Spring Boot 4.0.8** | 8080 |
+| 前端 | Vue 3 + Vite + Pinia + Vue Router | 3.x | 5175 |
+| 后端 | JDK + Spring Boot + MyBatis-Plus + Sa-Token | **JDK 21 / Spring Boot 4.0.8** | 8082 |
 | AI 服务 | Python + FastAPI + LangGraph | Python 3.13（conda 环境 `verbot`） | 8000 |
 | 数据库 | MySQL | 8.0（Docker） | 3306 |
 | 缓存 | Redis Stack（含 RedisInsight） | latest（Docker） | 6379 / 8001 |
@@ -45,9 +45,9 @@ Verbot/
 │   ├─ app/             routers / core / tools / safety / services / schemas
 │   ├─ data/chroma/     ChromaDB 本地持久化（不进版本库）
 │   └─ sandbox/         P2 的 Docker 沙箱
-├─ backend-java/        Spring Boot                :8080
+├─ backend-java/        Spring Boot                :8082
 │   └─ src/main/java/com/verbot/  13 个业务模块
-├─ frontend/            Vue 3                       :5173
+├─ frontend/            Vue 3                       :5175
 ├─ prototype/           前端 UI 原型（单文件 HTML，可直接双击打开对照）
 ├─ hardware-esp32/      P5 占位，当前不开发
 ├─ database/            schema.sql / seed.sql（17 张表）
@@ -71,14 +71,15 @@ Verbot/
 docker info
 ```
 
-### 2. JDK 21 + Maven Wrapper（B 必装）
+### 2. JDK 21 + Maven（B 必装）
 
-本项目使用 **JDK 21**（Temurin LTS）。Maven 不必单独安装，各模块自带 `mvnw` 包装器，首次执行会自动下载对应版本。
+本项目使用 **JDK 21**（Temurin LTS）。**Maven 需要单独安装**（建议 3.9+）：本仓库没有包含 Maven Wrapper（`mvnw` / `mvnw.cmd`），启动后端用的是全局 `mvn`。
 
 验证：
 
 ```powershell
 java -version
+mvn -v
 ```
 
 ### 3. Miniconda（A 必装）
@@ -140,7 +141,7 @@ uvicorn app.main:app --reload --port 8000
 
 ```powershell
 cd backend-java
-.\mvnw spring-boot:run
+mvn spring-boot:run
 ```
 
 ### 第四步：启动前端
@@ -151,7 +152,7 @@ npm install
 npm run dev
 ```
 
-浏览器打开 `http://localhost:5173`。
+浏览器打开 `http://localhost:5175`。
 
 ---
 
@@ -168,8 +169,8 @@ npm run dev
 | MySQL | RedisInsight 或 `docker exec -it verbot-mysql mysql -uroot -pverbot123 -e "show databases;"` |
 | Redis | 浏览器打开 `http://localhost:8001` |
 | FastAPI | 访问 `http://localhost:8000/health` |
-| SpringBoot | 访问 `http://localhost:8080/health` |
-| Vue | 访问 `http://localhost:5173` |
+| SpringBoot | 访问 `http://localhost:8082/health` |
+| Vue | 访问 `http://localhost:5175` |
 
 ---
 
@@ -182,13 +183,13 @@ Docker Desktop 没启动。打开 Docker Desktop，等托盘图标稳定为运�
 未执行 `conda init powershell`，或安装时未勾选「加入 PATH」。执行初始化后必须重开终端。
 
 **`mvn` 命令找不到**
-正常现象，本项目用 `mvnw` 而非全局 Maven。在模块目录下执行 `.\mvnw` 即可。
+本项目不含 `mvnw` 包装器，后端依赖全局 Maven。安装后确认 `mvn` 在 PATH 中（`mvn -v` 有输出），或用 IDE 里的运行配置直接启动 `VerbotApplication`。
 
 **MySQL 容器起来了但表不存在**
 `docker-entrypoint-initdb.d` 只在**数据卷为空时**执行。若需要重新初始化，先执行 `.\scripts\dev.ps1 reset` 再 `start`。
 
 **前端跨端口请求被拦**
-后端 CORS 只放行 `http://localhost:5173`。换端口后需同步修改 Spring Boot 的 CORS 配置。
+后端 CORS 只放行 `http://localhost:5175`。换端口后需同步修改 Spring Boot 的 CORS 配置。
 
 ---
 

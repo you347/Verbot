@@ -7,6 +7,7 @@ import com.verbot.agent.client.dto.AgentConfigPayload;
 import com.verbot.agent.client.dto.SubtaskDescriptorPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
+import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.entity.Agent;
@@ -17,20 +18,25 @@ import com.verbot.agent.support.AgentConfigAssembler;
 import com.verbot.common.api.PageResult;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.common.exception.PlanStateConflictException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.task.dto.Attachment;
 import com.verbot.task.dto.StepTag;
 import com.verbot.task.dto.TaskPlanStep;
+import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.SubtaskSpec;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
+import com.verbot.task.dto.request.SessionMessageRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
+import com.verbot.task.dto.response.SessionMessageData;
 import com.verbot.task.dto.response.TaskListItem;
+import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStepData;
 import com.verbot.task.dto.response.TaskStopData;
@@ -45,6 +51,10 @@ import cn.dev33.satoken.stp.StpUtil;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.verbot.user.entity.UserSetting;
+import com.verbot.user.mapper.UserSettingMapper;
+
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -57,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 任务服务实现。
@@ -94,6 +105,8 @@ public class TaskServiceImpl implements TaskService {
 
     private static final String STATUS_CREATED = "created";
 
+    private static final String STATUS_PLANNING = "planning";
+
     private static final String STATUS_EXECUTING = "executing";
 
     private static final String STATUS_WAITING_INPUT = "waiting_input";
@@ -105,6 +118,29 @@ public class TaskServiceImpl implements TaskService {
     private static final String STATUS_CANCELLED = "cancelled";
 
     private static final Set<String> TERMINAL_STATUSES = Set.of("done", "cancelled", "error");
+
+    /** 还在跑的状态：会话里最新一条处于这些状态时，不允许再发新消息（否则并行两个任务）。 */
+    private static final Set<String> RUNNING_STATUSES = Set.of("planning", "executing", "retrying");
+
+    /**
+     * 允许编辑计划的状态（T32）。
+     *
+     * <p>设计口径是「仅 planning」。但实测 plan 模式在发出 plan_review 后，
+     * Python 回调把 {@code tasks.status} 置为 {@code waiting_input}（图在
+     * await_confirmation 真正挂起），此刻才是用户在确认弹窗里改计划的时机。
+     * 若只放行 planning，编辑入口在真实流程里永远 409，故把 waiting_input 一并放行；
+     * 开始执行（executing/retrying）与终态一律锁定。偏差已记入 T32 报告。</p>
+     */
+    private static final Set<String> PLAN_EDITABLE_STATUSES = Set.of(STATUS_PLANNING, STATUS_WAITING_INPUT);
+
+    /** session_id 上限，与 tasks.session_id VARCHAR(64) 对齐。 */
+    private static final int SESSION_ID_MAX_LENGTH = 64;
+
+    /** 会话消息走了「续写已有任务」。 */
+    private static final String ACTION_INPUT = "input";
+
+    /** 会话消息走了「用同一会话新开一条任务」。 */
+    private static final String ACTION_CREATED = "created";
 
     private static final String INPUT_TYPE_TEXT = "text";
 
@@ -132,6 +168,10 @@ public class TaskServiceImpl implements TaskService {
      */
     private static final String CONFIRM_MESSAGE = "确认执行计划";
 
+    private final UserSettingMapper userSettingMapper;
+
+    private final JdbcTemplate jdbcTemplate;
+
     private final PythonInternalClient pythonInternalClient;
 
     private final AesUtils aesUtils;
@@ -147,7 +187,9 @@ public class TaskServiceImpl implements TaskService {
                            PythonInternalClient pythonInternalClient,
                            AesUtils aesUtils,
                            AgentConfigAssembler agentConfigAssembler,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           UserSettingMapper userSettingMapper,
+                           JdbcTemplate jdbcTemplate) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -156,6 +198,8 @@ public class TaskServiceImpl implements TaskService {
         this.aesUtils = aesUtils;
         this.agentConfigAssembler = agentConfigAssembler;
         this.objectMapper = objectMapper;
+        this.userSettingMapper = userSettingMapper;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     // ---------------------------------------------------------------------
@@ -173,6 +217,13 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
+    public long createAndDispatch(long userId, TaskCreateRequest request) {
+        TaskCreateData created = create(userId, request);
+        execute(userId, created.getTaskId());
+        return created.getTaskId();
+    }
+
+    @Override
     public TaskDetail getDetail(long taskId) {
         return getDetail(requireLoginUserId(), taskId);
     }
@@ -183,8 +234,18 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
+    public void submitPermission(long taskId, TaskPermissionRequest request) {
+        submitPermission(requireLoginUserId(), taskId, request);
+    }
+
+    @Override
     public TaskActionData confirm(long taskId, TaskConfirmRequest request) {
         return confirm(requireLoginUserId(), taskId, request);
+    }
+
+    @Override
+    public TaskPlanStepsData updatePlanSteps(long taskId, List<TaskPlanStep> steps) {
+        return updatePlanSteps(requireLoginUserId(), taskId, steps);
     }
 
     @Override
@@ -241,6 +302,7 @@ public class TaskServiceImpl implements TaskService {
         LocalDateTime now = LocalDateTime.now();
         Task task = new Task();
         task.setUserId(userId);
+        task.setSessionId(resolveSessionId(userId, request.getSessionId()));
         task.setAgentId(request.getAgentId());
         task.setTitle(deriveTitle(request.getInputText()));
         task.setInputText(request.getInputText());
@@ -248,13 +310,53 @@ public class TaskServiceImpl implements TaskService {
         task.setCommandMode(commandMode);
         task.setWorkspacePath(request.getWorkspacePath());
         task.setAttachments(serializeAttachments(request.getAttachments()));
+        // 预算：请求显式给了就用请求的，否则取用户设置里的默认值
+        Integer budget = request.getTokenBudget() != null
+                ? request.getTokenBudget()
+                : defaultTokenBudget(userId);
+        task.setTokenBudget(budget != null && budget > 0 ? budget : null);
         task.setStatus(STATUS_CREATED);
         task.setRetryCount(0);
         task.setCreatedAt(now);
         task.setUpdatedAt(now);
         taskMapper.insert(task);
 
-        return new TaskCreateData(task.getId(), task.getStatus(), now);
+        TaskCreateData created = new TaskCreateData(task.getId(), task.getStatus(), now);
+        created.setSessionId(task.getSessionId());
+        return created;
+    }
+
+    /**
+     * 解析会话标识。
+     *
+     * <p>空 → 新会话（UUID）。非空 → 必须不属于其他用户：session 只是展示分组，
+     * 但一旦被当成"续写目标"，别人拿到 id 就能往你的会话里塞任务，所以这里挡掉。
+     * 传了一个自己还没用过的 session_id 是允许的（客户端先建会话再发第一条）。</p>
+     */
+    private String resolveSessionId(long userId, String sessionId) {
+        if (!StringUtils.hasText(sessionId)) {
+            return UUID.randomUUID().toString();
+        }
+        String trimmed = sessionId.trim();
+        Long foreign = taskMapper.selectCount(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getSessionId, trimmed)
+                .ne(Task::getUserId, userId));
+        if (foreign != null && foreign > 0) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "session_id 不属于当前用户");
+        }
+        return trimmed;
+    }
+
+    /**
+     * 转发操作许可决定。
+     *
+     * <p>先做归属校验再转发：Python 信任 Java 传入的 task_id，
+     * 若这里不校验，任何人拿到别人的 task_id 就能替对方点"允许"。</p>
+     */
+    void submitPermission(long userId, long taskId, TaskPermissionRequest request) {
+        findOwnedTask(userId, taskId);
+        pythonInternalClient.submitToolPermission(
+                taskId, new TaskPermissionPayload(request.getRequestId(), request.getDecision()));
     }
 
     TaskDetail getDetail(long userId, long taskId) {
@@ -286,6 +388,15 @@ public class TaskServiceImpl implements TaskService {
         findOwnedTask(userId, taskId);
         boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
 
+        // T32：确认弹窗里改过的计划先按同一套校验/状态约束落库，再续跑。
+        // modified_steps 为空时完全保持改动前的行为。
+        if (request.getModifiedSteps() != null) {
+            if (!confirmed) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "取消计划时不能修改计划步骤");
+            }
+            updatePlanSteps(userId, taskId, request.getModifiedSteps());
+        }
+
         if (confirmed) {
             // 先恢复图再落库：恢复失败时抛错、事务回滚，任务仍是 waiting_input，用户可重试
             pythonInternalClient.submitTaskInput(taskId, new TaskInputPayload(CONFIRM_MESSAGE, "text"));
@@ -305,6 +416,64 @@ public class TaskServiceImpl implements TaskService {
                 .set(Task::getStatus, status)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
         return new TaskActionData(taskId, status, confirmed ? "已确认执行计划" : "已取消执行计划");
+    }
+
+    /**
+     * 修改计划步骤（只保存、不触发执行；T32 / L1-P3-2）。
+     *
+     * <p>与 confirm 的 {@code modified_steps} 共用本方法：同一套归属/状态/格式校验，
+     * 整体覆盖 {@code tasks.plan_steps}，order 重排 1..N。</p>
+     */
+    @Transactional
+    TaskPlanStepsData updatePlanSteps(long userId, long taskId, List<TaskPlanStep> steps) {
+        Task task = findOwnedTask(userId, taskId);
+        if (!PLAN_EDITABLE_STATUSES.contains(task.getStatus())) {
+            throw new PlanStateConflictException(
+                    "任务不在可编辑计划的状态（当前：" + task.getStatus() + "），计划已锁定");
+        }
+        List<TaskPlanStep> normalized = normalizePlanSteps(steps);
+        String json = writePlanSteps(normalized);
+        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0)
+                .set(Task::getPlanSteps, json)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        return new TaskPlanStepsData(taskId, normalized);
+    }
+
+    /**
+     * 校验并规范化计划步骤：非空、描述 1..500 字、工具缺省为 {@code none}，order 重排 1..N。
+     */
+    private List<TaskPlanStep> normalizePlanSteps(List<TaskPlanStep> steps) {
+        if (steps == null || steps.isEmpty()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "计划步骤不能为空");
+        }
+        List<TaskPlanStep> normalized = new ArrayList<>(steps.size());
+        for (int i = 0; i < steps.size(); i++) {
+            TaskPlanStep step = steps.get(i);
+            if (step == null) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "计划步骤不能为空项");
+            }
+            String description = step.description() == null ? "" : step.description().trim();
+            if (description.isEmpty()) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "步骤描述不能为空");
+            }
+            if (description.length() > 500) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "步骤描述不能超过 500 字");
+            }
+            String tool = StringUtils.hasText(step.tool()) ? step.tool().trim() : "none";
+            normalized.add(new TaskPlanStep(i + 1, description, tool));
+        }
+        return normalized;
+    }
+
+    private String writePlanSteps(List<TaskPlanStep> steps) {
+        try {
+            return objectMapper.writeValueAsString(steps);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "计划步骤序列化失败");
+        }
     }
 
     @Transactional
@@ -364,6 +533,118 @@ public class TaskServiceImpl implements TaskService {
         return new TaskActionData(taskId, STATUS_EXECUTING, "已提交用户输入");
     }
 
+    @Override
+    public SessionMessageData sendMessage(String sessionId, SessionMessageRequest request) {
+        return sendMessage(requireLoginUserId(), sessionId, request);
+    }
+
+    /**
+     * 会话内发消息：同一个聊天区再发一条提示词。
+     *
+     * <p>分派顺序：能续写就续写，不能续写就新开一条并立即下发。用户只看到「发送」一个动作，
+     * 由后端判断这条消息属于哪条任务——前端不需要知道 waiting_input 这类状态机细节。</p>
+     *
+     * <p>为什么不复用 {@code input} 接口硬怼：{@code replyInput} 只接受 waiting_input
+     * （{@code TaskServiceImpl:422}），而一条正常结束的任务是 done，直接调会 40001。</p>
+     */
+    @Transactional
+    SessionMessageData sendMessage(long userId, String sessionId, SessionMessageRequest request) {
+        String sid = sessionId == null ? "" : sessionId.trim();
+        if (sid.isEmpty() || sid.length() > SESSION_ID_MAX_LENGTH) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "session_id 不能为空且不超过 " + SESSION_ID_MAX_LENGTH + " 个字符");
+        }
+
+        Task latest = findLatestInSession(userId, sid);
+        if (latest == null) {
+            return createInSession(userId, sid, request);
+        }
+
+        String status = latest.getStatus();
+        if (STATUS_WAITING_INPUT.equals(status)) {
+            TaskInputRequest input = new TaskInputRequest();
+            input.setContent(request.getContent());
+            input.setInputType(request.getInputType());
+            try {
+                TaskActionData action = replyInput(userId, latest.getId(), input);
+                return new SessionMessageData(sid, latest.getId(), action.getStatus(), ACTION_INPUT);
+            } catch (BusinessException e) {
+                // 库里是 waiting_input，但 Python 那边已经没有挂起的运行时（HTTP 404）：
+                // 这条续写永远不可能成功，硬报 500 只会让用户以为消息发不出去。
+                // 降级成「同会话新开一条」——用户要的是把这句话执行掉，不是看到状态机真相。
+                if (!isPythonNoPendingInput(e)) {
+                    throw e;
+                }
+                log.warn("会话续写失败（Python 无挂起运行时），改为同会话新开：session={} task_id={}",
+                        sid, latest.getId());
+            }
+        }
+        if (RUNNING_STATUSES.contains(latest.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "会话里最新一条任务还在执行（" + latest.getStatus() + "），请等它结束或先停止");
+        }
+        return createInSession(userId, sid, request);
+    }
+
+    /**
+     * 判断是不是「Python 没有这个任务的挂起会话」。
+     *
+     * <p>{@code HttpPythonInternalClient} 把所有非成功响应都包成
+     * {@code BusinessException(INTERNAL_ERROR, "调用 Python 内部接口失败（HTTP 404）")}，
+     * 没有暴露类型化的异常，只能看状态码文本。等它补了异常类型就换成类型判断。</p>
+     *
+     * <p>为什么不一律降级：Python 整个挂掉（连不上）时，降级只会多建一条同样跑不起来的任务，
+     * 这时候该老实报错。</p>
+     */
+    private boolean isPythonNoPendingInput(BusinessException e) {
+        String message = e.getMessage();
+        return message != null && message.contains("HTTP 404");
+    }
+
+    /**
+     * 会话里最新一条任务（子任务不算：拆解出的子任务会继承父会话，它是执行细节，不是会话代表）。
+     */
+    private Task findLatestInSession(long userId, String sessionId) {
+        return taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getUserId, userId)
+                .eq(Task::getSessionId, sessionId)
+                .eq(Task::getIsDeleted, 0)
+                .isNull(Task::getParentTaskId)
+                .orderByDesc(Task::getCreatedAt)
+                .orderByDesc(Task::getId)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 用同一 session_id 新开一条任务并立即下发。
+     *
+     * <p>必须一起下发：前端只调本接口，若只建不跑，用户发了消息却看不到任何动静。</p>
+     */
+    private SessionMessageData createInSession(long userId, String sid, SessionMessageRequest request) {
+        if (request.getAgentId() == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "新开任务需要 agent_id");
+        }
+        if (!StringUtils.hasText(request.getCommandMode())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "新开任务需要 command_mode（plan/goal）");
+        }
+        if (!StringUtils.hasText(request.getWorkspacePath())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "新开任务需要 workspace_path");
+        }
+        TaskCreateRequest create = new TaskCreateRequest();
+        create.setAgentId(request.getAgentId());
+        create.setInputText(request.getContent());
+        create.setInputType(request.getInputType());
+        create.setCommandMode(request.getCommandMode());
+        create.setWorkspacePath(request.getWorkspacePath());
+        create.setAttachments(request.getAttachments());
+        create.setTokenBudget(request.getTokenBudget());
+        create.setSessionId(sid);
+
+        TaskCreateData created = create(userId, create);
+        execute(userId, created.getTaskId());
+        return new SessionMessageData(sid, created.getTaskId(), STATUS_EXECUTING, ACTION_CREATED);
+    }
+
     /**
      * 多 Agent 编排（M1-E，阻塞 D 修复）：依据子任务描述建子任务行后派发 Python 编排。
      *
@@ -401,6 +682,8 @@ public class TaskServiceImpl implements TaskService {
                     : defaultMode;
             Task child = new Task();
             child.setUserId(userId);
+            // 子任务落在父任务同一个会话里，否则拆解一次会在侧栏多出 N 行
+            child.setSessionId(parent.getSessionId());
             child.setAgentId(agent.getId());
             child.setTitle(deriveTitle(spec.getDescription()));
             child.setInputText(spec.getDescription());
@@ -491,7 +774,7 @@ public class TaskServiceImpl implements TaskService {
 
     @Transactional
     TaskDetail updateTask(long userId, long taskId, TaskUpdateRequest request) {
-        findOwnedTask(userId, taskId);
+        Task task = findOwnedTask(userId, taskId);
 
         boolean changed = false;
         var update = Wrappers.<Task>lambdaUpdate()
@@ -514,10 +797,29 @@ public class TaskServiceImpl implements TaskService {
             update.set(Task::getPinned, request.getPinned() ? 1 : 0);
             changed = true;
         }
+        if (request.getTokenBudget() != null) {
+            int budget = request.getTokenBudget();
+            if (budget <= 0) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "token 预算必须是正整数");
+            }
+            if (!isBudgetMutable(task.getStatus())) {
+                // 跑着的任务，预算已经随下发请求进了 Python 的图状态，改库只会在下次悄悄生效，
+                // 用户却以为这一轮生效了 —— 直接拒掉比静默成功诚实。
+                throw new BusinessException(ResultCode.PARAM_INVALID,
+                        "任务当前状态（" + task.getStatus() + "）不能改预算，等它结束或先停止后再改");
+            }
+            update.set(Task::getTokenBudget, budget);
+            changed = true;
+        }
         if (changed) {
             taskMapper.update(null, update);
         }
         return buildDetail(userId, taskId);
+    }
+
+    /** 预算只在「还没下发」或「已经停下」时可改：这两态的下一轮执行会重新读库。 */
+    private boolean isBudgetMutable(String status) {
+        return STATUS_CREATED.equals(status) || TERMINAL_STATUSES.contains(status);
     }
 
     /** 软删除：仅置标记，保留任务/步骤/对话数据以便追溯。 */
@@ -578,6 +880,7 @@ public class TaskServiceImpl implements TaskService {
         payload.setInputText(task.getInputText());
         payload.setCommandMode(task.getCommandMode());
         payload.setWorkspacePath(task.getWorkspacePath());
+        payload.setTokenBudget(task.getTokenBudget());
         pythonInternalClient.executeTask(payload);
 
         LocalDateTime now = LocalDateTime.now();
@@ -678,6 +981,7 @@ public class TaskServiceImpl implements TaskService {
         detail.setInputType(task.getInputType());
         detail.setCommandMode(task.getCommandMode());
         detail.setStatus(task.getStatus());
+        detail.setSessionId(task.getSessionId());
         detail.setWorkspacePath(task.getWorkspacePath());
         detail.setAttachments(parseAttachments(task.getAttachments()));
         detail.setResultSummary(task.getResultSummary());
@@ -689,7 +993,30 @@ public class TaskServiceImpl implements TaskService {
         detail.setCompletedAt(task.getCompletedAt());
         detail.setSteps(loadSteps(taskId));
         detail.setPlanSteps(parsePlanSteps(task.getPlanSteps()));
+        detail.setTokenBudget(task.getTokenBudget());
+        detail.setTokensUsed(tokensUsed(taskId));
+        detail.setBudgetExceeded(Boolean.TRUE.equals(task.getBudgetExceeded()));
         return detail;
+    }
+
+    /** 用户设置里的默认预算（无设置/未配置时返回 null）。 */
+    private Integer defaultTokenBudget(long userId) {
+        UserSetting setting = userSettingMapper.selectOne(Wrappers.<UserSetting>lambdaQuery()
+                .eq(UserSetting::getUserId, userId)
+                .last("LIMIT 1"));
+        return setting == null ? null : setting.getDefaultTokenBudget();
+    }
+
+    /**
+     * 本任务已消耗 token（input + output）。
+     *
+     * <p>没有用量记录时返回 0 而不是 null：前端进度条要能直接除，不该自己判空。</p>
+     */
+    private long tokensUsed(long taskId) {
+        Long used = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM llm_usage WHERE task_id = ?",
+                Long.class, taskId);
+        return used == null ? 0L : used;
     }
 
     private List<TaskStepData> loadSteps(long taskId) {
@@ -710,7 +1037,31 @@ public class TaskServiceImpl implements TaskService {
         data.setTags(parseTags(step.getTags()));
         data.setStatus(step.getStatus());
         data.setDurationMs(step.getDurationMs());
+        data.setInputParams(parseInputParams(step.getInputParams()));
+        data.setOutputResult(step.getOutputResult());
         return data;
+    }
+
+    /**
+     * 工具入参反序列化。
+     *
+     * <p>{@code task_steps.input_params} 是 JSON 列，Python 侧写入的是对象（如
+     * {@code {"query":"*.pdf"}}）。这里解析成对象再对外，前端 L3 工具卡可直接渲染，
+     * 不必自己 {@code JSON.parse} 一次再判空。</p>
+     *
+     * <p>解析失败按「无入参」处理并留日志：一条历史脏数据不该把整个任务详情打成 500，
+     * 前端也能正常显示卡片骨架。</p>
+     */
+    private Object parseInputParams(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, Object.class);
+        } catch (RuntimeException e) {
+            log.warn("任务步骤工具入参反序列化失败，按无入参处理");
+            return null;
+        }
     }
 
     private List<StepTag> parseTags(String json) {
@@ -729,6 +1080,7 @@ public class TaskServiceImpl implements TaskService {
     private TaskListItem toListItem(Task task) {
         TaskListItem item = new TaskListItem();
         item.setId(task.getId());
+        item.setSessionId(task.getSessionId());
         item.setAgentId(task.getAgentId());
         item.setTitle(task.getTitle());
         item.setStatus(task.getStatus());

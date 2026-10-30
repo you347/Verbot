@@ -65,6 +65,8 @@ class WsMessageType(str, Enum):
     NOTIFICATION = "notification"
     PLAN_REVIEW = "plan_review"
     TTS_REQUEST = "tts_request"
+    #: 高风险工具执行前的许可请求（2026-10-24 新增，第 7 类事件）
+    TOOL_PERMISSION = "tool_permission_request"
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +190,26 @@ class PlanReviewData(BaseModel):
     task_id: int = Field(description="任务 ID")
     agent_id: int = Field(description="Agent ID")
     steps: list[PlanStep] = Field(description="计划步骤数组")
+
+
+class ToolPermissionData(BaseModel):
+    """``tool_permission_request`` 事件 data（操作许可）。
+
+    前端据此弹出确认面板：显示命令原文、工作目录、风险级别，
+    用户选择「允许一次 / 本任务内允许 / 拒绝」。
+    """
+
+    model_config = _STRICT
+
+    request_id: str = Field(description="本次许可请求 ID（回执时原样带回）")
+    task_id: int = Field(description="任务 ID")
+    agent_id: int = Field(description="Agent ID")
+    tool: str = Field(description="待执行的工具代码（shell_exec / code_exec）")
+    args: dict[str, Any] = Field(default_factory=dict, description="工具入参（命令原文等）")
+    workspace_path: str = Field(default="", description="当前工作区")
+    risk: str = Field(default="exec", description="风险级别：exec / write / network")
+    expires_in: int = Field(default=120, description="等待秒数，超时按拒绝处理")
+    reason: str = Field(default="", description="为什么要这个权限（给用户看的说明）")
 
 
 class TtsRequestData(BaseModel):
@@ -334,6 +356,35 @@ def build_plan_review(
     return _envelope(
         WsMessageType.PLAN_REVIEW.value,
         PlanReviewData(task_id=task_id, agent_id=agent_id, steps=normalized),
+    )
+
+
+def build_tool_permission_request(
+    *,
+    request_id: str,
+    task_id: int,
+    agent_id: int,
+    tool: str,
+    args: dict[str, Any],
+    workspace_path: str = "",
+    risk: str = "exec",
+    expires_in: int = 120,
+    reason: str = "",
+) -> dict[str, Any]:
+    """构造 ``tool_permission_request`` 消息（操作许可）。"""
+    return _envelope(
+        WsMessageType.TOOL_PERMISSION.value,
+        ToolPermissionData(
+            request_id=request_id,
+            task_id=task_id,
+            agent_id=agent_id,
+            tool=tool,
+            args=args,
+            workspace_path=workspace_path,
+            risk=risk,
+            expires_in=expires_in,
+            reason=reason,
+        ),
     )
 
 

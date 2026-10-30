@@ -26,6 +26,22 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 CommandMode = Literal["plan", "goal"]
 InputType = Literal["text", "voice"]
+MemorySearchScope = Literal["global", "agent"]
+
+
+class MemorySearchRequest(BaseModel):
+    """语义检索记忆 —— python-internal.yaml#MemorySearchRequest（P3 / T38）。
+
+    Java 传入 ``user_id`` 与范围；Python 信任该 ``user_id``（ADR §5 边界铁律 3）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
+    scope: MemorySearchScope = Field(default="global", description="检索范围：global/agent")
+    agent_id: Optional[int] = Field(default=None, description="scope=agent 时必填")
+    query: str = Field(description="自然语言查询文本")
+    top_k: int = Field(default=5, description="返回条数（1-20）")
 
 
 class SkillRef(BaseModel):
@@ -109,6 +125,17 @@ class TaskExecuteRequest(BaseModel):
     input_text: str = Field(description="用户输入")
     command_mode: CommandMode = Field(description="命令模式：plan/goal")
     workspace_path: str = Field(description="工作区路径")
+    #: token 预算（None = 不限制）。Java 侧 tasks.token_budget 下发；达 80% 提示，达 100% 停止。
+    token_budget: Optional[int] = Field(default=None, description="任务 token 预算")
+
+
+class TaskPermissionRequest(BaseModel):
+    """操作许可决定 —— 用户对高风险工具的执行许可回执。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    request_id: str = Field(description="许可请求 ID（WS 事件里带回的那个）")
+    decision: str = Field(description="allow_once / allow_task / deny")
 
 
 class TaskInputRequest(BaseModel):

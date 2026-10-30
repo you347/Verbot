@@ -3,8 +3,11 @@ package com.verbot.agent.client;
 import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.MemorySearchData;
+import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
+import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.dto.response.AgentDraftData;
@@ -105,6 +108,11 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     }
 
     @Override
+    public void submitToolPermission(long taskId, TaskPermissionPayload payload) {
+        post("/api/v1/tasks/" + taskId + "/permission", payload, "转发操作许可");
+    }
+
+    @Override
     public void runSupervisor(SupervisorTaskPayload payload) {
         post("/api/v1/tasks/supervisor", payload, "下发多 Agent 编排");
     }
@@ -112,6 +120,12 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     @Override
     public void sendCommMessage(CommMessagePayload payload) {
         post("/api/v1/comm/messages", payload, "下发通信中心转发");
+    }
+
+    @Override
+    public MemorySearchData searchMemories(MemorySearchPayload payload) {
+        String responseBody = postForBody("/api/v1/memories/search", payload, "记忆语义检索");
+        return parseMemorySearchData(responseBody);
     }
 
     private void post(String path, Object payload, String action) {
@@ -150,6 +164,16 @@ public class HttpPythonInternalClient implements PythonInternalClient {
      * （不静默、不伪造）。是否转兜底由上层服务决定。</p>
      */
     private AgentDraftData postForDraft(String path, AgentDraftPayload payload) {
+        String responseBody = postForBody(path, payload, "生成 Agent 定义草稿");
+        return parseDraftData(responseBody);
+    }
+
+    /**
+     * 读取返回体的 POST（统一内部通道）：携带 {@code X-Internal-Key}，失败抛明确业务错误。
+     *
+     * <p>与 {@link #post} 的区别：本方法返回原始响应体，供上层解析 {@code data}。</p>
+     */
+    private String postForBody(String path, Object payload, String action) {
         String body = serialize(payload);
         try {
             RestClient.RequestBodySpec spec = restClient.post()
@@ -159,15 +183,14 @@ public class HttpPythonInternalClient implements PythonInternalClient {
             if (body != null) {
                 spec = spec.body(body);
             }
-            String responseBody = spec.retrieve().body(String.class);
-            return parseDraftData(responseBody);
+            return spec.retrieve().body(String.class);
         } catch (RestClientResponseException e) {
             int status = e.getStatusCode().value();
-            log.warn("Python 内部接口非成功响应：生成 Agent 定义草稿 path={} status={}", path, status);
+            log.warn("Python 内部接口非成功响应：{} path={} status={}", action, path, status);
             throw new BusinessException(ResultCode.INTERNAL_ERROR,
                     "调用 Python 内部接口失败（HTTP " + status + "）");
         } catch (RestClientException e) {
-            log.warn("无法连接 Python 内部服务：生成 Agent 定义草稿 path={}", path);
+            log.warn("无法连接 Python 内部服务：{} path={}", action, path);
             throw new BusinessException(ResultCode.INTERNAL_ERROR,
                     "无法连接 Python 内部服务，请确认 Python 服务已启动");
         }
@@ -188,6 +211,24 @@ public class HttpPythonInternalClient implements PythonInternalClient {
             throw e;
         } catch (RuntimeException e) {
             throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 草稿响应失败");
+        }
+    }
+
+    /** 解析 Python {@code {code, message, data}} 响应体中的 data（语义检索 items）。 */
+    private MemorySearchData parseMemorySearchData(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 语义检索接口返回空响应");
+        }
+        try {
+            MemorySearchEnvelope envelope = objectMapper.readValue(responseBody, MemorySearchEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 语义检索接口返回数据为空");
+            }
+            return envelope.getData();
+        } catch (BusinessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 语义检索响应失败");
         }
     }
 
@@ -237,6 +278,40 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
 
         public void setData(AgentDraftData data) {
+            this.data = data;
+        }
+    }
+
+    /** 语义检索响应体外壳（{@code {code, message, data:{items}}}）。 */
+    private static final class MemorySearchEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private MemorySearchData data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public MemorySearchData getData() {
+            return data;
+        }
+
+        public void setData(MemorySearchData data) {
             this.data = data;
         }
     }

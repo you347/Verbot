@@ -1,50 +1,79 @@
 <script setup lang="ts">
 /**
- * 本文件用途：工作台底部输入条（Composer）—— Ctrl+Enter 发送、模式切换、工作区/附件 chips。
+ * 本文件用途：工作台底部输入条（Composer）—— 26px 圆角输入面 + 底部工具条。
  * 依据契约：
  *   - contracts/openapi/java-api.yaml（TaskCreateRequest：agent_id/input_text/command_mode/workspace_path/attachments；
  *     Attachment：type=file 携带 path，type=skill/output 携带 id）
  *   - contracts/ws/events.md（提交后由实时事件填充会话）
- * 参考实现：fronted_example/src/views/WorkbenchView.vue 的 composer（布局与视觉权威）
+ * 参考实现：chatgpt_ui/src/components/Composer.jsx（外形权威：26px 圆角、底部一行工具条、圆形 32px 主键）
  * 真实性约束：
  *   - 发送即调用真实接口（父级决定：等待输入任务走 POST /tasks/{id}/input，否则走 POST /tasks 创建任务）；
  *   - 工作区为「用户主动选择后填入」的上下文，随 POST /tasks 的 workspace_path 提交，不本地造数；
  *   - 附件由「+ 添加文件」经 POST /api/v1/files/upload 真实上传，落盘后以服务端绝对路径
  *     按 Attachment{type:'file', path} 提交（file_name 仅用于 chip 展示）。
+ * 能力清单（一个都不能丢）：IME 回车守卫 / 附件上传 / 工作区选择 / 草稿持久化 / 语音入口 / 斜杠与 @ 引用。
  * 已知限制（浏览器安全模型）：
  *   - 网页端无法获取所选文件夹的真实绝对路径：故「选择工作区」改为弹出自研目录树
  *     （`WorkspacePicker`，数据源 `GET /api/v1/files/browse`，由后端列本机目录），
  *     点选后直接得到绝对路径；chip 仍支持点击手动编辑。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { useImeEnter } from '@/composables/useImeEnter'
 import type { Attachment } from '@/api/task'
 import { uploadFile } from '@/api/file'
 import { listSkills } from '@/api/agent'
 import { listOutputs } from '@/api/resource'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
+import FileName from '@/components/FileName.vue'
 
-defineProps<{
-  /** 可选执行 Agent（真实：GET /api/v1/agents） */
-  agents: { id: number; name: string }[]
-  /** 是否禁用发送 */
-  disabled?: boolean
-  /** 提交中 */
-  submitting?: boolean
-  /** 提交语义提示（由父级按场景给出） */
-  hint: string
-  /** 提交按钮文案 */
-  submit_label?: string
-  /**
-   * 当前任务是否正在执行（可停止）。
-   * 产品原则「可干预」要求停止按钮在手指可及处 —— 看着 Agent 跑的时候，
-   * 不该让人回到列表里去找停止。
-   */
-  can_stop?: boolean
-  /** 停止中 */
-  stopping?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** 可选执行 Agent（真实：GET /api/v1/agents） */
+    agents: { id: number; name: string }[]
+    /** 是否禁用发送 */
+    disabled?: boolean
+    /** 提交中 */
+    submitting?: boolean
+    /** 提交语义提示（由父级按场景给出） */
+    hint: string
+    /** 提交按钮文案（无障碍标签用；视觉上是圆形图标键） */
+    submit_label?: string
+    /**
+     * 当前任务是否正在执行（可停止）。
+     * 产品原则「可干预」要求停止按钮在手指可及处 —— 看着 Agent 跑的时候，
+     * 不该让人回到列表里去找停止。
+     */
+    can_stop?: boolean
+    /**
+     * 停止的两个瞬间（真实状态驱动）：
+     *   idle       → 可点「停止」
+     *   requested  → 「停止请求已发出」，等服务端回执
+     *   stopped    → 「已安全停止」（父级收到 task.status=cancelled 后才传入）
+     */
+    stop_phase?: 'idle' | 'requested' | 'stopped'
+    /**
+     * 会话最新一轮仍在执行（planning/executing/retrying）：
+     * 后端会以 40001 拒绝新消息，故提前禁用发送（不是报错后重试）。
+     */
+    send_blocked?: boolean
+  }>(),
+  {
+    disabled: false,
+    submitting: false,
+    submit_label: '发送',
+    can_stop: false,
+    stop_phase: 'idle',
+    send_blocked: false
+  }
+)
 
 const emit = defineEmits<{ submit: [text: string]; stop: [] }>()
+
+const router = useRouter()
+
+/** 中文选字安全：IME 期间的 Enter 既不发送也不补全 */
+const ime = useImeEnter()
 
 /** 双向绑定：执行 Agent / 工作区 / 命令模式 / 输入文本 / 附件 */
 const agent_id = defineModel<number | null>('agent_id', { default: null })
@@ -62,6 +91,16 @@ const uploading = ref(false)
 const ws_input = ref<HTMLInputElement | null>(null)
 const ws_editing = ref(false)
 const ws_draft = ref('')
+
+/** 有内容时发送键可点；无内容时主键变成语音入口（clone 行为） */
+const has_text = computed(() => text.value.trim().length > 0)
+
+/** 停止按钮文案（两个瞬间必须分开，不许一次跳到底） */
+const stop_label = computed(() => {
+  if (props.stop_phase === 'requested') return '停止请求已发出'
+  if (props.stop_phase === 'stopped') return '已安全停止'
+  return '停止'
+})
 
 /** 附件展示名（上传回填的文件名优先，退化为路径 basename / 附件 ID） */
 function attachment_label(item: Attachment): string {
@@ -83,6 +122,14 @@ function attach_type_label(type: string): string {
   return type
 }
 
+/** 工作区展示名：绝对路径太长，工具条上只显示最后一段 */
+const workspace_leaf = computed(() => {
+  const p = workspace_path.value
+  if (!p) return ''
+  const parts = p.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || p
+})
+
 /* ------------------------------ 工作区 ------------------------------ */
 
 /** 进入手动编辑：填入当前值并聚焦选中，便于补全绝对路径 */
@@ -99,6 +146,13 @@ function commit_ws(): void {
   if (!ws_editing.value) return
   workspace_path.value = ws_draft.value.trim()
   ws_editing.value = false
+}
+
+/** 路径里可能敲中文，选字中的 Enter 不能算「提交编辑」 */
+function on_ws_keydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || ime.is_ime_busy(event)) return
+  event.preventDefault()
+  commit_ws()
 }
 
 /** 清除工作区 */
@@ -123,7 +177,7 @@ function on_workspace_picked(path: string): void {
 
 /* ------------------------------ 附件 ------------------------------ */
 
-/** 点击「+ 添加文件」：调起原生文件选择（上传中禁用，避免并发重入） */
+/** 点击「添加文件」：调起原生文件选择（上传中禁用，避免并发重入） */
 function pick_files(): void {
   if (uploading.value) return
   file_input.value?.click()
@@ -364,8 +418,15 @@ function accept_menu(): void {
   textarea_ref.value?.focus()
 }
 
-/** 键盘：菜单打开时接管 ↑↓ / Enter / Tab / Esc */
+/** 键盘：IME 安全 → Ctrl/⌘+Enter 发送 → 菜单打开时接管 ↑↓ / Enter / Tab / Esc */
 function on_keydown(event: KeyboardEvent): void {
+  // 选字那一下的 Enter 意思是「确认候选词」，既不发送也不能补全菜单
+  if (event.key === 'Enter' && ime.is_ime_busy(event)) return
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault()
+    submit()
+    return
+  }
   // 菜单关闭时只管导航之外的事（打开由 input 事件负责，那里字符已经落进 DOM）
   if (menu_kind.value === 'none') return
   const count = menu_items.value.length
@@ -376,8 +437,6 @@ function on_keydown(event: KeyboardEvent): void {
     event.preventDefault()
     if (count) menu_index.value = (menu_index.value - 1 + count) % count
   } else if (event.key === 'Enter' || event.key === 'Tab') {
-    // Ctrl+Enter 是发送，不抢
-    if (event.ctrlKey || event.metaKey) return
     event.preventDefault()
     accept_menu()
   } else if (event.key === 'Escape') {
@@ -387,21 +446,50 @@ function on_keydown(event: KeyboardEvent): void {
 }
 
 function submit(): void {
+  // 会话最新一轮仍在执行时后端会 40001；这里直接不发（Ctrl+Enter 同规则）
+  if (props.disabled || props.submitting || props.send_blocked) return
   const value = text.value.trim()
   if (!value) return
   emit('submit', value)
   text.value = ''
 }
 
-/* ------------------------- 输入框自适应高度（1~10 行） ------------------------ */
+/** 主键（圆形 32px）：有内容 → 发送；无内容 → 语音入口（跳 /voice） */
+function primary_action(): void {
+  if (props.can_stop) {
+    if (props.stop_phase === 'idle') emit('stop')
+    return
+  }
+  if (has_text.value) {
+    submit()
+    return
+  }
+  open_voice()
+}
+
+/** 主键的无障碍文案：执行中=停止文案；等待中=等待提示；有字=发送 */
+const primary_label = computed(() => {
+  if (props.can_stop) return stop_label.value
+  if (has_text.value) {
+    return props.send_blocked
+      ? '会话最新一轮仍在执行，请等待完成或先停止'
+      : props.submit_label || '发送'
+  }
+  return '语音助手'
+})
+
+/** 语音入口：保留现有能力（页面 /voice），不删 */
+function open_voice(): void {
+  void router.push('/voice')
+}
+
+/* ------------------------- 输入框自适应高度（≤200px） ------------------------ */
 
 /** 输入区 textarea 引用（用于按内容测量高度） */
 const textarea_ref = ref<HTMLTextAreaElement | null>(null)
 
-/** 单行高度（15px × 1.65 行高 ≈ 25px） */
-const LINE_HEIGHT_PX = 25
-/** 最大展示 10 行，超出后内部滚动（主流 Agent 应用的一致做法） */
-const MAX_ROWS = 10
+/** 输入面上限：clone `max-h-[200px]` */
+const MAX_HEIGHT_PX = 200
 
 /**
  * 按内容重算 textarea 高度。
@@ -411,92 +499,40 @@ function auto_resize(): void {
   const el = textarea_ref.value
   if (!el) return
   el.style.height = 'auto'
-  const max = LINE_HEIGHT_PX * MAX_ROWS
-  const next = Math.min(el.scrollHeight, max)
+  const next = Math.min(el.scrollHeight, MAX_HEIGHT_PX)
   el.style.height = `${next}px`
-  el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
+  el.style.overflowY = el.scrollHeight > MAX_HEIGHT_PX ? 'auto' : 'hidden'
 }
 
-watch(text, () => {
+/* ------------------------------ 草稿持久化 ------------------------------ */
+/** 切任务 / 刷新后不丢的草稿（真实 localStorage，不是假数据） */
+const DRAFT_KEY = 'verbot.composer.draft'
+
+watch(text, (value) => {
+  try {
+    if (value) localStorage.setItem(DRAFT_KEY, value)
+    else localStorage.removeItem(DRAFT_KEY)
+  } catch {
+    // 隐私模式下 localStorage 不可写：仅失去持久化，不影响输入
+  }
   void nextTick(auto_resize)
 })
 
-onMounted(auto_resize)
+onMounted(() => {
+  try {
+    const draft = localStorage.getItem(DRAFT_KEY)
+    if (draft && !text.value) {
+      text.value = draft
+    }
+  } catch {
+    // 读不到草稿时照常从空开始
+  }
+  void nextTick(auto_resize)
+})
 </script>
 
 <template>
   <div class="composer">
-    <div class="composer__ctx">
-      <span class="composer__ctx-label mono">上下文</span>
-
-      <!-- 工作区：按钮式（点击选择文件夹；已设置时可点击编辑为绝对路径） -->
-      <span v-if="ws_editing" class="chip mono chip--ws is-editing">
-        <span class="chip__key">工作区</span>
-        <input
-          ref="ws_input"
-          v-model="ws_draft"
-          class="chip__input"
-          placeholder="工作区绝对路径"
-          @keydown.enter.prevent="commit_ws"
-          @keydown.esc.prevent="ws_editing = false"
-          @blur="commit_ws"
-        />
-      </span>
-      <span v-else-if="workspace_path" class="chip mono chip--ws">
-        <button type="button" class="chip__key" title="重新选择工作区文件夹" @click="pick_workspace">
-          工作区
-        </button>
-        <button type="button" class="chip__val" title="点击编辑为绝对路径" @click="start_edit_ws">
-          {{ workspace_path }}
-        </button>
-        <button type="button" class="chip__x" title="清除工作区" @click="clear_ws">×</button>
-      </span>
-      <button
-        v-else
-        type="button"
-        class="chip chip--add mono"
-        title="选择工作区文件夹"
-        @click="pick_workspace"
-      >
-        + 工作区
-      </button>
-
-      <!-- 附件 chips（可移除） -->
-      <span v-for="(a, i) in attachments" :key="`${a.type}-${i}`" class="chip mono chip--att">
-        <span class="chip__key">{{ attach_type_label(a.type) }}</span>
-        <span class="chip__val">{{ attachment_label(a) }}</span>
-        <button type="button" class="chip__x" title="移除附件" @click="remove_attachment(i)">×</button>
-      </span>
-
-      <!-- 添加文件 -->
-      <button
-        type="button"
-        class="chip chip--add mono"
-        title="添加文件作为任务附件"
-        :disabled="uploading"
-        @click="pick_files"
-      >
-        {{ uploading ? '上传中…' : '+ 添加文件' }}
-      </button>
-
-      <input
-        ref="file_input"
-        type="file"
-        class="composer__hidden"
-        multiple
-        tabindex="-1"
-        aria-hidden="true"
-        @change="on_files_picked"
-      />
-
-      <!-- 工作区目录树选择器（数据源 GET /api/v1/files/browse） -->
-      <WorkspacePicker
-        v-model="picker_open"
-        :initial-path="workspace_path"
-        @select="on_workspace_picked"
-      />
-    </div>
-
     <div class="composer__box">
       <!-- 内联菜单：/ 斜杠命令 与 @ 上下文引用（挂在输入框上方，不遮内容） -->
       <Transition name="cmenu">
@@ -507,8 +543,8 @@ onMounted(auto_resize)
           :aria-label="menu_kind === 'slash' ? '斜杠命令' : '引用上下文'"
         >
           <div class="cmenu__head">
-            <span class="cmenu__kind mono">{{ menu_kind === 'slash' ? '命令' : '引用' }}</span>
-            <span class="cmenu__hint mono">
+            <span class="cmenu__kind">{{ menu_kind === 'slash' ? '命令' : '引用' }}</span>
+            <span class="cmenu__hint">
               {{ menu_kind === 'at' && at_loading ? '读取中…' : `${menu_items.length} 项` }}
             </span>
           </div>
@@ -523,15 +559,44 @@ onMounted(auto_resize)
             @mouseenter="menu_index = i"
             @mousedown.prevent="menu_index = i; accept_menu()"
           >
-            <span class="cmenu__badge mono">{{ item.badge }}</span>
+            <span class="cmenu__badge">{{ item.badge }}</span>
             <span class="cmenu__label">{{ item.label }}</span>
-            <span class="cmenu__meta mono">{{ item.meta }}</span>
+            <span class="cmenu__meta">{{ item.meta }}</span>
           </button>
-          <div v-if="!menu_items.length" class="cmenu__empty mono">
+          <div v-if="!menu_items.length" class="cmenu__empty">
             {{ menu_kind === 'at' ? '没有可引用的产出或技能' : '没有匹配的命令' }}
           </div>
         </div>
       </Transition>
+
+      <!-- 已选的上下文（工作区 / 附件）：有才显示，不占空位 -->
+      <div v-if="workspace_path || attachments.length" class="composer__ctx">
+        <span v-if="ws_editing" class="ctx-chip ctx-chip--edit">
+          <input
+            ref="ws_input"
+            v-model="ws_draft"
+            class="ctx-chip__input"
+            placeholder="工作区绝对路径"
+            @keydown="on_ws_keydown"
+            @compositionend="ime.on_composition_end"
+            @keydown.esc.prevent="ws_editing = false"
+            @blur="commit_ws"
+          />
+        </span>
+        <span v-else-if="workspace_path" class="ctx-chip" :title="workspace_path">
+          <span class="ctx-chip__key">工作区</span>
+          <button type="button" class="ctx-chip__val" @click="start_edit_ws">
+            {{ workspace_leaf }}
+          </button>
+          <button type="button" class="ctx-chip__x" aria-label="清除工作区" @click="clear_ws">×</button>
+        </span>
+
+        <span v-for="(a, i) in attachments" :key="`${a.type}-${i}`" class="ctx-chip" :title="attachment_label(a)">
+          <span class="ctx-chip__key">{{ attach_type_label(a.type) }}</span>
+          <span class="ctx-chip__val ctx-chip__val--static"><FileName :name="attachment_label(a)" /></span>
+          <button type="button" class="ctx-chip__x" aria-label="移除附件" @click="remove_attachment(i)">×</button>
+        </span>
+      </div>
 
       <textarea
         ref="textarea_ref"
@@ -540,297 +605,488 @@ onMounted(auto_resize)
         placeholder="描述任务…（/ 命令 · @ 引用 · Ctrl+Enter 发送）"
         @input="detect_trigger"
         @keydown="on_keydown"
-        @keydown.enter.ctrl.prevent="submit"
+        @compositionend="ime.on_composition_end"
         @click="detect_trigger"
         @blur="close_menu"
       />
+
       <div class="composer__bar">
-        <div class="composer__modes">
-          <select v-model="agent_id" class="composer__select" title="执行 Agent（真实：Agent 列表）">
-            <option :value="null" disabled>选择执行 Agent</option>
-            <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
-          </select>
-          <button v-ripple class="mode" :class="{ on: mode === 'plan' }" @click="mode = 'plan'">
-            <span class="mono">plan</span> 计划优先
-          </button>
-          <button v-ripple class="mode" :class="{ on: mode === 'goal' }" @click="mode = 'goal'">
-            <span class="mono">goal</span> 自主完成
-          </button>
-        </div>
-        <div class="composer__acts">
-          <!-- 执行中：停止就在发送键旁边，不藏在列表里 -->
+        <div class="composer__left">
+          <!-- ＋ 附件 -->
           <button
-            v-if="can_stop"
-            v-ripple
             type="button"
-            class="btn composer__stop"
-            :disabled="stopping"
-            title="停止当前任务"
-            @click="emit('stop')"
+            class="icon-btn"
+            :disabled="uploading"
+            aria-label="添加文件作为任务附件"
+            :title="uploading ? '上传中…' : '添加附件'"
+            @click="pick_files"
           >
-            <span class="composer__stop-mark" aria-hidden="true" />
-            {{ stopping ? '停止中…' : '停止' }}
+            <svg v-if="!uploading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span v-else class="icon-btn__spinner" aria-hidden="true" />
           </button>
+
+          <!-- ⚙ 工具 / 工作区 -->
           <button
-            v-ripple
-            v-magnetic="4"
-            class="btn btn-primary composer__send"
-            :disabled="disabled || submitting"
-            @click="submit"
+            type="button"
+            class="tool-btn"
+            :class="{ 'has-value': !!workspace_path }"
+            :title="workspace_path || '选择工作区目录'"
+            @click="pick_workspace"
           >
-            {{ submitting ? '提交中…' : (submit_label || '发送') }}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <path d="M4 7h16M4 12h16M4 17h10" />
+              <circle cx="18.5" cy="17" r="1.6" fill="currentColor" stroke="none" />
+            </svg>
+            工作区
+            <span v-if="workspace_path" class="tool-btn__dot" aria-hidden="true" />
+          </button>
+
+          <!-- 执行 Agent（真实：GET /agents） -->
+          <label class="agent-pick">
+            <span class="sr-only">执行 Agent</span>
+            <select v-model="agent_id" class="agent-pick__select" title="执行 Agent（真实：Agent 列表）">
+              <option :value="null" disabled>选择 Agent</option>
+              <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
+            </select>
+            <svg class="agent-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </label>
+
+          <!-- 命令模式：plan / goal -->
+          <div class="mode-switch" role="group" aria-label="命令模式">
+            <button
+              type="button"
+              class="mode-switch__btn"
+              :class="{ on: mode === 'plan' }"
+              @click="mode = 'plan'"
+            >
+              计划优先
+            </button>
+            <button
+              type="button"
+              class="mode-switch__btn"
+              :class="{ on: mode === 'goal' }"
+              @click="mode = 'goal'"
+            >
+              自主完成
+            </button>
+          </div>
+        </div>
+
+        <div class="composer__right">
+          <!-- 🎤 语音入口（/voice） -->
+          <button type="button" class="icon-btn" aria-label="语音助手" title="语音助手" @click="open_voice">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+            </svg>
+          </button>
+
+          <!-- 主键：有内容=发送（↑） · 无内容=语音 · 执行中=停止（■，双态） -->
+          <button
+            type="button"
+            class="primary-btn"
+            :class="{
+              'is-stop': can_stop,
+              'is-pending': can_stop && stop_phase === 'requested',
+              'is-disabled': !can_stop && has_text && (disabled || submitting),
+              'is-blocked': !can_stop && has_text && send_blocked
+            }"
+            :disabled="can_stop ? stop_phase !== 'idle' : has_text ? disabled || submitting || send_blocked : false"
+            :aria-label="primary_label"
+            :title="primary_label"
+            @click="primary_action"
+          >
+            <span v-if="submitting" class="primary-btn__spinner" aria-hidden="true" />
+            <svg v-else-if="can_stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" fill="currentColor" />
+            </svg>
+            <svg v-else-if="has_text" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />
+            </svg>
+            <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 12h2m3.5-5.5v11M12 4v16m3.5-13v10M19 9v6m2-3h0" />
+            </svg>
           </button>
         </div>
       </div>
-      <div class="composer__hint">{{ hint }}</div>
     </div>
+
+    <!-- 脚注：真实提示（不是装饰文案） -->
+    <p class="composer__foot">
+      {{ hint }}<span class="composer__foot-note"> · Verbot 会按你的授权执行工具，高风险操作需逐步确认</span>
+    </p>
+
+    <input
+      ref="file_input"
+      type="file"
+      class="composer__hidden"
+      multiple
+      tabindex="-1"
+      aria-hidden="true"
+      @change="on_files_picked"
+    />
+
+    <!-- 工作区目录树选择器（数据源 GET /api/v1/files/browse） -->
+    <WorkspacePicker
+      v-model="picker_open"
+      :initial-path="workspace_path"
+      @select="on_workspace_picked"
+    />
   </div>
 </template>
 
 <style scoped>
 /*
- * 输入条（制图世界）：
- *   - 输入框是一张"待填写的字段"：直角、细线、聚焦时加 3px 方环，不是圆角卡片；
- *   - 模式切换是分段控件，选中项用 2px 底线 + 浅底，不用实心色块；
- *   - 发送按钮实底直角，带涟漪与轻微磁吸。
+ * Composer（clone 形态）：
+ *   - 26px 圆角输入面，1px 描边，暗色无阴影 / 亮色一层极浅投影；
+ *   - 输入 16px / 行高 24 / padding 14 16 4，最高 200px 后内部滚动；
+ *   - 底部一行工具条：左（附件 / 工作区 / Agent / 模式），右（语音 / 圆形主键）。
+ * 令牌一律带兜底：01 的 --radius-composer / --radius-pill / --composer-shadow 合并前不存在。
  */
 .composer {
-  border-top: 1px solid var(--border-strong);
-  padding: var(--sp-2) 0 var(--sp-3);
-  flex-shrink: 0;
+  width: 100%;
 }
+
+.composer__box {
+  position: relative;
+  background: var(--surface-3, #303030);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-composer, 26px);
+  box-shadow: var(--composer-shadow, none);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.composer__box:focus-within {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+}
+
 .composer__ctx {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
   flex-wrap: wrap;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  margin-bottom: var(--sp-2);
-}
-.composer__ctx-label {
-  font-family: var(--font-cond);
-  /* 眉标是中文，不吃「微号仅装饰」的豁免；字距随之收窄，否则 12px 会散开 */
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  margin-right: 2px;
+  gap: 6px;
+  padding: 10px 14px 0;
 }
 
-/* chip：方形细线标签 */
-.chip--ws,
-.chip--att {
-  padding: 2px var(--sp-1) 2px var(--sp-2);
-  gap: var(--sp-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-}
-.chip--ws.is-editing {
-  padding: 2px var(--sp-2);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--ring);
-}
-.chip__key {
+/* 上下文 chip：小胶囊，13px */
+.ctx-chip {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 26px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.ctx-chip--edit {
+  padding: 0 10px;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring, rgba(255, 255, 255, 0.3));
+}
+.ctx-chip__key {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.ctx-chip__val {
+  min-width: 0;
+  max-width: 180px;
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--text-3);
-  font: inherit;
-  font-size: var(--fs-xs);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.chip__val {
-  display: inline-flex;
-  align-items: center;
-  max-width: 240px;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  color: var(--accent-text);
-  font: inherit;
-  white-space: nowrap;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text, #ececec);
   cursor: pointer;
 }
-.chip__val:hover,
-.chip__key:hover {
+.ctx-chip__val--static {
+  cursor: default;
+}
+.ctx-chip__val:hover {
   color: var(--accent);
 }
-.chip__x {
+.ctx-chip__x {
+  flex: none;
+  width: 16px;
+  height: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   background: transparent;
-  color: var(--text-3);
+  color: var(--text-3, #9b9b9b);
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
-.chip__x:hover {
-  opacity: 1;
-  color: var(--st-error);
-  background: var(--surface-3);
+.ctx-chip__x:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
-.chip__input {
-  width: 190px;
+.ctx-chip__input {
+  width: 200px;
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--accent-text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font: inherit;
+  font-size: 12px;
+  color: var(--text, #ececec);
 }
-.chip__input:focus {
+.ctx-chip__input:focus {
+  outline: none;
+}
+
+/* 输入区：16px / 行高 24 / 14 16 4（clone 尺寸） */
+.composer__box textarea {
+  display: block;
+  width: 100%;
+  min-height: 24px;
+  max-height: 200px;
+  padding: 14px 16px 4px;
+  border: none;
+  background: transparent;
+  resize: none;
+  overflow-y: hidden;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--text, #ececec);
+}
+.composer__box textarea::placeholder {
+  color: var(--text-3, #9b9b9b);
+}
+.composer__box textarea:focus {
   outline: none;
   box-shadow: none;
 }
 
-/* 「+」chip：虚线 = 待补充字段，制图里的常见约定 */
-.chip--add {
-  padding: 2px var(--sp-2);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  border: 1px dashed var(--border-strong);
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-  transition:
-    border-color var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    background var(--dur-mid) var(--ease-out);
-}
-.chip--add:hover:not(:disabled) {
-  border-color: var(--accent);
-  border-style: solid;
-  color: var(--accent);
-  background: var(--accent-tint);
-}
-.chip--add:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* ---------- 内联菜单：/ 命令 与 @ 引用 ---------- */
-/*
- * 它是一张"弹出的字段表"，不是浮夸的卡片：
- * 直角、发丝边、顶部 2px 主线收口，行内角标等宽、元信息右对齐。
- */
-.cmenu {
-  position: absolute;
-  left: -1px;
-  right: -1px;
-  bottom: calc(100% + 6px);
-  z-index: 20;
-  max-height: 268px;
-  overflow-y: auto;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-strong);
-  border-top: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-lg);
-  padding: 0 0 var(--sp-1);
-}
-.cmenu__head {
-  position: sticky;
-  top: 0;
+/* 底部工具条：一行，左右分组 */
+.composer__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--sp-1) var(--sp-2) var(--sp-1);
-  background: var(--surface-elevated);
-  border-bottom: 1px solid var(--border);
+  gap: 8px;
+  padding: 4px 8px 8px 10px;
+  flex-wrap: wrap;
 }
-.cmenu__kind {
-  font-family: var(--font-cond);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.cmenu__hint {
-  font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
-  color: var(--text-4);
-}
-.cmenu__row {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
+.composer__left,
+.composer__right {
+  display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  padding: var(--sp-1) var(--sp-2);
-  text-align: left;
-  color: var(--text-2);
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  gap: 4px;
+  min-width: 0;
 }
-.cmenu__row.is-active {
-  background: var(--accent-tint);
-  color: var(--text);
-}
-.cmenu__badge {
+
+.icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 17px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-nano);
-  font-weight: var(--fw-bold);
-  letter-spacing: 0.08em;
-  color: var(--text-3);
-}
-.cmenu__row.is-active .cmenu__badge {
-  border-color: var(--border-accent);
-  color: var(--accent-text);
-}
-.cmenu__label {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--fs-sm);
-}
-.cmenu__meta {
+  width: 32px;
+  height: 32px;
   flex: none;
-  font-size: var(--fs-micro);
-  letter-spacing: 0.02em;
-  color: var(--text-4);
-  white-space: nowrap;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--text, #ececec);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
-.cmenu__empty {
-  padding: var(--sp-2) var(--sp-2);
-  font-size: var(--fs-xs);
-  color: var(--text-4);
+.icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.icon-btn__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-top-color: var(--text-2, #b4b4b4);
+  border-radius: 50%;
+  animation: composer-spin 0.9s linear infinite;
 }
 
-/* 弹层出现：从下往上"贴"上来，140ms，不弹 */
-.cmenu-enter-active,
-.cmenu-leave-active {
-  transition:
-    opacity 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text, #ececec);
+  cursor: pointer;
+  transition: background 120ms ease;
 }
-.cmenu-enter-from,
-.cmenu-leave-to {
-  opacity: 0;
-  transform: translateY(4px);
+.tool-btn:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.tool-btn.has-value {
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+}
+.tool-btn__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--st-running, #2fd08a);
+}
+
+/* Agent 选择：原生 select 的最小可用形态 */
+.agent-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius-pill, 999px);
+  transition: background 120ms ease;
+}
+.agent-pick:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.agent-pick__select {
+  max-width: 132px;
+  height: 32px;
+  padding: 0 16px 0 0;
+  border: none;
+  background: transparent;
+  appearance: none;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+}
+.agent-pick__select:focus {
+  outline: none;
+}
+.agent-pick__select option {
+  background: var(--surface-elevated, #303030);
+  color: var(--text, #ececec);
+}
+.agent-pick__chevron {
+  position: absolute;
+  right: 6px;
+  pointer-events: none;
+  color: var(--text-3, #9b9b9b);
+}
+
+/* 模式：两段胶囊，选中项浅底 */
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+}
+.mode-switch__btn {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.mode-switch__btn:hover {
+  color: var(--text-2, #b4b4b4);
+}
+.mode-switch__btn.on {
+  background: var(--surface, #262626);
+  color: var(--text, #ececec);
+  font-weight: 500;
+}
+
+/* 圆形主键 32px：实底 --accent */
+.primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--accent, #ececec);
+  color: var(--accent-contrast, #0d0d0d);
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.primary-btn:hover:not(:disabled) {
+  background: var(--accent-hover, #ffffff);
+}
+.primary-btn:disabled,
+.primary-btn.is-disabled,
+.primary-btn.is-blocked {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.primary-btn.is-stop {
+  background: var(--st-error, #ff5a47);
+  color: #ffffff;
+}
+.primary-btn.is-pending {
+  animation: composer-pulse 1.4s ease-in-out infinite;
+}
+.primary-btn__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: composer-spin 0.9s linear infinite;
+}
+@keyframes composer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes composer-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* 脚注：12px --text-3 */
+.composer__foot {
+  margin: 8px 0 0;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
+  text-align: center;
+}
+.composer__foot-note {
+  color: var(--text-3, #9b9b9b);
+  opacity: 0.85;
 }
 
 .composer__hidden {
@@ -841,187 +1097,125 @@ onMounted(auto_resize)
   pointer-events: none;
 }
 
-/* 输入框：一个待填写的字段 */
-.composer__box {
-  position: relative;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: var(--sp-3) var(--sp-3) var(--sp-2);
-  transition:
-    border-color var(--dur-mid) var(--ease-out),
-    box-shadow var(--dur-mid) var(--ease-out);
-}
-/* 左上角刻线：提示"这是可输入区域"（柔化：2px 墨角 → 发丝角） */
-.composer__box::before {
-  content: '';
+.sr-only {
   position: absolute;
-  left: -1px;
-  top: -1px;
-  width: 9px;
-  height: 9px;
-  border-left: var(--line-hair) solid var(--text-4);
-  border-top: var(--line-hair) solid var(--text-4);
-  transition: border-color var(--dur-mid) var(--ease-out);
-  pointer-events: none;
-}
-.composer__box:hover {
-  border-color: var(--text-4);
-}
-.composer__box:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--ring);
-}
-.composer__box:focus-within::before {
-  border-color: var(--accent);
-}
-.composer__box textarea {
-  display: block;
-  width: 100%;
-  background: none;
-  border: none;
-  padding: 1px 0;
-  resize: none;
-  font-size: var(--fs-md);
-  line-height: var(--lh-base);
-  color: var(--text);
-  min-height: 25px;
-  max-height: 250px;
-  overflow-y: hidden;
-  transition: height var(--dur-fast) var(--ease-out);
-}
-.composer__box textarea:focus {
-  box-shadow: none;
-  background: none;
-}
-.composer__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--border);
-  flex-wrap: wrap;
-}
-.composer__modes {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  flex-wrap: wrap;
-}
-.composer__select {
-  padding: var(--sp-1) var(--sp-2);
-  font-size: var(--fs-sm);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  border-color: var(--border);
-  color: var(--text-2);
-  transition: border-color var(--dur-mid) var(--ease-out), color var(--dur-mid) var(--ease-out);
-}
-.composer__select:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-/* 模式切换：分段控件，选中项用底线而非实心块 */
-.mode {
-  position: relative;
-  overflow: hidden;
-  padding: var(--sp-1) var(--sp-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  color: var(--text-3);
-  border: 1px solid transparent;
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    border-color var(--dur-mid) var(--ease-out);
-}
-.mode .mono {
-  font-size: var(--fs-micro);
-  letter-spacing: 0.04em;
-  opacity: 0.75;
-}
-.mode:hover:not(.on) {
-  background: var(--surface-2);
-  color: var(--text-2);
-}
-.mode.on {
-  background: var(--accent-tint);
-  border-color: var(--border-accent);
-  color: var(--accent-text);
-  font-weight: var(--fw-semibold);
-}
-.mode.on .mono {
-  opacity: 1;
-}
-.mode.on::after {
-  content: '';
+/* ---------- 内联菜单（/ 与 @）：浮层卡片 ---------- */
+.cmenu {
   position: absolute;
   left: 8px;
   right: 8px;
-  bottom: 0;
-  height: 2px;
-  background: var(--accent);
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--surface-elevated, #303030);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.35));
 }
-
-.composer__acts {
+.cmenu__head {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  justify-content: space-between;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
 }
-/* 发送按钮：实底直角 */
-.composer__send {
-  padding: var(--sp-2) var(--sp-5);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-base);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.01em;
+.cmenu__kind {
+  font-weight: 500;
 }
-.composer__stop {
+.cmenu__hint {
+  color: var(--text-3, #9b9b9b);
+}
+.cmenu__row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+}
+.cmenu__row.is-active {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.cmenu__badge {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--radius-sm);
-  border: 1px solid color-mix(in srgb, var(--st-error) 42%, transparent);
-  background: transparent;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  color: var(--st-error);
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    border-color var(--dur-mid) var(--ease-out);
+  justify-content: center;
+  height: 18px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-sm, 6px);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
 }
-.composer__stop:hover:not(:disabled) {
-  background: var(--st-error-tint);
-  border-color: var(--st-error);
+.cmenu__label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
 }
-.composer__stop:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.cmenu__meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
 }
-/* 停止标记：一个方点，制图里的"终止符" */
-.composer__stop-mark {
-  width: 7px;
-  height: 7px;
-  background: currentColor;
-  border-radius: 1px;
+.cmenu__empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.cmenu-enter-active,
+.cmenu-leave-active {
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+.cmenu-enter-from,
+.cmenu-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
 }
 
-.composer__send:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-  box-shadow: none;
+@media (prefers-reduced-motion: reduce) {
+  .cmenu-enter-active,
+  .cmenu-leave-active,
+  .primary-btn.is-pending,
+  .icon-btn__spinner,
+  .primary-btn__spinner {
+    animation: none;
+    transition: none;
+  }
 }
-.composer__hint {
-  margin-top: var(--sp-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.02em;
-  color: var(--text-3);
-  line-height: var(--lh-tight);
+
+@media (max-width: 640px) {
+  .composer__bar {
+    padding: 2px 6px 6px 8px;
+  }
+  .tool-btn {
+    padding: 0 8px;
+  }
+  .mode-switch__btn {
+    padding: 0 8px;
+  }
 }
 </style>

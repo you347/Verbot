@@ -7,7 +7,7 @@
 # 命名规范 : snake_case —— JSON 字段与路径段统一 snake_case（文档 1.6；ADR 第七节 D5）
 #
 # 【重要边界声明】
-# 1) 本文件定义的接口只允许 Java 服务（Spring Boot :8080）调用，不对外暴露，
+# 1) 本文件定义的接口只允许 Java 服务（Spring Boot :8082）调用，不对外暴露，
 #    前端（Vue :5173）与其他第三方一律不得直连。
 # 2) 鉴权：Python 内部接口由 Java 以内部密钥调用（请求头 X-Internal-Key，
 #    securityScheme: internalKey），全局应用。
@@ -33,7 +33,7 @@ info:
     Verbot（沃博特）多智能体桌面 AI 协作助手 —— Python（FastAPI, :8000）内部接口契约。
     这些接口仅由 Java 服务调用，不对外暴露。
 
-    调用方向：Java(:8080) --HTTP + X-Internal-Key--> Python(:8000)
+    调用方向：Java(:8082) --HTTP + X-Internal-Key--> Python(:8000)
 
     职责边界（《架构决策记录》第五节）：
     - Java 管稳态（用户、配置、审计数据），Python 管动态（Agent 运行时、推理、语音、实时推送）。
@@ -296,6 +296,32 @@ paths:
   #   这两条端点为 M1-E / M1-D 闭环经真实 HTTP 触发的最小暴露面；
   #   仅允许 Java 携带 X-Internal-Key 调用（全局 security），不对外暴露。
   # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/permission:
+    post:
+      operationId: submitTaskPermission
+      summary: 转发用户对高风险工具的执行许可
+      description: |
+        Java 收到前端回执后转发给 Python。Python 侧把决定交给挂起中的工具循环：
+        `allow_once` / `allow_task` / `deny`。没有等待中的请求时返回 40401（多半已超时）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskPermissionRequest'
+      responses:
+        '200':
+          description: 已交给等待中的工具调用
+        '404':
+          description: 没有等待中的许可请求（40401）
+
   /api/v1/tasks/supervisor:
     post:
       operationId: pythonRunSupervisorTask
@@ -358,6 +384,46 @@ paths:
                         type: object
                         description: 通信结果（outcome/status/reason/steps/reported/used_llm/response）
 
+  /api/v1/memories/search:
+    post:
+      operationId: pythonSearchMemories
+      tags:
+        - internal
+      summary: 记忆语义检索（P3 / T38）
+      description: |
+        按自然语言查询在 ChromaDB 做**语义检索**（P3 验收第 4 条）。
+        `scope=global` 查用户共享长期 collection；`scope=agent` 查指定 Agent 私有 collection。
+        Chroma / 嵌入不可用时返回 500，**不得降级为关键词匹配**。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemorySearchRequest'
+      responses:
+        '200':
+          description: 检索完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/MemorySearchItem'
+        '400':
+          description: 参数不合法（空查询 / agent 范围缺 agent_id / top_k 越界）
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+        '500':
+          description: 语义检索不可用（Chroma / 嵌入）
+
 components:
   securitySchemes:
     internalKey:
@@ -393,6 +459,67 @@ components:
           description: 返回数据，各接口具体定义
 
     # ---------------------------------------------------------------------
+    # 记忆语义检索（P3 / T38）
+    # ---------------------------------------------------------------------
+    MemorySearchRequest:
+      type: object
+      description: Java -> Python 语义检索请求体
+      required:
+        - user_id
+        - query
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID（Python 信任 Java，不重复鉴权）
+        scope:
+          type: string
+          enum:
+            - global
+            - agent
+          default: global
+          description: 检索范围（global=共享长期 / agent=私有长期）
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: scope=agent 时必填
+        query:
+          type: string
+          description: 自然语言查询文本（非空）
+        top_k:
+          type: integer
+          default: 5
+          minimum: 1
+          maximum: 20
+          description: 返回条数
+
+    MemorySearchItem:
+      type: object
+      description: 单条语义命中（Java 侧会按 memory_id 回查数据库，仅返回未删除记录）
+      properties:
+        memory_id:
+          type: integer
+          format: int64
+          description: 记忆 ID（memory_vectors.source_id）
+        memory_type:
+          type: string
+          description: global_memory / agent_memory
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 私有记忆所属 Agent；共享为 null
+        content:
+          type: string
+          description: 命中内容（Chroma document）
+        distance:
+          type: number
+          format: float
+          nullable: true
+          description: 向量距离（越小越相近）
+
+    # ---------------------------------------------------------------------
     # 12.1 任务执行请求体（文档第十二节 12.1 参数表）
     # ---------------------------------------------------------------------
     TaskExecuteRequest:
@@ -419,6 +546,10 @@ components:
         input_text:
           type: string
           description: 用户输入
+        token_budget:
+          type: integer
+          nullable: true
+          description: token 预算（null = 不限制）；达 80% 提示，达 100% 停止并置 waiting_input
         command_mode:
           type: string
           enum:
@@ -603,6 +734,22 @@ components:
     # ---------------------------------------------------------------------
     # 12.5 用户输入回复请求体（文档第十一节 12.5 参数表）
     # ---------------------------------------------------------------------
+    TaskPermissionRequest:
+      type: object
+      required:
+        - request_id
+        - decision
+      properties:
+        request_id:
+          type: string
+          description: 许可请求 ID（WS 事件里带回的那个）
+        decision:
+          type: string
+          enum:
+            - allow_once
+            - allow_task
+            - deny
+
     TaskInputRequest:
       type: object
       description: 转发用户回复请求体（文档 12.5 参数表）

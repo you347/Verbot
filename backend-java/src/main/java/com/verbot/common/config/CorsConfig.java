@@ -15,9 +15,9 @@ import java.util.List;
 /**
  * 跨域（CORS）配置。
  *
- * <p>用途：放行前端开发服务器来源，支撑 {@code Vue(:5173) --HTTP--> Java(:8080)} 的数据流。</p>
+ * <p>用途：放行前端开发服务器来源，支撑 {@code Vue(:5175) --HTTP--> Java(:8082)} 的数据流。</p>
  *
- * <p>依据契约：{@code doc/架构决策记录.md §三 服务拓扑}（前端固定 5173）、
+ * <p>依据契约：{@code doc/架构决策记录.md §三 服务拓扑}（前端固定 5175）、
  * {@code README.md}「前端跨端口请求被拦」说明。</p>
  *
  * <p><b>实现方式（重要）</b>：采用 <b>Filter 级</b> {@link CorsFilter}（注册为最高优先级），
@@ -35,7 +35,7 @@ public class CorsConfig {
     /** 允许的来源列表，逗号分隔；默认来自 application.yml。 */
     private final String allowedOrigins;
 
-    public CorsConfig(@Value("${verbot.cors.allowed-origins:http://localhost:5173}") String allowedOrigins) {
+    public CorsConfig(@Value("${verbot.cors.allowed-origins:http://localhost:5175}") String allowedOrigins) {
         this.allowedOrigins = allowedOrigins;
     }
 

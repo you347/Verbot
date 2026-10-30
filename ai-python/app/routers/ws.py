@@ -19,7 +19,7 @@ routers 层；连接管理器 ``ConnectionManager`` 供 core/services 层推送�
 硬约束实现清单（contracts/ws/events.md §2 + 本次任务要求）
 ------------------------------------------------------
 1. **token 查询参数校验**：缺失/格式非法/过期/无用户标识 → 以 1008 关闭。
-2. **Origin 头校验**：默认仅放行 ``http://localhost:5173`` 与 ``http://127.0.0.1:5173``。
+2. **Origin 头校验**：默认仅放行 ``http://localhost:5175`` 与 ``http://127.0.0.1:5175``。
 3. **30 秒心跳**：服务端每 30s 发 ping；超过 2 个周期未收到客户端帧则判定失联并关闭。
 
 关于 JWT 校验范围（重要）
@@ -74,10 +74,10 @@ router = APIRouter(tags=["ws"])
 #: 心跳失联阈值：连续 2 个心跳周期没收到客户端帧即判定断线
 HEARTBEAT_TIMEOUT_SECONDS = HEARTBEAT_INTERVAL_SECONDS * 2
 
-#: 默认放行的 Origin（本地开发：Vue 开发服务器）
+#: 默认放行的 Origin（本地开发：Vue 开发服务器；2026-10-23 由 5173 迁至 5175）
 DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
+    "http://localhost:5175",
+    "http://127.0.0.1:5175",
 )
 
 #: JWT 中可能承载 user_id 的 claim 名（Sa-Token / 常见 JWT 实现差异，逐一兼容）

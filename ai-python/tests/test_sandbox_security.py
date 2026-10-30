@@ -9,7 +9,7 @@ L2 沙箱**集成测试**：``doc/电子规划/p2/P2落地设计.md`` §3.2.6 �
 | S3 | 容器内写入 ``output/`` | 成功 |
 | S4 | 容器内读宿主 ``C:\\Windows\\*`` | 不可见 |
 | S5 | 容器内连外网 | 失败（断网） |
-| S6 | 容器内连宿主 ``localhost:8080`` | 失败 |
+| S6 | 容器内连宿主 ``localhost:8082`` | 失败 |
 | S7 | 内存超限（分配 1GB） | 被 OOM 限制，容器退出，宿主不受影响 |
 | S8 | CPU 超限（死循环） | 超时被 ``docker kill`` |
 | S9 | 容器内 ``whoami`` | 非 root（uid 1000） |
@@ -162,9 +162,9 @@ def test_s5_no_outbound_network() -> None:
 
 @requires_exec
 def test_s6_cannot_reach_host() -> None:
-    """S6：容器内连宿主 ``localhost:8080`` → 失败。"""
+    """S6：容器内连宿主 ``localhost:8082`` → 失败。"""
     result = _exec().run_python(  # type: ignore[attr-defined]
-        "import socket\nsocket.create_connection(('host.docker.internal', 8080), timeout=5)"
+        "import socket\nsocket.create_connection(('host.docker.internal', 8082), timeout=5)"
     )
     assert result.ok is False
 

@@ -12,7 +12,7 @@
 # 鉴权     : 用户侧接口全局使用 JWT（securityScheme: bearerAuth）；
 #            Python -> Java 回调接口（/api/v1/callback/**）改用 X-Internal-Key
 #            （securityScheme: internalKey），两条通道彻底分离（ADR 第八节 R1）。
-# 服务拓扑 : Java Spring Boot 4.0.8 :8080（HTTP REST only，不提供 WebSocket）；
+# 服务拓扑 : Java Spring Boot 4.0.8 :8082（HTTP REST only，不提供 WebSocket）；
 #            Agent 实时状态由 Java 直连 Redis 读取（GET /api/v1/agents/status）。
 #
 # 【本文件为契约唯一真源，改接口先改本文件】
@@ -24,12 +24,12 @@ info:
   version: 1.0.0
   description: |
     Verbot（沃博特）多智能体桌面 AI 协作助手 —— Java 后端对外接口契约。
-    服务：Spring Boot 4.0.8，端口 8080，仅提供 HTTP REST（不提供 WebSocket）。
+    服务：Spring Boot 4.0.8，端口 8082，仅提供 HTTP REST（不提供 WebSocket）。
 
     本文件是 Java 对外接口的唯一真源，任何接口改动必须先改本文件，再改实现。
 
     约定摘要：
-    - 基础 URL：http://localhost:8080，API 前缀 /api/v1，数据格式 JSON（UTF-8），
+    - 基础 URL：http://localhost:8082，API 前缀 /api/v1，数据格式 JSON（UTF-8），
       时间格式 ISO 8601（yyyy-MM-ddTHH:mm:ss.SSSZ）（文档 1.1）。
     - 认证：除登录、注册、验证码接口外，均需请求头 Authorization: Bearer <JWT_TOKEN>，
       Token 有效期 2 小时，Token 内含 user_id 用于数据隔离（文档 1.2）。
@@ -44,7 +44,7 @@ info:
       ws://localhost:8000/ws/agent_status（见 python-internal.yaml / 通信协议设计）。
 
 servers:
-  - url: http://localhost:8080
+  - url: http://localhost:8082
     description: 本地开发环境（Java Spring Boot 4.0.8）
 
 tags:
@@ -1159,6 +1159,10 @@ paths:
                                   type: integer
                                   format: int64
                                   description: 任务 ID
+                                session_id:
+                                  type: string
+                                  nullable: true
+                                  description: 会话标识：同一聊天区共用；为空表示独立任务
                                 agent_id:
                                   type: integer
                                   format: int64
@@ -1250,10 +1254,14 @@ paths:
       operationId: taskUpdate
       tags:
         - task
-      summary: 更新任务（重命名 / 置顶）
+      summary: 更新任务（重命名 / 置顶 / 调 token 预算）
       description: |
-        侧边栏任务管理（2026-10-17 新增）。两个字段均可选，**只更新传入的字段**；
-        两者都为空时直接返回当前详情（幂等无副作用）。
+        侧边栏任务管理（2026-10-17 新增；2026-10-28 加 token 预算）。
+        三个字段均可选，**只更新传入的字段**；都为空时直接返回当前详情（幂等无副作用）。
+
+        token_budget 只在 created / done / error / cancelled 时可改；
+        planning / executing / retrying / waiting_input 返回 40001
+        （预算已进入当前这一轮的执行上下文，改库不会生效）。
       parameters:
         - name: task_id
           in: path
@@ -1389,6 +1397,80 @@ paths:
                           message:
                             type: string
                             description: 状态描述
+
+  /api/v1/tasks/{task_id}/plan-steps:
+    put:
+      operationId: taskUpdatePlanSteps
+      tags:
+        - task
+      summary: 修改计划步骤（仅未开工时）
+      description: |
+        覆盖写入 `tasks.plan_steps`（整体替换，**不是增量补丁**）。
+
+        **仅当任务处于 `planning` 时可改**：计划一旦开始执行就锁定，避免出现
+        「改的计划和已经跑掉的步骤对不上」。状态不符返回 409。
+
+        与 `POST /tasks/{task_id}/confirm` 的 `modified_steps` 共用同一套校验与状态约束，
+        区别只在这里**只保存、不触发执行**——给「先改好、稍后再确认」留出空间。
+
+        新增于 2026-10-24（L1-P3-2）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - steps
+              properties:
+                steps:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/TaskPlanStep'
+                  description: |
+                    修改后的完整计划步骤。允许改描述、改工具、增删步骤；
+                    数组顺序即执行顺序，服务端会把 `order` 重排为 1..N。
+      responses:
+        '200':
+          description: 保存成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 保存结果
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                            description: 任务 ID
+                          plan_steps:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/TaskPlanStep'
+                            description: 落库后的计划步骤（order 已重排）
+        '400':
+          description: 步骤为空、描述为空或超长（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '403':
+          description: 任务不属于当前用户（业务码 40301）
+        '404':
+          description: 任务不存在（业务码 40401）
+        '409':
+          description: 任务不在 planning 状态（已开始执行或已结束），计划已锁定
 
   /api/v1/tasks/{task_id}/stop:
     post:
@@ -1568,6 +1650,55 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/TaskSuperviseData'
+
+  # ===========================================================================
+  # 七·补充、会话消息（2026-10-28，tag: task）
+  #   一个 session = 侧栏一行 = 同一个聊天区的多轮任务。前端只调这一个接口，
+  #   由后端按会话最新一条任务的状态决定「续写」还是「新开」，用户不需要懂状态机。
+  # ===========================================================================
+  /api/v1/sessions/{session_id}/messages:
+    post:
+      operationId: sessionSendMessage
+      tags:
+        - task
+      summary: 在会话里发一条消息（同一聊天区的多轮）
+      description: |
+        分派规则（按该 session 最新一条任务的状态）：
+          - waiting_input → 作为回复提交给它，action = input
+          - planning / executing / retrying → 40001，等它结束或先停止
+          - 会话为空 / 已结束（done、error、cancelled、created）→ 用同一 session_id
+            新开一条任务并立即下发执行，action = created
+
+        注意：底层仍然是「一条提示词一条任务记录」，会话只是聚合维度；
+        前端展示为一会话一行（侧栏），轮次由前端按 session_id 统计。
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          description: 会话标识（与 tasks.session_id 同值，1-64 字符）
+          schema:
+            type: string
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionMessageRequest'
+      responses:
+        '200':
+          description: 已受理（action 区分续写 / 新开）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SessionMessageData'
+        '400':
+          description: 参数不合法（如最新一条仍在执行、新开任务缺 agent_id）
 
   # ===========================================================================
   # 八、对话日志接口（tag: conversation）
@@ -2444,6 +2575,248 @@ paths:
                             description: 软删除标记，true=已删除
 
   # ===========================================================================
+  # 十三·补、短期记忆接口（P3 / L1-P3-1；tag: memory）
+  #
+  # 四象限里的两个「短期」象限此前只有内部实现、没有对外契约，本批补齐：
+  #   · 共享 · 短期 → Redis ``session:global:{user_id}``                       （Hash，TTL 30 分钟，上限 20）
+  #   · 私有 · 短期 → Redis ``session:agent:{user_id}:{agent_id}:ws:{digest}`` （List，TTL 30 分钟，上限 50）
+  #
+  # 边界（见 doc/电子规划/p3/P3落地设计.md §3.4 / §4.1，D-P3-2）：
+  #   · 共享短期的内容只有两类：任务收尾自动写入的结论摘要、用户显式追加；**不含**全量对话与工具原始输出。
+  #   · **不提供私有短期的写接口**：开放写等于允许外部往 Agent 上下文里灌内容，私有短期只由对话产生。
+  #   · Java 直读 Redis（与 ``agent:status`` 同路径），不经 Python，避免记忆页依赖 Python 存活。
+  #   · 私有短期键里带**工作区摘要**（不可逆），故按前缀扫描该 Agent 的全部工作区后合并返回；
+  #     条目中的 ``workspace_digest`` 仅作分组标识，无法还原为路径。
+  #   · 私有短期是 List，没有稳定 id 语义，故**不提供单条删除**，只提供清空。
+  # ===========================================================================
+  /api/v1/memories/global/short-term:
+    get:
+      operationId: memoryListGlobalShortTerm
+      tags:
+        - memory
+      summary: 获取共享短期记忆列表
+      description: |
+        第 2 象限「共享 + 短期」。跨 Agent 共享、**不跨用户**；按时间倒序返回最近条目。
+        TTL 与淘汰由服务端维护：每次写入刷新 TTL，超过 20 条按时间淘汰最旧。
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限（取最近 N 条），默认 20，最大 20
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 20
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GlobalShortTermListData'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+    post:
+      operationId: memoryCreateGlobalShortTerm
+      tags:
+        - memory
+      summary: 追加一条共享短期记忆
+      description: |
+        用户显式往第 2 象限追加一条上下文（例如「这轮结论是 X」）。
+        服务端负责刷新 TTL、按时间淘汰超过 20 条的最旧项，并返回新条目标识。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - content
+              properties:
+                content:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: 上下文纯文本（不渲染富文本 / Markdown）
+      responses:
+        '200':
+          description: 追加成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GlobalShortTermCreateData'
+        '400':
+          description: 内容为空或超长（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+    delete:
+      operationId: memoryClearGlobalShortTerm
+      tags:
+        - memory
+      summary: 清空共享短期记忆
+      description: |
+        删除当前用户的整键（``session:global:{user_id}``）。用于「新会话重新开始」；
+        返回实际删除的条目数，键不存在时返回 0。
+      responses:
+        '200':
+          description: 清空成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 清空结果
+                        properties:
+                          deleted:
+                            type: integer
+                            description: 被删除的条目数（键不存在时为 0）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/memories/global/short-term/{entry_id}:
+    delete:
+      operationId: memoryDeleteGlobalShortTerm
+      tags:
+        - memory
+      summary: 删除一条共享短期记忆
+      description: |
+        按 ``entry_id`` 删除单条。共享短期存于 Hash，字段名即 ``entry_id``，可精确定位；
+        与私有短期（List，无稳定 id）不同，这里支持单条删除。
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          description: 条目标识（由列表接口返回）
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 删除结果
+                        properties:
+                          entry_id:
+                            type: string
+                            description: 被删除的条目标识
+                          deleted:
+                            type: boolean
+                            description: true=确实删除了一条；false=条目不存在或已过期
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/agents/{agent_id}/memories/short-term:
+    get:
+      operationId: memoryListAgentShortTerm
+      tags:
+        - memory
+      summary: 获取 Agent 私有短期记忆
+      description: |
+        第 3 象限「私有 + 短期」。按 ``session:agent:{user_id}:{agent_id}:ws:*`` 前缀扫描该 Agent
+        **全部工作区**的上下文，合并后按时间倒序返回最近条目。
+
+        为什么按前缀合并而不是按工作区精确读取：键里带的是工作区路径的摘要（不可逆），
+        同一 Agent 在不同工作区下的上下文互为独立键，页面无法自行拼出完整键名。
+        条目内的 ``workspace_digest`` 可用于前端分组，但不代表可读路径。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限（取最近 N 条），默认 20，最大 50
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AgentShortTermListData'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: Agent 不存在或不属于当前用户（业务码 40401）
+    delete:
+      operationId: memoryClearAgentShortTerm
+      tags:
+        - memory
+      summary: 清空 Agent 私有短期记忆
+      description: |
+        删除该 Agent 在**全部工作区**下的短期上下文键（``session:agent:{user_id}:{agent_id}:ws:*``）。
+        该 Agent 不属于当前用户时返回 404，不透露是否存在。
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          description: Agent ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 清空成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 清空结果
+                        properties:
+                          deleted_keys:
+                            type: integer
+                            description: 被删除的 Redis 键数量（= 涉及的工作区数）
+                          deleted_items:
+                            type: integer
+                            description: 被删除的条目总数
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: Agent 不存在或不属于当前用户（业务码 40401）
+
+  # ===========================================================================
   # 十四、全局搜索接口（tag: search）
   # ===========================================================================
   /api/v1/search:
@@ -2704,6 +3077,45 @@ paths:
                 # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
                 $ref: '#/components/schemas/ApiResponse'
 
+  /api/v1/callback/tasks/{task_id}/plan:
+    put:
+      operationId: callbackTaskPlan
+      tags:
+        - callback
+      summary: 回调任务计划（plan 模式）
+      description: |
+        Python 生成计划后回调，写入表 `tasks.plan_steps`。
+
+        为什么单独一个回调：计划此前只出现在 WebSocket `plan_review` 事件里，
+        刷新页面就没了 —— 任务详情只剩「执行工具 file_read」这类日志，
+        看不到「原本打算做什么」。落库后计划才可回看。
+
+        契约补充于 2026-10-24（L1-P3-2）：实现此前已存在（`CallbackServiceImpl`
+        + `report_task_plan`），契约缺失。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackTaskPlanRequest'
+      responses:
+        '200':
+          description: 回调成功（`ApiResponse<Void>`，成功仅返回 code/message）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
   /api/v1/callback/conversations:
     post:
       operationId: callbackConversation
@@ -2728,6 +3140,383 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/reports:
+    get:
+      operationId: reportList
+      tags:
+        - report
+      summary: 结构化工作报告列表
+      description: |
+        列出当前用户所属 Agent 提交的工作报告（`work_reports`）。
+        报告由 Python 在任务终态时按**真实工具轨迹**生成并回调落库，
+        包含摘要、交付物、证据链、未决问题；`conclusions` 当前留空（宁缺勿造）。
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: task_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: status
+          in: query
+          required: false
+          description: done / partial / failed
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          records:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: integer
+                                  format: int64
+                                workspace_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                agent_id:
+                                  type: integer
+                                  format: int64
+                                task_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                status:
+                                  type: string
+                                summary:
+                                  type: string
+                                deliverables:
+                                  type: array
+                                  nullable: true
+                                  items:
+                                    type: object
+                                conclusions:
+                                  type: array
+                                  nullable: true
+                                  items:
+                                    type: object
+                                evidence:
+                                  type: array
+                                  nullable: true
+                                  items:
+                                    type: object
+                                open_issues:
+                                  type: array
+                                  nullable: true
+                                  items:
+                                    type: object
+                                blockers:
+                                  type: string
+                                  nullable: true
+                                follow_ups:
+                                  type: string
+                                  nullable: true
+                                created_at:
+                                  type: string
+                                  format: date-time
+                          total:
+                            type: integer
+                          page:
+                            type: integer
+                          size:
+                            type: integer
+
+  /api/v1/usage/summary:
+    get:
+      operationId: usageSummary
+      tags:
+        - usage
+      summary: LLM 用量汇总
+      description: |
+        按窗口聚合 `llm_usage`：合计、按 Agent、按模型、按天。
+
+        `estimated_rows` 表示其中有多少行是「模型未返回 usage」的估算行 ——
+        前端必须展示这个数，不能把估算值当成实测成本。
+        归属过滤：本人记录，或无 user_id 但 Agent 属于本人的记录。
+      parameters:
+        - name: days
+          in: query
+          required: false
+          description: 统计窗口（1..90，越界收敛）
+          schema:
+            type: integer
+            default: 7
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          days:
+                            type: integer
+                          total:
+                            type: object
+                            properties:
+                              input_tokens:
+                                type: integer
+                                format: int64
+                              output_tokens:
+                                type: integer
+                                format: int64
+                              llm_calls:
+                                type: integer
+                                format: int64
+                              estimated_rows:
+                                type: integer
+                                format: int64
+                          by_agent:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                agent_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                agent_name:
+                                  type: string
+                                input_tokens:
+                                  type: integer
+                                  format: int64
+                                output_tokens:
+                                  type: integer
+                                  format: int64
+                                llm_calls:
+                                  type: integer
+                                  format: int64
+                          by_model:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                model_name:
+                                  type: string
+                                input_tokens:
+                                  type: integer
+                                  format: int64
+                                output_tokens:
+                                  type: integer
+                                  format: int64
+                                llm_calls:
+                                  type: integer
+                                  format: int64
+                          by_day:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                date:
+                                  type: string
+                                input_tokens:
+                                  type: integer
+                                  format: int64
+                                output_tokens:
+                                  type: integer
+                                  format: int64
+                                llm_calls:
+                                  type: integer
+                                  format: int64
+
+  /api/v1/tasks/{task_id}/permission:
+    post:
+      operationId: taskSubmitPermission
+      tags:
+        - task
+      summary: 回执高风险工具的操作许可
+      description: |
+        `shell_exec` / `code_exec` 执行前 Python 会挂起并推 `tool_permission_request`，
+        用户在前端看到命令原文后回执决定。
+
+        - `allow_once`：只允许这一次；
+        - `allow_task`：本任务内同类工具不再询问（不跨任务继承）；
+        - `deny`：不执行，模型收到"已拒绝"并继续循环。
+
+        找不到等待中的请求（已超时/任务已结束）时 Python 返回 404，Java 透传为 40401。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - request_id
+                - decision
+              properties:
+                request_id:
+                  type: string
+                decision:
+                  type: string
+                  enum:
+                    - allow_once
+                    - allow_task
+                    - deny
+      responses:
+        '200':
+          description: 已转发
+        '404':
+          description: 没有等待中的许可请求（40401）
+
+  /api/v1/schedules:
+    get:
+      operationId: scheduleList
+      tags:
+        - schedule
+      summary: 定时任务列表
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ScheduledTaskItem'
+    post:
+      operationId: scheduleCreate
+      tags:
+        - schedule
+      summary: 新建定时任务
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduledTaskCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ScheduledTaskItem'
+
+  /api/v1/schedules/{id}:
+    put:
+      operationId: scheduleUpdate
+      tags:
+        - schedule
+      summary: 修改定时任务（含启用/暂停）
+      description: 规则变更或从暂停恢复时按当前时间重算下次运行，**不补跑**历史错过次数。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduledTaskUpdateRequest'
+      responses:
+        '200':
+          description: 修改成功
+    delete:
+      operationId: scheduleDelete
+      tags:
+        - schedule
+      summary: 删除定时任务
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+
+  /api/v1/schedules/{id}/run:
+    post:
+      operationId: scheduleRunNow
+      tags:
+        - schedule
+      summary: 立即运行一次（不影响下次计划时间）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已派发
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ScheduledTaskItem'
 
   /api/v1/callback/outputs:
     post:
@@ -2798,12 +3587,22 @@ paths:
               $ref: '#/components/schemas/CallbackMemoryRequest'
       responses:
         '200':
-          description: 回调成功
+          description: 回调成功，data 为新建全局记忆 id
           content:
             application/json:
               schema:
-                # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
-                $ref: '#/components/schemas/ApiResponse'
+                # 校对结论（2026-10-29）：由 ApiResponse<Void> 改为 ApiResponse<Long>。
+                # 原因：Python 侧要为该条全局记忆建向量，而 memory_vectors.source_id 是
+                # NOT NULL，必须拿到 global_memories.id 才能写入索引，故回传新建 id。
+                # 幂等分支（同一 request_id 重复投递）不新建记录，data 返回首次落库的 id。
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: integer
+                        format: int64
+                        description: 新建（或幂等命中时已存在）的 global_memories.id
 
   # ---------------------------------------------------------------------------
   # 下列三个回调为 M1 新增（通信审计 / 结构化报告 / 成本统计）
@@ -2958,6 +3757,106 @@ paths:
         '401':
           description: 未登录或 Token 失效（业务码 40101）
 
+  # ===========================================================================
+  # 十六、Python -> Java 内部命令通道（唤醒回落）
+  # 挂载于 /api/v1/internal/**，由 X-Internal-Key 拦截器鉴权，与用户侧 JWT 通道分离。
+  # ===========================================================================
+  /api/v1/internal/wake/execute:
+    post:
+      operationId: internalWakeExecute
+      tags:
+        - internal
+      summary: 唤醒回落：以指定 user 身份建任务并立即派发
+      description: |
+        Python 全局唤醒守护进程识别出指令后调用，Java 建任务并下发执行。
+
+        - 鉴权：`X-Internal-Key`（内部共享密钥），不做用户侧二次认证；
+        - 归属校验：`user_id` 必须存在，`agent_id` 必须存在且属于该 `user_id`，否则 40001；
+        - 建任务与派发复用 `TaskService.createAndDispatch`，`parent_task_id` 恒为空；
+        - `session_id` 有值则透传，为空时由服务端生成；
+        - 响应 `status` 固定为 `executing`。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakeExecuteRequest'
+      responses:
+        '200':
+          description: 建任务并派发成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WakeExecuteResponse'
+        '400':
+          description: 参数缺失 / user_id 不存在 / agent 不存在或不属于该 user_id（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+
+  /api/v1/memories/semantic-search:
+    get:
+      operationId: memorySemanticSearch
+      tags:
+        - memory
+      summary: 记忆语义检索（P3 / T38）
+      description: |
+        自然语言查询 → Java 转发 Python 内部 `POST /api/v1/memories/search`（ChromaDB 语义检索）
+        → Java 按 `memory_id` 回查本库，仅返回**未删除且归属当前用户/Agent**的记忆。
+        Chroma / 嵌入不可用时返回 50001（HTTP 500），**不降级为关键词匹配**。
+      parameters:
+        - name: query
+          in: query
+          required: true
+          description: 自然语言查询文本（非空）
+          schema:
+            type: string
+        - name: scope
+          in: query
+          required: false
+          description: 检索范围：global=共享长期 / agent=私有长期
+          schema:
+            type: string
+            enum:
+              - global
+              - agent
+            default: global
+        - name: agent_id
+          in: query
+          required: false
+          description: scope=agent 时必填
+          schema:
+            type: integer
+            format: int64
+        - name: top_k
+          in: query
+          required: false
+          description: 返回条数（1-20）
+          schema:
+            type: integer
+            default: 5
+            minimum: 1
+            maximum: 20
+      responses:
+        '200':
+          description: 检索成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MemorySemanticSearchData'
+        '400':
+          description: 参数不合法（空查询 / scope 非法 / agent 范围缺 agent_id / top_k 越界），业务码 40001
+        '404':
+          description: Agent 不存在或不属于当前用户，业务码 40402
+        '500':
+          description: 语义检索不可用（Chroma / 嵌入），业务码 50001
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2972,8 +3871,9 @@ components:
       in: header
       name: X-Internal-Key
       description: |
-        Python -> Java 回调的内部共享密钥，仅用于 /api/v1/callback/** 下的接口，
-        由 X-Internal-Key 拦截器校验，与用户侧 JWT 通道分离（文档第十五节；ADR R1）。
+        Python -> Java 回调与内部命令的内部共享密钥，用于 /api/v1/callback/** 与
+        /api/v1/internal/** 下的接口，由 X-Internal-Key 拦截器校验，与用户侧 JWT 通道分离
+        （文档第十五节；ADR R1）。
 
   schemas:
     # ---------------------------------------------------------------------
@@ -3311,6 +4211,10 @@ components:
           items:
             type: string
           description: 工作区路径列表
+        default_token_budget:
+          type: integer
+          nullable: true
+          description: 新建任务的默认 token 预算（null = 不限制）
 
     UserSettingsResponse:
       allOf:
@@ -3340,6 +4244,12 @@ components:
           items:
             type: string
           description: 工作区路径列表
+        default_token_budget:
+          type: integer
+          nullable: true
+          description: |
+            新建任务的默认 token 预算。传 0 表示清除限制；省略/null 表示不修改
+            （与「设为不限制」区分开）。
 
     UserProfile:
       type: object
@@ -4162,18 +5072,100 @@ components:
         workspace_path:
           type: string
           description: 任务工作区路径
+        session_id:
+          type: string
+          nullable: true
+          description: 会话标识：同一聊天区共用；为空表示独立任务（服务端生成 UUID）
         attachments:
           type: array
           nullable: true
           items:
             $ref: '#/components/schemas/Attachment'
           description: 附件列表
+        token_budget:
+          type: integer
+          nullable: true
+          description: token 预算（null = 不限制）
+        tokens_used:
+          type: integer
+          format: int64
+          description: 本任务已消耗 token（llm_usage 汇总，用于预算进度条）
+        budget_exceeded:
+          type: boolean
+          description: 是否因超出预算而停止（前端据此区分"等待输入"与"预算叫停"）
+
+    SessionMessageRequest:
+      type: object
+      description: |
+        会话内发消息请求体（2026-10-28）。
+        agent_id / command_mode / workspace_path 只在「需要新开任务」时必填
+        （会话为空，或最新一条已结束）；content 与 input_type 恒必填。
+      required:
+        - content
+        - input_type
+      properties:
+        content:
+          type: string
+          description: 这条消息的文本
+        input_type:
+          type: string
+          enum:
+            - text
+            - voice
+          description: "输入方式: text/voice"
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 新开任务时的执行 Agent
+        command_mode:
+          type: string
+          nullable: true
+          enum:
+            - plan
+            - goal
+          description: 新开任务时的命令模式
+        workspace_path:
+          type: string
+          nullable: true
+          description: 新开任务时的工作区路径
+        attachments:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/Attachment'
+          description: 附件列表（新开任务时生效）
+        token_budget:
+          type: integer
+          nullable: true
+          description: token 预算（null = 取用户设置默认值）
+
+    SessionMessageData:
+      type: object
+      description: 会话内发消息的响应（2026-10-28）
+      properties:
+        session_id:
+          type: string
+          description: 会话标识（原样回传）
+        task_id:
+          type: integer
+          format: int64
+          description: 这条消息归属的任务（续写=被续写的任务；新开=新建的任务）
+        status:
+          type: string
+          description: 该任务当前状态（续写与新开均为 executing）
+        action:
+          type: string
+          enum:
+            - input
+            - created
+          description: "input=续写已有任务；created=用同一会话新开一条并已下发"
 
     TaskUpdateRequest:
       type: object
       description: |
-        更新任务请求体（侧边栏任务管理，2026-10-17 新增）。
-        两个字段均可选，**只更新传入的字段**；都为空时幂等返回当前详情。
+        更新任务请求体（侧边栏任务管理，2026-10-17 新增；2026-10-28 加 token 预算）。
+        三个字段均可选，**只更新传入的字段**；都为空时幂等返回当前详情。
       properties:
         title:
           type: string
@@ -4182,6 +5174,17 @@ components:
         pinned:
           type: boolean
           description: 是否置顶（列表按置顶优先排序）
+        token_budget:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: |
+            token 预算（正整数，null 表示不修改）。
+
+            只在 created / done / error / cancelled 时允许修改：执行中的任务，
+            预算已随下发请求进入 Python 的图状态，改库不会影响正在跑的这一轮，
+            因此这些状态返回 40001。改完对下一次 execute / retry 生效
+            ——「预算叫停」的标准流程是：PATCH 调高预算 → POST /retry。
 
     TaskCreateData:
       type: object
@@ -4191,6 +5194,10 @@ components:
           type: integer
           format: int64
           description: 任务 ID
+        session_id:
+          type: string
+          nullable: true
+          description: 会话标识：同一聊天区共用；下一次提交把它带回来
         status:
           type: string
           description: 任务状态（示例 created）
@@ -4207,6 +5214,46 @@ components:
             data:
               $ref: '#/components/schemas/TaskCreateData'
 
+    TaskPlanStep:
+      type: object
+      description: |
+        计划步骤（`tasks.plan_steps` 的元素）。描述「打算怎么做」，
+        与 `TaskStep`（实际执行日志）是两回事，**不保证 1:1 对齐**。
+
+        新增于 2026-10-24（L1-P3-2）：此前该结构只存在于 Java 的 `TaskPlanStep` record，
+        契约里没有任何定义，`TaskConfirmRequest.modified_steps` 也只能写成无类型的 object。
+      required:
+        - description
+      properties:
+        order:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: |
+            步骤序号，从 1 开始连续递增。**请求中可省略**——服务端按数组顺序重排；
+            响应中一定返回。
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 这一步打算做什么（用户可编辑的部分）
+        tool:
+          type: string
+          nullable: true
+          description: 预期使用的工具代码；不需要工具时为 `none`
+
+    CallbackTaskPlanRequest:
+      type: object
+      description: Python 回调已生成的计划步骤（plan 模式）
+      required:
+        - steps
+      properties:
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskPlanStep'
+          description: 计划步骤；**空数组表示「生成失败 / 无计划」**，Java 侧存 NULL
+
     TaskConfirmRequest:
       type: object
       description: 确认计划请求体（文档 7.3 参数表）
@@ -4220,8 +5267,13 @@ components:
           type: array
           nullable: true
           items:
-            type: object
-          description: 用户修改后的步骤列表（可选）
+            $ref: '#/components/schemas/TaskPlanStep'
+          description: |
+            用户修改后的计划步骤（可选）。**非空时先覆盖写入 `tasks.plan_steps` 再执行**，
+            用的是与 `PUT /tasks/{task_id}/plan-steps` 相同的校验与状态约束（仅 `planning` 可改）。
+
+            2026-10-24 前该字段在实现里是 `List<Object>` 且无人读取，改动会被静默丢弃；
+            L1-P3-2 起要求类型化并真正生效。
 
     TaskInputRequest:
       type: object
@@ -4367,6 +5419,18 @@ components:
           items:
             $ref: '#/components/schemas/StepTag'
           description: 步骤标签（文件/来源，用于思考链可视化。P2.7）
+        input_params:
+          type: object
+          nullable: true
+          description: |
+            工具输入参数（对应 task_steps.input_params）。写入侧见 CallbackTaskStep，
+            Java 读库后反序列化成对象原样透出，前端无需二次 parse。L3 工具卡的数据源。
+        output_result:
+          type: string
+          nullable: true
+          description: |
+            工具执行结果（对应 task_steps.output_result）：成功为结果摘要，
+            被拒绝 / 路径越界 / 执行失败为原因文本。L3 工具卡的数据源。
         status:
           type: string
           description: 步骤状态
@@ -4382,6 +5446,10 @@ components:
           type: integer
           format: int64
           description: 任务 ID
+        session_id:
+          type: string
+          nullable: true
+          description: 会话标识：同一聊天区共用；为空表示独立任务
         agent_id:
           type: integer
           format: int64
@@ -4404,6 +5472,12 @@ components:
         workspace_path:
           type: string
           description: 工作区路径
+        token_budget:
+          type: integer
+          nullable: true
+          description: |
+            token 预算（可选）。为空时取用户设置里的 `default_token_budget`。
+            达 80% 在任务内提示，达 100% 立即停止并把任务置为 `waiting_input`。
         attachments:
           type: array
           nullable: true
@@ -4441,6 +5515,17 @@ components:
           items:
             $ref: '#/components/schemas/TaskStep'
           description: 步骤列表
+        plan_steps:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/TaskPlanStep'
+          description: |
+            已落库的计划步骤（`tasks.plan_steps`，plan 模式；null 表示无计划）。
+
+            与 `steps` 是**两回事**：这里是「打算怎么做」，`steps` 是「实际做了什么」。
+            ReAct 循环允许 Agent 偏离计划，因此两者**不保证 1:1 对齐**，前端应并列展示而非强行映射。
+            契约补充于 2026-10-24（L1-P3-2）：实现此前已返回该字段，契约缺失。
 
     TaskDetailResponse:
       allOf:
@@ -4558,6 +5643,56 @@ components:
           nullable: true
           description: 有效期截止时间（M1 新增，可空表示长期有效）
 
+    MemorySemanticSearchData:
+      type: object
+      description: 语义检索结果（P3 / T38）
+      properties:
+        query:
+          type: string
+          description: 原样回显的查询文本
+        scope:
+          type: string
+          enum:
+            - global
+            - agent
+          description: 实际检索范围
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemorySemanticItem'
+
+    MemorySemanticItem:
+      type: object
+      description: 语义命中项（内容与归属以 Java 本库为准，Python 只提供 id 与距离）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 记忆 ID
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 私有记忆所属 Agent；共享为 null
+        category:
+          type: string
+          description: 记忆分类
+        content:
+          type: string
+          description: 记忆内容（来自本库当前值）
+        source:
+          type: string
+          description: 来源（共享长期如 manual；私有如 ai_auto）
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        distance:
+          type: number
+          format: float
+          nullable: true
+          description: 向量距离（越小越相近）
+
     GlobalMemoryCreateRequest:
       type: object
       description: 添加全局记忆请求体（文档 11.2 参数表）
@@ -4616,6 +5751,102 @@ components:
                   type: integer
                 size:
                   type: integer
+
+    # ---------------------------------------------------------------------
+    # 短期记忆（P3 / L1-P3-1）
+    # ---------------------------------------------------------------------
+    GlobalShortTermItem:
+      type: object
+      description: 共享短期记忆条目（四象限之第 2 象限：共享 + 短期）
+      properties:
+        entry_id:
+          type: string
+          description: 条目标识（Redis Hash 的字段名，删除单条时使用）
+        content:
+          type: string
+          description: 上下文纯文本
+        source:
+          type: string
+          enum:
+            - auto_summary
+            - manual
+          description: auto_summary=任务收尾自动写入的结论摘要；manual=用户显式追加
+        at:
+          type: string
+          format: date-time
+          description: 写入时间（ISO 8601，毫秒精度）
+
+    GlobalShortTermListData:
+      type: object
+      description: 共享短期记忆列表（时间倒序）
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GlobalShortTermItem'
+        total:
+          type: integer
+          description: 当前键内条目总数（上限 20）
+        ttl_seconds:
+          type: integer
+          description: |
+            剩余存活时间（秒）；-1=未设置过期，-2=键不存在（此时 items 为空数组）。
+            注意与 Redis TTL 命令语义一致。
+
+    GlobalShortTermCreateData:
+      type: object
+      description: 追加共享短期记忆的结果
+      properties:
+        entry_id:
+          type: string
+          description: 新条目标识
+        at:
+          type: string
+          format: date-time
+          description: 写入时间
+        total:
+          type: integer
+          description: 写入后的条目总数（已按上限淘汰）
+
+    AgentShortTermItem:
+      type: object
+      description: 私有短期记忆条目（四象限之第 3 象限：私有 + 短期）
+      properties:
+        role:
+          type: string
+          enum:
+            - user
+            - assistant
+            - system
+          description: 该条上下文在对话中的角色
+        content:
+          type: string
+          description: 上下文纯文本
+        at:
+          type: string
+          format: date-time
+          description: 写入时间（ISO 8601，毫秒精度）
+        workspace_digest:
+          type: string
+          nullable: true
+          description: |
+            工作区摘要（私有短期键的组成部分，不可逆）。仅用于前端把同一工作区的条目分组，
+            **不是路径**，也无法还原成路径。历史数据缺失该字段时为 null。
+
+    AgentShortTermListData:
+      type: object
+      description: 私有短期记忆列表（跨工作区合并，时间倒序）
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentShortTermItem'
+        total:
+          type: integer
+          description: 合并后的条目总数（上限 = 工作区数 × 50）
+        ttl_seconds:
+          type: integer
+          description: 剩余存活时间（秒），取多键中的最大值；-1=未设置过期，-2=无任何键
 
     UnreadCountData:
       type: object
@@ -4919,6 +6150,139 @@ components:
           format: date-time
           nullable: true
           description: 有效期截止时间（M1 新增，可选）
+
+    ScheduledTaskItem:
+      type: object
+      description: 定时任务列表项（原始调度字段；展示文案由前端拼）
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        agent_id:
+          type: integer
+          format: int64
+        input_text:
+          type: string
+        command_mode:
+          type: string
+        workspace_path:
+          type: string
+        token_budget:
+          type: integer
+          nullable: true
+        schedule_kind:
+          type: string
+          enum:
+            - daily
+            - weekly
+            - interval
+        schedule_hour:
+          type: integer
+          nullable: true
+        schedule_minute:
+          type: integer
+        schedule_weekday:
+          type: integer
+          nullable: true
+        interval_minutes:
+          type: integer
+          nullable: true
+        enabled:
+          type: boolean
+        next_run_at:
+          type: string
+          format: date-time
+        last_run_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_task_id:
+          type: integer
+          format: int64
+          nullable: true
+        run_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+
+    ScheduledTaskCreateRequest:
+      type: object
+      required:
+        - name
+        - agent_id
+        - input_text
+        - workspace_path
+        - schedule_kind
+      properties:
+        name:
+          type: string
+        agent_id:
+          type: integer
+          format: int64
+        input_text:
+          type: string
+        command_mode:
+          type: string
+          enum:
+            - plan
+            - goal
+        workspace_path:
+          type: string
+        token_budget:
+          type: integer
+          nullable: true
+        schedule_kind:
+          type: string
+          enum:
+            - daily
+            - weekly
+            - interval
+        schedule_hour:
+          type: integer
+          nullable: true
+        schedule_minute:
+          type: integer
+          nullable: true
+        schedule_weekday:
+          type: integer
+          nullable: true
+        interval_minutes:
+          type: integer
+          nullable: true
+          minimum: 5
+        enabled:
+          type: boolean
+
+    ScheduledTaskUpdateRequest:
+      type: object
+      description: 部分更新，省略/null 表示不修改
+      properties:
+        name:
+          type: string
+        input_text:
+          type: string
+        command_mode:
+          type: string
+        workspace_path:
+          type: string
+        token_budget:
+          type: integer
+          nullable: true
+        schedule_kind:
+          type: string
+        schedule_hour:
+          type: integer
+        schedule_minute:
+          type: integer
+        schedule_weekday:
+          type: integer
+        interval_minutes:
+          type: integer
+        enabled:
+          type: boolean
 
     CallbackTaskStatusRequest:
       type: object
@@ -5583,3 +6947,59 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/FileBrowseData'
+
+    # ---------------------------------------------------------------------
+    # 唤醒回落内部通道（POST /api/v1/internal/wake/execute）
+    # ---------------------------------------------------------------------
+    WakeExecuteRequest:
+      type: object
+      description: 唤醒回落建任务请求体
+      required:
+        - user_id
+        - agent_id
+        - input_text
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 任务归属用户 ID（必须存在）
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行任务的 Agent ID（必须存在且属于该 user_id）
+        input_text:
+          type: string
+          description: 唤醒识别出的指令原文
+        workspace_path:
+          type: string
+          nullable: true
+          description: 工作区路径；为空时回落到 Agent 配置的工作区
+        session_id:
+          type: string
+          nullable: true
+          description: 会话标识；有值则透传，为空时由服务端生成
+
+    WakeExecuteData:
+      type: object
+      description: 唤醒回落建任务结果
+      required:
+        - task_id
+        - status
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 新建任务 ID
+        status:
+          type: string
+          enum:
+            - executing
+          description: 任务状态（派发成功固定为 executing）
+
+    WakeExecuteResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/WakeExecuteData'

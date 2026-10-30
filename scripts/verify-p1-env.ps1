@@ -7,7 +7,7 @@
     退出码：无失败项为 0；存在失败项为 1。
 
     检查项：
-      A. 基础设施：Docker 守护进程、MySQL(3306)、Redis(6379)、RedisInsight(8001)
+      A. 基础设施：Docker 守护进程、MySQL(3307)、Redis(6380)、RedisInsight(8002)
       B. 数据库  ：verbot 库 17 表与 seed 基线（复用 scripts/verify-db.ps1）、skills 8 条
       C. 演示数据：演示用户 / 演示 Agent / workspace_path 目录存在 / 6 条 P1 技能绑定
       D. Redis   ：调用 scripts/verify-redis.ps1 校验四个键的类型 / 字段名 / TTL
@@ -15,7 +15,7 @@
       F. 环境变量：DASHSCOPE_API_KEY / INTERNAL_KEY / JWT_SECRET 是否已设置且非空
                    【只判断存在性，绝不打印值】
       G. 其他   ：ai-python/.env 存在且未被 git 跟踪、output/ 目录存在
-      H. 服务端口：Java(8080) / Python(8000) / 前端(5173) 未启动时给提示而非报错
+      H. 服务端口：Java(8082) / Python(8000) / 前端(5175) 未启动时给提示而非报错
 
 .PARAMETER User
     MySQL 用户名，默认 root。
@@ -27,7 +27,7 @@
     库名，默认 verbot。
 
 .PARAMETER RedisHost / RedisPort / RedisDb
-    Redis 连接参数，默认 127.0.0.1 / 6379 / 0。
+    Redis 连接参数，默认 127.0.0.1 / 6380 / 0。
 
 .PARAMETER MysqlExe
     mysql.exe 完整路径；不传则自动探测。
@@ -45,7 +45,7 @@ param(
 
     [string]$RedisHost = '127.0.0.1',
 
-    [int]$RedisPort = 6379,
+    [int]$RedisPort = 6380,
 
     [int]$RedisDb = 0,
 
@@ -152,7 +152,7 @@ $DotEnvPath = Join-Path $RepoRoot 'ai-python\.env'
 $DotEnv = Get-DotEnvPresence -Path $DotEnvPath
 
 $Mysql = $null
-$mysqlReachable = Test-Port -Port 3306
+$mysqlReachable = Test-Port -Port 3307
 if ($mysqlReachable) {
     $Mysql = Resolve-MysqlExe -Explicit $MysqlExe
     if (-not $Password) {
@@ -188,14 +188,14 @@ else {
                -Detail '未运行（本机 MySQL/Redis 为原生安装，P1 不依赖 Docker）'
 }
 
-if (Test-Port -Port 3306) { Add-Result -Name 'MySQL 3306 端口监听' -Status '通过' }
-else { Add-Result -Name 'MySQL 3306 端口监听' -Status '失败' -Detail '未监听，请启动本机 MySQL80 服务' }
+if (Test-Port -Port 3307) { Add-Result -Name 'MySQL 3307 端口监听' -Status '通过' }
+else { Add-Result -Name 'MySQL 3307 端口监听' -Status '失败' -Detail '未监听，请启动 verbot-mysql 容器' }
 
 if (Test-Port -Port $RedisPort) { Add-Result -Name "Redis $RedisPort 端口监听" -Status '通过' }
 else { Add-Result -Name "Redis $RedisPort 端口监听" -Status '失败' -Detail '未监听，请启动 Redis' }
 
-if (Test-Port -Port 8001) { Add-Result -Name 'RedisInsight 8001 端口监听' -Status '通过' }
-else { Add-Result -Name 'RedisInsight 8001 端口监听' -Status '警告' -Detail '未监听（可视化界面可选，非 P1 必需）' }
+if (Test-Port -Port 8002) { Add-Result -Name 'RedisInsight 8002 端口监听' -Status '通过' }
+else { Add-Result -Name 'RedisInsight 8002 端口监听' -Status '警告' -Detail '未监听（可视化界面可选，非 P1 必需）' }
 
 # ============================ B. 数据库基线 ============================
 Write-Head 'B. 数据库与 seed 基线'
@@ -354,9 +354,9 @@ else {
 Write-Head 'H. 服务端口（未启动只给提示）'
 
 $svc = @(
-    @{ Name = 'Java 后端';  Port = 8080 },
+    @{ Name = 'Java 后端';  Port = 8082 },
     @{ Name = 'Python 服务'; Port = 8000 },
-    @{ Name = '前端 Dev';   Port = 5173 }
+    @{ Name = '前端 Dev';   Port = 5175 }
 )
 foreach ($s in $svc) {
     if (Test-Port -Port $s.Port) {

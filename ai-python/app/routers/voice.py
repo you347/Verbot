@@ -7,6 +7,7 @@
 - ``contracts/openapi/python-voice.yaml``（G0-3 产出，语音接口契约唯一真源）
   - ``POST /api/v1/voice/asr`` 语音识别（整段上传，D31）
   - ``POST /api/v1/voice/tts`` 语音合成
+  - ``GET  /api/v1/voice/wake/last`` 取走最近一次全局唤醒指令（2026-10-28，唤醒回落）
   - securityScheme ``bearerAuth``：**用户侧 JWT**（浏览器里的 Vue 页面直接调用）
 - ``doc/架构决策记录.md``
   - §2 技术栈（D18/D19/D26）：ASR ``qwen-audio-3.1-asr-flash-streaming``、
@@ -47,14 +48,16 @@ routers 层；实现委托 ``app/services/asr.py`` / ``app/services/tts.py``。
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from typing import Annotated, Optional
 
 import numpy as np
-from fastapi import APIRouter, Depends, Header, WebSocket
+from fastapi import APIRouter, Depends, Header, Query, WebSocket
 from starlette import status as ws_status
 
+from app.core import state as core_state
 from app.core.config import settings
 from app.routers.ws import JwtIdentity, WsAuthError, is_origin_allowed, validate_token
 from app.schemas.common import ApiError, ErrorCode
@@ -63,6 +66,7 @@ from app.schemas.voice import (
     VoiceAsrResponse,
     VoiceTtsRequest,
     VoiceTtsResponse,
+    WakeLastResponse,
 )
 from app.schemas.voice_stream import (
     UPSTREAM_CLOSE,
@@ -73,6 +77,7 @@ from app.schemas.voice_stream import (
 )
 from app.services import asr, tts
 from app.services.vad import get_vad
+from app.services.wake import LAST_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +202,65 @@ async def synthesize_speech(payload: VoiceTtsRequest) -> VoiceTtsResponse:
         len(result.audio_base64) * 3 // 4,
     )
     return result
+
+
+# ---------------------------------------------------------------------------
+# 全局唤醒回落（2026-10-28）：把 Redis 里的最近一次唤醒指令交给前端轮询取走
+# ---------------------------------------------------------------------------
+@router.get(
+    "/wake/last",
+    response_model=Optional[WakeLastResponse],
+    summary="取走最近一次全局唤醒指令（无新数据返回 null）",
+)
+async def get_last_wake(
+    since: Annotated[
+        Optional[int],
+        Query(ge=0, description="上次取走的唤醒时间戳（Unix 秒）；省略时视为 0"),
+    ] = None,
+) -> Optional[WakeLastResponse]:
+    """读取 ``verbot:wake:last`` 并**取走**（同一 ``since`` 重复轮询不会重复返回）。
+
+    实现约束（2026-10-28 真机踩过）：
+    - 必须用 uvicorn 进程内的 Redis 单例 ``state.get_redis()``；每次请求 new
+      ``WakeController`` 会按当前事件循环自建客户端，连接会漏；
+    - 无记录 / 记录 ``at <= since`` → HTTP 200 + ``null``（**不用 204**，前端 axios
+      处理更统一）；
+    - 取走即消费，只靠契约里已定义的 ``verbot:wake:last``，不新增 Redis 键；
+      并发取走由 ``DELETE`` 的返回值裁决，只有一个请求能拿到同一条记录。
+    """
+    redis = core_state.get_redis()
+    try:
+        raw = await redis.get(LAST_KEY)
+    except Exception as exc:  # noqa: BLE001 - Redis 故障不能伪装成「没有新数据」
+        logger.error("读取唤醒指令失败：%s", type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
+
+    if not raw:
+        return None
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning("唤醒指令内容不是合法 JSON，已忽略")
+        return None
+    if not isinstance(payload, dict):
+        logger.warning("唤醒指令内容不是对象，已忽略")
+        return None
+    try:
+        at = int(payload.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0
+
+    if since is not None and at <= since:
+        return None
+
+    taken = await redis.delete(LAST_KEY)
+    if not taken:
+        # 并发：另一个轮询已经先取走
+        return None
+    logger.info("前端取走唤醒指令：at=%s len=%d", at, len(str(payload.get("text") or "")))
+    return WakeLastResponse(**payload)
 
 
 # ---------------------------------------------------------------------------

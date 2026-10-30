@@ -60,8 +60,15 @@ public interface CallbackService {
     /** 回调通知（{@code POST /api/v1/callback/notifications}），写入表 {@code notifications}。 */
     void callbackNotification(CallbackNotificationRequest request);
 
-    /** 回调全局记忆（{@code POST /api/v1/callback/memories}），写入表 {@code global_memories}。 */
-    void callbackMemory(CallbackMemoryRequest request);
+    /**
+     * 回调全局记忆（{@code POST /api/v1/callback/memories}），写入表 {@code global_memories}。
+     *
+     * <p>返回新建记录的 {@code global_memories.id}：Python 侧需要该 id 作为
+     * {@code memory_vectors.source_id}（NOT NULL）来建立向量索引，故不能再返回 void。
+     * 幂等命中（同一 {@code request_id} 重复投递）时回查已有记录并返回其 id；
+     * 回查不到时返回 {@code null}（Python 跳过本次索引，由补偿重建兜底）。</p>
+     */
+    Long callbackMemory(CallbackMemoryRequest request);
 
     /**
      * 回调通信审计消息（{@code POST /api/v1/callback/messages}），写入表 {@code agent_messages}（M1-D）。

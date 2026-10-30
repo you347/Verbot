@@ -5,6 +5,7 @@
 - ``asr``           语音识别（dashscope 实时流式 WebSocket；TODO(P1)）+ faster-whisper 断网兜底
 - ``tts``           语音合成（dashscope 实时合成 WebSocket；TODO(P1)）
 - ``java_callback`` Python → Java 回调客户端（``/api/v1/callback/**``，X-Internal-Key）
+- ``embedding``     统一嵌入入口（百炼 OpenAI 兼容端点，P3 / T29）
 - ``vector_store``  ChromaDB 向量库封装（本地持久化目录，P3 记忆系统）
 
 约定
@@ -17,4 +18,4 @@
 
 from __future__ import annotations
 
-__all__ = ["asr", "java_callback", "tts", "vector_store"]
+__all__ = ["asr", "embedding", "java_callback", "tts", "vector_store"]

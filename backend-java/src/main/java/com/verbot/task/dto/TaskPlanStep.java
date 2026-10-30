@@ -1,6 +1,7 @@
 package com.verbot.task.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 /**
  * 计划步骤（plan 模式）。
@@ -16,6 +17,6 @@ import jakarta.validation.constraints.NotBlank;
  */
 public record TaskPlanStep(
         Integer order,
-        @NotBlank String description,
+        @NotBlank @Size(max = 500) String description,
         String tool) {
 }

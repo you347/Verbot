@@ -32,8 +32,12 @@ Verbot 是一个本地 Agent 系统：用户用自然语言描述任务，系统
 ## Capabilities and Constraints
 
 - 前端 Vue 3 + TypeScript + Vite + Element Plus；后端 Java（REST）+ Python（Agent 运行时）；契约在 `contracts/openapi/`。
-- 12 条路由：dashboard（工作台）、agents（列表/详情）、tasks（列表/详情）、messages（Agent 通信）、outputs（产出）、skills（技能）、memory（记忆）、search（搜索）、profile、help、voice、login。
+- 15 条路由：dashboard（工作台）、agents（列表/详情）、tasks（列表/详情）、messages（Agent 通信）、outputs（产出）、reports（工作简报）、usage（用量与成本）、schedules（定时任务）、skills（技能）、memory（记忆）、search（搜索）、profile、help、voice、login。
 - 状态色有语义约定：执行中=绿、等待=黄、完成=蓝、错误=红、空闲=灰。
+- 成本可控：任务可设 token 预算（个人中心设默认值），达 80% 提示、达 100% 停止并置「等待输入」；
+  每次模型调用的用量都落 `llm_usage`，按 Agent/模型/天可查。
+- 高风险工具（`shell_exec` / `code_exec`）执行前必须由用户确认；超时按拒绝。
+- 重复任务可固化为定时任务（每天/每周/按间隔），到点自动生成任务，历史照常留档。
 - **本次重设计边界（用户确认）**：功能与接口一律不动，只换视觉语言与信息组织；页面、字段、按钮、提示文案不删不改。
 - 双主题必须是两套有主张的视觉世界——「科技黑」与「高级白」，不是同一套配色的明暗反色。
 

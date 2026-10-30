@@ -59,7 +59,10 @@ async def _noop_set_status(**kwargs: Any) -> None:
     return None
 
 
-async def _noop_load_short_term(user_id: int, agent_id: int) -> list[dict[str, str]]:
+async def _noop_load_short_term(
+    user_id: int, agent_id: int, workspace_path: str | None = None
+) -> list[dict[str, str]]:
+    # 签名须与 _load_short_term_context 一致：短期记忆已按工作区分桶
     return []
 
 
@@ -492,9 +495,13 @@ def _patch_graph_io(monkeypatch: pytest.MonkeyPatch) -> None:
         return _FakeIntent()
 
     async def _fake_plan(
-        agent_config: Any, input_text: str, workspace_path: str = ""
+        agent_config: Any,
+        input_text: str,
+        workspace_path: str = "",
+        **kwargs: Any,
     ) -> list[dict[str, Any]]:
-        # 签名须与 app.core.orchestrator._generate_plan_steps 一致（含 workspace_path）
+        # 签名须与 app.core.orchestrator._generate_plan_steps 保持一致：
+        # workspace_path 之外还新增了 task_id / user_id（用于用量回调），用 **kwargs 兜住
         return [{"description": "读取文件", "tool": "file_read"}]
 
     async def _fake_reply(agent_config: Any, history: Any, **kwargs: Any) -> str:

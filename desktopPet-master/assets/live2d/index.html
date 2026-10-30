@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>Live2D Desktop Pet</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent !important;
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            background: transparent !important;
+        }
+    </style>
+    <script src="js/live2dcubismcore.min.js"></script>
+    <script src="js/pixi.min.js"></script>
+    <script src="js/cubism4.min.js"></script>
+    <script>
+        // 参数存储和注入接口
+        window.manualParams = {};
+        window.modelReady = false;
+        window.setLive2DParameter = function(id, value) {
+            window.manualParams[id] = value;
+        };
+    </script>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <script>
+        var app, live2dModel;
+
+        try {
+            app = new PIXI.Application({
+                view: document.getElementById('canvas'),
+                autoStart: true,
+                backgroundAlpha: 0,
+                transparent: true,
+                resizeTo: window
+            });
+            console.log('[Live2D] PIXI.Application 创建成功');
+        } catch(e) {
+            console.error('[Live2D] PIXI 初始化失败:', e);
+        }
+
+        var modelUrl = '胡桃/Hu Tao.model3.json';
+        console.log('[Live2D] 正在加载模型:', modelUrl);
+
+        PIXI.live2d.Live2DModel.from(modelUrl).then(function(model) {
+            live2dModel = model;
+            app.stage.addChild(model);
+
+            model.anchor.set(0.5, 0.5);
+            model.x = app.renderer.width / 2;
+            model.y = app.renderer.height / 2;
+            model.scale.set(0.06);
+
+            window.model = model;
+            window.modelReady = true;
+
+            // 每帧应用 Python 注入的参数
+            model.on('update', function() {
+                if (!model.internalModel || !model.internalModel.coreModel) return;
+                var core = model.internalModel.coreModel;
+                var params = window.manualParams;
+                for (var id in params) {
+                    core.setParameterValueById(id, params[id]);
+                }
+            });
+
+            console.log('[Live2D] 模型加载成功！window.model 已就绪');
+        }).catch(function(err) {
+            console.error('[Live2D] 模型加载失败:', err);
+            window.modelReady = false;
+        });
+    </script>
+</body>
+</html>
