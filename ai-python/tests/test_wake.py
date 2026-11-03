@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 
 from app.services.wake import (
@@ -10,11 +12,37 @@ from app.services.wake import (
     WakeController,
     WakeDaemon,
     _chunk_rms,
+    _describe_exception,
     find_wake_span,
     match_wake,
     normalize_text,
+    strip_reply_echo,
     strip_wake,
 )
+
+
+def test_describe_exception_walks_the_cause_chain() -> None:
+    """Java 停机时日志必须是可读的 connect refused，而不是「静默失败」。
+
+    httpx 顶层只有 ``All connection attempts failed``，真正的原因（WinError
+    10061 / 目标计算机积极拒绝）在更深的 ``__cause__`` 里。
+    """
+    try:
+        try:
+            try:
+                raise ConnectionRefusedError(
+                    "[WinError 10061] 由于目标计算机积极拒绝，无法连接。"
+                )
+            except ConnectionRefusedError as inner:
+                raise OSError("connect failed") from inner
+        except OSError as mid:
+            raise RuntimeError("All connection attempts failed") from mid
+    except RuntimeError as exc:
+        detail = _describe_exception(exc)
+
+    assert "All connection attempts failed" in detail
+    assert "WinError 10061" in detail
+    assert _describe_exception(RuntimeError("")) == ""
 
 
 def test_chunk_rms_measures_pcm_level() -> None:
@@ -73,7 +101,7 @@ def test_strip_wake_keeps_instruction_in_same_sentence() -> None:
 
 def _daemon(**kwargs) -> WakeDaemon:
     return WakeDaemon(
-        config=WakeConfig(cooldown_s=0.0),
+        config=WakeConfig(cooldown_s=0.0, confirm_hits=1),
         speak=lambda _text: None,
         **kwargs,
     )
@@ -94,7 +122,7 @@ def test_handle_chunk_respects_cooldown() -> None:
     """同一句话反复命中时只应播报一次（cooldown 防抖）。"""
     spoken: list[str] = []
     daemon = WakeDaemon(
-        config=WakeConfig(cooldown_s=60.0),
+        config=WakeConfig(cooldown_s=60.0, confirm_hits=1),
         speak=spoken.append,
         transcriber=lambda _chunk: "沃博特",
     )
@@ -103,6 +131,41 @@ def test_handle_chunk_respects_cooldown() -> None:
     daemon.handle_chunk(b"\x00")
 
     assert spoken == ["我在，请说"]
+
+
+def test_handle_chunk_waits_for_consecutive_hits() -> None:
+    """连续命中确认：单次孤立命中不播报，连续两次才播报（默认 2 次）。"""
+    spoken: list[str] = []
+    daemon = WakeDaemon(
+        config=WakeConfig(cooldown_s=0.0),
+        speak=spoken.append,
+        transcriber=lambda _chunk: "你好沃博特",
+    )
+
+    daemon.handle_chunk(b"\x00")
+    assert spoken == []
+    assert daemon.events == []
+
+    daemon.handle_chunk(b"\x00")
+    assert spoken == ["我在，请说"]
+    assert [e["type"] for e in daemon.events] == ["wake", "reply"]
+
+
+def test_handle_chunk_confirm_counter_resets_on_miss() -> None:
+    """必须「连续」命中：中间夹一句无关话就清零，不能攒成一次唤醒。"""
+    spoken: list[str] = []
+    script = ["你好沃博特", "今天天气不错", "你好沃博特"]
+    daemon = WakeDaemon(
+        config=WakeConfig(cooldown_s=0.0, confirm_hits=2),
+        speak=spoken.append,
+        transcriber=lambda _chunk: script.pop(0) if script else "",
+    )
+
+    for _ in range(3):
+        daemon.handle_chunk(b"\x00")
+
+    assert spoken == []
+    assert daemon.events == []
 
 
 def test_handle_chunk_swallows_transcriber_errors() -> None:
@@ -124,6 +187,36 @@ def test_run_stops_when_queue_drains_and_flag_set() -> None:
     assert daemon.running
     daemon.stop()
     assert not daemon.running
+
+
+def test_daemon_writes_mic_state_file(tmp_path) -> None:
+    """status 三态靠这个文件：listening 落盘、stop() 收尾必须改回 stopped。"""
+    state_file = tmp_path / "wake.state.json"
+    daemon = _daemon(state_file=str(state_file))
+
+    daemon._set_mic_state("listening")
+    payload = json.loads(state_file.read_text(encoding="utf-8"))
+    assert payload["state"] == "listening"
+    assert payload["pid"] == os.getpid()
+    # 兜底配置由守护自己落盘：status 另开 shell 看不到注入的环境变量，只能读它。
+    assert "enabled" in payload["fallback"]
+
+    daemon.stop()
+    assert json.loads(state_file.read_text(encoding="utf-8"))["state"] == "stopped"
+
+
+def test_daemon_reports_busy_mic() -> None:
+    """录音设备被别的程序占用时，状态要是 busy 而不是 error（运维要区别对待）。"""
+
+    def _busy() -> queue.Queue:
+        raise RuntimeError("Unanticipated host error: device or resource busy")
+
+    daemon = _daemon(audio_source=_busy)
+    daemon._run()
+
+    assert daemon.mic_state == "busy"
+    assert "busy" in daemon.mic_error.lower()
+    assert daemon.events == []
 
 
 def test_variants_cover_plain_name() -> None:
@@ -166,7 +259,7 @@ class _FakeSession:
 
 
 def _feed(audio: queue.Queue, count: int = 120, interval: float = 0.01) -> None:
-    """持续送流：真实麦克风是连续补数据的，唤醒时的防自听会丢掉积压部分。"""
+    """持续送流：真实麦克风是连续补数据的，播报应答期间也不能断。"""
     import threading
     import time
 
@@ -186,7 +279,13 @@ def test_streaming_loop_wakes_then_publishes_utterance() -> None:
     spoken: list[str] = []
     controller = WakeController(redis_client=_FakeRedis())
     daemon = WakeDaemon(
-        config=WakeConfig(cooldown_s=0.0, utterance_silence_s=0.05, utterance_max_s=0.5),
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
         controller=controller,
         speak=spoken.append,
         audio_source=queue.Queue,
@@ -218,7 +317,9 @@ def test_streaming_loop_ignores_resent_sentence() -> None:
     spoken: list[str] = []
     controller = WakeController(redis_client=_FakeRedis())
     daemon = WakeDaemon(
-        config=WakeConfig(cooldown_s=0.0, utterance_silence_s=0.05, utterance_max_s=0.5),
+        config=WakeConfig(
+            cooldown_s=0.0, utterance_silence_s=0.05, utterance_max_s=0.5, ack_delay_s=0.0
+        ),
         controller=controller,
         speak=spoken.append,
         audio_source=queue.Queue,
@@ -241,10 +342,214 @@ def test_streaming_loop_ignores_resent_sentence() -> None:
     assert last is not None and last["text"] == "列出任务"
 
 
-def test_streaming_loop_reopens_asr_session_after_wake() -> None:
-    """防自听：唤醒后丢弃积压音频，但**不**重建识别会话。
+class _AccumulatingSession(_FakeSession):
+    """复刻真机 ``current_text()`` 语义：同一个会话里只累加、不清空。"""
 
-    重建会话实测要 ~3 秒，那段死时间会把用户紧跟着说的前半句挤掉。
+    def __init__(self, script: list[str]) -> None:
+        super().__init__(script)
+        self.text = ""
+
+    async def push_audio_chunk(self, chunk: bytes):
+        partial = await super().push_audio_chunk(chunk)
+        if partial:
+            self.text = f"{self.text}{partial}"
+        return partial
+
+    def current_text(self) -> str:
+        return self.text
+
+
+def test_streaming_loop_can_wake_twice_in_one_asr_session() -> None:
+    """同一 ASR 会话必须能连续唤醒多次。
+
+    真机实测：流式 ASR 的全文只累加不清空，旧文本永远以唤醒词开头。若
+    ``woken_prefix`` 只在「全文不再以它开头」时才清零，就等于「一个会话只能
+    唤醒一次」——第二句唤醒词之后整份日志只剩心跳。
+    """
+    import asyncio
+
+    session = _AccumulatingSession(
+        [
+            "你好沃博",
+            "你好沃博特列出任务",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "你好沃博特。列出任务列表",
+            "",
+            "",
+            "",
+            "",
+            "",
+        ]
+    )
+    spoken: list[str] = []
+    controller = WakeController(redis_client=_FakeRedis())
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
+        controller=controller,
+        speak=spoken.append,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    audio: queue.Queue = queue.Queue()
+    _feed(audio, count=60)
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.8)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    assert [e["type"] for e in daemon.events] == [
+        "wake",
+        "reply",
+        "utterance",
+        "wake",
+        "reply",
+        "utterance",
+    ]
+    assert spoken == ["我在，请说", "我在，请说"]
+
+
+class _FullTextSession(_FakeSession):
+    """按脚本直接给「全文」，``None`` 表示保持上一轮全文不变。
+
+    专门用来复刻上游重新定稿：新全文不再以旧前缀逐字开头。
+    """
+
+    def __init__(self, script: list[str | None]) -> None:
+        super().__init__([])  # type: ignore[arg-type]
+        self.script: list[str | None] = script
+        self.text = ""
+
+    async def push_audio_chunk(self, _chunk: bytes):
+        value = self.script.pop(0) if self.script else None
+        if value is not None:
+            self.text = value
+        return value
+
+    def current_text(self) -> str:
+        return self.text
+
+
+def test_streaming_loop_does_not_replay_consumed_text_after_rewrite() -> None:
+    """收口后上游改写前缀 → 锚点失效，不能把已消费的文本再当成新指令。
+
+    真机实测：一次成功建单后，ASR 把全文重新定稿（前缀不再逐字相同），旧实现
+    把锚点清空 → 增量退回整段全文 → 3 秒内又建了一条 115 字的垃圾任务。
+    """
+    import asyncio
+
+    session = _FullTextSession(
+        [
+            "你好沃博",
+            "你好沃博特列出任务",
+            None,
+            None,
+            None,
+            None,
+            "你好，沃博特。列出任务列表，沃博特。",
+            None,
+            None,
+            None,
+            None,
+        ]
+    )
+    controller = WakeController(redis_client=_FakeRedis())
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
+        controller=controller,
+        speak=lambda _text: None,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    audio: queue.Queue = queue.Queue()
+    _feed(audio, count=60)
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.7)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    assert [e["type"] for e in daemon.events] == ["wake", "reply", "utterance"]
+    last = asyncio.run(controller.last_utterance())
+    assert last is not None and last["text"] == "列出任务"
+
+
+def test_streaming_loop_wakes_again_when_new_sentence_is_unrelated() -> None:
+    """收口后全文换成「无关的新一句」→ 锚点必须清零放行，不能把新句子吞掉。
+
+    与上一条互补：同一段话被重新定稿（整段仍在）才算已消费；完全换了一句
+    （如 ``你好沃博特打开浏览器`` 相对 ``你好沃博特列出任务``）必须再次唤醒。
+    两条合起来约束 ``anchor`` 的失效处理，防止「不重放」的修法把连续唤醒改坏。
+    """
+    import asyncio
+
+    session = _FullTextSession(
+        ["你好沃博特列出任务"] + [None] * 18 + ["你好沃博特打开浏览器"] + [None] * 40
+    )
+    controller = WakeController(redis_client=_FakeRedis())
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
+        controller=controller,
+        speak=lambda _text: None,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    audio: queue.Queue = queue.Queue()
+    _feed(audio, count=60)
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.7)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    assert [e["type"] for e in daemon.events] == [
+        "wake",
+        "reply",
+        "utterance",
+        "wake",
+        "reply",
+        "utterance",
+    ]
+    last = asyncio.run(controller.last_utterance())
+    assert last is not None and last["text"] == "打开浏览器"
+
+
+def test_streaming_loop_reopens_asr_session_after_wake() -> None:
+    """唤醒后**不**重建识别会话，只在退出时关一次。
+
+    重建会话实测要 ~3 秒，那段死时间会把用户紧跟着说的前半句挤掉；而唤醒后
+    的音频一帧都不能丢，所以也没有「清空积压」这个动作了。
     """
     import asyncio
 
@@ -277,6 +582,115 @@ def test_streaming_loop_reopens_asr_session_after_wake() -> None:
     assert session.closed is True
 
 
+class _ShrinkingSession(_FakeSession):
+    """模拟上游定稿回缩：``current_text()`` 跟着最近一次 partial 走。
+
+    实测原文：``'你好，沃伯特列出任'`` → 定稿 ``'你好，沃伯特。'``，指令尾部整段消失。
+    """
+
+    def __init__(self, script: list[str]) -> None:
+        super().__init__(script)
+        self.text = ""
+
+    async def push_audio_chunk(self, chunk: bytes):
+        partial = await super().push_audio_chunk(chunk)
+        if partial is not None:
+            self.text = partial
+        return partial
+
+    def current_text(self) -> str:
+        return self.text
+
+
+def test_streaming_loop_keeps_command_when_final_text_shrinks() -> None:
+    """定稿改写变短时不能让已说出的指令消失（真机丢指令的根因）。"""
+    import asyncio
+
+    session = _ShrinkingSession(["你好，沃伯特", "你好，沃伯特列出任", "你好，沃伯特。"])
+    controller = WakeController(redis_client=_FakeRedis())
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
+        controller=controller,
+        speak=lambda _text: None,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    audio: queue.Queue = queue.Queue()
+    _feed(audio)
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.5)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    assert [e["type"] for e in daemon.events] == ["wake", "reply", "utterance"]
+    last = asyncio.run(controller.last_utterance())
+    assert last is not None and "列出" in last["text"]
+
+
+def test_wake_does_not_drop_audio_while_acknowledging() -> None:
+    """播报应答期间麦克风一帧都不能丢。
+
+    真机实测：同步播报 4 秒 + 主动清空积压，用户跟着唤醒词说的「列出任务列表」
+    到了 ASR 只剩「表」。现在应答走后台线程，主循环照常消费。
+    """
+    import asyncio
+    import time
+
+    fed: list[int] = []
+    backlog_at_speak: list[int] = []
+    audio: queue.Queue = queue.Queue()
+
+    class _CountingSession(_FakeSession):
+        async def push_audio_chunk(self, chunk: bytes):
+            fed.append(1)
+            return await super().push_audio_chunk(chunk)
+
+    def _speak(_text: str) -> None:
+        # 播报占住主循环的这 50ms 里，积压只能留在队列里等着被消费——不能清空，
+        # 清空就会把用户紧跟唤醒词说的话一起丢掉（真机只剩「表」）。
+        backlog_at_speak.append(audio.qsize())
+        time.sleep(0.05)
+
+    session = _CountingSession(["你好沃博特"])
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
+        controller=WakeController(redis_client=_FakeRedis()),
+        speak=_speak,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    for _ in range(60):
+        audio.put(b"\x00\x00")
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.4)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    # 播报那一刻确实还有积压（不是被清空了），而事后这 60 块全部进了 ASR
+    assert backlog_at_speak and backlog_at_speak[0] > 0
+    assert len(fed) == 60
+
+
 def test_streaming_loop_keeps_command_spoken_after_wake_word() -> None:
     """唤醒词和指令在同一句里：指令不能被剪掉，也不能被截断。"""
     import asyncio
@@ -284,7 +698,12 @@ def test_streaming_loop_keeps_command_spoken_after_wake_word() -> None:
     session = _FakeSession(["你好，沃博特列出", "你好，沃博特列出任务列表", ""])
     controller = WakeController(redis_client=_FakeRedis())
     daemon = WakeDaemon(
-        config=WakeConfig(cooldown_s=0.0, utterance_silence_s=0.05, utterance_max_s=0.5),
+        config=WakeConfig(
+            cooldown_s=0.0,
+            utterance_silence_s=0.05,
+            utterance_max_s=0.5,
+            ack_delay_s=0.0,
+        ),
         controller=controller,
         speak=lambda _text: None,
         audio_source=queue.Queue,
@@ -304,3 +723,91 @@ def test_streaming_loop_keeps_command_spoken_after_wake_word() -> None:
     assert [e["type"] for e in daemon.events] == ["wake", "reply", "utterance"]
     last = asyncio.run(controller.last_utterance())
     assert last is not None and last["text"] == "列出任务列表"
+
+
+def test_strip_reply_echo_removes_heard_reply() -> None:
+    """应答被麦克风收回、再被 ASR 转写出来时，必须从指令里剪掉。"""
+    assert strip_reply_echo("我在请说列出任务列表", "我在，请说") == "列出任务列表"
+    # 「请说」被听成「行」时相似度掉到 0.57：宁可只剪掉「我在」，也不误剪指令
+    assert strip_reply_echo("我在行列出任务列表", "我在，请说") == "行列出任务列表"
+
+
+def test_strip_reply_echo_keeps_plain_command() -> None:
+    """宁可多留几个字，也不能把用户真正的指令误剪掉。"""
+    assert strip_reply_echo("列出任务列表", "我在，请说") == "列出任务列表"
+    assert strip_reply_echo("", "我在，请说") == ""
+    assert strip_reply_echo("列出任务列表", "") == "列出任务列表"
+
+
+def test_streaming_loop_skips_ack_when_user_keeps_talking(caplog) -> None:
+    """用户说完唤醒词接着说指令时**不播报**——否则应答回声会盖住指令。"""
+    import asyncio
+    import logging
+
+    caplog.set_level(logging.INFO, logger="app.services.wake")
+    session = _FakeSession(["你好沃博特", "你好沃博特列出任务列表"])
+    spoken: list[str] = []
+    controller = WakeController(redis_client=_FakeRedis())
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.3,
+            utterance_max_s=1.0,
+            ack_delay_s=0.2,
+        ),
+        controller=controller,
+        speak=spoken.append,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    audio: queue.Queue = queue.Queue()
+    _feed(audio, count=120, interval=0.01)
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.8)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    assert spoken == []
+    assert [e["type"] for e in daemon.events] == ["wake", "utterance"]
+    assert "跳过应答播报" in caplog.text
+    last = asyncio.run(controller.last_utterance())
+    assert last is not None and last["text"] == "列出任务列表"
+
+
+def test_streaming_loop_speaks_ack_after_pause() -> None:
+    """用户停在唤醒词后（正常交互）→ 延时到点必须播报应答。"""
+    import asyncio
+
+    session = _FakeSession(["你好沃博特"])
+    spoken: list[str] = []
+    daemon = WakeDaemon(
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.1,
+            utterance_max_s=1.0,
+            ack_delay_s=0.2,
+        ),
+        controller=WakeController(redis_client=_FakeRedis()),
+        speak=spoken.append,
+        audio_source=queue.Queue,
+        asr_session_factory=lambda: session,
+    )
+    audio: queue.Queue = queue.Queue()
+    _feed(audio, count=120, interval=0.01)
+
+    async def _run() -> None:
+        task = asyncio.create_task(daemon._listen_streaming(audio))
+        await asyncio.sleep(0.6)
+        daemon._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(_run())
+
+    assert spoken == ["我在，请说"]
+    assert [e["type"] for e in daemon.events] == ["wake", "reply"]
