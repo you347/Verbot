@@ -228,7 +228,13 @@ def test_fallback_not_configured_sends_nothing(monkeypatch: pytest.MonkeyPatch) 
 
     session = _FakeSession(["你好沃博特", "列一下文件"])
     daemon = WakeDaemon(
-        config=WakeConfig(cooldown_s=0.0, utterance_silence_s=0.2, utterance_max_s=1.0),
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.2,
+            utterance_max_s=1.0,
+            ack_delay_s=0.0,
+        ),
         controller=WakeController(redis_client=_FakeRedis()),
         speak=lambda _text: None,
         audio_source=queue.Queue,
@@ -267,7 +273,13 @@ def test_fallback_request_failure_does_not_stop_listening(monkeypatch: pytest.Mo
     session = _FakeSession(["你好霍博特", "第一句", "你好沃博特", "第二句"])
     controller = WakeController(redis_client=_FakeRedis())
     daemon = WakeDaemon(
-        config=WakeConfig(cooldown_s=0.0, utterance_silence_s=0.2, utterance_max_s=1.0),
+        config=WakeConfig(
+            cooldown_s=0.0,
+            confirm_hits=1,
+            utterance_silence_s=0.2,
+            utterance_max_s=1.0,
+            ack_delay_s=0.0,
+        ),
         controller=controller,
         speak=lambda _text: None,
         audio_source=queue.Queue,
@@ -285,8 +297,10 @@ def test_fallback_request_failure_does_not_stop_listening(monkeypatch: pytest.Mo
     assert all(e["ok"] is False for e in daemon.events if e["type"] == "fallback")
 
     assert len(attempts) == 2
-    assert attempts[0]["path"] == "/api/v1/callback/wake"
-    assert attempts[0]["json"]["text"] == "第一句"
+    assert attempts[0]["path"] == "/api/v1/internal/wake/execute"
+    assert attempts[0]["json"]["input_text"] == "第一句"
+    assert "text" not in attempts[0]["json"]
+    assert "at" not in attempts[0]["json"]
     assert attempts[0]["json"]["user_id"] == 1
     assert attempts[0]["json"]["agent_id"] == 2
     assert attempts[0]["json"]["workspace_path"] == "C:/demo"
