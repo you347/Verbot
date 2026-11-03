@@ -120,6 +120,16 @@ def _reset_state():
     _HTTP.clear()
 
 
+@pytest.fixture(autouse=True)
+def _force_bailian_provider(monkeypatch: pytest.MonkeyPatch):
+    """本文件只覆盖百炼链路。
+
+    本地 ``ai-python/.env`` 可能把 ``TTS_PROVIDER`` 设成 ``breeze``，若不固定，
+    这些用例会误入本地通道并因假件缺少 ``post`` 而假红。
+    """
+    monkeypatch.setattr(settings, "tts_provider", "bailian")
+
+
 @pytest.fixture
 def fake_synth(monkeypatch: pytest.MonkeyPatch):
     import dashscope.audio.http_tts as tts_sdk

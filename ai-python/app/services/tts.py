@@ -46,6 +46,17 @@ logger = logging.getLogger(__name__)
 
 def tts_config_snapshot() -> dict[str, Any]:
     """导出 TTS 相关配置快照（不含任何密钥），用于日志与自检。"""
+    if (settings.tts_provider or "").strip().lower() == "breeze":
+        return {
+            "provider": "breeze",
+            "model": "breeze-tts-2",
+            "voice": settings.breeze_tts_voice_id,
+            "audio_format": settings.breeze_tts_format,
+            "sample_rate": 24000,
+            "has_instruction": bool(
+                settings.breeze_tts_instruction and settings.breeze_tts_instruction.strip()
+            ),
+        }
     return {
         "provider": settings.tts_provider,
         "model": settings.bailian_tts_model,
@@ -102,11 +113,12 @@ async def synthesize(payload: VoiceTtsRequest) -> VoiceTtsResponse:
         ApiError: 待合成文本为空（400）；provider 未知（500）；
             dashscope SDK 未安装（503）或合成失败（502）。
     """
+    snapshot = tts_config_snapshot()
     logger.info(
         "TTS 请求：provider=%s model=%s voice=%s text_length=%d",
-        settings.tts_provider,
-        settings.bailian_tts_model,
-        settings.bailian_tts_voice,
+        snapshot["provider"],
+        snapshot["model"],
+        snapshot["voice"],
         len(payload.text or ""),
     )
 

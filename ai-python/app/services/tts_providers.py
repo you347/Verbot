@@ -14,7 +14,7 @@ TTS provider 抽象（P3 / T36）：把「文本 → 音频字节」的通道从
 
 边界
 ----
-- 仅 ``bailian`` 有真实实现（原 ``tts.py`` 逻辑原样搬运，行为零变化）；
+- 仅 ``bailian``（云端）与 ``breeze``（本地 Breeze-TTS-2.cpp）有真实实现；
 - ``edge`` 分支已废弃（ADR D19）：代码事实一直是走百炼，本模块按事实映射到百炼，
   **不新增假的 edge 实现**；
 - 未知 provider 抛可读 ``ApiError``，**不静默回退**；
@@ -42,6 +42,19 @@ TTS_CALL_TIMEOUT_SECONDS = 60.0
 #: 下载合成音频（OSS 链接）的建连 / 读取超时（秒）。
 TTS_DOWNLOAD_CONNECT_TIMEOUT = 5.0
 TTS_DOWNLOAD_READ_TIMEOUT = 30.0
+
+#: Breeze 建连超时（秒）；读超时走 ``BREEZE_TTS_TIMEOUT_SECONDS``。
+BREEZE_TTS_CONNECT_TIMEOUT = 5.0
+
+#: Breeze 响应 Content-Type → 契约内音频格式。
+_BREEZE_CONTENT_TYPE_FORMAT = {
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/pcm": "pcm",
+}
 
 
 @dataclass
@@ -259,25 +272,153 @@ class BailianTtsProvider:
         )
 
 
+def _breeze_error_detail(response: Any) -> str:
+    """提取 Breeze 错误体里的可读原因（OpenAI 错误形状或纯文本）。"""
+    try:
+        data = response.json()
+    except Exception:  # noqa: BLE001
+        return (getattr(response, "text", "") or "").strip()[:300]
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        return str(error.get("message") or error)[:300]
+    if isinstance(error, str):
+        return error[:300]
+    return (getattr(response, "text", "") or "").strip()[:300]
+
+
+class BreezeTtsProvider:
+    """本地 Breeze-TTS-2.cpp：OpenAI 兼容 JSON 路径，服务端直接回 MP3。
+
+    - 请求：``POST {BREEZE_TTS_BASE_URL}/v1/audio/speech``，字段为
+      ``input / voice / instructions / response_format / seed / cfg_scale / split_chars``；
+    - 响应：``audio/mpeg``（48 kHz/80 kbps）或 WAV 回退（构建未启用 MP3 时）；
+    - 服务端单请求串行，忙返回 ``409``，这里转成可读 ``TtsUpstreamError``，**不重试、不降级**；
+    - 长文本由服务端按 ``split_chars`` 按句切段，客户端不再二次切分。
+    """
+
+    name = "breeze"
+
+    @property
+    def audio_format(self) -> str:
+        return settings.breeze_tts_format
+
+    @property
+    def sample_rate(self) -> int:
+        return 24000
+
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        instruction: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> TtsResult:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ApiError(ErrorCode.PARAM_INVALID, "待合成文本不能为空", http_status=400)
+
+        effective_instruction = (
+            instruction or settings.breeze_tts_instruction or ""
+        ).strip()
+        payload: dict[str, Any] = {
+            "model": "tts-1",
+            "input": clean_text,
+            "voice": settings.breeze_tts_voice_id,
+            "response_format": settings.breeze_tts_format,
+            "seed": settings.breeze_tts_seed,
+            "cfg_scale": settings.breeze_tts_cfg_scale,
+            "split_chars": settings.breeze_tts_split_chars,
+        }
+        if effective_instruction:
+            payload["instructions"] = effective_instruction
+
+        url = f"{settings.breeze_tts_base_url}/v1/audio/speech"
+        headers = {"Content-Type": "application/json"}
+        api_key = settings.breeze_tts_api_key.get_secret_value()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        timeout = httpx.Timeout(
+            settings.breeze_tts_timeout_seconds, connect=BREEZE_TTS_CONNECT_TIMEOUT
+        )
+        started = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, json=payload, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise TtsUpstreamError("Breeze TTS 调用超时") from exc
+        except httpx.HTTPError as exc:
+            raise TtsUpstreamError(f"Breeze TTS 连接失败：{exc}") from exc
+
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status == 409:
+            raise TtsUpstreamError("Breeze TTS 正忙（单请求串行），请稍后重试")
+        if status == 404:
+            raise TtsUpstreamError(
+                f"Breeze 音色不存在：{settings.breeze_tts_voice_id}"
+                "（请先 POST /v1/voices 克隆，或检查 BREEZE_TTS_VOICE_ID）"
+            )
+        if status != 200:
+            raise TtsUpstreamError(
+                f"Breeze TTS 上游返回异常（status={status}）：{_breeze_error_detail(response)}"
+            )
+
+        audio = response.content or b""
+        if not audio:
+            raise TtsUpstreamError("Breeze TTS 返回空音频")
+
+        content_type = (
+            str(response.headers.get("content-type") or "").split(";")[0].strip().lower()
+        )
+        audio_format = _BREEZE_CONTENT_TYPE_FORMAT.get(content_type, settings.breeze_tts_format)
+        try:
+            sample_rate = int(response.headers.get("x-sample-rate") or 24000)
+        except (TypeError, ValueError):
+            sample_rate = 24000
+
+        elapsed = time.monotonic() - started
+        logger.info(
+            "TTS 合成完成：provider=breeze voice=%s format=%s sample_rate=%s "
+            "audio_bytes=%d text_length=%d elapsed=%.2fs",
+            settings.breeze_tts_voice_id,
+            audio_format,
+            sample_rate,
+            len(audio),
+            len(clean_text),
+            elapsed,
+        )
+        return TtsResult(
+            audio=audio,
+            audio_format=audio_format,
+            sample_rate=sample_rate,
+            session_id=session_id,
+        )
+
+
 def get_tts_provider(provider_name: Optional[str] = None) -> TtsProvider:
     """按配置选择 TTS provider。
 
     - ``bailian``：百炼实现；
+    - ``breeze``：本地 Breeze-TTS-2.cpp（OpenAI 兼容 JSON + 原生 MP3）；
     - ``edge``：ADR D19 已废弃，代码事实一直是走百炼，故按事实映射（不新增假实现）；
     - 其它值：抛可读 ``ApiError``（配置错误不静默回退）。
     """
     name = (provider_name or settings.tts_provider or "").strip().lower()
     if name in ("bailian", "edge"):
         return BailianTtsProvider()
+    if name == "breeze":
+        return BreezeTtsProvider()
     raise ApiError(
         ErrorCode.INTERNAL_ERROR,
-        f"不支持的 TTS provider：{name or '(空)'}（仅支持 bailian / edge）",
+        f"不支持的 TTS provider：{name or '(空)'}（仅支持 bailian / edge / breeze）",
         http_status=500,
     )
 
 
 __all__ = [
     "BailianTtsProvider",
+    "BreezeTtsProvider",
+    "BREEZE_TTS_CONNECT_TIMEOUT",
     "TTS_CALL_TIMEOUT_SECONDS",
     "TTS_DOWNLOAD_CONNECT_TIMEOUT",
     "TTS_DOWNLOAD_READ_TIMEOUT",
