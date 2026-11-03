@@ -10,8 +10,9 @@
  * 主要责任：
  *   1. push-to-talk 按住说话：MediaRecorder 录音 → 重采样 16kHz 单声道 → WAV → base64 → ASR；
  *   2. Web Audio API AnalyserNode 实时驱动 24 根条形频谱（灵动效果）；
- *   3. 通过受保护的 src/ws/client.ts 订阅 agent_status / task_progress / notification / tts_request，
- *      展示 Agent 五态、任务进度与最近通知；tts_request 触发 TTS 合成并播放；
+ *   3. 通过受保护的 src/ws/client.ts 订阅 agent_status / task_progress / notification，
+ *      展示 Agent 五态、任务进度与最近通知；
+ *      tts_request 由 AppLayout 全局单点订阅（stores/tts.ts 播放），本页不再订阅，避免双播；
  *   4. 播报开关与音量与个人中心设置（user_settings）同源；
  *   5. 「电脑监听 / 机器监听」模式切换（机器监听 P5 启用，当前置灰禁用）。
  * 说明：
@@ -21,26 +22,24 @@
  *   全部失败路径给出可见提示，不伪造识别 / 播报结果（P1落地设计 §3.3/§3.4）。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import {
   wsClient,
   type WsConnectionState,
-  type TtsRequestEventData,
   type AgentStatusEventData,
   type TaskProgressEventData,
   type NotificationEventData
 } from '@/ws/client'
 import { getAgent, type AgentStatus } from '@/api/agent'
-import { useAuthStore } from '@/stores/auth'
 import { useAgentStore } from '@/stores/agent'
+import { useTtsStore } from '@/stores/tts'
 import { createTask, executeTask } from '@/api/task'
-import { fetchWakeUtterance, recognizeSpeech, synthesizeSpeech, type WakeUtterance } from '@/api/voice'
+import { fetchWakeUtterance, recognizeSpeech, type WakeUtterance } from '@/api/voice'
 import { getToken } from '@/api/request'
 import { create_pcm_streamer, type PcmStreamer } from '@/utils/audio'
 import StatusDot from '@/components/StatusDot.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import VoiceAvatar from '@/components/VoiceAvatar.vue'
-
-const auth = useAuthStore()
 
 /* ------------------------------- 采集参数（P1落地设计 §3.2 / D26） ------------------------------- */
 
@@ -94,13 +93,14 @@ const submit_workspace = ref('')
 const submitting_task = ref(false)
 /** 最近一次成功创建的任务 id（成功后给出跳转入口） */
 const last_created_task_id = ref<number | null>(null)
-/** 播报开关与音量（与个人中心设置同源） */
-const tts_enabled = ref(true)
-const tts_volume = ref(60)
-/** 最近一次收到的播报请求 */
-const last_tts = ref<TtsRequestEventData | null>(null)
-/** TTS 播报中 */
-const tts_playing = ref(false)
+/** 播报开关 / 音量 / 播放中 / 最近一次请求：统一由全局 store 持有（离开本页仍可播报） */
+const tts_store = useTtsStore()
+const {
+  enabled: tts_enabled,
+  volume: tts_volume,
+  playing: tts_playing,
+  last_request: last_tts
+} = storeToRefs(tts_store)
 /** WebSocket 连接状态（用于标题旁指示灯） */
 const ws_state = ref<WsConnectionState>('idle')
 /** 24 根条形的实时高度（px） */
@@ -152,7 +152,6 @@ let recorded_chunks: Blob[] = []
 /** P2 流式语音：WebSocket 句柄与 PCM 采集句柄（非响应式） */
 let stream_ws: WebSocket | null = null
 let pcm_streamer: PcmStreamer | null = null
-const audio_player = ref<HTMLAudioElement | null>(null)
 
 /* ------------------------------- 工具函数 ------------------------------- */
 
@@ -679,34 +678,8 @@ function typewriter_text(text: string) {
   tick()
 }
 
-/** 合成并播放一段文本：Agent 主动播报与手动「朗读这段」共用同一条链路 */
-async function speak(text: string, session_id?: string | null): Promise<void> {
-  tts_playing.value = true
-  try {
-    const response = await synthesizeSpeech({
-      text,
-      session_id: session_id ?? null,
-    })
-    await play_audio(response.audio_base64, response.audio_format)
-  } catch (err) {
-    // TTS 失败必须可见（§8：不使用静音/占位冒充真实 TTS）
-    const { code, message } = read_api_error(err)
-    if (code === 401 || code === 40101) {
-      ElMessage.error('登录已失效，请重新登录后再使用语音播报')
-    } else {
-      ElMessage.error('语音播报失败：' + (message || 'TTS 服务暂不可用'))
-    }
-    flash_avatar_error()
-  } finally {
-    tts_playing.value = false
-  }
-}
-
-async function handle_tts_request(data: TtsRequestEventData) {
-  last_tts.value = data
-  if (!tts_enabled.value) return
-  await speak(data.text, data.session_id)
-}
+/* 播报链路已下沉到 stores/tts.ts：Agent 主动播报由 AppLayout 单点订阅，
+   本页只负责「朗读这段」，与全局播报共用同一条合成/播放实现。 */
 
 /** 手动朗读框里的文本：不依赖 tts_request，可用来先听一遍再提交 */
 async function speak_current_text(): Promise<void> {
@@ -715,7 +688,9 @@ async function speak_current_text(): Promise<void> {
     ElMessage.warning('没有可朗读的文本')
     return
   }
-  await speak(text)
+  const ok = await tts_store.speak(text)
+  // 失败提示由 store 统一弹出（不静默），这里只让形象进入异常表情
+  if (!ok) flash_avatar_error()
 }
 
 /* ------------------------- 提交执行（语音 → 任务） ------------------------- */
@@ -773,36 +748,14 @@ async function submit_task(): Promise<void> {
   }
 }
 
-function play_audio(base64: string, fmt: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (!audio_player.value) {
-      reject(new Error('audio player not ready'))
-      return
-    }
-    const mime =
-      fmt === 'mp3' ? 'audio/mp3'
-      : fmt === 'wav' ? 'audio/wav'
-      : fmt === 'opus' ? 'audio/ogg'
-      : 'audio/wav'
-    audio_player.value.src = `data:${mime};base64,${base64}`
-    audio_player.value.volume = tts_volume.value / 100
-    audio_player.value.onended = () => resolve()
-    audio_player.value.onerror = () => reject(new Error('audio play failed'))
-    audio_player.value.play().catch(reject)
-  })
-}
-
 function handle_tts_toggle(value: string | number | boolean) {
-  const enabled = Boolean(value)
-  tts_enabled.value = enabled
-  auth.updateSettings({ tts_enabled: enabled }).catch(() => undefined)
+  // 开关与音量都写进全局 store：立即生效、立即回写 user_settings
+  tts_store.set_enabled(Boolean(value))
 }
 
 function handle_tts_volume_change(value: number | number[]) {
   const v = Array.isArray(value) ? (value[0] ?? 60) : value
-  tts_volume.value = v
-  if (audio_player.value) audio_player.value.volume = v / 100
-  auth.updateSettings({ tts_volume: v }).catch(() => undefined)
+  tts_store.set_volume(v)
 }
 
 function handle_mode_change(value: string | number | boolean | undefined) {
@@ -1084,15 +1037,14 @@ function on_visibility_change(): void {
 /* ------------------------------- 生命周期 ------------------------------- */
 
 onMounted(async () => {
-  wsClient.on<TtsRequestEventData>('tts_request', handle_tts_request)
+  // tts_request 的订阅在 AppLayout（全局唯一），本页不再订阅，避免双播
   wsClient.on<AgentStatusEventData>('agent_status', handle_agent_status)
   wsClient.on<TaskProgressEventData>('task_progress', handle_task_progress)
   wsClient.on<NotificationEventData>('notification', handle_notification)
   wsClient.onStateChange(on_ws_state_change)
   ws_state.value = wsClient.currentState
-  await auth.fetchSettings().catch(() => undefined)
-  tts_enabled.value = auth.settings?.tts_enabled ?? true
-  tts_volume.value = auth.settings?.tts_volume ?? 60
+  // 播报开关/音量以 user_settings 为准（store 幂等初始化）
+  await tts_store.init()
   // 提交执行需要 Agent 列表：默认选中第一个，省得每次手动挑
   await agent_store.fetchAgents().catch(() => undefined)
   const first_agent = agent_store.agents[0]
@@ -1110,7 +1062,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', on_visibility_change)
   stop_wake_poll()
-  wsClient.off<TtsRequestEventData>('tts_request', handle_tts_request)
   wsClient.off<AgentStatusEventData>('agent_status', handle_agent_status)
   wsClient.off<TaskProgressEventData>('task_progress', handle_task_progress)
   wsClient.off<NotificationEventData>('notification', handle_notification)
@@ -1272,7 +1223,7 @@ onBeforeUnmount(() => {
             :min="0"
             :max="100"
             class="voice__slider"
-            @change="handle_tts_volume_change"
+            @update:model-value="handle_tts_volume_change"
           />
         </div>
 
@@ -1357,9 +1308,6 @@ onBeforeUnmount(() => {
         <p v-else class="voice__hint">尚未收到 notification 事件。</p>
       </div>
     </section>
-
-    <!-- 隐藏的音频播放器，TTS 播报时由 play_audio 注入 src -->
-    <audio ref="audio_player" preload="auto" />
   </div>
 </template>
 
