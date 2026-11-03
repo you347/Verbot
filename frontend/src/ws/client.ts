@@ -126,12 +126,14 @@ export interface PlanReviewEventData {
 
 /**
  * events.md 5.6 tts_request。
- * 注意：events.md 明确该 payload 为「最小占位，非源文档原文」，字段以文件为准，冻结前需与 Python 确认。
+ * P4.5/T44-R1 起增加可选 scene；旧后端不传时前端退化为只看总开关。
  */
 export interface TtsRequestEventData {
   agent_id: number
   text: string
   session_id: string
+  /** 播报场景；缺省表示旧事件，不按 tts_scenes 过滤 */
+  scene?: 'error' | 'waiting_input' | 'done' | 'status_change'
 }
 
 /** 连接状态（供 UI 显示实时通道在线/离线） */
