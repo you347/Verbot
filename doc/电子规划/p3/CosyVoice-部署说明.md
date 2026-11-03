@@ -65,7 +65,7 @@ Windows 注意：
 
 | 项 | 建议值 | 说明 |
 | --- | --- | --- |
-| 服务端口 | **8090** | 避开已占用：8000（FastAPI）、8082（Java）、5175（Vue）、3307（MySQL）、6380（Redis）、8002（RedisInsight）、8080 / 8001 / 5173 |
+| 服务端口 | **8093** | 避开已占用：8000（FastAPI）、8082（Java）、5175（Vue）、3307（MySQL）、6380（Redis）、8002（RedisInsight）、8080 / 8001 / 5173；**8090 归本地 LLM、8092 归本地 ASR（P4 端口表）** |
 | WebUI 端口（可选） | 8091 | 仅在调试时临时打开，用完关闭 |
 | 监听地址 | `127.0.0.1` | 只给本机主服务调用，不对外暴露 |
 
@@ -90,9 +90,9 @@ Windows 注意：
 conda run -n cosyvoice python D:\services\CosyVoice\webui.py `
   --port 8091 --model_dir D:\models\CosyVoice2-0.5B
 
-# 2) FastAPI / gRPC 服务（长期形态，8090）
+# 2) FastAPI / gRPC 服务（长期形态，8093）
 #    官方 runtime 示例在 D:\services\CosyVoice\runtime\python\
-#    启动后只监听 127.0.0.1:8090
+#    启动后只监听 127.0.0.1:8093
 ```
 
 健康检查约定（未来实现时遵守）：
@@ -104,14 +104,14 @@ conda run -n cosyvoice python D:\services\CosyVoice\webui.py `
 
 P3 已把通道抽象为 `TtsProvider`（`synthesize` / `audio_format` / `sample_rate`）。未来接入只需：
 
-1. 新增 `CosyVoiceTtsProvider`（放在独立模块，**不 import torch/cosyvoice**，只 `httpx` 调 `127.0.0.1:8090`）；
+1. 新增 `CosyVoiceTtsProvider`（放在独立模块，**不 import torch/cosyvoice**，只 `httpx` 调 `127.0.0.1:8093`）；
 2. 在 `get_tts_provider()` 里增加一个分支与 `tts_provider` 配置枚举值；
 3. `services/tts.synthesize()` 与 `routers/voice.py` **零改动**；
 4. 契约不改：仍返回整段 `audio_base64`；若要做流式，另开 P4 契约（`StreamingTtsSession` 目前是 P2 占位）。
 
 接入前必须满足：
 
-- [ ] 8090 未监听时主服务回退百炼，且日志可区分（不静默）
+- [ ] 8093 未监听时主服务回退百炼，且日志可区分（不静默）
 - [ ] 本地通道失败 → `TtsUpstreamError`（code 50001 / HTTP 502），不返回空音频
 - [ ] 主环境 `pytest tests/test_tts_provider.py` 仍全绿（无 torch 导入）
 - [ ] 单条 ≤ 20 字真机合成，`audio_format=wav`、`sample_rate=24000` 与配置一致
