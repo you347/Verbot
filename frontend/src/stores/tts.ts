@@ -1,7 +1,7 @@
 /**
  * 本文件用途：TTS 播报的全局状态与唯一播放器（P4-D / T44 播报下沉）。
  * 依据契约：
- *   - contracts/ws/events.md §5.6 —— tts_request 字段 agent_id / text / session_id
+ *   - contracts/ws/events.md §5.6 —— tts_request 字段 agent_id / text / session_id / scene
  *   - contracts/openapi/python-voice.yaml —— POST /api/v1/voice/tts（合成入口，前端直连 Python）
  *   - database/schema.sql / java-api.yaml —— user_settings.tts_enabled / tts_volume
  * 主要责任：
@@ -49,6 +49,11 @@ function audio_mime(fmt: string): string {
 /** 音量回写去抖窗口（毫秒）：连续拖动/连按只发最后一条 PUT */
 const VOLUME_WRITE_DEBOUNCE_MS = 150
 
+/** onended 未触发时的兜底上限；正常播放会在 loadedmetadata 后按 duration+余量收口 */
+const PLAYBACK_FALLBACK_MAX_MS = 5 * 60 * 1000
+/** 播放结束兜底余量：避免 ended 与计时器同帧竞争 */
+const PLAYBACK_END_MARGIN_MS = 400
+
 export const useTtsStore = defineStore('tts', () => {
   const auth = useAuthStore()
 
@@ -75,6 +80,9 @@ export const useTtsStore = defineStore('tts', () => {
   let pending_volume_writes = 0
   /** 音量回写去抖句柄 */
   let volume_timer: ReturnType<typeof setTimeout> | null = null
+  /** 当前播放 Promise 的兜底收口（onended 未回调时也必须 settle） */
+  let playback_timer: ReturnType<typeof setTimeout> | null = null
+  let settle_playback: (() => void) | null = null
 
   /* --------------------------------- getters -------------------------------- */
   /** 播放器音量（0-1） */
@@ -106,9 +114,20 @@ export const useTtsStore = defineStore('tts', () => {
   /** 停止播放（保留开关与音量，不清最近请求） */
   function stop(): void {
     request_seq++
+    if (playback_timer !== null) {
+      clearTimeout(playback_timer)
+      playback_timer = null
+    }
+    // 旧播放 Promise 必须 settle，否则 speak() 的 await 会永久挂起
+    if (settle_playback) {
+      const settle = settle_playback
+      settle_playback = null
+      settle()
+    }
     if (audio_player) {
       audio_player.onended = null
       audio_player.onerror = null
+      audio_player.onloadedmetadata = null
       audio_player.pause()
       audio_player.removeAttribute('src')
       audio_player.load()
@@ -166,24 +185,76 @@ export const useTtsStore = defineStore('tts', () => {
   /**
    * 播放一段已合成的音频。
    * 调用前调用方已 `stop()`（打断上一条），这里只负责注入 src 与音量。
+   *
+   * onended 是正常收口；但复用同一个 Audio 元素时，部分 WebView/浏览器会在
+   * `removeAttribute('src') + load()` 后漏掉 ended。因此加两层兜底：
+   * 1) loadedmetadata 后按 duration + 余量定时收口；
+   * 2) metadata 不可用时用 5 分钟上限兜底。
+   * stop() 也会主动 settle 当前 Promise，保证 speak() 的 await 不会永久挂起。
    */
   function play_audio(base64: string, fmt: string, seq: number): Promise<void> {
     return new Promise((resolve, reject) => {
       if (!audio_player) audio_player = new Audio()
       const player = audio_player
+      let settled = false
+
+      function cleanup(): void {
+        if (playback_timer !== null) {
+          clearTimeout(playback_timer)
+          playback_timer = null
+        }
+        if (settle_playback === finish) settle_playback = null
+        player.onended = null
+        player.onerror = null
+        player.onloadedmetadata = null
+      }
+
+      function finish(): void {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+
+      function fail(err: Error): void {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+
+      settle_playback = finish
+      // 先挂上限兜底：即使 loadedmetadata 不触发也不会永久 pending
+      playback_timer = setTimeout(finish, PLAYBACK_FALLBACK_MAX_MS)
+
+      player.onloadedmetadata = () => {
+        if (settled) return
+        const duration = player.duration
+        if (!Number.isFinite(duration) || duration <= 0) return
+        if (playback_timer !== null) clearTimeout(playback_timer)
+        playback_timer = setTimeout(finish, duration * 1000 + PLAYBACK_END_MARGIN_MS)
+      }
+      player.onended = finish
+      player.onerror = () => fail(new Error('audio play failed'))
+
       player.src = `data:${audio_mime(fmt)};base64,${base64}`
       player.volume = volume_ratio.value
-      player.onended = () => resolve()
-      player.onerror = () => reject(new Error('audio play failed'))
-      const task = player.play()
+
+      let task: Promise<void> | undefined
+      try {
+        task = player.play()
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error('audio play failed'))
+        return
+      }
       if (!task) return
       task.catch((err: unknown) => {
         // 已被更新的请求打断：不算失败
         if (seq !== request_seq) {
-          resolve()
+          finish()
           return
         }
-        reject(err instanceof Error ? err : new Error('audio play failed'))
+        fail(err instanceof Error ? err : new Error('audio play failed'))
       })
     })
   }
@@ -230,10 +301,12 @@ export const useTtsStore = defineStore('tts', () => {
     }
   }
 
-  /** 消费 ws 的 tts_request：开关关闭则只记录请求、不合成不播放 */
+  /** 消费 ws 的 tts_request：总开关关闭或对应场景关闭时只记录请求、不合成不播放 */
   async function handle_request(data: TtsRequestEventData): Promise<void> {
     last_request.value = data
     if (!enabled.value) return
+    // P4.5/T44-R1：旧后端不传 scene 时不拦截；只在明确 false 时跳过该场景。
+    if (data.scene && auth.settings?.tts_scenes?.[data.scene] === false) return
     await speak(data.text, data.session_id)
   }
 
