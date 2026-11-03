@@ -426,14 +426,18 @@ class _FullTextSession(_FakeSession):
     """按脚本直接给「全文」，``None`` 表示保持上一轮全文不变。
 
     专门用来复刻上游重新定稿：新全文不再以旧前缀逐字开头。
+    ``pushed`` 记录已消费的音频块数：主循环是先 ``push`` 再判定，所以「下一块
+    已被消费」就等于「上一块的唤醒判定已经跑完」，测试可以不靠 sleep 断言时序。
     """
 
     def __init__(self, script: list[str | None]) -> None:
         super().__init__([])  # type: ignore[arg-type]
         self.script: list[str | None] = script
         self.text = ""
+        self.pushed = 0
 
     async def push_audio_chunk(self, _chunk: bytes):
+        self.pushed += 1
         value = self.script.pop(0) if self.script else None
         if value is not None:
             self.text = value
@@ -448,24 +452,16 @@ def test_streaming_loop_does_not_replay_consumed_text_after_rewrite() -> None:
 
     真机实测：一次成功建单后，ASR 把全文重新定稿（前缀不再逐字相同），旧实现
     把锚点清空 → 增量退回整段全文 → 3 秒内又建了一条 115 字的垃圾任务。
+
+    时序必须由事件驱动：改写句只能在「确认已收口」之后才送下去。旧写法按 10ms
+    间隔喂流，改写句恰好落在 ``utterance_silence_s=0.05`` 的边界上，机器一忙就
+    先于静音判定被消费（``collected`` 被改写句覆盖），测到的是收口的另一种走法
+    而不是本用例要验证的语义。
     """
     import asyncio
+    import time
 
-    session = _FullTextSession(
-        [
-            "你好沃博",
-            "你好沃博特列出任务",
-            None,
-            None,
-            None,
-            None,
-            "你好，沃博特。列出任务列表，沃博特。",
-            None,
-            None,
-            None,
-            None,
-        ]
-    )
+    session = _FullTextSession(["你好沃博", "你好沃博特列出任务"])
     controller = WakeController(redis_client=_FakeRedis())
     daemon = WakeDaemon(
         config=WakeConfig(
@@ -481,11 +477,29 @@ def test_streaming_loop_does_not_replay_consumed_text_after_rewrite() -> None:
         asr_session_factory=lambda: session,
     )
     audio: queue.Queue = queue.Queue()
-    _feed(audio, count=60)
+
+    async def _wait_for(predicate, *, timeout: float = 2.0) -> None:
+        """等条件成立；超时即失败，不能用固定 sleep 掩盖「根本没跑到」。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("等待条件超时")
 
     async def _run() -> None:
         task = asyncio.create_task(daemon._listen_streaming(audio))
-        await asyncio.sleep(0.7)
+        # 阶段一：唤醒 + 静音收口，等真实事件，不按墙钟猜
+        audio.put(b"\x00\x00")
+        audio.put(b"\x00\x00")
+        await _wait_for(lambda: any(e["type"] == "utterance" for e in daemon.events))
+        # 阶段二：收口之后上游才重新定稿（真机就是建单成功后才改写）
+        session.script.append("你好，沃博特。列出任务列表，沃博特。")
+        pushed = session.pushed
+        audio.put(b"\x00\x00")
+        audio.put(b"\x00\x00")
+        # 多推一块：下一块被消费说明改写那一轮的唤醒判定已经跑完
+        await _wait_for(lambda: session.pushed >= pushed + 2)
         daemon._stop.set()
         await asyncio.wait_for(task, timeout=2)
 
