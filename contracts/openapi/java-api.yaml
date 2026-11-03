@@ -1135,6 +1135,13 @@ paths:
           description: 任务状态过滤（created / planning / executing / waiting_input / done / error / retrying / cancelled；与 database/schema.sql tasks.status 一致，无 running / failed）
           schema:
             type: string
+        - name: session_id
+          in: query
+          required: false
+          description: 按会话过滤（P4.5，用于聊天页任务卡片）
+          schema:
+            type: string
+            maxLength: 64
       responses:
         '200':
           description: 查询成功
@@ -1163,6 +1170,11 @@ paths:
                                   type: string
                                   nullable: true
                                   description: 会话标识：同一聊天区共用；为空表示独立任务
+                                parent_task_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                  description: 父任务 ID（P4.5；顶层任务为空）
                                 agent_id:
                                   type: integer
                                   format: int64
@@ -1652,11 +1664,205 @@ paths:
                         $ref: '#/components/schemas/TaskSuperviseData'
 
   # ===========================================================================
+  # 七·补充、会话实体（P4.5，tag: session）
+  #   sessions 是一等实体；tasks.session_id 仍是关联列。列表/重命名/删除/历史均走本组接口。
+  # ===========================================================================
+  /api/v1/sessions:
+    get:
+      operationId: sessionList
+      tags:
+        - session
+      summary: 获取会话列表
+      description: |
+        按用户列出会话，一 Session 一行。按 pinned 降序、last_message_at 降序、session_id 排序。
+        status 默认 active；传 all 可同时看到 archived。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+        - name: agent_id
+          in: query
+          required: false
+          description: 按 Agent ID 过滤
+          schema:
+            type: integer
+            format: int64
+        - name: status
+          in: query
+          required: false
+          description: active / archived / all
+          schema:
+            type: string
+            enum:
+              - active
+              - archived
+              - all
+            default: active
+        - name: keyword
+          in: query
+          required: false
+          description: 标题包含（≤50 字）
+          schema:
+            type: string
+            maxLength: 50
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          records:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/SessionListItem'
+                          total:
+                            type: integer
+                          page:
+                            type: integer
+                          size:
+                            type: integer
+
+  /api/v1/sessions/{session_id}:
+    patch:
+      operationId: sessionUpdate
+      tags:
+        - session
+      summary: 更新会话标题 / 置顶 / 状态
+      description: |
+        只允许改 title / pinned / status，至少传一个；agent_id / workspace_path 创建后不可改。
+        archived 会话可读历史，但不能发新消息。
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionPatchRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SessionListItem'
+        '400':
+          description: 参数不合法（空 title / 无字段 / status 非法）
+        '404':
+          description: 会话不存在或不属于当前用户
+    delete:
+      operationId: sessionDelete
+      tags:
+        - session
+      summary: 软删除会话及其顶层任务
+      description: |
+        软删 Session 与其全部顶层 Task；conversation_logs / outputs / memories 不删除（保留审计）。
+        会话内仍有非终态任务时返回 40001。
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: 删除成功（重复删除幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          session_id:
+                            type: string
+                          deleted:
+                            type: boolean
+        '400':
+          description: 会话内有进行中的任务
+        '404':
+          description: 会话不存在或不属于当前用户
+
+  # ===========================================================================
   # 七·补充、会话消息（2026-10-28，tag: task）
   #   一个 session = 侧栏一行 = 同一个聊天区的多轮任务。前端只调这一个接口，
   #   由后端按会话最新一条任务的状态决定「续写」还是「新开」，用户不需要懂状态机。
   # ===========================================================================
   /api/v1/sessions/{session_id}/messages:
+    get:
+      operationId: sessionMessages
+      tags:
+        - session
+      summary: 获取会话消息历史（跨 task）
+      description: |
+        按消息 id 倒序取 limit+1 条，返回时按时间升序；before_id 用于向上翻页。
+        session_id 与 task_id 为空的纯聊天历史不在此接口返回。
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+        - name: before_id
+          in: query
+          required: false
+          description: 只取 id 小于该值的消息（向上翻页）
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SessionMessagesData'
+        '404':
+          description: 会话不存在或不属于当前用户
     post:
       operationId: sessionSendMessage
       tags:
@@ -1706,11 +1912,13 @@ paths:
   /api/v1/agents/{agent_id}/conversations:
     get:
       operationId: conversationList
+      deprecated: true
       tags:
         - conversation
-      summary: 获取 Agent 历史对话
+      summary: 获取 Agent 历史对话（deprecated）
       description: |
         分页获取指定 Agent 的历史对话记录。（文档 8.1）
+        P4.5 起请使用 GET /api/v1/sessions/{session_id}/messages 按会话读取；本接口保留到 P5 再移除。
         写入侧为 Python 回调 POST /api/v1/callback/conversations（见 callback 分组）。
       parameters:
         - name: agent_id
@@ -5177,12 +5385,120 @@ components:
           type: boolean
           description: 是否因超出预算而停止（前端据此区分"等待输入"与"预算叫停"）
 
+    SessionListItem:
+      type: object
+      description: 会话列表项（P4.5，一 Session 一行）
+      required:
+        - session_id
+        - title
+        - agent_id
+        - workspace_path
+        - status
+        - pinned
+        - task_count
+        - message_count
+        - last_message_at
+        - created_at
+        - updated_at
+      properties:
+        session_id:
+          type: string
+          description: 会话标识
+        title:
+          type: string
+          description: 会话标题（首条消息生成，可 PATCH）
+        agent_id:
+          type: integer
+          format: int64
+          description: 绑定的 Agent ID（创建后不可变）
+        workspace_path:
+          type: string
+          description: 绑定的工作区（创建后不可变）
+        status:
+          type: string
+          enum:
+            - active
+            - archived
+          description: 会话生命周期状态
+        pinned:
+          type: boolean
+          description: 是否置顶
+        last_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 最近一条顶层任务 ID
+        last_task_status:
+          type: string
+          nullable: true
+          description: 最近一条顶层任务状态（由 last_task_id 关联得到）
+        task_count:
+          type: integer
+          description: 顶层任务数（轮次）
+        message_count:
+          type: integer
+          description: 会话消息数
+        last_message_at:
+          type: string
+          format: date-time
+          description: 最近一条消息时间
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新时间
+
+    SessionPatchRequest:
+      type: object
+      description: 更新会话（P4.5）；至少传一个字段
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 新标题（去首尾空白后不得为空）
+        pinned:
+          type: boolean
+          description: 是否置顶
+        status:
+          type: string
+          enum:
+            - active
+            - archived
+          description: 会话生命周期状态
+
+    SessionMessagesData:
+      type: object
+      description: 会话消息历史（P4.5，按 id 升序返回）
+      required:
+        - items
+        - has_more
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConversationMessage'
+        has_more:
+          type: boolean
+          description: 是否还有更早的消息
+        next_before_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 本页最旧消息 ID；无更多时为 null
+
     SessionMessageRequest:
       type: object
       description: |
-        会话内发消息请求体（2026-10-28）。
-        agent_id / command_mode / workspace_path 只在「需要新开任务」时必填
-        （会话为空，或最新一条已结束）；content 与 input_type 恒必填。
+        会话内发消息请求体（2026-10-28；P4.5 收紧语义）。
+        content 与 input_type 恒必填。
+        首次创建 Session 时 agent_id / workspace_path 必填；已有 Session 可省略，
+        传了且与 Session 绑定值不一致 → 40001。
+        command_mode 新建 Task 时必填；已有 Session 可省略，省略时沿用上一顶层 Task。
       required:
         - content
         - input_type
@@ -5200,18 +5516,18 @@ components:
           type: integer
           format: int64
           nullable: true
-          description: 新开任务时的执行 Agent
+          description: 首次创建 Session 时的执行 Agent；已有 Session 可省略且必须与绑定值一致
         command_mode:
           type: string
           nullable: true
           enum:
             - plan
             - goal
-          description: 新开任务时的命令模式
+          description: 新建 Task 时的命令模式；已有 Session 可省略
         workspace_path:
           type: string
           nullable: true
-          description: 新开任务时的工作区路径
+          description: 首次创建 Session 时的工作区；已有 Session 可省略且必须与绑定值一致
         attachments:
           type: array
           nullable: true
@@ -5653,6 +5969,10 @@ components:
           format: int64
           nullable: true
           description: 关联任务 ID
+        session_id:
+          type: string
+          nullable: true
+          description: 会话标识（P4.5）；历史纯聊天可为空
         role:
           type: string
           description: "角色: user/assistant/system/tool"
@@ -6097,6 +6417,10 @@ components:
           format: int64
           nullable: true
           description: 关联任务 ID
+        session_id:
+          type: string
+          nullable: true
+          description: 会话标识（P4.5）；缺省时 Java 按 task_id 反查 tasks.session_id
         role:
           type: string
           description: "角色: user/assistant/system/tool"

@@ -627,6 +627,8 @@ components:
       required:
         - task_id
         - agent_id
+        - user_id
+        - session_id
         - agent_config
         - input_text
         - command_mode
@@ -640,6 +642,14 @@ components:
           type: integer
           format: int64
           description: Agent ID
+        user_id:
+          type: integer
+          format: int64
+          description: 用户 ID（Python 写 Redis 键与回调落库所需；Java 信任传入值）
+        session_id:
+          type: string
+          maxLength: 64
+          description: 会话标识（P4.5）；主图 thread_id 直接使用该值
         agent_config:
           $ref: '#/components/schemas/AgentConfig'
         input_text:
@@ -855,6 +865,7 @@ components:
       required:
         - content
         - input_type
+        - session_id
       properties:
         content:
           type: string
@@ -865,6 +876,10 @@ components:
             - text
             - voice
           description: "输入方式: text/voice"
+        session_id:
+          type: string
+          maxLength: 64
+          description: 会话标识（P4.5）；续写必须携带，用于复用同一 thread_id
 
     # ---------------------------------------------------------------------
     # 新增（M1-H 阻塞 A 修复，只增不改）：多 Agent 编排 / 通信中心请求体
@@ -929,6 +944,14 @@ components:
           type: integer
           format: int64
           description: 用户 ID（Python 信任 Java 传入，不再校验 Token）
+        session_id:
+          type: string
+          maxLength: 64
+          nullable: true
+          description: |
+            会话标识（P4.5 §7.1）。有值则 worker thread_id 用 `{session_id}:{task_id}`，
+            私有短期记忆按会话分桶；缺省或 null 时回落 legacy thread_id（历史数据）。
+            刻意不列入 required：tasks.session_id 允许 NULL，强制必填会让历史父任务 422。
         workspace_path:
           type: string
           description: 工作区路径（文件操作白名单）
