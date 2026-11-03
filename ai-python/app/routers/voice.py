@@ -184,10 +184,9 @@ async def recognize_speech(payload: VoiceAsrRequest) -> VoiceAsrResponse:
 async def synthesize_speech(payload: VoiceTtsRequest) -> VoiceTtsResponse:
     """把文本合成为可播放音频。
 
-    走 DashScope ``HttpSpeechSynthesizer``（G0-5 实测入口），返回 ``audio_url`` 后由
-    service 层按 URL 下载真实音频；模型与音色必须同系列配对
-    （``settings.bailian_tts_model`` / ``bailian_tts_voice``），跨系列会被上游
-    以 ``InvalidParameter`` 拒绝，service 层做专门的可读转换。
+    具体通道由 ``TTS_PROVIDER`` 决定：``bailian`` 走 DashScope
+    ``HttpSpeechSynthesizer``；``breeze`` 走本地 Breeze-TTS-2.cpp（克隆音色 +
+    原生 MP3）。失败一律由 service 层转成可读 ``ApiError``，不静默降级。
     """
     logger.info(
         "收到语音合成请求：text_length=%d session_id=%s",

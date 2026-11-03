@@ -117,7 +117,7 @@ class Settings(BaseSettings):
     # ---------- 语音合成 TTS（云端，百炼 DashScope） ----------
     # 实时合成走 WebSocket，与 ASR 共用端点 /api-ws/v1/inference。
     # edge-tts 分支已废弃（ADR D19 定为百炼 TTS），仅兼容保留，勿在新代码中使用。
-    tts_provider: Literal["bailian", "edge"] = "bailian"
+    tts_provider: Literal["bailian", "edge", "breeze"] = "bailian"
     # 注意：model 与 voice 必须同属一个模型系列，混用会返回 InvalidParameter
     bailian_tts_model: str = "qwen-audio-3.1-tts-flash"
     bailian_tts_voice: str = "longanwen_v3.1"
@@ -127,6 +127,24 @@ class Settings(BaseSettings):
     bailian_tts_instruction: str = ""
     # 仅 tts_provider="edge" 时生效；edge 分支已废弃（ADR D19），仅兼容保留
     tts_voice: str = "zh-CN-XiaoxiaoNeural"
+
+    # ---------- 语音合成 TTS（本地 Breeze-TTS-2.cpp，OpenAI 兼容 JSON 路径） ----------
+    # 单请求串行；服务端原生输出 MP3（shine，48 kHz/80 kbps），无需本地再编码。
+    # 音色由 POST /v1/voices 克隆后常驻（默认 verbot），运行期只传 voice_id + text。
+    breeze_tts_base_url: str = "http://127.0.0.1:8080"
+    breeze_tts_voice_id: str = "verbot"
+    breeze_tts_format: Literal["mp3", "wav"] = "mp3"
+    # 语气/演绎指令，留空则用服务端默认（Speak clearly and naturally.）
+    breeze_tts_instruction: str = ""
+    breeze_tts_seed: int = 42
+    # >1 启用 classifier free guidance：整条管线跑两遍，更贴指令也慢一倍。
+    # 服务端默认 --parallel 1，guidance 要占两个槽位，会让请求直接 409；默认保持 1.0。
+    breeze_tts_cfg_scale: float = 1.0
+    # 长文本按句号边界切段长度；0 表示整段一次生成（不建议）
+    breeze_tts_split_chars: int = 500
+    breeze_tts_timeout_seconds: float = 60.0
+    # 服务端不校验 Authorization，保留字段只为将来加反代鉴权
+    breeze_tts_api_key: SecretStr = SecretStr("")
 
     # ---------- 沙箱 ----------
     sandbox_enabled: bool = False
@@ -186,7 +204,9 @@ class Settings(BaseSettings):
 
     # ---------------- 校验与派生 ----------------
 
-    @field_validator("dashscope_base_url", "java_api_base_url", "verbot_wake_fallback_url")
+    @field_validator(
+        "dashscope_base_url", "java_api_base_url", "verbot_wake_fallback_url", "breeze_tts_base_url"
+    )
     @classmethod
     def _strip_trailing_slash(cls, v: str) -> str:
         return v.rstrip("/")
