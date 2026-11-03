@@ -424,6 +424,58 @@ paths:
         '500':
           description: 语义检索不可用（Chroma / 嵌入）
 
+  /api/v1/memories/reindex:
+    post:
+      operationId: pythonReindexMemories
+      tags:
+        - internal
+      summary: 重建共享长期记忆向量索引（P3 / W3-C）
+      description: |
+        历史数据重建入口：Java 读取已落库的 ``global_memories`` 全文后下发，
+        Python 只负责补建 ChromaDB 向量与 ``memory_vectors`` 元数据，**不直连**
+        ``global_memories``（ADR §5 铁律 1）。
+
+        - 幂等：补建前先按 ``chroma_id``（``global_memory:{memory_id}``）核验
+          Chroma，已存在的计入 ``skipped``；重复调用返回 ``indexed=0``；
+        - Chroma / 嵌入不可用时返回 500，**不得降级为关键词**，也不得伪造 ``indexed``。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryReindexRequest'
+      responses:
+        '200':
+          description: 重建完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          indexed:
+                            type: integer
+                            description: 本次实际补建的条数（重复调用为 0）
+                          skipped:
+                            type: integer
+                            description: 因向量已存在而跳过的条数
+                          collection_name:
+                            type: string
+                            description: 目标 collection（如 user_1_global）
+                          degraded:
+                            type: boolean
+                            description: 本通道恒为 false（全文重建，不降级）
+        '400':
+          description: 参数不合法（空 items / 超过 100 条 / 非法项）
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+        '500':
+          description: 向量重建不可用（Chroma / 嵌入）
+
 components:
   securitySchemes:
     internalKey:
@@ -518,6 +570,53 @@ components:
           format: float
           nullable: true
           description: 向量距离（越小越相近）
+
+    # ---------------------------------------------------------------------
+    # 共享长期记忆重建索引（P3 / W3-C）
+    # ---------------------------------------------------------------------
+    MemoryReindexRequest:
+      type: object
+      description: |
+        Java -> Python 历史共享记忆重建索引请求体。
+        只能重建 Java 已落库的 ``global_memories`` 行（Python 不直连该表），
+        由 Java 读取全文后下发；重复提交同一条目必须幂等。
+      required:
+        - user_id
+        - items
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 用户 ID（Python 信任 Java，不重复鉴权）
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: 待重建条目（1-100 条，空数组或超出上限返回 400）
+          items:
+            $ref: '#/components/schemas/MemoryReindexItem'
+
+    MemoryReindexItem:
+      type: object
+      description: 单条待重建索引的共享记忆（memory_id 为 global_memories.id）
+      required:
+        - memory_id
+        - content
+      properties:
+        memory_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: global_memories.id（必须大于 0）
+        content:
+          type: string
+          minLength: 1
+          description: 记忆全文（非空；Python 以此重建 Chroma document）
+        category:
+          type: string
+          nullable: true
+          description: 记忆分类，可空
 
     # ---------------------------------------------------------------------
     # 12.1 任务执行请求体（文档第十二节 12.1 参数表）

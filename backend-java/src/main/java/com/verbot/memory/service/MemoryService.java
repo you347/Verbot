@@ -6,6 +6,7 @@ import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
 import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
 import com.verbot.memory.dto.response.GlobalMemoryItem;
 import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.dto.response.MemoryReindexData;
 import com.verbot.memory.dto.response.MemorySemanticSearchData;
 
 /**
@@ -48,4 +49,11 @@ public interface MemoryService {
      * @param topK 返回条数（1-20）
      */
     MemorySemanticSearchData semanticSearch(String query, String scope, Long agentId, int topK);
+
+    /**
+     * 重建当前用户的全局长期记忆向量索引（W3-A）。
+     *
+     * <p>按 100 条分批转发 Python；只对缺失向量计费，重复调用应为幂等（indexed 逐次下降）。</p>
+     */
+    MemoryReindexData reindexGlobal();
 }

@@ -5,6 +5,7 @@ import com.verbot.output.dto.request.OutputUpdateRequest;
 import com.verbot.output.dto.response.OutputContentData;
 import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
+import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
 
 /**
@@ -39,4 +40,12 @@ public interface OutputService {
      * 超过上限时截断并置 {@code truncated=true}，不静默返回半截却声称完整。</p>
      */
     OutputContentData readContent(long outputId);
+
+    /**
+     * 准备产出文件下载（任意类型，不限文本白名单）。
+     *
+     * <p>与 {@link #readContent(long)} 共用同一套路径解析：快照优先，否则读登记路径；
+     * 越权 / 已软删 / 路径非法 / 文件丢失均按既有错误码抛错。</p>
+     */
+    OutputDownload prepareDownload(long outputId);
 }

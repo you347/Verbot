@@ -741,7 +741,8 @@ def test_reindex_global_memories_with_items_uses_full_content(
         "collection_name": "user_1_global",
         "degraded": False,
     }
-    assert stub.existing_calls == []
+    assert stub.existing_calls[0]["collection_name"] == "user_1_global"
+    assert stub.existing_calls[0]["vector_ids"] == ["global_memory:11"]
     assert stub.batch_upserts[0]["items"] == [
         ("global_memory:11", "全量内容", "global_memory")
     ]
@@ -750,3 +751,91 @@ def test_reindex_global_memories_with_items_uses_full_content(
     ]
     rows = _vector_rows(engine)
     assert [(r["chroma_id"], r["source_id"]) for r in rows] == [("global_memory:11", 11)]
+
+
+def test_reindex_global_memories_items_skips_existing_vectors(
+    engine, stub: _StubVectorStore
+) -> None:
+    stub.existing_ids = {"global_memory:12"}
+    items = [
+        {"memory_id": 11, "content": "新增内容"},
+        {"memory_id": 12, "content": "已存在内容"},
+    ]
+
+    result = _run(memory.reindex_global_memories(1, items=items))
+
+    assert result == {
+        "indexed": 1,
+        "skipped": 1,
+        "collection_name": "user_1_global",
+        "degraded": False,
+    }
+    assert stub.existing_calls[0]["collection_name"] == "user_1_global"
+    assert stub.existing_calls[0]["vector_ids"] == [
+        "global_memory:11",
+        "global_memory:12",
+    ]
+    assert stub.batch_upserts[0]["items"] == [
+        ("global_memory:11", "新增内容", "global_memory")
+    ]
+    assert [r["chroma_id"] for r in _vector_rows(engine)] == ["global_memory:11"]
+
+
+def test_reindex_global_memories_items_is_idempotent(
+    engine, stub: _StubVectorStore
+) -> None:
+    items = [
+        {"memory_id": 21, "content": "内容 A", "category": "preference"},
+        {"memory_id": 22, "content": "内容 B"},
+    ]
+
+    first = _run(memory.reindex_global_memories(1, items=items))
+    assert first == {
+        "indexed": 2,
+        "skipped": 0,
+        "collection_name": "user_1_global",
+        "degraded": False,
+    }
+    assert len(stub.batch_upserts) == 1
+
+    stub.existing_ids = {"global_memory:21", "global_memory:22"}
+    second = _run(memory.reindex_global_memories(1, items=items))
+
+    assert second == {
+        "indexed": 0,
+        "skipped": 2,
+        "collection_name": "user_1_global",
+        "degraded": False,
+    }
+    assert len(stub.batch_upserts) == 1
+    assert len(_vector_rows(engine)) == 2
+
+
+def test_reindex_global_memories_with_empty_items_returns_zero(
+    engine, stub: _StubVectorStore
+) -> None:
+    result = _run(memory.reindex_global_memories(1, items=[]))
+
+    assert result == {
+        "indexed": 0,
+        "skipped": 0,
+        "collection_name": "user_1_global",
+        "degraded": False,
+    }
+    assert stub.existing_calls[0]["vector_ids"] == []
+    assert stub.batch_upserts == []
+    assert _vector_rows(engine) == []
+
+
+def test_reindex_global_memories_raises_when_chroma_unavailable(
+    engine, stub: _StubVectorStore
+) -> None:
+    stub.fail_with = RuntimeError("chroma down")
+
+    with pytest.raises(RuntimeError):
+        _run(
+            memory.reindex_global_memories(
+                1, items=[{"memory_id": 31, "content": "上游挂掉时不得降级"}]
+            )
+        )
+    assert _vector_rows(engine) == []

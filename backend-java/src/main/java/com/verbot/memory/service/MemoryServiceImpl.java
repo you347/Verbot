@@ -3,6 +3,8 @@ package com.verbot.memory.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.agent.client.PythonInternalClient;
+import com.verbot.agent.client.dto.MemoryReindexPayload;
+import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.entity.Agent;
@@ -17,6 +19,7 @@ import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
 import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
 import com.verbot.memory.dto.response.GlobalMemoryItem;
 import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.dto.response.MemoryReindexData;
 import com.verbot.memory.dto.response.MemorySemanticItem;
 import com.verbot.memory.dto.response.MemorySemanticSearchData;
 import com.verbot.memory.entity.AgentMemory;
@@ -62,6 +65,9 @@ public class MemoryServiceImpl implements MemoryService {
 
     /** 语义检索返回条数上限（与契约一致）。 */
     private static final int MAX_SEMANTIC_TOP_K = 20;
+
+    /** 索引重建每批条数（与 python-internal 契约上限一致）。 */
+    private static final int REINDEX_BATCH_SIZE = 100;
 
     private final GlobalMemoryMapper globalMemoryMapper;
 
@@ -278,6 +284,46 @@ public class MemoryServiceImpl implements MemoryService {
         item.setCreatedAt(memory.getCreatedAt());
         item.setDistance(hit.getDistance());
         return item;
+    }
+
+    // ---------------------------------------------------------------------
+    // 全局长期记忆索引重建（W3-A）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public MemoryReindexData reindexGlobal() {
+        long userId = requireLoginUserId();
+        long total = globalMemoryMapper.selectCount(Wrappers.<GlobalMemory>lambdaQuery()
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false));
+        if (total <= 0) {
+            return new MemoryReindexData(0, 0, 0);
+        }
+
+        long indexed = 0;
+        long skipped = 0;
+        long offset = 0;
+        while (offset < total) {
+            List<GlobalMemory> batch = globalMemoryMapper.selectList(
+                    Wrappers.<GlobalMemory>lambdaQuery()
+                            .eq(GlobalMemory::getUserId, userId)
+                            .eq(GlobalMemory::getIsDeleted, false)
+                            .orderByAsc(GlobalMemory::getId)
+                            .last("LIMIT " + REINDEX_BATCH_SIZE + " OFFSET " + offset));
+            if (batch.isEmpty()) {
+                break;
+            }
+            List<MemoryReindexPayload.Item> items = batch.stream()
+                    .map(memory -> new MemoryReindexPayload.Item(
+                            memory.getId(), memory.getContent(), memory.getCategory()))
+                    .toList();
+            MemoryReindexResult result = pythonInternalClient.reindexMemories(
+                    new MemoryReindexPayload(userId, items));
+            indexed += result.getIndexed();
+            skipped += result.getSkipped();
+            offset += batch.size();
+        }
+        return new MemoryReindexData(total, indexed, skipped);
     }
 
     // ---------------------------------------------------------------------

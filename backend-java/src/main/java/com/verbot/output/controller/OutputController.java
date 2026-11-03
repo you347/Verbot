@@ -6,11 +6,18 @@ import com.verbot.output.dto.request.OutputUpdateRequest;
 import com.verbot.output.dto.response.OutputContentData;
 import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
+import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
 import com.verbot.output.service.OutputService;
 
 import jakarta.validation.Valid;
 
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +26,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.nio.charset.StandardCharsets;
 
 /**
  * 产出模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第九节严格一致。
@@ -68,6 +77,27 @@ public class OutputController {
     @GetMapping("/{output_id}/content")
     public ApiResponse<OutputContentData> getContent(@PathVariable("output_id") long outputId) {
         return ApiResponse.ok(outputService.readContent(outputId));
+    }
+
+    /**
+     * GET /api/v1/outputs/{output_id}/download —— 流式下载产出文件（任意类型）。
+     *
+     * <p>与文本预览共用快照优先的解析规则；文件不整读进内存。
+     * 错误（401/40401/40001/50001）仍由统一异常处理器返回 JSON。</p>
+     */
+    @GetMapping("/{output_id}/download")
+    public ResponseEntity<Resource> download(@PathVariable("output_id") long outputId) {
+        OutputDownload download = outputService.prepareDownload(outputId);
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(download.fileName(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(download.contentType()))
+                .contentLength(download.size())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .body(new FileSystemResource(download.path()));
     }
 
     /** DELETE /api/v1/outputs/{output_id} —— 软删除产出。 */
