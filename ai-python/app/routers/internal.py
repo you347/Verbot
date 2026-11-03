@@ -37,8 +37,10 @@ from app.core import orchestrator
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, InternalResponse
 from app.schemas.internal import (
+    MEMORY_REINDEX_MAX_ITEMS,
     AgentStartRequest,
     CommMessageRequest,
+    MemoryReindexRequest,
     MemorySearchRequest,
     SupervisorTaskRequest,
     TaskExecuteRequest,
@@ -414,6 +416,86 @@ async def search_memories(payload: MemorySearchRequest) -> InternalResponse:
         for hit in hits
     ]
     return InternalResponse(data={"items": items})
+
+
+# ---------------------------------------------------------------------------
+# 共享长期记忆重建索引（P3 / W3-C）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/memories/reindex",
+    response_model=InternalResponse,
+    summary="重建共享长期记忆向量索引（幂等）",
+)
+async def reindex_memories(payload: MemoryReindexRequest) -> InternalResponse:
+    """按 Java 下发的**全文**补建共享长期记忆向量（历史数据重建入口）。
+
+    - 只处理 Java 已落库的 ``global_memories.id``（Python 不直连该表，ADR §5 铁律 1）；
+    - 参数非法（空 items / 超 100 条 / 非法项）一律 400，不做静默截断；
+    - Chroma / 嵌入不可用时按 500 上报，**不降级为关键词**、**不伪造 indexed**；
+    - 幂等由 ``memory.reindex_global_memories`` 的 ``existing_vector_ids`` 过滤保证：
+      已存在的 ``chroma_id`` 计入 ``skipped``，重复调用 ``indexed=0``。
+    """
+    from app.core import memory
+
+    if not payload.items:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"items 不能为空（1-{MEMORY_REINDEX_MAX_ITEMS} 条）",
+            http_status=400,
+        )
+    if len(payload.items) > MEMORY_REINDEX_MAX_ITEMS:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"items 最多 {MEMORY_REINDEX_MAX_ITEMS} 条",
+            http_status=400,
+        )
+
+    items: list[dict[str, object]] = []
+    for index, item in enumerate(payload.items):
+        content = (item.content or "").strip()
+        if item.memory_id <= 0 or not content:
+            raise ApiError(
+                ErrorCode.PARAM_INVALID,
+                f"items[{index}] 非法：memory_id 必须大于 0 且 content 不能为空",
+                http_status=400,
+            )
+        items.append(
+            {"memory_id": item.memory_id, "content": content, "category": item.category}
+        )
+
+    try:
+        result = await memory.reindex_global_memories(payload.user_id, items=items)
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 重建失败必须显式上报，禁止降级
+        logger.error(
+            "共享长期记忆重建索引失败（Chroma 不可用）：user_id=%s type=%s",
+            payload.user_id,
+            type(exc).__name__,
+        )
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            f"向量重建不可用（Chroma）：{type(exc).__name__}",
+            http_status=500,
+        ) from exc
+
+    logger.info(
+        "共享长期记忆重建索引完成：user_id=%s indexed=%s skipped=%s degraded=%s",
+        payload.user_id,
+        result.get("indexed"),
+        result.get("skipped"),
+        result.get("degraded"),
+    )
+    return InternalResponse(
+        data={
+            "indexed": int(result.get("indexed") or 0),
+            "skipped": int(result.get("skipped") or 0),
+            "collection_name": result.get("collection_name"),
+            "degraded": bool(result.get("degraded")),
+        }
+    )
 
 
 __all__ = ["require_internal_key", "router"]

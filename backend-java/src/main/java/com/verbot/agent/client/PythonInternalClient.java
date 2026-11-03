@@ -3,6 +3,8 @@ package com.verbot.agent.client;
 import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.MemoryReindexPayload;
+import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
@@ -69,4 +71,11 @@ public interface PythonInternalClient {
      * <p>Python 信任 Java 传入的 {@code user_id}；失败抛业务错误，不降级为关键词匹配。</p>
      */
     MemorySearchData searchMemories(MemorySearchPayload payload);
+
+    /**
+     * {@code POST /api/v1/memories/reindex} —— 全局长期记忆索引重建（W3-A）。
+     *
+     * <p>Java 传入 {@code user_id} 与待重建条目；Python 只对缺失向量计费。</p>
+     */
+    MemoryReindexResult reindexMemories(MemoryReindexPayload payload);
 }

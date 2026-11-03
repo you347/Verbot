@@ -11,6 +11,7 @@ import com.verbot.output.dto.request.OutputUpdateRequest;
 import com.verbot.output.dto.response.OutputContentData;
 import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
+import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
 
 import cn.dev33.satoken.exception.NotLoginException;
@@ -18,6 +19,7 @@ import cn.dev33.satoken.stp.StpUtil;
 
 import tools.jackson.databind.ObjectMapper;
 
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -29,6 +31,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -64,6 +67,46 @@ public class OutputServiceImpl implements OutputService {
             "c", "h", "cpp", "hpp", "cs", "rb", "php", "sh", "ps1", "bat",
             "sql", "yaml", "yml", "toml", "ini", "conf", "properties",
             "html", "htm", "css", "scss", "xml", "svg", "diff", "patch");
+
+    /**
+     * 下载用的 MIME 映射。
+     *
+     * <p>不依赖 {@code MediaTypeFactory}：它在部分 Spring 版本里不认识 {@code .md}
+     * 等常见产出类型，会一律回落成 octet-stream，导致浏览器用错误的方式处理文件。</p>
+     */
+    private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(
+            Map.entry("txt", "text/plain"),
+            Map.entry("md", "text/markdown"),
+            Map.entry("markdown", "text/markdown"),
+            Map.entry("json", "application/json"),
+            Map.entry("jsonl", "application/x-ndjson"),
+            Map.entry("csv", "text/csv"),
+            Map.entry("tsv", "text/tab-separated-values"),
+            Map.entry("log", "text/plain"),
+            Map.entry("html", "text/html"),
+            Map.entry("htm", "text/html"),
+            Map.entry("xml", "application/xml"),
+            Map.entry("yaml", "application/yaml"),
+            Map.entry("yml", "application/yaml"),
+            Map.entry("pdf", "application/pdf"),
+            Map.entry("doc", "application/msword"),
+            Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            Map.entry("xls", "application/vnd.ms-excel"),
+            Map.entry("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            Map.entry("ppt", "application/vnd.ms-powerpoint"),
+            Map.entry("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            Map.entry("png", "image/png"),
+            Map.entry("jpg", "image/jpeg"),
+            Map.entry("jpeg", "image/jpeg"),
+            Map.entry("gif", "image/gif"),
+            Map.entry("webp", "image/webp"),
+            Map.entry("svg", "image/svg+xml"),
+            Map.entry("zip", "application/zip"),
+            Map.entry("gz", "application/gzip"),
+            Map.entry("mp3", "audio/mpeg"),
+            Map.entry("wav", "audio/wav"),
+            Map.entry("mp4", "video/mp4"),
+            Map.entry("mov", "video/quicktime"));
 
     private final OutputMapper outputMapper;
 
@@ -152,36 +195,13 @@ public class OutputServiceImpl implements OutputService {
                     "该文件类型不支持文本预览：" + (type.isEmpty() ? "未知" : type));
         }
 
-        String raw = output.getFilePath();
-        if (!StringUtils.hasText(raw)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "产出记录缺少文件路径");
-        }
-
-        /*
-         * 优先读登记时的快照：Agent 会就地改写同一路径，
-         * 直接读磁盘只能拿到"当前内容"，历史版本早已被覆盖。
-         */
-        boolean fromSnapshot = snapshotStore.exists(outputId);
-        Path path = fromSnapshot ? snapshotStore.pathOf(outputId) : Paths.get(raw);
-        // 只接受绝对路径：相对路径会随进程工作目录漂移，读到的可能不是同一份文件
-        if (!path.isAbsolute()) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "产出文件路径不是绝对路径");
-        }
-        if (!Files.isRegularFile(path)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "产出文件已不在磁盘上：" + raw);
-        }
-
-        long size;
-        try {
-            size = Files.size(path);
-        } catch (IOException e) {
-            throw new BusinessException(ResultCode.INTERNAL_ERROR, "无法读取产出文件大小");
-        }
+        ResolvedOutput resolved = resolveReadable(output);
+        long size = resolved.size();
 
         boolean truncated = size > MAX_CONTENT_BYTES;
         String content;
         try {
-            byte[] bytes = Files.readAllBytes(path);
+            byte[] bytes = Files.readAllBytes(resolved.path());
             if (truncated) {
                 bytes = java.util.Arrays.copyOf(bytes, MAX_CONTENT_BYTES);
             }
@@ -201,7 +221,55 @@ public class OutputServiceImpl implements OutputService {
                 content,
                 size,
                 truncated,
-                fromSnapshot ? "snapshot" : "live");
+                resolved.fromSnapshot() ? "snapshot" : "live");
+    }
+
+    @Override
+    public OutputDownload prepareDownload(long outputId) {
+        Output output = findOwnedOutput(requireLoginUserId(), outputId);
+        ResolvedOutput resolved = resolveReadable(output);
+
+        String fileName = StringUtils.hasText(output.getFileName())
+                ? output.getFileName().trim()
+                : resolved.path().getFileName().toString();
+        String contentType = CONTENT_TYPES.getOrDefault(
+                normalizeType(output.getFileType(), fileName),
+                MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        return new OutputDownload(
+                resolved.path(), fileName, contentType, resolved.size(), resolved.fromSnapshot());
+    }
+
+    /** 文本预览与下载共用的文件解析：快照优先、绝对路径、常规文件。 */
+    private ResolvedOutput resolveReadable(Output output) {
+        String raw = output.getFilePath();
+        if (!StringUtils.hasText(raw)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出记录缺少文件路径");
+        }
+
+        /*
+         * 优先读登记时的快照：Agent 会就地改写同一路径，
+         * 直接读磁盘只能拿到"当前内容"，历史版本早已被覆盖。
+         */
+        boolean fromSnapshot = snapshotStore.exists(output.getId());
+        Path path = fromSnapshot ? snapshotStore.pathOf(output.getId()) : Paths.get(raw);
+        // 只接受绝对路径：相对路径会随进程工作目录漂移，读到的可能不是同一份文件
+        if (!path.isAbsolute()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "产出文件路径不是绝对路径");
+        }
+        if (!Files.isRegularFile(path)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出文件已不在磁盘上：" + raw);
+        }
+
+        long size;
+        try {
+            size = Files.size(path);
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "无法读取产出文件大小");
+        }
+        return new ResolvedOutput(path, size, fromSnapshot);
+    }
+
+    private record ResolvedOutput(Path path, long size, boolean fromSnapshot) {
     }
 
     // ---------------------------------------------------------------------

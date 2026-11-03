@@ -3,6 +3,8 @@ package com.verbot.agent.client;
 import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.MemoryReindexPayload;
+import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
@@ -128,6 +130,12 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         return parseMemorySearchData(responseBody);
     }
 
+    @Override
+    public MemoryReindexResult reindexMemories(MemoryReindexPayload payload) {
+        String responseBody = postForBody("/api/v1/memories/reindex", payload, "记忆索引重建");
+        return parseMemoryReindexResult(responseBody);
+    }
+
     private void post(String path, Object payload, String action) {
         String body = serialize(payload);
         try {
@@ -232,6 +240,24 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
     }
 
+    /** 解析 Python {@code {code, message, data}} 响应体中的 data（索引重建计数）。 */
+    private MemoryReindexResult parseMemoryReindexResult(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 索引重建接口返回空响应");
+        }
+        try {
+            MemoryReindexEnvelope envelope = objectMapper.readValue(responseBody, MemoryReindexEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 索引重建接口返回数据为空");
+            }
+            return envelope.getData();
+        } catch (BusinessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 索引重建响应失败");
+        }
+    }
+
     private String serialize(Object payload) {
         if (payload == null) {
             return null;
@@ -278,6 +304,40 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
 
         public void setData(AgentDraftData data) {
+            this.data = data;
+        }
+    }
+
+    /** 索引重建响应体外壳（{@code {code, message, data:{indexed,skipped,...}}}）。 */
+    private static final class MemoryReindexEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private MemoryReindexResult data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public MemoryReindexResult getData() {
+            return data;
+        }
+
+        public void setData(MemoryReindexResult data) {
             this.data = data;
         }
     }

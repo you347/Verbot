@@ -28,6 +28,9 @@ CommandMode = Literal["plan", "goal"]
 InputType = Literal["text", "voice"]
 MemorySearchScope = Literal["global", "agent"]
 
+#: 重建索引单次最多条数（与 python-internal.yaml#MemoryReindexRequest 对齐）
+MEMORY_REINDEX_MAX_ITEMS = 100
+
 
 class MemorySearchRequest(BaseModel):
     """语义检索记忆 —— python-internal.yaml#MemorySearchRequest（P3 / T38）。
@@ -42,6 +45,33 @@ class MemorySearchRequest(BaseModel):
     agent_id: Optional[int] = Field(default=None, description="scope=agent 时必填")
     query: str = Field(description="自然语言查询文本")
     top_k: int = Field(default=5, description="返回条数（1-20）")
+
+
+class MemoryReindexItem(BaseModel):
+    """单条待重建索引的共享记忆 —— python-internal.yaml#MemoryReindexItem（P3 / W3-C）。
+
+    ``memory_id`` 是 ``global_memories.id``（Java 落库后的主键）；Python 不直连该表，
+    只按 Java 下发的全文重建 Chroma 向量（ADR §5 铁律 1）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    memory_id: int = Field(gt=0, description="global_memories.id（必须大于 0）")
+    content: str = Field(min_length=1, description="记忆全文（非空）")
+    category: Optional[str] = Field(default=None, description="记忆分类，可空")
+
+
+class MemoryReindexRequest(BaseModel):
+    """历史共享记忆重建索引 —— python-internal.yaml#MemoryReindexRequest（P3 / W3-C）。
+
+    ``items`` 上限见 ``MEMORY_REINDEX_MAX_ITEMS``；重复提交同一条目必须幂等
+    （已有向量的 ``chroma_id`` 计入 ``skipped``，不再重灌）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: int = Field(gt=0, description="用户 ID（Python 信任 Java，不重复鉴权）")
+    items: list[MemoryReindexItem] = Field(description="待重建条目（1-100 条）")
 
 
 class SkillRef(BaseModel):
@@ -236,6 +266,9 @@ __all__ = [
     "CommandMode",
     "CommMessageRequest",
     "InputType",
+    "MEMORY_REINDEX_MAX_ITEMS",
+    "MemoryReindexItem",
+    "MemoryReindexRequest",
     "SkillRef",
     "SubtaskDescriptor",
     "SupervisorTaskRequest",

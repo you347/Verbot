@@ -7,6 +7,7 @@ import com.verbot.memory.dto.request.GlobalMemoryUpdateRequest;
 import com.verbot.memory.dto.response.AgentPrivateMemoryItem;
 import com.verbot.memory.dto.response.GlobalMemoryItem;
 import com.verbot.memory.dto.response.MemoryDeleteData;
+import com.verbot.memory.dto.response.MemoryReindexData;
 import com.verbot.memory.dto.response.MemorySemanticSearchData;
 import com.verbot.memory.service.MemoryService;
 
@@ -85,6 +86,16 @@ public class MemoryController {
             @RequestParam(value = "agent_id", required = false) Long agentId,
             @RequestParam(value = "top_k", defaultValue = "5") int topK) {
         return ApiResponse.ok(memoryService.semanticSearch(query, scope, agentId, topK));
+    }
+
+    /**
+     * POST /api/v1/memories/reindex —— 重建当前用户的全局长期记忆向量索引（W3-A）。
+     *
+     * <p>幂等：只对缺失向量计费，重复调用 indexed 应逐次下降。</p>
+     */
+    @PostMapping("/api/v1/memories/reindex")
+    public ApiResponse<MemoryReindexData> reindex() {
+        return ApiResponse.ok(memoryService.reindexGlobal());
     }
 
     // ---------------------------------------------------------------------

@@ -1517,8 +1517,11 @@ async def reindex_global_memories(
       Python 不能直连 ``global_memories`` 取全文（铁律 1）；
     - 传 ``items``（``{"id"|"memory_id", "content", "category"}``）：用**全文**重建，
       用于整条索引丢失或 ``memory_vectors`` 行也不存在的情形，``degraded=False``。
+      仍需先按 ``chroma_id`` 核验 Chroma 里是否已有向量，只补缺失项 —— 否则重复调用
+      会反复重灌并把 ``indexed`` 报成非 0（幂等要求：第二次 ``indexed=0``）。
 
-    返回 ``{"indexed", "skipped", "collection_name", "degraded"}``。
+    返回 ``{"indexed", "skipped", "collection_name", "degraded"}``；
+    ``skipped`` 恒为「已存在向量而被跳过」的条数（非法入参不计入）。
     """
     from app.services import vector_store
 
@@ -1544,7 +1547,11 @@ async def reindex_global_memories(
                     "category": item.get("category"),
                 }
             )
-        pending = candidates
+        existing = vector_store.existing_vector_ids(
+            collection_name=collection_name,
+            vector_ids=[item["chroma_id"] for item in candidates],
+        )
+        pending = [item for item in candidates if item["chroma_id"] not in existing]
         degraded = False
     else:
         rows = _fetch_all(
@@ -1604,7 +1611,7 @@ async def reindex_global_memories(
 
     return {
         "indexed": indexed,
-        "skipped": len(candidates) - indexed,
+        "skipped": len(candidates) - len(pending),
         "collection_name": collection_name,
         "degraded": degraded,
     }
