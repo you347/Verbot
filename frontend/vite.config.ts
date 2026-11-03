@@ -35,7 +35,9 @@ export default defineConfig({
   },
   server: {
     // 架构冻结：前端开发服务器固定 5175（原 5173，因端口冲突迁移；后端 CORS / WS Origin 白名单已同步）
-    host: 'localhost',
+    // host 用 0.0.0.0：Tauri WebView2 把 localhost 解析成 IPv4，仅绑 ::1 会 ERR_CONNECTION_REFUSED；
+    // 浏览器用 localhost 时仍会自动回退到 IPv4。
+    host: '0.0.0.0',
     port: 5175,
     // 端口被占用时直接报错，避免静默切换端口导致后端 CORS 放行失效
     strictPort: true,

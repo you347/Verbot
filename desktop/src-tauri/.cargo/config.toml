@@ -1,0 +1,9 @@
+# 本机访问 crates.io 不稳定，使用 rsproxy 镜像（仅构建依赖源，不改任何业务逻辑）
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+git-fetch-with-cli = true
