@@ -25,6 +25,7 @@ import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -64,6 +65,12 @@ public class ShortTermMemoryServiceImpl implements ShortTermMemoryService {
     private static final String AGENT_KEY_PREFIX = "session:agent:";
 
     private static final String WORKSPACE_SEGMENT = ":ws:";
+
+    /** 会话键中 {@code :s:} 之后的段的构造前缀（键形如 {@code ...:s:{session_id}}）。 */
+    private static final String SESSION_KEY_SEGMENT = "s:";
+
+    private static final Comparator<String> AT_DESC =
+            Comparator.nullsLast(Comparator.<String>reverseOrder());
 
     private static final String SOURCE_MANUAL = "manual";
 
@@ -173,9 +180,18 @@ public class ShortTermMemoryServiceImpl implements ShortTermMemoryService {
 
     @Override
     public AgentShortTermListData listAgentShortTerm(long agentId, int limit) {
+        return listAgentShortTerm(agentId, limit, null);
+    }
+
+    @Override
+    public AgentShortTermListData listAgentShortTerm(long agentId, int limit, String sessionId) {
         long userId = requireLoginUserId();
         ensureAgentOwned(userId, agentId);
         int size = clamp(limit, AGENT_MAX_LIMIT);
+
+        if (StringUtils.hasText(sessionId)) {
+            return listAgentSessionShortTerm(userId, agentId, sessionId.trim(), size);
+        }
 
         List<String> keys = scanAgentKeys(userId, agentId);
         if (keys.isEmpty()) {
@@ -198,12 +214,27 @@ public class ShortTermMemoryServiceImpl implements ShortTermMemoryService {
         }
 
         int total = merged.size();
-        Comparator<String> atDesc = Comparator.nullsLast(Comparator.<String>reverseOrder());
         List<AgentShortTermItem> items = merged.stream()
-                .sorted(Comparator.comparing(AgentShortTermItem::at, atDesc))
+                .sorted(Comparator.comparing(AgentShortTermItem::at, AT_DESC))
                 .limit(size)
                 .toList();
         return new AgentShortTermListData(items, total, maxTtl);
+    }
+
+    /** 按会话键精确读取（P4.5 §7.3）：键无工作区段，{@code workspace_digest} 置空。 */
+    private AgentShortTermListData listAgentSessionShortTerm(long userId, long agentId,
+                                                             String sessionId, int size) {
+        String key = agentKeyPrefix(userId, agentId) + SESSION_KEY_SEGMENT + sessionId;
+        List<String> raw = redisTemplate.opsForList().range(key, 0, -1);
+        if (raw == null || raw.isEmpty()) {
+            return new AgentShortTermListData(List.of(), 0, -2);
+        }
+        List<AgentShortTermItem> items = raw.stream()
+                .map(element -> toAgentItem(element, null))
+                .sorted(Comparator.comparing(AgentShortTermItem::at, AT_DESC))
+                .limit(size)
+                .toList();
+        return new AgentShortTermListData(items, raw.size(), expireSeconds(key));
     }
 
     @Override
@@ -287,6 +318,11 @@ public class ShortTermMemoryServiceImpl implements ShortTermMemoryService {
     private int expireSeconds(String key) {
         Long ttl = redisTemplate.getExpire(key, TimeUnit.SECONDS);
         return ttl == null ? -2 : ttl.intValue();
+    }
+
+    /** 私有短期的键前缀：{@code session:agent:{user_id}:{agent_id}:}（§7.3 的公共前缀不变）。 */
+    private static String agentKeyPrefix(long userId, long agentId) {
+        return AGENT_KEY_PREFIX + userId + ":" + agentId + ":";
     }
 
     private List<String> scanAgentKeys(long userId, long agentId) {

@@ -44,12 +44,14 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -349,6 +351,25 @@ class ShortTermMemoryServiceImplTest {
         assertEquals(1, data.items().size());
         assertEquals("system", data.items().get(0).role());
         assertEquals("裸文本", data.items().get(0).content());
+    }
+
+    @Test
+    @DisplayName("私有短期：传 session_id 时只读会话键，不 SCAN 合并")
+    void listAgentBySession_readsSessionKeyOnly() {
+        String key = "session:agent:1:5:s:sess-1";
+        stubAgentOwned(1L);
+        when(redisTemplate.opsForList()).thenReturn(listOperations);
+        when(listOperations.range(key, 0, -1)).thenReturn(List.of(
+                "{\"role\":\"user\",\"content\":\"第一句\",\"at\":\"2026-10-29T00:00:01.000Z\"}",
+                "{\"role\":\"assistant\",\"content\":\"第二句\",\"at\":\"2026-10-29T00:00:02.000Z\"}"));
+        when(redisTemplate.getExpire(key, TimeUnit.SECONDS)).thenReturn(1800L);
+
+        AgentShortTermListData data = service.listAgentShortTerm(AGENT_ID, 20, "sess-1");
+
+        assertEquals(2, data.total());
+        assertEquals("assistant", data.items().get(0).role());
+        assertNull(data.items().get(0).workspaceDigest());
+        verify(redisTemplate, never()).scan(any(ScanOptions.class));
     }
 
     @Test

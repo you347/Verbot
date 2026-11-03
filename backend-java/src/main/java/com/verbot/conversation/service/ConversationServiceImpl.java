@@ -98,6 +98,7 @@ public class ConversationServiceImpl implements ConversationService {
         ConversationMessage message = new ConversationMessage();
         message.setId(log.getId());
         message.setTaskId(log.getTaskId());
+        message.setSessionId(log.getSessionId());
         message.setRole(log.getRole());
         message.setContent(log.getContent());
         message.setCreatedAt(log.getCreatedAt());

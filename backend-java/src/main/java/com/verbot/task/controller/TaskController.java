@@ -66,8 +66,9 @@ public class TaskController {
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestParam(value = "agent_id", required = false) Long agentId,
-            @RequestParam(value = "status", required = false) String status) {
-        return ApiResponse.ok(taskService.list(page, size, agentId, status));
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(value = "session_id", required = false) String sessionId) {
+        return ApiResponse.ok(taskService.list(page, size, agentId, status, sessionId));
     }
 
     @PostMapping

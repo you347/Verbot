@@ -162,6 +162,11 @@ verbot:
       # 扫描间隔与首次延迟（毫秒）
       scan-interval-ms: ${VERBOT_TASK_WATCHDOG_SCAN_INTERVAL_MS:120000}
       initial-delay-ms: ${VERBOT_TASK_WATCHDOG_INITIAL_DELAY_MS:45000}
+  # 会话模型（P4.5 §9.4 双写切换）
+  # P2 阶段必须为 false：user 消息仍由 Python 回调落库，Java 只写 Session/Task 与计数，
+  # 否则同一句用户消息会被双写。P3 同一维护窗口内 Python 停止 user 回调后再置 true。
+  session:
+    write-user-message: ${VERBOT_SESSION_WRITE_USER_MESSAGE:false}
 
 # ============================================================================
 # SpringDoc OpenAPI

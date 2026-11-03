@@ -30,6 +30,7 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -130,7 +131,7 @@ class ShortTermMemoryControllerTest {
     @Test
     @DisplayName("GET 私有短期：路径含 agent_id，输出 workspace_digest")
     void listAgent() throws Exception {
-        when(shortTermMemoryService.listAgentShortTerm(eq(5L), anyInt())).thenReturn(
+        when(shortTermMemoryService.listAgentShortTerm(eq(5L), anyInt(), isNull())).thenReturn(
                 new AgentShortTermListData(
                         List.of(new AgentShortTermItem("user", "你好", "2026-10-29T01:00:00.000Z",
                                 "aaaaaaaaaaaa")),
@@ -141,6 +142,18 @@ class ShortTermMemoryControllerTest {
                 .andExpect(jsonPath("$.data.ttl_seconds").value(1800))
                 .andExpect(jsonPath("$.data.items[0].role").value("user"))
                 .andExpect(jsonPath("$.data.items[0].workspace_digest").value("aaaaaaaaaaaa"));
+    }
+
+    @Test
+    @DisplayName("GET 私有短期：传 session_id 时透传给服务（精确读会话键）")
+    void listAgentWithSessionId() throws Exception {
+        when(shortTermMemoryService.listAgentShortTerm(eq(5L), anyInt(), eq("sess-1"))).thenReturn(
+                new AgentShortTermListData(List.of(), 0, -2));
+
+        mockMvc.perform(get("/api/v1/agents/{agent_id}/memories/short-term", 5)
+                        .param("session_id", "sess-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
     }
 
     @Test

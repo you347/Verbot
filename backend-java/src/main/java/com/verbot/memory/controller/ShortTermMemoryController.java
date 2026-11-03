@@ -75,12 +75,18 @@ public class ShortTermMemoryController {
     // 私有短期（只读 + 整键清空）
     // ---------------------------------------------------------------------
 
-    /** GET /api/v1/agents/{agent_id}/memories/short-term —— 私有短期记忆列表（跨工作区合并）。 */
+    /**
+     * GET /api/v1/agents/{agent_id}/memories/short-term —— 私有短期记忆列表。
+     *
+     * <p>传 {@code session_id} 时按 {@code session:agent:{user}:{agent}:s:{session_id}}
+     * 精确读取（P4.5 §7.3）；不传保持旧行为，跨 Session 合并该 Agent 的全部私有短期。</p>
+     */
     @GetMapping("/api/v1/agents/{agent_id}/memories/short-term")
     public ApiResponse<AgentShortTermListData> listAgentShortTerm(
             @PathVariable("agent_id") long agentId,
-            @RequestParam(value = "limit", defaultValue = "20") int limit) {
-        return ApiResponse.ok(shortTermMemoryService.listAgentShortTerm(agentId, limit));
+            @RequestParam(value = "limit", defaultValue = "20") int limit,
+            @RequestParam(value = "session_id", required = false) String sessionId) {
+        return ApiResponse.ok(shortTermMemoryService.listAgentShortTerm(agentId, limit, sessionId));
     }
 
     /** DELETE /api/v1/agents/{agent_id}/memories/short-term —— 清空该 Agent 全部工作区的私有短期记忆。 */

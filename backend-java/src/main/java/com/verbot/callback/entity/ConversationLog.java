@@ -29,6 +29,8 @@ public class ConversationLog {
 
     private Long taskId;
 
+    private String sessionId;
+
     private String role;
 
     private String content;
@@ -71,6 +73,14 @@ public class ConversationLog {
 
     public void setTaskId(Long taskId) {
         this.taskId = taskId;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getRole() {
