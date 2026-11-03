@@ -1,6 +1,7 @@
 package com.verbot.task.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.client.dto.AgentConfigPayload;
@@ -20,14 +21,12 @@ import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
-import com.verbot.task.dto.request.SessionMessageRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
-import com.verbot.task.dto.response.SessionMessageData;
 import com.verbot.task.dto.response.TaskStepData;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskStep;
@@ -58,11 +57,11 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -145,17 +144,6 @@ class TaskServiceImplTest {
         request.setAgentId(agentId);
         request.setInputText("帮我做一个演示");
         request.setInputType("text");
-        request.setCommandMode("goal");
-        request.setWorkspacePath("/tmp/ws");
-        return request;
-    }
-
-    /** 会话消息请求：默认带上「新开任务」所需的全部字段，个别用例可再改。 */
-    private SessionMessageRequest message(String content) {
-        SessionMessageRequest request = new SessionMessageRequest();
-        request.setContent(content);
-        request.setInputType("text");
-        request.setAgentId(5L);
         request.setCommandMode("goal");
         request.setWorkspacePath("/tmp/ws");
         return request;
@@ -251,6 +239,34 @@ class TaskServiceImplTest {
     }
 
     @Test
+    @DisplayName("列表：传 session_id 时按会话过滤（查询条件带上 session_id）")
+    void list_filtersBySessionId() {
+        Task task = task(61L, 1L, 5L, "created");
+        task.setSessionId("chat-xyz");
+        when(taskMapper.selectCount(any())).thenReturn(1L);
+        when(taskMapper.selectList(any())).thenReturn(List.of(task));
+
+        service.list(1L, 1, 20, null, null, "chat-xyz");
+
+        ArgumentCaptor<Wrapper<Task>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(taskMapper).selectList(captor.capture());
+        assertTrue(captor.getValue().getSqlSegment().contains("session_id"));
+    }
+
+    @Test
+    @DisplayName("列表：parent_task_id 透传给列表项（前端据此折叠子任务）")
+    void list_carriesParentTaskId() {
+        Task child = task(62L, 1L, 5L, "done");
+        child.setParentTaskId(60L);
+        when(taskMapper.selectCount(any())).thenReturn(1L);
+        when(taskMapper.selectList(any())).thenReturn(List.of(child));
+
+        PageResult<TaskListItem> page = service.list(1L, 1, 20, null, null);
+
+        assertEquals(60L, page.getRecords().get(0).getParentTaskId().longValue());
+    }
+
+    @Test
     @DisplayName("新建：单 Agent 活跃任务数达上限（8）→ 40001")
     void create_quotaExceeded() {
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
@@ -269,148 +285,6 @@ class TaskServiceImplTest {
         request.setInputType("fax");
 
         BusinessException ex = assertThrows(BusinessException.class, () -> service.create(1L, request));
-
-        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
-    }
-
-    @Test
-    @DisplayName("会话消息：最新一条 waiting_input → 续写它，不新建、不另派发")
-    void sendMessage_waitingInput_repliesToExistingTask() {
-        Task waiting = task(70L, 1L, 5L, "waiting_input");
-        when(taskMapper.selectOne(any())).thenReturn(waiting);
-
-        SessionMessageData data = service.sendMessage(1L, "chat-a", message("继续，把结果写进 SUMMARY.md"));
-
-        assertEquals("input", data.getAction());
-        assertEquals(70L, data.getTaskId());
-        assertEquals("executing", data.getStatus());
-        assertEquals("chat-a", data.getSessionId());
-        verify(taskMapper, org.mockito.Mockito.never()).insert(any(Task.class));
-        verify(pythonInternalClient).submitTaskInput(org.mockito.ArgumentMatchers.eq(70L), any());
-    }
-
-    @Test
-    @DisplayName("会话消息：最新一条仍在执行 → 40001（不并行、不落库）")
-    void sendMessage_runningTask_rejected() {
-        when(taskMapper.selectOne(any())).thenReturn(task(71L, 1L, 5L, "executing"));
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.sendMessage(1L, "chat-a", message("再来一条")));
-
-        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
-        verify(taskMapper, org.mockito.Mockito.never()).insert(any(Task.class));
-    }
-
-    @Test
-    @DisplayName("会话消息：Python 已无挂起运行时（404）→ 降级为同会话新开，不报 500")
-    void sendMessage_staleWaitingInput_fallsBackToNewTask() {
-        Task waiting = task(72L, 1L, 5L, "waiting_input");
-        waiting.setSessionId("chat-d");
-        Task created = task(201L, 1L, 5L, "created");
-        created.setSessionId("chat-d");
-        // 1) 找会话最新一条  2) replyInput 里的归属校验  3) execute 里的归属校验
-        when(taskMapper.selectOne(any())).thenReturn(waiting, waiting, created);
-        doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "调用 Python 内部接口失败（HTTP 404）"))
-                .when(pythonInternalClient).submitTaskInput(org.mockito.ArgumentMatchers.anyLong(), any());
-
-        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
-        when(taskMapper.selectCount(any())).thenReturn(0L);
-        doAnswer(inv -> {
-            ((Task) inv.getArgument(0)).setId(201L);
-            return 1;
-        }).when(taskMapper).insert(any(Task.class));
-        ApiKey apiKey = new ApiKey();
-        apiKey.setId(7L);
-        apiKey.setUserId(1L);
-        apiKey.setAlias("qq-key");
-        apiKey.setEncryptedKey("AES-CIPHERTEXT");
-        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
-        when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
-        when(agentConfigAssembler.assemble(any(Agent.class), org.mockito.ArgumentMatchers.eq("qq-key")))
-                .thenReturn(new AgentConfigPayload());
-        when(taskStepMapper.selectCount(any())).thenReturn(0L);
-
-        SessionMessageData data = service.sendMessage(1L, "chat-d", message("再来一句"));
-
-        assertEquals("created", data.getAction());
-        assertEquals(201L, data.getTaskId());
-        verify(pythonInternalClient).executeTask(any(TaskExecutePayload.class));
-    }
-
-    @Test
-    @DisplayName("会话消息：Python 连不上（非 404）→ 原样报错，不偷偷新开一条")
-    void sendMessage_pythonDown_propagates() {
-        when(taskMapper.selectOne(any())).thenReturn(task(73L, 1L, 5L, "waiting_input"));
-        doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "无法连接 Python 内部服务"))
-                .when(pythonInternalClient).submitTaskInput(org.mockito.ArgumentMatchers.anyLong(), any());
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.sendMessage(1L, "chat-e", message("再来一句")));
-
-        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
-        verify(taskMapper, org.mockito.Mockito.never()).insert(any(Task.class));
-    }
-
-    @Test
-    @DisplayName("会话消息：会话为空 → 用同一 session_id 新开并立即下发")
-    void sendMessage_emptySession_createsAndDispatches() {
-        Task created = task(200L, 1L, 5L, "created");
-        created.setSessionId("chat-b");
-        // 第一次 selectOne 是「找会话里最新一条」（空会话 → null），第二次是 execute 里的归属校验
-        when(taskMapper.selectOne(any())).thenReturn(null, created);
-        Agent agent = agent(5L, 1L, 7L);
-        when(agentMapper.selectOne(any())).thenReturn(agent);
-        when(taskMapper.selectCount(any())).thenReturn(0L);
-        doAnswer(inv -> {
-            ((Task) inv.getArgument(0)).setId(200L);
-            return 1;
-        }).when(taskMapper).insert(any(Task.class));
-
-        ApiKey apiKey = new ApiKey();
-        apiKey.setId(7L);
-        apiKey.setUserId(1L);
-        apiKey.setAlias("qq-key");
-        apiKey.setEncryptedKey("AES-CIPHERTEXT");
-        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
-        when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
-        when(agentConfigAssembler.assemble(any(Agent.class), org.mockito.ArgumentMatchers.eq("qq-key")))
-                .thenReturn(new AgentConfigPayload());
-        when(taskStepMapper.selectCount(any())).thenReturn(0L);
-
-        SessionMessageData data = service.sendMessage(1L, "chat-b", message("第一句"));
-
-        assertEquals("created", data.getAction());
-        assertEquals(200L, data.getTaskId());
-        assertEquals("executing", data.getStatus());
-
-        ArgumentCaptor<Task> inserted = ArgumentCaptor.forClass(Task.class);
-        verify(taskMapper).insert(inserted.capture());
-        assertEquals("chat-b", inserted.getValue().getSessionId());
-
-        ArgumentCaptor<TaskExecutePayload> dispatched = ArgumentCaptor.forClass(TaskExecutePayload.class);
-        verify(pythonInternalClient).executeTask(dispatched.capture());
-        assertEquals(200L, dispatched.getValue().getTaskId());
-    }
-
-    @Test
-    @DisplayName("会话消息：要新开却不给 agent_id → 40001")
-    void sendMessage_newTaskRequiresAgent() {
-        when(taskMapper.selectOne(any())).thenReturn(null);
-        SessionMessageRequest request = message("没有 agent");
-        request.setAgentId(null);
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.sendMessage(1L, "chat-c", request));
-
-        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
-        verify(taskMapper, org.mockito.Mockito.never()).insert(any(Task.class));
-    }
-
-    @Test
-    @DisplayName("会话消息：session_id 为空 → 40001")
-    void sendMessage_blankSessionId_rejected() {
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.sendMessage(1L, "   ", message("无所谓")));
 
         assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
     }

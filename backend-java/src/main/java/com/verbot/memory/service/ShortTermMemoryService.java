@@ -35,7 +35,18 @@ public interface ShortTermMemoryService {
     GlobalShortTermClearData clearGlobalShortTerm();
 
     /** 读取指定 Agent 的私有短期记忆（跨工作区扫描合并，时间倒序）。 */
-    AgentShortTermListData listAgentShortTerm(long agentId, int limit);
+    default AgentShortTermListData listAgentShortTerm(long agentId, int limit) {
+        return listAgentShortTerm(agentId, limit, null);
+    }
+
+    /**
+     * 读取指定 Agent 的私有短期记忆。
+     *
+     * <p>传 {@code sessionId} 时只读该会话的键
+     * {@code session:agent:{user_id}:{agent_id}:s:{session_id}}（P4.5 §7.3，C-7 修复点）；
+     * 不传则保持旧行为，跨 Session 合并该 Agent 的全部私有短期。</p>
+     */
+    AgentShortTermListData listAgentShortTerm(long agentId, int limit, String sessionId);
 
     /** 清空指定 Agent 在全部工作区下的私有短期记忆。 */
     AgentShortTermClearData clearAgentShortTerm(long agentId);

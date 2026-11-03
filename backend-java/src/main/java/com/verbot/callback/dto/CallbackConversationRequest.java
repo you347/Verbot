@@ -33,6 +33,9 @@ public class CallbackConversationRequest {
     /** 关联任务 ID（纯聊天类型可为空）。 */
     private Long taskId;
 
+    /** 会话标识（P4.5 §5.1）：可空，缺省由 Java 按 {@code task_id} 反查回填。 */
+    private String sessionId;
+
     /** 角色：user/assistant/system/tool。 */
     @NotBlank(message = "不能为空")
     private String role;
@@ -69,6 +72,14 @@ public class CallbackConversationRequest {
 
     public void setTaskId(Long taskId) {
         this.taskId = taskId;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getRole() {

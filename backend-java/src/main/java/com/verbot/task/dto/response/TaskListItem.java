@@ -12,6 +12,9 @@ public class TaskListItem {
     /** 会话标识：同一聊天区的多轮任务共用（侧栏按它合并成一行）。 */
     private String sessionId;
 
+    /** 父任务 id：为空表示顶层任务（一次用户提问 = 一轮），非空为多 Agent 子任务卡片。 */
+    private Long parentTaskId;
+
     private Long agentId;
 
     private String title;
@@ -51,6 +54,14 @@ public class TaskListItem {
 
     public Long getAgentId() {
         return agentId;
+    }
+
+    public Long getParentTaskId() {
+        return parentTaskId;
+    }
+
+    public void setParentTaskId(Long parentTaskId) {
+        this.parentTaskId = parentTaskId;
     }
 
     public void setAgentId(Long agentId) {

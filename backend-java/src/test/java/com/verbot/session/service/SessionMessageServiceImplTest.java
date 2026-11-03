@@ -1,0 +1,471 @@
+package com.verbot.session.service;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.verbot.callback.entity.ConversationLog;
+import com.verbot.callback.mapper.ConversationLogMapper;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.session.entity.Session;
+import com.verbot.session.mapper.SessionMapper;
+import com.verbot.task.dto.request.SessionMessageRequest;
+import com.verbot.task.dto.request.TaskCreateRequest;
+import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.response.SessionMessageData;
+import com.verbot.task.dto.response.TaskCreateData;
+import com.verbot.task.entity.Task;
+import com.verbot.task.mapper.TaskMapper;
+import com.verbot.task.service.TaskService;
+
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+
+import java.time.LocalDateTime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link SessionMessageServiceImpl} 单元测试（纯 Mockito，不连 MySQL）。
+ *
+ * <p>覆盖设计 §5.2 的九步事务：{@code FOR UPDATE} 串行化、首次建会话校验、
+ * 会话可用性校验、waiting_input 续写 / 终态新开、脏数据 50001、
+ * 404 降级新开，以及 P2 阶段 {@code write-user-message=false} 不重复计数。</p>
+ *
+ * <p>测试环境里 {@code TransactionSynchronizationManager} 未激活，
+ * 因此 {@code registerAfterCommit} 会同步直调派发逻辑（不依赖真实事务）。</p>
+ */
+@ExtendWith(MockitoExtension.class)
+class SessionMessageServiceImplTest {
+
+    private static final long USER_ID = 1L;
+
+    private static final String SESSION_ID = "s-a";
+
+    @Mock
+    private SessionMapper sessionMapper;
+
+    @Mock
+    private TaskMapper taskMapper;
+
+    @Mock
+    private ConversationLogMapper conversationLogMapper;
+
+    @Mock
+    private TaskService taskService;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
+    private SessionMessageServiceImpl service;
+
+    @BeforeAll
+    static void initTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, Session.class);
+        TableInfoHelper.initTableInfo(assistant, Task.class);
+        TableInfoHelper.initTableInfo(assistant, ConversationLog.class);
+    }
+
+    @BeforeEach
+    void setUp() {
+        service = new SessionMessageServiceImpl(sessionMapper, taskMapper, conversationLogMapper,
+                taskService, transactionManager, false);
+    }
+
+    // ---------------------- 参数校验 ----------------------
+
+    @Test
+    @DisplayName("session_id 为空 → 40001")
+    void send_blankSessionId() {
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, "   ", textRequest("你好")));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("content 全空白 → 40001")
+    void send_blankContent() {
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, textRequest("   ")));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("input_type 非法 → 40001")
+    void send_invalidInputType() {
+        SessionMessageRequest request = textRequest("你好");
+        request.setInputType("video");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    // ---------------------- 首次建会话 ----------------------
+
+    @Test
+    @DisplayName("首次消息缺 agent_id → 40001")
+    void send_firstMessageWithoutAgentId() {
+        SessionMessageRequest request = textRequest("你好");
+        request.setWorkspacePath("/tmp/ws");
+        request.setCommandMode("goal");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("首次消息缺 workspace_path → 40001")
+    void send_firstMessageWithoutWorkspace() {
+        SessionMessageRequest request = textRequest("你好");
+        request.setAgentId(5L);
+        request.setCommandMode("goal");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("首次消息缺 command_mode → 40001")
+    void send_firstMessageWithoutCommandMode() {
+        SessionMessageRequest request = textRequest("你好");
+        request.setAgentId(5L);
+        request.setWorkspacePath("/tmp/ws");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("首次消息：建会话（标题取内容、工作区去空白）后新开任务并 execute")
+    void send_firstMessageCreatesSessionAndTask() {
+        when(taskService.create(eq(USER_ID), any(TaskCreateRequest.class)))
+                .thenReturn(new TaskCreateData(100L, "created", LocalDateTime.now()));
+        when(taskMapper.selectById(100L)).thenReturn(task(100L, "created"));
+
+        SessionMessageRequest request = textRequest("帮我写周报");
+        request.setAgentId(5L);
+        request.setWorkspacePath("  /tmp/ws  ");
+        request.setCommandMode("goal");
+
+        SessionMessageData data = service.send(USER_ID, SESSION_ID, request);
+
+        ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
+        verify(sessionMapper).insert(sessionCaptor.capture());
+        Session inserted = sessionCaptor.getValue();
+        assertEquals(SESSION_ID, inserted.getSessionId());
+        assertEquals(USER_ID, inserted.getUserId().longValue());
+        assertEquals(5L, inserted.getAgentId().longValue());
+        assertEquals("/tmp/ws", inserted.getWorkspacePath());
+        assertEquals("帮我写周报", inserted.getTitle());
+        assertEquals("active", inserted.getStatus());
+        assertEquals(0, inserted.getTaskCount().intValue());
+
+        assertEquals("created", data.getAction());
+        assertEquals(100L, data.getTaskId());
+        assertEquals("executing", data.getStatus());
+        verify(taskService).execute(USER_ID, 100L);
+    }
+
+    @Test
+    @DisplayName("串行化：读取会话时带 FOR UPDATE")
+    void send_serializesWithForUpdate() {
+        Session session = session("active", 70L);
+        when(sessionMapper.selectOne(any())).thenReturn(session);
+        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+
+        service.send(USER_ID, SESSION_ID, textRequest("继续"));
+
+        ArgumentCaptor<Wrapper<Session>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(sessionMapper).selectOne(captor.capture());
+        assertTrue(String.valueOf(captor.getValue().getSqlSegment()).contains("FOR UPDATE"));
+    }
+
+    // ---------------------- 会话可用性校验 ----------------------
+
+    @Test
+    @DisplayName("会话不属于当前用户 → 40401（不区分不存在）")
+    void send_sessionOfOtherUser() {
+        Session session = session("active", null);
+        session.setUserId(2L);
+        when(sessionMapper.selectOne(any())).thenReturn(session);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, textRequest("你好")));
+
+        assertEquals(ResultCode.NOT_FOUND.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("已归档会话 → 40001")
+    void send_archivedSession() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("archived", null));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, textRequest("你好")));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("agent_id 与会话绑定不一致 → 40001")
+    void send_agentMismatch() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", null));
+        SessionMessageRequest request = textRequest("你好");
+        request.setAgentId(6L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("workspace_path 与会话绑定不一致 → 40001")
+    void send_workspaceMismatch() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", null));
+        SessionMessageRequest request = textRequest("你好");
+        request.setWorkspacePath("/tmp/other");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    // ---------------------- 任务路由 ----------------------
+
+    @Test
+    @DisplayName("最新任务非终态且非 waiting_input → 40001")
+    void send_latestTaskRunning() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(task(70L, "executing"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, textRequest("你好")));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskService, never()).create(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("最新任务 waiting_input → 续写 replyInput，不新建任务")
+    void send_waitingInputResumes() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+
+        SessionMessageData data = service.send(USER_ID, SESSION_ID, textRequest("继续"));
+
+        assertEquals("input", data.getAction());
+        assertEquals(70L, data.getTaskId());
+        ArgumentCaptor<TaskInputRequest> captor = ArgumentCaptor.forClass(TaskInputRequest.class);
+        verify(taskService).replyInput(eq(USER_ID), eq(70L), captor.capture());
+        assertEquals("继续", captor.getValue().getContent());
+        assertEquals("text", captor.getValue().getInputType());
+        verify(taskService, never()).create(anyLong(), any());
+        verify(taskService, never()).execute(anyLong(), anyLong());
+    }
+
+    @Test
+    @DisplayName("最新任务已终态 → 同会话新开任务，task_count +1")
+    void send_afterTerminalTaskCreatesNew() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(task(70L, "done"));
+        when(taskService.create(eq(USER_ID), any(TaskCreateRequest.class)))
+                .thenReturn(new TaskCreateData(71L, "created", LocalDateTime.now()));
+        when(taskMapper.selectById(71L)).thenReturn(task(71L, "created"));
+
+        SessionMessageRequest request = textRequest("再来一次");
+        request.setCommandMode("goal");
+
+        SessionMessageData data = service.send(USER_ID, SESSION_ID, request);
+
+        assertEquals("created", data.getAction());
+        assertEquals(71L, data.getTaskId());
+        verify(taskService).execute(USER_ID, 71L);
+
+        ArgumentCaptor<Wrapper<Session>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(sessionMapper).update(isNull(), captor.capture());
+        String sqlSet = sqlSet(captor.getValue());
+        assertTrue(sqlSet.contains("task_count"));
+        assertTrue(sqlSet.contains("last_task_id"));
+        assertFalse(sqlSet.contains("message_count"));
+    }
+
+    @Test
+    @DisplayName("last_task_id 指向子任务且已无顶层任务 → 50001")
+    void send_anomalyLastTaskIsChild() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 90L));
+        Task child = task(90L, "done");
+        child.setParentTaskId(70L);
+        when(taskMapper.selectById(90L)).thenReturn(child);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, textRequest("你好")));
+
+        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
+    }
+
+    // ---------------------- 404 降级 ----------------------
+
+    @Test
+    @DisplayName("续写遇 Python 无挂起运行时 404 → 降级同会话新开并 execute")
+    void send_replyInput404DegradesToNewTask() {
+        Session session = session("active", 70L);
+        when(sessionMapper.selectOne(any())).thenReturn(session);
+        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+        doThrow(new BusinessException(ResultCode.INTERNAL_ERROR,
+                "调用 Python 失败：POST /api/v1/tasks/70/input 返回 HTTP 404"))
+                .when(taskService).replyInput(eq(USER_ID), eq(70L), any(TaskInputRequest.class));
+        when(taskService.create(eq(USER_ID), any(TaskCreateRequest.class)))
+                .thenReturn(new TaskCreateData(80L, "created", LocalDateTime.now()));
+        when(sessionMapper.selectById(SESSION_ID)).thenReturn(session);
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+
+        service.send(USER_ID, SESSION_ID, textRequest("继续"));
+
+        verify(taskService).create(eq(USER_ID), any(TaskCreateRequest.class));
+        verify(taskService).execute(USER_ID, 80L);
+    }
+
+    @Test
+    @DisplayName("续写遇非 404 错误 → 原样抛出，不降级")
+    void send_replyInputOtherErrorPropagates() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+        doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "调用 Python 失败：连接超时"))
+                .when(taskService).replyInput(eq(USER_ID), eq(70L), any(TaskInputRequest.class));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.send(USER_ID, SESSION_ID, textRequest("继续")));
+
+        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
+        verify(taskService, never()).create(anyLong(), any());
+    }
+
+    // ---------------------- user 消息开关 ----------------------
+
+    @Test
+    @DisplayName("write-user-message=false：不写 user 消息，也不累加 message_count")
+    void send_writeUserMessageDisabled() {
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+
+        service.send(USER_ID, SESSION_ID, textRequest("继续"));
+
+        verify(conversationLogMapper, never()).insert(any(ConversationLog.class));
+        ArgumentCaptor<Wrapper<Session>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(sessionMapper).update(isNull(), captor.capture());
+        assertFalse(sqlSet(captor.getValue()).contains("message_count"));
+    }
+
+    @Test
+    @DisplayName("write-user-message=true：写 user 消息、回填 task_id 并累加 message_count")
+    void send_writeUserMessageEnabled() {
+        SessionMessageServiceImpl enabled = new SessionMessageServiceImpl(sessionMapper, taskMapper,
+                conversationLogMapper, taskService, transactionManager, true);
+        when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
+        when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
+        doAnswer(invocation -> {
+            ConversationLog row = invocation.getArgument(0);
+            row.setId(900L);
+            return 1;
+        }).when(conversationLogMapper).insert(any(ConversationLog.class));
+
+        enabled.send(USER_ID, SESSION_ID, textRequest("继续"));
+
+        ArgumentCaptor<ConversationLog> logCaptor = ArgumentCaptor.forClass(ConversationLog.class);
+        verify(conversationLogMapper).insert(logCaptor.capture());
+        ConversationLog written = logCaptor.getValue();
+        assertEquals("user", written.getRole());
+        assertEquals(SESSION_ID, written.getSessionId());
+        assertEquals("继续", written.getContent());
+
+        ArgumentCaptor<Wrapper<ConversationLog>> logUpdate = ArgumentCaptor.forClass(Wrapper.class);
+        verify(conversationLogMapper).update(isNull(), logUpdate.capture());
+        assertTrue(sqlSet(logUpdate.getValue()).contains("task_id"));
+
+        ArgumentCaptor<Wrapper<Session>> sessionUpdate = ArgumentCaptor.forClass(Wrapper.class);
+        verify(sessionMapper).update(isNull(), sessionUpdate.capture());
+        assertTrue(sqlSet(sessionUpdate.getValue()).contains("message_count"));
+    }
+
+    // ---------------------- 辅助 ----------------------
+
+    private SessionMessageRequest textRequest(String content) {
+        SessionMessageRequest request = new SessionMessageRequest();
+        request.setContent(content);
+        request.setInputType("text");
+        return request;
+    }
+
+    private Session session(String status, Long lastTaskId) {
+        Session session = new Session();
+        session.setSessionId(SESSION_ID);
+        session.setUserId(USER_ID);
+        session.setAgentId(5L);
+        session.setWorkspacePath("/tmp/ws");
+        session.setTitle("会话 s-a");
+        session.setStatus(status);
+        session.setPinned(0);
+        session.setLastTaskId(lastTaskId);
+        session.setTaskCount(1);
+        session.setMessageCount(2);
+        session.setIsDeleted(0);
+        session.setLastMessageAt(LocalDateTime.now());
+        session.setCreatedAt(LocalDateTime.now());
+        session.setUpdatedAt(LocalDateTime.now());
+        return session;
+    }
+
+    private Task task(long id, String status) {
+        Task task = new Task();
+        task.setId(id);
+        task.setUserId(USER_ID);
+        task.setSessionId(SESSION_ID);
+        task.setStatus(status);
+        return task;
+    }
+
+    private Task waitingInputTask(long id, String commandMode) {
+        Task task = task(id, "waiting_input");
+        task.setCommandMode(commandMode);
+        return task;
+    }
+
+    private static String sqlSet(Wrapper<?> wrapper) {
+        return ((LambdaUpdateWrapper<?>) wrapper).getSqlSet();
+    }
+}

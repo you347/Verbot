@@ -15,6 +15,9 @@ public class TaskExecutePayload {
 
     private Long userId;
 
+    /** 会话标识（P4.5 §7.1）：Python 以它作为主任务图的 {@code thread_id}。 */
+    private String sessionId;
+
     private AgentConfigPayload agentConfig;
 
     private String inputText;
@@ -48,6 +51,14 @@ public class TaskExecutePayload {
 
     public void setUserId(Long userId) {
         this.userId = userId;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public AgentConfigPayload getAgentConfig() {

@@ -28,6 +28,8 @@ import com.verbot.callback.mapper.OutputMapper;
 import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.session.entity.Session;
+import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
@@ -145,6 +147,9 @@ public class CallbackServiceImpl implements CallbackService {
 
     private final LlmUsageMapper llmUsageMapper;
 
+    /** 会话表：assistant 消息落库时回填 {@code session_id} 并联动会话计数（P4.5 §5.1）。 */
+    private final SessionMapper sessionMapper;
+
     private final ObjectMapper objectMapper;
 
     /** 幂等账本 / 重试可观测直接写 {@code system_logs}（P2/T22，不新增表、不改 schema）。 */
@@ -159,6 +164,7 @@ public class CallbackServiceImpl implements CallbackService {
                                AgentMessageMapper agentMessageMapper,
                                WorkReportMapper workReportMapper,
                                LlmUsageMapper llmUsageMapper,
+                               SessionMapper sessionMapper,
                                ObjectMapper objectMapper,
                                JdbcTemplate jdbcTemplate,
                                com.verbot.output.service.OutputSnapshotStore outputSnapshotStore) {
@@ -171,6 +177,7 @@ public class CallbackServiceImpl implements CallbackService {
         this.agentMessageMapper = agentMessageMapper;
         this.workReportMapper = workReportMapper;
         this.llmUsageMapper = llmUsageMapper;
+        this.sessionMapper = sessionMapper;
         this.objectMapper = objectMapper;
         this.jdbcTemplate = jdbcTemplate;
         this.outputSnapshotStore = outputSnapshotStore;
@@ -357,10 +364,12 @@ public class CallbackServiceImpl implements CallbackService {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
+        String sessionId = resolveSessionId(request);
         ConversationLog conversationLog = new ConversationLog();
         conversationLog.setUserId(request.getUserId());
         conversationLog.setAgentId(request.getAgentId());
         conversationLog.setTaskId(request.getTaskId());
+        conversationLog.setSessionId(sessionId);
         conversationLog.setRole(request.getRole());
         conversationLog.setContent(request.getContent());
         conversationLog.setTokenCount(request.getTokenCount());
@@ -368,9 +377,36 @@ public class CallbackServiceImpl implements CallbackService {
         conversationLog.setCreatedAt(now);
         conversationLog.setUpdatedAt(now);
         conversationLogMapper.insert(conversationLog);
-        log.info("回调落库 conversation_logs: user_id={} agent_id={} role={}",
-                request.getUserId(), request.getAgentId(), request.getRole());
+        touchSessionAfterMessage(sessionId, request.getUserId(), now);
+        log.info("回调落库 conversation_logs: user_id={} agent_id={} role={} session_id={}",
+                request.getUserId(), request.getAgentId(), request.getRole(), sessionId);
         markProcessed(request.getRequestId(), "conversations");
+    }
+
+    /** 回调体未带 session_id 时按 {@code task_id} 反查（P4.5 §5.1）。 */
+    private String resolveSessionId(CallbackConversationRequest request) {
+        if (StringUtils.hasText(request.getSessionId())) {
+            return request.getSessionId().trim();
+        }
+        if (request.getTaskId() == null) {
+            return null;
+        }
+        Task task = taskMapper.selectById(request.getTaskId());
+        return task == null ? null : task.getSessionId();
+    }
+
+    /** 消息落库后刷新会话汇总：{@code message_count+1} 与 {@code last_message_at}。 */
+    private void touchSessionAfterMessage(String sessionId, Long userId, LocalDateTime now) {
+        if (!StringUtils.hasText(sessionId) || userId == null) {
+            return;
+        }
+        sessionMapper.update(null, Wrappers.<Session>lambdaUpdate()
+                .eq(Session::getSessionId, sessionId)
+                .eq(Session::getUserId, userId)
+                .eq(Session::getIsDeleted, 0)
+                .setSql("message_count = message_count + 1")
+                .set(Session::getLastMessageAt, now)
+                .set(Session::getUpdatedAt, now));
     }
 
     // ---------------------------------------------------------------------

@@ -30,11 +30,9 @@ import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.SubtaskSpec;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
-import com.verbot.task.dto.request.SessionMessageRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
-import com.verbot.task.dto.response.SessionMessageData;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
@@ -119,9 +117,6 @@ public class TaskServiceImpl implements TaskService {
 
     private static final Set<String> TERMINAL_STATUSES = Set.of("done", "cancelled", "error");
 
-    /** 还在跑的状态：会话里最新一条处于这些状态时，不允许再发新消息（否则并行两个任务）。 */
-    private static final Set<String> RUNNING_STATUSES = Set.of("planning", "executing", "retrying");
-
     /**
      * 允许编辑计划的状态（T32）。
      *
@@ -132,15 +127,6 @@ public class TaskServiceImpl implements TaskService {
      * 开始执行（executing/retrying）与终态一律锁定。偏差已记入 T32 报告。</p>
      */
     private static final Set<String> PLAN_EDITABLE_STATUSES = Set.of(STATUS_PLANNING, STATUS_WAITING_INPUT);
-
-    /** session_id 上限，与 tasks.session_id VARCHAR(64) 对齐。 */
-    private static final int SESSION_ID_MAX_LENGTH = 64;
-
-    /** 会话消息走了「续写已有任务」。 */
-    private static final String ACTION_INPUT = "input";
-
-    /** 会话消息走了「用同一会话新开一条任务」。 */
-    private static final String ACTION_CREATED = "created";
 
     private static final String INPUT_TYPE_TEXT = "text";
 
@@ -212,6 +198,11 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
+    public PageResult<TaskListItem> list(int page, int size, Long agentId, String status, String sessionId) {
+        return list(requireLoginUserId(), page, size, agentId, status, sessionId);
+    }
+
+    @Override
     public TaskCreateData create(TaskCreateRequest request) {
         return create(requireLoginUserId(), request);
     }
@@ -273,6 +264,10 @@ public class TaskServiceImpl implements TaskService {
     // ---------------------------------------------------------------------
 
     PageResult<TaskListItem> list(long userId, int page, int size, Long agentId, String status) {
+        return list(userId, page, size, agentId, status, null);
+    }
+
+    PageResult<TaskListItem> list(long userId, int page, int size, Long agentId, String status, String sessionId) {
         int p = normalizePage(page);
         int s = normalizeSize(size);
         LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery()
@@ -280,6 +275,9 @@ public class TaskServiceImpl implements TaskService {
                 .eq(Task::getIsDeleted, 0);
         if (agentId != null) {
             wrapper.eq(Task::getAgentId, agentId);
+        }
+        if (StringUtils.hasText(sessionId)) {
+            wrapper.eq(Task::getSessionId, sessionId.trim());
         }
         if (StringUtils.hasText(status)) {
             wrapper.eq(Task::getStatus, status);
@@ -292,8 +290,9 @@ public class TaskServiceImpl implements TaskService {
         return PageResult.of(records, total, p, s);
     }
 
+    @Override
     @Transactional
-    TaskCreateData create(long userId, TaskCreateRequest request) {
+    public TaskCreateData create(long userId, TaskCreateRequest request) {
         String inputType = normalizeInputType(request.getInputType());
         String commandMode = normalizeCommandMode(request.getCommandMode());
         findOwnedAgent(userId, request.getAgentId());
@@ -363,8 +362,9 @@ public class TaskServiceImpl implements TaskService {
         return buildDetail(userId, taskId);
     }
 
+    @Override
     @Transactional
-    TaskActionData execute(long userId, long taskId) {
+    public TaskActionData execute(long userId, long taskId) {
         Task task = findOwnedTask(userId, taskId);
         if (STATUS_EXECUTING.equals(task.getStatus())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务已在执行中");
@@ -385,7 +385,7 @@ public class TaskServiceImpl implements TaskService {
      */
     @Transactional
     TaskActionData confirm(long userId, long taskId, TaskConfirmRequest request) {
-        findOwnedTask(userId, taskId);
+        Task task = findOwnedTask(userId, taskId);
         boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
 
         // T32：确认弹窗里改过的计划先按同一套校验/状态约束落库，再续跑。
@@ -399,7 +399,7 @@ public class TaskServiceImpl implements TaskService {
 
         if (confirmed) {
             // 先恢复图再落库：恢复失败时抛错、事务回滚，任务仍是 waiting_input，用户可重试
-            pythonInternalClient.submitTaskInput(taskId, new TaskInputPayload(CONFIRM_MESSAGE, "text"));
+            pythonInternalClient.submitTaskInput(taskId, inputPayload(task.getSessionId(), CONFIRM_MESSAGE, "text"));
         } else {
             try {
                 pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
@@ -517,132 +517,22 @@ public class TaskServiceImpl implements TaskService {
         return new TaskRetryData(taskId, STATUS_EXECUTING, retryCount, "已重新下发执行指令");
     }
 
+    @Override
     @Transactional
-    TaskActionData replyInput(long userId, long taskId, TaskInputRequest request) {
+    public TaskActionData replyInput(long userId, long taskId, TaskInputRequest request) {
         Task task = findOwnedTask(userId, taskId);
         if (!STATUS_WAITING_INPUT.equals(task.getStatus())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务当前不在等待输入（waiting_input）状态");
         }
         String inputType = normalizeInputType(request.getInputType());
-        pythonInternalClient.submitTaskInput(taskId, new TaskInputPayload(request.getContent(), inputType));
+        pythonInternalClient.submitTaskInput(taskId,
+                inputPayload(task.getSessionId(), request.getContent(), inputType));
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .eq(Task::getUserId, userId)
                 .set(Task::getStatus, STATUS_EXECUTING)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
         return new TaskActionData(taskId, STATUS_EXECUTING, "已提交用户输入");
-    }
-
-    @Override
-    public SessionMessageData sendMessage(String sessionId, SessionMessageRequest request) {
-        return sendMessage(requireLoginUserId(), sessionId, request);
-    }
-
-    /**
-     * 会话内发消息：同一个聊天区再发一条提示词。
-     *
-     * <p>分派顺序：能续写就续写，不能续写就新开一条并立即下发。用户只看到「发送」一个动作，
-     * 由后端判断这条消息属于哪条任务——前端不需要知道 waiting_input 这类状态机细节。</p>
-     *
-     * <p>为什么不复用 {@code input} 接口硬怼：{@code replyInput} 只接受 waiting_input
-     * （{@code TaskServiceImpl:422}），而一条正常结束的任务是 done，直接调会 40001。</p>
-     */
-    @Transactional
-    SessionMessageData sendMessage(long userId, String sessionId, SessionMessageRequest request) {
-        String sid = sessionId == null ? "" : sessionId.trim();
-        if (sid.isEmpty() || sid.length() > SESSION_ID_MAX_LENGTH) {
-            throw new BusinessException(ResultCode.PARAM_INVALID,
-                    "session_id 不能为空且不超过 " + SESSION_ID_MAX_LENGTH + " 个字符");
-        }
-
-        Task latest = findLatestInSession(userId, sid);
-        if (latest == null) {
-            return createInSession(userId, sid, request);
-        }
-
-        String status = latest.getStatus();
-        if (STATUS_WAITING_INPUT.equals(status)) {
-            TaskInputRequest input = new TaskInputRequest();
-            input.setContent(request.getContent());
-            input.setInputType(request.getInputType());
-            try {
-                TaskActionData action = replyInput(userId, latest.getId(), input);
-                return new SessionMessageData(sid, latest.getId(), action.getStatus(), ACTION_INPUT);
-            } catch (BusinessException e) {
-                // 库里是 waiting_input，但 Python 那边已经没有挂起的运行时（HTTP 404）：
-                // 这条续写永远不可能成功，硬报 500 只会让用户以为消息发不出去。
-                // 降级成「同会话新开一条」——用户要的是把这句话执行掉，不是看到状态机真相。
-                if (!isPythonNoPendingInput(e)) {
-                    throw e;
-                }
-                log.warn("会话续写失败（Python 无挂起运行时），改为同会话新开：session={} task_id={}",
-                        sid, latest.getId());
-            }
-        }
-        if (RUNNING_STATUSES.contains(latest.getStatus())) {
-            throw new BusinessException(ResultCode.PARAM_INVALID,
-                    "会话里最新一条任务还在执行（" + latest.getStatus() + "），请等它结束或先停止");
-        }
-        return createInSession(userId, sid, request);
-    }
-
-    /**
-     * 判断是不是「Python 没有这个任务的挂起会话」。
-     *
-     * <p>{@code HttpPythonInternalClient} 把所有非成功响应都包成
-     * {@code BusinessException(INTERNAL_ERROR, "调用 Python 内部接口失败（HTTP 404）")}，
-     * 没有暴露类型化的异常，只能看状态码文本。等它补了异常类型就换成类型判断。</p>
-     *
-     * <p>为什么不一律降级：Python 整个挂掉（连不上）时，降级只会多建一条同样跑不起来的任务，
-     * 这时候该老实报错。</p>
-     */
-    private boolean isPythonNoPendingInput(BusinessException e) {
-        String message = e.getMessage();
-        return message != null && message.contains("HTTP 404");
-    }
-
-    /**
-     * 会话里最新一条任务（子任务不算：拆解出的子任务会继承父会话，它是执行细节，不是会话代表）。
-     */
-    private Task findLatestInSession(long userId, String sessionId) {
-        return taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
-                .eq(Task::getUserId, userId)
-                .eq(Task::getSessionId, sessionId)
-                .eq(Task::getIsDeleted, 0)
-                .isNull(Task::getParentTaskId)
-                .orderByDesc(Task::getCreatedAt)
-                .orderByDesc(Task::getId)
-                .last("LIMIT 1"));
-    }
-
-    /**
-     * 用同一 session_id 新开一条任务并立即下发。
-     *
-     * <p>必须一起下发：前端只调本接口，若只建不跑，用户发了消息却看不到任何动静。</p>
-     */
-    private SessionMessageData createInSession(long userId, String sid, SessionMessageRequest request) {
-        if (request.getAgentId() == null) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "新开任务需要 agent_id");
-        }
-        if (!StringUtils.hasText(request.getCommandMode())) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "新开任务需要 command_mode（plan/goal）");
-        }
-        if (!StringUtils.hasText(request.getWorkspacePath())) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "新开任务需要 workspace_path");
-        }
-        TaskCreateRequest create = new TaskCreateRequest();
-        create.setAgentId(request.getAgentId());
-        create.setInputText(request.getContent());
-        create.setInputType(request.getInputType());
-        create.setCommandMode(request.getCommandMode());
-        create.setWorkspacePath(request.getWorkspacePath());
-        create.setAttachments(request.getAttachments());
-        create.setTokenBudget(request.getTokenBudget());
-        create.setSessionId(sid);
-
-        TaskCreateData created = create(userId, create);
-        execute(userId, created.getTaskId());
-        return new SessionMessageData(sid, created.getTaskId(), STATUS_EXECUTING, ACTION_CREATED);
     }
 
     /**
@@ -726,6 +616,8 @@ public class TaskServiceImpl implements TaskService {
         SupervisorTaskPayload payload = new SupervisorTaskPayload();
         payload.setParentTaskId(parent.getId());
         payload.setUserId(userId);
+        // 子任务已继承父任务 session（见上部 child.setSessionId），Python 据此拼 worker thread_id
+        payload.setSessionId(parent.getSessionId());
         payload.setWorkspacePath(parent.getWorkspacePath());
         payload.setCommandMode(defaultMode);
         payload.setSubtasks(descriptors);
@@ -862,6 +754,13 @@ public class TaskServiceImpl implements TaskService {
     // 内部工具
     // ---------------------------------------------------------------------
 
+    /** 组装用户输入下发体：P4.5 起必须携带 {@code session_id}，Python 才能复用同一 thread。 */
+    private static TaskInputPayload inputPayload(String sessionId, String content, String inputType) {
+        TaskInputPayload payload = new TaskInputPayload(content, inputType);
+        payload.setSessionId(sessionId);
+        return payload;
+    }
+
     /** 组装下发请求并调用 Python，随后更新任务状态并写入初始步骤。 */
     private void dispatchExecution(Task task, long userId) {
         Agent agent = findOwnedAgent(userId, task.getAgentId());
@@ -876,6 +775,7 @@ public class TaskServiceImpl implements TaskService {
         payload.setTaskId(task.getId());
         payload.setAgentId(task.getAgentId());
         payload.setUserId(userId);
+        payload.setSessionId(task.getSessionId());
         payload.setAgentConfig(config);
         payload.setInputText(task.getInputText());
         payload.setCommandMode(task.getCommandMode());
@@ -1081,6 +981,7 @@ public class TaskServiceImpl implements TaskService {
         TaskListItem item = new TaskListItem();
         item.setId(task.getId());
         item.setSessionId(task.getSessionId());
+        item.setParentTaskId(task.getParentTaskId());
         item.setAgentId(task.getAgentId());
         item.setTitle(task.getTitle());
         item.setStatus(task.getStatus());

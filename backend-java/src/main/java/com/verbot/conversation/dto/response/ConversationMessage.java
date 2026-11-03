@@ -6,13 +6,15 @@ import java.time.LocalDateTime;
  * 对话消息，对应 {@code contracts/openapi/java-api.yaml#ConversationMessage}（文档 8.1）。
  *
  * <p>对外字段经 Jackson snake_case 映射为
- * {@code id / task_id / role / content / created_at / metadata}。</p>
+ * {@code id / task_id / session_id / role / content / created_at / metadata}。</p>
  */
 public class ConversationMessage {
 
     private Long id;
 
     private Long taskId;
+
+    private String sessionId;
 
     /** 角色：user/assistant/system/tool。 */
     private String role;
@@ -37,6 +39,14 @@ public class ConversationMessage {
 
     public void setTaskId(Long taskId) {
         this.taskId = taskId;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getRole() {

@@ -21,6 +21,8 @@ import com.verbot.callback.mapper.OutputMapper;
 import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.session.entity.Session;
+import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
@@ -84,6 +86,11 @@ class CallbackServiceImplTest {
     private WorkReportMapper workReportMapper;
     @Mock
     private LlmUsageMapper llmUsageMapper;
+
+    /** 会话表：assistant 消息落库后回填 session_id 并联动会话计数（P4.5 §5.1）。 */
+    @Mock
+    private SessionMapper sessionMapper;
+
     @Mock
     private ObjectMapper objectMapper;
 
@@ -107,14 +114,15 @@ class CallbackServiceImplTest {
         TableInfoHelper.initTableInfo(assistant, Output.class);
         TableInfoHelper.initTableInfo(assistant, Notification.class);
         TableInfoHelper.initTableInfo(assistant, GlobalMemory.class);
+        TableInfoHelper.initTableInfo(assistant, Session.class);
     }
 
     @BeforeEach
     void setUp() {
         service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
-                agentMessageMapper, workReportMapper, llmUsageMapper, objectMapper,
-                jdbcTemplate, outputSnapshotStore);
+                agentMessageMapper, workReportMapper, llmUsageMapper, sessionMapper,
+                objectMapper, jdbcTemplate, outputSnapshotStore);
     }
 
     private Task existingTask() {

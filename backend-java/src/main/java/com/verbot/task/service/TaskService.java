@@ -8,14 +8,12 @@ import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
-import com.verbot.task.dto.request.SessionMessageRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
-import com.verbot.task.dto.response.SessionMessageData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
 
@@ -37,10 +35,37 @@ import java.util.List;
 public interface TaskService {
 
     /** 任务列表（分页，可按 agent_id / status 过滤）。 */
-    PageResult<TaskListItem> list(int page, int size, Long agentId, String status);
+    default PageResult<TaskListItem> list(int page, int size, Long agentId, String status) {
+        return list(page, size, agentId, status, null);
+    }
+
+    /** 任务列表（分页，额外可按 session_id 过滤；P4.5 §6.6）。 */
+    PageResult<TaskListItem> list(int page, int size, Long agentId, String status, String sessionId);
 
     /** 新建任务（校验 Agent 归属与任务数上限）。 */
     TaskCreateData create(TaskCreateRequest request);
+
+    /**
+     * 以指定用户身份新建任务（只落 {@code status=created}，不下发）。
+     *
+     * <p>供 {@code SessionMessageService} 在发送消息的事务内建 Task 行：
+     * 建行与 user 消息、会话计数必须同事务提交，派发由调用方在提交后触发。</p>
+     */
+    TaskCreateData create(long userId, TaskCreateRequest request);
+
+    /**
+     * 以指定用户身份下发执行。
+     *
+     * <p>供 {@code SessionMessageService} 在事务提交后（{@code afterCommit}）派发新任务。</p>
+     */
+    TaskActionData execute(long userId, long taskId);
+
+    /**
+     * 以指定用户身份提交用户输入（续写 {@code waiting_input} 任务）。
+     *
+     * <p>供 {@code SessionMessageService} 在事务提交后派发续写消息。</p>
+     */
+    TaskActionData replyInput(long userId, long taskId, TaskInputRequest request);
 
     /**
      * 以指定用户身份建任务并立即下发执行，返回任务 ID。
@@ -77,18 +102,6 @@ public interface TaskService {
 
     /** 用户输入回复（调 Python {@code POST /api/v1/tasks/{task_id}/input}）。 */
     TaskActionData replyInput(long taskId, TaskInputRequest request);
-
-    /**
-     * 会话内发消息：同一个聊天区再发一条提示词（2026-10-28）。
-     *
-     * <p>按会话最新一条任务的状态分派，前端只看到一个入口：</p>
-     * <ul>
-     *   <li>{@code waiting_input} → 作为回复提交给它（{@code action = input}）</li>
-     *   <li>会话为空 / 已结束 → 用同一 {@code session_id} 新开一条并立即下发（{@code action = created}）</li>
-     *   <li>仍在 planning / executing / retrying → 40001，等它结束</li>
-     * </ul>
-     */
-    SessionMessageData sendMessage(String sessionId, SessionMessageRequest request);
 
     /**
      * 多 Agent 编排：依据子任务描述建子任务行（{@code parent_task_id} 非空）并派发（M1-E）。

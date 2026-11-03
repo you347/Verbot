@@ -15,6 +15,9 @@ public class SupervisorTaskPayload {
 
     private Long userId;
 
+    /** 会话标识（P4.5 §7.1）：Python 用它拼 worker 的 {@code {session_id}:{task_id}}。 */
+    private String sessionId;
+
     private String workspacePath;
 
     private String commandMode;
@@ -39,6 +42,14 @@ public class SupervisorTaskPayload {
 
     public void setUserId(Long userId) {
         this.userId = userId;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getWorkspacePath() {
