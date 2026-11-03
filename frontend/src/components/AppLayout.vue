@@ -36,6 +36,8 @@ import AppIcon from '@/components/shell/AppIcon.vue'
 
 import { useHealthStore } from '@/stores/health'
 import { useTaskStore } from '@/stores/task'
+import { useTtsStore } from '@/stores/tts'
+import { wsClient, type TtsRequestEventData } from '@/ws/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -45,6 +47,7 @@ const notification_store = useNotificationStore()
 const health = useHealthStore()
 const task_store = useTaskStore()
 const ui = useUiStore()
+const tts = useTtsStore()
 
 /** 头像弹窗内的二级入口（工作台左栏也用它） */
 const menu_items = [
@@ -151,19 +154,34 @@ const api_title = computed(() => {
   return `后端可用，最近一次往返 ${health.api_latency ?? '—'}ms`
 })
 
+/**
+ * 全局播报：tts_request 在壳里**只订阅这一处**（Voice 页不再订阅，避免双播）。
+ * 关闭播报时 store 只记录请求、不合成不播放；失败由 store 弹可见提示。
+ */
+function handle_tts_request(data: TtsRequestEventData): void {
+  void tts.handle_request(data)
+}
+
 onMounted(() => {
   void notification_store.fetchUnreadCount().catch(() => undefined)
   // 状态栏探针：登录后的页面才挂载，所以在这里启停即可
   health.start()
   if (!task_store.tasks.length) void task_store.fetchTasks().catch(() => undefined)
+  // 播报设置以 user_settings 为准；订阅随壳挂载/卸载成对出现
+  void tts.init()
+  wsClient.on<TtsRequestEventData>('tts_request', handle_tts_request)
 })
 
 onUnmounted(() => {
   health.stop()
+  wsClient.off<TtsRequestEventData>('tts_request', handle_tts_request)
+  tts.stop()
 })
 
 function handle_logout(): void {
   ui.closeUserMenu()
+  // 先停播再清会话：登出后不应还有 Agent 声音在响
+  tts.reset()
   auth.logout()
   void router.replace({ name: 'login' })
 }
