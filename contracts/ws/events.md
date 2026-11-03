@@ -280,9 +280,11 @@
 | `agent_id` | Long | 关联 Agent ID（与 `agent_status` / `notification` 同族约定一致） |
 | `text` | String | 待播报文本（前端收到后调 `POST /api/v1/voice/tts` 合成并播放） |
 | `session_id` | String | 播报会话 ID（P4.5 起使用真实会话 ID，不再随机生成） |
-| `scene` | String | 播报场景：`error` / `waiting_input` / `done` / `status_change`；前端按 `user_settings.tts_scenes[scene]` 过滤，缺省不阻断 |
+| `scene` | String | 播报场景：`error` / `waiting_input` / `done` / `status_change`（**保留值，当前不发射**）；前端按 `user_settings.tts_scenes[scene]` 过滤，缺省不阻断 |
 
 > **正式定义说明（2026-10-05，2026-11-03 扩 scene）**：`tts_request` 原冻结为 `agent_id` + `text` + `session_id` 三字段；P4.5/T44-R1 追加 `scene`（`error` / `waiting_input` / `done` / `status_change`），用于前端按 `user_settings.tts_scenes` 过滤。`session_id` 改为真实会话 ID。后续若需继续扩展，在 `data` 内追加字段并同步本表、`ws_events.py` 与 `frontend/src/ws/client.ts`。
+>
+> **`status_change` 为保留值（2026-11-03 登记）**：Python 当前不发射该场景——状态变化已被 `error` / `waiting_input` / `done` 三类覆盖，额外发射会导致同一事件两次发声。前端因此**不得**把它渲染成可配置开关；若将来确需播报，先定义"哪些状态迁移值得开口"并同步本表、`ws_events.py`、`frontend/src/api/auth.ts`。
 
 ---
 
