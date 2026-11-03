@@ -63,6 +63,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -207,6 +208,46 @@ class TaskServiceImplTest {
 
         assertEquals("chat-abc", data.getSessionId());
         assertEquals("chat-abc", inserted.get().getSessionId());
+    }
+
+    @Test
+    @DisplayName("新建：同会话已有未结束任务 → 40001，避免两个任务抢同一份 checkpoint")
+    void create_rejectsBusySession() {
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        // 配额 0 通过；归属 0 通过；会话内查到 1 条未结束任务
+        when(taskMapper.selectCount(any())).thenReturn(0L, 0L, 1L);
+
+        TaskCreateRequest request = createRequest(5L);
+        request.setSessionId("chat-busy");
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.create(1L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        assertTrue(ex.getMessage().contains("该会话有任务正在进行"));
+        verify(taskMapper, never()).insert(any(Task.class));
+    }
+
+    @Test
+    @DisplayName("新建：会话内任务都已结束 → 放行，且只按顶层任务判断占用")
+    void create_allowsIdleSession() {
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        when(taskMapper.selectCount(any())).thenReturn(0L, 0L, 0L);
+        doAnswer(inv -> {
+            ((Task) inv.getArgument(0)).setId(103L);
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        TaskCreateRequest request = createRequest(5L);
+        request.setSessionId("chat-idle");
+
+        TaskCreateData data = service.create(1L, request);
+
+        assertEquals(103L, data.getTaskId());
+        ArgumentCaptor<Wrapper<Task>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(taskMapper, times(3)).selectCount(captor.capture());
+        String sql = captor.getAllValues().get(2).getSqlSegment();
+        assertTrue(sql.contains("session_id"));
+        assertTrue(sql.contains("parent_task_id"));
     }
 
     @Test
