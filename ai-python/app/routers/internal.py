@@ -192,11 +192,17 @@ async def submit_task_input(
     task_id: Annotated[int, Path(description="任务 ID")],
 ) -> InternalResponse:
     """把 waiting_input 状态下用户的回复转发给对应任务。"""
-    logger.info("收到用户输入回复：task_id=%s input_type=%s", task_id, payload.input_type)
+    logger.info(
+        "收到用户输入回复：task_id=%s input_type=%s session_id=%s",
+        task_id,
+        payload.input_type,
+        payload.session_id,
+    )
     data = await orchestrator.submit_user_input(
         task_id=task_id,
         content=payload.content,
         input_type=payload.input_type,
+        session_id=payload.session_id,
     )
     return InternalResponse(data=data)
 

@@ -427,8 +427,9 @@ def test_persist_reports_status_done(monkeypatch: pytest.MonkeyPatch) -> None:
     assert status_kwargs["status"] == "done"
     assert "completed" not in status_kwargs.values()
     assert status_kwargs["result_summary"].startswith("你好")
-    # user + assistant 两条消息均落 conversation_logs
-    assert len(fake_java.conv_calls) == 2
+    # P4.5 §5.1：user 消息由 Java 在接收请求时写入，Python 只回传 assistant 一条
+    assert len(fake_java.conv_calls) == 1
+    assert fake_java.conv_calls[0]["role"] == "assistant"
 
 
 # ---------------------------------------------------------------------------

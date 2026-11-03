@@ -72,6 +72,7 @@ from app.schemas.ws_events import (
     AgentStatus,
     PlanStep,
     StepTagData,
+    TtsScene,
     build_agent_status,
     build_conversation_message,
     build_notification,
@@ -102,6 +103,9 @@ class TaskRunContext:
     workspace_path: str
     input_text: str
     agent_config: AgentConfig
+    #: 会话标识（P4.5）：主图 ``thread_id``、私有短期记忆分桶、下行事件均以它为准。
+    #: Java 未下发时为空串，走 legacy 兜底（thread_id / 旧短期记忆键）。
+    session_id: str = ""
     token_budget: Optional[int] = None
     cancelled: bool = False
     waiting_confirmation: bool = False
@@ -157,6 +161,8 @@ class TaskGraphState(TypedDict, total=False):
     task_id: int
     agent_id: int
     user_id: int
+    #: 会话标识（P4.5）：贯穿 ``persist`` / ``notify`` 等节点，用于 thread 与事件归属。
+    session_id: str
     command_mode: CommandMode
     agent_config: AgentConfig
     input_text: str
@@ -367,9 +373,15 @@ SHORT_TERM_CONTEXT_MESSAGES = 12
 
 
 async def _load_short_term_context(
-    user_id: int, agent_id: int, workspace_path: Optional[str] = None
+    user_id: int,
+    agent_id: int,
+    workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> list[dict[str, str]]:
-    """读取**私有短期记忆**（``session:agent:{user_id}:{agent_id}``，D43）供 LLM 使用。
+    """读取**私有短期记忆**（``session:agent:{user_id}:{agent_id}:s:{session_id}``）供 LLM 使用。
+
+    P4.5（§7.3）：键按 Session 分桶；``session_id`` 为空时回退旧的
+    ``session:agent:{user_id}:{agent_id}:ws:{digest}`` 键，保证迁移期可续跑。
 
     fail-soft：Redis 不可用/解析异常时返回空列表，**绝不**因此阻塞任务（与 M1-B 同类兜底原则）。
     只保留契约允许的 ``user`` / ``assistant`` 两种角色。
@@ -381,6 +393,7 @@ async def _load_short_term_context(
             user_id=user_id,
             agent_id=agent_id,
             workspace_path=workspace_path,
+            session_id=session_id,
             limit=SHORT_TERM_CONTEXT_MESSAGES,
         )
     except Exception as exc:  # noqa: BLE001 - 记忆不可用不影响主链路
@@ -403,8 +416,12 @@ async def _remember_turn(
     input_text: str,
     output_text: str,
     workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> None:
-    """把本轮 user / assistant 写入**私有短期记忆**（D43，TTL 30 分钟）。
+    """把本轮 user / assistant 写入**私有短期记忆**（D43 + P4.5 §7.3，TTL 30 分钟）。
+
+    P4.5：键为 ``session:agent:{user_id}:{agent_id}:s:{session_id}``；
+    ``session_id`` 为空时回退旧的工作区键（迁移期一次性续跑）。
 
     fail-soft：任何异常只记日志，**不影响任务完成**。
     """
@@ -416,6 +433,7 @@ async def _remember_turn(
                 user_id=user_id,
                 agent_id=agent_id,
                 workspace_path=workspace_path,
+                session_id=session_id,
                 role="user",
                 content=input_text,
             )
@@ -424,6 +442,7 @@ async def _remember_turn(
                 user_id=user_id,
                 agent_id=agent_id,
                 workspace_path=workspace_path,
+                session_id=session_id,
                 role="assistant",
                 content=output_text,
             )
@@ -576,6 +595,7 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
     task_id: int = state["task_id"]
     agent_config: AgentConfig = state["agent_config"]
     user_id: int = state["user_id"]
+    session_id: str = state.get("session_id") or ""
     conversation_history: list[dict[str, str]] = list(state.get("conversation_history", []))
 
     logger.info("节点 persist：task_id=%s 回调 Java 落库", task_id)
@@ -590,24 +610,31 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
         from app.schemas.callback import CallbackConversationRequest
 
         client = get_java_callback_client()
-        # 仅落 user 与 assistant 两条消息（system/tool 消息 P1 暂不落库）
+        # P4.5 角色分工（§5.1 冻结）：``user`` 消息由 Java 在接收请求时写入，
+        # Python 只回传 ``assistant``，否则同一条用户消息会落两遍。
+        # ``system`` / ``tool`` 消息 P1 起就不落库，保持不变。
         for msg in conversation_history:
-            if msg["role"] in ("user", "assistant"):
-                payload = CallbackConversationRequest(
-                    user_id=user_id,
-                    agent_id=agent_config.id,
-                    role=msg["role"],
-                    content=msg["content"],
-                    task_id=task_id,
+            if msg["role"] != "assistant":
+                continue
+            payload = CallbackConversationRequest(
+                user_id=user_id,
+                agent_id=agent_config.id,
+                role=msg["role"],
+                content=msg["content"],
+                task_id=task_id,
+            ).model_dump(exclude_none=True)
+            # 契约 java-api.yaml#CallbackConversationRequest.session_id 为可空；
+            # 有会话 ID 时显式回传，避免 Java 再按 task_id 反查。
+            if session_id:
+                payload["session_id"] = session_id
+            try:
+                await client.report_conversation(payload)
+            except ApiError as exc:
+                logger.warning(
+                    "回调 conversation_logs 失败（task_id=%s role=%s code=%s），"
+                    "P1 单次失败不阻塞流程",
+                    task_id, msg["role"], exc.code,
                 )
-                try:
-                    await client.report_conversation(payload)
-                except ApiError as exc:
-                    logger.warning(
-                        "回调 conversation_logs 失败（task_id=%s role=%s code=%s），"
-                        "P1 单次失败不阻塞流程",
-                        task_id, msg["role"], exc.code,
-                    )
 
         # 任务状态回调：status 必须落在契约枚举内（CallbackTaskStatusRequest 枚举：
         # planning/executing/waiting_input/done/error/retrying/cancelled），完成态取 "done"。
@@ -653,7 +680,8 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - 落库失败不阻塞主流程，仅记录
         logger.exception("persist 节点异常（task_id=%s）", task_id)
 
-    # 私有短期记忆（D43）：把本轮 user/assistant 写入 session:agent:*（TTL 30 分钟）。
+    # 私有短期记忆（D43 + P4.5）：把本轮 user/assistant 写入
+    # ``session:agent:{user_id}:{agent_id}:s:{session_id}``（TTL 30 分钟）。
     # 放在 Java 回调之外、且自身 fail-soft —— 记忆失败绝不影响任务完成。
     await _remember_turn(
         user_id=user_id,
@@ -662,6 +690,7 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
         output_text=state.get("final_output", "") or "",
         # 记忆按工作区分桶：换目录后再问文件，不该读到上一个目录的答案
         workspace_path=state.get("workspace_path") or agent_config.workspace_path,
+        session_id=session_id,
     )
 
     # 私有长期记忆（D33 / T24 动作③）：LLM 抽取 → 直连写 agent_memories。
@@ -713,9 +742,9 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
         priority="normal",
     )
 
-    # 发 tts_request（让前端播报 LLM 回复）
+    # 发 tts_request（让前端播报 LLM 回复；场景 done）
     if final_output:
-        await _emit_tts_request(state, text=final_output)
+        await _emit_tts_request(state, text=final_output, scene="done")
 
     # 置 Agent 状态为 done
     await set_agent_status(
@@ -911,15 +940,47 @@ def _reset_task_graph() -> None:
         _checkpointer_singleton = None
 
 
-def _worker_thread_id(user_id: int, agent_id: int, task_id: Optional[int] = None) -> str:
-    """worker 子图的 LangGraph ``thread_id``（多 worker 并行时按子任务隔离 checkpoint）。
+def _task_thread_id(
+    *,
+    session_id: Optional[str],
+    user_id: int,
+    agent_id: int,
+    task_id: Optional[int],
+    worker: bool = False,
+) -> str:
+    """按 P4.5 §7.1 的四条规则拼 LangGraph ``thread_id``。
 
-    - 单 Agent 链路：``{user_id}:{agent_id}``（P1落地设计 §5.2 / ADR §5，保持既有语义）；
-    - 多 Agent worker：``{user_id}:{agent_id}:{task_id}``，避免同 Agent 多子任务串状态。
+    - 主图：``session_id``；缺省 ``legacy:{user_id}:{agent_id}:{task_id}``
+    - worker：``{session_id}:{task_id}``；缺省 ``legacy:{user_id}:{agent_id}:{task_id}:worker``
     """
-    if task_id is None:
-        return f"{user_id}:{agent_id}"
-    return f"{user_id}:{agent_id}:{task_id}"
+    if session_id:
+        return f"{session_id}:{task_id}" if worker else session_id
+    base = f"legacy:{user_id}:{agent_id}"
+    if task_id is not None:
+        base = f"{base}:{task_id}"
+    return f"{base}:worker" if worker else base
+
+
+def _worker_thread_id(
+    user_id: int,
+    agent_id: int,
+    task_id: Optional[int] = None,
+    *,
+    session_id: Optional[str] = None,
+) -> str:
+    """worker 子图的 ``thread_id``（多 worker 并行时按子任务隔离 checkpoint）。
+
+    - 有会话：``{session_id}:{task_id}``，同一会话的多个子任务互不覆盖；
+    - 无会话（历史父任务 ``tasks.session_id`` 为 NULL）：
+      ``legacy:{user_id}:{agent_id}:{task_id}:worker``。
+    """
+    return _task_thread_id(
+        session_id=session_id,
+        user_id=user_id,
+        agent_id=agent_id,
+        task_id=task_id,
+        worker=True,
+    )
 
 
 def _route_after_intent(state: TaskGraphState) -> Literal["plan", "execute"]:
@@ -973,6 +1034,7 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         workspace_path=payload.workspace_path,
         input_text=payload.input_text,
         agent_config=payload.agent_config,
+        session_id=payload.session_id,
         token_budget=getattr(payload, "token_budget", None),
     )
     _running_tasks[task_id] = ctx
@@ -1009,6 +1071,7 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "task_id": ctx.task_id,
         "agent_id": ctx.agent_id,
         "user_id": ctx.user_id,
+        "session_id": ctx.session_id,
         "command_mode": ctx.command_mode,
         "agent_config": ctx.agent_config,
         "input_text": ctx.input_text,
@@ -1016,7 +1079,10 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "conversation_history": [],
         # 私有短期记忆（D43）：会话内跨任务的上下文；读取失败降级为空列表
         "short_term_context": await _load_short_term_context(
-            ctx.user_id, ctx.agent_id, ctx.workspace_path or ctx.agent_config.workspace_path
+            ctx.user_id,
+            ctx.agent_id,
+            ctx.workspace_path or ctx.agent_config.workspace_path,
+            session_id=ctx.session_id,
         ),
         "final_output": "",
         "token_budget": ctx.token_budget,
@@ -1028,9 +1094,19 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
 
     try:
         graph = _get_task_graph()
-        # thread_id = ``{user_id}:{agent_id}``（P1落地设计 §5.2 / ADR §5）。
+        # thread_id 按 P4.5 §7.1：主图 = ``session_id``，缺省回退
+        # ``legacy:{user_id}:{agent_id}:{task_id}``。
         # plan 模式在此 thread 上被 interrupt 挂起，续跑须复用同一 thread_id。
-        config = {"configurable": {"thread_id": _worker_thread_id(ctx.user_id, ctx.agent_id)}}
+        config = {
+            "configurable": {
+                "thread_id": _task_thread_id(
+                    session_id=ctx.session_id,
+                    user_id=ctx.user_id,
+                    agent_id=ctx.agent_id,
+                    task_id=ctx.task_id,
+                )
+            }
+        }
         result = await graph.ainvoke(initial_state, config=config)
         if isinstance(result, dict):
             if "__interrupt__" in result:
@@ -1051,6 +1127,18 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
                     )
                 except Exception:  # noqa: BLE001 - 回调失败不阻断挂起语义
                     logger.warning("plan 挂起状态回调 Java 失败：task_id=%s", ctx.task_id)
+                # P4.5 / T44-R1：挂起也播报一句，避免用户以为任务没反应。
+                # 文案取「可读的一句话」，不塞原始 interrupt 载荷。
+                try:
+                    await _emit_tts_request_for(
+                        user_id=ctx.user_id,
+                        agent_id=ctx.agent_id,
+                        session_id=ctx.session_id,
+                        text="任务需要你的确认，请查看计划后回复",
+                        scene="waiting_input",
+                    )
+                except Exception:  # noqa: BLE001 - 播报失败不阻断挂起语义
+                    logger.warning("plan 挂起播报失败：task_id=%s", ctx.task_id)
             else:
                 # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
                 ctx.final_output = result.get("final_output") or ""
@@ -1108,6 +1196,19 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
     except Exception:  # noqa: BLE001 - 错误处理中再出错也不能让任务卡死
         logger.exception("错误处理本身失败：task_id=%s", ctx.task_id)
 
+    # P4.5 / T44-R1：失败也播报一句（scene=error），文案取可读失败原因并截断，
+    # 不把整段 traceback 念给用户。
+    try:
+        await _emit_tts_request_for(
+            user_id=ctx.user_id,
+            agent_id=ctx.agent_id,
+            session_id=ctx.session_id,
+            text=_tts_error_text(exc),
+            scene="error",
+        )
+    except Exception:  # noqa: BLE001 - 播报失败不改变「已出错」事实
+        logger.warning("任务失败播报发送失败：task_id=%s", ctx.task_id)
+
     # 任务状态回调：把 task 置 error，否则 tasks.status 会停留在 executing
     try:
         from app.services.java_callback import get_java_callback_client
@@ -1156,7 +1257,18 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
     from langgraph.types import Command  # noqa: WPS433
 
     graph = _get_task_graph()
-    config = {"configurable": {"thread_id": _worker_thread_id(ctx.user_id, ctx.agent_id)}}
+    # 必须与 ``_run_task_graph`` 用同一规则拼 thread_id（含同一 session_id），
+    # 否则 checkpointer 找不到挂起点，会从 START 重跑（P4.5 §7.2）。
+    config = {
+        "configurable": {
+            "thread_id": _task_thread_id(
+                session_id=ctx.session_id,
+                user_id=ctx.user_id,
+                agent_id=ctx.agent_id,
+                task_id=ctx.task_id,
+            )
+        }
+    }
 
     try:
         result = await graph.ainvoke(Command(resume=decision), config=config)
@@ -1277,11 +1389,15 @@ async def submit_user_input(
     task_id: int,
     content: str,
     input_type: InputType,
+    session_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """把用户回复转给 waiting_input 状态的任务（``POST /api/v1/tasks/{task_id}/input``，文档 12.5）。
 
     P1 用例：plan 模式下用户确认计划后，Java 转发确认消息到本接口。
     P2/T21：改为用 ``Command(resume=...)`` 续跑挂起在 ``await_confirmation`` 上的图。
+    P4.5：``session_id`` 由契约新增（必填）。**续跑必须复用挂起时的会话**——
+    图挂起时 ``thread_id`` 已按当时的 ``session_id`` 定下，这里若改用别的会话，
+    checkpointer 找不到挂起点会从 START 静默重跑，故以上下文里的值为准。
     本接口解析用户回复：
       - 文本为「确认/同意/yes/ok」等 → 续跑图（进入 ``execute``）
       - 其他文本 → 暂按确认处理（TODO(P1 后期)：支持计划修改）
@@ -1289,7 +1405,7 @@ async def submit_user_input(
     ctx = _running_tasks.get(task_id)
     if ctx is None:
         # 进程重启过：内存 ctx 没了，但 checkpoint 已落盘、面包屑还在 Redis，
-        # 按面包屑重建 ctx 后照常续跑（thread_id 由 user_id + agent_id 拼出）。
+        # 按面包屑重建 ctx 后照常续跑（thread_id 由 session_id 或 legacy 规则拼出）。
         ctx = await _restore_ctx_breadcrumb(task_id)
         if ctx is not None:
             ctx.waiting_confirmation = True
@@ -1297,6 +1413,13 @@ async def submit_user_input(
             logger.info("从面包屑恢复任务上下文（进程重启后续跑）：task_id=%s", task_id)
     if ctx is None:
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
+
+    # P4.5 §7.2：以挂起时的会话为准，不因入参改变 thread_id（否则续不上）。
+    if session_id and session_id != ctx.session_id:
+        logger.warning(
+            "续写请求的 session_id 与挂起时会话不一致（以挂起时为准）：task_id=%s req=%s ctx=%s",
+            task_id, session_id, ctx.session_id or "<legacy>",
+        )
 
     if not ctx.waiting_confirmation:
         raise ApiError(
@@ -1342,6 +1465,7 @@ async def _remember_ctx_breadcrumb(ctx: TaskRunContext) -> None:
             {
                 "user_id": ctx.user_id,
                 "agent_id": ctx.agent_id,
+                "session_id": ctx.session_id,
                 "workspace_path": ctx.workspace_path,
                 "input_text": ctx.input_text,
                 "command_mode": ctx.command_mode,
@@ -1378,6 +1502,9 @@ async def _restore_ctx_breadcrumb(task_id: int) -> Optional[TaskRunContext]:
             # 图状态由 checkpoint 提供，这里的 agent_config 只用于状态回调/报错，
             # 不需要也不应该重新查库（重启后 agent 可能已被改过）。
             agent_config=AgentConfig(id=agent_id, name="restored", system_prompt=""),
+            # P4.5：必须带回 session_id，否则拼出的 thread_id 与挂起时不同，
+            # checkpoint 找不到挂起点（§7.1「重启恢复必须携带它」）。
+            session_id=data.get("session_id") or "",
             token_budget=data.get("token_budget"),
         )
     except Exception:  # noqa: BLE001
@@ -1427,10 +1554,14 @@ async def _emit_conversation_message(
     content: str,
     metadata: Optional[dict[str, Any]] = None,
 ) -> None:
-    """推送 ``conversation_message`` 事件（contracts/ws/events.md §5.3）。"""
+    """推送 ``conversation_message`` 事件（contracts/ws/events.md §5.3）。
+
+    P4.5：契约把 ``session_id`` 升为必填，前端据此把消息挂到对应会话。
+    """
     from app.routers.ws import get_connection_manager
 
     event = build_conversation_message(
+        session_id=state.get("session_id") or "",
         task_id=state["task_id"],
         agent_id=state["agent_id"],
         role=role,  # type: ignore[arg-type]
@@ -1556,16 +1687,53 @@ async def _emit_notification(
     await get_connection_manager().send_to_user(state["user_id"], event)
 
 
-async def _emit_tts_request(state: TaskGraphState, *, text: str) -> None:
-    """推送 ``tts_request`` 事件（contracts/ws/events.md §5.6，字段已冻结）。"""
+#: ``tts_request(scene=error)`` 的文案上限：控制在「一句能听懂」的长度，前端也更好播。
+TTS_ERROR_TEXT_MAX = 120
+
+
+def _tts_error_text(exc: Exception) -> str:
+    """把异常转成可朗读的失败原因（只取首行并截断，不暴露 traceback）。"""
+    raw = str(exc).strip()
+    detail = raw.splitlines()[0].strip() if raw else ""
+    text = f"任务执行失败：{detail}" if detail else "任务执行失败，请稍后重试"
+    return text[:TTS_ERROR_TEXT_MAX]
+
+
+async def _emit_tts_request(
+    state: TaskGraphState, *, text: str, scene: TtsScene
+) -> None:
+    """推送 ``tts_request`` 事件（contracts/ws/events.md §5.6）。
+
+    P4.5：``session_id`` 取图状态里的真实会话 ID（不再随机 ``uuid4``），
+    ``scene`` 供前端按用户设置过滤播报场景。
+    """
+    await _emit_tts_request_for(
+        user_id=state["user_id"],
+        agent_id=state["agent_id"],
+        session_id=state.get("session_id") or "",
+        text=text,
+        scene=scene,
+    )
+
+
+async def _emit_tts_request_for(
+    *,
+    user_id: int,
+    agent_id: int,
+    session_id: str,
+    text: str,
+    scene: TtsScene,
+) -> None:
+    """按显式参数推送 ``tts_request``（图外的挂起/异常分支用，此时没有图状态）。"""
     from app.routers.ws import get_connection_manager
 
     event = build_tts_request(
-        agent_id=state["agent_id"],
+        agent_id=agent_id,
         text=text,
-        session_id=str(uuid.uuid4()),
+        session_id=session_id,
+        scene=scene,
     )
-    await get_connection_manager().send_to_user(state["user_id"], event)
+    await get_connection_manager().send_to_user(user_id, event)
 
 
 def _estimate_total_steps(command_mode: CommandMode) -> int:
@@ -3129,6 +3297,7 @@ async def _run_worker_subtask(
     user_id: int,
     workspace_path: str,
     command_mode: CommandMode,
+    session_id: str = "",
 ) -> dict[str, Any]:
     """默认 worker 运行器：用**参数化的单 Agent 图**跑一个子任务。"""
     graph = build_worker_graph(thread_namespace=f"worker:{subtask.task_id}")
@@ -3136,6 +3305,7 @@ async def _run_worker_subtask(
         "task_id": subtask.task_id,
         "agent_id": agent_config.id,
         "user_id": user_id,
+        "session_id": session_id,
         "command_mode": command_mode,
         "agent_config": agent_config,
         "input_text": subtask.description,
@@ -3147,7 +3317,12 @@ async def _run_worker_subtask(
     }
     config = {
         "configurable": {
-            "thread_id": _worker_thread_id(user_id, agent_config.id, subtask.task_id)
+            "thread_id": _worker_thread_id(
+                user_id,
+                agent_config.id,
+                subtask.task_id,
+                session_id=session_id or None,
+            )
         }
     }
     result = await graph.ainvoke(state, config=config)
@@ -3242,6 +3417,7 @@ async def run_supervisor_task(
     worker_runner: Optional[WorkerRunner] = None,
     registry: Optional[Any] = None,
     report_status: bool = True,
+    session_id: str = "",
 ) -> dict[str, Any]:
     """多 Agent 编排入口：调度器排程 → 并行 worker（参数化单 Agent 图）→ 管理者汇总。
 
@@ -3270,6 +3446,7 @@ async def run_supervisor_task(
                 user_id=user_id,
                 workspace_path=workspace_path,
                 command_mode=command_mode,
+                session_id=session_id,
             )
 
         runner: WorkerRunner = _default_runner
@@ -3412,6 +3589,7 @@ async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, An
         command_mode=payload.command_mode,
         manager=ManagerAgent(),
         report_status=payload.report_status,
+        session_id=payload.session_id or "",
     )
 
 
