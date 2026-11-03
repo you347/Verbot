@@ -301,7 +301,11 @@ public class TaskServiceImpl implements TaskService {
         LocalDateTime now = LocalDateTime.now();
         Task task = new Task();
         task.setUserId(userId);
-        task.setSessionId(resolveSessionId(userId, request.getSessionId()));
+        String sessionId = resolveSessionId(userId, request.getSessionId());
+        if (StringUtils.hasText(request.getSessionId())) {
+            ensureSessionIdle(sessionId);
+        }
+        task.setSessionId(sessionId);
         task.setAgentId(request.getAgentId());
         task.setTitle(deriveTitle(request.getInputText()));
         task.setInputText(request.getInputText());
@@ -868,6 +872,26 @@ public class TaskServiceImpl implements TaskService {
         if (taskMapper.selectCount(wrapper) >= MAX_TASKS_PER_AGENT) {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "该 Agent 活跃任务数已达上限（" + MAX_TASKS_PER_AGENT + " 条）");
+        }
+    }
+
+    /**
+     * 同一会话内只允许存在一个未结束的顶层任务。
+     *
+     * <p>P4.5 §7.1 起主图 {@code thread_id} 直接等于 {@code session_id}（挂起态的续写
+     * 必须回到同一个 thread，不能按 task 拆分）。因此同一会话并发两个顶层任务会写同一份
+     * checkpoint：后一个覆盖前一个的挂起点，续写时 LangGraph 找不到断点会从 START 静默重跑。
+     * 这里与 {@code /sessions/{id}/messages} 保持同一口径直接拒绝。子任务不算：它们走
+     * {@code {session_id}:{task_id}} 的 worker thread，不共用主图 checkpoint。</p>
+     */
+    private void ensureSessionIdle(String sessionId) {
+        Long active = taskMapper.selectCount(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getSessionId, sessionId)
+                .isNull(Task::getParentTaskId)
+                .notIn(Task::getStatus, TERMINAL_STATUSES));
+        if (active != null && active > 0) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "该会话有任务正在进行，请等待完成或先回复当前任务");
         }
     }
 
