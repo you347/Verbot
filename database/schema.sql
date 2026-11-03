@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Verbot 数据库结构初始化脚本（schema.sql）
 -- ----------------------------------------------------------------------------
--- 用途   ：创建 Verbot 项目 MySQL 库 `verbot` 及其全部 17 张业务表（含索引与外键）
+-- 用途   ：创建 Verbot 项目 MySQL 库 `verbot` 及其全部 25 张表（原始 17 + 增量 8）
 -- 依据   ：doc/电子规划/p0/数据库设计.html（权威文档：字段定义 / 索引策略 / Redis 键设计）
 --          doc/架构决策记录.md「六、数据归属」「七、命名规范（D5）」
 --          doc/电子规划/p0/API接口文档.docx 第二节「认证」（手机号+验证码注册/登录/重置）
@@ -295,6 +295,7 @@ CREATE TABLE conversation_logs (
   user_id     BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
   agent_id    BIGINT UNSIGNED NOT NULL COMMENT '对话 Agent ID，外键→agent_configs.id',
   task_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID，外键→tasks.id（纯聊天类型可为空）',
+  session_id  VARCHAR(64)     DEFAULT NULL COMMENT '会话标识，与 tasks.session_id 同值；新写入必须非空（P4.5）',
   role        VARCHAR(20)     NOT NULL COMMENT '角色：user/assistant/system/tool',
   content     TEXT            NOT NULL COMMENT '消息内容',
   token_count INT             DEFAULT NULL COMMENT 'Token 数量（用于统计）',
@@ -302,7 +303,8 @@ CREATE TABLE conversation_logs (
   created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
-  KEY idx_conversation_logs_agent_id_task_id_created_at (agent_id, task_id, created_at)
+  KEY idx_conversation_logs_agent_id_task_id_created_at (agent_id, task_id, created_at),
+  KEY idx_conversation_logs_session_id (session_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='对话日志表';
 
 
@@ -771,7 +773,68 @@ ALTER TABLE uploaded_files
 
 
 -- ============================================================================
--- 十一、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6 增量见各增量小节）
+-- 十一、P4.5 增量（会话一等实体 + 定时任务回写）
+--     原则：只增不改；sessions 归 Java 写，Python 只接收 session_id。
+--     scheduled_tasks 原只存在于 2026-10-24 迁移，这里原样回写，消除建库真源分裂。
+-- ============================================================================
+
+-- 11.1 sessions — 会话表（P4.5）
+DROP TABLE IF EXISTS sessions;
+CREATE TABLE sessions (
+  session_id      VARCHAR(64)     NOT NULL COMMENT '会话标识，主键；UUID 或 legacy-<task_id>',
+  user_id         BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID',
+  agent_id        BIGINT UNSIGNED NOT NULL COMMENT '会话绑定的 Agent ID（创建后不可变）',
+  workspace_path  VARCHAR(500)    NOT NULL COMMENT '会话绑定的工作区（创建后不可变）',
+  title           VARCHAR(200)    NOT NULL COMMENT '会话标题（首条消息生成，可 PATCH 重命名）',
+  status          VARCHAR(20)     NOT NULL DEFAULT 'active' COMMENT '会话状态：active/archived',
+  pinned          TINYINT         NOT NULL DEFAULT 0 COMMENT '置顶：0-否 1-是',
+  last_task_id    BIGINT UNSIGNED DEFAULT NULL COMMENT '最近一条顶层任务ID（不含子任务）',
+  task_count      INT             NOT NULL DEFAULT 0 COMMENT '顶层任务数（轮次）',
+  message_count   INT             NOT NULL DEFAULT 0 COMMENT '会话消息数（含子任务消息）',
+  last_message_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最近一条消息时间（列表排序）',
+  is_deleted      TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除：0-正常 1-已删除',
+  deleted_at      DATETIME        DEFAULT NULL COMMENT '软删除时间',
+  created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (session_id),
+  KEY idx_sessions_user_list (user_id, is_deleted, status, pinned, last_message_at),
+  KEY idx_sessions_user_agent (user_id, agent_id, is_deleted, last_message_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='会话表（P4.5）';
+
+-- 11.2 scheduled_tasks — 定时任务表（原 2026-10-24 迁移，2026-11-03 回写）
+DROP TABLE IF EXISTS scheduled_tasks;
+CREATE TABLE scheduled_tasks (
+  id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '定时任务ID，主键',
+  user_id           BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  name              VARCHAR(100)    NOT NULL COMMENT '名称（如"每日产出汇总"）',
+  agent_id          BIGINT UNSIGNED NOT NULL COMMENT '执行 Agent ID，外键→agent_configs.id',
+  input_text        TEXT            NOT NULL COMMENT '任务提示词（原样作为新任务的 input_text）',
+  command_mode      VARCHAR(10)     NOT NULL DEFAULT 'goal' COMMENT '命令模式：plan/goal',
+  workspace_path    VARCHAR(500)    NOT NULL COMMENT '任务工作区',
+  token_budget      INT             DEFAULT NULL COMMENT '单次运行的 token 预算（NULL=不限制）',
+  schedule_kind     VARCHAR(20)     NOT NULL DEFAULT 'daily' COMMENT '调度类型：daily/weekly/interval',
+  schedule_hour     TINYINT         DEFAULT NULL COMMENT 'daily/weekly：小时 0-23',
+  schedule_minute   TINYINT         NOT NULL DEFAULT 0 COMMENT 'daily/weekly：分钟 0-59',
+  schedule_weekday  TINYINT         DEFAULT NULL COMMENT 'weekly：星期 1-7（1=周一）',
+  interval_minutes  INT             DEFAULT NULL COMMENT 'interval：间隔分钟数（>=5）',
+  enabled           TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用：0=暂停 1=启用',
+  next_run_at       DATETIME        NOT NULL COMMENT '下次运行时间（调度器按此扫描）',
+  last_run_at       DATETIME        DEFAULT NULL COMMENT '上次运行时间',
+  last_task_id      BIGINT UNSIGNED DEFAULT NULL COMMENT '上次生成的任务ID',
+  run_count         INT             NOT NULL DEFAULT 0 COMMENT '累计运行次数',
+  created_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_sched_due (enabled, next_run_at),
+  KEY idx_sched_user (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='定时任务表';
+
+-- P4.5 增量合计：新增 2 张表（sessions / scheduled_tasks 回写）。
+--   表总数 23 → 25。
+
+
+-- ============================================================================
+-- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
 -- ============================================================================
 --   业务域（6 张）
 --     1.  users              用户表（手机号必填 + 邮箱可选；软注销：is_deleted + deleted_at）
@@ -797,9 +860,13 @@ ALTER TABLE uploaded_files
 --     16. system_logs        系统日志表
 --   上传域（增量）
 --     17. uploaded_files     用户上传附件表（P2.6 引入，Java 直连）
+--   P4.5 增量（2 张）
+--     18. sessions           会话表（P4.5 引入，Java 直连）
+--     19. scheduled_tasks    定时任务表（2026-10-24 迁移回写，Java 直连）
 --   --------------------------------------------------------------
---   合计：原始 17 张表（外键约束 28 个）；另含 M1/P2.5/P2.6 增量表
---     （workspaces / agent_messages / work_reports / llm_usage / device_authorizations / uploaded_files）。
+--   合计：原始 17 张表（外键约束 28 个）；另含 M1/P2.5/P2.6/P4.5 增量表
+--     （workspaces / agent_messages / work_reports / llm_usage / device_authorizations / uploaded_files /
+--       sessions / scheduled_tasks）。当前 schema.sql 共 **25 张表**。
 --   全部外键约束由 ALTER TABLE 统一添加；索引/唯一键若干（随表定义内联）。
 --
 --   数据库访问边界（依据 架构决策记录.md 六、数据归属）：
@@ -808,7 +875,7 @@ ALTER TABLE uploaded_files
 --     - Agent 实时状态不入 MySQL，仅 agent_configs.status 做启停持久化
 --
 -- ============================================================================
--- 十二、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
+-- 十三、Redis 键规范（不属于 MySQL 结构，仅在此备注，切勿在本脚本中建表）
 -- ============================================================================
 --   agent:status:{user_id}:{agent_id}    Hash    无 TTL      Agent 实时状态（status/task_id/progress/message）
 --   task:progress:{user_id}:{task_id}    Hash    任务结束删除 任务实时进度
