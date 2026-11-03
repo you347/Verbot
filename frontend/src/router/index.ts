@@ -149,6 +149,13 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: false, title: '登录' }
   },
   {
+    // Tauri 桌面浮窗专用入口（P4 / B 卡）：不挂 AppLayout，透明背景，仅渲染 VoiceOrb
+    path: '/orb',
+    name: 'orb',
+    component: () => import('@/views/OrbWindow.vue'),
+    meta: { requiresAuth: true, title: '语音浮窗' }
+  },
+  {
     // 兜底：未匹配路径回工作台
     path: '/:pathMatch(.*)*',
     redirect: '/dashboard'
