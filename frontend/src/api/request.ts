@@ -69,6 +69,13 @@ export class ApiError extends Error {
 export interface RequestOptions {
   /** true 时不弹出 ElMessage 错误提示（用于校验类探测请求，如 check-phone） */
   silent?: boolean
+  /**
+   * 响应体解析方式，默认 `json`（按统一响应体 { code, message, data } 拆包）。
+   *
+   * `blob` 用于文件下载：成功时原样返回二进制，不做 { code, message, data } 拆包；
+   * 失败时后端仍可能返回 JSON 错误体（被打包成 Blob），由统一错误分支解析。
+   */
+  responseType?: 'json' | 'blob'
 }
 
 /* -------------------------------------------------------------------------- */
@@ -230,25 +237,67 @@ service.interceptors.response.use(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * 把 Blob 响应体还原成可读错误：后端下载接口出错时返回的是 JSON（responseType=blob 后被包装成 Blob），
+ * 直接透传会显示成 `[object Blob]`，因此这里先读出文本再解析。
+ */
+async function readBlobError(payload: Blob, fallbackStatus: number, fallbackMessage: string) {
+  try {
+    const parsed = JSON.parse(await payload.text()) as { code?: number; message?: string }
+    return {
+      code: parsed.code ?? fallbackStatus,
+      message: parsed.message || fallbackMessage
+    }
+  } catch {
+    return { code: fallbackStatus, message: fallbackMessage }
+  }
+}
+
+/** 统一错误信息提取：兼容 JSON 统一响应体、Blob 二进制响应体与网络异常 */
+async function resolveError(
+  error: unknown
+): Promise<{ code: number; message: string }> {
+  const axiosError = error as AxiosError<ApiResponse | Blob>
+  const payload = axiosError.response?.data
+  const status = axiosError.response?.status ?? -1
+
+  if (payload instanceof Blob) {
+    const fallbackMessage =
+      status > 0 ? `下载失败（HTTP ${status}），请稍后重试` : axiosError.message || '网络异常，请稍后重试'
+    return readBlobError(payload, status, fallbackMessage)
+  }
+
+  const body = payload as ApiResponse | undefined
+  return {
+    code: body?.code ?? status,
+    message: body?.message || axiosError.message || '网络异常，请稍后重试'
+  }
+}
+
+/**
  * 发起请求并按统一响应体拆包，成功时直接返回 data。
- * @throws ApiError 当 code !== 200
+ *
+ * `options.responseType === 'blob'` 时返回的是原始二进制（`Blob`），
+ * 由调用方决定文件名与落盘方式，不做 { code, message, data } 拆包。
+ * @throws ApiError 当 code !== 200（blob 请求出错时同样抛 ApiError，message 已可读）
  */
 export async function request<T>(
   config: AxiosRequestConfig,
   options: RequestOptions = {}
 ): Promise<T> {
+  const response_type = options.responseType ?? 'json'
   let response
   try {
-    response = await service.request<ApiResponse<T>>(config)
+    response = await service.request<ApiResponse<T>>({ ...config, responseType: response_type })
   } catch (error) {
-    const axiosError = error as AxiosError<ApiResponse>
-    const body = axiosError.response?.data
-    const code = body?.code ?? axiosError.response?.status ?? -1
-    const message = body?.message || axiosError.message || '网络异常，请稍后重试'
+    const { code, message } = await resolveError(error)
     if (!options.silent) {
       ElMessage.error(message)
     }
     throw new ApiError(code, message)
+  }
+
+  if (response_type === 'blob') {
+    return response.data as unknown as T
   }
 
   const body = response.data

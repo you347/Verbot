@@ -109,6 +109,19 @@ export function getOutputContent(
   )
 }
 
+/**
+ * 下载产出文件原始二进制（GET /api/v1/outputs/{output_id}/download）。
+ *
+ * <p>返回后端原样字节流，前端按 `row.file_name` 落盘，不依赖响应头的 Content-Disposition（避免 CORS 暴露头问题）。</p>
+ * <p>出错时后端返回 JSON 错误体，`request.ts` 已统一还原为可读 message；本方法 silent，由调用方决定提示文案。</p>
+ */
+export function downloadOutput(output_id: number): Promise<Blob> {
+  return http.get<Blob>(`/api/v1/outputs/${output_id}/download`, undefined, {
+    silent: true,
+    responseType: 'blob'
+  })
+}
+
 /* -------------------------------------------------------------------------- */
 /* 记忆（memory）                                                             */
 /* -------------------------------------------------------------------------- */

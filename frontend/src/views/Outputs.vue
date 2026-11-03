@@ -8,8 +8,8 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAgentStore } from '@/stores/agent'
-import { deleteOutput, getOutputContent, listOutputs, type OutputItem } from '@/api/resource'
-import { ApiError, ErrorCode } from '@/api/request'
+import { deleteOutput, downloadOutput, listOutputs, type OutputItem } from '@/api/resource'
+import { ApiError } from '@/api/request'
 import { format_relative_time } from '@/utils/format'
 import FileName from '@/components/FileName.vue'
 import PageHeader from '@/components/pages/PageHeader.vue'
@@ -114,41 +114,28 @@ async function handle_delete(output_id: number): Promise<void> {
 
 /**
  * 下载产出：
- * - 文本类走 GET /outputs/{id}/content，按 file_name 落盘；
- * - 二进制类后端没有下载通道（契约只有文本内容接口），如实提示，不生成 0 字节文件。
+ * - 所有类型统一走 GET /outputs/{id}/download 拿原始字节流，按 `row.file_name` 落盘；
+ * - 文件名不依赖响应头 Content-Disposition（跨域下浏览器不暴露该头）；
+ * - 后端未合并该接口或类型无二进制内容时，如实展示可读错误，不生成 0 字节文件。
  */
 async function handle_download(row: OutputItem): Promise<void> {
-  const type = (row.file_type || '').toLowerCase()
-  if (!TEXT_TYPES.has(type)) {
-    ElMessage.info('该类型暂不支持下载（后端尚无二进制通道）')
-    return
-  }
   try {
-    const data = await getOutputContent(row.id, { silent: true })
-    if (data.truncated) {
-      ElMessage.warning('文件较大，本次下载的是截断后的文本内容')
+    const blob = await downloadOutput(row.id)
+    if (!blob.size) {
+      ElMessage.error('文件内容为空，已取消下载')
+      return
     }
-    const blob = new Blob([data.content], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = data.file_name || row.file_name
+    link.download = row.file_name
     document.body.appendChild(link)
     link.click()
     link.remove()
     URL.revokeObjectURL(url)
   } catch (error) {
-    if (error instanceof ApiError) {
-      if (error.code === ErrorCode.NOT_FOUND) {
-        ElMessage.error('产出文件不存在或已被删除')
-      } else if (error.code === ErrorCode.PARAM_INVALID) {
-        ElMessage.error('该类型暂不支持下载（后端尚无二进制通道）')
-      } else {
-        ElMessage.error(error.message || '下载失败')
-      }
-      return
-    }
-    ElMessage.error('下载失败，请稍后重试')
+    const message = error instanceof ApiError ? error.message : ''
+    ElMessage.error(message || '下载失败，请稍后重试')
   }
 }
 

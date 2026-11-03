@@ -55,6 +55,10 @@ const key_form = reactive<ApiKeyCreateRequest>({
   model_name: '',
   base_url: ''
 })
+/** 弹窗状态：create = 新增；edit = 编辑（只改别名 / 默认模型名 / Base URL） */
+const key_mode = ref<'create' | 'edit'>('create')
+const editing_key_id = ref<number | null>(null)
+const key_saving = ref(false)
 
 /* ------------------------------- 账号概览 ------------------------------- */
 const stats = reactive({ tasks: 0, outputs: 0, reports: 0 })
@@ -160,24 +164,90 @@ async function load_api_keys(): Promise<void> {
   }
 }
 
-function open_key_dialog(): void {
+function reset_key_form(): void {
   key_form.provider = 'bailian'
   key_form.alias = ''
   key_form.api_key = ''
   key_form.model_name = ''
   key_form.base_url = ''
+}
+
+function open_key_dialog(): void {
+  key_mode.value = 'create'
+  editing_key_id.value = null
+  reset_key_form()
   key_dialog.value = true
 }
 
-async function handle_create_key(): Promise<void> {
-  if (!key_form.alias || !key_form.api_key || !key_form.model_name) {
-    ElMessage.warning('别名、API Key、模型名为必填项')
+/** 编辑态：预填可改字段；Provider 与明文 Key 不展示，也不提交 */
+function open_edit_key_dialog(row: ApiKey): void {
+  key_mode.value = 'edit'
+  editing_key_id.value = row.id
+  reset_key_form()
+  key_form.provider = row.provider || 'bailian'
+  key_form.alias = row.alias ?? ''
+  key_form.model_name = row.model_name ?? ''
+  key_form.base_url = row.base_url ?? ''
+  key_dialog.value = true
+}
+
+/** 校验并归一化可编辑字段（trim；别名/模型名 ≤50，Base URL ≤200） */
+function normalize_key_fields(): { alias: string; model_name: string; base_url: string } | null {
+  const alias = key_form.alias.trim()
+  const model_name = key_form.model_name.trim()
+  const base_url = (key_form.base_url ?? '').trim()
+  if (!alias || !model_name) {
+    ElMessage.warning('别名与模型名为必填项')
+    return null
+  }
+  if (alias.length > 50 || model_name.length > 50) {
+    ElMessage.warning('别名与模型名不能超过 50 个字符')
+    return null
+  }
+  if (base_url.length > 200) {
+    ElMessage.warning('Base URL 不能超过 200 个字符')
+    return null
+  }
+  return { alias, model_name, base_url }
+}
+
+async function handle_save_key(): Promise<void> {
+  const fields = normalize_key_fields()
+  if (!fields) return
+
+  const api_key = key_form.api_key.trim()
+  if (key_mode.value === 'create' && !api_key) {
+    ElMessage.warning('请填写 API Key')
     return
   }
-  await createApiKey({ ...key_form }).catch(() => undefined)
-  ElMessage.success('已添加')
-  key_dialog.value = false
-  await load_api_keys()
+  if (key_mode.value === 'edit' && editing_key_id.value == null) return
+
+  key_saving.value = true
+  try {
+    if (key_mode.value === 'edit') {
+      await updateApiKey(editing_key_id.value as number, {
+        alias: fields.alias,
+        model_name: fields.model_name,
+        base_url: fields.base_url
+      })
+      ElMessage.success('已保存')
+    } else {
+      await createApiKey({
+        provider: key_form.provider,
+        alias: fields.alias,
+        api_key,
+        model_name: fields.model_name,
+        base_url: fields.base_url
+      })
+      ElMessage.success('已添加')
+    }
+    key_dialog.value = false
+    await load_api_keys()
+  } catch {
+    // request.ts 已弹出可读错误；弹窗保留，用户修正后可直接重试
+  } finally {
+    key_saving.value = false
+  }
 }
 
 async function handle_toggle_key(row: ApiKey): Promise<void> {
@@ -619,6 +689,14 @@ async function handle_save_settings(): Promise<void> {
               v-ripple
               type="button"
               class="pf-btn pf-btn--small"
+              @click="open_edit_key_dialog(row as ApiKey)"
+            >
+              编辑
+            </button>
+            <button
+              v-ripple
+              type="button"
+              class="pf-btn pf-btn--small"
               @click="handle_toggle_key(row as ApiKey)"
             >
               {{ row.is_active ? '停用' : '启用' }}
@@ -692,9 +770,13 @@ async function handle_save_settings(): Promise<void> {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="key_dialog" title="添加 API Key" width="480px">
+    <el-dialog
+      v-model="key_dialog"
+      :title="key_mode === 'edit' ? '编辑 API Key' : '添加 API Key'"
+      width="480px"
+    >
       <el-form label-position="top">
-        <el-form-item label="提供商">
+        <el-form-item v-if="key_mode === 'create'" label="提供商">
           <el-radio-group v-model="key_form.provider">
             <el-radio-button value="bailian">百炼</el-radio-button>
             <el-radio-button value="qwen">qwen</el-radio-button>
@@ -703,21 +785,26 @@ async function handle_save_settings(): Promise<void> {
           </el-radio-group>
         </el-form-item>
         <el-form-item label="别名">
-          <el-input v-model="key_form.alias" />
+          <el-input v-model="key_form.alias" maxlength="50" show-word-limit />
         </el-form-item>
-        <el-form-item label="API Key（明文仅本次提交使用）">
+        <el-form-item v-if="key_mode === 'create'" label="API Key（明文仅本次提交使用）">
           <el-input v-model="key_form.api_key" type="password" show-password />
         </el-form-item>
         <el-form-item label="默认模型名">
-          <el-input v-model="key_form.model_name" placeholder="如 qwen3.8-flash" />
+          <el-input v-model="key_form.model_name" maxlength="50" show-word-limit placeholder="如 qwen3.8-flash" />
         </el-form-item>
         <el-form-item label="自定义 Base URL（可选）">
-          <el-input v-model="key_form.base_url" />
+          <el-input v-model="key_form.base_url" maxlength="200" show-word-limit />
         </el-form-item>
       </el-form>
+      <p class="pf-note">
+        这里填的是该 API Key 的默认模型名；已单独配置 model_name 的 Agent 不受影响。
+      </p>
       <template #footer>
         <el-button @click="key_dialog = false">取消</el-button>
-        <el-button type="primary" @click="handle_create_key">添加</el-button>
+        <el-button type="primary" :loading="key_saving" @click="handle_save_key">
+          {{ key_mode === 'edit' ? '保存' : '添加' }}
+        </el-button>
       </template>
     </el-dialog>
   </SettingsLayout>
