@@ -60,9 +60,12 @@ async def _noop_set_status(**kwargs: Any) -> None:
 
 
 async def _noop_load_short_term(
-    user_id: int, agent_id: int, workspace_path: str | None = None
+    user_id: int,
+    agent_id: int,
+    workspace_path: str | None = None,
+    session_id: str | None = None,
 ) -> list[dict[str, str]]:
-    # 签名须与 _load_short_term_context 一致：短期记忆已按工作区分桶
+    # 签名须与 _load_short_term_context 一致：短期记忆按 Session（缺省回退工作区）分桶
     return []
 
 
@@ -290,7 +293,7 @@ def test_submit_user_input_resumes_graph(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert out == {"task_id": 880001, "status": "confirmed", "next": "execute"}
     assert isinstance(captured["input"], Command), "续跑输入必须是 Command(resume=...)"
-    assert captured["config"]["configurable"]["thread_id"] == "7:1"  # 复用原 thread
+    assert captured["config"]["configurable"]["thread_id"] == "legacy:7:1:880001"  # 复用原 thread
     assert ctx.final_output == "续跑完成"
     assert ctx.waiting_confirmation is False
     assert orch.get_run_context(880001) is None, "续跑结束必须释放 ctx"

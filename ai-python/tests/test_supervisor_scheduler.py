@@ -373,8 +373,9 @@ def test_build_worker_graph_is_parameterized() -> None:
 
 
 def test_worker_thread_id_is_task_scoped() -> None:
-    assert orch._worker_thread_id(7, 1) == "7:1"
-    assert orch._worker_thread_id(7, 1, 9) == "7:1:9"
+    assert orch._worker_thread_id(7, 1) == "legacy:7:1:worker"
+    assert orch._worker_thread_id(7, 1, 9) == "legacy:7:1:9:worker"
+    assert orch._worker_thread_id(7, 1, 9, session_id="s1") == "s1:9"
 
 
 def test_default_worker_runner_runs_parameterized_graph(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,7 +401,7 @@ def test_default_worker_runner_runs_parameterized_graph(monkeypatch: pytest.Monk
     assert out["output"] == "子任务产出"
     assert captured["state"]["task_id"] == 9
     assert captured["state"]["parent_task_id"] == 100
-    assert captured["config"]["configurable"]["thread_id"] == "7:5:9"
+    assert captured["config"]["configurable"]["thread_id"] == "legacy:7:5:9:worker"
 
 
 # ---------------------------------------------------------------------------

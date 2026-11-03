@@ -57,6 +57,8 @@ logger = logging.getLogger(__name__)
 AGENT_STATUS_KEY_TEMPLATE = "agent:status:{user_id}:{agent_id}"
 
 #: 私有短期记忆 Redis 键模板 —— ADR §6 / D43（List）
+#: P4.5 S3（2026-11-03）：键尾部追加 ``:s:{session_id}``，按 Session 分桶；
+#: ``session_id`` 为空时回退旧的 ``:ws:{digest}`` 键（迁移期一次性续跑）。
 AGENT_SHORT_TERM_KEY_TEMPLATE = "session:agent:{user_id}:{agent_id}"
 
 #: 私有短期记忆 TTL（秒）—— ADR §6 / D43 定案：**30 分钟**
@@ -237,13 +239,21 @@ def _workspace_digest(workspace_path: Optional[str]) -> str:
 
 
 def agent_short_term_key(
-    user_id: int, agent_id: int, workspace_path: Optional[str] = None
+    user_id: int,
+    agent_id: int,
+    workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> str:
-    """构造私有短期记忆 Redis 键，如 ``session:agent:1:2:ws:9f3a...``（D43）。
+    """构造私有短期记忆 Redis 键（D43 + P4.5 §7.3）。
 
-    ``workspace_path`` 参与键构造：不同工作区的上下文互不可见。
+    - ``session_id`` 非空 → ``session:agent:{user_id}:{agent_id}:s:{session_id}``，
+      同一 Agent 在不同 Session 下的上下文互不可见；
+    - ``session_id`` 为空 → 回退旧键 ``session:agent:{user_id}:{agent_id}:ws:{digest}``，
+      仅供迁移期（Java 尚未下发 session_id）续跑用；旧键不再作为新写入主路径。
     """
     base = AGENT_SHORT_TERM_KEY_TEMPLATE.format(user_id=user_id, agent_id=agent_id)
+    if session_id:
+        return f"{base}:s:{session_id}"
     return f"{base}:ws:{_workspace_digest(workspace_path)}"
 
 
@@ -277,12 +287,13 @@ async def append_short_term_memory(
     agent_id: int,
     content: str,
     workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
     role: str = "user",
     extra: Optional[dict[str, Any]] = None,
     ttl: int = AGENT_SHORT_TERM_TTL_SECONDS,
     max_items: int = AGENT_SHORT_TERM_MAX_ITEMS,
 ) -> int:
-    """向**私有短期记忆**（``session:agent:{user_id}:{agent_id}``，List）追加一条上下文。
+    """向**私有短期记忆**（``session:agent:{user_id}:{agent_id}:s:{session_id}``，List）追加一条上下文。
 
     - ``rpush`` 追加到列表尾部（时间序）；
     - ``ltrim`` 仅保留最近 ``max_items`` 条，避免 List 无界增长；
@@ -292,7 +303,7 @@ async def append_short_term_memory(
     if not content:
         raise ApiError(ErrorCode.PARAM_INVALID, "短期记忆内容不能为空", http_status=400)
     redis = get_redis()
-    key = agent_short_term_key(user_id, agent_id, workspace_path)
+    key = agent_short_term_key(user_id, agent_id, workspace_path, session_id)
     await redis.rpush(key, _encode_short_term_entry(role=role, content=content, extra=extra))
     if max_items > 0:
         await redis.ltrim(key, -max_items, -1)
@@ -305,14 +316,16 @@ async def list_short_term_memories(
     user_id: int,
     agent_id: int,
     workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
     limit: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     """读取私有短期记忆（时间升序）；``limit`` 给定则只返回**最近** ``limit`` 条。
 
-    ``workspace_path`` 必须与写入时一致，否则读到的是别的工作区的上下文。
+    ``session_id`` 必须与写入时一致，否则读到的是别的会话的上下文；
+    ``session_id`` 为空时回退旧工作区键（迁移期续跑）。
     """
     redis = get_redis()
-    key = agent_short_term_key(user_id, agent_id, workspace_path)
+    key = agent_short_term_key(user_id, agent_id, workspace_path, session_id)
     raw_items = await redis.lrange(key, 0, -1)
     items = [_decode_short_term_entry(item) for item in raw_items]
     if limit is not None and limit >= 0:
@@ -321,11 +334,17 @@ async def list_short_term_memories(
 
 
 async def clear_short_term_memories(
-    *, user_id: int, agent_id: int, workspace_path: Optional[str] = None
+    *,
+    user_id: int,
+    agent_id: int,
+    workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> int:
     """清空私有短期记忆（会话结束时调用），返回删除的键数量。"""
     redis = get_redis()
-    return int(await redis.delete(agent_short_term_key(user_id, agent_id, workspace_path)))
+    return int(
+        await redis.delete(agent_short_term_key(user_id, agent_id, workspace_path, session_id))
+    )
 
 
 # ---------------------------------------------------------------------------

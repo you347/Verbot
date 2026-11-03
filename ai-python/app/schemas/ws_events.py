@@ -23,8 +23,10 @@ plan_review / tts_request）逐字落为 pydantic 模型，并提供构造信封
 1. 所有 data 模型启用 ``extra="forbid"``：多写字段会直接报错，
    从机制上保证与契约「逐字对齐」，避免悄悄漂移。
 2. ``timestamp`` 统一按契约格式 ``yyyy-MM-ddTHH:mm:ss.SSSZ``（UTC）生成。
-3. ``tts_request`` 的 payload 已于 2026-10-05 冻结为 ``agent_id`` + ``text``
-   + ``session_id`` 三字段最小集（契约 §5.6 字段冻结说明），本模型逐字对齐。
+3. ``tts_request`` 的 payload 于 2026-10-05 冻结为 ``agent_id`` + ``text``
+   + ``session_id`` 三字段最小集；P4.5（2026-11-03）追加 ``scene`` 四值枚举
+   （``error`` / ``waiting_input`` / ``done`` / ``status_change``），
+   ``session_id`` 改为真实会话 ID。本模型逐字对齐契约 §5.6。
 """
 
 from __future__ import annotations
@@ -54,6 +56,10 @@ AGENT_STATUS_VALUES = ("idle", "running", "waiting_input", "error", "done")
 AgentStatus = Literal["idle", "running", "waiting_input", "error", "done"]
 MessageRole = Literal["user", "assistant", "system", "tool"]
 NotificationPriority = Literal["high", "normal", "low"]
+
+#: TTS 播报场景枚举 —— contracts/ws/events.md §5.6（P4.5/T44-R1）
+TTS_SCENE_VALUES = ("error", "waiting_input", "done", "status_change")
+TtsScene = Literal["error", "waiting_input", "done", "status_change"]
 
 
 class WsMessageType(str, Enum):
@@ -155,10 +161,14 @@ class TaskProgressData(BaseModel):
 
 
 class ConversationMessageData(BaseModel):
-    """``conversation_message`` 事件 data —— contracts/ws/events.md §5.3。"""
+    """``conversation_message`` 事件 data —— contracts/ws/events.md §5.3。
+
+    P4.5（2026-11-03）起 ``session_id`` 必填：前端按它过滤当前聊天与侧栏刷新。
+    """
 
     model_config = _STRICT
 
+    session_id: str = Field(description="会话 ID（P4.5）；前端按它过滤当前聊天与侧栏刷新")
     task_id: int = Field(description="任务 ID")
     agent_id: int = Field(description="Agent ID")
     role: MessageRole = Field(description="消息角色 user/assistant/tool")
@@ -215,16 +225,21 @@ class ToolPermissionData(BaseModel):
 class TtsRequestData(BaseModel):
     """``tts_request`` 事件 data —— contracts/ws/events.md §5.6。
 
-    字段已冻结（2026-10-05）：``agent_id`` + ``text`` + ``session_id`` 三字段最小集。
-    后续若需扩展（如 ``audio_format`` / ``priority``），在契约 §5.6 表内追加字段，
-    再同步本模型与 ``build_tts_request``。
+    字段：``agent_id`` + ``text`` + ``session_id``（2026-10-05 冻结的三字段最小集）
+    + ``scene``（P4.5/T44-R1 追加，四值枚举）。
+    ``session_id`` 自 P4.5 起使用真实会话 ID，不再随机生成；
+    ``scene`` 供前端按 ``user_settings.tts_scenes[scene]`` 过滤，缺省不阻断。
+    后续若需扩展，在契约 §5.6 表内追加字段，再同步本模型与 ``build_tts_request``。
     """
 
     model_config = _STRICT
 
     agent_id: int = Field(description="关联 Agent ID（与 agent_status / notification 同族约定一致）")
     text: str = Field(description="待播报文本（前端收到后调 POST /api/v1/voice/tts 合成并播放）")
-    session_id: str = Field(description="播报会话 ID，用于前端关联同一段播报的多次推送")
+    session_id: str = Field(description="播报会话 ID（P4.5 起为真实会话 ID，前端据此关联同一段播报）")
+    scene: TtsScene = Field(
+        description="播报场景：error / waiting_input / done / status_change；前端按用户设置过滤"
+    )
 
 
 class WsEnvelope(BaseModel):
@@ -303,6 +318,7 @@ def build_task_progress(
 
 def build_conversation_message(
     *,
+    session_id: str,
     task_id: int,
     agent_id: int,
     role: MessageRole,
@@ -313,6 +329,7 @@ def build_conversation_message(
     return _envelope(
         WsMessageType.CONVERSATION_MESSAGE.value,
         ConversationMessageData(
+            session_id=session_id,
             task_id=task_id,
             agent_id=agent_id,
             role=role,
@@ -393,11 +410,12 @@ def build_tts_request(
     agent_id: int,
     text: str,
     session_id: str,
+    scene: TtsScene,
 ) -> dict[str, Any]:
-    """构造 ``tts_request`` 消息（contracts/ws/events.md §5.6，字段已冻结 2026-10-05）。"""
+    """构造 ``tts_request`` 消息（contracts/ws/events.md §5.6）。"""
     return _envelope(
         WsMessageType.TTS_REQUEST.value,
-        TtsRequestData(agent_id=agent_id, text=text, session_id=session_id),
+        TtsRequestData(agent_id=agent_id, text=text, session_id=session_id, scene=scene),
     )
 
 

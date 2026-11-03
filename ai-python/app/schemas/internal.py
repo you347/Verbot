@@ -144,6 +144,9 @@ class TaskExecuteRequest(BaseModel):
     回调 Java 落库（``CallbackConversationRequest.user_id`` 等）均需要 user_id。
     doc/架构决策记录.md §5 边界铁律 3「Python 信任 Java 传入的 user_id」也隐含 Java 必须传入。
     契约 ``python-internal.yaml`` 暂未同步该字段，待 P1 联调前与 Java 校对后回填契约。
+
+    P4.5 S3（2026-11-03）：契约已冻结 ``session_id`` 必填（``maxLength: 64``），
+    本模型同步为必填；Python 用它作主图 ``thread_id`` 与私有短期记忆分桶键。
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -151,6 +154,10 @@ class TaskExecuteRequest(BaseModel):
     task_id: int = Field(description="任务 ID")
     agent_id: int = Field(description="Agent ID")
     user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
+    session_id: str = Field(
+        max_length=64,
+        description="会话标识（P4.5）；主图 thread_id 直接使用该值",
+    )
     agent_config: AgentConfig = Field(description="Agent 完整配置")
     input_text: str = Field(description="用户输入")
     command_mode: CommandMode = Field(description="命令模式：plan/goal")
@@ -169,12 +176,20 @@ class TaskPermissionRequest(BaseModel):
 
 
 class TaskInputRequest(BaseModel):
-    """转发用户回复给 Python —— python-internal.yaml#TaskInputRequest（文档 12.5）。"""
+    """转发用户回复给 Python —— python-internal.yaml#TaskInputRequest（文档 12.5）。
+
+    P4.5 S3（2026-11-03）：``session_id`` 必填，续写必须复用同一值以命中同一 thread，
+    否则 LangGraph 会从 START 重跑（P4.5 设计 §7.2）。
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     content: str = Field(description="用户回复内容")
     input_type: InputType = Field(description="输入方式：text/voice")
+    session_id: str = Field(
+        max_length=64,
+        description="会话标识（P4.5）；续写必须携带，用于复用同一 thread_id",
+    )
 
 
 class AgentStartRequest(BaseModel):
@@ -223,6 +238,11 @@ class SupervisorTaskRequest(BaseModel):
 
     parent_task_id: int = Field(description="父任务 ID（tasks.id）")
     user_id: int = Field(description="用户 ID（Python 信任 Java）")
+    session_id: str = Field(
+        default="",
+        max_length=64,
+        description="会话标识（P4.5 §7.1）：有值则 worker 用 {session_id}:{task_id}，空则回落 legacy",
+    )
     workspace_path: str = Field(default="", description="工作区路径")
     command_mode: CommandMode = Field(default="goal", description="命令模式：plan/goal")
     subtasks: list[SubtaskDescriptor] = Field(default_factory=list, description="子任务描述符")

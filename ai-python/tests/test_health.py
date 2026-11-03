@@ -111,6 +111,7 @@ class TestInternalKeyGuard:
         "task_id": 42,
         "agent_id": 1,
         "user_id": 1,
+        "session_id": "sess-42",
         "agent_config": {"id": 1, "name": "测试Agent"},
         "input_text": "帮我检索文件",
         "command_mode": "goal",
@@ -358,11 +359,23 @@ class TestWsEventShape:
     def test_conversation_message_fields(self) -> None:
         msg = self._envelope(
             build_conversation_message(
-                task_id=42, agent_id=1, role="assistant", content="done", metadata={"tool_name": "file_read"}
+                session_id="sess-42",
+                task_id=42,
+                agent_id=1,
+                role="assistant",
+                content="done",
+                metadata={"tool_name": "file_read"},
             )
         )
         assert msg["type"] == "conversation_message"
-        assert set(msg["data"].keys()) == {"task_id", "agent_id", "role", "content", "metadata"}
+        assert set(msg["data"].keys()) == {
+            "session_id",
+            "task_id",
+            "agent_id",
+            "role",
+            "content",
+            "metadata",
+        }
 
     def test_notification_fields(self) -> None:
         msg = self._envelope(
@@ -398,9 +411,13 @@ class TestWsEventShape:
         assert set(msg["data"]["steps"][0].keys()) == {"order", "description", "tool"}
 
     def test_tts_request_fields(self) -> None:
-        msg = self._envelope(build_tts_request(agent_id=1, text="搜索完成", session_id="uuid-xxx"))
+        msg = self._envelope(
+            build_tts_request(
+                agent_id=1, text="搜索完成", session_id="sess-42", scene="done"
+            )
+        )
         assert msg["type"] == "tts_request"
-        assert set(msg["data"].keys()) == {"agent_id", "text", "session_id"}
+        assert set(msg["data"].keys()) == {"agent_id", "text", "session_id", "scene"}
 
     def test_heartbeat_interval_matches_contract(self) -> None:
         # contracts/ws/events.md §2：心跳 30 秒
