@@ -75,10 +75,10 @@
 |---|---|---|---|---|
 | 1 | `agent_status` | Python → Vue | Agent 状态发生变更时 | `agent_id`, `agent_name`, `status`, `task_id`, `message` |
 | 2 | `task_progress` | Python → Vue | 任务执行步骤/进度更新时 | `task_id`, `agent_id`, `step_order`, `total_steps`, `progress`, `step_description`, `tool_used`, `step_type`, `parent_step_id`, `tags` |
-| 3 | `conversation_message` | Python → Vue | Agent 产生新的对话消息时 | `task_id`, `agent_id`, `role`, `content`, `metadata` |
+| 3 | `conversation_message` | Python → Vue | Agent 产生新的对话消息时 | `session_id`, `task_id`, `agent_id`, `role`, `content`, `metadata` |
 | 4 | `notification` | Python → Vue | 系统通知（错误/完成/需输入等）时 | `notification_type`, `agent_id`, `agent_name`, `title`, `content`, `priority` |
 | 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]` |
-| 6 | `tts_request` | Python → Vue（可选） | Agent 主动要求前端播报时（如状态变为 `waiting_input` / `error` / `done`） | `agent_id`, `text`, `session_id`（见 5.6） |
+| 6 | `tts_request` | Python → Vue（可选） | Agent 主动要求前端播报时（如状态变为 `waiting_input` / `error` / `done`） | `agent_id`, `text`, `session_id`, `scene`（见 5.6） |
 | 7 | `asr_partial` | Python → Vue | **流式音频端点** `ws/voice_stream` 产生增量识别文本时（P2 新增） | `session_id`, `text`, `seq`（见 5.7） |
 | 8 | `asr_final` | Python → Vue | 一句话结束（silero-VAD 断句或前端 `commit`）时（P2 新增） | `session_id`, `text`, `is_fallback`（见 5.7） |
 | 9 | `asr_error` | Python → Vue | 流式识别失败时（P2 新增） | `session_id`, `code`, `message`（见 5.7） |
@@ -169,6 +169,7 @@
   "type": "conversation_message",
   "timestamp": "2026-09-13T10:30:10.000Z",
   "data": {
+    "session_id": "uuid-xxx",
     "task_id": 42,
     "agent_id": 1,
     "role": "assistant",
@@ -183,6 +184,7 @@
 
 | data 字段 | 类型 | 说明 |
 |---|---|---|
+| `session_id` | String | 会话 ID（P4.5）；前端按它过滤当前聊天与侧栏刷新 |
 | `task_id` | Long | 任务 ID |
 | `agent_id` | Long | Agent ID |
 | `role` | String | 消息角色（如 `user` / `assistant` / `tool`） |
@@ -267,7 +269,8 @@
   "data": {
     "agent_id": 1,
     "text": "搜索完成",
-    "session_id": "uuid-xxx"
+    "session_id": "uuid-xxx",
+    "scene": "done"
   }
 }
 ```
@@ -276,9 +279,10 @@
 |---|---|---|
 | `agent_id` | Long | 关联 Agent ID（与 `agent_status` / `notification` 同族约定一致） |
 | `text` | String | 待播报文本（前端收到后调 `POST /api/v1/voice/tts` 合成并播放） |
-| `session_id` | String | 播报会话 ID，用于前端关联同一段播报的多次推送（参考 MQTT `verbot/tts/audio` 会话约定，P5 启用后沿用） |
+| `session_id` | String | 播报会话 ID（P4.5 起使用真实会话 ID，不再随机生成） |
+| `scene` | String | 播报场景：`error` / `waiting_input` / `done` / `status_change`；前端按 `user_settings.tts_scenes[scene]` 过滤，缺省不阻断 |
 
-> **正式定义说明（2026-10-05）**：`tts_request` 事件 payload 字段已冻结为 `agent_id` + `text` + `session_id` 三字段最小集。决策依据：ADR D31（P1 语音走「前端主动 HTTP 合成」，本 WS 事件只承载「Agent 主动要求前端播报」的触发语义）与 `ai-python/app/services/tts.py`（`TtsResult` 实际返回 `session_id`）、`ai-python/app/schemas/ws_events.py#TtsRequestData`（唯一字段映射层，实际实现即此三字段）。原「存疑说明」已删除；后续若需扩展（如 `audio_format` / `priority`），在 `data` 内追加字段并同步本表与 `ws_events.py`。
+> **正式定义说明（2026-10-05，2026-11-03 扩 scene）**：`tts_request` 原冻结为 `agent_id` + `text` + `session_id` 三字段；P4.5/T44-R1 追加 `scene`（`error` / `waiting_input` / `done` / `status_change`），用于前端按 `user_settings.tts_scenes` 过滤。`session_id` 改为真实会话 ID。后续若需继续扩展，在 `data` 内追加字段并同步本表、`ws_events.py` 与 `frontend/src/ws/client.ts`。
 
 ---
 
