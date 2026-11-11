@@ -15,6 +15,7 @@ import { getToken } from '@/api/request'
 import type { AgentStatus } from '@/api/agent'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
+import { useSessionStore } from '@/stores/session'
 import { useNotificationStore } from '@/stores/notification'
 
 /* -------------------------------------------------------------------------- */
@@ -93,6 +94,8 @@ export interface ConversationMessageMetadata {
 /** events.md 5.3 conversation_message */
 export interface ConversationMessageEventData {
   task_id: number
+  /** 会话 ID（P4.5）；前端按它过滤当前聊天、侧栏刷新 */
+  session_id: string
   agent_id: number
   role: string
   content: string
@@ -383,9 +386,14 @@ class WsClient {
           useTaskStore().applyProgress(data)
           break
         }
-        case 'conversation_message':
-          useTaskStore().applyConversation(envelope.data as ConversationMessageEventData)
+        case 'conversation_message': {
+          const data = envelope.data as ConversationMessageEventData
+          // 会话维度：聊天页消息流（P4.5）
+          useSessionStore().applyConversation(data)
+          // 任务维度：消息中心（Messages 页仍读 task_store.messages）
+          useTaskStore().applyConversation(data)
           break
+        }
         case 'notification':
           useNotificationStore().applyNotification(envelope.data as NotificationEventData)
           break

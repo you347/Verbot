@@ -1,0 +1,158 @@
+<script setup lang="ts">
+/**
+ * 本文件用途：浮窗右键形象后的尺寸档位菜单（30% / 50% / 100% / 150%）。
+ * 交互：role=menu + menuitemradio；Esc 关闭；window capture pointerdown 在菜单外关闭。
+ * 边界：父级 .pet-window 是 pointer-events:none，故菜单自身必须显式 auto；
+ *       位置由父级通过 left/top 传入，菜单只负责把自身矩形暴露给命中区上报。
+ */
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import type { PetSizeRatio, Rect } from '@/components/pet/types'
+
+const LEVELS: ReadonlyArray<{ ratio: PetSizeRatio; label: string }> = [
+  { ratio: 0.3, label: '30%' },
+  { ratio: 0.5, label: '50%' },
+  { ratio: 1, label: '100%' },
+  { ratio: 1.5, label: '150%' }
+]
+
+const props = withDefaults(defineProps<{ modelValue?: number; open?: boolean }>(), {
+  modelValue: 1,
+  open: false
+})
+
+const emit = defineEmits<{
+  'update:modelValue': [value: number]
+  close: []
+}>()
+
+const root = ref<HTMLDivElement | null>(null)
+let listening = false
+
+function on_keydown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return
+  e.stopPropagation()
+  emit('close')
+}
+
+/** 点在菜单外（含角色命中层、气泡、手柄）即关闭；点在桌面（窗口外）收不到事件，属真实限制 */
+function on_pointerdown(e: PointerEvent): void {
+  const el = root.value
+  const t = e.target as Node | null
+  if (el && t && el.contains(t)) return
+  emit('close')
+}
+
+function attach(): void {
+  if (listening) return
+  listening = true
+  window.addEventListener('keydown', on_keydown, true)
+  window.addEventListener('pointerdown', on_pointerdown, true)
+}
+
+function detach(): void {
+  if (!listening) return
+  listening = false
+  window.removeEventListener('keydown', on_keydown, true)
+  window.removeEventListener('pointerdown', on_pointerdown, true)
+}
+
+watch(
+  () => props.open,
+  (on) => {
+    if (on) void nextTick(attach)
+    else detach()
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(detach)
+
+function choose(ratio: PetSizeRatio): void {
+  emit('update:modelValue', ratio)
+  emit('close')
+}
+
+/** 与 SpeechBubble.vue 同写法：不可见/未布局（w/h<=0）返回 null，命中区只收有效矩形 */
+function rect(): Rect | null {
+  const el = root.value
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  if (!r.width || !r.height) return null
+  return {
+    x: Math.round(r.left),
+    y: Math.round(r.top),
+    w: Math.round(r.width),
+    h: Math.round(r.height)
+  }
+}
+
+defineExpose({ rect })
+</script>
+
+<template>
+  <div v-if="open" ref="root" class="pet-size" role="menu" aria-label="形象尺寸">
+    <button
+      v-for="level in LEVELS"
+      :key="level.ratio"
+      type="button"
+      class="pet-size__item"
+      role="menuitemradio"
+      :aria-checked="props.modelValue === level.ratio"
+      @click="choose(level.ratio)"
+    >
+      <span class="pet-size__check" aria-hidden="true">{{ props.modelValue === level.ratio ? '✓' : '' }}</span>
+      <span class="pet-size__label">{{ level.label }}</span>
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.pet-size {
+  position: absolute;
+  z-index: 12;
+  display: grid;
+  gap: 2px;
+  min-width: 104px;
+  padding: var(--sp-1, 4px);
+  border: 0.5px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+  backdrop-filter: blur(12px);
+  pointer-events: auto;
+  user-select: none;
+}
+
+.pet-size__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pet-size__item:hover,
+.pet-size__item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.pet-size__item[aria-checked='true'] {
+  color: var(--accent);
+}
+
+.pet-size__check {
+  width: 1em;
+  flex: none;
+}
+
+.pet-size__label {
+  flex: 1;
+}
+</style>

@@ -21,6 +21,12 @@
 .PARAMETER Database
     库名，默认 verbot。
 
+.PARAMETER Port
+    MySQL 端口，默认 3307（Docker 映射）。本机原生 MySQL 用 -Port 3306。
+
+.PARAMETER MysqlHost
+    MySQL 主机，默认 127.0.0.1。
+
 .PARAMETER MysqlExe
     mysql.exe 完整路径；不传则自动探测 PATH 与 C:\Program Files\MySQL\...。
 
@@ -37,6 +43,10 @@ param(
     [string]$Password,
 
     [string]$Database = 'verbot',
+
+    [int]$Port = 3307,
+
+    [string]$MysqlHost = '127.0.0.1',
 
     [string]$MysqlExe
 )
@@ -76,7 +86,7 @@ function Resolve-MysqlExe {
 
 function Invoke-Mysql {
     param([string]$Sql, [switch]$Raw)
-    $mysqlArgs = @('--default-character-set=utf8mb4', "--user=$User")
+    $mysqlArgs = @('--default-character-set=utf8mb4', "--user=$User", "--host=$MysqlHost", "--port=$Port")
     if ($Raw) { $mysqlArgs += @('-N', '-B') } else { $mysqlArgs += @('-t') }
     $mysqlArgs += @('-e', $Sql)
     $env:MYSQL_PWD = $Password

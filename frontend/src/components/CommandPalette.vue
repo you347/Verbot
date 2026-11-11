@@ -59,7 +59,7 @@ let search_timer: ReturnType<typeof setTimeout> | null = null
 /* ------------------------------ 静态条目 ------------------------------ */
 /** 页面跳转：与 router 保持一致，改路由时同步改这里 */
 const PAGES: { label: string; to: string; keys: string }[] = [
-  { label: '工作台', to: '/dashboard', keys: 'gongzuotai workbench home dashboard' },
+  { label: '任务栏', to: '/dashboard', keys: 'renwulan gongzuotai workbench home dashboard' },
   { label: '智能体', to: '/agents', keys: 'zhinengti agent' },
   { label: '任务', to: '/tasks', keys: 'renwu task' },
   { label: '消息', to: '/messages', keys: 'xiaoxi message inbox' },

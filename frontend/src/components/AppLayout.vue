@@ -8,9 +8,10 @@
  *   1. 组合左侧栏与内容区（≤768px 时侧栏转抽屉，顶栏给汉堡）；
  *   2. 深/浅主题切换：从按钮位置圆形揭开（View Transitions API，降级为交叉淡化）；
  *   3. 主区滚动标尺（--scroll-progress）；
- *   4. 用户菜单（工作台 WorkbenchSidebar 也用它，故保留在壳里）；
+ *   4. 用户菜单（侧栏底部使用，故保留在壳里）；
  *   5. 底部状态栏：API 探针 / 实时通道 / 执行中任务。
- * 说明：/dashboard 为独立三栏布局，页面自带左栏导航 —— 此处不叠第二套侧栏。
+ * 说明：左侧栏（AppSidebar）全路由常驻，/dashboard 与 /chat/:session_id 由工作台页
+ *       承载两栏（中栏会话流 + 右栏任务追踪），主区不接管滚动。
  */
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
@@ -28,10 +29,10 @@ import { useAuthStore } from '@/stores/auth'
 import { useAgentStore } from '@/stores/agent'
 import { useNotificationStore } from '@/stores/notification'
 import { useUiStore } from '@/stores/ui'
-import VoiceOrb from '@/components/VoiceOrb.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import NotificationPanel from '@/components/NotificationPanel.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
+import SafeZoneReporter from '@/components/shell/SafeZoneReporter.vue'
 import AppIcon from '@/components/shell/AppIcon.vue'
 
 import { useHealthStore } from '@/stores/health'
@@ -64,21 +65,20 @@ const menu_items = [
 const username = computed(() => auth.profile?.username ?? '未登录')
 /** 移动端顶栏标题：跟随当前路由的 meta.title */
 const page_title = computed(() => (route.meta.title as string | undefined) ?? 'Verbot')
-/** 工作台（/dashboard）为独立三栏布局：不叠外壳侧栏 */
-const is_workbench = computed(() => route.path.startsWith('/dashboard'))
+/** 工作台路由（/dashboard 与 /chat/:session_id）：两栏工作区，main 不滚动（内部各区自己滚） */
+const is_workbench = computed(
+  () => route.path.startsWith('/dashboard') || route.path.startsWith('/chat/')
+)
 const unread_count = computed(() => notification_store.unread_count)
 const realtime_connected = computed(() => agent_store.realtime_connected)
 /** macOS 上把快捷键提示写成 ⌘K，其余写 Ctrl K */
 const is_mac = /mac/i.test(navigator.platform) || /mac/i.test(navigator.userAgent)
 
-/** 抽屉开关（仅 ≤768px 生效；桌面端侧栏常驻） */
-const drawer_open = ref(false)
-
-/** 切换路由后自动收起抽屉，避免"点完还在原地" */
+/** 抽屉开关在 ui store（工作台顶栏的侧栏按钮也用它，仅 ≤768px 生效） */
 watch(
   () => route.fullPath,
   () => {
-    drawer_open.value = false
+    ui.closeSide()
   }
 )
 
@@ -229,24 +229,23 @@ function on_menu_keydown(event: KeyboardEvent): void {
     <div class="frame" aria-hidden="true" />
 
     <AppSidebar
-      v-if="!is_workbench"
-      :open="drawer_open"
-      @close="drawer_open = false"
+      :open="ui.side_open"
+      @close="ui.closeSide()"
       @toggle-theme="swap_theme"
       @logout="handle_logout"
     />
 
-    <div v-if="drawer_open" class="scrim" aria-hidden="true" @click="drawer_open = false" />
+    <div v-if="ui.side_open" class="scrim" aria-hidden="true" @click="ui.closeSide()" />
 
     <div class="body">
-      <!-- 移动端顶栏：桌面端侧栏常驻，这里只在 ≤768px 出现 -->
+      <!-- 移动端顶栏：桌面端侧栏常驻，这里只在 ≤768px 出现（工作台由 SessionTopBar 自带汉堡） -->
       <header v-if="!is_workbench" class="mbar">
         <button
           type="button"
           class="mbar__btn"
           aria-label="打开导航"
-          :aria-expanded="drawer_open"
-          @click.stop="drawer_open = true"
+          :aria-expanded="ui.side_open"
+          @click.stop="ui.openSide()"
         >
           <AppIcon name="panelLeft" :size="18" />
         </button>
@@ -301,6 +300,7 @@ function on_menu_keydown(event: KeyboardEvent): void {
       </footer>
     </div>
 
+    <div v-if="ui.user_menu_open" class="menu-scrim" aria-hidden="true" @click="ui.closeUserMenu()" />
     <Transition name="drop">
       <div
         v-if="ui.user_menu_open"
@@ -355,8 +355,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
     <!-- 操作许可（高风险工具执行前，可能在任何页面到达） -->
     <ToolPermissionDialog v-if="task_store.tool_permission" />
 
-    <!-- 全局语音助手「加速球」浮窗（浏览器内浮动；仅登录后的页面可见） -->
-    <VoiceOrb />
+    <!-- 安全区上报（纯副作用，不渲染可见节点）：把禁区矩形交给 Rust 做避让 -->
+    <SafeZoneReporter />
   </div>
 </template>
 
@@ -421,6 +421,14 @@ function on_menu_keydown(event: KeyboardEvent): void {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 用户菜单遮罩：只负责接外部点击，不改变视觉（不是 ≤768px 抽屉遮罩 .scrim） */
+.menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 79;
+  background: transparent;
 }
 
 /* ---------- 用户菜单（工作台左栏也触发它，故保留在外壳里） ---------- */

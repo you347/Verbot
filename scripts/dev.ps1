@@ -1,24 +1,28 @@
-<#
+﻿<#
 .SYNOPSIS
     Verbot 本地开发服务管理脚本
 
 .DESCRIPTION
     统一管理 MySQL 8.0 与 Redis Stack 两个本地依赖服务，
     并在 status / check 时输出各服务端口的可用性。
+    依赖就绪后还会执行 database/migrations 下尚未应用的迁移，
+    避免出现「代码是新的、库是旧的」这类 500。
 
 .PARAMETER Action
-    start   启动依赖服务（MySQL + Redis）
+    start   启动依赖服务（MySQL + Redis），并应用待执行的数据库迁移
     stop    停止依赖服务（保留数据）
-    restart 重启依赖服务
+    restart 重启依赖服务，并应用待执行的数据库迁移
     status  查看容器状态与端口可用性
     check   仅检查端口占用情况
     logs    跟踪容器日志（Ctrl+C 退出）
     reset   停止并删除数据卷（危险：会清空数据库）
+    migrate 只应用待执行的数据库迁移（不改动容器状态）
 
 .EXAMPLE
     .\dev.ps1 start
     .\dev.ps1 status
     .\dev.ps1 check
+    .\dev.ps1 migrate
 
 .NOTES
     P0-P3 阶段本地常驻服务共 3 个：
@@ -28,7 +32,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('start', 'stop', 'restart', 'status', 'check', 'logs', 'reset')]
+    [ValidateSet('start', 'stop', 'restart', 'status', 'check', 'logs', 'reset', 'migrate')]
     [string]$Action = 'status',
 
     [Parameter()]
@@ -36,8 +40,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ComposeFile = Join-Path $PSScriptRoot 'docker-compose.yml'
-$TimeoutSec  = 90
+$ComposeFile    = Join-Path $PSScriptRoot 'docker-compose.yml'
+$TimeoutSec     = 90
+$MigrationsDir  = Join-Path $PSScriptRoot '..\database\migrations'
+$MysqlContainer = 'verbot-mysql'
+$MysqlDatabase  = 'verbot'
+$MysqlPassword  = 'verbot123'
+
+# migrations 里有若干「一次性」语句（ALTER TABLE ADD COLUMN 在 MySQL 8 不支持 IF NOT EXISTS）。
+# 重跑时它们会报下列「对象已存在」错误，视为早已应用 —— 首次接入登记表时，
+# 历史迁移正是靠这个口径自动对齐的。其余错误一律按失败处理。
+$DuplicateObjectCodes = @('1050', '1060', '1061', '1062', '1091', '1826', '3822')
 
 function Write-Head($text) {
     Write-Host ''
@@ -114,6 +127,120 @@ function Invoke-Compose {
     }
 }
 
+function Invoke-Mysql {
+    param([string]$Sql)
+    # 同 Invoke-Compose：本脚本 $ErrorActionPreference='Stop'，
+    # 原生命令的 stderr 一旦进入管道就会被当成异常，这里临时放宽后自行判退出码。
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # 口令走 MYSQL_PWD，避免明文密码出现在命令行、也免掉客户端的安全告警噪声。
+        $out = & docker exec --env "MYSQL_PWD=$MysqlPassword" $MysqlContainer `
+            mysql -uroot --default-character-set=utf8mb4 --skip-column-names --batch $MysqlDatabase -e $Sql 2>&1
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+    $lines = @($out | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+        })
+    if ($code -ne 0) {
+        Write-Host ('[错误] mysql 执行失败：' + (($lines | Select-Object -Last 3) -join ' / ')) -ForegroundColor Red
+        exit 1
+    }
+    return $lines
+}
+
+function Invoke-Migrations {
+    Write-Head '数据库迁移'
+
+    if (-not (Test-Port -Port 3307)) {
+        Write-Host '[错误] MySQL 未监听 3307，无法执行迁移。' -ForegroundColor Red
+        exit 1
+    }
+
+    # 登记表：只记「跑过哪些文件」，而不是看库里对象是否存在。
+    # 因为有些迁移是一次性 DDL，靠对象探测无法区分「已应用」和「部分应用」。
+    Invoke-Mysql -Sql @'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  filename VARCHAR(255) NOT NULL,
+  applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  skipped_object_errors INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (filename)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+'@ | Out-Null
+
+    $files = @(Get-ChildItem -Path $MigrationsDir -Filter '*.sql' | Sort-Object Name)
+    if ($files.Count -eq 0) {
+        Write-Host '未找到迁移脚本，跳过。' -ForegroundColor DarkGray
+        return
+    }
+
+    $applied = @(Invoke-Mysql -Sql 'SELECT filename FROM schema_migrations;')
+    $firstRun = ($applied.Count -eq 0)
+    $pending = @($files | Where-Object { $applied -notcontains $_.Name })
+
+    if ($pending.Count -eq 0) {
+        Write-Host ("全部 {0} 个迁移均已应用。" -f $files.Count) -ForegroundColor Green
+        return
+    }
+
+    Write-Host ("待应用 {0} 个 / 共 {1} 个" -f $pending.Count, $files.Count) -ForegroundColor DarkGray
+
+    foreach ($file in $pending) {
+        # 拷进容器再让容器内的 sh 做重定向：字节不过 PowerShell 管道，
+        # 脚本里的中文注释不会因控制台代码页被转码。
+        $remote = "/tmp/verbot_mig_$($file.Name)"
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & docker cp $file.FullName "${MysqlContainer}:$remote" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host ("[错误] 无法把 {0} 复制到容器。" -f $file.Name) -ForegroundColor Red
+                exit 1
+            }
+            # --force 让同一文件内的语句全部执行完，这样才能把「对象已存在」的噪声
+            # 与真正的失败区分开；否则第一条重复列就会中断后面的语句。
+            $out = & docker exec --env "MYSQL_PWD=$MysqlPassword" $MysqlContainer `
+                sh -c "mysql -uroot --default-character-set=utf8mb4 --force --skip-column-names --batch $MysqlDatabase < $remote" 2>&1
+            & docker exec $MysqlContainer rm -f $remote 2>&1 | Out-Null
+        }
+        finally {
+            $ErrorActionPreference = $prev
+        }
+
+        $text = ($out | ForEach-Object {
+                if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+            }) -join "`n"
+
+        $codes = @([regex]::Matches($text, 'ERROR (\d+)') | ForEach-Object { $_.Groups[1].Value })
+        $fatal = @($codes | Where-Object { $DuplicateObjectCodes -notcontains $_ })
+
+        if ($fatal.Count -gt 0) {
+            Write-Host ("[失败] {0}" -f $file.Name) -ForegroundColor Red
+            ($text -split "`n" | Where-Object { $_ -match 'ERROR' } | Select-Object -First 5) |
+                ForEach-Object { Write-Host ('        ' + $_) -ForegroundColor DarkGray }
+            Write-Host '迁移中断：请修正脚本后重试（该文件未写入登记表，下次会重新执行）。' -ForegroundColor Red
+            exit 1
+        }
+
+        Invoke-Mysql -Sql ("INSERT INTO schema_migrations (filename, skipped_object_errors) VALUES ('{0}', {1});" -f $file.Name, $codes.Count) | Out-Null
+
+        if ($codes.Count -eq 0) {
+            Write-Host ("  [已应用] {0}" -f $file.Name) -ForegroundColor Green
+        }
+        else {
+            Write-Host ("  [已对齐] {0}（{1} 条语句报对象已存在，按已应用处理）" -f $file.Name, $codes.Count) -ForegroundColor Yellow
+        }
+    }
+
+    Write-Host '数据库迁移完成。' -ForegroundColor Green
+    if ($firstRun) {
+        Write-Host '  首次接入迁移登记表：历史脚本按「对象已存在」自动对齐，属预期行为。' -ForegroundColor DarkGray
+    }
+}
+
 function Show-Ports {
     Write-Head '端口可用性'
     $targets = @(
@@ -156,6 +283,7 @@ switch ($Action) {
         if ($Recreate) { $args += '--force-recreate' }
         Invoke-Compose -ComposeArgs $args
         Wait-Healthy
+        Invoke-Migrations
         Invoke-Compose -ComposeArgs @('ps')
         Show-Ports
     }
@@ -170,6 +298,7 @@ switch ($Action) {
         Write-Head '重启依赖服务'
         Invoke-Compose -ComposeArgs @('restart')
         Wait-Healthy
+        Invoke-Migrations
         Show-Ports
     }
     'status' {
@@ -185,6 +314,10 @@ switch ($Action) {
         Assert-Docker
         Invoke-Compose -ComposeArgs @('logs', '-f', '--tail', '50')
     }
+    'migrate' {
+        Assert-Docker
+        Invoke-Migrations
+    }
     'reset' {
         Assert-Docker
         Write-Host '[警告] 此操作会删除 MySQL 与 Redis 的全部数据卷！' -ForegroundColor Yellow
@@ -194,6 +327,6 @@ switch ($Action) {
             exit 0
         }
         Invoke-Compose -ComposeArgs @('down', '-v')
-        Write-Host '数据卷已删除。下次 start 会重新执行 database/ 下的初始化脚本。' -ForegroundColor Green
+        Write-Host '数据卷已删除。下次 start 会重新执行 database/ 下的初始化脚本，并应用 migrations/ 的全部迁移。' -ForegroundColor Green
     }
 }

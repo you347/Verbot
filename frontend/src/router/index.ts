@@ -30,7 +30,7 @@ const routes: RouteRecordRaw[] = [
         path: 'dashboard',
         name: 'dashboard',
         component: () => import('@/views/Dashboard.vue'),
-        meta: { title: '工作台' }
+        meta: { title: '任务栏' }
       },
       {
         path: 'agents',
@@ -43,6 +43,14 @@ const routes: RouteRecordRaw[] = [
         name: 'agent_detail',
         component: () => import('@/views/Agents.vue'),
         meta: { title: '智能体详情' }
+      },
+      {
+        // 会话聊天页（P4.5）：侧栏历史的唯一入口，一个 session = 一个聊天区。
+        // 复用工作台三栏布局（Dashboard），由路由参数决定打开哪个会话。
+        path: 'chat/:session_id',
+        name: 'chat_session',
+        component: () => import('@/views/Dashboard.vue'),
+        meta: { title: '会话' }
       },
       {
         // 任务中心列表已下线：列表由侧栏按 session 聚合（AppSidebar）。
@@ -60,7 +68,8 @@ const routes: RouteRecordRaw[] = [
         redirect: { name: 'dashboard', query: { new: '1' } }
       },
       {
-        // 任务详情必须保留：侧栏每一行都直链到这里（session 的 latest task）
+        // 任务执行详情（二级页）：聊天里的任务卡片提供「查看任务详情」跳这里。
+        // 侧栏不再直链本页（改链 /chat/{session_id}）。
         path: 'tasks/:task_id',
         name: 'task_detail',
         component: () => import('@/views/Tasks.vue'),
@@ -149,11 +158,11 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: false, title: '登录' }
   },
   {
-    // Tauri 桌面浮窗专用入口（P4 / B 卡）：不挂 AppLayout，透明背景，仅渲染 VoiceOrb
-    path: '/orb',
-    name: 'orb',
-    component: () => import('@/views/OrbWindow.vue'),
-    meta: { requiresAuth: true, title: '语音浮窗' }
+    // Tauri 桌面浮窗专用入口（P4 / PET-2）：不挂 AppLayout，透明背景
+    path: '/pet',
+    name: 'pet',
+    component: () => import('@/views/PetWindow.vue'),
+    meta: { requiresAuth: true, title: '悬浮助手' }
   },
   {
     // 兜底：未匹配路径回工作台

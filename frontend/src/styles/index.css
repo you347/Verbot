@@ -121,7 +121,7 @@ a {
   font-size: var(--fs-sm);
 }
 
-/* ---------- 表格：外层圆角 ≥ 单元格，表头全大写 ---------- */
+/* ---------- 表格：外层圆角 ≥ 单元格，表头单行不折 ---------- */
 .verbot-page .el-table {
   border-radius: var(--radius-lg);
   overflow: hidden;
@@ -132,13 +132,17 @@ a {
 }
 .verbot-page .el-table th.el-table__cell {
   background: var(--surface-2);
-  font-family: var(--font-cond);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
   color: var(--text-3);
+  white-space: nowrap;
   border-bottom: var(--line-hair) solid var(--border-strong);
+}
+.verbot-page .el-table th.el-table__cell > .cell {
+  white-space: nowrap;
+  text-overflow: clip;
 }
 .verbot-page .el-table td.el-table__cell {
   border-bottom: var(--line-hair) solid var(--border);

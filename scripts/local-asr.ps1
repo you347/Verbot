@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verbot 本地 ASR（SenseVoice-Small）独立服务启停
 

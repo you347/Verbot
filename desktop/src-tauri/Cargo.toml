@@ -1,7 +1,7 @@
 [package]
 name = "verbot-desktop"
 version = "0.1.0"
-description = "Verbot desktop shell (Tauri) — orb window + global hotkey"
+description = "Verbot desktop shell (Tauri) — main + pet floating assistant window"
 authors = ["Verbot"]
 edition = "2021"
 
@@ -17,6 +17,11 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# 仅 Windows 使用：GetCursorPos（§4.1 命中轮询）与 WS_EX_NOACTIVATE（§6 三级兜底）。
+# 版本与 tauri 2.12.5 传递依赖一致（0.62.2），确保 HWND 类型可直接互传。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 codegen-units = 1

@@ -25,7 +25,7 @@
     Redis 主机，默认 127.0.0.1。
 
 .PARAMETER RedisPort
-    Redis 端口，默认 6379。
+    Redis 端口，默认 6380（Docker 映射）。
 
 .PARAMETER RedisDb
     Redis 逻辑库，默认 0。
@@ -34,12 +34,12 @@
     .\scripts\verify-redis.ps1
 
 .EXAMPLE
-    .\scripts\verify-redis.ps1 -RedisHost 127.0.0.1 -RedisPort 6379
+    .\scripts\verify-redis.ps1 -RedisHost 127.0.0.1 -RedisPort 6380
 #>
 [CmdletBinding()]
 param(
     [string]$RedisHost = '127.0.0.1',
-    [int]$RedisPort = 6379,
+    [int]$RedisPort = 6380,
     [int]$RedisDb = 0
 )
 

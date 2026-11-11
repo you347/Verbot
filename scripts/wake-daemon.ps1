@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verbot 全局语音唤醒守护的启停（start / stop / status）
 
@@ -83,6 +83,14 @@ function Resolve-Python {
         (Join-Path $env:USERPROFILE 'anaconda3\envs\verbot\python.exe'),
         'C:\ProgramData\miniconda3\envs\verbot\python.exe',
         'C:\ProgramData\anaconda3\envs\verbot\python.exe'
+    ) + @(
+        # conda 可能装在任意盘符（如 E:\Anaconda），envs_dirs 首位未必是 ~\.conda\envs
+        if ($env:CONDA_EXE) { Join-Path (Split-Path -Parent (Split-Path -Parent $env:CONDA_EXE)) 'envs\verbot\python.exe' }
+        foreach ($condaDrive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+            foreach ($condaDirName in @('Anaconda', 'Anaconda3', 'Miniconda3', 'miniconda3', 'ProgramData\Anaconda3', 'ProgramData\miniconda3')) {
+                Join-Path $condaDrive.Root (Join-Path $condaDirName 'envs\verbot\python.exe')
+            }
+        }
     )
     $found = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if (-not $found) {

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verbot M1 多 Agent 最小闭环端到端验收（M1-H · AG-QA，M1 达标的最终门禁）。
 
@@ -110,6 +110,14 @@ function Resolve-PythonExe {
         (Join-Path $env:USERPROFILE '.conda\envs\verbot\python.exe'),
         (Join-Path $env:USERPROFILE 'anaconda3\envs\verbot\python.exe'),
         (Join-Path $env:USERPROFILE 'miniconda3\envs\verbot\python.exe')
+    ) + @(
+        # conda 可能装在任意盘符（如 E:\Anaconda），envs_dirs 首位未必是 ~\.conda\envs
+        if ($env:CONDA_EXE) { Join-Path (Split-Path -Parent (Split-Path -Parent $env:CONDA_EXE)) 'envs\verbot\python.exe' }
+        foreach ($condaDrive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+            foreach ($condaDirName in @('Anaconda', 'Anaconda3', 'Miniconda3', 'miniconda3', 'ProgramData\Anaconda3', 'ProgramData\miniconda3')) {
+                Join-Path $condaDrive.Root (Join-Path $condaDirName 'envs\verbot\python.exe')
+            }
+        }
     )
     return ($candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1)
 }

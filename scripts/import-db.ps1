@@ -3,17 +3,18 @@
     将 database/schema.sql 与 database/seed.sql 导入本机 MySQL 8.0。
 
 .DESCRIPTION
-    本机 MySQL 是 P1 的唯一数据源（ADR v1.7 决策 D40 / §15 第 24 条）。
-    Docker 里的 mysql 服务已挂 profile 不默认启动，只在换机或纯容器化时才用。
+    ★ 本脚本只用于「本机原生安装的 MySQL」。当前项目的标准数据源是 Docker 容器
+      verbot-mysql（宿主机 3307），首次初始化由 dev.ps1 start 完成，
+      不需要也不应该运行本脚本（schema.sql 不带 IF NOT EXISTS，重复导入会报错）。
 
     本脚本做四件事：
-      1. 探测 mysql 客户端与 3306 端口；
+      1. 探测 mysql 客户端与 -Port 端口（默认 3307）；
       2. 建库（可选先 DROP，用 -Drop 开关）；
       3. 依次 source schema.sql 与 seed.sql（保持 utf8mb4）；
       4. 跑一组校验查询并打印结论（表数 / 外键 / JSON 列 / skills 种子）。
 
-    校验基线（2026-10-01 实测参考值）：
-      表数 = 17、外键 = 28、JSON 列 = 8、skills 种子 = 6
+    校验基线（2026-11-06 按 database/schema.sql + seed.sql 核对）：
+      业务表 = 25（另有 dev.ps1 建的 schema_migrations）、外键 = 40、JSON 列 = 16、skills = 8（全部 is_active=1）
 
 .PARAMETER User
     MySQL 用户名，默认 root。
@@ -23,6 +24,12 @@
 
 .PARAMETER Database
     库名，默认 verbot。
+
+.PARAMETER Port
+    MySQL 端口，默认 3307（Docker 映射）。本机原生 MySQL 用 -Port 3306。
+
+.PARAMETER MysqlHost
+    MySQL 主机，默认 127.0.0.1。
 
 .PARAMETER MysqlExe
     mysql.exe 的完整路径。不传则自动探测 PATH 与
@@ -48,6 +55,10 @@ param(
     [string]$Password,
 
     [string]$Database = 'verbot',
+
+    [int]$Port = 3307,
+
+    [string]$MysqlHost = '127.0.0.1',
 
     [string]$MysqlExe,
 
@@ -105,7 +116,7 @@ function Invoke-Mysql {
     param([string]$Mysql, [string]$Sql)
     $env:MYSQL_PWD = $Password
     try {
-        $out = & $Mysql '--default-character-set=utf8mb4' "--user=$User" '-t' '-e' $Sql 2>&1
+        $out = & $Mysql '--default-character-set=utf8mb4' "--user=$User" "--host=$MysqlHost" "--port=$Port" '-t' '-e' $Sql 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[错误] SQL 执行失败：" -ForegroundColor Red
             $out | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
@@ -133,16 +144,16 @@ Write-Host "seed.sql   : $SeedFile" -ForegroundColor DarkGray
 $mysql = Resolve-MysqlExe -Explicit $MysqlExe
 Write-Host "mysql 客户端: $mysql" -ForegroundColor DarkGray
 
-if (-not (Test-Port -Port 3306)) {
-    Write-Host '[错误] 3306 未监听：本机 MySQL 服务未启动。' -ForegroundColor Red
-    Write-Host '        请先执行：net start MySQL80' -ForegroundColor DarkGray
-    Write-Host '        或改用容器：docker compose -f scripts/docker-compose.yml --profile docker-mysql up -d' -ForegroundColor DarkGray
+if (-not (Test-Port -Port $Port)) {
+    Write-Host "[错误] $($MysqlHost):$($Port) 未监听：MySQL 服务未启动。" -ForegroundColor Red
+    Write-Host '        Docker 方案请先执行：dev.ps1 start' -ForegroundColor DarkGray
+    Write-Host '        原生 MySQL 请确认服务已启动，或用 -Port 指定实际端口。' -ForegroundColor DarkGray
     exit 1
 }
-$owner = Get-NetTCPConnection -LocalPort 3306 -State Listen -ErrorAction SilentlyContinue |
+$owner = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
          Select-Object -First 1 -ExpandProperty OwningProcess |
          ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName }
-Write-Host "3306 已监听，占用进程 = $owner" -ForegroundColor Green
+Write-Host "$($MysqlHost):$($Port) 已监听，占用进程 = $owner" -ForegroundColor Green
 
 if (-not $Password) {
     if ($env:MYSQL_PASSWORD) {
@@ -212,9 +223,9 @@ $report = Invoke-Mysql -Mysql $mysql -Sql $verifySql
 $report | ForEach-Object { Write-Host "  $_" }
 
 Write-Host ''
-Write-Host '基线参考（2026-10-01 实测）：表数 17 / 外键 28 / JSON 列 8 / skills 6 / users 0' -ForegroundColor DarkGray
+Write-Host '基线参考（schema.sql / seed.sql）：业务表 25 / 外键 40 / JSON 列 16 / skills 8（P1/P2 全启用）' -ForegroundColor DarkGray
 Write-Host '若表数与外键数与基线不符，请把上面的输出贴回给规划方核对。' -ForegroundColor DarkGray
 
 Write-Head '完成'
 Write-Host 'schema.sql 与 seed.sql 已导入本机 MySQL。' -ForegroundColor Green
-Write-Host '下一步：在 ai-python/.env 中确认 MYSQL_HOST=127.0.0.1 / MYSQL_PORT=3306 / MYSQL_PASSWORD 与本机一致。' -ForegroundColor DarkGray
+Write-Host '下一步：在 ai-python/.env 中确认 MYSQL_HOST=127.0.0.1 / MYSQL_PORT=3307 / MYSQL_PASSWORD 与本机一致。' -ForegroundColor DarkGray

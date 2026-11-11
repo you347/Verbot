@@ -103,9 +103,9 @@ const count_text = computed(() => {
 }
 .snav__badge {
   flex: none;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -113,14 +113,14 @@ const count_text = computed(() => {
   background: var(--st-error);
   color: var(--text-inverse);
   font-family: var(--font-mono);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-xs);
   line-height: 1;
 }
 /* 会话轮次：等宽、次要色，只在 >1 轮出现 */
 .snav__count {
   flex: none;
   font-family: var(--font-mono);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-4);
 }
