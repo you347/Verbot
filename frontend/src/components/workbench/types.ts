@@ -50,30 +50,6 @@ export interface WorkbenchTaskHeader {
   plan_steps?: TaskPlanStep[] | null
 }
 
-/** 左栏「对话」列表项；真实来源：GET /api/v1/tasks 的任务（每个任务视为一条会话线程） */
-export interface WorkbenchConversationItem {
-  id: number
-  /** 会话标识（侧栏按 `session_id ?? id` 聚合，多轮同一聊天区只占一行） */
-  session_id?: string | null
-  title: string
-  status: string
-  /** 最近活动时间（用于右侧相对时间；优先 updated_at，退化 created_at） */
-  updated_at?: string | null
-  /** 是否置顶（侧边栏任务管理，2026-10-17） */
-  pinned?: boolean
-}
-
-/** 左栏「后台任务」项；真实来源：GET /api/v1/agents/status + WS task_progress（Agent 正在执行的任务） */
-export interface WorkbenchBackgroundTask {
-  agent_id: number
-  agent_name: string
-  task_id: number
-  task_title: string
-  status: string
-  /** 0-100 */
-  progress: number
-}
-
 /** 会话消息附件的元数据（events.md 5.3 / ConversationMetadata） */
 export interface WorkbenchMessageMetadata {
   tool_name?: string
@@ -83,16 +59,36 @@ export interface WorkbenchMessageMetadata {
 
 /**
  * 会话消息；真实来源：
- *   - 历史：GET /api/v1/agents/{agent_id}/conversations（按 task_id 过滤）
- *   - 实时：WS conversation_message 增量追加（stores/task.messages）
+ *   - 历史：GET /api/v1/sessions/{session_id}/messages（跨 task，升序）
+ *   - 实时：WS conversation_message 增量追加（stores/session.messages）
  */
 export interface WorkbenchMessage {
   id: number
   task_id: number | null
+  /** 会话标识（P4.5；聊天页按它过滤实时消息、按 task_id 分段渲染任务卡片） */
+  session_id?: string | null
   role: string
   content: string
   created_at: string
   metadata?: WorkbenchMessageMetadata
+}
+
+/**
+ * 会话流里的「任务卡片」；真实来源：GET /api/v1/tasks?session_id={id}
+ * 消息跨 task 合并后，每个 task 的边界渲染一张卡片（轮次标题 + 状态 + 时间）。
+ */
+export interface WorkbenchTaskCard {
+  id: number
+  session_id?: string | null
+  title: string
+  status: string
+  /** plan=计划优先 / goal=自主完成（TaskListItem.command_mode） */
+  command_mode?: string | null
+  /** 输入类型：text/file/…（TaskListItem.input_type） */
+  input_type?: string | null
+  created_at: string
+  started_at?: string | null
+  completed_at?: string | null
 }
 
 /** 任务步骤（TaskDetail.steps） */

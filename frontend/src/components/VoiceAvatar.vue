@@ -14,17 +14,28 @@
  *      浮球用的是 portrait.png，不触发这里。
  */
 
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
+type AvatarExpression = 'neutral' | 'smile' | 'sad'
 
 const props = withDefaults(
   defineProps<{
     state?: AvatarState
     level?: number
     zoom?: number
+    expression?: AvatarExpression
+    scanning?: boolean
+    paused?: boolean
   }>(),
-  { state: 'idle', level: 0, zoom: 0.55 }
+  {
+    state: 'idle',
+    level: 0,
+    zoom: 0.55,
+    expression: 'neutral',
+    scanning: false,
+    paused: false
+  }
 )
 
 const ENGINE_BASE = '/live2d/engine'
@@ -223,6 +234,40 @@ function pose_of(state: AvatarState): Record<string, number> {
   }
 }
 
+/**
+ * 表情叠加层：只覆盖姿势表里已经存在的参数，不引入新参数，
+ * 以免和状态姿势互相打架。neutral 返回空表 = 保持状态默认表情。
+ */
+function expression_of(expression: AvatarExpression): Record<string, number> {
+  switch (expression) {
+    case 'smile':
+      return {
+        ParamMouthForm: 0.75,
+        ParamEyeLSmile: 0.85,
+        ParamEyeRSmile: 0.85,
+        ParamBrowLForm: 0.15,
+        ParamBrowRForm: 0.15,
+        ParamBrowLAngle: 0.1,
+        ParamBrowRAngle: 0.1
+      }
+    case 'sad':
+      return {
+        ParamMouthForm: -0.5,
+        ParamEyeLOpen: 0.8,
+        ParamEyeROpen: 0.8,
+        ParamEyeLSmile: 0,
+        ParamEyeRSmile: 0,
+        ParamBrowLForm: -0.6,
+        ParamBrowRForm: -0.6,
+        ParamBrowLAngle: -0.5,
+        ParamBrowRAngle: -0.5
+      }
+    case 'neutral':
+    default:
+      return {}
+  }
+}
+
 /* ------------------------------ 视线跟随 ------------------------------ */
 
 const pointer = { x: 0, y: 0, active: false }
@@ -374,7 +419,7 @@ function frame(): void {
     const core = m.internalModel.coreModel
     const now = performance.now()
     const t = now / 1000
-    const pose = pose_of(props.state)
+    const pose = { ...pose_of(props.state), ...expression_of(props.expression) }
     const target: Record<string, number> = { ...current, ...pose }
 
     // 呼吸与身体微摆：所有状态都保留，否则像一张静止贴图
@@ -437,6 +482,38 @@ function start_loop(): void {
   raf_id = requestAnimationFrame(loop)
 }
 
+/**
+ * 暂停态的一次性定格：把参数直接推到目标值，不做缓动。
+ * 只用于 paused / prefers-reduced-motion，模型本身仍然保留（不销毁、不卸载）。
+ */
+function apply_pose(): void {
+  const m = model.value
+  if (!m) return
+  try {
+    const pose = { ...current, ...pose_of(props.state), ...expression_of(props.expression) }
+    for (const id of Object.keys(current)) {
+      const to = pose[id] ?? current[id]
+      current[id] = to
+      m.internalModel.coreModel.setParameterValueById(id, to)
+    }
+  } catch {
+    /* 定格失败不影响页面渲染 */
+  }
+}
+
+watch(
+  () => [props.state, props.expression, props.paused] as const,
+  () => {
+    if (props.paused) {
+      // 先停 tick（呼吸/眨眼/注视都在 frame() 里），再把参数定格到当前状态
+      stop_loop()
+      apply_pose()
+    } else if (model.value) {
+      start_loop()
+    }
+  }
+)
+
 /* ------------------------------ 生命周期 ------------------------------ */
 
 async function boot(): Promise<void> {
@@ -467,7 +544,8 @@ async function boot(): Promise<void> {
     model.value = m
     fit()
     loading.value = false
-    if (!reduced_motion) start_loop()
+    if (reduced_motion || props.paused) apply_pose()
+    else start_loop()
   } catch (err: unknown) {
     failed.value = true
     loading.value = false
@@ -512,6 +590,7 @@ onBeforeUnmount(() => {
   <div
     class="voice-avatar"
     :data-state="state"
+    :data-expression="expression"
     :data-dragging="dragging"
     @pointerdown="on_drag_start"
     @pointermove="on_drag_move"
@@ -519,6 +598,7 @@ onBeforeUnmount(() => {
     @pointercancel="on_drag_end"
   >
     <div ref="stage_ref" class="voice-avatar__stage" aria-hidden="true" />
+    <div v-if="scanning" class="voice-avatar__scan" aria-hidden="true" />
     <img v-if="failed" class="voice-avatar__fallback" :src="PORTRAIT_URL" alt="语音助手形象" />
     <div v-if="loading && !failed" class="voice-avatar__skeleton" aria-hidden="true">
       <span class="voice-avatar__shimmer" />
@@ -561,6 +641,31 @@ onBeforeUnmount(() => {
   display: block;
   width: 100% !important;
   height: 100% !important;
+}
+
+/* 扫描态：一条自上而下的细光带（纯装饰；prefers-reduced-motion 下不播） */
+.voice-avatar__scan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--st-done) 22%, transparent) 48%,
+    color-mix(in srgb, var(--st-done) 55%, transparent) 50%,
+    transparent 52%
+  );
+  background-size: 100% 220%;
+  animation: avatar-scan 2.4s linear infinite;
+}
+
+@keyframes avatar-scan {
+  0% {
+    background-position: 0 -110%;
+  }
+  100% {
+    background-position: 0 110%;
+  }
 }
 
 .voice-avatar__fallback {
@@ -646,6 +751,9 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .voice-avatar__shimmer {
+    animation: none;
+  }
+  .voice-avatar__scan {
     animation: none;
   }
 }

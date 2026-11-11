@@ -28,7 +28,9 @@ services:
       - --default-authentication-plugin=mysql_native_password
     volumes:
       - mysql-data:/var/lib/mysql
-      # 首次启动自动执行 database/ 下的 schema.sql 与 seed.sql
+      # 仅在数据卷为空时，按字典序执行 database/ 根目录下的 *.sql（当前只有 schema.sql + seed.sql）。
+      # ★ 历史增量脚本一律放 database/migrations/（由 dev.ps1 start 应用），不要放根目录：
+      #   带日期前缀的文件名会排在 schema.sql 之前，导致建表未完成就 ALTER 而使初始化中断。
       - ../database:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pverbot123"]

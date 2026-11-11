@@ -8,7 +8,7 @@
 
     检查项：
       A. 基础设施：Docker 守护进程、MySQL(3307)、Redis(6380)、RedisInsight(8002)
-      B. 数据库  ：verbot 库 17 表与 seed 基线（复用 scripts/verify-db.ps1）、skills 8 条
+      B. 数据库  ：verbot 库 25 表与 seed 基线（复用 scripts/verify-db.ps1）、skills 8 条
       C. 演示数据：演示用户 / 演示 Agent / workspace_path 目录存在 / 6 条 P1 技能绑定
       D. Redis   ：调用 scripts/verify-redis.ps1 校验四个键的类型 / 字段名 / TTL
       E. Python  ：conda 环境 verbot 存在、关键包可导入
@@ -29,6 +29,9 @@
 .PARAMETER RedisHost / RedisPort / RedisDb
     Redis 连接参数，默认 127.0.0.1 / 6380 / 0。
 
+.PARAMETER MysqlPort
+    MySQL 端口，默认 3307（Docker 映射），同时传给 verify-db.ps1。
+
 .PARAMETER MysqlExe
     mysql.exe 完整路径；不传则自动探测。
 
@@ -48,6 +51,8 @@ param(
     [int]$RedisPort = 6380,
 
     [int]$RedisDb = 0,
+
+    [int]$MysqlPort = 3307,
 
     [string]$MysqlExe
 )
@@ -134,7 +139,7 @@ function Get-Scalar {
     param([string]$Sql)
     try {
         $env:MYSQL_PWD = $Password
-        $out = & $Mysql '--default-character-set=utf8mb4' "--user=$User" '-N' '-B' '-e' $Sql 2>&1
+        $out = & $Mysql '--default-character-set=utf8mb4' "--user=$User" '--host=127.0.0.1' "--port=$MysqlPort" '-N' '-B' '-e' $Sql 2>&1
         if ($LASTEXITCODE -ne 0) { throw ($out -join ' ') }
         return (($out | Out-String).Trim())
     }
@@ -185,7 +190,7 @@ if ($dockerOk) {
 }
 else {
     Add-Result -Name 'Docker 守护进程可用' -Status '警告' `
-               -Detail '未运行（本机 MySQL/Redis 为原生安装，P1 不依赖 Docker）'
+               -Detail '未运行（当前 MySQL/Redis 由 Docker 提供，请先执行 dev.ps1 start）'
 }
 
 if (Test-Port -Port 3307) { Add-Result -Name 'MySQL 3307 端口监听' -Status '通过' }
@@ -201,14 +206,14 @@ else { Add-Result -Name 'RedisInsight 8002 端口监听' -Status '警告' -Detai
 Write-Head 'B. 数据库与 seed 基线'
 
 if (-not $mysqlReachable) {
-    Add-Result -Name "库 $Database / 17 表 / skills 8 条" -Status '失败' -Detail 'MySQL 不可达，跳过'
+    Add-Result -Name "库 $Database / 25 表 / skills 8 条" -Status '失败' -Detail 'MySQL 不可达，跳过'
 }
 else {
     $verifyDb = Join-Path $PSScriptRoot 'verify-db.ps1'
     if (Test-Path -LiteralPath $verifyDb) {
-        & $verifyDb -User $User -Password $Password -Database $Database -MysqlExe $Mysql | Out-Null
+        & $verifyDb -User $User -Password $Password -Database $Database -Port $MysqlPort -MysqlExe $Mysql | Out-Null
         if ($LASTEXITCODE -eq 0) {
-            Add-Result -Name '结构与 seed 基线（复用 verify-db.ps1）' -Status '通过' -Detail '17 表 / 28 外键 / skills 8 条 全部通过'
+            Add-Result -Name '结构与 seed 基线（复用 verify-db.ps1）' -Status '通过' -Detail '25 表 / 40 外键 / skills 8 条 全部通过'
         }
         else {
             Add-Result -Name '结构与 seed 基线（复用 verify-db.ps1）' -Status '失败' -Detail "verify-db.ps1 退出码=$LASTEXITCODE，请单独运行查看明细"
@@ -220,10 +225,10 @@ else {
 
     $skillRows = Get-Scalar "SELECT COUNT(*) FROM $Database.skills;"
     $p1Active = Get-Scalar "SELECT COUNT(*) FROM $Database.skills WHERE phase='P1' AND is_active=1;"
-    $p2Off    = Get-Scalar "SELECT COUNT(*) FROM $Database.skills WHERE phase='P2' AND is_active=0;"
-    $skillOk = ("$skillRows" -eq '8' -and "$p1Active" -eq '6' -and "$p2Off" -eq '2')
-    Add-Result -Name 'skills 8 条（6 条 P1 可用 + 2 条 P2 门禁）' -Status $(if ($skillOk) { '通过' } else { '失败' }) `
-               -Detail "总数=$skillRows，P1可用=$p1Active，P2禁用=$p2Off（期望 8/6/2）"
+    $p2Active = Get-Scalar "SELECT COUNT(*) FROM $Database.skills WHERE phase='P2' AND is_active=1;"
+    $skillOk = ("$skillRows" -eq '8' -and "$p1Active" -eq '6' -and "$p2Active" -eq '2')
+    Add-Result -Name 'skills 8 条（6 条 P1 + 2 条 P2 已通电）' -Status $(if ($skillOk) { '通过' } else { '失败' }) `
+               -Detail "总数=$skillRows，P1可用=$p1Active，P2可用=$p2Active（期望 8/6/2）"
 }
 
 # ============================ C. 演示数据 ============================
@@ -245,15 +250,15 @@ else {
     }
     else {
         Add-Result -Name '演示 Agent workspace_path 目录真实存在' -Status '失败' `
-                   -Detail "workspace_path=$agentWs（不存在）。请执行 .\scripts\setup-demo.ps1 将其改写为仓库内 demo-workspace/ 的绝对路径"
+                   -Detail "workspace_path=$agentWs（不存在）。Docker 方案请执行 finalize-fresh-db.ps1，原生 MySQL 用 setup-demo.ps1"
     }
 
     $bound = Get-Scalar "SELECT COUNT(*) FROM $Database.agent_skills WHERE agent_id=(SELECT id FROM $Database.agent_configs WHERE name='百炼助手' AND user_id=(SELECT id FROM $Database.users WHERE username='demo'));"
     $p1Bound = Get-Scalar "SELECT COUNT(*) FROM $Database.agent_skills ak JOIN $Database.skills s ON s.id=ak.skill_id JOIN $Database.agent_configs a ON a.id=ak.agent_id WHERE a.name='百炼助手' AND s.phase='P1' AND s.is_active=1;"
-    $blockedBound = Get-Scalar "SELECT COUNT(*) FROM $Database.agent_skills ak JOIN $Database.skills s ON s.id=ak.skill_id JOIN $Database.agent_configs a ON a.id=ak.agent_id WHERE a.name='百炼助手' AND s.skill_code IN ('code_exec','shell_exec');"
-    $bindOk = ("$bound" -eq '6' -and "$p1Bound" -eq '6' -and "$blockedBound" -eq '0')
-    Add-Result -Name '演示 Agent 绑定 6 条 P1 技能且未绑 code_exec/shell_exec' -Status $(if ($bindOk) { '通过' } else { '失败' }) `
-               -Detail "绑定总数=$bound，P1技能=$p1Bound，禁用技能=$blockedBound（期望 6/6/0）"
+    $highRiskBound = Get-Scalar "SELECT COUNT(*) FROM $Database.agent_skills ak JOIN $Database.skills s ON s.id=ak.skill_id JOIN $Database.agent_configs a ON a.id=ak.agent_id WHERE a.name='百炼助手' AND s.skill_code IN ('code_exec','shell_exec');"
+    $bindOk = ("$bound" -eq '8' -and "$p1Bound" -eq '6' -and "$highRiskBound" -eq '2')
+    Add-Result -Name '演示 Agent 绑定 8 条技能（含 2 条 P2 高危）' -Status $(if ($bindOk) { '通过' } else { '失败' }) `
+               -Detail "绑定总数=$bound，P1技能=$p1Bound，P2高危=$highRiskBound（期望 8/6/2）"
 }
 
 # ============================ D. Redis 键规范 ============================
@@ -285,6 +290,14 @@ $candidates = @(
     (Join-Path $env:USERPROFILE '.conda\envs\verbot\python.exe'),
     (Join-Path $env:USERPROFILE 'anaconda3\envs\verbot\python.exe'),
     (Join-Path $env:USERPROFILE 'miniconda3\envs\verbot\python.exe')
+) + @(
+    # conda 可能装在任意盘符（如 E:\Anaconda），envs_dirs 首位未必是 ~\.conda\envs
+    if ($env:CONDA_EXE) { Join-Path (Split-Path -Parent (Split-Path -Parent $env:CONDA_EXE)) 'envs\verbot\python.exe' }
+    foreach ($condaDrive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        foreach ($condaDirName in @('Anaconda', 'Anaconda3', 'Miniconda3', 'miniconda3', 'ProgramData\Anaconda3', 'ProgramData\miniconda3')) {
+            Join-Path $condaDrive.Root (Join-Path $condaDirName 'envs\verbot\python.exe')
+        }
+    }
 )
 $pyExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if ($pyExe) {

@@ -1,25 +1,25 @@
 ﻿<#
 .SYNOPSIS
-    只读校验本机 MySQL 中的 verbot 库结构与 seed 数据是否符合 Gate 0 冻结基线。
+    只读校验 verbot 库结构与 seed 数据是否符合当前 schema 基线。
 
 .DESCRIPTION
-    本机 MySQL 是 P1 的唯一数据源（ADR v1.7 D40 / §15 第 24 条）。
+    当前数据源是 Docker 容器 verbot-mysql（宿主机 3307 / 容器内 3306）。
     本脚本与 scripts/import-db.ps1【职责分离】：
       - import-db.ps1 负责「导入」（执行 schema.sql + seed.sql，会写库）；
       - verify-db.ps1 只做「只读校验」，不修改任何数据，可随时重复执行。
 
     校验项（对应 G0-2 卡片【动作】第 4 步，2026-10-01 实测基线）：
       1. 库 verbot 存在
-      2. 17 张业务表，表名与冻结清单完全一致
+      2. 25 张业务表，表名与 database/schema.sql 完全一致（排除 schema_migrations 登记表）
       3. 库字符集 utf8mb4 / utf8mb4_unicode_ci
-      4. 外键 28 条，且 CONSTRAINT_NAME 全部以 fk_ 开头
+      4. 外键 40 条，且 CONSTRAINT_NAME 全部以 fk_ 开头
       5. 非主键索引名全部以 idx_ / uk_ 开头
       6. 无驼峰（含大写字母）列名
       7. 旧表名 agent_states / action_logs / user_memories 均不存在
-      8. JSON 列 8 个
+      8. JSON 列 22 个（schema.sql 16 + migrations 新增 6）
       9. 视图 0 个
      10. 触发器 0 个
-     11. skills 8 行，且 skill_code / phase / is_active 与 §4.8 冻结表逐项一致
+     11. skills 8 行，phase / is_active 与 seed.sql 一致（P1/P2 全部 is_active=1）
 
     输出逐项「通过 / 失败」汇总；全部通过退出码为 0，否则为 1。
 
@@ -34,6 +34,12 @@
 .PARAMETER Database
     库名，默认 verbot。
 
+.PARAMETER Port
+    MySQL 端口，默认 3307（Docker 映射）。本机原生 MySQL 用 -Port 3306。
+
+.PARAMETER MysqlHost
+    MySQL 主机，默认 127.0.0.1。
+
 .PARAMETER MysqlExe
     mysql.exe 的完整路径。不传则自动探测 PATH 与
     C:\Program Files\MySQL\MySQL Server *\bin\mysql.exe。
@@ -41,6 +47,7 @@
 .EXAMPLE
     .\scripts\verify-db.ps1
     .\scripts\verify-db.ps1 -User root -Password 123456
+    .\scripts\verify-db.ps1 -Port 3306    # 本机原生 MySQL
 
 .NOTES
     只读脚本：内部全部为 SELECT / information_schema 查询，不执行任何写操作。
@@ -53,15 +60,21 @@ param(
 
     [string]$Database = 'verbot',
 
+    [int]$Port = 3307,
+
+    [string]$MysqlHost = '127.0.0.1',
+
     [string]$MysqlExe
 )
 
 $ErrorActionPreference = 'Stop'
 
-# ---------- 冻结基线（2026-10-01 实测 / G0-2 卡片）----------
-$ExpectedTableCount = 17
-$ExpectedFkCount    = 28
-$ExpectedJsonCols   = 8
+# ---------- 当前基线（2026-11-06 按 database/schema.sql + seed.sql 核对）----------
+#   注：dev.ps1 会在库里额外建 schema_migrations 迁移登记表，
+#       表数量与表名清单的查询都显式排除它，避免把运维表算成业务表。
+$ExpectedTableCount = 25
+$ExpectedFkCount    = 40
+$ExpectedJsonCols   = 22   # 运行态：schema.sql 16 + migrations 6（capability_contract / capability_tags / info_types / comm_permissions / task_steps.tags / tasks.plan_steps）
 $ExpectedViewCount  = 0
 $ExpectedTrigCount  = 0
 $ExpectedSkillRows  = 8
@@ -69,15 +82,17 @@ $ExpectedCharset    = 'utf8mb4'
 $ExpectedCollation  = 'utf8mb4_unicode_ci'
 
 $ExpectedTables = @(
-    'agent_configs', 'agent_memories', 'agent_skills',
-    'api_keys', 'conversation_logs', 'global_memories',
-    'memory_vectors', 'notifications', 'outputs',
-    'skills', 'system_logs', 'task_snapshots',
-    'task_steps', 'tasks', 'user_settings',
-    'users', 'verification_codes'
+    'users', 'verification_codes', 'api_keys', 'user_settings',
+    'agent_configs', 'skills', 'agent_skills', 'tasks',
+    'task_steps', 'task_snapshots', 'conversation_logs',
+    'outputs', 'notifications', 'global_memories',
+    'agent_memories', 'memory_vectors', 'system_logs',
+    'workspaces', 'agent_messages', 'work_reports',
+    'llm_usage', 'device_authorizations', 'uploaded_files',
+    'sessions', 'scheduled_tasks'
 )
 
-# skill_code -> phase / is_active（P1落地设计 §4.8 冻结表）
+# skill_code -> phase / is_active（seed.sql；2026-10-24 起 P2 高危技能已通电 is_active=1）
 $ExpectedSkills = [ordered]@{
     'file_search'    = @('P1', '1')
     'file_read'      = @('P1', '1')
@@ -85,8 +100,8 @@ $ExpectedSkills = [ordered]@{
     'system_monitor' = @('P1', '1')
     'web_search'     = @('P1', '1')
     'web_scrape'     = @('P1', '1')
-    'code_exec'      = @('P2', '0')
-    'shell_exec'     = @('P2', '0')
+    'code_exec'      = @('P2', '1')
+    'shell_exec'     = @('P2', '1')
 }
 
 # ---------- 输出辅助 ----------
@@ -132,7 +147,7 @@ function Resolve-MysqlExe {
 # 只读执行；-Raw 时以批处理模式（无表框、无列名）返回，便于取值
 function Invoke-Mysql {
     param([string]$Sql, [switch]$Raw)
-    $mysqlArgs = @('--default-character-set=utf8mb4', "--user=$User")
+    $mysqlArgs = @('--default-character-set=utf8mb4', "--user=$User", "--host=$MysqlHost", "--port=$Port")
     if ($Raw) { $mysqlArgs += @('-N', '-B') } else { $mysqlArgs += @('-t') }
     $mysqlArgs += @('-e', $Sql)
     $env:MYSQL_PWD = $Password
@@ -168,10 +183,10 @@ Write-Head '第 1 步 / 前置检查'
 $Mysql = Resolve-MysqlExe -Explicit $MysqlExe
 Write-Host "mysql 客户端: $Mysql" -ForegroundColor DarkGray
 
-$owner = Get-NetTCPConnection -LocalPort 3306 -State Listen -ErrorAction SilentlyContinue |
+$owner = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
          Select-Object -First 1 -ExpandProperty OwningProcess |
          ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName }
-Write-Host "3306 占用进程 = $owner" -ForegroundColor DarkGray
+Write-Host "$($MysqlHost):$($Port) 占用进程 = $owner" -ForegroundColor DarkGray
 
 if (-not $Password) {
     if ($env:MYSQL_PASSWORD) {
@@ -201,16 +216,16 @@ Add-Result -Name "库 $Database 存在" -Ok ("$dbExists" -eq '1') -Detail "计�
 
 if ("$dbExists" -ne '1') {
     Write-Host ''
-    Write-Host "[错误] 库 $Database 不存在，后续校验无法进行。请先执行 .\scripts\import-db.ps1。" -ForegroundColor Red
+    Write-Host "[错误] 库 $Database 不存在，后续校验无法进行。Docker 方案请执行 .\scripts\dev.ps1 start；原生 MySQL 用 .\scripts\import-db.ps1。" -ForegroundColor Red
     exit 1
 }
 
 # 2. 表数量
-$tableCount = Get-Scalar "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$Database';"
+$tableCount = Get-Scalar "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$Database' AND TABLE_NAME<>'schema_migrations';"
 Add-Result -Name "业务表 $ExpectedTableCount 张" -Ok ("$tableCount" -eq "$ExpectedTableCount") -Detail "计数=$tableCount（期望 $ExpectedTableCount）"
 
 # 2b. 表名清单完全一致
-$actualTables = (Get-Scalar "SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME SEPARATOR ',') FROM information_schema.TABLES WHERE TABLE_SCHEMA='$Database';")
+$actualTables = (Get-Scalar "SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME SEPARATOR ',') FROM information_schema.TABLES WHERE TABLE_SCHEMA='$Database' AND TABLE_NAME<>'schema_migrations';")
 $actualList = @()
 if ($actualTables) { $actualList = $actualTables -split ',' }
 $expectedSorted = @($ExpectedTables | Sort-Object)
@@ -219,8 +234,8 @@ $diff = @(Compare-Object $expectedSorted $actualSorted -SyncWindow 0)
 $tableNameOk = ($diff.Count -eq 0)
 $missing = ($diff | Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { $_.InputObject }) -join ','
 $extra   = ($diff | Where-Object { $_.SideIndicator -eq '=>' } | ForEach-Object { $_.InputObject }) -join ','
-$detail = if ($tableNameOk) { "与冻结清单完全一致" } else { "缺失=[$missing] 多余=[$extra]" }
-Add-Result -Name '表名与冻结清单一致' -Ok $tableNameOk -Detail $detail
+$detail = if ($tableNameOk) { "与 database/schema.sql 完全一致" } else { "缺失=[$missing] 多余=[$extra]" }
+Add-Result -Name '表名与 schema.sql 一致' -Ok $tableNameOk -Detail $detail
 
 # 3. 字符集
 $charsetRow = Get-Scalar "SELECT CONCAT(DEFAULT_CHARACTER_SET_NAME, '|', DEFAULT_COLLATION_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$Database';"
@@ -263,7 +278,7 @@ Add-Result -Name "触发器 $ExpectedTrigCount 个" -Ok ("$trigCount" -eq "$Expe
 $skillRows = Get-Scalar "SELECT COUNT(*) FROM $Database.skills;"
 Add-Result -Name "skills $ExpectedSkillRows 行" -Ok ("$skillRows" -eq "$ExpectedSkillRows") -Detail "计数=$skillRows（期望 $ExpectedSkillRows）"
 
-# 11b. skills 逐项与 §4.8 冻结表一致
+# 11b. skills 逐项与 seed.sql 一致
 $skillDump = Get-Scalar "SELECT GROUP_CONCAT(CONCAT(skill_code,'=',phase,':',is_active) ORDER BY skill_code SEPARATOR ';') FROM $Database.skills;"
 $actualSkillMap = @{}
 if ($skillDump) {
@@ -284,8 +299,8 @@ foreach ($code in $ExpectedSkills.Keys) {
 $extraSkills = $actualSkillMap.Keys | Where-Object { -not $ExpectedSkills.Contains($_) }
 foreach ($e in $extraSkills) { $skillDiff += "$e 多余" }
 $skillOk = ($skillDiff.Count -eq 0)
-$skillDetail = if ($skillOk) { "skill_code/phase/is_active 与 §4.8 冻结表逐项一致" } else { ($skillDiff -join '；') }
-Add-Result -Name 'skills 与 §4.8 冻结表一致' -Ok $skillOk -Detail $skillDetail
+$skillDetail = if ($skillOk) { "skill_code/phase/is_active 与 seed.sql 逐项一致（P2 已通电）" } else { ($skillDiff -join '；') }
+Add-Result -Name 'skills 与 seed.sql 一致' -Ok $skillOk -Detail $skillDetail
 
 # ---------- 第 3 步：汇总 ----------
 Write-Head '第 3 步 / 校验汇总'
@@ -299,7 +314,7 @@ $script:Results | Format-Table -AutoSize | Out-String | Write-Host
 Write-Host ("通过 {0} / {1}，失败 {2}" -f $passed, $total, $failed) -ForegroundColor $(if ($failed -eq 0) { 'Green' } else { 'Red' })
 
 if ($failed -eq 0) {
-    Write-Host '总体结论：全部通过（结构与 seed 数据符合 Gate 0 冻结基线）。' -ForegroundColor Green
+    Write-Host '总体结论：全部通过（结构与 seed 数据符合当前 schema 基线）。' -ForegroundColor Green
     exit 0
 }
 else {

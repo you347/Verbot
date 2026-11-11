@@ -1,20 +1,29 @@
 // Verbot 桌面壳（Tauri v2）—— 只做壳：加载 http://localhost:5175，不复制前端代码。
 //
-// 依据：ADR D41、doc/电子规划/p4/P4落地设计.md §2.3。
-// 单窗口：
+// 依据：ADR D41、doc/电子规划/p4/P4落地设计.md §2.3、doc/电子规划/p4/悬浮助手-升级设计.md。
+// 窗口（全部由 Rust 建，tauri.conf.json 的 app.windows 为空）：
 //   main：普通尺寸，首次登录 + 完整 Web 应用；关闭只隐藏到托盘。
-// 托盘菜单可显示主界面/退出。
-// 已移除：orb 语音浮窗（无边框置顶小窗）、Alt+Space 全局热键。
+//   pet ：无边框透明置顶、不抢焦点、默认点击穿透，由 Alt+Space 唤起。
+// 托盘菜单：显示主界面 / 显示悬浮助手 / 退出。
+//
+// 本文件只保留 run()、托盘与 main 窗口；pet 逻辑见 pet.rs，命中几何见 hit.rs（动作 1）。
+
+mod hit;
+mod pet;
+
+use std::sync::Mutex;
 
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
 
-const DEV_URL: &str = "http://localhost:5175";
-const MAIN_LABEL: &str = "main";
+pub const DEV_URL: &str = "http://localhost:5175";
+pub const MAIN_LABEL: &str = "main";
 
+/// 只给 main 用：显示并取回键盘焦点。pet 必须走 pet::show_pet()，绝不带 set_focus（§6）。
 fn show_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.show();
@@ -25,8 +34,29 @@ fn show_window(app: &AppHandle, label: &str) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state == ShortcutState::Pressed
+                        && shortcut.matches(Modifiers::ALT, Code::Space)
+                    {
+                        pet::toggle_pet(app);
+                    }
+                })
+                .build(),
+        )
+        .manage(Mutex::new(pet::PetShared::default()))
+        .invoke_handler(tauri::generate_handler![
+            pet::pet_dispatch,
+            pet::pet_report_safe_zones,
+            pet::pet_move_to,
+            pet::pet_set_visible,
+            pet::pet_report_hit_regions,
+            pet::pet_get_diagnostics,
+            pet::pet_set_size_ratio,
+        ])
         .setup(|app| {
-            // 主窗口：首次登录与完整 Web 应用
+            // ── 主窗口：首次登录与完整 Web 应用 ──────────────────────────────
             let main = WebviewWindowBuilder::new(
                 app,
                 MAIN_LABEL,
@@ -37,25 +67,43 @@ pub fn run() {
             .min_inner_size(960.0, 640.0)
             .build()?;
 
-            // 关闭主窗口只隐藏，保留托盘
-            let main_for_close = main.clone();
-            main.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = main_for_close.hide();
+            // ── pet 窗口（§2 参数逐条落在 pet::build_pet_window）─────────────
+            let pet_win = pet::build_pet_window(app.handle(), DEV_URL)?;
+            if let (Ok(origin), Ok(size), Ok(scale)) = (
+                main.outer_position(),
+                main.inner_size(),
+                main.scale_factor(),
+            ) {
+                // 默认位置：主窗口右下角、留 EDGE_GAP；取「内侧」以保证一定在屏幕工作区内。
+                // PET_WIDTH/HEIGHT 是逻辑尺寸，落位坐标是物理像素：必须按主窗口所在显示器的
+                // scale 换算（跨屏异缩放下不能直接相减，否则会压进主窗口）。
+                let s = scale.max(0.01);
+                let pos = PhysicalPosition {
+                    x: origin.x + size.width as i32
+                        - (pet::PET_WIDTH * s).round() as i32
+                        - pet::EDGE_GAP,
+                    y: origin.y + size.height as i32
+                        - (pet::PET_HEIGHT * s).round() as i32
+                        - pet::EDGE_GAP,
+                };
+                let _ = pet_win.set_position(Position::Physical(pos));
+                if let Ok(mut g) = app.state::<Mutex<pet::PetShared>>().lock() {
+                    g.last_valid_position = Some(pos);
                 }
-            });
+            }
 
-            // 托盘菜单
+            // ── 托盘：三项（动作 10）────────────────────────────────────────
             let show_main = MenuItem::with_id(app, "show_main", "显示主界面", true, None::<&str>)?;
+            let show_pet = MenuItem::with_id(app, "show_pet", "显示悬浮助手", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_main, &quit])?;
+            let menu = Menu::with_items(app, &[&show_main, &show_pet, &quit])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Verbot 沃博特")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show_main" => show_window(app, MAIN_LABEL),
+                    "show_pet" => pet::show_pet(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -74,7 +122,34 @@ pub fn run() {
             }
             tray.build(app)?;
 
+            // ── 热键（动作 9）：注册失败不得 panic，降级为托盘菜单 ──────────
+            if let Err(e) = pet::register_hotkey(app.handle()) {
+                eprintln!(
+                    "[pet] Alt+Space 注册失败（可能被输入法或系统占用）：{e}；已降级为托盘菜单「显示悬浮助手」"
+                );
+            } else {
+                println!("[pet] {} 已注册", pet::HOTKEY);
+            }
+
+            // ── 命中轮询（动作 5）─────────────────────────────────────────
+            pet::start_hit_test(app.handle().clone());
+
             Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } if window.label() == MAIN_LABEL => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            // 拖拽结束：过一遍安全区，压到禁区就回退到上一个合法点（动作 8）
+            WindowEvent::Moved(pos) if window.label() == pet::PET_LABEL => {
+                pet::on_pet_moved(window.app_handle(), *pos);
+            }
+            // 销毁/退出前复原为穿透态，绝不留下点击死区（§4.1）
+            WindowEvent::Destroyed if window.label() == pet::PET_LABEL => {
+                let _ = window.set_ignore_cursor_events(true);
+            }
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("error while running Verbot desktop shell");

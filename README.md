@@ -2,7 +2,9 @@
 
 一个支持语音交互的多 Agent 桌面助手。用户通过语音下达任务，系统由多 Agent 编排完成，产出文件并实时播报进度。
 
-当前处于 **P0 阶段（工程准备）**，P1 起进入语音闭环开发。完整排期见 `doc/架构决策记录.md`。
+当前处于 **P4 阶段（桌面悬浮助手）**：语音闭环（P1）、多 Agent（P2）、前端全量与记忆（P3）已落地，
+P4 的桌面壳与悬浮助手正在收口中——**PET 支线的真机验收尚未全部通过**，不要按本文当成已验收能力去点。
+排期与效力分级见 `doc/架构决策记录.md` 与 `doc/文档索引与效力等级.md`。
 
 ---
 
@@ -13,14 +15,14 @@
 | 前端 | Vue 3 + Vite + Pinia + Vue Router | 3.x | 5175 |
 | 后端 | JDK + Spring Boot + MyBatis-Plus + Sa-Token | **JDK 21 / Spring Boot 4.0.8** | 8082 |
 | AI 服务 | Python + FastAPI + LangGraph | Python 3.13（conda 环境 `verbot`） | 8000 |
-| 数据库 | MySQL | 8.0（Docker） | 3306 |
-| 缓存 | Redis Stack（含 RedisInsight） | latest（Docker） | 6379 / 8001 |
+| 数据库 | MySQL | 8.0（Docker） | 3307（容器内 3306） |
+| 缓存 | Redis Stack（含 RedisInsight） | latest（Docker） | 6380 / 8002（容器内 6379 / 8001） |
 | 向量库 | ChromaDB | 本地持久化目录，不做独立服务 | — |
 | 云端 LLM | 阿里云百炼（DashScope） | `model=qwen3.8-flash` | — |
 | 云端 ASR | 阿里云百炼 | `qwen-audio-3.1-asr-flash-streaming`（WebSocket 实时流式） | — |
 | 云端 TTS | 阿里云百炼 | `qwen-audio-3.1-tts-flash` + 音色 `longanwen_v3.1` | — |
 | 本地兜底 | llama.cpp + Gemma 4 | E4B Q4（LLM 断网兜底，默认不启用） | — |
-| 本地兜底 ASR | faster-whisper | `base`（由 `ASR_FALLBACK_ENABLED` 控制） | — |
+| 本地兜底 ASR | SenseVoice-Small 独立服务 | 由 `ASR_PROVIDER=local` + `ASR_LOCAL_BASE_URL` 启用，`ASR_FALLBACK_ENABLED` 控制自动降级 | — |
 | 硬件 | ESP32 + Mosquitto | **P5 阶段启用，当前不部署** | 1883 / 9001 |
 
 **关键约束**
@@ -58,6 +60,9 @@ Verbot/
 ---
 
 ## 三、环境准备
+
+> 重装系统后的完整恢复流程（工具链、环境变量、数据库重建、遗留脚本避坑）见 [doc/环境恢复-重装系统.md](doc/环境恢复-重装系统.md)。
+> 装完后可用 `powershell -ExecutionPolicy Bypass -File .\scripts\setup-new-machine.ps1 -Check` 一键自检。
 
 需要在本机安装四样东西。分清各自用途，不必都装。
 
@@ -116,7 +121,11 @@ npm --version
 .\scripts\dev.ps1 start
 ```
 
-该脚本会启动 MySQL 与 Redis，等待端口就绪，然后打印各端口可用性。首次启动时 MySQL 会自动执行 `database/` 下的 `schema.sql` 与 `seed.sql`。
+该脚本会启动 MySQL 与 Redis，等待端口就绪，然后打印各端口可用性。首次启动（仅数据卷为空时）MySQL 会自动按字典序执行 `database/` 根目录下的 `schema.sql` 与 `seed.sql`，随后 `dev.ps1` 会应用 `database/migrations/` 下全部历史迁移。
+
+**全新机器 / 执行过 `reset` 之后**，还需执行一次 `.\scripts\finalize-fresh-db.ps1`，把 seed 里的占位工作区路径改成本机真实目录并校验库基线。
+
+> `database/` 根目录**只允许**放 `schema.sql` 与 `seed.sql`。历史增量脚本必须放 `migrations/`，否则带日期前缀的文件名会排在 `schema.sql` 之前，导致建表未完成就执行 ALTER、初始化中断。
 
 常用命令：
 
@@ -166,8 +175,8 @@ npm run dev
 
 | 服务 | 验证方式 |
 |---|---|
-| MySQL | RedisInsight 或 `docker exec -it verbot-mysql mysql -uroot -pverbot123 -e "show databases;"` |
-| Redis | 浏览器打开 `http://localhost:8001` |
+| MySQL | `docker exec -it verbot-mysql mysql -uroot -pverbot123 -e "show databases;"`（容器内 3306，宿主机映射 3307） |
+| Redis | `docker exec -it verbot-redis redis-cli ping`，或浏览器打开 `http://localhost:8002` 看 RedisInsight |
 | FastAPI | 访问 `http://localhost:8000/health` |
 | SpringBoot | 访问 `http://localhost:8082/health` |
 | Vue | 访问 `http://localhost:5175` |

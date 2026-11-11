@@ -1,19 +1,25 @@
 <script setup lang="ts">
 /**
- * 本文件用途：Verbot 工作台（/dashboard）—— 三栏：左栏导航/会话、中栏会话流 + Composer、右栏任务追踪。
+ * 本文件用途：Verbot 任务栏（/dashboard 与 /chat/:session_id）—— 两栏：中栏会话流 + Composer、右栏任务追踪。
+ * 左侧栏由外壳（AppLayout → AppSidebar）统一提供，本页不再自渲染。
  * 依据契约：
- *   - contracts/openapi/java-api.yaml（task / agent / output）
+ *   - contracts/openapi/java-api.yaml（session / task / agent / output）
  *   - contracts/ws/events.md（agent_status / task_progress / conversation_message 实时驱动）
+ * P4.5 会话模型（§8.3）：
+ *   - 一条会话 = 一个聊天区；侧栏一行 = 一个 Session（GET /sessions），点击进 /chat/:session_id；
+ *   - 聊天消息源是 stores/session（GET /sessions/{id}/messages，跨 task 合并 + before_id 翻页），
+ *     不再按 task_id 过滤 task_store.messages；任务详情/步骤/停止/重试仍走 stores/task；
+ *   - 输入条的 Agent/工作区锁定会话值（创建后不可变，换 Agent = 新建会话）。
  * 数据真实性（硬约束）：
  *   1. 任务列表/详情/步骤/产出/Agent 一律走真实接口，进度只来自 task_progress WS；
  *   2. 停止是两个瞬间：点击 →「停止请求已发出」→ 独立 GET 详情确认 status=cancelled →「已安全停止」；
  *   3. budget_exceeded 直接读字段，不猜摘要；错误原因外露在会话流与输入条上方；
  *   4. 轮询只用于「拉真实状态」，不用于推进任何步骤/百分比。
- * 说明：窄屏（<1080）右栏变抽屉；<768 左栏变抽屉（01 的侧栏只服务非 dashboard 路由，本页保留自有的 WorkbenchSidebar）。
+ * 说明：宽屏两栏（中栏会话流 + 右栏任务追踪）。左侧栏由 AppLayout 统一提供（全路由唯一），
+ * 本页不再自渲染侧栏；窄屏（<1080）右栏变抽屉，<768 左侧栏由 AppLayout 转成抽屉。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import WorkbenchSidebar from '@/components/workbench/WorkbenchSidebar.vue'
 import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
@@ -22,22 +28,19 @@ import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import OutputPreview from '@/components/OutputPreview.vue'
 import { request_plan_edit } from '@/components/workbench/planEditor'
 import type {
-  WorkbenchBackgroundTask,
-  WorkbenchConversationItem,
   WorkbenchMessage,
   WorkbenchMessageMetadata,
   WorkbenchStep,
+  WorkbenchTaskCard,
   WorkbenchTaskHeader
 } from '@/components/workbench/types'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
+import { useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { listOutputs, type OutputItem } from '@/api/resource'
 import {
-  deleteTask,
-  updateTaskTitle,
-  toggleTaskPin,
   stopTask as stopTask_api,
   sendSessionMessage,
   submitTaskInput,
@@ -49,6 +52,7 @@ const route = useRoute()
 const router = useRouter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
+const session_store = useSessionStore()
 const auth = useAuthStore()
 const ui = useUiStore()
 
@@ -62,11 +66,11 @@ const submitting = ref(false)
 
 /**
  * 当前聊天区的会话标识（同一会话的多轮任务共用）。
- * - 新会话：null → 第一次 POST /tasks 不带 session_id，由服务端生成 UUID，响应里取回；
- * - 之后的每一轮：原样带回这个 session_id，侧栏按 session 聚合并显示轮次；
- * - 选中历史任务：采用该任务的 session_id（legacy-<id> 也照用，继续聊就并入那一行）。
+ * P4.5 起由 stores/session 单一持有（current_session_id），本页只读：
+ * - 打开会话（/chat/{session_id}、侧栏点选、提交后）→ session_store.openSession()；
+ * - 新聊天区 → session_store.reset_current()，第一次提交时生成 session_id。
  */
-const chat_session_id = ref<string | null>(null)
+const chat_session_id = computed(() => session_store.current_session_id)
 
 /* ------------------------------ 输入条双向绑定 ----------------------------- */
 const composer_agent_id = ref<number | null>(null)
@@ -116,42 +120,6 @@ function apply_pill(prompt: string): void {
 
 /* -------------------------------- 数据派生 -------------------------------- */
 
-/** 左栏「对话」列表：真实任务列表（同一 session 的多轮由侧栏归并成一行） */
-const conversations = computed<WorkbenchConversationItem[]>(() =>
-  task_store.tasks.map((t) => ({
-    id: t.id,
-    session_id: t.session_id ?? null,
-    title: t.title || '',
-    status: String(t.status),
-    // 最近活动时间：完成 > 开始 > 创建（列表项无 updated_at）
-    updated_at: t.completed_at ?? t.started_at ?? t.created_at,
-    pinned: t.pinned === true
-  }))
-)
-
-/** 任务 ID -> 标题 映射（供后台任务反查展示） */
-const task_title_map = computed<Record<number, string>>(() => {
-  const map: Record<number, string> = {}
-  for (const t of task_store.tasks) {
-    map[t.id] = t.title || ''
-  }
-  return map
-})
-
-/** 左栏「后台任务」：Agent 实时状态中正在执行的任务（GET /agents/status + WS） */
-const background_tasks = computed<WorkbenchBackgroundTask[]>(() =>
-  agent_store.realtimeList
-    .filter((rt) => rt.task_id != null)
-    .map((rt) => ({
-      agent_id: rt.agent_id,
-      agent_name: rt.name || agent_store.agentNameMap[rt.agent_id] || '',
-      task_id: rt.task_id as number,
-      task_title: task_title_map.value[rt.task_id as number] ?? '',
-      status: String(rt.status),
-      progress: rt.progress
-    }))
-)
-
 /** 中栏会话头（真实：TaskDetail + AgentDetail；八态/预算/错误字段一并带出） */
 const header = computed<WorkbenchTaskHeader | null>(() => {
   if (selected_task_id.value == null) return null
@@ -182,28 +150,29 @@ const header = computed<WorkbenchTaskHeader | null>(() => {
   }
 })
 
-/** 中栏会话消息（只显示当前任务的对话，避免串台） */
+/**
+ * 中栏会话消息：跨 task 合并（GET /sessions/{id}/messages 升序 + WS 增量）。
+ * P4.5 起不再按 task_id 过滤 —— 一个会话包含多轮任务，消息流连续展示，
+ * 轮次由 ConversationPanel 的任务卡片切分（:tasks 传会话内任务列表）。
+ */
 const messages = computed<WorkbenchMessage[]>(() => {
+  const list: WorkbenchMessage[] = session_store.messages.map((m) => ({
+    id: m.id,
+    task_id: m.task_id ?? null,
+    session_id: m.session_id ?? null,
+    role: m.role,
+    content: m.content,
+    created_at: m.created_at,
+    metadata: m.metadata as WorkbenchMessageMetadata | undefined
+  }))
+  // 旧任务兜底：原始指令作为首条用户消息（真实：TaskDetail.input_text）
+  // 若该指令已出现在会话消息里（同 task 的 user 消息），则不重复插入。
   const task = task_store.current_task
-  if (!task) return []
-
-  // 只显示当前任务的对话（task_id 为 null 的历史消息不属于任何任务，不能串进来）
-  const list: WorkbenchMessage[] = task_store.messages
-    .filter((m) => m.task_id === task.id)
-    .map((m) => ({
-      id: m.id,
-      task_id: m.task_id,
-      role: m.role,
-      content: m.content,
-      created_at: m.created_at,
-      metadata: m.metadata as WorkbenchMessageMetadata | undefined
-    }))
-  // 任务原始指令作为首条用户消息（真实：TaskDetail.input_text）
-  // 若该指令已出现在历史消息里（同一 task_id 的 user 消息），则不重复插入。
-  if (task.input_text && !list.some((m) => m.task_id === task.id && m.role === 'user')) {
+  if (task && task.input_text && !list.some((m) => m.task_id === task.id && m.role === 'user')) {
     list.unshift({
       id: -1,
       task_id: task.id,
+      session_id: task.session_id ?? null,
       role: 'user',
       content: task.input_text,
       created_at: task.started_at ?? new Date().toISOString(),
@@ -211,6 +180,40 @@ const messages = computed<WorkbenchMessage[]>(() => {
     })
   }
   return list
+})
+
+/**
+ * 中栏任务卡片（真实：GET /tasks?session_id={id}，按 created_at 升序）。
+ * 状态用 tasks 列表 / 当前任务详情做一次覆盖，保证首屏之后状态点仍是实时的
+ * （会话任务列表只在 openSession 时拉一次）。
+ */
+const session_tasks = computed<WorkbenchTaskCard[]>(() => {
+  const live = new Map<number, { status: string; started_at: string | null; completed_at: string | null }>()
+  for (const t of task_store.tasks) {
+    live.set(t.id, { status: String(t.status), started_at: t.started_at ?? null, completed_at: t.completed_at ?? null })
+  }
+  const current = task_store.current_task
+  if (current) {
+    live.set(current.id, {
+      status: String(current.status),
+      started_at: current.started_at ?? null,
+      completed_at: current.completed_at ?? null
+    })
+  }
+  return session_store.tasks.map((t) => {
+    const fresh = live.get(t.id)
+    return {
+      id: t.id,
+      session_id: t.session_id ?? null,
+      title: t.title || '',
+      status: fresh?.status ?? String(t.status),
+      command_mode: t.command_mode ? String(t.command_mode) : null,
+      input_type: t.input_type ? String(t.input_type) : null,
+      created_at: t.created_at,
+      started_at: fresh?.started_at ?? t.started_at ?? null,
+      completed_at: fresh?.completed_at ?? t.completed_at ?? null
+    }
+  })
 })
 
 /** 中栏执行步骤（真实：TaskDetail.steps，含 input_params / output_result） */
@@ -284,18 +287,10 @@ const composer_hint = computed(() => {
  * 会话最新一轮任务：后端按它决定「续写」还是「新开」。
  * 它还在 planning/executing/retrying 时，POST /sessions/{id}/messages 会返回 40001，
  * 因此前端提前禁用发送（不是等报错再重试）。
+ * P4.5：由 stores/session 的 latest_task 单一提供（会话内按 created_at 归并），
+ * 旧任务（无会话聚合）回落当前任务详情。
  */
-const session_latest = computed(() => {
-  const sid = chat_session_id.value
-  if (!sid) return null
-  const list = task_store.tasks.filter((t) => t.session_id === sid)
-  if (!list.length) return task_store.current_task
-  return list.reduce((a, b) => {
-    const ta = Date.parse(a.created_at) || a.id
-    const tb = Date.parse(b.created_at) || b.id
-    return tb > ta ? b : a
-  })
-})
+const session_latest = computed(() => session_store.latest_task ?? task_store.current_task)
 
 /** 与后端 RUNNING_STATUSES（planning/executing/retrying）保持一致；waiting_input 允许续写 */
 const SESSION_BLOCKING = ['planning', 'executing', 'retrying']
@@ -517,13 +512,10 @@ function start_task_poll(): void {
   }, 4000)
 }
 
-/* ------------------------------ 响应式（三栏） ------------------------------ */
+/* --------------------------- 响应式（中栏 + 右栏） --------------------------- */
 /** <1080：右栏变抽屉 */
 const narrow = ref(false)
-/** <768：左栏变抽屉 */
-const narrow_sidebar = ref(false)
 const tracker_drawer = ref(false)
-const sidebar_drawer = ref(false)
 
 const TRACKER_KEY = 'verbot.wb.tracker.visible'
 const tracker_visible = ref(true)
@@ -571,27 +563,16 @@ function toggle_tracker(): void {
 }
 
 let mq_narrow: MediaQueryList | null = null
-let mq_sidebar: MediaQueryList | null = null
 
 function on_narrow_change(event: MediaQueryListEvent): void {
   narrow.value = event.matches
   if (!narrow.value) tracker_drawer.value = false
 }
-function on_sidebar_change(event: MediaQueryListEvent): void {
-  narrow_sidebar.value = event.matches
-  if (!narrow_sidebar.value) sidebar_drawer.value = false
-}
 
 /** Esc 关闭本页抽屉（弹窗各自处理自己的 Esc，不抢） */
 function on_global_key(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
-  if (tracker_drawer.value) {
-    tracker_drawer.value = false
-    return
-  }
-  if (sidebar_drawer.value) {
-    sidebar_drawer.value = false
-  }
+  if (tracker_drawer.value) tracker_drawer.value = false
 }
 
 /* --------------------------------- 加载 -------------------------------- */
@@ -610,7 +591,16 @@ onMounted(() => {
     composer_text.value = ui.composer_prefill
     ui.composer_prefill = ''
   }
-  // 独立窗口打开：/dashboard?task=123
+  /*
+   * 会话页：/chat/:session_id（P4.5 侧栏历史唯一入口）。
+   * 消息按会话拉取（跨 task 合并），任务详情只用于中栏头部/步骤。
+   */
+  const route_session = route.params.session_id
+  if (typeof route_session === 'string' && route_session) {
+    void open_session_route(route_session)
+    return
+  }
+  // 兼容旧链接：独立窗口打开 /dashboard?task=123
   const query_task = Number(route.query.task)
   if (Number.isFinite(query_task) && query_task > 0) {
     void select_task(query_task)
@@ -628,13 +618,9 @@ onMounted(() => {
 
 function sync_media(): void {
   const tracker_mq = window.matchMedia('(max-width: 1079px)')
-  const sidebar_mq = window.matchMedia('(max-width: 767px)')
   narrow.value = tracker_mq.matches
-  narrow_sidebar.value = sidebar_mq.matches
   mq_narrow = tracker_mq
-  mq_sidebar = sidebar_mq
   tracker_mq.addEventListener('change', on_narrow_change)
-  sidebar_mq.addEventListener('change', on_sidebar_change)
 }
 
 onUnmounted(() => {
@@ -642,13 +628,13 @@ onUnmounted(() => {
   stop_stop_confirm()
   window.removeEventListener('keydown', on_global_key)
   mq_narrow?.removeEventListener('change', on_narrow_change)
-  mq_sidebar?.removeEventListener('change', on_sidebar_change)
 })
 
-/** 首次加载：任务列表 + Agent 列表 + 实时状态 并行拉取 */
+/** 首次加载：会话列表（侧栏）+ 任务列表 + Agent 列表 + 实时状态 并行拉取 */
 async function load_all(): Promise<void> {
   error_message.value = ''
   const results = await Promise.allSettled([
+    session_store.fetchSessions(),
     task_store.fetchTasks({ page: 1, size: 50 }),
     agent_store.fetchAgents({ page: 1, size: 50 }),
     agent_store.fetchRealtimeStatus()
@@ -664,7 +650,7 @@ async function load_all(): Promise<void> {
   }
 }
 
-/** 选择任务：拉详情 + 该 Agent 的历史对话 + Agent 详情 + 产出 */
+/** 选择任务：拉详情 + 打开其所属会话（会话消息 + 会话内任务）+ Agent 详情 + 产出 */
 async function select_task(task_id: number): Promise<void> {
   stop_stop_confirm()
   selected_task_id.value = task_id
@@ -672,7 +658,6 @@ async function select_task(task_id: number): Promise<void> {
   stop_phase.value = 'idle'
   stop_error.value = ''
   tracker_drawer.value = false
-  sidebar_drawer.value = false
   try {
     await task_store.fetchTaskDetail(task_id)
   } catch (error) {
@@ -682,8 +667,11 @@ async function select_task(task_id: number): Promise<void> {
   const task = task_store.current_task
   if (!task) return
 
-  // 采用该任务所属的会话：后续在同一聊天区提交时原样带回，侧栏才归并得出轮次
-  chat_session_id.value = task.session_id ?? null
+  /*
+   * 采用该任务所属的会话：后续在同一聊天区提交时原样带回，侧栏才归并得出轮次。
+   * P4.5：聊天源改为 stores/session，这里显式 openSession(session_id)；
+   * 旧任务（session_id 为空）按迁移口径 legacy-<task_id> 兜底。
+   */
   composer_workspace.value = task.workspace_path || ''
   composer_agent_id.value = task.agent_id
   composer_attachments.value = task.attachments ?? []
@@ -692,8 +680,8 @@ async function select_task(task_id: number): Promise<void> {
   }
 
   await Promise.allSettled([
+    session_store.openSession(task.session_id ?? `legacy-${task.id}`),
     agent_store.fetchAgentDetail(task.agent_id),
-    task_store.fetchConversations(task.agent_id, 1, 50),
     load_outputs()
   ])
 
@@ -705,12 +693,45 @@ async function select_task(task_id: number): Promise<void> {
 }
 
 /**
- * 侧栏选择：进入任务详情路由（/tasks/:task_id）。
- * 新的信息架构里「一条会话 = 详情页」，刷新后仍停在该任务；工作台只负责新建会话与本次创建后的即时会话。
+ * 打开会话路由（/chat/:session_id）：恢复该会话的消息流与会话内任务列表，
+ * 并选中会话最新一轮任务驱动中栏头部 / 步骤 / 停止与重试。
  */
-function handle_select(task_id: number): void {
-  sidebar_drawer.value = false
-  void router.push({ name: 'task_detail', params: { task_id } })
+async function open_session_route(session_id: string): Promise<void> {
+  if (!session_id) return
+  stop_stop_confirm()
+  stop_task_poll()
+  error_message.value = ''
+  stop_phase.value = 'idle'
+  stop_error.value = ''
+  tracker_drawer.value = false
+  // 窄屏点选会话后收起左侧栏抽屉（桌面端侧栏常驻，closeSide 无视觉副作用）
+  ui.closeSide()
+  // 先用侧栏已知的最近任务占位，避免 openSession 期间闪回空态
+  selected_task_id.value =
+    session_store.sessions.find((s) => s.session_id === session_id)?.last_task_id ?? null
+  await session_store.openSession(session_id)
+  const latest = session_store.latest_task
+  if (!latest) {
+    selected_task_id.value = null
+    task_store.current_task = null
+    outputs.value = []
+    return
+  }
+  selected_task_id.value = latest.id
+  // Agent/工作区以会话锁定值为准（会话创建后不可变），列表项不含 workspace_path
+  const sess = session_store.sessions.find((s) => s.session_id === session_id)
+  composer_agent_id.value = sess?.agent_id ?? latest.agent_id
+  composer_workspace.value = sess?.workspace_path || ''
+  await Promise.allSettled([
+    task_store.fetchTaskDetail(latest.id),
+    agent_store.fetchAgentDetail(latest.agent_id),
+    load_outputs()
+  ])
+  if (TERMINAL_STATUSES.includes(String(latest.status))) {
+    stop_task_poll()
+  } else {
+    start_task_poll()
+  }
 }
 
 /** 「新建任务」：清空选择回到空态（由 ui.store 开关驱动，与侧栏解耦） */
@@ -719,14 +740,16 @@ function start_new_task(): void {
   stop_task_poll()
   selected_task_id.value = null
   task_store.current_task = null
-  // 新聊天区 = 新会话：第一次提交不带 session_id，由服务端生成，响应里再取回
-  chat_session_id.value = null
+  // 新聊天区 = 新会话：清空 stores/session 的当前会话与消息/任务，第一次提交时生成 session_id
+  session_store.reset_current()
   composer_text.value = ui.composer_prefill || ''
   ui.composer_prefill = ''
   composer_attachments.value = []
   stop_phase.value = 'idle'
   stop_error.value = ''
   outputs.value = []
+  // 从会话页点「新建」时回到 /dashboard，避免地址栏与聊天区不一致
+  if (route.name === 'chat_session') void router.replace({ name: 'dashboard' })
 }
 
 watch(
@@ -738,6 +761,22 @@ watch(
     }
   },
   { immediate: true }
+)
+
+/*
+ * 会话路由切换：/chat/A → /chat/B（侧栏点选）时组件被复用，
+ * 必须监听路由参数重新打开会话；退回 /dashboard（如侧栏删除了当前会话）时清空当前会话态，
+ * 避免残留已删除会话的消息与任务。
+ */
+watch(
+  () => route.params.session_id,
+  (sid, prev) => {
+    if (typeof sid === 'string' && sid) {
+      void open_session_route(sid)
+      return
+    }
+    if (typeof prev === 'string' && prev) start_new_task()
+  }
 )
 
 /* --------------------------------- 提交动作 -------------------------------- */
@@ -805,8 +844,11 @@ async function handle_submit(text: string): Promise<void> {
       workspace_path: composer_workspace.value,
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
-    chat_session_id.value = data.session_id || sid
-
+    /*
+     * 会话标识由 stores/session 单一持有：这里只刷新侧栏（新会话立刻出现一行），
+     * 真正的 openSession 交给 select_task —— 以任务详情里的 session_id 为准。
+     */
+    await session_store.fetchSessions().catch(() => undefined)
     await task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
     if (data.action === 'created') {
       ElMessage.success(
@@ -831,48 +873,6 @@ async function handle_submit(text: string): Promise<void> {
   }
 }
 
-/** 侧栏重命名 */
-async function handle_rename(task_id: number, title: string): Promise<void> {
-  try {
-    await updateTaskTitle(task_id, title)
-    const t = task_store.tasks.find((x) => x.id === task_id)
-    if (t) t.title = title
-    if (task_store.current_task?.id === task_id) {
-      task_store.current_task.title = title
-    }
-    ElMessage.success('已重命名')
-  } catch {
-    ElMessage.error('重命名失败')
-  }
-}
-
-/** 侧栏删除（软删除） */
-async function handle_delete(task_id: number): Promise<void> {
-  try {
-    await deleteTask(task_id)
-    task_store.tasks = task_store.tasks.filter((x) => x.id !== task_id)
-    if (selected_task_id.value === task_id) {
-      start_new_task()
-    }
-    ElMessage.success('已删除')
-  } catch {
-    ElMessage.error('删除失败')
-  }
-}
-
-/** 侧栏置顶切换 */
-async function handle_pin(task_id: number): Promise<void> {
-  try {
-    const t = task_store.tasks.find((x) => x.id === task_id)
-    const next = !(t?.pinned)
-    const data = await toggleTaskPin(task_id, next)
-    if (t) t.pinned = data.pinned ?? next
-    ElMessage.success(next ? '已置顶' : '已取消置顶')
-  } catch {
-    ElMessage.error('操作失败')
-  }
-}
-
 /**
  * 改计划：把全局计划确认弹窗切到编辑态。
  * 若当前没有送达的 plan_review，明确告知，而不是弹一个空编辑器。
@@ -893,22 +893,7 @@ function go_usage(): void {
 
 <template>
   <div class="workbench">
-    <!-- 左栏：本页自有（01 的侧栏只服务非 dashboard 路由） -->
-    <div class="wb__side" :class="{ 'is-drawer-open': sidebar_drawer }">
-      <WorkbenchSidebar
-        :conversations="conversations"
-        :background_tasks="background_tasks"
-        :active_task_id="selected_task_id"
-        :username="auth.profile?.username ?? ''"
-        :realtime_connected="agent_store.realtime_connected"
-        :loading="task_store.loading"
-        @select="handle_select"
-        @rename="handle_rename"
-        @remove="handle_delete"
-        @pin="handle_pin"
-      />
-    </div>
-
+    <!-- 左侧栏由 AppLayout 统一渲染（全路由唯一），本页只占中栏 + 右栏 -->
     <div class="wb__center">
       <SessionTopBar
         :header="header"
@@ -922,7 +907,7 @@ function go_usage(): void {
         @stop="handle_stop"
         @retry="handle_retry"
         @toggle_tracker="toggle_tracker"
-        @toggle_sidebar="sidebar_drawer = !sidebar_drawer"
+        @toggle_sidebar="ui.toggleSide()"
       />
 
       <div v-if="error_message" class="wb__error">
@@ -945,6 +930,8 @@ function go_usage(): void {
             :disabled="composer_disabled"
             :submitting="submitting"
             :hint="composer_hint"
+            :locked_agent="chat_session_id != null"
+            :locked_workspace="chat_session_id != null"
             submit_label="创建任务"
             @submit="handle_submit"
           />
@@ -1015,7 +1002,9 @@ function go_usage(): void {
 
         <ConversationPanel
           :header="header"
+          :session_id="chat_session_id"
           :messages="messages"
+          :tasks="session_tasks"
           :steps="steps"
           :live_step_order="live.order"
           :live_progress="live.progress"
@@ -1065,6 +1054,8 @@ function go_usage(): void {
             :disabled="composer_disabled"
             :submitting="submitting"
             :hint="composer_hint"
+            :locked_agent="chat_session_id != null"
+            :locked_workspace="chat_session_id != null"
             :submit_label="composer_submit_label"
             :can_stop="can_stop"
             :stop_phase="stop_phase === 'idle' || stop_phase === 'requested' ? stop_phase : 'idle'"
@@ -1121,14 +1112,6 @@ function go_usage(): void {
       </Transition>
     </Teleport>
 
-    <!-- <768：左栏抽屉遮罩 -->
-    <div
-      v-if="narrow_sidebar && sidebar_drawer"
-      class="wb__scrim"
-      aria-hidden="true"
-      @click="sidebar_drawer = false"
-    />
-
     <!-- 产出预览（只读引用 OutputPreview） -->
     <OutputPreview
       :visible="preview_visible"
@@ -1140,18 +1123,12 @@ function go_usage(): void {
 </template>
 
 <style scoped>
-/* ======================= 三栏骨架 ======================= */
+/* ======================= 两栏骨架（侧栏在 AppLayout） ======================= */
 .workbench {
   height: 100%;
   display: flex;
   overflow: hidden;
   background: var(--bg, #212121);
-}
-
-.wb__side {
-  flex: none;
-  display: flex;
-  min-height: 0;
 }
 
 .wb__center {
@@ -1445,28 +1422,8 @@ function go_usage(): void {
   transform: translateX(24px);
 }
 
-/* ======================= 左栏抽屉（<768） ======================= */
-.wb__scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 940;
-  background: rgba(0, 0, 0, 0.42);
-}
-
+/* ======================= 窄屏（<768） ======================= */
 @media (max-width: 767px) {
-  .wb__side {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 950;
-    transform: translateX(-100%);
-    transition: transform 220ms cubic-bezier(0.1, 0.9, 0.2, 1);
-  }
-  .wb__side.is-drawer-open {
-    transform: none;
-    box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.4));
-  }
   .empty__title {
     font-size: 26px;
   }
@@ -1476,8 +1433,7 @@ function go_usage(): void {
   .wb-drawer-enter-active,
   .wb-drawer-leave-active,
   .wb-drawer-enter-active .wb-drawer,
-  .wb-drawer-leave-active .wb-drawer,
-  .wb__side {
+  .wb-drawer-leave-active .wb-drawer {
     transition: none;
   }
 }

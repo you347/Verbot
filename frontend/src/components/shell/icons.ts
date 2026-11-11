@@ -74,6 +74,7 @@ export const icons = {
     { t: 'circle', cx: 15, cy: 17, r: 2 }
   ],
   plus: [path('M12 5v14M5 12h14')],
+  check: [path('m5 12.5 4.5 4.5L19 7')],
   chevronDown: [path('m6 9 6 6 6-6')],
   logout: [path('M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4'), path('m16 17 5-5-5-5'), path('M21 12H9')],
   sun: [

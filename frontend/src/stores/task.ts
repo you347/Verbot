@@ -213,15 +213,23 @@ export const useTaskStore = defineStore('task', () => {
     }
   }
 
-  /** 消费 conversation_message：向当前对话追加气泡（events.md 5.3） */
+  /**
+   * 消费 conversation_message：向 task_store.messages 追加气泡（events.md 5.3）。
+   *
+   * P4.5 起按会话收敛：当前打开着任务时只收「同会话」的消息——
+   * 会话内的续写会新开任务，若仍按 task_id 过滤，第二条任务的消息会丢。
+   * 聊天页的消息流由 stores/session.ts 负责，这里只服务消息中心。
+   */
   function applyConversation(data: ConversationMessageEventData): void {
-    // 仅接收当前查看任务的实时消息，避免串台；其余交由消息中心列表刷新
-    if (current_task.value && data.task_id !== current_task.value.id) {
-      return
+    const task = current_task.value
+    if (task) {
+      const same = task.session_id ? data.session_id === task.session_id : data.task_id === task.id
+      if (!same) return
     }
     messages.value.push({
       id: 0, // 实时消息暂无落库 ID，落库后由 HTTP 拉取覆盖
       task_id: data.task_id,
+      session_id: data.session_id,
       role: data.role,
       content: data.content,
       created_at: new Date().toISOString(),

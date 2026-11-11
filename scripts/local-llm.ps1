@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verbot 本地 LLM（llama.cpp OpenAI 兼容端点）启停
 

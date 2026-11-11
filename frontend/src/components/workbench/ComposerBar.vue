@@ -17,9 +17,10 @@
  *     （`WorkspacePicker`，数据源 `GET /api/v1/files/browse`，由后端列本机目录），
  *     点选后直接得到绝对路径；chip 仍支持点击手动编辑。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useImeEnter } from '@/composables/useImeEnter'
+import { useDictation } from '@/composables/useDictation'
 import type { Attachment } from '@/api/task'
 import { uploadFile } from '@/api/file'
 import { listSkills } from '@/api/agent'
@@ -57,6 +58,13 @@ const props = withDefaults(
      * 后端会以 40001 拒绝新消息，故提前禁用发送（不是报错后重试）。
      */
     send_blocked?: boolean
+    /**
+     * 会话已确定执行 Agent：输入条只展示、不允许改。
+     * P4.5 §8.3 —— 「输入条 Agent/工作区锁定 Session 值」，换 Agent 属于新会话。
+     */
+    locked_agent?: boolean
+    /** 会话已确定工作区：同上，锁定后不可改选 */
+    locked_workspace?: boolean
   }>(),
   {
     disabled: false,
@@ -64,7 +72,9 @@ const props = withDefaults(
     submit_label: '发送',
     can_stop: false,
     stop_phase: 'idle',
-    send_blocked: false
+    send_blocked: false,
+    locked_agent: false,
+    locked_workspace: false
   }
 )
 
@@ -134,6 +144,7 @@ const workspace_leaf = computed(() => {
 
 /** 进入手动编辑：填入当前值并聚焦选中，便于补全绝对路径 */
 async function start_edit_ws(): Promise<void> {
+  if (props.locked_workspace) return
   ws_draft.value = workspace_path.value
   ws_editing.value = true
   await nextTick()
@@ -157,6 +168,7 @@ function on_ws_keydown(event: KeyboardEvent): void {
 
 /** 清除工作区 */
 function clear_ws(): void {
+  if (props.locked_workspace) return
   workspace_path.value = ''
   ws_editing.value = false
 }
@@ -166,6 +178,7 @@ const picker_open = ref(false)
 
 /** 点击工作区按钮：打开目录树选择器（后端列目录，点选即得绝对路径） */
 function pick_workspace(): void {
+  if (props.locked_workspace) return
   picker_open.value = true
 }
 
@@ -427,6 +440,12 @@ function on_keydown(event: KeyboardEvent): void {
     submit()
     return
   }
+  // 听写中按 Esc：取消本次听写（不写 text.value、不清草稿、不禁用输入框）
+  if (event.key === 'Escape' && dictation_phase.value !== 'idle') {
+    event.preventDefault()
+    cancel_dictation()
+    return
+  }
   // 菜单关闭时只管导航之外的事（打开由 input 事件负责，那里字符已经落进 DOM）
   if (menu_kind.value === 'none') return
   const count = menu_items.value.length
@@ -454,8 +473,9 @@ function submit(): void {
   text.value = ''
 }
 
-/** 主键（圆形 32px）：有内容 → 发送；无内容 → 语音入口（跳 /voice） */
+/** 主键（圆形 32px）：有内容 → 发送；无内容 → 内联听写（PET-4） */
 function primary_action(): void {
+  // 保持 can_stop 优先：任务可停止时主键就是停止键，听写不得抢走它（语义不改）
   if (props.can_stop) {
     if (props.stop_phase === 'idle') emit('stop')
     return
@@ -467,19 +487,125 @@ function primary_action(): void {
   open_voice()
 }
 
-/** 主键的无障碍文案：执行中=停止文案；等待中=等待提示；有字=发送 */
+/**
+ * 主键的无障碍文案：执行中=停止文案；听写中=停止并转写；识别中=识别中；有字=发送。
+ * 优先级：can_stop > 听写相位 > 有字/发送（见 PET-4 报告「优先级」一节）。
+ */
 const primary_label = computed(() => {
   if (props.can_stop) return stop_label.value
+  if (dictation_phase.value === 'recording') return '停止并转写'
+  if (dictation_phase.value === 'uploading') return '识别中'
   if (has_text.value) {
     return props.send_blocked
       ? '会话最新一轮仍在执行，请等待完成或先停止'
       : props.submit_label || '发送'
   }
-  return '语音助手'
+  return '开始听写'
 })
 
-/** 语音入口：保留现有能力（页面 /voice），不删 */
+/* ==========================================================================
+ * 内联听写（评审 §9 / PET-4）：麦克风 → 文字插光标处
+ * --------------------------------------------------------------------------
+ * 铁律（评审 §11）：输入框永不禁用、绝不自动发送、绝不跳页。
+ * 听写只做一件事——把识别文本写到光标处，剩下的交给用户。
+ * ========================================================================== */
+
+/** 中文输入法组合期：此时写 text.value 会打断候选词（评审 §11.5 第 5 条） */
+const is_composing = ref(false)
+/** 组合期到达的听写文本先暂存，compositionend 之后才落地 */
+let pending_dictation = ''
+
+const {
+  phase: dictation_phase,
+  partial: dictation_partial,
+  error: dictation_error,
+  start: start_dictation,
+  stop: stop_dictation,
+  cancel: cancel_dictation
+} = useDictation({ on_final: insert_dictated })
+
+/** 错误提示 3s 自动消失（卡动作 8）：只清文案，不动相位、不禁用输入框 */
+let dictation_error_timer: ReturnType<typeof setTimeout> | null = null
+watch(dictation_error, (message) => {
+  if (dictation_error_timer !== null) {
+    clearTimeout(dictation_error_timer)
+    dictation_error_timer = null
+  }
+  if (!message) return
+  dictation_error_timer = setTimeout(() => {
+    dictation_error_timer = null
+    dictation_error.value = ''
+  }, 3000)
+})
+onScopeDispose(() => {
+  if (dictation_error_timer !== null) clearTimeout(dictation_error_timer)
+})
+
+/** 麦克风键文案（听写中要能看出「再点一下是停止」） */
+const mic_label = computed(() => {
+  if (dictation_phase.value === 'recording') return '停止听写'
+  if (dictation_phase.value === 'uploading') return '正在识别语音'
+  return '听写（右键打开语音页）'
+})
+const mic_title = '听写：点一下开始，再点一下结束并转写；右键打开语音页'
+
+/** 听写结果入口：组合期一律排队，结束后再插（中文输入法不能被写穿） */
+function insert_dictated(raw: string): void {
+  const piece = raw.replace(/\s+$/, '')
+  if (!piece.trim()) return
+  if (is_composing.value) {
+    pending_dictation = pending_dictation ? `${pending_dictation}${piece}` : piece
+    return
+  }
+  apply_dictation(piece)
+}
+
+/**
+ * 写进输入框：有选区替换选区，无选区插光标处（与粘贴一致）。
+ * 用 text.value 整体赋回 + setSelectionRange 定位光标；不发送、不跳页、不清草稿。
+ */
+function apply_dictation(piece: string): void {
+  const el = textarea_ref.value
+  const current = text.value
+  const start = el?.selectionStart ?? current.length
+  const end = el?.selectionEnd ?? start
+  text.value = `${current.slice(0, start)}${piece}${current.slice(end)}`
+  const caret = start + piece.length
+  void nextTick(() => {
+    const box = textarea_ref.value
+    // 只恢复光标，不抢焦点：焦点是否在输入框由按钮的 mousedown.prevent 保证
+    box?.setSelectionRange(caret, caret)
+    auto_resize()
+  })
+}
+
+/** compositionstart：进入组合期，期间禁止写 text.value */
+function on_composition_start(): void {
+  is_composing.value = true
+}
+
+/** compositionend：先走既有 IME 回车守卫，再把组合期暂存的听写文本落地 */
+function on_composition_end(): void {
+  ime.on_composition_end()
+  is_composing.value = false
+  if (!pending_dictation) return
+  const piece = pending_dictation
+  pending_dictation = ''
+  apply_dictation(piece)
+}
+
+/** 麦克风左键：开始 / 结束听写（识别中直接忽略，避免重复请求） */
 function open_voice(): void {
+  if (dictation_phase.value === 'recording') {
+    void stop_dictation()
+    return
+  }
+  if (dictation_phase.value === 'uploading') return
+  void start_dictation()
+}
+
+/** 语音页入口保留（右键 / 关闭听写时仍可用），不删旧能力 */
+function open_voice_page(): void {
   void router.push('/voice')
 }
 
@@ -585,10 +711,16 @@ onMounted(() => {
         </span>
         <span v-else-if="workspace_path" class="ctx-chip" :title="workspace_path">
           <span class="ctx-chip__key">工作区</span>
-          <button type="button" class="ctx-chip__val" @click="start_edit_ws">
+          <button type="button" class="ctx-chip__val" :disabled="locked_workspace" @click="start_edit_ws">
             {{ workspace_leaf }}
           </button>
-          <button type="button" class="ctx-chip__x" aria-label="清除工作区" @click="clear_ws">×</button>
+          <button
+            type="button"
+            class="ctx-chip__x"
+            :disabled="locked_workspace"
+            :aria-label="locked_workspace ? '会话已锁定工作区' : '清除工作区'"
+            @click="clear_ws"
+          >×</button>
         </span>
 
         <span v-for="(a, i) in attachments" :key="`${a.type}-${i}`" class="ctx-chip" :title="attachment_label(a)">
@@ -605,10 +737,15 @@ onMounted(() => {
         placeholder="描述任务…（/ 命令 · @ 引用 · Ctrl+Enter 发送）"
         @input="detect_trigger"
         @keydown="on_keydown"
-        @compositionend="ime.on_composition_end"
+        @compositionstart="on_composition_start"
+        @compositionend="on_composition_end"
         @click="detect_trigger"
         @blur="close_menu"
       />
+
+      <!-- 听写灰字：只渲染 partial / 错误提示，绝不写进 text.value -->
+      <p v-if="dictation_partial" class="composer__ghost" aria-hidden="true">{{ dictation_partial }}</p>
+      <p v-else-if="dictation_error" class="composer__ghost is-error" role="status">{{ dictation_error }}</p>
 
       <div class="composer__bar">
         <div class="composer__left">
@@ -631,8 +768,9 @@ onMounted(() => {
           <button
             type="button"
             class="tool-btn"
-            :class="{ 'has-value': !!workspace_path }"
-            :title="workspace_path || '选择工作区目录'"
+            :class="{ 'has-value': !!workspace_path, 'is-locked': locked_workspace }"
+            :disabled="locked_workspace"
+            :title="locked_workspace ? `会话工作区已锁定：${workspace_path}` : workspace_path || '选择工作区目录'"
             @click="pick_workspace"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
@@ -644,9 +782,14 @@ onMounted(() => {
           </button>
 
           <!-- 执行 Agent（真实：GET /agents） -->
-          <label class="agent-pick">
+          <label class="agent-pick" :class="{ 'is-locked': locked_agent }">
             <span class="sr-only">执行 Agent</span>
-            <select v-model="agent_id" class="agent-pick__select" title="执行 Agent（真实：Agent 列表）">
+            <select
+              v-model="agent_id"
+              class="agent-pick__select"
+              :disabled="locked_agent"
+              :title="locked_agent ? '会话执行 Agent 已锁定（换 Agent 请新建会话）' : '执行 Agent（真实：Agent 列表）'"
+            >
               <option :value="null" disabled>选择 Agent</option>
               <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
             </select>
@@ -677,9 +820,19 @@ onMounted(() => {
         </div>
 
         <div class="composer__right">
-          <!-- 🎤 语音入口（/voice） -->
-          <button type="button" class="icon-btn" aria-label="语音助手" title="语音助手" @click="open_voice">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <!-- 🎤 听写：左键开始/结束，右键保留 /voice 语音页入口 -->
+          <button
+            type="button"
+            class="icon-btn"
+            :class="{ 'is-recording': dictation_phase === 'recording' }"
+            :aria-label="mic_label"
+            :title="mic_title"
+            @mousedown.prevent
+            @click="open_voice"
+            @contextmenu.prevent="open_voice_page"
+          >
+            <span v-if="dictation_phase === 'uploading'" class="icon-btn__spinner" aria-hidden="true" />
+            <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
               <rect x="9" y="3" width="6" height="11" rx="3" />
               <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
             </svg>
@@ -698,6 +851,7 @@ onMounted(() => {
             :disabled="can_stop ? stop_phase !== 'idle' : has_text ? disabled || submitting || send_blocked : false"
             :aria-label="primary_label"
             :title="primary_label"
+            @mousedown.prevent
             @click="primary_action"
           >
             <span v-if="submitting" class="primary-btn__spinner" aria-hidden="true" />
@@ -912,6 +1066,37 @@ onMounted(() => {
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* 听写中：麦克风变红并呼吸，点一下即「停止并转写」 */
+.icon-btn.is-recording {
+  color: var(--st-error, #ff5a47);
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  animation: composer-pulse 1.4s ease-in-out infinite;
+}
+@keyframes composer-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 90, 71, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(255, 90, 71, 0);
+  }
+}
+
+/* 听写灰字 / 错误提示：贴在输入框下方，不占输入区、可点击穿透 */
+.composer__ghost {
+  margin: 0;
+  padding: 0 16px 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-3, #9b9b9b);
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: none;
+}
+.composer__ghost.is-error {
+  color: var(--st-error, #ff5a47);
+  pointer-events: auto;
+}
 .icon-btn__spinner {
   width: 14px;
   height: 14px;
@@ -943,6 +1128,19 @@ onMounted(() => {
 .tool-btn.has-value {
   background: var(--accent-tint, rgba(255, 255, 255, 0.1));
 }
+/* 会话锁定的上下文：可读但不可改（不做「假禁用」，靠 cursor + 降透明度表达） */
+.tool-btn:disabled,
+.tool-btn.is-locked {
+  opacity: 0.62;
+  cursor: default;
+}
+.tool-btn:disabled:hover,
+.tool-btn.is-locked:hover {
+  background: transparent;
+}
+.tool-btn.is-locked.has-value:hover {
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+}
 .tool-btn__dot {
   width: 5px;
   height: 5px;
@@ -963,6 +1161,12 @@ onMounted(() => {
 .agent-pick:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
 }
+.agent-pick.is-locked {
+  opacity: 0.62;
+}
+.agent-pick.is-locked:hover {
+  background: transparent;
+}
 .agent-pick__select {
   max-width: 132px;
   height: 32px;
@@ -977,6 +1181,9 @@ onMounted(() => {
 }
 .agent-pick__select:focus {
   outline: none;
+}
+.agent-pick__select:disabled {
+  cursor: default;
 }
 .agent-pick__select option {
   background: var(--surface-elevated, #303030);

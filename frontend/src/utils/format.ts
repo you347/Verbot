@@ -6,7 +6,7 @@
  * 主要责任：
  *   1. clamp_progress / bar_width：把后端进度值安全裁剪到 0-100，避免越界值导致 UI 溢出；
  *   2. format_datetime / format_time_hm：把 ISO8601 时间格式化为本地展示文本。
- * 说明：收敛此前散落在 TaskTrackerPanel / WorkbenchSidebar / ProgressBar / AgentCard / ConversationPanel
+ * 说明：收敛此前散落在 TaskTrackerPanel / ProgressBar / AgentCard / ConversationPanel
  *       中的同源实现，避免多份逻辑漂移。组件内不再各自维护。
  */
 

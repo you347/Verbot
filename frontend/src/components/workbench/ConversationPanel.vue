@@ -10,22 +10,34 @@
  *   - 消息操作行：28×28 / 圆角 6 / 只有「复制」（不做没有后端的点赞）；
  *   - 思考中：三个 6px 圆点，延迟 0 / 0.12 / 0.24s。
  * 数据来源：全部由父级传入（真实接口 + WS 增量），本组件不取数、不造数。
+ * P4.5 变更：消息流按**会话**合并（跨 task），每个 task 边界渲染任务卡片；
+ *            思考链/工具卡只属于当前任务（header），历史轮次只保留消息本体。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { format_time_hm } from '@/utils/format'
+import { status_meta } from '@/utils/status'
 import { useStreamFollow } from '@/composables/useStreamFollow'
 import ToolCallCard from './ToolCallCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import type { ThinkingStep } from './thinkingChain.types'
-import type { WorkbenchMessage, WorkbenchStep, WorkbenchTaskHeader } from './types'
+import type {
+  WorkbenchMessage,
+  WorkbenchStep,
+  WorkbenchTaskCard,
+  WorkbenchTaskHeader
+} from './types'
 
 const props = withDefaults(
   defineProps<{
     /** 任务头（null 表示当前无选中任务） */
     header?: WorkbenchTaskHeader | null
-    /** 当前任务会话消息（已按 task_id 过滤） */
+    /** 当前会话标识（P4.5；用于跨 task 消息流的「新到」基准重置） */
+    session_id?: string | null
+    /** 会话内消息（跨 task，升序；来自 GET /sessions/{id}/messages + WS 增量） */
     messages?: WorkbenchMessage[]
+    /** 会话内任务卡片（升序；在每个 task 边界渲染，标出轮次） */
+    tasks?: WorkbenchTaskCard[]
     /** 当前任务执行步骤（TaskDetail.steps，含 input_params / output_result） */
     steps?: WorkbenchStep[]
     /** 实时进度所在步骤序号（WS task_progress.step_order） */
@@ -37,7 +49,9 @@ const props = withDefaults(
   }>(),
   {
     header: null,
+    session_id: null,
     messages: () => [],
+    tasks: () => [],
     steps: () => [],
     live_step_order: null,
     live_progress: null,
@@ -61,11 +75,19 @@ onMounted(() => {
   mounted_last_id.value = props.messages.at(-1)?.id ?? null
 })
 
-// 切换任务时重置基准，否则新任务的最后一条会被误判为"新到"
+// 切换会话/任务时重置基准，否则历史消息会被误判为"新到"
 watch(
-  () => props.header?.id,
+  () => [props.session_id, props.header?.id],
   () => {
     mounted_last_id.value = props.messages.at(-1)?.id ?? null
+  }
+)
+
+// 首屏历史是整屏挂载的：加载结束后重设基准，避免最后一条播放落笔动画
+watch(
+  () => props.loading,
+  (loading) => {
+    if (!loading) mounted_last_id.value = props.messages.at(-1)?.id ?? null
   }
 )
 
@@ -102,8 +124,8 @@ const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
 
 /**
  * 本轮（当前任务）第一条 assistant 消息的下标。
- * 注意必须限定 `task_id === header.id`：会话流可能含上一轮上文，
- * 否则思考链会错插到上一轮的回答上方。
+ * 消息流是**跨 task 合并**的，必须限定 `task_id === header.id`：
+ * 否则思考链会错插到上一轮的回答上方（上一轮的步骤已不在本次 steps 里）。
  */
 const first_assistant_index = computed(() =>
   props.messages.findIndex(
@@ -212,12 +234,40 @@ async function copy_message(content: string): Promise<void> {
   }
 }
 
-/** 是否「本轮任务」的起点（用于在上文与当前轮之间插入分隔线） */
+/** task_id → 任务卡片（真实 TaskListItem；不在本次拉取范围内时缺失） */
+const task_map = computed(() => {
+  const map = new Map<number, WorkbenchTaskCard>()
+  for (const t of props.tasks) map.set(t.id, t)
+  return map
+})
+
+/**
+ * 是否某一轮任务的起点（跨 task 合并后，每个 task 边界都插一张任务卡片）。
+ * 第一条消息也视为起点 —— 会话首轮同样需要卡片说明它是哪一轮。
+ */
 function is_round_start(index: number): boolean {
-  if (index === 0) return false
-  const prev = props.messages[index - 1]
   const cur = props.messages[index]
-  return prev.task_id !== cur.task_id && cur.task_id === props.header?.id
+  if (!cur || cur.task_id == null) return false
+  if (index === 0) return true
+  return props.messages[index - 1]?.task_id !== cur.task_id
+}
+
+/** 边界卡片：任务真实字段（缺失时降级为 #id，不造标题） */
+function round_card(task_id: number | null): WorkbenchTaskCard | null {
+  if (task_id == null) return null
+  return task_map.value.get(task_id) ?? null
+}
+
+/** 轮次标签：按会话内任务升序编号（与左栏轮次一致） */
+function round_label(task_id: number | null): string {
+  if (task_id == null) return '历史消息'
+  const index = props.tasks.findIndex((t) => t.id === task_id)
+  return index >= 0 ? `第 ${index + 1} 轮` : `任务 #${task_id}`
+}
+
+/** 是否当前轮（当前任务的最新一次执行） */
+function is_current_round(task_id: number | null): boolean {
+  return task_id != null && task_id === props.header?.id
 }
 
 /** 消息角色 → 展示形态（system 弱化，tool 走工具卡） */
@@ -243,12 +293,31 @@ onMounted(scroll_to_bottom_initial)
 
     <div ref="stream_ref" class="stream">
       <div class="stream__inner">
-        <div v-if="!header && !loading" class="conv__empty">暂无选中任务。可在左栏选择，或点击「新建任务」。</div>
+        <div v-if="!header && !loading" class="conv__empty">暂无选中会话。可在左栏选择，或点击「新建会话」。</div>
 
         <template v-for="(m, idx) in messages" :key="`${m.id}-${idx}`">
-          <!-- 轮次分隔：上一轮上文 → 本轮（会话延续可见，但边界清晰） -->
-          <div v-if="is_round_start(idx)" class="round-divider">
-            <span class="round-divider__text">本轮 · 任务 #{{ m.task_id }}</span>
+          <!-- 任务边界卡片：消息跨 task 合并后，靠它切分轮次（第 N 轮 · 标题 · 状态 · 开始时间） -->
+          <div
+            v-if="is_round_start(idx)"
+            class="task-card"
+            :class="{ 'is-current': is_current_round(m.task_id), 'is-unknown': !round_card(m.task_id) }"
+          >
+            <span class="task-card__round">{{ round_label(m.task_id) }}</span>
+            <span class="task-card__title">{{ round_card(m.task_id)?.title || `任务 #${m.task_id}` }}</span>
+            <span
+              v-if="round_card(m.task_id)"
+              class="task-card__status"
+              :style="{
+                color: status_meta(round_card(m.task_id)?.status).color,
+                background: status_meta(round_card(m.task_id)?.status).tint
+              }"
+            >{{ status_meta(round_card(m.task_id)?.status).label }}</span>
+            <RouterLink
+              v-if="round_card(m.task_id)"
+              class="task-card__link"
+              :to="{ name: 'task_detail', params: { task_id: m.task_id } }"
+            >查看任务详情</RouterLink>
+            <span class="task-card__time">{{ format_time_hm(round_card(m.task_id)?.created_at ?? m.created_at) }}</span>
           </div>
 
           <!-- 过程 + 工具卡：插在**第一条助手消息上方**（先过程、后回答） -->
@@ -282,7 +351,7 @@ onMounted(scroll_to_bottom_initial)
           <div
             v-if="role_kind(m.role) === 'user'"
             class="msg msg--user"
-            :class="{ 'is-past': m.task_id !== header?.id, 'is-new': last_is_new && idx === messages.length - 1 }"
+            :class="{ 'is-new': last_is_new && idx === messages.length - 1 }"
           >
             <div class="bubble">{{ m.content }}</div>
             <div class="acts">
@@ -303,7 +372,6 @@ onMounted(scroll_to_bottom_initial)
           <div
             v-else-if="role_kind(m.role) === 'tool'"
             class="msg msg--tool"
-            :class="{ 'is-past': m.task_id !== header?.id }"
           >
             <ToolCallCard
               :tool="String(m.metadata?.tool_name || 'tool')"
@@ -317,7 +385,7 @@ onMounted(scroll_to_bottom_initial)
           <div
             v-else
             class="msg msg--agent"
-            :class="{ 'is-past': m.task_id !== header?.id, 'is-new': last_is_new && idx === messages.length - 1 }"
+            :class="{ 'is-new': last_is_new && idx === messages.length - 1 }"
           >
             <div class="rich">
               <p v-for="(block, bi) in rich_blocks(m.content)" :key="bi" class="rich__block">
@@ -470,9 +538,6 @@ onMounted(scroll_to_bottom_initial)
 /* ------------------------------ 消息 ------------------------------ */
 .msg {
   min-width: 0;
-}
-.msg.is-past {
-  opacity: 0.74;
 }
 
 /* 用户：右对齐 + 24px 圆角气泡 */
@@ -655,23 +720,61 @@ onMounted(scroll_to_bottom_initial)
   overflow-wrap: anywhere;
 }
 
-/* 轮次分隔 */
-.round-divider {
+/* 任务边界卡片（P4.5）：一行说清「第几轮 · 任务标题 · 状态 · 开始时间」 */
+.task-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-.round-divider::before,
-.round-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border, rgba(255, 255, 255, 0.1));
-}
-.round-divider__text {
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-lg, 12px);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
   font-size: 12px;
   color: var(--text-3, #9b9b9b);
+}
+/* 当前轮：描边提亮，明确「正在聊的是这一轮」 */
+.task-card.is-current {
+  border-color: color-mix(in srgb, var(--accent, #4f7cff) 42%, transparent);
+  background: var(--accent-tint, rgba(79, 124, 255, 0.1));
+}
+.task-card.is-unknown {
+  border-style: dashed;
+}
+.task-card__round {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-2, #b4b4b4);
+}
+.task-card__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
+  color: var(--text, #ececec);
+}
+.task-card__status {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  font-size: 11px;
+  font-weight: 600;
+}
+.task-card__time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3, #9b9b9b);
+}
+.task-card__link {
+  flex: none;
+  white-space: nowrap;
+  color: var(--accent, #4f7cff);
+  text-decoration: none;
+}
+.task-card__link:hover {
+  text-decoration: underline;
 }
 
 /* 跳至最新 */

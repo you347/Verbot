@@ -165,6 +165,8 @@ export interface TaskListQuery extends PageQuery {
   agent_id?: number
   /** 任务状态过滤，取值：created / planning / executing / waiting_input / done / error / retrying / cancelled（无 running） */
   status?: string
+  /** 会话过滤（P4.5）；聊天页按会话拉任务卡片用，后端已支持 */
+  session_id?: string
 }
 
 /** POST /api/v1/tasks/{task_id}/confirm 请求体（plan 模式计划确认） */
@@ -253,6 +255,8 @@ export interface ConversationMetadata {
 export interface ConversationMessage {
   id: number
   task_id: number | null
+  /** 会话标识（P4.5；`GET /sessions/{id}/messages` 与 WS 事件均带） */
+  session_id?: string | null
   /** user / assistant / system / tool */
   role: string
   content: string
@@ -432,7 +436,12 @@ export function superviseTask(
 /* 对话接口                                                                   */
 /* -------------------------------------------------------------------------- */
 
-/** 获取指定 Agent 的历史对话（分页） */
+/**
+ * 获取指定 Agent 的历史对话（分页）。
+ *
+ * 契约已标记 deprecated（P4.5 起改用 `GET /api/v1/sessions/{id}/messages`，见 api/session.ts）。
+ * 仅消息中心 `Messages.vue` 的 Agent 维度视图仍在用，聊天页不得再调用。
+ */
 export function listConversations(
   agent_id: number,
   query: PageQuery = {}

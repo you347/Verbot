@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Verbot 开发栈一键启停（依赖容器 + Java 后端 + 前端，可选 Python）
 
@@ -207,8 +207,19 @@ function Stop-App {
 }
 
 function Resolve-Command {
-    param([string]$Name, [string]$Hint)
+    param([string]$Name, [string]$Hint, [string[]]$Fallbacks = @())
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if (-not $cmd) {
+        # 重装系统后 PATH 可能还没刷新，或 Node/Maven 装在非默认盘且没写进 PATH。
+        # 这时按绝对路径兜底，避免整个 start 流程因「命令找不到」直接退出。
+        foreach ($candidate in $Fallbacks) {
+            if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+                $cmd = [pscustomobject]@{ Source = $candidate }
+                Write-Host ("[信息] {0} 不在 PATH，改用 {1}" -f $Name, $candidate) -ForegroundColor DarkGray
+                break
+            }
+        }
+    }
     if (-not $cmd) {
         Write-Host ("[错误] 未找到 {0}，{1}" -f $Name, $Hint) -ForegroundColor Red
         exit 1
@@ -265,14 +276,19 @@ switch ($Action) {
         if ($env:MYSQL_PASSWORD -and $env:MYSQL_PASSWORD -ne $MysqlPassword) {
             Write-Host ("[提示] 当前 shell 的 MYSQL_PASSWORD={0} 会覆盖配置默认值，本次按 {1} 启动。" -f $env:MYSQL_PASSWORD, $MysqlPassword) -ForegroundColor Yellow
         }
-        $mvn = Resolve-Command -Name 'mvn.cmd' -Hint 'Maven 未在 PATH 中。'
+        $mvn = Resolve-Command -Name 'mvn.cmd' -Hint 'Maven 未在 PATH 中。' `
+            -Fallbacks @($env:VERBOT_MVN, 'D:\apache-maven-3.9.16\bin\mvn.cmd')
+        # 显式锁定 server.port：某些宿主会话（IDE / Agent 终端）会注入 SERVER_PORT
+        # 之类的变量，把 application.yml 的 8082 顶成随机高端口并导致启动失败。
+        # spring-boot.run.arguments 走命令行参数，优先级高于 system property / 环境变量。
         Start-App -Name 'java' -Port 8082 -WorkDir $JavaDir -Exe $mvn `
-            -Arguments @('spring-boot:run', '-q') `
+            -Arguments @('spring-boot:run', '-q', '-Dspring-boot.run.arguments=--server.port=8082') `
             -Env @{ MYSQL_PASSWORD = $MysqlPassword; MYSQL_HOST = 'localhost'; MYSQL_PORT = '3307' }
         Wait-Port -Port 8082 -TimeoutSec 120 -Name 'java' | Out-Null
 
         Write-Head '前端'
-        $npm = Resolve-Command -Name 'npm.cmd' -Hint 'Node.js 未安装。'
+        $npm = Resolve-Command -Name 'npm.cmd' -Hint 'Node.js 未安装或不在 PATH 中。' `
+            -Fallbacks @($env:VERBOT_NPM, 'D:\Nodejs\npm.cmd', 'C:\Program Files\nodejs\npm.cmd', (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\npm.cmd'))
         Start-App -Name 'web' -Port 5175 -WorkDir $FeDir -Exe $npm -Arguments @('run', 'dev')
         Wait-Port -Port 5175 -TimeoutSec 60 -Name 'web' | Out-Null
 
@@ -289,6 +305,14 @@ switch ($Action) {
                 (Join-Path $env:USERPROFILE 'anaconda3\envs\verbot\python.exe'),
                 'C:\ProgramData\miniconda3\envs\verbot\python.exe',
                 'C:\ProgramData\anaconda3\envs\verbot\python.exe'
+            ) + @(
+                # conda 可能装在任意盘符（如 E:\Anaconda），envs_dirs 首位未必是 ~\.conda\envs
+                if ($env:CONDA_EXE) { Join-Path (Split-Path -Parent (Split-Path -Parent $env:CONDA_EXE)) 'envs\verbot\python.exe' }
+                foreach ($condaDrive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+                    foreach ($condaDirName in @('Anaconda', 'Anaconda3', 'Miniconda3', 'miniconda3', 'ProgramData\Anaconda3', 'ProgramData\miniconda3')) {
+                        Join-Path $condaDrive.Root (Join-Path $condaDirName 'envs\verbot\python.exe')
+                    }
+                }
             )
             $envPy = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 

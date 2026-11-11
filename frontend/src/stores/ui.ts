@@ -34,6 +34,8 @@ export const useUiStore = defineStore('ui', () => {
   const palette_open = ref(false)
   /** 通知中心弹层 */
   const notification_open = ref(false)
+  /** 全局左侧栏抽屉（≤768px 由抽屉承载，工作台顶栏的侧栏按钮也走这里） */
+  const side_open = ref(false)
   /** 工作台输入条的预填文本（由技能页等页面写入，Dashboard 消费后清空） */
   const composer_prefill = ref('')
   const user_menu_anchor = ref<UserMenuAnchor | null>(null)
@@ -116,6 +118,19 @@ export const useUiStore = defineStore('ui', () => {
     notification_open.value = false
   }
 
+  /* ------------------------------ 左侧栏抽屉 ------------------------------ */
+  function openSide(): void {
+    side_open.value = true
+  }
+
+  function closeSide(): void {
+    side_open.value = false
+  }
+
+  function toggleSide(): void {
+    side_open.value = !side_open.value
+  }
+
   /** 弹层内联定位：触发元素在视口下半部时弹出到其上方，否则到其下方；水平对齐触发元素左缘 */
   function userMenuStyle(): Record<string, string> {
     const a = user_menu_anchor.value
@@ -161,6 +176,10 @@ export const useUiStore = defineStore('ui', () => {
     notification_open,
     toggleNotification,
     closeNotification,
+    side_open,
+    openSide,
+    closeSide,
+    toggleSide,
     composer_prefill,
     userMenuStyle
   }

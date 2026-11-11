@@ -1,0 +1,324 @@
+/**
+ * 本文件用途：会话（Session）维度的全局状态 —— 侧栏列表、聊天消息流、分页游标。
+ * 依据契约：
+ *   - contracts/openapi/java-api.yaml（session 段：/sessions、/sessions/{id}/messages）
+ *   - contracts/ws/events.md 5.3（conversation_message 带 session_id）
+ * 主要责任：
+ *   1. 维护侧栏会话列表（GET /sessions）与改名/置顶/删除后的局部同步；
+ *   2. 维护当前会话的跨 task 消息流（GET /sessions/{id}/messages，升序）+ 向上翻页游标；
+ *   3. 维护当前会话的任务卡片数据（GET /tasks?session_id=），供消息流按 task 边界渲染；
+ *   4. 消费 WS conversation_message：只有属于当前会话才追加，其它会话只标脏等侧栏刷新。
+ * 说明：`stores/task.ts` 仍管任务详情与实时步骤；聊天消息源从本 store 出，不再用 task.messages。
+ */
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import * as sessionApi from '@/api/session'
+import type {
+  SessionListItem,
+  SessionListQuery,
+  SessionMessagesData,
+  SessionStatus
+} from '@/api/session'
+import * as taskApi from '@/api/task'
+import type { ConversationMessage, TaskListItem } from '@/api/task'
+import type { ConversationMessageEventData } from '@/ws/client'
+
+/** 单页历史消息条数（与服务端默认一致：1~200） */
+const MESSAGES_PAGE_SIZE = 50
+
+/** 会话内任务卡片一次拉取上限（轮次过大时只渲染最近这些，状态点仍以列表项为准） */
+const SESSION_TASKS_PAGE_SIZE = 100
+
+/** 待写入消息流的一条（实时事件没有落库 ID，用 0 占位） */
+function to_message(
+  data: ConversationMessageEventData,
+  created_at = new Date().toISOString()
+): ConversationMessage {
+  return {
+    id: 0,
+    task_id: data.task_id,
+    session_id: data.session_id,
+    role: data.role,
+    content: data.content,
+    created_at,
+    metadata: data.metadata
+  }
+}
+
+/** 按 id 去重（id 为 0 的实时消息不参与去重，允许连续同文） */
+function dedupe(list: ConversationMessage[]): ConversationMessage[] {
+  const seen = new Set<number>()
+  const out: ConversationMessage[] = []
+  for (const item of list) {
+    if (item.id > 0) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+    }
+    out.push(item)
+  }
+  return out
+}
+
+export const useSessionStore = defineStore('session', () => {
+  /* ---------------------------------- state --------------------------------- */
+  /** 侧栏会话列表（一 Session 一行） */
+  const sessions = ref<SessionListItem[]>([])
+  /** 侧栏总条数（后端 total，用于「还有更多」判断） */
+  const sessions_total = ref(0)
+  const sessions_loading = ref(false)
+  /** 侧栏是否需要在下次进入时静默刷新（其它会话来了实时消息） */
+  const sessions_dirty = ref(false)
+
+  /** 当前打开的会话 */
+  const current_session_id = ref<string | null>(null)
+  /** 当前会话的跨 task 消息流（按时间升序） */
+  const messages = ref<ConversationMessage[]>([])
+  const messages_loading = ref(false)
+  const loading_older = ref(false)
+  /** 是否还有更早的消息 */
+  const has_more = ref(false)
+  /** 上一页最旧消息 ID（下一次 before_id） */
+  const next_before_id = ref<number | null>(null)
+
+  /** 当前会话的顶层任务（任务卡片数据源，按 created_at 升序） */
+  const tasks = ref<TaskListItem[]>([])
+  const tasks_loading = ref(false)
+
+  /* --------------------------------- getters -------------------------------- */
+  const current_session = computed<SessionListItem | null>(
+    () => sessions.value.find((s) => s.session_id === current_session_id.value) ?? null
+  )
+
+  /** task_id → 任务列表项，消息流渲染任务卡片时按 task_id 回查 */
+  const task_map = computed<Map<number, TaskListItem>>(
+    () => new Map(tasks.value.map((t) => [t.id, t]))
+  )
+
+  /** 当前会话最新一条任务（输入条锁定 / 发送禁用判断用） */
+  const latest_task = computed<TaskListItem | null>(() => {
+    const id = current_session.value?.last_task_id ?? null
+    if (id != null) {
+      const hit = task_map.value.get(id)
+      if (hit) return hit
+    }
+    return tasks.value.length ? tasks.value[tasks.value.length - 1] : null
+  })
+
+  /* --------------------------------- actions -------------------------------- */
+
+  /** 拉取会话列表；成功后清掉脏标记 */
+  async function fetchSessions(query: SessionListQuery = {}): Promise<void> {
+    sessions_loading.value = true
+    try {
+      const result = await sessionApi.listSessions({ page: 1, size: 50, ...query })
+      sessions.value = result.records
+      sessions_total.value = result.total
+      sessions_dirty.value = false
+    } finally {
+      sessions_loading.value = false
+    }
+  }
+
+  /** 侧栏静默刷新（WS 收到其它会话消息、或改名/删除后调用） */
+  async function refreshSessions(): Promise<void> {
+    await fetchSessions()
+  }
+
+  /** 用 PATCH 的返回值就地替换一行，避免整表重拉造成闪烁 */
+  function upsert_session(item: SessionListItem): void {
+    const index = sessions.value.findIndex((s) => s.session_id === item.session_id)
+    if (index >= 0) sessions.value[index] = item
+    else sessions.value.unshift(item)
+  }
+
+  /** 改名 / 置顶 / 归档 */
+  async function patchSession(
+    session_id: string,
+    payload: sessionApi.SessionPatchRequest
+  ): Promise<SessionListItem> {
+    const updated = await sessionApi.patchSession(session_id, payload)
+    upsert_session(updated)
+    return updated
+  }
+
+  /** 快捷重命名 */
+  function renameSession(session_id: string, title: string): Promise<SessionListItem> {
+    return patchSession(session_id, { title })
+  }
+
+  /** 快捷置顶切换 */
+  function togglePin(session_id: string, pinned: boolean): Promise<SessionListItem> {
+    return patchSession(session_id, { pinned })
+  }
+
+  /** 归档 / 取消归档 */
+  function archiveSession(session_id: string, status: SessionStatus): Promise<SessionListItem> {
+    return patchSession(session_id, { status })
+  }
+
+  /** 软删除会话；失败（会话内有非终态任务）时抛出，由调用方提示 */
+  async function removeSession(session_id: string): Promise<void> {
+    await sessionApi.deleteSession(session_id)
+    sessions.value = sessions.value.filter((s) => s.session_id !== session_id)
+    if (current_session_id.value === session_id) reset_current()
+  }
+
+  /**
+   * 打开会话：清空上一次的消息与任务，再并发拉首屏。
+   *
+   * 同一会话重复调用会重新拉取（用于刷新），不保留旧消息，避免状态点与消息错位。
+   */
+  async function openSession(session_id: string): Promise<void> {
+    if (current_session_id.value !== session_id) {
+      messages.value = []
+      tasks.value = []
+      has_more.value = false
+      next_before_id.value = null
+    }
+    current_session_id.value = session_id
+    await Promise.allSettled([fetchSessionMessages(session_id), fetchSessionTasks(session_id)])
+  }
+
+  /** 拉取当前会话首屏消息（覆盖式） */
+  async function fetchSessionMessages(
+    session_id: string,
+    limit = MESSAGES_PAGE_SIZE
+  ): Promise<SessionMessagesData> {
+    messages_loading.value = true
+    try {
+      const data = await sessionApi.listSessionMessages(session_id, { limit })
+      // 请求期间用户可能已切会话，丢弃过期响应
+      if (current_session_id.value !== session_id) return data
+      messages.value = dedupe(data.items)
+      has_more.value = data.has_more
+      next_before_id.value = data.next_before_id
+      return data
+    } finally {
+      messages_loading.value = false
+    }
+  }
+
+  /** 向上翻页：把更早的一页拼到消息流前面 */
+  async function loadOlderMessages(): Promise<void> {
+    const session_id = current_session_id.value
+    const before_id = next_before_id.value
+    if (!session_id || before_id == null || loading_older.value || !has_more.value) return
+    loading_older.value = true
+    try {
+      const data = await sessionApi.listSessionMessages(session_id, {
+        before_id,
+        limit: MESSAGES_PAGE_SIZE
+      })
+      if (current_session_id.value !== session_id) return
+      messages.value = dedupe([...data.items, ...messages.value])
+      has_more.value = data.has_more
+      next_before_id.value = data.next_before_id
+    } finally {
+      loading_older.value = false
+    }
+  }
+
+  /** 拉取当前会话的顶层任务（任务卡片数据源，后端按创建时间升序返回） */
+  async function fetchSessionTasks(session_id: string): Promise<void> {
+    tasks_loading.value = true
+    try {
+      const result = await taskApi.listTasks({
+        session_id,
+        page: 1,
+        size: SESSION_TASKS_PAGE_SIZE
+      })
+      if (current_session_id.value !== session_id) return
+      tasks.value = [...result.records].sort((a, b) =>
+        a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id - b.id
+      )
+    } finally {
+      tasks_loading.value = false
+    }
+  }
+
+  /** 就地更新一条任务卡片（WS task_progress / 轮询后同步状态点用） */
+  function upsert_task(item: TaskListItem): void {
+    const index = tasks.value.findIndex((t) => t.id === item.id)
+    if (index >= 0) tasks.value[index] = item
+    else tasks.value.push(item)
+  }
+
+  /**
+   * 消费 conversation_message（events.md 5.3）。
+   *
+   * 只有 `session_id` 等于当前会话才追加到消息流；其它会话仅置脏，
+   * 由侧栏在合适时机 `refreshSessions()`（避免每来一条消息就整表重拉）。
+   */
+  function applyConversation(data: ConversationMessageEventData): void {
+    if (data.session_id !== current_session_id.value) {
+      sessions_dirty.value = true
+      return
+    }
+    messages.value.push(to_message(data))
+  }
+
+  /** 普通聊天消息落库后（发消息成功后）先占位，避免等待 WS 期间输入框无回显 */
+  function append_local_message(
+    session_id: string,
+    role: string,
+    content: string,
+    task_id: number | null = null
+  ): void {
+    if (session_id !== current_session_id.value) return
+    messages.value.push({
+      id: 0,
+      task_id,
+      session_id,
+      role,
+      content,
+      created_at: new Date().toISOString()
+    })
+  }
+
+  /** 清空当前会话态（切到新建会话 / 删除后） */
+  function reset_current(): void {
+    current_session_id.value = null
+    messages.value = []
+    tasks.value = []
+    has_more.value = false
+    next_before_id.value = null
+    messages_loading.value = false
+    loading_older.value = false
+  }
+
+  return {
+    // state
+    sessions,
+    sessions_total,
+    sessions_loading,
+    sessions_dirty,
+    current_session_id,
+    messages,
+    messages_loading,
+    loading_older,
+    has_more,
+    next_before_id,
+    tasks,
+    tasks_loading,
+    // getters
+    current_session,
+    task_map,
+    latest_task,
+    // actions
+    fetchSessions,
+    refreshSessions,
+    patchSession,
+    renameSession,
+    togglePin,
+    archiveSession,
+    removeSession,
+    openSession,
+    fetchSessionMessages,
+    loadOlderMessages,
+    fetchSessionTasks,
+    upsert_task,
+    applyConversation,
+    append_local_message,
+    reset_current
+  }
+})

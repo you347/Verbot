@@ -316,14 +316,14 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
         :on-empty-action="rows.length ? reset_filters : open_create"
       >
         <el-table :data="paged" row-key="id">
-          <el-table-column label="名称" min-width="240">
+          <el-table-column label="名称" min-width="220">
             <template #default="{ row }">
               <span class="sc-name">{{ row.name }}</span>
               <span class="sc-prompt" :title="row.input_text">{{ row.input_text }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="执行 Agent" width="120">
+          <el-table-column label="执行 Agent" width="112">
             <template #default="{ row }">
               <span class="sc-agent" :title="agent_label(row.agent_id)">
                 {{ agent_label(row.agent_id) }}
@@ -346,7 +346,7 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
             </template>
           </el-table-column>
 
-          <el-table-column label="启用态" width="84">
+          <el-table-column label="启用态" width="92">
             <template #default="{ row }">
               <span class="sc-state" :class="{ 'is-on': row.enabled }">
                 <i class="sc-state__dot" aria-hidden="true" />
@@ -355,13 +355,13 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
             </template>
           </el-table-column>
 
-          <el-table-column label="运行次数" width="80" align="right">
+          <el-table-column label="运行次数" width="92" align="right">
             <template #default="{ row }">
               <span class="sc-count num">{{ row.run_count }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="200" align="right">
+          <el-table-column label="操作" width="244" align="right">
             <template #default="{ row }">
               <div class="sc-acts">
                 <button type="button" class="act" @click="run_now(row as ScheduledTaskItem)">
@@ -618,6 +618,7 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
   gap: 6px;
   font-size: 13px;
   color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
 }
 
 .sc-state__dot {
@@ -644,16 +645,18 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: 4px;
 }
 
 .act {
+  flex: none;
   height: 28px;
   padding: 0 8px;
   border-radius: var(--radius-sm, 6px);
   border: 1px solid transparent;
   background: transparent;
   font-size: 13px;
+  white-space: nowrap;
   color: var(--text-3, #9b9b9b);
   transition:
     background var(--dur-fast, 110ms) var(--ease-out, ease),
