@@ -10,13 +10,13 @@
 
     校验项（对应 G0-2 卡片【动作】第 4 步，2026-10-01 实测基线）：
       1. 库 verbot 存在
-      2. 25 张业务表，表名与 database/schema.sql 完全一致（排除 schema_migrations 登记表）
+      2. 29 张业务表，表名与 database/schema.sql 完全一致（排除 schema_migrations 登记表）
       3. 库字符集 utf8mb4 / utf8mb4_unicode_ci
       4. 外键 40 条，且 CONSTRAINT_NAME 全部以 fk_ 开头
       5. 非主键索引名全部以 idx_ / uk_ 开头
       6. 无驼峰（含大写字母）列名
       7. 旧表名 agent_states / action_logs / user_memories 均不存在
-      8. JSON 列 22 个（schema.sql 16 + migrations 新增 6）
+      8. JSON 列 24 个（schema.sql 24；P5 前 22，P5 新增 2）
       9. 视图 0 个
      10. 触发器 0 个
      11. skills 8 行，phase / is_active 与 seed.sql 一致（P1/P2 全部 is_active=1）
@@ -69,12 +69,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# ---------- 当前基线（2026-11-06 按 database/schema.sql + seed.sql 核对）----------
+# ---------- 当前基线（2026-11-12 按 database/schema.sql + seed.sql 核对）----------
 #   注：dev.ps1 会在库里额外建 schema_migrations 迁移登记表，
 #       表数量与表名清单的查询都显式排除它，避免把运维表算成业务表。
-$ExpectedTableCount = 25
+$ExpectedTableCount = 29
 $ExpectedFkCount    = 40
-$ExpectedJsonCols   = 22   # 运行态：schema.sql 16 + migrations 6（capability_contract / capability_tags / info_types / comm_permissions / task_steps.tags / tasks.plan_steps）
+$ExpectedJsonCols   = 24   # 运行态：schema.sql 24（P5 前 22 + task_mandates.scope_json / task_events.payload 2）
 $ExpectedViewCount  = 0
 $ExpectedTrigCount  = 0
 $ExpectedSkillRows  = 8
@@ -89,7 +89,8 @@ $ExpectedTables = @(
     'agent_memories', 'memory_vectors', 'system_logs',
     'workspaces', 'agent_messages', 'work_reports',
     'llm_usage', 'device_authorizations', 'uploaded_files',
-    'sessions', 'scheduled_tasks'
+    'sessions', 'scheduled_tasks',
+    'task_mandates', 'task_runs', 'task_events', 'callback_dedup'
 )
 
 # skill_code -> phase / is_active（seed.sql；2026-10-24 起 P2 高危技能已通电 is_active=1）
