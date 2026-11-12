@@ -6,6 +6,7 @@ import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
+import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
@@ -55,6 +56,22 @@ public class CallbackController {
     public ApiResponse<Void> callbackTaskStatus(@PathVariable("task_id") Long taskId,
                                                 @Valid @RequestBody CallbackTaskStatusRequest request) {
         callbackService.callbackTaskStatus(taskId, request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 回调运行心跳（写入表 {@code task_runs}，P5/V2 / T0-2a）。
+     *
+     * <p>{@code PUT /api/v1/callback/tasks/{task_id}/runs/{run_id}/heartbeat}；
+     * 请求体可空（可选 {@code heartbeat_at} / {@code host}）。只更新心跳，
+     * 不改 {@code tasks.status}；run 不存在返回 404。</p>
+     */
+    @PutMapping("/tasks/{task_id}/runs/{run_id}/heartbeat")
+    public ApiResponse<Void> callbackTaskRunHeartbeat(
+            @PathVariable("task_id") Long taskId,
+            @PathVariable("run_id") String runId,
+            @RequestBody(required = false) CallbackRunHeartbeatRequest request) {
+        callbackService.heartbeatRun(taskId, runId, request);
         return ApiResponse.ok();
     }
 

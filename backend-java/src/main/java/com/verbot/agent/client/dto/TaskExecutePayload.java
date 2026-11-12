@@ -29,6 +29,9 @@ public class TaskExecutePayload {
     /** token 预算（null = 不限制）。Python 每轮累计，达 80% 提示、达 100% 停止。 */
     private Integer tokenBudget;
 
+    /** 运行 ID（P5/V2）：对应 {@code task_runs.run_id}，Python 回调/心跳必须原样带回。 */
+    private String runId;
+
     public Long getTaskId() {
         return taskId;
     }
@@ -99,5 +102,13 @@ public class TaskExecutePayload {
 
     public void setTokenBudget(Integer tokenBudget) {
         this.tokenBudget = tokenBudget;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
     }
 }

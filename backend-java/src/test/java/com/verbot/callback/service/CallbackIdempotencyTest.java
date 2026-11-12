@@ -109,6 +109,10 @@ class CallbackIdempotencyTest {
     @Mock
     private CallbackDedupStore dedupStore;
 
+    /** 运行态真源（P5/V2）：本测试不覆盖 run 逻辑，仅满足构造器注入。 */
+    @Mock
+    private com.verbot.task.service.TaskRunService taskRunService;
+
     /** 供 Store 单测使用：真实 mapper 的 mock。 */
     @Mock
     private CallbackDedupMapper callbackDedupMapper;
