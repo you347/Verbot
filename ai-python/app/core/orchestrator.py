@@ -865,17 +865,36 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     )
 
     # 发 notification（task_done）
-    await _emit_notification(
+    # P5/V4：先写本地 effect 队列再发送（M-4 Outbox）；notify 启动不补发。
+    # done/error/waiting_input 属关键通知，quiet=0（计入健康面板）。
+    await _emit_persistent_notify(
         state,
-        notification_type="task_done",
-        title="任务完成",
-        content=final_output[:200] or "任务已执行完成",
-        priority="normal",
+        key_suffix="task_done",
+        event=build_notification(
+            notification_type="task_done",
+            agent_id=agent_config.id,
+            agent_name=agent_config.name,
+            title="任务完成",
+            content=final_output[:200] or "任务已执行完成",
+            priority="normal",
+        ),
+        quiet=False,
     )
 
     # 发 tts_request（让前端播报 LLM 回复；场景 done）
     if final_output:
-        await _emit_tts_request(state, text=final_output, scene="done")
+        # TTS 属非关键播报：quiet=1，失败不进入健康面板（仍先入队再发）。
+        await _emit_persistent_notify(
+            state,
+            key_suffix="tts_done",
+            event=build_tts_request(
+                agent_id=agent_config.id,
+                text=final_output,
+                session_id=state.get("session_id") or "",
+                scene="done",
+            ),
+            quiet=True,
+        )
 
     # 置 Agent 状态为 done
     await set_agent_status(
@@ -1618,6 +1637,8 @@ async def submit_user_input(
         "content": content,
         "input_type": str(input_type),
     }
+    # P5/V4：resume **不落** effect 队列（无幂等判定，重放会重复续跑；
+    # 推迟到 V7 或后续新增 Java 状态查询后实现）。正常续跑仍走下方直连逻辑。
     ctx.waiting_confirmation = False
     handle = asyncio.create_task(_resume_task_graph(ctx, decision=decision))
     _task_handles[task_id] = handle
@@ -1917,6 +1938,93 @@ async def _emit_tts_request_for(
         scene=scene,
     )
     await get_connection_manager().send_to_user(user_id, event)
+
+
+# ---------------------------------------------------------------------------
+# P5/V4 本地 Effect 队列：notify / resume 适配
+# ---------------------------------------------------------------------------
+
+
+async def _send_ws_event(user_id: int, event: dict[str, Any]) -> None:
+    """发送一条已构造好的 WS 事件（Effect handler 与运行期共用）。"""
+    from app.routers.ws import get_connection_manager
+
+    await get_connection_manager().send_to_user(user_id, event)
+
+
+async def _emit_persistent_notify(
+    state: TaskGraphState,
+    *,
+    key_suffix: str,
+    event: dict[str, Any],
+    quiet: bool,
+) -> None:
+    """把 WS 通知/TTS 先写 effect 队列，再立即尝试进程内发送（P5/V4，M-4）。
+
+    - 队列未初始化：保持旧行为，直接发送；
+    - 入队失败：只 WARN，不阻断通知；
+    - 发送失败：队列行保留（重启时 notify 一律 ``dropped``，不补发过期播报）。
+    """
+    task_id = int(state["task_id"])
+    user_id = int(state["user_id"])
+    key = f"{task_id}:{key_suffix}"
+
+    from app.core.effects import get_effect_queue_if_ready
+
+    queue = get_effect_queue_if_ready()
+    generation: Optional[int] = None
+    if queue is not None:
+        try:
+            _, generation = await queue.enqueue(
+                "notify",
+                key,
+                {"user_id": user_id, "event": event},
+                quiet=quiet,
+            )
+        except Exception:  # noqa: BLE001 - 入队失败不阻断通知
+            logger.warning(
+                "notify effect 入队失败（继续直发）：task_id=%s key=%s",
+                task_id, key, exc_info=True,
+            )
+            queue, generation = None, None
+
+    try:
+        await _send_ws_event(user_id, event)
+    except Exception:  # noqa: BLE001 - 发送失败保留 effect 行供排查
+        logger.warning("WS 通知发送失败：task_id=%s key=%s", task_id, key, exc_info=True)
+        if queue is not None and generation is not None:
+            try:
+                await queue.fail("notify", key, generation, error="ws_send_failed")
+            except Exception:  # noqa: BLE001
+                logger.debug("记录 notify 失败时出错：key=%s", key, exc_info=True)
+        return
+
+    if queue is not None and generation is not None:
+        try:
+            await queue.complete("notify", key, generation)
+        except Exception:  # noqa: BLE001 - 完成标记失败不影响已发送事实
+            logger.debug("notify effect 完成标记失败：key=%s", key, exc_info=True)
+
+
+async def handle_notify_effect(payload: dict[str, Any]) -> None:
+    """Effect 队列 ``notify`` handler（仅当显式 ``replay_notify=True`` 时会被调用）。"""
+    await _send_ws_event(int(payload["user_id"]), payload["event"])
+
+
+def build_effect_handlers() -> dict[str, Callable[[dict[str, Any]], Awaitable[None]]]:
+    """构造 Effect 队列启动重放所需的 handler 表（main.py 启动钩子使用）。
+
+    **不注册 ``resume``**：Python 目前没有可靠的幂等判定（无法在不新增 Java 状态
+    查询的前提下知道任务是否已 resume），重放会导致重复续跑。resume 重放推迟到
+    V7（或后续新增 Java 状态查询后）实现；``EffectQueue`` 对 ``resume`` kind 的
+    通用存取能力保留，但 V4 不注册 producer/handler，因此不会产生该 kind 的行。
+    """
+    from app.services.java_callback import build_callback_effect_handler
+
+    return {
+        "callback": build_callback_effect_handler(),
+        "notify": handle_notify_effect,
+    }
 
 
 def _estimate_total_steps(command_mode: CommandMode) -> int:

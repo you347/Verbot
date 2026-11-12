@@ -48,7 +48,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Awaitable, Callable, Literal, Optional
 
 from app.core.config import settings
 from app.schemas.callback import (
@@ -106,6 +106,20 @@ class JavaCallbackClient:
         self._retry_base_delay = max(0.0, float(retry_base_delay))
         self._retry_factor = max(1.0, float(retry_factor))
         self._client: Any = None  # httpx.AsyncClient，惰性创建
+        #: P5/V4：外部注入的本地 Effect 队列；未注入时保持旧行为（测试/旧环境不写盘）。
+        self._effect_queue: Any = None
+
+    def attach_effect_queue(self, queue: Any) -> None:
+        """注入本地 Effect 队列（应用启动时调用；不注入则不落库）。"""
+        self._effect_queue = queue
+
+    def _resolve_effect_queue(self) -> Any:
+        """取注入的队列；否则取**已初始化**的进程单例（未初始化返回 None）。"""
+        if self._effect_queue is not None:
+            return self._effect_queue
+        from app.core.effects import get_effect_queue_if_ready
+
+        return get_effect_queue_if_ready()
 
     # ---------------- 连接管理 ----------------
 
@@ -172,13 +186,61 @@ class JavaCallbackClient:
         死信（T22）：重试耗尽后，把该次回调写入 ``<output>/deadletter/callback-YYYY-MM-DD.jsonl``
         （best-effort，写失败只记日志、不影响抛错）。
 
+        P5/V4（F4）：首发 HTTP **之前**先把 ``(method, path, body)`` 写入本地 Effect
+        队列（key = 同一个 ``request_id``）；成功后 ``complete``，最终失败 ``mark_dead``。
+        队列未注入/未初始化时保持旧行为。队列自身不做二次退避（1/3/9 已在本方法内完成）。
+
         Raises:
             ApiError: 重试耗尽或不可重试的失败；``http_status=502``，message 不泄露细节。
+        """
+        return await self._request_impl(
+            method,
+            path,
+            json_body=json_body,
+            op=op,
+            task_id=task_id,
+            record_effect=True,
+        )
+
+    async def _request_impl(
+        self,
+        method: HttpMethod,
+        path: str,
+        *,
+        json_body: Optional[dict[str, Any]] = None,
+        op: str = "callback",
+        task_id: Optional[int] = None,
+        record_effect: bool = True,
+    ) -> dict[str, Any]:
+        """``_request`` 的实现体；``record_effect=False`` 供 Effect 重放复用。
+
+        重放时 ``json_body`` 里已带原始 ``request_id``（``_with_request_id`` 不覆盖），
+        因此 Java 侧仍按同一幂等键去重；且不会再次 ``enqueue``（避免重放放大队列）。
         """
         client = self._ensure_client()
         # 幂等键：同一次逻辑回调的重试必须复用同一个值，故在循环外生成一次。
         request_id = str(uuid.uuid4())
         body = _with_request_id(json_body, request_id)
+
+        # P5/V4：先入队再发（Outbox）。失败只 WARN，不阻断回调主链路。
+        queue = self._resolve_effect_queue() if record_effect else None
+        effect_key = request_id
+        effect_generation: Optional[int] = None
+        if queue is not None:
+            try:
+                _, effect_generation = await queue.enqueue(
+                    "callback",
+                    effect_key,
+                    {"method": method, "path": path, "body": body},
+                    quiet=False,
+                )
+            except Exception as exc:  # noqa: BLE001 - 队列不可用不拖垮回调
+                logger.warning(
+                    "Effect 回调入队失败（继续直发，不做持久化重放）："
+                    "op=%s task_id=%s error=%s",
+                    op, task_id, type(exc).__name__,
+                )
+                queue, effect_generation = None, None
 
         last_status: Optional[int] = None
         last_exc: Optional[BaseException] = None
@@ -192,14 +254,19 @@ class JavaCallbackClient:
                 last_status = response.status_code
                 if response.status_code < 400:
                     try:
-                        return response.json()
+                        result = response.json()
                     except ValueError:
                         # Java 侧返回了非 JSON，按统一响应体降级处理
-                        return {"code": ErrorCode.SUCCESS, "message": "成功", "data": None}
+                        result = {"code": ErrorCode.SUCCESS, "message": "成功", "data": None}
+                    await self._complete_effect(queue, effect_key, effect_generation)
+                    return result
                 if response.status_code not in RETRIABLE_STATUS:
                     logger.error(
                         "回调 Java 失败（不可重试）：op=%s task_id=%s %s %s → HTTP %s",
                         op, task_id, method, path, response.status_code,
+                    )
+                    await self._mark_dead_effect(
+                        queue, effect_key, effect_generation, f"HTTP {response.status_code}"
                     )
                     raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
 
@@ -224,7 +291,36 @@ class JavaCallbackClient:
             attempts=self._max_attempts, last_status=last_status,
             error=type(last_exc).__name__ if last_exc else None, body=body,
         )
+        await self._mark_dead_effect(
+            queue,
+            effect_key,
+            effect_generation,
+            f"attempts={self._max_attempts} http_status={last_status} "
+            f"error={type(last_exc).__name__ if last_exc else None}",
+        )
         raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from last_exc
+
+    @staticmethod
+    async def _complete_effect(queue: Any, key: str, generation: Optional[int]) -> None:
+        """成功回调后标记 effect 完成（best-effort，不改变回调结果）。"""
+        if queue is None or generation is None:
+            return
+        try:
+            await queue.complete("callback", key, generation)
+        except Exception:  # noqa: BLE001 - 队列异常不得影响回调结果
+            logger.warning("Effect 完成标记失败：key=%s", key, exc_info=True)
+
+    @staticmethod
+    async def _mark_dead_effect(
+        queue: Any, key: str, generation: Optional[int], error: str
+    ) -> None:
+        """最终失败后标记 effect 为 dead（best-effort）。"""
+        if queue is None or generation is None:
+            return
+        try:
+            await queue.mark_dead("callback", key, generation, error)
+        except Exception:  # noqa: BLE001 - 队列异常不得影响回调结果
+            logger.warning("Effect 死信标记失败：key=%s", key, exc_info=True)
 
     # ---------------- 契约已定义请求体的回调 ----------------
 
@@ -530,9 +626,36 @@ async def close_java_callback_client() -> None:
         _client = None
 
 
+def build_callback_effect_handler(
+    client: Optional[JavaCallbackClient] = None,
+) -> Callable[[dict[str, Any]], Awaitable[None]]:
+    """构造 Effect 队列的 ``callback`` 重放 handler（P5/V4）。
+
+    重放走 ``_request_impl(record_effect=False)``：复用入队时已写入的 ``request_id``
+    与原始 ``(method, path, body)``，仍执行同一 1/3/9 循环与死信，但**不会再次入队**。
+    """
+    async def _handle(payload: dict[str, Any]) -> None:
+        target = client or get_java_callback_client()
+        method = payload["method"]
+        path = str(payload["path"])
+        body = payload.get("body")
+        if body is not None and not isinstance(body, dict):
+            raise TypeError("callback effect payload.body 必须是 dict 或 null")
+        await target._request_impl(
+            method,  # type: ignore[arg-type] - 入队时已限定为 HttpMethod
+            path,
+            json_body=body,
+            op="callback_replay",
+            record_effect=False,
+        )
+
+    return _handle
+
+
 __all__ = [
     "CALLBACK_PREFIX",
     "JavaCallbackClient",
+    "build_callback_effect_handler",
     "close_java_callback_client",
     "get_java_callback_client",
 ]
