@@ -81,8 +81,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         "边界：Java=%s（内部回调经 X-Internal-Key）；WS 端点=/ws/agent_status（token + Origin 校验）",
         settings.java_api_base_url,
     )
+    # P5/V4：初始化本地 Effect 队列并重放未完成 callback（notify 不补发；
+    # resume 因缺幂等判定不在 V4 重放，见 effects.py docstring 第 4 条）。
+    try:
+        await _start_effect_queue()
+    except Exception:  # noqa: BLE001 - 队列不可用时退化为进程内重试，不阻断服务启动
+        logger.warning("Effect 队列初始化失败（回调退化为进程内重试）", exc_info=True)
     yield
     await _shutdown_resources()
+
+
+async def _start_effect_queue() -> None:
+    """初始化 Effect 队列、注入回调客户端并执行一次启动重放（P5/V4）。
+
+    ``replay_notify=False``：WS 离线不补发（M-4）；pending 的 notify 直接 ``dropped``。
+    V4 只重放 ``callback``（``resume`` 无幂等判定，推迟到 V7）。
+    """
+    from app.core.effects import get_effect_queue
+    from app.core.orchestrator import build_effect_handlers
+    from app.services.java_callback import get_java_callback_client
+
+    queue = get_effect_queue()
+    await queue.ensure_ready()
+    get_java_callback_client().attach_effect_queue(queue)
+    replayed = await queue.drain(build_effect_handlers(), replay_notify=False)
+    if replayed:
+        logger.info("Effect 队列启动重放完成：处理 %d 条", replayed)
 
 
 async def _shutdown_resources() -> None:
@@ -104,6 +128,12 @@ async def _shutdown_resources() -> None:
         await close_java_callback_client()
     except Exception:  # noqa: BLE001
         logger.warning("关闭回调客户端时出现异常", exc_info=True)
+    try:
+        from app.core.effects import close_effect_queue
+
+        await close_effect_queue()
+    except Exception:  # noqa: BLE001
+        logger.warning("关闭 Effect 队列时出现异常", exc_info=True)
     try:
         memory.dispose_engine()
     except Exception:  # noqa: BLE001
@@ -154,7 +184,15 @@ def _register_health_endpoint(application: FastAPI) -> None:
 
     @application.get("/health", response_model=InternalResponse, tags=["system"], summary="健康检查")
     async def health() -> InternalResponse:
-        """返回服务状态与关键端点信息。"""
+        """返回服务状态与关键端点信息（含本地 Effect 队列未完成条数）。"""
+        effects_pending: int | None
+        try:
+            from app.core.effects import get_effect_queue
+
+            effects_pending = await get_effect_queue().pending_count()
+        except Exception:  # noqa: BLE001 - 探活不得因队列故障整体失败
+            logger.warning("读取 effects_pending 失败", exc_info=True)
+            effects_pending = None
         return InternalResponse(
             data={
                 "service": "verbot-ai-python",
@@ -163,6 +201,8 @@ def _register_health_endpoint(application: FastAPI) -> None:
                 "phase": PROJECT_PHASE,
                 "websocket_endpoint": "/ws/agent_status",
                 "internal_api_prefix": "/api/v1",
+                # P5/V4：未完成 effect 数（pending/running/later，默认排除 quiet）
+                "effects_pending": effects_pending,
             }
         )
 

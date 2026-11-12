@@ -25,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, computed_field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, computed_field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ai-python/ 目录的绝对路径。.env 与相对路径类配置都以它为基准，
@@ -183,6 +183,14 @@ class Settings(BaseSettings):
     # 端口由 G0-7 实测后写入 .env；注意 6380/8002（Redis Stack）、3307（本机 MySQL 容器映射）、
     # 8000/8082/5175（本项目服务）均已被占用，不得与之冲突；8080 为其他项目 gateway，也不得占用。
     asr_local_base_url: str = ""
+
+    # ---------- 本地 Effect 队列（P5/V4，T0-4 豁免项） ----------
+    # 运行时状态库，只存 callback/notify/resume 三类业务 JSON；
+    # **禁止**写入 API Key、agent_config 或任何密钥。默认落在已 gitignore 的 data/ 下。
+    effects_db_path: str = Field(
+        default="data/effects.sqlite",
+        validation_alias=AliasChoices("VERBOT_EFFECTS_DB", "EFFECTS_DB_PATH"),
+    )
 
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
