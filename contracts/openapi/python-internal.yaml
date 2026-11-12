@@ -292,6 +292,51 @@ paths:
                             description: 状态描述
 
   # ---------------------------------------------------------------------------
+  # 新增（V3-P 契约补充，只增不改）：Mandate 撤销通知内部端点
+  #   Java 在撤销事务提交后推送 Python；Python 置撤销标记并在安全点收尾。
+  #   语义对齐 T0-3b：本端点不是 stop_task，不做硬停。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/mandate/revoked:
+    post:
+      operationId: notifyTaskMandateRevoked
+      tags:
+        - internal
+      summary: 通知 Python 任务 Mandate 已撤销
+      description: |
+        Java 在任务 Mandate 撤销事务提交后调用本端点（V3-P 裁决：Java revoke 推送 Python +
+        Python 安全点重校验）。
+        Python 收到后置撤销标记，在步骤边界 / 高风险工具调用前完成收尾，不再继续推进任务。
+        任务未运行时为幂等 no-op，同样返回 200。
+        注意：本端点不是 stop_task，不做硬停（T0-3b）；run 的实际终止由 Python 在安全点自行收尾。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  nullable: true
+                  maxLength: 200
+                  description: 撤销原因（可选）
+      responses:
+        '200':
+          description: 通知已接收（任务未运行也返回 200）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+
+  # ---------------------------------------------------------------------------
   # 新增（M1-H 阻塞 A 修复，只增不改）：多 Agent 编排与通信中心内部端点
   #   这两条端点为 M1-E / M1-D 闭环经真实 HTTP 触发的最小暴露面；
   #   仅允许 Java 携带 X-Internal-Key 调用（全局 security），不对外暴露。
