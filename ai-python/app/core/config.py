@@ -86,7 +86,14 @@ class Settings(BaseSettings):
     service_host: str = "127.0.0.1"
     service_port: int = 8000
     java_api_base_url: str = "http://127.0.0.1:8082"
-    internal_key: SecretStr = SecretStr("")
+    # 环境变量别名：VERBOT_INTERNAL_KEY（Java 侧统一命名）优先，
+    # INTERNAL_KEY（旧部署/.env）兼容；字段名本身保留以兼容按关键字构造。
+    internal_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices(
+            "VERBOT_INTERNAL_KEY", "INTERNAL_KEY", "internal_key"
+        ),
+    )
     # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；留空时 ws.py 退化为只校验
     # 结构与有效期，仅供开发/测试期；生产部署必须配置后启用真实签名校验）
     jwt_secret: SecretStr = SecretStr("")
