@@ -54,13 +54,20 @@ public class TaskRunService {
 
     private static final String EVENT_RUN_ENDED = "run_ended";
 
+    private static final String EVENT_QUEUED = "queued";
+
     private final TaskRunMapper taskRunMapper;
 
     private final JdbcTemplate jdbcTemplate;
 
-    public TaskRunService(TaskRunMapper taskRunMapper, JdbcTemplate jdbcTemplate) {
+    /** 派发并发槽（P5/V5）：run 进入终态时归还。 */
+    private final TaskDispatchLimiter taskDispatchLimiter;
+
+    public TaskRunService(TaskRunMapper taskRunMapper, JdbcTemplate jdbcTemplate,
+                          TaskDispatchLimiter taskDispatchLimiter) {
         this.taskRunMapper = taskRunMapper;
         this.jdbcTemplate = jdbcTemplate;
+        this.taskDispatchLimiter = taskDispatchLimiter;
     }
 
     /**
@@ -157,7 +164,23 @@ public class TaskRunService {
         if (rows > 0) {
             writeEvent(run.getTaskId(), runId, EVENT_RUN_ENDED,
                     "{\"ended_reason\":\"" + endedReason + "\"}", "python");
+            // P5/V5：run 真正进入终态才归还并发槽（幂等，未知 taskId 为 no-op）
+            taskDispatchLimiter.release(run.getTaskId());
         }
+    }
+
+    /**
+     * 记录一次「无槽排队」（P5/V5）。
+     *
+     * <p>{@code task_events(queued)} 是排队的唯一真源：定时扫描器据此找补位对象，
+     * payload 区分新任务（{@code {"reason":"no_slot"}}）与重试排队（{@code {"retry":true}}）。</p>
+     */
+    @Transactional
+    public void recordQueued(Long taskId, String payload) {
+        if (taskId == null) {
+            return;
+        }
+        writeEvent(taskId, null, EVENT_QUEUED, payload, "system");
     }
 
     /** 记录 run 的最近一次状态报告（{@code report_*}），并写 {@code task_events(reported)}。 */
@@ -295,6 +318,8 @@ public class TaskRunService {
                 writeEvent(taskId, runId, EVENT_RUN_ENDED,
                         "{\"ended_reason\":\"" + ENDED_REASON_RESTARTED
                                 + "\",\"from_state\":\"" + fromState + "\"}", "system");
+                // P5/V5：每条被收口的 run 都要归还并发槽（幂等）
+                taskDispatchLimiter.release(taskId);
                 log.warn("失联 run 已收口：task_id={} run_id={} from_state={} 阈值={}s",
                         taskId, runId, fromState, seconds);
                 swept++;

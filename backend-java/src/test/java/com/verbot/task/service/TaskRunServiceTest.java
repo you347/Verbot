@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -67,6 +68,10 @@ class TaskRunServiceTest {
 
     @Mock
     private JdbcTemplate jdbcTemplate;
+
+    /** 并发槽（P5/V5）：run 终态必须释放。 */
+    @Mock
+    private TaskDispatchLimiter taskDispatchLimiter;
 
     @InjectMocks
     private TaskRunService service;
@@ -162,6 +167,19 @@ class TaskRunServiceTest {
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("INSERT INTO task_events")),
                 eq(42L), eq("r-2"), eq("run_ended"), anyString(), eq("python"));
+        verify(taskDispatchLimiter).release(42L);
+    }
+
+    @Test
+    @DisplayName("markEnded：run 已是终态（rows=0）→ 不重复释放并发槽")
+    void markEnded_alreadyEnded_doesNotReleaseTwice() {
+        when(taskRunMapper.selectOne(any())).thenReturn(run("r-2", 42L, "ended"));
+        when(jdbcTemplate.update(anyString(), eq("error"), eq("error"), eq("boom"), eq("r-2")))
+                .thenReturn(0);
+
+        service.markEnded("r-2", "error", "error", "boom");
+
+        verify(taskDispatchLimiter, never()).release(anyLong());
     }
 
     @Test
@@ -232,6 +250,7 @@ class TaskRunServiceTest {
                 argThat(sql -> sql.contains("INSERT INTO task_events")),
                 eq(42L), eq("r-4"), eq("run_ended"),
                 eq("{\"ended_reason\":\"restarted\",\"from_state\":\"running\"}"), eq("system"));
+        verify(taskDispatchLimiter).release(42L);
     }
 
     @Test
@@ -254,6 +273,7 @@ class TaskRunServiceTest {
                 argThat(sql -> sql.contains("INSERT INTO task_events")),
                 eq(42L), eq("r-5"), eq("run_ended"),
                 eq("{\"ended_reason\":\"restarted\",\"from_state\":\"pending\"}"), eq("system"));
+        verify(taskDispatchLimiter).release(42L);
     }
 
     // ---------------------- 真实 MySQL 集成测 ----------------------
@@ -288,7 +308,7 @@ class TaskRunServiceTest {
             TaskRunMapper mapper = new SqlSessionTemplate(factory).getMapper(TaskRunMapper.class);
 
             realJdbc = jdbc;
-            realService = new TaskRunService(mapper, jdbc);
+            realService = new TaskRunService(mapper, jdbc, new TaskDispatchLimiter(jdbc, 12, 3));
             dbAvailable = true;
         } catch (Exception e) {
             dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();
