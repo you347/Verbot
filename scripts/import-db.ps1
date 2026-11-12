@@ -13,8 +13,8 @@
       3. 依次 source schema.sql 与 seed.sql（保持 utf8mb4）；
       4. 跑一组校验查询并打印结论（表数 / 外键 / JSON 列 / skills 种子）。
 
-    校验基线（2026-11-06 按 database/schema.sql + seed.sql 核对）：
-      业务表 = 25（另有 dev.ps1 建的 schema_migrations）、外键 = 40、JSON 列 = 16、skills = 8（全部 is_active=1）
+    校验基线（2026-11-12 按 database/schema.sql + seed.sql 核对）：
+      业务表 = 29（另有 dev.ps1 建的 schema_migrations）、外键 = 40、JSON 列 = 24、skills = 8（全部 is_active=1）
 
 .PARAMETER User
     MySQL 用户名，默认 root。
@@ -223,7 +223,7 @@ $report = Invoke-Mysql -Mysql $mysql -Sql $verifySql
 $report | ForEach-Object { Write-Host "  $_" }
 
 Write-Host ''
-Write-Host '基线参考（schema.sql / seed.sql）：业务表 25 / 外键 40 / JSON 列 16 / skills 8（P1/P2 全启用）' -ForegroundColor DarkGray
+Write-Host '基线参考（schema.sql / seed.sql）：业务表 29 / 外键 40 / JSON 列 24 / skills 8（P1/P2 全启用）' -ForegroundColor DarkGray
 Write-Host '若表数与外键数与基线不符，请把上面的输出贴回给规划方核对。' -ForegroundColor DarkGray
 
 Write-Head '完成'
