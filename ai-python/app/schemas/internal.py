@@ -136,6 +136,31 @@ class AgentConfig(BaseModel):
     )
 
 
+class TaskMandate(BaseModel):
+    """任务授权对象 —— python-internal.yaml#TaskExecuteRequest.mandate（P5/V3-P）。
+
+    Java 派发时下发 ``task_mandates`` 对应的授权；Python 执行前校验，
+    运行中作为安全点重校验的判定依据（T0-3b：通知 + 重校验，不硬停）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    mandate_id: int = Field(description="任务授权 ID（task_mandates.id）")
+    scope: dict[str, Any] = Field(description="授权范围（对齐 task_mandates.scope_json）")
+    policy_version: str = Field(description="签发时的策略版本")
+
+
+class MandateRevokedRequest(BaseModel):
+    """Mandate 撤销通知 —— python-internal.yaml#/tasks/{task_id}/mandate/revoked。
+
+    Java 在撤销事务提交后推送；``reason`` 可空。任务未运行时为幂等 no-op。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    reason: Optional[str] = Field(default=None, description="撤销原因（可选）")
+
+
 class TaskExecuteRequest(BaseModel):
     """Java 下发任务到 Python 执行 —— python-internal.yaml#TaskExecuteRequest（文档 12.1）。
 
@@ -147,6 +172,8 @@ class TaskExecuteRequest(BaseModel):
 
     P4.5 S3（2026-11-03）：契约已冻结 ``session_id`` 必填（``maxLength: 64``），
     本模型同步为必填；Python 用它作主图 ``thread_id`` 与私有短期记忆分桶键。
+
+    P5/V3-P：``mandate`` 由 Java 派发时下发，``submit_task`` 在执行前校验（缺失/非法 → 403）。
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -166,6 +193,8 @@ class TaskExecuteRequest(BaseModel):
     workspace_path: str = Field(description="工作区路径")
     #: token 预算（None = 不限制）。Java 侧 tasks.token_budget 下发；达 80% 提示，达 100% 停止。
     token_budget: Optional[int] = Field(default=None, description="任务 token 预算")
+    #: 任务授权（P5/V3-P）：执行前校验未撤销且 workspace_path 一致；缺失/非法即拒绝执行。
+    mandate: Optional[TaskMandate] = Field(default=None, description="任务授权对象")
 
 
 class TaskPermissionRequest(BaseModel):
@@ -291,9 +320,11 @@ __all__ = [
     "MEMORY_REINDEX_MAX_ITEMS",
     "MemoryReindexItem",
     "MemoryReindexRequest",
+    "MandateRevokedRequest",
     "SkillRef",
     "SubtaskDescriptor",
     "SupervisorTaskRequest",
     "TaskExecuteRequest",
     "TaskInputRequest",
+    "TaskMandate",
 ]

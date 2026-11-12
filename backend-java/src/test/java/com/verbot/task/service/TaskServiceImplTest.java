@@ -64,6 +64,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -583,6 +584,50 @@ class TaskServiceImplTest {
         assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
         verify(taskMapper, never()).update(any(), any());
         verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    // ------------------------------------------------------------------
+    // V3-P：撤销后 best-effort 通知 Python（T0-3b：通知 + 安全点重校验，不硬停）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("撤销授权：事务提交后通知 Python")
+    void revokeMandate_notifiesPython() {
+        LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMandateService.revoke(1L, 50L, "安全策略")).thenReturn(revokedAt);
+
+        TaskService.MandateRevokeResult result = service.revokeMandate(1L, 50L, "安全策略");
+
+        assertEquals(50L, result.taskId());
+        assertEquals(revokedAt, result.revokedAt());
+        verify(pythonInternalClient).notifyMandateRevoked(50L, "安全策略");
+    }
+
+    @Test
+    @DisplayName("撤销授权：Python 通知失败只 WARN，撤销仍成功返回")
+    void revokeMandate_notifyFailureDoesNotFailRevoke() {
+        LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMandateService.revoke(1L, 50L, null)).thenReturn(revokedAt);
+        doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "Python 不可达"))
+                .when(pythonInternalClient).notifyMandateRevoked(50L, null);
+
+        TaskService.MandateRevokeResult result = service.revokeMandate(1L, 50L, null);
+
+        assertEquals(50L, result.taskId());
+        assertEquals(revokedAt, result.revokedAt());
+        verify(taskMandateService).revoke(1L, 50L, null);
+    }
+
+    @Test
+    @DisplayName("撤销授权：幂等重撤（已撤销）仍发通知")
+    void revokeMandate_idempotentStillNotifies() {
+        LocalDateTime firstRevokedAt = LocalDateTime.now().minusMinutes(5);
+        when(taskMandateService.revoke(1L, 50L, null)).thenReturn(firstRevokedAt);
+
+        service.revokeMandate(1L, 50L, null);
+        service.revokeMandate(1L, 50L, null);
+
+        verify(pythonInternalClient, times(2)).notifyMandateRevoked(50L, null);
     }
 
     @Test

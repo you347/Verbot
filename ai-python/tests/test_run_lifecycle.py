@@ -32,7 +32,7 @@ if str(AI_PYTHON_DIR) not in sys.path:
 
 from app.core import orchestrator as orch  # noqa: E402
 from app.schemas.common import ApiError, ErrorCode  # noqa: E402
-from app.schemas.internal import AgentConfig, TaskExecuteRequest  # noqa: E402
+from app.schemas.internal import AgentConfig, TaskExecuteRequest, TaskMandate  # noqa: E402
 from app.services import java_callback as jc  # noqa: E402
 
 _TASK_ID = 990101
@@ -54,6 +54,12 @@ def _payload(*, run_id: str | None = None) -> TaskExecuteRequest:
         input_text="帮我看看目录",
         command_mode="goal",
         workspace_path="ws",
+        # V3-P：执行前必须带合法 Mandate（见 tests/test_mandate_enforcement.py）
+        mandate=TaskMandate(
+            mandate_id=1,
+            scope={"workspace_path": "ws", "allowed_tools": ["file_read"]},
+            policy_version="pv-test",
+        ),
     )
 
 
