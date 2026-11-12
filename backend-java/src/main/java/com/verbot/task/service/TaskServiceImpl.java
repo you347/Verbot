@@ -549,11 +549,28 @@ public class TaskServiceImpl implements TaskService {
         return new TaskStopData(taskId, STATUS_CANCELLED, now, "已下发停止指令");
     }
 
+    /**
+     * 重新执行（失败重试 / 可恢复态重派）。
+     *
+     * <p>V6-J2：除 {@code status=error} 外，阶段为 {@code person/recovery} 的任务也允许重试。
+     * {@code person/recovery} 覆盖两种常见情形：V6 规则 6（{@code status=executing} 但已无
+     * running run）与规则 5（running run 心跳超时）。前端 Tasks 详情在 {@code person/recovery}
+     * 展示「重新执行」并复用本接口。</p>
+     *
+     * <p><b>边界</b>：{@link #ensureNoActiveRun(long)} 仍保留。规则 5 的任务可能仍有一条
+     * {@code state=pending/running} 的 run 未收口（心跳超时不等于 run 已结束），此时重试会被
+     * 拒绝，需等 V2 {@code TaskRunWatchdog}（默认 90s）把 run 收口为 {@code restarted/error}
+     * 后再点「重新执行」。规则 6 无 active run，可直接重试。</p>
+     */
     @Transactional
     TaskRetryData retry(long userId, long taskId) {
         Task task = findOwnedTask(userId, taskId);
-        if (!STATUS_ERROR.equals(task.getStatus())) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "仅失败（error）状态的任务可重试");
+        String stage = taskStageService.derive(task);
+        boolean retryable = STATUS_ERROR.equals(task.getStatus())
+                || TaskStageService.STAGE_PERSON_RECOVERY.equals(stage);
+        if (!retryable) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "仅失败（error）或可恢复（person/recovery）状态的任务可重试");
         }
         ensureNoActiveRun(taskId);
         // P5/V3：重试沿用原授权；已撤销则拒绝，且不得更新 retryCount/status
