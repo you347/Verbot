@@ -158,6 +158,8 @@ class TaskExecuteRequest(BaseModel):
         max_length=64,
         description="会话标识（P4.5）；主图 thread_id 直接使用该值",
     )
+    #: Java ``task_runs.run_id``（P5/V2）；``submit_task`` 要求非空，空值拒绝执行。
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
     agent_config: AgentConfig = Field(description="Agent 完整配置")
     input_text: str = Field(description="用户输入")
     command_mode: CommandMode = Field(description="命令模式：plan/goal")

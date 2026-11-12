@@ -323,14 +323,18 @@ class JavaCallbackClient:
         started_at: Optional[str] = None,
         completed_at: Optional[str] = None,
         budget_exceeded: Optional[bool] = None,
+        run_id: Optional[str] = None,
     ) -> dict[str, Any]:
         """回调任务状态 → tasks（文档第十五节表 24）。
 
         入参**按契约 ``CallbackTaskStatusRequest`` 字段命名**（强类型模型在方法内构造
         并校验枚举），与 ``orchestrator``（T6）的关键字调用形式一致。
+
+        P5/V2：``run_id`` 随状态回调下发，Java 据此定位 ``task_runs`` 对应 run。
         """
         payload = CallbackTaskStatusRequest(
             status=status,
+            run_id=run_id,
             result_summary=result_summary,
             error_message=error_message,
             retry_count=retry_count,
@@ -343,6 +347,30 @@ class JavaCallbackClient:
             f"{CALLBACK_PREFIX}/tasks/{task_id}/status",
             json_body=_dump(payload),
             op="task_status",
+            task_id=task_id,
+        )
+
+    async def report_run_heartbeat(
+        self,
+        task_id: int,
+        run_id: str,
+        *,
+        host: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """回调运行心跳 → ``task_runs.heartbeat_at``（P5/V2，T0-2a）。
+
+        端点：``PUT /api/v1/callback/tasks/{task_id}/runs/{run_id}/heartbeat``；
+        请求体可选 ``{heartbeat_at?, host?}``（本方法只带 ``host``，缺省省略）。
+        复用 ``_request`` 的有限次指数退避重试与死信，不另写重试逻辑。
+        """
+        body: dict[str, Any] = {}
+        if host is not None:
+            body["host"] = host
+        return await self._request(
+            "PUT",
+            f"{CALLBACK_PREFIX}/tasks/{task_id}/runs/{run_id}/heartbeat",
+            json_body=body,
+            op="run_heartbeat",
             task_id=task_id,
         )
 
