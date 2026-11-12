@@ -834,6 +834,100 @@ CREATE TABLE scheduled_tasks (
 
 
 -- ============================================================================
+-- P5 增量（T0-B）：运行时基础四表 + tasks 增列
+--     原则：只增不改、向后兼容（ADR D52 / D57）；新增列均可空或有默认值。
+--     依据：AGENT-EXECUTION-SPEC.md §4.1-4.5；
+--           迁移脚本 migrations/2026-11-12_runtime_foundation.sql。
+--     说明：本节新表不建物理外键（与规格 §4.1-4.4 的 DDL 一致，一致性由 Java 事务保证）。
+-- ============================================================================
+
+-- P5.1 task_mandates — 任务授权表
+DROP TABLE IF EXISTS task_mandates;
+CREATE TABLE task_mandates (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '授权ID，主键',
+  task_id         BIGINT UNSIGNED NOT NULL COMMENT '任务ID，外键→tasks.id，一任务一授权',
+  user_id         BIGINT UNSIGNED NOT NULL COMMENT '发起人用户ID',
+  agent_id        BIGINT UNSIGNED NOT NULL COMMENT '执行 Agent ID',
+  strength        VARCHAR(16)     NOT NULL DEFAULT 'explicit' COMMENT '强度：explicit（用户直接发起）/inferred（定时或 Agent 转派）',
+  origin          VARCHAR(32)     NOT NULL COMMENT '来源：user/voice/schedule/agent_message/retry',
+  origin_ref      VARCHAR(128)    DEFAULT NULL COMMENT '来源引用：消息ID、定时任务ID、父任务ID',
+  scope_json      JSON            NOT NULL COMMENT '授权范围：{"workspace_path":"...","allowed_tools":["file_read"],"write_outputs":true}',
+  policy_version  VARCHAR(64)     NOT NULL COMMENT '签发时的策略版本（scope + 工具清单的哈希）',
+  issued_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  revoked_at      DATETIME        DEFAULT NULL COMMENT '撤销时间；非空即失效',
+  revoked_by      BIGINT UNSIGNED DEFAULT NULL COMMENT '撤销人用户ID',
+  revoke_reason   VARCHAR(200)    DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_mandates_task (task_id),
+  KEY idx_task_mandates_user (user_id, issued_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务授权表（不可变；撤销只写 revoked_at）';
+
+-- P5.2 task_runs — 任务执行实例表
+DROP TABLE IF EXISTS task_runs;
+CREATE TABLE task_runs (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  run_id          CHAR(36)        NOT NULL COMMENT '运行ID（UUID），跨进程唯一',
+  task_id         BIGINT UNSIGNED NOT NULL COMMENT '任务ID，外键→tasks.id',
+  attempt_no      INT             NOT NULL COMMENT '第几次执行，从 1 开始',
+  state           VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending/running/ended',
+  started_at      DATETIME        DEFAULT NULL,
+  ended_at        DATETIME        DEFAULT NULL,
+  ended_reason    VARCHAR(32)     DEFAULT NULL COMMENT 'completed/error/cancelled/restarted/revoked',
+  report_status   VARCHAR(20)     DEFAULT NULL COMMENT 'run 的最后一次报告状态',
+  report_summary  TEXT            DEFAULT NULL,
+  report_at       DATETIME        DEFAULT NULL,
+  heartbeat_at    DATETIME        DEFAULT NULL COMMENT 'Python 心跳；超过 90 秒视为失联',
+  host            VARCHAR(100)    DEFAULT NULL COMMENT '执行主机名',
+  created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_runs_run (run_id),
+  UNIQUE KEY uk_task_runs_attempt (task_id, attempt_no),
+  KEY idx_task_runs_state (state, heartbeat_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行实例表（运行态唯一真源）';
+
+-- P5.3 task_events — 任务审计事件表（只追加，不修改）
+DROP TABLE IF EXISTS task_events;
+CREATE TABLE task_events (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_id     BIGINT UNSIGNED NOT NULL,
+  run_id      CHAR(36)        DEFAULT NULL,
+  event_type  VARCHAR(32)     NOT NULL COMMENT 'created/dispatched/run_started/reported/run_ended/mandate_revoked/resumed',
+  payload     JSON            DEFAULT NULL,
+  actor       VARCHAR(32)     NOT NULL COMMENT 'user/system/python/agent',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_task_events_task (task_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务审计事件表（只追加，不修改）';
+
+-- P5.4 callback_dedup — 回调幂等表（插入成功才处理业务）
+--   claim 语义：INSERT INTO callback_dedup(op, request_id, task_id) VALUES(...)；
+--   插入成功=首次处理；捕获 DuplicateKeyException（ERROR 1062）=重复，直接返回，不先查后写。
+DROP TABLE IF EXISTS callback_dedup;
+CREATE TABLE callback_dedup (
+  op          VARCHAR(32)  NOT NULL COMMENT '回调操作：task_status/task_step/conversation/...',
+  request_id  CHAR(36)     NOT NULL COMMENT 'Python 生成的幂等键',
+  task_id     BIGINT UNSIGNED DEFAULT NULL,
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (op, request_id),
+  KEY idx_callback_dedup_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='回调幂等表（插入成功才处理业务）';
+
+-- P5.5 tasks 增列（创建幂等键 + 来源 + 授权 + 当前运行）
+--   idempotency_key 可空：MySQL 唯一索引对 NULL 不冲突，存量/未提供键的 INSERT 行为不变。
+ALTER TABLE tasks
+  ADD COLUMN idempotency_key VARCHAR(64) DEFAULT NULL COMMENT '创建幂等键（输入哈希，无时间片；ADR D57）' AFTER input_type,
+  ADD COLUMN origin VARCHAR(32) NOT NULL DEFAULT 'user' COMMENT '来源：user/voice/schedule/agent_message/retry' AFTER idempotency_key,
+  ADD COLUMN mandate_id BIGINT UNSIGNED DEFAULT NULL COMMENT '关联授权ID' AFTER origin,
+  ADD COLUMN current_run_id CHAR(36) DEFAULT NULL COMMENT '当前运行ID' AFTER mandate_id,
+  ADD UNIQUE KEY uk_tasks_idempotency (user_id, agent_id, idempotency_key);
+
+-- P5 增量合计：新增 4 张表（task_mandates / task_runs / task_events / callback_dedup）、
+--   tasks +4 列 +1 个唯一索引；新增后 schema.sql 共 29 张表
+--   （第十二节表清单为 P4.5 时点快照，本次不回改）。
+
+
+-- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
 -- ============================================================================
 --   业务域（6 张）
