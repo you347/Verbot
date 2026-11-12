@@ -36,6 +36,9 @@ public class TaskListItem {
 
     private LocalDateTime createdAt;
 
+    /** 关联授权 ID（P5/V3，只读）。 */
+    private Long mandateId;
+
     public Long getId() {
         return id;
     }
@@ -138,5 +141,13 @@ public class TaskListItem {
 
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public Long getMandateId() {
+        return mandateId;
+    }
+
+    public void setMandateId(Long mandateId) {
+        this.mandateId = mandateId;
     }
 }

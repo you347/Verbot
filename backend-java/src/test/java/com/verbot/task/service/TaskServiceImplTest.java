@@ -60,9 +60,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -104,6 +106,10 @@ class TaskServiceImplTest {
     @Mock
     private TaskRunService taskRunService;
 
+    /** 任务授权（P5/V3）：创建签发、派发/重试前校验。 */
+    @Mock
+    private TaskMandateService taskMandateService;
+
     private TaskServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -120,7 +126,11 @@ class TaskServiceImplTest {
     void setUp() {
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
-                userSettingMapper, jdbcTemplate, taskRunService);
+                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService);
+        TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
+                900L, Map.of("workspace_path", "/tmp/ws"), "pv", null);
+        lenient().when(taskMandateService.issue(any(Task.class))).thenReturn(mandate);
+        lenient().when(taskMandateService.assertActive(anyLong())).thenReturn(mandate);
     }
 
     private Agent agent(long id, long userId, long apiKeyId) {
@@ -415,9 +425,25 @@ class TaskServiceImplTest {
         assertEquals(1L, payload.getUserId());
         assertSame(config, payload.getAgentConfig());
         assertEquals("11111111-1111-1111-1111-111111111111", payload.getRunId());
+        assertNotNull(payload.getMandate(), "下发请求必须携带 mandate");
+        assertEquals(900L, payload.getMandate().getMandateId());
         assertEquals("executing", data.getStatus());
         verify(taskMapper).update(isNull(), any());
         verify(taskStepMapper).insert(any(TaskStep.class));
+    }
+
+    @Test
+    @DisplayName("execute：授权已撤销 → 403，且不创建 run、不下发 Python")
+    void execute_revokedMandateRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
+        when(taskMandateService.assertActive(50L)).thenThrow(
+                new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.execute(1L, 50L));
+
+        assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).executeTask(any());
     }
 
     @Test
@@ -472,7 +498,7 @@ class TaskServiceImplTest {
     void getDetail_inputParamsParsedByRealJackson() {
         TaskServiceImpl real = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, new ObjectMapper(),
-                userSettingMapper, jdbcTemplate, taskRunService);
+                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService);
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
         TaskStep step = new TaskStep();
         step.setId(9L);
@@ -541,6 +567,22 @@ class TaskServiceImplTest {
         assertEquals(1, data.getRetryCount());
         assertEquals("executing", data.getStatus());
         verify(pythonInternalClient).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("重试：授权已撤销 → 403，不更新 retryCount/status、不下发")
+    void retry_revokedMandateRejected() {
+        Task task = task(50L, 1L, 5L, "error");
+        task.setRetryCount(0);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskMandateService.assertActive(50L)).thenThrow(
+                new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.retry(1L, 50L));
+
+        assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
+        verify(taskMapper, never()).update(any(), any());
+        verify(pythonInternalClient, never()).executeTask(any());
     }
 
     @Test

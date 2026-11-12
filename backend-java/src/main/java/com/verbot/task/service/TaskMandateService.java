@@ -1,0 +1,361 @@
+package com.verbot.task.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.entity.AgentSkill;
+import com.verbot.agent.entity.Skill;
+import com.verbot.agent.mapper.AgentSkillMapper;
+import com.verbot.agent.mapper.SkillMapper;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.task.entity.Task;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+
+/**
+ * 任务授权（Mandate）服务（P5/V3）。
+ *
+ * <p>职责：</p>
+ * <ul>
+ *   <li><b>签发</b>：任务创建时把「工作区 + 该 Agent 绑定技能」固化为 {@code scope_json}，
+ *       并计算 {@code policy_version}；一任务一授权（唯一键 {@code uk_task_mandates_task}）；</li>
+ *   <li><b>校验</b>：派发/重试前 {@link #assertActive(Long)}，缺失或已撤销一律 403（40301）；</li>
+ *   <li><b>撤销</b>：只写 {@code revoked_at/revoked_by/revoke_reason} + {@code task_events}，
+ *       <b>不调用 stop_task 硬停</b>（T0 裁决 T0-3b / M-2）。运行中的 run 由 Python 在安全点
+ *       重校验（V3-P 负责）。</li>
+ * </ul>
+ *
+ * <p>不可变规则（{@code AGENT-EXECUTION-SPEC.md} §4.1）：签发后 {@code scope_json} 与
+ * {@code policy_version} 不得 UPDATE；本类除撤销三字段外不写 {@code task_mandates}。</p>
+ *
+ * <p>实现说明：{@code task_mandates} / {@code task_events} 直接用 {@link JdbcTemplate} 读写，
+ * 不新增实体/Mapper（V3 白名单不允许改 mapper 包）；技能清单走现有
+ * {@link AgentSkillMapper} + {@link SkillMapper}。{@code workspace_path} 的零校验是已知风险，
+ * 本卡按用户裁决不新增校验。</p>
+ */
+@Service
+public class TaskMandateService {
+
+    /** 本次签发的强度：用户直接发起一律 explicit。 */
+    private static final String STRENGTH_EXPLICIT = "explicit";
+
+    private static final String STRENGTH_INFERRED = "inferred";
+
+    private static final String POLICY_SALT = "p5-v1";
+
+    private static final String EVENT_CREATED = "created";
+
+    private static final String EVENT_MANDATE_REVOKED = "mandate_revoked";
+
+    private final JdbcTemplate jdbcTemplate;
+
+    private final AgentSkillMapper agentSkillMapper;
+
+    private final SkillMapper skillMapper;
+
+    private final ObjectMapper objectMapper;
+
+    public TaskMandateService(JdbcTemplate jdbcTemplate,
+                              AgentSkillMapper agentSkillMapper,
+                              SkillMapper skillMapper,
+                              ObjectMapper objectMapper) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.agentSkillMapper = agentSkillMapper;
+        this.skillMapper = skillMapper;
+        this.objectMapper = objectMapper;
+    }
+
+    /**
+     * 授权视图（签发结果 / 查询结果）。
+     *
+     * @param id            {@code task_mandates.id}
+     * @param scope         反序列化后的 {@code scope_json}
+     * @param policyVersion 签发时的策略版本
+     * @param revokedAt     撤销时间；null = 仍有效
+     */
+    public record Mandate(Long id, Map<String, Object> scope, String policyVersion, LocalDateTime revokedAt) {
+
+        public boolean active() {
+            return revokedAt == null;
+        }
+    }
+
+    /**
+     * 为任务签发授权（同一事务内由 {@code TaskServiceImpl.create} 调用）。
+     *
+     * <p>副作用：插入 {@code task_mandates}、回填 {@code tasks.mandate_id}、
+     * 写 {@code task_events(created, {"mandate_id":...}, actor='user')}。</p>
+     */
+    @Transactional
+    public Mandate issue(Task task) {
+        return insert(task, loadBoundToolCodes(task.getAgentId()), false, true);
+    }
+
+    /**
+     * 存量补发：已有授权直接回填 {@code tasks.mandate_id}；否则按给定工具集签发（不写 created 事件）。
+     *
+     * <p>{@code INSERT IGNORE} 依赖唯一键实现幂等，重复执行不会产生第二行。</p>
+     */
+    @Transactional
+    public Mandate ensureIssued(Task task, List<String> allowedTools) {
+        Mandate existing = findByTaskId(task.getId());
+        if (existing != null) {
+            backfillTaskColumn(task.getId(), existing.id());
+            return existing;
+        }
+        return insert(task, allowedTools, true, false);
+    }
+
+    /** 该 Agent 绑定的、仍启用且 {@code skill_code} 非空的技能编码（去重排序）。 */
+    public List<String> loadBoundToolCodes(Long agentId) {
+        if (agentId == null) {
+            return List.of();
+        }
+        List<AgentSkill> links = agentSkillMapper.selectList(Wrappers.<AgentSkill>lambdaQuery()
+                .eq(AgentSkill::getAgentId, agentId));
+        if (links == null || links.isEmpty()) {
+            return List.of();
+        }
+        List<Long> skillIds = links.stream()
+                .map(AgentSkill::getSkillId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
+        if (skillIds.isEmpty()) {
+            return List.of();
+        }
+        List<Skill> skills = skillMapper.selectBatchIds(skillIds);
+        if (skills == null || skills.isEmpty()) {
+            return List.of();
+        }
+        TreeSet<String> codes = new TreeSet<>();
+        for (Skill skill : skills) {
+            if (skill == null || !Boolean.TRUE.equals(skill.getIsActive())) {
+                continue;
+            }
+            if (StringUtils.hasText(skill.getSkillCode())) {
+                codes.add(skill.getSkillCode().trim());
+            }
+        }
+        return List.copyOf(codes);
+    }
+
+    /** 按任务读取授权；不存在返回 {@code null}。 */
+    public Mandate findByTaskId(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT id, scope_json, policy_version, revoked_at"
+                        + " FROM task_mandates WHERE task_id = ? LIMIT 1",
+                taskId);
+        if (rows == null || rows.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> row = rows.get(0);
+        return new Mandate(
+                ((Number) row.get("id")).longValue(),
+                parseScope(row.get("scope_json")),
+                row.get("policy_version") == null ? null : String.valueOf(row.get("policy_version")),
+                toLocalDateTime(row.get("revoked_at")));
+    }
+
+    /** 批量读取 {@code task_id -> mandate_id}（列表页用，避免 N+1）。 */
+    public Map<Long, Long> findMandateIds(List<Long> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(taskIds.size(), "?"));
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT task_id, id FROM task_mandates WHERE task_id IN (" + placeholders + ")",
+                taskIds.toArray());
+        Map<Long, Long> result = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            result.put(((Number) row.get("task_id")).longValue(), ((Number) row.get("id")).longValue());
+        }
+        return result;
+    }
+
+    /**
+     * 断言任务授权仍有效。
+     *
+     * @return 有效授权（便于派发时直接放进 payload）
+     * @throws BusinessException 无授权或已撤销：{@link ResultCode#FORBIDDEN}（40301）
+     */
+    public Mandate assertActive(Long taskId) {
+        Mandate mandate = findByTaskId(taskId);
+        if (mandate == null || !mandate.active()) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销");
+        }
+        return mandate;
+    }
+
+    /**
+     * 撤销授权（仅任务所有者）。
+     *
+     * <p>幂等：已撤销时原样返回首次 {@code revoked_at}，不再写事件。
+     * 无任务/无授权返回 404；非本人任务返回 404（不泄露存在性）。</p>
+     */
+    @Transactional
+    public LocalDateTime revoke(long userId, long taskId, String reason) {
+        Long owned = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM tasks WHERE id = ? AND user_id = ? AND is_deleted = 0",
+                Long.class, taskId, userId);
+        if (owned == null || owned == 0) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        Mandate existing = findByTaskId(taskId);
+        if (existing == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        if (existing.revokedAt() != null) {
+            return existing.revokedAt();
+        }
+        String trimmedReason = StringUtils.hasText(reason) ? reason.trim() : null;
+        int rows = jdbcTemplate.update(
+                "UPDATE task_mandates SET revoked_at = NOW(), revoked_by = ?, revoke_reason = ?"
+                        + " WHERE task_id = ? AND revoked_at IS NULL",
+                userId, trimmedReason, taskId);
+        if (rows == 0) {
+            // 并发撤销：以先写入者为准，保持幂等
+            Mandate after = findByTaskId(taskId);
+            return after == null ? null : after.revokedAt();
+        }
+        writeEvent(taskId, EVENT_MANDATE_REVOKED, Map.of("reason", trimmedReason == null ? "" : trimmedReason));
+        return jdbcTemplate.queryForObject(
+                "SELECT revoked_at FROM task_mandates WHERE task_id = ?", LocalDateTime.class, taskId);
+    }
+
+    /** {@code inferred} 授权不得使用通配工具（§4.1）；本次默认 explicit，规则先落为校验。 */
+    static void ensureNoWildcardForInferred(String strength, List<String> allowedTools) {
+        if (STRENGTH_INFERRED.equals(strength) && allowedTools != null && allowedTools.contains("*")) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "inferred 授权不得使用通配工具");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 内部实现
+    // ---------------------------------------------------------------------
+
+    private Mandate insert(Task task, List<String> allowedTools, boolean ignoreDuplicate, boolean writeCreatedEvent) {
+        if (task == null || task.getId() == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务不存在，无法签发授权");
+        }
+        List<String> tools = normalizeTools(allowedTools);
+        ensureNoWildcardForInferred(STRENGTH_EXPLICIT, tools);
+        Map<String, Object> scope = buildScope(task.getWorkspacePath(), tools);
+        String scopeJson = toJson(scope);
+        String policyVersion = policyVersion(scopeJson, tools);
+        String origin = "voice".equalsIgnoreCase(task.getInputType()) ? "voice" : "user";
+
+        String sql = (ignoreDuplicate ? "INSERT IGNORE INTO" : "INSERT INTO") + " task_mandates"
+                + " (task_id, user_id, agent_id, strength, origin, origin_ref, scope_json, policy_version)"
+                + " VALUES (?, ?, ?, ?, ?, NULL, ?, ?)";
+        jdbcTemplate.update(sql,
+                task.getId(), task.getUserId(), task.getAgentId(),
+                STRENGTH_EXPLICIT, origin, scopeJson, policyVersion);
+
+        Long mandateId = jdbcTemplate.queryForObject(
+                "SELECT id FROM task_mandates WHERE task_id = ?", Long.class, task.getId());
+        backfillTaskColumn(task.getId(), mandateId);
+        if (writeCreatedEvent) {
+            writeEvent(task.getId(), EVENT_CREATED, Map.of("mandate_id", mandateId));
+        }
+        return new Mandate(mandateId, scope, policyVersion, null);
+    }
+
+    private void backfillTaskColumn(Long taskId, Long mandateId) {
+        if (taskId == null || mandateId == null) {
+            return;
+        }
+        jdbcTemplate.update("UPDATE tasks SET mandate_id = ? WHERE id = ?", mandateId, taskId);
+    }
+
+    private Map<String, Object> buildScope(String workspacePath, List<String> tools) {
+        Map<String, Object> scope = new LinkedHashMap<>();
+        scope.put("workspace_path", workspacePath);
+        scope.put("allowed_tools", tools);
+        scope.put("write_outputs", Boolean.TRUE);
+        return scope;
+    }
+
+    /** {@code sha256(scope_json + "|" + 排序工具串 + "|p5-v1")} 的小写十六进制。 */
+    static String policyVersion(String scopeJson, List<String> sortedTools) {
+        String message = scopeJson + "|" + String.join(",", sortedTools) + "|" + POLICY_SALT;
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(message.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "策略版本计算失败");
+        }
+    }
+
+    private static List<String> normalizeTools(List<String> allowedTools) {
+        if (allowedTools == null || allowedTools.isEmpty()) {
+            return List.of();
+        }
+        TreeSet<String> normalized = new TreeSet<>();
+        for (String tool : allowedTools) {
+            if (StringUtils.hasText(tool)) {
+                normalized.add(tool.trim());
+            }
+        }
+        return List.copyOf(normalized);
+    }
+
+    private void writeEvent(Long taskId, String eventType, Map<String, Object> payload) {
+        jdbcTemplate.update(
+                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
+                        + " VALUES (?, NULL, ?, ?, 'user')",
+                taskId, eventType, toJson(payload));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> parseScope(Object raw) {
+        if (raw == null) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(String.valueOf(raw), Map.class);
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "授权范围序列化失败");
+        }
+    }
+
+    private static LocalDateTime toLocalDateTime(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof LocalDateTime localDateTime) {
+            return localDateTime;
+        }
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toLocalDateTime();
+        }
+        return null;
+    }
+}
