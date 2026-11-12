@@ -155,6 +155,14 @@ verbot:
   # 因 task_steps 在「工具执行完成」后才写入，stale-minutes 必须大于
   # 单个工具调用 / 单轮 LLM 的最长耗时，否则长任务会被误杀。
   task:
+    # 并发槽（P5/V5）：真正在跑的 run 数上限（全局 / 单用户）。
+    # 无槽时任务留在 created/error 并写 task_events(queued)，不建 run、不调 Python。
+    # 注意：与 MAX_TASKS_PER_AGENT=8（单 Agent 未终止顶层任务数）无关，后者语义不变。
+    max-concurrent-runs: ${VERBOT_TASK_MAX_CONCURRENT_RUNS:12}
+    max-concurrent-runs-per-user: ${VERBOT_TASK_MAX_CONCURRENT_RUNS_PER_USER:3}
+    # 排队补位扫描（TaskDispatchQueueScanner）：间隔毫秒与开关
+    dispatch-scan-interval-ms: ${VERBOT_TASK_DISPATCH_SCAN_INTERVAL_MS:5000}
+    dispatch-scanner-enabled: ${VERBOT_TASK_DISPATCH_SCANNER_ENABLED:true}
     watchdog:
       enabled: ${VERBOT_TASK_WATCHDOG_ENABLED:true}
       # 超过该分钟数没有任何心跳即判定卡死

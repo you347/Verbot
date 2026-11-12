@@ -175,6 +175,9 @@ public class TaskServiceImpl implements TaskService {
     /** 任务授权（P5/V3）：创建时签发，派发/重试前校验未撤销。 */
     private final TaskMandateService taskMandateService;
 
+    /** 派发并发槽（P5/V5）：无槽不建 run、不调 Python，留在排队。 */
+    private final TaskDispatchLimiter taskDispatchLimiter;
+
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
                            AgentMapper agentMapper,
@@ -186,7 +189,8 @@ public class TaskServiceImpl implements TaskService {
                            UserSettingMapper userSettingMapper,
                            JdbcTemplate jdbcTemplate,
                            TaskRunService taskRunService,
-                           TaskMandateService taskMandateService) {
+                           TaskMandateService taskMandateService,
+                           TaskDispatchLimiter taskDispatchLimiter) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -199,6 +203,7 @@ public class TaskServiceImpl implements TaskService {
         this.jdbcTemplate = jdbcTemplate;
         this.taskRunService = taskRunService;
         this.taskMandateService = taskMandateService;
+        this.taskDispatchLimiter = taskDispatchLimiter;
     }
 
     // ---------------------------------------------------------------------
@@ -398,7 +403,10 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务已在执行中");
         }
         ensureNoActiveRun(taskId);
-        dispatchExecution(task, userId);
+        if (!dispatchExecution(task, userId)) {
+            // P5/V5：无并发槽 → 不建 run、不写 executing、不调 Python；状态保持 created 排队
+            return new TaskActionData(taskId, STATUS_CREATED, "已进入排队");
+        }
         return new TaskActionData(taskId, STATUS_EXECUTING, "已下发执行指令");
     }
 
@@ -516,6 +524,11 @@ public class TaskServiceImpl implements TaskService {
             // 否则任务会永久卡在 executing。
             log.warn("停止任务时 Python 侧未找到运行上下文（task_id={}），按已停止处理", taskId, ex);
         }
+        // P5/V5：active run 立即收口并归还并发槽（不能只改 tasks.status，否则槽泄漏）
+        TaskRun activeRun = taskRunService.findActiveRun(taskId);
+        if (activeRun != null) {
+            taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户停止任务");
+        }
         LocalDateTime now = LocalDateTime.now();
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
@@ -535,17 +548,35 @@ public class TaskServiceImpl implements TaskService {
         ensureNoActiveRun(taskId);
         // P5/V3：重试沿用原授权；已撤销则拒绝，且不得更新 retryCount/status
         taskMandateService.assertActive(taskId);
-        int retryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .set(Task::getRetryCount, retryCount)
-                .set(Task::getStatus, STATUS_RETRYING)
-                .set(Task::getErrorMessage, null)
-                .set(Task::getUpdatedAt, LocalDateTime.now()));
 
-        task.setRetryCount(retryCount);
-        dispatchExecution(task, userId);
+        int currentRetryCount = task.getRetryCount() == null ? 0 : task.getRetryCount();
+        // P5/V5：必须在更新 retryCount/status 之前占槽；无槽保持 error 并排队
+        if (!taskDispatchLimiter.tryAcquire(taskId, userId)) {
+            taskRunService.recordQueued(taskId, "{\"retry\":true}");
+            log.info("并发槽已满，重试任务进入排队：task_id={} user_id={}", taskId, userId);
+            return new TaskRetryData(taskId, STATUS_ERROR, currentRetryCount, "已进入排队");
+        }
+
+        int retryCount = currentRetryCount + 1;
+        try {
+            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                    .eq(Task::getId, taskId)
+                    .eq(Task::getUserId, userId)
+                    .set(Task::getRetryCount, retryCount)
+                    .set(Task::getStatus, STATUS_RETRYING)
+                    .set(Task::getErrorMessage, null)
+                    .set(Task::getUpdatedAt, LocalDateTime.now()));
+
+            task.setRetryCount(retryCount);
+            if (!dispatchExecution(task, userId)) {
+                // 已持槽时不会返回排队（tryAcquire 对同一 taskId 幂等）；防御性保持一致语义
+                return new TaskRetryData(taskId, STATUS_ERROR, currentRetryCount, "已进入排队");
+            }
+        } catch (RuntimeException ex) {
+            // 状态更新或下发失败：归还本次占用的槽（dispatchExecution 内部已释放过，幂等）
+            taskDispatchLimiter.release(taskId);
+            throw ex;
+        }
         return new TaskRetryData(taskId, STATUS_EXECUTING, retryCount, "已重新下发执行指令");
     }
 
@@ -825,67 +856,174 @@ public class TaskServiceImpl implements TaskService {
      *   <li>Python 调用失败时把 run 收口为 {@code ended_reason='error'}、任务置 error，
      *       不留永久 executing / pending run。</li>
      * </ol>
+     *
+     * <p>P5/V5 顺序：授权校验 → 占并发槽 → 建 run → 写 executing → 下发。
+     * 无槽时写 {@code task_events(queued)} 并返回 {@code false}，<b>不</b>创建 run、
+     * <b>不</b>写 executing、<b>不</b>调 Python；占槽后任何失败都归还槽。</p>
+     *
+     * @return {@code true}=已下发；{@code false}=无并发槽，任务保持原状态排队
      */
-    private void dispatchExecution(Task task, long userId) {
+    private boolean dispatchExecution(Task task, long userId) {
         // P5/V3：无授权/已撤销 → 403，且不得创建 run（必须在 startRun 之前）
         TaskMandateService.Mandate mandate = taskMandateService.assertActive(task.getId());
 
-        Agent agent = findOwnedAgent(userId, task.getAgentId());
-        ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
-        if (apiKey == null) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
+        // P5/V5：先占槽；无槽直接排队，不产生任何副作用（除 queued 审计事件）
+        if (!taskDispatchLimiter.tryAcquire(task.getId(), userId)) {
+            taskRunService.recordQueued(task.getId(), "{\"reason\":\"no_slot\"}");
+            log.info("并发槽已满，任务进入排队：task_id={} user_id={}", task.getId(), userId);
+            return false;
         }
-        String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
-        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
 
-        TaskExecutePayload payload = new TaskExecutePayload();
-        payload.setTaskId(task.getId());
-        payload.setAgentId(task.getAgentId());
-        payload.setUserId(userId);
-        payload.setSessionId(task.getSessionId());
-        payload.setAgentConfig(config);
-        payload.setInputText(task.getInputText());
-        payload.setCommandMode(task.getCommandMode());
-        payload.setWorkspacePath(task.getWorkspacePath());
-        payload.setTokenBudget(task.getTokenBudget());
-        payload.setMandate(new TaskMandatePayload(
-                mandate.id(), mandate.scope(), mandate.policyVersion()));
-
-        // ① run 真源先行：同一任务已有 active run 时 startRun 抛业务异常（拒绝重复派发）
-        TaskRun run = taskRunService.startRun(task);
-        payload.setRunId(run.getRunId());
-
-        // ② 先写 executing 再下发：条件更新保证不覆盖已到达的终态
         LocalDateTime now = LocalDateTime.now();
-        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, task.getId())
-                .eq(Task::getUserId, userId)
-                .notIn(Task::getStatus, TERMINAL_STATUSES)
-                .set(Task::getStatus, STATUS_EXECUTING)
-                .set(Task::getStartedAt, task.getStartedAt() != null ? task.getStartedAt() : now)
-                .set(Task::getUpdatedAt, now));
-        if (updated < 1) {
-            // 并发收口（如 stop/回调先到）：撤销本次 run，避免留下永远 pending 的 active run
-            taskRunService.markEnded(run.getRunId(), "cancelled", null, "任务已结束，下发中止");
-            throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，无法下发执行");
-        }
-
-        // ③ 下发
         try {
-            pythonInternalClient.executeTask(payload);
-        } catch (RuntimeException ex) {
-            String message = truncateError(ex.getMessage());
-            taskRunService.markEnded(run.getRunId(), "error", STATUS_ERROR, message);
-            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+            Agent agent = findOwnedAgent(userId, task.getAgentId());
+            ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+            if (apiKey == null) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
+            }
+            String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
+            AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
+
+            TaskExecutePayload payload = new TaskExecutePayload();
+            payload.setTaskId(task.getId());
+            payload.setAgentId(task.getAgentId());
+            payload.setUserId(userId);
+            payload.setSessionId(task.getSessionId());
+            payload.setAgentConfig(config);
+            payload.setInputText(task.getInputText());
+            payload.setCommandMode(task.getCommandMode());
+            payload.setWorkspacePath(task.getWorkspacePath());
+            payload.setTokenBudget(task.getTokenBudget());
+            payload.setMandate(new TaskMandatePayload(
+                    mandate.id(), mandate.scope(), mandate.policyVersion()));
+
+            // ① run 真源先行：同一任务已有 active run 时 startRun 抛业务异常（拒绝重复派发）
+            TaskRun run = taskRunService.startRun(task);
+            payload.setRunId(run.getRunId());
+
+            // ② 先写 executing 再下发：条件更新保证不覆盖已到达的终态
+            int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                     .eq(Task::getId, task.getId())
                     .eq(Task::getUserId, userId)
-                    .set(Task::getStatus, STATUS_ERROR)
-                    .set(Task::getErrorMessage, message)
-                    .set(Task::getUpdatedAt, LocalDateTime.now()));
+                    .notIn(Task::getStatus, TERMINAL_STATUSES)
+                    .set(Task::getStatus, STATUS_EXECUTING)
+                    .set(Task::getStartedAt, task.getStartedAt() != null ? task.getStartedAt() : now)
+                    .set(Task::getUpdatedAt, now));
+            if (updated < 1) {
+                // 并发收口（如 stop/回调先到）：撤销本次 run，避免留下永远 pending 的 active run
+                taskRunService.markEnded(run.getRunId(), "cancelled", null, "任务已结束，下发中止");
+                throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，无法下发执行");
+            }
+
+            // ③ 下发
+            try {
+                pythonInternalClient.executeTask(payload);
+            } catch (RuntimeException ex) {
+                String message = truncateError(ex.getMessage());
+                taskRunService.markEnded(run.getRunId(), "error", STATUS_ERROR, message);
+                taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                        .eq(Task::getId, task.getId())
+                        .eq(Task::getUserId, userId)
+                        .set(Task::getStatus, STATUS_ERROR)
+                        .set(Task::getErrorMessage, message)
+                        .set(Task::getUpdatedAt, LocalDateTime.now()));
+                throw ex;
+            }
+        } catch (RuntimeException ex) {
+            // 占槽后的任何失败（API Key / startRun / 状态更新 / 下发）都要归还槽，
+            // 否则任务永远排不到；markEnded 已释放过时这里是幂等 no-op。
+            taskDispatchLimiter.release(task.getId());
             throw ex;
         }
 
         recordInitialStep(task.getId(), now);
+        return true;
+    }
+
+    /**
+     * 排队补位（P5/V5，供 {@code TaskDispatchQueueScanner} 调用）。
+     *
+     * <p>无登录态：task_id 来自 {@code task_events(queued)}，不做用户鉴权，但仍逐项校验：
+     * 任务存在且未删除、状态为 {@code created}（新任务）或 {@code error}（重试）、
+     * 无 active run、授权有效、同一会话没有其他未结束的顶层任务
+     * （{@code ensureSessionIdle} 语义不变：排队的新任务仍不能与同会话任务并行）。</p>
+     *
+     * <p>重试排队补位时会补记 {@code retry_count+1} 与 {@code status=retrying}，
+     * 与 {@link #retry(long, long)} 有槽路径保持一致。</p>
+     *
+     * <p><b>重试路径必须先占槽再改状态</b>：若先把 status 改成 {@code retrying} 再发现无槽，
+     * 任务会停在一个扫描器不认（只扫 {@code created}/{@code error}）的状态，永久不再补位。
+     * 因此无槽时直接返回，任务保持 {@code error} + 已有 {@code queued} 事件，下一轮再试。</p>
+     *
+     * @return {@code true}=已下发；{@code false}=条件不满足（保持排队，下一轮再试）
+     */
+    @Transactional
+    boolean dispatchQueuedTask(long taskId) {
+        Task task = taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getId, taskId)
+                .eq(Task::getIsDeleted, 0)
+                .last("LIMIT 1"));
+        if (task == null) {
+            log.warn("排队补位跳过：task_id={} 不存在或已删除", taskId);
+            return false;
+        }
+        boolean queuedRetry = STATUS_ERROR.equals(task.getStatus());
+        if (!STATUS_CREATED.equals(task.getStatus()) && !queuedRetry) {
+            log.debug("排队补位跳过：task_id={} status={}", taskId, task.getStatus());
+            return false;
+        }
+        if (taskRunService.findActiveRun(taskId) != null) {
+            log.debug("排队补位跳过：task_id={} 已有 active run", taskId);
+            return false;
+        }
+        if (!isSessionIdle(task.getSessionId(), taskId)) {
+            // D56/ensureSessionIdle：排队的新任务仍受「同一会话一个未结束顶层任务」约束
+            log.debug("排队补位跳过：task_id={} 会话内仍有未结束任务", taskId);
+            return false;
+        }
+
+        if (queuedRetry) {
+            // 先占槽：无槽时保持 error（扫描器本轮/下一轮仍能选中），不得先改 retrying
+            if (!taskDispatchLimiter.tryAcquire(taskId, task.getUserId())) {
+                log.debug("排队重试补位跳过：task_id={} 无并发槽", taskId);
+                return false;
+            }
+            try {
+                int retryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
+                int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                        .eq(Task::getId, taskId)
+                        .eq(Task::getStatus, STATUS_ERROR)
+                        .set(Task::getRetryCount, retryCount)
+                        .set(Task::getStatus, STATUS_RETRYING)
+                        .set(Task::getErrorMessage, null)
+                        .set(Task::getUpdatedAt, LocalDateTime.now()));
+                if (updated < 1) {
+                    // 任务已被并发修改（不再 error）：归还本次占用的槽
+                    taskDispatchLimiter.release(taskId);
+                    return false;
+                }
+                task.setRetryCount(retryCount);
+                task.setStatus(STATUS_RETRYING);
+
+                // tryAcquire 对同一 taskId 幂等：此处不会二次占槽
+                boolean dispatched = dispatchExecution(task, task.getUserId());
+                if (!dispatched) {
+                    // 防御性分支（持槽时不会走到）：归还槽并保持 error，下一轮再补位
+                    taskDispatchLimiter.release(taskId);
+                    taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                            .eq(Task::getId, taskId)
+                            .eq(Task::getStatus, STATUS_RETRYING)
+                            .set(Task::getStatus, STATUS_ERROR)
+                            .set(Task::getUpdatedAt, LocalDateTime.now()));
+                }
+                return dispatched;
+            } catch (RuntimeException ex) {
+                // 状态更新/下发失败：归还槽（dispatchExecution 内部也可能已释放，幂等）
+                taskDispatchLimiter.release(taskId);
+                throw ex;
+            }
+        }
+        return dispatchExecution(task, task.getUserId());
     }
 
     /** 同一任务已有 pending/running 的 run 时拒绝再次派发（P5/V2）。 */
@@ -991,14 +1129,30 @@ public class TaskServiceImpl implements TaskService {
      * {@code {session_id}:{task_id}} 的 worker thread，不共用主图 checkpoint。</p>
      */
     private void ensureSessionIdle(String sessionId) {
-        Long active = taskMapper.selectCount(Wrappers.<Task>lambdaQuery()
-                .eq(Task::getSessionId, sessionId)
-                .isNull(Task::getParentTaskId)
-                .notIn(Task::getStatus, TERMINAL_STATUSES));
-        if (active != null && active > 0) {
+        if (!isSessionIdle(sessionId, null)) {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "该会话有任务正在进行，请等待完成或先回复当前任务");
         }
+    }
+
+    /**
+     * 会话是否空闲（P5/V5 抽出，供排队补位复用）。
+     *
+     * @param excludeTaskId 需要排除的任务（排队补位时排除任务自身，否则永远判定为忙）
+     */
+    private boolean isSessionIdle(String sessionId, Long excludeTaskId) {
+        if (!StringUtils.hasText(sessionId)) {
+            return true;
+        }
+        LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery()
+                .eq(Task::getSessionId, sessionId)
+                .isNull(Task::getParentTaskId)
+                .notIn(Task::getStatus, TERMINAL_STATUSES);
+        if (excludeTaskId != null) {
+            wrapper.ne(Task::getId, excludeTaskId);
+        }
+        Long active = taskMapper.selectCount(wrapper);
+        return active == null || active == 0;
     }
 
     private TaskDetail buildDetail(long userId, long taskId) {
