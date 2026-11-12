@@ -94,13 +94,17 @@ class CallbackServiceImplTest {
     @Mock
     private ObjectMapper objectMapper;
 
-    /** 幂等账本 / system_logs 写入（P2/T22）。 */
+    /** 重复投递审计写 system_logs（P2/T22；判重已改由 callback_dedup 承担）。 */
     @Mock
     private JdbcTemplate jdbcTemplate;
 
     /** 产出原文快照（落盘），单测中不写磁盘。 */
     @Mock
     private com.verbot.output.service.OutputSnapshotStore outputSnapshotStore;
+
+    /** 回调幂等 claim（P5/V1）。 */
+    @Mock
+    private com.verbot.callback.dedup.CallbackDedupStore callbackDedupStore;
 
     private CallbackServiceImpl service;
 
@@ -122,7 +126,9 @@ class CallbackServiceImplTest {
         service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
                 agentMessageMapper, workReportMapper, llmUsageMapper, sessionMapper,
-                objectMapper, jdbcTemplate, outputSnapshotStore);
+                objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore);
+        // 默认视为首次投递（含无 request_id 的旧行为用例）；重复投递用例单独覆盖为 false。
+        lenient().when(callbackDedupStore.claim(any(), any(), any())).thenReturn(true);
     }
 
     private Task existingTask() {
@@ -359,18 +365,12 @@ class CallbackServiceImplTest {
         verify(objectMapper, never()).writeValueAsString(any());
     }
 
-    // ---------------------- T22：request_id 幂等 + system_logs ----------------------
-
-    /** 打桩幂等账本查询：返回给定命中数。 */
-    private void stubIdempotencyLookup(int hits) {
-        lenient().when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class),
-                Mockito.<Object>any(), Mockito.<Object>any())).thenReturn(hits);
-    }
+    // ---------------------- P5/V1：callback_dedup claim ----------------------
 
     @Test
-    @DisplayName("T22 幂等：request_id 已处理过 → 跳过落库，且写 WARN system_logs")
-    void duplicateRequestId_skipsInsertAndWarns() {
-        stubIdempotencyLookup(1);
+    @DisplayName("V1：claim=false（重复投递）→ 不写业务，仅写 WARN 审计")
+    void duplicateClaim_skipsBusinessWrite() {
+        when(callbackDedupStore.claim(eq("conversations"), eq("rid-dup-1"), any())).thenReturn(false);
 
         CallbackConversationRequest request = new CallbackConversationRequest();
         request.setUserId(1L);
@@ -382,19 +382,18 @@ class CallbackServiceImplTest {
         service.callbackConversation(request);
 
         verify(conversationLogMapper, never()).insert(any(ConversationLog.class));
-        // 重复投递 = Python 的重试，须写 WARN 级 system_logs
+        // 重复投递 = Python 的重试，保留 WARN 级 system_logs 作为审计
         ArgumentCaptor<String> level = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(jdbcTemplate).update(anyString(), level.capture(), anyString(), message.capture());
         assertEquals("WARN", level.getValue());
-        assertEquals("callback", "callback");
         assertTrue(message.getValue().contains("rid-dup-1"));
     }
 
     @Test
-    @DisplayName("T22 幂等：request_id 首次投递 → 正常落库 + 写 INFO 账本")
-    void firstRequestId_insertsAndRecordsMarker() {
-        stubIdempotencyLookup(0);
+    @DisplayName("V1：claim=true（首次投递）→ 正常落库，不再写 INFO 账本")
+    void firstClaim_insertsBusiness() {
+        when(callbackDedupStore.claim(eq("conversations"), eq("rid-new-1"), any())).thenReturn(true);
 
         CallbackConversationRequest request = new CallbackConversationRequest();
         request.setUserId(1L);
@@ -406,16 +405,12 @@ class CallbackServiceImplTest {
         service.callbackConversation(request);
 
         verify(conversationLogMapper).insert(any(ConversationLog.class));
-        ArgumentCaptor<String> level = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(jdbcTemplate).update(anyString(), level.capture(), anyString(), message.capture());
-        assertEquals("INFO", level.getValue());
-        assertEquals("idempotency:conversations:rid-new-1", message.getValue());
+        verify(jdbcTemplate, never()).update(anyString(), any(), any(), any());
     }
 
     @Test
-    @DisplayName("T22：无 request_id 时不做幂等查询、不记账本（保持 P1 行为）")
-    void noRequestId_noIdempotencyWork() {
+    @DisplayName("V1：无 request_id → 仍按旧行为处理（claim 返回 true，业务照常落库）")
+    void noRequestId_keepsLegacyBehavior() {
         CallbackConversationRequest request = new CallbackConversationRequest();
         request.setUserId(1L);
         request.setAgentId(5L);
@@ -425,43 +420,44 @@ class CallbackServiceImplTest {
         service.callbackConversation(request);
 
         verify(conversationLogMapper).insert(any(ConversationLog.class));
-        verify(jdbcTemplate, never()).queryForObject(anyString(), eq(Integer.class),
-                Mockito.<Object>any(), Mockito.<Object>any());
         verify(jdbcTemplate, never()).update(anyString(), any(), any(), any());
     }
 
     @Test
-    @DisplayName("T22 幂等：同一 request_id 重复投递 3 次（模拟 Python 重试）只落库一次")
+    @DisplayName("V1：同一 request_id 重复投递 3 次（模拟 Python 重试）只落库一次")
     void repeatedRetries_insertOnlyOnce() {
+        when(callbackDedupStore.claim(eq("outputs"), eq("rid-retry-1"), any()))
+                .thenReturn(true, false, false);
+
         CallbackOutputRequest first = new CallbackOutputRequest();
         first.setUserId(1L);
         first.setFileName("report.md");
         first.setFilePath("/o/report.md");
         first.setRequestId("rid-retry-1");
 
-        // 第 1 次：账本未命中 → 落库
-        stubIdempotencyLookup(0);
+        // 第 1 次：claim 成功 → 落库
         service.callbackOutput(first);
-        verify(outputMapper, times(1)).insert(any(Output.class));
+        // 第 2、3 次（重试）：claim 失败 → 跳过
+        service.callbackOutput(first);
+        service.callbackOutput(first);
 
-        // 第 2、3 次（重试）：账本命中 → 跳过
-        stubIdempotencyLookup(1);
-        service.callbackOutput(first);
-        service.callbackOutput(first);
         verify(outputMapper, times(1)).insert(any(Output.class));
     }
 
     @Test
-    @DisplayName("T22：9 个入口都接入了幂等守卫（防漏接）")
-    void allNineEndpointsHaveIdempotencyGuard() throws Exception {
+    @DisplayName("V1：10 个入口都接入了 callback_dedup claim（防漏接）")
+    void allTenEndpointsHaveClaimGuard() throws Exception {
         String source = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "src/main/java/com/verbot/callback/service/CallbackServiceImpl.java"));
-        for (String op : new String[]{"task_status", "task_step", "conversations", "outputs",
-                "notifications", "memories", "messages", "reports", "usage"}) {
-            assertTrue(source.contains("skipIfDuplicate(request.getRequestId(), \"" + op + "\")"),
-                    "入口未接幂等守卫：" + op);
-            assertTrue(source.contains("markProcessed(request.getRequestId(), \"" + op + "\")"),
-                    "入口未记账本：" + op);
+        String[] ops = {"task_plan", "task_status", "task_step", "conversations", "outputs",
+                "notifications", "memories", "messages", "reports", "usage"};
+        for (String op : ops) {
+            assertTrue(source.contains("claim(request.getRequestId(), \"" + op + "\""),
+                    "入口未接 claim：" + op);
         }
+        assertFalse(source.contains("skipIfDuplicate(request.getRequestId()"),
+                "旧的 system_logs 先查后写判重仍在使用");
+        assertFalse(source.contains("markProcessed(request.getRequestId()"),
+                "旧的 system_logs 账本写入仍在使用");
     }
 }
