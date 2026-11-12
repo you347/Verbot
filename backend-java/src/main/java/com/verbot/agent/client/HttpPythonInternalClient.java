@@ -7,6 +7,7 @@ import com.verbot.agent.client.dto.MemoryReindexPayload;
 import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
+import com.verbot.agent.client.dto.MandateRevokedPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
@@ -102,6 +103,12 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     @Override
     public void stopTask(long taskId, TaskStopPayload payload) {
         post("/api/v1/tasks/" + taskId + "/stop", payload, "停止任务");
+    }
+
+    @Override
+    public void notifyMandateRevoked(long taskId, String reason) {
+        post("/api/v1/tasks/" + taskId + "/mandate/revoked",
+                new MandateRevokedPayload(reason), "通知 Mandate 撤销");
     }
 
     @Override

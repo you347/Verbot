@@ -767,6 +767,14 @@ public class TaskServiceImpl implements TaskService {
     /** 撤销授权（仅所有者）：只写 Mandate 撤销字段与 task_events，不硬停 run（T0-3b）。 */
     MandateRevokeResult revokeMandate(long userId, long taskId, String reason) {
         LocalDateTime revokedAt = taskMandateService.revoke(userId, taskId, reason);
+        // V3-P：撤销事务提交后 best-effort 通知 Python 在安全点重校验（T0-3b，不硬停）。
+        // 通知失败只 WARN，不得回滚已提交的撤销、也不得让撤销接口报错。
+        // 幂等重撤（已撤销）同样通知：Python 侧仍需感知以停止继续推进。
+        try {
+            pythonInternalClient.notifyMandateRevoked(taskId, reason);
+        } catch (RuntimeException ex) {
+            log.warn("推送 Mandate 撤销通知失败（task_id={}），撤销已生效", taskId, ex);
+        }
         return new MandateRevokeResult(taskId, revokedAt);
     }
 

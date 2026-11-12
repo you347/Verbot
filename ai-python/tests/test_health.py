@@ -112,10 +112,19 @@ class TestInternalKeyGuard:
         "agent_id": 1,
         "user_id": 1,
         "session_id": "sess-42",
+        "run_id": "run-health-test",
         "agent_config": {"id": 1, "name": "测试Agent"},
         "input_text": "帮我检索文件",
         "command_mode": "goal",
         "workspace_path": "C:/tmp/verbot-ws",
+        "mandate": {
+            "mandate_id": 1,
+            "scope": {
+                "workspace_path": "C:/tmp/verbot-ws",
+                "allowed_tools": ["file_search"],
+            },
+            "policy_version": "pv-health-test",
+        },
     }
 
     def test_missing_internal_key_is_forbidden(self, monkeypatch: pytest.MonkeyPatch) -> None:

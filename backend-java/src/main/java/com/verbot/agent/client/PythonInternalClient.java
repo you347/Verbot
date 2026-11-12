@@ -7,6 +7,7 @@ import com.verbot.agent.client.dto.MemoryReindexPayload;
 import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
+import com.verbot.agent.client.dto.MandateRevokedPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
@@ -43,6 +44,13 @@ public interface PythonInternalClient {
 
     /** {@code POST /api/v1/tasks/{task_id}/stop} —— 停止任务。 */
     void stopTask(long taskId, TaskStopPayload payload);
+
+    /**
+     * {@code POST /api/v1/tasks/{task_id}/mandate/revoked} —— 通知 Python Mandate 已撤销（V3-P）。
+     *
+     * <p>T0-3b：只通知 + Python 在安全点重校验，不做 stop_task 硬停；任务未运行时 Python 侧幂等 no-op。</p>
+     */
+    void notifyMandateRevoked(long taskId, String reason);
 
     /** {@code POST /api/v1/tasks/{task_id}/input} —— 转发用户输入回复。 */
     void submitTaskInput(long taskId, TaskInputPayload payload);

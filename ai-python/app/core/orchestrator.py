@@ -149,6 +149,81 @@ _run_heartbeat_tasks: dict[int, "asyncio.Task[None]"] = {}
 #: run 心跳间隔（秒）：Java 侧默认 90s 无心跳判 restarted，30s 提供 3 倍余量。
 RUN_HEARTBEAT_INTERVAL_SECONDS = 30
 
+#: 运行中任务的撤销标记：``task_id -> 原因``（P5/V3-P）。
+#: Java 推送撤销通知后置位；安全点重校验命中即收尾，不做硬停（T0-3b）。
+#: 仅对本进程 ``_running_tasks`` 中存在的任务生效（未运行 → no-op）；
+#: ctx 释放路径负责清理，避免标记泄漏到后续同 id 任务。
+_revoked_mandates: dict[int, str] = {}
+
+
+class MandateRevokedError(RuntimeError):
+    """任务授权已撤销：在安全点抛出，交由 ``_handle_task_error`` 收尾。"""
+
+
+def notify_mandate_revoked(task_id: int, reason: Optional[str] = None) -> bool:
+    """记录 Mandate 撤销标记（``POST /tasks/{task_id}/mandate/revoked``，V3-P）。
+
+    只在任务仍在本进程运行时置位；未运行返回 ``False``（端点仍 200，幂等 no-op）。
+    """
+    if task_id not in _running_tasks:
+        logger.info("收到 Mandate 撤销通知，但任务未在本进程运行（no-op）：task_id=%s", task_id)
+        return False
+    text = (reason or "").strip() or "授权已撤销"
+    _revoked_mandates[task_id] = text
+    logger.warning("任务 Mandate 已撤销，等待安全点收尾：task_id=%s reason=%s", task_id, text)
+    return True
+
+
+def _assert_mandate_active(task_id: Optional[int]) -> None:
+    """安全点校验：任务授权若已撤销则抛 :class:`MandateRevokedError`。"""
+    if task_id is None:
+        return
+    reason = _revoked_mandates.get(int(task_id))
+    if reason is not None:
+        raise MandateRevokedError(f"任务授权已撤销：{reason}")
+
+
+async def _validate_mandate(payload: TaskExecuteRequest) -> None:
+    """执行前校验 Java 下发的 Mandate（V3-P）。
+
+    失败时先 best-effort 回调 ``task_status(error)``（失败只 WARN），再抛
+    ``ApiError(FORBIDDEN, 403)`` —— 拒绝执行，不创建运行上下文。
+    """
+    mandate = payload.mandate
+    valid = mandate is not None
+    if valid:
+        scope = mandate.scope if isinstance(mandate.scope, dict) else None
+        tools = scope.get("allowed_tools") if scope is not None else None
+        valid = (
+            int(mandate.mandate_id or 0) > 0
+            and bool((mandate.policy_version or "").strip())
+            and scope is not None
+            and scope.get("workspace_path") == payload.workspace_path
+            and isinstance(tools, list)
+            and all(isinstance(item, str) for item in tools)
+            and "*" not in tools
+        )
+    if valid:
+        return
+
+    message = "任务授权无效或缺失"
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_status(
+            payload.task_id,
+            status="error",
+            error_message=message,
+            run_id=payload.run_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 回调失败不改变「拒绝执行」事实
+        logger.warning(
+            "回调 task_status(error) 失败（mandate 校验，task_id=%s）：%s",
+            payload.task_id, type(exc).__name__,
+        )
+    logger.warning("拒绝执行：task_id=%s 的 Mandate 缺失或非法", payload.task_id)
+    raise ApiError(ErrorCode.FORBIDDEN, "任务授权无效或已撤销", http_status=403)
+
 
 def list_running_tasks() -> list[TaskRunContext]:
     """列出当前进程内运行中的任务（供自检/调试）。"""
@@ -583,6 +658,9 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     input_text: str = state["input_text"]
     conversation_history: list[dict[str, str]] = list(state.get("conversation_history", []))
     workspace_path: str = state.get("workspace_path") or (agent_config.workspace_path or "")
+
+    # V3-P 安全点：每轮执行开始前重校验授权（已撤销则抛 MandateRevokedError 收尾）。
+    _assert_mandate_active(task_id)
 
     logger.info("节点 execute：task_id=%s 调 LLM 生成回复（ReAct 工具循环）", task_id)
 
@@ -1082,6 +1160,9 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
             http_status=400,
         )
 
+    # P5/V3-P：执行前校验 Mandate（缺失/非法/工作区不一致/通配工具 → 403，不创建 ctx）。
+    await _validate_mandate(payload)
+
     if task_id in _running_tasks:
         raise ApiError(
             ErrorCode.PARAM_INVALID,
@@ -1232,6 +1313,8 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         if not ctx.waiting_confirmation:
             _stop_run_heartbeat(ctx.task_id)
             _running_tasks.pop(ctx.task_id, None)
+            # V3-P：ctx 释放即清撤销标记，避免泄漏到后续同 id 任务。
+            _revoked_mandates.pop(ctx.task_id, None)
 
 
 async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
@@ -1297,6 +1380,8 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
     finally:
         _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
+        # V3-P：任务已收尾（含撤销收尾），撤销标记不得残留。
+        _revoked_mandates.pop(ctx.task_id, None)
 
 
 async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
@@ -1309,6 +1394,8 @@ async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
 
     # 取消即 ctx 释放：心跳不得残留。
     _stop_run_heartbeat(ctx.task_id)
+    # V3-P：任务已取消（属 ctx 释放路径），撤销标记同样清理。
+    _revoked_mandates.pop(ctx.task_id, None)
 
     try:
         await set_agent_status(
@@ -1347,6 +1434,8 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
     }
 
     try:
+        # V3-P 安全点：恢复前重校验授权；已撤销则不 resume，直接走错误收尾（error 回调带 run_id）。
+        _assert_mandate_active(ctx.task_id)
         result = await graph.ainvoke(Command(resume=decision), config=config)
         if isinstance(result, dict) and "__interrupt__" not in result:
             ctx.final_output = result.get("final_output") or ""
@@ -1366,6 +1455,8 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
         # resume 已走到终态：此时才释放 ctx 与 run 心跳（挂起期间心跳一直在跑）。
         _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
+        # V3-P：resume 结束即清撤销标记，避免泄漏到后续任务。
+        _revoked_mandates.pop(ctx.task_id, None)
 
 
 async def stop_task(task_id: int) -> dict[str, Any]:
@@ -1507,6 +1598,15 @@ async def submit_user_input(
             f"任务 {task_id} 当前不在等待用户确认状态",
             http_status=400,
         )
+
+    # V3-P：等待用户确认期间被撤销 → 不 resume，直接走错误收尾（error 回调带 run_id）。
+    try:
+        _assert_mandate_active(task_id)
+    except MandateRevokedError as exc:
+        _task_handles.pop(task_id, None)
+        ctx.waiting_confirmation = False
+        await _handle_task_error(ctx, exc)
+        return {"task_id": task_id, "status": "error", "message": str(exc)}
 
     logger.info("用户输入回复：task_id=%s input_type=%s content=%r", task_id, input_type, content[:50])
 
@@ -1695,6 +1795,9 @@ async def _request_tool_permission(
     if not task_id or state is None:
         # 无任务上下文（单元测试/内部调用）不阻塞
         return "allow_once"
+
+    # V3-P 安全点：高风险工具等待许可前重校验授权（已撤销则不再发起许可请求）。
+    _assert_mandate_active(task_id)
 
     request_id = uuid.uuid4().hex[:12]
     loop = asyncio.get_running_loop()
@@ -2125,6 +2228,8 @@ async def _call_llm_for_reply(
     step_order = 0
 
     for _turn in range(max_turns):
+        # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权。
+        _assert_mandate_active(task_id)
         turn_started = time.perf_counter()
         ai = await bound_model.ainvoke(messages)
         # 每次调用都记一条用量：成本看板的数据源，缺 usage 时如实标 is_estimated
@@ -2251,6 +2356,8 @@ async def _call_llm_for_reply(
                             )
                         continue
 
+            # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具）。
+            _assert_mandate_active(task_id)
             try:
                 result = await handler(
                     **call_args,
