@@ -6,6 +6,7 @@ import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
+import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
@@ -34,6 +35,15 @@ public interface CallbackService {
      * @param request 强类型请求体 {@link CallbackTaskStatusRequest}
      */
     void callbackTaskStatus(Long taskId, CallbackTaskStatusRequest request);
+
+    /**
+     * 回调运行心跳（{@code PUT /api/v1/callback/tasks/{task_id}/runs/{run_id}/heartbeat}）。
+     *
+     * <p>只更新 {@code task_runs.heartbeat_at}（必要时 pending→running 并补 {@code started_at}），
+     * 不改 {@code tasks.status}（T0-2a）。run 不存在时抛 {@code NOT_FOUND}（404）——
+     * 契约只列了 200、未列 404，属契约缺口，已在验收记录上报。</p>
+     */
+    void heartbeatRun(Long taskId, String runId, CallbackRunHeartbeatRequest request);
 
     /**
      * 回调任务步骤（{@code POST /api/v1/callback/tasks/{task_id}/steps}），写入表 {@code task_steps}。

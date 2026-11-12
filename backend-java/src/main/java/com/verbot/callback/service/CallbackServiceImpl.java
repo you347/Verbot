@@ -8,6 +8,7 @@ import com.verbot.callback.dto.CallbackMessageRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
+import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
@@ -32,9 +33,11 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.session.entity.Session;
 import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
+import com.verbot.task.service.TaskRunService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,6 +105,10 @@ public class CallbackServiceImpl implements CallbackService {
     /** 未闭合步骤状态（进入终态时一并收口）。 */
     private static final Set<String> OPEN_STEP_STATUSES = Set.of("pending", "executing");
 
+    /** 非终态回调状态：run 进入 running（P5/V2）。 */
+    private static final Set<String> RUNNING_REPORT_STATUSES = Set.of(
+            "planning", "executing", "retrying", "waiting_input");
+
     /** 终态任务映射到的步骤收口状态：error→error，cancelled→skipped，其余→done。 */
     private static String terminalStepStatus(String taskStatus) {
         return switch (taskStatus) {
@@ -156,6 +163,9 @@ public class CallbackServiceImpl implements CallbackService {
     /** 回调幂等 claim：写入 callback_dedup，唯一键冲突即重复投递（P5/V1）。 */
     private final CallbackDedupStore callbackDedupStore;
 
+    /** 运行态真源（P5/V2）：run_id 绑定、心跳与终态收口。 */
+    private final TaskRunService taskRunService;
+
     public CallbackServiceImpl(TaskMapper taskMapper,
                                TaskStepMapper taskStepMapper,
                                ConversationLogMapper conversationLogMapper,
@@ -169,7 +179,8 @@ public class CallbackServiceImpl implements CallbackService {
                                ObjectMapper objectMapper,
                                JdbcTemplate jdbcTemplate,
                                com.verbot.output.service.OutputSnapshotStore outputSnapshotStore,
-                               CallbackDedupStore callbackDedupStore) {
+                               CallbackDedupStore callbackDedupStore,
+                               TaskRunService taskRunService) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.conversationLogMapper = conversationLogMapper;
@@ -184,6 +195,7 @@ public class CallbackServiceImpl implements CallbackService {
         this.jdbcTemplate = jdbcTemplate;
         this.outputSnapshotStore = outputSnapshotStore;
         this.callbackDedupStore = callbackDedupStore;
+        this.taskRunService = taskRunService;
     }
 
     // ---------------------------------------------------------------------
@@ -231,6 +243,9 @@ public class CallbackServiceImpl implements CallbackService {
         }
 
         LocalDateTime now = LocalDateTime.now();
+        // P5/V2：先按 run_id 收口对应 run（不匹配只 WARN，不阻断 tasks.status 更新）
+        applyRunStatus(taskId, request, status, now);
+
         LambdaUpdateWrapper<Task> update = Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .set(Task::getStatus, status)
@@ -281,6 +296,62 @@ public class CallbackServiceImpl implements CallbackService {
                         taskId, closed, terminalStepStatus(status));
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // 1.1) run 心跳（P5/V2，T0-2a）
+    // ---------------------------------------------------------------------
+
+    @Override
+    public void heartbeatRun(Long taskId, String runId, CallbackRunHeartbeatRequest request) {
+        requireTaskId(taskId);
+        if (!StringUtils.hasText(runId)) {
+            throw invalid("run_id 不能为空");
+        }
+        LocalDateTime at = request == null ? null : request.getHeartbeatAt();
+        String host = request == null ? null : request.getHost();
+        if (!taskRunService.heartbeat(taskId, runId, at, host)) {
+            // 契约只列了 200，未列 404（契约缺口已上报）；不得静默 200
+            throw new BusinessException(ResultCode.NOT_FOUND,
+                    "运行不存在（task_id=" + taskId + "，run_id=" + runId + "）");
+        }
+        log.debug("回调 run 心跳：task_id={} run_id={} at={} host={}", taskId, runId, at, host);
+    }
+
+    /**
+     * 按 {@code run_id} 把任务状态回调投影到 {@code task_runs}（P5/V2）。
+     *
+     * <p>{@code runId} 为空时保持旧行为（只更新 {@code tasks}）并打 WARN；
+     * {@code runId} 与 {@code task_id} 不匹配时打 WARN 并跳过 run 更新，
+     * <b>不阻断</b> {@code tasks.status} 更新（旧 Python / 脏 run_id 兼容）。</p>
+     */
+    private void applyRunStatus(Long taskId, CallbackTaskStatusRequest request,
+                                String status, LocalDateTime now) {
+        String runId = request.getRunId();
+        if (!StringUtils.hasText(runId)) {
+            log.warn("任务状态回调未携带 run_id，按旧行为只更新 tasks：task_id={} status={}", taskId, status);
+            return;
+        }
+        TaskRun run = taskRunService.findByRunIdAndTaskId(runId, taskId);
+        if (run == null) {
+            log.warn("任务状态回调的 run_id 与任务不匹配，跳过 run 更新：task_id={} run_id={}",
+                    taskId, runId);
+            return;
+        }
+        String summary = request.getResultSummary() != null
+                ? request.getResultSummary() : request.getErrorMessage();
+        if (RUNNING_REPORT_STATUSES.contains(status)) {
+            LocalDateTime startedAt = request.getStartedAt() == null ? now : request.getStartedAt();
+            taskRunService.markRunning(runId, startedAt);
+            taskRunService.recordReport(runId, status, summary);
+            return;
+        }
+        String endedReason = switch (status) {
+            case "done" -> "completed";
+            case "cancelled" -> "cancelled";
+            default -> "error";
+        };
+        taskRunService.markEnded(runId, endedReason, status, summary);
     }
 
     // ---------------------------------------------------------------------

@@ -27,6 +27,7 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
+import com.verbot.task.service.TaskRunService;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
@@ -106,6 +107,10 @@ class CallbackServiceImplTest {
     @Mock
     private com.verbot.callback.dedup.CallbackDedupStore callbackDedupStore;
 
+    /** 运行态真源（P5/V2）：run_id 绑定与心跳。 */
+    @Mock
+    private TaskRunService taskRunService;
+
     private CallbackServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -126,7 +131,7 @@ class CallbackServiceImplTest {
         service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
                 agentMessageMapper, workReportMapper, llmUsageMapper, sessionMapper,
-                objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore);
+                objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore, taskRunService);
         // 默认视为首次投递（含无 request_id 的旧行为用例）；重复投递用例单独覆盖为 false。
         lenient().when(callbackDedupStore.claim(any(), any(), any())).thenReturn(true);
     }

@@ -29,6 +29,7 @@ import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStepData;
 import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
@@ -99,6 +100,10 @@ class TaskServiceImplTest {
     @Mock
     private JdbcTemplate jdbcTemplate;
 
+    /** 运行态真源（P5/V2）：派发前创建 task_runs。 */
+    @Mock
+    private TaskRunService taskRunService;
+
     private TaskServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -115,7 +120,7 @@ class TaskServiceImplTest {
     void setUp() {
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
-                userSettingMapper, jdbcTemplate);
+                userSettingMapper, jdbcTemplate, taskRunService);
     }
 
     private Agent agent(long id, long userId, long apiKeyId) {
@@ -395,6 +400,10 @@ class TaskServiceImplTest {
         AgentConfigPayload config = new AgentConfigPayload();
         when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(config);
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("11111111-1111-1111-1111-111111111111");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
 
         TaskActionData data = service.execute(1L, 50L);
 
@@ -405,6 +414,7 @@ class TaskServiceImplTest {
         assertEquals(5L, payload.getAgentId());
         assertEquals(1L, payload.getUserId());
         assertSame(config, payload.getAgentConfig());
+        assertEquals("11111111-1111-1111-1111-111111111111", payload.getRunId());
         assertEquals("executing", data.getStatus());
         verify(taskMapper).update(isNull(), any());
         verify(taskStepMapper).insert(any(TaskStep.class));
@@ -462,7 +472,7 @@ class TaskServiceImplTest {
     void getDetail_inputParamsParsedByRealJackson() {
         TaskServiceImpl real = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, new ObjectMapper(),
-                userSettingMapper, jdbcTemplate);
+                userSettingMapper, jdbcTemplate, taskRunService);
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
         TaskStep step = new TaskStep();
         step.setId(9L);
@@ -521,6 +531,10 @@ class TaskServiceImplTest {
         when(aesUtils.decrypt("ENC")).thenReturn("sk-XYZ");
         when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("22222222-2222-2222-2222-222222222222");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
 
         TaskRetryData data = service.retry(1L, 50L);
 
