@@ -12,6 +12,7 @@ import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
+import com.verbot.callback.dedup.CallbackDedupStore;
 import com.verbot.callback.entity.AgentMessage;
 import com.verbot.callback.entity.ConversationLog;
 import com.verbot.callback.entity.GlobalMemory;
@@ -120,11 +121,8 @@ public class CallbackServiceImpl implements CallbackService {
     /** 全局记忆来源：回调固定为 AI 提取。 */
     private static final String MEMORY_SOURCE_AI_EXTRACTED = "ai_extracted";
 
-    /** 幂等账本写入 {@code system_logs} 时使用的 module 值（P2/T22）。 */
+    /** 审计日志写入 {@code system_logs} 时使用的 module 值（P2/T22；仅审计，不再作为判重依据）。 */
     private static final String IDEMPOTENCY_MODULE = "callback";
-
-    /** 幂等账本 message 前缀：完整形如 {@code idempotency:<op>:<request_id>}。 */
-    private static final String IDEMPOTENCY_PREFIX = "idempotency:";
 
     private final TaskMapper taskMapper;
 
@@ -152,8 +150,11 @@ public class CallbackServiceImpl implements CallbackService {
 
     private final ObjectMapper objectMapper;
 
-    /** 幂等账本 / 重试可观测直接写 {@code system_logs}（P2/T22，不新增表、不改 schema）。 */
+    /** 重复投递审计直接写 {@code system_logs}（P2/T22；判重已改由 callback_dedup 唯一键承担）。 */
     private final JdbcTemplate jdbcTemplate;
+
+    /** 回调幂等 claim：写入 callback_dedup，唯一键冲突即重复投递（P5/V1）。 */
+    private final CallbackDedupStore callbackDedupStore;
 
     public CallbackServiceImpl(TaskMapper taskMapper,
                                TaskStepMapper taskStepMapper,
@@ -167,7 +168,8 @@ public class CallbackServiceImpl implements CallbackService {
                                SessionMapper sessionMapper,
                                ObjectMapper objectMapper,
                                JdbcTemplate jdbcTemplate,
-                               com.verbot.output.service.OutputSnapshotStore outputSnapshotStore) {
+                               com.verbot.output.service.OutputSnapshotStore outputSnapshotStore,
+                               CallbackDedupStore callbackDedupStore) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.conversationLogMapper = conversationLogMapper;
@@ -181,6 +183,7 @@ public class CallbackServiceImpl implements CallbackService {
         this.objectMapper = objectMapper;
         this.jdbcTemplate = jdbcTemplate;
         this.outputSnapshotStore = outputSnapshotStore;
+        this.callbackDedupStore = callbackDedupStore;
     }
 
     // ---------------------------------------------------------------------
@@ -194,7 +197,7 @@ public class CallbackServiceImpl implements CallbackService {
             throw invalid("请求体不能为空");
         }
         requireTaskExists(taskId);
-        if (skipIfDuplicate(request.getRequestId(), "task_plan")) {
+        if (!claim(request.getRequestId(), "task_plan", taskId)) {
             return;
         }
 
@@ -213,7 +216,6 @@ public class CallbackServiceImpl implements CallbackService {
                 .set(Task::getPlanSteps, json)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
         log.info("回调落库任务计划：task_id={} steps={}", taskId, request.getSteps().size());
-        markProcessed(request.getRequestId(), "task_plan");
     }
 
     @Override
@@ -224,7 +226,7 @@ public class CallbackServiceImpl implements CallbackService {
         }
         String status = normalizeStatus(request.getStatus(), TASK_STATUSES, "任务状态");
         requireTaskExists(taskId);
-        if (skipIfDuplicate(request.getRequestId(), "task_status")) {
+        if (!claim(request.getRequestId(), "task_status", taskId)) {
             return;
         }
 
@@ -279,8 +281,6 @@ public class CallbackServiceImpl implements CallbackService {
                         taskId, closed, terminalStepStatus(status));
             }
         }
-
-        markProcessed(request.getRequestId(), "task_status");
     }
 
     // ---------------------------------------------------------------------
@@ -300,7 +300,7 @@ public class CallbackServiceImpl implements CallbackService {
         String status = normalizeStatus(request.getStatus(), STEP_STATUSES, "步骤状态");
         String stepType = resolveStepType(request.getStepType());
         requireTaskExists(taskId);
-        if (skipIfDuplicate(request.getRequestId(), "task_step")) {
+        if (!claim(request.getRequestId(), "task_step", taskId)) {
             return;
         }
 
@@ -348,7 +348,6 @@ public class CallbackServiceImpl implements CallbackService {
             taskStepMapper.insert(step);
             log.info("回调落库 task_steps(新增): task_id={} step_order={} status={}", taskId, stepOrder, status);
         }
-        markProcessed(request.getRequestId(), "task_step");
     }
 
     // ---------------------------------------------------------------------
@@ -360,7 +359,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
-        if (skipIfDuplicate(request.getRequestId(), "conversations")) {
+        if (!claim(request.getRequestId(), "conversations", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
@@ -380,7 +379,6 @@ public class CallbackServiceImpl implements CallbackService {
         touchSessionAfterMessage(sessionId, request.getUserId(), now);
         log.info("回调落库 conversation_logs: user_id={} agent_id={} role={} session_id={}",
                 request.getUserId(), request.getAgentId(), request.getRole(), sessionId);
-        markProcessed(request.getRequestId(), "conversations");
     }
 
     /** 回调体未带 session_id 时按 {@code task_id} 反查（P4.5 §5.1）。 */
@@ -418,7 +416,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
-        if (skipIfDuplicate(request.getRequestId(), "outputs")) {
+        if (!claim(request.getRequestId(), "outputs", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
@@ -439,7 +437,6 @@ public class CallbackServiceImpl implements CallbackService {
             outputSnapshotStore.save(output.getId(), request.getFilePath());
         }
         log.info("回调落库 outputs: user_id={} file_name={}", request.getUserId(), request.getFileName());
-        markProcessed(request.getRequestId(), "outputs");
     }
 
     // ---------------------------------------------------------------------
@@ -451,7 +448,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
-        if (skipIfDuplicate(request.getRequestId(), "notifications")) {
+        if (!claim(request.getRequestId(), "notifications", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
@@ -467,7 +464,6 @@ public class CallbackServiceImpl implements CallbackService {
         notification.setUpdatedAt(now);
         notificationMapper.insert(notification);
         log.info("回调落库 notifications: user_id={} type={}", request.getUserId(), request.getType());
-        markProcessed(request.getRequestId(), "notifications");
     }
 
     // ---------------------------------------------------------------------
@@ -482,7 +478,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (request.getUserId() == null) {
             throw invalid("user_id 不能为空（全局记忆必填）");
         }
-        if (skipIfDuplicate(request.getRequestId(), "memories")) {
+        if (!claim(request.getRequestId(), "memories", null)) {
             return findExistingMemoryId(request);
         }
         LocalDateTime now = LocalDateTime.now();
@@ -497,7 +493,6 @@ public class CallbackServiceImpl implements CallbackService {
         globalMemoryMapper.insert(memory);
         log.info("回调落库 global_memories: id={} user_id={} category={}",
                 memory.getId(), request.getUserId(), request.getCategory());
-        markProcessed(request.getRequestId(), "memories");
         // 回传 id 供 Python 建向量索引（memory_vectors.source_id 为 NOT NULL）。
         // MyBatis-Plus 的 IdType.AUTO 会在 insert 后把自增主键回填到实体上。
         return memory.getId();
@@ -506,7 +501,7 @@ public class CallbackServiceImpl implements CallbackService {
     /**
      * 幂等命中时回查首次落库的记录 id。
      *
-     * <p>幂等账本（{@code system_logs}）只存 {@code request_id} 标记、不存业务 id，
+     * <p>幂等账本（{@code callback_dedup}）只存 {@code request_id} 标记、不存业务 id，
      * 故按「同 user_id + category + content 且未软删」回查最新一条。全局记忆由 LLM 抽取，
      * 同一 request_id 的内容必然一致，故该回查在重试场景下是可靠的；查不到则返回 null。</p>
      */
@@ -534,7 +529,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (request.getSenderAgentId() == null) {
             throw invalid("sender_agent_id 不能为空（agent_messages.sender_agent_id 为 NOT NULL）");
         }
-        if (skipIfDuplicate(request.getRequestId(), "messages")) {
+        if (!claim(request.getRequestId(), "messages", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
@@ -558,7 +553,6 @@ public class CallbackServiceImpl implements CallbackService {
         log.info("回调落库 agent_messages: sender={} recipient={} type={} status={}",
                 request.getSenderAgentId(), request.getRecipientAgentId(),
                 request.getMessageType(), message.getStatus());
-        markProcessed(request.getRequestId(), "messages");
     }
 
     // ---------------------------------------------------------------------
@@ -579,7 +573,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (!StringUtils.hasText(request.getSummary())) {
             throw invalid("summary 不能为空（工作报告必填）");
         }
-        if (skipIfDuplicate(request.getRequestId(), "reports")) {
+        if (!claim(request.getRequestId(), "reports", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
@@ -601,7 +595,6 @@ public class CallbackServiceImpl implements CallbackService {
         workReportMapper.insert(report);
         log.info("回调落库 work_reports: agent_id={} task_id={} status={}",
                 request.getAgentId(), request.getTaskId(), request.getStatus());
-        markProcessed(request.getRequestId(), "reports");
     }
 
     // ---------------------------------------------------------------------
@@ -616,7 +609,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (!StringUtils.hasText(request.getModelName())) {
             throw invalid("model_name 不能为空（成本统计必填）");
         }
-        if (skipIfDuplicate(request.getRequestId(), "usage")) {
+        if (!claim(request.getRequestId(), "usage", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
@@ -642,7 +635,6 @@ public class CallbackServiceImpl implements CallbackService {
         llmUsageMapper.insert(usage);
         log.info("回调落库 llm_usage: model={} in={} out={} estimated={}",
                 request.getModelName(), request.getInputTokens(), request.getOutputTokens(), usage.getIsEstimated());
-        markProcessed(request.getRequestId(), "usage");
     }
 
     // ---------------------------------------------------------------------
@@ -689,51 +681,20 @@ public class CallbackServiceImpl implements CallbackService {
         return normalizeStatus(stepType, STEP_TYPES, "步骤类型");
     }
 
-    private boolean hasText(String value) {
-        return StringUtils.hasText(value);
-    }
-
     /**
-     * 按 {@code request_id} 判断该回调是否**已成功处理过**；是则写 WARN 日志并返回 {@code true}
-     * （调用方应直接 return，不重复落库）。
+     * 认领一次回调（P5/V1）：写入 {@code callback_dedup}，与业务写入处于同一事务。
      *
-     * <p>幂等账本落在既有 {@code system_logs} 表（P2/T22）：成功落库后写入一条
-     * {@code message=idempotency:<op>:<request_id>} 的 INFO 行；重复投递时该行已存在即判重。
-     * 这样**无需新建表、无需改 schema**（T22 卡给出「查 system_logs」的备选路径）。</p>
-     *
-     * <p>重试可观测：Java 侧看到的「重复投递」正是 Python 的重试，故此处额外写一条
-     * level=WARN 的 {@code system_logs}，满足 T22「重试写 system_logs（WARN）」。</p>
-     *
-     * <p>注意：账本为**先查后写**，并发同 request_id 时存在极小竞态窗口；
-     * 回调重试由单一客户端串行发起，实际风险可忽略。若要强保证需给账本加唯一索引
-     * （改 schema，属 P3）。</p>
+     * <p>重复投递时 {@link CallbackDedupStore#claim} 返回 {@code false}，这里额外写一条
+     * WARN 级 {@code system_logs} 作为审计（历史 INFO 标记不删，但不再参与判重）。
+     * {@code request_id} 为空时保持旧行为（直接处理），由 Store 记录 {@code no_request_id} 日志。</p>
      */
-    private boolean skipIfDuplicate(String requestId, String op) {
-        if (!hasText(requestId)) {
-            return false;
-        }
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM system_logs WHERE module = ? AND message = ?",
-                Integer.class, IDEMPOTENCY_MODULE, idempotencyMarker(op, requestId));
-        if (count != null && count > 0) {
-            log.warn("回调幂等跳过（重复投递）：op={} request_id={}", op, requestId);
-            writeSystemLog("WARN",
-                    "回调重复投递已忽略（重试可观测）：op=" + op + " request_id=" + requestId);
+    private boolean claim(String requestId, String op, Long taskId) {
+        if (callbackDedupStore.claim(op, requestId, taskId)) {
             return true;
         }
+        writeSystemLog("WARN",
+                "回调重复投递已忽略（callback_dedup 命中）：op=" + op + " request_id=" + requestId);
         return false;
-    }
-
-    /** 记录幂等账本 —— **必须在业务落库成功后**调用，否则失败的回调无法重试。 */
-    private void markProcessed(String requestId, String op) {
-        if (!hasText(requestId)) {
-            return;
-        }
-        writeSystemLog("INFO", idempotencyMarker(op, requestId));
-    }
-
-    private String idempotencyMarker(String op, String requestId) {
-        return IDEMPOTENCY_PREFIX + op + ":" + requestId;
     }
 
     /** 写一条 {@code system_logs}（{@code user_id} 留空，{@code created_at/updated_at} 用默认值）。 */
