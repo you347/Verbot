@@ -2,6 +2,7 @@ package com.verbot.task.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.client.dto.AgentConfigPayload;
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -111,6 +113,10 @@ class TaskServiceImplTest {
     @Mock
     private TaskMandateService taskMandateService;
 
+    /** 派发并发槽（P5/V5）：默认有槽，无槽场景单独打桩。 */
+    @Mock
+    private TaskDispatchLimiter taskDispatchLimiter;
+
     private TaskServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -127,11 +133,13 @@ class TaskServiceImplTest {
     void setUp() {
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
-                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService);
+                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
+                taskDispatchLimiter);
         TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
                 900L, Map.of("workspace_path", "/tmp/ws"), "pv", null);
         lenient().when(taskMandateService.issue(any(Task.class))).thenReturn(mandate);
         lenient().when(taskMandateService.assertActive(anyLong())).thenReturn(mandate);
+        lenient().when(taskDispatchLimiter.tryAcquire(anyLong(), anyLong())).thenReturn(true);
     }
 
     private Agent agent(long id, long userId, long apiKeyId) {
@@ -499,7 +507,7 @@ class TaskServiceImplTest {
     void getDetail_inputParamsParsedByRealJackson() {
         TaskServiceImpl real = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, new ObjectMapper(),
-                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService);
+                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService, taskDispatchLimiter);
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
         TaskStep step = new TaskStep();
         step.setId(9L);
@@ -584,6 +592,126 @@ class TaskServiceImplTest {
         assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
         verify(taskMapper, never()).update(any(), any());
         verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("execute：无并发槽 → 不建 run、不调 Python、写 queued、状态保持 created")
+    void execute_noSlotQueuesWithoutDispatch() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
+        when(taskDispatchLimiter.tryAcquire(50L, 1L)).thenReturn(false);
+
+        TaskActionData data = service.execute(1L, 50L);
+
+        assertEquals("created", data.getStatus());
+        assertEquals("已进入排队", data.getMessage());
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).executeTask(any());
+        verify(taskMapper, never()).update(any(), any());
+        verify(taskRunService).recordQueued(50L, "{\"reason\":\"no_slot\"}");
+    }
+
+    @Test
+    @DisplayName("重试：无并发槽 → 不改 retryCount/status、不调 Python、返回 error + queued")
+    void retry_noSlotKeepsErrorAndQueues() {
+        Task task = task(50L, 1L, 5L, "error");
+        task.setRetryCount(2);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskDispatchLimiter.tryAcquire(50L, 1L)).thenReturn(false);
+
+        TaskRetryData data = service.retry(1L, 50L);
+
+        assertEquals("error", data.getStatus());
+        assertEquals(2, data.getRetryCount());
+        assertEquals("已进入排队", data.getMessage());
+        verify(taskMapper, never()).update(any(), any());
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).executeTask(any());
+        verify(taskRunService).recordQueued(50L, "{\"retry\":true}");
+    }
+
+    @Test
+    @DisplayName("停止：存在 active run → markEnded(cancelled) 立即释放槽，不只改 tasks.status")
+    void stop_closesActiveRun() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        TaskRun active = new TaskRun();
+        active.setRunId("33333333-3333-3333-3333-333333333333");
+        active.setTaskId(50L);
+        active.setState("running");
+        when(taskRunService.findActiveRun(50L)).thenReturn(active);
+
+        service.stop(1L, 50L);
+
+        verify(taskRunService).markEnded("33333333-3333-3333-3333-333333333333", "cancelled", null, "用户停止任务");
+    }
+
+    @Test
+    @DisplayName("输入回复（D56 续跑原任务）：不申请额外并发槽")
+    void replyInput_doesNotAcquireSlot() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        TaskInputRequest request = new TaskInputRequest();
+        request.setContent("继续");
+        request.setInputType("text");
+
+        service.replyInput(1L, 50L, request);
+
+        verify(taskDispatchLimiter, never()).tryAcquire(anyLong(), anyLong());
+        verify(pythonInternalClient).submitTaskInput(eq(50L), any());
+    }
+
+    @Test
+    @DisplayName("排队补位（重试）：无槽 → 保持 error、retryCount 不变、不调 Python（下一轮仍可被扫到）")
+    void dispatchQueuedRetry_noSlotKeepsError() {
+        Task task = task(50L, 1L, 5L, "error");
+        task.setRetryCount(2);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskDispatchLimiter.tryAcquire(50L, 1L)).thenReturn(false);
+
+        boolean dispatched = service.dispatchQueuedTask(50L);
+
+        assertFalse(dispatched);
+        assertEquals("error", task.getStatus());
+        assertEquals(2, task.getRetryCount());
+        verify(taskMapper, never()).update(any(), any());
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("排队补位（重试）：有槽 → retryCount+1、先 retrying 再 executing、调 Python")
+    void dispatchQueuedRetry_withSlotDispatches() {
+        Task task = task(50L, 1L, 5L, "error");
+        task.setRetryCount(2);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        Agent agent = agent(5L, 1L, 7L);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(7L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("qq-key");
+        apiKey.setEncryptedKey("ENC");
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        when(aesUtils.decrypt("ENC")).thenReturn("sk-XYZ");
+        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("44444444-4444-4444-4444-444444444444");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
+
+        boolean dispatched = service.dispatchQueuedTask(50L);
+
+        assertTrue(dispatched);
+        assertEquals(3, task.getRetryCount());
+        verify(pythonInternalClient).executeTask(any());
+        // 状态推进顺序：先写 retrying（retry_count+1），再写 executing
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<Task>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(taskMapper, times(2)).update(isNull(), captor.capture());
+        List<LambdaUpdateWrapper<Task>> updates = captor.getAllValues();
+        assertTrue(updates.get(0).getSqlSet().contains("retry_count"));
+        assertTrue(updates.get(0).getParamNameValuePairs().containsValue("retrying"));
+        assertTrue(updates.get(0).getParamNameValuePairs().containsValue(3));
+        assertTrue(updates.get(1).getParamNameValuePairs().containsValue("executing"));
     }
 
     // ------------------------------------------------------------------
