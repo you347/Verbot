@@ -51,6 +51,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import sqlite3
 import time
 import uuid
@@ -106,6 +107,8 @@ class TaskRunContext:
     #: 会话标识（P4.5）：主图 ``thread_id``、私有短期记忆分桶、下行事件均以它为准。
     #: Java 未下发时为空串，走 legacy 兜底（thread_id / 旧短期记忆键）。
     session_id: str = ""
+    #: Java ``task_runs.run_id``（P5/V2）：状态回调与 30s 心跳均携带；空串由 submit 拒绝。
+    run_id: str = ""
     token_budget: Optional[int] = None
     cancelled: bool = False
     waiting_confirmation: bool = False
@@ -116,9 +119,11 @@ class TaskRunContext:
     plan_confirmed_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-#: 运行中的任务表：``task_id -> TaskRunContext``（进程内单 Agent 链路）。
+#: 运行中的任务表：``task_id -> TaskRunContext``（**本进程已加载上下文缓存**）。
 #: P2（M1-E）：多 Agent 运行中任务的**多进程可见性**改由 ``state.RunningTaskRegistry``
 #: 承载（默认内存、可选 Redis 镜像）；本表保留以兼容既有单 Agent 语义。
+#: P5/V2：判重/恢复的**真源是 Java ``task_runs``**，本表只缓存本进程已加载的上下文，
+#: 不得据它跨进程推断 run 是否仍在运行。
 _running_tasks: dict[int, TaskRunContext] = {}
 
 #: 需要用户事前许可的工具：能在真机执行任意命令，没有确认等于把 rm -rf 交给模型。
@@ -136,6 +141,14 @@ _task_permission_grants: dict[int, set[str]] = {}
 #:  比 P1 的「置标志位等节点自查」更可靠，也不会残留半执行状态）。
 _task_handles: dict[int, "asyncio.Task[None]"] = {}
 
+#: 运行心跳协程句柄：``task_id -> asyncio.Task``（P5/V2）。
+#: 每 ``RUN_HEARTBEAT_INTERVAL_SECONDS`` 调一次 Java run 心跳端点；
+#: plan 模式挂起等待用户确认期间**保留**，由 ctx 释放路径负责取消。
+_run_heartbeat_tasks: dict[int, "asyncio.Task[None]"] = {}
+
+#: run 心跳间隔（秒）：Java 侧默认 90s 无心跳判 restarted，30s 提供 3 倍余量。
+RUN_HEARTBEAT_INTERVAL_SECONDS = 30
+
 
 def list_running_tasks() -> list[TaskRunContext]:
     """列出当前进程内运行中的任务（供自检/调试）。"""
@@ -145,6 +158,43 @@ def list_running_tasks() -> list[TaskRunContext]:
 def get_run_context(task_id: int) -> Optional[TaskRunContext]:
     """获取指定任务的运行时上下文（不存在返回 None）。"""
     return _running_tasks.get(task_id)
+
+
+async def _run_heartbeat_loop(ctx: TaskRunContext) -> None:
+    """每 30 秒上报一次 run 心跳；异常只 WARN，不打断任务。"""
+    while True:
+        await asyncio.sleep(RUN_HEARTBEAT_INTERVAL_SECONDS)
+        try:
+            from app.services.java_callback import get_java_callback_client
+
+            await get_java_callback_client().report_run_heartbeat(
+                ctx.task_id, ctx.run_id, host=socket.gethostname()
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 心跳失败不打断任务
+            logger.warning(
+                "run 心跳回调失败（task_id=%s run_id=%s）：%s",
+                ctx.task_id, ctx.run_id, type(exc).__name__,
+            )
+
+
+def _start_run_heartbeat(ctx: TaskRunContext) -> None:
+    """为任务启动心跳协程（幂等：同一 task_id 已在跑则不重复创建）。"""
+    if not ctx.run_id:
+        logger.warning("任务缺少 run_id，跳过 run 心跳：task_id=%s", ctx.task_id)
+        return
+    existing = _run_heartbeat_tasks.get(ctx.task_id)
+    if existing is not None and not existing.done():
+        return
+    _run_heartbeat_tasks[ctx.task_id] = asyncio.create_task(_run_heartbeat_loop(ctx))
+
+
+def _stop_run_heartbeat(task_id: int) -> None:
+    """取消并移除任务的 run 心跳协程（ctx 释放路径统一调用）。"""
+    task = _run_heartbeat_tasks.pop(task_id, None)
+    if task is not None and not task.done():
+        task.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +213,8 @@ class TaskGraphState(TypedDict, total=False):
     user_id: int
     #: 会话标识（P4.5）：贯穿 ``persist`` / ``notify`` 等节点，用于 thread 与事件归属。
     session_id: str
+    #: 运行 ID（P5/V2）：``persist`` 回调 task_status 时携带，绑定 Java ``task_runs``。
+    run_id: str
     command_mode: CommandMode
     agent_config: AgentConfig
     input_text: str
@@ -662,6 +714,7 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
                 status=final_status,
                 result_summary=summary[:200],
                 budget_exceeded=budget_exceeded,
+                run_id=state.get("run_id"),
             )
         except ApiError as exc:
             logger.warning("回调 task_status 失败（task_id=%s code=%s）", task_id, exc.code)
@@ -1019,6 +1072,16 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
           联调确认后回填契约 ``python-internal.yaml``。
     """
     task_id = payload.task_id
+    # P5/V2：run_id 由 Java ``task_runs`` 下发，是心跳与状态回调的绑定键；空值必须拒绝，
+    # 不得静默执行（否则 Java 侧 run 永远收不到心跳/终态）。
+    run_id = (payload.run_id or "").strip()
+    if not run_id:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"任务 {task_id} 缺少 run_id，拒绝执行",
+            http_status=400,
+        )
+
     if task_id in _running_tasks:
         raise ApiError(
             ErrorCode.PARAM_INVALID,
@@ -1035,6 +1098,7 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         input_text=payload.input_text,
         agent_config=payload.agent_config,
         session_id=payload.session_id,
+        run_id=run_id,
         token_budget=getattr(payload, "token_budget", None),
     )
     _running_tasks[task_id] = ctx
@@ -1072,6 +1136,7 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "agent_id": ctx.agent_id,
         "user_id": ctx.user_id,
         "session_id": ctx.session_id,
+        "run_id": ctx.run_id,
         "command_mode": ctx.command_mode,
         "agent_config": ctx.agent_config,
         "input_text": ctx.input_text,
@@ -1091,6 +1156,9 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "budget_exceeded": False,
         "error": None,
     }
+
+    # P5/V2：启动图前拉起 run 心跳；plan 挂起期间 ctx 保留，心跳任务不得随之结束。
+    _start_run_heartbeat(ctx)
 
     try:
         graph = _get_task_graph()
@@ -1124,6 +1192,7 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
                     await get_java_callback_client().report_task_status(
                         task_id=ctx.task_id,
                         status="waiting_input",
+                        run_id=ctx.run_id,
                     )
                 except Exception:  # noqa: BLE001 - 回调失败不阻断挂起语义
                     logger.warning("plan 挂起状态回调 Java 失败：task_id=%s", ctx.task_id)
@@ -1159,7 +1228,9 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         # 既不从列表消失，也会让同 task_id 重投被误判「已在运行中」(40001)。
         # plan 模式图挂起在 interrupt、等用户确认，须保留 ctx 供
         # ``submit_user_input`` → ``_resume_task_graph``（其自身 finally 负责释放）。
+        # 心跳同理：挂起期间保留，ctx 真正释放时才取消。
         if not ctx.waiting_confirmation:
+            _stop_run_heartbeat(ctx.task_id)
             _running_tasks.pop(ctx.task_id, None)
 
 
@@ -1217,12 +1288,14 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
             ctx.task_id,
             status="error",
             error_message=f"{type(exc).__name__}: {exc}"[:500],
+            run_id=ctx.run_id,
         )
     except Exception as cb_exc:  # noqa: BLE001 - 回调失败不改变「已出错」事实
         logger.warning(
             "回调 task_status(error) 失败（task_id=%s）：%s", ctx.task_id, type(cb_exc).__name__
         )
     finally:
+        _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
 
 
@@ -1233,6 +1306,9 @@ async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
     故沿用 P1 的 ``done`` + message 区分（``tasks.status`` 侧的 ``cancelled`` 由 Java 落库）。
     """
     from app.core.state import set_agent_status
+
+    # 取消即 ctx 释放：心跳不得残留。
+    _stop_run_heartbeat(ctx.task_id)
 
     try:
         await set_agent_status(
@@ -1287,6 +1363,8 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
     finally:
         ctx.waiting_confirmation = False
         _task_handles.pop(ctx.task_id, None)
+        # resume 已走到终态：此时才释放 ctx 与 run 心跳（挂起期间心跳一直在跑）。
+        _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
 
 
@@ -1321,6 +1399,7 @@ async def stop_task(task_id: int) -> dict[str, Any]:
         # 图已结束（含挂起在 interrupt、协程早已返回的 plan 模式）→ 直接置状态。
         await _mark_task_cancelled(ctx)
 
+    _stop_run_heartbeat(task_id)
     _running_tasks.pop(task_id, None)
     logger.info("任务已停止：task_id=%s", task_id)
     return {"task_id": task_id, "status": "stopped"}
@@ -1372,6 +1451,7 @@ async def stop_agent(agent_id: int) -> dict[str, Any]:
             handle.cancel()
         else:
             await _mark_task_cancelled(ctx)
+        _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
 
     # 清 Redis 状态（按 user_id 维度逐个清；P1 简化：遍历相关任务上下文）
@@ -3370,6 +3450,7 @@ async def _persist_subtask_status(subtask: Subtask) -> None:
             subtask.task_id,
             status=_CONTRACT_TASK_STATUS.get(subtask.status, "executing"),
             result_summary=(subtask.result or subtask.error or "")[:200] or None,
+            run_id=None,  # supervisor 子任务暂无 run
         )
     except Exception as exc:  # noqa: BLE001 - 状态回调 best-effort，失败不阻断闭环
         logger.debug(
@@ -3620,6 +3701,7 @@ async def _report_parent_status(
             parent_task_id,
             status=_CONTRACT_TASK_STATUS.get(status, status),
             result_summary=(aggregation.get("summary") or "")[:200] or None,
+            run_id=None,  # supervisor 子任务暂无 run
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("父任务状态回调失败：task_id=%s error=%s", parent_task_id, type(exc).__name__)
