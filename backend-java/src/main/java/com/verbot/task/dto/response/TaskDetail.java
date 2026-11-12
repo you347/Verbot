@@ -77,6 +77,9 @@ public class TaskDetail {
     /** 关联授权 ID（P5/V3，只读）。 */
     private Long mandateId;
 
+    /** 阶段投影（P5/V6，只读、不落库；取值见 {@code TaskStageService}）。 */
+    private String stage;
+
     public Long getId() {
         return id;
     }
@@ -251,5 +254,13 @@ public class TaskDetail {
 
     public void setMandateId(Long mandateId) {
         this.mandateId = mandateId;
+    }
+
+    public String getStage() {
+        return stage;
+    }
+
+    public void setStage(String stage) {
+        this.stage = stage;
     }
 }

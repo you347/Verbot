@@ -149,6 +149,10 @@ _run_heartbeat_tasks: dict[int, "asyncio.Task[None]"] = {}
 #: run 心跳间隔（秒）：Java 侧默认 90s 无心跳判 restarted，30s 提供 3 倍余量。
 RUN_HEARTBEAT_INTERVAL_SECONDS = 30
 
+#: 通知去重时间桶（秒）：同任务同类型通知在桶内只发一次（P5/V6）。
+#: 通过在 effect key 追加 ``epoch // 600`` 实现，下一桶自然可再次提醒。
+NOTIFY_DEDUP_BUCKET_SECONDS = 600
+
 #: 运行中任务的撤销标记：``task_id -> 原因``（P5/V3-P）。
 #: Java 推送撤销通知后置位；安全点重校验命中即收尾，不做硬停（T0-3b）。
 #: 仅对本进程 ``_running_tasks`` 中存在的任务生效（未运行 → no-op）；
@@ -851,7 +855,8 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     task_id: int = state["task_id"]
     agent_config: AgentConfig = state["agent_config"]
     user_id: int = state["user_id"]
-    final_output: str = state.get("final_output", "")
+    final_output: str = state.get("final_output", "") or ""
+    budget_exceeded = bool(state.get("budget_exceeded"))
 
     logger.info("节点 notify：task_id=%s 发 notification + tts_request", task_id)
 
@@ -865,21 +870,26 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     )
 
     # 发 notification（task_done）
+    # P5/V6 通知收敛：只有「真正产出结果」的完成才提醒用户。
+    #   - 无 final_output：没有可看的结论，不该打扰；
+    #   - budget_exceeded：预算中止已由 persist 报 error（错误路径另有通知），
+    #     不能再发一条「任务完成」自相矛盾。
     # P5/V4：先写本地 effect 队列再发送（M-4 Outbox）；notify 启动不补发。
     # done/error/waiting_input 属关键通知，quiet=0（计入健康面板）。
-    await _emit_persistent_notify(
-        state,
-        key_suffix="task_done",
-        event=build_notification(
-            notification_type="task_done",
-            agent_id=agent_config.id,
-            agent_name=agent_config.name,
-            title="任务完成",
-            content=final_output[:200] or "任务已执行完成",
-            priority="normal",
-        ),
-        quiet=False,
-    )
+    if final_output and not budget_exceeded:
+        await _emit_persistent_notify(
+            state,
+            key_suffix="task_done",
+            event=build_notification(
+                notification_type="task_done",
+                agent_id=agent_config.id,
+                agent_name=agent_config.name,
+                title="任务完成",
+                content=final_output[:200],
+                priority="normal",
+            ),
+            quiet=False,
+        )
 
     # 发 tts_request（让前端播报 LLM 回复；场景 done）
     if final_output:
@@ -1296,6 +1306,24 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
                     )
                 except Exception:  # noqa: BLE001 - 回调失败不阻断挂起语义
                     logger.warning("plan 挂起状态回调 Java 失败：task_id=%s", ctx.task_id)
+                # P5/V6：挂起等确认是「待你处理」的关键通知，quiet=0。
+                # 与 task_done / agent_error 一样走 effect 队列的 10 分钟去重。
+                try:
+                    await _emit_persistent_notify(
+                        {"task_id": ctx.task_id, "user_id": ctx.user_id},
+                        key_suffix="waiting_input",
+                        event=build_notification(
+                            notification_type="waiting_input",
+                            agent_id=ctx.agent_id,
+                            agent_name=ctx.agent_config.name,
+                            title="任务等待你的确认",
+                            content="计划已生成，请查看后回复确认",
+                            priority="high",
+                        ),
+                        quiet=False,
+                    )
+                except Exception:  # noqa: BLE001 - 通知失败不阻断挂起语义
+                    logger.warning("plan 挂起通知发送失败：task_id=%s", ctx.task_id)
                 # P4.5 / T44-R1：挂起也播报一句，避免用户以为任务没反应。
                 # 文案取「可读的一句话」，不塞原始 interrupt 载荷。
                 try:
@@ -1354,9 +1382,7 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
             message=f"任务执行出错：{type(exc).__name__}",
         )
         # 发 notification（agent_error）
-        from app.routers.ws import get_connection_manager
-        from app.schemas.ws_events import utc_now_iso8601_ms
-
+        # P5/V6：错误通知保留，并复用 effect 队列的 10 分钟同类型去重（重试链路只提醒一次）。
         event = build_notification(
             notification_type="agent_error",
             agent_id=ctx.agent_id,
@@ -1365,7 +1391,12 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
             content=str(exc)[:200],
             priority="high",
         )
-        await get_connection_manager().send_to_user(ctx.user_id, event)
+        await _emit_persistent_notify(
+            {"task_id": ctx.task_id, "user_id": ctx.user_id},
+            key_suffix="agent_error",
+            event=event,
+            quiet=False,
+        )
     except Exception:  # noqa: BLE001 - 错误处理中再出错也不能让任务卡死
         logger.exception("错误处理本身失败：task_id=%s", ctx.task_id)
 
@@ -1963,11 +1994,15 @@ async def _emit_persistent_notify(
 
     - 队列未初始化：保持旧行为，直接发送；
     - 入队失败：只 WARN，不阻断通知；
-    - 发送失败：队列行保留（重启时 notify 一律 ``dropped``，不补发过期播报）。
+    - 发送失败：队列行保留（重启时 notify 一律 ``dropped``，不补发过期播报）；
+    - **10 分钟同类型去重（P5/V6）**：key 追加 10 分钟时间桶，``enqueue`` 返回的
+      ``generation > 1`` 说明本桶内已发过同类通知，跳过 WS 发送（只记 debug）。
+      下一桶是新 key、generation=1，可再次提醒。不新增/修改 ``effects.py``。
     """
     task_id = int(state["task_id"])
     user_id = int(state["user_id"])
-    key = f"{task_id}:{key_suffix}"
+    bucket = int(time.time()) // NOTIFY_DEDUP_BUCKET_SECONDS
+    key = f"{task_id}:{key_suffix}:{bucket}"
 
     from app.core.effects import get_effect_queue_if_ready
 
@@ -1987,6 +2022,18 @@ async def _emit_persistent_notify(
                 task_id, key, exc_info=True,
             )
             queue, generation = None, None
+
+    if generation is not None and generation > 1:
+        # 本 10 分钟桶内同任务同类型已发送过：不重复打扰（行标记完成，避免 pending 噪音）
+        logger.debug(
+            "10 分钟桶内已发送过同类通知，跳过：task_id=%s key=%s generation=%s",
+            task_id, key, generation,
+        )
+        try:
+            await queue.complete("notify", key, generation)
+        except Exception:  # noqa: BLE001 - 标记失败不影响「已去重」事实
+            logger.debug("notify 去重行标记完成失败：key=%s", key, exc_info=True)
+        return
 
     try:
         await _send_ws_event(user_id, event)

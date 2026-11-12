@@ -117,6 +117,10 @@ class TaskServiceImplTest {
     @Mock
     private TaskDispatchLimiter taskDispatchLimiter;
 
+    /** 阶段投影（P5/V6）：规则由 TaskStageServiceTest 覆盖，这里只验证填充。 */
+    @Mock
+    private TaskStageService taskStageService;
+
     private TaskServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -134,7 +138,7 @@ class TaskServiceImplTest {
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
-                taskDispatchLimiter);
+                taskDispatchLimiter, taskStageService);
         TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
                 900L, Map.of("workspace_path", "/tmp/ws"), "pv", null);
         lenient().when(taskMandateService.issue(any(Task.class))).thenReturn(mandate);
@@ -507,7 +511,8 @@ class TaskServiceImplTest {
     void getDetail_inputParamsParsedByRealJackson() {
         TaskServiceImpl real = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, new ObjectMapper(),
-                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService, taskDispatchLimiter);
+                userSettingMapper, jdbcTemplate, taskRunService, taskMandateService, taskDispatchLimiter,
+                taskStageService);
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
         TaskStep step = new TaskStep();
         step.setId(9L);
