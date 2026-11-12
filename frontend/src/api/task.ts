@@ -46,12 +46,95 @@ export interface TaskCreateRequest {
   attachments?: Attachment[] | null
 }
 
+/**
+ * 任务阶段（P5 V6：后端 TaskStageService 顺序派生，只读、不落库）。
+ *
+ * 六值严格对应后端契约枚举；`GET /tasks`、`GET /tasks/{id}` 返回的 `stage` 是派生值，
+ * 前端只读展示，不得按 status 自行猜测或伪造。
+ */
+export type TaskStage =
+  | 'ended'
+  | 'person/answer'
+  | 'working/queued'
+  | 'working'
+  | 'person/recovery'
+  | 'idle'
+
+/** 阶段分组（Dashboard 分组顺序：待你处理 → 进行中 → 已结束 → 空闲） */
+export type TaskStageGroup = 'person' | 'working' | 'ended' | 'idle' | 'unknown'
+
+/**
+ * 阶段中文标签。
+ * 缺失/未知统一返回「未知阶段」，不冒充任何真实阶段（旧后端兼容）。
+ */
+export function stageLabel(stage?: string | null): string {
+  switch (stage) {
+    case 'person/answer':
+      return '待你回答'
+    case 'person/recovery':
+      return '待重新执行'
+    case 'working/queued':
+      return '排队中'
+    case 'working':
+      return '执行中'
+    case 'ended':
+      return '已结束'
+    case 'idle':
+      return '空闲'
+    default:
+      return '未知阶段'
+  }
+}
+
+/**
+ * 阶段优先级（数值越大越靠前）：待你处理 > 进行中 > 已结束 > 空闲。
+ * 缺失/未知为 -1，排序置后，不当作任何真实阶段。
+ */
+export function stagePriority(stage?: string | null): number {
+  switch (stage) {
+    case 'person/answer':
+      return 5
+    case 'person/recovery':
+      return 4
+    case 'working':
+      return 3
+    case 'working/queued':
+      return 2
+    case 'ended':
+      return 1
+    case 'idle':
+      return 0
+    default:
+      return -1
+  }
+}
+
+/** 阶段 → 分组；缺失/未知归入 unknown（legacy 显示兜底，不伪造真实分组） */
+export function stageGroup(stage?: string | null): TaskStageGroup {
+  switch (stage) {
+    case 'person/answer':
+    case 'person/recovery':
+      return 'person'
+    case 'working':
+    case 'working/queued':
+      return 'working'
+    case 'ended':
+      return 'ended'
+    case 'idle':
+      return 'idle'
+    default:
+      return 'unknown'
+  }
+}
+
 /** 创建任务响应 data */
 export interface TaskCreateData {
   task_id: number
   /** 会话标识（服务端在请求未带时生成；下一次提交必须原样带回，否则永远归并不了） */
   session_id?: string | null
   status: string
+  /** 任务阶段（后端派生；创建时固定 working/queued，旧后端可能不返回） */
+  stage?: TaskStage
   created_at: string
 }
 
@@ -94,6 +177,8 @@ export interface TaskDetail {
   input_type: InputType | string
   command_mode: CommandMode | string
   status: string
+  /** 任务阶段（P5 V6 后端派生；只读展示，缺失表示旧后端/接口未返回） */
+  stage?: TaskStage
   workspace_path: string
   attachments: Attachment[] | null
   result_summary: string | null
@@ -150,6 +235,8 @@ export interface TaskListItem {
   session_id?: string | null
   title: string
   status: string
+  /** 任务阶段（P5 V6 后端派生；只读展示，缺失表示旧后端/接口未返回） */
+  stage?: TaskStage
   command_mode: CommandMode | string
   input_type: InputType | string
   retry_count: number

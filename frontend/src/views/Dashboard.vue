@@ -44,7 +44,12 @@ import {
   stopTask as stopTask_api,
   sendSessionMessage,
   submitTaskInput,
-  type Attachment
+  stageGroup,
+  stageLabel,
+  stagePriority,
+  type Attachment,
+  type TaskStage,
+  type TaskStageGroup
 } from '@/api/task'
 import { ApiError } from '@/api/request'
 
@@ -214,6 +219,75 @@ const session_tasks = computed<WorkbenchTaskCard[]>(() => {
       completed_at: fresh?.completed_at ?? t.completed_at ?? null
     }
   })
+})
+
+/* ------------------------- 阶段分组（V6-W：只读后端 stage） ------------------------- */
+
+/** 阶段分组展示项：会话内任务 + 后端派生 stage（缺失为 null，不伪造） */
+interface StageBoardItem {
+  id: number
+  title: string
+  stage: TaskStage | null
+  group: TaskStageGroup
+  priority: number
+}
+
+const STAGE_GROUP_ORDER: TaskStageGroup[] = ['person', 'working', 'ended', 'idle', 'unknown']
+const STAGE_GROUP_LABEL: Record<TaskStageGroup, string> = {
+  person: '待你处理',
+  working: '进行中',
+  ended: '已结束',
+  idle: '空闲',
+  unknown: '未知阶段'
+}
+
+/**
+ * 会话内任务的阶段：优先取任务详情（同一任务的最新派生值），
+ * 其次列表接口返回的 stage，最后会话任务列表自带的 stage。
+ */
+const stage_items = computed<StageBoardItem[]>(() => {
+  const stage_by_id = new Map<number, TaskStage | null>()
+  for (const t of session_store.tasks) stage_by_id.set(t.id, t.stage ?? null)
+  for (const t of task_store.tasks) {
+    if (t.stage) stage_by_id.set(t.id, t.stage)
+  }
+  const current = task_store.current_task
+  if (current?.stage) stage_by_id.set(current.id, current.stage)
+
+  return session_tasks.value.map((t) => {
+    const stage = stage_by_id.get(t.id) ?? null
+    return {
+      id: t.id,
+      title: t.title || `任务 #${t.id}`,
+      stage,
+      group: stageGroup(stage),
+      priority: stagePriority(stage)
+    }
+  })
+})
+
+/**
+ * 按阶段分组：待你处理 → 进行中 → 已结束 → 空闲。
+ * 列表里一条 stage 都没有（旧后端/接口未返回）时返回空数组，页面保持原显示、不伪造分组。
+ */
+const stage_board = computed(() => {
+  const items = stage_items.value
+  if (!items.some((item) => item.stage != null)) return []
+  return STAGE_GROUP_ORDER.map((key) => ({
+    key,
+    label: STAGE_GROUP_LABEL[key],
+    items: items.filter((item) => item.group === key)
+  })).filter((group) => group.items.length > 0)
+})
+
+/** 会话展示阶段 = 会话内任务中优先级最高的 stage（无 stage 时为 null） */
+const session_stage = computed<TaskStage | null>(() => {
+  let best: StageBoardItem | null = null
+  for (const item of stage_items.value) {
+    if (item.stage == null) continue
+    if (!best || item.priority > best.priority) best = item
+  }
+  return best?.stage ?? null
 })
 
 /** 中栏执行步骤（真实：TaskDetail.steps，含 input_params / output_result） */
@@ -1000,6 +1074,41 @@ function go_usage(): void {
           </div>
         </section>
 
+        <!--
+          阶段分组（V6-W）：只读后端 stage，按「待你处理 → 进行中 → 已结束 → 空闲」排列。
+          接口未返回 stage（旧后端）时 stage_board 为空，整块不渲染，保持原列表显示。
+        -->
+        <section v-if="stage_board.length" class="stage-board">
+          <div class="stage-board__head">
+            <span class="stage-board__title">本会话任务 · 按阶段</span>
+            <span
+              v-if="session_stage"
+              class="stage-badge"
+              :class="`stage-badge--${stageGroup(session_stage)}`"
+              title="取会话内任务中优先级最高的阶段"
+            >
+              {{ stageLabel(session_stage) }}
+            </span>
+          </div>
+          <div v-for="group in stage_board" :key="group.key" class="stage-group">
+            <div class="stage-group__head">
+              <span class="stage-group__label">{{ group.label }}</span>
+              <span class="stage-group__count">{{ group.items.length }}</span>
+            </div>
+            <RouterLink
+              v-for="item in group.items"
+              :key="item.id"
+              class="stage-item"
+              :to="{ name: 'task_detail', params: { task_id: item.id } }"
+            >
+              <span class="stage-item__title">{{ item.title }}</span>
+              <span class="stage-badge" :class="`stage-badge--${item.group}`">
+                {{ stageLabel(item.stage) }}
+              </span>
+            </RouterLink>
+          </div>
+        </section>
+
         <ConversationPanel
           :header="header"
           :session_id="chat_session_id"
@@ -1304,6 +1413,103 @@ function go_usage(): void {
   .collab__chev {
     transition: none;
   }
+}
+
+/* ======================= 阶段分组（V6-W） ======================= */
+.stage-board {
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--content-w, 768px);
+  margin: 0 auto 8px;
+  padding: 0 16px;
+}
+.stage-board__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 6px;
+}
+.stage-board__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3, #9b9b9b);
+}
+.stage-group + .stage-group {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.stage-group__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0 2px;
+}
+.stage-group__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2, #b4b4b4);
+}
+.stage-group__count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.stage-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm, 6px);
+  text-decoration: none;
+}
+.stage-item:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.stage-item__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.stage-item:hover .stage-item__title {
+  color: var(--text, #ececec);
+}
+.stage-badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
+}
+.stage-badge--person {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+.stage-badge--working {
+  background: var(--st-running-tint, rgba(47, 208, 138, 0.15));
+  color: var(--st-running, #2fd08a);
+}
+.stage-badge--ended {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.stage-badge--idle {
+  background: var(--st-idle-tint, rgba(102, 124, 141, 0.16));
+  color: var(--st-idle, #667c8d);
 }
 
 /* ======================= 会话态：提示条 + Composer ======================= */
