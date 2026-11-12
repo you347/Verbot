@@ -599,6 +599,116 @@ class TaskServiceImplTest {
         verify(pythonInternalClient, never()).executeTask(any());
     }
 
+    // ------------------------------------------------------------------
+    // V6-J2：person/recovery 复用 retry（前端「重新执行」）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("重试：executing + person/recovery + 无 active run + 有槽 → retryCount+1、先 retrying 再 executing")
+    void retry_personRecoveryWithoutActiveRunRedispatches() {
+        Task task = task(50L, 1L, 5L, "executing");
+        task.setRetryCount(1);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskStageService.derive(task)).thenReturn(TaskStageService.STAGE_PERSON_RECOVERY);
+        stubSuccessfulDispatch();
+
+        TaskRetryData data = service.retry(1L, 50L);
+
+        assertEquals(2, data.getRetryCount());
+        assertEquals("executing", data.getStatus());
+        verify(pythonInternalClient).executeTask(any());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<Task>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(taskMapper, times(2)).update(isNull(), captor.capture());
+        List<LambdaUpdateWrapper<Task>> updates = captor.getAllValues();
+        assertTrue(updates.get(0).getParamNameValuePairs().containsValue("retrying"));
+        assertTrue(updates.get(0).getParamNameValuePairs().containsValue(2));
+        assertTrue(updates.get(1).getParamNameValuePairs().containsValue("executing"));
+    }
+
+    @Test
+    @DisplayName("重试：executing + person/recovery 但仍有 active run → 拒绝，等看门狗收口")
+    void retry_personRecoveryWithActiveRunRejected() {
+        Task task = task(50L, 1L, 5L, "executing");
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskStageService.derive(task)).thenReturn(TaskStageService.STAGE_PERSON_RECOVERY);
+        TaskRun active = new TaskRun();
+        active.setRunId("55555555-5555-5555-5555-555555555555");
+        active.setTaskId(50L);
+        active.setState("running");
+        when(taskRunService.findActiveRun(50L)).thenReturn(active);
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.retry(1L, 50L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        assertTrue(ex.getMessage().contains("进行中的运行"));
+        verify(taskMapper, never()).update(any(), any());
+        verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("重试：waiting_input + person/answer → 拒绝（等人不是可恢复态）")
+    void retry_personAnswerRejected() {
+        Task task = task(50L, 1L, 5L, "waiting_input");
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskStageService.derive(task)).thenReturn(TaskStageService.STAGE_PERSON_ANSWER);
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.retry(1L, 50L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskMapper, never()).update(any(), any());
+        verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("重试：done + ended → 拒绝（终态不可重跑）")
+    void retry_doneRejected() {
+        Task task = task(50L, 1L, 5L, "done");
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskStageService.derive(task)).thenReturn(TaskStageService.STAGE_ENDED);
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.retry(1L, 50L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskMapper, never()).update(any(), any());
+        verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("重试：error + ended → 仍允许（保留原行为）")
+    void retry_errorStillAllowedEvenWhenStageEnded() {
+        Task task = task(50L, 1L, 5L, "error");
+        task.setRetryCount(0);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskStageService.derive(task)).thenReturn(TaskStageService.STAGE_ENDED);
+        stubSuccessfulDispatch();
+
+        TaskRetryData data = service.retry(1L, 50L);
+
+        assertEquals(1, data.getRetryCount());
+        assertEquals("executing", data.getStatus());
+        verify(pythonInternalClient).executeTask(any());
+    }
+
+    /** 重试成功路径的派发依赖（Agent/Key/槽/run/步骤）。 */
+    private void stubSuccessfulDispatch() {
+        Agent agent = agent(5L, 1L, 7L);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(7L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("qq-key");
+        apiKey.setEncryptedKey("ENC");
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        when(aesUtils.decrypt("ENC")).thenReturn("sk-XYZ");
+        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("66666666-6666-6666-6666-666666666666");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
+    }
+
     @Test
     @DisplayName("execute：无并发槽 → 不建 run、不调 Python、写 queued、状态保持 created")
     void execute_noSlotQueuesWithoutDispatch() {
