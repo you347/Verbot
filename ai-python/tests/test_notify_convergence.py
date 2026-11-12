@@ -223,6 +223,23 @@ def test_task_error_emits_one_notification(
 # ---------------------------------------------------------------------------
 
 
+def test_same_task_retried_three_times_sends_one_notification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一任务连续重试 3 次（同类型）仍只发 1 条通知（V7 ⑥）。"""
+    sent = _patch_common(monkeypatch)
+    state = _notify_state(task_id=405, final_output="完成")
+
+    with _QueueHarness(tmp_path / "effects.sqlite"):
+        run(orch.notify_node(state))
+        run(orch.notify_node(state))
+        run(orch.notify_node(state))
+
+    notifications = _notifications(sent)
+    assert len(notifications) == 1, "同任务同类型 3 次只允许 1 条通知"
+    assert notifications[0]["data"]["notification_type"] == "task_done"
+
+
 def test_same_type_deduped_within_bucket_and_resent_next_bucket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
