@@ -54,3 +54,20 @@ def _reset_shared_task_graph() -> None:
     orchestrator._reset_task_graph()
     yield
     orchestrator._reset_task_graph()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_effect_queue(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """P5/V4：把本地 Effect 队列指向临时目录，避免在真实 ``ai-python/data/`` 留测试库。
+
+    ``TestClient(app)`` 的 lifespan 会初始化 effect 队列并 drain；若沿用默认路径，
+    每个用例都会写真实 ``data/effects.sqlite``。这里改为每用例一个临时文件，并在
+    前后重置进程内单例，保证用例间不串数据。
+    """
+    from app.core import effects
+    from app.core.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "effects_db_path", str(tmp_path / "effects.sqlite"))
+    effects.reset_effect_queue()
+    yield
+    effects.reset_effect_queue()

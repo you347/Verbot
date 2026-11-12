@@ -1,0 +1,525 @@
+"""P5/V4 本地 Effect 队列验收测试（闭合 F4）。
+
+覆盖
+----
+- 入队 → 新实例重启 → 重放只执行一次（含 kill -9 留下的 ``running`` 行）
+- ``generation``：执行中被新 payload 替换，旧完成不覆盖新行
+- ``Later``：``state='later'``、不增 ``attempts``、``due_at`` 前不执行
+- ``quiet``：失败不进 ``pending_count`` / 健康面板
+- ``seq``：同类按 ``seq`` 顺序执行
+- callback 适配：成功 ``complete``、最终失败 ``dead``、重放不重复入队且复用 request_id
+- notify 启动不补发（pending notify → ``dropped``）
+- notify_node 先入队再发送（task_done quiet=0 / tts quiet=1）
+- payload 禁止含 ``agent_config`` / 密钥字段
+
+依赖说明
+--------
+全部使用临时 SQLite 文件与假 HTTP 客户端，不连接 Java / Redis / LLM；
+``/health`` 用 TestClient 走真实 lifespan，但数据库由 conftest 指向临时目录。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+AI_PYTHON_DIR = Path(__file__).resolve().parents[1]
+if str(AI_PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(AI_PYTHON_DIR))
+
+from app.core import effects  # noqa: E402
+from app.core import orchestrator as orch  # noqa: E402
+from app.core.effects import EffectQueue  # noqa: E402
+from app.schemas.common import ApiError  # noqa: E402
+from app.schemas.internal import AgentConfig  # noqa: E402
+from app.services import java_callback as jc  # noqa: E402
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _rows(db: Path) -> list[dict[str, Any]]:
+    """直接读 SQLite 断言行状态（独立只读连接；WAL 下可并发）。"""
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(row) for row in conn.execute("SELECT * FROM effect ORDER BY seq")]
+    finally:
+        conn.close()
+
+
+def _row(db: Path, kind: str, key: str) -> dict[str, Any]:
+    matches = [row for row in _rows(db) if row["kind"] == kind and row["key"] == key]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: Any) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> Any:
+        return self._payload
+
+
+class _FakeHttpClient:
+    """假 httpx.AsyncClient：按脚本返回状态码，记录每次请求体。"""
+
+    def __init__(self, statuses: list[int]) -> None:
+        self._statuses = list(statuses)
+        self.calls: list[dict[str, Any]] = []
+
+    async def request(self, method: str, path: str, json: Any = None) -> _FakeResponse:
+        self.calls.append({"method": method, "path": path, "json": json})
+        status = self._statuses.pop(0) if self._statuses else 200
+        return _FakeResponse(status, {"code": 0, "message": "ok", "data": None})
+
+
+def _client_with(
+    queue: EffectQueue, *, statuses: list[int], max_attempts: int = 1
+) -> tuple[jc.JavaCallbackClient, _FakeHttpClient]:
+    client = jc.JavaCallbackClient(
+        base_url="http://java.test",
+        max_attempts=max_attempts,
+        retry_base_delay=0.0,
+        retry_factor=3.0,
+    )
+    fake = _FakeHttpClient(statuses)
+    client._client = fake  # 跳过 httpx 真实创建
+    client.attach_effect_queue(queue)
+    return client, fake
+
+
+# ---------------------------------------------------------------------------
+# 一、持久化 / 重启重放
+# ---------------------------------------------------------------------------
+
+
+def test_enqueue_restart_replays_exactly_once(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+    calls: list[dict[str, Any]] = []
+
+    async def scenario() -> tuple[int, int]:
+        q1 = EffectQueue(db)
+        await q1.enqueue(
+            "callback", "rid-1", {"method": "PUT", "path": "/x", "body": {"a": 1}}
+        )
+        await q1.close()
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload)
+
+        q2 = EffectQueue(db)
+        first = await q2.drain({"callback": handler})
+        second = await q2.drain({"callback": handler})
+        await q2.close()
+        return first, second
+
+    first, second = run(scenario())
+
+    assert first == 1
+    assert second == 0
+    assert calls == [{"method": "PUT", "path": "/x", "body": {"a": 1}}]
+    row = _row(db, "callback", "rid-1")
+    assert row["state"] == "done"
+    assert row["generation"] == 1
+
+
+def test_kill9_stale_running_row_is_replayed(tmp_path: Path) -> None:
+    """进程被 kill -9：claim 后停在 running，重启必须回退并送达一次。"""
+    db = tmp_path / "effects.sqlite"
+    calls: list[str] = []
+
+    async def scenario() -> None:
+        q1 = EffectQueue(db)
+        await q1.enqueue("callback", "rid-crash", {"method": "POST", "path": "/y", "body": None})
+        claimed = await q1.claim_due(10)
+        assert [item.key for item in claimed] == ["rid-crash"]  # 模拟 HTTP 前被杀
+        await q1.close()
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload["path"])
+
+        q2 = EffectQueue(db)
+        handled = await q2.drain({"callback": handler})
+        await q2.close()
+        assert handled == 1
+
+    run(scenario())
+    assert calls == ["/y"]
+    assert _row(db, "callback", "rid-crash")["state"] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 二、M-3：generation / Later / quiet / seq
+# ---------------------------------------------------------------------------
+
+
+def test_generation_old_completion_does_not_overwrite_new_row(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[bool, list[str]]:
+        q = EffectQueue(db)
+        seq1, gen1 = await q.enqueue("callback", "same-key", {"v": "old"})
+        claimed = await q.claim_due(10)
+        assert claimed[0].generation == gen1
+
+        # 执行中（running）被新 payload 替换：generation+1、state=pending
+        seq2, gen2 = await q.enqueue("callback", "same-key", {"v": "new"})
+        assert (seq2, gen2) == (seq1, gen1 + 1)
+
+        # 旧 worker 完成必须 no-op，不得删除/覆盖新行
+        old_completed = await q.complete("callback", "same-key", gen1)
+
+        seen: list[str] = []
+
+        async def handler(payload: dict[str, Any]) -> None:
+            seen.append(payload["v"])
+
+        await q.drain({"callback": handler})
+        await q.close()
+        return old_completed, seen
+
+    old_completed, seen = run(scenario())
+
+    assert old_completed is False
+    assert seen == ["new"]
+    row = _row(db, "callback", "same-key")
+    assert row["state"] == "done"
+    assert row["generation"] == 2
+    assert '"new"' in row["payload"]
+
+
+def test_later_defers_without_incrementing_attempts(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[int, int, bool]:
+        q = EffectQueue(db)
+        _, generation = await q.enqueue("callback", "later-key", {"v": 1})
+        claimed = await q.claim_due(10)
+        assert claimed[0].generation == generation
+        deferred = await q.defer(
+            "callback", "later-key", generation, due_at=effects._now_ms() + 60_000,
+            reason="slot_full",
+        )
+        calls: list[Any] = []
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload)
+
+        handled = await q.drain({"callback": handler})
+        count = await q.pending_count()
+        await q.close()
+        return handled, count, deferred
+
+    handled, count, deferred = run(scenario())
+
+    assert deferred is True
+    assert handled == 0  # due_at 未到，不执行
+    assert count == 1
+    row = _row(db, "callback", "later-key")
+    assert row["state"] == "later"
+    assert row["attempts"] == 0  # Later 不计失败
+    assert row["last_error"] == "slot_full"
+
+
+def test_quiet_failures_are_hidden_from_pending_count(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[int, int, int, str]:
+        q = EffectQueue(db, retry_base_delay=0.0)
+        _, quiet_gen = await q.enqueue("callback", "quiet-key", {"v": 1}, quiet=True)
+        await q.fail("callback", "quiet-key", quiet_gen, "boom")
+        visible = await q.pending_count()
+        all_count = await q.pending_count(include_quiet=True)
+
+        # 连续失败到 max_attempts → dead
+        await q.fail("callback", "quiet-key", quiet_gen, "boom")
+        await q.fail("callback", "quiet-key", quiet_gen, "boom")
+        dead_state = _row(db, "callback", "quiet-key")["state"]
+
+        _, loud_gen = await q.enqueue("callback", "loud-key", {"v": 2}, quiet=False)
+        await q.fail("callback", "loud-key", loud_gen, "boom")
+        after_loud = await q.pending_count()
+        await q.close()
+        return visible, all_count, after_loud, dead_state
+
+    visible, all_count, after_loud, dead_state = run(scenario())
+
+    assert visible == 0  # quiet=1 不进健康面板
+    assert all_count == 1
+    assert dead_state == "dead"
+    assert after_loud == 1  # 非 quiet 的失败仍可见
+
+
+def test_same_kind_runs_in_seq_order(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> list[str]:
+        q = EffectQueue(db)
+        for key in ("k1", "k2", "k3"):
+            await q.enqueue("callback", key, {"key": key})
+        order: list[str] = []
+
+        async def handler(payload: dict[str, Any]) -> None:
+            order.append(payload["key"])
+
+        await q.drain({"callback": handler})
+        await q.close()
+        return order
+
+    assert run(scenario()) == ["k1", "k2", "k3"]
+    assert [row["seq"] for row in _rows(db)] == [1, 2, 3]
+
+
+# ---------------------------------------------------------------------------
+# 三、notify 不补发 / payload 安全
+# ---------------------------------------------------------------------------
+
+
+def test_notify_is_dropped_on_startup_not_replayed(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+    calls: list[Any] = []
+
+    async def scenario() -> int:
+        q = EffectQueue(db)
+        await q.enqueue("notify", "1:task_done", {"user_id": 1, "event": {"type": "x"}})
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload)
+
+        handled = await q.drain({"notify": handler}, replay_notify=False)
+        await q.close()
+        return handled
+
+    handled = run(scenario())
+
+    assert handled == 0
+    assert calls == []
+    row = _row(db, "notify", "1:task_done")
+    assert row["state"] == "dropped"
+    assert row["last_error"] == "notify_not_replayed"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"agent_config": {"id": 1}},
+        {"body": {"api_key": "sk-test"}},
+        {"nested": [{"password": "x"}]},
+    ],
+)
+def test_payload_with_secrets_or_agent_config_rejected(
+    tmp_path: Path, payload: dict[str, Any]
+) -> None:
+    db = tmp_path / "effects.sqlite"
+    q = EffectQueue(db)
+    with pytest.raises(ValueError):
+        run(q.enqueue("callback", "secret-key", payload))
+    # 校验在落盘之前：数据库文件不应被创建
+    assert not db.exists()
+
+
+# ---------------------------------------------------------------------------
+# 四、callback 适配层
+# ---------------------------------------------------------------------------
+
+
+def test_callback_success_marks_effect_done(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> _FakeHttpClient:
+        q = EffectQueue(db)
+        client, fake = _client_with(q, statuses=[200])
+        await client.report_task_status(42, status="done", run_id="run-1")
+        await q.close()
+        return fake
+
+    fake = run(scenario())
+    rows = _rows(db)
+
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "callback"
+    assert rows[0]["state"] == "done"
+    assert rows[0]["attempts"] == 0
+    # key 与请求体里的 request_id 一致（Java 侧幂等键）
+    assert fake.calls[0]["json"]["request_id"] == rows[0]["key"]
+    assert "/api/v1/callback/tasks/42/status" in fake.calls[0]["path"]
+
+
+def test_callback_final_failure_marks_effect_dead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "effects.sqlite"
+    monkeypatch.setattr(jc, "_write_dead_letter", lambda **kwargs: None)
+
+    async def scenario() -> None:
+        q = EffectQueue(db)
+        client, fake = _client_with(q, statuses=[500], max_attempts=1)
+        with pytest.raises(ApiError):
+            await client.report_task_status(42, status="error")
+        await q.close()
+        assert len(fake.calls) == 1  # 1/3/9 由客户端负责，队列不重复退避
+
+    run(scenario())
+    row = _rows(db)[0]
+    assert row["state"] == "dead"
+    assert "http_status=500" in row["last_error"]
+
+
+def test_callback_replay_does_not_enqueue_again_and_reuses_request_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "effects.sqlite"
+    monkeypatch.setattr(jc, "_write_dead_letter", lambda **kwargs: None)
+
+    async def scenario() -> _FakeHttpClient:
+        q = EffectQueue(db)
+        # 模拟「入队后进程被杀」：请求体里已有原始 request_id
+        await q.enqueue(
+            "callback",
+            "rid-replay",
+            {
+                "method": "PUT",
+                "path": "/api/v1/callback/tasks/7/status",
+                "body": {"request_id": "rid-replay", "status": "done"},
+            },
+        )
+        client, fake = _client_with(q, statuses=[200])
+        handler = jc.build_callback_effect_handler(client)
+        await q.drain({"callback": handler})
+        await q.close()
+        return fake
+
+    fake = run(scenario())
+    rows = _rows(db)
+
+    assert len(rows) == 1  # 重放没有新增行
+    assert rows[0]["state"] == "done"
+    assert fake.calls[0]["json"]["request_id"] == "rid-replay"
+
+
+# ---------------------------------------------------------------------------
+# 五、orchestrator：notify 先入队再发送；/health 暴露 effects_pending
+# ---------------------------------------------------------------------------
+
+
+def test_notify_node_enqueues_before_sending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "effects.sqlite"
+    sent: list[dict[str, Any]] = []
+
+    async def _noop_progress(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _capture_send(user_id: int, event: dict[str, Any]) -> None:
+        sent.append(event)
+
+    async def _noop_set_agent_status(**kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(orch, "_emit_task_progress", _noop_progress)
+    monkeypatch.setattr(orch, "_send_ws_event", _capture_send)
+    monkeypatch.setattr("app.core.state.set_agent_status", _noop_set_agent_status)
+
+    state: dict[str, Any] = {
+        "task_id": 55,
+        "agent_id": 1,
+        "user_id": 9,
+        "session_id": "sess-55",
+        "command_mode": "goal",
+        "agent_config": AgentConfig(id=1, name="测试Agent"),
+        "final_output": "完成内容",
+    }
+
+    async def scenario() -> None:
+        q = EffectQueue(db)
+        effects.set_effect_queue(q)
+        await orch.notify_node(state)  # type: ignore[arg-type]
+        effects.set_effect_queue(None)
+        await q.close()
+
+    run(scenario())
+    rows = {row["key"]: row for row in _rows(db)}
+
+    assert sent, "notify_node 仍应立即尝试发送"
+    assert rows["55:task_done"]["state"] == "done"
+    assert rows["55:task_done"]["quiet"] == 0
+    assert rows["55:tts_done"]["quiet"] == 1
+
+
+def test_effect_handlers_do_not_register_resume() -> None:
+    """V4 不注册 resume 重放：缺幂等判定，重放会重复续跑（推迟到 V7）。"""
+    handlers = orch.build_effect_handlers()
+    assert set(handlers) == {"callback", "notify"}
+    assert "resume" not in handlers
+
+
+def test_submit_user_input_does_not_enqueue_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "effects.sqlite"
+    resumed: list[Any] = []
+
+    monkeypatch.setattr(orch, "_assert_mandate_active", lambda task_id: None)
+
+    async def _fake_resume(ctx: Any, *, decision: Any = None) -> None:
+        resumed.append(decision)
+
+    monkeypatch.setattr(orch, "_resume_task_graph", _fake_resume)
+
+    ctx = orch.TaskRunContext(
+        task_id=901,
+        agent_id=1,
+        user_id=7,
+        command_mode="plan",  # type: ignore[arg-type]
+        workspace_path="ws",
+        input_text="原始请求",
+        agent_config=AgentConfig(id=1, name="测试Agent"),
+        session_id="sess-901",
+        run_id="run-901",
+        waiting_confirmation=True,
+    )
+
+    async def scenario() -> None:
+        q = EffectQueue(db)
+        effects.set_effect_queue(q)
+        orch._running_tasks[ctx.task_id] = ctx
+        try:
+            result = await orch.submit_user_input(
+                task_id=ctx.task_id, content="确认", input_type="text"
+            )
+            assert result["status"] == "confirmed"
+            handle = orch._task_handles.pop(ctx.task_id, None)
+            if handle is not None:
+                await handle
+        finally:
+            orch._running_tasks.pop(ctx.task_id, None)
+            effects.set_effect_queue(None)
+            await q.close()
+
+    run(scenario())
+
+    assert resumed == [{"confirmed": True, "content": "确认", "input_type": "text"}]
+    # 正常续跑保持直连，不产生 resume effect 行
+    assert not db.exists()
+
+
+def test_health_exposes_effects_pending() -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        body = client.get("/health").json()
+
+    assert body["code"] == 200
+    assert isinstance(body["data"]["effects_pending"], int)
