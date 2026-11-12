@@ -6,6 +6,7 @@ import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskMandateRevokeRequest;
 import com.verbot.task.dto.request.TaskPlanStepsUpdateRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
@@ -49,6 +50,7 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>POST /api/v1/tasks/{task_id}/retry    重试任务</li>
  *   <li>POST /api/v1/tasks/{task_id}/input    用户输入回复（调 Python）</li>
  *   <li>POST /api/v1/tasks/{task_id}/supervise 多 Agent 编排：拆子任务并派发（M1-E，调 Python）</li>
+ *   <li>POST /api/v1/tasks/{task_id}/mandate/revoke 撤销任务授权（P5/V3，不硬停 run）</li>
  * </ul>
  */
 @RestController
@@ -138,6 +140,19 @@ public class TaskController {
     public ApiResponse<TaskSuperviseData> supervise(@PathVariable("task_id") long taskId,
                                                     @Valid @RequestBody TaskSuperviseRequest request) {
         return ApiResponse.ok(taskService.supervise(taskId, request));
+    }
+
+    /**
+     * 撤销任务授权（P5/V3）。
+     *
+     * <p>仅任务所有者；只写 revoked_at/revoked_by/revoke_reason + task_events(mandate_revoked)，
+     * 不硬停当前 run（T0 裁决 T0-3b）。已撤销时幂等返回首次撤销时间。</p>
+     */
+    @PostMapping("/{task_id}/mandate/revoke")
+    public ApiResponse<TaskService.MandateRevokeResult> revokeMandate(
+            @PathVariable("task_id") long taskId,
+            @Valid @RequestBody(required = false) TaskMandateRevokeRequest request) {
+        return ApiResponse.ok(taskService.revokeMandate(taskId, request));
     }
 
     /**
