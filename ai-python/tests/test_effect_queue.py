@@ -448,12 +448,16 @@ def test_notify_node_enqueues_before_sending(
         await q.close()
 
     run(scenario())
-    rows = {row["key"]: row for row in _rows(db)}
+    rows = _rows(db)
+    done = [row for row in rows if row["key"].startswith("55:task_done:")]
+    tts = [row for row in rows if row["key"].startswith("55:tts_done:")]
 
     assert sent, "notify_node 仍应立即尝试发送"
-    assert rows["55:task_done"]["state"] == "done"
-    assert rows["55:task_done"]["quiet"] == 0
-    assert rows["55:tts_done"]["quiet"] == 1
+    assert len(done) == 1, "P5/V6：key 追加 10 分钟时间桶"
+    assert done[0]["state"] == "done"
+    assert done[0]["quiet"] == 0
+    assert len(tts) == 1
+    assert tts[0]["quiet"] == 1
 
 
 def test_effect_handlers_do_not_register_resume() -> None:

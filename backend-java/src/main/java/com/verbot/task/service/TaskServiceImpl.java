@@ -178,6 +178,9 @@ public class TaskServiceImpl implements TaskService {
     /** 派发并发槽（P5/V5）：无槽不建 run、不调 Python，留在排队。 */
     private final TaskDispatchLimiter taskDispatchLimiter;
 
+    /** 阶段投影（P5/V6）：派生、不落库，详情/列表/创建响应填充。 */
+    private final TaskStageService taskStageService;
+
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
                            AgentMapper agentMapper,
@@ -190,7 +193,8 @@ public class TaskServiceImpl implements TaskService {
                            JdbcTemplate jdbcTemplate,
                            TaskRunService taskRunService,
                            TaskMandateService taskMandateService,
-                           TaskDispatchLimiter taskDispatchLimiter) {
+                           TaskDispatchLimiter taskDispatchLimiter,
+                           TaskStageService taskStageService) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -204,6 +208,7 @@ public class TaskServiceImpl implements TaskService {
         this.taskRunService = taskRunService;
         this.taskMandateService = taskMandateService;
         this.taskDispatchLimiter = taskDispatchLimiter;
+        this.taskStageService = taskStageService;
     }
 
     // ---------------------------------------------------------------------
@@ -307,9 +312,12 @@ public class TaskServiceImpl implements TaskService {
         // 列表页批量读取授权 ID，避免逐条查询（N+1）
         Map<Long, Long> mandateIds = taskMandateService.findMandateIds(
                 tasks.stream().map(Task::getId).toList());
+        // P5/V6：本页任务批量派生 stage（两次查询，避免 N+1）
+        Map<Long, String> stages = taskStageService.deriveBatch(tasks);
         List<TaskListItem> records = tasks.stream().map(task -> {
             TaskListItem item = toListItem(task);
             item.setMandateId(mandateIds.get(task.getId()));
+            item.setStage(stages.get(task.getId()));
             return item;
         }).toList();
         return PageResult.of(records, total, p, s);
@@ -355,6 +363,8 @@ public class TaskServiceImpl implements TaskService {
         TaskCreateData created = new TaskCreateData(task.getId(), task.getStatus(), now);
         created.setSessionId(task.getSessionId());
         created.setMandateId(mandate.id());
+        // 新建任务尚未派发：阶段恒为排队中
+        created.setStage(TaskStageService.STAGE_WORKING_QUEUED);
         return created;
     }
 
@@ -1182,6 +1192,9 @@ public class TaskServiceImpl implements TaskService {
         detail.setBudgetExceeded(Boolean.TRUE.equals(task.getBudgetExceeded()));
         TaskMandateService.Mandate mandate = taskMandateService.findByTaskId(taskId);
         detail.setMandateId(mandate == null ? null : mandate.id());
+        // P5/V6：详情单条派生（复用上面已查的 Mandate，避免重复查询）
+        TaskRun activeRun = taskRunService.findActiveRun(taskId);
+        detail.setStage(taskStageService.derive(task, activeRun, mandate != null && mandate.active()));
         return detail;
     }
 
