@@ -136,6 +136,8 @@ class CallbackTaskStatusRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     status: TaskStatusValue = Field(description="任务状态")
+    #: 运行 ID（P5/V2）：绑定 Java ``task_runs.run_id``；缺省时 Java 按旧行为只更新 tasks。
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
     result_summary: Optional[str] = Field(default=None, description="任务结果摘要（status=done 时填充）")
     error_message: Optional[str] = Field(default=None, description="错误信息（status=error 时填充）")
     retry_count: Optional[int] = Field(default=None, description="重试次数")
