@@ -24,7 +24,14 @@ import type { WorkbenchStep, WorkbenchTaskHeader } from '@/components/workbench/
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import type { SubtaskSpec } from '@/api/task'
-import { superviseTask, stopTask as stopTask_api, submitTaskInput } from '@/api/task'
+import {
+  superviseTask,
+  stopTask as stopTask_api,
+  submitTaskInput,
+  retryTask,
+  stageGroup,
+  stageLabel
+} from '@/api/task'
 import { ApiError } from '@/api/request'
 import { format_datetime, bar_width } from '@/utils/format'
 import { useImeEnter } from '@/composables/useImeEnter'
@@ -215,6 +222,39 @@ const budget_stopped = computed(() => current_task.value?.budget_exceeded === tr
 const waiting_input = computed(
   () => current_task.value?.status === 'waiting_input' && !budget_stopped.value
 )
+
+/* ------------------------- 阶段（V6：只读后端派生值） ------------------------- */
+
+/** 当前任务阶段；缺失为 null（旧后端），模板据此不显示徽标 */
+const task_stage = computed(() => current_task.value?.stage ?? null)
+
+/** person/answer：与等待输入同源，复用现有回复框（不改提交逻辑） */
+const person_answer = computed(() => task_stage.value === 'person/answer' && !budget_stopped.value)
+
+/** person/recovery：执行进程失联，提供「重新执行」（复用 retry 接口） */
+const needs_recovery = computed(
+  () => task_stage.value === 'person/recovery' && !budget_stopped.value
+)
+const recovery_submitting = ref(false)
+const recovery_error = ref('')
+
+async function handle_recovery(): Promise<void> {
+  const task = current_task.value
+  if (!task || recovery_submitting.value) return
+  recovery_submitting.value = true
+  recovery_error.value = ''
+  try {
+    await retryTask(task.id)
+    ElMessage.success('已发起重新执行')
+    await task_store.fetchTaskDetail(task.id)
+    void load_tasks()
+  } catch (error) {
+    recovery_error.value = error instanceof Error ? error.message : '重新执行失败'
+    ElMessage.error(recovery_error.value)
+  } finally {
+    recovery_submitting.value = false
+  }
+}
 
 /** token 读数：过万折成 k */
 function fmt_tokens(value: number | null | undefined): string {
@@ -478,6 +518,13 @@ function on_reply_keydown(event: Event | KeyboardEvent): void {
         <!-- 当前状态（任务态标签，不只靠颜色） -->
         <div class="status-row">
           <StatusBadge :status="current_task.status" :label="task_status_label(current_task.status)" />
+          <span
+            v-if="task_stage"
+            class="stage-badge"
+            :class="`stage-badge--${stageGroup(task_stage)}`"
+          >
+            {{ stageLabel(task_stage) }}
+          </span>
           <span class="status-row__mode">{{ current_task.command_mode === 'plan' ? '计划优先' : '自主完成' }}</span>
           <span v-if="current_task.retry_count" class="status-row__muted">已重试 {{ current_task.retry_count }} 次</span>
         </div>
@@ -618,6 +665,25 @@ function on_reply_keydown(event: Event | KeyboardEvent): void {
           <p>{{ current_task.error_message }}</p>
         </div>
 
+        <!-- person/recovery：执行进程失联，按 stage 提供「重新执行」（复用 retry 接口） -->
+        <div v-if="needs_recovery" class="recovery">
+          <div class="recovery__body">
+            <span class="recovery__label">待重新执行</span>
+            <p class="recovery__text">
+              执行进程已中断（stage=person/recovery），可重新执行本轮任务。
+            </p>
+            <p v-if="recovery_error" class="recovery__error">{{ recovery_error }}</p>
+          </div>
+          <button
+            type="button"
+            class="recovery__act"
+            :disabled="recovery_submitting"
+            @click="handle_recovery"
+          >
+            {{ recovery_submitting ? '提交中…' : '重新执行' }}
+          </button>
+        </div>
+
         <!-- 预算叫停：没有挂起的图，回复无处可去，给明确的下一步 -->
         <div v-if="budget_stopped" class="budget-stop">
           <div class="budget-stop__head">
@@ -632,9 +698,9 @@ function on_reply_keydown(event: Event | KeyboardEvent): void {
           </p>
         </div>
 
-        <!-- Agent 等待输入（且不是预算叫停）时提交回复 -->
+        <!-- Agent 等待输入（或 stage=person/answer，且不是预算叫停）时提交回复 -->
         <div
-          v-else-if="waiting_input"
+          v-else-if="waiting_input || person_answer"
           class="reply"
           @compositionend="ime.on_composition_end"
         >
@@ -828,6 +894,86 @@ function on_reply_keydown(event: Event | KeyboardEvent): void {
 .status-row__muted {
   font-size: 12px;
   color: var(--text-3, #9b9b9b);
+}
+
+/* 阶段徽标（V6：只读后端 stage；缺失不渲染） */
+.stage-badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3, #9b9b9b);
+}
+.stage-badge--person {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+.stage-badge--working {
+  background: var(--st-running-tint, rgba(47, 208, 138, 0.15));
+  color: var(--st-running, #2fd08a);
+}
+.stage-badge--ended {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.stage-badge--idle {
+  background: var(--st-idle-tint, rgba(102, 124, 141, 0.16));
+  color: var(--st-idle, #667c8d);
+}
+
+/* person/recovery：重新执行 */
+.recovery {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg, 12px);
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  border: 1px solid color-mix(in srgb, var(--st-waiting, #e3a72f) 38%, transparent);
+}
+.recovery__body {
+  min-width: 0;
+}
+.recovery__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--st-waiting, #e3a72f);
+}
+.recovery__text {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text, #ececec);
+}
+.recovery__error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-error, #ff5a47);
+  overflow-wrap: anywhere;
+}
+.recovery__act {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text, #ececec);
+  cursor: pointer;
+}
+.recovery__act:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.recovery__act:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* 字段栏：两列 */
