@@ -1208,6 +1208,26 @@ paths:
                                   type: string
                                   format: date-time
                                   description: 创建时间
+                                stage:
+                                  type: string
+                                  nullable: true
+                                  enum:
+                                    - 'ended'
+                                    - 'person/answer'
+                                    - 'working/queued'
+                                    - 'working'
+                                    - 'person/recovery'
+                                    - 'idle'
+                                  description: |
+                                    由 TaskStageService 派生、不落库、只读。
+                                    按 `AGENT-EXECUTION-SPEC.md` §5.2 七条顺序计算，由服务端填充。
+                                    来源：SPEC §5.2/§7.2、T0 裁决记录 T0-A。
+                                mandate_id:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                  readOnly: true
+                                  description: 关联授权 ID（tasks.mandate_id，只读；ADR D57 / SPEC §4.5）
                           total:
                             type: integer
                           page:
@@ -1662,6 +1682,73 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/TaskSuperviseData'
+
+  # ---------------------------------------------------------------------------
+  # 新增（P5 / ADR D57，只增不改）：撤销任务 Mandate（仅任务所有者）
+  #   `callback/**` 归内部通道（ADR D1/R1）；本接口属用户侧 JWT 通道。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/mandate/revoke:
+    post:
+      operationId: taskMandateRevoke
+      tags:
+        - task
+      summary: 撤销任务授权（Mandate）
+      description: |
+        撤销指定任务的 Mandate（立即置 revoked_at，不硬停 run）。**仅任务所有者**（JWT 中的 user_id）可调用。
+
+        语义（T0 裁决 T0-3b）：撤销只写 revoked_at / revoked_by / revoke_reason
+        + task_events(mandate_revoked)，**不调用** stop_task 硬停当前 run；
+        运行中的 run 在步骤边界/高风险工具调用前重校验 mandate，发现已撤销则收尾并上报。
+
+        来源：ADR D57（`doc/架构决策记录.md` §16.7）、
+        `doc/电子规划/p5/T0-裁决记录.md` T0-3b、`AGENT-EXECUTION-SPEC.md` §7.2。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  nullable: true
+                  description: 撤销原因（可选）
+      responses:
+        '200':
+          description: 撤销成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 撤销结果
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                            description: 任务 ID
+                          revoked_at:
+                            type: string
+                            format: date-time
+                            description: 撤销时间
+        '403':
+          description: 无权限（非任务所有者）或 Mandate 不可撤销（业务码 40301）
+        '404':
+          description: 资源不存在（业务码 40401）
 
   # ===========================================================================
   # 七·补充、会话实体（P4.5，tag: session）
@@ -3399,6 +3486,69 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CallbackTaskPlanRequest'
+      responses:
+        '200':
+          description: 回调成功（`ApiResponse<Void>`，成功仅返回 code/message）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ---------------------------------------------------------------------------
+  # 新增（P5 / T0 裁决 T0-2a）：run 心跳
+  #   只更新 task_runs.heartbeat_at，不改 tasks.status；
+  #   路径归 /api/v1/callback/**（ADR D1/R1，`doc/架构决策记录.md:19,249,264-275`）；
+  #   未经契约不得改动。
+  #   注意：本端点**不加入** python-internal.yaml（方向相反，servers 为 Python :8000）。
+  # ---------------------------------------------------------------------------
+  /api/v1/callback/tasks/{task_id}/runs/{run_id}/heartbeat:
+    put:
+      operationId: callbackTaskRunHeartbeat
+      tags:
+        - callback
+      summary: 回调运行心跳
+      description: |
+        Python 每 30 秒调用一次，**只更新 task_runs.heartbeat_at**，不改 tasks.status；
+        task_status 回调不再承担心跳语义（T0-2a）。
+
+        契约口径：路径归 /api/v1/callback/**（ADR D1/R1；
+        `doc/架构决策记录.md:19,249,264-275`），security 用 internalKey；
+        请求体可为空，或只带 heartbeat_at / host。
+        来源：`doc/电子规划/p5/T0-裁决记录.md` T0-2a、`AGENT-EXECUTION-SPEC.md` §7.1。
+        未经契约不得改动。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+        - name: run_id
+          in: path
+          required: true
+          description: 运行 ID（task_runs.run_id）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                heartbeat_at:
+                  type: string
+                  format: date-time
+                  nullable: true
+                  description: 心跳时间（可选；缺省由 Java 取当前时间）
+                host:
+                  type: string
+                  nullable: true
+                  description: 上报方主机标识（可选）
       responses:
         '200':
           description: 回调成功（`ApiResponse<Void>`，成功仅返回 code/message）
@@ -5367,6 +5517,17 @@ components:
           type: string
           nullable: true
           description: 会话标识：同一聊天区共用；为空表示独立任务（服务端生成 UUID）
+        idempotency_key:
+          type: string
+          maxLength: 64
+          nullable: true
+          description: |
+            创建幂等键（可选；P5 / ADR D57）。
+            键由输入决定：sha256(user_id | agent_id | input_type | origin |
+            origin_ref 或规范化输入内容) 的十六进制串（64 字符），
+            **输入哈希、不含时间片**；禁止时间片、自增号或随机数。
+            **ADR D57** 冻结口径（`doc/架构决策记录.md` §16.7）。
+            来源：ADR D57、T0 裁决记录 T0-3a、`AGENT-EXECUTION-SPEC.md` §4.5。
         attachments:
           type: array
           nullable: true
@@ -5604,6 +5765,27 @@ components:
           type: string
           format: date-time
           description: 创建时间
+        stage:
+          type: string
+          nullable: true
+          readOnly: true
+          enum:
+            - 'ended'
+            - 'person/answer'
+            - 'working/queued'
+            - 'working'
+            - 'person/recovery'
+            - 'idle'
+          description: |
+            由 TaskStageService 派生、不落库、只读。
+            按 `AGENT-EXECUTION-SPEC.md` §5.2 七条顺序计算，由服务端填充。
+            来源：SPEC §5.2/§7.2、T0 裁决记录 T0-A。
+        mandate_id:
+          type: integer
+          format: int64
+          nullable: true
+          readOnly: true
+          description: 关联授权 ID（tasks.mandate_id，只读；ADR D57 / SPEC §4.5）
 
     TaskCreateResponse:
       allOf:
@@ -5925,6 +6107,26 @@ components:
             与 `steps` 是**两回事**：这里是「打算怎么做」，`steps` 是「实际做了什么」。
             ReAct 循环允许 Agent 偏离计划，因此两者**不保证 1:1 对齐**，前端应并列展示而非强行映射。
             契约补充于 2026-10-24（L1-P3-2）：实现此前已返回该字段，契约缺失。
+        stage:
+          type: string
+          nullable: true
+          enum:
+            - 'ended'
+            - 'person/answer'
+            - 'working/queued'
+            - 'working'
+            - 'person/recovery'
+            - 'idle'
+          description: |
+            由 TaskStageService 派生、不落库、只读。
+            按 `AGENT-EXECUTION-SPEC.md` §5.2 七条顺序计算，由服务端填充。
+            来源：SPEC §5.2/§7.2、T0 裁决记录 T0-A。
+        mandate_id:
+          type: integer
+          format: int64
+          nullable: true
+          readOnly: true
+          description: 关联授权 ID（tasks.mandate_id，只读；ADR D57 / SPEC §4.5）
 
     TaskDetailResponse:
       allOf:
@@ -6723,6 +6925,15 @@ components:
             幂等键（可选）。Python 每次回调生成一个唯一值，Java 侧按它去重：
             重复投递同一 request_id 只落库一次（P2 的 callback 重试与幂等，
             见 doc/电子规划/p2/P2落地设计.md §4.2）。缺省时不做幂等去重。
+        run_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            运行 ID（可选）。**V2 起 Python 必带**，用于把状态回调绑定到具体
+            task_runs 行；旧版 Python 可缺省（缺省时 Java 按旧行为处理）。
+            来源：ADR D57、`doc/电子规划/p5/T0-裁决记录.md` T0-2a、
+            `AGENT-EXECUTION-SPEC.md` §7.1/§7.2。
         status:
           type: string
           enum:

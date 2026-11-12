@@ -668,6 +668,35 @@ components:
         workspace_path:
           type: string
           description: 工作区路径
+        run_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            运行 ID（可选）。Java 派发时下发；**V2 起 Java 必带 run_id**，
+            Python 收到为空则拒绝执行（T0 裁决 T0-2a）。
+            来源：ADR D57、`doc/电子规划/p5/T0-裁决记录.md` T0-2a、
+            `AGENT-EXECUTION-SPEC.md` §7.1。
+        mandate:
+          type: object
+          nullable: true
+          description: |
+            授权对象（可选）。Java 派发时下发，`mandate_id` 对应 task_mandates.id；
+            字段全部可选。来源：ADR D57、`AGENT-EXECUTION-SPEC.md` §7.1。
+          properties:
+            mandate_id:
+              type: integer
+              format: int64
+              nullable: true
+              description: 任务授权 ID（task_mandates.id，可选）
+            scope:
+              type: object
+              nullable: true
+              description: 授权范围（JSON，可选；结构对齐 task_mandates.scope）
+            policy_version:
+              type: string
+              nullable: true
+              description: 策略版本（可选）
 
     AgentConfig:
       type: object
