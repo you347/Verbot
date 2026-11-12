@@ -1,0 +1,319 @@
+package com.verbot.task.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskRun;
+import com.verbot.task.mapper.TaskRunMapper;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 任务运行实例服务（P5/V2，闭合 F2「运行态有两套真源」）。
+ *
+ * <p>职责：把 {@code task_runs} 作为运行态唯一真源。Python 不直接写本表，只通过回调
+ * （{@code callbackTaskStatus} 携带 {@code run_id}）与心跳端点上报，由本服务落库。</p>
+ *
+ * <p>一致性：同一 {@code task_id} 最多一个 {@code pending/running} 的 active run。
+ * {@link #startRun(Task)} 在事务内先 {@code SELECT ... FOR UPDATE} 锁 {@code tasks} 行，
+ * 再检查 active run 与 {@code attempt_no}，避免并发派发产生两个 active run。</p>
+ *
+ * <p>边界：本服务只写 {@code task_runs} 与 {@code task_events}，不修改 {@code tasks.status}
+ * （状态投影归 TaskServiceImpl / V6）。事件写入用 {@link JdbcTemplate} + JSON 字符串，
+ * 避免引入 JSON TypeHandler。</p>
+ */
+@Service
+public class TaskRunService {
+
+    private static final Logger log = LoggerFactory.getLogger(TaskRunService.class);
+
+    public static final String STATE_PENDING = "pending";
+
+    public static final String STATE_RUNNING = "running";
+
+    public static final String STATE_ENDED = "ended";
+
+    private static final String ENDED_REASON_RESTARTED = "restarted";
+
+    private static final String EVENT_DISPATCHED = "dispatched";
+
+    private static final String EVENT_RUN_STARTED = "run_started";
+
+    private static final String EVENT_REPORTED = "reported";
+
+    private static final String EVENT_RUN_ENDED = "run_ended";
+
+    private final TaskRunMapper taskRunMapper;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public TaskRunService(TaskRunMapper taskRunMapper, JdbcTemplate jdbcTemplate) {
+        this.taskRunMapper = taskRunMapper;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * 为一次派发创建 run（{@code state='pending'}）。
+     *
+     * <p>事务内先锁 {@code tasks} 行再检查 active run：同一任务的并发派发被串行化；
+     * 已存在 {@code pending/running} 的 run 时抛出业务异常（由调用方拒绝重复派发）。</p>
+     *
+     * @return 新建的 run（含 {@code runId}）
+     */
+    @Transactional
+    public TaskRun startRun(Task task) {
+        if (task == null || task.getId() == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务不存在，无法创建运行实例");
+        }
+        Long taskId = task.getId();
+        // 锁任务行：把「查 active run + 取 MAX(attempt_no) + 插入」串行化
+        jdbcTemplate.queryForList("SELECT id FROM tasks WHERE id = ? FOR UPDATE", Long.class, taskId);
+
+        TaskRun active = findActiveRun(taskId);
+        if (active != null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务已有进行中的运行（run_id=" + active.getRunId() + "），请勿重复派发");
+        }
+
+        Long maxAttempt = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(MAX(attempt_no), 0) FROM task_runs WHERE task_id = ?",
+                Long.class, taskId);
+        int attemptNo = (maxAttempt == null ? 0 : maxAttempt.intValue()) + 1;
+
+        LocalDateTime now = LocalDateTime.now();
+        TaskRun run = new TaskRun();
+        run.setRunId(UUID.randomUUID().toString());
+        run.setTaskId(taskId);
+        run.setAttemptNo(attemptNo);
+        run.setState(STATE_PENDING);
+        run.setCreatedAt(now);
+        run.setUpdatedAt(now);
+        taskRunMapper.insert(run);
+
+        writeEvent(taskId, run.getRunId(), EVENT_DISPATCHED,
+                "{\"attempt_no\":" + attemptNo + "}", "system");
+        log.info("创建 task_run：task_id={} run_id={} attempt_no={}", taskId, run.getRunId(), attemptNo);
+        return run;
+    }
+
+    /** run 进入 running：补 {@code started_at}，首次进入时写 {@code task_events(run_started)}。 */
+    @Transactional
+    public void markRunning(String runId, LocalDateTime at) {
+        if (!StringUtils.hasText(runId)) {
+            return;
+        }
+        TaskRun run = findRun(runId);
+        if (run == null) {
+            log.warn("markRunning 未找到 run：run_id={}", runId);
+            return;
+        }
+        LocalDateTime ts = at == null ? LocalDateTime.now() : at;
+        int rows = jdbcTemplate.update(
+                "UPDATE task_runs SET state = 'running',"
+                        + " started_at = COALESCE(started_at, ?), updated_at = NOW()"
+                        + " WHERE run_id = ? AND state IN ('pending','running')",
+                ts, runId);
+        if (rows > 0 && !STATE_RUNNING.equals(run.getState())) {
+            writeEvent(run.getTaskId(), runId, EVENT_RUN_STARTED, "{\"state\":\"running\"}", "python");
+        }
+    }
+
+    /**
+     * run 收口为 {@code ended}。
+     *
+     * @param endedReason   completed/error/cancelled/restarted/revoked
+     * @param reportStatus  run 的最后一次报告状态（可为空）
+     * @param summary       结果/错误摘要（可为空）
+     */
+    @Transactional
+    public void markEnded(String runId, String endedReason, String reportStatus, String summary) {
+        if (!StringUtils.hasText(runId)) {
+            return;
+        }
+        TaskRun run = findRun(runId);
+        if (run == null) {
+            log.warn("markEnded 未找到 run：run_id={}", runId);
+            return;
+        }
+        int rows = jdbcTemplate.update(
+                "UPDATE task_runs SET state = 'ended', ended_reason = ?,"
+                        + " ended_at = COALESCE(ended_at, NOW()),"
+                        + " report_status = COALESCE(?, report_status),"
+                        + " report_summary = COALESCE(?, report_summary),"
+                        + " report_at = NOW(), updated_at = NOW()"
+                        + " WHERE run_id = ? AND state <> 'ended'",
+                endedReason, reportStatus, summary, runId);
+        if (rows > 0) {
+            writeEvent(run.getTaskId(), runId, EVENT_RUN_ENDED,
+                    "{\"ended_reason\":\"" + endedReason + "\"}", "python");
+        }
+    }
+
+    /** 记录 run 的最近一次状态报告（{@code report_*}），并写 {@code task_events(reported)}。 */
+    @Transactional
+    public void recordReport(String runId, String reportStatus, String summary) {
+        if (!StringUtils.hasText(runId)) {
+            return;
+        }
+        TaskRun run = findRun(runId);
+        if (run == null) {
+            log.warn("recordReport 未找到 run：run_id={}", runId);
+            return;
+        }
+        int rows = jdbcTemplate.update(
+                "UPDATE task_runs SET report_status = ?, report_summary = ?,"
+                        + " report_at = NOW(), updated_at = NOW() WHERE run_id = ?",
+                reportStatus, summary, runId);
+        if (rows > 0) {
+            writeEvent(run.getTaskId(), runId, EVENT_REPORTED,
+                    "{\"status\":\"" + reportStatus + "\"}", "python");
+        }
+    }
+
+    /**
+     * 心跳：更新 {@code heartbeat_at}/{@code host}；run 仍为 {@code pending} 时置 running 并补
+     * {@code started_at}，同时写一条 {@code task_events(run_started)}。
+     *
+     * <p>之所以在这里补 {@code run_started}：Python 可能先发心跳、后发首个 {@code task_status}
+     * 回调；心跳把 state 改成 running 后，{@link #markRunning(String, LocalDateTime)} 看到旧
+     * state 已是 running 便不再写事件，会导致该 run 永远没有 run_started。两个方法都以
+     * 「旧 state」为判断依据，正常时序下不会重复写。</p>
+     *
+     * @return {@code true}=run 存在且心跳已接受（含「已结束的 run 收到迟到心跳」）；
+     *         {@code false}=run 不存在（调用方据此返回 404）
+     */
+    @Transactional
+    public boolean heartbeat(Long taskId, String runId, LocalDateTime at, String host) {
+        if (taskId == null || !StringUtils.hasText(runId)) {
+            return false;
+        }
+        String trimmedRunId = runId.trim();
+        TaskRun run = findByRunIdAndTaskId(trimmedRunId, taskId);
+        boolean wasPending = run != null && STATE_PENDING.equals(run.getState());
+        LocalDateTime ts = at == null ? LocalDateTime.now() : at;
+        // 注意：MySQL 单表 UPDATE 的 SET 从左到右求值，started_at 必须在 state 之前引用 state
+        int rows = jdbcTemplate.update(
+                "UPDATE task_runs SET"
+                        + " started_at = CASE WHEN state = 'pending' THEN COALESCE(started_at, ?) ELSE started_at END,"
+                        + " state = CASE WHEN state = 'pending' THEN 'running' ELSE state END,"
+                        + " heartbeat_at = ?, host = COALESCE(?, host), updated_at = NOW()"
+                        + " WHERE run_id = ? AND task_id = ? AND state IN ('pending','running')",
+                ts, ts, host, trimmedRunId, taskId);
+        if (rows > 0) {
+            if (wasPending) {
+                writeEvent(taskId, trimmedRunId, EVENT_RUN_STARTED,
+                        "{\"state\":\"running\"}", "python");
+            }
+            return true;
+        }
+        Integer exists = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM task_runs WHERE run_id = ? AND task_id = ?",
+                Integer.class, trimmedRunId, taskId);
+        if (exists != null && exists > 0) {
+            // run 已结束：心跳迟到，保持幂等（契约未定义 409，返回 200 但不复活 run）
+            log.info("run 已结束，忽略迟到心跳：task_id={} run_id={}", taskId, trimmedRunId);
+            return true;
+        }
+        return false;
+    }
+
+    /** 当前 active run（{@code pending/running}）；无则 {@code null}。 */
+    public TaskRun findActiveRun(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        return taskRunMapper.selectOne(Wrappers.<TaskRun>lambdaQuery()
+                .eq(TaskRun::getTaskId, taskId)
+                .in(TaskRun::getState, STATE_PENDING, STATE_RUNNING)
+                .orderByDesc(TaskRun::getAttemptNo)
+                .last("LIMIT 1"));
+    }
+
+    /** 按 run_id + task_id 精确查找（回调校验归属用）。 */
+    public TaskRun findByRunIdAndTaskId(String runId, Long taskId) {
+        if (!StringUtils.hasText(runId) || taskId == null) {
+            return null;
+        }
+        return taskRunMapper.selectOne(Wrappers.<TaskRun>lambdaQuery()
+                .eq(TaskRun::getRunId, runId.trim())
+                .eq(TaskRun::getTaskId, taskId)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 失联扫描：收口两类 run，均置 {@code ended/restarted} 并写
+     * {@code task_events(run_ended, {"ended_reason":"restarted","from_state":"..."})}：
+     * <ul>
+     *   <li>{@code state='running'} 且 {@code COALESCE(heartbeat_at, started_at, created_at)}
+     *       早于阈值（心跳为 NULL 时用 started_at/created_at 兜底，避免「首次心跳前被杀」
+     *       的 run 因 SQL NULL 比较永不命中）；</li>
+     *   <li>{@code state='pending'} 且 {@code created_at} 早于阈值。</li>
+     * </ul>
+     *
+     * <p><b>偏差说明（对规格「只扫 running」的安全扩展）</b>：{@code startRun} 提交后、
+     * 状态更新/首次心跳前进程崩溃会留下 pending run；{@code findActiveRun} 把 pending 视为
+     * active，若不清扫会永久拒绝 execute/retry。故本方法把「超时的 pending」也视为失联。
+     * 已在 V2-J 验收记录中标注为偏差。</p>
+     *
+     * <p><b>不改 {@code tasks.status}</b>：阶段/恢复投影留给 V6。</p>
+     *
+     * @return 本轮收口的 run 数
+     */
+    @Transactional
+    public int sweepStaleRuns(int staleSeconds) {
+        int seconds = Math.max(1, staleSeconds);
+        List<Map<String, Object>> stale = jdbcTemplate.queryForList(
+                "SELECT run_id, task_id, state FROM task_runs"
+                        + " WHERE (state = 'running'"
+                        + "        AND COALESCE(heartbeat_at, started_at, created_at)"
+                        + "            < DATE_SUB(NOW(), INTERVAL ? SECOND))"
+                        + "    OR (state = 'pending'"
+                        + "        AND created_at < DATE_SUB(NOW(), INTERVAL ? SECOND))",
+                seconds, seconds);
+        int swept = 0;
+        for (Map<String, Object> row : stale) {
+            String runId = String.valueOf(row.get("run_id"));
+            long taskId = ((Number) row.get("task_id")).longValue();
+            String fromState = String.valueOf(row.get("state"));
+            int updated = jdbcTemplate.update(
+                    "UPDATE task_runs SET state = 'ended', ended_reason = ?,"
+                            + " ended_at = NOW(), updated_at = NOW()"
+                            + " WHERE run_id = ? AND state = ?",
+                    ENDED_REASON_RESTARTED, runId, fromState);
+            if (updated > 0) {
+                writeEvent(taskId, runId, EVENT_RUN_ENDED,
+                        "{\"ended_reason\":\"" + ENDED_REASON_RESTARTED
+                                + "\",\"from_state\":\"" + fromState + "\"}", "system");
+                log.warn("失联 run 已收口：task_id={} run_id={} from_state={} 阈值={}s",
+                        taskId, runId, fromState, seconds);
+                swept++;
+            }
+        }
+        return swept;
+    }
+
+    private TaskRun findRun(String runId) {
+        return taskRunMapper.selectOne(Wrappers.<TaskRun>lambdaQuery()
+                .eq(TaskRun::getRunId, runId.trim())
+                .last("LIMIT 1"));
+    }
+
+    /** 追加一条 {@code task_events}（只追加，不修改）。 */
+    private void writeEvent(Long taskId, String runId, String eventType, String payload, String actor) {
+        jdbcTemplate.update(
+                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
+                        + " VALUES (?, ?, ?, ?, ?)",
+                taskId, runId, eventType, payload, actor);
+    }
+}
