@@ -6,6 +6,7 @@ import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskMandateRevokeRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
@@ -17,6 +18,7 @@ import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -126,4 +128,16 @@ public interface TaskService {
      * @param taskId 任务 ID（须属于当前用户）
      */
     void deleteTask(long taskId);
+
+    /**
+     * 撤销任务授权（仅任务所有者；P5/V3）。
+     *
+     * <p>只写 {@code revoked_at/revoked_by/revoke_reason} 与 {@code task_events(mandate_revoked)}，
+     * 不硬停当前 run（T0 裁决 T0-3b）。已撤销时幂等返回首次撤销时间。</p>
+     */
+    MandateRevokeResult revokeMandate(long taskId, TaskMandateRevokeRequest request);
+
+    /** 撤销授权响应（{@code task_id} / {@code revoked_at}）。 */
+    record MandateRevokeResult(Long taskId, LocalDateTime revokedAt) {
+    }
 }

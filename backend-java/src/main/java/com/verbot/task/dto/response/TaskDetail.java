@@ -74,6 +74,9 @@ public class TaskDetail {
     /** 是否因超出预算而停止（前端据此区分"等待输入"与"预算叫停"）。 */
     private Boolean budgetExceeded;
 
+    /** 关联授权 ID（P5/V3，只读）。 */
+    private Long mandateId;
+
     public Long getId() {
         return id;
     }
@@ -240,5 +243,13 @@ public class TaskDetail {
 
     public void setBudgetExceeded(Boolean budgetExceeded) {
         this.budgetExceeded = budgetExceeded;
+    }
+
+    public Long getMandateId() {
+        return mandateId;
+    }
+
+    public void setMandateId(Long mandateId) {
+        this.mandateId = mandateId;
     }
 }

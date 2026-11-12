@@ -7,6 +7,7 @@ import com.verbot.agent.client.dto.AgentConfigPayload;
 import com.verbot.agent.client.dto.SubtaskDescriptorPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
+import com.verbot.agent.client.dto.TaskMandatePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
@@ -27,6 +28,7 @@ import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskMandateRevokeRequest;
 import com.verbot.task.dto.request.SubtaskSpec;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
@@ -170,6 +172,9 @@ public class TaskServiceImpl implements TaskService {
     /** 运行态真源（P5/V2）：派发前创建 task_runs，run_id 贯通到 Python 与回调。 */
     private final TaskRunService taskRunService;
 
+    /** 任务授权（P5/V3）：创建时签发，派发/重试前校验未撤销。 */
+    private final TaskMandateService taskMandateService;
+
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
                            AgentMapper agentMapper,
@@ -180,7 +185,8 @@ public class TaskServiceImpl implements TaskService {
                            ObjectMapper objectMapper,
                            UserSettingMapper userSettingMapper,
                            JdbcTemplate jdbcTemplate,
-                           TaskRunService taskRunService) {
+                           TaskRunService taskRunService,
+                           TaskMandateService taskMandateService) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -192,6 +198,7 @@ public class TaskServiceImpl implements TaskService {
         this.userSettingMapper = userSettingMapper;
         this.jdbcTemplate = jdbcTemplate;
         this.taskRunService = taskRunService;
+        this.taskMandateService = taskMandateService;
     }
 
     // ---------------------------------------------------------------------
@@ -291,8 +298,15 @@ public class TaskServiceImpl implements TaskService {
         long total = taskMapper.selectCount(wrapper);
         // 置顶优先，其次按创建时间倒序
         wrapper.orderByDesc(Task::getPinned).orderByDesc(Task::getCreatedAt);
-        List<TaskListItem> records = taskMapper.selectList(wrapper.last(buildLimitSql(p, s)))
-                .stream().map(this::toListItem).toList();
+        List<Task> tasks = taskMapper.selectList(wrapper.last(buildLimitSql(p, s)));
+        // 列表页批量读取授权 ID，避免逐条查询（N+1）
+        Map<Long, Long> mandateIds = taskMandateService.findMandateIds(
+                tasks.stream().map(Task::getId).toList());
+        List<TaskListItem> records = tasks.stream().map(task -> {
+            TaskListItem item = toListItem(task);
+            item.setMandateId(mandateIds.get(task.getId()));
+            return item;
+        }).toList();
         return PageResult.of(records, total, p, s);
     }
 
@@ -330,8 +344,12 @@ public class TaskServiceImpl implements TaskService {
         task.setUpdatedAt(now);
         taskMapper.insert(task);
 
+        // P5/V3：任务创建即签发授权（含 tasks.mandate_id 回填与 created 审计事件）
+        TaskMandateService.Mandate mandate = taskMandateService.issue(task);
+
         TaskCreateData created = new TaskCreateData(task.getId(), task.getStatus(), now);
         created.setSessionId(task.getSessionId());
+        created.setMandateId(mandate.id());
         return created;
     }
 
@@ -515,6 +533,8 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "仅失败（error）状态的任务可重试");
         }
         ensureNoActiveRun(taskId);
+        // P5/V3：重试沿用原授权；已撤销则拒绝，且不得更新 retryCount/status
+        taskMandateService.assertActive(taskId);
         int retryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
@@ -738,6 +758,18 @@ public class TaskServiceImpl implements TaskService {
         log.info("任务已软删除：task_id={} user_id={}", taskId, userId);
     }
 
+    @Override
+    public MandateRevokeResult revokeMandate(long taskId, TaskMandateRevokeRequest request) {
+        return revokeMandate(requireLoginUserId(), taskId,
+                request == null ? null : request.getReason());
+    }
+
+    /** 撤销授权（仅所有者）：只写 Mandate 撤销字段与 task_events，不硬停 run（T0-3b）。 */
+    MandateRevokeResult revokeMandate(long userId, long taskId, String reason) {
+        LocalDateTime revokedAt = taskMandateService.revoke(userId, taskId, reason);
+        return new MandateRevokeResult(taskId, revokedAt);
+    }
+
     /** 解析并缓存子任务执行 Agent（校验归属；{@code agent_id} 为空抛参数错误）。 */
     private Agent resolveSubtaskAgent(long userId, SubtaskSpec spec, Map<Long, Agent> cache) {
         Long agentId = spec.getAgentId();
@@ -787,6 +819,9 @@ public class TaskServiceImpl implements TaskService {
      * </ol>
      */
     private void dispatchExecution(Task task, long userId) {
+        // P5/V3：无授权/已撤销 → 403，且不得创建 run（必须在 startRun 之前）
+        TaskMandateService.Mandate mandate = taskMandateService.assertActive(task.getId());
+
         Agent agent = findOwnedAgent(userId, task.getAgentId());
         ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
         if (apiKey == null) {
@@ -805,6 +840,8 @@ public class TaskServiceImpl implements TaskService {
         payload.setCommandMode(task.getCommandMode());
         payload.setWorkspacePath(task.getWorkspacePath());
         payload.setTokenBudget(task.getTokenBudget());
+        payload.setMandate(new TaskMandatePayload(
+                mandate.id(), mandate.scope(), mandate.policyVersion()));
 
         // ① run 真源先行：同一任务已有 active run 时 startRun 抛业务异常（拒绝重复派发）
         TaskRun run = taskRunService.startRun(task);
@@ -981,6 +1018,8 @@ public class TaskServiceImpl implements TaskService {
         detail.setTokenBudget(task.getTokenBudget());
         detail.setTokensUsed(tokensUsed(taskId));
         detail.setBudgetExceeded(Boolean.TRUE.equals(task.getBudgetExceeded()));
+        TaskMandateService.Mandate mandate = taskMandateService.findByTaskId(taskId);
+        detail.setMandateId(mandate == null ? null : mandate.id());
         return detail;
     }
 
