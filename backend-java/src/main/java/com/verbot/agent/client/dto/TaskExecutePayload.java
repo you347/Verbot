@@ -32,6 +32,9 @@ public class TaskExecutePayload {
     /** 运行 ID（P5/V2）：对应 {@code task_runs.run_id}，Python 回调/心跳必须原样带回。 */
     private String runId;
 
+    /** 任务授权（P5/V3）：Python 执行前校验未撤销且 workspace_path 一致（V3-P）。 */
+    private TaskMandatePayload mandate;
+
     public Long getTaskId() {
         return taskId;
     }
@@ -110,5 +113,13 @@ public class TaskExecutePayload {
 
     public void setRunId(String runId) {
         this.runId = runId;
+    }
+
+    public TaskMandatePayload getMandate() {
+        return mandate;
+    }
+
+    public void setMandate(TaskMandatePayload mandate) {
+        this.mandate = mandate;
     }
 }
