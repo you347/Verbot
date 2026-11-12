@@ -45,12 +45,14 @@ def _schemas(spec: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_schema_has_25_tables_and_sessions() -> None:
+def test_schema_has_29_tables_and_sessions() -> None:
     text = SCHEMA_PATH.read_text(encoding="utf-8")
     tables = re.findall(r"^CREATE TABLE\s+([a-zA-Z0-9_]+)", text, flags=re.MULTILINE)
-    assert len(tables) == 25, f"schema.sql 表数量应为 25，实际 {len(tables)}：{tables}"
+    assert len(tables) == 29, f"schema.sql 表数量应为 29，实际 {len(tables)}：{tables}"
     assert "sessions" in tables, "schema.sql 缺少 sessions 表"
     assert "scheduled_tasks" in tables, "schema.sql 未回写 scheduled_tasks"
+    for table in ("task_mandates", "task_runs", "task_events", "callback_dedup"):
+        assert table in tables, f"schema.sql 缺少 P5 表 {table}"
 
 
 def test_sessions_table_has_required_columns() -> None:
