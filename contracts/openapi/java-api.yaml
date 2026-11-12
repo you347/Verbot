@@ -3556,6 +3556,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: 运行不存在（task_id + run_id 未匹配）或 run_id 非法；业务码 40401
 
   /api/v1/callback/conversations:
     post:
