@@ -22,6 +22,9 @@ public class CallbackTaskStatusRequest {
      * 重复投递同一 request_id 只落库一次（P2/T22，见 doc/电子规划/p2/P2落地设计.md §4.2）。 */
     private String requestId;
 
+    /** 运行 ID（P5/V2，可选）：绑定 {@code task_runs.run_id}；旧版 Python 缺省时按旧行为只更新 tasks。 */
+    private String runId;
+
     /** 任务状态：planning/executing/waiting_input/done/error/retrying/cancelled。 */
     @NotBlank(message = "不能为空")
     private String status;
@@ -98,6 +101,14 @@ public class CallbackTaskStatusRequest {
 
     public void setRequestId(String requestId) {
         this.requestId = requestId;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
     }
 
     public Boolean getBudgetExceeded() {

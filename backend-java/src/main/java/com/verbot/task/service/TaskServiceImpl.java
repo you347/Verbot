@@ -40,6 +40,7 @@ import com.verbot.task.dto.response.TaskStepData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
 import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
@@ -166,6 +167,9 @@ public class TaskServiceImpl implements TaskService {
 
     private final ObjectMapper objectMapper;
 
+    /** 运行态真源（P5/V2）：派发前创建 task_runs，run_id 贯通到 Python 与回调。 */
+    private final TaskRunService taskRunService;
+
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
                            AgentMapper agentMapper,
@@ -175,7 +179,8 @@ public class TaskServiceImpl implements TaskService {
                            AgentConfigAssembler agentConfigAssembler,
                            ObjectMapper objectMapper,
                            UserSettingMapper userSettingMapper,
-                           JdbcTemplate jdbcTemplate) {
+                           JdbcTemplate jdbcTemplate,
+                           TaskRunService taskRunService) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -186,6 +191,7 @@ public class TaskServiceImpl implements TaskService {
         this.objectMapper = objectMapper;
         this.userSettingMapper = userSettingMapper;
         this.jdbcTemplate = jdbcTemplate;
+        this.taskRunService = taskRunService;
     }
 
     // ---------------------------------------------------------------------
@@ -373,6 +379,7 @@ public class TaskServiceImpl implements TaskService {
         if (STATUS_EXECUTING.equals(task.getStatus())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务已在执行中");
         }
+        ensureNoActiveRun(taskId);
         dispatchExecution(task, userId);
         return new TaskActionData(taskId, STATUS_EXECUTING, "已下发执行指令");
     }
@@ -507,6 +514,7 @@ public class TaskServiceImpl implements TaskService {
         if (!STATUS_ERROR.equals(task.getStatus())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "仅失败（error）状态的任务可重试");
         }
+        ensureNoActiveRun(taskId);
         int retryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
         taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
@@ -765,7 +773,19 @@ public class TaskServiceImpl implements TaskService {
         return payload;
     }
 
-    /** 组装下发请求并调用 Python，随后更新任务状态并写入初始步骤。 */
+    /**
+     * 组装下发请求并调用 Python，随后更新任务状态并写入初始步骤。
+     *
+     * <p>P5/V2 顺序修正（修 baseline-runtime.md §4 分支 9 的竞态）：
+     * <ol>
+     *   <li>先创建 {@code task_runs}（state=pending）并取 {@code run_id}；</li>
+     *   <li>把 {@code status=executing} 写到<b>调 Python 之前</b>（条件更新：终态不覆盖）；</li>
+     *   <li>再调 Python 下发。回调只会把状态推进到终态，不会像旧实现那样被后写的
+     *       executing 覆盖；</li>
+     *   <li>Python 调用失败时把 run 收口为 {@code ended_reason='error'}、任务置 error，
+     *       不留永久 executing / pending run。</li>
+     * </ol>
+     */
     private void dispatchExecution(Task task, long userId) {
         Agent agent = findOwnedAgent(userId, task.getAgentId());
         ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
@@ -785,17 +805,58 @@ public class TaskServiceImpl implements TaskService {
         payload.setCommandMode(task.getCommandMode());
         payload.setWorkspacePath(task.getWorkspacePath());
         payload.setTokenBudget(task.getTokenBudget());
-        pythonInternalClient.executeTask(payload);
 
+        // ① run 真源先行：同一任务已有 active run 时 startRun 抛业务异常（拒绝重复派发）
+        TaskRun run = taskRunService.startRun(task);
+        payload.setRunId(run.getRunId());
+
+        // ② 先写 executing 再下发：条件更新保证不覆盖已到达的终态
         LocalDateTime now = LocalDateTime.now();
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, task.getId())
                 .eq(Task::getUserId, userId)
+                .notIn(Task::getStatus, TERMINAL_STATUSES)
                 .set(Task::getStatus, STATUS_EXECUTING)
                 .set(Task::getStartedAt, task.getStartedAt() != null ? task.getStartedAt() : now)
                 .set(Task::getUpdatedAt, now));
+        if (updated < 1) {
+            // 并发收口（如 stop/回调先到）：撤销本次 run，避免留下永远 pending 的 active run
+            taskRunService.markEnded(run.getRunId(), "cancelled", null, "任务已结束，下发中止");
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，无法下发执行");
+        }
+
+        // ③ 下发
+        try {
+            pythonInternalClient.executeTask(payload);
+        } catch (RuntimeException ex) {
+            String message = truncateError(ex.getMessage());
+            taskRunService.markEnded(run.getRunId(), "error", STATUS_ERROR, message);
+            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                    .eq(Task::getId, task.getId())
+                    .eq(Task::getUserId, userId)
+                    .set(Task::getStatus, STATUS_ERROR)
+                    .set(Task::getErrorMessage, message)
+                    .set(Task::getUpdatedAt, LocalDateTime.now()));
+            throw ex;
+        }
 
         recordInitialStep(task.getId(), now);
+    }
+
+    /** 同一任务已有 pending/running 的 run 时拒绝再次派发（P5/V2）。 */
+    private void ensureNoActiveRun(long taskId) {
+        TaskRun active = taskRunService.findActiveRun(taskId);
+        if (active != null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务已有进行中的运行（run_id=" + active.getRunId() + "），请等待结束或重试");
+        }
+    }
+
+    private static String truncateError(String message) {
+        if (message == null) {
+            return "下发执行失败";
+        }
+        return message.length() <= 500 ? message : message.substring(0, 500);
     }
 
     private void recordInitialStep(long taskId, LocalDateTime now) {
