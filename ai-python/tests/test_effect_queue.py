@@ -527,3 +527,167 @@ def test_health_exposes_effects_pending() -> None:
 
     assert body["code"] == 200
     assert isinstance(body["data"]["effects_pending"], int)
+
+
+# ---------------------------------------------------------------------------
+# 六、D1：dead 自动补偿 / 人工重放
+# ---------------------------------------------------------------------------
+
+
+async def _make_dead(q: EffectQueue, kind: str, key: str) -> None:
+    """入队 → claim → fail 到 ``dead``（``max_attempts=1`` 时一次失败即 dead）。"""
+    await q.enqueue(kind, key, {"method": "POST", "path": "/dead", "body": None})
+    claimed = await q.claim_due(10)
+    assert [item.key for item in claimed] == [key]
+    await q.fail(kind, key, claimed[0].generation, "boom")
+
+
+def test_dead_is_auto_replayed_once_on_next_start(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+    calls: list[str] = []
+
+    async def scenario() -> int:
+        q1 = EffectQueue(db, max_attempts=1)
+        await _make_dead(q1, "callback", "dead-auto")
+        assert _row(db, "callback", "dead-auto")["state"] == "dead"
+        await q1.close()
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload["path"])
+
+        q2 = EffectQueue(db, max_attempts=1)
+        retried = await q2.retry_dead()  # 模拟下一次启动的自动补偿
+        await q2.drain({"callback": handler})
+        await q2.close()
+        return retried
+
+    retried = run(scenario())
+
+    assert retried == 1
+    assert calls == ["/dead"]
+    row = _row(db, "callback", "dead-auto")
+    assert row["state"] == "done"
+    assert row["dead_replays"] == 1  # 0 → 1
+
+
+def test_startup_drain_auto_compensates_dead_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实启动入口 ``main._start_effect_queue``：首轮 drain 后自动补偿一次。"""
+    from app import main as main_module
+
+    db = tmp_path / "effects.sqlite"
+
+    async def seed() -> None:
+        q = EffectQueue(db, max_attempts=1)
+        await _make_dead(q, "callback", "dead-boot")
+        await q.close()
+
+    run(seed())
+    monkeypatch.setattr(effects, "_effect_queue", EffectQueue(db, max_attempts=1))
+    monkeypatch.setattr(main_module, "_dead_replay_attempted", False)
+    monkeypatch.setattr(orch, "build_effect_handlers", lambda: {})
+
+    run(main_module._start_effect_queue())
+
+    row = _row(db, "callback", "dead-boot")
+    assert row["dead_replays"] == 1  # 自动补偿过一轮
+    # 进程内只补一次：再调用启动钩子不会继续累加
+    run(main_module._start_effect_queue())
+    assert _row(db, "callback", "dead-boot")["dead_replays"] == 1
+
+
+def test_dead_replayed_once_is_not_auto_replayed_again(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[int, int]:
+        q = EffectQueue(db, max_attempts=1)
+        await _make_dead(q, "callback", "dead-twice")
+        first = await q.retry_dead()  # 自动补偿一次（dead_replays 0→1，回到 pending）
+        # 再次失败 → 重新进入 dead
+        claimed = await q.claim_due(10)
+        await q.fail("callback", "dead-twice", claimed[0].generation, "boom again")
+        second = await q.retry_dead()  # dead_replays>=1：不得再次自动重放
+        await q.close()
+        return first, second
+
+    first, second = run(scenario())
+
+    assert first == 1
+    assert second == 0
+    row = _row(db, "callback", "dead-twice")
+    assert row["state"] == "dead"
+    assert row["dead_replays"] == 1
+
+
+def test_dead_replay_endpoint_force_replays_and_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from pydantic import SecretStr
+
+    from app.core.config import settings
+    from app.main import app
+
+    db = tmp_path / "effects.sqlite"
+    key = "d1-internal-key"
+    monkeypatch.setattr(settings, "internal_key", SecretStr(key))
+
+    async def seed() -> None:
+        q = EffectQueue(db, max_attempts=1)
+        await _make_dead(q, "callback", "dead-api")
+        assert await q.retry_dead() == 1  # 先自动补一次（dead_replays=1）
+        claimed = await q.claim_due(10)
+        await q.fail("callback", "dead-api", claimed[0].generation, "boom again")
+        await q.close()
+
+    run(seed())
+    assert _row(db, "callback", "dead-api")["dead_replays"] == 1
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/effects/dead/replay",
+            json={"force": True},
+            headers={"X-Internal-Key": key},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["replayed"] == 1
+    row = _row(db, "callback", "dead-api")
+    assert row["state"] == "pending"
+    assert row["attempts"] == 0
+    assert row["dead_replays"] == 2
+
+
+def test_notify_dead_is_not_replayed_even_with_force(tmp_path: Path) -> None:
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[int, int, int]:
+        q = EffectQueue(db, max_attempts=1)
+        await _make_dead(q, "notify", "1:task_done")
+        auto = await q.retry_dead()
+        forced = await q.retry_dead(force=True)
+        count = await q.dead_count()
+        await q.close()
+        return auto, forced, count
+
+    auto, forced, count = run(scenario())
+
+    assert auto == 0
+    assert forced == 0
+    assert count == 1
+    row = _row(db, "notify", "1:task_done")
+    assert row["state"] == "dead"
+    assert row["dead_replays"] == 0
+
+
+def test_health_exposes_effects_dead() -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        body = client.get("/health").json()
+
+    assert body["code"] == 200
+    assert isinstance(body["data"]["effects_dead"], int)
