@@ -417,6 +417,86 @@ class TaskRunServiceTest {
     }
 
     @Test
+    @DisplayName("真实 MySQL：失联 running run 收口后，executing 任务收敛为 error")
+    void realDb_sweepStaleRunningRun_convergesExecutingTaskToError() {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long taskId = uniqueTaskId();
+        String runId = UUID.randomUUID().toString();
+        try {
+            insertTaskWithStatus(taskId, "executing");
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, started_at, heartbeat_at, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'running', DATE_SUB(NOW(), INTERVAL 3 MINUTE),"
+                            + "         DATE_SUB(NOW(), INTERVAL 2 MINUTE), NOW(), NOW())",
+                    runId, taskId);
+
+            int swept = realService.sweepStaleRuns(90);
+            assertTrue(swept >= 1, "本轮至少应收口本次插入的 stale run，实际=" + swept);
+
+            String status = realJdbc.queryForObject(
+                    "SELECT status FROM tasks WHERE id = ?", String.class, taskId);
+            assertEquals("error", status, "失联 run 收口且无 active run 时 executing 任务必须收敛为 error");
+        } finally {
+            cleanup(taskId);
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：失联 pending run 收口后，executing 任务同样收敛为 error")
+    void realDb_sweepStalePendingRun_convergesExecutingTaskToError() {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long taskId = uniqueTaskId();
+        String runId = UUID.randomUUID().toString();
+        try {
+            insertTaskWithStatus(taskId, "executing");
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'pending', DATE_SUB(NOW(), INTERVAL 120 SECOND), NOW())",
+                    runId, taskId);
+
+            int swept = realService.sweepStaleRuns(90);
+            assertTrue(swept >= 1, "本轮至少应收口本次插入的 stale pending run，实际=" + swept);
+
+            String status = realJdbc.queryForObject(
+                    "SELECT status FROM tasks WHERE id = ?", String.class, taskId);
+            assertEquals("error", status, "失联 pending run 收口且无 active run 时 executing 任务必须收敛为 error");
+        } finally {
+            cleanup(taskId);
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：waiting_input 任务即使有失联 run 收口也保持 waiting_input")
+    void realDb_sweepStaleRun_keepsWaitingInputTask() {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long taskId = uniqueTaskId();
+        String runId = UUID.randomUUID().toString();
+        try {
+            insertTaskWithStatus(taskId, "waiting_input");
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, started_at, heartbeat_at, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'running', DATE_SUB(NOW(), INTERVAL 3 MINUTE),"
+                            + "         DATE_SUB(NOW(), INTERVAL 2 MINUTE), NOW(), NOW())",
+                    runId, taskId);
+
+            int swept = realService.sweepStaleRuns(90);
+            assertTrue(swept >= 1, "本轮至少应收口本次插入的 stale run，实际=" + swept);
+
+            Map<String, Object> runRow = realJdbc.queryForMap(
+                    "SELECT state FROM task_runs WHERE run_id = ?", runId);
+            assertEquals("ended", runRow.get("state"));
+            String status = realJdbc.queryForObject(
+                    "SELECT status FROM tasks WHERE id = ?", String.class, taskId);
+            assertEquals("waiting_input", status, "waiting_input 任务不得被扫描器覆盖");
+        } finally {
+            cleanup(taskId);
+        }
+    }
+
+    @Test
     @DisplayName("真实 MySQL：pending run 首次心跳写 1 条 run_started，第二次心跳不重复写")
     void realDb_heartbeat_writesRunStartedOnce() {
         assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
@@ -490,9 +570,24 @@ class TaskRunServiceTest {
         return 9_000_000_000L + Math.floorMod(System.nanoTime(), 1_000_000_000L);
     }
 
+    /** 复用 dev 库已有 agent/user 满足 tasks 外键；无可用 agent 时以 Assumption 跳过。 */
+    private static void insertTaskWithStatus(long taskId, String status) {
+        List<Map<String, Object>> agents = realJdbc.queryForList(
+                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
+        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过任务收敛测");
+        long agentId = ((Number) agents.get(0).get("id")).longValue();
+        long userId = ((Number) agents.get(0).get("user_id")).longValue();
+        realJdbc.update(
+                "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
+                        + " input_type, command_mode, workspace_path, status)"
+                        + " VALUES (?, ?, ?, ?, 'd3-watchdog-test', 'x', 'text', 'goal', '/tmp', ?)",
+                taskId, "d3-" + taskId, userId, agentId, status);
+    }
+
     private static void cleanup(long taskId) {
         realJdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
         realJdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
+        realJdbc.update("DELETE FROM tasks WHERE id = ?", taskId);
     }
 
     private static String envOrDefault(String key, String fallback) {
