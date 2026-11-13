@@ -265,6 +265,8 @@ class SubtaskDescriptor(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     task_id: int = Field(description="子任务在 tasks 表中的主键（由 Java 分配）")
+    #: Java ``task_runs.run_id``（P5/D4）：状态回调与心跳原样带回，空值维持旧行为。
+    run_id: Optional[str] = Field(default=None, description="子任务 run ID（task_runs.run_id）")
     agent_id: int = Field(description="执行该子任务的 Agent ID")
     description: str = Field(default="", description="子任务描述")
     parent_task_id: Optional[int] = Field(default=None, description="父任务 ID")
@@ -283,6 +285,8 @@ class SupervisorTaskRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     parent_task_id: int = Field(description="父任务 ID（tasks.id）")
+    #: Java ``task_runs.run_id``（P5/D4）：父任务终态回调与心跳原样带回，空值维持旧行为。
+    run_id: Optional[str] = Field(default=None, description="父任务 run ID（task_runs.run_id）")
     user_id: int = Field(description="用户 ID（Python 信任 Java）")
     session_id: str = Field(
         default="",

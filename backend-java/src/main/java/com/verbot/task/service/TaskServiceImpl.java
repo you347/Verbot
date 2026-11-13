@@ -659,6 +659,9 @@ public class TaskServiceImpl implements TaskService {
         Map<Long, Agent> agentCache = new LinkedHashMap<>();
         List<Long> createdIds = new ArrayList<>(specs.size());
         List<TaskSuperviseData.SubtaskItem> items = new ArrayList<>(specs.size());
+        // P5/D4：父子任务各自绑定 run（task_runs 为运行态唯一真源），先建 run 再写状态/下发。
+        TaskRun parentRun = taskRunService.startRun(parent);
+        List<String> childRunIds = new ArrayList<>(specs.size());
 
         for (SubtaskSpec spec : specs) {
             Agent agent = resolveSubtaskAgent(userId, spec, agentCache);
@@ -684,6 +687,8 @@ public class TaskServiceImpl implements TaskService {
             // P5/V3：子任务也是独立执行单位，Python 执行前会校验其 Mandate；
             // 与 create 路径一致签发（issue 内部回填 tasks.mandate_id 并写 created 事件）。
             taskMandateService.issue(child);
+            // 子任务也是独立执行单位：与父任务一致各持有 run，Python 回调/心跳带回 run_id。
+            childRunIds.add(taskRunService.startRun(child).getRunId());
             createdIds.add(child.getId());
             items.add(new TaskSuperviseData.SubtaskItem(child.getId(), agent.getId(), spec.getDescription()));
         }
@@ -695,6 +700,7 @@ public class TaskServiceImpl implements TaskService {
             Agent agent = resolveSubtaskAgent(userId, spec, agentCache);
             SubtaskDescriptorPayload descriptor = new SubtaskDescriptorPayload();
             descriptor.setTaskId(createdIds.get(i));
+            descriptor.setRunId(childRunIds.get(i));
             descriptor.setAgentId(agent.getId());
             descriptor.setDescription(spec.getDescription());
             descriptor.setParentTaskId(parent.getId());
@@ -713,6 +719,7 @@ public class TaskServiceImpl implements TaskService {
 
         SupervisorTaskPayload payload = new SupervisorTaskPayload();
         payload.setParentTaskId(parent.getId());
+        payload.setRunId(parentRun.getRunId());
         payload.setUserId(userId);
         // 子任务已继承父任务 session（见上部 child.setSessionId），Python 据此拼 worker thread_id
         payload.setSessionId(parent.getSessionId());
@@ -734,6 +741,12 @@ public class TaskServiceImpl implements TaskService {
         try {
             pythonInternalClient.runSupervisor(payload);
         } catch (RuntimeException ex) {
+            // P5/D4：下发失败时父子 run 一并收口，避免留下永久 pending 的 active run
+            // （否则任务既不能重试，也会被失联看门狗反复扫到）。
+            taskRunService.markEnded(parentRun.getRunId(), "error", "error", "supervisor dispatch failed");
+            for (String childRunId : childRunIds) {
+                taskRunService.markEnded(childRunId, "error", "error", "supervisor dispatch failed");
+            }
             // 下发失败：父任务回滚为 error，便于用户重试（子任务行保留，状态由回调/重试处理）
             taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                     .eq(Task::getId, parent.getId())

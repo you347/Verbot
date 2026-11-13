@@ -112,6 +112,7 @@ def _subtask(
     agent_id: int,
     parent_task_id: Optional[int] = 100,
     depends_on: tuple[int, ...] = (),
+    run_id: Optional[str] = None,
 ) -> orch.Subtask:
     return orch.Subtask(
         task_id=task_id,
@@ -119,6 +120,7 @@ def _subtask(
         description=f"子任务{task_id}",
         parent_task_id=parent_task_id,
         depends_on=depends_on,
+        run_id=run_id,
     )
 
 
@@ -558,6 +560,130 @@ def test_run_supervisor_missing_agent_config_marks_error(monkeypatch: pytest.Mon
     )
     assert result["status"] == "error"
     assert result["subtasks"][0]["status"] == "error"
+
+
+def test_run_supervisor_callbacks_carry_run_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D4：子任务终态回调与父任务终态回调都携带各自 run_id；父心跳结束后被移除。"""
+    monkeypatch.setattr("app.core.state.set_agent_status", lambda **kw: _none())
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+    record = {"concurrent": 0, "max": 0, "order": []}
+
+    run(
+        orch.run_supervisor_task(
+            parent_task_id=100,
+            user_id=7,
+            workspace_path="ws",
+            subtasks=[
+                _subtask(1, agent_id=11, run_id="run-child-1"),
+                _subtask(2, agent_id=12, run_id="run-child-2"),
+            ],
+            agent_configs={11: _agent_config(11), 12: _agent_config(12)},
+            manager=None,
+            worker_runner=_parallel_runner(record),
+            registry=st.RunningTaskRegistry(),
+            report_status=True,
+            run_id="run-parent-100",
+        )
+    )
+
+    child_calls = {tid: kw for tid, kw in fake_java.status_calls if tid in (1, 2)}
+    assert child_calls[1]["run_id"] == "run-child-1"
+    assert child_calls[2]["run_id"] == "run-child-2"
+    parent_calls = [kw for tid, kw in fake_java.status_calls if tid == 100]
+    assert parent_calls and parent_calls[-1]["run_id"] == "run-parent-100"
+    # 父 run 心跳在编排结束后（finally）移除
+    assert 100 not in orch._run_heartbeat_tasks
+
+
+def test_worker_subtask_heartbeat_registered_and_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D4：worker 运行期间该 task_id 的心跳协程已注册，结束后移除（不需真 sleep 30s）。"""
+    observed: dict[str, Any] = {}
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+
+    class _FakeGraph:
+        async def ainvoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            observed["during"] = 9 in orch._run_heartbeat_tasks
+            return {"final_output": "ok"}
+
+    monkeypatch.setattr(orch, "build_worker_graph", lambda **kw: _FakeGraph())
+
+    async def _scenario() -> dict[Any, Any]:
+        await orch._run_worker_subtask(
+            _subtask(9, agent_id=5, run_id="run-child-9"),
+            _agent_config(5),
+            user_id=7,
+            workspace_path="ws",
+            command_mode="goal",
+        )
+        return dict(orch._run_heartbeat_tasks)
+
+    remaining = run(_scenario())
+    assert observed["during"] is True
+    assert 9 not in remaining
+
+
+def test_run_supervisor_without_run_id_backward_compatible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """向后兼容：旧请求（无父/子 run_id）仍正常编排，回调 run_id 为 None。"""
+    monkeypatch.setattr("app.core.state.set_agent_status", lambda **kw: _none())
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+    record = {"concurrent": 0, "max": 0, "order": []}
+
+    result = run(
+        orch.run_supervisor_task(
+            parent_task_id=100,
+            user_id=7,
+            workspace_path="ws",
+            subtasks=[_subtask(1, agent_id=11), _subtask(2, agent_id=12)],
+            agent_configs={11: _agent_config(11), 12: _agent_config(12)},
+            manager=None,
+            worker_runner=_parallel_runner(record),
+            registry=st.RunningTaskRegistry(),
+            report_status=True,
+        )
+    )
+
+    assert result["status"] == "done"
+    assert all(kw.get("run_id") is None for _, kw in fake_java.status_calls)
+
+
+def test_supervisor_request_passes_run_ids_to_subtasks() -> None:
+    """``run_supervisor_request`` 把父 run_id 与每个 descriptor.run_id 传进编排。"""
+    from app.schemas.internal import SubtaskDescriptor, SupervisorTaskRequest
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_run_supervisor_task(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {}
+
+    import app.core.orchestrator as orch_mod
+
+    original = orch_mod.run_supervisor_task
+    orch_mod.run_supervisor_task = _fake_run_supervisor_task  # type: ignore[assignment]
+    try:
+        request = SupervisorTaskRequest(
+            parent_task_id=100,
+            user_id=7,
+            run_id="run-parent-100",
+            workspace_path="ws",
+            subtasks=[
+                SubtaskDescriptor(task_id=1, agent_id=11, run_id="run-child-1"),
+            ],
+            agent_configs=[_agent_config(11)],
+        )
+        run(orch.run_supervisor_request(request))
+    finally:
+        orch_mod.run_supervisor_task = original  # type: ignore[assignment]
+
+    assert captured["run_id"] == "run-parent-100"
+    assert captured["subtasks"][0].run_id == "run-child-1"
 
 
 def test_run_supervisor_rejects_over_child_budget() -> None:
