@@ -20,7 +20,9 @@ import com.verbot.common.util.AesUtils;
 import com.verbot.task.dto.TaskPlanStep;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
+import com.verbot.task.dto.request.SubtaskSpec;
 import com.verbot.task.dto.request.TaskInputRequest;
+import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
@@ -29,6 +31,7 @@ import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStepData;
+import com.verbot.task.dto.response.TaskSuperviseData;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
@@ -52,6 +55,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -545,6 +549,23 @@ class TaskServiceImplTest {
     }
 
     @Test
+    @DisplayName("确认计划：授权已撤销 → 403，且不恢复图、不改任务状态")
+    void confirm_revokedMandateRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMandateService.assertActive(50L)).thenThrow(
+                new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
+        TaskConfirmRequest request = new TaskConfirmRequest();
+        request.setConfirmed(true);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.confirm(1L, 50L, request));
+
+        assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
+        verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
+        verify(taskMapper, never()).update(any(), any());
+    }
+
+    @Test
     @DisplayName("重试：非 error 状态 → 40001")
     void retry_nonErrorRejected() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
@@ -899,6 +920,59 @@ class TaskServiceImplTest {
 
         assertEquals("executing", data.getStatus());
         verify(pythonInternalClient).submitTaskInput(eq(50L), any());
+    }
+
+    @Test
+    @DisplayName("输入回复：授权已撤销 → 403，不调 Python、不改任务状态")
+    void replyInput_revokedMandateRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMandateService.assertActive(50L)).thenThrow(
+                new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
+        TaskInputRequest request = new TaskInputRequest();
+        request.setContent("继续");
+        request.setInputType("text");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.replyInput(1L, 50L, request));
+
+        assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
+        verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
+        verify(taskMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("编排：每个子任务落库后都签发 Mandate（Python 执行前校验），父任务流程不变")
+    void supervise_issuesMandateForEachSubtask() {
+        Task parent = task(70L, 1L, 5L, "created");
+        parent.setSessionId("chat-supervise");
+        parent.setWorkspacePath("/tmp/ws");
+        when(taskMapper.selectOne(any())).thenReturn(parent);
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        AtomicInteger seq = new AtomicInteger(200);
+        doAnswer(inv -> {
+            ((Task) inv.getArgument(0)).setId((long) seq.incrementAndGet());
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        SubtaskSpec first = new SubtaskSpec();
+        first.setAgentId(5L);
+        first.setDescription("子任务一");
+        SubtaskSpec second = new SubtaskSpec();
+        second.setAgentId(5L);
+        second.setDescription("子任务二");
+        TaskSuperviseRequest request = new TaskSuperviseRequest();
+        request.setSubtasks(List.of(first, second));
+
+        TaskSuperviseData data = service.supervise(1L, 70L, request);
+
+        assertEquals("executing", data.getStatus());
+        assertEquals(2, data.getSubtasks().size());
+        ArgumentCaptor<Task> captor = ArgumentCaptor.forClass(Task.class);
+        verify(taskMandateService, times(2)).issue(captor.capture());
+        assertEquals(List.of(201L, 202L),
+                captor.getAllValues().stream().map(Task::getId).toList());
+        verify(pythonInternalClient).runSupervisor(any());
+        verify(taskMapper).update(isNull(), any());
     }
 
     // ------------------------------------------------------------------
