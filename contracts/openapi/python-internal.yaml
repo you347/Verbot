@@ -971,6 +971,13 @@ components:
           type: integer
           format: int64
           description: 子任务在 tasks 表中的主键（由 Java 分配）
+        run_id:
+          type: string
+          nullable: true
+          description: |
+            子任务 run ID（P5/D4）：对应 task_runs.run_id（Java 派发前创建）。
+            Python 状态回调与运行心跳原样带回，Java 据此收口该子任务 run。
+            可空：兼容历史请求（缺省时旧行为，回调 run_id 为 null）。
         agent_id:
           type: integer
           format: int64
@@ -1018,6 +1025,13 @@ components:
           type: integer
           format: int64
           description: 用户 ID（Python 信任 Java 传入，不再校验 Token）
+        run_id:
+          type: string
+          nullable: true
+          description: |
+            父任务 run ID（P5/D4）：对应 task_runs.run_id（Java 派发前创建）。
+            Python 父任务终态回调与运行心跳原样带回，Java 据此收口该 run。
+            可空：兼容历史请求（缺省时旧行为，回调 run_id 为 null）。
         session_id:
           type: string
           maxLength: 64

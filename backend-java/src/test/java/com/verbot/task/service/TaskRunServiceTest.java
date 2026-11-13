@@ -33,6 +33,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -276,6 +277,25 @@ class TaskRunServiceTest {
         verify(taskDispatchLimiter).release(42L);
     }
 
+    @Test
+    @DisplayName("sweepStaleRuns：pending 子任务 run 的父任务仍有 active run → 跳过收口（D4 豁免）")
+    void sweepStaleRuns_pendingSubtaskWithActiveParent_skipped() {
+        Map<String, Object> row = new HashMap<>();
+        row.put("run_id", "r-6");
+        row.put("task_id", 42L);
+        row.put("state", "pending");
+        when(jdbcTemplate.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(row));
+        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq(42L))).thenReturn(1);
+
+        int swept = service.sweepStaleRuns(90);
+
+        assertEquals(0, swept, "父任务 active 时排队子任务 run 不得被收口");
+        verify(jdbcTemplate, never()).update(
+                argThat(sql -> sql.contains("ended_reason")),
+                eq("restarted"), eq("r-6"), eq("pending"));
+        verify(taskDispatchLimiter, never()).release(42L);
+    }
+
     // ---------------------- 真实 MySQL 集成测 ----------------------
 
     private static JdbcTemplate realJdbc;
@@ -468,6 +488,55 @@ class TaskRunServiceTest {
     }
 
     @Test
+    @DisplayName("真实 MySQL：父任务仍有 active run 时，排队超时的子任务 pending run 不被收口（D4）")
+    void realDb_sweepStalePendingSubtask_keepsWhileParentActive() {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long parentId = uniqueTaskId();
+        long childId = uniqueTaskId();
+        String parentRunId = UUID.randomUUID().toString();
+        String childRunId = UUID.randomUUID().toString();
+        try {
+            insertTaskWithStatus(parentId, "executing");
+            insertSubtask(childId, parentId);
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, started_at, heartbeat_at, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'running', NOW(), NOW(), NOW(), NOW())",
+                    parentRunId, parentId);
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'pending', DATE_SUB(NOW(), INTERVAL 300 SECOND), NOW())",
+                    childRunId, childId);
+
+            realService.sweepStaleRuns(90);
+
+            Map<String, Object> child = realJdbc.queryForMap(
+                    "SELECT state, ended_reason FROM task_runs WHERE run_id = ?", childRunId);
+            assertEquals("pending", child.get("state"), "父任务 active 时排队子任务 run 不得被收口");
+            assertNull(child.get("ended_reason"));
+            String childStatus = realJdbc.queryForObject(
+                    "SELECT status FROM tasks WHERE id = ?", String.class, childId);
+            assertEquals("created", childStatus, "排队子任务的任务状态不得被扫描器改写");
+
+            // 父 run 结束（Python 失联/编排结束）后，子任务 run 失去豁免，下一轮按常规收口
+            realJdbc.update(
+                    "UPDATE task_runs SET state = 'ended', ended_reason = 'completed',"
+                            + " ended_at = NOW(), updated_at = NOW() WHERE run_id = ?",
+                    parentRunId);
+            realService.sweepStaleRuns(90);
+
+            Map<String, Object> sweptChild = realJdbc.queryForMap(
+                    "SELECT state, ended_reason FROM task_runs WHERE run_id = ?", childRunId);
+            assertEquals("ended", sweptChild.get("state"), "父 run 结束后子任务 pending run 应被收口");
+            assertEquals("restarted", sweptChild.get("ended_reason"));
+        } finally {
+            cleanup(childId);
+            cleanup(parentId);
+        }
+    }
+
+    @Test
     @DisplayName("真实 MySQL：waiting_input 任务即使有失联 run 收口也保持 waiting_input")
     void realDb_sweepStaleRun_keepsWaitingInputTask() {
         assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
@@ -582,6 +651,20 @@ class TaskRunServiceTest {
                         + " input_type, command_mode, workspace_path, status)"
                         + " VALUES (?, ?, ?, ?, 'd3-watchdog-test', 'x', 'text', 'goal', '/tmp', ?)",
                 taskId, "d3-" + taskId, userId, agentId, status);
+    }
+
+    /** 插入一条子任务行（{@code parent_task_id} 指向给定父任务），复用 dev 库已有 agent/user。 */
+    private static void insertSubtask(long taskId, long parentTaskId) {
+        List<Map<String, Object>> agents = realJdbc.queryForList(
+                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
+        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过子任务排队豁免测");
+        long agentId = ((Number) agents.get(0).get("id")).longValue();
+        long userId = ((Number) agents.get(0).get("user_id")).longValue();
+        realJdbc.update(
+                "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
+                        + " input_type, command_mode, workspace_path, status, parent_task_id)"
+                        + " VALUES (?, ?, ?, ?, 'd4-subtask-test', 'x', 'text', 'goal', '/tmp', 'created', ?)",
+                taskId, "d4-" + taskId, userId, agentId, parentTaskId);
     }
 
     private static void cleanup(long taskId) {

@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.client.dto.AgentConfigPayload;
+import com.verbot.agent.client.dto.SubtaskDescriptorPayload;
+import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
@@ -954,6 +956,8 @@ class TaskServiceImplTest {
             return 1;
         }).when(taskMapper).insert(any(Task.class));
 
+        stubsSuperviseRunIds();
+
         SubtaskSpec first = new SubtaskSpec();
         first.setAgentId(5L);
         first.setDescription("子任务一");
@@ -973,6 +977,89 @@ class TaskServiceImplTest {
                 captor.getAllValues().stream().map(Task::getId).toList());
         verify(pythonInternalClient).runSupervisor(any());
         verify(taskMapper).update(isNull(), any());
+    }
+
+    /** D4：run_id 与 task_id 一一对应，便于断言父子 run 未串号。 */
+    private void stubsSuperviseRunIds() {
+        when(taskRunService.startRun(any(Task.class))).thenAnswer(inv -> {
+            Task task = inv.getArgument(0);
+            TaskRun run = new TaskRun();
+            run.setTaskId(task.getId());
+            run.setRunId("run-" + task.getId());
+            return run;
+        });
+    }
+
+    @Test
+    @DisplayName("编排：父任务与每个子任务各建 run，payload/descriptor 均携带对应 run_id")
+    void supervise_startsRunForParentAndEachSubtask() {
+        Task parent = task(70L, 1L, 5L, "created");
+        parent.setSessionId("chat-supervise-run");
+        parent.setWorkspacePath("/tmp/ws");
+        when(taskMapper.selectOne(any())).thenReturn(parent);
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        AtomicInteger seq = new AtomicInteger(200);
+        doAnswer(inv -> {
+            ((Task) inv.getArgument(0)).setId((long) seq.incrementAndGet());
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+        stubsSuperviseRunIds();
+
+        SubtaskSpec first = new SubtaskSpec();
+        first.setAgentId(5L);
+        first.setDescription("子任务一");
+        SubtaskSpec second = new SubtaskSpec();
+        second.setAgentId(5L);
+        second.setDescription("子任务二");
+        TaskSuperviseRequest request = new TaskSuperviseRequest();
+        request.setSubtasks(List.of(first, second));
+
+        service.supervise(1L, 70L, request);
+
+        // 父 + 2 个子任务各一次 startRun
+        verify(taskRunService, times(3)).startRun(any(Task.class));
+        ArgumentCaptor<SupervisorTaskPayload> captor =
+                ArgumentCaptor.forClass(SupervisorTaskPayload.class);
+        verify(pythonInternalClient).runSupervisor(captor.capture());
+        SupervisorTaskPayload payload = captor.getValue();
+        assertEquals("run-70", payload.getRunId());
+        List<SubtaskDescriptorPayload> descriptors = payload.getSubtasks();
+        assertEquals(2, descriptors.size());
+        for (SubtaskDescriptorPayload descriptor : descriptors) {
+            assertNotNull(descriptor.getRunId());
+            assertEquals("run-" + descriptor.getTaskId(), descriptor.getRunId());
+        }
+    }
+
+    @Test
+    @DisplayName("编排：下发失败时父子 run 全部收口 error，父任务置 error")
+    void supervise_dispatchFailure_endsAllRuns() {
+        Task parent = task(70L, 1L, 5L, "created");
+        parent.setSessionId("chat-supervise-fail");
+        parent.setWorkspacePath("/tmp/ws");
+        when(taskMapper.selectOne(any())).thenReturn(parent);
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        AtomicInteger seq = new AtomicInteger(300);
+        doAnswer(inv -> {
+            ((Task) inv.getArgument(0)).setId((long) seq.incrementAndGet());
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+        stubsSuperviseRunIds();
+        doThrow(new RuntimeException("python down"))
+                .when(pythonInternalClient).runSupervisor(any());
+
+        SubtaskSpec only = new SubtaskSpec();
+        only.setAgentId(5L);
+        only.setDescription("子任务一");
+        TaskSuperviseRequest request = new TaskSuperviseRequest();
+        request.setSubtasks(List.of(only));
+
+        assertThrows(RuntimeException.class, () -> service.supervise(1L, 70L, request));
+
+        verify(taskRunService).markEnded("run-70", "error", "error", "supervisor dispatch failed");
+        verify(taskRunService).markEnded("run-301", "error", "error", "supervisor dispatch failed");
+        // executing → error
+        verify(taskMapper, times(2)).update(isNull(), any());
     }
 
     // ------------------------------------------------------------------
