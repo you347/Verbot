@@ -9,10 +9,15 @@
       1 idempotency : 20 concurrent callbacks with one request_id -> callback_dedup=1
       2 crash/lost  : stale task_runs(running) row -> Java TaskRunWatchdog -> restarted
       3 replay      : Java down -> Python enqueues callback effect -> Java up -> Python restart drain
-      4 revoke      : task mandate service tests (HTTP revoke needs a JWT and is SKIPped)
-      5 concurrency : TaskDispatchLimiterTest (10 tasks / 3 slots); HTTP e2e needs JWT
-      6 notify      : test_notify_convergence.py (retry 3x -> 1 notification); real WS needs a client
+      4 revoke      : mandate service tests + HTTP e2e (real login -> revoke -> execute 403)
+      5 concurrency : TaskDispatchLimiterTest + HTTP e2e (10 tasks / 3 per-user slots)
+      6 notify      : test_notify_convergence.py (retry 3x -> 1 notification) + real WebSocket
       7 consistency : tasks.status / task_runs / Redis agent:status cross-check
+
+    HTTP/WS e2e needs a real user credential: pass -Token, or -Password (default user
+    "demo") / set VERBOT_E2E_PASSWORD. Without one those three cases are SKIPped.
+    Credentials are never printed: evidence uses <redacted> for password and JWT.
+    HTTP e2e fixtures are created through the public API, then hard-deleted in cleanup.
 
     Requires: Docker containers verbot-mysql (:3307) and verbot-redis (:6380).
     Java/Python are started only when needed and stopped again if this script started them.
@@ -21,8 +26,14 @@
     the original mandate_id/updated_at are restored after the run.
 
 .PARAMETER Token
-    Optional user JWT (Sa-Token Authorization: Bearer). When absent, HTTP cases that
-    need user authentication are reported as SKIP.
+    Optional user JWT (Sa-Token Authorization: Bearer). When absent, -Password is used
+    to log in; when neither is available the HTTP/WS cases are reported as SKIP.
+
+.PARAMETER Username
+    Login user for the HTTP/WS e2e cases. Defaults to the local demo account "demo".
+
+.PARAMETER Password
+    Login password. Never printed. Falls back to VERBOT_E2E_PASSWORD when omitted.
 
 .PARAMETER SkipServiceStart
     Do not start Java/Python. Cases that need a service are SKIPped when it is down.
@@ -35,10 +46,15 @@
 [CmdletBinding()]
 param(
     [string]$Token,
+    [string]$Username = 'demo',
+    [string]$Password,
     [switch]$SkipServiceStart
 )
 
 $ErrorActionPreference = 'Stop'
+
+$DemoUser    = $Username
+$DemoPass    = if ($Password) { $Password } else { $env:VERBOT_E2E_PASSWORD }
 
 $Root        = Split-Path -Parent $PSScriptRoot
 $RunDir      = Join-Path $Root '.run'
@@ -64,8 +80,28 @@ $script:JavaStartedByUs = $false
 $script:JavaProc = $null
 $script:PythonProc = $null
 $script:Task1Baseline = $null
+# HTTP/WS e2e state (real login, fixtures created through the public API)
+$script:EyeToken = $Token
+$script:DemoUserId = ''
+$script:HttpTaskIds = [System.Collections.Generic.List[long]]::new()
+$script:TempAgentIds = [System.Collections.Generic.List[long]]::new()
+$script:TempApiKeyIds = [System.Collections.Generic.List[long]]::new()
+
+# Java encrypts/decrypts api_keys with API_KEY_SECRET. When the machine has none,
+# inject a process-local random 256-bit secret so the e2e key we create through the
+# public API can be encrypted and read back by the Java process this script starts.
+$script:ApiKeySecretInjected = $false
+if (-not $env:API_KEY_SECRET) {
+    $secretBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($secretBytes)
+    $env:API_KEY_SECRET = [Convert]::ToBase64String($secretBytes)
+    $script:ApiKeySecretInjected = $true
+}
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+if ($script:ApiKeySecretInjected) {
+    Write-Host '[NOTE] API_KEY_SECRET was missing: a process-local random secret was injected for this run (value never printed).' -ForegroundColor DarkYellow
+}
 
 function Write-Head([string]$Text) {
     Write-Host ''
@@ -419,13 +455,6 @@ if ($revoke.Exit -eq 0) {
 else {
     Add-Result '4' 'TaskMandateServiceTest + TaskServiceImplTest' 'FAIL' ("exit=" + $revoke.Exit + "; " + $revoke.Summary) $revoke.Log
 }
-if ($Token) {
-    Add-Result '4' 'HTTP revoke e2e' 'SKIP' 'JWT provided, but this run does not create a full user/agent/API-key fixture; service-layer revoke is authoritative'
-}
-else {
-    Add-Result '4' 'HTTP revoke e2e' 'SKIP' 'no JWT provided (未提供 JWT，未实测 HTTP revoke)'
-}
-
 Write-Head 'Group 5: dispatch slots'
 $limiter = Invoke-MavenTests -TestName 'TaskDispatchLimiterTest' -LogName 'group5-limiter'
 if ($limiter.Exit -eq 0) {
@@ -434,7 +463,6 @@ if ($limiter.Exit -eq 0) {
 else {
     Add-Result '5' 'TaskDispatchLimiterTest (10 tasks / 3 slots)' 'FAIL' ("exit=" + $limiter.Exit + "; " + $limiter.Summary) $limiter.Log
 }
-Add-Result '5' 'HTTP 10-task e2e' 'SKIP' 'no JWT provided; full e2e also needs a real agent API key (未提供 JWT，未实测)'
 
 Write-Head 'Group 6: notification convergence'
 $notify = Invoke-Pytest -Target 'tests/test_notify_convergence.py' -LogName 'group6-notify'
@@ -444,7 +472,6 @@ if ($notify.Exit -eq 0) {
 else {
     Add-Result '6' 'test_notify_convergence.py (retry 3x -> 1)' 'FAIL' ("exit=" + $notify.Exit + "; " + $notify.Summary) $notify.Log
 }
-Add-Result '6' 'Real WebSocket e2e' 'SKIP' 'no running WS client/token in this run (未实测真实 WS)'
 
 Write-Head 'Group 2 helper: stage derivation'
 $stage = Invoke-MavenTests -TestName 'TaskStageServiceTest' -LogName 'group2-stage'
@@ -624,6 +651,376 @@ else {
 }
 
 # ---------------------------------------------------------------------------
+# 4/5/6 HTTP + WebSocket e2e: real login, real services, real WS frames.
+# Fixtures are created through the public API and hard-deleted in cleanup.
+# Passwords/JWTs are never echoed: evidence uses <redacted>.
+# ---------------------------------------------------------------------------
+function Invoke-Api {
+    param(
+        [string]$Method,
+        [string]$Path,
+        [string]$Body,
+        [string]$Bearer,
+        [int]$TimeoutSec = 60
+    )
+    Add-Type -AssemblyName System.Net.Http
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    if ($Bearer) {
+        $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Bearer)
+    }
+    $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::$Method, ("http://127.0.0.1:8082" + $Path))
+    # NOTE: an unbound [string] parameter defaults to '', so test emptiness.
+    if (-not [string]::IsNullOrEmpty($Body)) {
+        $req.Content = New-Object System.Net.Http.StringContent($Body, [System.Text.Encoding]::UTF8, 'application/json')
+    }
+    try {
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+        $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        $json = $null
+        try { $json = $text | ConvertFrom-Json } catch { }
+        return [pscustomobject]@{ Status = [int]$resp.StatusCode; Body = $text; Json = $json }
+    }
+    finally {
+        $client.Dispose()
+    }
+}
+
+function Invoke-ApiBurst {
+    param(
+        [string]$Method,
+        [string[]]$Paths,
+        [string]$Bearer,
+        [int]$TimeoutSec = 180
+    )
+    Add-Type -AssemblyName System.Net.Http
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    if ($Bearer) {
+        $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Bearer)
+    }
+    try {
+        $tasks = @()
+        foreach ($p in $Paths) {
+            $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::$Method, ("http://127.0.0.1:8082" + $p))
+            $tasks += $client.SendAsync($req)
+        }
+        [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$tasks)
+        $out = @()
+        foreach ($t in $tasks) {
+            $resp = $t.Result
+            $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            $json = $null
+            try { $json = $text | ConvertFrom-Json } catch { }
+            $out += [pscustomobject]@{ Status = [int]$resp.StatusCode; Json = $json }
+        }
+        return $out
+    }
+    finally {
+        $client.Dispose()
+    }
+}
+
+$script:WsAgentId = [long]0
+$eyeWhy = $null
+if (-not (Test-Port -Port 8082)) {
+    $eyeWhy = 'Java not running (未实测)'
+}
+elseif (-not $script:EyeToken -and -not $DemoPass) {
+    $eyeWhy = 'no credential: pass -Token or -Password/VERBOT_E2E_PASSWORD (未实测)'
+}
+else {
+    try {
+        if (-not $script:EyeToken) {
+            $loginBody = @{ method = 'password'; username = $DemoUser; password = $DemoPass } | ConvertTo-Json -Compress
+            $login = Invoke-Api -Method 'Post' -Path '/api/v1/auth/login' -Body $loginBody
+            if ($login.Status -ne 200 -or -not $login.Json -or $login.Json.code -ne 200) {
+                $codeTxt = if ($login.Json) { [string]$login.Json.code } else { '?' }
+                throw ("login http=" + $login.Status + " code=" + $codeTxt)
+            }
+            $script:EyeToken = [string]$login.Json.data.token
+        }
+        $script:DemoUserId = Get-Scalar ("SELECT id FROM users WHERE username='" + $DemoUser + "' LIMIT 1;")
+        if (-not $script:DemoUserId) { throw ("user not found: " + $DemoUser) }
+        Add-Result 'PRE' 'Demo login (real)' 'PASS' ("user=" + $DemoUser + "; password=<redacted>; token=<redacted>")
+    }
+    catch {
+        $eyeWhy = 'login failed: ' + $_.Exception.Message
+        Add-Result 'PRE' 'Demo login (real)' 'FAIL' $_.Exception.Message (Join-Path $LogDir 'java.out.log')
+    }
+}
+
+if ($eyeWhy) {
+    Add-Result '4' 'HTTP revoke e2e (real login)' 'SKIP' $eyeWhy
+    Add-Result '5' 'HTTP 10-task dispatch slots e2e' 'SKIP' $eyeWhy
+    Add-Result '6' 'Real WebSocket e2e' 'SKIP' $eyeWhy
+}
+else {
+    # Real workspace dir for API-created tasks (workspace_path is @NotBlank on create).
+    $wsDir = Join-Path (Split-Path -Parent $PSScriptRoot) '.run\v7\ws'
+    New-Item -ItemType Directory -Force -Path $wsDir | Out-Null
+
+    # ----- Group 4: revoke over HTTP, then execute must be rejected -----
+    Write-Head 'Group 4: HTTP revoke e2e (real login)'
+    try {
+        $agents = Invoke-Api -Method 'Get' -Path '/api/v1/agents?page=1&size=50' -Bearer $script:EyeToken
+        if ($agents.Status -ne 200 -or -not $agents.Json.data.records -or $agents.Json.data.records.Count -lt 1) {
+            throw ('no agent for user (http=' + $agents.Status + ')')
+        }
+        $agentId = [long]$agents.Json.data.records[0].id
+
+        $createBody = @{
+            agent_id       = $agentId
+            input_text     = 'v7 e2e mandate revoke probe (never executed)'
+            input_type     = 'text'
+            command_mode   = 'goal'
+            workspace_path = $wsDir
+        } | ConvertTo-Json -Compress
+        $created = Invoke-Api -Method 'Post' -Path '/api/v1/tasks' -Body $createBody -Bearer $script:EyeToken
+        if ($created.Status -ne 200 -or $created.Json.code -ne 200) {
+            throw ('task create failed http=' + $created.Status + ' body=' + $created.Body)
+        }
+        $httpRevokeTask = [long]$created.Json.data.task_id
+        $script:HttpTaskIds.Add($httpRevokeTask)
+
+        $revoke = Invoke-Api -Method 'Post' -Path ("/api/v1/tasks/$httpRevokeTask/mandate/revoke") -Body '{"reason":"v7 http e2e"}' -Bearer $script:EyeToken
+        $exec = Invoke-Api -Method 'Post' -Path ("/api/v1/tasks/$httpRevokeTask/execute") -Bearer $script:EyeToken
+        $revokedRows = Get-Scalar "SELECT COUNT(*) FROM task_mandates WHERE task_id=$httpRevokeTask AND revoked_at IS NOT NULL;"
+        $runRows = Get-Scalar "SELECT COUNT(*) FROM task_runs WHERE task_id=$httpRevokeTask;"
+        $eventRows = Get-Scalar "SELECT COUNT(*) FROM task_events WHERE task_id=$httpRevokeTask AND event_type='mandate_revoked';"
+        $revokeCode = if ($revoke.Json) { [string]$revoke.Json.code } else { '?' }
+        $execCode = if ($exec.Json) { [string]$exec.Json.code } else { '?' }
+        $evidence = "task=$httpRevokeTask; revoke_http=$($revoke.Status)/code=$revokeCode; execute_http=$($exec.Status)/code=$execCode; revoked_rows=$revokedRows; task_runs=$runRows; mandate_revoked_events=$eventRows"
+        if ($revoke.Status -eq 200 -and $revokeCode -eq '200' -and $exec.Status -eq 403 -and
+            $revokedRows -eq '1' -and $runRows -eq '0' -and [int]$eventRows -ge 1) {
+            Add-Result '4' 'HTTP revoke e2e (real login)' 'PASS' $evidence
+        }
+        else {
+            Add-Result '4' 'HTTP revoke e2e (real login)' 'FAIL' $evidence (Join-Path $LogDir 'java.out.log')
+        }
+    }
+    catch {
+        Add-Result '4' 'HTTP revoke e2e (real login)' 'FAIL' $_.Exception.Message (Join-Path $LogDir 'java.out.log')
+    }
+
+    # ----- Python is required for 5/6 -----
+    $pyWhy = $null
+    $pyStartedByUs = $false
+    if (-not (Test-Port -Port 8000)) {
+        if ($SkipServiceStart) {
+            $pyWhy = 'Python not running and -SkipServiceStart set (未实测)'
+        }
+        else {
+            try {
+                $script:PythonProc = Start-PythonService
+                $pyStartedByUs = $true
+            }
+            catch {
+                $pyWhy = 'Python start failed: ' + $_.Exception.Message + ' (未实测)'
+            }
+        }
+    }
+
+    if (-not $env:DASHSCOPE_API_KEY) {
+        $pyWhy = 'DASHSCOPE_API_KEY not set: cannot create an active api key for dispatch (未实测)'
+    }
+    elseif ($script:ApiKeySecretInjected -and $javaWasUp) {
+        $pyWhy = 'Java was already running without API_KEY_SECRET; restart Java or export the secret (未实测)'
+    }
+
+    if ($pyWhy) {
+        Add-Result '5' 'HTTP 10-task dispatch slots e2e' 'SKIP' $pyWhy
+        Add-Result '6' 'Real WebSocket handshake (JWT + Origin)' 'SKIP' $pyWhy
+        Add-Result '6' 'Real WebSocket agent_status frame' 'SKIP' $pyWhy
+    }
+    else {
+        try {
+            # ----- Group 5: 10 real tasks, per-user limit 3 -----
+            Write-Head 'Group 5: HTTP 10-task dispatch slots e2e'
+            try {
+                $dashKey = $env:DASHSCOPE_API_KEY
+                $stamp = (Get-Date).ToString('HHmmss')
+                $keyBody = @{
+                    provider   = 'bailian'
+                    alias      = "v7-e2e-key-$stamp"
+                    api_key    = $dashKey
+                    model_name = 'qwen-plus'
+                } | ConvertTo-Json -Compress
+                $keyResp = Invoke-Api -Method 'Post' -Path '/api/v1/api_keys' -Body $keyBody -Bearer $script:EyeToken
+                if ($keyResp.Status -ne 200 -or $keyResp.Json.code -ne 200) {
+                    throw ('api key create failed http=' + $keyResp.Status + ' code=' + $keyResp.Json.code)
+                }
+                $keyId = [long]$keyResp.Json.data.id
+                $script:TempApiKeyIds.Add($keyId)
+                $agentIds = @()
+                foreach ($suffix in @('a', 'b')) {
+                    $agentBody = @{
+                        name             = "v7-e2e-$suffix-$stamp"
+                        role_description = 'v7 e2e temp agent'
+                        system_prompt    = 'Temp agent created by verify-runtime.ps1 for the dispatch-slot e2e case.'
+                        api_key_id       = $keyId
+                        model_name       = 'qwen-plus'
+                    } | ConvertTo-Json -Compress
+                    $agentResp = Invoke-Api -Method 'Post' -Path '/api/v1/agents' -Body $agentBody -Bearer $script:EyeToken
+                    if ($agentResp.Status -ne 200 -or $agentResp.Json.code -ne 200) {
+                        throw ('agent create failed http=' + $agentResp.Status + ' body=' + $agentResp.Body)
+                    }
+                    $newAgent = [long]$agentResp.Json.data.id
+                    $agentIds += $newAgent
+                    $script:TempAgentIds.Add($newAgent)
+                }
+                $script:WsAgentId = [long]$agentIds[1]
+
+                $slotTaskIds = @()
+                for ($i = 0; $i -lt 10; $i++) {
+                    $targetAgent = if ($i -lt 5) { $agentIds[0] } else { $agentIds[1] }
+                    $taskBody = @{
+                        agent_id       = $targetAgent
+                        input_text     = "v7 e2e dispatch slot probe $i"
+                        input_type     = 'text'
+                        command_mode   = 'goal'
+                        workspace_path = $wsDir
+                    } | ConvertTo-Json -Compress
+                    $taskResp = Invoke-Api -Method 'Post' -Path '/api/v1/tasks' -Body $taskBody -Bearer $script:EyeToken
+                    if ($taskResp.Status -ne 200 -or $taskResp.Json.code -ne 200) {
+                        throw ('task create failed i=' + $i + ' http=' + $taskResp.Status + ' body=' + $taskResp.Body)
+                    }
+                    $newTask = [long]$taskResp.Json.data.task_id
+                    $slotTaskIds += $newTask
+                    $script:HttpTaskIds.Add($newTask)
+                }
+                $idList = ($slotTaskIds -join ',')
+
+                $paths = @($slotTaskIds | ForEach-Object { "/api/v1/tasks/$_/execute" })
+                $burst = Invoke-ApiBurst -Method 'Post' -Paths $paths -Bearer $script:EyeToken
+                $codes = @($burst | ForEach-Object { $_.Status })
+                $httpOk = (@($codes | Where-Object { $_ -ne 200 }).Count -eq 0)
+                $codeSummary = (@($codes | Group-Object | ForEach-Object { [string]$_.Name + 'x' + $_.Count }) -join ',')
+
+                $queued = [int](Get-Scalar "SELECT COUNT(*) FROM tasks WHERE id IN ($idList) AND status='created';")
+                $dispatched = [int](Get-Scalar "SELECT COUNT(*) FROM tasks WHERE id IN ($idList) AND status='executing';")
+                $maxActive = [int]0
+                $maxUser = [int]0
+                $deadline = (Get-Date).AddSeconds(12)
+                while ((Get-Date) -lt $deadline) {
+                    $active = [int](Get-Scalar "SELECT COUNT(*) FROM task_runs WHERE task_id IN ($idList) AND state IN ('pending','running');")
+                    $userActive = [int](Get-Scalar ("SELECT COUNT(*) FROM task_runs r JOIN tasks t ON t.id=r.task_id WHERE t.user_id=" + $script:DemoUserId + " AND r.state IN ('pending','running');"))
+                    if ($active -gt $maxActive) { $maxActive = $active }
+                    if ($userActive -gt $maxUser) { $maxUser = $userActive }
+                    Start-Sleep -Milliseconds 500
+                }
+
+                $evidence = "tasks=10; burst_http=$codeSummary; first_sample: created=$queued executing=$dispatched; max_active_runs=$maxActive; max_user_active_runs=$maxUser (limit 3)"
+                if ($httpOk -and $queued -ge 1 -and $maxActive -ge 1 -and $maxUser -le 3) {
+                    Add-Result '5' 'HTTP 10-task dispatch slots e2e' 'PASS' $evidence
+                }
+                else {
+                    Add-Result '5' 'HTTP 10-task dispatch slots e2e' 'FAIL' $evidence (Join-Path $LogDir 'java.out.log')
+                }
+
+                # stop and drain so group 6 has free slots
+                foreach ($slotTask in $slotTaskIds) {
+                    Invoke-Api -Method 'Post' -Path ("/api/v1/tasks/$slotTask/stop") -Bearer $script:EyeToken | Out-Null
+                }
+                $deadline = (Get-Date).AddSeconds(30)
+                while ((Get-Date) -lt $deadline) {
+                    $stillActive = [int](Get-Scalar "SELECT COUNT(*) FROM task_runs WHERE task_id IN ($idList) AND state IN ('pending','running');")
+                    if ($stillActive -eq 0) { break }
+                    Start-Sleep -Seconds 1
+                }
+            }
+            catch {
+                Add-Result '5' 'HTTP 10-task dispatch slots e2e' 'FAIL' $_.Exception.Message (Join-Path $LogDir 'java.out.log')
+            }
+
+            # ----- Group 6: real WebSocket frames -----
+            Write-Head 'Group 6: real WebSocket e2e'
+            $ws = $null
+            $wsConnected = $false
+            try {
+                # ClientWebSocket lives in System.dll on Windows PowerShell 5.1; no Add-Type needed.
+                $wsUri = [Uri]("ws://127.0.0.1:8000/ws/agent_status?token=" + [uri]::EscapeDataString($script:EyeToken))
+                $ws = New-Object System.Net.WebSockets.ClientWebSocket
+                $ws.Options.SetRequestHeader('Origin', 'http://localhost:5175')
+                $cts = New-Object System.Threading.CancellationTokenSource
+                $cts.CancelAfter(120000)
+                [void]$ws.ConnectAsync($wsUri, $cts.Token).GetAwaiter().GetResult()
+                $wsConnected = $true
+                Add-Result '6' 'Real WebSocket handshake (JWT + Origin)' 'PASS' 'ws_connected=1; origin=http://localhost:5175; token=<redacted>'
+
+                $wsAgent = if ($script:WsAgentId -gt 0) { $script:WsAgentId } else { [long]0 }
+                if ($wsAgent -le 0) {
+                    $agents2 = Invoke-Api -Method 'Get' -Path '/api/v1/agents?page=1&size=50' -Bearer $script:EyeToken
+                    if ($agents2.Status -ne 200 -or -not $agents2.Json.data.records) { throw 'no agent for WS task' }
+                    $wsAgent = [long]$agents2.Json.data.records[0].id
+                }
+                $wsTaskBody = @{
+                    agent_id       = $wsAgent
+                    input_text     = 'v7 e2e websocket probe'
+                    input_type     = 'text'
+                    command_mode   = 'goal'
+                    workspace_path = $wsDir
+                } | ConvertTo-Json -Compress
+                $wsTaskResp = Invoke-Api -Method 'Post' -Path '/api/v1/tasks' -Body $wsTaskBody -Bearer $script:EyeToken
+                if ($wsTaskResp.Status -ne 200 -or $wsTaskResp.Json.code -ne 200) {
+                    throw ('ws probe task create failed http=' + $wsTaskResp.Status)
+                }
+                $wsTask = [long]$wsTaskResp.Json.data.task_id
+                $script:HttpTaskIds.Add($wsTask)
+                Invoke-Api -Method 'Post' -Path ("/api/v1/tasks/$wsTask/execute") -Bearer $script:EyeToken | Out-Null
+
+                $buf = New-Object byte[] 16384
+                $seg = [System.ArraySegment[byte]]::new($buf)
+                $pending = $ws.ReceiveAsync($seg, $cts.Token)
+                $deadline = (Get-Date).AddSeconds(60)
+                $frameTypes = @()
+                while ((Get-Date) -lt $deadline -and $frameTypes.Count -lt 8) {
+                    while (-not $pending.IsCompleted -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+                    if (-not $pending.IsCompleted) { break }
+                    $frame = $pending.Result
+                    if ($frame.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) { break }
+                    $frameText = [System.Text.Encoding]::UTF8.GetString($buf, 0, $frame.Count)
+                    $frameObj = $null
+                    try { $frameObj = $frameText | ConvertFrom-Json } catch { }
+                    $frameType = if ($frameObj -and $frameObj.type) { [string]$frameObj.type } else { 'unparsed' }
+                    $frameTypes += $frameType
+                    if ($frameType -ne 'ping') { break }
+                    $pending = $ws.ReceiveAsync($seg, $cts.Token)
+                }
+                $nonPing = @($frameTypes | Where-Object { $_ -ne 'ping' }).Count
+                $evidence = "ws_connected=1; task=$wsTask; frames=" + ($frameTypes -join ',') + "; non_ping=$nonPing; token=<redacted>"
+                if ($nonPing -ge 1) {
+                    Add-Result '6' 'Real WebSocket agent_status frame' 'PASS' $evidence
+                }
+                else {
+                    Add-Result '6' 'Real WebSocket agent_status frame' 'FAIL' $evidence (Join-Path $LogDir 'python.err.log')
+                }
+            }
+            catch {
+                if (-not $wsConnected) {
+                    Add-Result '6' 'Real WebSocket handshake (JWT + Origin)' 'FAIL' $_.Exception.Message (Join-Path $LogDir 'python.err.log')
+                }
+                else {
+                    Add-Result '6' 'Real WebSocket agent_status frame' 'FAIL' $_.Exception.Message (Join-Path $LogDir 'python.err.log')
+                }
+            }
+            finally {
+                if ($ws) { try { $ws.Dispose() } catch { } }
+            }
+        }
+        finally {
+            if ($pyStartedByUs) {
+                Stop-PythonService -Proc $script:PythonProc
+                $script:PythonProc = $null
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # 7. Consistency: tasks.status / task_runs / Redis agent:status
 # ---------------------------------------------------------------------------
 $dataCasePass = @($script:Results | Where-Object {
@@ -700,6 +1097,35 @@ try {
         Invoke-Mysql -Sql ("DELETE FROM system_logs WHERE message LIKE '%" + $script:EffectKey + "%';") | Out-Null
     }
 
+    # HTTP e2e fixtures: real tasks created through the public API + temp agents
+    $httpIds = @($script:HttpTaskIds | Where-Object { $_ -gt 0 })
+    if ($httpIds.Count -gt 0) {
+        $idList = ($httpIds -join ',')
+        Invoke-Mysql -Sql "DELETE FROM notifications WHERE task_id IN ($idList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM task_steps WHERE task_id IN ($idList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM task_events WHERE task_id IN ($idList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM task_runs WHERE task_id IN ($idList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM task_mandates WHERE task_id IN ($idList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM tasks WHERE id IN ($idList);" | Out-Null
+    }
+    $agentIds = @($script:TempAgentIds | Where-Object { $_ -gt 0 })
+    if ($agentIds.Count -gt 0) {
+        $agentList = ($agentIds -join ',')
+        Invoke-Mysql -Sql "DELETE FROM conversation_logs WHERE agent_id IN ($agentList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM memory_vectors WHERE agent_id IN ($agentList);" | Out-Null
+        Invoke-Mysql -Sql "DELETE FROM agent_configs WHERE id IN ($agentList);" | Out-Null
+    }
+    $keyIds = @($script:TempApiKeyIds | Where-Object { $_ -gt 0 })
+    if ($keyIds.Count -gt 0) {
+        $keyList = ($keyIds -join ',')
+        Invoke-Mysql -Sql "DELETE FROM api_keys WHERE id IN ($keyList);" | Out-Null
+    }
+    # Status keys of the deleted temp agents would otherwise linger in Redis.
+    if ($script:DemoUserId -and $agentIds.Count -gt 0) {
+        $statusKeys = @($agentIds | ForEach-Object { "agent:status:$($script:DemoUserId):$_" })
+        Invoke-Redis -RedisArgs (@('DEL') + $statusKeys) | Out-Null
+    }
+
     if ($script:JavaStartedByUs -and $script:Task1Baseline) {
         $parts = $script:Task1Baseline -split '\|', 2
         $mandate = $parts[0]
@@ -726,6 +1152,8 @@ try {
 catch {
     Add-Result 'CLEANUP' 'Temporary rows removed' 'FAIL' $_.Exception.Message
 }
+
+if ($script:ApiKeySecretInjected) { $env:API_KEY_SECRET = $null }
 
 Write-Head 'V7 summary'
 $script:Results | Format-Table -AutoSize -Wrap | Out-String | Write-Host
