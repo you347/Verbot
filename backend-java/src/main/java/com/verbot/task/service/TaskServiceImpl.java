@@ -445,6 +445,9 @@ public class TaskServiceImpl implements TaskService {
         }
 
         if (confirmed) {
+            // P5/V3：撤销后不得恢复图 —— 续跑前重校验授权，已撤销/缺失一律 403，且不调 Python。
+            // 未撤销的授权维持原行为；取消分支（confirmed=false）不校验，保持原取消语义。
+            taskMandateService.assertActive(taskId);
             // 先恢复图再落库：恢复失败时抛错、事务回滚，任务仍是 waiting_input，用户可重试
             pythonInternalClient.submitTaskInput(taskId, inputPayload(task.getSessionId(), CONFIRM_MESSAGE, "text"));
         } else {
@@ -614,6 +617,8 @@ public class TaskServiceImpl implements TaskService {
         if (!STATUS_WAITING_INPUT.equals(task.getStatus())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务当前不在等待输入（waiting_input）状态");
         }
+        // P5/V3：等待输入同样是续跑入口，撤销后不得再推进图；403 时不调 Python、不改 status。
+        taskMandateService.assertActive(taskId);
         String inputType = normalizeInputType(request.getInputType());
         pythonInternalClient.submitTaskInput(taskId,
                 inputPayload(task.getSessionId(), request.getContent(), inputType));
@@ -676,6 +681,9 @@ public class TaskServiceImpl implements TaskService {
             child.setCreatedAt(now);
             child.setUpdatedAt(now);
             taskMapper.insert(child);
+            // P5/V3：子任务也是独立执行单位，Python 执行前会校验其 Mandate；
+            // 与 create 路径一致签发（issue 内部回填 tasks.mandate_id 并写 created 事件）。
+            taskMandateService.issue(child);
             createdIds.add(child.getId());
             items.add(new TaskSuperviseData.SubtaskItem(child.getId(), agent.getId(), spec.getDescription()));
         }
