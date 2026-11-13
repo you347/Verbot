@@ -91,11 +91,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _shutdown_resources()
 
 
+#: 每个进程只做一次 dead 自动补偿（lifespan 可能被多次触发，如多次 TestClient）
+_dead_replay_attempted = False
+
+
 async def _start_effect_queue() -> None:
     """初始化 Effect 队列、注入回调客户端并执行一次启动重放（P5/V4）。
 
     ``replay_notify=False``：WS 离线不补发（M-4）；pending 的 notify 直接 ``dropped``。
     V4 只重放 ``callback``（``resume`` 无幂等判定，推迟到 V7）。
+
+    D1：首轮 drain 后自动把 ``dead`` 行改回 ``pending`` 再 drain 一轮；每个进程
+    只自动补偿一次（``force=False``，排除 notify），异常只记日志、不影响启动。
     """
     from app.core.effects import get_effect_queue
     from app.core.orchestrator import build_effect_handlers
@@ -104,9 +111,26 @@ async def _start_effect_queue() -> None:
     queue = get_effect_queue()
     await queue.ensure_ready()
     get_java_callback_client().attach_effect_queue(queue)
-    replayed = await queue.drain(build_effect_handlers(), replay_notify=False)
+    handlers = build_effect_handlers()
+    replayed = await queue.drain(handlers, replay_notify=False)
     if replayed:
         logger.info("Effect 队列启动重放完成：处理 %d 条", replayed)
+
+    global _dead_replay_attempted
+    if _dead_replay_attempted:
+        return
+    _dead_replay_attempted = True
+    try:
+        retried = await queue.retry_dead()
+    except Exception:  # noqa: BLE001 - 自动补偿失败不影响启动
+        logger.warning("Effect 队列 dead 自动补偿失败", exc_info=True)
+        return
+    if not retried:
+        return
+    logger.info("Effect 队列 dead 自动补偿：%s 条", retried)
+    compensated = await queue.drain(handlers, replay_notify=False)
+    if compensated:
+        logger.info("Effect 队列补偿重放完成：处理 %d 条", compensated)
 
 
 async def _shutdown_resources() -> None:
@@ -186,13 +210,17 @@ def _register_health_endpoint(application: FastAPI) -> None:
     async def health() -> InternalResponse:
         """返回服务状态与关键端点信息（含本地 Effect 队列未完成条数）。"""
         effects_pending: int | None
+        effects_dead: int | None
         try:
             from app.core.effects import get_effect_queue
 
-            effects_pending = await get_effect_queue().pending_count()
+            queue = get_effect_queue()
+            effects_pending = await queue.pending_count()
+            effects_dead = await queue.dead_count()
         except Exception:  # noqa: BLE001 - 探活不得因队列故障整体失败
-            logger.warning("读取 effects_pending 失败", exc_info=True)
+            logger.warning("读取 effect 队列计数失败", exc_info=True)
             effects_pending = None
+            effects_dead = None
         return InternalResponse(
             data={
                 "service": "verbot-ai-python",
@@ -203,6 +231,8 @@ def _register_health_endpoint(application: FastAPI) -> None:
                 "internal_api_prefix": "/api/v1",
                 # P5/V4：未完成 effect 数（pending/running/later，默认排除 quiet）
                 "effects_pending": effects_pending,
+                # D1：dead 条数（供人工补偿入口观察）
+                "effects_dead": effects_dead,
             }
         )
 
