@@ -297,6 +297,11 @@ public class TaskRunService {
      * 只收敛 {@code executing}；{@code waiting_input}/{@code cancelled}/{@code error} 等
      * 状态一律不覆盖，仍有 active run 的任务也不动。</p>
      *
+     * <p><b>子任务排队豁免（D4）</b>：supervisor 在下发时即为每个子任务预建 {@code pending}
+     * run，而子任务按批次串行执行，排队可能远超 90s。只要其父任务仍有 {@code pending/running}
+     * 的 run（说明父编排进程仍在心跳），该子任务的 pending run 就视为「等待调度」而非失联，
+     * 本轮跳过；父 run 被收口后，子任务 run 才会在后续扫描轮次中按常规判定。</p>
+     *
      * @return 本轮收口的 run 数
      */
     @Transactional
@@ -315,6 +320,11 @@ public class TaskRunService {
             String runId = String.valueOf(row.get("run_id"));
             long taskId = ((Number) row.get("task_id")).longValue();
             String fromState = String.valueOf(row.get("state"));
+            // P5/D4：排队中的子任务 pending run 由父 run 的存活状态兜底，不按 created_at 判失联
+            if (STATE_PENDING.equals(fromState) && hasActiveParentRun(taskId)) {
+                log.debug("子任务 run 仍在父任务调度中，跳过收口：task_id={} run_id={}", taskId, runId);
+                continue;
+            }
             int updated = jdbcTemplate.update(
                     "UPDATE task_runs SET state = 'ended', ended_reason = ?,"
                             + " ended_at = NOW(), updated_at = NOW()"
@@ -356,6 +366,22 @@ public class TaskRunService {
             log.warn("任务收敛为 error：task_id={} run_id={} 原因=run 失联且无其它 active run",
                     taskId, runId);
         }
+    }
+
+    /**
+     * 子任务是否仍在父任务调度中（D4）：父任务存在 {@code pending/running} 的 run 即为是。
+     *
+     * <p>用于给「排队中的子任务 pending run」豁免 {@link #sweepStaleRuns(int)} 的 90s 判定：
+     * supervisor 下发时预建子任务 run，子任务按批次串行执行，排队时长可远超阈值。
+     * 父 run 一旦被收口（Python 失联），子任务 run 自然失去豁免，在后续扫描轮次中按常规收口。</p>
+     */
+    private boolean hasActiveParentRun(long taskId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM task_runs pr"
+                        + " JOIN tasks c ON c.parent_task_id = pr.task_id"
+                        + " WHERE c.id = ? AND pr.state IN ('pending','running')",
+                Integer.class, taskId);
+        return count != null && count > 0;
     }
 
     private TaskRun findRun(String runId) {

@@ -24,6 +24,9 @@ public class SubtaskDescriptorPayload {
 
     private String commandMode;
 
+    /** 子任务 run ID（P5/D4）：对应 {@code task_runs.run_id}，Python 回调/心跳原样带回。 */
+    private String runId;
+
     public Long getTaskId() {
         return taskId;
     }
@@ -78,5 +81,13 @@ public class SubtaskDescriptorPayload {
 
     public void setCommandMode(String commandMode) {
         this.commandMode = commandMode;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
     }
 }
