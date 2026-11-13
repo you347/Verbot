@@ -40,6 +40,7 @@ from app.schemas.internal import (
     MEMORY_REINDEX_MAX_ITEMS,
     AgentStartRequest,
     CommMessageRequest,
+    DeadReplayRequest,
     MemoryReindexRequest,
     MemorySearchRequest,
     MandateRevokedRequest,
@@ -524,6 +525,38 @@ async def reindex_memories(payload: MemoryReindexRequest) -> InternalResponse:
             "degraded": bool(result.get("degraded")),
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Effect dead 人工重放（D1 自动补偿的显式入口）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/effects/dead/replay",
+    response_model=InternalResponse,
+    summary="人工重放 dead effect（D1 自动补偿）",
+)
+async def replay_dead_effects(
+    payload: Optional[DeadReplayRequest] = None,
+) -> InternalResponse:
+    """把 ``dead`` 行改回 ``pending``，由下一轮启动 drain 重放。
+
+    鉴权与其他内部路由一致（``X-Internal-Key``，见 ``require_internal_key``）。
+    ``force`` 默认 true（人工可反复重放）；``kind='notify'`` 始终不重放（M-4）。
+    """
+    from app.core.effects import get_effect_queue
+
+    request = payload or DeadReplayRequest()
+    limit = 50 if request.limit is None else request.limit
+    replayed = await get_effect_queue().retry_dead(limit=limit, force=request.force)
+    logger.info(
+        "收到 dead effect 重放请求：force=%s limit=%s replayed=%s",
+        request.force,
+        limit,
+        replayed,
+    )
+    return InternalResponse(data={"replayed": replayed})
 
 
 __all__ = ["require_internal_key", "router"]

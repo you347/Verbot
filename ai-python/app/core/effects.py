@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS effect (
   seq INTEGER NOT NULL,
   generation INTEGER NOT NULL DEFAULT 1,
   quiet INTEGER NOT NULL DEFAULT 0,
+  dead_replays INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (kind, key)
 );
 CREATE INDEX IF NOT EXISTS idx_effect_due ON effect(state, due_at);
@@ -219,6 +220,13 @@ class EffectQueue:
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SCHEMA)
+        # D1 幂等迁移：旧库补 dead_replays 列（新库建表时已含）
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(effect)").fetchall()}
+        if "dead_replays" not in columns:
+            conn.execute(
+                "ALTER TABLE effect ADD COLUMN dead_replays INTEGER NOT NULL DEFAULT 0"
+            )
+            logger.info("Effect 队列迁移：新增 dead_replays 列")
         conn.commit()
         self._conn = conn
         logger.info("Effect 队列已就绪：%s", self._path)
@@ -470,7 +478,47 @@ class EffectQueue:
             sql += " AND quiet=0"
         return int(conn.execute(sql, params).fetchone()[0])
 
+    async def dead_count(self) -> int:
+        """``dead`` 条数（只读；供 ``/health`` 暴露）。"""
+        return int(await self._run(self._dead_count_sync))
+
+    def _dead_count_sync(self) -> int:
+        conn = self._connect_sync()
+        return int(
+            conn.execute("SELECT COUNT(*) FROM effect WHERE state='dead'").fetchone()[0]
+        )
+
     # ---------------- 启动重放 ----------------
+
+    async def retry_dead(self, limit: int = 50, force: bool = False) -> int:
+        """把 ``dead`` 行改回 ``pending``，返回本次重放条数（D1 自动补偿）。
+
+        - 自动模式（``force=False``）：只取 ``dead_replays=0`` 的行，每行只自动补一次；
+        - 人工模式（``force=True``）：跳过 ``dead_replays`` 限制，可反复显式重放；
+        - 两种模式都**排除 ``notify``**（M-4：WS 离线不补发，不得自动重放）。
+        """
+        return int(await self._run(self._retry_dead_sync, max(1, int(limit)), bool(force)))
+
+    def _retry_dead_sync(self, limit: int, force: bool) -> int:
+        conn = self._connect_sync()
+        now = _now_ms()
+        sql = "SELECT kind, key FROM effect WHERE state='dead' AND kind<>'notify'"
+        if not force:
+            sql += " AND dead_replays=0"
+        sql += " ORDER BY kind, seq LIMIT ?"
+        replayed = 0
+        with conn:
+            rows = conn.execute(sql, (limit,)).fetchall()
+            for kind, key in rows:
+                cursor = conn.execute(
+                    "UPDATE effect SET state='pending', attempts=0, due_at=?, "
+                    "generation=generation+1, dead_replays=dead_replays+1, "
+                    "last_error=NULL, updated_at=? "
+                    "WHERE kind=? AND key=? AND state='dead'",
+                    (now, now, kind, key),
+                )
+                replayed += int(cursor.rowcount)
+        return replayed
 
     async def drain(
         self,

@@ -206,6 +206,21 @@ class TaskPermissionRequest(BaseModel):
     decision: str = Field(description="allow_once / allow_task / deny")
 
 
+class DeadReplayRequest(BaseModel):
+    """dead effect 人工重放参数（D1 自动补偿的显式入口）。
+
+    缺省 ``force=True``（人工显式重放可反复执行）；无论 force 取值，kind='notify'
+    都不会被重放（M-4）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    force: bool = Field(default=True, description="true=人工显式重放（仍不重放 notify）")
+    limit: Optional[int] = Field(
+        default=None, ge=1, le=500, description="单次最多重放条数（默认 50）"
+    )
+
+
 class TaskInputRequest(BaseModel):
     """转发用户回复给 Python —— python-internal.yaml#TaskInputRequest（文档 12.5）。
 
