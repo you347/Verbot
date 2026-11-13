@@ -29,9 +29,11 @@ import java.util.UUID;
  * {@link #startRun(Task)} 在事务内先 {@code SELECT ... FOR UPDATE} 锁 {@code tasks} 行，
  * 再检查 active run 与 {@code attempt_no}，避免并发派发产生两个 active run。</p>
  *
- * <p>边界：本服务只写 {@code task_runs} 与 {@code task_events}，不修改 {@code tasks.status}
- * （状态投影归 TaskServiceImpl / V6）。事件写入用 {@link JdbcTemplate} + JSON 字符串，
- * 避免引入 JSON TypeHandler。</p>
+ * <p>边界：本服务主要写 {@code task_runs} 与 {@code task_events}，不参与常规的状态投影
+ * （归 TaskServiceImpl / V6）；唯一例外是 {@link #sweepStaleRuns(int)}：失联 run 收口后，
+ * 若任务已无任何 {@code pending/running} run 且仍为 {@code executing}，把它收敛为
+ * {@code error}，使其进入已有的人工出口（retry）。事件写入用 {@link JdbcTemplate} +
+ * JSON 字符串，避免引入 JSON TypeHandler。</p>
  */
 @Service
 public class TaskRunService {
@@ -289,7 +291,11 @@ public class TaskRunService {
      * active，若不清扫会永久拒绝 execute/retry。故本方法把「超时的 pending」也视为失联。
      * 已在 V2-J 验收记录中标注为偏差。</p>
      *
-     * <p><b>不改 {@code tasks.status}</b>：阶段/恢复投影留给 V6。</p>
+     * <p><b>任务收敛（D3）</b>：每条 run 成功收口并归还并发槽后，若该任务已没有其它
+     * {@code pending/running} 的 run，且 {@code tasks.status='executing'}，则把任务置为
+     * {@code error}，使其可走 {@code POST /api/v1/tasks/{id}/retry} 的人工出口。
+     * 只收敛 {@code executing}；{@code waiting_input}/{@code cancelled}/{@code error} 等
+     * 状态一律不覆盖，仍有 active run 的任务也不动。</p>
      *
      * @return 本轮收口的 run 数
      */
@@ -322,10 +328,34 @@ public class TaskRunService {
                 taskDispatchLimiter.release(taskId);
                 log.warn("失联 run 已收口：task_id={} run_id={} from_state={} 阈值={}s",
                         taskId, runId, fromState, seconds);
+                convergeTaskAfterRunSwept(taskId, runId);
                 swept++;
             }
         }
         return swept;
+    }
+
+    /**
+     * 失联 run 收口后收敛任务（D3）：无任何 active run 且仍为 {@code executing} 时置 {@code error}。
+     *
+     * <p>只覆盖 {@code executing}：{@code waiting_input} 等状态由人工/回调推进，不得被扫描器改写；
+     * 若还有其它 active run（并发派发遗留），保持原状。</p>
+     */
+    private void convergeTaskAfterRunSwept(long taskId, String runId) {
+        Integer active = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id = ? AND state IN ('pending','running')",
+                Integer.class, taskId);
+        if (active == null || active > 0) {
+            return;
+        }
+        int rows = jdbcTemplate.update(
+                "UPDATE tasks SET status = 'error', updated_at = NOW()"
+                        + " WHERE id = ? AND status = 'executing'",
+                taskId);
+        if (rows > 0) {
+            log.warn("任务收敛为 error：task_id={} run_id={} 原因=run 失联且无其它 active run",
+                    taskId, runId);
+        }
     }
 
     private TaskRun findRun(String runId) {
