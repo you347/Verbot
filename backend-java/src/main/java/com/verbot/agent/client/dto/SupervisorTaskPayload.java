@@ -18,6 +18,9 @@ public class SupervisorTaskPayload {
     /** 会话标识（P4.5 §7.1）：Python 用它拼 worker 的 {@code {session_id}:{task_id}}。 */
     private String sessionId;
 
+    /** 父任务 run ID（P5/D4）：对应 {@code task_runs.run_id}，Python 回调/心跳原样带回。 */
+    private String runId;
+
     private String workspacePath;
 
     private String commandMode;
@@ -50,6 +53,14 @@ public class SupervisorTaskPayload {
 
     public void setSessionId(String sessionId) {
         this.sessionId = sessionId;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
     }
 
     public String getWorkspacePath() {

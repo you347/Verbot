@@ -239,34 +239,50 @@ def get_run_context(task_id: int) -> Optional[TaskRunContext]:
     return _running_tasks.get(task_id)
 
 
-async def _run_heartbeat_loop(ctx: TaskRunContext) -> None:
-    """每 30 秒上报一次 run 心跳；异常只 WARN，不打断任务。"""
+async def _run_heartbeat_loop_for(task_id: int, run_id: str) -> None:
+    """每 30 秒上报一次 ``(task_id, run_id)`` 的 run 心跳；异常只 WARN，不打断任务。
+
+    P5/D4：抽成按 ``(task_id, run_id)`` 的入口，单 Agent / supervisor 父任务 /
+    worker 子任务共用同一实现（各自 ``run_id`` 不同，避免互相串号）。
+    """
     while True:
         await asyncio.sleep(RUN_HEARTBEAT_INTERVAL_SECONDS)
         try:
             from app.services.java_callback import get_java_callback_client
 
             await get_java_callback_client().report_run_heartbeat(
-                ctx.task_id, ctx.run_id, host=socket.gethostname()
+                task_id, run_id, host=socket.gethostname()
             )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 心跳失败不打断任务
             logger.warning(
                 "run 心跳回调失败（task_id=%s run_id=%s）：%s",
-                ctx.task_id, ctx.run_id, type(exc).__name__,
+                task_id, run_id, type(exc).__name__,
             )
+
+
+async def _run_heartbeat_loop(ctx: TaskRunContext) -> None:
+    """单 Agent 入口：委托到按 ``(task_id, run_id)`` 的心跳循环。"""
+    await _run_heartbeat_loop_for(ctx.task_id, ctx.run_id)
+
+
+def _start_run_heartbeat_for(task_id: int, run_id: Optional[str]) -> None:
+    """为指定 ``(task_id, run_id)`` 启动心跳协程（幂等：同一 task_id 已在跑则跳过）。"""
+    if not run_id:
+        logger.warning("任务缺少 run_id，跳过 run 心跳：task_id=%s", task_id)
+        return
+    existing = _run_heartbeat_tasks.get(task_id)
+    if existing is not None and not existing.done():
+        return
+    _run_heartbeat_tasks[task_id] = asyncio.create_task(
+        _run_heartbeat_loop_for(task_id, run_id)
+    )
 
 
 def _start_run_heartbeat(ctx: TaskRunContext) -> None:
     """为任务启动心跳协程（幂等：同一 task_id 已在跑则不重复创建）。"""
-    if not ctx.run_id:
-        logger.warning("任务缺少 run_id，跳过 run 心跳：task_id=%s", ctx.task_id)
-        return
-    existing = _run_heartbeat_tasks.get(ctx.task_id)
-    if existing is not None and not existing.done():
-        return
-    _run_heartbeat_tasks[ctx.task_id] = asyncio.create_task(_run_heartbeat_loop(ctx))
+    _start_run_heartbeat_for(ctx.task_id, ctx.run_id)
 
 
 def _stop_run_heartbeat(task_id: int) -> None:
@@ -3072,6 +3088,9 @@ class Subtask:
     agent_id: int
     description: str
     parent_task_id: Optional[int] = None
+    #: 子任务在 Java ``task_runs`` 的 run_id（P5/D4）：回调状态 + 心跳原样带回；
+    #: 空表示旧请求（Java 未建子任务 run），维持旧行为。
+    run_id: Optional[str] = None
     depends_on: tuple[int, ...] = ()
     workspace_id: Optional[int] = None
     command_mode: CommandMode = "goal"
@@ -3093,6 +3112,7 @@ class Subtask:
         """
         return {
             "task_id": self.task_id,
+            "run_id": self.run_id,
             "parent_task_id": self.parent_task_id,
             "agent_id": self.agent_id,
             "workspace_id": self.workspace_id,
@@ -3667,7 +3687,13 @@ async def _run_worker_subtask(
             )
         }
     }
-    result = await graph.ainvoke(state, config=config)
+    # P5/D4：worker 自己的 run 在整段图执行期间保持心跳（否则 Java 90s 后判失联）；
+    # 取消/异常同样在 finally 中停止，避免协程泄漏。
+    _start_run_heartbeat_for(subtask.task_id, subtask.run_id)
+    try:
+        result = await graph.ainvoke(state, config=config)
+    finally:
+        _stop_run_heartbeat(subtask.task_id)
     result = result or {}
     return {
         "task_id": subtask.task_id,
@@ -3712,7 +3738,7 @@ async def _persist_subtask_status(subtask: Subtask) -> None:
             subtask.task_id,
             status=_CONTRACT_TASK_STATUS.get(subtask.status, "executing"),
             result_summary=(subtask.result or subtask.error or "")[:200] or None,
-            run_id=None,  # supervisor 子任务暂无 run
+            run_id=subtask.run_id,
         )
     except Exception as exc:  # noqa: BLE001 - 状态回调 best-effort，失败不阻断闭环
         logger.debug(
@@ -3761,6 +3787,7 @@ async def run_supervisor_task(
     registry: Optional[Any] = None,
     report_status: bool = True,
     session_id: str = "",
+    run_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """多 Agent 编排入口：调度器排程 → 并行 worker（参数化单 Agent 图）→ 管理者汇总。
 
@@ -3774,6 +3801,7 @@ async def run_supervisor_task(
         manager: 管理者（默认 ``ManagerAgent()``）；传 ``None`` 则跳过语义汇总（纯调度）。
         registry: 运行中任务注册表（默认进程内单例）；用于多 Agent 并发可见性。
         report_status: 是否回调 Java 更新子任务状态（单测可关闭）。
+        run_id: 父任务在 Java ``task_runs`` 的 run（P5/D4）；为空时维持旧行为（无心跳/空 run_id）。
     """
     from app.core.state import get_running_task_registry
 
@@ -3781,108 +3809,113 @@ async def run_supervisor_task(
     scheduler.add_many(subtasks)
     registry = registry or get_running_task_registry()
 
-    if worker_runner is None:
+    # P5/D4：父 run 心跳覆盖整段编排（子任务与汇总都可能超过 Java 90s 失联阈值）。
+    _start_run_heartbeat_for(parent_task_id, run_id)
+    try:
+        if worker_runner is None:
 
-        async def _default_runner(st: Subtask, cfg: AgentConfig) -> dict[str, Any]:
-            return await _run_worker_subtask(
-                st, cfg,
+            async def _default_runner(st: Subtask, cfg: AgentConfig) -> dict[str, Any]:
+                return await _run_worker_subtask(
+                    st, cfg,
+                    user_id=user_id,
+                    workspace_path=workspace_path,
+                    command_mode=command_mode,
+                    session_id=session_id,
+                )
+
+            runner: WorkerRunner = _default_runner
+        else:
+            runner = worker_runner
+
+        for st in subtasks:
+            registry.register(
+                task_id=st.task_id,
+                parent_task_id=st.parent_task_id,
+                agent_id=st.agent_id,
                 user_id=user_id,
-                workspace_path=workspace_path,
-                command_mode=command_mode,
-                session_id=session_id,
+                status="pending",
             )
 
-        runner: WorkerRunner = _default_runner
-    else:
-        runner = worker_runner
+        reports: list[dict[str, Any]] = []
 
-    for st in subtasks:
-        registry.register(
-            task_id=st.task_id,
-            parent_task_id=st.parent_task_id,
-            agent_id=st.agent_id,
-            user_id=user_id,
-            status="pending",
-        )
+        while not scheduler.is_finished():
+            # ① 超时巡检（纯规则，先于任何语义判断）
+            for task_id in scheduler.tick():
+                task = scheduler.get(task_id)
+                if task is not None:
+                    reports.append(_build_subtask_report(task))
+                    registry.update_status(task_id, task.status)
+                    if report_status:
+                        await _persist_subtask_status(task)
+                    await _emit_worker_status(
+                        user_id=user_id, subtask=task,
+                        agent_config=agent_configs.get(task.agent_id),
+                        status="error", message="子任务执行超时",
+                    )
+                    registry.unregister(task_id)
 
-    reports: list[dict[str, Any]] = []
+            batch = scheduler.next_batch()
+            if not batch:
+                break  # 无可调度任务（依赖阻塞或达到终态）
 
-    while not scheduler.is_finished():
-        # ① 超时巡检（纯规则，先于任何语义判断）
-        for task_id in scheduler.tick():
-            task = scheduler.get(task_id)
-            if task is not None:
-                reports.append(_build_subtask_report(task))
-                registry.update_status(task_id, task.status)
+            # ② 置 running + 推送多 Agent 状态
+            for st in batch:
+                scheduler.mark_running(st.task_id)
+                registry.update_status(st.task_id, "running")
+                if report_status:
+                    await _persist_subtask_status(st)
+                await _emit_worker_status(
+                    user_id=user_id, subtask=st,
+                    agent_config=agent_configs.get(st.agent_id),
+                    status="running", message="子任务开始执行",
+                )
+
+            # ③ 并行执行（≥2 子任务可同时跑）
+            results = await asyncio.gather(
+                *[_run_single(runner, st, agent_configs.get(st.agent_id)) for st in batch],
+                return_exceptions=True,
+            )
+
+            for st, res in zip(batch, results):
+                if isinstance(res, Exception):
+                    scheduler.mark_error(st.task_id, str(res))
+                    runner_result = None
+                else:
+                    runner_result = res
+                    scheduler.mark_done(st.task_id, result=str(res.get("output") or ""))
+                task = scheduler.get(st.task_id)
+                assert task is not None
+                reports.append(_build_subtask_report(task, runner_result=runner_result))
+                registry.update_status(st.task_id, task.status)
                 if report_status:
                     await _persist_subtask_status(task)
                 await _emit_worker_status(
                     user_id=user_id, subtask=task,
                     agent_config=agent_configs.get(task.agent_id),
-                    status="error", message="子任务执行超时",
+                    status="done" if task.status == "done" else "error",
+                    message="子任务完成" if task.status == "done" else "子任务失败",
                 )
-                registry.unregister(task_id)
+                registry.unregister(st.task_id)
 
-        batch = scheduler.next_batch()
-        if not batch:
-            break  # 无可调度任务（依赖阻塞或达到终态）
+        # ④ 汇总（语义分支）：仅在配置了管理者且存在报告时触发
+        aggregation: dict[str, Any] = {}
+        if manager is not None and reports:
+            aggregation = await manager.aggregate(reports=reports, parent_task_id=parent_task_id)
 
-        # ② 置 running + 推送多 Agent 状态
-        for st in batch:
-            scheduler.mark_running(st.task_id)
-            registry.update_status(st.task_id, "running")
-            if report_status:
-                await _persist_subtask_status(st)
-            await _emit_worker_status(
-                user_id=user_id, subtask=st,
-                agent_config=agent_configs.get(st.agent_id),
-                status="running", message="子任务开始执行",
-            )
+        final_status = "error" if scheduler.has_failure() else "done"
+        if report_status:
+            await _report_parent_status(parent_task_id, final_status, aggregation, run_id=run_id)
 
-        # ③ 并行执行（≥2 子任务可同时跑）
-        results = await asyncio.gather(
-            *[_run_single(runner, st, agent_configs.get(st.agent_id)) for st in batch],
-            return_exceptions=True,
-        )
-
-        for st, res in zip(batch, results):
-            if isinstance(res, Exception):
-                scheduler.mark_error(st.task_id, str(res))
-                runner_result = None
-            else:
-                runner_result = res
-                scheduler.mark_done(st.task_id, result=str(res.get("output") or ""))
-            task = scheduler.get(st.task_id)
-            assert task is not None
-            reports.append(_build_subtask_report(task, runner_result=runner_result))
-            registry.update_status(st.task_id, task.status)
-            if report_status:
-                await _persist_subtask_status(task)
-            await _emit_worker_status(
-                user_id=user_id, subtask=task,
-                agent_config=agent_configs.get(task.agent_id),
-                status="done" if task.status == "done" else "error",
-                message="子任务完成" if task.status == "done" else "子任务失败",
-            )
-            registry.unregister(st.task_id)
-
-    # ④ 汇总（语义分支）：仅在配置了管理者且存在报告时触发
-    aggregation: dict[str, Any] = {}
-    if manager is not None and reports:
-        aggregation = await manager.aggregate(reports=reports, parent_task_id=parent_task_id)
-
-    final_status = "error" if scheduler.has_failure() else "done"
-    if report_status:
-        await _report_parent_status(parent_task_id, final_status, aggregation)
-
-    return {
-        "parent_task_id": parent_task_id,
-        "status": final_status,
-        "subtasks": scheduler.snapshot(),
-        "reports": reports,
-        "aggregation": aggregation,
-        "used_llm": bool(aggregation.get("used_llm")),
-    }
+        return {
+            "parent_task_id": parent_task_id,
+            "status": final_status,
+            "subtasks": scheduler.snapshot(),
+            "reports": reports,
+            "aggregation": aggregation,
+            "used_llm": bool(aggregation.get("used_llm")),
+        }
+    finally:
+        _stop_run_heartbeat(parent_task_id)
 
 
 async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, Any]:
@@ -3912,6 +3945,7 @@ async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, An
                 task_id=item.task_id,
                 agent_id=item.agent_id,
                 description=item.description,
+                run_id=item.run_id,
                 parent_task_id=(
                     item.parent_task_id
                     if item.parent_task_id is not None
@@ -3933,6 +3967,7 @@ async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, An
         manager=ManagerAgent(),
         report_status=payload.report_status,
         session_id=payload.session_id or "",
+        run_id=payload.run_id,
     )
 
 
@@ -3952,9 +3987,15 @@ async def _run_single(
 
 
 async def _report_parent_status(
-    parent_task_id: int, status: str, aggregation: dict[str, Any]
+    parent_task_id: int,
+    status: str,
+    aggregation: dict[str, Any],
+    run_id: Optional[str] = None,
 ) -> None:
-    """回调 Java 更新**父任务**状态 + 汇总摘要（best-effort）。"""
+    """回调 Java 更新**父任务**状态 + 汇总摘要（best-effort）。
+
+    ``run_id`` 为父任务在 Java ``task_runs`` 的 run（P5/D4）；旧请求为空时维持旧行为。
+    """
     try:
         from app.services.java_callback import get_java_callback_client
 
@@ -3963,7 +4004,7 @@ async def _report_parent_status(
             parent_task_id,
             status=_CONTRACT_TASK_STATUS.get(status, status),
             result_summary=(aggregation.get("summary") or "")[:200] or None,
-            run_id=None,  # supervisor 子任务暂无 run
+            run_id=run_id,
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("父任务状态回调失败：task_id=%s error=%s", parent_task_id, type(exc).__name__)
