@@ -45,9 +45,14 @@ public class TaskWatchdog {
     /** 参与巡检的"进行中"状态。 */
     private static final String ACTIVE_STATUSES = "'planning','executing','retrying'";
 
+    /** 撤销收敛巡检的状态（P5/R2）：只处理 Mandate 已撤销的任务，正常 waiting_input 不受影响。 */
+    private static final String REVOKED_STATUSES = "'created','planning','executing','waiting_input','retrying'";
+
     private final JdbcTemplate jdbcTemplate;
 
     private final NotificationMapper notificationMapper;
+
+    private final TaskWriteTxService taskWriteTxService;
 
     @Value("${verbot.task.watchdog.enabled:true}")
     private boolean enabled;
@@ -55,9 +60,15 @@ public class TaskWatchdog {
     @Value("${verbot.task.watchdog.stale-minutes:15}")
     private int staleMinutes;
 
-    public TaskWatchdog(JdbcTemplate jdbcTemplate, NotificationMapper notificationMapper) {
+    /** 撤销后留给 Python 安全点收尾的宽限期（秒），超期仍未收尾由看门狗收敛。 */
+    @Value("${verbot.task.watchdog.revoked-grace-seconds:90}")
+    private int revokedGraceSeconds;
+
+    public TaskWatchdog(JdbcTemplate jdbcTemplate, NotificationMapper notificationMapper,
+                        TaskWriteTxService taskWriteTxService) {
         this.jdbcTemplate = jdbcTemplate;
         this.notificationMapper = notificationMapper;
+        this.taskWriteTxService = taskWriteTxService;
     }
 
     @Scheduled(fixedDelayString = "${verbot.task.watchdog.scan-interval-ms:120000}",
@@ -66,6 +77,8 @@ public class TaskWatchdog {
         if (!enabled) {
             return;
         }
+        // P5/R2：撤销兜底先跑，避免超时扫描异常时连撤销出口一起跳过
+        sweepRevoked();
         int minutes = Math.max(1, staleMinutes);
         List<Map<String, Object>> stuck;
         try {
@@ -106,6 +119,46 @@ public class TaskWatchdog {
         }
         if (!stuck.isEmpty()) {
             log.info("看门狗本轮处理 {} 个超时任务（阈值 {} 分钟）", stuck.size(), minutes);
+        }
+    }
+
+    /**
+     * 撤销兜底扫描（P5/R2）：授权已撤销、超过宽限期仍未收尾的任务收敛为 error。
+     *
+     * <p>只认 {@code task_mandates.revoked_at}：正常（未撤销）的 waiting_input 不会被误收。
+     * 收敛含「收口 active run + 置 error + 写事件」，复用 {@link TaskWriteTxService#convergeRevokedTask}；
+     * 授权若已被 retry 重新签发（{@code revoked_at} 复位）则不会命中。</p>
+     */
+    private void sweepRevoked() {
+        int grace = Math.max(1, revokedGraceSeconds);
+        List<Map<String, Object>> revoked;
+        try {
+            revoked = jdbcTemplate.queryForList(
+                    "SELECT t.id, t.user_id, t.status FROM tasks t"
+                            + " JOIN task_mandates m ON m.task_id = t.id"
+                            + " WHERE t.status IN (" + REVOKED_STATUSES + ")"
+                            + "   AND m.revoked_at IS NOT NULL"
+                            + "   AND m.revoked_at < DATE_SUB(NOW(), INTERVAL ? SECOND)"
+                            + " LIMIT 50",
+                    grace);
+        } catch (RuntimeException e) {
+            log.error("看门狗撤销收敛扫描失败", e);
+            return;
+        }
+        for (Map<String, Object> row : revoked) {
+            long taskId = ((Number) row.get("id")).longValue();
+            long userId = ((Number) row.get("user_id")).longValue();
+            try {
+                boolean converged = taskWriteTxService.convergeRevokedTask(
+                        taskId, userId, TaskMandateService.REVOKED_MESSAGE);
+                if (converged) {
+                    log.warn("看门狗收敛已撤销任务：task_id={} 原状态={} 宽限={}s",
+                            taskId, row.get("status"), grace);
+                }
+            } catch (RuntimeException e) {
+                // 单条失败不影响其它任务
+                log.warn("看门狗收敛已撤销任务失败：task_id={}", taskId, e);
+            }
         }
     }
 
