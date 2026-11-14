@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -43,13 +44,17 @@ class TaskWatchdogTest {
     @Mock
     private NotificationMapper notificationMapper;
 
+    @Mock
+    private TaskWriteTxService taskWriteTxService;
+
     private TaskWatchdog watchdog;
 
     @BeforeEach
     void setUp() {
-        watchdog = new TaskWatchdog(jdbcTemplate, notificationMapper);
+        watchdog = new TaskWatchdog(jdbcTemplate, notificationMapper, taskWriteTxService);
         ReflectionTestUtils.setField(watchdog, "enabled", true);
         ReflectionTestUtils.setField(watchdog, "staleMinutes", 15);
+        ReflectionTestUtils.setField(watchdog, "revokedGraceSeconds", 90);
     }
 
     private Map<String, Object> stuckRow(long id, long userId, Long agentId, String status, String title) {
@@ -144,8 +149,11 @@ class TaskWatchdogTest {
         watchdog.sweep();
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(jdbcTemplate).queryForList(sqlCaptor.capture(), any(Object[].class));
-        String sql = sqlCaptor.getValue();
+        verify(jdbcTemplate, times(2)).queryForList(sqlCaptor.capture(), any(Object[].class));
+        String sql = sqlCaptor.getAllValues().stream()
+                .filter(s -> s.contains("GREATEST(t.updated_at"))
+                .findFirst()
+                .orElse("");
         assertTrue(sql.contains("'planning','executing','retrying'"), "巡检状态集合被改动：" + sql);
         assertTrue(sql.contains("MAX(s.updated_at)"), "心跳未取 task_steps：" + sql);
         assertTrue(sql.contains("GREATEST(t.updated_at"), "心跳未与 tasks.updated_at 取较大值：" + sql);
@@ -160,8 +168,76 @@ class TaskWatchdogTest {
 
         watchdog.sweep();
 
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Object[]> argsCaptor = ArgumentCaptor.forClass(Object[].class);
-        verify(jdbcTemplate).queryForList(anyString(), argsCaptor.capture());
-        assertEquals(1, argsCaptor.getValue()[0]);
+        verify(jdbcTemplate, times(2)).queryForList(sqlCaptor.capture(), argsCaptor.capture());
+        for (int i = 0; i < sqlCaptor.getAllValues().size(); i++) {
+            if (sqlCaptor.getAllValues().get(i).contains("GREATEST(t.updated_at")) {
+                assertEquals(1, argsCaptor.getAllValues().get(i)[0],
+                        "超时阈值应按 1 分钟兜底");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("撤销收敛 SQL：只扫 Mandate 已撤销的任务，含 waiting_input 且按撤销宽限过滤")
+    void sweepRevoked_sqlOnlyScansRevokedMandates() {
+        when(jdbcTemplate.queryForList(anyString(), any(Object[].class))).thenReturn(List.of());
+
+        watchdog.sweep();
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Object[]> argsCaptor = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbcTemplate, times(2)).queryForList(sqlCaptor.capture(), argsCaptor.capture());
+        int index = -1;
+        for (int i = 0; i < sqlCaptor.getAllValues().size(); i++) {
+            if (sqlCaptor.getAllValues().get(i).contains("task_mandates")) {
+                index = i;
+            }
+        }
+        assertTrue(index >= 0, "缺少撤销收敛扫描：" + sqlCaptor.getAllValues());
+        String sql = sqlCaptor.getAllValues().get(index);
+        assertTrue(sql.contains("m.revoked_at IS NOT NULL"), "未按撤销标记过滤：" + sql);
+        assertTrue(sql.contains("'waiting_input'"), "撤销后 waiting_input 未纳入收敛：" + sql);
+        assertTrue(sql.contains("DATE_SUB(NOW(), INTERVAL ? SECOND)"), "缺少撤销宽限：" + sql);
+        assertEquals(90, argsCaptor.getAllValues().get(index)[0]);
+    }
+
+    @Test
+    @DisplayName("撤销收敛：超宽限任务交给 TaskWriteTxService 收敛，正常任务不受影响")
+    void sweepRevoked_convergesExpiredRevokedTask() {
+        Map<String, Object> revokedRow = new HashMap<>();
+        revokedRow.put("id", 21L);
+        revokedRow.put("user_id", 1L);
+        revokedRow.put("status", "waiting_input");
+        when(jdbcTemplate.queryForList(contains("task_mandates"), any(Object[].class)))
+                .thenReturn(List.of(revokedRow));
+        when(taskWriteTxService.convergeRevokedTask(21L, 1L, TaskMandateService.REVOKED_MESSAGE))
+                .thenReturn(true);
+
+        watchdog.sweep();
+
+        verify(taskWriteTxService).convergeRevokedTask(21L, 1L, "授权已撤销");
+    }
+
+    @Test
+    @DisplayName("撤销收敛：单条失败只跳过该条，后续任务继续收敛")
+    void sweepRevoked_singleFailureContinues() {
+        Map<String, Object> first = new HashMap<>();
+        first.put("id", 31L);
+        first.put("user_id", 1L);
+        first.put("status", "executing");
+        Map<String, Object> second = new HashMap<>();
+        second.put("id", 32L);
+        second.put("user_id", 1L);
+        second.put("status", "planning");
+        when(jdbcTemplate.queryForList(contains("task_mandates"), any(Object[].class)))
+                .thenReturn(List.of(first, second));
+        when(taskWriteTxService.convergeRevokedTask(31L, 1L, TaskMandateService.REVOKED_MESSAGE))
+                .thenThrow(new IllegalStateException("db down"));
+
+        watchdog.sweep();
+
+        verify(taskWriteTxService).convergeRevokedTask(32L, 1L, TaskMandateService.REVOKED_MESSAGE);
     }
 }
