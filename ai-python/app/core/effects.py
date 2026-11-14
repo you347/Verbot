@@ -203,6 +203,8 @@ class EffectQueue:
         self._retry_factor = max(1.0, float(retry_factor))
         self._conn: Optional[sqlite3.Connection] = None
         self._lock = asyncio.Lock()
+        #: P5/R6：drain 互斥（启动期 drain 与人工重放接口不得并发重放同一行）。
+        self._drain_lock = asyncio.Lock()
 
     @property
     def path(self) -> Path:
@@ -540,7 +542,27 @@ class EffectQueue:
         - 其他异常 → ``fail``（1/3/9 退避，3 次后 ``dead``）。
 
         严格保序意味着同类队头阻塞（见模块 docstring）。
+
+        P5/R6：与启动期 drain、人工重放接口共用 ``_drain_lock``，同一进程内
+        同一时刻只有一轮 drain，避免并发重复 claim。
         """
+        async with self._drain_lock:
+            return await self._drain_locked(
+                handlers,
+                replay_notify=replay_notify,
+                limit=limit,
+                max_batches=max_batches,
+            )
+
+    async def _drain_locked(
+        self,
+        handlers: Mapping[str, Handler],
+        *,
+        replay_notify: bool,
+        limit: int,
+        max_batches: int,
+    ) -> int:
+        """``drain`` 的实际执行体（调用方必须已持有 ``_drain_lock``）。"""
         await self._run(self._recover_running_sync)
         if not replay_notify:
             dropped = await self._run(self._drop_pending_notify_sync)
