@@ -454,7 +454,8 @@ public class TaskServiceImpl implements TaskService {
         if (confirmed) {
             // P5/V3：撤销后不得恢复图 —— 续跑前重校验授权，已撤销/缺失一律 403，且不调 Python。
             // 未撤销的授权维持原行为；取消分支（confirmed=false）不校验，保持原取消语义。
-            taskMandateService.assertActive(taskId);
+            // P5/R2：403 兜底收敛（任务仍是 waiting_input 时置 error），避免接口只能反复报错。
+            assertActiveOrConverge(task, userId);
             // 先恢复图再落库：恢复失败时抛错、事务回滚，任务仍是 waiting_input，用户可重试
             pythonInternalClient.submitTaskInput(taskId, inputPayload(task.getSessionId(), CONFIRM_MESSAGE, "text"));
         } else {
@@ -566,8 +567,10 @@ public class TaskServiceImpl implements TaskService {
                     "仅失败（error）或可恢复（person/recovery）状态的任务可重试");
         }
         ensureNoActiveRun(taskId);
-        // P5/V3：重试沿用原授权；已撤销则拒绝，且不得更新 retryCount/status
-        taskMandateService.assertActive(taskId);
+        // P5/V3：重试沿用原授权；无授权仍 403，且不得更新 retryCount/status。
+        // P5/R2：撤销后的显式重试允许重新签发原授权（撤销三字段复位、scope 不变），
+        // 否则 waiting_input → error 收敛后用户没有任何恢复出口。
+        taskMandateService.reissue(userId, taskId);
 
         int currentRetryCount = task.getRetryCount() == null ? 0 : task.getRetryCount();
         // P5/V5：必须在更新 retryCount/status 之前占槽；无槽保持 error 并排队
@@ -601,7 +604,8 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务当前不在等待输入（waiting_input）状态");
         }
         // P5/V3：等待输入同样是续跑入口，撤销后不得再推进图；403 时不调 Python、不改 status。
-        taskMandateService.assertActive(taskId);
+        // P5/R2：403 兜底收敛（仍是 waiting_input 时置 error），接口调用本身即可解开悬挂。
+        assertActiveOrConverge(task, userId);
         String inputType = normalizeInputType(request.getInputType());
         pythonInternalClient.submitTaskInput(taskId,
                 inputPayload(task.getSessionId(), request.getContent(), inputType));
@@ -814,6 +818,9 @@ public class TaskServiceImpl implements TaskService {
     /** 撤销授权（仅所有者）：只写 Mandate 撤销字段与 task_events，不硬停 run（T0-3b）。 */
     MandateRevokeResult revokeMandate(long userId, long taskId, String reason) {
         LocalDateTime revokedAt = taskMandateService.revoke(userId, taskId, reason);
+        // P5/R2：撤销必须给出任务出口。waiting_input 不在看门狗原扫描范围，而 confirm/replyInput
+        // 又会被 403 拦截；无运行中工作可收尾时立即收敛 error，避免任务永久悬挂。
+        convergeAfterRevoke(userId, taskId);
         // V3-P：撤销事务提交后 best-effort 通知 Python 在安全点重校验（T0-3b，不硬停）。
         // 通知失败只 WARN，不得回滚已提交的撤销、也不得让撤销接口报错。
         // 幂等重撤（已撤销）同样通知：Python 侧仍需感知以停止继续推进。
@@ -823,6 +830,49 @@ public class TaskServiceImpl implements TaskService {
             log.warn("推送 Mandate 撤销通知失败（task_id={}），撤销已生效", taskId, ex);
         }
         return new MandateRevokeResult(taskId, revokedAt);
+    }
+
+    /**
+     * 撤销后的立即收敛判定（P5/R2）。
+     *
+     * <p>{@code created}/{@code waiting_input} 没有可收尾的运行中工作（挂起的图不会因撤销自行结束）
+     * → 立即收敛；{@code planning}/{@code executing} 只有在没有 active run（Python 未运行或 run
+     * 已收尾）时才立即收敛，否则交给 Python 安全点，超阈值由 {@link TaskWatchdog} 兜底。</p>
+     */
+    private void convergeAfterRevoke(long userId, long taskId) {
+        Task task = findOwnedTask(userId, taskId);
+        String status = task.getStatus();
+        boolean idle = taskRunService.findActiveRun(taskId) == null;
+        boolean converge = STATUS_CREATED.equals(status)
+                || STATUS_WAITING_INPUT.equals(status)
+                || ((STATUS_PLANNING.equals(status) || STATUS_EXECUTING.equals(status)) && idle);
+        if (!converge || !taskWriteTxService.convergeRevokedTask(taskId, userId, TaskMandateService.REVOKED_MESSAGE)) {
+            return;
+        }
+        log.warn("任务授权撤销后已收敛为 error：task_id={} 原状态={}", taskId, status);
+        if (!STATUS_WAITING_INPUT.equals(status)) {
+            return;
+        }
+        // 挂起的图不会自行退出，且 Python 仍占用 task_id（内存态 _running_tasks）；
+        // 不释放则 /retry 下发会被 Python 以「任务已在运行中」拒绝，撤销后的出口仍不成立。
+        try {
+            pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+        } catch (RuntimeException ex) {
+            log.warn("释放 Python 挂起上下文失败（task_id={}），任务已收敛为 error", taskId, ex);
+        }
+    }
+
+    /** 撤销兜底（P5/R2）：confirm/replyInput 因撤销返回 403 时，顺手把仍是 waiting_input 的任务收敛 error。 */
+    private void assertActiveOrConverge(Task task, long userId) {
+        try {
+            taskMandateService.assertActive(task.getId());
+        } catch (BusinessException ex) {
+            if (ex.getCode() == ResultCode.FORBIDDEN.getCode()
+                    && STATUS_WAITING_INPUT.equals(task.getStatus())) {
+                taskWriteTxService.convergeRevokedTask(task.getId(), userId, TaskMandateService.REVOKED_MESSAGE);
+            }
+            throw ex;
+        }
     }
 
     /** 解析并缓存子任务执行 Agent（校验归属；{@code agent_id} 为空抛参数错误）。 */

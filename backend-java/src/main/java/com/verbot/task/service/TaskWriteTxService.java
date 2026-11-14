@@ -8,11 +8,13 @@ import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -39,6 +41,12 @@ public class TaskWriteTxService {
     private static final String STATUS_RETRYING = "retrying";
 
     private static final Set<String> TERMINAL_STATUSES = Set.of("done", "cancelled", "error");
+
+    /** 撤销后允许被收敛的非终态（P5/R2）。 */
+    private static final Set<String> REVOKE_CONVERGE_STATUSES =
+            Set.of("created", "planning", "executing", "waiting_input", "retrying");
+
+    private static final String EVENT_REVOKED_CONVERGED = "revoked_converged";
 
     private final TaskMapper taskMapper;
 
@@ -196,6 +204,44 @@ public class TaskWriteTxService {
                 .eq(Task::getUserId, userId)
                 .set(Task::getStatus, status)
                 .set(Task::getUpdatedAt, now));
+    }
+
+    /**
+     * Mandate 撤销后的任务收敛（P5/R2）：任务置 error、收口 active run、写收敛事件；幂等。
+     *
+     * <p>授权已被重新签发（撤销字段复位）时直接返回 {@code false}，避免与用户 retry 竞态
+     * 把刚开始的新执行打回 error。收口 run 只落 Java 真源（{@code ended_reason=revoked}），
+     * 不调用 Python stop（T0-3b）；执行中的 Python 在安全点重校验后自行收尾。</p>
+     *
+     * <p>用 {@link Propagation#REQUIRES_NEW}：调用方可能在 {@code @Transactional}
+     * 的 confirm/replyInput 中因 403 触发兜底收敛，外层随后回滚不能把收敛一起撤销。</p>
+     *
+     * @return true = 本次确实收敛；false = 状态已终态/授权已恢复/任务不属于该用户
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean convergeRevokedTask(long taskId, long userId, String message) {
+        TaskMandateService.Mandate mandate = taskMandateService.findByTaskId(taskId);
+        if (mandate == null || mandate.active()) {
+            return false;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .in(Task::getStatus, REVOKE_CONVERGE_STATUSES)
+                .set(Task::getStatus, STATUS_ERROR)
+                .set(Task::getErrorMessage, message)
+                .set(Task::getCompletedAt, now)
+                .set(Task::getUpdatedAt, now));
+        if (updated < 1) {
+            return false;
+        }
+        TaskRun activeRun = taskRunService.findActiveRun(taskId);
+        if (activeRun != null) {
+            taskRunService.markEnded(activeRun.getRunId(), "revoked", STATUS_ERROR, message);
+        }
+        taskMandateService.writeEvent(taskId, EVENT_REVOKED_CONVERGED, Map.of("reason", message));
+        return true;
     }
 
     /** 计划步骤整体覆盖落库。 */
