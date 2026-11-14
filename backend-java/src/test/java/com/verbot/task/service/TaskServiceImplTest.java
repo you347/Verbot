@@ -73,6 +73,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -127,6 +128,9 @@ class TaskServiceImplTest {
     @Mock
     private TaskStageService taskStageService;
 
+    /** 写事务边界（P5/R1）：纯单测无代理，直接实例化并复用同一批 mock。 */
+    private TaskWriteTxService taskWriteTxService;
+
     private TaskServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -141,10 +145,11 @@ class TaskServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        taskWriteTxService = new TaskWriteTxService(taskMapper, taskRunService, taskMandateService);
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
-                taskDispatchLimiter, taskStageService);
+                taskDispatchLimiter, taskStageService, taskWriteTxService);
         TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
                 900L, Map.of("workspace_path", "/tmp/ws"), "pv", null);
         lenient().when(taskMandateService.issue(any(Task.class))).thenReturn(mandate);
@@ -452,6 +457,43 @@ class TaskServiceImplTest {
     }
 
     @Test
+    @DisplayName("R1：execute 下发失败 → run 收口 error、并发槽归还、不写初始步骤")
+    void execute_dispatchFailure_compensates() {
+        Task task = task(51L, 1L, 5L, "created");
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        Agent agent = agent(5L, 1L, 7L);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(7L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("qq-key");
+        apiKey.setEncryptedKey("AES-CIPHERTEXT");
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
+        when(agentConfigAssembler.assemble(any(), any())).thenReturn(new AgentConfigPayload());
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        when(taskDispatchLimiter.tryAcquire(51L, 1L)).thenReturn(true);
+        TaskRun run = new TaskRun();
+        run.setRunId("run-dispatch-fail");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
+        doThrow(new RuntimeException("python down")).when(pythonInternalClient).executeTask(any());
+
+        assertThrows(RuntimeException.class, () -> service.execute(1L, 51L));
+
+        // 已提交的 run 必须由补偿收口（不能依赖事务回滚）
+        verify(taskRunService).markEnded("run-dispatch-fail", "error", "error", "python down");
+        verify(taskDispatchLimiter).release(51L);
+        verify(taskStepMapper, never()).insert(any(TaskStep.class));
+
+        // R1 顺序：建 run → 写 executing（事务提交）→ 才调 Python
+        var order = inOrder(taskRunService, taskMapper, pythonInternalClient);
+        order.verify(taskRunService).startRun(any(Task.class));
+        order.verify(taskMapper).update(isNull(), any());
+        order.verify(pythonInternalClient).executeTask(any());
+    }
+
+    @Test
     @DisplayName("execute：授权已撤销 → 403，且不创建 run、不下发 Python")
     void execute_revokedMandateRejected() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
@@ -518,7 +560,7 @@ class TaskServiceImplTest {
         TaskServiceImpl real = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, new ObjectMapper(),
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService, taskDispatchLimiter,
-                taskStageService);
+                taskStageService, taskWriteTxService);
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
         TaskStep step = new TaskStep();
         step.setId(9L);
@@ -1060,6 +1102,30 @@ class TaskServiceImplTest {
         verify(taskRunService).markEnded("run-301", "error", "error", "supervisor dispatch failed");
         // executing → error
         verify(taskMapper, times(2)).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("R1：子任务 Agent 校验失败发生在写库前 —— tasks/task_runs/task_mandates 均无残留")
+    void supervise_resolveAgentFailure_writesNothing() {
+        Task parent = task(70L, 1L, 5L, "created");
+        parent.setSessionId("chat-supervise-invalid");
+        parent.setWorkspacePath("/tmp/ws");
+        when(taskMapper.selectOne(any())).thenReturn(parent);
+        // 子任务指定的 Agent 不属于当前用户（或不存在）
+        when(agentMapper.selectOne(any())).thenReturn(null);
+
+        SubtaskSpec spec = new SubtaskSpec();
+        spec.setAgentId(999L);
+        spec.setDescription("越权子任务");
+        TaskSuperviseRequest request = new TaskSuperviseRequest();
+        request.setSubtasks(List.of(spec));
+
+        assertThrows(BusinessException.class, () -> service.supervise(1L, 70L, request));
+
+        verify(taskMapper, never()).insert(any(Task.class));
+        verify(taskMandateService, never()).issue(any(Task.class));
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).runSupervisor(any());
     }
 
     // ------------------------------------------------------------------
