@@ -69,6 +69,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
@@ -145,7 +146,7 @@ class TaskServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        taskWriteTxService = new TaskWriteTxService(taskMapper, taskRunService, taskMandateService);
+        taskWriteTxService = new TaskWriteTxService(taskMapper, taskRunService, taskMandateService, jdbcTemplate);
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
@@ -230,7 +231,7 @@ class TaskServiceImplTest {
     @DisplayName("新建：传了 session_id → 原样落到实体与响应（同一聊天区多轮共用）")
     void create_keepsGivenSessionId() {
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
-        // 第一次是配额校验，第二次是 session 归属校验
+        // 会话归属校验返回 0（通过）
         when(taskMapper.selectCount(any())).thenReturn(0L, 0L);
         AtomicReference<Task> inserted = new AtomicReference<>();
         doAnswer(inv -> {
@@ -253,8 +254,8 @@ class TaskServiceImplTest {
     @DisplayName("新建：同会话已有未结束任务 → 40001，避免两个任务抢同一份 checkpoint")
     void create_rejectsBusySession() {
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
-        // 配额 0 通过；归属 0 通过；会话内查到 1 条未结束任务
-        when(taskMapper.selectCount(any())).thenReturn(0L, 0L, 1L);
+        // 顺序：会话归属 0 通过；会话内查到 1 条未结束任务；配额 0 通过
+        when(taskMapper.selectCount(any())).thenReturn(0L, 1L, 0L);
 
         TaskCreateRequest request = createRequest(5L);
         request.setSessionId("chat-busy");
@@ -284,17 +285,20 @@ class TaskServiceImplTest {
         assertEquals(103L, data.getTaskId());
         ArgumentCaptor<Wrapper<Task>> captor = ArgumentCaptor.forClass(Wrapper.class);
         verify(taskMapper, times(3)).selectCount(captor.capture());
-        String sql = captor.getAllValues().get(2).getSqlSegment();
-        assertTrue(sql.contains("session_id"));
-        assertTrue(sql.contains("parent_task_id"));
+        // 第 1、2 次是会话归属/占用检查，第 3 次是配额检查（锁 Agent 行后 COUNT）
+        String sessionSql = captor.getAllValues().get(1).getSqlSegment();
+        assertTrue(sessionSql.contains("session_id"));
+        assertTrue(sessionSql.contains("parent_task_id"));
+        String quotaSql = captor.getAllValues().get(2).getSqlSegment();
+        assertTrue(quotaSql.contains("parent_task_id"));
     }
 
     @Test
     @DisplayName("新建：session_id 属于别的用户 → 40001，且不落库")
     void create_rejectsForeignSessionId() {
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
-        // 配额 0 通过；归属校验查到 1 条属于别人
-        when(taskMapper.selectCount(any())).thenReturn(0L, 1L);
+        // 归属校验查到 1 条属于别人 → 立即拒绝
+        when(taskMapper.selectCount(any())).thenReturn(1L);
 
         TaskCreateRequest request = createRequest(5L);
         request.setSessionId("chat-of-other-user");
@@ -583,6 +587,7 @@ class TaskServiceImplTest {
     @DisplayName("确认计划：confirmed=false → cancelled")
     void confirm_reject() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "planning"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskConfirmRequest request = new TaskConfirmRequest();
         request.setConfirmed(false);
 
@@ -840,6 +845,7 @@ class TaskServiceImplTest {
         active.setTaskId(50L);
         active.setState("running");
         when(taskRunService.findActiveRun(50L)).thenReturn(active);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
 
         service.stop(1L, 50L);
 
@@ -850,6 +856,7 @@ class TaskServiceImplTest {
     @DisplayName("输入回复（D56 续跑原任务）：不申请额外并发槽")
     void replyInput_doesNotAcquireSlot() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskInputRequest request = new TaskInputRequest();
         request.setContent("继续");
         request.setInputType("text");
@@ -1052,6 +1059,7 @@ class TaskServiceImplTest {
     @DisplayName("输入回复：waiting_input → 转调 Python 并回到 executing")
     void replyInput_dispatches() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskInputRequest request = new TaskInputRequest();
         request.setContent("继续");
         request.setInputType("text");
@@ -1310,6 +1318,7 @@ class TaskServiceImplTest {
     void confirm_withModifiedStepsPersistsThenResumes() {
         when(taskMapper.selectOne(any())).thenReturn(task(60L, 1L, 5L, "waiting_input"));
         when(objectMapper.writeValueAsString(any())).thenReturn("[{\"order\":1}]");
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskConfirmRequest request = new TaskConfirmRequest();
         request.setConfirmed(true);
         request.setModifiedSteps(List.of(new TaskPlanStep(null, "改后的步骤", "none")));
@@ -1325,6 +1334,7 @@ class TaskServiceImplTest {
     @DisplayName("确认计划：不带 modified_steps → 行为不变（不写计划）")
     void confirm_withoutModifiedStepsDoesNotWritePlan() {
         when(taskMapper.selectOne(any())).thenReturn(task(60L, 1L, 5L, "waiting_input"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskConfirmRequest request = new TaskConfirmRequest();
         request.setConfirmed(true);
 
@@ -1347,5 +1357,111 @@ class TaskServiceImplTest {
                 () -> service.confirm(1L, 60L, request));
 
         assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    @DisplayName("停止：已完成（done）→ 40001，不调 Python、不写库")
+    void stop_completedRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.stop(1L, 50L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(pythonInternalClient, never()).stopTask(anyLong(), any());
+        verify(taskMapper, never()).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("停止：读后状态被并发推进为终态 → 40001，不收口 run、不重复写库")
+    void stop_raceToTerminalRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        when(taskMapper.update(isNull(), any())).thenReturn(0);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.stop(1L, 50L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("确认计划：已完成（done）→ 40001，不调 Python、不写库")
+    void confirm_terminalRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
+        TaskConfirmRequest request = new TaskConfirmRequest();
+        request.setConfirmed(true);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.confirm(1L, 50L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
+        verify(taskMapper, never()).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("确认计划：条件更新未命中（并发回调改状态）→ 40001，不覆盖终态")
+    void confirm_casConflictRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMapper.update(isNull(), any())).thenReturn(0);
+        TaskConfirmRequest request = new TaskConfirmRequest();
+        request.setConfirmed(true);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.confirm(1L, 50L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskMapper).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("输入回复：已取消（cancelled）→ 40001，不调 Python、不写库")
+    void replyInput_cancelledRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "cancelled"));
+        TaskInputRequest request = new TaskInputRequest();
+        request.setContent("继续");
+        request.setInputType("text");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.replyInput(1L, 50L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
+        verify(taskMapper, never()).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("输入回复：CAS 未命中（状态已变化）→ 40001，不调 Python")
+    void replyInput_casConflictRejected() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMapper.update(isNull(), any())).thenReturn(0);
+        TaskInputRequest request = new TaskInputRequest();
+        request.setContent("继续");
+        request.setInputType("text");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.replyInput(1L, 50L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("输入回复：Python 续跑失败 → 状态退回 waiting_input 并原样抛出")
+    void replyInput_pythonFailureReverts() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        doThrow(new IllegalStateException("python down"))
+                .when(pythonInternalClient).submitTaskInput(eq(50L), any());
+        TaskInputRequest request = new TaskInputRequest();
+        request.setContent("继续");
+        request.setInputType("text");
+
+        assertThrows(IllegalStateException.class,
+                () -> service.replyInput(1L, 50L, request));
+
+        // 第一次推进 executing，第二次退回 waiting_input
+        verify(taskMapper, times(2)).update(isNull(), any());
     }
 }
