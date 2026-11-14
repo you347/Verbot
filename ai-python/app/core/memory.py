@@ -954,17 +954,20 @@ async def extract_and_store_memories(
         ids.append(await write_agent_memory(record))
     shared = _build_shared_items(shared_items)
     if shared:
-        await _store_shared_memories(user_id=user_id, items=shared)
+        await _store_shared_memories(user_id=user_id, agent_id=agent_id, items=shared)
     return ids
 
 
 async def _store_shared_memories(
-    *, user_id: int, items: Sequence[dict[str, str]]
+    *, user_id: int, agent_id: int, items: Sequence[dict[str, str]]
 ) -> list[int]:
     """把共享长期记忆经 Java 回调落库，并随即建向量索引（逐条 fail-soft）。
 
     返回成功落库并拿到 id 的条目对应的 ``global_memories.id`` 列表。
     索引失败**不**影响 id 返回：记忆已落库，可经 ``reindex_global_memories`` 补偿。
+
+    ``agent_id`` 是 Java 侧核验归属的真源（P5/R8，Backlog B7）：全局记忆没有 task 上下文，
+    Java 按它反查 ``agents.user_id``，请求体里的 ``user_id`` 只做一致性断言。
     """
     if not items:
         return []
@@ -978,6 +981,7 @@ async def _store_shared_memories(
             response = await client.report_memory(
                 {
                     "user_id": user_id,
+                    "agent_id": agent_id,
                     "category": item["category"],
                     "content": item["content"],
                 }

@@ -108,13 +108,16 @@ class CallbackNotificationRequest(BaseModel):
 class CallbackMemoryRequest(BaseModel):
     """写入全局记忆 —— java-api.yaml#CallbackMemoryRequest（文档 11.7）。
 
-    契约要求 ``user_id``、``category``、``content`` 必填；``source`` 回调固定为
-    ``ai_extracted``（契约 default）。
+    ``user_id``、``category``、``content`` 必填；``source`` 回调固定为
+    ``ai_extracted``（契约 default）。``agent_id`` 是 Java 侧归属核验真源
+    （P5/R8，Backlog B7）：全局记忆没有 task 上下文，Java 按它反查
+    ``agents.user_id``，``user_id`` 只做一致性断言。
     """
 
     model_config = ConfigDict(extra="ignore")
 
-    user_id: int = Field(description="用户 ID（回调传入）")
+    user_id: int = Field(description="用户 ID（Java 侧仅做一致性断言）")
+    agent_id: int = Field(description="来源 Agent ID（Java 侧据此反查归属）")
     category: MemoryCategory = Field(description="分类：preference/personal_info/habit/special_memory")
     content: str = Field(description="记忆内容")
     source: Literal["ai_extracted"] = Field(default="ai_extracted", description="来源，回调固定为 ai_extracted")

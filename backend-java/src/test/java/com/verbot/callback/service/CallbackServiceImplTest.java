@@ -2,14 +2,18 @@ package com.verbot.callback.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.verbot.agent.entity.Agent;
+import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
 import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.entity.ConversationLog;
 import com.verbot.callback.entity.GlobalMemory;
+import com.verbot.callback.entity.LlmUsage;
 import com.verbot.callback.entity.Notification;
 import com.verbot.callback.entity.Output;
 import com.verbot.callback.mapper.AgentMessageMapper;
@@ -51,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -71,6 +76,9 @@ class CallbackServiceImplTest {
 
     @Mock
     private TaskMapper taskMapper;
+    /** Agent 归属真源（P5/R8，Backlog B7）。 */
+    @Mock
+    private AgentMapper agentMapper;
     @Mock
     private TaskStepMapper taskStepMapper;
     @Mock
@@ -128,12 +136,19 @@ class CallbackServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new CallbackServiceImpl(taskMapper, taskStepMapper, conversationLogMapper,
+        service = new CallbackServiceImpl(taskMapper, agentMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
                 agentMessageMapper, workReportMapper, llmUsageMapper, sessionMapper,
                 objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore, taskRunService);
         // 默认视为首次投递（含无 request_id 的旧行为用例）；重复投递用例单独覆盖为 false。
         lenient().when(callbackDedupStore.claim(any(), any(), any())).thenReturn(true);
+        // 默认 Agent 归属：agent 5 -> user 1（与 existingTask() 一致）；单测按需覆盖。
+        lenient().when(agentMapper.selectById(anyLong())).thenAnswer(invocation -> {
+            Agent agent = new Agent();
+            agent.setId(invocation.getArgument(0));
+            agent.setUserId(1L);
+            return agent;
+        });
     }
 
     private Task existingTask() {
@@ -299,6 +314,7 @@ class CallbackServiceImplTest {
     @Test
     @DisplayName("通知：插入 notifications，is_read=false")
     void notification_inserts() {
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
         CallbackNotificationRequest request = new CallbackNotificationRequest();
         request.setUserId(1L);
         request.setType("task_done");
@@ -321,6 +337,7 @@ class CallbackServiceImplTest {
     void memory_insertsWithAiExtracted() {
         CallbackMemoryRequest request = new CallbackMemoryRequest();
         request.setUserId(1L);
+        request.setAgentId(5L);
         request.setCategory("preference");
         request.setContent("喜欢深色主题");
         // 模拟 MyBatis-Plus IdType.AUTO 的 insert 行为：把自增主键回填到实体上。
@@ -341,8 +358,8 @@ class CallbackServiceImplTest {
     }
 
     @Test
-    @DisplayName("全局记忆：user_id 缺失 → 50001，且不写库")
-    void memory_missingUserId_rejected() {
+    @DisplayName("全局记忆：无可核验归属（无 agent_id）→ 50001，且不写库")
+    void memory_missingOwner_rejected() {
         CallbackMemoryRequest request = new CallbackMemoryRequest();
         request.setCategory("preference");
         request.setContent("x");
@@ -436,6 +453,7 @@ class CallbackServiceImplTest {
 
         CallbackOutputRequest first = new CallbackOutputRequest();
         first.setUserId(1L);
+        first.setAgentId(5L);
         first.setFileName("report.md");
         first.setFilePath("/o/report.md");
         first.setRequestId("rid-retry-1");
@@ -464,5 +482,128 @@ class CallbackServiceImplTest {
                 "旧的 system_logs 先查后写判重仍在使用");
         assertFalse(source.contains("markProcessed(request.getRequestId()"),
                 "旧的 system_logs 账本写入仍在使用");
+    }
+
+    // ---------------------- P5/R8：回调身份以 DB 归属为真源（B7） ----------------------
+
+    @Test
+    @DisplayName("R8：伪造 user_id（与 task 归属不一致）→ 50001，且不写库、不消耗幂等键")
+    void conversation_forgedUserId_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
+
+        CallbackConversationRequest request = new CallbackConversationRequest();
+        request.setUserId(2L);
+        request.setAgentId(5L);
+        request.setTaskId(50L);
+        request.setRole("user");
+        request.setContent("伪造");
+        request.setRequestId("rid-forged");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackConversation(request));
+        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
+        verify(conversationLogMapper, never()).insert(any(ConversationLog.class));
+        verify(callbackDedupStore, never()).claim(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("R8：body 缺 user_id → 以 tasks 归属回填，不影响落库")
+    void conversation_missingUserId_filledFromTask() {
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
+
+        CallbackConversationRequest request = new CallbackConversationRequest();
+        request.setTaskId(50L);
+        request.setRole("assistant");
+        request.setContent("hi");
+
+        service.callbackConversation(request);
+
+        ArgumentCaptor<ConversationLog> captor = ArgumentCaptor.forClass(ConversationLog.class);
+        verify(conversationLogMapper).insert(captor.capture());
+        assertEquals(1L, captor.getValue().getUserId());
+        assertEquals(5L, captor.getValue().getAgentId());
+    }
+
+    @Test
+    @DisplayName("R8：agent_id 属于其他用户 → 50001（防止跨用户冒名）")
+    void conversation_agentOfAnotherUser_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
+        Agent foreignAgent = new Agent();
+        foreignAgent.setId(9L);
+        foreignAgent.setUserId(2L);
+        when(agentMapper.selectById(9L)).thenReturn(foreignAgent);
+
+        CallbackConversationRequest request = new CallbackConversationRequest();
+        request.setUserId(1L);
+        request.setAgentId(9L);
+        request.setTaskId(50L);
+        request.setRole("user");
+        request.setContent("hi");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackConversation(request));
+        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
+        verify(conversationLogMapper, never()).insert(any(ConversationLog.class));
+    }
+
+    @Test
+    @DisplayName("R8：全局记忆无 user_id → 按 agent_id 反查 agents.user_id 落库")
+    void memory_userIdResolvedFromAgent() {
+        CallbackMemoryRequest request = new CallbackMemoryRequest();
+        request.setAgentId(5L);
+        request.setCategory("preference");
+        request.setContent("喜欢深色主题");
+
+        service.callbackMemory(request);
+
+        ArgumentCaptor<GlobalMemory> captor = ArgumentCaptor.forClass(GlobalMemory.class);
+        verify(globalMemoryMapper).insert(captor.capture());
+        assertEquals(1L, captor.getValue().getUserId());
+    }
+
+    @Test
+    @DisplayName("R8：全局记忆 agent_id 查不到 → 50001，且不写库")
+    void memory_agentNotFound_rejected() {
+        when(agentMapper.selectById(77L)).thenReturn(null);
+
+        CallbackMemoryRequest request = new CallbackMemoryRequest();
+        request.setUserId(1L);
+        request.setAgentId(77L);
+        request.setCategory("preference");
+        request.setContent("x");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackMemory(request));
+        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
+        verify(globalMemoryMapper, never()).insert(any(GlobalMemory.class));
+    }
+
+    @Test
+    @DisplayName("R8：用量声明 user_id 但无 task/agent 可核验 → 50001")
+    void usage_declaredIdentityUnverifiable_rejected() {
+        CallbackUsageRequest request = new CallbackUsageRequest();
+        request.setUserId(2L);
+        request.setModelName("claude-sonnet-4-5");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackUsage(request));
+        assertEquals(ResultCode.INTERNAL_ERROR.getCode(), ex.getCode());
+        verify(llmUsageMapper, never()).insert(any(LlmUsage.class));
+    }
+
+    @Test
+    @DisplayName("R8：用量无任何身份 → 允许落库（系统级调用不伪造归属）")
+    void usage_withoutIdentity_allowed() {
+        CallbackUsageRequest request = new CallbackUsageRequest();
+        request.setModelName("claude-sonnet-4-5");
+        request.setInputTokens(10);
+        request.setOutputTokens(5);
+
+        service.callbackUsage(request);
+
+        ArgumentCaptor<LlmUsage> captor = ArgumentCaptor.forClass(LlmUsage.class);
+        verify(llmUsageMapper).insert(captor.capture());
+        assertNull(captor.getValue().getUserId());
+        assertNull(captor.getValue().getAgentId());
     }
 }
