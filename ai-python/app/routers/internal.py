@@ -31,7 +31,7 @@ import hmac
 import logging
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Request
 
 from app.core import orchestrator
 from app.core.config import settings
@@ -535,28 +535,45 @@ async def reindex_memories(payload: MemoryReindexRequest) -> InternalResponse:
 @router.post(
     "/effects/dead/replay",
     response_model=InternalResponse,
-    summary="人工重放 dead effect（D1 自动补偿）",
+    summary="人工重放 dead effect（D1 自动补偿 + R6 即时重发）",
 )
 async def replay_dead_effects(
+    request: Request,
     payload: Optional[DeadReplayRequest] = None,
 ) -> InternalResponse:
-    """把 ``dead`` 行改回 ``pending``，由下一轮启动 drain 重放。
+    """把 ``dead`` 行改回 ``pending`` 并**立即** drain 一轮（P5/R6）。
 
     鉴权与其他内部路由一致（``X-Internal-Key``，见 ``require_internal_key``）。
     ``force`` 默认 true（人工可反复重放）；``kind='notify'`` 始终不重放（M-4）。
+
+    返回 ``replayed``（本次改回 pending 的条数）与 ``attempted``（本轮 drain
+    实际处理条数）。handler 表复用启动期装配结果（``app.state.effect_handlers``）。
     """
     from app.core.effects import get_effect_queue
 
-    request = payload or DeadReplayRequest()
-    limit = 50 if request.limit is None else request.limit
-    replayed = await get_effect_queue().retry_dead(limit=limit, force=request.force)
+    handlers = getattr(request.app.state, "effect_handlers", None)
+    if not handlers:
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR,
+            "Effect 队列未初始化，无法重放",
+            http_status=503,
+        )
+
+    request_body = payload or DeadReplayRequest()
+    limit = 50 if request_body.limit is None else request_body.limit
+    queue = get_effect_queue()
+    replayed = await queue.retry_dead(limit=limit, force=request_body.force)
+    attempted = 0
+    if replayed:
+        attempted = await queue.drain(handlers, replay_notify=False)
     logger.info(
-        "收到 dead effect 重放请求：force=%s limit=%s replayed=%s",
-        request.force,
+        "收到 dead effect 重放请求：force=%s limit=%s replayed=%s attempted=%s",
+        request_body.force,
         limit,
         replayed,
+        attempted,
     )
-    return InternalResponse(data={"replayed": replayed})
+    return InternalResponse(data={"replayed": replayed, "attempted": attempted})
 
 
 __all__ = ["require_internal_key", "router"]

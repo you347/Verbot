@@ -210,7 +210,8 @@ class DeadReplayRequest(BaseModel):
     """dead effect 人工重放参数（D1 自动补偿的显式入口）。
 
     缺省 ``force=True``（人工显式重放可反复执行）；无论 force 取值，kind='notify'
-    都不会被重放（M-4）。
+    都不会被重放（M-4）。P5/R6：接口在改回 pending 后立即 drain 一轮，响应
+    ``data`` 为 ``{replayed, attempted}``（改回 pending 条数 / 本轮实际处理条数）。
     """
 
     model_config = ConfigDict(extra="ignore")

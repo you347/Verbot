@@ -620,7 +620,7 @@ def test_dead_replayed_once_is_not_auto_replayed_again(tmp_path: Path) -> None:
     assert row["dead_replays"] == 1
 
 
-def test_dead_replay_endpoint_force_replays_and_counts(
+def test_dead_replay_endpoint_drains_immediately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fastapi.testclient import TestClient
@@ -630,8 +630,15 @@ def test_dead_replay_endpoint_force_replays_and_counts(
     from app.main import app
 
     db = tmp_path / "effects.sqlite"
-    key = "d1-internal-key"
+    key = "r6-internal-key"
     monkeypatch.setattr(settings, "internal_key", SecretStr(key))
+    calls: list[dict[str, Any]] = []
+
+    async def stub(payload: dict[str, Any]) -> None:
+        calls.append(payload)
+
+    # 启动期装配的 handler 表被路由复用（P5/R6：不在路由内重复构造）
+    monkeypatch.setattr(orch, "build_effect_handlers", lambda: {"callback": stub})
 
     async def seed() -> None:
         q = EffectQueue(db, max_attempts=1)
@@ -652,11 +659,115 @@ def test_dead_replay_endpoint_force_replays_and_counts(
         )
 
     assert response.status_code == 200
-    assert response.json()["data"]["replayed"] == 1
+    data = response.json()["data"]
+    assert data["replayed"] == 1
+    assert data["attempted"] == 1
+    # 立即 drain：stub handler 被调用一次，行变 done（不再等重启）
+    assert len(calls) == 1
     row = _row(db, "callback", "dead-api")
-    assert row["state"] == "pending"
-    assert row["attempts"] == 0
+    assert row["state"] == "done"
     assert row["dead_replays"] == 2
+
+
+def test_dead_replay_endpoint_never_retries_notify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from pydantic import SecretStr
+
+    from app.core.config import settings
+    from app.main import app
+
+    db = tmp_path / "effects.sqlite"
+    key = "r6-internal-key"
+    monkeypatch.setattr(settings, "internal_key", SecretStr(key))
+    calls: list[dict[str, Any]] = []
+
+    async def stub(payload: dict[str, Any]) -> None:
+        calls.append(payload)
+
+    monkeypatch.setattr(
+        orch, "build_effect_handlers", lambda: {"callback": stub, "notify": stub}
+    )
+
+    async def seed() -> None:
+        q = EffectQueue(db, max_attempts=1)
+        await _make_dead(q, "notify", "1:task_done")
+        await q.close()
+
+    run(seed())
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/effects/dead/replay",
+            json={"force": True},
+            headers={"X-Internal-Key": key},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"replayed": 0, "attempted": 0}
+    assert calls == []
+    assert _row(db, "notify", "1:task_done")["state"] == "dead"
+
+
+def test_dead_replay_endpoint_without_dead_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from pydantic import SecretStr
+
+    from app.core.config import settings
+    from app.main import app
+
+    key = "r6-internal-key"
+    monkeypatch.setattr(settings, "internal_key", SecretStr(key))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/effects/dead/replay",
+            json={"force": True},
+            headers={"X-Internal-Key": key},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"replayed": 0, "attempted": 0}
+
+
+def test_drain_is_serialized_by_lock(tmp_path: Path) -> None:
+    """P5/R6：并发 drain 不得互相把对方的 running 行回退重放。"""
+
+    async def scenario() -> tuple[int, int, int]:
+        q = EffectQueue(tmp_path / "effects.sqlite", max_attempts=3)
+        await q.enqueue("callback", "a", {"n": 1})
+        await q.enqueue("callback", "b", {"n": 2})
+        running = 0
+        max_running = 0
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def handler(payload: dict[str, Any]) -> None:
+            nonlocal running, max_running
+            running += 1
+            max_running = max(max_running, running)
+            started.set()
+            await release.wait()
+            running -= 1
+
+        first = asyncio.create_task(q.drain({"callback": handler}, limit=10))
+        await started.wait()
+        second = asyncio.create_task(q.drain({"callback": handler}, limit=10))
+        await asyncio.sleep(0.05)  # 让第二轮尝试进入（若无可重入锁则并发 claim）
+        peak = max_running
+        release.set()
+        first_handled, second_handled = await asyncio.gather(first, second)
+        await q.close()
+        return first_handled, second_handled, peak
+
+    first_handled, second_handled, peak = run(scenario())
+
+    assert peak == 1, "drain 必须串行，不得并发执行同一批行"
+    assert first_handled == 2
+    assert second_handled == 0
 
 
 def test_notify_dead_is_not_replayed_even_with_force(tmp_path: Path) -> None:
