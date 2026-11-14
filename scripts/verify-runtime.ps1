@@ -637,8 +637,8 @@ else {
             $hit = Select-String -LiteralPath $javaOut -Pattern ([string]$StaleTask) -ErrorAction SilentlyContinue | Select-Object -Last 1
             if ($hit) { $logHit = '; java_log_hit=yes' }
         }
-        $evidence = "run=$runRow; run_ended_events=$eventCount; tasks.status=$taskStatus; active_runs=$active; stage_rule=person/recovery (executing + no running run); stale run simulated, not a real kill -9$logHit"
-        if ($runRow -eq 'ended|restarted' -and [int]$eventCount -ge 1 -and $taskStatus -eq 'executing' -and $active -eq '0') {
+        $evidence = "run=$runRow; run_ended_events=$eventCount; tasks.status=$taskStatus; active_runs=$active; task converged to error (P5/D3: no active run left); stale run simulated, not a real kill -9$logHit"
+        if ($runRow -eq 'ended|restarted' -and [int]$eventCount -ge 1 -and $taskStatus -eq 'error' -and $active -eq '0') {
             Add-Result '2' 'Stale run swept to restarted' 'PASS' $evidence
         }
         else {
