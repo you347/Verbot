@@ -1486,6 +1486,11 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
     P2/T21：取代 P1 的「手工依次调用 execute/persist/notify」（原 TODO(P2)）。
     **必须**复用共享图单例 + 原 ``thread_id``：否则 checkpointer 找不到挂起点，
     会从 START 重跑并再次命中 interrupt（spike 实测的静默失败模式）。
+
+    P5/R5：进程重启后内存心跳已随旧进程消失，续跑前补启 ``(task_id, run_id)`` 心跳；
+    否则本次续跑超过 90s 会被 Java 看门狗判 restarted。``run_id`` 为空（旧面包屑 /
+    无 run 的历史任务）只 WARN 并跳过。停止路径（正常结束 / 异常 / 取消）统一由
+    下方 ``finally`` 与 ``_handle_task_error`` / ``_mark_task_cancelled`` 清理。
     """
     from langgraph.types import Command  # noqa: WPS433
 
@@ -1506,6 +1511,8 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
     try:
         # V3-P 安全点：恢复前重校验授权；已撤销则不 resume，直接走错误收尾（error 回调带 run_id）。
         _assert_mandate_active(ctx.task_id)
+        # P5/R5：与 R3 共用同一注册辅助；同进程内已有心跳时幂等跳过。
+        _start_run_heartbeat_for(ctx.task_id, ctx.run_id)
         result = await graph.ainvoke(Command(resume=decision), config=config)
         if isinstance(result, dict) and "__interrupt__" not in result:
             ctx.final_output = result.get("final_output") or ""
@@ -1745,6 +1752,8 @@ async def _remember_ctx_breadcrumb(ctx: TaskRunContext) -> None:
                 "user_id": ctx.user_id,
                 "agent_id": ctx.agent_id,
                 "session_id": ctx.session_id,
+                # P5/R5：重启后续跑要按原 run 补心跳/回调，run_id 必须随面包屑存活。
+                "run_id": ctx.run_id,
                 "workspace_path": ctx.workspace_path,
                 "input_text": ctx.input_text,
                 "command_mode": ctx.command_mode,
@@ -1784,6 +1793,8 @@ async def _restore_ctx_breadcrumb(task_id: int) -> Optional[TaskRunContext]:
             # P4.5：必须带回 session_id，否则拼出的 thread_id 与挂起时不同，
             # checkpoint 找不到挂起点（§7.1「重启恢复必须携带它」）。
             session_id=data.get("session_id") or "",
+            # P5/R5：旧面包屑无 run_id → 空串；续跑心跳 WARN 跳过，回调也不带 run。
+            run_id=data.get("run_id") or "",
             token_budget=data.get("token_budget"),
         )
     except Exception:  # noqa: BLE001

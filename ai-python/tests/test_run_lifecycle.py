@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -267,3 +268,163 @@ def test_heartbeat_survives_waiting_confirmation(monkeypatch: pytest.MonkeyPatch
         assert heartbeat is not None and not heartbeat.done()
 
     run(_drive())
+
+
+# ---------------------------------------------------------------------------
+# 四、重启后续跑补心跳（P5/R5）
+# ---------------------------------------------------------------------------
+
+
+class _FakeBreadcrumbRedis:
+    """最小异步 Redis 替身：只覆盖面包屑用到的 ``setex`` / ``get``。"""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    async def setex(self, key: str, ttl: int, value: str) -> None:
+        self.store[key] = value
+
+    async def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+
+def _legacy_breadcrumb() -> str:
+    """旧版本写入的面包屑：没有 ``run_id`` 字段。"""
+    return json.dumps(
+        {
+            "user_id": 7,
+            "agent_id": 1,
+            "session_id": "session-v2p",
+            "workspace_path": "ws",
+            "input_text": "帮我看看目录",
+            "command_mode": "plan",
+        },
+        ensure_ascii=False,
+    )
+
+
+def test_restart_resume_restarts_heartbeat_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重启后面包屑恢复的 ctx 带原 run_id；续跑期间心跳在跑，结束后统一清理。"""
+    redis = _FakeBreadcrumbRedis()
+    monkeypatch.setattr("app.core.state.get_redis", lambda: redis)
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_running_tasks", {})
+
+    observed: dict[str, Any] = {}
+
+    class _ResumeGraph:
+        async def ainvoke(self, command: Any, config: Any = None) -> dict[str, Any]:
+            heartbeat = orch._run_heartbeat_tasks.get(_TASK_ID)
+            observed["heartbeat_running"] = heartbeat is not None and not heartbeat.done()
+            await asyncio.sleep(0)
+            return {"final_output": "续跑完成"}
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _ResumeGraph())
+
+    async def _scenario() -> dict[str, Any]:
+        # 模拟旧进程留下的面包屑，然后清空内存 ctx（等价于进程重启）
+        await orch._remember_ctx_breadcrumb(_ctx())
+        orch._running_tasks.clear()
+        result = await orch.submit_user_input(task_id=_TASK_ID, content="确认", input_type="text")
+        handle = orch._task_handles.get(_TASK_ID)
+        assert handle is not None
+        await handle
+        return result
+
+    result = run(_scenario())
+
+    assert result["status"] == "confirmed"
+    assert observed["heartbeat_running"] is True
+    assert _TASK_ID not in orch._run_heartbeat_tasks
+    assert _TASK_ID not in orch._running_tasks
+    assert _TASK_ID not in orch._task_handles
+
+
+def test_restart_resume_error_callback_carries_original_run_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """续跑异常时 ``task_status(error)`` 必须带面包屑里的原 run_id。"""
+    redis = _FakeBreadcrumbRedis()
+    monkeypatch.setattr("app.core.state.get_redis", lambda: redis)
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_running_tasks", {})
+
+    async def _noop_agent_status(**kwargs: Any) -> None:
+        return None
+
+    async def _noop_notify(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _noop_tts(**kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("app.core.state.set_agent_status", _noop_agent_status)
+    monkeypatch.setattr(orch, "_emit_persistent_notify", _noop_notify)
+    monkeypatch.setattr(orch, "_emit_tts_request_for", _noop_tts)
+
+    status_calls: list[tuple[int, dict[str, Any]]] = []
+
+    class _FakeJavaClient:
+        async def report_task_status(self, task_id: int, **kwargs: Any) -> dict[str, Any]:
+            status_calls.append((task_id, kwargs))
+            return {}
+
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient()
+    )
+
+    class _BoomGraph:
+        async def ainvoke(self, command: Any, config: Any = None) -> dict[str, Any]:
+            raise RuntimeError("resume boom")
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _BoomGraph())
+
+    async def _scenario() -> None:
+        await orch._remember_ctx_breadcrumb(_ctx())
+        orch._running_tasks.clear()
+        await orch.submit_user_input(task_id=_TASK_ID, content="确认", input_type="text")
+        handle = orch._task_handles.get(_TASK_ID)
+        assert handle is not None
+        await handle
+
+    run(_scenario())
+
+    assert status_calls, "续跑异常必须回调 Java，否则任务停在 executing"
+    assert status_calls[0][0] == _TASK_ID
+    assert status_calls[0][1]["status"] == "error"
+    assert status_calls[0][1]["run_id"] == _RUN_ID
+    assert _TASK_ID not in orch._run_heartbeat_tasks
+
+
+def test_legacy_breadcrumb_without_run_id_skips_heartbeat(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """旧面包屑无 run_id：续跑照常，但心跳 WARN 跳过（不伪造 run）。"""
+    redis = _FakeBreadcrumbRedis()
+    redis.store[orch._CTX_BREADCRUMB_KEY.format(task_id=_TASK_ID)] = _legacy_breadcrumb()
+    monkeypatch.setattr("app.core.state.get_redis", lambda: redis)
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_running_tasks", {})
+
+    observed: dict[str, Any] = {}
+
+    class _ResumeGraph:
+        async def ainvoke(self, command: Any, config: Any = None) -> dict[str, Any]:
+            observed["heartbeat"] = orch._run_heartbeat_tasks.get(_TASK_ID)
+            return {"final_output": "ok"}
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _ResumeGraph())
+
+    async def _scenario() -> None:
+        await orch.submit_user_input(task_id=_TASK_ID, content="确认", input_type="text")
+        handle = orch._task_handles.get(_TASK_ID)
+        assert handle is not None
+        await handle
+
+    run(_scenario())
+
+    assert observed["heartbeat"] is None
+    assert _TASK_ID not in orch._run_heartbeat_tasks
+    assert any("缺少 run_id" in record.message for record in caplog.records)
