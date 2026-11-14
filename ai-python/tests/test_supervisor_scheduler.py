@@ -763,3 +763,148 @@ def test_running_registry_mirror_swallows_redis_errors() -> None:
 
     run(_scenario())  # 不抛异常
     assert reg.is_running(1) is True
+
+
+# ---------------------------------------------------------------------------
+# 六、supervisor 可 stop 与子任务超时（P5/R3）
+# ---------------------------------------------------------------------------
+
+
+def test_stop_supervisor_cascades_handles_heartbeats_and_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stop 命中 supervisor 父任务：不再 404，父子句柄/心跳全清并写终态回调。"""
+    monkeypatch.setattr("app.core.state.set_agent_status", lambda **kw: _none())
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_running_tasks", {})
+    monkeypatch.setattr(orch, "_task_handles", {})
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+
+    async def _scenario() -> dict[str, Any]:
+        started = asyncio.Event()
+
+        class _HangingGraph:
+            async def ainvoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+                started.set()
+                await asyncio.sleep(60)  # 模拟 worker 挂死
+                return {"final_output": "never"}
+
+        monkeypatch.setattr(orch, "build_worker_graph", lambda **kw: _HangingGraph())
+
+        registry = st.RunningTaskRegistry()
+        supervisor = asyncio.create_task(
+            orch.run_supervisor_task(
+                parent_task_id=100,
+                user_id=7,
+                workspace_path="ws",
+                subtasks=[
+                    _subtask(1, agent_id=11, run_id="run-child-1"),
+                    _subtask(2, agent_id=12, run_id="run-child-2"),
+                ],
+                agent_configs={11: _agent_config(11), 12: _agent_config(12)},
+                manager=None,
+                registry=registry,
+                report_status=True,
+                run_id="run-parent-100",
+            )
+        )
+
+        await asyncio.wait_for(started.wait(), timeout=5)
+        # 编排期间父任务与子任务都已登记运行态、句柄与 run 心跳
+        parent_ctx = orch.get_run_context(100)
+        assert parent_ctx is not None and parent_ctx.is_supervisor is True
+        assert {100, 1, 2} <= set(orch._task_handles)
+        assert {100, 1, 2} <= set(orch._run_heartbeat_tasks)
+
+        # P5/R3 验收：supervisor 父任务可被 stop（此前一律 404）
+        stopped = await orch.stop_task(100)
+        assert stopped == {"task_id": 100, "status": "stopped"}
+
+        result = await asyncio.wait_for(supervisor, timeout=5)
+        return {
+            "result": result,
+            "handles": dict(orch._task_handles),
+            "heartbeats": dict(orch._run_heartbeat_tasks),
+            "contexts": dict(orch._running_tasks),
+            "registry": registry,
+        }
+
+    snapshot = run(_scenario())
+    assert snapshot["result"]["status"] == "cancelled"
+    assert snapshot["handles"] == {}
+    assert snapshot["heartbeats"] == {}
+    assert 100 not in snapshot["contexts"]
+    assert snapshot["registry"].list() == []
+
+    child_calls = {tid: kw for tid, kw in fake_java.status_calls if tid in (1, 2)}
+    assert child_calls[1]["status"] == "cancelled"
+    assert child_calls[1]["run_id"] == "run-child-1"
+    assert child_calls[2]["status"] == "cancelled"
+    assert child_calls[2]["run_id"] == "run-child-2"
+    parent_calls = [kw for tid, kw in fake_java.status_calls if tid == 100]
+    assert parent_calls and parent_calls[-1]["status"] == "cancelled"
+    assert parent_calls[-1]["run_id"] == "run-parent-100"
+
+
+def test_supervisor_batch_timeout_cancels_hung_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """批次超时：挂死 worker 被取消并回调 error（带 run_id），快兄弟结果照常汇总。"""
+    monkeypatch.setattr("app.core.state.set_agent_status", lambda **kw: _none())
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_running_tasks", {})
+    monkeypatch.setattr(orch, "_task_handles", {})
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+
+    class _PerTaskGraph:
+        def __init__(self, task_id: int) -> None:
+            self.task_id = task_id
+
+        async def ainvoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            if self.task_id == 1:
+                await asyncio.sleep(60)  # 子任务 1 挂死
+            return {"final_output": f"ok-{self.task_id}"}
+
+    def _build_worker_graph(*, thread_namespace: str) -> _PerTaskGraph:
+        return _PerTaskGraph(int(thread_namespace.rsplit(":", 1)[-1]))
+
+    monkeypatch.setattr(orch, "build_worker_graph", _build_worker_graph)
+
+    scheduler = orch.TaskScheduler(limits=orch.SchedulerLimits(task_timeout_seconds=0.1))
+    result = run(
+        orch.run_supervisor_task(
+            parent_task_id=100,
+            user_id=7,
+            workspace_path="ws",
+            subtasks=[
+                _subtask(1, agent_id=11, run_id="run-child-1"),
+                _subtask(2, agent_id=12, run_id="run-child-2"),
+            ],
+            agent_configs={11: _agent_config(11), 12: _agent_config(12)},
+            manager=None,
+            scheduler=scheduler,
+            registry=st.RunningTaskRegistry(),
+            report_status=True,
+            run_id="run-parent-100",
+        )
+    )
+
+    statuses = {item["task_id"]: item["status"] for item in result["subtasks"]}
+    assert statuses == {1: "timeout", 2: "done"}  # 挂死转 timeout，兄弟结果保留
+    assert result["status"] == "error"  # 有子任务失败 → 父任务 error
+
+    child_calls = {tid: kw for tid, kw in fake_java.status_calls if tid in (1, 2)}
+    assert child_calls[1]["status"] == "error"  # timeout 映射契约 error
+    assert child_calls[1]["run_id"] == "run-child-1"
+    assert child_calls[2]["status"] == "done"
+    assert child_calls[2]["run_id"] == "run-child-2"
+    parent_calls = [kw for tid, kw in fake_java.status_calls if tid == 100]
+    assert parent_calls and parent_calls[-1]["status"] == "error"
+    assert parent_calls[-1]["run_id"] == "run-parent-100"
+
+    # 超时路径同样收口：父子句柄、run 心跳、运行态注册表全部清理
+    assert orch._task_handles == {}
+    assert not ({100, 1, 2} & set(orch._run_heartbeat_tasks))
+    assert 100 not in orch._running_tasks

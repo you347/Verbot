@@ -117,6 +117,10 @@ class TaskRunContext:
     final_output: str = ""
     error: Optional[str] = None
     plan_confirmed_event: asyncio.Event = field(default_factory=asyncio.Event)
+    #: P5/R3：supervisor 父任务标记（无单一 Agent 配置，停止路径不写 ``agent_status``）。
+    is_supervisor: bool = False
+    #: P5/R3：supervisor 父任务名下的子任务 ID（``stop_task`` 据此级联取消句柄/心跳）。
+    child_task_ids: set[int] = field(default_factory=set)
 
 
 #: 运行中的任务表：``task_id -> TaskRunContext``（**本进程已加载上下文缓存**）。
@@ -1525,6 +1529,30 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
         _revoked_mandates.pop(ctx.task_id, None)
 
 
+async def _stop_supervisor_task(ctx: TaskRunContext) -> dict[str, Any]:
+    """停止 supervisor 父任务：级联取消父/子句柄并停止全部相关 run 心跳（P5/R3）。
+
+    子任务终态回调与父任务 ``cancelled`` 回调由 ``run_supervisor_task`` 的取消收尾
+    路径统一发出（本函数只负责中断与句柄清理，避免重复回调）。
+    """
+    for child_id in list(ctx.child_task_ids):
+        child_handle = _task_handles.pop(child_id, None)
+        if child_handle is not None and not child_handle.done():
+            child_handle.cancel()
+        _stop_run_heartbeat(child_id)
+
+    parent_handle = _task_handles.pop(ctx.task_id, None)
+    if parent_handle is not None and not parent_handle.done():
+        parent_handle.cancel()
+    _stop_run_heartbeat(ctx.task_id)
+    _running_tasks.pop(ctx.task_id, None)
+    logger.info(
+        "已请求停止 supervisor 编排：parent_task_id=%s children=%s",
+        ctx.task_id, sorted(ctx.child_task_ids),
+    )
+    return {"task_id": ctx.task_id, "status": "stopped"}
+
+
 async def stop_task(task_id: int) -> dict[str, Any]:
     """停止指定任务（``POST /api/v1/tasks/{task_id}/stop``，文档 12.2）。
 
@@ -1542,6 +1570,9 @@ async def stop_task(task_id: int) -> dict[str, Any]:
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
 
     ctx.cancelled = True
+    # P5/R3：supervisor 父任务走级联停止（父/子句柄 + 全部 run 心跳）。
+    if ctx.is_supervisor:
+        return await _stop_supervisor_task(ctx)
     # 触发 plan 等待中的 Event，避免任务卡在 waiting_input
     if not ctx.plan_confirmed_event.is_set():
         ctx.plan_confirmed_event.set()
@@ -3205,6 +3236,17 @@ class TaskScheduler:
     def running_count(self) -> int:
         return len(self.running())
 
+    def remaining_seconds(self, task_id: int) -> Optional[float]:
+        """剩余执行预算（秒）：未登记/未开始返回 ``None``，已耗尽返回 ``0.0``。
+
+        P5/R3：批次执行按「批内最小剩余预算」设 ``wait_for`` 超时，与
+        :meth:`tick` 使用同一时间源与同一条 ``task_timeout_seconds`` 规则。
+        """
+        task = self._tasks.get(task_id)
+        if task is None or task.started_at is None:
+            return None
+        return max(0.0, self._limits.task_timeout_seconds - (self._now() - task.started_at))
+
     def waiting_subtasks(self) -> list[Subtask]:
         """仍在 ``pending`` 且依赖未满足（且未被阻塞）的任务。"""
         done = {t.task_id for t in self.all() if t.status == "done"}
@@ -3773,6 +3815,62 @@ async def _emit_worker_status(
         logger.debug("worker 状态推送失败：task_id=%s error=%s", subtask.task_id, type(exc).__name__)
 
 
+async def _best_effort_await(coro: Awaitable[Any]) -> None:
+    """取消收尾专用：回调失败（含再次取消）只记日志，不阻断其余收尾。"""
+    try:
+        await coro
+    except (asyncio.CancelledError, Exception) as exc:  # noqa: BLE001
+        logger.debug("supervisor 取消收尾回调失败：%s", type(exc).__name__)
+
+
+async def _finalize_supervisor_cancelled(
+    *,
+    parent_task_id: int,
+    run_id: Optional[str],
+    scheduler: TaskScheduler,
+    agent_configs: Mapping[int, AgentConfig],
+    user_id: int,
+    registry: Any,
+    report_status: bool,
+) -> None:
+    """父任务被 stop 的收尾（P5/R3）：未终态子任务转 ``cancelled`` + 逐项回调，
+    再给父任务写 ``cancelled`` 终态回调；全部 best-effort，不阻断取消传播。
+    """
+    for task in scheduler.all():
+        if task.is_terminal():
+            continue
+        scheduler.mark_cancelled(task.task_id)
+        registry.update_status(task.task_id, task.status)
+        if report_status:
+            await _best_effort_await(_persist_subtask_status(task))
+        await _best_effort_await(
+            _emit_worker_status(
+                user_id=user_id,
+                subtask=task,
+                agent_config=agent_configs.get(task.agent_id),
+                status="done",
+                message="子任务已停止",
+            )
+        )
+        registry.unregister(task.task_id)
+    if report_status:
+        await _best_effort_await(
+            _report_parent_status(parent_task_id, "cancelled", {}, run_id=run_id)
+        )
+
+
+def _batch_timeout_seconds(
+    scheduler: TaskScheduler, batch: Sequence[Subtask]
+) -> Optional[float]:
+    """一批子任务的剩余执行预算（取批内最小值）；无法判定时返回 ``None``（无超时）。"""
+    known = [
+        remaining
+        for remaining in (scheduler.remaining_seconds(st.task_id) for st in batch)
+        if remaining is not None
+    ]
+    return min(known) if known else None
+
+
 async def run_supervisor_task(
     *,
     parent_task_id: int,
@@ -3796,6 +3894,10 @@ async def run_supervisor_task(
       2. **执行（worker）**：每个子任务跑一份参数化单 Agent 图，携带 ``parent_task_id``；
       3. **汇总（语义）**：全部完成后由 ``ManagerAgent`` 做冲突裁决 + 报告汇总（**唯一 LLM 分支**）。
 
+    P5/R3：父任务登记进 ``_running_tasks`` / ``_task_handles``，``stop_task`` 可级联
+    取消父与所有子 worker 句柄；批次执行带「批内最小剩余预算」超时，超时子任务
+    取消并回调 ``error``（带 ``run_id``），其余结果继续汇总。
+
     Args:
         worker_runner: worker 运行器（默认跑参数化单 Agent 图）；单测可注入假运行器。
         manager: 管理者（默认 ``ManagerAgent()``）；传 ``None`` 则跳过语义汇总（纯调度）。
@@ -3809,24 +3911,47 @@ async def run_supervisor_task(
     scheduler.add_many(subtasks)
     registry = registry or get_running_task_registry()
 
+    if worker_runner is None:
+
+        async def _default_runner(st: Subtask, cfg: AgentConfig) -> dict[str, Any]:
+            return await _run_worker_subtask(
+                st, cfg,
+                user_id=user_id,
+                workspace_path=workspace_path,
+                command_mode=command_mode,
+                session_id=session_id,
+            )
+
+        runner: WorkerRunner = _default_runner
+    else:
+        runner = worker_runner
+
+    # P5/R3：父任务登记进运行态与句柄表，使 ``stop_task`` 能命中 supervisor
+    # （此前父任务不在 ``_running_tasks`` → stop 一律 404）；子任务 ID 一并记录，
+    # 供 stop 级联取消 worker 句柄与 run 心跳。
+    ctx = TaskRunContext(
+        task_id=parent_task_id,
+        agent_id=0,  # supervisor 无单一 Agent；0 不与真实 Agent 冲突
+        user_id=user_id,
+        command_mode=command_mode,
+        workspace_path=workspace_path,
+        input_text="",
+        agent_config=AgentConfig(id=0, name="管理者"),
+        session_id=session_id,
+        run_id=run_id or "",
+        is_supervisor=True,
+    )
+    ctx.child_task_ids.update(st.task_id for st in subtasks)
+    _running_tasks[parent_task_id] = ctx
     # P5/D4：父 run 心跳覆盖整段编排（子任务与汇总都可能超过 Java 90s 失联阈值）。
     _start_run_heartbeat_for(parent_task_id, run_id)
+    parent_handle = asyncio.current_task()
+    if parent_handle is not None:
+        _task_handles[parent_task_id] = parent_handle
+
+    reports: list[dict[str, Any]] = []
+
     try:
-        if worker_runner is None:
-
-            async def _default_runner(st: Subtask, cfg: AgentConfig) -> dict[str, Any]:
-                return await _run_worker_subtask(
-                    st, cfg,
-                    user_id=user_id,
-                    workspace_path=workspace_path,
-                    command_mode=command_mode,
-                    session_id=session_id,
-                )
-
-            runner: WorkerRunner = _default_runner
-        else:
-            runner = worker_runner
-
         for st in subtasks:
             registry.register(
                 task_id=st.task_id,
@@ -3835,8 +3960,6 @@ async def run_supervisor_task(
                 user_id=user_id,
                 status="pending",
             )
-
-        reports: list[dict[str, Any]] = []
 
         while not scheduler.is_finished():
             # ① 超时巡检（纯规则，先于任何语义判断）
@@ -3871,29 +3994,64 @@ async def run_supervisor_task(
                 )
 
             # ③ 并行执行（≥2 子任务可同时跑）
-            results = await asyncio.gather(
-                *[_run_single(runner, st, agent_configs.get(st.agent_id)) for st in batch],
-                return_exceptions=True,
-            )
+            # P5/R3：显式持有每个子任务协程句柄（供 stop 级联取消），并给整批加
+            # 「批内最小剩余预算」超时；worker 挂死时不再让批次无限等待
+            # （否则父/子 run 心跳持续上报，Java 永远判不出失联）。
+            handles: list[asyncio.Task[dict[str, Any]]] = []
+            for st in batch:
+                child_handle = asyncio.create_task(
+                    _run_single(runner, st, agent_configs.get(st.agent_id))
+                )
+                handles.append(child_handle)
+                _task_handles[st.task_id] = child_handle
+
+            timed_out = False
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*handles, return_exceptions=True),
+                    timeout=_batch_timeout_seconds(scheduler, batch),
+                )
+            except asyncio.TimeoutError:
+                # wait_for 已取消整批：已完成的结果保留并继续汇总，
+                # 未完成/被取消的子任务在下方统一转 ``timeout``。
+                timed_out = True
+                results = await asyncio.gather(*handles, return_exceptions=True)
+            except asyncio.CancelledError:
+                for child_handle in handles:
+                    child_handle.cancel()
+                await asyncio.gather(*handles, return_exceptions=True)
+                raise
+            finally:
+                for st in batch:
+                    _task_handles.pop(st.task_id, None)
+                    _stop_run_heartbeat(st.task_id)
 
             for st, res in zip(batch, results):
-                if isinstance(res, Exception):
-                    scheduler.mark_error(st.task_id, str(res))
-                    runner_result = None
-                else:
-                    runner_result = res
+                if isinstance(res, dict):
+                    runner_result: Optional[dict[str, Any]] = res
                     scheduler.mark_done(st.task_id, result=str(res.get("output") or ""))
+                else:
+                    runner_result = None
+                    if timed_out and isinstance(res, asyncio.CancelledError):
+                        scheduler.mark_timeout(st.task_id)
+                    else:
+                        scheduler.mark_error(st.task_id, str(res) or type(res).__name__)
                 task = scheduler.get(st.task_id)
                 assert task is not None
                 reports.append(_build_subtask_report(task, runner_result=runner_result))
                 registry.update_status(st.task_id, task.status)
                 if report_status:
                     await _persist_subtask_status(task)
+                if task.status == "done":
+                    ws_status, ws_message = "done", "子任务完成"
+                elif task.status == "timeout":
+                    ws_status, ws_message = "error", "子任务执行超时"
+                else:
+                    ws_status, ws_message = "error", "子任务失败"
                 await _emit_worker_status(
                     user_id=user_id, subtask=task,
                     agent_config=agent_configs.get(task.agent_id),
-                    status="done" if task.status == "done" else "error",
-                    message="子任务完成" if task.status == "done" else "子任务失败",
+                    status=ws_status, message=ws_message,
                 )
                 registry.unregister(st.task_id)
 
@@ -3914,8 +4072,39 @@ async def run_supervisor_task(
             "aggregation": aggregation,
             "used_llm": bool(aggregation.get("used_llm")),
         }
+    except asyncio.CancelledError:
+        # P5/R3：stop 命中父任务 → 已终态子任务保留结果，其余转 cancelled 并回调；
+        # 收尾后正常返回（吞掉本次 stop 引发的取消），避免 stop 变成调用方异常。
+        if not ctx.cancelled:
+            raise
+        await _finalize_supervisor_cancelled(
+            parent_task_id=parent_task_id,
+            run_id=run_id,
+            scheduler=scheduler,
+            agent_configs=agent_configs,
+            user_id=user_id,
+            registry=registry,
+            report_status=report_status,
+        )
+        logger.info("supervisor 编排已停止：parent_task_id=%s", parent_task_id)
+        return {
+            "parent_task_id": parent_task_id,
+            "status": "cancelled",
+            "subtasks": scheduler.snapshot(),
+            "reports": reports,
+            "aggregation": {},
+            "used_llm": False,
+        }
     finally:
+        # 清理路径统一：父/子句柄、run 心跳、运行态注册表在此收口（正常/超时/停止一致）。
+        _task_handles.pop(parent_task_id, None)
         _stop_run_heartbeat(parent_task_id)
+        _running_tasks.pop(parent_task_id, None)
+        _revoked_mandates.pop(parent_task_id, None)
+        for st in subtasks:
+            _task_handles.pop(st.task_id, None)
+            _stop_run_heartbeat(st.task_id)
+            registry.unregister(st.task_id)
 
 
 async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, Any]:
