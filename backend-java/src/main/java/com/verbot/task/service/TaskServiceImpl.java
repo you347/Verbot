@@ -139,6 +139,16 @@ public class TaskServiceImpl implements TaskService {
 
     private static final Set<String> COMMAND_MODES = Set.of("plan", "goal");
 
+    /**
+     * confirm 允许推进的状态（P5/R7）：plan 模式 interrupt 挂起时 Python 回调置
+     * {@code waiting_input}，生成计划阶段为 {@code planning}；其余状态一律拒绝。
+     */
+    private static final Set<String> CONFIRMABLE_STATUSES = Set.of(STATUS_PLANNING, STATUS_WAITING_INPUT);
+
+    /** stop 允许收口的状态（P5/R7）：终态（done/cancelled/error）一律拒绝且不写库。 */
+    private static final Set<String> STOPPABLE_STATUSES =
+            Set.of(STATUS_CREATED, STATUS_PLANNING, STATUS_EXECUTING, STATUS_WAITING_INPUT, STATUS_RETRYING);
+
     /** 初始占位步骤的步骤类型（P2.7：task_steps.step_type，缺省 action）。 */
     private static final String STEP_TYPE_ACTION = "action";
 
@@ -329,12 +339,10 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    @Transactional
     public TaskCreateData create(long userId, TaskCreateRequest request) {
         String inputType = normalizeInputType(request.getInputType());
         String commandMode = normalizeCommandMode(request.getCommandMode());
         findOwnedAgent(userId, request.getAgentId());
-        ensureTaskQuota(userId, request.getAgentId());
 
         LocalDateTime now = LocalDateTime.now();
         Task task = new Task();
@@ -360,10 +368,8 @@ public class TaskServiceImpl implements TaskService {
         task.setRetryCount(0);
         task.setCreatedAt(now);
         task.setUpdatedAt(now);
-        taskMapper.insert(task);
-
-        // P5/V3：任务创建即签发授权（含 tasks.mandate_id 回填与 created 审计事件）
-        TaskMandateService.Mandate mandate = taskMandateService.issue(task);
+        // P5/R7：配额检查（锁 Agent 行后 COUNT）与 INSERT、Mandate 签发同一事务，避免并发超限
+        TaskMandateService.Mandate mandate = taskWriteTxService.insertWithQuota(task, userId, MAX_TASKS_PER_AGENT);
 
         TaskCreateData created = new TaskCreateData(task.getId(), task.getStatus(), now);
         created.setSessionId(task.getSessionId());
@@ -442,6 +448,13 @@ public class TaskServiceImpl implements TaskService {
         Task task = findOwnedTask(userId, taskId);
         boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
 
+        // P5/R7：状态守卫前置 —— 不可确认/已终态的任务不调 Python、不写库
+        if (!(confirmed ? CONFIRMABLE_STATUSES : STOPPABLE_STATUSES).contains(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, confirmed
+                    ? "任务当前状态（" + task.getStatus() + "）不可确认"
+                    : "任务已结束（" + task.getStatus() + "），无需取消");
+        }
+
         // T32：确认弹窗里改过的计划先按同一套校验/状态约束落库，再续跑。
         // modified_steps 为空时完全保持改动前的行为。
         if (request.getModifiedSteps() != null) {
@@ -467,9 +480,17 @@ public class TaskServiceImpl implements TaskService {
             }
         }
 
-        String status = confirmed ? STATUS_EXECUTING : STATUS_CANCELLED;
-        taskWriteTxService.updateStatus(taskId, userId, status, LocalDateTime.now());
-        return new TaskActionData(taskId, status, confirmed ? "已确认执行计划" : "已取消执行计划");
+        // P5/R7：条件更新（WHERE status IN ...）校验影响行数，避免并发回调改写状态后被覆盖
+        if (confirmed) {
+            if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_EXECUTING, CONFIRMABLE_STATUSES)) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，确认未生效，请刷新后重试");
+            }
+            return new TaskActionData(taskId, STATUS_EXECUTING, "已确认执行计划");
+        }
+        if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_CANCELLED, STOPPABLE_STATUSES)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，取消未生效，请刷新后重试");
+        }
+        return new TaskActionData(taskId, STATUS_CANCELLED, "已取消执行计划");
     }
 
     /**
@@ -526,7 +547,12 @@ public class TaskServiceImpl implements TaskService {
 
     /** 停止（P5/R1：Python 调用在事务外，run 收口与状态写入由 {@link TaskWriteTxService} 原子提交）。 */
     TaskStopData stop(long userId, long taskId) {
-        findOwnedTask(userId, taskId);
+        Task task = findOwnedTask(userId, taskId);
+        // P5/R7：终态任务拒绝停止（乱序操作不写库、不调 Python）
+        if (!STOPPABLE_STATUSES.contains(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务已结束（" + task.getStatus() + "），无需停止");
+        }
         try {
             pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
         } catch (RuntimeException ex) {
@@ -537,7 +563,10 @@ public class TaskServiceImpl implements TaskService {
         }
         // P5/V5：active run 立即收口并归还并发槽（不能只改 tasks.status，否则槽泄漏）
         LocalDateTime now = LocalDateTime.now();
-        taskWriteTxService.cancelTask(taskId, userId, now);
+        // P5/R7：条件更新；并发回调已把任务推进到终态时返回 false，不覆盖终态
+        if (!taskWriteTxService.cancelTask(taskId, userId, now)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，停止指令未生效");
+        }
         return new TaskStopData(taskId, STATUS_CANCELLED, now, "已下发停止指令");
     }
 
@@ -597,7 +626,6 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    @Transactional
     public TaskActionData replyInput(long userId, long taskId, TaskInputRequest request) {
         Task task = findOwnedTask(userId, taskId);
         if (!STATUS_WAITING_INPUT.equals(task.getStatus())) {
@@ -607,13 +635,21 @@ public class TaskServiceImpl implements TaskService {
         // P5/R2：403 兜底收敛（仍是 waiting_input 时置 error），接口调用本身即可解开悬挂。
         assertActiveOrConverge(task, userId);
         String inputType = normalizeInputType(request.getInputType());
-        pythonInternalClient.submitTaskInput(taskId,
-                inputPayload(task.getSessionId(), request.getContent(), inputType));
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .set(Task::getStatus, STATUS_EXECUTING)
-                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        // P5/R7：先 CAS 到 executing 再调 Python —— 状态已被并发推进（如回调置 done）时直接拒绝，
+        // 避免「Python 已续跑但 Java 状态未推进」。
+        if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_EXECUTING,
+                Set.of(STATUS_WAITING_INPUT))) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，未提交输入");
+        }
+        try {
+            pythonInternalClient.submitTaskInput(taskId,
+                    inputPayload(task.getSessionId(), request.getContent(), inputType));
+        } catch (RuntimeException ex) {
+            // 续跑失败：把状态退回 waiting_input（仅当仍是 executing）后原样抛出，用户可重试
+            taskWriteTxService.advanceStatus(taskId, userId, STATUS_WAITING_INPUT,
+                    Set.of(STATUS_EXECUTING));
+            throw ex;
+        }
         return new TaskActionData(taskId, STATUS_EXECUTING, "已提交用户输入");
     }
 
@@ -1144,26 +1180,6 @@ public class TaskServiceImpl implements TaskService {
                 .eq(ApiKey::getId, apiKeyId)
                 .eq(ApiKey::getUserId, userId)
                 .last("LIMIT 1"));
-    }
-
-    /**
-     * 单 Agent 活跃任务数上限校验。
-     *
-     * <p>不计入 Auto 模式子任务（{@code parent_task_id} 非空），且仅统计未终结
-     * （非 done/cancelled/error）的父任务，与「8 条」语义（并发上限）一致。</p>
-     */
-    private void ensureTaskQuota(long userId, Long agentId) {
-        LambdaQueryWrapper<Task> wrapper = Wrappers.<Task>lambdaQuery()
-                .eq(Task::getUserId, userId)
-                .eq(Task::getAgentId, agentId)
-                .isNull(Task::getParentTaskId);
-        if (!TERMINAL_STATUSES.isEmpty()) {
-            wrapper.notIn(Task::getStatus, TERMINAL_STATUSES);
-        }
-        if (taskMapper.selectCount(wrapper) >= MAX_TASKS_PER_AGENT) {
-            throw new BusinessException(ResultCode.PARAM_INVALID,
-                    "该 Agent 活跃任务数已达上限（" + MAX_TASKS_PER_AGENT + " 条）");
-        }
     }
 
     /**
