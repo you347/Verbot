@@ -673,13 +673,15 @@ def test_store_shared_memories_indexes_returned_id(
 
     ids = _run(
         memory._store_shared_memories(
-            user_id=1, items=[{"category": "preference", "content": "喜欢深色主题"}]
+            user_id=1,
+            agent_id=10,
+            items=[{"category": "preference", "content": "喜欢深色主题"}],
         )
     )
 
     assert ids == [501]
     assert client.calls == [
-        {"user_id": 1, "category": "preference", "content": "喜欢深色主题"}
+        {"user_id": 1, "agent_id": 10, "category": "preference", "content": "喜欢深色主题"}
     ]
     assert indexed_global == [
         {
@@ -698,7 +700,9 @@ def test_store_shared_memories_is_fail_soft_on_callback_error(
 
     ids = _run(
         memory._store_shared_memories(
-            user_id=1, items=[{"category": "habit", "content": "每天跑步"}]
+            user_id=1,
+            agent_id=10,
+            items=[{"category": "habit", "content": "每天跑步"}],
         )
     )
 
@@ -723,7 +727,9 @@ def test_store_shared_memories_skips_without_usable_id(
 
     ids = _run(
         memory._store_shared_memories(
-            user_id=1, items=[{"category": "habit", "content": "每天跑步"}]
+            user_id=1,
+            agent_id=10,
+            items=[{"category": "habit", "content": "每天跑步"}],
         )
     )
 
@@ -732,7 +738,7 @@ def test_store_shared_memories_skips_without_usable_id(
 
 
 def test_store_shared_memories_returns_empty_for_no_items(indexed_global) -> None:
-    assert _run(memory._store_shared_memories(user_id=1, items=[])) == []
+    assert _run(memory._store_shared_memories(user_id=1, agent_id=10, items=[])) == []
     assert indexed_global == []
 
 
