@@ -63,6 +63,11 @@ public class TaskMandateService {
 
     private static final String EVENT_MANDATE_REVOKED = "mandate_revoked";
 
+    private static final String EVENT_MANDATE_REISSUED = "mandate_reissued";
+
+    /** 撤销后任务收敛时写入 {@code tasks.error_message} 的固定文案（P5/R2）。 */
+    static final String REVOKED_MESSAGE = "授权已撤销";
+
     private final JdbcTemplate jdbcTemplate;
 
     private final AgentSkillMapper agentSkillMapper;
@@ -242,6 +247,37 @@ public class TaskMandateService {
                 "SELECT revoked_at FROM task_mandates WHERE task_id = ?", LocalDateTime.class, taskId);
     }
 
+    /**
+     * 撤销后的显式重试：重新激活原授权（清空撤销三字段），{@code scope_json}/{@code policy_version} 不变。
+     *
+     * <p>一任务一授权（唯一键 {@code uk_task_mandates_task}），因此「重新签发」表现为撤销字段复位，
+     * 不新插入行、不改范围与策略版本。无授权仍按 403 拒绝（与 {@link #assertActive(Long)} 一致），
+     * 非本人任务 404（不泄露存在性）。已有有效授权时为幂等空操作。</p>
+     */
+    @Transactional
+    public Mandate reissue(long userId, long taskId) {
+        Long owned = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM tasks WHERE id = ? AND user_id = ? AND is_deleted = 0",
+                Long.class, taskId, userId);
+        if (owned == null || owned == 0) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        Mandate existing = findByTaskId(taskId);
+        if (existing == null) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销");
+        }
+        if (!existing.active()) {
+            int rows = jdbcTemplate.update(
+                    "UPDATE task_mandates SET revoked_at = NULL, revoked_by = NULL, revoke_reason = NULL"
+                            + " WHERE task_id = ? AND revoked_at IS NOT NULL",
+                    taskId);
+            if (rows > 0) {
+                writeEvent(taskId, EVENT_MANDATE_REISSUED, Map.of("mandate_id", existing.id()));
+            }
+        }
+        return new Mandate(existing.id(), existing.scope(), existing.policyVersion(), null);
+    }
+
     /** {@code inferred} 授权不得使用通配工具（§4.1）；本次默认 explicit，规则先落为校验。 */
     static void ensureNoWildcardForInferred(String strength, List<String> allowedTools) {
         if (STRENGTH_INFERRED.equals(strength) && allowedTools != null && allowedTools.contains("*")) {
@@ -319,7 +355,8 @@ public class TaskMandateService {
         return List.copyOf(normalized);
     }
 
-    private void writeEvent(Long taskId, String eventType, Map<String, Object> payload) {
+    /** 写 {@code task_events}（P5/R2：撤销收敛事件也由本方法写入，故包内可见）。 */
+    void writeEvent(Long taskId, String eventType, Map<String, Object> payload) {
         jdbcTemplate.update(
                 "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
                         + " VALUES (?, NULL, ?, ?, 'user')",

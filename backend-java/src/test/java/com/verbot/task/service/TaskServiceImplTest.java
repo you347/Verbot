@@ -593,11 +593,15 @@ class TaskServiceImplTest {
     }
 
     @Test
-    @DisplayName("确认计划：授权已撤销 → 403，且不恢复图、不改任务状态")
+    @DisplayName("确认计划：授权已撤销 → 403，且不恢复图；waiting_input 兜底收敛为 error")
     void confirm_revokedMandateRejected() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
         when(taskMandateService.assertActive(50L)).thenThrow(
                 new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
+        // P5/R2 兜底：授权仍是已撤销状态时顺手收敛（幂等）
+        when(taskMandateService.findByTaskId(50L))
+                .thenReturn(new TaskMandateService.Mandate(900L, Map.of(), "pv", LocalDateTime.now()));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskConfirmRequest request = new TaskConfirmRequest();
         request.setConfirmed(true);
 
@@ -606,7 +610,9 @@ class TaskServiceImplTest {
 
         assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
         verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
-        verify(taskMapper, never()).update(any(), any());
+        // 唯一一次 update 是兜底收敛（status=error），不是恢复图
+        verify(taskMapper, times(1)).update(isNull(), any());
+        verify(taskMandateService).writeEvent(eq(50L), eq("revoked_converged"), any());
     }
 
     @Test
@@ -649,12 +655,28 @@ class TaskServiceImplTest {
     }
 
     @Test
-    @DisplayName("重试：授权已撤销 → 403，不更新 retryCount/status、不下发")
-    void retry_revokedMandateRejected() {
+    @DisplayName("重试：授权已撤销 → 重新签发原授权后正常下发（撤销后的恢复出口）")
+    void retry_revokedMandateReissuesAndRedispatches() {
         Task task = task(50L, 1L, 5L, "error");
         task.setRetryCount(0);
         when(taskMapper.selectOne(any())).thenReturn(task);
-        when(taskMandateService.assertActive(50L)).thenThrow(
+        stubSuccessfulDispatch();
+
+        TaskRetryData data = service.retry(1L, 50L);
+
+        assertEquals("executing", data.getStatus());
+        // P5/R2：撤销后显式重试先复位 revoked_at（reissue），不再一律 403
+        verify(taskMandateService).reissue(1L, 50L);
+        verify(pythonInternalClient).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("重试：从未授权（无 Mandate）→ 仍 403，不更新 retryCount/status、不下发")
+    void retry_withoutMandateStillForbidden() {
+        Task task = task(50L, 1L, 5L, "error");
+        task.setRetryCount(0);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskMandateService.reissue(1L, 50L)).thenThrow(
                 new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
 
         BusinessException ex = assertThrows(BusinessException.class, () -> service.retry(1L, 50L));
@@ -902,6 +924,7 @@ class TaskServiceImplTest {
     @DisplayName("撤销授权：事务提交后通知 Python")
     void revokeMandate_notifiesPython() {
         LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
         when(taskMandateService.revoke(1L, 50L, "安全策略")).thenReturn(revokedAt);
 
         TaskService.MandateRevokeResult result = service.revokeMandate(1L, 50L, "安全策略");
@@ -915,6 +938,7 @@ class TaskServiceImplTest {
     @DisplayName("撤销授权：Python 通知失败只 WARN，撤销仍成功返回")
     void revokeMandate_notifyFailureDoesNotFailRevoke() {
         LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
         when(taskMandateService.revoke(1L, 50L, null)).thenReturn(revokedAt);
         doThrow(new BusinessException(ResultCode.INTERNAL_ERROR, "Python 不可达"))
                 .when(pythonInternalClient).notifyMandateRevoked(50L, null);
@@ -930,12 +954,84 @@ class TaskServiceImplTest {
     @DisplayName("撤销授权：幂等重撤（已撤销）仍发通知")
     void revokeMandate_idempotentStillNotifies() {
         LocalDateTime firstRevokedAt = LocalDateTime.now().minusMinutes(5);
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "created"));
         when(taskMandateService.revoke(1L, 50L, null)).thenReturn(firstRevokedAt);
 
         service.revokeMandate(1L, 50L, null);
         service.revokeMandate(1L, 50L, null);
 
         verify(pythonInternalClient, times(2)).notifyMandateRevoked(50L, null);
+    }
+
+    // ------------------------------------------------------------------
+    // V3-P / P5-R2：撤销后的任务出口（立即收敛 / 交看门狗 / 释放 Python 挂起上下文）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("撤销授权：waiting_input 立即收敛 error 并释放 Python 挂起上下文")
+    void revokeMandate_waitingInputConvergesAndReleasesPython() {
+        LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMandateService.revoke(1L, 50L, "安全策略")).thenReturn(revokedAt);
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
+        TaskRun active = new TaskRun();
+        active.setRunId("77777777-7777-7777-7777-777777777777");
+        active.setTaskId(50L);
+        active.setState("running");
+        when(taskRunService.findActiveRun(50L)).thenReturn(active);
+        when(taskMandateService.findByTaskId(50L))
+                .thenReturn(new TaskMandateService.Mandate(900L, Map.of(), "pv", revokedAt));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        service.revokeMandate(1L, 50L, "安全策略");
+
+        // 收敛：status=error + 收口 active run + 写收敛事件
+        verify(taskMapper, times(1)).update(isNull(), any());
+        verify(taskRunService).markEnded("77777777-7777-7777-7777-777777777777",
+                "revoked", "error", TaskMandateService.REVOKED_MESSAGE);
+        verify(taskMandateService).writeEvent(eq(50L), eq("revoked_converged"), any());
+        // 释放 Python 内存态，否则 /retry 会被「任务已在运行中」拒绝
+        verify(pythonInternalClient).stopTask(eq(50L), any());
+        // 撤销通知仍照发
+        verify(pythonInternalClient).notifyMandateRevoked(50L, "安全策略");
+    }
+
+    @Test
+    @DisplayName("撤销授权：executing 且有 active run → 不立即收敛，交给 Python 安全点/看门狗")
+    void revokeMandate_executingWithActiveRunLeavesToWatchdog() {
+        LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMandateService.revoke(1L, 50L, null)).thenReturn(revokedAt);
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        TaskRun active = new TaskRun();
+        active.setRunId("88888888-8888-8888-8888-888888888888");
+        active.setTaskId(50L);
+        active.setState("running");
+        when(taskRunService.findActiveRun(50L)).thenReturn(active);
+
+        service.revokeMandate(1L, 50L, null);
+
+        verify(taskMapper, never()).update(any(), any());
+        verify(taskRunService, never()).markEnded(any(), any(), any(), any());
+        verify(pythonInternalClient, never()).stopTask(anyLong(), any());
+        verify(pythonInternalClient).notifyMandateRevoked(50L, null);
+    }
+
+    @Test
+    @DisplayName("撤销授权：executing 但无 active run（Python 未运行）→ 立即收敛 error")
+    void revokeMandate_executingWithoutActiveRunConverges() {
+        LocalDateTime revokedAt = LocalDateTime.now();
+        when(taskMandateService.revoke(1L, 50L, null)).thenReturn(revokedAt);
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        when(taskRunService.findActiveRun(50L)).thenReturn(null);
+        when(taskMandateService.findByTaskId(50L))
+                .thenReturn(new TaskMandateService.Mandate(900L, Map.of(), "pv", revokedAt));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        service.revokeMandate(1L, 50L, null);
+
+        verify(taskMapper, times(1)).update(isNull(), any());
+        // 无挂起图可释放，不应调用 stopTask
+        verify(pythonInternalClient, never()).stopTask(anyLong(), any());
+        verify(pythonInternalClient).notifyMandateRevoked(50L, null);
     }
 
     @Test
@@ -967,11 +1063,14 @@ class TaskServiceImplTest {
     }
 
     @Test
-    @DisplayName("输入回复：授权已撤销 → 403，不调 Python、不改任务状态")
+    @DisplayName("输入回复：授权已撤销 → 403，不调 Python；waiting_input 兜底收敛为 error")
     void replyInput_revokedMandateRejected() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));
         when(taskMandateService.assertActive(50L)).thenThrow(
                 new BusinessException(ResultCode.FORBIDDEN, "任务未授权或授权已撤销"));
+        when(taskMandateService.findByTaskId(50L))
+                .thenReturn(new TaskMandateService.Mandate(900L, Map.of(), "pv", LocalDateTime.now()));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskInputRequest request = new TaskInputRequest();
         request.setContent("继续");
         request.setInputType("text");
@@ -981,7 +1080,9 @@ class TaskServiceImplTest {
 
         assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
         verify(pythonInternalClient, never()).submitTaskInput(anyLong(), any());
-        verify(taskMapper, never()).update(any(), any());
+        // 唯一一次 update 是兜底收敛（status=error），不是推进 executing
+        verify(taskMapper, times(1)).update(isNull(), any());
+        verify(taskMandateService).writeEvent(eq(50L), eq("revoked_converged"), any());
     }
 
     @Test
