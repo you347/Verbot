@@ -181,6 +181,9 @@ public class TaskServiceImpl implements TaskService {
     /** 阶段投影（P5/V6）：派生、不落库，详情/列表/创建响应填充。 */
     private final TaskStageService taskStageService;
 
+    /** 写事务边界（P5/R1）：原子落库在本类之外提交，网络下发不进事务。 */
+    private final TaskWriteTxService taskWriteTxService;
+
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
                            AgentMapper agentMapper,
@@ -194,7 +197,8 @@ public class TaskServiceImpl implements TaskService {
                            TaskRunService taskRunService,
                            TaskMandateService taskMandateService,
                            TaskDispatchLimiter taskDispatchLimiter,
-                           TaskStageService taskStageService) {
+                           TaskStageService taskStageService,
+                           TaskWriteTxService taskWriteTxService) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -209,6 +213,7 @@ public class TaskServiceImpl implements TaskService {
         this.taskMandateService = taskMandateService;
         this.taskDispatchLimiter = taskDispatchLimiter;
         this.taskStageService = taskStageService;
+        this.taskWriteTxService = taskWriteTxService;
     }
 
     // ---------------------------------------------------------------------
@@ -405,8 +410,8 @@ public class TaskServiceImpl implements TaskService {
         return buildDetail(userId, taskId);
     }
 
+    /** 立即执行（P5/R1：落库在 {@link TaskWriteTxService#prepareDispatch} 内提交，HTTP 在事务外）。 */
     @Override
-    @Transactional
     public TaskActionData execute(long userId, long taskId) {
         Task task = findOwnedTask(userId, taskId);
         if (STATUS_EXECUTING.equals(task.getStatus())) {
@@ -429,8 +434,10 @@ public class TaskServiceImpl implements TaskService {
      * 内部用 {@code Command(resume=...)} 在同一 thread 上续跑。</p>
      *
      * <p>取消时调用 stop 让 Python 丢掉挂起的上下文（幂等：404 视为已无上下文）。</p>
+     *
+     * <p>P5/R1：本方法只做编排，不标 {@code @Transactional}（自调用会让注解失效）。
+     * 计划落库与状态推进各自经 {@link TaskWriteTxService} 提交，Python 调用在事务之外。</p>
      */
-    @Transactional
     TaskActionData confirm(long userId, long taskId, TaskConfirmRequest request) {
         Task task = findOwnedTask(userId, taskId);
         boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
@@ -460,11 +467,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         String status = confirmed ? STATUS_EXECUTING : STATUS_CANCELLED;
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .set(Task::getStatus, status)
-                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        taskWriteTxService.updateStatus(taskId, userId, status, LocalDateTime.now());
         return new TaskActionData(taskId, status, confirmed ? "已确认执行计划" : "已取消执行计划");
     }
 
@@ -474,7 +477,6 @@ public class TaskServiceImpl implements TaskService {
      * <p>与 confirm 的 {@code modified_steps} 共用本方法：同一套归属/状态/格式校验，
      * 整体覆盖 {@code tasks.plan_steps}，order 重排 1..N。</p>
      */
-    @Transactional
     TaskPlanStepsData updatePlanSteps(long userId, long taskId, List<TaskPlanStep> steps) {
         Task task = findOwnedTask(userId, taskId);
         if (!PLAN_EDITABLE_STATUSES.contains(task.getStatus())) {
@@ -483,12 +485,7 @@ public class TaskServiceImpl implements TaskService {
         }
         List<TaskPlanStep> normalized = normalizePlanSteps(steps);
         String json = writePlanSteps(normalized);
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .eq(Task::getIsDeleted, 0)
-                .set(Task::getPlanSteps, json)
-                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        taskWriteTxService.savePlanSteps(taskId, userId, json);
         return new TaskPlanStepsData(taskId, normalized);
     }
 
@@ -526,7 +523,7 @@ public class TaskServiceImpl implements TaskService {
         }
     }
 
-    @Transactional
+    /** 停止（P5/R1：Python 调用在事务外，run 收口与状态写入由 {@link TaskWriteTxService} 原子提交）。 */
     TaskStopData stop(long userId, long taskId) {
         findOwnedTask(userId, taskId);
         try {
@@ -538,17 +535,8 @@ public class TaskServiceImpl implements TaskService {
             log.warn("停止任务时 Python 侧未找到运行上下文（task_id={}），按已停止处理", taskId, ex);
         }
         // P5/V5：active run 立即收口并归还并发槽（不能只改 tasks.status，否则槽泄漏）
-        TaskRun activeRun = taskRunService.findActiveRun(taskId);
-        if (activeRun != null) {
-            taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户停止任务");
-        }
         LocalDateTime now = LocalDateTime.now();
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .set(Task::getStatus, STATUS_CANCELLED)
-                .set(Task::getCompletedAt, now)
-                .set(Task::getUpdatedAt, now));
+        taskWriteTxService.cancelTask(taskId, userId, now);
         return new TaskStopData(taskId, STATUS_CANCELLED, now, "已下发停止指令");
     }
 
@@ -564,8 +552,10 @@ public class TaskServiceImpl implements TaskService {
      * {@code state=pending/running} 的 run 未收口（心跳超时不等于 run 已结束），此时重试会被
      * 拒绝，需等 V2 {@code TaskRunWatchdog}（默认 90s）把 run 收口为 {@code restarted/error}
      * 后再点「重新执行」。规则 6 无 active run，可直接重试。</p>
+     *
+     * <p>P5/R1：{@code retry_count+1}、状态与建 run 由 {@link TaskWriteTxService#prepareRetry}
+     * 同一事务提交，Python 下发在事务之外；失败走补偿。</p>
      */
-    @Transactional
     TaskRetryData retry(long userId, long taskId) {
         Task task = findOwnedTask(userId, taskId);
         String stage = taskStageService.derive(task);
@@ -589,16 +579,9 @@ public class TaskServiceImpl implements TaskService {
 
         int retryCount = currentRetryCount + 1;
         try {
-            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                    .eq(Task::getId, taskId)
-                    .eq(Task::getUserId, userId)
-                    .set(Task::getRetryCount, retryCount)
-                    .set(Task::getStatus, STATUS_RETRYING)
-                    .set(Task::getErrorMessage, null)
-                    .set(Task::getUpdatedAt, LocalDateTime.now()));
-
             task.setRetryCount(retryCount);
-            if (!dispatchExecution(task, userId)) {
+            // R1：retry_count/status/run 同一事务落库，HTTP 在事务内不再持有
+            if (!dispatchExecution(task, userId, retryCount, null)) {
                 // 已持槽时不会返回排队（tryAcquire 对同一 taskId 幂等）；防御性保持一致语义
                 return new TaskRetryData(taskId, STATUS_ERROR, currentRetryCount, "已进入排队");
             }
@@ -643,8 +626,12 @@ public class TaskServiceImpl implements TaskService {
      * </ol>
      *
      * <p>业务表只有 Java 能写（ADR §5）：子任务行由本方法落库，Python 仅据 {@code task_id} 执行。</p>
+     *
+     * <p>P5/R1：先在事务外完成归属/Agent 校验与对象组装，再由
+     * {@link TaskWriteTxService#prepareSupervise} 一次性提交「子任务行 + Mandate + 父子 run +
+     * 父任务 executing」，最后下发 Python。任何校验失败都不会留下半套数据；下发失败走
+     * {@link TaskWriteTxService#failSupervise} 显式补偿。</p>
      */
-    @Transactional
     TaskSuperviseData supervise(long userId, long taskId, TaskSuperviseRequest request) {
         Task parent = findOwnedTask(userId, taskId);
         List<SubtaskSpec> specs = request.getSubtasks();
@@ -657,14 +644,11 @@ public class TaskServiceImpl implements TaskService {
 
         LocalDateTime now = LocalDateTime.now();
         Map<Long, Agent> agentCache = new LinkedHashMap<>();
-        List<Long> createdIds = new ArrayList<>(specs.size());
-        List<TaskSuperviseData.SubtaskItem> items = new ArrayList<>(specs.size());
-        // P5/D4：父子任务各自绑定 run（task_runs 为运行态唯一真源），先建 run 再写状态/下发。
-        TaskRun parentRun = taskRunService.startRun(parent);
-        List<String> childRunIds = new ArrayList<>(specs.size());
-
+        List<Task> children = new ArrayList<>(specs.size());
+        List<Agent> childAgents = new ArrayList<>(specs.size());
         for (SubtaskSpec spec : specs) {
             Agent agent = resolveSubtaskAgent(userId, spec, agentCache);
+            childAgents.add(agent);
             String mode = spec.getCommandMode() != null
                     ? normalizeCommandMode(spec.getCommandMode())
                     : defaultMode;
@@ -683,24 +667,25 @@ public class TaskServiceImpl implements TaskService {
             child.setParentTaskId(parent.getId());
             child.setCreatedAt(now);
             child.setUpdatedAt(now);
-            taskMapper.insert(child);
-            // P5/V3：子任务也是独立执行单位，Python 执行前会校验其 Mandate；
-            // 与 create 路径一致签发（issue 内部回填 tasks.mandate_id 并写 created 事件）。
-            taskMandateService.issue(child);
-            // 子任务也是独立执行单位：与父任务一致各持有 run，Python 回调/心跳带回 run_id。
-            childRunIds.add(taskRunService.startRun(child).getRunId());
-            createdIds.add(child.getId());
-            items.add(new TaskSuperviseData.SubtaskItem(child.getId(), agent.getId(), spec.getDescription()));
+            children.add(child);
         }
 
+        // P5/R1：落库与状态推进一次提交（事务内），HTTP 在事务外
+        TaskWriteTxService.SupervisePreparation prepared =
+                taskWriteTxService.prepareSupervise(parent, userId, children);
+
+        List<TaskSuperviseData.SubtaskItem> items = new ArrayList<>(specs.size());
         List<SubtaskDescriptorPayload> descriptors = new ArrayList<>(specs.size());
         Map<Long, AgentConfigPayload> configByAgent = new LinkedHashMap<>();
         for (int i = 0; i < specs.size(); i++) {
             SubtaskSpec spec = specs.get(i);
-            Agent agent = resolveSubtaskAgent(userId, spec, agentCache);
+            Agent agent = childAgents.get(i);
+            long childTaskId = prepared.childTaskIds().get(i);
+            items.add(new TaskSuperviseData.SubtaskItem(childTaskId, agent.getId(), spec.getDescription()));
+
             SubtaskDescriptorPayload descriptor = new SubtaskDescriptorPayload();
-            descriptor.setTaskId(createdIds.get(i));
-            descriptor.setRunId(childRunIds.get(i));
+            descriptor.setTaskId(childTaskId);
+            descriptor.setRunId(prepared.childRunIds().get(i));
             descriptor.setAgentId(agent.getId());
             descriptor.setDescription(spec.getDescription());
             descriptor.setParentTaskId(parent.getId());
@@ -708,7 +693,7 @@ public class TaskServiceImpl implements TaskService {
             descriptor.setCommandMode(spec.getCommandMode() != null
                     ? normalizeCommandMode(spec.getCommandMode())
                     : defaultMode);
-            descriptor.setDependsOn(mapDependsOn(spec.getDependsOn(), createdIds));
+            descriptor.setDependsOn(mapDependsOn(spec.getDependsOn(), prepared.childTaskIds()));
             descriptors.add(descriptor);
             if (!configByAgent.containsKey(agent.getId())) {
                 ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
@@ -719,7 +704,7 @@ public class TaskServiceImpl implements TaskService {
 
         SupervisorTaskPayload payload = new SupervisorTaskPayload();
         payload.setParentTaskId(parent.getId());
-        payload.setRunId(parentRun.getRunId());
+        payload.setRunId(prepared.parentRunId());
         payload.setUserId(userId);
         // 子任务已继承父任务 session（见上部 child.setSessionId），Python 据此拼 worker thread_id
         payload.setSessionId(parent.getSessionId());
@@ -729,30 +714,13 @@ public class TaskServiceImpl implements TaskService {
         payload.setAgentConfigs(new ArrayList<>(configByAgent.values()));
         payload.setReportStatus(request.getReportStatus() == null ? Boolean.TRUE : request.getReportStatus());
 
-        // 先置 executing 再下发：Python 侧已改为异步返回（立即 executing），
-        // 这里若后置更新，一旦下发异常父任务会停留在 created，造成「已派发却显示未开始」。
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, parent.getId())
-                .eq(Task::getUserId, userId)
-                .set(Task::getStatus, STATUS_EXECUTING)
-                .set(Task::getStartedAt, parent.getStartedAt() != null ? parent.getStartedAt() : now)
-                .set(Task::getUpdatedAt, now));
-
         try {
             pythonInternalClient.runSupervisor(payload);
         } catch (RuntimeException ex) {
-            // P5/D4：下发失败时父子 run 一并收口，避免留下永久 pending 的 active run
+            // P5/D4 + R1：下发失败时父子 run 一并收口，避免留下永久 pending 的 active run
             // （否则任务既不能重试，也会被失联看门狗反复扫到）。
-            taskRunService.markEnded(parentRun.getRunId(), "error", "error", "supervisor dispatch failed");
-            for (String childRunId : childRunIds) {
-                taskRunService.markEnded(childRunId, "error", "error", "supervisor dispatch failed");
-            }
-            // 下发失败：父任务回滚为 error，便于用户重试（子任务行保留，状态由回调/重试处理）
-            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                    .eq(Task::getId, parent.getId())
-                    .eq(Task::getUserId, userId)
-                    .set(Task::getStatus, STATUS_ERROR)
-                    .set(Task::getUpdatedAt, LocalDateTime.now()));
+            taskWriteTxService.failSupervise(parent.getId(), userId,
+                    prepared.parentRunId(), prepared.childRunIds());
             log.error("多 Agent 编排下发失败：parent_task_id={}", parent.getId(), ex);
             throw ex;
         }
@@ -909,9 +877,20 @@ public class TaskServiceImpl implements TaskService {
      * 无槽时写 {@code task_events(queued)} 并返回 {@code false}，<b>不</b>创建 run、
      * <b>不</b>写 executing、<b>不</b>调 Python；占槽后任何失败都归还槽。</p>
      *
-     * @return {@code true}=已下发；{@code false}=无并发槽，任务保持原状态排队
+     * <p>P5/R1：建 run 与写 executing（重试时还有 retry_count/retrying）由
+     * {@link TaskWriteTxService#prepareDispatch}/{@link TaskWriteTxService#prepareRetry}
+     * 在同一事务内提交；{@code executeTask} 的 HTTP 调用不在事务内，
+     * 失败由 {@link TaskWriteTxService#failDispatch} 显式补偿。</p>
+     *
+     * @param retryCount     非空表示重试派发（写 retry_count+1 与 retrying）
+     * @param expectedStatus 非空时重试状态更新带前置状态条件（排队补位只接受 error）
+     * @return {@code true}=已下发；{@code false}=无并发槽或前置状态已变，任务保持原状态排队
      */
     private boolean dispatchExecution(Task task, long userId) {
+        return dispatchExecution(task, userId, null, null);
+    }
+
+    private boolean dispatchExecution(Task task, long userId, Integer retryCount, String expectedStatus) {
         // P5/V3：无授权/已撤销 → 403，且不得创建 run（必须在 startRun 之前）
         TaskMandateService.Mandate mandate = taskMandateService.assertActive(task.getId());
 
@@ -945,36 +924,23 @@ public class TaskServiceImpl implements TaskService {
             payload.setMandate(new TaskMandatePayload(
                     mandate.id(), mandate.scope(), mandate.policyVersion()));
 
-            // ① run 真源先行：同一任务已有 active run 时 startRun 抛业务异常（拒绝重复派发）
-            TaskRun run = taskRunService.startRun(task);
-            payload.setRunId(run.getRunId());
-
-            // ② 先写 executing 再下发：条件更新保证不覆盖已到达的终态
-            int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                    .eq(Task::getId, task.getId())
-                    .eq(Task::getUserId, userId)
-                    .notIn(Task::getStatus, TERMINAL_STATUSES)
-                    .set(Task::getStatus, STATUS_EXECUTING)
-                    .set(Task::getStartedAt, task.getStartedAt() != null ? task.getStartedAt() : now)
-                    .set(Task::getUpdatedAt, now));
-            if (updated < 1) {
-                // 并发收口（如 stop/回调先到）：撤销本次 run，避免留下永远 pending 的 active run
-                taskRunService.markEnded(run.getRunId(), "cancelled", null, "任务已结束，下发中止");
-                throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，无法下发执行");
+            // ① R1：run 真源 + executing（+重试字段）同一事务提交；重复派发由 startRun 拒绝
+            TaskWriteTxService.DispatchPreparation prepared = retryCount == null
+                    ? taskWriteTxService.prepareDispatch(task, userId)
+                    : taskWriteTxService.prepareRetry(task, userId, retryCount, expectedStatus);
+            if (prepared == null) {
+                // 前置状态已被并发修改，且本事务未写任何行
+                taskDispatchLimiter.release(task.getId());
+                return false;
             }
+            payload.setRunId(prepared.runId());
 
-            // ③ 下发
+            // ② 下发（事务外）
             try {
                 pythonInternalClient.executeTask(payload);
             } catch (RuntimeException ex) {
                 String message = truncateError(ex.getMessage());
-                taskRunService.markEnded(run.getRunId(), "error", STATUS_ERROR, message);
-                taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                        .eq(Task::getId, task.getId())
-                        .eq(Task::getUserId, userId)
-                        .set(Task::getStatus, STATUS_ERROR)
-                        .set(Task::getErrorMessage, message)
-                        .set(Task::getUpdatedAt, LocalDateTime.now()));
+                taskWriteTxService.failDispatch(task.getId(), userId, prepared.runId(), message);
                 throw ex;
             }
         } catch (RuntimeException ex) {
@@ -1003,9 +969,11 @@ public class TaskServiceImpl implements TaskService {
      * 任务会停在一个扫描器不认（只扫 {@code created}/{@code error}）的状态，永久不再补位。
      * 因此无槽时直接返回，任务保持 {@code error} + 已有 {@code queued} 事件，下一轮再试。</p>
      *
+     * <p>P5/R1：本方法不再整段持有事务（原注解是自调用陷阱，且会把 HTTP 包进事务）。
+     * 重试分支的 retry_count/状态与 run 由 {@link TaskWriteTxService#prepareRetry} 原子提交。</p>
+     *
      * @return {@code true}=已下发；{@code false}=条件不满足（保持排队，下一轮再试）
      */
-    @Transactional
     boolean dispatchQueuedTask(long taskId) {
         Task task = taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
                 .eq(Task::getId, taskId)
@@ -1038,31 +1006,12 @@ public class TaskServiceImpl implements TaskService {
             }
             try {
                 int retryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
-                int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                        .eq(Task::getId, taskId)
-                        .eq(Task::getStatus, STATUS_ERROR)
-                        .set(Task::getRetryCount, retryCount)
-                        .set(Task::getStatus, STATUS_RETRYING)
-                        .set(Task::getErrorMessage, null)
-                        .set(Task::getUpdatedAt, LocalDateTime.now()));
-                if (updated < 1) {
-                    // 任务已被并发修改（不再 error）：归还本次占用的槽
-                    taskDispatchLimiter.release(taskId);
-                    return false;
-                }
                 task.setRetryCount(retryCount);
-                task.setStatus(STATUS_RETRYING);
-
-                // tryAcquire 对同一 taskId 幂等：此处不会二次占槽
-                boolean dispatched = dispatchExecution(task, task.getUserId());
+                // R1：retry_count/retrying 与 run 同一事务；前置状态已变时 prepared=null
+                boolean dispatched = dispatchExecution(task, task.getUserId(), retryCount, STATUS_ERROR);
                 if (!dispatched) {
-                    // 防御性分支（持槽时不会走到）：归还槽并保持 error，下一轮再补位
+                    // 条件不满足（已被并发修改）或无槽：归还槽并保持 error，下一轮再补位
                     taskDispatchLimiter.release(taskId);
-                    taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                            .eq(Task::getId, taskId)
-                            .eq(Task::getStatus, STATUS_RETRYING)
-                            .set(Task::getStatus, STATUS_ERROR)
-                            .set(Task::getUpdatedAt, LocalDateTime.now()));
                 }
                 return dispatched;
             } catch (RuntimeException ex) {
