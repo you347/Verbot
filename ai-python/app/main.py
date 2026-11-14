@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -83,8 +83,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     # P5/V4：初始化本地 Effect 队列并重放未完成 callback（notify 不补发；
     # resume 因缺幂等判定不在 V4 重放，见 effects.py docstring 第 4 条）。
+    # P5/R6：启动期装配的 handler 表挂到 app.state，供 dead 重放接口立即 drain 复用。
     try:
-        await _start_effect_queue()
+        app.state.effect_handlers = await _start_effect_queue()
     except Exception:  # noqa: BLE001 - 队列不可用时退化为进程内重试，不阻断服务启动
         logger.warning("Effect 队列初始化失败（回调退化为进程内重试）", exc_info=True)
     yield
@@ -95,7 +96,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 _dead_replay_attempted = False
 
 
-async def _start_effect_queue() -> None:
+async def _start_effect_queue() -> dict[str, Any]:
     """初始化 Effect 队列、注入回调客户端并执行一次启动重放（P5/V4）。
 
     ``replay_notify=False``：WS 离线不补发（M-4）；pending 的 notify 直接 ``dropped``。
@@ -103,6 +104,9 @@ async def _start_effect_queue() -> None:
 
     D1：首轮 drain 后自动把 ``dead`` 行改回 ``pending`` 再 drain 一轮；每个进程
     只自动补偿一次（``force=False``，排除 notify），异常只记日志、不影响启动。
+
+    P5/R6：返回启动期装配的 handler 表（挂到 ``app.state.effect_handlers``），
+    人工重放接口直接复用，不在路由内重复构造。
     """
     from app.core.effects import get_effect_queue
     from app.core.orchestrator import build_effect_handlers
@@ -118,19 +122,20 @@ async def _start_effect_queue() -> None:
 
     global _dead_replay_attempted
     if _dead_replay_attempted:
-        return
+        return handlers
     _dead_replay_attempted = True
     try:
         retried = await queue.retry_dead()
     except Exception:  # noqa: BLE001 - 自动补偿失败不影响启动
         logger.warning("Effect 队列 dead 自动补偿失败", exc_info=True)
-        return
+        return handlers
     if not retried:
-        return
+        return handlers
     logger.info("Effect 队列 dead 自动补偿：%s 条", retried)
     compensated = await queue.drain(handlers, replay_notify=False)
     if compensated:
         logger.info("Effect 队列补偿重放完成：处理 %d 条", compensated)
+    return handlers
 
 
 async def _shutdown_resources() -> None:
