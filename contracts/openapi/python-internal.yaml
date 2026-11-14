@@ -521,6 +521,50 @@ paths:
         '500':
           description: 向量重建不可用（Chroma / 嵌入）
 
+  /api/v1/effects/dead/replay:
+    post:
+      operationId: pythonReplayDeadEffects
+      tags:
+        - internal
+      summary: 人工重放 dead effect（D1 自动补偿 + P5/R6 即时重发）
+      description: |
+        运维入口：把本地 Effect 队列中 ``state='dead'`` 的行改回 ``pending``，
+        并**立即** drain 一轮（P5/R6），不再等待进程重启。
+
+        - ``force=true``（缺省）允许反复显式重放；``force=false`` 只重放
+          ``dead_replays=0`` 的行（每行自动补偿一次）；
+        - ``kind='notify'`` 始终不重放（M-4：WS 离线不补发）；
+        - handler 表复用启动期装配结果；队列未初始化时返回 503。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeadReplayRequest'
+      responses:
+        '200':
+          description: 重放完成（无 dead 行时 replayed=0）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          replayed:
+                            type: integer
+                            description: 本次改回 pending 的条数
+                          attempted:
+                            type: integer
+                            description: 紧接着 drain 一轮实际处理的条数（replayed=0 时为 0）
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+        '503':
+          description: Effect 队列未初始化（启动期装配失败）
+
 components:
   securitySchemes:
     internalKey:
@@ -662,6 +706,26 @@ components:
           type: string
           nullable: true
           description: 记忆分类，可空
+
+    # ---------------------------------------------------------------------
+    # dead effect 人工重放（P5/R6）
+    # ---------------------------------------------------------------------
+    DeadReplayRequest:
+      type: object
+      description: |
+        dead effect 人工重放参数（D1 自动补偿的显式入口）。请求体可省略，
+        省略时等价于 ``{"force": true}``；``kind='notify'`` 无论 force 都不重放。
+      properties:
+        force:
+          type: boolean
+          default: true
+          description: true=人工显式重放（可反复执行）；false=每行只自动补偿一次
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 50
+          description: 单次最多改回 pending 的条数
 
     # ---------------------------------------------------------------------
     # 12.1 任务执行请求体（文档第十二节 12.1 参数表）
