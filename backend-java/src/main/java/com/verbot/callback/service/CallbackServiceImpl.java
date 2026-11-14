@@ -310,6 +310,7 @@ public class CallbackServiceImpl implements CallbackService {
         }
         LocalDateTime at = request == null ? null : request.getHeartbeatAt();
         String host = request == null ? null : request.getHost();
+        // P5/R4：heartbeat_at 以服务端 NOW() 落库；客户端 at 只随日志保留，不参与失联判定
         if (!taskRunService.heartbeat(taskId, runId, at, host)) {
             // 契约只列了 200，未列 404（契约缺口已上报）；不得静默 200
             throw new BusinessException(ResultCode.NOT_FOUND,

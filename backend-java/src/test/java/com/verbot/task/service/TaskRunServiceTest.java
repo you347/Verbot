@@ -21,14 +21,22 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -184,20 +192,18 @@ class TaskRunServiceTest {
     }
 
     @Test
-    @DisplayName("heartbeat：pending run 第一次心跳 → 置 running 并写 1 条 run_started")
+    @DisplayName("heartbeat：pending run 第一次心跳 → 置 running 并写 1 条 run_started，时间取服务端 NOW()")
     void heartbeat_pendingRun_writesRunStarted() {
         LocalDateTime at = LocalDateTime.of(2026, 1, 1, 2, 0);
         when(taskRunMapper.selectOne(any())).thenReturn(run("r-3", 42L, "pending"));
-        when(jdbcTemplate.update(anyString(), eq(at), eq(at), eq("host-a"), eq("r-3"), eq(42L)))
-                .thenReturn(1);
-        when(jdbcTemplate.update(anyString(), eq(42L), eq("r-3"), eq("run_started"),
-                anyString(), eq("python"))).thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq("host-a"), eq("r-3"), eq(42L))).thenReturn(1);
 
         assertTrue(service.heartbeat(42L, "r-3", at, "host-a"));
 
         verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("heartbeat_at") && sql.contains("state = CASE")),
-                eq(at), eq(at), eq("host-a"), eq("r-3"), eq(42L));
+                argThat(sql -> sql.contains("heartbeat_at = NOW()")
+                        && sql.contains("state = CASE")),
+                eq("host-a"), eq("r-3"), eq(42L));
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("INSERT INTO task_events")),
                 eq(42L), eq("r-3"), eq("run_started"), anyString(), eq("python"));
@@ -208,8 +214,7 @@ class TaskRunServiceTest {
     void heartbeat_alreadyRunning_doesNotRewriteRunStarted() {
         LocalDateTime at = LocalDateTime.of(2026, 1, 1, 2, 30);
         when(taskRunMapper.selectOne(any())).thenReturn(run("r-3", 42L, "running"));
-        when(jdbcTemplate.update(anyString(), eq(at), eq(at), eq("host-a"), eq("r-3"), eq(42L)))
-                .thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq("host-a"), eq("r-3"), eq(42L))).thenReturn(1);
 
         assertTrue(service.heartbeat(42L, "r-3", at, "host-a"));
 
@@ -221,7 +226,7 @@ class TaskRunServiceTest {
     @DisplayName("heartbeat：run 不存在 → false（调用方据此返回 404）")
     void heartbeat_missingRun_returnsFalse() {
         LocalDateTime at = LocalDateTime.of(2026, 1, 1, 3, 0);
-        when(jdbcTemplate.update(anyString(), eq(at), eq(at), org.mockito.ArgumentMatchers.isNull(),
+        when(jdbcTemplate.update(anyString(), org.mockito.ArgumentMatchers.<String>isNull(),
                 eq("r-x"), eq(42L))).thenReturn(0);
         when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), eq("r-x"), eq(42L))).thenReturn(0);
 
@@ -231,22 +236,29 @@ class TaskRunServiceTest {
     @Test
     @DisplayName("sweepStaleRuns：running 且心跳过期 → ended/restarted，payload 带 from_state=running")
     void sweepStaleRuns_closesStaleRun() {
+        Timestamp cutoff = stubCutoff();
         Map<String, Object> row = new HashMap<>();
         row.put("run_id", "r-4");
         row.put("task_id", 42L);
         row.put("state", "running");
         when(jdbcTemplate.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(row));
-        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-4"), eq("running"))).thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-4"), eq("running"), eq(cutoff)))
+                .thenReturn(1);
 
         int swept = service.sweepStaleRuns(90);
 
         assertEquals(1, swept);
+        verify(jdbcTemplate).queryForObject(
+                argThat(sql -> sql.contains("DATE_SUB(NOW(), INTERVAL ? SECOND)")),
+                any(RowMapper.class), any(Object[].class));
         verify(jdbcTemplate).queryForList(
-                argThat(sql -> sql.contains("COALESCE(heartbeat_at, started_at, created_at)")),
+                argThat(sql -> sql.contains("COALESCE(heartbeat_at, started_at, created_at)")
+                        && sql.contains("LIMIT")),
                 any(Object[].class));
         verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("ended_reason")),
-                eq("restarted"), eq("r-4"), eq("running"));
+                argThat(sql -> sql.contains("ended_reason")
+                        && sql.contains("COALESCE(heartbeat_at, started_at, created_at) < ?")),
+                eq("restarted"), eq("r-4"), eq("running"), eq(cutoff));
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("INSERT INTO task_events")),
                 eq(42L), eq("r-4"), eq("run_ended"),
@@ -257,19 +269,21 @@ class TaskRunServiceTest {
     @Test
     @DisplayName("sweepStaleRuns：pending 且 created_at 过期 → ended/restarted，payload 带 from_state=pending")
     void sweepStaleRuns_closesStalePendingRun() {
+        Timestamp cutoff = stubCutoff();
         Map<String, Object> row = new HashMap<>();
         row.put("run_id", "r-5");
         row.put("task_id", 42L);
         row.put("state", "pending");
         when(jdbcTemplate.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(row));
-        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-5"), eq("pending"))).thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-5"), eq("pending"), eq(cutoff)))
+                .thenReturn(1);
 
         int swept = service.sweepStaleRuns(90);
 
         assertEquals(1, swept);
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("ended_reason")),
-                eq("restarted"), eq("r-5"), eq("pending"));
+                eq("restarted"), eq("r-5"), eq("pending"), eq(cutoff));
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("INSERT INTO task_events")),
                 eq(42L), eq("r-5"), eq("run_ended"),
@@ -278,8 +292,60 @@ class TaskRunServiceTest {
     }
 
     @Test
+    @DisplayName("sweepStaleRuns：SELECT 后心跳刷新导致收口 UPDATE 命中 0 行 → 不收口、不释放槽、不写事件")
+    void sweepStaleRuns_heartbeatArrivedAfterSelect_keepsRun() {
+        Timestamp cutoff = stubCutoff();
+        Map<String, Object> row = new HashMap<>();
+        row.put("run_id", "r-9");
+        row.put("task_id", 42L);
+        row.put("state", "running");
+        when(jdbcTemplate.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(row));
+        // 时间守卫未命中：SELECT 之后该 run 收到了心跳
+        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-9"), eq("running"), eq(cutoff)))
+                .thenReturn(0);
+
+        int swept = service.sweepStaleRuns(90);
+
+        assertEquals(0, swept, "扫描后收到心跳的 run 不得被收口");
+        verify(taskDispatchLimiter, never()).release(anyLong());
+        verify(jdbcTemplate, never()).update(anyString(),
+                eq(42L), eq("r-9"), eq("run_ended"), anyString(), eq("system"));
+    }
+
+    @Test
+    @DisplayName("sweepStaleRuns：单条写事件失败只跳过该条，后续 run 照常收口")
+    void sweepStaleRuns_singleRowFailure_continuesWithOthers() {
+        Timestamp cutoff = stubCutoff();
+        Map<String, Object> first = new HashMap<>();
+        first.put("run_id", "r-a");
+        first.put("task_id", 42L);
+        first.put("state", "running");
+        Map<String, Object> second = new HashMap<>();
+        second.put("run_id", "r-b");
+        second.put("task_id", 43L);
+        second.put("state", "running");
+        when(jdbcTemplate.queryForList(anyString(), any(Object[].class)))
+                .thenReturn(List.of(first, second));
+        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-a"), eq("running"), eq(cutoff)))
+                .thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-b"), eq("running"), eq(cutoff)))
+                .thenReturn(1);
+        when(jdbcTemplate.update(anyString(), eq(42L), eq("r-a"), eq("run_ended"),
+                anyString(), eq("system"))).thenThrow(new RuntimeException("events down"));
+
+        int swept = service.sweepStaleRuns(90);
+
+        assertEquals(1, swept, "r-a 写事件失败不得中断 r-b 的收口");
+        verify(taskDispatchLimiter).release(42L);
+        verify(taskDispatchLimiter).release(43L);
+        verify(jdbcTemplate).update(anyString(),
+                eq(43L), eq("r-b"), eq("run_ended"), anyString(), eq("system"));
+    }
+
+    @Test
     @DisplayName("sweepStaleRuns：pending 子任务 run 的父任务仍有 active run → 跳过收口（D4 豁免）")
     void sweepStaleRuns_pendingSubtaskWithActiveParent_skipped() {
+        stubCutoff();
         Map<String, Object> row = new HashMap<>();
         row.put("run_id", "r-6");
         row.put("task_id", 42L);
@@ -292,14 +358,23 @@ class TaskRunServiceTest {
         assertEquals(0, swept, "父任务 active 时排队子任务 run 不得被收口");
         verify(jdbcTemplate, never()).update(
                 argThat(sql -> sql.contains("ended_reason")),
-                eq("restarted"), eq("r-6"), eq("pending"));
+                eq("restarted"), eq("r-6"), eq("pending"), any());
         verify(taskDispatchLimiter, never()).release(42L);
+    }
+
+    /** 固定扫描阈值（服务端时钟在单测里无 DB，返回固定值便于断言参数传递）。 */
+    private Timestamp stubCutoff() {
+        Timestamp cutoff = Timestamp.valueOf(LocalDateTime.of(2026, 1, 1, 0, 0));
+        when(jdbcTemplate.queryForObject(anyString(), any(RowMapper.class), any(Object[].class)))
+                .thenReturn(cutoff);
+        return cutoff;
     }
 
     // ---------------------- 真实 MySQL 集成测 ----------------------
 
     private static JdbcTemplate realJdbc;
     private static TaskRunService realService;
+    private static DataSource realDataSource;
     private static volatile boolean dbAvailable;
     private static String dbUnavailableReason = "";
 
@@ -328,6 +403,7 @@ class TaskRunServiceTest {
             TaskRunMapper mapper = new SqlSessionTemplate(factory).getMapper(TaskRunMapper.class);
 
             realJdbc = jdbc;
+            realDataSource = dataSource;
             realService = new TaskRunService(mapper, jdbc, new TaskDispatchLimiter(jdbc, 12, 3));
             dbAvailable = true;
         } catch (Exception e) {
@@ -632,7 +708,99 @@ class TaskRunServiceTest {
         }
     }
 
+    @Test
+    @DisplayName("真实 MySQL：心跳忽略客户端时间，heartbeat_at/started_at 一律取服务端 NOW()")
+    void realDb_heartbeat_ignoresClientClock() {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long taskId = uniqueTaskId();
+        String runId = UUID.randomUUID().toString();
+        try {
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'pending', NOW(), NOW())",
+                    runId, taskId);
+
+            // 客户端时钟严重偏慢（2025-01-01）：若仍按客户端时间落库，心跳会被当成过期
+            assertTrue(realService.heartbeat(taskId, runId, LocalDateTime.of(2025, 1, 1, 0, 0), "host-b"));
+
+            Map<String, Object> row = realJdbc.queryForMap(
+                    "SELECT TIMESTAMPDIFF(SECOND, heartbeat_at, NOW()) AS hb,"
+                            + " TIMESTAMPDIFF(SECOND, started_at, NOW()) AS st"
+                            + " FROM task_runs WHERE run_id = ?", runId);
+            int hb = ((Number) row.get("hb")).intValue();
+            int st = ((Number) row.get("st")).intValue();
+            assertTrue(hb >= 0 && hb <= 60, "heartbeat_at 必须取服务端 NOW()，实际落后 " + hb + "s");
+            assertTrue(st >= 0 && st <= 60, "started_at 必须取服务端 NOW()，实际落后 " + st + "s");
+        } finally {
+            cleanup(taskId);
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：扫描 SELECT 后、收口 UPDATE 前刷新 heartbeat_at → 该 run 不被收口（TOCTOU 守卫）")
+    void realDb_sweep_heartbeatRefreshedAfterSelect_keepsRun() throws Exception {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long taskId = uniqueTaskId();
+        String runId = UUID.randomUUID().toString();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // created_at 取极早值：确保该 run 排在 ORDER BY created_at ASC 的首位，
+            // 第一条收口 UPDATE 一定是本用例的 run（否则被 LIMIT/前序行挤掉会变成空跑）
+            realJdbc.update(
+                    "INSERT INTO task_runs"
+                            + " (run_id, task_id, attempt_no, state, started_at, heartbeat_at, created_at, updated_at)"
+                            + " VALUES (?, ?, 1, 'running', DATE_SUB(NOW(), INTERVAL 3 MINUTE),"
+                            + "         DATE_SUB(NOW(), INTERVAL 2 MINUTE), '1970-01-02 00:00:00', NOW())",
+                    runId, taskId);
+
+            try (Connection locker = realDataSource.getConnection()) {
+                locker.setAutoCommit(false);
+                // 先锁住该 run 行，使扫描器的收口 UPDATE 在 SELECT 之后阻塞
+                try (PreparedStatement lock = locker.prepareStatement(
+                        "SELECT run_id FROM task_runs WHERE run_id = ? FOR UPDATE")) {
+                    lock.setString(1, runId);
+                    lock.executeQuery().close();
+                }
+                Future<Integer> sweeping = pool.submit(() -> realService.sweepStaleRuns(90));
+                awaitSweepUpdateBlocked();
+                // 「SELECT 之后、UPDATE 之前」到达心跳：刷新 heartbeat_at 并提交
+                try (PreparedStatement refresh = locker.prepareStatement(
+                        "UPDATE task_runs SET heartbeat_at = NOW(), updated_at = NOW() WHERE run_id = ?")) {
+                    refresh.setString(1, runId);
+                    refresh.executeUpdate();
+                }
+                locker.commit();
+
+                int swept = sweeping.get(15, TimeUnit.SECONDS);
+                Map<String, Object> row = realJdbc.queryForMap(
+                        "SELECT state, ended_reason FROM task_runs WHERE run_id = ?", runId);
+                assertEquals("running", row.get("state"),
+                        "扫描 SELECT 后收到心跳的 run 不得被收口（本轮 swept=" + swept + "）");
+                assertNull(row.get("ended_reason"));
+            }
+        } finally {
+            pool.shutdownNow();
+            cleanup(taskId);
+        }
+    }
+
     // ---------------------- 工具 ----------------------
+
+    /** 等扫描器的收口 UPDATE 真正进入执行（此时已被行锁阻塞，SELECT 必已完成）。 */
+    private static void awaitSweepUpdateBlocked() throws Exception {
+        String sql = "SELECT COUNT(*) FROM information_schema.PROCESSLIST"
+                + " WHERE INFO LIKE '%UPDATE task_runs SET state = ''ended''%'";
+        long deadline = System.currentTimeMillis() + 15_000L;
+        while (System.currentTimeMillis() < deadline) {
+            Integer blocked = realJdbc.queryForObject(sql, Integer.class);
+            if (blocked != null && blocked > 0) {
+                return;
+            }
+            Thread.sleep(20L);
+        }
+        throw new AssertionError("等待扫描器的收口 UPDATE 进入执行超时（15s）");
+    }
 
     /** 生成不与真实数据冲突的 task_id（BIGINT UNSIGNED 范围内）。 */
     private static long uniqueTaskId() {
