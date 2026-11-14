@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,9 @@ public class TaskRunService {
     public static final String STATE_ENDED = "ended";
 
     private static final String ENDED_REASON_RESTARTED = "restarted";
+
+    /** 单轮失联扫描最多处理的 run 数（P5/R4：避免积压时一轮扫描过长、持锁过久）。 */
+    private static final int MAX_SWEEP_BATCH = 200;
 
     private static final String EVENT_DISPATCHED = "dispatched";
 
@@ -215,6 +219,11 @@ public class TaskRunService {
      * state 已是 running 便不再写事件，会导致该 run 永远没有 run_started。两个方法都以
      * 「旧 state」为判断依据，正常时序下不会重复写。</p>
      *
+     * <p><b>时钟（P5/R4）</b>：{@code heartbeat_at}/{@code started_at} 一律取服务端
+     * {@code NOW()}，客户端上报的 {@code at} 只用于日志与偏差排查、不参与失联判定。
+     * 此前直接落库客户端时间，跨机器时钟偏差会误杀活 run（客户端慢）或放过死 run（客户端快）。</p>
+     *
+     * @param at 客户端上报的心跳时间，可为 {@code null}；仅记录，不落库
      * @return {@code true}=run 存在且心跳已接受（含「已结束的 run 收到迟到心跳」）；
      *         {@code false}=run 不存在（调用方据此返回 404）
      */
@@ -226,19 +235,22 @@ public class TaskRunService {
         String trimmedRunId = runId.trim();
         TaskRun run = findByRunIdAndTaskId(trimmedRunId, taskId);
         boolean wasPending = run != null && STATE_PENDING.equals(run.getState());
-        LocalDateTime ts = at == null ? LocalDateTime.now() : at;
         // 注意：MySQL 单表 UPDATE 的 SET 从左到右求值，started_at 必须在 state 之前引用 state
         int rows = jdbcTemplate.update(
                 "UPDATE task_runs SET"
-                        + " started_at = CASE WHEN state = 'pending' THEN COALESCE(started_at, ?) ELSE started_at END,"
+                        + " started_at = CASE WHEN state = 'pending' THEN COALESCE(started_at, NOW()) ELSE started_at END,"
                         + " state = CASE WHEN state = 'pending' THEN 'running' ELSE state END,"
-                        + " heartbeat_at = ?, host = COALESCE(?, host), updated_at = NOW()"
+                        + " heartbeat_at = NOW(), host = COALESCE(?, host), updated_at = NOW()"
                         + " WHERE run_id = ? AND task_id = ? AND state IN ('pending','running')",
-                ts, ts, host, trimmedRunId, taskId);
+                host, trimmedRunId, taskId);
         if (rows > 0) {
             if (wasPending) {
                 writeEvent(taskId, trimmedRunId, EVENT_RUN_STARTED,
                         "{\"state\":\"running\"}", "python");
+            }
+            if (at != null) {
+                log.debug("心跳按服务端时钟落库：task_id={} run_id={} client_at={}",
+                        taskId, trimmedRunId, at);
             }
             return true;
         }
@@ -283,7 +295,8 @@ public class TaskRunService {
      *   <li>{@code state='running'} 且 {@code COALESCE(heartbeat_at, started_at, created_at)}
      *       早于阈值（心跳为 NULL 时用 started_at/created_at 兜底，避免「首次心跳前被杀」
      *       的 run 因 SQL NULL 比较永不命中）；</li>
-     *   <li>{@code state='pending'} 且 {@code created_at} 早于阈值。</li>
+     *   <li>{@code state='pending'} 且 {@code COALESCE(heartbeat_at, started_at, created_at)}
+     *       早于阈值（正常为 created_at）。</li>
      * </ul>
      *
      * <p><b>偏差说明（对规格「只扫 running」的安全扩展）</b>：{@code startRun} 提交后、
@@ -302,19 +315,28 @@ public class TaskRunService {
      * 的 run（说明父编排进程仍在心跳），该子任务的 pending run 就视为「等待调度」而非失联，
      * 本轮跳过；父 run 被收口后，子任务 run 才会在后续扫描轮次中按常规判定。</p>
      *
+     * <p><b>TOCTOU 与时钟（P5/R4）</b>：阈值在<b>扫描开始时</b>取一次服务端 {@code NOW()}
+     * （与心跳落库同一时钟源），SELECT 与收口 UPDATE 共用；UPDATE 自身再带一次时间条件，
+     * 因此「SELECT 之后、UPDATE 之前到达的心跳」会让 UPDATE 命中 0 行，run 保持存活。
+     * 单轮最多处理 {@value #MAX_SWEEP_BATCH} 条，且逐条 try/catch——单条失败只记日志，
+     * 不回滚整轮、不中断后续收口。</p>
+     *
      * @return 本轮收口的 run 数
      */
     @Transactional
     public int sweepStaleRuns(int staleSeconds) {
         int seconds = Math.max(1, staleSeconds);
+        // 服务端时钟阈值：整个扫描轮次固定不变（UPDATE 内不再重新计算 NOW()）
+        Timestamp cutoff = jdbcTemplate.queryForObject(
+                "SELECT DATE_SUB(NOW(), INTERVAL ? SECOND)",
+                (rs, rowNum) -> rs.getTimestamp(1), seconds);
         List<Map<String, Object>> stale = jdbcTemplate.queryForList(
                 "SELECT run_id, task_id, state FROM task_runs"
-                        + " WHERE (state = 'running'"
-                        + "        AND COALESCE(heartbeat_at, started_at, created_at)"
-                        + "            < DATE_SUB(NOW(), INTERVAL ? SECOND))"
-                        + "    OR (state = 'pending'"
-                        + "        AND created_at < DATE_SUB(NOW(), INTERVAL ? SECOND))",
-                seconds, seconds);
+                        + " WHERE state IN ('running','pending')"
+                        + "   AND COALESCE(heartbeat_at, started_at, created_at) < ?"
+                        + " ORDER BY created_at ASC"
+                        + " LIMIT " + MAX_SWEEP_BATCH,
+                cutoff);
         int swept = 0;
         for (Map<String, Object> row : stale) {
             String runId = String.valueOf(row.get("run_id"));
@@ -325,21 +347,30 @@ public class TaskRunService {
                 log.debug("子任务 run 仍在父任务调度中，跳过收口：task_id={} run_id={}", taskId, runId);
                 continue;
             }
-            int updated = jdbcTemplate.update(
-                    "UPDATE task_runs SET state = 'ended', ended_reason = ?,"
-                            + " ended_at = NOW(), updated_at = NOW()"
-                            + " WHERE run_id = ? AND state = ?",
-                    ENDED_REASON_RESTARTED, runId, fromState);
-            if (updated > 0) {
+            try {
+                int updated = jdbcTemplate.update(
+                        "UPDATE task_runs SET state = 'ended', ended_reason = ?,"
+                                + " ended_at = NOW(), updated_at = NOW()"
+                                + " WHERE run_id = ? AND state = ?"
+                                + "   AND COALESCE(heartbeat_at, started_at, created_at) < ?",
+                        ENDED_REASON_RESTARTED, runId, fromState, cutoff);
+                if (updated < 1) {
+                    log.debug("run 在扫描后已收到心跳或已收口，本轮跳过：task_id={} run_id={}",
+                            taskId, runId);
+                    continue;
+                }
+                // P5/V5：先归还并发槽再写事件——事件写失败也不留下槽位泄漏
+                taskDispatchLimiter.release(taskId);
                 writeEvent(taskId, runId, EVENT_RUN_ENDED,
                         "{\"ended_reason\":\"" + ENDED_REASON_RESTARTED
                                 + "\",\"from_state\":\"" + fromState + "\"}", "system");
-                // P5/V5：每条被收口的 run 都要归还并发槽（幂等）
-                taskDispatchLimiter.release(taskId);
                 log.warn("失联 run 已收口：task_id={} run_id={} from_state={} 阈值={}s",
                         taskId, runId, fromState, seconds);
                 convergeTaskAfterRunSwept(taskId, runId);
                 swept++;
+            } catch (RuntimeException ex) {
+                // 单条失败不影响本轮其它 run 的收口，也未回滚已成功收口的记录
+                log.warn("收口失联 run 失败，跳过：task_id={} run_id={}", taskId, runId, ex);
             }
         }
         return swept;
