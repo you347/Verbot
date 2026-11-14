@@ -7,6 +7,7 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,9 +43,12 @@ public class TaskWriteTxService {
 
     private static final Set<String> TERMINAL_STATUSES = Set.of("done", "cancelled", "error");
 
-    /** 撤销后允许被收敛的非终态（P5/R2）。 */
-    private static final Set<String> REVOKE_CONVERGE_STATUSES =
+    /** 非终态集合：停止等「收口」类迁移只允许从这些状态出发（P5/R7）。 */
+    private static final Set<String> ACTIVE_STATUSES =
             Set.of("created", "planning", "executing", "waiting_input", "retrying");
+
+    /** 撤销后允许被收敛的非终态（P5/R2）。 */
+    private static final Set<String> REVOKE_CONVERGE_STATUSES = ACTIVE_STATUSES;
 
     private static final String EVENT_REVOKED_CONVERGED = "revoked_converged";
 
@@ -54,12 +58,16 @@ public class TaskWriteTxService {
 
     private final TaskMandateService taskMandateService;
 
+    private final JdbcTemplate jdbcTemplate;
+
     public TaskWriteTxService(TaskMapper taskMapper,
                               TaskRunService taskRunService,
-                              TaskMandateService taskMandateService) {
+                              TaskMandateService taskMandateService,
+                              JdbcTemplate jdbcTemplate) {
         this.taskMapper = taskMapper;
         this.taskRunService = taskRunService;
         this.taskMandateService = taskMandateService;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     /** 派发准备结果：run 已建、任务已置 executing，可供事务外下发使用。 */
@@ -181,29 +189,78 @@ public class TaskWriteTxService {
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
     }
 
-    /** 停止收口：active run 立即 markEnded（归还并发槽）+ 任务置 cancelled，同一事务。 */
+    /**
+     * 停止收口：任务置 cancelled + active run 立即 markEnded（归还并发槽），同一事务。
+     *
+     * <p>P5/R7：状态迁移改为条件更新，只有任务仍未终态时才写库；返回 {@code false} 表示
+     * 任务已被并发推进到终态（例如刚回调 done），此时不写任何行、也不收口 run。</p>
+     *
+     * @return true = 已停止；false = 任务已终态，本次未写库
+     */
     @Transactional
-    public void cancelTask(long taskId, long userId, LocalDateTime now) {
+    public boolean cancelTask(long taskId, long userId, LocalDateTime now) {
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .in(Task::getStatus, ACTIVE_STATUSES)
+                .set(Task::getStatus, STATUS_CANCELLED)
+                .set(Task::getCompletedAt, now)
+                .set(Task::getUpdatedAt, now));
+        if (updated < 1) {
+            return false;
+        }
         TaskRun activeRun = taskRunService.findActiveRun(taskId);
         if (activeRun != null) {
             taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户停止任务");
         }
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .set(Task::getStatus, STATUS_CANCELLED)
-                .set(Task::getCompletedAt, now)
-                .set(Task::getUpdatedAt, now));
+        return true;
     }
 
-    /** 状态推进（confirm / replyInput 等单语句写入）。 */
+    /**
+     * 条件状态推进（P5/R7）：仅当当前状态在 {@code fromStatuses} 内时才写入目标状态。
+     *
+     * @return true = 已写入；false = 状态已被并发修改（本次不写库）
+     */
     @Transactional
-    public void updateStatus(long taskId, long userId, String status, LocalDateTime now) {
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+    public boolean advanceStatus(long taskId, long userId, String targetStatus, Set<String> fromStatuses) {
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .eq(Task::getUserId, userId)
-                .set(Task::getStatus, status)
-                .set(Task::getUpdatedAt, now));
+                .in(Task::getStatus, fromStatuses)
+                .set(Task::getStatus, targetStatus)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        return updated > 0;
+    }
+
+    /**
+     * 新建任务落库 + Mandate 签发，并把配额检查纳入同一事务（P5/R7）。
+     *
+     * <p>先用 {@code SELECT ... FOR UPDATE} 锁住 {@code agent_configs} 行：同一 Agent 的并发
+     * create 在此串行化，后到的事务必须等前一个提交后才做 COUNT，避免「COUNT 后并发 INSERT」
+     * 突破上限。锁的是主键行，范围最小，不影响其它 Agent。</p>
+     *
+     * <p>配额口径：只统计该 Agent 下的顶层任务（{@code parent_task_id IS NULL}），
+     * supervise 子任务不计入。这是既有产品口径，P5/R7 复核后保留并在本处显式标注豁免。</p>
+     *
+     * @param task            已完成参数组装、尚未落库的任务
+     * @param userId          归属用户（条件写入隔离）
+     * @param maxTasksPerAgent 单 Agent 活跃任务上限
+     * @return 签发的 Mandate；超限时抛 {@code PARAM_INVALID}（沿用既有错误码）
+     */
+    @Transactional
+    public TaskMandateService.Mandate insertWithQuota(Task task, long userId, int maxTasksPerAgent) {
+        jdbcTemplate.queryForList("SELECT id FROM agent_configs WHERE id = ? FOR UPDATE", task.getAgentId());
+        Long active = taskMapper.selectCount(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getUserId, userId)
+                .eq(Task::getAgentId, task.getAgentId())
+                .isNull(Task::getParentTaskId)
+                .notIn(Task::getStatus, TERMINAL_STATUSES));
+        if (active != null && active >= maxTasksPerAgent) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "该 Agent 活跃任务数已达上限（" + maxTasksPerAgent + " 条），请等待现有任务结束后重试");
+        }
+        taskMapper.insert(task);
+        return taskMandateService.issue(task);
     }
 
     /**
