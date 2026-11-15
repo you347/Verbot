@@ -11,6 +11,8 @@
 - notify 启动不补发（pending notify → ``dropped``）
 - notify_node 先入队再发送（task_done quiet=0 / tts quiet=1）
 - payload 禁止含 ``agent_config`` / 密钥字段
+- B4 多 worker 租约：未过期 running 不回退、过期回退、双 store 并发 claim 不重复、
+  旧库幂等迁移（租约为空的遗留 running 可回退）、接管后旧 owner 状态迁移无效
 
 依赖说明
 --------
@@ -132,17 +134,18 @@ def test_enqueue_restart_replays_exactly_once(tmp_path: Path) -> None:
     assert row["generation"] == 1
 
 
-def test_kill9_stale_running_row_is_replayed(tmp_path: Path) -> None:
-    """进程被 kill -9：claim 后停在 running，重启必须回退并送达一次。"""
+def test_kill9_stale_running_row_is_replayed_after_lease_expires(tmp_path: Path) -> None:
+    """进程被 kill -9：claim 后停在 running，租约到期后重启必须回退并送达一次。"""
     db = tmp_path / "effects.sqlite"
     calls: list[str] = []
 
     async def scenario() -> None:
-        q1 = EffectQueue(db)
+        q1 = EffectQueue(db, lease_ms=1)
         await q1.enqueue("callback", "rid-crash", {"method": "POST", "path": "/y", "body": None})
         claimed = await q1.claim_due(10)
         assert [item.key for item in claimed] == ["rid-crash"]  # 模拟 HTTP 前被杀
         await q1.close()
+        await asyncio.sleep(0.05)  # 模拟进程死亡后 1ms 租约到期（跨过时钟粒度）
 
         async def handler(payload: dict[str, Any]) -> None:
             calls.append(payload["path"])
@@ -207,7 +210,7 @@ def test_later_defers_without_incrementing_attempts(tmp_path: Path) -> None:
         assert claimed[0].generation == generation
         deferred = await q.defer(
             "callback", "later-key", generation, due_at=effects._now_ms() + 60_000,
-            reason="slot_full",
+            reason="slot_full", owner=claimed[0].owner,
         )
         calls: list[Any] = []
 
@@ -539,7 +542,7 @@ async def _make_dead(q: EffectQueue, kind: str, key: str) -> None:
     await q.enqueue(kind, key, {"method": "POST", "path": "/dead", "body": None})
     claimed = await q.claim_due(10)
     assert [item.key for item in claimed] == [key]
-    await q.fail(kind, key, claimed[0].generation, "boom")
+    await q.fail(kind, key, claimed[0].generation, "boom", owner=claimed[0].owner)
 
 
 def test_dead_is_auto_replayed_once_on_next_start(tmp_path: Path) -> None:
@@ -802,3 +805,243 @@ def test_health_exposes_effects_dead() -> None:
 
     assert body["code"] == 200
     assert isinstance(body["data"]["effects_dead"], int)
+
+
+# ---------------------------------------------------------------------------
+# 七、多 worker claim 租约（P5/B4）
+# ---------------------------------------------------------------------------
+
+
+def _exec_sql(db: Path, sql: str, params: tuple[Any, ...] = ()) -> None:
+    """在独立连接上执行一条写语句（测试内模拟时间流逝/旧库形态）。"""
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_unexpired_running_lease_is_not_recovered(tmp_path: Path) -> None:
+    """其他 worker 的租约未过期：本进程不得回退，也不得重放。"""
+    db = tmp_path / "effects.sqlite"
+    calls: list[dict[str, Any]] = []
+
+    async def scenario() -> tuple[int, str, dict[str, Any], bool]:
+        q1 = EffectQueue(db)  # 默认 5 分钟租约
+        await q1.enqueue(
+            "callback", "live-lease",
+            {"method": "POST", "path": "/live", "body": None},
+        )
+        claimed = await q1.claim_due(10)
+        assert [item.key for item in claimed] == ["live-lease"]
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload)
+
+        q2 = EffectQueue(db)
+        handled = await q2.drain({"callback": handler})
+        row = _row(db, "callback", "live-lease")
+        completed = await q1.complete(
+            "callback", "live-lease", claimed[0].generation, owner=claimed[0].owner
+        )
+        await q1.close()
+        await q2.close()
+        return handled, claimed[0].owner, row, completed
+
+    handled, owner, row, completed = run(scenario())
+
+    assert handled == 0
+    assert calls == []
+    assert row["state"] == "running"  # 未被 q2 回退
+    assert row["owner"] == owner
+    assert int(row["lease_expires_at"]) > effects._now_ms()  # 租约仍有效
+    assert completed is True  # 真正的租约持有者仍可收口
+
+
+def test_expired_running_lease_is_recovered(tmp_path: Path) -> None:
+    """租约已过期的 running 行：重启/下一轮 drain 必须回退并送达一次。"""
+    db = tmp_path / "effects.sqlite"
+    calls: list[str] = []
+
+    async def scenario() -> int:
+        q1 = EffectQueue(db)
+        await q1.enqueue(
+            "callback", "expired-lease",
+            {"method": "POST", "path": "/expired", "body": None},
+        )
+        claimed = await q1.claim_due(10)
+        assert [item.key for item in claimed] == ["expired-lease"]
+        await q1.close()
+        _exec_sql(
+            db,
+            "UPDATE effect SET lease_expires_at=? WHERE kind='callback' AND key='expired-lease'",
+            (effects._now_ms() - 1,),
+        )
+
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload["path"])
+
+        q2 = EffectQueue(db)
+        handled = await q2.drain({"callback": handler})
+        await q2.close()
+        return handled
+
+    handled = run(scenario())
+
+    assert handled == 1
+    assert calls == ["/expired"]
+    row = _row(db, "callback", "expired-lease")
+    assert row["state"] == "done"
+    assert row["owner"] is None
+    assert row["lease_expires_at"] is None
+
+
+def test_two_stores_claim_same_batch_without_duplicates(tmp_path: Path) -> None:
+    """两个 store 并发 claim 同一批行：并集等于全部行，且无重复领取。"""
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[list[str], list[str], list[dict[str, Any]]]:
+        q1 = EffectQueue(db)
+        q2 = EffectQueue(db)
+        for idx in range(6):
+            await q1.enqueue("callback", f"c{idx}", {"idx": idx})
+        first, second = await asyncio.gather(q1.claim_due(10), q2.claim_due(10))
+        rows = _rows(db)
+        await q1.close()
+        await q2.close()
+        return (
+            [item.key for item in first],
+            [item.key for item in second],
+            rows,
+        )
+
+    first, second, rows = run(scenario())
+
+    assert sorted(first + second) == [f"c{i}" for i in range(6)]
+    assert not (set(first) & set(second)), "同一行不得被两个 store 同时 claim"
+    assert all(row["state"] == "running" and row["owner"] for row in rows)
+
+
+def test_legacy_db_migration_is_idempotent_and_recovers_null_lease(
+    tmp_path: Path,
+) -> None:
+    """旧库（无 dead_replays/owner/lease）可重复迁移；租约为空的 running 可回退。"""
+    db = tmp_path / "legacy.sqlite"
+    now = effects._now_ms()
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE effect (
+              kind TEXT NOT NULL,
+              key TEXT NOT NULL,
+              payload TEXT NOT NULL,
+              state TEXT NOT NULL DEFAULT 'pending',
+              attempts INTEGER NOT NULL DEFAULT 0,
+              due_at INTEGER NOT NULL,
+              last_error TEXT,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL,
+              seq INTEGER NOT NULL,
+              generation INTEGER NOT NULL DEFAULT 1,
+              quiet INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (kind, key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_effect_due ON effect(state, due_at);
+            CREATE INDEX IF NOT EXISTS idx_effect_seq ON effect(kind, seq);
+            """
+        )
+        conn.execute(
+            "INSERT INTO effect (kind, key, payload, state, attempts, due_at, "
+            "last_error, created_at, updated_at, seq, generation, quiet) "
+            "VALUES ('callback', 'legacy-running', ?, 'running', 0, 0, NULL, ?, ?, 1, 1, 0)",
+            ('{"method": "POST", "path": "/legacy", "body": null}', now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    async def migrate_twice() -> None:
+        for _ in range(2):  # 幂等：重复打开不得因列已存在而失败
+            q = EffectQueue(db)
+            await q.ensure_ready()
+            await q.close()
+
+    run(migrate_twice())
+    conn = sqlite3.connect(str(db))
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(effect)")}
+    finally:
+        conn.close()
+    assert {"dead_replays", "owner", "lease_expires_at"} <= columns
+
+    calls: list[str] = []
+
+    async def replay() -> int:
+        async def handler(payload: dict[str, Any]) -> None:
+            calls.append(payload["path"])
+
+        q = EffectQueue(db)
+        handled = await q.drain({"callback": handler})
+        await q.close()
+        return handled
+
+    handled = run(replay())
+
+    assert handled == 1  # 迁移前遗留的 running（lease 为空）按崩溃遗留处理
+    assert calls == ["/legacy"]
+    assert _row(db, "callback", "legacy-running")["state"] == "done"
+
+
+def test_taken_over_row_rejects_stale_owner_transitions(tmp_path: Path) -> None:
+    """租约过期被接管后：旧 owner 的 complete/fail 必须无效，不能覆盖新持有者。"""
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[bool, bool, int, dict[str, Any]]:
+        q1 = EffectQueue(db)
+        await q1.enqueue(
+            "callback", "takeover",
+            {"method": "POST", "path": "/takeover", "body": None},
+        )
+        claimed1 = await q1.claim_due(10)
+        old_owner = claimed1[0].owner
+        _exec_sql(
+            db,
+            "UPDATE effect SET lease_expires_at=? WHERE kind='callback' AND key='takeover'",
+            (effects._now_ms() - 1,),
+        )
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def handler(payload: dict[str, Any]) -> None:
+            started.set()
+            await release.wait()
+
+        q2 = EffectQueue(db)
+        drain_task = asyncio.create_task(q2.drain({"callback": handler}))
+        await asyncio.wait_for(started.wait(), timeout=2)
+
+        old_completed = await q1.complete(
+            "callback", "takeover", claimed1[0].generation, owner=old_owner
+        )
+        old_failed = await q1.fail(
+            "callback", "takeover", claimed1[0].generation, "stale", owner=old_owner
+        )
+
+        release.set()
+        handled = await drain_task
+        row = _row(db, "callback", "takeover")
+        await q1.close()
+        await q2.close()
+        return old_completed, old_failed, handled, row
+
+    old_completed, old_failed, handled, row = run(scenario())
+
+    assert old_completed is False
+    assert old_failed is False
+    assert handled == 1
+    assert row["state"] == "done"
+    assert row["owner"] is None
+    assert row["lease_expires_at"] is None
