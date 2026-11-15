@@ -837,6 +837,7 @@ class TaskRunServiceTest {
 
     private static void cleanup(long taskId) {
         realJdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
+        realJdbc.update("DELETE FROM task_slots WHERE task_id = ?", taskId);
         realJdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
         realJdbc.update("DELETE FROM tasks WHERE id = ?", taskId);
     }
