@@ -23,10 +23,11 @@ FastAPI 应用工厂：装配中间件、路由、异常处理与生命周期钩
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Mapping
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -84,12 +85,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # P5/V4：初始化本地 Effect 队列并重放未完成 callback（notify 不补发；
     # resume 因缺幂等判定不在 V4 重放，见 effects.py docstring 第 4 条）。
     # P5/R6：启动期装配的 handler 表挂到 app.state，供 dead 重放接口立即 drain 复用。
+    # P5/B9：drain/dead 补偿放后台任务，长队列不阻塞 /health 就绪；各自兜底不冒泡。
     try:
-        app.state.effect_handlers = await _start_effect_queue()
+        handlers = await _start_effect_queue()
+        app.state.effect_handlers = handlers
+        app.state.effect_startup_task = asyncio.create_task(
+            _startup_effect_replay(handlers),
+            name="effect-startup-replay",
+        )
     except Exception:  # noqa: BLE001 - 队列不可用时退化为进程内重试，不阻断服务启动
         logger.warning("Effect 队列初始化失败（回调退化为进程内重试）", exc_info=True)
     yield
-    await _shutdown_resources()
+    await _shutdown_resources(app)
 
 
 #: 每个进程只做一次 dead 自动补偿（lifespan 可能被多次触发，如多次 TestClient）
@@ -97,16 +104,12 @@ _dead_replay_attempted = False
 
 
 async def _start_effect_queue() -> dict[str, Any]:
-    """初始化 Effect 队列、注入回调客户端并执行一次启动重放（P5/V4）。
+    """初始化 Effect 队列、注入回调客户端并装配 handler 表（P5/V4、P5/R6）。
 
-    ``replay_notify=False``：WS 离线不补发（M-4）；pending 的 notify 直接 ``dropped``。
-    V4 只重放 ``callback``（``resume`` 无幂等判定，推迟到 V7）。
-
-    D1：首轮 drain 后自动把 ``dead`` 行改回 ``pending`` 再 drain 一轮；每个进程
-    只自动补偿一次（``force=False``，排除 notify），异常只记日志、不影响启动。
-
-    P5/R6：返回启动期装配的 handler 表（挂到 ``app.state.effect_handlers``），
-    人工重放接口直接复用，不在路由内重复构造。
+    P5/B9：本函数只做快速装配，**不执行 drain**；重放交给 lifespan 调度的
+    ``_startup_effect_replay`` 后台任务，避免长队列把服务就绪拖住。
+    返回启动期装配的 handler 表（挂到 ``app.state.effect_handlers``），人工重放接口
+    直接复用，不在路由内重复构造。
     """
     from app.core.effects import get_effect_queue
     from app.core.orchestrator import build_effect_handlers
@@ -115,31 +118,75 @@ async def _start_effect_queue() -> dict[str, Any]:
     queue = get_effect_queue()
     await queue.ensure_ready()
     get_java_callback_client().attach_effect_queue(queue)
-    handlers = build_effect_handlers()
-    replayed = await queue.drain(handlers, replay_notify=False)
-    if replayed:
-        logger.info("Effect 队列启动重放完成：处理 %d 条", replayed)
+    return build_effect_handlers()
 
+
+async def _startup_effect_replay(handlers: Mapping[str, Any]) -> None:
+    """后台启动重放（P5/V4、P5/R6、P5/B9）。
+
+    - 首轮 drain 与 dead 补偿**各自** try/except：任一失败只 warning，不中断另一项；
+    - dead 自动补偿每进程最多一次（``_dead_replay_attempted``），失败也不重试；
+    - 协程不向上抛异常（取消除外），后台任务不会变成未处理异常。
+
+    ``replay_notify=False``：WS 离线不补发（M-4）；V4 只重放 ``callback``
+    （``resume`` 无幂等判定，推迟到 V7）。
+    """
     global _dead_replay_attempted
-    if _dead_replay_attempted:
-        return handlers
-    _dead_replay_attempted = True
     try:
-        retried = await queue.retry_dead()
-    except Exception:  # noqa: BLE001 - 自动补偿失败不影响启动
-        logger.warning("Effect 队列 dead 自动补偿失败", exc_info=True)
-        return handlers
-    if not retried:
-        return handlers
-    logger.info("Effect 队列 dead 自动补偿：%s 条", retried)
-    compensated = await queue.drain(handlers, replay_notify=False)
-    if compensated:
-        logger.info("Effect 队列补偿重放完成：处理 %d 条", compensated)
-    return handlers
+        from app.core.effects import get_effect_queue
+
+        queue = get_effect_queue()
+        try:
+            replayed = await queue.drain(handlers, replay_notify=False)
+            if replayed:
+                logger.info("Effect 队列启动重放完成：处理 %d 条", replayed)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 首轮重放失败不阻断 dead 补偿
+            logger.warning("Effect 队列启动重放失败（继续 dead 补偿）", exc_info=True)
+
+        if _dead_replay_attempted:
+            return
+        _dead_replay_attempted = True
+        try:
+            retried = await queue.retry_dead()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 自动补偿失败不影响启动
+            logger.warning("Effect 队列 dead 自动补偿失败", exc_info=True)
+            return
+        if not retried:
+            return
+        logger.info("Effect 队列 dead 自动补偿：%s 条", retried)
+        try:
+            compensated = await queue.drain(handlers, replay_notify=False)
+            if compensated:
+                logger.info("Effect 队列补偿重放完成：处理 %d 条", compensated)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 补偿重放失败不影响启动
+            logger.warning("Effect 队列补偿重放失败", exc_info=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - 后台任务兜底：异常只记日志，不外抛
+        logger.warning("Effect 启动重放任务异常（已忽略，不影响服务）", exc_info=True)
 
 
-async def _shutdown_resources() -> None:
-    """释放 WebSocket 连接、Redis、回调客户端与数据库引擎。"""
+async def _shutdown_resources(app: FastAPI | None = None) -> None:
+    """释放后台启动重放任务、WebSocket 连接、Redis、回调客户端与数据库引擎。"""
+    # P5/B9：先取消/等待后台启动重放，避免关闭队列时仍有任务写入或任务泄漏
+    task = getattr(app.state, "effect_startup_task", None) if app is not None else None
+    if task is not None:
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001 - 关闭阶段不抛出
+            logger.warning("启动 Effect 重放任务异常退出", exc_info=True)
+        app.state.effect_startup_task = None
+
     # 延迟导入：避免启动期加载未使用的可选依赖
     from app.core import memory, state
     from app.routers.ws import get_connection_manager
