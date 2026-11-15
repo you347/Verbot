@@ -892,7 +892,7 @@ CREATE TABLE task_events (
   id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   task_id     BIGINT UNSIGNED NOT NULL,
   run_id      CHAR(36)        DEFAULT NULL,
-  event_type  VARCHAR(32)     NOT NULL COMMENT 'created/dispatched/run_started/reported/run_ended/mandate_revoked/resumed',
+  event_type  VARCHAR(32)     NOT NULL COMMENT 'created/dispatched/run_started/reported/run_ended/mandate_revoked/resumed/slot_reclaimed',
   payload     JSON            DEFAULT NULL,
   actor       VARCHAR(32)     NOT NULL COMMENT 'user/system/python/agent',
   created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -922,8 +922,33 @@ ALTER TABLE tasks
   ADD COLUMN current_run_id CHAR(36) DEFAULT NULL COMMENT '当前运行ID' AFTER mandate_id,
   ADD UNIQUE KEY uk_tasks_idempotency (user_id, agent_id, idempotency_key);
 
--- P5 增量合计：新增 4 张表（task_mandates / task_runs / task_events / callback_dedup）、
---   tasks +4 列 +1 个唯一索引；新增后 schema.sql 共 29 张表
+-- P5.6 task_slots / task_slot_scopes — 多实例并发槽（P5/B10，DB 行级许可）
+--   task_slots 以 task_id 为主键承载「任务 -> 实例」租约；task_slot_scopes 的 global 行
+--   作为跨实例串行化锚点，保证 INSERT + COUNT 校验在上限内原子完成（避免 RR 写偏斜超卖）。
+DROP TABLE IF EXISTS task_slots;
+CREATE TABLE task_slots (
+  task_id      BIGINT UNSIGNED NOT NULL COMMENT '任务ID（一个任务最多持 1 槽）',
+  user_id      BIGINT UNSIGNED NOT NULL COMMENT '占槽用户ID（单用户上限统计口径）',
+  instance_id  VARCHAR(64)     NOT NULL COMMENT '持有槽的 Java 实例标识',
+  acquired_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '占槽时间',
+  heartbeat_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '实例心跳；超过 TTL 且无 active run 视为孤儿',
+  PRIMARY KEY (task_id),
+  KEY idx_task_slots_user (user_id),
+  KEY idx_task_slots_instance (instance_id),
+  KEY idx_task_slots_heartbeat (heartbeat_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务并发槽（多实例 DB 行级许可）';
+
+DROP TABLE IF EXISTS task_slot_scopes;
+CREATE TABLE task_slot_scopes (
+  scope_key  VARCHAR(32) NOT NULL COMMENT '串行化作用域：当前仅 global',
+  created_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (scope_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='并发槽计数串行化锚点';
+
+INSERT INTO task_slot_scopes (scope_key) VALUES ('global');
+
+-- P5 增量合计：新增 6 张表（task_mandates / task_runs / task_events / callback_dedup /
+--   task_slots / task_slot_scopes）、tasks +4 列 +1 个唯一索引；新增后 schema.sql 共 31 张表
 --   （第十二节表清单为 P4.5 时点快照，本次不回改）。
 
 
