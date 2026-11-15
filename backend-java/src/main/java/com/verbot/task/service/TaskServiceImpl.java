@@ -833,15 +833,23 @@ public class TaskServiceImpl implements TaskService {
         return STATUS_CREATED.equals(status) || TERMINAL_STATUSES.contains(status);
     }
 
-    /** 软删除：仅置标记，保留任务/步骤/对话数据以便追溯。 */
-    @Transactional
+    /**
+     * 软删除：仅置标记，保留任务/步骤/对话数据以便追溯（P5/R9）。
+     *
+     * <p>删除不等于「什么都不做」：未终态任务若还有 active run，必须一并收口并归还并发槽，
+     * 否则 Python 继续执行、run 心跳永不失效，槽位被永久占用（Backlog B2）。
+     * Python 停止是 best-effort，与 {@code stop} 一致：404 视为已无运行上下文。</p>
+     */
     void deleteTask(long userId, long taskId) {
-        findOwnedTask(userId, taskId);
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, taskId)
-                .eq(Task::getUserId, userId)
-                .set(Task::getIsDeleted, 1)
-                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        Task task = findOwnedTask(userId, taskId);
+        if (STOPPABLE_STATUSES.contains(task.getStatus())) {
+            try {
+                pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+            } catch (RuntimeException ex) {
+                log.warn("删除任务时 Python 侧未找到运行上下文（task_id={}），按已停止处理", taskId, ex);
+            }
+        }
+        taskWriteTxService.deleteTask(taskId, userId);
         log.info("任务已软删除：task_id={} user_id={}", taskId, userId);
     }
 
