@@ -1,0 +1,7 @@
+﻿=== B1 V3 父任务已持槽再转编排（真实 MySQL 3307，realDb）===
+命令：D:\apache-maven-3.9.16\bin\mvn.cmd -o test -Dtest=TaskSuperviseSlotTest
+时间：2026-11-15 15:27:03
+[INFO] Building verbot-backend 0.0.1-SNAPSHOT
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.036 s -- in com.verbot.task.service.TaskSuperviseSlotTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS

@@ -99,14 +99,14 @@ class TaskQuotaConcurrencyTest {
             TaskMapper taskMapper = sessionTemplate.getMapper(TaskMapper.class);
             TaskRunMapper runMapper = sessionTemplate.getMapper(TaskRunMapper.class);
 
-            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate,
-                    new TaskDispatchLimiter(jdbcTemplate, 12, 3));
+            TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 12, 3);
+            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
             TaskMandateService mandates = mock(TaskMandateService.class);
             when(mandates.issue(any())).thenReturn(
                     new TaskMandateService.Mandate(1L, Map.of(), "pv", null));
 
             jdbc = jdbcTemplate;
-            writeTx = new TaskWriteTxService(taskMapper, runService, mandates, jdbcTemplate);
+            writeTx = new TaskWriteTxService(taskMapper, runService, mandates, dispatchLimiter, jdbcTemplate);
             txTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
 
             Map<String, Object> template = jdbcTemplate.queryForMap(
