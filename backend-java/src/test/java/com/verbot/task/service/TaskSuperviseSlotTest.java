@@ -283,8 +283,10 @@ class TaskSuperviseSlotTest {
             for (Long childId : prep.childTaskIds()) {
                 assertFalse(rebuilt.isHeld(childId), "重建不得把子 run 计入持槽");
             }
-            int globalFree = Math.max(0, maxConcurrent - activeTopLevelRuns());
-            int userFree = Math.max(0, maxConcurrent - activeTopLevelRunsOfUser(owner.userId()));
+            int globalFree = Math.max(0, maxConcurrent
+                    - count("SELECT COUNT(*) FROM task_slots"));
+            int userFree = Math.max(0, maxConcurrent
+                    - count("SELECT COUNT(*) FROM task_slots WHERE user_id = ?", owner.userId()));
             int expectedFree = Math.min(globalFree, userFree);
             for (int i = 0; i < expectedFree; i++) {
                 long probeId = parentId + 1000 + i;
@@ -413,12 +415,6 @@ class TaskSuperviseSlotTest {
                 + " WHERE r.state IN ('pending','running') AND t.parent_task_id IS NULL");
     }
 
-    private static int activeTopLevelRunsOfUser(long userId) {
-        return count("SELECT COUNT(*) FROM task_runs r JOIN tasks t ON t.id = r.task_id"
-                + " WHERE r.state IN ('pending','running') AND t.parent_task_id IS NULL"
-                + "   AND t.user_id = ?", userId);
-    }
-
     private static int count(String sql, Object... args) {
         Integer value = jdbc.queryForObject(sql, Integer.class, args);
         return value == null ? 0 : value;
@@ -435,6 +431,7 @@ class TaskSuperviseSlotTest {
 
     private static void cleanupTask(long taskId) {
         jdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_slots WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM task_mandates WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM tasks WHERE id = ?", taskId);

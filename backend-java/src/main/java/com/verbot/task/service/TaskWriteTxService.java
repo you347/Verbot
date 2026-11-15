@@ -157,9 +157,10 @@ public class TaskWriteTxService {
      * <p>{@code children} 由调用方在事务外完成校验与组装；插入后 id 会回填到同一批对象上，
      * 同时按入参顺序返回 id 与 run_id 供装配 descriptor。</p>
      *
-     * <p><b>槽位</b>（P5/B1）：supervisor 与单 Agent 一样受并发上限约束，由父任务占 1 槽，
-     * 子 run 不占槽（与配额只统计顶层任务的口径一致）。占不到槽时在写任何行之前直接失败；
-     * 事务回滚不会撤销内存许可，因此本次新占的槽要显式归还（父任务原本已持槽则保留）。</p>
+     * <p><b>槽位</b>（P5/B1；P5/B10 改为 DB 行级许可）：supervisor 与单 Agent 一样受并发上限约束，
+     * 由父任务占 1 槽，子 run 不占槽（与配额只统计顶层任务的口径一致）。占不到槽时在写任何行
+     * 之前直接失败；槽写入在 {@link TaskDispatchLimiter} 的独立事务中提交，调用方事务回滚
+     * 不会撤销许可，因此本次新占的槽要显式归还（父任务原本已持槽则保留）。</p>
      */
     @Transactional
     public SupervisePreparation prepareSupervise(Task parent, long userId, List<Task> children) {

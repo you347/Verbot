@@ -1,0 +1,57 @@
+=== P5/B10 双 Java 实例并发槽实测（8082/8083，各自 VERBOT_TASK_MAX_CONCURRENT_RUNS=1 / PER_USER=1，均指向桩 8001）===
+采集时间：2026-11-15 15:44–15:46（Asia/Shanghai）
+环境：MySQL 容器 verbot-mysql（localhost:3307）、Redis 6380、Java 8082/8083（VERBOT_TASK_INSTANCE_ID=8082/8083）、Python 桩 8001（任意 POST 回 {"code":0,...} 且不回调）
+登录：POST /api/v1/auth/login，method=password，username=demo（密码不落证据）；Authorization: Bearer <token>
+编排请求体：{"subtasks":[{"agent_id":1,"description":"B10 e2e child"}]}
+任务：E=10694757735（在 8082 编排占槽）、F=10694757736（8083，被拒）、G=10694757737（8082，被拒）
+
+### 1) 8082 上编排 E：占住唯一全局槽
+[E-supervise-on-8082] HTTP 200
+{"code":200,"message":"成功","data":{"parent_task_id":10694757735,"subtasks":[{"task_id":10694757738,"agent_id":1,"description":"B10 e2e child"}],"status":"executing"}}
+
+### 2) 8083 上编排 F：此前会因进程内信号量各占 1 槽而 200；现被全局上限拒绝
+[F-supervise-on-8083] HTTP 400
+{"code":40001,"message":"并发执行已满，请稍后重试"}
+
+### 3) 8082 上编排 G：同样 400
+[G-supervise-on-8082] HTTP 400
+{"code":40001,"message":"并发执行已满，请稍后重试"}
+
+### 4) DB：只有 E 一行槽，instance=8082；F/G 无 run、状态 created
+查询：SELECT task_id, user_id, instance_id, heartbeat_at FROM task_slots;
+查询：SELECT task_id, state, COUNT(*) FROM task_runs WHERE task_id IN (E,F,G) GROUP BY task_id,state;
+查询：SELECT id, status FROM tasks WHERE id IN (E,F,G);
+10694757735	1	8082	2026-11-15 15:45:11
+10694757735	pending	1
+10694757735	executing
+10694757736	created
+10694757737	created
+
+### 5) 在 8083 上 stop 持有 8082 槽的任务 E：跨实例释放成功
+[E-stop-on-8083] HTTP 200
+{"code":200,"message":"成功","data":{"task_id":10694757735,"status":"cancelled","completed_at":"2026-11-15T15:45:16.4685462","message":"已下发停止指令"}}
+
+### 6) DB：E 的槽已删除（SELECT task_id, instance_id FROM task_slots 返回空），E run ended/cancelled
+10694757735	ended	cancelled
+
+### 7) stop 后立即在 8083 上编排 G：成功占槽，instance=8083
+[G-supervise-on-8083-after-E-stopped] HTTP 200
+{"code":200,"message":"成功","data":{"parent_task_id":10694757737,"subtasks":[{"task_id":10694757739,"agent_id":1,"description":"B10 e2e child"}],"status":"executing"}}
+
+### 8) DB：G 的槽 owner=8083
+10694757737	8083
+
+### 9) 心跳：约 16 秒后 8083 的定时任务刷新了自己持有的槽
+查询：SELECT task_id, instance_id, acquired_at, heartbeat_at, TIMESTAMPDIFF(SECOND, acquired_at, heartbeat_at) AS refreshed_after_s FROM task_slots;
+10694757737	8083	2026-11-15 15:45:16	2026-11-15 15:45:34	18
+
+### 10) 停止 G：槽清零
+[G-stop-on-8083] HTTP 200
+{"code":200,"message":"成功","data":{"task_id":10694757737,"status":"cancelled","completed_at":"2026-11-15T15:45:38.6746689","message":"已下发停止指令"}}
+SELECT COUNT(*) AS slots_after_stop FROM task_slots; -> 0
+
+### 11) 清理（仅删除本实验创建的任务/子任务/run/事件/槽/授权）
+DELETE ... WHERE task_id IN (10694757735,10694757736,10694757737,10694757738,10694757739);
+leftover_tasks=0, slots=0
+
+说明：本实验用 Python 桩 8001 代替真实 Python 服务（supervise 下发返回 200 但不回调，父 run 保持 pending，从而稳定占槽）；未覆盖真实 Python 执行链路。登录响应与 Authorization 头未落证据。
