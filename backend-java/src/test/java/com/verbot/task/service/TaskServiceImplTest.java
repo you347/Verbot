@@ -853,6 +853,67 @@ class TaskServiceImplTest {
     }
 
     @Test
+    @DisplayName("删除（B2）：未终态任务收口 active run 并归还槽位，同时 best-effort 停止 Python")
+    void deleteTask_closesActiveRunAndStopsPython() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        TaskRun active = new TaskRun();
+        active.setRunId("44444444-4444-4444-4444-444444444444");
+        active.setTaskId(50L);
+        active.setState("running");
+        when(taskRunService.findActiveRun(50L)).thenReturn(active);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        service.deleteTask(1L, 50L);
+
+        verify(pythonInternalClient).stopTask(eq(50L), any());
+        verify(taskRunService).markEnded("44444444-4444-4444-4444-444444444444",
+                "cancelled", null, "任务已删除，执行中止");
+    }
+
+    @Test
+    @DisplayName("删除（B2）：终态任务不调 Python、不收口 run")
+    void deleteTask_terminalTaskSkipsStopAndRun() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        service.deleteTask(1L, 50L);
+
+        verify(pythonInternalClient, never()).stopTask(anyLong(), any());
+        verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("删除（B2）：Python 停止失败不影响软删除与 run 收口")
+    void deleteTask_pythonStopFailureStillDeletes() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        doThrow(new RuntimeException("404")).when(pythonInternalClient).stopTask(eq(50L), any());
+        TaskRun active = new TaskRun();
+        active.setRunId("55555555-5555-5555-5555-555555555555");
+        active.setTaskId(50L);
+        when(taskRunService.findActiveRun(50L)).thenReturn(active);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        service.deleteTask(1L, 50L);
+
+        // 软删除 + 状态收敛各一次
+        verify(taskMapper, times(2)).update(isNull(), any());
+        verify(taskRunService).markEnded("55555555-5555-5555-5555-555555555555",
+                "cancelled", null, "任务已删除，执行中止");
+    }
+
+    @Test
+    @DisplayName("删除（B2）：并发下删除已生效（条件更新 0 行）→ 不重复收口")
+    void deleteTask_concurrentlyDeletedSkipsConvergence() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        when(taskMapper.update(isNull(), any())).thenReturn(0);
+
+        service.deleteTask(1L, 50L);
+
+        verify(taskRunService, never()).findActiveRun(anyLong());
+        verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
+    }
+
+    @Test
     @DisplayName("输入回复（D56 续跑原任务）：不申请额外并发槽")
     void replyInput_doesNotAcquireSlot() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "waiting_input"));

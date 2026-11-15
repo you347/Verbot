@@ -199,6 +199,17 @@ public class TaskWriteTxService {
      */
     @Transactional
     public boolean cancelTask(long taskId, long userId, LocalDateTime now) {
+        return cancelTask(taskId, userId, now, "用户停止任务");
+    }
+
+    /**
+     * 停止收口（可定制 run 收口原因，P5/R9 删除复用）。
+     *
+     * @param runEndReason run 收口明细（{@code ended_reason} 仍固定为 {@code cancelled}），
+     *                     用于区分「用户停止」与「任务删除」等渠道
+     */
+    @Transactional
+    public boolean cancelTask(long taskId, long userId, LocalDateTime now, String runEndReason) {
         int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .eq(Task::getUserId, userId)
@@ -211,8 +222,33 @@ public class TaskWriteTxService {
         }
         TaskRun activeRun = taskRunService.findActiveRun(taskId);
         if (activeRun != null) {
-            taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户停止任务");
+            taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, runEndReason);
         }
+        return true;
+    }
+
+    /**
+     * 软删除 + 运行态收口（P5/R9，Backlog B2）：置 {@code is_deleted=1}；任务仍未终态时
+     * 一并置 {@code cancelled} 并收口 active run（归还并发槽），同一事务。
+     *
+     * <p>原实现只写 {@code is_deleted}，删除正在执行的任务会留下 active run：Python 心跳
+     * 持续续命，失联扫描永远收不到它，并发槽被永久占用。收口复用 {@link #cancelTask} 的
+     * 条件写与 run 收口语义（同一事务内调用，不再单独开代理）。</p>
+     *
+     * @return true = 本次删除生效；false = 任务已被删除（幂等，不重复收口）
+     */
+    @Transactional
+    public boolean deleteTask(long taskId, long userId) {
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0)
+                .set(Task::getIsDeleted, 1)
+                .set(Task::getUpdatedAt, LocalDateTime.now()));
+        if (updated < 1) {
+            return false;
+        }
+        cancelTask(taskId, userId, LocalDateTime.now(), "任务已删除，执行中止");
         return true;
     }
 
