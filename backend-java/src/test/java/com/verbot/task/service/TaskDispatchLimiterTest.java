@@ -1,126 +1,49 @@
 package com.verbot.task.service;
 
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
-import java.time.Duration;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.mockito.Mockito.mock;
 
 /**
- * P5/V5 {@link TaskDispatchLimiter} 测试。
+ * P5/V5 + P5/B10 {@link TaskDispatchLimiter} 测试（真实 MySQL dev 库 3307，不 mock DB）。
  *
- * <p>两层：</p>
+ * <p>覆盖 B10 验收：</p>
  * <ul>
- *   <li>纯信号量语义（Mockito 提供 JdbcTemplate 占位）：全局/单用户上限、release 补位与幂等、
- *       非阻塞；</li>
- *   <li>真实 MySQL（dev 库 3307）：{@link TaskDispatchLimiter#rebuildFromActiveRuns()}
- *       从 {@code task_runs JOIN tasks} 的 active run 计数恢复许可。用临时 task_id，
- *       finally 清理；连不上库时 JUnit Assumption 跳过并如实写「未实测」。</li>
+ *   <li>同一 taskId 幂等占槽（同实例/跨实例），只 1 行；</li>
+ *   <li>超全局/单用户上限被拒，事务回滚无残留行；release 重复调用不放大许可；</li>
+ *   <li>两个 limiter 实例（不同 instance_id）并发占槽不超卖；</li>
+ *   <li>跨实例 stop（B 释放 A 持有的任务）后槽可再申请，A 的 isHeld 立即变 false；</li>
+ *   <li>heartbeat 刷新阻止回收；TTL 过期且无 active run 才回收并写 {@code slot_reclaimed}；</li>
+ *   <li>启动回填幂等且只统计顶层 active run（子 run 不计入）。</li>
  * </ul>
+ *
+ * <p>连不上 MySQL 或未应用 B10 迁移时以 JUnit Assumption 跳过，报告如实写「未实测」。</p>
  */
-@ExtendWith(MockitoExtension.class)
 class TaskDispatchLimiterTest {
 
-    @Mock
-    private JdbcTemplate jdbcTemplate;
-
-    private TaskDispatchLimiter limiter;
-
-    @BeforeEach
-    void setUp() {
-        limiter = new TaskDispatchLimiter(jdbcTemplate, 12, 3);
-    }
-
-    @Test
-    @DisplayName("10 个任务 / 单用户 3 槽：只有 3 个 acquire 成功，其余 false")
-    void perUserLimit_allowsOnlyThree() {
-        int success = 0;
-        for (long taskId = 1; taskId <= 10; taskId++) {
-            if (limiter.tryAcquire(taskId, 100L)) {
-                success++;
-            }
-        }
-        assertEquals(3, success, "单用户并发上限必须是 3");
-    }
-
-    @Test
-    @DisplayName("不同用户可并行，直到全局上限；per-user 失败必须归还全局许可")
-    void globalLimitAcrossUsers() {
-        TaskDispatchLimiter four = new TaskDispatchLimiter(jdbcTemplate, 4, 3);
-        assertTrue(four.tryAcquire(1L, 100L));
-        assertTrue(four.tryAcquire(2L, 100L));
-        assertTrue(four.tryAcquire(3L, 100L));
-        assertFalse(four.tryAcquire(4L, 100L), "单用户已满");
-        assertTrue(four.tryAcquire(5L, 200L));
-        assertFalse(four.tryAcquire(6L, 201L), "全局 4 个已被占满");
-        // 归还一个后，其它用户可补位
-        four.release(1L);
-        assertTrue(four.tryAcquire(6L, 201L));
-    }
-
-    @Test
-    @DisplayName("release 后补位；重复 release 幂等，不会多放出许可")
-    void releaseFreesSlotAndIsIdempotent() {
-        assertTrue(limiter.tryAcquire(1L, 100L));
-        assertTrue(limiter.tryAcquire(2L, 100L));
-        assertTrue(limiter.tryAcquire(3L, 100L));
-        assertFalse(limiter.tryAcquire(4L, 100L));
-
-        limiter.release(1L);
-        assertTrue(limiter.tryAcquire(4L, 100L));
-
-        // 重复释放同一个 task：unknown taskId no-op，不得再多放出 1 个许可
-        limiter.release(1L);
-        limiter.release(999L);
-        assertFalse(limiter.tryAcquire(5L, 100L));
-    }
-
-    @Test
-    @DisplayName("同一 taskId 重复 tryAcquire 视为已持有、不重复占用许可")
-    void repeatedAcquireSameTaskDoesNotDoubleCount() {
-        assertTrue(limiter.tryAcquire(1L, 100L));
-        assertTrue(limiter.tryAcquire(1L, 100L));
-        assertTrue(limiter.tryAcquire(2L, 100L));
-        assertTrue(limiter.tryAcquire(3L, 100L));
-        assertFalse(limiter.tryAcquire(4L, 100L), "重复申请不得提前耗尽许可");
-    }
-
-    @Test
-    @DisplayName("满槽时 tryAcquire 立即返回 false（不阻塞线程）")
-    void tryAcquireNeverBlocks() {
-        TaskDispatchLimiter one = new TaskDispatchLimiter(jdbcTemplate, 1, 1);
-        assertTrue(one.tryAcquire(1L, 1L));
-        AtomicInteger rejected = new AtomicInteger();
-        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
-            for (int i = 0; i < 100; i++) {
-                if (!one.tryAcquire(1000L + i, 1L)) {
-                    rejected.incrementAndGet();
-                }
-            }
-        });
-        assertEquals(100, rejected.get());
-    }
-
-    // ---------------------- 真实 MySQL：重启重建 ----------------------
-
-    private static JdbcTemplate realJdbc;
+    private static JdbcTemplate jdbc;
     private static volatile boolean dbAvailable;
     private static String dbUnavailableReason = "";
 
@@ -136,9 +59,21 @@ class TaskDispatchLimiterTest {
         try {
             DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
             dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-            jdbc.queryForObject("SELECT 1", Integer.class);
-            realJdbc = jdbc;
+            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+            Integer tables = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.tables"
+                            + " WHERE table_schema = DATABASE()"
+                            + "   AND table_name IN ('task_slots','task_slot_scopes')",
+                    Integer.class);
+            if (tables == null || tables < 2) {
+                dbUnavailableReason = "缺少 task_slots/task_slot_scopes，请先应用 2026-11-15_task_slots.sql";
+                dbAvailable = false;
+                return;
+            }
+            jdbcTemplate.update(
+                    "INSERT IGNORE INTO task_slot_scopes (scope_key) VALUES ('global')");
+            jdbc = jdbcTemplate;
             dbAvailable = true;
         } catch (Exception e) {
             dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();
@@ -146,72 +81,347 @@ class TaskDispatchLimiterTest {
         }
     }
 
+    // ---------------------- 幂等占槽 ----------------------
+
     @Test
-    @DisplayName("真实 MySQL：rebuildFromActiveRuns 按 task_runs JOIN tasks 的 active 计数恢复许可")
-    void realDb_rebuildFromActiveRuns() {
-        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-
-        // 复用 dev 库已有的 user/agent 以满足 tasks 的外键；没有则跳过
-        List<Map<String, Object>> agents = realJdbc.queryForList(
-                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
-        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过重建测");
-        long agentId = ((Number) agents.get(0).get("id")).longValue();
-        long userId = ((Number) agents.get(0).get("user_id")).longValue();
-
-        int otherActive = countActiveRuns();
-        assumeTrue(otherActive <= 8, "dev 库其它 active run 过多（" + otherActive + "），跳过以保证全局许可断言稳定");
-        Integer userActive = realJdbc.queryForObject(
-                "SELECT COUNT(*) FROM task_runs r JOIN tasks t ON t.id = r.task_id"
-                        + " WHERE r.state IN ('pending','running') AND t.user_id = ?",
-                Integer.class, userId);
-        assumeTrue(userActive == null || userActive == 0,
-                "该用户已有 active run（" + userActive + "），跳过以保证单用户许可断言稳定");
-
-        long taskA = uniqueTaskId();
-        long taskB = uniqueTaskId();
-        long taskC = uniqueTaskId();
-        long taskD = uniqueTaskId();
-        List<Long> taskIds = List.of(taskA, taskB, taskC, taskD);
+    @DisplayName("真实 MySQL：同一 taskId 跨实例重复占槽幂等，只 1 行且保留首个实例")
+    void realDb_sameTaskId_idempotentAcrossInstances() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long taskId = uniqueTaskId();
+        TaskDispatchLimiter a = limiter(1000, 100, "b10-idem-a");
+        TaskDispatchLimiter b = limiter(1000, 100, "b10-idem-b");
         try {
-            for (long taskId : taskIds) {
-                realJdbc.update(
-                        "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
-                                + " input_type, command_mode, workspace_path, status)"
-                                + " VALUES (?, ?, ?, ?, 'p5-v5-limiter-test', 'x', 'text', 'goal', '/tmp', 'created')",
-                        taskId, "p5-v5-" + taskId, userId, agentId);
-            }
-            // 两个 active（pending + running）、一个已结束
-            realJdbc.update("INSERT INTO task_runs (run_id, task_id, attempt_no, state, created_at, updated_at)"
-                    + " VALUES (UUID(), ?, 1, 'pending', NOW(), NOW())", taskA);
-            realJdbc.update("INSERT INTO task_runs (run_id, task_id, attempt_no, state, started_at,"
-                    + " created_at, updated_at) VALUES (UUID(), ?, 1, 'running', NOW(), NOW(), NOW())", taskB);
-            realJdbc.update("INSERT INTO task_runs (run_id, task_id, attempt_no, state, ended_at,"
-                    + " created_at, updated_at) VALUES (UUID(), ?, 1, 'ended', NOW(), NOW(), NOW())", taskC);
+            assertTrue(a.tryAcquire(taskId, userId));
+            assertTrue(b.tryAcquire(taskId, userId));
+            assertTrue(a.tryAcquire(taskId, userId));
 
-            TaskDispatchLimiter rebuilt = new TaskDispatchLimiter(realJdbc, 12, 3);
-            rebuilt.rebuildFromActiveRuns();
-
-            // 重建后该用户只剩 1 个许可（3 - 2 个 active）
-            assertTrue(rebuilt.tryAcquire(900_001L, userId), "重建后应剩 1 个许可");
-            assertFalse(rebuilt.tryAcquire(900_002L, userId), "第 2 个申请必须失败");
-
-            // active run 的 taskId 已记入已持有表：release 能真正补位
-            rebuilt.release(taskA);
-            assertTrue(rebuilt.tryAcquire(900_003L, userId), "收口 active run 后应补位");
-            // release 幂等：再释放同一 task 不多放许可
-            rebuilt.release(taskA);
-            assertFalse(rebuilt.tryAcquire(900_004L, userId));
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId));
+            assertEquals("b10-idem-a", string(
+                    "SELECT instance_id FROM task_slots WHERE task_id = ?", taskId));
+            assertTrue(b.isHeld(taskId), "跨实例 isHeld 必须查 DB 看到别的实例的槽");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_events WHERE task_id = ?", taskId));
         } finally {
+            a.release(taskId);
+            cleanup(List.of(taskId));
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：单用户上限 1，第二次被拒且事务回滚无残留；release 后可补位")
+    void realDb_perUserLimit_rejectedWithoutResidual() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long first = uniqueTaskId();
+        long second = uniqueTaskId();
+        TaskDispatchLimiter limiter = limiter(1000, 1, "b10-per-user");
+        try {
+            assertTrue(limiter.tryAcquire(first, userId));
+            assertFalse(limiter.tryAcquire(second, userId), "单用户上限 1，第二个必须被拒");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", second),
+                    "超限事务必须回滚，不能留下半占的槽行");
+            assertFalse(limiter.isHeld(second));
+            assertEquals(0, count("SELECT COUNT(*) FROM task_events WHERE task_id = ?", second));
+
+            limiter.release(first);
+            assertTrue(limiter.tryAcquire(second, userId), "释放后应可补位");
+        } finally {
+            limiter.release(first);
+            limiter.release(second);
+            cleanup(List.of(first, second));
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：超全局上限被拒且无残留（基线 + 2 个许可）")
+    void realDb_globalLimit_rejectedWithoutResidual() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        int baseline = count("SELECT COUNT(*) FROM task_slots");
+        long first = uniqueTaskId();
+        long second = uniqueTaskId();
+        long third = uniqueTaskId();
+        TaskDispatchLimiter limiter = limiter(baseline + 2, 100, "b10-global");
+        try {
+            assertTrue(limiter.tryAcquire(first, uniqueUserId()));
+            assertTrue(limiter.tryAcquire(second, uniqueUserId()));
+            assertFalse(limiter.tryAcquire(third, uniqueUserId()), "全局已到基线 + 2，必须拒绝");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", third));
+            assertEquals(baseline + 2, count("SELECT COUNT(*) FROM task_slots"));
+        } finally {
+            limiter.release(first);
+            limiter.release(second);
+            limiter.release(third);
+            cleanup(List.of(first, second, third));
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：同一 task 重复 tryAcquire 不重复占行")
+    void realDb_repeatAcquireSameTask_noDoubleCount() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long taskId = uniqueTaskId();
+        TaskDispatchLimiter limiter = limiter(1000, 1, "b10-repeat");
+        try {
+            assertTrue(limiter.tryAcquire(taskId, userId));
+            assertTrue(limiter.tryAcquire(taskId, userId));
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId));
+            long other = uniqueTaskId();
+            assertFalse(limiter.tryAcquire(other, userId), "重复申请不得提前耗尽许可");
+            limiter.release(other);
+        } finally {
+            limiter.release(taskId);
+            cleanup(List.of(taskId));
+        }
+    }
+
+    // ---------------------- 并发与跨实例 ----------------------
+
+    @Test
+    @DisplayName("真实 MySQL：两个 limiter 实例并发抢同一用户唯一槽，恰好 1 个成功")
+    void realDb_twoInstancesConcurrent_noOversell() throws Exception {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        TaskDispatchLimiter a = limiter(1000, 1, "b10-conc-a");
+        TaskDispatchLimiter b = limiter(1000, 1, "b10-conc-b");
+        List<Long> taskIds = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Boolean>> futures = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                long taskId = uniqueTaskId();
+                taskIds.add(taskId);
+                TaskDispatchLimiter target = (i % 2 == 0) ? a : b;
+                futures.add(pool.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return target.tryAcquire(taskId, userId);
+                }));
+            }
+            start.countDown();
+            int success = 0;
+            for (Future<Boolean> future : futures) {
+                if (future.get(30, TimeUnit.SECONDS)) {
+                    success++;
+                }
+            }
+            assertEquals(1, success, "单用户上限 1，并发 8 个请求只能成功 1 个（不得超卖）");
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE user_id = ?", userId));
+        } finally {
+            pool.shutdownNow();
+            taskIds.forEach(a::release);
             cleanup(taskIds);
         }
     }
 
     @Test
+    @DisplayName("真实 MySQL：重复 release 幂等，不放大许可")
+    void realDb_releaseIdempotent_noPermitAmplification() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long first = uniqueTaskId();
+        long second = uniqueTaskId();
+        long third = uniqueTaskId();
+        long fourth = uniqueTaskId();
+        TaskDispatchLimiter limiter = limiter(1000, 2, "b10-release");
+        try {
+            assertTrue(limiter.tryAcquire(first, userId));
+            assertTrue(limiter.tryAcquire(second, userId));
+            limiter.release(first);
+            limiter.release(first);
+            limiter.release(999_999_999_999L);
+
+            assertTrue(limiter.tryAcquire(third, userId));
+            assertFalse(limiter.tryAcquire(fourth, userId), "重复 release 不得多放出许可");
+            assertEquals(2, count("SELECT COUNT(*) FROM task_slots WHERE user_id = ?", userId));
+        } finally {
+            limiter.release(first);
+            limiter.release(second);
+            limiter.release(third);
+            limiter.release(fourth);
+            cleanup(List.of(first, second, third, fourth));
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：跨实例 stop 释放他实例的槽后，原实例 isHeld=false 且可再申请")
+    void realDb_crossInstanceStop_freesSlot() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long runningOnA = uniqueTaskId();
+        long queuedOnB = uniqueTaskId();
+        TaskDispatchLimiter a = limiter(1000, 1, "b10-stop-a");
+        TaskDispatchLimiter b = limiter(1000, 1, "b10-stop-b");
+        try {
+            assertTrue(a.tryAcquire(runningOnA, userId), "A 实例占住唯一槽");
+            assertFalse(b.tryAcquire(queuedOnB, userId), "B 实例应申请不到");
+            assertTrue(a.isHeld(runningOnA));
+
+            // 模拟：用户在 B 实例上 stop 了 A 实例持有的任务 -> B 的 markEnded/release 删除槽
+            b.release(runningOnA);
+            assertFalse(a.isHeld(runningOnA), "A 的 isHeld 必须以 DB 为准，立即变为 false");
+            assertTrue(a.tryAcquire(queuedOnB, userId), "跨实例 stop 后槽应可再申请");
+        } finally {
+            a.release(runningOnA);
+            a.release(queuedOnB);
+            b.release(queuedOnB);
+            cleanup(List.of(runningOnA, queuedOnB));
+        }
+    }
+
+    // ---------------------- 心跳与回收 ----------------------
+
+    @Test
+    @DisplayName("真实 MySQL：heartbeat 刷新后即使原心跳已过 TTL，也不会被回收")
+    void realDb_heartbeatRefreshes_preventReclaim() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long taskId = uniqueTaskId();
+        TaskDispatchLimiter live = limiter(1000, 100, "b10-hb-live");
+        try {
+            assertTrue(live.tryAcquire(taskId, userId));
+            jdbc.update("UPDATE task_slots SET heartbeat_at = DATE_SUB(NOW(), INTERVAL 10 SECOND)"
+                    + " WHERE task_id = ?", taskId);
+
+            live.heartbeatOwnSlots();
+            live.reclaimExpiredSlots();
+
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId));
+            Timestamp heartbeat = jdbc.queryForObject(
+                    "SELECT heartbeat_at FROM task_slots WHERE task_id = ?", Timestamp.class, taskId);
+            assertNotNull(heartbeat);
+            assertTrue(heartbeat.toInstant().isAfter(Instant.now().minusSeconds(5)),
+                    "heartbeat 必须被刷新到当前时间");
+        } finally {
+            live.release(taskId);
+            cleanup(List.of(taskId));
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：心跳过期且无 active run 的槽被回收并写 slot_reclaimed 事件")
+    void realDb_expiredHeartbeat_reclaimedWithEvent() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long taskId = uniqueTaskId();
+        TaskDispatchLimiter dead = limiter(1000, 100, "b10-dead-instance");
+        TaskDispatchLimiter reaper = limiter(1000, 100, "b10-reaper");
+        try {
+            assertTrue(dead.tryAcquire(taskId, userId));
+            jdbc.update("UPDATE task_slots SET heartbeat_at = DATE_SUB(NOW(), INTERVAL 10 SECOND)"
+                    + " WHERE task_id = ?", taskId);
+
+            reaper.reclaimExpiredSlots();
+
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId),
+                    "TTL 过期且无 active run 的孤儿槽必须回收");
+            assertEquals(1, count("SELECT COUNT(*) FROM task_events"
+                    + " WHERE task_id = ? AND event_type = 'slot_reclaimed'", taskId),
+                    "回收必须留审计事件");
+            String payload = string(
+                    "SELECT payload FROM task_events WHERE task_id = ? AND event_type = 'slot_reclaimed'"
+                            + " ORDER BY id DESC LIMIT 1", taskId);
+            assertTrue(payload.contains("heartbeat_ttl_expired"));
+            assertTrue(payload.contains("b10-dead-instance"));
+            assertTrue(payload.contains("b10-reaper"));
+        } finally {
+            dead.release(taskId);
+            cleanup(List.of(taskId));
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：TTL 已过但 run 仍 active 时不回收；run 结束后下一轮回收")
+    void realDb_staleSlotWithActiveRun_notReclaimedUntilRunEnds() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        long userId = uniqueUserId();
+        long taskId = uniqueTaskId();
+        String runId = UUID.randomUUID().toString();
+        TaskDispatchLimiter dead = limiter(1000, 100, "b10-dead-active");
+        TaskDispatchLimiter reaper = limiter(1000, 100, "b10-reaper-active");
+        try {
+            assertTrue(dead.tryAcquire(taskId, userId));
+            jdbc.update("INSERT INTO task_runs (run_id, task_id, attempt_no, state, started_at,"
+                    + " created_at, updated_at) VALUES (?, ?, 1, 'running', NOW(), NOW(), NOW())",
+                    runId, taskId);
+            jdbc.update("UPDATE task_slots SET heartbeat_at = DATE_SUB(NOW(), INTERVAL 10 SECOND)"
+                    + " WHERE task_id = ?", taskId);
+
+            reaper.reclaimExpiredSlots();
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId),
+                    "run 仍 pending/running 时不得回收（防止并发被放大）");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_events"
+                    + " WHERE task_id = ? AND event_type = 'slot_reclaimed'", taskId));
+
+            jdbc.update("UPDATE task_runs SET state = 'ended', ended_at = NOW() WHERE run_id = ?", runId);
+            reaper.reclaimExpiredSlots();
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId),
+                    "run 结束后孤儿槽才允许回收");
+            assertEquals(1, count("SELECT COUNT(*) FROM task_events"
+                    + " WHERE task_id = ? AND event_type = 'slot_reclaimed'", taskId));
+        } finally {
+            dead.release(taskId);
+            cleanup(List.of(taskId));
+        }
+    }
+
+    // ---------------------- 启动回填 ----------------------
+
+    @Test
+    @DisplayName("真实 MySQL：重建回填幂等，只统计顶层 active run（子 run 不占槽）")
+    void realDb_rebuildFromActiveRuns_idempotentTopLevelOnly() {
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        List<Map<String, Object>> agents = jdbc.queryForList(
+                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
+        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过回填测");
+        long agentId = ((Number) agents.get(0).get("id")).longValue();
+        long userId = ((Number) agents.get(0).get("user_id")).longValue();
+
+        long pendingTask = uniqueTaskId();
+        long runningTask = uniqueTaskId();
+        long endedTask = uniqueTaskId();
+        long childTask = uniqueTaskId();
+        List<Long> taskIds = List.of(pendingTask, runningTask, endedTask, childTask);
+        try {
+            insertTask(pendingTask, userId, agentId, null);
+            insertTask(runningTask, userId, agentId, null);
+            insertTask(endedTask, userId, agentId, null);
+            insertTask(childTask, userId, agentId, pendingTask);
+            insertRun(pendingTask, "pending");
+            insertRun(runningTask, "running");
+            insertRun(endedTask, "ended");
+            insertRun(childTask, "running");
+
+            TaskDispatchLimiter rebuilt = limiter(1000, 100, "b10-rebuild");
+            rebuilt.rebuildFromActiveRuns();
+
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", pendingTask));
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", runningTask));
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", endedTask));
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", childTask),
+                    "子任务 run 不占槽");
+            assertTrue(rebuilt.isHeld(pendingTask));
+            assertFalse(rebuilt.isHeld(childTask));
+
+            rebuilt.rebuildFromActiveRuns();
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", pendingTask),
+                    "重复回填必须幂等");
+            assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", runningTask));
+
+            rebuilt.release(pendingTask);
+            rebuilt.release(runningTask);
+        } finally {
+            cleanup(taskIds);
+        }
+    }
+
+    // ---------------------- 排队扫描 SQL（既有行为） ----------------------
+
+    @Test
     @DisplayName("真实 MySQL：扫描 SQL 仍选中「error + queued」的排队重试；出现 dispatched 后不再选中")
     void realDb_scanSqlSelectsQueuedRetryInError() {
-        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-
-        List<Map<String, Object>> agents = realJdbc.queryForList(
+        assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
+        List<Map<String, Object>> agents = jdbc.queryForList(
                 "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
         assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过扫描 SQL 测");
         long agentId = ((Number) agents.get(0).get("id")).longValue();
@@ -219,59 +429,90 @@ class TaskDispatchLimiterTest {
 
         long taskId = uniqueTaskId();
         try {
-            realJdbc.update(
+            jdbc.update(
                     "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                             + " input_type, command_mode, workspace_path, status, retry_count)"
                             + " VALUES (?, ?, ?, ?, 'p5-v5-scan-check', 'x', 'text', 'goal', '/tmp', 'error', 2)",
                     taskId, "p5-v5-scan-" + taskId, userId, agentId);
-            realJdbc.update(
+            jdbc.update(
                     "INSERT INTO task_events (task_id, event_type, payload, actor)"
                             + " VALUES (?, 'queued', '{\"retry\":true}', 'system')",
                     taskId);
 
-            assertTrue(realJdbc.queryForList(TaskDispatchQueueScanner.SCAN_SQL, Long.class).contains(taskId),
+            assertTrue(jdbc.queryForList(TaskDispatchQueueScanner.SCAN_SQL, Long.class).contains(taskId),
                     "error + queued 的排队重试必须被扫描器选中，否则会永久不再补位");
-            Map<String, Object> row = realJdbc.queryForMap(
+            Map<String, Object> row = jdbc.queryForMap(
                     "SELECT status, retry_count FROM tasks WHERE id = ?", taskId);
             assertEquals("error", row.get("status"));
             assertEquals(2, ((Number) row.get("retry_count")).intValue());
 
-            // 补位成功后会写 dispatched：此后不得再次选中（防重复派发）
-            realJdbc.update(
+            jdbc.update(
                     "INSERT INTO task_events (task_id, event_type, payload, actor)"
                             + " VALUES (?, 'dispatched', '{}', 'system')",
                     taskId);
-            assertFalse(realJdbc.queryForList(TaskDispatchQueueScanner.SCAN_SQL, Long.class).contains(taskId),
+            assertFalse(jdbc.queryForList(TaskDispatchQueueScanner.SCAN_SQL, Long.class).contains(taskId),
                     "queued 之后已有 dispatched 的任务不得再被选中");
         } finally {
             cleanup(List.of(taskId));
         }
     }
 
-    private static int countActiveRuns() {
-        Integer count = realJdbc.queryForObject(
-                "SELECT COUNT(*) FROM task_runs WHERE state IN ('pending','running')", Integer.class);
-        return count == null ? 0 : count;
+    // ---------------------- 夹具 ----------------------
+
+    private static TaskDispatchLimiter limiter(int global, int perUser, String instanceId) {
+        return new TaskDispatchLimiter(jdbc, global, perUser, instanceId, 2);
+    }
+
+    private static void insertTask(long taskId, long userId, long agentId, Long parentTaskId) {
+        jdbc.update(
+                "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
+                        + " input_type, command_mode, workspace_path, status, parent_task_id)"
+                        + " VALUES (?, ?, ?, ?, 'b10-slot-test', 'x', 'text', 'goal', '/tmp', 'created', ?)",
+                taskId, "b10-" + taskId, userId, agentId, parentTaskId);
+    }
+
+    private static void insertRun(long taskId, String state) {
+        jdbc.update(
+                "INSERT INTO task_runs (run_id, task_id, attempt_no, state, started_at,"
+                        + " ended_at, created_at, updated_at)"
+                        + " VALUES (?, ?, 1, ?, NOW(), ?, NOW(), NOW())",
+                UUID.randomUUID().toString(), taskId, state,
+                "ended".equals(state) ? new Timestamp(System.currentTimeMillis()) : null);
+    }
+
+    private static int count(String sql, Object... args) {
+        Integer value = jdbc.queryForObject(sql, Integer.class, args);
+        return value == null ? 0 : value;
+    }
+
+    private static String string(String sql, Object... args) {
+        return jdbc.queryForObject(sql, String.class, args);
+    }
+
+    private static void cleanup(Collection<Long> taskIds) {
+        if (taskIds.isEmpty()) {
+            return;
+        }
+        String in = String.join(",", taskIds.stream().map(String::valueOf).toList());
+        jdbc.update("DELETE FROM task_events WHERE task_id IN (" + in + ")");
+        jdbc.update("DELETE FROM task_slots WHERE task_id IN (" + in + ")");
+        jdbc.update("DELETE FROM task_runs WHERE task_id IN (" + in + ")");
+        jdbc.update("DELETE FROM task_mandates WHERE task_id IN (" + in + ")");
+        jdbc.update("DELETE FROM tasks WHERE id IN (" + in + ")");
     }
 
     private static final AtomicInteger TASK_ID_SEQ = new AtomicInteger();
 
     private static long uniqueTaskId() {
-        // Windows 上 nanoTime 粒度可能不足，叠加递增序号，避免同一用例内多次调用撞 id
-        return 8_000_000_000L + Math.floorMod(
+        return 9_100_000_000L + Math.floorMod(
                 System.nanoTime() + TASK_ID_SEQ.incrementAndGet() * 1_000_003L,
                 1_000_000_000L);
     }
 
-    private static void cleanup(List<Long> taskIds) {
-        List<Long> ids = new ArrayList<>(taskIds);
-        if (ids.isEmpty()) {
-            return;
-        }
-        String in = String.join(",", ids.stream().map(String::valueOf).toList());
-        realJdbc.update("DELETE FROM task_events WHERE task_id IN (" + in + ")");
-        realJdbc.update("DELETE FROM task_runs WHERE task_id IN (" + in + ")");
-        realJdbc.update("DELETE FROM tasks WHERE id IN (" + in + ")");
+    private static long uniqueUserId() {
+        return 9_200_000_000L + Math.floorMod(
+                System.nanoTime() + TASK_ID_SEQ.incrementAndGet() * 1_000_033L,
+                1_000_000_000L);
     }
 
     private static String envOrDefault(String key, String fallback) {

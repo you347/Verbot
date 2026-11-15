@@ -214,6 +214,7 @@ class TaskDeleteRunTest {
 
     private static void cleanup(long taskId) {
         jdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_slots WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM task_mandates WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM tasks WHERE id = ?", taskId);
