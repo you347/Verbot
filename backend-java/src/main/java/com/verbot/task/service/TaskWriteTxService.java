@@ -58,15 +58,19 @@ public class TaskWriteTxService {
 
     private final TaskMandateService taskMandateService;
 
+    private final TaskDispatchLimiter taskDispatchLimiter;
+
     private final JdbcTemplate jdbcTemplate;
 
     public TaskWriteTxService(TaskMapper taskMapper,
                               TaskRunService taskRunService,
                               TaskMandateService taskMandateService,
+                              TaskDispatchLimiter taskDispatchLimiter,
                               JdbcTemplate jdbcTemplate) {
         this.taskMapper = taskMapper;
         this.taskRunService = taskRunService;
         this.taskMandateService = taskMandateService;
+        this.taskDispatchLimiter = taskDispatchLimiter;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -152,27 +156,42 @@ public class TaskWriteTxService {
      *
      * <p>{@code children} 由调用方在事务外完成校验与组装；插入后 id 会回填到同一批对象上，
      * 同时按入参顺序返回 id 与 run_id 供装配 descriptor。</p>
+     *
+     * <p><b>槽位</b>（P5/B1）：supervisor 与单 Agent 一样受并发上限约束，由父任务占 1 槽，
+     * 子 run 不占槽（与配额只统计顶层任务的口径一致）。占不到槽时在写任何行之前直接失败；
+     * 事务回滚不会撤销内存许可，因此本次新占的槽要显式归还（父任务原本已持槽则保留）。</p>
      */
     @Transactional
     public SupervisePreparation prepareSupervise(Task parent, long userId, List<Task> children) {
-        LocalDateTime now = LocalDateTime.now();
-        TaskRun parentRun = taskRunService.startRun(parent);
-        List<Long> childTaskIds = new ArrayList<>(children.size());
-        List<String> childRunIds = new ArrayList<>(children.size());
-        for (Task child : children) {
-            taskMapper.insert(child);
-            // 子任务也是独立执行单位：Python 执行前会校验其 Mandate
-            taskMandateService.issue(child);
-            childRunIds.add(taskRunService.startRun(child).getRunId());
-            childTaskIds.add(child.getId());
+        boolean acquiredHere = !taskDispatchLimiter.isHeld(parent.getId());
+        if (!taskDispatchLimiter.tryAcquire(parent.getId(), userId)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "并发执行已满，请稍后重试");
         }
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
-                .eq(Task::getId, parent.getId())
-                .eq(Task::getUserId, userId)
-                .set(Task::getStatus, STATUS_EXECUTING)
-                .set(Task::getStartedAt, parent.getStartedAt() != null ? parent.getStartedAt() : now)
-                .set(Task::getUpdatedAt, now));
-        return new SupervisePreparation(parentRun.getRunId(), childTaskIds, childRunIds);
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            TaskRun parentRun = taskRunService.startRun(parent);
+            List<Long> childTaskIds = new ArrayList<>(children.size());
+            List<String> childRunIds = new ArrayList<>(children.size());
+            for (Task child : children) {
+                taskMapper.insert(child);
+                // 子任务也是独立执行单位：Python 执行前会校验其 Mandate
+                taskMandateService.issue(child);
+                childRunIds.add(taskRunService.startRun(child).getRunId());
+                childTaskIds.add(child.getId());
+            }
+            taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                    .eq(Task::getId, parent.getId())
+                    .eq(Task::getUserId, userId)
+                    .set(Task::getStatus, STATUS_EXECUTING)
+                    .set(Task::getStartedAt, parent.getStartedAt() != null ? parent.getStartedAt() : now)
+                    .set(Task::getUpdatedAt, now));
+            return new SupervisePreparation(parentRun.getRunId(), childTaskIds, childRunIds);
+        } catch (RuntimeException ex) {
+            if (acquiredHere) {
+                taskDispatchLimiter.release(parent.getId());
+            }
+            throw ex;
+        }
     }
 
     /** 编排下发失败补偿：父子 run 全部收口 error，父任务置 error（独立事务，幂等）。 */

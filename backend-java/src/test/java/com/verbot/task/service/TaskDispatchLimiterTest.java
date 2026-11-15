@@ -254,8 +254,13 @@ class TaskDispatchLimiterTest {
         return count == null ? 0 : count;
     }
 
+    private static final AtomicInteger TASK_ID_SEQ = new AtomicInteger();
+
     private static long uniqueTaskId() {
-        return 8_000_000_000L + Math.floorMod(System.nanoTime(), 1_000_000_000L);
+        // Windows 上 nanoTime 粒度可能不足，叠加递增序号，避免同一用例内多次调用撞 id
+        return 8_000_000_000L + Math.floorMod(
+                System.nanoTime() + TASK_ID_SEQ.incrementAndGet() * 1_000_003L,
+                1_000_000_000L);
     }
 
     private static void cleanup(List<Long> taskIds) {

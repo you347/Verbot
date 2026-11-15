@@ -146,7 +146,8 @@ class TaskServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        taskWriteTxService = new TaskWriteTxService(taskMapper, taskRunService, taskMandateService, jdbcTemplate);
+        taskWriteTxService = new TaskWriteTxService(taskMapper, taskRunService, taskMandateService,
+                taskDispatchLimiter, jdbcTemplate);
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
@@ -1296,6 +1297,36 @@ class TaskServiceImplTest {
         verify(taskMandateService, never()).issue(any(Task.class));
         verify(taskRunService, never()).startRun(any(Task.class));
         verify(pythonInternalClient, never()).runSupervisor(any());
+    }
+
+    @Test
+    @DisplayName("B1：并发槽已满 → 编排在写库前失败，不落子任务/不建 run/不误释放他人槽")
+    void supervise_noSlot_rejectedBeforeAnyWrite() {
+        Task parent = task(70L, 1L, 5L, "created");
+        parent.setSessionId("chat-supervise-no-slot");
+        parent.setWorkspacePath("/tmp/ws");
+        when(taskMapper.selectOne(any())).thenReturn(parent);
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        when(taskDispatchLimiter.isHeld(70L)).thenReturn(false);
+        when(taskDispatchLimiter.tryAcquire(70L, 1L)).thenReturn(false);
+
+        SubtaskSpec spec = new SubtaskSpec();
+        spec.setAgentId(5L);
+        spec.setDescription("子任务一");
+        TaskSuperviseRequest request = new TaskSuperviseRequest();
+        request.setSubtasks(List.of(spec));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.supervise(1L, 70L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        // 槽位在写任何行之前申请：失败即整单不做
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(taskMapper, never()).insert(any(Task.class));
+        verify(taskMandateService, never()).issue(any(Task.class));
+        verify(pythonInternalClient, never()).runSupervisor(any());
+        // 本次未占槽，因此不能释放（否则会扣掉别的 active run 的许可）
+        verify(taskDispatchLimiter, never()).release(70L);
     }
 
     // ------------------------------------------------------------------
