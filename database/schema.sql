@@ -892,7 +892,7 @@ CREATE TABLE task_events (
   id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   task_id     BIGINT UNSIGNED NOT NULL,
   run_id      CHAR(36)        DEFAULT NULL,
-  event_type  VARCHAR(32)     NOT NULL COMMENT 'created/dispatched/run_started/reported/run_ended/mandate_revoked/resumed',
+  event_type  VARCHAR(32)     NOT NULL COMMENT 'created/dispatched/run_started/reported/run_ended/mandate_revoked/resumed/report_rejected',
   payload     JSON            DEFAULT NULL,
   actor       VARCHAR(32)     NOT NULL COMMENT 'user/system/python/agent',
   created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
