@@ -43,8 +43,11 @@
   字典序分组，不做优先级插队。
 - **notify 丢失**：进程崩溃时停在 ``pending`` 的 notify 在下次启动被直接置
   ``dropped``，用户可能收不到过期播报（M-4 的明确取舍）。
-- **崩溃遗留的 ``running``**：单进程模型下不存在其他消费者，启动时统一回退成
-  ``pending`` 再重放（否则 kill -9 会留下永远无法 claim 的行）。
+- **崩溃遗留的 ``running``（多 worker 租约）**：``claim`` 写入进程实例级 ``owner``
+  与 ``lease_expires_at``；启动/每轮 drain 只把「租约已过期或为空」的 ``running``
+  回退成 ``pending``。未过期租约视为其他 worker 正在执行，不回退、不重复投递；
+  租约到期后仍存活的 worker 可能被接管（at-least-once），故 handler 必须幂等
+  （callback 以 ``request_id`` 去重）。``_drain_lock`` 仍只保证单进程内 drain 串行。
 - **resume 不重放**：V4 不产生 ``resume`` 行；正常用户续跑仍由
   ``submit_user_input → _resume_task_graph`` 直连完成，跨重启不自动续跑
   （用户可重新提交追问，V7 覆盖）。
@@ -57,6 +60,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional
@@ -77,6 +81,10 @@ STATE_LATER = "later"
 STATE_DONE = "done"
 STATE_DEAD = "dead"
 STATE_DROPPED = "dropped"
+
+#: 默认租约时长（毫秒）。callback handler 最坏耗时 ≈ HTTP 超时 10s × 4 次 +
+#: 1/3/9s 退避 ≈ 53s，取 5 分钟留足余量；进程崩溃后最多等一个租约周期再被接管。
+DEFAULT_LEASE_MS = 300_000
 
 #: 允许 ``pending_count`` 统计的“未完成”状态：pending / running / later
 #: （``quiet`` 过滤另算，见 ``_pending_count_sync``）
@@ -112,6 +120,8 @@ CREATE TABLE IF NOT EXISTS effect (
   generation INTEGER NOT NULL DEFAULT 1,
   quiet INTEGER NOT NULL DEFAULT 0,
   dead_replays INTEGER NOT NULL DEFAULT 0,
+  owner TEXT,
+  lease_expires_at INTEGER,
   PRIMARY KEY (kind, key)
 );
 CREATE INDEX IF NOT EXISTS idx_effect_due ON effect(state, due_at);
@@ -142,7 +152,11 @@ class EffectLater(Exception):
 
 @dataclass(frozen=True)
 class ClaimedEffect:
-    """``claim_due`` 返回的一条已置 ``running`` 的 effect。"""
+    """``claim_due`` 返回的一条已置 ``running`` 的 effect。
+
+    ``owner`` 是本次 claim 的租约持有者标识，完成/失败/推迟时必须原样带回，
+    防止租约过期被其他 worker 接管后旧持有者覆盖新状态。
+    """
 
     kind: str
     key: str
@@ -150,6 +164,17 @@ class ClaimedEffect:
     generation: int
     attempts: int
     seq: int
+    owner: str
+
+
+def _lease_guard(owner: Optional[str]) -> tuple[str, tuple[Any, ...]]:
+    """状态迁移的 owner 守卫：给了 ``owner`` 就不许碰其他 worker 的 running 行。
+
+    ``owner=None`` 保持旧调用兼容（例如回调适配层对刚入队的 pending 行直接 complete）。
+    """
+    if owner is None:
+        return "", ()
+    return " AND (state<>'running' OR owner=?)", (owner,)
 
 
 def _assert_payload_safe(payload: Any) -> None:
@@ -178,13 +203,15 @@ def _default_path() -> Path:
 
 
 class EffectQueue:
-    """SQLite 持久 Effect 队列（单连接 + 异步锁 + 线程池）。
+    """SQLite 持久 Effect 队列（单连接 + 异步锁 + 线程池 + 跨进程 claim 租约）。
 
     Args:
         path: ``effects.sqlite`` 路径；缺省取 ``settings.effects_db_path``。
         max_attempts: ``fail`` 达到该次数后置 ``dead``（默认 3）。
         retry_base_delay: 退避基准秒（默认 1，配合 factor=3 得到 1/3/9）。
         retry_factor: 退避倍数（默认 3）。
+        lease_ms: claim 租约时长毫秒（默认 :data:`DEFAULT_LEASE_MS`）；同一库上的
+            其他 worker 只接管租约已过期的 ``running`` 行。
     """
 
     def __init__(
@@ -194,6 +221,7 @@ class EffectQueue:
         max_attempts: int = 3,
         retry_base_delay: float = 1.0,
         retry_factor: float = 3.0,
+        lease_ms: int = DEFAULT_LEASE_MS,
     ) -> None:
         self._path = Path(path) if path is not None else _default_path()
         if not self._path.is_absolute():
@@ -201,9 +229,13 @@ class EffectQueue:
         self._max_attempts = max(1, int(max_attempts))
         self._retry_base_delay = max(0.0, float(retry_base_delay))
         self._retry_factor = max(1.0, float(retry_factor))
+        self._lease_ms = max(1, int(lease_ms))
+        #: 本实例的租约持有者标识（每次 claim 写入，跨实例唯一）。
+        self._owner = uuid.uuid4().hex
         self._conn: Optional[sqlite3.Connection] = None
         self._lock = asyncio.Lock()
         #: P5/R6：drain 互斥（启动期 drain 与人工重放接口不得并发重放同一行）。
+        #: 仅在本进程内生效；跨进程互不干扰由 claim 租约保证（P5/B4）。
         self._drain_lock = asyncio.Lock()
 
     @property
@@ -222,13 +254,19 @@ class EffectQueue:
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(_SCHEMA)
-        # D1 幂等迁移：旧库补 dead_replays 列（新库建表时已含）
+        # 幂等迁移：旧库补列（新库建表时已含；可重复执行）
         columns = {row[1] for row in conn.execute("PRAGMA table_info(effect)").fetchall()}
         if "dead_replays" not in columns:
             conn.execute(
                 "ALTER TABLE effect ADD COLUMN dead_replays INTEGER NOT NULL DEFAULT 0"
             )
             logger.info("Effect 队列迁移：新增 dead_replays 列")
+        if "owner" not in columns:
+            conn.execute("ALTER TABLE effect ADD COLUMN owner TEXT")
+            logger.info("Effect 队列迁移：新增 owner 列（claim 租约）")
+        if "lease_expires_at" not in columns:
+            conn.execute("ALTER TABLE effect ADD COLUMN lease_expires_at INTEGER")
+            logger.info("Effect 队列迁移：新增 lease_expires_at 列（claim 租约）")
         conn.commit()
         self._conn = conn
         logger.info("Effect 队列已就绪：%s", self._path)
@@ -311,7 +349,8 @@ class EffectQueue:
             seq = int(row[0])
             conn.execute(
                 "UPDATE effect SET payload=?, state='pending', attempts=0, due_at=?, "
-                "last_error=NULL, updated_at=?, generation=generation+1, quiet=? "
+                "last_error=NULL, updated_at=?, generation=generation+1, quiet=?, "
+                "owner=NULL, lease_expires_at=NULL "
                 "WHERE kind=? AND key=?",
                 (payload_json, due, now, 1 if quiet else 0, kind, key),
             )
@@ -331,6 +370,7 @@ class EffectQueue:
     def _claim_due_sync(self, limit: int) -> list[ClaimedEffect]:
         conn = self._connect_sync()
         now = _now_ms()
+        lease_expires_at = now + self._lease_ms
         claimed: list[ClaimedEffect] = []
         with conn:
             rows = conn.execute(
@@ -340,10 +380,17 @@ class EffectQueue:
                 (now, limit),
             ).fetchall()
             for kind, key, payload_json, generation, attempts, seq in rows:
+                # 关键 UPDATE：state/lease 双条件 + 逐行 rowcount 判定。
+                # 两个 worker 同时 SELECT 到同一批行时，只有一个能命中（另一个 0 行）。
                 cursor = conn.execute(
-                    "UPDATE effect SET state='running', updated_at=? "
-                    "WHERE kind=? AND key=? AND generation=? AND state IN ('pending','later')",
-                    (now, kind, key, generation),
+                    "UPDATE effect SET state='running', owner=?, lease_expires_at=?, "
+                    "updated_at=? WHERE kind=? AND key=? AND generation=? "
+                    "AND state IN ('pending','later') "
+                    "AND (owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?)",
+                    (
+                        self._owner, lease_expires_at, now,
+                        kind, key, generation, now,
+                    ),
                 )
                 if not cursor.rowcount:
                     continue
@@ -355,48 +402,90 @@ class EffectQueue:
                         generation=int(generation),
                         attempts=int(attempts),
                         seq=int(seq),
+                        owner=self._owner,
                     )
                 )
         return claimed
 
-    async def complete(self, kind: str, key: str, generation: int) -> bool:
-        """标记成功；generation 不匹配（行已被新 payload 替换）时为 no-op。"""
-        return bool(await self._run(self._complete_sync, kind, key, int(generation)))
+    async def complete(
+        self,
+        kind: str,
+        key: str,
+        generation: int,
+        *,
+        owner: Optional[str] = None,
+    ) -> bool:
+        """标记成功；generation 不匹配（行已被新 payload 替换）时为 no-op。
 
-    def _complete_sync(self, kind: str, key: str, generation: int) -> bool:
+        ``owner`` 为 claim 时的租约持有者；给了 owner 时不得覆盖其他 worker 的
+        ``running`` 行（租约过期被接管后，旧持有者的完成必须无效）。
+        """
+        return bool(
+            await self._run(self._complete_sync, kind, key, int(generation), owner)
+        )
+
+    def _complete_sync(
+        self, kind: str, key: str, generation: int, owner: Optional[str]
+    ) -> bool:
         conn = self._connect_sync()
+        guard_sql, guard_params = _lease_guard(owner)
         with conn:
             cursor = conn.execute(
-                "UPDATE effect SET state='done', last_error=NULL, updated_at=? "
-                "WHERE kind=? AND key=? AND generation=? AND state IN ('pending','running')",
-                (_now_ms(), kind, key, generation),
+                "UPDATE effect SET state='done', last_error=NULL, owner=NULL, "
+                "lease_expires_at=NULL, updated_at=? "
+                "WHERE kind=? AND key=? AND generation=? "
+                "AND state IN ('pending','running')" + guard_sql,
+                (_now_ms(), kind, key, generation) + guard_params,
             )
         return bool(cursor.rowcount)
 
-    async def fail(self, kind: str, key: str, generation: int, error: str) -> bool:
+    async def fail(
+        self,
+        kind: str,
+        key: str,
+        generation: int,
+        error: str,
+        *,
+        owner: Optional[str] = None,
+    ) -> bool:
         """记录一次失败：``attempts+1``；达到 ``max_attempts`` → ``dead``。
 
         未达上限时 ``due_at = now + 1/3/9 秒``，``state='pending'``（与回调客户端
         的 1/3/9 退避常量同构；回调适配层不走这里，见 ``java_callback``）。
-        """
-        return bool(await self._run(self._fail_sync, kind, key, int(generation), str(error)))
 
-    def _fail_sync(self, kind: str, key: str, generation: int, error: str) -> bool:
+        ``owner`` 语义同 :meth:`complete`：租约被接管后旧持有者的失败不得把
+        新持有者正在执行的行打回 ``pending``（否则会被第三个 worker 再 claim 一次）。
+        """
+        return bool(
+            await self._run(self._fail_sync, kind, key, int(generation), str(error), owner)
+        )
+
+    def _fail_sync(
+        self,
+        kind: str,
+        key: str,
+        generation: int,
+        error: str,
+        owner: Optional[str],
+    ) -> bool:
         conn = self._connect_sync()
         now = _now_ms()
+        guard_sql, guard_params = _lease_guard(owner)
         with conn:
             row = conn.execute(
-                "SELECT attempts FROM effect WHERE kind=? AND key=? AND generation=?",
-                (kind, key, generation),
+                "SELECT attempts FROM effect WHERE kind=? AND key=? AND generation=?"
+                + guard_sql,
+                (kind, key, generation) + guard_params,
             ).fetchone()
             if row is None:
                 return False
             attempts = int(row[0]) + 1
             if attempts >= self._max_attempts:
                 conn.execute(
-                    "UPDATE effect SET state='dead', attempts=?, last_error=?, updated_at=? "
-                    "WHERE kind=? AND key=? AND generation=?",
-                    (attempts, error[:1000], now, kind, key, generation),
+                    "UPDATE effect SET state='dead', attempts=?, last_error=?, "
+                    "owner=NULL, lease_expires_at=NULL, updated_at=? "
+                    "WHERE kind=? AND key=? AND generation=?" + guard_sql,
+                    (attempts, error[:1000], now, kind, key, generation) + guard_params,
                 )
             else:
                 delay_ms = int(
@@ -404,30 +493,50 @@ class EffectQueue:
                 )
                 conn.execute(
                     "UPDATE effect SET state='pending', attempts=?, due_at=?, last_error=?, "
-                    "updated_at=? WHERE kind=? AND key=? AND generation=?",
-                    (attempts, now + delay_ms, error[:1000], now, kind, key, generation),
+                    "owner=NULL, lease_expires_at=NULL, updated_at=? "
+                    "WHERE kind=? AND key=? AND generation=?" + guard_sql,
+                    (attempts, now + delay_ms, error[:1000], now, kind, key, generation)
+                    + guard_params,
                 )
         return True
 
     async def defer(
-        self, kind: str, key: str, generation: int, due_at: int, reason: str
+        self,
+        kind: str,
+        key: str,
+        generation: int,
+        due_at: int,
+        reason: str,
+        *,
+        owner: Optional[str] = None,
     ) -> bool:
         """``Later``：置 ``state='later'``，更新 ``due_at``，**``attempts`` 不变**。"""
         return bool(
             await self._run(
-                self._defer_sync, kind, key, int(generation), int(due_at), str(reason)
+                self._defer_sync, kind, key, int(generation), int(due_at), str(reason),
+                owner,
             )
         )
 
     def _defer_sync(
-        self, kind: str, key: str, generation: int, due_at: int, reason: str
+        self,
+        kind: str,
+        key: str,
+        generation: int,
+        due_at: int,
+        reason: str,
+        owner: Optional[str],
     ) -> bool:
         conn = self._connect_sync()
+        guard_sql, guard_params = _lease_guard(owner)
         with conn:
             cursor = conn.execute(
-                "UPDATE effect SET state='later', due_at=?, last_error=?, updated_at=? "
-                "WHERE kind=? AND key=? AND generation=? AND state IN ('pending','running')",
-                (due_at, reason[:1000], _now_ms(), kind, key, generation),
+                "UPDATE effect SET state='later', due_at=?, last_error=?, "
+                "owner=NULL, lease_expires_at=NULL, updated_at=? "
+                "WHERE kind=? AND key=? AND generation=? "
+                "AND state IN ('pending','running')" + guard_sql,
+                (due_at, reason[:1000], _now_ms(), kind, key, generation)
+                + guard_params,
             )
         return bool(cursor.rowcount)
 
@@ -441,7 +550,8 @@ class EffectQueue:
         conn = self._connect_sync()
         with conn:
             cursor = conn.execute(
-                "UPDATE effect SET state='dead', last_error=?, updated_at=? "
+                "UPDATE effect SET state='dead', last_error=?, owner=NULL, "
+                "lease_expires_at=NULL, updated_at=? "
                 "WHERE kind=? AND key=? AND generation=? "
                 "AND state IN ('pending','running','later')",
                 (error[:1000], _now_ms(), kind, key, generation),
@@ -458,7 +568,8 @@ class EffectQueue:
         conn = self._connect_sync()
         with conn:
             cursor = conn.execute(
-                "UPDATE effect SET state='dropped', last_error=?, updated_at=? "
+                "UPDATE effect SET state='dropped', last_error=?, owner=NULL, "
+                "lease_expires_at=NULL, updated_at=? "
                 "WHERE kind=? AND key=? AND state IN ('pending','running','later')",
                 (reason[:1000] if reason else None, _now_ms(), kind, key),
             )
@@ -515,7 +626,7 @@ class EffectQueue:
                 cursor = conn.execute(
                     "UPDATE effect SET state='pending', attempts=0, due_at=?, "
                     "generation=generation+1, dead_replays=dead_replays+1, "
-                    "last_error=NULL, updated_at=? "
+                    "last_error=NULL, owner=NULL, lease_expires_at=NULL, updated_at=? "
                     "WHERE kind=? AND key=? AND state='dead'",
                     (now, now, kind, key),
                 )
@@ -532,7 +643,7 @@ class EffectQueue:
     ) -> int:
         """重放未完成 effect，返回本轮实际处理条数。
 
-        顺序：先把崩溃遗留的 ``running`` 回退为 ``pending``；``replay_notify=False``
+        顺序：先把租约已过期的 ``running`` 回退为 ``pending``；``replay_notify=False``
         时把所有 ``pending/later`` 的 notify 置 ``dropped``（WS 离线不补发，M-4）；
         然后按 ``(kind, seq)`` 串行 claim + 执行。
 
@@ -545,6 +656,9 @@ class EffectQueue:
 
         P5/R6：与启动期 drain、人工重放接口共用 ``_drain_lock``，同一进程内
         同一时刻只有一轮 drain，避免并发重复 claim。
+
+        P5/B4：跨进程由 claim 租约保证——回退只处理租约已过期的 ``running``，
+        未过期租约（其他 worker 正在执行）不会被本进程重放。
         """
         async with self._drain_lock:
             return await self._drain_locked(
@@ -585,6 +699,7 @@ class EffectQueue:
                     await self.fail(
                         item.kind, item.key, item.generation,
                         f"no handler for kind={item.kind}",
+                        owner=item.owner,
                     )
                     continue
                 try:
@@ -593,6 +708,7 @@ class EffectQueue:
                     await self.defer(
                         item.kind, item.key, item.generation,
                         _now_ms() + later.delay_ms, later.reason or "later",
+                        owner=item.owner,
                     )
                 except Exception as exc:  # noqa: BLE001 - 单条失败不影响后续条目
                     logger.warning(
@@ -602,21 +718,31 @@ class EffectQueue:
                     await self.fail(
                         item.kind, item.key, item.generation,
                         f"{type(exc).__name__}: {exc}",
+                        owner=item.owner,
                     )
                 else:
-                    await self.complete(item.kind, item.key, item.generation)
+                    await self.complete(
+                        item.kind, item.key, item.generation, owner=item.owner
+                    )
         return handled
 
     def _recover_running_sync(self) -> int:
-        """崩溃遗留的 ``running`` 回退为 ``pending``（单进程模型，无其他消费者）。"""
+        """把租约已过期（或为空）的 ``running`` 回退为 ``pending``。
+
+        P5/B4：未过期租约说明其他 worker 正在执行，**不得**回退（否则重复副作用）；
+        租约为空兼容旧库/迁移前遗留行。回退后清空 owner/lease，等待重新 claim。
+        """
         conn = self._connect_sync()
+        now = _now_ms()
         with conn:
             cursor = conn.execute(
-                "UPDATE effect SET state='pending', updated_at=? WHERE state='running'",
-                (_now_ms(),),
+                "UPDATE effect SET state='pending', owner=NULL, lease_expires_at=NULL, "
+                "updated_at=? WHERE state='running' "
+                "AND (lease_expires_at IS NULL OR lease_expires_at<=?)",
+                (now, now),
             )
         if cursor.rowcount:
-            logger.info("Effect 队列回退崩溃遗留的 running 行：%s 条", cursor.rowcount)
+            logger.info("Effect 队列回退租约过期的 running 行：%s 条", cursor.rowcount)
         return int(cursor.rowcount)
 
     def _drop_pending_notify_sync(self) -> int:
