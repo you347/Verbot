@@ -11,8 +11,8 @@ import jakarta.validation.constraints.NotBlank;
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} →
  * {@code components.schemas.CallbackMemoryRequest}（文档 11.7 / 第十五节表 24）。</p>
  *
- * <p>注意：契约在原文档中未明确 {@code user_id} 是否随回调传入（java-api.yaml 标为待确认），
- * 此处按契约 schema 保留该字段但不设为必填；P1 联调前须与 Python 侧确认。</p>
+ * <p>注意：{@code user_id} 在 P5/R8 起只作一致性断言，Java 侧以 {@code task_id}/{@code agent_id}
+ * 反查 DB 归属作为真源（Backlog B7）；全局记忆无 task 上下文，Python 侧必须透传 {@code agent_id}。</p>
  */
 public class CallbackMemoryRequest {
 
@@ -20,8 +20,11 @@ public class CallbackMemoryRequest {
      * 重复投递同一 request_id 只落库一次（P2/T22，见 doc/电子规划/p2/P2落地设计.md §4.2）。 */
     private String requestId;
 
-    /** 用户 ID（契约标注「待确认是否随回调传入」）。 */
+    /** 用户 ID（P5/R8 起仅用于与 DB 归属比对，不作为落库依据）。 */
     private Long userId;
+
+    /** 来源 Agent ID（P5/R8）：Java 按它反查 {@code agents.user_id} 核验归属。 */
+    private Long agentId;
 
     /** 分类：preference/personal_info/habit/special_memory。 */
     @NotBlank(message = "不能为空")
@@ -37,6 +40,14 @@ public class CallbackMemoryRequest {
 
     public void setUserId(Long userId) {
         this.userId = userId;
+    }
+
+    public Long getAgentId() {
+        return agentId;
+    }
+
+    public void setAgentId(Long agentId) {
+        this.agentId = agentId;
     }
 
     public String getCategory() {

@@ -21,6 +21,7 @@ import com.verbot.task.mapper.TaskStepMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -55,6 +56,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -80,6 +82,9 @@ class CallbackIdempotencyTest {
 
     @Mock
     private TaskMapper taskMapper;
+    /** Agent 归属真源（P5/R8，Backlog B7）。 */
+    @Mock
+    private com.verbot.agent.mapper.AgentMapper agentMapper;
     @Mock
     private TaskStepMapper taskStepMapper;
     @Mock
@@ -130,6 +135,17 @@ class CallbackIdempotencyTest {
         TableInfoHelper.initTableInfo(assistant, CallbackDedup.class);
     }
 
+    /** 默认 Agent 归属：agent 5 -> user 1（P5/R8 身份核验真源）。 */
+    @BeforeEach
+    void stubAgentOwner() {
+        lenient().when(agentMapper.selectById(any())).thenAnswer(invocation -> {
+            com.verbot.agent.entity.Agent agent = new com.verbot.agent.entity.Agent();
+            agent.setId(invocation.getArgument(0));
+            agent.setUserId(1L);
+            return agent;
+        });
+    }
+
     // ---------------------- Store 单测 ----------------------
 
     @Test
@@ -178,6 +194,7 @@ class CallbackIdempotencyTest {
 
         CallbackNotificationRequest request = new CallbackNotificationRequest();
         request.setUserId(1L);
+        request.setAgentId(5L);
         request.setType("task_done");
         request.setTitle("完成");
         request.setContent("ok");
@@ -196,6 +213,7 @@ class CallbackIdempotencyTest {
 
         CallbackNotificationRequest request = new CallbackNotificationRequest();
         request.setUserId(1L);
+        request.setAgentId(5L);
         request.setType("task_done");
         request.setTitle("完成");
         request.setContent("ok");
@@ -221,6 +239,7 @@ class CallbackIdempotencyTest {
 
         CallbackMemoryRequest request = new CallbackMemoryRequest();
         request.setUserId(1L);
+        request.setAgentId(5L);
         request.setCategory("preference");
         request.setContent("喜欢深色主题");
         request.setRequestId("rid-mem-1");
@@ -239,6 +258,7 @@ class CallbackIdempotencyTest {
 
         CallbackMemoryRequest request = new CallbackMemoryRequest();
         request.setUserId(1L);
+        request.setAgentId(5L);
         request.setCategory("preference");
         request.setContent("x");
         request.setRequestId("rid-mem-2");

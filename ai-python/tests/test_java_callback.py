@@ -404,14 +404,16 @@ def test_dead_letter_failure_does_not_mask_api_error(callback_env, monkeypatch) 
 # ---------------------------------------------------------------------------
 
 
-def test_memory_requires_user_id() -> None:
+def test_memory_requires_user_and_agent() -> None:
     with pytest.raises(ValidationError):
         CallbackMemoryRequest(category="preference", content="喜欢深色主题")
+    with pytest.raises(ValidationError):
+        CallbackMemoryRequest(user_id=3, category="preference", content="喜欢深色主题")
 
 
 def test_memory_source_defaults_to_ai_extracted(callback_env) -> None:
     client = callback_env()
-    payload = CallbackMemoryRequest(user_id=3, category="habit", content="每天跑步")
+    payload = CallbackMemoryRequest(user_id=3, agent_id=9, category="habit", content="每天跑步")
     assert payload.source == "ai_extracted"
     _run(client.report_memory(payload))
 
@@ -419,6 +421,7 @@ def test_memory_source_defaults_to_ai_extracted(callback_env) -> None:
     assert call["path"] == "/api/v1/callback/memories"
     assert _body_without_request_id(call) == {
         "user_id": 3,
+        "agent_id": 9,
         "category": "habit",
         "content": "每天跑步",
         "source": "ai_extracted",

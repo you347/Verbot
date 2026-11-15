@@ -2,6 +2,8 @@ package com.verbot.callback.service;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.entity.Agent;
+import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.callback.dto.CallbackConversationRequest;
 import com.verbot.callback.dto.CallbackMemoryRequest;
 import com.verbot.callback.dto.CallbackMessageRequest;
@@ -67,8 +69,9 @@ import java.util.Set;
  * <p>实现要点：</p>
  * <ul>
  *   <li>状态/步骤枚举以 schema.sql 注释枚举为准，契约外取值一律拒绝，不写脏值；</li>
- *   <li>{@code user_id} 以回调体为准（Python 信任传递，ADR §5 铁律 3），不臆造、
- *       不做跨用户二次认证（本模块已由 X-Internal-Key 拦截器保证来源可信）；</li>
+ *   <li>{@code user_id}/{@code agent_id} 以 DB 归属为真源（P5/R8，Backlog B7）：
+ *       按 {@code task_id} 反查 {@code tasks}（无任务时按 {@code agent_id} 反查 {@code agents}），
+ *       回调体中的身份只做一致性断言，不再直接采信；核验不出归属一律拒绝。</li>
  *   <li>{@code task_steps} 按 {@code (task_id, step_order)} 做存在性判断，重复回调走更新，
  *       避免重复插入（schema 该组合为普通索引而非唯一约束，故在应用层做幂等）；</li>
  *   <li>M1 三入口均支持按 {@code request_id} 幂等（重复投递只落库一次）；</li>
@@ -133,6 +136,9 @@ public class CallbackServiceImpl implements CallbackService {
 
     private final TaskMapper taskMapper;
 
+    /** Agent 归属：回调身份核验的兜底真源（P5/R8，Backlog B7）。 */
+    private final AgentMapper agentMapper;
+
     private final TaskStepMapper taskStepMapper;
 
     private final ConversationLogMapper conversationLogMapper;
@@ -167,6 +173,7 @@ public class CallbackServiceImpl implements CallbackService {
     private final TaskRunService taskRunService;
 
     public CallbackServiceImpl(TaskMapper taskMapper,
+                               AgentMapper agentMapper,
                                TaskStepMapper taskStepMapper,
                                ConversationLogMapper conversationLogMapper,
                                OutputMapper outputMapper,
@@ -182,6 +189,7 @@ public class CallbackServiceImpl implements CallbackService {
                                CallbackDedupStore callbackDedupStore,
                                TaskRunService taskRunService) {
         this.taskMapper = taskMapper;
+        this.agentMapper = agentMapper;
         this.taskStepMapper = taskStepMapper;
         this.conversationLogMapper = conversationLogMapper;
         this.outputMapper = outputMapper;
@@ -431,14 +439,16 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
+        // P5/R8：先核验归属再 claim，避免伪造请求消耗 request_id 导致合法重试被幂等吞掉
+        Owner owner = resolveOwner(request.getUserId(), request.getAgentId(), request.getTaskId(), true);
         if (!claim(request.getRequestId(), "conversations", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
         String sessionId = resolveSessionId(request);
         ConversationLog conversationLog = new ConversationLog();
-        conversationLog.setUserId(request.getUserId());
-        conversationLog.setAgentId(request.getAgentId());
+        conversationLog.setUserId(owner.userId());
+        conversationLog.setAgentId(owner.agentId());
         conversationLog.setTaskId(request.getTaskId());
         conversationLog.setSessionId(sessionId);
         conversationLog.setRole(request.getRole());
@@ -448,9 +458,9 @@ public class CallbackServiceImpl implements CallbackService {
         conversationLog.setCreatedAt(now);
         conversationLog.setUpdatedAt(now);
         conversationLogMapper.insert(conversationLog);
-        touchSessionAfterMessage(sessionId, request.getUserId(), now);
+        touchSessionAfterMessage(sessionId, owner.userId(), now);
         log.info("回调落库 conversation_logs: user_id={} agent_id={} role={} session_id={}",
-                request.getUserId(), request.getAgentId(), request.getRole(), sessionId);
+                owner.userId(), owner.agentId(), request.getRole(), sessionId);
     }
 
     /** 回调体未带 session_id 时按 {@code task_id} 反查（P4.5 §5.1）。 */
@@ -488,13 +498,14 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
+        Owner owner = resolveOwner(request.getUserId(), request.getAgentId(), request.getTaskId(), true);
         if (!claim(request.getRequestId(), "outputs", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
         Output output = new Output();
-        output.setUserId(request.getUserId());
-        output.setAgentId(request.getAgentId());
+        output.setUserId(owner.userId());
+        output.setAgentId(owner.agentId());
         output.setTaskId(request.getTaskId());
         output.setFileName(request.getFileName());
         output.setFileType(request.getFileType());
@@ -508,7 +519,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (output.getId() != null) {
             outputSnapshotStore.save(output.getId(), request.getFilePath());
         }
-        log.info("回调落库 outputs: user_id={} file_name={}", request.getUserId(), request.getFileName());
+        log.info("回调落库 outputs: user_id={} file_name={}", owner.userId(), request.getFileName());
     }
 
     // ---------------------------------------------------------------------
@@ -520,22 +531,23 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
+        Owner owner = resolveOwner(request.getUserId(), request.getAgentId(), request.getTaskId(), true);
         if (!claim(request.getRequestId(), "notifications", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
         Notification notification = new Notification();
-        notification.setUserId(request.getUserId());
+        notification.setUserId(owner.userId());
         notification.setType(request.getType());
         notification.setTitle(request.getTitle());
         notification.setContent(request.getContent());
-        notification.setAgentId(request.getAgentId());
+        notification.setAgentId(owner.agentId());
         notification.setTaskId(request.getTaskId());
         notification.setIsRead(false);
         notification.setCreatedAt(now);
         notification.setUpdatedAt(now);
         notificationMapper.insert(notification);
-        log.info("回调落库 notifications: user_id={} type={}", request.getUserId(), request.getType());
+        log.info("回调落库 notifications: user_id={} type={}", owner.userId(), request.getType());
     }
 
     // ---------------------------------------------------------------------
@@ -547,15 +559,14 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
-        if (request.getUserId() == null) {
-            throw invalid("user_id 不能为空（全局记忆必填）");
-        }
+        // P5/R8：全局记忆没有 task 上下文，按 agent_id 反查 agents.user_id 核验归属
+        Owner owner = resolveOwner(request.getUserId(), request.getAgentId(), null, true);
         if (!claim(request.getRequestId(), "memories", null)) {
-            return findExistingMemoryId(request);
+            return findExistingMemoryId(request, owner.userId());
         }
         LocalDateTime now = LocalDateTime.now();
         GlobalMemory memory = new GlobalMemory();
-        memory.setUserId(request.getUserId());
+        memory.setUserId(owner.userId());
         memory.setCategory(request.getCategory());
         memory.setContent(request.getContent());
         memory.setSource(MEMORY_SOURCE_AI_EXTRACTED);
@@ -564,7 +575,7 @@ public class CallbackServiceImpl implements CallbackService {
         memory.setUpdatedAt(now);
         globalMemoryMapper.insert(memory);
         log.info("回调落库 global_memories: id={} user_id={} category={}",
-                memory.getId(), request.getUserId(), request.getCategory());
+                memory.getId(), owner.userId(), request.getCategory());
         // 回传 id 供 Python 建向量索引（memory_vectors.source_id 为 NOT NULL）。
         // MyBatis-Plus 的 IdType.AUTO 会在 insert 后把自增主键回填到实体上。
         return memory.getId();
@@ -577,10 +588,10 @@ public class CallbackServiceImpl implements CallbackService {
      * 故按「同 user_id + category + content 且未软删」回查最新一条。全局记忆由 LLM 抽取，
      * 同一 request_id 的内容必然一致，故该回查在重试场景下是可靠的；查不到则返回 null。</p>
      */
-    private Long findExistingMemoryId(CallbackMemoryRequest request) {
+    private Long findExistingMemoryId(CallbackMemoryRequest request, Long userId) {
         GlobalMemory existing = globalMemoryMapper.selectOne(
                 Wrappers.<GlobalMemory>lambdaQuery()
-                        .eq(GlobalMemory::getUserId, request.getUserId())
+                        .eq(GlobalMemory::getUserId, userId)
                         .eq(GlobalMemory::getCategory, request.getCategory())
                         .eq(GlobalMemory::getContent, request.getContent())
                         .eq(GlobalMemory::getIsDeleted, false)
@@ -681,14 +692,20 @@ public class CallbackServiceImpl implements CallbackService {
         if (!StringUtils.hasText(request.getModelName())) {
             throw invalid("model_name 不能为空（成本统计必填）");
         }
+        // P5/R8：用量可以没有归属（系统级调用），但一旦声明了身份就必须能核验
+        boolean hasIdentity = request.getTaskId() != null
+                || request.getAgentId() != null || request.getUserId() != null;
+        Owner owner = hasIdentity
+                ? resolveOwner(request.getUserId(), request.getAgentId(), request.getTaskId(), false)
+                : new Owner(null, null);
         if (!claim(request.getRequestId(), "usage", request.getTaskId())) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
         LlmUsage usage = new LlmUsage();
         usage.setWorkspaceId(request.getWorkspaceId());
-        usage.setUserId(request.getUserId());
-        usage.setAgentId(request.getAgentId());
+        usage.setUserId(owner.userId());
+        usage.setAgentId(owner.agentId());
         usage.setTaskId(request.getTaskId());
         usage.setModelName(request.getModelName());
         usage.setInputTokens(request.getInputTokens());
@@ -725,6 +742,61 @@ public class CallbackServiceImpl implements CallbackService {
             throw new BusinessException(ResultCode.INTERNAL_ERROR,
                     "回调目标任务不存在（task_id=" + taskId + "）");
         }
+    }
+
+    /**
+     * 以 DB 归属为真源解析回调身份（P5/R8，Backlog B7）。
+     *
+     * <p>真源优先级：{@code tasks.user_id/agent_id}（按 {@code task_id} 反查）→
+     * {@code agents.user_id}（按 {@code agent_id} 反查）。回调体中的身份只做一致性断言：
+     * 与真源不一致直接拒绝（复用 50001），缺失时用真源回填，消除「改 body.user_id 即越权」。</p>
+     *
+     * @param required 是否必须核验出用户归属（用户身份写入类回调为 true；系统级用量可放宽）
+     */
+    private Owner resolveOwner(Long declaredUserId, Long declaredAgentId, Long taskId, boolean required) {
+        Task task = taskId == null ? null : taskMapper.selectById(taskId);
+        Long userId = task == null ? null : task.getUserId();
+        Long agentId = task == null ? null : task.getAgentId();
+
+        if (declaredAgentId != null) {
+            Agent agent = agentMapper.selectById(declaredAgentId);
+            if (agent != null) {
+                if (userId == null) {
+                    userId = agent.getUserId();
+                } else if (agent.getUserId() != null && !userId.equals(agent.getUserId())) {
+                    log.warn("回调身份核验失败（Agent 不属于该任务用户）：task_id={} declared_agent_id={}",
+                            taskId, declaredAgentId);
+                    throw invalid("agent_id 不属于任务归属用户（task_id=" + taskId + "）");
+                }
+                if (agentId == null) {
+                    agentId = agent.getId();
+                }
+            }
+        }
+        if (declaredUserId != null && !declaredUserId.equals(userId)) {
+            log.warn("回调身份核验失败（user_id 与归属不一致）：declared_user_id={} authoritative_user_id={} "
+                            + "task_id={} agent_id={}",
+                    declaredUserId, userId, taskId, declaredAgentId);
+            throw invalid("user_id 与任务/Agent 归属不一致（task_id=" + taskId
+                    + "，agent_id=" + declaredAgentId + "）");
+        }
+        if (declaredAgentId != null && agentId != null && !declaredAgentId.equals(agentId)) {
+            log.warn("回调身份核验失败（agent_id 与任务归属不一致）：declared_agent_id={} "
+                    + "authoritative_agent_id={} task_id={}",
+                    declaredAgentId, agentId, taskId);
+            throw invalid("agent_id 与任务归属不一致（task_id=" + taskId + "）");
+        }
+        if (userId == null) {
+            if (required) {
+                throw invalid("缺少可核验的归属（task_id/agent_id 均无法定位用户），拒绝按请求体身份落库");
+            }
+            return new Owner(null, agentId != null ? agentId : declaredAgentId);
+        }
+        return new Owner(userId, agentId != null ? agentId : declaredAgentId);
+    }
+
+    /** 回调身份：DB 归属为真源解析出的 {@code user_id}/{@code agent_id}。 */
+    private record Owner(Long userId, Long agentId) {
     }
 
     private String normalizeStatus(String status, Set<String> allowed, String label) {
