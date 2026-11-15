@@ -872,7 +872,7 @@ CREATE TABLE task_runs (
   state           VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending/running/ended',
   started_at      DATETIME        DEFAULT NULL,
   ended_at        DATETIME        DEFAULT NULL,
-  ended_reason    VARCHAR(32)     DEFAULT NULL COMMENT 'completed/error/cancelled/restarted/revoked',
+  ended_reason    VARCHAR(32)     DEFAULT NULL COMMENT 'completed/error/cancelled/restarted/revoked/superseded',
   report_status   VARCHAR(20)     DEFAULT NULL COMMENT 'run 的最后一次报告状态',
   report_summary  TEXT            DEFAULT NULL,
   report_at       DATETIME        DEFAULT NULL,
