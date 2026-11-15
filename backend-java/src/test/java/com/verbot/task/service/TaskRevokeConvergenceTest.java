@@ -91,11 +91,12 @@ class TaskRevokeConvergenceTest {
             TaskMapper taskMapper = new SqlSessionTemplate(factory).getMapper(TaskMapper.class);
             TaskRunMapper runMapper = new SqlSessionTemplate(factory).getMapper(TaskRunMapper.class);
 
-            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate,
-                    new TaskDispatchLimiter(jdbcTemplate, 12, 3));
+            TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 12, 3);
+            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
             TaskMandateService mandates = new TaskMandateService(
                     jdbcTemplate, null, null, new ObjectMapper());
-            TaskWriteTxService writeTx = new TaskWriteTxService(taskMapper, runService, mandates, jdbcTemplate);
+            TaskWriteTxService writeTx = new TaskWriteTxService(
+                    taskMapper, runService, mandates, dispatchLimiter, jdbcTemplate);
 
             // 只走 sweep 的撤销分支：把超时阈值拉到不会命中任何存量任务
             TaskWatchdog taskWatchdog = new TaskWatchdog(

@@ -92,7 +92,8 @@ class TaskDeleteRunTest {
 
             jdbc = jdbcTemplate;
             limiter = dispatchLimiter;
-            writeTx = new TaskWriteTxService(taskMapper, runService, mandates, jdbcTemplate);
+            writeTx = new TaskWriteTxService(taskMapper, runService, mandates,
+                    dispatchLimiter, jdbcTemplate);
             dbAvailable = true;
         } catch (Exception e) {
             dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();
