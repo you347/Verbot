@@ -1,0 +1,8 @@
+﻿=== B1 V2 Spring 事务代理回滚（真实 MySQL 3307，@SpringJUnitConfig + DataSourceTransactionManager + @Transactional 代理）===
+命令：D:\apache-maven-3.9.16\bin\mvn.cmd -o test -Dtest=TaskSuperviseTxProxyTest
+时间：2026-11-15 15:26:51
+[INFO] Building verbot-backend 0.0.1-SNAPSHOT
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.681 s -- in com.verbot.task.service.TaskSuperviseTxProxyTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
