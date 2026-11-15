@@ -28,9 +28,14 @@ import java.util.concurrent.Semaphore;
  * 「单 Agent 未终止顶层任务数」，不是并发数；本类只约束真正在跑的 run，
  * 两者语义互不替代、互不修改。</p>
  *
+ * <p><b>supervisor 槽位口径</b>（P5/B1）：编排只由父任务占 1 槽，子任务 run 不占槽——
+ * 与配额「只统计 {@code parent_task_id IS NULL} 的顶层任务」口径一致；子 run 结束时
+ * {@code markEnded} 的 {@code release} 对未持槽 taskId 是幂等 no-op。</p>
+ *
  * <p><b>重启重建</b>：{@link #rebuildFromActiveRuns()} 在启动时按
  * {@code task_runs state IN ('pending','running')} 计数初始化剩余许可，
  * 并把 active run 的 taskId 记入已持有表，后续 {@code markEnded} 仍能正确归还。
+ * 重建同样只统计顶层任务的 run（子 run 不占槽，计入会凭空吃许可）。
  * 多 Java 实例部署时该内存态不共享，需要改用 DB 行锁或分布式信号量（本卡未做）。</p>
  */
 @Component
@@ -94,6 +99,16 @@ public class TaskDispatchLimiter {
     }
 
     /**
+     * 该任务当前是否已持槽。
+     *
+     * <p>用于区分「本次新占」与「早已持有」：补偿路径只能归还在本次调用中新占的槽，
+     * 否则会把别的 active run 的许可一起释放（P5/B1）。</p>
+     */
+    public boolean isHeld(long taskId) {
+        return acquired.containsKey(taskId);
+    }
+
+    /**
      * 释放槽（幂等）：按 {@code taskId -> userId} 记录归还 per-user 与全局许可；
      * 未知 taskId（已释放/从未占用）直接 no-op。
      */
@@ -123,7 +138,8 @@ public class TaskDispatchLimiter {
             rows = jdbcTemplate.queryForList(
                     "SELECT r.task_id, t.user_id FROM task_runs r"
                             + " JOIN tasks t ON t.id = r.task_id"
-                            + " WHERE r.state IN ('pending','running')");
+                            + " WHERE r.state IN ('pending','running')"
+                            + "   AND t.parent_task_id IS NULL");
         } catch (RuntimeException ex) {
             log.warn("并发槽重建失败（按空队列启动）：{}", ex.getMessage());
             return;

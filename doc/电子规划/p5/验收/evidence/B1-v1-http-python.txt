@@ -1,0 +1,64 @@
+﻿=== B1 V1 真实 HTTP + Python 全链路（真实 MySQL 3307 / 后端 8082 / Python 8000 / 桩 8001）===
+采集时间：2026-11-15 15:18-15:21（Asia/Shanghai）
+任务：A=10673265320  B=10673265321  C=10673265322  D=10673265327；桩 8001 只回 200 不回调
+
+### 步骤1：建任务 + execute 占槽失败（api_keys 为占位串，解密失败 => 500，改用 supervise 占槽）+ B 在桩上 supervise 占满唯一槽
+LOGIN code=200 user= tokenLen=183
+TASKS A=10673265320 B=10673265321 C=10673265322
+[execute-A] HTTP 500
+[supervise-B-slotfull] HTTP 200 {"code":200,"message":"æå","data":{"parent_task_id":10673265321,"subtasks":[{"task_id":10673265323,"agent_id":21,"description":"å­ä»»å¡ä¸"}],"status":"executing"}}
+CONTEXT SAVED
+
+### 步骤2：槽满时对 C supervise => 400；DB 校验 B 落库 / C 无残留（列：task_id,status,runs,子任务,mandate）
+[supervise-C-slotfull] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+--- DB: 槽持有者 B 的落库 ---
+powershell : mysql: [Warning] Using a password on the command line interface can be insecure.
+所在位置 行:15 字符: 2077
++ ... ng UTF8 $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p 2> ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (mysql: [Warning...an be insecure.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+10673265321	executing	1	1	1
+--- DB: 槽满被拒的 C 应无残留 ---
+mysql: [Warning] Using a password on the command line interface can be insecure.
+10673265322	created	0	0
+
+### 步骤3（首跑）：A 仍被 B 占槽 => 400（预期内：execute 500 后由 B 占槽）
+STUB KILLED pid=63004
+[supervise-A-pythonDown] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+--- DB: A failure ---
+10673265320	created
+[supervise-A-again] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+[supervise-C-pythonDown] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+--- DB: C failure ---
+10673265322	created
+
+### 步骤3c：停桩后 supervise A => Python 不可达 500，A 父子 run 均 ended/error；再 supervise A 与 C 仍 500（槽已归还、无泄漏）
+[supervise-A-pythonDown] HTTP 500 {"code":50001,"message":"无法连接 Python 内部服务，请确认 Python 服务已启动"}
+--- DB: A failure ---
+10673265320	error
+10673265320	ended	error
+10673265324	ended	error
+[supervise-A-again] HTTP 500 {"code":50001,"message":"无法连接 Python 内部服务，请确认 Python 服务已启动"}
+[supervise-C-pythonDown] HTTP 500 {"code":50001,"message":"无法连接 Python 内部服务，请确认 Python 服务已启动"}
+--- DB: C failure ---
+10673265322	error
+10673265322	ended	error
+10673265326	ended	error
+
+### 步骤5：真实 Python 8000 上 supervise D => 200，父子 run/子任务/Mandate 落库
+LOGIN code=200
+TASK D=10673265327
+[supervise-D-realPython] HTTP 200 {"code":200,"message":"æå","data":{"parent_task_id":10673265327,"subtasks":[{"task_id":10673265328,"agent_id":21,"description":"B1 child-1"},{"task_id":10673265329,"agent_id":21,"description":"B1 child-2"}],"status":"executing"}}
+--- DB: D immediately after 200 ---
+parent	10673265327	executing	1	2	1
+returns	7
+--- DB: D parent/child runs + child tasks + mandates ---
+10673265327	B1 e2e success supervise	NULL	pending
+10673265328	B1 child-1	10673265327	running
+10673265329	B1 child-2	10673265327	pending
+STEP5 DONE
+
+### 后端启动时并发槽重建日志（上限=1）
+2026-11-15T15:18:09.874+08:00  INFO 33664 --- [verbot-backend] [           main] c.v.task.service.TaskDispatchLimiter     : 并发槽重建：active_run=0 全局可用=1 涉及用户=0
