@@ -75,6 +75,9 @@ import java.util.Set;
  *   <li>{@code task_steps} 按 {@code (task_id, step_order)} 做存在性判断，重复回调走更新，
  *       避免重复插入（schema 该组合为普通索引而非唯一约束，故在应用层做幂等）；</li>
  *   <li>M1 三入口均支持按 {@code request_id} 幂等（重复投递只落库一次）；</li>
+ *   <li>任务状态回调带守卫（P5/B3）：软删除任务拒绝推进、终态不可逆、带 {@code run_id}
+ *       必须命中该任务 active run、无 {@code run_id} 的旧协议只允许白名单内迁移；
+ *       被拒绝的回调只追加 {@code task_events(report_rejected)}，且不消耗 {@code request_id}；</li>
  *   <li>{@code global_memories.source} 固定 {@code ai_extracted}；
  *       {@code agent_memories} 写入归 Python，本模块不提供其写接口（ADR D4/R4）；</li>
  *   <li>错误码仅复用冻结码表：落库/契约校验失败复用 {@code INTERNAL_ERROR(50001)}，
@@ -102,8 +105,27 @@ public class CallbackServiceImpl implements CallbackService {
     /** 步骤类型缺省值（P2.7：契约 step_type 缺省时按 action 落库）。 */
     private static final String STEP_TYPE_DEFAULT = "action";
 
-    /** 任务终态（进入后不再变更）：用于收口未闭合步骤与兜底 completed_at。 */
+    /** 任务终态（进入后不再变更）：状态守卫、收口未闭合步骤与兜底 completed_at 共用。 */
     private static final Set<String> TERMINAL_TASK_STATUSES = Set.of("done", "error", "cancelled");
+
+    /**
+     * 无 {@code run_id} 的旧协议允许的非终态迁移（P5/B3）：当前状态 → 合法后继。
+     *
+     * <p>同状态重报视为幂等更新（继续刷新摘要等字段）；任意非终态均可收口到终态。
+     * 反向迁移（如 executing → planning）是乱序回调，一律拒绝。</p>
+     */
+    private static final Map<String, Set<String>> LEGACY_NON_TERMINAL_TRANSITIONS = Map.of(
+            "created", Set.of("planning", "executing", "waiting_input", "retrying"),
+            "planning", Set.of("planning", "executing", "waiting_input", "retrying"),
+            "executing", Set.of("executing", "waiting_input", "retrying"),
+            "waiting_input", Set.of("waiting_input", "executing", "retrying"),
+            "retrying", Set.of("retrying", "planning", "executing", "waiting_input"));
+
+    /** 被拒绝回调的审计事件类型（P5/B3；{@code task_events} 只追加）。 */
+    private static final String EVENT_REPORT_REJECTED = "report_rejected";
+
+    /** {@code task_events.run_id} 为 CHAR(36)：超长 run_id 不截断冒充，列上留 NULL。 */
+    private static final int RUN_ID_MAX_LENGTH = 36;
 
     /** 未闭合步骤状态（进入终态时一并收口）。 */
     private static final Set<String> OPEN_STEP_STATUSES = Set.of("pending", "executing");
@@ -245,17 +267,58 @@ public class CallbackServiceImpl implements CallbackService {
             throw invalid("请求体不能为空");
         }
         String status = normalizeStatus(request.getStatus(), TASK_STATUSES, "任务状态");
-        requireTaskExists(taskId);
+
+        Task task = taskMapper.selectById(taskId);
+        if (task == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "回调目标任务不存在（task_id=" + taskId + "）");
+        }
+        String runId = StringUtils.hasText(request.getRunId()) ? request.getRunId().trim() : null;
+        String currentStatus = task.getStatus();
+
+        // P5/B3：守卫全部前置于 claim —— 被拒绝的回调不消耗 request_id（与 R8 顺序一致）
+        if (Integer.valueOf(1).equals(task.getIsDeleted())) {
+            // R9 软删除后 Python 仍可能迟到回调；已删除任务不得被状态回调复活
+            rejectTaskStatusCallback(taskId, runId, "task_deleted", currentStatus, status);
+            return;
+        }
+        if (TERMINAL_TASK_STATUSES.contains(currentStatus)) {
+            if (currentStatus.equals(status)) {
+                // 同一终态的重复投递是幂等重放（非乱序），消费幂等键后不再写业务表
+                claim(request.getRequestId(), "task_status", taskId);
+                return;
+            }
+            // 终态不可逆：非终态回调与终态互换（如 cancelled 后 done）一律拒绝
+            rejectTaskStatusCallback(taskId, runId, "terminal_state", currentStatus, status);
+            return;
+        }
+        if (runId != null) {
+            // P5/V2 协议：run_id 必须命中该任务的 active run，否则视为乱序/跨任务，拒绝推进
+            TaskRun run = taskRunService.findByRunIdAndTaskId(runId, taskId);
+            if (run == null) {
+                rejectTaskStatusCallback(taskId, runId, "run_not_found", currentStatus, status);
+                return;
+            }
+            if (!isActiveRun(run)) {
+                rejectTaskStatusCallback(taskId, runId, "run_not_active", currentStatus, status);
+                return;
+            }
+        } else if (!isLegacyTransitionAllowed(currentStatus, status)) {
+            // 旧协议（无 run_id）无法绑定运行实例：只允许「非终态 → 合法后继」白名单
+            rejectTaskStatusCallback(taskId, runId, "illegal_transition", currentStatus, status);
+            return;
+        }
+
         if (!claim(request.getRequestId(), "task_status", taskId)) {
             return;
         }
 
         LocalDateTime now = LocalDateTime.now();
-        // P5/V2：先按 run_id 收口对应 run（不匹配只 WARN，不阻断 tasks.status 更新）
-        applyRunStatus(taskId, request, status, now);
-
+        // 条件更新：is_deleted=0 且状态仍是校验时读到的值，并发终态迁移不会被覆盖
         LambdaUpdateWrapper<Task> update = Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
+                .eq(Task::getIsDeleted, 0)
+                .eq(Task::getStatus, currentStatus)
                 .set(Task::getStatus, status)
                 .set(Task::getUpdatedAt, now);
         if (request.getResultSummary() != null) {
@@ -284,10 +347,23 @@ public class CallbackServiceImpl implements CallbackService {
 
         int rows = taskMapper.update(null, update);
         if (rows < 1) {
-            throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                    "回调任务状态落库失败：未更新任何任务（task_id=" + taskId + "）");
+            // 校验后仍被并发改动（终态/软删除）：本次不推进，只留审计事件
+            Task latest = taskMapper.selectById(taskId);
+            if (latest == null) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                        "回调任务状态落库失败：任务已不存在（task_id=" + taskId + "）");
+            }
+            String reason = Integer.valueOf(1).equals(latest.getIsDeleted())
+                    ? "task_deleted" : "concurrent_state_change";
+            rejectTaskStatusCallback(taskId, runId, reason, latest.getStatus(), status);
+            return;
         }
         log.info("回调落库 tasks: task_id={} status={}", taskId, status);
+
+        // run 投影放在 tasks 写入之后：任务未推进时不得先收口/推进 run
+        if (runId != null) {
+            applyRunStatus(runId, request, status, now);
+        }
 
         // 终态收口：任务已结束，把仍处于 pending/executing 的步骤一并关闭。
         // 背景（冒烟发现）：Java 在 execute 时建了占位步骤「任务已下发执行 / executing」，
@@ -328,25 +404,14 @@ public class CallbackServiceImpl implements CallbackService {
     }
 
     /**
-     * 按 {@code run_id} 把任务状态回调投影到 {@code task_runs}（P5/V2）。
+     * 把已通过守卫的状态回调投影到 {@code task_runs}（P5/V2）。
      *
-     * <p>{@code runId} 为空时保持旧行为（只更新 {@code tasks}）并打 WARN；
-     * {@code runId} 与 {@code task_id} 不匹配时打 WARN 并跳过 run 更新，
-     * <b>不阻断</b> {@code tasks.status} 更新（旧 Python / 脏 run_id 兼容）。</p>
+     * <p>调用前 {@link #callbackTaskStatus} 已校验 {@code runId} 属于该任务且处于
+     * {@code pending/running}（P5/B3），并以 {@code tasks} 条件更新成功为前提；
+     * 这里不再重复判断归属。</p>
      */
-    private void applyRunStatus(Long taskId, CallbackTaskStatusRequest request,
+    private void applyRunStatus(String runId, CallbackTaskStatusRequest request,
                                 String status, LocalDateTime now) {
-        String runId = request.getRunId();
-        if (!StringUtils.hasText(runId)) {
-            log.warn("任务状态回调未携带 run_id，按旧行为只更新 tasks：task_id={} status={}", taskId, status);
-            return;
-        }
-        TaskRun run = taskRunService.findByRunIdAndTaskId(runId, taskId);
-        if (run == null) {
-            log.warn("任务状态回调的 run_id 与任务不匹配，跳过 run 更新：task_id={} run_id={}",
-                    taskId, runId);
-            return;
-        }
         String summary = request.getResultSummary() != null
                 ? request.getResultSummary() : request.getErrorMessage();
         if (RUNNING_REPORT_STATUSES.contains(status)) {
@@ -361,6 +426,48 @@ public class CallbackServiceImpl implements CallbackService {
             default -> "error";
         };
         taskRunService.markEnded(runId, endedReason, status, summary);
+    }
+
+    /** run 是否为该任务当前可推进的 active run（{@code pending/running}）。 */
+    private static boolean isActiveRun(TaskRun run) {
+        return TaskRunService.STATE_PENDING.equals(run.getState())
+                || TaskRunService.STATE_RUNNING.equals(run.getState());
+    }
+
+    /** 旧协议迁移白名单（P5/B3）：任意非终态可收口到终态，其余按状态表前进。 */
+    private static boolean isLegacyTransitionAllowed(String current, String next) {
+        if (TERMINAL_TASK_STATUSES.contains(next)) {
+            return !TERMINAL_TASK_STATUSES.contains(current);
+        }
+        Set<String> allowed = LEGACY_NON_TERMINAL_TRANSITIONS.get(current);
+        return allowed != null && allowed.contains(next);
+    }
+
+    /**
+     * 记录一次被拒绝的任务状态回调（P5/B3）：只追加 {@code task_events}，不改任何业务表。
+     *
+     * <p>拒绝原因：{@code task_deleted} / {@code terminal_state} / {@code run_not_found} /
+     * {@code run_not_active} / {@code illegal_transition} / {@code concurrent_state_change}。</p>
+     */
+    private void rejectTaskStatusCallback(Long taskId, String runId, String reason,
+                                          String currentStatus, String requestedStatus) {
+        String eventRunId = runId != null && runId.length() <= RUN_ID_MAX_LENGTH ? runId : null;
+        String payload = "{\"reason\":\"" + reason + "\",\"current_status\":" + jsonText(currentStatus)
+                + ",\"requested_status\":\"" + requestedStatus + "\"}";
+        jdbcTemplate.update(
+                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
+                        + " VALUES (?, ?, '" + EVENT_REPORT_REJECTED + "', ?, 'system')",
+                taskId, eventRunId, payload);
+        log.warn("任务状态回调被拒绝：task_id={} run_id={} reason={} current={} requested={}",
+                taskId, runId, reason, currentStatus, requestedStatus);
+    }
+
+    /** payload 值转 JSON 字符串：状态来自 DB/枚举，仍做最小转义避免写出坏 JSON。 */
+    private static String jsonText(String value) {
+        if (value == null) {
+            return "null";
+        }
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     // ---------------------------------------------------------------------

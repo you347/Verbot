@@ -28,6 +28,7 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.session.entity.Session;
 import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
@@ -156,7 +157,44 @@ class CallbackServiceImplTest {
         task.setId(50L);
         task.setUserId(1L);
         task.setAgentId(5L);
+        task.setStatus("executing");
+        task.setIsDeleted(0);
         return task;
+    }
+
+    private Task taskWithStatus(String status) {
+        Task task = existingTask();
+        task.setStatus(status);
+        return task;
+    }
+
+    private static TaskRun runWithState(String runId, String state) {
+        TaskRun run = new TaskRun();
+        run.setRunId(runId);
+        run.setTaskId(50L);
+        run.setState(state);
+        return run;
+    }
+
+    private static CallbackTaskStatusRequest statusRequest(String status, String runId, String requestId) {
+        CallbackTaskStatusRequest request = new CallbackTaskStatusRequest();
+        request.setStatus(status);
+        request.setRunId(runId);
+        request.setRequestId(requestId);
+        return request;
+    }
+
+    /** B3：被拒绝的回调只能写一条 task_events(report_rejected)，不得写任务/步骤/run，也不得 claim。 */
+    private void verifyRejectedWritesOnlyEvent() {
+        verify(taskMapper, never()).update(isNull(), any());
+        verify(taskStepMapper, never()).update(isNull(), any());
+        verify(taskRunService, never()).markRunning(anyString(), any());
+        verify(taskRunService, never()).recordReport(anyString(), any(), any());
+        verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
+        verify(callbackDedupStore, never()).claim(any(), any(), any());
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(jdbcTemplate, times(1)).update(sql.capture(), any(), any(), any());
+        assertTrue(sql.getValue().contains("task_events"));
     }
 
     // ---------------------- 1. callbackTaskStatus ----------------------
@@ -605,5 +643,138 @@ class CallbackServiceImplTest {
         verify(llmUsageMapper).insert(captor.capture());
         assertNull(captor.getValue().getUserId());
         assertNull(captor.getValue().getAgentId());
+    }
+
+    // ---------------------- P5/B3：回调乱序与 run 缺失守卫 ----------------------
+
+    @Test
+    @DisplayName("B3：done 后收到 executing → 不改库，只写 report_rejected，不消耗 request_id")
+    void taskStatus_doneThenExecuting_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("done"));
+
+        service.callbackTaskStatus(50L, statusRequest("executing", null, "rid-b3-1"));
+
+        verifyRejectedWritesOnlyEvent();
+    }
+
+    @Test
+    @DisplayName("B3：cancelled 后收到 done（终态互换）→ 不改库")
+    void taskStatus_cancelledThenDone_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("cancelled"));
+
+        service.callbackTaskStatus(50L, statusRequest("done", "run-late", "rid-b3-2"));
+
+        verifyRejectedWritesOnlyEvent();
+        verify(taskRunService, never()).findByRunIdAndTaskId(anyString(), anyLong());
+    }
+
+    @Test
+    @DisplayName("B3：已软删除任务收到回调 → 不复活、不改库")
+    void taskStatus_softDeleted_rejected() {
+        Task deleted = taskWithStatus("cancelled");
+        deleted.setIsDeleted(1);
+        when(taskMapper.selectById(50L)).thenReturn(deleted);
+
+        service.callbackTaskStatus(50L, statusRequest("done", "run-x", "rid-b3-3"));
+
+        verifyRejectedWritesOnlyEvent();
+        verify(taskRunService, never()).findByRunIdAndTaskId(anyString(), anyLong());
+    }
+
+    @Test
+    @DisplayName("B3：同一终态重复投递 → 幂等消费 request_id，不写业务表")
+    void taskStatus_terminalSameStatus_idempotent() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("done"));
+
+        service.callbackTaskStatus(50L, statusRequest("done", null, "rid-b3-4"));
+
+        verify(callbackDedupStore).claim(eq("task_status"), eq("rid-b3-4"), eq(50L));
+        verify(taskMapper, never()).update(isNull(), any());
+        verify(taskStepMapper, never()).update(isNull(), any());
+        verify(jdbcTemplate, never()).update(anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("B3：带 run_id 但 run 不存在 → 拒绝推进")
+    void taskStatus_runNotFound_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("executing"));
+        when(taskRunService.findByRunIdAndTaskId("missing-run", 50L)).thenReturn(null);
+
+        service.callbackTaskStatus(50L, statusRequest("done", "missing-run", "rid-b3-5"));
+
+        verifyRejectedWritesOnlyEvent();
+    }
+
+    @Test
+    @DisplayName("B3：带 run_id 但 run 已 ended → 拒绝推进")
+    void taskStatus_runEnded_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("executing"));
+        when(taskRunService.findByRunIdAndTaskId("run-ended", 50L))
+                .thenReturn(runWithState("run-ended", "ended"));
+
+        service.callbackTaskStatus(50L, statusRequest("done", "run-ended", "rid-b3-6"));
+
+        verifyRejectedWritesOnlyEvent();
+    }
+
+    @Test
+    @DisplayName("B3：active run + executing→done → 任务与 run 均收口，写 run_ended 而非拒绝事件")
+    void taskStatus_activeRun_executingToDone_applies() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("executing"));
+        when(taskRunService.findByRunIdAndTaskId("run-ok", 50L))
+                .thenReturn(runWithState("run-ok", "running"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        CallbackTaskStatusRequest request = statusRequest("done", "run-ok", "rid-b3-7");
+        request.setResultSummary("完成");
+
+        service.callbackTaskStatus(50L, request);
+
+        verify(callbackDedupStore).claim(eq("task_status"), eq("rid-b3-7"), eq(50L));
+        verify(taskMapper).update(isNull(), any());
+        verify(taskRunService).markEnded(eq("run-ok"), eq("completed"), eq("done"), eq("完成"));
+        verify(taskStepMapper).update(isNull(), any());
+        verify(jdbcTemplate, never()).update(anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("B3：旧协议（无 run_id）反向迁移 executing→planning → 拒绝")
+    void taskStatus_legacyIllegalTransition_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("executing"));
+
+        service.callbackTaskStatus(50L, statusRequest("planning", null, "rid-b3-8"));
+
+        verifyRejectedWritesOnlyEvent();
+    }
+
+    @Test
+    @DisplayName("B3：旧协议（无 run_id）允许 executing→done")
+    void taskStatus_legacyExecutingToDone_applies() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("executing"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        service.callbackTaskStatus(50L, statusRequest("done", null, "rid-b3-9"));
+
+        verify(callbackDedupStore).claim(eq("task_status"), eq("rid-b3-9"), eq(50L));
+        verify(taskMapper).update(isNull(), any());
+        verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("B3：校验后并发终态迁移（条件更新 0 行）→ 不推进 run，只补拒绝事件")
+    void taskStatus_concurrentStateChange_rejected() {
+        when(taskMapper.selectById(50L)).thenReturn(taskWithStatus("executing"), taskWithStatus("done"));
+        when(taskRunService.findByRunIdAndTaskId("run-race", 50L))
+                .thenReturn(runWithState("run-race", "running"));
+        when(taskMapper.update(isNull(), any())).thenReturn(0);
+
+        service.callbackTaskStatus(50L, statusRequest("done", "run-race", "rid-b3-10"));
+
+        verify(callbackDedupStore).claim(eq("task_status"), eq("rid-b3-10"), eq(50L));
+        verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
+        verify(taskStepMapper, never()).update(isNull(), any());
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(jdbcTemplate).update(sql.capture(), any(), any(), any());
+        assertTrue(sql.getValue().contains("task_events"));
     }
 }
