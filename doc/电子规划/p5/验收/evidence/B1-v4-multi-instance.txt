@@ -1,0 +1,29 @@
+﻿=== B1 V4 双实例限制确认实验（8082/8083，各自 VERBOT_TASK_MAX_CONCURRENT_RUNS=1，均指向桩 8001）===
+采集时间：2026-11-15 15:22（Asia/Shanghai）
+任务：E=10673265330（8082 持槽） F=10673265331（8083 持槽） G=10673265332（被拒）
+
+### 首跑：8083 复用 8082 token => 401（SaToken 实例侧不认，故改用两实例各自登录）
+LOGIN(8082) code=200
+TASKS E=10673265330 F=10673265331 G=10673265332
+[E-supervise-on-8082] HTTP 200 {"code":200,"message":"æå","data":{"parent_task_id":10673265330,"subtasks":[{"task_id":10673265333,"agent_id":21,"description":"V4 child"}],"status":"executing"}}
+[F-supervise-on-8083] HTTP 401 {"code":40101,"message":"未登录或 Token 失效"}
+[G-supervise-on-8082] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+[E-stop-on-8083] HTTP 401 {"code":40101,"message":"未登录或 Token 失效"}
+--- DB: E runs after cross-instance stop ---
+10673265330	pending	NULL
+10673265333	pending	NULL
+[G-supervise-on-8082-after-E-ended] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+[G-supervise-on-8083-after-E-ended] HTTP 401 {"code":40101,"message":"未登录或 Token 失效"}
+V4 DONE
+
+### 复跑：两实例各自登录同一用户后，E@8082 与 F@8083 同时 200（两条 hold，证明信号量进程内、不跨实例）
+TOKENS ok=200/200 E=10673265330 F=10673265331 G=10673265332
+[F-supervise-on-8083] HTTP 200 {"code":200,"message":"æå","data":{"parent_task_id":10673265331,"subtasks":[{"task_id":10673265334,"agent_id":21,"description":"V4 child"}],"status":"executing"}}
+[G-supervise-on-8082-with-slot-held] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+[E-stop-on-8083] HTTP 200 {"code":200,"message":"æå","data":{"task_id":10673265330,"status":"cancelled","completed_at":"2026-11-15T15:22:47.3498938","message":"å·²ä¸ååæ­¢æä»¤"}}
+--- DB: E runs after cross-instance stop ---
+10673265330	ended
+10673265333	pending
+[G-on-8082-after-E-ended] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+[G-on-8083-after-E-ended] HTTP 400 {"code":40001,"message":"并发执行已满，请稍后重试"}
+V4B DONE

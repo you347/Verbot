@@ -305,6 +305,57 @@ class TaskSuperviseSlotTest {
         }
     }
 
+    @Test
+    @DisplayName("真实 MySQL：父任务已持槽（单 Agent 派发中）时转编排失败，保留原槽不误释放")
+    void realDb_supervise_parentAlreadyHeld_failureKeepsOriginalSlot() {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        long parentId = uniqueTaskId();
+        long probeId = parentId + 1;
+        int activeBefore = activeTopLevelRuns();
+        // 库中若已有其它 active 顶层 run，用更大的上限保证本用例的父任务能持槽；
+        // 仅当库中只有本用例这一条时，才用 1 构造「另一任务申请不到」的强断言。
+        int limit = activeBefore == 0 ? 1 : activeBefore + 4;
+        TaskDispatchLimiter dedicated = new TaskDispatchLimiter(jdbc, limit, limit);
+        TaskWriteTxService writeTxWith = new TaskWriteTxService(
+                taskMapper, runService, mandates, dedicated, jdbc);
+        try {
+            Owner owner = insertTask(parentId, "created");
+            // 模拟「单 Agent 已派发」：父任务已有 pending run，重建后该任务持槽
+            TaskRun pending = runService.startRun(parentTask(parentId, owner));
+            dedicated.rebuildFromActiveRuns();
+            assertTrue(dedicated.isHeld(parentId), "重建后父任务应记为持槽");
+
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> writeTxWith.prepareSupervise(parentTask(parentId, owner), owner.userId(),
+                            List.of(childTask(owner, parentId))));
+
+            assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+            assertTrue(dedicated.isHeld(parentId),
+                    "失败路径不得释放父任务原有槽（acquiredHere=false）");
+            assertEquals("pending", jdbc.queryForObject(
+                    "SELECT state FROM task_runs WHERE run_id = ?", String.class, pending.getRunId()),
+                    "原有 active run 不应被本次失败收口");
+            assertEquals(0, count("SELECT COUNT(*) FROM tasks WHERE parent_task_id = ?", parentId));
+            if (limit == 1) {
+                assertFalse(dedicated.tryAcquire(probeId, owner.userId()),
+                        "原槽仍被父任务占着，其它任务不应申请到");
+            }
+
+            // 原 run 正常结束后槽才归还，后续任务可申请
+            runService.markEnded(pending.getRunId(), "error", null, "b1 v3 cleanup");
+            dedicated.release(parentId);
+            assertFalse(dedicated.isHeld(parentId), "原 run 结束后应释放父槽");
+            assertTrue(dedicated.tryAcquire(probeId, owner.userId()), "槽位应可被其它任务申请");
+        } finally {
+            dedicated.release(parentId);
+            dedicated.release(probeId);
+            for (String runId : endSuperviseRuns(parentId)) {
+                runService.markEnded(runId, "error", null, "b1 v3 cleanup");
+            }
+            cleanupSupervise(parentId);
+        }
+    }
+
     // ---------------------- 夹具 ----------------------
 
     /** 结束该父任务下的所有 active run（清理内存槽用），返回 run_id 列表。 */
