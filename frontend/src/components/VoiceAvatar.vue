@@ -9,15 +9,28 @@
  * 主要责任：
  *   1. 惰性加载引擎与模型，加载中显示骨架、失败降级为静态立绘（不黑屏、不假装成功）；
  *   2. 把业务状态（待机/聆听/思考/播报/异常）翻译成参数目标值，逐帧缓动逼近；
- *   3. 视线跟随指针、随机眨眼、呼吸起伏、播报时口型开合（装饰性，不是真实音素对齐）。
+ *   3. 视线跟随指针、随机眨眼、呼吸起伏、播报时口型开合（装饰性，不是真实音素对齐）；
+ *   4. PET-14（Wave 4 Lane A）：接收浮窗注入的情绪标签，叠加 6 档「附加姿势 + 表情」，
+ *      只使用 `current` 里已有的 20 个参数，`prefers-reduced-motion` 下只切表情不做位移。
  * 边界：模型体积约 12MB（moc3 8.3MB 无法压缩 + 贴图 4MB），只在语音页加载一次；
  *      浮球用的是 portrait.png，不触发这里。
  */
 
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import type { Ref } from 'vue'
+import type { PetEmotion } from '@/components/pet/types'
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
 type AvatarExpression = 'neutral' | 'smile' | 'sad'
+
+/**
+ * PET-14：浮窗侧（`views/PetWindow.vue`）把情绪标签经 provide 送进来。
+ * key 必须与 PetWindow 的同名常量逐字一致——不能放进 `components/pet/types.ts`，
+ * 那里按设计 §5.3 要求保持「零运行时代码」，不能放 `Symbol()`。
+ * 默认值 ref('neutral')：/voice 页等**没有 provider** 的宿主行为与改动前完全一致
+ * （neutral 叠加层是空表，不覆盖任何参数）。
+ */
+const PET_EMOTION_KEY = 'pet:emotion'
 
 const props = withDefaults(
   defineProps<{
@@ -268,6 +281,92 @@ function expression_of(expression: AvatarExpression): Record<string, number> {
   }
 }
 
+/* ------------------------------ PET-14 情绪叠加层 ------------------------------ */
+
+/** 情绪标签（由 PetWindow 注入；无 provider 的宿主恒为 neutral → 叠加层是空表） */
+const pet_emotion = inject<Ref<PetEmotion>>(PET_EMOTION_KEY, ref<PetEmotion>('neutral'))
+
+/**
+ * 「姿势位移」类参数：`prefers-reduced-motion: reduce` 时按动作 5 一律不演，
+ * 只保留表情（嘴形 / 眉形 / 眼形 / 眉毛抬起 / 瞳孔）。
+ */
+const POSTURE_PARAMS: ReadonlySet<string> = new Set([
+  'ParamAngleX', 'ParamAngleY', 'ParamAngleZ',
+  'ParamEyeBallX', 'ParamEyeBallY',
+  'ParamBodyAngleX', 'ParamBodyAngleZ', 'ParamBreath'
+])
+
+/**
+ * 情绪 → 附加姿势目标值。**只允许出现 `current` 里已有的 20 个参数**（前置事实 6），
+ * 不引入模型没有的参数；`neutral` 返回空表 = 完全保持状态默认表情。
+ *
+ * 与 `expression_of` 一样是「叠加层」，合并顺序 pose_of → expression_of → emotion_of，
+ * 所以情绪可以覆盖状态与表情的同名参数。
+ *
+ * 说明（详见 PET-14 报告）：`ParamAngleX/Y`、`ParamEyeBallX/Y` 在 `frame()` 里会被
+ * 「视线跟随」在指针活动过后整帧改写，所以每一档都另配了不受影响的参数，
+ * 保证 6 档在真机上始终可区分；`excited` 的「短促大幅」用 `ParamAngleZ` 摆动 + `ParamBodyAngleZ` 侧倾实现。
+ */
+function emotion_of(emotion: PetEmotion, with_posture: boolean): Record<string, number> {
+  let pose: Record<string, number>
+  switch (emotion) {
+    case 'happy':
+      // 微笑更明确 + 眉梢略抬 + 头向左前方小角度
+      pose = { ParamAngleZ: 5, ParamMouthForm: 0.8, ParamEyeLSmile: 0.9, ParamEyeRSmile: 0.9, ParamBrowLForm: 0.3, ParamBrowRForm: 0.3, Param37: 0.3 }
+      break
+    case 'excited':
+      // 卡 动作 4 指定的「大幅 ParamAngleZ + ParamBodyAngleZ」：静态目标在这里给，
+      // 「短促」由 frame() 里叠在 ParamAngleZ 上的减幅摆动实现（不新增参数、不额外起帧循环）。
+      // 另加瞳孔收缩 + 眉毛抬起 + 瞪大的笑眼，保证与 happy/shy 两档肉眼可分。
+      pose = { ParamAngleZ: 14, ParamBodyAngleZ: 10, ParamMouthForm: 1, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamBrowLForm: 0.45, ParamBrowRForm: 0.45, Param37: 0.7, Param38: 0.5 }
+      break
+    case 'sad':
+      // 低头（AngleY 负向）+ 眉梢下压 + 嘴角下拉；expression 已是 sad，这里再压一档
+      pose = { ParamAngleY: -8, ParamAngleZ: -4, ParamEyeBallY: -0.35, ParamMouthForm: -0.55, ParamEyeLSmile: 0, ParamEyeRSmile: 0, ParamBrowLForm: -0.75, ParamBrowRForm: -0.75, Param37: -0.45 }
+      break
+    case 'worried':
+      // 歪头 + 眉形内收（左右反向）+ 视线侧移；状态是 thinking，所以要先抹掉思考位的皱眉
+      pose = { ParamAngleZ: -10, ParamEyeBallX: -0.25, ParamEyeLSmile: 0, ParamEyeRSmile: 0, ParamBrowLAngle: -0.6, ParamBrowRAngle: 0.6, ParamBrowLForm: -0.4, ParamBrowRForm: -0.4, Param37: -0.2 }
+      break
+    case 'shy':
+      // 眯眼笑 + 侧头（AngleX 侧偏）+ 收瞳孔；被夸时的「不好意思」
+      pose = { ParamAngleX: -12, ParamAngleZ: 8, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamEyeLOpen: 0.7, ParamEyeROpen: 0.7, ParamMouthForm: 0.35, Param37: 0.1, Param38: 0.3 }
+      break
+    case 'neutral':
+    default:
+      pose = {}
+  }
+  if (with_posture) return pose
+  const filtered: Record<string, number> = {}
+  for (const [id, value] of Object.entries(pose)) {
+    if (!POSTURE_PARAMS.has(id)) filtered[id] = value
+  }
+  return filtered
+}
+
+/**
+ * 情绪层会写入的全部参数键，由六档表自动求并集（新增档位不必改这里）。
+ *
+ * 必须有这张表：`frame()` 的目标值是 `{ ...current, ...pose }` 合并出来的，而 `current` 是
+ * 逐帧累加的残值。`emotion_of('neutral')` 返回空表只意味着「这一档不写任何键」，不等于
+ * 「把上一条情绪写过的键还回去」。真壳实测（PET-14 报告 §4.10）：`sad` 演完切回 neutral 之后
+ * `ParamAngleY` 永久停在 -8、`shy` 之后 `ParamAngleX` 永久停在 -12，头一直歪着不回来。
+ */
+const EMOTION_KEYS: readonly string[] = Array.from(
+  new Set((['neutral', 'happy', 'excited', 'sad', 'worried', 'shy'] as PetEmotion[])
+    .flatMap((tag) => Object.keys(emotion_of(tag, true))))
+)
+
+/** 情绪层之外的基线（状态姿势 + 表情），供情绪结束时逐项归还 */
+function compose_pose(base: Record<string, number>): Record<string, number> {
+  const emotion = emotion_of(pet_emotion.value, !reduced_motion)
+  const pose = { ...base, ...emotion }
+  for (const id of EMOTION_KEYS) {
+    if (!(id in emotion)) pose[id] = base[id] ?? 0
+  }
+  return pose
+}
+
 /* ------------------------------ 视线跟随 ------------------------------ */
 
 const pointer = { x: 0, y: 0, active: false }
@@ -419,13 +518,15 @@ function frame(): void {
     const core = m.internalModel.coreModel
     const now = performance.now()
     const t = now / 1000
-    const pose = { ...pose_of(props.state), ...expression_of(props.expression) }
+    const pose = compose_pose({ ...pose_of(props.state), ...expression_of(props.expression) })
     const target: Record<string, number> = { ...current, ...pose }
 
     // 呼吸与身体微摆：所有状态都保留，否则像一张静止贴图
     target.ParamBreath = 0.5 + Math.sin(t * 1.6) * 0.4
     target.ParamBodyAngleX = Math.sin(t * 0.7) * 1.8
-    target.ParamBodyAngleZ = Math.sin(t * 0.5 + 1.2) * 1.2
+    // 身体微摆叠在情绪/状态的侧倾基线之上：直接赋值会把 excited 的 ParamBodyAngleZ 抹平
+    // （真壳实测 excited 峰值只读到 -0.821，与 happy 的 -0.924 同量级，卡 动作 4 的「大幅侧倾」等于 0 效果）
+    target.ParamBodyAngleZ = (pose.ParamBodyAngleZ ?? 0) + Math.sin(t * 0.5 + 1.2) * 1.2
 
     // 视线跟随（只影响眼球与头部小角度，不做大幅转头）
     if (pointer.active) {
@@ -433,6 +534,11 @@ function frame(): void {
       target.ParamEyeBallY = (target.ParamEyeBallY ?? 0) * 0.35 + pointer.y * 0.55
       target.ParamAngleX = pointer.x * 10
       target.ParamAngleY = pointer.y * 7
+    }
+
+    // PET-14：excited 的「幅度更大 + 短促」用现有 ParamAngleZ 做减幅摆动（不新增参数、不额外起帧循环）
+    if (pet_emotion.value === 'excited' && !reduced_motion) {
+      target.ParamAngleZ = 14 + Math.sin(t * 7) * 12
     }
 
     // 口型：播报用合成包络（装饰性），聆听用真实麦克风能量，其余闭合
@@ -490,7 +596,10 @@ function apply_pose(): void {
   const m = model.value
   if (!m) return
   try {
-    const pose = { ...current, ...pose_of(props.state), ...expression_of(props.expression) }
+    const pose = {
+      ...current,
+      ...compose_pose({ ...pose_of(props.state), ...expression_of(props.expression) })
+    }
     for (const id of Object.keys(current)) {
       const to = pose[id] ?? current[id]
       current[id] = to
@@ -502,7 +611,7 @@ function apply_pose(): void {
 }
 
 watch(
-  () => [props.state, props.expression, props.paused] as const,
+  () => [props.state, props.expression, props.paused, pet_emotion.value] as const,
   () => {
     if (props.paused) {
       // 先停 tick（呼吸/眨眼/注视都在 frame() 里），再把参数定格到当前状态

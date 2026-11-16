@@ -22,6 +22,8 @@ import type {
 import * as taskApi from '@/api/task'
 import type { ConversationMessage, TaskListItem } from '@/api/task'
 import type { ConversationMessageEventData } from '@/ws/client'
+import { EMOTION_LABELS, classify_emotion_local, usePetStore } from '@/stores/pet'
+import { useTtsStore } from '@/stores/tts'
 
 /** 单页历史消息条数（与服务端默认一致：1~200） */
 const MESSAGES_PAGE_SIZE = 50
@@ -255,6 +257,44 @@ export const useSessionStore = defineStore('session', () => {
       return
     }
     messages.value.push(to_message(data))
+    dispatch_pet_emotion(data)
+  }
+
+  /**
+   * PET-14 动作 3：闲聊回复 → 浮窗情绪演出。这里就是 `pet.dispatch` 的**第一个真实生产者**。
+   *
+   * - 只在 `role === 'assistant'` 且 `metadata.mode === 'chitchat'` 时派发（非闲聊**不派发**，
+   *   避免和 agent_status / task_progress 的业务状态打架）；
+   * - 后端没带 emotion 时用与后端**同一套规则**在本地兜底，来源标 `frontend_fallback`
+   *   （这不是后端已下发，报告与 console 记账都按这个口径）；
+   * - 播报进行中（TTS `playing`）一律丢弃不排队——动作 5 的优先级 speaking > … > 情绪；
+   * - 浏览器态无 `__TAURI__` 时 store 内部 no-op，不抛错、不弹窗。
+   */
+  function dispatch_pet_emotion(data: ConversationMessageEventData): void {
+    if (data.role !== 'assistant') return
+    const metadata = data.metadata
+    if (!metadata || metadata.mode !== 'chitchat') return
+
+    const raw = typeof metadata.emotion === 'string' ? metadata.emotion.trim() : ''
+    let source: 'rule' | 'frontend_fallback' = 'rule'
+    let emotion = raw
+    if (!emotion) {
+      // 后端未下发（老版本 / 分类失败回落）：本地兜底，来源如实标注
+      emotion = classify_emotion_local(data.content)
+      source = 'frontend_fallback'
+      console.info(`[pet] 后端未下发 emotion，前端兜底为 ${emotion}（emotion_source=frontend_fallback）`)
+    } else if (!(EMOTION_LABELS as readonly string[]).includes(emotion)) {
+      // 非法取值：回落 neutral + 记一条 warn，不抛异常（动作 6）
+      console.warn(`[pet] 未知 emotion 取值 ${JSON.stringify(raw)}，回落 neutral`)
+      emotion = 'neutral'
+    }
+
+    void usePetStore().dispatch_emotion(emotion, {
+      text: data.content,
+      turn_id: String(data.task_id),
+      busy: useTtsStore().playing,
+      source
+    })
   }
 
   /** 普通聊天消息落库后（发消息成功后）先占位，避免等待 WS 期间输入框无回显 */

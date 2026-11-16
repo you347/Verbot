@@ -88,6 +88,12 @@ export interface TaskProgressEventData {
 export interface ConversationMessageMetadata {
   tool_name?: string
   latency_ms?: number
+  /** PET-14：闲聊模式标记（当前后端只会在意图为 chitchat 时带 `"chitchat"`） */
+  mode?: string
+  /** PET-14：情绪标签，取值白名单 6 个（neutral/happy/excited/sad/worried/shy）；非闲聊不带该字段 */
+  emotion?: string
+  /** PET-14：标签来源。`rule` = 后端规则分类下发；`frontend_fallback` 只由前端本地记账写入 */
+  emotion_source?: string
   [key: string]: unknown
 }
 

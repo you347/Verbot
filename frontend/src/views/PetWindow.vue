@@ -3,15 +3,28 @@
  * 本文件用途：/pet 桌面浮窗的页面层——把 Rust 下发的 PetState 映射成
  * VoiceAvatar 的 (state, expression, scanning) 三件套，汇总角色 / 气泡 / 手柄
  * 三块命中区上报给 Rust，并处理可见性与降级。
+ * PET-14（Wave 4 Lane A）额外负责：MAP 的 6 个 `emo_*` 情绪态、情绪 → 附加姿势的
+ * provide 通道、1.6s 自动回落 idle、同情绪 10s 冷却、忙态（speak/listen/think/hide）丢弃。
  * 边界：不挂 AppLayout、不引 AppSidebar、不加 data-tauri-drag-region；
  *       穿透判定、吸附、避让全在 Rust；浏览器直开时所有 invoke 走 no-op。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+import type { Ref } from 'vue'
 import PetStage from '@/components/pet/PetStage.vue'
 import SpeechBubble from '@/components/pet/SpeechBubble.vue'
 import PetSizeMenu from '@/components/pet/PetSizeMenu.vue'
 import DragHandle from '@/components/pet/DragHandle.vue'
-import type { PetState, Rect } from '@/components/pet/types'
+import type { PetEmotion, PetState, Rect } from '@/components/pet/types'
+
+/**
+ * PET-14：情绪标签 → VoiceAvatar 附加姿势的注入通道。
+ * 为什么走 provide/inject 而不是 prop：中间层 `PetStage.vue` 的 prop 类型是
+ * 「5 态 / 3 表情」的窄联合，且它不在本卡（也不在任何 Lane）的可写白名单里；
+ * 情绪是跨层的展示态，不该由 PetStage 负责透传，inject 正好不动它一行。
+ * key 用字符串常量：`components/pet/types.ts` 依设计 §5.3 必须保持零运行时代码，
+ * 不能在那里放 `Symbol()`。VoiceAvatar.vue 的 `inject` 用的是同名常量。
+ */
+const PET_EMOTION_KEY = 'pet:emotion'
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
 type AvatarExpression = 'neutral' | 'smile' | 'sad'
@@ -22,7 +35,8 @@ interface PetView {
   scanning: boolean
 }
 
-/** §8.3 映射表：hide 不进入画面（走淡出卸载），这里给一个不闪的占位 */
+/** §8.3 映射表：hide 不进入画面（走淡出卸载），这里给一个不闪的占位。
+ *  最后 6 条是 PET-14 的情绪态（卡 动作 4 的定案表），附加姿势经 `pet_emotion` 注入给 VoiceAvatar。 */
 const MAP: Record<PetState, PetView> = {
   idle: { state: 'idle', expression: 'neutral', scanning: false },
   listen: { state: 'listening', expression: 'neutral', scanning: false },
@@ -32,13 +46,49 @@ const MAP: Record<PetState, PetView> = {
   fail: { state: 'error', expression: 'sad', scanning: false },
   scan: { state: 'thinking', expression: 'neutral', scanning: true },
   dodge: { state: 'idle', expression: 'neutral', scanning: false },
-  hide: { state: 'idle', expression: 'neutral', scanning: false }
+  hide: { state: 'idle', expression: 'neutral', scanning: false },
+  emo_neutral: { state: 'idle', expression: 'neutral', scanning: false },
+  emo_happy: { state: 'idle', expression: 'smile', scanning: false },
+  emo_excited: { state: 'idle', expression: 'smile', scanning: false },
+  emo_sad: { state: 'idle', expression: 'sad', scanning: false },
+  emo_worried: { state: 'thinking', expression: 'sad', scanning: false },
+  emo_shy: { state: 'idle', expression: 'smile', scanning: false }
+}
+
+/** 情绪态前缀：`emo_<tag>` 是浮窗与主窗口之间唯一的「情绪载带」（payload 结构不变） */
+const EMOTION_PREFIX = 'emo_'
+
+/** 6 个合法情绪标签（白名单，与后端 emotion.py 同源；未匹配一律 neutral） */
+const EMOTION_TAGS: readonly PetEmotion[] = ['neutral', 'happy', 'excited', 'sad', 'worried', 'shy']
+
+/** 动作 5：情绪动作 1.2s~2.0s 后自动回落 idle，取区间中位 1.6s */
+const EMOTION_HOLD_MS = 1600
+
+/** 动作 5：同一情绪 10s 内最多触发 1 次，避免连续消息抖动 */
+const EMOTION_COOLDOWN_MS = 10_000
+
+/** 忙态（优先级 speaking > listening > thinking > 情绪 > idle）：情绪不得打断它们 */
+const EMOTION_BLOCKED_STATES: readonly PetState[] = ['speak', 'listen', 'think', 'hide']
+
+function is_emotion_state(value: PetState): boolean {
+  return value.startsWith(EMOTION_PREFIX)
+}
+
+/** `emo_happy` → `'happy'`；非法后缀回落 `neutral` 并记 warn（动作 6：不抛异常） */
+function emotion_of_state(value: PetState): PetEmotion {
+  const tag = value.slice(EMOTION_PREFIX.length)
+  if (!(EMOTION_TAGS as readonly string[]).includes(tag)) {
+    console.warn(`[pet] 未知情绪态 ${value}，回落 neutral`)
+    return 'neutral'
+  }
+  return tag as PetEmotion
 }
 
 interface PetStatePayload {
   state?: PetState
   text?: string
   level?: number
+  turn_id?: string
 }
 
 interface RectSource {
@@ -88,6 +138,62 @@ async function invoke_checked(
 const pet_state = ref<PetState>('idle')
 const text = ref('')
 const level = ref(0)
+/** 最近一次派发的轮次标识（设计 §5.3 payload.turn_id；只用于排障时对齐「哪条回复演了哪个表情」） */
+const turn_id = ref('')
+
+/* ---------------- PET-14 · 情绪演出（回落 / 冷却 / 优先级） ---------------- */
+
+/** 注入给 VoiceAvatar 的情绪叠加层（业务态一律复位为 neutral） */
+const pet_emotion = ref<PetEmotion>('neutral')
+provide<Ref<PetEmotion>>(PET_EMOTION_KEY, pet_emotion)
+
+/** 回落定时器：只保留一个，连续新消息刷新它（动作 5「不叠加」） */
+let emotion_timer = 0
+/** 每个情绪标签最近一次触发时刻（冷却判据） */
+const emotion_last_at: Record<PetEmotion, number> = {
+  neutral: 0, happy: 0, excited: 0, sad: 0, worried: 0, shy: 0
+}
+
+function clear_emotion(): void {
+  if (emotion_timer) {
+    window.clearTimeout(emotion_timer)
+    emotion_timer = 0
+  }
+  pet_emotion.value = 'neutral'
+}
+
+/** 到点回落：情绪叠加层无条件清掉；状态标签只在「还在演情绪」时才回落，别把中途进来的业务态拉回 idle */
+function fall_back_to_idle(): void {
+  emotion_timer = 0
+  pet_emotion.value = 'neutral'
+  if (!is_emotion_state(pet_state.value)) return
+  apply_state('idle')
+  schedule_emit()
+}
+
+/**
+ * 情绪派发：忙态（speak/listen/think/hide）优先 → 丢弃；同一情绪 10s 内只演一次。
+ * @returns 是否真的演了（false = 被优先级或冷却拦下）
+ */
+function try_emotion(next: PetState): boolean {
+  const tag = emotion_of_state(next)
+  if (EMOTION_BLOCKED_STATES.includes(pet_state.value)) {
+    console.warn(`[pet] ${pet_state.value} 进行中，情绪 ${tag} 丢弃（不排队）`)
+    return false
+  }
+  const now = Date.now()
+  if (now - emotion_last_at[tag] < EMOTION_COOLDOWN_MS) {
+    // 冷却：不重置正在演的定时器，也不重演（连续消息抖动比慢半拍更难看）
+    if (pet_state.value !== next) console.warn(`[pet] 情绪 ${tag} 10s 内已触发过，丢弃`)
+    return false
+  }
+  emotion_last_at[tag] = now
+  pet_emotion.value = tag
+  apply_state(next)
+  if (emotion_timer) window.clearTimeout(emotion_timer)
+  emotion_timer = window.setTimeout(fall_back_to_idle, EMOTION_HOLD_MS)
+  return true
+}
 
 const view = computed<PetView>(() => MAP[pet_state.value])
 const tone = computed<'normal' | 'warn'>(() => (pet_state.value === 'fail' ? 'warn' : 'normal'))
@@ -261,9 +367,19 @@ function apply_state(next: PetState): void {
 
 function on_pet_state(payload: unknown): void {
   const p = (payload ?? {}) as PetStatePayload
-  if (p.state && p.state in MAP) apply_state(p.state)
+  if (p.state && p.state in MAP) {
+    if (is_emotion_state(p.state)) {
+      // 情绪态：文案照更新（气泡跟的是这一条回复），演出则受优先级与冷却约束
+      try_emotion(p.state)
+    } else {
+      // 业务态：清掉情绪叠加与回落定时器，避免 1.6s 到点把 speak/listen 拉回 idle
+      clear_emotion()
+      apply_state(p.state)
+    }
+  }
   text.value = typeof p.text === 'string' ? p.text : ''
   level.value = typeof p.level === 'number' ? p.level : 0
+  if (p.turn_id !== undefined) turn_id.value = String(p.turn_id)
   schedule_emit()
 }
 
@@ -341,6 +457,11 @@ onBeforeUnmount(() => {
   if (raf_id) cancelAnimationFrame(raf_id)
   if (timer_id) window.clearTimeout(timer_id)
   if (hide_timer) window.clearTimeout(hide_timer)
+  // PET-14：卸载必须清掉情绪回落定时器，不留孤儿 timeout（动作 5）
+  if (emotion_timer) {
+    window.clearTimeout(emotion_timer)
+    emotion_timer = 0
+  }
   document.removeEventListener('visibilitychange', on_visibility)
   mq_ref?.removeEventListener('change', on_reduced)
   unlisteners.forEach((off) => off())
