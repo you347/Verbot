@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -576,7 +577,7 @@ def test_dead_is_auto_replayed_once_on_next_start(tmp_path: Path) -> None:
 def test_startup_drain_auto_compensates_dead_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """真实启动入口 ``main._start_effect_queue``：首轮 drain 后自动补偿一次。"""
+    """真实启动入口：装配后后台重放，首轮 drain 后自动补偿一次（P5/B9）。"""
     from app import main as main_module
 
     db = tmp_path / "effects.sqlite"
@@ -591,13 +592,139 @@ def test_startup_drain_auto_compensates_dead_once(
     monkeypatch.setattr(main_module, "_dead_replay_attempted", False)
     monkeypatch.setattr(orch, "build_effect_handlers", lambda: {})
 
-    run(main_module._start_effect_queue())
+    async def boot_once() -> None:
+        handlers = await main_module._start_effect_queue()
+        await main_module._startup_effect_replay(handlers)
+
+    run(boot_once())
 
     row = _row(db, "callback", "dead-boot")
     assert row["dead_replays"] == 1  # 自动补偿过一轮
-    # 进程内只补一次：再调用启动钩子不会继续累加
-    run(main_module._start_effect_queue())
+    # 进程内只补一次：再走一遍启动重放不会继续累加
+    run(boot_once())
     assert _row(db, "callback", "dead-boot")["dead_replays"] == 1
+
+
+def test_startup_drain_failure_still_compensates_dead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P5/B9：首轮 drain 抛错不得阻断 dead 补偿。"""
+    from app import main as main_module
+
+    db = tmp_path / "effects.sqlite"
+
+    async def seed() -> None:
+        q = EffectQueue(db, max_attempts=1)
+        await _make_dead(q, "callback", "dead-after-fail")
+        await q.close()
+
+    run(seed())
+    queue = EffectQueue(db, max_attempts=1)
+    monkeypatch.setattr(effects, "_effect_queue", queue)
+    monkeypatch.setattr(main_module, "_dead_replay_attempted", False)
+    monkeypatch.setattr(orch, "build_effect_handlers", lambda: {})
+
+    drains: list[int] = []
+
+    async def flaky_drain(handlers, **kwargs):
+        drains.append(1)
+        if len(drains) == 1:
+            raise RuntimeError("first drain boom")
+        return 0
+
+    monkeypatch.setattr(queue, "drain", flaky_drain)
+
+    async def boot_once() -> None:
+        handlers = await main_module._start_effect_queue()
+        await main_module._startup_effect_replay(handlers)  # 不得抛出
+        await queue.close()
+
+    run(boot_once())
+
+    assert len(drains) == 2, "首轮失败后仍应执行 dead 补偿后的第二次 drain"
+    assert _row(db, "callback", "dead-after-fail")["dead_replays"] == 1
+
+
+def test_startup_dead_compensation_failure_is_warning_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """P5/B9：dead 补偿失败只 warning，不向上抛。"""
+    from app import main as main_module
+
+    queue = EffectQueue(tmp_path / "effects.sqlite", max_attempts=1)
+    monkeypatch.setattr(effects, "_effect_queue", queue)
+    monkeypatch.setattr(main_module, "_dead_replay_attempted", False)
+    monkeypatch.setattr(orch, "build_effect_handlers", lambda: {})
+
+    async def ok_drain(handlers, **kwargs):
+        return 0
+
+    async def boom_retry_dead():
+        raise RuntimeError("retry_dead boom")
+
+    monkeypatch.setattr(queue, "drain", ok_drain)
+    monkeypatch.setattr(queue, "retry_dead", boom_retry_dead)
+
+    async def boot_once() -> None:
+        handlers = await main_module._start_effect_queue()
+        await main_module._startup_effect_replay(handlers)  # 不得抛出
+        await queue.close()
+
+    with caplog.at_level("WARNING"):
+        run(boot_once())
+
+    assert main_module._dead_replay_attempted is True
+    assert any("dead 自动补偿失败" in record.message for record in caplog.records)
+
+
+def test_startup_replay_swallows_unexpected_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P5/B9：后台任务兜底——队列获取异常也只记日志，不产生未处理异常。"""
+    from app import main as main_module
+
+    def boom_get_queue():
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(effects, "get_effect_queue", boom_get_queue)
+
+    run(main_module._startup_effect_replay({}))
+
+
+def test_startup_drain_does_not_block_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P5/B9：长队列 drain 在后台执行，/health 与 handler 表先就绪。"""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    async def stub(payload: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(orch, "build_effect_handlers", lambda: {"callback": stub})
+
+    async def slow_drain(self, handlers, **kwargs):
+        await asyncio.sleep(5)
+        return 0
+
+    monkeypatch.setattr(EffectQueue, "drain", slow_drain)
+
+    started = time.perf_counter()
+    with TestClient(app) as client:
+        handlers = client.app.state.effect_handlers
+        task = client.app.state.effect_startup_task
+        assert handlers == {"callback": stub}, "handler 表必须在启动期装配并挂到 app.state"
+        assert task is not None and not task.done(), "drain 应在后台任务中运行"
+
+        response = client.get("/health")
+        elapsed = time.perf_counter() - started
+        assert response.status_code == 200
+        assert response.json()["data"]["effects_dead"] is not None
+        assert elapsed < 2.0, "长 drain 不得阻塞 /health 就绪"
+
+    # 退出 with 时 _shutdown_resources 取消后台任务；若未收口会在这里报错/挂起
+    assert task.done()
 
 
 def test_dead_replayed_once_is_not_auto_replayed_again(tmp_path: Path) -> None:
@@ -655,6 +782,17 @@ def test_dead_replay_endpoint_drains_immediately(
     assert _row(db, "callback", "dead-api")["dead_replays"] == 1
 
     with TestClient(app) as client:
+        # P5/B9：启动 drain 已改为后台任务；先等它结束，避免与人工重放争抢同一行
+        startup_task = getattr(client.app.state, "effect_startup_task", None)
+        deadline = time.time() + 5
+        while (
+            startup_task is not None
+            and not startup_task.done()
+            and time.time() < deadline
+        ):
+            time.sleep(0.01)
+        assert startup_task is None or startup_task.done()
+
         response = client.post(
             "/api/v1/effects/dead/replay",
             json={"force": True},
