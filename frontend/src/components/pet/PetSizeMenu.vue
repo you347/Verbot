@@ -1,7 +1,12 @@
 <script setup lang="ts">
 /**
  * 本文件用途：浮窗右键形象后的尺寸档位菜单（30% / 50% / 100% / 150%）。
- * 交互：role=menu + menuitemradio；Esc 关闭；window capture pointerdown 在菜单外关闭。
+ * 交互：role=menu + menuitemradio；显式关闭按钮（✕，纯指针点击）；Esc 关闭；
+ *       window capture pointerdown 在菜单外关闭。
+ * 真壳可达性（PET-15）：浮窗建窗 focusable(false)（desktop/src-tauri/src/pet.rs:153，
+ *       D41「不抢焦点」刻意设计），真壳里收不到键盘事件，Esc 分支仅浏览器态可用；
+ *       pointerdown 只在窗口内有效，点在桌面（窗口外）收不到事件。
+ *       因此头部 ✕ 按钮是真壳里唯一不依赖焦点、不依赖选中档位即可退出菜单的路径。
  * 边界：父级 .pet-window 是 pointer-events:none，故菜单自身必须显式 auto；
  *       位置由父级通过 left/top 传入，菜单只负责把自身矩形暴露给命中区上报。
  */
@@ -92,6 +97,13 @@ defineExpose({ rect })
 <template>
   <div v-if="open" ref="root" class="pet-size" role="menu" aria-label="形象尺寸">
     <button
+      type="button"
+      class="pet-size__close"
+      role="menuitem"
+      aria-label="关闭尺寸菜单"
+      @click="emit('close')"
+    >✕</button>
+    <button
       v-for="level in LEVELS"
       :key="level.ratio"
       type="button"
@@ -136,6 +148,28 @@ defineExpose({ rect })
   line-height: 1.5;
   text-align: left;
   cursor: pointer;
+}
+
+/* 显式关闭入口（PET-15）：与 .pet-size__item 同族样式，纯指针点击生效；
+   真壳无键盘焦点，Esc 不可达，本按钮是唯一不依赖焦点/档位的退出路径 */
+.pet-size__close {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.pet-size__close:hover,
+.pet-size__close:focus-visible {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
 }
 
 .pet-size__item:hover,
