@@ -13,7 +13,7 @@ import java.time.LocalDateTime;
  * {@code ds-superAgent/AGENT-EXECUTION-SPEC.md} §4.2。</p>
  *
  * <p>状态：{@code pending}（已下发未确认）/ {@code running}（Python 已上报或在跑）/
- * {@code ended}（含 completed/error/cancelled/restarted/revoked 等原因，见 {@code endedReason}）。</p>
+ * {@code ended}（含 completed/error/cancelled/restarted/revoked/superseded 等原因，见 {@code endedReason}）。</p>
  */
 @TableName("task_runs")
 public class TaskRun {
@@ -36,7 +36,7 @@ public class TaskRun {
 
     private LocalDateTime endedAt;
 
-    /** completed/error/cancelled/restarted/revoked。 */
+    /** completed/error/cancelled/restarted/revoked/superseded。 */
     private String endedReason;
 
     /** run 的最后一次报告状态。 */

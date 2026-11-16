@@ -7,6 +7,8 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -33,6 +35,8 @@ import java.util.Set;
 @Service
 public class TaskWriteTxService {
 
+    private static final Logger log = LoggerFactory.getLogger(TaskWriteTxService.class);
+
     private static final String STATUS_EXECUTING = "executing";
 
     private static final String STATUS_ERROR = "error";
@@ -51,6 +55,9 @@ public class TaskWriteTxService {
     private static final Set<String> REVOKE_CONVERGE_STATUSES = ACTIVE_STATUSES;
 
     private static final String EVENT_REVOKED_CONVERGED = "revoked_converged";
+
+    /** 重复编排收口旧子任务 run 的 ended_reason（P5/B8；不新增任务状态枚举）。 */
+    private static final String ENDED_REASON_SUPERSEDED = "superseded";
 
     private final TaskMapper taskMapper;
 
@@ -161,6 +168,12 @@ public class TaskWriteTxService {
      * 由父任务占 1 槽，子 run 不占槽（与配额只统计顶层任务的口径一致）。占不到槽时在写任何行
      * 之前直接失败；槽写入在 {@link TaskDispatchLimiter} 的独立事务中提交，调用方事务回滚
      * 不会撤销许可，因此本次新占的槽要显式归还（父任务原本已持槽则保留）。</p>
+     *
+     * <p><b>重复编排</b>（P5/B8）：{@code startRun(parent)} 成功后、写入新一批之前，先收口
+     * 同一父任务上一批子任务——active run 以 {@code ended_reason='superseded'} 结束，
+     * 非终态子任务行收敛为 {@code cancelled}（行保留，不物理删除）。只动子任务：父任务槽位
+     * 与父 run 不受影响；父任务仍有 active run 时 {@code startRun} 会先失败，不会误收口
+     * 正在执行的批次。</p>
      */
     @Transactional
     public SupervisePreparation prepareSupervise(Task parent, long userId, List<Task> children) {
@@ -171,6 +184,8 @@ public class TaskWriteTxService {
         try {
             LocalDateTime now = LocalDateTime.now();
             TaskRun parentRun = taskRunService.startRun(parent);
+            // P5/B8：旧批次必须先于新一批插入收口，否则父任务下会累积活跃子任务/run
+            supersedePreviousChildren(parent.getId(), now);
             List<Long> childTaskIds = new ArrayList<>(children.size());
             List<String> childRunIds = new ArrayList<>(children.size());
             for (Task child : children) {
@@ -192,6 +207,41 @@ public class TaskWriteTxService {
                 taskDispatchLimiter.release(parent.getId());
             }
             throw ex;
+        }
+    }
+
+    /**
+     * 收口同一父任务上一批子任务（P5/B8）。
+     *
+     * <p>旧子任务的 {@code pending/running} run 以 {@code ended_reason='superseded'} 结束；
+     * 旧子任务行保留（不物理删除），非终态收敛为 {@code cancelled}，避免父任务下同时存在
+     * 两批活跃子任务。只动子任务：父任务槽位与父 run 不受影响，子任务从未持槽，
+     * {@code markEnded} 里的 {@code release} 对它们是无副作用的 DB DELETE。</p>
+     */
+    private void supersedePreviousChildren(long parentId, LocalDateTime now) {
+        List<Long> childIds = jdbcTemplate.queryForList(
+                "SELECT id FROM tasks WHERE parent_task_id = ?", Long.class, parentId);
+        if (childIds.isEmpty()) {
+            // 首次编排：没有旧批次，不产生额外 UPDATE（也保持既有调用方断言稳定）
+            return;
+        }
+        List<String> activeRunIds = jdbcTemplate.queryForList(
+                "SELECT r.run_id FROM task_runs r JOIN tasks c ON c.id = r.task_id"
+                        + " WHERE c.parent_task_id = ? AND r.state IN ('pending','running')",
+                String.class, parentId);
+        for (String runId : activeRunIds) {
+            taskRunService.markEnded(runId, ENDED_REASON_SUPERSEDED, null,
+                    "superseded by a new supervise batch");
+        }
+        int converged = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getParentTaskId, parentId)
+                .notIn(Task::getStatus, TERMINAL_STATUSES)
+                .set(Task::getStatus, STATUS_CANCELLED)
+                .set(Task::getCompletedAt, now)
+                .set(Task::getUpdatedAt, now));
+        if (!activeRunIds.isEmpty() || converged > 0) {
+            log.info("重复编排收口旧子任务：parent_id={} 结束 run={} 收敛任务={}",
+                    parentId, activeRunIds.size(), converged);
         }
     }
 
