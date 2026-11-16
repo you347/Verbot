@@ -157,3 +157,13 @@
 欠账 #6 的正解是给前端加测试运行器（vitest + `frontend/package.json` 加 `test` 脚本 + 一个 `vitest.config.ts`），把 `useSafeZone.collectForbidden()`、`PetWindow` 的 `MAP`/回落定时器、`VoiceAvatar.expression_of()` 参数表从「只能人工目测」升级为可自动回归。
 
 代价与取舍：新增 devDependency 与构建配置属基建决策，会改动 `frontend/package.json` / `package-lock.json`（四路所有权之外），且首次接入要定 `happy-dom`/`jsdom` 选型。**建议排在 Wave 4 之后单独立卡**；在此之前，宠物链路唯一的自动化护栏是那 4 条 Rust 几何测试 + `type-check`。
+
+### 9.1 【主控补记 2026-11-16 · 已批准并出卡】
+
+上节的「建议排在 Wave 4 之后单独立卡」已被采纳：主控批准后出卡 `cards/PET-18-TESTBASE.md`，**不并入本波四泳道所有权矩阵**，作为 Wave 4 的第五张卡单独派发。原文照留，不改写。
+
+出卡时新增的实测前提（本节效力高于卡内推导，也高于上节的泛泛取舍）：
+
+- **`vitest` 必须钉 `^3.2.4`，不能取 latest。** 现采 `vitest@5.1.0` 的 `peerDependencies.vite` 为 `^6.4.0 || ^7.0.0 || ^8.0.0`，本项目 `vite@5.4.x`，装不上；`vitest@3.2.4` 的 `dependencies.vite` 为 `^5.0.0 || ^6.0.0 || ^7.0.0-0`，与 Vite 5 同源可复用。升级 Vite/Vue 不属本卡范围（卡内 §2 禁止项）。
+- **禁止 `globals: true`。** 开了之后 `vue-tsc --noEmit` 这道既有门禁会因找不到 `describe/it/expect` 类型而报错，等于用新门禁换掉旧门禁。改由测试文件显式 `import { describe, it, expect } from "vitest"`。
+- **本卡真正要守的是 `PET-14` 的两份手维护情绪词表。** 卡内把「前后端词表逐项一致」定成中心断言，并配一条**反向证明**：故意改坏一个词必须让测试变红，随后恢复零 diff——没有反向证明的一致性测试等于没有测试。
