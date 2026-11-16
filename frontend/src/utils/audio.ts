@@ -6,11 +6,11 @@
  *   - contracts/openapi/python-voice.yaml —— ASR 入参 audio_base64 / audio_format / sample_rate。
  * 主要责任：
  *   1. 提供 MediaRecorder 采集 → 解码 → 下混单声道 → 重采样 16kHz → WAV(PCM16) → base64 的完整链路；
- *   2. 供 views/Voice.vue（完整语音页）与 components/VoiceOrb.vue（加速球浮窗）共用。
+ *   2. 供 views/Voice.vue（完整语音页）、composables/useDictation.ts（ComposerBar 内联听写）
+ *      与 components/VoiceOrb.vue（加速球浮窗）共用。
  * 说明：
- *   Voice.vue 内目前保留了**同源实现**（该页已在 P1 验收通过，暂不改造以零回归风险）。
- *   两处实现逻辑一致，统一收敛列入 P3/P4 的前端重构（见
- *   doc/电子规划/p4/待实现-桌面浮窗语音助手.md 的「关联重构」一节）。
+ *   历史上 Voice.vue 内另存一份**同源实现**（P1 已验收，当时为避免回归风险暂不改造）。
+ *   该副本已由 PET-16 收敛删除（2026-11-16，判定为完全等价），本文件是这两条链路的唯一定义处。
  */
 
 /** 目标采样率（16kHz，与 python-voice.yaml 默认值一致） */
