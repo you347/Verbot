@@ -18,6 +18,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -29,9 +30,8 @@ import static org.mockito.Mockito.when;
 /**
  * {@link TaskMandateBackfillRunner} 单测（纯 Mockito，不连 MySQL / Python）。
  *
- * <p>重点验证扫描口径：Runner 的候选 SQL <b>不按 status 过滤</b>，
- * 因此停在 {@code waiting_input} 的存量任务同样会被补发授权。本卡不改 Runner 业务逻辑，
- * 测试只锁定其现有行为。</p>
+ * <p>重点验证扫描口径（P5/B6）：候选 SQL 只排除终态 {@code done/cancelled/error}，
+ * 停在 {@code waiting_input} 等非终态的存量任务仍会被补发。</p>
  */
 @ExtendWith(MockitoExtension.class)
 class TaskMandateBackfillRunnerTest {
@@ -50,9 +50,9 @@ class TaskMandateBackfillRunnerTest {
     }
 
     @Test
-    @DisplayName("waiting_input 存量任务（mandate_id 为空）会被补发：扫描 SQL 无 status 过滤")
+    @DisplayName("waiting_input 存量任务会被补发；扫描 SQL 只排除终态（P5/B6）")
     void run_backfillsWaitingInputTask() {
-        // 该任务在库里状态是 waiting_input，但 Runner 只按 mandate_id/is_deleted 扫描
+        // waiting_input 属非终态，必须进入候选；终态由 SQL 的 NOT IN 排除
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", 42L);
         row.put("user_id", 1L);
@@ -73,7 +73,11 @@ class TaskMandateBackfillRunnerTest {
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
         verify(jdbcTemplate).queryForList(sqlCaptor.capture(), eq(Long.class));
-        assertFalse(sqlCaptor.getValue().toLowerCase().contains("status"),
-                "扫描 SQL 不应按 status 过滤，waiting_input 任务也必须进入补发候选");
+        String scanSql = sqlCaptor.getValue().toLowerCase();
+        assertTrue(scanSql.contains("status not in"),
+                "扫描 SQL 必须排除终态，避免给 done/cancelled/error 历史任务补发");
+        assertTrue(scanSql.contains("done") && scanSql.contains("cancelled") && scanSql.contains("error"));
+        assertFalse(scanSql.contains("waiting_input"),
+                "非终态（waiting_input 等）不得被排除");
     }
 }
