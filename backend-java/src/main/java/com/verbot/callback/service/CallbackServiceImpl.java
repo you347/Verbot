@@ -14,6 +14,7 @@ import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.dedup.CallbackDedupStore;
 import com.verbot.callback.entity.AgentMessage;
@@ -22,6 +23,7 @@ import com.verbot.callback.entity.GlobalMemory;
 import com.verbot.callback.entity.LlmUsage;
 import com.verbot.callback.entity.Notification;
 import com.verbot.callback.entity.Output;
+import com.verbot.callback.entity.ToolResultEvent;
 import com.verbot.callback.entity.WorkReport;
 import com.verbot.callback.mapper.AgentMessageMapper;
 import com.verbot.callback.mapper.ConversationLogMapper;
@@ -29,6 +31,7 @@ import com.verbot.callback.mapper.GlobalMemoryMapper;
 import com.verbot.callback.mapper.LlmUsageMapper;
 import com.verbot.callback.mapper.NotificationMapper;
 import com.verbot.callback.mapper.OutputMapper;
+import com.verbot.callback.mapper.ToolResultEventMapper;
 import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
@@ -43,6 +46,8 @@ import com.verbot.task.service.TaskRunService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,8 +55,12 @@ import org.springframework.util.StringUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 
@@ -61,7 +70,7 @@ import java.util.Set;
  * <p>用途：把回调落库到 {@code tasks} / {@code task_steps} / {@code conversation_logs} /
  * {@code outputs} / {@code notifications} / {@code global_memories}（P1 六入口）
  * 以及 {@code agent_messages} / {@code work_reports} / {@code llm_usage}（M1 新增三入口）
- * —— 业务表只有 Java 能写。</p>
+ * 与 {@code tool_result_events}（P6/A1 工具结果账本）—— 业务表只有 Java 能写。</p>
  *
  * <p>依据契约：{@code contracts/openapi/java-api.yaml} 第十五节（tag: callback）；
  * 字段与列映射见 {@code database/schema.sql}（§8.3~§8.5 为 M1 增量）。</p>
@@ -153,6 +162,26 @@ public class CallbackServiceImpl implements CallbackService {
     /** 全局记忆来源：回调固定为 AI 提取。 */
     private static final String MEMORY_SOURCE_AI_EXTRACTED = "ai_extracted";
 
+    /**
+     * {@code tool_result_events.status} 允许值（P6/A1）。
+     *
+     * <p>只有真正执行过工具的结果才入账：参数校验失败、人工拒绝授权这两条「未执行」路径
+     * 的内容本来就没产生，入空行只会稀释账本。</p>
+     */
+    private static final Set<String> TOOL_RESULT_STATUSES = Set.of("done", "error");
+
+    /** {@code tool_result_events.tool} 为 VARCHAR(64)。 */
+    private static final int TOOL_LEDGER_TOOL_MAX_CHARS = 64;
+
+    /** {@code tool_result_events.tool_call_id} 为 VARCHAR(64)。 */
+    private static final int TOOL_LEDGER_CALL_ID_MAX_CHARS = 64;
+
+    /** {@code tool_result_events.message} 为 VARCHAR(512)（摘要副本，正文不受此限）。 */
+    private static final int TOOL_LEDGER_MESSAGE_MAX_CHARS = 512;
+
+    /** 入账正文上限默认值（字符）：与 {@code verbot.tool-ledger.max-chars} 的缺省一致。 */
+    static final int TOOL_LEDGER_MAX_CHARS_DEFAULT = 200000;
+
     /** 审计日志写入 {@code system_logs} 时使用的 module 值（P2/T22；仅审计，不再作为判重依据）。 */
     private static final String IDEMPOTENCY_MODULE = "callback";
 
@@ -194,6 +223,19 @@ public class CallbackServiceImpl implements CallbackService {
     /** 运行态真源（P5/V2）：run_id 绑定、心跳与终态收口。 */
     private final TaskRunService taskRunService;
 
+    /** 工具结果账本（P6/A1）：只追加写入 {@code tool_result_events}。 */
+    private final ToolResultEventMapper toolResultEventMapper;
+
+    /**
+     * 入账正文上限（字符，P6/A1）：超出部分不入库并置 {@code ledger_truncated=1}，
+     * {@code char_count} 仍记原文总长——水位可见，不静默丢。
+     *
+     * <p>{@code <=0} 表示不限（沿用 reaper 的「非正数即关闭」口径）；字段初始化值是脱离 Spring
+     * 容器构造（单测直接 {@code new}）时的兜底，容器内会被 {@code @Value} 覆盖。</p>
+     */
+    @Value("${verbot.tool-ledger.max-chars:" + TOOL_LEDGER_MAX_CHARS_DEFAULT + "}")
+    private int toolLedgerMaxChars = TOOL_LEDGER_MAX_CHARS_DEFAULT;
+
     public CallbackServiceImpl(TaskMapper taskMapper,
                                AgentMapper agentMapper,
                                TaskStepMapper taskStepMapper,
@@ -209,7 +251,8 @@ public class CallbackServiceImpl implements CallbackService {
                                JdbcTemplate jdbcTemplate,
                                com.verbot.output.service.OutputSnapshotStore outputSnapshotStore,
                                CallbackDedupStore callbackDedupStore,
-                               TaskRunService taskRunService) {
+                               TaskRunService taskRunService,
+                               ToolResultEventMapper toolResultEventMapper) {
         this.taskMapper = taskMapper;
         this.agentMapper = agentMapper;
         this.taskStepMapper = taskStepMapper;
@@ -226,6 +269,7 @@ public class CallbackServiceImpl implements CallbackService {
         this.outputSnapshotStore = outputSnapshotStore;
         this.callbackDedupStore = callbackDedupStore;
         this.taskRunService = taskRunService;
+        this.toolResultEventMapper = toolResultEventMapper;
     }
 
     // ---------------------------------------------------------------------
@@ -831,6 +875,178 @@ public class CallbackServiceImpl implements CallbackService {
         llmUsageMapper.insert(usage);
         log.info("回调落库 llm_usage: model={} in={} out={} estimated={}",
                 request.getModelName(), request.getInputTokens(), request.getOutputTokens(), usage.getIsEstimated());
+    }
+
+    // ---------------------------------------------------------------------
+    // 10) 工具结果账本 -> tool_result_events（P6/A1，只追加）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 回调工具结果原文入账（P6/A1）。
+     *
+     * <p>语义：Python 每执行完一个工具，把【折叠前的完整正文】上报一次，Java 追加一行。
+     * 本方法只写 {@code tool_result_events}，不改 {@code tasks} / {@code task_steps}，
+     * 也不推进任何状态——账本是审计旁路，与状态机解耦。</p>
+     *
+     * <p>与 P6/C1 的关系：C1 的上下文折叠只作用于「喂给模型的那一份」，被折掉的中段
+     * 不可逆丢弃。CLC 的负债闭环要求「压缩即可偿还」，偿还的前提是原文另有归属，本表即该归属。
+     * 返回值就是归属坐标：Python 把它写进折叠脚注，人/模型据此可查回原文。</p>
+     *
+     * <p>幂等（两道互补防线）：先按 {@code request_id} 走 {@code callback_dedup}，拦住同一逻辑
+     * 回调的重试投递；再靠唯一键 {@code (task_id, run_id, step_order, tool_call_id)} 兜住并发/
+     * 跨进程重复。四列全部 NOT NULL，且必须四列一起看：{@code step_order} 每次 run（含续跑同一
+     * run）都从 1 重新计数，同一轮 LLM 还可并行发多个 tool_calls——少任一维都会把后续正文
+     * 当重复而静默丢弃，而「静默丢行」正是账本最不能接受的失效。</p>
+     *
+     * <p>不静默丢：{@code run_id} 超长、定长列超长、正文超入账上限都只在落库值上体现并 WARN，
+     * {@code char_count} 始终记原文总长、{@code ledger_truncated} 标记被截断的行。</p>
+     */
+    @Override
+    public Long callbackToolResult(Long taskId, CallbackToolResultRequest request) {
+        requireTaskId(taskId);
+        if (request == null) {
+            throw invalid("请求体不能为空");
+        }
+        Integer stepOrder = request.getStepOrder();
+        if (stepOrder == null || stepOrder < 1) {
+            throw invalid("step_order 必须为不小于 1 的整数");
+        }
+        String status = normalizeStatus(request.getStatus(), TOOL_RESULT_STATUSES, "工具结果状态");
+        if (!StringUtils.hasText(request.getTool())) {
+            throw invalid("tool 不能为空");
+        }
+        if (!StringUtils.hasText(request.getToolCallId())) {
+            // 唯一键第四维，缺它就无法区分同一 step_order 下的并行/重放调用。
+            throw invalid("tool_call_id 不能为空");
+        }
+        requireTaskExists(taskId);
+
+        String runId = normalizeLedgerRunId(request.getRunId(), taskId);
+        String tool = capVarchar("tool_result_events.tool", request.getTool().strip(), TOOL_LEDGER_TOOL_MAX_CHARS);
+        String toolCallId = capVarchar("tool_result_events.tool_call_id", request.getToolCallId().strip(),
+                TOOL_LEDGER_CALL_ID_MAX_CHARS);
+        String message = capVarchar("tool_result_events.message", request.getMessage(),
+                TOOL_LEDGER_MESSAGE_MAX_CHARS);
+
+        // request_id 命中即重复投递：不再新增行，但要把已有行的 id 如实话回去（脚注要引用它）。
+        if (!claim(request.getRequestId(), "tool_result", taskId)) {
+            Long existing = findLedgerId(taskId, runId, stepOrder, toolCallId);
+            log.info("工具结果回调重复投递（request_id 命中）: task_id={} run_id={} step_order={} "
+                            + "tool_call_id={} 已有行={}",
+                    taskId, runId, stepOrder, toolCallId, existing);
+            return existing;
+        }
+
+        String content = request.getContent();
+        int receivedChars = content == null ? 0 : content.length();
+        // char_count 记「截断前的原文总长」：客户端声明值偏小或缺省时，按实收长度兜底。
+        Integer declared = request.getCharCount();
+        int charCount = declared == null || declared < receivedChars ? receivedChars : declared;
+        boolean ledgerTruncated = false;
+        if (toolLedgerMaxChars > 0 && receivedChars > toolLedgerMaxChars) {
+            content = truncateAtCharBoundary(content, toolLedgerMaxChars);
+            ledgerTruncated = true;
+        }
+
+        ToolResultEvent event = new ToolResultEvent();
+        event.setTaskId(taskId);
+        event.setRunId(runId);
+        event.setStepOrder(stepOrder);
+        event.setTool(tool);
+        event.setToolCallId(toolCallId);
+        event.setStatus(status);
+        event.setMessage(message);
+        event.setContent(content);
+        event.setCharCount(charCount);
+        event.setLedgerTruncated(ledgerTruncated ? 1 : 0);
+        event.setSourceTruncated(Boolean.TRUE.equals(request.getSourceTruncated()) ? 1 : 0);
+        // sha256 由服务端按最终入库正文计算：读回即可自校验，不采信客户端值。
+        event.setSha256(sha256Hex(content));
+        event.setDurationMs(request.getDurationMs());
+        event.setCreatedAt(LocalDateTime.now());
+        try {
+            toolResultEventMapper.insert(event);
+        } catch (DuplicateKeyException e) {
+            // 同一 (task_id, run_id, step_order, tool_call_id) 已有行：账本只保留首份原文。
+            Long existing = findLedgerId(taskId, runId, stepOrder, toolCallId);
+            log.info("工具结果已入账，忽略重复投递: task_id={} run_id={} step_order={} tool={} 已有行={}",
+                    taskId, runId, stepOrder, tool, existing);
+            return existing;
+        }
+        log.info("回调入账 tool_result_events: id={} task_id={} run_id={} step_order={} tool={} status={} "
+                        + "chars={} ledger_truncated={} source_truncated={} sha256={}",
+                event.getId(), taskId, runId, stepOrder, tool, status, charCount, ledgerTruncated,
+                event.getSourceTruncated(), event.getSha256());
+        return event.getId();
+    }
+
+    /** 按唯一键回查已入账行的 id（重复投递时给 Python 一个可引用的坐标）；查不到返回 {@code null}。 */
+    private Long findLedgerId(Long taskId, String runId, Integer stepOrder, String toolCallId) {
+        ToolResultEvent existing = toolResultEventMapper.selectOne(Wrappers.<ToolResultEvent>lambdaQuery()
+                .eq(ToolResultEvent::getTaskId, taskId)
+                .eq(ToolResultEvent::getRunId, runId)
+                .eq(ToolResultEvent::getStepOrder, stepOrder)
+                .eq(ToolResultEvent::getToolCallId, toolCallId)
+                .last("LIMIT 1"));
+        return existing == null ? null : existing.getId();
+    }
+
+    /**
+     * 账本 {@code run_id} 兜底：空白按空串入账，超过 CHAR(36) 不截断冒充、同样按空串并 WARN。
+     *
+     * <p>用空串而不是 NULL：本列参与唯一键，MySQL 唯一索引对 NULL 不判重，留 NULL 会让
+     * 结构性判重整条失效。空串少掉的只是「与 task_runs 的关联」，不影响账本自身的唯一性。</p>
+     */
+    private String normalizeLedgerRunId(String runId, Long taskId) {
+        if (!StringUtils.hasText(runId)) {
+            return "";
+        }
+        String trimmed = runId.strip();
+        if (trimmed.length() > RUN_ID_MAX_LENGTH) {
+            log.warn("工具结果入账 run_id 超长（>{}），该维度按空串入账: task_id={} run_id_chars={}",
+                    RUN_ID_MAX_LENGTH, taskId, trimmed.length());
+            return "";
+        }
+        return trimmed;
+    }
+
+    /** 定长 VARCHAR 列兜底：超长按字符边界截断并 WARN，不让整条回调因单个非关键列失败。 */
+    private String capVarchar(String column, String value, int maxChars) {
+        if (value == null || value.length() <= maxChars) {
+            return value;
+        }
+        log.warn("回调字段超长已截断: column={} max_chars={} actual_chars={}", column, maxChars, value.length());
+        return truncateAtCharBoundary(value, maxChars);
+    }
+
+    /**
+     * 按字符数截断，切点若落在代理对中间则前退 1，避免留下孤立代理项（utf8mb4 无法编码）。
+     *
+     * <p>按字符而非字节截断：列宽（MEDIUMTEXT 16MB / VARCHAR 512）在正常取值下不会是瓶颈，
+     * 而「上限」的业务语义是「多少字的正文还看得回来」。</p>
+     */
+    static String truncateAtCharBoundary(String value, int maxChars) {
+        if (value == null || value.length() <= maxChars) {
+            return value;
+        }
+        int cut = maxChars;
+        if (Character.isHighSurrogate(value.charAt(cut - 1))) {
+            cut--;
+        }
+        return value.substring(0, cut);
+    }
+
+    /** 服务端计算入库正文的 sha256（十六进制小写）；{@code null} 正文返回 {@code null}。 */
+    static String sha256Hex(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 摘要不可用", e);
+        }
     }
 
     // ---------------------------------------------------------------------

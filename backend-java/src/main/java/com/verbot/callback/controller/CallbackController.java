@@ -10,6 +10,7 @@ import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.service.CallbackService;
 import com.verbot.common.api.ApiResponse;
@@ -24,7 +25,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Python -> Java 回调统一入口（tag: callback，共 6 个）。
+ * Python -> Java 回调统一入口（tag: callback，共 12 个：P1 六入口 + M1 三入口 +
+ * 计划/心跳（P5）+ 工具结果账本（P6/A1））。
  *
  * <p>用途：接收 Python 侧回调，由 Java 落库（业务表只有 Java 能写）。</p>
  *
@@ -86,6 +88,20 @@ public class CallbackController {
                                               @Valid @RequestBody CallbackTaskStepRequest request) {
         callbackService.callbackTaskStep(taskId, request);
         return ApiResponse.ok();
+    }
+
+    /**
+     * 回调工具结果原文入账（写入表 {@code tool_result_events}，P6/A1）。
+     *
+     * <p>{@code POST /api/v1/callback/tasks/{task_id}/tool-results}；Python 每执行完一个工具
+     * 回调一次，上报【折叠前的完整正文】，作为上下文折叠（P6/C1）的可回溯依据。
+     * 只追加，不修改 {@code tasks} / {@code task_steps}；重复投递按已入账处理。
+     * {@code data} 为账本行 id，Python 折叠脚注据此引用原文。</p>
+     */
+    @PostMapping("/tasks/{task_id}/tool-results")
+    public ApiResponse<Long> callbackToolResult(@PathVariable("task_id") Long taskId,
+                                                @Valid @RequestBody CallbackToolResultRequest request) {
+        return ApiResponse.ok(callbackService.callbackToolResult(taskId, request));
     }
 
     /**

@@ -15,6 +15,8 @@ Python → Java 回调（``/api/v1/callback/**``）的出站请求体模型。
   - ``CallbackMessageRequest`` → ``POST /api/v1/callback/messages``（写 ``agent_messages``，M1-D 新增）
   - ``CallbackReportRequest`` → ``POST /api/v1/callback/reports``（写 ``work_reports``，M1-F 新增）
   - ``CallbackUsageRequest`` → ``POST /api/v1/callback/usage``（写 ``llm_usage``，M1-G 新增）
+  - ``CallbackToolResultRequest`` → ``POST /api/v1/callback/tasks/{task_id}/tool-results``
+    （写 ``tool_result_events``，P6/A1 新增：折叠前原文入账）
 - ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写，Python 经回调落库）/§8（D1 内部回调）
 
 主要责任模块
@@ -47,6 +49,9 @@ TaskStatusValue = Literal[
 TaskStepStatusValue = Literal["pending", "executing", "done", "error", "skipped"]
 #: 任务步骤类型枚举 —— java-api.yaml#CallbackTaskStepRequest.step_type（P2.7，对齐 thinking-chain-spec §12.2）
 TaskStepTypeValue = Literal["search", "action", "subaction", "deadend", "running", "finish"]
+#: 工具结果状态枚举 —— java-api.yaml#CallbackToolResultRequest.status（P6/A1）
+#: 只有真正执行过的工具结果才入账；参数校验失败/人工拒绝授权没有正文，不入账。
+ToolResultStatusValue = Literal["done", "error"]
 
 
 class StepTag(BaseModel):
@@ -170,6 +175,31 @@ class CallbackTaskStepRequest(BaseModel):
     input_params: Optional[dict[str, Any]] = Field(default=None, description="工具输入参数")
     output_result: Optional[str] = Field(default=None, description="执行结果")
     duration_ms: Optional[int] = Field(default=None, description="执行耗时（毫秒）")
+
+
+class CallbackToolResultRequest(BaseModel):
+    """回调工具结果原文 —— java-api.yaml#CallbackToolResultRequest（写入 tool_result_events，P6/A1）。
+
+    只追加、不改状态：本模型承载【折叠前的完整正文】，是 P6/C1 上下文折叠的偿还坐标。
+    ``step_order`` / ``tool`` / ``tool_call_id`` 三者加上路径里的 ``task_id`` 与可选 ``run_id``
+    共同构成 Java 侧唯一键 —— 少任一维都会让续跑/并行工具调用的正文被当重复而静默丢弃。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    request_id: Optional[str] = Field(default=None, description="幂等键（可选），Java 侧按它去重")
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
+    step_order: int = Field(description="步骤序号（从 1 开始，与 task_steps 同口径）")
+    tool: str = Field(description="工具编码（file_read / web_scrape / shell_exec 等）")
+    tool_call_id: str = Field(description="LLM tool_calls 调用 ID（唯一键第四维，必填）")
+    status: ToolResultStatusValue = Field(description="结果状态：done / error")
+    message: Optional[str] = Field(default=None, description="结果摘要（ToolResult.message，与正文分列）")
+    content: Optional[str] = Field(default=None, description="折叠前的完整正文")
+    char_count: Optional[int] = Field(default=None, description="原文总字符数（截断前）")
+    source_truncated: Optional[bool] = Field(
+        default=None, description="工具侧是否已先行截断（ToolResult.truncated）"
+    )
+    duration_ms: Optional[int] = Field(default=None, description="工具执行耗时（毫秒）")
 
 
 # ---------------------------------------------------------------------------
