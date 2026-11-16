@@ -2371,6 +2371,8 @@ async def _call_llm_for_reply(
       - 工具集 = ``agent_config.skills`` ∩ ``registry.list_enabled()``，执行前逐个过
         ``registry.assert_invokable`` 门禁（不复制任何工具实现）；
       - 每轮 LLM 返回 ``tool_calls`` 则逐个执行、以 ``ToolMessage`` 回填，直到无 ``tool_calls``；
+      - ``ToolMessage`` 进上下文前按 P6/C1 折叠（单条上限 ``tool_context_max_chars``，
+        总量水位 ``react_context_max_chars`` 超限则最旧的滑出），审计与回调数据不受影响；
       - 循环轮数受 ``agent_config.max_turns`` 限制（防死循环）；达到上限后强制汇总；
       - 工具抛 ``ApiError``（含门禁/越界/类型/限流/上游）**不吞**，向上冒泡给
         ``_run_task_graph`` → ``_handle_task_error``，把 Agent 状态转 ``error``。
@@ -2443,6 +2445,8 @@ async def _call_llm_for_reply(
     for _turn in range(max_turns):
         # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权。
         _assert_mandate_active(task_id)
+        # P6/C1：单条已折叠仍可能因轮次累积打满窗口，发送前先做总量水位保护。
+        _evict_stale_tool_messages(messages)
         turn_started = time.perf_counter()
         ai = await bound_model.ainvoke(messages)
         # 每次调用都记一条用量：成本看板的数据源，缺 usage 时如实标 is_estimated
@@ -2682,7 +2686,13 @@ async def _call_llm_for_reply(
                 )
 
             messages.append(
-                ToolMessage(content=_tool_result_to_content(result), tool_call_id=call_id)
+                ToolMessage(
+                    content=_fold_tool_result(
+                        result, call_args=call_args, step_order=step_order
+                    ),
+                    tool_call_id=call_id,
+                    name=name,
+                )
             )
 
     if final_text is None:
@@ -2782,6 +2792,151 @@ def _tool_result_to_content(result: Any) -> str:
         payload = str(result.data)
     suffix = "（结果已截断）" if result.truncated else ""
     return f"{result.message}{suffix}\n{payload}"
+
+
+#: 工具结果里可能带大块正文的字段：折叠时按头尾保留、中段省略（P6/C1，CLC-006）。
+_TOOL_BULK_KEYS: tuple[str, ...] = ("content", "text", "stdout", "stderr")
+
+#: 折叠后仍原样保留的元数据：体积有界，且模型要靠它们判断要不要重取原文。
+_TOOL_META_KEYS: tuple[str, ...] = (
+    "path", "ext", "url", "status_code", "size", "file_name", "count",
+    "page_count", "char_count", "byte_size", "exit_code", "timed_out", "mode",
+)
+
+#: 滑出上下文窗口后的行首标记；同时用于识别「已滑出」的行，避免二次滑出。
+_TOOL_EVICTED_PREFIX = "〔已滑出上下文〕"
+
+
+def _fold_tool_result(
+    result: Any,
+    *,
+    call_args: Optional[dict[str, Any]] = None,
+    step_order: Optional[int] = None,
+) -> str:
+    """折叠工具结果后再进上下文（P6/C1）。
+
+    百炼每轮重发整条 ``messages``，未折叠的大块正文会按轮次累积：``file_read`` 单条
+    可达 ``file_read_max_chars=20000``，而 ``max_turns`` 默认 20。
+
+    折叠【只作用于喂给模型的这一份】。它并不等于「原文还在账本」——
+    ``task_steps.output_result`` 至今只存 ``result.message``，正文从未入账
+    （入账属 A1 事件账本卡的范围，见本卡验收的未闭合项）。所以这里必须显式告诉模型
+    少掉了多少、怎么再取，而不是静默截断：沿用 ``_tool_result_to_content``
+    的禁止静默原则。
+    """
+    import json
+
+    base = _tool_result_to_content(result)
+    limit = max(200, int(settings.tool_context_max_chars))
+    if not settings.tool_context_fold_enabled or not result.ok or len(base) <= limit:
+        # 软性失败只有 message 一栏，是模型下一步决策的唯一依据，不参与折叠。
+        return base
+
+    data_dict = result.data if isinstance(result.data, dict) else None
+    bulks: dict[str, str] = {}
+    if data_dict:
+        for key in _TOOL_BULK_KEYS:
+            value = data_dict.get(key)
+            if isinstance(value, str) and len(value) > 200:
+                bulks[key] = value
+    elif isinstance(result.data, list):
+        # file_search 这类返回条目列表的工具：整份列表就是正文
+        bulks["items"] = json.dumps(result.data, ensure_ascii=False, default=str)
+
+    if not bulks:
+        # 大块不在已知字段里（超长 message 或未知结构）：折叠通用负载而不是放行，
+        # 否则水位保护会被一条未知结构的结果直接击穿。
+        try:
+            bulks["payload"] = json.dumps(result.data, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            bulks["payload"] = str(result.data)
+
+    body_budget = max(200, limit - 800)
+    per_key = max(100, body_budget // len(bulks))
+    head_n = int(per_key * 0.6)
+    tail_n = per_key - head_n
+
+    lines: list[str] = [
+        f"[工具 {result.tool} {'成功' if result.ok else '未成功'}] "
+        f"{(result.message or '未知原因')[:200]}"
+        + ("（工具侧已截断）" if result.truncated else ""),
+    ]
+    if data_dict:
+        meta = {k: data_dict[k] for k in _TOOL_META_KEYS if k in data_dict}
+        if meta:
+            lines.append("字段：" + "；".join(f"{k}={v}" for k, v in meta.items()))
+
+    for key, text in bulks.items():
+        omitted = len(text) - head_n - tail_n
+        lines.append(f"—— {key} 开头 {head_n} 字符 ——")
+        lines.append(text[:head_n])
+        lines.append(f"……（中段省略 {omitted:,} 字符）……")
+        if tail_n > 0:
+            lines.append(text[-tail_n:])
+        lines.append(f"—— {key} 结尾 ——")
+
+    try:
+        args_text = json.dumps(call_args or {}, ensure_ascii=False, default=str)[:120]
+    except (TypeError, ValueError):
+        args_text = str(call_args)
+    audit = f"，审计 step_order={step_order}" if step_order is not None else ""
+    lines.append(
+        f"（已折叠：原文 {len(base):,} 字符 → 本条上限 {limit:,} 字符{audit}；"
+        f"需要完整内容请重新调用 {result.tool}({args_text})。"
+        "不要因为看不到中段就断言内容不存在。）"
+    )
+    folded = "\n".join(lines)
+    logger.info(
+        "工具结果折叠：tool=%s 原长=%d 折叠后=%d step_order=%s",
+        result.tool,
+        len(base),
+        len(folded),
+        step_order,
+    )
+    return folded
+
+
+def _evict_stale_tool_messages(messages: list[Any]) -> list[str]:
+    """总量超水位时把最旧的 ToolMessage 滑出上下文（P6/C1），返回被滑出的 tool_call_id。
+
+    【只改内容、不删消息】：``AIMessage.tool_calls`` 与 ``ToolMessage.tool_call_id``
+    必须一一对应，删行会让下一轮请求直接被模型侧拒掉。
+    """
+    limit = max(0, int(settings.react_context_max_chars))
+    if limit <= 0:
+        return []
+    total = sum(len(str(getattr(m, "content", "") or "")) for m in messages)
+    if total <= limit:
+        return []
+
+    evicted: list[str] = []
+    for msg in messages:
+        if total <= limit:
+            break
+        if type(msg).__name__ != "ToolMessage":
+            continue
+        content = str(msg.content or "")
+        if len(content) <= 200 or content.startswith(_TOOL_EVICTED_PREFIX):
+            continue
+        stub = (
+            f"{_TOOL_EVICTED_PREFIX}工具 {getattr(msg, 'name', '') or 'unknown'} 的结果"
+            f"（原 {len(content):,} 字符）已移出上下文窗口；"
+            "需要其内容请重新调用该工具，不要凭历史片段复述。"
+        )
+        msg.content = stub
+        total -= len(content) - len(stub)
+        call_id = getattr(msg, "tool_call_id", None)
+        if call_id:
+            evicted.append(str(call_id))
+
+    if evicted:
+        logger.warning(
+            "ReAct 上下文超水位（%d 字符）：滑出 %d 条最旧工具结果，tool_call_id=%s",
+            limit,
+            len(evicted),
+            evicted[:10],
+        )
+    return evicted
 
 
 def _message_text(content: Any) -> str:
