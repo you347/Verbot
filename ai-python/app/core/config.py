@@ -164,6 +164,14 @@ class Settings(BaseSettings):
     tool_rate_limit_per_min: int = 60    # 每 Agent 每分钟工具调用上限
     sandbox_temp_dirname: str = "verbot" # %TEMP% 下的子目录名，见安全沙箱设计 §3.1 根 #2
 
+    # ---------- 上下文折叠（P6/C1，CLC-006） ----------
+    # 只作用于「喂给模型的这一份」；审计侧（trace / task_steps）不受影响。
+    tool_context_fold_enabled: bool = True
+    # 单条 ToolMessage 的字符上限；超限按头 60% / 尾 40% 保留，中段省略并如实标注
+    tool_context_max_chars: int = 4000
+    # ReAct 循环内 messages 的总字符水位；超限从最旧的 ToolMessage 起滑出（AI/user 不动）
+    react_context_max_chars: int = 60000
+
     # ---------- L1 沙箱：出站请求校验（D32 / D37，SSRF 防护） ----------
     web_scrape_allowed_domains: str = ""     # 逗号/换行分隔；空表示拒绝全部出站抓取
     web_scrape_allowed_ports: str = "80,443" # 对齐 ADR D27
