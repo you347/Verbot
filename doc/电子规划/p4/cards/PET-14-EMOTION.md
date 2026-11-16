@@ -20,6 +20,20 @@
 9. 密钥：`ai-python/.env` 里 `DASHSCOPE_API_KEY` / `JWT_SECRET` 为空值，真实值在 Windows 用户环境变量。**只允许判断有没有，禁止读取或回显值**。
 10. 服务：8000 FastAPI / 8082 Java / 5175 Vue / 3307 MySQL / 6380 Redis / 8002 RedisInsight；语音链路直连 8000 不经 8082。
 
+> **【主控补记 2026-11-16】**
+> 本卡 §0 写于 2026-11-11，以下前提已失效，Lane A 一律以 `PET-Wave4-派发说明.md` §2 修正表为准（来源：2026-11-16 对代码与 git 逐条复核，不看报告看代码）：
+>
+> | 卡内原文（§0/§1） | 2026-11-16 现采实况 | 处置 |
+> |---|---|---|
+> | §0-8「工作区有 100+ 行既有未提交改动（HEAD `dde5507`）」 | 现采 HEAD=`8a9ed25`；开工快照须**自己现采** `git status --short`，工作区里的既有改动属并行泳道（Lane B/C）合法改动，非历史脏区 | 快照现采，别照抄卡，也别据此判别人失败 |
+> | §1「`orchestrator.py` 仅 `_emit_conversation_message` 的 assistant 调用点（约 `:576`）」 | 现采 `grep -n _emit_conversation_message` → assistant 调用点在 `orchestrator.py:730`（函数定义 `:1840`）；C1/A1 之后行号整体后移 | 按**符号名**定位，不按行号 |
+> | §1 可写白名单**不含** `ai-python/tests/**` | 但 V-2 要求「12 条样本 + 贴 pytest 原始输出」→ 卡自相矛盾 | **由主控裁决追加** `ai-python/tests/test_emotion.py`（新建）进可写白名单（见下） |
+> | §0-4/§1「`contracts/ws/events.md`」 | 该文件在**仓库根** `contracts/ws/events.md`（不在 `doc/` 下） | 别去 `doc/` 找 |
+> | §0-2「全项目无结构化 emotion 定义」 | 现采仍成立：`frontend/src`、`ai-python/app`、`backend-java/src/main`、`contracts/**` grep `emotion` 0 命中 | 前提有效，照做 |
+> | §0-5「Rust 零改动即可」 | 现采仍成立：`pet.rs:559` `pub fn pet_dispatch(state: String, …)` 自由字符串透传，`PetWindow.vue` 的 `MAP` 只需扩条目 | 前提有效；若发现必须改 Rust → 停手上报 |
+>
+> **可写白名单补记（由主控裁决追加）**：`ai-python/tests/test_emotion.py`（新建）纳入本卡可写白名单，用以满足 V-2「6 档各样本 + 未匹配回落 + pytest 原始输出」；此追加系修正原卡白名单与 V-2 的自相矛盾，不改变其余动作与判据。
+
 ---
 
 ## 1. 可写路径（白名单，除此之外一行不动）
