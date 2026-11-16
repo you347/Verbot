@@ -10,6 +10,7 @@ import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 
 /**
@@ -92,4 +93,21 @@ public interface CallbackService {
 
     /** 回调成本统计（{@code POST /api/v1/callback/usage}），写入表 {@code llm_usage}（M1-G）。 */
     void callbackUsage(CallbackUsageRequest request);
+
+    /**
+     * 回调工具结果账本（{@code POST /api/v1/callback/tasks/{task_id}/tool-results}），
+     * 写入表 {@code tool_result_events}（P6/A1，只追加）。
+     *
+     * <p>与 {@code callbackTaskStep} 的分工：步骤回调维护「步骤视图」（{@code task_steps}
+     * 允许同一 {@code (task_id, step_order)} 被后续上报原地更新，且只带摘要），
+     * 本回调维护「结果账本」——一次工具执行一行、只 INSERT、正文为折叠前的完整文本。</p>
+     *
+     * <p>幂等：{@code request_id} 走 {@code callback_dedup(op='tool_result')}；
+     * 另有唯一键 {@code (task_id, run_id, step_order, tool_call_id)} 作为第二道防线，
+     * 命中重复时按「已入账」处理，不抛错（Python 侧是 best-effort 上报）。</p>
+     *
+     * @return 账本行 {@code id}（Python 折叠脚注据此引用原文）；重复投递时返回既有行的 id，
+     *         查不到（如仅 {@code request_id} 命中、{@code run_id} 口径变了）返回 {@code null}
+     */
+    Long callbackToolResult(Long taskId, CallbackToolResultRequest request);
 }

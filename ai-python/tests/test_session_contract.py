@@ -48,7 +48,7 @@ def _schemas(spec: dict[str, Any]) -> dict[str, Any]:
 def test_schema_has_expected_tables_and_sessions() -> None:
     text = SCHEMA_PATH.read_text(encoding="utf-8")
     tables = re.findall(r"^CREATE TABLE\s+([a-zA-Z0-9_]+)", text, flags=re.MULTILINE)
-    assert len(tables) == 31, f"schema.sql 表数量应为 31，实际 {len(tables)}：{tables}"
+    assert len(tables) == 32, f"schema.sql 表数量应为 32，实际 {len(tables)}：{tables}"
     assert "sessions" in tables, "schema.sql 缺少 sessions 表"
     assert "scheduled_tasks" in tables, "schema.sql 未回写 scheduled_tasks"
     for table in (
@@ -58,8 +58,9 @@ def test_schema_has_expected_tables_and_sessions() -> None:
         "callback_dedup",
         "task_slots",
         "task_slot_scopes",
+        "tool_result_events",
     ):
-        assert table in tables, f"schema.sql 缺少 P5 表 {table}"
+        assert table in tables, f"schema.sql 缺少 P5/P6 表 {table}"
 
 
 def test_sessions_table_has_required_columns() -> None:
@@ -92,6 +93,49 @@ def test_conversation_logs_has_session_id_and_index() -> None:
     )[0]
     assert "session_id" in block, "conversation_logs 缺少 session_id"
     assert "idx_conversation_logs_session_id" in block, "conversation_logs 缺少 session_id 索引"
+
+
+def test_tool_result_events_ledger_contract() -> None:
+    """P6/A1 工具结果账本的 schema 契约（只追加语义靠结构钉住）。"""
+    text = SCHEMA_PATH.read_text(encoding="utf-8")
+    block = text.split("CREATE TABLE tool_result_events (", 1)[1].split(
+        ") ENGINE=InnoDB", 1
+    )[0]
+    for column in (
+        "task_id",
+        "run_id",
+        "step_order",
+        "tool",
+        "tool_call_id",
+        "status",
+        "message",
+        "content",
+        "char_count",
+        "ledger_truncated",
+        "source_truncated",
+        "sha256",
+        "duration_ms",
+        "created_at",
+    ):
+        assert column in block, f"tool_result_events 缺少列 {column}"
+    # 正文必须容得下入账上限：TEXT(64KB) 在 utf8mb4 最坏 4 字节/字符下不够
+    assert "content           MEDIUMTEXT" in block, "tool_result_events.content 必须是 MEDIUMTEXT"
+    assert (
+        "UNIQUE KEY uk_tool_result_events_call (task_id, run_id, step_order, tool_call_id)" in block
+    ), (
+        "账本唯一键必须取满四个维度：step_order 每次 run 从 1 重启（续跑同 run_id 也会重启），"
+        "且同一轮可并行发多个 tool_calls，少任一维都会把后续正文当重复而静默丢弃"
+    )
+    # 唯一键要真正生效，参与列都不能是 NULL（MySQL 唯一索引对 NULL 不判重）
+    assert "run_id            CHAR(36)        NOT NULL DEFAULT ''" in block, (
+        "run_id 缺省必须是空串而非 NULL，否则唯一键不判重"
+    )
+    assert "tool_call_id      VARCHAR(64)     NOT NULL" in block, (
+        "tool_call_id 参与唯一键，不得可空"
+    )
+    # append-only：带 updated_at 会误导出「行可改」语义
+    assert "updated_at" not in block, "tool_result_events 是只追加表，不得有 updated_at"
+    assert "KEY idx_tool_result_events_created (created_at)" in block, "retention 扫描需要 created_at 索引"
 
 
 # ---------------------------------------------------------------------------
