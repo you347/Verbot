@@ -120,6 +120,10 @@ class CallbackServiceImplTest {
     @Mock
     private TaskRunService taskRunService;
 
+    /** 工具结果账本（P6/A1）：只追加写 tool_result_events。 */
+    @Mock
+    private com.verbot.callback.mapper.ToolResultEventMapper toolResultEventMapper;
+
     private CallbackServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -140,7 +144,8 @@ class CallbackServiceImplTest {
         service = new CallbackServiceImpl(taskMapper, agentMapper, taskStepMapper, conversationLogMapper,
                 outputMapper, notificationMapper, globalMemoryMapper,
                 agentMessageMapper, workReportMapper, llmUsageMapper, sessionMapper,
-                objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore, taskRunService);
+                objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore, taskRunService,
+                toolResultEventMapper);
         // 默认视为首次投递（含无 request_id 的旧行为用例）；重复投递用例单独覆盖为 false。
         lenient().when(callbackDedupStore.claim(any(), any(), any())).thenReturn(true);
         // 默认 Agent 归属：agent 5 -> user 1（与 existingTask() 一致）；单测按需覆盖。

@@ -172,6 +172,16 @@ class Settings(BaseSettings):
     # ReAct 循环内 messages 的总字符水位；超限从最旧的 ToolMessage 起滑出（AI/user 不动）
     react_context_max_chars: int = 60000
 
+    # ---------- 工具结果账本（P6/A1，CLC「压缩即负债、负债可偿还」） ----------
+    # 折叠/滑出丢掉的那一份必须有地方查回来，否则 C1 的折叠就是不可偿还的负债。
+    # Python 不直连业务表（ADR 边界铁律 1），原文经
+    # POST /api/v1/callback/tasks/{task_id}/tool-results 由 Java 写入 tool_result_events。
+    tool_ledger_enabled: bool = True
+    # 入账门槛（字符）：**与 _evict_stale_tool_messages 的 200 字符下限对齐**——
+    # 短于它的正文既不会被折叠（阈值 4000）也不会被滑出（evict 跳过 ≤200 的行），
+    # 入账只是徒增体积；长于它才存在「被压掉」的负债，才需要偿还坐标。
+    tool_ledger_min_chars: int = 200
+
     # ---------- L1 沙箱：出站请求校验（D32 / D37，SSRF 防护） ----------
     web_scrape_allowed_domains: str = ""     # 逗号/换行分隔；空表示拒绝全部出站抓取
     web_scrape_allowed_ports: str = "80,443" # 对齐 ADR D27

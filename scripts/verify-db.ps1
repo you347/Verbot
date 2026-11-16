@@ -69,10 +69,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# ---------- 当前基线（2026-11-12 按 database/schema.sql + seed.sql 核对）----------
+# ---------- 当前基线（2026-11-16 按 database/schema.sql + seed.sql 核对）----------
 #   注：dev.ps1 会在库里额外建 schema_migrations 迁移登记表，
 #       表数量与表名清单的查询都显式排除它，避免把运维表算成业务表。
-$ExpectedTableCount = 29
+$ExpectedTableCount = 32
 $ExpectedFkCount    = 40
 $ExpectedJsonCols   = 24   # 运行态：schema.sql 24（P5 前 22 + task_mandates.scope_json / task_events.payload 2）
 $ExpectedViewCount  = 0
@@ -90,7 +90,9 @@ $ExpectedTables = @(
     'workspaces', 'agent_messages', 'work_reports',
     'llm_usage', 'device_authorizations', 'uploaded_files',
     'sessions', 'scheduled_tasks',
-    'task_mandates', 'task_runs', 'task_events', 'callback_dedup'
+    'task_mandates', 'task_runs', 'task_events', 'callback_dedup',
+    'task_slots', 'task_slot_scopes',
+    'tool_result_events'
 )
 
 # skill_code -> phase / is_active（seed.sql；2026-10-24 起 P2 高危技能已通电 is_active=1）

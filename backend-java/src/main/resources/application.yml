@@ -185,6 +185,20 @@ verbot:
   # 否则同一句用户消息会被双写。P3 同一维护窗口内 Python 停止 user 回调后再置 true。
   session:
     write-user-message: ${VERBOT_SESSION_WRITE_USER_MESSAGE:false}
+  # 工具结果账本（P6/A1）：Python 上报【折叠前完整正文】，Java 只追加写 tool_result_events，
+  # 作为 P6/C1 上下文折叠的可回溯依据（负债可偿还）。
+  tool-ledger:
+    # 入账正文上限（字符）：超出只截断入库副本并置 ledger_truncated=1，char_count 仍记原文总长；
+    # <=0 表示不限（受列宽 MEDIUMTEXT 16MB 约束）。
+    max-chars: ${VERBOT_TOOL_LEDGER_MAX_CHARS:200000}
+    # 保留天数：created_at 早于 now - retention 的行分批删除；<=0 关闭清理（表只增不减）。
+    retention-days: ${VERBOT_TOOL_LEDGER_RETENTION_DAYS:30}
+    # 单批删除行数 / 单轮最多批数 / 扫描间隔与首轮延迟（毫秒）。
+    # 分批是为了避免一条大事务锁住整段历史；一轮不追平，剩余留给下一轮。
+    reap-batch-size: ${VERBOT_TOOL_LEDGER_REAP_BATCH_SIZE:1000}
+    reap-max-batches-per-run: ${VERBOT_TOOL_LEDGER_REAP_MAX_BATCHES_PER_RUN:20}
+    reap-interval-ms: ${VERBOT_TOOL_LEDGER_REAP_INTERVAL_MS:600000}
+    reap-initial-delay-ms: ${VERBOT_TOOL_LEDGER_REAP_INITIAL_DELAY_MS:60000}
 
 # ============================================================================
 # SpringDoc OpenAPI
