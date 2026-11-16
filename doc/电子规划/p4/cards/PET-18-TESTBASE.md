@@ -19,6 +19,7 @@
 5. **vite 配置里有 `unplugin-auto-import` / `unplugin-vue-components`（Element Plus 按需）**，vitest 默认复用 `vite.config.ts` 的 plugins。纯 TS 测试不 import 任何 `.vue`，不受影响；一旦要挂载组件，这两个插件会参与编译——这是 stage 2 的主要不确定来源（见 §5 停手）。
 6. **本卡开工时工作区已有并行泳道改动属正常**（Lane A 的 PET-14 代码可能尚未提交）。开工快照自己现采 `git status --short` 存 `.run/wave4-E.txt`；别人的文件一行不改。
 7. `ai-python/.env` 的 `DASHSCOPE_API_KEY` / `JWT_SECRET` 真值在 Windows 用户环境变量：**只判断有无，禁止读取或回显，禁止把任何 token 写进 `.run/` 或报告**。
+8. **开工硬前置：Lane A（PET-14）必须已经 commit。** V-4/V-5 要求**临时改坏再改回** `src/stores/pet.ts` 与词表，而该文件正是 Lane A 的产出；只要它还是未提交改动，就没有 git 安全网，一次手滑即不可恢复。开工先 `git log --oneline -3` 里能看到 `feat(pet14)`，且 `git status --short -- frontend/src/` 为空，再动手；不满足就**停手上报**，不要自己替 Lane A 提交。
 
 ---
 

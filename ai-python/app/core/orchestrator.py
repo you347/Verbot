@@ -728,7 +728,11 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     )
 
     # 推送 assistant 消息
-    await _emit_conversation_message(state, role="assistant", content=assistant_content)
+    # PET-14：仅**闲聊**（intent == chitchat）回复附带情绪标签；非闲聊**不带** emotion 字段
+    # （不是带 neutral），避免与 agent_status / task_progress 的业务状态打架。
+    await _emit_conversation_message(
+        state, role="assistant", content=assistant_content, metadata=_chitchat_metadata(state, assistant_content)
+    )
 
     conversation_history.append({"role": "assistant", "content": assistant_content})
 
@@ -1836,6 +1840,31 @@ async def _emit_task_progress(
         tags=[StepTagData(**tag) for tag in tags] if tags else None,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
+
+
+def _chitchat_metadata(state: TaskGraphState, assistant_content: str) -> Optional[dict[str, Any]]:
+    """PET-14：闲聊回复的 ``conversation_message.metadata``（非闲聊返回 ``None``）。
+
+    判据只有一条——``intent_result.intent == "chitchat"``（见 PET-14 卡 §0 前置事实 3，
+    本卡**不新建**「闲聊模式」状态机）。命中时给出：
+
+        ``{"mode": "chitchat", "emotion": <6 标签之一>, "emotion_source": "rule"}``
+
+    情绪来自 ``app.core.emotion.classify_emotion``：**纯规则、零 IO、零 LLM 调用**
+    （派发说明 §7 明写「为情绪识别加 LLM」是停手条件）。分类器万一抛错，
+    连同 ``emotion`` 一起放弃（回落到「不带 emotion」），绝不阻塞回复链路。
+    """
+    from app.core.emotion import classify_emotion, normalize_emotion
+
+    intent_result = state.get("intent_result") or {}
+    if not isinstance(intent_result, dict) or intent_result.get("intent") != "chitchat":
+        return None
+    try:
+        emotion = normalize_emotion(classify_emotion(assistant_content))
+    except Exception as exc:  # noqa: BLE001 - 情绪标签是装饰，不能带崩回复
+        logger.warning("情绪分类失败（回落为不带 emotion）：%s", type(exc).__name__)
+        return None
+    return {"mode": "chitchat", "emotion": emotion, "emotion_source": "rule"}
 
 
 async def _emit_conversation_message(

@@ -191,6 +191,13 @@
 | `content` | String | 消息正文 |
 | `metadata` | Object | 附加元数据，可选；示例含 `tool_name`（工具名）、`latency_ms`（耗时毫秒） |
 
+> **PET-14 扩展字段（2026-11-16，Wave 4 Lane A）**：`metadata` 另可携带三个**可选**扩展字段
+> `mode`（当前仅 `"chitchat"`）、`emotion`（取值白名单固定 6 个：`neutral` / `happy` / `excited` / `sad` / `worried` / `shy`，
+> 未匹配一律 `neutral`）、`emotion_source`（`"rule"` = 后端规则分类；`"frontend_fallback"` 只可能出现在前端本地记账，**不会**经本事件下发）。
+> 仅 `role == "assistant"` 且意图为闲聊时携带；**非闲聊消息不带 `emotion` 字段**（不是带 `neutral`）。
+> 本节只是补白名单说明：**事件总表（§4）、字段必填性与信封 `{type,timestamp,data}` 均未改动**，
+> `ai-python/app/schemas/ws_events.py` 的字段结构亦零改动。依据：`doc/电子规划/p4/cards/PET-14-EMOTION.md` 动作 2。
+
 ---
 
 ### 5.4 `notification` — 系统通知
