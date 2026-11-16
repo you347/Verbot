@@ -51,6 +51,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 import sqlite3
 import time
@@ -2685,10 +2686,33 @@ async def _call_llm_for_reply(
                     duration_ms=result.elapsed_ms,
                 )
 
+            # P6/A1：折叠丢中段、滑出丢整条，所以【先把未折叠原文交给 Java 入账】再折叠。
+            # 没有 call_id 就放弃入账：它是唯一键第四维，缺了无法稳定区分同一 step_order 下
+            # 的并行/重放调用，宁缺勿错（脚注会如实写「未入账」）。
+            full_text = _tool_result_to_content(result)
+            ledger_id: Optional[int] = None
+            if task_id is not None and call_id and _should_ledger_tool_result(full_text):
+                ledger_id = await _report_tool_result(
+                    task_id=task_id,
+                    run_id=(state or {}).get("run_id"),
+                    step_order=step_order,
+                    tool=name,
+                    tool_call_id=str(call_id),
+                    status="done" if result.ok else "error",
+                    content=full_text,
+                    message=result.message,
+                    source_truncated=result.truncated,
+                    duration_ms=result.elapsed_ms,
+                )
+
             messages.append(
                 ToolMessage(
                     content=_fold_tool_result(
-                        result, call_args=call_args, step_order=step_order
+                        result,
+                        call_args=call_args,
+                        step_order=step_order,
+                        full_text=full_text,
+                        ledger_id=ledger_id,
                     ),
                     tool_call_id=call_id,
                     name=name,
@@ -2806,27 +2830,51 @@ _TOOL_META_KEYS: tuple[str, ...] = (
 #: 滑出上下文窗口后的行首标记；同时用于识别「已滑出」的行，避免二次滑出。
 _TOOL_EVICTED_PREFIX = "〔已滑出上下文〕"
 
+#: 折叠脚注里的入账坐标（P6/A1）。滑出时要把这一段抄进占位文本，
+#: 否则「已滑出」会把唯一的回溯线索一起丢掉——负债就变成永久未偿（CLC-010）。
+_TOOL_LEDGER_REF_PATTERN = re.compile(r"tool_result_events#\d+")
+
+#: 滑出/折叠的最小正文长度：短于它的既不会被折叠（阈值见 ``tool_context_max_chars``）
+#: 也不会被滑出（``_evict_stale_tool_messages`` 跳过），因此也不必入账。
+LEDGER_MIN_CHARS_FALLBACK = 200
+
+
+def _should_ledger_tool_result(full_text: str) -> bool:
+    """本次工具结果是否需要入账（P6/A1）。
+
+    入账的判据不是「大不大」，而是「会不会被 C1 压掉」：被折叠丢中段、或被滑出丢整条，
+    都构成需要偿还的负债；两者都不会碰的短正文只是徒增体积。
+    """
+    if not settings.tool_ledger_enabled:
+        return False
+    threshold = max(LEDGER_MIN_CHARS_FALLBACK, int(settings.tool_ledger_min_chars))
+    return len(full_text) > threshold
+
 
 def _fold_tool_result(
     result: Any,
     *,
     call_args: Optional[dict[str, Any]] = None,
     step_order: Optional[int] = None,
+    full_text: Optional[str] = None,
+    ledger_id: Optional[int] = None,
 ) -> str:
     """折叠工具结果后再进上下文（P6/C1）。
 
     百炼每轮重发整条 ``messages``，未折叠的大块正文会按轮次累积：``file_read`` 单条
     可达 ``file_read_max_chars=20000``，而 ``max_turns`` 默认 20。
 
-    折叠【只作用于喂给模型的这一份】。它并不等于「原文还在账本」——
-    ``task_steps.output_result`` 至今只存 ``result.message``，正文从未入账
-    （入账属 A1 事件账本卡的范围，见本卡验收的未闭合项）。所以这里必须显式告诉模型
-    少掉了多少、怎么再取，而不是静默截断：沿用 ``_tool_result_to_content``
-    的禁止静默原则。
+    折叠【只作用于喂给模型的这一份】。CLC 要求「压缩即负债、负债可偿还」，所以脚注必须
+    说清原文去哪了：``ledger_id`` 非空 → 指向 ``tool_result_events`` 的入账行（P6/A1）；
+    为空 → 明说「未入账」，只能重取。绝不把没入账的说成已入账。
+
+    Args:
+        full_text: 调用方已算好的未折叠正文（入账判定要用同一份，避免重复序列化）。
+        ledger_id: Java 返回的账本行 id；``None`` 表示本条正文没有可回溯副本。
     """
     import json
 
-    base = _tool_result_to_content(result)
+    base = full_text if full_text is not None else _tool_result_to_content(result)
     limit = max(200, int(settings.tool_context_max_chars))
     if not settings.tool_context_fold_enabled or not result.ok or len(base) <= limit:
         # 软性失败只有 message 一栏，是模型下一步决策的唯一依据，不参与折叠。
@@ -2880,18 +2928,24 @@ def _fold_tool_result(
     except (TypeError, ValueError):
         args_text = str(call_args)
     audit = f"，审计 step_order={step_order}" if step_order is not None else ""
+    provenance = (
+        f"，原文已入账 tool_result_events#{ledger_id}"
+        if ledger_id is not None
+        else "，原文未入账（入账未成功，只能重取）"
+    )
     lines.append(
-        f"（已折叠：原文 {len(base):,} 字符 → 本条上限 {limit:,} 字符{audit}；"
+        f"（已折叠：原文 {len(base):,} 字符 → 本条上限 {limit:,} 字符{audit}{provenance}；"
         f"需要完整内容请重新调用 {result.tool}({args_text})。"
         "不要因为看不到中段就断言内容不存在。）"
     )
     folded = "\n".join(lines)
     logger.info(
-        "工具结果折叠：tool=%s 原长=%d 折叠后=%d step_order=%s",
+        "工具结果折叠：tool=%s 原长=%d 折叠后=%d step_order=%s ledger_id=%s",
         result.tool,
         len(base),
         len(folded),
         step_order,
+        ledger_id,
     )
     return folded
 
@@ -2918,9 +2972,16 @@ def _evict_stale_tool_messages(messages: list[Any]) -> list[str]:
         content = str(msg.content or "")
         if len(content) <= 200 or content.startswith(_TOOL_EVICTED_PREFIX):
             continue
+        # 抄住折叠脚注里的入账坐标：滑出把正文整条丢掉，指路的东西不能跟着一起丢。
+        ledger_ref = _TOOL_LEDGER_REF_PATTERN.search(content)
+        pointer = (
+            f"{ledger_ref.group(0)} 仍可按 id 查回原文"
+            if ledger_ref
+            else "原文未入账"
+        )
         stub = (
             f"{_TOOL_EVICTED_PREFIX}工具 {getattr(msg, 'name', '') or 'unknown'} 的结果"
-            f"（原 {len(content):,} 字符）已移出上下文窗口；"
+            f"（原 {len(content):,} 字符）已移出上下文窗口；{pointer}；"
             "需要其内容请重新调用该工具，不要凭历史片段复述。"
         )
         msg.content = stub
@@ -3098,6 +3159,54 @@ async def _report_task_step(
         )
     except Exception:  # noqa: BLE001 - 步骤回调为 best-effort，失败不得中断工具循环
         logger.warning("回调 task_step 失败（task_id=%s step_order=%s）", task_id, step_order)
+
+
+async def _report_tool_result(
+    *,
+    task_id: int,
+    run_id: Optional[str],
+    step_order: int,
+    tool: str,
+    tool_call_id: str,
+    status: str,
+    content: str,
+    message: Optional[str],
+    source_truncated: Optional[bool],
+    duration_ms: Optional[int],
+) -> Optional[int]:
+    """把【折叠前完整正文】交 Java 入账 ``tool_result_events``（P6/A1，best-effort）。
+
+    返回账本行 id 供折叠脚注引用；任何失败都只 WARN 并返回 ``None``——入账是回溯手段，
+    不得反过来打断工具循环，也不得在没入账时把脚注写成「已入账」。
+
+    失败不等于永久丢失：``java_callback`` 走的是先入本地 Effect 队列再发的 Outbox 路径，
+    Java 恢复后仍会重放补齐。但重放成功前本条确实无副本，所以脚注按 ``None`` 如实降级。
+    """
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        client = get_java_callback_client()
+        return await client.report_tool_result(
+            task_id,
+            step_order=step_order,
+            tool=tool,
+            tool_call_id=tool_call_id,
+            status=status,
+            content=content,
+            message=message,
+            char_count=len(content),
+            source_truncated=source_truncated,
+            run_id=run_id,
+            duration_ms=duration_ms,
+        )
+    except Exception:  # noqa: BLE001 - 入账失败不得中断工具循环（折叠降级为「未入账」）
+        logger.warning(
+            "回调 tool_result 入账失败（本条折叠将标注未入账）：task_id=%s step_order=%s tool=%s",
+            task_id,
+            step_order,
+            tool,
+        )
+        return None
 
 
 #: 工具名 → 思考链步骤类型（thinking-chain-spec §12.2）。search 类工具视为「检索」，

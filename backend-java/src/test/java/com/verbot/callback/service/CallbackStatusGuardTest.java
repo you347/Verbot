@@ -98,6 +98,9 @@ class CallbackStatusGuardTest {
             configuration.addMapper(WorkReportMapper.class);
             configuration.addMapper(LlmUsageMapper.class);
             configuration.addMapper(SessionMapper.class);
+            // P6/A1 起 CallbackServiceImpl 构造器多带一个账本 mapper：不注册就取不到，
+            // 整个 init 会落进 catch，7 条用例会以「MySQL 不可用」为由集体跳过（假绿）。
+            configuration.addMapper(com.verbot.callback.mapper.ToolResultEventMapper.class);
             MybatisSqlSessionFactoryBean factoryBean = new MybatisSqlSessionFactoryBean();
             factoryBean.setDataSource(dataSource);
             factoryBean.setConfiguration(configuration);
@@ -126,7 +129,8 @@ class CallbackStatusGuardTest {
                     jdbcTemplate,
                     null,
                     dedupStore,
-                    runService);
+                    runService,
+                    template.getMapper(com.verbot.callback.mapper.ToolResultEventMapper.class));
 
             jdbc = jdbcTemplate;
             limiter = dispatchLimiter;

@@ -3455,6 +3455,44 @@ paths:
                 # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
                 $ref: '#/components/schemas/ApiResponse'
 
+  /api/v1/callback/tasks/{task_id}/tool-results:
+    post:
+      operationId: callbackToolResult
+      tags:
+        - callback
+      summary: 回调工具结果原文入账（P6/A1）
+      description: |
+        Agent 每执行完一个工具，由 Python 回调一次，把【折叠前的完整正文】追加写入表
+        tool_result_events。只追加、不修改，不推进 tasks / task_steps 状态。
+
+        幂等两道互补防线：request_id 走 callback_dedup；唯一键 (task_id, run_id, step_order)
+        兜住并发与跨进程重复。重复投递返回成功（已入账），不报错、不新增第二行。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackToolResultRequest'
+      responses:
+        '200':
+          description: |
+            入账成功。data 为账本行 id（重复投递返回既有行的 id；仅 request_id 命中且按唯一键
+            查不到行时为 null）。Python 把该 id 写进折叠脚注，据此可查回原文。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
   /api/v1/callback/tasks/{task_id}/plan:
     put:
       operationId: callbackTaskPlan
@@ -7058,6 +7096,88 @@ components:
           format: date-time
           nullable: true
           description: 完成时间
+
+    # ---------------------------------------------------------------------
+    # 工具结果账本（P6/A1 新增，表 tool_result_events；写 /api/v1/callback/tasks/{task_id}/tool-results）
+    # ---------------------------------------------------------------------
+    CallbackToolResultRequest:
+      type: object
+      description: |
+        Python 回调工具结果原文请求体（P6/A1，写入表 tool_result_events，只追加）。
+
+        用途：P6/C1 的上下文折叠只作用于「喂给模型的那一份」，被折掉的中段不可逆丢弃。
+        本入口把【折叠前的完整正文】另存一份，使折叠成为「可偿还的负债」：
+        折叠脚注引用的 step_order / sha256 可回查到此行。
+
+        与 task_steps 的分工：task_steps 仍存 result.message 摘要（前端 ToolCallCard 直接渲染），
+        本表存正文，两者不互相替代。本入口不推进任务/步骤状态。
+      required:
+        - step_order
+        - tool
+        - tool_call_id
+        - status
+      properties:
+        request_id:
+          type: string
+          nullable: true
+          description: |
+            幂等键（可选）。Java 侧按 callback_dedup 去重：重复投递同一 request_id 不再新增行。
+            缺省时只靠唯一键 (task_id, run_id, step_order) 判重。
+        run_id:
+          type: string
+          format: uuid
+          maxLength: 36
+          nullable: true
+          description: |
+            运行 ID，绑定 task_runs.run_id。唯一键必须含它：step_order 每次 run（含续跑同一 run）
+            从 1 重新计数，少了这个维度会把后续正文当重复而静默丢弃。
+            缺省或超长（>36）时 Java 按空串入账并 WARN——不用 NULL，因为 MySQL 唯一索引
+            对 NULL 不判重，留 NULL 会让结构性判重整条失效。
+        step_order:
+          type: integer
+          description: 步骤序号（从 1 开始，与 task_steps.step_order 同口径）
+        tool:
+          type: string
+          maxLength: 64
+          description: 工具编码（如 file_search / web_scrape / shell_exec）
+        tool_call_id:
+          type: string
+          maxLength: 64
+          description: |
+            LLM tool_calls 调用 ID：与 (task_id, run_id, step_order) 共同构成「一次工具执行」的
+            真身份（唯一键第四维）。同一轮可并行发多个 tool_calls，续跑重放时 step_order 又会重启，
+            所以这一维必填。
+        status:
+          type: string
+          enum:
+            - done
+            - error
+          description: |
+            结果状态。只有真正执行过工具的结果才入账；参数校验失败、人工拒绝授权
+            这两条「未执行」路径不入账（入空行只会稀释账本）。
+        message:
+          type: string
+          maxLength: 512
+          nullable: true
+          description: 结果摘要（ToolResult.message），与正文分列；超长时 Java 截断本字段并 WARN
+        content:
+          type: string
+          nullable: true
+          description: |
+            折叠前的完整正文（Python 侧未经折叠的 ToolResult 序列化文本）。
+            超过 verbot.tool-ledger.max-chars 时 Java 截断入库副本并置 ledger_truncated=1。
+        char_count:
+          type: integer
+          nullable: true
+          description: 原文总字符数（截断前）；缺省或小于实收长度时 Java 按实收长度落库
+        source_truncated:
+          type: boolean
+          nullable: true
+          description: 工具侧是否已先行截断（ToolResult.truncated，如 file_read_max_chars）
+        duration_ms:
+          type: integer
+          nullable: true
+          description: 工具执行耗时（毫秒）
 
     # ---------------------------------------------------------------------
     # 通信审计消息（M1 新增，表 agent_messages；读 /api/v1/messages，写 /api/v1/callback/messages）

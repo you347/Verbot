@@ -60,6 +60,7 @@ from app.schemas.callback import (
     CallbackReportRequest,
     CallbackTaskStatusRequest,
     CallbackTaskStepRequest,
+    CallbackToolResultRequest,
     CallbackUsageRequest,
     StepTag,
 )
@@ -533,6 +534,52 @@ class JavaCallbackClient:
             op="task_step",
             task_id=task_id,
         )
+
+    async def report_tool_result(
+        self,
+        task_id: int,
+        *,
+        step_order: int,
+        tool: str,
+        tool_call_id: str,
+        status: str,
+        content: Optional[str] = None,
+        message: Optional[str] = None,
+        char_count: Optional[int] = None,
+        source_truncated: Optional[bool] = None,
+        run_id: Optional[str] = None,
+        duration_ms: Optional[int] = None,
+    ) -> Optional[int]:
+        """回调工具结果原文 → tool_result_events（P6/A1，只追加）。
+
+        返回 Java 给的账本行 ``id``（折叠脚注据此引用原文）；Java 未回 ``data`` 时返回 ``None``。
+
+        幂等与重试语义与其它回调一致：``_request`` 生成一次 ``request_id`` 并让所有重试共用，
+        先入本地 Effect 队列再发（Outbox），因此「Java 暂时不可达」不会丢原文——
+        回调会随 Effect 重放补齐；但重放成功前调用方拿到的是 ``None``，
+        折叠脚注据此如实写「未入账」，不冒充已经可查。
+        """
+        payload = CallbackToolResultRequest(
+            run_id=run_id,
+            step_order=step_order,
+            tool=tool,
+            tool_call_id=tool_call_id,
+            status=status,  # 非法取值由 pydantic 在构造处拒掉（不写脏值）
+            message=message,
+            content=content,
+            char_count=char_count,
+            source_truncated=source_truncated,
+            duration_ms=duration_ms,
+        )
+        response = await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/tasks/{task_id}/tool-results",
+            json_body=_dump(payload),
+            op="tool_result",
+            task_id=task_id,
+        )
+        data = (response or {}).get("data")
+        return int(data) if isinstance(data, (int, str)) and str(data).isdigit() else None
 
 
 def _dump(payload: Any) -> dict[str, Any]:
