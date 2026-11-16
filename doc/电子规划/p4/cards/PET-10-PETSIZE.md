@@ -103,6 +103,11 @@ Get-ChildItem frontend\src\components\pet, frontend\src\views\PetWindow.vue -Rec
 <PetStage ... :zoom="0.95 * pet_ratio" @contextmenu="on_contextmenu" />
 ```
 
+> **【主控补记 2026-11-16】**
+> 上方动作 4 模板里的 `:zoom="0.95 * pet_ratio"`、动作 6 末尾「同时保持 `:zoom="0.95 * ratio"`」、以及「上报」段「报告里写清 `zoom = 0.95 * ratio`」——**这三处均已被 `悬浮助手-升级设计.md` §5.2 的 2026-11-08 定案取代**：**档位只由窗口尺寸承担，`PetStage` 的 `:zoom` 恒 0.95，不许把 `ratio` 再乘进 `:zoom`**（实测乘算造成 150% 双重缩放、角色底部被裁约 30%）。
+> 现采代码即按定案实现（**未**乘 ratio）：`frontend/src/components/pet/PetStage.vue:18` `const ZOOM = 0.95`、`frontend/src/views/PetWindow.vue:115` `const PET_ZOOM = 0.95`、`PetWindow.vue:362` 传 `:zoom="PET_ZOOM"`（恒值）。
+> **本条为过时判据，勿据此改码**：若照此处原文写 `0.95 * ratio`，会重新引入已被证伪的双重缩放。窗口放大（尺寸承担档位）与视觉放大（`:zoom`）是两件事，本卡动作 6「扩窗口」方向仍有效，只是 `:zoom` 保持恒 0.95。
+
 6. 菜单打开期间，`pet://state` / 关闭菜单 / 选档 都要各触发一次 `schedule_emit()`（`ResizeObserver` 观察不到 `position` 变化之外的显隐切换时，靠显式调用兜底）。
 
 ### 5. 实测 150% 是否被窗口裁切（判决性一步）
