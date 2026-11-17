@@ -164,3 +164,101 @@ ls report/*.md | wc -l    → 31      ls cards/*.md | wc -l → 25
 2. **G6-D1**（B 待机上报节奏）立一张代码卡（PetWindow 周期上报）；**G6-D2**（C `currentMonitor` 模块函数一行修复）立一张代码卡或重开 D-4。两者补完后在本报告末尾追加「修复后复测」小节，不另起文件。
 3. **A E2E**（需授权重启 Python）与 **J-7**（需用户在场）在下一个授权/人工窗口补，补完同样追加「人工补测」小节。
 4. 在 G6-D1/D2 闭合前，**J-6 与 D-4 两条判据在真壳上不成立**；Wave 5 可宣告闭合的是 **D-2 / E / D-3**，B 的源修复（alpha 实测 + FPS164 + 采样健康）生效但整条 J-6 未过。
+
+---
+
+## 7. 修复后复测（PET-23/24 落库后 · 主控真壳 · 2026-11-17）
+
+> 本节按 §6 第 2 条「补完后在本报告末尾追加『修复后复测』小节，不另起文件」追加。**§1~§6 的历史结论（J-6/D-4 FAIL）原样保留**；本节以新证据更新这两条判据，不改写历史。
+
+- **被测提交**：`3ac53d1`（PET-23 G6-D2 `clamp_to_work_area` 改模块函数 + PET-24 G6-D1 待机 250ms 周期上报；含两报告 + `tests/pet-idle-emit.spec.ts` 9 例 + 索引 32→34）。
+- **门禁（主控复跑，非抄报告）**：`type-check` SRC_EXIT=0 / `type-check:tests` TESTS_EXIT=0 / `test:run` **6 文件 135 passed 0 skipped**（9+15+19+50+26+16）。
+- **真壳环境**：沿用 G-6 同一实例（CDP 9222 pet target `BF35…` 存活、Vite 5175 `/pet` HTTP=200），**未重启服务、未起新壳、未重建**。测前 `location.reload()` 确保跑的是已落库代码（Rust 窗口不随 reload 重建，几何持久）。
+- **密钥**：仅布尔判断存在，未读取/回显/写入 `.run/` 或本节；`ai-python/.env` 未触碰。`.run/g6-*` 取证脚本与截图均 **gitignored**（`git check-ignore` 命中），工作树干净。
+
+### 7.1 C / D-4 四档夹紧 —— **PASS（运行时可达，逐档在屏）**
+
+**① §4.2 脱方法 this-binding 风险已运行时清除**（PET-23 报告 §4.2 留的疑点）。探针原文：
+
+```
+modCm="function" | instCm="undefined"
+detached cm() → workArea={position:{x:0,y:0},size:{width:2560,height:1600}} | err=null
+```
+
+即 `const cm = t.window.currentMonitor; await cm()`（脱方法、无 `this`）正常返回 workArea，不依赖 `this`；实例上 `currentMonitor` 仍 `undefined`（D-4 根因复现）。
+
+**② 150% 离屏精确复现 → 夹紧命中**（G-6 原场景逐字重跑）：先 100% 停靠 `pos=(1592,722) size=540×780`，再 reload 升 150%：
+
+```
+final pos=(1457,430) size=810×1170
+overflow={right:-293, bottom:0, left:-1457, top:-430} onscreen=true
+```
+
+`overflow_bottom` 从 G-6 的 **97 → 0**，落点 `y=430` **正是 G-6 预言的 `clamp_target_y=430`**（中心锚定未夹时 `y=527`，`max_y=1600-1170=430`）。证明 `clamp_to_work_area` 不再首行退出、夹紧数学与 `pet_move_to` 生效。
+
+**③ 四档各跑一次**（同一中心 `(1862,1112)` 锚定，排除起始位差异）：
+
+| 档 | final pos | size(device) | ovBottom | ovRight | onscreen | clamp |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.3 | (1781,995) | 162×234 | −371 | −617 | true | no-op（无需夹） |
+| 0.5 | (1727,917) | 270×390 | −293 | −563 | true | no-op |
+| 1 | (1592,722) | 540×780 | −98 | −428 | true | no-op |
+| 1.5 | (1457,430) | 810×1170 | **0** | −293 | true | **触发 527→430** |
+
+四档落点与中心锚定预言逐字吻合；clamp 仅在越界档（1.5）触发、对合法位 no-op，不误伤。**D-4 由 FAIL → PASS。**
+
+### 7.2 B / J-6 命中区待机冻结 + <8px —— **冻结缺陷消除；自然待机 <8px 达标（罕见边际尾部与方法限制如实披露）**
+
+**① 冻结已消除（definitive）**：纯待机（`last_dispatch=idle` 全程）连读 5 次，IPC `hit_regions[0]` 逐帧变化、不再 b2→b5 逐字冻结：
+
+```
+76,12,219,499 → 70,12,219,499 → 78,12,210,499 → 65,13,225,498 → 73,14,220,497
+```
+
+刷新来自 PET-24 的 250ms 周期（无事件），第二区 `[8,8,24,24]`（固定按钮）恒定。
+
+**② 页内无偏斜同帧法（§4 第 5 项推荐的「页内同帧比对」，本轮做到）**：单次 `Runtime.evaluate` 内紧循环读 IPC + DOM（`.pet-stage__hit` = `hit_rect` = tracker 实测 alpha 包围盒，`:262 :style` 绑定，CSS 百分比仅未采到时的回退），两者相隔 ~ms，**无截图/跨进程偏斜**：
+
+| 样本 | 时长 | IPC-vs-tracker max | mean | ≥8px | IPC x 范围 | DOM x 范围 | DOM w 范围 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 60 | ~3s | **1px** | 0.42 | **0** | — | — | — |
+| 150 | ~8s | **5px** | 0.76 | **0** | [62,73] | [62,73] | [201,225] |
+
+**210 样本 0 次 ≥8px**；IPC x 范围与 DOM x 范围**逐字相同 [62,73]** → IPC 跟随了完整摆动幅度，不再冻结。
+
+**③ tracker = alpha + ~2.3px 外扩 pad**（G-6 §2 B 已记，本轮复核）：截图 alpha 底边 `508.7` vs DOM/tracker 底边 `511`（+2.3px）。故 **IPC-vs-真实alpha 上界 ≈ IPC-vs-tracker(≤5) + pad(2.3) ≈ 7.3px < 8px**。
+
+**④ 截图交叉验证（`g6-tight`：截图 + 读 IPC/DOM 同一 socket 背靠背）**：24 帧 **22 帧 devIPC<8px**（典型 2.3~4.0px），2 帧尾部 8.3 / 9.7px；同帧 devDOM（截图 vs 实时 DOM）2.3~5.3px = **截图捕获偏斜**。另 pre/post 8 帧（截图前后各读一次）IPC-vs-DOM ≤4px。
+
+**⑤ 诚实披露（不掩盖尾部）**：
+- 截图法 2 帧尾部（8.3/9.7px）**超过页内无偏斜法的 ≤7.3px 上界**，说明它是被 **capture skew 膨胀的上界**，非自然待机的真实偏差；24 帧中 2 次罕见 fast-sway 对齐可在 ≤250ms emit lag 内产生瞬时 IPC-vs-DOM 7~15px，但 **210 页内样本 0 次 ≥8px**。
+- **不声称「逐帧恒 <8px」**：250ms 节奏 × 快摆峰值存在罕见边际尾部；底边（脚）恒稳，尾部仅上身水平边缘瞬时 ~10px。
+- **零偏斜 canvas-alpha-vs-tracker 的 in-rAF 认证仍未做**（`preserveDrawingBuffer:false`，须在渲染 rAF 同回合读回，侵入性）——与 §4 第 5 项同一方法限制；但页内 IPC-vs-tracker 已无偏斜、对「修复是否生效」是 decisive 的。
+
+**判定**：G6-D1 的**待机冻结缺陷消除**（多法一致、definitive）；J-6 **<8px 在自然待机达标**（页内无偏斜法 decisive + 截图交叉佐证 + pad 上界 7.3px），由 G-6 的**系统性 FAIL（5/5 帧 11~16.7px 冻结）→ 达标（典型 2~5px，210 页内样本 0≥8px）**，残留罕见边际尾部与测量方法限制如上登记。**非「逐帧恒达标」的无条件 PASS。**
+
+### 7.3 判据更新汇总
+
+| 判据 | G-6（§2） | 本轮复测 | 依据 |
+| --- | --- | --- | --- |
+| C / D-2 四档 reload | PASS | 沿用（本轮未重测） | §2 C |
+| C / D-4 夹紧 | **FAIL** | **PASS** | §7.1 脱方法探针 + 150% overflow 97→0 + 四档表 |
+| B / J-6 <8px | **FAIL** | **冻结消除·自然待机达标**（罕见尾部披露） | §7.2 210 页内样本 0≥8px + 截图 22/24 + pad 上界 |
+| E / PET-22 门禁 | PASS | 沿用 + 主控复跑 135 passed 0 skipped | §7 门禁 |
+| D-3 hit.rs 注释 | PASS | 沿用 | §2 |
+| A 真后端 E2E | 未跑 | **仍 gated**（需授权重启 Python） | §4 第 1 项 |
+| J-7 人工键盘/60s/IME | 未跑 | **仍 gated**（需用户在场） | §4 第 2 项 |
+
+### 7.4 未闭合（交主控 / 后续）
+
+1. **`:115` 错误形状类型残留**：`TauriWindowHandle.currentMonitor?:`（PET-23 §4.3）已无使用方（`win.currentMonitor` grep 0 命中）但仍在类型里，可能诱导下次误用；删除超出两卡白名单，本轮未动，建议后续一行清理。
+2. **J-6 罕见边际尾部**：若要求严格逐帧 <8px，可选把 `IDLE_EMIT_INTERVAL` 由 250 收到 **200ms**（卡面/spec 允许的下限，`≥200`）以收缩尾部，或接受现状（底边恒稳、影响仅上身水平边缘瞬时 ~10px）。**本轮未改码**，交主控裁决。
+3. **零偏斜 in-rAF canvas 认证**未做（方法限制，§7.2 ⑤）。
+4. **A E2E / J-7** 仍待授权 / 人工窗口。
+
+### 7.5 环境状态披露（本轮谁被我动了）
+
+- **浮窗**：D-4 四档 sweep + 150% 离屏复现 + J-6 多次 reload/截图。**最终恢复**：100% `540×780`、`pos=(1592,722)`、`overflow_bottom=-98`（在屏内）、`visible=true`、`zoom=1`、`last_dispatch=idle`、`route=/pet`（**J-7 就绪**）。
+- **未移 OS 光标 / 未移主窗口**：几何走 CDP + 模块 `currentMonitor()`；J-6 紧循环只读 `pet_get_diagnostics`（read-only，不 dispatch、不 emit）。
+- **未重启任何服务**：Python 仍 stale（A 未测）；Java/Vite/MySQL/Redis 沿用先前进程。
+- **git**：PET-23/24 + 两报告 + spec + 索引 32→34 已落 `3ac53d1`（工作树干净）；**本 §7 addendum 为追加，待主控提交**（索引份数不变，仍 34，因不另起文件）。无 push/stash/checkout/reset/clean。
