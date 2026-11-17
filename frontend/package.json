@@ -9,6 +9,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
+    "type-check:tests": "vue-tsc --noEmit -p tsconfig.test.json",
     "test": "vitest",
     "test:run": "vitest run"
   },
