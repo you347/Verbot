@@ -262,3 +262,115 @@ overflow={right:-293, bottom:0, left:-1457, top:-430} onscreen=true
 - **未移 OS 光标 / 未移主窗口**：几何走 CDP + 模块 `currentMonitor()`；J-6 紧循环只读 `pet_get_diagnostics`（read-only，不 dispatch、不 emit）。
 - **未重启任何服务**：Python 仍 stale（A 未测）；Java/Vite/MySQL/Redis 沿用先前进程。
 - **git**：PET-23/24 + 两报告 + spec + 索引 32→34 已落 `3ac53d1`（工作树干净）；**本 §7 addendum 为追加，待主控提交**（索引份数不变，仍 34，因不另起文件）。无 push/stash/checkout/reset/clean。
+
+---
+
+## 8. 人工补测（A / PET-19 真后端 E2E · 授权窗口 · 2026-11-17 21:08–22:50）
+
+> 本节按 §6 第 3 条「补完同样追加『人工补测』小节」追加。**§1~§7 的历史结论原样保留**；本节以真后端证据更新 A 判据，不改写历史。取证两_pass_：pass-1 全量事件取证（`.run/e2e-full.py` → `e2e-full-events.json`），pass-2 按 WS 事件时点补拍真壳 per-state 静帧（`.run/e2e-shots.py` → `e2e-shots-meta.json`）。
+
+### 8.0 授权与边界（谁批准了什么）
+
+- 用户 AskUserQuestion 选项 **A「授权 Java 重启+V7式密钥」**：重启受保护的 Java(:8082)、注入**进程内随机 256-bit `API_KEY_SECRET`**（不回显/不落盘）、经 `POST /api/v1/api_keys` 建一次性密钥并临时绑定 Agent、真跑 idle/success/fail/emotion 全链路、事后清理夹具。Python(:8000) 重启另获先前授权（21:08:44 拉起 pid 54776，进程内含 PET-19 orchestrator 改动，消除 §2 A 的 stale 缺口）。
+- **比授权上限更保守的工程收敛**：Python `build_chat_model` 恒用 env `DASHSCOPE_API_KEY`（`ai-python/app/core/llm.py:64`），**不读 Agent 存储/传入的密钥** → 一次性密钥只需「合法密文」即可让 Java 解密链路走通，明文用 DUMMY 占位（`sk-g6e2e-dummy-…`，非真实密钥）。**全程未读取/未回显真实 DASHSCOPE 值**；真 LLM 调用仍走 env DASHSCOPE（`ai.err.log` 中 `POST https://dashscope.aliyuncs.com/… "HTTP/1.1 200 OK"` 原文）。
+- 未触碰：Vite/MySQL/Redis/真壳进程（未重启、未重建）；`ai-python/.env` 未读未改未暂存。
+
+### 8.1 夹具、还原与残留（诚实清单）
+
+| 项 | pass-1 | pass-2 |
+| --- | --- | --- |
+| 一次性密钥 id（alias `G6-E2E一次性`） | 8 | 9 |
+| 临时绑定 agent1 → 验证 | 8 ✓ | 9 ✓ |
+| 还原绑定 → 删除 → 终态 keys | 1 ✓ / 删 ✓ / `[1]` | 1 ✓ / 删 ✓ / `[1]` |
+| agent1 status 测前/测后 | running / running（未改） | running / running（未改） |
+
+- **主密钥**：随机 64hex 仅存于当前 Java 进程 env（app pid 59608 / mvn 38112），**进程退出即失效**；未写盘、未进 `.run/` 取证、未进本报告。
+- **残留后果（不粉饰）**：key1 的密文由**旧**主密钥加密，与当前进程内随机主密钥不匹配 → 还原绑定后下一次真任务派发仍会在 `AesUtils.decrypt` 处失败（测前是「主密钥缺失」，现在是「主密钥不匹配」，同类表现）。恢复可用需按 V7 流程重建占位密钥或注入正确主密钥重启 Java —— **超出本次授权，未做**，登记 §8.7。
+- **会话真任务行残留**：pass-1 `10714171001/1002`（DB 终态 error 由看门狗收敛，根因见 G6-D3/D4）；pass-2 `10714171003/1004`（`stopTask` → cancelled，`completed_at` 有值）。**未手工改库**。
+- **demo-workspace 真写入残留**：`celebration.txt`（早前 goal 任务真工具写入，未跟踪）。pass-2 闲聊回复文本声称生成《今日战报_庆祝版.md》，**工作区实测无该文件** —— 闲聊路径为纯 LLM 回复、不执行工具，该声明属模型幻觉而非链路缺陷；如实登记，不把它当工具证据。残留文件不擅自删（用户工作区），交裁决。
+
+### 8.2 三态真触发 · WS JSON 事件原文（不 mock、不合成）
+
+**idle**（pass-1，`startAgent(1)` → `orchestrator.start_agent`，`orchestrator.py:1629`「Agent 就绪是后端唯一的 idle 状态迁移」）：
+```json
+{"type":"agent_status","timestamp":"2026-11-17T14:32:12.096Z","data":{"agent_id":1,"agent_name":"百炼助手","status":"idle","task_id":null,"message":"Agent 已就绪，等待任务下发","metadata":{"pet_state":"idle"}}}
+```
+**success**（pass-1 闲聊 goal 任务 `10714171001` 收口；`persist_node` `orchestrator.py:935` `pet_state = "fail" if budget_exceeded else "success"`）：
+```json
+{"type":"agent_status","timestamp":"2026-11-17T14:32:24.859Z","data":{"agent_id":1,"agent_name":"百炼助手","status":"done","task_id":10714171001,"message":"任务完成","metadata":{"pet_state":"success"}}}
+```
+**fail**（pass-2 `10714171004`：executing 中 `POST /api/v1/tasks/{id}/mandate/revoke` → `MandateRevokedError`（`orchestrator.py:168`，安全点 `_assert_mandate_active` 抛出）→ `_handle_task_error` `orchestrator.py:1395-1412`）：
+```json
+{"type":"agent_status","timestamp":"2026-11-17T14:49:46.612Z","data":{"agent_id":1,"agent_name":"百炼助手","status":"error","task_id":10714171004,"message":"任务执行出错：MandateRevokedError","metadata":{"pet_state":"fail"}}}
+```
+- pass-1 同构原文（success `14:32:24.859Z` / fail `14:34:39.381Z` task `10714171002`）与全部 15 帧 WS 原文在 `.run/e2e-full-events.json`；pass-2 三帧原文在 `e2e-shots-meta.json`。
+- **证伪登记**：原设想「workspace 外 `file_read` → fail」**不成立** —— `PathNotAllowedError` 在 `orchestrator.py:2679` 被捕获→纠正 ToolMessage→继续→success；`max_turns` 耗尽亦 graceful summary→success。故 fail 改用「executing 中撤销授权」这条确定性真路径（两轮均复现）。
+
+### 8.3 完整闲聊情绪链路（emotion.py → orchestrator → ws → pet_dispatch → Live2D）
+
+`conversation_message`（assistant）原文 metadata（content 全文见取证 JSON，此处截断）：
+```json
+{"type":"conversation_message","timestamp":"2026-11-17T14:49:42.678Z","data":{"session_id":"3bf293d1-…","task_id":10714171003,"agent_id":1,"role":"assistant","content":"🎉🎉 **第三次庆祝，仪式感直接拉满！！！** 🎉🎉🎉 …（截断）","metadata":{"mode":"chitchat","emotion":"excited","emotion_source":"rule"}}}
+```
+- 情绪分类对象是 **assistant 回复**而非用户文本（`_chitchat_metadata` `orchestrator.py:1864-1886`，仅 `intent=chitchat` 产情绪；`emotion_source=rule` 表示规则分类命中）。
+- 生产者（主窗口 observer）：`{"kind":"dispatch_emotion","emotion":"excited","dispatched":true,"state_after":"emo_excited","source":"rule","busy":false,"turn_id":"10714171003"}`。
+- 渲染者（pet 窗口 observer，`PetWindow.vue:515` 监听 `pet://state`）：`{"kind":"state","state":"emo_excited","text":"🎉🎉…（回复全文）","turn_id":"10714171003"}`。
+- 随后 success 覆盖（+1.2s）、**3000ms 保持后 idle 回落**（`usePetTaskState.ts:30` `PET_TASK_STATE_HOLD_MS=3000`、`:97` `schedule_pet_idle`）；fail 同口径。
+- **端到端时序（pass-2，ms epoch 尾段）**：
+
+| 事件 | WS 收到 | pet 窗口 rend | 主窗口 prod | 截图 |
+| --- | --- | --- | --- | --- |
+| emotion=excited | …982678 | …982685（+7ms） | …982695 | …982704（+26ms） |
+| done/success | …984224 | …984235（+11ms） | …984229 | …985064（+840ms，保持期内） |
+| error/fail | …986612 | …986621（+9ms） | …986616 | …987448（+836ms，保持期内） |
+
+WS → 真壳渲染 ≤20ms；三态 + 情绪全部由真后端事件驱动，observer 只读不写。
+
+### 8.4 真壳 pet://state 预览（截图）与 pass-1 时点缺陷勘正
+
+- **pass-1 截图时点缺陷（诚实勘正）**：`e2e-full.py` 的 `phase()` 在 `wait_task` 等到 **DB 终态**后才截图，而 DB 终态因 G6-D3 被看门狗延迟 ~2min → `e2e-full-2-chitchat.png / 3-fail.png` 实为 **idle 回落后姿态**，**不能**当情绪/告警态预览。pass-1 的状态证据以 renderer/producer 日志 + Rust diag 为准（仍然成立）。
+- **pass-2 改为 WS 事件到达即截**（时点见 §8.3 表），三张静帧为真正的 per-state 真壳预览：
+  - `.run/e2e-shot-emo.png`：兴奋回复**气泡全文**渲染可见（🎉 文本与排版真实合成像素）；
+  - `.run/e2e-shot-success.png`：深色「任务完成」气泡；
+  - `.run/e2e-shot-fail.png`：**红色告警气泡**「任务执行出错：MandateRevokedError」，与 success 气泡配色明显不同。
+  - 佐证：`pet_final` 两窗口 `hasTauri=true`、pet `href=/pet`、Rust `pet_get_diagnostics` `last_dispatch=fail`，且 `hit_regions` 出现第三区 `[90,452,180,56]` = **气泡命中区**（气泡真实进入 IPC 命中表）。
+- 截图通道为 `Page.captureScreenshot` 真实合成像素（非 DOM 合成、非浏览器态冒充）；浮窗几何本轮未改。
+- **限制披露**：Live2D 表情/动作差异在静帧中不显著，状态差异主要由气泡文本/配色承载；**不声称「静帧证明表情动画」**。
+
+### 8.5 新发现（本补测产生，均**未**改码，立卡建议交主控裁决）
+
+| 编号 | 发现 | 证据 | 建议动作 |
+| --- | --- | --- | --- |
+| **G6-D3** | **机器级 `NO_PROXY` 含 IPv6 字面量 × httpx `trust_env` → Python 出站 `httpx.AsyncClient` 构造即抛 `InvalidURL`，Java 回调全断**：run 起始/心跳、conversation、completion、memory 回调与 TTS provider 全部失败；`task_runs` 恒 pending → 90s 失联收口把 tasks 置 error（**WS done/success 与 DB error 并存的根因，非 PET 缺陷**）；`conversation_logs` 对 1001/1002 **0 行**（assistant 回复未落库，刷新会话历史丢失） | env `NO_PROXY=localhost,.localhost,127.0.0.1,127.0.0.0/8,[::1],::1`；逐键探针仅 `all://*[::1]` FAIL（`Invalid port: ':1]'`）其余 OK；`ai.err.log` persist 异常 traceback 止于 `java_callback.py:138 _ensure_client`；`tts_providers.py:346` 同因；Java `22:34:32/22:36:32` 「失联 run 已收口 from_state=pending」+「任务收敛为 error」；tasks 全历史 7 行**无 done** | 立卡：内网回调/TTS/memory 的 httpx client 显式 `trust_env=False`（或过滤 IPv6 no_proxy mounts 键）+ 构造失败结构化告警；回归验证 `task_runs=running`、`conversation_logs` 落库、`tasks=done` |
+| **G6-D4** | **run 失联收敛写 error 不带 `error_message`/`completed_at`**（`TaskRunService.java:392-395` 只 SET status,updated_at），与 TaskWatchdog 超时路径（带 message+completed_at）口径不一致；且 `TaskRunWatchdog.java:14-15` 注释声称「不改 tasks.status」与实际 converge 行为不符 | DB 1001/1002 `status=error, error_message=NULL, completed_at=NULL`；对照 10714170999（撤销收敛路径）message/completed_at 有值 | 立卡：收敛补 `error_message`（run 失联原因）+`completed_at`，并勘正 TaskRunWatchdog 注释 |
+
+- **G6-D3 归属边界（不夸大）**：`NO_PROXY` 为机器级 env，非本次夹具写入；但**旧 Python 进程启动时的 env 快照不可回溯**（进程已替换），不能断言重启前同样全断；本库亦无「回调曾成功」的历史正证据（无 done 行）。登记为环境×代码缺陷 + 归属未闭合。
+- **WS/PET 链路不经 httpx** → §8.2~8.4 的 PET 证据不受 G6-D3 影响；A 判据据此判定。
+
+### 8.6 判据更新汇总
+
+| 判据 | G-6（§2）/ §7 | 本补测 | 依据 |
+| --- | --- | --- | --- |
+| **A / PET-19 真后端 E2E** | 未闭合（stale Python、待授权） | **PASS** | §8.2 三态真触发原文 + §8.3 完整情绪链路（WS→真壳 ≤20ms）+ §8.4 per-state 真壳预览；不 mock、不合成 |
+| J-7 人工键盘/60s/IME | 未闭合 | **仍 gated**（需用户在场） | §4 第 2 项 |
+| B/J-6、C/D-4、C/D-2、E、D-3 | §7 结论 | 沿用（本轮未重测） | §7.3 |
+
+- **口径披露**：A 的 PASS 覆盖判据原文要求（真触发 + 真实 JSON 原文 + 真壳 pet://state 预览 + 端到端时序）。**「含 Java 落库」的更强端到端口径未闭合**（G6-D3 使本环境落库链路不可用），不因此否定 A 判据，但任何「全链路含落库已验证」表述都是假的。
+
+### 8.7 未闭合清单（交主控 / 后续）
+
+1. **J-7 三条**：需真人键盘与自然计时，等用户在场。
+2. **G6-D3 / G6-D4** 立卡与修复（本轮未改码）。
+3. **主密钥不匹配残留**（§8.1）：恢复真任务派发可用需 V7 式重建占位密钥或正确主密钥重启 Java，超授权未做。
+4. **G6-D3 归属边界**：旧进程 env 不可回溯（§8.5）。
+5. **静帧不证明 Live2D 表情动画**（§8.4 限制）。
+6. **PET-14 其余生产者**（scan/dodge 等）仍未覆盖（沿用 §4 第 6 项）。
+7. **demo-workspace 残留**（celebration.txt）与闲聊幻觉文件声明（§8.1），交用户裁决清理与否。
+
+### 8.8 环境状态披露（本轮谁被我动了）
+
+- **Java(:8082)** 重启一次（授权 A）：72320 → app 59608 / mvn 38112；进程内随机 `API_KEY_SECRET`；`JWT_SECRET`/`VERBOT_INTERNAL_KEY` 从 User env 重断言（值未回显）。**Python(:8000)** 重启一次（先前授权）：21:08:44 pid 54776。
+- **真壳 / Vite / MySQL / Redis 未重启、未重建**；浮窗几何未改（pass-2 末 `last_dispatch=fail` 为保持期内读数，随后 3s idle 回落）。
+- **密钥/token**：真实 DASHSCOPE 值未读取（dummy 明文路线）；JWT 仅内存读取供自有 WS 捕获，两份取证 JSON 已 scrub（`<REDACTED_JWT>`）。**运行日志固有**：uvicorn 访问日志将 WS token query 写入 `.run/logs/ai.err.log`（服务自身行为，非人为写入取证/报告）；`.run/` 全目录 gitignored（`git check-ignore` 命中 `.gitignore:10`），不入 git。
+- **git**：本节为追加，索引份数不变（仍 34，不另起文件）；随主控 commit 同批落库。无 push/stash/checkout/reset/clean。
+- **取证产物**（均 gitignored）：`.run/e2e-full.py`、`e2e-full-events.json`、`e2e-full-0..4.png`、`e2e-shots.py`、`e2e-shots-meta.json`、`e2e-shot-{emo,success,fail}.png`。
