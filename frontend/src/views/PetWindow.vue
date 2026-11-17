@@ -95,9 +95,32 @@ interface RectSource {
   rect: () => Rect | null
 }
 
+/** D-4 用到的 Tauri window 只读 API 子集；权限由 capabilities 的 `core:default` 覆盖
+ *  （allow-current-monitor / allow-outer-position / allow-inner-size），不需要新增 IPC。 */
+interface PhysicalPoint {
+  x: number
+  y: number
+}
+
+interface PhysicalSize {
+  width: number
+  height: number
+}
+
+interface MonitorInfo {
+  workArea?: { position: PhysicalPoint; size: PhysicalSize }
+}
+
+interface TauriWindowHandle {
+  currentMonitor?: () => Promise<MonitorInfo | null>
+  outerPosition?: () => Promise<PhysicalPoint>
+  innerSize?: () => Promise<PhysicalSize>
+}
+
 interface TauriApi {
   core?: { invoke?: (name: string, args?: Record<string, unknown>) => Promise<unknown> }
   event?: { listen?: (event: string, handler: (e: { payload: unknown }) => void) => Promise<() => void> }
+  window?: { getCurrentWindow?: () => TauriWindowHandle }
 }
 
 function tauri(): TauriApi | null {
@@ -291,10 +314,44 @@ function schedule_emit(): void {
 let ratio_seq = 0
 let ratio_syncing = false
 
+/**
+ * D-4：尺寸档位中心锚定后，按所在显示器的工作区（屏幕边界减任务栏）夹紧窗口。
+ * Rust 的 `pet_set_size_ratio` 主路径只校验禁区、不校验工作区，超小屏上中心锚定会把窗口推出屏幕；
+ * 这里读实际几何后用既有 `pet_move_to`（物理像素，duration 0）把窗口拉回工作区，不新增 IPC。
+ * 窗口比工作区还大时（超小屏 + 150%）钉在工作区左上角，至少保证左上角可见。
+ * 读数失败（浏览器直开 / 显示器枚举为空）静默跳过；返回下发的落点，无需移动时返回 null。
+ */
+async function clamp_to_work_area(): Promise<PhysicalPoint | null> {
+  const win = tauri()?.window?.getCurrentWindow?.()
+  if (!win?.currentMonitor || !win.outerPosition || !win.innerSize) return null
+  try {
+    const [monitor, pos, size] = await Promise.all([
+      win.currentMonitor(),
+      win.outerPosition(),
+      win.innerSize()
+    ])
+    const wa = monitor?.workArea
+    if (!wa) return null
+    const max_x = wa.position.x + wa.size.width - size.width
+    const max_y = wa.position.y + wa.size.height - size.height
+    // 窗口大于工作区时 max_* 会小于工作区原点，外层 Math.max 保证左上角不被推出
+    const x = Math.max(wa.position.x, Math.min(pos.x, max_x))
+    const y = Math.max(wa.position.y, Math.min(pos.y, max_y))
+    if (x === pos.x && y === pos.y) return null
+    invoke('pet_move_to', { x, y, duration_ms: 0 })
+    return { x, y }
+  } catch (err) {
+    console.warn('[pet] 工作区夹紧读数失败，跳过', err)
+    return null
+  }
+}
+
 async function apply_ratio(v: number, old: number, seq: number): Promise<void> {
   const res = await invoke_checked('pet_set_size_ratio', { ratio: v })
   if (seq !== ratio_seq) return
   if (res.ok) {
+    // D-4：中心锚定完成后无条件夹紧一次（四档都走这里，冷启动的 100% 档同样适用）
+    await clamp_to_work_area()
     schedule_emit()
     return
   }
@@ -411,9 +468,11 @@ onMounted(async () => {
   // 动作 7：挂载先报空命中区（全穿透是最安全的默认值）
   invoke('pet_report_hit_regions', { regions: [] })
 
-  // 冷启动恢复上次档位：窗口由 Rust 重建，非 100% 档需主动把窗口尺寸调回去；
-  // 若当前布局放不下，同样回退 100% 并提示原因。
-  if (pet_ratio.value !== 1) {
+  // 冷启动恢复上次档位：无条件下发一次，100% 档也必须调（D-2）。
+  // 页面 reload 不会重建 Rust 窗口，若 stored=1 而窗口停在上次的其它档位，跳过 apply_ratio
+  // 就不会缩回 100%；且 pet_ratio 值未变不触发 watch，用户只能「先选别的档再选回来」。
+  // 非 100% 档若当前布局放不下，同样回退 100% 并提示原因。
+  {
     const seq = ++ratio_seq
     void apply_ratio(pet_ratio.value, 1, seq)
   }
