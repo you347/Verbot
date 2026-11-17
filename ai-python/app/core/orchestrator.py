@@ -885,8 +885,6 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
 
     logger.info("节点 notify：task_id=%s 发 notification + tts_request", task_id)
 
-    from app.core.state import set_agent_status
-
     # 推送进度到 100%
     await _emit_task_progress(
         state, step_order=_estimate_total_steps(state["command_mode"]),
@@ -931,14 +929,19 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
             quiet=True,
         )
 
-    # 置 Agent 状态为 done
-    await set_agent_status(
+    # 置 Agent 状态为 done。
+    # PET-19：预算中止在 persist 已按 error 收口，pet 侧必须按告警（fail）处理，
+    # 不能因为走到了 notify 节点就演 success；Agent 状态枚举保持既有 "done" 口径。
+    pet_state = "fail" if budget_exceeded else "success"
+    pet_message = "任务已中止（预算用尽）" if budget_exceeded else "任务完成"
+    await _emit_agent_status_with_pet(
         user_id=user_id,
         agent_id=agent_config.id,
         agent_name=agent_config.name,
         status="done",
         task_id=task_id,
-        message="任务完成",
+        message=pet_message,
+        pet_state=pet_state,
     )
     return {}
 
@@ -1394,17 +1397,18 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
 
     注意最后一步不可省：`persist_node` 只在成功路径执行，异常时若不做状态回调，
     Java 侧的 ``tasks.status`` 会永远停在 ``executing``（前端表现为「思考动画一直转」）。
-    """
-    from app.core.state import set_agent_status
 
+    PET-19：同一条 ``agent_status`` 携带 ``metadata.pet_state=fail``（设计口径的「告警」）。
+    """
     try:
-        await set_agent_status(
+        await _emit_agent_status_with_pet(
             user_id=ctx.user_id,
             agent_id=ctx.agent_id,
             agent_name=ctx.agent_config.name,
             status="error",
             task_id=ctx.task_id,
             message=f"任务执行出错：{type(exc).__name__}",
+            pet_state="fail",
         )
         # 发 notification（agent_error）
         # P5/V6：错误通知保留，并复用 effect 队列的 10 分钟同类型去重（重试链路只提醒一次）。
@@ -1622,6 +1626,21 @@ async def start_agent(
 
         get_workspace_registry().register(agent_id=agent_id, workspace_id=workspace_id)
         logger.info("已登记 Agent 工作区：agent_id=%s workspace_id=%s", agent_id, workspace_id)
+    # PET-19：Agent 就绪是后端唯一的 idle 状态迁移，推送 metadata.pet_state=idle。
+    # 老版本 Java 不带 payload 时拿不到 user_id，保持旧行为（不发事件）。
+    if payload is not None:
+        try:
+            await _emit_agent_status_with_pet(
+                user_id=payload.user_id,
+                agent_id=agent_id,
+                agent_name=payload.agent_config.name,
+                status="idle",
+                task_id=None,
+                message="Agent 已就绪，等待任务下发",
+                pet_state="idle",
+            )
+        except Exception:  # noqa: BLE001 - 状态推送失败不阻断 Agent 启动
+            logger.warning("Agent 就绪状态推送失败（不影响启动）：agent_id=%s", agent_id, exc_info=True)
     return {"agent_id": agent_id, "status": "idle", "message": "Agent 已就绪，等待任务下发"}
 
 
@@ -1889,6 +1908,52 @@ async def _emit_conversation_message(
         metadata=metadata,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
+
+
+#: PET-19：``agent_status.data.metadata.pet_state`` 的取值，与前端 ``PetState`` 词表一致。
+#: 设计口径里的「告警」对应既有 ``PetState.fail``——PetState 没有 ``alert`` 取值，本卡不扩词表。
+PET_STATE_VALUES: tuple[str, ...] = ("success", "fail", "idle")
+
+
+async def _emit_agent_status_with_pet(
+    *,
+    user_id: int,
+    agent_id: int,
+    agent_name: str,
+    status: AgentStatus,
+    task_id: Optional[int],
+    message: str,
+    pet_state: str,
+) -> None:
+    """写 Agent 状态并推送**同一条**带 ``metadata.pet_state`` 的 ``agent_status``（PET-19）。
+
+    ``set_agent_status`` 仍负责 Redis 与状态语义，这里用 ``publish=False`` 接管推送：
+    - 不额外多发一条重复状态事件；
+    - ``pet_state`` 放在 ``data.metadata``（``contracts/ws/events.md`` §5.1 追加说明）；
+    - ``app/schemas/ws_events.py`` 的必填字段结构不变（不在本卡白名单，一行未动）。
+    """
+    if pet_state not in PET_STATE_VALUES:
+        raise ValueError(f"未知 pet_state：{pet_state!r}（只允许 {PET_STATE_VALUES}）")
+    from app.core.state import set_agent_status
+
+    await set_agent_status(
+        user_id=user_id,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        status=status,
+        task_id=task_id,
+        message=message,
+        publish=False,
+    )
+    event = build_agent_status(
+        agent_id=agent_id,
+        agent_name=agent_name,
+        status=status,
+        task_id=task_id,
+        message=message,
+    )
+    event["data"]["metadata"] = {"pet_state": pet_state}
+    await _send_ws_event(user_id, event)
 
 
 async def _emit_tool_permission_request(

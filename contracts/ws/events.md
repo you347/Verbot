@@ -120,6 +120,15 @@
 | `task_id` | Long | 当前任务 ID（`idle` 时为 `null`） |
 | `message` | String | 状态描述信息（显示在 UI 上） |
 
+> **PET-19 扩展字段（2026-11-17，PET-19）**：`data` 另可携带**可选** `metadata` 对象，当前仅含
+> `pet_state`（取值 `success` / `fail` / `idle`，与前端 `PetState` 词表一致）。
+> 仅在这三种状态迁移时出现：任务成功（`status="done"`）、任务告警（`status="error"`；
+> `PetState` 词表没有 `alert`，设计口径的「告警」即既有 `fail`）、Agent 就绪（`status="idle"`）。
+> 其余 `agent_status`（`running` / `waiting_input` / 取消收口等）**不带**该字段。
+> 本节只做追加说明：**信封 `{type,timestamp,data}` 与既有 5 个必填字段均未改动**，
+> `ai-python/app/schemas/ws_events.py` 的必填字段结构零改动（`metadata` 由 orchestrator 在发送前追加）。
+> 消费方：`frontend/src/composables/usePetTaskState.ts`。依据：PET-19 任务卡。
+
 ---
 
 ### 5.2 `task_progress` — 任务进度更新

@@ -24,6 +24,7 @@ import type { ConversationMessage, TaskListItem } from '@/api/task'
 import type { ConversationMessageEventData } from '@/ws/client'
 import { EMOTION_LABELS, classify_emotion_local, usePetStore } from '@/stores/pet'
 import { useTtsStore } from '@/stores/tts'
+import { bindPetTaskState } from '@/composables/usePetTaskState'
 
 /** 单页历史消息条数（与服务端默认一致：1~200） */
 const MESSAGES_PAGE_SIZE = 50
@@ -325,6 +326,9 @@ export const useSessionStore = defineStore('session', () => {
     messages_loading.value = false
     loading_older.value = false
   }
+
+  // PET-19：任务成功/告警/空闲 → 浮窗（一次性订阅，不改变任何既有导出签名）
+  void bindPetTaskState()
 
   return {
     // state
