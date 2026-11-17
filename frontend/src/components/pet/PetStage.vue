@@ -3,11 +3,20 @@
  * 本文件用途：浮窗里的 Live2D 舞台。
  * 只做三件事：把业务态透传给 VoiceAvatar（含 zoom = 0.95）、
  * 在模型未就绪 / 失败时停在 portrait.png、对外暴露用于命中区上报的角色矩形。
+ * PET-20：命中区不再写死 55%/90%，改由 silhouette.ts 从当前渲染帧实测 alpha 包围盒
+ * （依据 G-5 报告 §2 J-6 / §3 D-5），仍只对外给 Rect，IPC 形状不变。
  * 边界：不改 VoiceAvatar 的任何既有行为；卸载 canvas 由 visible 控制（v-if）。
  */
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import VoiceAvatar from '@/components/VoiceAvatar.vue'
 import type { Rect } from '@/components/pet/types'
+import {
+  create_silhouette_tracker,
+  measure_canvas,
+  read_alpha_frame,
+  type FrameSample,
+  type SilhouetteTracker
+} from './silhouette'
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
 type AvatarExpression = 'neutral' | 'smile' | 'sad'
@@ -86,6 +95,71 @@ function start_probe(): void {
   }, 120)
 }
 
+/* ------------------------------ PET-20 轮廓实测 ------------------------------ */
+
+/** 最近一次实测矩形（viewport CSS px），也驱动右键壳跟随 */
+const hit_rect = ref<Rect | null>(null)
+let tracker: SilhouetteTracker | null = null
+let track_raf: number | null = null
+let track_warned = false
+let stage_ro: ResizeObserver | null = null
+
+function read_sample(): FrameSample | null {
+  const canvas = root.value?.querySelector<HTMLCanvasElement>('canvas') ?? null
+  if (!canvas) return null
+  const mapping = measure_canvas(canvas)
+  if (!mapping) return null
+  const frame = read_alpha_frame(canvas)
+  return frame ? { frame, mapping } : null
+}
+
+function stop_tracking(): void {
+  if (track_raf !== null) {
+    cancelAnimationFrame(track_raf)
+    track_raf = null
+  }
+  tracker = null
+  hit_rect.value = null
+}
+
+/**
+ * 采样循环本身跑在 rAF 上，但真正的像素读回由 tracker 按 200ms 门闩节流；
+ * 每帧只多一次时间比较，不在每帧扫 alpha（模型 12MB，逐帧读回会掉帧）。
+ */
+function start_tracking(): void {
+  stop_tracking()
+  track_warned = false
+  tracker = create_silhouette_tracker({ sample: read_sample })
+  const loop = (now: number): void => {
+    const t = tracker
+    if (!t) return
+    const r = t.tick(now)
+    if (r) {
+      const cur = hit_rect.value
+      if (!cur || cur.x !== r.x || cur.y !== r.y || cur.w !== r.w || cur.h !== r.h) {
+        hit_rect.value = r
+      }
+    }
+    if (!track_warned && t.stats.rejects >= 5) {
+      track_warned = true
+      console.warn('[pet] 轮廓采样连续失败，命中区暂用保守矩形，待 G-6 真壳复核')
+    }
+    track_raf = requestAnimationFrame(loop)
+  }
+  track_raf = requestAnimationFrame(loop)
+}
+
+watch([() => props.visible, ready], ([visible, is_ready]) => {
+  if (visible && is_ready) start_tracking()
+  else stop_tracking()
+})
+
+/** 姿势/表情/倍率变化：提前重采，但 tracker 的 min_gap 保证不会打成逐帧 */
+watch(
+  [() => props.state, () => props.expression, () => props.paused, () => props.zoom],
+  () => tracker?.invalidate()
+)
+
 watch(
   () => props.visible,
   async (on) => {
@@ -103,18 +177,35 @@ watch(
 
 onMounted(() => {
   start_probe()
+  if (root.value && typeof ResizeObserver !== 'undefined') {
+    // 窗口尺寸/档位变化后旧矩形立即作废，避免拿旧坐标去报新窗口
+    stage_ro = new ResizeObserver(() => {
+      tracker?.reset()
+      hit_rect.value = null
+    })
+    stage_ro.observe(root.value)
+  }
 })
 
 onBeforeUnmount(() => {
   stop_probe()
+  stop_tracking()
+  stage_ro?.disconnect()
+  stage_ro = null
 })
 
-/** 角色命中区：按实际占位收窄（55% 宽 / 90% 高 / 居中），整块画布都能点会挡住角色旁边的空气 */
+/**
+ * 角色命中区：优先返回 silhouette.ts 实测的 alpha 包围盒（200ms 节流 + 姿势变化即采）。
+ * 模型未就绪 / 采样尚未成功时退回改造前的 55%×90% 保守矩形——它只是过渡回退，
+ * 不再是最终口径（G-5 J-6 的 2~25px 恒定偏差来源就是把它当成了最终值）。
+ */
 function rect(): Rect | null {
   const el = root.value
   if (!el) return null
   const r = el.getBoundingClientRect()
   if (!r.width || !r.height) return null
+  const measured = tracker?.current
+  if (measured) return { ...measured }
   const w = Math.round(r.width * 0.55)
   const h = Math.round(r.height * 0.9)
   return {
@@ -124,6 +215,23 @@ function rect(): Rect | null {
     h
   }
 }
+
+/** 右键壳与实测命中区同框；未采到值时保持 CSS 的默认框 */
+const hit_style = computed<Record<string, string> | undefined>(() => {
+  const r = hit_rect.value
+  const el = root.value
+  if (!r || !el) return undefined
+  const base = el.getBoundingClientRect()
+  if (!base.width || !base.height) return undefined
+  return {
+    left: `${r.x - base.left}px`,
+    top: `${r.y - base.top}px`,
+    width: `${r.w}px`,
+    height: `${r.h}px`,
+    right: 'auto',
+    bottom: 'auto'
+  }
+})
 
 defineExpose({ rect })
 </script>
@@ -149,7 +257,11 @@ defineExpose({ rect })
       :paused="paused"
     />
     <!-- 角色命中区透明壳：窗口与 .voice-avatar 都是 pointer-events:none，不加这层右键进不来 -->
-    <div class="pet-stage__hit" @contextmenu.prevent="emit('contextmenu', $event)" />
+    <div
+      class="pet-stage__hit"
+      :style="hit_style"
+      @contextmenu.prevent="emit('contextmenu', $event)"
+    />
   </div>
 </template>
 
@@ -202,7 +314,7 @@ defineExpose({ rect })
   display: none;
 }
 
-/* 与 rect() 的 55% 宽 / 90% 高严格同框，不扩大可交互面积 */
+/* 默认框=模型尚未采到轮廓时的保守回退；就绪后由 :style 覆盖为实测 alpha 包围盒 */
 .pet-stage__hit {
   position: absolute;
   left: 22.5%;
