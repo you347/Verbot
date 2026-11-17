@@ -261,12 +261,15 @@ const menu_open = ref(false)
 const menu_pos = reactive({ x: 0, y: 0 })
 
 const MIN_INTERVAL = 100
+/** PET-24 / G6-D1：待机低频上报间隔，≈4 次/秒（须 ≥200ms，远低于 MIN_INTERVAL 的 10/s 上限） */
+const IDLE_EMIT_INTERVAL = 250
 const HIDE_FADE = 200
 
 let ro: ResizeObserver | null = null
 let raf_id = 0
 let timer_id = 0
 let hide_timer = 0
+let idle_emit_timer = 0
 let last_emit = 0
 let last_key = '[]'
 let mq_ref: MediaQueryList | null = null
@@ -320,13 +323,22 @@ let ratio_syncing = false
  * 这里读实际几何后用既有 `pet_move_to`（物理像素，duration 0）把窗口拉回工作区，不新增 IPC。
  * 窗口比工作区还大时（超小屏 + 150%）钉在工作区左上角，至少保证左上角可见。
  * 读数失败（浏览器直开 / 显示器枚举为空）静默跳过；返回下发的落点，无需移动时返回 null。
+ * Tauri v2 全局 API：显示器 getter 是**模块函数** `window.__TAURI__.window.currentMonitor()`，
+ * 不在 `getCurrentWindow()` 返回的 Window 实例上（实例只有 outerPosition/innerSize）。
+ * PET-21 曾在实例上取它导致守卫恒真、运行时不可达（G-6 G6-D2），勿再踩。
  */
 async function clamp_to_work_area(): Promise<PhysicalPoint | null> {
-  const win = tauri()?.window?.getCurrentWindow?.()
-  if (!win?.currentMonitor || !win.outerPosition || !win.innerSize) return null
+  const t = tauri()
+  const win = t?.window?.getCurrentWindow?.()
+  // TauriApi.window 的静态类型只声明了 getCurrentWindow；白名单禁止改函数外类型，
+  // 这里就地收窄出模块函数（运行时实测存在），不动接口定义。
+  const currentMonitor = (
+    t?.window as { currentMonitor?: () => Promise<MonitorInfo | null> } | undefined
+  )?.currentMonitor
+  if (!currentMonitor || !win?.outerPosition || !win.innerSize) return null
   try {
     const [monitor, pos, size] = await Promise.all([
-      win.currentMonitor(),
+      currentMonitor(),
       win.outerPosition(),
       win.innerSize()
     ])
@@ -488,6 +500,15 @@ onMounted(async () => {
   setup_observer()
   schedule_emit()
 
+  // PET-24 / G6-D1：低频周期上报。rect() 原本只在事件时被读 → 长待机无事件时 IPC 冻结
+  // （冷启动停 55%/90% 保守矩形，有事件后停在该次实测值），而 Rust 的命中判定用的是 IPC 值。
+  // 复用 schedule_emit 的 100ms 节流与 last_key 去重：轮廓稳态时不发，摆动时约 4 次/秒刷新；
+  // 只消除待机冻结，不承诺 <8px 恒达标（同帧稳健性留 G-6 复测）。
+  idle_emit_timer = window.setInterval(() => {
+    if (disposed || !visible.value) return
+    schedule_emit()
+  }, IDLE_EMIT_INTERVAL)
+
   const t = tauri()
   if (!t?.event?.listen) return
   const pairs: Array<[string, (e: { payload: unknown }) => void]> = [
@@ -516,6 +537,10 @@ onBeforeUnmount(() => {
   if (raf_id) cancelAnimationFrame(raf_id)
   if (timer_id) window.clearTimeout(timer_id)
   if (hide_timer) window.clearTimeout(hide_timer)
+  if (idle_emit_timer) {
+    window.clearInterval(idle_emit_timer)
+    idle_emit_timer = 0
+  }
   // PET-14：卸载必须清掉情绪回落定时器，不留孤儿 timeout（动作 5）
   if (emotion_timer) {
     window.clearTimeout(emotion_timer)
