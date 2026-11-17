@@ -53,8 +53,9 @@ pub fn rect_intersects_any(rect: &Rect, forbidden: &[Rect]) -> bool {
 }
 
 /// 把「主窗口客户区 CSS 坐标」的禁区换算成屏幕物理坐标矩形。
-/// 公式来自 §5.4：`screen = main.outer_position() + rect * scale`。
-/// PET-3 固定上报 `origin = {x:0,y:0}`，此时以壳自己读到的 `main.outer_position()` 为准；
+/// 公式来自 §5.4：`screen = main.inner_position() + rect * scale`。
+/// PET-3 固定上报 `origin = {x:0,y:0}`，此时以壳自己读到的 `main.inner_position()`
+/// （客户区物理原点，见 pet.rs `main_origin`；不用 outer_position 以免带入 11/45 边框偏移）为准；
 /// 若前端显式给了非零 origin，则以前端值为准（兼容跨屏场景）。
 pub fn forbidden_to_screen(
     forbidden: &[Rect],
