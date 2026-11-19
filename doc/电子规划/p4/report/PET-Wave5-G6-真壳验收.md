@@ -374,3 +374,144 @@ WS → 真壳渲染 ≤20ms；三态 + 情绪全部由真后端事件驱动，ob
 - **密钥/token**：真实 DASHSCOPE 值未读取（dummy 明文路线）；JWT 仅内存读取供自有 WS 捕获，两份取证 JSON 已 scrub（`<REDACTED_JWT>`）。**运行日志固有**：uvicorn 访问日志将 WS token query 写入 `.run/logs/ai.err.log`（服务自身行为，非人为写入取证/报告）；`.run/` 全目录 gitignored（`git check-ignore` 命中 `.gitignore:10`），不入 git。
 - **git**：本节为追加，索引份数不变（仍 34，不另起文件）；随主控 commit 同批落库。无 push/stash/checkout/reset/clean。
 - **取证产物**（均 gitignored）：`.run/e2e-full.py`、`e2e-full-events.json`、`e2e-full-0..4.png`、`e2e-shots.py`、`e2e-shots-meta.json`、`e2e-shot-{emo,success,fail}.png`。
+
+---
+
+## 9. 人工补测（J-7 真人键盘 / 60s / IME · 人工窗口 · 2026-11-19 21:34–22:21）
+
+> 本节按 §6 第 3 条「补完同样追加『人工补测』小节」追加。**§1~§8 的历史结论原样保留**；本节以真人键盘 + 真实麦克风 + 真微软拼音的硬证据更新 J-7 判据，不改写历史。取证四段：pass-1（21:34–21:46，观测器 v1 缺陷致 composer 证据冻结）、pass-2（21:46–22:00，零痕迹，拒绝口头 PASS）、pass-3（22:02–22:08，①③硬证据）、微测（22:20–22:21，②排队路径两次硬证据）。
+
+### 9.0 窗口、授权与取证口径
+
+- 用户在场真人键盘 + 真实麦克风 + 真微软拼音；**全程不改码、不代跑、不 mock、不合成 composition/录音事件**（J-7 判据 + PET-12 禁令：脚本合成 `compositionstart` 与真实 IME 不是一回事）。
+- **观测器** `.run/j7-obs.js`（v2）只读被动监听 composer：`compositionstart/update/end`、`input`（inputType/data/isComposing/v）、`keydown`（key/isComposing）+ **100ms 采样**（value/selectionStart/End、`.composer__ghost` 文本与 is-error、麦克风 `is-recording`、`.primary-btn` aria-label、focused）。每 tick 重查 textarea，重挂载即重绑（v1 缺陷修复）。**绝不写值、绝不派发事件、绝不点击**。
+- **watcher** `.run/j7-watch.py` 0.5s 探针记录音 episode + 调度自动截图（end+3/8/15s、长录音 55/65s），每 5s dump `j7-log.json`/`j7-episodes.json`；40min 上限自退（exit 0）。
+- **判定口径**：用户口头报告只作线索；PASS 一律以观测器事件/采样 + ASR 台账（`ai.err.log` GBK 解码）+ DB 任务态为准。**未测路径不认口头 PASS**（pass-2 据此拒绝）。用户明确「不需要截图，直接告诉状况」→ 不再索要截图，判定走观测器硬证据。
+- 主控前置（披露，详见 §9.10）：Docker Desktop 拉起、真壳重拉（CDP 9222）、demo 登录（token 仅内存）、`Page.bringToFront` 前置主窗。
+
+### 9.1 四轮过程诚实记录（含我的 harness 缺陷）
+
+| 段 | 时间 | 用户报告 | 硬证据 | 处理 |
+| --- | --- | --- | --- | --- |
+| pass-1 | 21:34–21:46 | ①出现识别字没自动发送 ②追加在后面 ③正常 | 观测器 v1 **events=0、20 采样 v 恒 `''`**（21:34:53 composer 重挂载后监听挂在已脱离节点）；watcher episodes 存在但无 60s 长录音；ASR 3 条（21:36:17 len7 / 21:38:40 len3 / 21:39:08 len3） | 口头报告**不采纳为 PASS**；v1 缺陷是我的 harness 问题，重写 v2；误发送 task 1005 卡 created → 21:46:32 stopTask cancelled |
+| pass-2 | 21:46–22:00 | 「做完了」 | **events=1、无新 episode、ASR 台账仍 3 条 → 零痕迹** | **拒绝口头 PASS**；AskUserQuestion → 用户选「再重测一轮」 |
+| pass-3 | 22:02–22:08 | ①位置正确 ②发送阻塞提示 + 切会话语音复位 ③60s 中断自动识别 | ①③硬证据齐全（§9.2/9.3）；切会话取消证实（§9.5）；**②当时仍未测**（麦克风点击结束组合期，排队路径未走到） | ①③ PASS；②留微测补 |
+| 微测 | 22:20–22:21 | 「按空格上屏的文字在识别后文字的前面」 | 两次排队路径硬证据（§9.4） | **② PASS（IME-b 口径）** |
+
+### 9.2 ① 识别文字入光标处、不自动发送 —— **PASS**
+
+pass-3 100ms 采样（光标预先置于「前后」两字中间）：
+```
+22:02:58.376  v='前后'       sel=1..1  rec=True   ghost='正在听写…'   ← 录音中，光标在 1
+22:03:00.776  v='前后'       sel=1..1  rec=False  ghost='识别中…'     ← 点麦克风停止
+22:03:02.075  v='前你好。后'  sel=4..4  rec=False  ghost=None         ← 识别文字插在光标处
+```
+- ASR 台账 `22:03:02,019 len=3`（'你好。'）；插入起点=原光标 1，新光标=1+3=4，与 `apply_dictation` 算术逐字吻合（`ComposerBar.vue:567-580`：无选区插光标处 + `nextTick setSelectionRange(caret,caret)`）。
+- **无自动发送**：插入后未触发 send，用户随后退格清理（22:03:04.074→04.775 `前你好后`→`前你后`→`前后`），无新 task。微测两次同样无自动发送（§9.4）。
+
+### 9.3 ③ 真 60s 自动停 —— **PASS（59.999s，60±1s 内）**
+
+```
+22:06:48.076  rec=True   primary='停止并转写'  ghost='正在听写…'
+22:07:48.075  rec=False  primary='识别中'      ghost='识别中…'      Δ=59.999s
+22:08:18.675  vlen=244   sel=244..244          ghost=None           ← 识别文字自动入框
+```
+- watcher ep6：start 22:06:47.978 / end 22:07:48.344 / dur=60.37s（0.5s 探针粒度，边界含 ±0.5s；**100ms 采样边 59.999s 为精测**）。
+- 55s 自动截图 `j7-shot-6-55s.png` 仍在录音（shot55=true）；65s 未触发（shot65=false，ep6 已停）。
+- ASR `22:08:18,581 len=244`，识别耗时 ~30.2s < `RECOGNIZE_TIMEOUT_MS=65_000`（`useDictation.ts:45`）。
+- **stop→insert（22:07:48–22:08:19）之间 keydown=0** → 全自动，无人工干预。
+- 常量未改：`MAX_RECORDING_MS=60_000` 原样（`useDictation.ts:223-226` auto_stop_timer）。
+- 判据 AS-3「真等满 60s、60±1s PASS、>62s FAIL」→ **59.999s PASS**。
+
+### 9.4 ② IME 组合期不写穿 / 排队追加 —— **PASS（IME-b 口径，微测两次硬证据）**
+
+**口径新发现（先登记，本轮不改卡）**：点麦克风按钮会结束 IME 组合期（浏览器焦点语义）。三次观察，`compositionend` data 均为**未转换原始拼音**（非空格上屏的汉字），且无前置 keydown：
+```
+22:03:26.584  compositionend data="ni'hao"  ← ep2 开始录音点击前 ~1.3s
+22:03:58.836  compositionend data="ni'hao"  ← ep3 开始录音点击前 ~1.3s
+22:20:57.358  compositionend data="n'h"     ← ep8 停止录音点击（组合期跨录音，samples 100-101 rec=True v="n'h"）
+```
+→ PET-12 AS-4 **IME-a「组合期跨越录音」原步骤在真壳不可执行**（组合期活不过麦克风点击）；有意义的写穿测试 = **识别期间组合态还在**（IME-b 路径）。这不是产品缺陷，是浏览器 IME 焦点行为；卡面 IME-a 步骤需按此口径修订（交裁决，§9.9 第 1 项）。
+
+**微测 attempt-1（ep7，录音 5.2s，干净排队）**：
+```
+22:20:03.499–22:20:08.702  录音（ep7 dur=5.2s）
+22:20:08.474  rec=False ghost='识别中…'                         ← 停止
+22:20:09.000  compositionstart → 打 nihao → v="n'h"             ← 识别中进入组合期
+22:20:11,251  ASR 完成 len=11（bailian_streaming is_fallback=False）
+22:20:11.273  sample94: ghost=None（识别已返回）v="n'h" sel=3..3  ← 组合期未写穿，识别文字排队
+22:20:15.698  空格 keydown(Process) → compositionupdate data='你好'
+22:20:15.704  compositionend data='你好' v='你好你好，你好好好好好好。'  ← 13 字 = 上屏 2 + 识别 11，追加在汉字后
+22:20:15.776  sample95: sel=13..13，无自动发送
+```
+- 识别返回后组合期**再保持 4.4s**（22:20:11.25→22:20:15.70）才上屏 → 排队文本滞留至 compositionend，不提前 flush。
+
+**微测 attempt-2（ep8，录音 6.76s，组合跨录音 + 停止点击结束组合 + 二次组合）**：
+```
+22:20:50.786–22:20:57.550  录音（ep8 dur=6.76s）；录音中打 nihao（rec=True v="n'h"）
+22:20:57.358  停止点击 → compositionend data="n'h"（原始拼音上屏，第三次麦克风结束组合证据）
+22:20:59.9–22:21:00.0  退格清理（残留一个 'n'）
+22:21:00.545  二次 compositionstart v='n' → "nn'h"（ghost='识别中…'）
+22:21:01,143  ASR 完成 len=21
+22:21:01.175  sample107: ghost=None v="nn'h" sel=4..4            ← 再次未写穿
+22:21:02.473  空格 → compositionend data='你好' v='n你好今天天气真差！今天天气真差！今天天气真差！'  ← 24 字 = 残留 n 1 + 上屏 2 + 识别 21
+```
+- **判定**：`pending_dictation` 排队路径**两次被真实走到**——ASR 返回时刻落在 compositionstart..compositionend 区间内，DOM 值保持纯拼音（无写穿）；compositionend 后识别文字追加在上屏汉字之后。用户口头报告「上屏文字在识别文字前面」与采样逐字吻合。
+- 代码对应（只读走查，未改）：`ComposerBar.vue:553-561` `insert_dictated` 组合期排队（`is_composing`→`pending_dictation`）；`:588-595` `on_composition_end` 先 `ime.on_composition_end()` 再 flush pending→`apply_dictation`。
+- **② PASS（IME-b 口径）**；IME-a 原口径不可执行，登记口径修订（**不当 FAIL**，因原步骤物理上造不出）。
+
+### 9.5 会话切换取消 —— 设计行为（用户报告 + 观测器证实）
+
+- 用户报「当前会话语音输入时开启另外的会话，再回到当前对话，语音输入回到未开启状态」。
+```
+22:04:35.877 rec=True → 22:04:37.578 rec=False ghost=None + bind（composer 重挂载）  ep4 dur=1.56s
+22:04:44.179 rec=True → 22:04:46.276 rec=False ghost=None + bind                      ep5 dur=2.24s
+```
+- 两次均**无 ASR 完成**（台账 22:04:06 后直接 22:08:18）→ 是**取消**而非停止转写。
+- 代码：`useDictation.ts` `onScopeDispose`→`cancel`（作用域销毁即取消，设计如此）。录音中切会话 = 取消本次听写，不排队不补发，回来呈未开启态。**非缺陷**。
+
+### 9.6 发送阻塞口头报告的处理（不认口头 PASS 的边界案例）
+
+- 用户报「未识别发送会：该会话的最新任务仍在进行中，请等待结束或先停止」。
+- 观测器 primary-label 采样**未捕获阻塞态**（BLOCKED_LABEL_SAMPLES=0；该提示为瞬态 toast，非 `.primary-btn` aria-label）。
+- DB 硬证据解释：pass-3 误发送产生 task 1006（DB created 22:03:34，解密失败卡 created）→ send_blocked 成立；22:17:35 stopTask→cancelled，阻塞解除。
+- 判定：阻塞提示是**任务生命周期残留**（主密钥不匹配→派发解密失败→created 卡死，与 §8.1/§8.7 同源），非 J-7 判据项；如实登记为 user-reported + DB-explained，**不当 J-7 的 PASS/FAIL 证据，也不当已实测 UI 采样**。
+
+### 9.7 ASR 台账（本窗口 9 条完成，全真 provider）
+
+```
+21:36:17,942 len=7   21:38:40,466 len=3   21:39:08,661 len=3      （pass-1）
+22:03:02,019 len=3   22:03:44,424 len=6   22:04:06,210 len=6
+22:08:18,581 len=244                                              （pass-3）
+22:20:11,251 len=11  22:21:01,143 len=21                          （微测）
+```
+- 9 条全部 `provider=bailian_streaming is_fallback=False`（`.run/logs/ai.err.log`，GBK 解码）；**pass-2 零新增**（与零痕迹一致）。
+- 前端→Python 直连（`routers/voice.py`），不经 Java 回调 → **G6-D3 不影响 J-7 链路**。
+
+### 9.8 判据更新汇总
+
+| 判据 | G-6（§2）/§7/§8 | 本补测 | 依据 |
+| --- | --- | --- | --- |
+| **J-7 ① 文字入光标处·不自动发送** | 未闭合 | **PASS** | §9.2 采样 sel 1→4 + ASR len3 + 无 send |
+| **J-7 ② 组合期不写穿** | 未闭合 | **PASS（IME-b 口径）** | §9.4 两次排队硬证据；IME-a 原步骤不可执行→口径修订待裁决 |
+| **J-7 ③ 真 60s 自动停** | 未闭合 | **PASS（59.999s）** | §9.3 采样边 + 55s 截图 + keydown=0 + 244 字自动入框 |
+| A/B/C/D/E | §7/§8 结论 | 沿用（本轮未重测） | §7.3/§8.6 |
+
+- **J-7 三条至此闭合**；G-6 判据表（§0）所有项均有真壳判定（J-6 按 §7.2 口径达标，罕见尾部与方法限制如实披露，**非无条件逐帧 PASS**）。
+
+### 9.9 未闭合 / 残留（交主控 / 后续，本轮未动）
+
+1. **PET-12 AS-4 IME-a 卡面口径修订**：麦克风点击结束组合期（浏览器焦点语义）→「组合期跨越录音」原步骤不可执行；建议改写为「识别期间组合态保持→排队→上屏后追加」（IME-b 口径，本轮已验）。本轮不改卡，交裁决。
+2. **误发送残留 task 1005/1006**：均 cancelled（21:46:32 / 22:17:35，真 stopTask API）；根因 = 主密钥不匹配→解密失败卡 created（§8.1/§8.7 同源），非 J-7 缺陷。
+3. 沿用 §7.4/§8.7：G6-D3/D4 立卡、主密钥恢复、`PetWindow.vue:115` 类型残留、J-6 罕见尾部、零偏斜 in-rAF 认证、PET-14 其余生产者、`celebration.txt` 清理裁决。
+4. **观测器 v1 缺陷**（pass-1 composer 重挂载致证据冻结）已修复为 v2（每 tick 重查+重绑）；pass-1 口头报告不采纳、pass-2 零痕迹拒绝口头 PASS——判定纪律全程执行。
+
+### 9.10 环境状态披露（本轮谁被我动了）
+
+- **Docker Desktop 拉起**（daemon 停→MySQL 3307/Redis 6380 容器 `restart:unless-stopped` 自启 healthy）；**真壳重拉**（CDP 9222，`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`，`.run/logs/j7-tauri-dev.log`，cargo 6.56s 增量，`capabilities.json` `["main","pet"]` 未重写，遵守重建禁令）。
+- **demo 登录**（`POST /api/v1/auth/login`，token 仅内存，未落盘未进报告）；**`Page.bringToFront`** 前置主窗（OS 前台，非指针移动）；pet 窗口 reload 后路由守卫落 `/dashboard`（login+token→dashboard 丢 redirect，`router/index.ts:186-189` 既有行为）→ CDP 直接导航 `/pet`，未改码。
+- **浮窗几何本轮未改**（J-7 只动主窗 composer）；**未重启 Java/Python/Vite**（沿用 §8 授权窗口进程：Java app 59608 / Python 54776 / Vite 77340）。
+- **task 1005 stop 21:46:32 / task 1006 stop 22:17:35**（真 API，token 仅内存）；未手工改库。
+- **密钥**：DASHSCOPE/JWT 未读取未回显未写入 `.run/` 或本节；`ai-python/.env` 未触碰未暂存。
+- **git**：本节追加，索引份数不变（仍 34，不另起文件）；主控 commit。工作树仅 `?? demo-workspace/celebration.txt`（§8.1 残留，交裁决，未删）。无 push/stash/checkout/reset/clean。
+- **取证产物**（均 gitignored，`git check-ignore` 命中）：`.run/j7-obs.js` / `j7-ctl.py` / `j7-watch.py` / `j7-login.py` / `j7-log.json` / `j7-episodes.json` / `j7-log-pass1.json` / `j7-episodes-pass1.json` / `j7-events-pass3.txt` / `j7-shot-*.png` / `logs/j7-tauri-dev.log`。watcher b6wys25mt 40min 上限自退（exit 0）。
