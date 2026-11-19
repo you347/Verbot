@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     local_llm_base_url: str = "http://127.0.0.1:8090/v1"
     local_llm_model: str = "gemma-4-26b-a4b-q4"
 
+    # ---------- Kwey 知识库（Agent Link REST，单向 Verbot → Kwey） ----------
+    # 4 个 kwey_* 工具经 POST /api/agent/tool 调用；token 只从环境变量读，禁止入库/日志明文。
+    kwey_base_url: str = "http://127.0.0.1:17630"
+    kwey_agent_token: SecretStr = SecretStr("")
+    kwey_timeout_seconds: float = 10.0
+
     # ---------- 向量化（P3 定为百炼云端，见 P3落地设计 L1-P3-5 / D-P3-16） ----------
     # 默认关闭只为「不配 key 也能跑单测」；运行时由 .env 置 true 打开，缺 key 会显式报错。
     bailian_embedding_enabled: bool = False
