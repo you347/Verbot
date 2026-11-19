@@ -36,6 +36,15 @@ from typing import Any, Awaitable, Callable, Optional
 
 from app.safety.sandbox_guard import guard_tool_call, is_tool_blocked
 from app.tools.base import ToolResult
+from app.tools.daymind_tools import (
+    daymind_check_habit,
+    daymind_create_habit,
+    daymind_create_task,
+    daymind_delete_task,
+    daymind_due_reminders,
+    daymind_query_schedule,
+    daymind_update_task,
+)
 from app.tools.exec_tools import code_exec, shell_exec
 from app.tools.file_tools import file_read, file_search, file_write
 from app.tools.system_tools import system_monitor
@@ -147,6 +156,91 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         requires_sandbox=True,
         parameters={"command": "命令", "cwd": "工作目录（须在工作区内）"},
         handler=shell_exec,
+    ),
+    # ------------------------------------------------------------------
+    # DayMind 日程编排（本机日程应用，Bearer Key 鉴权）
+    # 依据：DayMind/docs/AGENT_API.md；配置项 DAYMIND_BASE_URL / DAYMIND_API_KEY
+    # ------------------------------------------------------------------
+    ToolSpec(
+        code="daymind_query_schedule",
+        name="日程查询",
+        description="查询 DayMind 中指定日期范围的日程与习惯今日打卡状态。",
+        category="schedule",
+        phase="P1",
+        parameters={"date": "起始日期 YYYY-MM-DD，缺省今天", "days": "覆盖天数 1–7，缺省 1"},
+        handler=daymind_query_schedule,
+    ),
+    ToolSpec(
+        code="daymind_create_task",
+        name="创建日程任务",
+        description="在 DayMind 创建任务，可设置重复规则与到点提醒。",
+        category="schedule",
+        phase="P1",
+        parameters={
+            "title": "任务标题（≤80 字）",
+            "date": "日期 YYYY-MM-DD",
+            "time_key": "时间 HH:mm",
+            "desc": "一句话说明",
+            "priority": "low/medium/high",
+            "repeat_rule": "none/daily/weekdays/weekly（非 none 展开 30 天）",
+            "reminder_at": "提醒时间 YYYY-MM-DDTHH:mm（可选）",
+        },
+        handler=daymind_create_task,
+    ),
+    ToolSpec(
+        code="daymind_update_task",
+        name="调整日程任务",
+        description="修改 DayMind 已有任务的标题、日期、时间或完成状态。",
+        category="schedule",
+        phase="P1",
+        parameters={
+            "task_id": "任务 id（来自日程查询）",
+            "title": "新标题（可选）",
+            "date": "新日期（可选）",
+            "time_key": "新时间 HH:mm（可选）",
+            "completed": "是否完成（可选）",
+        },
+        handler=daymind_update_task,
+    ),
+    ToolSpec(
+        code="daymind_delete_task",
+        name="删除日程任务",
+        description="删除 DayMind 中的任务（不可恢复，需用户明确确认）。",
+        category="schedule",
+        phase="P1",
+        parameters={"task_id": "任务 id"},
+        handler=daymind_delete_task,
+    ),
+    ToolSpec(
+        code="daymind_create_habit",
+        name="创建习惯",
+        description="在 DayMind 创建每日习惯（如喝水、阅读、运动）。",
+        category="schedule",
+        phase="P1",
+        parameters={"name": "习惯名（≤30 字）", "icon": "图标名（可选）", "color": "配色（可选）"},
+        handler=daymind_create_habit,
+    ),
+    ToolSpec(
+        code="daymind_check_habit",
+        name="习惯打卡",
+        description="按习惯名在 DayMind 打卡或取消打卡。",
+        category="schedule",
+        phase="P1",
+        parameters={
+            "habit": "习惯名",
+            "date": "打卡日期 YYYY-MM-DD（缺省今天）",
+            "checked": "目标状态（省略为切换）",
+        },
+        handler=daymind_check_habit,
+    ),
+    ToolSpec(
+        code="daymind_due_reminders",
+        name="待提醒日程",
+        description="拉取未来 N 分钟内到点的未完成任务，供 Verbot 做桌面/语音提醒。",
+        category="schedule",
+        phase="P1",
+        parameters={"window_minutes": "回看窗口分钟数，默认 15"},
+        handler=daymind_due_reminders,
     ),
 )
 
