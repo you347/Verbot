@@ -260,11 +260,16 @@ class TestSecurityPhaseGate:
         assert err.http_status == 403
         assert err.message == PHASE_GATE_MESSAGE == "P2 阶段开放"
 
-    def test_registry_catalog_has_6_p1_and_2_p2(self) -> None:
+    def test_registry_catalog_has_p1_tools_and_2_p2(self) -> None:
         registry = get_tool_registry()
         all_tools = registry.list_all()
-        assert len(all_tools) == 8
-        assert len(registry.list_enabled()) == 6
+        # 工具总数随外部集成增长（P6 起 +4 个 Kwey 工具）；不变量是「仅 2 个 P2 exec 被禁用」。
+        assert {t.code for t in all_tools} >= {
+            "file_search", "file_read", "file_write", "system_monitor",
+            "web_search", "web_scrape", "code_exec", "shell_exec",
+            "kwey_search", "kwey_read", "kwey_write", "kwey_append", "kwey_create",
+        }
+        assert len(registry.list_enabled()) == len(all_tools) - 2
         assert {t.code for t in all_tools if not t.enabled} == {"code_exec", "shell_exec"}
 
 

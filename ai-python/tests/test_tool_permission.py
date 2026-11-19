@@ -54,6 +54,8 @@ class _CaptureEmit:
         args: dict[str, Any],
         workspace_path: str,
         expires_in: int,
+        risk: str = "exec",
+        reason: Any = None,
     ) -> None:
         self.calls.append(
             {
@@ -62,6 +64,8 @@ class _CaptureEmit:
                 "args": args,
                 "workspace_path": workspace_path,
                 "expires_in": expires_in,
+                "risk": risk,
+                "reason": reason,
                 "task_id": state["task_id"],
                 "agent_id": state["agent_id"],
             }
@@ -164,6 +168,35 @@ def test_invalid_decision_is_normalized_to_deny(monkeypatch) -> None:
 
     assert ok is True
     assert decision == "deny"
+
+
+def test_kwey_write_uses_write_risk_and_reason(monkeypatch) -> None:
+    """Kwey 写入工具复用许可面板，但 risk/reason 必须是知识库写入口径，不是 exec。"""
+    emit = _CaptureEmit()
+    monkeypatch.setattr(orchestrator, "_emit_tool_permission_request", emit)
+
+    async def scenario() -> dict[str, Any]:
+        task = asyncio.ensure_future(
+            orchestrator._request_tool_permission(
+                state=_state(),
+                task_id=TASK_ID,
+                tool="kwey_write",
+                args={"path": "notes/a.md", "content": "x"},
+                workspace_path=WORKSPACE,
+            )
+        )
+        await _wait_for_emit(emit)
+        call = emit.calls[0]
+        assert orchestrator.resolve_tool_permission(
+            task_id=TASK_ID, request_id=call["request_id"], decision="deny"
+        )
+        assert await task == "deny"
+        return call
+
+    call = _run(scenario())
+    assert call["risk"] == "write"
+    assert "Kwey" in call["reason"]
+    assert "本机执行任意命令" not in call["reason"]
 
 
 def test_unknown_request_returns_false() -> None:

@@ -132,7 +132,11 @@ class TaskRunContext:
 _running_tasks: dict[int, TaskRunContext] = {}
 
 #: 需要用户事前许可的工具：能在真机执行任意命令，没有确认等于把 rm -rf 交给模型。
-_HIGH_RISK_TOOLS: set[str] = {"shell_exec", "code_exec"}
+#: Kwey 写入类工具：写用户知识库，复用同一套「允许一次/本任务内允许/拒绝」许可面板
+#: （Kwey 侧 journal + 回收站可回滚；读类 kwey_search/kwey_read 不弹窗）。
+_KWEY_WRITE_TOOLS: frozenset[str] = frozenset({"kwey_write", "kwey_append", "kwey_create"})
+
+_HIGH_RISK_TOOLS: set[str] = {"shell_exec", "code_exec"} | set(_KWEY_WRITE_TOOLS)
 
 #: 等待中的许可请求：``(task_id, request_id) -> Future[decision]``。
 _pending_permissions: dict[tuple[int, str], asyncio.Future] = {}
@@ -1964,6 +1968,8 @@ async def _emit_tool_permission_request(
     args: dict[str, Any],
     workspace_path: str,
     expires_in: int,
+    risk: str = "exec",
+    reason: Optional[str] = None,
 ) -> None:
     """推送 ``tool_permission_request`` 事件（操作许可）。"""
     from app.routers.ws import get_connection_manager
@@ -1976,9 +1982,9 @@ async def _emit_tool_permission_request(
         tool=tool,
         args=args,
         workspace_path=workspace_path or "",
-        risk="exec",
+        risk=risk,
         expires_in=expires_in,
-        reason=f"{tool} 可在本机执行任意命令，执行前需要你确认",
+        reason=reason or f"{tool} 可在本机执行任意命令，执行前需要你确认",
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
 
@@ -2009,6 +2015,12 @@ async def _request_tool_permission(
     future: asyncio.Future = loop.create_future()
     _pending_permissions[(int(task_id), request_id)] = future
     timeout = int(getattr(settings, "tool_permission_timeout_seconds", 120) or 120)
+    if tool in _KWEY_WRITE_TOOLS:
+        risk = "write"
+        reason = f"{tool} 将写入 Kwey 知识库（Kwey 侧可回滚），执行前需要你确认"
+    else:
+        risk = "exec"
+        reason = f"{tool} 可在本机执行任意命令，执行前需要你确认"
 
     try:
         await _emit_tool_permission_request(
@@ -2018,6 +2030,8 @@ async def _request_tool_permission(
             args=args,
             workspace_path=workspace_path,
             expires_in=timeout,
+            risk=risk,
+            reason=reason,
         )
         logger.info("等待用户许可：task_id=%s tool=%s request_id=%s", task_id, tool, request_id)
         return await asyncio.wait_for(future, timeout=timeout)
@@ -2854,6 +2868,11 @@ _TOOL_REQUIRED_PARAMS: dict[str, list[str]] = {
     "file_write": ["path", "content"],
     "web_search": ["query"],
     "web_scrape": ["url"],
+    "kwey_search": ["query"],
+    "kwey_read": ["path"],
+    "kwey_write": ["path", "content"],
+    "kwey_append": ["path", "text"],
+    "kwey_create": ["path"],
 }
 
 #: 参数类型覆盖（默认 string）；仅登记非字符串参数
@@ -2861,6 +2880,10 @@ _TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {
     "file_search": {"recursive": "boolean"},
     "file_read": {"page": "integer"},
     "web_search": {"max_results": "integer"},
+    "kwey_search": {"limit": "integer"},
+    "kwey_read": {"offset": "integer", "max_chars": "integer"},
+    "kwey_write": {"frontmatter": "object", "base_mtime": "number"},
+    "kwey_create": {"frontmatter": "object"},
 }
 
 

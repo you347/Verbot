@@ -441,6 +441,11 @@
 触发时机：ReAct 循环即将执行 `shell_exec` / `code_exec` 时。这两个工具能在用户本机执行任意命令，
 **执行前必须由用户点头**；Python 会挂起该工具调用，等待前端回执。
 
+> **Kwey 写入扩展（2026-11-19）**：`kwey_write` / `kwey_append` / `kwey_create` 也使用本事件，
+> `risk="write"`，`reason` 为「写入 Kwey 知识库（Kwey 侧可回滚）」口径；`shell_exec` /
+> `code_exec` 仍为 `risk="exec"`。事件字段、回执语义与前端「允许一次 / 本任务内允许 / 拒绝」
+> 面板均不变。
+
 ```json
 {
   "type": "tool_permission_request",

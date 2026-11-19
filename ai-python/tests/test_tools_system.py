@@ -90,11 +90,12 @@ class TestRegistryCatalogMatchesSeed:
         ("shell_exec", "P2", False),
     ]
 
-    def test_catalog_has_all_8(self) -> None:
+    def test_catalog_has_all_seed_tools(self) -> None:
         from app.tools.registry import get_tool_registry
 
         catalog = {item["skill_code"]: item for item in get_tool_registry().to_catalog()}
-        assert set(catalog.keys()) == {code for code, _, _ in self.EXPECTED}
+        # registry 还包含 seed 之外的外部集成工具（如 kwey_*）；本用例只钉 seed 的 8 个。
+        assert set(catalog.keys()) >= {code for code, _, _ in self.EXPECTED}
         for code, phase, enabled in self.EXPECTED:
             assert catalog[code]["phase"] == phase
             assert catalog[code]["enabled"] is enabled

@@ -528,6 +528,9 @@ onMounted(async () => {
       console.warn(`[pet] 订阅 ${name} 失败`, err)
     }
   }
+
+  // 启动默认显示：Rust 侧 pet 窗口创建即隐藏，挂载订阅完成后自叫醒一次（用户裁决默认常在）。
+  invoke('pet_set_visible', { visible: true })
 })
 
 onBeforeUnmount(() => {

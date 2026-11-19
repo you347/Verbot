@@ -38,6 +38,13 @@ from app.safety.sandbox_guard import guard_tool_call, is_tool_blocked
 from app.tools.base import ToolResult
 from app.tools.exec_tools import code_exec, shell_exec
 from app.tools.file_tools import file_read, file_search, file_write
+from app.tools.kwey_tools import (
+    kwey_append,
+    kwey_create,
+    kwey_read,
+    kwey_search,
+    kwey_write,
+)
 from app.tools.system_tools import system_monitor
 from app.tools.web_tools import web_scrape, web_search
 
@@ -127,6 +134,74 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         phase="P1",
         parameters={"url": "目标 URL（须过出站白名单）"},
         handler=web_scrape,
+    ),
+    ToolSpec(
+        code="kwey_search",
+        name="Kwey 知识库搜索",
+        description=(
+            "在 Kwey 知识库中搜索笔记：mode=fts 用 FTS5 BM25；hybrid 融合 FTS+向量+"
+            "链接图；支持 path:/tag:/file: 操作符。"
+        ),
+        category="knowledge",
+        phase="P1",
+        parameters={
+            "query": "检索词（可含 path:/tag:/file: 操作符；空串为纯过滤浏览）",
+            "limit": "返回条数上限（1-200，默认 50）",
+            "mode": "fts（默认 BM25）/ hybrid（FTS+向量+链接图 RRF）",
+        },
+        handler=kwey_search,
+    ),
+    ToolSpec(
+        code="kwey_read",
+        name="Kwey 笔记读取",
+        description="读取 Kwey 笔记正文（默认最多 8000 字符；长文用 offset 续读）。",
+        category="knowledge",
+        phase="P1",
+        parameters={
+            "path": "vault 相对路径（正斜杠）",
+            "offset": "从第几个字符开始读（默认 0）",
+            "max_chars": "本次最多返回多少字符（默认 8000，上限 40000）",
+        },
+        handler=kwey_read,
+    ),
+    ToolSpec(
+        code="kwey_write",
+        name="Kwey 笔记写入",
+        description="覆盖写入 Kwey 笔记正文；可带 frontmatter 与 base_mtime 乐观锁（冲突 409）。",
+        category="knowledge",
+        phase="P1",
+        parameters={
+            "path": "vault 相对路径（正斜杠）",
+            "content": "新正文（允许空串清空）",
+            "frontmatter": "frontmatter 字段对象（可选；不传则保留磁盘现有值）",
+            "base_mtime": "乐观锁：与磁盘 mtime 不符时 Kwey 返回 409（可选）",
+        },
+        handler=kwey_write,
+    ),
+    ToolSpec(
+        code="kwey_create",
+        name="Kwey 笔记新建",
+        description="在 Kwey 知识库新建笔记（已存在则冲突）；content 缺省由 Kwey 生成标题行。",
+        category="knowledge",
+        phase="P1",
+        parameters={
+            "path": "vault 相对路径（正斜杠，缺省自动补 .md）",
+            "content": "正文（可选；缺省生成标题行）",
+            "frontmatter": "frontmatter 字段对象（可选）",
+        },
+        handler=kwey_create,
+    ),
+    ToolSpec(
+        code="kwey_append",
+        name="Kwey 笔记追加",
+        description="在 Kwey 笔记正文末尾追加文本（原有内容一字不改，独立成行）。",
+        category="knowledge",
+        phase="P1",
+        parameters={
+            "path": "vault 相对路径（正斜杠）",
+            "text": "要追加的文本",
+        },
+        handler=kwey_append,
     ),
     ToolSpec(
         code="code_exec",

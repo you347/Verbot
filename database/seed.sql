@@ -55,9 +55,12 @@ USE verbot;
 DELETE FROM skills;
 
 -- ----------------------------------------------------------------------------
--- 内置技能初始化（共 8 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电）
+-- 内置技能初始化（共 13 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电
+--   + 2026-11-19 Kwey 知识库集成）
 --   顺序与 §4.8 冻结表一致：
 --     P1：file_search / file_read / file_write / system_monitor / web_search / web_scrape
+--     P1：kwey_search / kwey_read / kwey_write / kwey_append / kwey_create
+--         （外部 Kwey Agent Link REST；写入类走单步许可，risk=write）
 --     P2：code_exec / shell_exec（高危，运行时由 SANDBOX_ENABLED + 单步许可双重把关）
 -- ----------------------------------------------------------------------------
 INSERT INTO skills (skill_code, name, description, parameters, phase, is_active) VALUES
@@ -124,6 +127,46 @@ INSERT INTO skills (skill_code, name, description, parameters, phase, is_active)
   '{"command":"string","cwd":"string"}',
   'P2',
   1
+),
+(
+  'kwey_search',
+  'Kwey 知识库搜索',
+  '在 Kwey 知识库中搜索笔记（FTS BM25 / hybrid；支持 path:/tag:/file: 操作符）。适用场景：跨笔记找资料、按标签/路径过滤、为写作或整理收集素材。',
+  '{"query":"string","limit":"int","mode":"string"}',
+  'P1',
+  1
+),
+(
+  'kwey_read',
+  'Kwey 笔记读取',
+  '读取 Kwey 笔记正文（默认 8000 字符，长文按 offset 续读）。适用场景：阅读指定笔记、为改写/摘要准备原文。',
+  '{"path":"string","offset":"int","max_chars":"int"}',
+  'P1',
+  1
+),
+(
+  'kwey_write',
+  'Kwey 笔记写入',
+  '覆盖写入 Kwey 笔记正文（可带 frontmatter 与 base_mtime 乐观锁）。适用场景：把整理后的内容写回已有笔记（写入类需人工单步确认）。',
+  '{"path":"string","content":"string","frontmatter":"object","base_mtime":"number"}',
+  'P1',
+  1
+),
+(
+  'kwey_append',
+  'Kwey 笔记追加',
+  '在 Kwey 笔记正文末尾追加文本（原有内容不改）。适用场景：往日记/清单末尾增量记录（写入类需人工单步确认）。',
+  '{"path":"string","text":"string"}',
+  'P1',
+  1
+),
+(
+  'kwey_create',
+  'Kwey 笔记新建',
+  '在 Kwey 知识库新建笔记（已存在则冲突；content 缺省由 Kwey 生成标题行）。适用场景：把新主题/新结论落成笔记（写入类需人工单步确认）。',
+  '{"path":"string","content":"string","frontmatter":"object"}',
+  'P1',
+  1
 )
 ON DUPLICATE KEY UPDATE
   name        = VALUES(name),
@@ -138,14 +181,16 @@ ON DUPLICATE KEY UPDATE
 -- 目的：让 P1 标志性演示「帮我看看桌面上有哪些 PDF 文件」能通过沙箱白名单——
 --       安全边界由【数据配置】决定，禁止为此放宽 sandbox_guard 白名单。
 -- 组成：1 个演示用户 + 1 个演示 API Key（占位）+ 1 个演示 Agent
---       + 8 条技能绑定（含 code_exec / shell_exec，运行时由沙箱门禁 + 单步许可把关）
+--       + 13 条技能绑定（含 code_exec / shell_exec 与 5 个 Kwey 知识库工具；
+--         运行时由沙箱门禁 + 单步许可把关，Kwey 写入类 risk=write）
 --       + 1 条 user_settings。
 -- 依据：
 --   · 纠正项 C2：~/Desktop、~/Documents、~/Downloads 不进全局白名单；
 --     改为把演示 Agent 的 workspace_path 指向可演示目录。
 --   · D36：工作区白名单随 Agent 配置（agent_configs.workspace_path）。
 --   · P1落地设计 §4.8：P1 可用技能为 file_search / file_read / file_write /
---     system_monitor / web_search / web_scrape 共 6 条。
+--     system_monitor / web_search / web_scrape 共 6 条；2026-11-19 起追加
+--     kwey_search / kwey_read / kwey_write / kwey_append / kwey_create 共 11 条。
 -- ----------------------------------------------------------------------------
 -- 约束与安全说明：
 --   · agent_configs.api_key_id 为 NOT NULL 且外键 fk_agent_configs_api_key_id
@@ -217,7 +262,7 @@ FROM users u
 JOIN api_keys k ON k.user_id = u.id
 WHERE u.username = 'demo';
 
--- 演示 Agent 技能绑定（8 条全绑，2026-10-24 起含 exec 类高危工具）
+-- 演示 Agent 技能绑定（13 条全绑：8 条内置 + 5 条 Kwey；2026-10-24 起含 exec 类高危工具）
 -- 依据 P1落地设计 §4.8 + 2026-10-24 通电：`_select_enabled_skill_specs` 取的是
 --   agent_skills 绑定 ∩ registry 已启用，只把 is_active 改成 1 而不绑定，exec 工具
 --   在运行时依然拿不到 —— 这就是「护栏装好了没通电」。
@@ -231,7 +276,8 @@ FROM agent_configs a
 JOIN skills s ON s.skill_code IN (
   'file_search', 'file_read', 'file_write',
   'system_monitor', 'web_search', 'web_scrape',
-  'code_exec', 'shell_exec'
+  'code_exec', 'shell_exec',
+  'kwey_search', 'kwey_read', 'kwey_write', 'kwey_append', 'kwey_create'
 )
 WHERE a.name = '百炼助手'
   AND a.user_id = (SELECT id FROM users WHERE username = 'demo');
@@ -259,7 +305,7 @@ ON DUPLICATE KEY UPDATE
   workspace_paths = VALUES(workspace_paths);
 
 -- ============================================================================
--- 校验（skills 执行后应返回 8 行；演示数据应各返回 1 行）
+-- 校验（skills 执行后应返回 13 行；演示数据应各返回 1 行）
 -- ============================================================================
 -- SELECT id, skill_code, name, phase, is_active FROM skills ORDER BY skill_code;
 -- SELECT id, username FROM users WHERE username = 'demo';
