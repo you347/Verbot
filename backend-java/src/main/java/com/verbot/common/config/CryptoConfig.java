@@ -2,6 +2,8 @@ package com.verbot.common.config;
 
 import com.verbot.common.util.AesUtils;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -29,6 +31,8 @@ import org.springframework.util.StringUtils;
 @Configuration
 public class CryptoConfig {
 
+    private static final Logger log = LoggerFactory.getLogger(CryptoConfig.class);
+
     /** BCrypt cost=10（BCrypt 强度因子）。 */
     private static final int BCRYPT_STRENGTH = 10;
 
@@ -47,6 +51,13 @@ public class CryptoConfig {
     public AesUtils aesUtils(@Value("${API_KEY_SECRET:}") String apiKeySecret,
                              @Value("${VERBOT_API_KEY_AES_KEY:}") String apiKeySecretAlt) {
         String keyMaterial = StringUtils.hasText(apiKeySecret) ? apiKeySecret : apiKeySecretAlt;
-        return new AesUtils(keyMaterial);
+        AesUtils aesUtils = new AesUtils(keyMaterial);
+        if (aesUtils.isConfigured()) {
+            log.info("API Key 加密密钥已配置 keyFp={}", aesUtils.keyFingerprint());
+        } else {
+            log.warn("API_KEY_SECRET / VERBOT_API_KEY_AES_KEY 均未配置：API Key 加解密不可用，"
+                    + "发起对话将报『未配置』。请运行 scripts/provision-api-key-secret.ps1 或设用户环境变量。");
+        }
+        return aesUtils;
     }
 }

@@ -292,6 +292,91 @@ paths:
                             description: 状态描述
 
   # ---------------------------------------------------------------------------
+  # 新增（SE-0 契约冻结 / ADR D58，只增不改）：澄清续跑 / 运行中插话内部转发
+  #   对应 Java 侧：POST /api/v1/tasks/{task_id}/clarify | /steer（java-api.yaml）。
+  #   session_id 必带（复用 thread_id=session_id，D56；仿 /input 先例）。
+  #   幂等 Redis 键由 Python 写读（clarify:resume / steer:*，ADR §六，D58）。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/clarify:
+    post:
+      operationId: pythonTaskClarify
+      tags:
+        - internal
+      summary: 转发澄清卡续跑给 Python
+      description: |
+        Java 把用户对 clarify 澄清卡的槽位补丁/其他补充/跳过转发给 Python，
+        Command(resume=) 续跑同 thread_id 挂起图（复用 interrupt 基座，不重造）。
+        幂等：同 resume_token 命中 Redis SETNX → 返回首次结果，不重复续跑。
+        来源：SE-0 动作 3、ADR D58。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskClarifyRequest'
+      responses:
+        '200':
+          description: 已受理续跑（幂等命中返回首次结果）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskClarifyData'
+
+  /api/v1/tasks/{task_id}/steer:
+    post:
+      operationId: pythonTaskSteer
+      tags:
+        - internal
+      summary: 转发运行中插话给 Python
+      description: |
+        Java 把 outbox 队列项插话转发给 Python；Python 在 ReAct 步骤边界原子 drain 注入
+        （不打断当前 token 流），注入后下发 conversation_message（role=user，
+        metadata.steered/queueId/atStep）并置 run.replanHint=true。
+        幂等：同 client_message_id 命中 Redis SETNX → 返回首次结果。
+        上限：steer:count:{task_id} INCR ≥5 → accepted=false、reason="建议新建任务"。
+        临界区：accepted=true、pending=true（边界到达后生效）。
+        来源：SE-0 动作 3、ADR D58。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskSteerRequest'
+      responses:
+        '200':
+          description: 已受理（accepted/pending/reason 见 data）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskSteerData'
+
+  # ---------------------------------------------------------------------------
   # 新增（V3-P 契约补充，只增不改）：Mandate 撤销通知内部端点
   #   Java 在撤销事务提交后推送 Python；Python 置撤销标记并在安全点收尾。
   #   语义对齐 T0-3b：本端点不是 stop_task，不做硬停。
@@ -1018,6 +1103,130 @@ components:
           type: string
           maxLength: 64
           description: 会话标识（P4.5）；续写必须携带，用于复用同一 thread_id
+
+    # ---------------------------------------------------------------------
+    # 新增（SE-0 契约冻结 / ADR D58，只增不改）：澄清续跑 / 运行中插话请求体
+    #   session_id 必带（仿 TaskInputRequest 先例；Java 从 tasks 行回填）。
+    # ---------------------------------------------------------------------
+    TaskClarifyRequest:
+      type: object
+      description: 澄清卡续跑转发请求体（SE-0 动作 3 / ADR D58）
+      required:
+        - resume_token
+        - session_id
+      properties:
+        resume_token:
+          type: string
+          description: 澄清卡 resumeToken（幂等键，Redis clarify:resume:{resume_token} SETNX + TTL 7d）
+        session_id:
+          type: string
+          maxLength: 64
+          description: 会话标识（D56）；Command(resume=) 复用同一 thread_id
+        slot_patch:
+          type: object
+          description: 槽位补丁（slot→值）；可选
+          additionalProperties: true
+        other_text:
+          type: string
+          description: 「其他补充」自由文本；可选（normalizeOther 归一化出 new_intents）
+        skip:
+          type: boolean
+          description: 跳过澄清，按 default_if_skipped 降级续跑并记 assumption_note
+          default: false
+
+    TaskClarifyData:
+      type: object
+      description: 澄清续跑结果（幂等命中返回首次结果）
+      properties:
+        ok:
+          type: boolean
+        card_version:
+          type: integer
+          description: 澄清卡版本（本地单调计数，D58 双仓映射）
+        new_intents:
+          type: array
+          items:
+            type: string
+          description: other_text 归一化出的新意图（开新轮并显式告知）；可选
+
+    TaskSteerRequest:
+      type: object
+      description: 运行中插话转发请求体（SE-0 动作 3 / ADR D58）；payload 为队列项全元数据快照（snake_case）
+      required:
+        - client_message_id
+        - queue_id
+        - version
+        - payload
+        - session_id
+      properties:
+        client_message_id:
+          type: string
+          description: 客户端消息 ID（幂等键，Redis steer:{task_id}:{client_message_id} SETNX）
+        queue_id:
+          type: string
+          description: outbox 队列项稳定 ID（非数组下标）
+        version:
+          type: integer
+          description: 队列项版本（compareAndSet 防竞态）
+        session_id:
+          type: string
+          maxLength: 64
+          description: 会话标识（D56）；定位运行中图的 thread_id
+        payload:
+          type: object
+          description: 全元数据快照（text/attachments/mentions/slash_command/workspace/model/mode/permission）
+          required:
+            - text
+          properties:
+            text:
+              type: string
+            attachments:
+              type: array
+              items:
+                type: object
+            mentions:
+              type: array
+              items:
+                type: object
+            slash_command:
+              type: object
+              description: 未消费斜杠命令意图 {name, args?}；可选
+            workspace:
+              type: string
+            model:
+              type: string
+              description: 字符串原样（现状客户端编码 'agent:{id}'，D58）
+            mode:
+              type: string
+              enum:
+                - plan
+                - goal
+            permission:
+              type: string
+              enum:
+                - default
+                - auto
+                - ask
+              description: 占位（后端可忽略，不伪造契约，D58）
+
+    TaskSteerData:
+      type: object
+      description: 插话受理结果
+      properties:
+        ok:
+          type: boolean
+        accepted:
+          type: boolean
+          description: 是否接受注入（超限/非运行态 false）
+        pending:
+          type: boolean
+          description: 临界区延迟（边界到达后生效）
+        reason:
+          type: string
+          description: 拒绝原因（如「建议新建任务」）；可选
+        at_step:
+          type: integer
+          description: 生效步骤序号（已生效时）；可选
 
     # ---------------------------------------------------------------------
     # 新增（M1-H 阻塞 A 修复，只增不改）：多 Agent 编排 / 通信中心请求体

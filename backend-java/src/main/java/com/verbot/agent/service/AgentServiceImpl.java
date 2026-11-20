@@ -460,7 +460,14 @@ public class AgentServiceImpl implements AgentService {
         if (apiKey == null) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
         }
-        String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
+        String plainKey;
+        try {
+            plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
+        } catch (BusinessException e) {
+            log.warn("Agent 启动解密 API Key 失败 agentId={} keyId={} keyFp={}（对外消息不变）",
+                    agentId, apiKey.getId(), aesUtils.keyFingerprint());
+            throw e;
+        }
         AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
         pythonInternalClient.startAgent(agentId, new AgentStartPayload(userId, config, plainKey));
 

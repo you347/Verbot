@@ -207,6 +207,18 @@
 > 本节只是补白名单说明：**事件总表（§4）、字段必填性与信封 `{type,timestamp,data}` 均未改动**，
 > `ai-python/app/schemas/ws_events.py` 的字段结构亦零改动。依据：`doc/电子规划/p4/cards/PET-14-EMOTION.md` 动作 2。
 
+> **SE 扩展字段（2026-11-20，SE-0 契约冻结 / ADR D58）**：`metadata` 另可携带以下**可选**扩展字段，
+> 仅特定 role/场景携带；**非 clarify / 非 steer / 非作废消息不带这些字段**（不是带默认值）：
+> - `clarify`（Object，仅 `role == "assistant"` 且 evaluator 判定需澄清时）：
+>   `{cardId:String, round:Int, slots:Array, questions:Array(≤3), resumeToken:String, allowOther:Bool(恒 true), defaultIfSkipped:Object, status:String("awaiting_input"|"resolved"|"superseded"|"expired"), assumptionNote:String?}`；
+>   `questions` 元素结构 `{slot, question, options[], allowOther:true, defaultIfSkipped}`。前端见 `metadata.clarify` 渲染澄清卡（SE-6F）。
+> - `steered`(Bool) / `queueId`(String) / `atStep`(Int)（仅 `role == "user"` 且运行中插话注入时；SE-7）。
+> - `steer_pending`(Bool) / `reason`(String)（可选，仅 `role == "assistant"` 临界区延迟时；首选前端派生 pending，后端显式信号为可选 additive）。
+> - `supersededBy`(Object `{newTaskId, newRound}`)（可选，作废提示；superseded 主判据是 `tasks.status`（cancelled/retrying/mandate-revoked）派生，本字段仅补充标记，**不新增 run_superseded 事件**）。
+>
+> 本节只是补白名单说明：**事件总表（§4）、字段必填性与信封 `{type,timestamp,data}` 均未改动**，
+> `ai-python/app/schemas/ws_events.py` 的字段结构亦零改动。依据：`doc/电子规划/se/cards/SE-0-CONTRACT.md` 动作 1/2、ADR D58（`doc/架构决策记录.md` §16.8）。
+
 ---
 
 ### 5.4 `notification` — 系统通知
