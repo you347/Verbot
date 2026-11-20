@@ -87,20 +87,43 @@ $script:HttpTaskIds = [System.Collections.Generic.List[long]]::new()
 $script:TempAgentIds = [System.Collections.Generic.List[long]]::new()
 $script:TempApiKeyIds = [System.Collections.Generic.List[long]]::new()
 
-# Java encrypts/decrypts api_keys with API_KEY_SECRET. When the machine has none,
-# inject a process-local random 256-bit secret so the e2e key we create through the
-# public API can be encrypted and read back by the Java process this script starts.
+# Java encrypts/decrypts api_keys with API_KEY_SECRET. Supply order (SE-1):
+#   1) existing $env:API_KEY_SECRET
+#   2) persistent gitignored file scripts/.api-key-secret.local (stable across restarts)
+#   3) process-local random 256-bit secret (one-shot E2E only -> loud warning)
+# Only the random fallback is cleared at the end; env/file values are never printed.
 $script:ApiKeySecretInjected = $false
-if (-not $env:API_KEY_SECRET) {
+$script:ApiKeySecretSource = if ([string]::IsNullOrWhiteSpace($env:API_KEY_SECRET)) { 'none' } else { 'env' }
+$ApiKeySecretFile = Join-Path $PSScriptRoot '.api-key-secret.local'
+if ([string]::IsNullOrWhiteSpace($env:API_KEY_SECRET) -and (Test-Path -LiteralPath $ApiKeySecretFile)) {
+    $fileSecret = Get-Content -LiteralPath $ApiKeySecretFile -Raw -ErrorAction SilentlyContinue
+    if ($fileSecret -and $fileSecret.Trim()) {
+        $env:API_KEY_SECRET = $fileSecret.Trim()
+        $script:ApiKeySecretSource = 'file'
+    }
+    $fileSecret = $null
+}
+if ([string]::IsNullOrWhiteSpace($env:API_KEY_SECRET)) {
     $secretBytes = New-Object byte[] 32
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($secretBytes)
     $env:API_KEY_SECRET = [Convert]::ToBase64String($secretBytes)
     $script:ApiKeySecretInjected = $true
+    $script:ApiKeySecretSource = 'random'
 }
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-if ($script:ApiKeySecretInjected) {
-    Write-Host '[NOTE] API_KEY_SECRET was missing: a process-local random secret was injected for this run (value never printed).' -ForegroundColor DarkYellow
+switch ($script:ApiKeySecretSource) {
+    'env' {
+        Write-Host '[NOTE] API_KEY_SECRET supplied by environment (value never printed).' -ForegroundColor DarkYellow
+    }
+    'file' {
+        Write-Host '[NOTE] API_KEY_SECRET loaded from scripts/.api-key-secret.local (value never printed).' -ForegroundColor DarkYellow
+    }
+    'random' {
+        Write-Host '[WARN] API_KEY_SECRET missing: a process-local RANDOM secret is used for THIS RUN ONLY (value never printed).' -ForegroundColor Red
+        Write-Host '[WARN] Persistent api_keys rows encrypted with any previous secret will FAIL to decrypt after restart.' -ForegroundColor Red
+        Write-Host '[WARN] Run scripts/provision-api-key-secret.ps1 to fix a stable key, or set user env API_KEY_SECRET.' -ForegroundColor Red
+    }
 }
 
 function Write-Head([string]$Text) {

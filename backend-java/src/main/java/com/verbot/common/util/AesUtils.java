@@ -8,8 +8,13 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
@@ -38,6 +43,8 @@ import java.util.Base64;
  */
 public class AesUtils {
 
+    private static final Logger log = LoggerFactory.getLogger(AesUtils.class);
+
     /** 变换名（算法/模式/填充）。 */
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
 
@@ -63,6 +70,9 @@ public class AesUtils {
     /** 解析后的对称密钥；为 {@code null} 表示未注入密钥（未配置状态）。 */
     private final SecretKey secretKey;
 
+    /** 密钥指纹（SHA-256 前 8 hex，不可逆）；未配置时为 {@code "unconfigured"}。构造期计算一次。 */
+    private final String keyFp;
+
     /**
      * 构造加解密器。
      *
@@ -73,11 +83,23 @@ public class AesUtils {
      */
     public AesUtils(String keyMaterial) {
         this.secretKey = parseKey(keyMaterial);
+        this.keyFp = this.secretKey == null
+                ? "unconfigured"
+                : fingerprintOf(this.secretKey.getEncoded());
     }
 
     /** 是否已成功注入合法密钥。 */
     public boolean isConfigured() {
         return secretKey != null;
+    }
+
+    /**
+     * 密钥指纹：对 {@code secretKey.getEncoded()} 做 SHA-256 后取前 8 位十六进制，
+     * <b>不可逆</b>，供日志跨重启比对是否同一密钥；未配置时返回 {@code "unconfigured"}。
+     * 绝不返回密钥原文或可逆编码。
+     */
+    public String keyFingerprint() {
+        return keyFp;
     }
 
     /**
@@ -124,11 +146,11 @@ public class AesUtils {
         try {
             combined = BASE64_DECODER.decode(cipherTextBase64.trim());
         } catch (IllegalArgumentException e) {
-            throw decryptFailed();
+            throw decryptFailed(cipherTextBase64);
         }
         // 密文至少要比 IV 长（且须包含 16 字节标签），否则不可能合法
         if (combined.length <= IV_LENGTH_BYTES + TAG_LENGTH_BITS / 8) {
-            throw decryptFailed();
+            throw decryptFailed(cipherTextBase64);
         }
         try {
             byte[] iv = Arrays.copyOfRange(combined, 0, IV_LENGTH_BYTES);
@@ -138,7 +160,7 @@ public class AesUtils {
             return new String(plain, StandardCharsets.UTF_8);
         } catch (GeneralSecurityException e) {
             // 认证标签校验失败、密钥不匹配等统一收敛，不泄漏失败细节
-            throw decryptFailed();
+            throw decryptFailed(cipherTextBase64);
         }
     }
 
@@ -149,8 +171,47 @@ public class AesUtils {
         }
     }
 
-    private BusinessException decryptFailed() {
+    /**
+     * 解密失败的统一出口：对外异常消息保持原文不变；诊断只落服务端 WARN，
+     * 仅含不可逆指纹（keyFp/cipherFp），不含密钥、明文或完整密文。
+     *
+     * <p>keyFp/cipherFp 只用于关联排查（例如跨重启比对两次失败的密钥是否变化），
+     * <b>不</b>据此把「密钥不匹配 vs 密文损坏」区分回显给客户端（侧信道）。</p>
+     */
+    private BusinessException decryptFailed(String cipherTextBase64) {
+        log.warn("API Key 解密失败 keyFp={} cipherFp={}（可能因加密密钥与当前 API_KEY_SECRET 不一致，"
+                        + "如重启后密钥变化；请用 provision-api-key-secret.ps1 固定密钥后重建 api_keys）",
+                keyFingerprint(), cipherFingerprint(cipherTextBase64));
         return new BusinessException(ResultCode.INTERNAL_ERROR, "API Key 解密失败");
+    }
+
+    /** 密文指纹：对密文 Base64 字符串做 SHA-256 前 8 hex，仅供日志关联，不输出密文全文。 */
+    private static String cipherFingerprint(String cipherTextBase64) {
+        if (cipherTextBase64 == null) {
+            return "unavailable";
+        }
+        return fingerprintOf(cipherTextBase64.trim().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** SHA-256 前 4 字节的 8 位小写十六进制；{@code null} 材料返回 {@code "unavailable"}。 */
+    private static String fingerprintOf(byte[] material) {
+        if (material == null) {
+            return "unavailable";
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(material);
+            char[] hex = "0123456789abcdef".toCharArray();
+            char[] out = new char[8];
+            for (int i = 0; i < 4; i++) {
+                int b = digest[i] & 0xFF;
+                out[i * 2] = hex[b >>> 4];
+                out[i * 2 + 1] = hex[b & 0x0F];
+            }
+            return new String(out);
+        } catch (NoSuchAlgorithmException e) {
+            // SHA-256 为 JDK 必备算法；此分支仅防御性兜底，不输出任何密钥材料
+            return "unavailable";
+        }
     }
 
     /**

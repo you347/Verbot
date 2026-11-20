@@ -1750,6 +1750,102 @@ paths:
         '404':
           description: 资源不存在（业务码 40401）
 
+  # ---------------------------------------------------------------------------
+  # 新增（SE-0 契约冻结 / ADR D58，只增不改）：澄清续跑 + 运行中插话
+  #   clarify 是 evaluator 驱动的新挂起类型（与 plan 确认 / tool_permission 并列），
+  #   复用 interrupt/resume；既有 /input（waiting_input 续写）语义不动。
+  #   幂等与上限由 Redis 承载（clarify:resume / steer:*，ADR §六），零新 DB 列。
+  #   wire 字段一律 snake_case（ADR §七 R11）；客户端 camelCase 由 SE-5/7F 边界映射。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/clarify:
+    post:
+      operationId: taskClarifyResume
+      tags:
+        - task
+      summary: 澄清卡续跑（clarify resume）
+      description: |
+        用户对 clarify 澄清卡提交槽位补丁 / 其他补充 / 跳过，Java 转发 Python 续跑挂起图
+        （Command(resume=) 同 thread_id=session_id，D56）。
+        幂等：同 resume_token 重复提交返回首次结果，不重复续跑（Redis SETNX + TTL 7 天）。
+        跳过（skip=true）按卡内 default_if_skipped 降级续跑并记 assumption_note。
+        other_text 经 normalizeOther 归一化出 new_intents 时开新轮并显式告知（SE-6B/6F）。
+        来源：SE-0 动作 3、ADR D58（doc/架构决策记录.md §16.8）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskClarifyRequest'
+      responses:
+        '200':
+          description: 已受理续跑（幂等命中返回首次结果）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskClarifyData'
+        '404':
+          description: 任务不存在（业务码 40401）
+        '409':
+          description: 状态冲突（resume_token 已失效 / 卡已 superseded|expired，业务码 40901）
+
+  /api/v1/tasks/{task_id}/steer:
+    post:
+      operationId: taskSteer
+      tags:
+        - task
+      summary: 运行中插话（steer）
+      description: |
+        运行中任务的用户插话：Java 转发 Python，在 ReAct 步骤边界注入（不打断当前 token 流）。
+        幂等：同 client_message_id 重复提交返回首次结果（Redis SETNX）。
+        上限：maxSteerPerRun=5（Redis INCR，run 结束清）；超限 accepted=false、reason="建议新建任务"。
+        临界区：accepted=true、pending=true；边界到达后经 conversation_message
+        （role=user，metadata.steered/queueId/atStep）下发生效，前端 pending→APPLIED。
+        注入成功后 Python 置 run.replanHint=true（SE-7B）。
+        来源：SE-0 动作 3、ADR D58。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskSteerRequest'
+      responses:
+        '200':
+          description: 已受理（accepted/pending/reason 见 data）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskSteerData'
+        '404':
+          description: 任务不存在（业务码 40401）
+        '409':
+          description: 状态冲突（任务非运行态，业务码 40901）
+
   # ===========================================================================
   # 七·补充、会话实体（P4.5，tag: session）
   #   sessions 是一等实体；tasks.session_id 仍是关联列。列表/重命名/删除/历史均走本组接口。
@@ -5912,6 +6008,126 @@ components:
             - text
             - voice
           description: "输入方式: text/voice"
+
+    # ---------------------------------------------------------------------
+    # 新增（SE-0 契约冻结 / ADR D58，只增不改）：澄清续跑 / 运行中插话
+    # ---------------------------------------------------------------------
+    TaskClarifyRequest:
+      type: object
+      description: 澄清卡续跑请求体（SE-0 动作 3 / ADR D58）
+      required:
+        - resume_token
+      properties:
+        resume_token:
+          type: string
+          description: 澄清卡 resumeToken（conversation_message metadata.clarify.resumeToken 原样回传）；幂等键
+        slot_patch:
+          type: object
+          description: 槽位补丁（slot→值）；可选
+          additionalProperties: true
+        other_text:
+          type: string
+          description: 「其他补充」自由文本；可选（normalizeOther 归一化出 new_intents，不静默丢弃）
+        skip:
+          type: boolean
+          description: 跳过澄清，按卡内 default_if_skipped 降级续跑并记 assumption_note
+          default: false
+
+    TaskClarifyData:
+      type: object
+      description: 澄清续跑结果（幂等命中返回首次结果）
+      properties:
+        ok:
+          type: boolean
+          description: 是否受理成功
+        card_version:
+          type: integer
+          description: 澄清卡版本（本地单调计数语义见 D58 双仓映射）
+        new_intents:
+          type: array
+          items:
+            type: string
+          description: other_text 归一化出的新意图（将开新轮并显式告知）；可选
+
+    TaskSteerRequest:
+      type: object
+      description: 运行中插话请求体（SE-0 动作 3 / ADR D58）；payload 为 outbox 队列项全元数据快照
+      required:
+        - client_message_id
+        - queue_id
+        - version
+        - payload
+      properties:
+        client_message_id:
+          type: string
+          description: 客户端消息 ID（幂等键，Redis steer:{task_id}:{client_message_id}）
+        queue_id:
+          type: string
+          description: outbox 队列项稳定 ID（非数组下标）
+        version:
+          type: integer
+          description: 队列项版本（compareAndSet 防 flush/recall 竞态）
+        payload:
+          type: object
+          description: 全元数据快照；wire 字段 snake_case（ADR §七 R11），客户端草稿 camelCase 由 SE-7F 边界映射
+          required:
+            - text
+          properties:
+            text:
+              type: string
+              description: 消息正文
+            attachments:
+              type: array
+              items:
+                type: object
+              description: 附件（服务端引用，同 TaskCreateRequest.attachments 形状）
+            mentions:
+              type: array
+              items:
+                type: object
+              description: "@ 引用（产出/技能）；发送时由前端并入 attachments 去重（SE-2 §7.2）"
+            slash_command:
+              type: object
+              description: 未消费斜杠命令意图快照 {name, args?}；可选
+            workspace:
+              type: string
+              description: 工作区路径
+            model:
+              type: string
+              description: 模型偏好（字符串原样；现状客户端编码 'agent:{id}'，D58 客户端提议）
+            mode:
+              type: string
+              enum:
+                - plan
+                - goal
+              description: "命令模式: plan/goal"
+            permission:
+              type: string
+              enum:
+                - default
+                - auto
+                - ask
+              description: 权限偏好占位（现状无 composer 级权限；后端可忽略，不伪造契约，D58）
+
+    TaskSteerData:
+      type: object
+      description: 插话受理结果
+      properties:
+        ok:
+          type: boolean
+          description: 请求是否合法受理
+        accepted:
+          type: boolean
+          description: 是否接受注入（超限/非运行态为 false）
+        pending:
+          type: boolean
+          description: 临界区延迟（accepted=true 时边界到达后生效）
+        reason:
+          type: string
+          description: 拒绝原因（如「建议新建任务」）；可选
+        at_step:
+          type: integer
+          description: 生效步骤序号（已生效时）；可选
 
     # ---------------------------------------------------------------------
     # 新增（M1-H 阻塞 D 修复，只增不改）：多 Agent 编排请求/响应
