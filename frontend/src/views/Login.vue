@@ -18,6 +18,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
+import { getToken } from '@/api/request'
 import type { DeviceCodeData, DeviceStatus, VerificationScene } from '@/api/auth'
 import { pollDeviceToken, requestDeviceCode } from '@/api/auth'
 
@@ -26,6 +27,49 @@ const router = useRouter()
 const auth = useAuthStore()
 /** 深浅主题与工作台同源：只读写全局 verbot-theme，登录页不再自成一套 */
 const ui = useUiStore()
+
+/* ------------------------------ PET-33 pet 登录态回收 ------------------------------ */
+/** 与 PetWindow 同源 duck-typing（withGlobalTauri 的 window.__TAURI__）；浏览器直开恒 null */
+interface LoginTauriApi {
+  event?: { listen?: (event: string, handler: (e: { payload: unknown }) => void) => Promise<() => void> }
+  window?: { getCurrentWindow?: () => { label?: string } }
+}
+function login_tauri(): LoginTauriApi | null {
+  return (window as unknown as { __TAURI__?: LoginTauriApi }).__TAURI__ ?? null
+}
+/** 仅 Tauri pet 窗口为 true；浏览器 / 主窗口恒 false */
+const is_pet = ref(false)
+try {
+  is_pet.value = login_tauri()?.window?.getCurrentWindow?.()?.label === 'pet'
+} catch {
+  is_pet.value = false
+}
+const token_present = ref(Boolean(getToken()))
+/** pet 且未登录：渲染紧凑提示卡，不渲染整页登录 UI */
+const pet_locked = computed(() => is_pet.value && !token_present.value)
+
+let recover_timer = 0
+let unlisten_visible: (() => void) | null = null
+let recover_alive = true
+
+function stop_recover_watch(): void {
+  if (recover_timer) {
+    clearInterval(recover_timer)
+    recover_timer = 0
+  }
+  if (unlisten_visible) {
+    unlisten_visible()
+    unlisten_visible = null
+  }
+}
+
+/** token 已存在（主界面登录写入共享 localStorage）→ 回 redirect（pet 为 /pet） */
+function recover_if_authed(): void {
+  if (!getToken()) return
+  token_present.value = true
+  stop_recover_watch()
+  void redirect_after_auth()
+}
 
 /** 页面模式：登录 / 注册 / 找回密码 / 网页授权 */
 type PageMode = 'login' | 'register' | 'reset' | 'device'
@@ -158,7 +202,8 @@ async function handle_send_code(target: string, scene: VerificationScene): Promi
 
 async function redirect_after_auth(): Promise<void> {
   const redirect = route.query.redirect as string | undefined
-  await router.replace(redirect && redirect.startsWith('/') ? redirect : { name: 'dashboard' })
+  const safe = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : null
+  await router.replace(safe ?? { name: 'dashboard' })
 }
 
 /* --------------------------------- 登录 --------------------------------- */
@@ -377,6 +422,27 @@ onMounted(() => {
   if (qmode === 'login' || qmode === 'register' || qmode === 'reset' || qmode === 'device') {
     setMode(qmode)
   }
+  // PET-33：已登录落到本页直接回收；pet 未登录时挂 visible 快路径 + 1s 安全网轮询
+  recover_if_authed()
+  if (is_pet.value && !getToken()) {
+    recover_timer = window.setInterval(recover_if_authed, 1000)
+    const t = login_tauri()
+    if (t?.event?.listen) {
+      t.event
+        .listen('pet://visible', (e) => {
+          const p = e.payload as { visible?: boolean } | null
+          if (p && p.visible) recover_if_authed()
+        })
+        .then((un) => {
+          if (!recover_alive) {
+            un()
+            return
+          }
+          unlisten_visible = un
+        })
+        .catch(() => {})
+    }
+  }
 })
 
 function ripple(e: MouseEvent): void {
@@ -398,11 +464,14 @@ onBeforeUnmount(() => {
   if (countdown_timer) clearInterval(countdown_timer)
   if (toast_timer) clearTimeout(toast_timer)
   stop_device_polling()
+  recover_alive = false
+  stop_recover_watch()
 })
 </script>
 
 <template>
-  <div class="login-page">
+  <div class="login-page" :class="{ 'login-page--petgate': pet_locked }">
+    <template v-if="!pet_locked">
     <header class="lp-top">
       <span class="lp-brand">
         <span class="lp-brand__mark" aria-hidden="true" />
@@ -648,6 +717,13 @@ onBeforeUnmount(() => {
 
       <p class="lp-legal">Verbot 沃博特 · 本地 Agent 工作台</p>
     </main>
+    </template>
+
+    <div v-else class="pet-gate" role="status">
+      <span class="pet-gate__mark" aria-hidden="true" />
+      <p class="pet-gate__title">请先在主界面登录</p>
+      <p class="pet-gate__sub">登录后此处自动显示悬浮助手</p>
+    </div>
 
     <div class="lp-toast" :class="{ show: !!toast_msg }">{{ toast_msg }}</div>
   </div>
@@ -693,6 +769,51 @@ onBeforeUnmount(() => {
 .login-page :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* ========================= 3 · 顶栏 ========================= */
+/* PET-33：pet 窗未登录紧凑提示卡。实底 surface + 边框 + 投影，保证透明窗/任意壁纸上可读；
+   尺寸收敛在 pet 逻辑窗（360×520）内，不溢出、不出现滚动条。 */
+.login-page--petgate { background: transparent; }
+.pet-gate {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  text-align: center;
+}
+.pet-gate__mark {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  background: var(--accent);
+  -webkit-mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
+  mask: url('@/assets/brand/verbot-mark.png') center / contain no-repeat;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
+}
+.pet-gate__title {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+}
+.pet-gate__sub {
+  margin: 0;
+  padding: 2px var(--sp-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
 .lp-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); flex: none; height: var(--topbar-h); padding: 0 var(--sp-3); }
 .lp-brand { display: flex; align-items: center; gap: var(--sp-2); }
 /* 真实品牌 mark：底色当墨、PNG 当型，深浅主题自动反相 */

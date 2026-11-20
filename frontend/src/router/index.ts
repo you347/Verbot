@@ -185,7 +185,12 @@ router.beforeEach((to) => {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
   if (to.name === 'login' && token) {
-    // 已登录不再展示登录页
+    // 已登录不再展示登录页；尊重 redirect（pet webview 需回 /pet 而非被塞主界面），
+    // 仅接受同源路径，拒协议相对 '//host' 防开放重定向。
+    const redirect = to.query.redirect
+    if (typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')) {
+      return redirect
+    }
     return { name: 'dashboard' }
   }
   return true
