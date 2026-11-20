@@ -16,7 +16,7 @@
  *      浮球用的是 portrait.png，不触发这里。
  */
 
-import { inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Ref } from 'vue'
 import type { PetEmotion } from '@/components/pet/types'
 
@@ -286,6 +286,23 @@ function expression_of(expression: AvatarExpression): Record<string, number> {
 /** 情绪标签（由 PetWindow 注入；无 provider 的宿主恒为 neutral → 叠加层是空表） */
 const pet_emotion = inject<Ref<PetEmotion>>(PET_EMOTION_KEY, ref<PetEmotion>('neutral'))
 
+/* ------------------------------ PET-29 演出 / 鼠标牵引分离 ------------------------------ */
+
+/**
+ * Wave7 §1.4：演出通道（Lane D 在 PetWindow provide；这里只消费）。
+ * 与 PET_EMOTION_KEY 同口径：字符串常量、不进 types.ts；无 provider（/voice 页、浏览器直开）
+ * 默认 false / null，渲染行为与改动前一致。
+ */
+const PET_MOTION_ACTIVE_KEY = 'pet:motion-active'
+const PET_MOTION_OVERLAY_KEY = 'pet:motion-overlay'
+const motion_active = inject<Ref<boolean>>(PET_MOTION_ACTIVE_KEY, ref(false))
+const motion_overlay = inject<Ref<Record<string, number> | null>>(PET_MOTION_OVERLAY_KEY, ref(null))
+
+/** Wave7 §1.5：演出中 = 情绪非 neutral / 非 idle 状态 / motion clip 播放中 */
+const performing = computed(
+  () => pet_emotion.value !== 'neutral' || props.state !== 'idle' || motion_active.value
+)
+
 /**
  * 「姿势位移」类参数：`prefers-reduced-motion: reduce` 时按动作 5 一律不演，
  * 只保留表情（嘴形 / 眉形 / 眼形 / 眉毛抬起 / 瞳孔）。
@@ -366,6 +383,34 @@ function compose_pose(base: Record<string, number>): Record<string, number> {
   }
   return pose
 }
+
+/**
+ * Wave7 §1.5：motion overlay 是目标合并的最后一层
+ * （pose_of → expression_of → emotion_of → overlay，最后写入者可覆盖同名）。
+ *
+ * 只认 `current` 里的 20 个参数（§1.1），其余键忽略。overlay 为 null（或本帧没有写某个
+ * 曾写过的键）时，把 MOTION_KEYS 并集里的键归还「无 overlay 时的合并值」，无来源则归零——
+ * 否则 current 的缓动残值会永久留在脸上（与 EMOTION_KEYS 的归还同理，防残值）。
+ */
+const MOTION_KEYS = new Set<string>()
+
+function compose_motion(pose: Record<string, number>): Record<string, number> {
+  const overlay = motion_overlay.value ?? {}
+  for (const id of MOTION_KEYS) {
+    if (!(id in overlay)) pose[id] = pose[id] ?? 0
+  }
+  for (const [id, value] of Object.entries(overlay)) {
+    if (!(id in current) || !Number.isFinite(value)) continue
+    pose[id] = value
+    MOTION_KEYS.add(id)
+  }
+  return pose
+}
+
+/** Wave7 §1.5：idle→performing 上升沿后先回 base idle 的过渡时长（ms） */
+const SETTLE_MS = 180
+let settle_until = Number.NEGATIVE_INFINITY
+let was_performing = false
 
 /* ------------------------------ 视线跟随 ------------------------------ */
 
@@ -518,8 +563,29 @@ function frame(): void {
     const core = m.internalModel.coreModel
     const now = performance.now()
     const t = now / 1000
-    const pose = compose_pose({ ...pose_of(props.state), ...expression_of(props.expression) })
+
+    // PET-29 / Wave7 §1.5：演出从 idle 基线起步的上升沿用 frame 自己的时钟记时；
+    // 前 SETTLE_MS 目标回 base idle（不含 emotion/overlay），之后再交给演出层。
+    const performing_now = performing.value
+    if (performing_now && !was_performing) settle_until = now + SETTLE_MS
+    was_performing = performing_now
+    const settling = performing_now && now < settle_until
+
+    const base = {
+      ...pose_of(settling ? 'idle' : props.state),
+      ...expression_of(props.expression)
+    }
+    const pose = settling ? base : compose_motion(compose_pose(base))
     const target: Record<string, number> = { ...current, ...pose }
+
+    // 演出中 gaze 不参与目标：停在 pose 给出的头/眼值；pose 没写的归零，
+    // 不留指针牵引的缓动残值（settle 期间同样适用）。
+    if (performing_now) {
+      target.ParamAngleX = pose.ParamAngleX ?? 0
+      target.ParamAngleY = pose.ParamAngleY ?? 0
+      target.ParamEyeBallX = pose.ParamEyeBallX ?? 0
+      target.ParamEyeBallY = pose.ParamEyeBallY ?? 0
+    }
 
     // 呼吸与身体微摆：所有状态都保留，否则像一张静止贴图
     target.ParamBreath = 0.5 + Math.sin(t * 1.6) * 0.4
@@ -528,8 +594,8 @@ function frame(): void {
     // （真壳实测 excited 峰值只读到 -0.821，与 happy 的 -0.924 同量级，卡 动作 4 的「大幅侧倾」等于 0 效果）
     target.ParamBodyAngleZ = (pose.ParamBodyAngleZ ?? 0) + Math.sin(t * 0.5 + 1.2) * 1.2
 
-    // 视线跟随（只影响眼球与头部小角度，不做大幅转头）
-    if (pointer.active) {
+    // 视线跟随（只影响眼球与头部小角度，不做大幅转头）；演出期间暂停牵引，回默认后自动恢复
+    if (!performing_now && pointer.active) {
       target.ParamEyeBallX = (target.ParamEyeBallX ?? 0) * 0.35 + pointer.x * 0.75
       target.ParamEyeBallY = (target.ParamEyeBallY ?? 0) * 0.35 + pointer.y * 0.55
       target.ParamAngleX = pointer.x * 10

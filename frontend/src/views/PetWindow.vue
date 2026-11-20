@@ -15,6 +15,8 @@ import SpeechBubble from '@/components/pet/SpeechBubble.vue'
 import PetSizeMenu from '@/components/pet/PetSizeMenu.vue'
 import DragHandle from '@/components/pet/DragHandle.vue'
 import type { PetEmotion, PetState, Rect } from '@/components/pet/types'
+import { useMotionPlayer } from '@/components/pet/useMotionPlayer'
+import { CLIPS } from '@/components/pet/motionClips'
 
 /**
  * PET-14：情绪标签 → VoiceAvatar 附加姿势的注入通道。
@@ -169,6 +171,18 @@ const turn_id = ref('')
 /** 注入给 VoiceAvatar 的情绪叠加层（业务态一律复位为 neutral） */
 const pet_emotion = ref<PetEmotion>('neutral')
 provide<Ref<PetEmotion>>(PET_EMOTION_KEY, pet_emotion)
+
+/* ---------------- PET-32 / Wave7 · 动作 player 接线 + 启动 greet ---------------- */
+/**
+ * 动作时间线 runner（Lane C）+ clips（Lane B）。provide 两个冻结字符串通道给 VoiceAvatar（Lane A）inject：
+ * motion_active 供 gaze 门控、motion_overlay 供目标合并最后一层。key 与 A 的 inject 同名、不进 types.ts。
+ * player 自有 rAF，独立于 avatar frame；这里只实例化与接线，不重写 A/B/C。
+ */
+const player = useMotionPlayer(CLIPS)
+provide('pet:motion-active', player.active)
+provide('pet:motion-overlay', player.overlay)
+/** 启动 greet 仅一次/mount（§1.6）；后续 visible toggle 不重播 */
+let greeted = false
 
 /** 回落定时器：只保留一个，连续新消息刷新它（动作 5「不叠加」） */
 let emotion_timer = 0
@@ -531,6 +545,13 @@ onMounted(async () => {
 
   // 启动默认显示：Rust 侧 pet 窗口创建即隐藏，挂载订阅完成后自叫醒一次（用户裁决默认常在）。
   invoke('pet_set_visible', { visible: true })
+
+  // PET-32 / Wave7 §1.6：启动首次可见播一次 greet（微笑+鞠躬+身体摆动，物理带手/袖）。
+  // 仅一次/mount；reduced-motion 时 play 恒 false 由 C 保证，不另判；不在 on_pet_visible 里重播。
+  if (!greeted) {
+    greeted = true
+    player.play('greet')
+  }
 })
 
 onBeforeUnmount(() => {
@@ -549,6 +570,8 @@ onBeforeUnmount(() => {
     window.clearTimeout(emotion_timer)
     emotion_timer = 0
   }
+  // PET-32：卸载清动作 player 的 rAF 与 visibility 监听，不留孤儿（§1.3 dispose）
+  player.dispose()
   document.removeEventListener('visibilitychange', on_visibility)
   mq_ref?.removeEventListener('change', on_reduced)
   unlisteners.forEach((off) => off())
