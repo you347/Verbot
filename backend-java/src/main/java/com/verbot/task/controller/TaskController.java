@@ -2,6 +2,10 @@ package com.verbot.task.controller;
 
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.PageResult;
+import com.verbot.common.api.ResultCode;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.task.dto.request.ClarifyResumeRequest;
+import com.verbot.task.dto.request.SteerRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
@@ -10,6 +14,8 @@ import com.verbot.task.dto.request.TaskMandateRevokeRequest;
 import com.verbot.task.dto.request.TaskPlanStepsUpdateRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
+import com.verbot.task.dto.response.ClarifyResumeData;
+import com.verbot.task.dto.response.SteerResponse;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDetail;
@@ -18,10 +24,13 @@ import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
+import com.verbot.task.service.TaskClarifyService;
+import com.verbot.task.service.TaskSteerService;
 import com.verbot.task.service.TaskService;
 
 import jakarta.validation.Valid;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -49,6 +58,8 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>POST /api/v1/tasks/{task_id}/stop     停止任务（调 Python）</li>
  *   <li>POST /api/v1/tasks/{task_id}/retry    重试任务</li>
  *   <li>POST /api/v1/tasks/{task_id}/input    用户输入回复（调 Python）</li>
+ *   <li>POST /api/v1/tasks/{task_id}/clarify  澄清卡续跑（SE-6B / D58，调 Python）</li>
+ *   <li>POST /api/v1/tasks/{task_id}/steer    运行中插话（SE-7B / D58，调 Python）</li>
  *   <li>POST /api/v1/tasks/{task_id}/supervise 多 Agent 编排：拆子任务并派发（M1-E，调 Python）</li>
  *   <li>POST /api/v1/tasks/{task_id}/mandate/revoke 撤销任务授权（P5/V3，不硬停 run）</li>
  * </ul>
@@ -59,9 +70,27 @@ public class TaskController {
 
     private final TaskService taskService;
 
+    /** 澄清卡续跑转发（SE-6B / D58）；单参构造（既有单测）下为 {@code null}。 */
+    private final TaskClarifyService taskClarifyService;
+
     public TaskController(TaskService taskService) {
-        this.taskService = taskService;
+        this(taskService, null);
     }
+
+    @Autowired
+    public TaskController(TaskService taskService, TaskClarifyService taskClarifyService) {
+        this.taskService = taskService;
+        this.taskClarifyService = taskClarifyService;
+    }
+
+    /**
+     * 运行中插话转发（SE-7B / D58）。
+     *
+     * <p>字段注入而非构造器注入：SE-6B 已占用两个构造器（并行泳道交付），本卡只允许**新增**、
+     * 不改既有构造器签名；Spring 构造器注入后回填本字段。</p>
+     */
+    @Autowired
+    private TaskSteerService taskSteerService;
 
     @GetMapping
     public ApiResponse<PageResult<TaskListItem>> list(
@@ -134,6 +163,49 @@ public class TaskController {
     public ApiResponse<TaskActionData> replyInput(@PathVariable("task_id") long taskId,
                                                   @Valid @RequestBody TaskInputRequest request) {
         return ApiResponse.ok(taskService.replyInput(taskId, request));
+    }
+
+    /**
+     * 澄清卡续跑（SE-6B 动作 3 / ADR D58）。
+     *
+     * <p>用户对澄清卡提交槽位补丁 / 其他补充 / 跳过，Java 只做归属校验后原样转发 Python：
+     * 幂等（同 {@code resume_token} 返回首次结果）、轮数上限、三层记忆回写全在 Python 侧；
+     * 既有 {@code /input}（waiting_input 续写）语义**完全不动**。</p>
+     *
+     * @param taskId  任务 ID
+     * @param request 续跑请求体（{@code resume_token} 必填）
+     * @return {@code {ok, card_version, new_intents?}}
+     */
+    @PostMapping("/{task_id}/clarify")
+    public ApiResponse<ClarifyResumeData> clarify(@PathVariable("task_id") long taskId,
+                                                  @Valid @RequestBody ClarifyResumeRequest request) {
+        if (taskClarifyService == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "澄清服务未装配");
+        }
+        return ApiResponse.ok(taskClarifyService.submitClarify(taskId, request));
+    }
+
+    /**
+     * 运行中插话（SE-7B 动作 2 / ADR D58）。
+     *
+     * <p>Java 只做归属/运行态校验后原样转发 Python：幂等
+     * （{@code steer:{task_id}:{client_message_id}} SETNX）、上限（{@code maxSteerPerRun=5}）、
+     * 临界区 pending 与 ReAct 步骤边界注入全在 Python（D58：幂等键写读均 Python）。
+     * 生效经既有 {@code conversation_message}（role=user，metadata
+     * {@code steered/queueId/atStep}）下发，**无新 WS 事件**；既有
+     * {@code /input} / {@code /clarify} 语义完全不动。</p>
+     *
+     * @param taskId  任务 ID
+     * @param request 插话请求体（{@code client_message_id} / {@code queue_id} / {@code version} / {@code payload}）
+     * @return {@code {ok, accepted, pending?, reason?, at_step?}}（accepted/pending/reason 透传 Python）
+     */
+    @PostMapping("/{task_id}/steer")
+    public ApiResponse<SteerResponse> steer(@PathVariable("task_id") long taskId,
+                                            @Valid @RequestBody SteerRequest request) {
+        if (taskSteerService == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "插话服务未装配");
+        }
+        return ApiResponse.ok(taskSteerService.submitSteer(taskId, request));
     }
 
     @PostMapping("/{task_id}/supervise")

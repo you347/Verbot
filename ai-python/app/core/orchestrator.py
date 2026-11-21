@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, TypedDict
 
+from app.core.clarify import clarify_node
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 from app.schemas.internal import (
@@ -113,6 +114,8 @@ class TaskRunContext:
     token_budget: Optional[int] = None
     cancelled: bool = False
     waiting_confirmation: bool = False
+    #: SE-6B：澄清挂起（与 plan 确认并列，用于 ctx 保留判定与续跑路由）。
+    waiting_clarify: bool = False
     confirmed_plan_steps: list[dict[str, Any]] = field(default_factory=list)
     conversation_history: list[dict[str, str]] = field(default_factory=list)
     final_output: str = ""
@@ -349,6 +352,18 @@ class TaskGraphState(TypedDict, total=False):
     aggregation: dict[str, Any]
     manager_agent: Any
     manager_used_llm: bool
+    # ---- SE-6B clarify（D58）：评估器驱动的挂起类型（未声明的键会被 LangGraph 丢弃）----
+    clarify_criteria: list[dict[str, Any]]
+    clarify_draft: dict[str, Any]
+    clarify_context: dict[str, Any]
+    clarify_round: int
+    clarify_answers: dict[str, Any]
+    clarify_new_intents: list[str]
+    clarify_assumptions: list[str]
+    clarify_degraded: bool
+    clarify_questions: list[dict[str, Any]]
+    clarify_routes: list[dict[str, Any]]
+    clarify_memory: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
@@ -984,6 +999,7 @@ def build_worker_graph(*, thread_namespace: str = "task", checkpointer: Any = No
     graph.add_node("fetch_agent_config", fetch_agent_config_node)
     graph.add_node("classify_intent", classify_intent_node)
     graph.add_node("plan", plan_node)
+    graph.add_node("clarify", clarify_node)
     graph.add_node("await_confirmation", await_confirmation_node)
     graph.add_node("execute", execute_node)
     graph.add_node("persist", persist_node)
@@ -999,10 +1015,19 @@ def build_worker_graph(*, thread_namespace: str = "task", checkpointer: Any = No
         _route_after_intent,
         {
             "plan": "plan",
+            "execute": "clarify",
+        },
+    )
+    # SE-6B：计划生成后、确认之前过澄清评估（判据为空 → 节点直通，零副作用）。
+    graph.add_edge("plan", "clarify")
+    graph.add_conditional_edges(
+        "clarify",
+        _route_after_intent,
+        {
+            "plan": "await_confirmation",
             "execute": "execute",
         },
     )
-    graph.add_edge("plan", "await_confirmation")
     # 用户确认后由同一线程续跑，直接进入 execute（interrupt 的续跑语义见 await_confirmation_node）。
     graph.add_edge("await_confirmation", "execute")
     graph.add_edge("execute", "persist")
@@ -1246,6 +1271,10 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
     _running_tasks[task_id] = ctx
     # 重启救援：把最小上下文留在 Redis，配合落盘 checkpoint 才能续跑（见 submit_user_input）
     await _remember_ctx_breadcrumb(ctx)
+    # SE-7B：建立 run 级插话缓冲（与 _running_tasks 同生命周期；幂等）
+    from app.core import steer  # noqa: WPS433
+
+    await steer.ensure_run(ctx.task_id, run_id=ctx.run_id, session_id=ctx.session_id)
 
     # M1-H 阻塞 C 修复：任务下发时据 agent_config.workspace_id 填充工作区注册表，
     # 使通信中心第 0 步隔离判定在真实运行期生效（Agent 启动接口亦可登记，双保险）。
@@ -1297,6 +1326,12 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "budget_warned": False,
         "budget_exceeded": False,
         "error": None,
+        # SE-6B：判据默认空 = 不启用澄清（节点直通）；业务判据由主控/用户后续裁决。
+        "clarify_criteria": [],
+        "clarify_draft": {
+            "target": ctx.input_text,
+            "workspace_path": ctx.workspace_path or "",
+        },
     }
 
     # P5/V2：启动图前拉起 run 心跳；plan 挂起期间 ctx 保留，心跳任务不得随之结束。
@@ -1319,55 +1354,13 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         }
         result = await graph.ainvoke(initial_state, config=config)
         if isinstance(result, dict):
-            if "__interrupt__" in result:
+            if "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
+                # SE-6B：clarify 挂起（节点内部已置 waiting_input + 发卡/通知）；保留 ctx 供续跑。
+                ctx.waiting_clarify = True
+                logger.info("任务已挂起等待澄清：task_id=%s", ctx.task_id)
+            elif "__interrupt__" in result:
                 # plan 模式：图已挂起在 await_confirmation，等 submit_user_input 续跑。
-                # 保留 ctx（finally 依据 waiting_confirmation 决定是否释放）。
-                ctx.waiting_confirmation = True
-                ctx.confirmed_plan_steps = list(result.get("plan_steps") or [])
-                logger.info("任务已挂起等待用户确认（interrupt）：task_id=%s", ctx.task_id)
-                # 回调 Java 置 tasks.status = waiting_input：
-                # 此前只更新了 Agent 状态（Redis + WS），Java 侧任务仍停在 executing，
-                # 导致前端「进行中」分组永远挂着、输入条也不走「回复」分支。
-                try:
-                    from app.services.java_callback import get_java_callback_client
-
-                    await get_java_callback_client().report_task_status(
-                        task_id=ctx.task_id,
-                        status="waiting_input",
-                        run_id=ctx.run_id,
-                    )
-                except Exception:  # noqa: BLE001 - 回调失败不阻断挂起语义
-                    logger.warning("plan 挂起状态回调 Java 失败：task_id=%s", ctx.task_id)
-                # P5/V6：挂起等确认是「待你处理」的关键通知，quiet=0。
-                # 与 task_done / agent_error 一样走 effect 队列的 10 分钟去重。
-                try:
-                    await _emit_persistent_notify(
-                        {"task_id": ctx.task_id, "user_id": ctx.user_id},
-                        key_suffix="waiting_input",
-                        event=build_notification(
-                            notification_type="waiting_input",
-                            agent_id=ctx.agent_id,
-                            agent_name=ctx.agent_config.name,
-                            title="任务等待你的确认",
-                            content="计划已生成，请查看后回复确认",
-                            priority="high",
-                        ),
-                        quiet=False,
-                    )
-                except Exception:  # noqa: BLE001 - 通知失败不阻断挂起语义
-                    logger.warning("plan 挂起通知发送失败：task_id=%s", ctx.task_id)
-                # P4.5 / T44-R1：挂起也播报一句，避免用户以为任务没反应。
-                # 文案取「可读的一句话」，不塞原始 interrupt 载荷。
-                try:
-                    await _emit_tts_request_for(
-                        user_id=ctx.user_id,
-                        agent_id=ctx.agent_id,
-                        session_id=ctx.session_id,
-                        text="任务需要你的确认，请查看计划后回复",
-                        scene="waiting_input",
-                    )
-                except Exception:  # noqa: BLE001 - 播报失败不阻断挂起语义
-                    logger.warning("plan 挂起播报失败：task_id=%s", ctx.task_id)
+                await _park_for_plan_confirmation(ctx, result)
             else:
                 # 回写图末态到运行上下文（此前丢弃返回值，导致 ctx.final_output 恒为空）。
                 ctx.final_output = result.get("final_output") or ""
@@ -1389,11 +1382,65 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         # plan 模式图挂起在 interrupt、等用户确认，须保留 ctx 供
         # ``submit_user_input`` → ``_resume_task_graph``（其自身 finally 负责释放）。
         # 心跳同理：挂起期间保留，ctx 真正释放时才取消。
-        if not ctx.waiting_confirmation:
+        if not ctx.waiting_confirmation and not ctx.waiting_clarify:
+            from app.core import steer  # noqa: WPS433
+
+            # SE-7B：run 结束 → 未注入项降级（不自动重发）+ 清计数（幂等）。
+            await steer.end_run(ctx.task_id)
             _stop_run_heartbeat(ctx.task_id)
             _running_tasks.pop(ctx.task_id, None)
             # V3-P：ctx 释放即清撤销标记，避免泄漏到后续同 id 任务。
             _revoked_mandates.pop(ctx.task_id, None)
+
+
+async def _park_for_plan_confirmation(ctx: TaskRunContext, result: Mapping[str, Any]) -> None:
+    """plan 模式 interrupt 的统一处置：保留 ctx、置 waiting_input、通知 + 播报。"""
+    ctx.waiting_confirmation = True
+    ctx.confirmed_plan_steps = list(result.get("plan_steps") or [])
+    logger.info("任务已挂起等待用户确认（interrupt）：task_id=%s", ctx.task_id)
+    # 回调 Java 置 tasks.status = waiting_input：
+    # 此前只更新了 Agent 状态（Redis + WS），Java 侧任务仍停在 executing，
+    # 导致前端「进行中」分组永远挂着、输入条也不走「回复」分支。
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_status(
+            task_id=ctx.task_id,
+            status="waiting_input",
+            run_id=ctx.run_id,
+        )
+    except Exception:  # noqa: BLE001 - 回调失败不阻断挂起语义
+        logger.warning("plan 挂起状态回调 Java 失败：task_id=%s", ctx.task_id)
+    # P5/V6：挂起等确认是「待你处理」的关键通知，quiet=0。
+    # 与 task_done / agent_error 一样走 effect 队列的 10 分钟去重。
+    try:
+        await _emit_persistent_notify(
+            {"task_id": ctx.task_id, "user_id": ctx.user_id},
+            key_suffix="waiting_input",
+            event=build_notification(
+                notification_type="waiting_input",
+                agent_id=ctx.agent_id,
+                agent_name=ctx.agent_config.name,
+                title="任务等待你的确认",
+                content="计划已生成，请查看后回复确认",
+                priority="high",
+            ),
+            quiet=False,
+        )
+    except Exception:  # noqa: BLE001 - 通知失败不阻断挂起语义
+        logger.warning("plan 挂起通知发送失败：task_id=%s", ctx.task_id)
+    # P4.5 / T44-R1：挂起也播报一句，避免用户以为任务没反应。
+    # 文案取「可读的一句话」，不塞原始 interrupt 载荷。
+    try:
+        await _emit_tts_request_for(
+            user_id=ctx.user_id,
+            agent_id=ctx.agent_id,
+            session_id=ctx.session_id,
+            text="任务需要你的确认，请查看计划后回复",
+            scene="waiting_input",
+        )
+    except Exception:  # noqa: BLE001 - 播报失败不阻断挂起语义
+        logger.warning("plan 挂起播报失败：task_id=%s", ctx.task_id)
 
 
 async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
@@ -1461,6 +1508,10 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
             "回调 task_status(error) 失败（task_id=%s）：%s", ctx.task_id, type(cb_exc).__name__
         )
     finally:
+        from app.core import steer  # noqa: WPS433
+
+        # SE-7B：异常收尾同属 run 释放点（幂等；未注入项降级，不自动重发）。
+        await steer.end_run(ctx.task_id)
         _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
         # V3-P：任务已收尾（含撤销收尾），撤销标记不得残留。
@@ -1492,6 +1543,14 @@ async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
     except Exception as exc:  # noqa: BLE001 - 状态写入失败不影响取消语义
         logger.warning("取消任务时写 Agent 状态失败（task_id=%s）：%s", ctx.task_id, exc)
 
+    # SE-7B：取消即 run 释放点（幂等；未注入项降级由前端在 run 结束信号后处理）。
+    try:
+        from app.core import steer  # noqa: WPS433
+
+        await steer.end_run(ctx.task_id)
+    except Exception as exc:  # noqa: BLE001 - 清缓冲失败不影响取消语义
+        logger.warning("取消任务时清插话缓冲失败（task_id=%s）：%s", ctx.task_id, exc)
+
 
 async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> None:
     """plan 模式用户确认后，用 ``Command(resume=...)`` 续跑**同一 thread** 上挂起的图。
@@ -1521,15 +1580,29 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
         }
     }
 
+    clarify_wait = False
+    plan_wait = False
     try:
         # V3-P 安全点：恢复前重校验授权；已撤销则不 resume，直接走错误收尾（error 回调带 run_id）。
         _assert_mandate_active(ctx.task_id)
         # P5/R5：与 R3 共用同一注册辅助；同进程内已有心跳时幂等跳过。
         _start_run_heartbeat_for(ctx.task_id, ctx.run_id)
+        from app.core import steer  # noqa: WPS433
+
+        # SE-7B：进程重启/续跑后重建 run 级插话缓冲（幂等）。
+        await steer.ensure_run(ctx.task_id, run_id=ctx.run_id, session_id=ctx.session_id)
         result = await graph.ainvoke(Command(resume=decision), config=config)
-        if isinstance(result, dict) and "__interrupt__" not in result:
-            ctx.final_output = result.get("final_output") or ""
-            ctx.error = result.get("error")
+        if isinstance(result, dict):
+            if "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
+                clarify_wait = True
+                logger.info("澄清续跑后再次挂起（新一轮澄清）：task_id=%s", ctx.task_id)
+            elif "__interrupt__" in result:
+                # plan 模式下澄清解决后落到计划确认：与首跑同一处置（保留 ctx/心跳）。
+                plan_wait = True
+                await _park_for_plan_confirmation(ctx, result)
+            else:
+                ctx.final_output = result.get("final_output") or ""
+                ctx.error = result.get("error")
     except asyncio.CancelledError:
         ctx.cancelled = True
         logger.info("plan 续跑被取消：task_id=%s", ctx.task_id)
@@ -1540,13 +1613,71 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
         logger.exception("plan 确认后续跑异常：task_id=%s", ctx.task_id)
         await _handle_task_error(ctx, exc)
     finally:
-        ctx.waiting_confirmation = False
+        ctx.waiting_confirmation = plan_wait
+        ctx.waiting_clarify = clarify_wait
         _task_handles.pop(ctx.task_id, None)
-        # resume 已走到终态：此时才释放 ctx 与 run 心跳（挂起期间心跳一直在跑）。
-        _stop_run_heartbeat(ctx.task_id)
-        _running_tasks.pop(ctx.task_id, None)
-        # V3-P：resume 结束即清撤销标记，避免泄漏到后续任务。
-        _revoked_mandates.pop(ctx.task_id, None)
+        if clarify_wait or plan_wait:
+            # 再次挂起（新一轮澄清 / 计划确认）：run 未结束，保留 ctx 与心跳。
+            logger.info(
+                "续跑后再次挂起（clarify=%s plan=%s），保留运行上下文：task_id=%s",
+                clarify_wait,
+                plan_wait,
+                ctx.task_id,
+            )
+        else:
+            from app.core import steer  # noqa: WPS433
+
+            # SE-7B：resume 走到终态同属 run 释放点（幂等）。
+            await steer.end_run(ctx.task_id)
+            # resume 已走到终态：此时才释放 ctx 与 run 心跳（挂起期间心跳一直在跑）。
+            _stop_run_heartbeat(ctx.task_id)
+            _running_tasks.pop(ctx.task_id, None)
+            # V3-P：resume 结束即清撤销标记，避免泄漏到后续任务。
+            _revoked_mandates.pop(ctx.task_id, None)
+
+
+def _first_interrupt_value(result: Mapping[str, Any]) -> Any:
+    """取 LangGraph ``__interrupt__`` 的首个挂起载荷（plan 确认 / clarify 卡）。
+
+    兼容测试桩：``__interrupt__`` 可能是布尔/单个对象而非 list。
+    """
+    interrupts = result.get("__interrupt__")
+    if not interrupts:
+        return None
+    if isinstance(interrupts, (list, tuple)):
+        if not interrupts:
+            return None
+        first = interrupts[0]
+    else:
+        first = interrupts
+    if isinstance(first, Mapping):
+        return first.get("value")
+    return getattr(first, "value", None)
+
+
+def _is_clarify_interrupt(payload: Any) -> bool:
+    """clarify 卡载荷带 resumeToken + status；plan 确认载荷带 plan_steps/ask。"""
+    return isinstance(payload, Mapping) and "resumeToken" in payload and "status" in payload
+
+
+async def resume_task_graph_for_clarify(task_id: int, decision: Any) -> None:
+    """SE-6B 方案 A：clarify 续跑复用 mandate 守卫 + run 心跳（经 ``_resume_task_graph``）。"""
+    ctx = _running_tasks.get(int(task_id))
+    if ctx is None:
+        ctx = await _restore_ctx_breadcrumb(int(task_id))
+    if ctx is None:
+        logger.warning("clarify 续跑找不到运行上下文（任务可能已结束）：task_id=%s", task_id)
+        return
+    ctx.waiting_clarify = False
+    await _resume_task_graph(ctx, decision=decision)
+
+
+def schedule_clarify_resume(context: Mapping[str, Any], decision: Mapping[str, Any]) -> None:
+    """同步调度澄清续跑（HTTP 立即返回；后台任务完成 Command(resume)）。"""
+    task_id = int(context.get("task_id") or 0)
+    if not task_id:
+        return
+    asyncio.create_task(resume_task_graph_for_clarify(task_id, dict(decision)))
 
 
 async def _stop_supervisor_task(ctx: TaskRunContext) -> dict[str, Any]:
@@ -2551,13 +2682,31 @@ async def _call_llm_for_reply(
     final_text: Optional[str] = None
     step_order = 0
 
+    from app.core import steer  # noqa: WPS433
+
     for _turn in range(max_turns):
         # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权。
         _assert_mandate_active(task_id)
+        # SE-7B：turn 边界注入插话（上次工具回填已完成、下次 LLM 调用未开始；禁 mid-token）。
+        if state is not None and task_id is not None:
+            injected = await steer.inject_at_boundary(state, step_order=max(1, step_order))
+            for item in injected:
+                messages.append(HumanMessage(content=steer.context_message(item)))
+            if injected and steer.consume_replan_hint(int(task_id)):
+                messages.append(
+                    SystemMessage(
+                        content="[用户插话] 执行中补充了新的要求；后续步骤可据此调整计划。"
+                    )
+                )
         # P6/C1：单条已折叠仍可能因轮次累积打满窗口，发送前先做总量水位保护。
         _evict_stale_tool_messages(messages)
         turn_started = time.perf_counter()
-        ai = await bound_model.ainvoke(messages)
+        if task_id is not None:
+            # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。
+            async with steer.critical_section(int(task_id)):
+                ai = await bound_model.ainvoke(messages)
+        else:
+            ai = await bound_model.ainvoke(messages)
         # 每次调用都记一条用量：成本看板的数据源，缺 usage 时如实标 is_estimated
         reported = await _report_llm_usage_from_message(
             ai,
@@ -2685,11 +2834,20 @@ async def _call_llm_for_reply(
             # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具）。
             _assert_mandate_active(task_id)
             try:
-                result = await handler(
-                    **call_args,
-                    workspace_path=workspace_path or None,
-                    agent_id=agent_id,
-                )
+                if task_id is not None:
+                    # SE-7B 临界区：工具执行中受理插话只回 pending，离开边界后才注入。
+                    async with steer.critical_section(int(task_id)):
+                        result = await handler(
+                            **call_args,
+                            workspace_path=workspace_path or None,
+                            agent_id=agent_id,
+                        )
+                else:
+                    result = await handler(
+                        **call_args,
+                        workspace_path=workspace_path or None,
+                        agent_id=agent_id,
+                    )
             except PathNotAllowedError:
                 # 模型常写相对路径（"demo-workspace/x.txt"），解析后落在工作区外被拒。
                 # 安全边界不动（仍然拒绝），但把「正确做法」回灌给模型，让它自己纠正 ——

@@ -45,9 +45,11 @@ from app.schemas.internal import (
     MemorySearchRequest,
     MandateRevokedRequest,
     SupervisorTaskRequest,
+    TaskClarifyRequest,
     TaskExecuteRequest,
     TaskInputRequest,
     TaskPermissionRequest,
+    TaskSteerRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -225,6 +227,72 @@ async def submit_task_input(
         task_id=task_id,
         content=payload.content,
         input_type=payload.input_type,
+        session_id=payload.session_id,
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# SE-6B / D58 澄清卡续跑（无新 WS 事件；走 conversation_message.metadata.clarify）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/tasks/{task_id}/clarify",
+    response_model=InternalResponse,
+    summary="转发澄清卡续跑给 Python（SE-6B / D58）",
+)
+async def submit_task_clarify(
+    payload: TaskClarifyRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """澄清卡续跑：resumeToken 幂等（Redis SETNX），后台同 thread 续跑。"""
+    from app.core import clarify
+    from app.core.clarify import ClarifyDeps
+
+    logger.info(
+        "收到澄清卡续跑：task_id=%s skip=%s slot_patch=%s other=%s",
+        task_id,
+        payload.skip,
+        bool(payload.slot_patch),
+        bool(payload.other_text),
+    )
+    data = await clarify.resume_clarify(
+        task_id=task_id,
+        resume_token=payload.resume_token,
+        session_id=payload.session_id,
+        slot_patch=payload.slot_patch,
+        other_text=payload.other_text,
+        skip=payload.skip,
+        # 方案 A（SE-6B §5.4）：复用 orchestrator 的 mandate 守卫 + run 心跳续跑
+        deps=ClarifyDeps(schedule_resume=orchestrator.schedule_clarify_resume),
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# SE-7B / D58 运行中插话（步骤边界注入；无新 WS 事件）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/tasks/{task_id}/steer",
+    response_model=InternalResponse,
+    summary="转发运行中插话给 Python（SE-7B / D58）",
+)
+async def submit_task_steer(
+    payload: TaskSteerRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """受理插话入缓冲；真正注入在 ReAct 步骤边界（禁 mid-token）。"""
+    from app.core import steer
+
+    data = await steer.submit_steer(
+        task_id=task_id,
+        client_message_id=payload.client_message_id,
+        queue_id=payload.queue_id,
+        version=payload.version,
+        payload=payload.payload,
         session_id=payload.session_id,
     )
     return InternalResponse(data=data)

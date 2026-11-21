@@ -17,7 +17,9 @@ describe('SE-5 接线 · Dashboard', () => {
   it('import + 挂载：TaskDrawer / useTurnNav / sessionCards / session.css', () => {
     expect(DASH).toContain("import TaskDrawer from '@/components/workbench/TaskDrawer.vue'")
     expect(DASH).toContain("import { useTurnNav } from '@/composables/useTurnNav'")
-    expect(DASH).toContain("import { buildTurnIndex, useSessionCardsStore } from '@/stores/sessionCards'")
+    expect(DASH).toContain(
+      "import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'"
+    )
     expect(DASH).toContain("import '@/styles/session.css'")
     expect(DASH).toContain('useSessionCardsStore()')
     expect(DASH).toContain('<TaskDrawer :task_id="drawer_task_id" @close="close_task_drawer" />')
@@ -38,15 +40,21 @@ describe('SE-5 接线 · Dashboard', () => {
     expect(composer).toBeGreaterThan(slot)
   })
 
-  it('发送锁与提交路径零改动（SE-7F 负责解锁，不在本卡）', () => {
-    expect(DASH).toContain(':send_blocked="composer_send_blocked"')
+  it('发送口径（G3 已由 SE-7F 解锁）：运行中改入队，不再用 send_blocked 拦截', () => {
+    expect(DASH).not.toContain(':send_blocked="composer_send_blocked"')
     expect(DASH).toContain('@submit="handle_submit"')
     expect(DASH).toContain('function handle_submit')
+    expect(DASH).toContain('enqueue_outbox(text)')
   })
 
-  it('未提前引入 Wave3 组件（只留扩展点）', () => {
-    expect(DASH).not.toMatch(/ClarifyCard|QueueBar|messageQueue|steerBridge/)
-    expect(PANEL).not.toMatch(/ClarifyCard|QueueBar|messageQueue|steerBridge/)
+  it('G3 已挂载 Wave3 组件（ClarifyCard 插槽 / QueueBar 挂载 / steer 徽标）', () => {
+    expect(DASH).toContain("import ClarifyCard from '@/components/workbench/ClarifyCard.vue'")
+    expect(DASH).toContain("import QueueBar from '@/components/workbench/QueueBar.vue'")
+    expect(DASH).toContain('<ClarifyCard')
+    expect(DASH).toContain('<QueueBar')
+    expect(DASH).toContain('@restore-draft="on_queue_restore"')
+    expect(DASH).toContain('@resume-flush="flush_outbox"')
+    expect(PANEL).toContain('steered_text')
   })
 })
 
