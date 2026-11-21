@@ -173,3 +173,16 @@ mvn -q test                  -> MVN_EXIT=0；surefire 433 tests / 0 / 0 / 0（Ja
 - **澄清默认仍关闭**：`CLARIFY_CRITERIA_JSON` 未设置（当前运行进程为默认空判据）；E2E 使用受控判据临时启用后已恢复默认。
 - **contracts 变更**：`java-api.yaml#ConversationMetadata` 新增 3 个可选字段（D52 additive）；按 SE 流程属 L1 变更，建议在下次 AG-ARCH 复核时追认。
 - **push 未执行**（需用户显式授权）。
+
+## 9. 通知中心「角标有、列表空」修复（2026-11-21 第三轮）
+
+- **症状**：通知面板显示「暂无通知」，但角标 1 / 底部「1 条未读」。
+- **根因**：`_emit_persistent_notify` 只发 WS（+ effect 队列），**从未调用 Java `/callback/notifications`**；
+  通知只存在前端 WS 临时列表，面板打开时 `fetchNotifications` 用 REST（DB 为空）覆盖 → 列表空、计数残留。
+  次要问题：`build_notification` 返回 WS **信封**（`{type,data:{...}}`），落库需取 `data` 内字段。
+- **修复**：notify 成功后回调 Java 落库（信封取 data；`request_id=notify:{task_id}:{sha1(key)[:16]}` ≤36 匹配
+  `callback_dedup CHAR(36)`，同 10 分钟桶重放幂等）；落库失败只 WARN，不回滚已送达的 WS。
+- **E2E**：任务 10714171277 完成 → `notifications` 落库 `id=2`（task_done / 任务完成）；
+  面板显示 1 条 + 角标 1；点「全部已读」→ 角标 0、DB `is_read=1/read_at` 已写。
+  证据截图 `.run/notif_fixed2.png`（已清理探针行）。
+- **门禁**：pytest 1067 passed / 33 skipped（EXIT=0）；frontend 414 / tsc 双 0 / mvn 433 未再改动。
