@@ -128,3 +128,48 @@ protocolEvents=[]  hookErrs=[]  overlay=false
 - **clarify 真机 E2E 未跑**：用户裁决默认判据关闭（空判据直通），属预期；纯函数与节点单测已覆盖。
 - **maxSteerPerRun=5 第 6 次拒绝未真机打满**：仅单测覆盖（需长 run 连续 6 次插话）。
 - **零位移**：enqueue 瞬间 composer/stream delta=0 已实测；assistant 流式增高期间由 useStreamFollow 负责，未做同帧测量。
+## 8. 收尾修复与未闭合项闭环（2026-11-21 第二轮，用户指令「修复问题并完成未闭合项」）
+
+### 8.1 代码修复
+
+| # | 问题 | 修复 |
+|---|---|---|
+| 1 | steered APPLIED 只走 WS，刷新不回放 | `_persist_steered_messages`：注入后同步回调 Java `/callback/conversations` 落 `conversation_logs`；`request_id` 用 `sha1(client_message_id)[:16]`（**≤36 字符，匹配 `callback_dedup.request_id CHAR(36)`**，同项重放只落一次）；Java `ConversationMetadata` + `contracts/openapi/java-api.yaml` additive 增 `steered / queue_id / at_step`，历史回放可解析 |
+| 2 | WS 用 camelCase（queueId/atStep）、历史用 snake_case（queue_id/at_step） | 前端 `normalize_steered_metadata` 统一归一；`steered_badge_text` 双键兼容；Dashboard 全量扫描 + 去重键兼容 snake_case |
+| 3 | 澄清挂起时从输入框发消息 → `/input` 400 | `submit_user_input` 增 SE-6B §5.4 守卫：clarify awaiting 且非 plan 确认 → 按「其他补充」`resume_clarify(other_text)`，不再 400 |
+| 4 | 续跑后 Java 状态停在 waiting_input → 前端继续走回复分支、outbox/steer 无法接管 | clarify 续跑前回调 `task_status=executing`（复用 active run + 心跳） |
+| 5 | 枚举判据自由文本「用表格」映射为「输出 表格」→ enum 校验失败、重复追问 | `normalizeOther` 优先匹配合法 option（兼容字符串与 `{value,label}` 形式），命中即精确补槽 |
+| 6 | 澄清 resolved 后卡片状态依赖 POST 成功本地 patch；守卫路径不更新 | clarify_node 解决后下发 resolved 卡（同 cardId 幂等）；Dashboard 在任务 done/error/failed 时自动 resolve 挂起卡、作废终态 supersede |
+| 7 | clarify 判据无法按部署启用/停用 | 新增 `CLARIFY_CRITERIA_JSON`（pydantic settings，默认空 = 不启用），`_load_clarify_criteria()` 解析 JSON 数组；**代码默认仍为关闭** |
+| 8 | 运行中真源滞后（上轮已修） | 保留：`session_run_status` 取当前任务实时状态；QueueBar/发送预检/run 结束 watcher 全部跟随 |
+
+### 8.2 闭环 E2E（真后端 + 真壳）
+
+| 项 | 实测 |
+|---|---|
+| steered 落库 | task 10714171274：`conversation_logs.id=17`，`metadata={"at_step":3,"steered":true,"queue_id":"q-c2eda…"}`；**刷新后时间线回放**「已插话·第3步」badge（snake_case 路径） |
+| maxSteerPerRun=5 | task 10714171275：连续 6 次 `/steer` → 前 5 `accepted=true`，**第 6 次 `accepted=false, reason=建议新建任务`**；随后 stop 200 |
+| 澄清卡渲染 | task 10714171272：`[data-se-clarify] status=awaiting_input`，1 问 `output_format`，选项 表格/列表/其他补充…，任务 `waiting_input` |
+| 澄清提交续跑 | 选「表格」→ 提交 → 卡片 `resolved/已确认` → 任务执行（file_search/file_read）→ done；knowledge 层回写 `global_memories.id=6` |
+| 会话输入守卫 | clarify awaiting 时输入「输出格式用表格，并在汇总里包含每个文件的行数。」→ 无 400，按其他补充续跑；枚举补槽修复后一次即 resolved |
+| 续跑状态回推 | 续跑前 `task_status=executing` 回调 200（状态由 waiting_input 回 executing） |
+| 零位移（折叠/展开/删除/撤销/收起） | slot 高恒 0；composerTop 679、streamTop 5999 全程 delta=0；6 条折叠「还有 1 条」↔「收起」；删除 5s undo 恢复原序 |
+| 刷新恢复 | 队列项 IndexedDB 持久；历史 steered 消息经 Java DTO 解析后回放 badge |
+
+**会话处置披露**：原验收会话 `3bf293d1…` 在 E2E 间隙被 **soft-delete（is_deleted=1，非本次 E2E 脚本所为，疑似 UI 删除）**；本轮全部 E2E 改用新会话完成，旧证据保留在 §7 与本报告历史段落。
+
+### 8.3 门禁（第二轮收尾现采）
+
+```
+py -3.14 -m pytest -q        -> 1065 passed, 33 skipped (EXIT=0)
+npm run test:run             -> 23 files / 414 tests passed (EXIT=0)
+npm run type-check           -> SRC_EXIT=0
+npm run type-check:tests     -> TESTS_EXIT=0
+mvn -q test                  -> MVN_EXIT=0；surefire 433 tests / 0 / 0 / 0（Java DTO 改动后已复验）
+```
+
+### 8.4 剩余披露
+
+- **澄清默认仍关闭**：`CLARIFY_CRITERIA_JSON` 未设置（当前运行进程为默认空判据）；E2E 使用受控判据临时启用后已恢复默认。
+- **contracts 变更**：`java-api.yaml#ConversationMetadata` 新增 3 个可选字段（D52 additive）；按 SE 流程属 L1 变更，建议在下次 AG-ARCH 复核时追认。
+- **push 未执行**（需用户显式授权）。

@@ -72,8 +72,12 @@ class CallbackConversationRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    #: 幂等键（可选）：同一 request_id 重复投递只落库一次（Java 侧 claim 去重）。
+    request_id: Optional[str] = Field(default=None, description="幂等键")
     user_id: int = Field(description="用户 ID")
     agent_id: int = Field(description="Agent ID")
+    #: 会话标识（可选；缺省由 Java 按 task_id 反查）。
+    session_id: Optional[str] = Field(default=None, description="会话标识")
     role: str = Field(description="角色：user/assistant/system/tool")
     content: str = Field(description="消息内容")
     task_id: Optional[int] = Field(default=None, description="关联任务 ID")

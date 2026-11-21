@@ -510,21 +510,37 @@ export function applySteerResponse(
   return { state, status: 'awaiting' }
 }
 
-/** conversation_message（role=user）metadata 的 steered 子集（events.md §5.3 / D58） */
+/** conversation_message（role=user）metadata 的 steered 子集（events.md §5.3 / D58）
+ *  WS 实时用 camelCase（queueId/atStep）；HTTP 历史回放（java-api ConversationMetadata）用
+ *  snake_case（queue_id/at_step）。两者都接受，统一由 normalize_steered_metadata 归一。
+ */
 export interface SteeredMetadata {
   steered?: boolean
   queueId?: string
   atStep?: number
+  queue_id?: string
+  at_step?: number
   role?: string
 }
 
-export function is_steered_metadata(meta: unknown): meta is SteeredMetadata & { queueId: string } {
-  if (!meta || typeof meta !== 'object') return false
+export function normalize_steered_metadata(meta: unknown): (SteeredMetadata & { queueId: string }) | null {
+  if (!meta || typeof meta !== 'object') return null
   const m = meta as SteeredMetadata
-  if (m.steered !== true) return false
-  if (typeof m.queueId !== 'string' || !m.queueId) return false
-  if (m.role != null && m.role !== 'user') return false
-  return true
+  if (m.steered !== true) return null
+  if (m.role != null && m.role !== 'user') return null
+  const queue_id =
+    typeof m.queueId === 'string' && m.queueId
+      ? m.queueId
+      : typeof m.queue_id === 'string' && m.queue_id
+        ? m.queue_id
+        : ''
+  if (!queue_id) return null
+  const at_step = typeof m.atStep === 'number' ? m.atStep : typeof m.at_step === 'number' ? m.at_step : undefined
+  return { steered: true, queueId: queue_id, atStep: at_step }
+}
+
+export function is_steered_metadata(meta: unknown): meta is SteeredMetadata & { queueId: string } {
+  return normalize_steered_metadata(meta) !== null
 }
 
 /**
@@ -536,13 +552,14 @@ export function applySteeredMetadata(
   state: QueueState,
   meta: unknown
 ): { state: QueueState; applied: boolean } {
-  if (!is_steered_metadata(meta)) return { state, applied: false }
-  const item = state.items.get(meta.queueId)
+  const norm = normalize_steered_metadata(meta)
+  if (!norm) return { state, applied: false }
+  const item = state.items.get(norm.queueId)
   if (!item) return { state, applied: false }
   if (item.status === 'injected' || item.status === 'sent' || item.status === 'recalled' || item.status === 'dropped') {
     return { state, applied: false }
   }
-  const at_step = typeof meta.atStep === 'number' ? meta.atStep : null
+  const at_step = typeof norm.atStep === 'number' ? norm.atStep : null
   const updated: QueueItem = {
     ...item,
     status: 'injected',
@@ -553,9 +570,13 @@ export function applySteeredMetadata(
   return { state: with_item(state, updated), applied: true }
 }
 
-/** 时间线「已插话·第N步」badge 文案（G3 在 ConversationPanel 用户气泡渲染） */
-export function steered_badge_text(meta: { atStep?: number | null } | null | undefined): string {
-  return typeof meta?.atStep === 'number' ? `已插话·第${meta.atStep}步` : '已插话'
+/** 时间线「已插话·第N步」badge 文案（G3 在 ConversationPanel 用户气泡渲染；兼容 snake_case 历史回放） */
+export function steered_badge_text(
+  meta: { atStep?: number | null; at_step?: number | null } | null | undefined
+): string {
+  const step =
+    typeof meta?.atStep === 'number' ? meta.atStep : typeof meta?.at_step === 'number' ? meta.at_step : null
+  return step != null ? `已插话·第${step}步` : '已插话'
 }
 
 /* ------------------------------ 纯函数：撤回恢复（mergeIntoComposer） ------------------------------ */

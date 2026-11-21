@@ -1082,16 +1082,19 @@ watch(
   { immediate: true }
 )
 
-/** 任务进入作废终态 → 挂起中的澄清卡灰禁保留（内容不清） */
+/** 任务进入终态 → 挂起中的澄清卡落定：done/error/failed 视为已确认；作废终态灰禁保留 */
 watch(
   () => session_store.tasks.map((t) => `${t.id}:${t.status}`).join('|'),
   () => {
     for (const t of session_store.tasks) {
-      if (!is_superseded_status(t.status)) continue
-      for (const entry of clarify_store.snapshot()) {
-        if (entry.taskId === t.id && entry.status === 'awaiting_input') {
-          clarify_store.supersedeClarify(entry.cardId)
-        }
+      const entries = clarify_store
+        .snapshot()
+        .filter((entry) => entry.taskId === t.id && entry.status === 'awaiting_input')
+      if (!entries.length) continue
+      if (['done', 'error', 'failed'].includes(String(t.status))) {
+        for (const entry of entries) clarify_store.resolveClarify(entry.cardId)
+      } else if (is_superseded_status(t.status)) {
+        for (const entry of entries) clarify_store.supersedeClarify(entry.cardId)
       }
     }
   },
@@ -1246,7 +1249,7 @@ watch(
     for (const m of list) {
       const meta = m.metadata as Record<string, unknown> | undefined
       if (m.role !== 'user' || meta?.steered !== true) continue
-      const key = `${m.id}:${String(meta.queueId ?? '')}`
+      const key = `${m.id}:${String(meta.queueId ?? meta.queue_id ?? '')}`
       if (seen_steered.has(key)) continue
       seen_steered.add(key)
       steer_bridge.on_conversation_message(meta)

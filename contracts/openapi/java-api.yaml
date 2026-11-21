@@ -6413,6 +6413,15 @@ components:
         latency_ms:
           type: integer
           description: 耗时（毫秒）
+        steered:
+          type: boolean
+          description: SE-7B：该 user 消息为运行中插话（APPLIED）；additive（D58）
+        queue_id:
+          type: string
+          description: SE-7B：outbox 队列项稳定 ID（与 WS metadata.queueId 同值）；additive
+        at_step:
+          type: integer
+          description: SE-7B：实际注入的 ReAct 步序号（与 WS metadata.atStep 同值）；additive
 
     ConversationMessage:
       type: object

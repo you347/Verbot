@@ -970,6 +970,16 @@ async def clarify_node(
     if not evaluation["needClarify"] and last_card is not None and not degraded:
         # 澄清完成：卡状态推进到 resolved（写回上下文，后续同 token 请求幂等）
         last_card = {**last_card, "status": STATUS_RESOLVED}
+        # 同步下发 resolved 卡：会话输入当「其他补充」的续跑路径也能让前端实时更新状态
+        # （同一 cardId 的重复 resolved 在 clarify store 中幂等）。
+        if facts:
+            await _emit(
+                state,
+                role="assistant",
+                content="澄清已确认，继续执行。",
+                metadata={"clarify": last_card},
+                deps=deps,
+            )
 
     tiers = await apply_three_layer_writeback(
         state,

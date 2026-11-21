@@ -48,6 +48,7 @@ plan 模式确认机制（P2/T21 起改为 LangGraph ``interrupt``）
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -1223,6 +1224,26 @@ def _register_agent_workspace(agent_id: int, workspace_id: Optional[int]) -> Non
     get_workspace_registry().register(agent_id=agent_id, workspace_id=workspace_id)
 
 
+def _load_clarify_criteria() -> list[dict[str, Any]]:
+    """从部署配置读取 clarify 判据（默认空 = 不启用澄清，节点直通）。
+
+    判据属于业务决策，不在代码里硬编码；运维/产品通过 ``CLARIFY_CRITERIA_JSON``
+    注入 JSON 数组后再启用。
+    """
+    raw = (settings.clarify_criteria_json or "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        logger.warning("CLARIFY_CRITERIA_JSON 不是合法 JSON，按不启用处理")
+        return []
+    if not isinstance(data, list):
+        logger.warning("CLARIFY_CRITERIA_JSON 必须是数组，按不启用处理")
+        return []
+    return [item for item in data if isinstance(item, dict)]
+
+
 async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
     """接收并启动一个任务（``POST /api/v1/tasks/execute``，文档 12.1）。
 
@@ -1326,8 +1347,8 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         "budget_warned": False,
         "budget_exceeded": False,
         "error": None,
-        # SE-6B：判据默认空 = 不启用澄清（节点直通）；业务判据由主控/用户后续裁决。
-        "clarify_criteria": [],
+        # SE-6B：判据默认空 = 不启用澄清（节点直通）；业务判据经 CLARIFY_CRITERIA_JSON 注入。
+        "clarify_criteria": _load_clarify_criteria(),
         "clarify_draft": {
             "target": ctx.input_text,
             "workspace_path": ctx.workspace_path or "",
@@ -1669,6 +1690,22 @@ async def resume_task_graph_for_clarify(task_id: int, decision: Any) -> None:
         logger.warning("clarify 续跑找不到运行上下文（任务可能已结束）：task_id=%s", task_id)
         return
     ctx.waiting_clarify = False
+    # 澄清挂起时 Java 侧是 waiting_input；续跑必须推回 executing，
+    # 否则前端仍走「回复」分支（/input），outbox/steer 无法接管运行中的发送。
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_status(
+            task_id=ctx.task_id,
+            status="executing",
+            run_id=ctx.run_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 状态回调失败不阻断续跑
+        logger.warning(
+            "clarify 续跑前置 executing 状态回调失败：task_id=%s err=%s",
+            ctx.task_id,
+            type(exc).__name__,
+        )
     await _resume_task_graph(ctx, decision=decision)
 
 
@@ -1853,6 +1890,26 @@ async def submit_user_input(
         logger.warning(
             "续写请求的 session_id 与挂起时会话不一致（以挂起时为准）：task_id=%s req=%s ctx=%s",
             task_id, session_id, ctx.session_id or "<legacy>",
+        )
+
+    # SE-6B §5.4 建议守卫：澄清挂起期间用户直接从会话输入框发消息 →
+    # 当作「其他补充」续跑澄清卡（而不是报 40001）。plan 确认挂起不在此列。
+    from app.core import clarify as clarify_core  # noqa: WPS433
+
+    clarify_ctx = await clarify_core.read_clarify_context(task_id)
+    if (
+        clarify_ctx
+        and str(clarify_ctx.get("status") or "") == clarify_core.STATUS_AWAITING_INPUT
+        and not ctx.waiting_confirmation
+    ):
+        card = clarify_ctx.get("card") or {}
+        logger.info("澄清挂起期间的会话输入按「其他补充」续跑：task_id=%s", task_id)
+        return await clarify_core.resume_clarify(
+            task_id=task_id,
+            resume_token=str(card.get("resumeToken") or ""),
+            session_id=ctx.session_id or session_id,
+            other_text=content,
+            deps=clarify_core.ClarifyDeps(schedule_resume=schedule_clarify_resume),
         )
 
     if not ctx.waiting_confirmation:
@@ -2587,6 +2644,46 @@ async def _generate_plan_steps(
     return [{"order": 1, "description": PLAN_FALLBACK_DESC, "tool": "none"}]
 
 
+async def _persist_steered_messages(state: Mapping[str, Any], items: Sequence[Any]) -> None:
+    """SE-7B：APPLIED 插话同步落 ``conversation_logs``（刷新后仍可回放 badge）。
+
+    幂等：``request_id`` 由 (task_id, client_message_id) 决定，Java 侧 claim 去重。
+    失败只告警：插话已进上下文，不回滚、不重复注入。
+    """
+    task_id = state.get("task_id")
+    if not task_id:
+        return
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        client = get_java_callback_client()
+        for item in items:
+            digest = hashlib.sha1(item.client_message_id.encode("utf-8")).hexdigest()[:16]
+            await client.report_conversation(
+                {
+                    # callback_dedup.request_id 为 CHAR(36)：确定性且不超长（同一条插话重放只落一次）
+                    "request_id": f"steer:{int(task_id)}:{digest}"[:36],
+                    "user_id": int(state.get("user_id") or 0),
+                    "agent_id": int(state.get("agent_id") or 0),
+                    "task_id": int(task_id),
+                    "session_id": str(state.get("session_id") or ""),
+                    "role": "user",
+                    "content": item.text,
+                    "metadata": {
+                        "steered": True,
+                        "queue_id": item.queue_id,
+                        "at_step": int(item.at_step or 0),
+                    },
+                }
+            )
+    except Exception as exc:  # noqa: BLE001 - 落库失败不改「已注入」事实
+        logger.warning(
+            "steer APPLIED 落库失败（插话已注入，刷新后可能缺失该消息）：task_id=%s err=%s",
+            task_id,
+            type(exc).__name__,
+        )
+
+
 async def _call_llm_for_reply(
     agent_config: AgentConfig,
     conversation_history: list[dict[str, str]],
@@ -2692,12 +2789,15 @@ async def _call_llm_for_reply(
             injected = await steer.inject_at_boundary(state, step_order=max(1, step_order))
             for item in injected:
                 messages.append(HumanMessage(content=steer.context_message(item)))
-            if injected and steer.consume_replan_hint(int(task_id)):
-                messages.append(
-                    SystemMessage(
-                        content="[用户插话] 执行中补充了新的要求；后续步骤可据此调整计划。"
+            if injected:
+                # SE-7B：APPLIED 同步落库（幂等 request_id），刷新后可回放 steered badge。
+                await _persist_steered_messages(state, injected)
+                if steer.consume_replan_hint(int(task_id)):
+                    messages.append(
+                        SystemMessage(
+                            content="[用户插话] 执行中补充了新的要求；后续步骤可据此调整计划。"
+                        )
                     )
-                )
         # P6/C1：单条已折叠仍可能因轮次累积打满窗口，发送前先做总量水位保护。
         _evict_stale_tool_messages(messages)
         turn_started = time.perf_counter()

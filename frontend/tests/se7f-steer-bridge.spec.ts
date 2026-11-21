@@ -188,6 +188,24 @@ describe('pending → APPLIED 时序（临界区）', () => {
     expect(again.state).toBe(applied.state)
   })
 
+  it('历史回放 snake_case（queue_id/at_step）同样转 injected 且 badge 正确', () => {
+    const state = seed(1)
+    const steering = compareAndSet(state, 'q-1', 1, 'steering')
+    const applied = applySteeredMetadata(steering.state, {
+      steered: true,
+      queue_id: 'q-1',
+      at_step: 4,
+      role: 'user'
+    })
+    expect(applied.applied).toBe(true)
+    const done = applied.state.items.get('q-1')
+    expect(done?.status).toBe('injected')
+    expect(done?.injectedAt).toBe(4)
+    expect(steered_badge_text({ at_step: 4 })).toBe('已插话·第4步')
+    // 缺 queue_id/queueId 的 steered 消息被忽略（不误标）
+    expect(applySteeredMetadata(steering.state, { steered: true, at_step: 1 }).applied).toBe(false)
+  })
+
   it('accepted+pending=false+atStep → 立即 injected（不入 pending）', () => {
     const state = seed(1)
     const steering = compareAndSet(state, 'q-1', 1, 'steering')

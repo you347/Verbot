@@ -321,9 +321,11 @@ function clarify_of(task_id: number | null): Record<string, unknown> | null {
   return task_id != null ? (clarify_by_task.value.get(task_id) ?? null) : null
 }
 
-/** SE-7B：插话步骤徽标文案（模板不做 TS 断言，收敛到这里） */
+/** SE-7B：插话步骤徽标文案（模板不做 TS 断言，收敛到这里；兼容 snake_case 历史回放） */
 function steered_text(meta: WorkbenchMessageMetadata | undefined): string {
-  return steered_badge_text(meta ? { atStep: typeof meta.atStep === 'number' ? meta.atStep : null } : null)
+  return steered_badge_text(
+    meta as { atStep?: number | null; at_step?: number | null } | undefined
+  )
 }
 
 /** 消息角色 → 展示形态（system 弱化，tool 走工具卡） */

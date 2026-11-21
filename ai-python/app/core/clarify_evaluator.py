@@ -612,6 +612,22 @@ def _slot_keywords(slot_spec: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _spec_options(slot_spec: Mapping[str, Any]) -> list[str]:
+    """判据的合法选项值（兼容 ``["表格"]`` 与 ``[{"value": "表格"}]`` 两种写法）。"""
+    out: list[str] = []
+    for item in slot_spec.get("options") or ():
+        if isinstance(item, Mapping):
+            raw = item.get("value")
+            if raw is None:
+                raw = item.get("label")
+        else:
+            raw = item
+        text = str(raw).strip() if raw is not None else ""
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
 def _extract_value(clause: str, keyword: str) -> Optional[str]:
     """从分句里抽取值：优先取冒号/等号右侧，否则去掉关键词与连接词后的剩余部分。
 
@@ -657,6 +673,19 @@ def normalizeOther(
     result["clauses"] = len(clauses)
     for clause in clauses:
         mapped = False
+        # ① 枚举合法选项优先：分句里直接出现某个 option（如「用表格」/只说「表格」）→ 精确补槽。
+        for spec in spec_list:
+            slot = str(spec.get("slot") or "").strip()
+            if not slot:
+                continue
+            hit = next((opt for opt in _spec_options(spec) if opt.lower() in clause.lower()), None)
+            if hit:
+                result["slot_patch"][slot] = hit
+                mapped = True
+                break
+        if mapped:
+            continue
+        # ② 关键词命中 → 抽值。
         for spec in spec_list:
             slot = str(spec.get("slot") or "").strip()
             if not slot:
