@@ -18,15 +18,19 @@
  * 说明：宽屏两栏（中栏会话流 + 右栏任务追踪）。左侧栏由 AppLayout 统一提供（全路由唯一），
  * 本页不再自渲染侧栏；窄屏（<1080）右栏变抽屉，<768 左侧栏由 AppLayout 转成抽屉。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
+import TaskDrawer from '@/components/workbench/TaskDrawer.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import OutputPreview from '@/components/OutputPreview.vue'
 import { request_plan_edit } from '@/components/workbench/planEditor'
+import { useTurnNav } from '@/composables/useTurnNav'
+import { buildTurnIndex, useSessionCardsStore } from '@/stores/sessionCards'
+import '@/styles/session.css'
 import type {
   WorkbenchMessage,
   WorkbenchMessageMetadata,
@@ -36,7 +40,7 @@ import type {
 } from '@/components/workbench/types'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
-import { useSessionStore } from '@/stores/session'
+import { compareMessageTime, useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { listOutputs, type OutputItem } from '@/api/resource'
@@ -156,12 +160,16 @@ const header = computed<WorkbenchTaskHeader | null>(() => {
 })
 
 /**
- * 中栏会话消息：跨 task 合并（GET /sessions/{id}/messages 升序 + WS 增量）。
+ * 中栏会话消息：跨 task 合并（GET /sessions/{id}/messages 升序 + WS 增量 + 每轮 input_text 兜底）。
  * P4.5 起不再按 task_id 过滤 —— 一个会话包含多轮任务，消息流连续展示，
  * 轮次由 ConversationPanel 的任务卡片切分（:tasks 传会话内任务列表）。
+ *
+ * 数据源是 session_store.merged_messages：真实对话行 + 「取消/报错未落对话行」轮次的
+ * input_text 合成 user 气泡（扇出 getTask 归并，见 stores/session）。这里再为当前任务补一条
+ * 即时回显（扇出完成前 merged 尚未含本轮），guarded 去重 + 同口径 created_at，避免重复/跳位。
  */
 const messages = computed<WorkbenchMessage[]>(() => {
-  const list: WorkbenchMessage[] = session_store.messages.map((m) => ({
+  const list: WorkbenchMessage[] = session_store.merged_messages.map((m) => ({
     id: m.id,
     task_id: m.task_id ?? null,
     session_id: m.session_id ?? null,
@@ -170,19 +178,19 @@ const messages = computed<WorkbenchMessage[]>(() => {
     created_at: m.created_at,
     metadata: m.metadata as WorkbenchMessageMetadata | undefined
   }))
-  // 旧任务兜底：原始指令作为首条用户消息（真实：TaskDetail.input_text）
-  // 若该指令已出现在会话消息里（同 task 的 user 消息），则不重复插入。
   const task = task_store.current_task
   if (task && task.input_text && !list.some((m) => m.task_id === task.id && m.role === 'user')) {
-    list.unshift({
-      id: -1,
+    const st = session_store.tasks.find((t) => t.id === task.id)
+    list.push({
+      id: -task.id,
       task_id: task.id,
       session_id: task.session_id ?? null,
       role: 'user',
       content: task.input_text,
-      created_at: task.started_at ?? new Date().toISOString(),
-      metadata: undefined
+      created_at: task.started_at ?? st?.created_at ?? new Date().toISOString(),
+      metadata: { synthetic_instruction: true }
     })
+    list.sort(compareMessageTime)
   }
   return list
 })
@@ -232,15 +240,6 @@ interface StageBoardItem {
   priority: number
 }
 
-const STAGE_GROUP_ORDER: TaskStageGroup[] = ['person', 'working', 'ended', 'idle', 'unknown']
-const STAGE_GROUP_LABEL: Record<TaskStageGroup, string> = {
-  person: '待你处理',
-  working: '进行中',
-  ended: '已结束',
-  idle: '空闲',
-  unknown: '未知阶段'
-}
-
 /**
  * 会话内任务的阶段：优先取任务详情（同一任务的最新派生值），
  * 其次列表接口返回的 stage，最后会话任务列表自带的 stage。
@@ -264,20 +263,6 @@ const stage_items = computed<StageBoardItem[]>(() => {
       priority: stagePriority(stage)
     }
   })
-})
-
-/**
- * 按阶段分组：待你处理 → 进行中 → 已结束 → 空闲。
- * 列表里一条 stage 都没有（旧后端/接口未返回）时返回空数组，页面保持原显示、不伪造分组。
- */
-const stage_board = computed(() => {
-  const items = stage_items.value
-  if (!items.some((item) => item.stage != null)) return []
-  return STAGE_GROUP_ORDER.map((key) => ({
-    key,
-    label: STAGE_GROUP_LABEL[key],
-    items: items.filter((item) => item.group === key)
-  })).filter((group) => group.items.length > 0)
 })
 
 /** 会话展示阶段 = 会话内任务中优先级最高的 stage（无 stage 时为 null） */
@@ -674,12 +659,8 @@ onMounted(() => {
     void open_session_route(route_session)
     return
   }
-  // 兼容旧链接：独立窗口打开 /dashboard?task=123
-  const query_task = Number(route.query.task)
-  if (Number.isFinite(query_task) && query_task > 0) {
-    void select_task(query_task)
-    return
-  }
+  // legacy /dashboard?task=123 由 query.task 的 immediate watch 统一处理（select_task + 归一 URL），
+  // 这里不再重复选中，避免与 watch 双调用。
   /*
    * /tasks?new=1（侧栏「新建任务」）与 /tasks/new 都重定向到这里。
    * 消费后把查询串抹掉，避免刷新时又进入新会话态。
@@ -764,6 +745,21 @@ async function select_task(task_id: number): Promise<void> {
   } else {
     start_task_poll()
   }
+
+  /*
+   * 归一 URL：legacy /tasks/:id 重定向落到裸 /dashboard?task=，选中后把地址栏改成会话级
+   * /chat/:session_id?task=（刷新即可恢复整段会话）。只在真实 session_id 存在且当前停在
+   * 裸 dashboard 时 replace；旧任务（无会话聚合）保持 /dashboard?task=，不伪造会话路由。
+   * replace 后 params watch 因 sid===current_session_id 而跳过重开（见下方守卫）。
+   */
+  const real_sid = task.session_id
+  if (real_sid && route.name === 'dashboard') {
+    void router.replace({
+      name: 'chat_session',
+      params: { session_id: real_sid },
+      query: { ...route.query }
+    })
+  }
 }
 
 /**
@@ -846,9 +842,12 @@ watch(
   () => route.params.session_id,
   (sid, prev) => {
     if (typeof sid === 'string' && sid) {
-      void open_session_route(sid)
+      // select_task 归一 URL 后 sid 已等于当前会话：跳过重开，避免双拉与抽屉/选中态被重置
+      if (sid !== session_store.current_session_id) void open_session_route(sid)
       return
     }
+    // 带 ?task= 退回裸 dashboard 是 legacy 归一前的中间态，不清空会话（watch 会接手 select_task）
+    if (route.query.task != null) return
     if (typeof prev === 'string' && prev) start_new_task()
   }
 )
@@ -963,6 +962,105 @@ function handle_edit_plan(): void {
 function go_usage(): void {
   void router.push('/usage')
 }
+
+/* ---------------- SE-5 基座：双仓 + 轮次导航 + 任务抽屉（最小接线） ---------------- */
+
+useSessionCardsStore()
+
+/** 顶栏标题 = 会话名（所有对话集中在一个会话页）；无会话名时由 SessionTopBar 退回任务标题 */
+const session_title = computed(() => session_store.current_session?.title ?? null)
+/** 本会话轮次数 = 会话内任务卡数（与流中 [data-se-task-card] 数一致） */
+const round_count = computed(() => session_tasks.value.length)
+
+/**
+ * 「本会话任务」大纲：默认收起；展开后是**轮次顺序的扁平列表**（不按阶段重排，
+ * 保证「第 N 轮」与流中任务卡一一对应）。点击只滚动锚点 + 闪光，不切视图/不改路由/不重渲。
+ */
+const outline_open = ref(false)
+const outline_items = computed(() => {
+  const stage_by_id = new Map(stage_items.value.map((s) => [s.id, s]))
+  return session_tasks.value.map((t, index) => {
+    const s = stage_by_id.get(t.id)
+    return {
+      id: t.id,
+      round: index + 1,
+      title: t.title || `任务 #${t.id}`,
+      stage: s?.stage ?? null,
+      group: s?.group ?? 'unknown'
+    }
+  })
+})
+
+/** 大纲点击：滚动到该轮任务卡并闪光 1.2s（jump_to_task 只加减高亮 class，不增删 DOM 子节点） */
+function outline_jump(item: { id: number; round: number }): void {
+  jump_to_task(item.id, item.round)
+}
+
+/** ConversationPanel 暴露的滚动容器（.stream）；nav 不在消息组件内另建一套 */
+const panel_ref = ref<{ scroll_el?: () => HTMLElement | null } | null>(null)
+
+const user_messages = computed(() => messages.value.filter((m) => m.role === 'user'))
+
+/** 轮次锚点：口径与 buildTurnIndex 一致；id<=0 的临时消息只做 round 兜底锚点 */
+const nav_turns = computed(() =>
+  buildTurnIndex(user_messages.value).map((turn, index) => ({
+    round: turn.round,
+    message_id: (user_messages.value[index]?.id ?? 0) > 0 ? user_messages.value[index].id : null,
+    title: turn.title
+  }))
+)
+
+const { new_count, at_bottom, jump_to_bottom, jump_to_task, bind: bind_turn_nav } = useTurnNav({
+  get_scroll_el: () => panel_ref.value?.scroll_el?.() ?? null,
+  turns: () => nav_turns.value,
+  message_count: () => messages.value.length,
+  tail_key: () => {
+    const m = messages.value.at(-1)
+    return m ? `${m.id}:${m.created_at}:${m.content.length}` : null
+  },
+  context_key: () => chat_session_id.value
+})
+
+onMounted(() => {
+  void nextTick(() => bind_turn_nav())
+})
+watch(
+  () => [chat_session_id.value, messages.value.length] as const,
+  () => {
+    void nextTick(() => bind_turn_nav())
+  }
+)
+
+/** 任务抽屉：query ?task= 是唯一开关（刷新/前进后退可恢复；不改路径级路由） */
+const drawer_task_id = ref<number | null>(null)
+
+function open_task_drawer(task_id: number): void {
+  drawer_task_id.value = task_id
+  void router.replace({ query: { ...route.query, task: String(task_id) } })
+}
+
+function close_task_drawer(): void {
+  drawer_task_id.value = null
+  const query = { ...route.query }
+  delete query.task
+  void router.replace({ query })
+}
+
+/**
+ * query ?task= 是唯一抽屉开关，同时兼容 legacy /tasks/:id 重定向落到 /dashboard?task=：
+ * - 任何路由：先把抽屉 ID 同步到 query（刷新/前进后退可恢复，不改路径级路由）；
+ * - 仅当停在裸 /dashboard（无会话参数）且带 task 时，选中该任务并由 select_task 归一到 /chat/:sid?task=。
+ */
+function sync_drawer_from_query(): void {
+  const raw = route.query.task
+  const id = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : null
+  drawer_task_id.value = id
+  if (id != null && route.name === 'dashboard' && route.params.session_id == null) {
+    void select_task(id)
+  }
+}
+
+watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
 </script>
 
 <template>
@@ -971,15 +1069,11 @@ function go_usage(): void {
     <div class="wb__center">
       <SessionTopBar
         :header="header"
-        :stop_phase="stop_phase"
-        :stop_error="stop_error"
-        :can_stop="can_stop"
-        :can_retry="can_retry"
+        :session_title="session_title"
+        :round_count="round_count"
         :live_step_order="live.order"
         :total_steps="live.total ?? steps.length"
         :tracker_visible="narrow ? tracker_drawer : tracker_visible"
-        @stop="handle_stop"
-        @retry="handle_retry"
         @toggle_tracker="toggle_tracker"
         @toggle_sidebar="ui.toggleSide()"
       />
@@ -1075,41 +1169,48 @@ function go_usage(): void {
         </section>
 
         <!--
-          阶段分组（V6-W）：只读后端 stage，按「待你处理 → 进行中 → 已结束 → 空闲」排列。
-          接口未返回 stage（旧后端）时 stage_board 为空，整块不渲染，保持原列表显示。
+          本会话任务大纲（替代旧「按阶段」整页切换器）：默认收起；展开是**轮次顺序扁平列表**。
+          点击只滚动到对应任务卡 + 闪光 1.2s（jump_to_task），不切视图/不改路由/不重渲/不增删流中 DOM。
+          大纲按钮不带 data-round / data-se-task-card，避免污染流中轮次/卡片计数。
         -->
-        <section v-if="stage_board.length" class="stage-board">
-          <div class="stage-board__head">
-            <span class="stage-board__title">本会话任务 · 按阶段</span>
+        <section v-if="outline_items.length" class="outline" data-se-outline>
+          <button
+            type="button"
+            class="outline__toggle"
+            :aria-expanded="outline_open"
+            @click="outline_open = !outline_open"
+          >
+            <span class="outline__caret" :class="{ 'is-open': outline_open }" aria-hidden="true">▸</span>
+            <span class="outline__title">本会话任务</span>
+            <span class="outline__count">共 {{ round_count }} 轮</span>
             <span
               v-if="session_stage"
               class="stage-badge"
               :class="`stage-badge--${stageGroup(session_stage)}`"
               title="取会话内任务中优先级最高的阶段"
-            >
-              {{ stageLabel(session_stage) }}
-            </span>
-          </div>
-          <div v-for="group in stage_board" :key="group.key" class="stage-group">
-            <div class="stage-group__head">
-              <span class="stage-group__label">{{ group.label }}</span>
-              <span class="stage-group__count">{{ group.items.length }}</span>
-            </div>
-            <RouterLink
-              v-for="item in group.items"
-              :key="item.id"
-              class="stage-item"
-              :to="{ name: 'task_detail', params: { task_id: item.id } }"
-            >
-              <span class="stage-item__title">{{ item.title }}</span>
-              <span class="stage-badge" :class="`stage-badge--${item.group}`">
-                {{ stageLabel(item.stage) }}
-              </span>
-            </RouterLink>
-          </div>
+            >{{ stageLabel(session_stage) }}</span>
+          </button>
+          <ol v-show="outline_open" class="outline__list">
+            <li v-for="item in outline_items" :key="item.id">
+              <button
+                type="button"
+                class="outline__item"
+                :class="{ 'is-current': item.id === selected_task_id }"
+                :title="`滚动到第 ${item.round} 轮`"
+                @click="outline_jump(item)"
+              >
+                <span class="outline__round">{{ item.round }}</span>
+                <span class="outline__item-title">{{ item.title }}</span>
+                <span v-if="item.stage" class="stage-badge" :class="`stage-badge--${item.group}`">
+                  {{ stageLabel(item.stage) }}
+                </span>
+              </button>
+            </li>
+          </ol>
         </section>
 
         <ConversationPanel
+          ref="panel_ref"
           :header="header"
           :session_id="chat_session_id"
           :messages="messages"
@@ -1119,6 +1220,13 @@ function go_usage(): void {
           :live_progress="live.progress"
           :loading="!header"
           :error="error_message"
+          :can_stop="can_stop"
+          :can_retry="can_retry"
+          :stop_phase="stop_phase"
+          :stop_error="stop_error"
+          @open-task="open_task_drawer"
+          @stop="handle_stop"
+          @retry="handle_retry"
         />
 
         <div class="wb__notices">
@@ -1153,6 +1261,16 @@ function go_usage(): void {
         </div>
 
         <div v-else class="wb__composer">
+          <!-- SE-5：±80px 吸底之外的新消息计数（点击回底）；既有 ConversationPanel「跳至最新」保持不变 -->
+          <button
+            v-if="new_count > 0 && !at_bottom"
+            type="button"
+            class="se-new-badge"
+            data-se-new-badge
+            @click="jump_to_bottom"
+          >↓ {{ new_count }} 条新消息</button>
+          <!-- 扩展点：SE-7F queue-bar 挂载位（主控 G3 只加组件，不改本行位置） -->
+          <div class="se-queue-slot" data-se-slot="queue-bar" aria-hidden="true" />
           <ComposerBar
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
@@ -1228,6 +1346,9 @@ function go_usage(): void {
       @close="close_preview"
       @download="handle_download"
     />
+
+    <!-- SE-5：右侧非模态任务抽屉（query ?task= 驱动；overlay 不挤主布局宽度） -->
+    <TaskDrawer :task_id="drawer_task_id" @close="close_task_drawer" />
   </div>
 </template>
 
@@ -1415,8 +1536,8 @@ function go_usage(): void {
   }
 }
 
-/* ======================= 阶段分组（V6-W） ======================= */
-.stage-board {
+/* ======================= 本会话任务大纲（轮次导航，默认收起） ======================= */
+.outline {
   flex: none;
   box-sizing: border-box;
   width: 100%;
@@ -1424,57 +1545,110 @@ function go_usage(): void {
   margin: 0 auto 8px;
   padding: 0 16px;
 }
-.stage-board__head {
+.outline__toggle {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--text-2, #b4b4b4);
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
-.stage-board__title {
+.outline__toggle:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.outline__caret {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  transition: transform 160ms ease;
+}
+.outline__caret.is-open {
+  transform: rotate(90deg);
+}
+.outline__title {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+.outline__count {
   flex: 1;
   min-width: 0;
   font-size: 12px;
-  font-weight: 500;
-  color: var(--text-3, #9b9b9b);
-}
-.stage-group + .stage-group {
-  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-}
-.stage-group__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 0 2px;
-}
-.stage-group__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-2, #b4b4b4);
-}
-.stage-group__count {
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--surface-2, #2b2b2b);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
   color: var(--text-3, #9b9b9b);
   font-variant-numeric: tabular-nums;
 }
-.stage-item {
+.outline__list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+  /* 滚动条走会话页自己的视觉语言（暗/亮跟随），不用浏览器默认 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong, rgba(255, 255, 255, 0.18)) transparent;
+}
+.outline__list::-webkit-scrollbar {
+  width: 8px;
+}
+.outline__list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.outline__list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--border-strong, rgba(255, 255, 255, 0.18));
+}
+.outline__list::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3, #9b9b9b);
+}
+.outline__item {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-width: 0;
-  padding: 3px 4px;
+  padding: 5px 8px;
+  border: 0;
   border-radius: var(--radius-sm, 6px);
-  text-decoration: none;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
 }
-.stage-item:hover {
+.outline__item:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
 }
-.stage-item__title {
+.outline__item.is-current {
+  background: var(--accent-tint, rgba(79, 124, 255, 0.12));
+}
+.outline__round {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, #303030);
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--text-2, #b4b4b4);
+  font-variant-numeric: tabular-nums;
+}
+.outline__item.is-current .outline__round {
+  background: var(--accent, #4f7cff);
+  color: #fff;
+}
+.outline__item-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1483,8 +1657,14 @@ function go_usage(): void {
   font-size: 12px;
   color: var(--text-2, #b4b4b4);
 }
-.stage-item:hover .stage-item__title {
+.outline__item:hover .outline__item-title,
+.outline__item.is-current .outline__item-title {
   color: var(--text, #ececec);
+}
+@media (prefers-reduced-motion: reduce) {
+  .outline__caret {
+    transition: none;
+  }
 }
 .stage-badge {
   flex: none;

@@ -20,7 +20,7 @@ import type {
   SessionStatus
 } from '@/api/session'
 import * as taskApi from '@/api/task'
-import type { ConversationMessage, TaskListItem } from '@/api/task'
+import type { ConversationMessage, TaskDetail, TaskListItem } from '@/api/task'
 import type { ConversationMessageEventData } from '@/ws/client'
 import { EMOTION_LABELS, classify_emotion_local, usePetStore } from '@/stores/pet'
 import { useTtsStore } from '@/stores/tts'
@@ -62,6 +62,66 @@ function dedupe(list: ConversationMessage[]): ConversationMessage[] {
   return out
 }
 
+/**
+ * 一轮任务的「用户原始指令」兜底（真实来源 TaskDetail.input_text）。
+ *
+ * 后端只在执行期写 conversation_message；被取消/报错在落库前的任务没有对话行，
+ * 但它的 input_text 仍是用户真实说过的话。会话级快照缺该端点时按 task 扇出取回，
+ * 用本结构承载，再由 {@link mergeRoundInstructions} 归并进消息流（不伪造助手回复）。
+ */
+export interface RoundInstruction {
+  task_id: number
+  content: string
+  created_at: string
+  session_id: string | null
+}
+
+/**
+ * 消息时间升序比较器：created_at 升序 → 同刻按 task_id（轮次）→ 再按 id。
+ * 合成指令 id 为负（-task_id），同轮里排在真实助手回复（id>0）之前。
+ */
+export function compareMessageTime(a: ConversationMessage, b: ConversationMessage): number {
+  if (a.created_at < b.created_at) return -1
+  if (a.created_at > b.created_at) return 1
+  const ta = a.task_id ?? 0
+  const tb = b.task_id ?? 0
+  if (ta !== tb) return ta - tb
+  return a.id - b.id
+}
+
+/**
+ * 纯函数（零 IO）：把「缺用户消息的轮次」用 input_text 合成一条 user 气泡，与真实消息归并升序。
+ *
+ * - 真实消息里已有该 task 的 user 行 → 不合成（避免与后端落库指令重复）；
+ * - 合成消息 id = -task_id（负数，不参与 id>0 去重；buildTurnIndex 给 tmp: 锚点）；
+ * - 不改动入参；无可用指令时返回真实消息的升序副本。
+ */
+export function mergeRoundInstructions(
+  messages: readonly ConversationMessage[],
+  instructions: readonly RoundInstruction[]
+): ConversationMessage[] {
+  const have_user = new Set<number>()
+  for (const m of messages) {
+    if (m.role === 'user' && m.task_id != null) have_user.add(m.task_id)
+  }
+  const merged: ConversationMessage[] = [...messages]
+  for (const ins of instructions) {
+    if (!ins.content || have_user.has(ins.task_id)) continue
+    have_user.add(ins.task_id)
+    merged.push({
+      id: -ins.task_id,
+      task_id: ins.task_id,
+      session_id: ins.session_id,
+      role: 'user',
+      content: ins.content,
+      created_at: ins.created_at,
+      metadata: { synthetic_instruction: true }
+    })
+  }
+  merged.sort(compareMessageTime)
+  return merged
+}
+
 export const useSessionStore = defineStore('session', () => {
   /* ---------------------------------- state --------------------------------- */
   /** 侧栏会话列表（一 Session 一行） */
@@ -87,6 +147,13 @@ export const useSessionStore = defineStore('session', () => {
   const tasks = ref<TaskListItem[]>([])
   const tasks_loading = ref(false)
 
+  /**
+   * 每轮用户指令兜底（task_id → input_text）。会话消息为空（任务取消/报错未落对话行）时，
+   * 由 ensureRoundInstructions 扇出 getTask 填充；切会话清空，同会话刷新只增不清，
+   * 保证 merged_messages 在重载期间不闪空、增量 append 时既有轮次节点身份稳定。
+   */
+  const round_instructions = ref<Map<number, RoundInstruction>>(new Map())
+
   /* --------------------------------- getters -------------------------------- */
   const current_session = computed<SessionListItem | null>(
     () => sessions.value.find((s) => s.session_id === current_session_id.value) ?? null
@@ -106,6 +173,15 @@ export const useSessionStore = defineStore('session', () => {
     }
     return tasks.value.length ? tasks.value[tasks.value.length - 1] : null
   })
+
+  /**
+   * 渲染用消息流 = 真实对话行 + 缺用户消息轮次的 input_text 兜底（升序归并）。
+   * 中栏只读本计算属性；messages 仓仍是纯真实行（WS append-only），兜底单独存放，
+   * 真实 user 行到达时 mergeRoundInstructions 自动丢弃同轮合成气泡，不重复。
+   */
+  const merged_messages = computed<ConversationMessage[]>(() =>
+    mergeRoundInstructions(messages.value, Array.from(round_instructions.value.values()))
+  )
 
   /* --------------------------------- actions -------------------------------- */
 
@@ -169,17 +245,55 @@ export const useSessionStore = defineStore('session', () => {
   /**
    * 打开会话：清空上一次的消息与任务，再并发拉首屏。
    *
-   * 同一会话重复调用会重新拉取（用于刷新），不保留旧消息，避免状态点与消息错位。
+   * 同一会话重复调用会重新拉取（用于刷新），不保留旧消息，避免状态点与消息错位；
+   * 但 round_instructions 只增不清（同会话），保证重载期间 merged_messages 不闪空、
+   * 增量 append 时既有轮次节点身份稳定。首屏拉完再扇出补齐缺用户消息轮次的 input_text。
    */
   async function openSession(session_id: string): Promise<void> {
     if (current_session_id.value !== session_id) {
       messages.value = []
       tasks.value = []
+      round_instructions.value = new Map()
       has_more.value = false
       next_before_id.value = null
     }
     current_session_id.value = session_id
     await Promise.allSettled([fetchSessionMessages(session_id), fetchSessionTasks(session_id)])
+    await ensureRoundInstructions(session_id)
+  }
+
+  /**
+   * 会话级快照兜底（无 /sessions/{id}/snapshot 端点时按 task 扇出归并）。
+   *
+   * 只为「消息流里没有 user 行、且尚未取过指令」的任务拉详情取 input_text；
+   * 正常会话（后端已落对话行）零额外请求。取回写入 round_instructions（只增不清），
+   * 由 merged_messages 归并。请求期间切会话则丢弃过期响应。
+   */
+  async function ensureRoundInstructions(session_id: string): Promise<void> {
+    const have_user = new Set<number>()
+    for (const m of messages.value) {
+      if (m.role === 'user' && m.task_id != null) have_user.add(m.task_id)
+    }
+    const missing = tasks.value.filter(
+      (t) => !have_user.has(t.id) && !round_instructions.value.has(t.id)
+    )
+    if (!missing.length) return
+    const details = await Promise.all(
+      missing.map((t) => taskApi.getTask(t.id).catch(() => null))
+    )
+    if (current_session_id.value !== session_id) return
+    const next = new Map(round_instructions.value)
+    details.forEach((d: TaskDetail | null, i) => {
+      if (!d || !d.input_text) return
+      const t = missing[i]
+      next.set(d.id, {
+        task_id: d.id,
+        content: d.input_text,
+        created_at: d.started_at ?? t.created_at,
+        session_id: d.session_id ?? session_id
+      })
+    })
+    round_instructions.value = next
   }
 
   /** 拉取当前会话首屏消息（覆盖式） */
@@ -321,6 +435,7 @@ export const useSessionStore = defineStore('session', () => {
     current_session_id.value = null
     messages.value = []
     tasks.value = []
+    round_instructions.value = new Map()
     has_more.value = false
     next_before_id.value = null
     messages_loading.value = false
@@ -348,6 +463,7 @@ export const useSessionStore = defineStore('session', () => {
     current_session,
     task_map,
     latest_task,
+    merged_messages,
     // actions
     fetchSessions,
     refreshSessions,
@@ -357,6 +473,7 @@ export const useSessionStore = defineStore('session', () => {
     archiveSession,
     removeSession,
     openSession,
+    ensureRoundInstructions,
     fetchSessionMessages,
     loadOlderMessages,
     fetchSessionTasks,
