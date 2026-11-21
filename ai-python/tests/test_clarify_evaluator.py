@@ -357,3 +357,20 @@ def test_normalize_other_blank_and_all_unmapped() -> None:
 )
 def test_should_escalate_to_knowledge(fact: dict, criterion: dict | None, expected: bool) -> None:
     assert ev.shouldEscalateToKnowledge(fact, criterion) is expected
+
+def test_normalize_other_prefers_enum_option_value() -> None:
+    """枚举判据：分句里出现合法 option（含「用表格」这种口语）→ 精确补槽，不再算新意图。"""
+    slots = [{"slot": "output_format", "label": "输出格式", "options": ["表格", "列表"], "keywords": ["格式"]}]
+    result = ev.normalizeOther("输出格式用表格，并在汇总里包含每个文件的行数。", slots)
+    assert result["slot_patch"] == {"output_format": "表格"}
+    assert result["new_intents"] == ["并在汇总里包含每个文件的行数"]
+
+    bare = ev.normalizeOther("表格", slots)
+    assert bare["slot_patch"] == {"output_format": "表格"}
+    assert bare["new_intents"] == []
+
+
+def test_normalize_other_enum_options_accept_object_form() -> None:
+    slots = [{"slot": "output_format", "options": [{"value": "markdown", "label": "Markdown"}]}]
+    result = ev.normalizeOther("请用 markdown 输出", slots)
+    assert result["slot_patch"] == {"output_format": "markdown"}

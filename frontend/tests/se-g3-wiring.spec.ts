@@ -97,12 +97,13 @@ describe('G3 接线 · Python 内部接口', () => {
 })
 
 describe('G3 接线 · orchestrator', () => {
-  it('clarify 节点入图（plan/goal 都过评估；默认判据为空=直通）', () => {
+  it('clarify 节点入图（plan/goal 都过评估；判据经部署配置注入，默认空=直通）', () => {
     expect(ORCH).toContain('from app.core.clarify import clarify_node')
     expect(ORCH).toContain('graph.add_node("clarify", clarify_node)')
     expect(ORCH).toContain('graph.add_edge("plan", "clarify")')
     expect(ORCH).toContain('"execute": "clarify"')
-    expect(ORCH).toContain('"clarify_criteria": [],')
+    expect(ORCH).toContain('def _load_clarify_criteria(')
+    expect(ORCH).toContain('"clarify_criteria": _load_clarify_criteria(),')
   })
 
   it('clarify 续跑复用 mandate 守卫 + run 心跳（方案 A）', () => {
@@ -111,11 +112,17 @@ describe('G3 接线 · orchestrator', () => {
     expect(ORCH).toContain('def _is_clarify_interrupt(')
   })
 
-  it('steer 边界注入（非 mid-token）+ 临界区 + run 释放点 end_run', () => {
+  it('steer 边界注入（非 mid-token）+ 临界区 + run 释放点 end_run + APPLIED 落库', () => {
     expect(ORCH).toContain('steer.inject_at_boundary(state, step_order=max(1, step_order))')
     expect(ORCH).toContain('async with steer.critical_section(int(task_id)):')
     expect(ORCH).toContain('await steer.ensure_run(ctx.task_id, run_id=ctx.run_id, session_id=ctx.session_id)')
     expect(ORCH).toContain('await steer.end_run(ctx.task_id)')
     expect(ORCH).toContain('steer.consume_replan_hint(int(task_id))')
+    expect(ORCH).toContain('async def _persist_steered_messages(')
+    expect(ORCH).toContain('await _persist_steered_messages(state, injected)')
+    expect(ORCH).toContain('digest = hashlib.sha1(item.client_message_id.encode("utf-8")).hexdigest()[:16]')
+    expect(ORCH).toContain('f"steer:{int(task_id)}:{digest}"[:36]')
+    expect(ORCH).toContain('澄清挂起期间的会话输入按「其他补充」续跑')
+    expect(ORCH).toContain('resume_clarify(')
   })
 })

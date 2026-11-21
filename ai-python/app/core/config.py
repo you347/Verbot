@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     service_host: str = "127.0.0.1"
     service_port: int = 8000
     java_api_base_url: str = "http://127.0.0.1:8082"
+    #: SE-6B clarify 判据（JSON 数组字符串；空 = 不启用澄清，节点直通）。
+    #: 业务判据默认由用户/产品裁决后再注入部署环境，代码不硬编码判据。
+    clarify_criteria_json: str = ""
     # 环境变量别名：VERBOT_INTERNAL_KEY（Java 侧统一命名）优先，
     # INTERNAL_KEY（旧部署/.env）兼容；字段名本身保留以兼容按关键字构造。
     internal_key: SecretStr = Field(
