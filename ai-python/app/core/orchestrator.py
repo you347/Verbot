@@ -2407,6 +2407,35 @@ async def _emit_persistent_notify(
         except Exception:  # noqa: BLE001 - 完成标记失败不影响已发送事实
             logger.debug("notify effect 完成标记失败：key=%s", key, exc_info=True)
 
+    # 落库（P4 契约 10.5 / callback /notifications）：WS 之外必须持久化，
+    # 否则消息中心打开时 REST 空列表会把 WS 临时项覆盖成「暂无通知」。
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        # build_notification 返回的是 WS 信封（{type, data:{notification_type,...}}），
+        # 落库要取 data 里的扁平字段，不能按信封顶层取。
+        data = event.get("data") if isinstance(event.get("data"), dict) else event
+        event_type = str(data.get("notification_type") or "task_done")
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        await get_java_callback_client().report_notification(
+            {
+                # callback_dedup.request_id 为 CHAR(36)：同 10 分钟桶重放只落一行
+                "request_id": f"notify:{task_id}:{digest}"[:36],
+                "user_id": user_id,
+                "type": event_type,
+                "title": str(data.get("title") or "")[:200],
+                "content": str(data.get("content") or ""),
+                "agent_id": data.get("agent_id"),
+                "task_id": task_id,
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 - 落库失败不回滚已送达的 WS 通知
+        logger.warning(
+            "通知落库失败（WS 已送达，消息中心可能缺失该条）：task_id=%s err=%s",
+            task_id,
+            type(exc).__name__,
+        )
+
 
 async def handle_notify_effect(payload: dict[str, Any]) -> None:
     """Effect 队列 ``notify`` handler（仅当显式 ``replay_notify=True`` 时会被调用）。"""
