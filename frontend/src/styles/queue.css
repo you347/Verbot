@@ -1,0 +1,270 @@
+/*
+ * 本文件用途：SE-7F outbox 队列条（QueueBar）样式 —— 颜色全部走既有 CSS 变量（暗/亮自动跟随）。
+ * 布局铁律（V-13 零位移）：
+ *   - 队列条绝对定位于 composer 上方浮层，不参与文档流 → 队列增删/展开折叠时
+ *     chat scrollTop 与 composer 位置 delta=0；
+ *   - 空队列时组件不渲染（v-if），挂载位 .se-queue-slot 恒 0 高度。
+ * 层级：z-index 20（< menu-scrim 79 与 PET 浮窗；TaskDrawer 40 仍可盖住）。
+ */
+
+/*
+ * SE-5 预留挂载位：自身就是定位容器（position:relative），但恒 0 高度；
+ * 不触碰共享 composer 类，队列条绝对定位不推动 composer。
+ */
+.se-queue-slot {
+  position: relative;
+  height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+/* 队列条：composer 上方浮层，最高 30vh 可滚 */
+.se-queue-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+  padding: 8px;
+  background: var(--surface-elevated, #303030);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.35));
+  color: var(--text, #ececec);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.se-queue-bar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  color: var(--text-3, #9b9b9b);
+  font-size: 12px;
+}
+
+.se-queue-bar__title {
+  font-weight: 500;
+  color: var(--text-2, #b4b4b4);
+}
+
+.se-queue-bar__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.se-queue-bar__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 6px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid transparent;
+}
+
+.se-queue-bar__item:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+}
+
+.se-queue-bar__item.is-selected {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+}
+
+.se-queue-bar__item.is-steering {
+  opacity: 0.86;
+}
+
+.se-queue-bar__item.is-applied {
+  opacity: 0.72;
+}
+
+.se-queue-bar__drag {
+  flex: none;
+  width: 16px;
+  color: var(--text-3, #9b9b9b);
+  cursor: grab;
+  user-select: none;
+  text-align: center;
+}
+
+.se-queue-bar__drag:active {
+  cursor: grabbing;
+}
+
+.se-queue-bar__seq {
+  flex: none;
+  min-width: 18px;
+  color: var(--text-4, #7a7a7a);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.se-queue-bar__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text, #ececec);
+}
+
+.se-queue-bar__badge {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  color: var(--st-waiting, #e3a72f);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.se-queue-bar__badge.is-applied {
+  color: var(--st-running, #2fd08a);
+}
+
+.se-queue-bar__btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-2, #b4b4b4);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.se-queue-bar__btn:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  border-color: var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+
+.se-queue-bar__btn:focus-visible {
+  outline: 2px solid var(--accent, #ececec);
+  outline-offset: 1px;
+}
+
+.se-queue-bar__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.se-queue-bar__btn.is-danger:hover:not(:disabled) {
+  color: var(--st-error, #ff5a47);
+}
+
+.se-queue-bar__more {
+  align-self: center;
+  padding: 3px 10px;
+  border: 1px dashed var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--text-3, #9b9b9b);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.se-queue-bar__more:hover {
+  color: var(--text-2, #b4b4b4);
+  border-color: var(--border-accent, rgba(255, 255, 255, 0.22));
+}
+
+.se-queue-bar__notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  color: var(--st-error, #ff5a47);
+  font-size: 12px;
+}
+
+.se-queue-bar__notice-act {
+  padding: 2px 10px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.se-queue-bar__hint {
+  color: var(--text-3, #9b9b9b);
+  font-size: 12px;
+}
+
+.se-queue-bar__undo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  color: var(--text-2, #b4b4b4);
+  font-size: 12px;
+}
+
+.se-queue-bar__undo-act {
+  padding: 2px 10px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  color: var(--text, #ececec);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.se-queue-bar__undo-act:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+
+.se-queue-bar__undo-timer {
+  color: var(--text-4, #7a7a7a);
+  font-variant-numeric: tabular-nums;
+}
+
+/* steered user message 的「已插话·第N步」badge（G3 在 ConversationPanel 用户气泡下渲染） */
+.se-steered-badge {
+  align-self: flex-end;
+  margin-top: 2px;
+  padding: 1px 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  background: var(--st-running-tint, rgba(47, 208, 138, 0.15));
+  color: var(--st-running, #2fd08a);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .se-queue-bar__item,
+  .se-queue-bar__btn,
+  .se-queue-bar__more {
+    transition: none;
+  }
+}

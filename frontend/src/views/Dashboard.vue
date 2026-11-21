@@ -23,13 +23,23 @@ import { useRoute, useRouter } from 'vue-router'
 import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
 import TaskDrawer from '@/components/workbench/TaskDrawer.vue'
+import ClarifyCard from '@/components/workbench/ClarifyCard.vue'
+import QueueBar from '@/components/workbench/QueueBar.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import OutputPreview from '@/components/OutputPreview.vue'
 import { request_plan_edit } from '@/components/workbench/planEditor'
 import { useTurnNav } from '@/composables/useTurnNav'
-import { buildTurnIndex, useSessionCardsStore } from '@/stores/sessionCards'
+import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'
+import { useClarifyStore } from '@/stores/clarify'
+import {
+  mergeIntoComposer,
+  useMessageQueueStore,
+  type QueueItem,
+  type QueuePayload
+} from '@/stores/messageQueue'
+import { steer_bridge } from '@/utils/steerBridge'
 import '@/styles/session.css'
 import type {
   WorkbenchMessage,
@@ -331,8 +341,8 @@ const composer_hint = computed(() => {
   if (waiting_input.value) {
     return '当前任务正在等待输入：发送将直接回复它（同一个 session，不新增任务）。'
   }
-  if (composer_send_blocked.value) {
-    return '当前会话最新一轮仍在执行：发送暂不可用，请等待完成或先停止。'
+  if (run_active.value) {
+    return '当前轮次运行中：发送将加入队列；点队列项 ∧ 可在步骤边界插话。'
   }
   const task = task_store.current_task
   if (task) {
@@ -353,11 +363,16 @@ const session_latest = computed(() => session_store.latest_task ?? task_store.cu
 
 /** 与后端 RUNNING_STATUSES（planning/executing/retrying）保持一致；waiting_input 允许续写 */
 const SESSION_BLOCKING = ['planning', 'executing', 'retrying']
-const composer_send_blocked = computed(() => {
-  const latest = session_latest.value
-  if (!latest) return false
-  return SESSION_BLOCKING.includes(String(latest.status))
-})
+
+/**
+ * 与后端 RUNNING_STATUSES（planning/executing/retrying）保持一致；waiting_input 允许续写。
+ * 真源 = 当前选中任务的实时状态：会话列表项（session_latest）在 WS/选中切换后可能滞后，
+ * 不能作为唯一判据，否则运行中会误放开输入与队列插话。
+ */
+const session_run_status = computed(() =>
+  String(task_store.current_task?.status ?? session_latest.value?.status ?? '')
+)
+const run_active = computed(() => SESSION_BLOCKING.includes(session_run_status.value))
 
 /** 预算叫停时禁止发送（回复无处可去）；其余场景要求先选 Agent */
 const composer_disabled = computed(() =>
@@ -871,7 +886,12 @@ function new_session_id(): string {
  * - 40001（最新一条还在执行）只提示等待，不重试；正常情况下发送键已被 send_blocked 禁用。
  */
 async function handle_submit(text: string): Promise<void> {
-  if (composer_send_blocked.value || budget_stopped.value) return
+  if (budget_stopped.value) return
+  if (run_active.value) {
+    // SE-7F：运行中不再拦截输入，改为入队（run 结束按序 flush；可 ∧ 提升为步骤边界插话）
+    enqueue_outbox(text)
+    return
+  }
 
   /*
    * 真正等用户说话（plan 确认 / Agent 追问）→ POST /tasks/{id}/input。
@@ -936,8 +956,9 @@ async function handle_submit(text: string): Promise<void> {
     await select_task(data.task_id)
   } catch (error) {
     if (error instanceof ApiError && error.code === 40001) {
-      // 后端唯一会出现的「等待」分支；不重试
-      ElMessage.warning(error.message || '会话里最新一条任务还在执行，请等待完成或先停止')
+      // 竞态兜底：状态尚未刷新到运行中 → 入队，等本次 run 结束再发（不重试风暴）
+      ElMessage.warning(error.message || '会话里最新一条任务还在执行，已加入队列')
+      enqueue_outbox(text)
     } else {
       ElMessage.error(error instanceof Error ? error.message : '发送失败')
     }
@@ -1029,6 +1050,209 @@ watch(
   () => {
     void nextTick(() => bind_turn_nav())
   }
+)
+
+/* ---------------- G3 Wave3 接线：clarify 卡 / outbox 队列 / steer 插话 ---------------- */
+
+const clarify_store = useClarifyStore()
+const queue_store = useMessageQueueStore()
+const queue_bar_ref = ref<{
+  handle_keydown?: (event: KeyboardEvent, composer_empty: boolean) => boolean
+} | null>(null)
+
+const queue_task_id = computed(() => task_store.current_task?.id ?? session_latest.value?.id ?? null)
+const queue_run_active = computed(() => run_active.value)
+const queue_run_status = computed(() => session_run_status.value || null)
+
+/** 历史/实时消息里出现 metadata.clarify → 入 clarify slice（同 (task,resumeToken) 只 apply 一次） */
+const seen_clarify = new Set<string>()
+watch(
+  () => messages.value,
+  (list) => {
+    for (const m of list) {
+      const clarify = (m.metadata as Record<string, unknown> | undefined)?.clarify
+      if (m.task_id == null || clarify == null || typeof clarify !== 'object') continue
+      const token = String((clarify as Record<string, unknown>).resumeToken ?? '')
+      const key = `${m.task_id}:${token}`
+      if (token && seen_clarify.has(key)) continue
+      if (token) seen_clarify.add(key)
+      clarify_store.applyClarify(clarify, m.task_id)
+    }
+  },
+  { immediate: true }
+)
+
+/** 任务进入作废终态 → 挂起中的澄清卡灰禁保留（内容不清） */
+watch(
+  () => session_store.tasks.map((t) => `${t.id}:${t.status}`).join('|'),
+  () => {
+    for (const t of session_store.tasks) {
+      if (!is_superseded_status(t.status)) continue
+      for (const entry of clarify_store.snapshot()) {
+        if (entry.taskId === t.id && entry.status === 'awaiting_input') {
+          clarify_store.supersedeClarify(entry.cardId)
+        }
+      }
+    }
+  },
+  { immediate: true }
+)
+
+function build_outbox_payload(text: string): QueuePayload {
+  return {
+    text,
+    attachments: composer_attachments.value.map((a) => ({ ...a })),
+    // 现状 ComposerBar 把 @ 产出/技能并入 attachments（SE-2 §7.1）；mentions 保持空数组
+    mentions: [],
+    workspace: composer_workspace.value,
+    model: composer_agent_id.value != null ? `agent:${composer_agent_id.value}` : '',
+    mode: composer_mode.value,
+    permission: 'default'
+  }
+}
+
+function enqueue_outbox(text: string): void {
+  const result = queue_store.enqueue(build_outbox_payload(text))
+  if (!result.ok) {
+    ElMessage.warning(result.reason || '入队失败')
+    return
+  }
+  // 发送被接受后清内容；偏好（agent/工作区/模式）保留
+  composer_text.value = ''
+  composer_attachments.value = []
+  ElMessage.success(
+    result.duplicate
+      ? '该消息已在队列中'
+      : `已加入队列（第 ${result.item?.seq ?? 1} 条），运行中可用 ∧ 提升为插话`
+  )
+}
+
+function merge_mentions_into_attachments(p: QueuePayload): Attachment[] {
+  const merged: Attachment[] = [
+    ...p.attachments,
+    ...p.mentions.map((m) => ({ type: m.type, id: m.id, path: m.path ?? null, name: m.name ?? null }))
+  ]
+  const seen = new Set<string>()
+  return merged.filter((a) => {
+    const key = `${a.type}:${a.id ?? a.path}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+function decode_agent_id(model: string): number | null {
+  const m = /^agent:(\d+)$/.exec(model)
+  return m ? Number(m[1]) : null
+}
+
+/** 撤回：队列项全元数据合并回 composer（空=填充，非空=append 不覆盖） */
+function on_queue_restore(item: QueueItem): void {
+  const current = {
+    text: composer_text.value,
+    cursor: { start: composer_text.value.length, end: composer_text.value.length },
+    attachments: composer_attachments.value.map((a) => ({ ...a })),
+    mentions: [],
+    workspace: composer_workspace.value,
+    model: composer_agent_id.value != null ? `agent:${composer_agent_id.value}` : '',
+    mode: composer_mode.value,
+    permission: 'default' as const
+  }
+  const merged = mergeIntoComposer(current, [item])
+  composer_text.value = merged.text
+  composer_attachments.value = merged.meta.attachments
+  // 会话已锁定 Agent/工作区：以会话值为准（SE-2 §7.1）
+  if (chat_session_id.value == null) {
+    composer_workspace.value = merged.meta.workspace
+    composer_mode.value = merged.meta.mode
+    const m = /^agent:(\d+)$/.exec(merged.meta.model)
+    if (m) composer_agent_id.value = Number(m[1])
+  }
+  void nextTick(() => {
+    const el = document.querySelector<HTMLTextAreaElement>('.wb__composer textarea')
+    el?.focus()
+    el?.setSelectionRange(merged.meta.cursor.start, merged.meta.cursor.end)
+  })
+}
+
+/** run 结束/手动继续：一次只发一条，被受理后新 run 启动，其余保持 queued */
+async function flush_outbox(): Promise<void> {
+  if (!queue_store.can_flush) return
+  const item = queue_store.flush_plan()[0]
+  if (!item) return
+  const payload = item.payload
+  const attachments = merge_mentions_into_attachments(payload)
+  submitting.value = true
+  try {
+    const sid = chat_session_id.value ?? new_session_id()
+    const data = await sendSessionMessage(sid, {
+      content: payload.text,
+      input_type: 'text',
+      agent_id: decode_agent_id(payload.model) ?? composer_agent_id.value,
+      command_mode: payload.mode,
+      workspace_path: payload.workspace || composer_workspace.value,
+      attachments: attachments.length ? attachments : null
+    })
+    // CAS 用发送前 version：期间被 recall/drop 则失败，但不回滚已发送事实
+    queue_store.mark_sent(item.queueId, item.version)
+    await select_task(data.task_id)
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 40001) {
+      // run 仍活跃：保持 queued，等下一次 done 再 flush（不重试风暴）
+    } else {
+      ElMessage.error(error instanceof Error ? error.message : '队列发送失败')
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+
+/** composer 键盘：空 ↑ 撤回最后一条 / Esc 取消最新 steering / Ctrl+↑↓ 移动选中项 */
+function on_composer_keydown(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  const target = event.target as HTMLElement | null
+  if (!(target instanceof HTMLTextAreaElement)) return
+  queue_bar_ref.value?.handle_keydown?.(event, composer_text.value.trim().length === 0)
+}
+
+/** run 由运行态转终态：steering 一律降级 queued；正常 done 才自动续发下一条 */
+watch(
+  () => [
+    task_store.current_task?.id ?? session_latest.value?.id ?? null,
+    session_run_status.value
+  ] as const,
+  ([id, status], prev) => {
+    if (!prev) return
+    const [prev_id, prev_status] = prev
+    if (prev_id !== id) {
+      // 选中的运行任务被切走：先把旧 run 的插话降级（不自动重发）
+      if (SESSION_BLOCKING.includes(prev_status)) steer_bridge.on_run_end(prev_id)
+      return
+    }
+    if (status === prev_status) return
+    const was_running = SESSION_BLOCKING.includes(prev_status)
+    const now_running = SESSION_BLOCKING.includes(status)
+    if (!was_running || now_running) return
+    steer_bridge.on_run_end(id)
+    if (status === 'done' && queue_store.queued_count > 0) void flush_outbox()
+  }
+)
+
+/** 后端在步骤边界注入后 append 的 steered user 消息 → 队列项转 injected（全量扫描 + 去重） */
+const seen_steered = new Set<string>()
+watch(
+  () => messages.value,
+  (list) => {
+    for (const m of list) {
+      const meta = m.metadata as Record<string, unknown> | undefined
+      if (m.role !== 'user' || meta?.steered !== true) continue
+      const key = `${m.id}:${String(meta.queueId ?? '')}`
+      if (seen_steered.has(key)) continue
+      seen_steered.add(key)
+      steer_bridge.on_conversation_message(meta)
+    }
+  },
+  { immediate: true }
 )
 
 /** 任务抽屉：query ?task= 是唯一开关（刷新/前进后退可恢复；不改路径级路由） */
@@ -1227,7 +1451,12 @@ watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
           @open-task="open_task_drawer"
           @stop="handle_stop"
           @retry="handle_retry"
-        />
+        >
+          <!-- SE-6F：澄清卡挂 SE-5 任务卡内联插槽（不跳转/不新页、非阻塞） -->
+          <template #task-clarify="{ clarify, card, task }">
+            <ClarifyCard :clarify="clarify" :card="card" :task="task" />
+          </template>
+        </ConversationPanel>
 
         <div class="wb__notices">
           <!-- 执行失败：错误根因外露（不藏在流里） -->
@@ -1260,7 +1489,7 @@ watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
           </section>
         </div>
 
-        <div v-else class="wb__composer">
+        <div v-else class="wb__composer" @keydown.capture="on_composer_keydown">
           <!-- SE-5：±80px 吸底之外的新消息计数（点击回底）；既有 ConversationPanel「跳至最新」保持不变 -->
           <button
             v-if="new_count > 0 && !at_bottom"
@@ -1269,8 +1498,18 @@ watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
             data-se-new-badge
             @click="jump_to_bottom"
           >↓ {{ new_count }} 条新消息</button>
-          <!-- 扩展点：SE-7F queue-bar 挂载位（主控 G3 只加组件，不改本行位置） -->
-          <div class="se-queue-slot" data-se-slot="queue-bar" aria-hidden="true" />
+          <!-- SE-7F queue-bar：运行中消息排队；空队列高度 0，不位移 composer/chat -->
+          <div class="se-queue-slot" data-se-slot="queue-bar">
+            <QueueBar
+              ref="queue_bar_ref"
+              :task_id="queue_task_id"
+              :run_active="queue_run_active"
+              :run_id="queue_task_id"
+              :run_status="queue_run_status"
+              @restore-draft="on_queue_restore"
+              @resume-flush="flush_outbox"
+            />
+          </div>
           <ComposerBar
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
@@ -1286,7 +1525,6 @@ watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
             :submit_label="composer_submit_label"
             :can_stop="can_stop"
             :stop_phase="stop_phase === 'idle' || stop_phase === 'requested' ? stop_phase : 'idle'"
-            :send_blocked="composer_send_blocked"
             @submit="handle_submit"
             @stop="handle_stop"
           />

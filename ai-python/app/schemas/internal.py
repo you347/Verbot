@@ -239,6 +239,33 @@ class TaskInputRequest(BaseModel):
     )
 
 
+class TaskClarifyRequest(BaseModel):
+    """澄清卡续跑 —— python-internal.yaml#TaskClarifyRequest（SE-0 / D58）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    resume_token: str = Field(description="澄清卡 resumeToken（幂等键）")
+    session_id: str = Field(
+        max_length=64,
+        description="会话标识（D56，续跑复用同一 thread_id）",
+    )
+    slot_patch: Optional[dict[str, Any]] = Field(default=None, description="槽位补丁")
+    other_text: Optional[str] = Field(default=None, description="其他补充")
+    skip: bool = Field(default=False, description="跳过澄清")
+
+
+class TaskSteerRequest(BaseModel):
+    """运行中插话 —— python-internal.yaml#TaskSteerRequest（SE-0 / D58）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    client_message_id: str = Field(description="客户端消息 ID（幂等键）")
+    queue_id: str = Field(description="outbox 队列项稳定 ID")
+    version: int = Field(description="队列项版本（原样透传）")
+    session_id: str = Field(max_length=64, description="会话标识（D56）")
+    payload: dict[str, Any] = Field(description="全元数据快照（text 必填）")
+
+
 class AgentStartRequest(BaseModel):
     """启动 Agent 请求体 —— python-internal.yaml#AgentStartRequest（文档 12.3）。
 

@@ -1,0 +1,80 @@
+package com.verbot.task.controller;
+
+import com.verbot.common.api.ApiResponse;
+import com.verbot.common.exception.BusinessException;
+import com.verbot.task.dto.request.ClarifyResumeRequest;
+import com.verbot.task.dto.response.ClarifyResumeData;
+import com.verbot.task.service.TaskClarifyService;
+import com.verbot.task.service.TaskService;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.bind.annotation.PostMapping;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * SE-6B 动作 3：澄清续跑端点的控制器层单测（不启动 Spring 容器，避免 Sa-Token/Jackson 配置牵连）。
+ *
+ * <p>验证：路由契约 {@code POST /api/v1/tasks/{task_id}/clarify} 注册正确（additive，既有端点不动）、
+ * 控制器透传 service 并返回 {@code {ok, card_version, new_intents?}}。
+ * 真后端 E2E 属主控 G3，本用例不冒充。</p>
+ */
+class TaskClarifyControllerTest {
+
+    private static ClarifyResumeRequest request() {
+        ClarifyResumeRequest request = new ClarifyResumeRequest();
+        request.setResumeToken("clr-12-r1-abcdef");
+        request.setSlotPatch(Map.of("target_dir", "D:/work"));
+        request.setOtherText(null);
+        request.setSkip(Boolean.FALSE);
+        return request;
+    }
+
+    @Test
+    @DisplayName("端点注册：@PostMapping(\"/{task_id}/clarify\")")
+    void clarifyEndpointPath() throws NoSuchMethodException {
+        PostMapping mapping = TaskController.class
+                .getMethod("clarify", long.class, ClarifyResumeRequest.class)
+                .getAnnotation(PostMapping.class);
+
+        assertArrayEquals(new String[]{"/{task_id}/clarify"}, mapping.value());
+    }
+
+    @Test
+    @DisplayName("控制器：透传 service 并返回 200 + data")
+    void clarify_delegatesToService() {
+        TaskService taskService = mock(TaskService.class);
+        TaskClarifyService clarifyService = mock(TaskClarifyService.class);
+        when(clarifyService.submitClarify(eq(12L), any()))
+                .thenReturn(new ClarifyResumeData(Boolean.TRUE, 2, List.of("另外加一份周报")));
+
+        ApiResponse<ClarifyResumeData> response =
+                new TaskController(taskService, clarifyService).clarify(12L, request());
+
+        assertEquals(200, response.getCode());
+        assertEquals(Boolean.TRUE, response.getData().getOk());
+        assertEquals(Integer.valueOf(2), response.getData().getCardVersion());
+        assertEquals(List.of("另外加一份周报"), response.getData().getNewIntents());
+    }
+
+    @Test
+    @DisplayName("未装配澄清服务（单参构造）时明确报 50001，不静默成功")
+    void clarify_withoutService_fails() {
+        TaskController controller = new TaskController(mock(TaskService.class));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> controller.clarify(12L, request()));
+
+        assertEquals(50001, ex.getCode());
+    }
+}

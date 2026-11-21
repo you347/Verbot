@@ -18,12 +18,14 @@ import { format_time_hm } from '@/utils/format'
 import { useStreamFollow } from '@/composables/useStreamFollow'
 import TaskCard from './TaskCard.vue'
 import { buildTurnIndex } from '@/stores/sessionCards'
+import { steered_badge_text } from '@/stores/messageQueue'
 import ToolCallCard from './ToolCallCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import type { ThinkingStep } from './thinkingChain.types'
 import type {
   WorkbenchMessage,
+  WorkbenchMessageMetadata,
   WorkbenchStep,
   WorkbenchTaskCard,
   WorkbenchTaskHeader
@@ -303,12 +305,12 @@ function turn_title_at(idx: number): string {
   return round > 0 ? (turn_index.value[round - 1]?.title ?? '') : ''
 }
 
-/** SE-6F 扩展点触发条件：该轮消息带 metadata.clarify 时把 clarify 传给 TaskCard 插槽 */
+/** SE-6F 扩展点触发条件：该轮消息带 metadata.clarify 时把 clarify 传给 TaskCard 插槽（取最新一条） */
 const clarify_by_task = computed(() => {
   const map = new Map<number, Record<string, unknown>>()
   for (const m of props.messages) {
     const meta = m.metadata as Record<string, unknown> | undefined
-    if (m.task_id != null && meta?.clarify != null && !map.has(m.task_id)) {
+    if (m.task_id != null && meta?.clarify != null) {
       map.set(m.task_id, meta.clarify as Record<string, unknown>)
     }
   }
@@ -317,6 +319,11 @@ const clarify_by_task = computed(() => {
 
 function clarify_of(task_id: number | null): Record<string, unknown> | null {
   return task_id != null ? (clarify_by_task.value.get(task_id) ?? null) : null
+}
+
+/** SE-7B：插话步骤徽标文案（模板不做 TS 断言，收敛到这里） */
+function steered_text(meta: WorkbenchMessageMetadata | undefined): string {
+  return steered_badge_text(meta ? { atStep: typeof meta.atStep === 'number' ? meta.atStep : null } : null)
 }
 
 /** 消息角色 → 展示形态（system 弱化，tool 走工具卡） */
@@ -406,6 +413,12 @@ defineExpose({ scroll_el: () => stream_ref.value })
             :data-round="round_of(m.task_id)"
           >
             <div class="bubble">{{ m.content }}</div>
+            <!-- SE-7B/7F：插话在步骤边界生效后由后端 metadata 驱动（前端只渲染） -->
+            <span
+              v-if="m.metadata?.steered"
+              class="se-steered-badge"
+              data-se-steered-badge
+            >{{ steered_text(m.metadata) }}</span>
             <div class="acts">
               <span class="acts__time">{{ format_time_hm(m.created_at) }}</span>
               <button type="button" class="act" aria-label="复制这条消息" title="复制" @click="copy_message(m.content)">
