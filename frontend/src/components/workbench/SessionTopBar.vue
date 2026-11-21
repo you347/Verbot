@@ -1,14 +1,13 @@
 <script setup lang="ts">
 /**
- * 本文件用途：会话顶栏（52px）—— 八态状态条 + 停止 / 重试 + 追踪面板开关。
+ * 本文件用途：会话顶栏（52px）—— 会话标题 + 共 N 轮 + 八态状态条 + 追踪面板开关。
  * 依据契约：
  *   - contracts/openapi/java-api.yaml#TaskStatus（created/planning/executing/waiting_input/retrying/
  *     done/error/cancelled）
  *   - 02 任务书 §2.4（八态映射）/ §2.8（几何：h-52 / px-12 / 左标题 14px·500 / 右操作 32px）
  * 真实性约束：
  *   - 阶段标签与步序只来自真实 task.status / steps / WS task_progress；
- *   - 停止是**两个瞬间**：requested（请求已发出）→ stopped（收到 task.status=cancelled 回执）；
- *     本组件只渲染父级传入的 stop_phase，不自己造过渡；
+ *   - 停止/重试已下沉到当前轮任务卡（TaskCard），顶栏不再持有动作按钮，只显示会话标题与实时状态；
  *   - budget_exceeded=true 时直接读该字段，文案固定为「预算已用尽，无法在此续跑」。
  */
 import { computed } from 'vue'
@@ -16,16 +15,12 @@ import type { WorkbenchTaskHeader } from './types'
 
 const props = withDefaults(
   defineProps<{
-    /** 当前任务（null = 空态「新任务」） */
+    /** 当前任务（null = 空态「新任务」）；仅用于八态状态条与步序，不再决定标题 */
     header?: WorkbenchTaskHeader | null
-    /** 停止的两个瞬间（父级按真实回执切换） */
-    stop_phase?: 'idle' | 'requested' | 'stopped' | 'failed'
-    /** 停止请求失败原因（可见，不吞掉） */
-    stop_error?: string
-    /** 任务是否可停止（非终态） */
-    can_stop?: boolean
-    /** 任务是否可重试（error / cancelled / done） */
-    can_retry?: boolean
+    /** 会话标题（所有对话集中在一个会话页；顶栏显示会话名而非单任务名） */
+    session_title?: string | null
+    /** 本会话轮次数（任务卡数）；0 时不显示「共 N 轮」 */
+    round_count?: number
     /** 实时步序（WS task_progress.step_order） */
     live_step_order?: number | null
     /** 步骤总数（真实 steps 数量） */
@@ -39,10 +34,8 @@ const props = withDefaults(
   }>(),
   {
     header: null,
-    stop_phase: 'idle',
-    stop_error: '',
-    can_stop: false,
-    can_retry: false,
+    session_title: null,
+    round_count: 0,
     live_step_order: null,
     total_steps: 0,
     tracker_visible: true,
@@ -52,8 +45,6 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  stop: []
-  retry: []
   toggle_tracker: []
   toggle_sidebar: []
 }>()
@@ -105,18 +96,10 @@ const state_view = computed<StateView>(() => {
   }
 })
 
-/** 停止按钮文案（两个瞬间 + 失败） */
-const stop_text = computed(() => {
-  if (props.stop_phase === 'requested') return '停止请求已发出'
-  if (props.stop_phase === 'failed') return '停止请求失败'
-  return '停止'
-})
-
-/** 是否显示「已安全停止」标记（仅 stopped 时） */
-const show_stopped = computed(() => props.stop_phase === 'stopped')
-
-/** 标题：空态写「新任务」 */
-const title = computed(() => props.header?.title || (props.header ? `任务 #${props.header.id}` : '新任务'))
+/** 标题：会话名优先；无会话名时退回当前任务标题；都无则「新任务」 */
+const title = computed(
+  () => props.session_title || props.header?.title || '新任务'
+)
 </script>
 
 <template>
@@ -132,7 +115,7 @@ const title = computed(() => props.header?.title || (props.header ? `任务 #${p
 
       <div class="topbar__title-wrap">
         <span class="topbar__title" :title="title">{{ title }}</span>
-        <span v-if="header" class="topbar__id">任务 #{{ header.id }}</span>
+        <span v-if="round_count > 0" class="topbar__id">共 {{ round_count }} 轮</span>
       </div>
     </div>
 
@@ -151,41 +134,6 @@ const title = computed(() => props.header?.title || (props.header ? `任务 #${p
         <span v-if="state_view.detail" class="now__detail">{{ state_view.detail }}</span>
       </span>
 
-      <span v-if="show_stopped" class="stopped">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m5 12 4.5 4.5L19 7" />
-        </svg>
-        已安全停止
-      </span>
-
-      <!-- 停止：先「请求已发出」，收到 cancelled 回执后才由父级切到 stopped -->
-      <button
-        v-if="can_stop"
-        type="button"
-        class="tb-btn tb-btn--stop"
-        :class="{ 'is-pending': stop_phase === 'requested' }"
-        :disabled="stop_phase === 'requested'"
-        :title="stop_text"
-        @click="emit('stop')"
-      >
-        <span class="tb-btn__square" aria-hidden="true" />
-        {{ stop_text }}
-      </button>
-
-      <button
-        v-if="can_retry"
-        type="button"
-        class="tb-btn"
-        title="重试任务"
-        @click="emit('retry')"
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 4v5h5M20 20v-5h-5" />
-          <path d="M20 9A8 8 0 0 0 5.6 5.6M4 15a8 8 0 0 0 14.4 3.4" />
-        </svg>
-        重试
-      </button>
-
       <!-- 追踪面板开关（≥1080 内嵌 / <1080 抽屉） -->
       <button
         v-if="show_tracker"
@@ -203,9 +151,6 @@ const title = computed(() => props.header?.title || (props.header ? `任务 #${p
         </svg>
       </button>
     </div>
-
-    <!-- 停止请求失败：可见错误（不吞） -->
-    <p v-if="stop_phase === 'failed' && stop_error" class="topbar__error">{{ stop_error }}</p>
   </header>
 </template>
 
@@ -354,71 +299,6 @@ const title = computed(() => props.header?.title || (props.header ? `任务 #${p
   }
 }
 
-/* 已安全停止：绿色确认标记（只在真实回执之后出现） */
-.stopped {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--st-done-tint, rgba(91, 155, 255, 0.12));
-  font-size: 12px;
-  color: var(--st-done, #5b9bff);
-}
-
-/* 操作按钮：32px 高胶囊 */
-.tb-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
-  border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text-2, #b4b4b4);
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.tb-btn:hover:not(:disabled) {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-  color: var(--text, #ececec);
-}
-.tb-btn:disabled {
-  opacity: 0.7;
-  cursor: default;
-}
-.tb-btn--stop {
-  color: var(--st-error, #ff5a47);
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
-}
-.tb-btn--stop:hover:not(:disabled) {
-  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
-  color: var(--st-error, #ff5a47);
-}
-.tb-btn--stop.is-pending {
-  animation: now-pulse 1.6s ease-in-out infinite;
-}
-.tb-btn__square {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: currentColor;
-}
-
-.topbar__error {
-  position: absolute;
-  left: 12px;
-  bottom: -22px;
-  z-index: 5;
-  margin: 0;
-  font-size: 12px;
-  color: var(--st-error, #ff5a47);
-}
-
 /* 窄屏：本页左栏变抽屉，露汉堡 */
 @media (max-width: 767px) {
   .topbar__menu {
@@ -429,19 +309,13 @@ const title = computed(() => props.header?.title || (props.header ? `任务 #${p
   }
 }
 @media (max-width: 520px) {
-  .now__detail,
-  .tb-btn span:not(.tb-btn__square),
-  .tb-btn {
-    font-size: 12px;
-  }
   .now__detail {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .now--running .now__dot,
-  .tb-btn--stop.is-pending {
+  .now--running .now__dot {
     animation: none;
   }
 }

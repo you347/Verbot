@@ -1,0 +1,61 @@
+/**
+ * 本文件用途：SE-5 基座的共享样式（锚点定位、跳转高亮、新消息浮标、Wave3 挂载点）。
+ * 依据：SE-5 卡动作 4/5；颜色一律走既有 CSS 变量（暗/亮跟随）。
+ * 边界：不定义主布局尺寸（抽屉为 overlay 自管）；层级低于既有 scrim(79) 与 PET 浮窗。
+ */
+
+/* 轮次锚点：scrollIntoView(block:'start') 时给顶栏留出高度（与 Conv 头部视觉高度对齐） */
+.se-anchor {
+  scroll-margin-top: var(--se-anchor-offset, 72px);
+}
+
+/* 跳转高亮：1.2s 衰减（ADR/SE-5 冻结值；JS 到点移除 class） */
+@keyframes se-anchor-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #4c9aff) 70%, transparent);
+    background: color-mix(in srgb, var(--accent, #4c9aff) 14%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    background: transparent;
+  }
+}
+
+.se-anchor-flash {
+  animation: se-anchor-flash 1.2s ease-out;
+  border-radius: var(--radius-md, 10px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .se-anchor-flash {
+    animation: none;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #4c9aff) 60%, transparent);
+  }
+}
+
+/* 「↓ N 条新消息」浮标：位于 composer 上方，避开既有 ConversationPanel 内「跳至最新」按钮 */
+.se-new-badge {
+  align-self: center;
+  margin: 0 auto 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-1, color-mix(in srgb, currentColor 18%, transparent));
+  border-radius: 999px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+  color: var(--text-2, inherit);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.se-new-badge:hover {
+  background: var(--surface-3, rgba(127, 127, 127, 0.2));
+}
+
+/* Wave3 扩展点：SE-7F queue-bar 挂载位（空占位，不占高度） */
+.se-queue-slot:empty {
+  display: none;
+}
+
+/* TaskCard 内的 clarify 挂载位（SE-6F） */
+[data-se-slot='clarify'] {
+  min-width: 0;
+}

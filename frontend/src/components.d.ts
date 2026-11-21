@@ -62,6 +62,8 @@ declare module 'vue' {
     SpeechBubble: typeof import('./components/pet/SpeechBubble.vue')['default']
     StatusBadge: typeof import('./components/StatusBadge.vue')['default']
     StatusDot: typeof import('./components/StatusDot.vue')['default']
+    TaskCard: typeof import('./components/workbench/TaskCard.vue')['default']
+    TaskDrawer: typeof import('./components/workbench/TaskDrawer.vue')['default']
     TaskTrackerPanel: typeof import('./components/workbench/TaskTrackerPanel.vue')['default']
     ThinkingChain: typeof import('./components/workbench/ThinkingChain.vue')['default']
     ThinkingStepItem: typeof import('./components/workbench/ThinkingStepItem.vue')['default']

@@ -15,8 +15,9 @@
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { format_time_hm } from '@/utils/format'
-import { status_meta } from '@/utils/status'
 import { useStreamFollow } from '@/composables/useStreamFollow'
+import TaskCard from './TaskCard.vue'
+import { buildTurnIndex } from '@/stores/sessionCards'
 import ToolCallCard from './ToolCallCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
@@ -46,6 +47,11 @@ const props = withDefaults(
     live_progress?: number | null
     loading?: boolean
     error?: string
+    /** 停止/重试下沉到当前轮任务卡（页头不再持有）；仅 is_current 卡渲染 */
+    can_stop?: boolean
+    can_retry?: boolean
+    stop_phase?: 'idle' | 'requested' | 'stopped' | 'failed'
+    stop_error?: string
   }>(),
   {
     header: null,
@@ -56,9 +62,20 @@ const props = withDefaults(
     live_step_order: null,
     live_progress: null,
     loading: false,
-    error: ''
+    error: '',
+    can_stop: false,
+    can_retry: false,
+    stop_phase: 'idle',
+    stop_error: ''
   }
 )
+
+/** SE-5：任务卡「查看详情」→ 父级打开抽屉（query ?task=）；停止/重试转发给父级（真实回执在父级） */
+const emit = defineEmits<{
+  'open-task': [task_id: number]
+  stop: []
+  retry: []
+}>()
 
 /**
  * 落笔只给"真正新到的那一条"。
@@ -258,16 +275,48 @@ function round_card(task_id: number | null): WorkbenchTaskCard | null {
   return task_map.value.get(task_id) ?? null
 }
 
-/** 轮次标签：按会话内任务升序编号（与左栏轮次一致） */
-function round_label(task_id: number | null): string {
-  if (task_id == null) return '历史消息'
-  const index = props.tasks.findIndex((t) => t.id === task_id)
-  return index >= 0 ? `第 ${index + 1} 轮` : `任务 #${task_id}`
-}
-
 /** 是否当前轮（当前任务的最新一次执行） */
 function is_current_round(task_id: number | null): boolean {
   return task_id != null && task_id === props.header?.id
+}
+
+/** D58 buildTurnIndex：轮次标题唯一口径（TaskCard 禁展示用户原始首句） */
+const turn_index = computed(() => buildTurnIndex(props.messages))
+
+/** task → 轮号（按会话任务升序；未知任务返回 undefined）——Map 预计算，避免每条消息 findIndex */
+const task_round_map = computed(() => {
+  const map = new Map<number, number>()
+  props.tasks.forEach((t, index) => map.set(t.id, index + 1))
+  return map
+})
+
+function round_of(task_id: number | null): number | undefined {
+  return task_id != null ? task_round_map.value.get(task_id) : undefined
+}
+
+/** 轮次标题：按「消息流里第几条 user 消息」对齐 buildTurnIndex 的下标 */
+function turn_title_at(idx: number): string {
+  let round = 0
+  for (let i = 0; i <= idx; i++) {
+    if (props.messages[i]?.role === 'user') round++
+  }
+  return round > 0 ? (turn_index.value[round - 1]?.title ?? '') : ''
+}
+
+/** SE-6F 扩展点触发条件：该轮消息带 metadata.clarify 时把 clarify 传给 TaskCard 插槽 */
+const clarify_by_task = computed(() => {
+  const map = new Map<number, Record<string, unknown>>()
+  for (const m of props.messages) {
+    const meta = m.metadata as Record<string, unknown> | undefined
+    if (m.task_id != null && meta?.clarify != null && !map.has(m.task_id)) {
+      map.set(m.task_id, meta.clarify as Record<string, unknown>)
+    }
+  }
+  return map
+})
+
+function clarify_of(task_id: number | null): Record<string, unknown> | null {
+  return task_id != null ? (clarify_by_task.value.get(task_id) ?? null) : null
 }
 
 /** 消息角色 → 展示形态（system 弱化，tool 走工具卡） */
@@ -283,6 +332,9 @@ function scroll_to_bottom_initial(): void {
   void nextTick(() => jump_to_latest())
 }
 onMounted(scroll_to_bottom_initial)
+
+/** SE-5：把滚动容器暴露给 Dashboard 的 useTurnNav（不在本组件内另建导航实现） */
+defineExpose({ scroll_el: () => stream_ref.value })
 </script>
 
 <template>
@@ -296,29 +348,27 @@ onMounted(scroll_to_bottom_initial)
         <div v-if="!header && !loading" class="conv__empty">暂无选中会话。可在左栏选择，或点击「新建会话」。</div>
 
         <template v-for="(m, idx) in messages" :key="`${m.id}-${idx}`">
-          <!-- 任务边界卡片：消息跨 task 合并后，靠它切分轮次（第 N 轮 · 标题 · 状态 · 开始时间） -->
-          <div
+          <!-- SE-5 任务边界卡：折叠单行 / 展开步骤 / superseded 灰显保留（TaskCard 只读自己的 card） -->
+          <TaskCard
             v-if="is_round_start(idx)"
-            class="task-card"
-            :class="{ 'is-current': is_current_round(m.task_id), 'is-unknown': !round_card(m.task_id) }"
+            :task="round_card(m.task_id)"
+            :task_id="m.task_id ?? -1"
+            :round="round_of(m.task_id) ?? 0"
+            :turn_title="turn_title_at(idx)"
+            :clarify="clarify_of(m.task_id)"
+            :is_current="is_current_round(m.task_id)"
+            :can_stop="can_stop"
+            :can_retry="can_retry"
+            :stop_phase="stop_phase"
+            :stop_error="stop_error"
+            @open-drawer="emit('open-task', $event)"
+            @stop="emit('stop')"
+            @retry="emit('retry')"
           >
-            <span class="task-card__round">{{ round_label(m.task_id) }}</span>
-            <span class="task-card__title">{{ round_card(m.task_id)?.title || `任务 #${m.task_id}` }}</span>
-            <span
-              v-if="round_card(m.task_id)"
-              class="task-card__status"
-              :style="{
-                color: status_meta(round_card(m.task_id)?.status).color,
-                background: status_meta(round_card(m.task_id)?.status).tint
-              }"
-            >{{ status_meta(round_card(m.task_id)?.status).label }}</span>
-            <RouterLink
-              v-if="round_card(m.task_id)"
-              class="task-card__link"
-              :to="{ name: 'task_detail', params: { task_id: m.task_id } }"
-            >查看任务详情</RouterLink>
-            <span class="task-card__time">{{ format_time_hm(round_card(m.task_id)?.created_at ?? m.created_at) }}</span>
-          </div>
+            <template v-if="$slots['task-clarify']" #clarify="slot">
+              <slot name="task-clarify" v-bind="slot" />
+            </template>
+          </TaskCard>
 
           <!-- 过程 + 工具卡：插在**第一条助手消息上方**（先过程、后回答） -->
           <div v-if="idx === first_assistant_index" class="process">
@@ -350,8 +400,10 @@ onMounted(scroll_to_bottom_initial)
           <!-- 用户消息：右对齐 24px 圆角气泡 -->
           <div
             v-if="role_kind(m.role) === 'user'"
-            class="msg msg--user"
+            class="msg msg--user se-anchor"
             :class="{ 'is-new': last_is_new && idx === messages.length - 1 }"
+            :data-message-id="m.id > 0 ? String(m.id) : undefined"
+            :data-round="round_of(m.task_id)"
           >
             <div class="bubble">{{ m.content }}</div>
             <div class="acts">
@@ -366,12 +418,19 @@ onMounted(scroll_to_bottom_initial)
           </div>
 
           <!-- 系统提示：弱化（13px + 次级色），不当正文 -->
-          <div v-else-if="role_kind(m.role) === 'system'" class="msg msg--system">{{ m.content }}</div>
+          <div
+            v-else-if="role_kind(m.role) === 'system'"
+            class="msg msg--system se-anchor"
+            :data-message-id="m.id > 0 ? String(m.id) : undefined"
+            :data-round="round_of(m.task_id)"
+          >{{ m.content }}</div>
 
           <!-- 工具消息：一张真实工具卡 -->
           <div
             v-else-if="role_kind(m.role) === 'tool'"
-            class="msg msg--tool"
+            class="msg msg--tool se-anchor"
+            :data-message-id="m.id > 0 ? String(m.id) : undefined"
+            :data-round="round_of(m.task_id)"
           >
             <ToolCallCard
               :tool="String(m.metadata?.tool_name || 'tool')"
@@ -384,8 +443,10 @@ onMounted(scroll_to_bottom_initial)
           <!-- Agent 消息：无气泡，16/28，段落间距 16 -->
           <div
             v-else
-            class="msg msg--agent"
+            class="msg msg--agent se-anchor"
             :class="{ 'is-new': last_is_new && idx === messages.length - 1 }"
+            :data-message-id="m.id > 0 ? String(m.id) : undefined"
+            :data-round="round_of(m.task_id)"
           >
             <div class="rich">
               <p v-for="(block, bi) in rich_blocks(m.content)" :key="bi" class="rich__block">

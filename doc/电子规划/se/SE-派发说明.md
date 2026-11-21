@@ -104,6 +104,7 @@ Wave 3（4 泳道并行，FE+BE，新模块为主，共享文件主控集成）
 ## 4. 门禁（主控独占）
 
 ### Gate G1 · SE-0 契约冻结（Wave1 后）
+> **结果（2026-11-20，已收口）**：**零新 WS 事件、零新 DB 列**；clarify/steer/superseded 走 metadata additive + 前端派生 + `/clarify` `/steer` 双仓端点 + Redis 三幂等键。冻结真源 = **ADR D58（§16.8）** + `report/SE-0-契约冻结.md`（AG-ARCH APPROVE_WITH_NOTES，N1/N2 已落实）。下列新事件候选为**冻结前规划语言**，与 D58 不一致处以 D58 为准。
 - 消费 SE-2/3/4 设计文档 + SE-5/6/7 接口需求，产出 L1 冻结 diff：
   - **新 WS 事件**（additive，报 AG-ARCH）：`clarify_request`（Python→Vue，挂起澄清）、`run_steer_applied` / `run_steer_pending`（Python→Vue，插话生效/延迟）、`run_superseded`（可选，或映射既有终态——SE-0 裁决）。
   - **新 Java endpoint**：`POST /tasks/{id}/clarify`（resume）、`POST /tasks/{id}/steer`；**新 python-internal endpoint**：`POST /tasks/{id}/clarify`、`POST /tasks/{id}/steer`。

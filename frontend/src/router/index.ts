@@ -68,12 +68,13 @@ const routes: RouteRecordRaw[] = [
         redirect: { name: 'dashboard', query: { new: '1' } }
       },
       {
-        // 任务执行详情（二级页）：聊天里的任务卡片提供「查看任务详情」跳这里。
-        // 侧栏不再直链本页（改链 /chat/{session_id}）。
+        // 任务详情整页已下线：所有对话集中在会话页（/chat/:session_id）。
+        // 旧链接 /tasks/:id 与 { name:'task_detail' } 一律重定向到工作台并带 ?task=，
+        // 由 Dashboard 选中该任务所属会话后归一到 /chat/:session_id?task=（右侧抽屉打开）。
+        // 保留 name 以兼容仍按命名路由跳转的入口（Voice / 命令面板等），不复活整页。
         path: 'tasks/:task_id',
         name: 'task_detail',
-        component: () => import('@/views/Tasks.vue'),
-        meta: { title: '任务详情' }
+        redirect: (to) => ({ name: 'dashboard', query: { task: String(to.params.task_id) } })
       },
       {
         path: 'messages',

@@ -27,7 +27,7 @@ const props = withDefaults(
 
 const route = useRoute()
 
-/** 详情页（/tasks/12）也要点亮 /tasks */
+/** 子路径（如 /agents/12）也要点亮父级 /agents */
 const is_active = computed(() => {
   // 带查询串的是"动作入口"（如 /tasks?new=1），不是位置，任何路由下都不点亮
   if (props.to.includes('?')) return false

@@ -226,6 +226,7 @@ $ ls doc/电子规划/se/*.md | wc -l        → 2（派发说明 + Wave1 提示
 - **待用户事项**：
   1. **commit 授权**：Wave1 交付（SE-1 代码 5 改 2 新 + 三份设计 + 四份报告 + 卡集 10 张 + 派发说明/提示词）+ G1 交付（本报告 + 4 个 L1 文件 + 索引）均**未 commit**，需用户显式授权后由主控统一提交。
   2. **SE-1 密钥策略 A 已落地**：稳定密钥已生成并设为 Windows 用户环境变量 `API_KEY_SECRET`（值全程不经过 stdout；`USER_ENV_MATCHES_FILE=True`，长度 44=Base64(32B)）。**生效条件 = 下次 Java 重启**（运行中 :8082 仍是旧密钥；重启需用户授权，主控不自行重启）。生成文件 `scripts/.api-key-secret.local` 保留为 gitignored 本地备份（env 优先级最高，verify-runtime 不会读它；如需删除请明示）。
+     **追记（2026-11-20 22:19，用户授权后主控执行）**：Java 已重启（`.run/relaunch-java-envkey.ps1`，kill mvn 子树 38112 → 注入用户 env 密钥 len=44 → mvn pid=67700 拉起），启动日志 `CryptoConfig: API Key 加密密钥已配置 keyFp=f75aa599`（INFO 非 WARN，SE-1 新代码生效），`Started VerbotApplication in 4.829 seconds`，:8082 HTTP 401（鉴权门正常），java.err.log 0 字节。**f75aa599 即持久密钥的稳定指纹，后续每次重启应相同**；旧日志备份 `.run/logs/java.out.log.pre-se1.bak`。
   3. **既有 2 条 api_keys 行**（2026-11-07/11-15 创建）：固定新密钥后若启动 Agent 仍报 50001「API Key 解密失败」，需在 UI **重新录入 Key（重建行）**；其原加密密钥无法在不解密前提下判定，子卡与主控均未动库。
 
 ---

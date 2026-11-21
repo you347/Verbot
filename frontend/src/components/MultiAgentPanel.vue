@@ -311,7 +311,7 @@ defineExpose({ refresh: load_structure })
       size="sm"
       mark="⌘"
       title="暂无并发子任务"
-      desc="在「任务」列表点「拆解」即可让多个 Agent 并行"
+      desc="打开任务详情抽屉点「拆解执行」即可让多个 Agent 并行"
     />
 
     <!-- 分组：一个父任务一块，块内每个 worker 一行 -->
