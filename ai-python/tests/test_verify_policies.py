@@ -134,14 +134,138 @@ def test_policy_spec_is_write_mode() -> None:
 
 
 def test_orchestrator_wires_verification_before_step_commit() -> None:
-    """源码门禁：工具结果后必须调用校验，且 blocks_completion 时把结果降级为失败。"""
+    """源码门禁：工具结果后必须调用异步校验，且 blocks_completion 时把结果降级为失败。"""
     source = (AI_PYTHON_DIR / "app/core/orchestrator.py").read_text(encoding="utf-8")
-    assert "from app.core.verify_policies import verify_tool_result" in source
-    assert "verify_tool_result(" in source
+    assert "from app.core.verify_policies import verify_tool_result_async" in source
+    assert "await verify_tool_result_async(" in source
     assert "blocks_completion" in source
     assert "写后校验未通过" in source
     # 降级使用 Pydantic model_copy，且发生在 outputs 回调 / step 上报之前
     assert "result.model_copy(" in source
-    verify_at = source.index("verification = verify_tool_result(")
+    verify_at = source.index("await verify_tool_result_async(")
     assert "_report_output(" in source[verify_at:]
     assert "status=\"done\" if result.ok else \"error\"" in source
+
+# ---------------------------------------------------------------------------
+# 全工具覆盖 / 默认不完成 / async 探针（fake 外部服务，不读 token、不连真实服务）
+# ---------------------------------------------------------------------------
+
+import asyncio
+
+from app.core.verify_policies import missing_policies, verify_tool_result_async
+from app.tools.base import ToolResult
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def test_exec_tools_are_unverified_by_default() -> None:
+    missing = missing_policies()
+    assert "code_exec" in missing and "shell_exec" in missing
+    for tool in ("code_exec", "shell_exec"):
+        result = _run(verify_tool_result_async(tool, True, "ok", {"stdout": "hi"}, {}))
+        assert result is not None
+        assert result.status == "unverified"
+        assert result.blocks_completion is True
+
+
+def test_read_only_tools_are_not_checked() -> None:
+    for tool in ("file_read", "web_search", "kwey_read", "daymind_query_schedule"):
+        assert _run(verify_tool_result_async(tool, True, "ok", {}, {})) is None
+
+
+def test_kwey_write_reads_back_content(monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_call(tool_code, arguments, *, agent_id=None):
+        calls.append((tool_code, arguments))
+        return ToolResult(tool=tool_code, ok=True, data={"content": "hello"}, message="ok", elapsed_ms=1)
+
+    monkeypatch.setattr("app.tools.kwey_tools._call_kwey", fake_call)
+    result = _run(
+        verify_tool_result_async(
+            "kwey_write", True, "ok", {"path": "notes/a.md"}, {"path": "notes/a.md", "content": "hello"}
+        )
+    )
+    assert result is not None and result.status == "verified"
+    assert calls and calls[0][0] == "kwey_read"
+
+
+def test_kwey_append_reads_back_text(monkeypatch) -> None:
+    async def fake_call(tool_code, arguments, *, agent_id=None):
+        return ToolResult(tool=tool_code, ok=True, data={"content": "old\nnew"}, message="ok", elapsed_ms=1)
+
+    monkeypatch.setattr("app.tools.kwey_tools._call_kwey", fake_call)
+    ok_result = _run(
+        verify_tool_result_async(
+            "kwey_append", True, "ok", {"path": "notes/a.md"}, {"path": "notes/a.md", "text": "new"}
+        )
+    )
+    assert ok_result is not None and ok_result.status == "verified"
+
+    async def fake_missing(tool_code, arguments, *, agent_id=None):
+        return ToolResult(tool=tool_code, ok=True, data={"content": "old"}, message="ok", elapsed_ms=1)
+
+    monkeypatch.setattr("app.tools.kwey_tools._call_kwey", fake_missing)
+    bad = _run(
+        verify_tool_result_async(
+            "kwey_append", True, "ok", {"path": "notes/a.md"}, {"path": "notes/a.md", "text": "new"}
+        )
+    )
+    assert bad is not None and bad.status == "failed"
+
+
+def test_daymind_create_task_reads_back(monkeypatch) -> None:
+    async def fake_request(method, path, payload=None):
+        assert method == "GET"
+        return [{"id": "t1", "title": "x"}]
+
+    monkeypatch.setattr("app.tools.daymind_tools._request", fake_request)
+    result = _run(
+        verify_tool_result_async(
+            "daymind_create_task",
+            True,
+            "ok",
+            {"created_count": 1, "tasks": [{"id": "t1"}]},
+            {},
+        )
+    )
+    assert result is not None and result.status == "verified"
+
+
+def test_daymind_delete_task_reads_back_absence(monkeypatch) -> None:
+    async def fake_present(method, path, payload=None):
+        return [{"id": "t1"}]
+
+    monkeypatch.setattr("app.tools.daymind_tools._request", fake_present)
+    bad = _run(
+        verify_tool_result_async("daymind_delete_task", True, "ok", {"id": "t1"}, {"task_id": "t1"})
+    )
+    assert bad is not None and bad.status == "failed"
+
+    async def fake_absent(method, path, payload=None):
+        return []
+
+    monkeypatch.setattr("app.tools.daymind_tools._request", fake_absent)
+    ok_result = _run(
+        verify_tool_result_async("daymind_delete_task", True, "ok", {"id": "t1"}, {"task_id": "t1"})
+    )
+    assert ok_result is not None and ok_result.status == "verified"
+
+
+def test_daymind_habit_check_reads_back(monkeypatch) -> None:
+    async def fake_request(method, path, payload=None):
+        return [{"id": "h1", "name": "喝水", "checks": ["2026-11-22"]}]
+
+    monkeypatch.setattr("app.tools.daymind_tools._request", fake_request)
+    result = _run(
+        verify_tool_result_async(
+            "daymind_check_habit",
+            True,
+            "ok",
+            {"habit": "喝水", "date": "2026-11-22", "checked": True},
+            {},
+        )
+    )
+    assert result is not None and result.status == "verified"

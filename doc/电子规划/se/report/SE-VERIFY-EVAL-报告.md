@@ -13,11 +13,13 @@
 | G3 产品验收清单 | **已交付** 8 项（完成率/澄清闭环/插话闭环/假完成=0/可追溯/成本步长/失败可交付/评测回归） |
 | 写后校验纯核心 | **已交付** `app/core/verify.py`：工具自报成功 ≠ 完成；缺探针 unverified；探针只读/异常保守 |
 | 产品评测纯核心 | **已交付** `app/core/product_eval.py`：完成率/步数/返工/介入/假完成/token + 阈值门禁 |
-| 单测 | **31 passed**（verify 10 + product_eval 7 + verify_policies 10 + 任务级完成闸集成 4）；全量 **1098 passed / 33 skipped** |
+| 写/外部覆盖 | **9 条策略**（file_write + Kwey 三 + DayMind 五）；`TOOL_MODES` 覆盖 20 工具；exec 无探针 → **默认阻断**（用户裁决「最安全」） |
+| 单测 | **40 passed**（verify 12 + product_eval 7 + verify_policies 17 + 任务级完成闸集成 4）；全量 **1149 passed / 34 skipped** |
+| 真后端正例 | **已跑通**：任务 10714171280 done、`file_write` 单步 done、`demo-workspace/output/verify-e2e2.md` 16 字节回读一致 |
 | 共享文件 | **file_write hook + 任务级完成闸**（`orchestrator.py` 仅 verify hook/收口守卫；其余共享逻辑零改动） |
 | 任务级完成闸 | **已交付**：execute 汇总 blockers → persist `error`、work_report `partial`；notify 不发 task_done、TTS error、PET fail；模型「已完成」自述被阻断摘要替换 |
 | 契约 | **零改动**（不需要新事件/字段；若 UI 要校验标记再走 SE-0/AG-ARCH） |
-| 真机/实测 | **未跑**；G3 清单数值门槛均为「设计建议，未实测」 |
+| 真机/实测 | **仅 file_write 正例**（真后端 done + 回读一致）；G3 清单数值门槛仍为「设计建议，未实测」；真实「谎报成功」负例仍未跑 |
 
 ## 1. 交付物
 
@@ -89,10 +91,10 @@ PY_EXIT=0
 ## 4. 未交付 / 待主控 G3
 
 - **orchestrator 接线**：file_write 第一批**已交付**（工具结果后回读 + 失败降级 + 任务级 `decide_completion` 收口：persist error / 不发 task_done / PET fail）；其余写工具的探针未接。
-- **探针实现**：file_write 回读已接（存在/大小/哈希；append 仅大小）；消息回查/任务创建回查/DB SELECT/外部回执未实现。
-- **策略数据模块**：`verify_policies.py` 已为 file_write 注册；其余写/外部工具（Kwey/DayMind/exec）待注册；未注册写工具的“默认 unverified”尚未做全局兜底（需工具分类 + exec 口径裁决）。
+- **探针实现**：file_write 回读、Kwey 回读、DayMind GET 回查已接（`verify_probes.py`，异步 ≤2s）；消息发送/DB 写入目前无对应写工具，未实现。
+- **策略数据模块**：`verify_policies.py` 已注册 9 条策略并覆盖 20 工具分类；exec 按用户裁决「默认阻断（最安全）」兜底 unverified；未注册写/外部工具统一不判完成。
 - **评测集与 live 数据**：30-50 条种子用例、基线、门槛冻结；需真后端/真壳，本批未跑，**不得把未测值写成达标**。
-- G3 清单 P1-P8 全部**未实测**；“假完成=0”目前在 **file_write 单步级 + 任务级收口**有代码拦截与节点级负例，真后端负例与其余写工具尚未闭环。
+- G3 清单 P1-P8 数值门槛仍**未实测**；“假完成=0”在 **file_write 单步级 + 任务级收口**有代码拦截与节点级负例，且真后端正例已跑通；**真实“谎报成功”负例仍未跑**（生产工具无构造面），P4 不宣称整体通过。
 
 ## 5. 停手检查
 
@@ -108,7 +110,7 @@ PY_EXIT=0
 
 1. ~~file_write 回读接线~~（已完成，见 §7）。
 2. ~~**任务级完成门禁**：在 ReAct 收口/持久化前用 `decide_completion` 阻断 done 与成功通知~~（已完成，见 §8）。
-3. 扩写工具探针：消息发送回查、任务/日程创建回查、DB 写回读；未注册写工具默认不完成（exec 口径待裁决）。
+3. ~~扩写工具探针：Kwey/DayMind 回查；未注册写工具默认不完成（exec 口径裁决）~~（已完成，见 §9）。
 4. 建 30-50 条评测集，先采基线 → 冻结门槛 → 纳入模型/提示词/工具变更回归。
 5. 每条验收贴原始真值（VerificationResult / 状态 / 字节 / tokens / 截图），不接受只写“通过”。
 
@@ -148,4 +150,33 @@ HEALTH_EXIT=0
   $ py -3.14 -m pytest -q
   1098 passed, 33 skipped
   ```
-- **未闭合（不夸大）**：仅 `file_write` 有策略/探针；Kwey/DayMind/exec 未注册（行为不变）；未注册写工具的全局“默认 unverified”兜底与 exec 完成口径待 AG-1 后续裁决；真后端「谎报成功」负例未跑，P4 不宣称整体通过。
+- **未闭合（不夸大）**：本批仅 file_write 有策略/探针；Kwey/DayMind/exec 与全局兜底由 **§9 第四批**补完；真后端「谎报成功」负例仍未跑，P4 不宣称整体通过。
+
+## 9. 第四批：Kwey/DayMind 探针 + exec 默认阻断 + 真后端正例（2026-11-22，主控接管补完）
+
+- **用户裁决**：`code_exec`/`shell_exec` 无通用只读探针 → **默认阻断（最安全）**，任务不判完成。
+- **代码**：
+  - `verify.py`：新增 `verify_side_effect_async`（awaitable 探针，`asyncio.wait_for` 2s；超时/异常 → unverified）；同步入口遇 awaitable 探针保守 unverified；
+  - `verify_probes.py`（新）：file_write 回读；Kwey `kwey_read` 回读；DayMind GET `/api/tasks`、`/api/habits` 回查；
+  - `verify_policies.py`（重写）：9 条策略 + `TOOL_MODES` 覆盖 registry 全部 20 工具；未注册写/外部兜底 `unverified`；导入时缺口告警 + `missing_policies()`；
+  - `orchestrator.py`：工具 hook 改 `await verify_tool_result_async(...)`（其余收口逻辑不变）。
+- **契约边界**：仍然**零新 WS 事件 / 零新 DB 列 / 零新任务状态**；验证结果只走既有 step/trace/persist/notify 路径。
+- **门禁原始输出**：
+  ```
+  $ py -3.14 -m pytest tests/test_verify.py tests/test_verify_policies.py tests/test_verify_integration.py tests/test_product_eval.py -q
+  40 passed, 13 warnings in 0.56s
+  PYTEST_EXIT=0
+
+  $ py -3.14 -m pytest tests -q
+  1149 passed, 34 skipped, 21 warnings in 36.84s
+  PY_EXIT=0
+  ```
+  （本批全量一次通过；此前批次曾遇环境性 139，复跑全绿；未改测试、不修 flake。）
+- **真后端正例（已留证）**：
+  ```
+  任务 10714171280 → done；task_steps 1 条 file_write done（写入成功，16 字节）
+  demo-workspace/output/verify-e2e2.md 存在，内容 hello-verify-e2e（取证后已清理）
+  无「写后校验未通过」日志/step；任务 done ⇒ decide_completion 全绿（file_write 探针 verified）
+  ```
+- **如实披露**：先前 10714171279 因提交 JSON 反斜杠被吞导致 `workspace_path` 变形，文件落到 `ai-python/UsersLenovo…` 非预期目录，**不作为证据**，产物已清理；10714171278 的失败是既有相对路径 UX（相对路径按 CWD 解析），与本闸无关。
+- **仍未闭合（重要，不夸大）**：真实后端「工具谎报成功」负例仍未跑——生产工具没有“返回成功但副作用未发生”的构造面；exec 在本机无沙箱镜像且可能触发权限交互，会先自报失败/受限，不能冒充该负例。该负例目前由集成测试注入 fake 工具结果覆盖。Kwey/DayMind 探针只在 fake 客户端单测验证，未调用真实服务。**P4「假完成=0」不宣称整体通过。**

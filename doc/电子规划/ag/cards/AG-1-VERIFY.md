@@ -122,7 +122,9 @@
 - 将 exec 标为 external，**无探针 → unverified → 不自动完成**；
 - 若任务需要 exec，必须由主控/产品裁决：①要求任务显式提供验证命令；②exec 结果只作为中间步骤、任务最终仍有可验证交付；③暂时允许 exec 跳过（会削弱假完成防线，不推荐）。
 
-**遇到此决策未定 → AG-1 停手，贴策略表与影响面给主控；不得自行把 exec 默认放行。**
+**到此决策未定 → AG-1 停手，贴策略表与影响面给主控；不得自行把 exec 默认放行。**
+
+> **裁决（2026-11-22，用户）**：选择「**默认阻断（最安全）**」→ exec 不注册探针、任务不判完成；若未来放开，需先给“任务显式验证命令/可验证交付”的产品方案。
 
 ## 7. 验收（V-1 ~ V-7）
 
@@ -150,5 +152,9 @@
 
 - 用户裁决：**接管并补完**（在本工作区直接接管，不按 AG-0 的 worktree 路径）。
 - **已交付（第一批）**：`verify_policies.py`（file_write 回读）+ orchestrator 工具结果校验降级 + **任务级完成闸**（execute 汇总 blockers → persist error → notify 抑制 task_done / PET fail / TTS error）+ 集成测试 4 例 + 旧夹具修复；全量 pytest 1098 passed / 33 skipped。
-- **未交付（本卡剩余范围）**：Kwey/DayMind/exec 策略与探针、独立 `verify_probes.py`、未注册写工具全局兜底、真实后端负例；**exec 完成口径（§6）仍未裁决**，按本卡停手条件保留待办。
-- 详见 `doc/电子规划/ag/report/AG-1-报告.md` 与 `doc/电子规划/se/report/SE-VERIFY-EVAL-报告.md` §8。
+- **第二批（同日补完）**：
+  - exec 口径**已裁决**：用户选择「默认阻断（最安全）」→ `code_exec`/`shell_exec` 未注册 → `unverified` → 不判完成；
+  - 已交付 `verify_probes.py`（file_write/Kwey/DayMind 只读回查）、`verify_policies.py` 9 策略 + `TOOL_MODES` 20 工具分类 + 未注册写/外部兜底 + 缺口自检、`verify.py` 异步探针（2s 超时）、orchestrator hook 改 async；
+  - 测试：定向 **40 passed**；全量 **1149 passed / 34 skipped**；真后端 file_write 正例任务 **10714171280 done**，文件 16 字节回读一致；
+  - **仍未交付**：真实后端「工具谎报成功」负例（生产工具无构造面；集成测试 fake 覆盖）、真实 Kwey/DayMind 服务回读、评测集/live 指标。
+- 详见 `doc/电子规划/ag/report/AG-1-报告.md` 与 `doc/电子规划/se/report/SE-VERIFY-EVAL-报告.md` §8/§9。
