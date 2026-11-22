@@ -15,6 +15,7 @@ Python → Java 回调客户端：把 Agent 运行时产生的业务数据经
   - ``POST  /api/v1/callback/messages``                写 agent_messages（M1-D 新增）
   - ``POST  /api/v1/callback/reports``                 写 work_reports（M1-F 新增）
   - ``POST  /api/v1/callback/usage``                   写 llm_usage（M1-G 新增）
+  - ``POST  /api/v1/callback/events``                  批量写 task_events（WB-3b；WB-3d 复用）
   - securityScheme ``internalKey``：请求头 ``X-Internal-Key``
 - ``doc/架构决策记录.md`` §5（边界铁律 1：业务表只有 Java 能写）/§8（D1 内部回调）、
   ``doc/安全沙箱设计.md`` §五（密钥只从环境变量读）与 §八（日志不打印密钥明文）
@@ -171,6 +172,7 @@ class JavaCallbackClient:
         json_body: Optional[dict[str, Any]] = None,
         op: str = "callback",
         task_id: Optional[int] = None,
+        inject_request_id: bool = True,
     ) -> dict[str, Any]:
         """发送回调请求并返回 Java 的统一响应体（带有限次指数退避重试 + 幂等键）。
 
@@ -201,6 +203,7 @@ class JavaCallbackClient:
             op=op,
             task_id=task_id,
             record_effect=True,
+            inject_request_id=inject_request_id,
         )
 
     async def _request_impl(
@@ -212,16 +215,21 @@ class JavaCallbackClient:
         op: str = "callback",
         task_id: Optional[int] = None,
         record_effect: bool = True,
+        inject_request_id: bool = True,
     ) -> dict[str, Any]:
         """``_request`` 的实现体；``record_effect=False`` 供 Effect 重放复用。
 
         重放时 ``json_body`` 里已带原始 ``request_id``（``_with_request_id`` 不覆盖），
         因此 Java 侧仍按同一幂等键去重；且不会再次 ``enqueue``（避免重放放大队列）。
+
+        ``inject_request_id=False``：请求体**保持原样**（不注入 ``request_id``），
+        用于契约 DTO 未声明该字段的端点（如 ``/callback/events``，其幂等键是
+        每条的 ``event_id``）；Effect 队列的 key 仍是本次生成的 ``request_id``。
         """
         client = self._ensure_client()
         # 幂等键：同一次逻辑回调的重试必须复用同一个值，故在循环外生成一次。
         request_id = str(uuid.uuid4())
-        body = _with_request_id(json_body, request_id)
+        body = _with_request_id(json_body, request_id) if inject_request_id else json_body
 
         # P5/V4：先入队再发（Outbox）。失败只 WARN，不阻断回调主链路。
         queue = self._resolve_effect_queue() if record_effect else None
@@ -580,6 +588,44 @@ class JavaCallbackClient:
         )
         data = (response or {}).get("data")
         return int(data) if isinstance(data, (int, str)) and str(data).isdigit() else None
+
+    # ---------------- canonical 语义事件（WB-3b 端点；WB-3d 复用） ----------------
+
+    async def report_events(
+        self,
+        events: list[dict[str, Any]],
+        *,
+        mode: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """批量上报 canonical 事件 → task_events（WB-3b / AG-6）。
+
+        端点：``POST /api/v1/callback/events``；请求体 ``{mode?, events:[...]}``
+        （字段名 snake_case，与全局 Jackson 策略一致）。批量约束由 Java 校验：
+        ≤64 条、单条 payload ≤16KB、整批 ≤256KB；超限拒绝，不静默截断。
+
+        - ``mode="critical"``（Java 缺省）：单批单事务、全有或全无；
+        - ``mode="best_effort"``：逐事件独立事务，仅允许非关键事件。
+
+        幂等：每条事件带稳定的 ``event_id``（``evt-<32hex>``），重复投递返回
+        duplicate，不重复落库。请求体保持契约 DTO 原形（**不注入** ``request_id``，
+        ``CallbackEventBatchRequest`` 未声明该字段）；Effect 队列仍以内部
+        ``request_id`` 为 key，重放时按 ``event_id`` 幂等。
+
+        Raises:
+            ApiError: 重试耗尽或不可重试失败（与其它回调同一失败语义，含死信）。
+        """
+        if not events:
+            raise ValueError("events 不能为空")
+        body: dict[str, Any] = {"events": [dict(event) for event in events]}
+        if mode:
+            body["mode"] = str(mode)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/events",
+            json_body=body,
+            op="events",
+            inject_request_id=False,
+        )
 
 
 def _dump(payload: Any) -> dict[str, Any]:

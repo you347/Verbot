@@ -64,7 +64,11 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequenc
 from app.core.clarify import clarify_node
 from app.core.config import settings
 from app.core.verify import VerificationResult, decide_completion
-from app.core.verify_policies import verification_for_blocked_tool, verify_tool_result_async
+from app.core.verify_policies import (
+    TOOL_MODES,
+    verification_for_blocked_tool,
+    verify_tool_result_async,
+)
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 from app.schemas.internal import (
     AgentConfig,
@@ -760,6 +764,18 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         {"tool": item.tool, "status": item.status, "reason": item.reason}
         for item in decision.blockers
     ]
+    # WB-3d：完成闸判定上报（completed/blockers_count 来自既有判定，不改收口）。
+    await _emit_semantic_event(
+        "completion_decided",
+        task_id=task_id,
+        run_id=str(state.get("run_id") or ""),
+        semantic_key=f"completion:{int(task_id)}:{state.get('run_id') or ''}",
+        payload={
+            "completed": bool(decision.completed),
+            "blockers_count": len(decision.blockers),
+        },
+        correlation_id=str(state.get("run_id") or "") or None,
+    )
     if not decision.completed:
         logger.warning(
             "任务写后校验未闭环（将按 error 收口）：task_id=%s blockers=%s",
@@ -1414,10 +1430,32 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         result = await graph.ainvoke(initial_state, config=config)
         if isinstance(result, dict):
             if "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
+                # WB-3d：只在 interrupt 挂起时记 checkpoint_saved（AG-6 D8，不按 super-step）。
+                interrupt_payload = _first_interrupt_value(result)
+                await _emit_checkpoint_saved(
+                    ctx=ctx,
+                    graph=graph,
+                    config=config,
+                    thread_id=str(config["configurable"]["thread_id"]),
+                    node="clarify",
+                    seq_hint=(
+                        f"clarify-r{int((interrupt_payload or {}).get('round') or 0)}"
+                        if isinstance(interrupt_payload, Mapping)
+                        else "clarify"
+                    ),
+                )
                 # SE-6B：clarify 挂起（节点内部已置 waiting_input + 发卡/通知）；保留 ctx 供续跑。
                 ctx.waiting_clarify = True
                 logger.info("任务已挂起等待澄清：task_id=%s", ctx.task_id)
             elif "__interrupt__" in result:
+                await _emit_checkpoint_saved(
+                    ctx=ctx,
+                    graph=graph,
+                    config=config,
+                    thread_id=str(config["configurable"]["thread_id"]),
+                    node="await_confirmation",
+                    seq_hint="plan",
+                )
                 # plan 模式：图已挂起在 await_confirmation，等 submit_user_input 续跑。
                 await _park_for_plan_confirmation(ctx, result)
             else:
@@ -1510,6 +1548,30 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
 
     PET-19：同一条 ``agent_status`` 携带 ``metadata.pet_state=fail``（设计口径的「告警」）。
     """
+    # WB-3d：error_raised 只存分类/长度/hash，不存 message 正文；best-effort 不掩盖原错误。
+    try:
+        message = str(exc) or ""
+        message_digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
+        error_code = int(getattr(exc, "code", ErrorCode.INTERNAL_ERROR) or ErrorCode.INTERNAL_ERROR)
+        error_class = type(exc).__name__
+        await _emit_semantic_event(
+            "error_raised",
+            task_id=ctx.task_id,
+            run_id=ctx.run_id,
+            semantic_key=(
+                f"error:{ctx.task_id}:{ctx.run_id}:execute:{error_class}:{message_digest}"
+            ),
+            payload={
+                "phase": "execute",
+                "error_code": error_code,
+                "error_class": error_class,
+                "message_chars": len(message),
+                "message_sha256": message_digest,
+            },
+            correlation_id=ctx.run_id or None,
+        )
+    except Exception:  # noqa: BLE001 - 证据上报不得干扰错误收尾
+        logger.warning("error_raised 语义事件上报失败（不影响错误收尾）：task_id=%s", ctx.task_id)
     try:
         await _emit_agent_status_with_pet(
             user_id=ctx.user_id,
@@ -1650,12 +1712,43 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
 
         # SE-7B：进程重启/续跑后重建 run 级插话缓冲（幂等）。
         await steer.ensure_run(ctx.task_id, run_id=ctx.run_id, session_id=ctx.session_id)
+        # WB-3d：checkpoint_resumed 只在中断恢复时记（AG-6 D8）。
+        resume_kind, resume_hint = _resume_kind_and_hint(decision)
+        await _emit_checkpoint_resumed(
+            ctx=ctx,
+            graph=graph,
+            config=config,
+            thread_id=str(config["configurable"]["thread_id"]),
+            resume_kind=resume_kind,
+            seq_hint=resume_hint,
+        )
         result = await graph.ainvoke(Command(resume=decision), config=config)
         if isinstance(result, dict):
             if "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
+                interrupt_payload = _first_interrupt_value(result)
+                await _emit_checkpoint_saved(
+                    ctx=ctx,
+                    graph=graph,
+                    config=config,
+                    thread_id=str(config["configurable"]["thread_id"]),
+                    node="clarify",
+                    seq_hint=(
+                        f"clarify-r{int((interrupt_payload or {}).get('round') or 0)}"
+                        if isinstance(interrupt_payload, Mapping)
+                        else "clarify"
+                    ),
+                )
                 clarify_wait = True
                 logger.info("澄清续跑后再次挂起（新一轮澄清）：task_id=%s", ctx.task_id)
             elif "__interrupt__" in result:
+                await _emit_checkpoint_saved(
+                    ctx=ctx,
+                    graph=graph,
+                    config=config,
+                    thread_id=str(config["configurable"]["thread_id"]),
+                    node="await_confirmation",
+                    seq_hint="plan",
+                )
                 # plan 模式下澄清解决后落到计划确认：与首跑同一处置（保留 ctx/心跳）。
                 plan_wait = True
                 await _park_for_plan_confirmation(ctx, result)
@@ -2215,6 +2308,209 @@ async def _emit_tool_permission_request(
     await get_connection_manager().send_to_user(state["user_id"], event)
 
 
+# ---------------------------------------------------------------------------
+# WB-3d 语义事件 emit（只加调用：不改顺序/判定/业务语义）
+# ---------------------------------------------------------------------------
+
+
+async def _emit_semantic_event(
+    event_type: str,
+    *,
+    task_id: Optional[int],
+    run_id: str = "",
+    semantic_key: str,
+    payload: dict[str, Any],
+    correlation_id: Optional[str] = None,
+) -> None:
+    """best-effort 上报一条 canonical 语义事件（WB-3d / W-D7）。
+
+    - 只记录引用/长度/hash/枚举；不存命令原文/正文/密钥；
+    - 失败只记日志（``semantic_events.emit`` 默认 best-effort），**绝不掩盖**
+      工具/任务原始错误，也不改变控制流；
+    - 无 task_id（内部调用/单测无任务上下文）时静默跳过：canonical 事件必须 task-scoped。
+    """
+    if not task_id:
+        return
+    try:
+        from app.services import semantic_events  # noqa: WPS433 - 惰性导入便于测试替换
+
+        await semantic_events.emit(
+            event_type=event_type,
+            task_id=int(task_id),
+            run_id=run_id or "",
+            semantic_key=semantic_key,
+            payload=payload,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 事件上报失败不得拖垮任务
+        logger.warning(
+            "语义事件上报失败（不影响任务）：type=%s task_id=%s error=%s",
+            event_type,
+            task_id,
+            type(exc).__name__,
+        )
+
+
+async def _emit_tool_call_event(
+    event_type: str,
+    *,
+    task_id: Optional[int],
+    state: Optional[Mapping[str, Any]],
+    step_order: int,
+    tool: str,
+    tool_call_id: str,
+    reason_code: Optional[str] = None,
+) -> None:
+    """``tool_call_started`` / ``tool_call_blocked``（blocked 替代 started，不双发）。"""
+    if not task_id:
+        return
+    run_id = str((state or {}).get("run_id") or "")
+    phase = "blocked" if reason_code is not None else "started"
+    payload: dict[str, Any] = {
+        "step_order": step_order,
+        "tool": tool,
+        "tool_call_id": tool_call_id,
+    }
+    if reason_code is not None:
+        payload["reason_code"] = reason_code
+    # 模型未给 call_id 时用稳定的 no-call-id-<tool> 兜底（禁止随机数/时间戳）。
+    key_call_id = tool_call_id or f"no-call-id-{tool}"
+    await _emit_semantic_event(
+        event_type,
+        task_id=task_id,
+        run_id=run_id,
+        semantic_key=(
+            f"tool_call:{int(task_id)}:{run_id}:{step_order}:{key_call_id}:{phase}"
+        ),
+        payload=payload,
+    )
+
+
+async def _emit_verification_event(
+    *,
+    task_id: Optional[int],
+    state: Optional[Mapping[str, Any]],
+    step_order: int,
+    tool: str,
+    tool_call_id: str,
+    verification: VerificationResult,
+) -> None:
+    """``verification_result``：写后校验结果（含被阻断工具的 failed 校验）。"""
+    if not task_id:
+        return
+    run_id = str((state or {}).get("run_id") or "")
+    mode = str(TOOL_MODES.get(tool) or "unknown")
+    key_call_id = tool_call_id or f"no-call-id-{tool}"
+    await _emit_semantic_event(
+        "verification_result",
+        task_id=task_id,
+        run_id=run_id,
+        semantic_key=(
+            f"verify:{int(task_id)}:{run_id}:{step_order}:{key_call_id}:{mode}"
+        ),
+        payload={
+            "step_order": step_order,
+            "tool": tool,
+            "tool_call_id": tool_call_id,
+            "mode": mode,
+            "status": verification.status,
+            "blocks_completion": bool(verification.blocks_completion),
+        },
+    )
+
+
+async def _resolve_checkpoint_id(
+    graph: Any, config: Mapping[str, Any]
+) -> Optional[str]:
+    """读 LangGraph checkpoint_id（AG-6 D8：可得则写，不可得按稳定 key 兜底）。
+
+    只做只读探测；任何异常都返回 ``None``，不得影响挂起/续跑语义。
+    """
+    try:
+        snapshot = await graph.aget_state(config)
+    except Exception as exc:  # noqa: BLE001 - 探测失败按不可得处理
+        logger.debug("读取 checkpoint_id 失败（按 D8 稳定 key 兜底）：%s", type(exc).__name__)
+        return None
+    try:
+        configurable = (getattr(snapshot, "config", None) or {}).get("configurable") or {}
+        checkpoint_id = configurable.get("checkpoint_id")
+    except Exception:  # noqa: BLE001
+        return None
+    return str(checkpoint_id) if checkpoint_id else None
+
+
+async def _emit_checkpoint_saved(
+    *,
+    ctx: TaskRunContext,
+    graph: Any,
+    config: Mapping[str, Any],
+    thread_id: str,
+    node: str,
+    seq_hint: str,
+) -> None:
+    """``checkpoint_saved``：只在 interrupt 挂起时记（AG-6 D8，不按 super-step）。"""
+    checkpoint_id = await _resolve_checkpoint_id(graph, config)
+    fallback = f"task-{ctx.task_id}-{seq_hint}"
+    key_part = checkpoint_id or fallback
+    payload: dict[str, Any] = {
+        "thread_id": thread_id,
+        "node": node,
+        "interrupted": True,
+    }
+    if checkpoint_id:
+        payload["checkpoint_id"] = checkpoint_id
+    else:
+        payload["seq_hint"] = fallback
+    await _emit_semantic_event(
+        "checkpoint_saved",
+        task_id=ctx.task_id,
+        run_id=ctx.run_id,
+        semantic_key=f"checkpoint:{thread_id}:{key_part}:saved",
+        payload=payload,
+        correlation_id=ctx.run_id or None,
+    )
+
+
+async def _emit_checkpoint_resumed(
+    *,
+    ctx: TaskRunContext,
+    graph: Any,
+    config: Mapping[str, Any],
+    thread_id: str,
+    resume_kind: str,
+    seq_hint: str,
+) -> None:
+    """``checkpoint_resumed``：只在 ``Command(resume=...)`` 中断恢复时记（D8）。"""
+    checkpoint_id = await _resolve_checkpoint_id(graph, config)
+    fallback = f"task-{ctx.task_id}-{seq_hint}"
+    key_part = checkpoint_id or fallback
+    payload: dict[str, Any] = {
+        "thread_id": thread_id,
+        "resume_kind": resume_kind,
+    }
+    if checkpoint_id:
+        payload["checkpoint_id"] = checkpoint_id
+    else:
+        payload["seq_hint"] = fallback
+    await _emit_semantic_event(
+        "checkpoint_resumed",
+        task_id=ctx.task_id,
+        run_id=ctx.run_id,
+        semantic_key=f"checkpoint:{thread_id}:{key_part}:resumed",
+        payload=payload,
+        correlation_id=ctx.run_id or None,
+    )
+
+
+def _resume_kind_and_hint(decision: Any) -> tuple[str, str]:
+    """resume 类型 + 稳定 seq_hint（clarify token 只取哈希，不存可重放 token）。"""
+    if isinstance(decision, Mapping) and decision.get("resumeToken"):
+        token = str(decision.get("resumeToken") or "")
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+        return "clarify", f"clarify-{digest}"
+    return "plan_confirmation", "plan"
+
+
 def _ag_permission_enabled() -> bool:
     return bool(getattr(settings, "ag_permission_enabled", False))
 
@@ -2397,6 +2693,15 @@ async def _request_tool_permission(
         risk = "write" if tool in _KWEY_WRITE_TOOLS else "exec"
 
     try:
+        # WB-3d：permission_requested 在面板发出前（只加上报，不改许可语义）。
+        await _emit_semantic_event(
+            "permission_requested",
+            task_id=task_id,
+            run_id=str(state.get("run_id") or ""),
+            semantic_key=f"permission:{int(task_id)}:{request_id}:requested",
+            payload={"request_id": request_id, "tool": tool, "risk": risk},
+            correlation_id=request_id,
+        )
         await _emit_tool_permission_request(
             state,
             request_id=request_id,
@@ -2408,10 +2713,29 @@ async def _request_tool_permission(
             reason=reason,
         )
         logger.info("等待用户许可：task_id=%s tool=%s request_id=%s", task_id, tool, request_id)
-        return await asyncio.wait_for(future, timeout=timeout)
+        decision = await asyncio.wait_for(future, timeout=timeout)
     except asyncio.TimeoutError:
         logger.warning("操作许可超时，按拒绝处理：task_id=%s tool=%s", task_id, tool)
+        # 超时也是「已决定」：事件写 timeout（返回值仍是 deny，语义不变）。
+        await _emit_semantic_event(
+            "permission_decided",
+            task_id=task_id,
+            run_id=str(state.get("run_id") or ""),
+            semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
+            payload={"request_id": request_id, "decision": "timeout", "tool": tool},
+            correlation_id=request_id,
+        )
         return "deny"
+    else:
+        await _emit_semantic_event(
+            "permission_decided",
+            task_id=task_id,
+            run_id=str(state.get("run_id") or ""),
+            semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
+            payload={"request_id": request_id, "decision": decision, "tool": tool},
+            correlation_id=request_id,
+        )
+        return decision
     finally:
         _pending_permissions.pop((int(task_id), request_id), None)
 
@@ -3089,9 +3413,21 @@ async def _call_llm_for_reply(
             name = call.get("name") or ""
             raw_args = call.get("args") or {}
             call_id = call.get("id")
+            tool_call_id = str(call_id or "")
+            event_step = step_order + 1
 
             # 只允许调用本次绑定的技能集（防模型幻觉出未授权/未绑定工具）
             if name not in tool_codes:
+                # WB-3d：blocked 替代 started（工具未执行，不得先报 started）。
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="tool_unbound",
+                )
                 messages.append(
                     ToolMessage(
                         content=f"[工具 {name} 未在本 Agent 的技能范围内，已忽略]",
@@ -3101,9 +3437,31 @@ async def _call_llm_for_reply(
                 continue
 
             # 调用前必过 registry 门禁（工具不存在 / P0-P1 禁用均在此拦下）
-            spec = registry.assert_invokable(name)
+            try:
+                spec = registry.assert_invokable(name)
+            except Exception:
+                # 未登记/被阶段门禁拦截：行为不变（原异常继续上抛），只补 blocked 证据。
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="tool_not_invokable",
+                )
+                raise
             handler = spec.handler
             if handler is None:
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="tool_unavailable",
+                )
                 messages.append(
                     ToolMessage(content=f"[工具 {name} 当前不可执行]", tool_call_id=call_id)
                 )
@@ -3115,6 +3473,15 @@ async def _call_llm_for_reply(
             # ---- AG-3 权限策略（默认关闭；只收紧，不替代现有 guard） ----
             policy_decision = _evaluate_permission_policy(name, call_args, workspace_path)
             if policy_decision is not None and policy_decision.effect.value == "deny":
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="policy_deny",
+                )
                 messages.append(
                     ToolMessage(
                         content=f"[权限策略拒绝：{policy_decision.reason}]",
@@ -3139,12 +3506,29 @@ async def _call_llm_for_reply(
                 )
                 if blocked is not None and verifications is not None:
                     verifications.append(blocked)
+                    await _emit_verification_event(
+                        task_id=task_id,
+                        state=state,
+                        step_order=event_step,
+                        tool=name,
+                        tool_call_id=tool_call_id,
+                        verification=blocked,
+                    )
                 continue
 
             policy_ask = (
                 policy_decision is not None and policy_decision.effect.value == "ask"
             )
             if policy_ask and (task_id is None or state is None):
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="policy_ask_no_context",
+                )
                 messages.append(
                     ToolMessage(
                         content="[权限策略要求人工确认，但当前无任务上下文，已跳过]",
@@ -3156,8 +3540,25 @@ async def _call_llm_for_reply(
                 )
                 if blocked is not None and verifications is not None:
                     verifications.append(blocked)
+                    await _emit_verification_event(
+                        task_id=task_id,
+                        state=state,
+                        step_order=event_step,
+                        tool=name,
+                        tool_call_id=tool_call_id,
+                        verification=blocked,
+                    )
                 continue
             if policy_ask and not settings.tool_permission_enabled:
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="policy_ask_panel_closed",
+                )
                 messages.append(
                     ToolMessage(
                         content="[权限策略要求人工确认，但许可面板已关闭，已跳过]",
@@ -3169,6 +3570,14 @@ async def _call_llm_for_reply(
                 )
                 if blocked is not None and verifications is not None:
                     verifications.append(blocked)
+                    await _emit_verification_event(
+                        task_id=task_id,
+                        state=state,
+                        step_order=event_step,
+                        tool=name,
+                        tool_call_id=tool_call_id,
+                        verification=blocked,
+                    )
                 continue
 
             # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
@@ -3192,6 +3601,15 @@ async def _call_llm_for_reply(
                     if decision == "allow_task" and not policy_ask:
                         _task_permission_grants.setdefault(int(task_id or -1), set()).add(name)
                     elif decision == "deny":
+                        await _emit_tool_call_event(
+                            "tool_call_blocked",
+                            task_id=task_id,
+                            state=state,
+                            step_order=event_step,
+                            tool=name,
+                            tool_call_id=tool_call_id,
+                            reason_code="approval_denied",
+                        )
                         messages.append(
                             ToolMessage(
                                 content=(
@@ -3236,10 +3654,27 @@ async def _call_llm_for_reply(
                         )
                         if blocked is not None and verifications is not None:
                             verifications.append(blocked)
+                            await _emit_verification_event(
+                                task_id=task_id,
+                                state=state,
+                                step_order=event_step,
+                                tool=name,
+                                tool_call_id=tool_call_id,
+                                verification=blocked,
+                            )
                         continue
 
             # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具）。
             _assert_mandate_active(task_id)
+            # WB-3d：started 在权限/审批通过后、handler 执行前（blocked 分支不会到这里）。
+            await _emit_tool_call_event(
+                "tool_call_started",
+                task_id=task_id,
+                state=state,
+                step_order=event_step,
+                tool=name,
+                tool_call_id=tool_call_id,
+            )
             try:
                 if task_id is not None:
                     # SE-7B 临界区：工具执行中受理插话只回 pending，离开边界后才注入。
@@ -3321,6 +3756,15 @@ async def _call_llm_for_reply(
             if verification is not None:
                 if verifications is not None:
                     verifications.append(verification)
+                # WB-3d：写后校验结果落 trace/verifications 时上报（不改判定）。
+                await _emit_verification_event(
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    verification=verification,
+                )
                 if verification.blocks_completion:
                     logger.warning(
                         "写后校验未通过：task_id=%s tool=%s status=%s reason=%s",
