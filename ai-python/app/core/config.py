@@ -241,6 +241,22 @@ class Settings(BaseSettings):
     # 【默认开启】shell_exec / code_exec 能在真机执行任意命令，
     #   没有事前确认等于把 rm -rf 的权限直接交给模型。
     tool_permission_enabled: bool = True
+
+    # ---------- AG Wave A（默认关闭，G-A3 验证后再开） ----------
+    # 权限策略（AG-3）：模式 + 默认工具能力；开启后只收紧，不替代 sandbox_guard。
+    ag_permission_enabled: bool = False
+    ag_permission_mode: str = "workspace_write"
+    # 工作区文件快照（AG-4）：默认写到 <output>/.verbot/snapshots；只覆盖 file_write。
+    ag_snapshot_enabled: bool = False
+    ag_snapshot_root: str = ""
+    # MCP 运行时（AG-5）：库已就绪；无 server 配置时不启用，避免空转。
+    ag_mcp_enabled: bool = False
+    # 上下文工程（AG-2）：Rules/AGENTS.md + 工作区索引注入；默认关闭。
+    ag_context_enabled: bool = False
+    ag_context_budget_chars: int = 12000
+    ag_context_max_files: int = 2000
+    ag_context_max_file_bytes: int = 262144
+    ag_context_user_rules_path: str = ""
     #: 等待用户决定的秒数；超时按拒绝处理（安全默认）。
     tool_permission_timeout_seconds: int = 120
 

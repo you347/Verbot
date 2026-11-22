@@ -8,7 +8,7 @@
 
 ## 0. 当前基线（2026-11-22 现采）
 
-> **主控同步（2026-11-22 晚）**：AG-1 两批已合入 `f3dfe17`（file_write/Kwey/DayMind 探针 + exec 默认阻断 + 真后端正例）；AG-4 模块/报告在主工作树未跟踪（勿动，待 G-A2）；AG-3/5/6 在各自 worktree（基线 `4879f5a`，未提交）；AG-2 缺失，已补派。AG-0 基线 tag 以 `f3dfe17` + 本次同步文档为准。exec 口径已批准为「无探针=unverified，不自动完成」；AG-3/4/5 feature flag 默认 false（用户同意）；AG-6 存储选型（Java `task_events` canonical）已批准。
+> **主控同步（2026-11-22 晚）**：AG-1 两批已合入 `f3dfe17`（file_write/Kwey/DayMind 探针 + exec 默认阻断 + 真后端正例）；AG-4 模块/报告在主工作树未跟踪（勿动，待 G-A2）；AG-3/5/6 在各自 worktree（基线 `4879f5a`，未提交）；AG-2 已交付并接入。AG-0 基线 tag 以 `f3dfe17` + 本次同步文档为准。exec 口径已批准为「无探针=unverified，不自动完成」；AG-3/4/5 feature flag 默认 false（用户同意）；AG-6 存储选型（Java `task_events` canonical）已批准。
 >
 > 旧基线记录（保留历史，不再作为开工依据）：HEAD `6622065`。
 - **已合入 master**：
@@ -224,7 +224,7 @@ AG-0 基线冻结（主控）
 4. **权限模式集合（已决）**：采用 AG-3 的 `read_only / workspace_write / auto / danger_full_access`；默认 `workspace_write`，但整体 feature flag 默认 false，G-A3 验证后再开。
 5. **快照存储（已决）**：AG-4 使用本地 `.verbot/snapshots`（内容寻址 + manifest），不引入 Java DB/对象存储；feature flag 默认 false。
 6. **事件日志落地（已批准）**：AG-6 选型为 **Java MySQL `task_events` canonical + Python 只读投影**；按 L1 变更流程交 SE-0/AG-ARCH，G-A2 不改 contracts/DB。
-7. **AG-2（已补派）**：从 baseline 创建 `feat/ag2-context` worktree；只产 `app/context/**` + 测试 + 报告；等待交付后进 G-A2。
+7. **AG-2（已交付并接入）**：`app/context/**` + 38/1 skip 测试 + 报告；G-A2 已接 `ag_context_enabled`（默认 false）与 LLM 前 ContextBundle 注入，失败只降级。
 
 ---
 

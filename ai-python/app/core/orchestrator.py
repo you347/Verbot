@@ -2215,6 +2215,151 @@ async def _emit_tool_permission_request(
     await get_connection_manager().send_to_user(state["user_id"], event)
 
 
+def _ag_permission_enabled() -> bool:
+    return bool(getattr(settings, "ag_permission_enabled", False))
+
+
+def _policy_path_for_tool(
+    tool: str, call_args: Mapping[str, Any], workspace_path: str
+) -> tuple[Optional[str], bool]:
+    """提取策略用的文件系统路径 + symlink 标记（仅 file_* / shell cwd）。"""
+    if tool in {"file_search", "file_read", "file_write"}:
+        raw = call_args.get("path")
+    elif tool == "shell_exec":
+        raw = call_args.get("cwd")
+    else:
+        return None, False
+    if not isinstance(raw, str) or not raw.strip():
+        return None, False
+    try:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute() and workspace_path:
+            candidate = Path(workspace_path) / candidate
+        is_link = candidate.is_symlink()
+        try:
+            is_link = bool(is_link or os.path.isjunction(str(candidate)))
+        except (AttributeError, OSError):
+            pass
+        return str(candidate.resolve(strict=False)), bool(is_link)
+    except OSError:
+        # 无法规范化时 fail-closed：让策略拒绝，而不是当普通路径放行。
+        return None, True
+
+
+def _evaluate_permission_policy(
+    tool: str, call_args: Mapping[str, Any], workspace_path: str
+) -> Any:
+    """AG-3 策略层（默认关闭）。返回 ``Decision`` 或 None。
+
+    策略只收紧：即使返回 allow，后续仍必须过现有高风险面板与 sandbox_guard。
+    配置/规则异常一律 fail-closed（DENY），不静默放行。
+    """
+    if not _ag_permission_enabled():
+        return None
+    from app.safety.permission_policy import (  # noqa: WPS433
+        Decision,
+        Effect,
+        Mode,
+        PermissionPolicy,
+        PermissionRequest,
+        decide,
+    )
+    from app.safety.sandbox_guard import default_allowed_roots  # noqa: WPS433
+
+    try:
+        mode = Mode(str(getattr(settings, "ag_permission_mode", "workspace_write")))
+        roots = tuple(str(p) for p in default_allowed_roots(workspace_path or None))
+        policy = PermissionPolicy(mode=mode, workspace_roots=roots)
+        path_value, is_symlink = _policy_path_for_tool(tool, call_args, workspace_path)
+        request = PermissionRequest(
+            tool=tool, path=path_value, is_symlink=is_symlink
+        )
+        return decide(request, policy)
+    except Exception as exc:  # noqa: BLE001 - 策略异常必须 fail-closed
+        logger.warning("权限策略不可用（按拒绝处理）：%s", type(exc).__name__)
+        return Decision(
+            effect=Effect.DENY,
+            reason=f"权限策略不可用：{type(exc).__name__}",
+            rule_id="policy_error",
+        )
+
+
+async def _call_tool_handler_with_snapshot(
+    handler: Callable[..., Awaitable[Any]],
+    *,
+    name: str,
+    call_args: Mapping[str, Any],
+    workspace_path: str,
+    agent_id: Optional[int],
+    task_id: Optional[int],
+    step_order: int,
+) -> Any:
+    """调用工具；AG-4 开启时给 file_write 做 before/after 快照。
+
+    快照失败只 WARN，不阻断工具；默认 flag 关闭。
+    """
+    snapshot: Any = None
+    path_value = call_args.get("path")
+    if (
+        bool(getattr(settings, "ag_snapshot_enabled", False))
+        and name == "file_write"
+        and task_id is not None
+        and isinstance(path_value, str)
+        and path_value
+    ):
+        try:
+            from app.workspace.snapshots import SnapshotManager  # noqa: WPS433
+
+            root = Path(settings.sandbox_output_path).expanduser()
+            snapshot_root = str(getattr(settings, "ag_snapshot_root", "") or "").strip() or None
+            turn_id = f"step-{step_order}"
+
+            def _begin() -> Any:
+                manager = SnapshotManager(root, snapshot_root=snapshot_root)
+                session = manager.begin_checkpoint(str(task_id), turn_id=turn_id)
+                session.capture_before(path_value)
+                return session
+
+            snapshot = await asyncio.to_thread(_begin)
+        except Exception as exc:  # noqa: BLE001 - 快照是安全网，不阻断工具
+            logger.warning(
+                "AG-4 快照开始失败（继续执行）：task_id=%s step=%s error=%s",
+                task_id, step_order, type(exc).__name__,
+            )
+            snapshot = None
+
+    try:
+        result = await handler(
+            **call_args,
+            workspace_path=workspace_path or None,
+            agent_id=agent_id,
+        )
+    except BaseException:
+        if snapshot is not None:
+            try:
+                await asyncio.to_thread(
+                    lambda: (
+                        snapshot.capture_after(path_value),
+                        snapshot.finish_checkpoint(status="partial"),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("AG-4 快照失败：task_id=%s error=%s", task_id, type(exc).__name__)
+        raise
+
+    if snapshot is not None:
+        try:
+            await asyncio.to_thread(
+                lambda: (
+                    snapshot.capture_after(path_value),
+                    snapshot.finish_checkpoint(),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("AG-4 快照失败：task_id=%s error=%s", task_id, type(exc).__name__)
+    return result
+
+
 async def _request_tool_permission(
     *,
     state: Optional[TaskGraphState],
@@ -2222,6 +2367,8 @@ async def _request_tool_permission(
     tool: str,
     args: dict[str, Any],
     workspace_path: str,
+    risk: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> str:
     """挂起等待用户对高风险工具的决定。
 
@@ -2241,12 +2388,13 @@ async def _request_tool_permission(
     future: asyncio.Future = loop.create_future()
     _pending_permissions[(int(task_id), request_id)] = future
     timeout = int(getattr(settings, "tool_permission_timeout_seconds", 120) or 120)
-    if tool in _KWEY_WRITE_TOOLS:
-        risk = "write"
-        reason = f"{tool} 将写入 Kwey 知识库（Kwey 侧可回滚），执行前需要你确认"
-    else:
-        risk = "exec"
-        reason = f"{tool} 可在本机执行任意命令，执行前需要你确认"
+    if reason is None:
+        if tool in _KWEY_WRITE_TOOLS:
+            reason = f"{tool} 将写入 Kwey 知识库（Kwey 侧可回滚），执行前需要你确认"
+        else:
+            reason = f"{tool} 可在本机执行任意命令，执行前需要你确认"
+    if risk is None:
+        risk = "write" if tool in _KWEY_WRITE_TOOLS else "exec"
 
     try:
         await _emit_tool_permission_request(
@@ -2827,6 +2975,26 @@ async def _call_llm_for_reply(
             lines.append(f"{i}. {step.get('description', '')}{suffix}")
         lines.append("如果某一步实际不可行，可以调整并说明原因，不要为了对齐计划而做无意义的事。")
         system_parts.append("\n".join(lines))
+    # AG-2：Rules/AGENTS.md + 工作区索引上下文（默认关闭；失败只降级，不阻断任务）。
+    if bool(getattr(settings, "ag_context_enabled", False)) and workspace_path:
+        try:
+            from app.context import collect_context  # noqa: WPS433
+
+            state_input = str((state or {}).get("input_text") or "")
+            user_rules = str(getattr(settings, "ag_context_user_rules_path", "") or "").strip()
+            bundle = collect_context(
+                workspace_root=workspace_path,
+                input_text=state_input,
+                target_paths=(),
+                user_rules_path=user_rules or None,
+                budget_chars=max(1, int(getattr(settings, "ag_context_budget_chars", 12000))),
+                max_files=max(1, int(getattr(settings, "ag_context_max_files", 2000))),
+                max_file_bytes=max(1, int(getattr(settings, "ag_context_max_file_bytes", 262144))),
+            )
+            if bundle.text:
+                system_parts.append("\n\n【项目规则与工作区上下文】\n" + bundle.text)
+        except Exception as exc:  # noqa: BLE001 - 上下文失败不阻断任务
+            logger.warning("AG-2 上下文组装失败（降级为空）：%s", type(exc).__name__)
     if system_parts:
         # ReAct 约束必须放在 system prompt 里，否则模型只描述不调用。
         # "每次回复只能做一个动作"限制并行幻觉；"必须输出工具调用"把描述转为行动。
@@ -2944,18 +3112,69 @@ async def _call_llm_for_reply(
             # 只保留工具声明过的参数，防止模型多传字段导致 TypeError
             call_args = {k: v for k, v in dict(raw_args).items() if k in spec.parameters}
 
-            # ---- 操作许可：高风险工具执行前必须经用户点头 ----
-            if name in _HIGH_RISK_TOOLS and settings.tool_permission_enabled:
+            # ---- AG-3 权限策略（默认关闭；只收紧，不替代现有 guard） ----
+            policy_decision = _evaluate_permission_policy(name, call_args, workspace_path)
+            if policy_decision is not None and policy_decision.effect.value == "deny":
+                messages.append(
+                    ToolMessage(
+                        content=f"[权限策略拒绝：{policy_decision.reason}]",
+                        tool_call_id=call_id,
+                    )
+                )
+                if trace is not None:
+                    trace.append({
+                        "tool": name,
+                        "ok": False,
+                        "elapsed_ms": 0,
+                        "args": call_args,
+                        "message": f"权限策略拒绝：{policy_decision.reason}",
+                        "data": None,
+                    })
+                logger.info(
+                    "权限策略拒绝：task_id=%s tool=%s rule=%s reason=%s",
+                    task_id, name, policy_decision.rule_id, policy_decision.reason,
+                )
+                continue
+
+            policy_ask = (
+                policy_decision is not None and policy_decision.effect.value == "ask"
+            )
+            if policy_ask and (task_id is None or state is None):
+                messages.append(
+                    ToolMessage(
+                        content="[权限策略要求人工确认，但当前无任务上下文，已跳过]",
+                        tool_call_id=call_id,
+                    )
+                )
+                continue
+            if policy_ask and not settings.tool_permission_enabled:
+                messages.append(
+                    ToolMessage(
+                        content="[权限策略要求人工确认，但许可面板已关闭，已跳过]",
+                        tool_call_id=call_id,
+                    )
+                )
+                continue
+
+            # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
+            needs_user_approval = (name in _HIGH_RISK_TOOLS) or policy_ask
+            if needs_user_approval and settings.tool_permission_enabled:
                 granted = _task_permission_grants.get(int(task_id or -1), set())
-                if name not in granted:
+                # policy ask 不被任务级 grant 静默满足；高风险工具沿用既有 grant 语义。
+                if policy_ask or name not in granted:
                     decision = await _request_tool_permission(
                         state=state,
                         task_id=task_id,
                         tool=name,
                         args=call_args,
                         workspace_path=workspace_path,
+                        reason=(
+                            policy_decision.reason
+                            if policy_ask and policy_decision is not None
+                            else None
+                        ),
                     )
-                    if decision == "allow_task":
+                    if decision == "allow_task" and not policy_ask:
                         _task_permission_grants.setdefault(int(task_id or -1), set()).add(name)
                     elif decision == "deny":
                         messages.append(
@@ -3005,16 +3224,24 @@ async def _call_llm_for_reply(
                 if task_id is not None:
                     # SE-7B 临界区：工具执行中受理插话只回 pending，离开边界后才注入。
                     async with steer.critical_section(int(task_id)):
-                        result = await handler(
-                            **call_args,
-                            workspace_path=workspace_path or None,
+                        result = await _call_tool_handler_with_snapshot(
+                            handler,
+                            name=name,
+                            call_args=call_args,
+                            workspace_path=workspace_path,
                             agent_id=agent_id,
+                            task_id=task_id,
+                            step_order=step_order,
                         )
                 else:
-                    result = await handler(
-                        **call_args,
-                        workspace_path=workspace_path or None,
+                    result = await _call_tool_handler_with_snapshot(
+                        handler,
+                        name=name,
+                        call_args=call_args,
+                        workspace_path=workspace_path,
                         agent_id=agent_id,
+                        task_id=None,
+                        step_order=step_order,
                     )
             except PathNotAllowedError:
                 # 模型常写相对路径（"demo-workspace/x.txt"），解析后落在工作区外被拒。

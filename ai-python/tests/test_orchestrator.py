@@ -61,6 +61,7 @@ class _FakeChatModel:
         self._responses = list(responses)
         self.calls = 0
         self.bound_schemas: Optional[list[dict[str, Any]]] = None
+        self.seen_messages: list[list[Any]] = []
 
     def bind_tools(self, schemas: list[dict[str, Any]]):
         self.bound_schemas = schemas
@@ -68,6 +69,7 @@ class _FakeChatModel:
 
     async def ainvoke(self, messages: list[Any]):
         self.calls += 1
+        self.seen_messages.append(list(messages))
         idx = min(self.calls - 1, len(self._responses) - 1)
         item = self._responses[idx]
         return item(messages) if callable(item) else item
@@ -527,3 +529,156 @@ def test_build_task_graph_has_checkpointer() -> None:
     """build_task_graph 已挂 MemorySaver checkpointer（P1落地设计 §5.2）。"""
     graph = orch.build_task_graph()
     assert graph.checkpointer is not None
+
+# ---------------------------------------------------------------------------
+# AG-3 / AG-4：Wave A 集成（默认 flag 关闭；显式开启时验证接线）
+# ---------------------------------------------------------------------------
+
+
+def test_ag_permission_policy_deny_blocks_handler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AG-3：read_only 模式下 file_write 在 handler 之前被策略拒绝。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    monkeypatch.setattr(settings, "ag_permission_mode", "read_only")
+    target = tmp_path / "out" / "a.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x", encoding="utf-8")
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_write", ok=True,
+            data={"path": str(target), "size": 1, "bytes_written": 1, "mode": "w"},
+            message="已写入", elapsed_ms=1,
+        )
+    )
+    registry = ToolRegistry((_file_write_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+    fake_model = _FakeChatModel([
+        _ai_tool_call("file_write", {"path": str(target), "content": "x", "mode": "w"}),
+        _ai_text("策略已拒绝，未写文件"),
+    ])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    state = _execute_state(_agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")]))
+    state["workspace_path"] = str(tmp_path / "ws")
+    out = run(orch.execute_node(state))
+
+    assert out["final_output"] == "策略已拒绝，未写文件"
+    assert spy.calls == []
+    assert out["verification_blockers"] == []
+
+
+def test_ag_permission_policy_ask_routes_to_existing_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AG-3：workspace_write + 工作区外 file_write → ask 走现有许可面板，允许后执行。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
+    monkeypatch.setattr(settings, "sandbox_output_dir", str(tmp_path / "output"))
+    (tmp_path / "output").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "ws").mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "outside" / "a.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("hi", encoding="utf-8")
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_write", ok=True,
+            data={"path": str(target), "size": 2, "bytes_written": 2, "mode": "w"},
+            message="已写入", elapsed_ms=1,
+        )
+    )
+    registry = ToolRegistry((_file_write_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+    permission_calls: list[dict[str, Any]] = []
+
+    async def fake_permission(**kwargs: Any) -> str:
+        permission_calls.append(kwargs)
+        return "allow_once"
+
+    monkeypatch.setattr(orch, "_request_tool_permission", fake_permission)
+    fake_model = _FakeChatModel([
+        _ai_tool_call("file_write", {"path": str(target), "content": "hi", "mode": "w"}),
+        _ai_text("已写入"),
+    ])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    state = _execute_state(_agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")]))
+    state["workspace_path"] = str(tmp_path / "ws")
+    out = run(orch.execute_node(state))
+
+    assert permission_calls and permission_calls[0]["tool"] == "file_write"
+    assert "workspace_write" in str(permission_calls[0].get("reason") or "")
+    assert spy.calls, "allow_once 后 handler 应执行"
+    assert out["verification_blockers"] == []
+
+
+def test_ag_snapshot_captures_file_write_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AG-4：开启 flag 后 file_write 产生 before/after manifest。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ag_snapshot_enabled", True)
+    monkeypatch.setattr(settings, "ag_snapshot_root", str(tmp_path / "snaps"))
+    monkeypatch.setattr(settings, "sandbox_output_dir", str(tmp_path / "output"))
+    target = tmp_path / "output" / "report.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("hi", encoding="utf-8")
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_write", ok=True,
+            data={"path": str(target), "size": 2, "bytes_written": 2, "mode": "w"},
+            message="已写入", elapsed_ms=1,
+        )
+    )
+    registry = ToolRegistry((_file_write_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+    fake_model = _FakeChatModel([
+        _ai_tool_call("file_write", {"path": str(target), "content": "hi", "mode": "w"}),
+        _ai_text("已写入"),
+    ])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    out = run(orch.execute_node(_execute_state(
+        _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
+    )))
+
+    assert out["final_output"] == "已写入"
+    manifests = list((tmp_path / "snaps").rglob("manifest.json"))
+    assert manifests, "开启 ag_snapshot_enabled 后必须落 checkpoint manifest"
+
+
+def test_ag_context_injects_agents_md_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AG-2：开启 flag 后，AGENTS.md 规则进入 system prompt；默认关闭不注入。"""
+    from app.core.config import settings
+
+    (tmp_path / "AGENTS.md").write_text("RULE-ALPHA: 先读后写\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "ag_context_enabled", True)
+    fake_model = _FakeChatModel([_ai_text("ok")])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    state = _execute_state()
+    state["workspace_path"] = str(tmp_path)
+    out = run(orch.execute_node(state))
+
+    assert out["final_output"] == "ok"
+    system_texts = [
+        str(getattr(m, "content", ""))
+        for m in fake_model.seen_messages[0]
+        if getattr(m, "type", "") == "system"
+    ]
+    assert system_texts and "RULE-ALPHA" in system_texts[0]
