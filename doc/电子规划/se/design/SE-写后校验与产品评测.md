@@ -160,6 +160,21 @@ if not decision.completed:
 - 建议门槛：`fake_completion_count=0`、clarify/steer 契约项 100%；完成率/步数/返工/介入率在首轮基线后冻结；
 - 换模型/提示词/加工具/改编排 → 跑全量并留基线对比表；指标下降必须解释或修复，不静默放过。
 
+### 4.5 种子评测集（已交付，2026-11-22）
+
+| 项 | 内容 |
+|---|---|
+| 数据 | `ai-python/evals/seed_cases.json`：**36 条**（§4.2 的 12 类各 3 条），全部 `tier=live` |
+| 核心 | `ai-python/app/core/eval_cases.py`：`load_cases` / `validate_cases` / `category_counts` / `seed_gate` |
+| 门槛 | 总量 30~50、12 类每类 ≥2、`case_id` 唯一 kebab-case、枚举/类型/分类不变式逐条报错 |
+| 依赖标注 | `requires` ∈ {kwey, daymind, sandbox, web, llm}；运行环境缺失时**显式 skip**，不计通过/失败 |
+| 测试 | `ai-python/tests/test_eval_cases.py`：11 例（种子真实性/覆盖/非法用例/加载器结构错误/门槛缺口） |
+
+相对 §4.1 模板的 additive 字段：`category`（12 类之一）、`requires`（环境依赖）、`expect.idempotent`（clarify×3 / flush 幂等）。
+分类不变式（代码校验）：clarify_* 必须 required；memory_hit 必须 forbidden；steer_boundary/pending 必须 expected；steer_overflow 必须 expected_but_rejected；normal 必须 completion=true；failure_deliverable/budget_stop 必须 completion=false；clarify_skip 的期望结果必须写明 assumptionNote。
+
+**未做（如实）**：未采集 live 基线、未冻结数值门槛、未把种子集接入 G3 运行器；“36 条可加载/可校验”≠“产品指标已达标”。
+
 ## 5. 本次已交付 / 未交付
 
 | 项 | 状态 |
@@ -171,7 +186,8 @@ if not decision.completed:
 | Kwey/DayMind 策略与 `verify_probes.py` 独立模块（异步探针 2s 超时） | **已交付（第四批，2026-11-22）** |
 | 未注册写/外部工具全局兜底 + exec 默认阻断 | **已交付（第四批）**：`TOOL_MODES` 覆盖 20 工具；exec → `unverified` 阻断（用户裁决「默认阻断（最安全）」） |
 | 真后端 file_write 正例（task→done，文件回读一致） | **已通过（2026-11-22）**：任务 10714171280 done，`demo-workspace/output/verify-e2e2.md` 16 字节 |
-| 真实评测集与 live 数据 | **未交付**（需真后端/真壳） |
+| 种子评测集（36 条 + 加载/校验/门槛） | **已交付（2026-11-22）**，见 §4.5 |
+| live 基线与冻结门槛 | **未交付**（需真后端/真壳逐条跑，missing requires 显式 skip） |
 | contracts/ADR 变更 | **无**（不需要；若 UI 要证据字段再走 SE-0） |
 
 > 第一批接线细节：`file_write` 成功后**同进程只读回读**（存在/大小；mode=w 再比对内容哈希），
@@ -184,7 +200,7 @@ if not decision.completed:
 1. ~~主控 G3 在 orchestrator 接线（§3.1）~~ + ~~第一批 file_write 策略/探针~~ + ~~任务级完成闸~~ —— **已完成（2026-11-22）**；
 2. ~~用种子负例（工具谎报成功）验证“假完成=0”~~ —— **纯函数/节点级已覆盖**（工具谎报成功 → unverified → 任务 error）；**真后端负例仍未跑**（生产工具无“谎报成功”构造面，exec 会先自报失败/受限）；
 3. ~~真后端挑 1 条真实写操作做回读，记录 VerificationResult~~ —— **已完成正例**（file_write 真后端 done + 文件回读一致，2026-11-22）；
-4. 建 30-50 条种子评测集，先采基线再冻结门槛（**待办**）；
+4. ~~建 30-50 条种子评测集~~（**已交付 36 条**，见 §4.5）；先采基线再冻结门槛（**待办**）；
 5. 每次模型/提示词/工具变更跑评测集回归（**待办**）；
 6. ~~Kwey/DayMind/exec 写类策略与探针~~ —— **已完成（第四批）**；exec 按裁决默认阻断。
 

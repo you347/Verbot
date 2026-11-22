@@ -239,4 +239,4 @@ AG-0 基线冻结（主控）
 - 已交付（AG-1 第一批）：`verify.py` / `product_eval.py` / `verify_policies.py`（file_write 回读）+ orchestrator 工具结果校验 + **任务级完成闸** + 验证/集成测试；全量 pytest 1098 passed / 33 skipped。详见 `ag/report/AG-1-报告.md`、`se/report/SE-VERIFY-EVAL-报告.md` §8。
 - §0 基线列表已过期：SE-3/4 设计文档**已在 master**（Wave1 合入），非未跟踪；verify/eval 与首批接线随本轮提交进入基线。
 - 第二批（同日）：**exec 口径已裁决**「默认阻断（最安全）」；Kwey/DayMind 异步只读探针、未注册写/外部工具全局兜底（`TOOL_MODES` 20 工具）已交付；定向 40 passed、全量 1149 passed / 34 skipped；真后端 file_write 正例任务 10714171280 done（回读一致）。
-- 仍未交付：**真实后端「工具谎报成功」负例**（生产工具无构造面；集成测试 fake 覆盖）、真实 Kwey/DayMind 服务回读、评测集/live 指标；**P4 不宣称整体通过**。
+- 仍未交付：**真实后端「工具谎报成功」负例**（生产工具无构造面；集成测试 fake 覆盖）、真实 Kwey/DayMind 服务回读、live 基线与门槛冻结（36 条种子集已交付）；**P4 不宣称整体通过**。
