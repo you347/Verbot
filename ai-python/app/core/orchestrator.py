@@ -64,7 +64,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequenc
 from app.core.clarify import clarify_node
 from app.core.config import settings
 from app.core.verify import VerificationResult, decide_completion
-from app.core.verify_policies import verify_tool_result_async
+from app.core.verify_policies import verification_for_blocked_tool, verify_tool_result_async
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 from app.schemas.internal import (
     AgentConfig,
@@ -3134,6 +3134,11 @@ async def _call_llm_for_reply(
                     "权限策略拒绝：task_id=%s tool=%s rule=%s reason=%s",
                     task_id, name, policy_decision.rule_id, policy_decision.reason,
                 )
+                blocked = verification_for_blocked_tool(
+                    name, f"权限策略拒绝：{policy_decision.reason}"
+                )
+                if blocked is not None and verifications is not None:
+                    verifications.append(blocked)
                 continue
 
             policy_ask = (
@@ -3146,6 +3151,11 @@ async def _call_llm_for_reply(
                         tool_call_id=call_id,
                     )
                 )
+                blocked = verification_for_blocked_tool(
+                    name, "权限策略要求人工确认但无任务上下文，工具未执行"
+                )
+                if blocked is not None and verifications is not None:
+                    verifications.append(blocked)
                 continue
             if policy_ask and not settings.tool_permission_enabled:
                 messages.append(
@@ -3154,6 +3164,11 @@ async def _call_llm_for_reply(
                         tool_call_id=call_id,
                     )
                 )
+                blocked = verification_for_blocked_tool(
+                    name, "权限策略要求人工确认但许可面板已关闭，工具未执行"
+                )
+                if blocked is not None and verifications is not None:
+                    verifications.append(blocked)
                 continue
 
             # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
@@ -3216,6 +3231,11 @@ async def _call_llm_for_reply(
                                 output_result="用户拒绝执行",
                                 duration_ms=0,
                             )
+                        blocked = verification_for_blocked_tool(
+                            name, "用户拒绝执行（操作许可），工具未执行"
+                        )
+                        if blocked is not None and verifications is not None:
+                            verifications.append(blocked)
                         continue
 
             # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具）。
