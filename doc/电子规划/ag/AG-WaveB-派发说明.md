@@ -1,5 +1,7 @@
 # AG Wave B 派发说明 · 运行态收尾 + 评测闭环 + 证据底座 + Jobs 增强
 
+> 后续批次：**Wave B2**（WB-3c 事件查询 / WB-3d Python 语义事件 / WB-5 Trace UI / WB-6 AgentRun 决策）见 `AG-WaveB2-派发说明.md`；本文件 WB-1..4 保持不变。
+
 > 定位：跨卡编排文档，**非 L1 契约、非 L2 真源**。契约真源仍是 `contracts/**` + ADR + `database/schema.sql`。
 > 依据：`AG-派发说明.md` §7/§13、`AG-6-事件日志与投影.md`、`se/report/SE-VERIFY-EVAL-报告.md` §10/§11、`ag/report/G-A2-集成报告.md`、`ag/report/G-A3-报告.md`。
 > 基线：HEAD `ebec53d`；Wave A G-A3 真后端 **3/3 通过**（报告未提交）；并行线仍有 orchestrator/conftest/test_orchestrator 未提交改动（G-A3 修复）。
