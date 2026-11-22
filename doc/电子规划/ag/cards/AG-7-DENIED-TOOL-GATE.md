@@ -43,7 +43,7 @@
 | V-2 | 策略 deny / ask 无上下文 / 面板关闭 → 同样进入 blocker | 集成测试或节点测试 |
 | V-3 | 读类工具被拒绝 → 不产生 blocker（不误伤） | 单元测试 |
 | V-4 | 全量 pytest 绿（若并行线改共享文件导致失败，单独披露不甩锅） | 原始输出 |
-| V-5 | live 复验：deny → 任务 error（需真壳/WS 回执；本轮不重启服务，标注待办） | 待办 |
+| V-5 | live 复验：deny → 任务 error；allow → exec 未注册探针 → unverified | **通过（2026-11-22 重启后）**：task 10714171303/10714171305 |
 
 ## 6. 停手条件
 
@@ -64,4 +64,7 @@
   20 passed
   ```
 - **全量**：1406 passed / 35 skipped，1 个已知 `test_wake` flake（单独复跑仍失败，非本卡改动面，按纪律不修），另一次环境性 139 复跑——如实披露。
-- **未做**：live 复验需要重启 Python（会中断并行任务），本轮未重启；V-5 待办。
+- **live 复验（2026-11-22 20:17 重启 Python，PID 77952）**：
+  - deny：WS 捕获 `tool_permission_request` → API 回执 deny → step `shell_exec` `skipped`（用户拒绝执行）→ 任务 **error**，摘要「⚠️ 存在未闭环的写后校验：shell_exec:failed」，`notifications` 无 task_done（task 10714171303）。
+  - allow_once：回执 HTTP 200（request_id `87cb9803d85f`）→ `shell_exec` 真执行（沙箱退出码 125，镜像缺失）→ 校验 `unverified` → 任务 **error**，摘要「shell_exec:unverified」，无 task_done（task 10714171305）。
+  - 结论：拒绝/未验证的写/外部工具均不再落 done；exec 默认阻断口径真后端确认。沙箱镜像缺失导致 allow 路径无法得到成功执行结果，但完成闸按预期阻断。
