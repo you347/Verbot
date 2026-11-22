@@ -5,7 +5,7 @@
  * 说明：plan 模式下 `POST /api/v1/tasks/{task_id}/confirm` 是 WebSocket plan_review 事件的 HTTP 回执通道
  *       （contracts/ws/events.md 5.5）。
  */
-import { http, type PageQuery, type PageResult, type RequestOptions } from './request'
+import { http, request, type PageQuery, type PageResult, type RequestOptions } from './request'
 
 /* -------------------------------------------------------------------------- */
 /* 类型定义                                                                   */
@@ -517,6 +517,64 @@ export function superviseTask(
   payload: TaskSuperviseRequest
 ): Promise<TaskSuperviseData> {
   return http.post<TaskSuperviseData>(`/api/v1/tasks/${task_id}/supervise`, payload)
+}
+
+/* -------------------------------------------------------------------------- */
+/* 自动拆解（WB-7A Stage A）                                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `POST /api/v1/tasks/{task_id}/decompose` 请求体。
+ *
+ * 两个字段均可选：`max_subtasks` 缺省 3（2..4），`instruction` ≤500 字。
+ */
+export interface TaskDecomposeRequest {
+  max_subtasks?: number | null
+  instruction?: string | null
+}
+
+/**
+ * 自动拆解候选子任务（**未落库**）。
+ *
+ * `depends_on` 为本次结果内的下标（0 起），仅作方案参考；
+ * `reason` 为选择该 Agent 的一句话理由。
+ */
+export interface TaskDecomposeSubtask {
+  agent_id: number
+  description: string
+  depends_on?: number[] | null
+  reason?: string | null
+}
+
+/** decompose 响应 data（候选方案；decompose 本身零副作用） */
+export interface TaskDecomposeData {
+  subtasks: TaskDecomposeSubtask[]
+}
+
+/** 自动拆解单次等待时长：大于后端 30s 上游超时，避免前端先断开 */
+const DECOMPOSE_TIMEOUT_MS = 40000
+
+/**
+ * 自动拆解：Leader LLM 生成 2~4 个候选子任务方案（WB-7A Stage A）。
+ *
+ * - 一次点击一次调用；**不建任务、不派发**（零副作用）；
+ * - 只有用户确认后调用 {@link superviseTask} 才真正并行执行；
+ * - 失败/超时由调用方统一提示（默认 silent，避免与业务提示重复）。
+ */
+export function decomposeTask(
+  task_id: number,
+  payload: TaskDecomposeRequest = {},
+  options: RequestOptions = { silent: true }
+): Promise<TaskDecomposeData> {
+  return request<TaskDecomposeData>(
+    {
+      url: `/api/v1/tasks/${task_id}/decompose`,
+      method: 'POST',
+      data: payload,
+      timeout: DECOMPOSE_TIMEOUT_MS
+    },
+    options
+  )
 }
 
 /* -------------------------------------------------------------------------- */

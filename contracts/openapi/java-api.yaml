@@ -1684,6 +1684,59 @@ paths:
                         $ref: '#/components/schemas/TaskSuperviseData'
 
   # ---------------------------------------------------------------------------
+  # 新增（WB-7A Stage A，只增不改）：自动拆解（Leader LLM 生成候选方案，零副作用）
+  #   仅任务所有者、仅顶层任务；一次调用一次 LLM；用户确认后才走既有 /supervise。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/decompose:
+    post:
+      operationId: taskDecompose
+      tags:
+        - task
+      summary: 自动拆解：生成候选子任务方案（不落库、不执行）
+      description: |
+        按父任务输入 + 当前用户可用 Agent 目录（只传 id/name/description/skills，不含密钥），
+        由 Leader LLM 生成 2..max_subtasks 个候选子任务方案（agent_id / description /
+        depends_on / reason）。**decompose 本身零副作用**：不创建 tasks / task_runs /
+        task_mandates / conversation_logs，不执行工具、不派发；用户确认后前端才调用
+        `POST /api/v1/tasks/{task_id}/supervise`。
+        错误：越权/不存在 404；非顶层任务或参数非法 400；模型输出不合法 422；
+        模型调用失败/超时 502。错误信息不含 prompt/密钥。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（仅顶层任务）
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskDecomposeRequest'
+      responses:
+        '200':
+          description: 候选方案（未落库）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskDecomposeData'
+        '400':
+          description: 非顶层任务 / max_subtasks 越界 / instruction 超长（业务码 40001）
+        '404':
+          description: 任务不存在或不属于当前用户（业务码 40401）
+        '422':
+          description: 模型输出不合法（业务码 40001；可回退手工填写）
+        '502':
+          description: 模型调用失败或超时（业务码 50001；可回退手工填写）
+
+  # ---------------------------------------------------------------------------
   # 新增（P5 / ADR D57，只增不改）：撤销任务 Mandate（仅任务所有者）
   #   `callback/**` 归内部通道（ADR D1/R1）；本接口属用户侧 JWT 通道。
   # ---------------------------------------------------------------------------
@@ -6448,6 +6501,49 @@ components:
         status:
           type: string
           description: 父任务派发后状态（如 executing）
+
+    TaskDecomposeRequest:
+      type: object
+      description: 自动拆解请求体（WB-7A Stage A；两个字段均可选）
+      properties:
+        max_subtasks:
+          type: integer
+          minimum: 2
+          maximum: 4
+          default: 3
+          description: 子任务上限（2..4，缺省 3）
+        instruction:
+          type: string
+          maxLength: 500
+          description: 可选补充要求（≤500 字；只作补充，不覆盖系统约束）
+
+    TaskDecomposeData:
+      type: object
+      description: 自动拆解响应 data（候选方案，未落库、未派发）
+      properties:
+        subtasks:
+          type: array
+          minItems: 2
+          maxItems: 4
+          items:
+            type: object
+            properties:
+              agent_id:
+                type: integer
+                format: int64
+                description: 执行 Agent ID（属于当前用户可用 Agent）
+              description:
+                type: string
+                maxLength: 500
+                description: 子任务描述（非空）
+              depends_on:
+                type: array
+                items:
+                  type: integer
+                description: 依赖的其它子任务下标（本次结果内 0 起；无自环/无环）
+              reason:
+                type: string
+                description: 选择该 Agent 的原因（一句话）
 
     StepTag:
       type: object

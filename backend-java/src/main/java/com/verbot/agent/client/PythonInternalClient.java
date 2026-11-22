@@ -3,6 +3,8 @@ package com.verbot.agent.client;
 import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.DecomposeTaskPayload;
+import com.verbot.agent.client.dto.DecomposeTaskResult;
 import com.verbot.agent.client.dto.MemoryReindexPayload;
 import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
@@ -86,4 +88,13 @@ public interface PythonInternalClient {
      * <p>Java 传入 {@code user_id} 与待重建条目；Python 只对缺失向量计费。</p>
      */
     MemoryReindexResult reindexMemories(MemoryReindexPayload payload);
+
+    /**
+     * {@code POST /api/v1/tasks/decompose} —— 自动拆解：Leader LLM 生成候选子任务方案（WB-7A）。
+     *
+     * <p>一次调用生成 2..max 个方案，<b>零副作用</b>（Python 不写业务表、不执行工具）；
+     * 用户确认后才由既有 {@code /tasks/supervisor} 执行。失败按 400/422/502 抛
+     * {@link PythonDecomposeException}（安全文案，不含 prompt/密钥）。</p>
+     */
+    DecomposeTaskResult decomposeTask(DecomposeTaskPayload payload);
 }

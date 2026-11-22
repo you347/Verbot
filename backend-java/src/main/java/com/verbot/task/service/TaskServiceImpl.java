@@ -2,8 +2,13 @@ package com.verbot.task.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.verbot.agent.client.PythonDecomposeException;
 import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.client.dto.AgentConfigPayload;
+import com.verbot.agent.client.dto.DecomposeAgentPayload;
+import com.verbot.agent.client.dto.DecomposeSubtaskPayload;
+import com.verbot.agent.client.dto.DecomposeTaskPayload;
+import com.verbot.agent.client.dto.DecomposeTaskResult;
 import com.verbot.agent.client.dto.SubtaskDescriptorPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
@@ -11,6 +16,7 @@ import com.verbot.agent.client.dto.TaskMandatePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
+import com.verbot.agent.dto.response.AgentSkillRef;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
@@ -30,10 +36,12 @@ import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.TaskMandateRevokeRequest;
 import com.verbot.task.dto.request.SubtaskSpec;
+import com.verbot.task.dto.request.TaskDecomposeRequest;
 import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
+import com.verbot.task.dto.response.TaskDecomposeData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
@@ -103,6 +111,16 @@ public class TaskServiceImpl implements TaskService {
     private static final int MAX_TASKS_PER_AGENT = 8;
 
     private static final int TITLE_MAX_LENGTH = 60;
+
+    /* ---- 自动拆解（WB-7A Stage A）：与卡 §3.1 的 2..4 / ≤500 保持一致 ---- */
+
+    private static final int DECOMPOSE_MIN_SUBTASKS = 2;
+
+    private static final int DECOMPOSE_MAX_SUBTASKS = 4;
+
+    private static final int DECOMPOSE_DEFAULT_SUBTASKS = 3;
+
+    private static final int DECOMPOSE_INSTRUCTION_MAX_LENGTH = 500;
 
     private static final String STATUS_CREATED = "created";
 
@@ -295,6 +313,11 @@ public class TaskServiceImpl implements TaskService {
     @Override
     public TaskSuperviseData supervise(long taskId, TaskSuperviseRequest request) {
         return supervise(requireLoginUserId(), taskId, request);
+    }
+
+    @Override
+    public TaskDecomposeData decompose(long taskId, TaskDecomposeRequest request) {
+        return decompose(requireLoginUserId(), taskId, request);
     }
 
     // ---------------------------------------------------------------------
@@ -767,6 +790,103 @@ public class TaskServiceImpl implements TaskService {
 
         log.info("多 Agent 编排已下发：parent_task_id={} 子任务数={}", parent.getId(), items.size());
         return new TaskSuperviseData(parent.getId(), items, STATUS_EXECUTING);
+    }
+
+    /**
+     * 自动拆解（WB-7A Stage A）：Leader LLM 生成候选子任务方案，**零副作用**。
+     *
+     * <p>步骤：</p>
+     * <ol>
+     *   <li>校验归属（越权 404）与顶层约束（子任务不再二次拆解，400）；</li>
+     *   <li>归一化 {@code max_subtasks}（2..4，缺省 3）与 {@code instruction}（≤500 字）；</li>
+     *   <li>按当前用户归属/未删除组装 Agent 简目（id/name/description/skills）——
+     *       <b>不带</b> API key、system_prompt、工作区文件内容；</li>
+     *   <li>转发 Python {@code POST /api/v1/tasks/decompose}（内部 key 通道），
+     *       失败按 400/422/502 抛 {@link PythonDecomposeException}。</li>
+     * </ol>
+     *
+     * <p>本方法只读：不建子任务行、不建 run/mandate、不改任务状态、不调
+     * {@code /tasks/supervisor}（Q-D2；用户确认后前端才调既有 supervise）。</p>
+     */
+    TaskDecomposeData decompose(long userId, long taskId, TaskDecomposeRequest request) {
+        Task parent = findOwnedTask(userId, taskId);
+        if (parent.getParentTaskId() != null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "仅顶层任务支持自动拆解");
+        }
+        int maxSubtasks = normalizeDecomposeMaxSubtasks(
+                request == null ? null : request.getMaxSubtasks());
+        String instruction = normalizeDecomposeInstruction(
+                request == null ? null : request.getInstruction());
+
+        List<Agent> agents = agentMapper.selectList(Wrappers.<Agent>lambdaQuery()
+                .eq(Agent::getUserId, userId)
+                .eq(Agent::getIsDeleted, false)
+                .orderByAsc(Agent::getId));
+        if (agents == null || agents.isEmpty()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "当前没有可用 Agent，请先创建 Agent 后再自动拆解");
+        }
+
+        List<DecomposeAgentPayload> catalog = new ArrayList<>(agents.size());
+        for (Agent agent : agents) {
+            List<String> skills = agentConfigAssembler.loadSkillRefs(agent.getId()).stream()
+                    .map(AgentSkillRef::getSkillCode)
+                    .filter(StringUtils::hasText)
+                    .toList();
+            DecomposeAgentPayload item = new DecomposeAgentPayload(
+                    agent.getId(), agent.getName(), agent.getRoleDescription(), skills);
+            catalog.add(item);
+        }
+
+        DecomposeTaskPayload payload = new DecomposeTaskPayload();
+        payload.setParentTaskId(parent.getId());
+        payload.setUserId(userId);
+        payload.setInputText(parent.getInputText());
+        payload.setWorkspacePath(parent.getWorkspacePath());
+        payload.setMaxSubtasks(maxSubtasks);
+        payload.setInstruction(instruction);
+        payload.setAgents(catalog);
+
+        DecomposeTaskResult result = pythonInternalClient.decomposeTask(payload);
+        if (result == null || result.getSubtasks() == null || result.getSubtasks().isEmpty()) {
+            throw new PythonDecomposeException(502, ResultCode.INTERNAL_ERROR.getCode(),
+                    "自动拆解服务返回空方案，请重试或手工填写子任务");
+        }
+
+        List<TaskDecomposeData.SubtaskItem> items = new ArrayList<>(result.getSubtasks().size());
+        for (DecomposeSubtaskPayload subtask : result.getSubtasks()) {
+            items.add(new TaskDecomposeData.SubtaskItem(
+                    subtask.getAgentId(),
+                    subtask.getDescription(),
+                    subtask.getDependsOn() == null ? List.of() : subtask.getDependsOn(),
+                    subtask.getReason() == null ? "" : subtask.getReason()));
+        }
+        log.info("自动拆解完成：task_id={} user_id={} subtasks={} max_subtasks={}",
+                taskId, userId, items.size(), maxSubtasks);
+        return new TaskDecomposeData(items);
+    }
+
+    /** 归一化自动拆解上限：缺省 3，越界抛 400（冻结码 40001）。 */
+    private static int normalizeDecomposeMaxSubtasks(Integer value) {
+        int max = value == null ? DECOMPOSE_DEFAULT_SUBTASKS : value;
+        if (max < DECOMPOSE_MIN_SUBTASKS || max > DECOMPOSE_MAX_SUBTASKS) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "max_subtasks 必须在 2..4 之间");
+        }
+        return max;
+    }
+
+    /** 归一化补充要求：去首尾空白，≤500 字；空值按无补充要求处理。 */
+    private static String normalizeDecomposeInstruction(String value) {
+        if (value == null) {
+            return "";
+        }
+        String text = value.strip();
+        if (text.length() > DECOMPOSE_INSTRUCTION_MAX_LENGTH) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "instruction 不能超过 500 字");
+        }
+        return text;
     }
 
     // ---------------------------------------------------------------------

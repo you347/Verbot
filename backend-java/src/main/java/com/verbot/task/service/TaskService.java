@@ -2,6 +2,7 @@ package com.verbot.task.service;
 
 import com.verbot.common.api.PageResult;
 import com.verbot.task.dto.TaskPlanStep;
+import com.verbot.task.dto.request.TaskDecomposeRequest;
 import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
@@ -11,6 +12,7 @@ import com.verbot.task.dto.request.TaskSuperviseRequest;
 import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
+import com.verbot.task.dto.response.TaskDecomposeData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
@@ -112,6 +114,19 @@ public interface TaskService {
      * Python 仅据 {@code task_id} 执行并经回调更新状态（ADR §5 业务表只 Java 写）。</p>
      */
     TaskSuperviseData supervise(long taskId, TaskSuperviseRequest request);
+
+    /**
+     * 自动拆解：Leader LLM 生成 2..max_subtasks 个候选子任务方案（WB-7A Stage A）。
+     *
+     * <p>仅任务所有者、仅顶层任务；一次调用一次 LLM；<b>零副作用</b>——
+     * 不建子任务/run/mandate、不改任务状态、不调 {@code /tasks/supervisor}。
+     * 用户确认后前端才走既有 {@link #supervise(long, TaskSuperviseRequest)}。</p>
+     *
+     * @param taskId  顶层任务 ID（须属于当前用户）
+     * @param request {@code max_subtasks}（2..4，缺省 3）与可选 {@code instruction}（≤500 字）
+     * @return 候选方案（agent_id/description/depends_on/reason）
+     */
+    TaskDecomposeData decompose(long taskId, TaskDecomposeRequest request);
 
     /**
      * 更新任务（重命名 / 置顶）。
