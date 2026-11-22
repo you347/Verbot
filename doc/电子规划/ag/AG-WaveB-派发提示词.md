@@ -116,6 +116,8 @@
 
 ## WB-3c · 事件投影与导出
 
+> 细化任务书见 `cards/WB-3c-EVENT-PROJECTION.md` 与 `AG-WaveB2-派发提示词.md`；本段为简版。
+
 ```
 你是 Wave B 的 WB-3c 执行者。前置：WB-3b 完成并验收。
 任务：GET /api/v1/sessions/{id}/events、GET /api/v1/tasks/{id}/events（只读、游标分页）；Java 导出 JSONL 供 product_eval；权限校验归属；不新增 WS。
@@ -126,6 +128,8 @@
 ---
 
 ## WB-3d · Python 语义事件
+
+> 细化任务书见 `cards/WB-3d-PY-SEMANTIC-EVENTS.md` 与 `AG-WaveB2-派发提示词.md`；本段为简版。
 
 ```
 你是 Wave B 的 WB-3d 执行者。前置：WB-3b 回调端点已验收；你只改 java_callback 与列出的 emit 点。
