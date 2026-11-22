@@ -1847,6 +1847,83 @@ paths:
           description: 状态冲突（任务非运行态，业务码 40901）
 
   # ===========================================================================
+  # 七·补充、canonical 事件只读查询（WB-3c / W-D8 已签口径，tag: task）
+  #   只读：不写回业务表、不新增 WS、不改事件类型；字段 snake_case。
+  #   只返回 canonical 行（schema_version >= 1 AND stream_seq IS NOT NULL），legacy 不出现。
+  #   task 端点按 task_id 过滤：正常事件在 session:{session_id} 流，legacy 无会话任务在
+  #   task:{task_id} 流——不假设任务事件一定在 task 流。
+  # ===========================================================================
+  /api/v1/tasks/{task_id}/events:
+    get:
+      operationId: taskEvents
+      tags:
+        - task
+      summary: 读取任务 canonical 事件（只读查询，游标分页）
+      description: |
+        W-D8 已签口径：
+
+        - 只读投影：当前态真源仍是 tasks/task_steps/conversation_logs，本接口不写回；
+        - 只返回 canonical 行（schema_version >= 1 且 stream_seq 非空），legacy 行不出现；
+        - 按 task_id 过滤（正常事件落 session:{session_id} 流、legacy 无会话任务落
+          task:{task_id} 流），不假设任务事件一定在 task 流；
+        - 稳定排序 (stream_id, stream_seq, id) ASC；只保证单 stream 内 stream_seq 单调，
+          不承诺跨 stream 全序（展示时间线请按 occurred_at，不作为审计顺序）；
+        - after 为上一页 next_cursor 原样回传（opaque，含 stream_id + seq）；空=从头；
+        - limit 默认 100、范围 1..500，越界/非整数 400；types 为逗号分隔的已登记事件类型，
+          未登记/空段 400，缺省=全部；
+        - 同一 cursor 重试返回同一窗口（事件日志只追加）；
+        - 空结果 200：{"events":[],"next_cursor":null}；
+        - 归属：tasks.user_id = 当前登录用户且未软删；不存在/越权统一 404（40401，不枚举）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+        - name: after
+          in: query
+          required: false
+          description: 上一页 next_cursor 原样回传（opaque base64url(stream_id + ":" + seq)）；空=从头
+          schema:
+            type: string
+            maxLength: 512
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数（W-D8：≤500）
+          schema:
+            type: integer
+            default: 100
+            minimum: 1
+            maximum: 500
+        - name: types
+          in: query
+          required: false
+          description: 逗号分隔的已登记事件类型（contracts/events/canonical-events.yaml）；空/缺省=全部
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功（data.events 可能为空；data.next_cursor=null 表示无更多）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/EventPageData'
+        '400':
+          description: 非法 after/limit/types 或 task_id（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 任务不存在、不属于当前用户或已软删（业务码 40401，不枚举）
+
+  # ===========================================================================
   # 七·补充、会话实体（P4.5，tag: session）
   #   sessions 是一等实体；tasks.session_id 仍是关联列。列表/重命名/删除/历史均走本组接口。
   # ===========================================================================
@@ -2088,6 +2165,80 @@ paths:
                         $ref: '#/components/schemas/SessionMessageData'
         '400':
           description: 参数不合法（如最新一条仍在执行、新开任务缺 agent_id）
+
+  # ===========================================================================
+  # 七·补充、canonical 事件只读查询（WB-3c / W-D8 已签口径，tag: session）
+  #   session 端点按 session_id 过滤（正常对应 stream session:{session_id}）；
+  #   只返回 canonical 行，legacy 不出现；不写回业务表、不新增 WS。
+  # ===========================================================================
+  /api/v1/sessions/{session_id}/events:
+    get:
+      operationId: sessionEvents
+      tags:
+        - session
+      summary: 读取会话 canonical 事件（只读查询，游标分页）
+      description: |
+        W-D8 已签口径：
+
+        - 只读投影：不写回业务表、不新增 WS；
+        - 只返回 canonical 行（schema_version >= 1 且 stream_seq 非空），legacy 行不出现；
+        - 按 session_id 过滤（正常对应 stream session:{session_id}）；
+        - 稳定排序 (stream_id, stream_seq, id) ASC；只保证单 stream 内 stream_seq 单调，
+          不承诺跨 stream 全序；
+        - after 为上一页 next_cursor 原样回传（opaque，含 stream_id + seq）；空=从头；
+        - limit 默认 100、范围 1..500，越界/非整数 400；types 为逗号分隔的已登记事件类型，
+          未登记/空段 400，缺省=全部；
+        - 同一 cursor 重试返回同一窗口（事件日志只追加）；
+        - 空结果 200：{"events":[],"next_cursor":null}；
+        - 归属：sessions.user_id = 当前登录用户且未软删；不存在/越权统一 404（40401，不枚举）。
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          description: 会话标识（与 tasks.session_id 同值）
+          schema:
+            type: string
+            maxLength: 64
+        - name: after
+          in: query
+          required: false
+          description: 上一页 next_cursor 原样回传（opaque base64url(stream_id + ":" + seq)）；空=从头
+          schema:
+            type: string
+            maxLength: 512
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数（W-D8：≤500）
+          schema:
+            type: integer
+            default: 100
+            minimum: 1
+            maximum: 500
+        - name: types
+          in: query
+          required: false
+          description: 逗号分隔的已登记事件类型（contracts/events/canonical-events.yaml）；空/缺省=全部
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 查询成功（data.events 可能为空；data.next_cursor=null 表示无更多）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/EventPageData'
+        '400':
+          description: 非法 after/limit/types（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 会话不存在、不属于当前用户或已软删（业务码 40401，不枚举）
 
   # ===========================================================================
   # 八、对话日志接口（tag: conversation）
@@ -7638,6 +7789,86 @@ components:
           type: string
           nullable: true
           description: 拒绝原因（仅 rejected）
+
+    # ---------------------------------------------------------------------
+    # canonical 事件只读查询（WB-3c / W-D8；读 GET /api/v1/{tasks|sessions}/{id}/events）
+    #   只含 schema_version>=1 且 stream_seq 非空的 canonical 行；排序
+    #   (stream_id, stream_seq, id) ASC；after 为 opaque cursor；legacy 行不出现。
+    #   导出 JSONL（EventExportService）字段一一对应：导出另带 schema_version/created_at
+    #   审计列，本模型另带 agent_id（导出不承诺 agent_id）。
+    # ---------------------------------------------------------------------
+    EventPageData:
+      type: object
+      description: canonical 事件分页（只读查询）
+      required:
+        - events
+      properties:
+        events:
+          type: array
+          description: 本页 canonical 事件（可能为空数组）
+          items:
+            $ref: '#/components/schemas/EventItem'
+        next_cursor:
+          type: string
+          nullable: true
+          description: |
+            下一页游标：base64url(stream_id + ":" + seq)，opaque，原样作为 after 回传；
+            null 表示没有更多（空结果同样返回 next_cursor=null）。
+
+    EventItem:
+      type: object
+      description: |
+        task_events canonical 行（字段 snake_case，声明顺序同卡面 §2.2）。seq 即
+        stream_seq（单 stream 内回放顺序）；payload 只存引用/摘要，不承载正文
+        （正文留在 conversation_logs / tool_result_events / outputs）。
+      properties:
+        event_id:
+          type: string
+          nullable: true
+          description: 幂等键 evt-<32hex>；可重复发生的运营事件为 null
+        stream_id:
+          type: string
+          description: 事件流 session:{session_id} / task:{task_id}
+        seq:
+          type: integer
+          format: int64
+          description: per-stream 单调序号（canonical 行非空）
+        type:
+          type: string
+          description: 事件类型（contracts/events/canonical-events.yaml 已登记）
+        actor:
+          type: string
+          description: 上报方 user/system/python/java/agent/scheduler/watchdog
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID
+        session_id:
+          type: string
+          nullable: true
+          description: 会话 ID；legacy 无会话任务为 null
+        run_id:
+          type: string
+          nullable: true
+          description: 运行 ID（可空）
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 执行 Agent（Java 反查写入，可空）
+        correlation_id:
+          type: string
+          nullable: true
+          description: 关联 ID：run_id/request_id/card_id/client_message_id
+        occurred_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 产生方时间（DB 本地时间 Asia/Shanghai，毫秒精度）；排序用 seq，不用该字段
+        payload:
+          type: object
+          nullable: true
+          description: 事件类型专属字段（JSON 原样嵌套；解析失败时降级为原文字符串，不丢事件）
 
     # ---------------------------------------------------------------------
     # clarify 卡/答案落库（WB-3b D7；写 POST /api/v1/callback/clarify/messages）

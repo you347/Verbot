@@ -3,12 +3,12 @@ package com.verbot.event.service;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.Writer;
 import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +31,11 @@ import java.util.Map;
  * <p><b>只导出 canonical 行</b>：{@code schema_version>=1 AND stream_seq IS NOT NULL}；
  * legacy 行（schema_version=0）不进入导出，避免把无 seq 的历史行冒充可回放序列
  * （WB-3a §1.4-6）。payload 原样嵌套；正文只以引用 id 出现。</p>
+ *
+ * <p><b>WB-3c 对齐</b>：过滤/排序改为与 API 共用 {@link CanonicalEventSql}
+ * （{@code (stream_id, stream_seq, id)} 升序），保证 JSONL 与
+ * {@link EventQueryService} 分页结果逐行同序；并修正真库 DATETIME 返回
+ * {@link java.time.LocalDateTime} 时的时间格式。</p>
  */
 @Service
 public class EventExportService {
@@ -50,22 +55,22 @@ public class EventExportService {
         this.objectMapper = objectMapper;
     }
 
-    /** 导出单任务 canonical 事件（按 stream_seq 升序）；返回写入行数。 */
+    /** 导出单任务 canonical 事件（排序同 API：stream_id, stream_seq, id）；返回写入行数。 */
     public long exportTask(long taskId, Writer out) throws IOException {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT " + SELECT_COLUMNS + " FROM task_events"
-                        + " WHERE task_id = ? AND schema_version >= 1 AND stream_seq IS NOT NULL"
-                        + " ORDER BY stream_seq ASC, id ASC",
+                        + " WHERE task_id = ? AND " + CanonicalEventSql.FILTER
+                        + " " + CanonicalEventSql.ORDER_BY,
                 taskId);
         return writeRows(rows, out);
     }
 
-    /** 导出单会话 canonical 事件（按 stream_id, stream_seq 升序）；返回写入行数。 */
+    /** 导出单会话 canonical 事件（排序同 API：stream_id, stream_seq, id）；返回写入行数。 */
     public long exportSession(String sessionId, Writer out) throws IOException {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT " + SELECT_COLUMNS + " FROM task_events"
-                        + " WHERE session_id = ? AND schema_version >= 1 AND stream_seq IS NOT NULL"
-                        + " ORDER BY stream_id ASC, stream_seq ASC, id ASC",
+                        + " WHERE session_id = ? AND " + CanonicalEventSql.FILTER
+                        + " " + CanonicalEventSql.ORDER_BY,
                 sessionId);
         return writeRows(rows, out);
     }
@@ -105,15 +110,7 @@ public class EventExportService {
     }
 
     private Object parsePayload(Object raw) {
-        if (raw == null) {
-            return null;
-        }
-        try {
-            JsonNode node = objectMapper.readTree(String.valueOf(raw));
-            return node;
-        } catch (RuntimeException e) {
-            return String.valueOf(raw);
-        }
+        return EventPayloadCodec.parse(objectMapper, raw);
     }
 
     private static String formatTime(Object value) {
@@ -122,6 +119,11 @@ public class EventExportService {
         }
         if (value instanceof Timestamp ts) {
             return ts.toLocalDateTime().format(TS);
+        }
+        // 真库（Connector/J）对 DATETIME 列返回 LocalDateTime，不是 Timestamp；
+        // 不处理会让导出时间变成 ISO 字符串，与 API/文档口径不一致
+        if (value instanceof LocalDateTime localDateTime) {
+            return localDateTime.format(TS);
         }
         return String.valueOf(value);
     }
