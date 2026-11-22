@@ -1,0 +1,136 @@
+"""AG-1 写后校验任务级完成闸（execute/persist/notify）集成测试。
+
+不调真实 LLM/网络/服务：伪造 ``_call_llm_for_reply`` 返回与 Java 回调客户端；
+证明「工具自报成功但校验失败 → 任务 error、无 task_done、PET fail」。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from app.core import orchestrator as orch
+from app.core.verify import VerificationResult
+from test_orchestrator import _FakeJavaClient, _agent_config, _execute_state
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+class _PersistJava(_FakeJavaClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.work_reports: list[Any] = []
+
+    async def report_work_report(self, payload: Any) -> dict[str, Any]:
+        self.work_reports.append(payload)
+        return {}
+
+
+def _patch_async(monkeypatch: pytest.MonkeyPatch, name: str, sink: list[Any] | None = None):
+    async def noop(*args: Any, **kwargs: Any) -> None:
+        if sink is not None:
+            sink.append({"args": args, "kwargs": kwargs})
+
+    monkeypatch.setattr(orch, name, noop)
+
+
+def test_execute_blocks_completion_when_verification_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _execute_state(_agent_config(skills=[]))
+
+    async def fake_llm(*args: Any, **kwargs: Any) -> str:
+        kwargs["verifications"].append(
+            VerificationResult("file_write", "failed", "回读内容不一致")
+        )
+        return "都写好了，任务完成"
+
+    monkeypatch.setattr(orch, "_call_llm_for_reply", fake_llm)
+    _patch_async(monkeypatch, "_emit_task_progress")
+    _patch_async(monkeypatch, "_emit_conversation_message")
+
+    out = run(orch.execute_node(state))
+    assert out["verification_blockers"] == [
+        {"tool": "file_write", "status": "failed", "reason": "回读内容不一致"}
+    ]
+    assert out["final_output"].startswith("⚠️")
+    assert "写后校验" in out["final_output"]
+    # 模型自述「任务完成」不得进入最终输出（防假完成文案）
+    assert "任务完成" not in out["final_output"]
+
+
+def test_execute_without_verification_keeps_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _execute_state(_agent_config(skills=[]))
+
+    async def fake_llm(*args: Any, **kwargs: Any) -> str:
+        return "你好，很高兴见到你"
+
+    monkeypatch.setattr(orch, "_call_llm_for_reply", fake_llm)
+    _patch_async(monkeypatch, "_emit_task_progress")
+    _patch_async(monkeypatch, "_emit_conversation_message")
+
+    out = run(orch.execute_node(state))
+    assert out["verification_blockers"] == []
+    assert out["final_output"] == "你好，很高兴见到你"
+
+
+def test_persist_reports_error_when_verification_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _execute_state(_agent_config(skills=[]))
+    state.update(
+        {
+            "final_output": "⚠️ 存在未闭环的写后校验：file_write:failed",
+            "verification_blockers": [
+                {"tool": "file_write", "status": "failed", "reason": "回读内容不一致"}
+            ],
+            "session_id": "s1",
+            "run_id": "r1",
+        }
+    )
+    java = _PersistJava()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: java)
+    _patch_async(monkeypatch, "_remember_turn")
+    _patch_async(monkeypatch, "_extract_long_term_memories")
+    _patch_async(monkeypatch, "_remember_result_summary")
+
+    run(orch.persist_node(state))
+    assert java.status_calls, "必须回调 task_status"
+    payload = java.status_calls[0][1]
+    assert payload["status"] == "error"
+    assert "写后校验" in payload["result_summary"]
+    assert java.work_reports, "必须回调 work_report"
+    report = java.work_reports[0]
+    report_status = report.get("status") if isinstance(report, dict) else getattr(report, "status", None)
+    assert report_status == "partial"
+
+
+def test_notify_with_blockers_suppresses_task_done_and_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _execute_state(_agent_config(skills=[]))
+    state.update(
+        {
+            "final_output": "⚠️ 存在未闭环的写后校验：file_write:failed",
+            "verification_blockers": [
+                {"tool": "file_write", "status": "failed", "reason": "回读内容不一致"}
+            ],
+            "session_id": "s1",
+        }
+    )
+    progress: list[Any] = []
+    notified: list[Any] = []
+    agent_status: list[Any] = []
+    _patch_async(monkeypatch, "_emit_task_progress", progress)
+    _patch_async(monkeypatch, "_emit_persistent_notify", notified)
+    _patch_async(monkeypatch, "_emit_agent_status_with_pet", agent_status)
+
+    run(orch.notify_node(state))
+
+    suffixes = [call["kwargs"].get("key_suffix") for call in notified]
+    assert "task_done" not in suffixes
+    assert "tts_done" in suffixes
+    tts_event = next(
+        call["kwargs"]["event"] for call in notified if call["kwargs"].get("key_suffix") == "tts_done"
+    )
+    assert tts_event["data"]["scene"] == "error"
+    assert agent_status[0]["kwargs"]["pet_state"] == "fail"
+    assert progress[0]["kwargs"]["step_description"] == "任务未通过写后校验"

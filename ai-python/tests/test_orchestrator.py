@@ -231,13 +231,25 @@ def test_execute_runs_file_search_via_registry(monkeypatch: pytest.MonkeyPatch) 
     assert step_kwargs["step_order"] == 1
 
 
-def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch) -> None:
-    """file_write 成功后必须回调 Java 落 outputs（补齐 P1落地设计 §4.3 链路）。"""
+def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """file_write 成功后必须回调 Java 落 outputs（补齐 P1落地设计 §4.3 链路）。
+
+    AG-1：该工具结果会经过写后回读校验，探针必须能读到真实文件——
+    因此夹具落一个真实临时文件（而不是假路径/非法 mode="overwrite"）。
+    """
+    target = tmp_path / "output" / "report.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("hi", encoding="utf-8")
     spy = _SpyHandler(
         result=ToolResult(
             tool="file_write",
             ok=True,
-            data={"path": "ws/output/report.md", "size": 42, "bytes_written": 42, "mode": "overwrite"},
+            data={
+                "path": str(target),
+                "size": target.stat().st_size,
+                "bytes_written": 2,
+                "mode": "w",
+            },
             message="已写入",
             elapsed_ms=2,
         )
@@ -247,7 +259,7 @@ def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch
 
     fake_model = _FakeChatModel(
         [
-            _ai_tool_call("file_write", {"path": "output/report.md", "content": "hi", "mode": "overwrite"}),
+            _ai_tool_call("file_write", {"path": str(target), "content": "hi", "mode": "w"}),
             _ai_text("已为你写出 report.md"),
         ]
     )
@@ -260,14 +272,15 @@ def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch
     out = run(orch.execute_node(_execute_state(config)))
 
     assert out["final_output"] == "已为你写出 report.md"
+    assert out["verification_blockers"] == []
     assert fake_java.output_calls, "file_write 成功后必须回调 outputs"
     payload = fake_java.output_calls[0]
     assert payload.user_id == 7
     assert payload.agent_id == 1
     assert payload.file_name == "report.md"
     assert payload.file_type == "md"
-    assert payload.file_path == "ws/output/report.md"
-    assert payload.file_size == 42
+    assert payload.file_path == str(target)
+    assert payload.file_size == target.stat().st_size
     assert payload.task_id == 1001
 
 
