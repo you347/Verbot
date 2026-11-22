@@ -63,6 +63,8 @@ Phase 4: WB-3d Python 语义事件 + WB-4 Jobs 增强（依赖 WB-3b/c）
 Phase 5: G-B1 主控验收 + G-B2 集成 + 统一 commit
 ```
 
+**执行状态（2026-11-22）**：WB-2a 已完成并通过——`verbot-sandbox:py3.13-prebuilt` 构建成功（Image ID `sha256:16e7b9…`），隔离自检（uid 1000/工作区 ro/output rw/断网）通过；真后端 exec allow_once 任务 **10714171306** step「沙箱执行完成」，仍按 `shell_exec:unverified` 收口 error、无 task_done。详见 `report/WB-2a-报告.md`。WB-2b 仍等 G-A3 提交。
+
 ## 5. 必须先裁决（阻塞派发）
 
 | # | 决策 | 建议 | 影响 |
