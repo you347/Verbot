@@ -8,7 +8,9 @@
 
 ## 0. 当前基线（2026-11-22 现采）
 
-- HEAD：`6622065`（`fix(sidebar): 删除冗余「任务栏」入口…`）。
+> **主控同步（2026-11-22 晚）**：AG-1 两批已合入 `f3dfe17`（file_write/Kwey/DayMind 探针 + exec 默认阻断 + 真后端正例）；AG-4 模块/报告在主工作树未跟踪（勿动，待 G-A2）；AG-3/5/6 在各自 worktree（基线 `4879f5a`，未提交）；AG-2 缺失，已补派。AG-0 基线 tag 以 `f3dfe17` + 本次同步文档为准。exec 口径已批准为「无探针=unverified，不自动完成」；AG-3/4/5 feature flag 默认 false（用户同意）；AG-6 存储选型（Java `task_events` canonical）已批准。
+>
+> 旧基线记录（保留历史，不再作为开工依据）：HEAD `6622065`。
 - **已合入 master**：
   - SE-5 会话时间线/任务卡/抽屉/轮次导航（`sessionCards.ts` / `TaskCard.vue` / `TaskDrawer.vue` / `useTurnNav.ts`）。
   - SE-6B/6F clarify（`app/core/clarify.py` + `clarify_evaluator.py` + `ClarifyCard.vue` + `clarify.ts`）。
@@ -212,14 +214,17 @@ AG-0 基线冻结（主控）
 
 ---
 
-## 11. 需要用户/主控先裁决的问题
+## 11. 已裁决 / 仍待事项（2026-11-22 主控同步）
 
-1. **基线范围**：工作树里 verify/eval、G3、SE-3/4 文档，哪些进 AG-BASELINE？哪些留给原泳道？AG-0 必须先定。
-2. **exec 的“完成口径”**：`code_exec`/`shell_exec` 无通用只读探针；AG-1 遇到时必须由主控裁决（建议：exec 任务不自动判完成，或要求任务显式声明验证命令）。这是 Wave A 唯一必须提前拍板的语义。
-3. **MCP 依赖策略**：是否允许引入 `mcp` 官方 SDK？默认卡要求零新依赖、最小 JSON-RPC；若要 SDK，先批。
-4. **权限模式集合**：AG-3 建议 `read_only / workspace_write / auto / danger_full_access`；是否与产品命名/Java 配置一致，主控确认。
-5. **快照存储**：AG-4 默认本地 `.verbot/snapshots`（临时/工作区）；是否要进 Java DB/对象存储，G-A2 再定。
-6. **事件日志落地位置**：AG-6 会在设计里比较「Java DB 事件表 / Python SQLite / 双写投影」；主控需在 G-A1 选型，避免第二真源。
+> 用户已答复「补派 AG-2 / 授权 AG-0 commit/tag / 同步 / 同意 / 批准」。以下为决议。
+
+1. **基线范围（已决）**：AG-1 两批以 `f3dfe17` 为基线；AG-0 报告 + 本同步文档纳入 baseline；AG-4 未跟踪产物与 G-A2 阻塞报告不纳入 baseline（AG-4 由 G-A2 处理）；AG-3/5/6 以各自 worktree 产物为输入。
+2. **exec 完成口径（已决）**：`code_exec`/`shell_exec` 无通用只读探针 → 默认 `unverified`、不自动完成；已在 AG-1 第二批落地，报告已同步。
+3. **MCP 依赖策略（已决）**：不新增 `mcp` SDK；AG-5 用标准库 + 现有 httpx 实现最小 JSON-RPC；运行时接入 feature flag 默认 false。
+4. **权限模式集合（已决）**：采用 AG-3 的 `read_only / workspace_write / auto / danger_full_access`；默认 `workspace_write`，但整体 feature flag 默认 false，G-A3 验证后再开。
+5. **快照存储（已决）**：AG-4 使用本地 `.verbot/snapshots`（内容寻址 + manifest），不引入 Java DB/对象存储；feature flag 默认 false。
+6. **事件日志落地（已批准）**：AG-6 选型为 **Java MySQL `task_events` canonical + Python 只读投影**；按 L1 变更流程交 SE-0/AG-ARCH，G-A2 不改 contracts/DB。
+7. **AG-2（已补派）**：从 baseline 创建 `feat/ag2-context` worktree；只产 `app/context/**` + 测试 + 报告；等待交付后进 G-A2。
 
 ---
 
