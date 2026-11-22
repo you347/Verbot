@@ -45,7 +45,6 @@ interface NavLink {
 }
 
 const main_links: NavLink[] = [
-  { to: '/dashboard', label: '任务栏', icon: 'grid' },
   { to: '/outputs', label: '产出', icon: 'library' },
   { to: '/reports', label: '简报', icon: 'doc' }
 ]
