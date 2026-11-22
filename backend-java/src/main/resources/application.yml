@@ -180,11 +180,21 @@ verbot:
       # 扫描间隔与首次延迟（毫秒）
       scan-interval-ms: ${VERBOT_TASK_WATCHDOG_SCAN_INTERVAL_MS:120000}
       initial-delay-ms: ${VERBOT_TASK_WATCHDOG_INITIAL_DELAY_MS:45000}
-  # 会话模型（P4.5 §9.4 双写切换）
-  # P2 阶段必须为 false：user 消息仍由 Python 回调落库，Java 只写 Session/Task 与计数，
-  # 否则同一句用户消息会被双写。P3 同一维护窗口内 Python 停止 user 回调后再置 true。
+  # 会话模型（P4.5 §9.4 双写切换；WB-3b D6 起默认 true）
+  # 默认 true：Java 发送路径写普通 user 消息（conversation_logs），Python 只回传
+  # assistant 最终消息与 steer 注入的 user 消息（role=user + metadata.steered），
+  # 两条路径互不重叠，message_count 各 +1。
+  # 回滚：置 false（或 VERBOT_SESSION_WRITE_USER_MESSAGE=false），已写行保留；
+  # 此时 user 消息回到 Python 回调落库，事件 content_origin=task_input_text。
   session:
-    write-user-message: ${VERBOT_SESSION_WRITE_USER_MESSAGE:false}
+    write-user-message: ${VERBOT_SESSION_WRITE_USER_MESSAGE:true}
+  # 事件日志（WB-3b / AG-6）：canonical envelope 写入开关。
+  # true=写 event_id/stream_id/stream_seq/session/user/agent/correlation/schema_version/
+  # occurred_at（schema_version=1）；false=逻辑回滚，只写旧 5 列，扫描器与旧读路径不变，
+  # canonical 读/导出看不到关闭期间的事件；关闭时 /api/v1/callback/events 直接 50001 拒绝。
+  eventlog:
+    write:
+      envelope: ${VERBOT_EVENTLOG_WRITE_ENVELOPE:true}
   # 工具结果账本（P6/A1）：Python 上报【折叠前完整正文】，Java 只追加写 tool_result_events，
   # 作为 P6/C1 上下文折叠的可回溯依据（负债可偿还）。
   tool-ledger:

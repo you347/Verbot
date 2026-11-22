@@ -1,5 +1,7 @@
 package com.verbot.task.service;
 
+import com.verbot.event.service.EventStore;
+
 import jakarta.annotation.PostConstruct;
 
 import org.slf4j.Logger;
@@ -84,6 +86,9 @@ public class TaskDispatchLimiter {
     /** 只读事务（REQUIRES_NEW）：避免调用方旧快照看不到其它实例刚提交的槽行。 */
     private final TransactionTemplate readTx;
 
+    /** canonical 事件写入（WB-3b）：slot_reclaimed 与 DELETE 同一事务。 */
+    private final EventStore eventStore;
+
     @Autowired
     public TaskDispatchLimiter(JdbcTemplate jdbcTemplate,
                                PlatformTransactionManager transactionManager,
@@ -91,7 +96,8 @@ public class TaskDispatchLimiter {
                                @Value("${verbot.task.max-concurrent-runs-per-user:3}")
                                int maxConcurrentPerUser,
                                @Value("${verbot.task.instance-id:}") String instanceId,
-                               @Value("${verbot.task.slot-ttl-seconds:120}") int slotTtlSeconds) {
+                               @Value("${verbot.task.slot-ttl-seconds:120}") int slotTtlSeconds,
+                               EventStore eventStore) {
         this.jdbcTemplate = jdbcTemplate;
         this.maxConcurrent = Math.max(1, maxConcurrent);
         this.maxConcurrentPerUser = Math.max(1, maxConcurrentPerUser);
@@ -102,6 +108,7 @@ public class TaskDispatchLimiter {
         this.readTx = new TransactionTemplate(transactionManager);
         this.readTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.readTx.setReadOnly(true);
+        this.eventStore = eventStore;
     }
 
     /** 测试/手工装配用：从 JdbcTemplate 的 DataSource 建事务管理器，使用随机实例 ID。 */
@@ -116,7 +123,8 @@ public class TaskDispatchLimiter {
                 new org.springframework.jdbc.datasource.DataSourceTransactionManager(
                         java.util.Objects.requireNonNull(jdbcTemplate.getDataSource(),
                                 "TaskDispatchLimiter 需要绑定 DataSource 的 JdbcTemplate")),
-                maxConcurrent, maxConcurrentPerUser, instanceId, slotTtlSeconds);
+                maxConcurrent, maxConcurrentPerUser, instanceId, slotTtlSeconds,
+                new EventStore(jdbcTemplate));
     }
 
     /**
@@ -297,10 +305,10 @@ public class TaskDispatchLimiter {
                                     + "                     AND r.state IN ('pending','running'))",
                             taskId, slotTtlSeconds);
                     if (removed > 0) {
-                        jdbcTemplate.update(
-                                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
-                                        + " VALUES (?, NULL, 'slot_reclaimed', ?, 'system')",
-                                taskId, reclaimPayload(ownerInstance, heartbeatAt));
+                        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                                taskId, null, "slot_reclaimed",
+                                reclaimPayload(ownerInstance, heartbeatAt), "system",
+                                null, null, java.time.LocalDateTime.now()));
                     }
                     return removed;
                 });

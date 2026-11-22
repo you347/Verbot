@@ -886,19 +886,45 @@ CREATE TABLE task_runs (
   KEY idx_task_runs_state (state, heartbeat_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行实例表（运行态唯一真源）';
 
--- P5.3 task_events — 任务审计事件表（只追加，不修改）
+-- P5.3 task_events — 任务审计事件表（只追加，不修改；WB-3 起兼作 canonical 事件日志）
+--   WB-3b（AG-6，WB-3a D1-D9 签字）additive 升级：新增 canonical envelope 列，
+--   既有列（id/task_id/run_id/event_type/payload/actor/created_at）类型与语义零改动；
+--   旧 INSERT 只写原有 5 列仍可工作（新列可空/有默认）；不做历史回填、不分区；
+--   legacy 行 schema_version=0 且 event_id/stream_id/stream_seq 为 NULL，不进入 canonical 分页。
 DROP TABLE IF EXISTS task_events;
 CREATE TABLE task_events (
-  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  task_id     BIGINT UNSIGNED NOT NULL,
-  run_id      CHAR(36)        DEFAULT NULL,
-  event_type  VARCHAR(32)     NOT NULL COMMENT 'created/dispatched/run_started/reported/run_ended/mandate_revoked/resumed/report_rejected/slot_reclaimed',
-  payload     JSON            DEFAULT NULL,
-  actor       VARCHAR(32)     NOT NULL COMMENT 'user/system/python/agent',
-  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_id        BIGINT UNSIGNED NOT NULL,
+  run_id         CHAR(36)        DEFAULT NULL,
+  event_type     VARCHAR(32)     NOT NULL COMMENT 'created/queued/dispatched/run_started/reported/run_ended/report_rejected/mandate_revoked/mandate_reissued/revoked_converged/slot_reclaimed/task_step_started/task_step_finished/message_user_submitted/message_assistant_committed/plan_requested/plan_confirmed/tool_result_recorded/artifact_created/notification_sent/cost_summarized/permission_requested/permission_decided/clarify_requested/clarify_resumed/clarify_degraded/steer_*/verification_result/completion_decided/checkpoint_*/error_raised/run_restarted/run_recovered',
+  payload        JSON            DEFAULT NULL,
+  actor          VARCHAR(32)     NOT NULL COMMENT 'user/system/python/java/agent/scheduler/watchdog',
+  created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  event_id       VARCHAR(64)     DEFAULT NULL COMMENT '幂等键：evt-<sha256前32hex>；legacy/无稳定键的事件为 NULL',
+  stream_id      VARCHAR(96)     DEFAULT NULL COMMENT '事件流：session:{session_id} / task:{task_id}',
+  stream_seq     BIGINT          DEFAULT NULL COMMENT 'Java ingest 在事务内分配的 per-stream 单调序',
+  session_id     VARCHAR(64)     DEFAULT NULL COMMENT '会话 ID（Java 反查 tasks，不采信回调自报）；legacy 为 NULL',
+  user_id        BIGINT UNSIGNED DEFAULT NULL COMMENT '归属用户（Java 反查，不采信回调自报）',
+  agent_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '执行 Agent（Java 反查）',
+  correlation_id VARCHAR(64)     DEFAULT NULL COMMENT '关联 ID：run_id/request_id/card_id/client_message_id',
+  schema_version SMALLINT        NOT NULL DEFAULT 0 COMMENT '0=legacy/旧 INSERT；1=canonical v1（Java 显式写）',
+  occurred_at    DATETIME(3)     DEFAULT NULL COMMENT '产生方时间；排序一律用 stream_seq',
   PRIMARY KEY (id),
-  KEY idx_task_events_task (task_id, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务审计事件表（只追加，不修改）';
+  KEY idx_task_events_task (task_id, created_at),
+  UNIQUE KEY uk_task_events_event_id (event_id),
+  UNIQUE KEY uk_task_events_stream_seq (stream_id, stream_seq)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务审计事件表（只追加，不修改；WB-3 canonical 事件日志）';
+
+-- WB-3b task_event_streams — 事件流序号分配器（不是日志；只做 per-stream seq）
+--   写入算法（Java EventStore，单事务）：SELECT ... FOR UPDATE 取 next_seq →
+--   不存在则 INSERT(next_seq=1) 并取 1（重复键竞态重读）→ next_seq+1 写事件。
+DROP TABLE IF EXISTS task_event_streams;
+CREATE TABLE task_event_streams (
+  stream_id  VARCHAR(96) NOT NULL COMMENT '事件流：session:{session_id} / task:{task_id}',
+  next_seq   BIGINT      NOT NULL DEFAULT 0 COMMENT '已分配的最大 seq；下一个事件取 next_seq+1',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (stream_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='事件流序号分配器（非日志）';
 
 -- P5.4 callback_dedup — 回调幂等表（插入成功才处理业务）
 --   claim 语义：INSERT INTO callback_dedup(op, request_id, task_id) VALUES(...)；
@@ -1006,6 +1032,11 @@ CREATE TABLE tool_result_events (
 -- P6 增量合计：新增 1 张表（tool_result_events）；新增后 schema.sql 共 32 张表。
 --   写权归属：Java（经 POST /api/v1/callback/tasks/{task_id}/tool-results 回调落库），
 --   符合边界铁律 1「业务表只有 Java 能写」；Python 不直连本表。
+
+-- WB-3 增量合计：新增 1 张表（task_event_streams）、task_events +9 列 +2 个唯一键；
+--   新增后 schema.sql 共 33 张表。迁移脚本见
+--   database/migrations/2026-11-22_agent_event_log.sql（回滚脚本同目录 *_rollback.sql）。
+--   写权归属：Java（event 包 EventStore/EventIngestService）；不做历史回填、不分区。
 
 
 -- ============================================================================

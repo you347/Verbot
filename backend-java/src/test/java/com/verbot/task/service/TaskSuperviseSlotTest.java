@@ -7,6 +7,7 @@ import com.verbot.agent.entity.AgentSkill;
 import com.verbot.agent.entity.Skill;
 import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
+import com.verbot.event.service.EventStore;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.task.entity.Task;
@@ -110,12 +111,12 @@ class TaskSuperviseSlotTest {
             TaskMandateService mandateService = new TaskMandateService(jdbcTemplate,
                     template.getMapper(AgentSkillMapper.class),
                     template.getMapper(SkillMapper.class),
-                    new ObjectMapper());
+                    new ObjectMapper(), new EventStore(jdbcTemplate));
 
             // 槽上限 1：supervise 若父子各占槽，第三个任务再也申请不到
             TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 1, 1);
             TaskRunService runServiceInstance =
-                    new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
+                    new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter, new EventStore(jdbcTemplate));
 
             jdbc = jdbcTemplate;
             dataSource = driverManagerDataSource;

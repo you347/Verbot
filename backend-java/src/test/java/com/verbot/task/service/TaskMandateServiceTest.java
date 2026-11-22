@@ -8,6 +8,7 @@ import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -78,11 +79,15 @@ class TaskMandateServiceTest {
     @Mock
     private SkillMapper skillMapper;
 
+    @Mock
+    private EventStore eventStore;
+
     private TaskMandateService service;
 
     @BeforeEach
     void setUp() {
-        service = new TaskMandateService(jdbcTemplate, agentSkillMapper, skillMapper, new ObjectMapper());
+        service = new TaskMandateService(jdbcTemplate, agentSkillMapper, skillMapper,
+                new ObjectMapper(), eventStore);
     }
 
     // ---------------------- Mockito 单测 ----------------------
@@ -143,9 +148,9 @@ class TaskMandateServiceTest {
                 eq(42L), eq(1L), eq(5L), eq("explicit"), eq("user"), anyString(), anyString());
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("UPDATE tasks SET mandate_id")), eq(99L), eq(42L));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("created"), anyString());
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "created".equals(e.eventType()) && Long.valueOf(42L).equals(e.taskId())
+                        && "task:42:created".equals(e.semanticKey())));
     }
 
     @Test
@@ -238,10 +243,9 @@ class TaskMandateServiceTest {
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("UPDATE task_mandates SET revoked_at")),
                 eq(1L), eq("用户撤销"), eq(42L));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("mandate_revoked"),
-                argThat((String json) -> json.contains("用户撤销")));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "mandate_revoked".equals(e.eventType()) && Long.valueOf(42L).equals(e.taskId())
+                        && e.payloadJson().contains("用户撤销")));
     }
 
     @Test
@@ -290,7 +294,8 @@ class TaskMandateServiceTest {
             SkillMapper skillMapper = template.getMapper(SkillMapper.class);
 
             realJdbc = jdbc;
-            realService = new TaskMandateService(jdbc, agentSkillMapper, skillMapper, new ObjectMapper());
+            realService = new TaskMandateService(jdbc, agentSkillMapper, skillMapper,
+                    new ObjectMapper(), new EventStore(jdbc));
             realRunner = new TaskMandateBackfillRunner(realService, jdbc);
             dbAvailable = true;
         } catch (Exception e) {

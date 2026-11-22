@@ -104,7 +104,8 @@ class ToolResultLedgerRealDbTest {
                     null,
                     new CallbackDedupStore(template.getMapper(CallbackDedupMapper.class)),
                     null,
-                    template.getMapper(ToolResultEventMapper.class));
+                    template.getMapper(ToolResultEventMapper.class),
+                    new com.verbot.event.service.EventStore(jdbcTemplate));
 
             jdbc = jdbcTemplate;
             dbAvailable = true;

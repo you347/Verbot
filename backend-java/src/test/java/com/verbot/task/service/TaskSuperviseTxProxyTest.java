@@ -7,6 +7,7 @@ import com.verbot.agent.entity.AgentSkill;
 import com.verbot.agent.entity.Skill;
 import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
@@ -185,7 +186,8 @@ class TaskSuperviseTxProxyTest {
         TaskRunService taskRunService(TaskRunMapper taskRunMapper,
                                       JdbcTemplate jdbcTemplate,
                                       TaskDispatchLimiter taskDispatchLimiter) {
-            return new TaskRunService(taskRunMapper, jdbcTemplate, taskDispatchLimiter);
+            return new TaskRunService(taskRunMapper, jdbcTemplate, taskDispatchLimiter,
+                    new EventStore(jdbcTemplate));
         }
 
         @Bean
@@ -193,7 +195,7 @@ class TaskSuperviseTxProxyTest {
                                               AgentSkillMapper agentSkillMapper,
                                               SkillMapper skillMapper) {
             return new TaskMandateService(jdbcTemplate, agentSkillMapper, skillMapper,
-                    new ObjectMapper());
+                    new ObjectMapper(), new EventStore(jdbcTemplate));
         }
 
         @Bean

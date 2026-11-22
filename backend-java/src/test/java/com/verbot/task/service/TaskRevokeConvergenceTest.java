@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.verbot.callback.mapper.NotificationMapper;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
@@ -92,9 +93,10 @@ class TaskRevokeConvergenceTest {
             TaskRunMapper runMapper = new SqlSessionTemplate(factory).getMapper(TaskRunMapper.class);
 
             TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 12, 3);
-            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
+            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter,
+                    new EventStore(jdbcTemplate));
             TaskMandateService mandates = new TaskMandateService(
-                    jdbcTemplate, null, null, new ObjectMapper());
+                    jdbcTemplate, null, null, new ObjectMapper(), new EventStore(jdbcTemplate));
             TaskWriteTxService writeTx = new TaskWriteTxService(
                     taskMapper, runService, mandates, dispatchLimiter, jdbcTemplate);
 

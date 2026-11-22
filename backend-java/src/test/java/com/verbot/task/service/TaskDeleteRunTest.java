@@ -3,6 +3,7 @@ package com.verbot.task.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
@@ -86,9 +87,10 @@ class TaskDeleteRunTest {
 
             // 槽上限 1：删除前第二个任务申请不到，删除后可以申请到
             TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 1, 1);
-            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
+            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter,
+                    new EventStore(jdbcTemplate));
             TaskMandateService mandates = new TaskMandateService(
-                    jdbcTemplate, null, null, new ObjectMapper());
+                    jdbcTemplate, null, null, new ObjectMapper(), new EventStore(jdbcTemplate));
 
             jdbc = jdbcTemplate;
             limiter = dispatchLimiter;

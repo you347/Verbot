@@ -35,6 +35,7 @@ import com.verbot.callback.mapper.ToolResultEventMapper;
 import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.session.entity.Session;
 import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.entity.Task;
@@ -61,6 +62,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -226,6 +228,9 @@ public class CallbackServiceImpl implements CallbackService {
     /** 工具结果账本（P6/A1）：只追加写入 {@code tool_result_events}。 */
     private final ToolResultEventMapper toolResultEventMapper;
 
+    /** canonical 事件写入（WB-3b）：与业务回调同一事务；事件失败 → 整体回滚（关键事件 fail-closed）。 */
+    private final EventStore eventStore;
+
     /**
      * 入账正文上限（字符，P6/A1）：超出部分不入库并置 {@code ledger_truncated=1}，
      * {@code char_count} 仍记原文总长——水位可见，不静默丢。
@@ -252,7 +257,8 @@ public class CallbackServiceImpl implements CallbackService {
                                com.verbot.output.service.OutputSnapshotStore outputSnapshotStore,
                                CallbackDedupStore callbackDedupStore,
                                TaskRunService taskRunService,
-                               ToolResultEventMapper toolResultEventMapper) {
+                               ToolResultEventMapper toolResultEventMapper,
+                               EventStore eventStore) {
         this.taskMapper = taskMapper;
         this.agentMapper = agentMapper;
         this.taskStepMapper = taskStepMapper;
@@ -270,6 +276,7 @@ public class CallbackServiceImpl implements CallbackService {
         this.callbackDedupStore = callbackDedupStore;
         this.taskRunService = taskRunService;
         this.toolResultEventMapper = toolResultEventMapper;
+        this.eventStore = eventStore;
     }
 
     // ---------------------------------------------------------------------
@@ -302,6 +309,15 @@ public class CallbackServiceImpl implements CallbackService {
                 .set(Task::getPlanSteps, json)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
         log.info("回调落库任务计划：task_id={} steps={}", taskId, request.getSteps().size());
+        if (request.getSteps() != null) {
+            String planHash = json == null ? "empty" : sha256Hex(json);
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("step_count", request.getSteps().size());
+            payload.put("plan_hash", planHash);
+            appendEvent(taskId, null, "plan_requested",
+                    "plan:" + taskId + ":" + planHash + ":requested",
+                    request.getRequestId(), payload);
+        }
     }
 
     @Override
@@ -424,6 +440,23 @@ public class CallbackServiceImpl implements CallbackService {
                         taskId, closed, terminalStepStatus(status));
             }
         }
+
+        // WB-3b：reported 是“状态变化”的唯一事件（AG-6 §2.3 映射）。
+        // - 有 run 的非终态：TaskRunService.recordReport 已写（按 request_id 幂等）；
+        // - 有 run 的终态：markEnded 只写 run_ended，这里补一条 reported 作为状态变化证据；
+        // - 无 run 的旧协议：recordReport 不参与，这里统一补。
+        if (runId == null || TERMINAL_TASK_STATUSES.contains(status)) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("status", status);
+            payload.put("from_status", currentStatus);
+            if (runId != null) {
+                payload.put("run_id", runId);
+            }
+            String requestId = request.getRequestId();
+            appendEvent(taskId, runId, "reported",
+                    requestId == null ? null : "callback:task_status:" + requestId,
+                    requestId, payload);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -461,7 +494,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (RUNNING_REPORT_STATUSES.contains(status)) {
             LocalDateTime startedAt = request.getStartedAt() == null ? now : request.getStartedAt();
             taskRunService.markRunning(runId, startedAt);
-            taskRunService.recordReport(runId, status, summary);
+            taskRunService.recordReport(runId, status, summary, request.getRequestId());
             return;
         }
         String endedReason = switch (status) {
@@ -498,12 +531,27 @@ public class CallbackServiceImpl implements CallbackService {
         String eventRunId = runId != null && runId.length() <= RUN_ID_MAX_LENGTH ? runId : null;
         String payload = "{\"reason\":\"" + reason + "\",\"current_status\":" + jsonText(currentStatus)
                 + ",\"requested_status\":\"" + requestedStatus + "\"}";
-        jdbcTemplate.update(
-                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
-                        + " VALUES (?, ?, '" + EVENT_REPORT_REJECTED + "', ?, 'system')",
-                taskId, eventRunId, payload);
+        // WB-3b：保留既有 event_type 字符串与“每次拒绝一行”的审计语义；
+        // 该事件可重复发生（同一 request_id 的重试会再次被拒），不生成 event_id。
+        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                taskId, eventRunId, EVENT_REPORT_REJECTED, payload, "system",
+                null, null, LocalDateTime.now()));
         log.warn("任务状态回调被拒绝：task_id={} run_id={} reason={} current={} requested={}",
                 taskId, runId, reason, currentStatus, requestedStatus);
+    }
+
+    /**
+     * 业务回调同事务落 canonical 事件（WB-3b）。
+     *
+     * <p>职责边界：payload 只放引用/长度/哈希/枚举（正文留在 conversation_logs /
+     * tool_result_events / outputs）；{@code event_type} 为 canonical-events.yaml
+     * 登记字符串；事件写入失败会让整个回调事务回滚（关键事件 fail-closed）。</p>
+     */
+    private void appendEvent(Long taskId, String runId, String eventType, String semanticKey,
+                             String correlationId, Map<String, Object> payload) {
+        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                taskId, runId, eventType, toJson(payload), "java", correlationId,
+                semanticKey, LocalDateTime.now()));
     }
 
     /** payload 值转 JSON 字符串：状态来自 DB/枚举，仍做最小转义避免写出坏 JSON。 */
@@ -579,6 +627,23 @@ public class CallbackServiceImpl implements CallbackService {
             taskStepMapper.insert(step);
             log.info("回调落库 task_steps(新增): task_id={} step_order={} status={}", taskId, stepOrder, status);
         }
+
+        // WB-3b：步骤事件与步骤行同事务；started/finished 由本次回调状态决定。
+        String stepEventType = OPEN_STEP_STATUSES.contains(status)
+                ? "task_step_started" : "task_step_finished";
+        Map<String, Object> stepPayload = new LinkedHashMap<>();
+        stepPayload.put("step_order", stepOrder);
+        stepPayload.put("status", status);
+        stepPayload.put("step_type", stepType);
+        if (StringUtils.hasText(request.getToolUsed())) {
+            stepPayload.put("tool", request.getToolUsed());
+        }
+        if (request.getDurationMs() != null) {
+            stepPayload.put("duration_ms", request.getDurationMs());
+        }
+        appendEvent(taskId, null, stepEventType,
+                request.getRequestId() == null ? null : "callback:task_step:" + request.getRequestId(),
+                request.getRequestId(), stepPayload);
     }
 
     // ---------------------------------------------------------------------
@@ -612,6 +677,30 @@ public class CallbackServiceImpl implements CallbackService {
         touchSessionAfterMessage(sessionId, owner.userId(), now);
         log.info("回调落库 conversation_logs: user_id={} agent_id={} role={} session_id={}",
                 owner.userId(), owner.agentId(), request.getRole(), sessionId);
+
+        // WB-3b：消息事件与消息行同事务；事件只引用 message_id/长度/哈希（不存正文）。
+        // user 角色在本回调里只可能是 steer 注入的 user 消息（普通 user 消息由 Java 发送路径写）。
+        boolean userRole = "user".equals(request.getRole());
+        if (request.getTaskId() != null && conversationLog.getId() != null
+                && (userRole || "assistant".equals(request.getRole()))) {
+            String content = request.getContent() == null ? "" : request.getContent();
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("message_id", conversationLog.getId());
+            payload.put("session_id", sessionId);
+            payload.put("content_chars", content.length());
+            payload.put("content_sha256", sha256Hex(content));
+            payload.put("content_origin", userRole ? "callback_steered" : "callback_conversation");
+            if (request.getMetadata() != null) {
+                payload.put("metadata_keys", request.getMetadata().keySet());
+            }
+            String semanticKey = request.getRequestId() != null
+                    ? "callback:conversations:" + request.getRequestId()
+                    : "message:" + (userRole ? "user" : "assistant") + ":"
+                    + request.getTaskId() + ":" + conversationLog.getId();
+            appendEvent(request.getTaskId(), null,
+                    userRole ? "message_user_submitted" : "message_assistant_committed",
+                    semanticKey, request.getRequestId(), payload);
+        }
     }
 
     /** 回调体未带 session_id 时按 {@code task_id} 反查（P4.5 §5.1）。 */
@@ -671,6 +760,17 @@ public class CallbackServiceImpl implements CallbackService {
             outputSnapshotStore.save(output.getId(), request.getFilePath());
         }
         log.info("回调落库 outputs: user_id={} file_name={}", owner.userId(), request.getFileName());
+
+        // WB-3b：产物事件与 outputs 行同事务；只存元数据引用，不存文件正文。
+        if (request.getTaskId() != null && output.getId() != null) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("output_id", output.getId());
+            payload.put("file_name", request.getFileName());
+            payload.put("file_type", request.getFileType());
+            payload.put("file_size", request.getFileSize());
+            appendEvent(request.getTaskId(), null, "artifact_created",
+                    "artifact:" + output.getId(), request.getRequestId(), payload);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -699,6 +799,17 @@ public class CallbackServiceImpl implements CallbackService {
         notification.setUpdatedAt(now);
         notificationMapper.insert(notification);
         log.info("回调落库 notifications: user_id={} type={}", owner.userId(), request.getType());
+
+        // WB-3b：通知事件与 notifications 行同事务（非关键事件；失败不影响业务可用性由
+        // 调用方决定，本卡与业务同事务 = 证据不缺）。
+        if (request.getTaskId() != null && notification.getId() != null) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("notification_id", notification.getId());
+            payload.put("notification_type", request.getType());
+            payload.put("title_chars", request.getTitle() == null ? 0 : request.getTitle().length());
+            appendEvent(request.getTaskId(), null, "notification_sent",
+                    "notification:" + notification.getId(), request.getRequestId(), payload);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -875,6 +986,21 @@ public class CallbackServiceImpl implements CallbackService {
         llmUsageMapper.insert(usage);
         log.info("回调落库 llm_usage: model={} in={} out={} estimated={}",
                 request.getModelName(), request.getInputTokens(), request.getOutputTokens(), usage.getIsEstimated());
+
+        // WB-3b：成本聚合事件（非关键）；无 task 的系统级用量不进 canonical（D2）。
+        if (request.getTaskId() != null) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("input_tokens", request.getInputTokens());
+            payload.put("output_tokens", request.getOutputTokens());
+            payload.put("llm_calls", usage.getLlmCalls());
+            payload.put("is_estimated", usage.getIsEstimated());
+            payload.put("duration_ms", request.getDurationMs());
+            payload.put("model_name", request.getModelName());
+            appendEvent(request.getTaskId(), null, "cost_summarized",
+                    request.getRequestId() == null ? null
+                            : "cost:" + request.getTaskId() + ":" + request.getRequestId(),
+                    request.getRequestId(), payload);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -977,6 +1103,25 @@ public class CallbackServiceImpl implements CallbackService {
                         + "chars={} ledger_truncated={} source_truncated={} sha256={}",
                 event.getId(), taskId, runId, stepOrder, tool, status, charCount, ledgerTruncated,
                 event.getSourceTruncated(), event.getSha256());
+
+        // WB-3b：工具结果事件与账本行同事务；事件只引用 ledger_id/长度/哈希，不复制正文。
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("ledger_id", event.getId());
+        payload.put("step_order", stepOrder);
+        payload.put("tool", tool);
+        payload.put("tool_call_id", toolCallId);
+        payload.put("status", status);
+        payload.put("content_chars", charCount);
+        payload.put("content_sha256", event.getSha256());
+        payload.put("ledger_truncated", ledgerTruncated);
+        payload.put("source_truncated", event.getSourceTruncated() == 1);
+        if (request.getDurationMs() != null) {
+            payload.put("duration_ms", request.getDurationMs());
+        }
+        appendEvent(taskId, runId == null || runId.isEmpty() ? null : runId,
+                "tool_result_recorded",
+                "tool_result:" + taskId + ":" + runId + ":" + stepOrder + ":" + toolCallId,
+                request.getRequestId(), payload);
         return event.getId();
     }
 

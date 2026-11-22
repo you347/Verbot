@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskRunMapper;
@@ -82,6 +83,10 @@ class TaskRunServiceTest {
     @Mock
     private TaskDispatchLimiter taskDispatchLimiter;
 
+    /** canonical 事件写入（WB-3b）：与 run 业务写同事务，单测断言事件参数。 */
+    @Mock
+    private EventStore eventStore;
+
     @InjectMocks
     private TaskRunService service;
 
@@ -140,8 +145,11 @@ class TaskRunServiceTest {
         verify(taskRunMapper).insert(captor.capture());
         assertEquals(created.getRunId(), captor.getValue().getRunId());
 
-        verify(jdbcTemplate).update(anyString(),
-                eq(42L), eq(created.getRunId()), eq("dispatched"), anyString(), eq("system"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "dispatched".equals(e.eventType())
+                        && Long.valueOf(42L).equals(e.taskId())
+                        && created.getRunId().equals(e.runId())
+                        && "system".equals(e.actor())));
     }
 
     @Test
@@ -156,9 +164,9 @@ class TaskRunServiceTest {
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("UPDATE task_runs SET state = 'running'")),
                 eq(at), eq("r-1"));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("r-1"), eq("run_started"), anyString(), eq("python"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "run_started".equals(e.eventType())
+                        && Long.valueOf(42L).equals(e.taskId()) && "r-1".equals(e.runId())));
     }
 
     @Test
@@ -173,9 +181,9 @@ class TaskRunServiceTest {
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("UPDATE task_runs SET state = 'ended'")),
                 eq("error"), eq("error"), eq("boom"), eq("r-2"));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("r-2"), eq("run_ended"), anyString(), eq("python"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "run_ended".equals(e.eventType())
+                        && Long.valueOf(42L).equals(e.taskId()) && "r-2".equals(e.runId())));
         verify(taskDispatchLimiter).release(42L);
     }
 
@@ -204,9 +212,9 @@ class TaskRunServiceTest {
                 argThat(sql -> sql.contains("heartbeat_at = NOW()")
                         && sql.contains("state = CASE")),
                 eq("host-a"), eq("r-3"), eq(42L));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("r-3"), eq("run_started"), anyString(), eq("python"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "run_started".equals(e.eventType())
+                        && Long.valueOf(42L).equals(e.taskId()) && "r-3".equals(e.runId())));
     }
 
     @Test
@@ -218,8 +226,8 @@ class TaskRunServiceTest {
 
         assertTrue(service.heartbeat(42L, "r-3", at, "host-a"));
 
-        verify(jdbcTemplate, never()).update(anyString(),
-                eq(42L), eq("r-3"), eq("run_started"), anyString(), eq("python"));
+        verify(eventStore, never()).appendBusinessEvent(argThat(e ->
+                "run_started".equals(e.eventType())));
     }
 
     @Test
@@ -259,10 +267,9 @@ class TaskRunServiceTest {
                 argThat(sql -> sql.contains("ended_reason")
                         && sql.contains("COALESCE(heartbeat_at, started_at, created_at) < ?")),
                 eq("restarted"), eq("r-4"), eq("running"), eq(cutoff));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("r-4"), eq("run_ended"),
-                eq("{\"ended_reason\":\"restarted\",\"from_state\":\"running\"}"), eq("system"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "run_ended".equals(e.eventType()) && "r-4".equals(e.runId())
+                        && e.payloadJson().contains("from_state")));
         verify(taskDispatchLimiter).release(42L);
     }
 
@@ -284,10 +291,9 @@ class TaskRunServiceTest {
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("ended_reason")),
                 eq("restarted"), eq("r-5"), eq("pending"), eq(cutoff));
-        verify(jdbcTemplate).update(
-                argThat(sql -> sql.contains("INSERT INTO task_events")),
-                eq(42L), eq("r-5"), eq("run_ended"),
-                eq("{\"ended_reason\":\"restarted\",\"from_state\":\"pending\"}"), eq("system"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "run_ended".equals(e.eventType()) && "r-5".equals(e.runId())
+                        && e.payloadJson().contains("from_state")));
         verify(taskDispatchLimiter).release(42L);
     }
 
@@ -330,16 +336,16 @@ class TaskRunServiceTest {
                 .thenReturn(1);
         when(jdbcTemplate.update(anyString(), eq("restarted"), eq("r-b"), eq("running"), eq(cutoff)))
                 .thenReturn(1);
-        when(jdbcTemplate.update(anyString(), eq(42L), eq("r-a"), eq("run_ended"),
-                anyString(), eq("system"))).thenThrow(new RuntimeException("events down"));
+        when(eventStore.appendBusinessEvent(argThat(e -> "r-a".equals(e.runId()))))
+                .thenThrow(new RuntimeException("events down"));
 
         int swept = service.sweepStaleRuns(90);
 
         assertEquals(1, swept, "r-a 写事件失败不得中断 r-b 的收口");
         verify(taskDispatchLimiter).release(42L);
         verify(taskDispatchLimiter).release(43L);
-        verify(jdbcTemplate).update(anyString(),
-                eq(43L), eq("r-b"), eq("run_ended"), anyString(), eq("system"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "r-b".equals(e.runId()) && "run_ended".equals(e.eventType())));
     }
 
     @Test
@@ -404,7 +410,8 @@ class TaskRunServiceTest {
 
             realJdbc = jdbc;
             realDataSource = dataSource;
-            realService = new TaskRunService(mapper, jdbc, new TaskDispatchLimiter(jdbc, 12, 3));
+            realService = new TaskRunService(mapper, jdbc, new TaskDispatchLimiter(jdbc, 12, 3),
+                    new EventStore(jdbc));
             dbAvailable = true;
         } catch (Exception e) {
             dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();

@@ -35,6 +35,7 @@ import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -79,6 +80,10 @@ class SessionMessageServiceImplTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    /** canonical 事件写入（WB-3b D6）：message_user_submitted 与消息同事务。 */
+    @Mock
+    private com.verbot.event.service.EventStore eventStore;
+
     private SessionMessageServiceImpl service;
 
     @BeforeAll
@@ -92,7 +97,7 @@ class SessionMessageServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new SessionMessageServiceImpl(sessionMapper, taskMapper, conversationLogMapper,
-                taskService, transactionManager, false);
+                taskService, transactionManager, eventStore, false);
     }
 
     // ---------------------- 参数校验 ----------------------
@@ -389,13 +394,21 @@ class SessionMessageServiceImplTest {
         ArgumentCaptor<Wrapper<Session>> captor = ArgumentCaptor.forClass(Wrapper.class);
         verify(sessionMapper).update(isNull(), captor.capture());
         assertFalse(sqlSet(captor.getValue()).contains("message_count"));
+
+        // 回滚开关下事件仍写，但只引用 tasks.input_text（message_id=null）
+        org.mockito.ArgumentCaptor<com.verbot.event.service.EventStore.BusinessEvent> eventCaptor =
+                org.mockito.ArgumentCaptor.forClass(com.verbot.event.service.EventStore.BusinessEvent.class);
+        verify(eventStore).appendBusinessEvent(eventCaptor.capture());
+        assertTrue(eventCaptor.getValue().payloadJson().contains("\"message_id\":null"));
+        assertTrue(eventCaptor.getValue().payloadJson().contains("\"content_origin\":\"task_input_text\""));
+        assertNull(eventCaptor.getValue().semanticKey());
     }
 
     @Test
     @DisplayName("write-user-message=true：写 user 消息、回填 task_id 并累加 message_count")
     void send_writeUserMessageEnabled() {
         SessionMessageServiceImpl enabled = new SessionMessageServiceImpl(sessionMapper, taskMapper,
-                conversationLogMapper, taskService, transactionManager, true);
+                conversationLogMapper, taskService, transactionManager, eventStore, true);
         when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
         when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
         doAnswer(invocation -> {
@@ -420,6 +433,17 @@ class SessionMessageServiceImplTest {
         ArgumentCaptor<Wrapper<Session>> sessionUpdate = ArgumentCaptor.forClass(Wrapper.class);
         verify(sessionMapper).update(isNull(), sessionUpdate.capture());
         assertTrue(sqlSet(sessionUpdate.getValue()).contains("message_count"));
+
+        // WB-3b D6：事件只引用 message_id（900），不存正文
+        org.mockito.ArgumentCaptor<com.verbot.event.service.EventStore.BusinessEvent> eventCaptor =
+                org.mockito.ArgumentCaptor.forClass(com.verbot.event.service.EventStore.BusinessEvent.class);
+        verify(eventStore).appendBusinessEvent(eventCaptor.capture());
+        com.verbot.event.service.EventStore.BusinessEvent event = eventCaptor.getValue();
+        assertEquals("message_user_submitted", event.eventType());
+        assertEquals(70L, event.taskId());
+        assertTrue(event.payloadJson().contains("\"message_id\":900"));
+        assertTrue(event.payloadJson().contains("\"content_origin\":\"conversation_log\""));
+        assertEquals("message:user:70:900", event.semanticKey());
     }
 
     // ---------------------- 辅助 ----------------------

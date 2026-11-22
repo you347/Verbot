@@ -7,6 +7,7 @@ import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -76,14 +77,19 @@ public class TaskMandateService {
 
     private final ObjectMapper objectMapper;
 
+    /** canonical 事件写入（WB-3b）：与授权业务写入同一事务。 */
+    private final EventStore eventStore;
+
     public TaskMandateService(JdbcTemplate jdbcTemplate,
                               AgentSkillMapper agentSkillMapper,
                               SkillMapper skillMapper,
-                              ObjectMapper objectMapper) {
+                              ObjectMapper objectMapper,
+                              EventStore eventStore) {
         this.jdbcTemplate = jdbcTemplate;
         this.agentSkillMapper = agentSkillMapper;
         this.skillMapper = skillMapper;
         this.objectMapper = objectMapper;
+        this.eventStore = eventStore;
     }
 
     /**
@@ -357,10 +363,14 @@ public class TaskMandateService {
 
     /** 写 {@code task_events}（P5/R2：撤销收敛事件也由本方法写入，故包内可见）。 */
     void writeEvent(Long taskId, String eventType, Map<String, Object> payload) {
-        jdbcTemplate.update(
-                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
-                        + " VALUES (?, NULL, ?, ?, 'user')",
-                taskId, eventType, toJson(payload));
+        // 只有 created 有稳定的一次性语义键；mandate_* 可随撤销/重签重复发生，
+        // 不生成 event_id（避免把第二次事件误当重复吸收），但 envelope/seq 照写。
+        String semanticKey = EVENT_CREATED.equals(eventType)
+                ? "task:" + taskId + ":created"
+                : null;
+        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                taskId, null, eventType, toJson(payload), "user", null, semanticKey,
+                LocalDateTime.now()));
     }
 
     @SuppressWarnings("unchecked")

@@ -7,6 +7,7 @@ import com.verbot.agent.entity.AgentSkill;
 import com.verbot.agent.entity.Skill;
 import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
+import com.verbot.event.service.EventStore;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.task.entity.Task;
@@ -96,11 +97,11 @@ class TaskSuperviseSupersedeTest {
             TaskMandateService mandateService = new TaskMandateService(jdbcTemplate,
                     template.getMapper(AgentSkillMapper.class),
                     template.getMapper(SkillMapper.class),
-                    new ObjectMapper());
+                    new ObjectMapper(), new EventStore(jdbcTemplate));
             // 上限放大：本用例只断言「父任务恰好 1 行槽」，不依赖共享库的全局余量
             TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 100, 100);
             TaskRunService runServiceInstance =
-                    new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
+                    new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter, new EventStore(jdbcTemplate));
 
             jdbc = jdbcTemplate;
             taskMapper = mapper;
