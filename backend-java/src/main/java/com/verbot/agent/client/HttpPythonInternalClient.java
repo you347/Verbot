@@ -3,6 +3,8 @@ package com.verbot.agent.client;
 import com.verbot.agent.client.dto.AgentDraftPayload;
 import com.verbot.agent.client.dto.AgentStartPayload;
 import com.verbot.agent.client.dto.CommMessagePayload;
+import com.verbot.agent.client.dto.DecomposeTaskPayload;
+import com.verbot.agent.client.dto.DecomposeTaskResult;
 import com.verbot.agent.client.dto.MemoryReindexPayload;
 import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
@@ -131,6 +133,19 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         post("/api/v1/comm/messages", payload, "下发通信中心转发");
     }
 
+    /**
+     * 自动拆解（WB-7A）：一次请求一次 LLM 调用，Python 零副作用。
+     *
+     * <p>Python 侧超时（25s）小于本类 readTimeout（30s），故超时/失败会以
+     * HTTP 502 + 统一响应体返回，由 {@link #mapDecomposeFailure(int)} 映射成
+     * 面向用户的安全文案；<b>不读取/回显</b> Python 响应体中的细节。</p>
+     */
+    @Override
+    public DecomposeTaskResult decomposeTask(DecomposeTaskPayload payload) {
+        String responseBody = postForDecompose("/api/v1/tasks/decompose", payload);
+        return parseDecomposeResult(responseBody);
+    }
+
     @Override
     public MemorySearchData searchMemories(MemorySearchPayload payload) {
         String responseBody = postForBody("/api/v1/memories/search", payload, "记忆语义检索");
@@ -208,6 +223,76 @@ public class HttpPythonInternalClient implements PythonInternalClient {
             log.warn("无法连接 Python 内部服务：{} path={}", action, path);
             throw new BusinessException(ResultCode.INTERNAL_ERROR,
                     "无法连接 Python 内部服务，请确认 Python 服务已启动");
+        }
+    }
+
+    /**
+     * 读取返回体的自动拆解 POST（WB-7A）：失败按 400/422/502 抛安全文案，
+     * 不把 Python 响应体（可能含模型细节）透传给用户。
+     */
+    private String postForDecompose(String path, Object payload) {
+        String body = serialize(payload);
+        try {
+            RestClient.RequestBodySpec spec = restClient.post()
+                    .uri(path)
+                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (body != null) {
+                spec = spec.body(body);
+            }
+            return spec.retrieve().body(String.class);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            log.warn("Python 自动拆解接口非成功响应：path={} status={}", path, status);
+            throw mapDecomposeFailure(status);
+        } catch (RestClientException e) {
+            log.warn("无法连接 Python 自动拆解服务：path={}", path);
+            throw new PythonDecomposeException(502, ResultCode.INTERNAL_ERROR.getCode(),
+                    "自动拆解服务不可用，请稍后重试或手工填写子任务");
+        }
+    }
+
+    /**
+     * 把 Python 内部拆解端点的 HTTP 状态映射为对外错误（卡 §3.1：400/422/502）。
+     *
+     * <p>包级可见以便单测直接断言映射，不依赖真实 Python 服务。</p>
+     */
+    static PythonDecomposeException mapDecomposeFailure(int status) {
+        if (status == 400) {
+            return new PythonDecomposeException(400, ResultCode.PARAM_INVALID.getCode(),
+                    "自动拆解参数不合法，请调整后重试");
+        }
+        if (status == 422) {
+            return new PythonDecomposeException(422, ResultCode.PARAM_INVALID.getCode(),
+                    "自动拆解失败：模型输出不合法，请重试或手工填写子任务");
+        }
+        // 其余（403 密钥不一致 / 500 / 502 / 其它）一律按上游不可用处理，不泄露内部状态
+        return new PythonDecomposeException(502, ResultCode.INTERNAL_ERROR.getCode(),
+                "自动拆解服务不可用（模型调用失败或超时），请稍后重试或手工填写子任务");
+    }
+
+    /**
+     * 解析 Python {@code {code,message,data}} 响应体中的 data（自动拆解方案）。
+     *
+     * <p>包级可见以便单测直接覆盖解析/空响应分支，不依赖真实 Python 服务。</p>
+     */
+    DecomposeTaskResult parseDecomposeResult(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new PythonDecomposeException(502, ResultCode.INTERNAL_ERROR.getCode(),
+                    "自动拆解服务返回空响应，请重试或手工填写子任务");
+        }
+        try {
+            DecomposeEnvelope envelope = objectMapper.readValue(responseBody, DecomposeEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new PythonDecomposeException(502, ResultCode.INTERNAL_ERROR.getCode(),
+                        "自动拆解服务返回数据为空，请重试或手工填写子任务");
+            }
+            return envelope.getData();
+        } catch (PythonDecomposeException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new PythonDecomposeException(502, ResultCode.INTERNAL_ERROR.getCode(),
+                    "解析自动拆解响应失败，请重试或手工填写子任务");
         }
     }
 
@@ -345,6 +430,40 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
 
         public void setData(MemoryReindexResult data) {
+            this.data = data;
+        }
+    }
+
+    /** 自动拆解响应体外壳（{@code {code, message, data:{subtasks:[...]}}}）。 */
+    private static final class DecomposeEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private DecomposeTaskResult data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public DecomposeTaskResult getData() {
+            return data;
+        }
+
+        public void setData(DecomposeTaskResult data) {
             this.data = data;
         }
     }
