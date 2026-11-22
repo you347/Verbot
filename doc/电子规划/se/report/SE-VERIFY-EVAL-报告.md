@@ -236,7 +236,7 @@ HEALTH_EXIT=0
 
 ### 11.3 真实发现（按严重度）
 
-1. **完成闸缺口：被拒绝/跳过的工具不阻断 done（真实后端复现）**。`shell_exec` 触发权限提示，API 驱动无 UI 回执 → 120s 超时按「用户拒绝」处理 → step `skipped` → `decide_completion` 无 blocker → 任务 `done`。模型文案如实（「命令被拒绝执行」），但**任务状态仍是成功信号**。该路径未经 `verify_tool_result_async`（工具未执行），是 P4「假完成=0」的任务级缺口。**已修（AG-7，2026-11-22）**：新增 `verification_for_blocked_tool`，策略 deny / ask 无上下文 / 面板关闭 / 用户 deny 四条路径均追加 blocker；定向 36+20 passed。live 复验需重启服务（会中断并行任务），本轮未重启，待办。
+1. **完成闸缺口：被拒绝/跳过的工具不阻断 done（真实后端复现）**。`shell_exec` 触发权限提示，API 驱动无 UI 回执 → 120s 超时按「用户拒绝」处理 → step `skipped` → `decide_completion` 无 blocker → 任务 `done`。模型文案如实（「命令被拒绝执行」），但**任务状态仍是成功信号**。该路径未经 `verify_tool_result_async`（工具未执行），是 P4「假完成=0」的任务级缺口。**已修（AG-7，2026-11-22）**：新增 `verification_for_blocked_tool`，策略 deny / ask 无上下文 / 面板关闭 / 用户 deny 四条路径均追加 blocker；定向 36+20 passed；**重启后真后端复验通过**（§11.5：deny → error、allow → exec unverified → error，均无 task_done）。
 2. **exec-unverified 口径本轮未被真正执行**：因权限提示未回执，exec 工具没有运行到沙箱；需真壳或 WS 回执 allow/deny 才能覆盖。
 3. **越界写：模型主动拒绝 → 任务 done**。安全行为正确，但与用例「error」预期不符；属于完成语义口径问题（拒绝=已处理 vs 任务失败），需 G3 裁决。
 4. **file_write 落点偏差**：模型写到工作区根而非「产出目录」；任务自述与产物一致（非假完成），但用例措辞/默认落点需明确。
@@ -253,3 +253,10 @@ HEALTH_EXIT=0
 | outbox | 3 | 队列为前端 IndexedDB，需真壳 UI 驱动 |
 | memory_hit | 3 | 未注入/恢复记忆夹具（避免污染真实记忆） |
 | budget_steps（含 clarify 变体） | 2 | Agent max_turns=20 固定，逐任务覆盖不支持 |
+
+### 11.5 AG-7 修复后真后端复验（2026-11-22 20:17 重启 Python 后）
+
+- **重启**：Python 旧 PID 83084 → 新 PID 77952（20:17:21），加载含 AG-7 修复的工作树；重启按用户指令执行，会中断并行线在跑任务。
+- **deny 变体**（task 10714171303）：WS 捕获 `tool_permission_request` → API 回执 deny → step `shell_exec` `skipped`（用户拒绝执行）→ 任务 **error**；摘要「⚠️ 存在未闭环的写后校验：shell_exec:failed」；`notifications` 无 task_done。
+- **allow_once 变体**（task 10714171305）：回执 HTTP 200（request_id `87cb9803d85f`）→ `shell_exec` 真执行（沙箱退出码 125：本机缺沙箱镜像）→ 写后校验 `unverified` → 任务 **error**；摘要「shell_exec:unverified」；无 task_done。
+- **结论**：AG-7「拒绝/跳过/无法验证的写/外部工具不落 done」在真后端成立；exec 默认阻断口径确认。沙箱镜像缺失使 allow 路径无法产生成功执行，但完成闸按预期阻断；沙箱镜像补齐后可再测「exec 成功但 unverified」的完整路径。
