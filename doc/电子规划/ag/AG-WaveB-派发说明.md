@@ -82,6 +82,7 @@ Phase 5: G-B1 主控验收 + G-B2 集成 + 统一 commit
 - **W-D3 已裁决**：批准 AG-6 事件日志 L1 实施（task_events additive 升级 + 回调/投影契约 + 关键事件 fail-closed）。
 - **W-D4 已裁决**：批准构建并验收 sandbox-exec 镜像。
 - **W-D2/W-D5/W-D6 provisional**：按建议执行（flags 默认全 false；WB-4 首批=失败可见+补跑+事件接入；不接真实 Kwey/DayMind）；派发前如用户改口径，以新指令为准。
+- **2026-11-22 追加签字**：WB-3a 决策包 D3-D9 **按建议签**（离线 JSONL、180 天不分区不自动删、关键事件 fail-closed、单批事务、user 消息落库、clarify Q&A 补 conversation_logs、checkpoint 仅中断/恢复、contracts/events YAML、event_type 保持 32）；WB-3b 白名单**扩权**至 `task/service/**`、`session/service/**`、`application.yml`，并同步表数量断言 32→33。
 
 ## 6. 门禁与证据
 
