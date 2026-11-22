@@ -118,14 +118,19 @@ pub struct Diagnostics {
 #[cfg(windows)]
 fn apply_noactivate(win: &WebviewWindow) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     let hwnd = win.hwnd().map_err(|e| e.to_string())?;
     // SAFETY: hwnd 来自 Tauri 自己的窗口，生命周期内有效；只读写 GWL_EXSTYLE。
+    // WS_EX_TOOLWINDOW：不进入 Alt+Tab / 任务视图，避免桌宠被当成「又一个 Verbot 窗口」。
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
+        );
     }
     Ok(())
 }
@@ -171,10 +176,24 @@ pub fn build_pet_window(app: &AppHandle, dev_url: &str) -> Result<WebviewWindow,
 }
 
 /// pet 专用的显示入口：**绝不调用 set_focus()**（§6 行为约束）。
+///
+/// 显示前强制归位 ``/pet``：宠物窗口一旦被历史导航带到应用其他路由
+/// （登录页 / 会话页等），Alt+Space 看起来就会像「唤出了另一个 Verbot」。
 pub fn show_pet(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(PET_LABEL) {
+        if let Ok(current) = win.url() {
+            if current.path() != PET_PATH {
+                if let Ok(target) = format!("{}{}", crate::DEV_URL, PET_PATH).parse::<tauri::Url>() {
+                    let _ = win.navigate(target);
+                }
+            }
+        }
         let _ = win.set_ignore_cursor_events(true);
         let _ = win.show();
+        // show()/WebView2 可能重置扩展样式：每次显示后重贴 NOACTIVATE + TOOLWINDOW，
+        // 保证桌宠不进入 Alt+Tab、不被当成「第二个应用窗口」。
+        let _ = win.set_focusable(false);
+        let _ = apply_noactivate(&win);
     }
 }
 

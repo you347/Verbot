@@ -31,8 +31,42 @@ fn show_window(app: &AppHandle, label: &str) {
     }
 }
 
+/// 单实例守卫：绑定本机回环端口；第二个实例只唤醒已有主窗后退出。
+/// 否则会出现两个 Verbot 进程，Alt+Space 还可能唤到另一个实例的宠物窗。
+const INSTANCE_PORT: u16 = 47831;
+
+fn claim_single_instance() -> Option<std::net::TcpListener> {
+    match std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) {
+        Ok(listener) => Some(listener),
+        Err(err) => {
+            use std::io::Write;
+            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", INSTANCE_PORT)) {
+                let _ = stream.write_all(b"show_main\n");
+                let _ = stream.flush();
+            }
+            eprintln!("[single-instance] 已有 Verbot 实例在运行（{err}），本进程退出");
+            std::process::exit(0);
+        }
+    }
+}
+
+fn spawn_instance_server(app: AppHandle, listener: std::net::TcpListener) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = std::io::BufReader::new(stream);
+            let _ = reader.read_line(&mut line);
+            if line.trim() == "show_main" {
+                show_window(&app, MAIN_LABEL);
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let instance_listener = claim_single_instance();
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -55,7 +89,10 @@ pub fn run() {
             pet::pet_get_diagnostics,
             pet::pet_set_size_ratio,
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(listener) = instance_listener {
+                spawn_instance_server(app.handle().clone(), listener);
+            }
             // ── 主窗口：首次登录与完整 Web 应用 ──────────────────────────────
             let main = WebviewWindowBuilder::new(
                 app,
