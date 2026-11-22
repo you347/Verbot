@@ -25,6 +25,7 @@ import com.verbot.callback.mapper.OutputMapper;
 import com.verbot.callback.mapper.WorkReportMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.session.entity.Session;
 import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.entity.Task;
@@ -58,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
@@ -124,6 +126,10 @@ class CallbackServiceImplTest {
     @Mock
     private com.verbot.callback.mapper.ToolResultEventMapper toolResultEventMapper;
 
+    /** canonical 事件写入（WB-3b）：与业务回调同事务；单测断言事件参数。 */
+    @Mock
+    private EventStore eventStore;
+
     private CallbackServiceImpl service;
 
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
@@ -145,7 +151,7 @@ class CallbackServiceImplTest {
                 outputMapper, notificationMapper, globalMemoryMapper,
                 agentMessageMapper, workReportMapper, llmUsageMapper, sessionMapper,
                 objectMapper, jdbcTemplate, outputSnapshotStore, callbackDedupStore, taskRunService,
-                toolResultEventMapper);
+                toolResultEventMapper, eventStore);
         // 默认视为首次投递（含无 request_id 的旧行为用例）；重复投递用例单独覆盖为 false。
         lenient().when(callbackDedupStore.claim(any(), any(), any())).thenReturn(true);
         // 默认 Agent 归属：agent 5 -> user 1（与 existingTask() 一致）；单测按需覆盖。
@@ -197,9 +203,9 @@ class CallbackServiceImplTest {
         verify(taskRunService, never()).recordReport(anyString(), any(), any());
         verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
         verify(callbackDedupStore, never()).claim(any(), any(), any());
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(jdbcTemplate, times(1)).update(sql.capture(), any(), any(), any());
-        assertTrue(sql.getValue().contains("task_events"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "report_rejected".equals(e.eventType()) && Long.valueOf(50L).equals(e.taskId())));
+        verify(jdbcTemplate, never()).update(anyString(), any(), any(), any());
     }
 
     // ---------------------- 1. callbackTaskStatus ----------------------
@@ -778,8 +784,7 @@ class CallbackServiceImplTest {
         verify(callbackDedupStore).claim(eq("task_status"), eq("rid-b3-10"), eq(50L));
         verify(taskRunService, never()).markEnded(anyString(), anyString(), any(), any());
         verify(taskStepMapper, never()).update(isNull(), any());
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(jdbcTemplate).update(sql.capture(), any(), any(), any());
-        assertTrue(sql.getValue().contains("task_events"));
+        verify(eventStore).appendBusinessEvent(argThat(e ->
+                "report_rejected".equals(e.eventType()) && Long.valueOf(50L).equals(e.taskId())));
     }
 }

@@ -3693,6 +3693,96 @@ paths:
         '404':
           description: 运行不存在（task_id + run_id 未匹配）或 run_id 非法；业务码 40401
 
+  # ---------------------------------------------------------------------------
+  # 新增（WB-3b / AG-6）：canonical 事件批量上报
+  #   方向 Python -> Java，写入 task_events（唯一 canonical 日志）；
+  #   事件类型 registry：contracts/events/canonical-events.yaml（D9，机器契约）。
+  #   批次默认单批单事务、全有或全无（D5）；best_effort 显式且只允许非关键事件。
+  #   session_id/user_id/agent_id/stream_id 由 Java 按 task_id 反查 tasks 推导，
+  #   不接受回调自报（AG-6 §3.1）。
+  # ---------------------------------------------------------------------------
+  /api/v1/callback/events:
+    post:
+      operationId: callbackEvents
+      tags:
+        - callback
+      summary: 批量上报 canonical 事件（WB-3b / AG-6）
+      description: |
+        Python 语义事件（权限决定/clarify/steer/verification/checkpoint 等）经既有
+        java_callback + Effect 队列上报，Java 在回调事务内落 task_events。
+
+        - mode=critical（缺省）：单批单事务、全有或全无；任一条校验/写入失败 →
+          4xx/5xx，Effect 重试整批；重复 event_id 返回已存在 seq（duplicate），不回滚。
+        - mode=best_effort：显式开启，逐事件独立事务，200 +
+          accepted/duplicates/rejected；只允许非关键事件（含关键事件直接 400）。
+
+        约束：单批 ≤64 条；单事件 payload ≤16KB；整批 ≤256KB；超过拒绝、不静默截断；
+        未登记 event_type、未知 schema 主版本、缺必填 payload 键一律 400。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackEventBatchRequest'
+      responses:
+        '200':
+          description: 写入结果（critical 模式成功时 rejected=0）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackEventBatchResponse'
+        '400':
+          description: 批次/事件校验失败（40001）；critical 模式整批未写入
+        '500':
+          description: 事件写入失败（50001）；critical 模式整批回滚，由 Effect 重试
+
+  /api/v1/callback/clarify/messages:
+    post:
+      operationId: callbackClarifyMessage
+      tags:
+        - callback
+      summary: clarify 卡/答案落库（WB-3b D7）
+      description: |
+        把澄清卡/答案持久化为 conversation_logs（card → assistant +
+        metadata.clarify；answer → user + metadata.clarify_resume）。
+
+        WB-3b 只提供 Java 持久化能力，不猜 clarify 语义、不生成卡/答案内容；
+        Python emit 点由 WB-3d 接入。事件（clarify_requested/clarify_resumed）
+        由 Python 在 WB-3d 上报，只引用本接口返回的 message_id。
+
+        幂等：request_id 走 callback_dedup（CHAR(36)，≤36 字符）；重复投递返回
+        首次落库的 message_id（duplicate=true）。落库会 message_count+1；
+        SE-6F 对“持久化消息 + WS 卡”的去重须先由 SE-0 确认（前置门禁）。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackClarifyMessageRequest'
+      responses:
+        '200':
+          description: 落库成功（data 为 message_id/session_id/role/duplicate）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackClarifyMessageResponse'
+        '400':
+          description: 参数/归属校验失败（40001）
+
   /api/v1/callback/conversations:
     post:
       operationId: callbackConversation
@@ -7403,6 +7493,242 @@ components:
           type: integer
           nullable: true
           description: 工具执行耗时（毫秒）
+
+    # ---------------------------------------------------------------------
+    # canonical 事件上报（WB-3b / AG-6；写 POST /api/v1/callback/events）
+    #   事件类型/生产者/关键级别/必填 payload 键的唯一契约源：
+    #   contracts/events/canonical-events.yaml（D9，Java EventRegistry 常量与之对拍）。
+    # ---------------------------------------------------------------------
+    CallbackEventBatchRequest:
+      type: object
+      description: |
+        canonical 事件批量上报请求体（WB-3b / AG-6）。
+        批次约束：≤64 条；单事件 payload ≤16KB；整批 ≤256KB；超过拒绝，不静默截断。
+        mode=critical（缺省）单批单事务、全有或全无；mode=best_effort 显式开启且
+        只允许非关键事件（逐事件独立事务，响应列 accepted/duplicates/rejected）。
+      required:
+        - events
+      properties:
+        mode:
+          type: string
+          nullable: true
+          enum:
+            - critical
+            - best_effort
+          description: 写入模式；缺省 critical
+        events:
+          type: array
+          maxItems: 64
+          description: 事件数组（数组顺序即 stream_seq 分配顺序）
+          items:
+            $ref: '#/components/schemas/CallbackEventItem'
+
+    CallbackEventItem:
+      type: object
+      description: |
+        单条 canonical 事件。event_id 与 semantic_key 二选一：
+        - 带 event_id（evt-<32 位小写 hex>）：直接作为幂等键；
+        - 不带 event_id：必须带跨重试稳定的 semantic_key，Java 按
+          evt-<sha256(producer|event_type|semantic_key) 前 32hex> 生成。
+        session_id/user_id/agent_id/stream_id 不开放入参：Java 按 task_id 反查 tasks 推导。
+      required:
+        - event_type
+        - task_id
+      properties:
+        event_id:
+          type: string
+          maxLength: 64
+          nullable: true
+          description: 幂等键（可选），格式 evt-<32 位小写 hex>
+        semantic_key:
+          type: string
+          maxLength: 256
+          nullable: true
+          description: 稳定语义键（event_id 缺省时必填；禁止随机数/时间戳）
+        event_type:
+          type: string
+          maxLength: 32
+          description: 事件类型（必须在 contracts/events/canonical-events.yaml 登记）
+        schema_version:
+          type: integer
+          nullable: true
+          description: payload schema 主版本；新事件必须为 1（缺省按 1）
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID（canonical 事件必须 task-scoped，D2）
+        run_id:
+          type: string
+          maxLength: 36
+          nullable: true
+          description: 运行 ID（可选）
+        correlation_id:
+          type: string
+          maxLength: 64
+          nullable: true
+          description: 关联 ID（run_id/request_id/card_id/client_message_id）
+        actor:
+          type: string
+          nullable: true
+          enum:
+            - user
+            - agent
+            - python
+            - java
+            - system
+            - scheduler
+            - watchdog
+          description: 产生方；缺省 python
+        occurred_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 产生方时间（ISO8601 带 offset）；排序仍用 stream_seq
+        payload:
+          type: object
+          nullable: true
+          description: |
+            类型专属字段；只存引用/长度/哈希/枚举，单事件序列化后 ≤16KB；
+            正文留在 conversation_logs / tool_result_events / outputs。
+
+    CallbackEventBatchResponse:
+      type: object
+      description: 批量上报结果（critical 成功时 rejected=0）
+      properties:
+        mode:
+          type: string
+          description: 实际生效模式（critical / best_effort）
+        accepted:
+          type: integer
+          description: 新增写入条数
+        duplicates:
+          type: integer
+          description: event_id 命中已有行、读回原 seq 的条数
+        rejected:
+          type: integer
+          description: 被拒绝条数（仅 best_effort 可能非 0）
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/CallbackEventResult'
+
+    CallbackEventResult:
+      type: object
+      description: 单条事件写入结果
+      properties:
+        event_id:
+          type: string
+          nullable: true
+        event_type:
+          type: string
+        stream_id:
+          type: string
+          nullable: true
+        stream_seq:
+          type: integer
+          format: int64
+          nullable: true
+        status:
+          type: string
+          enum:
+            - accepted
+            - duplicate
+            - rejected
+        error:
+          type: string
+          nullable: true
+          description: 拒绝原因（仅 rejected）
+
+    # ---------------------------------------------------------------------
+    # clarify 卡/答案落库（WB-3b D7；写 POST /api/v1/callback/clarify/messages）
+    # ---------------------------------------------------------------------
+    CallbackClarifyMessageRequest:
+      type: object
+      description: |
+        clarify 卡/答案落库请求体（WB-3b D7）。card → assistant 消息（metadata.clarify）；
+        answer → user 消息（metadata.clarify_resume）。正文只落 conversation_logs，
+        事件只引用 message_id。
+      required:
+        - task_id
+        - kind
+        - card_id
+        - content
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID（归属/会话由 Java 反查 tasks）
+        request_id:
+          type: string
+          maxLength: 36
+          nullable: true
+          description: 幂等键（callback_dedup.request_id 为 CHAR(36)，≤36 字符）
+        kind:
+          type: string
+          enum:
+            - card
+            - answer
+          description: card=澄清卡（assistant）/ answer=答案（user）
+        card_id:
+          type: string
+          maxLength: 64
+          description: 澄清卡 ID（确定性，与 WS metadata.clarify.cardId 一致）
+        round:
+          type: integer
+          nullable: true
+          description: 轮次（从 1 开始）
+        content:
+          type: string
+          maxLength: 20000
+          description: 卡摘要或答案正文（只落 conversation_logs，不进事件 payload）
+        decision_kind:
+          type: string
+          nullable: true
+          enum:
+            - answer
+            - skip
+            - other
+          description: 决定种类（仅 answer）
+        resume_token_hash:
+          type: string
+          maxLength: 64
+          nullable: true
+          description: resume token 哈希（仅 answer；不存可重放 token）
+        slot_keys:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 涉及的 slot 键（仅 answer）
+        assumption_note:
+          type: string
+          nullable: true
+          description: 假设说明（仅 answer）
+        metadata:
+          type: object
+          nullable: true
+          description: 附加元数据（原样写 metadata.clarify.extra_metadata / clarify_resume.extra_metadata）
+
+    CallbackClarifyMessageResponse:
+      type: object
+      description: clarify 消息落库结果
+      properties:
+        message_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: conversation_logs.id（事件引用锚点；重复投递时为首次落库 id）
+        session_id:
+          type: string
+          nullable: true
+        role:
+          type: string
+          enum:
+            - assistant
+            - user
+        duplicate:
+          type: boolean
+          description: true=同一 request_id 的重试（未新增行）
 
     # ---------------------------------------------------------------------
     # 通信审计消息（M1 新增，表 agent_messages；读 /api/v1/messages，写 /api/v1/callback/messages）

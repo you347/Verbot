@@ -109,7 +109,8 @@ class CallbackStatusGuardTest {
 
             TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 12, 3);
             TaskRunService runService = new TaskRunService(
-                    template.getMapper(TaskRunMapper.class), jdbcTemplate, dispatchLimiter);
+                    template.getMapper(TaskRunMapper.class), jdbcTemplate, dispatchLimiter,
+                    new com.verbot.event.service.EventStore(jdbcTemplate));
             CallbackDedupStore dedupStore = new CallbackDedupStore(
                     template.getMapper(CallbackDedupMapper.class));
             // 状态回调不触达快照落盘；其余依赖全部用真实 mapper
@@ -130,7 +131,8 @@ class CallbackStatusGuardTest {
                     null,
                     dedupStore,
                     runService,
-                    template.getMapper(com.verbot.callback.mapper.ToolResultEventMapper.class));
+                    template.getMapper(com.verbot.callback.mapper.ToolResultEventMapper.class),
+                    new com.verbot.event.service.EventStore(jdbcTemplate));
 
             jdbc = jdbcTemplate;
             limiter = dispatchLimiter;

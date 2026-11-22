@@ -7,6 +7,7 @@ import com.verbot.callback.entity.ConversationLog;
 import com.verbot.callback.mapper.ConversationLogMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.session.entity.Session;
 import com.verbot.session.mapper.SessionMapper;
 import com.verbot.task.dto.request.SessionMessageRequest;
@@ -35,6 +36,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -110,18 +117,23 @@ public class SessionMessageServiceImpl implements SessionMessageService {
 
     private final boolean writeUserMessage;
 
+    /** canonical 事件写入（WB-3b D6）：message_user_submitted 与消息/任务写入同一事务。 */
+    private final EventStore eventStore;
+
     public SessionMessageServiceImpl(SessionMapper sessionMapper,
                                      TaskMapper taskMapper,
                                      ConversationLogMapper conversationLogMapper,
                                      TaskService taskService,
                                      PlatformTransactionManager transactionManager,
-                                     @Value("${verbot.session.write-user-message:false}") boolean writeUserMessage) {
+                                     EventStore eventStore,
+                                     @Value("${verbot.session.write-user-message:true}") boolean writeUserMessage) {
         this.sessionMapper = sessionMapper;
         this.taskMapper = taskMapper;
         this.conversationLogMapper = conversationLogMapper;
         this.taskService = taskService;
         this.newTransactionTemplate = new TransactionTemplate(transactionManager);
         this.newTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.eventStore = eventStore;
         this.writeUserMessage = writeUserMessage;
     }
 
@@ -200,6 +212,12 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         // 7. 更新会话汇总字段
         updateSessionAfterMessage(userId, activeSession, target.getId(), newTopLevelTask,
                 userLogId != null, now);
+
+        // 7.5 canonical 事件（WB-3b D6）：message_user_submitted 与消息/任务同事务。
+        //     write-user-message=true 时引用 conversation_logs.message_id；
+        //     false（回滚开关）时引用 tasks.input_text（content_origin=task_input_text）。
+        appendUserSubmittedEvent(activeSession, target.getId(), content, inputType,
+                commandMode, userLogId);
 
         // 8/9. 提交后派发 Python
         long taskId = target.getId();
@@ -375,6 +393,73 @@ public class SessionMessageServiceImpl implements SessionMessageService {
             update.set(Session::getMessageCount, messageCount + 1);
         }
         sessionMapper.update(null, update);
+    }
+
+    /**
+     * 写 {@code message_user_submitted} canonical 事件（WB-3b D6）。
+     *
+     * <p>事件只存引用：{@code message_id}（write-user-message=true 时）/长度/sha256/
+     * 来源；正文留在 {@code conversation_logs}（或 {@code tasks.input_text}）。
+     * 与消息/任务写入同一事务——事件失败会让本次发送回滚（关键事件 fail-closed）。</p>
+     *
+     * <p>双写边界：普通 user 消息只由本类写；steer 的 user 消息由 Python 回调
+     * （role=user + metadata.steered）经 CallbackServiceImpl 写。两条路径互不重叠，
+     * 本方法不会为 steer 写消息（steer 走 TaskSteerService，不经过本类）。</p>
+     */
+    private void appendUserSubmittedEvent(Session session,
+                                          long taskId,
+                                          String content,
+                                          String inputType,
+                                          String commandMode,
+                                          Long userLogId) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("message_id", userLogId);
+        payload.put("session_id", session.getSessionId());
+        payload.put("content_chars", content == null ? 0 : content.length());
+        payload.put("content_sha256", sha256Hex(content));
+        payload.put("content_origin", userLogId != null ? "conversation_log" : "task_input_text");
+        payload.put("input_type", inputType);
+        payload.put("command_mode", commandMode);
+        String semanticKey = userLogId == null
+                ? null   // 未落消息行时没有稳定 occurrence 键，只写 envelope
+                : "message:user:" + taskId + ":" + userLogId;
+        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                taskId, null, "message_user_submitted", toJson(payload), "user",
+                null, semanticKey, LocalDateTime.now()));
+    }
+
+    private static String toJson(Map<String, Object> payload) {
+        StringBuilder json = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Object> entry : payload.entrySet()) {
+            if (!first) {
+                json.append(',');
+            }
+            first = false;
+            json.append('"').append(entry.getKey()).append("\":");
+            Object value = entry.getValue();
+            if (value == null) {
+                json.append("null");
+            } else if (value instanceof Number || value instanceof Boolean) {
+                json.append(value);
+            } else {
+                json.append('"').append(String.valueOf(value)
+                        .replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
+            }
+        }
+        return json.append('}').toString();
+    }
+
+    private static String sha256Hex(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 摘要不可用", e);
+        }
     }
 
     // ---------------------------------------------------------------------

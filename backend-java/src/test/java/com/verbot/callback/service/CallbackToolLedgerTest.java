@@ -94,7 +94,8 @@ class CallbackToolLedgerTest {
         // 账本路径只触达 tasks / callback_dedup / tool_result_events（+ 重复投递的 system_logs）
         return new CallbackServiceImpl(
                 taskMapper, null, null, null, null, null, null, null, null, null, null,
-                new ObjectMapper(), jdbcTemplate, null, callbackDedupStore, null, mapper);
+                new ObjectMapper(), jdbcTemplate, null, callbackDedupStore, null, mapper,
+                new com.verbot.event.service.EventStore(jdbcTemplate));
     }
 
     private Task existingTask() {

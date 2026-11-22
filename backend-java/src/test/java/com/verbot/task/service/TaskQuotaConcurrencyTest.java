@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
@@ -100,7 +101,8 @@ class TaskQuotaConcurrencyTest {
             TaskRunMapper runMapper = sessionTemplate.getMapper(TaskRunMapper.class);
 
             TaskDispatchLimiter dispatchLimiter = new TaskDispatchLimiter(jdbcTemplate, 12, 3);
-            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter);
+            TaskRunService runService = new TaskRunService(runMapper, jdbcTemplate, dispatchLimiter,
+                    new EventStore(jdbcTemplate));
             TaskMandateService mandates = mock(TaskMandateService.class);
             when(mandates.issue(any())).thenReturn(
                     new TaskMandateService.Mandate(1L, Map.of(), "pv", null));

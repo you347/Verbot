@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
+import com.verbot.event.service.EventStore;
 
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.BeforeAll;
@@ -75,7 +76,7 @@ class TaskMandateBackfillRunnerRealDbTest {
             TaskMandateService mandateService = new TaskMandateService(jdbcTemplate,
                     template.getMapper(AgentSkillMapper.class),
                     template.getMapper(SkillMapper.class),
-                    new ObjectMapper());
+                    new ObjectMapper(), new EventStore(jdbcTemplate));
 
             jdbc = jdbcTemplate;
             tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));

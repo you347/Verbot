@@ -1,0 +1,327 @@
+# ============================================================================
+# Canonical 事件 registry（L1 契约；WB-3b · AG-6 D9）
+# ============================================================================
+# 用途：
+#   - 唯一定义 task_events 允许的 canonical 事件类型、生产者、关键级别、
+#     payload 必填键与敏感度；Java EventRegistry 常量与本文件「对拍」
+#     （测试解析 YAML 与常量逐条比较），运行时不在线解析 YAML。
+#   - Python（WB-3d）与 Java 的生产者都以此为准；未登记类型一律拒绝。
+#
+# 口径（与 AG-6 §2.3 / §3.3、WB-3a D5/D9 一致）：
+#   - name = 实际落库的 task_events.event_type 字符串（legacy 语义名已映射，
+#     例如 task_created→created、task_status_changed→reported，禁止双写两套名称）。
+#   - producer：java / python；同一事件类型只允许一个生产者。
+#   - critical=true：关键事件，回调批量默认单批单事务 fail-closed；
+#     critical=false：非关键事件，只能以显式 mode=best_effort 上报。
+#   - status=implemented：WB-3b Java 侧已写入；planned：契约已登记、实现由
+#     WB-3c/WB-3d 落地（ingest 端点已接受 planned 类型，避免 WB-3d 再改 Java）。
+#   - event_id：evt-<sha256(producer|event_type|semantic_key) 前 32 hex>；
+#     semantic_key 必须跨重试稳定（禁止随机数/时间戳）。无稳定 occurrence 键的
+#     Java 运营事件（queued/report_rejected 等）允许 event_id 为 NULL，仅保留 envelope。
+#   - payload 只存引用/长度/哈希/枚举；单事件 ≤16KB、整批 ≤256KB；正文留在
+#     conversation_logs / tool_result_events / outputs。
+#   - sensitivity：public / conversation（≤2KB 受限副本，优先引用）/ secret（永不入事件）。
+# ============================================================================
+
+version: 1
+schema_version: 1
+
+defaults:
+  max_payload_bytes: 16384
+  max_batch_bytes: 262144
+  max_batch_events: 64
+  allowed_actors: [user, agent, python, java, system, scheduler, watchdog]
+
+events:
+  # ------------------------- legacy 运营/审计事件（字符串保持不变） -------------------------
+  - name: created
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "task:{task_id}:created"
+    payload_required: []
+    sensitivity: public
+  - name: queued
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: null   # 可重复发生（每次排队一次），无稳定唯一键 → event_id=NULL
+    payload_required: []
+    sensitivity: public
+  - name: dispatched
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "task:{task_id}:run:{run_id}:dispatched"
+    payload_required: [attempt_no]
+    sensitivity: public
+  - name: run_started
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "task:{task_id}:run:{run_id}:started"
+    payload_required: []
+    sensitivity: public
+  - name: reported
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "callback:task_status:{request_id}"
+    payload_required: [status]
+    sensitivity: public
+  - name: run_ended
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "task:{task_id}:run:{run_id}:ended"
+    payload_required: [ended_reason]
+    sensitivity: public
+  - name: report_rejected
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: null   # 每次被拒一次（重复投递会再拒），event_id=NULL
+    payload_required: [reason, requested_status]
+    sensitivity: public
+  - name: mandate_revoked
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: null
+    payload_required: []
+    sensitivity: public
+  - name: mandate_reissued
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: null
+    payload_required: []
+    sensitivity: public
+  - name: revoked_converged
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: null
+    payload_required: [reason]
+    sensitivity: public
+  - name: slot_reclaimed
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: null
+    payload_required: []
+    sensitivity: public
+
+  # ------------------------- Java 业务事件（WB-3b 已实现） -------------------------
+  - name: task_step_started
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "callback:task_step:{request_id}"
+    payload_required: [step_order, status]
+    sensitivity: public
+  - name: task_step_finished
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "callback:task_step:{request_id}"
+    payload_required: [step_order, status]
+    sensitivity: public
+  - name: message_user_submitted
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "message:user:{task_id}:{message_id}"
+    payload_required: [content_chars, content_sha256, content_origin]
+    sensitivity: public
+  - name: message_assistant_committed
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "callback:conversations:{request_id}"
+    payload_required: [message_id, content_chars, content_sha256]
+    sensitivity: public
+  - name: plan_requested
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "plan:{task_id}:{plan_hash}:requested"
+    payload_required: [step_count]
+    sensitivity: public
+  - name: tool_result_recorded
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "tool_result:{task_id}:{run_id}:{step_order}:{tool_call_id}"
+    payload_required: [step_order, tool, tool_call_id, status, ledger_id]
+    sensitivity: public
+  - name: artifact_created
+    producer: java
+    critical: true
+    status: implemented
+    semantic_key: "artifact:{output_id}"
+    payload_required: [output_id, file_name]
+    sensitivity: public
+  - name: notification_sent
+    producer: java
+    critical: false
+    status: implemented
+    semantic_key: "notification:{notification_id}"
+    payload_required: [notification_id, notification_type]
+    sensitivity: public
+  - name: cost_summarized
+    producer: java
+    critical: false
+    status: implemented
+    semantic_key: "cost:{task_id}:{request_id}"
+    payload_required: [input_tokens, output_tokens, llm_calls, is_estimated]
+    sensitivity: public
+
+  # ------------------------- Python 语义事件（WB-3d 实现；已登记） -------------------------
+  - name: session_opened
+    producer: java
+    critical: false
+    status: planned
+    semantic_key: "session:{session_id}:opened"
+    payload_required: [session_id, agent_id]
+    sensitivity: public
+  - name: plan_confirmed
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "plan:{task_id}:{plan_hash}:confirmed"
+    payload_required: [plan_hash]
+    sensitivity: public
+  - name: run_restarted
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "task:{task_id}:run:{run_id}:restarted"
+    payload_required: [reason_code]
+    sensitivity: public
+  - name: message_ws_only
+    producer: python
+    critical: false
+    status: planned
+    semantic_key: "message:ws:{task_id}:{message_kind}:{content_sha256}"
+    payload_required: [message_kind, content_chars, content_sha256]
+    sensitivity: public
+  - name: tool_call_started
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "tool_call:{task_id}:{run_id}:{step_order}:{tool_call_id}:started"
+    payload_required: [step_order, tool, tool_call_id]
+    sensitivity: public
+  - name: tool_call_blocked
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "tool_call:{task_id}:{run_id}:{step_order}:{tool_call_id}:blocked"
+    payload_required: [step_order, tool, tool_call_id, reason_code]
+    sensitivity: public
+  - name: permission_requested
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "permission:{task_id}:{request_id}:requested"
+    payload_required: [request_id, tool, risk]
+    sensitivity: public
+  - name: permission_decided
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "permission:{task_id}:{request_id}:decided"
+    payload_required: [request_id, decision]
+    sensitivity: public
+  - name: clarify_requested
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "clarify:{task_id}:{card_id}:requested"
+    payload_required: [card_id, round, message_id]
+    sensitivity: conversation
+  - name: clarify_resumed
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "clarify:{task_id}:{card_id}:resumed:{resume_token_hash}:{decision_hash}"
+    payload_required: [card_id, decision_kind, message_id]
+    sensitivity: conversation
+  - name: clarify_degraded
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "clarify:{task_id}:{card_id}:degraded"
+    payload_required: [card_id, round, reason_code]
+    sensitivity: public
+  - name: steer_submitted
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "steer:{task_id}:{client_message_id}:submitted"
+    payload_required: [client_message_id, queue_id, accepted]
+    sensitivity: public
+  - name: steer_applied
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "steer:{task_id}:{queue_id}:applied:{at_step}"
+    payload_required: [queue_id, client_message_id, at_step]
+    sensitivity: public
+  - name: steer_dropped
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "steer:{task_id}:{queue_id}:dropped"
+    payload_required: [queue_id, reason_code]
+    sensitivity: public
+  - name: steer_rejected
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "steer:{task_id}:{client_message_id}:rejected:{reason_code}"
+    payload_required: [client_message_id, reason_code]
+    sensitivity: public
+  - name: verification_result
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "verify:{task_id}:{run_id}:{step_order}:{tool_call_id}:{mode}"
+    payload_required: [step_order, tool, tool_call_id, mode, status]
+    sensitivity: public
+  - name: completion_decided
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "completion:{task_id}:{run_id}"
+    payload_required: [completed, blockers_count]
+    sensitivity: public
+  - name: checkpoint_saved
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "checkpoint:{thread_id}:{checkpoint_id}:saved"
+    payload_required: [thread_id, node, interrupted]
+    sensitivity: public
+  - name: checkpoint_resumed
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "checkpoint:{thread_id}:{checkpoint_id}:resumed"
+    payload_required: [thread_id, resume_kind]
+    sensitivity: public
+  - name: run_recovered
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "task:{task_id}:run:{run_id}:recovered:{recovery_id}"
+    payload_required: [recovery_id, divergences]
+    sensitivity: public
+  - name: error_raised
+    producer: python
+    critical: true
+    status: planned
+    semantic_key: "error:{task_id}:{run_id}:{phase}:{error_class}:{message_sha256}"
+    payload_required: [phase, error_code, error_class, message_chars, message_sha256]
+    sensitivity: public

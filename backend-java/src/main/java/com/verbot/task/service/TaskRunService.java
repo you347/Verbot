@@ -3,6 +3,7 @@ package com.verbot.task.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskRunMapper;
@@ -69,11 +70,15 @@ public class TaskRunService {
     /** 派发并发槽（P5/V5）：run 进入终态时归还。 */
     private final TaskDispatchLimiter taskDispatchLimiter;
 
+    /** canonical 事件写入（WB-3b）：与 run 业务写入同一事务，事件失败即整体回滚。 */
+    private final EventStore eventStore;
+
     public TaskRunService(TaskRunMapper taskRunMapper, JdbcTemplate jdbcTemplate,
-                          TaskDispatchLimiter taskDispatchLimiter) {
+                          TaskDispatchLimiter taskDispatchLimiter, EventStore eventStore) {
         this.taskRunMapper = taskRunMapper;
         this.jdbcTemplate = jdbcTemplate;
         this.taskDispatchLimiter = taskDispatchLimiter;
+        this.eventStore = eventStore;
     }
 
     /**
@@ -192,6 +197,17 @@ public class TaskRunService {
     /** 记录 run 的最近一次状态报告（{@code report_*}），并写 {@code task_events(reported)}。 */
     @Transactional
     public void recordReport(String runId, String reportStatus, String summary) {
+        recordReport(runId, reportStatus, summary, null);
+    }
+
+    /**
+     * 记录 run 的最近一次状态报告（带回调 {@code request_id}）。
+     *
+     * <p>{@code request_id} 参与 canonical 事件幂等键（{@code callback:task_status:{request_id}}）：
+     * 同一次回调重试只记一次；新的 request_id 是一次新的报告（历史保留）。</p>
+     */
+    @Transactional
+    public void recordReport(String runId, String reportStatus, String summary, String requestId) {
         if (!StringUtils.hasText(runId)) {
             return;
         }
@@ -206,7 +222,7 @@ public class TaskRunService {
                 reportStatus, summary, runId);
         if (rows > 0) {
             writeEvent(run.getTaskId(), runId, EVENT_REPORTED,
-                    "{\"status\":\"" + reportStatus + "\"}", "python");
+                    "{\"status\":\"" + reportStatus + "\"}", "python", requestId);
         }
     }
 
@@ -421,11 +437,37 @@ public class TaskRunService {
                 .last("LIMIT 1"));
     }
 
-    /** 追加一条 {@code task_events}（只追加，不修改）。 */
+    /**
+     * 追加一条 {@code task_events}（只追加，不修改）。
+     *
+     * <p>WB-3b：改为经 {@link EventStore} 写 canonical envelope（event_id/stream_id/
+     * stream_seq/session/user/agent/correlation/schema_version/occurred_at），
+     * <b>event_type 字符串保持不变</b>，且与 run 业务写入同一事务（事件失败 → 整体回滚）。</p>
+     */
     private void writeEvent(Long taskId, String runId, String eventType, String payload, String actor) {
-        jdbcTemplate.update(
-                "INSERT INTO task_events (task_id, run_id, event_type, payload, actor)"
-                        + " VALUES (?, ?, ?, ?, ?)",
-                taskId, runId, eventType, payload, actor);
+        writeEvent(taskId, runId, eventType, payload, actor, null);
+    }
+
+    /**
+     * 写事件（带 correlation_id）。
+     *
+     * <p>幂等键只在有稳定 occurrence 键时生成：{@code dispatched/run_started/run_ended}
+     * 按 run 唯一；{@code reported} 按回调 request_id（否则不生成，避免同 run 同状态
+     * 的多次报告被误吸）；{@code queued} 可重复发生，不生成 event_id（幂等由扫描器/
+     * callback_dedup 负责），只写 envelope。</p>
+     */
+    private void writeEvent(Long taskId, String runId, String eventType, String payload,
+                            String actor, String correlationId) {
+        String semanticKey = switch (eventType) {
+            case EVENT_DISPATCHED -> "task:" + taskId + ":run:" + runId + ":dispatched";
+            case EVENT_RUN_STARTED -> "task:" + taskId + ":run:" + runId + ":started";
+            case EVENT_RUN_ENDED -> "task:" + taskId + ":run:" + runId + ":ended";
+            case EVENT_REPORTED -> correlationId == null || correlationId.isBlank()
+                    ? null : "callback:task_status:" + correlationId;
+            default -> null;
+        };
+        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                taskId, runId, eventType, payload, actor, correlationId, semanticKey,
+                LocalDateTime.now()));
     }
 }
