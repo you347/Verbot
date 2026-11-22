@@ -63,6 +63,8 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequenc
 
 from app.core.clarify import clarify_node
 from app.core.config import settings
+from app.core.verify import VerificationResult, decide_completion
+from app.core.verify_policies import verify_tool_result
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 from app.schemas.internal import (
     AgentConfig,
@@ -347,6 +349,8 @@ class TaskGraphState(TypedDict, total=False):
     #: 必须声明在 TypedDict 里 —— 未声明的键会被 LangGraph 丢弃，报告就只剩摘要。
     tool_trace: list[dict[str, Any]]
     error: Optional[str]
+    #: AG-1：本次任务的写后校验阻断项（失败/未确认）；非空时任务不得 done。
+    verification_blockers: list[dict[str, Any]]
     # ---- M1-E（多 Agent）扩展字段：均为可选，不改变既有单 Agent 链路语义 ----
     parent_task_id: Optional[int]
     subtask_reports: list[dict[str, Any]]
@@ -729,6 +733,7 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         *conversation_history,
     ]
     tool_trace: list[dict[str, Any]] = []
+    verifications: list[VerificationResult] = []
     budget_state: dict[str, Any] = {
         "limit": state.get("token_budget"),
         "used": int(state.get("tokens_used") or 0),
@@ -745,7 +750,26 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         plan_steps=list(state.get("plan_steps") or []),
         trace=tool_trace,
         budget=budget_state,
+        verifications=verifications,
     )
+
+    # AG-1 任务级完成闸：任一写后校验 failed/unverified → 任务不得 done。
+    # 用阻断摘要替换模型自述，避免时间线出现「已完成」的假完成文案。
+    decision = decide_completion(verifications)
+    blocker_payload: list[dict[str, Any]] = [
+        {"tool": item.tool, "status": item.status, "reason": item.reason}
+        for item in decision.blockers
+    ]
+    if not decision.completed:
+        logger.warning(
+            "任务写后校验未闭环（将按 error 收口）：task_id=%s blockers=%s",
+            task_id,
+            [item["tool"] for item in blocker_payload],
+        )
+        assistant_content = (
+            f"⚠️ {decision.summary}\n"
+            "补救建议：确认失败步骤后重试；或调整计划 / 新建任务。"
+        )
 
     # 推送 assistant 消息
     # PET-14：仅**闲聊**（intent == chitchat）回复附带情绪标签；非闲聊**不带** emotion 字段
@@ -763,6 +787,7 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         "tokens_used": int(budget_state["used"]),
         "budget_warned": bool(budget_state["warned"]),
         "budget_exceeded": bool(budget_state["exceeded"]),
+        "verification_blockers": blocker_payload,
     }
 
 
@@ -781,8 +806,14 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
 
     # 提前算好收尾结论（try 内还要用于回调，try 外还要写给共享短期记忆）
     budget_exceeded = bool(state.get("budget_exceeded"))
-    final_status = "error" if budget_exceeded else "done"
+    verification_blockers = list(state.get("verification_blockers") or [])
+    verification_failed = bool(verification_blockers)
+    final_status = "error" if (budget_exceeded or verification_failed) else "done"
     summary = (state.get("final_output", "") or "").strip()
+    if verification_failed and not summary:
+        summary = "写后校验未通过：" + "、".join(
+            f"{item.get('tool')}:{item.get('status')}" for item in verification_blockers
+        )
 
     try:
         from app.services.java_callback import get_java_callback_client
@@ -852,7 +883,7 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
             await client.report_work_report(
                 _build_work_report(
                     state,
-                    status="partial" if state.get("budget_exceeded") else "done",
+                    status="partial" if (state.get("budget_exceeded") or verification_failed) else "done",
                 )
             )
         except ApiError as exc:
@@ -902,14 +933,17 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     user_id: int = state["user_id"]
     final_output: str = state.get("final_output", "") or ""
     budget_exceeded = bool(state.get("budget_exceeded"))
+    verification_failed = bool(state.get("verification_blockers"))
 
     logger.info("节点 notify：task_id=%s 发 notification + tts_request", task_id)
 
-    # 推送进度到 100%
+    # 推送进度到 100%（写后校验未过时不得写「任务完成」）
     await _emit_task_progress(
         state, step_order=_estimate_total_steps(state["command_mode"]),
         total_steps=_estimate_total_steps(state["command_mode"]),
-        progress=100, step_description="任务完成", tool_used="",
+        progress=100,
+        step_description="任务未通过写后校验" if verification_failed else "任务完成",
+        tool_used="",
     )
 
     # 发 notification（task_done）
@@ -919,7 +953,7 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     #     不能再发一条「任务完成」自相矛盾。
     # P5/V4：先写本地 effect 队列再发送（M-4 Outbox）；notify 启动不补发。
     # done/error/waiting_input 属关键通知，quiet=0（计入健康面板）。
-    if final_output and not budget_exceeded:
+    if final_output and not budget_exceeded and not verification_failed:
         await _emit_persistent_notify(
             state,
             key_suffix="task_done",
@@ -934,7 +968,7 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
             quiet=False,
         )
 
-    # 发 tts_request（让前端播报 LLM 回复；场景 done）
+    # 发 tts_request（让前端播报 LLM 回复；写后校验失败按 error 场景，不播「完成」）
     if final_output:
         # TTS 属非关键播报：quiet=1，失败不进入健康面板（仍先入队再发）。
         await _emit_persistent_notify(
@@ -944,7 +978,7 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
                 agent_id=agent_config.id,
                 text=final_output,
                 session_id=state.get("session_id") or "",
-                scene="done",
+                scene="error" if verification_failed else "done",
             ),
             quiet=True,
         )
@@ -952,8 +986,12 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     # 置 Agent 状态为 done。
     # PET-19：预算中止在 persist 已按 error 收口，pet 侧必须按告警（fail）处理，
     # 不能因为走到了 notify 节点就演 success；Agent 状态枚举保持既有 "done" 口径。
-    pet_state = "fail" if budget_exceeded else "success"
-    pet_message = "任务已中止（预算用尽）" if budget_exceeded else "任务完成"
+    pet_state = "fail" if (budget_exceeded or verification_failed) else "success"
+    pet_message = (
+        "任务已中止（预算用尽）"
+        if budget_exceeded
+        else ("任务未通过写后校验" if verification_failed else "任务完成")
+    )
     await _emit_agent_status_with_pet(
         user_id=user_id,
         agent_id=agent_config.id,
@@ -2724,6 +2762,7 @@ async def _call_llm_for_reply(
     plan_steps: Optional[list[dict[str, Any]]] = None,
     trace: Optional[list[dict[str, Any]]] = None,
     budget: Optional[dict[str, Any]] = None,
+    verifications: Optional[list[VerificationResult]] = None,
 ) -> str:
     """调 LLM 生成最终回复：**ReAct 工具循环**（P1 落地设计 §5.2 / §5.3）。
 
@@ -3025,6 +3064,30 @@ async def _call_llm_for_reply(
                 "ReAct 执行工具：task_id=%s tool=%s ok=%s elapsed_ms=%s args=%s",
                 task_id, name, result.ok, result.elapsed_ms, call_args,
             )
+
+            # SE 写后校验（第一批：file_write 回读）：工具自报成功不等于副作用已发生。
+            # 未通过时把结果降级为失败，后续 step/trace/ledger/消息都走既有失败路径，
+            # 并回灌模型“不要宣称已完成”；不新增任务状态/WS 事件/契约字段。
+            verification = verify_tool_result(
+                name, result.ok, result.message or "", result.data, call_args
+            )
+            if verification is not None:
+                if verifications is not None:
+                    verifications.append(verification)
+                if verification.blocks_completion:
+                    logger.warning(
+                        "写后校验未通过：task_id=%s tool=%s status=%s reason=%s",
+                        task_id, name, verification.status, verification.reason,
+                    )
+                    result = result.model_copy(
+                        update={
+                            "ok": False,
+                            "message": (
+                                f"{result.message or ''}；写后校验未通过（{verification.reason}）。"
+                                "副作用未确认，请不要宣称已完成。"
+                            ),
+                        }
+                    )
 
             # 真实工具轨迹：工作简报的证据链只从这里来，不另行编造
             if trace is not None:
