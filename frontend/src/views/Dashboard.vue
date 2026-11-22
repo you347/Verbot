@@ -50,6 +50,7 @@ import type {
 } from '@/components/workbench/types'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
+import { useEventTraceStore } from '@/stores/eventTrace'
 import { compareMessageTime, useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -71,6 +72,7 @@ const route = useRoute()
 const router = useRouter()
 const agent_store = useAgentStore()
 const task_store = useTaskStore()
+const event_trace = useEventTraceStore()
 const session_store = useSessionStore()
 const auth = useAuthStore()
 const ui = useUiStore()
@@ -1288,6 +1290,68 @@ function sync_drawer_from_query(): void {
 }
 
 watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
+
+/* ---------------- WB-5 事件 Trace 接线（只读事件 API；失败降级不影响聊天） ---------------- */
+
+/** 当前任务的事件流降级状态（追踪面板隐藏时也在中栏给出明确提示） */
+const active_trace_state = computed(() => event_trace.state_of(selected_task_id.value))
+const event_trace_degraded = computed(
+  () => selected_task_id.value != null && active_trace_state.value.degraded
+)
+const event_trace_error = computed(() => active_trace_state.value.error)
+
+/** 手动重试事件接口（忽略降级冷却；失败仍保持聊天与 WS/TaskStep 展示） */
+function retry_event_trace(): void {
+  if (selected_task_id.value != null) {
+    void event_trace.load(selected_task_id.value, { force: true })
+  }
+}
+
+/**
+ * 任务切换：重置旧任务的 EventTrace，并按 cursor 加载新任务。
+ * 事件只是时间线的证据源；任务详情/WS 仍是运行态与步骤真源。
+ */
+watch(
+  selected_task_id,
+  (id) => {
+    if (id == null) {
+      event_trace.deactivate()
+      return
+    }
+    event_trace.activate(id)
+  },
+  { immediate: true }
+)
+
+/**
+ * 运行中续拉：task_progress / 任务状态只作为「触发刷新」的提示，不与其字段混用造事件。
+ * store 内部：cursor 续拉 + event_id 去重 + 失败冷却；终态时 force 拉一次收尾事件。
+ */
+watch(
+  () => [
+    task_store.live_progress?.task_id ?? null,
+    task_store.live_progress?.step_order ?? null,
+    String(task_store.current_task?.status ?? '')
+  ] as const,
+  ([progress_task_id, , run_status]) => {
+    const active = selected_task_id.value
+    if (active == null) return
+    if (progress_task_id != null && progress_task_id !== active) return
+    const terminal = TERMINAL_STATUSES.includes(run_status)
+    void event_trace.load(active, { force: terminal })
+  }
+)
+
+/** WS 重连成功：忽略降级冷却按 cursor 续拉一次，事件接口恢复后自动补页 */
+watch(
+  () => agent_store.realtime_connected,
+  (connected, previous) => {
+    if (!connected || previous === connected) return
+    if (selected_task_id.value != null) {
+      void event_trace.load(selected_task_id.value, { force: true })
+    }
+  }
+)
 </script>
 
 <template>
@@ -1308,6 +1372,15 @@ watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
       <div v-if="error_message" class="wb__error">
         <span>加载失败：{{ error_message }}</span>
         <button type="button" class="wb__error-act" @click="load_all()">重试</button>
+      </div>
+
+      <!-- WB-5：事件 Trace 降级提示（追踪面板隐藏/窄屏抽屉关闭时也能看到；不阻塞聊天） -->
+      <div v-if="event_trace_degraded" class="wb__error wb__trace-degraded" data-wb5-degraded-global>
+        <span>
+          事件 Trace 已降级：{{ event_trace_error || '事件接口不可用' }}。已回退到 WebSocket /
+          任务步骤展示，聊天与执行不受影响。
+        </span>
+        <button type="button" class="wb__error-act" @click="retry_event_trace">重试</button>
       </div>
 
       <!-- 空态：居中标题 + 居中 Composer（max 720）+ 一行 36px 胶囊 -->
@@ -1638,6 +1711,12 @@ watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
   font-size: 12px;
   color: inherit;
   cursor: pointer;
+}
+
+/* WB-5：事件 Trace 降级是“提示”不是“错误”，用等待色，避免与加载失败混淆 */
+.wb__trace-degraded {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.14));
+  color: var(--st-waiting, #e3a72f);
 }
 
 /* ======================= 空态（clone 形体） ======================= */

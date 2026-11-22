@@ -11,9 +11,16 @@
  *   - 产出列表来自 `GET /api/v1/outputs` 按 task_id 过滤，空就是空（不造条目）；
  *   - 改计划入口只在 planning 态可用；接口未就绪时由弹窗提示「该功能尚未开放」，不伪造成功。
  */
-import { computed } from 'vue'
-import { format_datetime } from '@/utils/format'
+import { computed, ref, watch } from 'vue'
+import { format_datetime, format_time_hm } from '@/utils/format'
 import type { OutputItem } from '@/api/resource'
+import {
+  project_trace,
+  trace_attention_count,
+  useEventTraceStore,
+  type TraceItem
+} from '@/stores/eventTrace'
+import ToolCallCard from './ToolCallCard.vue'
 import type { WorkbenchStep, WorkbenchTaskHeader } from './types'
 
 const props = withDefaults(
@@ -55,6 +62,91 @@ const emit = defineEmits<{
   preview: [output: OutputItem]
   close: []
 }>()
+
+/* ------------------------------ 事件 Trace（WB-5） ------------------------------ */
+/**
+ * 事件时间线：canonical 事件（GET /tasks/{id}/events）为证据源，投影为步骤/工具/权限/
+ * 校验/checkpoint/完成判定/错误/通用卡。
+ * - 工具参数/结果/耗时只关联已有 TaskStep（按 step_order），缺失只渲染骨架；
+ * - 事件接口不可用时 degraded=true：本面板显示降级条，中栏思考链与 WS 进度照旧（不阻塞聊天）；
+ * - 完成后自动折叠（失败/拒绝/未验证则保持展开），用户手动点过后不再自动切换。
+ */
+const event_trace = useEventTraceStore()
+const trace_task_id = computed<number | null>(() => props.task?.id ?? null)
+const trace_state = computed(() => event_trace.state_of(trace_task_id.value))
+const trace_items = computed<TraceItem[]>(() =>
+  trace_task_id.value == null
+    ? []
+    : project_trace(trace_state.value.events, props.steps)
+)
+const trace_attention = computed(() => trace_attention_count(trace_items.value))
+
+const trace_open = ref(true)
+const trace_user_toggled = ref(false)
+const last_trace_task_id = ref<number | null>(null)
+const TRACE_TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
+
+watch(
+  () => [trace_task_id.value, String(props.task?.status ?? ''), trace_attention.value] as const,
+  ([id, task_status, attention]) => {
+    if (id !== last_trace_task_id.value) {
+      last_trace_task_id.value = id
+      trace_user_toggled.value = false
+    }
+    if (trace_user_toggled.value) return
+    trace_open.value = !TRACE_TERMINAL_STATUSES.includes(task_status) || attention > 0
+  },
+  { immediate: true }
+)
+
+/** 首次/切换任务时确保已发起加载（store 内部有 loading/冷却守卫，重复调用无副作用） */
+watch(
+  trace_task_id,
+  (id) => {
+    if (id != null) void event_trace.load(id)
+  },
+  { immediate: true }
+)
+
+function toggle_trace(): void {
+  trace_user_toggled.value = true
+  trace_open.value = !trace_open.value
+}
+
+function refresh_trace(): void {
+  if (trace_task_id.value != null) void event_trace.refresh(trace_task_id.value)
+}
+
+function load_more_trace(): void {
+  if (trace_task_id.value != null) void event_trace.load_more(trace_task_id.value)
+}
+
+/** 工具卡的 UI 状态（沿用 ToolCallCard 的既有状态口径；失败/拦截不折叠） */
+function tool_ui_status(item: TraceItem): string {
+  switch (item.status) {
+    case 'done':
+      return 'done'
+    case 'failed':
+      return 'error'
+    case 'denied':
+      return 'rejected'
+    case 'running':
+      return 'running'
+    default:
+      return 'executing'
+  }
+}
+
+/** 真实耗时读数（只来自 TaskStep 或事件 payload.duration_ms；没有就不显示） */
+function fmt_trace_duration(ms: number | null): string {
+  if (ms == null || !Number.isFinite(ms)) return ''
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
+}
+
+function trace_time(item: TraceItem): string {
+  return format_time_hm(item.occurred_at)
+}
 
 /* ------------------------------ 步骤统计 ------------------------------ */
 
@@ -204,6 +296,117 @@ const stop_text = computed(() => {
             <i :style="{ width: `${settled_pct}%` }" />
           </div>
           <p class="sect__note">已收口 {{ settled }} / {{ total }} 步 · {{ settled_pct }}%</p>
+        </section>
+
+        <!-- 事件 Trace（WB-5）：canonical 事件为证据源；不可用时显示降级，不阻塞聊天 -->
+        <section class="sect" data-wb5-trace>
+          <h3 class="sect__title">
+            事件 Trace
+            <span class="sect__hint">
+              <template v-if="trace_state.loaded_once">{{ trace_items.length }} 条</template>
+              <template v-else-if="trace_state.loading">加载中…</template>
+              <template v-else>待加载</template>
+            </span>
+          </h3>
+
+          <div class="trace-bar">
+            <span class="trace-bar__src">canonical 事件 · /tasks/{id}/events</span>
+            <button
+              type="button"
+              class="trace-bar__btn"
+              :disabled="trace_state.loading"
+              @click="refresh_trace"
+            >
+              {{ trace_state.loading ? '加载中…' : '刷新' }}
+            </button>
+          </div>
+
+          <div v-if="trace_state.degraded" class="trace-degraded" data-wb5-degraded>
+            <b>事件接口不可用，已降级</b>
+            <span>
+              {{ trace_state.error || '无法读取 canonical 事件' }}。已回退到 WebSocket / 任务步骤
+              时间线（下方统计与中栏思考链不受影响，聊天不阻塞）。
+            </span>
+          </div>
+
+          <p
+            v-if="!trace_state.loaded_once && !trace_state.loading && !trace_state.degraded"
+            class="sect__note"
+          >
+            尚未加载事件。
+          </p>
+          <p
+            v-if="trace_state.loaded_once && !trace_items.length && !trace_state.degraded"
+            class="sect__note"
+          >
+            该任务暂无 canonical 事件（只展示后端已落库的事件，不生成占位事件）。
+          </p>
+
+          <template v-if="trace_items.length">
+            <button
+              type="button"
+              class="trace-fold"
+              :aria-expanded="trace_open"
+              @click="toggle_trace"
+            >
+              <span class="trace-fold__arrow" :class="{ 'is-open': trace_open }" aria-hidden="true">▸</span>
+              <span>{{ trace_open ? '收起事件时间线' : '展开事件时间线' }}</span>
+              <span class="trace-fold__meta">
+                {{ trace_items.length }} 条
+                <template v-if="trace_attention > 0"> · {{ trace_attention }} 条需注意</template>
+              </span>
+            </button>
+
+            <div v-show="trace_open" class="trace-list">
+              <template v-for="item in trace_items" :key="item.key">
+                <!-- 工具卡：参数/结果/耗时来自关联 TaskStep；缺失只渲染骨架 -->
+                <ToolCallCard
+                  v-if="item.kind === 'tool'"
+                  :tool="item.tool || '工具'"
+                  :description="item.subtitle"
+                  :status="tool_ui_status(item)"
+                  :duration_ms="item.duration_ms"
+                  :step_order="item.step_order"
+                  :input_params="item.step?.input_params ?? null"
+                  :output_result="item.step?.output_result ?? null"
+                />
+                <!-- 步骤 / 权限 / 校验 / checkpoint / 完成判定 / 错误 / 通用卡 -->
+                <article
+                  v-else
+                  class="trace-card"
+                  :class="[`trace-card--${item.kind}`, `is-${item.status}`]"
+                  :data-event-type="item.event_type"
+                >
+                  <header class="trace-card__head">
+                    <span class="trace-card__dot" aria-hidden="true" />
+                    <span class="trace-card__title">{{ item.title }}</span>
+                    <span class="trace-card__badge">{{ item.status_label }}</span>
+                    <span v-if="item.duration_ms != null" class="trace-card__dur">
+                      {{ fmt_trace_duration(item.duration_ms) }}
+                    </span>
+                    <span v-if="trace_time(item)" class="trace-card__time">{{ trace_time(item) }}</span>
+                  </header>
+                  <p v-if="item.subtitle" class="trace-card__sub">{{ item.subtitle }}</p>
+                  <dl v-if="item.refs.length" class="trace-card__refs">
+                    <div v-for="ref in item.refs" :key="`${item.key}-${ref.label}`">
+                      <dt>{{ ref.label }}</dt>
+                      <dd><code>{{ ref.value }}</code></dd>
+                    </div>
+                  </dl>
+                </article>
+              </template>
+
+              <button
+                v-if="trace_state.has_more"
+                type="button"
+                class="trace-more"
+                :disabled="trace_state.loading"
+                @click="load_more_trace"
+              >
+                {{ trace_state.loading ? '加载中…' : '加载更多（按游标续拉）' }}
+              </button>
+            </div>
+          </template>
         </section>
 
         <!-- 预算：budget_exceeded 直接读字段，红条 + 明确文案 -->
@@ -564,6 +767,219 @@ const stop_text = computed(() => {
 }
 .act--danger:hover:not(:disabled) {
   background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
+}
+
+/* ---- 事件 Trace（WB-5）：紧凑卡片，与右栏发丝线分区一致 ---- */
+.trace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.trace-bar__src {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+}
+.trace-bar__btn {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent-text, var(--st-done, #5b9bff));
+  cursor: pointer;
+}
+.trace-bar__btn:disabled {
+  color: var(--text-3, #9b9b9b);
+  cursor: default;
+}
+
+.trace-degraded {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.14));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+}
+.trace-degraded b {
+  color: var(--st-waiting, #e3a72f);
+  font-weight: 600;
+}
+
+.trace-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+  text-align: left;
+  cursor: pointer;
+}
+.trace-fold__arrow {
+  flex: none;
+  color: var(--text-3, #9b9b9b);
+  transition: transform 160ms ease;
+}
+.trace-fold__arrow.is-open {
+  transform: rotate(90deg);
+}
+.trace-fold__meta {
+  margin-left: auto;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.trace-card {
+  padding: 8px 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+}
+.trace-card.is-failed,
+.trace-card.is-denied {
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 36%, transparent);
+}
+.trace-card.is-warning {
+  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 36%, transparent);
+}
+
+.trace-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.trace-card__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-3, #9b9b9b);
+}
+.trace-card.is-done .trace-card__dot {
+  background: var(--st-done, #5b9bff);
+}
+.trace-card.is-running .trace-card__dot {
+  background: var(--st-running, #2fd08a);
+}
+.trace-card.is-failed .trace-card__dot,
+.trace-card.is-denied .trace-card__dot {
+  background: var(--st-error, #ff5a47);
+}
+.trace-card.is-warning .trace-card__dot {
+  background: var(--st-waiting, #e3a72f);
+}
+.trace-card.is-pending .trace-card__dot {
+  background: var(--st-idle, #667c8d);
+}
+
+.trace-card__title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text, #ececec);
+}
+.trace-card__badge {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 11px;
+  color: var(--text-2, #b4b4b4);
+}
+.trace-card.is-done .trace-card__badge {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.trace-card.is-failed .trace-card__badge,
+.trace-card.is-denied .trace-card__badge {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  color: var(--st-error, #ff5a47);
+}
+.trace-card.is-warning .trace-card__badge {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+.trace-card__dur,
+.trace-card__time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.trace-card__sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+.trace-card__refs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0;
+}
+.trace-card__refs > div {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+.trace-card__refs dt {
+  flex: none;
+  color: var(--text-3, #9b9b9b);
+}
+.trace-card__refs dd {
+  min-width: 0;
+  margin: 0;
+}
+.trace-card__refs code {
+  font-family: var(--font-mono);
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+
+.trace-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent-text, var(--st-done, #5b9bff));
+  cursor: pointer;
+}
+.trace-more:disabled {
+  color: var(--text-3, #9b9b9b);
+  cursor: default;
 }
 
 @media (max-width: 1080px) {
