@@ -330,6 +330,43 @@ class SupervisorTaskRequest(BaseModel):
     report_status: bool = Field(default=True, description="是否回调 Java 更新子任务状态")
 
 
+class DecomposeAgentInfo(BaseModel):
+    """自动拆解可选的 Agent 简要目录项（WB-7A Stage A）。
+
+    Java 只下发「当前用户可用 Agent」的 id/name/description/skills，
+    **不含 API key / system_prompt / 工作区文件内容**（Q-D1 / 卡 §3.2）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    agent_id: int = Field(gt=0, description="Agent ID（来自当前用户 Agent 目录）")
+    name: str = Field(min_length=1, description="Agent 名称")
+    description: str = Field(default="", description="角色/职能描述（agent_configs.role_description）")
+    skills: list[str] = Field(default_factory=list, description="绑定的 Skill 编码列表")
+
+
+class DecomposeTaskRequest(BaseModel):
+    """自动拆解请求 —— WB-7A 内部端点（Java → Python，X-Internal-Key）。
+
+    只承载「父任务输入 + 当前用户 Agent 简目 + 上限 + 可选补充要求」；
+    Python 不直连 MySQL、不写业务表，decompose 本身零副作用（Q-D2）。
+    ``max_subtasks`` / ``instruction`` 的取值约束由服务层统一校验（400 统一响应体），
+    此处只做类型承载，避免 pydantic 默认 422 响应体与项目统一响应体不一致。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    parent_task_id: int = Field(gt=0, description="父任务 ID（仅顶层任务）")
+    user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
+    input_text: str = Field(default="", description="父任务输入（只进 prompt，不落库）")
+    workspace_path: str = Field(default="", description="工作区路径（仅透传，不读文件）")
+    max_subtasks: int = Field(default=3, description="子任务上限（2..4）")
+    instruction: str = Field(default="", description="可选补充要求（≤500 字）")
+    agents: list[DecomposeAgentInfo] = Field(
+        default_factory=list, description="当前用户可用 Agent 简目（不含密钥）"
+    )
+
+
 class CommMessageRequest(BaseModel):
     """通信中心请求（M1-D）—— Java → Python 内部端点。
 
@@ -363,6 +400,8 @@ __all__ = [
     "AgentStartRequest",
     "CommandMode",
     "CommMessageRequest",
+    "DecomposeAgentInfo",
+    "DecomposeTaskRequest",
     "InputType",
     "MEMORY_REINDEX_MAX_ITEMS",
     "MemoryReindexItem",

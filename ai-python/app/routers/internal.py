@@ -41,6 +41,7 @@ from app.schemas.internal import (
     AgentStartRequest,
     CommMessageRequest,
     DeadReplayRequest,
+    DecomposeTaskRequest,
     MemoryReindexRequest,
     MemorySearchRequest,
     MandateRevokedRequest,
@@ -379,6 +380,68 @@ async def run_supervisor(
                 for item in payload.subtasks
             ],
             "status": "executing",
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# WB-7A Stage A 自动拆解（Leader LLM 生成 2~4 个子任务方案；零副作用）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/tasks/decompose",
+    response_model=InternalResponse,
+    summary="自动拆解：Leader LLM 生成子任务方案（WB-7A，零副作用）",
+)
+async def decompose_task_endpoint(payload: DecomposeTaskRequest) -> InternalResponse:
+    """按父任务输入 + 当前用户 Agent 简目生成候选子任务方案（Q-D1 已批准）。
+
+    - 一次请求只调一次 LLM（超时/失败即 502，不无限重试）；
+    - **零副作用**：不写 tasks/task_runs/task_mandates/conversation_logs、
+      不执行工具、不回调 Java（Q-D2）；用户确认前不会触发 ``/tasks/supervisor``；
+    - 校验失败 400/422，上游失败 502；错误信息不含 prompt/密钥。
+
+    路径说明：本服务全部内部接口沿用既有 ``/api/v1/**`` + ``X-Internal-Key`` 通道
+    （见 ``contracts/openapi/python-internal.yaml``）；卡 §3.2 的
+    ``/internal/tasks/decompose`` 为语义名，实际挂载点为 ``/api/v1/tasks/decompose``。
+    """
+    from app.services.decompose import AgentProfile, decompose_task
+
+    agents = [
+        AgentProfile(
+            agent_id=agent.agent_id,
+            name=agent.name,
+            description=agent.description,
+            skills=tuple(agent.skills),
+        )
+        for agent in payload.agents
+    ]
+    plans = await decompose_task(
+        input_text=payload.input_text,
+        agents=agents,
+        max_subtasks=payload.max_subtasks,
+        instruction=payload.instruction,
+    )
+    logger.info(
+        "收到自动拆解请求：parent_task_id=%s user_id=%s max_subtasks=%s subtasks=%d agents=%d",
+        payload.parent_task_id,
+        payload.user_id,
+        payload.max_subtasks,
+        len(plans),
+        len(agents),
+    )
+    return InternalResponse(
+        data={
+            "subtasks": [
+                {
+                    "agent_id": plan.agent_id,
+                    "description": plan.description,
+                    "depends_on": list(plan.depends_on),
+                    "reason": plan.reason,
+                }
+                for plan in plans
+            ]
         }
     )
 

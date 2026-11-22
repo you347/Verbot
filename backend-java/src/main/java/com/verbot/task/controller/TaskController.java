@@ -1,5 +1,6 @@
 package com.verbot.task.controller;
 
+import com.verbot.agent.client.PythonDecomposeException;
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.PageResult;
 import com.verbot.common.api.ResultCode;
@@ -7,6 +8,7 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.task.dto.request.ClarifyResumeRequest;
 import com.verbot.task.dto.request.SteerRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
+import com.verbot.task.dto.request.TaskDecomposeRequest;
 import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
@@ -18,6 +20,7 @@ import com.verbot.task.dto.response.ClarifyResumeData;
 import com.verbot.task.dto.response.SteerResponse;
 import com.verbot.task.dto.response.TaskActionData;
 import com.verbot.task.dto.response.TaskCreateData;
+import com.verbot.task.dto.response.TaskDecomposeData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
 import com.verbot.task.dto.response.TaskPlanStepsData;
@@ -31,7 +34,9 @@ import com.verbot.task.service.TaskService;
 import jakarta.validation.Valid;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -212,6 +217,35 @@ public class TaskController {
     public ApiResponse<TaskSuperviseData> supervise(@PathVariable("task_id") long taskId,
                                                     @Valid @RequestBody TaskSuperviseRequest request) {
         return ApiResponse.ok(taskService.supervise(taskId, request));
+    }
+
+    /**
+     * 自动拆解（WB-7A Stage A，additive）：Leader LLM 生成 2..4 个候选子任务方案。
+     *
+     * <p>仅任务所有者（越权 404）、仅顶层任务（子任务 400）；请求体可省略
+     * （默认 {@code max_subtasks=3}）。<b>不写库、不派发</b>：用户确认后前端才调用
+     * 既有 {@code POST /api/v1/tasks/{task_id}/supervise}（Q-D2）。</p>
+     *
+     * <p>上游错误映射：参数非法 400、模型输出不合法 422、模型失败/超时 502
+     * （由下方控制器级 {@link ExceptionHandler} 处理，语义见卡 §3.1）。</p>
+     */
+    @PostMapping("/{task_id}/decompose")
+    public ApiResponse<TaskDecomposeData> decompose(
+            @PathVariable("task_id") long taskId,
+            @Valid @RequestBody(required = false) TaskDecomposeRequest request) {
+        return ApiResponse.ok(taskService.decompose(taskId,
+                request == null ? new TaskDecomposeRequest() : request));
+    }
+
+    /**
+     * 自动拆解上游失败 → 400/422/502 统一响应体（控制器级处理器，不动全局冻结码表）。
+     *
+     * <p>只处理 {@link PythonDecomposeException}；message 为安全文案，不含 prompt/密钥。</p>
+     */
+    @ExceptionHandler(PythonDecomposeException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDecomposeFailure(PythonDecomposeException ex) {
+        return ResponseEntity.status(ex.getHttpStatus())
+                .body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
     }
 
     /**

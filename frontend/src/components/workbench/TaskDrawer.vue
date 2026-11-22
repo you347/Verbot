@@ -11,6 +11,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  decomposeTask,
   getTask,
   retryTask,
   submitTaskInput,
@@ -18,6 +19,7 @@ import {
   stageGroup,
   stageLabel,
   type SubtaskSpec,
+  type TaskDecomposeSubtask,
   type TaskDetail,
   type TaskStep
 } from '@/api/task'
@@ -36,6 +38,8 @@ const ime = useImeEnter()
 const detail = ref<TaskDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
+/** 自动拆解失败原因（持久展示；切换任务时清空） */
+const decompose_error = ref('')
 const pinned = ref(false)
 const cache = new Map<number, TaskDetail>()
 
@@ -65,6 +69,7 @@ function error_text(err: unknown): string {
 watch(
   () => props.task_id,
   async (id) => {
+    decompose_error.value = ''
     if (id == null) {
       detail.value = null
       error.value = ''
@@ -214,23 +219,68 @@ function on_reply_keydown(event: Event | KeyboardEvent): void {
   void handle_reply()
 }
 
+/** 拆解弹窗行：agent_id/description/depends_on 是执行参数；reason 仅展示自动拆解理由 */
+interface SuperviseRow {
+  agent_id: number | null
+  description: string
+  depends_on: number[]
+  reason: string
+}
+
+/** 空行（手工填写 / 自动拆解失败回退共用） */
+function blank_supervise_row(): SuperviseRow {
+  return { agent_id: null, description: '', depends_on: [], reason: '' }
+}
+
+/** 过滤完整行，并给出「原下标 → 提交下标」映射（用于过滤/删行后的依赖重映射） */
+function valid_rows_from(source: SuperviseRow[]): {
+  rows: SuperviseRow[]
+  index_map: Map<number, number>
+} {
+  const rows: SuperviseRow[] = []
+  const index_map = new Map<number, number>()
+  source.forEach((row, index) => {
+    if (row.agent_id !== null && row.description.trim().length > 0) {
+      index_map.set(index, rows.length)
+      rows.push(row)
+    }
+  })
+  return { rows, index_map }
+}
+
+function collect_valid_rows(): { rows: SuperviseRow[]; index_map: Map<number, number> } {
+  return valid_rows_from(supervise_rows.value)
+}
+
+/**
+ * 依赖只保留「前序有效行」，天然无环。
+ * index_map 为空时按当前下标处理（手工编辑）；自动拆解/过滤后必须传映射。
+ */
+function remap_dependencies(
+  row: SuperviseRow,
+  row_index: number,
+  index_map?: Map<number, number>
+): number[] {
+  const mapped = row.depends_on
+    .map((dep) => (index_map ? index_map.get(dep) : dep))
+    .filter((dep): dep is number => dep !== undefined && Number.isInteger(dep) && dep >= 0 && dep < row_index)
+  return Array.from(new Set(mapped))
+}
+
 /* 拆解执行 · 多 Agent 并行（原任务详情整页独有能力，迁到抽屉） */
 const supervise_visible = ref(false)
 const supervise_submitting = ref(false)
-const supervise_rows = ref<{ agent_id: number | null; description: string }[]>([])
+const supervise_rows = ref<SuperviseRow[]>([])
 function open_supervise(): void {
   if (!detail.value) return
   if (agent_store.agents.length === 0) {
     void agent_store.fetchAgents({ page: 1, size: 100 }).catch(() => undefined)
   }
-  supervise_rows.value = [
-    { agent_id: null, description: '' },
-    { agent_id: null, description: '' }
-  ]
+  supervise_rows.value = [blank_supervise_row(), blank_supervise_row()]
   supervise_visible.value = true
 }
 function add_supervise_row(): void {
-  supervise_rows.value.push({ agent_id: null, description: '' })
+  supervise_rows.value.push(blank_supervise_row())
 }
 function remove_supervise_row(index: number): void {
   if (supervise_rows.value.length <= 2) {
@@ -238,23 +288,36 @@ function remove_supervise_row(index: number): void {
     return
   }
   supervise_rows.value.splice(index, 1)
+  // 删行后：指向被删行的依赖丢弃，指向其后行的依赖下标前移，且只保留前序依赖
+  supervise_rows.value.forEach((row, current) => {
+    row.depends_on = Array.from(
+      new Set(
+        row.depends_on
+          .filter((dep) => dep !== index)
+          .map((dep) => (dep > index ? dep - 1 : dep))
+      )
+    ).filter((dep) => Number.isInteger(dep) && dep >= 0 && dep < current)
+  })
 }
 async function handle_supervise(): Promise<void> {
   const parent = detail.value
   if (!parent) return
-  const rows = supervise_rows.value.filter(
-    (row) => row.agent_id !== null && row.description.trim().length > 0
-  )
+  const { rows, index_map } = collect_valid_rows()
   if (rows.length < 2) {
     ElMessage.warning('至少填写 2 个完整的子任务（执行 Agent + 描述）')
     return
   }
   supervise_submitting.value = true
   try {
-    const subtasks: SubtaskSpec[] = rows.map((row) => ({
-      agent_id: row.agent_id as number,
-      description: row.description.trim()
-    }))
+    const subtasks: SubtaskSpec[] = rows.map((row, index) => {
+      const depends_on = remap_dependencies(row, index, index_map)
+      const spec: SubtaskSpec = {
+        agent_id: row.agent_id as number,
+        description: row.description.trim()
+      }
+      if (depends_on.length) spec.depends_on = depends_on
+      return spec
+    })
     const result = await superviseTask(parent.id, { subtasks })
     supervise_visible.value = false
     ElMessage.success(
@@ -265,6 +328,66 @@ async function handle_supervise(): Promise<void> {
     // 失败由 request.ts 统一提示
   } finally {
     supervise_submitting.value = false
+  }
+}
+
+/* 自动拆解 · Stage A（WB-7A）：只生成候选方案，用户确认后才走 supervise */
+const decompose_loading = ref(false)
+
+/** 依赖下标展示（UI 用 1 起编号，仅作方案摘要） */
+function depends_label(row: SuperviseRow): string {
+  return row.depends_on.map((index) => `#${index + 1}`).join('、')
+}
+
+/** 自动拆解失败：回退到手工填写（已打开弹窗时不覆盖用户正在编辑的行） */
+function fallback_to_manual(): void {
+  if (!supervise_visible.value) {
+    supervise_rows.value = [blank_supervise_row(), blank_supervise_row()]
+    supervise_visible.value = true
+  }
+}
+
+async function handle_decompose(): Promise<void> {
+  const task = detail.value
+  if (!task || decompose_loading.value) return
+  decompose_loading.value = true
+  decompose_error.value = ''
+  try {
+    if (agent_store.agents.length === 0) {
+      // 目录只影响下拉框可读性；拉取失败不阻塞（后端仍按库内目录生成）
+      await agent_store.fetchAgents({ page: 1, size: 100 }).catch(() => undefined)
+    }
+    const data = await decomposeTask(task.id, { max_subtasks: 3 })
+    // 抽屉已切换到其它任务时丢弃结果，避免把方案填到错误任务上
+    if (props.task_id !== task.id || detail.value?.id !== task.id) return
+    const rows: SuperviseRow[] = (data.subtasks ?? []).map((item: TaskDecomposeSubtask) => ({
+      agent_id: typeof item.agent_id === 'number' ? item.agent_id : null,
+      description: String(item.description ?? '').trim(),
+      depends_on: Array.isArray(item.depends_on)
+        ? item.depends_on.filter((index) => Number.isInteger(index) && index >= 0)
+        : [],
+      reason: String(item.reason ?? '').trim()
+    }))
+    // LLM 的 depends_on 是原始下标：按过滤后的行重映射，且只保留前序依赖（保证无环）
+    const { rows: usable, index_map } = valid_rows_from(rows)
+    if (usable.length < 2) {
+      throw new Error('返回的方案不足 2 个完整子任务')
+    }
+    usable.forEach((row, index) => {
+      row.depends_on = remap_dependencies(row, index, index_map)
+    })
+    supervise_rows.value = usable
+    supervise_visible.value = true
+    ElMessage.success(`已生成 ${usable.length} 个子任务方案；可编辑，确认后才开始并行执行`)
+  } catch (err) {
+    if (props.task_id !== task.id) return
+    const message = error_text(err)
+    decompose_error.value = message
+    const tip = message.startsWith('自动拆解') ? message : `自动拆解失败：${message}`
+    ElMessage.error(`${tip}。已回退手工填写，可重试或直接编辑。`)
+    fallback_to_manual()
+  } finally {
+    decompose_loading.value = false
   }
 }
 
@@ -348,6 +471,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
               @click="open_supervise"
             >拆解执行</button>
             <button
+              v-if="can_supervise"
+              type="button"
+              class="se-drawer__act"
+              :class="{ 'is-loading': decompose_loading }"
+              :disabled="decompose_loading"
+              title="由 Leader 模型生成 2~4 个子任务方案，确认后才执行"
+              data-wb7a-decompose
+              @click="handle_decompose"
+            >{{ decompose_loading ? '自动拆解中…' : '自动拆解' }}</button>
+            <button
               v-if="can_retry || needs_recovery"
               type="button"
               class="se-drawer__act se-drawer__act--primary"
@@ -355,6 +488,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
               @click="handle_rerun"
             >{{ rerun_submitting ? '提交中…' : (needs_recovery ? '重新执行' : '重试') }}</button>
           </div>
+
+          <!-- 自动拆解失败：持久展示原因，弹窗已回退为手工填写 -->
+          <p v-if="decompose_error" class="se-drawer__error" data-wb7a-decompose-error>
+            {{ decompose_error }}
+          </p>
 
           <!-- person/recovery：执行进程失联说明（动作按钮在上方动作条） -->
           <div v-if="needs_recovery" class="se-drawer__recovery">
@@ -439,18 +577,45 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
         父任务 #{{ detail?.id }} 将拆为多个子任务，由不同 Agent
         <b>并行执行</b>，完成后由管理者汇总。进度见工作台「多 Agent 并发状态」。
       </p>
-      <div v-for="(row, index) in supervise_rows" :key="index" class="supervise__row">
-        <span class="supervise__index">{{ index + 1 }}</span>
-        <el-select v-model="row.agent_id" placeholder="执行 Agent" style="width: 170px">
-          <el-option
-            v-for="option in agent_options"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-        <el-input v-model="row.description" placeholder="子任务描述，如：统计工作区文件数量" />
-        <el-button text type="danger" @click="remove_supervise_row(index)">删除</el-button>
+      <p v-if="supervise_rows.some((row) => row.depends_on.length || row.reason)" class="supervise__note">
+        依赖只能选择前序子任务（保证无环）；确认后依赖会随确认下发，顺序由调度器处理。理由仅作参考。
+      </p>
+      <div v-for="(row, index) in supervise_rows" :key="index" class="supervise__row-group">
+        <div class="supervise__row">
+          <span class="supervise__index">{{ index + 1 }}</span>
+          <el-select v-model="row.agent_id" placeholder="执行 Agent" style="width: 170px">
+            <el-option
+              v-for="option in agent_options"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <el-input v-model="row.description" placeholder="子任务描述，如：统计工作区文件数量" />
+          <el-button text type="danger" @click="remove_supervise_row(index)">删除</el-button>
+        </div>
+        <div class="supervise__deps">
+          <span class="supervise__deps-label">依赖</span>
+          <el-select
+            v-model="row.depends_on"
+            multiple
+            size="small"
+            placeholder="可选：仅前序子任务"
+            data-wb7a-depends
+          >
+            <el-option
+              v-for="prev in index"
+              :key="prev - 1"
+              :label="'#' + prev"
+              :value="prev - 1"
+            />
+          </el-select>
+        </div>
+        <p v-if="row.depends_on.length || row.reason" class="supervise__meta">
+          <span v-if="row.depends_on.length">依赖：{{ depends_label(row) }}</span>
+          <span v-if="row.depends_on.length && row.reason"> · </span>
+          <span v-if="row.reason">理由：{{ row.reason }}</span>
+        </p>
       </div>
       <el-button text type="primary" @click="add_supervise_row">＋ 添加子任务</el-button>
       <template #footer>
@@ -715,6 +880,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   border-color: var(--accent, #4c9aff);
   color: var(--accent, #4c9aff);
 }
+.se-drawer__act.is-loading {
+  border-color: var(--accent, #4c9aff);
+  color: var(--accent, #4c9aff);
+  cursor: progress;
+}
 
 .se-drawer__recovery {
   margin-top: 10px;
@@ -814,11 +984,41 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   line-height: 1.6;
   color: var(--text-2, #b4b4b4);
 }
+.supervise__note {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--st-waiting, #e3a72f);
+}
+.supervise__row-group {
+  margin-bottom: 8px;
+}
 .supervise__row {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+}
+.supervise__deps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0 28px;
+}
+.supervise__deps .el-select {
+  flex: 1;
+  min-width: 0;
+}
+.supervise__deps-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.supervise__meta {
+  margin: 4px 0 0 28px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
+  word-break: break-all;
 }
 .supervise__index {
   width: 20px;
