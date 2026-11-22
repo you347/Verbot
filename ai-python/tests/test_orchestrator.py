@@ -19,6 +19,7 @@ T6 单测：``app/core/orchestrator.py`` 的 ReAct 工具循环、门禁协作�
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -629,10 +630,11 @@ def test_ag_snapshot_captures_file_write_when_enabled(
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "ag_snapshot_enabled", True)
-    monkeypatch.setattr(settings, "ag_snapshot_root", str(tmp_path / "snaps"))
+    monkeypatch.setattr(settings, "ag_snapshot_root", "")
     monkeypatch.setattr(settings, "sandbox_output_dir", str(tmp_path / "output"))
-    target = tmp_path / "output" / "report.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "report.md"
     target.write_text("hi", encoding="utf-8")
     spy = _SpyHandler(
         result=ToolResult(
@@ -651,13 +653,20 @@ def test_ag_snapshot_captures_file_write_when_enabled(
     _patch_ws(monkeypatch)
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
 
-    out = run(orch.execute_node(_execute_state(
+    state = _execute_state(
         _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
-    )))
+    )
+    state["workspace_path"] = str(workspace)
+    out = run(orch.execute_node(state))
 
     assert out["final_output"] == "已写入"
-    manifests = list((tmp_path / "snaps").rglob("manifest.json"))
+    manifests = list(
+        (tmp_path / "output" / ".verbot" / "snapshots" / "1001").rglob("manifest.json")
+    )
     assert manifests, "开启 ag_snapshot_enabled 后必须落 checkpoint manifest"
+    payload = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert payload["status"] == "completed"
+    assert [item["path"] for item in payload["files"]] == ["report.md"]
 
 
 def test_ag_context_injects_agents_md_when_enabled(

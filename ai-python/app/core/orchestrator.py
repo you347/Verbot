@@ -2304,14 +2304,27 @@ async def _call_tool_handler_with_snapshot(
         bool(getattr(settings, "ag_snapshot_enabled", False))
         and name == "file_write"
         and task_id is not None
+        and workspace_path
         and isinstance(path_value, str)
         and path_value
     ):
         try:
             from app.workspace.snapshots import SnapshotManager  # noqa: WPS433
 
-            root = Path(settings.sandbox_output_path).expanduser()
-            snapshot_root = str(getattr(settings, "ag_snapshot_root", "") or "").strip() or None
+            # 快照根是任务工作区（不是 output）：写工具的目标路径相对/绝对都以它为准；
+            # 默认快照存储仍放 <output>/.verbot/snapshots，避免污染被快照的工作区。
+            root = Path(workspace_path).expanduser()
+            if not root.is_absolute():
+                root = (Path.cwd() / root).resolve()
+            default_store = (
+                Path(settings.sandbox_output_path).expanduser()
+                / ".verbot"
+                / "snapshots"
+            )
+            snapshot_root = (
+                str(getattr(settings, "ag_snapshot_root", "") or "").strip()
+                or str(default_store)
+            )
             turn_id = f"step-{step_order}"
 
             def _begin() -> Any:
