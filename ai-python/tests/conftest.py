@@ -41,6 +41,17 @@ def _pin_sandbox_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把 AG Wave A 三个开关钉在仓库默认值 ``False``，避免测试受部署 ``.env`` 影响。
+
+    G-A3 真后端验证会临时在 ``.env`` 打开它们；用例内需要开启时自行覆盖。
+    """
+    monkeypatch.setattr(settings, "ag_context_enabled", False)
+    monkeypatch.setattr(settings, "ag_permission_enabled", False)
+    monkeypatch.setattr(settings, "ag_snapshot_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_shared_task_graph() -> None:
     """每个用例前丢弃**共享任务图单例**（P2/T21 ``interrupt`` 续跑用）。
 
