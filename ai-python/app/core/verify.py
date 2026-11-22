@@ -20,8 +20,10 @@ step/output_result 与对话，没有“写后复核”这一层，存在“假�
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
 VerificationMode = Literal["read_only", "write", "external"]
 VerificationStatus = Literal["verified", "failed", "unverified", "skipped"]
@@ -95,6 +97,10 @@ class VerificationResult:
 
 ProbeOutput = ProbeResult | Mapping[str, Any] | bool
 Probe = Callable[[], ProbeOutput]
+AsyncProbe = Callable[[], Awaitable[ProbeOutput]]
+
+#: 探针超时上限（设计 §3.2：≤2s；超时保守 unverified）
+PROBE_TIMEOUT_SECONDS = 2.0
 
 
 def _normalize_probe(raw: ProbeOutput) -> ProbeResult:
@@ -120,7 +126,7 @@ def verify_side_effect(
     outcome: ToolOutcome,
     probe: Probe | None = None,
 ) -> VerificationResult:
-    """对一个工具调用做写后校验。
+    """对一个工具调用做写后校验（同步探针；异步探针请用 ``verify_side_effect_async``）。
 
     顺序：只读跳过 → 工具自报失败即 failed（不调探针）→ 写/外部缺探针 unverified →
     探针通过 verified，否则 failed；探针异常保守 unverified。
@@ -140,7 +146,14 @@ def verify_side_effect(
         )
 
     try:
-        probe_result = _normalize_probe(probe())
+        raw = probe()
+        if inspect.isawaitable(raw):
+            return VerificationResult(
+                spec.tool,
+                "unverified",
+                f"{spec.probe_label} 为异步探针，请使用 verify_side_effect_async",
+            )
+        probe_result = _normalize_probe(raw)
     except Exception as exc:  # noqa: BLE001 - 探针失败必须保守处理
         return VerificationResult(
             spec.tool,
@@ -148,6 +161,53 @@ def verify_side_effect(
             f"{spec.probe_label} 探针异常（{type(exc).__name__}），无法确认副作用",
         )
 
+    return _from_probe(spec, probe_result)
+
+
+async def verify_side_effect_async(
+    spec: VerificationSpec,
+    outcome: ToolOutcome,
+    probe: Callable[[], Any] | None = None,
+    *,
+    timeout_seconds: float = PROBE_TIMEOUT_SECONDS,
+) -> VerificationResult:
+    """同 ``verify_side_effect``，但支持 async 探针并施加超时（超时 → unverified）。"""
+    if spec.mode == "read_only":
+        return VerificationResult(spec.tool, "skipped", "只读工具无需写后校验")
+
+    if not outcome.ok:
+        detail = f"：{outcome.error}" if outcome.error else ""
+        return VerificationResult(spec.tool, "failed", f"工具自报失败{detail}")
+
+    if probe is None:
+        return VerificationResult(
+            spec.tool,
+            "unverified",
+            f"缺少 {spec.probe_label} 探针：工具自报成功不等于副作用已发生",
+        )
+
+    try:
+        raw = probe()
+        if inspect.isawaitable(raw):
+            raw = await asyncio.wait_for(raw, timeout=max(0.1, float(timeout_seconds)))
+        probe_result = _normalize_probe(raw)
+    except asyncio.TimeoutError:
+        return VerificationResult(
+            spec.tool,
+            "unverified",
+            f"{spec.probe_label} 探针超时（>{timeout_seconds:.1f}s），无法确认副作用",
+        )
+    except Exception as exc:  # noqa: BLE001 - 探针失败必须保守处理
+        return VerificationResult(
+            spec.tool,
+            "unverified",
+            f"{spec.probe_label} 探针异常（{type(exc).__name__}），无法确认副作用",
+        )
+
+    return _from_probe(spec, probe_result)
+
+
+def _from_probe(spec: VerificationSpec, probe_result: ProbeResult) -> VerificationResult:
     if probe_result.ok:
         return VerificationResult(
             spec.tool,

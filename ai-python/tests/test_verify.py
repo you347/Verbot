@@ -129,3 +129,33 @@ def test_policy_registry_guards_duplicate_registration() -> None:
         register_policy(registry, WRITE_SPEC)
     register_policy(registry, WRITE_SPEC, replace=True)
     assert get_policy(registry, "missing") is None
+
+def test_async_probe_verified_and_failed() -> None:
+    import asyncio
+
+    from app.core.verify import verify_side_effect_async
+
+    async def ok_probe() -> bool:
+        return True
+
+    async def bad_probe() -> bool:
+        return False
+
+    assert asyncio.run(verify_side_effect_async(WRITE_SPEC, ToolOutcome(ok=True), ok_probe)).status == "verified"
+    assert asyncio.run(verify_side_effect_async(WRITE_SPEC, ToolOutcome(ok=True), bad_probe)).status == "failed"
+
+
+def test_async_probe_timeout_is_unverified() -> None:
+    import asyncio
+
+    from app.core.verify import verify_side_effect_async
+
+    async def slow_probe() -> bool:
+        await asyncio.sleep(0.3)
+        return True
+
+    result = asyncio.run(
+        verify_side_effect_async(WRITE_SPEC, ToolOutcome(ok=True), slow_probe, timeout_seconds=0.05)
+    )
+    assert result.status == "unverified"
+    assert "超时" in result.reason

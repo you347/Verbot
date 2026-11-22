@@ -64,7 +64,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequenc
 from app.core.clarify import clarify_node
 from app.core.config import settings
 from app.core.verify import VerificationResult, decide_completion
-from app.core.verify_policies import verify_tool_result
+from app.core.verify_policies import verify_tool_result_async
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 from app.schemas.internal import (
     AgentConfig,
@@ -3068,7 +3068,7 @@ async def _call_llm_for_reply(
             # SE 写后校验（第一批：file_write 回读）：工具自报成功不等于副作用已发生。
             # 未通过时把结果降级为失败，后续 step/trace/ledger/消息都走既有失败路径，
             # 并回灌模型“不要宣称已完成”；不新增任务状态/WS 事件/契约字段。
-            verification = verify_tool_result(
+            verification = await verify_tool_result_async(
                 name, result.ok, result.message or "", result.data, call_args
             )
             if verification is not None:

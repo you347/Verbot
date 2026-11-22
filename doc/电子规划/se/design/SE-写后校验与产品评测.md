@@ -31,6 +31,7 @@
 | `VerificationSpec(tool, mode, probe_label)` | `mode=read_only` 跳过；`write/external` 必须有探针 |
 | `ProbeResult(ok, evidence, reason)` / `Probe` | 只读探针；返回 bool / Mapping / ProbeResult 均可 |
 | `verify_side_effect(spec, outcome, probe)` | 只读 skipped → 工具失败 failed（不调探针）→ 缺探针 unverified → 探针 pass/fail；探针异常保守 unverified |
+| `verify_side_effect_async(spec, outcome, probe, timeout_seconds=2.0)` | 同语义的异步入口：awaitable 探针经 `asyncio.wait_for` 限时；超时/异常 → unverified（第四批新增） |
 | `decide_completion(results)` | 任一 `failed/unverified` → `completed=false` 且列出 blockers |
 | `register_policy/get_policy(registry, ...)` | 策略注册表；重复注册默认报错，避免静默覆盖安全策略 |
 
@@ -57,7 +58,7 @@
 实际接线（`orchestrator._call_llm_for_reply` 工具 handler 返回后、step/trace/outputs 上报前）：
 
 ```python
-verification = verify_tool_result(         # verify_policies：未注册工具返回 None
+verification = await verify_tool_result_async(   # verify_policies：读类返回 None；未注册写/外部→unverified
     name, result.ok, result.message or "", result.data, call_args
 )
 if verification is not None:
@@ -78,17 +79,19 @@ if not decision.completed:
 ```
 
 > 与旧伪码的差异：真实工具返回是 `ToolResult`（`.ok/.message/.data`），不是 Mapping；
-> `normalize_tool_result` 不存在，映射由 `verify_tool_result` 内部完成。未注册工具行为保持不变（见 §5 未交付）。
+> `normalize_tool_result` 不存在，映射由 `verify_tool_result_async` 内部完成。读类工具返回 `None`（行为不变）；
+> 未注册的写/外部工具（exec）兜底 `unverified` 并阻断（见 §3.3）。
 
-### 3.2 探针实现（真实 IO，由接线层提供；本模块不实现）
+### 3.2 探针实现（真实 IO，`app/core/verify_probes.py`）
 
 | 工具类别 | 探针（只读） | 证据字段（短、可审计、无密钥） |
 |---|---|---|
-| 消息/通知发送 | 按 message_id/幂等键回查发送记录 | `{message_id, read_back_at}` |
-| 文件写入 | 回读文件并比对字节数/哈希 | `{path, bytes, sha256_prefix}` |
-| 任务/日程创建 | 按 id 回查记录 | `{task_id, status}` |
-| DB 写入 | 只读 SELECT 回读关键列 | `{table, pk, row}` |
-| 外部动作 | 对方回执/幂等键查询 | `{receipt_id}` |
+| 文件写入 | `probe_file_write`：存在/大小；`mode=w` 再比对内容哈希 | `{path, size, mode}` |
+| Kwey 笔记写/建/追加 | `probe_kwey_note`：经 `kwey_read` 回读（包含/一致） | `{path, matched}` |
+| DayMind 任务建/改/删 | `probe_daymind_tasks_created` / `probe_daymind_task_fields` / `probe_daymind_task_deleted`：GET `/api/tasks` 回查 | `{task_id, found, fields}` |
+| DayMind 习惯建/打卡 | `probe_daymind_habit_created` / `probe_daymind_habit_checked`：GET `/api/habits` 回查 | `{habit, date, checked}` |
+| exec（code/shell） | **无通用只读探针** → 不注册，默认 `unverified`（2026-11-22 用户裁决：默认阻断，最安全） | — |
+| 消息/通知发送、DB 写入 | 尚未出现对应写工具，未实现 | — |
 
 约束：
 
@@ -97,11 +100,11 @@ if not decision.completed:
 - evidence 不写 token/密钥/完整消息正文；只放可审计的短字段；
 - 写操作自身重试必须走既有幂等键（D58），本设计不引入自动重试有副作用的写。
 
-### 3.3 策略注册与未知工具
+### 3.3 策略注册与未知工具（已落地 `verify_policies.py`）
 
-- 新增一个策略数据模块（未来卡新建，例如 `app/core/verify_policies.py`），为**每一个写/外部工具**注册 `VerificationSpec`；
-- 只读工具（file_search/file_read/retrieval 等）注册 `read_only` 或直接不注册（hook 只在注册表命中时执行）；
-- **未注册但属于写类**的工具：接线层按工具分类默认 `unverified` 并告警（不得当成成功）；启动时可做一次“写工具注册完整性”自检；
+- `POLICIES`：file_write + Kwey 三工具 + DayMind 五工具共 9 条 `VerificationSpec`；
+- `TOOL_MODES` 覆盖 registry 全部 20 个工具：读类 9 个（跳过）、写 1 个、外部 10 个；
+- **未注册但属于写/外部**的工具（当前只有 `code_exec`/`shell_exec`）：`verify_tool_result_async` 兜底 `unverified`（阻断完成），导入时打印一次缺口告警；`missing_policies()` 供自检；
 - 策略变更属于安全配置，需 code review；禁止运行时随意覆盖（`register_policy` 默认拒绝重复）。
 
 ### 3.4 契约边界（不越权）
@@ -165,8 +168,9 @@ if not decision.completed:
 | `product_eval.py` 纯核心 + 6 例单测 | **已交付** |
 | `verify_policies.py`（file_write 回读）+ orchestrator 工具结果处降级 + 10 例单测 | **已交付（第一批，2026-11-22）** |
 | 任务级 `decide_completion` 收口（persist error / 不发 task_done / PET fail / 替换假完成文案）+ 4 例集成测试 | **已交付（2026-11-22）** |
-| 其余写工具（消息/任务/DB/外部）探针 | **未交付**（按同一 hook 逐步注册） |
-| Kwey/DayMind/exec 策略与 `verify_probes.py` 独立模块 | **未交付**（AG-1 卡剩余范围；exec 完成口径待主控裁决） |
+| Kwey/DayMind 策略与 `verify_probes.py` 独立模块（异步探针 2s 超时） | **已交付（第四批，2026-11-22）** |
+| 未注册写/外部工具全局兜底 + exec 默认阻断 | **已交付（第四批）**：`TOOL_MODES` 覆盖 20 工具；exec → `unverified` 阻断（用户裁决「默认阻断（最安全）」） |
+| 真后端 file_write 正例（task→done，文件回读一致） | **已通过（2026-11-22）**：任务 10714171280 done，`demo-workspace/output/verify-e2e2.md` 16 字节 |
 | 真实评测集与 live 数据 | **未交付**（需真后端/真壳） |
 | contracts/ADR 变更 | **无**（不需要；若 UI 要证据字段再走 SE-0） |
 
@@ -178,11 +182,11 @@ if not decision.completed:
 ## 6. 实施顺序与停手
 
 1. ~~主控 G3 在 orchestrator 接线（§3.1）~~ + ~~第一批 file_write 策略/探针~~ + ~~任务级完成闸~~ —— **已完成（2026-11-22）**；
-2. ~~用种子负例（工具谎报成功）验证“假完成=0”~~ —— **纯函数/节点级已覆盖**（工具谎报成功 → unverified → 任务 error）；真后端负例待跑；
-3. 真后端挑 1 条真实写操作做回读，记录 VerificationResult（**待办**）；
+2. ~~用种子负例（工具谎报成功）验证“假完成=0”~~ —— **纯函数/节点级已覆盖**（工具谎报成功 → unverified → 任务 error）；**真后端负例仍未跑**（生产工具无“谎报成功”构造面，exec 会先自报失败/受限）；
+3. ~~真后端挑 1 条真实写操作做回读，记录 VerificationResult~~ —— **已完成正例**（file_write 真后端 done + 文件回读一致，2026-11-22）；
 4. 建 30-50 条种子评测集，先采基线再冻结门槛（**待办**）；
 5. 每次模型/提示词/工具变更跑评测集回归（**待办**）；
-6. Kwey/DayMind/exec 写类策略与探针（AG-1 剩余范围；exec 口径待裁决）。
+6. ~~Kwey/DayMind/exec 写类策略与探针~~ —— **已完成（第四批）**；exec 按裁决默认阻断。
 
 **停手条件**（出现即回报主控，不自行扩）：
 

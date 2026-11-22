@@ -1,32 +1,41 @@
-"""本文件用途：写后校验策略（第一批：``file_write`` 回读）。
+"""本文件用途：写后校验策略表 + 探针编排（写/外部工具覆盖与默认不完成）。
 
-定位
+覆盖
 ----
-把 ``app/core/verify.py`` 的纯决策接到真实工具结果上：`file_write` 成功后**只读回读**
-落盘文件（存在性 / 大小 / 内容哈希），回读一致才算 verified；否则降级为失败，禁止
-“工具自报成功就当完成”。
+- ``file_write``：本机只读回读（存在/大小；mode=w 内容哈希；mode=a 仅大小）；
+- ``kwey_write/create/append``：经 ``kwey.read`` 只读回读（内容包含/一致）；
+- ``daymind_create/update/delete_task``、``create/check_habit``：经 DayMind GET 只读回查；
+- ``code_exec/shell_exec``：**无通用只读探针** → 默认 ``unverified``（不自动完成，2026-11-22 用户裁决）；
+- 读类工具：``None``（跳过校验，调用方不改变行为）。
 
 边界
 ----
-- 探针只读：不重写文件、不调用外部接口；
-- 未知工具 / 未注册工具返回 ``None``（接线层不改变其行为；写工具应逐步注册）；
-- 证据只放路径/大小/摘要前缀，不放正文与密钥；
-- 本模块不依赖 orchestrator，便于单测与后续扩展（消息、任务创建、DB 写）。
+- 未注册的写/外部工具（当前即 exec 两枚）由 ``TOOL_MODES`` 兜底为 unverified，
+  不允许静默当成功；启动时打印一次覆盖缺口告警（写工具注册完整性自检）；
+- 探针只读、超时 ≤2s；异常/超时 → unverified；
+- 证据只放短字段，不放正文/密钥；
+- 本模块不依赖 orchestrator；单测 monkeypatch ``verify_probes``/工具客户端注入 fake。
 """
 
 from __future__ import annotations
 
-import hashlib
-from pathlib import Path
-from typing import Any, Mapping, Optional
+import logging
+from typing import Any, Callable, Mapping, Optional
 
 from app.core.verify import (
-    ProbeResult,
     ToolOutcome,
     VerificationResult,
     VerificationSpec,
     verify_side_effect,
+    verify_side_effect_async,
 )
+from app.core import verify_probes
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 策略表
+# ---------------------------------------------------------------------------
 
 FILE_WRITE_SPEC = VerificationSpec(
     tool="file_write",
@@ -34,50 +43,187 @@ FILE_WRITE_SPEC = VerificationSpec(
     probe_label="file_read_back",
     note="写后只读回读：路径存在、大小一致、mode=w 时内容哈希一致",
 )
+KWEY_WRITE_SPEC = VerificationSpec(
+    tool="kwey_write", mode="external", probe_label="kwey_read"
+)
+KWEY_CREATE_SPEC = VerificationSpec(
+    tool="kwey_create", mode="external", probe_label="kwey_read"
+)
+KWEY_APPEND_SPEC = VerificationSpec(
+    tool="kwey_append", mode="external", probe_label="kwey_read"
+)
+DAYMIND_CREATE_TASK_SPEC = VerificationSpec(
+    tool="daymind_create_task", mode="external", probe_label="daymind_get_tasks"
+)
+DAYMIND_UPDATE_TASK_SPEC = VerificationSpec(
+    tool="daymind_update_task", mode="external", probe_label="daymind_get_tasks"
+)
+DAYMIND_DELETE_TASK_SPEC = VerificationSpec(
+    tool="daymind_delete_task", mode="external", probe_label="daymind_get_tasks"
+)
+DAYMIND_CREATE_HABIT_SPEC = VerificationSpec(
+    tool="daymind_create_habit", mode="external", probe_label="daymind_get_habits"
+)
+DAYMIND_CHECK_HABIT_SPEC = VerificationSpec(
+    tool="daymind_check_habit", mode="external", probe_label="daymind_get_habits"
+)
 
-# 第一批只接 file_write；消息发送/任务创建/DB 写按设计逐步注册
 POLICIES: dict[str, VerificationSpec] = {
-    FILE_WRITE_SPEC.tool: FILE_WRITE_SPEC,
+    spec.tool: spec
+    for spec in (
+        FILE_WRITE_SPEC,
+        KWEY_WRITE_SPEC,
+        KWEY_CREATE_SPEC,
+        KWEY_APPEND_SPEC,
+        DAYMIND_CREATE_TASK_SPEC,
+        DAYMIND_UPDATE_TASK_SPEC,
+        DAYMIND_DELETE_TASK_SPEC,
+        DAYMIND_CREATE_HABIT_SPEC,
+        DAYMIND_CHECK_HABIT_SPEC,
+    )
 }
 
+#: 工具分类（与 registry 20 个工具一一对应）：read_only 跳过；write/external 必须有探针
+TOOL_MODES: dict[str, str] = {
+    # 读类
+    "file_search": "read_only",
+    "file_read": "read_only",
+    "system_monitor": "read_only",
+    "web_search": "read_only",
+    "web_scrape": "read_only",
+    "kwey_search": "read_only",
+    "kwey_read": "read_only",
+    "daymind_query_schedule": "read_only",
+    "daymind_due_reminders": "read_only",
+    # 写/外部
+    "file_write": "write",
+    "kwey_write": "external",
+    "kwey_create": "external",
+    "kwey_append": "external",
+    "code_exec": "external",
+    "shell_exec": "external",
+    "daymind_create_task": "external",
+    "daymind_update_task": "external",
+    "daymind_delete_task": "external",
+    "daymind_create_habit": "external",
+    "daymind_check_habit": "external",
+}
 
-def _result_data(data: Any) -> Mapping[str, Any]:
+_MISSING_POLICIES = sorted(
+    tool for tool, mode in TOOL_MODES.items() if mode != "read_only" and tool not in POLICIES
+)
+if _MISSING_POLICIES:
+    # 写工具注册完整性自检：缺口显式告警（默认 unverified，不静默当成功）
+    logger.warning(
+        "写后校验策略缺口：以下写/外部工具未注册只读探针，将被默认 unverified（不自动完成）：%s",
+        _MISSING_POLICIES,
+    )
+
+
+def missing_policies() -> list[str]:
+    """返回未注册探针的写/外部工具（供测试/运维自检）。"""
+    return list(_MISSING_POLICIES)
+
+
+# ---------------------------------------------------------------------------
+# 工具结果 → 探针
+# ---------------------------------------------------------------------------
+
+
+def _data_map(data: Any) -> Mapping[str, Any]:
     return data if isinstance(data, Mapping) else {}
 
 
-def _expected_size(data: Mapping[str, Any]) -> Optional[int]:
-    value = data.get("size")
-    return value if isinstance(value, int) and value >= 0 else None
+def _unregistered_write(tool: str) -> VerificationResult:
+    return VerificationResult(
+        tool,
+        "unverified",
+        "写/外部工具未注册只读探针（默认不判完成）",
+    )
 
 
-def _read_back(path: Path, content: str, mode: str, expected_size: Optional[int]) -> ProbeResult:
-    """只读回读：存在性 → 大小 → (mode=w) 内容一致。"""
-    if not path.is_file():
-        return ProbeResult(False, {"path": str(path)}, "回读失败：文件不存在")
+def _file_write_probe(data: Any, call_args: Mapping[str, Any]) -> Optional[Callable[[], Any]]:
+    payload = _data_map(data)
+    path_value = payload.get("path")
+    if not isinstance(path_value, str) or not path_value.strip():
+        return None
+    size = payload.get("size")
+    expected_size = size if isinstance(size, int) and size >= 0 else None
+    content = str(call_args.get("content") or "")
+    mode = str(call_args.get("mode") or "w")
+    return lambda: verify_probes.probe_file_write(path_value, content, mode, expected_size)
 
-    actual_size = path.stat().st_size
-    evidence: dict[str, Any] = {
-        "path": str(path),
-        "expected_size": expected_size,
-        "actual_size": actual_size,
-        "mode": mode,
-    }
-    if expected_size is not None and actual_size != expected_size:
-        return ProbeResult(False, evidence, f"回读大小不一致（{actual_size} != {expected_size}）")
 
-    if mode == "w":
-        expected = content.encode("utf-8")
-        actual = path.read_bytes()
-        if actual != expected:
-            return ProbeResult(False, evidence, "回读内容与写入内容不一致")
-        evidence["sha256_prefix"] = hashlib.sha256(actual).hexdigest()[:16]
-    elif mode == "a":
-        # 追加模式没有写入前内容基线，只校验存在与回报大小；不猜内容
-        evidence["append_checked"] = "size_only"
+def _kwey_probe(tool: str, data: Any, call_args: Mapping[str, Any]) -> Callable[[], Any]:
+    payload = _data_map(data)
+    path = str(call_args.get("path") or payload.get("path") or "")
+    if tool == "kwey_append":
+        expected = str(call_args.get("text") or "")
+        mode = "append"
+    elif tool == "kwey_create":
+        expected = str(call_args.get("content") or "")
+        mode = "create"
     else:
-        return ProbeResult(False, evidence, f"未知写入模式：{mode}")
+        expected = str(call_args.get("content") or "")
+        mode = "write"
+    return lambda: verify_probes.probe_kwey_note(path, expected, mode=mode)
 
-    return ProbeResult(True, evidence, "回读一致")
+
+def _daymind_probe(tool: str, data: Any, call_args: Mapping[str, Any]) -> Optional[Callable[[], Any]]:
+    payload = _data_map(data)
+    if tool == "daymind_create_task":
+        tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
+        ids = [task.get("id") for task in tasks if isinstance(task, Mapping) and task.get("id") is not None]
+        if not ids:
+            return None
+        return lambda: verify_probes.probe_daymind_tasks_created(ids)
+    if tool == "daymind_update_task":
+        task_obj = payload.get("task") if isinstance(payload.get("task"), Mapping) else {}
+        task_id = str(task_obj.get("id") or call_args.get("task_id") or "")
+        if not task_id:
+            return None
+        expected: dict[str, Any] = {}
+        if call_args.get("title") is not None:
+            expected["title"] = call_args.get("title")
+        if call_args.get("date") is not None:
+            expected["date"] = call_args.get("date")
+        if call_args.get("time_key") is not None:
+            expected["time"] = call_args.get("time_key")
+        if call_args.get("completed") is not None:
+            expected["completed"] = bool(call_args.get("completed"))
+        return lambda: verify_probes.probe_daymind_task_fields(task_id, expected)
+    if tool == "daymind_delete_task":
+        task_id = str(payload.get("id") or call_args.get("task_id") or "")
+        if not task_id:
+            return None
+        return lambda: verify_probes.probe_daymind_task_deleted(task_id)
+    if tool == "daymind_create_habit":
+        habit_id = payload.get("id")
+        name = str(payload.get("name") or call_args.get("name") or "")
+        return lambda: verify_probes.probe_daymind_habit_created(habit_id, name)
+    if tool == "daymind_check_habit":
+        habit = str(payload.get("habit") or call_args.get("habit") or "")
+        date = str(payload.get("date") or call_args.get("date") or "")
+        checked = bool(payload.get("checked"))
+        if not habit or not date:
+            return None
+        return lambda: verify_probes.probe_daymind_habit_checked(habit, date, checked)
+    return None
+
+
+def _build_probe(tool: str, data: Any, call_args: Mapping[str, Any]) -> Optional[Callable[[], Any]]:
+    if tool == "file_write":
+        return _file_write_probe(data, call_args)
+    if tool in ("kwey_write", "kwey_create", "kwey_append"):
+        return _kwey_probe(tool, data, call_args)
+    if tool.startswith("daymind_"):
+        return _daymind_probe(tool, data, call_args)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 对外校验入口
+# ---------------------------------------------------------------------------
 
 
 def verify_tool_result(
@@ -87,32 +233,49 @@ def verify_tool_result(
     data: Any,
     call_args: Mapping[str, Any],
 ) -> Optional[VerificationResult]:
-    """对一次工具结果做写后校验；未注册工具返回 None（调用方不改变行为）。"""
+    """同步入口：仅 file_write 的探针是同步的；其余注册工具请用 async 入口。
+
+    未注册的写/外部工具 → unverified；读类/未知工具 → None（行为不变）。
+    """
     spec = POLICIES.get(tool)
     if spec is None:
+        if TOOL_MODES.get(tool) in ("write", "external"):
+            return _unregistered_write(tool)
+        return None
+
+    if tool != "file_write":
+        return VerificationResult(tool, "unverified", "该工具的探针为异步，请使用 verify_tool_result_async")
+
+    outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
+    if not ok:
+        return verify_side_effect(spec, outcome, probe=None)
+    probe = _file_write_probe(data, call_args)
+    if probe is None:
+        return VerificationResult(tool, "unverified", "file_write 未返回回读路径，无法确认落盘")
+    return verify_side_effect(spec, outcome, probe)
+
+
+async def verify_tool_result_async(
+    tool: str,
+    ok: bool,
+    message: str,
+    data: Any,
+    call_args: Mapping[str, Any],
+) -> Optional[VerificationResult]:
+    """异步入口（orchestrator 使用）：支持本机文件/HTTP 只读探针；未注册写工具默认 unverified。"""
+    spec = POLICIES.get(tool)
+    if spec is None:
+        if TOOL_MODES.get(tool) in ("write", "external"):
+            return _unregistered_write(tool)
         return None
 
     outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
     if not ok:
-        # 工具已失败：直接失败，且不调用探针（避免二次副作用）
-        return verify_side_effect(spec, outcome, probe=None)
+        return await verify_side_effect_async(spec, outcome, probe=None)
 
-    payload = _result_data(data)
-    path_value = payload.get("path")
-    if not isinstance(path_value, str) or not path_value.strip():
+    probe = _build_probe(tool, data, call_args)
+    if probe is None:
         return VerificationResult(
-            tool,
-            "unverified",
-            "file_write 未返回回读路径，无法确认落盘",
+            tool, "unverified", f"{spec.probe_label} 缺少回读所需字段，无法确认副作用"
         )
-
-    content = str(call_args.get("content") or "")
-    mode = str(call_args.get("mode") or "w")
-    expected_size = _expected_size(payload)
-    path = Path(path_value)
-
-    return verify_side_effect(
-        spec,
-        outcome,
-        probe=lambda: _read_back(path, content, mode, expected_size),
-    )
+    return await verify_side_effect_async(spec, outcome, probe)
