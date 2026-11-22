@@ -483,6 +483,7 @@ const theme_label = computed(() =>
       </div>
 
       <div class="side__group">
+        <p class="side__caption">工作区</p>
         <SidebarNavItem
           v-for="n in main_links"
           :key="n.to"
@@ -493,7 +494,10 @@ const theme_label = computed(() =>
       </div>
 
       <div class="side__group">
-        <p class="side__caption">智能体</p>
+        <p class="side__caption side__caption--row">
+          <span>智能体</span>
+          <i v-if="agent_store.agents.length" class="side__count">{{ agent_store.agents.length }}</i>
+        </p>
         <SidebarNavItem
           v-for="n in agent_links"
           :key="n.to"
@@ -685,6 +689,12 @@ const theme_label = computed(() =>
   font-weight: var(--fw-medium);
   line-height: 1;
   color: var(--text-3);
+}
+.side__caption--row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .side__empty {
   margin: 0;
