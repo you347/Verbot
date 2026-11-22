@@ -29,14 +29,22 @@
  * - 不新增后端接口（T27 约束）：仅使用已冻结的 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}`。
  * - 不修改 `ws/client.ts` / `api/request.ts` / `stores/**`。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as taskApi from '@/api/task'
 import type { TaskDetail } from '@/api/task'
 import { useAgentStore } from '@/stores/agent'
+import {
+  filter_events_by_agent,
+  project_trace,
+  trace_attention_count,
+  useEventTraceStore,
+  type TraceItem
+} from '@/stores/eventTrace'
 import { RUNNING_TASK_STATUSES } from '@/stores/task'
 import { TASK_STATUS_TO_AGENT } from '@/utils/status'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
+import ToolCallCard from '@/components/workbench/ToolCallCard.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -206,6 +214,103 @@ const running_workers = computed(
   () => groups.value.flatMap((g) => g.workers).filter((w) => w.status === 'running').length
 )
 
+/* --------------------- Worker 事件 Trace 下钻（WB-5 v1） --------------------- */
+/**
+ * 选中 worker 后按 task_id 读取其 canonical 事件（同一 eventTrace store，互不覆盖主任务），
+ * 下钻展示该子任务的工具 trace。父分组/状态仍由上面的 groups 决定，不改选中/控制语义；
+ * 本版不提供发消息/停止/Worktree（W-D9 / WB-6 后另卡）。
+ */
+const event_trace = useEventTraceStore()
+const selected_worker_id = ref<number | null>(null)
+
+const selected_detail = computed<TaskDetail | null>(
+  () => running_details.value.find((task) => task.id === selected_worker_id.value) ?? null
+)
+const selected_worker = computed<WorkerRow | null>(() => {
+  if (selected_worker_id.value == null) return null
+  for (const group of groups.value) {
+    const row = group.workers.find((worker) => worker.task_id === selected_worker_id.value)
+    if (row) return row
+  }
+  return null
+})
+const selected_state = computed(() => event_trace.state_of(selected_worker_id.value))
+const selected_trace = computed<TraceItem[]>(() => {
+  if (selected_worker_id.value == null) return []
+  // 事件带 agent_id 时按 worker 的 agent 过滤（无归属的事件保留，不丢证据）
+  const events = filter_events_by_agent(
+    selected_state.value.events,
+    selected_worker.value?.agent_id ?? null
+  )
+  return project_trace(events, selected_detail.value?.steps ?? [])
+})
+const selected_attention = computed(() => trace_attention_count(selected_trace.value))
+
+function toggle_worker_trace(row: unknown): void {
+  const task_id = Number((row as { task_id?: unknown } | null)?.task_id)
+  if (!Number.isFinite(task_id) || task_id <= 0) return
+  if (selected_worker_id.value === task_id) {
+    selected_worker_id.value = null
+    return
+  }
+  selected_worker_id.value = task_id
+  void event_trace.load(task_id)
+}
+
+function close_worker_trace(): void {
+  selected_worker_id.value = null
+}
+
+function refresh_worker_trace(): void {
+  if (selected_worker_id.value != null) void event_trace.refresh(selected_worker_id.value)
+}
+
+function load_more_worker_trace(): void {
+  if (selected_worker_id.value != null) void event_trace.load_more(selected_worker_id.value)
+}
+
+/** 工具卡 UI 状态（沿用 ToolCallCard 口径；失败/拦截外露不折叠） */
+function tool_ui_status(item: TraceItem): string {
+  switch (item.status) {
+    case 'done':
+      return 'done'
+    case 'failed':
+      return 'error'
+    case 'denied':
+      return 'rejected'
+    case 'running':
+      return 'running'
+    default:
+      return 'executing'
+  }
+}
+
+function fmt_trace_duration(ms: number | null): string {
+  if (ms == null || !Number.isFinite(ms)) return ''
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
+}
+
+/** 结构刷新后 worker 消失（任务被清理/换页）→ 自动收起其 trace，避免悬挂面板 */
+watch(groups, (list) => {
+  if (selected_worker_id.value == null) return
+  const exists = list.some((group) =>
+    group.workers.some((worker) => worker.task_id === selected_worker_id.value)
+  )
+  if (!exists) selected_worker_id.value = null
+})
+
+/** WS 重连成功：已展开的 worker trace 按 cursor 续拉一次（事件接口恢复后自动补页） */
+watch(
+  () => agent_store.realtime_connected,
+  (connected, previous) => {
+    if (!connected || previous === connected) return
+    if (selected_worker_id.value != null) {
+      void event_trace.load(selected_worker_id.value, { force: true })
+    }
+  }
+)
+
 /* --------------------------------- actions -------------------------------- */
 
 /** 拉取运行中任务详情，重建父子结构 */
@@ -354,7 +459,91 @@ defineExpose({ refresh: load_structure })
               <span class="multi-agent__step">{{ row.step_text || '—' }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="Trace" width="112">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                text
+                type="primary"
+                data-wb5-worker-trace-toggle
+                @click="toggle_worker_trace(row)"
+              >{{ selected_worker_id === row.task_id ? '收起' : '查看 Trace' }}</el-button>
+            </template>
+          </el-table-column>
         </el-table>
+
+        <!-- 选中 worker：按 task_id 下钻其事件/工具 trace（事件 API 不可用时显示降级，不影响父面板） -->
+        <div
+          v-if="selected_worker_id != null && group.workers.some((w) => w.task_id === selected_worker_id)"
+          class="worker-trace"
+          data-wb5-worker-trace
+        >
+          <header class="worker-trace__head">
+            <span class="worker-trace__title">Worker #{{ selected_worker_id }} · 事件 Trace</span>
+            <span v-if="selected_worker" class="worker-trace__agent">{{ selected_worker.agent_name }}</span>
+            <span v-if="selected_state.loaded_once" class="worker-trace__count">
+              {{ selected_trace.length }} 条
+              <template v-if="selected_attention > 0"> · {{ selected_attention }} 需注意</template>
+            </span>
+            <button
+              type="button"
+              class="worker-trace__btn"
+              :disabled="selected_state.loading"
+              @click="refresh_worker_trace"
+            >{{ selected_state.loading ? '加载中…' : '刷新' }}</button>
+            <button type="button" class="worker-trace__btn" @click="close_worker_trace">收起</button>
+          </header>
+
+          <div v-if="selected_state.degraded" class="worker-trace__degraded" data-wb5-worker-degraded>
+            事件接口不可用，已降级：{{ selected_state.error || '无法读取 canonical 事件' }}。
+            该 worker 的工具 trace 暂以任务步骤 / 实时状态为准，聊天与执行不受影响。
+          </div>
+          <p
+            v-if="!selected_state.degraded && !selected_state.loaded_once && selected_state.loading"
+            class="worker-trace__empty"
+          >正在加载 worker 事件…</p>
+          <p
+            v-if="!selected_state.degraded && selected_state.loaded_once && !selected_trace.length"
+            class="worker-trace__empty"
+          >该 worker 暂无 canonical 事件（不生成占位事件）。</p>
+
+          <template v-if="selected_trace.length">
+            <div class="worker-trace__list">
+              <template v-for="item in selected_trace" :key="item.key">
+                <ToolCallCard
+                  v-if="item.kind === 'tool'"
+                  :tool="item.tool || '工具'"
+                  :description="item.subtitle"
+                  :status="tool_ui_status(item)"
+                  :duration_ms="item.duration_ms"
+                  :step_order="item.step_order"
+                  :input_params="item.step?.input_params ?? null"
+                  :output_result="item.step?.output_result ?? null"
+                />
+                <div
+                  v-else
+                  class="worker-trace__line"
+                  :class="`is-${item.status}`"
+                  :data-event-type="item.event_type"
+                >
+                  <span class="worker-trace__label">{{ item.title }}</span>
+                  <span class="worker-trace__status">{{ item.status_label }}</span>
+                  <span v-if="item.duration_ms != null" class="worker-trace__dur">
+                    {{ fmt_trace_duration(item.duration_ms) }}
+                  </span>
+                  <span v-if="item.subtitle" class="worker-trace__sub">{{ item.subtitle }}</span>
+                </div>
+              </template>
+            </div>
+            <button
+              v-if="selected_state.has_more"
+              type="button"
+              class="worker-trace__more"
+              :disabled="selected_state.loading"
+              @click="load_more_worker_trace"
+            >{{ selected_state.loading ? '加载中…' : '加载更多（按游标续拉）' }}</button>
+          </template>
+        </div>
       </div>
     </div>
 
@@ -464,6 +653,125 @@ defineExpose({ refresh: load_structure })
 .multi-agent__step {
   font-size: var(--fs-sm);
   color: var(--text-2);
+}
+
+/* ---- Worker 事件 Trace（WB-5）：内嵌在父分组下，不改父结构 ---- */
+.worker-trace {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, #262626);
+}
+
+.worker-trace__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-2);
+}
+
+.worker-trace__title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.worker-trace__agent,
+.worker-trace__count {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.worker-trace__btn {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  color: var(--accent, #4c9aff);
+  cursor: pointer;
+}
+.worker-trace__btn + .worker-trace__btn {
+  margin-left: 0;
+}
+.worker-trace__btn:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.worker-trace__degraded {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.12));
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.worker-trace__empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+
+.worker-trace__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.worker-trace__line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs, 4px);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+}
+.worker-trace__line.is-failed,
+.worker-trace__line.is-denied {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.12));
+}
+.worker-trace__line.is-warning {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.12));
+}
+
+.worker-trace__label {
+  color: var(--text);
+}
+.worker-trace__status {
+  color: var(--text-3);
+}
+.worker-trace__dur {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.worker-trace__sub {
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.worker-trace__more {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  color: var(--accent, #4c9aff);
+  cursor: pointer;
+}
+.worker-trace__more:disabled {
+  color: var(--text-3);
+  cursor: default;
 }
 
 .multi-agent__foot {
