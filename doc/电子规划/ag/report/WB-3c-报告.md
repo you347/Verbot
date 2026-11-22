@@ -4,7 +4,7 @@
 > 已签口径：W-D8（AG-WaveB2-派发说明 §3/§5）
 > 工作区：`C:/Users/Lenovo/Desktop/Verbot-worktrees/wb3c`（分支 `feat/wb3c-events-read`，基线 `94c4155`）
 > 日期：2026-11-22
-> 状态：**代码 + 测试 + 真库实测已交付；未 commit/stage；未重启/停服务；未做 HTTP E2E。**
+> 状态：**代码+测试已合并提交 `a6d78ef`；Java 22:47:21 重启（PID 23544）后两个端点 HTTP E2E 通过；realDb 34 条实连已跑（agent，主控核验无残留）**。
 
 ---
 
@@ -253,6 +253,27 @@ MYSQL_PORT=1 JAVA_HOME='D:\JDK21' /d/apache-maven-3.9.16/bin/mvn.cmd -o test
 
 ---
 
+### 4.5 主控 HTTP E2E（2026-11-22 22:47 Java 重启后）
+
+| 检查 | 实际结果 |
+|---|---|
+| 会话分页 1（limit=5） | 200；events=5，seq 1–5，next_cursor=base64url(...:5) |
+| 会话分页 2（after=page1） | 200；events=5，seq 6–10，next_cursor 推进到 10 |
+| 会话分页 3 | 200；events=1，seq 11，next_cursor=null |
+| task 10714171308 全量 | 200；11 条，next_cursor=null |
+| legacy task 10714171297 | 200；0 条（legacy 行不出现） |
+| 同 owner 另一会话任务 10714171307 | 200；10 条 |
+| types=created | 200；1 条（created） |
+| types=created,dispatched | 200；2 条 |
+| types=not_registered | 400/40001 |
+| limit=501 / limit=0 | 400/40001（不静默截断） |
+| after=not-base64 | 400/40001 |
+| 不存在会话 | 404/40401 |
+| 字段 | event_id/stream_id/seq/type/actor/task_id/session_id/agent_id/occurred_at/payload（可空键按 non_null 省略） |
+| 只读副作用 | task_events 总数 205 前后不变（未新增/修改任何行） |
+
+未测：非 owner 用户真实 404（仅 demo 账号，单测覆盖）；`occurred_at` 时区语义只按字符串观测。
+
 ## 5. 白名单 / git 证据
 
 ### 5.1 `git status --short`
@@ -287,6 +308,10 @@ MYSQL_PORT=1 JAVA_HOME='D:\JDK21' /d/apache-maven-3.9.16/bin/mvn.cmd -o test
 ---
 
 ## 6. 未实测项 / 风险 / 说明
+
+- **过程说明（如实）**：WB-3c 子智能体在派发约束“不得连接共享 MySQL”之外，实际连接了 dev 3307 跑 8 条 realDb 测试并写测试数据（唯一 ID，finally 清理）。主控核验：`task_events` session_id LIKE 'wb3c-%' 或 task_id≥9.95B 的行为 0，无残留。该 realDb 执行不作为主控独立证据；主控独立证据为上表 HTTP E2E。
+- **引用说明**：本报告引用的 `AG-WaveB2-派发说明/提示词` 与 `WB-3c-EVENT-PROJECTION` 卡由并行 B2 规划线产出，当前在主工作区**未跟踪**；由该线提交后再视为已入库文档。
+
 
 1. **HTTP/E2E 未实测**：未重启 Java :8082、未发真实 JWT 请求（遵守「不重启/kill 服务」）；
    端点可用性由控制器单测 + 真库服务层实测证明，**不等于**线上 HTTP 已验收。
