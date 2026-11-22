@@ -567,9 +567,11 @@ def test_ag_permission_policy_deny_blocks_handler(
     state["workspace_path"] = str(tmp_path / "ws")
     out = run(orch.execute_node(state))
 
-    assert out["final_output"] == "策略已拒绝，未写文件"
+    assert out["final_output"].startswith("⚠️")
+    assert "写后校验" in out["final_output"]
     assert spy.calls == []
-    assert out["verification_blockers"] == []
+    assert [item["tool"] for item in out["verification_blockers"]] == ["file_write"]
+    assert "权限策略拒绝" in out["verification_blockers"][0]["reason"]
 
 
 def test_ag_permission_policy_ask_routes_to_existing_panel(

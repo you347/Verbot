@@ -105,6 +105,88 @@ def test_persist_reports_error_when_verification_blocked(monkeypatch: pytest.Mon
     assert report_status == "partial"
 
 
+def _denied_tool_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
+    from app.core.config import settings
+    from app.schemas.internal import SkillRef
+    from app.tools.base import ToolResult
+    from app.tools.registry import ToolRegistry
+    from test_orchestrator import _FakeChatModel, _SpyHandler, _ai_text, _ai_tool_call, _file_write_spec
+
+    (tmp_path / "output").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "ws").mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "outside" / "a.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("hi", encoding="utf-8")
+
+    monkeypatch.setattr(settings, "sandbox_output_dir", str(tmp_path / "output"))
+    monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
+
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_write",
+            ok=True,
+            data={"path": str(target), "size": 2, "bytes_written": 2, "mode": "w"},
+            message="已写入",
+            elapsed_ms=1,
+        )
+    )
+    registry = ToolRegistry((_file_write_spec(spy),))
+    state = _execute_state(_agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")]))
+    state["workspace_path"] = str(tmp_path / "ws")
+    model = _FakeChatModel([
+        _ai_tool_call("file_write", {"path": str(target), "content": "hi", "mode": "w"}),
+        _ai_text("已写入"),
+    ])
+    return state, spy, registry, model
+
+
+def test_execute_blocks_when_user_denies_high_risk_tool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """AG-7：用户拒绝写/外部工具 → blocker → 任务不 done、自述被替换。"""
+    state, spy, registry, model = _denied_tool_state(monkeypatch, tmp_path)
+
+    async def fake_permission(**kwargs: Any) -> str:
+        return "deny"
+
+    monkeypatch.setattr(orch, "_request_tool_permission", fake_permission)
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: model)
+    from test_orchestrator import _patch_ws
+
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    out = run(orch.execute_node(state))
+    assert spy.calls == [], "拒绝后不得执行 handler"
+    assert [item["tool"] for item in out["verification_blockers"]] == ["file_write"]
+    assert out["verification_blockers"][0]["status"] == "failed"
+    assert "用户拒绝执行" in out["verification_blockers"][0]["reason"]
+    assert out["final_output"].startswith("⚠️")
+
+
+def test_execute_blocks_when_permission_panel_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """AG-7：策略 ask 但许可面板关闭 → 工具未执行 → blocker。"""
+    from app.core.config import settings
+
+    state, spy, registry, model = _denied_tool_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "tool_permission_enabled", False)
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: model)
+    from test_orchestrator import _patch_ws
+
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
+
+    out = run(orch.execute_node(state))
+    assert spy.calls == []
+    assert [item["tool"] for item in out["verification_blockers"]] == ["file_write"]
+    assert out["final_output"].startswith("⚠️")
+
+
 def test_notify_with_blockers_suppresses_task_done_and_success(monkeypatch: pytest.MonkeyPatch) -> None:
     state = _execute_state(_agent_config(skills=[]))
     state.update(

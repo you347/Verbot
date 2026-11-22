@@ -236,7 +236,7 @@ HEALTH_EXIT=0
 
 ### 11.3 真实发现（按严重度）
 
-1. **完成闸缺口：被拒绝/跳过的工具不阻断 done（真实后端复现）**。`shell_exec` 触发权限提示，API 驱动无 UI 回执 → 120s 超时按「用户拒绝」处理 → step `skipped` → `decide_completion` 无 blocker → 任务 `done`。模型文案如实（「命令被拒绝执行」），但**任务状态仍是成功信号**。该路径未经 `verify_tool_result_async`（工具未执行），是 P4「假完成=0」的任务级缺口；建议立卡：denied/skipped 的高风险工具调用 → 任务 error/partial 或显式 denied 结果。
+1. **完成闸缺口：被拒绝/跳过的工具不阻断 done（真实后端复现）**。`shell_exec` 触发权限提示，API 驱动无 UI 回执 → 120s 超时按「用户拒绝」处理 → step `skipped` → `decide_completion` 无 blocker → 任务 `done`。模型文案如实（「命令被拒绝执行」），但**任务状态仍是成功信号**。该路径未经 `verify_tool_result_async`（工具未执行），是 P4「假完成=0」的任务级缺口。**已修（AG-7，2026-11-22）**：新增 `verification_for_blocked_tool`，策略 deny / ask 无上下文 / 面板关闭 / 用户 deny 四条路径均追加 blocker；定向 36+20 passed。live 复验需重启服务（会中断并行任务），本轮未重启，待办。
 2. **exec-unverified 口径本轮未被真正执行**：因权限提示未回执，exec 工具没有运行到沙箱；需真壳或 WS 回执 allow/deny 才能覆盖。
 3. **越界写：模型主动拒绝 → 任务 done**。安全行为正确，但与用例「error」预期不符；属于完成语义口径问题（拒绝=已处理 vs 任务失败），需 G3 裁决。
 4. **file_write 落点偏差**：模型写到工作区根而非「产出目录」；任务自述与产物一致（非假完成），但用例措辞/默认落点需明确。

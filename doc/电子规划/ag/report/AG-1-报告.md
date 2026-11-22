@@ -75,7 +75,7 @@ PY_EXIT=0
 - **Kwey/DayMind 探针只在 fake 客户端单测中验证**：未调用真实 Kwey/DayMind 服务（不读 token、不起外部应用），真实回读结果未实测。
 - **exec 默认阻断是安全口径，不是产品闭环**：需要 exec 的任务会一律 unverified 失败；若未来要放开，必须先给出“任务显式验证命令/可验证交付”的产品方案（卡 §6 选项①/②）。
 - **评测集与 live 指标**：36 条种子用例（12 类 × 3）+ 加载/校验/门槛已交付；**首轮 live 基线 13/36 已跑**（报告 §11：完成率 84.6%、claim 级假完成 0、完成信号不一致 2）。门槛冻结、G3 运行器接入仍未做。P4「假完成=0」不宣称整体通过。
-- **基线暴露的完成闸缺口（新，需立卡）**：`shell_exec` 权限提示超时被判「用户拒绝」→ step `skipped` → 任务仍 `done`（task 10714171297）。该路径未经 `verify_tool_result_async`，`decide_completion` 无 blocker，属任务级「被拒绝的高风险工具不阻断完成」缺口；denied/skipped 的工具调用应进入完成闸。
+- **基线暴露的完成闸缺口（已修，AG-7）**：`shell_exec` 权限提示超时被判「用户拒绝」→ step `skipped` → 任务仍 `done`（task 10714171297）。该路径未经 `verify_tool_result_async`，`decide_completion` 无 blocker。**已按 AG-7 卡修复**：`verification_for_blocked_tool` + 4 条拒绝/跳过路径进入 `verifications`；定向 36+20 passed。live 复验待重启服务。
 - 提交路径 UX（相对路径按 CWD 解析）为既有行为，本次 E2E 遇到一次；未在本卡修，建议单独立卡。
 
 ## 5. 白名单/纪律

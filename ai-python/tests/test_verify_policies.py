@@ -136,7 +136,8 @@ def test_policy_spec_is_write_mode() -> None:
 def test_orchestrator_wires_verification_before_step_commit() -> None:
     """源码门禁：工具结果后必须调用异步校验，且 blocks_completion 时把结果降级为失败。"""
     source = (AI_PYTHON_DIR / "app/core/orchestrator.py").read_text(encoding="utf-8")
-    assert "from app.core.verify_policies import verify_tool_result_async" in source
+    assert "from app.core.verify_policies import" in source
+    assert "verification_for_blocked_tool" in source
     assert "await verify_tool_result_async(" in source
     assert "blocks_completion" in source
     assert "写后校验未通过" in source
@@ -158,6 +159,20 @@ from app.tools.base import ToolResult
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_blocked_tool_verification_blocks_write_but_not_read() -> None:
+    from app.core.verify_policies import verification_for_blocked_tool
+
+    for tool in ("file_write", "kwey_write", "code_exec", "shell_exec"):
+        blocked = verification_for_blocked_tool(tool, "用户拒绝执行（操作许可）")
+        assert blocked is not None
+        assert blocked.status == "failed"
+        assert blocked.blocks_completion is True
+        assert "拒绝" in blocked.reason
+
+    assert verification_for_blocked_tool("file_read", "用户拒绝执行") is None
+    assert verification_for_blocked_tool("web_search", "用户拒绝执行") is None
 
 
 def test_exec_tools_are_unverified_by_default() -> None:

@@ -125,6 +125,17 @@ def missing_policies() -> list[str]:
     return list(_MISSING_POLICIES)
 
 
+def verification_for_blocked_tool(tool: str, reason: str) -> Optional[VerificationResult]:
+    """被拒绝/跳过的工具调用：写/外部 → failed（阻断完成）；读类 → None。
+
+    用于权限策略 deny / 许可面板关闭 / 用户 deny 等“工具未执行”路径：
+    副作用确定未发生，任务不得宣称完成；读类无副作用可验证，保持原行为。
+    """
+    if TOOL_MODES.get(tool) in ("write", "external"):
+        return VerificationResult(tool, "failed", reason)
+    return None
+
+
 # ---------------------------------------------------------------------------
 # 工具结果 → 探针
 # ---------------------------------------------------------------------------
