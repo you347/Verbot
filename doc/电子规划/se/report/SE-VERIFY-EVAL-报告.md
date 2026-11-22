@@ -13,6 +13,7 @@
 | G3 产品验收清单 | **已交付** 8 项（完成率/澄清闭环/插话闭环/假完成=0/可追溯/成本步长/失败可交付/评测回归） |
 | 写后校验纯核心 | **已交付** `app/core/verify.py`：工具自报成功 ≠ 完成；缺探针 unverified；探针只读/异常保守 |
 | 产品评测纯核心 | **已交付** `app/core/product_eval.py`：完成率/步数/返工/介入/假完成/token + 阈值门禁 |
+| 种子评测集 | **已交付** 36 条（12 类 × 3）+ `eval_cases.py` 加载/校验/门槛 + 11 例单测；live 基线未采集 |
 | 写/外部覆盖 | **9 条策略**（file_write + Kwey 三 + DayMind 五）；`TOOL_MODES` 覆盖 20 工具；exec 无探针 → **默认阻断**（用户裁决「最安全」） |
 | 单测 | **40 passed**（verify 12 + product_eval 7 + verify_policies 17 + 任务级完成闸集成 4）；全量 **1149 passed / 34 skipped** |
 | 真后端正例 | **已跑通**：任务 10714171280 done、`file_write` 单步 done、`demo-workspace/output/verify-e2e2.md` 16 字节回读一致 |
@@ -93,7 +94,7 @@ PY_EXIT=0
 - **orchestrator 接线**：file_write 第一批**已交付**（工具结果后回读 + 失败降级 + 任务级 `decide_completion` 收口：persist error / 不发 task_done / PET fail）；其余写工具的探针未接。
 - **探针实现**：file_write 回读、Kwey 回读、DayMind GET 回查已接（`verify_probes.py`，异步 ≤2s）；消息发送/DB 写入目前无对应写工具，未实现。
 - **策略数据模块**：`verify_policies.py` 已注册 9 条策略并覆盖 20 工具分类；exec 按用户裁决「默认阻断（最安全）」兜底 unverified；未注册写/外部工具统一不判完成。
-- **评测集与 live 数据**：30-50 条种子用例、基线、门槛冻结；需真后端/真壳，本批未跑，**不得把未测值写成达标**。
+- **评测集与 live 数据**：36 条种子用例已交付（§10）；live 基线、门槛冻结仍需真后端/真壳逐条跑，**不得把未测值写成达标**。
 - G3 清单 P1-P8 数值门槛仍**未实测**；“假完成=0”在 **file_write 单步级 + 任务级收口**有代码拦截与节点级负例，且真后端正例已跑通；**真实“谎报成功”负例仍未跑**（生产工具无构造面），P4 不宣称整体通过。
 
 ## 5. 停手检查
@@ -111,7 +112,7 @@ PY_EXIT=0
 1. ~~file_write 回读接线~~（已完成，见 §7）。
 2. ~~**任务级完成门禁**：在 ReAct 收口/持久化前用 `decide_completion` 阻断 done 与成功通知~~（已完成，见 §8）。
 3. ~~扩写工具探针：Kwey/DayMind 回查；未注册写工具默认不完成（exec 口径裁决）~~（已完成，见 §9）。
-4. 建 30-50 条评测集，先采基线 → 冻结门槛 → 纳入模型/提示词/工具变更回归。
+4. ~~建 30-50 条评测集~~（**已交付 36 条，见 §10**），先采基线 → 冻结门槛 → 纳入模型/提示词/工具变更回归（**待办**）。
 5. 每条验收贴原始真值（VerificationResult / 状态 / 字节 / tokens / 截图），不接受只写“通过”。
 
 ## 7. 第二批：file_write 写后回读接线（2026-11-22）
@@ -180,3 +181,16 @@ HEALTH_EXIT=0
   ```
 - **如实披露**：先前 10714171279 因提交 JSON 反斜杠被吞导致 `workspace_path` 变形，文件落到 `ai-python/UsersLenovo…` 非预期目录，**不作为证据**，产物已清理；10714171278 的失败是既有相对路径 UX（相对路径按 CWD 解析），与本闸无关。
 - **仍未闭合（重要，不夸大）**：真实后端「工具谎报成功」负例仍未跑——生产工具没有“返回成功但副作用未发生”的构造面；exec 在本机无沙箱镜像且可能触发权限交互，会先自报失败/受限，不能冒充该负例。该负例目前由集成测试注入 fake 工具结果覆盖。Kwey/DayMind 探针只在 fake 客户端单测验证，未调用真实服务。**P4「假完成=0」不宣称整体通过。**
+
+## 10. 种子评测集（2026-11-22，按设计 §4 建集）
+
+- **数据**：`ai-python/evals/seed_cases.json`，36 条 = 12 类 × 3（normal / clarify_resume / clarify_idempotent / clarify_other / clarify_skip / memory_hit / steer_boundary / steer_pending_applied / steer_overflow / outbox / failure_deliverable / budget_stop），全部 `tier=live`；需要 Kwey/DayMind 的 4 条带 `requires`。
+- **核心**：`ai-python/app/core/eval_cases.py`——`load_cases` / `validate_cases` / `category_counts` / `seed_gate`；逐条校验 id 唯一、枚举、类型、分类不变式（clarify_*/memory_hit/steer_*/normal/failure/budget/skip 的 expectation 必须自洽）。
+- **运行器边界**：本批只交付“数据 + 校验 + 门槛”，不跑 live；缺失 `requires` 依赖时必须显式 skip，**不得计为通过或失败**。
+- **门禁原始输出**：
+  ```
+  $ py -3.14 -m pytest tests/test_eval_cases.py -q
+  11 passed, 13 warnings in 0.18s
+  PYTEST_EXIT=0
+  ```
+- **未做（如实）**：live 基线、门槛冻结、评测运行器接入 G3 均未做；36 条可加载/可校验 ≠ 产品指标达标。P4 仍不宣称整体通过。
