@@ -5,7 +5,7 @@
 > 设计：`doc/电子规划/ag/design/AG-6-事件日志与投影.md` §3.4/§4/§9/§10
 > 工作区：`Verbot-worktrees/wb3b`，分支 `feat/wb3b-eventlog`，基线 `8d94715`
 > 日期：2026-11-22
-> 状态：**代码/契约/迁移已交付；主控已于 2026-11-22 21:49 在 3307 应用 additive 迁移并校验（见 §2.4）；未跑 realDb、未重启 Java、未 commit/push**。
+> 状态：**代码/契约/迁移已交付；主控已于 2026-11-22 21:49 在 3307 应用 additive 迁移并校验（§2.4），21:51 重启 Java 并完成真后端 E2E（§7.5）；realDb 63 条仍主动跳过；已由主控合并提交 `043d1ef`**。
 
 ---
 
@@ -16,7 +16,7 @@
 3. **业务事件同事务（优先级 3，已实现）**：`TaskRunService`/`TaskMandateService`/`TaskDispatchLimiter`/`CallbackServiceImpl` 全部改经 `EventStore` 写 canonical envelope，**既有 event_type 字符串与扫描器 SQL 零改动**；`TaskDispatchQueueScanner` 文件未触碰。
 4. **D6（已实现仓库默认）**：`application.yml` `write-user-message` 默认 `true`；普通 user 消息由 Java 写并同事务写 `message_user_submitted`（引用 `message_id`）；steer 双写边界为静态核对（详见 §5）。
 5. **D7（Java 侧能力已交付）**：`POST /api/v1/callback/clarify/messages` + `ClarifyLogService` 把 clarify 卡/答案落 `conversation_logs`（card→assistant+`metadata.clarify`；answer→user+`metadata.clarify_resume`），返回 `message_id` 供 WB-3d 事件引用；**Python emit 未接（WB-3d）**。
-6. **测试**：新增/修改 Java 单测全绿（296 run / 0 fail / 63 skipped=realDb 主动跳过）；Python `test_session_contract.py` 14 passed。**realDb/3307 未跑**（`MYSQL_PORT=1` 强制跳过，见 §7）。
+6. **测试**：Java 单测全绿（296 run / 0 fail / 63 skipped=realDb）；Python 契约 14 passed；**真后端 E2E 已补**（task 10714171308：11 条 canonical 事件、D6 user/assistant、回调幂等/超限；§7.5）。**realDb 63 条仍未跑**。
 
 ---
 
@@ -246,14 +246,30 @@ application.yml: session.write-user-message=${VERBOT_SESSION_WRITE_USER_MESSAGE:
 
 ---
 
+### 7.5 真后端 E2E（2026-11-22 21:51 重启 Java 后）
+
+- 重启：`mvn spring-boot:run -q --server.port=8082`，21:51:13 `Started VerbotApplication`；端口 8082 监听；启动日志无 ERROR。
+- 任务：`10714171308`（agent=1，goal，workspace=demo-workspace）→ **done**，1 个 file_search 步；`token_used` 由回调查询，另见任务详情。
+- 事件：该任务 `task_events` **11 条**，`stream_seq` 1..11，全部 `schema_version=1`、`event_id` 非空；类型依次为
+  `created / message_user_submitted / dispatched / cost_summarized / task_step_finished / cost_summarized / message_assistant_committed / run_ended / reported / notification_sent` + 合成回调 `permission_requested`。
+- 流：`session:341e758a-…` 分配器 `next_seq=13`，落库最大 seq=11——**单调非连续**（重复/回滚分配会留空洞），不是失败；未追查每个空洞来源。
+- D6：`conversation_logs` 该任务仅 **user 1 条 + assistant 1 条**，user 正文与输入一致（`metadata.source`），无重复 user；`notifications` 有 `task_done`（任务 done，符合预期）。
+- 回调端点（Python 回调客户端，`X-Internal-Key` 不落日志）：
+  - 使用 **snake_case**（`event_id/event_type/task_id/schema_version/occurred_at`）→ HTTP 200，`accepted=1`，seq=11；
+  - 同 event_id 重发 → HTTP 200，`accepted=0, duplicates=1`，同 seq=11，无新行；
+  - 17,052 字节 payload → HTTP 400「事件 payload 超过 16384 字节」。
+  - **契约坑（给 WB-3d）**：camelCase（`eventType/taskId`）会被全局 snake_case 策略拒绝为 400「不能为空」；Python 发送必须 snake_case。
+- 旧数据：迁移前 184 条 legacy 行保持 `schema_version=0`；迁移后总行 205（184 legacy + 307 的 10 + 308 的 11），legacy 未回填。
+- 说明：首次 E2E 脚本因继承坏 `NO_PROXY`（`[::1]`）在回调阶段失败，任务 `10714171307` 已真实完成并产生 10 条事件；修正环境后以 `10714171308` 重新取证。未重启 Python（WB-3d 未接，Python 不发语义事件）。
+
 ## 8. 未实施 / 未实测（不得当已通过）
 
 1. **迁移已应用但未做性能实测**：主控已在 3307 应用（§2.4），行数/列/索引已校验；online DDL 锁耗时、扫描器 `EXPLAIN` 基线未测。
-2. **V-2/V-4 未验收**：无实库应用日志、无“真实任务事件可查询/顺序可回放”证据（WB-3b 只交付代码）。
+2. **V-2/V-4 已补真后端证据**：task 10714171308 的 11 条事件可按 `stream_seq` 查询（§7.5）；读端点/回放 API 仍属 WB-3c。
 3. **realDb 未跑**：63 条集成测试主动跳过（`MYSQL_PORT=1`）；事件行写入/scan 语义/消息计数均未在真实 MySQL 复现。
-4. **HTTP 未实测**：未启动 Spring、未对 `/callback/events`、`/callback/clarify/messages` 发真实请求；仅 DTO/服务/控制器单测。
+4. **HTTP 部分实测**：`/callback/events` 已真请求（接受/重复/超限，§7.5）；`/callback/clarify/messages` 未实测。
 5. **扫描器性能未实测**：新事件量对 `TaskDispatchQueueScanner` 的延迟、写放大、可选复合索引收益均未测；`idx_task_events_task_type_id` 未创建。
-6. **D6 运行时未复现**：`write-user-message=true` 下普通/steer 两条路径的双写与 `message_count` 只 +1 未用真后端验证；仅代码核对 + 单测。回滚开关 false 路径有单测。
+6. **D6 部分实测**：普通 user 路径真后端已验证（task 10714171308：user+assistant 各 1，无重复；§7.5）；steer 双写仍仅静态核对/单测。
 7. **D7 未闭合**：Python emit（WB-3d）未接；SE-6F 前端去重门禁未确认；`request_id` 36 字符限制需 WB-3d 生成 UUID；降级新开任务的 `message_id/task_id` 跨引用边界未处理。
 8. **D3 仅骨架**：导出器未接 CLI/运维入口、未与 `product_eval` 联调、JSONL 未做真实数据回放。
 9. **读端点未实现**：`GET /sessions/{id}/events`、`GET /tasks/{id}/events` 属 WB-3c，未在 java-api.yaml 新增。
