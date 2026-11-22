@@ -188,6 +188,38 @@ def _redis(deps: SteerDeps) -> Any:
     return get_redis()
 
 
+async def _emit_semantic(
+    event_type: str,
+    *,
+    task_id: int,
+    run_id: str = "",
+    semantic_key: str,
+    payload: dict[str, Any],
+    correlation_id: Optional[str] = None,
+) -> None:
+    """best-effort 语义事件（WB-3d）：失败只记日志，不影响插话受理/注入/降级。"""
+    if not int(task_id or 0):
+        return
+    try:
+        from app.services import semantic_events  # noqa: WPS433 - 惰性导入便于测试替换
+
+        await semantic_events.emit(
+            event_type=event_type,
+            task_id=int(task_id),
+            run_id=run_id or "",
+            semantic_key=semantic_key,
+            payload=payload,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 事件失败不得拖垮插话主链路
+        logger.warning(
+            "steer 语义事件上报失败（不影响插话）：type=%s task_id=%s error=%s",
+            event_type,
+            task_id,
+            type(exc).__name__,
+        )
+
+
 def _default_is_running(task_id: int) -> bool:
     """默认运行态探测：``orchestrator._running_tasks``（真源 Java task_runs，见 D51）。"""
     from app.core import orchestrator
@@ -326,6 +358,17 @@ async def ensure_run(task_id: int, *, run_id: str = "", session_id: str = "", de
         # 新 run：旧缓冲不跨 run 自动重发（SE-7F：run 结束前端降级 queued 自行 flush）。
         leftover = [item.queue_id for item in existing.items if item.status != STATUS_INJECTED]
         existing.ended = True
+        # WB-3d：被新 run 替换而失效的未注入项 → steer_dropped（不自动重发）。
+        for item in existing.items:
+            if item.status in (STATUS_QUEUED, STATUS_STEERING):
+                await _emit_semantic(
+                    "steer_dropped",
+                    task_id=task_id,
+                    run_id=existing.run_id,
+                    semantic_key=f"steer:{task_id}:{item.queue_id}:dropped",
+                    payload={"queue_id": item.queue_id, "reason_code": "run_replaced"},
+                    correlation_id=item.queue_id,
+                )
         if leftover:
             logger.info(
                 "steer：新 run 替换旧缓冲，未注入项交给前端降级（不自动重发）：task_id=%s leftover=%s",
@@ -437,6 +480,13 @@ async def submit_steer(
     if run is None:
         if not _running(deps, task_id):
             logger.info("steer 拒绝：任务未在运行中（task_id=%s queueId=%s）", task_id, qid)
+            await _emit_semantic(
+                "steer_rejected",
+                task_id=task_id,
+                semantic_key=f"steer:{task_id}:{cmid}:rejected:run_not_active",
+                payload={"client_message_id": cmid, "reason_code": "run_not_active"},
+                correlation_id=qid,
+            )
             return {"ok": True, "accepted": False, "reason": "任务未在运行中，无法插话"}
         # G3 未显式 ensure_run 时惰性建缓冲（与 _running_tasks 协同；仍受运行态探测约束）。
         run = await ensure_run(task_id, session_id=session_id, deps=deps)
@@ -462,6 +512,14 @@ async def submit_steer(
                 orphan = _recover_orphan(run, cmid, qid, version_no, clean_payload, session_id)
                 if orphan is not None:
                     await _set_result(idem_key, orphan, deps)
+                    await _emit_semantic(
+                        "steer_submitted",
+                        task_id=task_id,
+                        run_id=run.run_id,
+                        semantic_key=f"steer:{task_id}:{cmid}:submitted",
+                        payload={"client_message_id": cmid, "queue_id": qid, "accepted": True},
+                        correlation_id=qid,
+                    )
                     logger.info("steer 幂等键命中但当前 run 缓冲缺失，已按首次受理结果补入队：task_id=%s", task_id)
                     return orphan
                 logger.info("steer 幂等命中（返回首次结果）：task_id=%s queueId=%s", task_id, qid)
@@ -485,6 +543,14 @@ async def submit_steer(
                 "reason": REJECT_REASON_NEW_TASK,
             }
             await _set_result(idem_key, result, deps)
+            await _emit_semantic(
+                "steer_rejected",
+                task_id=task_id,
+                run_id=run.run_id,
+                semantic_key=f"steer:{task_id}:{cmid}:rejected:max_steer_per_run",
+                payload={"client_message_id": cmid, "reason_code": "max_steer_per_run"},
+                correlation_id=qid,
+            )
             logger.info("steer 拒绝：超过 maxSteerPerRun=%s（task_id=%s）", MAX_STEER_PER_RUN, task_id)
             return result
         run.count = max(run.count, counted)
@@ -508,6 +574,14 @@ async def submit_steer(
         pending = run.critical_depth > 0
         result = {"ok": True, "accepted": True, "pending": pending}
         await _set_result(idem_key, result, deps)
+        await _emit_semantic(
+            "steer_submitted",
+            task_id=task_id,
+            run_id=run.run_id,
+            semantic_key=f"steer:{task_id}:{cmid}:submitted",
+            payload={"client_message_id": cmid, "queue_id": qid, "accepted": True},
+            correlation_id=qid,
+        )
         logger.info(
             "steer 已受理：task_id=%s queueId=%s seq=%s count=%s pending=%s",
             task_id,
@@ -675,6 +749,18 @@ async def inject_at_boundary(
             {"ok": True, "accepted": True, "pending": False, "at_step": at_step},
             deps,
         )
+        await _emit_semantic(
+            "steer_applied",
+            task_id=tid,
+            run_id=run.run_id if run is not None else "",
+            semantic_key=f"steer:{tid}:{item.queue_id}:applied:{at_step}",
+            payload={
+                "queue_id": item.queue_id,
+                "client_message_id": item.client_message_id,
+                "at_step": at_step,
+            },
+            correlation_id=item.queue_id,
+        )
         logger.info(
             "steer 已在步骤边界注入：task_id=%s queueId=%s atStep=%s",
             tid,
@@ -753,6 +839,15 @@ async def end_run(
         if item.status in (STATUS_QUEUED, STATUS_STEERING):
             item.status = STATUS_DROPPED
             degraded.append(item.queue_id)
+            # WB-3d：run 结束仍未注入 → steer_dropped（不自动重发）。
+            await _emit_semantic(
+                "steer_dropped",
+                task_id=task_id,
+                run_id=run.run_id,
+                semantic_key=f"steer:{task_id}:{item.queue_id}:dropped",
+                payload={"queue_id": item.queue_id, "reason_code": "run_ended"},
+                correlation_id=item.queue_id,
+            )
     count = int(run.count)
     hint = bool(run.replan_hint)
     await _count_clear(task_id, deps)

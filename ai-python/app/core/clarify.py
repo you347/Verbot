@@ -194,6 +194,66 @@ def _redis(deps: ClarifyDeps) -> Any:
     return get_redis()
 
 
+async def _emit_semantic(
+    event_type: str,
+    *,
+    state: Mapping[str, Any],
+    semantic_key: str,
+    payload: dict[str, Any],
+    correlation_id: Optional[str] = None,
+) -> None:
+    """best-effort 语义事件（WB-3d）：失败只记日志，不影响澄清挂起/续跑。"""
+    task_id = _state_task_id(state)
+    if not task_id:
+        return
+    try:
+        from app.services import semantic_events  # noqa: WPS433 - 惰性导入便于测试替换
+
+        await semantic_events.emit(
+            event_type=event_type,
+            task_id=task_id,
+            run_id=str(state.get("run_id") or ""),
+            semantic_key=semantic_key,
+            payload=payload,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 事件失败不得拖垮澄清主链路
+        logger.warning(
+            "clarify 语义事件上报失败（不影响挂起/续跑）：type=%s task_id=%s error=%s",
+            event_type,
+            task_id,
+            type(exc).__name__,
+        )
+
+
+def _decision_kind(parsed: Mapping[str, Any]) -> str:
+    """续跑决策种类（枚举，不含正文）。"""
+    if parsed.get("skip"):
+        return "skip"
+    if parsed.get("other_text"):
+        return "other"
+    if parsed.get("slot_patch"):
+        return "answer"
+    return "empty"
+
+
+def _resume_digests(parsed: Mapping[str, Any]) -> tuple[str, str]:
+    """resume token 哈希 + 决策哈希（只存哈希，不存可重放 token/正文）。"""
+    token = str(parsed.get("resume_token") or "")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    material = json.dumps(
+        {
+            "skip": bool(parsed.get("skip")),
+            "slot_patch": parsed.get("slot_patch") or {},
+            "other_text": parsed.get("other_text") or "",
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    decision_hash = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+    return token_hash, decision_hash
+
+
 async def _claim_once(key: str, deps: ClarifyDeps) -> bool:
     """Redis SETNX + TTL（D58 幂等键）。Redis 不可用时 fail-open（不阻断澄清，只告警）。"""
     try:
@@ -885,6 +945,21 @@ async def clarify_node(
                 metadata={"clarify": last_card} if last_card else None,
                 deps=deps,
             )
+            degraded_card_id = str(
+                (last_card or {}).get("cardId") or _card_id_for(_state_task_id(state), round_no)
+            )
+            # WB-3d：强制降级交付（轮数上限）事件。
+            await _emit_semantic(
+                "clarify_degraded",
+                state=state,
+                semantic_key=f"clarify:{_state_task_id(state)}:{degraded_card_id}:degraded",
+                payload={
+                    "card_id": degraded_card_id,
+                    "round": round_no,
+                    "reason_code": "max_rounds",
+                },
+                correlation_id=degraded_card_id,
+            )
             logger.info("clarify 降级交付：task_id=%s 未确认=%s", _state_task_id(state), unanswered)
             break
 
@@ -898,6 +973,22 @@ async def clarify_node(
         last_card = card
         asked_questions.extend(card["questions"])
         await _emit_card_once(state, card, deps)
+        # WB-3d：clarify_requested（卡已创建；message_id 为引用位，见下方说明）。
+        # D7 的 Python 落库端点未在本卡接线（SE-0 前端去重门禁未关闭），因此不伪造
+        # conversation_logs message_id；card_id 已可完整定位卡片，接线后用真实 id 替换。
+        await _emit_semantic(
+            "clarify_requested",
+            state=state,
+            semantic_key=f"clarify:{_state_task_id(state)}:{card['cardId']}:requested",
+            payload={
+                "card_id": str(card["cardId"]),
+                "round": int(card["round"]),
+                "message_id": "",
+                "question_count": len(card["questions"]),
+                "slot_keys": [str(slot) for slot in card.get("slots") or ()],
+            },
+            correlation_id=str(card["cardId"]),
+        )
         await remember_clarify_context(
             task_id=_state_task_id(state),
             user_id=int(state.get("user_id") or 0),
@@ -919,6 +1010,24 @@ async def clarify_node(
         )
         decision = _interrupt(card, deps)
         parsed = parse_clarify_resume(decision, card, strict=False)
+        # WB-3d：clarify_resumed（interrupt 续跑返回即恢复；只存哈希/枚举，不存 token/正文）。
+        token_hash, decision_hash = _resume_digests(parsed)
+        await _emit_semantic(
+            "clarify_resumed",
+            state=state,
+            semantic_key=(
+                f"clarify:{_state_task_id(state)}:{card['cardId']}:resumed:"
+                f"{token_hash}:{decision_hash}"
+            ),
+            payload={
+                "card_id": str(card["cardId"]),
+                "decision_kind": _decision_kind(parsed),
+                "message_id": "",
+                "resume_token_hash": token_hash,
+                "slot_keys": sorted(str(slot) for slot in (parsed.get("slot_patch") or {})),
+            },
+            correlation_id=str(card["cardId"]),
+        )
 
         # ---- skip → 按 defaultIfSkipped 降级 + assumptionNote（V-7）----
         if parsed["skip"]:
