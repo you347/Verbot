@@ -154,6 +154,10 @@ verbot:
   # 心跳口径 = max(tasks.updated_at, 最近一条 task_steps.updated_at)；
   # 因 task_steps 在「工具执行完成」后才写入，stale-minutes 必须大于
   # 单个工具调用 / 单轮 LLM 的最长耗时，否则长任务会被误杀。
+  # 团队方案（WB-14 Stage C1）：默认关闭；关闭时 /tasks/{id}/team-plan 与
+  # /tasks/{id}/team-plan/confirm 返回 team_disabled（40001），旧 decompose/supervise 零差异。
+  team:
+    enabled: ${VERBOT_TEAM_ENABLED:false}
   task:
     # 并发槽（P5/V5）：真正在跑的 run 数上限（全局 / 单用户）。
     # 无槽时任务留在 created/error 并写 task_events(queued)，不建 run、不调 Python。

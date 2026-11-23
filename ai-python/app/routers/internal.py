@@ -51,6 +51,7 @@ from app.schemas.internal import (
     TaskInputRequest,
     TaskPermissionRequest,
     TaskSteerRequest,
+    TeamPlanRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -444,6 +445,65 @@ async def decompose_task_endpoint(payload: DecomposeTaskRequest) -> InternalResp
             ]
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# WB-14 Stage C1 团队方案（Leader LLM 生成 team_plan_v1；零副作用）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/internal/tasks/{task_id}/team-plan",
+    response_model=InternalResponse,
+    summary="团队方案：Leader LLM 生成 team_plan_v1（WB-14，零副作用）",
+)
+async def generate_team_plan_endpoint(
+    task_id: Annotated[int, Path(gt=0, description="父任务 ID（仅顶层任务）")],
+    payload: TeamPlanRequest,
+) -> InternalResponse:
+    """按父任务输入 + Agent 简目 + 父剩余预算生成 ``team_plan_v1`` 草案（C-D1..D11）。
+
+    - 一次请求只调一次 LLM（超时/失败即 502，不无限重试）；
+    - **零副作用**：不写 tasks/task_runs/task_mandates/work_reports/conversation_logs，
+      不执行工具、不回调 Java；确认前不会创建任何子任务；
+    - ``ag_team_enabled=false`` 时返回 HTTP 400 + 冻结码 40001，message = ``team_disabled``；
+    - 校验失败 400/422，上游失败 502；错误信息不含 prompt/密钥。
+
+    路径按 WB-14 卡 §2 冻结为 ``/api/v1/internal/tasks/{task_id}/team-plan``
+    （与既有 ``/api/v1/**`` 内部通道同一 X-Internal-Key 鉴权）。
+    """
+    from app.services.team_plan import AgentProfile, generate_team_plan
+
+    if payload.parent_task_id != task_id:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "parent_task_id 与路径 task_id 不一致",
+            http_status=400,
+        )
+    agents = [
+        AgentProfile(
+            agent_id=agent.agent_id,
+            name=agent.name,
+            description=agent.description,
+            skills=tuple(agent.skills),
+        )
+        for agent in payload.agents
+    ]
+    plan = await generate_team_plan(
+        input_text=payload.input_text,
+        agents=agents,
+        remaining_budget=payload.remaining_budget,
+        instruction=payload.instruction,
+    )
+    logger.info(
+        "收到团队方案请求：parent_task_id=%s user_id=%s members=%d agents=%d budget=%s",
+        payload.parent_task_id,
+        payload.user_id,
+        len(plan.members),
+        len(agents),
+        payload.remaining_budget,
+    )
+    return InternalResponse(data={"team_plan": plan.to_dict()})
 
 
 # ---------------------------------------------------------------------------

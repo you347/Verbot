@@ -11,8 +11,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  confirmTeamPlan,
   decomposeTask,
   getTask,
+  proposeTeamPlan,
   retryTask,
   submitTaskInput,
   superviseTask,
@@ -21,7 +23,10 @@ import {
   type SubtaskSpec,
   type TaskDecomposeSubtask,
   type TaskDetail,
-  type TaskStep
+  type TaskStep,
+  type TeamPlanConfirmMember,
+  type TeamPlanMember,
+  type TeamPlanWriteScope
 } from '@/api/task'
 import { ApiError } from '@/api/request'
 import { useAgentStore } from '@/stores/agent'
@@ -395,6 +400,166 @@ function go_usage(): void {
   void router.push('/usage')
 }
 
+/* -------------------------------------------------------------------------- */
+/* 团队方案（WB-14 Stage C1）：入口仅 VITE_TEAM_ENABLED === 'true' 显示          */
+/* -------------------------------------------------------------------------- */
+
+/** 只读环境变量（不改 env.d.ts 冻结类型；本卡白名单仅 task.ts/TaskDrawer.vue） */
+const team_flag = (import.meta.env as unknown as Record<string, string | undefined>)
+  .VITE_TEAM_ENABLED
+const team_enabled = team_flag === 'true'
+
+/** 团队成员编辑行（与 team_plan_v1.members 字段一一对应） */
+interface TeamPlanRow {
+  key: string
+  role: string
+  agent_id: number | null
+  description: string
+  depends_on: string[]
+  budget: number
+  tool_allowlist_text: string
+  permission_mode: string
+  isolation: string
+  write_scope: TeamPlanWriteScope | null
+  critical: boolean
+}
+
+const team_visible = ref(false)
+const team_loading = ref(false)
+const team_submitting = ref(false)
+const team_error = ref('')
+const team_instruction = ref('')
+const team_brief = ref('')
+const team_remaining_budget = ref<number | null>(null)
+const team_rows = ref<TeamPlanRow[]>([])
+const team_confirmed = ref<TeamPlanConfirmMember[] | null>(null)
+
+function open_team_plan(): void {
+  if (!detail.value) return
+  if (agent_store.agents.length === 0) {
+    void agent_store.fetchAgents({ page: 1, size: 100 }).catch(() => undefined)
+  }
+  team_visible.value = true
+  team_confirmed.value = null
+  team_error.value = ''
+  void handle_team_propose()
+}
+
+/** 提议（零副作用）：生成 2~4 名成员草案，失败保留弹窗可重试/手工调整 */
+async function handle_team_propose(): Promise<void> {
+  const task = detail.value
+  if (!task || team_loading.value || team_submitting.value) return
+  team_loading.value = true
+  team_error.value = ''
+  try {
+    const data = await proposeTeamPlan(task.id, {
+      instruction: team_instruction.value.trim() || null
+    })
+    // 抽屉已切换到其它任务时丢弃结果，避免把方案填到错误任务上
+    if (props.task_id !== task.id || detail.value?.id !== task.id) return
+    team_remaining_budget.value = data.remaining_budget ?? null
+    team_brief.value = String(data.team_plan.brief ?? '')
+    const rows: TeamPlanRow[] = (data.team_plan.members ?? []).map((member) => ({
+      key: String(member.key ?? ''),
+      role: String(member.role ?? ''),
+      agent_id: typeof member.agent_id === 'number' ? member.agent_id : null,
+      description: String(member.description ?? ''),
+      depends_on: Array.isArray(member.depends_on) ? [...member.depends_on] : [],
+      budget: typeof member.budget === 'number' && member.budget > 0 ? member.budget : 0,
+      tool_allowlist_text: Array.isArray(member.tool_allowlist)
+        ? member.tool_allowlist.join(', ')
+        : '',
+      permission_mode: typeof member.permission_mode === 'string' ? member.permission_mode : '',
+      isolation: typeof member.isolation === 'string' && member.isolation ? member.isolation : 'shared',
+      write_scope: (member.write_scope as TeamPlanWriteScope | null) ?? null,
+      critical: member.critical === true
+    }))
+    if (rows.length < 2) {
+      throw new Error('返回的团队方案不足 2 名成员')
+    }
+    team_rows.value = rows
+  } catch (err) {
+    if (props.task_id !== task.id) return
+    team_error.value = error_text(err)
+  } finally {
+    team_loading.value = false
+  }
+}
+
+/** 依赖候选：仅其它成员 key（AI 生成 + 用户编辑后仍交给 Java 权威校验） */
+function team_dep_options(row: TeamPlanRow): string[] {
+  return team_rows.value.filter((item) => item.key !== row.key).map((item) => item.key)
+}
+
+function parse_tool_list(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .split(/[,，\s]+/)
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+    )
+  )
+}
+
+function team_payload_members(): TeamPlanMember[] {
+  return team_rows.value.map((row) => ({
+    key: row.key,
+    role: row.role.trim(),
+    agent_id: row.agent_id as number,
+    description: row.description.trim(),
+    depends_on: row.depends_on,
+    budget: row.budget,
+    tool_allowlist: parse_tool_list(row.tool_allowlist_text),
+    permission_mode: row.permission_mode || null,
+    isolation: row.isolation,
+    write_scope: row.write_scope,
+    critical: row.critical
+  }))
+}
+
+/** 确认（一次事务建成员）：仅此处调 confirmTeamPlan；同一方案重放幂等 */
+async function handle_team_confirm(): Promise<void> {
+  const task = detail.value
+  if (!task || team_submitting.value) return
+  if (team_rows.value.length < 2) {
+    ElMessage.warning('至少保留 2 名成员')
+    return
+  }
+  if (
+    team_rows.value.some(
+      (row) => row.agent_id === null || !row.role.trim() || !row.description.trim() || row.budget <= 0
+    )
+  ) {
+    ElMessage.warning('请补全每名成员的 Agent / 角色 / 描述与正预算')
+    return
+  }
+  team_submitting.value = true
+  team_error.value = ''
+  try {
+    const result = await confirmTeamPlan(task.id, {
+      team_plan: {
+        version: 'team_plan_v1',
+        brief: team_brief.value.trim(),
+        members: team_payload_members()
+      }
+    })
+    if (props.task_id !== task.id) return
+    team_confirmed.value = result.members
+    ElMessage.success(
+      result.replayed
+        ? '团队方案此前已确认（重放，未重复创建）'
+        : `已创建 ${result.members.length} 名团队成员，等待团队执行`
+    )
+    await refresh_detail()
+  } catch (err) {
+    if (props.task_id !== task.id) return
+    team_error.value = error_text(err)
+  } finally {
+    team_submitting.value = false
+  }
+}
+
 function on_keydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || props.task_id == null) return
   if (event.defaultPrevented) return
@@ -480,6 +645,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
               data-wb7a-decompose
               @click="handle_decompose"
             >{{ decompose_loading ? '自动拆解中…' : '自动拆解' }}</button>
+            <button
+              v-if="can_supervise && team_enabled"
+              type="button"
+              class="se-drawer__act"
+              title="由 Leader 提议 2~4 名成员，预览确认后创建团队子任务"
+              data-wb14-team-plan
+              @click="open_team_plan"
+            >组建团队</button>
             <button
               v-if="can_retry || needs_recovery"
               type="button"
@@ -623,6 +796,142 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
         <el-button type="primary" :loading="supervise_submitting" @click="handle_supervise">
           开始并行执行
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 团队方案弹窗（WB-14）：预览/编辑/确认；入口仅 VITE_TEAM_ENABLED 显示 -->
+    <el-dialog v-model="team_visible" title="组建团队 · 方案预览与确认" width="860px">
+      <p class="team__hint">
+        父任务 #{{ detail?.id }} 将由 {{ team_rows.length }} 名成员协作。
+        <b>确认前不会创建任何子任务</b>；确认后一次事务创建成员子任务/run/授权，等待团队执行。
+      </p>
+      <div class="team__toolbar">
+        <el-input
+          v-model="team_instruction"
+          placeholder="可选补充要求（≤500 字）"
+          style="max-width: 400px"
+          :disabled="team_loading || team_submitting"
+        />
+        <el-button
+          :loading="team_loading"
+          :disabled="team_submitting"
+          data-wb14-team-regenerate
+          @click="handle_team_propose"
+        >重新生成</el-button>
+        <span v-if="team_remaining_budget !== null" class="team__budget">
+          父剩余预算：{{ fmt_tokens(team_remaining_budget) }}
+        </span>
+      </div>
+      <p v-if="team_error" class="se-drawer__error" data-wb14-team-error>{{ team_error }}</p>
+      <div v-if="team_loading" class="se-drawer__state">团队方案生成中…</div>
+      <template v-else-if="team_rows.length">
+        <el-input
+          v-model="team_brief"
+          type="textarea"
+          :rows="2"
+          placeholder="团队 brief（目标/接口/产物引用；仅共享给成员，不含父对话/CoT）"
+          :disabled="team_submitting"
+        />
+        <div
+          v-for="(row, index) in team_rows"
+          :key="row.key"
+          class="team-row"
+          :data-wb14-team-member="row.key"
+        >
+          <div class="team-row__head">
+            <b>#{{ index + 1 }} · {{ row.key }}</b>
+            <el-switch v-model="row.critical" active-text="critical" :disabled="team_submitting" />
+          </div>
+          <div class="team-row__grid">
+            <el-select
+              v-model="row.agent_id"
+              placeholder="执行 Agent"
+              style="width: 170px"
+              :disabled="team_submitting"
+            >
+              <el-option
+                v-for="option in agent_options"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+            <el-input
+              v-model="row.role"
+              placeholder="角色（≤32 字）"
+              style="width: 150px"
+              :disabled="team_submitting"
+            />
+            <el-input
+              v-model="row.description"
+              placeholder="成员任务描述（≤500 字）"
+              :disabled="team_submitting"
+            />
+            <el-input-number
+              v-model="row.budget"
+              :min="1"
+              :step="1000"
+              :disabled="team_submitting"
+            />
+          </div>
+          <div class="team-row__grid">
+            <el-select
+              v-model="row.permission_mode"
+              placeholder="权限模式（继承父）"
+              style="width: 170px"
+              :disabled="team_submitting"
+            >
+              <el-option label="继承父模式" value="" />
+              <el-option label="只读" value="read_only" />
+              <el-option label="工作区写入" value="workspace_write" />
+            </el-select>
+            <el-select v-model="row.isolation" style="width: 150px" :disabled="team_submitting">
+              <el-option label="共享工作区" value="shared" />
+              <el-option label="独立 worktree" value="worktree" />
+            </el-select>
+            <el-input
+              v-model="row.tool_allowlist_text"
+              placeholder="工具白名单（逗号分隔；留空=不强收窄）"
+              :disabled="team_submitting"
+            />
+          </div>
+          <div class="team-row__deps">
+            <span class="supervise__deps-label">依赖</span>
+            <el-select
+              v-model="row.depends_on"
+              multiple
+              size="small"
+              placeholder="仅可选择其它成员 key"
+              :disabled="team_submitting"
+            >
+              <el-option
+                v-for="key in team_dep_options(row)"
+                :key="key"
+                :label="key"
+                :value="key"
+              />
+            </el-select>
+          </div>
+          <p v-if="row.write_scope" class="supervise__meta">
+            写作用域：{{ JSON.stringify(row.write_scope) }}
+          </p>
+        </div>
+      </template>
+      <div v-if="team_confirmed && team_confirmed.length" class="team__result" data-wb14-team-result>
+        <p>已创建成员（task_id / agent_run_id）：</p>
+        <p v-for="member in team_confirmed" :key="member.key">
+          #{{ member.key }} → task #{{ member.task_id }} / run {{ member.agent_run_id }}
+        </p>
+      </div>
+      <template #footer>
+        <el-button @click="team_visible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="team_submitting"
+          :disabled="team_loading || team_rows.length < 2"
+          data-wb14-team-confirm
+          @click="handle_team_confirm"
+        >确认组建（创建子任务）</el-button>
       </template>
     </el-dialog>
   </Teleport>
@@ -1031,6 +1340,72 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 .supervise__row .el-input {
   flex: 1;
   min-width: 0;
+}
+
+/* 团队方案（WB-14）：预览/编辑弹窗 */
+.team__hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2, #c9c9c9);
+}
+.team__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.team__budget {
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.team-row {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-1, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+}
+.team-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.team-row__grid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.team-row__grid .el-input {
+  flex: 1;
+  min-width: 160px;
+}
+.team-row__deps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.team-row__deps .el-select {
+  flex: 1;
+  min-width: 0;
+}
+.team__result {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-3, rgba(127, 127, 127, 0.12));
+  font-size: 12px;
+  line-height: 1.7;
+}
+.team__result p {
+  margin: 0;
+  word-break: break-all;
 }
 
 @media (prefers-reduced-motion: reduce) {
