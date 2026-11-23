@@ -6,6 +6,10 @@
 
 行为开关（环境变量，均由测试注入）：
 - ``FAKE_MCP_STDOUT_NOISE=1``：在 stdout 打印一行非 JSON banner（验证客户端容错）。
+- ``FAKE_MCP_ANNOTATIONS=1``：``tools/list`` 为每个工具附带 ``annotations.readOnlyHint``
+  （``readOnlyHint=True`` 给 echo/debug_state/env_keys，其余 False），
+  供 WB-2b 验证「只读 → 跳过写后校验、非只读 → unverified 阻断」；默认关闭，
+  既有用例的 tools/list 出参保持逐字不变。
 """
 
 from __future__ import annotations
@@ -17,6 +21,19 @@ import threading
 from typing import Any
 
 PAGE_SIZE = 2
+
+#: ``FAKE_MCP_ANNOTATIONS=1`` 时声明为只读的工具（其余显式 readOnlyHint=False）。
+READ_ONLY_TOOLS = frozenset({"echo", "debug_state", "env_keys"})
+
+
+def _with_annotations(tool: dict[str, Any]) -> dict[str, Any]:
+    """按开关附加 ``annotations.readOnlyHint``（默认原样返回，既有用例零差异）。"""
+
+    if os.environ.get("FAKE_MCP_ANNOTATIONS") != "1":
+        return tool
+    payload = dict(tool)
+    payload["annotations"] = {"readOnlyHint": tool["name"] in READ_ONLY_TOOLS}
+    return payload
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -149,7 +166,7 @@ class FakeMcpServer:
         if start < 0 or start > len(TOOLS):
             self.send_error(request_id, -32602, "cursor out of range")
             return
-        page = TOOLS[start : start + PAGE_SIZE]
+        page = [_with_annotations(tool) for tool in TOOLS[start : start + PAGE_SIZE]]
         result: dict[str, Any] = {"tools": page}
         next_start = start + PAGE_SIZE
         if next_start < len(TOOLS):
