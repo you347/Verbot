@@ -521,3 +521,12 @@ def test_endpoint_unknown_agent_returns_422(
     )
     assert response.status_code == 422
     assert response.json()["code"] == ErrorCode.PARAM_INVALID
+
+def test_system_prompt_forces_two_subtasks_even_for_single_agent() -> None:
+    """真实单 Agent 环境下，模型仍必须生成至少 2 个子任务（可复用同一 Agent）。"""
+    from app.services.decompose import _build_system_prompt
+
+    prompt = _build_system_prompt(3)
+    assert "只有一个 Agent" in prompt
+    assert "至少 2 个子任务" in prompt
+    assert "同一个 agent_id 可以重复使用" in prompt
