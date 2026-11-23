@@ -693,3 +693,42 @@ def test_ag_context_injects_agents_md_when_enabled(
         if getattr(m, "type", "") == "system"
     ]
     assert system_texts and "RULE-ALPHA" in system_texts[0]
+
+
+def test_worker_subtask_state_carries_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WB-7 前置：worker state 必须带子任务 run_id，事件幂等键不能退化。"""
+    captured: dict[str, Any] = {}
+
+    class _FakeGraph:
+        async def ainvoke(self, state: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+            captured.update(state)
+            captured["_thread_id"] = config["configurable"]["thread_id"]
+            return {"final_output": "ok"}
+
+    monkeypatch.setattr(orch, "build_worker_graph", lambda **kwargs: _FakeGraph())
+    monkeypatch.setattr(orch, "_start_run_heartbeat_for", lambda *args, **kwargs: None)
+    monkeypatch.setattr(orch, "_stop_run_heartbeat", lambda *args, **kwargs: None)
+
+    subtask = orch.Subtask(
+        task_id=2001,
+        agent_id=1,
+        description="检查 README",
+        parent_task_id=1001,
+        run_id="run-worker-xyz",
+    )
+    out = run(
+        orch._run_worker_subtask(
+            subtask,
+            _agent_config(),
+            user_id=7,
+            workspace_path="ws",
+            command_mode="goal",
+            session_id="s-1",
+        )
+    )
+
+    assert captured["run_id"] == "run-worker-xyz"
+    assert captured["parent_task_id"] == 1001
+    assert captured["session_id"] == "s-1"
+    assert out["task_id"] == 2001
+    assert out["output"] == "ok"
