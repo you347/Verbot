@@ -106,7 +106,7 @@ E2E_OK=1
 
 ## 6. 已知缺口 / 风险（不得当已通过）
 
-1. **worker 事件缺 `run_id`**：数据库可见 worker 的 `tool_call_started/completion_decided` 等 `run_id=NULL`，但 Java 业务事件有 run_id。WB-6 已把 worker state 补 `run_id` 列为 WB-7 前置；重试时事件幂等可能退化。
+1. **worker 事件缺 `run_id`（已修复）**：`88ffd62` 给 worker state 补 `subtask.run_id`，回归测试通过。补充 E2E task `10714171343` / children `10714171344,10714171345`：`tool_call_started`、`completion_decided` 的 `run_id` 均非 NULL（SQL 计数 `null_runid_tool_or_completion=0`）。**仍残留**：Java 的 `task_step_finished` 事件 `run_id` 为 NULL（Java 业务回调路径，非 Python worker state），WB-7/WB-8 统一回调时处理。
 2. **WB-6 决策未签字**：D1-D8/D10 共 9 条阻塞，12 未决项；Stage B（delegate/AgentRun/worktree/权限交集）未启动。
 3. **WB-3d 关键事件 fail-closed 未启用**：仍按 W-D7 best-effort；事件端点故障不会阻断任务，但也可能丢关键审计。
 4. **clarify `message_id` 为空串**、用量上报未启用（WB-7A 报告已披露）。
@@ -119,3 +119,11 @@ E2E_OK=1
 - 先签 WB-6 D1-D8/D10；再按 WB-7（AgentRun 读模型/事件归属）→ WB-8（delegate/结果）→ WB-10/9/11/12/13 推进 Stage B。
 - 可选：扩 `ConversationPanel.vue` 白名单，把 WB-5 事件卡接入中栏 ThinkingChain。
 - 部署/迁移流程建议增加「migration 记录 vs 实际表结构」自检，避免再次半应用。
+- 关键事件 fail-closed 切换仍需显式产品裁决（W-D7 验收后）。
+
+## 8. G-B2 补充闭合（worker run_id）
+
+- 提交：`88ffd62 fix(ag): worker state 携带 run_id（事件幂等前置）`；新增 `test_worker_subtask_state_carries_run_id`。
+- 复验 E2E：task `10714171343`，children `10714171344/45`，parent `done`，decompose 200/2，supervise 200，session 事件 62。
+- DB 证据：两孩子的 `tool_call_started` / `completion_decided` 均带各自 run_id（如 `1a455e3a...` / `0fa610a1...`），`run_id IS NULL` 计数 = 0。
+- 残留：Java 侧 `task_step_finished` 仍 `run_id=NULL`（Java 回调路径），不属于 worker state；WB-7/WB-8 统一回调时处理。
