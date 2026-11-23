@@ -52,6 +52,7 @@ from app.schemas.internal import (
     TaskPermissionRequest,
     TaskSteerRequest,
     TeamPlanRequest,
+    TeamRunRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -504,6 +505,47 @@ async def generate_team_plan_endpoint(
         payload.remaining_budget,
     )
     return InternalResponse(data={"team_plan": plan.to_dict()})
+
+
+# ---------------------------------------------------------------------------
+# WB-15 Stage C1 团队执行（调度既有成员 run；不新建 run/task/mandate）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/internal/tasks/{task_id}/team-run",
+    response_model=InternalResponse,
+    summary="团队执行：调度 WB-14 已创建的成员 run（WB-15）",
+)
+async def start_team_run_endpoint(
+    task_id: Annotated[int, Path(gt=0, description="父任务 ID（仅顶层任务）")],
+    payload: TeamRunRequest,
+) -> InternalResponse:
+    """按依赖/并发/超时调度既有成员 run，父任务保留汇总（不新建任何实体）。
+
+    - ``ag_team_enabled=false`` → HTTP 400 + ``team_disabled``（旧路径零差异）；
+    - 只接受 WB-14 已创建的成员 ``{task_id, run_id, depends_on...}``；成员执行经 Java
+      内部端点 ``/api/v1/internal/tasks/{task_id}/runs/{run_id}/execute``（幂等）；
+    - 立即返回 ``executing``（runner 在后台跑，终态由既有 callback 写父 ``result_summary``）；
+    - 同一父任务重复调用幂等（``already_running=true``，不重复启动）。
+    """
+    from app.services.team_run import start_team_run
+
+    if payload.parent_task_id != task_id:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "parent_task_id 与路径 task_id 不一致",
+            http_status=400,
+        )
+    data = start_team_run(payload)
+    logger.info(
+        "收到团队执行请求：parent_task_id=%s user_id=%s members=%d already_running=%s",
+        payload.parent_task_id,
+        payload.user_id,
+        len(payload.members),
+        data.get("already_running"),
+    )
+    return InternalResponse(data=data)
 
 
 # ---------------------------------------------------------------------------

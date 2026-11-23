@@ -195,6 +195,15 @@ class TaskExecuteRequest(BaseModel):
     token_budget: Optional[int] = Field(default=None, description="任务 token 预算")
     #: 任务授权（P5/V3-P）：执行前校验未撤销且 workspace_path 一致；缺失/非法即拒绝执行。
     mandate: Optional[TaskMandate] = Field(default=None, description="任务授权对象")
+    #: WB-15 C1：团队成员的权限模式（Java 计划快照经团队通道下发）。
+    #: 策略层与父全局模式取 min（只收紧）；None = 沿用父/全局模式（旧路径行为不变）。
+    permission_mode: Optional[str] = Field(
+        default=None, description="权限模式（read_only/workspace_write/auto/danger_full_access）"
+    )
+    #: WB-15 C1：审批面板/回执归属任务（团队成员传父任务 id）；None = 本任务。
+    approval_task_id: Optional[int] = Field(
+        default=None, description="审批归属任务 ID（团队成员=父任务）"
+    )
 
 
 class TaskPermissionRequest(BaseModel):
@@ -419,6 +428,48 @@ class CommMessageRequest(BaseModel):
     )
 
 
+class TeamRunMemberRequest(BaseModel):
+    """团队成员（既有子任务 / run，WB-15：只调度，不新建实体）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_id: int = Field(gt=0, description="WB-14 已创建的成员子任务 ID")
+    run_id: str = Field(min_length=1, description="该子任务在 task_runs 的既有 run_id")
+    agent_id: int = Field(gt=0, description="成员 Agent ID")
+    key: str = Field(default="", description="计划内成员 key")
+    role: str = Field(default="", description="角色短标签（仅展示/汇总）")
+    description: str = Field(default="", description="成员任务说明（仅调度展示）")
+    depends_on: list[int] = Field(
+        default_factory=list, description="依赖成员的 task_id（计划 key 已由 Java 映射）"
+    )
+    budget: Optional[int] = Field(default=None, description="成员 token 预算（回显，不重复分配）")
+    critical: bool = Field(default=False, description="critical 失败 → 团队 error")
+    isolation: str = Field(default="shared", description="shared（worktree 暂不支持）")
+    permission_mode: Optional[str] = Field(
+        default=None, description="计划权限模式（下发到成员 execute，与父全局取 min）"
+    )
+
+
+class TeamRunRequest(BaseModel):
+    """团队执行请求 —— WB-15 内部端点（Java → Python，X-Internal-Key）。
+
+    Java 已确认 ``team_plan_v1`` 并创建成员子任务/run/mandate；本请求只携带既有实体引用
+    与计划字段，Python **不创建任何实体**，仅调度并触发既有 run。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    parent_task_id: int = Field(gt=0, description="父任务 ID（仅顶层任务）")
+    parent_agent_id: int = Field(default=0, description="父任务 Agent ID（汇总报告归属）")
+    user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
+    session_id: str = Field(default="", description="父任务会话 ID（仅登记运行态）")
+    workspace_path: str = Field(default="", description="父任务工作区（仅登记运行态）")
+    run_id: Optional[str] = Field(default=None, description="父任务 run_id（无则 null）")
+    members: list[TeamRunMemberRequest] = Field(
+        default_factory=list, description="既有成员子任务/run（1..4）"
+    )
+
+
 __all__ = [
     "AgentConfig",
     "AgentStartRequest",
@@ -436,6 +487,8 @@ __all__ = [
     "SupervisorTaskRequest",
     "TaskExecuteRequest",
     "TeamPlanRequest",
+    "TeamRunMemberRequest",
+    "TeamRunRequest",
     "TaskInputRequest",
     "TaskMandate",
 ]

@@ -282,6 +282,125 @@ def test_child_policy_forced_even_when_ag_permission_flag_off(
     assert decision is not None and decision.effect.value == "deny"
 
 
+def test_team_member_state_permission_mode_enforced_without_delegate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WB-15 C1：团队通道（非 delegate）按 state.permission_mode 强制策略层。
+
+    成员 execute 请求体带 permission_mode 后写入 state；即使 ``ag_permission_enabled``
+    关闭，read_only 成员也不得执行写工具（与父全局取 min，只收紧）。
+    """
+    from langchain_core.messages import AIMessage
+
+    executed: list[dict[str, Any]] = []
+
+    async def handler(**kwargs: Any) -> ToolResult:
+        executed.append(kwargs)
+        return ToolResult(tool="file_write", ok=True, data={}, message="ok", elapsed_ms=1)
+
+    spec = ToolSpec(
+        code="file_write", name="写文件", description="写文件", category="file",
+        phase="P1", parameters={"path": "p", "content": "c"}, handler=handler,
+    )
+    monkeypatch.setattr("app.tools.registry.get_tool_registry",
+                        lambda: ToolRegistry((spec,)))
+    model = _ScriptedModel([
+        AIMessage(content="", tool_calls=[{
+            "name": "file_write",
+            "args": {"path": f"{WORKSPACE}/wb15-policy-tmp.txt", "content": "x"},
+            "id": "c1", "type": "tool_call",
+        }]),
+        AIMessage(content="已改用只读方案"),
+    ])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr(settings, "ag_permission_enabled", False)
+    monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
+    events: list[dict[str, Any]] = []
+
+    async def capture_emit(event_type: str, **kwargs: Any) -> None:
+        events.append({"type": event_type, **kwargs})
+
+    monkeypatch.setattr(orch, "_emit_semantic_event", capture_emit)
+
+    state = _child_state(
+        delegate_child=False,
+        context_isolated=False,
+        approval_task_id=None,
+        permission_mode="read_only",
+        tool_allowlist=[],
+    )
+    text = run(orch._call_llm_for_reply(
+        state["agent_config"], [], workspace_path=WORKSPACE, agent_id=7, task_id=9001,
+        state=state, trace=[], verifications=[],
+    ))
+    assert text == "已改用只读方案"
+    assert executed == [], "read_only 团队成员不得执行写工具"
+    assert any(
+        event["type"] == "tool_call_blocked"
+        and event["payload"]["reason_code"] == "policy_deny"
+        for event in events
+    )
+
+
+def test_team_member_state_approval_routed_to_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WB-15 C1：非 delegate 团队成员按 state.approval_task_id 把审批归父任务。"""
+    from langchain_core.messages import AIMessage
+
+    executed: list[dict[str, Any]] = []
+
+    async def handler(**kwargs: Any) -> ToolResult:
+        executed.append(kwargs)
+        return ToolResult(tool="kwey_write", ok=True, data={"path": "x"},
+                          message="ok", elapsed_ms=1)
+
+    spec = ToolSpec(
+        code="kwey_write", name="Kwey 写入", description="写笔记", category="knowledge",
+        phase="P1", parameters={"path": "p", "content": "c"}, handler=handler,
+    )
+    monkeypatch.setattr("app.tools.registry.get_tool_registry",
+                        lambda: ToolRegistry((spec,)))
+    model = _ScriptedModel([
+        AIMessage(content="", tool_calls=[{
+            "name": "kwey_write", "args": {"path": "x", "content": "y"}, "id": "c1",
+            "type": "tool_call",
+        }]),
+        AIMessage(content="已写入"),
+    ])
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr(settings, "tool_permission_enabled", True)
+    panels: list[int] = []
+
+    async def fake_panel(state: Any, *, request_id: str, **kwargs: Any) -> None:
+        panels.append(int(state["task_id"]))
+        assert orch.resolve_tool_permission(
+            task_id=9001, request_id=request_id, decision="allow_once"
+        ) is False, "成员任务 id 不得作为审批入口"
+        assert orch.resolve_tool_permission(
+            task_id=8001, request_id=request_id, decision="allow_once"
+        ) is True
+
+    monkeypatch.setattr(orch, "_emit_tool_permission_request", fake_panel)
+
+    state = _child_state(
+        delegate_child=False,
+        context_isolated=False,
+        approval_task_id=8001,
+        permission_mode="workspace_write",
+        tool_allowlist=[],
+    )
+    text = run(orch._call_llm_for_reply(
+        state["agent_config"], [], workspace_path=WORKSPACE, agent_id=7, task_id=9001,
+        state=state, trace=[], verifications=[],
+    ))
+    assert text == "已写入"
+    assert panels == [8001], "许可面板必须归属父任务（团队审批集中）"
+    assert len(executed) == 1
+
+
 # ---------------------------------------------------------------------------
 # 审批集中 leader / headless deny / 审计
 # ---------------------------------------------------------------------------

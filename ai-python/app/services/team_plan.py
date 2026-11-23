@@ -246,7 +246,8 @@ def _build_system_prompt(remaining_budget: int | None) -> str:
         "不得声明 Agent 技能之外的工具。\n"
         "9. permission_mode 只能是 read_only/workspace_write/danger_full_access 之一"
         "（优先 read_only 或 workspace_write）；null 表示沿用父任务模式。\n"
-        "10. isolation 只能是 shared 或 worktree（默认 shared）；只有确需独立 git 工作区写入时才用 worktree。\n"
+        "10. isolation 只能是 shared（C1 团队通道仅支持 shared，成员共享父工作区）；"
+        "worktree 隔离不在本通道支持范围，输出 worktree 会被明确拒绝。\n"
         "11. write_scope 仅在需要写入时给出：{\"mode\":\"files\",\"paths\":[\"src/\"]}"
         " 或 {\"mode\":\"workspace\"}；只读成员用 null。\n"
         "12. critical=true 表示该成员失败会导致团队失败；其余成员失败可降级为部分完成。\n"
@@ -646,10 +647,12 @@ def parse_team_plan(
         write_scope = _normalize_write_scope(
             raw_item.get("write_scope"), position=position
         )
-        if isolation == "worktree" and permission_mode == "read_only":
+        # WB-15 C1（2026-11-23 用户拍板）：团队通道只支持 shared（成员共享父工作区）；
+        # worktree 明确拒绝（team_isolation_unsupported），不静默降级、留待另卡。
+        if isolation == "worktree":
             raise _invalid(
-                f"模型输出不合法：members[{position}] 只读成员不允许 worktree 隔离"
-                "（应共享只读）"
+                f"模型输出不合法：members[{position}].isolation=worktree 不支持"
+                "（team_isolation_unsupported：C1 团队通道仅支持 shared，成员共享父工作区）"
             )
         critical = raw_item.get("critical")
         if critical is None:
