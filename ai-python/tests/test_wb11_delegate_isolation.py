@@ -355,6 +355,55 @@ def test_worktree_success_uses_isolated_workspace(
 # ---------------------------------------------------------------------------
 
 
+def test_write_scope_absolute_inside_workspace_normalized(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """真 LLM 传工作区内绝对路径：归一为相对路径后再建子 run（不扩大作用域）。"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "notes" / "a.txt"
+    client = _FakeJavaClient(_accepted_response(workspace=str(workspace)))
+    captured: dict[str, Any] = {}
+
+    async def fake_runner(**kwargs):
+        captured.update(kwargs)
+        return {"status": "done", "summary": "ok", "agent_run_id": "run-9001"}
+
+    monkeypatch.setattr(orch, "run_delegate_child", fake_runner)
+    result = _run_tool(
+        monkeypatch,
+        client,
+        workspace=str(workspace),
+        write_scope={"mode": "files", "paths": [str(target)]},
+    )
+
+    assert result.ok is True
+    _, payload = client.delegate_calls[0]
+    expected = {"mode": "files", "paths": ["notes/a.txt"]}
+    assert payload["write_scope"] == expected
+    assert captured["write_scope"] == expected
+
+
+def test_write_scope_absolute_outside_workspace_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """工作区外绝对路径不得被归一/放行，仍 fail-closed。"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    client = _FakeJavaClient()
+    result = _run_tool(
+        monkeypatch,
+        client,
+        workspace=str(workspace),
+        write_scope={"mode": "files", "paths": [str(outside)]},
+    )
+
+    assert result.ok is False
+    assert result.data["reason_code"] == "invalid_write_scope"
+    assert client.delegate_calls == [], "越界路径必须在建子 run 前拒绝"
+
+
 def test_write_scope_conflict_rejected_before_java(monkeypatch: pytest.MonkeyPatch) -> None:
     get_unique_writer().acquire(
         run_key="other-run",

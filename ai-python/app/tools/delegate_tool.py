@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import time
 from typing import Any, Optional
 
@@ -82,7 +83,9 @@ def build_delegate_tool_spec() -> ToolSpec:
             ),
             "write_scope": (
                 "写作用域（可选，WB-11）：{mode: files|workspace, paths: [...]}；"
-                "与运行中的其他子 run 重叠即拒绝（workspace_conflict），只读子 run 不占作用域"
+                "paths 必须相对父工作区（如 notes/a.txt）；工作区内绝对路径会自动归一为相对，"
+                "越界/UNC 拒绝；与运行中的其他子 run 重叠即拒绝（workspace_conflict），"
+                "只读子 run 不占作用域"
             ),
             "base_ref": "worktree 基线 revision（可选，默认 HEAD；仅 isolation=worktree）",
         },
@@ -143,6 +146,48 @@ def _normalize_isolation(value: Any) -> Optional[str]:
     if not mode:
         return "shared"
     return mode if mode in _ISOLATION_MODES else None
+
+
+def _relativize_write_scope_paths(raw: Any, workspace_root: Optional[str]) -> Any:
+    """把**工作区内**的绝对路径 write_scope.paths 归一为相对路径。
+
+    真 LLM 常把 ``write_scope.paths`` 写成 ``C:/ws/notes/a.txt``；WB-11 契约只接受
+    相对父工作区路径。这里仅对「确实位于父工作区内」的绝对路径做字符串级归一；
+    工作区外/UNC 保持原样，交给 ``WriteScope`` fail-closed 拒绝（不扩大写范围）。
+    """
+    if not raw or not isinstance(workspace_root, str) or not workspace_root.strip():
+        return raw
+    root = os.path.abspath(os.path.expanduser(workspace_root.strip()))
+
+    def fix_one(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        text = value.strip().replace("\\", "/")
+        drive, _ = os.path.splitdrive(text)
+        if not (drive or text.startswith(("/", "//"))):
+            return value
+        absolute = os.path.abspath(text)
+        try:
+            common = os.path.commonpath([root, absolute])
+        except ValueError:
+            return value
+        if os.path.normcase(common) != os.path.normcase(root):
+            return value
+        relative = os.path.relpath(absolute, root).replace("\\", "/")
+        return relative if relative not in (".", "") else value
+
+    if isinstance(raw, dict):
+        paths = raw.get("paths")
+        if isinstance(paths, str):
+            return {**raw, "paths": fix_one(paths)}
+        if isinstance(paths, (list, tuple)):
+            return {**raw, "paths": [fix_one(item) for item in paths]}
+        return raw
+    if isinstance(raw, (list, tuple)):
+        return [fix_one(item) for item in raw]
+    if isinstance(raw, str):
+        return fix_one(raw)
+    return raw
 
 
 async def _emit_delegate_permission_audit(
@@ -261,6 +306,10 @@ async def delegate(
     if write_scope is not None:
         from app.workspace.write_scope import ScopeValidationError, WriteScope
 
+        # 真 LLM 可能传工作区内绝对路径：先安全归一为相对；越界仍由 WriteScope 拒绝。
+        write_scope = _relativize_write_scope_paths(
+            write_scope, ctx.workspace_path or workspace_path
+        )
         try:
             scope = WriteScope.from_raw(write_scope)
         except ScopeValidationError as exc:
