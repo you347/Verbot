@@ -38,9 +38,9 @@ Java:   572 run, 0 fail, 0 error, 1 skip, BUILD SUCCESS
 
 - worktree 真实 LLM E2E 未跑（模块真实 git repo 测试通过）；delegate 默认 shared。
 - 异步 send/wait 未实现；send 复用现有 input/steer，wait 客户端轮询。
-- 父预算不回收；父 1800s 仅准入；Java `task_step_finished` run_id 仍 NULL（Java 回调路径）。
+- 父预算不回收；父 1800s 仅准入；`task_step_*` run_id 已回填（29796de）：真回放 task `10714171748` 的 `task_step_finished.run_id=45aff43f…`，与 `task_runs` 一致。
 - fail-closed 未切换（W-D7 产品裁决）。
-- 未 push/commit；无密钥/Token 输出。
+- 已提交并合并 master（Stage B `e31c2d0`；后续 `ebbffe7`/`29796de`）；**未 push**；无密钥/Token 输出。
 
 ## 4. 最终提交
 
