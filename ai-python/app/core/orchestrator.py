@@ -5164,6 +5164,9 @@ async def _run_worker_subtask(
         "final_output": "",
         "error": None,
         "parent_task_id": subtask.parent_task_id,
+        # WB-7 前置：worker 的 run_id 必须进 state，否则语义事件/状态回调的
+        # semantic_key 退化为空 run，重试时 event_id 可能撞车。
+        "run_id": subtask.run_id or "",
     }
     config = {
         "configurable": {
