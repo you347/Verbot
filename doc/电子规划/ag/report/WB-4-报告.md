@@ -2,9 +2,9 @@
 
 - 卡面：`doc/电子规划/ag/cards/WB-4-JOBS.md`（W-D3 已批准、W-D5 首批范围已签）
 - Worktree：`C:/Users/Lenovo/Desktop/Verbot-worktrees/wb4`（分支 `feat/wb4-jobs-close`，基线 master `e31c2d0`，开工 `git status` 干净）
-- 状态：**实现 + 定向测试完成，未 commit / push / stash / reset / checkout / clean**
+- 状态：**实现 + 定向/全量测试 + 真库 migration + 真跑 + API/UI 实测完成；已提交并合并 master（不 push）**
 - 结论：`scheduled_tasks` 三列失败可见已落地（additive migration + Java/API/UI）；补跑策略固定为「跳过错过点、从 now 算下一次」并用测试钉住；run-now 与自动派发共用 `next_run_at` CAS 互斥；事件接入按 W-D3 边界**部分闭合**（成功派发复用既有 `task_events(dispatched)`；失败无 task_id 不入事件表，标注未闭合）。
-- 真库 migration 应用、真库验证、daily/interval 真跑、UI 截图：**均未执行，待主控统一执行**（见 §4）。
+- 真库：migration 应用/回滚演练/复应用通过；daily/interval 真跑成功、坏 Agent 派发失败可见；API 与 UI DOM 实测通过；截图受 in-app browser hidden 限制未产出（DOM 已核）。
 
 ---
 
@@ -49,12 +49,12 @@
 
 | # | 判据 | 状态 | 证据 |
 |---|---|---|---|
-| V-1 | migration 应用/回滚；API 返回新字段 | **代码完成 / 实库待主控** | migration + rollback 脚本已建；DTO/entity/`toItem` 承接三字段（`ScheduleServiceImplTest#dispatchDue_claimWins…` 断言 item/实体三字段，`capturedSqlSets` 断言 SET 含 `last_status/last_error/last_attempt_at`）。**未在 3307 执行、未回滚演练** |
-| V-2 | 派发成功/失败均可见（UI 徽标 + 错误摘要） | **代码完成 / 真跑截图待主控** | 后端成功清 `last_error`、失败写 `failed`+截断原因；`Schedules.vue` 行内徽标+摘要；vitest 源码门禁 6/6 通过。**无真库数据、无浏览器截图** |
-| V-3 | 停机跨 3 个周期后恢复：只推进 1 次、不并发补跑 | **单测固定 / 真跑待主控** | `dispatchDue_missedSeveralPeriods_dispatchesOnceAndSkipsToNext`：`next_run_at` 早 3 天 → 只派发 1 次、`run_count=1`、next 为未来最近 09:00（策略=跳过错过点，不 run-once 补跑，未改现实现） |
-| V-4 | 多实例 CAS 不重复；坏任务不每分钟重试 | **单测固定** | `dispatchDue_twoInstances_onlyCasWinnerDispatches`（CAS 1/0 → 只 1 次 `createAndDispatch`）、`dispatchDue_claimLost_skipsDispatch`、`dispatchDue_dispatchFails_recordsFailureAndSkips`（失败仍推进 `next_run_at`，不会每分钟重试） |
-| V-5 | run-now 与自动派发同任务互斥 | **单测固定 / 真跑待主控** | 现实现原本**缺失**（run-now 不认领、只读后直接派发）。现改为 `runNow` 与 `dispatchDue` 共用 `next_run_at` CAS（`claimForRunNow`，不新造锁/框架）：`runNow_autoDispatchAlreadyClaimed_isRejectedWithoutDispatch`（自动先认领 → 42901、0 次建任务）、`runNow_claimWins…`（手动先认领 → 到期点推进到未来）；run-now 在事务内持行锁到提交，自动派发的同点 CAS 必然失败 |
-| V-6 | 事件接入按 W-D3 边界处理并标注未闭合项 | **部分闭合** | 见 §3。成功派发**已**经既有链路进 `task_events`（`TaskRunService.startRun` 写 `dispatched`，task_id=新任务，payload=`attempt_no`）；失败无 task_id → 按 W-D3 的 `task_events.task_id NOT NULL` 边界**不写**，只落三列 + 应用日志（`WARN 定时任务派发失败…`）。`schedule.dispatched` 独立事件类型**未新增**（理由见 §3），标注未闭合 |
+| V-1 | migration 应用/回滚；API 返回新字段 | **已验收（真库 + 真 HTTP）** | 备份（0 行）→ 应用 → 回滚 → 复应用；`information_schema` 三列 varchar(16)/varchar(500)/datetime 均 NULL 可空；真 HTTP `GET /api/v1/schedules` 返回 `last_status/last_error/last_attempt_at`（成功项 `last_error` 依全局 non_null 省略；失败项有值）。单测另断言 `toItem` 与 SET 三列 |
+| V-2 | 派发成功/失败均可见（UI 徽标 + 错误摘要） | **已验收（真库 + 真 DOM；截图受限）** | 坏 Agent 的到期 interval 派发失败：DB `last_status=failed`、`last_error` 非空、`last_attempt_at` 更新、`next_run_at` +5 分钟；真实 UI DOM 失败行显示「上次失败」+ 错误摘要，成功行显示上次运行时间；截图因 in-app browser hidden 未产出（`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`），DOM 快照已核 |
+| V-3 | 停机跨 3 个周期后恢复：只推进 1 次、不并发补跑 | **单测固定 / 真跑通过** | 单测 `dispatchDue_missedSeveralPeriods…` 钉住「跳过错过点」。真跑：daily → task `10714171686`、interval → task `10714171687`，均 `done`，`run_count=1`、`last_status=succeeded`、`next_run_at` 已推进；两条任务均有 `task_events(dispatched)` |
+| V-4 | 多实例 CAS 不重复；坏任务不每分钟重试 | **单测固定 / 真跑旁证** | `dispatchDue_twoInstances_onlyCasWinnerDispatches`、`dispatchDue_claimLost_skipsDispatch`、`dispatchDue_dispatchFails_recordsFailureAndSkips`（失败仍推进 `next_run_at`）；真库坏任务失败后 next_run_at=+5 分钟，未出现每分钟重试 |
+| V-5 | run-now 与自动派发同任务互斥 | **单测固定** | `runNow` 与 `dispatchDue` 共用 `next_run_at` CAS（`claimForRunNow`，未新造锁/框架）：自动先认领 → 42901 且 0 次建任务；手动先认领 → 到期点推进。未做真跑（无可观测竞态） |
+| V-6 | 事件接入按 W-D3 边界处理并标注未闭合项 | **部分闭合（已标注）** | 成功派发经既有链路写 `task_events(dispatched)`（真跑任务已核）；失败无 task_id 按边界不写，只落三列 + `WARN` 日志。`schedule.dispatched` 独立类型未新增（§3） |
 
 ---
 
@@ -89,23 +89,32 @@
 
 1. **migration 应用**：**已完成（主控 2026-11-23）**。先备份 `scheduled_tasks` 到 `.run/wb4/scheduled_tasks_backup.sql`（0 行）；对 3307 `verbot` 执行 `2026-11-23_scheduled_tasks_last_status.sql`，`information_schema` 确认三列存在（varchar(16)/varchar(500)/datetime，均 NULL 可空），基线行数仍为 0。
 2. **回滚演练**：**已完成（主控 2026-11-23）**。执行 rollback 后三列计数为 0；随即重新应用并再次确认三列存在、既有 `last_run_at/last_task_id` 未受影响。
-3. **真库验证**：`SHOW COLUMNS FROM scheduled_tasks LIKE 'last_%';`；创建/暂停一个 daily 任务，手工把 `next_run_at` 设为过去并让坏 Agent/坏工作区触发失败，确认 `last_status='failed'`、`last_error` 非空且≤500、`last_attempt_at` 更新、`next_run_at` 已推进（不每分钟重试）。
-4. **真跑**：daily 与 interval 各一次正常派发（确认 `last_status='succeeded'`、`last_error IS NULL`、`last_task_id` 指向新任务、`task_events(dispatched)` 有对应行）。
-5. **截图**：`Schedules.vue` 失败徽标 + 错误摘要（含 hover title）与「立即运行」失败 toast。
+3. **真库验证**：**已完成（主控 2026-11-23）**。插入到期 daily（agent=1）与坏 Agent（999999）的 interval：同一次扫描内 daily 写 `last_status=succeeded`、`last_error IS NULL`、`last_task_id=10714171686`、`run_count=1`、`next_run_at` 推进到次日 09:00；坏 Agent 写 `last_status=failed`、`last_error` 非空（AGENT_NOT_FOUND）、`last_task_id NULL`、`run_count=0`、`next_run_at` +5 分钟，未每分钟重试。验证后已清理 E2E 数据行。
+4. **真跑**：**已完成（主控 2026-11-23）**。daily → task `10714171686`（done，摘要“1+1 等于 2”）、interval → task `10714171687`（done，摘要“ok”）；两条均 `last_status=succeeded`、`run_count=1`、有 `task_events(dispatched)`。
+5. **截图**：**DOM 已核 / 截图受限**。真实 UI（master + Vite 5176）「定时任务」页显示 2 项：失败行「上次失败」+ 错误摘要，成功行「上次 1 分钟前」；`take_screenshot` 返回 `NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`（in-app browser hidden，同 Stage B）。
 6. **schema.sql 回填**：已由主控在验收时同步：`database/schema.sql` 的 `scheduled_tasks` 定义补三列（与 migration 同口径，列尾追加）。
 
 ---
 
 ## 6. 未闭合 / 风险与边界说明
 
-1. **schema.sql 已同步**：`database/schema.sql` 的 `scheduled_tasks` 已补三列（主控验收时回填），建库真源与 migration 一致；实库应用仍待主控执行。
+1. **schema.sql 已同步**：`database/schema.sql` 的 `scheduled_tasks` 已补三列（主控验收时回填），建库真源与 migration 一致；实库已应用并验证。
 2. **失败事件未进 `task_events`**：受 `task_id NOT NULL` 与事件类型 registry/契约白名单限制（§3），失败仅有行内字段 + 日志；schedule stream 事件延后。
 3. **API 语义变化（run-now）**：派发失败由「HTTP 错误」改为 200 + `last_status=failed`（否则事务回滚会把失败记录一起回滚，用户看不到行内状态）；前端已改为按 `last_status` 弹错误。认领失败新增 42901（`TOO_MANY_REQUESTS`，冻结码表内）——前端按统一错误提示展示。
 4. **run-now 事务内持行锁**：`runNow` 仍 `@Transactional`，认领 UPDATE 的行锁持有到提交（含 Python 下发耗时）。这是「用现有行锁互斥」的直接结果；最坏情况延迟自动扫描的同一行一个下发周期（有界）。未新造锁/调度框架。
 5. **run-now vs run-now**：同一到期点两个并发手动点击也只会有一个成功（CAS）；未到点时的两次手动点击仍都派发（用户显式意图，卡只要求 run-now 与自动派发互斥）。
 6. **`last_run_at` 语义**：自动派发沿用「认领即写 last_run_at」（原有行为，失败也算一次尝试）；run-now 只在成功后写。
 7. **失败不增加 `run_count`**（沿用原语义，`run_count` 是成功派发次数）；失败次数可由 `last_attempt_at` 观测，不做统计看板（Wave C 非目标）。
-8. 未改任务执行器/权限/通知/WS/其它页面/Python/依赖；未 commit/push；未动 3307/6380 服务。
+8. 已 commit（`ca6d5ff`）并合并 master（`c65a527`），未 push；3307 已应用 migration；Java 已从 master 重启做真跑；未改任务执行器/权限/通知/WS/其它页面/Python/依赖。
+
+---
+
+## 7. 环境修复：迁移执行器误跑 `*_rollback.sql`（重要）
+
+- **现象**：主控应用三列并核验后，用 `scripts/stack.ps1 start -Service java` 启动时列再次消失；`information_schema` 只剩旧列。
+- **根因**：`stack.ps1 start` 调 `dev.ps1 start` → `Invoke-Migrations` 把 `database/migrations/*.sql` **全部**当正向迁移执行，`2026-11-23_scheduled_tasks_last_status_rollback.sql` 被自动执行；`schema_migrations` 里 `*_rollback.sql` 也都被登记为“已应用”（含旧 `2026-11-22_agent_event_log_rollback.sql`）。历史上 WB-3b 的 schema 漂移疑与此同源。
+- **修复**：`scripts/dev.ps1` 迁移文件过滤 `Where-Object { $_.Name -notmatch '_rollback\.sql$' }`；并从 `schema_migrations` 删除两条 rollback 记录；重新应用三列并复核。
+- **约束**：rollback 脚本此后仅人工执行（演练库或明确回滚场景），不得参与自动迁移。
 
 ---
 
