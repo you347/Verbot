@@ -61,10 +61,14 @@ import tools.jackson.databind.ObjectMapper;
  *       子任务 + 收窄 mandate + 子 run，并把 {@code team_plan_v1} 快照写入父任务
  *       {@code work_reports}（C-D11，零 schema）；同一计划重放幂等，不同计划 409
  *       （确认后不静默换人）。</li>
+ *   <li>{@link #getSnapshot(long)}（WB-16 Stage C2，只读）：owner-only 读取父任务
+ *       {@code work_reports(status='team_plan')} 最新快照；无快照 → 404，不伪造；
+ *       不要求 {@code verbot.team.enabled}（历史团队任务在开关关闭后仍可查看）。</li>
  * </ul>
  *
- * <p>开关：{@code verbot.team.enabled=false}（application.yml additive）时两个端点都
- * 返回 {@code team_disabled}；旧 decompose/supervise 路径不受影响。</p>
+ * <p>开关：{@code verbot.team.enabled=false}（application.yml additive）时 propose/confirm
+ * 返回 {@code team_disabled}；WB-16 的只读快照查询不受该开关影响（历史快照可读）。
+ * 旧 decompose/supervise 路径不受影响。</p>
  *
  * <p>不新增表/列/事件/WS/状态；团队身份仍由 {@code tasks.parent_task_id} +
  * {@code task_runs.run_id} 派生。</p>
@@ -177,6 +181,38 @@ public class TeamPlanService {
     /** 确认（登录态入口）：校验后一次事务落地成员。 */
     public TeamPlanConfirmData confirm(long taskId, TeamPlanConfirmRequest request) {
         return confirm(requireLoginUserId(), taskId, request);
+    }
+
+    /** 团队方案快照只读查询（登录态入口；WB-16）。 */
+    public TeamPlanSnapshot getSnapshot(long taskId) {
+        return getSnapshot(requireLoginUserId(), taskId);
+    }
+
+    // ---------------------------------------------------------------------
+    // 只读快照（WB-16 团队面板；不写回、不触发执行）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 读取父任务 {@code team_plan_v1} 快照（owner-only，只读）。
+     *
+     * <p>口径：快照原文来自 {@link TeamPlanTxService} 确认时写入的
+     * {@code work_reports(status='team_plan')} 最新一行；任务不存在/越权/软删统一 404，
+     * 无快照（非团队任务/尚未确认）/解析失败同样 404——不伪造成员、不触发任何写操作。
+     * 快照是成员身份（role/task_id/agent_run_id/depends_on/budget/critical）的唯一
+     * 真源；运行态由 WB-7 AgentRun 读模型另行读取（本方法不 join）。</p>
+     *
+     * @param userId 当前登录用户
+     * @param taskId 父任务 ID
+     * @return 已确认快照（与确认响应同形）
+     * @throws BusinessException 40401 任务不存在/不属于当前用户/无快照
+     */
+    TeamPlanSnapshot getSnapshot(long userId, long taskId) {
+        findOwnedTask(userId, taskId);
+        TeamPlanSnapshot snapshot = readLatestSnapshot(taskId);
+        if (snapshot == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "团队方案快照不存在");
+        }
+        return snapshot;
     }
 
     // ---------------------------------------------------------------------
