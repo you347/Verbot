@@ -277,6 +277,10 @@ class Settings(BaseSettings):
     # worktree 根目录（additive）。空 = 由 app.workspace.worktrees.default_worktree_root()
     # 解析（%LOCALAPPDATA%/Verbot/worktrees 或 ~/.verbot/worktrees）；不得位于工作区内。
     ag_worktree_root: str = ""
+    # ---------- AG Stage C（WB-14 团队方案；默认关闭，关闭时端点返回 team_disabled） ----------
+    # 团队 = 父任务 + team_plan_v1（2~4 成员）；本卡只提议/预览/确认（零 DB 表/列），
+    # 复用 Stage B 建子任务/run/mandate 路径；团队 runner 归 WB-15。
+    ag_team_enabled: bool = False
     #: 等待用户决定的秒数；超时按拒绝处理（安全默认）。
     tool_permission_timeout_seconds: int = 120
 
