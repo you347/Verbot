@@ -54,6 +54,15 @@ public class ScheduledTask {
 
     private Integer runCount;
 
+    /** 最近一次派发结果：succeeded / failed；NULL=从未派发（WB-4）。 */
+    private String lastStatus;
+
+    /** 最近一次派发失败原因（截断≤500 字符）；成功时为 NULL（WB-4）。 */
+    private String lastError;
+
+    /** 最近一次派发尝试时间；NULL=从未派发（WB-4）。 */
+    private LocalDateTime lastAttemptAt;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
@@ -200,6 +209,30 @@ public class ScheduledTask {
 
     public void setRunCount(Integer runCount) {
         this.runCount = runCount;
+    }
+
+    public String getLastStatus() {
+        return lastStatus;
+    }
+
+    public void setLastStatus(String lastStatus) {
+        this.lastStatus = lastStatus;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
+    public void setLastError(String lastError) {
+        this.lastError = lastError;
+    }
+
+    public LocalDateTime getLastAttemptAt() {
+        return lastAttemptAt;
+    }
+
+    public void setLastAttemptAt(LocalDateTime lastAttemptAt) {
+        this.lastAttemptAt = lastAttemptAt;
     }
 
     public LocalDateTime getCreatedAt() {

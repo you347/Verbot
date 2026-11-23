@@ -7639,6 +7639,20 @@ components:
         created_at:
           type: string
           format: date-time
+        last_status:
+          type: string
+          nullable: true
+          description: 最近一次派发结果：succeeded / failed；null=从未派发（WB-4 additive）
+        last_error:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: 最近一次派发失败原因（截断≤500 字符）；成功时为 null（WB-4 additive）
+        last_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 最近一次派发尝试时间；null=从未派发（WB-4 additive）
 
     ScheduledTaskCreateRequest:
       type: object
