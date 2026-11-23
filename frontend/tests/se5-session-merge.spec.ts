@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import {
   compareMessageTime,
   mergeRoundInstructions,
+  reconcile_echoed_user_messages,
   type RoundInstruction
 } from '@/stores/session'
 import type { ConversationMessage } from '@/api/task'
@@ -28,6 +29,42 @@ function msg(
 function ins(task_id: number, content: string, created_at: string): RoundInstruction {
   return { task_id, content, created_at, session_id: 's-1' }
 }
+
+describe('reconcile_echoed_user_messages：实时回显 vs 持久化 user 行去重', () => {
+  it('同一 task 同文：持久化行保留，id=0 回显丢弃', () => {
+    const persisted = msg(81, 900, 'user', '2026-11-23T23:29:43', '创建智能体.txt')
+    const echo: ConversationMessage = {
+      ...msg(0, 900, 'user', '2026-11-23T23:29:44', '创建智能体.txt')
+    }
+    const out = reconcile_echoed_user_messages([persisted, echo])
+    expect(out).toHaveLength(1)
+    expect(out[0].id).toBe(81)
+  })
+
+  it('steered 插话同文不丢（有意的连续/重复消息）', () => {
+    const persisted = msg(81, 900, 'user', '2026-11-23T23:29:43', '同文')
+    const steered: ConversationMessage = {
+      ...msg(0, 900, 'user', '2026-11-23T23:29:44', '同文'),
+      metadata: { steered: true }
+    }
+    const out = reconcile_echoed_user_messages([persisted, steered])
+    expect(out).toHaveLength(2)
+  })
+
+  it('不同 task 的同文互不影响', () => {
+    const a = msg(81, 900, 'user', '2026-11-23T23:29:43', '同文')
+    const b = msg(0, 901, 'user', '2026-11-23T23:30:00', '同文')
+    const out = reconcile_echoed_user_messages([a, b])
+    expect(out).toHaveLength(2)
+  })
+
+  it('assistant 回显不参与该去重', () => {
+    const user = msg(81, 900, 'user', '2026-11-23T23:29:43', 'x')
+    const assistant = msg(0, 900, 'assistant', '2026-11-23T23:29:44', 'x')
+    const out = reconcile_echoed_user_messages([user, assistant])
+    expect(out).toHaveLength(2)
+  })
+})
 
 describe('mergeRoundInstructions：缺用户消息的轮次用 input_text 兜底', () => {
   it('真实消息为空 + 11 轮指令 → 11 条合成 user 气泡（u===轮次数）', () => {

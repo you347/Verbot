@@ -63,6 +63,31 @@ function dedupe(list: ConversationMessage[]): ConversationMessage[] {
 }
 
 /**
+ * 去重「实时 user 回显」与「持久化 user 行」。
+ *
+ * Python 在任务启动时会推一条 id=0 的 `conversation_message(role=user)` 实时回显，
+ * Java 同时把同一条消息写入 `conversation_logs`；会话加载/WS 再到达时会出现两个气泡。
+ * 这里仅在**同一 task_id + 完全同文**时丢弃 id=0 回显；带 `metadata.steered` 的插话
+ * （有意重复）永不丢弃，不同轮次的同文也不互相影响。
+ */
+export function reconcile_echoed_user_messages(
+  list: readonly ConversationMessage[]
+): ConversationMessage[] {
+  const persisted = new Set<string>()
+  for (const item of list) {
+    if (item.id > 0 && item.role === 'user' && item.task_id != null) {
+      persisted.add(`${item.task_id}\u0000${item.content}`)
+    }
+  }
+  if (persisted.size === 0) return [...list]
+  return list.filter((item) => {
+    if (item.id !== 0 || item.role !== 'user' || item.task_id == null) return true
+    if ((item.metadata as { steered?: boolean } | undefined)?.steered) return true
+    return !persisted.has(`${item.task_id}\u0000${item.content}`)
+  })
+}
+
+/**
  * 一轮任务的「用户原始指令」兜底（真实来源 TaskDetail.input_text）。
  *
  * 后端只在执行期写 conversation_message；被取消/报错在落库前的任务没有对话行，
@@ -306,7 +331,7 @@ export const useSessionStore = defineStore('session', () => {
       const data = await sessionApi.listSessionMessages(session_id, { limit })
       // 请求期间用户可能已切会话，丢弃过期响应
       if (current_session_id.value !== session_id) return data
-      messages.value = dedupe(data.items)
+      messages.value = reconcile_echoed_user_messages(dedupe(data.items))
       has_more.value = data.has_more
       next_before_id.value = data.next_before_id
       return data
@@ -327,7 +352,9 @@ export const useSessionStore = defineStore('session', () => {
         limit: MESSAGES_PAGE_SIZE
       })
       if (current_session_id.value !== session_id) return
-      messages.value = dedupe([...data.items, ...messages.value])
+      messages.value = reconcile_echoed_user_messages(
+        dedupe([...data.items, ...messages.value])
+      )
       has_more.value = data.has_more
       next_before_id.value = data.next_before_id
     } finally {
@@ -371,7 +398,10 @@ export const useSessionStore = defineStore('session', () => {
       sessions_dirty.value = true
       return
     }
-    messages.value.push(to_message(data))
+    messages.value = reconcile_echoed_user_messages([
+      ...messages.value,
+      to_message(data)
+    ])
     dispatch_pet_emotion(data)
   }
 
