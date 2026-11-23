@@ -367,6 +367,30 @@ class DecomposeTaskRequest(BaseModel):
     )
 
 
+class TeamPlanRequest(BaseModel):
+    """团队方案请求 —— WB-14 内部端点（Java → Python，X-Internal-Key）。
+
+    只承载「父任务输入 + 当前用户 Agent 简目 + 剩余预算 + 可选补充要求」；
+    Python 不直连 MySQL、不写业务表，本端点零副作用（确认前不建子任务/run/mandate）。
+    ``remaining_budget`` 为 Java 侧按「父 token_budget − 父 llm_usage − 已分配子预算」
+    计算的团队预算上限（null = 父任务不限额）；服务层会据此拒绝超预算方案。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    parent_task_id: int = Field(gt=0, description="父任务 ID（仅顶层任务）")
+    user_id: int = Field(description="用户 ID（Python 信任 Java，不重复鉴权）")
+    input_text: str = Field(default="", description="父任务输入（只进 prompt，不落库）")
+    workspace_path: str = Field(default="", description="工作区路径（仅透传，不读文件）")
+    remaining_budget: Optional[int] = Field(
+        default=None, description="团队可用 token 预算（父剩余；null=不限额）"
+    )
+    instruction: str = Field(default="", description="可选补充要求（≤500 字）")
+    agents: list[DecomposeAgentInfo] = Field(
+        default_factory=list, description="当前用户可用 Agent 简目（不含密钥）"
+    )
+
+
 class CommMessageRequest(BaseModel):
     """通信中心请求（M1-D）—— Java → Python 内部端点。
 
@@ -411,6 +435,7 @@ __all__ = [
     "SubtaskDescriptor",
     "SupervisorTaskRequest",
     "TaskExecuteRequest",
+    "TeamPlanRequest",
     "TaskInputRequest",
     "TaskMandate",
 ]
