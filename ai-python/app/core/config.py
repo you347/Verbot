@@ -251,6 +251,12 @@ class Settings(BaseSettings):
     ag_snapshot_root: str = ""
     # MCP 运行时（AG-5）：库已就绪；无 server 配置时不启用，避免空转。
     ag_mcp_enabled: bool = False
+    # MCP server 清单（WB-2b）：JSON 数组，每项
+    # {name, transport: "stdio"|"http", command?, args?, env?, url?, allowed_tools?}。
+    # **不落任何密钥**：`env` 的每个值只能是**系统环境变量名**（运行期由进程环境解析），
+    # 例如 {"GITHUB_TOKEN": "GITHUB_TOKEN"}；写明文值会被拒绝并告警。
+    # 留空 = 无 server：即使 ag_mcp_enabled=true 也不空转（运行期 WARN 说明）。
+    ag_mcp_servers_json: str = ""
     # 上下文工程（AG-2）：Rules/AGENTS.md + 工作区索引注入；默认关闭。
     ag_context_enabled: bool = False
     ag_context_budget_chars: int = 12000
