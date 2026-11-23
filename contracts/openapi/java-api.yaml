@@ -1791,6 +1791,49 @@ paths:
           description: 模型输出不合法（业务码 40001；可重试或手工调整）
         '502':
           description: 模型调用失败或超时（业务码 50001；可重试或手工调整）
+    # WB-16 Stage C2（只增不改）：团队只读面板数据源
+    get:
+      operationId: taskTeamPlanSnapshot
+      tags:
+        - task
+      summary: 读取已确认的团队方案快照（只读，owner-only）
+      description: |
+        WB-16 只读口径（additive；不新增表/列/WS/状态）：
+
+        - 读取父任务 `work_reports(status='team_plan')` 最新一行的 conclusions JSON，
+          原样返回确认时的 `team_plan_v1` 快照 + 成员落地引用
+          （`task_id` / `agent_run_id = task_runs.run_id`）；
+        - 成员运行态（run_state/attempt/摘要）由 `GET /tasks/{task_id}/agent-runs`
+          只读读模型另行提供，本端点不做 join、不伪造；
+        - 无快照（非团队任务/尚未确认）或快照解析失败 → 404（40401），不伪造成员；
+        - 任务不存在/越权/软删 → 404（40401，不枚举）；只读，不触发执行/写操作；
+        - 不要求 verbot.team.enabled（历史团队任务在开关关闭后仍可查看）。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（已确认团队方案的顶层任务）
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已确认的团队方案快照（与确认响应同形）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamPlanSnapshot'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 任务不存在/不属于当前用户/已软删/无团队快照（业务码 40401，不枚举）
 
   /api/v1/tasks/{task_id}/team-plan/confirm:
     post:
@@ -7160,6 +7203,37 @@ components:
         replayed:
           type: boolean
           description: true=同一计划幂等重放（本次未写库）
+
+    # WB-16 Stage C2（只增不改）：已确认团队方案快照（只读面板数据源）
+    TeamPlanSnapshot:
+      type: object
+      description: |
+        团队方案确认快照（GET /api/v1/tasks/{task_id}/team-plan 只读返回）。
+        原文来自父任务 work_reports(status='team_plan') 的 conclusions JSON，
+        与确认响应同形；无快照 → 404，不伪造成员/run/预算。
+      properties:
+        kind:
+          type: string
+          enum:
+            - team_plan_v1
+          description: 快照类型标记（固定 team_plan_v1）
+        fingerprint:
+          type: string
+          description: 提交计划（版本+brief+成员规范字段）的 SHA-256（幂等/换人判定依据）
+        parent_task_id:
+          type: integer
+          format: int64
+          description: 父任务 ID
+        confirmed_at:
+          type: string
+          nullable: true
+          description: 确认时间（ISO-8601 字符串，仅展示/审计）
+        team_plan:
+          $ref: '#/components/schemas/TeamPlanV1'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamPlanConfirmMember'
 
     # WB-15：团队执行响应（成员投影；status 直接来自 tasks.status，不新增状态）
     TeamRunData:

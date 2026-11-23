@@ -8,13 +8,18 @@
  *   - contracts/openapi/java-api.yaml `GET /api/v1/agents/status`（Java 直连 Redis 的全量快照）
  *   - contracts/openapi/java-api.yaml 第七节 task（`GET /api/v1/tasks`、`GET /api/v1/tasks/{id}`）
  *   - contracts/openapi/java-api.yaml#taskAgentRuns（WB-7 AgentRun 读模型，WB-12 接入）
+ *   - contracts/openapi/java-api.yaml#taskTeamPlanSnapshot（WB-16 团队快照，additive 只读）
  *
- * 主要责任（对应 T27【动作】 + WB-12）：
+ * 主要责任（对应 T27【动作】 + WB-12 + WB-16）：
  *   ① 按 `parent_task_id` 分组展示子任务并发进度；
  *   ② 每个 worker 一行状态（idle/running/waiting_input/error/done）；
  *   ③ 父任务显示汇总进度；
  *   ④ 每行补 AgentRun 读模型身份（agent_run_id 短码 / run_state / attempt / agent_name），
- *     读模型失败/404 时回退任务轮询与实时状态，Run 列显示「—」，不阻塞聊天。
+ *     读模型失败/404 时回退任务轮询与实时状态，Run 列显示「—」，不阻塞聊天；
+ *   ⑤ WB-16：`VITE_TEAM_ENABLED === 'true'` 且父任务存在团队快照时，该组改渲染
+ *     {@link TeamPanel}（角色/依赖/预算/critical/blocked/partial 语义）；快照 404
+ *     （非团队任务）/接口不可用 → 静默回退下列旧多 Agent 面板，不阻塞聊天。
+ *     团队面板只读：无 stop/send/改派按钮、无新 WS、无写接口。
  *
  * 数据来源与刷新策略
  * ------------------
@@ -43,11 +48,16 @@ import type { TaskDetail } from '@/api/task'
 import {
   attempt_label,
   describe_agent_run_error,
+  describe_team_plan_error,
+  getTaskTeamPlan,
+  is_team_panel_enabled,
+  is_team_plan_missing,
   latest_run_by_task,
   listTaskAgentRuns,
   run_state_label,
   short_agent_run_id,
-  type AgentRunItem
+  type AgentRunItem,
+  type TeamPlanSnapshot
 } from '@/api/agentRun'
 import { useAgentStore } from '@/stores/agent'
 import {
@@ -61,6 +71,7 @@ import { RUNNING_TASK_STATUSES } from '@/stores/task'
 import { TASK_STATUS_TO_AGENT } from '@/utils/status'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
+import TeamPanel from '@/components/TeamPanel.vue'
 import ToolCallCard from '@/components/workbench/ToolCallCard.vue'
 
 const props = withDefaults(
@@ -83,6 +94,14 @@ const agent_store = useAgentStore()
 
 /** 面板最多展示的父任务组数（只保留最近的几组，避免历史堆积） */
 const MAX_GROUPS = 3
+
+/**
+ * 团队面板入口开关（WB-16）：仅 `VITE_TEAM_ENABLED === 'true'` 时尝试读取团队快照。
+ * 只读环境变量（不改 env.d.ts 冻结类型；与 WB-14 TaskDrawer 同口径）。
+ */
+const team_flag = (import.meta.env as unknown as Record<string, string | undefined>)
+  .VITE_TEAM_ENABLED
+const team_enabled = is_team_panel_enabled(team_flag)
 
 /** 任务状态变化的合并刷新间隔（毫秒）：拆解瞬间多个 worker 同时切换只刷新一次 */
 const STATUS_REFRESH_DEBOUNCE_MS = 600
@@ -114,19 +133,29 @@ interface ParentGroup {
   parent_task_id: number
   parent_title: string
   parent_status: string
+  /** 父任务结果摘要（partial 判定只读原文；缺失 null） */
+  parent_summary: string | null
   workers: WorkerRow[]
+  /** 子任务详情（TeamPanel 补 used_tokens/error_message；与 workers 同源） */
+  worker_details: TaskDetail[]
   /** 汇总进度 = 各 worker 进度均值 */
   progress: number
   /** 各状态 worker 计数 */
   status_counts: Record<string, number>
   /** 父任务自身的 run（WB-7 读模型；缺失 null，展示「—」） */
   parent_run: AgentRunItem | null
+  /** 本组 AgentRun 读模型原始 runs（WB-16 TeamPanel 用；失败时为空数组） */
+  runs: AgentRunItem[]
   /** 读模型是否成功加载过（用于空态提示） */
   runs_loaded: boolean
   /** 读模型降级原因（失败/404）；空串=正常 */
   runs_degraded: string
   /** 本组是否至少有一行 run 身份（父或 worker；false 时提示 legacy/尚未下发） */
   has_run: boolean
+  /** WB-16：团队方案快照（非团队任务/flag 关闭/404 → null → 旧面板） */
+  team_plan: TeamPlanSnapshot | null
+  /** WB-16：团队快照接口降级原因（404 静默为空；其它失败提示后回退旧面板） */
+  team_plan_degraded: string
 }
 
 /** 某父任务组的 AgentRun 读模型 */
@@ -138,11 +167,20 @@ interface GroupAgentRuns {
   degraded: string
 }
 
+/** 某父任务组的团队快照（WB-16；404/非团队任务 snapshot=null） */
+interface GroupTeamPlan {
+  snapshot: TeamPlanSnapshot | null
+  /** 非 404 的接口失败原因；空串=正常（含 404 静默回退） */
+  degraded: string
+}
+
 /* ---------------------------------- state --------------------------------- */
 /** 运行中任务详情（父子结构的**原始**来源；展示层由 computed 派生以保证响应式） */
 const running_details = ref<TaskDetail[]>([])
 /** 父任务 ID → AgentRun 读模型（自身 + 直接子任务 runs）；读模型只作身份/状态 */
 const agent_runs = ref<Record<number, GroupAgentRuns>>({})
+/** 父任务 ID → 团队方案快照（WB-16；仅 flag 开启时读取，只读） */
+const team_plans = ref<Record<number, GroupTeamPlan>>({})
 const loading = ref(false)
 const error_message = ref('')
 const last_refresh_at = ref<Date | null>(null)
@@ -239,21 +277,28 @@ const groups = computed<ParentGroup[]>(() => {
     if (!group) {
       const parent = parents.get(pid)
       const group_runs = agent_runs.value[pid]
+      const group_team = team_plans.value[pid]
       group = {
         parent_task_id: pid,
         parent_title: parent?.title || `父任务 #${pid}`,
         parent_status: String(parent?.status ?? 'executing'),
+        parent_summary: parent?.result_summary ?? null,
         workers: [],
+        worker_details: [],
         progress: 0,
         status_counts: {},
         parent_run: run_of(pid, pid),
+        runs: group_runs?.runs ?? [],
         runs_loaded: group_runs?.loaded ?? false,
         runs_degraded: group_runs?.degraded ?? '',
-        has_run: false
+        has_run: false,
+        team_plan: group_team?.snapshot ?? null,
+        team_plan_degraded: group_team?.degraded ?? ''
       }
       bucket.set(pid, group)
     }
     group.workers.push(to_worker(child, run_of(pid, child.id)))
+    group.worker_details.push(child)
   }
 
   const list = [...bucket.values()]
@@ -456,6 +501,43 @@ async function load_agent_runs(parent_ids: number[]): Promise<void> {
   agent_runs.value = next
 }
 
+/**
+ * 拉取已展示父任务组的团队方案快照（WB-16，只读 additive 端点）。
+ *
+ * - 分组独立请求；单个父任务失败只影响该组（`team_plan=null` → 旧面板）；
+ * - 404/40401（非团队任务/无快照）**静默**回退旧面板（不显示错误，不阻塞聊天）；
+ * - 其它失败记录降级原因并在旧面板上方提示一次（仍回退，不阻塞聊天）；
+ * - flag 关闭时不发任何请求（`VITE_TEAM_ENABLED !== 'true'`）。
+ */
+async function load_team_plans(parent_ids: number[]): Promise<void> {
+  if (!team_enabled || parent_ids.length === 0) {
+    team_plans.value = {}
+    return
+  }
+  const results = await Promise.all(
+    parent_ids.map(async (parent_task_id) => {
+      try {
+        const snapshot = await getTaskTeamPlan(parent_task_id)
+        return { parent_task_id, snapshot, degraded: '' }
+      } catch (error) {
+        return {
+          parent_task_id,
+          snapshot: null,
+          degraded: is_team_plan_missing(error) ? '' : describe_team_plan_error(error)
+        }
+      }
+    })
+  )
+  const next: Record<number, GroupTeamPlan> = {}
+  for (const result of results) {
+    next[result.parent_task_id] = {
+      snapshot: result.snapshot,
+      degraded: result.degraded
+    }
+  }
+  team_plans.value = next
+}
+
 /** 拉取运行中任务详情，重建父子结构，并续拉 AgentRun 读模型 */
 async function load_structure(): Promise<void> {
   loading.value = true
@@ -481,13 +563,15 @@ async function load_structure(): Promise<void> {
     if (ids.length === 0) {
       running_details.value = []
       agent_runs.value = {}
+      team_plans.value = {}
       return
     }
 
     const details = await Promise.all(ids.map((id) => taskApi.getTask(id).catch(() => null)))
     running_details.value = details.filter((d): d is TaskDetail => d !== null)
-    // ③ AgentRun 读模型只补身份/状态；失败只降级，不影响上面的任务轮询结果
-    await load_agent_runs(displayed_parent_ids(running_details.value))
+    // ③ AgentRun 读模型/团队快照只补身份与语义；失败只降级，不影响上面的任务轮询结果
+    const parent_ids = displayed_parent_ids(running_details.value)
+    await Promise.all([load_agent_runs(parent_ids), load_team_plans(parent_ids)])
     last_refresh_at.value = new Date()
   } catch (error) {
     error_message.value = error instanceof Error ? error.message : '加载多 Agent 状态失败'
@@ -614,8 +698,30 @@ defineExpose({ refresh: load_structure })
           data-wb12-agentrun-empty
         >该父任务暂无 AgentRun 记录（legacy 数据或尚未下发），Run 身份列显示「—」。</p>
 
-        <!-- ② 每个 worker 一行 -->
-        <el-table :data="group.workers" size="small" class="multi-agent__workers">
+        <!-- WB-16：团队快照存在 → 只读团队面板（角色/依赖/预算/critical/blocked/partial） -->
+        <TeamPanel
+          v-if="group.team_plan"
+          :parent_task_id="group.parent_task_id"
+          :snapshot="group.team_plan"
+          :runs="group.runs"
+          :details="group.worker_details"
+          :parent_status="group.parent_run?.status || group.parent_status"
+          :parent_summary="group.parent_run?.summary ?? group.parent_summary"
+        />
+
+        <!-- 非团队任务/快照 404 → 静默回退旧多 Agent 面板；其它失败提示后仍回退 -->
+        <template v-else>
+          <p
+            v-if="group.team_plan_degraded"
+            class="multi-agent__run-degraded"
+            data-wb16-team-plan-degraded
+          >
+            团队面板不可用，已回退旧多 Agent 面板：{{ group.team_plan_degraded }}。
+            聊天与执行不受影响。
+          </p>
+
+          <!-- ② 每个 worker 一行 -->
+          <el-table :data="group.workers" size="small" class="multi-agent__workers">
           <el-table-column label="Worker" min-width="150">
             <template #default="{ row }">
               <span class="multi-agent__worker-name" data-wb12-worker-agent-name>{{ row.agent_name }}</span>
@@ -745,8 +851,9 @@ defineExpose({ refresh: load_structure })
               :disabled="selected_state.loading"
               @click="load_more_worker_trace"
             >{{ selected_state.loading ? '加载中…' : '加载更多（按游标续拉）' }}</button>
-          </template>
-        </div>
+            </template>
+          </div>
+        </template>
       </div>
     </div>
 

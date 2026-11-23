@@ -2,6 +2,7 @@ package com.verbot.task.controller;
 
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.ResultCode;
+import com.verbot.task.dto.TeamPlanSnapshot;
 import com.verbot.task.dto.request.TeamPlanConfirmRequest;
 import com.verbot.task.dto.request.TeamPlanProposeRequest;
 import com.verbot.task.dto.response.TeamPlanConfirmData;
@@ -14,6 +15,7 @@ import jakarta.validation.Valid;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -21,7 +23,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 团队方案接口（WB-14 Stage C1，additive）。
+ * 团队方案接口（WB-14 Stage C1 + WB-16 Stage C2 只读查询，additive）。
  *
  * <p>端点（与卡 §2 冻结一致，owner-only，登录态）：</p>
  * <ul>
@@ -31,6 +33,9 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>{@code POST /api/v1/tasks/{task_id}/team-plan/confirm}：携带（可编辑后的）
  *       {@code team_plan_v1}；校验后一次事务创建 2~4 个子任务 + run + mandate，
  *       返回成员 {@code task_id/agent_run_id}；同一计划重放幂等。</li>
+ *   <li>{@code GET /api/v1/tasks/{task_id}/team-plan}（WB-16，只读）：读取父任务
+ *       {@code work_reports(status='team_plan')} 最新快照（team_plan_v1 + 成员落地引用）；
+ *       无快照/非团队任务 → 404，不伪造；不触发执行/写操作。</li>
  * </ul>
  *
  * <p>错误映射：flag 关闭/校验拒绝 → HTTP 400 + 40001（message 前缀为稳定
@@ -45,6 +50,16 @@ public class TeamPlanController {
 
     public TeamPlanController(TeamPlanService teamPlanService) {
         this.teamPlanService = teamPlanService;
+    }
+
+    /**
+     * 团队方案快照只读查询（WB-16；团队只读面板数据源）。
+     *
+     * @param taskId 父任务 ID（正整数；不存在/越权/软删/无快照统一 404）
+     */
+    @GetMapping("/{task_id}/team-plan")
+    public ApiResponse<TeamPlanSnapshot> snapshot(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(teamPlanService.getSnapshot(taskId));
     }
 
     @PostMapping("/{task_id}/team-plan")
