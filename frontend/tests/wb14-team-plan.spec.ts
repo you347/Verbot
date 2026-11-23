@@ -188,3 +188,21 @@ describe('WB-14 TaskDrawer · 确认才落地', () => {
     expect(DRAWER).toContain('data-wb7a-depends')
   })
 })
+
+describe('WB-15 团队执行入口（前端接线）', () => {
+  it('api/task.ts 提供 startTeamRun（POST /team-run，silent）', () => {
+    expect(API).toContain('startTeamRun')
+    expect(API).toContain('/api/v1/tasks/${task_id}/team-run')
+    expect(API).toContain('TeamRunData')
+  })
+
+  it('确认后显示「开始团队执行」并带 loading/disabled 守卫', () => {
+    const start_body = between('async function handle_team_start()', 'function on_keydown(')
+    expect(start_body).toContain('startTeamRun(task.id)')
+    expect(start_body).toContain('team_confirmed')
+    expect(DRAWER).toContain('data-wb15-team-start')
+    expect(DRAWER).toContain('v-if="team_confirmed && team_confirmed.length"')
+    expect(DRAWER).toContain(':disabled="team_running || team_submitting"')
+    expect(DRAWER).toContain('data-wb15-team-run-state')
+  })
+})
