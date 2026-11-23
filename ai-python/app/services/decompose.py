@@ -164,6 +164,9 @@ def _build_system_prompt(max_subtasks: int) -> str:
         '{"subtasks":[{"agent_id":7,"description":"子任务描述",'
         '"depends_on":[],"reason":"为什么选这个 Agent"}]}\n'
         f"2. subtasks 数量必须大于等于 {MIN_SUBTASKS} 且小于等于 {max_subtasks}。\n"
+        "2.1 即使可用 Agent 目录中只有一个 Agent，也必须生成至少 2 个子任务；"
+        "同一个 agent_id 可以重复使用，用 depends_on 表达先后关系，"
+        "并在 reason 里说明串行/分工原因。\n"
         "3. agent_id 必须来自下方「可用 Agent 目录」中的 id，不得编造或使用目录外的 id。\n"
         f"4. description 必须非空且不超过 {DESCRIPTION_MAX_CHARS} 字，一个子任务只做一件事。\n"
         "5. depends_on 是本次结果里其它子任务的下标数组（0 开始），"
@@ -429,11 +432,16 @@ async def decompose_task(
         )
         raise _upstream("自动拆解失败：模型调用失败，请重试或手工填写子任务") from exc
 
-    plans = parse_subtask_plans(
-        _content_to_text(getattr(response, "content", "")),
-        catalog=catalog,
-        max_subtasks=max_subtasks,
-    )
+    try:
+        plans = parse_subtask_plans(
+            _content_to_text(getattr(response, "content", "")),
+            catalog=catalog,
+            max_subtasks=max_subtasks,
+        )
+    except ApiError as exc:
+        # 只记录安全校验原因，不记录模型原文/prompt/密钥。
+        logger.warning("自动拆解输出校验失败：%s", exc.message)
+        raise
     logger.info(
         "自动拆解完成：subtasks=%d max_subtasks=%d catalog=%d",
         len(plans),
