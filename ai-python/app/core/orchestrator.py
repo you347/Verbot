@@ -148,6 +148,28 @@ _KWEY_WRITE_TOOLS: frozenset[str] = frozenset({"kwey_write", "kwey_append", "kwe
 
 _HIGH_RISK_TOOLS: set[str] = {"shell_exec", "code_exec"} | set(_KWEY_WRITE_TOOLS)
 
+#: WB-2b：MCP 工具名命名空间前缀（与 ``app.mcp.client.NAMESPACE_PREFIX`` 同值）。
+#: 这里用字面量而不是导入，避免 orchestrator 在模块加载期拉入 MCP/httpx 依赖。
+_MCP_TOOL_PREFIX = "mcp__"
+
+
+def _is_mcp_tool(name: str) -> bool:
+    """是否 MCP 命名空间工具（``mcp__server__tool``）。"""
+
+    return isinstance(name, str) and name.startswith(_MCP_TOOL_PREFIX)
+
+
+def _tool_risk(name: str) -> str:
+    """许可面板/审计的 risk 枚举：MCP 一律 ``external``，Kwey 写 ``write``，其余 ``exec``。"""
+
+    if _is_mcp_tool(name):
+        return "external"
+    return "write" if name in _KWEY_WRITE_TOOLS else "exec"
+
+
+def _mcp_permission_reason(name: str) -> str:
+    return f"MCP 外部工具 {name} 会把参数发送给外部 MCP server，执行前需要你确认"
+
 #: 等待中的许可请求：``(task_id, request_id) -> Future[decision]``。
 _pending_permissions: dict[tuple[int, str], asyncio.Future] = {}
 
@@ -777,18 +799,29 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         "warned": bool(state.get("budget_warned")),
         "exceeded": False,
     }
-    assistant_content = await _call_llm_for_reply(
-        agent_config,
-        llm_history,
-        workspace_path=workspace_path,
-        agent_id=state["agent_id"],
-        task_id=task_id,
-        state=state,
-        plan_steps=list(state.get("plan_steps") or []),
-        trace=tool_trace,
-        budget=budget_state,
-        verifications=verifications,
-    )
+    try:
+        assistant_content = await _call_llm_for_reply(
+            agent_config,
+            llm_history,
+            workspace_path=workspace_path,
+            agent_id=state["agent_id"],
+            task_id=task_id,
+            state=state,
+            plan_steps=list(state.get("plan_steps") or []),
+            trace=tool_trace,
+            budget=budget_state,
+            verifications=verifications,
+        )
+    finally:
+        # WB-2b：任务结束（含异常/取消路径）关闭 MCP client。只断开连接、不删工具目录，
+        # 下一轮任务按需重连；关闭失败只 WARN，不掩盖任务原始异常。
+        if bool(getattr(settings, "ag_mcp_enabled", False)):
+            try:
+                from app.mcp import runtime as mcp_runtime  # noqa: WPS433
+
+                await mcp_runtime.close_mcp_clients()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("MCP client 关闭失败（不影响任务）：%s", type(exc).__name__)
 
     # AG-1 任务级完成闸：任一写后校验 failed/unverified → 任务不得 done。
     # 用阻断摘要替换模型自述，避免时间线出现「已完成」的假完成文案。
@@ -2590,6 +2623,25 @@ def _policy_path_for_tool(
         return None, True
 
 
+def _mcp_tool_capabilities() -> dict[str, Any]:
+    """AG-3 策略里的 MCP 工具能力分类（一律 ``EXTERNAL``；flag 关闭时为空）。
+
+    不登记会落到 ``capability:unknown`` → 策略 fail-closed 拒绝，MCP 工具在
+    ``ag_permission_enabled=true`` 时变成不可用；external 默认结果是 ASK
+    （read_only 模式仍 DENY），与「MCP 一律按 external 风险处理」一致。
+    """
+    if not bool(getattr(settings, "ag_mcp_enabled", False)):
+        return {}
+    try:
+        from app.mcp import runtime as mcp_runtime  # noqa: WPS433
+        from app.safety.permission_policy import Capability  # noqa: WPS433
+
+        return {tool.name: Capability.EXTERNAL for tool in mcp_runtime.cached_tools()}
+    except Exception as exc:  # noqa: BLE001 - 能力分类失败不阻断策略（走 fail-closed）
+        logger.warning("MCP 工具能力分类读取失败：%s", type(exc).__name__)
+        return {}
+
+
 def _evaluate_permission_policy(
     tool: str,
     call_args: Mapping[str, Any],
@@ -2625,7 +2677,11 @@ def _evaluate_permission_policy(
         parent_mode = Mode(str(getattr(settings, "ag_permission_mode", "workspace_write")))
         mode = min_mode(parent_mode, child_mode) if child_mode else parent_mode
         roots = tuple(str(p) for p in default_allowed_roots(workspace_path or None))
-        policy = PermissionPolicy(mode=mode, workspace_roots=roots)
+        policy = PermissionPolicy(
+            mode=mode,
+            workspace_roots=roots,
+            tool_capabilities=_mcp_tool_capabilities(),
+        )
         path_value, is_symlink = _policy_path_for_tool(tool, call_args, workspace_path)
         request = PermissionRequest(
             tool=tool, path=path_value, is_symlink=is_symlink
@@ -2770,12 +2826,14 @@ async def _request_tool_permission(
     _pending_permissions[(panel_task_id, request_id)] = future
     timeout = int(getattr(settings, "tool_permission_timeout_seconds", 120) or 120)
     if reason is None:
-        if tool in _KWEY_WRITE_TOOLS:
+        if _is_mcp_tool(tool):
+            reason = _mcp_permission_reason(tool)
+        elif tool in _KWEY_WRITE_TOOLS:
             reason = f"{tool} 将写入 Kwey 知识库（Kwey 侧可回滚），执行前需要你确认"
         else:
             reason = f"{tool} 可在本机执行任意命令，执行前需要你确认"
     if risk is None:
-        risk = "write" if tool in _KWEY_WRITE_TOOLS else "exec"
+        risk = _tool_risk(tool)
 
     def _audit_payload(**extra: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -3385,6 +3443,16 @@ async def _call_llm_for_reply(
     ]
     effective_tool_set = set(tool_allowlist)
     child_mode = str(state_view.get("permission_mode") or "") if delegate_child else ""
+    # WB-2b：flag 开启时懒连接 MCP server，并把工具合并进 registry（失败只告警）。
+    mcp_enabled = bool(getattr(settings, "ag_mcp_enabled", False))
+    if mcp_enabled:
+        try:
+            from app.mcp import runtime as mcp_runtime  # noqa: WPS433
+
+            await mcp_runtime.load_mcp_tools(settings)
+            registry.merge_external_tools(mcp_runtime.cached_tool_specs())
+        except Exception as exc:  # noqa: BLE001 - MCP 不可用不得阻断任务
+            logger.warning("MCP 工具加载失败（按无 MCP 工具继续）：%s", type(exc).__name__)
     specs = _select_enabled_skill_specs(
         agent_config,
         registry,
@@ -3395,6 +3463,7 @@ async def _call_llm_for_reply(
             and not delegate_child
             and state_view.get("parent_task_id") is None
         ),
+        include_mcp=mcp_enabled,
     )
     tool_codes = {spec.code for spec in specs}
 
@@ -3603,7 +3672,12 @@ async def _call_llm_for_reply(
                 continue
 
             # 只保留工具声明过的参数，防止模型多传字段导致 TypeError
-            call_args = {k: v for k, v in dict(raw_args).items() if k in spec.parameters}
+            # WB-2b：MCP 工具的入参由服务器的 inputSchema 定义（可能声明
+            # additionalProperties），不能按内置元数据裁剪，否则静默丢参数。
+            if _is_mcp_tool(name):
+                call_args = dict(raw_args)
+            else:
+                call_args = {k: v for k, v in dict(raw_args).items() if k in spec.parameters}
 
             # ---- WB-10 / D7 双保险：执行前再按「有效工具集」取一次交集 ----
             # 技能集在循环入口已过滤；这里对每个调用再核一次，防入口/状态漂移导致扩权。
@@ -3742,7 +3816,10 @@ async def _call_llm_for_reply(
                 continue
 
             # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
-            needs_user_approval = (name in _HIGH_RISK_TOOLS) or policy_ask
+            # WB-2b：MCP 外部工具**一律 ask**（数据会离开本机，读类也不例外）。
+            needs_user_approval = (
+                (name in _HIGH_RISK_TOOLS) or policy_ask or _is_mcp_tool(name)
+            )
             # ---- WB-10 / D7：审批集中 leader ----
             # 子 run 有审批人（父任务在线且交互）→ 许可面板/回执归属父任务；
             # headless（无审批人）→ ask/高风险一律 deny(no_approver)，不得默认放行。
@@ -3764,7 +3841,7 @@ async def _call_llm_for_reply(
                     denied_payload: dict[str, Any] = {
                         "request_id": denied_request_id,
                         "tool": name,
-                        "risk": "write" if name in _KWEY_WRITE_TOOLS else "exec",
+                        "risk": _tool_risk(name),
                         "agent_id": int(state_view.get("agent_id") or 0),
                         "reason": "headless",
                     }
@@ -3860,8 +3937,9 @@ async def _call_llm_for_reply(
                         reason=(
                             policy_decision.reason
                             if policy_ask and policy_decision is not None
-                            else None
+                            else (_mcp_permission_reason(name) if _is_mcp_tool(name) else None)
                         ),
+                        risk=_tool_risk(name) if _is_mcp_tool(name) else None,
                         approval_task_id=approver_task_id or None,
                     )
                     if decision == "allow_task" and not policy_ask:
@@ -4188,6 +4266,7 @@ def _select_enabled_skill_specs(
     *,
     strict: bool = False,
     include_delegate: bool = False,
+    include_mcp: bool = False,
 ) -> list[Any]:
     """取本次可绑定的工具集：``agent_config.skills`` ∩ ``registry.list_enabled()``。
 
@@ -4198,6 +4277,10 @@ def _select_enabled_skill_specs(
 
     WB-10：``strict=True``（delegate 子 run）时空 allowlist 表示**无任何有效工具**
     （fail-closed），不得退化为「不额外收紧」。
+
+    WB-2b：``include_mcp=True``（``ag_mcp_enabled`` 开启）时把已登记进 registry 的
+    MCP 工具追加进本次工具集（MCP 工具不在 Agent 技能表里）；allowlist 规则同上，
+    子 run 仍需显式列入 allowlist 才可用（只收紧，不扩权）。
     """
     enabled = {spec.code for spec in registry.list_enabled()}
     allow = {code for code in (tool_allowlist or []) if isinstance(code, str) and code.strip()}
@@ -4224,6 +4307,21 @@ def _select_enabled_skill_specs(
             selected.append(registry.assert_invokable("delegate"))
         except ApiError:
             logger.warning("delegate 未通过工具门禁，已跳过")
+    # WB-2b：MCP 工具同样不在 Agent 技能表里；flag 开启时追加。
+    if include_mcp:
+        for code in sorted(enabled):
+            if not _is_mcp_tool(code) or code in seen:
+                continue
+            if strict:
+                if code not in allow:
+                    continue
+            elif allow and code not in allow:
+                continue
+            try:
+                selected.append(registry.assert_invokable(code))
+                seen.add(code)
+            except ApiError:
+                logger.warning("MCP 工具 %s 未通过工具门禁，已跳过", code)
     return selected
 
 
@@ -4278,6 +4376,22 @@ def _build_tool_schemas(specs: list[Any]) -> list[dict[str, Any]]:
     """
     schemas: list[dict[str, Any]] = []
     for spec in specs:
+        # WB-2b：外部（MCP）工具带原生 inputSchema，直接透传，不按内置元数据表猜类型。
+        raw_schema = getattr(spec, "input_schema", None)
+        if isinstance(raw_schema, dict) and raw_schema:
+            parameters = dict(raw_schema)
+            parameters.setdefault("type", "object")
+            schemas.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": spec.code,
+                        "description": spec.description,
+                        "parameters": parameters,
+                    },
+                }
+            )
+            continue
         overrides = _TOOL_PARAM_TYPES.get(spec.code, {})
         item_types = _TOOL_PARAM_ITEMS.get(spec.code, {})
         properties: dict[str, Any] = {}
