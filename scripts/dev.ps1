@@ -171,7 +171,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 '@ | Out-Null
 
-    $files = @(Get-ChildItem -Path $MigrationsDir -Filter '*.sql' | Sort-Object Name)
+    # 回滚脚本不是正向迁移：命名以 *_rollback.sql 结尾的文件必须人工执行。
+    # 曾因把 rollback 当迁移自动跑，把刚加的列/表又删回去（2026-11-23 WB-4 复现）。
+    $files = @(Get-ChildItem -Path $MigrationsDir -Filter '*.sql' |
+        Where-Object { $_.Name -notmatch '_rollback\.sql$' } | Sort-Object Name)
     if ($files.Count -eq 0) {
         Write-Host '未找到迁移脚本，跳过。' -ForegroundColor DarkGray
         return
