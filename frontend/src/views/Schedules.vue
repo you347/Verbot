@@ -238,6 +238,12 @@ async function toggle(row: ScheduledTaskItem): Promise<void> {
 async function run_now(row: ScheduledTaskItem): Promise<void> {
   try {
     const updated = await runScheduleNow(row.id)
+    if (updated.last_status === 'failed') {
+      // 失败不吞：后端已把原因落到行上，这里同步提示（不跳任务详情）
+      ElMessage.error(`派发失败：${updated.last_error ?? '未知原因'}`)
+      await load()
+      return
+    }
     ElMessage.success('已派发一次')
     await load()
     if (updated.last_task_id) {
@@ -337,10 +343,20 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
             </template>
           </el-table-column>
 
-          <el-table-column label="下次执行" width="150">
+          <el-table-column label="下次执行" width="190">
             <template #default="{ row }">
               <span class="sc-time num">{{ format_datetime(row.next_run_at, '—') }}</span>
-              <span class="sc-sub num">
+              <!-- WB-4：最近一次派发失败在行内可见（徽标 + 错误摘要，完整原因在 title） -->
+              <span
+                v-if="row.last_status === 'failed'"
+                class="sc-fail"
+                :title="row.last_error ?? '最近一次派发失败'"
+              >
+                <i class="sc-fail__dot" aria-hidden="true" />
+                <span class="sc-fail__label">上次失败</span>
+                <span class="sc-fail__text">{{ row.last_error ?? '未知原因' }}</span>
+              </span>
+              <span v-else class="sc-sub num">
                 {{ row.last_run_at ? `上次 ${format_relative_time(row.last_run_at)}` : '尚未运行' }}
               </span>
             </template>
@@ -610,6 +626,38 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
   margin-top: 2px;
   font-size: 13px;
   color: var(--text-4, #7a7a7a);
+}
+
+/* WB-4：最近一次派发失败（行内徽标 + 错误摘要，单行省略） */
+.sc-fail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--st-error);
+}
+
+.sc-fail__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--st-error);
+}
+
+.sc-fail__label {
+  flex: none;
+  white-space: nowrap;
+}
+
+.sc-fail__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-3, #9b9b9b);
 }
 
 .sc-state {

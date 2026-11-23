@@ -802,6 +802,7 @@ CREATE TABLE sessions (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='会话表（P4.5）';
 
 -- 11.2 scheduled_tasks — 定时任务表（原 2026-10-24 迁移，2026-11-03 回写）
+--      WB-4（2026-11-23）：追加最近一次派发结果三列（可空；migrations/2026-11-23_scheduled_tasks_last_status.sql）
 DROP TABLE IF EXISTS scheduled_tasks;
 CREATE TABLE scheduled_tasks (
   id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '定时任务ID，主键',
@@ -824,6 +825,9 @@ CREATE TABLE scheduled_tasks (
   run_count         INT             NOT NULL DEFAULT 0 COMMENT '累计运行次数',
   created_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  last_status       VARCHAR(16)     DEFAULT NULL COMMENT '最近一次派发结果：succeeded/failed；NULL=从未派发（WB-4）',
+  last_error        VARCHAR(500)    DEFAULT NULL COMMENT '最近一次派发失败原因（截断≤500字符）；成功时为NULL（WB-4）',
+  last_attempt_at   DATETIME        DEFAULT NULL COMMENT '最近一次派发尝试时间；NULL=从未派发（WB-4）',
   PRIMARY KEY (id),
   KEY idx_sched_due (enabled, next_run_at),
   KEY idx_sched_user (user_id, created_at)
