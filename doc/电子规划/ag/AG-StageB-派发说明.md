@@ -18,6 +18,8 @@ WB-6 D1-D10 已按建议全签。Stage B 按 WB-6 §4 拆 7 卡，**先做 WB-7 
 | **WB-12** | 子 Agent UI 投影 | 复用 WB-5；列表/状态/子 trace；无 raw CoT | WB-5/7 |
 | **WB-13** | 子预算/配额与评测回归 | 子预算 ≤父剩余；假完成/取消/超时用例 | WB-8..11 |
 
+> WB-8 任务书已起草：`cards/WB-8-DELEGATE.md`。L1-C3 internal delegate 端点按 D2 已签口径（`POST /api/v1/internal/tasks/{task_id}/delegate`，X-Internal-Key）；AG-ARCH 如要求改 shape，停手。
+
 ## 1. 本轮只派 WB-7
 
 - **原因**：WB-7 是只读投影，不引入 delegate/权限/工作区风险；它给 WB-8/9/12 提供稳定的 `agent_run_id/parent_*` 读模型。
