@@ -1737,6 +1737,111 @@ paths:
           description: 模型调用失败或超时（业务码 50001；可回退手工填写）
 
   # ---------------------------------------------------------------------------
+  # 新增（WB-14 Stage C1，只增不改）：团队方案提议/预览/确认
+  #   owner-only、登录态；确认前零副作用；确认后一次事务建 2~4 子任务/run/mandate。
+  #   开关：Java verbot.team.enabled（默认 false）/ Python ag_team_enabled（默认 false）。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/team-plan:
+    post:
+      operationId: taskTeamPlanPropose
+      tags:
+        - task
+      summary: 团队方案提议：Leader LLM 生成 team_plan_v1 草案（零副作用）
+      description: |
+        按父任务输入 + 当前用户可用 Agent 目录（只传 id/name/description/skills，不含密钥）
+        + 父剩余预算，由 Leader LLM 生成 2~4 名成员的 `team_plan_v1` 草案。
+        **确认前零副作用**：不写 tasks / task_runs / task_mandates / work_reports，
+        不执行工具、不派发；用户预览/编辑后调用
+        `POST /api/v1/tasks/{task_id}/team-plan/confirm` 才落地成员。
+        错误：开关关闭 400（`team_disabled`）；越权/不存在 404；非顶层/参数非法 400；
+        模型输出不合法 422；模型失败/超时 502。错误信息不含 prompt/密钥。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（仅顶层任务）
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamPlanProposeRequest'
+      responses:
+        '200':
+          description: 团队方案草案（未落库）+ 父剩余预算
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamPlanProposeData'
+        '400':
+          description: 开关关闭（team_disabled）/ 非顶层任务 / 参数非法（业务码 40001）
+        '404':
+          description: 任务不存在或不属于当前用户（业务码 40401）
+        '422':
+          description: 模型输出不合法（业务码 40001；可重试或手工调整）
+        '502':
+          description: 模型调用失败或超时（业务码 50001；可重试或手工调整）
+
+  /api/v1/tasks/{task_id}/team-plan/confirm:
+    post:
+      operationId: taskTeamPlanConfirm
+      tags:
+        - task
+      summary: 团队方案确认：一次事务创建成员子任务/run/mandate（幂等）
+      description: |
+        携带（可编辑后的）`team_plan_v1`。Java 校验（归属/2~4/依赖无环/同 Agent 串行/
+        限额 ≤4 子/预算 Σ≤父剩余/权限交集只收紧/worktree 前置）全部通过后，**一次事务**
+        创建 2~4 个子任务 + 子 run + 收窄 mandate，返回成员 `task_id / agent_run_id`
+        （`agent_run_id = task_runs.run_id`）。确认成功把 `team_plan_v1` 快照写入父任务
+        `work_reports`（status=team_plan；零 schema 变更），供刷新/审计/幂等。
+        同一计划重放返回首次结果（`replayed=true`，不重复建）；已有确认方案且计划不同
+        返回 409（不静默换人）。校验拒绝一律 400 + 40001，message 前缀为稳定 reason_code。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（仅顶层任务）
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamPlanConfirmRequest'
+      responses:
+        '200':
+          description: 成员落地引用（task_id/agent_run_id；重放时 replayed=true）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamPlanConfirmData'
+        '400':
+          description: 开关关闭（team_disabled）/ 校验拒绝（业务码 40001，message 带 reason_code）
+        '404':
+          description: 任务不存在或不属于当前用户（业务码 40401）
+        '409':
+          description: 已有确认方案且计划不同（team_plan_exists；业务码 40001）
+
+  # ---------------------------------------------------------------------------
   # 新增（P5 / ADR D57，只增不改）：撤销任务 Mandate（仅任务所有者）
   #   `callback/**` 归内部通道（ADR D1/R1）；本接口属用户侧 JWT 通道。
   # ---------------------------------------------------------------------------
@@ -6758,6 +6863,188 @@ components:
           type: string
           nullable: true
           description: 可选自定义颜色
+
+    # -------------------------------------------------------------------------
+    # 新增（WB-14 Stage C1，只增不改）：团队方案（team_plan_v1）
+    #   成员键冻结清单：key/role/agent_id/description/depends_on/budget/
+    #   tool_allowlist/permission_mode/isolation/write_scope/critical。
+    # -------------------------------------------------------------------------
+    TeamPlanMember:
+      type: object
+      description: |
+        团队成员方案（team_plan_v1.members[]）。key 计划内唯一；depends_on 引用其它成员 key
+        （无自环/无环）；同 Agent 多成员必须通过 depends_on 串行；预算为正且 Σ≤父剩余。
+      required:
+        - key
+        - role
+        - agent_id
+        - description
+      properties:
+        key:
+          type: string
+          maxLength: 32
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: 计划内唯一标识（依赖按此引用）
+        role:
+          type: string
+          maxLength: 32
+          description: 角色短标签（advisory，预览/快照展示）
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行成员任务的 Agent（必须属于当前用户且未删除）
+        description:
+          type: string
+          maxLength: 500
+          description: 成员任务说明（非空；不传父历史/CoT）
+        depends_on:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 依赖的其它成员 key（无环；同 Agent 需串行）
+        budget:
+          type: integer
+          minimum: 1
+          description: 成员 token 预算（Σ ≤ 父剩余预算；未用不回收）
+        tool_allowlist:
+          type: array
+          nullable: true
+          maxItems: 32
+          items:
+            type: string
+          description: 只收紧的工具白名单（父 mandate ∩ 子 Agent 技能 ∩ 本清单；空=不强收窄）
+        permission_mode:
+          type: string
+          nullable: true
+          enum:
+            - read_only
+            - workspace_write
+            - danger_full_access
+          description: 权限模式（auto 归一为 workspace_write；null=沿用父模式，执行侧取 min）
+        isolation:
+          type: string
+          nullable: true
+          enum:
+            - shared
+            - worktree
+          description: 隔离模式（缺省 shared；worktree 需父工作区为 git 仓库根）
+        write_scope:
+          allOf:
+            - $ref: '#/components/schemas/DelegateWriteScope'
+          nullable: true
+          description: 写作用域引用（形态同 Stage B；Java 只校验/留痕，不执行 git）
+        critical:
+          type: boolean
+          description: 该成员失败是否导致团队 error（本卡只校验/快照，WB-15 执行用）
+
+    TeamPlanV1:
+      type: object
+      description: 团队方案 JSON（版本固定 team_plan_v1；确认前零副作用，不落库）
+      required:
+        - version
+        - members
+      properties:
+        version:
+          type: string
+          enum:
+            - team_plan_v1
+          description: 计划版本（缺失/不匹配即拒绝）
+        brief:
+          type: string
+          maxLength: 1000
+          description: 团队 brief（目标/接口/产物引用；只共享给成员，不含父对话/CoT）
+        members:
+          type: array
+          minItems: 2
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/TeamPlanMember'
+
+    TeamPlanProposeRequest:
+      type: object
+      description: 团队方案提议请求体（WB-14；instruction 可选）
+      properties:
+        instruction:
+          type: string
+          maxLength: 500
+          description: 可选补充要求（只作补充，不覆盖系统约束）
+
+    TeamPlanProposeData:
+      type: object
+      description: 团队方案提议响应 data（草案未落库；remaining_budget 供前端显示/编辑）
+      properties:
+        team_plan:
+          $ref: '#/components/schemas/TeamPlanV1'
+        remaining_budget:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父剩余 token 预算（父 token_budget − 父 llm_usage − 已分配子预算；null=不限额）
+
+    TeamPlanConfirmRequest:
+      type: object
+      description: 团队方案确认请求体（携带可编辑后的 team_plan_v1）
+      required:
+        - team_plan
+      properties:
+        team_plan:
+          $ref: '#/components/schemas/TeamPlanV1'
+
+    TeamPlanConfirmMember:
+      type: object
+      description: 确认后的成员落地引用（agent_run_id = task_runs.run_id）
+      properties:
+        key:
+          type: string
+          description: 计划内成员 key
+        role:
+          type: string
+          nullable: true
+          description: 角色回显
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行 Agent ID
+        task_id:
+          type: integer
+          format: int64
+          description: 子任务 ID（tasks.id，parent_task_id 非空）
+        agent_run_id:
+          type: string
+          description: 子 run ID（task_runs.run_id）
+        depends_on:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: 依赖的其它成员 key（计划快照回显）
+        budget:
+          type: integer
+          nullable: true
+          description: 成员 token 预算回显
+        critical:
+          type: boolean
+          nullable: true
+          description: 关键成员标记回显
+
+    TeamPlanConfirmData:
+      type: object
+      description: 团队方案确认响应 data（一次事务建 2~4 子任务/run/mandate）
+      properties:
+        parent_task_id:
+          type: integer
+          format: int64
+          description: 父任务 ID
+        team_plan:
+          $ref: '#/components/schemas/TeamPlanV1'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamPlanConfirmMember'
+        replayed:
+          type: boolean
+          description: true=同一计划幂等重放（本次未写库）
 
     TaskStep:
       type: object

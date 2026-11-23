@@ -55,6 +55,8 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     # WB-11：worktree 隔离默认关闭；根目录留空（由 default_worktree_root 解析）。
     monkeypatch.setattr(settings, "ag_subagent_worktree_enabled", False)
     monkeypatch.setattr(settings, "ag_worktree_root", "")
+    # WB-14：团队方案默认关闭；用例内需要开启时自行覆盖。
+    monkeypatch.setattr(settings, "ag_team_enabled", False)
 
 
 @pytest.fixture(autouse=True)

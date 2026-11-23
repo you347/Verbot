@@ -578,6 +578,127 @@ export function decomposeTask(
 }
 
 /* -------------------------------------------------------------------------- */
+/* 团队方案（WB-14 Stage C1）                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** 写作用域（与 Stage B DelegateWriteScope 同形；Java 只校验/留痕，不执行 git） */
+export interface TeamPlanWriteScope {
+  mode: 'files' | 'workspace'
+  paths?: string[] | null
+}
+
+/**
+ * 团队成员（`team_plan_v1.members[]`，卡 §2 冻结键清单）。
+ *
+ * `key` 计划内唯一，`depends_on` 引用其它成员 key（无环）；
+ * `budget` 为 token 预算（正整数，Σ ≤ 父剩余预算）；
+ * `tool_allowlist` 只收紧（父 mandate ∩ 子 Agent 技能 ∩ 本清单）；
+ * `permission_mode` 为 null 表示沿用父模式（执行侧取 min）。
+ */
+export interface TeamPlanMember {
+  key: string
+  role: string
+  agent_id: number
+  description: string
+  depends_on?: string[] | null
+  budget?: number | null
+  tool_allowlist?: string[] | null
+  permission_mode?: string | null
+  isolation?: string | null
+  write_scope?: TeamPlanWriteScope | null
+  critical?: boolean | null
+}
+
+/** 团队方案 JSON（版本固定 `team_plan_v1`；确认前零副作用，不落库） */
+export interface TeamPlanV1 {
+  version: string
+  brief?: string | null
+  members: TeamPlanMember[]
+}
+
+/** `POST /api/v1/tasks/{task_id}/team-plan` 请求体（instruction 可选） */
+export interface TeamPlanProposeRequest {
+  instruction?: string | null
+}
+
+/** 提议响应 data：草案 + 父剩余预算（null = 父任务不限额） */
+export interface TeamPlanProposeData {
+  team_plan: TeamPlanV1
+  remaining_budget?: number | null
+}
+
+/** `POST /api/v1/tasks/{task_id}/team-plan/confirm` 请求体 */
+export interface TeamPlanConfirmRequest {
+  team_plan: TeamPlanV1
+}
+
+/** 确认后的成员落地引用（`agent_run_id = task_runs.run_id`） */
+export interface TeamPlanConfirmMember {
+  key: string
+  role?: string | null
+  agent_id: number
+  task_id: number
+  agent_run_id: string
+  depends_on?: string[] | null
+  budget?: number | null
+  critical?: boolean | null
+}
+
+/** 确认响应 data；`replayed=true` 表示同一计划重放（未重复建） */
+export interface TeamPlanConfirmData {
+  parent_task_id: number
+  team_plan: TeamPlanV1
+  members: TeamPlanConfirmMember[]
+  replayed?: boolean
+}
+
+/** 团队方案单次等待时长：大于后端 30s 上游超时，避免前端先断开 */
+const TEAM_PLAN_TIMEOUT_MS = 40000
+
+/**
+ * 提议团队方案：Leader LLM 生成 2~4 名成员草案（WB-14）。
+ *
+ * 一次点击一次调用；**不建任务、不派发**（确认前零副作用）；
+ * 需用户预览/编辑后调用 {@link confirmTeamPlan} 才落地成员。
+ */
+export function proposeTeamPlan(
+  task_id: number,
+  payload: TeamPlanProposeRequest = {},
+  options: RequestOptions = { silent: true }
+): Promise<TeamPlanProposeData> {
+  return request<TeamPlanProposeData>(
+    {
+      url: `/api/v1/tasks/${task_id}/team-plan`,
+      method: 'POST',
+      data: payload,
+      timeout: TEAM_PLAN_TIMEOUT_MS
+    },
+    options
+  )
+}
+
+/**
+ * 确认团队方案：Java 校验后一次事务创建 2~4 个子任务 + run + mandate（WB-14）。
+ *
+ * 同一 `team_plan` 重放幂等（`replayed=true`，不重复建）；确认后不静默换人。
+ */
+export function confirmTeamPlan(
+  task_id: number,
+  payload: TeamPlanConfirmRequest,
+  options: RequestOptions = { silent: true }
+): Promise<TeamPlanConfirmData> {
+  return request<TeamPlanConfirmData>(
+    {
+      url: `/api/v1/tasks/${task_id}/team-plan/confirm`,
+      method: 'POST',
+      data: payload,
+      timeout: TEAM_PLAN_TIMEOUT_MS
+    },
+    options
+  )
+}
+
+/* -------------------------------------------------------------------------- */
 /* 对话接口                                                                   */
 /* -------------------------------------------------------------------------- */
 
