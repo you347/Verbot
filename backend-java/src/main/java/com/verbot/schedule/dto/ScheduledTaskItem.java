@@ -26,5 +26,11 @@ public record ScheduledTaskItem(
         LocalDateTime lastRunAt,
         Long lastTaskId,
         Integer runCount,
-        LocalDateTime createdAt) {
+        LocalDateTime createdAt,
+        /** 最近一次派发结果：succeeded / failed；NULL=从未派发（WB-4 additive）。 */
+        String lastStatus,
+        /** 最近一次派发失败原因（截断≤500 字符）；成功时为 NULL（WB-4 additive）。 */
+        String lastError,
+        /** 最近一次派发尝试时间；NULL=从未派发（WB-4 additive）。 */
+        LocalDateTime lastAttemptAt) {
 }

@@ -27,7 +27,16 @@ export interface ScheduledTaskItem {
   last_task_id: number | null
   run_count: number
   created_at: string
+  /** 最近一次派发结果：succeeded / failed；null=从未派发（WB-4 additive） */
+  last_status: ScheduleLastStatus | null
+  /** 最近一次派发失败原因（≤500 字符）；成功时为 null（WB-4 additive） */
+  last_error: string | null
+  /** 最近一次派发尝试时间；null=从未派发（WB-4 additive） */
+  last_attempt_at: string | null
 }
+
+/** 最近一次派发结果（scheduled_tasks.last_status，WB-4） */
+export type ScheduleLastStatus = 'succeeded' | 'failed'
 
 export interface ScheduledTaskCreateRequest {
   name: string
