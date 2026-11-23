@@ -3,6 +3,7 @@ package com.verbot.task.controller;
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.ResultCode;
 import com.verbot.task.dto.TeamPlanMember;
+import com.verbot.task.dto.TeamPlanSnapshot;
 import com.verbot.task.dto.TeamPlanV1;
 import com.verbot.task.dto.request.TeamPlanConfirmRequest;
 import com.verbot.task.dto.request.TeamPlanProposeRequest;
@@ -83,6 +84,27 @@ class TeamPlanControllerTest {
         assertEquals(200, response.getCode());
         assertEquals(101L, response.getData().getMembers().get(0).getTaskId());
         assertEquals("run-1", response.getData().getMembers().get(0).getAgentRunId());
+    }
+
+    @Test
+    @DisplayName("GET team-plan：控制器透传只读快照（WB-16，不写操作）")
+    void snapshot_delegates() {
+        TeamPlanService service = mock(TeamPlanService.class);
+        TeamPlanSnapshot snapshot = new TeamPlanSnapshot();
+        snapshot.setKind("team_plan_v1");
+        snapshot.setParentTaskId(7L);
+        snapshot.setTeamPlan(plan());
+        snapshot.setMembers(List.of(new TeamPlanConfirmData.MemberResult(
+                "m1", "研究者", 5L, 101L, "run-1", List.of(), 1000, false)));
+        when(service.getSnapshot(7L)).thenReturn(snapshot);
+
+        ApiResponse<TeamPlanSnapshot> response =
+                new TeamPlanController(service).snapshot(7L);
+
+        assertEquals(200, response.getCode());
+        assertEquals(7L, response.getData().getParentTaskId());
+        assertEquals("team_plan_v1", response.getData().getKind());
+        verify(service).getSnapshot(7L);
     }
 
     @Test

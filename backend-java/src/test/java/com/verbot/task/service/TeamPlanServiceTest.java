@@ -549,4 +549,57 @@ class TeamPlanServiceTest {
         assertEquals(409, ex.getHttpStatus());
         verifyNoInteractions(teamPlanTxService);
     }
+
+    // ---------------------------------------------------------------------
+    // WB-16：只读快照（团队面板数据源；不写回/不执行）
+    // ---------------------------------------------------------------------
+
+    @Test
+    @DisplayName("WB-16：读取父任务 team_plan 快照原文，不触发任何写/执行")
+    void snapshot_returnsLatest() throws Exception {
+        stubParent(parent(70L, null, null, "/tmp/ws"));
+        TeamPlanSnapshot snapshot = new TeamPlanSnapshot();
+        snapshot.setKind("team_plan_v1");
+        snapshot.setFingerprint("fp");
+        snapshot.setParentTaskId(70L);
+        snapshot.setTeamPlan(threeMemberPlan());
+        snapshot.setMembers(List.of(new TeamPlanConfirmData.MemberResult(
+                "m1", "角色-m1", 1L, 101L, "run-1", List.of(), 8000, true)));
+        when(jdbcTemplate.queryForList(contains("work_reports"), eq(String.class),
+                any(Object[].class)))
+                .thenReturn(List.of(objectMapper.writeValueAsString(snapshot)));
+
+        TeamPlanSnapshot data = service.getSnapshot(1L, 70L);
+
+        assertEquals("team_plan_v1", data.getKind());
+        assertEquals(3, data.getTeamPlan().getMembers().size());
+        assertEquals("run-1", data.getMembers().get(0).getAgentRunId());
+        assertEquals(101L, data.getMembers().get(0).getTaskId());
+        verify(taskMapper, never()).insert(any(Task.class));
+        verify(taskMapper, never()).update(any(), any());
+        verifyNoInteractions(teamPlanTxService, teamPlanPythonClient);
+    }
+
+    @Test
+    @DisplayName("WB-16：无快照（非团队任务）→ 40401，不伪造")
+    void snapshot_missing404() {
+        stubParent(parent(70L, null, null, "/tmp/ws"));
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), any(Object[].class)))
+                .thenReturn(List.of());
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getSnapshot(1L, 70L));
+        assertEquals(ResultCode.NOT_FOUND.getCode(), ex.getCode());
+        assertEquals("团队方案快照不存在", ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("WB-16：越权/不存在 → 40401（不枚举）")
+    void snapshot_notOwner404() {
+        when(taskMapper.selectOne(any())).thenReturn(null);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getSnapshot(1L, 70L));
+        assertEquals(ResultCode.NOT_FOUND.getCode(), ex.getCode());
+    }
 }
