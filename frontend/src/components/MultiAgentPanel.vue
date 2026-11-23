@@ -7,11 +7,14 @@
  *   - contracts/ws/events.md 5.2 `task_progress`（task_id/agent_id/progress/step_description）
  *   - contracts/openapi/java-api.yaml `GET /api/v1/agents/status`（Java 直连 Redis 的全量快照）
  *   - contracts/openapi/java-api.yaml 第七节 task（`GET /api/v1/tasks`、`GET /api/v1/tasks/{id}`）
+ *   - contracts/openapi/java-api.yaml#taskAgentRuns（WB-7 AgentRun 读模型，WB-12 接入）
  *
- * 主要责任（对应 T27【动作】）：
+ * 主要责任（对应 T27【动作】 + WB-12）：
  *   ① 按 `parent_task_id` 分组展示子任务并发进度；
  *   ② 每个 worker 一行状态（idle/running/waiting_input/error/done）；
- *   ③ 父任务显示汇总进度。
+ *   ③ 父任务显示汇总进度；
+ *   ④ 每行补 AgentRun 读模型身份（agent_run_id 短码 / run_state / attempt / agent_name），
+ *     读模型失败/404 时回退任务轮询与实时状态，Run 列显示「—」，不阻塞聊天。
  *
  * 数据来源与刷新策略
  * ------------------
@@ -20,18 +23,32 @@
  *   故本组件**不需要**自己订阅 WebSocket —— 只把它作为 computed 依赖，即可随事件**自动重渲染**。
  * - **父子结构**（`parent_task_id`）只能从任务详情取得（列表项不含该字段），
  *   故结构按 `refresh_ms` 周期刷新，并支持手动刷新。
+ * - **AgentRun 身份**（agent_run_id / run_state / attempt / agent_name）来自 WB-7 只读读模型
+ *   `GET /tasks/{id}/agent-runs`，与结构刷新同一节奏；读模型失败/404 只降级（Run 列显示「—」），
+ *   不改变任务轮询、实时状态与聊天。
  * - **数据窗口**：优先取「运行中」任务；再补取最近任务，使**刚结束**的多 Agent 任务
  *   仍能在面板停留（否则子任务秒级完成时，面板会瞬间回到空态，用户看不到结果）。
  *   最终只展示最近 {@link MAX_GROUPS} 组父任务，避免历史堆积。
  *
  * 边界
  * ----
- * - 不新增后端接口（T27 约束）：仅使用已冻结的 `GET /api/v1/tasks` 与 `GET /api/v1/tasks/{id}`。
+ * - 不新增 WS（T27 约束）：仅使用已冻结的 `GET /api/v1/tasks`、`GET /api/v1/tasks/{id}`
+ *   与 WB-7 `GET /api/v1/tasks/{id}/agent-runs`（只读）；任务状态/WS 重连只触发 refresh。
+ * - 不做发消息/停止/Worktree/raw CoT；点击「查看 Trace」仍走 WB-5 canonical 事件投影。
  * - 不修改 `ws/client.ts` / `api/request.ts` / `stores/**`。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as taskApi from '@/api/task'
 import type { TaskDetail } from '@/api/task'
+import {
+  attempt_label,
+  describe_agent_run_error,
+  latest_run_by_task,
+  listTaskAgentRuns,
+  run_state_label,
+  short_agent_run_id,
+  type AgentRunItem
+} from '@/api/agentRun'
 import { useAgentStore } from '@/stores/agent'
 import {
   filter_events_by_agent,
@@ -67,6 +84,9 @@ const agent_store = useAgentStore()
 /** 面板最多展示的父任务组数（只保留最近的几组，避免历史堆积） */
 const MAX_GROUPS = 3
 
+/** 任务状态变化的合并刷新间隔（毫秒）：拆解瞬间多个 worker 同时切换只刷新一次 */
+const STATUS_REFRESH_DEBOUNCE_MS = 600
+
 /** 一个 worker 的展示行 */
 interface WorkerRow {
   task_id: number
@@ -81,6 +101,12 @@ interface WorkerRow {
   step_text: string
   steps_done: number
   steps_total: number
+  /** AgentRun 读模型：agent_run_id（缺失为 ''，展示「—」） */
+  agent_run_id: string
+  /** AgentRun 读模型：run_state（缺失为 ''，展示「—」） */
+  run_state: string
+  /** AgentRun 读模型：attempt_no（缺失为 null，展示「—」） */
+  attempt_no: number | null
 }
 
 /** 一个父任务分组 */
@@ -93,15 +119,35 @@ interface ParentGroup {
   progress: number
   /** 各状态 worker 计数 */
   status_counts: Record<string, number>
+  /** 父任务自身的 run（WB-7 读模型；缺失 null，展示「—」） */
+  parent_run: AgentRunItem | null
+  /** 读模型是否成功加载过（用于空态提示） */
+  runs_loaded: boolean
+  /** 读模型降级原因（失败/404）；空串=正常 */
+  runs_degraded: string
+  /** 本组是否至少有一行 run 身份（父或 worker；false 时提示 legacy/尚未下发） */
+  has_run: boolean
+}
+
+/** 某父任务组的 AgentRun 读模型 */
+interface GroupAgentRuns {
+  runs: AgentRunItem[]
+  /** 是否成功加载过（失败时 false，避免把降级当空结果） */
+  loaded: boolean
+  /** 失败/404 的降级原因；空串=正常 */
+  degraded: string
 }
 
 /* ---------------------------------- state --------------------------------- */
 /** 运行中任务详情（父子结构的**原始**来源；展示层由 computed 派生以保证响应式） */
 const running_details = ref<TaskDetail[]>([])
+/** 父任务 ID → AgentRun 读模型（自身 + 直接子任务 runs）；读模型只作身份/状态 */
+const agent_runs = ref<Record<number, GroupAgentRuns>>({})
 const loading = ref(false)
 const error_message = ref('')
 const last_refresh_at = ref<Date | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
+let status_refresh_timer: ReturnType<typeof setTimeout> | null = null
 
 /* --------------------------------- helpers -------------------------------- */
 
@@ -120,8 +166,8 @@ function steps_progress(task: TaskDetail): { done: number; total: number } {
   return { done, total: steps.length }
 }
 
-/** 构造一个 worker 行（实时表优先，缺失时按任务态与步骤降级） */
-function to_worker(task: TaskDetail): WorkerRow {
+/** 构造一个 worker 行（实时表优先，缺失时按任务态与步骤降级；AgentRun 只补身份字段） */
+function to_worker(task: TaskDetail, run: AgentRunItem | null = null): WorkerRow {
   const rt = realtime_of(task)
   const { done, total } = steps_progress(task)
 
@@ -138,14 +184,25 @@ function to_worker(task: TaskDetail): WorkerRow {
   return {
     task_id: task.id,
     agent_id: task.agent_id,
-    agent_name: rt?.name || agent_store.agentNameMap[task.agent_id] || `Agent #${task.agent_id}`,
+    // Agent 名称优先用读模型（agent_configs.name 真源），其次实时表/Agent 列表，最后才是 ID 占位
+    agent_name:
+      run?.agent_name || rt?.name || agent_store.agentNameMap[task.agent_id] || `Agent #${task.agent_id}`,
     status: String(status),
     task_status: String(task.status),
     progress,
     step_text: rt?.message || (total > 0 ? `步骤 ${done}/${total}` : ''),
     steps_done: done,
-    steps_total: total
+    steps_total: total,
+    agent_run_id: run?.agent_run_id ?? '',
+    run_state: run?.run_state ?? '',
+    attempt_no: run?.attempt_no ?? null
   }
+}
+
+/** 某父任务组内按 task_id 取最近一次 attempt 的 run（读模型；缺失 null） */
+function run_of(parent_task_id: number, task_id: number): AgentRunItem | null {
+  const runs = agent_runs.value[parent_task_id]?.runs ?? []
+  return latest_run_by_task(runs).get(task_id) ?? null
 }
 
 /* -------------------------------- computed -------------------------------- */
@@ -181,17 +238,22 @@ const groups = computed<ParentGroup[]>(() => {
     let group = bucket.get(pid)
     if (!group) {
       const parent = parents.get(pid)
+      const group_runs = agent_runs.value[pid]
       group = {
         parent_task_id: pid,
         parent_title: parent?.title || `父任务 #${pid}`,
         parent_status: String(parent?.status ?? 'executing'),
         workers: [],
         progress: 0,
-        status_counts: {}
+        status_counts: {},
+        parent_run: run_of(pid, pid),
+        runs_loaded: group_runs?.loaded ?? false,
+        runs_degraded: group_runs?.degraded ?? '',
+        has_run: false
       }
       bucket.set(pid, group)
     }
-    group.workers.push(to_worker(child))
+    group.workers.push(to_worker(child, run_of(pid, child.id)))
   }
 
   const list = [...bucket.values()]
@@ -202,6 +264,7 @@ const groups = computed<ParentGroup[]>(() => {
       group.status_counts[w.status] = (group.status_counts[w.status] ?? 0) + 1
     }
     group.workers.sort((a, b) => a.task_id - b.task_id)
+    group.has_run = group.parent_run != null || group.workers.some((w) => !!w.agent_run_id)
   }
   // 最近的父任务排在前面，只保留 MAX_GROUPS 组
   return list.sort((a, b) => b.parent_task_id - a.parent_task_id).slice(0, MAX_GROUPS)
@@ -308,12 +371,92 @@ watch(
     if (selected_worker_id.value != null) {
       void event_trace.load(selected_worker_id.value, { force: true })
     }
+    // 读模型/结构也按既有 refresh 口径续拉（不新增 WS/订阅）
+    void load_structure()
   }
 )
 
+/**
+ * 任务状态变化（既有 WS `agent_status` / `task_progress` 驱动的五态/任务态切换）只触发 refresh：
+ * 重新拉任务详情 + AgentRun 读模型；短时合并多次变化（拆解瞬间多 worker 同时切换），不新增 WS。
+ */
+const worker_status_signature = computed(() =>
+  groups.value
+    .flatMap((group) =>
+      group.workers.map((worker) => `${worker.task_id}:${worker.task_status}:${worker.status}`)
+    )
+    .join('|')
+)
+
+function schedule_structure_refresh(): void {
+  if (status_refresh_timer !== null) return
+  status_refresh_timer = setTimeout(() => {
+    status_refresh_timer = null
+    void load_structure()
+  }, STATUS_REFRESH_DEBOUNCE_MS)
+}
+
+watch(worker_status_signature, (next, previous) => {
+  // previous 为空串表示结构首次填充（onMounted 已拉取），不重复请求
+  if (!previous || next === previous) return
+  schedule_structure_refresh()
+})
+
 /* --------------------------------- actions -------------------------------- */
 
-/** 拉取运行中任务详情，重建父子结构 */
+/** 已展示父任务组的 ID（最近 MAX_GROUPS 组，与 groups 的窗口口径一致） */
+function displayed_parent_ids(details: TaskDetail[]): number[] {
+  const ids = details
+    .map((task) => parent_id_of(task))
+    .filter((pid): pid is number => pid !== null)
+  return [...new Set(ids)]
+    .sort((a, b) => b - a)
+    .slice(0, MAX_GROUPS)
+}
+
+/**
+ * 拉取已展示父任务组的 AgentRun 读模型（WB-7，只读）。
+ *
+ * 单组失败/404 只记录降级原因（Run 列显示「—」），不抛给 load_structure：
+ * 任务轮询、WS 实时状态与聊天均不受影响。
+ */
+async function load_agent_runs(parent_ids: number[]): Promise<void> {
+  if (parent_ids.length === 0) {
+    agent_runs.value = {}
+    return
+  }
+  const results = await Promise.all(
+    parent_ids.map(async (parent_task_id) => {
+      try {
+        const data = await listTaskAgentRuns(parent_task_id)
+        return {
+          parent_task_id,
+          runs: data.runs,
+          loaded: true,
+          degraded: ''
+        } satisfies { parent_task_id: number } & GroupAgentRuns
+      } catch (error) {
+        return {
+          parent_task_id,
+          runs: [],
+          loaded: false,
+          degraded: describe_agent_run_error(error)
+        } satisfies { parent_task_id: number } & GroupAgentRuns
+      }
+    })
+  )
+  const next: Record<number, GroupAgentRuns> = {}
+  for (const result of results) {
+    next[result.parent_task_id] = {
+      runs: result.runs,
+      loaded: result.loaded,
+      degraded: result.degraded
+    }
+  }
+  agent_runs.value = next
+}
+
+/** 拉取运行中任务详情，重建父子结构，并续拉 AgentRun 读模型 */
 async function load_structure(): Promise<void> {
   loading.value = true
   error_message.value = ''
@@ -337,11 +480,14 @@ async function load_structure(): Promise<void> {
 
     if (ids.length === 0) {
       running_details.value = []
+      agent_runs.value = {}
       return
     }
 
     const details = await Promise.all(ids.map((id) => taskApi.getTask(id).catch(() => null)))
     running_details.value = details.filter((d): d is TaskDetail => d !== null)
+    // ③ AgentRun 读模型只补身份/状态；失败只降级，不影响上面的任务轮询结果
+    await load_agent_runs(displayed_parent_ids(running_details.value))
     last_refresh_at.value = new Date()
   } catch (error) {
     error_message.value = error instanceof Error ? error.message : '加载多 Agent 状态失败'
@@ -376,6 +522,10 @@ onUnmounted(() => {
     clearInterval(timer)
     timer = null
   }
+  if (status_refresh_timer !== null) {
+    clearTimeout(status_refresh_timer)
+    status_refresh_timer = null
+  }
 })
 
 /** 供父组件在「刚发起拆解」后立即刷新，无需等下一个 refresh_ms 周期 */
@@ -383,7 +533,7 @@ defineExpose({ refresh: load_structure })
 </script>
 
 <template>
-  <section class="verbot-card multi-agent">
+  <section class="verbot-card multi-agent" data-wb12-agentrun-panel>
     <div class="multi-agent__head">
       <div>
         <h3 class="multi-agent__title">{{ title }}</h3>
@@ -427,6 +577,19 @@ defineExpose({ refresh: load_structure })
           <div class="multi-agent__parent-line">
             <span class="multi-agent__parent-title">{{ group.parent_title }}</span>
             <StatusDot :status="group.parent_status" show_text />
+            <span class="multi-agent__parent-run" data-wb12-parent-run>
+              <span class="multi-agent__parent-run-label">Run</span>
+              <span
+                class="multi-agent__run-id"
+                :title="group.parent_run?.agent_run_id || 'AgentRun 读模型不可用或无 run'"
+              >{{ short_agent_run_id(group.parent_run?.agent_run_id) || '—' }}</span>
+              <span class="multi-agent__run-state" data-wb12-parent-run-state>
+                {{ run_state_label(group.parent_run?.run_state) }}
+              </span>
+              <span class="multi-agent__run-attempt" data-wb12-parent-attempt>
+                {{ attempt_label(group.parent_run?.attempt_no) }}
+              </span>
+            </span>
             <span class="multi-agent__counts">
               <span v-for="(count, st) in group.status_counts" :key="st" class="multi-agent__count">
                 {{ st }} × {{ count }}
@@ -436,12 +599,46 @@ defineExpose({ refresh: load_structure })
           <ProgressBar :progress="group.progress" :status="group.parent_status" />
         </div>
 
+        <!-- AgentRun 读模型降级：只影响 Run 身份列，任务轮询/实时状态/聊天不受影响 -->
+        <p
+          v-if="group.runs_degraded"
+          class="multi-agent__run-degraded"
+          data-wb12-agentrun-degraded
+        >
+          AgentRun 读模型不可用，已回退到任务轮询与实时状态：{{ group.runs_degraded }}。
+          Run 身份列显示「—」，聊天与执行不受影响。
+        </p>
+        <p
+          v-else-if="group.runs_loaded && !group.has_run"
+          class="multi-agent__run-empty"
+          data-wb12-agentrun-empty
+        >该父任务暂无 AgentRun 记录（legacy 数据或尚未下发），Run 身份列显示「—」。</p>
+
         <!-- ② 每个 worker 一行 -->
         <el-table :data="group.workers" size="small" class="multi-agent__workers">
           <el-table-column label="Worker" min-width="150">
             <template #default="{ row }">
-              <span class="multi-agent__worker-name">{{ row.agent_name }}</span>
+              <span class="multi-agent__worker-name" data-wb12-worker-agent-name>{{ row.agent_name }}</span>
               <span class="multi-agent__worker-id">#{{ row.task_id }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="Run" min-width="140">
+            <template #default="{ row }">
+              <span
+                class="multi-agent__run-id"
+                data-wb12-worker-run-id
+                :title="row.agent_run_id || 'AgentRun 读模型不可用或无 run'"
+              >{{ short_agent_run_id(row.agent_run_id) || '—' }}</span>
+              <span class="multi-agent__run-attempt" data-wb12-worker-attempt>
+                {{ attempt_label(row.attempt_no) }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="Run 状态" width="96">
+            <template #default="{ row }">
+              <span class="multi-agent__run-state" data-wb12-worker-run-state>
+                {{ run_state_label(row.run_state) }}
+              </span>
             </template>
           </el-table-column>
           <el-table-column label="状态" width="120">
@@ -481,6 +678,12 @@ defineExpose({ refresh: load_structure })
           <header class="worker-trace__head">
             <span class="worker-trace__title">Worker #{{ selected_worker_id }} · 事件 Trace</span>
             <span v-if="selected_worker" class="worker-trace__agent">{{ selected_worker.agent_name }}</span>
+            <span
+              v-if="selected_worker?.agent_run_id"
+              class="worker-trace__run"
+              data-wb12-worker-trace-run
+              :title="selected_worker.agent_run_id"
+            >Run {{ short_agent_run_id(selected_worker.agent_run_id) }} · {{ run_state_label(selected_worker.run_state) }}</span>
             <span v-if="selected_state.loaded_once" class="worker-trace__count">
               {{ selected_trace.length }} 条
               <template v-if="selected_attention > 0"> · {{ selected_attention }} 需注意</template>
@@ -548,7 +751,8 @@ defineExpose({ refresh: load_structure })
     </div>
 
     <p v-if="last_refresh_at" class="multi-agent__foot">
-      结构刷新于 {{ last_refresh_at.toLocaleTimeString() }}；状态与进度由 WebSocket 实时更新
+      结构刷新于 {{ last_refresh_at.toLocaleTimeString() }}；状态与进度由 WebSocket 实时更新；
+      Run 身份来自 AgentRun 读模型（缺失显示「—」）
     </p>
   </section>
 </template>
@@ -639,6 +843,56 @@ defineExpose({ refresh: load_structure })
   color: var(--text-2);
 }
 
+/* ---- WB-12 AgentRun 读模型身份（短码 / run_state / attempt） ---- */
+.multi-agent__parent-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.multi-agent__parent-run-label {
+  color: var(--text-3);
+}
+
+.multi-agent__run-id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.multi-agent__run-attempt {
+  margin-left: var(--sp-1);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.multi-agent__run-state {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.multi-agent__run-degraded,
+.multi-agent__run-empty {
+  margin: 0 0 var(--sp-2);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.12));
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.multi-agent__run-empty {
+  background: var(--surface);
+  color: var(--text-3);
+}
+
 .multi-agent__worker-name {
   font-size: var(--fs-base);
   color: var(--text);
@@ -679,9 +933,15 @@ defineExpose({ refresh: load_structure })
 }
 
 .worker-trace__agent,
-.worker-trace__count {
+.worker-trace__count,
+.worker-trace__run {
   font-size: var(--fs-sm);
   color: var(--text-2);
+}
+
+.worker-trace__run {
+  font-family: var(--font-mono);
+  color: var(--text-3);
 }
 
 .worker-trace__btn {
