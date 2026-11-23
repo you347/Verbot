@@ -743,40 +743,57 @@ async def generate_team_plan(
     system_prompt = _build_system_prompt(budget)
     user_prompt = _build_user_prompt(text, catalog, budget, instr)
 
-    try:
-        response = await asyncio.wait_for(
-            _invoke_llm(system_prompt, user_prompt), timeout=timeout_seconds
-        )
-    except TimeoutError as exc:
-        logger.warning(
-            "团队方案 LLM 超时：timeout=%.1fs catalog=%d", timeout_seconds, len(catalog)
-        )
-        raise _upstream("团队方案生成超时，请重试或手工调整") from exc
-    except ApiError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - 上游失败必须显式上报，不伪造方案
-        logger.warning(
-            "团队方案 LLM 调用失败：type=%s catalog=%d", type(exc).__name__, len(catalog)
-        )
-        raise _upstream("团队方案生成失败：模型调用失败，请重试或手工调整") from exc
+    # 真 LLM 偶发返回非 JSON 说明文本（WB-14 E2E 复现）。非法输出重试一次，
+    # 第二次仍非法才 422；超时/上游失败不重试（避免把 25s 超时放大成 50s）。
+    last_error: ApiError | None = None
+    prompt_for_attempt = user_prompt
+    for attempt in (1, 2):
+        try:
+            response = await asyncio.wait_for(
+                _invoke_llm(system_prompt, prompt_for_attempt), timeout=timeout_seconds
+            )
+        except TimeoutError as exc:
+            logger.warning(
+                "团队方案 LLM 超时：timeout=%.1fs catalog=%d", timeout_seconds, len(catalog)
+            )
+            raise _upstream("团队方案生成超时，请重试或手工调整") from exc
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 上游失败必须显式上报，不伪造方案
+            logger.warning(
+                "团队方案 LLM 调用失败：type=%s catalog=%d", type(exc).__name__, len(catalog)
+            )
+            raise _upstream("团队方案生成失败：模型调用失败，请重试或手工调整") from exc
 
-    try:
-        plan = parse_team_plan(
-            _content_to_text(getattr(response, "content", "")),
-            catalog=catalog,
-            remaining_budget=budget,
+        try:
+            plan = parse_team_plan(
+                _content_to_text(getattr(response, "content", "")),
+                catalog=catalog,
+                remaining_budget=budget,
+            )
+        except ApiError as exc:
+            # 只记录安全校验原因，不记录模型原文/prompt/密钥。
+            last_error = exc
+            logger.warning("团队方案输出校验失败（attempt=%d）：%s", attempt, exc.message)
+            if attempt == 1 and exc.message.startswith("模型输出不合法"):
+                prompt_for_attempt = (
+                    user_prompt
+                    + "\n\n上一次输出未通过校验（"
+                    + exc.message
+                    + "）。请重新只输出一个严格合法的 JSON 对象，"
+                    "不要 Markdown、解释或其它文本。"
+                )
+                continue
+            raise
+        logger.info(
+            "团队方案生成完成：members=%d catalog=%d remaining_budget=%s attempt=%d",
+            len(plan.members),
+            len(catalog),
+            budget,
+            attempt,
         )
-    except ApiError as exc:
-        # 只记录安全校验原因，不记录模型原文/prompt/密钥。
-        logger.warning("团队方案输出校验失败：%s", exc.message)
-        raise
-    logger.info(
-        "团队方案生成完成：members=%d catalog=%d remaining_budget=%s",
-        len(plan.members),
-        len(catalog),
-        budget,
-    )
-    return plan
+        return plan
+    raise last_error or _invalid("模型输出不合法")
 
 
 __all__ = [
