@@ -205,7 +205,7 @@
 
 ## 8. 签字
 
-- [ ] C-D1..C-D11 逐项确认（可改推荐，但需写明替代口径与回滚）。
-- [ ] AG-ARCH 确认 additive 端点/可选字段清单；确认不改既有 delegate/supervise/callback/events/WS 形状。
-- [ ] 主控确认 C1 真 E2E 环境与任务样例。
+- [x] C-D1..C-D11 **按推荐全签**（2026-11-23，用户）。
+- [x] AG-ARCH：同意 additive 端点/可选字段原则；具体形状在 WB-14 卡内冻结并复审，不改既有 delegate/supervise/callback/events/WS 形状。
+- [x] 主控确认 C1 真 E2E 环境与 3 成员样例（Java/Python/DB 可用，重启由主控执行）。
 - [ ] 以上完成前：**不建 worktree、不写代码、不派卡**。
