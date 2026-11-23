@@ -16,6 +16,7 @@ import {
   getTask,
   proposeTeamPlan,
   retryTask,
+  startTeamRun,
   submitTaskInput,
   superviseTask,
   stageGroup,
@@ -433,6 +434,8 @@ const team_brief = ref('')
 const team_remaining_budget = ref<number | null>(null)
 const team_rows = ref<TeamPlanRow[]>([])
 const team_confirmed = ref<TeamPlanConfirmMember[] | null>(null)
+const team_running = ref(false)
+const team_run_state = ref('')
 
 function open_team_plan(): void {
   if (!detail.value) return
@@ -441,6 +444,7 @@ function open_team_plan(): void {
   }
   team_visible.value = true
   team_confirmed.value = null
+  team_run_state.value = ''
   team_error.value = ''
   void handle_team_propose()
 }
@@ -458,6 +462,8 @@ async function handle_team_propose(): Promise<void> {
     // 抽屉已切换到其它任务时丢弃结果，避免把方案填到错误任务上
     if (props.task_id !== task.id || detail.value?.id !== task.id) return
     team_remaining_budget.value = data.remaining_budget ?? null
+    team_confirmed.value = null
+    team_run_state.value = ''
     team_brief.value = String(data.team_plan.brief ?? '')
     const rows: TeamPlanRow[] = (data.team_plan.members ?? []).map((member) => ({
       key: String(member.key ?? ''),
@@ -557,6 +563,32 @@ async function handle_team_confirm(): Promise<void> {
     team_error.value = error_text(err)
   } finally {
     team_submitting.value = false
+  }
+}
+
+/** 确认后启动团队执行（WB-15）：只调度已建成员 run，不新建实体；幂等 */
+async function handle_team_start(): Promise<void> {
+  const task = detail.value
+  if (!task || team_running.value) return
+  if (!team_confirmed.value || team_confirmed.value.length === 0) {
+    ElMessage.warning('请先确认组建团队')
+    return
+  }
+  team_running.value = true
+  team_error.value = ''
+  try {
+    const result = await startTeamRun(task.id)
+    if (props.task_id !== task.id) return
+    team_run_state.value = String(result.team_run_state || '')
+    ElMessage.success(
+      result.idempotent ? '团队已在执行中' : '团队执行已启动，进度见「多 Agent 并发状态」'
+    )
+    await refresh_detail()
+  } catch (err) {
+    if (props.task_id !== task.id) return
+    team_error.value = error_text(err)
+  } finally {
+    team_running.value = false
   }
 }
 
@@ -922,9 +954,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
         <p v-for="member in team_confirmed" :key="member.key">
           #{{ member.key }} → task #{{ member.task_id }} / run {{ member.agent_run_id }}
         </p>
+        <p v-if="team_run_state" class="supervise__meta" data-wb15-team-run-state>
+          团队执行：{{ team_run_state }}
+        </p>
       </div>
       <template #footer>
         <el-button @click="team_visible = false">关闭</el-button>
+        <el-button
+          v-if="team_confirmed && team_confirmed.length"
+          type="success"
+          :loading="team_running"
+          :disabled="team_running || team_submitting"
+          data-wb15-team-start
+          @click="handle_team_start"
+        >开始团队执行</el-button>
         <el-button
           type="primary"
           :loading="team_submitting"

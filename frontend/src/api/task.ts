@@ -698,6 +698,44 @@ export function confirmTeamPlan(
   )
 }
 
+/** 团队成员执行投影（WB-15 team-run 响应） */
+export interface TeamRunMemberData {
+  key: string
+  role?: string | null
+  agent_id: number
+  task_id: number
+  agent_run_id: string
+  depends_on?: string[] | null
+  budget?: number | null
+  critical?: boolean | null
+}
+
+/** `POST /api/v1/tasks/{task_id}/team-run` 响应 data */
+export interface TeamRunData {
+  parent_task_id: number
+  team_run_state: string
+  idempotent?: boolean
+  members: TeamRunMemberData[]
+}
+
+/**
+ * 启动团队执行（WB-15）：只调度确认时已创建的成员 run，不新建实体。
+ * 幂等：running 返回当前状态（`idempotent=true`）；终态返回 ended。
+ */
+export function startTeamRun(
+  task_id: number,
+  options: RequestOptions = { silent: true }
+): Promise<TeamRunData> {
+  return request<TeamRunData>(
+    {
+      url: `/api/v1/tasks/${task_id}/team-run`,
+      method: 'POST',
+      timeout: TEAM_PLAN_TIMEOUT_MS
+    },
+    options
+  )
+}
+
 /* -------------------------------------------------------------------------- */
 /* 对话接口                                                                   */
 /* -------------------------------------------------------------------------- */
