@@ -1977,6 +1977,148 @@ paths:
           description: 任务不存在、不属于当前用户或已软删（业务码 40401，不枚举）
 
   # ===========================================================================
+  # 七·补充、AgentRun 只读投影（WB-7 / D1 已签口径，tag: task）
+  #   派生读模型：agent_run_id = task_runs.run_id；不建表、不加列、不写回、不新增 WS。
+  #   返回该任务自身 run + 直接子任务 runs；只返回有 run_id 的行（legacy 无 run 不伪造）。
+  # ===========================================================================
+  /api/v1/tasks/{task_id}/agent-runs:
+    get:
+      operationId: taskAgentRuns
+      tags:
+        - task
+      summary: 读取任务 AgentRun 读模型（只读投影：自身 run + 直接子任务 runs）
+      description: |
+        WB-7 已签口径（D1：读模型优先）：
+
+        - agent_run_id = task_runs.run_id；不新建 agent_runs 表、不加列；
+        - 返回该任务自身 run + 直接子任务（tasks.parent_task_id = task_id）的 runs；
+        - 只返回有 run_id 的行；自身与子任务都无 run 时 runs=[]（不伪造占位）；
+        - parent_task_id 取 tasks.parent_task_id；parent_agent_id 取父任务行 tasks.agent_id
+          （读侧 join 派生，不改写事件 payload）；顶层任务两者为 null；
+        - agent_name 来自 agent_configs.name；不返回 system_prompt/api_key 等敏感字段；
+        - 排序：自身在前，子任务按 task_id 升序；同任务按 attempt_no、id 升序（稳定）；
+        - 空子任务只返回自身 run；任务不存在/越权/已软删统一 404（40401，不枚举）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（正整数；非数字/非正数 400）
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功（data.runs 可能只含自身 run，或为空数组）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AgentRunListData'
+        '400':
+          description: task_id 非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 任务不存在、不属于当前用户或已软删（业务码 40401，不枚举）
+
+  # ===========================================================================
+  # 七·补充、AgentRun 控制面（WB-9，tag: task）
+  #   read/stop only：send 复用既有 /tasks/{task_id}/input 或 /steer；
+  #   wait 为客户端轮询本 GET / 任务状态，不新增服务端阻塞、状态、WS 或异步队列。
+  # ===========================================================================
+  /api/v1/agent-runs/{agent_run_id}:
+    get:
+      operationId: agentRunDetail
+      tags:
+        - task
+      summary: 按 agent_run_id 读取单个 AgentRun 详情（owner-only，只读）
+      description: |
+        WB-9 已签口径（复用 WB-7 读模型，additive）：
+
+        - run_id 反查 task_runs → tasks，返回与 /tasks/{task_id}/agent-runs 同形状的
+          AgentRunItem（agent_run_id = task_runs.run_id，不建表/不加列/不写回）；
+        - owner-only：tasks.user_id = 当前登录用户且未软删；不存在/越权/已软删统一
+          404（40401，不枚举）；
+        - agent_run_id 必须为 UUID（36 位），否则 400（40001），不查库；
+        - 只读，不新增 WS。wait 由客户端轮询本端点（或任务详情）实现；
+        - send 不新增端点：waiting_input 续写复用 POST /api/v1/tasks/{task_id}/input，
+          运行中插话复用 POST /api/v1/tasks/{task_id}/steer。
+      parameters:
+        - name: agent_run_id
+          in: path
+          required: true
+          description: 运行 ID（task_runs.run_id，UUID；非 UUID 返回 400）
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AgentRunItem'
+        '400':
+          description: agent_run_id 非 UUID（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: run 不存在、不属于当前用户或任务已软删（业务码 40401，不枚举）
+
+  /api/v1/agent-runs/{agent_run_id}/stop:
+    post:
+      operationId: agentRunStop
+      tags:
+        - task
+      summary: 停止 AgentRun 所属任务（owner-only，复用既有 task stop 语义）
+      description: |
+        WB-9 已签口径（additive）：
+
+        - run_id 反查 task 后调用既有 TaskService.stop(task_id)，等价于
+          POST /api/v1/tasks/{task_id}/stop：Python 停止 best-effort、active run 收口
+          （cancelled）、并发槽归还、条件更新防竞态全部沿用现有实现；
+        - 不新增任务状态、不新增 WS、不新增异步队列；
+        - 任务已终态（done/cancelled/error）→ 400（40001，「任务已结束，无需停止」），
+          与既有 stop 完全一致；不存在/越权/已软删 → 404（40401）；
+        - agent_run_id 非 UUID → 400（40001）；
+        - 响应仅回显 {agent_run_id, task_id, status}，status 为既有 stop 结果（cancelled）。
+      parameters:
+        - name: agent_run_id
+          in: path
+          required: true
+          description: 运行 ID（task_runs.run_id，UUID；非 UUID 返回 400）
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 已下发停止（或按既有 stop 语义收口）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AgentRunStopData'
+        '400':
+          description: agent_run_id 非 UUID，或任务已终态（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: run 不存在、不属于当前用户或任务已软删（业务码 40401，不枚举）
+
+  # ===========================================================================
   # 七·补充、会话实体（P4.5，tag: session）
   #   sessions 是一等实体；tasks.session_id 仍是关联列。列表/重命名/删除/历史均走本组接口。
   # ===========================================================================
@@ -4663,6 +4805,61 @@ paths:
                 $ref: '#/components/schemas/WakeExecuteResponse'
         '400':
           description: 参数缺失 / user_id 不存在 / agent 不存在或不属于该 user_id（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+
+  # ---------------------------------------------------------------------------
+  # WB-8 / L1-C3：父 Agent 派发一个子 run（manager-as-tools）
+  # ---------------------------------------------------------------------------
+  /api/v1/internal/tasks/{task_id}/delegate:
+    post:
+      operationId: internalTaskDelegate
+      tags:
+        - internal
+      summary: 父 Agent 派发一个子 run（delegate，WB-8）
+      description: |
+        Python 父 Agent 的 `delegate` 工具经内部通道调用（`X-Internal-Key`）。
+
+        - Java 复用 TaskWriteTxService/TaskMandateService 在**同一事务**内创建
+          child task + `task_runs` + 收窄 Mandate；`agent_run_id = task_runs.run_id`；
+        - 父任务归属只由内部信任链 + `tasks.user_id` 保证，请求**不携带** `user_id`；
+        - 有效工具 = 父 mandate.allowed_tools ∩ 子 agent 技能 ∩ `tool_allowlist`，只收紧；
+        - 拒绝返回 HTTP 200 + `accepted=false` + `reason_code`
+          （`parent_not_found`/`parent_not_authorized`/`depth_limit`/`children_limit`/
+          `agent_not_allowed`/`agent_busy`/`permission_widening`/`budget_exhausted`/
+          `timeout_exhausted`/`context_policy_unsupported`/`plan_not_allowed`/`invalid_request`），
+          且不落任何半套数据；
+        - 本端点**不执行**子任务：执行由 Python 用现有单子任务 worker 完成。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（归属取 tasks.user_id，不采信外部 user_id）
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalDelegateRequest'
+      responses:
+        '200':
+          description: 已受理（accepted=true）或已拒绝（accepted=false + reason_code）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalDelegateData'
+        '400':
+          description: 请求体参数缺失/非法（业务码 40001）
         '401':
           description: 内部密钥缺失或不匹配
 
@@ -7947,11 +8144,31 @@ components:
           type: string
           nullable: true
           description: 运行 ID（可空）
+        agent_run_id:
+          type: string
+          nullable: true
+          description: |
+            AgentRun 读模型标识（WB-7 D1，additive）：读侧派生 = run_id；
+            legacy/无 run 事件为 null（不伪造）。
         agent_id:
           type: integer
           format: int64
           nullable: true
           description: 执行 Agent（Java 反查写入，可空）
+        parent_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            父任务 ID（WB-7 D5 读侧派生，additive）：所属任务的 tasks.parent_task_id；
+            顶层/legacy 无父为 null（不伪造，不改事件 payload）。
+        parent_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            父任务执行 Agent（WB-7 D5 读侧派生，additive）：父任务行 tasks.agent_id；
+            无父或父任务行缺失为 null（不伪造）。
         correlation_id:
           type: string
           nullable: true
@@ -7965,6 +8182,118 @@ components:
           type: object
           nullable: true
           description: 事件类型专属字段（JSON 原样嵌套；解析失败时降级为原文字符串，不丢事件）
+
+    # ---------------------------------------------------------------------
+    # AgentRun 只读投影（WB-7 · D1/D5；派生自 tasks + task_runs + agent_configs，
+    # 不建表、不加列；GET /api/v1/tasks/{task_id}/agent-runs）
+    # ---------------------------------------------------------------------
+    AgentRunListData:
+      type: object
+      description: |
+        AgentRun 读模型集合：该任务自身 run 在前，直接子任务 runs 按 task_id 升序；
+        同任务按 attempt_no/id 升序。只含有 run_id 的行；全部无 run 时为空数组。
+      required:
+        - runs
+      properties:
+        runs:
+          type: array
+          description: AgentRun 行（可能为空数组；legacy 无 run 不伪造占位）
+          items:
+            $ref: '#/components/schemas/AgentRunItem'
+
+    AgentRunItem:
+      type: object
+      description: |
+        AgentRun 只读投影行（WB-7 D1：agent_run_id = task_runs.run_id，不新建表）。
+        父子归属与 agent_name 全部由读侧 join 派生；不返回 system_prompt/api_key。
+      required:
+        - agent_run_id
+        - task_id
+        - agent_id
+        - status
+        - run_state
+        - attempt_no
+      properties:
+        agent_run_id:
+          type: string
+          description: 运行 ID（= task_runs.run_id，D1）
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID（tasks.id）
+        parent_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父任务 ID（tasks.parent_task_id）；顶层任务为 null
+        parent_agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 父任务执行 Agent（父任务行 tasks.agent_id 读侧派生）；无父为 null
+        agent_id:
+          type: integer
+          format: int64
+          description: 执行 Agent ID（tasks.agent_id）
+        agent_name:
+          type: string
+          nullable: true
+          description: Agent 名称（agent_configs.name 只读；行缺失/回收站时为 null）
+        status:
+          type: string
+          description: 任务状态（tasks.status：created/planning/executing/waiting_input/done/error/retrying/cancelled）
+        run_state:
+          type: string
+          enum:
+            - pending
+            - running
+            - ended
+          description: 运行态（task_runs.state）
+        attempt_no:
+          type: integer
+          description: 第几次执行（task_runs.attempt_no，从 1 开始）
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: run 开始时间（task_runs.started_at）
+        ended_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: run 结束时间（task_runs.ended_at）
+        ended_reason:
+          type: string
+          nullable: true
+          description: 结束原因（completed/error/cancelled/restarted/revoked/superseded）
+        workspace_path:
+          type: string
+          description: 任务工作区（tasks.workspace_path）
+        summary:
+          type: string
+          nullable: true
+          description: 任务结果摘要（tasks.result_summary）
+
+    AgentRunStopData:
+      type: object
+      description: |
+        AgentRun stop 响应（WB-9 additive）。只回显被停止的 run、反查到的 task 与
+        既有 TaskService.stop 返回的状态；不新增任务状态/WS。
+      required:
+        - agent_run_id
+        - task_id
+        - status
+      properties:
+        agent_run_id:
+          type: string
+          description: 运行 ID（= task_runs.run_id）
+        task_id:
+          type: integer
+          format: int64
+          description: run 反查到的任务 ID（tasks.id）
+        status:
+          type: string
+          description: 停止后的任务状态（既有 stop 语义：cancelled）
 
     # ---------------------------------------------------------------------
     # clarify 卡/答案落库（WB-3b D7；写 POST /api/v1/callback/clarify/messages）
@@ -8645,3 +8974,223 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/WakeExecuteData'
+
+    # ---------------------------------------------------------------------
+    # WB-8 / L1-C3：内部 delegate（POST /api/v1/internal/tasks/{task_id}/delegate）
+    # ---------------------------------------------------------------------
+    DelegateWriteScope:
+      type: object
+      description: |
+        delegate 写作用域引用（WB-11 / D6 additive）。Java 只校验形态并回显，
+        不执行 git、不落库；实际 unique-writer 冲突拒绝在 Python 进程内 registry。
+      properties:
+        mode:
+          type: string
+          enum:
+            - files
+            - workspace
+          default: files
+          description: files=声明具体路径/glob；workspace=整个工作区（不允许 paths）
+        paths:
+          type: array
+          maxItems: 64
+          description: 相对父工作区的目录/文件/glob；mode=workspace 时必须为空
+          items:
+            type: string
+            maxLength: 300
+
+    InternalDelegateRequest:
+      type: object
+      description: |
+        Python 父 Agent 的 delegate 工具提交的子 run 请求。
+        不含 user_id：父任务归属只由内部信任链 + tasks.user_id 决定。
+      required:
+        - agent_id
+        - description
+      properties:
+        agent_id:
+          type: integer
+          format: int64
+          description: 子任务执行 Agent ID（必须存在、属于父任务用户、未软删）
+        description:
+          type: string
+          maxLength: 4000
+          description: 子任务说明（唯一任务入口；不传父历史/CoT）
+        role:
+          type: string
+          maxLength: 64
+          description: 角色标签（advisory，仅回显/D4 使用）
+        depends_on:
+          type: array
+          description: 同父任务下既有子任务 id（WB-8 同步执行，仅校验/回显）
+          items:
+            type: integer
+            format: int64
+        command_mode:
+          type: string
+          enum:
+            - goal
+          default: goal
+          description: 首版只接受 goal（子 run 不允许 plan，避免等待用户确认）
+        tool_allowlist:
+          type: array
+          description: 只能是「父 mandate ∩ 子 agent 技能」的子集；超出即 permission_widening
+          items:
+            type: string
+        budget:
+          type: integer
+          description: 子任务 token 预算（null = 不限制；不得超过父任务剩余预算）
+        context_policy:
+          type: string
+          enum:
+            - isolated
+          default: isolated
+          description: 首版仅 isolated（prompt+constraints+references，隔离父历史）
+        permission_mode:
+          type: string
+          enum:
+            - read_only
+            - workspace_write
+            - auto
+            - danger_full_access
+          description: |
+            请求权限模式（可选，WB-10 / D7）。只收紧：auto 对子 run 视为 workspace_write；
+            最终模式 = min(父全局模式, 请求)，由执行侧再取 min。非法枚举 40001。
+        isolation:
+          type: string
+          enum:
+            - shared
+            - worktree
+          default: shared
+          description: |
+            工作区隔离（可选，WB-11 / D6 additive）。shared=共享父工作区（默认）；
+            worktree=独立 git worktree+branch（由 Python 创建，需 ag_subagent_worktree_enabled）；
+            worktree 创建失败由执行侧拒绝，不静默降级；不自动合并。
+        write_scope:
+          $ref: '#/components/schemas/DelegateWriteScope'
+        base_ref:
+          type: string
+          maxLength: 200
+          description: |
+            worktree 基线 revision（可选，仅 isolation=worktree；默认 HEAD）。
+            Java 只校验注入形态并回显，不执行 git。
+        constraints:
+          type: array
+          maxItems: 10
+          description: 硬约束（权限/只读/数量上限等），随任务说明传入子 run
+          items:
+            type: string
+            maxLength: 500
+        references:
+          type: array
+          maxItems: 20
+          description: 引用（message:id / step:task:order / artifact:id / path:...），只放引用不放正文
+          items:
+            type: string
+            maxLength: 300
+
+    InternalDelegateData:
+      type: object
+      description: |
+        delegate 结果。成功时 task_id/agent_run_id 指向新建子任务与子 run，
+        agent_config 供 Python 用现有单子任务 worker 执行（与 SupervisorTaskPayload.agent_configs
+        同形，**不含任何密钥**）；拒绝时 accepted=false + reason_code，且不落任何行。
+      required:
+        - accepted
+      properties:
+        accepted:
+          type: boolean
+          description: 是否受理
+        task_id:
+          type: integer
+          format: int64
+          description: 子任务 id（仅 accepted=true）
+        agent_run_id:
+          type: string
+          description: 子 run id = task_runs.run_id（仅 accepted=true，D1）
+        status:
+          type: string
+          enum:
+            - created
+            - rejected
+          description: created=已建子任务；rejected=拒绝
+        reason_code:
+          type: string
+          description: 拒绝原因码（仅 accepted=false）
+        reason:
+          type: string
+          description: 可读拒绝说明（不含密钥/堆栈）
+        parent_task_id:
+          type: integer
+          format: int64
+        agent_id:
+          type: integer
+          format: int64
+        role:
+          type: string
+          description: 角色回显
+        command_mode:
+          type: string
+          description: 实际命令模式（goal）
+        context_policy:
+          type: string
+          description: 实际上下文策略（isolated）
+        input_text:
+          type: string
+          description: 子任务实际输入（description + 约束 + 引用；Python 原样作为 worker prompt）
+        workspace_path:
+          type: string
+        session_id:
+          type: string
+        budget:
+          type: integer
+          description: 子任务 token 预算（null = 不限制）
+        effective_tools:
+          type: array
+          description: 审计用有效工具集（父 mandate ∩ 子 agent 技能 ∩ allowlist，已排序）
+          items:
+            type: string
+        permission_mode:
+          type: string
+          nullable: true
+          enum:
+            - read_only
+            - workspace_write
+            - danger_full_access
+          description: |
+            子 run 生效模式 = 请求模式归一后的值（auto→workspace_write）；null = 请求未指定，
+            执行侧按父全局模式（只收紧）。
+        isolation:
+          type: string
+          enum:
+            - shared
+            - worktree
+          description: 隔离模式回显（WB-11；缺省 shared）
+        write_scope:
+          allOf:
+            - $ref: '#/components/schemas/DelegateWriteScope'
+          nullable: true
+          description: 写作用域回显（WB-11；null = 请求未声明）
+        base_ref:
+          type: string
+          nullable: true
+          description: worktree 基线 revision 回显（WB-11；null = 未指定，执行侧默认 HEAD）
+        mandate:
+          type: object
+          description: 子任务实际签发的收窄 Mandate 引用（供 Python 执行前复核；不含密钥）
+          properties:
+            mandate_id:
+              type: integer
+              format: int64
+            policy_version:
+              type: string
+            allowed_tools:
+              type: array
+              items:
+                type: string
+            workspace_path:
+              type: string
+        agent_config:
+          type: object
+          additionalProperties: true
+          description: 子 Agent 完整配置（与 SupervisorTaskPayload.agent_configs 同形，不含密钥）

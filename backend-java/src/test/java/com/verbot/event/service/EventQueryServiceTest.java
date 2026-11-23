@@ -159,6 +159,17 @@ class EventQueryServiceTest {
         return row;
     }
 
+    /** WB-7：带父归属派生列的事件行（run/父归属可为 null，模拟 legacy/顶层事件）。 */
+    private static Map<String, Object> attributedEventRow(long id, String streamId, long seq,
+                                                          String type, String runId,
+                                                          Long parentTaskId, Long parentAgentId) {
+        Map<String, Object> row = eventRow(id, streamId, seq, type);
+        row.put("run_id", runId);
+        row.put("parent_task_id", parentTaskId);
+        row.put("parent_agent_id", parentAgentId);
+        return row;
+    }
+
     private static String b64(String raw) {
         return Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
@@ -181,10 +192,16 @@ class EventQueryServiceTest {
         assertArrayEquals(new Object[]{42L}, query("FROM tasks").args());
 
         CapturedQuery events = query("FROM task_events");
-        assertTrue(events.sql().contains("task_id = ?"), events.sql());
+        assertTrue(events.sql().contains("te.task_id = ?"), events.sql());
         assertTrue(events.sql().contains("schema_version >= 1"), events.sql());
         assertTrue(events.sql().contains("stream_seq IS NOT NULL"), events.sql());
-        assertTrue(events.sql().contains(CanonicalEventSql.ORDER_BY), events.sql());
+        assertTrue(events.sql().contains(CanonicalEventSql.orderBy("te")), events.sql());
+        // WB-7：join tasks（self + parent）派生父归属，写侧/payload 零改动
+        assertTrue(events.sql().contains("LEFT JOIN tasks t ON t.id = te.task_id"), events.sql());
+        assertTrue(events.sql().contains("LEFT JOIN tasks p ON p.id = t.parent_task_id"),
+                events.sql());
+        assertTrue(events.sql().contains("t.parent_task_id"), events.sql());
+        assertTrue(events.sql().contains("p.agent_id AS parent_agent_id"), events.sql());
         assertTrue(events.sql().endsWith("LIMIT 101"), events.sql());
         assertFalse(events.sql().contains("session_id = ?"), "任务端点按 task_id 过滤，不按 session 过滤");
         assertArrayEquals(new Object[]{42L}, events.args());
@@ -201,8 +218,8 @@ class EventQueryServiceTest {
 
         assertArrayEquals(new Object[]{"s-1"}, query("FROM sessions").args());
         CapturedQuery events = query("FROM task_events");
-        assertTrue(events.sql().contains("session_id = ? AND stream_id = ?"), events.sql());
-        assertTrue(events.sql().contains(CanonicalEventSql.ORDER_BY), events.sql());
+        assertTrue(events.sql().contains("te.session_id = ? AND te.stream_id = ?"), events.sql());
+        assertTrue(events.sql().contains(CanonicalEventSql.orderBy("te")), events.sql());
         assertTrue(events.sql().endsWith("LIMIT 201"), events.sql());
         assertArrayEquals(new Object[]{"s-1", "session:s-1"}, events.args());
     }
@@ -264,7 +281,8 @@ class EventQueryServiceTest {
 
         CapturedQuery page2Query = eventQueries().get(1);
         assertTrue(page2Query.sql().contains(
-                "AND (stream_id > ? OR (stream_id = ? AND stream_seq > ?))"), page2Query.sql());
+                "AND (te.stream_id > ? OR (te.stream_id = ? AND te.stream_seq > ?))"),
+                page2Query.sql());
         assertArrayEquals(new Object[]{42L, "session:s-1", "session:s-1", 2L}, page2Query.args());
     }
 
@@ -445,6 +463,44 @@ class EventQueryServiceTest {
     }
 
     // ------------------------------------------------------------------
+    // WB-7 事件归属读侧派生
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("WB-7：child 事件带 agent_run_id(=run_id)/parent_task_id/parent_agent_id")
+    void childEvent_derivesParentAttributionFromTaskJoin() {
+        stub(List.of(ownerRow(7L, 0)), true, List.of(attributedEventRow(
+                101, "session:s-1", 3, "tool_call_started", "run-child", 40L, 9L)));
+
+        EventItem item = service.listTaskEvents("42", null, "10", null).getEvents().get(0);
+
+        assertEquals("run-child", item.getRunId());
+        assertEquals("run-child", item.getAgentRunId(), "agent_run_id 必须等于 run_id（D1）");
+        assertEquals(40L, item.getParentTaskId());
+        assertEquals(9L, item.getParentAgentId());
+    }
+
+    @Test
+    @DisplayName("WB-7：顶层事件 parent 为 null；legacy 无 run 事件 agent_run_id=null（不伪造）")
+    void parentAndLegacyEvents_keepNullAttribution() {
+        stub(List.of(ownerRow(7L, 0)), true,
+                List.of(attributedEventRow(102, "session:s-1", 1, "run_started",
+                                "run-parent", null, null),
+                        attributedEventRow(103, "session:s-1", 2, "created",
+                                null, null, null)));
+
+        List<EventItem> events = service.listTaskEvents("42", null, "10", null).getEvents();
+
+        assertEquals("run-parent", events.get(0).getAgentRunId());
+        assertNull(events.get(0).getParentTaskId());
+        assertNull(events.get(0).getParentAgentId());
+        assertNull(events.get(1).getRunId());
+        assertNull(events.get(1).getAgentRunId(), "无 run 的 legacy 事件不得伪造 agent_run_id");
+        assertNull(events.get(1).getParentTaskId());
+        assertNull(events.get(1).getParentAgentId());
+    }
+
+    // ------------------------------------------------------------------
     // 空结果 / 字段映射 / 导出对拍 / JSON 形状
     // ------------------------------------------------------------------
 
@@ -524,7 +580,10 @@ class EventQueryServiceTest {
         item.setTaskId(42L);
         item.setSessionId("s-1");
         item.setRunId("run-1");
+        item.setAgentRunId("run-1");
         item.setAgentId(5L);
+        item.setParentTaskId(41L);
+        item.setParentAgentId(9L);
         item.setCorrelationId("corr-1");
         item.setOccurredAt(LocalDateTime.of(2026, 11, 22, 12, 0));
         item.setPayload(objectMapper.readTree("{\"step_order\":3}"));
@@ -533,8 +592,13 @@ class EventQueryServiceTest {
                 new EventPageData(List.of(item), null))).get("events").get(0);
 
         assertEquals(List.of("event_id", "stream_id", "seq", "type", "actor", "task_id",
-                        "session_id", "run_id", "agent_id", "correlation_id", "occurred_at", "payload"),
+                        "session_id", "run_id", "agent_run_id", "agent_id", "parent_task_id",
+                        "parent_agent_id", "correlation_id", "occurred_at", "payload"),
                 List.copyOf(json.propertyNames()));
+        // WB-7 additive：既有字段语义不变，新增字段与 run_id/父归属一致
+        assertEquals("run-1", json.get("agent_run_id").asText());
+        assertEquals(41L, json.get("parent_task_id").asLong());
+        assertEquals(9L, json.get("parent_agent_id").asLong());
     }
 
     private static List<Long> seqs(EventPageData page) {
