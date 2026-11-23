@@ -125,9 +125,10 @@ Stage C（Teams/TL）
 |---|---|---|---|
 | Q-D1 | 是否允许新增一次 decompose LLM 调用 | 允许，仅用户点击时一次；不新增模型/密钥 | **已批准（2026-11-22，随「分阶段全做」裁决）** |
 | Q-D2 | 自动拆解是否必须用户确认后执行 | 是；decompose 零副作用 | 已按方向确定 |
-| Q-D3 | Stage B 触发模式 | manager-as-tools + 显式/description 隐式；handoff 后置 | 待 WB-6 签字 |
-| Q-D4 | Stage B 前置 | WB-6 9 条阻塞决策 + G-B2 + worker run_id | 待执行 |
+| Q-D3 | Stage B 触发模式 | manager-as-tools + 显式/description 隐式；handoff 后置 | **已签（WB-6 D2/D5，2026-11-23）** |
+| Q-D4 | Stage B 前置 | WB-6 9 条阻塞决策 + G-B2 + worker run_id | **已完成；WB-7 起实施** |
 
 > Stage A 已派发（2026-11-22）：worktree `wb7a`（`feat/wb7a-auto-decompose`，基线 `94c4155`）；真实 LLM E2E 由主控执行，Lane 用 fake LLM 单测，不读 `.env`/不重启服务。
 > **Stage A 状态（2026-11-22）**：WB-7A 主体 + 依赖编辑/下发补丁已交付。依赖只允许选择前序子任务（保证无环），删行/过滤后自动重映射，确认时写入 `SubtaskSpec.depends_on`；Python 31 + Java 105 + 前端 type-check/全量 425/426（唯一失败为既有 `pet-idle-emit` CRLF 环境问题）通过。真实 LLM/真任务 E2E 未测，待 G-B2 合并/重启后补。Lane 报告 §5 的“依赖不下发”已被本补丁覆盖，归档时需更正。
-> Stage B 仍被 WB-6 签字与 G-B2 阻塞，未派发。
+> **Stage B 已启动（2026-11-23）**：WB-6 D1-D10 已全签；G-B2 已合入；WB-7（AgentRun 读模型 + 事件归属）已派发到 `wb7`，见 `AG-StageB-派发说明.md`。
+> 后续 WB-8 delegate 仍需 L1-C3 internal 端点批准；WB-7 是只读卡，不启动 delegate/worktree。
