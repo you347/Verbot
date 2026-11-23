@@ -61,7 +61,7 @@ import static org.mockito.Mockito.when;
  *
  * <p>覆盖卡验收 V-1/V-4：flag 关闭 → team_disabled、仅 owner（40401）、仅顶层、
  * 成员数/他人 Agent/环/重复 key/同 Agent 并行/超预算/非正预算/越权工具/空交集/
- * worktree 非 git 拒绝矩阵；确认调用一次事务入口、提议零副作用（不 insert/不 tx）；
+ * worktree 一律拒绝（shared-only）矩阵；确认调用一次事务入口、提议零副作用（不 insert/不 tx）；
  * 快照重放幂等与不同计划 409。</p>
  */
 @ExtendWith(MockitoExtension.class)
@@ -427,12 +427,8 @@ class TeamPlanServiceTest {
     }
 
     @Test
-    @DisplayName("V-4：worktree 非 git → worktree_not_git；git 仓库根允许")
+    @DisplayName("V-4：worktree 成员一律拒绝 team_isolation_unsupported（C1 仅 shared）")
     void confirm_worktree(@TempDir Path tempDir) throws Exception {
-        stubAgents(agent(1L, "researcher"), agent(2L, "writer"), agent(3L, "reviewer"));
-        stubParentMandate();
-        stubTxSuccess(threeMemberPlan());
-
         Task nonGit = parent(70L, null, null, tempDir.toString());
         stubParent(nonGit);
         TeamPlanMember worktreeMember = member("m1", 1L, List.of(), 8000, List.of());
@@ -441,15 +437,17 @@ class TeamPlanServiceTest {
                 () -> service.confirm(1L, 70L, confirmRequest(plan(
                         worktreeMember,
                         member("m2", 2L, List.of("m1"), 10000, List.of())))));
-        assertEquals("worktree_not_git", ex.getReasonCode());
+        assertEquals("team_isolation_unsupported", ex.getReasonCode());
 
+        // 即使父工作区是 git 仓库根也拒绝（shared-only；worktree 留待另卡，不静默降级）
         Path gitRoot = tempDir.resolve("repo");
         Files.createDirectories(gitRoot.resolve(".git"));
         stubParent(parent(70L, null, null, gitRoot.toString()));
-        TeamPlanConfirmData data = service.confirm(1L, 70L, confirmRequest(plan(
-                worktreeMember,
-                member("m2", 2L, List.of("m1"), 10000, List.of()))));
-        assertFalse(data.getReplayed());
+        ex = assertThrows(TeamPlanRejectedException.class,
+                () -> service.confirm(1L, 70L, confirmRequest(plan(
+                        worktreeMember,
+                        member("m2", 2L, List.of("m1"), 10000, List.of())))));
+        assertEquals("team_isolation_unsupported", ex.getReasonCode());
     }
 
     @Test

@@ -38,6 +38,8 @@
 - 预算：团队预算 = 父剩余（父 `token_budget` − 父 `llm_usage` − 已分配子预算）；Σ成员预算 ≤ 团队预算；非正预算拒绝；未用不回收（已签）。
 - 权限：每成员 = 父 mandate ∩ 子 Agent 技能 ∩ 计划 allowlist；模式取 min；计划不得放大父权限；headless ask → deny。
 - 隔离：`isolation=shared|worktree` 与 `write_scope` 按 Stage B 校验；worktree 需 git 仓库根（失败拒绝，不降级）。
+- 口径变更（2026-11-23 用户拍板，不改本卡历史结论）：C1 团队通道只支持 `shared`；
+  worktree 成员在计划确认与团队启动均拒绝 `team_isolation_unsupported`，worktree 执行延期另卡。
 - 重复确认/重放：以父任务已有 team plan 快照与成员子任务为幂等依据，不重复建。
 
 ## 4. 可写白名单

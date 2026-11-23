@@ -35,6 +35,15 @@ public class TaskExecutePayload {
     /** 任务授权（P5/V3）：Python 执行前校验未撤销且 workspace_path 一致（V3-P）。 */
     private TaskMandatePayload mandate;
 
+    /**
+     * WB-15 C1：团队成员的权限模式（计划快照下发）。Python 策略层与父全局模式取 min
+     * （只收紧）；null = 沿用父/全局模式（旧路径不设置该字段，行为不变）。
+     */
+    private String permissionMode;
+
+    /** WB-15 C1：审批面板/回执归属任务（团队成员=父任务 id）；null = 本任务。 */
+    private Long approvalTaskId;
+
     public Long getTaskId() {
         return taskId;
     }
@@ -121,5 +130,21 @@ public class TaskExecutePayload {
 
     public void setMandate(TaskMandatePayload mandate) {
         this.mandate = mandate;
+    }
+
+    public String getPermissionMode() {
+        return permissionMode;
+    }
+
+    public void setPermissionMode(String permissionMode) {
+        this.permissionMode = permissionMode;
+    }
+
+    public Long getApprovalTaskId() {
+        return approvalTaskId;
+    }
+
+    public void setApprovalTaskId(Long approvalTaskId) {
+        this.approvalTaskId = approvalTaskId;
     }
 }
