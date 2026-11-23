@@ -3443,6 +3443,8 @@ async def _call_llm_for_reply(
     ]
     effective_tool_set = set(tool_allowlist)
     child_mode = str(state_view.get("permission_mode") or "") if delegate_child else ""
+    # WB-4 收口：步骤事件回填 run 归属（Java 侧 task_events.run_id；缺失时保持 NULL）。
+    step_run_id = str(state_view.get("run_id") or "").strip() or None
     # WB-2b：flag 开启时懒连接 MCP server，并把工具合并进 registry（失败只告警）。
     mcp_enabled = bool(getattr(settings, "ag_mcp_enabled", False))
     if mcp_enabled:
@@ -3915,6 +3917,7 @@ async def _call_llm_for_reply(
                 if task_id is not None:
                     await _report_task_step(
                         task_id=task_id,
+                        run_id=step_run_id,
                         step_order=step_order,
                         description=f"{name} 无审批人已拒绝",
                         status="skipped",
@@ -3985,6 +3988,7 @@ async def _call_llm_for_reply(
                         if task_id is not None:
                             await _report_task_step(
                                 task_id=task_id,
+                                run_id=step_run_id,
                                 step_order=step_order,
                                 description=f"{name} 被用户拒绝",
                                 status="skipped",
@@ -4110,6 +4114,7 @@ async def _call_llm_for_reply(
                 if task_id is not None:
                     await _report_task_step(
                         task_id=task_id,
+                        run_id=step_run_id,
                         step_order=step_order,
                         description=f"执行工具 {name}（路径越界被拒）",
                         status="error",
@@ -4201,6 +4206,7 @@ async def _call_llm_for_reply(
             if task_id is not None:
                 await _report_task_step(
                     task_id=task_id,
+                    run_id=step_run_id,
                     step_order=step_order,
                     description=f"执行工具 {name}",
                     status="done" if result.ok else "error",
@@ -4764,6 +4770,7 @@ def _build_work_report(state: TaskGraphState, status: str = "done") -> Any:
 async def _report_task_step(
     *,
     task_id: int,
+    run_id: Optional[str] = None,
     step_order: int,
     description: str,
     status: str,
@@ -4788,6 +4795,7 @@ async def _report_task_step(
         client = get_java_callback_client()
         await client.report_task_step(
             task_id,
+            run_id=run_id,
             step_order=step_order,
             parent_step_id=parent_step_id,
             description=description,

@@ -544,6 +544,7 @@ class JavaCallbackClient:
         step_order: int,
         description: str,
         status: str,
+        run_id: Optional[str] = None,
         parent_step_id: Optional[int] = None,
         step_type: Optional[str] = None,
         tool_used: Optional[str] = None,
@@ -559,9 +560,13 @@ class JavaCallbackClient:
 
         P2.7 起支持分层与可视化：``parent_step_id``（嵌套父步骤）、``step_type``
         （search/action/subaction/deadend/running/finish）、``tags``（文件/来源标签）。
+
+        ``run_id``（WB-4 收口补口）：步骤事件写入 ``task_events.run_id``，缺失时 Java
+        保持 NULL（legacy 兼容）；该字段不影响 ``task_steps`` 行本身。
         """
         payload = CallbackTaskStepRequest(
             step_order=step_order,
+            run_id=run_id,
             parent_step_id=parent_step_id,
             description=description,
             step_type=step_type,
