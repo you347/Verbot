@@ -76,6 +76,9 @@ class ToolSpec:
     #: 执行函数绑定（P1 新增：把"只有元数据"变成"真能执行"）。
     #: 保持 Optional 且默认 None，不破坏既有 ToolSpec(...) 构造调用。
     handler: Optional[Callable[..., Awaitable[ToolResult]]] = None
+    #: 原始 JSON Schema（WB-2b：MCP 工具的原生 inputSchema）。
+    #: 内置工具保持 None（schema 仍由 orchestrator 的元数据表生成，行为零变化）。
+    input_schema: Optional[dict[str, Any]] = None
 
     @property
     def enabled(self) -> bool:
@@ -326,6 +329,9 @@ def _builtin_tools() -> tuple[ToolSpec, ...]:
     WB-8：``delegate``（manager-as-tools）只在 ``ag_subagent_delegate_enabled`` 开启时追加，
     默认关闭时工具目录与既有 supervisor 路径**零差异**（V-5）。开关读取失败按关闭处理
     （安全默认：不暴露管理类工具）。
+
+    WB-2b：``ag_mcp_enabled`` 开启时把**已加载**的 MCP 工具合并进目录（``mcp__server__tool``
+    命名空间，不会与内置名冲突）；同名已登记时**跳过并告警**，内置优先。关闭时目录零差异。
     """
     tools: list[ToolSpec] = list(_BUILTIN_TOOLS)
     try:
@@ -337,6 +343,23 @@ def _builtin_tools() -> tuple[ToolSpec, ...]:
             tools.append(build_delegate_tool_spec())
     except Exception as exc:  # noqa: BLE001 - 配置/导入异常不应拖垮工具注册
         logger.warning("delegate 工具注册跳过（开关读取失败）：%s", type(exc).__name__)
+    try:
+        from app.core.config import settings  # noqa: WPS433
+
+        if bool(getattr(settings, "ag_mcp_enabled", False)):
+            from app.mcp import runtime as mcp_runtime  # noqa: WPS433
+
+            existing = {spec.code for spec in tools}
+            for spec in mcp_runtime.cached_tool_specs():
+                if spec.code in existing:
+                    logger.warning(
+                        "MCP 工具与已登记工具同名，跳过（内置优先）：%s", spec.code
+                    )
+                    continue
+                tools.append(spec)
+                existing.add(spec.code)
+    except Exception as exc:  # noqa: BLE001 - MCP 目录异常不应拖垮工具注册
+        logger.warning("MCP 工具注册跳过（目录读取失败）：%s", type(exc).__name__)
     return tuple(tools)
 
 
@@ -351,6 +374,30 @@ class ToolRegistry:
     def register(self, spec: ToolSpec) -> None:
         """登记一个工具（同名覆盖）。"""
         self._tools[spec.code] = spec
+
+    def merge_external_tools(self, specs: Optional[list[ToolSpec]]) -> list[ToolSpec]:
+        """合并外部（MCP）工具：**不覆盖内置同名工具**，冲突跳过并告警。
+
+        WB-2b：MCP 工具名带 ``mcp__`` 命名空间前缀，正常不会与内置同名；
+        真正的冲突来自「同 code 已被别的 spec 占用」。同一对象重复合并（每轮任务
+        都会调一次）静默跳过，避免日志刷屏。返回本次真正新增的 spec。
+        """
+        added: list[ToolSpec] = []
+        for spec in specs or []:
+            current = self._tools.get(spec.code)
+            if current is spec:
+                continue  # 幂等重放：同一个已加载 spec
+            if current is not None:
+                logger.warning(
+                    "工具名冲突：%s 已登记为「%s」，跳过 MCP 工具「%s」（内置优先）",
+                    spec.code,
+                    current.name,
+                    spec.name,
+                )
+                continue
+            self._tools[spec.code] = spec
+            added.append(spec)
+        return added
 
     def get(self, code: str) -> Optional[ToolSpec]:
         """按 code 查询工具。"""
