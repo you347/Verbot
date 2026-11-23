@@ -265,6 +265,7 @@ class CallbackServiceImplTest {
         request.setToolUsed("file_search");
         request.setStatus("done");
         request.setInputParams(Map.of("query", "x"));
+        request.setRunId("run-1");
 
         service.callbackTaskStep(50L, request);
 
@@ -276,6 +277,12 @@ class CallbackServiceImplTest {
         assertEquals("done", saved.getStatus());
         assertEquals("{\"query\":\"x\"}", saved.getInputParams());
         verify(taskStepMapper, never()).updateById(any(TaskStep.class));
+        // WB-4 收口：步骤事件必须带 run_id 归属（缺省时保持 NULL，由 DTO 默认空值决定）。
+        ArgumentCaptor<EventStore.BusinessEvent> eventCaptor =
+                ArgumentCaptor.forClass(EventStore.BusinessEvent.class);
+        verify(eventStore).appendBusinessEvent(eventCaptor.capture());
+        assertEquals("task_step_finished", eventCaptor.getValue().eventType());
+        assertEquals("run-1", eventCaptor.getValue().runId());
     }
 
     @Test

@@ -186,6 +186,25 @@ def test_report_task_step_serializes_contract_fields(callback_env) -> None:
     }
 
 
+def test_report_task_step_includes_run_id_for_event_attribution(callback_env) -> None:
+    """WB-4 收口：步骤事件带 run_id 供 AgentRun/Trace 归属；缺省时不写该键。"""
+    client = callback_env()
+    _run(
+        client.report_task_step(
+            9,
+            step_order=1,
+            description="搜索文件",
+            status="done",
+            tool_used="file_search",
+            run_id="run-abc",
+        )
+    )
+
+    body = _body_without_request_id(_calls()[0])
+    assert body["run_id"] == "run-abc"
+    assert body["step_order"] == 1
+
+
 def test_report_task_step_accepts_t6_keyword_shape(callback_env) -> None:
     """锁定与 orchestrator（T6）关键字节点的兼容性（全字段 kwargs）。"""
     client = callback_env()

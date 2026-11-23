@@ -7807,6 +7807,13 @@ components:
         step_order:
           type: integer
           description: 步骤序号（从 1 开始）
+        run_id:
+          type: string
+          nullable: true
+          description: |
+            运行 ID（task_runs.run_id，WB-4 收口补口）。写入 task_step_* 事件的
+            run 归属，供 AgentRun/Trace 归属；缺省时保持 NULL（legacy 兼容）。
+            步骤行本身不存 run_id。
         parent_step_id:
           type: integer
           format: int64
