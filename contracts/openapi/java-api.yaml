@@ -1841,6 +1841,57 @@ paths:
         '409':
           description: 已有确认方案且计划不同（team_plan_exists；业务码 40001）
 
+  # WB-15 Stage C1：团队执行（只调度 WB-14 已创建的成员 run，不新建实体）
+  /api/v1/tasks/{task_id}/team-run:
+    post:
+      operationId: taskTeamRun
+      tags:
+        - task
+      summary: 团队执行：调度既有成员 run（WB-15，owner-only，幂等）
+      description: |
+        前置：父任务有已确认的 `team_plan_v1` 快照（`work_reports.status=team_plan`）、
+        成员子任务/run 与计划快照一致、`verbot.team.enabled=true`。
+        Python 团队 runner 用 `TaskScheduler` 按依赖/并发 ≤4/同 Agent ≤1/600s 调度，
+        每个就绪成员经内部端点 `POST /api/v1/internal/tasks/{task_id}/runs/{run_id}/execute`
+        触发其**既有** run（不新建 run/task/mandate）。
+        幂等：running 返回当前成员投影（`idempotent=true`）；父任务已终态返回
+        `team_run_state=ended`；不重复启动。
+        汇总：父 `tasks.result_summary`/`work_reports` 由既有 callback 路径写入；
+        非 critical 成员失败 → 结果 `partial`（下游 blocked），critical 失败 → 父 `error`；
+        不新增任务状态/事件/WS。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（仅顶层任务）
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 团队状态（running/ended）+ 成员投影
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamRunData'
+        '400':
+          description: |
+            开关关闭（team_disabled）/ 无确认方案（team_plan_missing）/
+            成员与快照不一致（team_members_mismatch）/ worktree 不支持
+            （team_isolation_unsupported）/ 父状态不允许（parent_state_invalid）；
+            业务码 40001，message 前缀为稳定 reason_code
+        '404':
+          description: 任务不存在或不属于当前用户（业务码 40401）
+        '502':
+          description: Python 团队执行服务不可用（业务码 50001）
+
   # ---------------------------------------------------------------------------
   # 新增（P5 / ADR D57，只增不改）：撤销任务 Mandate（仅任务所有者）
   #   `callback/**` 归内部通道（ADR D1/R1）；本接口属用户侧 JWT 通道。
@@ -4968,6 +5019,70 @@ paths:
         '401':
           description: 内部密钥缺失或不匹配
 
+  /api/v1/internal/tasks/{task_id}/runs/{run_id}/execute:
+    post:
+      operationId: internalTaskRunExecute
+      tags:
+        - internal
+      summary: 用既有 run 触发/查询成员执行（WB-15，X-Internal-Key，幂等）
+      description: |
+        Python 团队 runner 调用（`X-Internal-Key`）。首次（`task_runs.state=pending`）
+        用**既有 run** 调 Python `POST /api/v1/tasks/execute`（`run_id` 原样下发），
+        **不新建 run/task/mandate**；重复调用只返回 `run_state/task_status`（幂等）。
+        拒绝：run 与任务不匹配 404（`run_not_found`）；开关关闭/状态非法 400
+        （`team_disabled`/`task_state_invalid`/`run_state_invalid`）；派发失败在
+        响应内返回 `dispatched=false + reason_code=dispatch_failed` 并收口 run/任务为 error。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 成员子任务 ID（既有）
+          schema:
+            type: integer
+            format: int64
+        - name: run_id
+          in: path
+          required: true
+          description: 该子任务既有的 task_runs.run_id
+          schema:
+            type: string
+      requestBody:
+        required: false
+        description: |
+          可选（WB-15 C1）：团队成员权限模式与审批归属。缺省时行为与旧调用一致。
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                permission_mode:
+                  type: string
+                  description: read_only/workspace_write/auto/danger_full_access（与父全局取 min，只收紧）
+                approval_task_id:
+                  type: integer
+                  format: int64
+                  description: 审批面板/回执归属任务（团队成员=父任务 id）
+      responses:
+        '200':
+          description: 既有 run 当前状态（pending/running/ended）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalRunExecuteData'
+        '400':
+          description: 请求参数/状态非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: run 与任务不匹配或任务不存在（run_not_found）
+
   /api/v1/memories/semantic-search:
     get:
       operationId: memorySemanticSearch
@@ -7045,6 +7160,98 @@ components:
         replayed:
           type: boolean
           description: true=同一计划幂等重放（本次未写库）
+
+    # WB-15：团队执行响应（成员投影；status 直接来自 tasks.status，不新增状态）
+    TeamRunData:
+      type: object
+      description: 团队执行响应 data
+      properties:
+        parent_task_id:
+          type: integer
+          format: int64
+          description: 父任务 ID
+        team_run_state:
+          type: string
+          enum: [running, ended]
+          description: running=已启动/运行中；ended=父任务终态或全部成员 run 已结束
+        idempotent:
+          type: boolean
+          description: true=本次请求未启动/未重复派发（幂等重放）
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamRunMember'
+
+    TeamRunMember:
+      type: object
+      description: 团队成员投影（既有子任务/run，不伪造状态）
+      properties:
+        key:
+          type: string
+          description: 计划内成员 key
+        role:
+          type: string
+          description: 角色短标签
+        task_id:
+          type: integer
+          format: int64
+          description: 成员子任务 ID
+        run_id:
+          type: string
+          description: 成员既有 task_runs.run_id
+        agent_id:
+          type: integer
+          format: int64
+          description: 成员 Agent ID
+        status:
+          type: string
+          description: tasks.status 当前投影
+        depends_on:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 依赖成员的 task_id
+        budget:
+          type: integer
+          nullable: true
+          description: 成员预算（WB-14 已分配）
+        critical:
+          type: boolean
+          description: critical 失败 → 团队 error
+
+    # WB-15：既有 run 执行/查询响应（内部端点）
+    InternalRunExecuteData:
+      type: object
+      description: 既有 run 触发/查询结果（幂等，不新建 run/task/mandate）
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        run_id:
+          type: string
+        accepted:
+          type: boolean
+          description: 请求合法（业务拒绝时仍 200 + accepted=false）
+        dispatched:
+          type: boolean
+          description: 本次是否真的派发 Python 执行
+        run_state:
+          type: string
+          enum: [pending, running, ended]
+        task_status:
+          type: string
+          description: tasks.status 当前投影
+        reason_code:
+          type: string
+          nullable: true
+          description: run_ended / dispatch_failed 等稳定 reason_code
+        result_summary:
+          type: string
+          nullable: true
+        error_message:
+          type: string
+          nullable: true
 
     TaskStep:
       type: object

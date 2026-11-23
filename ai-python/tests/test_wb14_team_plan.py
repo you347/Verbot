@@ -417,13 +417,21 @@ def test_invalid_permission_mode_rejected(monkeypatch: pytest.MonkeyPatch) -> No
     )
 
 
-def test_worktree_read_only_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_worktree_isolation_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WB-15 口径（2026-11-23 用户拍板）：C1 团队通道只支持 shared，worktree 明确拒绝。"""
     members = [
         _member(0, permission_mode="read_only", isolation="worktree"),
         _member(1),
     ]
     _expect_invalid(
-        monkeypatch, _plan_json(members=members), needle="只读成员不允许 worktree"
+        monkeypatch, _plan_json(members=members), needle="team_isolation_unsupported"
+    )
+    members = [
+        _member(0, permission_mode="workspace_write", isolation="worktree"),
+        _member(1),
+    ]
+    _expect_invalid(
+        monkeypatch, _plan_json(members=members), needle="team_isolation_unsupported"
     )
 
 
