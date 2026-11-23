@@ -51,6 +51,10 @@ public class TaskWriteTxService {
     private static final Set<String> ACTIVE_STATUSES =
             Set.of("created", "planning", "executing", "waiting_input", "retrying");
 
+    /** 占用「单 Agent 并发 ≤1」的任务状态 SQL（与 TaskDelegateService.ACTIVE_STATUS_SQL 同口径）。 */
+    private static final String ACTIVE_STATUS_SQL =
+            "('created','planning','executing','waiting_input','retrying')";
+
     /** 撤销后允许被收敛的非终态（P5/R2）。 */
     private static final Set<String> REVOKE_CONVERGE_STATUSES = ACTIVE_STATUSES;
 
@@ -89,6 +93,13 @@ public class TaskWriteTxService {
     public record SupervisePreparation(String parentRunId,
                                        List<Long> childTaskIds,
                                        List<String> childRunIds) {
+    }
+
+    /** delegate 准备结果：子任务行 + 收窄 Mandate + 子 run 均已提交（WB-8/WB-10）。 */
+    public record DelegatePreparation(long childTaskId,
+                                      String runId,
+                                      long mandateId,
+                                      String policyVersion) {
     }
 
     /**
@@ -208,6 +219,81 @@ public class TaskWriteTxService {
             }
             throw ex;
         }
+    }
+
+    /**
+     * delegate 准备（WB-8 / L1-C3）：父状态 + 子配额复查、子任务行、收窄 Mandate、子 run
+     * 在**同一事务**内提交；任一步失败整体回滚，不留半套数据。
+     *
+     * <p>与 {@link #prepareSupervise} 的差异：</p>
+     * <ul>
+     *   <li>不新开父 run、不占父槽、不收口旧批次——父任务已在执行中，delegate 只加一个子任务；</li>
+     *   <li>子 Mandate 使用调用方传入的**收窄工具集**（父 mandate ∩ 子 agent 技能 ∩ allowlist），
+     *       而不是子 Agent 的全量绑定技能（D7：只收紧）；</li>
+     *   <li>父行用 {@code SELECT ... FOR UPDATE} 锁住后再数子任务，避免并发 delegate 突破上限。</li>
+     * </ul>
+     *
+     * <p>事务内只重做「结构性 + 配额」检查（父存在/未软删、嵌套深度、子任务上限）；
+     * 预算/超时/工具交集/Agent 归属在事务外先校验（读取同一父行，见
+     * {@link TaskDelegateService}）。</p>
+     *
+     * @throws DelegateRejectedException 父不存在/已删除（{@code parent_not_found}）、
+     *                                   父本身是子任务（{@code depth_limit}）、
+     *                                   子任务已达上限（{@code children_limit}）、
+     *                                   收窄工具集为空（{@code no_effective_tools}，D7 fail-closed）
+     */
+    @Transactional
+    public DelegatePreparation prepareDelegate(Task parent, long userId, Task child,
+                                               List<String> allowedTools, int maxChildren) {
+        if (parent == null || parent.getId() == null) {
+            throw new DelegateRejectedException("parent_not_found", "父任务不存在");
+        }
+        // D7 双保险：交集为空不得签发空授权（空集在 Python 侧无法区分「未收紧」，会放大权限）。
+        if (allowedTools == null || allowedTools.isEmpty()) {
+            throw new DelegateRejectedException("no_effective_tools",
+                    "父授权、子 Agent 技能与派发 allowlist 的交集为空");
+        }
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT id, parent_task_id, is_deleted FROM tasks WHERE id = ? FOR UPDATE",
+                parent.getId());
+        if (rows.isEmpty()) {
+            throw new DelegateRejectedException("parent_not_found", "父任务不存在");
+        }
+        Map<String, Object> row = rows.get(0);
+        Object deleted = row.get("is_deleted");
+        if (deleted instanceof Number number && number.intValue() != 0) {
+            throw new DelegateRejectedException("parent_not_found", "父任务已删除");
+        }
+        if (row.get("parent_task_id") != null) {
+            throw new DelegateRejectedException("depth_limit", "嵌套深度超过上限（子任务不得再派发）");
+        }
+        Long existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM tasks WHERE parent_task_id = ? AND is_deleted = 0",
+                Long.class, parent.getId());
+        if (existing != null && existing >= maxChildren) {
+            throw new DelegateRejectedException("children_limit",
+                    "单父任务子任务数已达上限（" + maxChildren + "）");
+        }
+        // WB-13：持父行锁后再查一次「同一 Agent 活跃子任务」，关闭并发派发绕过
+        // 「单 Agent 在父下并发 ≤1」的竞态（复用既有 DB 计数，不新增并发器）。
+        if (child.getAgentId() != null) {
+            Long sameAgentActive = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM tasks WHERE parent_task_id = ? AND agent_id = ?"
+                            + " AND is_deleted = 0 AND status IN " + ACTIVE_STATUS_SQL,
+                    Long.class, parent.getId(), child.getAgentId());
+            if (sameAgentActive != null && sameAgentActive > 0) {
+                throw new DelegateRejectedException("agent_busy",
+                        "同一 Agent 在该父任务下已有运行中的子任务");
+            }
+        }
+        taskMapper.insert(child);
+        // 子任务也是独立执行单位：签发**收窄**授权（与子任务行/子 run 同一事务）
+        TaskMandateService.Mandate mandate = taskMandateService.issueScoped(child, allowedTools);
+        String runId = taskRunService.startRun(child).getRunId();
+        log.info("delegate 已建子任务：parent_id={} child_id={} agent_id={} run_id={} tools={}",
+                parent.getId(), child.getId(), child.getAgentId(), runId,
+                allowedTools == null ? 0 : allowedTools.size());
+        return new DelegatePreparation(child.getId(), runId, mandate.id(), mandate.policyVersion());
     }
 
     /**

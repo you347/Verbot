@@ -23,6 +23,18 @@ final class CanonicalEventSql {
     /** 稳定排序：与 API 分页、JSONL 导出完全一致。 */
     static final String ORDER_BY = "ORDER BY stream_id ASC, stream_seq ASC, id ASC";
 
+    /**
+     * 带表别名的稳定排序（WB-7：API 查询 join {@code tasks} 派生父归属后，
+     * 未限定的 {@code id} 会与 tasks/p 的同名列歧义，必须限定归属）。
+     * 排序语义与 {@link #ORDER_BY} 完全一致，仅加别名前缀。
+     *
+     * @param alias task_events 在查询中的别名（如 {@code "te"}）
+     */
+    static String orderBy(String alias) {
+        return "ORDER BY " + alias + ".stream_id ASC, " + alias + ".stream_seq ASC, "
+                + alias + ".id ASC";
+    }
+
     private CanonicalEventSql() {
     }
 }
