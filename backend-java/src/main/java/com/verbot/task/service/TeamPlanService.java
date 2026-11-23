@@ -30,9 +30,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -59,7 +56,7 @@ import tools.jackson.databind.ObjectMapper;
  *       {@code team_plan_v1} 草案；<b>零副作用</b>（不写 tasks/task_runs/mandates，
  *       不执行工具、不回调、不派发）；</li>
  *   <li>{@link #confirm(long, long, TeamPlanConfirmRequest)}：confirm 是校验权威——
- *       归属/2..4/依赖无环/同 Agent 串行/限额/预算/权限交集/worktree 前置全部通过后，
+ *       归属/2..4/依赖无环/同 Agent 串行/限额/预算/权限交集/仅 shared 隔离全部通过后，
  *       由 {@link TeamPlanTxService#prepare} 在<b>一次事务</b>中复用 Stage B 路径创建
  *       子任务 + 收窄 mandate + 子 run，并把 {@code team_plan_v1} 快照写入父任务
  *       {@code work_reports}（C-D11，零 schema）；同一计划重放幂等，不同计划 409
@@ -318,12 +315,6 @@ public class TeamPlanService {
                     effectiveTools(parentTools, member.getToolAllowlist(), member.getAgentId()));
         }
 
-        // worktree 前置：父工作区必须是 git 仓库根（失败拒绝，不降级为 shared）
-        if (plan.getMembers().stream()
-                .anyMatch(member -> ISOLATION_WORKTREE.equals(member.getIsolation()))) {
-            requireGitWorkspace(parent.getWorkspacePath());
-        }
-
         // 组装子任务行（description + 团队 brief + 角色；不传父历史/CoT）
         LocalDateTime now = LocalDateTime.now();
         List<TeamPlanPreparedMember> prepared = new ArrayList<>(plan.getMembers().size());
@@ -449,16 +440,19 @@ public class TeamPlanService {
                 throw new TeamPlanRejectedException("invalid_request",
                         "members[" + index + "].isolation 非法（仅 shared/worktree）");
             }
+            // WB-15 C1（2026-11-23 用户拍板）：团队通道只支持 shared（成员共享父工作区）；
+            // worktree 确认即拒绝（不静默降级），执行侧 TeamRunService 保留双保险拒绝。
+            if (ISOLATION_WORKTREE.equals(isolation)) {
+                throw new TeamPlanRejectedException("team_isolation_unsupported",
+                        "C1 团队通道仅支持 shared（成员共享父工作区）；members[" + index
+                                + "].isolation=worktree 暂不支持（worktree 另卡）");
+            }
             DelegateWriteScope writeScope;
             try {
                 writeScope = normalizeWriteScope(rawMember.getWriteScope());
             } catch (IllegalArgumentException ex) {
                 throw new TeamPlanRejectedException("invalid_request",
                         "members[" + index + "].write_scope " + ex.getMessage());
-            }
-            if (ISOLATION_WORKTREE.equals(isolation) && MODE_READ_ONLY.equals(permissionMode)) {
-                throw new TeamPlanRejectedException("invalid_request",
-                        "members[" + index + "] 只读成员不允许 worktree 隔离（应共享只读）");
             }
             List<String> dependsOn = normalizeDependsOn(rawMember.getDependsOn(), index);
             TeamPlanMember member = new TeamPlanMember();
@@ -893,24 +887,6 @@ public class TeamPlanService {
             throw new IllegalArgumentException("paths 最多 " + MAX_WRITE_SCOPE_PATHS + " 条");
         }
         return new DelegateWriteScope(mode, paths);
-    }
-
-    /** worktree 前置：父工作区必须是 git 仓库根（{@code .git} 目录或 linked worktree 文件）。 */
-    private static void requireGitWorkspace(String workspacePath) {
-        if (!StringUtils.hasText(workspacePath)) {
-            throw new TeamPlanRejectedException("worktree_not_git",
-                    "worktree 隔离要求父任务工作区为 git 仓库根（工作区为空）");
-        }
-        try {
-            Path root = Path.of(workspacePath);
-            if (!Files.exists(root.resolve(".git"))) {
-                throw new TeamPlanRejectedException("worktree_not_git",
-                        "worktree 隔离要求父任务工作区为 git 仓库根（未找到 .git）");
-            }
-        } catch (InvalidPathException ex) {
-            throw new TeamPlanRejectedException("worktree_not_git",
-                    "worktree 隔离要求父任务工作区为 git 仓库根（路径非法）");
-        }
     }
 
     /** 子任务输入 = description + 角色 + 团队 brief（D4：只传任务/共享 brief，不传父历史/CoT）。 */

@@ -119,6 +119,10 @@ class TaskRunContext:
     #: Java ``task_runs.run_id``（P5/V2）：状态回调与 30s 心跳均携带；空串由 submit 拒绝。
     run_id: str = ""
     token_budget: Optional[int] = None
+    #: WB-15 C1：团队成员权限模式（None = 沿用父/全局模式；策略层取 min，只收紧）。
+    permission_mode: Optional[str] = None
+    #: WB-15 C1：审批归属任务（团队成员=父任务 id；None = 本任务）。
+    approval_task_id: Optional[int] = None
     cancelled: bool = False
     waiting_confirmation: bool = False
     #: SE-6B：澄清挂起（与 plan 确认并列，用于 ctx 保留判定与续跑路由）。
@@ -1418,6 +1422,9 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         session_id=payload.session_id,
         run_id=run_id,
         token_budget=getattr(payload, "token_budget", None),
+        # WB-15 C1：团队成员权限/审批归属（旧路径 payload 无字段 → None，行为不变）
+        permission_mode=getattr(payload, "permission_mode", None),
+        approval_task_id=getattr(payload, "approval_task_id", None),
     )
     _running_tasks[task_id] = ctx
     # 重启救援：把最小上下文留在 Redis，配合落盘 checkpoint 才能续跑（见 submit_user_input）
@@ -1473,6 +1480,9 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         ),
         "final_output": "",
         "token_budget": ctx.token_budget,
+        # WB-15 C1：团队通道成员权限模式/审批归属（旧路径为空/None，行为不变）
+        "permission_mode": str(ctx.permission_mode or ""),
+        "approval_task_id": ctx.approval_task_id,
         "tokens_used": 0,
         "budget_warned": False,
         "budget_exceeded": False,
@@ -2659,6 +2669,8 @@ def _evaluate_permission_policy(
       - ``require=True``（delegate 子 run）时不依赖 ``ag_permission_enabled``，策略层必须生效；
       - ``child_mode`` 非空时模式取 ``min(父全局, 子 run 请求)``，``auto`` 视为
         ``workspace_write``（只收紧，父更严时子不得放宽）。
+    WB-15 C1：团队成员把计划 ``permission_mode`` 写入 state，调用点无条件传入
+    ``child_mode`` 并强制策略层（``require``），因此 min 语义同样作用于团队通道。
     """
     if not require and not _ag_permission_enabled():
         return None
@@ -3442,7 +3454,9 @@ async def _call_llm_for_reply(
         str(code) for code in (state_view.get("tool_allowlist") or []) if str(code).strip()
     ]
     effective_tool_set = set(tool_allowlist)
-    child_mode = str(state_view.get("permission_mode") or "") if delegate_child else ""
+    # WB-15 C1：state 里只要有 permission_mode 就取 min(父全局, 模式)（团队通道会传）；
+    # delegate 子 run 行为不变（其 permission_mode 本就写在 state 中）。
+    child_mode = str(state_view.get("permission_mode") or "")
     # WB-4 收口：步骤事件回填 run 归属（Java 侧 task_events.run_id；缺失时保持 NULL）。
     step_run_id = str(state_view.get("run_id") or "").strip() or None
     # WB-2b：flag 开启时懒连接 MCP server，并把工具合并进 registry（失败只告警）。
@@ -3701,13 +3715,15 @@ async def _call_llm_for_reply(
                 )
                 continue
 
-            # ---- AG-3 权限策略（默认关闭；delegate 子 run 强制执行，只收紧） ----
+            # ---- AG-3 权限策略（默认关闭；delegate/团队模式强制生效，只收紧） ----
             policy_decision = _evaluate_permission_policy(
                 name,
                 call_args,
                 workspace_path,
                 child_mode=child_mode or None,
-                require=delegate_child,
+                # WB-15 C1：团队通道用 state.permission_mode 强制策略层；
+                # 旧路径（无 mode）仍不依赖 ag_permission_enabled，行为不变。
+                require=delegate_child or bool(child_mode),
             )
             if policy_decision is not None and policy_decision.effect.value == "deny":
                 await _emit_tool_call_event(
@@ -3825,9 +3841,9 @@ async def _call_llm_for_reply(
             # ---- WB-10 / D7：审批集中 leader ----
             # 子 run 有审批人（父任务在线且交互）→ 许可面板/回执归属父任务；
             # headless（无审批人）→ ask/高风险一律 deny(no_approver)，不得默认放行。
-            approver_task_id = (
-                int(state_view.get("approval_task_id") or 0) if delegate_child else 0
-            )
+            # WB-15 C1：团队成员（非 delegate）也按 state.approval_task_id 归集审批；
+            # 旧路径无该键 → 0 → 面板仍归属本任务，行为不变。
+            approver_task_id = int(state_view.get("approval_task_id") or 0)
             approver_available = (
                 not delegate_child
                 or (
@@ -6753,6 +6769,50 @@ async def _report_parent_status(
         logger.debug("父任务状态回调失败：task_id=%s error=%s", parent_task_id, type(exc).__name__)
 
 
+# ---------------------------------------------------------------------------
+# WB-15：团队 runner 接线（不改变旧 supervisor / delegate 语义）
+# ---------------------------------------------------------------------------
+
+
+def register_team_supervisor(
+    *,
+    parent_task_id: int,
+    user_id: int,
+    child_task_ids: Sequence[int],
+    session_id: str = "",
+    workspace_path: str = "",
+    run_id: Optional[str] = None,
+) -> TaskRunContext:
+    """把团队父任务登记为 supervisor 运行态（WB-15）。
+
+    目的只有一条：父任务 ``stop`` 走既有 ``_stop_supervisor_task`` 级联——按
+    ``child_task_ids`` 取消成员图协程句柄（成员 run 由各自图取消回调收口），
+    团队 runner 只观察 ``ctx.cancelled`` 退出。不新建 run/心跳/任务行。
+    """
+    ctx = TaskRunContext(
+        task_id=parent_task_id,
+        agent_id=0,
+        user_id=user_id,
+        command_mode="goal",
+        workspace_path=workspace_path,
+        input_text="",
+        agent_config=AgentConfig(id=0, name="团队协调者"),
+        session_id=session_id,
+        run_id=run_id or "",
+        is_supervisor=True,
+    )
+    ctx.child_task_ids.update(int(task_id) for task_id in child_task_ids)
+    _running_tasks[parent_task_id] = ctx
+    return ctx
+
+
+def unregister_team_supervisor(parent_task_id: int) -> None:
+    """清理团队父任务运行态（幂等；不动成员句柄，由各自图结束时清理）。"""
+    _task_handles.pop(parent_task_id, None)
+    _running_tasks.pop(parent_task_id, None)
+    _revoked_mandates.pop(parent_task_id, None)
+
+
 __all__ = [
     "ManagerAgent",
     "SchedulerLimits",
@@ -6766,6 +6826,7 @@ __all__ = [
     "get_run_context",
     "list_running_tasks",
     "manager_node",
+    "register_team_supervisor",
     "run_delegate_child",
     "run_supervisor_request",
     "run_supervisor_task",
@@ -6774,4 +6835,5 @@ __all__ = [
     "stop_task",
     "submit_task",
     "submit_user_input",
+    "unregister_team_supervisor",
 ]
