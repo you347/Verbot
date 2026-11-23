@@ -299,10 +299,42 @@ def _expect_invalid(
     needle: str,
 ) -> None:
     with pytest.raises(ApiError) as info:
-        _call(monkeypatch, [raw], remaining_budget=remaining_budget)
+        # 非法输出重试一次后才 422（见 generate_team_plan 的 attempt 逻辑）。
+        _call(monkeypatch, [raw, raw], remaining_budget=remaining_budget)
     assert info.value.http_status == 422
     assert info.value.code == ErrorCode.PARAM_INVALID
     assert needle in info.value.message
+
+
+def test_invalid_json_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真 LLM 偶发非 JSON：第一次非法 → 用更严格提示重试一次 → 成功。"""
+    monkeypatch.setattr(settings, "ag_team_enabled", True)
+    captured = _install_fake_llm(monkeypatch, ["这不是 JSON", _plan_json()])
+    plan = _run(
+        generate_team_plan(
+            input_text="调研并输出方案", agents=AGENTS, remaining_budget=None, timeout_seconds=5.0
+        )
+    )
+    assert len(plan.members) == 3
+    assert len(captured["invocations"]) == 2
+    assert "严格合法的 JSON" in captured["invocations"][1][-1].content
+
+
+def test_invalid_json_retries_then_raises_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    """两次都非法才 422，且只重试一次（不会无限循环）。"""
+    monkeypatch.setattr(settings, "ag_team_enabled", True)
+    captured = _install_fake_llm(monkeypatch, ["不是 JSON", "仍然不是 JSON"])
+    with pytest.raises(ApiError) as info:
+        _run(
+            generate_team_plan(
+                input_text="调研并输出方案",
+                agents=AGENTS,
+                remaining_budget=None,
+                timeout_seconds=5.0,
+            )
+        )
+    assert info.value.http_status == 422
+    assert len(captured["invocations"]) == 2
 
 
 def test_member_count_below_minimum_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -603,7 +635,9 @@ def test_endpoint_parent_id_mismatch_rejected(
 def test_endpoint_invalid_model_output_is_422(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_fake_llm(monkeypatch, [_plan_json(members=[_member(0)])])
+    _install_fake_llm(
+        monkeypatch, [_plan_json(members=[_member(0)]), _plan_json(members=[_member(0)])]
+    )
     response = client.post(
         PATH,
         headers=HEADERS,
