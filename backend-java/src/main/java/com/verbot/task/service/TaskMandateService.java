@@ -119,6 +119,19 @@ public class TaskMandateService {
     }
 
     /**
+     * 以**显式收窄**的工具集签发授权（WB-8 delegate）。
+     *
+     * <p>与 {@link #issue(Task)} 的唯一区别是工具集不再取该 Agent 的全量绑定技能，而是由
+     * 调用方传入「父 mandate ∩ 子 agent 技能 ∩ 派发 allowlist」的交集（D7：只收紧）。
+     * 其余语义完全一致：写 {@code task_mandates}、回填 {@code tasks.mandate_id}、
+     * 写 {@code created} 事件，与子任务行/子 run 同一事务。</p>
+     */
+    @Transactional
+    public Mandate issueScoped(Task task, List<String> allowedTools) {
+        return insert(task, allowedTools, false, true);
+    }
+
+    /**
      * 存量补发：已有授权直接回填 {@code tasks.mandate_id}；否则按给定工具集签发（不写 created 事件）。
      *
      * <p>{@code INSERT IGNORE} 依赖唯一键实现幂等，重复执行不会产生第二行。</p>

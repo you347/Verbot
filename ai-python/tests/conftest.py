@@ -49,6 +49,12 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ag_context_enabled", False)
     monkeypatch.setattr(settings, "ag_permission_enabled", False)
     monkeypatch.setattr(settings, "ag_snapshot_enabled", False)
+    # WB-8：delegate 开关默认关闭；隔离默认开启（仅 delegate 子 run 生效）。
+    monkeypatch.setattr(settings, "ag_subagent_delegate_enabled", False)
+    monkeypatch.setattr(settings, "ag_subagent_context_isolation", True)
+    # WB-11：worktree 隔离默认关闭；根目录留空（由 default_worktree_root 解析）。
+    monkeypatch.setattr(settings, "ag_subagent_worktree_enabled", False)
+    monkeypatch.setattr(settings, "ag_worktree_root", "")
 
 
 @pytest.fixture(autouse=True)
@@ -82,3 +88,13 @@ def _isolate_effect_queue(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     effects.reset_effect_queue()
     yield
     effects.reset_effect_queue()
+
+
+@pytest.fixture(autouse=True)
+def _reset_unique_writer() -> None:
+    """WB-11：每个用例前后清空进程内 unique-writer 登记，避免作用域跨用例泄漏。"""
+    from app.workspace.write_scope import get_unique_writer
+
+    get_unique_writer().clear()
+    yield
+    get_unique_writer().clear()

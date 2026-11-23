@@ -206,6 +206,23 @@ def _assert_mandate_active(task_id: Optional[int]) -> None:
         raise MandateRevokedError(f"任务授权已撤销：{reason}")
 
 
+def _assert_child_mandates_active(
+    state: Optional[Mapping[str, Any]], task_id: Optional[int]
+) -> None:
+    """delegate 子 run 的安全点：本任务 + 父任务授权都必须有效（设计 §8.1）。
+
+    父 mandate 撤销时 Java 会推送 ``mandate/revoked``（父任务在 ``_running_tasks`` 中），
+    子 run 在安全点据此停止，不继续消耗父授权。
+    """
+    _assert_mandate_active(task_id)
+    if state is None:
+        return
+    if bool(state.get("delegate_child") or state.get("context_isolated")):
+        parent_id = state.get("approval_task_id")
+        if parent_id:
+            _assert_mandate_active(int(parent_id))
+
+
 async def _validate_mandate(payload: TaskExecuteRequest) -> None:
     """执行前校验 Java 下发的 Mandate（V3-P）。
 
@@ -361,6 +378,22 @@ class TaskGraphState(TypedDict, total=False):
     aggregation: dict[str, Any]
     manager_agent: Any
     manager_used_llm: bool
+    # ---- WB-8 delegate（D3 上下文隔离 / D7 有效工具）----
+    #: 子 run 隔离标记：True 时 persist/notify 不写父会话消息、不发通知/TTS、
+    #: 不写短期/长期记忆；旧 supervisor worker 不设置（默认 False，行为不变）。
+    context_isolated: bool
+    #: 有效工具白名单（父 mandate ∩ 子 agent 技能 ∩ 派发 allowlist）；空列表 = 不额外收紧。
+    tool_allowlist: list[str]
+    # ---- WB-10 delegate 权限收紧（D7；旧 supervisor/单 Agent 不设置这些键）----
+    #: delegate 子 run 标记：True 时工具集按 allowlist **严格**过滤（空 = 无工具），
+    #: 权限策略层强制执行（不依赖 ag_permission_enabled），ask 走父任务许可通道。
+    delegate_child: bool
+    #: 子 run 的许可面板/决定归属任务（= 父任务 id；None = 无审批人 → deny(no_approver)）。
+    approval_task_id: Optional[int]
+    #: 是否存在交互审批人（headless 显式传 False；ask 直接 deny(no_approver)）。
+    interactive: bool
+    #: 子 run 生效权限模式（已 min 且 auto→workspace_write；空 = 用全局模式）。
+    permission_mode: str
     # ---- SE-6B clarify（D58）：评估器驱动的挂起类型（未声明的键会被 LangGraph 丢弃）----
     clarify_criteria: list[dict[str, Any]]
     clarify_draft: dict[str, Any]
@@ -824,6 +857,8 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
     budget_exceeded = bool(state.get("budget_exceeded"))
     verification_blockers = list(state.get("verification_blockers") or [])
     verification_failed = bool(verification_blockers)
+    # WB-8 / D3：delegate 子 run 默认不写父会话消息、不写短期/长期记忆（开关只影响子 run）。
+    context_isolated = bool(state.get("context_isolated"))
     final_status = "error" if (budget_exceeded or verification_failed) else "done"
     summary = (state.get("final_output", "") or "").strip()
     if verification_failed and not summary:
@@ -839,28 +874,30 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
         # P4.5 角色分工（§5.1 冻结）：``user`` 消息由 Java 在接收请求时写入，
         # Python 只回传 ``assistant``，否则同一条用户消息会落两遍。
         # ``system`` / ``tool`` 消息 P1 起就不落库，保持不变。
-        for msg in conversation_history:
-            if msg["role"] != "assistant":
-                continue
-            payload = CallbackConversationRequest(
-                user_id=user_id,
-                agent_id=agent_config.id,
-                role=msg["role"],
-                content=msg["content"],
-                task_id=task_id,
-            ).model_dump(exclude_none=True)
-            # 契约 java-api.yaml#CallbackConversationRequest.session_id 为可空；
-            # 有会话 ID 时显式回传，避免 Java 再按 task_id 反查。
-            if session_id:
-                payload["session_id"] = session_id
-            try:
-                await client.report_conversation(payload)
-            except ApiError as exc:
-                logger.warning(
-                    "回调 conversation_logs 失败（task_id=%s role=%s code=%s），"
-                    "P1 单次失败不阻塞流程",
-                    task_id, msg["role"], exc.code,
-                )
+        # WB-8 / D3：隔离子 run 不回调 conversation（子任务结果走 task_status/work_report）。
+        if not context_isolated:
+            for msg in conversation_history:
+                if msg["role"] != "assistant":
+                    continue
+                payload = CallbackConversationRequest(
+                    user_id=user_id,
+                    agent_id=agent_config.id,
+                    role=msg["role"],
+                    content=msg["content"],
+                    task_id=task_id,
+                ).model_dump(exclude_none=True)
+                # 契约 java-api.yaml#CallbackConversationRequest.session_id 为可空；
+                # 有会话 ID 时显式回传，避免 Java 再按 task_id 反查。
+                if session_id:
+                    payload["session_id"] = session_id
+                try:
+                    await client.report_conversation(payload)
+                except ApiError as exc:
+                    logger.warning(
+                        "回调 conversation_logs 失败（task_id=%s role=%s code=%s），"
+                        "P1 单次失败不阻塞流程",
+                        task_id, msg["role"], exc.code,
+                    )
 
         # 任务状态回调：status 必须落在契约枚举内（CallbackTaskStatusRequest 枚举：
         # planning/executing/waiting_input/done/error/retrying/cancelled），完成态取 "done"。
@@ -910,30 +947,32 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
     # 私有短期记忆（D43 + P4.5）：把本轮 user/assistant 写入
     # ``session:agent:{user_id}:{agent_id}:s:{session_id}``（TTL 30 分钟）。
     # 放在 Java 回调之外、且自身 fail-soft —— 记忆失败绝不影响任务完成。
-    await _remember_turn(
-        user_id=user_id,
-        agent_id=agent_config.id,
-        input_text=state.get("input_text", "") or "",
-        output_text=state.get("final_output", "") or "",
-        # 记忆按工作区分桶：换目录后再问文件，不该读到上一个目录的答案
-        workspace_path=state.get("workspace_path") or agent_config.workspace_path,
-        session_id=session_id,
-    )
+    # WB-8 / D3：隔离子 run 不写父短期/长期/共享记忆，避免污染父会话上下文。
+    if not context_isolated:
+        await _remember_turn(
+            user_id=user_id,
+            agent_id=agent_config.id,
+            input_text=state.get("input_text", "") or "",
+            output_text=state.get("final_output", "") or "",
+            # 记忆按工作区分桶：换目录后再问文件，不该读到上一个目录的答案
+            workspace_path=state.get("workspace_path") or agent_config.workspace_path,
+            session_id=session_id,
+        )
 
-    # 私有长期记忆（D33 / T24 动作③）：LLM 抽取 → 直连写 agent_memories。
-    # 【默认关闭】settings.memory_extraction_enabled 为 false 时直接返回，零额外成本。
-    await _extract_long_term_memories(
-        user_id=user_id,
-        agent_id=agent_config.id,
-        input_text=state.get("input_text", "") or "",
-        output_text=state.get("final_output", "") or "",
-        workspace_id=agent_config.workspace_id,
-    )
+        # 私有长期记忆（D33 / T24 动作③）：LLM 抽取 → 直连写 agent_memories。
+        # 【默认关闭】settings.memory_extraction_enabled 为 false 时直接返回，零额外成本。
+        await _extract_long_term_memories(
+            user_id=user_id,
+            agent_id=agent_config.id,
+            input_text=state.get("input_text", "") or "",
+            output_text=state.get("final_output", "") or "",
+            workspace_id=agent_config.workspace_id,
+        )
 
-    # 共享短期记忆（第 2 象限 / T30）：任务**成功收尾**时写一条结论摘要
-    # （``source=auto_summary``）。只加这一次写入，不改任务状态机、事件序列与 WS 事件。
-    if final_status == "done":
-        await _remember_result_summary(user_id=user_id, summary=summary)
+        # 共享短期记忆（第 2 象限 / T30）：任务**成功收尾**时写一条结论摘要
+        # （``source=auto_summary``）。只加这一次写入，不改任务状态机、事件序列与 WS 事件。
+        if final_status == "done":
+            await _remember_result_summary(user_id=user_id, summary=summary)
 
     return {}
 
@@ -950,6 +989,8 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     final_output: str = state.get("final_output", "") or ""
     budget_exceeded = bool(state.get("budget_exceeded"))
     verification_failed = bool(state.get("verification_blockers"))
+    # WB-8 / D3：隔离子 run 不直接打扰用户（通知/TTS 由父任务统一发）；agent 状态仍更新。
+    context_isolated = bool(state.get("context_isolated"))
 
     logger.info("节点 notify：task_id=%s 发 notification + tts_request", task_id)
 
@@ -969,7 +1010,8 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
     #     不能再发一条「任务完成」自相矛盾。
     # P5/V4：先写本地 effect 队列再发送（M-4 Outbox）；notify 启动不补发。
     # done/error/waiting_input 属关键通知，quiet=0（计入健康面板）。
-    if final_output and not budget_exceeded and not verification_failed:
+    # WB-8 / D3：隔离子 run 不发父通知（父任务收口时统一提醒）。
+    if final_output and not budget_exceeded and not verification_failed and not context_isolated:
         await _emit_persistent_notify(
             state,
             key_suffix="task_done",
@@ -985,7 +1027,8 @@ async def notify_node(state: TaskGraphState) -> dict[str, Any]:
         )
 
     # 发 tts_request（让前端播报 LLM 回复；写后校验失败按 error 场景，不播「完成」）
-    if final_output:
+    # WB-8 / D3：隔离子 run 不发 TTS。
+    if final_output and not context_isolated:
         # TTS 属非关键播报：quiet=1，失败不进入健康面板（仍先入队再发）。
         await _emit_persistent_notify(
             state,
@@ -2219,7 +2262,12 @@ async def _emit_conversation_message(
     """推送 ``conversation_message`` 事件（contracts/ws/events.md §5.3）。
 
     P4.5：契约把 ``session_id`` 升为必填，前端据此把消息挂到对应会话。
+
+    WB-8 / D3：``context_isolated`` 的子 run 不写父会话消息（WS 与
+    ``conversation_logs`` 两条路都封死），由父任务统一面向用户。
     """
+    if bool(state.get("context_isolated")):
+        return
     from app.routers.ws import get_connection_manager
 
     event = build_conversation_message(
@@ -2543,14 +2591,24 @@ def _policy_path_for_tool(
 
 
 def _evaluate_permission_policy(
-    tool: str, call_args: Mapping[str, Any], workspace_path: str
+    tool: str,
+    call_args: Mapping[str, Any],
+    workspace_path: str,
+    *,
+    child_mode: Optional[str] = None,
+    require: bool = False,
 ) -> Any:
-    """AG-3 策略层（默认关闭）。返回 ``Decision`` 或 None。
+    """AG-3 策略层（默认关闭；delegate 子 run 强制开启）。返回 ``Decision`` 或 None。
 
     策略只收紧：即使返回 allow，后续仍必须过现有高风险面板与 sandbox_guard。
     配置/规则异常一律 fail-closed（DENY），不静默放行。
+
+    WB-10 / D7：
+      - ``require=True``（delegate 子 run）时不依赖 ``ag_permission_enabled``，策略层必须生效；
+      - ``child_mode`` 非空时模式取 ``min(父全局, 子 run 请求)``，``auto`` 视为
+        ``workspace_write``（只收紧，父更严时子不得放宽）。
     """
-    if not _ag_permission_enabled():
+    if not require and not _ag_permission_enabled():
         return None
     from app.safety.permission_policy import (  # noqa: WPS433
         Decision,
@@ -2559,11 +2617,13 @@ def _evaluate_permission_policy(
         PermissionPolicy,
         PermissionRequest,
         decide,
+        min_mode,
     )
     from app.safety.sandbox_guard import default_allowed_roots  # noqa: WPS433
 
     try:
-        mode = Mode(str(getattr(settings, "ag_permission_mode", "workspace_write")))
+        parent_mode = Mode(str(getattr(settings, "ag_permission_mode", "workspace_write")))
+        mode = min_mode(parent_mode, child_mode) if child_mode else parent_mode
         roots = tuple(str(p) for p in default_allowed_roots(workspace_path or None))
         policy = PermissionPolicy(mode=mode, workspace_roots=roots)
         path_value, is_symlink = _policy_path_for_tool(tool, call_args, workspace_path)
@@ -2638,11 +2698,12 @@ async def _call_tool_handler_with_snapshot(
             snapshot = None
 
     try:
-        result = await handler(
-            **call_args,
-            workspace_path=workspace_path or None,
-            agent_id=agent_id,
-        )
+        injected: dict[str, Any] = {"workspace_path": workspace_path or None}
+        # WB-8：delegate 的 agent_id 是「目标子 Agent」，与通用注入的「当前 Agent」同名。
+        # 通用路径继续注入当前 agent_id；delegate 的父 Agent 信息由 delegate_context 提供。
+        if name != "delegate":
+            injected["agent_id"] = agent_id
+        result = await handler(**call_args, **injected)
     except BaseException:
         if snapshot is not None:
             try:
@@ -2678,12 +2739,17 @@ async def _request_tool_permission(
     workspace_path: str,
     risk: Optional[str] = None,
     reason: Optional[str] = None,
+    approval_task_id: Optional[int] = None,
 ) -> str:
-    """挂起等待用户对高风险工具的决定。
+    """挂起等待用户/leader 对高风险工具的决定。
 
     返回 ``allow_once`` / ``allow_task`` / ``deny``。
     **超时按拒绝处理** —— 无人值守时默认"不做"才是安全的，
     默认放行等于护栏失效。
+
+    WB-10 / D7（审批集中 leader）：delegate 子 run 传 ``approval_task_id=父任务 id``，
+    许可面板与回执都归属父任务（leader 会话），子任务 id 不作为审批中心；
+    子 run 自身无法 resolve（``resolve_tool_permission`` 只有用户回执入口）。
     """
     if not task_id or state is None:
         # 无任务上下文（单元测试/内部调用）不阻塞
@@ -2691,11 +2757,17 @@ async def _request_tool_permission(
 
     # V3-P 安全点：高风险工具等待许可前重校验授权（已撤销则不再发起许可请求）。
     _assert_mandate_active(task_id)
+    delegate_child = bool(state.get("delegate_child") or state.get("context_isolated"))
+    if delegate_child:
+        # 设计 §8.1：父 mandate 撤销 → 子 run 在安全点停止，不再向上申请豁免。
+        _assert_mandate_active(int(approval_task_id) if approval_task_id else None)
+    panel_task_id = int(approval_task_id or task_id)
 
     request_id = uuid.uuid4().hex[:12]
     loop = asyncio.get_running_loop()
     future: asyncio.Future = loop.create_future()
-    _pending_permissions[(int(task_id), request_id)] = future
+    # 回执按 leader 任务 id 归档：前端只能以父任务 id 回执（子任务 id 不弹出/不可批）。
+    _pending_permissions[(panel_task_id, request_id)] = future
     timeout = int(getattr(settings, "tool_permission_timeout_seconds", 120) or 120)
     if reason is None:
         if tool in _KWEY_WRITE_TOOLS:
@@ -2705,18 +2777,35 @@ async def _request_tool_permission(
     if risk is None:
         risk = "write" if tool in _KWEY_WRITE_TOOLS else "exec"
 
+    def _audit_payload(**extra: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "request_id": request_id,
+            "tool": tool,
+            "agent_id": int(state.get("agent_id") or 0),
+            "approval_task_id": panel_task_id,
+        }
+        mode = str(state.get("permission_mode") or "")
+        if mode:
+            payload["mode"] = mode
+        payload.update({key: value for key, value in extra.items() if value is not None})
+        return payload
+
     try:
         # WB-3d：permission_requested 在面板发出前（只加上报，不改许可语义）。
+        # WB-10：payload 只放引用/枚举（task/agent/run/request/approval/risk/mode），不存命令原文。
         await _emit_semantic_event(
             "permission_requested",
             task_id=task_id,
             run_id=str(state.get("run_id") or ""),
             semantic_key=f"permission:{int(task_id)}:{request_id}:requested",
-            payload={"request_id": request_id, "tool": tool, "risk": risk},
+            payload=_audit_payload(risk=risk, reason="approval_required"),
             correlation_id=request_id,
         )
+        # 面板归属 leader（父任务）：子任务 id 只用于审计事件。
+        panel_state = dict(state)
+        panel_state["task_id"] = panel_task_id
         await _emit_tool_permission_request(
-            state,
+            panel_state,
             request_id=request_id,
             tool=tool,
             args=args,
@@ -2725,7 +2814,10 @@ async def _request_tool_permission(
             risk=risk,
             reason=reason,
         )
-        logger.info("等待用户许可：task_id=%s tool=%s request_id=%s", task_id, tool, request_id)
+        logger.info(
+            "等待用户许可：task_id=%s panel_task_id=%s tool=%s request_id=%s",
+            task_id, panel_task_id, tool, request_id,
+        )
         decision = await asyncio.wait_for(future, timeout=timeout)
     except asyncio.TimeoutError:
         logger.warning("操作许可超时，按拒绝处理：task_id=%s tool=%s", task_id, tool)
@@ -2735,22 +2827,27 @@ async def _request_tool_permission(
             task_id=task_id,
             run_id=str(state.get("run_id") or ""),
             semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
-            payload={"request_id": request_id, "decision": "timeout", "tool": tool},
+            payload=_audit_payload(decision="timeout", reason="timeout"),
             correlation_id=request_id,
         )
         return "deny"
     else:
+        decision_reason = {
+            "allow_once": "approved_once",
+            "allow_task": "approved_task",
+            "deny": "user_denied",
+        }.get(str(decision), "user_denied")
         await _emit_semantic_event(
             "permission_decided",
             task_id=task_id,
             run_id=str(state.get("run_id") or ""),
             semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
-            payload={"request_id": request_id, "decision": decision, "tool": tool},
+            payload=_audit_payload(decision=decision, reason=decision_reason),
             correlation_id=request_id,
         )
         return decision
     finally:
-        _pending_permissions.pop((int(task_id), request_id), None)
+        _pending_permissions.pop((panel_task_id, request_id), None)
 
 
 def resolve_tool_permission(*, task_id: int, request_id: str, decision: str) -> bool:
@@ -3135,7 +3232,13 @@ async def _generate_plan_steps(
     # 只把 Agent 真正绑定的、当前阶段可用的工具交给规划器
     try:
         registry = get_tool_registry()
-        specs = _select_enabled_skill_specs(agent_config, registry)
+        specs = _select_enabled_skill_specs(
+            agent_config,
+            registry,
+            include_delegate=bool(
+                getattr(settings, "ag_subagent_delegate_enabled", False)
+            ),
+        )
     except Exception:  # noqa: BLE001 - 工具目录异常不应阻断规划
         specs = []
     allowed_tools = {spec.code for spec in specs}
@@ -3273,7 +3376,26 @@ async def _call_llm_for_reply(
     from app.tools.registry import get_tool_registry
 
     registry = get_tool_registry()
-    specs = _select_enabled_skill_specs(agent_config, registry)
+    # WB-8：delegate 子 run 的有效工具再按 allowlist 收紧（D7）；旧路径 state 无该字段 = 不收紧。
+    # WB-10：delegate 子 run 严格过滤（空 allowlist = 无工具），并在执行前二次取交集。
+    state_view = state or {}
+    delegate_child = bool(state_view.get("delegate_child") or state_view.get("context_isolated"))
+    tool_allowlist = [
+        str(code) for code in (state_view.get("tool_allowlist") or []) if str(code).strip()
+    ]
+    effective_tool_set = set(tool_allowlist)
+    child_mode = str(state_view.get("permission_mode") or "") if delegate_child else ""
+    specs = _select_enabled_skill_specs(
+        agent_config,
+        registry,
+        tool_allowlist,
+        strict=delegate_child,
+        include_delegate=(
+            bool(getattr(settings, "ag_subagent_delegate_enabled", False))
+            and not delegate_child
+            and state_view.get("parent_task_id") is None
+        ),
+    )
     tool_codes = {spec.code for spec in specs}
 
     # chat 档即默认档（settings.bailian_model，D10）；工具循环属非推理节点，
@@ -3355,8 +3477,8 @@ async def _call_llm_for_reply(
     from app.core import steer  # noqa: WPS433
 
     for _turn in range(max_turns):
-        # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权。
-        _assert_mandate_active(task_id)
+        # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权（子 run 同时校验父授权）。
+        _assert_child_mandates_active(state, task_id)
         # SE-7B：turn 边界注入插话（上次工具回填已完成、下次 LLM 调用未开始；禁 mid-token）。
         if state is not None and task_id is not None:
             injected = await steer.inject_at_boundary(state, step_order=max(1, step_order))
@@ -3483,8 +3605,34 @@ async def _call_llm_for_reply(
             # 只保留工具声明过的参数，防止模型多传字段导致 TypeError
             call_args = {k: v for k, v in dict(raw_args).items() if k in spec.parameters}
 
-            # ---- AG-3 权限策略（默认关闭；只收紧，不替代现有 guard） ----
-            policy_decision = _evaluate_permission_policy(name, call_args, workspace_path)
+            # ---- WB-10 / D7 双保险：执行前再按「有效工具集」取一次交集 ----
+            # 技能集在循环入口已过滤；这里对每个调用再核一次，防入口/状态漂移导致扩权。
+            if delegate_child and name not in effective_tool_set:
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="tool_not_allowlisted",
+                )
+                messages.append(
+                    ToolMessage(
+                        content=f"[工具 {name} 不在子任务的有效工具集内，已忽略]",
+                        tool_call_id=call_id,
+                    )
+                )
+                continue
+
+            # ---- AG-3 权限策略（默认关闭；delegate 子 run 强制执行，只收紧） ----
+            policy_decision = _evaluate_permission_policy(
+                name,
+                call_args,
+                workspace_path,
+                child_mode=child_mode or None,
+                require=delegate_child,
+            )
             if policy_decision is not None and policy_decision.effect.value == "deny":
                 await _emit_tool_call_event(
                     "tool_call_blocked",
@@ -3595,6 +3743,110 @@ async def _call_llm_for_reply(
 
             # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
             needs_user_approval = (name in _HIGH_RISK_TOOLS) or policy_ask
+            # ---- WB-10 / D7：审批集中 leader ----
+            # 子 run 有审批人（父任务在线且交互）→ 许可面板/回执归属父任务；
+            # headless（无审批人）→ ask/高风险一律 deny(no_approver)，不得默认放行。
+            approver_task_id = (
+                int(state_view.get("approval_task_id") or 0) if delegate_child else 0
+            )
+            approver_available = (
+                not delegate_child
+                or (
+                    approver_task_id > 0
+                    and bool(state_view.get("interactive", True))
+                    and bool(getattr(settings, "tool_permission_enabled", True))
+                )
+            )
+            if needs_user_approval and delegate_child and not approver_available:
+                if task_id:
+                    # 审计只放引用/枚举：request/task/agent/run/decision/reason，绝不含命令原文。
+                    denied_request_id = uuid.uuid4().hex[:12]
+                    denied_payload: dict[str, Any] = {
+                        "request_id": denied_request_id,
+                        "tool": name,
+                        "risk": "write" if name in _KWEY_WRITE_TOOLS else "exec",
+                        "agent_id": int(state_view.get("agent_id") or 0),
+                        "reason": "headless",
+                    }
+                    if approver_task_id > 0:
+                        denied_payload["approval_task_id"] = approver_task_id
+                    if child_mode:
+                        denied_payload["mode"] = child_mode
+                    await _emit_semantic_event(
+                        "permission_requested",
+                        task_id=task_id,
+                        run_id=str(state_view.get("run_id") or ""),
+                        semantic_key=(
+                            f"permission:{int(task_id)}:{denied_request_id}:requested"
+                        ),
+                        payload=denied_payload,
+                        correlation_id=denied_request_id,
+                    )
+                    await _emit_semantic_event(
+                        "permission_decided",
+                        task_id=task_id,
+                        run_id=str(state_view.get("run_id") or ""),
+                        semantic_key=(
+                            f"permission:{int(task_id)}:{denied_request_id}:decided"
+                        ),
+                        payload={
+                            "request_id": denied_request_id,
+                            "decision": "deny",
+                            "reason": "no_approver",
+                            "tool": name,
+                            "agent_id": int(state_view.get("agent_id") or 0),
+                        },
+                        correlation_id=denied_request_id,
+                    )
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="no_approver",
+                )
+                messages.append(
+                    ToolMessage(
+                        content=(
+                            f"[子任务为 headless 执行，{name} 需要人工确认，已按拒绝处理（no_approver）。"
+                            "请改用其他不需要审批的方式，或把该步骤留给父任务。]"
+                        ),
+                        tool_call_id=call_id,
+                    )
+                )
+                if trace is not None:
+                    trace.append({
+                        "tool": name,
+                        "ok": False,
+                        "elapsed_ms": 0,
+                        "args": call_args,
+                        "message": "headless 子 run 无审批人，已按拒绝处理",
+                        "data": None,
+                    })
+                step_order += 1
+                if state is not None:
+                    await _emit_task_progress(
+                        state,
+                        step_order=step_order,
+                        total_steps=max(max_turns, step_order),
+                        progress=min(90, 50 + step_order * 10),
+                        step_description=f"{name} 无审批人已拒绝",
+                        tool_used=name,
+                    )
+                if task_id is not None:
+                    await _report_task_step(
+                        task_id=task_id,
+                        step_order=step_order,
+                        description=f"{name} 无审批人已拒绝",
+                        status="skipped",
+                        tool_used=name,
+                        input_params=call_args,
+                        output_result="headless 子 run 无审批人（no_approver）",
+                        duration_ms=0,
+                    )
+                continue
             if needs_user_approval and settings.tool_permission_enabled:
                 granted = _task_permission_grants.get(int(task_id or -1), set())
                 # policy ask 不被任务级 grant 静默满足；高风险工具沿用既有 grant 语义。
@@ -3610,6 +3862,7 @@ async def _call_llm_for_reply(
                             if policy_ask and policy_decision is not None
                             else None
                         ),
+                        approval_task_id=approver_task_id or None,
                     )
                     if decision == "allow_task" and not policy_ask:
                         _task_permission_grants.setdefault(int(task_id or -1), set()).add(name)
@@ -3677,8 +3930,8 @@ async def _call_llm_for_reply(
                             )
                         continue
 
-            # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具）。
-            _assert_mandate_active(task_id)
+            # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具；子 run 含父授权）。
+            _assert_child_mandates_active(state, task_id)
             # WB-3d：started 在权限/审批通过后、handler 执行前（blocked 分支不会到这里）。
             await _emit_tool_call_event(
                 "tool_call_started",
@@ -3689,28 +3942,61 @@ async def _call_llm_for_reply(
                 tool_call_id=tool_call_id,
             )
             try:
-                if task_id is not None:
-                    # SE-7B 临界区：工具执行中受理插话只回 pending，离开边界后才注入。
-                    async with steer.critical_section(int(task_id)):
+                # WB-8：delegate 工具需要父任务上下文（task_id/user_id/state），
+                # 以 contextvar 传递，避免改变通用工具调用签名。
+                delegate_token = None
+                if name == "delegate" and state is not None and task_id is not None:
+                    from app.tools.delegate_context import (  # noqa: WPS433
+                        DelegateCallContext,
+                        set_delegate_context,
+                    )
+
+                    # WB-13：把「实时预算对象」注入只读状态视图（state.tokens_used 只在
+                    # execute 收尾时回写，工具调用点必须用 budget 的 used/limit 才能拿到
+                    # 父剩余预算的最新值）。浅拷贝避免改动 LangGraph 共享 state。
+                    delegate_state_view: dict[str, Any] = dict(state)
+                    if budget is not None:
+                        delegate_state_view["_delegate_budget_limit"] = budget.get("limit")
+                        delegate_state_view["_delegate_budget_used"] = int(budget.get("used") or 0)
+                    delegate_token = set_delegate_context(
+                        DelegateCallContext(
+                            task_id=int(task_id),
+                            user_id=int(state.get("user_id") or 0),
+                            agent_id=int(agent_id or 0),
+                            session_id=str(state.get("session_id") or ""),
+                            workspace_path=workspace_path or "",
+                            parent_task_id=state.get("parent_task_id"),
+                            state=delegate_state_view,
+                        )
+                    )
+                try:
+                    if task_id is not None:
+                        # SE-7B 临界区：工具执行中受理插话只回 pending，离开边界后才注入。
+                        async with steer.critical_section(int(task_id)):
+                            result = await _call_tool_handler_with_snapshot(
+                                handler,
+                                name=name,
+                                call_args=call_args,
+                                workspace_path=workspace_path,
+                                agent_id=agent_id,
+                                task_id=task_id,
+                                step_order=step_order,
+                            )
+                    else:
                         result = await _call_tool_handler_with_snapshot(
                             handler,
                             name=name,
                             call_args=call_args,
                             workspace_path=workspace_path,
                             agent_id=agent_id,
-                            task_id=task_id,
+                            task_id=None,
                             step_order=step_order,
                         )
-                else:
-                    result = await _call_tool_handler_with_snapshot(
-                        handler,
-                        name=name,
-                        call_args=call_args,
-                        workspace_path=workspace_path,
-                        agent_id=agent_id,
-                        task_id=None,
-                        step_order=step_order,
-                    )
+                finally:
+                    if delegate_token is not None:
+                        from app.tools.delegate_context import reset_delegate_context  # noqa: WPS433
+
+                        reset_delegate_context(delegate_token)
             except PathNotAllowedError:
                 # 模型常写相对路径（"demo-workspace/x.txt"），解析后落在工作区外被拒。
                 # 安全边界不动（仍然拒绝），但把「正确做法」回灌给模型，让它自己纠正 ——
@@ -3895,23 +4181,49 @@ async def _call_llm_for_reply(
     return final_text or ""
 
 
-def _select_enabled_skill_specs(agent_config: AgentConfig, registry: Any) -> list[Any]:
+def _select_enabled_skill_specs(
+    agent_config: AgentConfig,
+    registry: Any,
+    tool_allowlist: Optional[Sequence[str]] = None,
+    *,
+    strict: bool = False,
+    include_delegate: bool = False,
+) -> list[Any]:
     """取本次可绑定的工具集：``agent_config.skills`` ∩ ``registry.list_enabled()``。
 
     执行前用 ``registry.assert_invokable`` 逐个过滤（被门禁拦截的技能剔除并记日志）。
+
+    WB-8（D7 只收紧）：``tool_allowlist`` 非空时再取交集——delegate 子 run 的有效工具 =
+    父 mandate ∩ 子 agent 技能 ∩ 派发 allowlist；为空/None 时保持既有行为（supervisor 不变）。
+
+    WB-10：``strict=True``（delegate 子 run）时空 allowlist 表示**无任何有效工具**
+    （fail-closed），不得退化为「不额外收紧」。
     """
     enabled = {spec.code for spec in registry.list_enabled()}
+    allow = {code for code in (tool_allowlist or []) if isinstance(code, str) and code.strip()}
     selected: list[Any] = []
     seen: set[str] = set()
     for skill in agent_config.skills:
         code = skill.skill_code
         if code in seen or code not in enabled:
             continue
+        if strict:
+            if code not in allow:
+                continue
+        elif allow and code not in allow:
+            continue
         seen.add(code)
         try:
             selected.append(registry.assert_invokable(code))
         except ApiError:
             logger.warning("技能 %s 未通过工具门禁，已从本次工具集剔除", code)
+    # WB-8：delegate 是管理类工具，不在 Agent 技能表里；启用 flag 时只给
+    # 非 delegate 子 run 的顶层父任务追加（子 run strict/深度由工具自身再拒绝）。
+    if include_delegate and not strict and "delegate" not in seen and "delegate" in enabled:
+        try:
+            selected.append(registry.assert_invokable("delegate"))
+        except ApiError:
+            logger.warning("delegate 未通过工具门禁，已跳过")
     return selected
 
 
@@ -3927,6 +4239,8 @@ _TOOL_REQUIRED_PARAMS: dict[str, list[str]] = {
     "kwey_write": ["path", "content"],
     "kwey_append": ["path", "text"],
     "kwey_create": ["path"],
+    # WB-8：delegate 必填目标 Agent 与任务说明
+    "delegate": ["agent_id", "description"],
 }
 
 #: 参数类型覆盖（默认 string）；仅登记非字符串参数
@@ -3938,6 +4252,22 @@ _TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {
     "kwey_read": {"offset": "integer", "max_chars": "integer"},
     "kwey_write": {"frontmatter": "object", "base_mtime": "number"},
     "kwey_create": {"frontmatter": "object"},
+    # WB-8：delegate 的数值/数组参数
+    "delegate": {
+        "agent_id": "integer",
+        "budget": "integer",
+        "depends_on": "array",
+        "tool_allowlist": "array",
+        "constraints": "array",
+        "references": "array",
+        # WB-11：写作用域是 {mode, paths} 对象（isolation/base_ref 用默认 string）
+        "write_scope": "object",
+    },
+}
+
+#: 数组参数的 items 类型（默认 string）
+_TOOL_PARAM_ITEMS: dict[str, dict[str, str]] = {
+    "delegate": {"depends_on": "integer"},
 }
 
 
@@ -3949,12 +4279,17 @@ def _build_tool_schemas(specs: list[Any]) -> list[dict[str, Any]]:
     schemas: list[dict[str, Any]] = []
     for spec in specs:
         overrides = _TOOL_PARAM_TYPES.get(spec.code, {})
+        item_types = _TOOL_PARAM_ITEMS.get(spec.code, {})
         properties: dict[str, Any] = {}
         for param_name, param_desc in spec.parameters.items():
-            properties[param_name] = {
-                "type": overrides.get(param_name, "string"),
+            param_type = overrides.get(param_name, "string")
+            prop: dict[str, Any] = {
+                "type": param_type,
                 "description": param_desc,
             }
+            if param_type == "array":
+                prop["items"] = {"type": item_types.get(param_name, "string")}
+            properties[param_name] = prop
         schemas.append(
             {
                 "type": "function",
@@ -4274,6 +4609,28 @@ def _build_work_report(state: TaskGraphState, status: str = "done") -> Any:
                 "size_bytes": data.get("size"),
                 "source_tool": "file_write",
             })
+
+    # WB-8 / D4：delegate 子 run 的 work_reports 里追加一段约定键（JSON，不新建表），
+    # 让「子 run 结果协议」可在既有 work_reports.evidence 中追溯；不存正文/堆栈/密钥。
+    if bool(state.get("context_isolated")):
+        evidence.append(
+            {
+                "kind": "agent_run_result_v1",
+                "agent_run_id": state.get("run_id") or None,
+                "task_id": state.get("task_id"),
+                "parent_task_id": state.get("parent_task_id"),
+                "agent_id": state.get("agent_id"),
+                "status": status,
+                "summary_chars": len(final_output),
+                "usage": {
+                    "tokens_used": int(state.get("tokens_used") or 0),
+                    "is_estimated": True,
+                },
+                "checkpoint_refs": [],
+                "checkpoint_status": "unavailable",
+                "diff": {"available": False, "reason": "wb8_no_worktree"},
+            }
+        )
 
     return CallbackReportRequest(
         # 幂等键按任务固定：同一任务重复回调不会堆出多份简报
@@ -5148,8 +5505,26 @@ async def _run_worker_subtask(
     workspace_path: str,
     command_mode: CommandMode,
     session_id: str = "",
+    context_isolated: bool = False,
+    tool_allowlist: Optional[Sequence[str]] = None,
+    delegate_child: bool = False,
+    approval_task_id: Optional[int] = None,
+    interactive: bool = True,
+    permission_mode: Optional[str] = None,
+    token_budget: Optional[int] = None,
 ) -> dict[str, Any]:
-    """默认 worker 运行器：用**参数化的单 Agent 图**跑一个子任务。"""
+    """默认 worker 运行器：用**参数化的单 Agent 图**跑一个子任务。
+
+    WB-8：delegate 子 run 传 ``context_isolated=True``（D3：不写父会话消息/通知/记忆）
+    + ``tool_allowlist``（D7：有效工具再收紧）；旧 supervisor 路径默认 False/None，行为不变。
+
+    WB-10 / D7：``delegate_child`` 严格按有效工具集过滤 + 强制策略层；``approval_task_id``
+    是许可面板/回执归属的父任务（leader）；``interactive=False``（headless）时 ask 直接
+    deny(no_approver)；``permission_mode`` 是已 min 的子 run 生效模式（auto→workspace_write）。
+
+    WB-13：``token_budget`` 写入子 worker state（None = 不限制）。耗尽由既有
+    ``_call_llm_for_reply`` 预算护栏中止 → ``budget_exceeded`` → persist error 收口。
+    """
     graph = build_worker_graph(thread_namespace=f"worker:{subtask.task_id}")
     state: TaskGraphState = {
         "task_id": subtask.task_id,
@@ -5167,6 +5542,18 @@ async def _run_worker_subtask(
         # WB-7 前置：worker 的 run_id 必须进 state，否则语义事件/状态回调的
         # semantic_key 退化为空 run，重试时 event_id 可能撞车。
         "run_id": subtask.run_id or "",
+        "context_isolated": bool(context_isolated),
+        "tool_allowlist": [str(code) for code in (tool_allowlist or []) if str(code).strip()],
+        # WB-13：子 run token 预算（None = 不限制；旧 supervisor 路径不传，行为不变）。
+        "token_budget": int(token_budget) if token_budget else None,
+        "tokens_used": 0,
+        "budget_warned": False,
+        "budget_exceeded": False,
+        # WB-10 / D7：子 run 权限收紧（旧 supervisor 默认 delegate_child=False，行为不变）
+        "delegate_child": bool(delegate_child),
+        "approval_task_id": int(approval_task_id) if approval_task_id else None,
+        "interactive": bool(interactive),
+        "permission_mode": str(permission_mode or ""),
     }
     config = {
         "configurable": {
@@ -5191,6 +5578,13 @@ async def _run_worker_subtask(
         "agent_id": agent_config.id,
         "output": result.get("final_output") or "",
         "error": result.get("error"),
+        # WB-8 / D4：供 delegate 结果收集 artifacts/usage/evidence（supervisor 汇总忽略多余键）
+        "tool_trace": list(result.get("tool_trace") or []),
+        "tokens_used": int(result.get("tokens_used") or 0),
+        "verification_blockers": list(result.get("verification_blockers") or []),
+        "budget_exceeded": bool(result.get("budget_exceeded")),
+        # WB-13：供 delegate D4 usage 核对（预算上限与是否耗尽）
+        "token_budget": int(token_budget) if token_budget else None,
     }
 
 
@@ -5199,10 +5593,14 @@ def _build_subtask_report(
     *,
     runner_result: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """把子任务终态组装为**结构化工作报告**（字段对齐 M1-F ``work_reports``）。"""
+    """把子任务终态组装为**结构化工作报告**（字段对齐 M1-F ``work_reports``）。
+
+    WB-8：``runner_result`` 额外携带的 ``tool_trace/tokens_used`` 以 additive 键透传，
+    供 delegate 收集 D4 的 artifacts/usage/evidence；旧 supervisor 汇总忽略这些键。
+    """
     status = subtask.status
     output = (runner_result or {}).get("output") if runner_result else subtask.result
-    return {
+    report = {
         "task_id": subtask.task_id,
         "parent_task_id": subtask.parent_task_id,
         "agent_id": subtask.agent_id,
@@ -5213,6 +5611,16 @@ def _build_subtask_report(
         "evidence": [{"source": "worker", "task_id": subtask.task_id, "agent_id": subtask.agent_id}],
         "open_issues": [] if status == "done" else [subtask.error or status],
     }
+    if runner_result:
+        report["tool_trace"] = list(runner_result.get("tool_trace") or [])
+        report["tokens_used"] = int(runner_result.get("tokens_used") or 0)
+        # WB-13：预算/完成闸结果随报告透传（delegate D4 与父汇总用；旧路径无这些键）
+        report["budget_exceeded"] = bool(runner_result.get("budget_exceeded"))
+        if runner_result.get("token_budget") is not None:
+            report["token_budget"] = int(runner_result.get("token_budget"))
+        if runner_result.get("verification_blockers"):
+            report["verification_blockers"] = list(runner_result.get("verification_blockers"))
+    return report
 
 
 async def _persist_subtask_status(subtask: Subtask) -> None:
@@ -5335,6 +5743,14 @@ async def run_supervisor_task(
     report_status: bool = True,
     session_id: str = "",
     run_id: Optional[str] = None,
+    context_isolated: bool = False,
+    tool_allowlist: Optional[Sequence[str]] = None,
+    delegate_child: bool = False,
+    approval_task_id: Optional[int] = None,
+    interactive: bool = True,
+    permission_mode: Optional[str] = None,
+    report_parent_status: Optional[bool] = None,
+    token_budget: Optional[int] = None,
 ) -> dict[str, Any]:
     """多 Agent 编排入口：调度器排程 → 并行 worker（参数化单 Agent 图）→ 管理者汇总。
 
@@ -5353,6 +5769,15 @@ async def run_supervisor_task(
         registry: 运行中任务注册表（默认进程内单例）；用于多 Agent 并发可见性。
         report_status: 是否回调 Java 更新子任务状态（单测可关闭）。
         run_id: 父任务在 Java ``task_runs`` 的 run（P5/D4）；为空时维持旧行为（无心跳/空 run_id）。
+        context_isolated: WB-8：子 worker 使用隔离子 run 语义（D3）；旧 supervisor 默认 False。
+        tool_allowlist: WB-8：子 worker 的有效工具白名单（D7 只收紧）；None = 不额外收紧。
+        delegate_child/approval_task_id/interactive/permission_mode: WB-10：delegate 子 run
+            的权限收紧（严格 allowlist / leader 审批归属 / headless 判定 / 生效模式）；
+            旧 supervisor 默认 False/None/True/None，行为不变。
+        report_parent_status: 是否回调“父任务”终态；None = 跟随 ``report_status``（旧行为）。
+            delegate 同步执行时父任务仍在运行，必须传 False，避免把父任务提前收口。
+        token_budget: WB-13：子任务 token 预算（None = 不限制）；仅 delegate 同步单子任务
+            路径传入，旧 supervisor 调用不传，行为不变。耗尽时按 ``error`` 收口（不置 done）。
     """
     from app.core.state import get_running_task_registry
 
@@ -5369,6 +5794,13 @@ async def run_supervisor_task(
                 workspace_path=workspace_path,
                 command_mode=command_mode,
                 session_id=session_id,
+                context_isolated=context_isolated,
+                tool_allowlist=tool_allowlist,
+                delegate_child=delegate_child,
+                approval_task_id=approval_task_id,
+                interactive=interactive,
+                permission_mode=permission_mode,
+                token_budget=token_budget,
             )
 
         runner: WorkerRunner = _default_runner
@@ -5478,7 +5910,16 @@ async def run_supervisor_task(
             for st, res in zip(batch, results):
                 if isinstance(res, dict):
                     runner_result: Optional[dict[str, Any]] = res
-                    scheduler.mark_done(st.task_id, result=str(res.get("output") or ""))
+                    # WB-13：完成闸——预算耗尽/写后校验阻断的 worker **不得**记为 done；
+                    # 走与异常相同的 error 收口（子任务状态/回调均为 error，不伪造 done）。
+                    if bool(res.get("budget_exceeded")):
+                        scheduler.mark_error(st.task_id, "budget_exceeded")
+                    elif res.get("verification_blockers"):
+                        scheduler.mark_error(st.task_id, "verification_blockers")
+                    elif res.get("error"):
+                        scheduler.mark_error(st.task_id, str(res.get("error")))
+                    else:
+                        scheduler.mark_done(st.task_id, result=str(res.get("output") or ""))
                 else:
                     runner_result = None
                     if timed_out and isinstance(res, asyncio.CancelledError):
@@ -5510,7 +5951,8 @@ async def run_supervisor_task(
             aggregation = await manager.aggregate(reports=reports, parent_task_id=parent_task_id)
 
         final_status = "error" if scheduler.has_failure() else "done"
-        if report_status:
+        # WB-8：delegate 同步执行时父任务仍在运行，不能回写父任务终态（report_parent_status=False）。
+        if report_status and (report_parent_status is None or report_parent_status):
             await _report_parent_status(parent_task_id, final_status, aggregation, run_id=run_id)
 
         return {
@@ -5609,6 +6051,547 @@ async def run_supervisor_request(payload: SupervisorTaskRequest) -> dict[str, An
     )
 
 
+def _validate_delegate_child_mandate(
+    *,
+    mandate: Optional[Mapping[str, Any]],
+    tool_allowlist: Optional[Sequence[str]],
+    workspace_path: str,
+) -> list[str]:
+    """校验 Java 签发的子 Mandate（WB-10 / D7，fail-closed），返回有效工具集。
+
+    设计 §8.6：子 Mandate 未在 Python 校验 → WB-10 在子 run 启动前补上。
+    有效工具 = 派发 ``tool_allowlist`` ∩ ``mandate.allowed_tools``（双保险，只收紧）；
+    空交集/通配/工作区不一致/缺版本一律拒绝，不创建子 run 执行。
+
+    Raises:
+        ApiError: FORBIDDEN（授权缺失/非法），调用方负责收口子任务终态。
+    """
+
+    def _invalid(reason: str) -> ApiError:
+        return ApiError(ErrorCode.FORBIDDEN, f"子 run 授权无效：{reason}", http_status=403)
+
+    if not isinstance(mandate, Mapping):
+        raise _invalid("缺少 mandate 引用")
+    try:
+        mandate_id = int(mandate.get("mandate_id") or 0)
+    except (TypeError, ValueError):
+        raise _invalid("mandate_id 非法")
+    if mandate_id <= 0:
+        raise _invalid("mandate_id 非法")
+    if not str(mandate.get("policy_version") or "").strip():
+        raise _invalid("policy_version 缺失")
+    allowed_raw = mandate.get("allowed_tools")
+    if not isinstance(allowed_raw, (list, tuple)) or not allowed_raw:
+        raise _invalid("allowed_tools 为空")
+    allowed = {str(code).strip() for code in allowed_raw if str(code).strip()}
+    if not allowed or "*" in allowed:
+        raise _invalid("allowed_tools 非法（空/通配）")
+    mandate_workspace = mandate.get("workspace_path")
+    if mandate_workspace is not None and str(mandate_workspace) != str(workspace_path or ""):
+        raise _invalid("workspace_path 与子 run 不一致")
+    allow = {str(code).strip() for code in (tool_allowlist or []) if str(code).strip()}
+    effective = sorted(allowed & allow)
+    if not effective:
+        raise _invalid("有效工具交集为空（permission_widening）")
+    return effective
+
+
+def _delegate_preflight_failure(
+    *,
+    agent_run_id: str,
+    task_id: int,
+    parent_task_id: int,
+    agent_id: int,
+    status: str,
+    reason_code: str,
+    message: str,
+    isolation: str = "shared",
+    worktree: Optional[Mapping[str, Any]] = None,
+    conflicts: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> dict[str, Any]:
+    """子 run **执行前**被拒绝/失败时的 D4 结果（WB-11：worktree/作用域失败不静默降级）。
+
+    与正常结果同形；``diff.available=False + reason=reason_code`` 明确「没有可评审的
+    产物」，``worktree.created=False`` 表示未创建或已回滚，父 Agent 不得假设已共享执行。
+    """
+    from app.schemas.delegate import SUMMARY_MAX_BYTES, truncate_utf8
+
+    text = truncate_utf8(str(message or reason_code), SUMMARY_MAX_BYTES)
+    raw_message = str(message or reason_code)
+    return {
+        "agent_run_id": agent_run_id,
+        "task_id": task_id,
+        "parent_task_id": parent_task_id,
+        "agent_id": agent_id,
+        "status": status,
+        "summary": text,
+        "artifacts": [],
+        "diff": {"available": False, "reason": reason_code},
+        "checkpoint_refs": [{"unavailable": True, "reason": "wb8_ephemeral_checkpointer"}],
+        "conflicts": [dict(item) for item in (conflicts or [])],
+        "usage": {"tokens_used": 0, "duration_ms": 0, "is_estimated": True},
+        "error": {
+            "code": reason_code,
+            "message_chars": len(raw_message),
+            "message_sha256": hashlib.sha256(raw_message.encode("utf-8")).hexdigest(),
+            "retryable": False,
+        },
+        "open_issues": [raw_message],
+        "evidence": [
+            {"kind": "task", "task_id": task_id},
+            {"kind": "agent_run", "agent_run_id": agent_run_id},
+        ],
+        "isolation": isolation,
+        "worktree": dict(worktree or {"requested": isolation == "worktree", "created": False}),
+    }
+
+
+async def run_delegate_child(
+    *,
+    agent_run_id: str,
+    task_id: int,
+    parent_task_id: int,
+    agent_id: int,
+    role: str = "",
+    prompt: str,
+    agent_config_payload: Any,
+    workspace_path: str,
+    user_id: int,
+    tool_allowlist: Optional[Sequence[str]] = None,
+    context_isolated: bool = True,
+    mandate: Optional[Mapping[str, Any]] = None,
+    permission_mode: Optional[str] = None,
+    interactive: bool = True,
+    isolation: str = "shared",
+    write_scope: Optional[Mapping[str, Any]] = None,
+    worktree_root: Optional[str] = None,
+    base_ref: Optional[str] = None,
+    token_budget: Optional[int] = None,
+) -> dict[str, Any]:
+    """同步执行一个 delegate 子 run（WB-8），返回 D4 结果（``agent_run_result_v1``）。
+
+    执行复用既有 ``run_supervisor_task`` 的**单子任务批次**（不复制调度器）：
+      - 子 worker 就是参数化单 Agent 图（``_run_worker_subtask``）；
+      - ``context_isolated=True`` → D3：子 state 空历史，不写父会话消息/通知/TTS/记忆；
+      - ``tool_allowlist`` → D7：有效工具再收紧（父 mandate ∩ 子技能 ∩ allowlist 已由 Java 算好）；
+      - ``report_parent_status=False``：父任务仍在运行，绝不回写父任务终态；
+      - 600s 子超时由 ``SchedulerLimits.task_timeout_seconds`` 兜底；父取消 → ``CancelledError``
+        → 子任务按 ``cancelled`` 收口后原样上抛（不吞取消）。
+
+    WB-10 / D7（只收紧）：
+      - ``mandate``（Java 签发结果）执行前复核，有效工具 = allowlist ∩ mandate.tools，空即拒绝；
+      - ``permission_mode`` 与父全局模式取 min（auto→workspace_write），ask 走父任务（leader）
+        批准通道；``interactive=False``（headless）时 ask 直接 deny(no_approver)。
+
+    WB-11 / D6（additive，默认 shared 零差异）：
+      - ``isolation="worktree"`` → 在父工作区外创建独立 worktree/branch，子 worker 的
+        ``workspace_path`` 指向该目录；创建失败直接 error 收口（不静默共享）；
+      - ``write_scope`` → 进程内 unique-writer；与运行中作用域重叠即 ``blocked``
+        （``workspace_conflict``），只读子 run 不占用；
+      - 结果追加 ``isolation/worktree/diff`` 引用；**不自动合并**，worktree 保留待评审。
+
+    WB-13（子预算）：
+      - ``token_budget`` 写入子 worker state，由既有 LLM 预算护栏执行；耗尽 →
+        ``budget_exceeded`` → 既有 error 收口（D4 ``status=error``，绝不返回 done）；
+      - 派发侧（Java）按「父剩余 = 父预算 − 父 llm_usage − 已分配子预算」分配；
+        首版**不回收**未使用预算：子任务行上的 ``token_budget`` 永久占用父额度，
+        子结束不返还余额（报告注明该保守策略）。
+
+    Returns:
+        D4 结果 dict（含 ``agent_run_id/task_id/parent_task_id/agent_id/status/summary/
+        artifacts/diff/checkpoint_refs/conflicts/usage/error/open_issues/evidence``）。
+    """
+    from app.schemas.delegate import SUMMARY_MAX_BYTES, truncate_utf8
+    from app.schemas.internal import AgentConfig
+
+    try:
+        config = AgentConfig.model_validate(agent_config_payload or {})
+    except Exception as exc:  # noqa: BLE001 - 配置非法 → 子任务 error 收口，不静默
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="error",
+            message=f"子 Agent 配置非法：{type(exc).__name__}",
+        )
+        raise
+    if config.id != agent_id:
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="error",
+            message="子 Agent 配置与 agent_id 不一致",
+        )
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"子任务 {task_id} 的 Agent 配置不匹配（{config.id} != {agent_id}）",
+            http_status=400,
+        )
+
+    # WB-13：子预算必须是正整数（None = 不限制）；非法直接收口，不进入执行。
+    if token_budget is not None:
+        try:
+            token_budget = int(token_budget)
+        except (TypeError, ValueError):
+            token_budget = 0
+        if token_budget <= 0:
+            await _finalize_delegate_terminal(
+                task_id=task_id, run_id=agent_run_id, status="error",
+                message="子任务 token_budget 必须为正整数",
+            )
+            raise ApiError(
+                ErrorCode.PARAM_INVALID, "子任务 token_budget 必须为正整数", http_status=400
+            )
+
+    # WB-10：子 Mandate 执行前复核 + 有效工具双保险（不满足直接收口 error，fail-closed）。
+    try:
+        effective_tools = _validate_delegate_child_mandate(
+            mandate=mandate, tool_allowlist=tool_allowlist, workspace_path=workspace_path,
+        )
+    except ApiError as exc:
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="error", message=exc.message,
+        )
+        raise
+
+    # WB-10：生效模式 = min(父全局, 请求)；auto→workspace_write；非法配置 fail-closed。
+    from app.safety.permission_policy import PolicyError, min_mode  # noqa: WPS433
+
+    try:
+        effective_mode = min_mode(
+            getattr(settings, "ag_permission_mode", "workspace_write"), permission_mode
+        ).value
+    except PolicyError as exc:
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="error",
+            message=f"子 run 权限模式非法：{type(exc).__name__}",
+        )
+        raise ApiError(ErrorCode.FORBIDDEN, "子 run 权限模式非法", http_status=403) from exc
+
+    # ---- WB-11 / D6：worktree 隔离 + unique-writer（additive；默认 shared 不改行为）----
+    isolation_mode = str(isolation or "shared").strip().lower() or "shared"
+    if isolation_mode not in ("shared", "worktree"):
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="error",
+            message="isolation 非法（仅 shared/worktree）",
+        )
+        raise ApiError(
+            ErrorCode.PARAM_INVALID, "isolation 非法（仅 shared/worktree）", http_status=400
+        )
+
+    scope = None
+    if write_scope is not None:
+        from app.workspace.write_scope import ScopeValidationError, WriteScope  # noqa: WPS433
+
+        try:
+            scope = WriteScope.from_raw(write_scope)
+        except ScopeValidationError as exc:
+            await _finalize_delegate_terminal(
+                task_id=task_id, run_id=agent_run_id, status="error",
+                message=f"写作用域非法：{exc.message}",
+            )
+            return _delegate_preflight_failure(
+                agent_run_id=agent_run_id, task_id=task_id, parent_task_id=parent_task_id,
+                agent_id=agent_id, status="error", reason_code=exc.reason_code,
+                message=exc.message, isolation=isolation_mode,
+            )
+
+    execution_workspace = workspace_path
+    worktree_manager = None
+    worktree_info = None
+    if isolation_mode == "worktree":
+        if not bool(getattr(settings, "ag_subagent_worktree_enabled", False)):
+            message = "worktree 隔离开关未开启（ag_subagent_worktree_enabled=false）"
+            await _finalize_delegate_terminal(
+                task_id=task_id, run_id=agent_run_id, status="error", message=message,
+            )
+            return _delegate_preflight_failure(
+                agent_run_id=agent_run_id, task_id=task_id, parent_task_id=parent_task_id,
+                agent_id=agent_id, status="error", reason_code="worktree_disabled",
+                message=message, isolation=isolation_mode,
+            )
+        if effective_mode == "read_only":
+            message = "只读子 run 不使用 worktree（只读共享父工作区）"
+            await _finalize_delegate_terminal(
+                task_id=task_id, run_id=agent_run_id, status="error", message=message,
+            )
+            return _delegate_preflight_failure(
+                agent_run_id=agent_run_id, task_id=task_id, parent_task_id=parent_task_id,
+                agent_id=agent_id, status="error", reason_code="invalid_request",
+                message=message, isolation=isolation_mode,
+            )
+        from app.workspace.worktrees import WorktreeError, WorktreeManager  # noqa: WPS433
+
+        try:
+            worktree_manager = WorktreeManager(workspace_path, root=worktree_root)
+            worktree_info = worktree_manager.create(
+                parent_task_id=parent_task_id,
+                child_task_id=task_id,
+                run_id=agent_run_id,
+                base_ref=base_ref,
+            )
+        except WorktreeError as exc:
+            await _finalize_delegate_terminal(
+                task_id=task_id, run_id=agent_run_id, status="error",
+                message=f"worktree 创建失败：{exc.reason_code}",
+            )
+            return _delegate_preflight_failure(
+                agent_run_id=agent_run_id, task_id=task_id, parent_task_id=parent_task_id,
+                agent_id=agent_id, status="error", reason_code=exc.reason_code,
+                message=exc.message, isolation=isolation_mode,
+                worktree={"requested": True, "created": False},
+            )
+        execution_workspace = worktree_info.path
+
+    lease = None
+    scope_ignored_readonly = False
+    if scope is not None:
+        if effective_mode == "read_only":
+            # §7.4：只读子 run 不占写作用域（也不得创建 worktree）。
+            scope_ignored_readonly = True
+            logger.info("只读子 run 声明 write_scope 已忽略：task_id=%s", task_id)
+        else:
+            from app.workspace.write_scope import (  # noqa: WPS433
+                ScopeConflictError,
+                get_unique_writer,
+            )
+
+            try:
+                lease = get_unique_writer().acquire(
+                    run_key=f"task:{task_id}",
+                    task_id=task_id,
+                    run_id=agent_run_id,
+                    scope=scope,
+                )
+            except ScopeConflictError as exc:
+                # 未开始执行：worktree 是本卡刚创建的，可安全回滚（不算删除评审现场）。
+                cleanup_failed = False
+                if worktree_manager is not None and worktree_info is not None:
+                    try:
+                        worktree_manager.remove(
+                            worktree_info.path, force=True, delete_branch=True
+                        )
+                    except WorktreeError as cleanup_exc:
+                        cleanup_failed = True
+                        logger.warning(
+                            "workspace_conflict 后 worktree 回滚失败（保留现场）：%s",
+                            cleanup_exc.reason_code,
+                        )
+                await _finalize_delegate_terminal(
+                    task_id=task_id, run_id=agent_run_id, status="error",
+                    message="写作用域冲突（workspace_conflict）",
+                )
+                worktree_ref: dict[str, Any] = {
+                    "requested": isolation_mode == "worktree",
+                    "created": False,
+                }
+                if cleanup_failed and worktree_info is not None:
+                    worktree_ref.update(
+                        {
+                            "created": True,
+                            "retained": True,
+                            "cleanup_failed": True,
+                            "path": worktree_info.path,
+                            "branch": worktree_info.branch,
+                        }
+                    )
+                return _delegate_preflight_failure(
+                    agent_run_id=agent_run_id, task_id=task_id, parent_task_id=parent_task_id,
+                    agent_id=agent_id, status="blocked", reason_code="workspace_conflict",
+                    message=exc.message, isolation=isolation_mode,
+                    worktree=worktree_ref,
+                    conflicts=exc.conflicts,
+                )
+
+    subtask = Subtask(
+        task_id=task_id,
+        agent_id=agent_id,
+        description=prompt,
+        parent_task_id=parent_task_id,
+        run_id=agent_run_id,
+        command_mode="goal",
+    )
+    started = time.perf_counter()
+    try:
+        outcome = await run_supervisor_task(
+            parent_task_id=task_id,
+            user_id=user_id,
+            # WB-11：worktree 子 run 只在独立目录内执行；shared 与 WB-8 完全一致。
+            workspace_path=execution_workspace,
+            subtasks=[subtask],
+            agent_configs={agent_id: config},
+            # 子 run 不做父级语义汇总；父 Agent 自己汇总（manager-as-tools，D2）。
+            manager=None,
+            report_status=True,
+            # 隔离：不把父 session 传给 worker（否则 conversation/memory 会落父会话）。
+            session_id="",
+            run_id=agent_run_id,
+            context_isolated=context_isolated,
+            tool_allowlist=effective_tools,
+            delegate_child=True,
+            approval_task_id=parent_task_id,
+            interactive=interactive,
+            permission_mode=effective_mode,
+            report_parent_status=False,
+            # WB-13：子 run 预算（None = 不限制）→ 子 worker state；耗尽走 error 收口。
+            token_budget=token_budget,
+        )
+    except asyncio.CancelledError:
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="cancelled",
+            message="子任务已随父任务取消",
+        )
+        raise
+    except Exception as exc:  # noqa: BLE001 - 子任务收口 error 后再上抛（不掩盖调用方错误）
+        await _finalize_delegate_terminal(
+            task_id=task_id, run_id=agent_run_id, status="error",
+            message=f"子任务执行异常：{type(exc).__name__}",
+        )
+        raise
+    finally:
+        # WB-11：终态即释放写作用域（done/error/cancelled/timeout 统一走这里），release 幂等。
+        if lease is not None:
+            lease.release()
+    duration_ms = int((time.perf_counter() - started) * 1000)
+
+    snapshot = (outcome.get("subtasks") or [{}])[0] or {}
+    status = str(snapshot.get("status") or "error")
+    if status not in ("done", "error", "cancelled", "timeout", "blocked"):
+        status = "error"
+    reports = outcome.get("reports") or [{}]
+    report = reports[0] if reports else {}
+    # WB-13：完成闸兜底——预算耗尽/写后校验阻断不得以 done 返回（即便调度层误置 done）。
+    budget_exceeded = bool(report.get("budget_exceeded") or snapshot.get("budget_exceeded"))
+    completion_blocked = bool(report.get("verification_blockers"))
+    if status == "done" and (budget_exceeded or completion_blocked):
+        status = "error"
+    output = str(snapshot.get("result") or "")
+    error_text = str(snapshot.get("error") or "")
+    if budget_exceeded and not error_text:
+        error_text = "子 run token 预算已用尽（budget_exceeded）"
+    if completion_blocked and not error_text:
+        error_text = "子 run 写后校验未闭环（verification_blocked）"
+    summary = truncate_utf8(
+        output or str(report.get("summary") or "") or error_text, SUMMARY_MAX_BYTES
+    )
+
+    tool_trace = list(report.get("tool_trace") or [])
+    artifacts: list[dict[str, Any]] = []
+    for item in tool_trace:
+        if item.get("tool") == "file_write" and item.get("ok"):
+            data = item.get("data") or {}
+            artifacts.append(
+                {
+                    "type": "file",
+                    "path": data.get("path"),
+                    "size_bytes": data.get("size"),
+                    "source_tool": "file_write",
+                }
+            )
+    evidence: list[dict[str, Any]] = [
+        {"kind": "task", "task_id": task_id},
+        {"kind": "agent_run", "agent_run_id": agent_run_id},
+    ]
+    for item in tool_trace[:20]:
+        evidence.append(
+            {
+                "kind": "tool_call",
+                "tool": item.get("tool"),
+                "ok": bool(item.get("ok")),
+                "elapsed_ms": item.get("elapsed_ms"),
+            }
+        )
+
+    usage = {
+        "tokens_used": int(report.get("tokens_used") or 0),
+        # WB-13：预算上限与是否耗尽一并给出，父可核对「子预算 ≤ 父剩余」与中止原因。
+        "token_budget": (
+            int(report.get("token_budget"))
+            if report.get("token_budget") is not None
+            else (int(token_budget) if token_budget is not None else None)
+        ),
+        "budget_exceeded": budget_exceeded,
+        "duration_ms": duration_ms,
+        "is_estimated": True,
+    }
+    error: Optional[dict[str, Any]] = None
+    open_issues: list[Any] = []
+    if status != "done":
+        message = error_text or str(report.get("summary") or "") or status
+        error = {
+            "code": "budget_exceeded" if budget_exceeded else status,
+            "message_chars": len(message),
+            "message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
+            "retryable": False,
+        }
+        open_issues = [f"child run {status}"]
+        for issue in report.get("open_issues") or []:
+            open_issues.append(issue)
+
+    result: dict[str, Any] = {
+        "agent_run_id": agent_run_id,
+        "task_id": task_id,
+        "parent_task_id": parent_task_id,
+        "agent_id": agent_id,
+        "status": status,
+        "summary": summary,
+        "artifacts": artifacts,
+        "diff": {"available": False, "reason": "wb8_no_worktree"},
+        "checkpoint_refs": [{"unavailable": True, "reason": "wb8_ephemeral_checkpointer"}],
+        "conflicts": [],
+        "usage": usage,
+        "error": error,
+        "open_issues": open_issues,
+        "evidence": evidence,
+        # WB-10 / D7：审计用有效工具与生效模式（引用/枚举，不含命令原文）
+        "effective_tools": effective_tools,
+        "permission_mode": effective_mode,
+        # WB-11 / D6：隔离与写作用域引用（shared 时与此前结果兼容，diff 仍是同一形状）
+        "isolation": isolation_mode,
+    }
+    if scope is not None:
+        result["write_scope"] = (
+            {"ignored": True, "reason": "read_only"}
+            if scope_ignored_readonly
+            else scope.to_dict()
+        )
+    if worktree_info is not None and worktree_manager is not None:
+        # 保留 worktree 供评审；结果只放引用（路径/分支/base/补丁哈希），不自动合并。
+        result["worktree"] = worktree_info.to_dict()
+        result["diff"] = worktree_manager.diff(
+            worktree_info.path, base_ref=worktree_info.base_ref or base_ref
+        )
+        if status == "done":
+            result["open_issues"].append("worktree_pending_review（未自动合并）")
+    if role:
+        result["role"] = role
+    return result
+
+
+async def _finalize_delegate_terminal(
+    *,
+    task_id: int,
+    run_id: str,
+    status: str,
+    message: str,
+) -> None:
+    """子 run 的失败/取消收口（best-effort）：回调 Java 置终态，避免遗留 pending run。
+
+    正常完成路径由 ``_persist_subtask_status`` 回调（run_supervisor_task 内），本函数只处理
+    异常/取消这类“没走到收尾回调”的路径；回调失败只记日志，不覆盖原始异常。
+    """
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_status(
+            task_id,
+            status=status if status in ("error", "cancelled") else "error",
+            result_summary=message[:200] or None,
+            error_message=(message[:500] if status == "error" else None),
+            run_id=run_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 收口回调失败不改变原始异常
+        logger.warning(
+            "delegate 子 run 收口回调失败：task_id=%s run_id=%s status=%s error=%s",
+            task_id, run_id, status, type(exc).__name__,
+        )
+
+
 async def _run_single(
     runner: WorkerRunner,
     subtask: Subtask,
@@ -5661,6 +6644,7 @@ __all__ = [
     "get_run_context",
     "list_running_tasks",
     "manager_node",
+    "run_delegate_child",
     "run_supervisor_request",
     "run_supervisor_task",
     "start_agent",
