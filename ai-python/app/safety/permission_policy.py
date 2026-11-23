@@ -81,6 +81,10 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
         "file_search": Capability.READ,
         "file_read": Capability.READ,
         "file_write": Capability.WRITE,
+        # WB-8 × WB-10 收口：delegate 会启动子 run（跨 Agent 执行），按 EXTERNAL 处理 ——
+        # 默认 ask；headless 无审批人仍 deny。缺这一行时权限开启会把 delegate 当未知工具
+        # fail-closed 拒绝，导致 manager-as-tools 在 ag_permission_enabled=true 下不可用。
+        "delegate": Capability.EXTERNAL,
         "system_monitor": Capability.READ,
         "web_search": Capability.NETWORK,
         "web_scrape": Capability.NETWORK,

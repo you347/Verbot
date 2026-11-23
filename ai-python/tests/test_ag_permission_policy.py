@@ -105,6 +105,7 @@ class TestModeMatrix:
             ("code_exec", None, Effect.DENY),
             ("web_search", None, Effect.DENY),
             ("kwey_write", None, Effect.DENY),
+            ("delegate", None, Effect.DENY),
         ],
     )
     def test_read_only(self, tool, path, expected):
@@ -124,6 +125,8 @@ class TestModeMatrix:
             ("web_search", None, Effect.ASK),
             ("kwey_write", None, Effect.ASK),
             ("daymind_delete_task", None, Effect.ASK),
+            # WB-8 × WB-10 收口：delegate 有 EXTERNAL 分类，不再走未知工具 fail-closed。
+            ("delegate", None, Effect.ASK),
         ],
     )
     def test_workspace_write(self, tool, path, expected):
@@ -141,6 +144,7 @@ class TestModeMatrix:
             ("code_exec", None, Effect.ASK),
             ("web_search", None, Effect.ASK),
             ("kwey_write", None, Effect.ASK),
+            ("delegate", None, Effect.ASK),
         ],
     )
     def test_auto(self, tool, path, expected):
@@ -157,6 +161,7 @@ class TestModeMatrix:
             ("code_exec", None, Effect.ALLOW),
             ("web_search", None, Effect.ALLOW),
             ("kwey_write", None, Effect.ALLOW),
+            ("delegate", None, Effect.ALLOW),
         ],
     )
     def test_danger_full_access(self, tool, path, expected):
