@@ -641,7 +641,7 @@ public class CallbackServiceImpl implements CallbackService {
         if (request.getDurationMs() != null) {
             stepPayload.put("duration_ms", request.getDurationMs());
         }
-        appendEvent(taskId, null, stepEventType,
+        appendEvent(taskId, request.getRunId(), stepEventType,
                 request.getRequestId() == null ? null : "callback:task_step:" + request.getRequestId(),
                 request.getRequestId(), stepPayload);
     }

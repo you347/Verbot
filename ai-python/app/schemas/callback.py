@@ -170,6 +170,8 @@ class CallbackTaskStepRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     step_order: int = Field(description="步骤序号（从 1 开始）")
+    #: 运行 ID（P5/V2）：绑定 Java ``task_runs.run_id``；事件落库时作为步骤事件的 run 归属（可空）。
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
     parent_step_id: Optional[int] = Field(default=None, description="父步骤 ID（分层/嵌套；NULL 为顶层，P2.7）")
     description: str = Field(description="步骤描述（Agent 规划生成）")
     step_type: Optional[TaskStepTypeValue] = Field(default=None, description="步骤类型（P2.7；缺省 Java 按 action 落库）")
