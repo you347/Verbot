@@ -1,6 +1,6 @@
 # WB-6 决策包 · AgentRun 与子智能体（签字版）
 
-> 状态：**决策建议，待签字；未实施**。本文件只记录决策、未决项与拆分建议，不改任何代码、CSS、契约、数据库、WS、前端。
+> 状态：**D1-D10 已签（2026-11-23，用户/主控按建议全签）；WB-7 起实施**。本文件只记录决策、未决项与拆分建议，不改任何代码、CSS、契约、数据库、WS、前端。
 > 版本：v1.0（WB-6）。
 > 卡面：`doc/电子规划/ag/cards/WB-6-AGENT-RUN-DESIGN.md`。
 > 设计真源：`doc/电子规划/ag/design/AgentRun-与子智能体.md`（v1，§1-§15；D1-D10 在 §12）。
@@ -68,20 +68,20 @@
 
 ## 2. D1-D10 签字表
 
-> 状态：**全部“待签”**。签字表示同意**建议与边界**，不代表代码已实施。未签字项不得进入 WB-7+。
+> 状态：**全部“已签”（2026-11-23）**。签字表示同意**建议与边界**；WB-7+ 按签字口径实施。
 
 | # | 决策 | 推荐摘要 | 备选 | 影响面 | 回滚 | 签字人 | 阻塞 | 状态 |
 |---|---|---|---|---|---|---|---|---|
-| **D1** | AgentRun 身份：读模型 vs 新表 | 读模型；`agent_run_id = task_runs.run_id`；不新建状态表；条件性 `task_runs` 加可空列 | 立即加列；新建 `agent_runs` 表 | Java 读 DTO/查询、前端读模型；本卡无 DB | 删除读 DTO/停接口；无 schema 影响 | AG-ARCH + 主控 | **是** | 待签 |
-| **D2** | 编排模式 | manager-as-tools；父保留最终回答/汇总；`delegate` 只创建子 run；supervisor 兼容保留；handoff 后续 | handoff；纯 API 编排 | Python 编排/工具；Java 内部端点 L1-C3 | 关 `ag_subagent_delegate_enabled`，回 supervisor | AG-ARCH + 主控 | **是** | 待签 |
-| **D3** | 子上下文 | 只传 prompt+约束+引用；不传父全历史/CoT；默认只回 ≤2KB 摘要+引用；transcript 按需只读；子 run 默认不写父消息/通知/记忆 | 继承最近 N 轮；传完整 transcript；共享父短期记忆 | Python worker state/记忆/通知/conversation 回调 | 关 `ag_subagent_context_isolation`（恢复旧副作用，不推荐长期） | SE-0 + AG-ARCH | **是** | 待签 |
-| **D4** | 结果协议 | `{agent_run_id,task_id,parent_task_id,agent_id,status,summary,artifacts,diff,checkpoint_refs,conflicts,usage,error,open_issues,evidence}`；落 `work_reports`（新键优先 JSON） | 自由文本；新建结果表；只用旧字段 | Python 结果组装；`callback/reports` additive；UI | 旧消费者忽略新键；无 schema 影响 | AG-ARCH | **是** | 待签 |
-| **D5** | 事件归属与 stream | `agent_id` Java 反查；`agent_run_id=run_id`；`parent_task_id/parent_agent_id` 写 payload 可选键；单 stream+归属过滤；不新增 WS/事件类型；不做跨 stream 全序 | 立即加列；每 agent 一 stream；新增 `subagent_*` 事件 | Java EventStore payload；events registry 可选键；前端分组 | 忽略 payload 键/停读；无 schema 影响 | AG-ARCH | **是** | 待签 |
-| **D6** | 写隔离 | 写类子 run 独立 worktree/branch（路径复用 `tasks.workspace_path`）；只读共享；unique-writer 冲突拒绝、不自动合并；合并/评审/清理显式 | 共享工作区+文件锁；patch/overlay；不隔离 | Python workspace/dispatch；Java 派发校验；文件系统 | 关 `ag_subagent_worktree`，回共享工作区（需降并发） | 主控 + AG-ARCH | **是** | 待签 |
-| **D7** | 权限 | 只收紧：父 mandate ∩ 子 agent 技能 ∩ 派发 allowlist；模式取 min；审批集中 leader；headless `ask`→deny；子 agent 不得放宽；`permission_*` 审计 | 子 agent 独立审批；沿用子 Mandate 独立签发；默认 allow | `permission_policy`/orchestrator/Java mandate/WS 许可卡/事件 | 关 `ag_subagent_permissions`（扩权风险回归，需修复） | 主控 + AG-ARCH | **是** | 待签 |
-| **D8** | 并发/嵌套/超时 | 沿用 4/4/1/600s；新增嵌套 ≤2 层、父总超时 1800s（建议）、子预算 ≤父剩余；取消级联；子失败→父 partial | 提高上限；无限嵌套；子不设预算（现状） | `SchedulerLimits`/Java dispatch/预算/配置 | 恢复旧限额/关预算开关 | 主控 | **是** | 待签 |
-| **D9** | UI 首版范围 | 列表+状态+子 trace 下钻+汇总；不做发消息/停止/Worktree；不默认 raw CoT；复用 WB-5；API 不可用回退旧面板 | 全控制 UI；只做列表；等事件化后一次性做 | 前端组件/轮询；无后端新 WS | 保留旧 `MultiAgentPanel` | 主控 | **否**（可分期） | 待签 |
-| **D10** | 迁移/回滚 | 全 additive；flags 默认 false；旧 supervisor/worker 行为不变；回滚只关开关；不 drop/不新增 WS/状态枚举 | big-bang；先改默认再补开关 | 配置/测试/运维；本卡无 DB | 见设计 §11.4 | AG-ARCH + 主控 | **是** | 待签 |
+| **D1** | AgentRun 身份：读模型 vs 新表 | 读模型；`agent_run_id = task_runs.run_id`；不新建状态表；条件性 `task_runs` 加可空列 | 立即加列；新建 `agent_runs` 表 | Java 读 DTO/查询、前端读模型；本卡无 DB | 删除读 DTO/停接口；无 schema 影响 | AG-ARCH + 主控 | **是** | 已签（2026-11-23） |
+| **D2** | 编排模式 | manager-as-tools；父保留最终回答/汇总；`delegate` 只创建子 run；supervisor 兼容保留；handoff 后续 | handoff；纯 API 编排 | Python 编排/工具；Java 内部端点 L1-C3 | 关 `ag_subagent_delegate_enabled`，回 supervisor | AG-ARCH + 主控 | **是** | 已签（2026-11-23） |
+| **D3** | 子上下文 | 只传 prompt+约束+引用；不传父全历史/CoT；默认只回 ≤2KB 摘要+引用；transcript 按需只读；子 run 默认不写父消息/通知/记忆 | 继承最近 N 轮；传完整 transcript；共享父短期记忆 | Python worker state/记忆/通知/conversation 回调 | 关 `ag_subagent_context_isolation`（恢复旧副作用，不推荐长期） | SE-0 + AG-ARCH | **是** | 已签（2026-11-23） |
+| **D4** | 结果协议 | `{agent_run_id,task_id,parent_task_id,agent_id,status,summary,artifacts,diff,checkpoint_refs,conflicts,usage,error,open_issues,evidence}`；落 `work_reports`（新键优先 JSON） | 自由文本；新建结果表；只用旧字段 | Python 结果组装；`callback/reports` additive；UI | 旧消费者忽略新键；无 schema 影响 | AG-ARCH | **是** | 已签（2026-11-23） |
+| **D5** | 事件归属与 stream | `agent_id` Java 反查；`agent_run_id=run_id`；`parent_task_id/parent_agent_id` 写 payload 可选键；单 stream+归属过滤；不新增 WS/事件类型；不做跨 stream 全序 | 立即加列；每 agent 一 stream；新增 `subagent_*` 事件 | Java EventStore payload；events registry 可选键；前端分组 | 忽略 payload 键/停读；无 schema 影响 | AG-ARCH | **是** | 已签（2026-11-23） |
+| **D6** | 写隔离 | 写类子 run 独立 worktree/branch（路径复用 `tasks.workspace_path`）；只读共享；unique-writer 冲突拒绝、不自动合并；合并/评审/清理显式 | 共享工作区+文件锁；patch/overlay；不隔离 | Python workspace/dispatch；Java 派发校验；文件系统 | 关 `ag_subagent_worktree`，回共享工作区（需降并发） | 主控 + AG-ARCH | **是** | 已签（2026-11-23） |
+| **D7** | 权限 | 只收紧：父 mandate ∩ 子 agent 技能 ∩ 派发 allowlist；模式取 min；审批集中 leader；headless `ask`→deny；子 agent 不得放宽；`permission_*` 审计 | 子 agent 独立审批；沿用子 Mandate 独立签发；默认 allow | `permission_policy`/orchestrator/Java mandate/WS 许可卡/事件 | 关 `ag_subagent_permissions`（扩权风险回归，需修复） | 主控 + AG-ARCH | **是** | 已签（2026-11-23） |
+| **D8** | 并发/嵌套/超时 | 沿用 4/4/1/600s；新增嵌套 ≤2 层、父总超时 1800s（建议）、子预算 ≤父剩余；取消级联；子失败→父 partial | 提高上限；无限嵌套；子不设预算（现状） | `SchedulerLimits`/Java dispatch/预算/配置 | 恢复旧限额/关预算开关 | 主控 | **是** | 已签（2026-11-23） |
+| **D9** | UI 首版范围 | 列表+状态+子 trace 下钻+汇总；不做发消息/停止/Worktree；不默认 raw CoT；复用 WB-5；API 不可用回退旧面板 | 全控制 UI；只做列表；等事件化后一次性做 | 前端组件/轮询；无后端新 WS | 保留旧 `MultiAgentPanel` | 主控 | **否**（可分期） | 已签（2026-11-23） |
+| **D10** | 迁移/回滚 | 全 additive；flags 默认 false；旧 supervisor/worker 行为不变；回滚只关开关；不 drop/不新增 WS/状态枚举 | big-bang；先改默认再补开关 | 配置/测试/运维；本卡无 DB | 见设计 §11.4 | AG-ARCH + 主控 | **是** | 已签（2026-11-23） |
 
 ### 2.1 逐条补充说明
 
@@ -223,16 +223,16 @@ $ git diff --stat --cached
 
 | 决策 | 建议摘要 | 批准人 | 签字 | 日期 | 状态 |
 |---|---|---|---|---|---|
-| D1 | 读模型；`agent_run_id=run_id`；不建状态表 | AG-ARCH + 主控 | ______ | ____ | 待签 |
-| D2 | manager-as-tools；supervisor 兼容；handoff 后续 | AG-ARCH + 主控 | ______ | ____ | 待签 |
-| D3 | prompt+引用；不传全历史；只回摘要；隔离副作用 | SE-0 + AG-ARCH | ______ | ____ | 待签 |
-| D4 | 结果协议 12 字段；落 `work_reports`（JSON 优先） | AG-ARCH | ______ | ____ | 待签 |
-| D5 | `agent_run_id=run_id`；父归属 payload；单 stream；不新增 WS/事件 | AG-ARCH | ______ | ____ | 待签 |
-| D6 | worktree + unique-writer；冲突拒绝；不自动合并 | 主控 + AG-ARCH | ______ | ____ | 待签 |
-| D7 | 只收紧；审批集中 leader；headless deny；审计 | 主控 + AG-ARCH | ______ | ____ | 待签 |
-| D8 | 4/4/1/600s + 嵌套 ≤2 + 父总超时 1800s + 子预算 | 主控 | ______ | ____ | 待签 |
-| D9 | UI 只读投影；不做 send/stop/Worktree；无 raw CoT | 主控 | ______ | ____ | 待签 |
-| D10 | additive + flags 默认 false；旧行为不变 | AG-ARCH + 主控 | ______ | ____ | 待签 |
+| D1 | 读模型；`agent_run_id=run_id`；不建状态表 | AG-ARCH + 主控 | ______ | ____ | 已签（2026-11-23） |
+| D2 | manager-as-tools；supervisor 兼容；handoff 后续 | AG-ARCH + 主控 | ______ | ____ | 已签（2026-11-23） |
+| D3 | prompt+引用；不传全历史；只回摘要；隔离副作用 | SE-0 + AG-ARCH | ______ | ____ | 已签（2026-11-23） |
+| D4 | 结果协议 12 字段；落 `work_reports`（JSON 优先） | AG-ARCH | ______ | ____ | 已签（2026-11-23） |
+| D5 | `agent_run_id=run_id`；父归属 payload；单 stream；不新增 WS/事件 | AG-ARCH | ______ | ____ | 已签（2026-11-23） |
+| D6 | worktree + unique-writer；冲突拒绝；不自动合并 | 主控 + AG-ARCH | ______ | ____ | 已签（2026-11-23） |
+| D7 | 只收紧；审批集中 leader；headless deny；审计 | 主控 + AG-ARCH | ______ | ____ | 已签（2026-11-23） |
+| D8 | 4/4/1/600s + 嵌套 ≤2 + 父总超时 1800s + 子预算 | 主控 | ______ | ____ | 已签（2026-11-23） |
+| D9 | UI 只读投影；不做 send/stop/Worktree；无 raw CoT | 主控 | ______ | ____ | 已签（2026-11-23） |
+| D10 | additive + flags 默认 false；旧行为不变 | AG-ARCH + 主控 | ______ | ____ | 已签（2026-11-23） |
 
 **主控确认（L1 变更范围）**：____________________  日期：__________
 
