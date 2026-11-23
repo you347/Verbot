@@ -36,7 +36,7 @@ Java:   572 run, 0 fail, 0 error, 1 skip, BUILD SUCCESS
 
 ## 3. 未实测 / 已知限制
 
-- worktree 真实 LLM E2E 未跑（模块真实 git repo 测试通过）；delegate 默认 shared。
+- worktree 真 LLM E2E 已跑通（task `10714171750` → 子 `10714171751`，分支 `agent/10714171750-10714171751-b4076da7`；子 run 仅在 worktree 写 `notes/wb11.txt`，主区干净、未自动合并）；delegate 默认 shared。权限开启时 `delegate` 被按未知工具拒绝的缺口已修（EXTERNAL，`cad942a`/`7126739`）。
 - 异步 send/wait 未实现；send 复用现有 input/steer，wait 客户端轮询。
 - 父预算不回收；父 1800s 仅准入；`task_step_*` run_id 已回填（29796de）：真回放 task `10714171748` 的 `task_step_finished.run_id=45aff43f…`，与 `task_runs` 一致。
 - fail-closed 未切换（W-D7 产品裁决）。
