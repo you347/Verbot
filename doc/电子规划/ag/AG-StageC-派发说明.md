@@ -38,6 +38,7 @@
 ### WB-15 · 团队执行与汇总
 
 - **目标**：团队 runner 用现有 `TaskScheduler` 做依赖/并发/超时；每个就绪成员并发调用 Stage B `run_delegate_child`（每成员独立预算/工具/模式/隔离）；父保留汇总；成员失败→partial、下游 blocked、critical→error；父取消级联子 run；flag 默认 false。
+- **执行模型（2026-11-23 用户拍板）**：WB-14 确认已创建成员子任务/run/mandate；WB-15 **只调度并触发这些既有 run**，不再调用 `run_delegate_child` 另建子 run。`run_delegate_child` 的预算/权限/隔离校验逻辑按需复用为纯函数/参数，不重复建任务。
 - **依赖**：WB-14；C-D3/D5/D8/D9；Stage B delegate/权限/隔离/预算已合。
 - **可写白名单**：`ai-python/app/core/orchestrator.py`（仅团队 runner，单写者）、`ai-python/app/services/team_run.py`（如需，新）、`app/routers/internal.py`/`app/schemas/**`（仅 additive）、对应测试；`backend-java/**/task/**`（团队触发/状态 additive）、对应测试；必要时 OpenAPI additive；`doc/电子规划/ag/report/WB-15-报告.md`。
 - **验收**：真 E2E 3 成员+1 依赖：依赖顺序/并发≤4/每成员预算/工具/隔离生效；父最终 done 或 partial；停父任务级联取消所有子 run；旧 supervisor 与单 delegate 零回归；零 DB/WS/事件 diff。
