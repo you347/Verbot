@@ -65,6 +65,15 @@ _EFFECT_RANK: Mapping[Effect, int] = {
     Effect.DENY: 2,
 }
 
+#: 权限模式强弱序（AG-3 枚举序，WB-10 / D7 复用）；``auto`` 对子 run 视为
+#: ``workspace_write``，见 :func:`normalize_child_mode`。
+MODE_RANK: Mapping[Mode, int] = {
+    Mode.READ_ONLY: 0,
+    Mode.WORKSPACE_WRITE: 1,
+    Mode.AUTO: 2,
+    Mode.DANGER_FULL_ACCESS: 3,
+}
+
 #: 内置工具 → 能力类别。新增工具必须由调用方通过 ``tool_capabilities`` 补分类，
 #: 否则按未知工具 fail-closed 拒绝；不允许重分类内置工具。
 DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
@@ -212,6 +221,27 @@ def _as_enum(enum_cls: type[Enum], value: object, field_name: str) -> Enum:
             allowed = ", ".join(item.value for item in enum_cls)  # type: ignore[attr-defined]
             raise PolicyError(f"{field_name} 非法：{value!r}（允许 {allowed}）") from exc
     raise PolicyError(f"{field_name} 非法：{value!r}")
+
+
+def normalize_child_mode(mode: object) -> Mode:
+    """子 run 模式归一（WB-10 / D7）：``auto`` → ``workspace_write``，其余原样。
+
+    Raises:
+        PolicyError: 非法模式（调用方 fail-closed，不静默降级）。
+    """
+    normalized = _as_enum(Mode, mode, "mode")
+    return Mode.WORKSPACE_WRITE if normalized is Mode.AUTO else normalized
+
+
+def min_mode(*modes: object) -> Mode:
+    """取最严模式（只收紧）：``min(父, 子 agent, 请求)``，``auto`` 先归一为 ``workspace_write``。
+
+    空入参/None 视为未提供；全部缺省时返回 ``workspace_write``（AG-3 默认）。
+    """
+    normalized = [normalize_child_mode(mode) for mode in modes if mode is not None]
+    if not normalized:
+        return Mode.WORKSPACE_WRITE
+    return min(normalized, key=lambda item: MODE_RANK[item])
 
 
 def _validate_tool_pattern(tool: str) -> None:
@@ -1091,6 +1121,7 @@ __all__ = [
     "Decision",
     "Effect",
     "HIGH_RISK_TOOLS",
+    "MODE_RANK",
     "Mode",
     "PATH_REQUIRED_TOOLS",
     "PermissionPolicy",
@@ -1099,4 +1130,6 @@ __all__ = [
     "ProtectedPathRule",
     "Rule",
     "decide",
+    "min_mode",
+    "normalize_child_mode",
 ]

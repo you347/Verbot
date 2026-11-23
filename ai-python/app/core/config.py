@@ -257,6 +257,20 @@ class Settings(BaseSettings):
     ag_context_max_files: int = 2000
     ag_context_max_file_bytes: int = 262144
     ag_context_user_rules_path: str = ""
+    # ---------- AG Stage B（WB-8 delegate；默认关闭，关闭时工具目录/行为零差异） ----------
+    # manager-as-tools `delegate` 工具：父 Agent 经 Java internal 端点建**一个**子 run，
+    # 用现有单子任务 worker 同步执行并返回 D4 摘要/引用。关闭时等价当前 supervisor。
+    ag_subagent_delegate_enabled: bool = False
+    # 子 run 上下文隔离（D3，仅 delegate 子 run 生效）：不写父会话消息 / 通知 / TTS /
+    # 短期记忆；旧 supervisor 路径不受影响（worker 默认 False）。
+    ag_subagent_context_isolation: bool = True
+    # ---------- AG Stage B（WB-11 worktree 隔离；默认关闭，关闭时与 WB-8 零差异） ----------
+    # 写类子 run 的独立 git worktree + branch（D6）：开启后 delegate 才允许 isolation=worktree；
+    # 关闭时请求 worktree 一律拒绝（不静默降级为共享工作区）。
+    ag_subagent_worktree_enabled: bool = False
+    # worktree 根目录（additive）。空 = 由 app.workspace.worktrees.default_worktree_root()
+    # 解析（%LOCALAPPDATA%/Verbot/worktrees 或 ~/.verbot/worktrees）；不得位于工作区内。
+    ag_worktree_root: str = ""
     #: 等待用户决定的秒数；超时按拒绝处理（安全默认）。
     tool_permission_timeout_seconds: int = 120
 

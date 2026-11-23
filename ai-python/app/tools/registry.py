@@ -320,12 +320,32 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
 )
 
 
+def _builtin_tools() -> tuple[ToolSpec, ...]:
+    """当前进程可注册的内置工具清单。
+
+    WB-8：``delegate``（manager-as-tools）只在 ``ag_subagent_delegate_enabled`` 开启时追加，
+    默认关闭时工具目录与既有 supervisor 路径**零差异**（V-5）。开关读取失败按关闭处理
+    （安全默认：不暴露管理类工具）。
+    """
+    tools: list[ToolSpec] = list(_BUILTIN_TOOLS)
+    try:
+        from app.core.config import settings  # noqa: WPS433 - 延迟导入，避免模块环
+
+        if bool(getattr(settings, "ag_subagent_delegate_enabled", False)):
+            from app.tools.delegate_tool import build_delegate_tool_spec  # noqa: WPS433
+
+            tools.append(build_delegate_tool_spec())
+    except Exception as exc:  # noqa: BLE001 - 配置/导入异常不应拖垮工具注册
+        logger.warning("delegate 工具注册跳过（开关读取失败）：%s", type(exc).__name__)
+    return tuple(tools)
+
+
 class ToolRegistry:
     """工具注册表。"""
 
     def __init__(self, tools: Optional[tuple[ToolSpec, ...]] = None) -> None:
         self._tools: dict[str, ToolSpec] = {}
-        for spec in tools if tools is not None else _BUILTIN_TOOLS:
+        for spec in tools if tools is not None else _builtin_tools():
             self.register(spec)
 
     def register(self, spec: ToolSpec) -> None:

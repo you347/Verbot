@@ -72,6 +72,9 @@ logger = logging.getLogger(__name__)
 #: 回调统一前缀（与 java-api.yaml 对齐）
 CALLBACK_PREFIX = "/api/v1/callback"
 
+#: 内部命令通道前缀（WB-8 delegate；X-Internal-Key 同一通道）
+INTERNAL_PREFIX = "/api/v1/internal"
+
 #: 回调最大尝试次数（含首次）：1 次首发 + **3 次重试**（T22 要求「退避重试 3 次」）
 DEFAULT_MAX_ATTEMPTS = 4
 
@@ -400,6 +403,40 @@ class JavaCallbackClient:
         return await self._request(
             "POST", f"{CALLBACK_PREFIX}/reports", json_body=body, op="reports"
         )
+
+    async def delegate_subtask(
+        self,
+        parent_task_id: int,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """内部 delegate：父 Agent 请求 Java 建**一个**子 run（WB-8 / L1-C3）。
+
+        走 ``POST /api/v1/internal/tasks/{task_id}/delegate``（与回调同一
+        ``X-Internal-Key`` 通道，头部由 ``_auth_headers`` 统一注入）。Python **不直写**
+        ``tasks`` 表（ADR §5）；Java 在同一事务内建 child task + run + 收窄 Mandate，
+        返回 ``accepted/task_id/agent_run_id/status/reason_code/agent_config`` 等。
+
+        返回值是 Java 统一响应体里的 ``data`` 字段（已解包）；``accepted=false`` 是
+        **正常业务拒绝**（HTTP 200），不抛异常，由调用方决定如何回灌给父 Agent。
+        传输/协议错误仍按 ``_request`` 的既有重试与死信策略抛 ``ApiError``（不掩盖）。
+
+        Raises:
+            ApiError: 重试耗尽/不可重试失败，或 Java 响应缺少 ``data`` 对象。
+        """
+        body = _dump(payload)
+        result = await self._request(
+            "POST",
+            f"{INTERNAL_PREFIX}/tasks/{parent_task_id}/delegate",
+            json_body=body,
+            op="delegate",
+            task_id=parent_task_id,
+        )
+        data = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(data, dict):
+            # 契约要求拒绝也返回 accepted=false 对象；缺 data 视为协议破例，不回显响应体
+            logger.error("delegate 响应缺少 data 对象：parent_task_id=%s", parent_task_id)
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
+        return data
 
     async def report_usage(
         self,

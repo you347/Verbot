@@ -47,6 +47,11 @@ import java.util.Set;
  * <p><b>参数</b>：{@code after} 非法/伪造 400；{@code limit} 默认 100、范围 1~500，
  * 越界/非整数 400；{@code types} 逗号分隔、必须是已登记类型，未登记/空段 400；
  * 空结果 200 + {@code {"events":[],"next_cursor":null}}。</p>
+ *
+ * <p><b>WB-7 additive 归属</b>：查询 join {@code tasks}（self + parent）派生
+ * {@code agent_run_id}/{@code parent_task_id}/{@code parent_agent_id}；事件 payload 与
+ * 写侧零改动；父任务行缺失/legacy 行保持 null（不伪造）。join 后 task_events 列
+ * 一律以 {@code te.} 限定，排序语义不变（{@link CanonicalEventSql#orderBy(String)}）。</p>
  */
 @Service
 public class EventQueryService {
@@ -65,8 +70,21 @@ public class EventQueryService {
     private static final int CURSOR_MAX_CHARS = 512;
 
     private static final String SELECT_EVENT_COLUMNS =
-            "id, task_id, run_id, event_type, payload, actor, event_id, stream_id, stream_seq,"
-                    + " session_id, agent_id, correlation_id, schema_version, occurred_at";
+            "te.id, te.task_id, te.run_id, te.event_type, te.payload, te.actor, te.event_id,"
+                    + " te.stream_id, te.stream_seq, te.session_id, te.agent_id,"
+                    + " te.correlation_id, te.schema_version, te.occurred_at,"
+                    + " t.parent_task_id, p.agent_id AS parent_agent_id";
+
+    /**
+     * WB-7 归属读侧派生（D5）：join 自身 tasks 行取 {@code parent_task_id}，再 join 父任务行
+     * 取 {@code parent_agent_id}。**只读**，不改事件 payload/写侧；任务行缺失（legacy）
+     * 时两列为 null（不伪造）。task_events 全部列必须带 {@code te.} 别名限定
+     * （tasks/session_id 等同名列会歧义）。
+     */
+    private static final String FROM_EVENTS =
+            " FROM task_events te"
+                    + " LEFT JOIN tasks t ON t.id = te.task_id"
+                    + " LEFT JOIN tasks p ON p.id = t.parent_task_id";
 
     private static final String SELECT_OWNED_SESSION =
             "SELECT user_id, is_deleted FROM sessions WHERE session_id = ?";
@@ -159,13 +177,14 @@ public class EventQueryService {
 
     private QueryPlan taskQuery(long taskId, EventCursor cursor, List<String> types, int limit) {
         StringBuilder sql = new StringBuilder("SELECT ").append(SELECT_EVENT_COLUMNS)
-                .append(" FROM task_events WHERE task_id = ? AND ").append(CanonicalEventSql.FILTER);
+                .append(FROM_EVENTS)
+                .append(" WHERE te.task_id = ? AND ").append(CanonicalEventSql.FILTER);
         List<Object> args = new ArrayList<>();
         args.add(taskId);
         appendTypesFilter(sql, args, types);
         if (cursor != null) {
             // 多 stream 元组推进：先 stream_id，再同 stream 内的 stream_seq
-            sql.append(" AND (stream_id > ? OR (stream_id = ? AND stream_seq > ?))");
+            sql.append(" AND (te.stream_id > ? OR (te.stream_id = ? AND te.stream_seq > ?))");
             args.add(cursor.streamId());
             args.add(cursor.streamId());
             args.add(cursor.seq());
@@ -177,14 +196,15 @@ public class EventQueryService {
     private QueryPlan sessionQuery(String sessionId, String streamId, EventCursor cursor,
                                    List<String> types, int limit) {
         StringBuilder sql = new StringBuilder("SELECT ").append(SELECT_EVENT_COLUMNS)
-                .append(" FROM task_events WHERE session_id = ? AND stream_id = ? AND ")
+                .append(FROM_EVENTS)
+                .append(" WHERE te.session_id = ? AND te.stream_id = ? AND ")
                 .append(CanonicalEventSql.FILTER);
         List<Object> args = new ArrayList<>();
         args.add(sessionId);
         args.add(streamId);
         appendTypesFilter(sql, args, types);
         if (cursor != null) {
-            sql.append(" AND stream_seq > ?");
+            sql.append(" AND te.stream_seq > ?");
             args.add(cursor.seq());
         }
         appendOrderAndLimit(sql, limit);
@@ -195,7 +215,7 @@ public class EventQueryService {
         if (types.isEmpty()) {
             return;
         }
-        sql.append(" AND event_type IN (");
+        sql.append(" AND te.event_type IN (");
         for (int i = 0; i < types.size(); i++) {
             if (i > 0) {
                 sql.append(", ");
@@ -208,7 +228,7 @@ public class EventQueryService {
 
     private static void appendOrderAndLimit(StringBuilder sql, int limit) {
         // limit 已校验为 1~500 的整数，内联无注入面；多取 1 条探测下一页
-        sql.append(' ').append(CanonicalEventSql.ORDER_BY).append(" LIMIT ").append(limit + 1);
+        sql.append(' ').append(CanonicalEventSql.orderBy("te")).append(" LIMIT ").append(limit + 1);
     }
 
     /** 简单 SQL+参数载体（避免引入新依赖）。 */
@@ -244,7 +264,11 @@ public class EventQueryService {
         item.setTaskId(toLong(row.get("task_id")));
         item.setSessionId(toStringValue(row.get("session_id")));
         item.setRunId(toStringValue(row.get("run_id")));
+        // WB-7 D1/D5 读侧派生：agent_run_id = run_id；父归属 join tasks 派生，null 不伪造
+        item.setAgentRunId(toStringValue(row.get("run_id")));
         item.setAgentId(toLong(row.get("agent_id")));
+        item.setParentTaskId(toLong(row.get("parent_task_id")));
+        item.setParentAgentId(toLong(row.get("parent_agent_id")));
         item.setCorrelationId(toStringValue(row.get("correlation_id")));
         item.setOccurredAt(toLocalDateTime(row.get("occurred_at")));
         item.setPayload(EventPayloadCodec.parse(objectMapper, row.get("payload")));
