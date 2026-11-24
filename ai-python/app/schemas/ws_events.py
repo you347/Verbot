@@ -27,15 +27,25 @@ plan_review / tts_request）逐字落为 pydantic 模型，并提供构造信封
    + ``session_id`` 三字段最小集；P4.5（2026-11-03）追加 ``scene`` 四值枚举
    （``error`` / ``waiting_input`` / ``done`` / ``status_change``），
    ``session_id`` 改为真实会话 ID。本模型逐字对齐契约 §5.6。
+4. **V2-A3（additive）**：信封在 ``type/timestamp/data`` 之外追加
+   ``event_id / seq / stream_id / run_id / task_id``（均可选，旧消费者忽略）。
+   ``seq`` 为**进程内**按 ``stream_id`` 单调递增的序号（加锁），进程重启可重置；
+   前端只用它发现「当前连接内」的重复/乱序/缺口，不得跨进程比较。
+   旧字段语义与 data 模型均未改动；``build_ping`` 等控制帧不加这些字段。
 """
 
 from __future__ import annotations
 
+import logging
+import threading
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 契约常量
@@ -49,6 +59,12 @@ RECONNECT_BACKOFF_MS: tuple[int, ...] = (1000, 2000, 4000, 8000, 16000, 30000)
 
 #: 最大重连次数 —— contracts/ws/events.md §6
 RECONNECT_MAX_RETRIES = 10
+
+#: V2-A3：无 task/session 归属时的兜底流；发送给具体用户时由 ws 层改写为 ``user:{user_id}``
+GLOBAL_STREAM_ID = "global"
+
+#: V2-A3：event_id 前缀（与 Java canonical ``evt-<32hex>`` 同形，便于日志关联）
+EVENT_ID_PREFIX = "evt-"
 
 #: Agent 运行时状态枚举 —— contracts/ws/events.md §5.1
 AGENT_STATUS_VALUES = ("idle", "running", "waiting_input", "error", "done")
@@ -262,11 +278,146 @@ class TtsRequestData(BaseModel):
 
 
 class WsEnvelope(BaseModel):
-    """通用消息信封 —— contracts/ws/events.md §3。"""
+    """通用消息信封 —— contracts/ws/events.md §3（V2-A3 additive 扩展）。
+
+    前三个字段是契约冻结的旧字段，语义/格式不变；后五个是 V2-A3 追加的可选
+    可判漏字段（旧服务端不发送时前端按旧消息处理）：
+    - ``event_id``：每次发送唯一（``evt-<32hex>``），用于前端幂等去重；
+    - ``seq``：进程内按 ``stream_id`` 单调递增，进程重启可重置；
+    - ``stream_id``：``task:{id}`` / ``session:{id}`` / ``user:{id}`` / ``global``；
+    - ``run_id`` / ``task_id``：从 data 提取，缺失为 null（不伪造）。
+    """
 
     type: str = Field(description="事件名（snake_case）")
     timestamp: str = Field(description="ISO 8601，yyyy-MM-ddTHH:mm:ss.SSSZ")
     data: dict[str, Any] = Field(default_factory=dict, description="事件负载")
+    # ---- V2-A3（additive）：信封可判漏字段 ----
+    event_id: Optional[str] = Field(default=None, description="发送侧唯一事件 ID（evt-<32hex>）")
+    seq: Optional[int] = Field(
+        default=None, description="进程内按 stream_id 单调递增的序号（重启可重置）"
+    )
+    stream_id: Optional[str] = Field(
+        default=None, description="事件流：task:{id} / session:{id} / user:{id} / global"
+    )
+    run_id: Optional[str] = Field(default=None, description="运行 ID（从 data 提取；缺失 null）")
+    task_id: Optional[int] = Field(default=None, description="任务 ID（从 data 提取；缺失 null）")
+
+
+# ---------------------------------------------------------------------------
+# V2-A3：进程内流序号（stream_id → 单调递增 int）
+# ---------------------------------------------------------------------------
+
+
+class StreamSequencer:
+    """进程内 WS 事件流序号分配器。
+
+    - 按 ``stream_id`` 独立计数，从 1 开始单调递增；
+    - ``threading.Lock`` 保证多线程并发发送时不重号（同一 stream 的 seq 并发安全）；
+    - **进程重启后清零**：seq 只表示「当前进程内该流的发送顺序」，前端不得跨进程比较，
+      只用于在**当前连接内**发现重复/乱序/缺口。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last: dict[str, int] = {}
+
+    def next(self, stream_id: str) -> int:
+        """分配下一个序号（同流从 1 开始，1,2,3,...）。"""
+        with self._lock:
+            value = self._last.get(stream_id, 0) + 1
+            self._last[stream_id] = value
+            return value
+
+    def last(self, stream_id: str) -> int:
+        """查看某流已分配到的最大序号（未分配为 0）。"""
+        with self._lock:
+            return self._last.get(stream_id, 0)
+
+    def reset(self) -> None:
+        """清空全部计数（仅供测试模拟进程重启；生产不在运行时调用）。"""
+        with self._lock:
+            self._last.clear()
+
+
+#: 进程内单例序号分配器（ws 层与 ``_envelope`` 共用）
+_STREAM_SEQUENCER = StreamSequencer()
+
+
+def next_stream_seq(stream_id: str) -> int:
+    """为指定流分配下一个进程内序号。"""
+    return _STREAM_SEQUENCER.next(stream_id)
+
+
+def reset_stream_sequencer() -> None:
+    """清空进程内序号（测试专用；生产运行时不调用）。"""
+    _STREAM_SEQUENCER.reset()
+
+
+def build_event_id() -> str:
+    """生成发送侧唯一事件 ID：``evt-<32hex>``（uuid4，碰撞概率可忽略）。"""
+    return f"{EVENT_ID_PREFIX}{uuid.uuid4().hex}"
+
+
+def _coerce_task_id(value: Any) -> Optional[int]:
+    """把 data 中的 task_id 收敛为正整数；缺失/非法返回 None（不伪造）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _coerce_run_id(value: Any) -> Optional[str]:
+    """把 data 中的 run_id 收敛为非空字符串；缺失/非法返回 None（不伪造）。"""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def stream_id_for_data(data: dict[str, Any]) -> str:
+    """按 data 推导事件流：优先 ``task:{task_id}``，其次 ``session:{session_id}``，否则 ``global``。
+
+    ``global`` 是进程级兜底流；``ConnectionManager`` 在发给具体用户时会改写为
+    ``user:{user_id}``（见 ``stamp_user_stream``），避免不同用户的全局事件共享一个 seq 流。
+    """
+    task_id = _coerce_task_id(data.get("task_id"))
+    if task_id is not None:
+        return f"task:{task_id}"
+    session_id = data.get("session_id")
+    if isinstance(session_id, str) and session_id.strip():
+        return f"session:{session_id.strip()}"
+    return GLOBAL_STREAM_ID
+
+
+def stamp_user_stream(envelope: dict[str, Any], user_id: int) -> dict[str, Any]:
+    """把兜底 ``global`` 流的信封改写为 ``user:{user_id}`` 流并重新分配 seq。
+
+    V2-A3：agent_status(idle)/notification 等无 task/session 归属的事件由
+    ``ConnectionManager`` 按用户投递；若仍共享进程级 ``global`` 流，不同用户各自
+    收到的 seq 会出现「跳号」，前端会误判缺口。此处在**发送前**按用户流重新编号。
+
+    非 ``global`` 流（task/session）原样返回；``user_id`` 非法时原样返回。
+    """
+    if not isinstance(envelope, dict):
+        return envelope
+    if envelope.get("stream_id") != GLOBAL_STREAM_ID:
+        return envelope
+    user_key = _coerce_task_id(user_id)
+    if user_key is None:
+        return envelope
+
+    stamped = dict(envelope)
+    stream_id = f"user:{user_key}"
+    stamped["stream_id"] = stream_id
+    try:
+        stamped["seq"] = next_stream_seq(stream_id)
+    except Exception:  # noqa: BLE001 - seq 失败不得阻断发送
+        logger.exception("WS 事件用户流 seq 分配失败，降级为不带 seq（stream_id=%s）", stream_id)
+        stamped["seq"] = None
+    return stamped
 
 
 # ---------------------------------------------------------------------------
@@ -275,11 +426,32 @@ class WsEnvelope(BaseModel):
 
 
 def _envelope(message_type: str, data: BaseModel) -> dict[str, Any]:
-    """把已校验的 data 模型包进统一信封。"""
+    """把已校验的 data 模型包进统一信封。
+
+    V2-A3：在旧字段 ``type/timestamp/data`` 之外 additive 注入可判漏字段。
+    - ``event_id`` 每次发送唯一；
+    - ``stream_id`` 按 data 推导（task > session > global）；
+    - ``seq`` 进程内按流单调（加锁）；**分配失败不阻断发送**，降级为 ``seq=null``
+      并记录日志（不伪造连续序号）；
+    - ``run_id/task_id`` 只从 data 提取，缺失为 null。
+    """
+    payload = data.model_dump(exclude_none=False)
+    stream_id = stream_id_for_data(payload)
+    seq: Optional[int] = None
+    try:
+        seq = next_stream_seq(stream_id)
+    except Exception:  # noqa: BLE001 - seq 是增强字段，失败不得阻断业务事件
+        logger.exception("WS 事件 seq 分配失败，降级为不带 seq 发送（stream_id=%s）", stream_id)
+
     return WsEnvelope(
         type=message_type,
         timestamp=utc_now_iso8601_ms(),
-        data=data.model_dump(exclude_none=False),
+        data=payload,
+        event_id=build_event_id(),
+        seq=seq,
+        stream_id=stream_id,
+        run_id=_coerce_run_id(payload.get("run_id")),
+        task_id=_coerce_task_id(payload.get("task_id")),
     ).model_dump()
 
 
@@ -471,6 +643,8 @@ __all__ = [
     "AgentStatus",
     "AgentStatusData",
     "ConversationMessageData",
+    "EVENT_ID_PREFIX",
+    "GLOBAL_STREAM_ID",
     "HEARTBEAT_INTERVAL_SECONDS",
     "MessageRole",
     "NotificationData",
@@ -480,6 +654,7 @@ __all__ = [
     "RECONNECT_BACKOFF_MS",
     "RECONNECT_MAX_RETRIES",
     "StepTagData",
+    "StreamSequencer",
     "TaskProgressData",
     "TtsRequestData",
     "WsControlType",
@@ -487,10 +662,15 @@ __all__ = [
     "WsMessageType",
     "build_agent_status",
     "build_conversation_message",
+    "build_event_id",
     "build_notification",
     "build_ping",
     "build_plan_review",
     "build_task_progress",
     "build_tts_request",
+    "next_stream_seq",
+    "reset_stream_sequencer",
+    "stamp_user_stream",
+    "stream_id_for_data",
     "utc_now_iso8601_ms",
 ]

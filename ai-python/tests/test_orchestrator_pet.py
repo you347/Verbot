@@ -73,7 +73,17 @@ def _only_agent_status(events: list[dict[str, Any]]) -> dict[str, Any]:
     agent_events = [event for event in events if event.get("type") == "agent_status"]
     assert len(agent_events) == 1, f"应恰好一条 agent_status，实际 {len(agent_events)}"
     event = agent_events[0]
-    assert set(event.keys()) == {"type", "timestamp", "data"}  # 信封不变
+    # V2-A3：信封 additive 增加 event_id/seq/stream_id/run_id/task_id；旧三字段语义不变
+    assert set(event.keys()) == {
+        "type",
+        "timestamp",
+        "data",
+        "event_id",
+        "seq",
+        "stream_id",
+        "run_id",
+        "task_id",
+    }
     return event
 
 

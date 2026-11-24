@@ -147,6 +147,54 @@ export function mergeRoundInstructions(
   return merged
 }
 
+/**
+ * V2-A3：断线恢复时把「对话 API 最新一页」合并进现有消息流（不覆盖清屏）。
+ *
+ * 与 `fetchSessionMessages`（打开会话时覆盖式首屏）不同，恢复合并的约束是：
+ *   - **不丢**：断线期间由对话 API 落库的消息补进来；恢复请求在途时新到的实时行保留；
+ *   - **不重**：持久化行按 id 去重（同 id 以服务端为准）；user 实时回显交给
+ *     `reconcile_echoed_user_messages`；assistant 实时行若与落库行同 task 同文，
+ *     视为同一条（否则恢复后会双份）；
+ *   - 升序输出（compareMessageTime），不改动入参数组。
+ */
+export function merge_recovered_messages(
+  existing: readonly ConversationMessage[],
+  incoming: readonly ConversationMessage[]
+): ConversationMessage[] {
+  const server_by_id = new Map<number, ConversationMessage>()
+  for (const item of incoming) {
+    if (item.id > 0) server_by_id.set(item.id, item)
+  }
+  const server_keys = new Set<string>()
+  for (const item of server_by_id.values()) {
+    if (item.task_id != null) {
+      server_keys.add(`${item.role}\u0000${item.task_id}\u0000${item.content}`)
+    }
+  }
+
+  const merged: ConversationMessage[] = []
+  const used_server_ids = new Set<number>()
+  for (const item of existing) {
+    if (item.id > 0) {
+      merged.push(server_by_id.get(item.id) ?? item)
+      used_server_ids.add(item.id)
+      continue
+    }
+    if (item.role === 'assistant' && item.task_id != null) {
+      const key = `${item.role}\u0000${item.task_id}\u0000${item.content}`
+      if (server_keys.has(key)) continue
+    }
+    merged.push(item)
+  }
+  for (const item of incoming) {
+    if (item.id > 0 && !used_server_ids.has(item.id)) {
+      merged.push(item)
+      used_server_ids.add(item.id)
+    }
+  }
+  return reconcile_echoed_user_messages(dedupe(merged)).sort(compareMessageTime)
+}
+
 export const useSessionStore = defineStore('session', () => {
   /* ---------------------------------- state --------------------------------- */
   /** 侧栏会话列表（一 Session 一行） */
@@ -340,6 +388,25 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  /**
+   * V2-A3：断线恢复时按对话 API 合并当前会话消息。
+   *
+   * 只读拉取（GET /sessions/{id}/messages），不覆盖清屏；失败向上抛出，由恢复编排
+   * 置「同步失败」并保留旧消息。分页状态仅在本地原本没有消息时按首页初始化，
+   * 已有向上翻页进度不被重置。
+   */
+  async function reconcileSessionMessages(session_id: string): Promise<void> {
+    const data = await sessionApi.listSessionMessages(session_id, { limit: MESSAGES_PAGE_SIZE })
+    // 请求期间用户可能已切会话，丢弃过期响应
+    if (current_session_id.value !== session_id) return
+    const had_messages = messages.value.length > 0
+    messages.value = merge_recovered_messages(messages.value, dedupe(data.items))
+    if (!had_messages) {
+      has_more.value = data.has_more
+      next_before_id.value = data.next_before_id
+    }
+  }
+
   /** 向上翻页：把更早的一页拼到消息流前面 */
   async function loadOlderMessages(): Promise<void> {
     const session_id = current_session_id.value
@@ -505,6 +572,7 @@ export const useSessionStore = defineStore('session', () => {
     openSession,
     ensureRoundInstructions,
     fetchSessionMessages,
+    reconcileSessionMessages,
     loadOlderMessages,
     fetchSessionTasks,
     upsert_task,
