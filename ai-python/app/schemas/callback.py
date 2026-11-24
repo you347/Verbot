@@ -99,6 +99,10 @@ class CallbackOutputRequest(BaseModel):
     file_path: str = Field(description="本地存储路径")
     task_id: Optional[int] = Field(default=None, description="来源任务")
     file_size: Optional[int] = Field(default=None, description="文件大小（字节）")
+    #: D1-2 lineage（additive）：来源运行/步骤/工具；旧行与不传时为 None（Java 落 NULL，不伪造）。
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id，须属于该 task_id）")
+    step_order: Optional[int] = Field(default=None, description="产生该产物的步骤序号（与 task_steps 同口径）")
+    source_tool: Optional[str] = Field(default=None, description="产生该产物的工具（file_write/office_*）")
 
 
 class CallbackNotificationRequest(BaseModel):

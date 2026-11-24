@@ -28,10 +28,49 @@ export interface OutputItem {
   file_path: string
   /** 字节数 */
   file_size?: number | null
+  /**
+   * 来源运行 ID（D1-2 lineage：`outputs.run_id`）。
+   * 旧行/无 lineage 时为 null，页面显示「—」，不伪造。
+   */
+  run_id?: string | null
+  /** 产生该产物的步骤序号（D1-2 lineage，与 task_steps 同口径；旧行 null） */
+  step_order?: number | null
+  /** 产生该产物的工具（D1-2 lineage：file_write / office_docx_write / office_xlsx_write；旧行 null） */
+  source_tool?: string | null
   /** 自定义标签（DB `outputs.tags`，JSON 数组） */
   tags?: string[] | null
   is_deleted: boolean
   created_at: string
+}
+
+/**
+ * 产出文件详情（GET /api/v1/outputs/{output_id} 响应 data；契约 outputGetDetail）。
+ * 与列表项同源但详情不返回 `is_deleted`，其余字段在其上补详情独有列（均 additive）。
+ */
+export interface OutputDetail extends Omit<OutputItem, 'is_deleted'> {
+  user_id: number
+  cloud_url?: string | null
+  is_cloud_synced?: boolean | null
+  updated_at?: string
+}
+
+/**
+ * 运行短码（D1-2 lineage）：run_id 为空 → 「—」；否则取前 8 字符便于表格展示。
+ * 纯函数，Outputs 页与 vitest 共用同一口径。
+ */
+export function output_run_short(run_id: string | null | undefined): string {
+  const value = (run_id ?? '').trim()
+  return value ? value.slice(0, 8) : '—'
+}
+
+/** 步骤展示（D1-2 lineage）：step_order 为空 → 「—」；否则 `step N`。 */
+export function output_step_label(step_order: number | null | undefined): string {
+  return step_order == null ? '—' : `step ${step_order}`
+}
+
+/** 工具展示（D1-2 lineage）：source_tool 为空 → 「—」。 */
+export function output_tool_label(source_tool: string | null | undefined): string {
+  return (source_tool ?? '').trim() || '—'
 }
 
 /** GET /api/v1/outputs 查询参数 */
@@ -56,8 +95,8 @@ export function listOutputs(query: OutputListQuery = {}): Promise<PageResult<Out
 }
 
 /** 获取产出文件详情 */
-export function getOutput(output_id: number): Promise<OutputItem> {
-  return http.get<OutputItem>(`/api/v1/outputs/${output_id}`)
+export function getOutput(output_id: number): Promise<OutputDetail> {
+  return http.get<OutputDetail>(`/api/v1/outputs/${output_id}`)
 }
 
 /** 更新产出文件信息 */

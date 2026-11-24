@@ -345,7 +345,7 @@ class CallbackServiceImplTest {
     // ---------------------- 4. callbackOutput ----------------------
 
     @Test
-    @DisplayName("产出文件：插入 outputs，is_deleted=false")
+    @DisplayName("产出文件：插入 outputs，is_deleted=false（旧 writer 不传 lineage → 三列 NULL）")
     void output_inserts() {
         CallbackOutputRequest request = new CallbackOutputRequest();
         request.setUserId(1L);
@@ -363,6 +363,120 @@ class CallbackServiceImplTest {
         assertEquals("report.md", captor.getValue().getFileName());
         assertEquals(2048L, captor.getValue().getFileSize());
         assertFalse(captor.getValue().getIsDeleted());
+        // D1-2：旧行不伪造来源
+        assertNull(captor.getValue().getRunId());
+        assertNull(captor.getValue().getStepOrder());
+        assertNull(captor.getValue().getSourceTool());
+    }
+
+    @Test
+    @DisplayName("产出文件（D1-2）：run_id 属于该 task → 三字段落库，事件 payload additive 引用")
+    void output_lineage_persistedAndReferenced() {
+        String runId = "11111111-2222-3333-4444-555555555555";
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
+        when(taskRunService.findByRunIdAndTaskId(runId, 50L)).thenReturn(runWithState(runId, "running"));
+        when(outputMapper.insert(any(Output.class))).thenAnswer(invocation -> {
+            Output entity = invocation.getArgument(0);
+            entity.setId(77L);
+            return 1;
+        });
+
+        CallbackOutputRequest request = new CallbackOutputRequest();
+        request.setRequestId("req-lineage-1");
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setTaskId(50L);
+        request.setFileName("report.docx");
+        request.setFileType("word");
+        request.setFilePath("/data/report.docx");
+        request.setFileSize(4096L);
+        request.setRunId(" " + runId + " ");
+        request.setStepOrder(3);
+        request.setSourceTool(" office_docx_write ");
+
+        service.callbackOutput(request);
+
+        ArgumentCaptor<Output> captor = ArgumentCaptor.forClass(Output.class);
+        verify(outputMapper).insert(captor.capture());
+        Output saved = captor.getValue();
+        assertEquals(runId, saved.getRunId());
+        assertEquals(3, saved.getStepOrder());
+        assertEquals("office_docx_write", saved.getSourceTool());
+        verify(outputSnapshotStore).save(77L, "/data/report.docx");
+
+        // artifact_created 与 outputs 同事务；payload 带 run_id/step_order/source_tool（additive）
+        ArgumentCaptor<EventStore.BusinessEvent> eventCaptor =
+                ArgumentCaptor.forClass(EventStore.BusinessEvent.class);
+        verify(eventStore).appendBusinessEvent(eventCaptor.capture());
+        assertEquals("artifact_created", eventCaptor.getValue().eventType());
+        assertEquals("artifact:77", eventCaptor.getValue().semanticKey());
+        ArgumentCaptor<Object> jsonCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(objectMapper).writeValueAsString(jsonCaptor.capture());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> payload = (Map<String, Object>) jsonCaptor.getValue();
+        assertEquals(runId, payload.get("run_id"));
+        assertEquals(3, payload.get("step_order"));
+        assertEquals("office_docx_write", payload.get("source_tool"));
+    }
+
+    @Test
+    @DisplayName("产出文件（D1-2）：run_id 不属于该 task → 40001，不落行、不消耗幂等键")
+    void output_runNotOwned_rejected() {
+        when(taskRunService.findByRunIdAndTaskId("run-other", 50L)).thenReturn(null);
+
+        CallbackOutputRequest request = new CallbackOutputRequest();
+        request.setRequestId("req-lineage-2");
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setTaskId(50L);
+        request.setFileName("a.txt");
+        request.setFileType("txt");
+        request.setFilePath("/data/a.txt");
+        request.setRunId("run-other");
+        request.setStepOrder(1);
+        request.setSourceTool("file_write");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackOutput(request));
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(outputMapper, never()).insert(any(Output.class));
+        verify(callbackDedupStore, never()).claim(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("产出文件（D1-2）：带 run_id 但无 task_id → 40001（归属不可校验，不落行）")
+    void output_runWithoutTask_rejected() {
+        CallbackOutputRequest request = new CallbackOutputRequest();
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setFileName("a.txt");
+        request.setFileType("txt");
+        request.setFilePath("/data/a.txt");
+        request.setRunId("run-orphan");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackOutput(request));
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(outputMapper, never()).insert(any(Output.class));
+        verify(callbackDedupStore, never()).claim(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("产出文件（D1-2）：step_order 非法（0）→ 40001，不落行")
+    void output_invalidStepOrder_rejected() {
+        CallbackOutputRequest request = new CallbackOutputRequest();
+        request.setUserId(1L);
+        request.setAgentId(5L);
+        request.setTaskId(50L);
+        request.setFileName("a.txt");
+        request.setFileType("txt");
+        request.setFilePath("/data/a.txt");
+        request.setStepOrder(0);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.callbackOutput(request));
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(outputMapper, never()).insert(any(Output.class));
     }
 
     // ---------------------- 5. callbackNotification ----------------------

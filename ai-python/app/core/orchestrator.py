@@ -4201,16 +4201,27 @@ async def _call_llm_for_reply(
                     "data": slim,
                 })
 
-            # file_write 成功后回调 Java 落 outputs 表（P1落地设计 §4.3；best-effort）。
-            # 补齐 file_write → outputs 链路：file_tools 只返回落库所需信息，落库由本层负责。
-            if name == "file_write" and result.ok and state is not None and state.get("user_id"):
-                output_data = result.data or {}
+            # 产物成功后回调 Java 落 outputs 表（P1落地设计 §4.3；best-effort）。
+            # 补齐 file_write / office 写工具 → outputs 链路：工具只返回落库所需信息，
+            # 落库由本层负责；D1-2 追加 lineage（run_id/step_order/source_tool），旧路径不传即 NULL。
+            if (
+                name in ("file_write", "office_docx_write", "office_xlsx_write")
+                and result.ok
+                and state is not None
+                and state.get("user_id")
+                and isinstance(result.data, dict)
+                and result.data.get("path")
+            ):
+                output_data = result.data
                 await _report_output(
                     user_id=int(state["user_id"]),
                     agent_id=agent_id or state.get("agent_id"),
                     file_path=str(output_data.get("path") or ""),
                     file_size=output_data.get("size"),
                     task_id=task_id,
+                    run_id=str(state.get("run_id") or "").strip() or None,
+                    step_order=event_step,
+                    source_tool=name,
                 )
 
             step_order += 1
@@ -4973,12 +4984,17 @@ async def _report_output(
     file_path: str,
     file_size: Optional[int] = None,
     task_id: Optional[int] = None,
+    run_id: Optional[str] = None,
+    step_order: Optional[int] = None,
+    source_tool: Optional[str] = None,
 ) -> None:
-    """回调 Java 落 ``outputs``（``file_write`` 成功后；best-effort，失败仅记日志）。
+    """回调 Java 落 ``outputs``（``file_write`` / office 写成功后；best-effort，失败仅记日志）。
 
-    补齐 **``file_write`` → ``outputs``** 落库链路（P1落地设计 §4.3）：
-    ``file_tools.file_write`` 只返回落库所需信息（其 docstring 明示不在本层调用回调），
-    落库由本层经 ``app/services/java_callback.py`` 的 ``report_output`` 完成。
+    补齐 **写文件工具 → ``outputs``** 落库链路（P1落地设计 §4.3）：
+    ``file_tools.file_write`` / ``office_tools.*`` 只返回落库所需信息（其 docstring 明示
+    不在本层调用回调），落库由本层经 ``app/services/java_callback.py`` 的
+    ``report_output`` 完成。D1-2 起透传 lineage（``run_id`` / ``step_order`` /
+    ``source_tool``，均可空；不传即 NULL，不伪造）。
     """
     try:
         from pathlib import Path
@@ -4996,6 +5012,9 @@ async def _report_output(
             file_path=file_path,
             task_id=task_id,
             file_size=file_size,
+            run_id=run_id,
+            step_order=step_order,
+            source_tool=source_tool,
         )
         client = get_java_callback_client()
         await client.report_output(payload)

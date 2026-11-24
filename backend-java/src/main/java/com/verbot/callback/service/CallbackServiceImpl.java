@@ -738,6 +738,22 @@ public class CallbackServiceImpl implements CallbackService {
         if (request == null) {
             throw invalid("请求体不能为空");
         }
+        // D1-2 lineage：run_id 非空时必须属于该 task（非法 400，不落行、不消耗幂等键）；
+        // 旧 writer 不传三字段时保持 NULL（未知来源，不伪造）。
+        String runId = StringUtils.hasText(request.getRunId()) ? request.getRunId().trim() : null;
+        if (runId != null && taskRunService.findByRunIdAndTaskId(runId, request.getTaskId()) == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "run_id 不属于该任务（task_id=" + request.getTaskId() + "，run_id=" + runId + "）");
+        }
+        Integer stepOrder = request.getStepOrder();
+        if (stepOrder != null && stepOrder < 1) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "step_order 必须为不小于 1 的整数");
+        }
+        String sourceTool = StringUtils.hasText(request.getSourceTool())
+                ? request.getSourceTool().trim() : null;
+        if (sourceTool != null && sourceTool.length() > 64) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "source_tool 超长（最大 64 字符）");
+        }
         Owner owner = resolveOwner(request.getUserId(), request.getAgentId(), request.getTaskId(), true);
         if (!claim(request.getRequestId(), "outputs", request.getTaskId())) {
             return;
@@ -751,6 +767,9 @@ public class CallbackServiceImpl implements CallbackService {
         output.setFileType(request.getFileType());
         output.setFilePath(request.getFilePath());
         output.setFileSize(request.getFileSize());
+        output.setRunId(runId);
+        output.setStepOrder(stepOrder);
+        output.setSourceTool(sourceTool);
         output.setIsDeleted(false);
         output.setCreatedAt(now);
         output.setUpdatedAt(now);
@@ -759,15 +778,26 @@ public class CallbackServiceImpl implements CallbackService {
         if (output.getId() != null) {
             outputSnapshotStore.save(output.getId(), request.getFilePath());
         }
-        log.info("回调落库 outputs: user_id={} file_name={}", owner.userId(), request.getFileName());
+        log.info("回调落库 outputs: user_id={} file_name={} run_id={} step_order={} source_tool={}",
+                owner.userId(), request.getFileName(), runId, stepOrder, sourceTool);
 
         // WB-3b：产物事件与 outputs 行同事务；只存元数据引用，不存文件正文。
+        // D1-2：payload additive 引用 run/step/tool（空值不写键，旧事件语义不变）。
         if (request.getTaskId() != null && output.getId() != null) {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("output_id", output.getId());
             payload.put("file_name", request.getFileName());
             payload.put("file_type", request.getFileType());
             payload.put("file_size", request.getFileSize());
+            if (runId != null) {
+                payload.put("run_id", runId);
+            }
+            if (stepOrder != null) {
+                payload.put("step_order", stepOrder);
+            }
+            if (sourceTool != null) {
+                payload.put("source_tool", sourceTool);
+            }
             appendEvent(request.getTaskId(), null, "artifact_created",
                     "artifact:" + output.getId(), request.getRequestId(), payload);
         }

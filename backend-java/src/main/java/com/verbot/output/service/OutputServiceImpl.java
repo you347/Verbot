@@ -326,6 +326,10 @@ public class OutputServiceImpl implements OutputService {
         item.setFileType(output.getFileType());
         item.setFilePath(output.getFilePath());
         item.setFileSize(output.getFileSize());
+        // D1-2 lineage（旧行三字段为 null，前端显示「—」）
+        item.setRunId(output.getRunId());
+        item.setStepOrder(output.getStepOrder());
+        item.setSourceTool(output.getSourceTool());
         item.setTags(parseTags(output.getTags()));
         item.setIsDeleted(output.getIsDeleted());
         item.setCreatedAt(output.getCreatedAt());
@@ -342,6 +346,10 @@ public class OutputServiceImpl implements OutputService {
         detail.setFileType(output.getFileType());
         detail.setFilePath(output.getFilePath());
         detail.setFileSize(output.getFileSize());
+        // D1-2 lineage（旧行三字段为 null，前端显示「—」）
+        detail.setRunId(output.getRunId());
+        detail.setStepOrder(output.getStepOrder());
+        detail.setSourceTool(output.getSourceTool());
         detail.setCloudUrl(output.getCloudUrl());
         detail.setIsCloudSynced(output.getIsCloudSynced());
         detail.setTags(parseTags(output.getTags()));
