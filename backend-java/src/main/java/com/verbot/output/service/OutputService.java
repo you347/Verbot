@@ -7,6 +7,7 @@ import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
+import com.verbot.output.dto.response.OutputPreviewData;
 
 /**
  * 产出服务接口。
@@ -48,4 +49,13 @@ public interface OutputService {
      * 越权 / 已软删 / 路径非法 / 文件丢失均按既有错误码抛错。</p>
      */
     OutputDownload prepareDownload(long outputId);
+
+    /**
+     * Office（docx/xlsx）结构化只读预览（D1-3 additive）。
+     *
+     * <p>文件解析与 content/download 一致：快照优先，否则当前文件；响应带
+     * {@code from_snapshot} / {@code source}。非 word/excel 类型抛 40001（前端仍走既有
+     * text/image/pdf 路径）；损坏、旧版 doc/xls、超限同样 40001 并给可读原因。</p>
+     */
+    OutputPreviewData preview(long outputId);
 }
