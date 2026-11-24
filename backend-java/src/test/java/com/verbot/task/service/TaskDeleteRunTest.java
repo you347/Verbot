@@ -8,6 +8,7 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskRunMapper;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -61,18 +62,15 @@ class TaskDeleteRunTest {
         TableInfoHelper.initTableInfo(assistant, Task.class);
         TableInfoHelper.initTableInfo(assistant, TaskRun.class);
 
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        if (!RealDbTestSupport.isAvailable()) {
+            dbUnavailableReason = RealDbTestSupport.unavailableReason();
+            dbAvailable = false;
+            return;
+        }
         try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+            DriverManagerDataSource dataSource =
+                    (DriverManagerDataSource) RealDbTestSupport.dataSource();
+            JdbcTemplate jdbcTemplate = RealDbTestSupport.jdbcTemplate();
 
             MybatisConfiguration configuration = new MybatisConfiguration();
             configuration.setMapUnderscoreToCamelCase(true);
@@ -187,11 +185,8 @@ class TaskDeleteRunTest {
     // ---------------------- 夹具 ----------------------
 
     private static Owner insertTask(long taskId, String status) {
-        List<Map<String, Object>> agents = jdbc.queryForList(
-                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
-        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过删除收口测");
-        long agentId = ((Number) agents.get(0).get("id")).longValue();
-        long userId = ((Number) agents.get(0).get("user_id")).longValue();
+        long agentId = RealDbTestSupport.BASELINE_AGENT_ID;
+        long userId = RealDbTestSupport.BASELINE_USER_ID;
         jdbc.update(
                 "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                         + " input_type, command_mode, workspace_path, status)"

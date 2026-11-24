@@ -2,95 +2,105 @@ package com.verbot.event.service;
 
 import com.verbot.event.dto.EventItem;
 import com.verbot.event.dto.EventPageData;
+import com.verbot.testsupport.RealDbTestSupport;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * WB-7 V-3 事件归属真库只读验收（真实 MySQL dev 库 3307；连不上/数据缺失时
- * JUnit Assumption 跳过，报告如实记「未实测」，不用 H2 冒充）。
+ * WB-7 V-3 / V2-A5 事件归属真库验收（只连 {@code verbot_test}）。
  *
- * <p><b>只读纪律</b>：只执行 {@code SELECT}（经 {@link EventQueryService}），
- * 不插入/更新/删除任何业务数据。</p>
+ * <p>不再依赖 dev 库 E2E 任务 10714171343；每例自建父任务 + 2 子任务，直写
+ * canonical 事件（schema_version=1 + stream_id/seq）与 legacy 行（无 run_id），
+ * 断言父/子事件的 {@code parent_task_id / parent_agent_id / agent_run_id} 派生口径。</p>
  *
- * <p><b>对账对象</b>：G-B2 真后端 E2E 任务 {@code 10714171343}（user 1）与
- * 直接子任务 {@code 10714171344/10714171345} 的既有 canonical 事件：</p>
- * <ol>
- *   <li>子任务事件读侧带 {@code parent_task_id=343}、{@code parent_agent_id=父任务 agent}、
- *       {@code agent_run_id=run_id}；</li>
- *   <li>父任务事件 {@code parent_task_id/parent_agent_id=null}（顶层不伪造）；</li>
- *   <li>无 run_id 的运营事件（如 created）{@code agent_run_id=null}（legacy 不伪造）。</li>
- * </ol>
+ * <p><b>只读纪律</b>：业务查询只走 {@link EventQueryService} SELECT；fixture 行用后清理。</p>
  */
 class EventAttributionRealDbTest {
 
-    private static final long E2E_PARENT = 10714171343L;
-
-    private static final long E2E_CHILD_A = 10714171344L;
-
-    private static final long E2E_CHILD_B = 10714171345L;
+    private static final AtomicInteger ID_SEQ = new AtomicInteger();
 
     private static JdbcTemplate jdbc;
 
     private static EventQueryService queryService;
 
-    private static volatile boolean dbAvailable;
+    private long parentId;
 
-    private static String dbUnavailableReason = "";
+    private long childA;
+
+    private long childB;
+
+    private String parentRunId;
+
+    private String childRunA;
+
+    private String childRunB;
 
     @BeforeAll
     static void initRealMysql() {
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
-        try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
-            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM task_events", Integer.class);
-            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tasks", Integer.class);
+        RealDbTestSupport.assumeAvailable();
+        jdbc = RealDbTestSupport.jdbcTemplate();
+        queryService = new EventQueryService(jdbc, new ObjectMapper());
+    }
 
-            jdbc = jdbcTemplate;
-            queryService = new EventQueryService(jdbcTemplate, new ObjectMapper());
-            dbAvailable = true;
-        } catch (Exception e) {
-            dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();
-            dbAvailable = false;
+    @BeforeEach
+    void fixture() {
+        long owner = RealDbTestSupport.BASELINE_USER_ID;
+        long agentId = RealDbTestSupport.BASELINE_AGENT_ID;
+        parentId = uniqueTaskId();
+        childA = uniqueTaskId();
+        childB = uniqueTaskId();
+        parentRunId = UUID.randomUUID().toString();
+        childRunA = UUID.randomUUID().toString();
+        childRunB = UUID.randomUUID().toString();
+
+        insertTask(parentId, owner, agentId, null, "v2a5-events-parent");
+        insertTask(childA, owner, agentId, parentId, "v2a5-events-child-a");
+        insertTask(childB, owner, agentId, parentId, "v2a5-events-child-b");
+
+        insertCanonical(parentId, parentRunId, "task:" + parentId, 1, "run_started");
+        // 子任务同时含 canonical run 事件与无 run_id 的运营事件（legacy），验证不伪造
+        insertLegacy(childA, "created");
+        insertCanonical(childA, childRunA, "task:" + childA, 1, "run_started");
+        insertLegacy(childB, "created");
+        insertCanonical(childB, childRunB, "task:" + childB, 1, "run_ended");
+    }
+
+    @AfterEach
+    void cleanup() {
+        for (long taskId : new long[]{childA, childB, parentId}) {
+            jdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
+            jdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
+            jdbc.update("DELETE FROM task_mandates WHERE task_id = ?", taskId);
+            jdbc.update("DELETE FROM tasks WHERE id = ?", taskId);
         }
     }
 
     @Test
-    @DisplayName("真库 E2E V-3：子任务事件带 parent/agent_run_id；父事件 parent 为 null；legacy 不伪造")
-    void realDb_e2eTask_eventAttribution() {
-        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-        List<Map<String, Object>> parentRows = jdbc.queryForList(
-                "SELECT user_id, agent_id FROM tasks WHERE id = ?", E2E_PARENT);
-        assumeTrue(!parentRows.isEmpty(), "E2E 任务 " + E2E_PARENT + " 不存在，未实测");
-        long owner = ((Number) parentRows.get(0).get("user_id")).longValue();
-        assumeTrue(owner == 1L, "E2E 任务 owner 不是 user 1（实际 " + owner + "），未实测");
-        long parentAgentId = ((Number) parentRows.get(0).get("agent_id")).longValue();
+    @DisplayName("真库 V-3：子任务事件带 parent/agent_run_id；父事件 parent 为 null；legacy 不伪造")
+    void realDb_eventAttribution() {
+        long owner = RealDbTestSupport.BASELINE_USER_ID;
+        long parentAgentId = RealDbTestSupport.BASELINE_AGENT_ID;
 
         EventPageData parentPage = queryService.listTaskEvents(
-                owner, String.valueOf(E2E_PARENT), null, "500", null);
-        assertTrue(!parentPage.getEvents().isEmpty(), "E2E 父任务应已有 canonical 事件");
+                owner, String.valueOf(parentId), null, "500", null);
+        assertTrue(!parentPage.getEvents().isEmpty(), "父任务应已有 canonical 事件");
         boolean parentHasRunEvent = false;
         for (EventItem event : parentPage.getEvents()) {
             assertNull(event.getParentTaskId(), "父任务事件 parent_task_id 必须为 null");
@@ -101,14 +111,14 @@ class EventAttributionRealDbTest {
         }
         assertTrue(parentHasRunEvent, "父任务事件应含带 run_id 的 run_* 事件");
 
-        for (long childId : new long[]{E2E_CHILD_A, E2E_CHILD_B}) {
+        for (long childId : new long[]{childA, childB}) {
             EventPageData page = queryService.listTaskEvents(
                     owner, String.valueOf(childId), null, "500", null);
-            assertTrue(!page.getEvents().isEmpty(),
-                    "E2E 子任务 " + childId + " 应已有 canonical 事件");
+            assertTrue(!page.getEvents().isEmpty(), "子任务 " + childId + " 应已有 canonical 事件");
             boolean sawLegacyNoRun = false;
+            boolean sawRunEvent = false;
             for (EventItem event : page.getEvents()) {
-                assertEquals(E2E_PARENT, event.getParentTaskId(),
+                assertEquals(parentId, event.getParentTaskId(),
                         "子任务事件 parent_task_id 必须由 tasks 读侧派生（task " + childId + "）");
                 assertEquals(parentAgentId, event.getParentAgentId(),
                         "子任务事件 parent_agent_id 必须取父任务 agent（task " + childId + "）");
@@ -118,16 +128,55 @@ class EventAttributionRealDbTest {
                     sawLegacyNoRun = true;
                     assertNull(event.getAgentRunId(), "无 run 事件不得伪造 agent_run_id");
                 }
+                else {
+                    sawRunEvent = true;
+                }
             }
             assertTrue(sawLegacyNoRun,
                     "子任务事件应含无 run_id 的运营事件（如 created），验证不伪造");
-            System.out.printf("WB-7 E2E events: task=%d count=%d%n",
-                    childId, page.getEvents().size());
+            assertTrue(sawRunEvent, "子任务事件应含带 run_id 的 canonical 事件");
+            System.out.printf("V2-A5 events: task=%d count=%d%n", childId, page.getEvents().size());
         }
     }
 
-    private static String envOrDefault(String key, String fallback) {
-        String value = System.getenv(key);
-        return (value == null || value.isBlank()) ? fallback : value;
+    // ------------------------------------------------------------------
+    // 夹具 / 清理
+    // ------------------------------------------------------------------
+
+    private void insertTask(long id, long userId, long agentId, Long parentTaskId, String title) {
+        jdbc.update("INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
+                        + " input_type, command_mode, workspace_path, status, parent_task_id)"
+                        + " VALUES (?, ?, ?, ?, ?, 'x', 'text', 'goal', '/tmp', 'done', ?)",
+                id, "v2a5-" + id, userId, agentId, title, parentTaskId);
+    }
+
+    private void insertCanonical(long taskId, String runId, String streamId, long seq,
+                                 String eventType) {
+        jdbc.update("INSERT INTO task_events (task_id, run_id, event_type, payload, actor,"
+                        + " event_id, stream_id, stream_seq, user_id, agent_id, schema_version,"
+                        + " occurred_at)"
+                        + " VALUES (?, ?, ?, '{}', 'python', ?, ?, ?, ?, ?, 1, ?)",
+                taskId, runId, eventType, "evt-" + UUID.randomUUID().toString().replace("-", ""),
+                streamId, seq, RealDbTestSupport.BASELINE_USER_ID,
+                RealDbTestSupport.BASELINE_AGENT_ID,
+                Timestamp.valueOf(LocalDateTime.now().minusSeconds(5)));
+    }
+
+    private void insertLegacy(long taskId, String eventType) {
+        // canonical 的「无 run」运营事件（如 created）：schema_version=1 但 run_id 为 NULL，
+        // 用于证明 agent_run_id 不会被伪造。
+        jdbc.update("INSERT INTO task_events (task_id, run_id, event_type, payload, actor,"
+                        + " event_id, stream_id, stream_seq, user_id, agent_id, schema_version,"
+                        + " occurred_at)"
+                        + " VALUES (?, NULL, ?, '{}', 'system', ?, ?, ?, ?, ?, 1, ?)",
+                taskId, eventType, "evt-" + UUID.randomUUID().toString().replace("-", ""),
+                "task:" + taskId, 2, RealDbTestSupport.BASELINE_USER_ID,
+                RealDbTestSupport.BASELINE_AGENT_ID,
+                Timestamp.valueOf(LocalDateTime.now().minusSeconds(4)));
+    }
+
+    private static long uniqueTaskId() {
+        return 9_830_000_000L + Math.floorMod(
+                System.nanoTime() + ID_SEQ.incrementAndGet() * 1_000_033L, 1_000_000_000L);
     }
 }

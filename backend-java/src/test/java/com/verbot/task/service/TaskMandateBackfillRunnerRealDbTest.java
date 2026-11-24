@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.event.service.EventStore;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.BeforeAll;
@@ -51,18 +52,15 @@ class TaskMandateBackfillRunnerRealDbTest {
 
     @BeforeAll
     static void initRealMysql() {
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        if (!RealDbTestSupport.isAvailable()) {
+            dbUnavailableReason = RealDbTestSupport.unavailableReason();
+            dbAvailable = false;
+            return;
+        }
         try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+            DriverManagerDataSource dataSource =
+                    (DriverManagerDataSource) RealDbTestSupport.dataSource();
+            JdbcTemplate jdbcTemplate = RealDbTestSupport.jdbcTemplate();
 
             MybatisConfiguration configuration = new MybatisConfiguration();
             configuration.setMapUnderscoreToCamelCase(true);
@@ -95,8 +93,8 @@ class TaskMandateBackfillRunnerRealDbTest {
         List<Map<String, Object>> agents = jdbc.queryForList(
                 "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
         assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过补发测");
-        Owner owner = new Owner(((Number) agents.get(0).get("user_id")).longValue(),
-                ((Number) agents.get(0).get("id")).longValue());
+        Owner owner = new Owner(RealDbTestSupport.BASELINE_USER_ID,
+                RealDbTestSupport.BASELINE_AGENT_ID);
 
         List<Long> nonTerminalIds = new ArrayList<>();
         List<Long> excludedIds = new ArrayList<>();
