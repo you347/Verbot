@@ -13,6 +13,7 @@ import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
+import com.verbot.output.dto.response.OutputPreviewData;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -237,6 +238,58 @@ public class OutputServiceImpl implements OutputService {
                 MediaType.APPLICATION_OCTET_STREAM_VALUE);
         return new OutputDownload(
                 resolved.path(), fileName, contentType, resolved.size(), resolved.fromSnapshot());
+    }
+
+    @Override
+    public OutputPreviewData preview(long outputId) {
+        Output output = findOwnedOutput(requireLoginUserId(), outputId);
+
+        String type = normalizeType(output.getFileType(), output.getFileName());
+        String kind = switch (type) {
+            case "docx", "word" -> "docx";
+            case "xlsx", "excel" -> "xlsx";
+            default -> throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "该文件类型不支持 Office 预览：" + (type.isEmpty() ? "未知" : type)
+                            + "；文本/图片/PDF 请走既有预览，其余请下载");
+        };
+
+        // file_type=word/excel 是 Python 回调的枚举；.doc/.xls 为旧版二进制格式，无法用 OOXML 解析
+        String name = output.getFileName() == null ? "" : output.getFileName().toLowerCase(Locale.ROOT);
+        if ("docx".equals(kind) && name.endsWith(".doc")) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "旧版 .doc 不支持在线预览，请下载后查看");
+        }
+        if ("xlsx".equals(kind) && name.endsWith(".xls")) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "旧版 .xls 不支持在线预览，请下载后查看");
+        }
+
+        ResolvedOutput resolved = resolveReadable(output);
+        String fileName = StringUtils.hasText(output.getFileName())
+                ? output.getFileName().trim()
+                : resolved.path().getFileName().toString();
+
+        // 与 content/download 同一解析结果：快照优先，无快照回退当前文件
+        OutputPreviewData.DocxPreview docx = "docx".equals(kind)
+                ? OfficePreviewParser.parseDocx(resolved.path()) : null;
+        OutputPreviewData.XlsxPreview xlsx = "xlsx".equals(kind)
+                ? OfficePreviewParser.parseXlsx(resolved.path()) : null;
+        boolean truncated = docx != null
+                ? Boolean.TRUE.equals(docx.truncated())
+                : Boolean.TRUE.equals(xlsx.truncated());
+
+        return new OutputPreviewData(
+                output.getId(),
+                fileName,
+                type,
+                kind,
+                resolved.fromSnapshot() ? "snapshot" : "live",
+                resolved.fromSnapshot(),
+                resolved.size(),
+                truncated,
+                OfficePreviewParser.limits(),
+                docx,
+                xlsx);
     }
 
     /** 文本预览与下载共用的文件解析：快照优先、绝对路径、常规文件。 */

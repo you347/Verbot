@@ -8,6 +8,7 @@ import com.verbot.output.dto.response.OutputDeleteData;
 import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
+import com.verbot.output.dto.response.OutputPreviewData;
 import com.verbot.output.service.OutputService;
 
 import jakarta.validation.Valid;
@@ -77,6 +78,17 @@ public class OutputController {
     @GetMapping("/{output_id}/content")
     public ApiResponse<OutputContentData> getContent(@PathVariable("output_id") long outputId) {
         return ApiResponse.ok(outputService.readContent(outputId));
+    }
+
+    /**
+     * GET /api/v1/outputs/{output_id}/preview —— Office（docx/xlsx）结构化预览。
+     *
+     * <p>D1-3 additive：只读、owner-only；文件读取与 content/download 一致（快照优先）。
+     * 非 word/excel 类型返回 40001，前端继续使用既有文本/图片/PDF 预览路径。</p>
+     */
+    @GetMapping("/{output_id}/preview")
+    public ApiResponse<OutputPreviewData> preview(@PathVariable("output_id") long outputId) {
+        return ApiResponse.ok(outputService.preview(outputId));
     }
 
     /**

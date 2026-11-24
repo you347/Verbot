@@ -1,14 +1,23 @@
 <script setup lang="ts">
 /**
  * 产出预览弹窗：根据文件类型决定展示方式。
- * 当前后端未提供文件内容接口，因此：
- *   - 文本类（txt/md/json）尝试通过 file_path fetch（开发环境可能直接可访问）
- *   - 图片类用 img 标签
- *   - PDF 用 <iframe>
+ *   - 文本类（txt/md/json）走 GET /outputs/{id}/content
+ *   - 图片类用 img 标签；PDF 用 <iframe>
+ *   - Word/Excel（D1-3）走 GET /outputs/{id}/preview（结构化 docx/xlsx，快照优先）
  *   - 其他提示下载
  */
-import { ref, watch } from 'vue'
-import { getOutputContent, type OutputItem } from '@/api/resource'
+import { computed, ref, watch } from 'vue'
+import {
+  getOutputContent,
+  getOutputPreview,
+  output_preview_kind,
+  output_run_short,
+  output_source_label,
+  output_step_label,
+  output_tool_label,
+  type OutputItem,
+  type OutputPreviewData
+} from '@/api/resource'
 
 interface Props {
   visible: boolean
@@ -22,6 +31,32 @@ const content = ref('')
 const content_loading = ref(false)
 const content_error = ref('')
 
+/** Office（docx/xlsx）预览状态（D1-3，additive；不影响 text/image/pdf） */
+const office_data = ref<OutputPreviewData | null>(null)
+const office_loading = ref(false)
+const office_error = ref('')
+const active_sheet = ref(0)
+
+const office_kind = computed(() => output_preview_kind(props.output?.file_type))
+
+const active_sheet_data = computed(() => {
+  const sheets = office_data.value?.xlsx?.sheets ?? []
+  return sheets[active_sheet.value] ?? null
+})
+
+/** 来源（D1-2 lineage）：task/agent/run 短码/step/tool；旧行显示「—」 */
+const lineage_items = computed(() => {
+  const o = props.output
+  if (!o) return []
+  return [
+    o.agent_id != null ? `Agent #${o.agent_id}` : 'Agent —',
+    o.task_id != null ? `任务 #${o.task_id}` : '任务 —',
+    `run ${output_run_short(o.run_id)}`,
+    output_step_label(o.step_order),
+    output_tool_label(o.source_tool)
+  ]
+})
+
 function is_text(type: string | null | undefined): boolean {
   const t = (type || '').toLowerCase()
   return ['txt', 'md', 'json', 'csv', 'log'].includes(t)
@@ -34,6 +69,20 @@ function is_image(type: string | null | undefined): boolean {
 
 function is_pdf(type: string | null | undefined): boolean {
   return (type || '').toLowerCase() === 'pdf'
+}
+
+/** 标题样式级别（Heading1/标题 1/Title）；0 表示普通段落 */
+function heading_level(style: string | null | undefined): number {
+  if (!style) return 0
+  const s = style.trim().toLowerCase()
+  if (s === 'title') return 1
+  const match = s.match(/^(?:heading|标题)\s*([1-6])$/)
+  return match ? Number(match[1]) : 0
+}
+
+function paragraph_class(style: string | null | undefined): string {
+  const level = heading_level(style)
+  return level ? `preview__p preview__h preview__h${level}` : 'preview__p'
 }
 
 async function load_text(output_id: number): Promise<void> {
@@ -54,11 +103,31 @@ async function load_text(output_id: number): Promise<void> {
   }
 }
 
+async function load_office(output_id: number): Promise<void> {
+  office_loading.value = true
+  office_error.value = ''
+  office_data.value = null
+  active_sheet.value = 0
+  try {
+    office_data.value = await getOutputPreview(output_id)
+    active_sheet.value = 0
+  } catch (e) {
+    // 损坏/超限/旧版 doc/xls 后端给可读原因；不伪造内容
+    office_error.value =
+      e instanceof Error && e.message ? e.message : '该文件无法预览，请下载后查看'
+  } finally {
+    office_loading.value = false
+  }
+}
+
 watch(
   () => props.visible,
   (v) => {
-    if (v && props.output && is_text(props.output.file_type)) {
+    if (!v || !props.output) return
+    if (is_text(props.output.file_type)) {
       void load_text(props.output.id)
+    } else if (output_preview_kind(props.output.file_type)) {
+      void load_office(props.output.id)
     }
   }
 )
@@ -87,6 +156,100 @@ function on_close(): void {
           :size="'sm'"
         />
         <pre v-else class="preview__pre mono">{{ content }}</pre>
+      </div>
+
+      <!-- Office（docx/xlsx）预览：结构化内容 + 来源/快照/截断提示（D1-3） -->
+      <div v-else-if="output && office_kind" class="preview__office" :data-kind="office_kind">
+        <Skeleton v-if="office_loading" type="table" :rows="6" />
+        <EmptyState
+          v-else-if="office_error"
+          mark="▤"
+          :title="office_error"
+          :desc="'可下载后查看完整文件'"
+          :size="'sm'"
+        />
+        <template v-else-if="office_data">
+          <div class="preview__meta">
+            <span class="preview__badge" :data-source="office_data.source">
+              {{ output_source_label(office_data.source) }}
+            </span>
+            <span class="preview__dim">{{ office_data.file_name }}</span>
+            <span class="preview__dim num">
+              {{ Math.max(1, Math.round(office_data.size_bytes / 1024)) }} KB
+            </span>
+          </div>
+          <div class="preview__lineage">
+            <span v-for="item in lineage_items" :key="item" class="preview__dim num">{{ item }}</span>
+          </div>
+          <div v-if="office_data.truncated" class="preview__notice">
+            内容超过预览上限，已截断（仅显示部分段落 / 表格 / 行列）。
+          </div>
+          <div v-if="office_data.xlsx?.truncated" class="preview__notice">
+            sheet 数超过上限，仅显示前 {{ office_data.limits.max_sheets }} 个。
+          </div>
+
+          <!-- docx：段落/标题 + 表格 -->
+          <div v-if="office_data.kind === 'docx'" class="preview__docx">
+            <EmptyState
+              v-if="!office_data.docx?.blocks.length"
+              mark="▤"
+              title="文档没有可预览的正文"
+              :size="'sm'"
+            />
+            <template v-for="(block, index) in office_data.docx?.blocks || []" :key="index">
+              <p v-if="block.type === 'paragraph'" :class="paragraph_class(block.style)">
+                {{ block.text }}
+              </p>
+              <div v-else class="preview__table-wrap">
+                <table class="preview__table">
+                  <tbody>
+                    <tr v-for="(row, row_index) in block.rows || []" :key="row_index">
+                      <td v-for="(cell, cell_index) in row" :key="cell_index">{{ cell }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+          </div>
+
+          <!-- xlsx：sheet 标签 + 单元格矩阵（横向滚动，限行） -->
+          <div v-else class="preview__xlsx">
+            <div class="preview__tabs" role="tablist">
+              <button
+                v-for="(sheet, index) in office_data.xlsx?.sheets || []"
+                :key="`${sheet.name}-${index}`"
+                type="button"
+                role="tab"
+                class="preview__tab"
+                :class="{ 'is-active': index === active_sheet }"
+                :aria-selected="index === active_sheet"
+                @click="active_sheet = index"
+              >
+                {{ sheet.name }}
+              </button>
+            </div>
+            <div v-if="active_sheet_data" class="preview__table-wrap preview__table-wrap--grid">
+              <table v-if="active_sheet_data.rows.length" class="preview__table preview__grid">
+                <tbody>
+                  <tr v-for="(row, row_index) in active_sheet_data.rows" :key="row_index">
+                    <td v-for="(cell, cell_index) in row" :key="cell_index">{{ cell }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <EmptyState v-else mark="▤" title="该工作表为空" :size="'sm'" />
+            </div>
+            <EmptyState
+              v-if="!office_data.xlsx?.sheets.length"
+              mark="▤"
+              title="工作簿没有可预览的 sheet"
+              :size="'sm'"
+            />
+            <div v-if="active_sheet_data?.truncated" class="preview__notice">
+              该工作表超过上限，仅显示前 {{ office_data.limits.max_sheet_rows }} 行 ×
+              {{ office_data.limits.max_sheet_cols }} 列。
+            </div>
+          </div>
+        </template>
       </div>
 
       <!-- 图片预览 -->
@@ -162,6 +325,161 @@ function on_close(): void {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
+}
+
+/* ---------- Office 预览（D1-3） ---------- */
+.preview__office {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preview__meta,
+.preview__lineage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.preview__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm, 6px);
+  font-size: var(--fs-xs);
+  color: var(--text-3, #9b9b9b);
+}
+
+.preview__badge[data-source='snapshot'] {
+  color: var(--st-done);
+}
+
+.preview__badge[data-source='live'] {
+  color: var(--st-running);
+}
+
+.preview__dim {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-xs);
+  color: var(--text-3, #9b9b9b);
+}
+
+.preview__notice {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--st-waiting-tint, var(--surface-3));
+  font-size: var(--fs-xs);
+  color: var(--text-2, #b4b4b4);
+}
+
+.preview__docx {
+  max-height: 440px;
+  overflow: auto;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
+}
+
+.preview__p {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.preview__p:last-child {
+  margin-bottom: 0;
+}
+
+.preview__h {
+  font-weight: 600;
+  margin-top: 14px;
+}
+
+.preview__h1 {
+  font-size: 18px;
+}
+
+.preview__h2 {
+  font-size: 16px;
+}
+
+.preview__h3,
+.preview__h4,
+.preview__h5,
+.preview__h6 {
+  font-size: 15px;
+}
+
+.preview__table-wrap {
+  max-width: 100%;
+  margin: 8px 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+}
+
+.preview__table {
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+  color: var(--text);
+}
+
+.preview__table td {
+  max-width: 240px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  vertical-align: top;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.preview__table-wrap--grid {
+  max-height: 400px;
+}
+
+.preview__grid td {
+  min-width: 72px;
+  white-space: pre;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.preview__tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-gutter: stable;
+}
+
+.preview__tab {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-sm, 6px) var(--radius-sm, 6px) 0 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.preview__tab:hover {
+  color: var(--text, #ececec);
+}
+
+.preview__tab.is-active {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text, #ececec);
 }
 
 /* 弹窗操作区：与页面按钮同档 36px / --radius-md */

@@ -162,6 +162,113 @@ export function downloadOutput(output_id: number): Promise<Blob> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Office 预览（D1-3 additive）                                                */
+/* -------------------------------------------------------------------------- */
+
+/** Office 预览种类：docx / xlsx（对应后端 kind 字段）。 */
+export type OutputPreviewKind = 'docx' | 'xlsx'
+
+/** 后端本次预览生效的上限（前端只展示、不自行放宽）。 */
+export interface OutputPreviewLimits {
+  max_blocks: number
+  max_table_rows: number
+  max_table_cols: number
+  max_sheets: number
+  max_sheet_rows: number
+  max_sheet_cols: number
+  max_cell_chars: number
+}
+
+/**
+ * docx 正文块：`type=paragraph` 用 text/style；`type=table` 用 rows。
+ * 后端按正文顺序返回，前端按顺序渲染。
+ */
+export interface OutputDocxBlock {
+  type: 'paragraph' | 'table'
+  text?: string | null
+  /** 段落样式名（如 Heading1；无样式为 null/缺省） */
+  style?: string | null
+  /** 表格单元格矩阵（已按行列上限截断） */
+  rows?: string[][] | null
+}
+
+export interface OutputDocxPreview {
+  blocks: OutputDocxBlock[]
+  truncated: boolean
+}
+
+export interface OutputXlsxSheet {
+  name: string
+  /** 单元格矩阵；公式以 `=公式原文` 呈现，后端不求值 */
+  rows: string[][]
+  /** 该 sheet 是否因行/列/字符上限被截断 */
+  truncated: boolean
+}
+
+export interface OutputXlsxPreview {
+  sheets: OutputXlsxSheet[]
+  /** sheet 数是否超限（只返回前 max_sheets 个） */
+  truncated: boolean
+}
+
+/**
+ * Office 结构化预览（GET /api/v1/outputs/{id}/preview）。
+ *
+ * <p>只覆盖 docx/xlsx；text/image/pdf 仍走既有 content/直链路径。
+ * `source` 与 `from_snapshot` 同义：快照优先，无快照回退磁盘当前文件。</p>
+ */
+export interface OutputPreviewData {
+  id: number
+  file_name: string
+  file_type: string
+  kind: OutputPreviewKind
+  source: 'snapshot' | 'live'
+  from_snapshot: boolean
+  size_bytes: number
+  /** 任一部分超限即为 true */
+  truncated: boolean
+  limits: OutputPreviewLimits
+  /** 仅 kind=docx 时存在 */
+  docx?: OutputDocxPreview
+  /** 仅 kind=xlsx 时存在 */
+  xlsx?: OutputXlsxPreview
+}
+
+/**
+ * 文件类型 → Office 预览种类。
+ *
+ * <p>兼容后端两套口径：DB `file_type` 的枚举值 word/excel（Python 回调写入），
+ * 以及扩展名 docx/xlsx。其余类型返回 null（继续走既有预览路径）。</p>
+ */
+export function output_preview_kind(
+  file_type: string | null | undefined
+): OutputPreviewKind | null {
+  const t = (file_type || '').toLowerCase()
+  if (t === 'word' || t === 'docx') return 'docx'
+  if (t === 'excel' || t === 'xlsx') return 'xlsx'
+  return null
+}
+
+/** 内容来源展示：snapshot → 快照；live → 当前；其余「—」（不伪造）。 */
+export function output_source_label(source: string | null | undefined): string {
+  if (source === 'snapshot') return '快照'
+  if (source === 'live') return '当前'
+  return '—'
+}
+
+/** 读取 Office 产出的结构化预览（word/excel；owner-only）。 */
+export function getOutputPreview(
+  output_id: number,
+  options: RequestOptions = {}
+): Promise<OutputPreviewData> {
+  return http.get<OutputPreviewData>(
+    `/api/v1/outputs/${output_id}/preview`,
+    undefined,
+    options
+  )
+}
+
+/* -------------------------------------------------------------------------- */
 /* 记忆（memory）                                                             */
 /* -------------------------------------------------------------------------- */
 
