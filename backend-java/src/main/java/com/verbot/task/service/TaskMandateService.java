@@ -69,6 +69,10 @@ public class TaskMandateService {
     /** 撤销后任务收敛时写入 {@code tasks.error_message} 的固定文案（P5/R2）。 */
     static final String REVOKED_MESSAGE = "授权已撤销";
 
+    /** {@code task_mandates.origin} 既有枚举（WB-17 不新增枚举值）。 */
+    private static final java.util.Set<String> ORIGIN_VALUES =
+            java.util.Set.of("user", "voice", "schedule", "agent_message", "retry");
+
     private final JdbcTemplate jdbcTemplate;
 
     private final AgentSkillMapper agentSkillMapper;
@@ -129,6 +133,52 @@ public class TaskMandateService {
     @Transactional
     public Mandate issueScoped(Task task, List<String> allowedTools) {
         return insert(task, allowedTools, false, true);
+    }
+
+    /**
+     * 以显式收窄工具集 + 来源引用签发授权（WB-17 团队改派，additive）。
+     *
+     * <p>与 {@link #issueScoped(Task, List)} 的唯一区别：{@code task_mandates.origin}
+     * 与 {@code origin_ref} 由调用方显式给出（沿用既有枚举值，不新增枚举）。
+     * WB-17 用 {@code origin=user}、{@code origin_ref=reassign:<replaced_run_id>:<new_run_id>:<fp16>}
+     * 记录「被替换 run → 新 run」的审计引用，并作为同一改派请求的重放幂等键；
+     * 既有 insert SQL 与 issue/issueScoped 行为完全不变。</p>
+     *
+     * @param task         新子任务（已插入 tasks 行）
+     * @param allowedTools 收窄后的有效工具集（父 mandate ∩ 原成员 mandate ∩ 新 Agent 技能）
+     * @param origin       {@code task_mandates.origin}（仅允许既有枚举值）
+     * @param originRef    来源引用（≤128 字符）
+     */
+    @Transactional
+    public Mandate issueScopedWithOrigin(Task task, List<String> allowedTools,
+                                         String origin, String originRef) {
+        if (origin == null || origin.isBlank() || origin.length() > 32
+                || !ORIGIN_VALUES.contains(origin)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "授权来源非法");
+        }
+        if (originRef != null && originRef.length() > 128) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "授权来源引用超长");
+        }
+        if (task == null || task.getId() == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务不存在，无法签发授权");
+        }
+        List<String> tools = normalizeTools(allowedTools);
+        ensureNoWildcardForInferred(STRENGTH_EXPLICIT, tools);
+        Map<String, Object> scope = buildScope(task.getWorkspacePath(), tools);
+        String scopeJson = toJson(scope);
+        String policyVersion = policyVersion(scopeJson, tools);
+        jdbcTemplate.update(
+                "INSERT INTO task_mandates"
+                        + " (task_id, user_id, agent_id, strength, origin, origin_ref,"
+                        + " scope_json, policy_version)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                task.getId(), task.getUserId(), task.getAgentId(),
+                STRENGTH_EXPLICIT, origin, originRef, scopeJson, policyVersion);
+        Long mandateId = jdbcTemplate.queryForObject(
+                "SELECT id FROM task_mandates WHERE task_id = ?", Long.class, task.getId());
+        backfillTaskColumn(task.getId(), mandateId);
+        writeEvent(task.getId(), EVENT_CREATED, Map.of("mandate_id", mandateId));
+        return new Mandate(mandateId, scope, policyVersion, null);
     }
 
     /**
