@@ -609,6 +609,13 @@ async def run_team_task(
                     scheduler.mark_done(st.task_id, result=summary)
                 elif status == "cancelled":
                     scheduler.mark_cancelled(st.task_id)
+                    # 成员因父取消返回 cancelled 时，既有级联只停了 Python 图；
+                    # 必须显式回调 Java 收口子任务/run（否则会停在 executing/pending）。
+                    await _report_member(
+                        member_by_id[st.task_id],
+                        status="cancelled",
+                        summary="团队已停止，成员随父任务取消",
+                    )
                 elif status == "timeout":
                     scheduler.mark_timeout(st.task_id)
                 else:

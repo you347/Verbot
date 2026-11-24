@@ -527,8 +527,10 @@ def test_parent_stop_cancels_without_duplicate_cancel() -> None:
     )
     assert result["status"] == "cancelled"
     assert sink.parent[-1]["status"] == "cancelled"
-    # V-4：取消不是完成，团队工作简报不得写成 done（未伪造完成）
+    # 取消不是完成，团队工作简报不得写成 done（未伪造完成）
     assert sink.reports[-1]["status"] == "partial"
+    # 父取消后成员必须回调 Java 收口（否则子任务停在 executing/pending）
+    assert any(m["status"] == "cancelled" for m in sink.members)
     # 既有级联负责取消；runner 不重复取消
     assert cancelled_calls == []
     assert orchestrator.get_run_context(7104) is None
