@@ -96,8 +96,8 @@
 | V2-A3 事件补拉 | 已完成 | `cf83a45` / `d16b791` | 信封/恢复定向；Python 1764/14、前端 618/1（CRLF worktree） |
 | V2-A4 上下文信任 | 已完成 | `eb9c76b` / `b60c628` | 定向 121/1 skip；Python 1763/14 |
 | V2-A5 RealDb 隔离 | 已完成 | `d113688` / `c7a7d05`；脚本修复 `10ad64d` | 5×731/0/0/0；合并后测试库 36 表 |
-| V2-A6 WS ticket/隐私 | 未派发 | — | 依赖 A3（共享 ws client） |
+| V2-A6 WS ticket/隐私 | 已完成 | `6978e98` / `042c77d` | Java 796/0/0/3、Python 1803/14、前端 629/629 + build |
 
-**合并后 master 最终门禁**：Java **785 / 0 failures / 0 errors / 3 skipped**；前端 **619/619 + build**；Python 滤波全量 **1777 passed / 14 skipped / 1 deselected**（A3+A4 合计）。本地 master 领先 origin 29 个提交，未 push。
+**Phase A 全部 6 卡已完成并合并**。合并后 master 最终门禁：Java **796 / 0 failures / 0 errors / 3 skipped**；前端 **629/629 + build**；Python 滤波全量 **1803 passed / 14 skipped / 1 deselected**（A6 分支树与 master 逐字节一致）。本地 master 领先 origin 32 个提交，未 push。
 
 **未实测**：D1-3 preview、A1 审批、A2 边界、A3 真断线的浏览器/真 HTTP E2E 均需重启 Java/Python；A4 真实模型边界遵循度需要单独评测；A2 symlink/junction 需有权限环境复测。不得把这些计为通过。
