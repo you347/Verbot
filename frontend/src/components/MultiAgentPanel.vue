@@ -698,7 +698,7 @@ defineExpose({ refresh: load_structure })
           data-wb12-agentrun-empty
         >该父任务暂无 AgentRun 记录（legacy 数据或尚未下发），Run 身份列显示「—」。</p>
 
-        <!-- WB-16：团队快照存在 → 只读团队面板（角色/依赖/预算/critical/blocked/partial） -->
+        <!-- WB-16：团队快照存在 → 团队面板（WB-17 增加 stop/send/显式改派，操作后刷新） -->
         <TeamPanel
           v-if="group.team_plan"
           :parent_task_id="group.parent_task_id"
@@ -707,6 +707,8 @@ defineExpose({ refresh: load_structure })
           :details="group.worker_details"
           :parent_status="group.parent_run?.status || group.parent_status"
           :parent_summary="group.parent_run?.summary ?? group.parent_summary"
+          :agents="agent_store.agents"
+          @refresh="load_structure"
         />
 
         <!-- 非团队任务/快照 404 → 静默回退旧多 Agent 面板；其它失败提示后仍回退 -->

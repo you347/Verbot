@@ -1935,6 +1935,69 @@ paths:
         '502':
           description: Python 团队执行服务不可用（业务码 50001）
 
+  # WB-17 Stage C2：团队成员显式改派（additive；复用既有任务/run/mandate 通道）
+  /api/v1/tasks/{task_id}/team-reassign:
+    post:
+      operationId: taskTeamReassign
+      tags:
+        - task
+      summary: 团队成员显式改派：同父新建子任务/run/mandate（旧 run 保留，幂等）
+      description: |
+        WB-17 已签口径（C-D6/C-D7/C-D9，additive）：
+
+        - owner-only；仅顶层父任务，且父任务存在已确认的 `team_plan_v1` 快照；
+        - 校验：被替换成员属于该父且未软删/非 done、被替换 run 属于该成员且是最新 attempt
+          且已结束（运行中请先显式 stop，本接口**不自动停止/重试**）、新 Agent 属于当前用户、
+          预算 ≤ 父剩余（旧成员预算不回收）、工具 = 父 mandate ∩ 原成员 mandate ∩ 新 Agent 技能
+          （只收紧，不扩大权限）、权限模式沿用原成员计划；
+        - 行为：同一事务创建新子任务 + 新 run（pending）+ 收窄 mandate（`origin=user`，
+          `origin_ref=reassign:<replaced_run_id>:<new_run_id>:<fp16>`）；旧 run/任务**保留**；
+          **不自动启动执行**；不新增任务状态/事件类型/WS/表列；
+        - 幂等：同一 `(parent, replaced_run_id, 请求指纹)` 重放返回首次结果（replayed=true），
+          不重复建；同一 replaced run 的不同请求 → 409（不静默换人）；
+        - 错误：可预期拒绝 400/409 + 40001（message 前缀为稳定 reason_code：
+          team_disabled/invalid_request/parent_not_top_level/team_plan_missing/
+          parent_state_invalid/member_state_invalid/member_run_active/run_not_current/
+          agent_not_allowed/parent_not_authorized/member_not_authorized/no_effective_tools/
+          budget_exhausted/reassign_conflict）；父/成员/run 不存在或越权 → 404（40401，不枚举）。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 父任务 ID（仅顶层任务）
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamReassignRequest'
+      responses:
+        '200':
+          description: 改派结果（新 task_id/run_id；重放时 replayed=true）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamReassignData'
+        '400':
+          description: 开关关闭/校验拒绝（业务码 40001，message 带 reason_code）
+        '404':
+          description: 父任务/被替换成员/run 不存在或不属于当前用户（业务码 40401）
+        '409':
+          description: |
+            父状态/成员状态/run 状态/授权/预算/幂等冲突（parent_state_invalid/
+            member_state_invalid/member_run_active/run_not_current/member_not_authorized/
+            budget_exhausted/reassign_conflict；业务码 40001）
+
   # ---------------------------------------------------------------------------
   # 新增（P5 / ADR D57，只增不改）：撤销任务 Mandate（仅任务所有者）
   #   `callback/**` 归内部通道（ADR D1/R1）；本接口属用户侧 JWT 通道。
@@ -7293,6 +7356,89 @@ components:
         critical:
           type: boolean
           description: critical 失败 → 团队 error
+
+    # WB-17 Stage C2（只增不改）：团队成员显式改派请求/响应
+    TeamReassignRequest:
+      type: object
+      description: 团队成员显式改派请求（旧 run/任务保留；不自动启动执行）
+      required:
+        - replaced_task_id
+        - replaced_run_id
+      properties:
+        replaced_task_id:
+          type: integer
+          format: int64
+          description: 被替换成员子任务 ID（必须属于该父任务）
+        replaced_run_id:
+          type: string
+          description: 被替换成员的 run ID（最新 attempt，且已结束）
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 新 Agent ID（缺省沿用被替换成员；必须属于当前用户）
+        description:
+          type: string
+          nullable: true
+          description: 新成员任务描述（≤500 字；缺省沿用原成员描述/输入）
+        budget:
+          type: integer
+          nullable: true
+          description: 新成员预算（≤ 父剩余；缺省沿用原成员预算）
+        critical:
+          type: boolean
+          nullable: true
+          description: 新成员 critical（仅回显/审计，不落 tasks 列）
+        reason:
+          type: string
+          nullable: true
+          description: 改派原因（≤200 字，仅审计输入；不落库）
+
+    TeamReassignData:
+      type: object
+      description: 团队成员显式改派响应 data（新 task_id/run_id；旧 run 保留）
+      properties:
+        parent_task_id:
+          type: integer
+          format: int64
+          description: 父任务 ID
+        new_task_id:
+          type: integer
+          format: int64
+          description: 新成员子任务 ID（tasks.id）
+        new_agent_run_id:
+          type: string
+          description: 新成员 run ID（task_runs.run_id，state=pending）
+        replaced_task_id:
+          type: integer
+          format: int64
+          description: 被替换成员子任务 ID（旧行保留）
+        replaced_run_id:
+          type: string
+          description: 被替换 run ID（旧 run 保留）
+        agent_id:
+          type: integer
+          format: int64
+          description: 新成员 Agent ID（回显）
+        budget:
+          type: integer
+          nullable: true
+          description: 新成员预算（回显）
+        critical:
+          type: boolean
+          description: 新成员 critical（回显）
+        permission_mode:
+          type: string
+          nullable: true
+          description: 沿用的成员权限模式（快照原文；可空）
+        allowed_tools:
+          type: array
+          items:
+            type: string
+          description: 实际签发的收窄工具集（父 ∩ 原成员 ∩ 新 Agent）
+        replayed:
+          type: boolean
+          description: true=同一 (parent, replaced_run, 请求指纹) 幂等重放（本次未写库）
 
     # WB-15：既有 run 执行/查询响应（内部端点）
     InternalRunExecuteData:
