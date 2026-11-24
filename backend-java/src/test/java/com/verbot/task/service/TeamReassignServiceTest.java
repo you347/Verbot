@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -346,6 +347,49 @@ class TeamReassignServiceTest {
         req.setBudget(500);
         TeamPlanRejectedException ex = assertThrows(TeamPlanRejectedException.class,
                 () -> service.reassign(1L, 10L, req));
+        assertEquals("budget_exhausted", ex.getReasonCode());
+        verify(teamReassignTxService, never()).prepare(any());
+    }
+
+    @Test
+    @DisplayName("V-1：改派预算 == 父剩余（边界）→ 允许（父已用/已分配计入剩余）")
+    void budgetBoundaryEqualsRemaining() {
+        Task parent = task(10L, null, 5L, "executing");
+        parent.setTokenBudget(1000);
+        Task child = task(11L, 10L, 5L, "error");
+        stubHappyPath(parent, child, run("run-original", 11L, 1, "ended"));
+        // 父已用 100 + 已分配 400（含原成员预算）→ 剩余 500；请求 500 允许
+        when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
+                any(Object[].class))).thenReturn(100L);
+        when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
+                any(Object[].class))).thenReturn(400L);
+        TeamReassignRequest req = request(11L, "run-original");
+        req.setBudget(500);
+
+        TeamReassignData data = service.reassign(1L, 10L, req);
+
+        assertNotNull(data);
+        ArgumentCaptor<TeamReassignPrepared> captor =
+                ArgumentCaptor.forClass(TeamReassignPrepared.class);
+        verify(teamReassignTxService).prepare(captor.capture());
+        assertEquals(500, captor.getValue().budget());
+    }
+
+    @Test
+    @DisplayName("V-1：缺省沿用原成员预算（快照 1000）> 父剩余 500 → budget_exhausted（不回收）")
+    void defaultBudgetNotReclaimed() {
+        Task parent = task(10L, null, 5L, "executing");
+        parent.setTokenBudget(1000);
+        Task child = task(11L, 10L, 5L, "error");
+        stubHappyPath(parent, child, run("run-original", 11L, 1, "ended"));
+        when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
+                any(Object[].class))).thenReturn(100L);
+        when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
+                any(Object[].class))).thenReturn(400L);
+
+        TeamPlanRejectedException ex = assertThrows(TeamPlanRejectedException.class,
+                () -> service.reassign(1L, 10L, request(11L, "run-original")));
+
         assertEquals("budget_exhausted", ex.getReasonCode());
         verify(teamReassignTxService, never()).prepare(any());
     }

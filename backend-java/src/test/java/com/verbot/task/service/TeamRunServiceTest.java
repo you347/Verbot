@@ -354,6 +354,25 @@ class TeamRunServiceTest {
     }
 
     @Test
+    @DisplayName("V-2：run ended + 任务 error → 返回失败原因（预算耗尽/失败不得回报 done）")
+    void execute_runEndedErrorSurfacesFailure() {
+        Task child = task(201L, 100L, "error");
+        child.setErrorMessage("子 run token 预算已用尽（budget_exceeded）");
+        child.setBudgetExceeded(true);
+        when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
+                .thenReturn(run("run-201", 201L, "ended"));
+        when(taskMapper.selectById(201L)).thenReturn(child);
+
+        InternalRunExecuteData data = service.executeRun(201L, "run-201");
+
+        assertEquals("ended", data.getRunState());
+        assertEquals("error", data.getTaskStatus());
+        assertFalse(data.getDispatched());
+        assertEquals("子 run token 预算已用尽（budget_exceeded）", data.getErrorMessage());
+        verifyNoInteractions(pythonInternalClient);
+    }
+
+    @Test
     @DisplayName("run running → 幂等返回 running，不再派发")
     void execute_runRunning() {
         when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
@@ -371,6 +390,8 @@ class TeamRunServiceTest {
     @DisplayName("pending → 用既有 run 调 /tasks/execute；不新建 run")
     void execute_pendingDispatchesExistingRun() {
         Task child = task(201L, 100L, "created");
+        // V-1：成员 token_budget 写入既有子任务；下发时必须原样带给 Python 预算护栏
+        child.setTokenBudget(1234);
         when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
                 .thenReturn(run("run-201", 201L, "pending"));
         when(taskMapper.selectById(201L)).thenReturn(child);
@@ -398,6 +419,7 @@ class TeamRunServiceTest {
         verify(pythonInternalClient).executeTask(captor.capture());
         assertEquals("run-201", captor.getValue().getRunId());
         assertEquals(201L, captor.getValue().getTaskId());
+        assertEquals(1234, captor.getValue().getTokenBudget());
         assertEquals(9L, captor.getValue().getMandate().getMandateId());
         // 旧调用（无请求体）：不携带成员权限/审批归属，行为不变
         assertNull(captor.getValue().getPermissionMode());

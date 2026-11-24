@@ -479,13 +479,14 @@ describe('WB-16/WB-17 · TeamPanel.vue（展示不回退；控制受 active/终�
     expect(TEAM_PANEL).toContain('stopAgentRun')
     expect(TEAM_PANEL).toContain('teamReassign')
     expect(TEAM_PANEL).toContain('submitTaskInput')
-    // 无新 WS/无直连 http/无 v-html/无 steer（send 只走既有 input）
+    // 无新 WS/无直连 http/无 v-html；steer 属 WB-17 既有通道（不再禁止）
     expect(TEAM_PANEL).not.toContain('http.post')
     expect(TEAM_PANEL).not.toContain('http.put')
     expect(TEAM_PANEL).not.toContain('new WebSocket')
     expect(TEAM_PANEL).not.toContain('ws/client')
     expect(TEAM_PANEL).not.toContain('v-html')
-    expect(TEAM_PANEL).not.toContain('steer')
+    expect(TEAM_PANEL).toContain("from '@/api/steer'")
+    expect(TEAM_PANEL).toContain('postSteer(member.task_id')
   })
 
   it('不展示 raw CoT/正文（无 chain_of_thought / reasoning / input_text）', () => {

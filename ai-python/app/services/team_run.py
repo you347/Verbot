@@ -676,9 +676,14 @@ async def run_team_task(
         logger.warning("团队父任务状态回调失败：parent=%s %s", parent_task_id, type(exc).__name__)
 
     try:
-        report_status = "failed" if outcome.status == "error" else (
-            "partial" if outcome.partial else "done"
-        )
+        # V-4 假完成回归：取消不是完成——父任务已 cancelled 时汇总不得写成 done；
+        # 失败（critical）写 failed，其余未完成（含成员失败/超时/阻塞）写 partial。
+        if outcome.status == "error":
+            report_status = "failed"
+        elif outcome.status == "cancelled" or outcome.partial:
+            report_status = "partial"
+        else:
+            report_status = "done"
         kwargs = dict(
             parent_task_id=parent_task_id,
             parent_agent_id=parent_agent_id,
