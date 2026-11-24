@@ -393,6 +393,59 @@ class TeamPlanServiceTest {
     }
 
     @Test
+    @DisplayName("V-1：Σ成员预算 == 父剩余允许（父剩余扣除父已用与已分配子预算）")
+    void confirm_budgetBoundaryEqualsRemaining() {
+        // 父 1000，父已用 200，已分配子预算 300 → 剩余 500；400 + 100 = 500 允许
+        stubParent(parent(70L, null, 1000, "/tmp/ws"));
+        stubAgents(agent(1L, "researcher"), agent(2L, "writer"));
+        stubParentMandate();
+        when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
+                any(Object[].class))).thenReturn(200L);
+        when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
+                any(Object[].class))).thenReturn(300L);
+        TeamPlanV1 boundary = plan(
+                member("m1", 1L, List.of(), 400, List.of()),
+                member("m2", 2L, List.of("m1"), 100, List.of()));
+        stubTxSuccess(boundary);
+
+        TeamPlanConfirmData data = service.confirm(1L, 70L, confirmRequest(boundary));
+
+        assertEquals(2, data.getMembers().size());
+        ArgumentCaptor<List<TeamPlanPreparedMember>> captor =
+                ArgumentCaptor.forClass(List.class);
+        verify(teamPlanTxService).prepare(any(), eq(1L), captor.capture(), anyString(), any());
+        assertEquals(400, captor.getValue().get(0).budget());
+        assertEquals(100, captor.getValue().get(1).budget());
+    }
+
+    @Test
+    @DisplayName("V-1：父剩余 +1 → budget_exhausted；父无预算（null）→ 不限额")
+    void confirm_budgetBoundaryAndUnlimited() {
+        stubParent(parent(70L, null, 1000, "/tmp/ws"));
+        stubAgents(agent(1L, "researcher"), agent(2L, "writer"));
+        stubParentMandate();
+        when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
+                any(Object[].class))).thenReturn(200L);
+        when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
+                any(Object[].class))).thenReturn(300L);
+        TeamPlanRejectedException over = assertThrows(TeamPlanRejectedException.class,
+                () -> service.confirm(1L, 70L, confirmRequest(plan(
+                        member("m1", 1L, List.of(), 400, List.of()),
+                        member("m2", 2L, List.of("m1"), 101, List.of())))));
+        assertEquals("budget_exhausted", over.getReasonCode());
+        verifyNoInteractions(teamPlanTxService);
+
+        // 父任务无 token_budget → 不限额（Σ 由 Java 不额外封顶）
+        stubParent(parent(70L, null, null, "/tmp/ws"));
+        TeamPlanV1 big = plan(
+                member("m1", 1L, List.of(), 999999, List.of()),
+                member("m2", 2L, List.of("m1"), 999999, List.of()));
+        stubTxSuccess(big);
+        TeamPlanConfirmData data = service.confirm(1L, 70L, confirmRequest(big));
+        assertEquals(2, data.getMembers().size());
+    }
+
+    @Test
     @DisplayName("V-4：越权工具 → permission_widening；交集空 → no_effective_tools")
     void confirm_permissions() {
         stubParent(parent(70L, null, null, "/tmp/ws"));

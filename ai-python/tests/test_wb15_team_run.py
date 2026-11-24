@@ -3,10 +3,12 @@
 约定
 ----
 - 全程 fake：不连 MySQL/Redis、不调真实 Java、不发 LLM；probe/callback 全部注入。
-- 覆盖：请求校验矩阵（成员数/重复/未知依赖/环/自环/worktree 不支持）、flag 关闭、
-  端点幂等、依赖顺序、同 Agent 串行、并发上限、非 critical 失败 → partial + 下游
-  blocked、critical 失败 → error、父 stop → cancelled 且不重复取消、600s 超时、
-  Java 内部执行端点客户端（x-internal-key/path/4xx）。
+- 覆盖：请求校验矩阵（成员数/重复/未知依赖/环/自环/worktree 不支持/预算非正）、
+  flag 关闭、端点幂等、依赖顺序、同 Agent 串行、并发上限、非 critical 失败 → partial
+  + 下游 blocked、critical 失败 → error、成员预算耗尽 → error（不得 done）、
+  execute 4xx → error、run ended 但任务终态缺失 → error（不伪造 done）、
+  父 1800s 总超时 → 剩余成员 timeout + 父 partial、父 stop → cancelled（汇总不写
+  done）且不重复取消、600s 超时、Java 内部执行端点客户端（x-internal-key/path/4xx）。
 
 运行方式
 --------
@@ -32,7 +34,7 @@ if str(AI_PYTHON_DIR) not in sys.path:
 from app.core import orchestrator  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
-from app.schemas.common import ApiError  # noqa: E402
+from app.schemas.common import ApiError, ErrorCode  # noqa: E402
 from app.schemas.internal import TeamRunRequest  # noqa: E402
 from app.services import team_run as team_run_mod  # noqa: E402
 from app.services.team_run import (  # noqa: E402
@@ -339,6 +341,164 @@ def test_critical_failure_sets_parent_error() -> None:
     assert "critical" in sink.parent[-1]["result_summary"]
 
 
+def test_member_budget_parse_passthrough_and_positive() -> None:
+    """成员 budget 原样保留（回显，不重复分配）；非正预算明确拒绝。"""
+    _, _, members = parse_team_run_request(
+        _req([
+            {"task_id": 11, "run_id": "r11", "agent_id": 1, "budget": 100},
+            {"task_id": 12, "run_id": "r12", "agent_id": 2, "budget": 200},
+        ])
+    )
+    assert [member.budget for member in members] == [100, 200]
+    for bad in (0, -5):
+        with pytest.raises(ApiError) as info:
+            parse_team_run_request(
+                _req([{"task_id": 11, "run_id": "r11", "agent_id": 1, "budget": bad}])
+            )
+        assert info.value.http_status == 400
+        assert "budget" in info.value.message
+
+
+def test_member_budget_exhausted_error_partial_and_downstream_blocked() -> None:
+    """成员预算耗尽（task error）→ 成员不得 done；非 critical → 父 partial + 下游 blocked。"""
+
+    async def probe(member: TeamRunMember) -> dict[str, Any]:
+        if member.task_id == 11:
+            return {
+                "run_state": "ended",
+                "task_status": "error",
+                "error_message": "子 run token 预算已用尽（budget_exceeded）",
+            }
+        return {"run_state": "ended", "task_status": "done", "result_summary": "ok"}
+
+    member11 = _member(11, agent_id=1)
+    member11.budget = 100
+    member12 = _member(12, agent_id=2, depends_on=(11,))
+    member12.budget = 200
+    sink = _Sink()
+    result = _run(
+        run_team_task(
+            parent_task_id=7107,
+            user_id=1,
+            members=[member11, member12],
+            probe=probe,
+            report_member=sink.report_member,
+            report_parent=sink.report_parent,
+            report_work_report=sink.report_work_report,
+            sleep=asyncio.sleep,
+        )
+    )
+    statuses = {item["task_id"]: item["status"] for item in result["members"]}
+    assert statuses == {11: "error", 12: "error"}
+    assert result["status"] == "done"
+    assert result["partial"] is True
+    assert 12 in result["blocked"]
+    assert any(
+        "budget_exceeded" in (issue.get("reason") or "")
+        for issue in result["open_issues"]
+    )
+    assert sink.reports[-1]["status"] == "partial"
+    assert "partial" in (sink.parent[-1]["result_summary"] or "")
+
+
+def test_probe_4xx_marks_member_error_not_done() -> None:
+    """Java execute 4xx（授权缺失/被拒）按成员失败收口，不得记 done。"""
+
+    async def probe(member: TeamRunMember) -> dict[str, Any]:
+        if member.task_id == 11:
+            raise ApiError(
+                ErrorCode.PARAM_INVALID, "mandate_missing：授权已撤销", http_status=400
+            )
+        return {"run_state": "ended", "task_status": "done", "result_summary": "ok"}
+
+    sink = _Sink()
+    result = _run(
+        run_team_task(
+            parent_task_id=7108,
+            user_id=1,
+            members=[_member(11, agent_id=1), _member(12, agent_id=2, depends_on=(11,))],
+            probe=probe,
+            report_member=sink.report_member,
+            report_parent=sink.report_parent,
+            report_work_report=sink.report_work_report,
+            sleep=asyncio.sleep,
+        )
+    )
+    statuses = {item["task_id"]: item["status"] for item in result["members"]}
+    assert statuses[11] == "error"
+    assert statuses[12] == "error"
+    assert "done" not in statuses.values()
+    assert result["partial"] is True
+    assert sink.reports[-1]["status"] == "partial"
+
+
+def test_run_ended_without_terminal_task_status_not_done() -> None:
+    """run 已 ended 但任务终态缺失/非终态 → 不得伪造 done（按 error 收口）。"""
+
+    async def probe(member: TeamRunMember) -> dict[str, Any]:
+        return {"run_state": "ended", "task_status": "executing"}
+
+    sink = _Sink()
+    result = _run(
+        run_team_task(
+            parent_task_id=7109,
+            user_id=1,
+            members=[_member(11, agent_id=1)],
+            probe=probe,
+            report_member=sink.report_member,
+            report_parent=sink.report_parent,
+            report_work_report=sink.report_work_report,
+            sleep=asyncio.sleep,
+        )
+    )
+    assert result["members"][0]["status"] == "error"
+    assert result["status"] == "done"
+    assert result["partial"] is True
+    assert sink.reports[-1]["status"] == "partial"
+
+
+def test_parent_timeout_marks_remaining_members_timeout() -> None:
+    """父 1800s 总预算耗尽：剩余成员 timeout，父 partial（C-D9 非 critical），不伪造 done。"""
+    clock = {"now": 1000.0}
+    cancelled: list[int] = []
+
+    def time_source() -> float:
+        return clock["now"]
+
+    async def probe(member: TeamRunMember) -> dict[str, Any]:
+        clock["now"] += 1900.0
+        return {"run_state": "ended", "task_status": "done", "result_summary": "ok"}
+
+    async def cancel_member(member: TeamRunMember) -> None:
+        cancelled.append(member.task_id)
+
+    sink = _Sink()
+    result = _run(
+        run_team_task(
+            parent_task_id=7110,
+            user_id=1,
+            members=[_member(11, agent_id=1), _member(12, agent_id=2)],
+            limits=orchestrator.SchedulerLimits(
+                max_concurrent=1, task_timeout_seconds=10000
+            ),
+            probe=probe,
+            cancel_member=cancel_member,
+            report_member=sink.report_member,
+            report_parent=sink.report_parent,
+            report_work_report=sink.report_work_report,
+            sleep=lambda _s: asyncio.sleep(0),
+            time_source=time_source,
+        )
+    )
+    statuses = {item["task_id"]: item["status"] for item in result["members"]}
+    assert statuses[11] == "done"
+    assert statuses[12] == "timeout"
+    assert result["status"] == "done"
+    assert result["partial"] is True
+    assert cancelled == [12]
+    assert sink.reports[-1]["status"] == "partial"
+
+
 def test_parent_stop_cancels_without_duplicate_cancel() -> None:
     cancelled_calls: list[int] = []
 
@@ -367,6 +527,8 @@ def test_parent_stop_cancels_without_duplicate_cancel() -> None:
     )
     assert result["status"] == "cancelled"
     assert sink.parent[-1]["status"] == "cancelled"
+    # V-4：取消不是完成，团队工作简报不得写成 done（未伪造完成）
+    assert sink.reports[-1]["status"] == "partial"
     # 既有级联负责取消；runner 不重复取消
     assert cancelled_calls == []
     assert orchestrator.get_run_context(7104) is None
