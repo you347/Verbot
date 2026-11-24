@@ -1999,6 +1999,225 @@ paths:
             budget_exhausted/reassign_conflict；业务码 40001）
 
   # ---------------------------------------------------------------------------
+  # 新增（WB-19 Stage C3，只增不改）：团队模板（owner-only，additive）
+  #   - 保存来源 = 已确认父任务 work_reports(status='team_plan') 快照；不采信客户端 plan；
+  #   - 不新增自动执行端点：从模板发起团队仍走 POST /tasks/{task_id}/team-plan/confirm；
+  #   - 不受 verbot.team.enabled 影响（历史模板在功能关闭后仍可查看/清理）。
+  # ---------------------------------------------------------------------------
+  /api/v1/team-templates:
+    post:
+      operationId: teamTemplateCreate
+      tags:
+        - task
+      summary: 从已确认团队任务保存为个人模板（owner-only）
+      description: |
+        WB-19 additive：请求只含 `task_id/name/description`。Java 读取该任务
+        `work_reports(status='team_plan')` 最新快照，按 `team_plan_v1` 形态再次校验后写入
+        `plan_json`，**不信任客户端提交的 plan**；不创建成员、不执行、不新增 WS/事件/状态。
+        任务不存在/越权/软删 → 404（40401）；未确认团队方案 → 400（40001，message 前缀
+        `team_plan_missing`）；名称/描述非法或快照计划形态非法 → 400（40001，reason_code 前缀）。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamTemplateCreateRequest'
+      responses:
+        '200':
+          description: 已保存模板详情（含 plan）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamTemplateDetail'
+        '400':
+          description: 未确认团队方案（team_plan_missing）/ 参数或 plan 形态非法（业务码 40001）
+        '404':
+          description: 来源任务不存在或不属于当前用户（业务码 40401）
+    get:
+      operationId: teamTemplateList
+      tags:
+        - task
+      summary: 分页列出当前用户的团队模板（owner-only）
+      description: |
+        只返回当前用户未软删的个人模板，按 `updated_at` 倒序；列表项含名称/描述/来源任务/
+        `use_count`/`last_used_at`，不含 plan（详情端点提供）。owner-only：不返回他人模板。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码（默认 1）
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数（默认 20，上限 100）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 模板分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 模板分页结果（records/total/page/size）
+                        properties:
+                          records:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/TeamTemplateItem'
+                          total:
+                            type: integer
+                            format: int64
+                          page:
+                            type: integer
+                          size:
+                            type: integer
+
+  /api/v1/team-templates/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: 模板 ID（owner-only；不存在/越权/软删统一 404）
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: teamTemplateDetail
+      tags:
+        - task
+      summary: 模板详情（含 plan，供预览）
+      description: |
+        owner-only；返回 `plan_json` 解析后的 `team_plan_v1`。前端只把 plan 填入既有团队预览，
+        用户点击确认后仍走 `POST /tasks/{task_id}/team-plan/confirm` 做归属/预算/权限校验。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 模板详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamTemplateDetail'
+        '404':
+          description: 模板不存在/不属于当前用户/已软删（业务码 40401）
+    put:
+      operationId: teamTemplateUpdate
+      tags:
+        - task
+      summary: 更新模板 name/description/plan（owner-only）
+      description: |
+        三者至少提供一个；plan 仍按 `team_plan_v1` 形态校验（版本/2~4 成员/依赖无环/
+        同 Agent 串行/预算正数），不校验 Agent 归属/父预算/权限（使用模板时 confirm 再做）。
+        不触发执行；软删后的模板返回 404。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamTemplateUpdateRequest'
+      responses:
+        '200':
+          description: 更新后的模板详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamTemplateDetail'
+        '400':
+          description: 未提供任何字段或 plan/名称/描述非法（业务码 40001）
+        '404':
+          description: 模板不存在/不属于当前用户/已软删（业务码 40401）
+    delete:
+      operationId: teamTemplateDelete
+      tags:
+        - task
+      summary: 软删模板（owner-only，不做物理删除）
+      description: 只置 `is_deleted=1`；不存在/越权/已软删返回 404，不枚举。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 软删结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamTemplateDeleteData'
+        '404':
+          description: 模板不存在/不属于当前用户/已软删（业务码 40401）
+
+  /api/v1/team-templates/{id}/use:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: 模板 ID（owner-only）
+        schema:
+          type: integer
+          format: int64
+    post:
+      operationId: teamTemplateUse
+      tags:
+        - task
+      summary: 标记模板被使用（use_count+1 / last_used_at，仅统计）
+      description: |
+        前端加载模板到预览时调用；原子 `use_count = use_count + 1` 并写 `last_used_at`。
+        不创建/确认/执行团队；创建成员仍由用户确认后走既有 team-plan/confirm。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 最新使用计数
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TeamTemplateUseData'
+        '404':
+          description: 模板不存在/不属于当前用户/已软删（业务码 40401）
+
+  # ---------------------------------------------------------------------------
   # 新增（P5 / ADR D57，只增不改）：撤销任务 Mandate（仅任务所有者）
   #   `callback/**` 归内部通道（ADR D1/R1）；本接口属用户侧 JWT 通道。
   # ---------------------------------------------------------------------------
@@ -7297,6 +7516,129 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TeamPlanConfirmMember'
+
+    # WB-19 Stage C3（只增不改）：团队模板（owner-only；plan 来自已确认 work_reports 快照）
+    TeamTemplateCreateRequest:
+      type: object
+      description: |
+        保存团队模板请求体。**不接收 plan**：Java 读取来源任务
+        `work_reports(status='team_plan')` 最新快照作为 plan_json。
+      required:
+        - task_id
+        - name
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 来源父任务 ID（必须属于当前用户且有已确认 team_plan 快照）
+        name:
+          type: string
+          maxLength: 100
+          description: 模板名称（非空，≤100 字）
+        description:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: 模板描述（可选，≤500 字）
+
+    TeamTemplateUpdateRequest:
+      type: object
+      description: 更新团队模板请求体（name/description/plan 至少提供一个）
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          nullable: true
+          description: 新名称（非空，≤100 字）
+        description:
+          type: string
+          maxLength: 500
+          nullable: true
+          description: 新描述（≤500 字；空串归一化为 NULL）
+        plan:
+          allOf:
+            - $ref: '#/components/schemas/TeamPlanV1'
+          nullable: true
+          description: 可选完整计划替换（仍按 team_plan_v1 形态校验）
+
+    TeamTemplateItem:
+      type: object
+      description: 模板列表项（不含 plan；owner-only）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 模板 ID
+        name:
+          type: string
+          description: 模板名称
+        description:
+          type: string
+          nullable: true
+          description: 模板描述
+        brief:
+          type: string
+          nullable: true
+          description: 团队 brief（取自 team_plan_v1.brief）
+        source_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 来源父任务 ID（保存时的已确认团队任务）
+        use_count:
+          type: integer
+          description: 被「从模板加载」的次数（POST /{id}/use 原子累加）
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 最近一次使用时间；null=从未使用
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新时间
+
+    TeamTemplateDetail:
+      allOf:
+        - $ref: '#/components/schemas/TeamTemplateItem'
+        - type: object
+          description: 模板详情（含 plan，供预览/预填；确认仍走既有 team-plan/confirm）
+          properties:
+            plan:
+              $ref: '#/components/schemas/TeamPlanV1'
+
+    TeamTemplateUseData:
+      type: object
+      description: 模板使用计数响应（仅统计，不执行）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 模板 ID
+        use_count:
+          type: integer
+          description: 累加后的使用次数
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 本次使用时间
+
+    TeamTemplateDeleteData:
+      type: object
+      description: 模板软删除响应
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 模板 ID
+        deleted:
+          type: boolean
+          description: true=已置 is_deleted=1（不做物理删除）
 
     # WB-15：团队执行响应（成员投影；status 直接来自 tasks.status，不新增状态）
     TeamRunData:
