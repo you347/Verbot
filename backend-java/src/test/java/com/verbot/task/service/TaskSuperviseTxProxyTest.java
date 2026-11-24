@@ -54,6 +54,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @SpringJUnitConfig(TaskSuperviseTxProxyTest.TxConfig.class)
 class TaskSuperviseTxProxyTest {
 
+    /** V2-A2：mandate 签发要求真实存在的绝对工作区。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static final AtomicInteger TASK_ID_SEQ = new AtomicInteger();
 
     static {
@@ -259,7 +262,7 @@ class TaskSuperviseTxProxyTest {
         task.setInputText("帮我做一个演示");
         task.setInputType("text");
         task.setCommandMode("goal");
-        task.setWorkspacePath("/tmp");
+        task.setWorkspacePath(TEST_WORKSPACE);
         task.setStatus("created");
         task.setCreatedAt(LocalDateTime.now());
         return task;

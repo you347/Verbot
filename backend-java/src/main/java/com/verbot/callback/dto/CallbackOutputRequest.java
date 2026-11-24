@@ -43,7 +43,11 @@ public class CallbackOutputRequest {
     @NotBlank(message = "不能为空")
     private String fileType;
 
-    /** 本地存储路径。 */
+    /**
+     * 本地存储路径（V2-A2：必须是绝对、常规文件、非 symlink/junction，canonical 后位于
+     * 绑定任务 workspace 或 {@code verbot.output.allowed-roots}；task_id 缺失时只允许
+     * output 允许根。校验失败 40001/40401，不落行、不快照、不消耗幂等键）。
+     */
     @NotBlank(message = "不能为空")
     private String filePath;
 

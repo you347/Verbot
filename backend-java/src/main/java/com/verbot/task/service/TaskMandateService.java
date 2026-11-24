@@ -47,8 +47,12 @@ import java.util.TreeSet;
  *
  * <p>实现说明：{@code task_mandates} / {@code task_events} 直接用 {@link JdbcTemplate} 读写，
  * 不新增实体/Mapper（V3 白名单不允许改 mapper 包）；技能清单走现有
- * {@link AgentSkillMapper} + {@link SkillMapper}。{@code workspace_path} 的零校验是已知风险，
- * 本卡按用户裁决不新增校验。</p>
+ * {@link AgentSkillMapper} + {@link SkillMapper}。</p>
+ *
+ * <p>V2-A2：签发前经 {@link WorkspacePathGuard} 规范化 {@code workspace_path}，scope 存
+ * canonical 路径；空白/相对/不存在/链接逃逸/系统根/允许根之外的 workspace 一律拒绝，
+ * 且发生在任何 INSERT 之前（不产生半 mandate）。存量不可变 scope 不 UPDATE，改由派发前
+ * 复核（{@code TaskServiceImpl.dispatchExecution}）拒绝不一致。</p>
  */
 @Service
 public class TaskMandateService {
@@ -84,16 +88,32 @@ public class TaskMandateService {
     /** canonical 事件写入（WB-3b）：与授权业务写入同一事务。 */
     private final EventStore eventStore;
 
+    /** workspace canonical 校验（V2-A2）。 */
+    private final WorkspacePathGuard workspacePathGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public TaskMandateService(JdbcTemplate jdbcTemplate,
                               AgentSkillMapper agentSkillMapper,
                               SkillMapper skillMapper,
                               ObjectMapper objectMapper,
-                              EventStore eventStore) {
+                              EventStore eventStore,
+                              WorkspacePathGuard workspacePathGuard) {
         this.jdbcTemplate = jdbcTemplate;
         this.agentSkillMapper = agentSkillMapper;
         this.skillMapper = skillMapper;
         this.objectMapper = objectMapper;
         this.eventStore = eventStore;
+        this.workspacePathGuard = workspacePathGuard;
+    }
+
+    /** 兼容既有单测的构造器：使用默认（空白配置）边界。 */
+    public TaskMandateService(JdbcTemplate jdbcTemplate,
+                              AgentSkillMapper agentSkillMapper,
+                              SkillMapper skillMapper,
+                              ObjectMapper objectMapper,
+                              EventStore eventStore) {
+        this(jdbcTemplate, agentSkillMapper, skillMapper, objectMapper, eventStore,
+                WorkspacePathGuard.defaults());
     }
 
     /**
@@ -119,7 +139,7 @@ public class TaskMandateService {
      */
     @Transactional
     public Mandate issue(Task task) {
-        return insert(task, loadBoundToolCodes(task.getAgentId()), false, true);
+        return insert(task, loadBoundToolCodes(task.getAgentId()), false, true, true);
     }
 
     /**
@@ -132,7 +152,7 @@ public class TaskMandateService {
      */
     @Transactional
     public Mandate issueScoped(Task task, List<String> allowedTools) {
-        return insert(task, allowedTools, false, true);
+        return insert(task, allowedTools, false, true, true);
     }
 
     /**
@@ -164,7 +184,9 @@ public class TaskMandateService {
         }
         List<String> tools = normalizeTools(allowedTools);
         ensureNoWildcardForInferred(STRENGTH_EXPLICIT, tools);
-        Map<String, Object> scope = buildScope(task.getWorkspacePath(), tools);
+        // V2-A2：先校验/规范化 workspace，再写任何行（失败不产生半 mandate）。
+        Map<String, Object> scope = buildScope(
+                workspacePathGuard.normalizeWorkspace(task.getWorkspacePath()), tools);
         String scopeJson = toJson(scope);
         String policyVersion = policyVersion(scopeJson, tools);
         jdbcTemplate.update(
@@ -193,7 +215,9 @@ public class TaskMandateService {
             backfillTaskColumn(task.getId(), existing.id());
             return existing;
         }
-        return insert(task, allowedTools, true, false);
+        // 存量补发是「旧任务」路径：不在补发时改写/拒绝既有 workspace，原样写入 scope；
+        // 派发前 dispatchExecution 会做 canonical 复核并拒绝不可用工作区（V2-A2）。
+        return insert(task, allowedTools, true, false, false);
     }
 
     /** 该 Agent 绑定的、仍启用且 {@code skill_code} 非空的技能编码（去重排序）。 */
@@ -358,13 +382,19 @@ public class TaskMandateService {
     // 内部实现
     // ---------------------------------------------------------------------
 
-    private Mandate insert(Task task, List<String> allowedTools, boolean ignoreDuplicate, boolean writeCreatedEvent) {
+    private Mandate insert(Task task, List<String> allowedTools, boolean ignoreDuplicate,
+                           boolean writeCreatedEvent, boolean validateWorkspace) {
         if (task == null || task.getId() == null) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务不存在，无法签发授权");
         }
         List<String> tools = normalizeTools(allowedTools);
         ensureNoWildcardForInferred(STRENGTH_EXPLICIT, tools);
-        Map<String, Object> scope = buildScope(task.getWorkspacePath(), tools);
+        // V2-A2：新任务签发时 canonical workspace 进 scope，非法 workspace 在 INSERT 前失败；
+        // 存量补发（ensureIssued）保持原值，由派发前复核拒绝。
+        String workspace = validateWorkspace
+                ? workspacePathGuard.normalizeWorkspace(task.getWorkspacePath())
+                : task.getWorkspacePath();
+        Map<String, Object> scope = buildScope(workspace, tools);
         String scopeJson = toJson(scope);
         String policyVersion = policyVersion(scopeJson, tools);
         String origin = "voice".equalsIgnoreCase(task.getInputType()) ? "voice" : "user";
@@ -392,6 +422,7 @@ public class TaskMandateService {
         jdbcTemplate.update("UPDATE tasks SET mandate_id = ? WHERE id = ?", mandateId, taskId);
     }
 
+    /** @param workspacePath 必须已是 canonical 路径（调用方先过 {@link WorkspacePathGuard}） */
     private Map<String, Object> buildScope(String workspacePath, List<String> tools) {
         Map<String, Object> scope = new LinkedHashMap<>();
         scope.put("workspace_path", workspacePath);

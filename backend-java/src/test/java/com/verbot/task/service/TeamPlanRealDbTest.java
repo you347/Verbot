@@ -67,6 +67,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @SpringJUnitConfig(TeamPlanRealDbTest.TeamDbConfig.class)
 class TeamPlanRealDbTest {
 
+    /** V2-A2：mandate 签发要求真实存在的绝对工作区。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static final AtomicInteger ID_SEQ = new AtomicInteger();
 
     static {
@@ -296,7 +299,7 @@ class TeamPlanRealDbTest {
         child.setInputText("成员 " + key + " 的任务");
         child.setInputType("text");
         child.setCommandMode("goal");
-        child.setWorkspacePath("/tmp");
+        child.setWorkspacePath(TEST_WORKSPACE);
         child.setTokenBudget(budget);
         child.setStatus("created");
         child.setRetryCount(0);
@@ -380,7 +383,7 @@ class TeamPlanRealDbTest {
         task.setInputText("x");
         task.setInputType("text");
         task.setCommandMode("goal");
-        task.setWorkspacePath("/tmp");
+        task.setWorkspacePath(TEST_WORKSPACE);
         task.setStatus("created");
         task.setRetryCount(0);
         task.setPinned(0);

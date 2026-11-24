@@ -45,22 +45,92 @@ def assert_office_archive(path: Path, required_entry: str) -> None:
         )
 
 
+def _fsync_file(path: Path) -> None:
+    """对临时文件执行 fsync（在 ``os.replace`` 之前）。
+
+    Windows 上只读句柄调用 ``os.fsync`` 会报 EBADF，故用 ``r+b`` 打开。
+    """
+    with path.open("r+b") as handle:
+        os.fsync(handle.fileno())
+
+
+def _fsync_directory(directory: Path) -> None:
+    """目录 fsync（尽力而为）；Windows 不支持打开目录句柄，跳过。"""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+@contextmanager
+def _target_lock(target: Path) -> Iterator[None]:
+    """同目标写入锁（跨进程；锁文件 ``.<name>.lock`` 持久保留避免竞态删除）。
+
+    - Windows：``msvcrt.locking``；POSIX：``fcntl.flock``；
+    - 锁只覆盖「临时文件写完 → 原子替换」窗口，避免同一目标并发互踩。
+    """
+    lock_path = target.with_name(f".{target.name}.lock")
+    handle = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt  # noqa: WPS433
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl  # noqa: WPS433
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+    finally:
+        handle.close()
+
+
 @contextmanager
 def staged_path(target: Path) -> Iterator[Path]:
     """在同一目录生成临时文件，块成功结束后原子替换为 ``target``。
 
-    失败时清理临时文件，不留下半成品；``target.parent`` 会被创建。
+    V2-A2：替换前对临时文件 flush/fsync，替换后目录 fsync（尽力）；同目标写入持锁，
+    避免并发互踩。失败时清理临时文件，不留下半成品；``target.parent`` 会被创建。
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-    try:
-        yield tmp
-        os.replace(tmp, target)
-    finally:
+    with _target_lock(target):
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+            yield tmp
+            _fsync_file(tmp)
+            os.replace(tmp, target)
+            _fsync_directory(target.parent)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 __all__ = ["MAX_UNCOMPRESSED_BYTES", "assert_office_archive", "staged_path"]

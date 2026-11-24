@@ -14,12 +14,17 @@ import com.verbot.output.dto.response.OutputDetail;
 import com.verbot.output.dto.response.OutputDownload;
 import com.verbot.output.dto.response.OutputListItem;
 import com.verbot.output.dto.response.OutputPreviewData;
+import com.verbot.task.entity.Task;
+import com.verbot.task.mapper.TaskMapper;
+import com.verbot.task.service.WorkspacePathGuard;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
 
 import tools.jackson.databind.ObjectMapper;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,7 +34,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,6 +52,8 @@ import java.util.Set;
  */
 @Service
 public class OutputServiceImpl implements OutputService {
+
+    private static final Logger log = LoggerFactory.getLogger(OutputServiceImpl.class);
 
     private static final int DEFAULT_PAGE_SIZE = 20;
 
@@ -115,12 +121,30 @@ public class OutputServiceImpl implements OutputService {
 
     private final OutputSnapshotStore snapshotStore;
 
+    /** 绑定的任务（V2-A2 读取复核）：旧行 task_id 为空时保持兼容。 */
+    private final TaskMapper taskMapper;
+
+    /** 工作区/产出根边界（V2-A2）。 */
+    private final WorkspacePathGuard workspacePathGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public OutputServiceImpl(OutputMapper outputMapper,
                              ObjectMapper objectMapper,
-                             OutputSnapshotStore snapshotStore) {
+                             OutputSnapshotStore snapshotStore,
+                             TaskMapper taskMapper,
+                             WorkspacePathGuard workspacePathGuard) {
         this.outputMapper = outputMapper;
         this.objectMapper = objectMapper;
         this.snapshotStore = snapshotStore;
+        this.taskMapper = taskMapper;
+        this.workspacePathGuard = workspacePathGuard;
+    }
+
+    /** 兼容既有单测的构造器：无 task 归属复核，仅做绝对/常规文件/非链接校验。 */
+    public OutputServiceImpl(OutputMapper outputMapper,
+                             ObjectMapper objectMapper,
+                             OutputSnapshotStore snapshotStore) {
+        this(outputMapper, objectMapper, snapshotStore, null, WorkspacePathGuard.defaults());
     }
 
     @Override
@@ -292,34 +316,55 @@ public class OutputServiceImpl implements OutputService {
                 xlsx);
     }
 
-    /** 文本预览与下载共用的文件解析：快照优先、绝对路径、常规文件。 */
+    /**
+     * 文本预览与下载共用的文件解析：快照优先、绝对路径、常规文件。
+     *
+     * <p>V2-A2 读取复核：live 路径按记录绑定 task 的 workspace（或 output 允许根）再校验；
+     * 快照只按 outputId 解析（不信任记录里的 file_path）。旧行/无 task 行保持可读，
+     * 但不会因此扩大写入口。错误信息不拼接服务器绝对路径。</p>
+     */
     private ResolvedOutput resolveReadable(Output output) {
+        /*
+         * 优先读登记时的快照：Agent 会就地改写同一路径，
+         * 直接读磁盘只能拿到"当前内容"，历史版本早已被覆盖。
+         * 快照路径由 outputId 构造，是独立信任域，不再按记录路径校验根。
+         */
+        boolean fromSnapshot = snapshotStore.exists(output.getId());
+        if (fromSnapshot) {
+            Path snapshot = snapshotStore.pathOf(output.getId());
+            if (snapshot == null || !snapshot.isAbsolute() || !Files.isRegularFile(snapshot)) {
+                throw new BusinessException(ResultCode.NOT_FOUND, "产出快照不可读");
+            }
+            return new ResolvedOutput(snapshot, sizeOf(snapshot), true);
+        }
+
         String raw = output.getFilePath();
         if (!StringUtils.hasText(raw)) {
             throw new BusinessException(ResultCode.NOT_FOUND, "产出记录缺少文件路径");
         }
 
-        /*
-         * 优先读登记时的快照：Agent 会就地改写同一路径，
-         * 直接读磁盘只能拿到"当前内容"，历史版本早已被覆盖。
-         */
-        boolean fromSnapshot = snapshotStore.exists(output.getId());
-        Path path = fromSnapshot ? snapshotStore.pathOf(output.getId()) : Paths.get(raw);
-        // 只接受绝对路径：相对路径会随进程工作目录漂移，读到的可能不是同一份文件
-        if (!path.isAbsolute()) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "产出文件路径不是绝对路径");
+        Task task = output.getTaskId() == null || taskMapper == null
+                ? null : taskMapper.selectById(output.getTaskId());
+        String canonicalTaskWorkspace = null;
+        if (task != null && StringUtils.hasText(task.getWorkspacePath())) {
+            try {
+                canonicalTaskWorkspace = workspacePathGuard.normalizeWorkspace(task.getWorkspacePath());
+            } catch (BusinessException e) {
+                // 旧任务 workspace 已不可用：按旧行兼容读取（写入口已在登记侧关闭）。
+                log.warn("产出记录绑定的任务工作区不可用，按旧行兼容读取：output_id={}", output.getId());
+            }
         }
-        if (!Files.isRegularFile(path)) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "产出文件已不在磁盘上：" + raw);
-        }
+        Path path = workspacePathGuard.resolveReadableOutput(
+                raw, canonicalTaskWorkspace, canonicalTaskWorkspace != null);
+        return new ResolvedOutput(path, sizeOf(path), false);
+    }
 
-        long size;
+    private long sizeOf(Path path) {
         try {
-            size = Files.size(path);
+            return Files.size(path);
         } catch (IOException e) {
             throw new BusinessException(ResultCode.INTERNAL_ERROR, "无法读取产出文件大小");
         }
-        return new ResolvedOutput(path, size, fromSnapshot);
     }
 
     private record ResolvedOutput(Path path, long size, boolean fromSnapshot) {

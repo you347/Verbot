@@ -151,11 +151,14 @@ class TestInternalKeyGuard:
         assert response.status_code == 403
         assert response.json()["code"] == 40301
 
-    def test_valid_key_reaches_orchestrator_and_returns_running(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_valid_key_reaches_orchestrator_and_returns_running(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """鉴权通过后进入编排器：P1 已实现 submit_task → HTTP 200 + status=running。
 
         P1 编码（2026-10-06）：orchestrator.submit_task 已实现，不再抛 501。
         图执行（_run_task_graph）依赖 Redis/LLM/Java 回调，单测里 mock 为 no-op。
+
+        V2-A2：mandate workspace 必须是真实存在的绝对目录，使用 pytest tmp_path。
         """
         from pydantic import SecretStr
 
@@ -165,12 +168,22 @@ class TestInternalKeyGuard:
         async def _noop(_ctx):
             return None
 
+        body = dict(self._EXECUTE_BODY)
+        body["workspace_path"] = str(tmp_path)
+        body["mandate"] = {
+            **self._EXECUTE_BODY["mandate"],
+            "scope": {
+                **self._EXECUTE_BODY["mandate"]["scope"],
+                "workspace_path": str(tmp_path),
+            },
+        }
+
         monkeypatch.setattr(orch_module, "_run_task_graph", _noop)
         monkeypatch.setattr(settings, "internal_key", SecretStr("unit-test-key"))
         with TestClient(app) as client:
             response = client.post(
                 "/api/v1/tasks/execute",
-                json=self._EXECUTE_BODY,
+                json=body,
                 headers={"X-Internal-Key": "unit-test-key"},
             )
 

@@ -20,6 +20,7 @@ Java / Redis / LLM 全部 monkeypatch，**不连接任何真实服务**；真实
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -57,8 +58,10 @@ _MISSING = _Missing()
 def _payload(
     *,
     mandate: Any = _MISSING,
-    workspace_path: str = "ws",
+    workspace_path: str | None = None,
 ) -> TaskExecuteRequest:
+    # V2-A2：workspace 必须是真实存在的绝对目录；默认用仓库内 ai-python 目录。
+    workspace_path = workspace_path or str(AI_PYTHON_DIR)
     if mandate is _MISSING:
         mandate = TaskMandate(
             mandate_id=1,
@@ -162,9 +165,57 @@ def test_validate_mandate_accepts_valid(monkeypatch: pytest.MonkeyPatch) -> None
         "app.services.java_callback.get_java_callback_client", lambda: fake
     )
 
-    run(orch._validate_mandate(_payload()))
+    canonical = run(orch._validate_mandate(_payload()))
 
     assert fake.calls == [], "合法 mandate 不应触发 error 回调"
+    assert canonical == str(AI_PYTHON_DIR)
+
+
+def test_validate_mandate_accepts_canonical_equivalent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """V2-A2：`..`/尾分隔符/大小写变体按 realpath+normcase 视为同一工作区。"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    fake = _FakeCallback()
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    payload = _payload(
+        workspace_path=str(workspace) + os.sep,
+        mandate=TaskMandate(
+            mandate_id=1,
+            scope={
+                "workspace_path": str(tmp_path / "ws" / ".." / "ws"),
+                "allowed_tools": ["file_read"],
+            },
+            policy_version="pv-test",
+        ),
+    )
+
+    assert run(orch._validate_mandate(payload)) == os.path.realpath(str(workspace))
+    assert fake.calls == []
+
+
+def test_validate_mandate_rejects_blank_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeCallback()
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    payload = _payload(
+        workspace_path="   ",
+        mandate=TaskMandate(
+            mandate_id=1,
+            scope={"workspace_path": "   ", "allowed_tools": ["file_read"]},
+            policy_version="pv-test",
+        ),
+    )
+
+    with pytest.raises(ApiError) as excinfo:
+        run(orch._validate_mandate(payload))
+
+    assert excinfo.value.code == ErrorCode.FORBIDDEN
+    assert fake.calls and fake.calls[0]["status"] == "error"
 
 
 # ---------------------------------------------------------------------------
