@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping
 
@@ -66,6 +67,44 @@ def _configure_logging() -> None:
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
+    _install_ws_credential_redaction()
+
+
+#: V2-A6：Uvicorn 的 access/error 日志会原样记录 WS 握手 URL。即使 ticket 短命且
+#: 一次性，也不应把凭证明文写进日志；这里统一把 ``ticket=`` / ``token=`` 的值替换。
+_QUERY_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:ticket|token)=)[^&\s\"']+")
+
+
+def _redact_query_credentials(value: Any) -> Any:
+    if isinstance(value, str):
+        return _QUERY_CREDENTIAL_RE.sub(r"\1<redacted>", value)
+    return value
+
+
+class _WsCredentialRedactionFilter(logging.Filter):
+    """把 Uvicorn 日志记录中的 ticket/token 查询值替换为 ``<redacted>``。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if isinstance(record.args, tuple):
+                record.args = tuple(_redact_query_credentials(arg) for arg in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {
+                    key: _redact_query_credentials(value) for key, value in record.args.items()
+                }
+            if isinstance(record.msg, str):
+                record.msg = _redact_query_credentials(record.msg)
+        except Exception:  # noqa: BLE001 - 日志过滤失败不能影响业务
+            pass
+        return True
+
+
+def _install_ws_credential_redaction() -> None:
+    """在 Uvicorn 的 access/error logger 上安装幂等脱敏过滤器。"""
+    for name in ("uvicorn.access", "uvicorn.error"):
+        target = logging.getLogger(name)
+        if not any(isinstance(item, _WsCredentialRedactionFilter) for item in target.filters):
+            target.addFilter(_WsCredentialRedactionFilter())
 
 
 @asynccontextmanager

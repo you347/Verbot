@@ -76,7 +76,8 @@ function is_text(type: string | null | undefined): boolean {
 
 function is_image(type: string | null | undefined): boolean {
   const t = (type || '').toLowerCase()
-  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(t)
+  // 后端回调的通用图片类型是 image；扩展名类型（png/jpg…）继续兼容。
+  return t === 'image' || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(t)
 }
 
 function is_pdf(type: string | null | undefined): boolean {
