@@ -141,6 +141,13 @@ verbot:
   cors:
     # 前端开发服务器地址（仅放行该来源；2026-10-23 由 5173 迁至 5175，与 vite.config.ts 保持一致）
     allowed-origins: http://localhost:5175
+  # WebSocket 短期一次性 ticket（V2-A6，additive）。
+  # 前端连接前调用 POST /api/v1/ws-ticket 换取 ticket，WS URL 只用 ?ticket=，不再带用户 JWT。
+  # ttl-seconds 表示 ticket 最长有效期，代码硬钳制 ≤60 秒；max-per-minute 是单用户
+  # 进程内轻量限流（多实例不共享，仅防滥用，不是安全边界）。
+  ws-ticket:
+    ttl-seconds: ${VERBOT_WS_TICKET_TTL_SECONDS:60}
+    max-per-minute: ${VERBOT_WS_TICKET_MAX_PER_MINUTE:30}
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
