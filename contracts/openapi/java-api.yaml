@@ -3047,6 +3047,18 @@ paths:
                                   format: int64
                                   nullable: true
                                   description: 文件大小（字节）
+                                run_id:
+                                  type: string
+                                  nullable: true
+                                  description: 来源运行 ID（task_runs.run_id；D1-2 lineage，旧行 null）
+                                step_order:
+                                  type: integer
+                                  nullable: true
+                                  description: 产生该产物的步骤序号（与 task_steps 同口径；旧行 null）
+                                source_tool:
+                                  type: string
+                                  nullable: true
+                                  description: 产生该产物的工具（file_write/office_docx_write/office_xlsx_write；旧行 null）
                                 tags:
                                   type: array
                                   items:
@@ -3258,6 +3270,18 @@ paths:
                             format: int64
                             nullable: true
                             description: 文件大小（字节）
+                          run_id:
+                            type: string
+                            nullable: true
+                            description: 来源运行 ID（task_runs.run_id；D1-2 lineage，旧行 null）
+                          step_order:
+                            type: integer
+                            nullable: true
+                            description: 产生该产物的步骤序号（与 task_steps 同口径；旧行 null）
+                          source_tool:
+                            type: string
+                            nullable: true
+                            description: 产生该产物的工具（file_write/office_docx_write/office_xlsx_write；旧行 null）
                           cloud_url:
                             type: string
                             nullable: true
@@ -8533,6 +8557,20 @@ components:
           type: integer
           format: int64
           description: 文件大小（字节）
+        run_id:
+          type: string
+          nullable: true
+          description: |
+            来源运行 ID（D1-2 lineage，可空）。非空时必须属于 task_id，
+            否则 Java 返回 400（40001）且不落行。
+        step_order:
+          type: integer
+          nullable: true
+          description: 产生该产物的步骤序号（D1-2 lineage，可空；与 task_steps.step_order 同口径）
+        source_tool:
+          type: string
+          nullable: true
+          description: 产生该产物的工具（D1-2 lineage，可空；file_write/office_docx_write/office_xlsx_write）
 
     CallbackNotificationRequest:
       type: object
