@@ -57,8 +57,6 @@ if ($Database -eq 'verbot' -or -not $Database.ToLower().EndsWith('_test')) {
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $SchemaFile = Join-Path $RepoRoot 'database/schema.sql'
 $MigrationsDir = Join-Path $RepoRoot 'database/migrations'
-$TempSql = Join-Path ([System.IO.Path]::GetTempPath()) "verbot_test_init_$PID.sql"
-$RemoteSql = '/tmp/verbot_test_init.sql'
 
 # MySQL 8 对一次性 DDL（ADD COLUMN / ADD INDEX 等）重复执行会报「对象已存在」；
 # 这些错误按「已对齐」处理，其余 ERROR 一律中止。
@@ -174,6 +172,13 @@ function Convert-SqlForTestDb {
     if ([regex]::IsMatch($text, '(?im)^\s*DROP\s+DATABASE\b')) {
         throw "[guard] $Path 含 DROP DATABASE，拒绝执行。"
     }
+
+    # 迁移文件可能完全不含 USE（例如纯 CREATE TABLE）。所有文件统一补一条
+    # ``USE `verbot_test`;``，避免依赖 mysql 命令行参数在 PowerShell/docker
+    # 组合下的默认库解析；已有 USE 时这句是幂等的。
+    if (-not [regex]::IsMatch($text, '(?im)^\s*USE\s+`?[^;]+`?\s*;')) {
+        $text = ("USE ``{0}``;`r`n" -f $escapedDb) + $text
+    }
     return $text
 }
 
@@ -183,24 +188,18 @@ function Invoke-SqlFile {
         [switch]$Force
     )
     $sqlText = Convert-SqlForTestDb -Path $Path
-    [System.IO.File]::WriteAllText($TempSql, $sqlText, (New-Object System.Text.UTF8Encoding($false)))
-    try {
-        if ($script:UseDocker) {
+    if ($script:UseDocker) {
             $prev = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-                & docker cp $TempSql "${MysqlContainer}:$RemoteSql" 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) {
-                    throw "无法把 $Path 复制到容器 $MysqlContainer。"
-                }
-                $cmdArgs = @('exec', '--env', "MYSQL_PWD=$MysqlPassword", $MysqlContainer,
-                    'sh', '-c',
-                    "mysql -uroot --default-character-set=utf8mb4" +
-                    $(if ($Force) { ' --force' } else { '' }) +
-                    " --skip-column-names --batch $Database < $RemoteSql")
-                $out = & docker @cmdArgs 2>&1
+                # 直接把 SQL 通过 stdin 交给容器内 mysql，避免 docker cp 后
+                # sh 重定向在某些 PowerShell/路径组合下静默不执行。
+                $cmdArgs = @('exec', '-i', '--env', "MYSQL_PWD=$MysqlPassword", $MysqlContainer,
+                    'mysql', '-uroot', '--default-character-set=utf8mb4')
+                if ($Force) { $cmdArgs += '--force' }
+                $cmdArgs += @('--skip-column-names', '--batch', $Database)
+                $out = $sqlText | & docker @cmdArgs 2>&1
                 $code = $LASTEXITCODE
-                & docker exec $MysqlContainer rm -f $RemoteSql 2>&1 | Out-Null
             }
             finally {
                 $ErrorActionPreference = $prev
@@ -214,18 +213,13 @@ function Invoke-SqlFile {
                     '-uroot', '--default-character-set=utf8mb4', '--skip-column-names', '--batch')
                 if ($Force) { $cmdArgs += '--force' }
                 $cmdArgs += $Database
-                $out = Get-Content -LiteralPath $TempSql -Raw -Encoding UTF8 |
-                    & $script:MysqlClient @cmdArgs 2>&1
+                $out = $sqlText | & $script:MysqlClient @cmdArgs 2>&1
                 $code = $LASTEXITCODE
             }
             finally {
                 $env:MYSQL_PWD = $prevPwd
             }
         }
-    }
-    finally {
-        Remove-Item -LiteralPath $TempSql -Force -ErrorAction SilentlyContinue
-    }
 
     $lines = @($out | ForEach-Object {
             if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
@@ -338,9 +332,11 @@ else {
         $text = ($fileResult.Lines -join "`n")
         $codes = @([regex]::Matches($text, 'ERROR (\d+)') | ForEach-Object { $_.Groups[1].Value })
         $fatal = @($codes | Where-Object { $DuplicateObjectCodes -notcontains $_ })
-        if ($fileResult.Code -ne 0 -and $fatal.Count -eq 0) {
-            # mysql --force 在「仅对象已存在」时退出码可能非 0；无致命错误按已对齐处理。
-            $fatal = @()
+        if ($fileResult.Code -ne 0 -and $codes.Count -eq 0) {
+            # 非 0 退出但没有任何 MySQL ERROR 码：说明文件根本没执行成功
+            # （例如 docker/sh 打开临时文件失败）。绝不能当作「已对齐」吞掉。
+            throw ("迁移执行失败 {0}（exit {1}）：{2}" -f $file.Name, $fileResult.Code,
+                (($fileResult.Lines | Select-Object -Last 5) -join ' / '))
         }
         if ($fatal.Count -gt 0) {
             throw ("迁移失败 {0}：{1}" -f $file.Name,
