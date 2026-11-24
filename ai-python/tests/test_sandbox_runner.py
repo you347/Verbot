@@ -280,11 +280,11 @@ class TestExecToolsWiring:
 
     def _fake_executor(self, monkeypatch: pytest.MonkeyPatch, captured: dict) -> None:
         class _Fake:
-            def run_python(self, source, *, workspace_path=None, timeout_s=None):  # noqa: ANN001
+            def run_python(self, source, *, workspace_path=None, timeout_s=None, name=None):  # noqa: ANN001
                 captured.update(kind="python", source=source, workspace_path=workspace_path)
                 return runner.SandboxRunResult(ok=True, exit_code=0, stdout="42\n", elapsed_ms=3)
 
-            def run_shell(self, command, *, workspace_path=None, timeout_s=None):  # noqa: ANN001
+            def run_shell(self, command, *, workspace_path=None, timeout_s=None, name=None):  # noqa: ANN001
                 captured.update(kind="shell", command=command, workspace_path=workspace_path)
                 return runner.SandboxRunResult(ok=True, exit_code=0, stdout="sandbox\n", elapsed_ms=4)
 
@@ -325,7 +325,7 @@ class TestExecToolsWiring:
         import asyncio
 
         class _Timeout:
-            def run_python(self, source, *, workspace_path=None, timeout_s=None):  # noqa: ANN001
+            def run_python(self, source, *, workspace_path=None, timeout_s=None, name=None):  # noqa: ANN001
                 return runner.SandboxRunResult(
                     ok=False, exit_code=-1, timed_out=True, elapsed_ms=120000
                 )
