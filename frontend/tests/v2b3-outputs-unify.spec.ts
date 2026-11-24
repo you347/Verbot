@@ -195,6 +195,8 @@ describe('OutputPreview.vue · 图片/PDF blob 预览（V-2/V-3）', () => {
   it('image/pdf 只用 binary_url（来自 downloadOutput blob），file_path 零消费', () => {
     expect(PREVIEW).not.toContain('output.file_path')
     expect(PREVIEW).not.toContain(':src="output.file_path"')
+    // 后端回调的通用图片类型是 image；必须与 png/jpg 等扩展名一样进入 blob 预览。
+    expect(PREVIEW).toMatch(/t\s*===\s*'image'/)
     expect(PREVIEW).not.toContain('本地路径')
     expect(PREVIEW).toContain('const binary_url = ref(')
     expect(PREVIEW).toContain('const binary_loading = ref(false)')

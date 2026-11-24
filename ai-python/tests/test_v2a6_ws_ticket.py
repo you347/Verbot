@@ -460,3 +460,33 @@ def test_logs_never_contain_ticket_or_jwt(
     assert ticket not in caplog.text
     assert "jti-log-secret" not in caplog.text
     assert "ticket=" not in caplog.text
+
+
+def test_uvicorn_access_and_error_logs_redact_ticket_query() -> None:
+    """Uvicorn 自身会记录完整 WS URL；access/error 两个 logger 都必须脱敏。"""
+    from app.main import _install_ws_credential_redaction
+
+    _install_ws_credential_redaction()
+    secret = "header.payload.signature-secret"
+    cases = [
+        (
+            "uvicorn.access",
+            '%s - "%s %s HTTP/%s" %s',
+            ("127.0.0.1:1", "GET", f"/ws/agent_status?ticket={secret}&x=1", "1.1", 200),
+        ),
+        (
+            "uvicorn.error",
+            "%s - %s",
+            ("127.0.0.1:1", f"/ws/agent_status?ticket={secret}"),
+        ),
+    ]
+    for logger_name, template, args in cases:
+        record = logging.LogRecord(
+            logger_name, logging.INFO, __file__, 1, template, args, None
+        )
+        logger = logging.getLogger(logger_name)
+        for item in logger.filters:
+            item.filter(record)
+        rendered = record.getMessage()
+        assert secret not in rendered, f"{logger_name} 仍含 ticket 明文"
+        assert "ticket=<redacted>" in rendered or "ticket=%3Credacted%3E" in rendered
