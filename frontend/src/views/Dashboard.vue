@@ -54,7 +54,13 @@ import { useEventTraceStore } from '@/stores/eventTrace'
 import { compareMessageTime, useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
-import { listOutputs, type OutputItem } from '@/api/resource'
+import {
+  download_blob,
+  download_error_message,
+  listOutputs,
+  save_blob,
+  type OutputItem
+} from '@/api/resource'
 import {
   stopTask as stopTask_api,
   sendSessionMessage,
@@ -526,9 +532,18 @@ function open_preview(output: OutputItem): void {
 function close_preview(): void {
   preview_visible.value = false
 }
-/** 下载通道与产出页保持一致：契约未提供下载接口，不拼假 URL */
-function handle_download(output: OutputItem): void {
-  ElMessage.info(`下载通道待后端确认：${output.file_path}`)
+/**
+ * 下载产出（V2-B3）：与「产出管理」页共用同一 helper（GET /outputs/{id}/download → Blob → 落盘）。
+ * 成功/空内容/失败都有明确反馈；不生成假文件，不展示服务器绝对路径。
+ */
+async function handle_download(output: OutputItem): Promise<void> {
+  try {
+    const blob = await download_blob(output)
+    save_blob(blob, output.file_name)
+    ElMessage.success(`已开始下载：${output.file_name}`)
+  } catch (error) {
+    ElMessage.error(download_error_message(error))
+  }
 }
 
 /* --------------------------------- 生命周期 -------------------------------- */
