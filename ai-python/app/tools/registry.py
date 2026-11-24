@@ -54,6 +54,14 @@ from app.tools.kwey_tools import (
     kwey_search,
     kwey_write,
 )
+from app.tools.office_tools import (
+    OFFICE_DOCX_WRITE_INPUT_SCHEMA,
+    OFFICE_READ_INPUT_SCHEMA,
+    OFFICE_XLSX_WRITE_INPUT_SCHEMA,
+    office_docx_write,
+    office_read,
+    office_xlsx_write,
+)
 from app.tools.system_tools import system_monitor
 from app.tools.web_tools import web_scrape, web_search
 
@@ -119,6 +127,61 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         phase="P1",
         parameters={"path": "目标路径（须在产出目录内）", "content": "写入内容", "mode": "写入模式 w/a"},
         handler=file_write,
+    ),
+    # ------------------------------------------------------------------
+    # D1-1 Office 工具链（additive；docx/xlsx 写入与读取，仅工作区内）
+    # 依据：doc/电子规划/ag/cards/D1-1-OFFICE-TOOLCHAIN.md
+    # ------------------------------------------------------------------
+    ToolSpec(
+        code="office_docx_write",
+        name="Word 文档生成",
+        description=(
+            "按结构化 blocks 在工作区内生成 .docx（标题/段落/列表/表格）；"
+            "支持覆盖控制，写后回读校验（段落/表格逐项比对）。"
+        ),
+        category="office",
+        phase="P1",
+        parameters={
+            "path": "目标 .docx 绝对路径（必须在当前工作区内）",
+            "blocks": (
+                "内容块数组：[{type: heading|paragraph|bullet|table, text?, level?, "
+                "items?, rows?, header?}]"
+            ),
+            "title": "文档标题（可选，写入 Title 样式）",
+            "overwrite": "文件已存在时是否覆盖（默认 true）",
+        },
+        input_schema=OFFICE_DOCX_WRITE_INPUT_SCHEMA,
+        handler=office_docx_write,
+    ),
+    ToolSpec(
+        code="office_xlsx_write",
+        name="Excel 工作簿生成",
+        description=(
+            "按 sheets 在工作区内生成 .xlsx（多 sheet/表头/数字/字符串/公式原样）；"
+            "支持覆盖控制，写后回读校验（工作表/单元格逐项比对）。"
+        ),
+        category="office",
+        phase="P1",
+        parameters={
+            "path": "目标 .xlsx 绝对路径（必须在当前工作区内）",
+            "sheets": "工作表数组：[{name?, header?, rows: [[...], ...]}]",
+            "overwrite": "文件已存在时是否覆盖（默认 true）",
+        },
+        input_schema=OFFICE_XLSX_WRITE_INPUT_SCHEMA,
+        handler=office_xlsx_write,
+    ),
+    ToolSpec(
+        code="office_read",
+        name="Office 文件读取",
+        description=(
+            "读取工作区内 .docx（段落/表格）或 .xlsx（单元格，公式返回原文）；"
+            "限制大小/行数/字符数，截断时显式标注。"
+        ),
+        category="office",
+        phase="P1",
+        parameters={"path": "待读取的 .docx / .xlsx 绝对路径（必须在当前工作区内）"},
+        input_schema=OFFICE_READ_INPUT_SCHEMA,
+        handler=office_read,
     ),
     ToolSpec(
         code="system_monitor",

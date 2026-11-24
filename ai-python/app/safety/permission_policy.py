@@ -81,6 +81,10 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
         "file_search": Capability.READ,
         "file_read": Capability.READ,
         "file_write": Capability.WRITE,
+        # D1-1 Office 工具链：写入按 WRITE、读取按 READ（与 file_write/file_read 同口径）
+        "office_docx_write": Capability.WRITE,
+        "office_xlsx_write": Capability.WRITE,
+        "office_read": Capability.READ,
         # WB-8 × WB-10 收口：delegate 会启动子 run（跨 Agent 执行），按 EXTERNAL 处理 ——
         # 默认 ask；headless 无审批人仍 deny。缺这一行时权限开启会把 delegate 当未知工具
         # fail-closed 拒绝，导致 manager-as-tools 在 ag_permission_enabled=true 下不可用。
@@ -112,7 +116,17 @@ HIGH_RISK_TOOLS: frozenset[str] = frozenset(
 )
 
 #: 这些工具的 ``path`` 参数是文件系统路径且必需；缺失时 fail-closed。
-PATH_REQUIRED_TOOLS: frozenset[str] = frozenset({"file_search", "file_read", "file_write"})
+PATH_REQUIRED_TOOLS: frozenset[str] = frozenset(
+    {
+        "file_search",
+        "file_read",
+        "file_write",
+        # D1-1：Office 读写与 file_write/file_read 同口径，路径缺失即拒绝
+        "office_docx_write",
+        "office_xlsx_write",
+        "office_read",
+    }
+)
 
 _WIN_DRIVE_RE = re.compile(r"^([A-Za-z]):(.*)$", re.DOTALL)
 
