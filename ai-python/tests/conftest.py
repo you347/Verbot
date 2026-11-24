@@ -60,6 +60,21 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _stub_permission_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """V2-A1：单测默认不触网注册审批（生产路径必须先注册再发 WS）。
+
+    需要验证注册失败 fail-closed / 注册载荷的用例，在用例内用 monkeypatch
+    覆盖 ``orchestrator._register_tool_permission_with_java`` 即可（后覆盖先生效）。
+    """
+    from app.core import orchestrator
+
+    async def _ok(**_: object) -> None:
+        return None
+
+    monkeypatch.setattr(orchestrator, "_register_tool_permission_with_java", _ok)
+
+
+@pytest.fixture(autouse=True)
 def _reset_shared_task_graph() -> None:
     """每个用例前丢弃**共享任务图单例**（P2/T21 ``interrupt`` 续跑用）。
 

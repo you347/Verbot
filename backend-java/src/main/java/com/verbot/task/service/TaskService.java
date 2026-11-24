@@ -19,6 +19,7 @@ import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
+import com.verbot.task.dto.response.ToolPermissionPendingData;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -97,6 +98,13 @@ public interface TaskService {
 
     /** 回执高风险工具的操作许可（转发 Python）。 */
     void submitPermission(long taskId, TaskPermissionRequest request);
+
+    /**
+     * owner-only 查询仍 pending 的审批请求（V2-A1；浏览器刷新/重连补拉）。
+     *
+     * <p>只返回当前用户该任务未过期的 requested/submitting/failed；过期按 expired 处理。</p>
+     */
+    List<ToolPermissionPendingData> listPendingPermissions(long taskId, String status);
 
     /** 停止任务（调 Python {@code POST /api/v1/tasks/{task_id}/stop}）。 */
     TaskStopData stop(long taskId);

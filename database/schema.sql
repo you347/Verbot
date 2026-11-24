@@ -1076,6 +1076,54 @@ CREATE TABLE team_templates (
 --   迁移脚本见 database/migrations/2026-11-24_team_templates.sql
 --   （回滚脚本同目录 2026-11-24_team_templates_rollback.sql）。
 
+-- ============================================================================
+-- V2-A1 增量（Phase A，additive）：tool_permission_requests — 审批请求状态表
+-- ============================================================================
+--   为什么需要：审批此前只有 Python 进程内 Future + WS 事件，前端全局单例：
+--     并发请求互相覆盖、转发失败即丢、刷新/重连无法补拉、批准与参数/策略无绑定。
+--   本表持久化「请求 + 决定」，按 (approval_task_id, request_id) 幂等；owner-only
+--   pending 查询供前端任务加载/重连后补拉；Python 回执时复核 tool/args_hash/
+--   policy_version/run_id，任一不符即拒绝执行（不静默降级）。
+--   边界：只增不改；不建物理外键；不改审批三档语义（allow_once/allow_task/deny，
+--   超时=拒绝）；不做 run 自动 resume；Python 不直连本表。
+--   写权归属：Java（task 包 ToolPermissionService / ToolPermissionRepository）。
+--   迁移脚本见 database/migrations/2026-11-26_tool_permission_requests.sql
+--   （回滚脚本同目录 2026-11-26_tool_permission_requests_rollback.sql）。
+DROP TABLE IF EXISTS tool_permission_requests;
+CREATE TABLE tool_permission_requests (
+  id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  request_id       VARCHAR(64)     NOT NULL COMMENT '许可请求ID（Python 生成，WS 事件同源）',
+  task_id          BIGINT UNSIGNED NOT NULL COMMENT '实际执行任务ID（团队/委派时为子任务）',
+  approval_task_id BIGINT UNSIGNED NOT NULL COMMENT '审批面板/回执归属任务ID（通常为父任务或本任务）',
+  user_id          BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID',
+  agent_id         BIGINT UNSIGNED NOT NULL COMMENT '执行 Agent ID',
+  run_id           VARCHAR(36)     NOT NULL DEFAULT '' COMMENT '运行ID（task_runs.run_id）；空串仅为兼容占位，新注册必须非空',
+  tool             VARCHAR(64)     NOT NULL COMMENT '工具编码（shell_exec/code_exec/mcp__*/kwey_write...）',
+  risk             VARCHAR(16)     NOT NULL DEFAULT 'exec' COMMENT '风险级别：exec/write/external',
+  args_json        TEXT            DEFAULT NULL COMMENT '工具入参快照（JSON 文本；断线补拉时展示命令原文）',
+  args_hash        CHAR(64)        NOT NULL COMMENT '规范化参数 SHA-256（64 位小写十六进制）',
+  policy_version   VARCHAR(64)     NOT NULL COMMENT '发起审批时的 Mandate 策略版本',
+  status           VARCHAR(16)     NOT NULL DEFAULT 'requested' COMMENT 'requested/submitting/approved/denied/failed/expired',
+  decision         VARCHAR(16)     DEFAULT NULL COMMENT '用户决定：allow_once/allow_task/deny',
+  reason           VARCHAR(512)    DEFAULT NULL COMMENT '请求说明（给用户看的原因）',
+  last_error       VARCHAR(256)    DEFAULT NULL COMMENT '最近一次转发失败原因（可重试；不改变决策语义）',
+  workspace_path   VARCHAR(1024)   DEFAULT NULL COMMENT '当前工作区路径',
+  step_order       INT             DEFAULT NULL COMMENT '对应任务步骤序号（可空）',
+  tool_call_id     VARCHAR(64)     DEFAULT NULL COMMENT 'LLM tool_call_id（可空；仅用于前端工具卡映射）',
+  expires_at       DATETIME        NOT NULL COMMENT '过期时间；pending 查询按此判断（过期视为 expired）',
+  decided_by       BIGINT UNSIGNED DEFAULT NULL COMMENT '决定用户ID',
+  decided_at       DATETIME        DEFAULT NULL COMMENT '决定时间',
+  created_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_tool_permission_requests (approval_task_id, request_id),
+  KEY idx_tool_permission_requests_pending (approval_task_id, status, expires_at),
+  KEY idx_tool_permission_requests_task (task_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='高风险工具审批请求状态表（V2-A1；owner-only 持久化 + 幂等 + 参数绑定）';
+
+-- V2-A1 增量合计：新增 1 张表（tool_permission_requests）；新增后 schema.sql 共 35 张表。
+
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）

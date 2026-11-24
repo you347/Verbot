@@ -315,18 +315,41 @@ async def submit_task_permission(
     payload: TaskPermissionRequest,
     task_id: Annotated[int, Path(description="任务 ID")],
 ) -> InternalResponse:
-    """把用户决定交给等待中的工具调用；无等待请求时 404（多半已超时）。"""
-    resolved = orchestrator.resolve_tool_permission(
-        task_id=task_id, request_id=payload.request_id, decision=payload.decision
+    """把用户决定交给等待中的工具调用。
+
+    V2-A1：回执必须带 ``tool/args_hash/policy_version``（以及 Java 必带的 ``run_id``），
+    Python 与挂起记录复核；不符 → 409 且**不执行**。
+    无等待请求/已超时 → 404（多半已超时）；已决同决定 → 幂等 200；异决定 → 409。
+    """
+    resolution = await orchestrator.resolve_tool_permission_checked(
+        task_id=task_id,
+        request_id=payload.request_id,
+        decision=payload.decision,
+        tool=payload.tool,
+        args_hash=payload.args_hash,
+        policy_version=payload.policy_version,
+        run_id=payload.run_id,
     )
-    if not resolved:
+    if resolution == orchestrator.PermissionResolution.NOT_FOUND:
         raise ApiError(
             ErrorCode.NOT_FOUND,
             "没有等待中的许可请求（可能已超时或任务已结束）",
             http_status=404,
         )
-    logger.info("收到操作许可回执：task_id=%s decision=%s", task_id, payload.decision)
-    return InternalResponse(data={"resolved": True})
+    if resolution == orchestrator.PermissionResolution.CONFLICT:
+        # 冻结码表无“审批冲突”，复用 40901 + HTTP 409（不扩充码表语义）。
+        raise ApiError(
+            ErrorCode.ACCOUNT_EXISTS,
+            "许可回执与挂起请求不匹配（工具/参数/策略版本不一致或决定冲突），已拒绝执行",
+            http_status=409,
+        )
+    logger.info(
+        "收到操作许可回执：task_id=%s decision=%s resolution=%s",
+        task_id,
+        payload.decision,
+        resolution.value,
+    )
+    return InternalResponse(data={"resolved": True, "resolution": resolution.value})
 
 
 # ---------------------------------------------------------------------------

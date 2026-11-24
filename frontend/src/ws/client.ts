@@ -46,6 +46,18 @@ export interface ToolPermissionEventData {
   /** 等待秒数，超时按拒绝 */
   expires_in: number
   reason: string
+  /* ---- V2-A1（additive）：审批与参数/策略绑定 + 补拉所需字段 ---- */
+  run_id?: string | null
+  /** 规范化参数 SHA-256（键排序/UTF-8） */
+  args_hash?: string | null
+  /** Mandate 策略版本 */
+  policy_version?: string | null
+  /** 对应任务步骤序号（用于工具卡审批徽标） */
+  step_order?: number | null
+  /** LLM tool_call_id（用于工具卡审批徽标） */
+  tool_call_id?: string | null
+  /** 过期时间 ISO 8601（UTC） */
+  expires_at?: string | null
 }
 
 /** 通用消息信封（events.md 第 3 节） */
@@ -439,12 +451,24 @@ class WsClient {
 
   /** 全量恢复：调用 GET /api/v1/agents/status（events.md 第 6 节） */
   private async runFullRestore(wasReconnect: boolean): Promise<void> {
-    if (!this.fullRestoreHandler) return
+    if (this.fullRestoreHandler) {
+      try {
+        await this.fullRestoreHandler()
+      } catch {
+        // 全量恢复失败不阻断增量通道，下次重连会再次尝试
+        void wasReconnect
+      }
+    }
+    // V2-A1：重连后补拉当前任务的 pending 审批（映射不到任务时静默跳过）。
+    // 不重写重连策略；A3 再统一做事件游标补拉。
     try {
-      await this.fullRestoreHandler()
+      const store = useTaskStore()
+      const taskId = store.current_task?.id
+      if (taskId) {
+        await store.rehydratePendingApprovals(taskId)
+      }
     } catch {
-      // 全量恢复失败不阻断增量通道，下次重连会再次尝试
-      void wasReconnect
+      // 补拉失败不影响实时链路；下次重连/任务加载会重试
     }
   }
 

@@ -27,13 +27,17 @@ import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
+import com.verbot.task.dto.response.ToolPermissionPendingData;
 import com.verbot.task.service.TaskClarifyService;
 import com.verbot.task.service.TaskSteerService;
 import com.verbot.task.service.TaskService;
+import com.verbot.task.service.ToolPermissionConflictException;
+import com.verbot.task.service.ToolPermissionGoneException;
 
 import jakarta.validation.Valid;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -46,6 +50,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 任务模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第七节严格一致。
@@ -118,10 +124,27 @@ public class TaskController {
     }
 
     /**
+     * owner-only 查询仍 pending 的审批请求（V2-A1，additive）。
+     *
+     * <p>浏览器刷新/WS 重连后补拉；只返回当前用户该任务未过期的
+     * requested/submitting/failed（过期按 expired 处理，不返回）。</p>
+     */
+    @GetMapping("/{task_id}/permissions")
+    public ApiResponse<List<ToolPermissionPendingData>> pendingPermissions(
+            @PathVariable("task_id") long taskId,
+            @RequestParam(value = "status", defaultValue = "pending") String status) {
+        return ApiResponse.ok(taskService.listPendingPermissions(taskId, status));
+    }
+
+    /**
      * 回执高风险工具的操作许可。
      *
      * <p>用户在前端看到命令原文后选择「允许一次 / 本任务内允许 / 拒绝」，
-     * 决定经 Java 转发给挂起中的 Python 工具循环。</p>
+     * 决定经 Java 持久化并转发给挂起中的 Python 工具循环。</p>
+     *
+     * <p>V2-A1 状态口径：不存在 404；已过期 410（固定 Gone）；已决同决定 200 幂等、
+     * 异决定 409；转发失败 500 且原请求保留可重试。Python 侧还会复核
+     * {@code tool/args_hash/policy_version/run_id}，不符即拒绝执行。</p>
      */
     @PostMapping("/{task_id}/permission")
     public ApiResponse<Void> submitPermission(
@@ -129,6 +152,26 @@ public class TaskController {
             @Valid @RequestBody TaskPermissionRequest request) {
         taskService.submitPermission(taskId, request);
         return ApiResponse.ok(null);
+    }
+
+    /** V2-A1：审批已决异决定/状态冲突 → HTTP 409 + 冻结码 40001（不扩充码表）。 */
+    @ExceptionHandler(ToolPermissionConflictException.class)
+    public ResponseEntity<ApiResponse<Void>> handleToolPermissionConflict(
+            ToolPermissionConflictException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.fail(ResultCode.PARAM_INVALID, ex.getMessage()));
+    }
+
+    /**
+     * V2-A1：审批已过期/已结束 → HTTP 410 + 冻结码 40401。
+     *
+     * <p>body 用 40401（资源不存在）而非 40001：前端 ApiError.code 优先取 body.code，
+     * 只有 40401 会走「expired 不再重试」分支；HTTP 410 仍保留 Gone 语义。</p>
+     */
+    @ExceptionHandler(ToolPermissionGoneException.class)
+    public ResponseEntity<ApiResponse<Void>> handleToolPermissionGone(ToolPermissionGoneException ex) {
+        return ResponseEntity.status(HttpStatus.GONE)
+                .body(ApiResponse.fail(ResultCode.NOT_FOUND, ex.getMessage()));
     }
 
     @PostMapping("/{task_id}/execute")
