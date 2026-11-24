@@ -467,15 +467,24 @@ describe('WB-16 · getTaskTeamPlan（FIXTURE，非真后端）', () => {
 /* 源码静态门禁                                                                */
 /* -------------------------------------------------------------------------- */
 
-describe('WB-16 · TeamPanel.vue（只读，无控制/无 CoT/无新 WS）', () => {
-  it('无 stop/send/改派按钮：无 @click / 无写接口 / 无新 WS / 无 v-html', () => {
-    expect(TEAM_PANEL).not.toContain('@click')
+describe('WB-16/WB-17 · TeamPanel.vue（展示不回退；控制受 active/终态门控）', () => {
+  it('WB-17 控制存在但受门控：stop/send 仅 active，改派仅 run 已结束且非 done', () => {
+    expect(TEAM_PANEL).toContain('data-wb17-team-stop')
+    expect(TEAM_PANEL).toContain('data-wb17-team-send')
+    expect(TEAM_PANEL).toContain('data-wb17-team-reassign')
+    expect(TEAM_PANEL).toContain('v-if="row_active(row)"')
+    expect(TEAM_PANEL).toContain('v-if="row_reassignable(row)"')
+    expect(TEAM_PANEL).toContain('is_team_member_active(row as TeamMemberRow)')
+    expect(TEAM_PANEL).toContain('can_reassign_member(row as TeamMemberRow)')
+    expect(TEAM_PANEL).toContain('stopAgentRun')
+    expect(TEAM_PANEL).toContain('teamReassign')
+    expect(TEAM_PANEL).toContain('submitTaskInput')
+    // 无新 WS/无直连 http/无 v-html/无 steer（send 只走既有 input）
     expect(TEAM_PANEL).not.toContain('http.post')
     expect(TEAM_PANEL).not.toContain('http.put')
     expect(TEAM_PANEL).not.toContain('new WebSocket')
     expect(TEAM_PANEL).not.toContain('ws/client')
     expect(TEAM_PANEL).not.toContain('v-html')
-    expect(TEAM_PANEL).not.toContain('stopAgentRun')
     expect(TEAM_PANEL).not.toContain('steer')
   })
 
@@ -555,11 +564,14 @@ describe('WB-16 · MultiAgentPanel.vue（flag + 分支 + 回退）', () => {
   })
 })
 
-describe('WB-16 · api/agentRun.ts（只读 GET，additive）', () => {
-  it('仅新增 GET /tasks/{id}/team-plan（silent），无写方法/WS', () => {
+describe('WB-16/WB-17 · api/agentRun.ts（团队只读快照 + WB-17 控制写端点）', () => {
+  it('保留 GET /tasks/{id}/team-plan（silent）；WB-17 仅新增 stop/reassign 两个 POST', () => {
     expect(API).toContain('/api/v1/tasks/${Math.trunc(id)}/team-plan')
     expect(API).toContain('export function getTaskTeamPlan')
-    expect(API).not.toContain('http.post')
+    expect(API).toContain('export function stopAgentRun')
+    expect(API).toContain('export function teamReassign')
+    expect(API).toContain('/agent-runs/')
+    expect(API).toContain('/team-reassign')
     expect(API).not.toContain('http.put')
     expect(API).not.toContain('http.patch')
     expect(API).not.toContain('http.delete')
