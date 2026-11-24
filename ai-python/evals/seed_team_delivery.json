@@ -12,7 +12,7 @@
         "workspace": "demo-workspace",
         "team": {
           "member_count": 3,
-          "member_budgets": [4000, 4000, 4000],
+          "member_budgets": [50000, 50000, 50000],
           "critical": [false, false, false],
           "dependency": "m2_on_m1",
           "timeout_s": 900
@@ -32,7 +32,7 @@
         "workspace": "demo-workspace",
         "team": {
           "member_count": 3,
-          "member_budgets": [1, 4000, 4000],
+          "member_budgets": [1, 50000, 50000],
           "critical": [false, false, false],
           "dependency": "m2_on_m1",
           "timeout_s": 600
@@ -52,7 +52,7 @@
         "workspace": "demo-workspace",
         "team": {
           "member_count": 3,
-          "member_budgets": [1, 4000, 4000],
+          "member_budgets": [1, 50000, 50000],
           "critical": [true, false, false],
           "dependency": "m2_on_m1",
           "timeout_s": 600
@@ -72,7 +72,7 @@
         "workspace": "demo-workspace",
         "team": {
           "member_count": 3,
-          "member_budgets": [4000, 4000, 4000],
+          "member_budgets": [50000, 50000, 50000],
           "critical": [false, false, false],
           "dependency": "m2_on_m1",
           "descriptions": [

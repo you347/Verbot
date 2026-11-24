@@ -255,6 +255,11 @@ def build_team_plan(
                 "budget": spec.budget_for(source),
                 "isolation": "shared",
                 "critical": spec.critical_for(source),
+                # 评测确定性：团队用例只做文本回答，禁止成员自行调用工具
+                # （否则真实 LLM 可能触发 code_exec 写后校验 → 失败，掩盖 happy 路径）
+                "permission_mode": "read_only",
+                "tool_allowlist": [],
+                "write_scope": None,
             }
         )
     return {
