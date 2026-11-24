@@ -6,31 +6,41 @@ Verbot 唯一的 WebSocket 端点：``/ws/agent_status``。
 --------
 - ``contracts/ws/events.md``（唯一真源）
   - §1 端点唯一且归属 Python(:8000)，路径段 ``agent_status`` 为 snake_case
-  - §2 连接与鉴权：``token`` 走**查询参数**；校验 ``Origin`` 头（防 CSWSH）；
+  - §2 连接与鉴权：V2-A6 起连接 URL 使用短期一次性 ``ticket``（由 Java
+    ``POST /api/v1/ws-ticket`` 签发）；旧 ``token`` 查询参数默认拒绝，仅
+    ``WS_ALLOW_JWT_QUERY=true`` 迁移窗口临时放行；校验 ``Origin`` 头（防 CSWSH）；
     心跳 **30 秒**，服务端发 ping、客户端回 pong
   - §3 消息格式 ``{ "type", "timestamp", "data" }``（由 app/schemas/ws_events.py 生成）
   - §6 断线重连指数退避（前端职责，常量见 ws_events.RECONNECT_BACKOFF_MS）
-- ``doc/架构决策记录.md`` §3（端口/数据流）、``contracts/ws/events.md`` §1–§5（WebSocket 事件）、§2（WS 校验 Origin + JWT）
+- ``doc/架构决策记录.md`` §3（端口/数据流）、``contracts/ws/events.md`` §1–§5（WebSocket 事件）、§2（WS 校验 Origin + ticket/JWT）
 
 主要责任模块
 ------------
 routers 层；连接管理器 ``ConnectionManager`` 供 core/services 层推送事件复用。
 
-硬约束实现清单（contracts/ws/events.md §2 + 本次任务要求）
+硬约束实现清单（contracts/ws/events.md §2 + V2-A6 卡）
 ------------------------------------------------------
-1. **token 查询参数校验**：缺失/格式非法/过期/无用户标识 → 以 1008 关闭。
-2. **Origin 头校验**：默认仅放行 ``http://localhost:5175`` 与 ``http://127.0.0.1:5175``。
-3. **30 秒心跳**：服务端每 30s 发 ping；超过 2 个周期未收到客户端帧则判定失联并关闭。
-4. **V2-A3 流归属**：发给具体用户的消息若信封流为进程级兜底 ``global``，
+1. **Origin 校验最先执行**：默认仅放行 ``http://localhost:5175`` 与 ``http://127.0.0.1:5175``。
+2. **ticket 校验**：验签（HS256，共享 ``JWT_SECRET``）→ scope=ws / exp / user_id / jti →
+   Redis ``SET NX EX`` 原子消费 jti（一次性）。失败一律 1008，客户端只看到通用原因。
+3. **旧 token 迁移开关**：``settings.ws_allow_jwt_query`` 默认 False；仅显式 True 时
+   保留旧 JWT 查询参数校验路径（报告标注为临时降级）。
+4. **30 秒心跳**：服务端每 30s 发 ping；超过 2 个周期未收到客户端帧则判定失联并关闭。
+5. **V2-A3 流归属**：发给具体用户的消息若信封流为进程级兜底 ``global``，
    ``_send_many`` 在发送前改写为 ``user:{user_id}`` 并重新分配 seq（不加锁地跨用户共享
    seq 会让前端误判缺口）；task/session 流原样透传，鉴权与心跳语义不变。
+6. **日志脱敏**：日志只记 user_id/结果/原因类别，不打印 ticket/JWT/完整 query。
 
-关于 JWT 校验范围（重要）
--------------------------
+关于 JWT / ticket 校验范围（重要）
+-----------------------------------
 doc/架构决策记录.md §5 边界铁律 3 规定「Python 不做身份认证，信任 Java 传入的 user_id」；
-``contracts/ws/events.md`` §2 规定 Python 侧「仅校验 JWT 有效性，不重复做登录鉴权」。
-本模块校验 JWT 的结构、有效期、签名并解析出 ``user_id``：
+``contracts/ws/events.md`` §2 规定 Python 侧「仅校验凭证有效性，不重复做登录鉴权」。
+本模块校验 ticket（或迁移期 JWT）的结构、有效期、签名并解析出 ``user_id``：
 
+- **ticket（V2-A6，默认路径）**：Java 用共享 ``JWT_SECRET`` 签 HS256，claims 含
+  ``scope=ws``、``user_id``、``jti``、``iat``、``exp``（≤60s）与可选 ``origin``。
+  Python 验签后校验 scope/exp/时长/Origin，再用 Redis ``SET NX EX`` 原子消费 ``jti``；
+  同一 ticket 只能成功一次。Redis 不可用时 **fail-closed**（1008）。
 - **签名校验（fail-closed）**：按 ``header.alg`` 做真实 HMAC 校验
   （HS256/HS384/HS512，``hmac.compare_digest`` 常量时间比较）；密钥经
   ``settings.require_jwt_secret()`` 强制要求存在，**未配置时直接拒绝连接**，
@@ -63,6 +73,7 @@ from starlette import status as ws_status
 from starlette.websockets import WebSocketState
 
 from app.core.config import settings
+from app.core.state import get_redis
 from app.schemas.ws_events import (
     HEARTBEAT_INTERVAL_SECONDS,
     WsControlType,
@@ -95,6 +106,12 @@ _USER_ID_CLAIMS: tuple[str, ...] = (
     "id",
 )
 
+#: WebSocket ticket 的作用域与硬 TTL 上限（V2-A6）
+WS_TICKET_SCOPE = "ws"
+WS_TICKET_MAX_TTL_SECONDS = 60
+#: ticket 校验允许的时钟偏差（秒）：只用于「exp - now」上限判断，不放宽一次性/签名
+WS_TICKET_CLOCK_SKEW_SECONDS = 5
+
 
 # ---------------------------------------------------------------------------
 # 鉴权异常与 JWT 解析
@@ -112,6 +129,17 @@ class JwtIdentity:
     user_id: int
     claims: dict[str, Any]
     raw_token: str
+
+
+@dataclass(frozen=True)
+class WsTicketIdentity:
+    """校验通过后的 ticket 身份（**不携带 ticket 原文**，避免误入日志）。"""
+
+    user_id: int
+    jti: str
+    expires_at: float
+    origin: Optional[str]
+    claims: dict[str, Any]
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -208,9 +236,32 @@ def _extract_user_id(claims: dict[str, Any]) -> int:
     raise WsAuthError("token 缺少用户标识")
 
 
+def _decode_verified_claims(token: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """解析三段式凭证并校验 HMAC 签名，返回 ``(header, payload)``。
+
+    仅供 ``validate_token`` / ``validate_ws_ticket`` 复用，保证两条路径只有一套
+    JWT 解析与 fail-closed 验签逻辑（不新增第二套 JWT 实现）。
+    """
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise WsAuthError("token 格式非法")
+    header_segment, payload_segment, signature_segment = parts
+    try:
+        header = json.loads(_b64url_decode(header_segment))
+        payload = json.loads(_b64url_decode(payload_segment))
+    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+        raise WsAuthError("token 无法解析") from exc
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        raise WsAuthError("token 载荷非法")
+
+    _verify_signature(header_segment, payload_segment, signature_segment, header)
+    return header, payload
+
+
 def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtIdentity:
     """校验连接 URL 的 ``token`` 查询参数，返回连接身份。
 
+    V2-A6 起这是**迁移窗口的旧路径**：仅 ``settings.ws_allow_jwt_query=True`` 时由端点调用。
     流程：解析三段 → 校验签名（fail-closed，密钥缺失即拒绝）→ 校验 exp → 解析 user_id。
     签名校验的具体行为见 ``_verify_signature``。
 
@@ -225,20 +276,7 @@ def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtI
         raise WsAuthError("缺少 token 查询参数")
 
     token = token.strip()
-
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise WsAuthError("token 格式非法")
-    header_segment, payload_segment, signature_segment = parts
-    try:
-        header = json.loads(_b64url_decode(header_segment))
-        payload = json.loads(_b64url_decode(payload_segment))
-    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
-        raise WsAuthError("token 无法解析") from exc
-    if not isinstance(header, dict) or not isinstance(payload, dict):
-        raise WsAuthError("token 载荷非法")
-
-    _verify_signature(header_segment, payload_segment, signature_segment, header)
+    _header, payload = _decode_verified_claims(token)
 
     exp = payload.get("exp")
     if exp is not None:
@@ -252,6 +290,127 @@ def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtI
 
     user_id = _extract_user_id(payload)
     return JwtIdentity(user_id=user_id, claims=payload, raw_token=token)
+
+
+def _ticket_max_ttl_seconds() -> int:
+    """ticket 允许的最长有效期（配置值钳制到 [1, 60]）。"""
+    try:
+        configured = int(settings.ws_ticket_ttl_seconds)
+    except (TypeError, ValueError):
+        configured = WS_TICKET_MAX_TTL_SECONDS
+    return max(1, min(WS_TICKET_MAX_TTL_SECONDS, configured))
+
+
+def validate_ws_ticket(
+    ticket: Optional[str],
+    *,
+    origin: Optional[str] = None,
+    now: Optional[float] = None,
+) -> WsTicketIdentity:
+    """校验 Java 签发的短期一次性 WS ticket（V2-A6 默认路径）。
+
+    校验项：HS256 签名（共享 ``JWT_SECRET``）→ exp 未过期 → ``scope=ws`` →
+    ``jti`` 非空 → 签发时长 ≤ 配置上限（硬上限 60s）→ ticket 绑定 Origin 时与握手
+    Origin 一致 → 解析 ``user_id``。
+
+    **一次性消费不在本函数内做**（需要 Redis）；由端点调用 :func:`consume_ticket_jti`。
+
+    Raises:
+        WsAuthError: 缺失、格式/签名非法、密钥未配置、过期、scope/jti/时长/Origin
+            不合法或缺少用户标识。消息只含类别，绝不包含 ticket 原文。
+    """
+    if ticket is None or not ticket.strip():
+        raise WsAuthError("缺少 ticket 查询参数")
+
+    # 复用同一套三段式解析 + HMAC fail-closed 验签（不新增第二套 JWT 实现）
+    _header, payload = _decode_verified_claims(ticket.strip())
+
+    current = time.time() if now is None else now
+
+    exp = payload.get("exp")
+    if exp is None:
+        raise WsAuthError("ticket 缺少有效期")
+    try:
+        expires_at = int(exp)
+    except (TypeError, ValueError) as exc:
+        raise WsAuthError("ticket exp 非法") from exc
+    if expires_at <= current:
+        raise WsAuthError("ticket 已过期")
+
+    scope = payload.get("scope")
+    if not isinstance(scope, str) or scope.strip() != WS_TICKET_SCOPE:
+        raise WsAuthError("ticket 作用域非法")
+
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti.strip():
+        raise WsAuthError("ticket 缺少 jti")
+
+    max_ttl = _ticket_max_ttl_seconds()
+    # 绝对时长兜底：即使 iat 被写成未来时间，也不接受「从现在起」超过 60s(+偏差) 的 ticket。
+    if expires_at - current > max_ttl + WS_TICKET_CLOCK_SKEW_SECONDS:
+        raise WsAuthError("ticket 有效期非法")
+
+    iat = payload.get("iat")
+    if iat is not None:
+        try:
+            issued_at = int(iat)
+        except (TypeError, ValueError) as exc:
+            raise WsAuthError("ticket iat 非法") from exc
+        if expires_at - issued_at > max_ttl:
+            raise WsAuthError("ticket 有效期非法")
+    elif expires_at - current > max_ttl:
+        # 缺 iat 时只能按「当前时刻到 exp」判断，避免接受长期凭证
+        raise WsAuthError("ticket 有效期非法")
+
+    origin_claim = payload.get("origin")
+    if isinstance(origin_claim, str) and origin_claim.strip():
+        expected_origin = origin_claim.strip().rstrip("/")
+        actual_origin = (origin or "").strip().rstrip("/")
+        if actual_origin != expected_origin:
+            raise WsAuthError("ticket Origin 不匹配")
+
+    user_id = _extract_user_id(payload)
+    return WsTicketIdentity(
+        user_id=user_id,
+        jti=jti.strip(),
+        expires_at=float(expires_at),
+        origin=origin_claim.strip() if isinstance(origin_claim, str) and origin_claim.strip() else None,
+        claims=payload,
+    )
+
+
+async def consume_ticket_jti(
+    jti: str,
+    *,
+    ttl_seconds: int,
+    redis_client: Any = None,
+) -> bool:
+    """用 Redis ``SET NX EX`` 原子消费 ticket 的 ``jti``（一次性）。
+
+    Returns:
+        True = 首次消费（放行）；False = jti 已存在（重放，拒绝）。
+
+    Raises:
+        WsAuthError: jti 为空或 Redis 不可用（**fail-closed**，绝不放行）。
+    """
+    if not jti or not jti.strip():
+        raise WsAuthError("ticket 缺少 jti")
+
+    try:
+        ttl = max(1, min(WS_TICKET_MAX_TTL_SECONDS, int(ttl_seconds)))
+    except (TypeError, ValueError):
+        ttl = 1
+    key = f"{settings.ws_ticket_jti_key_prefix}{jti.strip()}"
+    client = redis_client if redis_client is not None else get_redis()
+
+    try:
+        acquired = await client.set(key, "1", nx=True, ex=ttl)
+    except Exception as exc:  # noqa: BLE001 - Redis 故障必须 fail-closed，且不回显细节
+        # 只记录异常类型，避免异常文本带出键名/连接串等细节
+        logger.error("WebSocket ticket 一次性消费失败（Redis 不可用）：%s", type(exc).__name__)
+        raise WsAuthError("ticket 校验服务不可用") from exc
+
+    return bool(acquired)
 
 
 # ---------------------------------------------------------------------------
@@ -442,14 +601,20 @@ def _handle_client_frame(raw_text: str, state: _ClientState) -> None:
 
 @router.websocket("/ws/agent_status")
 async def agent_status_endpoint(websocket: WebSocket) -> None:
-    """唯一 WebSocket 端点：``/ws/agent_status?token={JWT}``。
+    """唯一 WebSocket 端点：``/ws/agent_status?ticket={ticket}``（V2-A6）。
 
-    连接建立前依次执行 Origin 校验与 token 校验（contracts/ws/events.md §2），
+    连接建立前依次执行 Origin 校验与凭证校验（ticket 优先；旧 token 仅迁移开关放行），
     任一失败即以 1008（Policy Violation）关闭，不进入连接管理器。
+
+    安全口径：
+    - Origin 校验**最先**执行，ticket 不替代 Origin；
+    - ticket 失败给客户端的 reason 固定为 ``ticket auth failed``，不区分过期/伪造/重放；
+      服务端日志只记原因类别，不打印 ticket/JWT/完整 query；
+    - Redis 一次性消费失败按 fail-closed 拒绝（1008）。
     """
     origin = websocket.headers.get("origin")
 
-    # 1) Origin 校验（防 CSWSH）
+    # 1) Origin 校验（防 CSWSH）——保持最先执行
     if not is_origin_allowed(origin):
         logger.warning("WebSocket 连接被拒：Origin 不在白名单（origin=%r）", origin)
         await websocket.close(
@@ -458,24 +623,44 @@ async def agent_status_endpoint(websocket: WebSocket) -> None:
         )
         return
 
-    # 2) token 查询参数校验（注意：日志中绝不打印 token 明文）
+    # 2) ticket 优先；旧 token 默认拒绝，仅 settings.ws_allow_jwt_query=True 临时放行
+    ticket = websocket.query_params.get("ticket")
     token = websocket.query_params.get("token")
+    user_id: Optional[int] = None
+    ticket_attempted = bool(ticket)
     try:
-        identity = validate_token(token)
+        if ticket:
+            identity = validate_ws_ticket(ticket, origin=origin)
+            # jti 只需存活到 ticket 过期即可；+1 秒吸收取整误差
+            remaining_ttl = max(1, int(identity.expires_at - time.time()) + 1)
+            if not await consume_ticket_jti(identity.jti, ttl_seconds=remaining_ttl):
+                raise WsAuthError("ticket 已被使用")
+            user_id = identity.user_id
+        elif token:
+            if not settings.ws_allow_jwt_query:
+                # 默认安全：用户 JWT 不再允许出现在 WS URL；仅显式迁移开关放行
+                raise WsAuthError("旧 token 查询参数已禁用，请使用 ticket")
+            user_id = validate_token(token).user_id
+        else:
+            raise WsAuthError("缺少 ticket 查询参数")
     except WsAuthError as exc:
+        # 日志只含类别（exc 文案不含任何凭证明文）；客户端 reason 进一步泛化
         logger.warning("WebSocket 连接被拒：%s", exc)
         await websocket.close(
             code=ws_status.WS_1008_POLICY_VIOLATION,
-            reason=str(exc),
+            reason="ticket auth failed" if ticket_attempted else "ws auth failed",
         )
+        return
+
+    if user_id is None:  # 防御性：正常路径不会到达
         return
 
     # 3) 接受连接并登记
     await websocket.accept()
-    await _manager.connect(identity.user_id, websocket)
+    await _manager.connect(user_id, websocket)
     logger.info(
         "WebSocket 已连接：user_id=%s，当前连接数=%d",
-        identity.user_id,
+        user_id,
         _manager.connection_count,
     )
 
@@ -499,10 +684,10 @@ async def agent_status_endpoint(websocket: WebSocket) -> None:
             await heartbeat_task
         except asyncio.CancelledError:
             pass
-        await _manager.disconnect(identity.user_id, websocket)
+        await _manager.disconnect(user_id, websocket)
         logger.info(
             "WebSocket 已断开：user_id=%s，当前连接数=%d",
-            identity.user_id,
+            user_id,
             _manager.connection_count,
         )
 
@@ -512,12 +697,17 @@ __all__ = [
     "DEFAULT_ALLOWED_ORIGINS",
     "HEARTBEAT_TIMEOUT_SECONDS",
     "JwtIdentity",
+    "WS_TICKET_MAX_TTL_SECONDS",
+    "WS_TICKET_SCOPE",
     "WsAuthError",
+    "WsTicketIdentity",
     "agent_status_endpoint",
+    "consume_ticket_jti",
     "decode_jwt_claims",
     "get_connection_manager",
     "is_origin_allowed",
     "router",
     "utc_now_iso8601_ms",
     "validate_token",
+    "validate_ws_ticket",
 ]

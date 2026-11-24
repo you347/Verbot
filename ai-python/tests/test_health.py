@@ -300,7 +300,9 @@ class TestWsOriginValidation:
 class TestWsEndpointIntegration:
     """``/ws/agent_status`` 端点接线：合法连接可建立，非法连接被拒。"""
 
-    def test_valid_token_and_origin_connects(self) -> None:
+    def test_valid_token_and_origin_connects(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # V2-A6：旧 ?token= 仅迁移开关显式打开时放行
+        monkeypatch.setattr(settings, "ws_allow_jwt_query", True)
         token = _make_jwt({"user_id": 1, "exp": int(time.time()) + 3600})
         with TestClient(app) as client:
             with client.websocket_connect(

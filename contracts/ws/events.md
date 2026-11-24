@@ -15,7 +15,7 @@
 | 项目 | 内容 |
 |---|---|
 | WebSocket **服务** | **唯一**：Python（FastAPI，端口 8000）。**Java 侧不提供任何 WebSocket 端点**；SpringBoot（端口 8082）只提供 HTTP REST |
-| 端点 1 · 状态推送 | `ws://localhost:8000/ws/agent_status?token={JWT}` |
+| 端点 1 · 状态推送 | `ws://localhost:8000/ws/agent_status?ticket={ticket}`（V2-A6 起；旧 `?token={JWT}` 默认拒绝，见 §2） |
 | 端点 2 · 流式音频（**P2 新增**） | `ws://localhost:8000/ws/voice_stream?token={JWT}` |
 | 说明 | Java 与前端之间、Java 与 Python 之间全部走 HTTP REST |
 
@@ -34,16 +34,27 @@
 
 ## 2. 连接与鉴权
 
+> **V2-A6（2026-11-28，传输鉴权）**：`ws/agent_status` 不再把用户 JWT 放进 URL。
+> 前端连接/重连前先调用 Java owner-only `POST /api/v1/ws-ticket`（需用户 JWT）换取
+> **短期一次性 ticket**，WS URL 只带 `?ticket={ticket}`。用户 JWT 仍用于 HTTP
+> `Authorization: Bearer`，不进入 WS URL。
+
 | 项目 | 说明 |
 |---|---|
-| 连接 URL | `ws://localhost:8000/ws/agent_status?token={JWT}` |
-| 鉴权方式 | `token` 通过**查询参数**传入，值为用户登录后由 Java 返回的 JWT |
-| 身份校验时机 | **连接建立前，Java 侧已完成用户身份校验**；Python 侧信任 Java 传入的身份，仅校验 JWT 有效性，不重复做登录鉴权 |
-| Origin 校验 | FastAPI 校验 `Origin` 头，防止跨站 WebSocket 劫持（CSWSH） |
+| 连接 URL | `ws://localhost:8000/ws/agent_status?ticket={ticket}` |
+| 鉴权方式 | `ticket` 通过**查询参数**传入。ticket 由 Java 用共享 `JWT_SECRET` 签发的 HS256 JWT，claims 含 `scope=ws`、`user_id`、`jti`、`iat`、`exp`（≤60s）与可选 `origin`；Python 验签 + 校验 scope/exp/时长/Origin 后，用 Redis `SET NX EX` **原子消费 `jti`**，同一 ticket 只能成功建立一次连接 |
+| ticket 获取 | `POST /api/v1/ws-ticket`（owner-only，需用户 JWT）；响应 `{ ticket, expires_in }`；未登录 40101。Java 不把 ticket 写入日志 |
+| 一次性与 TTL | ticket 有效期 **≤60 秒**（服务端硬钳制）；过期/重放/伪造/换用户/换 Origin → 1008。失败原因不向客户端区分细节 |
+| 旧 `token` 迁移 | `?token={JWT}` **默认拒绝**（Python `WS_ALLOW_JWT_QUERY=false`）；仅当部署显式设置 `WS_ALLOW_JWT_QUERY=true`（前端构建期对应 `VITE_WS_ALLOW_JWT_QUERY=true`）时临时放行，属**迁移窗口降级**，不是常规路径 |
+| 身份校验时机 | **连接建立前，Java 侧已完成用户身份校验并签发 ticket**；Python 侧信任 ticket 中的 `user_id`，仅校验 ticket 有效性，不重复做登录鉴权 |
+| Origin 校验 | FastAPI **最先**校验 `Origin` 头，防止跨站 WebSocket 劫持（CSWSH）；ticket 不替代 Origin；ticket 绑定 Origin 时两者必须一致 |
+| 日志 | 应用日志只记 `user_id`/结果/原因类别，不打印 ticket/JWT/完整 query |
 | 心跳 | 30 秒，服务端发送 ping，客户端需回复 pong |
-| 断线重连 | 指数退避：1s → 2s → 4s → 8s → 16s → 30s（最大），最多重试 10 次 |
+| 断线重连 | 指数退避：1s → 2s → 4s → 8s → 16s → 30s（最大），最多重试 10 次；**每次重连重新取 ticket**（不复用） |
 
-> 依据《通信协议设计.docx》3.1 与第七章通信安全设计（WebSocket 劫持防护：Origin 头校验 + JWT Token 验证）。
+> 依据《通信协议设计.docx》3.1 与第七章通信安全设计（WebSocket 劫持防护：Origin 头校验 + JWT Token 验证）；
+> V2-A6 卡 `doc/电子规划/ag/cards/V2-A6-WS-TICKET-PRIVACY.md` §4.1/§4.2（ticket 替代 URL JWT，Origin 保持最先）。
+> `ws/voice_stream` 端点的鉴权不在 V2-A6 白名单内，仍沿用其既有 `token` 方式（后续卡处理）。
 
 ---
 

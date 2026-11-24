@@ -103,11 +103,21 @@ class Settings(BaseSettings):
             "VERBOT_INTERNAL_KEY", "INTERNAL_KEY", "internal_key"
         ),
     )
-    # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；留空时 ws.py 退化为只校验
-    # 结构与有效期，仅供开发/测试期；生产部署必须配置后启用真实签名校验）
+    # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；缺失时 ws.py 的签名校验
+    # 【fail-closed】直接拒绝连接，绝不退化为只校验结构；生产部署必须配置）
     jwt_secret: SecretStr = SecretStr("")
     # 允许的 JWT 签名算法列表（逗号分隔），需与 Java 侧一致；解析见 jwt_algorithm_list
     jwt_algorithms: str = "HS256"
+
+    # ---------- WebSocket 连接 ticket（V2-A6，additive） ----------
+    # 前端连接 WS 前先调 Java POST /api/v1/ws-ticket 换取短期一次性 ticket；
+    # WS URL 只带 ?ticket=，用户 JWT 不再出现在 URL。
+    # 旧 ?token=JWT 默认拒绝；仅在迁移窗口显式置 true 临时放行（前后端同版本切换）。
+    ws_allow_jwt_query: bool = False
+    # ticket 最长有效期（秒）：硬上限 60，超出按 60 处理（见 routers/ws.py）。
+    ws_ticket_ttl_seconds: int = 60
+    # 一次性消费的 Redis 键前缀（jti 去重；Python 用 SET NX EX 原子消费）。
+    ws_ticket_jti_key_prefix: str = "ws:ticket:jti:"
 
     # ---------- 语音识别 ASR（云端实时流式为主，本地断网兜底） ----------
     asr_provider: Literal["bailian_streaming", "local"] = "bailian_streaming"

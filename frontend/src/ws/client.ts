@@ -18,9 +18,18 @@
  *   - onopen/重连、visibilitychange 可见、手动重试、检测到 gap 时调 main.ts 注入的
  *     权威恢复回调（去抖+单飞）；恢复状态经 wsSyncState 供顶栏状态条展示。
  *   - 不改退避策略/端点/心跳，恢复只读不写（不调 execute/confirm/permission）。
+ *
+ * V2-A6（WS ticket 与传输隐私）：
+ *   - 连接/每次重连前先调 Java POST /api/v1/ws-ticket 取新 ticket，URL 只带
+ *     `?ticket=`，用户 JWT 不再出现在 WS URL；
+ *   - ticket 不写 localStorage/sessionStorage/console，不缓存跨连接复用；
+ *   - 取 ticket 失败进入既有指数退避（不无限快速重试），原因写入 wsSyncState.error；
+ *   - 旧后端 404 明确提示版本不匹配；默认**不**回退 URL JWT，仅构建期
+ *     `VITE_WS_ALLOW_JWT_QUERY=true` 显式开关 + Python 同开关时临时回退。
  */
 import { reactive } from 'vue'
-import { getToken } from '@/api/request'
+import { ApiError, getToken } from '@/api/request'
+import { fetchWsTicket } from '@/api/wsTicket'
 import type { AgentStatus } from '@/api/agent'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
@@ -614,6 +623,37 @@ const MAX_RETRIES = 10
 /** 心跳间隔 30 秒（events.md 第 2 节） */
 const HEARTBEAT_INTERVAL_MS = 30_000
 
+/* -------------------------------------------------------------------------- */
+/* V2-A6：ticket 获取失败分类与迁移开关（默认绝不回退 URL JWT）                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 构建期显式开关：仅当旧后端（无 /ws-ticket）且部署方明确开启时，才允许回退
+ * `?token=`（Python 侧必须同时 `WS_ALLOW_JWT_QUERY=true`）。默认关闭。
+ * 运行时读取 import.meta.env，便于测试用 vi.stubEnv 覆盖。
+ */
+function legacy_query_token_fallback_enabled(): boolean {
+  // env.d.ts 不在 A6 白名单内：用局部类型扩展读取构建期变量，不改全局声明
+  const env = import.meta.env as ImportMetaEnv & { readonly VITE_WS_ALLOW_JWT_QUERY?: string }
+  return env.VITE_WS_ALLOW_JWT_QUERY === 'true'
+}
+
+/** 取 ticket 端点不存在（旧后端 / 旧网关）：HTTP 404 或业务码 40401。 */
+function is_ticket_endpoint_missing(error: unknown): boolean {
+  if (error instanceof ApiError) return error.code === 40401 || error.code === 404
+  const status = (error as { response?: { status?: number } } | null)?.response?.status
+  return status === 404
+}
+
+/** 面向 wsSyncState.error 的可读原因（不含任何 ticket/JWT 明文）。 */
+function describe_ticket_error(error: unknown): string {
+  if (is_ticket_endpoint_missing(error)) {
+    return '后端不支持 WS ticket（版本不匹配）：请将前后端升级到同一版本'
+  }
+  if (error instanceof Error && error.message) return `获取 WS ticket 失败：${error.message}`
+  return '获取 WS ticket 失败'
+}
+
 class WsClient {
   private socket: WebSocket | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
@@ -623,6 +663,8 @@ class WsClient {
   /** 手动关闭标记：为 true 时不再自动重连 */
   private manualClose = false
   private state: WsConnectionState = 'idle'
+  /** V2-A6：取 ticket 请求在途（防止 connect 重入并发申请多张） */
+  private ticketFetching = false
 
   private dataHandlers = new Map<WsEventType, Set<DataHandler<never>>>()
   private stateHandlers = new Set<(state: WsConnectionState) => void>()
@@ -707,7 +749,10 @@ class WsClient {
 
   /**
    * 建立连接（登录成功后调用）。
-   * 若本地无 Token 则直接拒绝——实时链路必须带 JWT（events.md 第 2 节）。
+   * 若本地无 Token 则直接拒绝——取 ticket 的 HTTP 请求仍需用户 JWT（events.md 第 2 节）。
+   *
+   * V2-A6：先向 Java 换取短期一次性 ticket，再用 `?ticket=` 建 WS；
+   * 取 ticket 失败进入既有指数退避；每次重连都会重新取（不复用旧 ticket）。
    */
   connect(): void {
     const token = getToken()
@@ -718,18 +763,57 @@ class WsClient {
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
       return
     }
+    if (this.ticketFetching) {
+      // 已有取 ticket 请求在途：不并发重复申请
+      return
+    }
 
     this.manualClose = false
     this.setState(this.retries > 0 ? 'reconnecting' : 'connecting')
+    void this.openWithTicket(token)
+  }
 
-    // 开发期经 Vite 的 /ws 代理（同源 5175）；生产仍用 VITE_WS_URL 或旧默认。
+  /** 取 ticket → 建 WS；失败按退避重试，不静默吞错。 */
+  private async openWithTicket(token: string): Promise<void> {
+    this.ticketFetching = true
+    try {
+      let ticket: string
+      try {
+        ticket = (await fetchWsTicket()).ticket
+      } catch (error) {
+        if (this.manualClose) return
+        this.markTicketError(describe_ticket_error(error))
+
+        if (legacy_query_token_fallback_enabled() && is_ticket_endpoint_missing(error)) {
+          // 构建期显式迁移开关：仅旧后端 + 显式开启时回退；默认绝不把 JWT 放回 URL
+          wsSyncState.reason = 'ticket-legacy'
+          this.openSocket(this.buildSocketUrl(`token=${encodeURIComponent(token)}`))
+          return
+        }
+
+        this.scheduleReconnect()
+        return
+      }
+
+      if (this.manualClose) return
+      this.openSocket(this.buildSocketUrl(`ticket=${encodeURIComponent(ticket)}`))
+    } finally {
+      this.ticketFetching = false
+    }
+  }
+
+  /** 拼 WS URL（开发期经 Vite /ws 代理；生产仍用 VITE_WS_URL 或旧默认）。 */
+  private buildSocketUrl(query: string): string {
     const baseUrl =
       import.meta.env.VITE_WS_URL ||
       (import.meta.env.DEV
         ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/agent_status`
         : 'ws://localhost:8000/ws/agent_status')
-    const url = `${baseUrl}?token=${encodeURIComponent(token)}`
+    return `${baseUrl}?${query}`
+  }
 
+  /** 建 WebSocket 并挂事件；构造失败按退避重试。 */
+  private openSocket(url: string): void {
     try {
       this.socket = new WebSocket(url)
     } catch {
@@ -743,6 +827,13 @@ class WsClient {
       // 错误细节交由 onclose 统一处理，避免重复弹窗
     }
     this.socket.onclose = () => this.handleClose()
+  }
+
+  /** 记录取 ticket 失败（可见状态；不含 ticket/JWT 明文）。 */
+  private markTicketError(message: string): void {
+    wsSyncState.phase = 'failed'
+    wsSyncState.reason = 'ticket'
+    wsSyncState.error = message
   }
 
   /** 主动关闭（登出或组件卸载），不触发自动重连 */
@@ -773,6 +864,11 @@ class WsClient {
     const wasReconnect = this.retries > 0
     this.retries = 0
     this.setState('open')
+    // V2-A6：ticket 获取失败是连接前错误；连接已建立后清掉该状态，避免状态条误显示
+    if (wsSyncState.reason === 'ticket') {
+      wsSyncState.phase = 'idle'
+      wsSyncState.error = ''
+    }
     this.markRealtimeConnected(true)
     this.startHeartbeat()
     // V2-A3：新连接从零建立 seq 基线（服务端进程重启后 seq 会重置，不能沿用旧基线）

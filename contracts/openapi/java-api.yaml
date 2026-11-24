@@ -408,6 +408,46 @@ paths:
                 $ref: '#/components/schemas/DeviceTokenResponse'
 
   # ===========================================================================
+  # 二·补、WebSocket 短期 ticket（V2-A6，additive；tag: auth）
+  # ===========================================================================
+  /api/v1/ws-ticket:
+    post:
+      operationId: authIssueWsTicket
+      tags:
+        - auth
+      summary: 签发 WebSocket 短期一次性 ticket
+      description: |
+        前端连接/重连 WS 前调用；owner-only（需用户 JWT，未登录返回 40101）。
+        ticket 绑定当前 user_id、jti、scope=ws、exp（≤60 秒）与可选 Origin，
+        由 Python WS 端验签并用 Redis 原子消费 jti，保证一次性。
+
+        安全约定：ticket 不得写入应用日志；前端不得写 localStorage/sessionStorage/console。
+        旧 `ws/agent_status?token={JWT}` 默认拒绝，仅迁移开关临时放行（见 contracts/ws/events.md §2）。
+        同一用户短时间大量申请会被轻量限流（42901；进程内，多实例不共享）。
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: header
+          name: Origin
+          required: false
+          schema:
+            type: string
+          description: 浏览器自动携带；提供时写入 ticket，Python 握手时要求 Origin 一致
+      responses:
+        '200':
+          description: 签发成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WsTicketResponse'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '403':
+          description: 账号已被禁用（业务码 40301）
+        '429':
+          description: 申请过于频繁（业务码 42901）
+
+  # ===========================================================================
   # 三、用户设置接口（tag: user）
   # ===========================================================================
   /api/v1/users/settings:
@@ -6208,6 +6248,31 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/TokenData'
+
+    WsTicketData:
+      type: object
+      description: |
+        WebSocket 短期一次性 ticket 响应 data（V2-A6）。
+        ticket 为 HS256 JWT（scope=ws，绑定 user_id/jti/iat/exp/可选 origin），
+        有效期硬上限 60 秒，一次性消费；不得写日志或浏览器持久存储。
+      required:
+        - ticket
+        - expires_in
+      properties:
+        ticket:
+          type: string
+          description: 放入 WS URL `?ticket=` 的短期一次性凭证
+        expires_in:
+          type: integer
+          description: 有效期（秒），≤60
+
+    WsTicketResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/WsTicketData'
 
     ChangePasswordRequest:
       type: object
