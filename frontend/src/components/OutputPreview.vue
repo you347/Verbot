@@ -2,12 +2,14 @@
 /**
  * 产出预览弹窗：根据文件类型决定展示方式。
  *   - 文本类（txt/md/json）走 GET /outputs/{id}/content
- *   - 图片类用 img 标签；PDF 用 <iframe>
+ *   - 图片/PDF（V2-B3）走 GET /outputs/{id}/download 取 blob → object URL，不消费 file_path
  *   - Word/Excel（D1-3）走 GET /outputs/{id}/preview（结构化 docx/xlsx，快照优先）
  *   - 其他提示下载
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import {
+  download_blob,
+  download_error_message,
   getOutputContent,
   getOutputPreview,
   output_preview_kind,
@@ -36,6 +38,16 @@ const office_data = ref<OutputPreviewData | null>(null)
 const office_loading = ref(false)
 const office_error = ref('')
 const active_sheet = ref(0)
+
+/**
+ * 图片/PDF 二进制预览状态（V2-B3）：
+ * blob 通过既有 downloadOutput 取得，`binary_url` 是受控 object URL（仅模板使用，不来自 file_path）。
+ */
+const binary_url = ref('')
+const binary_loading = ref(false)
+const binary_error = ref('')
+/** 加载序号：关闭/切换/卸载后迟到的响应直接丢弃，避免给已关闭的弹窗创建 URL */
+let binary_seq = 0
 
 const office_kind = computed(() => output_preview_kind(props.output?.file_type))
 
@@ -120,6 +132,68 @@ async function load_office(output_id: number): Promise<void> {
   }
 }
 
+/** 释放当前 object URL 并置空（revoke 后必须清空，避免重复 revoke / 泄漏） */
+function release_binary(): void {
+  if (binary_url.value) {
+    URL.revokeObjectURL(binary_url.value)
+  }
+  binary_url.value = ''
+}
+
+/** 作废在途加载并释放旧 URL（打开/切换/关闭/卸载共用） */
+function invalidate_binary(): void {
+  binary_seq += 1
+  release_binary()
+}
+
+/**
+ * 图片/PDF：通过既有下载接口取 blob → object URL。
+ * 失败保留可读原因（不回显绝对路径），由模板给出下载回退。
+ */
+async function load_binary(output: OutputItem, seq: number): Promise<void> {
+  binary_loading.value = true
+  binary_error.value = ''
+  try {
+    const blob = await download_blob(output)
+    if (seq !== binary_seq) return
+    binary_url.value = URL.createObjectURL(blob)
+  } catch (error) {
+    if (seq !== binary_seq) return
+    binary_error.value = download_error_message(error)
+  } finally {
+    if (seq === binary_seq) binary_loading.value = false
+  }
+}
+
+/** 图片解码失败：释放坏 URL，保留可回退提示（下载按钮在 footer / 空态操作） */
+function on_binary_render_error(): void {
+  release_binary()
+  binary_error.value = '图片无法预览（文件可能损坏），请下载后查看'
+}
+
+/** 预览失败时的回退下载（与 footer 下载按钮同一 emit） */
+function on_download(): void {
+  if (props.output) emit('download', props.output)
+}
+
+/*
+ * 图片/PDF 的 blob 生命周期（V2-B3）：visible / output.id 变化时先作废旧加载并 revoke，
+ * 再按当前类型加载；关闭与卸载路径同样 revoke 并置空。文本/Office 仍走下方原有 visible watch。
+ */
+watch(
+  () => [props.visible, props.output?.id] as const,
+  () => {
+    invalidate_binary()
+    binary_loading.value = false
+    binary_error.value = ''
+    const output = props.output
+    if (!props.visible || !output) return
+    if (is_image(output.file_type) || is_pdf(output.file_type)) {
+      void load_binary(output, binary_seq)
+    }
+  }
+)
+
 watch(
   () => props.visible,
   (v) => {
@@ -131,6 +205,11 @@ watch(
     }
   }
 )
+
+/** 组件卸载：作废在途加载并 revoke 当前 object URL（不能只 revoke 不置空） */
+onUnmounted(() => {
+  invalidate_binary()
+})
 
 function on_close(): void {
   emit('close')
@@ -252,24 +331,39 @@ function on_close(): void {
         </template>
       </div>
 
-      <!-- 图片预览 -->
+      <!-- 图片预览（V2-B3：blob object URL，不消费 file_path） -->
       <div v-else-if="output && is_image(output.file_type)" class="preview__img">
-        <img
-          :src="output.file_path"
-          :alt="output.file_name"
-          @error="content_error = '图片无法通过本地路径加载（浏览器安全限制），请使用下载'"
-        />
+        <Skeleton v-if="binary_loading" type="table" :rows="4" />
         <EmptyState
-          v-if="content_error"
+          v-else-if="binary_error"
           mark="▤"
-          :title="content_error"
+          :title="binary_error"
+          :desc="'可下载后查看原文件'"
+          action-label="下载原文件"
+          :on-action="on_download"
           :size="'sm'"
+        />
+        <img
+          v-else-if="binary_url"
+          :src="binary_url"
+          :alt="output.file_name"
+          @error="on_binary_render_error"
         />
       </div>
 
-      <!-- PDF 预览 -->
+      <!-- PDF 预览（V2-B3：blob object URL，不消费 file_path） -->
       <div v-else-if="output && is_pdf(output.file_type)" class="preview__pdf">
-        <iframe :src="output.file_path" width="100%" height="420" />
+        <Skeleton v-if="binary_loading" type="table" :rows="6" />
+        <EmptyState
+          v-else-if="binary_error"
+          mark="▤"
+          :title="binary_error"
+          :desc="'可下载后查看原文件'"
+          action-label="下载原文件"
+          :on-action="on_download"
+          :size="'sm'"
+        />
+        <iframe v-else-if="binary_url" :src="binary_url" width="100%" height="420" />
       </div>
 
       <!-- 其他类型 -->
