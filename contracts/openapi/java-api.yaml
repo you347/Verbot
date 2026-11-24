@@ -3155,6 +3155,197 @@ paths:
         '404':
           description: 产出不存在、越权，或磁盘文件已丢失（40401）
 
+  /api/v1/outputs/{output_id}/preview:
+    get:
+      operationId: outputPreview
+      tags:
+        - output
+      summary: 读取 Office 产出的结构化预览（D1-3 additive）
+      description: |
+        只读预览 docx/xlsx：JDK 标准 zip + XML 解析，不引 POI/Tika，不解压落盘。
+
+        - 文件解析与 content/download 一致：**快照优先**（登记产出时留存的版本），
+          无快照时读登记时的绝对路径；`source` / `from_snapshot` 标识来源；
+        - docx：按正文顺序返回段落/标题（含样式名）与表格（行列、单元格字符受限）；
+        - xlsx：返回 sheet 名与单元格矩阵；公式以 `=公式原文` 呈现，**不求值**；
+        - 超过上限置 `truncated=true` 并返回 `limits`，不伪造完整内容；
+        - 非 word/excel 类型（文本/图片/PDF 仍走既有路径）、旧版 doc/xls、损坏/加密、
+          超大文件、含 DTD/外部实体 → 40001；越权/不存在/已软删/文件丢失 → 40401。
+      parameters:
+        - name: output_id
+          in: path
+          required: true
+          description: 产出文件 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 预览成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: Office 结构化预览
+                        required:
+                          - id
+                          - file_name
+                          - file_type
+                          - kind
+                          - source
+                          - from_snapshot
+                          - size_bytes
+                          - truncated
+                          - limits
+                        properties:
+                          id:
+                            type: integer
+                            format: int64
+                            description: 产出 ID
+                          file_name:
+                            type: string
+                            description: 文件名
+                          file_type:
+                            type: string
+                            description: 归一化文件类型（word/docx/excel/xlsx 等小写扩展名枚举）
+                          kind:
+                            type: string
+                            enum:
+                              - docx
+                              - xlsx
+                            description: 预览种类
+                          source:
+                            type: string
+                            enum:
+                              - snapshot
+                              - live
+                            description: 内容来源（snapshot=登记时快照；live=磁盘当前文件）
+                          from_snapshot:
+                            type: boolean
+                            description: 是否来自快照（与 source 同义）
+                          size_bytes:
+                            type: integer
+                            format: int64
+                            description: 文件实际字节数
+                          truncated:
+                            type: boolean
+                            description: 是否因预览上限被截断（任一部分超限即为 true）
+                          limits:
+                            type: object
+                            description: 本次预览生效的上限
+                            required:
+                              - max_blocks
+                              - max_table_rows
+                              - max_table_cols
+                              - max_sheets
+                              - max_sheet_rows
+                              - max_sheet_cols
+                              - max_cell_chars
+                            properties:
+                              max_blocks:
+                                type: integer
+                                description: docx 正文块（段落+表格）上限
+                              max_table_rows:
+                                type: integer
+                                description: docx 表格行上限
+                              max_table_cols:
+                                type: integer
+                                description: docx 表格列上限
+                              max_sheets:
+                                type: integer
+                                description: xlsx sheet 数上限
+                              max_sheet_rows:
+                                type: integer
+                                description: xlsx 单 sheet 行上限
+                              max_sheet_cols:
+                                type: integer
+                                description: xlsx 单 sheet 列上限
+                              max_cell_chars:
+                                type: integer
+                                description: 单个单元格字符上限
+                          docx:
+                            type: object
+                            nullable: true
+                            description: docx 解析结果（仅 kind=docx 时存在）
+                            properties:
+                              blocks:
+                                type: array
+                                description: 按正文顺序的块
+                                items:
+                                  type: object
+                                  required:
+                                    - type
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - paragraph
+                                        - table
+                                      description: 块类型
+                                    text:
+                                      type: string
+                                      nullable: true
+                                      description: 段落文本（type=paragraph）
+                                    style:
+                                      type: string
+                                      nullable: true
+                                      description: 段落样式名（如 Heading1；无样式为 null）
+                                    rows:
+                                      type: array
+                                      nullable: true
+                                      description: 表格单元格矩阵（type=table）
+                                      items:
+                                        type: array
+                                        items:
+                                          type: string
+                              truncated:
+                                type: boolean
+                                description: docx 是否因块/表格行列/字符上限被截断
+                          xlsx:
+                            type: object
+                            nullable: true
+                            description: xlsx 解析结果（仅 kind=xlsx 时存在）
+                            properties:
+                              sheets:
+                                type: array
+                                description: sheet 列表（最多 max_sheets 个）
+                                items:
+                                  type: object
+                                  required:
+                                    - name
+                                    - rows
+                                    - truncated
+                                  properties:
+                                    name:
+                                      type: string
+                                      description: sheet 名
+                                    rows:
+                                      type: array
+                                      description: 单元格矩阵（字符串；公式为 `=公式原文`）
+                                      items:
+                                        type: array
+                                        items:
+                                          type: string
+                                    truncated:
+                                      type: boolean
+                                      description: 该 sheet 是否因行/列/字符上限被截断
+                              truncated:
+                                type: boolean
+                                description: sheet 数是否超限（仅返回前 max_sheets 个）
+        '400':
+          description: 非 word/excel 类型、旧版 doc/xls、损坏/加密/超大文件或含 DTD/外部实体（40001）
+        '401':
+          description: 未登录或 Token 失效（40101）
+        '404':
+          description: 产出不存在、越权、已软删或磁盘文件丢失（40401）
+        '500':
+          description: 读取产出文件失败（50001）
+
   /api/v1/outputs/{output_id}/download:
     get:
       operationId: outputDownload
