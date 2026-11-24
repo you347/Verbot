@@ -410,6 +410,41 @@ export function submitToolPermission(
   })
 }
 
+/**
+ * V2-A1：owner-only 补拉仍 pending 的审批请求（任务加载/WS 重连后调用）。
+ *
+ * 服务端只返回该用户该任务未过期的 requested/submitting/failed；
+ * 过期项由服务端标记 expired 或不返回，前端据此清理本地队列。
+ */
+export interface PendingToolPermission {
+  request_id: string
+  task_id: number
+  approval_task_id: number
+  run_id?: string | null
+  tool: string
+  risk: string
+  args: Record<string, unknown>
+  args_hash: string
+  policy_version: string
+  status: string
+  decision?: string | null
+  reason?: string | null
+  last_error?: string | null
+  workspace_path?: string | null
+  step_order?: number | null
+  tool_call_id?: string | null
+  /** ISO 8601（含服务端时区偏移），前端据此计算各自倒计时 */
+  expires_at: string
+  decided_at?: string | null
+}
+
+export function getPendingToolPermissions(
+  task_id: number,
+  status: 'pending' = 'pending'
+): Promise<PendingToolPermission[]> {
+  return http.get<PendingToolPermission[]>(`/api/v1/tasks/${task_id}/permissions`, { status })
+}
+
 export function executeTask(task_id: number): Promise<TaskActionData> {
   return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/execute`)
 }

@@ -207,12 +207,26 @@ class TaskExecuteRequest(BaseModel):
 
 
 class TaskPermissionRequest(BaseModel):
-    """操作许可决定 —— 用户对高风险工具的执行许可回执。"""
+    """操作许可决定 —— 用户对高风险工具的执行许可回执。
+
+    V2-A1（additive）：Java 在回执时必须带上 ``tool/args_hash/policy_version``
+    （以及可选的 ``run_id``），Python 用它们与挂起记录复核。字段保持可选是为了
+    兼容旧调用方，但**缺失会在 resolve 时按 conflict 拒绝**（fail-closed），
+    不得在缺少绑定信息时放行。
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     request_id: str = Field(description="许可请求 ID（WS 事件里带回的那个）")
     decision: str = Field(description="allow_once / allow_task / deny")
+    tool: Optional[str] = Field(default=None, description="工具编码（V2-A1 回执绑定）")
+    args_hash: Optional[str] = Field(
+        default=None, description="规范化参数 SHA-256（V2-A1 回执绑定）"
+    )
+    policy_version: Optional[str] = Field(
+        default=None, description="Mandate 策略版本（V2-A1 回执绑定）"
+    )
+    run_id: Optional[str] = Field(default=None, description="运行 ID（V2-A1 可选绑定）")
 
 
 class DeadReplayRequest(BaseModel):

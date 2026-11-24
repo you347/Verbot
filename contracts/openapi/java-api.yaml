@@ -5072,12 +5072,60 @@ paths:
                                   type: integer
                                   format: int64
 
+  # ---------------------------------------------------------------------------
+  # V2-A1（additive）：审批请求补拉（owner-only）
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/permissions:
+    get:
+      operationId: taskListPendingPermissions
+      tags:
+        - task
+      summary: 补拉仍 pending 的审批请求（owner-only，V2-A1）
+      description: |
+        浏览器刷新 / WS 重连后，前端按任务补拉仍可回执的审批请求，与本地队列按
+        `(task_id, request_id)` 合并。
+
+        - 只返回当前登录用户拥有、且 `expires_at > NOW()` 的 requested/submitting/failed；
+        - 到期项先 best-effort 标 `expired`，**不返回**（前端据此清理本地队列，不复活）；
+        - `status` 目前仅支持 `pending`（缺省值），其它值返回 40001。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pending
+            default: pending
+      responses:
+        '200':
+          description: 查询成功（data 为 pending 审批数组）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ToolPermissionPendingData'
+        '404':
+          description: 任务不存在或不属于当前用户（40401，不枚举他人任务）
+
   /api/v1/tasks/{task_id}/permission:
     post:
       operationId: taskSubmitPermission
       tags:
         - task
-      summary: 回执高风险工具的操作许可
+      summary: 回执高风险工具的操作许可（幂等，V2-A1）
       description: |
         `shell_exec` / `code_exec` 执行前 Python 会挂起并推 `tool_permission_request`，
         用户在前端看到命令原文后回执决定。
@@ -5086,7 +5134,18 @@ paths:
         - `allow_task`：本任务内同类工具不再询问（不跨任务继承）；
         - `deny`：不执行，模型收到"已拒绝"并继续循环。
 
-        找不到等待中的请求（已超时/任务已结束）时 Python 返回 404，Java 透传为 40401。
+        V2-A1 幂等与过期口径（与 `tool_permission_requests` 表一致）：
+        - 按 `(approval_task_id, request_id)` 定位；记录不存在 → 404（40401）；
+        - 已过期/已结束 → 410（body code 40401，前端标 expired 且不再重试）；
+        - 已 approved/denied：同一 decision → 200 幂等（不二次转发）；不同 decision → 409；
+        - submitting：同一 decision → 200 幂等（不二次转发）；不同 decision → 409；
+        - requested/failed：条件认领后转发 Python（携带 `request_id + tool + args_hash +
+          policy_version + run_id`，Java 从注册记录回填，不信任前端传入）；
+        - 转发失败 → 500（业务码 50001）且记录置 failed，原请求与决定保留，可用同决定重试；
+        - Python 回执复核 `tool/args_hash/policy_version/run_id` 不符 → 拒绝执行，
+          Java 返回 409（业务码 40001）并把记录置 failed。
+
+        冲突/过期使用冻结码表：409 → body 40001；410 → body 40401（HTTP 状态固定）。
       parameters:
         - name: task_id
           in: path
@@ -5114,9 +5173,15 @@ paths:
                     - deny
       responses:
         '200':
-          description: 已转发
+          description: 已转发（或同决定重复回执的幂等返回）
         '404':
-          description: 没有等待中的许可请求（40401）
+          description: 没有等待中的许可请求 / 记录不存在（40401）
+        '409':
+          description: 已用不同决定处理，或转发时绑定字段不一致（body 40001）
+        '410':
+          description: 审批已过期或已结束，不再接受回执（body 40401）
+        '500':
+          description: 转发 Python 失败（业务码 50001；记录置 failed，可用同决定重试）
 
   /api/v1/schedules:
     get:
@@ -5470,6 +5535,51 @@ paths:
   # 十六、Python -> Java 内部命令通道（唤醒回落）
   # 挂载于 /api/v1/internal/**，由 X-Internal-Key 拦截器鉴权，与用户侧 JWT 通道分离。
   # ===========================================================================
+  # ---------------------------------------------------------------------------
+  # V2-A1（additive）：审批请求注册（Python -> Java，X-Internal-Key，幂等）
+  # ---------------------------------------------------------------------------
+  /api/v1/internal/tool-permissions:
+    post:
+      operationId: internalToolPermissionRegister
+      tags:
+        - internal
+      summary: 注册高风险工具审批请求（V2-A1，Python 发 WS 前调用，幂等）
+      description: |
+        Python 在发出 WS `tool_permission_request` **之前**调用；Java 校验归属后按
+        `(approval_task_id, request_id)` 幂等写入 `requested`。
+
+        - 校验：`tasks.user_id` 归属、`agent_id` 属于该任务、`run_id` 属于 `task_id`；
+          `approval_task_id` 只允许本任务或直接父任务（防同用户跨任务串批），不满足一律 404；
+        - 绑定字段：`args_hash`（64 位小写 SHA-256）与 `policy_version` 必填，缺失/非法 40001；
+        - 幂等：重复注册返回**首次**结果，不覆盖 `args_hash/policy_version/args`（首写即真）；
+        - 本端点只持久化，不执行工具、不改任务状态。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalToolPermissionRegisterRequest'
+      responses:
+        '200':
+          description: 注册成功（重复注册返回首次结果）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ToolPermissionPendingData'
+        '400':
+          description: 参数/绑定字段非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 任务/Agent/run 归属不一致（40401，不枚举）
+
   /api/v1/internal/wake/execute:
     post:
       operationId: internalWakeExecute
@@ -5704,6 +5814,157 @@ components:
         （文档第十五节；ADR R1）。
 
   schemas:
+    # ---------------------------------------------------------------------
+    # V2-A1 审批请求（additive；表 tool_permission_requests）
+    # ---------------------------------------------------------------------
+    ToolPermissionPendingData:
+      type: object
+      description: |
+        审批请求 data（owner-only pending 查询 / internal 注册响应共用）。
+        `expires_at` 为 ISO 8601（含服务端时区偏移），前端据此按请求各自倒计时。
+      properties:
+        request_id:
+          type: string
+          description: 审批请求 ID（Python 生成，WS tool_permission_request 同源）
+        task_id:
+          type: integer
+          format: int64
+          description: 实际执行任务 ID（团队/委派时为子任务）
+        approval_task_id:
+          type: integer
+          format: int64
+          description: 审批面板/回执归属任务 ID（通常为本任务或直接父任务）
+        run_id:
+          type: string
+          nullable: true
+          description: 运行实例 ID（task_runs.run_id）
+        tool:
+          type: string
+          description: 工具编码（shell_exec / code_exec / mcp__* / kwey_write 等）
+        risk:
+          type: string
+          description: 风险级别（exec / write / external）
+        args:
+          type: object
+          additionalProperties: true
+          description: 工具入参快照（断线补拉时展示命令原文）
+        args_hash:
+          type: string
+          description: 规范化参数 SHA-256（64 位小写十六进制）
+        policy_version:
+          type: string
+          description: 发起审批时的 Mandate 策略版本
+        status:
+          type: string
+          enum:
+            - requested
+            - submitting
+            - approved
+            - denied
+            - failed
+            - expired
+        decision:
+          type: string
+          nullable: true
+          enum:
+            - allow_once
+            - allow_task
+            - deny
+        reason:
+          type: string
+          nullable: true
+        last_error:
+          type: string
+          nullable: true
+          description: 最近一次转发失败原因（failed 时可重试）
+        workspace_path:
+          type: string
+          nullable: true
+        step_order:
+          type: integer
+          nullable: true
+          description: 对应任务步骤序号（前端工具卡审批徽标映射）
+        tool_call_id:
+          type: string
+          nullable: true
+          description: LLM tool_call_id（前端工具卡审批徽标映射）
+        expires_at:
+          type: string
+          description: 过期时间（ISO 8601；到期按 expired 处理，不再接受回执）
+        decided_at:
+          type: string
+          nullable: true
+
+    InternalToolPermissionRegisterRequest:
+      type: object
+      description: Python -> Java 审批注册请求体（X-Internal-Key）。
+      required:
+        - request_id
+        - task_id
+        - approval_task_id
+        - user_id
+        - agent_id
+        - run_id
+        - tool
+        - args
+        - args_hash
+        - policy_version
+        - expires_in
+      properties:
+        request_id:
+          type: string
+          maxLength: 64
+        task_id:
+          type: integer
+          format: int64
+        approval_task_id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        agent_id:
+          type: integer
+          format: int64
+        run_id:
+          type: string
+          description: 必须属于 task_id（task_runs 校验）
+        tool:
+          type: string
+          maxLength: 64
+        risk:
+          type: string
+          description: 缺省 exec
+        args:
+          type: object
+          additionalProperties: true
+        args_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        policy_version:
+          type: string
+          maxLength: 64
+        workspace_path:
+          type: string
+          nullable: true
+          maxLength: 1024
+        reason:
+          type: string
+          nullable: true
+          maxLength: 512
+        expires_in:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: 等待秒数；Java 据此生成 expires_at
+        step_order:
+          type: integer
+          nullable: true
+        tool_call_id:
+          type: string
+          nullable: true
+          maxLength: 64
+
     # ---------------------------------------------------------------------
     # 通用结构（文档 1.3 / 1.4）
     # ---------------------------------------------------------------------

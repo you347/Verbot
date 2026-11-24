@@ -60,6 +60,63 @@ tags:
 security:
   - internalKey: []
 
+# -----------------------------------------------------------------------------
+# V2-A1 扩展（additive，非本文端点）：Python -> Java 审批注册（出站，方向与本文相反）
+#   Python 在发 WS `tool_permission_request` **之前**调用 Java：
+#     POST /api/v1/internal/tool-permissions（X-Internal-Key，见 java-api.yaml）
+#   请求字段：request_id / task_id / approval_task_id / user_id / agent_id / run_id /
+#             tool / risk? / args / args_hash / policy_version / workspace_path? /
+#             reason? / expires_in / step_order? / tool_call_id?
+#   回执字段（Java 响应 data，与 pending 查询同形）：request_id / task_id /
+#             approval_task_id / run_id / tool / risk / args / args_hash /
+#             policy_version / status / decision? / reason? / last_error? /
+#             workspace_path? / step_order? / tool_call_id? / expires_at / decided_at?
+#   幂等：Java 按 (approval_task_id, request_id) 首写即真；重复注册返回首次结果。
+# -----------------------------------------------------------------------------
+x-v2a1-python-to-java-approval-registration:
+  endpoint: /api/v1/internal/tool-permissions
+  method: POST
+  auth: X-Internal-Key
+  description: |
+    Python 必须先注册成功再推 WS 审批事件；注册失败按 deny（approval_unavailable）
+    收口，不向用户暴露未经持久化的「可批准」面板。
+  request_fields:
+    - request_id
+    - task_id
+    - approval_task_id
+    - user_id
+    - agent_id
+    - run_id
+    - tool
+    - risk
+    - args
+    - args_hash
+    - policy_version
+    - workspace_path
+    - reason
+    - expires_in
+    - step_order
+    - tool_call_id
+  response_fields:
+    - request_id
+    - task_id
+    - approval_task_id
+    - run_id
+    - tool
+    - risk
+    - args
+    - args_hash
+    - policy_version
+    - status
+    - decision
+    - reason
+    - last_error
+    - workspace_path
+    - step_order
+    - tool_call_id
+    - expires_at
+    - decided_at
+
 paths:
   /api/v1/tasks/execute:
     post:
@@ -429,10 +486,17 @@ paths:
   /api/v1/tasks/{task_id}/permission:
     post:
       operationId: submitTaskPermission
-      summary: 转发用户对高风险工具的执行许可
+      summary: 转发用户对高风险工具的执行许可（V2-A1：绑定复核 + 幂等）
       description: |
         Java 收到前端回执后转发给 Python。Python 侧把决定交给挂起中的工具循环：
-        `allow_once` / `allow_task` / `deny`。没有等待中的请求时返回 40401（多半已超时）。
+        `allow_once` / `allow_task` / `deny`。
+
+        V2-A1 回执口径（Java 必须携带 `tool/args_hash/policy_version`，建议带 `run_id`，
+        这些字段由 Java 从注册记录回填，不信任前端）：
+        - 与挂起记录不一致（工具/参数 hash/策略版本/run_id 任一不符）→ 409，**不执行**；
+        - 已解决且 decision 相同 → 200 幂等（不重复执行）；不同 decision → 409；
+        - 找不到等待中的请求 / 已超时 → 404（40401）；
+        - 字段缺失按 conflict 处理（fail-closed），不得静默放行。
       parameters:
         - name: task_id
           in: path
@@ -448,9 +512,11 @@ paths:
               $ref: '#/components/schemas/TaskPermissionRequest'
       responses:
         '200':
-          description: 已交给等待中的工具调用
+          description: 已交给等待中的工具调用（同决定重复回执为幂等）
         '404':
-          description: 没有等待中的许可请求（40401）
+          description: 没有等待中的许可请求（40401，多半已超时）
+        '409':
+          description: 回执与挂起记录不匹配或决定冲突（冻结码 40901，不执行）
 
   /api/v1/tasks/supervisor:
     post:
@@ -1068,6 +1134,10 @@ components:
     # ---------------------------------------------------------------------
     TaskPermissionRequest:
       type: object
+      description: |
+        许可回执请求体（Java -> Python）。V2-A1 additive 字段保持可选以兼容旧调用方，
+        但 Python 在复核时按 fail-closed 处理：缺失 `tool/args_hash/policy_version`
+        视为不匹配并返回 409（不执行）。
       required:
         - request_id
         - decision
@@ -1081,6 +1151,22 @@ components:
             - allow_once
             - allow_task
             - deny
+        tool:
+          type: string
+          nullable: true
+          description: 工具编码（V2-A1；Java 从注册记录回填，用于绑定复核）
+        args_hash:
+          type: string
+          nullable: true
+          description: 规范化参数 SHA-256（V2-A1；64 位小写十六进制）
+        policy_version:
+          type: string
+          nullable: true
+          description: Mandate 策略版本（V2-A1；发起审批时的版本）
+        run_id:
+          type: string
+          nullable: true
+          description: 运行实例 ID（V2-A1；可选绑定）
 
     TaskInputRequest:
       type: object
