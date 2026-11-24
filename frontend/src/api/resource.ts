@@ -161,6 +161,53 @@ export function downloadOutput(output_id: number): Promise<Blob> {
   })
 }
 
+/**
+ * 下载产出的原始二进制并做空内容校验（V2-B3：Dashboard / Outputs / 预览共用）。
+ *
+ * <p>复用既有 owner-only `GET /outputs/{id}/download`；空文件抛可读错误，绝不生成 0 字节假文件。</p>
+ */
+export async function download_blob(output: OutputItem): Promise<Blob> {
+  const blob = await downloadOutput(output.id)
+  if (!blob || !blob.size) {
+    throw new Error('文件内容为空，已取消下载')
+  }
+  return blob
+}
+
+/**
+ * 把 Blob 按给定文件名落盘（V2-B3 共用 helper）。
+ *
+ * <p>临时创建 `<a download>` → click → 移除 → revoke object URL；
+ * 空 Blob 直接抛可读错误（与 `download_blob` 同口径，防止调用方绕过校验）。</p>
+ */
+export function save_blob(blob: Blob, file_name: string): void {
+  if (!blob || !blob.size) {
+    throw new Error('文件内容为空，已取消下载')
+  }
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = (file_name || '').trim() || 'output'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+/**
+ * 下载失败的用户可读消息（V2-B3）。
+ *
+ * <p>优先透出后端/网络错误的可读 message；一旦 message 携带服务器绝对路径
+ * （Windows 盘符 / file:// / 多段 POSIX 路径），降级为通用提示，避免向前端暴露路径。</p>
+ */
+export function download_error_message(error: unknown): string {
+  const fallback = '下载失败，请稍后重试'
+  const message = error instanceof Error ? (error.message || '').trim() : ''
+  if (!message) return fallback
+  const has_absolute_path = /(?:[A-Za-z]:[\\/]|file:\/\/|\/(?:[^\s/]+\/)+[^\s/]+)/.test(message)
+  return has_absolute_path ? fallback : message
+}
+
 /* -------------------------------------------------------------------------- */
 /* Office 预览（D1-3 additive）                                                */
 /* -------------------------------------------------------------------------- */
