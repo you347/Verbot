@@ -41,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.Mock;
@@ -49,6 +50,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -132,6 +136,10 @@ class CallbackServiceImplTest {
 
     private CallbackServiceImpl service;
 
+    /** V2-A2：产出登记要求真实 workspace 与真实文件。 */
+    @TempDir
+    Path tempWorkspace;
+
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
     @BeforeAll
     static void initTableInfo() {
@@ -170,7 +178,12 @@ class CallbackServiceImplTest {
         task.setAgentId(5L);
         task.setStatus("executing");
         task.setIsDeleted(0);
+        task.setWorkspacePath(tempWorkspace.toString());
         return task;
+    }
+
+    private Path outputFile(String name) throws IOException {
+        return Files.writeString(tempWorkspace.resolve(name), "demo");
     }
 
     private Task taskWithStatus(String status) {
@@ -346,14 +359,17 @@ class CallbackServiceImplTest {
 
     @Test
     @DisplayName("产出文件：插入 outputs，is_deleted=false（旧 writer 不传 lineage → 三列 NULL）")
-    void output_inserts() {
+    void output_inserts() throws IOException {
+        Path file = outputFile("report.md");
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
+
         CallbackOutputRequest request = new CallbackOutputRequest();
         request.setUserId(1L);
         request.setAgentId(5L);
         request.setTaskId(50L);
         request.setFileName("report.md");
         request.setFileType("md");
-        request.setFilePath("/data/report.md");
+        request.setFilePath(file.toString());
         request.setFileSize(2048L);
 
         service.callbackOutput(request);
@@ -371,8 +387,9 @@ class CallbackServiceImplTest {
 
     @Test
     @DisplayName("产出文件（D1-2）：run_id 属于该 task → 三字段落库，事件 payload additive 引用")
-    void output_lineage_persistedAndReferenced() {
+    void output_lineage_persistedAndReferenced() throws IOException {
         String runId = "11111111-2222-3333-4444-555555555555";
+        Path file = outputFile("report.docx");
         when(taskMapper.selectById(50L)).thenReturn(existingTask());
         when(taskRunService.findByRunIdAndTaskId(runId, 50L)).thenReturn(runWithState(runId, "running"));
         when(outputMapper.insert(any(Output.class))).thenAnswer(invocation -> {
@@ -388,7 +405,7 @@ class CallbackServiceImplTest {
         request.setTaskId(50L);
         request.setFileName("report.docx");
         request.setFileType("word");
-        request.setFilePath("/data/report.docx");
+        request.setFilePath(file.toString());
         request.setFileSize(4096L);
         request.setRunId(" " + runId + " ");
         request.setStepOrder(3);
@@ -402,7 +419,7 @@ class CallbackServiceImplTest {
         assertEquals(runId, saved.getRunId());
         assertEquals(3, saved.getStepOrder());
         assertEquals("office_docx_write", saved.getSourceTool());
-        verify(outputSnapshotStore).save(77L, "/data/report.docx");
+        verify(outputSnapshotStore).save(eq(77L), eq(file.toRealPath().toString()));
 
         // artifact_created 与 outputs 同事务；payload 带 run_id/step_order/source_tool（additive）
         ArgumentCaptor<EventStore.BusinessEvent> eventCaptor =
@@ -617,15 +634,18 @@ class CallbackServiceImplTest {
 
     @Test
     @DisplayName("V1：同一 request_id 重复投递 3 次（模拟 Python 重试）只落库一次")
-    void repeatedRetries_insertOnlyOnce() {
+    void repeatedRetries_insertOnlyOnce() throws IOException {
         when(callbackDedupStore.claim(eq("outputs"), eq("rid-retry-1"), any()))
                 .thenReturn(true, false, false);
+        when(taskMapper.selectById(50L)).thenReturn(existingTask());
+        Path file = outputFile("retry-report.md");
 
         CallbackOutputRequest first = new CallbackOutputRequest();
         first.setUserId(1L);
         first.setAgentId(5L);
+        first.setTaskId(50L);
         first.setFileName("report.md");
-        first.setFilePath("/o/report.md");
+        first.setFilePath(file.toString());
         first.setRequestId("rid-retry-1");
 
         // 第 1 次：claim 成功 → 落库

@@ -23,10 +23,13 @@ P1 文件类工具执行层：``file_search`` / ``file_read`` / ``file_write`` �
 from __future__ import annotations
 
 import logging
+import os
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from app.core.config import settings
 from app.safety.sandbox_guard import (
@@ -60,6 +63,104 @@ _SUPPORTED_DESC = "PDF / DOCX / XLSX / TXT / MD / CSV / JSON"
 
 def _elapsed_ms(start: float) -> int:
     return int((time.perf_counter() - start) * 1000)
+
+
+def _fsync_directory(directory: Path) -> None:
+    """目录 fsync（尽力而为）：Windows 不支持打开目录句柄，直接跳过。"""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+@contextmanager
+def _exclusive_file_lock(handle: Any) -> Iterator[None]:
+    """跨平台独占文件锁（追加写串行化）。
+
+    - Windows：``msvcrt.locking`` 锁定首字节；冲突重试后失败 → 409 明确报错；
+    - POSIX：``fcntl.flock(LOCK_EX)``。
+
+    锁只保护本次写过程；进程异常退出时由操作系统释放。
+    """
+    if os.name == "nt":
+        import msvcrt  # noqa: WPS433
+
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        except OSError as exc:
+            raise ApiError(
+                ErrorCode.PARAM_INVALID,
+                "目标文件正被其他写入占用，请稍后重试",
+                http_status=409,
+            ) from exc
+        try:
+            yield
+        finally:
+            try:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        return
+
+    import fcntl  # noqa: WPS433
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    except OSError as exc:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "目标文件正被其他写入占用，请稍后重试",
+            http_status=409,
+        ) from exc
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+
+def _atomic_write(resolved: Path, payload: bytes) -> None:
+    """同目录临时文件 → flush/fsync → ``os.replace`` → 目录 fsync（尽力）。
+
+    中断/异常时清理临时文件，目标文件要么是旧完整版本，要么是新完整版本。
+    """
+    tmp = resolved.with_name(f".{resolved.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, resolved)
+        _fsync_directory(resolved.parent)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _append_with_lock(resolved: Path, payload: bytes) -> None:
+    """追加写：持有独占锁后写入并 flush/fsync，锁冲突明确报错。"""
+    with resolved.open("ab") as handle:
+        with _exclusive_file_lock(handle):
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
 
 
 def _entry(path: Path) -> dict[str, Any]:
@@ -292,10 +393,13 @@ async def file_write(
             http_status=413,
         )
 
-    # 仅允许在产出目录内创建父目录（resolved 已被限定在 output/ 内，故 parent 亦在 output/ 内）
+    # 目标已在白名单根（output/ 或当前工作区）内，父目录可创建。
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    with resolved.open(mode, encoding="utf-8", newline="") as fh:
-        fh.write(content)
+    # V2-A2：覆盖写原子替换；追加写加锁 + fsync。失败不留半文件。
+    if mode == "w":
+        _atomic_write(resolved, payload)
+    else:
+        _append_with_lock(resolved, payload)
 
     size = resolved.stat().st_size
     # 落库 outputs 表由 services/java_callback.py 负责（T7 接手），此处仅返回落库所需信息

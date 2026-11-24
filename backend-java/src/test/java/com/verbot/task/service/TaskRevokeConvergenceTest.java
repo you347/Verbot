@@ -50,6 +50,9 @@ import static org.mockito.Mockito.mock;
  */
 class TaskRevokeConvergenceTest {
 
+    /** V2-A2：任务工作区使用真实存在的绝对目录。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static final String REVOKED_MESSAGE = TaskMandateService.REVOKED_MESSAGE;
 
     private static JdbcTemplate jdbc;
@@ -236,8 +239,8 @@ class TaskRevokeConvergenceTest {
         jdbc.update(
                 "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                         + " input_type, command_mode, workspace_path, status)"
-                        + " VALUES (?, ?, ?, ?, 'r2-revoke-test', 'x', 'text', 'goal', '/tmp', ?)",
-                taskId, "r2-" + taskId, userId, agentId, status);
+                        + " VALUES (?, ?, ?, ?, 'r2-revoke-test', 'x', 'text', 'goal', ?, ?)",
+                taskId, "r2-" + taskId, userId, agentId, TEST_WORKSPACE, status);
         return new Owner(userId, agentId);
     }
 
@@ -246,7 +249,7 @@ class TaskRevokeConvergenceTest {
         jdbc.update(
                 "INSERT INTO task_mandates (task_id, user_id, agent_id, strength, origin,"
                         + " scope_json, policy_version, issued_at, revoked_at, revoked_by, revoke_reason)"
-                        + " VALUES (?, ?, ?, 'explicit', 'user', '{\"workspace_path\":\"/tmp\"}', 'pv',"
+                        + " VALUES (?, ?, ?, 'explicit', 'user', '{}', 'pv',"
                         + "         DATE_SUB(NOW(), INTERVAL 10 MINUTE),"
                         + (revoked ? " DATE_SUB(NOW(), INTERVAL 2 MINUTE), ?, '测试撤销')" : " NULL, NULL, NULL)"),
                 revoked

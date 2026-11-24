@@ -54,11 +54,12 @@ def _payload(*, run_id: str | None = None) -> TaskExecuteRequest:
         agent_config=AgentConfig(id=1, name="测试Agent", system_prompt="你是一个助手。"),
         input_text="帮我看看目录",
         command_mode="goal",
-        workspace_path="ws",
+        # V2-A2：workspace 必须是真实存在的绝对目录
+        workspace_path=str(AI_PYTHON_DIR),
         # V3-P：执行前必须带合法 Mandate（见 tests/test_mandate_enforcement.py）
         mandate=TaskMandate(
             mandate_id=1,
-            scope={"workspace_path": "ws", "allowed_tools": ["file_read"]},
+            scope={"workspace_path": str(AI_PYTHON_DIR), "allowed_tools": ["file_read"]},
             policy_version="pv-test",
         ),
     )

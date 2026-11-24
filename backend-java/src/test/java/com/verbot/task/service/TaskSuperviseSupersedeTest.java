@@ -49,6 +49,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 class TaskSuperviseSupersedeTest {
 
+    /** V2-A2：mandate 签发要求真实存在的绝对工作区。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static JdbcTemplate jdbc;
     private static TaskMapper taskMapper;
     private static TaskWriteTxService writeTx;
@@ -292,7 +295,7 @@ class TaskSuperviseSupersedeTest {
         task.setInputText("拆分演示");
         task.setInputType("text");
         task.setCommandMode("goal");
-        task.setWorkspacePath("/tmp");
+        task.setWorkspacePath(TEST_WORKSPACE);
         task.setStatus("created");
         task.setCreatedAt(LocalDateTime.now());
         return task;

@@ -64,6 +64,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @SpringJUnitConfig(TeamReassignRealDbTest.TeamReassignDbConfig.class)
 class TeamReassignRealDbTest {
 
+    /** V2-A2：mandate 签发要求真实存在的绝对工作区。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static final AtomicInteger ID_SEQ = new AtomicInteger();
 
     static {
@@ -289,7 +292,7 @@ class TeamReassignRealDbTest {
         task.setInputText("x");
         task.setInputType("text");
         task.setCommandMode("goal");
-        task.setWorkspacePath("/tmp");
+        task.setWorkspacePath(TEST_WORKSPACE);
         task.setStatus("created");
         task.setRetryCount(0);
         task.setPinned(0);

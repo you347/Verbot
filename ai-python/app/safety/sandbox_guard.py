@@ -140,6 +140,45 @@ def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
     return roots
 
 
+def canonical_workspace_path(raw: Optional[str]) -> Optional[str]:
+    """把工作区路径规范化为真实绝对路径（V2-A2）。
+
+    - 空白 / 非字符串 / 非绝对路径 → ``None``；
+    - 存在但不是目录 → ``None``（执行前 fail-closed）；
+    - 返回 ``os.path.realpath``（symlink/junction 已解析，保留磁盘大小写）。
+
+    该值只用于「执行上下文」；比较是否同一个工作区请用 :func:`workspace_compare_key`
+    （Windows 下 ``normcase`` 大小写不敏感）。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if not os.path.isabs(text):
+        return None
+    try:
+        canonical = os.path.realpath(text)
+    except OSError:
+        return None
+    if not os.path.isdir(canonical):
+        return None
+    return canonical
+
+
+def workspace_compare_key(raw: Optional[str]) -> Optional[str]:
+    """工作区比较键：``realpath`` + ``normcase``（Windows 大小写不敏感）。"""
+    canonical = canonical_workspace_path(raw)
+    if canonical is None:
+        return None
+    return os.path.normcase(canonical)
+
+
+def same_workspace(left: Optional[str], right: Optional[str]) -> bool:
+    """两个工作区是否指向同一真实目录（不允许仅字符串相等）。"""
+    left_key = workspace_compare_key(left)
+    right_key = workspace_compare_key(right)
+    return left_key is not None and left_key == right_key
+
+
 def _is_within(child: Path, root: Path) -> bool:
     """判断 child 是否位于 root 目录之内（Windows 下大小写不敏感）。"""
     try:
@@ -278,12 +317,15 @@ __all__ = [
     "ToolBlockedError",
     "assert_file_size_allowed",
     "assert_file_type_allowed",
+    "canonical_workspace_path",
     "default_allowed_roots",
     "guard_tool_call",
     "guard_tools",
     "is_path_allowed",
     "is_tool_blocked",
     "resolve_safe_path",
+    "same_workspace",
     "sandbox_config_snapshot",
     "sandbox_exec_enabled",
+    "workspace_compare_key",
 ]
