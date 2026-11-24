@@ -320,28 +320,47 @@ def _assert_child_mandates_active(
             _assert_mandate_active(int(parent_id))
 
 
-async def _validate_mandate(payload: TaskExecuteRequest) -> None:
-    """执行前校验 Java 下发的 Mandate（V3-P）。
+async def _validate_mandate(payload: TaskExecuteRequest) -> str:
+    """执行前校验 Java 下发的 Mandate（V3-P / V2-A2）。
+
+    工作区比较使用 ``realpath`` + Windows ``normcase``，不允许仅字符串相等：
+    payload 与 mandate scope 的 workspace 必须非空白、绝对、存在且指向同一目录。
 
     失败时先 best-effort 回调 ``task_status(error)``（失败只 WARN），再抛
     ``ApiError(FORBIDDEN, 403)`` —— 拒绝执行，不创建运行上下文。
+
+    Returns:
+        任务工作区的 canonical 路径（``realpath``）；``TaskRunContext`` 只用该值。
     """
+    from app.safety.sandbox_guard import canonical_workspace_path, workspace_compare_key
+
     mandate = payload.mandate
     valid = mandate is not None
+    canonical_workspace: Optional[str] = None
     if valid:
         scope = mandate.scope if isinstance(mandate.scope, dict) else None
         tools = scope.get("allowed_tools") if scope is not None else None
+        payload_workspace = canonical_workspace_path(payload.workspace_path)
+        scope_workspace = (
+            canonical_workspace_path(scope.get("workspace_path"))
+            if scope is not None
+            else None
+        )
         valid = (
             int(mandate.mandate_id or 0) > 0
             and bool((mandate.policy_version or "").strip())
             and scope is not None
-            and scope.get("workspace_path") == payload.workspace_path
+            and payload_workspace is not None
+            and scope_workspace is not None
+            and workspace_compare_key(payload_workspace) == workspace_compare_key(scope_workspace)
             and isinstance(tools, list)
             and all(isinstance(item, str) for item in tools)
             and "*" not in tools
         )
+        if valid:
+            canonical_workspace = payload_workspace
     if valid:
-        return
+        return canonical_workspace or ""
 
     message = "任务授权无效或缺失"
     try:
@@ -1475,7 +1494,8 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         )
 
     # P5/V3-P：执行前校验 Mandate（缺失/非法/工作区不一致/通配工具 → 403，不创建 ctx）。
-    await _validate_mandate(payload)
+    # V2-A2：返回 canonical workspace；ctx/state/工具注入后续只使用该值。
+    canonical_workspace = await _validate_mandate(payload)
 
     if task_id in _running_tasks:
         raise ApiError(
@@ -1489,7 +1509,8 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         agent_id=payload.agent_id,
         user_id=payload.user_id,
         command_mode=payload.command_mode,
-        workspace_path=payload.workspace_path,
+        # V2-A2：只使用 mandate 校验后的 canonical 工作区（不接受 payload 原始字符串直接进 ctx）。
+        workspace_path=canonical_workspace,
         input_text=payload.input_text,
         agent_config=payload.agent_config,
         session_id=payload.session_id,
@@ -2878,12 +2899,17 @@ async def _call_tool_handler_with_snapshot(
             snapshot = None
 
     try:
+        # V2-A2：调用参数不得覆盖工作区；一律以 ctx 中已校验的 canonical 值注入。
+        tool_args = dict(call_args)
+        if "workspace_path" in tool_args:
+            tool_args.pop("workspace_path")
+            logger.warning("工具参数自带 workspace_path，已忽略并使用任务上下文工作区：tool=%s", name)
         injected: dict[str, Any] = {"workspace_path": workspace_path or None}
         # WB-8：delegate 的 agent_id 是「目标子 Agent」，与通用注入的「当前 Agent」同名。
         # 通用路径继续注入当前 agent_id；delegate 的父 Agent 信息由 delegate_context 提供。
         if name != "delegate":
             injected["agent_id"] = agent_id
-        result = await handler(**call_args, **injected)
+        result = await handler(**tool_args, **injected)
     except BaseException:
         if snapshot is not None:
             try:

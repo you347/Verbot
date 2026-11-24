@@ -45,6 +45,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 class TaskDeleteRunTest {
 
+    /** V2-A2：任务工作区使用真实存在的绝对目录。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static JdbcTemplate jdbc;
     private static TaskWriteTxService writeTx;
     private static TaskDispatchLimiter limiter;
@@ -190,8 +193,8 @@ class TaskDeleteRunTest {
         jdbc.update(
                 "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                         + " input_type, command_mode, workspace_path, status)"
-                        + " VALUES (?, ?, ?, ?, 'r9-delete-test', 'x', 'text', 'goal', '/tmp', ?)",
-                taskId, "r9-" + taskId, userId, agentId, status);
+                        + " VALUES (?, ?, ?, ?, 'r9-delete-test', 'x', 'text', 'goal', ?, ?)",
+                taskId, "r9-" + taskId, userId, agentId, TEST_WORKSPACE, status);
         return new Owner(userId, agentId);
     }
 

@@ -25,13 +25,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -84,6 +87,12 @@ class SessionMessageServiceImplTest {
     @Mock
     private com.verbot.event.service.EventStore eventStore;
 
+    /** V2-A2：真实临时工作区（Windows 上 /tmp 不是绝对路径）。 */
+    @TempDir
+    Path tempWorkspace;
+
+    private com.verbot.task.service.WorkspacePathGuard workspacePathGuard;
+
     private SessionMessageServiceImpl service;
 
     @BeforeAll
@@ -96,8 +105,11 @@ class SessionMessageServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        workspacePathGuard = new com.verbot.task.service.WorkspacePathGuard(
+                List.of(tempWorkspace.toString()), List.of(),
+                Path.of(System.getProperty("user.home")));
         service = new SessionMessageServiceImpl(sessionMapper, taskMapper, conversationLogMapper,
-                taskService, transactionManager, eventStore, false);
+                taskService, transactionManager, eventStore, false, workspacePathGuard);
     }
 
     // ---------------------- 参数校验 ----------------------
@@ -182,7 +194,7 @@ class SessionMessageServiceImplTest {
 
         SessionMessageRequest request = textRequest("帮我写周报");
         request.setAgentId(5L);
-        request.setWorkspacePath("  /tmp/ws  ");
+        request.setWorkspacePath("  " + tempWorkspace + "  ");
         request.setCommandMode("goal");
 
         SessionMessageData data = service.send(USER_ID, SESSION_ID, request);
@@ -193,7 +205,7 @@ class SessionMessageServiceImplTest {
         assertEquals(SESSION_ID, inserted.getSessionId());
         assertEquals(USER_ID, inserted.getUserId().longValue());
         assertEquals(5L, inserted.getAgentId().longValue());
-        assertEquals("/tmp/ws", inserted.getWorkspacePath());
+        assertEquals(tempWorkspace.toString(), inserted.getWorkspacePath());
         assertEquals("帮我写周报", inserted.getTitle());
         assertEquals("active", inserted.getStatus());
         assertEquals(0, inserted.getTaskCount().intValue());
@@ -262,7 +274,7 @@ class SessionMessageServiceImplTest {
     void send_workspaceMismatch() {
         when(sessionMapper.selectOne(any())).thenReturn(session("active", null));
         SessionMessageRequest request = textRequest("你好");
-        request.setWorkspacePath("/tmp/other");
+        request.setWorkspacePath(tempWorkspace.resolve("other").toString());
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.send(USER_ID, SESSION_ID, request));
@@ -408,7 +420,8 @@ class SessionMessageServiceImplTest {
     @DisplayName("write-user-message=true：写 user 消息、回填 task_id 并累加 message_count")
     void send_writeUserMessageEnabled() {
         SessionMessageServiceImpl enabled = new SessionMessageServiceImpl(sessionMapper, taskMapper,
-                conversationLogMapper, taskService, transactionManager, eventStore, true);
+                conversationLogMapper, taskService, transactionManager, eventStore, true,
+                workspacePathGuard);
         when(sessionMapper.selectOne(any())).thenReturn(session("active", 70L));
         when(taskMapper.selectOne(any())).thenReturn(waitingInputTask(70L, "plan"));
         doAnswer(invocation -> {
@@ -460,7 +473,7 @@ class SessionMessageServiceImplTest {
         session.setSessionId(SESSION_ID);
         session.setUserId(USER_ID);
         session.setAgentId(5L);
-        session.setWorkspacePath("/tmp/ws");
+        session.setWorkspacePath(tempWorkspace.toString());
         session.setTitle("会话 s-a");
         session.setStatus(status);
         session.setPinned(0);

@@ -146,6 +146,15 @@ verbot:
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
   file:
     upload-dir: ${VERBOT_FILE_UPLOAD_DIR:${user.home}/verbot/uploads}
+  # 任务工作区边界（V2-A2，additive）。
+  # allowed-roots 为空 = 不额外限制，但仍拒绝系统/敏感根、用户主目录本身、其他用户目录、
+  # 文件系统根、UNC 与 symlink/junction；非空时 canonical 工作区必须位于其中（逗号/分号分隔）。
+  workspace:
+    allowed-roots: ${VERBOT_WORKSPACE_ALLOWED_ROOTS:}
+  # 产出登记/读取的额外允许根（V2-A2，additive；与 Python sandbox_output_path 对齐时配置）。
+  # 为空 = 产出文件只允许位于任务 workspace；无 task_id 的回调产出将被拒绝。
+  output:
+    allowed-roots: ${VERBOT_OUTPUT_ALLOWED_ROOTS:}
   # 邮箱验证码发信参数（P1 验证码通道；from 缺省回落到 SMTP 账号）
   mail:
     from: ${VERBOT_MAIL_FROM:${VERBOT_MAIL_USERNAME:}}

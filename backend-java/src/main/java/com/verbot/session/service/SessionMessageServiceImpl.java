@@ -120,13 +120,17 @@ public class SessionMessageServiceImpl implements SessionMessageService {
     /** canonical 事件写入（WB-3b D6）：message_user_submitted 与消息/任务写入同一事务。 */
     private final EventStore eventStore;
 
+    /** 工作区边界（V2-A2）：会话首次建任务与后续消息的 lazy 复核。 */
+    private final com.verbot.task.service.WorkspacePathGuard workspacePathGuard;
+
     public SessionMessageServiceImpl(SessionMapper sessionMapper,
                                      TaskMapper taskMapper,
                                      ConversationLogMapper conversationLogMapper,
                                      TaskService taskService,
                                      PlatformTransactionManager transactionManager,
                                      EventStore eventStore,
-                                     @Value("${verbot.session.write-user-message:true}") boolean writeUserMessage) {
+                                     @Value("${verbot.session.write-user-message:true}") boolean writeUserMessage,
+                                     com.verbot.task.service.WorkspacePathGuard workspacePathGuard) {
         this.sessionMapper = sessionMapper;
         this.taskMapper = taskMapper;
         this.conversationLogMapper = conversationLogMapper;
@@ -135,6 +139,7 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         this.newTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.eventStore = eventStore;
         this.writeUserMessage = writeUserMessage;
+        this.workspacePathGuard = workspacePathGuard;
     }
 
     @Override
@@ -257,11 +262,14 @@ public class SessionMessageServiceImpl implements SessionMessageService {
                     "首次创建会话时 command_mode 不能为空");
         }
 
+        // V2-A2：会话首次建任务保存 canonical workspace；失败不插 session 行。
+        String canonicalWorkspace = workspacePathGuard.normalizeWorkspace(request.getWorkspacePath());
+
         Session session = new Session();
         session.setSessionId(sessionId);
         session.setUserId(userId);
         session.setAgentId(request.getAgentId());
-        session.setWorkspacePath(request.getWorkspacePath().trim());
+        session.setWorkspacePath(canonicalWorkspace);
         session.setTitle(deriveSessionTitle(content));
         session.setStatus(STATUS_ACTIVE);
         session.setPinned(0);
@@ -295,9 +303,13 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         if (request.getAgentId() != null && !Objects.equals(request.getAgentId(), session.getAgentId())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "agent_id 与会话绑定的 Agent 不一致");
         }
-        if (StringUtils.hasText(request.getWorkspacePath())
-                && !Objects.equals(request.getWorkspacePath().trim(), session.getWorkspacePath())) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "workspace_path 与会话绑定的工作区不一致");
+        // V2-A2：旧会话 lazy 复核；请求携带 workspace 时按 canonical 比较（大小写/尾斜杠不误判）。
+        String sessionWorkspace = workspacePathGuard.normalizeWorkspace(session.getWorkspacePath());
+        if (StringUtils.hasText(request.getWorkspacePath())) {
+            String requested = workspacePathGuard.normalizeWorkspace(request.getWorkspacePath());
+            if (!workspacePathGuard.sameCanonical(requested, sessionWorkspace)) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "workspace_path 与会话绑定的工作区不一致");
+            }
         }
     }
 

@@ -47,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -54,6 +55,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -134,6 +136,12 @@ class TaskServiceImplTest {
 
     private TaskServiceImpl service;
 
+    /** V2-A2：真实存在的临时工作区（Windows 上 /tmp 不是绝对路径）。 */
+    @TempDir
+    Path tempWorkspace;
+
+    private WorkspacePathGuard workspacePathGuard;
+
     /** 纯单测无 Spring 容器，需手工注册 MyBatis-Plus 的 TableInfo 以解析 lambda 列名。 */
     @BeforeAll
     static void initTableInfo() {
@@ -146,14 +154,16 @@ class TaskServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        workspacePathGuard = new WorkspacePathGuard(List.of(tempWorkspace.toString()), List.of(),
+                Path.of(System.getProperty("user.home")));
         taskWriteTxService = new TaskWriteTxService(taskMapper, taskRunService, taskMandateService,
                 taskDispatchLimiter, jdbcTemplate);
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
-                taskDispatchLimiter, taskStageService, taskWriteTxService);
+                taskDispatchLimiter, taskStageService, taskWriteTxService, workspacePathGuard);
         TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
-                900L, Map.of("workspace_path", "/tmp/ws"), "pv", null);
+                900L, Map.of("workspace_path", tempWorkspace.toString()), "pv", null);
         lenient().when(taskMandateService.issue(any(Task.class))).thenReturn(mandate);
         lenient().when(taskMandateService.assertActive(anyLong())).thenReturn(mandate);
         lenient().when(taskDispatchLimiter.tryAcquire(anyLong(), anyLong())).thenReturn(true);
@@ -177,6 +187,7 @@ class TaskServiceImplTest {
         task.setStatus(status);
         task.setCommandMode("goal");
         task.setInputText("帮我做一个演示");
+        task.setWorkspacePath(tempWorkspace.toString());
         task.setCreatedAt(LocalDateTime.now());
         return task;
     }
@@ -187,7 +198,7 @@ class TaskServiceImplTest {
         request.setInputText("帮我做一个演示");
         request.setInputType("text");
         request.setCommandMode("goal");
-        request.setWorkspacePath("/tmp/ws");
+        request.setWorkspacePath(tempWorkspace.toString());
         return request;
     }
 
@@ -421,6 +432,53 @@ class TaskServiceImplTest {
     }
 
     @Test
+    @DisplayName("V2-A2 创建：非法 workspace → 40001，且不落任务/不签授权")
+    void create_invalidWorkspaceRejectedBeforeWrites() {
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        TaskCreateRequest request = createRequest(5L);
+        request.setWorkspacePath("relative/ws");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.create(1L, request));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskMapper, never()).insert(any(Task.class));
+        verify(taskMandateService, never()).issue(any(Task.class));
+    }
+
+    @Test
+    @DisplayName("V2-A2 派发：旧任务 workspace 与 mandate 不一致 → 403，不建 run/不调 Python")
+    void execute_workspaceMismatchRejectedBeforeDispatch() throws java.io.IOException {
+        java.nio.file.Path other = java.nio.file.Files.createDirectories(
+                tempWorkspace.resolve("other-ws"));
+        Task task = task(49L, 1L, 5L, "created");
+        task.setWorkspacePath(other.toString());
+        when(taskMapper.selectOne(any())).thenReturn(task);
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.execute(1L, 49L));
+
+        assertEquals(ResultCode.FORBIDDEN.getCode(), ex.getCode());
+        verify(taskDispatchLimiter, never()).tryAcquire(anyLong(), anyLong());
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
+    @DisplayName("V2-A2 派发：旧任务 workspace 不可用 → 40001，不建 run/不调 Python")
+    void execute_invalidWorkspaceRejectedBeforeDispatch() {
+        Task task = task(48L, 1L, 5L, "created");
+        task.setWorkspacePath(tempWorkspace.resolve("missing-ws").toString());
+        when(taskMapper.selectOne(any())).thenReturn(task);
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.execute(1L, 48L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskDispatchLimiter, never()).tryAcquire(anyLong(), anyLong());
+        verify(taskRunService, never()).startRun(any(Task.class));
+        verify(pythonInternalClient, never()).executeTask(any());
+    }
+
+    @Test
     @DisplayName("execute：下发请求体含 task_id/agent_id/user_id + agent_config")
     void execute_dispatchesPayload() {
         Task task = task(50L, 1L, 5L, "created");
@@ -565,7 +623,7 @@ class TaskServiceImplTest {
         TaskServiceImpl real = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, new ObjectMapper(),
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService, taskDispatchLimiter,
-                taskStageService, taskWriteTxService);
+                taskStageService, taskWriteTxService, workspacePathGuard);
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "done"));
         TaskStep step = new TaskStep();
         step.setId(9L);
@@ -1160,7 +1218,7 @@ class TaskServiceImplTest {
     void supervise_issuesMandateForEachSubtask() {
         Task parent = task(70L, 1L, 5L, "created");
         parent.setSessionId("chat-supervise");
-        parent.setWorkspacePath("/tmp/ws");
+        parent.setWorkspacePath(tempWorkspace.toString());
         when(taskMapper.selectOne(any())).thenReturn(parent);
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
         AtomicInteger seq = new AtomicInteger(200);
@@ -1208,7 +1266,7 @@ class TaskServiceImplTest {
     void supervise_startsRunForParentAndEachSubtask() {
         Task parent = task(70L, 1L, 5L, "created");
         parent.setSessionId("chat-supervise-run");
-        parent.setWorkspacePath("/tmp/ws");
+        parent.setWorkspacePath(tempWorkspace.toString());
         when(taskMapper.selectOne(any())).thenReturn(parent);
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
         AtomicInteger seq = new AtomicInteger(200);
@@ -1249,7 +1307,7 @@ class TaskServiceImplTest {
     void supervise_dispatchFailure_endsAllRuns() {
         Task parent = task(70L, 1L, 5L, "created");
         parent.setSessionId("chat-supervise-fail");
-        parent.setWorkspacePath("/tmp/ws");
+        parent.setWorkspacePath(tempWorkspace.toString());
         when(taskMapper.selectOne(any())).thenReturn(parent);
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
         AtomicInteger seq = new AtomicInteger(300);
@@ -1280,7 +1338,7 @@ class TaskServiceImplTest {
     void supervise_resolveAgentFailure_writesNothing() {
         Task parent = task(70L, 1L, 5L, "created");
         parent.setSessionId("chat-supervise-invalid");
-        parent.setWorkspacePath("/tmp/ws");
+        parent.setWorkspacePath(tempWorkspace.toString());
         when(taskMapper.selectOne(any())).thenReturn(parent);
         // 子任务指定的 Agent 不属于当前用户（或不存在）
         when(agentMapper.selectOne(any())).thenReturn(null);
@@ -1304,7 +1362,7 @@ class TaskServiceImplTest {
     void supervise_noSlot_rejectedBeforeAnyWrite() {
         Task parent = task(70L, 1L, 5L, "created");
         parent.setSessionId("chat-supervise-no-slot");
-        parent.setWorkspacePath("/tmp/ws");
+        parent.setWorkspacePath(tempWorkspace.toString());
         when(taskMapper.selectOne(any())).thenReturn(parent);
         when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
         when(taskDispatchLimiter.isHeld(70L)).thenReturn(false);
