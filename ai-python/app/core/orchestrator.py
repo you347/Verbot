@@ -2609,8 +2609,16 @@ def _ag_permission_enabled() -> bool:
 def _policy_path_for_tool(
     tool: str, call_args: Mapping[str, Any], workspace_path: str
 ) -> tuple[Optional[str], bool]:
-    """提取策略用的文件系统路径 + symlink 标记（仅 file_* / shell cwd）。"""
-    if tool in {"file_search", "file_read", "file_write"}:
+    """提取策略用的文件系统路径 + symlink 标记（file_* / office_* / shell cwd）。"""
+    if tool in {
+        "file_search",
+        "file_read",
+        "file_write",
+        # D1-1 集成：Office 工具与 file_* 同口径，否则权限开启会因 path 缺失 fail-closed
+        "office_docx_write",
+        "office_xlsx_write",
+        "office_read",
+    }:
         raw = call_args.get("path")
     elif tool == "shell_exec":
         raw = call_args.get("cwd")
