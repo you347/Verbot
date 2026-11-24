@@ -27,8 +27,16 @@ import {
   type TaskStep,
   type TeamPlanConfirmMember,
   type TeamPlanMember,
+  type TeamPlanV1,
   type TeamPlanWriteScope
 } from '@/api/task'
+import {
+  createTeamTemplate,
+  getTeamTemplate,
+  listTeamTemplates,
+  markTeamTemplateUsed,
+  type TeamTemplateItem
+} from '@/api/teamTemplate'
 import { ApiError } from '@/api/request'
 import { useAgentStore } from '@/stores/agent'
 import { useImeEnter } from '@/composables/useImeEnter'
@@ -425,6 +433,25 @@ interface TeamPlanRow {
   critical: boolean
 }
 
+/** team_plan_v1 → 可编辑成员行（提议结果与模板加载共用同一映射，避免两套字段口径） */
+function team_rows_from_plan(plan: TeamPlanV1): TeamPlanRow[] {
+  return (plan.members ?? []).map((member) => ({
+    key: String(member.key ?? ''),
+    role: String(member.role ?? ''),
+    agent_id: typeof member.agent_id === 'number' ? member.agent_id : null,
+    description: String(member.description ?? ''),
+    depends_on: Array.isArray(member.depends_on) ? [...member.depends_on] : [],
+    budget: typeof member.budget === 'number' && member.budget > 0 ? member.budget : 0,
+    tool_allowlist_text: Array.isArray(member.tool_allowlist)
+      ? member.tool_allowlist.join(', ')
+      : '',
+    permission_mode: typeof member.permission_mode === 'string' ? member.permission_mode : '',
+    isolation: typeof member.isolation === 'string' && member.isolation ? member.isolation : 'shared',
+    write_scope: (member.write_scope as TeamPlanWriteScope | null) ?? null,
+    critical: member.critical === true
+  }))
+}
+
 const team_visible = ref(false)
 const team_loading = ref(false)
 const team_submitting = ref(false)
@@ -437,6 +464,15 @@ const team_confirmed = ref<TeamPlanConfirmMember[] | null>(null)
 const team_running = ref(false)
 const team_run_state = ref('')
 
+/* 团队模板（WB-19）：保存/加载只填预览，确认仍走既有 confirmTeamPlan */
+const team_templates = ref<TeamTemplateItem[]>([])
+const team_templates_loading = ref(false)
+const team_template_id = ref<number | null>(null)
+const team_template_name = ref('')
+const team_template_description = ref('')
+const team_template_saving = ref(false)
+const team_template_loading = ref(false)
+
 function open_team_plan(): void {
   if (!detail.value) return
   if (agent_store.agents.length === 0) {
@@ -446,6 +482,7 @@ function open_team_plan(): void {
   team_confirmed.value = null
   team_run_state.value = ''
   team_error.value = ''
+  void load_team_templates()
   void handle_team_propose()
 }
 
@@ -465,21 +502,7 @@ async function handle_team_propose(): Promise<void> {
     team_confirmed.value = null
     team_run_state.value = ''
     team_brief.value = String(data.team_plan.brief ?? '')
-    const rows: TeamPlanRow[] = (data.team_plan.members ?? []).map((member) => ({
-      key: String(member.key ?? ''),
-      role: String(member.role ?? ''),
-      agent_id: typeof member.agent_id === 'number' ? member.agent_id : null,
-      description: String(member.description ?? ''),
-      depends_on: Array.isArray(member.depends_on) ? [...member.depends_on] : [],
-      budget: typeof member.budget === 'number' && member.budget > 0 ? member.budget : 0,
-      tool_allowlist_text: Array.isArray(member.tool_allowlist)
-        ? member.tool_allowlist.join(', ')
-        : '',
-      permission_mode: typeof member.permission_mode === 'string' ? member.permission_mode : '',
-      isolation: typeof member.isolation === 'string' && member.isolation ? member.isolation : 'shared',
-      write_scope: (member.write_scope as TeamPlanWriteScope | null) ?? null,
-      critical: member.critical === true
-    }))
+    const rows: TeamPlanRow[] = team_rows_from_plan(data.team_plan)
     if (rows.length < 2) {
       throw new Error('返回的团队方案不足 2 名成员')
     }
@@ -589,6 +612,92 @@ async function handle_team_start(): Promise<void> {
     team_error.value = error_text(err)
   } finally {
     team_running.value = false
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 团队模板（WB-19）：保存已确认方案 / 从模板加载到预览，确认仍走既有 confirm      */
+/* -------------------------------------------------------------------------- */
+
+/** 拉取个人模板列表（owner-only；失败静默，不阻塞组建团队主流程） */
+async function load_team_templates(): Promise<void> {
+  if (!team_enabled) return
+  team_templates_loading.value = true
+  try {
+    const page = await listTeamTemplates({ page: 1, size: 20 })
+    team_templates.value = Array.isArray(page.records) ? page.records : []
+  } catch {
+    // 辅助数据：保留上次列表，不把模板错误混入团队方案错误
+  } finally {
+    team_templates_loading.value = false
+  }
+}
+
+/** 确认成功后保存为个人模板（服务端读该任务 team_plan 快照，不提交 plan） */
+async function handle_team_save_template(): Promise<void> {
+  const task = detail.value
+  if (!task || team_template_saving.value) return
+  if (!team_confirmed.value || team_confirmed.value.length === 0) {
+    ElMessage.warning('请先确认组建团队')
+    return
+  }
+  const name = team_template_name.value.trim()
+  if (!name) {
+    ElMessage.warning('请填写模板名称')
+    return
+  }
+  team_template_saving.value = true
+  team_error.value = ''
+  try {
+    const result = await createTeamTemplate({
+      task_id: task.id,
+      name,
+      description: team_template_description.value.trim() || null
+    })
+    if (props.task_id !== task.id) return
+    team_template_name.value = ''
+    team_template_description.value = ''
+    ElMessage.success(`模板「${result.name}」已保存`)
+    await load_team_templates()
+  } catch (err) {
+    if (props.task_id !== task.id) return
+    team_error.value = error_text(err)
+  } finally {
+    team_template_saving.value = false
+  }
+}
+
+/**
+ * 从模板加载：只填入成员/预算/依赖/brief 到预览（可编辑），不确认、不执行。
+ * 用户仍需点击「确认组建（创建子任务）」走既有 confirmTeamPlan。
+ */
+async function handle_team_load_template(template_id: number): Promise<void> {
+  const task = detail.value
+  if (!task || team_template_loading.value) return
+  team_template_loading.value = true
+  team_error.value = ''
+  try {
+    const result = await getTeamTemplate(template_id)
+    if (props.task_id !== task.id) return
+    const rows = team_rows_from_plan(result.plan)
+    if (rows.length < 2) {
+      throw new Error('模板计划不足 2 名成员')
+    }
+    team_template_id.value = result.id
+    team_brief.value = String(result.plan.brief ?? result.brief ?? '')
+    team_rows.value = rows
+    team_confirmed.value = null
+    team_run_state.value = ''
+    ElMessage.success('已加载模板，请检查/编辑后确认组建')
+    // 使用计数仅统计；失败不影响已加载的预览
+    void markTeamTemplateUsed(template_id)
+      .then(() => load_team_templates())
+      .catch(() => undefined)
+  } catch (err) {
+    if (props.task_id !== task.id) return
+    team_error.value = error_text(err)
+  } finally {
+    team_template_loading.value = false
   }
 }
 
@@ -855,6 +964,41 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
         </span>
       </div>
       <p v-if="team_error" class="se-drawer__error" data-wb14-team-error>{{ team_error }}</p>
+      <!-- 团队模板（WB-19）：仅个人模板；加载只预填预览，不确认/不执行 -->
+      <div class="team__templates" data-wb19-team-templates>
+        <div class="team__templates-head">
+          <b>个人模板</b>
+          <span v-if="team_templates_loading" class="supervise__meta">加载中…</span>
+          <span v-else-if="!team_templates.length" class="supervise__meta">
+            暂无模板（确认组建后可保存）
+          </span>
+        </div>
+        <ul v-if="team_templates.length" class="team__template-list">
+          <li
+            v-for="tpl in team_templates"
+            :key="tpl.id"
+            class="team__template-item"
+            :class="{ 'is-active': team_template_id === tpl.id }"
+            :data-wb19-team-template="tpl.id"
+          >
+            <div class="team__template-meta">
+              <b>{{ tpl.name }}</b>
+              <span class="supervise__meta">
+                来源任务 #{{ tpl.source_task_id ?? '—' }} · 使用 {{ tpl.use_count }} 次 ·
+                最近 {{ tpl.last_used_at ? fmt_time(tpl.last_used_at) : '—' }}
+              </span>
+              <span v-if="tpl.description" class="supervise__meta">{{ tpl.description }}</span>
+            </div>
+            <el-button
+              size="small"
+              :loading="team_template_loading"
+              :disabled="team_template_saving || team_submitting"
+              data-wb19-team-load
+              @click="handle_team_load_template(tpl.id)"
+            >从模板加载</el-button>
+          </li>
+        </ul>
+      </div>
       <div v-if="team_loading" class="se-drawer__state">团队方案生成中…</div>
       <template v-else-if="team_rows.length">
         <el-input
@@ -957,6 +1101,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
         <p v-if="team_run_state" class="supervise__meta" data-wb15-team-run-state>
           团队执行：{{ team_run_state }}
         </p>
+      </div>
+      <!-- WB-19：仅保存已确认方案；plan 由 Java 从 work_reports 快照复制 -->
+      <div
+        v-if="team_confirmed && team_confirmed.length"
+        class="team__save-template"
+        data-wb19-team-save
+      >
+        <span class="supervise__meta">把本次已确认方案保存为个人模板：</span>
+        <el-input
+          v-model="team_template_name"
+          placeholder="模板名称（≤100 字）"
+          style="max-width: 240px"
+          :disabled="team_template_saving"
+        />
+        <el-input
+          v-model="team_template_description"
+          placeholder="描述（可选，≤500 字）"
+          style="max-width: 300px"
+          :disabled="team_template_saving"
+        />
+        <el-button
+          :loading="team_template_saving"
+          :disabled="team_template_loading"
+          data-wb19-team-save-submit
+          @click="handle_team_save_template"
+        >保存为模板</el-button>
       </div>
       <template #footer>
         <el-button @click="team_visible = false">关闭</el-button>
@@ -1449,6 +1619,51 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 .team__result p {
   margin: 0;
   word-break: break-all;
+}
+
+/* 团队模板（WB-19）：个人模板列表 + 保存为模板 */
+.team__templates {
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-1, rgba(127, 127, 127, 0.25));
+  border-radius: 8px;
+}
+.team__templates-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.team__template-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team__template-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  border-top: 1px dashed var(--border-1, rgba(127, 127, 127, 0.18));
+}
+.team__template-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+.team__save-template {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
 }
 
 @media (prefers-reduced-motion: reduce) {
