@@ -10,14 +10,15 @@ import { useRouter } from 'vue-router'
 import { useAgentStore } from '@/stores/agent'
 import {
   deleteOutput,
-  downloadOutput,
+  download_blob,
+  download_error_message,
   listOutputs,
   output_run_short,
   output_step_label,
   output_tool_label,
+  save_blob,
   type OutputItem
 } from '@/api/resource'
-import { ApiError } from '@/api/request'
 import { format_relative_time } from '@/utils/format'
 import FileName from '@/components/FileName.vue'
 import PageHeader from '@/components/pages/PageHeader.vue'
@@ -121,29 +122,17 @@ async function handle_delete(output_id: number): Promise<void> {
 }
 
 /**
- * 下载产出：
+ * 下载产出（V2-B3：与 Dashboard 共用 `download_blob` + `save_blob`，行为不变）：
  * - 所有类型统一走 GET /outputs/{id}/download 拿原始字节流，按 `row.file_name` 落盘；
  * - 文件名不依赖响应头 Content-Disposition（跨域下浏览器不暴露该头）；
- * - 后端未合并该接口或类型无二进制内容时，如实展示可读错误，不生成 0 字节文件。
+ * - 空内容 / 失败如实展示可读错误（不暴露服务器绝对路径），不生成 0 字节文件。
  */
 async function handle_download(row: OutputItem): Promise<void> {
   try {
-    const blob = await downloadOutput(row.id)
-    if (!blob.size) {
-      ElMessage.error('文件内容为空，已取消下载')
-      return
-    }
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = row.file_name
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
+    const blob = await download_blob(row)
+    save_blob(blob, row.file_name)
   } catch (error) {
-    const message = error instanceof ApiError ? error.message : ''
-    ElMessage.error(message || '下载失败，请稍后重试')
+    ElMessage.error(download_error_message(error))
   }
 }
 
