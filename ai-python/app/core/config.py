@@ -176,6 +176,18 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = False
     sandbox_output_dir: str = "../output"
 
+    # ---------- 沙箱执行并发与取消（V2-B2，additive） ----------
+    # 进程内同时运行的沙箱任务上限。默认 2：单个执行容器固定 0.5 CPU / 256MB，
+    # 留出宿主、Java、Python 服务与交互余量；需要吞吐时再按部署机规格调高。
+    sandbox_max_concurrent: int = 2
+    # 工具层执行超时（秒）：与 runner 内部 120 秒契约取**更严者**；
+    # 0 表示只依赖 runner 内部超时（仍为 120 秒）。
+    sandbox_exec_timeout_seconds: int = 120
+    # 超过并发上限时的策略：wait = 排队等待（默认）；reject = 立即返回「沙箱繁忙」。
+    sandbox_queue_policy: Literal["wait", "reject"] = "wait"
+    # 排队最长等待（秒），仅 wait 策略生效；0 = 无限等待（stop/取消仍可打断）。
+    sandbox_queue_timeout_seconds: float = 0.0
+
     # ---------- L1 沙箱：文件与限流（D32） ----------
     file_read_max_mb: int = 100          # 单文件上限，ADR D28
     file_read_max_chars: int = 20000     # 文本截断阈值，超出置 truncated=True
@@ -309,6 +321,22 @@ class Settings(BaseSettings):
         """允许 .env 里留空（空串 → 0 = 未配置），否则 int 字段会让整份配置校验失败。"""
         if isinstance(v, str) and not v.strip():
             return 0
+        return v
+
+    @field_validator("sandbox_max_concurrent")
+    @classmethod
+    def _sandbox_max_concurrent_at_least_one(cls, v: int) -> int:
+        """并发上限至少为 1，避免配置成 0 后所有沙箱任务永久排队。"""
+        if v < 1:
+            raise ValueError("sandbox_max_concurrent 必须 >= 1")
+        return v
+
+    @field_validator("sandbox_exec_timeout_seconds", "sandbox_queue_timeout_seconds")
+    @classmethod
+    def _sandbox_timeouts_non_negative(cls, v: float) -> float:
+        """超时不允许为负；0 分别表示「只用 runner 超时」与「排队不限时」。"""
+        if v < 0:
+            raise ValueError("沙箱超时配置必须 >= 0")
         return v
 
     @computed_field  # type: ignore[prop-decorator]
