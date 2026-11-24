@@ -345,7 +345,15 @@ class TestHighRiskFloor:
             "kwey_create",
             "kwey_append",
         }
-        assert PATH_REQUIRED_TOOLS == {"file_search", "file_read", "file_write"}
+        # D1-1 additive：Office 读写工具与 file_* 同口径（path 必需）
+        assert PATH_REQUIRED_TOOLS == {
+            "file_search",
+            "file_read",
+            "file_write",
+            "office_docx_write",
+            "office_xlsx_write",
+            "office_read",
+        }
 
 
 # ---------------------------------------------------------------------------
