@@ -567,3 +567,218 @@ export function describe_team_outcome(
   }
   return { kind: 'running', label: '进行中', detail: '' }
 }
+
+/* -------------------------------------------------------------------------- */
+/* 团队控制（WB-17 Stage C2：成员 stop / send / 显式改派）                    */
+/* -------------------------------------------------------------------------- */
+
+/** `POST /api/v1/agent-runs/{agent_run_id}/stop` 响应 data（WB-9 既有形状）。 */
+export interface AgentRunStopResult {
+  /** 被停止的 run（= task_runs.run_id） */
+  agent_run_id: string
+  /** run 反查到的任务 ID（tasks.id） */
+  task_id: number
+  /** 既有 stop 结果（cancelled 等；透传，不改语义） */
+  status: string
+}
+
+/** `POST /api/v1/tasks/{parent_task_id}/team-reassign` 请求体（snake_case wire）。 */
+export interface TeamReassignRequest {
+  /** 被替换成员子任务 ID（必须属于该父任务） */
+  replaced_task_id: number
+  /** 被替换成员的 run ID（最新 attempt，且已结束） */
+  replaced_run_id: string
+  /** 新 Agent ID（缺省沿用被替换成员；必须属于当前用户） */
+  agent_id?: number | null
+  /** 新成员描述（≤500 字；缺省沿用原成员描述/输入） */
+  description?: string | null
+  /** 新成员预算（≤ 父剩余；缺省沿用原成员预算） */
+  budget?: number | null
+  /** 新成员 critical（仅回显/审计） */
+  critical?: boolean | null
+  /** 改派原因（≤200 字，仅审计输入；不落库） */
+  reason?: string | null
+}
+
+/** 改派响应 data（WB-17 additive；最小保证 new_task_id/new_agent_run_id/replaced_run_id）。 */
+export interface TeamReassignResult {
+  parent_task_id: number
+  new_task_id: number
+  new_agent_run_id: string
+  replaced_task_id: number
+  replaced_run_id: string
+  agent_id: number | null
+  budget: number | null
+  critical: boolean | null
+  /** 沿用的成员权限模式（快照原文；可空） */
+  permission_mode: string | null
+  /** 实际签发的收窄工具集 */
+  allowed_tools: string[]
+  /** true=同一 (parent, replaced_run, 请求指纹) 幂等重放 */
+  replayed: boolean
+}
+
+function normalize_agent_run_stop(raw: unknown): AgentRunStopResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('AgentRun 停止响应格式异常：data 不是对象')
+  }
+  const data = raw as Record<string, unknown>
+  const agent_run_id = require_text(data, 'agent_run_id', 0)
+  const task_id = require_positive_number(data, 'task_id', 0)
+  const status = require_text(data, 'status', 0)
+  return { agent_run_id, task_id, status }
+}
+
+/**
+ * 停止成员 run 所属任务（复用既有 agent-run stop；owner-only）。
+ *
+ * - 不新增/不改停止语义：Python 停止 best-effort、run 收口、终态拒绝均沿用后端；
+ * - `agent_run_id` 非法（空/非字符串）直接拒绝，不发请求；
+ * - 默认 silent：失败原因由 TeamPanel 内联/消息提示，不触发全局弹错。
+ */
+export function stopAgentRun(
+  agent_run_id: string,
+  options: RequestOptions = { silent: true }
+): Promise<AgentRunStopResult> {
+  const id = typeof agent_run_id === 'string' ? agent_run_id.trim() : ''
+  if (!id) {
+    return Promise.reject(new ApiError(400, 'agent_run_id 非法'))
+  }
+  return http
+    .post<unknown>(`/api/v1/agent-runs/${encodeURIComponent(id)}/stop`, undefined, {
+      silent: true,
+      ...options
+    })
+    .then(normalize_agent_run_stop)
+}
+
+/**
+ * 把统一信封里的 `data` 规范化为 {@link TeamReassignResult}。
+ *
+ * 卡 §2 冻结的最小字段（new_task_id/new_agent_run_id/replaced_run_id）缺失 → 抛错
+ * （接口漂移，不伪造成功）；其余字段缺失 → null/[]，不猜测。
+ */
+export function normalize_team_reassign(raw: unknown): TeamReassignResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('团队改派响应格式异常：data 不是对象')
+  }
+  const data = raw as Record<string, unknown>
+  return {
+    parent_task_id: require_positive_number(data, 'parent_task_id', 0),
+    new_task_id: require_positive_number(data, 'new_task_id', 0),
+    new_agent_run_id: require_text(data, 'new_agent_run_id', 0),
+    replaced_task_id: require_positive_number(data, 'replaced_task_id', 0),
+    replaced_run_id: require_text(data, 'replaced_run_id', 0),
+    agent_id: positive_number_or_null(data.agent_id),
+    budget: positive_number_or_null(data.budget),
+    critical: typeof data.critical === 'boolean' ? data.critical : null,
+    permission_mode: text_or_null(data.permission_mode),
+    allowed_tools: Array.isArray(data.allowed_tools)
+      ? data.allowed_tools.filter((tool): tool is string => typeof tool === 'string')
+      : [],
+    replayed: data.replayed === true
+  }
+}
+
+/**
+ * 显式改派一个团队成员（WB-17，owner-only，additive）。
+ *
+ * - 只在用户显式确认后调用；**不自动改派/不自动重试**；
+ * - 旧 run/任务保留；新 run 由后端建为 pending，不自动启动；
+ * - 入参在发请求前做与后端同口径的最小校验（parent/replaced_task_id 正数、
+ *   replaced_run_id 非空），避免把明显非法请求打给后端；
+ * - 默认 silent：409/400 的 reason_code 由 TeamPanel 内联展示。
+ */
+export function teamReassign(
+  parent_task_id: number,
+  payload: TeamReassignRequest,
+  options: RequestOptions = { silent: true }
+): Promise<TeamReassignResult> {
+  const parent = Number(parent_task_id)
+  if (!Number.isFinite(parent) || parent <= 0) {
+    return Promise.reject(new ApiError(400, 'parent_task_id 非法'))
+  }
+  const replacedTask = Number(payload?.replaced_task_id)
+  if (!Number.isFinite(replacedTask) || replacedTask <= 0) {
+    return Promise.reject(new ApiError(400, 'replaced_task_id 非法'))
+  }
+  const replacedRun = typeof payload?.replaced_run_id === 'string'
+    ? payload.replaced_run_id.trim()
+    : ''
+  if (!replacedRun) {
+    return Promise.reject(new ApiError(400, 'replaced_run_id 非法'))
+  }
+  const body: TeamReassignRequest = {
+    ...payload,
+    replaced_task_id: Math.trunc(replacedTask),
+    replaced_run_id: replacedRun
+  }
+  return http
+    .post<unknown>(`/api/v1/tasks/${Math.trunc(parent)}/team-reassign`, body, {
+      silent: true,
+      ...options
+    })
+    .then(normalize_team_reassign)
+}
+
+/** 任务端活跃状态（view 层判断 stop/send 是否展示；与后端 stop 可受理状态同口径）。 */
+const ACTIVE_TASK_STATUSES = new Set([
+  'created',
+  'planning',
+  'executing',
+  'waiting_input',
+  'retrying'
+])
+
+/**
+ * 成员是否处于 active（可显示 stop/send）。
+ *
+ * 口径：tasks.status ∈ created/planning/executing/waiting_input/retrying，
+ * 或 run_state ∈ pending/running；两者都缺失/终态 → false。仅用于 UI 显隐，
+ * 最终是否可停仍以后端既有 stop 语义为准。
+ */
+export function is_team_member_active(
+  row: Pick<TeamMemberRow, 'status' | 'run_state'> | null | undefined
+): boolean {
+  if (!row) return false
+  if (ACTIVE_TASK_STATUSES.has(row.status)) return true
+  return row.run_state === 'pending' || row.run_state === 'running'
+}
+
+/**
+ * 成员是否可显示「改派」入口（仅 UI 显隐，后端仍是权威）。
+ *
+ * 口径：run 已结束（run_state=ended）且任务不是 done；运行中成员请先显式 stop，
+ * 本卡不做自动停止/自动改派。run 读模型缺失（run_state 空）时不显示，避免误操作。
+ */
+export function can_reassign_member(
+  row: Pick<TeamMemberRow, 'status' | 'run_state' | 'task_id' | 'agent_run_id'>
+    | null
+    | undefined
+): boolean {
+  if (!row) return false
+  if (!Number.isFinite(Number(row.task_id)) || Number(row.task_id) <= 0) return false
+  if (typeof row.agent_run_id !== 'string' || !row.agent_run_id.trim()) return false
+  return row.run_state === 'ended' && row.status !== 'done'
+}
+
+/** 团队控制失败文案（400/404/409 的 reason_code 在 message 前缀，原样展示）。 */
+export function describe_team_control_error(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.code === 404 || error.code === 40401) {
+      return '成员/父任务不存在或不属于当前用户（404）'
+    }
+    if (error.code === 401 || error.code === 40101) {
+      return '未登录或登录已过期（401）'
+    }
+    if (error.code === 409) {
+      return error.message || '操作冲突（409）'
+    }
+    if (error.code === 400 || error.code === 40001) {
+      return error.message || '操作被拒绝（400）'
+    }
+    return error.message || `团队控制接口错误（${error.code}）`
+  }
+  if (error instanceof Error && error.message) return error.message
+  return '团队控制操作失败'
+}
