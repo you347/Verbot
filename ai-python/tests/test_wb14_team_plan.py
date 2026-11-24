@@ -405,6 +405,20 @@ def test_budget_sum_over_remaining_rejected(monkeypatch: pytest.MonkeyPatch) -> 
     )
 
 
+def test_budget_sum_equals_remaining_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """边界：Σ成员预算 == 父剩余 允许（仅超出才拒绝）。"""
+    members = [_member(0, budget=1), _member(1, budget=999)]
+    plan = _call(monkeypatch, [_plan_json(members=members)], remaining_budget=1000)
+    assert sum(member.budget for member in plan.members) == 1000
+
+
+def test_remaining_budget_none_allows_any_sum(monkeypatch: pytest.MonkeyPatch) -> None:
+    """父任务无预算（remaining_budget=None）→ 不设 Σ 上限（由 Java 侧再校验）。"""
+    members = [_member(0, budget=10**9), _member(1, budget=10**9)]
+    plan = _call(monkeypatch, [_plan_json(members=members)], remaining_budget=None)
+    assert sum(member.budget for member in plan.members) == 2 * 10**9
+
+
 def test_invalid_tool_allowlist_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     members = [_member(0, tool_allowlist=["file_read", 7]), _member(1)]  # type: ignore[list-item]
     _expect_invalid(monkeypatch, _plan_json(members=members), needle="tool_allowlist")
