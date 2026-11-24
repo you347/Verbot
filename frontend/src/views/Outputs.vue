@@ -8,7 +8,15 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAgentStore } from '@/stores/agent'
-import { deleteOutput, downloadOutput, listOutputs, type OutputItem } from '@/api/resource'
+import {
+  deleteOutput,
+  downloadOutput,
+  listOutputs,
+  output_run_short,
+  output_step_label,
+  output_tool_label,
+  type OutputItem
+} from '@/api/resource'
 import { ApiError } from '@/api/request'
 import { format_relative_time } from '@/utils/format'
 import FileName from '@/components/FileName.vue'
@@ -247,6 +255,19 @@ function can_diff(row: OutputItem): boolean {
             </template>
           </el-table-column>
 
+          <el-table-column label="运行" width="180">
+            <template #default="{ row }">
+              <div v-if="row.run_id" class="out-run">
+                <span class="out-dim num" :title="row.run_id">run {{ output_run_short(row.run_id) }}</span>
+                <span class="out-dim num">{{ output_step_label(row.step_order) }}</span>
+              </div>
+              <div v-else class="out-dim">—</div>
+              <div class="out-dim out-tool" :title="output_tool_label(row.source_tool)">
+                {{ output_tool_label(row.source_tool) }}
+              </div>
+            </template>
+          </el-table-column>
+
           <el-table-column label="时间" width="150">
             <template #default="{ row }">
               <span class="out-dim" :title="row.created_at">
@@ -423,6 +444,21 @@ function can_diff(row: OutputItem): boolean {
   font-size: var(--fs-xs);
   color: var(--text-4, #7a7a7a);
   font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 运行 lineage（D1-2：run 短码 / step / tool；旧行「—」） ---------- */
+.out-run {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.out-tool {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
 }
 
 .out-dim {

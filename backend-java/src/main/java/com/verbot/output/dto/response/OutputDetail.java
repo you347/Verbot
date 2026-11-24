@@ -28,6 +28,15 @@ public class OutputDetail {
 
     private Long fileSize;
 
+    /** 来源运行 ID（D1-2 lineage；旧行 null）。 */
+    private String runId;
+
+    /** 产生该产物的步骤序号（D1-2 lineage；旧行 null）。 */
+    private Integer stepOrder;
+
+    /** 产生该产物的工具（D1-2 lineage；旧行 null）。 */
+    private String sourceTool;
+
     private String cloudUrl;
 
     private Boolean isCloudSynced;
@@ -100,6 +109,30 @@ public class OutputDetail {
 
     public void setFileSize(Long fileSize) {
         this.fileSize = fileSize;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
+    }
+
+    public Integer getStepOrder() {
+        return stepOrder;
+    }
+
+    public void setStepOrder(Integer stepOrder) {
+        this.stepOrder = stepOrder;
+    }
+
+    public String getSourceTool() {
+        return sourceTool;
+    }
+
+    public void setSourceTool(String sourceTool) {
+        this.sourceTool = sourceTool;
     }
 
     public String getCloudUrl() {

@@ -36,6 +36,18 @@ public class Output {
 
     private Long fileSize;
 
+    /**
+     * 来源运行 ID（D1-2 lineage，可空）：必须属于 {@code taskId}；
+     * 旧行进 NULL = 未知来源。
+     */
+    private String runId;
+
+    /** 产生该产物的步骤序号（D1-2 lineage，可空；与 task_steps.step_order 同口径）。 */
+    private Integer stepOrder;
+
+    /** 产生该产物的工具（D1-2 lineage，可空；如 file_write / office_docx_write）。 */
+    private String sourceTool;
+
     /** 云端 URL（P2 阶段启用；P1 恒为 NULL）。 */
     private String cloudUrl;
 
@@ -113,6 +125,30 @@ public class Output {
 
     public void setFileSize(Long fileSize) {
         this.fileSize = fileSize;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
+    }
+
+    public Integer getStepOrder() {
+        return stepOrder;
+    }
+
+    public void setStepOrder(Integer stepOrder) {
+        this.stepOrder = stepOrder;
+    }
+
+    public String getSourceTool() {
+        return sourceTool;
+    }
+
+    public void setSourceTool(String sourceTool) {
+        this.sourceTool = sourceTool;
     }
 
     public String getCloudUrl() {
