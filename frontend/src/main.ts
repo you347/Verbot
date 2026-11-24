@@ -12,7 +12,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { registerInteractionDirectives } from './directives/interaction'
-import { wsClient } from './ws/client'
+import { wsClient, recoverRealtimeState } from './ws/client'
 import { setUnauthorizedHandler } from './api/request'
 import { useAgentStore } from './stores/agent'
 import { useAuthStore } from './stores/auth'
@@ -47,6 +47,13 @@ setUnauthorizedHandler(() => {
 wsClient.setFullRestoreHandler(async () => {
   await useAgentStore().fetchRealtimeStatus()
 })
+
+/*
+ * V2-A3：重连/可见性恢复/缺口/手动重试时的权威数据恢复。
+ * 只读合并消息、步骤、计划确认、待审批与 run 终态；不调用任何写接口。
+ * 失败由 wsClient 置「同步失败」并在顶栏状态条提供重试，不静默清空。
+ */
+wsClient.setRealtimeRecoveryHandler(recoverRealtimeState)
 
 /* 会话恢复：本地存在 Token 时校验有效性并建立实时连接 */
 void useAuthStore().restoreSession()

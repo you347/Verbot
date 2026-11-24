@@ -9,8 +9,11 @@
  *   - 阶段标签与步序只来自真实 task.status / steps / WS task_progress；
  *   - 停止/重试已下沉到当前轮任务卡（TaskCard），顶栏不再持有动作按钮，只显示会话标题与实时状态；
  *   - budget_exceeded=true 时直接读该字段，文案固定为「预算已用尽，无法在此续跑」。
+ *   - V2-A3：同步状态（离线/重连中/恢复中/已同步时间/失败重试）只读 wsSyncState，
+ *     不新增弹窗、不改布局 IA；失败重试是用户显式操作（只读补拉，不写业务接口）。
  */
 import { computed } from 'vue'
+import { wsClient, wsSyncState } from '@/ws/client'
 import type { WorkbenchTaskHeader } from './types'
 
 const props = withDefaults(
@@ -100,6 +103,82 @@ const state_view = computed<StateView>(() => {
 const title = computed(
   () => props.session_title || props.header?.title || '新任务'
 )
+
+/* ------------------------------------------------------------------ */
+/* V2-A3：实时通道同步状态（离线/重连中/恢复中/已同步/失败重试）        */
+/* ------------------------------------------------------------------ */
+
+/** ISO 时间 → HH:mm:ss（本地时区；非法时间返回空串，不伪造） */
+function sync_clock(iso: string | null): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return ''
+  return date.toLocaleTimeString('zh-CN', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  })
+}
+
+/** 状态条视图：与 wsSyncState（ws/client.ts）单一来源，不在组件里猜状态 */
+const sync_view = computed(() => {
+  const connection = wsSyncState.connection
+  if (connection === 'idle') {
+    return { key: 'hidden', tone: 'idle', label: '', title: '', retry: false }
+  }
+  if (connection === 'closed') {
+    return {
+      key: 'offline',
+      tone: 'offline',
+      label: '离线',
+      title: '实时通道已断开；重连成功后会自动补拉',
+      retry: false
+    }
+  }
+  if (connection === 'connecting' || connection === 'reconnecting') {
+    return {
+      key: 'reconnecting',
+      tone: 'reconnecting',
+      label: '重连中',
+      title: '实时通道重连中',
+      retry: false
+    }
+  }
+  if (wsSyncState.phase === 'syncing') {
+    return {
+      key: 'syncing',
+      tone: 'syncing',
+      label: '恢复中',
+      title: `正在从服务端补拉数据（${wsSyncState.reason}）`,
+      retry: false
+    }
+  }
+  if (wsSyncState.phase === 'failed') {
+    return {
+      key: 'failed',
+      tone: 'failed',
+      label: '同步失败',
+      title: wsSyncState.error || '同步失败，点击重试',
+      retry: true
+    }
+  }
+  if (wsSyncState.last_sync_at) {
+    return {
+      key: 'synced',
+      tone: 'synced',
+      label: `已同步 ${sync_clock(wsSyncState.last_sync_at)}`,
+      title: '消息/步骤/计划/待审批已与权威数据对齐',
+      retry: false
+    }
+  }
+  return { key: 'online', tone: 'online', label: '实时在线', title: '实时通道在线', retry: false }
+})
+
+/** 用户显式点击「重试」才重发只读恢复请求，不自动循环 */
+function on_sync_retry(): void {
+  wsClient.retryRealtimeSync()
+}
 </script>
 
 <template>
@@ -120,6 +199,28 @@ const title = computed(
     </div>
 
     <div class="topbar__right">
+      <!-- V2-A3：实时同步状态（离线/重连中/恢复中/已同步时间/失败重试）；不新增弹窗、不改布局 IA -->
+      <span
+        v-if="sync_view.key !== 'hidden' && sync_view.key !== 'online'"
+        class="sync"
+        :class="`sync--${sync_view.tone}`"
+        role="status"
+        aria-live="polite"
+        :title="sync_view.title"
+      >
+        <i class="sync__dot" aria-hidden="true" />
+        <span class="sync__label">{{ sync_view.label }}</span>
+        <button
+          v-if="sync_view.retry"
+          type="button"
+          class="sync__retry"
+          title="重新同步消息/步骤/计划/待审批"
+          @click="on_sync_retry"
+        >
+          重试
+        </button>
+      </span>
+
       <!-- 八态状态条：颜色/文案都来自真实任务状态（空态不显示伪造的「无任务」状态） -->
       <span
         v-if="header"
@@ -223,6 +324,66 @@ const title = computed(
   display: none;
 }
 
+/* V2-A3 同步状态胶囊：与八态状态条并列，仅展示真实连接/恢复状态 */
+.sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: 220px;
+  padding: 0 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
+}
+.sync__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sync__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sync--synced {
+  color: var(--st-running, #2fd08a);
+  border-color: color-mix(in srgb, var(--st-running, #2fd08a) 30%, transparent);
+}
+.sync--syncing,
+.sync--reconnecting {
+  color: var(--st-waiting, #e3a72f);
+  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 30%, transparent);
+}
+.sync--syncing .sync__dot,
+.sync--reconnecting .sync__dot {
+  animation: now-pulse 1.4s ease-in-out infinite;
+}
+.sync--failed {
+  color: var(--st-error, #ff5a47);
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 36%, transparent);
+}
+.sync--offline {
+  color: var(--text-3, #9b9b9b);
+}
+.sync__retry {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.sync__retry:hover {
+  color: var(--text, #ececec);
+}
+
 /* 八态状态条：胶囊 30px */
 .now {
   display: inline-flex;
@@ -306,6 +467,9 @@ const title = computed(
   }
   .now {
     max-width: 190px;
+  }
+  .sync {
+    max-width: 150px;
   }
 }
 @media (max-width: 520px) {
