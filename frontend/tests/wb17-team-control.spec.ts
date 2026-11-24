@@ -217,6 +217,8 @@ describe('WB-17 · 组件源码门禁（无新 WS / 显式确认 / 操作后刷�
     expect(TEAM_PANEL).toContain('is_team_member_active(row as TeamMemberRow)')
     expect(TEAM_PANEL).toContain('can_reassign_member(row as TeamMemberRow)')
     expect(TEAM_PANEL).toContain('submitTaskInput(member.task_id')
+    expect(TEAM_PANEL).toContain("member.status === 'waiting_input'")
+    expect(TEAM_PANEL).toContain('postSteer(member.task_id')
     expect(TEAM_PANEL).not.toContain('submitTaskInput(props.parent_task_id')
   })
 

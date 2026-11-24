@@ -27,6 +27,7 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { AgentListItem } from '@/api/agent'
 import { submitTaskInput, type TaskDetail } from '@/api/task'
+import { postSteer } from '@/api/steer'
 import {
   attempt_label,
   build_team_member_rows,
@@ -176,8 +177,29 @@ async function submit_send(): Promise<void> {
   send_submitting.value = true
   send_error.value = ''
   try {
-    // 复用既有 input 通道：只定位成员 task_id，不广播、不新增消息协议
-    await submitTaskInput(member.task_id, { content: text, input_type: 'text' }, { silent: true })
+    // 复用既有 input/steer 通道：waiting_input 走 input；运行中走 steer（不广播、不新增协议）
+    if (member.status === 'waiting_input') {
+      await submitTaskInput(member.task_id, { content: text, input_type: 'text' }, { silent: true })
+    } else {
+      const message_id = crypto.randomUUID()
+      const result = await postSteer(member.task_id, {
+        clientMessageId: message_id,
+        queueId: message_id,
+        version: 1,
+        payload: {
+          text,
+          attachments: [],
+          mentions: [],
+          workspace: '',
+          model: 'chat',
+          mode: 'goal',
+          permission: 'default'
+        }
+      })
+      if (!result.accepted) {
+        throw new Error(result.reason || '插话未被成员受理')
+      }
+    }
     ElMessage.success(`已发送到成员「${member.role || member.key}」（任务 #${member.task_id}）`)
     send_target.value = null
     send_text.value = ''
@@ -410,7 +432,7 @@ async function submit_reassign(): Promise<void> {
       只读视图：成员身份/预算/依赖来自确认快照（team_plan_v1），运行态与摘要来自 AgentRun
       读模型与任务轮询；缺失显示「—」，每 15 秒随结构刷新（无新增 WebSocket）。
       控制为 owner-only：停止复用既有 agent-run stop（只停该成员）；发送复用既有 task
-      input（只到该成员，不广播）；改派需显式确认（旧 run 保留、不自动启动）。
+      input（waiting_input）或 steer（运行中），只到该成员，不广播；改派需显式确认（旧 run 保留、不自动启动）。
     </p>
 
     <!-- WB-17：成员 send（复用既有 POST /tasks/{task_id}/input，不新增协议） -->
@@ -422,7 +444,7 @@ async function submit_reassign(): Promise<void> {
     >
       <p class="team-panel__dialog-hint">
         目标成员任务 #{{ send_target?.task_id }}（只发送到该成员，不广播）。复用既有
-        task input 通道：仅当成员处于 waiting_input 时受理，其它状态由后端按既有语义拒绝。
+        task input/steer 通道：waiting_input 走 input，运行中走 steer；其它状态由后端按既有语义拒绝。
       </p>
       <el-input
         v-model="send_text"
