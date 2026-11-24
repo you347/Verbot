@@ -311,7 +311,7 @@ class TestSecurityForgedJwt:
 
     def test_s11_ws_forged_jwt_closed_1008(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
-        _set(monkeypatch, jwt_secret=_SECRET)
+        _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=True)
         with TestClient(app) as client:
             with pytest.raises(WebSocketDisconnect) as exc:
                 with client.websocket_connect(
@@ -321,9 +321,9 @@ class TestSecurityForgedJwt:
         assert exc.value.code == 1008
 
     def test_ws_valid_token_connects(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """正对照：合法 token + 白名单 Origin → 连接建立成功。"""
+        """正对照：合法 token + 白名单 Origin → 连接建立成功（迁移开关显式打开）。"""
         monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
-        _set(monkeypatch, jwt_secret=_SECRET)
+        _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=True)
         with TestClient(app) as client:
             with client.websocket_connect(
                 f"{_WS_URL}?token={_token(user_id=9)}", headers={"Origin": _ORIGIN}

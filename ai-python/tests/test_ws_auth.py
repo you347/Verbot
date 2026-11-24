@@ -50,6 +50,8 @@ _SECRET = "unit-secret"
 
 
 def _set(monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> None:
+    # V2-A6：旧 ?token= 默认拒绝；本文件专门回归旧路径，显式打开迁移开关。
+    kwargs.setdefault("ws_allow_jwt_query", True)
     for key, value in kwargs.items():
         if key in ("jwt_secret", "internal_key") and isinstance(value, str):
             value = SecretStr(value)
