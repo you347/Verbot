@@ -19,6 +19,7 @@ import { useStreamFollow } from '@/composables/useStreamFollow'
 import TaskCard from './TaskCard.vue'
 import { buildTurnIndex } from '@/stores/sessionCards'
 import { steered_badge_text } from '@/stores/messageQueue'
+import { useTaskStore, type ToolPermissionRequest } from '@/stores/task'
 import ToolCallCard from './ToolCallCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
@@ -187,6 +188,60 @@ const has_thinking = computed(() => thinking.value.steps.length > 0)
 const tool_steps = computed(() =>
   props.steps.filter((s) => !!s.tool_used && s.tool_used !== 'none')
 )
+
+/**
+ * V2-A1：审批请求 → 工具卡徽标（只读接线，不驱动弹窗）。
+ *
+ * 匹配优先级：`tool_call_id`（步骤若带出该字段）> `step_order`。
+ * 映射不到任何步骤时返回 null —— 徽标缺省，不影响 ToolPermissionDialog 的队列/回执。
+ */
+const task_store = useTaskStore()
+
+const approval_by_step_id = computed(() => {
+  const result = new Map<number, ToolPermissionRequest>()
+  const task_id = props.header?.id
+  if (task_id == null) return result
+  const requests = [...task_store.pendingPermissions, ...task_store.expiredPermissions].filter(
+    (item) => item.task_id === task_id
+  )
+  if (!requests.length) return result
+  for (const step of props.steps) {
+    // TaskStep 契约暂未带 tool_call_id；后端/后续步骤带出时优先按它精确匹配。
+    const call_id = (step as WorkbenchStep & { tool_call_id?: string | null }).tool_call_id
+    const hit = requests.find((request) => {
+      if (request.tool_call_id && call_id && request.tool_call_id === call_id) return true
+      return request.step_order != null && request.step_order === step.step_order
+    })
+    if (hit) result.set(step.id, hit)
+  }
+  return result
+})
+
+/** 工具卡渲染项：步骤 + 对应审批（可能为 null） */
+const tool_cards = computed(() =>
+  tool_steps.value.map((step) => ({
+    step,
+    approval: approval_by_step_id.value.get(step.id) ?? null
+  }))
+)
+
+/** 审批徽标文案（与 ToolPermissionDialog 同口径，只读） */
+function approval_label(status: string): string {
+  switch (status) {
+    case 'submitting':
+      return '审批提交中'
+    case 'failed':
+      return '审批提交失败'
+    case 'approved':
+      return '审批已允许'
+    case 'denied':
+      return '审批已拒绝'
+    case 'expired':
+      return '审批已过期'
+    default:
+      return '待审批'
+  }
+}
 
 /** 阶段标签（真实任务状态驱动，不编造） */
 const phase_label = computed(() => {
@@ -388,21 +443,29 @@ defineExpose({ scroll_el: () => stream_ref.value })
               :duration="thinking.duration"
               :phase_label="phase_label"
             />
-            <div v-if="tool_steps.length" class="process__tools">
-              <ToolCallCard
-                v-for="s in tool_steps"
-                :key="s.id"
-                :tool="s.tool_used"
-                :description="s.description"
-                :status="s.status"
-                :duration_ms="s.duration_ms"
-                :progress="live_step_order === s.step_order ? live_progress : null"
-                :step_order="s.step_order"
-                :total_steps="steps.length"
-                :tags="s.tags"
-                :input_params="s.input_params"
-                :output_result="s.output_result"
-              />
+            <div v-if="tool_cards.length" class="process__tools">
+              <div v-for="card in tool_cards" :key="card.step.id" class="process__tool">
+                <span
+                  v-if="card.approval"
+                  class="conv__approval"
+                  :class="`is-${card.approval.status}`"
+                  data-v2a1-approval-badge
+                >
+                  {{ approval_label(card.approval.status) }}
+                </span>
+                <ToolCallCard
+                  :tool="card.step.tool_used"
+                  :description="card.step.description"
+                  :status="card.step.status"
+                  :duration_ms="card.step.duration_ms"
+                  :progress="live_step_order === card.step.step_order ? live_progress : null"
+                  :step_order="card.step.step_order"
+                  :total_steps="steps.length"
+                  :tags="card.step.tags"
+                  :input_params="card.step.input_params"
+                  :output_result="card.step.output_result"
+                />
+              </div>
             </div>
           </div>
 
@@ -492,21 +555,29 @@ defineExpose({ scroll_el: () => stream_ref.value })
             :duration="thinking.duration"
             :phase_label="phase_label"
           />
-          <div v-if="tool_steps.length" class="process__tools">
-            <ToolCallCard
-              v-for="s in tool_steps"
-              :key="s.id"
-              :tool="s.tool_used"
-              :description="s.description"
-              :status="s.status"
-              :duration_ms="s.duration_ms"
-              :progress="live_step_order === s.step_order ? live_progress : null"
-              :step_order="s.step_order"
-              :total_steps="steps.length"
-              :tags="s.tags"
-              :input_params="s.input_params"
-              :output_result="s.output_result"
-            />
+          <div v-if="tool_cards.length" class="process__tools">
+            <div v-for="card in tool_cards" :key="card.step.id" class="process__tool">
+              <span
+                v-if="card.approval"
+                class="conv__approval"
+                :class="`is-${card.approval.status}`"
+                data-v2a1-approval-badge
+              >
+                {{ approval_label(card.approval.status) }}
+              </span>
+              <ToolCallCard
+                :tool="card.step.tool_used"
+                :description="card.step.description"
+                :status="card.step.status"
+                :duration_ms="card.step.duration_ms"
+                :progress="live_step_order === card.step.step_order ? live_progress : null"
+                :step_order="card.step.step_order"
+                :total_steps="steps.length"
+                :tags="card.step.tags"
+                :input_params="card.step.input_params"
+                :output_result="card.step.output_result"
+              />
+            </div>
           </div>
 
           <!-- 思考中：三个 6px 圆点（clone 形体） -->
@@ -720,6 +791,27 @@ defineExpose({ scroll_el: () => stream_ref.value })
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* V2-A1：工具卡审批徽标（只读展示，映射不到不渲染） */
+.process__tool {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.conv__approval {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--st-waiting, #e3a72f) 42%, transparent);
+  color: var(--st-waiting, #e3a72f);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.conv__approval.is-failed,
+.conv__approval.is-expired {
+  color: var(--st-error, #ff5a47);
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
 }
 
 /* 思考中：三个 6px 圆点 */

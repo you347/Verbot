@@ -114,6 +114,8 @@ def _child_state(**overrides: Any) -> dict[str, Any]:
         "permission_mode": "workspace_write",
         "tool_allowlist": ["file_read"],
         "run_id": "run-9001",
+        # V2-A1：审批绑定父 mandate 的策略版本；缺失会 fail-closed。
+        "mandate_policy_version": "pv-wb10",
     }
     state.update(overrides)
     return state
@@ -449,7 +451,7 @@ def test_child_ask_routes_to_parent_and_parent_decision_applies(
     assert requested[0]["payload"]["approval_task_id"] == 8001
     assert decided[0]["payload"]["decision"] == "allow_once"
     assert decided[0]["payload"]["reason"] == "approved_once"
-    forbidden = ("secret-command-text", "command", "args")
+    forbidden = ("secret-command-text", '"args":', '"command":')
     for event in (requested[0], decided[0]):
         serialized = json.dumps(event, ensure_ascii=False)
         for token in forbidden:

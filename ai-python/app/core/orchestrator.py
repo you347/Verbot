@@ -58,6 +58,8 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, TypedDict
 
@@ -123,6 +125,8 @@ class TaskRunContext:
     permission_mode: Optional[str] = None
     #: WB-15 C1：审批归属任务（团队成员=父任务 id；None = 本任务）。
     approval_task_id: Optional[int] = None
+    #: V2-A1：本次执行的 Mandate 策略版本（审批绑定依据；缺失时审批 fail-closed）。
+    mandate_policy_version: str = ""
     cancelled: bool = False
     waiting_confirmation: bool = False
     #: SE-6B：澄清挂起（与 plan 确认并列，用于 ctx 保留判定与续跑路由）。
@@ -174,8 +178,75 @@ def _tool_risk(name: str) -> str:
 def _mcp_permission_reason(name: str) -> str:
     return f"MCP 外部工具 {name} 会把参数发送给外部 MCP server，执行前需要你确认"
 
-#: 等待中的许可请求：``(task_id, request_id) -> Future[decision]``。
-_pending_permissions: dict[tuple[int, str], asyncio.Future] = {}
+
+class PermissionResolution(str, Enum):
+    """V2-A1：审批回执的解析结果（区分幂等与冲突，路由据此返回 200/404/409）。"""
+
+    RESOLVED = "resolved"
+    IDEMPOTENT = "idempotent"
+    CONFLICT = "conflict"
+    NOT_FOUND = "not_found"
+
+
+@dataclass
+class PendingToolPermission:
+    """V2-A1：等待中的审批请求（future + 绑定元数据 + 已决状态）。
+
+    - ``future`` 只由本模块 resolve 设置一次；
+    - ``decision`` 非空表示已决（重复同决定幂等、不同决定 conflict）；
+    - ``expired`` 为 True 时一律 404，不重新创建 Future、不假装批准。
+    """
+
+    future: "asyncio.Future[str]"
+    tool: str
+    args_hash: str
+    policy_version: str
+    run_id: str
+    expires_at: float
+    agent_id: int = 0
+    decision: Optional[str] = None
+    expired: bool = False
+
+
+#: 等待中的许可请求：``(panel_task_id, request_id) -> PendingToolPermission``。
+#: V2-A1：decision 不再在结束时立即删除 —— 保留已决状态以支持同决定幂等/异决定冲突；
+#: 任务上下文释放时由 ``_purge_pending_permissions`` 统一清理。
+_pending_permissions: dict[tuple[int, str], PendingToolPermission] = {}
+
+
+def _normalize_tool_args(args: Optional[Mapping[str, Any]]) -> str:
+    """规范化工具参数：键排序 + UTF-8 + 紧凑分隔符（跨进程稳定）。
+
+    不用 ``repr``/``str(dict)``：它们的空格/键序不稳定，会导致同一参数在不同
+    CPython 版本或字典插入顺序下 hash 不一致。
+    """
+    return json.dumps(
+        dict(args or {}),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _tool_args_hash(args: Optional[Mapping[str, Any]]) -> str:
+    """工具参数 SHA-256（64 位小写十六进制），Java 落库/回执复核同一口径。"""
+    return hashlib.sha256(_normalize_tool_args(args).encode("utf-8")).hexdigest()
+
+
+def _purge_pending_permissions(task_id: Optional[int]) -> None:
+    """清掉某个审批归属任务的挂起/已决记录（上下文释放时调用，防进程内泄漏）。"""
+    if task_id is None:
+        return
+    key_task = int(task_id)
+    for key in [key for key in _pending_permissions if key[0] == key_task]:
+        _pending_permissions.pop(key, None)
+
+
+def _iso_expires_at(seconds: int) -> str:
+    """生成与 WS ``timestamp`` 同格式的过期时间（UTC，毫秒精度）。"""
+    expires = datetime.now(timezone.utc) + timedelta(seconds=max(0, int(seconds)))
+    return expires.strftime("%Y-%m-%dT%H:%M:%S.") + f"{expires.microsecond // 1000:03d}Z"
 
 #: 任务级"本任务内允许此类操作"的授权集合：``task_id -> {tool}``。
 _task_permission_grants: dict[int, set[str]] = {}
@@ -420,6 +491,8 @@ class TaskGraphState(TypedDict, total=False):
     interactive: bool
     #: 子 run 生效权限模式（已 min 且 auto→workspace_write；空 = 用全局模式）。
     permission_mode: str
+    #: V2-A1：Mandate 策略版本（审批与参数/策略绑定；缺失时审批 fail-closed）。
+    mandate_policy_version: str
     # ---- SE-6B clarify（D58）：评估器驱动的挂起类型（未声明的键会被 LangGraph 丢弃）----
     clarify_criteria: list[dict[str, Any]]
     clarify_draft: dict[str, Any]
@@ -1425,6 +1498,10 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         # WB-15 C1：团队成员权限/审批归属（旧路径 payload 无字段 → None，行为不变）
         permission_mode=getattr(payload, "permission_mode", None),
         approval_task_id=getattr(payload, "approval_task_id", None),
+        # V2-A1：审批绑定策略版本（_validate_mandate 已保证 mandate/policy_version 非空）
+        mandate_policy_version=str(
+            getattr(getattr(payload, "mandate", None), "policy_version", "") or ""
+        ),
     )
     _running_tasks[task_id] = ctx
     # 重启救援：把最小上下文留在 Redis，配合落盘 checkpoint 才能续跑（见 submit_user_input）
@@ -1483,6 +1560,8 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         # WB-15 C1：团队通道成员权限模式/审批归属（旧路径为空/None，行为不变）
         "permission_mode": str(ctx.permission_mode or ""),
         "approval_task_id": ctx.approval_task_id,
+        # V2-A1：Mandate 策略版本随图状态走，审批时与 Java/tool/args_hash 一起绑定。
+        "mandate_policy_version": str(ctx.mandate_policy_version or ""),
         "tokens_used": 0,
         "budget_warned": False,
         "budget_exceeded": False,
@@ -1574,6 +1653,8 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
             _running_tasks.pop(ctx.task_id, None)
             # V3-P：ctx 释放即清撤销标记，避免泄漏到后续同 id 任务。
             _revoked_mandates.pop(ctx.task_id, None)
+            # V2-A1：审批挂起/已决记录随任务上下文释放清理（幂等）。
+            _purge_pending_permissions(ctx.task_id)
 
 
 async def _park_for_plan_confirmation(ctx: TaskRunContext, result: Mapping[str, Any]) -> None:
@@ -1872,6 +1953,8 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
             _running_tasks.pop(ctx.task_id, None)
             # V3-P：resume 结束即清撤销标记，避免泄漏到后续任务。
             _revoked_mandates.pop(ctx.task_id, None)
+            # V2-A1：审批挂起/已决记录随任务上下文释放清理（幂等）。
+            _purge_pending_permissions(ctx.task_id)
 
 
 def _first_interrupt_value(result: Mapping[str, Any]) -> Any:
@@ -2191,6 +2274,8 @@ async def _remember_ctx_breadcrumb(ctx: TaskRunContext) -> None:
                 "input_text": ctx.input_text,
                 "command_mode": ctx.command_mode,
                 "token_budget": ctx.token_budget,
+                # V2-A1：策略版本随面包屑存活；缺失（旧面包屑）时续跑审批 fail-closed。
+                "mandate_policy_version": ctx.mandate_policy_version,
             },
             ensure_ascii=False,
         )
@@ -2229,6 +2314,8 @@ async def _restore_ctx_breadcrumb(task_id: int) -> Optional[TaskRunContext]:
             # P5/R5：旧面包屑无 run_id → 空串；续跑心跳 WARN 跳过，回调也不带 run。
             run_id=data.get("run_id") or "",
             token_budget=data.get("token_budget"),
+            # V2-A1：旧面包屑无该字段 → 空串；续跑审批按 approval_unavailable 拒绝。
+            mandate_policy_version=str(data.get("mandate_policy_version") or ""),
         )
     except Exception:  # noqa: BLE001
         logger.warning("读任务上下文面包屑失败：task_id=%s", task_id, exc_info=True)
@@ -2380,8 +2467,19 @@ async def _emit_tool_permission_request(
     expires_in: int,
     risk: str = "exec",
     reason: Optional[str] = None,
+    run_id: Optional[str] = None,
+    args_hash: Optional[str] = None,
+    policy_version: Optional[str] = None,
+    step_order: Optional[int] = None,
+    tool_call_id: Optional[str] = None,
+    expires_at: Optional[str] = None,
 ) -> None:
-    """推送 ``tool_permission_request`` 事件（操作许可）。"""
+    """推送 ``tool_permission_request`` 事件（操作许可）。
+
+    V2-A1：additive 携带 run_id/args_hash/policy_version/step_order/tool_call_id/expires_at；
+    旧字段（request_id/task_id/agent_id/tool/args/workspace_path/risk/expires_in/reason）
+    保持原样，缺失新字段的前端仍按旧逻辑展示。
+    """
     from app.routers.ws import get_connection_manager
     from app.schemas.ws_events import build_tool_permission_request
 
@@ -2395,6 +2493,12 @@ async def _emit_tool_permission_request(
         risk=risk,
         expires_in=expires_in,
         reason=reason or f"{tool} 可在本机执行任意命令，执行前需要你确认",
+        run_id=run_id,
+        args_hash=args_hash,
+        policy_version=policy_version,
+        step_order=step_order,
+        tool_call_id=tool_call_id,
+        expires_at=expires_at,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
 
@@ -2806,6 +2910,18 @@ async def _call_tool_handler_with_snapshot(
     return result
 
 
+async def _register_tool_permission_with_java(**payload: Any) -> None:
+    """V2-A1：把审批请求注册到 Java（必须在发 WS 面板之前）。
+
+    单独抽成模块级函数便于单测替换；生产路径走 ``JavaCallbackClient`` 的
+    ``/api/v1/internal/tool-permissions``（X-Internal-Key，按 request_id 幂等）。
+    失败由调用方 fail-closed，绝不把未经持久化的审批暴露成“可批准”。
+    """
+    from app.services.java_callback import get_java_callback_client
+
+    await get_java_callback_client().register_tool_permission(**payload)
+
+
 async def _request_tool_permission(
     *,
     state: Optional[TaskGraphState],
@@ -2816,6 +2932,8 @@ async def _request_tool_permission(
     risk: Optional[str] = None,
     reason: Optional[str] = None,
     approval_task_id: Optional[int] = None,
+    step_order: Optional[int] = None,
+    tool_call_id: Optional[str] = None,
 ) -> str:
     """挂起等待用户/leader 对高风险工具的决定。
 
@@ -2826,6 +2944,14 @@ async def _request_tool_permission(
     WB-10 / D7（审批集中 leader）：delegate 子 run 传 ``approval_task_id=父任务 id``，
     许可面板与回执都归属父任务（leader 会话），子任务 id 不作为审批中心；
     子 run 自身无法 resolve（``resolve_tool_permission`` 只有用户回执入口）。
+
+    V2-A1：
+      - 审批绑定 ``tool + args_hash + policy_version + run_id``；参数 hash 为规范化
+        JSON（键排序/UTF-8/SHA-256）；
+      - **先注册 Java 再发 WS**；缺 policy_version 或注册失败 → 不弹面板，
+        按 deny（``approval_unavailable``）审计收口；
+      - ``_pending_permissions`` 保留已决状态（同决定幂等/异决定 conflict），
+        由任务上下文释放路径统一清理。
     """
     if not task_id or state is None:
         # 无任务上下文（单元测试/内部调用）不阻塞
@@ -2839,11 +2965,12 @@ async def _request_tool_permission(
         _assert_mandate_active(int(approval_task_id) if approval_task_id else None)
     panel_task_id = int(approval_task_id or task_id)
 
+    # V2-A1：绑定字段从执行上下文带入；缺失时 fail-closed，不伪造版本。
+    policy_version = str(state.get("mandate_policy_version") or "").strip()
+    run_id = str(state.get("run_id") or "")
+    args_hash = _tool_args_hash(args)
+
     request_id = uuid.uuid4().hex[:12]
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future = loop.create_future()
-    # 回执按 leader 任务 id 归档：前端只能以父任务 id 回执（子任务 id 不弹出/不可批）。
-    _pending_permissions[(panel_task_id, request_id)] = future
     timeout = int(getattr(settings, "tool_permission_timeout_seconds", 120) or 120)
     if reason is None:
         if _is_mcp_tool(tool):
@@ -2861,12 +2988,77 @@ async def _request_tool_permission(
             "tool": tool,
             "agent_id": int(state.get("agent_id") or 0),
             "approval_task_id": panel_task_id,
+            "args_hash": args_hash,
         }
+        if policy_version:
+            payload["policy_version"] = policy_version
+        if run_id:
+            payload["run_id"] = run_id
         mode = str(state.get("permission_mode") or "")
         if mode:
             payload["mode"] = mode
         payload.update({key: value for key, value in extra.items() if value is not None})
         return payload
+
+    async def _deny_without_panel(reason_code: str) -> str:
+        """注册不可用/缺策略版本：不弹可批准面板，按 deny 审计收口。"""
+        logger.error(
+            "审批不可用，按拒绝处理：task_id=%s tool=%s request_id=%s reason=%s",
+            task_id, tool, request_id, reason_code,
+        )
+        await _emit_semantic_event(
+            "permission_decided",
+            task_id=task_id,
+            run_id=run_id,
+            semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
+            payload=_audit_payload(decision="deny", reason=reason_code),
+            correlation_id=request_id,
+        )
+        return "deny"
+
+    if not policy_version:
+        # 不使用伪造版本：缺失意味着无法证明审批绑定的是哪一版策略。
+        return await _deny_without_panel("approval_unavailable")
+
+    try:
+        await _register_tool_permission_with_java(
+            task_id=int(task_id),
+            approval_task_id=panel_task_id,
+            request_id=request_id,
+            user_id=int(state.get("user_id") or 0),
+            agent_id=int(state.get("agent_id") or 0),
+            run_id=run_id,
+            tool=tool,
+            risk=risk,
+            args=args,
+            args_hash=args_hash,
+            policy_version=policy_version,
+            workspace_path=workspace_path or "",
+            reason=reason,
+            expires_in=timeout,
+            step_order=step_order,
+            tool_call_id=tool_call_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 注册失败必须 fail-closed，不弹面板
+        logger.warning(
+            "审批注册失败，按拒绝处理：task_id=%s tool=%s request_id=%s error=%s",
+            task_id, tool, request_id, type(exc).__name__,
+        )
+        return await _deny_without_panel("approval_unavailable")
+
+    loop = asyncio.get_running_loop()
+    future: "asyncio.Future[str]" = loop.create_future()
+    expires_at_iso = _iso_expires_at(timeout)
+    # 回执按 leader 任务 id 归档：前端只能以父任务 id 回执（子任务 id 不弹出/不可批）。
+    _pending_permissions[(panel_task_id, request_id)] = PendingToolPermission(
+        future=future,
+        tool=tool,
+        args_hash=args_hash,
+        policy_version=policy_version,
+        run_id=run_id,
+        expires_at=time.monotonic() + timeout,
+        agent_id=int(state.get("agent_id") or 0),
+    )
 
     try:
         # WB-3d：permission_requested 在面板发出前（只加上报，不改许可语义）。
@@ -2874,7 +3066,7 @@ async def _request_tool_permission(
         await _emit_semantic_event(
             "permission_requested",
             task_id=task_id,
-            run_id=str(state.get("run_id") or ""),
+            run_id=run_id,
             semantic_key=f"permission:{int(task_id)}:{request_id}:requested",
             payload=_audit_payload(risk=risk, reason="approval_required"),
             correlation_id=request_id,
@@ -2891,6 +3083,12 @@ async def _request_tool_permission(
             expires_in=timeout,
             risk=risk,
             reason=reason,
+            run_id=run_id,
+            args_hash=args_hash,
+            policy_version=policy_version,
+            step_order=step_order,
+            tool_call_id=tool_call_id,
+            expires_at=expires_at_iso,
         )
         logger.info(
             "等待用户许可：task_id=%s panel_task_id=%s tool=%s request_id=%s",
@@ -2898,12 +3096,15 @@ async def _request_tool_permission(
         )
         decision = await asyncio.wait_for(future, timeout=timeout)
     except asyncio.TimeoutError:
+        entry = _pending_permissions.get((panel_task_id, request_id))
+        if entry is not None:
+            entry.expired = True
         logger.warning("操作许可超时，按拒绝处理：task_id=%s tool=%s", task_id, tool)
         # 超时也是「已决定」：事件写 timeout（返回值仍是 deny，语义不变）。
         await _emit_semantic_event(
             "permission_decided",
             task_id=task_id,
-            run_id=str(state.get("run_id") or ""),
+            run_id=run_id,
             semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
             payload=_audit_payload(decision="timeout", reason="timeout"),
             correlation_id=request_id,
@@ -2918,24 +3119,173 @@ async def _request_tool_permission(
         await _emit_semantic_event(
             "permission_decided",
             task_id=task_id,
-            run_id=str(state.get("run_id") or ""),
+            run_id=run_id,
             semantic_key=f"permission:{int(task_id)}:{request_id}:decided",
             payload=_audit_payload(decision=decision, reason=decision_reason),
             correlation_id=request_id,
         )
         return decision
-    finally:
-        _pending_permissions.pop((panel_task_id, request_id), None)
 
 
-def resolve_tool_permission(*, task_id: int, request_id: str, decision: str) -> bool:
-    """把用户决定交给等待中的工具调用；找不到/已结束时返回 False。"""
+def _permission_binding_mismatch(
+    entry: PendingToolPermission,
+    *,
+    tool: Optional[str],
+    args_hash: Optional[str],
+    policy_version: Optional[str],
+    run_id: Optional[str],
+    require_all: bool,
+) -> Optional[str]:
+    """返回首个不一致字段名（None = 一致）。
+
+    ``require_all=True`` 时缺失绑定字段也视为不一致（回执接口 fail-closed）；
+    ``require_all=False`` 仅校验显式传入的字段（兼容旧单测/内部调用）。
+    """
+    if require_all:
+        if not tool or not args_hash or not policy_version or not run_id:
+            return "missing_binding"
+    if tool is not None and tool != entry.tool:
+        return "tool_mismatch"
+    if args_hash is not None and args_hash != entry.args_hash:
+        return "args_hash_mismatch"
+    if policy_version is not None and policy_version != entry.policy_version:
+        return "policy_version_mismatch"
+    if run_id is not None and run_id != entry.run_id:
+        return "run_id_mismatch"
+    return None
+
+
+def _resolve_tool_permission_impl(
+    *,
+    task_id: int,
+    request_id: str,
+    decision: str,
+    tool: Optional[str],
+    args_hash: Optional[str],
+    policy_version: Optional[str],
+    run_id: Optional[str],
+    require_all: bool,
+) -> tuple[PermissionResolution, Optional[PendingToolPermission], Optional[str]]:
     normalized = decision if decision in ("allow_once", "allow_task", "deny") else "deny"
-    future = _pending_permissions.get((int(task_id), request_id))
-    if future is None or future.done():
-        return False
-    future.set_result(normalized)
-    return True
+    entry = _pending_permissions.get((int(task_id), request_id))
+    if entry is None:
+        return PermissionResolution.NOT_FOUND, None, "not_found"
+    if entry.expired or time.monotonic() > entry.expires_at or entry.future.cancelled():
+        entry.expired = True
+        return PermissionResolution.NOT_FOUND, entry, "expired"
+    mismatch = _permission_binding_mismatch(
+        entry,
+        tool=tool,
+        args_hash=args_hash,
+        policy_version=policy_version,
+        run_id=run_id,
+        require_all=require_all,
+    )
+    if mismatch is not None:
+        # 篡改 tool/args_hash/policy_version/run_id：拒绝执行，且不改动已挂起请求。
+        return PermissionResolution.CONFLICT, entry, mismatch
+    if entry.decision is not None:
+        if entry.decision == normalized:
+            return PermissionResolution.IDEMPOTENT, entry, "duplicate_same_decision"
+        return PermissionResolution.CONFLICT, entry, "decision_conflict"
+    if entry.future.done():
+        try:
+            existing = str(entry.future.result())
+        except Exception:  # noqa: BLE001 - 已取消/异常都视为无可复用决定
+            existing = ""
+        if existing == normalized:
+            return PermissionResolution.IDEMPOTENT, entry, "duplicate_same_decision"
+        return PermissionResolution.CONFLICT, entry, "decision_conflict"
+    entry.decision = normalized
+    entry.future.set_result(normalized)
+    return PermissionResolution.RESOLVED, entry, None
+
+
+async def _audit_permission_rejection(
+    *,
+    task_id: int,
+    request_id: str,
+    entry: PendingToolPermission,
+    reason: str,
+) -> None:
+    """审计一次被拒绝的审批回执（绑定不符/重复异决定），不改变挂起状态。"""
+    await _emit_semantic_event(
+        "permission_decided",
+        task_id=task_id,
+        run_id=entry.run_id,
+        semantic_key=f"permission:{int(task_id)}:{request_id}:rejected:{reason}",
+        payload={
+            "request_id": request_id,
+            "tool": entry.tool,
+            "agent_id": entry.agent_id,
+            "args_hash": entry.args_hash,
+            "policy_version": entry.policy_version,
+            "run_id": entry.run_id,
+            "decision": "rejected",
+            "reason": reason,
+        },
+        correlation_id=request_id,
+    )
+
+
+async def resolve_tool_permission_checked(
+    *,
+    task_id: int,
+    request_id: str,
+    decision: str,
+    tool: Optional[str],
+    args_hash: Optional[str],
+    policy_version: Optional[str],
+    run_id: Optional[str],
+) -> PermissionResolution:
+    """V2-A1：回执校验入口（内部路由使用，绑定字段缺失/不符一律 conflict）。
+
+    过期/不存在 → 404；绑定不符或异决定 → conflict；已决同决定 → 幂等成功。
+    不重新创建 Future，不把超时请求“复活”成可批准。
+    """
+    status, entry, reason = _resolve_tool_permission_impl(
+        task_id=task_id,
+        request_id=request_id,
+        decision=decision,
+        tool=tool,
+        args_hash=args_hash,
+        policy_version=policy_version,
+        run_id=run_id,
+        require_all=True,
+    )
+    if status == PermissionResolution.CONFLICT and entry is not None and reason:
+        await _audit_permission_rejection(
+            task_id=task_id, request_id=request_id, entry=entry, reason=reason
+        )
+    return status
+
+
+def resolve_tool_permission(
+    *,
+    task_id: int,
+    request_id: str,
+    decision: str,
+    tool: Optional[str] = None,
+    args_hash: Optional[str] = None,
+    policy_version: Optional[str] = None,
+    run_id: Optional[str] = None,
+) -> bool:
+    """把用户决定交给等待中的工具调用。
+
+    兼容旧调用签名（只传 task/request/decision）；显式传入绑定字段时会一并复核。
+    返回 True 表示已生效或重复同决定幂等成功；找不到/过期/冲突返回 False。
+    """
+    status, _entry, _reason = _resolve_tool_permission_impl(
+        task_id=task_id,
+        request_id=request_id,
+        decision=decision,
+        tool=tool,
+        args_hash=args_hash,
+        policy_version=policy_version,
+        run_id=run_id,
+        require_all=False,
+    )
+    return status in (PermissionResolution.RESOLVED, PermissionResolution.IDEMPOTENT)
 
 
 async def _emit_plan_review(
@@ -3968,6 +4318,9 @@ async def _call_llm_for_reply(
                         ),
                         risk=_tool_risk(name) if _is_mcp_tool(name) else None,
                         approval_task_id=approver_task_id or None,
+                        # V2-A1：带步骤/调用 ID，前端工具卡可映射审批徽标。
+                        step_order=event_step,
+                        tool_call_id=tool_call_id,
                     )
                     if decision == "allow_task" and not policy_ask:
                         _task_permission_grants.setdefault(int(task_id or -1), set()).add(name)
@@ -5677,6 +6030,7 @@ async def _run_worker_subtask(
     interactive: bool = True,
     permission_mode: Optional[str] = None,
     token_budget: Optional[int] = None,
+    mandate_policy_version: Optional[str] = None,
 ) -> dict[str, Any]:
     """默认 worker 运行器：用**参数化的单 Agent 图**跑一个子任务。
 
@@ -5719,6 +6073,8 @@ async def _run_worker_subtask(
         "approval_task_id": int(approval_task_id) if approval_task_id else None,
         "interactive": bool(interactive),
         "permission_mode": str(permission_mode or ""),
+        # V2-A1：子 run 审批绑定策略版本（缺失时审批 fail-closed）。
+        "mandate_policy_version": str(mandate_policy_version or ""),
     }
     config = {
         "configurable": {
@@ -5916,6 +6272,7 @@ async def run_supervisor_task(
     permission_mode: Optional[str] = None,
     report_parent_status: Optional[bool] = None,
     token_budget: Optional[int] = None,
+    mandate_policy_version: Optional[str] = None,
 ) -> dict[str, Any]:
     """多 Agent 编排入口：调度器排程 → 并行 worker（参数化单 Agent 图）→ 管理者汇总。
 
@@ -5966,6 +6323,8 @@ async def run_supervisor_task(
                 interactive=interactive,
                 permission_mode=permission_mode,
                 token_budget=token_budget,
+                # V2-A1：审批绑定策略版本随子 run 传递（缺失时审批 fail-closed）。
+                mandate_policy_version=mandate_policy_version,
             )
 
         runner: WorkerRunner = _default_runner
@@ -6595,6 +6954,8 @@ async def run_delegate_child(
             report_parent_status=False,
             # WB-13：子 run 预算（None = 不限制）→ 子 worker state；耗尽走 error 收口。
             token_budget=token_budget,
+            # V2-A1：审批与父 mandate 的策略版本绑定（缺失时子 run 审批 fail-closed）。
+            mandate_policy_version=str((mandate or {}).get("policy_version") or ""),
         )
     except asyncio.CancelledError:
         await _finalize_delegate_terminal(

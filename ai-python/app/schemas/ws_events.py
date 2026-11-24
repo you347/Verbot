@@ -220,6 +220,25 @@ class ToolPermissionData(BaseModel):
     risk: str = Field(default="exec", description="风险级别：exec / write / network")
     expires_in: int = Field(default=120, description="等待秒数，超时按拒绝处理")
     reason: str = Field(default="", description="为什么要这个权限（给用户看的说明）")
+    # ---- V2-A1（additive）：审批与参数/策略绑定 + 断线补拉所需字段 ----
+    # 旧字段一律保留；以下字段缺失时前端回退旧行为（expires_in 倒计时）。
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id；V2-A1）")
+    args_hash: Optional[str] = Field(
+        default=None, description="规范化工具参数 SHA-256（键排序/UTF-8；V2-A1）"
+    )
+    policy_version: Optional[str] = Field(
+        default=None, description="Mandate 策略版本（审批绑定的依据；V2-A1）"
+    )
+    step_order: Optional[int] = Field(
+        default=None, description="对应任务步骤序号（有则前端工具卡可映射）；V2-A1"
+    )
+    tool_call_id: Optional[str] = Field(
+        default=None, description="LLM tool_call_id（有则前端工具卡可映射）；V2-A1"
+    )
+    expires_at: Optional[str] = Field(
+        default=None,
+        description="过期时间 ISO 8601（UTC，yyyy-MM-ddTHH:mm:ss.SSSZ；V2-A1）",
+    )
 
 
 class TtsRequestData(BaseModel):
@@ -387,8 +406,18 @@ def build_tool_permission_request(
     risk: str = "exec",
     expires_in: int = 120,
     reason: str = "",
+    run_id: Optional[str] = None,
+    args_hash: Optional[str] = None,
+    policy_version: Optional[str] = None,
+    step_order: Optional[int] = None,
+    tool_call_id: Optional[str] = None,
+    expires_at: Optional[str] = None,
 ) -> dict[str, Any]:
-    """构造 ``tool_permission_request`` 消息（操作许可）。"""
+    """构造 ``tool_permission_request`` 消息（操作许可）。
+
+    V2-A1：新增字段全部 **可选且 additive**（run_id/args_hash/policy_version/
+    step_order/tool_call_id/expires_at），旧调用方不传时事件结构与旧版一致。
+    """
     return _envelope(
         WsMessageType.TOOL_PERMISSION.value,
         ToolPermissionData(
@@ -401,6 +430,12 @@ def build_tool_permission_request(
             risk=risk,
             expires_in=expires_in,
             reason=reason,
+            run_id=run_id,
+            args_hash=args_hash,
+            policy_version=policy_version,
+            step_order=step_order,
+            tool_call_id=tool_call_id,
+            expires_at=expires_at,
         ),
     )
 

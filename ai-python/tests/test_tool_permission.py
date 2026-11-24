@@ -36,6 +36,9 @@ def _state() -> dict[str, Any]:
         "agent_id": AGENT_ID,
         "user_id": USER_ID,
         "workspace_path": WORKSPACE,
+        # V2-A1：审批必须绑定策略版本；缺失会按 approval_unavailable 拒绝。
+        "mandate_policy_version": "pv-test",
+        "run_id": "run-test-99",
     }
 
 
@@ -56,6 +59,7 @@ class _CaptureEmit:
         expires_in: int,
         risk: str = "exec",
         reason: Any = None,
+        **extra: Any,
     ) -> None:
         self.calls.append(
             {
@@ -68,6 +72,7 @@ class _CaptureEmit:
                 "reason": reason,
                 "task_id": state["task_id"],
                 "agent_id": state["agent_id"],
+                **extra,
             }
         )
 

@@ -471,7 +471,13 @@
     "workspace_path": "C:/Users/demo/workspace",
     "risk": "exec",
     "expires_in": 120,
-    "reason": "shell_exec 可在本机执行任意命令，执行前需要你确认"
+    "reason": "shell_exec 可在本机执行任意命令，执行前需要你确认",
+    "run_id": "run-20261126-9f3a1c22",
+    "args_hash": "6d1b0f7c2a5e8d3b4c9f0a1e2d3c4b5a69788796a5b4c3d2e1f001122334455",
+    "policy_version": "mandate-pv-20261126-01",
+    "step_order": 3,
+    "tool_call_id": "call_a1b2c3d4",
+    "expires_at": "2026-10-24T02:12:00.000Z"
   }
 }
 ```
@@ -486,6 +492,18 @@
 | `risk` | String | 风险级别，当前固定 `exec` |
 | `expires_in` | Int | 等待秒数；**超时按拒绝处理**（无人值守时默认"不做"） |
 | `reason` | String | 给用户看的说明 |
+| `run_id` | String? | **V2-A1 additive**：本次运行实例 ID（`task_runs.run_id`）；回执复核时参与绑定 |
+| `args_hash` | String? | **V2-A1 additive**：规范化参数 SHA-256（键排序 / UTF-8 / 64 位小写十六进制）；回执时 Python 复核，不符即拒绝执行 |
+| `policy_version` | String? | **V2-A1 additive**：发起审批时的 Mandate 策略版本；回执时复核，不符即拒绝执行 |
+| `step_order` | Int? | **V2-A1 additive**：对应任务步骤序号；前端工具卡审批徽标映射键（映射不到不影响弹窗队列） |
+| `tool_call_id` | String? | **V2-A1 additive**：LLM tool_call_id；工具卡审批徽标优先映射键（步骤未带该字段时退化用 `step_order`） |
+| `expires_at` | String? | **V2-A1 additive**：过期时间（ISO 8601，含时区偏移）；前端按每条请求各自倒计时，缺失时退化用 `expires_in` |
+
+> **V2-A1 注册与绑定（additive）**：Python 在推送本事件**之前**先调用 Java
+> `POST /api/v1/internal/tool-permissions`（X-Internal-Key）注册；注册失败不发「可批准」事件，
+> 按 deny（`approval_unavailable`）处理并审计。前端回执经 Java 持久化后转发 Python，
+> Python 复核 `tool + args_hash + policy_version + run_id`，任一不符即拒绝执行（不静默降级）。
+> 旧客户端可忽略新增字段；旧 Python 不发新增字段时前端按 `expires_in` 计时。
 
 **回执**：前端调用 `POST /api/v1/tasks/{task_id}/permission`，body
 `{ "request_id": "...", "decision": "allow_once | allow_task | deny" }`。
