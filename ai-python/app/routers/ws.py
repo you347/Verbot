@@ -21,6 +21,9 @@ routers 层；连接管理器 ``ConnectionManager`` 供 core/services 层推送�
 1. **token 查询参数校验**：缺失/格式非法/过期/无用户标识 → 以 1008 关闭。
 2. **Origin 头校验**：默认仅放行 ``http://localhost:5175`` 与 ``http://127.0.0.1:5175``。
 3. **30 秒心跳**：服务端每 30s 发 ping；超过 2 个周期未收到客户端帧则判定失联并关闭。
+4. **V2-A3 流归属**：发给具体用户的消息若信封流为进程级兜底 ``global``，
+   ``_send_many`` 在发送前改写为 ``user:{user_id}`` 并重新分配 seq（不加锁地跨用户共享
+   seq 会让前端误判缺口）；task/session 流原样透传，鉴权与心跳语义不变。
 
 关于 JWT 校验范围（重要）
 -------------------------
@@ -64,6 +67,7 @@ from app.schemas.ws_events import (
     HEARTBEAT_INTERVAL_SECONDS,
     WsControlType,
     build_ping,
+    stamp_user_stream,
     utc_now_iso8601_ms,
 )
 
@@ -330,6 +334,9 @@ class ConnectionManager:
         return sent
 
     async def _send_many(self, user_id: int, sockets: list[WebSocket], message: dict[str, Any]) -> int:
+        # V2-A3：无 task/session 归属的事件（信封 stream_id=global）按用户分流出站，
+        # 避免多个用户共享进程级 global seq 流导致前端误判「跳号」。
+        message = stamp_user_stream(message, user_id)
         sent = 0
         dead: list[WebSocket] = []
         for websocket in sockets:

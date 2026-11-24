@@ -339,7 +339,19 @@ class TestWsEventShape:
     """6 个事件的字段集合必须与 contracts/ws/events.md §5 逐字一致。"""
 
     def _envelope(self, message: dict) -> dict:
-        assert set(message.keys()) == {"type", "timestamp", "data"}
+        # V2-A3：信封 additive 增加 event_id/seq/stream_id/run_id/task_id，
+        # 旧三字段 type/timestamp/data 仍必须存在且语义不变。
+        assert {"type", "timestamp", "data"} <= set(message.keys())
+        assert set(message.keys()) == {
+            "type",
+            "timestamp",
+            "data",
+            "event_id",
+            "seq",
+            "stream_id",
+            "run_id",
+            "task_id",
+        }
         assert TIMESTAMP_PATTERN.match(message["timestamp"]), message["timestamp"]
         return message
 

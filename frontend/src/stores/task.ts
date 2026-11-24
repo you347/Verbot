@@ -207,6 +207,20 @@ export const useTaskStore = defineStore('task', () => {
     void rehydratePendingApprovals(task_id)
   }
 
+  /**
+   * V2-A3：恢复时刷新任务详情（只读），返回是否真正应用。
+   *
+   * 与 `fetchTaskDetail` 的区别：后台恢复可能在用户已切走任务后才返回，
+   * 此时丢弃迟到响应，避免把界面覆盖回旧任务（也不补拉旧任务的待审批）。
+   */
+  async function reconcileTaskDetail(task_id: number): Promise<boolean> {
+    const detail = await taskApi.getTask(task_id)
+    if (current_task.value?.id !== task_id) return false
+    current_task.value = detail
+    void rehydratePendingApprovals(task_id)
+    return true
+  }
+
   /** 创建任务（plan/goal 两种命令模式） */
   async function createTask(payload: TaskCreateRequest): Promise<TaskCreateData> {
     const data = await taskApi.createTask(payload)
@@ -554,6 +568,7 @@ export const useTaskStore = defineStore('task', () => {
     fetchTasks,
     fetchRunningTasks,
     fetchTaskDetail,
+    reconcileTaskDetail,
     createTask,
     executeTask,
     confirmPlan,
