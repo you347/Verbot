@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import com.verbot.testsupport.RealDbTestSupport;
+
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,18 +51,13 @@ class TaskDispatchLimiterTest {
 
     @BeforeAll
     static void initRealMysql() {
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        if (!RealDbTestSupport.isAvailable()) {
+            dbUnavailableReason = RealDbTestSupport.unavailableReason();
+            dbAvailable = false;
+            return;
+        }
         try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+            JdbcTemplate jdbcTemplate = RealDbTestSupport.jdbcTemplate();
             Integer tables = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM information_schema.tables"
                             + " WHERE table_schema = DATABASE()"

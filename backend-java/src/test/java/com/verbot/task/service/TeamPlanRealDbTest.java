@@ -19,6 +19,7 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskRunMapper;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -105,8 +106,8 @@ class TeamPlanRealDbTest {
 
     @BeforeEach
     void requireDb() {
-        assumeTrue(dbReachable(), "MySQL 不可用，未实测");
-        assumeTrue(owner() != null, "dev 库无可用 agent_configs");
+        RealDbTestSupport.assumeAvailable();
+        assumeTrue(owner() != null, "测试库无可用 agent_configs");
     }
 
     @Test
@@ -436,14 +437,7 @@ class TeamPlanRealDbTest {
 
         @Bean
         DataSource dataSource() {
-            String url = "jdbc:mysql://" + env("MYSQL_HOST", "localhost") + ":"
-                    + env("MYSQL_PORT", "3307") + "/verbot"
-                    + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                    + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
-            DriverManagerDataSource ds = new DriverManagerDataSource(
-                    url, env("MYSQL_USERNAME", "root"), env("MYSQL_PASSWORD", "verbot123"));
-            ds.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            return ds;
+            return RealDbTestSupport.dataSource();
         }
 
         @Bean

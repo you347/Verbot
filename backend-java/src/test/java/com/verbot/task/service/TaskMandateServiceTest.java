@@ -9,6 +9,7 @@ import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.event.service.EventStore;
+import com.verbot.testsupport.RealDbTestSupport;
 import com.verbot.task.entity.Task;
 
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -268,18 +269,15 @@ class TaskMandateServiceTest {
 
     @BeforeAll
     static void initRealMysql() {
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        if (!RealDbTestSupport.isAvailable()) {
+            dbUnavailableReason = RealDbTestSupport.unavailableReason();
+            dbAvailable = false;
+            return;
+        }
         try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-            jdbc.queryForObject("SELECT 1", Integer.class);
+            DriverManagerDataSource dataSource =
+                    (DriverManagerDataSource) RealDbTestSupport.dataSource();
+            JdbcTemplate jdbc = RealDbTestSupport.jdbcTemplate();
 
             MybatisConfiguration configuration = new MybatisConfiguration();
             configuration.setMapUnderscoreToCamelCase(true);

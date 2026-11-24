@@ -3,6 +3,7 @@ package com.verbot.event.service;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.event.dto.EventItem;
 import com.verbot.event.dto.EventPageData;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -67,18 +68,15 @@ class EventQueryServiceRealDbTest {
     @BeforeAll
     static void initRealMysql() {
         objectMapper = new ObjectMapper();
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        if (!RealDbTestSupport.isAvailable()) {
+            dbUnavailableReason = RealDbTestSupport.unavailableReason();
+            dbAvailable = false;
+            return;
+        }
         try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+            DriverManagerDataSource dataSource =
+                    (DriverManagerDataSource) RealDbTestSupport.dataSource();
+            JdbcTemplate jdbcTemplate = RealDbTestSupport.jdbcTemplate();
             // 表必须存在：迁移未应用时直接判红，不让整批用例假绿在 assumeTrue 上
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM task_events", Integer.class);
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sessions", Integer.class);

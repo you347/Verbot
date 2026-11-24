@@ -12,6 +12,7 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskRunMapper;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -80,7 +81,7 @@ class TaskSuperviseTxProxyTest {
     @Test
     @DisplayName("Spring 代理：prepareSupervise 中途失败整体回滚并归还新占槽")
     void proxiedPrepareSupervise_midFailure_rollsBackAndReleasesSlot() {
-        assumeTrue(dbReachable(), "MySQL 不可用，未实测");
+        RealDbTestSupport.assumeAvailable();
         assertTrue(AopUtils.isAopProxy(writeTx),
                 "注入的 TaskWriteTxService 必须是代理，否则 @Transactional 不生效");
 
@@ -107,6 +108,11 @@ class TaskSuperviseTxProxyTest {
             limiter.release(parentId);
             limiter.release(probeId);
             cleanup(parentId);
+            assertEquals(0, count("SELECT COUNT(*) FROM tasks WHERE id = ?", parentId));
+            assertEquals(0, count("SELECT COUNT(*) FROM task_runs WHERE task_id = ?", parentId),
+                    "事务回滚 + 清理后不得残留 run");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", parentId),
+                    "清理后不得残留孤儿 slot");
         }
     }
 
@@ -118,14 +124,7 @@ class TaskSuperviseTxProxyTest {
 
         @Bean
         DataSource dataSource() {
-            String url = "jdbc:mysql://" + env("MYSQL_HOST", "localhost") + ":"
-                    + env("MYSQL_PORT", "3307") + "/verbot"
-                    + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                    + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
-            DriverManagerDataSource ds = new DriverManagerDataSource(
-                    url, env("MYSQL_USERNAME", "root"), env("MYSQL_PASSWORD", "verbot123"));
-            ds.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            return ds;
+            return RealDbTestSupport.dataSource();
         }
 
         @Bean
@@ -229,11 +228,8 @@ class TaskSuperviseTxProxyTest {
     }
 
     private Owner insertTask(long taskId) {
-        List<Map<String, Object>> agents = jdbc.queryForList(
-                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
-        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs");
-        long agentId = ((Number) agents.get(0).get("id")).longValue();
-        long userId = ((Number) agents.get(0).get("user_id")).longValue();
+        long agentId = RealDbTestSupport.BASELINE_AGENT_ID;
+        long userId = RealDbTestSupport.BASELINE_USER_ID;
         jdbc.update("INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                         + " input_type, command_mode, workspace_path, status)"
                         + " VALUES (?, ?, ?, ?, 'b1-tx-proxy-test', 'x', 'text', 'goal', '/tmp', 'created')",
@@ -284,6 +280,7 @@ class TaskSuperviseTxProxyTest {
 
     private void deleteTask(long taskId) {
         jdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_slots WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM task_mandates WHERE task_id = ?", taskId);
         jdbc.update("DELETE FROM tasks WHERE id = ?", taskId);
