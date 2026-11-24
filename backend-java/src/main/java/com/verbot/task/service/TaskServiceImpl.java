@@ -13,7 +13,6 @@ import com.verbot.agent.client.dto.SubtaskDescriptorPayload;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskMandatePayload;
-import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.dto.response.AgentSkillRef;
@@ -49,6 +48,7 @@ import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStepData;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
+import com.verbot.task.dto.response.ToolPermissionPendingData;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
@@ -64,6 +64,7 @@ import com.verbot.user.entity.UserSetting;
 import com.verbot.user.mapper.UserSettingMapper;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -211,6 +212,15 @@ public class TaskServiceImpl implements TaskService {
 
     /** 写事务边界（P5/R1）：原子落库在本类之外提交，网络下发不进事务。 */
     private final TaskWriteTxService taskWriteTxService;
+
+    /**
+     * 审批状态服务（V2-A1）。
+     *
+     * <p>字段注入而非构造器注入：既有单测用 15 参构造器手工实例化，本卡只允许新增、
+     * 不改既有构造器签名；Spring 构造器注入后回填本字段。</p>
+     */
+    @Autowired
+    private ToolPermissionService toolPermissionService;
 
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
@@ -430,9 +440,19 @@ public class TaskServiceImpl implements TaskService {
      * 若这里不校验，任何人拿到别人的 task_id 就能替对方点"允许"。</p>
      */
     void submitPermission(long userId, long taskId, TaskPermissionRequest request) {
-        findOwnedTask(userId, taskId);
-        pythonInternalClient.submitToolPermission(
-                taskId, new TaskPermissionPayload(request.getRequestId(), request.getDecision()));
+        if (toolPermissionService == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "审批服务未装配");
+        }
+        // V2-A1：归属校验 + 持久化 + 幂等 + 转发 Python（带 request_id/args_hash/policy_version/tool）。
+        toolPermissionService.submit(userId, taskId, request);
+    }
+
+    @Override
+    public List<ToolPermissionPendingData> listPendingPermissions(long taskId, String status) {
+        if (toolPermissionService == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "审批服务未装配");
+        }
+        return toolPermissionService.listPending(requireLoginUserId(), taskId, status);
     }
 
     TaskDetail getDetail(long userId, long taskId) {

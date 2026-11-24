@@ -404,6 +404,69 @@ class JavaCallbackClient:
             "POST", f"{CALLBACK_PREFIX}/reports", json_body=body, op="reports"
         )
 
+    async def register_tool_permission(
+        self,
+        *,
+        task_id: int,
+        approval_task_id: int,
+        request_id: str,
+        user_id: int,
+        agent_id: int,
+        run_id: str,
+        tool: str,
+        risk: str,
+        args: dict[str, Any],
+        args_hash: str,
+        policy_version: str,
+        workspace_path: str = "",
+        reason: Optional[str] = None,
+        expires_in: int = 120,
+        step_order: Optional[int] = None,
+        tool_call_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """V2-A1：在发 WS ``tool_permission_request`` **之前**把审批请求注册到 Java。
+
+        端点：``POST /api/v1/internal/tool-permissions``（X-Internal-Key）。
+        Java 校验 task/approval_task/run/user/agent 归属后按
+        ``(approval_task_id, request_id)`` 幂等写入 ``requested``；重复注册返回首次结果，
+        不覆盖 args_hash/policy_version。
+
+        Python 侧要求「注册成功才弹可批准面板」：任何失败都由调用方按 deny
+        （``approval_unavailable``）处理，不把未经持久化的审批暴露给用户。
+        传输重试沿用 ``_request`` 的既有退避与死信策略；注册本身按 request_id 幂等，
+        重试安全。
+        """
+        body: dict[str, Any] = {
+            "request_id": request_id,
+            "task_id": task_id,
+            "approval_task_id": approval_task_id,
+            "user_id": user_id,
+            "agent_id": agent_id,
+            "run_id": run_id,
+            "tool": tool,
+            "risk": risk,
+            "args": args,
+            "args_hash": args_hash,
+            "policy_version": policy_version,
+            "workspace_path": workspace_path,
+            "expires_in": expires_in,
+        }
+        if reason is not None:
+            body["reason"] = reason
+        if step_order is not None:
+            body["step_order"] = step_order
+        if tool_call_id is not None:
+            body["tool_call_id"] = tool_call_id
+        return await self._request(
+            "POST",
+            f"{INTERNAL_PREFIX}/tool-permissions",
+            json_body=body,
+            op="permission_register",
+            task_id=approval_task_id,
+            # request_id 已是 Python 的审批主键，保持原样，不注入随机幂等键。
+            inject_request_id=False,
+        )
+
     async def delegate_subtask(
         self,
         parent_task_id: int,

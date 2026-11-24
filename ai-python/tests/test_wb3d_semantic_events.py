@@ -241,6 +241,9 @@ def _execute_state(*, task_id: int = 1001, run_id: str = "run-1", skill_code: st
         "workspace_path": "ws",
         "conversation_history": [],
         "final_output": "",
+        # V2-A1：审批绑定策略版本；缺失会按 approval_unavailable 拒绝。
+        "mandate_policy_version": "pv-test",
+        "approval_task_id": None,
     }
 
 
