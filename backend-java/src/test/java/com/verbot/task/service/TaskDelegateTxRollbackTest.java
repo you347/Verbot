@@ -15,6 +15,7 @@ import com.verbot.task.dto.request.InternalDelegateRequest;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
+import com.verbot.testsupport.RealDbTestSupport;
 import com.verbot.task.mapper.TaskRunMapper;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -93,7 +94,7 @@ class TaskDelegateTxRollbackTest {
     @Test
     @DisplayName("Mandate 签发失败 → child task/run/events 整体回滚（父行不变）")
     void mandateFailure_rollsBackChildTaskAndRun() {
-        assumeTrue(dbReachable(), "MySQL 不可用，未实测");
+        RealDbTestSupport.assumeAvailable();
         assertTrue(AopUtils.isAopProxy(writeTx), "TaskWriteTxService 必须是代理，否则事务不生效");
 
         List<Map<String, Object>> agents = jdbc.queryForList(
@@ -184,14 +185,7 @@ class TaskDelegateTxRollbackTest {
 
         @Bean
         DataSource dataSource() {
-            String url = "jdbc:mysql://" + env("MYSQL_HOST", "localhost") + ":"
-                    + env("MYSQL_PORT", "3307") + "/verbot"
-                    + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                    + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
-            DriverManagerDataSource ds = new DriverManagerDataSource(
-                    url, env("MYSQL_USERNAME", "root"), env("MYSQL_PASSWORD", "verbot123"));
-            ds.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            return ds;
+            return RealDbTestSupport.dataSource();
         }
 
         @Bean
