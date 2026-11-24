@@ -242,6 +242,24 @@ class TeamReassignTxServiceTest {
     }
 
     @Test
+    @DisplayName("V-1：旧成员预算仍占用（未用不回收）→ 已分配 1000/父 1000 时改派拒绝")
+    void allocatedOldBudgetNotReclaimed() {
+        stubParentRow(1000, "executing", null);
+        stubReplacedRow("error");
+        stubEndedRun(1);
+        when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
+                any(Object[].class))).thenReturn(0L);
+        when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
+                any(Object[].class))).thenReturn(1000L);
+
+        TeamPlanRejectedException ex = assertThrows(TeamPlanRejectedException.class,
+                () -> service.prepare(prepared("fp-old-budget")));
+
+        assertEquals("budget_exhausted", ex.getReasonCode());
+        verify(taskMapper, never()).insert(any(Task.class));
+    }
+
+    @Test
     @DisplayName("V-3：成功 → 新子任务 + run + mandate(origin_ref 引用被替换 run)")
     void successCreatesChildRunMandate() {
         stubParentRow(5000, "executing", null);
