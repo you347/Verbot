@@ -14,9 +14,11 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskRunMapper;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -68,8 +70,34 @@ class TaskSuperviseSlotTest {
     private static volatile boolean dbAvailable;
     private static String dbUnavailableReason = "";
 
-    /** 任务所属用户/Agent（复用 dev 库已有行满足外键）。 */
+    /** 任务所属用户/Agent（固定测试基线，满足外键；不属于本测试、不删除）。 */
     private record Owner(long userId, long agentId) {
+    }
+
+    /** 本类创建的所有 task_id（含子任务），@AfterEach 兜底清理并断言零残留。 */
+    private static final List<Long> TRACKED_TASK_IDS = new ArrayList<>();
+
+    @AfterEach
+    void assertNoSlotOrRunResidue() {
+        if (!dbAvailable) {
+            return;
+        }
+        for (long taskId : TRACKED_TASK_IDS) {
+            cleanupTask(taskId);
+        }
+        for (long taskId : TRACKED_TASK_IDS) {
+            assertEquals(0, count("SELECT COUNT(*) FROM tasks WHERE id = ?", taskId),
+                    "本测试 task 不得残留：" + taskId);
+            assertEquals(0, count("SELECT COUNT(*) FROM task_runs WHERE task_id = ?", taskId),
+                    "本测试 run 不得残留：" + taskId);
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId),
+                    "本测试 slot 不得残留（含孤儿槽）：" + taskId);
+            assertEquals(0, count("SELECT COUNT(*) FROM task_events WHERE task_id = ?", taskId),
+                    "本测试事件不得残留：" + taskId);
+            assertEquals(0, count("SELECT COUNT(*) FROM task_mandates WHERE task_id = ?", taskId),
+                    "本测试 mandate 不得残留：" + taskId);
+        }
+        TRACKED_TASK_IDS.clear();
     }
 
     @BeforeAll
@@ -81,19 +109,15 @@ class TaskSuperviseSlotTest {
         TableInfoHelper.initTableInfo(assistant, AgentSkill.class);
         TableInfoHelper.initTableInfo(assistant, Skill.class);
 
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        if (!RealDbTestSupport.isAvailable()) {
+            dbUnavailableReason = RealDbTestSupport.unavailableReason();
+            dbAvailable = false;
+            return;
+        }
         try {
             DriverManagerDataSource driverManagerDataSource =
-                    new DriverManagerDataSource(url, user, password);
-            driverManagerDataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(driverManagerDataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+                    (DriverManagerDataSource) RealDbTestSupport.dataSource();
+            JdbcTemplate jdbcTemplate = RealDbTestSupport.jdbcTemplate();
 
             MybatisConfiguration configuration = new MybatisConfiguration();
             configuration.setMapUnderscoreToCamelCase(true);
@@ -370,17 +394,19 @@ class TaskSuperviseSlotTest {
     }
 
     private static Owner insertTask(long taskId, String status) {
-        List<Map<String, Object>> agents = jdbc.queryForList(
-                "SELECT id, user_id FROM agent_configs ORDER BY id LIMIT 1");
-        assumeTrue(!agents.isEmpty(), "dev 库无 agent_configs，跳过 supervise 槽位测");
-        long agentId = ((Number) agents.get(0).get("id")).longValue();
-        long userId = ((Number) agents.get(0).get("user_id")).longValue();
+        Owner owner = new Owner(RealDbTestSupport.BASELINE_USER_ID,
+                RealDbTestSupport.BASELINE_AGENT_ID);
+        TRACKED_TASK_IDS.add(taskId);
+        assertEquals(0, count("SELECT COUNT(*) FROM task_runs WHERE task_id = ?", taskId),
+                "每例开始前本测试 task 不得有残留 run");
+        assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", taskId),
+                "每例开始前本测试 task 不得有残留 slot");
         jdbc.update(
                 "INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                         + " input_type, command_mode, workspace_path, status)"
                         + " VALUES (?, ?, ?, ?, 'b1-supervise-test', 'x', 'text', 'goal', '/tmp', ?)",
-                taskId, "b1-" + taskId, userId, agentId, status);
-        return new Owner(userId, agentId);
+                taskId, "b1-" + taskId, owner.userId(), owner.agentId(), status);
+        return owner;
     }
 
     private static Task parentTask(long id, Owner owner) {
@@ -424,6 +450,8 @@ class TaskSuperviseSlotTest {
     private static void cleanupSupervise(long parentId) {
         List<Long> childIds = jdbc.queryForList(
                 "SELECT id FROM tasks WHERE parent_task_id = ?", Long.class, parentId);
+        TRACKED_TASK_IDS.add(parentId);
+        TRACKED_TASK_IDS.addAll(childIds);
         for (Long childId : childIds) {
             cleanupTask(childId);
         }

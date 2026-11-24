@@ -10,108 +10,85 @@ import com.verbot.agent.entity.Agent;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
 import com.verbot.task.dto.request.TaskDecomposeRequest;
-import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.entity.Task;
+import com.verbot.task.mapper.TaskMapper;
+import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * WB-7A 验收 V-3：decompose 前后 tasks / task_runs / task_mandates / conversation_logs 行数不变。
+ * WB-7A V-3 / V2-A5：decompose 前后本测试任务的任务/运行/授权/对话行数不变。
  *
- * <p>真实 MySQL（dev 库 3307）只读计数：取一条既有顶层任务，用 mock Python 返回合法方案，
- * 调用 {@link TaskServiceImpl#decompose(long, long, TaskDecomposeRequest)} 后比对四张表计数。
- * 本测试<b>不插入/更新任何行</b>（没有 fixture 写入），只做 SELECT COUNT。</p>
- *
- * <p>连不上 MySQL 时以 JUnit Assumption 跳过，报告如实记「未实测」，不用 H2 冒充。</p>
+ * <p><b>隔离</b>：只连 {@code verbot_test}；每例自建唯一 task_id 的顶层任务
+ * （session_id 唯一），计数全部按本测试 session/task_id 口径，不再依赖全库数据。
+ * Python 与 Agent 目录用 mock，真实落库路径只有 MyBatis 的 TaskMapper 读。</p>
  */
 class TaskDecomposeRealDbCountTest {
 
+    private static final AtomicInteger ID_SEQ = new AtomicInteger();
+
     private static JdbcTemplate jdbc;
+
     private static TaskMapper taskMapper;
+
     private static AgentMapper agentMapper;
+
     private static PythonInternalClient pythonClient;
-    private static volatile boolean dbAvailable;
-    private static String dbUnavailableReason = "";
+
+    private static TaskServiceImpl service;
+
+    private long taskId;
+
+    private String sessionId;
+
+    private static final String TITLE_PREFIX = "v2a5-decompose";
 
     @BeforeAll
     static void initRealMysql() {
+        RealDbTestSupport.assumeAvailable();
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
         TableInfoHelper.initTableInfo(assistant, Task.class);
         TableInfoHelper.initTableInfo(assistant, Agent.class);
 
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
+        jdbc = RealDbTestSupport.jdbcTemplate();
+        MybatisConfiguration configuration = new MybatisConfiguration();
+        configuration.setMapUnderscoreToCamelCase(true);
+        configuration.addMapper(TaskMapper.class);
+        MybatisSqlSessionFactoryBean factoryBean = new MybatisSqlSessionFactoryBean();
+        factoryBean.setDataSource(RealDbTestSupport.dataSource());
+        factoryBean.setConfiguration(configuration);
+        SqlSessionFactory factory;
         try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
-
-            MybatisConfiguration configuration = new MybatisConfiguration();
-            configuration.setMapUnderscoreToCamelCase(true);
-            configuration.addMapper(TaskMapper.class);
-            MybatisSqlSessionFactoryBean factoryBean = new MybatisSqlSessionFactoryBean();
-            factoryBean.setDataSource(dataSource);
-            factoryBean.setConfiguration(configuration);
-            SqlSessionFactory factory = factoryBean.getObject();
-            SqlSessionTemplate template = new SqlSessionTemplate(factory);
-
-            jdbc = jdbcTemplate;
-            taskMapper = template.getMapper(TaskMapper.class);
-            agentMapper = mock(AgentMapper.class);
-            pythonClient = mock(PythonInternalClient.class);
-            dbAvailable = true;
+            factory = factoryBean.getObject();
         } catch (Exception e) {
-            dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();
-            dbAvailable = false;
+            throw new IllegalStateException(e);
         }
-    }
-
-    private static String envOrDefault(String name, String fallback) {
-        String value = System.getenv(name);
-        return value == null || value.isBlank() ? fallback : value;
-    }
-
-    @Test
-    @DisplayName("真实 MySQL：decompose 前后 tasks/task_runs/task_mandates/conversation_logs 行数不变")
-    void realDb_decompose_keepsBusinessTableCounts() {
-        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-
-        Long taskId = jdbc.queryForList(
-                "SELECT id FROM tasks WHERE parent_task_id IS NULL AND is_deleted = 0 "
-                        + "ORDER BY id DESC LIMIT 1",
-                Long.class).stream().findFirst().orElse(null);
-        assumeTrue(taskId != null, "dev 库没有顶层任务，未实测");
-
-        Long userId = jdbc.queryForObject(
-                "SELECT user_id FROM tasks WHERE id = ?", Long.class, taskId);
+        taskMapper = new SqlSessionTemplate(factory).getMapper(TaskMapper.class);
+        agentMapper = mock(AgentMapper.class);
+        pythonClient = mock(PythonInternalClient.class);
 
         Agent reviewer = new Agent();
-        reviewer.setId(1L);
-        reviewer.setUserId(userId);
+        reviewer.setId(RealDbTestSupport.BASELINE_AGENT_ID);
+        reviewer.setUserId(RealDbTestSupport.BASELINE_USER_ID);
         reviewer.setName("reviewer");
         reviewer.setRoleDescription("只读审查");
         reviewer.setIsDeleted(false);
@@ -122,7 +99,7 @@ class TaskDecomposeRealDbCountTest {
                 new DecomposeSubtaskPayload(1L, "审查接口命名", List.of(), "只读"),
                 new DecomposeSubtaskPayload(1L, "补文档", List.of(0), "写作"))));
 
-        TaskServiceImpl service = new TaskServiceImpl(taskMapper,
+        service = new TaskServiceImpl(taskMapper,
                 mock(com.verbot.task.mapper.TaskStepMapper.class), agentMapper,
                 mock(com.verbot.agent.mapper.ApiKeyMapper.class), pythonClient,
                 mock(com.verbot.common.util.AesUtils.class), assembler,
@@ -130,29 +107,75 @@ class TaskDecomposeRealDbCountTest {
                 jdbc, mock(TaskRunService.class), mock(TaskMandateService.class),
                 mock(TaskDispatchLimiter.class), mock(TaskStageService.class),
                 mock(TaskWriteTxService.class));
+    }
 
-        long tasksBefore = count("tasks");
-        long runsBefore = count("task_runs");
-        long mandatesBefore = count("task_mandates");
-        long conversationsBefore = count("conversation_logs");
+    @BeforeEach
+    void fixture() {
+        taskId = uniqueTaskId();
+        sessionId = "v2a5-decompose-" + taskId;
+        jdbc.update("INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
+                        + " input_type, command_mode, workspace_path, status)"
+                        + " VALUES (?, ?, ?, ?, ?, '帮我做一个演示', 'text', 'goal', '/tmp', 'created')",
+                taskId, sessionId, RealDbTestSupport.BASELINE_USER_ID,
+                RealDbTestSupport.BASELINE_AGENT_ID, TITLE_PREFIX + "-" + taskId);
+    }
+
+    @AfterEach
+    void cleanup() {
+        jdbc.update("DELETE FROM conversation_logs WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_events WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_steps WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_slots WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_runs WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM task_mandates WHERE task_id = ?", taskId);
+        jdbc.update("DELETE FROM tasks WHERE id = ?", taskId);
+        assertEquals(0, scoped("tasks"), "清理后本测试任务不得残留");
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：decompose 前后本测试 tasks/task_runs/task_mandates/conversation_logs 行数不变")
+    void realDb_decompose_keepsBusinessTableCounts() {
+        long userId = RealDbTestSupport.BASELINE_USER_ID;
+
+        long tasksBefore = scoped("tasks");
+        long runsBefore = scoped("task_runs");
+        long mandatesBefore = scoped("task_mandates");
+        long conversationsBefore = scoped("conversation_logs");
+        assertEquals(1, tasksBefore, "fixture 应恰好 1 条本测试任务");
 
         assertEquals(2, service.decompose(userId, taskId, new TaskDecomposeRequest())
                 .getSubtasks().size());
 
-        assertEquals(tasksBefore, count("tasks"), "decompose 不应新增 tasks 行");
-        assertEquals(runsBefore, count("task_runs"), "decompose 不应新增 task_runs 行");
-        assertEquals(mandatesBefore, count("task_mandates"), "decompose 不应新增 task_mandates 行");
-        assertEquals(conversationsBefore, count("conversation_logs"),
+        assertEquals(tasksBefore, scoped("tasks"), "decompose 不应新增 tasks 行");
+        assertEquals(runsBefore, scoped("task_runs"), "decompose 不应新增 task_runs 行");
+        assertEquals(mandatesBefore, scoped("task_mandates"), "decompose 不应新增 task_mandates 行");
+        assertEquals(conversationsBefore, scoped("conversation_logs"),
                 "decompose 不应新增 conversation_logs 行");
 
-        System.out.printf("WB-7A DB counts before=%d/%d/%d/%d after=%d/%d/%d/%d%n",
-                tasksBefore, runsBefore, mandatesBefore, conversationsBefore,
-                count("tasks"), count("task_runs"), count("task_mandates"),
-                count("conversation_logs"));
+        System.out.printf("V2-A5 decompose task=%d before=%d/%d/%d/%d after=%d/%d/%d/%d%n",
+                taskId, tasksBefore, runsBefore, mandatesBefore, conversationsBefore,
+                scoped("tasks"), scoped("task_runs"), scoped("task_mandates"),
+                scoped("conversation_logs"));
     }
 
-    private static long count(String table) {
-        Long value = jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class);
+    /** 只统计本测试 session（唯一）下的行，避免全库共享计数。 */
+    private long scoped(String table) {
+        String sql = switch (table) {
+            case "tasks" -> "SELECT COUNT(*) FROM tasks WHERE session_id = ?";
+            case "task_runs" -> "SELECT COUNT(*) FROM task_runs r JOIN tasks t ON t.id = r.task_id"
+                    + " WHERE t.session_id = ?";
+            case "task_mandates" -> "SELECT COUNT(*) FROM task_mandates m"
+                    + " JOIN tasks t ON t.id = m.task_id WHERE t.session_id = ?";
+            case "conversation_logs" -> "SELECT COUNT(*) FROM conversation_logs c"
+                    + " JOIN tasks t ON t.id = c.task_id WHERE t.session_id = ?";
+            default -> throw new IllegalArgumentException(table);
+        };
+        Long value = jdbc.queryForObject(sql, Long.class, sessionId);
         return value == null ? 0L : value;
+    }
+
+    private static long uniqueTaskId() {
+        return 9_840_000_000L + Math.floorMod(
+                System.nanoTime() + ID_SEQ.incrementAndGet() * 1_000_033L, 1_000_000_000L);
     }
 }

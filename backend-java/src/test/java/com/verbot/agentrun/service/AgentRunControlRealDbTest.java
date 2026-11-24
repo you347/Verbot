@@ -6,19 +6,23 @@ import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.service.TaskService;
+import com.verbot.testsupport.RealDbTestSupport;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -27,31 +31,20 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * WB-9 真库验收：{@code agent_run_id ↔ task_runs ↔ tasks} 反查与 owner-only 控制面。
+ * WB-9 / V2-A5 真库验收：{@code agent_run_id ↔ task_runs ↔ tasks} 反查与 owner-only 控制面。
  *
- * <p><b>只读纪律</b>：本文件只执行 {@code SELECT}；stop 路径使用 mock 的
- * {@link TaskService}（真实 stop 的写语义与回归见 {@code TaskServiceImplTest#stop_*}），
- * 用例内以 COUNT 证明任务/运行表行数不变。</p>
+ * <p><b>隔离</b>：只连 {@code verbot_test}（{@link RealDbTestSupport} guard），不再依赖
+ * G-B2 历史 E2E 任务 {@code 10714171343}。每个用例自建 user/agent（固定测试基线）
+ * + task/run 终态 fixture，用唯一 task_id 精确清理（events/runs/mandates/tasks 子→父）。</p>
  *
- * <p><b>对账对象</b>：G-B2 真后端 E2E 任务 {@code 10714171343}（user 1）的 run
- * {@code 0c832891-f5c9-4a0c-9a2b-ce895426e3ee}（终态 done/ended）：</p>
- * <ol>
- *   <li>detail：run_id 反查 task_id=10714171343，字段与 DB 逐项一致；</li>
- *   <li>stop 反查：调用既有 stop 时传入的 task_id 与 DB 反查一致；</li>
- *   <li>404：跨用户 / 不存在 UUID / 软删任务的 run 统一 40401，不调用 stop；</li>
- *   <li>400：非法 run_id 不查库。</li>
- * </ol>
- *
- * <p>连不上/数据缺失时以 JUnit Assumption 跳过，报告如实记「未实测」，不使用 H2 冒充。</p>
+ * <p><b>只读纪律</b>：detail 路径只 SELECT；stop 路径 mock {@link TaskService}，
+ * 用例内以 COUNT 证明任务/运行表行数不变。fixture 行由 {@link #cleanup()} 删除。</p>
  */
 class AgentRunControlRealDbTest {
 
-    private static final long E2E_TASK = 10714171343L;
-
-    private static final String E2E_RUN_ID = "0c832891-f5c9-4a0c-9a2b-ce895426e3ee";
+    private static final AtomicInteger ID_SEQ = new AtomicInteger();
 
     private static JdbcTemplate jdbc;
 
@@ -61,43 +54,42 @@ class AgentRunControlRealDbTest {
 
     private static AgentRunControlService controlService;
 
-    private static volatile boolean dbAvailable;
+    /** 每例 fixture：parent task（终态 done）+ 终态 run。 */
+    private long taskId;
 
-    private static String dbUnavailableReason = "";
+    private String runId;
+
+    /** 每例额外行（软删任务/子任务），统一清理。 */
+    private final List<Long> extraTaskIds = new ArrayList<>();
 
     @BeforeAll
     static void initRealMysql() {
-        String host = envOrDefault("MYSQL_HOST", "localhost");
-        String port = envOrDefault("MYSQL_PORT", "3307");
-        String user = envOrDefault("MYSQL_USERNAME", "root");
-        String password = envOrDefault("MYSQL_PASSWORD", "verbot123");
-        String url = "jdbc:mysql://" + host + ":" + port + "/verbot"
-                + "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-                + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
-        try {
-            DriverManagerDataSource dataSource = new DriverManagerDataSource(url, user, password);
-            dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
-            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tasks", Integer.class);
-            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM task_runs", Integer.class);
-
-            jdbc = jdbcTemplate;
-            queryService = new AgentRunQueryService(jdbcTemplate);
-            taskService = Mockito.mock(TaskService.class);
-            controlService = new AgentRunControlService(queryService, taskService);
-            dbAvailable = true;
-        } catch (Exception e) {
-            dbUnavailableReason = e.getClass().getSimpleName() + ": " + e.getMessage();
-            dbAvailable = false;
-        }
+        RealDbTestSupport.assumeAvailable();
+        jdbc = RealDbTestSupport.jdbcTemplate();
+        queryService = new AgentRunQueryService(jdbc);
+        taskService = Mockito.mock(TaskService.class);
+        controlService = new AgentRunControlService(queryService, taskService);
     }
 
     @BeforeEach
-    void resetStopMock() {
-        if (dbAvailable) {
-            Mockito.reset(taskService);
+    void fixture() {
+        Mockito.reset(taskService);
+        long userId = RealDbTestSupport.BASELINE_USER_ID;
+        long agentId = RealDbTestSupport.BASELINE_AGENT_ID;
+        taskId = uniqueTaskId();
+        runId = UUID.randomUUID().toString();
+        insertTask(taskId, userId, agentId, null, 0, "done", "v2a5-run-control");
+        insertRun(runId, taskId, "ended", "completed",
+                LocalDateTime.now().minusMinutes(2), LocalDateTime.now().minusMinutes(1));
+    }
+
+    @AfterEach
+    void cleanup() {
+        for (Long id : extraTaskIds) {
+            deleteTask(id);
         }
+        extraTaskIds.clear();
+        deleteTask(taskId);
     }
 
     // ------------------------------------------------------------------
@@ -105,21 +97,17 @@ class AgentRunControlRealDbTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("真库 detail：E2E run 反查 task 10714171343，字段与 DB 一致")
+    @DisplayName("真库 detail：run_id 反查 task，字段与 DB 逐项一致")
     void realDb_detailByRunId_matchesDb() {
-        assumeDb();
-        Map<String, Object> run = runRow(E2E_RUN_ID);
-        assumeTrue(run != null, "E2E run " + E2E_RUN_ID + " 不存在，未实测");
+        Map<String, Object> run = runRow(runId);
         long owner = ((Number) run.get("user_id")).longValue();
-        long taskId = ((Number) run.get("task_id")).longValue();
 
         long tasksBefore = count("tasks");
         long runsBefore = count("task_runs");
 
-        AgentRunItem item = queryService.getAgentRun(owner, E2E_RUN_ID);
+        AgentRunItem item = queryService.getAgentRun(owner, runId);
 
-        assertEquals(E2E_RUN_ID, item.getAgentRunId());
-        assertEquals(E2E_TASK, taskId, "run 必须反查到 E2E 任务 " + E2E_TASK);
+        assertEquals(runId, item.getAgentRunId());
         assertEquals(taskId, item.getTaskId());
         assertEquals(run.get("status"), item.getStatus());
         assertEquals(run.get("run_state"), item.getRunState());
@@ -131,41 +119,50 @@ class AgentRunControlRealDbTest {
         assertEquals(run.get("result_summary"), item.getSummary());
         assertEquals(((Number) run.get("agent_id")).longValue(), item.getAgentId());
         assertEquals(run.get("agent_name"), item.getAgentName());
-        if (run.get("parent_task_id") == null) {
-            assertNull(item.getParentTaskId());
-            assertNull(item.getParentAgentId(), "顶层任务 parent_agent_id 必须为 null");
-        } else {
-            assertEquals(((Number) run.get("parent_task_id")).longValue(), item.getParentTaskId());
-            assertEquals(((Number) run.get("parent_agent_id")).longValue(), item.getParentAgentId());
-        }
+        assertNull(item.getParentTaskId());
+        assertNull(item.getParentAgentId(), "顶层任务 parent_agent_id 必须为 null");
 
-        assertEquals(tasksBefore, count("tasks"));
-        assertEquals(runsBefore, count("task_runs"));
-        System.out.printf("WB-9 detail: run=%s -> task=%d owner=%d%n",
-                E2E_RUN_ID, taskId, owner);
+        assertEquals(tasksBefore, count("tasks"), "detail 不得写 tasks");
+        assertEquals(runsBefore, count("task_runs"), "detail 不得写 task_runs");
+        System.out.printf("V2-A5 detail: run=%s -> task=%d owner=%d%n", runId, taskId, owner);
+    }
+
+    @Test
+    @DisplayName("真库 detail：子任务 run 派生 parent_task_id / parent_agent_id")
+    void realDb_childRun_detailDerivesParent() {
+        long childId = uniqueTaskId();
+        String childRunId = UUID.randomUUID().toString();
+        extraTaskIds.add(childId);
+        long owner = RealDbTestSupport.BASELINE_USER_ID;
+        long agentId = RealDbTestSupport.BASELINE_AGENT_ID;
+        insertTask(childId, owner, agentId, taskId, 0, "done", "v2a5-run-control-child");
+        insertRun(childRunId, childId, "ended", "completed",
+                LocalDateTime.now().minusSeconds(30), LocalDateTime.now());
+
+        AgentRunItem item = queryService.getAgentRun(owner, childRunId);
+
+        assertEquals(childId, item.getTaskId());
+        assertEquals(taskId, item.getParentTaskId());
+        assertEquals(agentId, item.getParentAgentId(), "父 Agent 由父任务 agent 派生");
+        assertEquals(agentId, item.getAgentId());
     }
 
     @Test
     @DisplayName("真库 stop 反查：run_id → task 后调用既有 stop(task_id)，不写任务表")
     void realDb_stopReversesRunToTask() {
-        assumeDb();
-        Map<String, Object> run = runRow(E2E_RUN_ID);
-        assumeTrue(run != null, "E2E run 不存在，未实测");
-        long owner = ((Number) run.get("user_id")).longValue();
-        long taskId = ((Number) run.get("task_id")).longValue();
+        long owner = RealDbTestSupport.BASELINE_USER_ID;
         when(taskService.stop(taskId))
                 .thenReturn(new TaskStopData(taskId, "cancelled", LocalDateTime.now(), "已下发停止指令"));
 
         long tasksBefore = count("tasks");
         long runsBefore = count("task_runs");
 
-        AgentRunStopData data = controlService.stopAgentRun(owner, E2E_RUN_ID);
+        AgentRunStopData data = controlService.stopAgentRun(owner, runId);
 
-        assertEquals(E2E_RUN_ID, data.getAgentRunId());
+        assertEquals(runId, data.getAgentRunId());
         assertEquals(taskId, data.getTaskId());
         assertEquals("cancelled", data.getStatus());
         verify(taskService).stop(taskId);
-        // 控制面自身不写业务表（写事务在既有 stop 内，本用例以 mock 隔离）
         assertEquals(tasksBefore, count("tasks"));
         assertEquals(runsBefore, count("task_runs"));
     }
@@ -177,21 +174,14 @@ class AgentRunControlRealDbTest {
     @Test
     @DisplayName("真库 404：跨用户 / 不存在 UUID / 软删任务 run，均不调用 stop")
     void realDb_ownershipAndSoftDelete_404() {
-        assumeDb();
-        Map<String, Object> run = runRow(E2E_RUN_ID);
-        assumeTrue(run != null, "E2E run 不存在，未实测");
-        long owner = ((Number) run.get("user_id")).longValue();
-
-        List<Long> others = jdbc.queryForList(
-                "SELECT id FROM users WHERE id <> ? ORDER BY id ASC LIMIT 1", Long.class, owner);
-        assumeTrue(!others.isEmpty(), "dev 库无第二个用户，跨用户未实测");
-        long other = others.get(0);
+        long owner = RealDbTestSupport.BASELINE_USER_ID;
+        long other = RealDbTestSupport.OTHER_USER_ID;
         assertEquals(ResultCode.NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class,
-                        () -> queryService.getAgentRun(other, E2E_RUN_ID)).getCode());
+                        () -> queryService.getAgentRun(other, runId)).getCode());
         assertEquals(ResultCode.NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class,
-                        () -> controlService.stopAgentRun(other, E2E_RUN_ID)).getCode());
+                        () -> controlService.stopAgentRun(other, runId)).getCode());
 
         assertEquals(ResultCode.NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class,
@@ -199,28 +189,27 @@ class AgentRunControlRealDbTest {
                                 "00000000-0000-0000-0000-000000000000")).getCode());
 
         // 软删任务上的 run：SQL owner + is_deleted 过滤后统一 404
-        List<Map<String, Object>> deleted = jdbc.queryForList(
-                "SELECT r.run_id, t.user_id FROM task_runs r JOIN tasks t ON t.id = r.task_id"
-                        + " WHERE t.is_deleted = 1 ORDER BY r.id ASC LIMIT 1");
-        assumeTrue(!deleted.isEmpty(), "dev 库无软删任务 run，软删 404 未实测");
-        String deletedRun = String.valueOf(deleted.get(0).get("run_id"));
-        long deletedOwner = ((Number) deleted.get(0).get("user_id")).longValue();
+        long deletedTaskId = uniqueTaskId();
+        String deletedRunId = UUID.randomUUID().toString();
+        extraTaskIds.add(deletedTaskId);
+        insertTask(deletedTaskId, owner, RealDbTestSupport.BASELINE_AGENT_ID, null,
+                1, "done", "v2a5-run-control-deleted");
+        insertRun(deletedRunId, deletedTaskId, "ended", "completed",
+                LocalDateTime.now().minusMinutes(1), LocalDateTime.now());
+
         assertEquals(ResultCode.NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class,
-                        () -> queryService.getAgentRun(deletedOwner, deletedRun)).getCode());
+                        () -> queryService.getAgentRun(owner, deletedRunId)).getCode());
         assertEquals(ResultCode.NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class,
-                        () -> controlService.stopAgentRun(deletedOwner, deletedRun)).getCode());
+                        () -> controlService.stopAgentRun(owner, deletedRunId)).getCode());
 
         verify(taskService, never()).stop(anyLong());
-        System.out.printf("WB-9 404: foreign_user=%d deleted_run=%s%n", other, deletedRun);
     }
 
     @Test
     @DisplayName("真库 400：非法 run_id 不查库、不调用 stop")
     void realDb_invalidRunId_400() {
-        assumeDb();
-
         assertEquals(ResultCode.PARAM_INVALID.getCode(),
                 assertThrows(BusinessException.class,
                         () -> queryService.getAgentRun(1L, "not-a-uuid")).getCode());
@@ -231,11 +220,39 @@ class AgentRunControlRealDbTest {
     }
 
     // ------------------------------------------------------------------
-    // 辅助
+    // 夹具 / 清理
     // ------------------------------------------------------------------
 
-    /** run + 所属任务（仅 SELECT；顶层/子任务字段一并取回）。 */
-    private static Map<String, Object> runRow(String runId) {
+    private void insertTask(long id, long userId, long agentId, Long parentTaskId,
+                            int isDeleted, String status, String title) {
+        jdbc.update("INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
+                        + " input_type, command_mode, workspace_path, status, result_summary,"
+                        + " is_deleted, parent_task_id)"
+                        + " VALUES (?, ?, ?, ?, ?, 'x', 'text', 'goal', '/tmp', ?, ?, ?, ?)",
+                id, "v2a5-" + id, userId, agentId, title, status,
+                "V2-A5 fixture run summary", isDeleted, parentTaskId);
+    }
+
+    private void insertRun(String id, long taskIdValue, String state, String endedReason,
+                           LocalDateTime startedAt, LocalDateTime endedAt) {
+        jdbc.update("INSERT INTO task_runs (run_id, task_id, attempt_no, state, started_at,"
+                        + " ended_at, ended_reason, created_at, updated_at)"
+                        + " VALUES (?, ?, 1, ?, ?, ?, ?, NOW(), NOW())",
+                id, taskIdValue, state, Timestamp.valueOf(startedAt),
+                Timestamp.valueOf(endedAt), endedReason);
+    }
+
+    private void deleteTask(long id) {
+        jdbc.update("DELETE FROM task_events WHERE task_id = ?", id);
+        jdbc.update("DELETE FROM task_steps WHERE task_id = ?", id);
+        jdbc.update("DELETE FROM task_slots WHERE task_id = ?", id);
+        jdbc.update("DELETE FROM task_runs WHERE task_id = ?", id);
+        jdbc.update("DELETE FROM task_mandates WHERE task_id = ?", id);
+        jdbc.update("DELETE FROM tasks WHERE id = ?", id);
+    }
+
+    /** run + 所属任务（仅 SELECT；顶层字段一并取回）。 */
+    private static Map<String, Object> runRow(String runIdValue) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT r.run_id, r.task_id, r.state AS run_state, r.attempt_no,"
                         + " r.started_at, r.ended_at, r.ended_reason,"
@@ -246,7 +263,7 @@ class AgentRunControlRealDbTest {
                         + " JOIN tasks t ON t.id = r.task_id"
                         + " LEFT JOIN tasks p ON p.id = t.parent_task_id"
                         + " LEFT JOIN agent_configs a ON a.id = t.agent_id"
-                        + " WHERE r.run_id = ?", runId);
+                        + " WHERE r.run_id = ?", runIdValue);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -262,12 +279,8 @@ class AgentRunControlRealDbTest {
         return raw instanceof LocalDateTime localDateTime ? localDateTime : null;
     }
 
-    private static void assumeDb() {
-        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-    }
-
-    private static String envOrDefault(String key, String fallback) {
-        String value = System.getenv(key);
-        return (value == null || value.isBlank()) ? fallback : value;
+    private static long uniqueTaskId() {
+        return 9_810_000_000L + Math.floorMod(
+                System.nanoTime() + ID_SEQ.incrementAndGet() * 1_000_003L, 1_000_000_000L);
     }
 }
