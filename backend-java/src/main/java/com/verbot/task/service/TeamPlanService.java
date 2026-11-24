@@ -398,6 +398,21 @@ public class TeamPlanService {
     // 计划归一化与校验（confirm 权威）
     // ---------------------------------------------------------------------
 
+    /**
+     * WB-19 additive：模板保存/更新时的 {@code team_plan_v1} 形态校验。
+     *
+     * <p>与 confirm 共用 {@link #normalizePlan(TeamPlanV1)}（版本/成员数 2..4/key 唯一/
+     * 依赖无环/同 Agent 串行/预算正数/枚举/长度），只返回规范化计划，<b>不校验 Agent
+     * 归属、父预算、mandate，不写任何表、不执行</b>；使用模板时仍由 confirm 做权威校验。</p>
+     *
+     * @param raw 客户端提交的计划（模板 PUT）或已确认快照中的计划（模板保存）
+     * @return 规范化后的 {@code team_plan_v1}
+     * @throws TeamPlanRejectedException 形态非法（reason_code 与 confirm 一致）
+     */
+    public TeamPlanV1 validatePlanShape(TeamPlanV1 raw) {
+        return normalizePlan(raw);
+    }
+
     TeamPlanV1 normalizePlan(TeamPlanV1 raw) {
         String version = raw.getVersion() == null ? "" : raw.getVersion().strip();
         if (!TEAM_PLAN_VERSION.equals(version)) {

@@ -1042,6 +1042,37 @@ CREATE TABLE tool_result_events (
 --   database/migrations/2026-11-22_agent_event_log.sql（回滚脚本同目录 *_rollback.sql）。
 --   写权归属：Java（event 包 EventStore/EventIngestService）；不做历史回填、不分区。
 
+-- ============================================================================
+-- WB-19 增量（C3 可选，additive）：team_templates — 团队模板表
+-- ============================================================================
+--   为什么需要：C1/C2 的 team_plan_v1 只随父任务 work_reports 留痕，无法跨任务复用。
+--   WB-19 仅在用户明确「保存为模板」时从已确认快照复制一份到个人模板表；使用时前端把
+--   plan 填入既有预览，仍走 POST /tasks/{task_id}/team-plan/confirm 做归属/预算/权限校验。
+--   边界：owner-only（无市场/分享/跨租户）；软删除；不建物理外键；不新增 WS/事件/状态；
+--   不自动执行；不修改任何既有表。
+--   写权归属：Java（team 包 TeamTemplateService）；Python 不直连本表。
+DROP TABLE IF EXISTS team_templates;
+CREATE TABLE team_templates (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '模板ID，主键',
+  user_id        BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID（owner-only；无物理外键）',
+  name           VARCHAR(100)    NOT NULL COMMENT '模板名称（1~100 字）',
+  description    VARCHAR(500)    DEFAULT NULL COMMENT '模板描述（可选，≤500 字）',
+  brief          TEXT            DEFAULT NULL COMMENT '团队 brief（取自 team_plan_v1.brief；仅展示/预填）',
+  plan_json      JSON            NOT NULL COMMENT 'team_plan_v1 计划快照（服务端从 work_reports 读取并校验后写入）',
+  source_task_id BIGINT UNSIGNED DEFAULT NULL COMMENT '来源父任务ID（tasks.id；无物理外键）',
+  use_count      INT             NOT NULL DEFAULT 0 COMMENT '被「从模板加载」次数（POST /{id}/use 原子 +1）',
+  last_used_at   DATETIME        DEFAULT NULL COMMENT '最近一次使用时间；NULL=从未使用',
+  is_deleted     TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除：0=正常 1=已删除（不做物理删除）',
+  created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_team_templates_user (user_id, is_deleted, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='团队模板表（WB-19；owner-only 个人模板）';
+
+-- WB-19 增量合计：新增 1 张表（team_templates）；新增后 schema.sql 共 34 张表。
+--   迁移脚本见 database/migrations/2026-11-24_team_templates.sql
+--   （回滚脚本同目录 2026-11-24_team_templates_rollback.sql）。
+
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
