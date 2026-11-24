@@ -116,6 +116,13 @@ class _FakeJavaClient:
         return {}
 
 
+class _FailingOutputJavaClient(_FakeJavaClient):
+    """产出回调失败（best-effort）：任务不得因此中断（D1-2）。"""
+
+    async def report_output(self, payload: Any) -> dict[str, Any]:
+        raise RuntimeError("java callback down")
+
+
 def _patch_ws(monkeypatch: pytest.MonkeyPatch) -> _FakeConnectionManager:
     manager = _FakeConnectionManager()
     monkeypatch.setattr("app.routers.ws.get_connection_manager", lambda: manager)
@@ -159,6 +166,22 @@ def _file_write_spec(handler: Any) -> ToolSpec:
         parameters={"path": "相对路径", "content": "内容", "mode": "写入模式"},
         handler=handler,
     )
+
+
+def _office_write_spec(code: str, handler: Any) -> ToolSpec:
+    """D1-2：office 写工具最小 spec（参数按 registry 声明，供入参裁剪）。"""
+    return ToolSpec(
+        code=code,
+        name=code,
+        description="Office 写工具。",
+        category="office",
+        phase="P1",
+        parameters={"path": "目标路径", "blocks": "内容块", "sheets": "工作表"},
+        handler=handler,
+    )
+
+
+_RUN_ID = "11111111-2222-3333-4444-555555555555"
 
 
 def _agent_config(*, max_turns: int = 5, skills: Optional[list[SkillRef]] = None) -> AgentConfig:
@@ -272,7 +295,9 @@ def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
 
     config = _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
-    out = run(orch.execute_node(_execute_state(config)))
+    state = _execute_state(config)
+    state["run_id"] = _RUN_ID
+    out = run(orch.execute_node(state))
 
     assert out["final_output"] == "已为你写出 report.md"
     assert out["verification_blockers"] == []
@@ -285,6 +310,113 @@ def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch
     assert payload.file_path == str(target)
     assert payload.file_size == target.stat().st_size
     assert payload.task_id == 1001
+    # D1-2 lineage：run/step 来自 state 与本次工具调用；tool 为 file_write
+    assert payload.run_id == _RUN_ID
+    assert payload.step_order == 1
+    assert payload.source_tool == "file_write"
+
+
+@pytest.mark.parametrize(
+    ("tool_code", "file_name", "expected_type"),
+    [
+        ("office_docx_write", "report.docx", "word"),
+        ("office_xlsx_write", "report.xlsx", "excel"),
+    ],
+)
+def test_execute_reports_output_after_office_write(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tool_code: str,
+    file_name: str,
+    expected_type: str,
+) -> None:
+    """D1-2：office 写工具成功后也要回调 outputs，并带 lineage（run/step/tool）。
+
+    探针用假 handler 直接返回「已生成」结果（真实 office 写读由 D1-1 单测覆盖）；
+    本用例只钉 orchestrator 的上报链路与字段口径。
+    """
+    target = tmp_path / "output" / file_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"PK\x03\x04")
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool=tool_code,
+            ok=True,
+            data={"path": str(target), "size": target.stat().st_size, "verified": True},
+            message="已生成（回读校验通过）",
+            elapsed_ms=2,
+        )
+    )
+    registry = ToolRegistry((_office_write_spec(tool_code, spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    fake_model = _FakeChatModel(
+        [
+            _ai_tool_call(tool_code, {"path": str(target)}),
+            _ai_text(f"已生成 {file_name}"),
+        ]
+    )
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
+
+    config = _agent_config(skills=[SkillRef(id=9, skill_code=tool_code, name=tool_code)])
+    state = _execute_state(config)
+    state["run_id"] = _RUN_ID
+    out = run(orch.execute_node(state))
+
+    assert out["final_output"] == f"已生成 {file_name}"
+    payloads = [p for p in fake_java.output_calls if p.file_path == str(target)]
+    assert len(payloads) == 1, "office 写成功后必须回调 outputs"
+    payload = payloads[0]
+    assert payload.file_name == file_name
+    assert payload.file_type == expected_type
+    assert payload.task_id == 1001
+    assert payload.run_id == _RUN_ID
+    assert payload.step_order == 1
+    assert payload.source_tool == tool_code
+
+
+def test_output_report_failure_does_not_block_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """D1-2：outputs 回调失败是 best-effort —— 不阻断工具循环与最终回复。"""
+    target = tmp_path / "output" / "report.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("hi", encoding="utf-8")
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="file_write",
+            ok=True,
+            data={"path": str(target), "size": target.stat().st_size, "mode": "w"},
+            message="已写入",
+            elapsed_ms=2,
+        )
+    )
+    registry = ToolRegistry((_file_write_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    fake_model = _FakeChatModel(
+        [
+            _ai_tool_call("file_write", {"path": str(target), "content": "hi", "mode": "w"}),
+            _ai_text("已为你写出 report.md"),
+        ]
+    )
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client",
+        lambda: _FailingOutputJavaClient(),
+    )
+
+    config = _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
+    state = _execute_state(config)
+    state["run_id"] = _RUN_ID
+    out = run(orch.execute_node(state))
+
+    assert out["final_output"] == "已为你写出 report.md"
+    assert out["verification_blockers"] == []
 
 
 def test_run_task_graph_releases_goal_context(monkeypatch: pytest.MonkeyPatch) -> None:

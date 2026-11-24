@@ -13,6 +13,10 @@ import jakarta.validation.constraints.NotNull;
  * {@code components.schemas.CallbackOutputRequest}（文档 9.3 / 第十五节表 24）。</p>
  *
  * <p>命名说明：Java 字段 camelCase，对外 snake_case（{@code file_name} / {@code file_size} 等）。</p>
+ *
+ * <p>D1-2 lineage（additive）：{@code run_id} / {@code step_order} / {@code source_tool}
+ * 均可空；{@code run_id} 非空时服务端校验其属于 {@code task_id}（非法 400、不落行）。
+ * 旧 writer 不传三字段时按 NULL 落库（未知来源，不伪造）。</p>
  */
 public class CallbackOutputRequest {
 
@@ -45,6 +49,15 @@ public class CallbackOutputRequest {
 
     /** 文件大小（字节）。 */
     private Long fileSize;
+
+    /** 来源运行 ID（D1-2 lineage；可空，非空时必须属于 taskId）。 */
+    private String runId;
+
+    /** 产生该产物的步骤序号（D1-2 lineage；可空，与 task_steps.step_order 同口径）。 */
+    private Integer stepOrder;
+
+    /** 产生该产物的工具（D1-2 lineage；可空，如 file_write / office_docx_write）。 */
+    private String sourceTool;
 
     public Long getUserId() {
         return userId;
@@ -108,5 +121,29 @@ public class CallbackOutputRequest {
 
     public void setRequestId(String requestId) {
         this.requestId = requestId;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
+    }
+
+    public Integer getStepOrder() {
+        return stepOrder;
+    }
+
+    public void setStepOrder(Integer stepOrder) {
+        this.stepOrder = stepOrder;
+    }
+
+    public String getSourceTool() {
+        return sourceTool;
+    }
+
+    public void setSourceTool(String sourceTool) {
+        this.sourceTool = sourceTool;
     }
 }
