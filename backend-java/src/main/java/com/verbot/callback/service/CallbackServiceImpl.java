@@ -231,6 +231,9 @@ public class CallbackServiceImpl implements CallbackService {
     /** canonical 事件写入（WB-3b）：与业务回调同一事务；事件失败 → 整体回滚（关键事件 fail-closed）。 */
     private final EventStore eventStore;
 
+    /** 工作区/产出根边界（V2-A2）：输出登记前复核。 */
+    private final com.verbot.task.service.WorkspacePathGuard workspacePathGuard;
+
     /**
      * 入账正文上限（字符，P6/A1）：超出部分不入库并置 {@code ledger_truncated=1}，
      * {@code char_count} 仍记原文总长——水位可见，不静默丢。
@@ -241,6 +244,7 @@ public class CallbackServiceImpl implements CallbackService {
     @Value("${verbot.tool-ledger.max-chars:" + TOOL_LEDGER_MAX_CHARS_DEFAULT + "}")
     private int toolLedgerMaxChars = TOOL_LEDGER_MAX_CHARS_DEFAULT;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public CallbackServiceImpl(TaskMapper taskMapper,
                                AgentMapper agentMapper,
                                TaskStepMapper taskStepMapper,
@@ -258,7 +262,8 @@ public class CallbackServiceImpl implements CallbackService {
                                CallbackDedupStore callbackDedupStore,
                                TaskRunService taskRunService,
                                ToolResultEventMapper toolResultEventMapper,
-                               EventStore eventStore) {
+                               EventStore eventStore,
+                               com.verbot.task.service.WorkspacePathGuard workspacePathGuard) {
         this.taskMapper = taskMapper;
         this.agentMapper = agentMapper;
         this.taskStepMapper = taskStepMapper;
@@ -277,6 +282,33 @@ public class CallbackServiceImpl implements CallbackService {
         this.taskRunService = taskRunService;
         this.toolResultEventMapper = toolResultEventMapper;
         this.eventStore = eventStore;
+        this.workspacePathGuard = workspacePathGuard;
+    }
+
+    /** 兼容既有单测的构造器：使用默认（空白配置）边界。 */
+    public CallbackServiceImpl(TaskMapper taskMapper,
+                               AgentMapper agentMapper,
+                               TaskStepMapper taskStepMapper,
+                               ConversationLogMapper conversationLogMapper,
+                               OutputMapper outputMapper,
+                               NotificationMapper notificationMapper,
+                               GlobalMemoryMapper globalMemoryMapper,
+                               AgentMessageMapper agentMessageMapper,
+                               WorkReportMapper workReportMapper,
+                               LlmUsageMapper llmUsageMapper,
+                               SessionMapper sessionMapper,
+                               ObjectMapper objectMapper,
+                               JdbcTemplate jdbcTemplate,
+                               com.verbot.output.service.OutputSnapshotStore outputSnapshotStore,
+                               CallbackDedupStore callbackDedupStore,
+                               TaskRunService taskRunService,
+                               ToolResultEventMapper toolResultEventMapper,
+                               EventStore eventStore) {
+        this(taskMapper, agentMapper, taskStepMapper, conversationLogMapper, outputMapper,
+                notificationMapper, globalMemoryMapper, agentMessageMapper, workReportMapper,
+                llmUsageMapper, sessionMapper, objectMapper, jdbcTemplate, outputSnapshotStore,
+                callbackDedupStore, taskRunService, toolResultEventMapper, eventStore,
+                com.verbot.task.service.WorkspacePathGuard.defaults());
     }
 
     // ---------------------------------------------------------------------
@@ -754,7 +786,27 @@ public class CallbackServiceImpl implements CallbackService {
         if (sourceTool != null && sourceTool.length() > 64) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "source_tool 超长（最大 64 字符）");
         }
+        // V2-A2：task 归属与文件根校验都在 claim/INSERT/快照之前；失败不消耗幂等键。
+        Task outputTask = request.getTaskId() == null ? null : taskMapper.selectById(request.getTaskId());
+        if (request.getTaskId() != null
+                && (outputTask == null || (outputTask.getIsDeleted() != null && outputTask.getIsDeleted() == 1))) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出绑定的任务不存在或已删除");
+        }
+        if (outputTask != null
+                && ((request.getUserId() != null
+                        && !java.util.Objects.equals(request.getUserId(), outputTask.getUserId()))
+                    || (request.getAgentId() != null
+                        && !java.util.Objects.equals(request.getAgentId(), outputTask.getAgentId())))) {
+            // 产出登记属于写入入口：归属不一致按 404 拒绝（不泄露任务是否存在），不消耗幂等键。
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出绑定的任务归属不一致");
+        }
         Owner owner = resolveOwner(request.getUserId(), request.getAgentId(), request.getTaskId(), true);
+        if (outputTask != null && (!java.util.Objects.equals(owner.userId(), outputTask.getUserId())
+                || !java.util.Objects.equals(owner.agentId(), outputTask.getAgentId()))) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "产出绑定的任务归属不一致");
+        }
+        String canonicalFilePath = workspacePathGuard.normalizeRegisteredOutput(
+                request.getFilePath(), outputTask == null ? null : outputTask.getWorkspacePath());
         if (!claim(request.getRequestId(), "outputs", request.getTaskId())) {
             return;
         }
@@ -776,7 +828,7 @@ public class CallbackServiceImpl implements CallbackService {
         outputMapper.insert(output);
         // 立刻快照：Agent 可能马上改写同一路径，晚一步就只剩"当前内容"了
         if (output.getId() != null) {
-            outputSnapshotStore.save(output.getId(), request.getFilePath());
+            outputSnapshotStore.save(output.getId(), canonicalFilePath);
         }
         log.info("回调落库 outputs: user_id={} file_name={} run_id={} step_order={} source_tool={}",
                 owner.userId(), request.getFileName(), runId, stepOrder, sourceTool);

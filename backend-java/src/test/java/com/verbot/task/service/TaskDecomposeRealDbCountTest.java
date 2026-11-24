@@ -21,11 +21,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -55,6 +57,10 @@ class TaskDecomposeRealDbCountTest {
     private static PythonInternalClient pythonClient;
 
     private static TaskServiceImpl service;
+
+    /** V2-A2：任务工作区必须是真实绝对目录；JUnit 负责清理。 */
+    @TempDir
+    static Path workspace;
 
     private long taskId;
 
@@ -106,7 +112,7 @@ class TaskDecomposeRealDbCountTest {
                 new ObjectMapper(), mock(com.verbot.user.mapper.UserSettingMapper.class),
                 jdbc, mock(TaskRunService.class), mock(TaskMandateService.class),
                 mock(TaskDispatchLimiter.class), mock(TaskStageService.class),
-                mock(TaskWriteTxService.class));
+                mock(TaskWriteTxService.class), WorkspacePathGuard.defaults());
     }
 
     @BeforeEach
@@ -115,9 +121,10 @@ class TaskDecomposeRealDbCountTest {
         sessionId = "v2a5-decompose-" + taskId;
         jdbc.update("INSERT INTO tasks (id, session_id, user_id, agent_id, title, input_text,"
                         + " input_type, command_mode, workspace_path, status)"
-                        + " VALUES (?, ?, ?, ?, ?, '帮我做一个演示', 'text', 'goal', '/tmp', 'created')",
+                        + " VALUES (?, ?, ?, ?, ?, '帮我做一个演示', 'text', 'goal', ?, 'created')",
                 taskId, sessionId, RealDbTestSupport.BASELINE_USER_ID,
-                RealDbTestSupport.BASELINE_AGENT_ID, TITLE_PREFIX + "-" + taskId);
+                RealDbTestSupport.BASELINE_AGENT_ID, TITLE_PREFIX + "-" + taskId,
+                workspace.toString());
     }
 
     @AfterEach

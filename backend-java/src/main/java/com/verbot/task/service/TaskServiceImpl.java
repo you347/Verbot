@@ -213,6 +213,9 @@ public class TaskServiceImpl implements TaskService {
     /** 写事务边界（P5/R1）：原子落库在本类之外提交，网络下发不进事务。 */
     private final TaskWriteTxService taskWriteTxService;
 
+    /** 工作区边界（V2-A2）：创建/派发前规范化与根约束。 */
+    private final WorkspacePathGuard workspacePathGuard;
+
     /**
      * 审批状态服务（V2-A1）。
      *
@@ -236,7 +239,8 @@ public class TaskServiceImpl implements TaskService {
                            TaskMandateService taskMandateService,
                            TaskDispatchLimiter taskDispatchLimiter,
                            TaskStageService taskStageService,
-                           TaskWriteTxService taskWriteTxService) {
+                           TaskWriteTxService taskWriteTxService,
+                           WorkspacePathGuard workspacePathGuard) {
         this.taskMapper = taskMapper;
         this.taskStepMapper = taskStepMapper;
         this.agentMapper = agentMapper;
@@ -252,6 +256,7 @@ public class TaskServiceImpl implements TaskService {
         this.taskDispatchLimiter = taskDispatchLimiter;
         this.taskStageService = taskStageService;
         this.taskWriteTxService = taskWriteTxService;
+        this.workspacePathGuard = workspacePathGuard;
     }
 
     // ---------------------------------------------------------------------
@@ -376,6 +381,8 @@ public class TaskServiceImpl implements TaskService {
         String inputType = normalizeInputType(request.getInputType());
         String commandMode = normalizeCommandMode(request.getCommandMode());
         findOwnedAgent(userId, request.getAgentId());
+        // V2-A2：workspace 校验/规范化必须在落库与 mandate 签发之前；失败不产生半任务/半授权。
+        String canonicalWorkspace = workspacePathGuard.normalizeWorkspace(request.getWorkspacePath());
 
         LocalDateTime now = LocalDateTime.now();
         Task task = new Task();
@@ -390,7 +397,7 @@ public class TaskServiceImpl implements TaskService {
         task.setInputText(request.getInputText());
         task.setInputType(inputType);
         task.setCommandMode(commandMode);
-        task.setWorkspacePath(request.getWorkspacePath());
+        task.setWorkspacePath(canonicalWorkspace);
         task.setAttachments(serializeAttachments(request.getAttachments()));
         // 预算：请求显式给了就用请求的，否则取用户设置里的默认值
         Integer budget = request.getTokenBudget() != null
@@ -721,6 +728,8 @@ public class TaskServiceImpl implements TaskService {
         if (specs == null || specs.isEmpty()) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "subtasks 不能为空");
         }
+        // V2-A2：父/子任务与下发体统一使用 canonical workspace（在写任何行之前）。
+        String canonicalWorkspace = workspacePathGuard.normalizeWorkspace(parent.getWorkspacePath());
         String defaultMode = request.getCommandMode() != null
                 ? normalizeCommandMode(request.getCommandMode())
                 : parent.getCommandMode();
@@ -744,7 +753,7 @@ public class TaskServiceImpl implements TaskService {
             child.setInputText(spec.getDescription());
             child.setInputType(INPUT_TYPE_TEXT);
             child.setCommandMode(mode);
-            child.setWorkspacePath(parent.getWorkspacePath());
+            child.setWorkspacePath(canonicalWorkspace);
             child.setStatus(STATUS_CREATED);
             child.setRetryCount(0);
             child.setParentTaskId(parent.getId());
@@ -791,7 +800,7 @@ public class TaskServiceImpl implements TaskService {
         payload.setUserId(userId);
         // 子任务已继承父任务 session（见上部 child.setSessionId），Python 据此拼 worker thread_id
         payload.setSessionId(parent.getSessionId());
-        payload.setWorkspacePath(parent.getWorkspacePath());
+        payload.setWorkspacePath(canonicalWorkspace);
         payload.setCommandMode(defaultMode);
         payload.setSubtasks(descriptors);
         payload.setAgentConfigs(new ArrayList<>(configByAgent.values()));
@@ -862,7 +871,7 @@ public class TaskServiceImpl implements TaskService {
         payload.setParentTaskId(parent.getId());
         payload.setUserId(userId);
         payload.setInputText(parent.getInputText());
-        payload.setWorkspacePath(parent.getWorkspacePath());
+        payload.setWorkspacePath(workspacePathGuard.normalizeWorkspace(parent.getWorkspacePath()));
         payload.setMaxSubtasks(maxSubtasks);
         payload.setInstruction(instruction);
         payload.setAgents(catalog);
@@ -1127,6 +1136,19 @@ public class TaskServiceImpl implements TaskService {
     private boolean dispatchExecution(Task task, long userId, Integer retryCount, String expectedStatus) {
         // P5/V3：无授权/已撤销 → 403，且不得创建 run（必须在 startRun 之前）
         TaskMandateService.Mandate mandate = taskMandateService.assertActive(task.getId());
+        // V2-A2：旧任务的 lazy 复核——workspace 与不可变 mandate scope 都必须可规范化且一致。
+        String canonicalWorkspace = workspacePathGuard.normalizeWorkspace(task.getWorkspacePath());
+        String canonicalMandateWorkspace;
+        try {
+            Object scopeWorkspace = mandate.scope() == null ? null : mandate.scope().get("workspace_path");
+            canonicalMandateWorkspace = workspacePathGuard.normalizeWorkspace(
+                    scopeWorkspace == null ? null : String.valueOf(scopeWorkspace));
+        } catch (BusinessException ex) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "任务授权中的工作区不可用，拒绝派发");
+        }
+        if (!workspacePathGuard.sameCanonical(canonicalWorkspace, canonicalMandateWorkspace)) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "任务工作区与授权不一致，拒绝派发");
+        }
 
         // P5/V5：先占槽；无槽直接排队，不产生任何副作用（除 queued 审计事件）
         if (!taskDispatchLimiter.tryAcquire(task.getId(), userId)) {
@@ -1153,7 +1175,7 @@ public class TaskServiceImpl implements TaskService {
             payload.setAgentConfig(config);
             payload.setInputText(task.getInputText());
             payload.setCommandMode(task.getCommandMode());
-            payload.setWorkspacePath(task.getWorkspacePath());
+            payload.setWorkspacePath(canonicalWorkspace);
             payload.setTokenBudget(task.getTokenBudget());
             payload.setMandate(new TaskMandatePayload(
                     mandate.id(), mandate.scope(), mandate.policyVersion()));

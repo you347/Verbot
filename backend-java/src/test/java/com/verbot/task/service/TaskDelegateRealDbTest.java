@@ -71,6 +71,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @SpringJUnitConfig(TaskDelegateRealDbTest.DelegateDbConfig.class)
 class TaskDelegateRealDbTest {
 
+    /** V2-A2：mandate 签发要求真实存在的绝对工作区。 */
+    private static final String TEST_WORKSPACE = System.getProperty("java.io.tmpdir");
+
     private static final AtomicInteger ID_SEQ = new AtomicInteger();
 
     static {
@@ -314,7 +317,7 @@ class TaskDelegateRealDbTest {
         assertEquals("files", data.getWriteScope().getMode());
         assertEquals(List.of("src/", "docs/x.md"), data.getWriteScope().getPaths());
         assertEquals("HEAD", data.getBaseRef());
-        assertEquals("/tmp", jdbc.queryForObject(
+        assertEquals(TEST_WORKSPACE, jdbc.queryForObject(
                 "SELECT workspace_path FROM tasks WHERE id = ?", String.class, data.getTaskId()),
                 "Java 不创建 worktree，workspace_path 仍由 Python 执行侧指向 worktree");
 
@@ -564,7 +567,7 @@ class TaskDelegateRealDbTest {
         task.setInputText("x");
         task.setInputType("text");
         task.setCommandMode("goal");
-        task.setWorkspacePath("/tmp");
+        task.setWorkspacePath(TEST_WORKSPACE);
         task.setStatus("created");
         task.setRetryCount(0);
         task.setPinned(0);

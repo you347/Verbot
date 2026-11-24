@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -28,7 +29,10 @@ import org.springframework.jdbc.support.KeyHolder;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -85,6 +89,10 @@ class TaskMandateServiceTest {
 
     private TaskMandateService service;
 
+    /** V2-A2：mandate scope 必须是真实 canonical 目录（Windows 上 /tmp 不是绝对路径）。 */
+    @TempDir
+    Path tempWorkspace;
+
     @BeforeEach
     void setUp() {
         service = new TaskMandateService(jdbcTemplate, agentSkillMapper, skillMapper,
@@ -129,18 +137,20 @@ class TaskMandateServiceTest {
         when(jdbcTemplate.update(anyString(), any(Object[].class))).thenReturn(1);
         when(jdbcTemplate.queryForObject(anyString(), eq(Long.class), eq(42L))).thenReturn(99L);
 
+        String workspace = tempWorkspace.toString();
         TaskMandateService.Mandate mandate = service.issue(
-                task(42L, 1L, 5L, "/tmp/ws", "text"));
+                task(42L, 1L, 5L, workspace, "text"));
 
         assertEquals(99L, mandate.id());
         assertTrue(mandate.active());
-        assertEquals("/tmp/ws", mandate.scope().get("workspace_path"));
+        assertEquals(workspace, mandate.scope().get("workspace_path"));
         assertEquals(List.of("file_read", "file_write"), mandate.scope().get("allowed_tools"));
         assertEquals(Boolean.TRUE, mandate.scope().get("write_outputs"));
         assertFalse(String.valueOf(mandate.scope().get("allowed_tools")).contains("*"),
                 "explicit 授权也不应出现通配工具");
 
-        String expected = sha256("{\"workspace_path\":\"/tmp/ws\",\"allowed_tools\":[\"file_read\",\"file_write\"],"
+        String expected = sha256("{\"workspace_path\":\"" + workspace.replace("\\", "\\\\")
+                + "\",\"allowed_tools\":[\"file_read\",\"file_write\"],"
                 + "\"write_outputs\":true}|file_read,file_write|p5-v1");
         assertEquals(expected, mandate.policyVersion());
 
@@ -161,11 +171,24 @@ class TaskMandateServiceTest {
         when(jdbcTemplate.update(anyString(), any(Object[].class))).thenReturn(1);
         when(jdbcTemplate.queryForObject(anyString(), eq(Long.class), eq(7L))).thenReturn(70L);
 
-        service.issue(task(7L, 1L, 5L, "/tmp/ws", "voice"));
+        service.issue(task(7L, 1L, 5L, tempWorkspace.toString(), "voice"));
 
         verify(jdbcTemplate).update(
                 argThat(sql -> sql.contains("INSERT INTO task_mandates")),
                 eq(7L), eq(1L), eq(5L), eq("explicit"), eq("voice"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("V2-A2：非法 workspace → 40001，且不 INSERT mandate/不回填 tasks")
+    void issue_invalidWorkspaceRejectedBeforeInsert() {
+        for (String workspace : new String[]{"", "   ", "relative/ws",
+                tempWorkspace.resolve("missing").toString()}) {
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.issue(task(42L, 1L, 5L, workspace, "text")));
+            assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        }
+        verify(jdbcTemplate, never()).update(anyString(), any(Object[].class));
+        verify(eventStore, never()).appendBusinessEvent(any());
     }
 
     @Test
@@ -304,11 +327,12 @@ class TaskMandateServiceTest {
 
     @Test
     @DisplayName("真实 MySQL：issue → 1 行授权 + tasks.mandate_id 回填 + created 事件；revoke/幂等/403")
-    void realDb_issueThenRevoke() {
+    void realDb_issueThenRevoke() throws IOException {
         assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-        long taskId = insertTask("/tmp/verbot-v3-mandate-test", "text");
+        Path workspace = Files.createDirectories(tempWorkspace.resolve("mandate-real"));
+        long taskId = insertTask(workspace.toString(), "text");
         try {
-            Task task = task(taskId, 1L, 1L, "/tmp/verbot-v3-mandate-test", "text");
+            Task task = task(taskId, 1L, 1L, workspace.toString(), "text");
             TaskMandateService.Mandate mandate = realService.issue(task);
 
             Integer mandateRows = realJdbc.queryForObject(
@@ -364,10 +388,12 @@ class TaskMandateServiceTest {
 
     @Test
     @DisplayName("真实 MySQL：backfill 优先 task_steps、空则回退绑定技能，重复补发仍 1 行")
-    void realDb_backfillIdempotentAndToolFallback() {
+    void realDb_backfillIdempotentAndToolFallback() throws IOException {
         assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
-        long fallbackTaskId = insertTask("/tmp/verbot-v3-backfill-fallback", "text");
-        long stepTaskId = insertTask("/tmp/verbot-v3-backfill-steps", "text");
+        Path fallbackWorkspace = Files.createDirectories(tempWorkspace.resolve("backfill-fallback"));
+        Path stepWorkspace = Files.createDirectories(tempWorkspace.resolve("backfill-steps"));
+        long fallbackTaskId = insertTask(fallbackWorkspace.toString(), "text");
+        long stepTaskId = insertTask(stepWorkspace.toString(), "text");
         try {
             assertTrue(realRunner.backfillTask(fallbackTaskId), "无 task_steps 的任务应补发成功");
             Map<String, Object> fallbackScope = scopeOf(fallbackTaskId);

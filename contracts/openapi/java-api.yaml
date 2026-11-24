@@ -3092,6 +3092,9 @@ paths:
           二进制类型（pdf/docx/xlsx/图片）返回 40001，调用方应改走下载。
         - 文件超过 512 KB 时只返回前 512 KB，并置 `truncated=true`。
         - 越权访问他人产出返回 40401；磁盘文件已不存在同样返回 40401。
+        - V2-A2 读取复核：绑定任务的产出再校验 live 路径 canonical 位于任务 workspace
+          或 output 允许根，越根返回 40001；快照只按 outputId 解析。错误信息不回显
+          服务器绝对路径。旧行/无 task_id 行保持可读（兼容），但不扩大写入口。
       parameters:
         - name: output_id
           in: path
@@ -3170,7 +3173,9 @@ paths:
         - xlsx：返回 sheet 名与单元格矩阵；公式以 `=公式原文` 呈现，**不求值**；
         - 超过上限置 `truncated=true` 并返回 `limits`，不伪造完整内容；
         - 非 word/excel 类型（文本/图片/PDF 仍走既有路径）、旧版 doc/xls、损坏/加密、
-          超大文件、含 DTD/外部实体 → 40001；越权/不存在/已软删/文件丢失 → 40401。
+          超大文件、含 DTD/外部实体 → 40001；越权/不存在/已软删/文件丢失 → 40401；
+        - V2-A2 读取复核与 content/download 同一套规则：绑定任务的 live 路径越根 → 40001，
+          快照只按 outputId 解析，错误信息不回显服务器绝对路径。
       parameters:
         - name: output_id
           in: path
@@ -3359,6 +3364,8 @@ paths:
           无快照时读登记时的绝对路径；
         - 越权访问他人产出 / 已软删 / 磁盘文件丢失 → 40401；
         - 登记路径非绝对路径 → 40001；
+        - V2-A2：绑定任务的 live 路径必须 canonical 位于任务 workspace 或 output 允许根，
+          越根/链接 → 40001；快照只按 outputId 解析；错误信息不回显服务器绝对路径；
         - 读取失败 → 50001。
         错误响应仍为 `application/json` 统一响应体，成功响应为二进制流。
       parameters:
@@ -5301,6 +5308,13 @@ paths:
       description: |
         Agent 生成产出文件时由 Python 回调 Java，写入表 outputs。
         （文档 9.3 / 第十五节表 24）
+
+        V2-A2 边界（additive，错误语义收紧）：
+        - `user_id`/`agent_id`/`task_id` 必须与任务归属一致；任务不存在/已删除/跨用户 → 40401；
+        - `file_path` 必须是绝对、常规文件、非 symlink/junction，canonical 后位于绑定任务
+          workspace 或 `verbot.output.allowed-roots`；`task_id` 缺失时只允许 output 允许根；
+        - 越权/越根/不存在 → 40001（任务归属类 → 40401），且**不落 outputs、不写快照、
+          不消耗 request_id 幂等键**（校验先于 claim）。
       security:
         - internalKey: []
       requestBody:
@@ -9004,7 +9018,10 @@ components:
           description: "类型: pdf/word/excel/txt/md/csv/json/image"
         file_path:
           type: string
-          description: 本地存储路径
+          description: |
+            本地存储路径。必须是绝对路径、常规文件、非 symlink/junction；canonical 后
+            必须位于绑定任务 workspace 或配置的 output 允许根（task_id 缺失时只允许
+            output 允许根）。校验失败 40001/40401，不落行、不写快照、不消耗幂等键。
         file_size:
           type: integer
           format: int64

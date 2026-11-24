@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -39,6 +40,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -96,6 +98,10 @@ class TaskDecomposeServiceTest {
 
     private TaskServiceImpl service;
 
+    /** V2-A2：workspace 必须真实存在且为绝对目录（Windows 下 /tmp 不合法）。 */
+    @TempDir
+    static Path workspace;
+
     /** 纯单测无 Spring 容器：手工注册 lambda 查询所需的 TableInfo。 */
     @BeforeAll
     static void initTableInfo() {
@@ -113,7 +119,8 @@ class TaskDecomposeServiceTest {
         service = new TaskServiceImpl(taskMapper, taskStepMapper, agentMapper, apiKeyMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
-                taskDispatchLimiter, taskStageService, taskWriteTxService);
+                taskDispatchLimiter, taskStageService, taskWriteTxService,
+                WorkspacePathGuard.defaults());
     }
 
     private static Task parentTask(Long parentTaskId) {
@@ -124,7 +131,7 @@ class TaskDecomposeServiceTest {
         task.setStatus("created");
         task.setCommandMode("goal");
         task.setInputText("把接口文档补齐并做一次代码审查");
-        task.setWorkspacePath("/tmp/ws");
+        task.setWorkspacePath(workspace.toString());
         task.setParentTaskId(parentTaskId);
         task.setCreatedAt(LocalDateTime.now());
         return task;
@@ -190,7 +197,7 @@ class TaskDecomposeServiceTest {
         assertEquals(70L, payload.getParentTaskId());
         assertEquals(1L, payload.getUserId());
         assertEquals("把接口文档补齐并做一次代码审查", payload.getInputText());
-        assertEquals("/tmp/ws", payload.getWorkspacePath());
+        assertEquals(workspace.toString(), payload.getWorkspacePath());
         assertEquals(3, payload.getMaxSubtasks());
         assertEquals("优先只读操作", payload.getInstruction());
         assertEquals(2, payload.getAgents().size());
