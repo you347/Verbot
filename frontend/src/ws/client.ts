@@ -1,6 +1,6 @@
 /**
  * 本文件用途：WebSocket 客户端（前端唯一实时通道）。
- * 依据契约：contracts/ws/events.md（逐字对齐第 2/3/4/5/6 节）
+ * 依据契约：contracts/ws/events.md（逐字对齐第 2/3/4/5/6/8 节）
  *   - 端点：ws://localhost:8000/ws/agent_status?token={JWT}，服务提供方为 Python(FastAPI)，Java 不提供 WS
  *   - 心跳：30 秒（服务端 ping，客户端回复 pong）
  *   - 重连：指数退避 [1000,2000,4000,8000,16000,30000] 毫秒，最多 10 次
@@ -10,13 +10,24 @@
  *   2. 把 6 类事件（agent_status/task_progress/conversation_message/notification/plan_review/tts_request）
  *      分发到对应 Pinia Store；
  *   3. 连接建立/重连成功后触发全量恢复（由 main.ts 注入的具体拉取逻辑，避免本文件耦合业务细节）。
+ *
+ * V2-A3（事件补拉与重连恢复）：
+ *   - 信封 additive 消费 event_id/seq/stream_id/run_id/task_id（旧服务端缺省时照常处理）；
+ *   - dispatch 前按 event_id 去重、按 stream_id+seq 判重复/乱序/缺口；缺口只触发恢复，
+ *     不丢事件、不阻塞后续分发；
+ *   - onopen/重连、visibilitychange 可见、手动重试、检测到 gap 时调 main.ts 注入的
+ *     权威恢复回调（去抖+单飞）；恢复状态经 wsSyncState 供顶栏状态条展示。
+ *   - 不改退避策略/端点/心跳，恢复只读不写（不调 execute/confirm/permission）。
  */
+import { reactive } from 'vue'
 import { getToken } from '@/api/request'
 import type { AgentStatus } from '@/api/agent'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
 import { useSessionStore } from '@/stores/session'
 import { useNotificationStore } from '@/stores/notification'
+import { useEventTraceStore } from '@/stores/eventTrace'
+import type { EventItem } from '@/api/events'
 
 /* -------------------------------------------------------------------------- */
 /* 事件类型（data 字段与 contracts/ws/events.md 第 5 节逐字对齐）              */
@@ -60,12 +71,23 @@ export interface ToolPermissionEventData {
   expires_at?: string | null
 }
 
-/** 通用消息信封（events.md 第 3 节） */
+/** 通用消息信封（events.md 第 3 节 + V2-A3 additive 可判漏字段） */
 export interface WsEnvelope<T> {
   type: WsEventType
   /** ISO 8601，格式 yyyy-MM-ddTHH:mm:ss.SSSZ */
   timestamp: string
   data: T
+  /* ---- V2-A3（additive）：旧服务端不发送时全部缺省，按旧消息处理 ---- */
+  /** 发送侧唯一事件 ID（evt-<32hex>；前端据此幂等去重） */
+  event_id?: string | null
+  /** 进程内按 stream_id 单调递增（进程重启可重置；不得跨进程比较） */
+  seq?: number | null
+  /** 事件流：task:{id} / session:{id} / user:{id} / global */
+  stream_id?: string | null
+  /** 运行 ID（服务端从 data 提取，缺失为 null） */
+  run_id?: string | null
+  /** 任务 ID（服务端从 data 提取，缺失为 null） */
+  task_id?: number | null
 }
 
 /** events.md 5.1 agent_status */
@@ -160,6 +182,426 @@ export interface TtsRequestEventData {
 /** 连接状态（供 UI 显示实时通道在线/离线） */
 export type WsConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'closed'
 
+/* -------------------------------------------------------------------------- */
+/* V2-A3：信封判漏（event_id 去重 / stream+seq 判重/乱序/缺口）               */
+/* -------------------------------------------------------------------------- */
+
+/** 单个事件流的游标状态（页面/任务切换按 stream_id 隔离，不串流） */
+export interface WsStreamState {
+  stream_id: string
+  /** 当前连接内已见过的最大 seq；0 = 尚未建立基线 */
+  last_seq: number
+  /** 最近一次恢复成功的时间（毫秒时间戳；仅作展示） */
+  last_sync_at: number | null
+  /** 该流是否正在恢复 */
+  recovering: boolean
+  /** 最近一次恢复失败原因（空串=无错） */
+  error: string
+  /** 是否检测到 seq 缺口/乱序（恢复成功后清除） */
+  gap: boolean
+}
+
+/** 信封判定结果 */
+export interface WsEnvelopeVerdict {
+  /** 是否继续分发到 store/订阅者（false=丢弃） */
+  dispatch: boolean
+  /** 判定原因（日志/测试可读） */
+  reason: 'legacy' | 'first' | 'in_order' | 'event_seen' | 'duplicate' | 'out_of_order' | 'gap'
+  /** 是否需要触发一次权威数据恢复（缺口/乱序） */
+  needs_recovery: boolean
+}
+
+/** event_id 去重集合上限（短 LRU，避免无限增长） */
+export const WS_SEEN_EVENT_LIMIT = 512
+
+/** 缺口语义封装：event_id 幂等 + 每流 seq 基线。 */
+export class WsStreamRegistry {
+  private streams = new Map<string, WsStreamState>()
+  /** 已见 event_id（Map 迭代顺序=插入顺序，超限淘汰最旧） */
+  private seen_events = new Map<string, true>()
+
+  /** 查看某流状态（不存在返回 undefined；不创建） */
+  state_of(stream_id: string): WsStreamState | undefined {
+    return this.streams.get(stream_id)
+  }
+
+  /** 当前所有流快照（供 UI/日志） */
+  snapshot(): WsStreamState[] {
+    return [...this.streams.values()].map((state) => ({ ...state }))
+  }
+
+  /** 已保留的 event_id 数量（测试用） */
+  get seen_event_count(): number {
+    return this.seen_events.size
+  }
+
+  private ensure(stream_id: string): WsStreamState {
+    let state = this.streams.get(stream_id)
+    if (!state) {
+      state = {
+        stream_id,
+        last_seq: 0,
+        last_sync_at: null,
+        recovering: false,
+        error: '',
+        gap: false
+      }
+      this.streams.set(stream_id, state)
+    }
+    return state
+  }
+
+  private remember(event_id: string): void {
+    this.seen_events.set(event_id, true)
+    while (this.seen_events.size > WS_SEEN_EVENT_LIMIT) {
+      const oldest = this.seen_events.keys().next().value
+      if (oldest === undefined) break
+      this.seen_events.delete(oldest)
+    }
+  }
+
+  /**
+   * 判定一条业务信封：
+   * - 无 ``stream_id/seq`` 的旧消息 → 照常分发（不误判）；
+   * - ``event_id`` 已见 → 丢弃；
+   * - 首次见到该流 → 建立基线（不因 seq 从中间开始就误报缺口，连接建立时已统一恢复）；
+   * - ``seq === last_seq`` → 重复丢弃；``seq < last_seq`` → 乱序丢弃并触发恢复；
+   * - ``seq === last_seq + 1`` → 正常；``seq > last_seq + 1`` → 缺口，**事件照常分发**
+   *   并触发恢复（不丢事件、不阻塞后续分发）。
+   */
+  inspect(envelope: Pick<WsEnvelope<unknown>, 'event_id' | 'seq' | 'stream_id'>): WsEnvelopeVerdict {
+    const event_id = typeof envelope.event_id === 'string' ? envelope.event_id.trim() : ''
+    if (event_id && this.seen_events.has(event_id)) {
+      return { dispatch: false, reason: 'event_seen', needs_recovery: false }
+    }
+    if (event_id) this.remember(event_id)
+
+    const stream_id = typeof envelope.stream_id === 'string' ? envelope.stream_id.trim() : ''
+    const seq = Number(envelope.seq)
+    if (!stream_id || !Number.isFinite(seq) || seq <= 0) {
+      return { dispatch: true, reason: 'legacy', needs_recovery: false }
+    }
+
+    const state = this.ensure(stream_id)
+    if (state.last_seq <= 0) {
+      state.last_seq = seq
+      return { dispatch: true, reason: 'first', needs_recovery: false }
+    }
+    if (seq === state.last_seq) {
+      return { dispatch: false, reason: 'duplicate', needs_recovery: false }
+    }
+    if (seq < state.last_seq) {
+      // 乱序/迟到：不重复分发（避免消息双份），交给权威数据恢复补齐
+      state.gap = true
+      return { dispatch: false, reason: 'out_of_order', needs_recovery: true }
+    }
+    if (seq > state.last_seq + 1) {
+      state.last_seq = seq
+      state.gap = true
+      return { dispatch: true, reason: 'gap', needs_recovery: true }
+    }
+    state.last_seq = seq
+    return { dispatch: true, reason: 'in_order', needs_recovery: false }
+  }
+
+  /**
+   * 新连接建立：清空每流 seq 基线。
+   * 服务端进程重启后 seq 会从 1 重新开始；若沿用旧基线会误判「全部乱序」。
+   * event_id 去重保留（跨重连仍有意义，且长度有界）。
+   */
+  reset_connection(): void {
+    for (const state of this.streams.values()) state.last_seq = 0
+  }
+
+  begin_recovery(): void {
+    for (const state of this.streams.values()) state.recovering = true
+  }
+
+  finish_recovery(now: number = Date.now()): void {
+    for (const state of this.streams.values()) {
+      state.recovering = false
+      state.last_sync_at = now
+      state.gap = false
+      state.error = ''
+    }
+  }
+
+  fail_recovery(message: string): void {
+    for (const state of this.streams.values()) {
+      state.recovering = false
+      state.error = message
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* V2-A3：可见的同步状态（供顶栏状态条，不新增全局弹窗）                       */
+/* -------------------------------------------------------------------------- */
+
+export type WsSyncPhase = 'idle' | 'syncing' | 'synced' | 'failed'
+
+export interface WsSyncSnapshot {
+  /** 连接状态（与通道状态同步，组件只订阅这一份快照） */
+  connection: WsConnectionState
+  /** 恢复阶段：idle=未恢复过；syncing=恢复中；synced=已同步；failed=同步失败可重试 */
+  phase: WsSyncPhase
+  /** 本次恢复触发原因：open/reconnect/visibility/gap/manual/... */
+  reason: string
+  /** 最近一次恢复成功的 ISO 时间（展示 HH:mm:ss） */
+  last_sync_at: string | null
+  /** 最近一次恢复失败原因（空串=无错） */
+  error: string
+}
+
+/** 全局单例同步状态（模块级 reactive；组件直接 import 使用） */
+export const wsSyncState = reactive<WsSyncSnapshot>({
+  connection: 'idle',
+  phase: 'idle',
+  reason: '',
+  last_sync_at: null,
+  error: ''
+})
+
+/* -------------------------------------------------------------------------- */
+/* V2-A3：重连/可见性恢复编排                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** 恢复去抖（毫秒）：缺口风暴/连续可见性事件合并为一次 */
+export const RECOVERY_DEBOUNCE_MS = 300
+/** 单次恢复最多续拉的 canonical 事件页数（防止断线过久时无界翻页） */
+export const RECOVERY_EVENT_PAGE_MAX = 3
+
+/** 恢复结果（供日志/测试断言；不含任何伪造状态） */
+export interface RealtimeRecoveryResult {
+  task_id: number | null
+  session_id: string | null
+  /** 任务详情是否成功刷新（权威步骤/状态） */
+  task_detail: boolean
+  /** 会话消息是否成功按对话 API 合并 */
+  messages: boolean
+  /** 会话任务卡片是否成功刷新（终态/状态点权威） */
+  session_tasks: boolean
+  /** 待审批是否成功补拉（A1 action；内部失败不抛出） */
+  approvals: boolean
+  /** canonical 事件实际拉取页数（0=无任务/失败前未拉） */
+  event_pages: number
+  /** 计划确认恢复动作 */
+  plan_action: 'restored' | 'cleared' | 'unchanged' | 'none'
+}
+
+function describe_recovery_error(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message
+  return '同步失败'
+}
+
+/** 任务终态/执行中：计划已不再 pending，恢复时清理本地残留 plan_review */
+const PLAN_SETTLED_STATUSES = new Set(['executing', 'retrying', 'done', 'error', 'cancelled'])
+
+/** 把 TaskDetail.plan_steps 规范化为 plan_review.steps（缺失字段不伪造描述） */
+function normalize_plan_steps(raw: unknown): PlanReviewStep[] {
+  if (!Array.isArray(raw)) return []
+  const steps: PlanReviewStep[] = []
+  raw.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return
+    const record = item as { order?: unknown; description?: unknown; tool?: unknown }
+    const description = typeof record.description === 'string' ? record.description.trim() : ''
+    if (!description) return
+    const order = Number(record.order)
+    const tool = typeof record.tool === 'string' ? record.tool.trim() : ''
+    steps.push({
+      order: Number.isFinite(order) && order > 0 ? Math.trunc(order) : index + 1,
+      description,
+      tool: tool || 'none'
+    })
+  })
+  return steps
+}
+
+/**
+ * 从 canonical 事件判定计划是否仍处于「待确认」：
+ * - 见到 ``plan_confirmed`` → 已确认；
+ * - 最后一条计划/澄清事件是 ``clarify_requested``（之后没有 ``clarify_resumed``）→
+ *   当前在等用户补充（clarify 挂起也是 waiting_input），**不能**重弹计划确认。
+ * 事件按接口顺序（同流 seq 升序）扫描；没见到相关事件时全部为 false（由调用方回退到详情判断）。
+ */
+function plan_hint_from_events(events: readonly EventItem[]): {
+  confirmed: boolean
+  clarify_pending: boolean
+} {
+  let confirmed = false
+  let clarify_pending = false
+  for (const event of events) {
+    switch (event.type) {
+      case 'plan_requested':
+        confirmed = false
+        clarify_pending = false
+        break
+      case 'plan_confirmed':
+        confirmed = true
+        clarify_pending = false
+        break
+      case 'clarify_requested':
+        clarify_pending = true
+        break
+      case 'clarify_resumed':
+        if (clarify_pending) clarify_pending = false
+        break
+      default:
+        break
+    }
+  }
+  return { confirmed, clarify_pending }
+}
+
+/**
+ * 计划确认恢复：以任务详情（status + plan_steps + steps）与 canonical 事件为准。
+ * - 已确认/已执行（有 steps、plan_confirmed 事件）/已终态 → 清理同任务残留 plan_review；
+ * - clarify 挂起（clarify_requested 未 resume）→ 不重弹计划确认；
+ * - 仍 pending（planning/waiting_input 且尚无执行步骤/澄清）且本地无 plan_review
+ *   → 用 plan_steps 重新挂起。
+ */
+function restore_plan_from_detail(
+  store: ReturnType<typeof useTaskStore>,
+  events: readonly EventItem[] = []
+): RealtimeRecoveryResult['plan_action'] {
+  const task = store.current_task
+  if (!task) return 'none'
+  const plan = store.plan_review
+  const status = String(task.status ?? '')
+  const hint = plan_hint_from_events(events)
+
+  const clear_stale = (): boolean => {
+    if (!plan || plan.task_id !== task.id) return false
+    store.clearPlanReview()
+    return true
+  }
+
+  if (PLAN_SETTLED_STATUSES.has(status) || hint.confirmed) {
+    return clear_stale() ? 'cleared' : 'unchanged'
+  }
+  if (status !== 'planning' && status !== 'waiting_input') return 'unchanged'
+  if (hint.clarify_pending) return 'unchanged'
+  // 已产生执行步骤 ⇒ 计划已确认并进入执行（clarify 挂起也会是 waiting_input），不得重弹确认
+  if (Array.isArray(task.steps) && task.steps.length > 0) {
+    return clear_stale() ? 'cleared' : 'unchanged'
+  }
+  if (plan) return 'unchanged'
+  const steps = normalize_plan_steps(task.plan_steps)
+  if (!steps.length) return 'unchanged'
+  store.applyPlanReview({ task_id: task.id, agent_id: task.agent_id, steps })
+  return 'restored'
+}
+
+/** 按 cursor 续拉 canonical 事件（只读；最多 RECOVERY_EVENT_PAGE_MAX 页） */
+async function pull_canonical_events(
+  store: ReturnType<typeof useEventTraceStore>,
+  task_id: number
+): Promise<number> {
+  await store.load(task_id, { force: true })
+  let state = store.state_of(task_id)
+  if (!state.loaded_once && state.error) throw new Error(state.error)
+
+  let pages = 1
+  while (pages < RECOVERY_EVENT_PAGE_MAX) {
+    state = store.state_of(task_id)
+    if (!state.has_more || state.loading || state.degraded) break
+    const cursor_before = state.cursor
+    await store.load_more(task_id)
+    const after = store.state_of(task_id)
+    pages += 1
+    if (!after.loaded_once && after.error) throw new Error(after.error)
+    if (!after.has_more || after.cursor === cursor_before) break
+  }
+  return pages
+}
+
+/**
+ * V2-A3 权威恢复（只读/合并，不调用 execute/confirm/permission 等写接口）。
+ *
+ * 合并顺序（后写的权威数据优先，旧 WS 事件不得把终态改回 running）：
+ *   1. 任务详情（status/steps/plan_steps）—— 任务终态与步骤的权威来源；
+ *   2. 会话消息（对话 API，按 id/回显去重合并）+ 会话任务卡片（终态/状态点）；
+ *   3. canonical 事件 —— 从本地 cursor 续拉（最多 3 页），推进 EventTrace 游标；
+ *   4. 计划确认 —— 详情 status/plan_steps/steps + canonical clarify/plan 事件（仍 pending 才展示）；
+ *   5. 待审批 —— 复用 A1 ``rehydratePendingApprovals``（已过期/已决定不复活）。
+ *
+ * 失败时保留各 store 旧数据并抛出聚合错误（由 wsClient 置 ``failed`` 供 UI 重试）。
+ */
+export async function recoverRealtimeState(): Promise<RealtimeRecoveryResult> {
+  const session_store = useSessionStore()
+  const task_store = useTaskStore()
+  const trace_store = useEventTraceStore()
+
+  const session_id = session_store.current_session_id ?? null
+  const task_id = task_store.current_task?.id ?? null
+  const errors: string[] = []
+  const result: RealtimeRecoveryResult = {
+    task_id,
+    session_id,
+    task_detail: false,
+    messages: false,
+    session_tasks: false,
+    approvals: false,
+    event_pages: 0,
+    plan_action: 'none'
+  }
+
+  // 恢复期间用户可能切任务：迟到响应不得覆盖当前任务（也不补拉旧任务审批）
+  let active_task_id = task_id
+  if (task_id != null) {
+    try {
+      // 覆盖式写入服务端详情：终态以服务端为准（不会被旧 WS 事件回退）
+      result.task_detail = await task_store.reconcileTaskDetail(task_id)
+      if (!result.task_detail) active_task_id = null
+    } catch (error) {
+      errors.push(`任务详情：${describe_recovery_error(error)}`)
+    }
+  }
+
+  if (session_id) {
+    try {
+      await session_store.reconcileSessionMessages(session_id)
+      result.messages = true
+    } catch (error) {
+      errors.push(`消息：${describe_recovery_error(error)}`)
+    }
+    try {
+      // 任务卡片状态点/终态以服务端列表为准（断线期间完成的任务不能一直显示执行中）
+      await session_store.fetchSessionTasks(session_id)
+      result.session_tasks = true
+    } catch (error) {
+      errors.push(`任务列表：${describe_recovery_error(error)}`)
+    }
+  }
+
+  // 先拉 canonical 事件：计划是否仍 pending 需要参考 clarify/plan 事件（避免 clarify 挂起被误判成待确认）
+  let canonical_events: EventItem[] = []
+  if (active_task_id != null) {
+    try {
+      result.event_pages = await pull_canonical_events(trace_store, active_task_id)
+      canonical_events = trace_store.state_of(active_task_id).events
+    } catch (error) {
+      errors.push(`事件补拉：${describe_recovery_error(error)}`)
+    }
+  }
+
+  if (active_task_id != null) {
+    // 详情刷新失败时保留本地计划弹窗原状（不能用过期详情清掉/重建待确认计划）
+    if (result.task_detail) {
+      result.plan_action = restore_plan_from_detail(task_store, canonical_events)
+    }
+    try {
+      await task_store.rehydratePendingApprovals(active_task_id)
+      result.approvals = true
+    } catch (error) {
+      errors.push(`待审批：${describe_recovery_error(error)}`)
+    }
+  }
+
+  if (errors.length) throw new Error(errors.join('；'))
+  return result
+}
+
 /** 数据事件处理器 */
 type DataHandler<T> = (data: T, envelope: WsEnvelope<T>) => void
 
@@ -186,12 +628,46 @@ class WsClient {
   private stateHandlers = new Set<(state: WsConnectionState) => void>()
   /** 全量恢复逻辑（由 main.ts 注入：GET /api/v1/agents/status） */
   private fullRestoreHandler: (() => Promise<void>) | null = null
+  /** V2-A3：权威数据恢复逻辑（由 main.ts 注入：recoverRealtimeState） */
+  private recoveryHandler: (() => Promise<unknown>) | null = null
+  /** V2-A3：信封判漏注册表（event_id 去重 + 每流 seq） */
+  private streamRegistry = new WsStreamRegistry()
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null
+  private recoveryRunning = false
+  private recoveryQueued = false
+  private recoveryQueuedReason = ''
+
+  constructor() {
+    // V2-A3：页面从后台恢复可见时补拉一次权威数据（HTTP 只读；不依赖 WS 是否仍 open）
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return
+        if (this.state !== 'open' && this.state !== 'reconnecting') return
+        this.requestRealtimeRecovery('visibility', 0)
+      })
+    }
+  }
 
   /* ------------------------------- 配置注入 ------------------------------- */
 
   /** 注入「重连后全量恢复」回调（events.md 第 6 节） */
   setFullRestoreHandler(handler: () => Promise<void>): void {
     this.fullRestoreHandler = handler
+  }
+
+  /** 注入「重连/可见性/缺口后权威数据恢复」回调（V2-A3；main.ts 装配） */
+  setRealtimeRecoveryHandler(handler: () => Promise<unknown>): void {
+    this.recoveryHandler = handler
+  }
+
+  /** 手动重试同步（状态条「同步失败（重试）」/用户显式操作） */
+  retryRealtimeSync(): void {
+    this.requestRealtimeRecovery('manual', 0)
+  }
+
+  /** 当前各事件流游标快照（诊断/测试；只读副本） */
+  get streamStates(): WsStreamState[] {
+    return this.streamRegistry.snapshot()
   }
 
   /* ------------------------------- 状态查询 ------------------------------- */
@@ -274,6 +750,7 @@ class WsClient {
     this.manualClose = true
     this.stopHeartbeat()
     this.clearReconnectTimer()
+    this.clearRecoveryTimer()
     this.retries = 0
     if (this.socket) {
       this.socket.onopen = null
@@ -298,8 +775,12 @@ class WsClient {
     this.setState('open')
     this.markRealtimeConnected(true)
     this.startHeartbeat()
+    // V2-A3：新连接从零建立 seq 基线（服务端进程重启后 seq 会重置，不能沿用旧基线）
+    this.streamRegistry.reset_connection()
     // 连接建立与断线重连后均做一次全量恢复：增量通道无法补齐断线期间遗漏的状态
     void this.runFullRestore(wasReconnect)
+    // V2-A3：消息/步骤/计划/审批/run 终态的权威恢复（单飞去抖；失败可见可重试）
+    this.requestRealtimeRecovery(wasReconnect ? 'reconnect' : 'open', 0)
   }
 
   private handleClose(): void {
@@ -348,6 +829,66 @@ class WsClient {
     }
   }
 
+  private clearRecoveryTimer(): void {
+    if (this.recoveryTimer !== null) {
+      clearTimeout(this.recoveryTimer)
+      this.recoveryTimer = null
+    }
+  }
+
+  /**
+   * 请求一次权威恢复（去抖 + 单飞）。
+   *
+   * - 连接建立、重连、可见性恢复、手动重试、检测到 seq 缺口都会调用；
+   * - 去抖窗口内的多次请求合并为一次（避免缺口风暴打成请求风暴）；
+   * - 已在恢复中时只排队一次，当前恢复结束后再跑一轮（不并发写 store）。
+   */
+  private requestRealtimeRecovery(reason: string, delay_ms = RECOVERY_DEBOUNCE_MS): void {
+    if (!this.recoveryHandler) return
+    wsSyncState.reason = reason
+    this.clearRecoveryTimer()
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null
+      void this.runRealtimeRecovery(reason)
+    }, Math.max(0, delay_ms))
+  }
+
+  private async runRealtimeRecovery(reason: string): Promise<void> {
+    if (!this.recoveryHandler) return
+    if (this.recoveryRunning) {
+      this.recoveryQueued = true
+      this.recoveryQueuedReason = reason
+      return
+    }
+
+    this.recoveryRunning = true
+    wsSyncState.phase = 'syncing'
+    wsSyncState.reason = reason
+    wsSyncState.error = ''
+    this.streamRegistry.begin_recovery()
+    try {
+      await this.recoveryHandler()
+      const now = Date.now()
+      wsSyncState.phase = 'synced'
+      wsSyncState.last_sync_at = new Date(now).toISOString()
+      this.streamRegistry.finish_recovery(now)
+    } catch (error) {
+      // 恢复失败：保留旧数据，状态条显示原因与重试入口（不静默清空）
+      const message = error instanceof Error && error.message ? error.message : '同步失败'
+      wsSyncState.phase = 'failed'
+      wsSyncState.error = message
+      this.streamRegistry.fail_recovery(message)
+    } finally {
+      this.recoveryRunning = false
+      if (this.recoveryQueued) {
+        this.recoveryQueued = false
+        const queued_reason = this.recoveryQueuedReason || reason
+        this.recoveryQueuedReason = ''
+        this.requestRealtimeRecovery(queued_reason, 0)
+      }
+    }
+  }
+
   /** 发送原始对象（自动序列化） */
   send(payload: Record<string, unknown>): void {
     if (this.socket?.readyState === WebSocket.OPEN) {
@@ -387,8 +928,17 @@ class WsClient {
       return
     }
 
-    this.dispatchToStores(envelope)
-    this.emitToHandlers(envelope)
+    // V2-A3：分发前先按 event_id 去重、按 stream_id+seq 判重复/乱序/缺口。
+    // 旧服务端不带新字段时 verdict=legacy，照常分发（不误判）。
+    const verdict = this.streamRegistry.inspect(envelope)
+    if (verdict.dispatch) {
+      this.dispatchToStores(envelope)
+      this.emitToHandlers(envelope)
+    }
+    if (verdict.needs_recovery) {
+      // 缺口/乱序只触发一次权威恢复（去抖+单飞），当前事件已按判定处理，不阻塞后续分发
+      this.requestRealtimeRecovery(`gap:${verdict.reason}`)
+    }
   }
 
   /** 把事件分发到对应 Pinia Store */
@@ -460,7 +1010,7 @@ class WsClient {
       }
     }
     // V2-A1：重连后补拉当前任务的 pending 审批（映射不到任务时静默跳过）。
-    // 不重写重连策略；A3 再统一做事件游标补拉。
+    // V2-A3 的统一恢复（recoverRealtimeState）也会补拉一次；A1 action 幂等，重复调用不产生副作用。
     try {
       const store = useTaskStore()
       const taskId = store.current_task?.id
@@ -474,6 +1024,8 @@ class WsClient {
 
   private setState(state: WsConnectionState): void {
     this.state = state
+    // V2-A3：同步状态条与连接状态共用一份快照
+    wsSyncState.connection = state
     for (const handler of this.stateHandlers) {
       try {
         handler(state)

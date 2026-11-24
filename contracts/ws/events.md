@@ -67,6 +67,11 @@
 
 > 命名规范：本文件所有 JSON 字段均使用 snake_case，与《API接口文档》命名规范及《架构决策记录》D5 保持一致。Java 类内部字段保持 camelCase，由 Jackson 全局映射（`spring.jackson.property-naming-strategy: SNAKE_CASE`）输出为 snake_case。
 
+> **V2-A3 追加（additive，2026-11-28）**：`ws/agent_status` 的业务事件信封在旧三字段之外**可选**携带
+> `event_id / seq / stream_id / run_id / task_id`（见 §8）。旧消费者可忽略；旧 Python 不发送时
+> 前端按「无新字段的旧消息」处理。**`type/timestamp/data` 语义与 data 字段集合均未改动**；
+> 心跳 `ping/pong` 控制帧仍只用旧三字段。`ws/voice_stream` 端点（§5.7）不适用本节扩展。
+
 ---
 
 ## 4. 事件总表
@@ -548,3 +553,70 @@ WebSocket 属于增量推送通道，断线期间的状态变更会丢失，因�
 | MQTT | Python ↔ ESP32 硬件终端 | **P5 阶段** | Agent 状态显示、TTS 音频、语音输入、LED 控制 |
 
 > **MQTT 归 P5 硬件阶段**：P0-P3 不部署 Mosquitto，不启动 1883 / 9001 端口（《架构决策记录》D7）。MQTT 协议与 Topic 规划仅保留在 `contracts/mqtt/topics.md`，不参与当前开发。P0-P4 使用「电脑桌面语音助手」平替 ESP32（D13 / D14）。
+---
+
+## 8. 信封可判漏字段与 seq 语义（V2-A3 additive）
+
+> 适用范围：`ws/agent_status` 端点的业务事件（§4 事件 1-6、10-12）。心跳 `ping/pong` 与
+> `ws/voice_stream`（§5.7）不适用。本节只**追加**可选字段与消费语义，
+> 不改变 §3 旧字段、§5 事件 data 字段、§6 重连退避与恢复接口。
+
+### 8.1 追加字段（全部可选）
+
+```json
+{
+  "type": "task_progress",
+  "timestamp": "2026-11-28T10:30:00.000Z",
+  "data": { "task_id": 42, "agent_id": 1, "step_order": 2, "...": "..." },
+  "event_id": "evt-4f1c2a9b8d7e6f504132435465768798",
+  "seq": 17,
+  "stream_id": "task:42",
+  "run_id": "run-9",
+  "task_id": 42
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `event_id` | String | 否 | 发送侧唯一事件 ID（`evt-<32hex>`，uuid4）。前端据此幂等去重；每次发送唯一，不做稳定复用。 |
+| `seq` | Integer | 否 | **进程内**按 `stream_id` 单调递增（1,2,3…），服务端加锁分配；**进程重启可重置**。分配失败时省略/null，不得伪造连续序号。 |
+| `stream_id` | String | 否 | 事件流：`task:{task_id}`（优先）→ `session:{session_id}`（其次）→ `global`（兜底）。发给具体用户时，`global` 在发送前改写为 `user:{user_id}`。 |
+| `run_id` | String | 否 | 运行 ID；服务端只从 `data` 提取（如 `tool_permission_request.run_id`），缺失为 `null`，**不伪造**。 |
+| `task_id` | Long | 否 | 任务 ID；服务端只从 `data` 提取，缺失为 `null`，**不伪造**。 |
+
+### 8.2 seq 口径（客户端硬约束）
+
+1. `seq` 是**发送进程内**的流序号，不是数据库自增 ID，也不是 canonical `task_events.seq`；
+   **不得跨进程/跨服务重启比较**，也不得与事件 API 的 `stream_id/seq` 混用。
+2. 前端在**每次 WS 连接建立时清空每流基线**（服务端重启后 seq 从 1 重新开始），只把 `seq`
+   用于**当前连接内**发现重复/乱序/缺口。
+3. 判定规则（`frontend/src/ws/client.ts::WsStreamRegistry`）：
+   - 无 `stream_id/seq` 的旧消息 → 照常处理；
+   - `event_id` 已见（短 LRU，上限 512）→ 丢弃；
+   - 首次见到该流 → 建立基线（不因从中间序号开始误报缺口）；
+   - `seq === last_seq` → 重复丢弃；
+   - `seq < last_seq` → 乱序/迟到丢弃，并触发一次权威恢复（避免双份消息）；
+   - `seq === last_seq + 1` → 正常分发；
+   - `seq > last_seq + 1` → 缺口：**当前事件照常分发**、标记 gap 并触发恢复，不阻塞后续事件。
+4. 恢复触发：连接建立/重连成功、`visibilitychange` 变为可见、用户手动重试、检测到 gap。
+   触发做去抖（300ms）与单飞（进行中只排队一次），避免请求风暴。
+
+### 8.3 恢复合并（只读）
+
+恢复调用既有 owner-only 只读接口，**不调用 execute/confirm/permission 等写接口**：
+
+1. 任务详情 `GET /api/v1/tasks/{id}`：终态/步骤/`plan_steps` 的权威来源；终态不被旧 WS 事件回退。
+2. 计划确认：任务详情仍 `planning/waiting_input`、尚无执行步骤且 canonical 事件里没有
+   `plan_confirmed`、也没有未 `clarify_resumed` 的 `clarify_requested`（澄清挂起同样是
+   `waiting_input`）且本地无弹窗 → 用 `plan_steps` 重新展示；已
+   `executing/retrying/done/error/cancelled`（或有执行步骤/已确认事件）→ 清理同任务的
+   残留 `plan_review`（其它任务不动），避免重弹已确认计划。
+3. 会话消息 `GET /api/v1/sessions/{id}/messages`：以对话 API 为准，按 id 去重合并；
+   user 实时回显沿用既有去重；assistant 实时行与落库行同 task 同文视为同一条；不覆盖清屏。
+4. 待审批 `GET /api/v1/tasks/{id}/permissions?status=pending`（V2-A1）：只补 pending；
+   已过期/已决定不复活。
+5. canonical 事件 `GET /api/v1/tasks/{id}/events?after=...&limit=...`：从本地内存 cursor
+   续拉（单次恢复最多 3 页，`next_cursor` 为 null 即停），合并进 EventTrace 投影。
+6. 恢复成功记录 `last_sync_at`、清除 gap；失败保留旧数据并在顶栏显示「同步失败（重试）」，
+   **不静默清空、不伪造完成**。localStorage 只可存 cursor/最近同步时间（当前实现为内存），
+   不作权威真源。
