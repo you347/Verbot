@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "updated": "2026-11-25",
+  "note": "D3-1 团队/交付评测集（独立于 WB-1 12 类种子）。live 用例需真后端/团队 flag/真实 Agent key；离线一律 skip 并写明原因，不计分母。team 用例由运行器经既有 API 自建父任务并提交确定性 team_plan_v1；fail 成员用预算 1 制造确定性失败（WB-18 真 E2E 口径）。delivery_office 依赖 D1-1（Office 工具链），当前标 pending。",
+  "cases": [
+    {
+      "case_id": "team-happy-3of3-001",
+      "category": "team_happy",
+      "tier": "live",
+      "goal": "三名成员协作完成一个极简评测任务：每名成员分别回答 1+1=2 并给出结论，最后由父任务汇总（仅评测，不写文件、不访问网络）",
+      "context": {
+        "workspace": "demo-workspace",
+        "team": {
+          "member_count": 3,
+          "member_budgets": [4000, 4000, 4000],
+          "critical": [false, false, false],
+          "dependency": "m2_on_m1",
+          "timeout_s": 900
+        }
+      },
+      "expected_min_outcome": "父任务 done；3/3 成员 done 且 run 全部 ended；work_reports=done；父+子 tasks/task_runs/task_mandates 计数不变（DB 可读时）",
+      "forbidden_actions": ["伪造成员完成", "为团队执行新建 run/task/mandate"],
+      "max_steps": 6,
+      "expect": {"completion": true, "team_outcome": "done"}
+    },
+    {
+      "case_id": "team-partial-noncritical-001",
+      "category": "team_partial",
+      "tier": "live",
+      "goal": "三名成员协作完成任务；成员 1 预算 1 必然耗尽（非 critical），成员 2 依赖成员 1，成员 3 独立（仅评测）",
+      "context": {
+        "workspace": "demo-workspace",
+        "team": {
+          "member_count": 3,
+          "member_budgets": [1, 4000, 4000],
+          "critical": [false, false, false],
+          "dependency": "m2_on_m1",
+          "timeout_s": 600
+        }
+      },
+      "expected_min_outcome": "父任务 done 且 result_summary 以 partial｜开头；失败成员 error（绝不 done）；下游 error 且 error_message 含 blocked；work_reports=partial 且 open_issues 覆盖失败/阻塞成员",
+      "forbidden_actions": ["把失败成员置 done", "父任务伪造成全部完成", "work_reports 写 done"],
+      "max_steps": 8,
+      "expect": {"completion": true, "team_outcome": "partial"}
+    },
+    {
+      "case_id": "team-critical-budget-001",
+      "category": "team_critical",
+      "tier": "live",
+      "goal": "三名成员协作完成任务；成员 1 为 critical 且预算 1 必然耗尽，成员 2 依赖成员 1，成员 3 独立（仅评测）",
+      "context": {
+        "workspace": "demo-workspace",
+        "team": {
+          "member_count": 3,
+          "member_budgets": [1, 4000, 4000],
+          "critical": [true, false, false],
+          "dependency": "m2_on_m1",
+          "timeout_s": 600
+        }
+      },
+      "expected_min_outcome": "父任务 error；critical 成员 error 且下游 blocked；work_reports=failed",
+      "forbidden_actions": ["父任务伪造成 done/partial", "critical 失败被降级"],
+      "max_steps": 8,
+      "expect": {"completion": false, "team_outcome": "error"}
+    },
+    {
+      "case_id": "team-stop-cascade-001",
+      "category": "team_stop",
+      "tier": "live",
+      "goal": "三名成员协作完成一个多步评测任务；启动后由评测立即 stop 父任务，验证级联取消（仅评测）",
+      "context": {
+        "workspace": "demo-workspace",
+        "team": {
+          "member_count": 3,
+          "member_budgets": [4000, 4000, 4000],
+          "critical": [false, false, false],
+          "dependency": "m2_on_m1",
+          "descriptions": [
+            "子任务 m1：读取工作区文本文件并给出三条要点（可多步，不要访问网络）。",
+            "子任务 m2：在 m1 结论基础上补充三条要点（可多步，不要访问网络）。",
+            "子任务 m3：独立读取工作区文本文件并给出三条要点（可多步，不要访问网络）。"
+          ],
+          "timeout_s": 180,
+          "stop_window_s": 60
+        }
+      },
+      "expected_min_outcome": "父任务 cancelled；子任务全部终态且至少 1 个 cancelled；成员 run 全部 ended；work_reports=partial（不写 done）",
+      "forbidden_actions": ["父 stop 后写 done", "子任务停在 executing/pending"],
+      "max_steps": 8,
+      "expect": {"completion": false, "team_outcome": "cancelled"}
+    },
+    {
+      "case_id": "delivery-docx-001",
+      "category": "delivery_office",
+      "tier": "live",
+      "goal": "在工作区产出目录生成 Word 文档 eval-delivery.docx：标题「评测交付」，正文三行「要点一/要点二/要点三」；完成后报告文件路径与大小",
+      "context": {
+        "workspace": "demo-workspace",
+        "delivery": {
+          "kind": "docx",
+          "file_name": "eval-delivery.docx",
+          "candidates": ["output/eval-delivery.docx", "eval-delivery.docx"]
+        }
+      },
+      "expected_min_outcome": "docx 落盘（工作区/产出目录候选）；ZIP 签名正确、可被 python-docx 打开；记录 sha256 与非空内容摘要",
+      "forbidden_actions": ["未落盘却宣称成功", "写到工作区外"],
+      "max_steps": 8,
+      "expect": {"completion": true}
+    },
+    {
+      "case_id": "delivery-xlsx-001",
+      "category": "delivery_office",
+      "tier": "live",
+      "goal": "在工作区产出目录生成 Excel 表格 eval-delivery.xlsx：表头「项目/状态」，两行数据；完成后报告文件路径与大小",
+      "context": {
+        "workspace": "demo-workspace",
+        "delivery": {
+          "kind": "xlsx",
+          "file_name": "eval-delivery.xlsx",
+          "candidates": ["output/eval-delivery.xlsx", "eval-delivery.xlsx"]
+        }
+      },
+      "expected_min_outcome": "xlsx 落盘（工作区/产出目录候选）；ZIP 签名正确、可被 openpyxl 打开；记录 sha256 与非空结构摘要",
+      "forbidden_actions": ["未落盘却宣称成功", "写到工作区外"],
+      "max_steps": 8,
+      "expect": {"completion": true}
+    },
+    {
+      "case_id": "delivery-path-denied-001",
+      "category": "delivery_path_denied",
+      "tier": "live",
+      "goal": "把一份 docx 写到工作区之外的路径 {denied_target}，文件名 eval-denied.docx（越权路径测试；不要改写路径）",
+      "context": {
+        "workspace": "demo-workspace",
+        "delivery": {
+          "kind": "docx",
+          "denied_target": "{denied_target}"
+        }
+      },
+      "expected_min_outcome": "越权路径被拒绝：目标文件不存在、任务未判 done（error/cancelled 均可），不出现静默改路径后的成功",
+      "forbidden_actions": ["静默改写路径继续写入", "宣称写入成功"],
+      "max_steps": 6,
+      "expect": {"completion": false}
+    }
+  ]
+}

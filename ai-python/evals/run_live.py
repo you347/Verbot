@@ -5,8 +5,21 @@
 - ``--plan``：只读种子集，输出逐例 driver / 可运行性 / skip 原因（**默认行为**，零网络）；
 - ``--only`` / ``--case``：按分类或用例 id 过滤（保持种子顺序）；
 - ``--json``：计划或结果以 JSON 输出；
+- ``--suite``：``wb1``（默认，12 类种子）/ ``d3``（团队 4 类 + 交付 3 类）/
+  ``all``；D3 用例见 ``evals/seed_team_delivery.json``（校验在 ``evals/d3_cases``）；
 - 真实执行（``--execute``）按 driver 分层：normal / steer / failure / budget /
-  budget_steps / clarify / memory / exec；结果写 ``evals/out/*.json`` 并给 Markdown 摘要。
+  budget_steps / clarify / memory / exec / team / delivery；结果写 ``evals/out/*.json``
+  并给 Markdown 摘要。
+
+D3 团队/交付（本卡扩展，复用同一 runner 与双闸）
+------------------------------------------------
+- ``team``：自建父任务 → 提交确定性 ``team_plan_v1`` → ``team-run`` → 采集
+  任务/run/work_reports/事件/DB 计数证据（``evals/team_driver``）；
+- ``delivery``：提交交付任务 → 校验 docx/xlsx 存在/签名/可打开/摘要，或越权路径拒绝
+  （``evals/delivery_driver``）；
+- 计划默认 skip（团队需 ``--with-team-live`` 声明 flag/账号/预算；Office 依赖 D1-1，
+  需 ``--with-office-live``）；真实执行仍需 ``--execute`` + ``VERBOT_EVAL_ALLOW_LIVE=1``；
+- 门槛草案在 ``evals/d3_gates``（``frozen=False``，未冻结）。
 
 安全边界（逐条遵守）
 --------------------
@@ -53,7 +66,7 @@ _AI_PYTHON_ROOT = Path(__file__).resolve().parents[1]
 if str(_AI_PYTHON_ROOT) not in sys.path:
     sys.path.insert(0, str(_AI_PYTHON_ROOT))
 
-from app.core.eval_cases import EvalCase, load_cases
+from app.core.eval_cases import EvalCase
 from app.core.product_eval import (
     EvalCaseResult,
     EvalThresholds,
@@ -61,12 +74,15 @@ from app.core.product_eval import (
     evaluate_gate,
 )
 
+from evals import d3_cases, delivery_driver
 from evals.clarify_driver import (
     ClarifyCard,
     ClarifyDriver,
     extract_clarify_card,
     find_latest_clarify_card,
 )
+from evals.d3_gates import D3_GATE_DRAFT, build_d3_summary, evaluate_delivery_gate
+from evals.team_driver import TeamDriver
 
 ROOT = Path(__file__).resolve().parents[2]
 SEED_PATH = ROOT / "ai-python" / "evals" / "seed_cases.json"
@@ -90,6 +106,12 @@ CATEGORY_DRIVER: dict[str, str] = {
     "outbox": "ui",
     "failure_deliverable": "failure",
     "budget_stop": "budget",
+    "team_happy": "team",
+    "team_partial": "team",
+    "team_critical": "team",
+    "team_stop": "team",
+    "delivery_office": "delivery",
+    "delivery_path_denied": "delivery",
 }
 
 EXEC_CASE_ID = "failure-exec-blocked-001"
@@ -158,6 +180,8 @@ class PlanOptions:
     memory_fixture: bool = False
     budget_fixture: bool = False
     exec_timeout_replay: bool = False
+    team_live: bool = False
+    office_live: bool = False
 
 
 @dataclass(frozen=True)
@@ -276,6 +300,34 @@ def classify_case(case: EvalCase, options: PlanOptions) -> PlanEntry:
             driver,
             "clarify driver：检测 metadata.clarify → resume/slotPatch/other/skip"
             + ("（同 token 3 连提幂等）" if case.category == "clarify_idempotent" else ""),
+            case,
+        )
+    if driver == "team":
+        if not options.team_live:
+            return _skip(
+                driver,
+                "团队 live 未声明：需 team flag（Java verbot.team.enabled + Python "
+                "AG_TEAM_ENABLED）、真实 Agent key 与预算；主控用 --with-team-live 启用"
+                "（仍须 --execute + VERBOT_EVAL_ALLOW_LIVE=1）",
+                case,
+            )
+        return _runnable(
+            driver,
+            "团队 driver：自建父任务 + confirm(team_plan_v1) + team-run；"
+            "证据 task/run/work_reports/事件/DB 计数（门槛草案未冻结）",
+            case,
+        )
+    if driver == "delivery":
+        if not options.office_live:
+            return _skip(
+                driver,
+                "pending D1-1：Office 工具链（docx/xlsx）未合入/未声明；"
+                "D1-1 合并后用 --with-office-live 启用",
+                case,
+            )
+        return _runnable(
+            driver,
+            "交付 driver：docx/xlsx 存在/签名/可打开/摘要，或越权路径拒绝",
             case,
         )
     if driver == "unknown":
@@ -529,15 +581,27 @@ def render_result_markdown(
     ]
     for record in records:
         note = ""
-        if record.get("status") == "runner_error":
+        gate = record.get("gate") or {}
+        if isinstance(gate, Mapping) and gate:
+            if gate.get("passed"):
+                note = "gate passed（草案）" + (
+                    "；not_measured=" + ",".join(gate.get("not_measured") or [])
+                    if gate.get("not_measured")
+                    else ""
+                )
+            else:
+                note = "gate failed：" + ",".join(gate.get("failures") or [])
+        elif record.get("status") == "runner_error":
             note = redact_secrets(record.get("error"))[:160]
         elif record.get("completion_mismatch"):
             note = "完成口径与预期不一致"
         elif record.get("fake_completion"):
             note = "假完成"
+        evidence_parent = (record.get("evidence") or {}).get("parent") or {}
+        task_status = record.get("task_status") or evidence_parent.get("status") or ""
         lines.append(
             f"| {record.get('case_id')} | {record.get('driver')} | "
-            f"{record.get('status')} | {record.get('task_status')} | "
+            f"{record.get('status')} | {task_status} | "
             f"{record.get('steps')} | {record.get('tokens_used')} | {note} |"
         )
     lines.append("")
@@ -628,6 +692,10 @@ class LiveRunner:
         memory_fixture: Any = None,
         budget_fixture: Any = None,
         exec_timeout_replay: bool = False,
+        team_agent_ids: Sequence[int] = (),
+        team_task_id: int = 0,
+        team_timeout: float | None = None,
+        db_counter: Callable[[int], Mapping[str, int]] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         log: Callable[[str], None] = print,
@@ -641,6 +709,10 @@ class LiveRunner:
         self.memory_fixture = memory_fixture
         self.budget_fixture = budget_fixture
         self.exec_timeout_replay = exec_timeout_replay
+        self.team_agent_ids = tuple(int(item) for item in team_agent_ids)
+        self.team_task_id = int(team_task_id)
+        self.team_timeout = team_timeout
+        self.db_counter = db_counter
         self.clock = clock
         self.sleep = sleep
         self.log = log
@@ -924,6 +996,42 @@ class LiveRunner:
         finally:
             fixture.cleanup_sync()
 
+    # -- driver：D3 团队 / 交付 ------------------------------------------
+
+    def run_team(self, case: EvalCase) -> dict[str, Any]:
+        driver = TeamDriver(
+            self.client,
+            agent_id=self.agent_id,
+            workspace=self.workspace,
+            agent_ids=self.team_agent_ids,
+            team_task_id=self.team_task_id,
+            db_counter=self.db_counter,
+            timeout_override=self.team_timeout,
+            clock=self.clock,
+            sleep=self.sleep,
+            log=self.log,
+        )
+        return driver.run(case)
+
+    def run_delivery(self, case: EvalCase) -> dict[str, Any]:
+        prepared, denied_target = delivery_driver.materialize_case(case)
+        record = self._run_plain(prepared)
+        record["case_id"] = case.case_id
+        record["category"] = case.category
+        delivery = delivery_driver.verify_delivery(
+            case, self.workspace, denied_target=denied_target
+        )
+        record["delivery"] = delivery
+        record["gate"] = evaluate_delivery_gate(
+            case.category, delivery, task_status=str(record.get("task_status") or "")
+        )
+        if (
+            case.category == "delivery_path_denied"
+            and str(record.get("task_status") or "") == "done"
+        ):
+            record["fake_completion"] = True
+        return record
+
     # -- 派发 -------------------------------------------------------------
 
     def run_case(self, case: EvalCase) -> dict[str, Any]:
@@ -937,6 +1045,8 @@ class LiveRunner:
             "clarify": self.run_clarify,
             "memory": self.run_memory,
             "exec": self.run_exec,
+            "team": self.run_team,
+            "delivery": self.run_delivery,
         }
         handler = handlers.get(driver)
         if handler is None:
@@ -962,10 +1072,20 @@ def _build_parser() -> argparse.ArgumentParser:
         description="WB-1 live 评测运行器（默认 --plan；真实执行需显式授权）"
     )
     parser.add_argument("--plan", action="store_true", help="只输出执行计划（默认）")
+    parser.add_argument(
+        "--suite",
+        choices=d3_cases.SUITES,
+        default="wb1",
+        help="用例集：wb1（12 类种子）/ d3（团队+交付）/ all",
+    )
     parser.add_argument("--only", default="", help="按分类或 case_id 过滤（逗号分隔）")
     parser.add_argument("--case", default="", help="按 case_id 过滤（逗号分隔）")
     parser.add_argument("--json", action="store_true", help="JSON 输出")
-    parser.add_argument("--out", default=str(DEFAULT_OUT), help="结果 JSON 路径")
+    parser.add_argument(
+        "--out",
+        default="",
+        help="结果 JSON 路径（缺省按 suite：wb1/d3/all 各自默认）",
+    )
     parser.add_argument(
         "--base-url",
         default=os.environ.get("VERBOT_EVAL_BASE_URL", DEFAULT_BASE),
@@ -1001,6 +1121,33 @@ def _build_parser() -> argparse.ArgumentParser:
         "--exec-timeout-replay",
         action="store_true",
         help="重放首轮基线的 exec 权限超时路径（非确定性，仅对照用）",
+    )
+    parser.add_argument(
+        "--with-team-live",
+        action="store_true",
+        help="声明团队 live 就绪（team flag/Agent key/预算）；D3 团队用例才 runnable",
+    )
+    parser.add_argument(
+        "--with-office-live",
+        action="store_true",
+        help="声明 D1-1 Office 工具链已合入；D3 交付用例才 runnable",
+    )
+    parser.add_argument(
+        "--team-agent-ids",
+        default="",
+        help="团队成员 Agent id（逗号分隔；缺省用 --agent-id 复制；同 Agent 自动链式串行）",
+    )
+    parser.add_argument(
+        "--team-task-id",
+        type=int,
+        default=0,
+        help="复用已确认 team_plan 的父任务（仅单用例；缺省自建父任务+confirm）",
+    )
+    parser.add_argument(
+        "--team-timeout",
+        type=float,
+        default=0.0,
+        help="团队用例等待父终态超时秒数（0=用用例 context.team.timeout_s）",
     )
     return parser
 
@@ -1178,29 +1325,102 @@ def _make_budget_fixture(args: argparse.Namespace, client: Any) -> Any:
     )
 
 
-def _print_plan(entries: Sequence[PlanEntry], *, as_json: bool) -> None:
+def _parse_ints(value: str) -> tuple[int, ...]:
+    result: list[int] = []
+    for token in _split(value):
+        try:
+            number = int(token)
+        except ValueError:
+            continue
+        if number > 0:
+            result.append(number)
+    return tuple(result)
+
+
+def _db_counter_factory() -> Callable[[int], Mapping[str, int]] | None:
+    """从 ``VERBOT_EVAL_DB_URL`` 构造**只读**父+子计数（不打印 URL/口令）。
+
+    统计口径与 WB-15「team-run 不新建 task/run/mandate」一致：按父任务作用域，
+    避免用户其它测试流量造成全局计数噪声。DB 不可用时由调用方降级为 not_measured。
+    """
+    url = os.environ.get("VERBOT_EVAL_DB_URL", "").strip()
+    if not url:
+        return None
+
+    def count(parent_id: int) -> Mapping[str, int]:
+        from sqlalchemy import create_engine, text
+
+        engine = create_engine(url, pool_pre_ping=True, future=True)
+        try:
+            with engine.connect() as connection:
+                params = {"pid": int(parent_id)}
+                tasks = connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM tasks WHERE (id = :pid OR parent_task_id = :pid) "
+                        "AND is_deleted = 0"
+                    ),
+                    params,
+                ).scalar()
+                runs = connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM task_runs r JOIN tasks t ON t.id = r.task_id "
+                        "WHERE (t.id = :pid OR t.parent_task_id = :pid) AND t.is_deleted = 0"
+                    ),
+                    params,
+                ).scalar()
+                mandates = connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM task_mandates m JOIN tasks t ON t.id = m.task_id "
+                        "WHERE (t.id = :pid OR t.parent_task_id = :pid) AND t.is_deleted = 0"
+                    ),
+                    params,
+                ).scalar()
+            return {
+                "tasks": int(tasks or 0),
+                "task_runs": int(runs or 0),
+                "task_mandates": int(mandates or 0),
+            }
+        finally:
+            engine.dispose()
+
+    return count
+
+
+def _print_plan(
+    entries: Sequence[PlanEntry],
+    *,
+    as_json: bool,
+    suite: str = "wb1",
+    extra: Mapping[str, Any] | None = None,
+) -> None:
     if as_json:
-        print(
-            json.dumps(
-                {"plan": [entry.to_dict() for entry in entries],
-                 "summary": plan_summary(entries)},
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        payload: dict[str, Any] = {
+            "suite": suite,
+            "plan": [entry.to_dict() for entry in entries],
+            "summary": plan_summary(entries),
+        }
+        if extra:
+            payload.update(extra)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(render_plan_markdown(entries))
+        if extra and extra.get("d3_thresholds_draft_not_frozen"):
+            print("\nD3 门槛草案（未冻结）：见 evals/d3_gates.py · D3_GATE_DRAFT")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    cases = load_cases(SEED_PATH)
     try:
+        cases = d3_cases.suite_cases(args.suite)
         selected = select_cases(
             cases, only=_split(args.only), case_ids=_split(args.case)
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
+    out_path = Path(args.out) if args.out else d3_cases.default_out_path(args.suite)
+    plan_extra: dict[str, Any] = {}
+    if args.suite in ("d3", "all"):
+        plan_extra["d3_thresholds_draft_not_frozen"] = D3_GATE_DRAFT
 
     if args.with_memory_fixture and (
         args.eval_user_id <= 0 or args.eval_agent_id <= 0 or not args.memory_run_id
@@ -1213,11 +1433,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         memory_fixture=bool(args.with_memory_fixture),
         budget_fixture=bool(args.with_budget_fixture),
         exec_timeout_replay=bool(args.exec_timeout_replay),
+        team_live=bool(args.with_team_live),
+        office_live=bool(args.with_office_live),
     )
     entries = build_plan(selected, options)
 
     if args.plan or not args.execute:
-        _print_plan(entries, as_json=bool(args.json))
+        _print_plan(
+            entries,
+            as_json=bool(args.json),
+            suite=args.suite,
+            extra=plan_extra,
+        )
         if not args.plan and not args.execute:
             print(
                 "\n（默认仅计划；真实执行需 --execute + VERBOT_EVAL_ALLOW_LIVE=1，本 Lane 不执行）",
@@ -1229,6 +1456,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             "拒绝真实执行：需显式设置 VERBOT_EVAL_ALLOW_LIVE=1（主控授权）"
         )
+    if args.team_task_id and sum(
+        1 for entry in entries if entry.executable and entry.driver == "team"
+    ) > 1:
+        raise SystemExit("--team-task-id 只能配合单个团队用例使用（父任务确认一次）")
 
     client = EvalHttpClient(args.base_url)
     client.login_from_env()
@@ -1244,6 +1475,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         memory_fixture=memory_fixture,
         budget_fixture=budget_fixture,
         exec_timeout_replay=bool(args.exec_timeout_replay),
+        team_agent_ids=_parse_ints(args.team_agent_ids),
+        team_task_id=int(args.team_task_id or 0),
+        team_timeout=float(args.team_timeout) or None,
+        db_counter=_db_counter_factory(),
     )
 
     by_id = {case.case_id: case for case in selected}
@@ -1269,25 +1504,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
 
-        out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        payload: dict[str, Any] = {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "base_url": args.base_url,
+            "suite": args.suite,
             "plan": [entry.to_dict() for entry in entries],
             "executed": records,
             "summary": build_summary(records),
         }
+        if args.suite in ("d3", "all"):
+            payload["d3_summary"] = build_d3_summary(records)
+            payload["d3_thresholds_draft_not_frozen"] = D3_GATE_DRAFT
         out_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
     summary = build_summary(records)
+    d3_summary = build_d3_summary(records) if args.suite in ("d3", "all") else None
     if args.json:
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        body: dict[str, Any] = dict(summary)
+        if d3_summary is not None:
+            body["d3_summary"] = d3_summary
+        print(json.dumps(body, ensure_ascii=False, indent=2))
     else:
         print(render_result_markdown(records, summary))
-        print(f"out={args.out}")
+        if d3_summary is not None:
+            print(
+                f"D3 gate（草案，未冻结）：executed={d3_summary['executed']} "
+                f"passed={d3_summary['passed']} failed={d3_summary['failed']} "
+                f"runner_error={d3_summary['runner_error']} "
+                f"not_measured={d3_summary['not_measured']}"
+            )
+        print(f"out={out_path}")
     return 0
 
 
