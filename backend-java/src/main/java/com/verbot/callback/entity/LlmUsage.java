@@ -32,6 +32,9 @@ public class LlmUsage {
 
     private Long taskId;
 
+    /** 来源运行 ID（{@code task_runs.run_id}；R-07；未知/系统级为 null）。 */
+    private String runId;
+
     private String modelName;
 
     private Integer inputTokens;
@@ -43,6 +46,23 @@ public class LlmUsage {
     private Integer commRequests;
 
     private Integer cacheHits;
+
+    /**
+     * 供应商 prompt cache 命中输入 token（R-07）。
+     *
+     * <p>未知保持 {@code null}（→ {@code cache_report_status=not_reported}），
+     * <b>不得写 0</b>；与旧 {@code cacheHits} 列不是同一口径。</p>
+     */
+    private Integer cachedInputTokens;
+
+    /** 供应商 prompt cache 写入输入 token（R-07；未知 null）。 */
+    private Integer cacheCreationInputTokens;
+
+    /** 缓存上报状态：reported/not_reported/unsupported（R-07；未知 null）。 */
+    private String cacheReportStatus;
+
+    /** 工具结果缓存命中次数（R-07 预留，H4 启用；未知 null）。 */
+    private Integer toolCacheHits;
 
     private Integer waitMs;
 
@@ -100,6 +120,14 @@ public class LlmUsage {
         this.taskId = taskId;
     }
 
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
+    }
+
     public String getModelName() {
         return modelName;
     }
@@ -146,6 +174,38 @@ public class LlmUsage {
 
     public void setCacheHits(Integer cacheHits) {
         this.cacheHits = cacheHits;
+    }
+
+    public Integer getCachedInputTokens() {
+        return cachedInputTokens;
+    }
+
+    public void setCachedInputTokens(Integer cachedInputTokens) {
+        this.cachedInputTokens = cachedInputTokens;
+    }
+
+    public Integer getCacheCreationInputTokens() {
+        return cacheCreationInputTokens;
+    }
+
+    public void setCacheCreationInputTokens(Integer cacheCreationInputTokens) {
+        this.cacheCreationInputTokens = cacheCreationInputTokens;
+    }
+
+    public String getCacheReportStatus() {
+        return cacheReportStatus;
+    }
+
+    public void setCacheReportStatus(String cacheReportStatus) {
+        this.cacheReportStatus = cacheReportStatus;
+    }
+
+    public Integer getToolCacheHits() {
+        return toolCacheHits;
+    }
+
+    public void setToolCacheHits(Integer toolCacheHits) {
+        this.toolCacheHits = toolCacheHits;
     }
 
     public Integer getWaitMs() {

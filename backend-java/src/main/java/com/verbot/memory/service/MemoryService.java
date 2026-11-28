@@ -22,10 +22,19 @@ import com.verbot.memory.dto.response.MemorySemanticSearchData;
  */
 public interface MemoryService {
 
-    /** 分页查询全局长期记忆（可按 category 过滤）。 */
+    /** 分页查询全局长期记忆（可按 category 过滤；仅 approved）。 */
     PageResult<GlobalMemoryItem> listGlobal(String category, int page, int size);
 
-    /** 用户手动添加全局记忆（source=manual）。 */
+    /** 分页查询当前用户待审核（pending）的全局记忆（R-09）。 */
+    PageResult<GlobalMemoryItem> listPendingGlobal(int page, int size);
+
+    /** 审核通过一条待审核全局记忆（owner-only；重复 approve 幂等）。 */
+    GlobalMemoryItem approveGlobal(long memoryId);
+
+    /** 审核拒绝一条待审核全局记忆（owner-only；重复 reject 幂等）。 */
+    GlobalMemoryItem rejectGlobal(long memoryId);
+
+    /** 用户手动添加全局记忆（source=manual，review_status=approved）。 */
     GlobalMemoryItem createGlobal(GlobalMemoryCreateRequest request);
 
     /** 修改全局记忆内容 / 分类。 */

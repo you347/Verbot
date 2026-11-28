@@ -148,10 +148,15 @@ public class OutputServiceImpl implements OutputService {
     }
 
     @Override
-    public PageResult<OutputListItem> list(int page, int size, Long agentId, String fileType) {
+    public PageResult<OutputListItem> list(int page, int size, Long agentId, String fileType, Long taskId) {
         long userId = requireLoginUserId();
         int p = page < 1 ? 1 : page;
         int s = size < 1 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+
+        // R-07：task_id 过滤必须先做归属校验（否则只按 task_id 查会 IDOR）；越权与不存在同为 40401
+        if (taskId != null) {
+            requireOwnedTask(userId, taskId);
+        }
 
         LambdaQueryWrapper<Output> wrapper = Wrappers.<Output>lambdaQuery()
                 .eq(Output::getUserId, userId)
@@ -162,12 +167,31 @@ public class OutputServiceImpl implements OutputService {
         if (StringUtils.hasText(fileType)) {
             wrapper.eq(Output::getFileType, fileType);
         }
+        if (taskId != null) {
+            wrapper.eq(Output::getTaskId, taskId);
+        }
         long total = outputMapper.selectCount(wrapper);
         wrapper.orderByDesc(Output::getCreatedAt).orderByDesc(Output::getId);
         List<OutputListItem> records = outputMapper
                 .selectList(wrapper.last("LIMIT " + s + " OFFSET " + (long) (p - 1) * s))
                 .stream().map(this::toListItem).toList();
         return PageResult.of(records, total, p, s);
+    }
+
+    /** task_id 过滤的归属校验：任务存在、未删除且属于当前用户；否则 40401。 */
+    private void requireOwnedTask(long userId, long taskId) {
+        if (taskMapper == null) {
+            // 兼容旧 3 参构造器（无 task 归属依赖）；生产注入的构造器不会走到这里
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "产出过滤缺少任务归属校验依赖");
+        }
+        Task task = taskMapper.selectOne(Wrappers.<Task>lambdaQuery()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0)
+                .last("LIMIT 1"));
+        if (task == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "任务不存在或不属于当前用户");
+        }
     }
 
     @Override

@@ -13,6 +13,8 @@ import com.verbot.output.service.OutputService;
 
 import jakarta.validation.Valid;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
@@ -41,20 +43,33 @@ import java.nio.charset.StandardCharsets;
 @RequestMapping("/api/v1/outputs")
 public class OutputController {
 
+    private static final Logger log = LoggerFactory.getLogger(OutputController.class);
+
     private final OutputService outputService;
 
     public OutputController(OutputService outputService) {
         this.outputService = outputService;
     }
 
-    /** GET /api/v1/outputs —— 产出列表（分页，可按 agent_id / file_type 过滤）。 */
+    /**
+     * GET /api/v1/outputs —— 产出列表（分页，可按 agent_id / file_type / task_id 过滤）。
+     *
+     * <p>R-07 additive：{@code task_id} 为服务端过滤（归属校验失败 40401），前端不再拉
+     * 100 条后浏览器过滤；{@code job_id} 是 Harness Phase 1（H1）预留参数，当前忽略并
+     * WARN，不返回 400（不破坏旧前端/灰度客户端）。</p>
+     */
     @GetMapping
     public ApiResponse<PageResult<OutputListItem>> list(
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestParam(value = "agent_id", required = false) Long agentId,
-            @RequestParam(value = "file_type", required = false) String fileType) {
-        return ApiResponse.ok(outputService.list(page, size, agentId, fileType));
+            @RequestParam(value = "file_type", required = false) String fileType,
+            @RequestParam(value = "task_id", required = false) Long taskId,
+            @RequestParam(value = "job_id", required = false) String jobId) {
+        if (jobId != null && !jobId.isBlank()) {
+            log.warn("outputs 列表收到 job_id 过滤（H1 前未启用，已忽略）：job_id={}", jobId);
+        }
+        return ApiResponse.ok(outputService.list(page, size, agentId, fileType, taskId));
     }
 
     /** GET /api/v1/outputs/{output_id} —— 产出详情。 */

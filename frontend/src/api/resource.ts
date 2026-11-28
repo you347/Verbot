@@ -4,7 +4,13 @@
  * 主要责任：产出文件列表与软删除、四象限记忆读写（全局长期记忆用户可写，Agent 私有记忆只读+软删）、全局聚合搜索。
  * 边界提醒（scaffold_spec 第 1 节铁律）：Agent 私有记忆的「写入」归 Python，前端只做读取与软删除。
  */
-import { http, type PageQuery, type PageResult, type RequestOptions } from './request'
+import {
+  ApiError,
+  http,
+  type PageQuery,
+  type PageResult,
+  type RequestOptions
+} from './request'
 
 /* -------------------------------------------------------------------------- */
 /* 产出（output）                                                             */
@@ -325,12 +331,20 @@ export type MemoryCategory = 'preference' | 'personal_info' | 'habit' | 'special
 /** 记忆来源：manual（用户手动）/ ai_extracted（AI 提取）/ ai_auto（Agent 私有记忆自动写入，DB 默认值） */
 export type MemorySource = 'manual' | 'ai_extracted' | 'ai_auto' | string
 
+/**
+ * 审核状态（R-09 记忆治理）：pending=AI 抽取待审核 / approved=已通过 / rejected=已拒绝。
+ * 旧后端/迁移前响应可能没有该字段，前端按 approved 兼容（不把历史数据藏起来）。
+ */
+export type MemoryReviewStatus = 'pending' | 'approved' | 'rejected' | string
+
 /** 全局长期记忆项 */
 export interface GlobalMemoryItem {
   id: number
   category: MemoryCategory | string
   content: string
   source: MemorySource
+  /** 审核状态（R-09；缺省视为 approved，仅审核区消费 pending） */
+  review_status?: MemoryReviewStatus
   created_at: string
 }
 
@@ -435,6 +449,66 @@ export function updateGlobalMemory(
 /** 删除全局记忆（仅用户可删） */
 export function deleteGlobalMemory(id: number): Promise<null> {
   return http.delete<null>(`/api/v1/memories/global/${id}`)
+}
+
+/**
+ * 获取待审核的全局长期记忆（R-09，契约 memoryListPendingGlobal）。
+ * 只返回当前用户 review_status=pending 的行，按创建时间倒序；普通列表不会出现它们。
+ */
+export function listPendingGlobalMemories(
+  query: PageQuery = {}
+): Promise<PageResult<GlobalMemoryItem>> {
+  return http.get<PageResult<GlobalMemoryItem>>('/api/v1/memories/global/pending', {
+    ...query
+  })
+}
+
+/** 审核通过一条待审核记忆（R-09；无请求体，返回更新后的 item；owner-only，越权 404） */
+export function approveGlobalMemory(id: number): Promise<GlobalMemoryItem> {
+  return http.post<GlobalMemoryItem>(`/api/v1/memories/global/${id}/approve`)
+}
+
+/** 审核拒绝一条待审核记忆（R-09；无请求体，返回更新后的 item；owner-only，越权 404） */
+export function rejectGlobalMemory(id: number): Promise<GlobalMemoryItem> {
+  return http.post<GlobalMemoryItem>(`/api/v1/memories/global/${id}/reject`)
+}
+
+/**
+ * 是否应出现在普通共享列表：只认 approved。
+ * 旧后端响应没有 review_status 时按 approved 兼容（R-09 迁移前历史行默认 approved）；
+ * 显式 pending / rejected（或未来新增的其它状态）一律不在普通列表展示。
+ */
+export function is_approved_global_memory(item: GlobalMemoryItem): boolean {
+  const status = String(item.review_status ?? '').trim().toLowerCase()
+  return status === '' || status === 'approved'
+}
+
+/** 过滤出普通列表可见的共享记忆（防御后端回归把 pending 混进 /global） */
+export function filter_approved_memories(items: GlobalMemoryItem[]): GlobalMemoryItem[] {
+  return items.filter(is_approved_global_memory)
+}
+
+/**
+ * 审核/加载失败 → 可读原因（页面错误态直接展示，不吞成空列表）。
+ * 40401 统一按契约说「不存在或不属于当前用户」，不泄露他人记忆存在性。
+ */
+export function memory_review_error_text(error: unknown, action: string): string {
+  if (error instanceof ApiError) {
+    if (error.code === 40401 || error.code === 404) {
+      return `${action}失败：记忆不存在或不属于当前用户（404）。`
+    }
+    if (error.code === 40001 || error.code === 400) {
+      return `${action}失败（40001）：${error.message || '记忆当前状态不接受审核操作'}`
+    }
+    if (error.code === 40101 || error.code === 401) {
+      return `${action}失败：登录已过期，请重新登录后重试（401）。`
+    }
+    if (error.code === 50001 || error.code === 500) {
+      return `${action}失败（50001）：服务端暂时不可用，请稍后重试。`
+    }
+    return `${action}失败（${error.code}）：${error.message || '未知原因'}`
+  }
+  return `${action}失败：${error instanceof Error ? error.message : '未知错误'}`
 }
 
 /** 获取指定 Agent 的私有记忆（只读） */

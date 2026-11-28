@@ -42,6 +42,10 @@ from app.schemas.common import ApiError  # noqa: E402
 from app.schemas.internal import AgentConfig  # noqa: E402
 from app.services import java_callback as jc  # noqa: E402
 
+# 本文件专门覆盖 Effect 队列的 lifespan 启动/重放：显式启用真实启动路径
+# （conftest 默认会禁用，以规避 Python 3.14 + TestClient 的原生 flake）。
+pytestmark = pytest.mark.effects_lifespan
+
 
 def run(coro):
     return asyncio.run(coro)
@@ -1183,3 +1187,103 @@ def test_taken_over_row_rejects_stale_owner_transitions(tmp_path: Path) -> None:
     assert row["state"] == "done"
     assert row["owner"] is None
     assert row["lease_expires_at"] is None
+
+
+def test_mark_dead_rejects_stale_owner_and_accepts_lease_holder(tmp_path: Path) -> None:
+    """R-07：``mark_dead`` 补 owner 守卫——旧 owner 标 dead 被拒，当前租约持有者成功。"""
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[bool, dict[str, Any], bool, dict[str, Any]]:
+        q = EffectQueue(db)
+        await q.enqueue(
+            "callback", "dead-fence", {"method": "POST", "path": "/dead", "body": None}
+        )
+        claimed = await q.claim_due(10)
+        old_owner = claimed[0].owner
+        generation = claimed[0].generation
+        # 模拟租约过期后另一个 worker 接管（owner 换成新持有者，状态仍是 running）
+        _exec_sql(
+            db,
+            "UPDATE effect SET owner=? WHERE kind='callback' AND key='dead-fence'",
+            ("new-worker",),
+        )
+
+        stale = await q.mark_dead(
+            "callback", "dead-fence", generation, "stale", owner=old_owner
+        )
+        row_after_stale = _row(db, "callback", "dead-fence")
+        accepted = await q.mark_dead(
+            "callback", "dead-fence", generation, "exhausted", owner="new-worker"
+        )
+        row_after_accepted = _row(db, "callback", "dead-fence")
+        await q.close()
+        return stale, row_after_stale, accepted, row_after_accepted
+
+    stale, row_after_stale, accepted, row_after_accepted = run(scenario())
+
+    assert stale is False
+    assert row_after_stale["state"] == "running"
+    assert row_after_stale["owner"] == "new-worker"
+    assert accepted is True
+    assert row_after_accepted["state"] == "dead"
+    assert row_after_accepted["owner"] is None
+
+
+def test_mark_dead_without_owner_keeps_legacy_behavior(tmp_path: Path) -> None:
+    """旧调用不传 owner：行为与合并前一致（仅 generation 守卫），pending 行可标 dead。"""
+    db = tmp_path / "effects.sqlite"
+
+    async def scenario() -> tuple[bool, dict[str, Any]]:
+        q = EffectQueue(db)
+        _, generation = await q.enqueue(
+            "callback", "dead-legacy", {"method": "POST", "path": "/legacy", "body": None}
+        )
+        ok = await q.mark_dead("callback", "dead-legacy", generation, "boom")
+        row = _row(db, "callback", "dead-legacy")
+        await q.close()
+        return ok, row
+
+    ok, row = run(scenario())
+
+    assert ok is True
+    assert row["state"] == "dead"
+
+
+def test_direct_callback_dead_mark_does_not_clobber_other_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-07：直发失败时若该行已被其他 worker claim，``mark_dead`` 必须被 owner 守卫拒绝。"""
+    db = tmp_path / "effects.sqlite"
+    monkeypatch.setattr(jc, "_write_dead_letter", lambda **kwargs: None)
+    other_owner = "other-worker"
+    lease = effects._now_ms() + 60_000
+
+    class _RacingHttpClient(_FakeHttpClient):
+        """模拟：直发期间另一 worker claim 了同一行，随后直发收到 500。"""
+
+        async def request(self, method: str, path: str, json: Any = None) -> _FakeResponse:
+            _exec_sql(
+                db,
+                "UPDATE effect SET state='running', owner=?, lease_expires_at=? "
+                "WHERE kind='callback'",
+                (other_owner, lease),
+            )
+            return await super().request(method, path, json=json)
+
+    async def scenario() -> dict[str, Any]:
+        q = EffectQueue(db)
+        client = jc.JavaCallbackClient(
+            base_url="http://java.test", max_attempts=1, retry_base_delay=0.0
+        )
+        client._client = _RacingHttpClient([500])
+        client.attach_effect_queue(q)
+        with pytest.raises(ApiError):
+            await client.report_task_status(42, status="error")
+        row = _row(db, "callback", _rows(db)[0]["key"])
+        await q.close()
+        return row
+
+    row = run(scenario())
+
+    assert row["state"] == "running"
+    assert row["owner"] == other_owner

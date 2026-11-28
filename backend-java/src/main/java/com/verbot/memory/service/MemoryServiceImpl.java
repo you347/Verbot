@@ -32,6 +32,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -52,6 +53,15 @@ public class MemoryServiceImpl implements MemoryService {
 
     /** 全局记忆来源：用户手动添加。 */
     private static final String SOURCE_MANUAL = "manual";
+
+    /** 审核状态：AI 抽取待审核。 */
+    private static final String REVIEW_PENDING = "pending";
+
+    /** 审核状态：已通过（历史行迁移默认值）。 */
+    private static final String REVIEW_APPROVED = "approved";
+
+    /** 审核状态：已拒绝。 */
+    private static final String REVIEW_REJECTED = "rejected";
 
     private static final int DEFAULT_PAGE_SIZE = 20;
 
@@ -99,7 +109,8 @@ public class MemoryServiceImpl implements MemoryService {
 
         LambdaQueryWrapper<GlobalMemory> wrapper = Wrappers.<GlobalMemory>lambdaQuery()
                 .eq(GlobalMemory::getUserId, userId)
-                .eq(GlobalMemory::getIsDeleted, false);
+                .eq(GlobalMemory::getIsDeleted, false)
+                .eq(GlobalMemory::getReviewStatus, REVIEW_APPROVED);
         if (StringUtils.hasText(category)) {
             wrapper.eq(GlobalMemory::getCategory, category);
         }
@@ -112,6 +123,88 @@ public class MemoryServiceImpl implements MemoryService {
     }
 
     @Override
+    public PageResult<GlobalMemoryItem> listPendingGlobal(int page, int size) {
+        long userId = requireLoginUserId();
+        int p = page < 1 ? 1 : page;
+        int s = size < 1 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+
+        LambdaQueryWrapper<GlobalMemory> wrapper = Wrappers.<GlobalMemory>lambdaQuery()
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false)
+                .eq(GlobalMemory::getReviewStatus, REVIEW_PENDING);
+        long total = globalMemoryMapper.selectCount(wrapper);
+        wrapper.orderByDesc(GlobalMemory::getCreatedAt).orderByDesc(GlobalMemory::getId);
+        List<GlobalMemoryItem> records = globalMemoryMapper
+                .selectList(wrapper.last("LIMIT " + s + " OFFSET " + (long) (p - 1) * s))
+                .stream().map(this::toGlobalItem).toList();
+        return PageResult.of(records, total, p, s);
+    }
+
+    @Override
+    @Transactional
+    public GlobalMemoryItem approveGlobal(long memoryId) {
+        long userId = requireLoginUserId();
+        GlobalMemory memory = findOwnedGlobal(userId, memoryId);
+        String status = effectiveReviewStatus(memory);
+        if (REVIEW_APPROVED.equals(status)) {
+            // 幂等：重复 approve 不改写审核人与时间，直接返回当前值。
+            return toGlobalItem(memory);
+        }
+        if (!REVIEW_PENDING.equals(status)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "记忆当前状态不接受审核操作");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int updated = globalMemoryMapper.update(null, Wrappers.<GlobalMemory>lambdaUpdate()
+                .eq(GlobalMemory::getId, memoryId)
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false)
+                .eq(GlobalMemory::getReviewStatus, REVIEW_PENDING)
+                .set(GlobalMemory::getReviewStatus, REVIEW_APPROVED)
+                .set(GlobalMemory::getApprovedBy, userId)
+                .set(GlobalMemory::getApprovedAt, now));
+        if (updated == 0) {
+            // 并发下被别人先审：已是目标态则幂等返回，否则按状态冲突拒绝。
+            GlobalMemory current = findOwnedGlobal(userId, memoryId);
+            if (REVIEW_APPROVED.equals(effectiveReviewStatus(current))) {
+                return toGlobalItem(current);
+            }
+            throw new BusinessException(ResultCode.PARAM_INVALID, "记忆当前状态不接受审核操作");
+        }
+        return toGlobalItem(findOwnedGlobal(userId, memoryId));
+    }
+
+    @Override
+    @Transactional
+    public GlobalMemoryItem rejectGlobal(long memoryId) {
+        long userId = requireLoginUserId();
+        GlobalMemory memory = findOwnedGlobal(userId, memoryId);
+        String status = effectiveReviewStatus(memory);
+        if (REVIEW_REJECTED.equals(status)) {
+            // 幂等：重复 reject 直接返回当前值。
+            return toGlobalItem(memory);
+        }
+        if (!REVIEW_PENDING.equals(status)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "记忆当前状态不接受审核操作");
+        }
+        int updated = globalMemoryMapper.update(null, Wrappers.<GlobalMemory>lambdaUpdate()
+                .eq(GlobalMemory::getId, memoryId)
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false)
+                .eq(GlobalMemory::getReviewStatus, REVIEW_PENDING)
+                .set(GlobalMemory::getReviewStatus, REVIEW_REJECTED)
+                .set(GlobalMemory::getApprovedBy, userId)
+                .set(GlobalMemory::getApprovedAt, null));
+        if (updated == 0) {
+            GlobalMemory current = findOwnedGlobal(userId, memoryId);
+            if (REVIEW_REJECTED.equals(effectiveReviewStatus(current))) {
+                return toGlobalItem(current);
+            }
+            throw new BusinessException(ResultCode.PARAM_INVALID, "记忆当前状态不接受审核操作");
+        }
+        return toGlobalItem(findOwnedGlobal(userId, memoryId));
+    }
+
+    @Override
     @Transactional
     public GlobalMemoryItem createGlobal(GlobalMemoryCreateRequest request) {
         long userId = requireLoginUserId();
@@ -120,6 +213,10 @@ public class MemoryServiceImpl implements MemoryService {
         memory.setCategory(request.getCategory().trim());
         memory.setContent(request.getContent().trim());
         memory.setSource(SOURCE_MANUAL);
+        // 用户手动添加默认 approved（R-09）；审核人记为本人，便于审计。
+        memory.setReviewStatus(REVIEW_APPROVED);
+        memory.setApprovedBy(userId);
+        memory.setApprovedAt(LocalDateTime.now());
         memory.setIsDeleted(false);
         globalMemoryMapper.insert(memory);
         return toGlobalItem(memory);
@@ -249,6 +346,7 @@ public class MemoryServiceImpl implements MemoryService {
                 .eq(GlobalMemory::getId, hit.getMemoryId())
                 .eq(GlobalMemory::getUserId, userId)
                 .eq(GlobalMemory::getIsDeleted, false)
+                .eq(GlobalMemory::getReviewStatus, REVIEW_APPROVED)
                 .last("LIMIT 1"));
         if (memory == null) {
             return null;
@@ -295,7 +393,8 @@ public class MemoryServiceImpl implements MemoryService {
         long userId = requireLoginUserId();
         long total = globalMemoryMapper.selectCount(Wrappers.<GlobalMemory>lambdaQuery()
                 .eq(GlobalMemory::getUserId, userId)
-                .eq(GlobalMemory::getIsDeleted, false));
+                .eq(GlobalMemory::getIsDeleted, false)
+                .eq(GlobalMemory::getReviewStatus, REVIEW_APPROVED));
         if (total <= 0) {
             return new MemoryReindexData(0, 0, 0);
         }
@@ -308,6 +407,7 @@ public class MemoryServiceImpl implements MemoryService {
                     Wrappers.<GlobalMemory>lambdaQuery()
                             .eq(GlobalMemory::getUserId, userId)
                             .eq(GlobalMemory::getIsDeleted, false)
+                            .eq(GlobalMemory::getReviewStatus, REVIEW_APPROVED)
                             .orderByAsc(GlobalMemory::getId)
                             .last("LIMIT " + REINDEX_BATCH_SIZE + " OFFSET " + offset));
             if (batch.isEmpty()) {
@@ -365,8 +465,18 @@ public class MemoryServiceImpl implements MemoryService {
         item.setCategory(memory.getCategory());
         item.setContent(memory.getContent());
         item.setSource(memory.getSource());
+        item.setReviewStatus(effectiveReviewStatus(memory));
         item.setCreatedAt(memory.getCreatedAt());
         return item;
+    }
+
+    /**
+     * 生效审核状态：NULL 视为 approved（R-09 迁移前的旧行由 NOT NULL DEFAULT 覆盖；
+     * 此处兜底仅用于防御性兼容，不伪造 pending / rejected）。
+     */
+    private String effectiveReviewStatus(GlobalMemory memory) {
+        String status = memory.getReviewStatus();
+        return StringUtils.hasText(status) ? status : REVIEW_APPROVED;
     }
 
     private AgentPrivateMemoryItem toAgentPrivateItem(AgentMemory memory) {

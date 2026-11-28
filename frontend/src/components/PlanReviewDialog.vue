@@ -15,12 +15,23 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useTaskStore } from '@/stores/task'
 import { http, ApiError } from '@/api/request'
-import type { TaskPlanStep } from '@/api/task'
+import type { TaskPlanStep, TaskPlanStepsData } from '@/api/task'
 import { plan_edit_tick } from '@/components/workbench/planEditor'
 
 const task_store = useTaskStore()
 
 const plan = computed(() => task_store.plan_review)
+
+/** R-02：计划在挂起期间被 plan_updated 刷新 → 提示重新确认 */
+const plan_was_updated = computed(() => task_store.plan_updated)
+
+/** 计划版本 / hash 摘要（旧事件无 hash 时不显示，不伪造） */
+const plan_version = computed<number | null>(() => {
+  const value = plan.value?.plan_version
+  return typeof value === 'number' ? value : null
+})
+const plan_hash = computed(() => (plan.value?.plan_hash ? String(plan.value.plan_hash) : ''))
+const plan_hash_short = computed(() => (plan_hash.value ? plan_hash.value.slice(0, 12) : ''))
 
 const visible = computed({
   get: () => plan.value !== null,
@@ -37,6 +48,8 @@ const editing = ref(false)
 const draft = reactive<TaskPlanStep[]>([])
 /** 弹窗内的可读错误（接口未开放 / 403 / 409 …） */
 const inline_error = ref('')
+/** R-02：可选意见（拒绝原因 / 修改说明），随决策透传 */
+const instruction = ref('')
 
 /** 步骤总数（用于编号 N/M） */
 const total = computed(() => (editing.value ? draft.length : plan.value?.steps.length ?? 0))
@@ -74,10 +87,12 @@ function reset_draft(): void {
 }
 
 watch(
-  () => plan.value?.task_id,
+  // task_id + plan_hash：同一任务被 plan_updated 刷新（hash 变化）时也要重置草稿/编辑态
+  () => [plan.value?.task_id, plan.value?.plan_hash],
   () => {
     editing.value = false
     inline_error.value = ''
+    instruction.value = ''
     reset_draft()
   },
   { immediate: true }
@@ -157,7 +172,9 @@ async function save_plan(): Promise<boolean> {
   inline_error.value = ''
   submitting.value = true
   try {
-    const data = await http.put<{ task_id: number; plan_steps: TaskPlanStep[] }>(
+    // R-02：保存只改计划；响应带 plan_hash/plan_version，必须回填到待确认计划，
+    // 否则随后的确认会因 hash 已变化而被服务端判为 plan_stale。
+    const data = await http.put<TaskPlanStepsData>(
       `/api/v1/tasks/${pending.task_id}/plan-steps`,
       { steps },
       { silent: true }
@@ -170,7 +187,9 @@ async function save_plan(): Promise<boolean> {
           order: s.order ?? i + 1,
           description: String(s.description ?? ''),
           tool: String(s.tool ?? 'none').trim() || 'none'
-        }))
+        })),
+        plan_hash: data.plan_hash ?? pending.plan_hash ?? null,
+        plan_version: data.plan_version ?? pending.plan_version ?? null
       }
       reset_draft()
     }
@@ -186,16 +205,20 @@ async function save_plan(): Promise<boolean> {
 }
 
 /**
- * 确认 / 取消。
- * 编辑态确认时把修改后的步骤随确认一起提交（POST /confirm 的 modified_steps，
- * 与服务端 PUT plan-steps 共用同一套校验与状态约束）。
+ * 提交计划决策（R-02）：
+ * - approve：确认执行；
+ * - edit：修改后确认（必须带 modified_steps，由服务端先落库再续跑）；
+ * - reject：拒绝计划（任务 cancelled，Java 不调用 stop）。
+ *
+ * `expected_plan_hash` 原样回传弹窗里看到的计划 hash；服务端发现计划已更新时返回
+ * 409 plan_stale，弹窗提示「计划已更新，请重新确认」而不是假装成功。
  */
-async function confirm(confirmed: boolean): Promise<void> {
+async function submit_decision(decision: 'approve' | 'edit' | 'reject'): Promise<void> {
   const pending = plan.value
   if (!pending || submitting.value) return
 
   let modified: TaskPlanStep[] | null = null
-  if (confirmed && editing.value) {
+  if (decision === 'edit') {
     modified = build_steps()
     if (!modified) return
   }
@@ -204,16 +227,28 @@ async function confirm(confirmed: boolean): Promise<void> {
   submitting.value = true
   try {
     await task_store.confirmPlan(pending.task_id, {
-      confirmed,
+      confirmed: decision !== 'reject',
+      decision,
+      expected_plan_hash: pending.plan_hash ?? null,
+      instruction: instruction.value.trim() || null,
       // 契约 TaskConfirmRequest.modified_steps 即 TaskPlanStep[]，直接传编辑后的真实步骤
       modified_steps: modified
     })
-    ElMessage.success(confirmed ? '计划已确认，开始执行' : '计划已取消')
+    ElMessage.success(
+      decision === 'approve'
+        ? '计划已确认，开始执行'
+        : decision === 'edit'
+          ? '修改已保存，开始执行'
+          : '计划已拒绝'
+    )
     // 拉一次详情：状态章要立刻从「等待输入」变成「执行中」或「已取消」
     await task_store.fetchTaskDetail(pending.task_id).catch(() => undefined)
     await task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
   } catch (error) {
-    inline_error.value = readable_error(error, confirmed ? '确认计划' : '取消计划')
+    inline_error.value = readable_error(
+      error,
+      decision === 'approve' ? '确认计划' : decision === 'edit' ? '保存并确认' : '拒绝计划'
+    )
   } finally {
     submitting.value = false
   }
@@ -226,13 +261,20 @@ async function confirm(confirmed: boolean): Promise<void> {
       <div class="ph">
         <span class="ph__title">计划确认</span>
         <span v-if="plan" class="ph__no">任务 № {{ plan.task_id }}</span>
+        <span v-if="plan_version !== null" class="ph__tag" data-r02-plan-version>v{{ plan_version }}</span>
+        <span v-if="plan_hash_short" class="ph__hash" :title="plan_hash">#{{ plan_hash_short }}</span>
         <span v-if="editing" class="ph__tag">编辑中</span>
       </div>
     </template>
 
     <p class="intro">
-      Agent 已生成执行计划。<b>确认</b>后开始逐步执行，<b>取消</b>则终止本次任务。
+      Agent 已生成执行计划。<b>确认</b>后开始逐步执行，<b>拒绝</b>则终止本次任务。
       <template v-if="!editing">如需调整，可先<b>修改计划</b>。</template>
+    </p>
+
+    <!-- R-02：计划在挂起期间被 edit/revise 更新 -->
+    <p v-if="plan_was_updated" class="inline-note inline-note--updated" data-r02-plan-updated>
+      计划已更新，请重新确认（旧计划不能直接执行）。
     </p>
 
     <p v-if="lock_hint" class="inline-note">{{ lock_hint }}</p>
@@ -297,6 +339,19 @@ async function confirm(confirmed: boolean): Promise<void> {
       <div v-if="!total" class="plan__empty">计划为空（运行时未返回步骤）</div>
     </div>
 
+    <!-- R-02：可选意见（拒绝原因 / 修改说明），随决策透传 Java → Python -->
+    <div class="opinion">
+      <label class="opinion__label" for="r02-plan-instruction">意见（可选）</label>
+      <input
+        id="r02-plan-instruction"
+        v-model="instruction"
+        class="edit-input"
+        maxlength="500"
+        placeholder="拒绝原因 / 修改说明，例如：改成只读，不要写盘"
+        data-r02-plan-instruction
+      />
+    </div>
+
     <!-- 接口错误：直接显示在这里（404 → 功能未开放；403/409 → 可读原因） -->
     <p v-if="inline_error" class="inline-error">{{ inline_error }}</p>
 
@@ -307,14 +362,18 @@ async function confirm(confirmed: boolean): Promise<void> {
 
     <template #footer>
       <template v-if="!editing">
-        <el-button :disabled="submitting" @click="confirm(false)">取消计划</el-button>
+        <el-button :disabled="submitting" @click="submit_decision('reject')">拒绝计划</el-button>
         <el-button :disabled="submitting" @click="start_edit">修改计划</el-button>
-        <el-button type="primary" :loading="submitting" @click="confirm(true)">确认执行</el-button>
+        <el-button type="primary" :loading="submitting" @click="submit_decision('approve')">
+          确认执行
+        </el-button>
       </template>
       <template v-else>
         <el-button :disabled="submitting" @click="cancel_edit">放弃修改</el-button>
         <el-button :loading="submitting" @click="save_plan">保存计划</el-button>
-        <el-button type="primary" :loading="submitting" @click="confirm(true)">保存并确认</el-button>
+        <el-button type="primary" :loading="submitting" @click="submit_decision('edit')">
+          保存并确认
+        </el-button>
       </template>
     </template>
   </el-dialog>
@@ -343,6 +402,11 @@ async function confirm(confirmed: boolean): Promise<void> {
   font-size: 12px;
   color: var(--text-2, #b4b4b4);
 }
+.ph__hash {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
 
 .intro {
   margin: 0 0 8px;
@@ -362,6 +426,10 @@ async function confirm(confirmed: boolean): Promise<void> {
   background: var(--st-waiting-tint, rgba(227, 167, 47, 0.14));
   font-size: 12px;
   color: var(--st-waiting, #e3a72f);
+}
+.inline-note--updated {
+  background: var(--accent-tint, rgba(90, 160, 255, 0.16));
+  color: var(--accent, #5aa0ff);
 }
 
 .inline-error {
@@ -520,6 +588,17 @@ async function confirm(confirmed: boolean): Promise<void> {
 
 .plan__empty {
   padding: 12px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+
+/* 可选意见 */
+.opinion {
+  margin-top: 8px;
+}
+.opinion__label {
+  display: block;
+  margin-bottom: 4px;
   font-size: 12px;
   color: var(--text-3, #9b9b9b);
 }

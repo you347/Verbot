@@ -32,6 +32,7 @@ from typing import Any, Optional, Protocol, runtime_checkable
 import httpx
 
 from app.core.config import settings
+from app.core.http import internal_async_client
 from app.schemas.common import ApiError, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,8 @@ async def _download_audio(audio_url: str) -> bytes:
     """
     timeout = httpx.Timeout(TTS_DOWNLOAD_READ_TIMEOUT, connect=TTS_DOWNLOAD_CONNECT_TIMEOUT)
     try:
+        # 公网通道（百炼 OSS 音频链接）：保持默认 trust_env=True，允许宿主企业代理。
+        # R-04 硬边界：不要改成 internal_async_client，否则代理环境下载会直接失败。
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             response = await client.get(audio_url)
     except httpx.HTTPError as exc:
@@ -343,7 +346,9 @@ class BreezeTtsProvider:
         )
         started = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            # R-04：Breeze 是 127.0.0.1:8080 本地服务，走内部工厂（trust_env=False），
+            # 不读取宿主 HTTP(S)_PROXY/NO_PROXY；关闭代理是本机通道的目的，不是 bug。
+            async with internal_async_client(timeout=timeout) as client:
                 response = await client.post(url, json=payload, headers=headers)
         except httpx.TimeoutException as exc:
             raise TtsUpstreamError("Breeze TTS 调用超时") from exc

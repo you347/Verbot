@@ -15,6 +15,8 @@
  */
 import { computed, ref } from 'vue'
 import { status_meta } from '@/utils/status'
+import type { TaskStepVerification } from '@/api/task'
+import { verification_view } from './verification'
 import type { WorkbenchStep } from './types'
 
 const props = withDefaults(
@@ -39,6 +41,11 @@ const props = withDefaults(
     input_params?: Record<string, unknown> | null
     /** 工具执行结果 / 失败原因（真实：TaskStep.output_result） */
     output_result?: string | null
+    /**
+     * 写后校验（R-11）：canonical verification_result 的短投影或 TaskStep.verification。
+     * 缺失（null）= 没有校验信息，整块不渲染；有状态无证据时只显示状态/原因。
+     */
+    verification?: TaskStepVerification | null
   }>(),
   {
     description: '',
@@ -49,7 +56,8 @@ const props = withDefaults(
     total_steps: null,
     tags: null,
     input_params: null,
-    output_result: null
+    output_result: null,
+    verification: null
   }
 )
 
@@ -133,6 +141,9 @@ const progress_pct = computed(() => {
   if (props.progress == null || !Number.isFinite(props.progress)) return null
   return Math.min(100, Math.max(0, Math.round(props.progress)))
 })
+
+/** 写后校验视图：null → 整块不渲染；has_evidence=false → 只显示状态/原因（优雅降级） */
+const verify = computed(() => verification_view(props.verification))
 </script>
 
 <template>
@@ -160,6 +171,28 @@ const progress_pct = computed(() => {
       <span v-for="(t, i) in tags" :key="`${t.icon}-${t.label}-${i}`" class="tcard__tag">
         {{ t.label }}
       </span>
+    </div>
+
+    <!-- 写后校验（R-11）：状态 + 短证据（path/size/hash 前 12/probe_at/format/exit_code/表数） -->
+    <div
+      v-if="verify"
+      class="tcard__section tcard__verify"
+      :class="`is-${verify.tone}`"
+      data-r11-verify
+    >
+      <div class="tcard__verify-head">
+        <span class="tcard__verify-badge">{{ verify.label }}</span>
+        <span class="tcard__verify-title">写后校验</span>
+        <span v-if="verify.blocks_completion === true" class="tcard__verify-block">阻断完成</span>
+      </div>
+      <p v-if="verify.reason" class="tcard__verify-reason">{{ verify.reason }}</p>
+      <dl v-if="verify.refs.length" class="tcard__verify-refs">
+        <div v-for="item in verify.refs" :key="`verify-${item.label}`">
+          <dt>{{ item.label }}</dt>
+          <dd><code>{{ item.value }}</code></dd>
+        </div>
+      </dl>
+      <p v-else class="tcard__verify-empty">无证据明细（仅校验状态）</p>
     </div>
 
     <!-- 实时进度条：只有 WS 真的推了 progress 才出现 -->
@@ -329,6 +362,100 @@ const progress_pct = computed(() => {
 }
 .tcard__section--error {
   background: var(--st-error-tint, rgba(255, 90, 71, 0.1));
+}
+
+/* R-11：写后校验状态 + 短证据（失败/未验证沿用既有状态色令牌） */
+.tcard__verify {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tcard__verify.is-failed {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.1));
+}
+.tcard__verify.is-unverified {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.12));
+}
+.tcard__verify-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tcard__verify-title {
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.tcard__verify-badge {
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.tcard__verify.is-verified .tcard__verify-badge {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.tcard__verify.is-failed .tcard__verify-badge {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  color: var(--st-error, #ff5a47);
+}
+.tcard__verify.is-unverified .tcard__verify-badge {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+.tcard__verify.is-skipped .tcard__verify-badge {
+  color: var(--text-3, #9b9b9b);
+}
+.tcard__verify-block {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--st-error, #ff5a47);
+}
+.tcard__verify.is-unverified .tcard__verify-block {
+  color: var(--st-waiting, #e3a72f);
+}
+.tcard__verify-reason {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+.tcard__verify.is-failed .tcard__verify-reason {
+  color: var(--st-error, #ff5a47);
+}
+.tcard__verify-refs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 0;
+}
+.tcard__verify-refs > div {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+}
+.tcard__verify-refs dt {
+  flex: none;
+  min-width: 52px;
+  color: var(--text-3, #9b9b9b);
+}
+.tcard__verify-refs dd {
+  min-width: 0;
+  margin: 0;
+}
+.tcard__verify-refs code {
+  font-family: var(--font-mono);
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+.tcard__verify-empty {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
 }
 
 .tcard__toggle {

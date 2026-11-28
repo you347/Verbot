@@ -447,15 +447,16 @@ def test_resume_skip_flag_forwarded() -> None:
 def test_resume_thread_id_reuses_orchestrator_rule() -> None:
     main_context = {"task_id": 12, "session_id": "sess-1", "user_id": 1, "agent_id": 3}
     worker_context = {**main_context, "worker": True}
-    legacy_context = {"task_id": 12, "session_id": "", "user_id": 1, "agent_id": 3}
+    no_session_context = {"task_id": 12, "session_id": "", "user_id": 1, "agent_id": 3}
 
+    # R-07：clarify 不自造规则，与 orchestrator 一致（任务级 thread）。
     assert clarify._task_thread_id(main_context) == orchestrator._task_thread_id(
         session_id="sess-1", user_id=1, agent_id=3, task_id=12
-    ) == "sess-1"
+    ) == "task:12"
     assert clarify._task_thread_id(worker_context) == orchestrator._task_thread_id(
         session_id="sess-1", user_id=1, agent_id=3, task_id=12, worker=True
-    ) == "sess-1:12"
-    assert clarify._task_thread_id(legacy_context) == "legacy:1:3:12"
+    ) == "task:12:worker"
+    assert clarify._task_thread_id(no_session_context) == "task:12"
 
 
 # ---------------------------------------------------------------------------

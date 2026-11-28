@@ -43,6 +43,7 @@ from app.schemas.callback import (  # noqa: E402
     CallbackMemoryRequest,
     CallbackTaskStatusRequest,
     CallbackTaskStepRequest,
+    CallbackUsageRequest,
 )
 from app.schemas.common import ApiError, ErrorCode  # noqa: E402
 from app.services import java_callback as jc  # noqa: E402
@@ -242,6 +243,103 @@ def test_task_status_enum_rejects_unknown_value() -> None:
 def test_task_step_requires_contract_fields() -> None:
     with pytest.raises(ValidationError):
         CallbackTaskStepRequest(description="d", status="done")  # 缺 step_order
+
+
+# ---------------------------------------------------------------------------
+# 一之二、usage cache 字段（R-07 / Harness §9.1：未知不得写 0）
+# ---------------------------------------------------------------------------
+
+
+def test_report_usage_marks_missing_cache_not_reported(callback_env) -> None:
+    """缺失 cache 读数：cached 字段为 null（不是 0），status=not_reported，tool_cache_hits 恒 null。"""
+    client = callback_env()
+    _run(
+        client.report_usage(
+            CallbackUsageRequest(model_name="qwen-plus", task_id=201, is_estimated=True)
+        )
+    )
+
+    call = _calls()[0]
+    assert call["path"] == "/api/v1/callback/usage"
+    sent = _body_without_request_id(call)
+    assert sent["cached_input_tokens"] is None
+    assert sent["cache_creation_input_tokens"] is None
+    assert sent["cache_report_status"] == "not_reported"
+    assert sent["tool_cache_hits"] is None
+    assert "run_id" in sent and sent["run_id"] is None
+
+
+def test_report_usage_parses_cached_tokens_from_usage_metadata(callback_env) -> None:
+    """``usage_metadata.input_token_details`` → cached/cache_creation + run_id 透传。"""
+    client = callback_env()
+    _run(
+        client.report_usage(
+            {"model_name": "claude-x", "task_id": 202, "is_estimated": False},
+            run_id="run-usage-1",
+            usage_metadata={
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "input_token_details": {
+                    "cached_tokens": 64,
+                    "cache_creation_input_tokens": 8,
+                },
+            },
+        )
+    )
+
+    sent = _body_without_request_id(_calls()[0])
+    assert sent["run_id"] == "run-usage-1"
+    assert sent["cached_input_tokens"] == 64
+    assert sent["cache_creation_input_tokens"] == 8
+    assert sent["cache_report_status"] == "reported"
+    assert sent["tool_cache_hits"] is None
+    # usage_metadata 只是解析来源，不原样发给 Java
+    assert "usage_metadata" not in sent
+
+
+def test_report_usage_keeps_reported_zero_and_explicit_status(callback_env) -> None:
+    """显式上报的 0 是实测值（保留），与「缺失」区分；显式 unsupported 不被改写。"""
+    client = callback_env()
+    _run(
+        client.report_usage(
+            {
+                "model_name": "qwen-plus",
+                "cached_input_tokens": 0,
+                "cache_report_status": "unsupported",
+            }
+        )
+    )
+
+    sent = _body_without_request_id(_calls()[0])
+    assert sent["cached_input_tokens"] == 0
+    assert sent["cache_report_status"] == "unsupported"
+
+
+def test_report_usage_serializes_contract_fields(callback_env) -> None:
+    """既有字段不受 cache 扩展影响（is_estimated 仍如实透传）。"""
+    client = callback_env()
+    _run(
+        client.report_usage(
+            CallbackUsageRequest(
+                model_name="qwen-plus",
+                agent_id=11,
+                task_id=201,
+                llm_calls=3,
+                comm_requests=2,
+                cache_hits=1,
+                duration_ms=1234,
+                success=True,
+                is_estimated=True,
+            )
+        )
+    )
+
+    sent = _body_without_request_id(_calls()[0])
+    assert sent["is_estimated"] is True
+    assert sent["llm_calls"] == 3
+    assert sent["comm_requests"] == 2
+    # 旧 cache_hits 口径保留，不被 cache_* 新字段改写
+    assert sent["cache_hits"] == 1
 
 
 # ---------------------------------------------------------------------------

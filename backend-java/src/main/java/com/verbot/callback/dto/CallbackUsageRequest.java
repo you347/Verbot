@@ -34,6 +34,9 @@ public class CallbackUsageRequest {
     /** 关联任务 ID。 */
     private Long taskId;
 
+    /** 来源运行 ID（R-07：task_runs.run_id；可空，超长按 NULL 落库并 WARN）。 */
+    private String runId;
+
     /** 模型名（必填）。 */
     @NotBlank(message = "不能为空")
     private String modelName;
@@ -52,6 +55,23 @@ public class CallbackUsageRequest {
 
     /** 缓存命中次数。 */
     private Integer cacheHits;
+
+    /**
+     * 供应商 prompt cache 命中输入 token（R-07）。
+     *
+     * <p>未知必须为 null（→ not_reported），<b>不得写 0</b>；与旧 {@code cache_hits}
+     * 不是同一口径（后者保留旧语义，不回填、不混用）。</p>
+     */
+    private Integer cachedInputTokens;
+
+    /** 供应商 prompt cache 写入输入 token（R-07；未知 null）。 */
+    private Integer cacheCreationInputTokens;
+
+    /** 缓存上报状态：reported/not_reported/unsupported（R-07；未知 null）。 */
+    private String cacheReportStatus;
+
+    /** 工具结果缓存命中次数（R-07 预留，H4 启用；未知 null）。 */
+    private Integer toolCacheHits;
 
     /** 等待耗时（毫秒）。 */
     private Integer waitMs;
@@ -108,6 +128,14 @@ public class CallbackUsageRequest {
         this.taskId = taskId;
     }
 
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
+    }
+
     public String getModelName() {
         return modelName;
     }
@@ -154,6 +182,38 @@ public class CallbackUsageRequest {
 
     public void setCacheHits(Integer cacheHits) {
         this.cacheHits = cacheHits;
+    }
+
+    public Integer getCachedInputTokens() {
+        return cachedInputTokens;
+    }
+
+    public void setCachedInputTokens(Integer cachedInputTokens) {
+        this.cachedInputTokens = cachedInputTokens;
+    }
+
+    public Integer getCacheCreationInputTokens() {
+        return cacheCreationInputTokens;
+    }
+
+    public void setCacheCreationInputTokens(Integer cacheCreationInputTokens) {
+        this.cacheCreationInputTokens = cacheCreationInputTokens;
+    }
+
+    public String getCacheReportStatus() {
+        return cacheReportStatus;
+    }
+
+    public void setCacheReportStatus(String cacheReportStatus) {
+        this.cacheReportStatus = cacheReportStatus;
+    }
+
+    public Integer getToolCacheHits() {
+        return toolCacheHits;
+    }
+
+    public void setToolCacheHits(Integer toolCacheHits) {
+        this.toolCacheHits = toolCacheHits;
     }
 
     public Integer getWaitMs() {

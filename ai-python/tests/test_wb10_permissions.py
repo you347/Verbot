@@ -500,6 +500,8 @@ def test_headless_child_emits_no_approver_audit(monkeypatch: pytest.MonkeyPatch)
     decided = [e for e in events if e["type"] == "permission_decided"]
     assert decided and decided[0]["payload"]["decision"] == "deny"
     assert decided[0]["payload"]["reason"] == "no_approver"
+    # R-03：审批事件载荷必须带 reason_code（Java reason_code 白名单）。
+    assert decided[0]["payload"]["reason_code"] == "no_approver"
     assert decided[0]["payload"]["agent_id"] == 7
     assert "\"y\"" not in json.dumps(decided[0]["payload"], ensure_ascii=False)
 

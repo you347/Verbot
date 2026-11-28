@@ -3,6 +3,7 @@ package com.verbot.task.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
+import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.callback.mapper.NotificationMapper;
 import com.verbot.event.service.EventStore;
 import com.verbot.task.entity.Task;
@@ -103,10 +104,13 @@ class TaskRevokeConvergenceTest {
 
             // 只走 sweep 的撤销分支：把超时阈值拉到不会命中任何存量任务
             TaskWatchdog taskWatchdog = new TaskWatchdog(
-                    jdbcTemplate, mock(NotificationMapper.class), writeTx);
+                    jdbcTemplate, mock(NotificationMapper.class), writeTx,
+                    mock(PythonInternalClient.class));
             ReflectionTestUtils.setField(taskWatchdog, "enabled", true);
             ReflectionTestUtils.setField(taskWatchdog, "staleMinutes", 100_000);
             ReflectionTestUtils.setField(taskWatchdog, "revokedGraceSeconds", 60);
+            // R-10J2：waiting_input TTL 同样拉到不会命中任何存量任务，保持本测试只走撤销分支
+            ReflectionTestUtils.setField(taskWatchdog, "waitingInputTtlHours", 100_000);
 
             jdbc = jdbcTemplate;
             mandateService = mandates;

@@ -8,9 +8,14 @@
 -- 前置   ：必须先执行 database/schema.sql 创建库表
 -- 生成日期：2026-09-22（2026-10-05 G0-2 按 §4.8 冻结为 8 条并补演示数据）
 -- ----------------------------------------------------------------------------
--- 【口径说明（2026-10-24 起：exec 工具通电）】
---   内置 Skill 统一以「工具型」为准，共 8 条，全部 is_active=1：
+-- 【口径说明（2026-10-24 起：exec 工具通电；2026-11-28 R-13 补齐 Office/DayMind）】
+--   内置 Skill 统一以「工具型」为准，共 23 条，全部 is_active=1：
 --     P1 可用：file_search / file_read / file_write / system_monitor / web_search / web_scrape
+--     P1 可用：kwey_search / kwey_read / kwey_write / kwey_append / kwey_create
+--     P1 可用：office_docx_write / office_xlsx_write / office_read（R-13：A2-09）
+--     P1 可用：daymind_query_schedule / daymind_create_task / daymind_update_task /
+--              daymind_delete_task / daymind_create_habit / daymind_check_habit /
+--              daymind_due_reminders（R-13：A5-01/A2-09）
 --     P2 高危：code_exec / shell_exec（phase='P2'，is_active=1）
 --   is_active 只表达「已登记且对外可见」，**不是**运行时开关；两个 exec 工具是否真能被调用，
 --   由 ai-python 的 SANDBOX_ENABLED（L2 容器开关）决定，且每次调用还要过「单步操作许可」面板
@@ -55,13 +60,20 @@ USE verbot;
 DELETE FROM skills;
 
 -- ----------------------------------------------------------------------------
--- 内置技能初始化（共 13 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电
---   + 2026-11-19 Kwey 知识库集成）
+-- 内置技能初始化（共 23 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电
+--   + 2026-11-19 Kwey 知识库集成 + 2026-11-28 R-13 Office/DayMind 补齐）
 --   顺序与 §4.8 冻结表一致：
 --     P1：file_search / file_read / file_write / system_monitor / web_search / web_scrape
 --     P1：kwey_search / kwey_read / kwey_write / kwey_append / kwey_create
 --         （外部 Kwey Agent Link REST；写入类走单步许可，risk=write）
+--     P1：office_docx_write / office_xlsx_write / office_read
+--         （本机 Office 工具链；写后回读校验，仅工作区内）
+--     P1：daymind_query_schedule / daymind_create_task / daymind_update_task /
+--         daymind_delete_task / daymind_create_habit / daymind_check_habit /
+--         daymind_due_reminders（DayMind 本机日程应用，Bearer Key 鉴权）
 --     P2：code_exec / shell_exec（高危，运行时由 SANDBOX_ENABLED + 单步许可双重把关）
+--   注：本清单必须与 ai-python/app/tools/registry.py 的内置 ToolSpec 一一对应
+--       （tests/test_tool_binding.py 会校验差集为 0）。
 -- ----------------------------------------------------------------------------
 INSERT INTO skills (skill_code, name, description, parameters, phase, is_active) VALUES
 (
@@ -109,6 +121,30 @@ INSERT INTO skills (skill_code, name, description, parameters, phase, is_active)
   '网页抓取',
   '抓取指定 URL 的网页内容并抽取标题与正文文本。适用场景：获取指定页面原始内容、为搜索补充正文、抓取需要二次处理的数据页。',
   '{"url":"string"}',
+  'P1',
+  1
+),
+(
+  'office_docx_write',
+  'Word 文档生成',
+  '按结构化 blocks 在工作区内生成 .docx（标题/段落/列表/表格），支持覆盖控制与写后回读校验（段落/表格逐项比对）。适用场景：把报告与方案沉淀为 Word 文档、把分析结论交付为可编辑文件。',
+  '{"path":"string","blocks":"array","title":"string","overwrite":"boolean"}',
+  'P1',
+  1
+),
+(
+  'office_xlsx_write',
+  'Excel 工作簿生成',
+  '按 sheets 在工作区内生成 .xlsx（多 sheet/表头/数字/字符串/公式原样），支持覆盖控制与写后回读校验（工作表/单元格逐项比对）。适用场景：把结构化数据与统计结果交付为 Excel、生成多表汇总工作簿。',
+  '{"path":"string","sheets":"array","overwrite":"boolean"}',
+  'P1',
+  1
+),
+(
+  'office_read',
+  'Office 文件读取',
+  '读取工作区内 .docx（段落/表格）或 .xlsx（单元格，公式返回原文），限制大小/行数/字符数并在截断时显式标注。适用场景：读取用户提供的 Word/Excel 素材、核对工具写出的文档内容。',
+  '{"path":"string"}',
   'P1',
   1
 ),
@@ -167,6 +203,62 @@ INSERT INTO skills (skill_code, name, description, parameters, phase, is_active)
   '{"path":"string","content":"string","frontmatter":"object"}',
   'P1',
   1
+),
+(
+  'daymind_query_schedule',
+  '日程查询',
+  '查询 DayMind 中指定日期范围的日程与习惯今日打卡状态。适用场景：用户问「今天/明天有什么安排」、规划前先确认已有任务、提醒前核对任务是否存在。',
+  '{"date":"string(YYYY-MM-DD，缺省今天)","days":"integer(1-7，缺省1)"}',
+  'P1',
+  1
+),
+(
+  'daymind_create_task',
+  '创建日程任务',
+  '在 DayMind 创建任务，可设置重复规则与到点提醒。适用场景：用户说「明天下午三点提醒我开会」「每周一三五晚上七点跑步」。',
+  '{"title":"string","date":"string(YYYY-MM-DD)","time_key":"string(HH:mm)","desc":"string","priority":"low|medium|high","repeat_rule":"none|daily|weekdays|weekly","reminder_at":"string(YYYY-MM-DDTHH:mm，可选)"}',
+  'P1',
+  1
+),
+(
+  'daymind_update_task',
+  '调整日程任务',
+  '修改 DayMind 已有任务的标题、日期、时间或完成状态。适用场景：用户说「会议改到四点」「这个任务做完了」「推到明天」。',
+  '{"task_id":"string","title":"string(可选)","date":"string(可选)","time_key":"string(可选)","completed":"boolean(可选)"}',
+  'P1',
+  1
+),
+(
+  'daymind_delete_task',
+  '删除日程任务',
+  '删除 DayMind 中的任务（不可恢复）。适用场景：用户明确说「把明天的聚餐取消掉」；调用前应确认用户意图。',
+  '{"task_id":"string"}',
+  'P1',
+  1
+),
+(
+  'daymind_create_habit',
+  '创建习惯',
+  '在 DayMind 创建每日习惯（如喝水、阅读、运动）。适用场景：用户说「我想每天打一小时篮球」「帮我养成读书习惯」。',
+  '{"name":"string","icon":"Droplets|BookOpen|Dumbbell|Moon|Pill|PenLine|Apple|Bike","color":"blue|purple|green|rose|slate"}',
+  'P1',
+  1
+),
+(
+  'daymind_check_habit',
+  '习惯打卡',
+  '按习惯名在 DayMind 打卡或取消打卡。适用场景：用户说「帮我打卡喝水」「今天阅读完成了」。',
+  '{"habit":"string","date":"string(可选)","checked":"boolean(可选，省略为切换)"}',
+  'P1',
+  1
+),
+(
+  'daymind_due_reminders',
+  '待提醒日程',
+  '拉取未来 N 分钟内到点的未完成任务，供 Verbot 做桌面通知或语音播报。适用场景：常驻轮询（建议每分钟一次，窗口 2 分钟）。',
+  '{"window_minutes":"integer(默认15)"}',
+  'P1',
+  1
 )
 ON DUPLICATE KEY UPDATE
   name        = VALUES(name),
@@ -181,7 +273,7 @@ ON DUPLICATE KEY UPDATE
 -- 目的：让 P1 标志性演示「帮我看看桌面上有哪些 PDF 文件」能通过沙箱白名单——
 --       安全边界由【数据配置】决定，禁止为此放宽 sandbox_guard 白名单。
 -- 组成：1 个演示用户 + 1 个演示 API Key（占位）+ 1 个演示 Agent
---       + 13 条技能绑定（含 code_exec / shell_exec 与 5 个 Kwey 知识库工具；
+--       + 23 条技能绑定（= skills 全量：8 条内置 + 5 个 Kwey + Office 3 + DayMind 7；
 --         运行时由沙箱门禁 + 单步许可把关，Kwey 写入类 risk=write）
 --       + 1 条 user_settings。
 -- 依据：
@@ -190,7 +282,8 @@ ON DUPLICATE KEY UPDATE
 --   · D36：工作区白名单随 Agent 配置（agent_configs.workspace_path）。
 --   · P1落地设计 §4.8：P1 可用技能为 file_search / file_read / file_write /
 --     system_monitor / web_search / web_scrape 共 6 条；2026-11-19 起追加
---     kwey_search / kwey_read / kwey_write / kwey_append / kwey_create 共 11 条。
+--     kwey_search / kwey_read / kwey_write / kwey_append / kwey_create 共 11 条；
+--     2026-11-28 R-13 起再追加 Office 3 + DayMind 7，共 21 条 P1 + 2 条 P2。
 -- ----------------------------------------------------------------------------
 -- 约束与安全说明：
 --   · agent_configs.api_key_id 为 NOT NULL 且外键 fk_agent_configs_api_key_id
@@ -262,7 +355,8 @@ FROM users u
 JOIN api_keys k ON k.user_id = u.id
 WHERE u.username = 'demo';
 
--- 演示 Agent 技能绑定（13 条全绑：8 条内置 + 5 条 Kwey；2026-10-24 起含 exec 类高危工具）
+-- 演示 Agent 技能绑定（23 条全绑：8 条内置 + 5 条 Kwey + Office 3 + DayMind 7；
+--   2026-10-24 起含 exec 类高危工具，2026-11-28 R-13 补齐 Office/DayMind）
 -- 依据 P1落地设计 §4.8 + 2026-10-24 通电：`_select_enabled_skill_specs` 取的是
 --   agent_skills 绑定 ∩ registry 已启用，只把 is_active 改成 1 而不绑定，exec 工具
 --   在运行时依然拿不到 —— 这就是「护栏装好了没通电」。
@@ -276,8 +370,12 @@ FROM agent_configs a
 JOIN skills s ON s.skill_code IN (
   'file_search', 'file_read', 'file_write',
   'system_monitor', 'web_search', 'web_scrape',
+  'office_docx_write', 'office_xlsx_write', 'office_read',
   'code_exec', 'shell_exec',
-  'kwey_search', 'kwey_read', 'kwey_write', 'kwey_append', 'kwey_create'
+  'kwey_search', 'kwey_read', 'kwey_write', 'kwey_append', 'kwey_create',
+  'daymind_query_schedule', 'daymind_create_task', 'daymind_update_task',
+  'daymind_delete_task', 'daymind_create_habit', 'daymind_check_habit',
+  'daymind_due_reminders'
 )
 WHERE a.name = '百炼助手'
   AND a.user_id = (SELECT id FROM users WHERE username = 'demo');
@@ -305,7 +403,7 @@ ON DUPLICATE KEY UPDATE
   workspace_paths = VALUES(workspace_paths);
 
 -- ============================================================================
--- 校验（skills 执行后应返回 13 行；演示数据应各返回 1 行）
+-- 校验（skills 执行后应返回 23 行；演示数据应各返回 1 行）
 -- ============================================================================
 -- SELECT id, skill_code, name, phase, is_active FROM skills ORDER BY skill_code;
 -- SELECT id, username FROM users WHERE username = 'demo';

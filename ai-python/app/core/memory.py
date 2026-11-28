@@ -44,10 +44,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
+from app.context.security import scrub_secrets as _redact_secrets
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 
@@ -81,6 +83,15 @@ AGENT_MEMORY_EXPIRY_TYPES: tuple[str, ...] = ("permanent", "temporary")
 
 #: 可信度枚举（agent_memories.confidence，M1 增量列）
 MEMORY_CONFIDENCE_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+
+#: 记忆治理（R-09）：单次抽取每类最多保留的条数（私有 / 共享各自独立计数）
+MEMORY_EXTRACT_MAX_ITEMS: int = 5
+
+#: 记忆治理（R-09）：单条记忆的最大字符数（超出按字符截断）
+MEMORY_EXTRACT_MAX_CHARS: int = 500
+
+#: 记忆治理（R-09）：共享长期记忆由 AI 抽取写入时的初始审核状态（R-09J 迁移列）
+MEMORY_REVIEW_STATUS_PENDING: str = "pending"
 
 #: ACL 条目级可见范围（agent_memories.acl.entry.scope）
 ACL_ENTRY_SCOPES: tuple[str, ...] = ("private", "explicit", "workspace", "public")
@@ -469,6 +480,8 @@ async def write_agent_memory(record: AgentMemoryRecord) -> int:
 
     - 全参数化 INSERT（禁止字符串拼接，doc/安全沙箱设计.md §3.4）；
     - 多用户隔离：强制携带 ``user_id``；
+    - **R-09**：落库前 :func:`scrub_memory_content` 扫描，命中敏感信息（密钥/密码/token/
+      Authorization/身份证/银行卡）**拒绝写入**并审计（只记类别/长度，不记正文）；
     - ``version`` 初始为 1（乐观锁基线），``is_deleted`` 恒为 0；
     - 落库成功后同步向量索引（Chroma + ``memory_vectors``）并回写 ``vector_id``；
       索引失败 **fail-soft**（记忆已保存，只记 ``logger.error``，可经
@@ -476,6 +489,21 @@ async def write_agent_memory(record: AgentMemoryRecord) -> int:
     """
     if not record.content:
         raise ApiError(ErrorCode.PARAM_INVALID, "记忆内容不能为空", http_status=400)
+    # R-09：落库前 scrub（私有记忆保持直连写入，但同样拒绝敏感内容；
+    # 审计只记类别/长度，不记正文）
+    cleaned_content, secret_kinds = scrub_memory_content(record.content)
+    if secret_kinds:
+        logger.warning(
+            "私有长期记忆写入命中敏感信息，拒绝落库：category=%s kinds=%s length=%s",
+            record.category,
+            ",".join(secret_kinds),
+            len(record.content),
+        )
+        raise ApiError(
+            ErrorCode.PARAM_INVALID, "记忆内容包含敏感信息，已拒绝写入", http_status=400
+        )
+    if cleaned_content != record.content:
+        record.content = cleaned_content
     _validate_common(
         category=record.category,
         expiry_type=record.expiry_type,
@@ -777,6 +805,8 @@ _EXTRACT_PROMPT_HEADER = (
     '"content": "…", "confidence": "low|medium|high"}]}。'
     "private = 只与当前 Agent 的协作方式有关（任务偏好 / 经验 / 交互模式）；"
     "shared = 跨 Agent 都成立的用户长期画像（偏好 / 个人信息 / 习惯 / 特殊记忆）。"
+    "**禁止抽取任何密钥、密码、token、Authorization/鉴权凭据、身份证号、银行卡号**；"
+    "对话中出现上述敏感信息时必须忽略、不得写入任何记忆条目。"
     "两类都允许为空数组；若完全无可抽取内容，输出 "
     '{"private": [], "shared": []}。\n\n对话：\n'
 )
@@ -785,6 +815,114 @@ _EXTRACT_PROMPT_HEADER = (
 def _build_extract_prompt(dialogue: str) -> str:
     """拼接抽取提示词（**不用** ``str.format``，避免提示词内 JSON 花括号被当占位符）。"""
     return _EXTRACT_PROMPT_HEADER + dialogue
+
+
+#: 记忆敏感信息模式（R-09；保守启发式，命中即**整条丢弃**）。
+#: 类别名为稳定英文标识，仅用于审计日志/测试，**日志不写匹配正文**。
+_MEMORY_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{8,}")),
+    ("authorization", re.compile(r"(?i)\bauthorization\b\s*[:=：]\s*\S{4,}")),
+    ("api_key", re.compile(r"\bsk-[A-Za-z0-9_-]{8,}")),
+    ("api_key", re.compile(r"\bAKIA[0-9A-Z]{12,}")),
+    ("api_key", re.compile(r"\bgh[psu]_[A-Za-z0-9]{16,}")),
+    ("api_key", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}")),
+    (
+        "password",
+        re.compile(
+            r"(?i)(?:\bpassword\b|\bpasswd\b|\bpwd\b|密码|口令)"
+            r"\s*(?:是|为|[:=：])\s*\S{4,}"
+        ),
+    ),
+    (
+        "secret",
+        re.compile(
+            r"(?i)(?:\bapi[_-]?key\b|\baccess[_-]?key\b|\bsecret\b|\btoken\b|"
+            r"密钥|秘钥|私钥|令牌|凭据|凭证)\s*(?:是|为|[:=：])\s*\S{4,}"
+        ),
+    ),
+    # 18 位居民身份证号（含出生日期段校验，降低误伤普通长数字）
+    (
+        "id_card",
+        re.compile(
+            r"(?<![0-9A-Za-z])[1-8]\d{5}(?:18|19|20)\d{2}"
+            r"(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])"
+        ),
+    ),
+    # 16-19 位银行卡号（允许 4 位分组空格/连字符）
+    ("bank_card", re.compile(r"(?<!\d)(?:\d[ -]?){15,18}\d(?!\d)")),
+)
+
+
+def scrub_memory_content(text: str) -> tuple[str, tuple[str, ...]]:
+    """扫描并擦除记忆内容中的敏感信息（纯函数，R-09 记忆治理）。
+
+    返回 ``(脱敏后文本, 命中的敏感类别)``：
+
+    - 类别为稳定英文标识（``bearer`` / ``authorization`` / ``api_key`` / ``jwt`` /
+      ``password`` / ``secret`` / ``id_card`` / ``bank_card``），仅用于审计与测试；
+    - 返回值**不含**任何匹配正文，日志只能记录类别与长度；
+    - 命中非空时调用方必须**整条丢弃**（不得落库）；``脱敏后文本`` 仅作纵深兜底。
+    """
+    if not text:
+        return "", ()
+
+    kinds: list[str] = []
+    for kind, pattern in _MEMORY_SECRET_PATTERNS:
+        # 18 位身份证号同时满足 16-19 位数字，命中身份证后不再重复记银行卡
+        if kind == "bank_card" and "id_card" in kinds:
+            continue
+        if kind not in kinds and pattern.search(text):
+            kinds.append(kind)
+
+    cleaned = _redact_secrets(text)
+    for kind, pattern in _MEMORY_SECRET_PATTERNS:
+        cleaned = pattern.sub(f"<redacted:{kind}>", cleaned)
+    return cleaned, tuple(kinds)
+
+
+def _memory_dedupe_key(text: str) -> str:
+    """去重键：压缩空白 + 大小写归一（仅用于判重，不改变落库原文）。"""
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def _govern_memory_text(
+    raw: Any,
+    *,
+    scope: str,
+    category: str,
+    max_chars: Optional[int] = MEMORY_EXTRACT_MAX_CHARS,
+) -> Optional[str]:
+    """抽取/落库前的统一治理：去空白 → 敏感扫描（命中整条丢弃并审计）→ 截断。
+
+    - 审计日志**只记** ``scope/category/kinds/length``，绝不记录正文；
+    - 空内容返回 ``None``；
+    - ``max_chars`` 为 ``None`` 时不截断（供 ``write_agent_memory`` 保持原行为）。
+    """
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        return None
+    cleaned, kinds = scrub_memory_content(text)
+    if kinds:
+        logger.warning(
+            "记忆内容命中敏感信息，整条丢弃：scope=%s category=%s kinds=%s length=%s",
+            scope,
+            category,
+            ",".join(kinds),
+            len(text),
+        )
+        return None
+    if max_chars is not None and len(cleaned) > max_chars:
+        truncated = cleaned[:max_chars].rstrip()
+        logger.info(
+            "记忆内容超长已截断：scope=%s category=%s length=%s kept=%s",
+            scope,
+            category,
+            len(text),
+            len(truncated),
+        )
+        cleaned = truncated
+    return cleaned or None
 
 
 def _parse_extract_json(raw: str) -> list[dict[str, Any]]:
@@ -873,13 +1011,33 @@ def _build_agent_records(
     workspace_id: Optional[int],
     items: Sequence[dict[str, Any]],
 ) -> list[AgentMemoryRecord]:
-    """把 LLM 的私有条目转成 ``AgentMemoryRecord``（非法分类/空内容直接丢弃）。"""
+    """把 LLM 的私有条目转成 ``AgentMemoryRecord``。
+
+    R-09 治理：非法分类/空内容丢弃；敏感信息（密钥/密码/token/身份证/银行卡）整条丢弃
+    并审计（只记类别/长度）；单条截断到 :data:`MEMORY_EXTRACT_MAX_CHARS`；
+    同批重复内容去重；最多保留 :data:`MEMORY_EXTRACT_MAX_ITEMS` 条。
+    """
     records: list[AgentMemoryRecord] = []
+    seen: set[str] = set()
     for item in items:
+        if len(records) >= MEMORY_EXTRACT_MAX_ITEMS:
+            logger.info(
+                "私有记忆抽取超过条数上限，截断：limit=%s", MEMORY_EXTRACT_MAX_ITEMS
+            )
+            break
         category = item.get("category")
-        text = (item.get("content") or "").strip()
-        if not text or category not in AGENT_MEMORY_CATEGORIES:
+        if category not in AGENT_MEMORY_CATEGORIES:
             continue
+        text = _govern_memory_text(
+            item.get("content"), scope="private", category=str(category)
+        )
+        if not text:
+            continue
+        key = _memory_dedupe_key(text)
+        if key in seen:
+            logger.info("私有记忆抽取命中重复内容，已去重：category=%s", category)
+            continue
+        seen.add(key)
         confidence = item.get("confidence")
         if confidence not in MEMORY_CONFIDENCE_LEVELS:
             confidence = None
@@ -898,13 +1056,33 @@ def _build_agent_records(
 
 
 def _build_shared_items(items: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
-    """把 LLM 的共享条目转成回调载荷（分类必须落在 ``GLOBAL_MEMORY_CATEGORIES``）。"""
+    """把 LLM 的共享条目转成回调载荷（分类必须落在 ``GLOBAL_MEMORY_CATEGORIES``）。
+
+    R-09 治理与私有侧一致：敏感信息整条丢弃并审计、单条截断、空/重复去重、
+    每批最多 :data:`MEMORY_EXTRACT_MAX_ITEMS` 条。``review_status`` 由
+    ``_store_shared_memories`` 统一补为 ``pending``（R-09J 迁移列）。
+    """
     shared: list[dict[str, str]] = []
+    seen: set[str] = set()
     for item in items:
+        if len(shared) >= MEMORY_EXTRACT_MAX_ITEMS:
+            logger.info(
+                "共享记忆抽取超过条数上限，截断：limit=%s", MEMORY_EXTRACT_MAX_ITEMS
+            )
+            break
         category = item.get("category")
-        text = (item.get("content") or "").strip()
-        if not text or category not in GLOBAL_MEMORY_CATEGORIES:
+        if category not in GLOBAL_MEMORY_CATEGORIES:
             continue
+        text = _govern_memory_text(
+            item.get("content"), scope="shared", category=str(category)
+        )
+        if not text:
+            continue
+        key = _memory_dedupe_key(text)
+        if key in seen:
+            logger.info("共享记忆抽取命中重复内容，已去重：category=%s", category)
+            continue
+        seen.add(key)
         shared.append({"category": str(category), "content": text})
     return shared
 
@@ -951,7 +1129,15 @@ async def extract_and_store_memories(
     ):
         if acl is not None and record.acl is None:
             record.acl = acl
-        ids.append(await write_agent_memory(record))
+        try:
+            ids.append(await write_agent_memory(record))
+        except Exception as exc:  # noqa: BLE001 - 单条失败 fail-soft，不影响主链路
+            logger.error(
+                "私有长期记忆写入失败（跳过本条）：category=%s type=%s",
+                record.category,
+                type(exc).__name__,
+            )
+            continue
     shared = _build_shared_items(shared_items)
     if shared:
         await _store_shared_memories(user_id=user_id, agent_id=agent_id, items=shared)
@@ -968,6 +1154,9 @@ async def _store_shared_memories(
 
     ``agent_id`` 是 Java 侧核验归属的真源（P5/R8，Backlog B7）：全局记忆没有 task 上下文，
     Java 按它反查 ``agents.user_id``，请求体里的 ``user_id`` 只做一致性断言。
+
+    R-09：落库前再次 scrub（直接调用本函数也受保护），命中整条丢弃并审计；
+    载荷固定携带 ``review_status="pending"``（R-09J 迁移列），AI 抽取的共享记忆默认待审核。
     """
     if not items:
         return []
@@ -977,13 +1166,21 @@ async def _store_shared_memories(
     client = get_java_callback_client()
     memory_ids: list[int] = []
     for item in items:
+        category = str(item.get("category") or "")
+        content = _govern_memory_text(
+            item.get("content"), scope="shared", category=category
+        )
+        if not content:
+            continue
         try:
             response = await client.report_memory(
                 {
                     "user_id": user_id,
                     "agent_id": agent_id,
-                    "category": item["category"],
-                    "content": item["content"],
+                    "category": category,
+                    "content": content,
+                    "review_status": item.get("review_status")
+                    or MEMORY_REVIEW_STATUS_PENDING,
                 }
             )
         except Exception as exc:  # noqa: BLE001 - 共享记忆失败不影响私有与主链路
@@ -1010,8 +1207,8 @@ async def _store_shared_memories(
         await index_global_memory(
             user_id=user_id,
             memory_id=memory_id,
-            content=item["content"],
-            category=item["category"],
+            content=content,
+            category=category,
         )
     if memory_ids:
         logger.info("共享长期记忆提取落库：user_id=%s 新增 %s 条", user_id, len(memory_ids))
@@ -1627,6 +1824,9 @@ __all__ = [
     "AGENT_MEMORY_EXPIRY_TYPES",
     "GLOBAL_MEMORY_CATEGORIES",
     "MEMORY_CONFIDENCE_LEVELS",
+    "MEMORY_EXTRACT_MAX_CHARS",
+    "MEMORY_EXTRACT_MAX_ITEMS",
+    "MEMORY_REVIEW_STATUS_PENDING",
     "MEMORY_VECTOR_TYPES",
     "MUTABLE_MEMORY_FIELDS",
     "RETURNABLE_MEMORY_FIELDS",
@@ -1650,6 +1850,7 @@ __all__ = [
     "record_vector_index",
     "reindex_agent_memories",
     "reindex_global_memories",
+    "scrub_memory_content",
     "search_agent_memories",
     "search_global_memories",
     "update_agent_memory",

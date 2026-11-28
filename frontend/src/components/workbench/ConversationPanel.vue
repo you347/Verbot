@@ -20,9 +20,12 @@ import TaskCard from './TaskCard.vue'
 import { buildTurnIndex } from '@/stores/sessionCards'
 import { steered_badge_text } from '@/stores/messageQueue'
 import { useTaskStore, type ToolPermissionRequest } from '@/stores/task'
+import { useEventTraceStore } from '@/stores/eventTrace'
+import type { TaskStepVerification } from '@/api/task'
 import ToolCallCard from './ToolCallCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
+import { verification_index_from_events } from './verification'
 import type { ThinkingStep } from './thinkingChain.types'
 import type {
   WorkbenchMessage,
@@ -79,6 +82,19 @@ const emit = defineEmits<{
   stop: []
   retry: []
 }>()
+
+/**
+ * R-11：写后校验证据（只读既有 canonical verification_result 事件，不新增 WS/契约）。
+ * Dashboard（WB-5）已按当前任务加载事件；这里只按 step_order 关联到工具卡，
+ * 事件未加载/接口降级时 map 为空 → 工具卡整块不渲染（不影响既有时间线）。
+ */
+const event_trace = useEventTraceStore()
+const verification_by_step = computed(() =>
+  verification_index_from_events(event_trace.state_of(props.header?.id ?? null).events)
+)
+function tool_verification(step: WorkbenchStep): TaskStepVerification | null {
+  return verification_by_step.value.get(step.step_order) ?? null
+}
 
 /**
  * 落笔只给"真正新到的那一条"。
@@ -464,6 +480,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
                   :tags="card.step.tags"
                   :input_params="card.step.input_params"
                   :output_result="card.step.output_result"
+                  :verification="tool_verification(card.step)"
                 />
               </div>
             </div>
@@ -576,6 +593,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
                 :tags="card.step.tags"
                 :input_params="card.step.input_params"
                 :output_result="card.step.output_result"
+                :verification="tool_verification(card.step)"
               />
             </div>
           </div>

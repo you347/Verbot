@@ -102,6 +102,12 @@ function Assert-Docker {
 
 function Invoke-Compose {
     param([string[]]$ComposeArgs)
+    # compose 的 redis 使用 ${REDIS_PASSWORD:?}：未设置时任何 compose 子命令都会失败。
+    # 先给出可读提示，避免只看到一长串 interpolation 错误。
+    if (-not $env:REDIS_PASSWORD) {
+        Write-Host '[提示] 未设置 REDIS_PASSWORD：compose 中的 requirepass 为必填（set REDIS_PASSWORD）。' -ForegroundColor Yellow
+        Write-Host '        设置示例（仅当前终端）：$env:REDIS_PASSWORD = ''<本地口令>''' -ForegroundColor DarkGray
+    }
     # docker compose 把「Container xxx Running」这类进度写到 stderr。
     # 本脚本 $ErrorActionPreference='Stop'，一旦调用方把输出重定向到管道（2>&1 或 |），
     # 这些 stderr 会被当作异常直接中断，于是一个「容器已在运行」的正常状态看起来像故障。
@@ -262,14 +268,38 @@ function Show-Ports {
     }
 }
 
+function Test-RedisPing {
+    # PING 校验 Redis 是否「真的可用」：端口可连 ≠ 认证通过（requirepass 后无密码会返回 NOAUTH）。
+    # 口令只从【容器内环境变量】读取：不进入宿主机命令行、不打印、不落日志。
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($env:REDIS_PASSWORD) {
+            $out = & docker exec verbot-redis sh -c 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping' 2>&1
+        }
+        else {
+            # 未设置密码：兼容尚未启用 requirepass 的旧容器。
+            $out = & docker exec verbot-redis redis-cli ping 2>&1
+        }
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+    $text = @($out | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+        }) -join ' '
+    return ($code -eq 0 -and $text -match 'PONG')
+}
+
 function Wait-Healthy {
     Write-Head "等待依赖服务就绪（最多 $TimeoutSec 秒）"
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         $mysqlOk = Test-Port -Port 3307
-        $redisOk = Test-Port -Port 6380
+        $redisOk = (Test-Port -Port 6380) -and (Test-RedisPing)
         if ($mysqlOk -and $redisOk) {
-            Write-Host 'MySQL 与 Redis 均已就绪。' -ForegroundColor Green
+            Write-Host 'MySQL 与 Redis 均已就绪（Redis 已通过 PING 认证校验）。' -ForegroundColor Green
             return
         }
         Write-Host ("  等待中... MySQL:{0} Redis:{1}" -f $mysqlOk, $redisOk) -ForegroundColor DarkGray

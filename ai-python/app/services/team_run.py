@@ -244,12 +244,16 @@ class TeamRunJavaClient:
     def _ensure_client(self) -> Any:
         if self._client is None:
             try:
-                import httpx
+                # R-04：Java 内部端点走内部工厂（trust_env=False），
+                # 不读取宿主 HTTP(S)_PROXY/NO_PROXY，避免异常 NO_PROXY 使构造直接失败。
+                from app.core.http import internal_async_client
             except ImportError as exc:  # pragma: no cover - 依赖缺失时的可读报错
                 raise ApiError(
                     ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500
                 ) from exc
-            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
+            self._client = internal_async_client(
+                base_url=self._base_url, timeout=self._timeout
+            )
         return self._client
 
     def _headers(self) -> dict[str, str]:

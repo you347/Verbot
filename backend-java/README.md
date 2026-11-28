@@ -1,46 +1,46 @@
 # backend-java —— Verbot Java 后端（Spring Boot 4.0.8 / JDK 21）
 
 Verbot（沃博特）多智能体桌面 AI 协作助手的 Java 后端，监听 **8082**，
-**仅提供 HTTP REST 接口，不提供任何 WebSocket 端点**（实时链路唯一 WS 端点在 Python :8000）。
+**仅提供 HTTP REST 接口，不提供任何 WebSocket 端点**（WebSocket 全部在 Python :8000，Java 只签发一次性 WS ticket）。
 
 - 工程定位：Java 管稳态（用户、配置、审计数据），**不做 AI 判断**；
 - 依据契约：`contracts/openapi/java-api.yaml`（对外接口唯一真源）、
   `contracts/openapi/python-internal.yaml`（Java → Python 内部接口）、
-  `doc/架构决策记录.md`、`scaffold_spec.md`；
+  `doc/架构决策记录.md`、`doc/文档索引与效力等级.md`；
 - 数据流：`Vue(:5175) --HTTP--> Java(:8082) --HTTP + X-Internal-Key--> Python(:8000)`。
 
 ---
 
 ## 一、启动步骤
 
-> 前置：先启动依赖服务 MySQL(3306) 与 Redis(6379)。
+> 前置：先启动依赖服务 MySQL(3307，容器内 3306) 与 Redis(6380，容器内 6379)。
 
 ```powershell
+# 0) R-03 起 Redis 启用 requirepass：先设置口令（未设置时 compose 直接失败）
+$env:REDIS_PASSWORD = '<本地口令>'
+
 # 1) 启动依赖（MySQL + Redis，Docker）
 .\scripts\dev.ps1 start
 
-# 2) 启动 Java 后端
+# 2) 启动 Java 后端（仓库不含 Maven Wrapper，统一用全局 mvn）
 cd backend-java
-.\mvnw spring-boot:run        # 若尚无 mvnw 包装器，见下方「关于 mvnw」
+mvn spring-boot:run
 ```
 
 启动成功后访问健康检查：<http://localhost:8082/health>
 
 接口文档（SpringDoc Swagger UI）：<http://localhost:8082/swagger-ui.html>
 
-### 关于 mvnw
+### 关于 Maven
 
-本工程当前只提供 `pom.xml`，**未包含 Maven Wrapper 脚本**（`mvnw` / `mvnw.cmd` 与
-`.mvn/wrapper/`）。两种启动方式：
+本仓库**不包含 Maven Wrapper**（wrapper 脚本与 `.mvn/wrapper/` 均不存在），统一使用本机安装的 Maven
+（建议 3.9+，`mvn -v` 有输出）：
 
 ```powershell
-# 方式 A：本机已装 Maven，直接用 mvn
 mvn -f backend-java/pom.xml spring-boot:run
-
-# 方式 B：先生成包装器（推荐，与 README.md 「本项目用 mvnw」一致）
-mvn -f backend-java/pom.xml -N wrapper:wrapper
-cd backend-java ; .\mvnw spring-boot:run
 ```
+
+也可在 IDE 中直接运行 `VerbotApplication`。不要为了文档一致而自行添加 wrapper（会改变仓库结构）。
 
 ---
 
@@ -49,8 +49,8 @@ cd backend-java ; .\mvnw spring-boot:run
 | 项 | 值 | 来源 |
 |---|---|---|
 | HTTP 端口 | 8082 | `application.yml` → `server.port` |
-| MySQL | localhost:3306 / 库 `verbot` | `application-dev.yml` → `spring.datasource` |
-| Redis | localhost:6379 | `spring.data.redis` |
+| MySQL | localhost:3307（容器内 3306）/ 库 `verbot` | `application-dev.yml` → `spring.datasource` |
+| Redis | localhost:6380（容器内 6379） | `spring.data.redis` |
 | Python 内部接口 | http://localhost:8000 | `verbot.python-base-url` |
 | 前端放行来源（CORS） | http://localhost:5175 | `verbot.cors.allowed-origins` |
 | 默认激活 profile | `dev` | `spring.profiles.active` |
@@ -61,6 +61,8 @@ cd backend-java ; .\mvnw spring-boot:run
 |---|---|---|
 | `VERBOT_INTERNAL_KEY` | 内部回调共享密钥 `X-Internal-Key` | **留空则拒绝所有 `/api/v1/callback/**` 请求**（安全优先） |
 | `MYSQL_PASSWORD` | 数据库密码 | dev 默认 `verbot123`（与 `scripts/docker-compose.yml` 一致），生产必须覆盖 |
+| `REDIS_PASSWORD` | Redis 访问口令 | R-03 起 `scripts/docker-compose.yml` 启用 requirepass（未设置时 compose 直接失败）；Java/Python 均读取该变量，留空表示连接无密码实例 |
+| `JWT_SECRET` | JWT / WS ticket 签名共享密钥 | Java 与 Python 必须一致；未配置时 WS ticket 签发与建连 fail-closed |
 
 ```powershell
 # 联调内部回调前，先设置共享密钥（Java 与 Python 两侧必须一致）
@@ -101,50 +103,46 @@ $env:VERBOT_INTERNAL_KEY = "<与 Python 侧一致的共享密钥>"
 
 ---
 
-## 五、目录结构（13 个模块）
+## 五、目录结构（24 个包）
 
 ```
 src/main/java/com/verbot/
 ├─ VerbotApplication.java          启动类（@MapperScan("com.verbot.**.mapper")）
-├─ common/                         统一响应体、错误码、全局异常、Jackson、CORS、
-│                                  Sa-Token、Redis、X-Internal-Key 拦截器、健康检查
-├─ auth/                           认证（9 个接口）：controller / dto / entity / mapper / service / enums
-├─ user/                          用户设置与资料                 ┐
-├─ apikey/                        API Key 增删改查（掩码返回）    │
-├─ agent/                         Agent 配置 CRUD / 启停 / 回收站 │
-├─ skill/                         内置 Skill（只读）              │
-├─ task/                          任务 CRUD 与执行编排            │ 各模块
-├─ conversation/                  历史对话（只读）                │ 均为
-├─ output/                        产出文件（软删）                │ Controller
-├─ notification/                  通知与未读计数                  │ + Service
-├─ memory/                        全局记忆 CRUD；私有记忆只读+软删 │ 骨架
-├─ search/                        全局搜索聚合                    │
-└─ callback/                      Python → Java 回调统一入口（6 个接口）
+├─ auth/                           登录/注册/验证码/设备码/WS ticket
+├─ user/ apikey/                   用户资料、用户设置、API Key（掩码返回）
+├─ agent/ agentrun/ skill/         Agent 配置与运行态、Skill、回收站
+├─ task/ session/ team/            任务、会话、团队编排与内部派发
+├─ conversation/ message/          历史对话、通信消息
+├─ output/ file/ workspace/        产出、上传文件、工作区
+├─ memory/ notification/           记忆、通知与未读计数
+├─ search/ schedule/ report/ usage/ 搜索、调度、报告、用量
+├─ event/ internal/ callback/      事件日志、内部接口、Python 回调
+└─ common/                         统一响应体、错误码、全局异常、Jackson、CORS、
+                                   Sa-Token、Redis、X-Internal-Key 拦截器、健康检查
 ```
 
 `src/main/resources/`：`application.yml`（公共）、`application-dev.yml`（开发环境）、`mapper/`（MyBatis XML，暂空）。
 
 ---
 
-## 六、实现状态（P0 骨架）
+## 六、实现状态（以代码为准）
 
-| 模块 | 状态 |
-|---|---|
-| common | 已实现：统一响应体、错误码、全局异常、Jackson snake_case、CORS、Sa-Token、Redis、拦截器、健康检查 |
-| auth | 已实现：send-code（验证码签发入库）、check-phone；其余 7 个接口为 TODO(P1) 骨架 |
-| callback | 入口与 6 个接口路由已就位；落库逻辑为 TODO(P1) |
-| 其余 10 个模块 | Controller + Service 空骨架（类级路由 + 端点清单注释），业务逻辑为 TODO(P1) |
+当前 `src/main/java/com/verbot/` 为 24 个包、23 个 `*ServiceImpl`，认证、任务、Agent、团队、记忆、
+通知、产出、文件、工作区、搜索、调度、报告、用量、事件日志与回调均有实现，不再是空骨架。
 
-> 骨架代码用 `TODO(P1)` 标注待实现点，**未编写假实现或占位假数据**。
-> 未实现的方法统一抛出 `BusinessException(50001, "TODO(P1): ...")`，不会是「看起来能用」的假成功。
+- **认证**：注册/登录（账号密码、手机验证码、邮箱验证码）/刷新/重置密码/绑定邮箱/检查手机号，
+  验证码真实入库（6 位、5 分钟、60 秒限流、失败 5 次作废、一次性核销）；邮箱验证码经
+  `SmtpVerificationCodeSender` 投递，手机短信渠道尚未接入（调用会得到明确的业务错误）。
+- **实时通道**：Java 只签发一次性 WS ticket（`POST /api/v1/ws-ticket`），不提供 WebSocket；
+  状态推送与语音流由 Python :8000 承担。
+- 代码内仍留有 6 处 P1 期遗留待办注释（2026-11-27 现采，R-07/W9 清理），不代表对应接口未实现。
 
-### 已实现的真实逻辑
+### 已实现的真实逻辑（摘录）
 
 - 验证码服务（`VerificationCodeServiceImpl`）：6 位数字生成、SHA-256 摘要入库、
-  5 分钟有效期、失败 5 次作废、同 target+scene 60 秒限流、一次性核销；
-  **唯一未完成项**是短信/邮箱投递渠道（已标 TODO(P1)）。
-- SHA-256 工具（`common/util/HashUtils`）。
-- BCrypt 密码器（`common/config/CryptoConfig`，cost=10）。
+  5 分钟有效期、失败 5 次作废、同 target+scene 60 秒限流、一次性核销。
+- SHA-256 工具（`common/util/HashUtils`）、BCrypt 密码器（`common/config/CryptoConfig`，cost=10）。
+- 任务运行态、事件日志、WS ticket、Python 回调与内部接口等（见各模块 ServiceImpl 与 `contracts/`）。
 
 ---
 
@@ -185,4 +183,4 @@ Spring Boot 本体版本固定为 **4.0.8**、JDK 固定为 **21**，不得自�
 | 回调接口返回 401 `{code:40101}` | `VERBOT_INTERNAL_KEY` 未设置或与 Python 侧不一致 |
 | 用户侧接口返回 401 `{code:40101}` | 未带 `Authorization: Bearer <JWT>` 或 Token 过期 |
 | 前端请求被 CORS 拦截 | 后端只放行 `http://localhost:5175`，改端口后需同步 `verbot.cors.allowed-origins` |
-| 找不到 `mvnw` | 见第一节「关于 mvnw」，先执行 `mvn -N wrapper:wrapper` |
+| `mvn` 命令找不到 | 本仓库不含 Maven Wrapper，需安装 Maven 3.9+ 并确保 `mvn -v` 有输出；或在 IDE 运行 `VerbotApplication` |

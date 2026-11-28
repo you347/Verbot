@@ -55,6 +55,26 @@ public class MemoryController {
         return ApiResponse.ok(memoryService.listGlobal(category, page, size));
     }
 
+    /** GET /api/v1/memories/global/pending —— 待审核全局记忆列表（R-09，仅 pending）。 */
+    @GetMapping("/api/v1/memories/global/pending")
+    public ApiResponse<PageResult<GlobalMemoryItem>> listPendingGlobal(
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
+        return ApiResponse.ok(memoryService.listPendingGlobal(page, size));
+    }
+
+    /** POST /api/v1/memories/global/{memory_id}/approve —— 审核通过（owner-only，幂等）。 */
+    @PostMapping("/api/v1/memories/global/{memory_id}/approve")
+    public ApiResponse<GlobalMemoryItem> approveGlobal(@PathVariable("memory_id") long memoryId) {
+        return ApiResponse.ok(memoryService.approveGlobal(memoryId));
+    }
+
+    /** POST /api/v1/memories/global/{memory_id}/reject —— 审核拒绝（owner-only，幂等）。 */
+    @PostMapping("/api/v1/memories/global/{memory_id}/reject")
+    public ApiResponse<GlobalMemoryItem> rejectGlobal(@PathVariable("memory_id") long memoryId) {
+        return ApiResponse.ok(memoryService.rejectGlobal(memoryId));
+    }
+
     /** POST /api/v1/memories/global —— 用户手动添加全局记忆。 */
     @PostMapping("/api/v1/memories/global")
     public ApiResponse<GlobalMemoryItem> createGlobal(@Valid @RequestBody GlobalMemoryCreateRequest request) {

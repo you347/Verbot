@@ -62,6 +62,15 @@ public class InternalToolPermissionRegisterRequest {
 
     private String reason;
 
+    /**
+     * R-03P：拒绝/结束原因码（可选，additive）。
+     *
+     * <p>白名单：user/timeout/no_approver/unavailable/policy/no_context；缺省 null。
+     * Python 在注册时已能确定原因（如 no_approver/policy）时携带；Java 自身只在
+     * 用户拒绝时补 user、超时收敛时补 timeout（不覆盖已有值）。</p>
+     */
+    private String reasonCode;
+
     /** 等待秒数；超时按拒绝处理。 */
     @NotNull(message = "不能为空")
     @Min(value = 1, message = "必须 >= 1")
@@ -174,6 +183,14 @@ public class InternalToolPermissionRegisterRequest {
 
     public void setReason(String reason) {
         this.reason = reason;
+    }
+
+    public String getReasonCode() {
+        return reasonCode;
+    }
+
+    public void setReasonCode(String reasonCode) {
+        this.reasonCode = reasonCode;
     }
 
     public Integer getExpiresIn() {

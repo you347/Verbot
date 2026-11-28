@@ -353,6 +353,8 @@ public class TeamRunService {
         }
 
         long userId = task.getUserId();
+        // R-10J：parent_task_id additive 下发（不伪造）。成员子任务才携带；父必须存在且为顶层。
+        Long parentTaskId = resolveParentTaskId(task);
         // P5/V3：授权必须仍有效（缺失/撤销 → 403，且不派发）
         TaskMandateService.Mandate mandate = taskMandateService.assertActive(taskId);
         Agent agent = findOwnedAgent(userId, task.getAgentId());
@@ -366,6 +368,7 @@ public class TeamRunService {
 
         TaskExecutePayload payload = new TaskExecutePayload();
         payload.setTaskId(task.getId());
+        payload.setParentTaskId(parentTaskId);
         payload.setAgentId(task.getAgentId());
         payload.setUserId(userId);
         // 成员执行使用 worker 风格会话（{session}:{task_id}，≤64）：主图 thread_id 与
@@ -435,6 +438,40 @@ public class TeamRunService {
     // ---------------------------------------------------------------------
     // 内部工具
     // ---------------------------------------------------------------------
+
+    /**
+     * R-10J：解析成员下发用 {@code parent_task_id}（契约 additive，最小校验、不伪造）。
+     *
+     * <p>成员子任务必须能证明父子关系链完整：父任务存在于 {@code tasks}、未软删、
+     * 属于同一用户且自身为顶层任务（深度 ≤2）。校验失败拒绝派发（{@code parent_task_invalid}），
+     * 而不是省略父 ID —— 否则 Python 会把成员当顶层任务执行。</p>
+     *
+     * @return 合法父任务 ID；任务无父（理论上的顶层执行）返回 {@code null}，不伪造
+     */
+    private Long resolveParentTaskId(Task task) {
+        Long parentTaskId = task.getParentTaskId();
+        if (parentTaskId == null) {
+            return null;
+        }
+        if (parentTaskId.equals(task.getId())) {
+            throw new TeamRunRejectedException("parent_task_invalid",
+                    "parent_task_id 不能指向任务自身（task_id=" + task.getId() + "）");
+        }
+        Task parent = taskMapper.selectById(parentTaskId);
+        if (parent == null || Integer.valueOf(1).equals(parent.getIsDeleted())) {
+            throw new TeamRunRejectedException("parent_task_invalid",
+                    "父任务不存在或已删除（parent_task_id=" + parentTaskId + "）");
+        }
+        if (!Objects.equals(parent.getUserId(), task.getUserId())) {
+            throw new TeamRunRejectedException("parent_task_invalid",
+                    "父任务不属于该任务用户（parent_task_id=" + parentTaskId + "）");
+        }
+        if (parent.getParentTaskId() != null) {
+            throw new TeamRunRejectedException("parent_task_invalid",
+                    "嵌套深度超过 2（parent_task_id=" + parentTaskId + "）");
+        }
+        return parentTaskId;
+    }
 
     List<TeamRunData.Member> loadMemberView(List<TeamRunMemberPayload> members) {
         List<TeamRunData.Member> view = new ArrayList<>(members.size());

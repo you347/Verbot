@@ -22,6 +22,7 @@ P1 文件类工具执行层：``file_search`` / ``file_read`` / ``file_write`` �
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -237,6 +238,57 @@ def _truncate(text: str, message_prefix: str) -> tuple[str, bool, str]:
     return text[:limit], True, message
 
 
+def _search_entries(
+    root: Path,
+    pattern: str,
+    recursive: bool,
+    workspace_path: Optional[str],
+) -> tuple[list[dict[str, Any]], bool]:
+    """同步检索（R-01：由 ``asyncio.to_thread`` 执行，避免阻塞事件循环）。"""
+    iterator = root.rglob(pattern) if recursive else root.glob(pattern)
+    entries: list[dict[str, Any]] = []
+    truncated = False
+    for item in iterator:
+        # 对每个命中项再校验一次路径：白名单内的 junction/符号链接可能指向外部
+        try:
+            resolved = resolve_safe_path(item, workspace_path=workspace_path)
+        except PathNotAllowedError:
+            logger.warning("file_search 跳过越界命中：%s", item)
+            continue
+        entries.append(_entry(resolved))
+        if len(entries) > FILE_SEARCH_MAX_RESULTS:
+            truncated = True
+            break
+    entries = entries[:FILE_SEARCH_MAX_RESULTS]
+    entries.sort(key=lambda e: e["path"])
+    return entries, truncated
+
+
+def _read_file_content(
+    resolved: Path, ext: str, page: Optional[int]
+) -> tuple[str, Optional[int]]:
+    """按扩展名解析文本（同步 IO；由 handler 卸载到线程池）。"""
+    if ext in _PDF_EXTS:
+        return _read_pdf(resolved, page)
+    if ext in _DOCX_EXTS:
+        return _read_docx(resolved), None
+    if ext in _XLSX_EXTS:
+        return _read_xlsx(resolved), None
+    return _decode_text(resolved.read_bytes()), None
+
+
+def _write_file_payload(resolved: Path, payload: bytes, mode: str) -> int:
+    """落盘（同步 IO；由 handler 卸载到线程池），返回最终文件大小。"""
+    # 目标已在白名单根（output/ 或当前工作区）内，父目录可创建。
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    # V2-A2：覆盖写原子替换；追加写加锁 + fsync。失败不留半文件。
+    if mode == "w":
+        _atomic_write(resolved, payload)
+    else:
+        _append_with_lock(resolved, payload)
+    return resolved.stat().st_size
+
+
 async def file_search(
     path: str,
     pattern: str,
@@ -254,22 +306,10 @@ async def file_search(
     if not root.is_dir():
         raise ApiError(ErrorCode.PARAM_INVALID, "检索根不是目录", http_status=400)
 
-    iterator = root.rglob(pattern) if recursive else root.glob(pattern)
-    entries: list[dict[str, Any]] = []
-    truncated = False
-    for item in iterator:
-        # 对每个命中项再校验一次路径：白名单内的 junction/符号链接可能指向外部
-        try:
-            resolved = resolve_safe_path(item, workspace_path=workspace_path)
-        except PathNotAllowedError:
-            logger.warning("file_search 跳过越界命中：%s", item)
-            continue
-        entries.append(_entry(resolved))
-        if len(entries) > FILE_SEARCH_MAX_RESULTS:
-            truncated = True
-            break
-    entries = entries[:FILE_SEARCH_MAX_RESULTS]
-    entries.sort(key=lambda e: e["path"])
+    # R-01：目录遍历/逐项校验是同步 IO，卸载到线程池（签名与返回结构不变）。
+    entries, truncated = await asyncio.to_thread(
+        _search_entries, root, pattern, recursive, workspace_path
+    )
 
     message = f"共匹配 {len(entries)} 项" + ("（已截断至上限 50 条）" if truncated else "")
     return ToolResult(
@@ -320,14 +360,9 @@ async def file_read(
         )
 
     page_count: Optional[int] = None
-    if ext in _PDF_EXTS:
-        content, page_count = _read_pdf(resolved, page)
-    elif ext in _DOCX_EXTS:
-        content = _read_docx(resolved)
-    elif ext in _XLSX_EXTS:
-        content = _read_xlsx(resolved)
-    elif ext in _TEXT_EXTS:
-        content = _decode_text(resolved.read_bytes())
+    if ext in _PDF_EXTS or ext in _DOCX_EXTS or ext in _XLSX_EXTS or ext in _TEXT_EXTS:
+        # R-01：解析/读盘是同步 IO，卸载到线程池；异常仍按原语义向上抛。
+        content, page_count = await asyncio.to_thread(_read_file_content, resolved, ext, page)
     else:
         return ToolResult(
             tool="file_read",
@@ -393,15 +428,8 @@ async def file_write(
             http_status=413,
         )
 
-    # 目标已在白名单根（output/ 或当前工作区）内，父目录可创建。
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    # V2-A2：覆盖写原子替换；追加写加锁 + fsync。失败不留半文件。
-    if mode == "w":
-        _atomic_write(resolved, payload)
-    else:
-        _append_with_lock(resolved, payload)
-
-    size = resolved.stat().st_size
+    # 目标已在白名单根（output/ 或当前工作区）内，父目录可创建；R-01：落盘卸载到线程池。
+    size = await asyncio.to_thread(_write_file_payload, resolved, payload, mode)
     # 落库 outputs 表由 services/java_callback.py 负责（T7 接手），此处仅返回落库所需信息
     return ToolResult(
         tool="file_write",

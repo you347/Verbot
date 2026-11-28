@@ -27,6 +27,7 @@ import type { PageResult } from '@/api/request'
 import type {
   ConversationMessageEventData,
   PlanReviewEventData,
+  PlanUpdatedEventData,
   TaskProgressEventData,
   ToolPermissionEventData
 } from '@/ws/client'
@@ -108,6 +109,12 @@ export const useTaskStore = defineStore('task', () => {
   const live_progress = ref<TaskProgressEventData | null>(null)
   /** plan 模式待确认计划（plan_review 事件） */
   const plan_review = ref<PlanReviewEventData | null>(null)
+  /**
+   * 计划是否在挂起期间被更新过（plan_updated，R-02）。
+   *
+   * 只作为弹窗提示信号（「计划已更新，请重新确认」），不属于 JobStore/Harness 状态。
+   */
+  const plan_updated = ref(false)
 
   /**
    * 待回执的操作许可（V2-A1：Map 队列，key = `${task_id}:${request_id}`）。
@@ -243,6 +250,7 @@ export const useTaskStore = defineStore('task', () => {
   async function confirmPlan(task_id: number, payload: TaskConfirmRequest): Promise<void> {
     await taskApi.confirmTaskPlan(task_id, payload)
     plan_review.value = null
+    plan_updated.value = false
   }
 
   /** 停止任务 */
@@ -329,6 +337,17 @@ export const useTaskStore = defineStore('task', () => {
   /** 消费 plan_review：挂起待确认计划，驱动确认弹窗（events.md 5.5） */
   function applyPlanReview(data: PlanReviewEventData): void {
     plan_review.value = data
+    plan_updated.value = false
+  }
+
+  /**
+   * 消费 plan_updated（R-02，events.md 5.11）：整体替换待确认计划并置「已更新」提示。
+   *
+   * 不新增任务状态；拒绝/取消仍走既有 task_status 事件。
+   */
+  function applyPlanUpdated(data: PlanUpdatedEventData): void {
+    plan_review.value = data
+    plan_updated.value = true
   }
 
   /**
@@ -543,6 +562,7 @@ export const useTaskStore = defineStore('task', () => {
   /** 用户关闭计划确认弹窗 */
   function clearPlanReview(): void {
     plan_review.value = null
+    plan_updated.value = false
   }
 
   return {
@@ -552,6 +572,7 @@ export const useTaskStore = defineStore('task', () => {
     messages,
     live_progress,
     plan_review,
+    plan_updated,
     tool_permissions,
     pagination,
     loading,
@@ -579,6 +600,7 @@ export const useTaskStore = defineStore('task', () => {
     applyProgress,
     applyConversation,
     applyPlanReview,
+    applyPlanUpdated,
     clearPlanReview,
     applyToolPermission,
     clearToolPermission,

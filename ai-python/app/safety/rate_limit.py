@@ -126,6 +126,9 @@ def _default_redis_factory() -> Any:
         host=settings.redis_host,
         port=settings.redis_port,
         db=settings.redis_db,
+        # 与 state.create_redis 一致：未配置 REDIS_PASSWORD 时为 None（兼容无密码实例），
+        # 配置后由 redis-py 自动 AUTH（启用 requirepass 后不传会 NOAUTH 并回退进程内限流）。
+        password=settings.redis_password.get_secret_value() or None,
         decode_responses=True,
         # 与本项目其它 Redis 客户端保持一致：本机服务端为 5.0（RESP2-only）。
         protocol=2,

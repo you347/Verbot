@@ -233,6 +233,9 @@ async def web_scrape(
     truncated = False
 
     try:
+        # R-04 硬边界：web_scrape 是**公网抓取**，保持 httpx 默认 trust_env=True，
+        # 允许宿主 HTTP(S)_PROXY/NO_PROXY（企业代理环境下关闭代理会直接失败）。
+        # 不要改成 app.core.http.internal_async_client；内部通道才需要 trust_env=False。
         async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
             redirects = 0
             while True:

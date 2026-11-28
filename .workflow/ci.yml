@@ -1,0 +1,49 @@
+# =============================================================================
+# Gitee Go 流水线包装（R-06 · W6.1 最小 CI）
+# -----------------------------------------------------------------------------
+# 依据：doc/电子规划/ag/cards/R-06-CI-GATE.md §3.3
+# 远端：origin = https://gitee.com/ye-jun-hao55/verbot.git
+#
+# 重要说明（按 Gitee Go 平台文档与官方示例整理，语法不确定处已注明）：
+#   1. Gitee Go 的流水线 YAML 位于仓库 .workflow/ 目录；本文件需在
+#      「流水线 Gitee Go → 新建/导入流水线」中关联到本仓库后才会生效。
+#   2. 平台托管构建机默认为 Linux（shell@1 在 sh 中执行）。因此命令使用
+#      pwsh（PowerShell 7）；若绑定 Windows 自建主机，把 command 换成：
+#        powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci.ps1 -Fast
+#   3. 构建机必须预装：PowerShell 7（或 Windows PowerShell 5.1）、
+#      Python 3.13/3.14 + ai-python/requirements.txt、JDK21 + Maven 3.9+、
+#      Node 20+ 且已执行 npm --prefix frontend ci。
+#   4. 门禁逻辑只存在于 scripts/ci.ps1，本文件不复制任何测试命令。
+#   5. Gitee Go 未提供 Windows 托管 runner 时，按上述 Linux + pwsh 方案执行；
+#      Windows 专属用例（os.name != "nt"）已由 pytest/skip 自行跳过并计数。
+# =============================================================================
+version: '1.0'
+name: ci
+displayName: Verbot 最小 CI 门禁
+
+triggers:
+  trigger: auto
+  push:
+    branches:
+      include:
+        - master
+  pr:
+    branches:
+      include:
+        - master
+
+stages:
+  - name: ci
+    displayName: 最小 CI 门禁
+    strategy: naturally
+    trigger: auto
+    executor: []   # 平台默认构建集群；Windows 自建主机需先在 Gitee Go 绑定并选择
+    steps:
+      - step: shell@1
+        name: ci_gate
+        displayName: scripts/ci.ps1 -Fast
+        inputs:
+          command: |
+            pwsh -NoProfile -File scripts/ci.ps1 -Fast
+        strategy:
+          retry: '0'

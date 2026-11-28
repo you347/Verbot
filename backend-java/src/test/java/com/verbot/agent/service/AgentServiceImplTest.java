@@ -36,9 +36,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -47,8 +49,10 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
@@ -195,16 +199,8 @@ class AgentServiceImplTest {
     @DisplayName("实时状态：直连 Redis 读 agent:status:{uid}:{aid}，不调 Python")
     void status_readsRedisDirectly() {
         when(agentMapper.selectList(any())).thenReturn(List.of(agent(5L, 1L)));
-        @SuppressWarnings("unchecked")
-        HashOperations<String, String, String> hashOps = org.mockito.Mockito.mock(HashOperations.class);
-        when(redisTemplate.<String, String>opsForHash()).thenReturn(hashOps);
-        Map<String, String> hash = new HashMap<>();
-        hash.put("status", "running");
-        hash.put("task_id", "42");
-        hash.put("agent_name", "demo-agent");
-        hash.put("progress", "30");
-        hash.put("message", "thinking");
-        when(hashOps.entries("agent:status:1:5")).thenReturn(hash);
+        HashOperations<String, String, String> hashOps = mockHashOps("agent:status:1:5",
+                runningHash(Instant.now().toString()));
 
         AgentStatusData statusData = service.status(1L);
 
@@ -216,5 +212,83 @@ class AgentServiceImplTest {
         verify(hashOps).entries("agent:status:1:5");
         verifyNoInteractions(pythonInternalClient);
         verify(agentMapper, never()).selectCount(any());
+    }
+
+    @Test
+    @DisplayName("R-10：updated_at 超过 90s → 对外回落 idle，清空过期任务上下文且不写 Redis")
+    void status_staleHeartbeatFallsBackToIdle() {
+        when(agentMapper.selectList(any())).thenReturn(List.of(agent(5L, 1L)));
+        HashOperations<String, String, String> hashOps = mockHashOps("agent:status:1:5",
+                runningHash(Instant.now().minusSeconds(300).toString()));
+
+        AgentStatusData statusData = service.status(1L);
+
+        assertEquals(1, statusData.getAgents().size());
+        AgentRealtimeStatus realtime = statusData.getAgents().get(0);
+        assertEquals("idle", realtime.getStatus());
+        assertEquals("demo-agent", realtime.getName());
+        assertNull(realtime.getTaskId(), "过期状态不得继续暴露旧 task_id");
+        assertNull(realtime.getProgress(), "过期状态不得继续暴露旧进度");
+        assertNull(realtime.getMessage(), "过期状态不得继续暴露旧文案");
+        // 只读兜底：不修改 Redis（不 put / 不删除）
+        verify(hashOps, never()).put(anyString(), anyString(), anyString());
+        verify(redisTemplate, never()).delete(anyString());
+    }
+
+    @Test
+    @DisplayName("R-10：updated_at 缺失/不可解析 → 视为无法证明新鲜，回落 idle")
+    void status_missingOrMalformedUpdatedAtFallsBackToIdle() {
+        when(agentMapper.selectList(any()))
+                .thenReturn(List.of(agent(5L, 1L), agent(6L, 1L)));
+        @SuppressWarnings("unchecked")
+        HashOperations<String, String, String> hashOps = org.mockito.Mockito.mock(HashOperations.class);
+        when(redisTemplate.<String, String>opsForHash()).thenReturn(hashOps);
+        Map<String, String> missing = runningHash(null);
+        Map<String, String> malformed = runningHash("not-a-timestamp");
+        when(hashOps.entries("agent:status:1:5")).thenReturn(missing);
+        when(hashOps.entries("agent:status:1:6")).thenReturn(malformed);
+
+        AgentStatusData statusData = service.status(1L);
+
+        assertEquals(2, statusData.getAgents().size());
+        for (AgentRealtimeStatus realtime : statusData.getAgents()) {
+            assertEquals("idle", realtime.getStatus());
+            assertNull(realtime.getTaskId());
+        }
+    }
+
+    @Test
+    @DisplayName("R-10：阈值可配置——放宽到 600s 后 300s 前的心跳仍保留 running")
+    void status_staleThresholdIsConfigurable() {
+        ReflectionTestUtils.setField(service, "statusStaleSeconds", 600);
+        when(agentMapper.selectList(any())).thenReturn(List.of(agent(5L, 1L)));
+        mockHashOps("agent:status:1:5", runningHash(Instant.now().minusSeconds(300).toString()));
+
+        AgentRealtimeStatus realtime = service.status(1L).getAgents().get(0);
+
+        assertEquals("running", realtime.getStatus());
+        assertEquals(42L, realtime.getTaskId());
+    }
+
+    private HashOperations<String, String, String> mockHashOps(String key, Map<String, String> hash) {
+        @SuppressWarnings("unchecked")
+        HashOperations<String, String, String> hashOps = org.mockito.Mockito.mock(HashOperations.class);
+        when(redisTemplate.<String, String>opsForHash()).thenReturn(hashOps);
+        when(hashOps.entries(key)).thenReturn(hash);
+        return hashOps;
+    }
+
+    /** Python state.py 的 Hash 字段集：status/task_id/message/agent_name/updated_at（+progress）。 */
+    private Map<String, String> runningHash(String updatedAt) {
+        Map<String, String> hash = new HashMap<>();
+        hash.put("status", "running");
+        hash.put("task_id", "42");
+        hash.put("agent_name", "demo-agent");
+        hash.put("progress", "30");
+        hash.put("message", "thinking");
+        if (updatedAt != null) {
+            hash.put("updated_at", updatedAt);
+        }
+        return hash;
     }
 }

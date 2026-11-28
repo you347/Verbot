@@ -27,6 +27,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 
 /**
@@ -129,6 +130,17 @@ public class TaskMandateService {
         public boolean active() {
             return revokedAt == null;
         }
+    }
+
+    /**
+     * 内部只读复核视图（R-12J）：仅暴露 Python 安全点复核所需的最小字段。
+     *
+     * <p>{@code active = revoked_at IS NULL}、{@code revoked = revoked_at IS NOT NULL}，
+     * 二者互补；scope 只投影 {@code workspace_path / allowed_tools}，不含其他 JSON 内容。</p>
+     */
+    public record MandateStatusView(boolean active, boolean revoked, String policyVersion,
+                                    String workspacePath, List<String> allowedTools,
+                                    LocalDateTime revokedAt) {
     }
 
     /**
@@ -288,6 +300,45 @@ public class TaskMandateService {
             result.put(((Number) row.get("task_id")).longValue(), ((Number) row.get("id")).longValue());
         }
         return result;
+    }
+
+    /**
+     * 内部只读复核（R-12J）：按 {@code (task_id, mandate_id)} 读授权状态。
+     *
+     * <p>校验任务存在（未软删）且 mandate 属于该任务；任一不满足统一返回 404，
+     * 不区分「任务不存在 / 授权不存在 / 跨任务」（不枚举）。只读：不写库、不写事件，
+     * 且 scope 只投影 {@code workspace_path / allowed_tools}，不返回其余 JSON 内容或密钥。</p>
+     *
+     * @throws BusinessException 404（{@link ResultCode#NOT_FOUND}）
+     */
+    public MandateStatusView findStatus(long taskId, long mandateId) {
+        if (taskId <= 0 || mandateId <= 0) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT m.id, m.scope_json, m.policy_version, m.revoked_at"
+                        + " FROM task_mandates m JOIN tasks t ON t.id = m.task_id"
+                        + " WHERE m.id = ? AND m.task_id = ? AND t.is_deleted = 0"
+                        + " LIMIT 1",
+                mandateId, taskId);
+        if (rows == null || rows.isEmpty()) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        Map<String, Object> row = rows.get(0);
+        Map<String, Object> scope = parseScope(row.get("scope_json"));
+        LocalDateTime revokedAt = toLocalDateTime(row.get("revoked_at"));
+        Object workspace = scope.get("workspace_path");
+        Object tools = scope.get("allowed_tools");
+        List<String> allowedTools = tools instanceof List<?> list
+                ? list.stream().filter(Objects::nonNull).map(String::valueOf).toList()
+                : List.of();
+        return new MandateStatusView(
+                revokedAt == null,
+                revokedAt != null,
+                row.get("policy_version") == null ? null : String.valueOf(row.get("policy_version")),
+                workspace == null ? null : String.valueOf(workspace),
+                allowedTools,
+                revokedAt);
     }
 
     /**

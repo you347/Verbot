@@ -28,8 +28,8 @@ public class CallbackTaskStepRequest {
      * 重复投递同一 request_id 只落库一次（P2/T22，见 doc/电子规划/p2/P2落地设计.md §4.2）。 */
     private String requestId;
 
-    /** 运行 ID（WB-4 收口补口）：写入 task_events.run_id，供 AgentRun/Trace 归属；
-     * 缺省时保持 NULL（legacy 兼容）。步骤行本身不存 run_id。 */
+    /** 运行 ID（R-07：写入 task_steps.run_id，与 step_order 组成 run 维度唯一键，
+     * 重试不覆盖历史；缺省时按 NULL 落库（legacy 兼容）并 WARN，不伪造。 */
     private String runId;
 
     /** 步骤序号（从 1 开始）。 */

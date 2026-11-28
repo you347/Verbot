@@ -47,6 +47,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Optional
@@ -90,6 +91,10 @@ RETRIABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 #: 死信目录名（位于 ``settings.sandbox_output_path`` 之下；最终失败时落 JSONL）
 DEAD_LETTER_DIRNAME = "deadletter"
 
+#: R-12P：执行前 mandate 只读复核的超时（秒）。
+#: 安全查询必须快速失败（fail-closed），不沿用回调的 10s 超时与 1/3/9 退避重试。
+MANDATE_LOOKUP_TIMEOUT = 2.0
+
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE"]
 
 
@@ -132,14 +137,16 @@ class JavaCallbackClient:
         """惰性创建 httpx.AsyncClient（避免在未安装 httpx 时导入即失败）。"""
         if self._client is None:
             try:
-                import httpx
+                # R-04：Java 内部端点走内部工厂（trust_env=False），
+                # 不读取宿主 HTTP(S)_PROXY/NO_PROXY（异常 NO_PROXY 会让 httpx 构造阶段抛 InvalidURL）。
+                from app.core.http import internal_async_client
             except ImportError as exc:  # pragma: no cover - 依赖缺失时的可读报错
                 raise ApiError(
                     ErrorCode.INTERNAL_ERROR,
                     "服务器内部错误",
                     http_status=500,
                 ) from exc
-            self._client = httpx.AsyncClient(
+            self._client = internal_async_client(
                 base_url=self._base_url,
                 timeout=self._timeout,
                 headers=self._auth_headers(),
@@ -254,6 +261,10 @@ class JavaCallbackClient:
                 )
                 queue, effect_generation = None, None
 
+        # R-07：直发路径不 claim（入队即发），用本队列实例的 owner 作为 dead 标记的
+        # 租约守卫：期间若其他 worker 已 claim 成 running，mark_dead 会被拒绝。
+        effect_owner = getattr(queue, "owner", None) if queue is not None else None
+
         last_status: Optional[int] = None
         last_exc: Optional[BaseException] = None
 
@@ -278,7 +289,8 @@ class JavaCallbackClient:
                         op, task_id, method, path, response.status_code,
                     )
                     await self._mark_dead_effect(
-                        queue, effect_key, effect_generation, f"HTTP {response.status_code}"
+                        queue, effect_key, effect_generation, f"HTTP {response.status_code}",
+                        owner=effect_owner,
                     )
                     raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
 
@@ -309,6 +321,7 @@ class JavaCallbackClient:
             effect_generation,
             f"attempts={self._max_attempts} http_status={last_status} "
             f"error={type(last_exc).__name__ if last_exc else None}",
+            owner=effect_owner,
         )
         raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from last_exc
 
@@ -324,13 +337,23 @@ class JavaCallbackClient:
 
     @staticmethod
     async def _mark_dead_effect(
-        queue: Any, key: str, generation: Optional[int], error: str
+        queue: Any,
+        key: str,
+        generation: Optional[int],
+        error: str,
+        *,
+        owner: Optional[str] = None,
     ) -> None:
-        """最终失败后标记 effect 为 dead（best-effort）。"""
+        """最终失败后标记 effect 为 dead（best-effort）。
+
+        R-07：``owner`` 是本队列实例的租约标识。直发路径没有 claim 该行（入队即发），
+        但若期间其他 worker 已 claim 成 ``running``，``mark_dead`` 必须被 owner 守卫拒绝，
+        不能把别人正在重放的行标死（否则迟到写入覆盖新持有者，§11.7）。
+        """
         if queue is None or generation is None:
             return
         try:
-            await queue.mark_dead("callback", key, generation, error)
+            await queue.mark_dead("callback", key, generation, error, owner=owner)
         except Exception:  # noqa: BLE001 - 队列异常不得影响回调结果
             logger.warning("Effect 死信标记失败：key=%s", key, exc_info=True)
 
@@ -423,6 +446,7 @@ class JavaCallbackClient:
         expires_in: int = 120,
         step_order: Optional[int] = None,
         tool_call_id: Optional[str] = None,
+        reason_code: Optional[str] = None,
     ) -> dict[str, Any]:
         """V2-A1：在发 WS ``tool_permission_request`` **之前**把审批请求注册到 Java。
 
@@ -457,6 +481,10 @@ class JavaCallbackClient:
             body["step_order"] = step_order
         if tool_call_id is not None:
             body["tool_call_id"] = tool_call_id
+        if reason_code is not None:
+            # R-03P：注册时已能确定的原因码（user/timeout/no_approver/unavailable/policy/
+            # no_context）；不传 → Java 落 NULL，用户拒绝/超时由 Java 自行补写（COALESCE）。
+            body["reason_code"] = reason_code
         return await self._request(
             "POST",
             f"{INTERNAL_PREFIX}/tool-permissions",
@@ -501,16 +529,106 @@ class JavaCallbackClient:
             raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
         return data
 
+    async def get_task_mandate(self, task_id: int, mandate_id: int) -> dict[str, Any]:
+        """R-12P：只读查询 Java 侧 mandate 状态（内部通道 + ``X-Internal-Key``）。
+
+        端点：``GET /api/v1/internal/tasks/{task_id}/mandates/{mandate_id}``
+        （R-12J 冻结；响应 ``data`` 含 ``active/revoked/policy_version/scope/revoked_at``）。
+
+        与业务回调的区别（刻意不复用 ``_request``）：
+        - **不重试**：执行前安全校验必须快速失败，5xx/网络错误直接交给调用方
+          fail-closed，不做 1/3/9 退避；
+        - **不写 Effect 队列/死信**：只读查询没有补偿价值，也不应放大本地队列；
+        - **单请求超时 2s**（:data:`MANDATE_LOOKUP_TIMEOUT`），不沿用回调的 10s。
+        复用同一 ``httpx.AsyncClient``（``base_url`` + 鉴权头）与内部通道前缀。
+
+        Returns:
+            Java 统一响应体的 ``data`` 字段（dict）。
+
+        Raises:
+            ApiError: 任一非 2xx（404/401/5xx）、超时、网络错误、响应缺 ``data``
+                或 ``code != 200``。调用方必须按无效授权 fail-closed。
+        """
+        try:
+            tid = int(task_id)
+            mid = int(mandate_id)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(ErrorCode.PARAM_INVALID, "任务或授权 ID 非法", http_status=400) from exc
+        if tid <= 0 or mid <= 0:
+            raise ApiError(ErrorCode.PARAM_INVALID, "任务或授权 ID 非法", http_status=400)
+
+        client = self._ensure_client()
+        path = f"{INTERNAL_PREFIX}/tasks/{tid}/mandates/{mid}"
+        try:
+            response = await client.request(
+                "GET", path, timeout=MANDATE_LOOKUP_TIMEOUT
+            )
+        except Exception as exc:  # noqa: BLE001 - 网络/超时统一收敛为 fail-closed
+            logger.warning(
+                "mandate 查询失败（网络/超时）：task_id=%s mandate_id=%s error=%s",
+                tid, mid, type(exc).__name__,
+            )
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from exc
+
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status < 200 or status >= 300:
+            # 401（key 错/缺失）、404（不存在/跨任务/伪造）、5xx 一律失败；
+            # 不按状态码区分对外语义，避免被用来枚举 mandate。
+            logger.warning(
+                "mandate 查询失败：task_id=%s mandate_id=%s HTTP %s", tid, mid, status
+            )
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
+
+        try:
+            body = response.json()
+        except ValueError as exc:
+            logger.warning(
+                "mandate 查询响应非 JSON：task_id=%s mandate_id=%s", tid, mid
+            )
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502) from exc
+
+        if not isinstance(body, dict):
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
+        code = body.get("code")
+        if code is not None and str(code) != str(ErrorCode.SUCCESS):
+            logger.warning(
+                "mandate 查询业务码非成功：task_id=%s mandate_id=%s code=%s",
+                tid, mid, code,
+            )
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
+        data = body.get("data")
+        if not isinstance(data, dict):
+            logger.warning(
+                "mandate 查询响应缺少 data 对象：task_id=%s mandate_id=%s", tid, mid
+            )
+            raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
+        return data
+
     async def report_usage(
         self,
         payload: CallbackUsageRequest | dict[str, Any],
+        *,
+        run_id: Optional[str] = None,
+        usage_metadata: Any = None,
     ) -> dict[str, Any]:
         """回调成本统计 → llm_usage（M1-G，java-api.yaml#CallbackUsageRequest）。
 
         采集 LLM / 通信 / 缓存用量后回调落库。**模型未提供 usage 时 ``is_estimated`` 必须
         为 ``True``，不得伪装为实测**（M1-G 已知陷阱①）——由调用方在载荷中如实设置。
+
+        R-07（Harness §9.1）在既有载荷上补齐 run 维度与 cache 字段：
+        - ``run_id``：显式入参优先，其次取载荷里的值；都没有则 null。
+        - ``cached_input_tokens`` / ``cache_creation_input_tokens``：从
+          ``usage_metadata.input_token_details`` 解析（也可由载荷显式给出）；
+          缺失 → **null，绝不写 0**（0 会污染成本报表）。
+        - ``cache_report_status``：reported / not_reported / unsupported；
+          有任一 cache 读数 → reported，否则 not_reported（未知不等于 0）。
+        - ``tool_cache_hits``：工具结果缓存统计（H4），本卡恒 null；
+          与旧 ``cache_hits``（NOT NULL DEFAULT 0）口径不混用。
         """
-        body = _dump(payload)
+        body = _enrich_usage_payload(
+            _dump(payload), run_id=run_id, usage_metadata=usage_metadata
+        )
         return await self._request(
             "POST", f"{CALLBACK_PREFIX}/usage", json_body=body, op="usage"
         )
@@ -598,6 +716,33 @@ class JavaCallbackClient:
             json_body={"steps": steps},
             op="task_plan",
             task_id=task_id,
+        )
+
+    async def report_task_plan_progress(
+        self,
+        task_id: int,
+        *,
+        run_id: Optional[str],
+        steps: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """回调「计划 vs 实际」对账快照 → ``task_plan_steps``（R-02J2 补口）。
+
+        端点：``POST /api/v1/callback/tasks/{task_id}/plan-progress``（X-Internal-Key）；
+        请求体冻结为 ``{run_id, steps:[{order, description?, tool?, status,
+        evidence_step_order?}]}``（``inject_request_id=False``，不塞额外键）。
+        Java 按 ``(task_id, run_id, step_order)`` 幂等 upsert，因此调用方可整份快照重报；
+        ``run_id`` 为 None 表示 legacy（唯一键对 NULL 不判重），调用方应跳过而不是伪造。
+
+        失败语义与其它回调一致（重试/死信后抛 ``ApiError``）；是否吞掉由调用方按
+        best-effort 决定（``orchestrator._report_plan_progress`` 只 WARN）。
+        """
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/tasks/{task_id}/plan-progress",
+            json_body={"run_id": run_id, "steps": steps},
+            op="task_plan_progress",
+            task_id=task_id,
+            inject_request_id=False,
         )
 
     async def report_task_step(
@@ -738,6 +883,82 @@ def _dump(payload: Any) -> dict[str, Any]:
     if hasattr(payload, "model_dump"):
         return payload.model_dump(exclude_none=True)
     return dict(payload)
+
+
+#: ``cache_report_status`` 契约取值（R-07 / Harness §9.1；java-api.yaml additive）
+CACHE_REPORT_STATUS_VALUES = frozenset({"reported", "not_reported", "unsupported"})
+
+
+def _first_not_none(*values: Any) -> Any:
+    """返回第一个非 None 值（用于多字段名的供应商差异兼容）。"""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _as_optional_int(value: Any) -> Optional[int]:
+    """宽松转 int；``None``/不可转 → ``None``（**不得把未知当 0**）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _enrich_usage_payload(
+    body: dict[str, Any],
+    *,
+    run_id: Optional[str] = None,
+    usage_metadata: Any = None,
+) -> dict[str, Any]:
+    """补齐 ``llm_usage`` 的 run 维度与 cache 字段（R-07 / Harness §9.1）。
+
+    - ``cached_input_tokens`` / ``cache_creation_input_tokens`` 缺失 → ``None``
+      （JSON null；**绝不写 0**，0 是实测值，未知不能伪装成 0）；
+    - 供应商差异经 ``usage_metadata.input_token_details.cached_tokens`` 解析，
+      兼容 ``cache_creation`` / 顶层 ``cache_creation_input_tokens``；
+    - ``cache_report_status``：有读数 → reported，否则 not_reported（显式 unsupported 保留）；
+    - ``tool_cache_hits`` 属 H4 工具结果缓存，本卡恒 NULL，与旧 ``cache_hits`` 不混用。
+    """
+    merged = dict(body)
+    # ``usage_metadata`` 只是解析来源，不论是否另传 kwarg 都不原样发给 Java。
+    body_meta = merged.pop("usage_metadata", None)
+    meta = usage_metadata if usage_metadata is not None else body_meta
+    cached = merged.get("cached_input_tokens")
+    creation = merged.get("cache_creation_input_tokens")
+    if isinstance(meta, Mapping):
+        raw_details = meta.get("input_token_details")
+        details = raw_details if isinstance(raw_details, Mapping) else {}
+        if cached is None:
+            cached = _first_not_none(
+                details.get("cached_tokens"), meta.get("cached_input_tokens")
+            )
+        if creation is None:
+            creation = _first_not_none(
+                details.get("cache_creation_input_tokens"),
+                details.get("cache_creation"),
+                meta.get("cache_creation_input_tokens"),
+            )
+    merged["cached_input_tokens"] = _as_optional_int(cached)
+    merged["cache_creation_input_tokens"] = _as_optional_int(creation)
+    if merged.get("run_id") is None and run_id is not None:
+        merged["run_id"] = run_id
+    merged.setdefault("run_id", None)
+    status = str(merged.get("cache_report_status") or "").strip()
+    if status not in CACHE_REPORT_STATUS_VALUES:
+        status = (
+            "reported"
+            if (
+                merged["cached_input_tokens"] is not None
+                or merged["cache_creation_input_tokens"] is not None
+            )
+            else "not_reported"
+        )
+    merged["cache_report_status"] = status
+    merged.setdefault("tool_cache_hits", None)
+    return merged
 
 
 def _with_request_id(

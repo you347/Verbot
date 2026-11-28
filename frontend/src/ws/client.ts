@@ -7,7 +7,7 @@
  *   - 重连后：调用 GET /api/v1/agents/status 做全量状态恢复
  * 主要责任：
  *   1. 建立 / 关闭连接、心跳保活、指数退避自动重连；
- *   2. 把 6 类事件（agent_status/task_progress/conversation_message/notification/plan_review/tts_request）
+ *   2. 把事件（agent_status/task_progress/conversation_message/notification/plan_review/plan_updated/tts_request）
  *      分发到对应 Pinia Store；
  *   3. 连接建立/重连成功后触发全量恢复（由 main.ts 注入的具体拉取逻辑，避免本文件耦合业务细节）。
  *
@@ -49,6 +49,7 @@ export type WsEventType =
   | 'conversation_message'
   | 'notification'
   | 'plan_review'
+  | 'plan_updated'
   | 'tts_request'
   | 'tool_permission_request'
 
@@ -174,6 +175,21 @@ export interface PlanReviewEventData {
   task_id: number
   agent_id: number
   steps: PlanReviewStep[]
+  /** R-02 additive：计划规范化 SHA-256（旧 Python 不发送 → undefined） */
+  plan_hash?: string | null
+  /** R-02 additive：计划版本（每次生成/编辑 +1） */
+  plan_version?: number | null
+}
+
+/**
+ * events.md 5.11 plan_updated（R-02 新增）。
+ *
+ * 计划被修改/重规划后广播，结构与 plan_review 相同（另带可选 instruction）；
+ * 前端整体替换待确认计划并提示「计划已更新，请重新确认」。
+ */
+export interface PlanUpdatedEventData extends PlanReviewEventData {
+  /** 可选：触发本次更新的用户意见 */
+  instruction?: string | null
 }
 
 /**
@@ -497,7 +513,11 @@ function restore_plan_from_detail(
   if (plan) return 'unchanged'
   const steps = normalize_plan_steps(task.plan_steps)
   if (!steps.length) return 'unchanged'
-  store.applyPlanReview({ task_id: task.id, agent_id: task.agent_id, steps })
+  const restored: PlanReviewEventData = { task_id: task.id, agent_id: task.agent_id, steps }
+  // R-02：有权威 hash/version 才带上（旧后端没有 → 保持旧形状，不塞 null）
+  if (task.plan_hash) restored.plan_hash = task.plan_hash
+  if (typeof task.plan_version === 'number') restored.plan_version = task.plan_version
+  store.applyPlanReview(restored)
   return 'restored'
 }
 
@@ -1063,6 +1083,9 @@ class WsClient {
           break
         case 'plan_review':
           useTaskStore().applyPlanReview(envelope.data as PlanReviewEventData)
+          break
+        case 'plan_updated':
+          useTaskStore().applyPlanUpdated(envelope.data as PlanUpdatedEventData)
           break
         case 'tool_permission_request':
           useTaskStore().applyToolPermission(

@@ -681,7 +681,14 @@ def test_store_shared_memories_indexes_returned_id(
 
     assert ids == [501]
     assert client.calls == [
-        {"user_id": 1, "agent_id": 10, "category": "preference", "content": "喜欢深色主题"}
+        {
+            "user_id": 1,
+            "agent_id": 10,
+            "category": "preference",
+            "content": "喜欢深色主题",
+            # R-09：AI 抽取写入的共享记忆默认待审核（R-09J 迁移列）
+            "review_status": "pending",
+        }
     ]
     assert indexed_global == [
         {

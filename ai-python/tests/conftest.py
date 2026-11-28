@@ -48,6 +48,8 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(settings, "ag_context_enabled", False)
     monkeypatch.setattr(settings, "ag_permission_enabled", False)
+    # R-03：权限策略默认 shadow（只记录不拦截）；需要拦截的用例显式切 enforce。
+    monkeypatch.setattr(settings, "ag_permission_enforce_mode", "shadow")
     monkeypatch.setattr(settings, "ag_snapshot_enabled", False)
     # WB-8：delegate 开关默认关闭；隔离默认开启（仅 delegate 子 run 生效）。
     monkeypatch.setattr(settings, "ag_subagent_delegate_enabled", False)
@@ -91,6 +93,27 @@ def _reset_shared_task_graph() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_input_resume_dedupe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R-10P：``/input`` 幂等默认走进程内后端并逐用例清空。
+
+    幂等键是 ``task_id+content_hash+input_type``（10 分钟）；多个用例复用同一
+    task_id/输入文本时，若不清空会命中上一个用例的首次结果而跳过 resume。
+    默认 ``VERBOT_INPUT_RESUME_BACKEND=memory``，避免单测访问真实 Redis；
+    需要验证 Redis SETNX 的用例自行覆盖该环境变量。
+    """
+    from app.core import orchestrator
+
+    monkeypatch.setenv(orchestrator.INPUT_RESUME_BACKEND_ENV, "memory")
+    orchestrator._INPUT_RESUME_MEMORY.clear()
+    orchestrator._task_parent_links.clear()
+    orchestrator._team_supervisor_contexts.clear()
+    yield
+    orchestrator._INPUT_RESUME_MEMORY.clear()
+    orchestrator._task_parent_links.clear()
+    orchestrator._team_supervisor_contexts.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_effect_queue(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """P5/V4：把本地 Effect 队列指向临时目录，避免在真实 ``ai-python/data/`` 留测试库。
 
@@ -102,6 +125,9 @@ def _isolate_effect_queue(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from app.core.config import settings as _settings
 
     monkeypatch.setattr(_settings, "effects_db_path", str(tmp_path / "effects.sqlite"))
+    monkeypatch.setattr(_settings, "proactive_enabled", False)
+    monkeypatch.setattr(_settings, "proactive_state_path", str(tmp_path / "proactive-state.json"))
+    monkeypatch.setattr(_settings, "proactive_notes_dir", str(tmp_path / "proactive-notes"))
     effects.reset_effect_queue()
     yield
     effects.reset_effect_queue()
@@ -115,3 +141,30 @@ def _reset_unique_writer() -> None:
     get_unique_writer().clear()
     yield
     get_unique_writer().clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_effect_lifespan(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """默认不启动 Effect 队列的 lifespan 后台线程（测试夹具隔离）。
+
+    背景：Python 3.14 下，TestClient 关闭与 ``effects._claim_due_sync`` 的线程池
+    偶发原生 access violation（单跑/小组合稳定，全量套件必现）。Effect 队列本身
+    由 ``test_effect_queue.py`` 直接覆盖，并有显式 ``effects_lifespan`` marker
+    走真实启动路径；其它 TestClient 用例不需要启动期重放。
+    """
+    if request.node.get_closest_marker("effects_lifespan"):
+        yield
+        return
+    from app import main as app_main
+
+    async def _no_start() -> dict:
+        return {}
+
+    async def _no_replay(_handlers) -> None:
+        return None
+
+    monkeypatch.setattr(app_main, "_start_effect_queue", _no_start)
+    monkeypatch.setattr(app_main, "_startup_effect_replay", _no_replay)
+    yield

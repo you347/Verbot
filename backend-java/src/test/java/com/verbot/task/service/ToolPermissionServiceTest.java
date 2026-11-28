@@ -26,12 +26,14 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -90,11 +92,14 @@ class ToolPermissionServiceTest {
         assertEquals("pv-1", data.policyVersion());
         assertEquals("run-1", data.runId());
         assertNotNull(data.expiresAt());
+        // 旧客户端不传 reason_code：落 NULL（不回填、不伪造）。
+        assertNull(data.reasonCode());
 
         ArgumentCaptor<ToolPermissionRecord> captor = ArgumentCaptor.forClass(ToolPermissionRecord.class);
         verify(repository).insertIfAbsent(captor.capture());
         ToolPermissionRecord written = captor.getValue();
         assertEquals("requested", written.status());
+        assertNull(written.reasonCode());
         assertEquals(HASH, written.argsHash());
         assertEquals("pv-1", written.policyVersion());
         assertEquals(USER_ID, written.userId());
@@ -176,6 +181,57 @@ class ToolPermissionServiceTest {
     }
 
     @Test
+    @DisplayName("注册：reason_code 透传入库并回读（R-03P additive）")
+    void register_persistsReasonCode() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(ownedTask(TASK_ID, USER_ID, AGENT_ID, null));
+        when(taskRunMapper.selectOne(any())).thenReturn(run(TASK_ID, "run-1"));
+        when(repository.find(TASK_ID, REQUEST_ID)).thenReturn(Optional.empty());
+        when(repository.insertIfAbsent(any())).thenReturn(true);
+        InternalToolPermissionRegisterRequest request = registerRequest();
+        request.setReasonCode("policy");
+
+        ToolPermissionPendingData data = service.register(request);
+
+        assertEquals("policy", data.reasonCode());
+        ArgumentCaptor<ToolPermissionRecord> captor = ArgumentCaptor.forClass(ToolPermissionRecord.class);
+        verify(repository).insertIfAbsent(captor.capture());
+        assertEquals("policy", captor.getValue().reasonCode());
+    }
+
+    @Test
+    @DisplayName("注册：reason_code 非法枚举 → 40001，不落库（枚举校验）")
+    void register_unknownReasonCode_paramInvalid() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(ownedTask(TASK_ID, USER_ID, AGENT_ID, null));
+        when(taskRunMapper.selectOne(any())).thenReturn(run(TASK_ID, "run-1"));
+        InternalToolPermissionRegisterRequest request = registerRequest();
+        request.setReasonCode("user_denied");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.register(request));
+
+        assertEquals(40001, ex.getCode());
+        verify(repository, never()).insertIfAbsent(any());
+    }
+
+    @Test
+    @DisplayName("注册：reason_code 空串按 NULL 落库（旧客户端/空字段兼容）")
+    void register_blankReasonCode_normalizedToNull() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(ownedTask(TASK_ID, USER_ID, AGENT_ID, null));
+        when(taskRunMapper.selectOne(any())).thenReturn(run(TASK_ID, "run-1"));
+        when(repository.find(TASK_ID, REQUEST_ID)).thenReturn(Optional.empty());
+        when(repository.insertIfAbsent(any())).thenReturn(true);
+        InternalToolPermissionRegisterRequest request = registerRequest();
+        request.setReasonCode("  ");
+
+        ToolPermissionPendingData data = service.register(request);
+
+        assertNull(data.reasonCode());
+        ArgumentCaptor<ToolPermissionRecord> captor = ArgumentCaptor.forClass(ToolPermissionRecord.class);
+        verify(repository).insertIfAbsent(captor.capture());
+        assertNull(captor.getValue().reasonCode());
+    }
+
+    @Test
     @DisplayName("pending：owner-only + 过期 best-effort 标 expired + 只返回未过期项")
     void listPending_ownerOnlyAndExpireOverdue() {
         Task task = ownedTask(TASK_ID, USER_ID, AGENT_ID, null);
@@ -188,7 +244,9 @@ class ToolPermissionServiceTest {
 
         assertEquals(1, rows.size());
         assertEquals(REQUEST_ID, rows.get(0).requestId());
-        verify(repository).expireOverdue(TASK_ID);
+        // 旧行 reason_code 为 NULL：读取不报错、原样返回 null（不回填）。
+        assertNull(rows.get(0).reasonCode());
+        verify(repository).expireOverdue(TASK_ID, ToolPermissionRecord.REASON_TIMEOUT);
 
         BusinessException badStatus = assertThrows(BusinessException.class,
                 () -> service.listPending(USER_ID, TASK_ID, "all"));
@@ -224,7 +282,7 @@ class ToolPermissionServiceTest {
                 () -> service.submit(USER_ID, TASK_ID, permissionRequest("allow_once")));
 
         assertNotNull(ex.getMessage());
-        verify(repository).markExpired(TASK_ID, REQUEST_ID);
+        verify(repository).markExpired(TASK_ID, REQUEST_ID, ToolPermissionRecord.REASON_TIMEOUT);
         verify(pythonClient, never()).submitDecision(anyLong(), any());
     }
 
@@ -264,7 +322,7 @@ class ToolPermissionServiceTest {
                         LocalDateTime.now().plusSeconds(30))));
         when(repository.claim(TASK_ID, REQUEST_ID, "allow_once")).thenReturn(1);
         when(repository.markDecided(eq(TASK_ID), eq(REQUEST_ID), eq("allow_once"),
-                eq("approved"), eq(USER_ID))).thenReturn(1);
+                eq("approved"), eq(USER_ID), isNull())).thenReturn(1);
 
         service.submit(USER_ID, TASK_ID, permissionRequest("allow_once"));
 
@@ -278,7 +336,9 @@ class ToolPermissionServiceTest {
         assertEquals(HASH, payload.argsHash());
         assertEquals("pv-1", payload.policyVersion());
         assertEquals("run-1", payload.runId());
-        verify(repository).markDecided(TASK_ID, REQUEST_ID, "allow_once", "approved", USER_ID);
+        // 批准不写原因码（NULL 不污染 reason_code 列）。
+        verify(repository).markDecided(TASK_ID, REQUEST_ID, "allow_once", "approved",
+                USER_ID, null);
     }
 
     @Test
@@ -290,11 +350,13 @@ class ToolPermissionServiceTest {
                         LocalDateTime.now().plusSeconds(30))));
         when(repository.claim(TASK_ID, REQUEST_ID, "deny")).thenReturn(1);
         when(repository.markDecided(eq(TASK_ID), eq(REQUEST_ID), eq("deny"),
-                eq("denied"), eq(USER_ID))).thenReturn(1);
+                eq("denied"), eq(USER_ID), eq(ToolPermissionRecord.REASON_USER))).thenReturn(1);
 
         service.submit(USER_ID, TASK_ID, permissionRequest("deny"));
 
-        verify(repository).markDecided(TASK_ID, REQUEST_ID, "deny", "denied", USER_ID);
+        // R-03P：用户主动拒绝 → reason_code=user（不再与超时混用）。
+        verify(repository).markDecided(TASK_ID, REQUEST_ID, "deny", "denied",
+                USER_ID, ToolPermissionRecord.REASON_USER);
     }
 
     @Test
@@ -310,7 +372,7 @@ class ToolPermissionServiceTest {
 
         assertThrows(ToolPermissionGoneException.class,
                 () -> service.submit(USER_ID, TASK_ID, permissionRequest("allow_once")));
-        verify(repository).markExpired(TASK_ID, REQUEST_ID);
+        verify(repository).markExpired(TASK_ID, REQUEST_ID, ToolPermissionRecord.REASON_TIMEOUT);
     }
 
     @Test
@@ -345,7 +407,8 @@ class ToolPermissionServiceTest {
 
         assertEquals(50001, ex.getCode());
         verify(repository).markFailed(eq(TASK_ID), eq(REQUEST_ID), eq("allow_once"), anyString());
-        verify(repository, never()).markDecided(anyLong(), anyString(), anyString(), anyString(), anyLong());
+        verify(repository, never()).markDecided(anyLong(), anyString(), anyString(), anyString(),
+                anyLong(), anyString());
     }
 
     @Test
@@ -435,6 +498,16 @@ class ToolPermissionServiceTest {
                                                String policyVersion,
                                                String runId,
                                                LocalDateTime expiresAt) {
+        return record(status, decision, argsHash, policyVersion, runId, expiresAt, null);
+    }
+
+    private static ToolPermissionRecord record(String status,
+                                               String decision,
+                                               String argsHash,
+                                               String policyVersion,
+                                               String runId,
+                                               LocalDateTime expiresAt,
+                                               String reasonCode) {
         return new ToolPermissionRecord(
                 1L,
                 REQUEST_ID,
@@ -451,6 +524,7 @@ class ToolPermissionServiceTest {
                 status,
                 decision,
                 "需要确认",
+                reasonCode,
                 null,
                 "C:/ws",
                 2,

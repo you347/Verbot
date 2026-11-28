@@ -17,7 +17,8 @@ const GROUPS = [
 const steps = [
   {
     title: '启动依赖服务',
-    detail: '在仓库根目录执行 .\\scripts\\dev.ps1 start，启动 MySQL(3306) 与 Redis(6379/8001)。'
+    detail:
+      '在仓库根目录执行 .\\scripts\\dev.ps1 start，启动 MySQL(3307)、Redis(6380) 与 RedisInsight(8002)；以上为宿主机端口，容器内分别为 3306/6379/8001。'
   },
   {
     title: '启动 AI 服务（Python）',
@@ -25,15 +26,22 @@ const steps = [
   },
   {
     title: '启动 Java 后端',
-    detail: '进入 backend-java，执行 .\\mvnw spring-boot:run，对外提供 HTTP REST(:8082)。'
+    detail:
+      '进入 backend-java，执行 mvn spring-boot:run（仓库不含 Maven Wrapper，需本机安装 Maven；也可用 IDE 运行 VerbotApplication），对外提供 HTTP REST(:8082)。'
   },
   {
     title: '启动前端',
     detail: '在前端目录执行 npm install 与 npm run dev，浏览器打开 http://localhost:5175。'
   },
   {
+    title: '首次使用与登录',
+    detail:
+      '打开 http://localhost:5175 登录：支持账号密码 / 手机验证码 / 邮箱验证码。本地演示可用 seed.sql 的 demo 账号（邮箱 demo@example.com，需配置 SMTP 才能收邮箱验证码；口令出处见 doc/电子规划/p1/wave1-报告/T5-报告.md §九，本页不复述）。注册页要求手机验证码，但短信通道尚未接入（会返回明确的未实现提示）。演示 Agent 的工作区由 .\\scripts\\setup-demo.ps1 改写，不需要在页面填写任何预置口令。'
+  },
+  {
     title: '验证实时通道',
-    detail: '登录后工作台右上角显示「实时通道在线」，说明已连接 Python 的 WebSocket（ws://localhost:8000/ws/agent_status）。'
+    detail:
+      '登录后底部状态栏的「实时通道」显示在线，说明已连接 Python 的 WebSocket（ws://localhost:8000/ws/agent_status；建连前由前端向 Java 申请一次性 ticket）。'
   }
 ]
 
@@ -41,8 +49,8 @@ const steps = [
 const shortcuts = [
   { keys: 'Ctrl / ⌘ + K', action: '唤起命令面板（全局搜索与跳转）' },
   { keys: 'Esc', action: '关闭弹窗 / 命令面板 / 通知中心 / 任务详情抽屉' },
-  { keys: '← / →', action: '在任务详情抽屉里切换上一条/下一条' },
-  { keys: '↑ / ↓', action: '在命令面板的结果列表里移动选择' },
+  { keys: '↑ / ↓', action: '在命令面板结果列表里移动选择；会话区未聚焦输入框时切换上一轮/下一轮' },
+  { keys: 'Ctrl / ⌘ + Enter', action: '发送输入框内容（工作台与记忆）' },
   { keys: 'Enter', action: '提交搜索、确认弹窗、执行命令面板当前项' }
 ]
 
@@ -57,8 +65,8 @@ const faqs = [
     a: '检查底部状态栏「实时通道」指示灯。断开后客户端会按 1s→2s→4s→8s→16s→30s 退避重连，最多 10 次；重连成功后会调用 GET /api/v1/agents/status 做全量恢复。'
   },
   {
-    q: '前端为什么只请求 8082，不直接连 8000？',
-    a: '架构边界：业务数据只经 Java REST（:8082）；实时链路不绕 Java，Python 直接通过 WebSocket 推送状态给前端。'
+    q: '前端什么时候直连 8000？',
+    a: '架构边界：业务 REST（登录、任务、数据等）统一走 Java :8082；语音 ASR/TTS 与 WebSocket（/ws/agent_status、/ws/voice_stream）由前端直连 Python :8000，不经 Java 代理。WebSocket 建连前会先调用 Java 的 POST /api/v1/ws-ticket 换取一次性 ticket。'
   },
   {
     q: '验证码有什么限制？',

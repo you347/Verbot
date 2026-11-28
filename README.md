@@ -6,6 +6,8 @@
 P4 的桌面壳与悬浮助手正在收口中——**PET 支线的真机验收尚未全部通过**，不要按本文当成已验收能力去点。
 排期与效力分级见 `doc/架构决策记录.md` 与 `doc/文档索引与效力等级.md`。
 
+> 阶段口径：本文按规划写 P4；服务代码中的阶段常量以 `ai-python/app/main.py` 的 `PROJECT_PHASE` 为准（R-07 起为 P4）。
+
 ---
 
 ## 一、技术栈与版本
@@ -48,14 +50,16 @@ Verbot/
 │   ├─ data/chroma/     ChromaDB 本地持久化（不进版本库）
 │   └─ sandbox/         P2 的 Docker 沙箱
 ├─ backend-java/        Spring Boot                :8082
-│   └─ src/main/java/com/verbot/  13 个业务模块
+│   └─ src/main/java/com/verbot/  24 个包（auth / task / agent / memory 等）
 ├─ frontend/            Vue 3                       :5175
 ├─ prototype/           前端 UI 原型（单文件 HTML，可直接双击打开对照）
 ├─ hardware-esp32/      P5 占位，当前不开发
-├─ database/            schema.sql / seed.sql（17 张表）
+├─ database/            schema.sql / seed.sql（当前 36 张表）
 ├─ output/              运行时产出文件落盘（不进版本库）
 └─ scripts/             docker-compose.yml / dev.ps1
 ```
+
+> 表数为现采：`grep -c "CREATE TABLE" database/schema.sql`（2026-11-27 输出 35；随迁移变化，以命令为准）。
 
 ---
 
@@ -78,7 +82,7 @@ docker info
 
 ### 2. JDK 21 + Maven（B 必装）
 
-本项目使用 **JDK 21**（Temurin LTS）。**Maven 需要单独安装**（建议 3.9+）：本仓库没有包含 Maven Wrapper（`mvnw` / `mvnw.cmd`），启动后端用的是全局 `mvn`。
+本项目使用 **JDK 21**（Temurin LTS）。**Maven 需要单独安装**（建议 3.9+）：本仓库没有包含 Maven Wrapper（wrapper 脚本未随仓库提供），启动后端用的是全局 `mvn`。
 
 验证：
 
@@ -118,6 +122,8 @@ npm --version
 ### 第一步：启动依赖服务
 
 ```powershell
+# R-03 起 Redis 启用 requirepass：先在当前终端设置口令（未设置时 compose 直接失败）
+$env:REDIS_PASSWORD = '<本地口令>'
 .\scripts\dev.ps1 start
 ```
 
@@ -163,6 +169,14 @@ npm run dev
 
 浏览器打开 `http://localhost:5175`。
 
+### 第五步：首次登录与演示数据
+
+打开 `http://localhost:5175` 后先登录：支持账号密码 / 手机验证码 / 邮箱验证码。验证码 6 位、5 分钟有效，同一手机号/邮箱 60 秒内不可重发。本地演示可用 `database/seed.sql` 的 `demo` 账号（邮箱 `demo@example.com`；收邮箱验证码需配置 SMTP，见 `backend-java` 的 `application-dev.yml`；口令出处见 `doc/电子规划/p1/wave1-报告/T5-报告.md` §九，本文不复述）。
+
+注册页当前要求手机验证码，但短信通道尚未接入（调用会返回明确的未实现提示）；新机器首次使用建议走演示账号。`demo` 账号只用于本地演示，正式环境必须修改或删除。`database/seed.sql` 还内置演示 Agent「百炼助手」，导入后执行一次 `.\scripts\setup-demo.ps1`，把演示工作区路径改写为本机 `demo-workspace/`。
+
+语音与实时链路：ASR/TTS 与 WebSocket 由前端直连 Python `:8000`（业务 REST 仍走 Java `:8082`）；WebSocket 建连前先经 Java `POST /api/v1/ws-ticket` 取一次性 ticket，断线按指数退避重连，重连后调 `GET /api/v1/agents/status` 全量恢复。
+
 ---
 
 ## 五、验证清单
@@ -176,7 +190,7 @@ npm run dev
 | 服务 | 验证方式 |
 |---|---|
 | MySQL | `docker exec -it verbot-mysql mysql -uroot -pverbot123 -e "show databases;"`（容器内 3306，宿主机映射 3307） |
-| Redis | `docker exec -it verbot-redis redis-cli ping`，或浏览器打开 `http://localhost:8002` 看 RedisInsight |
+| Redis | `docker exec -it verbot-redis redis-cli -a $env:REDIS_PASSWORD --no-auth-warning ping`，或浏览器打开 `http://localhost:8002` 看 RedisInsight |
 | FastAPI | 访问 `http://localhost:8000/health` |
 | SpringBoot | 访问 `http://localhost:8082/health` |
 | Vue | 访问 `http://localhost:5175` |
@@ -192,7 +206,7 @@ Docker Desktop 没启动。打开 Docker Desktop，等托盘图标稳定为运�
 未执行 `conda init powershell`，或安装时未勾选「加入 PATH」。执行初始化后必须重开终端。
 
 **`mvn` 命令找不到**
-本项目不含 `mvnw` 包装器，后端依赖全局 Maven。安装后确认 `mvn` 在 PATH 中（`mvn -v` 有输出），或用 IDE 里的运行配置直接启动 `VerbotApplication`。
+本项目不含 Maven Wrapper，后端依赖全局 Maven。安装后确认 `mvn` 在 PATH 中（`mvn -v` 有输出），或用 IDE 里的运行配置直接启动 `VerbotApplication`。
 
 **MySQL 容器起来了但表不存在**
 `docker-entrypoint-initdb.d` 只在**数据卷为空时**执行。若需要重新初始化，先执行 `.\scripts\dev.ps1 reset` 再 `start`。
@@ -210,7 +224,7 @@ Docker Desktop 没启动。打开 Docker Desktop，等托盘图标稳定为运�
 |---|---|---|
 | 架构决策记录 | `doc/架构决策记录.md` | 所有已拍板决策与文档修订项，**与旧文档冲突时以它为准** |
 | P0 待办清单 | `doc/电子规划/p0/P0待办清单.html` | 41 项任务的执行与验收 |
-| 数据库设计 | `doc/电子规划/p0/数据库设计.html` | 16 张表的建表依据 |
+| 数据库设计 | `doc/电子规划/p0/数据库设计.html` | 历史 16 表建表依据（L3；当前表数以 `database/schema.sql` 为准） |
 | API 接口文档 | `doc/电子规划/p0/API接口文档.docx` | 对外接口定义 |
 
 ---

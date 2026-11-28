@@ -39,8 +39,16 @@ import {
 } from '@/api/teamTemplate'
 import { ApiError } from '@/api/request'
 import { useAgentStore } from '@/stores/agent'
+import { useEventTraceStore } from '@/stores/eventTrace'
 import { useImeEnter } from '@/composables/useImeEnter'
 import { status_meta } from '@/utils/status'
+import {
+  normalize_verification,
+  verification_index_from_events,
+  verification_view,
+  type VerificationRef,
+  type VerificationView
+} from './verification'
 
 const props = defineProps<{ task_id: number | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -62,6 +70,104 @@ const meta = computed(() => status_meta(detail.value?.status ?? ''))
 const steps = computed<TaskStep[]>(() =>
   [...(detail.value?.steps ?? [])].sort((a, b) => a.step_order - b.step_order)
 )
+
+/* ------------- R-11：写后校验证据（既有 canonical 事件，只读；不改任务状态） ------------- */
+
+const event_trace = useEventTraceStore()
+const trace_state = computed(() => event_trace.state_of(props.task_id))
+const verification_by_step = computed(() =>
+  verification_index_from_events(trace_state.value.events)
+)
+
+/**
+ * 抽屉打开/切换任务时确保事件已发起加载（store 自带 loading/冷却守卫，重复调用无副作用）。
+ * 事件接口不可用时 store 静默降级，本抽屉仍正常展示 TaskDetail（证据区不渲染）。
+ */
+watch(
+  () => props.task_id,
+  (id) => {
+    if (id != null) void event_trace.load(id)
+  },
+  { immediate: true }
+)
+
+/** 校验视图：优先 canonical 事件（按 step_order），回退 TaskStep.verification；无则 null */
+const verification_views = computed(() => {
+  const map = new Map<number, VerificationView>()
+  for (const step of steps.value) {
+    const raw =
+      verification_by_step.value.get(step.step_order) ??
+      normalize_verification(step.verification)
+    const view = verification_view(raw)
+    if (view) map.set(step.step_order, view)
+  }
+  return map
+})
+
+function verification_of(step: TaskStep): VerificationView | null {
+  return verification_views.value.get(step.step_order) ?? null
+}
+function verify_label(step: TaskStep): string {
+  return verification_of(step)?.label ?? ''
+}
+function verify_tone(step: TaskStep): string {
+  return verification_of(step)?.tone ?? 'neutral'
+}
+function verify_reason(step: TaskStep): string {
+  return verification_of(step)?.reason ?? ''
+}
+function verify_refs(step: TaskStep): VerificationRef[] {
+  return verification_of(step)?.refs ?? []
+}
+function verify_blocks(step: TaskStep): boolean {
+  return verification_of(step)?.blocks_completion === true
+}
+
+/* ------------- R-02：计划 vs 实际（只读 task_plan_steps 对账，不塞 JobStore） ------------- */
+
+/** 已落库计划（打算怎么做） */
+const plan_steps = computed(() => detail.value?.plan_steps ?? [])
+/** 对账（实际做到哪；null=尚未对账，不伪造） */
+const plan_progress = computed(() => detail.value?.plan_progress ?? null)
+
+/** 按 order 索引对账行；extra 行没有计划 order 时不会覆盖计划步骤 */
+const plan_status_by_order = computed(() => {
+  const map = new Map<number, { status: string; evidence_step_order?: number | null }>()
+  for (const row of plan_progress.value?.steps ?? []) {
+    const order = Number(row.order)
+    if (!Number.isFinite(order) || order <= 0) continue
+    if (row.status === 'extra') continue
+    map.set(order, row)
+  }
+  return map
+})
+
+/** 计划步骤 + 实际状态（无对账行时 status=pending，但上方会标明「尚未对账」） */
+const plan_rows = computed(() =>
+  plan_steps.value.map((step, index) => {
+    const order = Number(step.order ?? index + 1)
+    const progress = plan_status_by_order.value.get(order)
+    return {
+      order,
+      description: step.description,
+      tool: step.tool ?? 'none',
+      status: progress?.status ?? 'pending',
+      evidence_step_order: progress?.evidence_step_order ?? null
+    }
+  })
+)
+
+/** 计划外的实际步骤（extra，尽力匹配，不伪造映射） */
+const extra_rows = computed(() =>
+  (plan_progress.value?.steps ?? []).filter((row) => row.status === 'extra')
+)
+
+/** 进度按实际状态计算（done/skipped/failed），不用计划步数（V-7） */
+const plan_percent = computed(() => Number(plan_progress.value?.percent ?? 0))
+const plan_settled = computed(() => {
+  const p = plan_progress.value
+  return p ? p.done + p.skipped + p.failed : 0
+})
 
 function fmt_time(value: string | null | undefined): string {
   if (!value) return '—'
@@ -854,6 +960,44 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
             <el-button type="primary" :loading="reply_submitting" @click="handle_reply">回复</el-button>
           </div>
 
+          <section v-if="plan_steps.length" class="se-drawer__section" data-r02-plan-vs-actual>
+            <h3 class="se-drawer__section-title">
+              计划 vs 实际（{{ plan_progress ? `${plan_settled} / ${plan_progress.total}` : '尚未对账' }}）
+            </h3>
+            <div v-if="plan_progress" class="se-drawer__plan-bar" data-r02-plan-progress>
+              <i :style="{ width: `${plan_percent}%` }" />
+            </div>
+            <p v-if="plan_progress" class="se-drawer__plan-meta">
+              done {{ plan_progress.done }} · skipped {{ plan_progress.skipped }} ·
+              failed {{ plan_progress.failed }} · pending {{ plan_progress.pending }}
+              <template v-if="plan_progress.extra"> · extra {{ plan_progress.extra }}</template>
+              · {{ plan_percent }}%
+            </p>
+            <p v-else class="se-drawer__state">
+              计划尚未对账：以下只展示计划内容，不伪造执行状态。
+            </p>
+            <ol class="se-drawer__plan-steps">
+              <li v-for="row in plan_rows" :key="`plan-${row.order}`" class="se-drawer__plan-row">
+                <span class="se-drawer__step-order">{{ row.order }}</span>
+                <span class="se-drawer__step-desc">{{ row.description }}</span>
+                <span v-if="row.tool" class="se-drawer__step-tool">{{ row.tool }}</span>
+                <span class="se-drawer__step-status" :class="`is-${row.status}`">{{ row.status }}</span>
+                <span v-if="row.evidence_step_order" class="se-drawer__step-time">
+                  #{{ row.evidence_step_order }}
+                </span>
+              </li>
+            </ol>
+            <div v-if="extra_rows.length" class="se-drawer__plan-extra" data-r02-plan-extra>
+              <p class="se-drawer__plan-extra-title">计划外实际步骤（{{ extra_rows.length }}）</p>
+              <ul>
+                <li v-for="(row, i) in extra_rows" :key="`extra-${i}`">
+                  <span class="se-drawer__step-desc">{{ row.description }}</span>
+                  <span v-if="row.tool" class="se-drawer__step-tool">{{ row.tool }}</span>
+                </li>
+              </ul>
+            </div>
+          </section>
+
           <section class="se-drawer__section">
             <h3 class="se-drawer__section-title">执行步骤（{{ steps.length }}）</h3>
             <p v-if="!steps.length" class="se-drawer__state">暂无步骤记录。</p>
@@ -865,6 +1009,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
                     <span class="se-drawer__step-desc">{{ step.description }}</span>
                     <span v-if="step.tool_used" class="se-drawer__step-tool">{{ step.tool_used }}</span>
                     <span class="se-drawer__step-status" :class="`is-${step.status}`">{{ step.status }}</span>
+                    <!-- R-11：写后校验状态（失败/未验证沿用既有状态色；无校验事件不渲染） -->
+                    <span
+                      v-if="verification_of(step)"
+                      class="se-drawer__verify-chip"
+                      :class="`is-${verify_tone(step)}`"
+                      data-r11-step-verify
+                    >校验 · {{ verify_label(step) }}</span>
                     <span v-if="step.duration_ms" class="se-drawer__step-time">{{ fmt_duration(step.duration_ms) }}</span>
                   </summary>
                   <div class="se-drawer__step-extra">
@@ -876,6 +1027,33 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
                       <span>结果</span>
                       <code>{{ step.output_result }}</code>
                     </p>
+                    <!-- R-11：短证据（path/size/hash 前 12/probe_at/format/exit_code/表数） -->
+                    <div
+                      v-if="verification_of(step)"
+                      class="se-drawer__verify"
+                      :class="`is-${verify_tone(step)}`"
+                      data-r11-step-evidence
+                    >
+                      <p class="se-drawer__verify-head">
+                        <span>写后校验</span>
+                        <b class="se-drawer__verify-status">{{ verify_label(step) }}</b>
+                        <span v-if="verify_blocks(step)" class="se-drawer__verify-block">阻断完成</span>
+                      </p>
+                      <p v-if="verify_reason(step)" class="se-drawer__verify-reason">
+                        {{ verify_reason(step) }}
+                      </p>
+                      <p
+                        v-for="ref in verify_refs(step)"
+                        :key="`verify-${step.id}-${ref.label}`"
+                        class="se-drawer__kv"
+                      >
+                        <span>{{ ref.label }}</span>
+                        <code>{{ ref.value }}</code>
+                      </p>
+                      <p v-if="!verify_refs(step).length" class="se-drawer__verify-empty">
+                        无证据明细（仅校验状态）
+                      </p>
+                    </div>
                   </div>
                 </details>
               </li>
@@ -1274,6 +1452,78 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   gap: 6px;
 }
 
+/* R-02：计划 vs 实际 */
+.se-drawer__plan-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-1, rgba(127, 127, 127, 0.18));
+  overflow: hidden;
+}
+
+.se-drawer__plan-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--st-done, #37b26c);
+  transition: width 0.2s ease;
+}
+
+.se-drawer__plan-meta {
+  margin: 4px 0 8px;
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+}
+
+.se-drawer__plan-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.se-drawer__plan-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+.se-drawer__plan-row .se-drawer__step-status.is-done {
+  color: var(--st-done, #37b26c);
+}
+
+.se-drawer__plan-row .se-drawer__step-status.is-skipped {
+  color: var(--st-waiting, #e3a72f);
+  text-decoration: line-through;
+}
+
+.se-drawer__plan-row .se-drawer__step-status.is-extra {
+  color: var(--st-running, #4c9aff);
+}
+
+.se-drawer__plan-extra {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-1, rgba(127, 127, 127, 0.18));
+  font-size: 12px;
+}
+
+.se-drawer__plan-extra-title {
+  margin: 0 0 4px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.se-drawer__plan-extra ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .se-drawer__step {
   border: 1px solid var(--border-1, rgba(127, 127, 127, 0.18));
   border-radius: 8px;
@@ -1318,6 +1568,85 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 
 .se-drawer__step-status.is-running {
   color: var(--st-running, #4c9aff);
+}
+
+/* R-11：写后校验（失败/未验证沿用既有状态色令牌，不新增色值） */
+.se-drawer__verify-chip {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, rgba(127, 127, 127, 0.16));
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+}
+.se-drawer__verify-chip.is-verified {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.se-drawer__verify-chip.is-failed {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  color: var(--st-error, #ff5a47);
+}
+.se-drawer__verify-chip.is-unverified {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+
+.se-drawer__verify {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface-3, rgba(127, 127, 127, 0.08));
+}
+.se-drawer__verify.is-failed {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.1));
+}
+.se-drawer__verify.is-unverified {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.12));
+}
+.se-drawer__verify-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.se-drawer__verify-status {
+  color: var(--text-2, #b4b4b4);
+  font-weight: 600;
+}
+.se-drawer__verify.is-verified .se-drawer__verify-status {
+  color: var(--st-done, #5b9bff);
+}
+.se-drawer__verify.is-failed .se-drawer__verify-status {
+  color: var(--st-error, #ff5a47);
+}
+.se-drawer__verify.is-unverified .se-drawer__verify-status {
+  color: var(--st-waiting, #e3a72f);
+}
+.se-drawer__verify-block {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--st-error, #ff5a47);
+}
+.se-drawer__verify.is-unverified .se-drawer__verify-block {
+  color: var(--st-waiting, #e3a72f);
+}
+.se-drawer__verify-reason {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+.se-drawer__verify.is-failed .se-drawer__verify-reason {
+  color: var(--st-error, #ff5a47);
+}
+.se-drawer__verify-empty {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
 }
 
 .se-drawer__step-extra {

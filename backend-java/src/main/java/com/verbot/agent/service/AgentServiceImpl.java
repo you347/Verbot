@@ -44,13 +44,18 @@ import tools.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -68,7 +73,9 @@ import java.util.Set;
  *       （{@code /api/v1/agents/{agent_id}/start|stop}，带 {@code X-Internal-Key}）；</li>
  *   <li>实时状态：{@code GET /api/v1/agents/status} 直连 Redis 读
  *       {@code agent:status:{user_id}:{agent_id}}，<b>不</b>调 Python、<b>不</b>查
- *       {@code agent_configs.status}；</li>
+ *       {@code agent_configs.status}；Hash 的 {@code updated_at} 超过
+ *       {@code verbot.agent.status.stale-seconds}（默认 90s）时对外回落 {@code idle}，
+ *       <b>不修改 Redis</b>（R-10）；</li>
  *   <li>API Key：解密后仅在内存中短暂存在，仅用于下发 Python，不落盘、不写日志、不返回前端。</li>
  * </ul>
  *
@@ -105,6 +112,17 @@ public class AgentServiceImpl implements AgentService {
     private static final String STATUS_RUNNING = "running";
 
     private static final String REDIS_STATUS_KEY_PREFIX = "agent:status:";
+
+    /**
+     * Redis 状态心跳新鲜度阈值（秒，R-10）。
+     *
+     * <p>Python 写 {@code agent:status} Hash 时携带 {@code updated_at}（UTC ISO-8601）并随心跳
+     * 刷新；Hash 自身可能没有 TTL（历史实现），进程被杀后键会一直保留「执行中」。
+     * Java 读取时按此阈值兜底：超过阈值的状态视为过期，对外回落 {@code idle}
+     * （只读、不修改 Redis）。默认 90s＞心跳 30s，正常执行不会瞬间变 idle。</p>
+     */
+    @Value("${verbot.agent.status.stale-seconds:90}")
+    private int statusStaleSeconds = 90;
 
     private final AgentMapper agentMapper;
 
@@ -504,13 +522,53 @@ public class AgentServiceImpl implements AgentService {
             AgentRealtimeStatus realtime = new AgentRealtimeStatus();
             realtime.setAgentId(agent.getId());
             realtime.setName(hash.getOrDefault("agent_name", agent.getName()));
-            realtime.setStatus(hash.get("status"));
-            realtime.setTaskId(parseLong(hash.get("task_id")));
-            realtime.setProgress(parseInt(hash.get("progress")));
-            realtime.setMessage(hash.get("message"));
+            if (isStatusHeartbeatStale(hash.get("updated_at"))) {
+                // R-10：超过阈值（或 updated_at 缺失/不可解析）视为心跳已断，
+                // 对外回落 idle；任务/进度/文案属于过期上下文，一并清空，避免「永久执行中」。
+                realtime.setStatus(STATUS_IDLE);
+            } else {
+                realtime.setStatus(hash.get("status"));
+                realtime.setTaskId(parseLong(hash.get("task_id")));
+                realtime.setProgress(parseInt(hash.get("progress")));
+                realtime.setMessage(hash.get("message"));
+            }
             list.add(realtime);
         }
         return new AgentStatusData(list);
+    }
+
+    /**
+     * 判断 Redis 状态心跳是否过期（R-10 读取兜底，只读不写）。
+     *
+     * <p>{@code updated_at} 由 Python 以 UTC ISO-8601 写入（如 {@code 2026-11-28T12:34:56.789Z}）。
+     * 缺失或不可解析时视为「无法证明新鲜」，按过期处理（fail-safe：宁可显示 idle，
+     * 也不把被杀进程的残留 running 永久展示给用户）。</p>
+     */
+    private boolean isStatusHeartbeatStale(String updatedAt) {
+        Instant heartbeat = parseIsoInstant(updatedAt);
+        if (heartbeat == null) {
+            return true;
+        }
+        int seconds = Math.max(1, statusStaleSeconds);
+        return heartbeat.isBefore(Instant.now().minusSeconds(seconds));
+    }
+
+    /** 解析契约里的 UTC ISO-8601 时间串；无时区的历史值按 UTC 解释；非法返回 {@code null}。 */
+    private Instant parseIsoInstant(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String text = value.trim();
+        try {
+            return OffsetDateTime.parse(text).toInstant();
+        } catch (DateTimeParseException ignored) {
+            // 继续尝试无时区格式
+        }
+        try {
+            return LocalDateTime.parse(text).toInstant(ZoneOffset.UTC);
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
     }
 
     /**

@@ -31,6 +31,7 @@ import com.verbot.task.dto.StepTag;
 import com.verbot.task.dto.TaskPlanStep;
 import com.verbot.task.dto.request.TaskPermissionRequest;
 import com.verbot.task.dto.request.TaskConfirmRequest;
+import com.verbot.task.dto.request.PlanDecisionPayload;
 import com.verbot.task.dto.request.TaskCreateRequest;
 import com.verbot.task.dto.request.TaskInputRequest;
 import com.verbot.task.dto.request.TaskMandateRevokeRequest;
@@ -43,6 +44,7 @@ import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDecomposeData;
 import com.verbot.task.dto.response.TaskDetail;
 import com.verbot.task.dto.response.TaskListItem;
+import com.verbot.task.dto.response.TaskPlanProgressData;
 import com.verbot.task.dto.response.TaskPlanStepsData;
 import com.verbot.task.dto.response.TaskRetryData;
 import com.verbot.task.dto.response.TaskStepData;
@@ -76,6 +78,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -171,6 +174,16 @@ public class TaskServiceImpl implements TaskService {
     /** 初始占位步骤的步骤类型（P2.7：task_steps.step_type，缺省 action）。 */
     private static final String STEP_TYPE_ACTION = "action";
 
+    /** 计划决策合法值（R-02；Java 对外只开放三种，revise 由 Python /input 自由文本转译）。 */
+    private static final Set<String> PLAN_DECISIONS = Set.of("approve", "reject", "edit");
+
+    /** 用户拒绝计划的审计文案（R-02：写入 tasks.error_message，不新增任务状态）。 */
+    static final String USER_REJECTED_PLAN = "user_rejected_plan";
+
+    /** task_plan_steps 对账状态白名单（未知值归并 pending，不伪造 done）。 */
+    private static final Set<String> PLAN_STEP_STATUSES =
+            Set.of("pending", "done", "skipped", "failed", "extra");
+
     private final TaskMapper taskMapper;
 
     private final TaskStepMapper taskStepMapper;
@@ -225,6 +238,15 @@ public class TaskServiceImpl implements TaskService {
     @Autowired
     private ToolPermissionService toolPermissionService;
 
+    /**
+     * 计划决策 Python 通道（R-02）。
+     *
+     * <p>同样字段注入：既有单测构造器签名保持不变；纯单测可经
+     * {@link #setPlanDecisionPythonClient(PlanDecisionPythonClient)} 注入 mock。</p>
+     */
+    @Autowired
+    private PlanDecisionPythonClient planDecisionPythonClient;
+
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
                            AgentMapper agentMapper,
@@ -257,6 +279,11 @@ public class TaskServiceImpl implements TaskService {
         this.taskStageService = taskStageService;
         this.taskWriteTxService = taskWriteTxService;
         this.workspacePathGuard = workspacePathGuard;
+    }
+
+    /** 纯单测注入计划决策通道（生产由 Spring 字段注入）。 */
+    void setPlanDecisionPythonClient(PlanDecisionPythonClient planDecisionPythonClient) {
+        this.planDecisionPythonClient = planDecisionPythonClient;
     }
 
     // ---------------------------------------------------------------------
@@ -482,7 +509,90 @@ public class TaskServiceImpl implements TaskService {
     }
 
     /**
-     * 计划确认 / 取消。
+     * 计划决策 / 旧版确认兼容（R-02）。
+     *
+     * <p><b>新路径（request.decision 非空）</b>：</p>
+     * <ol>
+     *   <li>状态守卫：仅 planning/waiting_input 可决策（计划已执行/终态一律拒绝）；</li>
+     *   <li>陈旧校验：{@code tasks.plan_hash} 非空时，{@code expected_plan_hash} 必须一致
+     *       （缺失也视为陈旧）→ {@link PlanStaleException} → HTTP 409 plan_stale；</li>
+     *   <li>{@code edit}（或 approve 带 modified_steps）：先带 {@code plan_version} 乐观校验
+     *       覆盖计划并重算 hash（hash/version 同源 +1），再调 Python plan-decision；</li>
+     *   <li>Python 受理后：approve/edit → 条件推进 {@code executing}；
+     *       reject → 条件置 {@code cancelled} + {@code error_message=user_rejected_plan}，
+     *       <b>不调用 stop</b>（保留「用户拒绝计划」审计语义）。</li>
+     * </ol>
+     *
+     * <p><b>旧路径（decision 缺省）</b>：保留 {@code confirmed/modified_steps} 语义
+     * （HTTP 文本确认 / stop 取消），至少兼容 ≥2 个版本（V-6）。</p>
+     */
+    TaskActionData confirm(long userId, long taskId, TaskConfirmRequest request) {
+        String decision = normalizePlanDecision(request.getDecision());
+        if (decision == null) {
+            return legacyConfirm(userId, taskId, request);
+        }
+
+        Task task = findOwnedTask(userId, taskId);
+        // 计划决策只发生在计划尚未执行时；executing/终态一律拒绝（与可确认状态同口径）
+        if (!CONFIRMABLE_STATUSES.contains(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务当前状态（" + task.getStatus() + "）不可做计划决策");
+        }
+        if (request.getModifiedSteps() != null && "reject".equals(decision)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "拒绝计划时不能修改计划步骤");
+        }
+        if ("edit".equals(decision)
+                && (request.getModifiedSteps() == null || request.getModifiedSteps().isEmpty())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "edit 决策必须携带 modified_steps");
+        }
+        // R-02：确认前校验计划 hash；旧任务（plan_hash 为空）跳过，不回填假 hash
+        verifyExpectedPlanHash(task, request.getExpectedPlanHash());
+
+        // 恢复图前重校验授权（P5/V3）：拒绝是收口动作，不需要恢复图，保持旧取消语义不校验。
+        // 放在编辑落库之前：授权已撤销时不得先写计划再 403（无半套副作用）。
+        if (!"reject".equals(decision)) {
+            assertActiveOrConverge(task, userId);
+        }
+
+        List<TaskPlanStep> decisionSteps = parsePlanSteps(task.getPlanSteps());
+        if (request.getModifiedSteps() != null) {
+            // edit 必带；approve 带 modified_steps 等价「先改后批」
+            PlanEditResult edited = applyPlanEdit(userId, task, request.getModifiedSteps());
+            decisionSteps = edited.steps();
+            task.setPlanHash(edited.hash());
+            task.setPlanVersion(edited.version());
+        }
+
+        if (planDecisionPythonClient == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "计划决策服务未装配");
+        }
+        PlanDecisionPayload payload = new PlanDecisionPayload(
+                decision,
+                decisionSteps,
+                trimToNull(request.getInstruction()),
+                StringUtils.hasText(task.getPlanHash())
+                        ? task.getPlanHash()
+                        : trimToNull(request.getExpectedPlanHash()),
+                task.getSessionId());
+        planDecisionPythonClient.submitPlanDecision(taskId, payload);
+
+        if ("reject".equals(decision)) {
+            if (!taskWriteTxService.rejectPlan(taskId, userId, USER_REJECTED_PLAN)) {
+                throw new BusinessException(ResultCode.PARAM_INVALID,
+                        "任务状态已变化，拒绝未生效，请刷新后重试");
+            }
+            return new TaskActionData(taskId, STATUS_CANCELLED, "已拒绝执行计划");
+        }
+        if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_EXECUTING, CONFIRMABLE_STATUSES)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务状态已变化，确认未生效，请刷新后重试");
+        }
+        return new TaskActionData(taskId, STATUS_EXECUTING,
+                "edit".equals(decision) ? "已保存修改并确认执行" : "已确认执行计划");
+    }
+
+    /**
+     * 旧版确认/取消路径（decision 缺省）。
      *
      * <p><b>必须通知 Python</b>：plan 模式下编排图用 LangGraph {@code interrupt()} 真正挂起，
      * 只改数据库状态不会让它继续跑 —— 任务会永远停在 executing 却没有任何进展。
@@ -494,7 +604,7 @@ public class TaskServiceImpl implements TaskService {
      * <p>P5/R1：本方法只做编排，不标 {@code @Transactional}（自调用会让注解失效）。
      * 计划落库与状态推进各自经 {@link TaskWriteTxService} 提交，Python 调用在事务之外。</p>
      */
-    TaskActionData confirm(long userId, long taskId, TaskConfirmRequest request) {
+    private TaskActionData legacyConfirm(long userId, long taskId, TaskConfirmRequest request) {
         Task task = findOwnedTask(userId, taskId);
         boolean confirmed = Boolean.TRUE.equals(request.getConfirmed());
 
@@ -543,6 +653,63 @@ public class TaskServiceImpl implements TaskService {
         return new TaskActionData(taskId, STATUS_CANCELLED, "已取消执行计划");
     }
 
+    /** 归一化决策值：空白 → null（旧路径）；非法值 → 400。 */
+    private static String normalizePlanDecision(String decision) {
+        if (!StringUtils.hasText(decision)) {
+            return null;
+        }
+        String normalized = decision.trim().toLowerCase();
+        if (!PLAN_DECISIONS.contains(normalized)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "decision 仅支持 approve/reject/edit");
+        }
+        return normalized;
+    }
+
+    /**
+     * 校验 expected_plan_hash 与当前计划一致（R-02）。
+     *
+     * <p>旧任务 {@code plan_hash} 为空时跳过（不回填假 hash）；非空时缺失也视为陈旧，
+     * 防止「不传 hash 绕过确认」。失败抛 {@link PlanStaleException}（HTTP 409 + plan_stale）。</p>
+     */
+    private void verifyExpectedPlanHash(Task task, String expectedHash) {
+        if (!StringUtils.hasText(task.getPlanHash())) {
+            return;
+        }
+        if (!PlanHashSupport.sameHash(task.getPlanHash(), expectedHash)) {
+            throw new PlanStaleException("计划已更新，请刷新后重新确认");
+        }
+    }
+
+    /** 计划编辑结果（hash/version 与内容同源 +1）。 */
+    private record PlanEditResult(List<TaskPlanStep> steps, String hash, int version) {
+    }
+
+    /**
+     * 覆盖计划（R-02）：规范化 → 序列化 → 用**同一 JSON**算 hash → 带 plan_version 条件更新。
+     *
+     * <p>条件更新未命中说明计划被并发修改，抛 {@link PlanStaleException}（409），
+     * 不覆盖别人的新计划。</p>
+     */
+    private PlanEditResult applyPlanEdit(long userId, Task task, List<TaskPlanStep> modifiedSteps) {
+        List<TaskPlanStep> normalized = normalizePlanSteps(modifiedSteps);
+        String json = writePlanSteps(normalized);
+        String hash = PlanHashSupport.hashPlanJson(json);
+        int currentVersion = task.getPlanVersion() == null ? 0 : task.getPlanVersion();
+        if (!taskWriteTxService.savePlanSteps(task.getId(), userId, json, hash, currentVersion)) {
+            throw new PlanStaleException("计划已被并发修改，请刷新后重新确认");
+        }
+        return new PlanEditResult(normalized, hash, currentVersion + 1);
+    }
+
+    private static String trimToNull(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     /**
      * 修改计划步骤（只保存、不触发执行；T32 / L1-P3-2）。
      *
@@ -557,34 +724,27 @@ public class TaskServiceImpl implements TaskService {
         }
         List<TaskPlanStep> normalized = normalizePlanSteps(steps);
         String json = writePlanSteps(normalized);
-        taskWriteTxService.savePlanSteps(taskId, userId, json);
-        return new TaskPlanStepsData(taskId, normalized);
+        // R-02：hash 与落库 JSON 同一来源；version 条件更新防并发覆盖
+        String hash = PlanHashSupport.hashPlanJson(json);
+        int currentVersion = task.getPlanVersion() == null ? 0 : task.getPlanVersion();
+        if (!taskWriteTxService.savePlanSteps(taskId, userId, json, hash, currentVersion)) {
+            throw new PlanStateConflictException("计划已被并发修改，请刷新后重试");
+        }
+        return new TaskPlanStepsData(taskId, normalized, hash, currentVersion + 1);
     }
 
     /**
      * 校验并规范化计划步骤：非空、描述 1..500 字、工具缺省为 {@code none}，order 重排 1..N。
+     *
+     * <p>规则实现收敛在 {@link PlanHashSupport#canonicalSteps(List)}：回调/编辑/确认
+     * 必须产出同一份规范化 JSON，hash 才能跨路径一致。</p>
      */
     private List<TaskPlanStep> normalizePlanSteps(List<TaskPlanStep> steps) {
-        if (steps == null || steps.isEmpty()) {
-            throw new BusinessException(ResultCode.PARAM_INVALID, "计划步骤不能为空");
+        try {
+            return PlanHashSupport.canonicalSteps(steps);
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, e.getMessage());
         }
-        List<TaskPlanStep> normalized = new ArrayList<>(steps.size());
-        for (int i = 0; i < steps.size(); i++) {
-            TaskPlanStep step = steps.get(i);
-            if (step == null) {
-                throw new BusinessException(ResultCode.PARAM_INVALID, "计划步骤不能为空项");
-            }
-            String description = step.description() == null ? "" : step.description().trim();
-            if (description.isEmpty()) {
-                throw new BusinessException(ResultCode.PARAM_INVALID, "步骤描述不能为空");
-            }
-            if (description.length() > 500) {
-                throw new BusinessException(ResultCode.PARAM_INVALID, "步骤描述不能超过 500 字");
-            }
-            String tool = StringUtils.hasText(step.tool()) ? step.tool().trim() : "none";
-            normalized.add(new TaskPlanStep(i + 1, description, tool));
-        }
-        return normalized;
     }
 
     private String writePlanSteps(List<TaskPlanStep> steps) {
@@ -595,7 +755,18 @@ public class TaskServiceImpl implements TaskService {
         }
     }
 
-    /** 停止（P5/R1：Python 调用在事务外，run 收口与状态写入由 {@link TaskWriteTxService} 原子提交）。 */
+    /**
+     * 停止（P5/R1：Python 调用在事务外，run 收口与状态写入由 {@link TaskWriteTxService} 原子提交）。
+     *
+     * <p>R-07 stop 确认语义（不伪造成功）：</p>
+     * <ol>
+     *   <li>进入时先写 {@code stop_requested_at}（"已请求"）；</li>
+     *   <li>Python {@code stopTask} 成功返回后才写 {@code stop_confirmed_at}（"已确认"）；</li>
+     *   <li>Python 调用抛错时只写 {@code stop_error}（"失败"），仍按既有 best-effort
+     *       语义把本地状态收口为 cancelled（Python 可能已无运行上下文），
+     *       但绝不写 confirmed —— 前端据此区分"已安全停止"与"请求已发/未确认"。</li>
+     * </ol>
+     */
     TaskStopData stop(long userId, long taskId) {
         Task task = findOwnedTask(userId, taskId);
         // P5/R7：终态任务拒绝停止（乱序操作不写库、不调 Python）
@@ -603,21 +774,43 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "任务已结束（" + task.getStatus() + "），无需停止");
         }
+        // R-07：先落"已请求"再调 Python；写失败说明状态被并发推进，下面 CAS 会按同一口径拒绝
+        LocalDateTime requestedAt = LocalDateTime.now();
+        taskWriteTxService.recordStopRequested(taskId, userId, requestedAt);
+
+        LocalDateTime confirmedAt = null;
+        String stopError = null;
         try {
             pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+            // 只有 Python 明确成功返回才算"已确认停止"
+            confirmedAt = LocalDateTime.now();
         } catch (RuntimeException ex) {
             // 停止是**幂等**操作：Python 侧可能已无该任务的运行上下文
             // （如服务重启后内存态丢失 → 404），此时仍应把本地状态收口为 cancelled，
             // 否则任务会永久卡在 executing。
-            log.warn("停止任务时 Python 侧未找到运行上下文（task_id={}），按已停止处理", taskId, ex);
+            stopError = truncateStopError(ex.getMessage());
+            log.warn("停止任务时 Python 侧未确认（task_id={}），按 best-effort 收口：{}", taskId, stopError);
         }
         // P5/V5：active run 立即收口并归还并发槽（不能只改 tasks.status，否则槽泄漏）
         LocalDateTime now = LocalDateTime.now();
         // P5/R7：条件更新；并发回调已把任务推进到终态时返回 false，不覆盖终态
-        if (!taskWriteTxService.cancelTask(taskId, userId, now)) {
+        if (!taskWriteTxService.cancelTaskWithStop(taskId, userId, now, confirmedAt, stopError)) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，停止指令未生效");
         }
-        return new TaskStopData(taskId, STATUS_CANCELLED, now, "已下发停止指令");
+        String message = confirmedAt != null
+                ? "已停止执行"
+                : "停止请求已下发，Python 未确认（best-effort 收口）";
+        return new TaskStopData(taskId, STATUS_CANCELLED, now, message,
+                requestedAt, confirmedAt, stopError);
+    }
+
+    /** stop_error 列宽 255：超长按字符截断（只影响错误摘要，不影响状态语义）。 */
+    private static String truncateStopError(String message) {
+        if (message == null || message.isBlank()) {
+            return "Python stop 调用失败（无错误信息）";
+        }
+        String trimmed = message.strip();
+        return trimmed.length() <= 255 ? trimmed : trimmed.substring(0, 255);
     }
 
     /**
@@ -1150,6 +1343,10 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(ResultCode.FORBIDDEN, "任务工作区与授权不一致，拒绝派发");
         }
 
+        // R-10J：parent_task_id additive 下发（不伪造）。子任务才携带；父必须存在且为顶层。
+        // 校验在占槽之前，避免非法父子关系占用并发槽。
+        Long parentTaskId = resolveDispatchParentTaskId(task);
+
         // P5/V5：先占槽；无槽直接排队，不产生任何副作用（除 queued 审计事件）
         if (!taskDispatchLimiter.tryAcquire(task.getId(), userId)) {
             taskRunService.recordQueued(task.getId(), "{\"reason\":\"no_slot\"}");
@@ -1158,6 +1355,7 @@ public class TaskServiceImpl implements TaskService {
         }
 
         LocalDateTime now = LocalDateTime.now();
+        String dispatchedRunId = null;
         try {
             Agent agent = findOwnedAgent(userId, task.getAgentId());
             ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
@@ -1169,6 +1367,7 @@ public class TaskServiceImpl implements TaskService {
 
             TaskExecutePayload payload = new TaskExecutePayload();
             payload.setTaskId(task.getId());
+            payload.setParentTaskId(parentTaskId);
             payload.setAgentId(task.getAgentId());
             payload.setUserId(userId);
             payload.setSessionId(task.getSessionId());
@@ -1190,6 +1389,7 @@ public class TaskServiceImpl implements TaskService {
                 return false;
             }
             payload.setRunId(prepared.runId());
+            dispatchedRunId = prepared.runId();
 
             // ② 下发（事务外）
             try {
@@ -1206,7 +1406,7 @@ public class TaskServiceImpl implements TaskService {
             throw ex;
         }
 
-        recordInitialStep(task.getId(), now);
+        recordInitialStep(task.getId(), dispatchedRunId, now);
         return true;
     }
 
@@ -1288,6 +1488,41 @@ public class TaskServiceImpl implements TaskService {
         }
     }
 
+    /**
+     * R-10J：解析下发用 {@code parent_task_id}（契约 additive，最小校验、不伪造）。
+     *
+     * <p>只有任务行本身确有父时才下发；父必须同时满足：在 {@code tasks} 中存在、未软删、
+     * 属于同一用户、自身是顶层任务（保证嵌套深度 ≤2）。任一不满足即拒绝派发（40001），
+     * 不静默省略父 ID —— 数据不一致时继续执行会把子任务当成顶层任务，语义失真。</p>
+     *
+     * @return 合法父任务 ID；顶层任务返回 {@code null}（旧请求行为不变）
+     * @throws BusinessException 父不存在/已删除/跨用户/深度超过 2
+     */
+    private Long resolveDispatchParentTaskId(Task task) {
+        Long parentTaskId = task.getParentTaskId();
+        if (parentTaskId == null) {
+            return null;
+        }
+        if (Objects.equals(parentTaskId, task.getId())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "parent_task_id 非法：不能指向任务自身");
+        }
+        Task parent = taskMapper.selectById(parentTaskId);
+        if (parent == null || Integer.valueOf(1).equals(parent.getIsDeleted())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "parent_task_id 非法：父任务不存在或已删除（" + parentTaskId + "）");
+        }
+        if (!Objects.equals(parent.getUserId(), task.getUserId())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "parent_task_id 非法：父任务不属于当前用户（" + parentTaskId + "）");
+        }
+        if (parent.getParentTaskId() != null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "parent_task_id 非法：嵌套深度超过 2（" + parentTaskId + "）");
+        }
+        return parentTaskId;
+    }
+
     private static String truncateError(String message) {
         if (message == null) {
             return "下发执行失败";
@@ -1295,11 +1530,24 @@ public class TaskServiceImpl implements TaskService {
         return message.length() <= 500 ? message : message.substring(0, 500);
     }
 
-    private void recordInitialStep(long taskId, LocalDateTime now) {
-        Integer existing = Math.toIntExact(taskStepMapper.selectCount(
-                Wrappers.<TaskStep>lambdaQuery().eq(TaskStep::getTaskId, taskId)));
+    /**
+     * 写入初始占位步骤（R-07：带 run 维度，步骤序号在本次 run 内从 1 重新计数）。
+     *
+     * <p>历史/无 run 的旧协议（{@code runId=null}）仍按 {@code run_id IS NULL} 归组，
+     * 保持与旧行为一致；新派发必须有 run_id，否则不同 run 的 step_order 会互相覆盖。</p>
+     */
+    private void recordInitialStep(long taskId, String runId, LocalDateTime now) {
+        LambdaQueryWrapper<TaskStep> countQuery = Wrappers.<TaskStep>lambdaQuery()
+                .eq(TaskStep::getTaskId, taskId);
+        if (runId == null) {
+            countQuery.isNull(TaskStep::getRunId);
+        } else {
+            countQuery.eq(TaskStep::getRunId, runId);
+        }
+        Integer existing = Math.toIntExact(taskStepMapper.selectCount(countQuery));
         TaskStep step = new TaskStep();
         step.setTaskId(taskId);
+        step.setRunId(runId);
         step.setStepOrder(existing + 1);
         step.setDescription("任务已下发执行");
         step.setStepType(STEP_TYPE_ACTION);
@@ -1403,6 +1651,10 @@ public class TaskServiceImpl implements TaskService {
         detail.setAttachments(parseAttachments(task.getAttachments()));
         detail.setResultSummary(task.getResultSummary());
         detail.setErrorMessage(task.getErrorMessage());
+        // R-07：stop 请求/确认/失败三字段（旧客户端忽略；前端只在 confirmed 显示"已安全停止"）
+        detail.setStopRequestedAt(task.getStopRequestedAt());
+        detail.setStopConfirmedAt(task.getStopConfirmedAt());
+        detail.setStopError(task.getStopError());
         detail.setRetryCount(task.getRetryCount());
         detail.setPinned(task.getPinned());
         detail.setParentTaskId(task.getParentTaskId());
@@ -1410,6 +1662,10 @@ public class TaskServiceImpl implements TaskService {
         detail.setCompletedAt(task.getCompletedAt());
         detail.setSteps(loadSteps(taskId));
         detail.setPlanSteps(parsePlanSteps(task.getPlanSteps()));
+        // R-02：计划 hash/version + 计划 vs 实际对账（按 run 读 task_plan_steps）
+        detail.setPlanHash(task.getPlanHash());
+        detail.setPlanVersion(task.getPlanVersion() == null ? 0 : task.getPlanVersion());
+        detail.setPlanProgress(loadPlanProgress(task));
         detail.setTokenBudget(task.getTokenBudget());
         detail.setTokensUsed(tokensUsed(taskId));
         detail.setBudgetExceeded(Boolean.TRUE.equals(task.getBudgetExceeded()));
@@ -1448,10 +1704,119 @@ public class TaskServiceImpl implements TaskService {
         return steps.stream().map(this::toStepData).toList();
     }
 
+    /**
+     * 读取「计划 vs 实际」对账（R-02）。
+     *
+     * <p>数据源 {@code task_plan_steps}（Python 执行期 best-effort 写、Java 只读），
+     * **按 run 读取**：优先 active run，否则取最近更新过的 run；无计划或无对账行返回
+     * {@code null} —— 前端此时只展示计划，不伪造进度（V-7）。</p>
+     *
+     * <p>进度按实际状态计算：{@code (done+skipped+failed)/total}，extra 不计入总数，
+     * 避免「计划 2 步、实际 1 步」被显示成 1/1 100%。</p>
+     */
+    private TaskPlanProgressData loadPlanProgress(Task task) {
+        if (!StringUtils.hasText(task.getPlanSteps()) && !StringUtils.hasText(task.getPlanHash())) {
+            return null;
+        }
+        String runId = null;
+        TaskRun activeRun = taskRunService.findActiveRun(task.getId());
+        if (activeRun != null) {
+            runId = activeRun.getRunId();
+        } else {
+            List<String> latest = jdbcTemplate.queryForList(
+                    "SELECT run_id FROM task_plan_steps"
+                            + " WHERE task_id = ? AND run_id IS NOT NULL"
+                            + " ORDER BY updated_at DESC, id DESC LIMIT 1",
+                    String.class, task.getId());
+            if (latest != null && !latest.isEmpty()) {
+                runId = latest.get(0);
+            }
+        }
+        List<Map<String, Object>> rows = runId == null
+                ? jdbcTemplate.queryForList(
+                        "SELECT step_order, description, tool, status, evidence_step_order"
+                                + " FROM task_plan_steps WHERE task_id = ? AND run_id IS NULL"
+                                + " ORDER BY step_order", task.getId())
+                : jdbcTemplate.queryForList(
+                        "SELECT step_order, description, tool, status, evidence_step_order"
+                                + " FROM task_plan_steps WHERE task_id = ? AND run_id = ?"
+                                + " ORDER BY step_order", task.getId(), runId);
+        return buildPlanProgress(runId, rows);
+    }
+
+    /**
+     * 把 {@code task_plan_steps} 行装配为对账 DTO（包级可见，便于纯单测）。
+     *
+     * <p>进度只按实际状态计算；{@code extra} 不计入 total。未知状态归并 pending。</p>
+     */
+    static TaskPlanProgressData buildPlanProgress(String runId, List<Map<String, Object>> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return null;
+        }
+        int total = 0;
+        int done = 0;
+        int skipped = 0;
+        int failed = 0;
+        int pending = 0;
+        int extra = 0;
+        List<TaskPlanProgressData.Step> steps = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            String status = normalizePlanStepStatus(stringValue(row.get("status")));
+            steps.add(new TaskPlanProgressData.Step(
+                    intValue(row.get("step_order")),
+                    stringValue(row.get("description")),
+                    stringValue(row.get("tool")),
+                    status,
+                    intValue(row.get("evidence_step_order"))));
+            if ("done".equals(status)) {
+                done++;
+            } else if ("skipped".equals(status)) {
+                skipped++;
+            } else if ("failed".equals(status)) {
+                failed++;
+            } else if ("extra".equals(status)) {
+                extra++;
+            } else {
+                pending++;
+            }
+            if (!"extra".equals(status)) {
+                total++;
+            }
+        }
+        int settled = done + skipped + failed;
+        int percent = total == 0 ? 0 : Math.round(settled * 100f / total);
+        return new TaskPlanProgressData(runId, total, done, skipped, failed, pending, extra,
+                percent, List.copyOf(steps));
+    }
+
+    /** 对账状态白名单：未知值归并 pending（不把脏数据冒充 done）。 */
+    private static String normalizePlanStepStatus(String status) {
+        return status != null && PLAN_STEP_STATUSES.contains(status) ? status : "pending";
+    }
+
+    private static String stringValue(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static Integer intValue(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            try {
+                return Integer.valueOf(text.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private TaskStepData toStepData(TaskStep step) {
         TaskStepData data = new TaskStepData();
         data.setId(step.getId());
         data.setStepOrder(step.getStepOrder());
+        data.setRunId(step.getRunId());
         data.setParentStepId(step.getParentStepId());
         data.setDescription(step.getDescription());
         data.setStepType(step.getStepType());

@@ -345,6 +345,8 @@ _BASE = os.getenv("P1_BASE_URL", "http://127.0.0.1:8000")
 class TestStandardOneLive:
     """标准一真实链路（对运行中的服务）。Redis 兼容性缺陷会导致 (b)(d) 失败，见 T10 报告。"""
 
+    pytestmark = pytest.mark.live
+
     def _jwt(self) -> str:
         import httpx  # noqa: F401  (延后导入，非 live 环境不触发依赖)
 

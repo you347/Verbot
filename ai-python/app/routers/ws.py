@@ -483,6 +483,13 @@ class ConnectionManager:
             sockets = list(self._connections.get(user_id, ()))
         return await self._send_many(user_id, sockets, message)
 
+    def is_user_online(self, user_id: int) -> bool:
+        """用户是否至少有一个可用 WS 连接（用于主动提醒免打扰判断）。"""
+        return any(
+            websocket.client_state == WebSocketState.CONNECTED
+            for websocket in self._connections.get(user_id, ())
+        )
+
     async def broadcast(self, message: dict[str, Any]) -> int:
         """向所有在线连接推送（用于系统级通知）。"""
         async with self._lock:

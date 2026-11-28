@@ -1,0 +1,45 @@
+# =============================================================================
+# Verbot 最小 CI 密钥扫描配置（R-06 · W6.1）
+# -----------------------------------------------------------------------------
+# 用法：gitleaks detect --no-git --redact --config .gitleaks.toml --source .
+#
+# 说明：
+#   - gitleaks 未安装时，scripts/ci.ps1 会回退到 PowerShell 正则扫描；
+#     回退模式同样只报 文件:行号 与规则名，不打印命中值；
+#   - 排除目录：node_modules / .venv / target / doc / .git / 构建产物；
+#   - 放行仓库内既有的"假 key"测试夹具（它们本身就是断言不落库的样本），
+#     只放行这些字面量，不放行整个 tests/ 目录。
+# =============================================================================
+title = "Verbot CI secret scan"
+
+[extend]
+# 继承 gitleaks 内置规则（generic-api-key、private-key 等）
+useDefault = true
+
+[allowlist]
+description = "Verbot: 排除依赖/构建/文档目录与已知假 key 夹具"
+paths = [
+  '''(^|[\\/])node_modules[\\/]''',
+  '''(^|[\\/])\.venv[\\/]''',
+  '''(^|[\\/])venv[\\/]''',
+  '''(^|[\\/])target[\\/]''',
+  '''(^|[\\/])doc[\\/]''',
+  '''(^|[\\/])\.git[\\/]''',
+  '''(^|[\\/])__pycache__[\\/]''',
+  '''(^|[\\/])\.pytest_cache[\\/]''',
+  '''(^|[\\/])dist[\\/]''',
+  '''(^|[\\/])\.run[\\/]''',
+  '''(^|[\\/])\.workbuddy''',
+  '''(^|[\\/])package-lock\.json$''',
+  '''(^|[\\/])pnpm-lock\.yaml$''',
+]
+regexes = [
+  # 仓库既有测试夹具中的假 key（见 ai-python/tests/test_ag_context_index.py、
+  # test_context_trust.py、backend-java/.../NewModulesVerificationTest.java）
+  '''sk-ABCDEFGHIJK123456''',
+  '''sk-supersecret123456''',
+  '''sk-abcdefghijklmnop''',
+  # 模板占位值
+  '''change-me-shared-with-java''',
+  '''unit-internal-key''',
+]

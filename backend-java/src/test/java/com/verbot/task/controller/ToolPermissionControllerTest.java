@@ -16,6 +16,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
+
 import java.util.List;
 import java.util.Map;
 
@@ -55,13 +59,30 @@ class ToolPermissionControllerTest {
     }
 
     @Test
+    @DisplayName("契约：reason_code 以 snake_case 输出（R-03P additive，与 java-api.yaml 同步）")
+    void pending_jsonReasonCodeSnakeCase() {
+        JsonMapper mapper = JsonMapper.builder()
+                .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+                .build();
+        ToolPermissionPendingData data = new ToolPermissionPendingData(
+                "req-1", 7L, 7L, "run-1", "shell_exec", "exec",
+                Map.of(), "a".repeat(64), "pv-1", "denied",
+                "deny", "用户拒绝", "user", null, "C:/ws", 2, "call-1",
+                "2026-11-26T10:00:00+08:00", "2026-11-26T10:00:05+08:00");
+
+        JsonNode json = mapper.readTree(mapper.writeValueAsString(data));
+
+        assertEquals("user", json.get("reason_code").asText());
+    }
+
+    @Test
     @DisplayName("pending：透传 service 并返回 owner-only 列表")
     void pending_delegates() {
         TaskService taskService = mock(TaskService.class);
         ToolPermissionPendingData item = new ToolPermissionPendingData(
                 "req-1", 7L, 7L, "run-1", "shell_exec", "exec",
                 Map.of("command", "echo hi"), "a".repeat(64), "pv-1", "requested",
-                null, "需要确认", null, "C:/ws", 2, "call-1",
+                null, "需要确认", "policy", null, "C:/ws", 2, "call-1",
                 "2026-11-26T10:00:00+08:00", null);
         when(taskService.listPendingPermissions(7L, "pending")).thenReturn(List.of(item));
 
@@ -71,6 +92,7 @@ class ToolPermissionControllerTest {
 
         assertEquals(200, response.getCode());
         assertEquals("req-1", response.getData().get(0).requestId());
+        assertEquals("policy", response.getData().get(0).reasonCode());
         verify(taskService).listPendingPermissions(7L, "pending");
     }
 
@@ -98,7 +120,7 @@ class ToolPermissionControllerTest {
         ToolPermissionPendingData expected = new ToolPermissionPendingData(
                 "req-1", 11L, 11L, "run-1", "shell_exec", "exec",
                 Map.of(), "a".repeat(64), "pv-1", "requested",
-                null, null, null, "C:/ws", null, null,
+                null, null, null, null, "C:/ws", null, null,
                 "2026-11-26T10:00:00+08:00", null);
         when(service.register(any())).thenReturn(expected);
 

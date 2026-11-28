@@ -185,6 +185,33 @@ class TeamRunServiceTest {
                 .thenReturn(run("run-202", 202L, "pending"));
     }
 
+    /** R-10J：成员子任务的父任务（顶层、同用户、未删除）。 */
+    private void givenTopLevelParent(long parentId) {
+        lenient().when(taskMapper.selectById(parentId)).thenReturn(task(parentId, null, "executing"));
+    }
+
+    /** 成员派发所需的既有 run + 授权 + Agent/Key 配置（不包含父任务桩）。 */
+    private void givenDispatchFixtures(long childTaskId, String runId) {
+        TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
+                9L, Map.of(), "v1", null);
+        lenient().when(taskMandateService.assertActive(childTaskId)).thenReturn(mandate);
+        Agent agent = new Agent();
+        agent.setId(5L);
+        agent.setUserId(1L);
+        agent.setApiKeyId(7L);
+        lenient().when(agentMapper.selectOne(any())).thenReturn(agent);
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(7L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("default");
+        lenient().when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        lenient().when(aesUtils.decrypt(any())).thenReturn("sk-test");
+        lenient().when(agentConfigAssembler.assemble(any(), any()))
+                .thenReturn(new com.verbot.agent.client.dto.AgentConfigPayload());
+        lenient().when(taskRunService.findByRunIdAndTaskId(runId, childTaskId))
+                .thenReturn(run(runId, childTaskId, "pending"));
+    }
+
     // ---------------------------------------------------------------------
     // start 拒绝矩阵
     // ---------------------------------------------------------------------
@@ -387,30 +414,15 @@ class TeamRunServiceTest {
     }
 
     @Test
-    @DisplayName("pending → 用既有 run 调 /tasks/execute；不新建 run")
+    @DisplayName("pending → 用既有 run 调 /tasks/execute；不新建 run；下发 parent_task_id")
     void execute_pendingDispatchesExistingRun() {
         Task child = task(201L, 100L, "created");
         // V-1：成员 token_budget 写入既有子任务；下发时必须原样带给 Python 预算护栏
         child.setTokenBudget(1234);
-        when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
-                .thenReturn(run("run-201", 201L, "pending"));
         when(taskMapper.selectById(201L)).thenReturn(child);
-        TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
-                9L, Map.of("allowed_tools", List.of("file_read")), "v1", null);
-        when(taskMandateService.assertActive(201L)).thenReturn(mandate);
-        Agent agent = new Agent();
-        agent.setId(5L);
-        agent.setUserId(1L);
-        agent.setApiKeyId(7L);
-        when(agentMapper.selectOne(any())).thenReturn(agent);
-        ApiKey apiKey = new ApiKey();
-        apiKey.setId(7L);
-        apiKey.setUserId(1L);
-        apiKey.setAlias("default");
-        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
-        when(aesUtils.decrypt(any())).thenReturn("sk-test");
-        when(agentConfigAssembler.assemble(any(), any()))
-                .thenReturn(new com.verbot.agent.client.dto.AgentConfigPayload());
+        givenTopLevelParent(100L);
+        givenDispatchFixtures(201L, "run-201");
+
         InternalRunExecuteData data = service.executeRun(201L, "run-201");
 
         assertTrue(data.getDispatched());
@@ -419,6 +431,8 @@ class TeamRunServiceTest {
         verify(pythonInternalClient).executeTask(captor.capture());
         assertEquals("run-201", captor.getValue().getRunId());
         assertEquals(201L, captor.getValue().getTaskId());
+        // R-10J：parent_task_id 取 tasks.parent_task_id，不伪造
+        assertEquals(100L, captor.getValue().getParentTaskId());
         assertEquals(1234, captor.getValue().getTokenBudget());
         assertEquals(9L, captor.getValue().getMandate().getMandateId());
         // 旧调用（无请求体）：不携带成员权限/审批归属，行为不变
@@ -437,28 +451,44 @@ class TeamRunServiceTest {
     }
 
     @Test
-    @DisplayName("pending + 可选请求体 → execute payload 带 permissionMode/approvalTaskId")
-    void execute_pendingCarriesPermissionAndApproval() {
+    @DisplayName("R-10J：父任务不存在 → parent_task_invalid，不派发（不伪造父 ID）")
+    void execute_parentTaskMissingRejected() {
         Task child = task(201L, 100L, "created");
         when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
                 .thenReturn(run("run-201", 201L, "pending"));
         when(taskMapper.selectById(201L)).thenReturn(child);
-        TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
-                9L, Map.of(), "v1", null);
-        when(taskMandateService.assertActive(201L)).thenReturn(mandate);
-        Agent agent = new Agent();
-        agent.setId(5L);
-        agent.setUserId(1L);
-        agent.setApiKeyId(7L);
-        when(agentMapper.selectOne(any())).thenReturn(agent);
-        ApiKey apiKey = new ApiKey();
-        apiKey.setId(7L);
-        apiKey.setUserId(1L);
-        apiKey.setAlias("default");
-        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
-        when(aesUtils.decrypt(any())).thenReturn("sk-test");
-        when(agentConfigAssembler.assemble(any(), any()))
-                .thenReturn(new com.verbot.agent.client.dto.AgentConfigPayload());
+        // 父 100 未打桩（selectById → null）
+
+        TeamRunRejectedException ex = assertThrows(TeamRunRejectedException.class,
+                () -> service.executeRun(201L, "run-201"));
+
+        assertEquals("parent_task_invalid", ex.getReasonCode());
+        verifyNoInteractions(pythonInternalClient);
+    }
+
+    @Test
+    @DisplayName("R-10J：父任务本身是子任务（深度>2）→ parent_task_invalid，不派发")
+    void execute_parentDepthExceededRejected() {
+        Task child = task(201L, 100L, "created");
+        when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
+                .thenReturn(run("run-201", 201L, "pending"));
+        when(taskMapper.selectById(201L)).thenReturn(child);
+        lenient().when(taskMapper.selectById(100L)).thenReturn(task(100L, 99L, "executing"));
+
+        TeamRunRejectedException ex = assertThrows(TeamRunRejectedException.class,
+                () -> service.executeRun(201L, "run-201"));
+
+        assertEquals("parent_task_invalid", ex.getReasonCode());
+        verifyNoInteractions(pythonInternalClient);
+    }
+
+    @Test
+    @DisplayName("pending + 可选请求体 → execute payload 带 permissionMode/approvalTaskId")
+    void execute_pendingCarriesPermissionAndApproval() {
+        Task child = task(201L, 100L, "created");
+        when(taskMapper.selectById(201L)).thenReturn(child);
+        givenTopLevelParent(100L);
+        givenDispatchFixtures(201L, "run-201");
 
         InternalRunExecuteRequest request = new InternalRunExecuteRequest();
         request.setPermissionMode(" read_only ");
@@ -470,30 +500,15 @@ class TeamRunServiceTest {
         verify(pythonInternalClient).executeTask(captor.capture());
         assertEquals("read_only", captor.getValue().getPermissionMode());
         assertEquals(100L, captor.getValue().getApprovalTaskId());
+        assertEquals(100L, captor.getValue().getParentTaskId());
     }
 
     @Test
     @DisplayName("派发失败 → 既有 run 收口 error + 任务 error（不伪造 done）")
     void execute_dispatchFailureConverges() {
-        when(taskRunService.findByRunIdAndTaskId("run-201", 201L))
-                .thenReturn(run("run-201", 201L, "pending"));
         when(taskMapper.selectById(201L)).thenReturn(task(201L, 100L, "created"));
-        TaskMandateService.Mandate mandate = new TaskMandateService.Mandate(
-                9L, Map.of(), "v1", null);
-        when(taskMandateService.assertActive(201L)).thenReturn(mandate);
-        Agent agent = new Agent();
-        agent.setId(5L);
-        agent.setUserId(1L);
-        agent.setApiKeyId(7L);
-        when(agentMapper.selectOne(any())).thenReturn(agent);
-        ApiKey apiKey = new ApiKey();
-        apiKey.setId(7L);
-        apiKey.setUserId(1L);
-        apiKey.setAlias("default");
-        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
-        when(aesUtils.decrypt(any())).thenReturn("sk-test");
-        when(agentConfigAssembler.assemble(any(), any()))
-                .thenReturn(new com.verbot.agent.client.dto.AgentConfigPayload());
+        givenTopLevelParent(100L);
+        givenDispatchFixtures(201L, "run-201");
         org.mockito.Mockito.doThrow(new RuntimeException("python down"))
                 .when(pythonInternalClient).executeTask(any());
 

@@ -20,6 +20,15 @@ public class TaskStep {
 
     private Long taskId;
 
+    /**
+     * 来源运行 ID（{@code task_runs.run_id}；R-07 引入）。
+     *
+     * <p>重试不覆盖历史：同一 {@code task_id} 的不同 run 各自持有独立步骤，
+     * 唯一键为 {@code (task_id, run_id, step_order)}。历史/legacy 行为 {@code null}
+     * （不伪造；MySQL 唯一索引对 NULL 不判重）。</p>
+     */
+    private String runId;
+
     /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7 引入）。 */
     private Long parentStepId;
 
@@ -65,6 +74,14 @@ public class TaskStep {
 
     public void setTaskId(Long taskId) {
         this.taskId = taskId;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
     }
 
     public Long getParentStepId() {
