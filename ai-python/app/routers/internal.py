@@ -50,6 +50,7 @@ from app.schemas.internal import (
     TaskExecuteRequest,
     TaskInputRequest,
     TaskPermissionRequest,
+    TaskPlanDecisionRequest,
     TaskSteerRequest,
     TeamPlanRequest,
     TeamRunRequest,
@@ -230,6 +231,47 @@ async def submit_task_input(
         task_id=task_id,
         content=payload.content,
         input_type=payload.input_type,
+        session_id=payload.session_id,
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# R-02 计划决策（approve / reject / edit / revise）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/tasks/{task_id}/plan-decision",
+    response_model=InternalResponse,
+    summary="转发计划决策给 Python（R-02）",
+)
+async def submit_task_plan_decision(
+    payload: TaskPlanDecisionRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """计划决策：同一 ``task_id+expected_plan_hash+decision`` 10 分钟内幂等一次。
+
+    Java 是任务状态真源（executing/cancelled 由其条件更新落库）；Python 只负责
+    ``Command(resume=...)`` 恢复挂起图，**reject 不调用 stop_task**。
+    """
+    logger.info(
+        "收到计划决策：task_id=%s decision=%s has_steps=%s has_hash=%s",
+        task_id,
+        payload.decision,
+        bool(payload.plan_steps),
+        bool(payload.expected_plan_hash),
+    )
+    data = await orchestrator.submit_plan_decision(
+        task_id=task_id,
+        decision=payload.decision,
+        plan_steps=(
+            [step.model_dump(exclude_none=True) for step in payload.plan_steps]
+            if payload.plan_steps
+            else None
+        ),
+        instruction=payload.instruction,
+        expected_plan_hash=payload.expected_plan_hash,
         session_id=payload.session_id,
     )
     return InternalResponse(data=data)

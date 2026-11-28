@@ -2,7 +2,10 @@
 
 覆盖
 ----
-- 主图与 worker 的 ``thread_id`` 按 Session 隔离，缺省回退 legacy 规则；
+- 主图与 worker 的 ``thread_id`` **按任务隔离**（R-07 / Harness Phase 0）：
+  ``task:{task_id}`` / ``task:{task_id}:worker``；``task_id`` 缺失才回退旧 session/legacy 规则；
+- 旧 checkpoint 兼容：旧面包屑没有 ``thread_id`` 时按旧规则回退一次，新面包屑直接复用记录值；
+- 终态（done/error/cancelled）删除 Redis 面包屑，挂起（interrupt）时保留；
 - 私有短期记忆键按 Session 分桶，``session_id`` 贯穿读写调用；
 - ``persist_node`` 只回传 ``assistant``（user 由 Java 写），且回调携带 ``session_id``；
 - ``tts_request`` 携带真实 ``session_id`` 与 ``scene``（done / waiting_input / error）；
@@ -16,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -35,6 +39,30 @@ def run(coro):
     return asyncio.run(coro)
 
 
+class _FakeRedis:
+    """最小异步 Redis 替身：只覆盖面包屑用到的 ``setex`` / ``get`` / ``delete``。"""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    async def setex(self, key: str, ttl: int, value: str) -> None:
+        self.store[key] = value
+
+    async def get(self, key: str) -> Optional[str]:
+        return self.store.get(key)
+
+    async def delete(self, key: str) -> int:
+        return 1 if self.store.pop(key, None) is not None else 0
+
+
+@pytest.fixture(autouse=True)
+def _fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
+    """所有用例都不连真实 Redis（R-07 终态清面包屑会走 get_redis）。"""
+    fake = _FakeRedis()
+    monkeypatch.setattr(state_module, "get_redis", lambda: fake)
+    return fake
+
+
 class _FakeConnectionManager:
     def __init__(self) -> None:
         self.sent: list[tuple[int, Any]] = []
@@ -52,6 +80,7 @@ class _FakeJavaClient:
         self.conv_calls: list[dict[str, Any]] = []
         self.status_calls: list[tuple[int, dict[str, Any]]] = []
         self.work_report_calls: list[Any] = []
+        self.step_calls: list[dict[str, Any]] = []
 
     async def report_conversation(self, payload: Any) -> dict[str, Any]:
         self.conv_calls.append(payload)
@@ -63,6 +92,10 @@ class _FakeJavaClient:
 
     async def report_work_report(self, payload: Any) -> dict[str, Any]:
         self.work_report_calls.append(payload)
+        return {}
+
+    async def report_task_step(self, task_id: int, **kwargs: Any) -> dict[str, Any]:
+        self.step_calls.append({"task_id": task_id, **kwargs})
         return {}
 
 
@@ -107,39 +140,76 @@ def _ctx(*, task_id: int, session_id: str = "", agent_id: int = 5) -> orch.TaskR
 
 
 # ---------------------------------------------------------------------------
-# 一、thread_id：按 Session 隔离 + legacy 兜底
+# 一、thread_id：任务级隔离（R-07 / Harness Phase 0）
 # ---------------------------------------------------------------------------
 
 
-def test_main_thread_id_isolated_by_session() -> None:
-    """两个 Session 的主图 thread_id 不同；同 Session 的不同任务共享一个 thread。"""
+def test_main_thread_id_is_task_scoped() -> None:
+    """新任务主图 thread_id = ``task:{task_id}``：同 session 两个任务不共享 checkpoint。"""
     first = orch._task_thread_id(session_id="s1", user_id=7, agent_id=1, task_id=9)
-    second = orch._task_thread_id(session_id="s2", user_id=7, agent_id=1, task_id=9)
-    same_session_other_task = orch._task_thread_id(
-        session_id="s1", user_id=7, agent_id=1, task_id=10
-    )
+    second = orch._task_thread_id(session_id="s1", user_id=7, agent_id=1, task_id=10)
+    other_session = orch._task_thread_id(session_id="s2", user_id=7, agent_id=1, task_id=9)
 
-    assert first == "s1"
-    assert second == "s2"
+    assert first == "task:9"
+    assert second == "task:10"
     assert first != second
-    assert first == same_session_other_task
+    # 任务级：同一 task_id 与 session 解耦（session 只影响短期记忆分桶）
+    assert first == other_session
 
 
-def test_thread_id_legacy_fallback_without_session() -> None:
-    """``session_id`` 为空时走 ``legacy:{user_id}:{agent_id}:{task_id}``（worker 加 ``:worker``）。"""
-    assert orch._task_thread_id(session_id="", user_id=7, agent_id=1, task_id=9) == "legacy:7:1:9"
-    assert (
-        orch._task_thread_id(session_id="", user_id=7, agent_id=1, task_id=9, worker=True)
-        == "legacy:7:1:9:worker"
-    )
+def test_worker_thread_id_is_task_scoped() -> None:
+    """worker 子图 = ``task:{task_id}:worker``（多 worker 并行按子任务隔离）。"""
     assert (
         orch._task_thread_id(session_id="s1", user_id=7, agent_id=1, task_id=9, worker=True)
-        == "s1:9"
+        == "task:9:worker"
+    )
+    assert orch._worker_thread_id(7, 1, 9, session_id="s1") == "task:9:worker"
+
+
+def test_thread_id_legacy_fallback_only_without_task_id() -> None:
+    """``task_id`` 缺失才走旧规则（旧调用/测试）；有 task_id 一律任务级。"""
+    assert orch._task_thread_id(session_id="", user_id=7, agent_id=1, task_id=9) == "task:9"
+    assert (
+        orch._task_thread_id(session_id="s1", user_id=7, agent_id=1, task_id=None) == "s1"
+    )
+    assert (
+        orch._task_thread_id(session_id="", user_id=7, agent_id=1, task_id=None)
+        == "legacy:7:1"
+    )
+    assert (
+        orch._task_thread_id(
+            session_id="", user_id=7, agent_id=1, task_id=None, worker=True
+        )
+        == "legacy:7:1:worker"
     )
 
 
-def test_run_task_graph_uses_session_id_as_thread(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``_run_task_graph`` 真正把 session_id 交给 checkpointer，两个会话互不覆盖。"""
+def test_legacy_thread_override_reuses_old_checkpoint_thread() -> None:
+    """面包屑里的旧 thread 优先复用一次（读取合并前 checkpoint），不按新规则重拼。"""
+    assert (
+        orch._task_thread_id(
+            session_id="s1", user_id=7, agent_id=1, task_id=9, legacy_thread_id="s1"
+        )
+        == "s1"
+    )
+    assert (
+        orch._task_thread_id(
+            session_id="", user_id=7, agent_id=1, task_id=9, legacy_thread_id="legacy:7:1:9"
+        )
+        == "legacy:7:1:9"
+    )
+    # 旧规则 helper 本身（只读回退用）
+    assert (
+        orch._legacy_task_thread_id(session_id="s1", user_id=7, agent_id=1, task_id=9) == "s1"
+    )
+    assert (
+        orch._legacy_task_thread_id(session_id="", user_id=7, agent_id=1, task_id=9)
+        == "legacy:7:1:9"
+    )
+
+
+def test_run_task_graph_uses_task_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_run_task_graph`` 把任务级 thread 交给 checkpointer：同会话两任务互不覆盖。"""
     graph = _FakeGraph({"final_output": "ok"})
 
     async def _empty_context(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
@@ -150,11 +220,176 @@ def test_run_task_graph_uses_session_id_as_thread(monkeypatch: pytest.MonkeyPatc
     _patch_ws(monkeypatch)
 
     run(orch._run_task_graph(_ctx(task_id=9001, session_id="s1")))
-    run(orch._run_task_graph(_ctx(task_id=9002, session_id="s2")))
+    run(orch._run_task_graph(_ctx(task_id=9002, session_id="s1")))
 
     thread_ids = [cfg["configurable"]["thread_id"] for cfg in graph.configs]
-    assert thread_ids == ["s1", "s2"]
+    assert thread_ids == ["task:9001", "task:9002"]
     assert thread_ids[0] != thread_ids[1]
+
+
+def test_breadcrumb_records_task_thread_for_new_task(
+    monkeypatch: pytest.MonkeyPatch, _fake_redis: _FakeRedis
+) -> None:
+    """新面包屑记录 ``thread_id=task:{id}``；恢复后 resume 复用同一 thread。"""
+    ctx = _ctx(task_id=9011, session_id="sess-new")
+    run(orch._remember_ctx_breadcrumb(ctx))
+
+    key = orch._CTX_BREADCRUMB_KEY.format(task_id=9011)
+    assert json.loads(_fake_redis.store[key])["thread_id"] == "task:9011"
+
+    restored = run(orch._restore_ctx_breadcrumb(9011))
+    assert restored is not None
+    assert restored.legacy_thread_id == "task:9011"
+
+    graph = _FakeGraph({"final_output": "ok"})
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: graph)
+    run(orch._resume_task_graph(restored, decision={"confirmed": True}))
+
+    assert graph.configs[0]["configurable"]["thread_id"] == "task:9011"
+
+
+def test_resume_uses_legacy_thread_from_old_breadcrumb(
+    monkeypatch: pytest.MonkeyPatch, _fake_redis: _FakeRedis
+) -> None:
+    """合并前写入的旧面包屑（无 thread_id）：按旧 session 规则回退一次，续跑不丢 checkpoint。"""
+    task_id = 9012
+    _fake_redis.store[orch._CTX_BREADCRUMB_KEY.format(task_id=task_id)] = json.dumps(
+        {
+            "user_id": 7,
+            "agent_id": 5,
+            "session_id": "sess-old",
+            "workspace_path": "ws",
+            "input_text": "旧任务",
+            "command_mode": "plan",
+            "run_id": "run-old",
+        },
+        ensure_ascii=False,
+    )
+
+    restored = run(orch._restore_ctx_breadcrumb(task_id))
+    assert restored is not None
+    assert restored.legacy_thread_id == "sess-old"
+
+    graph = _FakeGraph({"final_output": "ok"})
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: graph)
+    # 兔子洞：旧面包屑带 run_id 会补启心跳协程（会真回调），单测按 no-op 处理。
+    monkeypatch.setattr(orch, "_start_run_heartbeat_for", lambda *a, **k: None)
+    run(orch._resume_task_graph(restored, decision={"confirmed": True}))
+
+    assert graph.configs[0]["configurable"]["thread_id"] == "sess-old"
+
+
+# ---------------------------------------------------------------------------
+# 一之二、终态清理面包屑（R-07 V-2）+ task_step run_id 透传
+# ---------------------------------------------------------------------------
+
+
+def _breadcrumb_key(task_id: int) -> str:
+    return orch._CTX_BREADCRUMB_KEY.format(task_id=task_id)
+
+
+async def _empty_context(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
+    return []
+
+
+def test_terminal_done_clears_ctx_breadcrumb(
+    monkeypatch: pytest.MonkeyPatch, _fake_redis: _FakeRedis
+) -> None:
+    """done 终态：面包屑删除，重启后不会被当可续跑任务。"""
+    task_id = 9021
+    ctx = _ctx(task_id=task_id, session_id="s1")
+    run(orch._remember_ctx_breadcrumb(ctx))
+    assert _breadcrumb_key(task_id) in _fake_redis.store
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _FakeGraph({"final_output": "ok"}))
+    monkeypatch.setattr(orch, "_load_short_term_context", _empty_context)
+    _patch_ws(monkeypatch)
+
+    run(orch._run_task_graph(ctx))
+    assert _breadcrumb_key(task_id) not in _fake_redis.store
+
+
+def test_parked_task_keeps_ctx_breadcrumb(
+    monkeypatch: pytest.MonkeyPatch, _fake_redis: _FakeRedis
+) -> None:
+    """挂起（plan interrupt）不是终态：面包屑必须保留，否则重启后续不上。"""
+    task_id = 9022
+    ctx = _ctx(task_id=task_id, session_id="s1")
+    run(orch._remember_ctx_breadcrumb(ctx))
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _FakeGraph({"__interrupt__": True}))
+    monkeypatch.setattr(orch, "_load_short_term_context", _empty_context)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient()
+    )
+
+    try:
+        run(orch._run_task_graph(ctx))
+        assert ctx.waiting_confirmation is True
+        assert _breadcrumb_key(task_id) in _fake_redis.store
+    finally:
+        orch._running_tasks.pop(task_id, None)
+        orch._task_handles.pop(task_id, None)
+
+
+def test_terminal_error_clears_ctx_breadcrumb(
+    monkeypatch: pytest.MonkeyPatch, _fake_redis: _FakeRedis
+) -> None:
+    """error 终态：面包屑删除。"""
+    task_id = 9023
+    ctx = _ctx(task_id=task_id, session_id="s1")
+    run(orch._remember_ctx_breadcrumb(ctx))
+    assert _breadcrumb_key(task_id) in _fake_redis.store
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    _patch_ws(monkeypatch)
+    _patch_noop_status(monkeypatch)
+    monkeypatch.setattr(orch, "_emit_semantic_event", _noop)
+    monkeypatch.setattr(orch, "_emit_persistent_notify", _noop)
+    monkeypatch.setattr(orch, "_emit_tts_request_for", _noop)
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient()
+    )
+
+    run(orch._handle_task_error(ctx, RuntimeError("boom")))
+    assert _breadcrumb_key(task_id) not in _fake_redis.store
+
+
+def test_terminal_cancelled_clears_ctx_breadcrumb(
+    monkeypatch: pytest.MonkeyPatch, _fake_redis: _FakeRedis
+) -> None:
+    """cancelled 终态：面包屑删除。"""
+    task_id = 9024
+    ctx = _ctx(task_id=task_id, session_id="s1")
+    run(orch._remember_ctx_breadcrumb(ctx))
+    assert _breadcrumb_key(task_id) in _fake_redis.store
+
+    _patch_noop_status(monkeypatch)
+    run(orch._mark_task_cancelled(ctx))
+    assert _breadcrumb_key(task_id) not in _fake_redis.store
+
+
+def test_report_task_step_passes_run_id_to_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R-07：``_report_task_step`` 的 run_id 原样透传（Java 按 run 隔离重试历史）。"""
+    fake_java = _FakeJavaClient()
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake_java
+    )
+
+    run(
+        orch._report_task_step(
+            task_id=9031,
+            run_id="run-step-1",
+            step_order=1,
+            description="执行工具 file_read",
+            status="done",
+        )
+    )
+
+    assert fake_java.step_calls[0]["run_id"] == "run-step-1"
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +593,8 @@ def test_submit_user_input_keeps_suspended_session(
         assert result["status"] == "confirmed"
         assert ctx.session_id == "sess-42"
         thread_ids = [cfg["configurable"]["thread_id"] for cfg in graph.configs]
-        assert thread_ids == ["sess-42"]
+        # R-07：线程按任务隔离；挂起时的 session 只保留在 ctx（短期记忆/事件归属）。
+        assert thread_ids == ["task:9007"]
     finally:
         orch._running_tasks.pop(9007, None)
         orch._task_handles.pop(9007, None)

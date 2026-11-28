@@ -19,8 +19,9 @@ Redis 键 ``session:global:{user_id}``（**Hash**，**TTL 30 分钟**，最多 2
   - §6 数据归属 / **D33**（P1-P2 只做 2 象限）/ **D43**：私有短期记忆键
     ``session:agent:{user_id}:{agent_id}``，类型 **List**，TTL **30 分钟**
 - ``doc/电子规划/p1/P1落地设计.md`` §6.2：``agent:status:{user_id}:{agent_id}`` 为 **Hash**，
-  字段 ``status/task_id/message/agent_name/updated_at``，**TTL「无（随心跳刷新）」**；
-  30 秒 TTL 属另一个键 ``agent:heartbeat:{agent_id}``（String，本模块不涉及）。
+  字段 ``status/task_id/message/agent_name/updated_at``；
+  **R-10P**：Hash TTL 默认 **90s（可配）**，每次写状态续期（30s run 心跳 < 90s TTL），
+  Java 读取按 ``updated_at`` 回落 idle（另一键 ``agent:heartbeat:{agent_id}`` 本模块不涉及）。
 - ``contracts/ws/events.md`` §5.1：``agent_status`` 事件字段（agent_id/agent_name/status/task_id/message）
 - ``database/schema.sql`` 表 4 ``agent_configs.status``：
   ``idle/running/waiting_input/error/done``（实时状态以 Redis 为准）
@@ -55,6 +56,14 @@ logger = logging.getLogger(__name__)
 
 #: Redis 键模板 —— doc/架构决策记录.md §7 命名规范（D5，示例键即 agent:status:{user_id}:{agent_id}）
 AGENT_STATUS_KEY_TEMPLATE = "agent:status:{user_id}:{agent_id}"
+
+#: Agent 状态 Hash 的 TTL（秒，R-10P）：默认 90s，写入即续期。
+#: 取值口径：30s run 心跳 < 90s TTL，避免执行中的 Agent 瞬变 idle；
+#: 进程崩溃后最多 90s 残留，Java 侧再按 ``updated_at`` 回落 idle。
+AGENT_STATUS_TTL_SECONDS = 90
+
+#: TTL 覆盖环境变量（R-10P「可配」；非正数/非法值回落默认 90s）
+AGENT_STATUS_TTL_ENV = "VERBOT_AGENT_STATUS_TTL_SECONDS"
 
 #: 私有短期记忆 Redis 键模板 —— ADR §6 / D43（List）
 #: P4.5 S3（2026-11-03）：键尾部追加 ``:s:{session_id}``，按 Session 分桶；
@@ -113,6 +122,23 @@ def agent_status_key(user_id: int, agent_id: int) -> str:
     return AGENT_STATUS_KEY_TEMPLATE.format(user_id=user_id, agent_id=agent_id)
 
 
+def agent_status_ttl_seconds() -> int:
+    """读取 ``agent:status`` Hash 的 TTL（秒）。
+
+    优先级：``settings.agent_status_ttl_seconds``（若未来配置项新增）>
+    环境变量 ``VERBOT_AGENT_STATUS_TTL_SECONDS`` > 默认 90s。
+    非法/非正值一律回落默认，避免写入无 TTL 或立即过期。
+    """
+    configured = getattr(settings, "agent_status_ttl_seconds", None)
+    raw = configured if configured is not None else os.getenv(AGENT_STATUS_TTL_ENV)
+    try:
+        ttl = int(raw) if raw not in (None, "") else AGENT_STATUS_TTL_SECONDS
+    except (TypeError, ValueError):
+        logger.warning("Agent 状态 TTL 配置非法（%r），回落默认 %ss", raw, AGENT_STATUS_TTL_SECONDS)
+        return AGENT_STATUS_TTL_SECONDS
+    return ttl if ttl > 0 else AGENT_STATUS_TTL_SECONDS
+
+
 _redis_client: Any = None
 
 
@@ -131,6 +157,8 @@ def create_redis():
         host=settings.redis_host,
         port=settings.redis_port,
         db=settings.redis_db,
+        # 未配置 REDIS_PASSWORD 时为 None（兼容无密码实例）；配置后由 redis-py 自动 AUTH。
+        password=settings.redis_password.get_secret_value() or None,
         decode_responses=True,
         # 本机 Redis server 为 5.0（RESP2-only），而 redis-py 新版默认走 RESP3
         # （连接即发 HELLO 3，被 5.0 拒绝）；显式回落 RESP2 以兼容既有服务端。
@@ -168,8 +196,9 @@ async def set_agent_status(
     """写入 Agent 实时状态并（可选）经 WebSocket 推送。
 
     步骤：
-      1. 以 ``agent:status:{user_id}:{agent_id}`` 为键写 **Hash**（§6.2 字段集、
-         无 TTL），使 Java ``AgentServiceImpl`` 的 ``opsForHash().entries()`` 可读；
+      1. 以 ``agent:status:{user_id}:{agent_id}`` 为键写 **Hash**（§6.2 字段集），
+         并 ``expire`` **90s（可配）** —— 每次写入即续期（R-10P），
+         使 Java ``AgentServiceImpl`` 的 ``opsForHash().entries()`` 读到最新状态；
       2. 构造 ``agent_status`` 事件直推该用户的 WebSocket 连接（不绕 Java）。
     """
     snapshot = AgentStatusSnapshot(
@@ -181,8 +210,16 @@ async def set_agent_status(
         updated_at=utc_now_iso8601_ms(),
     )
     redis = get_redis()
-    # Hash 写入（§6.2）：不设 TTL（随心跳刷新）；30s TTL 属另一个键 agent:heartbeat，勿在此设置。
-    await redis.hset(agent_status_key(user_id, agent_id), mapping=snapshot.to_redis_hash())
+    key = agent_status_key(user_id, agent_id)
+    # Hash 写入（§6.2）：字段集不变；R-10P 起带 TTL 90s，写状态即续期。
+    await redis.hset(key, mapping=snapshot.to_redis_hash())
+    try:
+        await redis.expire(key, agent_status_ttl_seconds())
+    except Exception as exc:  # noqa: BLE001 - 续期失败不推翻已写入的状态
+        logger.warning(
+            "Agent 状态 TTL 续期失败（task_id=%s agent_id=%s）：%s",
+            task_id, agent_id, type(exc).__name__,
+        )
 
     if publish:
         # 局部导入：连接管理器归属 routers/ws.py，避免 core 与 routers 在导入期互相耦合
@@ -205,12 +242,39 @@ async def get_agent_status(user_id: int, agent_id: int) -> Optional[dict[str, An
 
     Java ``AgentServiceImpl`` 读不到（``entries()`` 为空）时即当「不存在」，故本函数
     在键不存在（``hgetall`` 返回空）时返回 ``None``，保持既有语义。
+    读取侧不伪造任何字段（不补 idle、不改写 status）。
     """
     redis = get_redis()
     data = await redis.hgetall(agent_status_key(user_id, agent_id))
     if not data:
         return None
     return dict(data)
+
+
+async def touch_agent_status(
+    user_id: int, agent_id: int, *, ttl: Optional[int] = None
+) -> bool:
+    """心跳续期（R-10P）：只刷新 ``updated_at`` + TTL，不改 status/task_id/message。
+
+    - 键不存在时不创建（避免留下只有 updated_at 的半截 Hash，读侧不伪造）；
+    - 不推送 WS（心跳不应刷屏）；
+    - 返回是否实际续期；Redis 异常吞掉（心跳循环本就 best-effort）。
+    """
+    key = agent_status_key(user_id, agent_id)
+    try:
+        redis = get_redis()
+        exists = getattr(redis, "exists", None)
+        if exists is None or not await exists(key):
+            return False
+        await redis.hset(key, mapping={"updated_at": utc_now_iso8601_ms()})
+        await redis.expire(key, ttl if ttl is not None else agent_status_ttl_seconds())
+        return True
+    except Exception as exc:  # noqa: BLE001 - 续期失败不阻断心跳/任务
+        logger.debug(
+            "Agent 状态心跳续期失败（user_id=%s agent_id=%s）：%s",
+            user_id, agent_id, type(exc).__name__,
+        )
+        return False
 
 
 async def clear_agent_status(user_id: int, agent_id: int) -> None:
@@ -668,6 +732,8 @@ __all__ = [
     "AGENT_SHORT_TERM_MAX_ITEMS",
     "AGENT_SHORT_TERM_TTL_SECONDS",
     "AGENT_STATUS_KEY_TEMPLATE",
+    "AGENT_STATUS_TTL_ENV",
+    "AGENT_STATUS_TTL_SECONDS",
     "RUNNING_TASK_KEY_TEMPLATE",
     "RUNNING_TASK_TTL_SECONDS",
     "AgentStatusSnapshot",
@@ -675,6 +741,7 @@ __all__ = [
     "RunningTaskRegistry",
     "agent_short_term_key",
     "agent_status_key",
+    "agent_status_ttl_seconds",
     "append_short_term_memory",
     "clear_agent_status",
     "clear_short_term_memories",
@@ -686,4 +753,5 @@ __all__ = [
     "list_short_term_memories",
     "running_task_key",
     "set_agent_status",
+    "touch_agent_status",
 ]

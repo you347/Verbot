@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     redis_host: str = "127.0.0.1"
     redis_port: int = 6380
     redis_db: int = 0
+    #: Redis requirepass 口令（compose 侧 ${REDIS_PASSWORD:?} 必填）。
+    #: 默认空串 = 兼容尚未配置口令的本机 Redis；设置后 state.create_redis 会传 password。
+    #: SecretStr：日志/repr 中只显示 **********，真实值仅在建连处 get_secret_value()。
+    redis_password: SecretStr = SecretStr("")
 
     # ---------- 向量库（本地持久化目录） ----------
     chroma_persist_dir: str = "./data/chroma"
@@ -193,6 +197,10 @@ class Settings(BaseSettings):
     file_read_max_chars: int = 20000     # 文本截断阈值，超出置 truncated=True
     file_type_blocklist: str = ".exe,.bat,.ps1,.cmd,.com,.scr"   # 逗号分隔；解析见 file_type_blocklist_set
     tool_rate_limit_per_min: int = 60    # 每 Agent 每分钟工具调用上限
+    # R-01 工具执行超时（秒，JSON 覆盖）：默认 read 30 / write 60 / web 30 / office 60 /
+    # mcp 60 / exec 120；键可用工具名（如 file_read）或类别名（如 web），值为 0 表示
+    # 关闭该键对应超时。未登记工具（如 delegate）默认不设超时，需要时显式配置。
+    tool_timeout_seconds: str = ""
     sandbox_temp_dirname: str = "verbot" # %TEMP% 下的子目录名，见安全沙箱设计 §3.1 根 #2
 
     # ---------- 上下文折叠（P6/C1，CLC-006） ----------
@@ -248,6 +256,25 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VERBOT_EFFECTS_DB", "EFFECTS_DB_PATH"),
     )
 
+    # ---------- 主动提醒（本地低打扰闭环） ----------
+    # 任务结束后写“现状/问题/建议”小结，并在 18~48 分钟后安排一次回顾；
+    # 任务类提醒优先送 DayMind 灵动岛，关怀类提醒走 Verbot TTS。
+    proactive_enabled: bool = True
+    proactive_poll_seconds: int = 30
+    proactive_state_path: str = Field(
+        default="data/proactive/state.json",
+        validation_alias=AliasChoices("VERBOT_PROACTIVE_STATE", "PROACTIVE_STATE_PATH"),
+    )
+    proactive_notes_dir: str = Field(
+        default="data/proactive/notes",
+        validation_alias=AliasChoices("VERBOT_PROACTIVE_NOTES_DIR", "PROACTIVE_NOTES_DIR"),
+    )
+    proactive_reminder_min_minutes: int = 18
+    proactive_reminder_max_minutes: int = 48
+    proactive_care_after_minutes: int = 60
+    proactive_care_cooldown_minutes: int = 60
+    proactive_max_note_entries: int = 20
+
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
 
@@ -264,9 +291,13 @@ class Settings(BaseSettings):
     #   没有事前确认等于把 rm -rf 的权限直接交给模型。
     tool_permission_enabled: bool = True
 
-    # ---------- AG Wave A（默认关闭，G-A3 验证后再开） ----------
+    # ---------- AG Wave A（R-03：默认开启，先 shadow 观察再 enforce） ----------
     # 权限策略（AG-3）：模式 + 默认工具能力；开启后只收紧，不替代 sandbox_guard。
-    ag_permission_enabled: bool = False
+    # R-03 安全默认值：默认开启，但 ``ag_permission_enforce_mode=shadow`` 只计算并记录
+    # （日志 ``policy_shadow_deny``），不拦截工具；观察期后切 ``enforce`` 才真正生效。
+    # delegate/团队通道（``require=True``）不受 shadow 影响，始终强制。
+    ag_permission_enabled: bool = True
+    ag_permission_enforce_mode: Literal["shadow", "enforce"] = "shadow"
     ag_permission_mode: str = "workspace_write"
     # 工作区文件快照（AG-4）：默认写到 <output>/.verbot/snapshots；只覆盖 file_write。
     ag_snapshot_enabled: bool = False
@@ -359,6 +390,16 @@ class Settings(BaseSettings):
     @property
     def sandbox_output_path(self) -> Path:
         p = Path(self.sandbox_output_dir)
+        return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
+
+    @property
+    def resolved_proactive_state_path(self) -> Path:
+        p = Path(self.proactive_state_path)
+        return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
+
+    @property
+    def resolved_proactive_notes_dir(self) -> Path:
+        p = Path(self.proactive_notes_dir)
         return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
 
     @property

@@ -346,6 +346,64 @@ public class TaskWriteTxService {
     }
 
     /**
+     * 记录停止请求（R-07）：进入 stop 即写 {@code stop_requested_at}。
+     *
+     * <p>只写"已请求"，不触碰 {@code stop_confirmed_at}：确认必须等 Python 明确回执后
+     * 由 {@link #cancelTaskWithStop} 写入，避免把"已发起"伪装成"已停止"。</p>
+     *
+     * @return true = 已写入；false = 任务已不在可停止状态（由调用方按 CAS 失败处理）
+     */
+    @Transactional
+    public boolean recordStopRequested(long taskId, long userId, LocalDateTime requestedAt) {
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0)
+                .in(Task::getStatus, ACTIVE_STATUSES)
+                .set(Task::getStopRequestedAt, requestedAt)
+                .set(Task::getUpdatedAt, requestedAt));
+        return updated > 0;
+    }
+
+    /**
+     * 停止收口（R-07）：在既有 canceled 收口语义上，按 Python 的真实结果写
+     * {@code stop_confirmed_at} / {@code stop_error}。
+     *
+     * <p>两者互斥：只有调用成功才传 {@code stopConfirmedAt}；调用异常只传
+     * {@code stopError}（且仍按既有 best-effort 语义把本地状态收口为 cancelled，
+     * 不新增"假成功"状态）。{@code null} 表示本次没有该结果，对应列保持原值。</p>
+     *
+     * <p>P5/R7：条件更新仍限定在非终态，任务已被并发回调推进到终态时返回
+     * {@code false}，不写任何行、不收口 run。</p>
+     */
+    @Transactional
+    public boolean cancelTaskWithStop(long taskId, long userId, LocalDateTime now,
+                                      LocalDateTime stopConfirmedAt, String stopError) {
+        var update = Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .in(Task::getStatus, ACTIVE_STATUSES)
+                .set(Task::getStatus, STATUS_CANCELLED)
+                .set(Task::getCompletedAt, now)
+                .set(Task::getUpdatedAt, now);
+        if (stopConfirmedAt != null) {
+            update.set(Task::getStopConfirmedAt, stopConfirmedAt);
+        }
+        if (stopError != null) {
+            update.set(Task::getStopError, stopError);
+        }
+        int updated = taskMapper.update(null, update);
+        if (updated < 1) {
+            return false;
+        }
+        TaskRun activeRun = taskRunService.findActiveRun(taskId);
+        if (activeRun != null) {
+            taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户停止任务");
+        }
+        return true;
+    }
+
+    /**
      * 停止收口：任务置 cancelled + active run 立即 markEnded（归还并发槽），同一事务。
      *
      * <p>P5/R7：状态迁移改为条件更新，只有任务仍未终态时才写库；返回 {@code false} 表示
@@ -493,14 +551,50 @@ public class TaskWriteTxService {
         return true;
     }
 
-    /** 计划步骤整体覆盖落库。 */
+    /** 计划步骤整体覆盖落库（含 R-02 计划 hash/版本，带乐观版本校验）。 */
     @Transactional
-    public void savePlanSteps(long taskId, long userId, String planJson) {
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+    public boolean savePlanSteps(long taskId, long userId, String planJson,
+                                 String planHash, int expectedVersion) {
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .eq(Task::getUserId, userId)
                 .eq(Task::getIsDeleted, 0)
+                .eq(Task::getPlanVersion, expectedVersion)
                 .set(Task::getPlanSteps, planJson)
+                .set(Task::getPlanHash, planHash)
+                .set(Task::getPlanVersion, expectedVersion + 1)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
+        return updated > 0;
+    }
+
+    /**
+     * 用户拒绝计划收口（R-02）：任务置 cancelled + error_message=user_rejected_plan，
+     * 并收口 active run（DB-only，**不调用 Python stop**，避免丢失拒绝语义）。
+     *
+     * <p>条件更新只接受非终态；返回 {@code false} 表示状态已被并发推进，本次不写库。</p>
+     *
+     * @param errorMessage 拒绝审计文案（固定 {@code user_rejected_plan}，列宽足够）
+     * @return true = 已收口；false = 任务已终态/不属于该用户
+     */
+    @Transactional
+    public boolean rejectPlan(long taskId, long userId, String errorMessage) {
+        LocalDateTime now = LocalDateTime.now();
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getUserId, userId)
+                .eq(Task::getIsDeleted, 0)
+                .in(Task::getStatus, ACTIVE_STATUSES)
+                .set(Task::getStatus, STATUS_CANCELLED)
+                .set(Task::getErrorMessage, errorMessage)
+                .set(Task::getCompletedAt, now)
+                .set(Task::getUpdatedAt, now));
+        if (updated < 1) {
+            return false;
+        }
+        TaskRun activeRun = taskRunService.findActiveRun(taskId);
+        if (activeRun != null) {
+            taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户拒绝计划");
+        }
+        return true;
     }
 }

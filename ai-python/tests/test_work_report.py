@@ -89,7 +89,7 @@ class TestUsageReporting:
         captured: list[Any] = []
 
         class _FakeClient:
-            async def report_usage(self, payload: Any) -> dict[str, Any]:
+            async def report_usage(self, payload: Any, **kwargs: Any) -> dict[str, Any]:
                 captured.append(payload)
                 return {}
 
@@ -114,7 +114,7 @@ class TestUsageReporting:
         captured: list[Any] = []
 
         class _FakeClient:
-            async def report_usage(self, payload: Any) -> dict[str, Any]:
+            async def report_usage(self, payload: Any, **kwargs: Any) -> dict[str, Any]:
                 captured.append(payload)
                 return {}
 

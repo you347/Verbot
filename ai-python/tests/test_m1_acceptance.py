@@ -778,6 +778,7 @@ _LIVE = os.environ.get("M1_LIVE_E2E") == "1"
 _LIVE_REASON = "真实链路用例：需 Java:8082 + Python:8000；设 M1_LIVE_E2E=1 启用"
 
 
+@pytest.mark.live
 @pytest.mark.skipif(not _LIVE, reason=_LIVE_REASON)
 def test_m1_live_java_execute_roundtrip() -> None:
     """真实链路：登录 → 创建 Agent → 创建任务 → 下发执行，闭环「分配→执行」段应可跑通。

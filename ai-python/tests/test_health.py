@@ -29,6 +29,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -71,6 +72,18 @@ TIMESTAMP_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 class TestHealth:
     """``GET /health`` 与统一响应体。"""
 
+    @pytest.fixture(autouse=True)
+    def _stub_skill_binding_query(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """R-13：``/health`` 会读 skills 表，单测统一 stub，避免连接真实 MySQL。"""
+        import app.main as main_module
+        from app.tools.registry import expected_skill_codes
+
+        monkeypatch.setattr(
+            main_module,
+            "_load_skill_codes_sync",
+            lambda: list(expected_skill_codes()),
+        )
+
     def test_health_returns_unified_body(self) -> None:
         with TestClient(app) as client:
             response = client.get("/health")
@@ -82,6 +95,8 @@ class TestHealth:
         assert body["code"] == 200
         assert body["data"]["status"] == "ok"
         assert body["data"]["websocket_endpoint"] == "/ws/agent_status"
+        # R-13 additive：差集为 [] 表示 skills 与 registry 一致
+        assert body["data"]["tool_binding_gaps"] == []
 
     def test_openapi_schema_is_served(self) -> None:
         with TestClient(app) as client:
@@ -97,6 +112,47 @@ class TestHealth:
         body = response.json()
         assert body["code"] == 40401
         assert set(body.keys()) == {"code", "message", "data"}
+
+
+class TestHealthToolBindingGaps:
+    """R-13：``/health`` additive ``tool_binding_gaps``（mock 查询，不连真库）。"""
+
+    @staticmethod
+    def _health_data(monkeypatch: pytest.MonkeyPatch, loader: Callable[[], list[str]]) -> dict:
+        import app.main as main_module
+
+        monkeypatch.setattr(main_module, "_load_skill_codes_sync", loader)
+        with TestClient(app) as client:
+            response = client.get("/health")
+        assert response.status_code == 200
+        return response.json()["data"]
+
+    def test_gaps_empty_when_complete_and_listed_when_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """查询返回全部 code → ``[]``；缺 2 条 → 升序差集（仅告警，不阻断）。"""
+        from app.tools.registry import expected_skill_codes
+
+        data = self._health_data(monkeypatch, lambda: list(expected_skill_codes()))
+        assert data["tool_binding_gaps"] == []
+
+        missing = ["office_docx_write", "daymind_query_schedule"]
+        present = [code for code in expected_skill_codes() if code not in missing]
+        data = self._health_data(monkeypatch, lambda: present)
+        assert data["tool_binding_gaps"] == sorted(missing)
+        assert data["status"] == "ok"
+
+    def test_db_error_degrades_to_none_without_blocking_health(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """DB 异常 → 字段为 ``None``，``/health`` 仍 200 + status=ok。"""
+
+        def _boom() -> list[str]:
+            raise RuntimeError("db down")
+
+        data = self._health_data(monkeypatch, _boom)
+        assert data["tool_binding_gaps"] is None
+        assert data["status"] == "ok"
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +224,11 @@ class TestInternalKeyGuard:
         async def _noop(_ctx):
             return None
 
+        async def _noop_mandate(_payload) -> str:
+            # R-12P：真实 Java 复核由 test_mandate_enforcement.py 覆盖；
+            # 本用例只验证内部 key 鉴权 → 编排器 → HTTP 200 路由。
+            return str(tmp_path)
+
         body = dict(self._EXECUTE_BODY)
         body["workspace_path"] = str(tmp_path)
         body["mandate"] = {
@@ -179,6 +240,7 @@ class TestInternalKeyGuard:
         }
 
         monkeypatch.setattr(orch_module, "_run_task_graph", _noop)
+        monkeypatch.setattr(orch_module, "_validate_mandate", _noop_mandate)
         monkeypatch.setattr(settings, "internal_key", SecretStr("unit-test-key"))
         with TestClient(app) as client:
             response = client.post(
@@ -443,7 +505,16 @@ class TestWsEventShape:
             )
         )
         assert msg["type"] == "plan_review"
-        assert set(msg["data"].keys()) == {"task_id", "agent_id", "steps"}
+        # R-02 additive：plan_hash/plan_version 缺省为 null（旧调用方结构不变）
+        assert set(msg["data"].keys()) == {
+            "task_id",
+            "agent_id",
+            "steps",
+            "plan_hash",
+            "plan_version",
+        }
+        assert msg["data"]["plan_hash"] is None
+        assert msg["data"]["plan_version"] is None
         assert set(msg["data"]["steps"][0].keys()) == {"order", "description", "tool"}
 
     def test_tts_request_fields(self) -> None:

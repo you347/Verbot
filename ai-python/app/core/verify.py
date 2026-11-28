@@ -22,11 +22,112 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
 VerificationMode = Literal["read_only", "write", "external"]
 VerificationStatus = Literal["verified", "failed", "unverified", "skipped"]
+
+# ---------------------------------------------------------------------------
+# 证据脱敏（R-11）：只保留短字段，密钥/正文类键一律丢弃
+# ---------------------------------------------------------------------------
+
+#: 证据字段数上限（防探针误把整份数据塞进来）
+MAX_EVIDENCE_FIELDS = 24
+#: 单个证据字符串上限（路径通常 <300；正文/密钥键已被拒绝，这里再兜底截断）
+MAX_EVIDENCE_STRING = 300
+#: 列表型证据（如 sheets/ids）保留的元素上限
+MAX_EVIDENCE_ITEMS = 24
+
+_SENSITIVE_EVIDENCE_SEGMENTS = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "credential",
+        "credentials",
+        "authorization",
+        "cookie",
+        "session",
+        "content",
+        "body",
+        "text",
+        "stdout",
+        "stderr",
+        "source",
+        "prompt",
+        "script",
+        "command",
+        "private",
+    }
+)
+_SENSITIVE_EVIDENCE_COMPACT = (
+    "password",
+    "secret",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
+)
+
+
+def _is_sensitive_evidence_key(key: str) -> bool:
+    """按键名分词判断是否敏感（``exit_code`` 不因含 code 被误伤）。"""
+    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key).lower()
+    segments = [part for part in re.split(r"[^a-z0-9]+", normalized) if part]
+    if any(part in _SENSITIVE_EVIDENCE_SEGMENTS for part in segments):
+        return True
+    compact = "".join(segments)
+    return any(word in compact for word in _SENSITIVE_EVIDENCE_COMPACT)
+
+
+def _short_scalar(value: Any) -> Any:
+    """把证据值收敛为 JSON 可序列化的短标量；其余类型返回 ``None``（由调用方丢弃）。"""
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) <= MAX_EVIDENCE_STRING:
+            return value
+        return value[: MAX_EVIDENCE_STRING - 1] + "…"
+    if value is None:
+        return None
+    return None
+
+
+def sanitize_evidence(evidence: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """证据脱敏：丢弃密钥/正文键、嵌套对象与非短标量，截断长字符串。
+
+    R-11 验收口径：``evidence`` 只放 path/size/hash/probe_at/exit_code/format/sheets
+    这类短字段，**不得**放文件正文、密钥、凭据或命令输出。键名命中敏感词（token/
+    password/secret/content/stdout/...）时整项丢弃，而不是改写后保留。
+    """
+    if not isinstance(evidence, Mapping):
+        return None
+    cleaned: dict[str, Any] = {}
+    for raw_key, value in evidence.items():
+        if len(cleaned) >= MAX_EVIDENCE_FIELDS:
+            break
+        key = str(raw_key).strip()
+        if not key or len(key) > 64 or _is_sensitive_evidence_key(key):
+            continue
+        if isinstance(value, (str, bool, int, float)) or value is None:
+            cleaned[key] = _short_scalar(value)
+        elif isinstance(value, (list, tuple)):
+            items = [
+                _short_scalar(item)
+                for item in list(value)[:MAX_EVIDENCE_ITEMS]
+                if isinstance(item, (str, bool, int, float)) or item is None
+            ]
+            cleaned[key] = items
+        # 嵌套 Mapping / 其他对象直接丢弃（可能夹带正文）
+    return cleaned or None
 
 
 @dataclass(frozen=True)
@@ -80,10 +181,20 @@ class ProbeResult:
 
 @dataclass(frozen=True)
 class VerificationResult:
+    """写后校验结论 + 可审计的短证据（R-11）。
+
+    ``evidence`` 的统一形态是 ``dict[str, Any] | None``，只含短字段；构造时经
+    ``sanitize_evidence`` 脱敏，旧的四参构造（tool/status/reason/evidence）保持兼容。
+    """
+
     tool: str
     status: VerificationStatus
     reason: str = ""
-    evidence: Mapping[str, Any] | None = None
+    evidence: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        # frozen dataclass：用 object.__setattr__ 归一化证据（映射 → 脱敏后的普通 dict）
+        object.__setattr__(self, "evidence", sanitize_evidence(self.evidence))
 
     @property
     def blocks_completion(self) -> bool:
@@ -93,6 +204,15 @@ class VerificationResult:
     @property
     def verified(self) -> bool:
         return self.status == "verified"
+
+    def to_dict(self) -> dict[str, Any]:
+        """拍平成事件/阻塞项可用的短负载（不含正文/密钥，由构造期脱敏保证）。"""
+        return {
+            "tool": self.tool,
+            "status": self.status,
+            "reason": self.reason,
+            "evidence": dict(self.evidence) if self.evidence else None,
+        }
 
 
 ProbeOutput = ProbeResult | Mapping[str, Any] | bool

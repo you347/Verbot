@@ -261,3 +261,36 @@ def test_same_type_deduped_within_bucket_and_resent_next_bucket(
     assert all(
         event["data"]["notification_type"] == "task_done" for event in notifications
     )
+
+
+def test_notification_callback_payload_skips_tts_events() -> None:
+    """TTS 事件没有 notification_type/title/content，不得落 notifications（否则 Java 400）。"""
+    tts_event = {
+        "type": "tts_request",
+        "data": {"text": "任务完成", "agent_id": 1, "session_id": "s"},
+    }
+    assert (
+        orch._notification_callback_payload(
+            tts_event, task_id=11, user_id=22, key="11:tts_done:0"
+        )
+        is None
+    )
+
+    note_event = {
+        "type": "notification",
+        "data": {
+            "notification_type": "task_done",
+            "title": "任务完成",
+            "content": "结果摘要",
+            "agent_id": 1,
+        },
+    }
+    payload = orch._notification_callback_payload(
+        note_event, task_id=11, user_id=22, key="11:task_done:0"
+    )
+    assert payload is not None
+    assert payload["type"] == "task_done"
+    assert payload["title"] == "任务完成"
+    assert payload["content"] == "结果摘要"
+    assert payload["task_id"] == 11
+    assert len(payload["request_id"]) <= 36

@@ -79,7 +79,7 @@ TtsScene = Literal["error", "waiting_input", "done", "status_change"]
 
 
 class WsMessageType(str, Enum):
-    """``type`` 字段的 6 个取值（contracts/ws/events.md §4）。"""
+    """``type`` 字段的取值（contracts/ws/events.md §4）。"""
 
     AGENT_STATUS = "agent_status"
     TASK_PROGRESS = "task_progress"
@@ -89,6 +89,8 @@ class WsMessageType(str, Enum):
     TTS_REQUEST = "tts_request"
     #: 高风险工具执行前的许可请求（2026-10-24 新增，第 7 类事件）
     TOOL_PERMISSION = "tool_permission_request"
+    #: R-02：计划在挂起确认期间被编辑/重规划（第 13 类事件，§5.11）
+    PLAN_UPDATED = "plan_updated"
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +218,32 @@ class PlanReviewData(BaseModel):
     task_id: int = Field(description="任务 ID")
     agent_id: int = Field(description="Agent ID")
     steps: list[PlanStep] = Field(description="计划步骤数组")
+    # R-02 additive（可选）：旧 Python 不发时保持 None，前端按无 hash 的旧计划处理。
+    plan_hash: Optional[str] = Field(
+        default=None, description="计划规范化 SHA-256（小写 hex；R-02 additive）"
+    )
+    plan_version: Optional[int] = Field(
+        default=None, description="计划版本（每次生成/编辑 +1；R-02 additive）"
+    )
+
+
+class PlanUpdatedData(BaseModel):
+    """``plan_updated`` 事件 data —— contracts/ws/events.md §5.11（R-02 新增）。"""
+
+    model_config = _STRICT
+
+    task_id: int = Field(description="任务 ID")
+    agent_id: int = Field(description="Agent ID")
+    steps: list[PlanStep] = Field(description="更新后的完整计划")
+    plan_hash: Optional[str] = Field(
+        default=None, description="更新后的计划 SHA-256（小写 hex）"
+    )
+    plan_version: Optional[int] = Field(
+        default=None, description="更新后的计划版本（与 hash 同源变化）"
+    )
+    instruction: Optional[str] = Field(
+        default=None, description="触发本次更新的用户意见（编辑/重规划说明）"
+    )
 
 
 class ToolPermissionData(BaseModel):
@@ -558,12 +586,48 @@ def build_plan_review(
     task_id: int,
     agent_id: int,
     steps: list[PlanStep | dict[str, Any]],
+    plan_hash: Optional[str] = None,
+    plan_version: Optional[int] = None,
 ) -> dict[str, Any]:
-    """构造 ``plan_review`` 消息（contracts/ws/events.md §5.5）。"""
+    """构造 ``plan_review`` 消息（contracts/ws/events.md §5.5）。
+
+    R-02：``plan_hash`` / ``plan_version`` 为 additive 可选字段，旧调用方不传时
+    事件结构与旧版一致（值为 null，前端按「无 hash 的旧计划」处理）。
+    """
     normalized = [s if isinstance(s, PlanStep) else PlanStep(**s) for s in steps]
     return _envelope(
         WsMessageType.PLAN_REVIEW.value,
-        PlanReviewData(task_id=task_id, agent_id=agent_id, steps=normalized),
+        PlanReviewData(
+            task_id=task_id,
+            agent_id=agent_id,
+            steps=normalized,
+            plan_hash=plan_hash,
+            plan_version=plan_version,
+        ),
+    )
+
+
+def build_plan_updated(
+    *,
+    task_id: int,
+    agent_id: int,
+    steps: list[PlanStep | dict[str, Any]],
+    plan_hash: Optional[str] = None,
+    plan_version: Optional[int] = None,
+    instruction: Optional[str] = None,
+) -> dict[str, Any]:
+    """构造 ``plan_updated`` 消息（contracts/ws/events.md §5.11，R-02 新增）。"""
+    normalized = [s if isinstance(s, PlanStep) else PlanStep(**s) for s in steps]
+    return _envelope(
+        WsMessageType.PLAN_UPDATED.value,
+        PlanUpdatedData(
+            task_id=task_id,
+            agent_id=agent_id,
+            steps=normalized,
+            plan_hash=plan_hash,
+            plan_version=plan_version,
+            instruction=instruction,
+        ),
     )
 
 
@@ -651,6 +715,7 @@ __all__ = [
     "NotificationPriority",
     "PlanReviewData",
     "PlanStep",
+    "PlanUpdatedData",
     "RECONNECT_BACKOFF_MS",
     "RECONNECT_MAX_RETRIES",
     "StepTagData",
@@ -666,6 +731,7 @@ __all__ = [
     "build_notification",
     "build_ping",
     "build_plan_review",
+    "build_plan_updated",
     "build_task_progress",
     "build_tts_request",
     "next_stream_seq",

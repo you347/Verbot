@@ -50,6 +50,9 @@ spring:
       # Java 只读 Redis 中的 Agent 实时状态（写入归 Python）
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6380}
+      # Redis requirepass 口令（与 scripts/docker-compose.yml 的 REDIS_PASSWORD 同一变量）
+      # 【安全基线】真实口令只从环境变量注入，禁止写入本文件；留空 = 无密码实例。
+      password: ${REDIS_PASSWORD:}
       database: ${REDIS_DATABASE:0}
       timeout: 3s
       lettuce:
@@ -197,6 +200,9 @@ verbot:
       enabled: ${VERBOT_TASK_WATCHDOG_ENABLED:true}
       # 超过该分钟数没有任何心跳即判定卡死
       stale-minutes: ${VERBOT_TASK_WATCHDOG_STALE_MINUTES:15}
+      # waiting_input（plan 确认/clarify 追问）等待用户输入的 TTL（小时）；
+      # 超时 → 先 best-effort 通知 Python 清理挂起上下文，再 cancelled + 通知。默认 24h，避免误杀正常思考。
+      waiting-input-ttl-hours: ${VERBOT_TASK_WATCHDOG_WAITING_INPUT_TTL_HOURS:24}
       # 扫描间隔与首次延迟（毫秒）
       scan-interval-ms: ${VERBOT_TASK_WATCHDOG_SCAN_INTERVAL_MS:120000}
       initial-delay-ms: ${VERBOT_TASK_WATCHDOG_INITIAL_DELAY_MS:45000}

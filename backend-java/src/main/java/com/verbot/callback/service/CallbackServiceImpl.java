@@ -1,5 +1,6 @@
 package com.verbot.callback.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.agent.entity.Agent;
@@ -38,11 +39,13 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.event.service.EventStore;
 import com.verbot.session.entity.Session;
 import com.verbot.session.mapper.SessionMapper;
+import com.verbot.task.dto.TaskPlanStep;
 import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
+import com.verbot.task.service.PlanHashSupport;
 import com.verbot.task.service.TaskRunService;
 
 import org.slf4j.Logger;
@@ -63,6 +66,7 @@ import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -83,8 +87,8 @@ import java.util.Set;
  *   <li>{@code user_id}/{@code agent_id} 以 DB 归属为真源（P5/R8，Backlog B7）：
  *       按 {@code task_id} 反查 {@code tasks}（无任务时按 {@code agent_id} 反查 {@code agents}），
  *       回调体中的身份只做一致性断言，不再直接采信；核验不出归属一律拒绝。</li>
- *   <li>{@code task_steps} 按 {@code (task_id, step_order)} 做存在性判断，重复回调走更新，
- *       避免重复插入（schema 该组合为普通索引而非唯一约束，故在应用层做幂等）；</li>
+ *   <li>{@code task_steps} 按 {@code (task_id, run_id, step_order)} 做存在性判断，重复回调走更新，
+ *       避免重复插入（R-07：run 维度唯一键；空 run_id 的 legacy 回调按 NULL 归组）；</li>
  *   <li>M1 三入口均支持按 {@code request_id} 幂等（重复投递只落库一次）；</li>
  *   <li>任务状态回调带守卫（P5/B3）：软删除任务拒绝推进、终态不可逆、带 {@code run_id}
  *       必须命中该任务 active run、无 {@code run_id} 的旧协议只允许白名单内迁移；
@@ -161,8 +165,15 @@ public class CallbackServiceImpl implements CallbackService {
     /** agent_messages 默认状态。 */
     private static final String MESSAGE_STATUS_DEFAULT = "pending";
 
-    /** 全局记忆来源：回调固定为 AI 提取。 */
+    /** 全局记忆来源：AI 抽取。 */
     private static final String MEMORY_SOURCE_AI_EXTRACTED = "ai_extracted";
+
+    /** 全局记忆审核状态：AI 抽取默认待审核（R-09；人工添加走 MemoryService 默认 approved）。 */
+    private static final String MEMORY_REVIEW_PENDING = "pending";
+
+    /** {@code llm_usage.cache_report_status} 允许值（R-07；缺省/非法不伪造，缺省落 NULL）。 */
+    private static final Set<String> CACHE_REPORT_STATUSES = Set.of(
+            "reported", "not_reported", "unsupported");
 
     /**
      * {@code tool_result_events.status} 允许值（P6/A1）。
@@ -326,23 +337,46 @@ public class CallbackServiceImpl implements CallbackService {
             return;
         }
 
-        // 空列表视为"没有计划"：存 null，前端据此不显示计划区
-        String json = null;
-        if (!request.getSteps().isEmpty()) {
+        // 空列表视为"没有计划"：存 null，前端据此不显示计划区。
+        // R-02：先按唯一口径规范化（order 1..N / tool 缺省 none / 描述 trim），
+        // 保证回调 hash 与 Java 编辑/确认的 hash 来自同一份 JSON。
+        List<TaskPlanStep> canonicalSteps;
+        if (request.getSteps().isEmpty()) {
+            canonicalSteps = List.of();
+        } else {
             try {
-                json = objectMapper.writeValueAsString(request.getSteps());
+                canonicalSteps = PlanHashSupport.canonicalSteps(request.getSteps());
+            } catch (IllegalArgumentException e) {
+                throw invalid("计划步骤不合法：" + e.getMessage());
+            }
+        }
+        String json = null;
+        if (!canonicalSteps.isEmpty()) {
+            try {
+                json = objectMapper.writeValueAsString(canonicalSteps);
             } catch (RuntimeException e) {
                 throw invalid("计划步骤序列化失败");
             }
         }
 
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+        // R-02：计划 hash 与版本同源更新 —— hash 由 Java 按**落库 JSON** 重算，
+        // version 在 SQL 内原子 +1（不读改写，避免并发生成互相覆盖）。
+        String planHash = json == null ? PlanHashSupport.EMPTY_PLAN_HASH
+                : PlanHashSupport.sha256Hex(json);
+        if (json != null && StringUtils.hasText(request.getPlanHash())
+                && !PlanHashSupport.sameHash(planHash, request.getPlanHash())) {
+            log.warn("回调计划 hash 与 Java 重算不一致（以 Java 为准）：task_id={}", taskId);
+        }
+        var planUpdate = Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .set(Task::getPlanSteps, json)
-                .set(Task::getUpdatedAt, LocalDateTime.now()));
+                // 空计划：清空 hash（避免 hash 指向已不存在的旧计划）
+                .set(Task::getPlanHash, json == null ? null : planHash)
+                .set(Task::getUpdatedAt, LocalDateTime.now())
+                .setSql("plan_version = COALESCE(plan_version, 0) + 1");
+        taskMapper.update(null, planUpdate);
         log.info("回调落库任务计划：task_id={} steps={}", taskId, request.getSteps().size());
         if (request.getSteps() != null) {
-            String planHash = json == null ? "empty" : sha256Hex(json);
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("step_count", request.getSteps().size());
             payload.put("plan_hash", planHash);
@@ -595,7 +629,7 @@ public class CallbackServiceImpl implements CallbackService {
     }
 
     // ---------------------------------------------------------------------
-    // 2) 任务步骤 -> task_steps（幂等：按 task_id + step_order）
+    // 2) 任务步骤 -> task_steps（幂等：按 task_id + run_id + step_order）
     // ---------------------------------------------------------------------
 
     @Override
@@ -618,11 +652,18 @@ public class CallbackServiceImpl implements CallbackService {
         LocalDateTime now = LocalDateTime.now();
         String inputParamsJson = toJson(request.getInputParams());
         String tagsJson = toJson(request.getTags());
+        // R-07：步骤行落 run 维度；空 run_id 是 legacy 兼容路径（WARN 后落 NULL，不伪造）。
+        String runId = normalizeStepRunId(request.getRunId(), taskId);
 
-        TaskStep existing = taskStepMapper.selectOne(Wrappers.<TaskStep>lambdaQuery()
+        LambdaQueryWrapper<TaskStep> existingQuery = Wrappers.<TaskStep>lambdaQuery()
                 .eq(TaskStep::getTaskId, taskId)
-                .eq(TaskStep::getStepOrder, stepOrder)
-                .last("LIMIT 1"));
+                .eq(TaskStep::getStepOrder, stepOrder);
+        if (runId == null) {
+            existingQuery.isNull(TaskStep::getRunId);
+        } else {
+            existingQuery.eq(TaskStep::getRunId, runId);
+        }
+        TaskStep existing = taskStepMapper.selectOne(existingQuery.last("LIMIT 1"));
 
         if (existing != null) {
             existing.setParentStepId(request.getParentStepId());
@@ -638,10 +679,12 @@ public class CallbackServiceImpl implements CallbackService {
             existing.setCompletedAt(request.getCompletedAt());
             existing.setUpdatedAt(now);
             taskStepMapper.updateById(existing);
-            log.info("回调落库 task_steps(更新): task_id={} step_order={} status={}", taskId, stepOrder, status);
+            log.info("回调落库 task_steps(更新): task_id={} run_id={} step_order={} status={}",
+                    taskId, runId, stepOrder, status);
         } else {
             TaskStep step = new TaskStep();
             step.setTaskId(taskId);
+            step.setRunId(runId);
             step.setParentStepId(request.getParentStepId());
             step.setStepOrder(stepOrder);
             step.setDescription(request.getDescription());
@@ -657,7 +700,8 @@ public class CallbackServiceImpl implements CallbackService {
             step.setCreatedAt(now);
             step.setUpdatedAt(now);
             taskStepMapper.insert(step);
-            log.info("回调落库 task_steps(新增): task_id={} step_order={} status={}", taskId, stepOrder, status);
+            log.info("回调落库 task_steps(新增): task_id={} run_id={} step_order={} status={}",
+                    taskId, runId, stepOrder, status);
         }
 
         // WB-3b：步骤事件与步骤行同事务；started/finished 由本次回调状态决定。
@@ -673,9 +717,29 @@ public class CallbackServiceImpl implements CallbackService {
         if (request.getDurationMs() != null) {
             stepPayload.put("duration_ms", request.getDurationMs());
         }
-        appendEvent(taskId, request.getRunId(), stepEventType,
+        appendEvent(taskId, runId, stepEventType,
                 request.getRequestId() == null ? null : "callback:task_step:" + request.getRequestId(),
                 request.getRequestId(), stepPayload);
+    }
+
+    /**
+     * 步骤 run_id 归一化（R-07）：去空白；空/超长不截断冒充，按 {@code null} 落库并 WARN。
+     *
+     * <p>为空的只可能是旧版 Python（legacy）或未接 run 的回调；此时唯一键对 NULL 不判重，
+     * 行为与本卡之前一致（按 task_id+step_order 更新）。新协议应始终带 run_id。</p>
+     */
+    private String normalizeStepRunId(String runId, Long taskId) {
+        if (!StringUtils.hasText(runId)) {
+            log.warn("任务步骤回调缺少 run_id，按 legacy 落 NULL（task_id={}）", taskId);
+            return null;
+        }
+        String trimmed = runId.strip();
+        if (trimmed.length() > RUN_ID_MAX_LENGTH) {
+            log.warn("任务步骤回调 run_id 超长（>{}），按 NULL 落库: task_id={} run_id_chars={}",
+                    RUN_ID_MAX_LENGTH, taskId, trimmed.length());
+            return null;
+        }
+        return trimmed;
     }
 
     // ---------------------------------------------------------------------
@@ -914,6 +978,10 @@ public class CallbackServiceImpl implements CallbackService {
         memory.setCategory(request.getCategory());
         memory.setContent(request.getContent());
         memory.setSource(MEMORY_SOURCE_AI_EXTRACTED);
+        // R-09：AI 抽取的记忆必须经用户审核才能出现在普通列表 / 语义召回。
+        memory.setReviewStatus(MEMORY_REVIEW_PENDING);
+        memory.setApprovedBy(null);
+        memory.setApprovedAt(null);
         memory.setIsDeleted(false);
         memory.setCreatedAt(now);
         memory.setUpdatedAt(now);
@@ -1051,12 +1119,19 @@ public class CallbackServiceImpl implements CallbackService {
         usage.setUserId(owner.userId());
         usage.setAgentId(owner.agentId());
         usage.setTaskId(request.getTaskId());
+        usage.setRunId(normalizeUsageRunId(request.getRunId(), request.getTaskId()));
         usage.setModelName(request.getModelName());
         usage.setInputTokens(request.getInputTokens());
         usage.setOutputTokens(request.getOutputTokens());
         usage.setLlmCalls(request.getLlmCalls() == null ? 0 : request.getLlmCalls());
         usage.setCommRequests(request.getCommRequests() == null ? 0 : request.getCommRequests());
+        // 旧口径列保留（NOT NULL DEFAULT 0）：缺省仍写 0，与历史行为一致，不回填、不混用
         usage.setCacheHits(request.getCacheHits() == null ? 0 : request.getCacheHits());
+        // R-07 新口径：未知保持 NULL（not_reported），禁止写 0
+        usage.setCachedInputTokens(request.getCachedInputTokens());
+        usage.setCacheCreationInputTokens(request.getCacheCreationInputTokens());
+        usage.setCacheReportStatus(normalizeCacheReportStatus(request.getCacheReportStatus()));
+        usage.setToolCacheHits(request.getToolCacheHits());
         usage.setWaitMs(request.getWaitMs());
         usage.setDurationMs(request.getDurationMs());
         usage.setSuccess(request.getSuccess() == null || request.getSuccess());
@@ -1066,8 +1141,10 @@ public class CallbackServiceImpl implements CallbackService {
         usage.setCreatedAt(now);
         usage.setUpdatedAt(now);
         llmUsageMapper.insert(usage);
-        log.info("回调落库 llm_usage: model={} in={} out={} estimated={}",
-                request.getModelName(), request.getInputTokens(), request.getOutputTokens(), usage.getIsEstimated());
+        log.info("回调落库 llm_usage: model={} in={} out={} run_id={} cached_in={} cache_status={} estimated={}",
+                request.getModelName(), request.getInputTokens(), request.getOutputTokens(),
+                usage.getRunId(), usage.getCachedInputTokens(), usage.getCacheReportStatus(),
+                usage.getIsEstimated());
 
         // WB-3b：成本聚合事件（非关键）；无 task 的系统级用量不进 canonical（D2）。
         if (request.getTaskId() != null) {
@@ -1083,6 +1160,43 @@ public class CallbackServiceImpl implements CallbackService {
                             : "cost:" + request.getTaskId() + ":" + request.getRequestId(),
                     request.getRequestId(), payload);
         }
+    }
+
+    /**
+     * 用量 run_id 归一化（R-07）：去空白；空/超长不截断冒充，按 {@code null} 落库并 WARN。
+     *
+     * <p>{@code llm_usage.run_id} 是 VARCHAR(36)，且不参与唯一键，超长没有结构风险；
+     * 但截断会伪造出一个不存在的 run 归属，所以宁可留 NULL。</p>
+     */
+    private String normalizeUsageRunId(String runId, Long taskId) {
+        if (!StringUtils.hasText(runId)) {
+            return null;
+        }
+        String trimmed = runId.strip();
+        if (trimmed.length() > RUN_ID_MAX_LENGTH) {
+            log.warn("用量回调 run_id 超长（>{}），按 NULL 落库: task_id={} run_id_chars={}",
+                    RUN_ID_MAX_LENGTH, taskId, trimmed.length());
+            return null;
+        }
+        return trimmed;
+    }
+
+    /**
+     * 缓存上报状态归一化（R-07）：缺省保持 NULL（未知）；非法值直接拒绝，不写脏值。
+     *
+     * <p>不在此处根据 token 是否为空反推 {@code reported/not_reported}：
+     * 「有数就是 reported」是猜测，缺失时 Python 必须显式上报 not_reported。</p>
+     */
+    private String normalizeCacheReportStatus(String status) {
+        if (!StringUtils.hasText(status)) {
+            return null;
+        }
+        String normalized = status.strip();
+        if (!CACHE_REPORT_STATUSES.contains(normalized)) {
+            throw invalid("cache_report_status 取值非法：" + normalized
+                    + "（仅支持 reported/not_reported/unsupported）");
+        }
+        return normalized;
     }
 
     // ---------------------------------------------------------------------

@@ -13,6 +13,9 @@ public class TaskStepData {
 
     private Integer stepOrder;
 
+    /** 来源运行 ID（{@code task_steps.run_id}；R-07；历史行 null）。 */
+    private String runId;
+
     /** 父步骤 ID（分层/嵌套；NULL 为顶层，P2.7）。 */
     private Long parentStepId;
 
@@ -59,6 +62,14 @@ public class TaskStepData {
 
     public void setStepOrder(Integer stepOrder) {
         this.stepOrder = stepOrder;
+    }
+
+    public String getRunId() {
+        return runId;
+    }
+
+    public void setRunId(String runId) {
+        this.runId = runId;
     }
 
     public Long getParentStepId() {

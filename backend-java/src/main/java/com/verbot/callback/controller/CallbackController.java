@@ -7,12 +7,15 @@ import com.verbot.callback.dto.CallbackNotificationRequest;
 import com.verbot.callback.dto.CallbackOutputRequest;
 import com.verbot.callback.dto.CallbackReportRequest;
 import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
+import com.verbot.callback.dto.CallbackTaskPlanProgressRequest;
+import com.verbot.callback.dto.CallbackTaskPlanProgressResponse;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
 import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.service.CallbackService;
+import com.verbot.callback.service.PlanProgressCallbackService;
 import com.verbot.common.api.ApiResponse;
 
 import jakarta.validation.Valid;
@@ -25,8 +28,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Python -> Java 回调统一入口（tag: callback，共 12 个：P1 六入口 + M1 三入口 +
- * 计划/心跳（P5）+ 工具结果账本（P6/A1））。
+ * Python -> Java 回调统一入口（tag: callback，共 13 个：P1 六入口 + M1 三入口 +
+ * 计划/心跳（P5）+ 工具结果账本（P6/A1）+ 计划执行对账（R-02J2））。
  *
  * <p>用途：接收 Python 侧回调，由 Java 落库（业务表只有 Java 能写）。</p>
  *
@@ -44,8 +47,13 @@ public class CallbackController {
 
     private final CallbackService callbackService;
 
-    public CallbackController(CallbackService callbackService) {
+    /** 计划执行对账写入口（R-02J2；只写 task_plan_steps）。 */
+    private final PlanProgressCallbackService planProgressCallbackService;
+
+    public CallbackController(CallbackService callbackService,
+                              PlanProgressCallbackService planProgressCallbackService) {
         this.callbackService = callbackService;
+        this.planProgressCallbackService = planProgressCallbackService;
     }
 
     /**
@@ -116,6 +124,22 @@ public class CallbackController {
             @Valid @RequestBody CallbackTaskPlanRequest request) {
         callbackService.callbackTaskPlan(taskId, request);
         return ApiResponse.ok(null);
+    }
+
+    /**
+     * 回调计划执行对账（写入表 {@code task_plan_steps}，R-02J2）。
+     *
+     * <p>{@code POST /api/v1/callback/tasks/{task_id}/plan-progress}；Python 执行期批量
+     * 上报「计划 vs 实际」状态，Java 按 {@code (task_id, run_id, step_order)} 幂等 upsert。
+     * 只写对账表，不改 {@code tasks}/{@code task_steps}/任务状态机。</p>
+     *
+     * @return {@code {task_id, run_id, upserted}}；{@code run_id} 可为 null（legacy）
+     */
+    @PostMapping("/tasks/{task_id}/plan-progress")
+    public ApiResponse<CallbackTaskPlanProgressResponse> callbackTaskPlanProgress(
+            @PathVariable("task_id") Long taskId,
+            @Valid @RequestBody CallbackTaskPlanProgressRequest request) {
+        return ApiResponse.ok(planProgressCallbackService.upsertPlanProgress(taskId, request));
     }
 
     @PostMapping("/conversations")

@@ -7,7 +7,7 @@ T6 单测：``app/core/orchestrator.py`` 的 ReAct 工具循环、门禁协作�
 ------------------
 - goal 模式 execute 走真实工具循环：file_search 经 registry 取到并执行、结果回填、循环终止
 - 工具循环受 ``agent_config.max_turns`` 限制，不会死循环
-- 工具抛 ``ApiError`` → 异常不被吞（向上冒泡）；``_handle_task_error`` 把状态转 ``error``
+- 工具抛 ``ApiError`` → R-01 软失败（``ToolResult(ok=False)`` 回灌，任务不 error）
 - persist_node 回调的状态取值为契约枚举内的 ``"done"``（非 ``"completed"``）
 - ``AgentConfig.api_key`` 为可空 SecretStr 且 repr 脱敏
 
@@ -337,7 +337,24 @@ def test_execute_reports_output_after_office_write(
     """
     target = tmp_path / "output" / file_name
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(b"PK\x03\x04")
+    # R-11：Office 写工具已接入写后重新打开探针；用真实 Office 文件避免把
+    # 校验失败误当成 orchestrator 链路问题（本用例只钉 outputs 上报/lineage）。
+    from app.tools.office_tools import office_docx_write, office_xlsx_write
+
+    if tool_code == "office_docx_write":
+        run(
+            office_docx_write(
+                str(target),
+                [{"type": "paragraph", "text": "x"}],
+                workspace_path=str(tmp_path),
+            )
+        )
+    else:
+        run(
+            office_xlsx_write(
+                str(target), [{"rows": [["x"]]}], workspace_path=str(tmp_path)
+            )
+        )
     spy = _SpyHandler(
         result=ToolResult(
             tool=tool_code,
@@ -500,20 +517,33 @@ def test_max_turns_bounds_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     assert fake_model.calls == 4  # 3 轮工具 + 1 次强制汇总，未死循环
 
 
-def test_tool_api_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """工具抛 ApiError 时不被吞：execute_node 向上冒泡。"""
+def test_tool_api_error_soft_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R-01：工具抛 ApiError 不再杀任务 —— 软失败回灌模型，trace 记失败，任务继续收口。"""
     spy = _SpyHandler(exc=ApiError(ErrorCode.FORBIDDEN, "无权限访问", http_status=403))
     registry = ToolRegistry((_file_search_spec(spy),))
     monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
 
-    fake_model = _FakeChatModel([_ai_tool_call("file_search", {"path": "..", "pattern": "*"})])
+    fake_model = _FakeChatModel(
+        [
+            _ai_tool_call("file_search", {"path": "..", "pattern": "*"}),
+            _ai_text("工具被拒绝，我改用其他方式。"),
+        ]
+    )
     monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
     _patch_ws(monkeypatch)
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
 
-    with pytest.raises(ApiError) as excinfo:
-        run(orch.execute_node(_execute_state()))
-    assert excinfo.value.code == ErrorCode.FORBIDDEN
+    out = run(orch.execute_node(_execute_state()))
+
+    assert out["final_output"] == "工具被拒绝，我改用其他方式。"
+    assert out["tool_trace"] and out["tool_trace"][0]["ok"] is False
+    # 模型确实收到失败文本（含冻结错误码），而不是整个任务进 error
+    tool_msgs = [
+        message
+        for message in fake_model.seen_messages[-1]
+        if type(message).__name__ == "ToolMessage"
+    ]
+    assert str(ErrorCode.FORBIDDEN) in tool_msgs[-1].content
 
 
 def test_handle_task_error_sets_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -675,6 +705,8 @@ def test_ag_permission_policy_deny_blocks_handler(
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    # R-03：默认 shadow 只记录；本用例验证 enforce 下策略拒绝真的拦截。
+    monkeypatch.setattr(settings, "ag_permission_enforce_mode", "enforce")
     monkeypatch.setattr(settings, "ag_permission_mode", "read_only")
     target = tmp_path / "out" / "a.txt"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -714,6 +746,8 @@ def test_ag_permission_policy_ask_routes_to_existing_panel(
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    # R-03：默认 shadow 不弹出策略 ask 面板；本用例验证 enforce 下 ask 路由。
+    monkeypatch.setattr(settings, "ag_permission_enforce_mode", "enforce")
     monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
     monkeypatch.setattr(settings, "sandbox_output_dir", str(tmp_path / "output"))
     (tmp_path / "output").mkdir(parents=True, exist_ok=True)
@@ -985,3 +1019,227 @@ def test_worker_subtask_state_carries_run_id(monkeypatch: pytest.MonkeyPatch) ->
     assert captured["session_id"] == "s-1"
     assert out["task_id"] == 2001
     assert out["output"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# R-11P：exec 声明式 expected_path → 写后校验 / verification 事件接线
+# ---------------------------------------------------------------------------
+
+
+def _shell_exec_spec(handler: Any) -> ToolSpec:
+    """R-11P：exec spec 不含 expected_path（声明式字段由 orchestrator 保留进校验链）。"""
+    return ToolSpec(
+        code="shell_exec",
+        name="Shell 命令执行",
+        description="在沙箱中执行 Shell 命令。",
+        category="compute",
+        phase="P2",
+        parameters={"command": "命令", "cwd": "工作目录（须在工作区内）"},
+        handler=handler,
+    )
+
+
+def _run_exec_tool_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    args: dict[str, Any],
+) -> tuple[dict[str, Any], _SpyHandler, list[tuple[str, dict[str, Any]]]]:
+    """走真实 execute_node 的 shell_exec 工具循环（handler/LLM/沙箱均为替身）。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "sandbox_enabled", True)
+    workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    spy = _SpyHandler(
+        result=ToolResult(
+            tool="shell_exec",
+            ok=True,
+            data={"exit_code": 0, "stdout": "hi"},
+            message="沙箱执行完成",
+            elapsed_ms=4,
+        )
+    )
+    registry = ToolRegistry((_shell_exec_spec(spy),))
+    monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
+
+    async def fake_permission(**kwargs: Any) -> str:
+        return "allow_once"
+
+    monkeypatch.setattr(orch, "_request_tool_permission", fake_permission)
+
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_emit(event_type: str, **kwargs: Any) -> None:
+        events.append((event_type, kwargs))
+
+    monkeypatch.setattr(orch, "_emit_semantic_event", fake_emit)
+
+    fake_model = _FakeChatModel(
+        [_ai_tool_call("shell_exec", args), _ai_text("已完成")]
+    )
+    monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
+    _patch_ws(monkeypatch)
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient()
+    )
+
+    state = _execute_state(
+        _agent_config(skills=[SkillRef(id=6, skill_code="shell_exec", name="Shell")])
+    )
+    state["workspace_path"] = str(workspace)
+    out = run(orch.execute_node(state))
+    return out, spy, events
+
+
+def _verification_payloads(
+    events: list[tuple[str, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    return [
+        kwargs["payload"]
+        for event_type, kwargs in events
+        if event_type == "verification_result"
+    ]
+
+
+def test_verify_exec_expected_path_hit_passes_workspace_and_event_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """声明交付物命中 → verified；workspace_path 进入探针；事件带 reason/evidence。"""
+    target = tmp_path / "ws" / "out.txt"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("hello", encoding="utf-8")
+
+    out, spy, events = _run_exec_tool_call(
+        monkeypatch,
+        tmp_path,
+        {"command": "echo hi > out.txt", "expected_path": str(target)},
+    )
+
+    assert out["final_output"] == "已完成"
+    assert out["verification_blockers"] == []
+    # expected_path 只进校验链：handler 照常执行且不接收该参数（不改执行语义）。
+    assert spy.calls
+    assert "expected_path" not in spy.calls[0]
+    assert spy.calls[0]["command"] == "echo hi > out.txt"
+    assert spy.calls[0]["workspace_path"] == str(tmp_path / "ws")
+
+    payloads = _verification_payloads(events)
+    assert len(payloads) == 1
+    payload = payloads[0]
+    # 旧事件字段保持兼容
+    assert payload["step_order"] == 1
+    assert payload["tool"] == "shell_exec"
+    assert payload["tool_call_id"] == "call_1"
+    assert payload["mode"] == "external"
+    assert payload["status"] == "verified"
+    assert payload["blocks_completion"] is False
+    # R-11P additive：reason + 已脱敏短证据
+    assert payload["reason"]
+    evidence = payload["evidence"]
+    assert evidence is not None
+    assert evidence["path"] == str(target)
+    assert evidence["exists"] is True
+    assert evidence["size"] == 5
+    assert evidence["exit_code"] == 0
+    assert "stdout" not in evidence
+
+
+def test_verify_exec_expected_path_missing_blocks_and_event_has_failure_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """声明交付物不存在 → failed + blocker（to_dict 旧字段 + evidence）。"""
+    missing = tmp_path / "ws" / "absent.txt"
+
+    out, spy, events = _run_exec_tool_call(
+        monkeypatch,
+        tmp_path,
+        {"command": "make report", "expected_path": str(missing)},
+    )
+
+    assert spy.calls, "校验失败也不得吞掉/重放工具执行"
+    assert out["final_output"].startswith("⚠️")
+    blockers = out["verification_blockers"]
+    assert len(blockers) == 1
+    blocker = blockers[0]
+    # 旧字段（tool/status/reason）保持；evidence 为 additive。
+    assert set(blocker) == {"tool", "status", "reason", "evidence"}
+    assert blocker["tool"] == "shell_exec"
+    assert blocker["status"] == "failed"
+    assert "不存在" in blocker["reason"]
+    assert blocker["evidence"]["exists"] is False
+
+    payloads = _verification_payloads(events)
+    assert len(payloads) == 1
+    payload = payloads[0]
+    assert payload["status"] == "failed"
+    assert payload["blocks_completion"] is True
+    assert payload["reason"] == blocker["reason"]
+    assert payload["evidence"]["exists"] is False
+
+
+def test_verify_exec_expected_path_outside_workspace_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """声明路径越出任务工作区 → failed；证据标注已按工作区收窄。"""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("hi", encoding="utf-8")
+
+    out, spy, events = _run_exec_tool_call(
+        monkeypatch,
+        tmp_path,
+        {"command": "touch outside", "expected_path": str(outside)},
+    )
+
+    assert spy.calls
+    blockers = out["verification_blockers"]
+    assert len(blockers) == 1
+    assert blockers[0]["status"] == "failed"
+    assert "不在工作区内" in blockers[0]["reason"]
+    # workspace_checked=True 证明 workspace_path 已传给校验（不是默认 output/temp 根）。
+    assert blockers[0]["evidence"]["workspace_checked"] is True
+    payloads = _verification_payloads(events)
+    assert payloads and payloads[0]["evidence"]["workspace_checked"] is True
+
+
+def test_verify_exec_expected_path_not_forwarded_to_handler() -> None:
+    """expected_path 在 handler 调用前被剥离，签名漂移不会让工具 TypeError。"""
+    captured: dict[str, Any] = {}
+
+    async def shell_handler(
+        command: str = "",
+        *,
+        workspace_path: Optional[str] = None,
+        agent_id: Optional[int] = None,
+    ) -> ToolResult:
+        captured.update(
+            {"command": command, "workspace_path": workspace_path, "agent_id": agent_id}
+        )
+        return ToolResult(tool="shell_exec", ok=True, message="ok")
+
+    result = run(
+        orch._call_tool_handler_with_snapshot(
+            shell_handler,
+            name="shell_exec",
+            call_args={"command": "echo hi", "expected_path": "ws/out.txt"},
+            workspace_path="ws",
+            agent_id=1,
+            task_id=None,
+            step_order=1,
+        )
+    )
+
+    assert result.ok is True
+    assert captured == {"command": "echo hi", "workspace_path": "ws", "agent_id": 1}
+
+
+def test_verify_exec_schema_exposes_expected_path_as_optional() -> None:
+    """模型可见 expected_path，但它不是必填（未声明仍按 unverified 阻断）。"""
+    spec = get_tool_registry().get("shell_exec")
+    assert spec is not None
+    [schema] = orch._build_tool_schemas([spec])
+    params = schema["function"]["parameters"]
+    assert "expected_path" in params["properties"]
+    assert "expected_path" not in params["required"]
+    # 既有参数/必填口径不变
+    assert "command" in params["properties"]
+    assert orch._TOOL_REQUIRED_PARAMS.get("shell_exec", []) == params["required"]

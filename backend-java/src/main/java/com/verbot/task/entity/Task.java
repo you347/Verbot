@@ -47,6 +47,12 @@ public class Task {
     /** 已确认的计划步骤（JSON 数组字符串；plan 模式生成，null 表示无计划）。 */
     private String planSteps;
 
+    /** 计划规范化 SHA-256（R-02；小写 hex；null=无计划/旧任务，确认时跳过校验）。 */
+    private String planHash;
+
+    /** 计划版本（R-02；每次生成/编辑 +1，与 plan_hash 同源更新）。 */
+    private Integer planVersion;
+
     /** token 预算（null = 不限制）。达 80% 提示，达 100% 停止。 */
     private Integer tokenBudget;
 
@@ -58,6 +64,15 @@ public class Task {
     private String resultSummary;
 
     private String errorMessage;
+
+    /** 用户发起停止请求的时间（R-07：进入 stop 即写；与"已确认"分离）。 */
+    private LocalDateTime stopRequestedAt;
+
+    /** Python 确认停止的时间（R-07：仅成功确认后写，best-effort 不伪造）。 */
+    private LocalDateTime stopConfirmedAt;
+
+    /** 停止失败原因（R-07；成功时为 null，列宽 255）。 */
+    private String stopError;
 
     private Integer retryCount;
 
@@ -165,6 +180,22 @@ public class Task {
         this.planSteps = planSteps;
     }
 
+    public String getPlanHash() {
+        return planHash;
+    }
+
+    public void setPlanHash(String planHash) {
+        this.planHash = planHash;
+    }
+
+    public Integer getPlanVersion() {
+        return planVersion;
+    }
+
+    public void setPlanVersion(Integer planVersion) {
+        this.planVersion = planVersion;
+    }
+
     public Integer getTokenBudget() {
         return tokenBudget;
     }
@@ -203,6 +234,30 @@ public class Task {
 
     public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
+    }
+
+    public LocalDateTime getStopRequestedAt() {
+        return stopRequestedAt;
+    }
+
+    public void setStopRequestedAt(LocalDateTime stopRequestedAt) {
+        this.stopRequestedAt = stopRequestedAt;
+    }
+
+    public LocalDateTime getStopConfirmedAt() {
+        return stopConfirmedAt;
+    }
+
+    public void setStopConfirmedAt(LocalDateTime stopConfirmedAt) {
+        this.stopConfirmedAt = stopConfirmedAt;
+    }
+
+    public String getStopError() {
+        return stopError;
+    }
+
+    public void setStopError(String stopError) {
+        this.stopError = stopError;
     }
 
     public Integer getRetryCount() {

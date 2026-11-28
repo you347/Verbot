@@ -412,8 +412,10 @@ def test_non_isolated_worker_keeps_old_side_effects(monkeypatch: pytest.MonkeyPa
     run(orch.notify_node(_worker_state(isolated=False)))
 
     assert len(client.conv_calls) == 1, "旧路径仍写 conversation"
-    # notification 通道同时承载 task_done 与 tts（两跳都走 report_notification）
-    assert len(client.notify_calls) == 2, "旧路径仍发 notification/tts"
+    # notifications 只承载真正的 notification（task_done）；tts_request 只走 WS，
+    # 不再落库（否则空 title/content 会被 Java @NotBlank 拒绝，制造假失败告警）。
+    assert len(client.notify_calls) == 1, "只有 task_done 落 notifications"
+    assert client.notify_calls[0].get("type") == "task_done"
     assert calls["remember_turn"] == 1
     assert calls["result_summary"] == 1
     # notify_node 走 WS：notification + tts_request（persist_node 不发会话消息）

@@ -35,6 +35,8 @@ class ToolResult(BaseModel):
         message: 失败原因或摘要（可直接进 TTS 播报；不得包含堆栈/密钥/被拦的具体 IP）。
         truncated: 结果被截断时为 True（禁止静默截断）。
         elapsed_ms: 执行耗时（毫秒）。
+        error_code: R-01 软失败错误码（如 ``tool_error`` / ``tool_timeout`` / 业务码字符串）；
+            成功时为空。additive 字段，旧构造调用不受影响。
     """
 
     tool: str
@@ -43,6 +45,7 @@ class ToolResult(BaseModel):
     message: str = ""
     truncated: bool = False
     elapsed_ms: int = 0
+    error_code: Optional[str] = None
 
 
 @runtime_checkable

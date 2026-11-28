@@ -93,7 +93,7 @@
 | 2 | `task_progress` | Python → Vue | 任务执行步骤/进度更新时 | `task_id`, `agent_id`, `step_order`, `total_steps`, `progress`, `step_description`, `tool_used`, `step_type`, `parent_step_id`, `tags` |
 | 3 | `conversation_message` | Python → Vue | Agent 产生新的对话消息时 | `session_id`, `task_id`, `agent_id`, `role`, `content`, `metadata` |
 | 4 | `notification` | Python → Vue | 系统通知（错误/完成/需输入等）时 | `notification_type`, `agent_id`, `agent_name`, `title`, `content`, `priority` |
-| 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]` |
+| 5 | `plan_review` | Python → Vue | plan 模式下 Agent 生成执行计划，需用户确认时 | `task_id`, `agent_id`, `steps[]`, `plan_hash`, `plan_version` |
 | 6 | `tts_request` | Python → Vue（可选） | Agent 主动要求前端播报时（如状态变为 `waiting_input` / `error` / `done`） | `agent_id`, `text`, `session_id`, `scene`（见 5.6） |
 | 7 | `asr_partial` | Python → Vue | **流式音频端点** `ws/voice_stream` 产生增量识别文本时（P2 新增） | `session_id`, `text`, `seq`（见 5.7） |
 | 8 | `asr_final` | Python → Vue | 一句话结束（silero-VAD 断句或前端 `commit`）时（P2 新增） | `session_id`, `text`, `is_fallback`（见 5.7） |
@@ -101,10 +101,12 @@
 | 10 | `agent_message` | Python → Vue | 多 Agent 通信中心产生/转发一条消息时（**M1 新增**） | `message_id`, `from`, `to`, `message_type`, `task_id`, `status`（见 5.8） |
 | 11 | `report_ready` | Python → Vue | 业务 Agent 提交结构化工作报告后（**M1 新增**） | `report_id`, `agent_id`, `task_id`（见 5.9） |
 | 12 | `tool_permission_request` | Python → Vue | 高风险工具（`shell_exec` / `code_exec`）执行前需用户许可时（2026-10-24 新增） | `request_id`, `task_id`, `agent_id`, `tool`, `args`, `workspace_path`, `risk`, `expires_in`, `reason`（见 5.10） |
+| 13 | `plan_updated` | Python → Vue | 计划被修改/重规划后（edit/revise），刷新待确认计划（**R-02 新增**） | `task_id`, `agent_id`, `steps[]`, `plan_hash`, `plan_version`, `instruction?`（见 5.11） |
 
 > 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
 > 事件 **7-9 为 P2 新增**（依据 D31 / D42），仅出现在 `ws/voice_stream` 端点上，**不在** `ws/agent_status` 端点出现——两个端点的消息类型互不混用。
 > 事件 **10-11 为 M1 新增**（依据 `doc/电子规划/p2/M1_最小闭环任务书.md` M1-D / M1-F 与 M1-G0），仅出现在 `ws/agent_status` 端点上，**不在** `ws/voice_stream` 端点出现。既有 6 类事件（1-6）字段未做任何改动。
+> 事件 **13 `plan_updated` 为 R-02 新增**（2026-11-27，additive，见 5.11）；事件 5 `plan_review` 同时追加可选 `plan_hash`/`plan_version`，旧 Python 不发送时前端按旧计划处理。
 
 ---
 
@@ -278,6 +280,8 @@
   "data": {
     "task_id": 42,
     "agent_id": 1,
+    "plan_hash": "9f2c...64位小写hex",
+    "plan_version": 1,
     "steps": [
       {"order": 1, "description": "搜索Desktop目录下的PDF文件", "tool": "file_search"},
       {"order": 2, "description": "读取每个PDF的内容", "tool": "file_read"},
@@ -295,10 +299,23 @@
 | `steps[].order` | Integer | 步骤序号（从 1 开始） |
 | `steps[].description` | String | 步骤描述 |
 | `steps[].tool` | String | 该步骤使用的工具名 |
+| `plan_hash` | String | **R-02 additive（可选）**：计划规范化 SHA-256（小写 hex）。旧 Python 不发送；前端确认时原样回传 `expected_plan_hash` |
+| `plan_version` | Integer | **R-02 additive（可选）**：计划版本（每次生成/编辑 +1，与 hash 同源） |
 
-> 补充流程：前端收到 `plan_review` 后展示计划列表；用户确认或修改后通过 HTTP `POST /api/v1/tasks/{taskId}/confirm` 提交（由 Java 转发至 Python）。
-
----
+> **R-02 契约冻结（additive，2026-11-27）**：`plan_hash` / `plan_version` 为可选扩展字段；
+> 旧 Python 不发送时前端按「无 hash 的旧计划」处理（确认不携带 `expected_plan_hash`，
+> 服务端对无 hash 的旧任务跳过校验）。
+>
+> **hash 口径（四方一致：OpenAPI/Pydantic/Java/TS）**：
+> `plan_hash = sha256(UTF-8(JSON.stringify(steps)))`，小写 hex；
+> `steps` 形如 `[{"order":1,"description":"...","tool":"..."}]`，键按 order/description/tool
+> 顺序、无多余空白、不转义非 ASCII；`tool` 缺失按 `none`，`order` 重排为 1..N。
+> 只改 `plan_steps` 不改 `plan_hash/plan_version` 视为协议违规（「内容变了 hash 没变」漏洞）。
+>
+> 补充流程：前端收到 `plan_review` 后展示计划列表；用户 approve / edit / reject 后通过 HTTP
+> `POST /api/v1/tasks/{taskId}/confirm` 提交（`decision` + `expected_plan_hash`，
+> 由 Java 转发至 Python `POST /api/v1/tasks/{task_id}/plan-decision`）。
+> 陈旧 hash → HTTP 409 + `reason_code=plan_stale`，前端提示「计划已更新，请重新确认」。
 
 ### 5.6 `tts_request` — TTS 播报请求（可选）
 
@@ -527,6 +544,42 @@
 
 > 拒绝后该工具不执行，Python 会把「用户拒绝」作为工具结果回灌给模型并继续循环
 > （模型应说明它为什么需要这个命令，而不是重试同一命令）。
+
+---
+
+### 5.11 `plan_updated` — 计划已更新（**R-02 新增**）
+
+触发时机：计划在挂起确认期间被修改或重规划后（`decision=edit` 或自由文本转 `revise`），
+Python 用同结构事件刷新前端待确认计划，**不新增任务状态**（任务仍为 `waiting_input`）。
+
+```json
+{
+  "type": "plan_updated",
+  "timestamp": "2026-11-27T10:30:00.000Z",
+  "data": {
+    "task_id": 42,
+    "agent_id": 1,
+    "plan_hash": "c41d...64位小写hex",
+    "plan_version": 2,
+    "steps": [
+      {"order": 1, "description": "只读搜索 Desktop 目录下的 PDF", "tool": "file_search"},
+      {"order": 2, "description": "读取每个 PDF 的内容", "tool": "file_read"}
+    ],
+    "instruction": "改成只读"
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `task_id` / `agent_id` | Long | 同 `plan_review` |
+| `steps[]` | Array | 更新后的完整计划（结构同 5.5） |
+| `plan_hash` / `plan_version` | String / Integer | 更新后的 hash 与版本（必须同源变化） |
+| `instruction` | String | 可选：触发本次更新的用户意见（拒绝原因/修改说明） |
+
+> 前端处理：用本事件整体替换本地待确认计划，并显示「计划已更新，请重新确认」提示；
+> 旧客户端的未知事件按既有 `default` 分支忽略（向前兼容）。
+> 拒绝计划仍走既有 `task_status` / semantic event（`cancelled`），**不新造 UI 状态**。
 
 ---
 

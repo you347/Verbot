@@ -29,6 +29,7 @@ import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
 import com.verbot.task.dto.response.ToolPermissionPendingData;
 import com.verbot.task.service.TaskClarifyService;
+import com.verbot.task.service.PlanStaleException;
 import com.verbot.task.service.TaskSteerService;
 import com.verbot.task.service.TaskService;
 import com.verbot.task.service.ToolPermissionConflictException;
@@ -52,6 +53,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 任务模块接口，路径与 {@code contracts/openapi/java-api.yaml} 第七节严格一致。
@@ -160,6 +162,20 @@ public class TaskController {
             ToolPermissionConflictException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiResponse.fail(ResultCode.PARAM_INVALID, ex.getMessage()));
+    }
+
+    /**
+     * R-02：计划已陈旧（expected_plan_hash 不符/缺失）→ HTTP 409 + 40001 +
+     * {@code data.reason_code=plan_stale}，任务保持原状态。
+     *
+     * <p>用局部处理器而不是改全局 {@code GlobalExceptionHandler}（common 不在本卡白名单）；
+     * 冻结码表不扩充，reason_code 放在 data 中供前端机器识别。</p>
+     */
+    @ExceptionHandler(PlanStaleException.class)
+    public ResponseEntity<ApiResponse<Map<String, String>>> handlePlanStale(PlanStaleException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ApiResponse<>(ResultCode.PARAM_INVALID.getCode(), ex.getMessage(),
+                        Map.of("reason_code", "plan_stale")));
     }
 
     /**

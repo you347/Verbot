@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+============================================================================
+ Verbot Java 后端 —— Logback 配置（R-14 最小可观测）
+============================================================================
+ 用途   ：控制台保持 Spring Boot 默认 pattern（含颜色），文件按 100MB × 7
+          滚动写 <进程工作目录>/.run/logs/java.log（`.run/` 已 gitignored）。
+ 依据   ：doc/电子规划/ag/cards/R-14-OBSERVABILITY.md
+ 依赖   ：Spring Boot 4 自带 logback；未引入任何新依赖，未使用 JSON encoder
+          （避免额外引入 logstash-encoder），采用 pattern 方案。
+ 关联字段：run_id / task_id 通过 MDC 读取（%X）。当前业务层没有 filter /
+          interceptor 注入 MDC，故仅保留 pattern 占位：缺失时输出空值，
+          不伪造 run_id；后续如需注入只需 MDC.put("run_id", ...) 即可生效。
+ 覆盖   ：可用环境变量 VERBOT_LOG_DIR 覆盖日志目录。
+============================================================================
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+    <property name="LOG_DIR" value="${VERBOT_LOG_DIR:-.run/logs}"/>
+    <property name="LOG_FILE" value="${LOG_DIR}/java.log"/>
+
+    <!-- 文件 pattern：沿用 Boot 的文件格式，追加 MDC 关联字段占位 -->
+    <property name="VERBOT_FILE_LOG_PATTERN"
+              value="%d{${LOG_DATEFORMAT_PATTERN:-yyyy-MM-dd'T'HH:mm:ss.SSSXXX}} ${LOG_LEVEL_PATTERN:-%5p} ${PID:-} --- [%t] [run_id=%X{run_id:-}] [task_id=%X{task_id:-}] %-40.40logger{39} : %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}"/>
+
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_FILE}</file>
+        <encoder>
+            <pattern>${VERBOT_FILE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+        <!-- 100MB × 7：单文件 100MB 触发，保留 java.1.log ~ java.7.log -->
+        <rollingPolicy class="ch.qos.logback.core.rolling.FixedWindowRollingPolicy">
+            <fileNamePattern>${LOG_DIR}/java.%i.log</fileNamePattern>
+            <minIndex>1</minIndex>
+            <maxIndex>7</maxIndex>
+        </rollingPolicy>
+        <triggeringPolicy class="ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy">
+            <maxFileSize>100MB</maxFileSize>
+        </triggeringPolicy>
+    </appender>
+
+    <!-- logging.level.*（application*.yml）仍由 Spring Boot 在初始化后覆盖 root/具名级别 -->
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="FILE"/>
+    </root>
+</configuration>

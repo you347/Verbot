@@ -100,6 +100,7 @@ public class ToolPermissionService {
         }
         assertRunOwnedByTask(taskId, request.getRunId());
         validateBinding(request);
+        validateReasonCode(request.getReasonCode());
 
         ToolPermissionRecord existing = repository.find(approvalTaskId, request.getRequestId())
                 .orElse(null);
@@ -124,6 +125,7 @@ public class ToolPermissionService {
                 ToolPermissionRecord.STATUS_REQUESTED,
                 null,
                 truncate(request.getReason(), 512),
+                normalizeReasonCode(request.getReasonCode()),
                 null,
                 truncate(request.getWorkspacePath(), 1024),
                 request.getStepOrder(),
@@ -155,7 +157,7 @@ public class ToolPermissionService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "status 仅支持 pending");
         }
         try {
-            repository.expireOverdue(taskId);
+            repository.expireOverdue(taskId, ToolPermissionRecord.REASON_TIMEOUT);
         } catch (RuntimeException ex) {
             log.warn("标记过期审批失败（不阻断 pending 查询）：task_id={} error={}",
                     taskId, ex.getClass().getSimpleName());
@@ -187,7 +189,7 @@ public class ToolPermissionService {
             return;
         }
         if (isExpired(record)) {
-            repository.markExpired(taskId, request.getRequestId());
+            repository.markExpired(taskId, request.getRequestId(), ToolPermissionRecord.REASON_TIMEOUT);
             throw gone();
         }
         if (ToolPermissionRecord.STATUS_SUBMITTING.equals(record.status())) {
@@ -206,7 +208,8 @@ public class ToolPermissionService {
                 return;
             }
             if (isExpired(latest)) {
-                repository.markExpired(taskId, request.getRequestId());
+                repository.markExpired(taskId, request.getRequestId(),
+                        ToolPermissionRecord.REASON_TIMEOUT);
                 throw gone();
             }
             throw new ToolPermissionConflictException("审批状态正在变化，请稍后重试");
@@ -229,7 +232,13 @@ public class ToolPermissionService {
         String status = DECISION_DENY.equals(decision)
                 ? ToolPermissionRecord.STATUS_DENIED
                 : ToolPermissionRecord.STATUS_APPROVED;
-        int updated = repository.markDecided(taskId, record.requestId(), decision, status, userId);
+        // R-03P：用户拒绝写原因码 user；批准不写原因（保持 NULL）。
+        // repository 用 COALESCE 保留注册时 Python 提供的更具体原因（如 no_approver/policy）。
+        String reasonCode = DECISION_DENY.equals(decision)
+                ? ToolPermissionRecord.REASON_USER
+                : null;
+        int updated = repository.markDecided(taskId, record.requestId(), decision, status,
+                userId, reasonCode);
         if (updated == 0) {
             // Python 已放行但本地状态已变（并发 expired）：不谎报失败，记录告警即可。
             log.warn("审批已转发成功但本地状态未更新：approval_task_id={} request_id={}",
@@ -245,7 +254,7 @@ public class ToolPermissionService {
                                       ToolPermissionForwardException ex) {
         Integer upstream = ex.getUpstreamStatus();
         if (upstream != null && (upstream == 404 || upstream == 410)) {
-            repository.markExpired(taskId, record.requestId());
+            repository.markExpired(taskId, record.requestId(), ToolPermissionRecord.REASON_TIMEOUT);
             throw gone();
         }
         if (upstream != null && upstream == 409) {
@@ -328,6 +337,20 @@ public class ToolPermissionService {
         }
     }
 
+    private void validateReasonCode(String reasonCode) {
+        if (!StringUtils.hasText(reasonCode)) {
+            return;
+        }
+        if (!ToolPermissionRecord.REASON_CODES.contains(reasonCode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "reason_code 仅支持 user/timeout/no_approver/unavailable/policy/no_context");
+        }
+    }
+
+    private String normalizeReasonCode(String reasonCode) {
+        return StringUtils.hasText(reasonCode) ? reasonCode : null;
+    }
+
     private String writeArgs(Map<String, Object> args) {
         try {
             return objectMapper.writeValueAsString(args == null ? Map.of() : args);
@@ -364,6 +387,7 @@ public class ToolPermissionService {
                 record.status(),
                 record.decision(),
                 record.reason(),
+                record.reasonCode(),
                 record.lastError(),
                 record.workspacePath(),
                 record.stepOrder(),

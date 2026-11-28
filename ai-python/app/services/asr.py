@@ -50,6 +50,7 @@ from typing import Any, Optional
 import httpx
 
 from app.core.config import settings
+from app.core.http import internal_async_client
 from app.schemas.common import ApiError, ErrorCode
 from app.schemas.voice import VoiceAsrRequest, VoiceAsrResponse
 from app.schemas.voice_stream import build_asr_error, build_asr_final, build_asr_partial
@@ -265,6 +266,10 @@ async def _transcribe_via_dashscope(payload: VoiceAsrRequest) -> AsrResult:
     等价完成。
 
     超时保护：整段流程包在 ``asyncio.wait_for`` 内，超时按可切换的上游失败处理。
+
+    R-04 / trust_env：本通道走 dashscope SDK（SDK 内部自建连接），**不属于**本模块
+    的 ``httpx`` 客户端范围，保持默认行为（允许宿主代理）；需要关代理的是下面的
+    ``_transcribe_local_fallback``（本地 provider → ``internal_async_client``）。
     """
     try:
         from dashscope.audio.asr import Recognition, RecognitionCallback  # noqa: WPS433
@@ -384,6 +389,9 @@ async def _transcribe_local_fallback(payload: VoiceAsrRequest) -> AsrResult:
       不拼畸形 URL、不静默返回空文本、不改走云端冒充成功；
     - 请求 ``POST {base}/v1/audio/transcriptions``，multipart 传
       ``file`` + ``model`` + ``language``；用 ``httpx`` 直连，**不引入 openai 包**；
+    - R-04 / trust_env：本地 provider 走 ``internal_async_client``（``trust_env=False``），
+      不读取宿主 HTTP(S)_PROXY/NO_PROXY（异常 NO_PROXY 会令 httpx 构造阶段抛
+      ``InvalidURL``）；云端 DashScope 分支不经过本函数，保持默认；
     - 响应取 OpenAI 风格 ``text`` 字段（**不是**百炼的 ``output.sentence.text``）；
     - SenseVoice 标签按服务端已清理为前提，这里再清一道兜底，
       确保 ``<|...|>`` 不进入 ``AsrResult.text``；
@@ -412,7 +420,9 @@ async def _transcribe_local_fallback(payload: VoiceAsrRequest) -> AsrResult:
 
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        # 本地 provider → trust_env=False（内部工厂）；云端 provider 在
+        # ``_transcribe_via_dashscope`` 走 SDK，不受此处影响。
+        async with internal_async_client(timeout=timeout) as client:
             response = await client.post(url, files=files, data=data)
     except httpx.HTTPError as exc:
         raise AsrUpstreamError(f"本地语音通道连接失败：{exc}", switchable=True) from exc

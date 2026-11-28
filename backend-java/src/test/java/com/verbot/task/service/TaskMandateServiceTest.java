@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -421,6 +422,49 @@ class TaskMandateServiceTest {
         } finally {
             cleanup(fallbackTaskId);
             cleanup(stepTaskId);
+        }
+    }
+
+    @Test
+    @DisplayName("真实 MySQL：findStatus active→revoked；跨任务/不存在统一 404（不枚举）")
+    void realDb_findStatusActiveRevokedAndCrossTask() throws IOException {
+        assumeTrue(dbAvailable, "MySQL 不可用，未实测：" + dbUnavailableReason);
+        Path workspaceA = Files.createDirectories(tempWorkspace.resolve("status-a"));
+        Path workspaceB = Files.createDirectories(tempWorkspace.resolve("status-b"));
+        long taskA = insertTask(workspaceA.toString(), "text");
+        long taskB = insertTask(workspaceB.toString(), "text");
+        try {
+            TaskMandateService.Mandate mandate = realService.issue(
+                    task(taskA, 1L, 1L, workspaceA.toString(), "text"));
+
+            TaskMandateService.MandateStatusView active =
+                    realService.findStatus(taskA, mandate.id());
+            assertTrue(active.active(), "revoked_at IS NULL 必须 active");
+            assertFalse(active.revoked());
+            assertNull(active.revokedAt());
+            assertEquals(mandate.policyVersion(), active.policyVersion());
+            assertEquals(scopeOf(taskA).get("workspace_path"), active.workspacePath());
+            assertEquals(scopeOf(taskA).get("allowed_tools"), active.allowedTools());
+
+            // 跨任务：mandate 存在但不属于 taskB → 404
+            BusinessException cross = assertThrows(BusinessException.class,
+                    () -> realService.findStatus(taskB, mandate.id()));
+            assertEquals(ResultCode.NOT_FOUND.getCode(), cross.getCode());
+
+            // 不存在：同一任务下不存在的 mandate → 404
+            BusinessException missing = assertThrows(BusinessException.class,
+                    () -> realService.findStatus(taskA, mandate.id() + 999_999L));
+            assertEquals(ResultCode.NOT_FOUND.getCode(), missing.getCode());
+
+            realService.revoke(1L, taskA, "r12j status");
+            TaskMandateService.MandateStatusView revoked =
+                    realService.findStatus(taskA, mandate.id());
+            assertFalse(revoked.active());
+            assertTrue(revoked.revoked());
+            assertNotNull(revoked.revokedAt());
+        } finally {
+            cleanup(taskA);
+            cleanup(taskB);
         }
     }
 

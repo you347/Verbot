@@ -7,6 +7,14 @@
 # 查看：docker compose -f scripts/docker-compose.yml ps
 # 清空数据：docker compose -f scripts/docker-compose.yml down -v
 #
+# 【必需环境变量】REDIS_PASSWORD：Redis requirepass 口令。
+#   未设置时 docker compose 会直接报错退出（${REDIS_PASSWORD:?} 意图如此）。
+#   设置方法（PowerShell，仅当前终端）：$env:REDIS_PASSWORD = '<本地口令>'
+#   仓库/脚本/文档中禁止写入真实口令。
+#
+# 【端口绑定】mysql/redis/redisinsight 一律只绑 127.0.0.1，避免局域网裸奔；
+#   如需 LAN/WSL2 跨主机访问，用 docker-compose.override.yml 显式覆盖端口。
+#
 # 注意：Mosquitto（1883/9001）按架构决策 P0-P3 不启用，
 #      待 P5 恢复 ESP32 硬件时再取消注释。
 # ============================================
@@ -21,7 +29,7 @@ services:
       MYSQL_DATABASE: verbot
       TZ: Asia/Shanghai
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -45,13 +53,24 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
+      # 仅容器内可见；供 healthcheck 的 redis-cli 取用，避免口令写进 compose/命令行。
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    # requirepass 必填（未设置时 compose 直接失败）；protected-mode 保持开启。
+    command:
+      # redis-stack-server 入口（非 redis-server）：保留 search/timeseries 模块。
+      - redis-stack-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      - --protected-mode
+      - "yes"
     ports:
-      - "6380:6379"   # Redis 服务端口
-      - "8002:8001"   # RedisInsight 可视化
+      - "127.0.0.1:6380:6379"   # Redis 服务端口（仅回环）
+      - "127.0.0.1:8002:8001"   # RedisInsight 可视化（仅回环）
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # 口令从容器环境读取（$$ 由 compose 转义），不出现在 compose 文件与 docker inspect 的 cmd 中。
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5

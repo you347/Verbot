@@ -27,6 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 CommandMode = Literal["plan", "goal"]
 InputType = Literal["text", "voice"]
 MemorySearchScope = Literal["global", "agent"]
+#: R-02：计划决策枚举（contracts/openapi/python-internal.yaml#TaskPlanDecisionRequest）
+PlanDecisionValue = Literal["approve", "reject", "edit", "revise"]
 
 #: 重建索引单次最多条数（与 python-internal.yaml#MemoryReindexRequest 对齐）
 MEMORY_REINDEX_MAX_ITEMS = 100
@@ -204,6 +206,11 @@ class TaskExecuteRequest(BaseModel):
     approval_task_id: Optional[int] = Field(
         default=None, description="审批归属任务 ID（团队成员=父任务）"
     )
+    #: R-10P（契约 additive）：父任务 ID。仅 delegate/团队子任务允许携带；
+    #: Python 执行前校验父任务存在且深度 ≤2（顶层=1、子任务=2），旧请求缺省 None 行为不变。
+    parent_task_id: Optional[int] = Field(
+        default=None, description="父任务 ID（仅 delegate/团队子任务；None=顶层任务）"
+    )
 
 
 class TaskPermissionRequest(BaseModel):
@@ -259,6 +266,50 @@ class TaskInputRequest(BaseModel):
     session_id: str = Field(
         max_length=64,
         description="会话标识（P4.5）；续写必须携带，用于复用同一 thread_id",
+    )
+
+
+class TaskPlanStepItem(BaseModel):
+    """计划步骤快照 —— python-internal.yaml#TaskPlanStepItem（R-02）。
+
+    hash 口径与 Java ``PlanHashSupport`` 一致：``order`` 按数组顺序重排 1..N，
+    ``description`` 去首尾空白且 1..500 字，``tool`` 缺省 ``none``。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    order: Optional[int] = Field(default=None, ge=1, description="步骤序号（服务端重排 1..N）")
+    description: str = Field(
+        min_length=1, max_length=500, description="步骤描述（去空白后非空，≤500 字）"
+    )
+    tool: Optional[str] = Field(
+        default=None, max_length=100, description="预期工具代码；不需要工具时为 none"
+    )
+
+
+class TaskPlanDecisionRequest(BaseModel):
+    """计划决策 —— python-internal.yaml#TaskPlanDecisionRequest（R-02）。
+
+    Java 在 ``confirm`` decision 非空时转发；Python 以 ``Command(resume=...)``
+    恢复挂起在 ``await_confirmation`` 的图。``expected_plan_hash`` 只作为幂等键
+    组成部分（陈旧校验由 Java 完成，Python 不单独拒绝）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    decision: PlanDecisionValue = Field(description="approve/reject/edit/revise")
+    plan_steps: Optional[list[TaskPlanStepItem]] = Field(
+        default=None, description="计划快照（edit 为修改后步骤；approve/reject 可携带）"
+    )
+    instruction: Optional[str] = Field(
+        default=None, max_length=500, description="拒绝原因/修改意见；revise 时作为重规划指令"
+    )
+    expected_plan_hash: Optional[str] = Field(
+        default=None, max_length=64, description="用户在弹窗里看到的计划 hash（幂等键组成）"
+    )
+    session_id: str = Field(
+        max_length=64,
+        description="会话标识（续跑复用同一 thread_id）",
     )
 
 
@@ -496,6 +547,7 @@ __all__ = [
     "MemoryReindexItem",
     "MemoryReindexRequest",
     "MandateRevokedRequest",
+    "PlanDecisionValue",
     "SkillRef",
     "SubtaskDescriptor",
     "SupervisorTaskRequest",
@@ -505,4 +557,6 @@ __all__ = [
     "TeamRunRequest",
     "TaskInputRequest",
     "TaskMandate",
+    "TaskPlanDecisionRequest",
+    "TaskPlanStepItem",
 ]

@@ -242,6 +242,12 @@ class EffectQueue:
     def path(self) -> Path:
         return self._path
 
+    @property
+    def owner(self) -> str:
+        """本实例的租约标识（R-07：直发失败路径把它当 ``mark_dead`` 的 owner 守卫，
+        避免把其他 worker 已 claim 的 ``running`` 行标成 dead）。"""
+        return self._owner
+
     # ---------------- 连接管理 ----------------
 
     def _connect_sync(self) -> sqlite3.Connection:
@@ -540,21 +546,39 @@ class EffectQueue:
             )
         return bool(cursor.rowcount)
 
-    async def mark_dead(self, kind: str, key: str, generation: int, error: str) -> bool:
-        """直接置 ``dead``（回调适配层在自身 1/3/9 耗尽后调用，队列不再重复退避）。"""
+    async def mark_dead(
+        self,
+        kind: str,
+        key: str,
+        generation: int,
+        error: str,
+        *,
+        owner: Optional[str] = None,
+    ) -> bool:
+        """直接置 ``dead``（回调适配层在自身 1/3/9 耗尽后调用，队列不再重复退避）。
+
+        ``owner`` 为可选租约守卫（R-07 / Harness Phase 0）：给了 owner 时，其他 worker
+        已 claim 的 ``running`` 行不会被标 dead；``owner=None`` 保持旧调用兼容
+        （只按 generation 校验，与合并前一致）。
+        """
         return bool(
-            await self._run(self._mark_dead_sync, kind, key, int(generation), str(error))
+            await self._run(
+                self._mark_dead_sync, kind, key, int(generation), str(error), owner
+            )
         )
 
-    def _mark_dead_sync(self, kind: str, key: str, generation: int, error: str) -> bool:
+    def _mark_dead_sync(
+        self, kind: str, key: str, generation: int, error: str, owner: Optional[str]
+    ) -> bool:
         conn = self._connect_sync()
+        guard_sql, guard_params = _lease_guard(owner)
         with conn:
             cursor = conn.execute(
                 "UPDATE effect SET state='dead', last_error=?, owner=NULL, "
                 "lease_expires_at=NULL, updated_at=? "
                 "WHERE kind=? AND key=? AND generation=? "
-                "AND state IN ('pending','running','later')",
-                (error[:1000], _now_ms(), kind, key, generation),
+                "AND state IN ('pending','running','later')" + guard_sql,
+                (error[:1000], _now_ms(), kind, key, generation) + guard_params,
             )
         return bool(cursor.rowcount)
 

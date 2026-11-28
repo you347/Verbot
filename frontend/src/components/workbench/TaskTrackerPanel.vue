@@ -14,13 +14,21 @@
 import { computed, ref, watch } from 'vue'
 import { format_datetime, format_time_hm } from '@/utils/format'
 import type { OutputItem } from '@/api/resource'
+import type { TaskStepVerification } from '@/api/task'
 import {
+  event_key,
   project_trace,
   trace_attention_count,
   useEventTraceStore,
   type TraceItem
 } from '@/stores/eventTrace'
 import ToolCallCard from './ToolCallCard.vue'
+import {
+  verification_from_event,
+  verification_index_from_events,
+  verification_view,
+  type VerificationRef
+} from './verification'
 import type { WorkbenchStep, WorkbenchTaskHeader } from './types'
 
 const props = withDefaults(
@@ -80,6 +88,38 @@ const trace_items = computed<TraceItem[]>(() =>
     : project_trace(trace_state.value.events, props.steps)
 )
 const trace_attention = computed(() => trace_attention_count(trace_items.value))
+
+/**
+ * R-11：写后校验证据（既有 canonical 事件，不新增契约）。
+ * - 按 step_order 索引：工具卡在 TaskStep 之外补一条「校验 · 状态 + 短证据」；
+ * - 按事件 key 索引：独立的 verification 卡补 reason/证据 refs（无证据不渲染）。
+ */
+const verification_by_step = computed(() =>
+  verification_index_from_events(trace_state.value.events)
+)
+const verification_by_event = computed(() => {
+  const map = new Map<string, TaskStepVerification>()
+  for (const event of trace_state.value.events) {
+    const raw = verification_from_event(event)
+    if (raw) map.set(event_key(event), raw)
+  }
+  return map
+})
+
+function tool_verification(item: TraceItem): TaskStepVerification | null {
+  if (item.step_order == null) return null
+  return verification_by_step.value.get(item.step_order) ?? null
+}
+
+function verification_refs_for(key: string): VerificationRef[] {
+  const raw = verification_by_event.value.get(key)
+  return raw ? (verification_view(raw)?.refs ?? []) : []
+}
+
+function verification_reason_for(key: string): string {
+  const raw = verification_by_event.value.get(key)
+  return raw ? (verification_view(raw)?.reason ?? '') : ''
+}
 
 const trace_open = ref(true)
 const trace_user_toggled = ref(false)
@@ -369,6 +409,7 @@ const stop_text = computed(() => {
                   :step_order="item.step_order"
                   :input_params="item.step?.input_params ?? null"
                   :output_result="item.step?.output_result ?? null"
+                  :verification="tool_verification(item)"
                 />
                 <!-- 步骤 / 权限 / 校验 / checkpoint / 完成判定 / 错误 / 通用卡 -->
                 <article
@@ -387,8 +428,27 @@ const stop_text = computed(() => {
                     <span v-if="trace_time(item)" class="trace-card__time">{{ trace_time(item) }}</span>
                   </header>
                   <p v-if="item.subtitle" class="trace-card__sub">{{ item.subtitle }}</p>
+                  <!-- R-11：verification 卡补原因 + 短证据（无证据不渲染，不造明细） -->
+                  <p
+                    v-if="item.kind === 'verification' && verification_reason_for(item.key)"
+                    class="trace-card__sub trace-card__verify-reason"
+                    data-r11-trace-reason
+                  >{{ verification_reason_for(item.key) }}</p>
                   <dl v-if="item.refs.length" class="trace-card__refs">
                     <div v-for="ref in item.refs" :key="`${item.key}-${ref.label}`">
+                      <dt>{{ ref.label }}</dt>
+                      <dd><code>{{ ref.value }}</code></dd>
+                    </div>
+                  </dl>
+                  <dl
+                    v-if="item.kind === 'verification' && verification_refs_for(item.key).length"
+                    class="trace-card__refs trace-card__verify-refs"
+                    data-r11-trace-evidence
+                  >
+                    <div
+                      v-for="ref in verification_refs_for(item.key)"
+                      :key="`${item.key}-evidence-${ref.label}`"
+                    >
                       <dt>{{ ref.label }}</dt>
                       <dd><code>{{ ref.value }}</code></dd>
                     </div>
@@ -940,6 +1000,16 @@ const stop_text = computed(() => {
   line-height: 1.5;
   color: var(--text-2, #b4b4b4);
   overflow-wrap: anywhere;
+}
+/* R-11：校验原因沿用既有状态色（失败红 / 未验证黄），不新增色值 */
+.trace-card.is-failed .trace-card__verify-reason {
+  color: var(--st-error, #ff5a47);
+}
+.trace-card.is-warning .trace-card__verify-reason {
+  color: var(--st-waiting, #e3a72f);
+}
+.trace-card__verify-refs dt {
+  min-width: 52px;
 }
 .trace-card__refs {
   display: flex;

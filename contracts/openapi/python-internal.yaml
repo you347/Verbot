@@ -354,6 +354,92 @@ paths:
   #   session_id 必带（复用 thread_id=session_id，D56；仿 /input 先例）。
   #   幂等 Redis 键由 Python 写读（clarify:resume / steer:*，ADR §六，D58）。
   # ---------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # 新增（R-02 契约冻结，只增不改）：计划决策（approve / reject / edit / revise）
+  #   对应 Java 侧：POST /api/v1/tasks/{task_id}/confirm（decision 非空时 Java 调本端点）。
+  #   Java 是任务状态真源（executing/cancelled 由 Java 落库）；Python 只负责用
+  #   Command(resume=...) 恢复挂起图并按 decision 更新图内计划。
+  #   旧 /input 保留：plan 挂起时收到自由文本 → 转 revise（最多 1 次），不默认确认。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/plan-decision:
+    post:
+      operationId: pythonTaskPlanDecision
+      tags:
+        - internal
+      summary: 转发计划决策给 Python（approve/reject/edit/revise）
+      description: |
+        Java 在用户对 plan 计划做出决策后调用本端点，Python 以 `Command(resume=...)`
+        在同一 thread_id 上恢复 `await_confirmation` 挂起点。
+
+        **幂等**：同一 `task_id + expected_plan_hash + decision` 10 分钟内只生效一次
+        （Redis SETNX `plan-decision:{task_id}:{expected_plan_hash}:{decision}`）；
+        重复投递返回首次结果，不重复推进图。
+
+        **hash 口径**（四方一致，见 `contracts/ws/events.md` §5.5）：
+        `plan_hash = sha256(UTF-8(JSON.stringify(steps)))`，小写 hex；
+        steps 为 `[{"order":1,"description":"...","tool":"..."}]`，键按 order/description/tool
+        顺序、无多余空白、不转义非 ASCII；`tool` 缺失按 `none`、`order` 按数组下标重排 1..N。
+        `expected_plan_hash` 是用户在弹窗里看到的计划 hash（幂等键组成部分）；
+        Java 已做陈旧校验，Python **不得**仅因与挂起态 hash 不同而拒绝——`plan_steps`
+        （若提供）是 Java 持久化计划的权威快照，Python 以它更新图内计划与 plan_hash。
+
+        **decision 语义**：
+        - `approve` → 计划确认，条件边进入 execute；
+        - `edit` → 用 `plan_steps` 更新图内计划（plan_revision+1）并按确认继续；
+        - `reject` → 进入 `plan_rejected`（发通知 + final_output，不执行）；
+          任务状态由 Java 置 cancelled，**本端点不调用 stop_task**；
+        - `revise` → 带 instruction 重规划（仅 /input 自由文本转译时使用，最多 1 次）。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskPlanDecisionRequest'
+      responses:
+        '200':
+          description: 已受理决策（幂等命中返回首次结果）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        description: 决策受理结果
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                          decision:
+                            type: string
+                            enum:
+                              - approve
+                              - reject
+                              - edit
+                              - revise
+                          plan_hash:
+                            type: string
+                            nullable: true
+                            description: Python 图内计划更新后的 hash（小写 hex）
+                          plan_version:
+                            type: integer
+                            description: Python 图内计划版本（与 Java 同源口径 +1）
+                          status:
+                            type: string
+                            description: 受理后的运行状态（如 executing/waiting_input）
+                          message:
+                            type: string
+
   /api/v1/tasks/{task_id}/clarify:
     post:
       operationId: pythonTaskClarify
@@ -898,6 +984,15 @@ components:
           type: integer
           format: int64
           description: 任务 ID
+        parent_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            父任务 ID（R-10 additive，可选；顶层任务不下发该字段/为 null，旧行为不变）。
+            值取 Java 侧 {@code tasks.parent_task_id}，Java 只下发「已存在且未删除、自身为
+            顶层任务（深度 ≤2）」的父 ID，不自造父 ID。Python 在 R-10P 接入前可忽略
+            （请求模型忽略未知字段）；接入后用于团队/委派子任务校验。
         agent_id:
           type: integer
           format: int64
@@ -1167,6 +1262,70 @@ components:
           type: string
           nullable: true
           description: 运行实例 ID（V2-A1；可选绑定）
+
+    # ---------------------------------------------------------------------
+    # 新增（R-02 契约冻结，只增不改）：计划决策请求体
+    #   session_id 必带（复用 thread_id=session_id，D56；仿 /input 先例）。
+    # ---------------------------------------------------------------------
+    TaskPlanDecisionRequest:
+      type: object
+      description: 计划决策转发请求体（R-02；Java 在 confirm decision 非空时调用）
+      required:
+        - decision
+        - session_id
+      properties:
+        decision:
+          type: string
+          enum:
+            - approve
+            - reject
+            - edit
+            - revise
+          description: 计划决策；approve/edit 成功后图继续执行，reject 收口不执行
+        plan_steps:
+          type: array
+          nullable: true
+          description: |
+            计划步骤快照（Java `tasks.plan_steps` 的权威副本）。
+            edit 时为用户修改后的步骤；approve/reject 时可携带当前计划（Python 以它对齐图内计划）。
+          items:
+            $ref: '#/components/schemas/TaskPlanStepItem'
+        instruction:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: 可选：拒绝原因 / 修改意见；revise 时作为重规划指令
+        expected_plan_hash:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: |
+            用户在弹窗里看到的计划 SHA-256（小写 hex）；幂等键组成部分。
+            Java 已做陈旧校验，Python 不单独据此拒绝。
+        session_id:
+          type: string
+          maxLength: 64
+          description: 会话标识（D56）；Command(resume=) 复用同一 thread_id
+
+    TaskPlanStepItem:
+      type: object
+      description: 计划步骤（与 Java `TaskPlanStep` 同形；hash 规范化输入）
+      required:
+        - description
+      properties:
+        order:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: 步骤序号（服务端按数组顺序重排 1..N；hash 计算使用重排后的值）
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+        tool:
+          type: string
+          nullable: true
+          description: 预期工具代码；不需要工具时为 `none`
 
     TaskInputRequest:
       type: object

@@ -66,6 +66,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -508,6 +509,7 @@ class TaskServiceImplTest {
         verify(pythonInternalClient).executeTask(captor.capture());
         TaskExecutePayload payload = captor.getValue();
         assertEquals(50L, payload.getTaskId());
+        assertNull(payload.getParentTaskId(), "顶层任务不得携带/伪造 parent_task_id");
         assertEquals(5L, payload.getAgentId());
         assertEquals(1L, payload.getUserId());
         assertSame(config, payload.getAgentConfig());
@@ -517,6 +519,55 @@ class TaskServiceImplTest {
         assertEquals("executing", data.getStatus());
         verify(taskMapper).update(isNull(), any());
         verify(taskStepMapper).insert(any(TaskStep.class));
+    }
+
+    @Test
+    @DisplayName("R-10J：子任务派发 → payload 携带 tasks.parent_task_id（父为已存在顶层任务）")
+    void execute_childTaskCarriesParentTaskId() {
+        Task task = task(52L, 1L, 5L, "created");
+        task.setParentTaskId(50L);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        when(taskMapper.selectById(50L)).thenReturn(task(50L, 1L, 5L, "executing"));
+        Agent agent = agent(5L, 1L, 7L);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(7L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("qq-key");
+        apiKey.setEncryptedKey("AES-CIPHERTEXT");
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
+        when(agentConfigAssembler.assemble(agent, "qq-key"))
+                .thenReturn(new AgentConfigPayload());
+        when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("22222222-2222-2222-2222-222222222222");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
+
+        service.execute(1L, 52L);
+
+        ArgumentCaptor<TaskExecutePayload> captor = ArgumentCaptor.forClass(TaskExecutePayload.class);
+        verify(pythonInternalClient).executeTask(captor.capture());
+        assertEquals(52L, captor.getValue().getTaskId());
+        assertEquals(50L, captor.getValue().getParentTaskId(),
+                "parent_task_id 必须取自 tasks.parent_task_id，不得伪造");
+    }
+
+    @Test
+    @DisplayName("R-10J：父任务不存在/已删除 → 40001 拒绝派发，不占槽/不调 Python")
+    void execute_childTaskWithMissingParentRejected() {
+        Task task = task(53L, 1L, 5L, "created");
+        task.setParentTaskId(999L);
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        // selectById(999L) 未打桩 → 父任务不存在
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.execute(1L, 53L));
+
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        verify(taskDispatchLimiter, never()).tryAcquire(anyLong(), anyLong());
+        verify(pythonInternalClient, never()).executeTask(any());
     }
 
     @Test
@@ -1396,6 +1447,8 @@ class TaskServiceImplTest {
     void updatePlanSteps_renumbersAndPersists() {
         when(taskMapper.selectOne(any())).thenReturn(task(60L, 1L, 5L, "planning"));
         when(objectMapper.writeValueAsString(any())).thenReturn("[{\"order\":1}]");
+        // R-02：计划落库带 plan_version 条件更新，命中才返回成功
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
         List<TaskPlanStep> steps = List.of(
                 new TaskPlanStep(null, "  第一步  ", null),
                 new TaskPlanStep(99, "第二步", "shell_exec"));
@@ -1417,6 +1470,7 @@ class TaskServiceImplTest {
     void updatePlanSteps_allowsWaitingInput() {
         when(taskMapper.selectOne(any())).thenReturn(task(61L, 1L, 5L, "waiting_input"));
         when(objectMapper.writeValueAsString(any())).thenReturn("[{\"order\":1}]");
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
 
         TaskPlanStepsData data = service.updatePlanSteps(1L, 61L,
                 List.of(new TaskPlanStep(null, "挂起态修改", "none")));

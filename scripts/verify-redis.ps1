@@ -17,6 +17,8 @@
 
     设计要点：
       - 【直连 Redis】，不依赖 docker，也不要求本机安装 redis-cli（内置最小 RESP 客户端）。
+      - Redis 已启用 requirepass：口令只从环境变量 REDIS_PASSWORD 读取，连接后先 AUTH；
+        未设置时按无密码实例校验（回退）。任何输出都不打印口令。
       - P1 阶段这些键由 Python 侧（Wave 2 的 T6/T7）写入，Wave 1 结束时本应为空；
         因此键不存在时输出「尚无数据」提示，而【不是】报错。
       - 退出码：全部通过 / 无键 时为 0；存在规范不符项时为 1；端口不可达时为 2。
@@ -170,6 +172,7 @@ finally { $probe.Close() }
 if (-not $portOk) {
     Write-Host "[失败] $RedisHost`:$RedisPort 未监听或不可达。" -ForegroundColor Red
     Write-Host '        请先启动 Redis（本机原生服务或 docker compose -f scripts/docker-compose.yml up -d）。' -ForegroundColor DarkGray
+    Write-Host '        若 compose 报「set REDIS_PASSWORD」：先设置 $env:REDIS_PASSWORD 再启动。' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '总体结论：端口不可达，未执行键规范校验。' -ForegroundColor Red
     exit 2
@@ -178,6 +181,16 @@ Write-Host "[通过] $RedisHost`:$RedisPort 可达。" -ForegroundColor Green
 
 $conn = New-RedisConnection -HostName $RedisHost -Port $RedisPort
 try {
+    # 认证：口令只从环境变量读取（不新增明文参数，避免进入命令历史/日志）；
+    # 认证失败时 Send-RedisCommand 抛出的是 Redis 错误文本，不包含口令本身。
+    if ($env:REDIS_PASSWORD) {
+        Send-RedisCommand -Conn $conn -CommandArgs @('AUTH', $env:REDIS_PASSWORD) | Out-Null
+        Write-Host '[通过] AUTH 成功（已使用 REDIS_PASSWORD，口令不显示）。' -ForegroundColor Green
+    }
+    else {
+        Write-Host '[提示] 未设置 REDIS_PASSWORD：按无密码实例校验（服务端启用 requirepass 时会返回 NOAUTH）。' -ForegroundColor DarkGray
+    }
+
     $pong = Send-RedisCommand -Conn $conn -CommandArgs @('PING')
     Write-Host ("[通过] PING -> {0}" -f $pong.Value) -ForegroundColor Green
 

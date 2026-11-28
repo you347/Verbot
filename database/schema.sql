@@ -226,9 +226,14 @@ CREATE TABLE tasks (
   token_budget   INT             DEFAULT NULL COMMENT '任务 token 预算（NULL=不限制；达 80% 提示，达 100% 停止）',
   budget_exceeded TINYINT        NOT NULL DEFAULT 0 COMMENT '是否因超出 token 预算而停止：0=否 1=是',
   plan_steps     JSON            DEFAULT NULL COMMENT '已确认的计划步骤，如 [{"order":1,"description":"读取 test.txt","tool":"file_read"}]（plan 模式；null 表示无计划）',
+  plan_hash      CHAR(64)        DEFAULT NULL COMMENT '计划规范化 JSON 的 SHA-256（小写 hex；R-02；NULL=无计划/旧任务，确认时跳过校验）',
+  plan_version   INT             NOT NULL DEFAULT 0 COMMENT '计划版本：每次生成/编辑 +1（R-02；与 plan_hash 同源更新）',
   status         VARCHAR(20)     NOT NULL DEFAULT 'created' COMMENT '任务状态：created/planning/executing/waiting_input/done/error/retrying/cancelled',
   result_summary TEXT            DEFAULT NULL COMMENT '任务结果摘要',
   error_message  TEXT            DEFAULT NULL COMMENT '错误信息（status=error 时）',
+  stop_requested_at DATETIME     DEFAULT NULL COMMENT '用户发起停止请求的时间（R-07：进入 stop 即写）',
+  stop_confirmed_at DATETIME     DEFAULT NULL COMMENT 'Python 确认停止的时间（R-07：仅成功确认后写，不伪造）',
+  stop_error     VARCHAR(255)    DEFAULT NULL COMMENT '停止失败原因（R-07：best-effort；成功时 NULL）',
   retry_count    INT             NOT NULL DEFAULT 0 COMMENT '重试次数',
   pinned         TINYINT         NOT NULL DEFAULT 0 COMMENT '是否置顶：0-否 1-是（侧边栏任务管理）',
   is_deleted     TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记：0-正常 1-已删除（列表过滤，数据保留）',
@@ -252,6 +257,7 @@ DROP TABLE IF EXISTS task_steps;
 CREATE TABLE task_steps (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '步骤ID，主键',
   task_id       BIGINT UNSIGNED NOT NULL COMMENT '所属任务ID，外键→tasks.id',
+  run_id        VARCHAR(36)     DEFAULT NULL COMMENT '来源运行 ID（task_runs.run_id；R-07 引入）；NULL=历史/legacy 行（不伪造）',
   parent_step_id BIGINT UNSIGNED DEFAULT NULL COMMENT '父步骤ID（分层/嵌套；NULL 为顶层，P2.7 引入）',
   step_order    INT             NOT NULL COMMENT '步骤序号（从 1 开始）',
   description   VARCHAR(500)    NOT NULL COMMENT '步骤描述（Agent 规划生成）',
@@ -267,9 +273,30 @@ CREATE TABLE task_steps (
   completed_at  DATETIME        DEFAULT NULL COMMENT '完成时间',
   updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
-  KEY idx_task_steps_task_id_step_order (task_id, step_order),
+  UNIQUE KEY uk_task_steps_run_order (task_id, run_id, step_order),
   KEY idx_task_steps_task_id_parent (task_id, parent_step_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行步骤表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行步骤表（R-07：唯一键按 run 维度，重试不覆盖历史）';
+
+-- ----------------------------------------------------------------------------
+-- 8.1 task_plan_steps — 计划步骤执行对账表（R-02）
+--     Python 执行期按 run best-effort 写入；Java 只在任务详情读取。
+--     extra = 计划外的实际步骤（尽力匹配，不伪造 done）。
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS task_plan_steps;
+CREATE TABLE task_plan_steps (
+  id                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '对账行ID，主键',
+  task_id             BIGINT UNSIGNED NOT NULL COMMENT '所属任务ID，外键→tasks.id',
+  run_id              VARCHAR(36)     DEFAULT NULL COMMENT '来源运行 ID（task_runs.run_id）；NULL=无 run 的历史/异常写入',
+  step_order          INT             NOT NULL COMMENT '计划内步骤序号（从 1 开始；extra 行沿用实际步骤序号）',
+  description         VARCHAR(500)    NOT NULL COMMENT '步骤描述（计划原文；extra 行为实际步骤描述）',
+  tool                VARCHAR(50)     DEFAULT NULL COMMENT '计划/实际使用的工具代码；none=不需要工具',
+  status              VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT '对账状态：pending/done/skipped/failed/extra',
+  evidence_step_order INT             DEFAULT NULL COMMENT '对应的 task_steps.step_order（尽力匹配；未匹配为 NULL）',
+  updated_at          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_plan_steps_run_order (task_id, run_id, step_order),
+  KEY idx_task_plan_steps_task_updated (task_id, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='计划步骤执行对账表（R-02；Java 只读，Python 写入）';
 
 -- ----------------------------------------------------------------------------
 -- 9. task_snapshots — 任务快照表（P1 复原功能，P0 仅预留结构）
@@ -338,6 +365,8 @@ CREATE TABLE outputs (
   PRIMARY KEY (id),
   KEY idx_outputs_user_id_agent_id_is_deleted (user_id, agent_id, is_deleted)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='产出文件表';
+-- 注：outputs.task_id 的查询索引由外键 fk_outputs_task_id（下方 ALTER）自动创建
+--     （索引名 fk_outputs_task_id，首列 task_id），R-07 复核后不重复新增。
 
 -- ----------------------------------------------------------------------------
 -- 12. notifications — 消息通知表
@@ -374,12 +403,16 @@ CREATE TABLE global_memories (
   category   VARCHAR(30)     NOT NULL COMMENT '记忆分类：preference/personal_info/habit/special_memory',
   content    TEXT            NOT NULL COMMENT '记忆内容',
   source     VARCHAR(20)     NOT NULL DEFAULT 'manual' COMMENT '来源：manual=手动添加 / ai_extracted=AI 提取',
+  review_status VARCHAR(16)  NOT NULL DEFAULT 'approved' COMMENT '审核状态：pending=AI 抽取待审核 / approved=已通过 / rejected=已拒绝（R-09；旧行默认 approved）',
+  approved_by BIGINT         DEFAULT NULL COMMENT '审核人用户ID（R-09；逻辑关联 users.id，不设物理外键；旧行为 NULL）',
+  approved_at DATETIME       DEFAULT NULL COMMENT '审核通过时间（R-09；仅 approve 写，reject 保持 NULL）',
   vector_id  VARCHAR(100)    DEFAULT NULL COMMENT 'ChromaDB 中对应的向量ID（P3 阶段填充）',
   is_deleted TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除标记（仅用户可手动删除，AI 不可删）',
   created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
-  KEY idx_global_memories_user_id_is_deleted (user_id, is_deleted)
+  KEY idx_global_memories_user_id_is_deleted (user_id, is_deleted),
+  KEY idx_global_memories_user_review_status (user_id, review_status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='全局长期记忆表（共享+长期）';
 
 -- ----------------------------------------------------------------------------
@@ -634,12 +667,17 @@ CREATE TABLE llm_usage (
   user_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '关联用户ID，外键→users.id',
   agent_id      BIGINT UNSIGNED DEFAULT NULL COMMENT '关联 Agent ID，外键→agent_configs.id',
   task_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID，外键→tasks.id',
+  run_id        VARCHAR(36)     DEFAULT NULL COMMENT '来源运行 ID（task_runs.run_id；R-07）；NULL=未知/系统级',
   model_name    VARCHAR(50)     NOT NULL COMMENT '模型名（如 qwen-plus）',
   input_tokens  INT             DEFAULT NULL COMMENT '输入 Token',
   output_tokens INT             DEFAULT NULL COMMENT '输出 Token',
   llm_calls     INT             NOT NULL DEFAULT 0 COMMENT 'LLM 调用次数',
   comm_requests INT             NOT NULL DEFAULT 0 COMMENT '通信请求次数',
-  cache_hits    INT             NOT NULL DEFAULT 0 COMMENT '缓存命中次数',
+  cache_hits    INT             NOT NULL DEFAULT 0 COMMENT '缓存命中次数（旧口径，保留兼容；R-07 起不再作为 provider prompt cache 计量）',
+  cached_input_tokens INT       DEFAULT NULL COMMENT '供应商 prompt cache 命中输入 token（R-07；NULL=未上报，不得写 0）',
+  cache_creation_input_tokens INT DEFAULT NULL COMMENT '供应商 prompt cache 写入输入 token（R-07；NULL=未上报）',
+  cache_report_status VARCHAR(16) DEFAULT NULL COMMENT '缓存上报状态：reported/not_reported/unsupported（R-07）；NULL=未知',
+  tool_cache_hits INT           DEFAULT NULL COMMENT '工具结果缓存命中次数（R-07 预留，H4 启用）；NULL=未采集',
   wait_ms       INT             DEFAULT NULL COMMENT '请求等待时间（毫秒）',
   duration_ms   INT             DEFAULT NULL COMMENT '任务/调用耗时（毫秒）',
   success       TINYINT         NOT NULL DEFAULT 1 COMMENT '是否成功：1=成功 0=失败',
@@ -994,7 +1032,8 @@ INSERT INTO task_slot_scopes (scope_key) VALUES ('global');
 --   不能改造成正文容器。故本表独立承载原文。
 --
 --   与 task_steps 的分工（刻意保留两套语义，不做合并）：
---     - task_steps：步骤视图，允许同一 (task_id, step_order) 被后续上报原地更新（现状）；
+--     - task_steps：步骤视图，允许同一 (task_id, run_id, step_order) 被后续上报原地更新
+--       （R-07 起带 run 维度；历史行 run_id=NULL 不参与唯一判定）；
 --     - 本表：结果账本，一次工具执行一行，【只 INSERT，不提供任何 UPDATE/DELETE 路径】
 --       （retention 清理除外），重复投递靠唯一键 + INSERT IGNORE 吸收。
 --
@@ -1089,6 +1128,9 @@ CREATE TABLE team_templates (
 --   写权归属：Java（task 包 ToolPermissionService / ToolPermissionRepository）。
 --   迁移脚本见 database/migrations/2026-11-26_tool_permission_requests.sql
 --   （回滚脚本同目录 2026-11-26_tool_permission_requests_rollback.sql）。
+--   R-03P 增量（additive）：新增 reason_code（拒绝/结束原因码，旧行 NULL），
+--   迁移脚本见 database/migrations/2026-11-27_tool_permission_reason.sql
+--   （回滚脚本同目录 2026-11-27_tool_permission_reason_rollback.sql）。
 DROP TABLE IF EXISTS tool_permission_requests;
 CREATE TABLE tool_permission_requests (
   id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
@@ -1106,6 +1148,7 @@ CREATE TABLE tool_permission_requests (
   status           VARCHAR(16)     NOT NULL DEFAULT 'requested' COMMENT 'requested/submitting/approved/denied/failed/expired',
   decision         VARCHAR(16)     DEFAULT NULL COMMENT '用户决定：allow_once/allow_task/deny',
   reason           VARCHAR(512)    DEFAULT NULL COMMENT '请求说明（给用户看的原因）',
+  reason_code      VARCHAR(32)     DEFAULT NULL COMMENT '拒绝/结束原因码（R-03P）：user/timeout/no_approver/unavailable/policy/no_context；NULL=历史行或批准',
   last_error       VARCHAR(256)    DEFAULT NULL COMMENT '最近一次转发失败原因（可重试；不改变决策语义）',
   workspace_path   VARCHAR(1024)   DEFAULT NULL COMMENT '当前工作区路径',
   step_order       INT             DEFAULT NULL COMMENT '对应任务步骤序号（可空）',

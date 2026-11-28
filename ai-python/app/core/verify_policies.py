@@ -3,15 +3,18 @@
 覆盖
 ----
 - ``file_write``：本机只读回读（存在/大小；mode=w 内容哈希；mode=a 仅大小）；
+- ``office_docx_write`` / ``office_xlsx_write``：python-docx/openpyxl **重新打开**校验
+  （存在/可解析/段落或表数/表头），失败 failed、解析异常 unverified（R-11）；
 - ``kwey_write/create/append``：经 ``kwey.read`` 只读回读（内容包含/一致）；
 - ``daymind_create/update/delete_task``、``create/check_habit``：经 DayMind GET 只读回查；
-- ``code_exec/shell_exec``：**无通用只读探针** → 默认 ``unverified``（不自动完成，2026-11-22 用户裁决）；
+- ``code_exec/shell_exec``：无通用只读探针；**模型声明 expected_path 时**只读检查该
+  交付物（存在/大小/短哈希，不执行命令），未声明仍默认 ``unverified``（不自动完成）；
 - 读类工具：``None``（跳过校验，调用方不改变行为）。
 
 边界
 ----
-- 未注册的写/外部工具（当前即 exec 两枚）由 ``TOOL_MODES`` 兜底为 unverified，
-  不允许静默当成功；启动时打印一次覆盖缺口告警（写工具注册完整性自检）；
+- 未注册的写/外部工具（当前即 exec 两枚在未声明交付物时）由 ``TOOL_MODES`` 兜底为
+  unverified，不允许静默当成功；启动时打印一次覆盖缺口告警（写工具注册完整性自检）；
 - 探针只读、超时 ≤2s；异常/超时 → unverified；
 - 证据只放短字段，不放正文/密钥；
 - 本模块不依赖 orchestrator；单测 monkeypatch ``verify_probes``/工具客户端注入 fake。
@@ -43,6 +46,27 @@ FILE_WRITE_SPEC = VerificationSpec(
     probe_label="file_read_back",
     note="写后只读回读：路径存在、大小一致、mode=w 时内容哈希一致",
 )
+OFFICE_DOCX_WRITE_SPEC = VerificationSpec(
+    tool="office_docx_write",
+    mode="write",
+    probe_label="office_docx_reopen",
+    note="写后重新打开 .docx：存在/可解析/段落数/表数/表头",
+)
+OFFICE_XLSX_WRITE_SPEC = VerificationSpec(
+    tool="office_xlsx_write",
+    mode="write",
+    probe_label="office_xlsx_reopen",
+    note="写后重新打开 .xlsx：存在/可解析/工作表数/表头",
+)
+EXEC_DELIVERABLE_SPECS: dict[str, VerificationSpec] = {
+    tool: VerificationSpec(
+        tool=tool,
+        mode="external",
+        probe_label="deliverable_path",
+        note="声明式交付物：只读检查 expected_path（存在/大小/短哈希），不执行命令",
+    )
+    for tool in ("code_exec", "shell_exec")
+}
 KWEY_WRITE_SPEC = VerificationSpec(
     tool="kwey_write", mode="external", probe_label="kwey_read"
 )
@@ -72,6 +96,8 @@ POLICIES: dict[str, VerificationSpec] = {
     spec.tool: spec
     for spec in (
         FILE_WRITE_SPEC,
+        OFFICE_DOCX_WRITE_SPEC,
+        OFFICE_XLSX_WRITE_SPEC,
         KWEY_WRITE_SPEC,
         KWEY_CREATE_SPEC,
         KWEY_APPEND_SPEC,
@@ -95,8 +121,11 @@ TOOL_MODES: dict[str, str] = {
     "kwey_read": "read_only",
     "daymind_query_schedule": "read_only",
     "daymind_due_reminders": "read_only",
+    "office_read": "read_only",
     # 写/外部
     "file_write": "write",
+    "office_docx_write": "write",
+    "office_xlsx_write": "write",
     "kwey_write": "external",
     "kwey_create": "external",
     "kwey_append": "external",
@@ -113,15 +142,15 @@ _MISSING_POLICIES = sorted(
     tool for tool, mode in TOOL_MODES.items() if mode != "read_only" and tool not in POLICIES
 )
 if _MISSING_POLICIES:
-    # 写工具注册完整性自检：缺口显式告警（默认 unverified，不静默当成功）
+    # 写工具注册完整性自检：缺口显式告警（未声明交付物时默认 unverified，不静默当成功）
     logger.warning(
-        "写后校验策略缺口：以下写/外部工具未注册只读探针，将被默认 unverified（不自动完成）：%s",
+        "写后校验策略缺口：以下写/外部工具未注册固定只读探针，未声明交付物时将默认 unverified：%s",
         _MISSING_POLICIES,
     )
 
 
 def missing_policies() -> list[str]:
-    """返回未注册探针的写/外部工具（供测试/运维自检）。"""
+    """返回未注册固定探针的写/外部工具（exec 两枚；未声明 expected_path 时 unverified）。"""
     return list(_MISSING_POLICIES)
 
 
@@ -222,14 +251,129 @@ def _daymind_probe(tool: str, data: Any, call_args: Mapping[str, Any]) -> Option
     return None
 
 
+def _office_probe(
+    tool: str, data: Any, call_args: Mapping[str, Any]
+) -> Optional[Callable[[], Any]]:
+    payload = _data_map(data)
+    path_value = payload.get("path") or call_args.get("path")
+    if not isinstance(path_value, str) or not path_value.strip():
+        return None
+    if tool == "office_docx_write":
+        blocks = call_args.get("blocks")
+        return lambda: verify_probes.probe_office_docx(
+            path_value, expected=payload, blocks=blocks
+        )
+    sheets = call_args.get("sheets")
+    return lambda: verify_probes.probe_office_xlsx(
+        path_value, expected=payload, sheets=sheets
+    )
+
+
 def _build_probe(tool: str, data: Any, call_args: Mapping[str, Any]) -> Optional[Callable[[], Any]]:
     if tool == "file_write":
         return _file_write_probe(data, call_args)
+    if tool in ("office_docx_write", "office_xlsx_write"):
+        return _office_probe(tool, data, call_args)
     if tool in ("kwey_write", "kwey_create", "kwey_append"):
         return _kwey_probe(tool, data, call_args)
     if tool.startswith("daymind_"):
         return _daymind_probe(tool, data, call_args)
     return None
+
+
+def _expected_path_declared(
+    data: Any, call_args: Mapping[str, Any]
+) -> tuple[bool, Any]:
+    """exec 的声明式交付物：返回 (是否声明, 原始值)。"""
+    payload = _data_map(data)
+    if "expected_path" in call_args:
+        value = call_args.get("expected_path")
+        return value not in (None, ""), value
+    if "expected_path" in payload:
+        value = payload.get("expected_path")
+        return value not in (None, ""), value
+    return False, None
+
+
+def _verify_exec_result(
+    tool: str,
+    ok: bool,
+    message: str,
+    data: Any,
+    call_args: Mapping[str, Any],
+    workspace_path: Optional[str],
+) -> VerificationResult:
+    """exec 无通用探针：仅当模型声明 expected_path 时做只读交付物检查。"""
+    spec = EXEC_DELIVERABLE_SPECS[tool]
+    outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
+    payload = _data_map(data)
+    exit_code = payload.get("exit_code")
+    if not ok:
+        return verify_side_effect(spec, outcome, probe=None)
+    declared, expected_path = _expected_path_declared(data, call_args)
+    if not declared:
+        evidence = (
+            {"exit_code": exit_code}
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool)
+            else None
+        )
+        return VerificationResult(
+            tool,
+            "unverified",
+            "exec 未声明 expected_path：无可复核的只读探针（默认不判完成）",
+            evidence,
+        )
+    if not isinstance(expected_path, str) or not expected_path.strip():
+        return VerificationResult(
+            tool,
+            "failed",
+            "expected_path 声明非法（必须是非空字符串）",
+            {"declared": False},
+        )
+    probe = lambda: verify_probes.probe_exec_deliverable(  # noqa: E731
+        expected_path, workspace_path=workspace_path, exit_code=exit_code
+    )
+    return verify_side_effect(spec, outcome, probe)
+
+
+async def _verify_exec_result_async(
+    tool: str,
+    ok: bool,
+    message: str,
+    data: Any,
+    call_args: Mapping[str, Any],
+    workspace_path: Optional[str],
+) -> VerificationResult:
+    spec = EXEC_DELIVERABLE_SPECS[tool]
+    outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
+    payload = _data_map(data)
+    exit_code = payload.get("exit_code")
+    if not ok:
+        return await verify_side_effect_async(spec, outcome, probe=None)
+    declared, expected_path = _expected_path_declared(data, call_args)
+    if not declared:
+        evidence = (
+            {"exit_code": exit_code}
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool)
+            else None
+        )
+        return VerificationResult(
+            tool,
+            "unverified",
+            "exec 未声明 expected_path：无可复核的只读探针（默认不判完成）",
+            evidence,
+        )
+    if not isinstance(expected_path, str) or not expected_path.strip():
+        return VerificationResult(
+            tool,
+            "failed",
+            "expected_path 声明非法（必须是非空字符串）",
+            {"declared": False},
+        )
+    probe = lambda: verify_probes.probe_exec_deliverable(  # noqa: E731
+        expected_path, workspace_path=workspace_path, exit_code=exit_code
+    )
+    return await verify_side_effect_async(spec, outcome, probe)
 
 
 # ---------------------------------------------------------------------------
@@ -243,26 +387,33 @@ def verify_tool_result(
     message: str,
     data: Any,
     call_args: Mapping[str, Any],
+    *,
+    workspace_path: Optional[str] = None,
 ) -> Optional[VerificationResult]:
-    """同步入口：仅 file_write 的探针是同步的；其余注册工具请用 async 入口。
+    """同步入口：file_write / office_docx_write / office_xlsx_write 的探针是同步的。
 
+    exec 仅在声明 expected_path 时做同步只读交付物检查；其余注册工具请用 async 入口。
     未注册的写/外部工具 → unverified；读类/未知工具 → None（行为不变）。
     """
     spec = POLICIES.get(tool)
     if spec is None:
+        if tool in EXEC_DELIVERABLE_SPECS:
+            return _verify_exec_result(tool, ok, message, data, call_args, workspace_path)
         if TOOL_MODES.get(tool) in ("write", "external"):
             return _unregistered_write(tool)
         return None
 
-    if tool != "file_write":
+    if tool not in ("file_write", "office_docx_write", "office_xlsx_write"):
         return VerificationResult(tool, "unverified", "该工具的探针为异步，请使用 verify_tool_result_async")
 
     outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
     if not ok:
         return verify_side_effect(spec, outcome, probe=None)
-    probe = _file_write_probe(data, call_args)
+    probe = _build_probe(tool, data, call_args)
     if probe is None:
-        return VerificationResult(tool, "unverified", "file_write 未返回回读路径，无法确认落盘")
+        return VerificationResult(
+            tool, "unverified", f"{spec.probe_label} 缺少回读所需字段，无法确认副作用"
+        )
     return verify_side_effect(spec, outcome, probe)
 
 
@@ -272,10 +423,20 @@ async def verify_tool_result_async(
     message: str,
     data: Any,
     call_args: Mapping[str, Any],
+    *,
+    workspace_path: Optional[str] = None,
 ) -> Optional[VerificationResult]:
-    """异步入口（orchestrator 使用）：支持本机文件/HTTP 只读探针；未注册写工具默认 unverified。"""
+    """异步入口（orchestrator 使用）：支持本机文件/Office/HTTP 只读探针。
+
+    exec 未声明 expected_path → unverified；声明后只读检查交付物（不执行命令）。
+    ``workspace_path`` 供 exec 声明路径收窄到工作区（缺省时退回默认白名单根）。
+    """
     spec = POLICIES.get(tool)
     if spec is None:
+        if tool in EXEC_DELIVERABLE_SPECS:
+            return await _verify_exec_result_async(
+                tool, ok, message, data, call_args, workspace_path
+            )
         if TOOL_MODES.get(tool) in ("write", "external"):
             return _unregistered_write(tool)
         return None

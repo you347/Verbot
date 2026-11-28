@@ -1,6 +1,8 @@
 """本文件用途
 ------------
 工具（Skill）注册表：登记 Agent 可调用的工具、暴露查询接口，并在调用前统一过门禁。
+另提供两个**纯函数**自检 helper（``expected_skill_codes`` / ``skill_binding_gaps``），
+用于比对「registry 已注册工具」与 ``skills`` 表种子清单（R-13 / A2-09）。
 
 依据契约
 --------
@@ -31,6 +33,7 @@ TODO(P1)：执行层工具的最终清单需与 ``database/seed.sql`` 的 skills
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -509,6 +512,40 @@ class ToolRegistry:
 _registry: Optional[ToolRegistry] = None
 
 
+# ---------------------------------------------------------------------------
+# R-13 工具绑定自检（纯函数；不查库、不读配置、不阻塞启动）
+# ---------------------------------------------------------------------------
+def expected_skill_codes() -> tuple[str, ...]:
+    """``skills`` 种子应登记的内置工具 code（顺序 = 内置清单声明顺序）。
+
+    只覆盖 ``_BUILTIN_TOOLS``：``delegate``（WB-8）与 MCP 工具（WB-2b）是运行时
+    开关动态追加的，不属于 ``skills`` 种子，因此不参与差集；``skills`` 表中若另有
+    非工具型技能（历史数据），差集计算会自然忽略（只算「registry 有、库里没有」）。
+    """
+    return tuple(spec.code for spec in _BUILTIN_TOOLS)
+
+
+def skill_binding_gaps(skill_codes: Iterable[str]) -> list[str]:
+    """计算「registry 已注册内置工具 - 已登记 skills code」的差集（升序）。
+
+    纯函数：不访问 MySQL/Redis/配置，可安全地在启动期或 ``GET /health`` 中调用；
+    调用方负责把结果作为 additive 字段 ``tool_binding_gaps`` 输出（只告警不阻断），
+    数据库读取失败时传空集合即可（此时返回全部内置 code）。
+
+    Args:
+        skill_codes: 已登记的 ``skills.skill_code`` 集合（或 seed 清单）。
+
+    Returns:
+        缺失的工具 code 列表；空列表表示差集为 0（绑定完整）。
+    """
+    present = {
+        code.strip()
+        for code in skill_codes
+        if isinstance(code, str) and code.strip()
+    }
+    return sorted(set(expected_skill_codes()) - present)
+
+
 def get_tool_registry() -> ToolRegistry:
     """获取进程内单例工具注册表。"""
     global _registry
@@ -517,4 +554,10 @@ def get_tool_registry() -> ToolRegistry:
     return _registry
 
 
-__all__ = ["ToolRegistry", "ToolSpec", "get_tool_registry"]
+__all__ = [
+    "ToolRegistry",
+    "ToolSpec",
+    "expected_skill_codes",
+    "get_tool_registry",
+    "skill_binding_gaps",
+]

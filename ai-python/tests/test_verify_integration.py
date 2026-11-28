@@ -53,7 +53,13 @@ def test_execute_blocks_completion_when_verification_fails(monkeypatch: pytest.M
 
     out = run(orch.execute_node(state))
     assert out["verification_blockers"] == [
-        {"tool": "file_write", "status": "failed", "reason": "回读内容不一致"}
+        {
+            "tool": "file_write",
+            "status": "failed",
+            "reason": "回读内容不一致",
+            # R-11P：to_dict() 拍平；evidence 是 additive 字段（旧字段不变）
+            "evidence": None,
+        }
     ]
     assert out["final_output"].startswith("⚠️")
     assert "写后校验" in out["final_output"]
@@ -120,6 +126,8 @@ def _denied_tool_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
 
     monkeypatch.setattr(settings, "sandbox_output_dir", str(tmp_path / "output"))
     monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    # R-03：默认 shadow 只记录；本文件验证策略 ask/deny 的拦截语义 → 显式 enforce。
+    monkeypatch.setattr(settings, "ag_permission_enforce_mode", "enforce")
     monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
 
     spy = _SpyHandler(

@@ -379,12 +379,90 @@ class TestProtectedPaths:
             rf"{WS}\app.jks",
         ],
     )
-    def test_secret_and_vcs_paths_are_denied_for_read_and_write(self, path):
+    def test_secret_and_vcs_paths_are_denied_for_read(self, path):
+        """读取密钥/VCS 路径在非 danger 模式下保持 DENY（R-12P 只放宽工作区写入）。"""
         for mode in (Mode.READ_ONLY, Mode.WORKSPACE_WRITE, Mode.AUTO):
             policy = make_policy(mode)
             read = expect(policy, "file_read", path, Effect.DENY)
             assert read.rule_id in {"builtin:secret", "builtin:vcs"}
-            expect(policy, "file_write", path, Effect.DENY)
+
+    @pytest.mark.parametrize(
+        ("path", "expected", "rule_id"),
+        [
+            # R-12P：工作区内 `.env*` / `.git/` / `.ssh/` 写入 → ASK（不是 DENY）
+            (rf"{WS}\.env", Effect.ASK, "builtin:env_file"),
+            (rf"{WS}\.env.local", Effect.ASK, "builtin:env_file"),
+            (rf"{WS}\.ENV.PROD", Effect.ASK, "builtin:env_file"),
+            (rf"{WS}\.git\config", Effect.ASK, "builtin:git_dir"),
+            (rf"{WS}\.GIT\HEAD", Effect.ASK, "builtin:git_dir"),
+            (rf"{WS}\.ssh\config", Effect.ASK, "builtin:ssh_dir"),
+            (rf"{WS}\.SSH\id_rsa", Effect.ASK, "builtin:ssh_dir"),
+            # 不在卡面白名单内的密钥文件仍保持 DENY
+            (rf"{WS}\credentials.json", Effect.DENY, "builtin:secret"),
+            (rf"{WS}\secrets.yaml", Effect.DENY, "builtin:secret"),
+            (rf"{WS}\server.pem", Effect.DENY, "builtin:secret"),
+            (rf"{WS}\private.key", Effect.DENY, "builtin:secret"),
+            (rf"{WS}\app.jks", Effect.DENY, "builtin:secret"),
+        ],
+    )
+    def test_file_write_sensitive_paths_in_workspace(self, path, expected, rule_id):
+        """R-12P：工作区内敏感路径写入 ask；非白名单密钥仍 deny；read_only 仍 deny。"""
+        for mode in (Mode.WORKSPACE_WRITE, Mode.AUTO):
+            got = expect(make_policy(mode), "file_write", path, expected)
+            assert got.rule_id == rule_id
+        expect(make_policy(Mode.READ_ONLY), "file_write", path, Effect.DENY)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            rf"{WS}\run.ps1",
+            rf"{WS}\Build.PS1",
+            rf"{WS}\deploy.bat",
+            rf"{WS}\deploy.CMD",
+            rf"{WS}\setup.sh",
+            rf"{WS}\tools\install.Sh",
+        ],
+    )
+    def test_workspace_script_write_asks(self, path):
+        """R-12P：工作区内可执行脚本写入 → ASK；读取脚本不收紧。"""
+        got = expect(make_policy(Mode.WORKSPACE_WRITE), "file_write", path, Effect.ASK)
+        assert got.rule_id == "builtin:script"
+        expect(make_policy(Mode.AUTO), "file_write", path, Effect.ASK)
+        expect(make_policy(Mode.READ_ONLY), "file_write", path, Effect.DENY)
+        expect(make_policy(Mode.WORKSPACE_WRITE), "file_read", path, Effect.ALLOW)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            rf"{WS}\readme.md",
+            rf"{WS}\notes.txt",
+            rf"{WS}\app.py",
+            rf"{WS}\data.json",
+            rf"{WS}\DATA.JSON",
+            rf"{WS}\report.md",
+        ],
+    )
+    def test_normal_workspace_writes_remain_allow(self, path):
+        """R-12P：普通文件（.md/.txt/.py/.json）写入保持 allow，不影响产品可用性。"""
+        for mode in (Mode.WORKSPACE_WRITE, Mode.AUTO):
+            got = expect(make_policy(mode), "file_write", path, Effect.ALLOW)
+            assert got.rule_id is None
+
+    def test_sensitive_ask_requires_workspace_inside(self):
+        """R-12P：ask 只在工作区内生效；工作区外 `.env` 仍按密钥 DENY。"""
+        expect(
+            make_policy(Mode.WORKSPACE_WRITE),
+            "file_write",
+            rf"{OUTSIDE}\.env",
+            Effect.DENY,
+        )
+        # 工作区外脚本不触发 builtin:script（workspace_write 的路径默认本就是 ask）
+        outside_script = run(
+            make_policy(Mode.WORKSPACE_WRITE), "file_write", rf"{OUTSIDE}\run.ps1"
+        )
+        assert outside_script.effect is Effect.ASK
+        assert outside_script.rule_id is None
+        assert "builtin:script" not in outside_script.matched
 
     @pytest.mark.parametrize(
         "path",
@@ -435,8 +513,12 @@ class TestProtectedPaths:
         assert expect(policy, "file_read", rf"{WS}\private\a.txt", Effect.DENY).rule_id == "p1"
 
     def test_danger_without_protected_opt_in_still_denies_secrets(self):
+        # R-12P：卡面白名单（.env/.git/.ssh/脚本）在工作区内写入为 ask，
+        # 其余密钥/凭据仍为 deny（danger 也不隐式放开）。
         expect(danger_policy(), "file_read", rf"{WS}\.env", Effect.DENY)
-        expect(danger_policy(), "file_write", rf"{WS}\.git\config", Effect.DENY)
+        expect(danger_policy(), "file_write", rf"{WS}\.git\config", Effect.ASK)
+        expect(danger_policy(), "file_write", rf"{WS}\credentials.json", Effect.DENY)
+        expect(danger_policy(), "file_write", rf"{WS}\.aws\credentials", Effect.DENY)
 
     def test_danger_with_protected_opt_in_allows_builtin_protected(self):
         policy = danger_policy(allow_protected=True)

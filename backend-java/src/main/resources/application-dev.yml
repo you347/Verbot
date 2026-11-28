@@ -28,6 +28,9 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6380}
+      # 本地 Redis 已启用 requirepass（scripts/docker-compose.yml）；口令只从环境变量读，
+      # 未设置时为空串 = 连接无密码实例（Spring Boot 对空串不做 AUTH）。
+      password: ${REDIS_PASSWORD:}
 
   # ---------------------------------------------------------------------------
   # 邮箱 SMTP（开发）。授权码/账号一律从环境变量读；本机可用既有 QQ_Mail 作授权码回退。

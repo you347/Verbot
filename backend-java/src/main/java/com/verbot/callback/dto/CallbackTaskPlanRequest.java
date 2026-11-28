@@ -24,6 +24,14 @@ public class CallbackTaskPlanRequest {
     @NotNull(message = "不能为空")
     private List<TaskPlanStep> steps;
 
+    /**
+     * Python 侧计算的可选计划 hash（R-02：小写 hex），仅用于日志交叉核对。
+     *
+     * <p>落库值由 Java 按自身规范化序列化重算（{@code PlanHashSupport}），
+     * 保证与 confirm/edit 的 hash 同源；不一致只 WARN，不采用 Python 值。</p>
+     */
+    private String planHash;
+
     public String getRequestId() {
         return requestId;
     }
@@ -38,5 +46,13 @@ public class CallbackTaskPlanRequest {
 
     public void setSteps(List<TaskPlanStep> steps) {
         this.steps = steps;
+    }
+
+    public String getPlanHash() {
+        return planHash;
+    }
+
+    public void setPlanHash(String planHash) {
+        this.planHash = planHash;
     }
 }

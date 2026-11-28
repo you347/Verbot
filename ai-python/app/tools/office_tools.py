@@ -24,6 +24,7 @@ D1-1 Office 工具链执行层：``office_docx_write`` / ``office_xlsx_write`` /
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -308,13 +309,20 @@ async def office_docx_write(
             allowed_exts=frozenset({DOCX_EXTENSION}),
         )
         assert_file_type_allowed(target, mode="write")
-        summary = write_docx(
-            target,
-            _coerce_json_list(blocks, "blocks"),
-            title=title,
-            overwrite=_coerce_bool(overwrite, "overwrite", default=True),
-        )
-        _enforce_written_size(target)
+
+        # R-01：python-docx 是同步 IO，卸载到线程池，避免大文档生成期间阻塞事件循环
+        # （WS 心跳/审批/stop 仍需可调度）。签名与返回结构不变。
+        def _write() -> Any:
+            summary = write_docx(
+                target,
+                _coerce_json_list(blocks, "blocks"),
+                title=title,
+                overwrite=_coerce_bool(overwrite, "overwrite", default=True),
+            )
+            _enforce_written_size(target)
+            return summary
+
+        summary = await asyncio.to_thread(_write)
     except (PathNotAllowedError, ApiError):
         raise
     except OfficeError as exc:
@@ -361,12 +369,18 @@ async def office_xlsx_write(
             allowed_exts=frozenset({XLSX_EXTENSION}),
         )
         assert_file_type_allowed(target, mode="write")
-        summary = write_xlsx(
-            target,
-            _coerce_json_list(sheets, "sheets"),
-            overwrite=_coerce_bool(overwrite, "overwrite", default=True),
-        )
-        _enforce_written_size(target)
+
+        # R-01：同步 xlsx 写入卸载到线程池（同上）。
+        def _write() -> Any:
+            summary = write_xlsx(
+                target,
+                _coerce_json_list(sheets, "sheets"),
+                overwrite=_coerce_bool(overwrite, "overwrite", default=True),
+            )
+            _enforce_written_size(target)
+            return summary
+
+        summary = await asyncio.to_thread(_write)
     except (PathNotAllowedError, ApiError):
         raise
     except OfficeError as exc:
@@ -420,10 +434,15 @@ async def office_read(
         assert_file_size_allowed(target)
 
         extension = target.suffix.lower()
+        # R-01：docx/xlsx 解析是同步 IO，卸载到线程池；返回结构不变。
         if extension == DOCX_EXTENSION:
-            result = read_docx(target, max_chars=settings.file_read_max_chars)
+            result = await asyncio.to_thread(
+                read_docx, target, max_chars=settings.file_read_max_chars
+            )
         else:
-            result = read_xlsx(target, max_chars=settings.file_read_max_chars)
+            result = await asyncio.to_thread(
+                read_xlsx, target, max_chars=settings.file_read_max_chars
+            )
     except (PathNotAllowedError, ApiError):
         raise
     except OfficeError as exc:

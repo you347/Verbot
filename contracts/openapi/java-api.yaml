@@ -1428,9 +1428,25 @@ paths:
       operationId: taskConfirmPlan
       tags:
         - task
-      summary: 确认计划（plan 模式）
+      summary: 计划决策（确认 / 修改后确认 / 拒绝，plan 模式）
       description: |
-        用户确认 Agent 生成的执行计划。（文档 7.3）
+        用户对 Agent 生成的执行计划做出决策（文档 7.3；R-02 语义扩展，additive）。
+
+        **决策口径**：
+        - `decision=approve`：确认执行；成功后任务推进 `executing`；
+        - `decision=edit`：先用 `modified_steps` 覆盖计划（带 `plan_version` 版本校验），
+          再按「修改后批准」续跑；成功后任务推进 `executing`；
+        - `decision=reject`：拒绝计划；Java 调 Python `plan-decision` 收口，
+          任务置 `cancelled`、`error_message=user_rejected_plan`，**不调用 stop**
+          （避免丢失「用户拒绝计划」审计语义）。
+
+        **陈旧计划校验（R-02）**：`tasks.plan_hash` 非空时，`expected_plan_hash`
+        必须与之一致；不一致或缺失 → HTTP 409 + 业务码 40001 + `data.reason_code=plan_stale`，
+        任务保持 `planning`/`waiting_input`。旧任务 `plan_hash` 为空时跳过校验（不回填假 hash）。
+
+        **兼容期（≥2 个版本）**：`decision` 缺省时按 `confirmed` 走旧路径
+        （`true` → 文本确认续跑；`false` → 取消并调用 stop），不做 hash 校验。
+        `confirmed` 仍必填；`decision` 非空时以其为准。
       parameters:
         - name: task_id
           in: path
@@ -1447,7 +1463,7 @@ paths:
               $ref: '#/components/schemas/TaskConfirmRequest'
       responses:
         '200':
-          description: 已确认
+          description: 已处理决策
           content:
             application/json:
               schema:
@@ -1457,7 +1473,7 @@ paths:
                     properties:
                       data:
                         type: object
-                        description: 确认结果
+                        description: 决策结果
                         properties:
                           task_id:
                             type: integer
@@ -1465,10 +1481,39 @@ paths:
                             description: 任务 ID
                           status:
                             type: string
-                            description: 任务确认后状态（如 executing/cancelled）
+                            description: 决策后状态（executing/cancelled）
                           message:
                             type: string
                             description: 状态描述
+        '400':
+          description: |
+            决策/参数非法（业务码 40001）：`decision` 不在 approve/reject/edit；
+            `edit` 未带 `modified_steps`；`reject` 带 `modified_steps`；任务状态不可决策。
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '403':
+          description: 无权访问该任务 / 任务授权已撤销（业务码 40301）
+        '404':
+          description: 任务不存在（业务码 40401）
+        '409':
+          description: |
+            计划已陈旧（业务码 40001 + `data.reason_code=plan_stale`）：
+            `expected_plan_hash` 与 `tasks.plan_hash` 不一致或缺失；任务保持不变，需刷新计划后重试。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          reason_code:
+                            type: string
+                            enum:
+                              - plan_stale
+                            description: 机器可读的冲突原因
 
   /api/v1/tasks/{task_id}/plan-steps:
     put:
@@ -1533,6 +1578,16 @@ paths:
                             items:
                               $ref: '#/components/schemas/TaskPlanStep'
                             description: 落库后的计划步骤（order 已重排）
+                          plan_hash:
+                            type: string
+                            nullable: true
+                            description: |
+                              落库后计划的规范化 SHA-256（小写 hex；R-02）。
+                              编辑后 hash/version 同步更新，前端用它刷新待确认计划的
+                              `expected_plan_hash`，否则保存后的确认会被判定为 plan_stale。
+                          plan_version:
+                            type: integer
+                            description: 落库后的计划版本（R-02；每次编辑 +1）
         '400':
           description: 步骤为空、描述为空或超长（业务码 40001）
         '401':
@@ -1589,6 +1644,22 @@ paths:
                           message:
                             type: string
                             description: 状态描述
+                          stop_requested_at:
+                            type: string
+                            format: date-time
+                            nullable: true
+                            description: 停止请求时间（R-07：进入 stop 即写）
+                          stop_confirmed_at:
+                            type: string
+                            format: date-time
+                            nullable: true
+                            description: |
+                              Python 确认停止时间（R-07）。仅调用成功确认后非空；
+                              best-effort 失败时保持 null（不得伪造"已安全停止"）。
+                          stop_error:
+                            type: string
+                            nullable: true
+                            description: 停止失败原因（R-07；成功时 null；列宽 255）
 
   /api/v1/tasks/{task_id}/retry:
     post:
@@ -3039,6 +3110,23 @@ paths:
           description: 按文件类型过滤（pdf/word/excel/txt/md/csv/json/image）
           schema:
             type: string
+        - name: task_id
+          in: query
+          required: false
+          description: |
+            按来源任务 ID 过滤（R-07 additive）。服务端在归属校验后追加
+            `AND task_id = ?`，只能查本人任务；任务不存在/越权一律 40401。
+          schema:
+            type: integer
+            format: int64
+        - name: job_id
+          in: query
+          required: false
+          description: |
+            Harness Phase 1（H1）预留参数，当前阶段忽略并写 WARN（不返回 400，
+            不破坏旧前端）；H1 启用后才参与过滤。
+          schema:
+            type: string
       responses:
         '200':
           description: 查询成功
@@ -3881,6 +3969,8 @@ paths:
       summary: 获取全局长期记忆列表
       description: |
         分页获取当前用户的全局长期记忆，可按 category 过滤。（文档 11.1）
+        R-09 起**只返回 `review_status=approved`** 的记忆；AI 抽取的 pending / rejected
+        不在本接口出现，pending 审核走 `GET /api/v1/memories/global/pending`。
       parameters:
         - name: category
           in: query
@@ -3916,6 +4006,7 @@ paths:
       summary: 用户手动添加全局记忆
       description: |
         用户手动添加全局记忆。（文档 11.2）
+        R-09 起手动添加默认 `review_status=approved`（审核人=当前用户），立即可见。
       requestBody:
         required: true
         content:
@@ -4006,6 +4097,114 @@ paths:
                           is_deleted:
                             type: boolean
                             description: 软删除标记，true=已删除
+
+  /api/v1/memories/global/pending:
+    get:
+      operationId: memoryListPendingGlobal
+      tags:
+        - memory
+      summary: 获取待审核全局记忆列表（R-09）
+      description: |
+        分页获取当前用户 `review_status=pending` 的全局记忆（AI 抽取未审核），
+        按创建时间倒序。仅本人可见；普通列表与语义召回不返回 pending。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlobalMemoryListResponse'
+        '401':
+          description: 未登录或 Token 失效（40101）
+
+  /api/v1/memories/global/{memory_id}/approve:
+    post:
+      operationId: memoryApproveGlobal
+      tags:
+        - memory
+      summary: 审核通过全局记忆（R-09）
+      description: |
+        owner-only：仅记忆所属用户可审核。pending → approved，写 `approved_by=当前用户`、
+        `approved_at=当前时间`；重复 approve 幂等（返回当前值）；rejected 等其它状态返回 40001。
+        他人记忆统一 40401（不泄露存在性）。
+      parameters:
+        - name: memory_id
+          in: path
+          required: true
+          description: 全局记忆 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 审核通过
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GlobalMemoryItem'
+        '400':
+          description: 记忆当前状态不接受审核操作（40001）
+        '401':
+          description: 未登录或 Token 失效（40101）
+        '404':
+          description: 记忆不存在或不属于当前用户（40401）
+
+  /api/v1/memories/global/{memory_id}/reject:
+    post:
+      operationId: memoryRejectGlobal
+      tags:
+        - memory
+      summary: 审核拒绝全局记忆（R-09）
+      description: |
+        owner-only：仅记忆所属用户可审核。pending → rejected，写 `approved_by=当前用户`，
+        `approved_at` 保持 NULL；重复 reject 幂等（返回当前值）；approved 等其它状态返回 40001。
+        他人记忆统一 40401（不泄露存在性）。rejected 不会出现在普通列表与语义召回。
+      parameters:
+        - name: memory_id
+          in: path
+          required: true
+          description: 全局记忆 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 审核拒绝
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GlobalMemoryItem'
+        '400':
+          description: 记忆当前状态不接受审核操作（40001）
+        '401':
+          description: 未登录或 Token 失效（40101）
+        '404':
+          description: 记忆不存在或不属于当前用户（40401）
 
   /api/v1/agents/{agent_id}/memories:
     get:
@@ -4712,6 +4911,65 @@ paths:
       responses:
         '200':
           description: 回调成功（`ApiResponse<Void>`，成功仅返回 code/message）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  # ---------------------------------------------------------------------------
+  # 新增（R-02J2）：计划执行对账写入口
+  #   只写 task_plan_steps；不改 tasks / task_steps / 任务状态机。
+  # ---------------------------------------------------------------------------
+  /api/v1/callback/tasks/{task_id}/plan-progress:
+    post:
+      operationId: callbackTaskPlanProgress
+      tags:
+        - callback
+      summary: 回调计划执行对账（计划 vs 实际）
+      description: |
+        Python 执行期批量上报「计划 vs 实际」对账状态，Java 按
+        `(task_id, run_id, step_order)` 幂等 upsert 表 `task_plan_steps`（R-02J2）。
+
+        边界：
+        - 只写对账表 `task_plan_steps`，**不改** `tasks` / `task_steps` / 任务状态机，
+          不发事件、不触发执行；
+        - `status` 白名单：`pending/done/skipped/failed/extra`（与任务详情读路径一致）；
+        - `order` 从 1 开始（1..N，1-based），同一请求内不得重复；允许一次只报一个步骤
+          （增量上报），也允许整批上报；
+        - `run_id` 可空：非空时由唯一键 `uk_task_plan_steps_run_order` 兜住重复投递；
+          为空（legacy）时按 `(task_id, run_id IS NULL, step_order)` 先更新后插入；
+        - `description` / `tool` 缺省（或空串）时回退 `tasks.plan_steps` 同 order 的现有值，
+          仍无值则落空串 —— 不伪造描述/工具；
+        - 同一请求内的步骤在同一事务内逐条 upsert；任务不存在或参数非法返回 400/40001。
+
+        响应 `upserted` 为本次处理（插入或更新）的步骤行数，不是数据库 affected rows；
+        同一批重放仍返回相同值。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（必须存在）
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackTaskPlanProgressRequest'
+      responses:
+        '200':
+          description: 上报成功；data 为 `{task_id, run_id, upserted}`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallbackTaskPlanProgressResponse'
+        '400':
+          description: |
+            参数/状态/order 非法，或任务不存在。统一返回 code=40001。
           content:
             application/json:
               schema:
@@ -5787,6 +6045,59 @@ paths:
         '404':
           description: run 与任务不匹配或任务不存在（run_not_found）
 
+  # ---------------------------------------------------------------------------
+  # R-12J / R-12P：授权只读复核（Python 安全点调用；X-Internal-Key；不枚举）
+  # ---------------------------------------------------------------------------
+  /api/v1/internal/tasks/{task_id}/mandates/{mandate_id}:
+    get:
+      operationId: internalTaskMandateStatus
+      tags:
+        - internal
+      summary: 只读复核任务授权状态（R-12J，X-Internal-Key）
+      description: |
+        Python 在执行前/安全点复核 Java 侧 `task_mandates` 当前状态（R-12P 接入）。
+
+        - 校验任务存在（`tasks.is_deleted=0`）且 mandate 属于该任务；任务不存在、
+          mandate 不存在、mandate 属于其他任务一律 **404**（不枚举）；
+        - `active = revoked_at IS NULL`，`revoked = revoked_at IS NOT NULL`，二者互补；
+        - 只读：不写 `task_mandates`/`task_events`，不改变任务状态；
+        - 响应 `scope` 只含 `workspace_path` 与 `allowed_tools`，不返回 `scope_json`
+          的其他内容，也不返回任何密钥；
+        - Python 侧对非 200 / 网络失败一律 fail-closed（按无效授权拒绝执行）。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（`tasks.id`）
+          schema:
+            type: integer
+            format: int64
+        - name: mandate_id
+          in: path
+          required: true
+          description: 授权 ID（`task_mandates.id`）
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 授权状态（字段冻结为 active/revoked/policy_version/scope/revoked_at）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalMandateStatusData'
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 任务不存在 / mandate 不存在 / mandate 不属于该任务（40401，不枚举）
+
   /api/v1/memories/semantic-search:
     get:
       operationId: memorySemanticSearch
@@ -5795,7 +6106,8 @@ paths:
       summary: 记忆语义检索（P3 / T38）
       description: |
         自然语言查询 → Java 转发 Python 内部 `POST /api/v1/memories/search`（ChromaDB 语义检索）
-        → Java 按 `memory_id` 回查本库，仅返回**未删除且归属当前用户/Agent**的记忆。
+        → Java 按 `memory_id` 回查本库，仅返回**未删除、归属当前用户/Agent 且
+        review_status=approved** 的记忆（R-09：pending/rejected 不参与召回）。
         Chroma / 嵌入不可用时返回 50001（HTTP 500），**不降级为关键词匹配**。
       parameters:
         - name: query
@@ -5927,6 +6239,23 @@ components:
         reason:
           type: string
           nullable: true
+        reason_code:
+          type: string
+          nullable: true
+          maxLength: 32
+          enum:
+            - user
+            - timeout
+            - no_approver
+            - unavailable
+            - policy
+            - no_context
+          description: |
+            拒绝/结束原因码（R-03P additive；`tool_permission_requests.reason_code`）。
+            `user`=用户拒绝，`timeout`=等待超时，`no_approver`=无审批人，
+            `unavailable`=审批通道不可用，`policy`=策略拒绝，`no_context`=无任务上下文。
+            旧行与批准行为 null（不回填、不猜测历史原因）；前端据此区分
+            "用户拒绝 / 等待超时 / 无审批人"等文案，不再把超时显示成用户拒绝。
         last_error:
           type: string
           nullable: true
@@ -6006,6 +6335,22 @@ components:
           type: string
           nullable: true
           maxLength: 512
+        reason_code:
+          type: string
+          nullable: true
+          maxLength: 32
+          enum:
+            - user
+            - timeout
+            - no_approver
+            - unavailable
+            - policy
+            - no_context
+          description: |
+            拒绝/结束原因码（R-03P additive，可选）。Python 在注册时已能确定原因
+            （如 `no_approver` / `policy` / `unavailable` / `no_context`）时携带；
+            缺省 null 表示未知（旧客户端不带该字段）。Java 自身只在用户拒绝时补
+            `user`、超时收敛时补 `timeout`，且不覆盖已写入的更具体原因。
         expires_in:
           type: integer
           minimum: 1
@@ -7550,6 +7895,75 @@ components:
           nullable: true
           description: 预期使用的工具代码；不需要工具时为 `none`
 
+    TaskPlanProgress:
+      type: object
+      description: |
+        计划 vs 实际对账（R-02；来自 `task_plan_steps`，按 run 读取）。
+
+        进度口径：`percent = round((done+skipped+failed) / total * 100)`，`extra` 不计入
+        计划总数也不虚增进度（V-7：不得再用「实际步骤数 / 计划步骤数」显示 1/1 100%）。
+      properties:
+        run_id:
+          type: string
+          nullable: true
+          description: 对账所属运行 ID（无 run 的异常写入为 null）
+        total:
+          type: integer
+          description: 计划步骤总数（不含 extra 行）
+        done:
+          type: integer
+          description: 已完成计划步骤数
+        skipped:
+          type: integer
+          description: 被跳过的计划步骤数（最终回复须说明）
+        failed:
+          type: integer
+          description: 失败的计划步骤数（存在 failed 时任务不得 done）
+        pending:
+          type: integer
+          description: 尚未执行的计划步骤数
+        extra:
+          type: integer
+          description: 计划外的实际步骤数（尽力匹配，不伪造映射）
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 按实际状态计算的进度百分比（0 时若 total>0 表示全部 pending）
+        steps:
+          type: array
+          description: 对账行（计划步骤 + extra 行），按 step_order 升序
+          items:
+            $ref: '#/components/schemas/TaskPlanProgressStep'
+
+    TaskPlanProgressStep:
+      type: object
+      description: 一条计划对账行（R-02）
+      properties:
+        order:
+          type: integer
+          description: 计划步骤序号（extra 行沿用实际步骤序号）
+        description:
+          type: string
+          description: 步骤描述（计划原文；extra 行为实际步骤描述）
+        tool:
+          type: string
+          nullable: true
+          description: 预期/实际工具代码
+        status:
+          type: string
+          enum:
+            - pending
+            - done
+            - skipped
+            - failed
+            - extra
+          description: 对账状态（未知值由 Java 归并为 pending，不伪造 done）
+        evidence_step_order:
+          type: integer
+          nullable: true
+          description: 对应的 `task_steps.step_order`（尽力匹配；未匹配为 null）
+
     CallbackTaskPlanRequest:
       type: object
       description: Python 回调已生成的计划步骤（plan 模式）
@@ -7561,16 +7975,144 @@ components:
           items:
             $ref: '#/components/schemas/TaskPlanStep'
           description: 计划步骤；**空数组表示「生成失败 / 无计划」**，Java 侧存 NULL
+        plan_hash:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: |
+            Python 侧计算的可选计划 hash（小写 hex），仅用于日志交叉核对；
+            Java 会按自身规范化序列化**重算**并以此为准（hash 与 plan_version 同源更新）。
+
+    CallbackTaskPlanProgressRequest:
+      type: object
+      description: |
+        Python 上报「计划 vs 实际」对账（R-02J2），Java 幂等 upsert 表 `task_plan_steps`。
+        只写对账表，不改 tasks / task_steps / 任务状态机。
+      required:
+        - steps
+      properties:
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 36
+          description: |
+            来源运行 ID（`task_runs.run_id`，VARCHAR(36)）。
+            缺省/null = legacy 上报：按 `(task_id, run_id IS NULL, step_order)` 先更新后插入
+            （MySQL 唯一键对 NULL 不判重）；非空时由唯一键 `uk_task_plan_steps_run_order`
+            保证重复投递原地更新。
+        steps:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/CallbackTaskPlanProgressStep'
+          description: 对账步骤；空数组为无操作（`upserted=0`）
+
+    CallbackTaskPlanProgressStep:
+      type: object
+      description: |
+        单条对账步骤。`extra` 表示计划外的实际步骤；匹配不到计划步时如实上报，
+        不伪造 done。
+      required:
+        - order
+        - status
+      properties:
+        order:
+          type: integer
+          minimum: 1
+          description: |
+            计划步骤序号（1-based，1..N）；同一请求内不得重复。
+            支持整批上报，也支持一次只报一个步骤（增量）。
+        description:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: |
+            步骤描述。缺省/空时回退 `tasks.plan_steps` 同 order 的现有值；
+            仍无值则落空串（不伪造）。
+        tool:
+          type: string
+          nullable: true
+          maxLength: 50
+          description: |
+            工具代码。缺省/空时回退 `tasks.plan_steps` 同 order 的现有值；
+            仍无值则落空串（不伪造）。
+        status:
+          type: string
+          enum:
+            - pending
+            - done
+            - skipped
+            - failed
+            - extra
+          description: 对账状态（与 TaskDetail.plan_progress 读路径同一白名单）
+        evidence_step_order:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: 对应的 `task_steps.step_order`（尽力匹配；未匹配为 null）
+
+    CallbackTaskPlanProgressResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: 对账上报结果
+              properties:
+                task_id:
+                  type: integer
+                  format: int64
+                  description: 任务 ID
+                run_id:
+                  type: string
+                  nullable: true
+                  description: 实际落库的 run 维度；legacy 上报为 null
+                upserted:
+                  type: integer
+                  description: |
+                    本次处理（插入或更新）的步骤行数，不是数据库 affected rows；
+                    同一批重放仍返回相同值。
 
     TaskConfirmRequest:
       type: object
-      description: 确认计划请求体（文档 7.3 参数表）
+      description: |
+        计划决策请求体（文档 7.3 参数表；R-02 additive 语义扩展）。
+
+        `decision` 缺省时按 `confirmed` 兼容旧行为；`decision` 非空时以其为准。
       required:
         - confirmed
       properties:
         confirmed:
           type: boolean
-          description: "true=确认执行, false=取消"
+          description: |
+            "true=确认执行, false=取消（兼容旧客户端）。
+            decision 非空时本字段仅为兼容保留，不参与决策（edit/approve 建议传 true、reject 传 false）。"
+        decision:
+          type: string
+          nullable: true
+          enum:
+            - approve
+            - reject
+            - edit
+          description: |
+            计划决策（R-02）：
+            - `approve` 确认执行；
+            - `edit` 修改后确认（必须带 `modified_steps`；先按版本校验覆盖计划再续跑）；
+            - `reject` 拒绝计划（任务置 cancelled，不调用 stop）。
+            缺省时走旧路径（按 `confirmed` 文本确认/取消）。
+        expected_plan_hash:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: |
+            用户在弹窗里看到的计划的 SHA-256（小写 hex）。`tasks.plan_hash` 非空时必须提供且一致，
+            否则返回 409 + `reason_code=plan_stale`。旧任务无 plan_hash 时忽略。
+        instruction:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: 可选：拒绝原因 / 修改意见（随 plan-decision 透传 Python，用于审计与 revise）
         modified_steps:
           type: array
           nullable: true
@@ -7578,8 +8120,9 @@ components:
             $ref: '#/components/schemas/TaskPlanStep'
           description: |
             用户修改后的计划步骤（可选）。**非空时先覆盖写入 `tasks.plan_steps` 再执行**，
-            用的是与 `PUT /tasks/{task_id}/plan-steps` 相同的校验与状态约束（仅 `planning` 可改）。
+            用的是与 `PUT /tasks/{task_id}/plan-steps` 相同的校验与状态约束（仅 planning/waiting_input 可改）。
 
+            `decision=edit` 时必填；`decision=approve` 时等价「先改后批」；`reject` 时不允许。
             2026-10-24 前该字段在实现里是 `List<Object>` 且无人读取，改动会被静默丢弃；
             L1-P3-2 起要求类型化并真正生效。
 
@@ -8370,6 +8913,48 @@ components:
           type: string
           nullable: true
 
+    # R-12J：内部授权只读复核响应（字段冻结；scope 仅两个字段，不含密钥）
+    InternalMandateStatusData:
+      type: object
+      description: |
+        任务授权只读状态（`GET /api/v1/internal/tasks/{task_id}/mandates/{mandate_id}`）。
+        `active = revoked_at IS NULL`，`revoked = revoked_at IS NOT NULL`（二者互补）。
+      required:
+        - active
+        - revoked
+        - policy_version
+        - scope
+      properties:
+        active:
+          type: boolean
+          description: 授权仍有效（task_mandates.revoked_at IS NULL）
+        revoked:
+          type: boolean
+          description: 授权已撤销（task_mandates.revoked_at IS NOT NULL）
+        policy_version:
+          type: string
+          description: 签发时的策略版本（task_mandates.policy_version）
+        scope:
+          type: object
+          description: 只读范围投影；只含 workspace_path / allowed_tools，不返回其他 JSON 内容或密钥
+          required:
+            - workspace_path
+            - allowed_tools
+          properties:
+            workspace_path:
+              type: string
+              description: 授权工作区（task_mandates.scope_json.workspace_path）
+            allowed_tools:
+              type: array
+              items:
+                type: string
+              description: 授权工具集（task_mandates.scope_json.allowed_tools）
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 撤销时间；未撤销为 null
+
     TaskStep:
       type: object
       description: 任务步骤（文档 7.8 响应示例 steps 项）
@@ -8381,6 +8966,12 @@ components:
         step_order:
           type: integer
           description: 步骤顺序
+        run_id:
+          type: string
+          nullable: true
+          description: |
+            来源运行 ID（task_steps.run_id，R-07）。步骤按 `(task_id, run_id, step_order)`
+            唯一，重试不覆盖历史；历史/legacy 行为 null。
         parent_step_id:
           type: integer
           format: int64
@@ -8474,6 +9065,22 @@ components:
           type: string
           nullable: true
           description: 错误信息
+        stop_requested_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 停止请求时间（R-07；null=从未请求停止）
+        stop_confirmed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            停止确认时间（R-07）。仅 Python 确认成功后非空；
+            前端只在该字段非空时显示"已安全停止"。
+        stop_error:
+          type: string
+          nullable: true
+          description: 停止失败原因（R-07；best-effort 失败时非空）
         retry_count:
           type: integer
           description: 重试次数
@@ -8508,6 +9115,23 @@ components:
             与 `steps` 是**两回事**：这里是「打算怎么做」，`steps` 是「实际做了什么」。
             ReAct 循环允许 Agent 偏离计划，因此两者**不保证 1:1 对齐**，前端应并列展示而非强行映射。
             契约补充于 2026-10-24（L1-P3-2）：实现此前已返回该字段，契约缺失。
+        plan_hash:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: |
+            当前计划的规范化 SHA-256（R-02；小写 hex）。NULL=无计划/旧任务。
+            前端确认时原样回传为 `TaskConfirmRequest.expected_plan_hash`。
+        plan_version:
+          type: integer
+          description: 计划版本（R-02；每次生成/编辑 +1，与 plan_hash 同源更新）
+        plan_progress:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/TaskPlanProgress'
+          description: |
+            计划 vs 实际对账（R-02；来自 `task_plan_steps`，按 run 读取）。
+            null=尚未对账（Python 未写/旧任务）；前端此时只展示计划，不伪造进度。
         stage:
           type: string
           nullable: true
@@ -8638,6 +9262,15 @@ components:
         source:
           type: string
           description: "来源: manual（用户手动）/ ai_extracted（AI 提取）"
+        review_status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+          description: |
+            审核状态（R-09）：pending=AI 抽取待审核（仅审核区出现）/ approved=已通过
+            （普通列表与语义召回可见）/ rejected=已拒绝。历史行迁移默认 approved。
         created_at:
           type: string
           format: date-time
@@ -8665,7 +9298,7 @@ components:
         total:
           type: integer
           format: int64
-          description: 当前用户未删除的全局记忆总数
+          description: 当前用户未删除且已审核通过（approved）的全局记忆总数（R-09）
         indexed:
           type: integer
           format: int64
@@ -9155,6 +9788,8 @@ components:
       description: |
         Python 回调写入全局记忆请求体（文档 11.7）。参照 11.2 的 category/content
         与回调惯例补 user_id 与 source 字段。
+        R-09 起 Java 落库固定 `review_status=pending`（AI 抽取须用户审核后可见），
+        请求体无需也不接受 review_status 字段。
       required:
         - user_id
         - agent_id
@@ -9439,9 +10074,9 @@ components:
           type: string
           nullable: true
           description: |
-            运行 ID（task_runs.run_id，WB-4 收口补口）。写入 task_step_* 事件的
-            run 归属，供 AgentRun/Trace 归属；缺省时保持 NULL（legacy 兼容）。
-            步骤行本身不存 run_id。
+            运行 ID（task_runs.run_id）。R-07 起同时写入 task_steps.run_id，
+            与 step_order 组成 run 维度唯一键（重试不覆盖历史）；缺省时按 NULL
+            落库并 WARN（legacy 兼容，不伪造）。
         parent_step_id:
           type: integer
           format: int64
@@ -10293,6 +10928,10 @@ components:
           format: int64
           nullable: true
           description: 关联任务 ID
+        run_id:
+          type: string
+          nullable: true
+          description: 来源运行 ID（task_runs.run_id，R-07；未知/系统级为 null）
         model_name:
           type: string
           description: 模型名
@@ -10315,7 +10954,29 @@ components:
         cache_hits:
           type: integer
           nullable: true
-          description: 缓存命中次数
+          description: 缓存命中次数（旧口径，保留兼容；不代表 provider prompt cache）
+        cached_input_tokens:
+          type: integer
+          nullable: true
+          description: |
+            供应商 prompt cache 命中输入 token（R-07）。未知必须缺省/null，
+            **不得写 0**（会污染成本报表）；与旧 cache_hits 不是同一口径。
+        cache_creation_input_tokens:
+          type: integer
+          nullable: true
+          description: 供应商 prompt cache 写入输入 token（R-07；未知 null）
+        cache_report_status:
+          type: string
+          nullable: true
+          enum:
+            - reported
+            - not_reported
+            - unsupported
+          description: 缓存上报状态（R-07）；缺省 null=未知，缺失时 Python 应显式上报 not_reported
+        tool_cache_hits:
+          type: integer
+          nullable: true
+          description: 工具结果缓存命中次数（R-07 预留，H4 启用；未知 null）
         wait_ms:
           type: integer
           nullable: true

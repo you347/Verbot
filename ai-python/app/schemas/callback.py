@@ -52,6 +52,8 @@ TaskStepTypeValue = Literal["search", "action", "subaction", "deadend", "running
 #: 工具结果状态枚举 —— java-api.yaml#CallbackToolResultRequest.status（P6/A1）
 #: 只有真正执行过的工具结果才入账；参数校验失败/人工拒绝授权没有正文，不入账。
 ToolResultStatusValue = Literal["done", "error"]
+#: 缓存上报状态（R-07P / Harness §9.1）：未知不等于 0，缺失一律 not_reported。
+CacheReportStatusValue = Literal["reported", "not_reported", "unsupported"]
 
 
 class StepTag(BaseModel):
@@ -257,9 +259,23 @@ class CallbackUsageRequest(BaseModel):
     user_id: Optional[int] = Field(default=None, description="用户 ID")
     agent_id: Optional[int] = Field(default=None, description="Agent ID")
     task_id: Optional[int] = Field(default=None, description="关联任务 ID")
+    # R-07P additive：run 维度 + cache 读数（缺失 = null，绝不写 0 冒充实测）
+    run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
     model_name: str = Field(description="模型名")
     input_tokens: Optional[int] = Field(default=None, description="输入 token 数")
     output_tokens: Optional[int] = Field(default=None, description="输出 token 数")
+    cached_input_tokens: Optional[int] = Field(
+        default=None, description="缓存命中的输入 token（缺失为 null，不写 0）"
+    )
+    cache_creation_input_tokens: Optional[int] = Field(
+        default=None, description="缓存写入的输入 token（缺失为 null，不写 0）"
+    )
+    cache_report_status: Optional[CacheReportStatusValue] = Field(
+        default=None, description="缓存上报状态：reported/not_reported/unsupported"
+    )
+    tool_cache_hits: Optional[int] = Field(
+        default=None, description="工具结果缓存命中（H4；恒 null，与旧 cache_hits 口径不混用）"
+    )
     llm_calls: Optional[int] = Field(default=None, description="LLM 调用次数")
     comm_requests: Optional[int] = Field(default=None, description="通信请求次数")
     cache_hits: Optional[int] = Field(default=None, description="缓存命中次数")
@@ -305,6 +321,7 @@ class CallbackMessageRequest(BaseModel):
 
 
 __all__ = [
+    "CacheReportStatusValue",
     "CallbackConversationRequest",
     "CallbackMemoryRequest",
     "CallbackMessageRequest",

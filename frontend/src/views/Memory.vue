@@ -12,7 +12,9 @@
  *   - `ttl_seconds` 沿用 Redis 语义：-2 键不存在 / -1 未设过期 / >0 剩余秒数，三者分开展示。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useAgentStore } from '@/stores/agent'
+import { useMemoryStore } from '@/stores/memory'
 import {
   clearAgentShortTerm,
   clearGlobalShortTerm,
@@ -23,7 +25,6 @@ import {
   deleteGlobalShortTerm,
   listAgentMemories,
   listAgentShortTerm,
-  listGlobalMemories,
   listGlobalShortTerm,
   semanticSearchMemories,
   updateGlobalMemory,
@@ -43,10 +44,20 @@ import DataTable from '@/components/pages/DataTable.vue'
 type Quadrant = 'shared_long' | 'private_long' | 'shared_short' | 'private_short'
 
 const agent_store = useAgentStore()
+/** R-09：共享长期记忆的 approved / pending 两份列表与审核动作统一由 store 持有 */
+const memory_store = useMemoryStore()
+const {
+  approved: global_memories,
+  pending: pending_memories,
+  pending_count,
+  approved_loading: loading,
+  pending_loading,
+  approved_error,
+  pending_error,
+  review_error
+} = storeToRefs(memory_store)
 
-const global_memories = ref<GlobalMemoryItem[]>([])
 const agent_memories = ref<AgentPrivateMemoryItem[]>([])
-const loading = ref(false)
 const agent_loading = ref(false)
 
 /* ------------------------------ 短期两象限 ------------------------------ */
@@ -212,6 +223,7 @@ const header_desc = computed(() => {
     loaded ? `${total} 条` : '—'
   return [
     `共享长期 ${global_memories.value.length} 条`,
+    `待审核 ${pending_count.value} 条`,
     `私有长期 ${agent_memories.value.length} 条`,
     `共享短期 ${short_part(global_short_loaded.value, global_short_total.value)}`,
     `私有短期 ${short_part(agent_short_loaded.value, agent_short_total.value)}`
@@ -232,7 +244,8 @@ watch(quadrant, (next) => {
 })
 
 onMounted(async () => {
-  await Promise.all([agent_store.fetchAgents().catch(() => undefined), load_global_memories()])
+  // 首屏同时取 approved 与 pending（默认象限就是共享长期，审核区需立即可见）
+  await Promise.all([agent_store.fetchAgents().catch(() => undefined), memory_store.load()])
   // 默认选第一个 Agent：私有象限不该一进来就是空的
   if (agent_options.value.length) {
     selected_agent_id.value = agent_options.value[0]?.value ?? null
@@ -240,16 +253,40 @@ onMounted(async () => {
   }
 })
 
+/** 刷新普通共享列表（仅 approved；错误态由 store 记录，页面显式展示 + 重试） */
 async function load_global_memories(): Promise<void> {
-  loading.value = true
-  try {
-    const result = await listGlobalMemories({ page: 1, size: 100 })
-    global_memories.value = result.records
-  } catch {
-    // 统一错误提示（request 层已弹）
-  } finally {
-    loading.value = false
+  await memory_store.load_approved()
+}
+
+/** 刷新待审核列表（审核区错误态独立于普通列表） */
+async function load_pending_memories(): Promise<void> {
+  await memory_store.load_pending()
+}
+
+/** 批准/拒绝（每行按钮独立 loading；成功刷新 pending + approved，失败展示可读原因） */
+async function handle_review(
+  item: GlobalMemoryItem,
+  decision: 'approve' | 'reject'
+): Promise<void> {
+  if (memory_store.is_reviewing(item.id)) return
+  if (decision === 'reject') {
+    try {
+      await ElMessageBox.confirm('拒绝后该条记忆不会出现在共享列表。确定拒绝？', '审核确认', {
+        type: 'warning',
+        confirmButtonText: '拒绝'
+      })
+    } catch {
+      return
+    }
   }
+  const ok = await memory_store.review(item.id, decision)
+  if (!ok) {
+    // 失败原因已写入 review_error（审核区常驻错误条），不在这里重复弹成功
+    return
+  }
+  ElMessage.success(
+    decision === 'approve' ? '已批准，记忆已进入共享列表' : '已拒绝，记忆不会出现在共享列表'
+  )
 }
 
 async function load_agent_memories(): Promise<void> {
@@ -826,6 +863,98 @@ function reset_filters(): void {
           当前 Agent：<b>{{ selected_agent_name }}</b> · 私有记忆由 Python 运行时写入，前端只做只读与软删除
         </div>
 
+        <!-- R-09 待审核区：AI 抽取的 pending 记忆审核后才进入下方共享列表 -->
+        <section v-if="quadrant === 'shared_long'" class="mem__review" aria-label="待审核记忆">
+          <div class="mem__review-head">
+            <span class="mem__review-title">
+              待审核
+              <span class="mem__review-count num">{{ pending_count }}</span>
+            </span>
+            <span class="mem__review-tip">AI 抽取的记忆需人工审核后才会进入共享列表</span>
+            <button
+              type="button"
+              class="act"
+              :disabled="pending_loading"
+              @click="load_pending_memories"
+            >
+              {{ pending_loading ? '刷新中…' : '刷新' }}
+            </button>
+          </div>
+
+          <div v-if="review_error" class="mem__error">
+            <span>{{ review_error }}</span>
+          </div>
+
+          <div v-if="pending_error" class="mem__error">
+            <span>{{ pending_error }}</span>
+            <button type="button" class="act" @click="load_pending_memories">重试</button>
+          </div>
+
+          <DataTable
+            v-else
+            :loading="pending_loading"
+            :empty="!pending_loading && !pending_memories.length"
+            empty-title="没有待审核的记忆"
+            empty-desc="AI 抽取的新记忆会先到这里，批准后才进入共享列表"
+          >
+            <el-table :data="pending_memories" row-key="id">
+              <el-table-column label="分类" width="92">
+                <template #default="{ row }">
+                  <span class="mem-cat" :title="category_label(row.category)">
+                    {{ category_badge(row.category) }}
+                  </span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="内容" min-width="320">
+                <template #default="{ row }">
+                  <span class="mem-text">{{ row.content }}</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="来源" width="110">
+                <template #default="{ row }">
+                  <span class="mem-src">
+                    {{ row.source === 'ai_extracted' ? 'AI 抽取' : row.source || '—' }}
+                  </span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="时间" width="130">
+                <template #default="{ row }">
+                  <span class="mem-time num" :title="row.created_at">
+                    {{ format_relative_time(row.created_at) }}
+                  </span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="审核" width="156" align="right">
+                <template #default="{ row }">
+                  <div class="mem-acts">
+                    <el-button
+                      size="small"
+                      type="primary"
+                      :loading="memory_store.review_action(row.id) === 'approve'"
+                      :disabled="memory_store.is_reviewing(row.id)"
+                      @click="handle_review(row as GlobalMemoryItem, 'approve')"
+                    >
+                      批准
+                    </el-button>
+                    <el-button
+                      size="small"
+                      :loading="memory_store.review_action(row.id) === 'reject'"
+                      :disabled="memory_store.is_reviewing(row.id)"
+                      @click="handle_review(row as GlobalMemoryItem, 'reject')"
+                    >
+                      拒绝
+                    </el-button>
+                  </div>
+                </template>
+              </el-table-column>
+            </el-table>
+          </DataTable>
+        </section>
+
         <div v-if="semantic_error" class="mem__error">
           <span>{{ semantic_error }}</span>
           <button type="button" class="act" @click="run_semantic_search">重试</button>
@@ -838,7 +967,13 @@ function reset_filters(): void {
           <button type="button" class="act" @click="clear_semantic">返回列表</button>
         </div>
 
+        <div v-if="quadrant === 'shared_long' && approved_error" class="mem__error">
+          <span>{{ approved_error }}</span>
+          <button type="button" class="act" @click="load_global_memories">重试</button>
+        </div>
+
         <DataTable
+          v-else
           :loading="active_loading"
           :empty="!active_loading && !rows.length"
           :empty-title="empty_title"
@@ -1053,6 +1188,54 @@ function reset_filters(): void {
   background: var(--st-error-tint);
   font-size: 13px;
   color: var(--text, #ececec);
+}
+
+/* ---------- 待审核区（R-09） ---------- */
+.mem__review {
+  margin-bottom: 20px;
+  padding: 14px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface-2, rgba(255, 255, 255, 0.02));
+}
+
+.mem__review-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+
+.mem__review-title {
+  flex: none;
+  font-weight: 500;
+  color: var(--text, #ececec);
+}
+
+.mem__review-count {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-3, #303030);
+  color: var(--text, #ececec);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mem__review-tip {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mem__review .mem__error {
+  margin-bottom: 10px;
 }
 
 /* ---------- 表格单元 ---------- */

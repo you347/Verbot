@@ -1,5 +1,7 @@
 package com.verbot.task.service;
 
+import com.verbot.agent.client.PythonInternalClient;
+import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.callback.entity.Notification;
 import com.verbot.callback.mapper.NotificationMapper;
 
@@ -34,6 +36,20 @@ import java.util.Map;
  * <p><b>为什么不巡检 created</b>：{@code created} 既可能是「已下发、Python 还没回调」，
  * 也可能是「用户建了草稿但没点执行」。后者是合法的静止状态，误杀会把用户没开始的任务变成失败。</p>
  *
+ * <p><b>团队父任务豁免（R-10）</b>：父任务存在 {@code parent_task_id} 指向它、且状态未终态
+ * （{@code done/error/cancelled} 之外，含排队中的 {@code created}、等待用户的
+ * {@code waiting_input}）的子任务时，不参与 15min stale 收口。团队/多 Agent 编排期间
+ * 父任务的 {@code tasks.status} 长期停在 executing 且可能没有 task_steps 心跳，
+ * 但成员仍在跑；父任务由 Python run 心跳（R-10P 团队 supervisor 心跳）与
+ * {@link TaskRunWatchdog} 自己的口径收口，不能用「15 分钟无进度」误杀整队。</p>
+ *
+ * <p><b>waiting_input TTL（R-10）</b>：{@code waiting_input} 是任务状态机里唯一「等人」的挂起态，
+ * 用户不回复时图（含 plan 确认与 clarify 追问）会一直挂着，占住 app 内并发资源。超过
+ * {@code verbot.task.watchdog.waiting-input-ttl-hours}（默认 24h，避免误杀正常思考）后，
+ * 先 best-effort 通知 Python 停止（清理挂起上下文/checkpoint），再把任务条件更新为
+ * {@code cancelled} 并写 {@code error_message=waiting_input_ttl_expired} + 一条通知。
+ * Python 404/不可用按「已无运行上下文」处理，不阻塞本地收口。</p>
+ *
  * <p><b>不做什么</b>：不尝试恢复、不重试、不删数据 —— 只把状态改成一个诚实的结论，
  * 并留一条通知说明原因。要不要重跑由用户决定。</p>
  */
@@ -42,17 +58,34 @@ public class TaskWatchdog {
 
     private static final Logger log = LoggerFactory.getLogger(TaskWatchdog.class);
 
+    /** waiting_input TTL 超时的固定 error_message（便于审计与去重核对）。 */
+    static final String WAITING_INPUT_TTL_EXPIRED = "waiting_input_ttl_expired";
+
     /** 参与巡检的"进行中"状态。 */
     private static final String ACTIVE_STATUSES = "'planning','executing','retrying'";
 
     /** 撤销收敛巡检的状态（P5/R2）：只处理 Mandate 已撤销的任务，正常 waiting_input 不受影响。 */
     private static final String REVOKED_STATUSES = "'created','planning','executing','waiting_input','retrying'";
 
+    /**
+     * 团队父任务豁免（R-10）：存在未终态子任务时，父任务不参与 15min stale 收口。
+     *
+     * <p>「active」以非终态定义：除 {@code done/error/cancelled} 外的子任务状态都算团队仍在
+     * 调度/执行（含预建但尚未触发的 {@code created} 与等待用户的 {@code waiting_input}）。
+     * 子任务全部终态后，父任务恢复常规巡检。</p>
+     */
+    private static final String ACTIVE_CHILD_FILTER = "NOT EXISTS (SELECT 1 FROM tasks c"
+            + " WHERE c.parent_task_id = t.id AND c.is_deleted = 0"
+            + "   AND c.status NOT IN ('done','error','cancelled'))";
+
     private final JdbcTemplate jdbcTemplate;
 
     private final NotificationMapper notificationMapper;
 
     private final TaskWriteTxService taskWriteTxService;
+
+    /** Python 内部接口：waiting_input TTL 收口前清理挂起上下文/checkpoint（best-effort）。 */
+    private final PythonInternalClient pythonInternalClient;
 
     @Value("${verbot.task.watchdog.enabled:true}")
     private boolean enabled;
@@ -64,11 +97,17 @@ public class TaskWatchdog {
     @Value("${verbot.task.watchdog.revoked-grace-seconds:90}")
     private int revokedGraceSeconds;
 
+    /** waiting_input 等待用户输入的 TTL（小时），超时由看门狗取消；默认 24h 不误杀正常思考。 */
+    @Value("${verbot.task.watchdog.waiting-input-ttl-hours:24}")
+    private int waitingInputTtlHours;
+
     public TaskWatchdog(JdbcTemplate jdbcTemplate, NotificationMapper notificationMapper,
-                        TaskWriteTxService taskWriteTxService) {
+                        TaskWriteTxService taskWriteTxService,
+                        PythonInternalClient pythonInternalClient) {
         this.jdbcTemplate = jdbcTemplate;
         this.notificationMapper = notificationMapper;
         this.taskWriteTxService = taskWriteTxService;
+        this.pythonInternalClient = pythonInternalClient;
     }
 
     @Scheduled(fixedDelayString = "${verbot.task.watchdog.scan-interval-ms:120000}",
@@ -79,6 +118,12 @@ public class TaskWatchdog {
         }
         // P5/R2：撤销兜底先跑，避免超时扫描异常时连撤销出口一起跳过
         sweepRevoked();
+        sweepStaleTasks();
+        // R-10：waiting_input TTL 主判定（撤销优先，已撤销任务不会走到这里）
+        sweepExpiredWaitingInput();
+    }
+
+    private void sweepStaleTasks() {
         int minutes = Math.max(1, staleMinutes);
         List<Map<String, Object>> stuck;
         try {
@@ -88,6 +133,8 @@ public class TaskWatchdog {
                             + "   FROM task_steps s WHERE s.task_id = t.id), t.updated_at)) AS last_seen"
                             + " FROM tasks t"
                             + " WHERE t.status IN (" + ACTIVE_STATUSES + ")"
+                            // R-10：团队父任务有未终态子任务 → 豁免（由 run 心跳收口）
+                            + "   AND " + ACTIVE_CHILD_FILTER
                             + "   AND GREATEST(t.updated_at, COALESCE((SELECT MAX(s.updated_at)"
                             + "     FROM task_steps s WHERE s.task_id = t.id), t.updated_at))"
                             + "       < DATE_SUB(NOW(), INTERVAL ? MINUTE)"
@@ -119,6 +166,71 @@ public class TaskWatchdog {
         }
         if (!stuck.isEmpty()) {
             log.info("看门狗本轮处理 {} 个超时任务（阈值 {} 分钟）", stuck.size(), minutes);
+        }
+    }
+
+    /**
+     * waiting_input TTL 主判定（R-10）：等待用户输入超过阈值（默认 24h）→ cancelled + 通知。
+     *
+     * <p>plan 确认与 clarify 追问都落在 {@code waiting_input}，不单独识别（卡面要求同一口径）。
+     * 收口顺序：</p>
+     * <ol>
+     *   <li>先 best-effort 调 Python internal stop，清理挂起上下文/checkpoint；
+     *       Python 404 或不可用按「已无上下文」处理，不阻塞本地收口；</li>
+     *   <li>再条件更新 {@code waiting_input → cancelled}（状态 + 超时双重 CAS），
+     *       写固定 {@code error_message=waiting_input_ttl_expired}；</li>
+     *   <li>仅当影响行数为 1 时写一条通知 —— 扫描与更新之间用户已回复时不会重复通知。</li>
+     * </ol>
+     */
+    private void sweepExpiredWaitingInput() {
+        int hours = Math.max(1, waitingInputTtlHours);
+        List<Map<String, Object>> expired;
+        try {
+            expired = jdbcTemplate.queryForList(
+                    "SELECT t.id, t.user_id, t.agent_id, t.title FROM tasks t"
+                            + " WHERE t.status = 'waiting_input'"
+                            + "   AND t.is_deleted = 0"
+                            + "   AND t.updated_at < DATE_SUB(NOW(), INTERVAL ? HOUR)"
+                            + " LIMIT 50",
+                    hours);
+        } catch (RuntimeException e) {
+            log.error("看门狗 waiting_input TTL 扫描失败", e);
+            return;
+        }
+        for (Map<String, Object> row : expired) {
+            long taskId = ((Number) row.get("id")).longValue();
+            long userId = ((Number) row.get("user_id")).longValue();
+            Long agentId = row.get("agent_id") == null ? null : ((Number) row.get("agent_id")).longValue();
+            Object title = row.get("title");
+
+            // 1) best-effort：Python 可能已无该任务的挂起上下文（重启/404），按已清理处理
+            try {
+                pythonInternalClient.stopTask(taskId, new TaskStopPayload(userId));
+            } catch (RuntimeException e) {
+                log.warn("waiting_input 超时停止 Python 上下文失败（按已无上下文处理）：task_id={}", taskId, e);
+            }
+
+            // 2) CAS：扫描后用户刚好回复（updated_at 刷新）时影响行数为 0，不误取消
+            String message = "等待用户输入超过 " + hours + " 小时未响应，已自动取消。";
+            int updated;
+            try {
+                updated = jdbcTemplate.update(
+                        "UPDATE tasks SET status = 'cancelled', error_message = ?,"
+                                + " completed_at = NOW(), updated_at = NOW()"
+                                + " WHERE id = ? AND status = 'waiting_input'"
+                                + "   AND updated_at < DATE_SUB(NOW(), INTERVAL ? HOUR)",
+                        WAITING_INPUT_TTL_EXPIRED, taskId, hours);
+            } catch (RuntimeException e) {
+                log.warn("waiting_input 超时取消失败：task_id={}", taskId, e);
+                continue;
+            }
+            if (updated == 0) {
+                // 并发竞争失败：任务已被推进/已收口，不写通知
+                continue;
+            }
+            log.warn("看门狗取消 waiting_input 超时任务：task_id={} 阈值={}h", taskId, hours);
+            notifyWaitingInputExpired(userId, agentId, taskId,
+                    title == null ? null : String.valueOf(title), message);
         }
     }
 
@@ -163,15 +275,27 @@ public class TaskWatchdog {
     }
 
     private void notifyUser(long userId, Long agentId, long taskId, String title, String message) {
+        insertNotification(userId, agentId, taskId, "agent_error",
+                "任务执行超时：" + truncate(title), message);
+    }
+
+    private void notifyWaitingInputExpired(long userId, Long agentId, long taskId, String title,
+                                           String message) {
+        insertNotification(userId, agentId, taskId, "agent_error",
+                "任务等待输入超时已取消：" + truncate(title), message);
+    }
+
+    private void insertNotification(long userId, Long agentId, long taskId, String type,
+                                    String title, String content) {
         try {
             LocalDateTime now = LocalDateTime.now();
             Notification notification = new Notification();
             notification.setUserId(userId);
             notification.setAgentId(agentId);
             notification.setTaskId(taskId);
-            notification.setType("agent_error");
-            notification.setTitle("任务执行超时：" + truncate(title));
-            notification.setContent(message);
+            notification.setType(type);
+            notification.setTitle(title);
+            notification.setContent(content);
             notification.setIsRead(false);
             notification.setCreatedAt(now);
             notification.setUpdatedAt(now);

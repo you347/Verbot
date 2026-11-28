@@ -11,6 +11,14 @@ public class TaskExecutePayload {
 
     private Long taskId;
 
+    /**
+     * 父任务 ID（R-10 契约 additive）：仅子任务下发时携带，值为 {@code tasks.parent_task_id}。
+     *
+     * <p>顶层任务为 {@code null}（旧请求行为不变）。Java 只下发「已存在、未删除、
+     * 自身为顶层任务（深度 ≤2）」的父 ID，不自造父 ID。Python R-10P 接入前可忽略该字段。</p>
+     */
+    private Long parentTaskId;
+
     private Long agentId;
 
     private Long userId;
@@ -50,6 +58,14 @@ public class TaskExecutePayload {
 
     public void setTaskId(Long taskId) {
         this.taskId = taskId;
+    }
+
+    public Long getParentTaskId() {
+        return parentTaskId;
+    }
+
+    public void setParentTaskId(Long parentTaskId) {
+        this.parentTaskId = parentTaskId;
     }
 
     public Long getAgentId() {

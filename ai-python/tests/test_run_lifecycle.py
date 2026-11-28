@@ -108,6 +108,12 @@ def test_submit_task_with_run_id_sets_ctx(monkeypatch: pytest.MonkeyPatch) -> No
     async def _noop_run_graph(ctx: Any) -> None:
         return None
 
+    async def _noop_mandate(payload: Any) -> str:
+        # R-12P：submit_task 会再调 Java 复核 mandate；本用例只关心 run_id 贯通，
+        # Java 侧由 test_mandate_enforcement.py 覆盖，这里直接给出 canonical 工作区。
+        return str(AI_PYTHON_DIR)
+
+    monkeypatch.setattr(orch, "_validate_mandate", _noop_mandate)
     monkeypatch.setattr(orch, "_remember_ctx_breadcrumb", _noop_breadcrumb)
     monkeypatch.setattr(orch, "_register_agent_workspace", lambda *a, **k: None)
     monkeypatch.setattr(orch, "_run_task_graph", _noop_run_graph)
@@ -277,7 +283,7 @@ def test_heartbeat_survives_waiting_confirmation(monkeypatch: pytest.MonkeyPatch
 
 
 class _FakeBreadcrumbRedis:
-    """最小异步 Redis 替身：只覆盖面包屑用到的 ``setex`` / ``get``。"""
+    """最小异步 Redis 替身：只覆盖面包屑用到的 ``setex`` / ``get`` / ``delete``。"""
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
@@ -287,6 +293,9 @@ class _FakeBreadcrumbRedis:
 
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
+
+    async def delete(self, key: str) -> int:
+        return 1 if self.store.pop(key, None) is not None else 0
 
 
 def _legacy_breadcrumb() -> str:
@@ -341,6 +350,8 @@ def test_restart_resume_restarts_heartbeat_and_cleans_up(
     assert _TASK_ID not in orch._run_heartbeat_tasks
     assert _TASK_ID not in orch._running_tasks
     assert _TASK_ID not in orch._task_handles
+    # R-07：resume 到终态后面包屑删除，重启后不再残留。
+    assert orch._CTX_BREADCRUMB_KEY.format(task_id=_TASK_ID) not in redis.store
 
 
 def test_restart_resume_error_callback_carries_original_run_id(
@@ -397,6 +408,8 @@ def test_restart_resume_error_callback_carries_original_run_id(
     assert status_calls[0][1]["status"] == "error"
     assert status_calls[0][1]["run_id"] == _RUN_ID
     assert _TASK_ID not in orch._run_heartbeat_tasks
+    # R-07：error 终态同样清面包屑。
+    assert orch._CTX_BREADCRUMB_KEY.format(task_id=_TASK_ID) not in redis.store
 
 
 def test_legacy_breadcrumb_without_run_id_skips_heartbeat(
@@ -414,6 +427,7 @@ def test_legacy_breadcrumb_without_run_id_skips_heartbeat(
     class _ResumeGraph:
         async def ainvoke(self, command: Any, config: Any = None) -> dict[str, Any]:
             observed["heartbeat"] = orch._run_heartbeat_tasks.get(_TASK_ID)
+            observed["thread_id"] = ((config or {}).get("configurable") or {}).get("thread_id")
             return {"final_output": "ok"}
 
     monkeypatch.setattr(orch, "_get_task_graph", lambda: _ResumeGraph())
@@ -427,5 +441,8 @@ def test_legacy_breadcrumb_without_run_id_skips_heartbeat(
     run(_scenario())
 
     assert observed["heartbeat"] is None
+    # R-07：旧面包屑无 thread_id → 按合并前 session 规则回退一次，否则找不到旧 checkpoint。
+    assert observed["thread_id"] == "session-v2p"
+    assert orch._CTX_BREADCRUMB_KEY.format(task_id=_TASK_ID) not in redis.store
     assert _TASK_ID not in orch._run_heartbeat_tasks
     assert any("缺少 run_id" in record.message for record in caplog.records)

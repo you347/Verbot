@@ -76,6 +76,7 @@ public interface CallbackService {
      *
      * <p>返回新建记录的 {@code global_memories.id}：Python 侧需要该 id 作为
      * {@code memory_vectors.source_id}（NOT NULL）来建立向量索引，故不能再返回 void。
+     * R-09 起落库 {@code review_status=pending}，须用户审核通过后才进入普通列表 / 语义召回；
      * 幂等命中（同一 {@code request_id} 重复投递）时回查已有记录并返回其 id；
      * 回查不到时返回 {@code null}（Python 跳过本次索引，由补偿重建兜底）。</p>
      */

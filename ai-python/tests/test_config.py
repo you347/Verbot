@@ -194,3 +194,46 @@ def test_get_settings_singleton_and_cache_clear():
     get_settings.cache_clear()
     assert get_settings() is get_settings()
     get_settings.cache_clear()
+
+
+# ---------- 14. R-03：Redis requirepass 口令（默认空 / env 解析 / 脱敏） ----------
+def test_redis_password_default_is_empty(monkeypatch: pytest.MonkeyPatch):
+    """未配置 REDIS_PASSWORD 时为空 SecretStr（兼容无密码实例）。"""
+    monkeypatch.delenv("REDIS_PASSWORD", raising=False)
+    s = fresh_settings()
+    assert s.redis_password.get_secret_value() == ""
+    # state.create_redis 的取用方式：空串 → None（不发 AUTH）
+    assert (s.redis_password.get_secret_value() or None) is None
+
+
+def test_redis_password_parsed_from_env_and_masked(monkeypatch: pytest.MonkeyPatch):
+    """REDIS_PASSWORD 经环境变量注入；repr/str/model_dump 中不出现明文。"""
+    monkeypatch.setenv("REDIS_PASSWORD", "ci-redis-secret-9f3")
+    s = fresh_settings()
+    assert s.redis_password.get_secret_value() == "ci-redis-secret-9f3"
+    blob = repr(s) + str(s) + repr(s.model_dump())
+    assert "ci-redis-secret-9f3" not in blob
+
+# ---------- 15. R-03P：权限默认开启 + shadow 模式（默认值可被环境覆盖） ----------
+def test_ag_permission_defaults_secure(monkeypatch: pytest.MonkeyPatch):
+    """R-03：权限默认开启，先 shadow（只记录不拦截），workspace_write 模式不变。"""
+    for name in (
+        "AG_PERMISSION_ENABLED",
+        "AG_PERMISSION_ENFORCE_MODE",
+        "AG_PERMISSION_MODE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    s = fresh_settings()
+    assert s.ag_permission_enabled is True
+    assert s.ag_permission_enforce_mode == "shadow"
+    assert s.ag_permission_mode == "workspace_write"
+
+
+def test_ag_permission_enforce_mode_from_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AG_PERMISSION_ENFORCE_MODE", "enforce")
+    s = fresh_settings()
+    assert s.ag_permission_enforce_mode == "enforce"
+    # Literal 校验：非法值必须启动即失败（不静默回退）。
+    monkeypatch.setenv("AG_PERMISSION_ENFORCE_MODE", "bypass")
+    with pytest.raises(Exception):
+        fresh_settings()

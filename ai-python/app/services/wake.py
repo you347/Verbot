@@ -496,11 +496,15 @@ class WakeFallbackClient:
         ``asyncio.run`` 每次都会新建事件循环，旧的连接池不能跨循环复用，
         所以循环变了就换一个客户端；旧池随旧循环一起废弃，不做跨循环 ``aclose``。
         """
-        import httpx
+        # R-04：Java 内部端点走内部工厂（trust_env=False），
+        # 不读取宿主 HTTP(S)_PROXY/NO_PROXY（异常 NO_PROXY 会让 httpx 构造阶段抛 InvalidURL）。
+        from app.core.http import internal_async_client
 
         loop = asyncio.get_running_loop()
         if self._client is None or self._loop is not loop:
-            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
+            self._client = internal_async_client(
+                base_url=self._base_url, timeout=self._timeout
+            )
             self._loop = loop
         return self._client
 

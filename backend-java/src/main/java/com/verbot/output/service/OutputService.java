@@ -23,7 +23,18 @@ import com.verbot.output.dto.response.OutputPreviewData;
 public interface OutputService {
 
     /** 分页查询产出列表（可按 agent_id / file_type 过滤），默认不含已软删记录。 */
-    PageResult<OutputListItem> list(int page, int size, Long agentId, String fileType);
+    default PageResult<OutputListItem> list(int page, int size, Long agentId, String fileType) {
+        return list(page, size, agentId, fileType, null);
+    }
+
+    /**
+     * 分页查询产出列表（R-07 additive：额外按 {@code task_id} 过滤）。
+     *
+     * <p>归属校验：{@code taskId} 非空时先确认该任务属于当前用户且未删除，越权/不存在一律
+     * 40401；查询仍强制带 {@code user_id}（双重隔离，避免只按 task_id 查的 IDOR）。
+     * {@code job_id} 属 Harness Phase 1（H1），本阶段不提供参数。</p>
+     */
+    PageResult<OutputListItem> list(int page, int size, Long agentId, String fileType, Long taskId);
 
     /** 产出详情；不存在或越权抛 40401。 */
     OutputDetail getDetail(long outputId);

@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping
 
@@ -37,6 +36,11 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
+from app.core.logging_config import (  # noqa: F401 - 兼容旧引用（app/tools/context.py、测试）
+    _WsCredentialRedactionFilter,
+    _install_ws_credential_redaction,
+    configure_logging,
+)
 from app.routers import http_routers, websocket_routers
 from app.schemas.common import ErrorCode, InternalResponse, fail
 
@@ -44,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 #: 服务版本与所处阶段（用于健康检查输出）
 APP_VERSION = "0.1.0"
-PROJECT_PHASE = "P0"
+PROJECT_PHASE = "P4"
 
 #: 默认放行的前端来源（Vue 开发服务器；2026-10-23 由 5173 迁至 5175）
 DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
@@ -62,49 +66,12 @@ def _cors_origins() -> list[str]:
 
 
 def _configure_logging() -> None:
-    """初始化日志级别（来自 ``settings.log_level``）。"""
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-    )
-    _install_ws_credential_redaction()
+    """初始化日志（R-14）：控制台保留文本格式，文件输出 JSON（见 logging_config）。"""
+    configure_logging(level=getattr(logging, settings.log_level.upper(), logging.INFO))
 
 
-#: V2-A6：Uvicorn 的 access/error 日志会原样记录 WS 握手 URL。即使 ticket 短命且
-#: 一次性，也不应把凭证明文写进日志；这里统一把 ``ticket=`` / ``token=`` 的值替换。
-_QUERY_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:ticket|token)=)[^&\s\"']+")
-
-
-def _redact_query_credentials(value: Any) -> Any:
-    if isinstance(value, str):
-        return _QUERY_CREDENTIAL_RE.sub(r"\1<redacted>", value)
-    return value
-
-
-class _WsCredentialRedactionFilter(logging.Filter):
-    """把 Uvicorn 日志记录中的 ticket/token 查询值替换为 ``<redacted>``。"""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            if isinstance(record.args, tuple):
-                record.args = tuple(_redact_query_credentials(arg) for arg in record.args)
-            elif isinstance(record.args, dict):
-                record.args = {
-                    key: _redact_query_credentials(value) for key, value in record.args.items()
-                }
-            if isinstance(record.msg, str):
-                record.msg = _redact_query_credentials(record.msg)
-        except Exception:  # noqa: BLE001 - 日志过滤失败不能影响业务
-            pass
-        return True
-
-
-def _install_ws_credential_redaction() -> None:
-    """在 Uvicorn 的 access/error logger 上安装幂等脱敏过滤器。"""
-    for name in ("uvicorn.access", "uvicorn.error"):
-        target = logging.getLogger(name)
-        if not any(isinstance(item, _WsCredentialRedactionFilter) for item in target.filters):
-            target.addFilter(_WsCredentialRedactionFilter())
+#: V2-A6 的 ``_WsCredentialRedactionFilter`` / ``_install_ws_credential_redaction``
+#: 已迁入 :mod:`app.core.logging_config`，在文件顶部重新导出以保持旧引用可用。
 
 
 @asynccontextmanager
@@ -134,6 +101,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     except Exception:  # noqa: BLE001 - 队列不可用时退化为进程内重试，不阻断服务启动
         logger.warning("Effect 队列初始化失败（回调退化为进程内重试）", exc_info=True)
+    try:
+        from app.services.proactive import get_proactive_service
+
+        app.state.proactive_service = get_proactive_service()
+        await app.state.proactive_service.start()
+    except Exception:  # noqa: BLE001 - 主动提醒失败不影响主服务
+        logger.warning("主动提醒启动失败（已关闭）", exc_info=True)
     yield
     await _shutdown_resources(app)
 
@@ -213,6 +187,14 @@ async def _startup_effect_replay(handlers: Mapping[str, Any]) -> None:
 
 async def _shutdown_resources(app: FastAPI | None = None) -> None:
     """释放后台启动重放任务、WebSocket 连接、Redis、回调客户端与数据库引擎。"""
+    proactive = getattr(app.state, "proactive_service", None) if app is not None else None
+    if proactive is not None:
+        try:
+            await proactive.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("关闭主动提醒时出现异常", exc_info=True)
+        app.state.proactive_service = None
+
     # P5/B9：先取消/等待后台启动重放，避免关闭队列时仍有任务写入或任务泄漏
     task = getattr(app.state, "effect_startup_task", None) if app is not None else None
     if task is not None:
@@ -294,12 +276,53 @@ def create_app() -> FastAPI:
     return application
 
 
+#: R-13：``/health`` 读取 skills 的超时（秒）；超时降级为 ``None``，不阻断探活
+TOOL_BINDING_GAPS_TIMEOUT_SECONDS = 0.5
+
+
+def _load_skill_codes_sync() -> list[str]:
+    """同步读取 ``skills.skill_code``（只读；R-13，供 ``asyncio.to_thread`` 调用）。
+
+    延迟导入 ``sqlalchemy`` 与 ``app.core.memory``，避免非 health 启动路径加载 DB 依赖。
+    """
+    from sqlalchemy import text
+
+    from app.core.memory import get_engine
+
+    with get_engine().connect() as conn:
+        return [row[0] for row in conn.execute(text("SELECT skill_code FROM skills"))]
+
+
+async def _tool_binding_gaps() -> list[str] | None:
+    """计算「registry 期望内置工具 - ``skills.skill_code``」差集（R-13 health additive）。
+
+    - ``[]``：差集为 0（绑定一致）；
+    - 非空：缺失的工具 code（升序），仅告警，不做启动校验；
+    - ``None``：DB 异常或超过 ``TOOL_BINDING_GAPS_TIMEOUT_SECONDS``（日志 WARN）。
+    任何失败都不得阻断 ``/health``。
+    """
+    try:
+        from app.tools.registry import skill_binding_gaps
+
+        codes = await asyncio.wait_for(
+            asyncio.to_thread(_load_skill_codes_sync),
+            timeout=TOOL_BINDING_GAPS_TIMEOUT_SECONDS,
+        )
+        return skill_binding_gaps(codes)
+    except Exception:  # noqa: BLE001 - DB 故障/超时降级为 None，不阻断探活
+        logger.warning(
+            "读取 skills.skill_code 失败（tool_binding_gaps 降级为 None）",
+            exc_info=True,
+        )
+        return None
+
+
 def _register_health_endpoint(application: FastAPI) -> None:
     """注册 ``GET /health``（探活，无需鉴权）。"""
 
     @application.get("/health", response_model=InternalResponse, tags=["system"], summary="健康检查")
     async def health() -> InternalResponse:
-        """返回服务状态与关键端点信息（含本地 Effect 队列未完成条数）。"""
+        """返回服务状态与关键端点信息（含 Effect 队列计数与工具绑定差集）。"""
         effects_pending: int | None
         effects_dead: int | None
         try:
@@ -324,6 +347,8 @@ def _register_health_endpoint(application: FastAPI) -> None:
                 "effects_pending": effects_pending,
                 # D1：dead 条数（供人工补偿入口观察）
                 "effects_dead": effects_dead,
+                # R-13：registry 内置工具与 skills 表差集（[]=一致；None=读取失败/超时）
+                "tool_binding_gaps": await _tool_binding_gaps(),
             }
         )
 

@@ -37,6 +37,15 @@ public class TaskDetail {
 
     private String errorMessage;
 
+    /** 停止请求时间（R-07；null=从未请求停止）。 */
+    private LocalDateTime stopRequestedAt;
+
+    /** 停止确认时间（R-07；仅 Python 确认成功后非空）。 */
+    private LocalDateTime stopConfirmedAt;
+
+    /** 停止失败原因（R-07；best-effort 失败时非空）。 */
+    private String stopError;
+
     private Integer retryCount;
 
     /** 是否置顶（侧边栏任务管理） */
@@ -64,6 +73,15 @@ public class TaskDetail {
 
     /** 已确认的计划步骤（plan 模式；null 表示无计划）。 */
     private List<TaskPlanStep> planSteps;
+
+    /** 计划规范化 SHA-256（R-02；小写 hex；null=无计划/旧任务）。 */
+    private String planHash;
+
+    /** 计划版本（R-02；每次生成/编辑 +1）。 */
+    private Integer planVersion;
+
+    /** 计划 vs 实际对账（R-02；来自 task_plan_steps，按 run；null=尚未对账）。 */
+    private TaskPlanProgressData planProgress;
 
     /** token 预算（null = 不限制）。 */
     private Integer tokenBudget;
@@ -176,6 +194,30 @@ public class TaskDetail {
         this.errorMessage = errorMessage;
     }
 
+    public LocalDateTime getStopRequestedAt() {
+        return stopRequestedAt;
+    }
+
+    public void setStopRequestedAt(LocalDateTime stopRequestedAt) {
+        this.stopRequestedAt = stopRequestedAt;
+    }
+
+    public LocalDateTime getStopConfirmedAt() {
+        return stopConfirmedAt;
+    }
+
+    public void setStopConfirmedAt(LocalDateTime stopConfirmedAt) {
+        this.stopConfirmedAt = stopConfirmedAt;
+    }
+
+    public String getStopError() {
+        return stopError;
+    }
+
+    public void setStopError(String stopError) {
+        this.stopError = stopError;
+    }
+
     public Integer getRetryCount() {
         return retryCount;
     }
@@ -222,6 +264,30 @@ public class TaskDetail {
 
     public void setPlanSteps(List<TaskPlanStep> planSteps) {
         this.planSteps = planSteps;
+    }
+
+    public String getPlanHash() {
+        return planHash;
+    }
+
+    public void setPlanHash(String planHash) {
+        this.planHash = planHash;
+    }
+
+    public Integer getPlanVersion() {
+        return planVersion;
+    }
+
+    public void setPlanVersion(Integer planVersion) {
+        this.planVersion = planVersion;
+    }
+
+    public TaskPlanProgressData getPlanProgress() {
+        return planProgress;
+    }
+
+    public void setPlanProgress(TaskPlanProgressData planProgress) {
+        this.planProgress = planProgress;
     }
 
     public Integer getTokenBudget() {

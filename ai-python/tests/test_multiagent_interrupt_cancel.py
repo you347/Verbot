@@ -293,7 +293,7 @@ def test_submit_user_input_resumes_graph(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert out == {"task_id": 880001, "status": "confirmed", "next": "execute"}
     assert isinstance(captured["input"], Command), "续跑输入必须是 Command(resume=...)"
-    assert captured["config"]["configurable"]["thread_id"] == "legacy:7:1:880001"  # 复用原 thread
+    assert captured["config"]["configurable"]["thread_id"] == "task:880001"  # R-07 任务级 thread
     assert ctx.final_output == "续跑完成"
     assert ctx.waiting_confirmation is False
     assert orch.get_run_context(880001) is None, "续跑结束必须释放 ctx"
@@ -558,7 +558,9 @@ def test_plan_flow_end_to_end_on_real_graph(monkeypatch: pytest.MonkeyPatch) -> 
 
     run(_main())
 
-    assert ctx.final_output == "已按计划完成", "续跑应走完 execute 并回写输出"
+    # R-02：fake 回复未调用任何工具 → 计划步如实标记 skipped，并在最终回复说明。
+    assert ctx.final_output.startswith("已按计划完成"), "续跑应走完 execute 并回写输出"
+    assert "未执行（计划中跳过 1 步" in ctx.final_output
     assert ctx.waiting_confirmation is False
     assert orch.get_run_context(tid) is None, "续跑结束必须释放 ctx"
     assert tid not in orch._task_handles

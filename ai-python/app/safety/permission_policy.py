@@ -187,6 +187,14 @@ _SHELL_STARTUP_NAMES: frozenset[str] = frozenset(
     }
 )
 
+#: R-12P：工作区内 ``file_write`` 命中以下敏感路径时走 ASK（不是 DENY）。
+#: 目的是保留可用性（产品可写工作区文件），同时让敏感写入必须经用户确认。
+#: 路径必须位于工作区根内（``_Target.inside``），大小写不敏感（组件已 casefold）。
+_ENV_FILE_PREFIX = ".env"
+_GIT_DIR_NAME = ".git"
+_SSH_DIR_NAME = ".ssh"
+_SENSITIVE_WRITE_SUFFIXES: tuple[str, ...] = (".ps1", ".bat", ".cmd", ".sh")
+
 _WIN_SYSTEM_FIRST_COMPONENTS: frozenset[str] = frozenset(
     {"windows", "program files", "program files (x86)", "programdata"}
 )
@@ -260,6 +268,30 @@ def min_mode(*modes: object) -> Mode:
     if not normalized:
         return Mode.WORKSPACE_WRITE
     return min(normalized, key=lambda item: MODE_RANK[item])
+
+
+def resolve_enforcement_mode(value: object) -> str:
+    """归一 ``ag_permission_enforce_mode``（R-03 shadow helper）。
+
+    只有显式 ``enforce`` 才返回 ``"enforce"``；空/缺省/非法值一律按 ``"shadow"``
+    （只计算 + 记录，不改变控制流），与配置默认值一致。
+    """
+    return "enforce" if str(value or "").strip().lower() == "enforce" else "shadow"
+
+
+def shadow_log_code(effect: object) -> Optional[str]:
+    """shadow 模式下「本应拦截」的效果 → 日志代码（纯函数，不参与控制流）。
+
+    - ``deny`` → ``policy_shadow_deny``（R-03 §3.2 验收日志标记）；
+    - ``ask`` → ``policy_shadow_ask``（同样只记录，不弹面板）；
+    - ``allow``/未知 → ``None``（无需记录）。
+    """
+    normalized = effect.value if isinstance(effect, Effect) else str(effect or "")
+    if normalized == Effect.DENY.value:
+        return "policy_shadow_deny"
+    if normalized == Effect.ASK.value:
+        return "policy_shadow_ask"
+    return None
 
 
 def _validate_tool_pattern(tool: str) -> None:
@@ -879,6 +911,30 @@ def _secret_basename(base_name: str) -> bool:
     return base_name.endswith(_SECRET_FILE_SUFFIXES)
 
 
+def _sensitive_workspace_write_hit(
+    target: _Target,
+    capability: Capability,
+    components: Sequence[str],
+    base_name: str,
+) -> Optional[tuple[str, str]]:
+    """R-12P：工作区内 WRITE 命中敏感路径 → ``(rule_id, reason)``（调用方转 ASK）。
+
+    仅 WRITE 能力且 ``target.inside`` 生效；工作区外、读请求仍走既有受保护路径规则
+    （密钥/VCS 读取保持 DENY）。``components`` 已 casefold，后缀判断大小写不敏感。
+    """
+    if capability is not Capability.WRITE or not target.inside:
+        return None
+    if base_name.startswith(_ENV_FILE_PREFIX):
+        return ("builtin:env_file", "环境变量文件（工作区内写入需确认）")
+    if any(component == _GIT_DIR_NAME for component in components):
+        return ("builtin:git_dir", "版本库元数据（工作区内写入需确认）")
+    if any(component == _SSH_DIR_NAME for component in components):
+        return ("builtin:ssh_dir", ".ssh 目录（工作区内写入需确认）")
+    if base_name.endswith(_SENSITIVE_WRITE_SUFFIXES):
+        return ("builtin:script", "可执行脚本（工作区内写入需确认）")
+    return None
+
+
 def _builtin_protected_hits(
     policy: PermissionPolicy,
     target: _Target,
@@ -898,13 +954,23 @@ def _builtin_protected_hits(
 
     hits: list[tuple[str, Effect, str]] = []
 
-    if any(component in _SECRET_DIR_NAMES for component in lowered) or _secret_basename(
-        base_name
-    ):
-        hits.append(("builtin:secret", with_override(Effect.DENY), "密钥/凭据文件"))
+    # R-12P：工作区内写入敏感路径 → ASK（不是 DENY）。命中后不再叠加同族的
+    # 密钥/VCS DENY 命中（如 ``.ssh/id_rsa`` 按卡面归入 ``.ssh/`` ASK）；
+    # 系统目录、shell 启动文件等其它受保护命中仍照常参与 strongest 计算。
+    sensitive_write = _sensitive_workspace_write_hit(
+        target, capability, lowered, base_name
+    )
+    if sensitive_write is not None:
+        rule_id, reason = sensitive_write
+        hits.append((rule_id, with_override(Effect.ASK), reason))
+    else:
+        if any(component in _SECRET_DIR_NAMES for component in lowered) or _secret_basename(
+            base_name
+        ):
+            hits.append(("builtin:secret", with_override(Effect.DENY), "密钥/凭据文件"))
 
-    if any(component in _VCS_DIR_NAMES for component in lowered):
-        hits.append(("builtin:vcs", with_override(Effect.DENY), "版本库元数据"))
+        if any(component in _VCS_DIR_NAMES for component in lowered):
+            hits.append(("builtin:vcs", with_override(Effect.DENY), "版本库元数据"))
 
     is_system = False
     if lowered:
@@ -1150,4 +1216,6 @@ __all__ = [
     "decide",
     "min_mode",
     "normalize_child_mode",
+    "resolve_enforcement_mode",
+    "shadow_log_code",
 ]

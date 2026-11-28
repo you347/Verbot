@@ -51,9 +51,9 @@ public class ToolPermissionRepository {
                     "INSERT INTO tool_permission_requests ("
                             + "request_id, task_id, approval_task_id, user_id, agent_id, run_id, "
                             + "tool, risk, args_json, args_hash, policy_version, status, decision, "
-                            + "reason, last_error, workspace_path, step_order, tool_call_id, "
+                            + "reason, reason_code, last_error, workspace_path, step_order, tool_call_id, "
                             + "expires_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)",
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?, ?)",
                     record.requestId(),
                     record.taskId(),
                     record.approvalTaskId(),
@@ -67,6 +67,7 @@ public class ToolPermissionRepository {
                     record.policyVersion(),
                     record.status(),
                     record.reason(),
+                    record.reasonCode(),
                     record.workspacePath(),
                     record.stepOrder(),
                     record.toolCallId(),
@@ -93,21 +94,29 @@ public class ToolPermissionRepository {
                 requestId);
     }
 
-    /** 转发 Python 成功：submitting → approved/denied（条件更新，防覆盖）。 */
+    /**
+     * 转发 Python 成功：submitting → approved/denied（条件更新，防覆盖）。
+     *
+     * <p>R-03P：{@code reasonCode} 仅在列为 NULL 时写入（{@code COALESCE}），
+     * 保留注册时由 Python 提供的更具体原因（如 no_approver/policy），不被 user 覆盖。</p>
+     */
     public int markDecided(long approvalTaskId,
                            String requestId,
                            String decision,
                            String status,
-                           long decidedBy) {
+                           long decidedBy,
+                           String reasonCode) {
         return jdbcTemplate.update(
                 "UPDATE tool_permission_requests "
                         + "SET status = ?, decision = ?, decided_by = ?, decided_at = NOW(), "
+                        + "reason_code = COALESCE(reason_code, ?), "
                         + "last_error = NULL, updated_at = NOW() "
                         + "WHERE approval_task_id = ? AND request_id = ? "
                         + "AND status = 'submitting' AND decision = ?",
                 status,
                 decision,
                 decidedBy,
+                reasonCode,
                 approvalTaskId,
                 requestId,
                 decision);
@@ -127,23 +136,27 @@ public class ToolPermissionRepository {
     }
 
     /** Python 侧已无挂起（404）或本地已过期：标记 expired（终态，不再重试）。 */
-    public int markExpired(long approvalTaskId, String requestId) {
+    public int markExpired(long approvalTaskId, String requestId, String reasonCode) {
         return jdbcTemplate.update(
                 "UPDATE tool_permission_requests "
-                        + "SET status = 'expired', updated_at = NOW() "
+                        + "SET status = 'expired', reason_code = COALESCE(reason_code, ?), "
+                        + "updated_at = NOW() "
                         + "WHERE approval_task_id = ? AND request_id = ? "
                         + "AND status IN ('requested', 'submitting', 'failed')",
+                reasonCode,
                 approvalTaskId,
                 requestId);
     }
 
-    /** best-effort：把该任务下已过期的 requested/failed 行标为 expired。 */
-    public int expireOverdue(long approvalTaskId) {
+    /** best-effort：把该任务下已过期的 requested/failed 行标为 expired（超时原因）。 */
+    public int expireOverdue(long approvalTaskId, String reasonCode) {
         return jdbcTemplate.update(
                 "UPDATE tool_permission_requests "
-                        + "SET status = 'expired', updated_at = NOW() "
+                        + "SET status = 'expired', reason_code = COALESCE(reason_code, ?), "
+                        + "updated_at = NOW() "
                         + "WHERE approval_task_id = ? AND status IN ('requested', 'failed') "
                         + "AND expires_at <= NOW()",
+                reasonCode,
                 approvalTaskId);
     }
 
@@ -182,6 +195,7 @@ public class ToolPermissionRepository {
                 rs.getString("status"),
                 rs.getString("decision"),
                 rs.getString("reason"),
+                rs.getString("reason_code"),
                 rs.getString("last_error"),
                 rs.getString("workspace_path"),
                 stepOrder,

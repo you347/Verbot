@@ -645,6 +645,9 @@ def test_write_verification_failure_emits_result_and_blocks_completion(monkeypat
         "mode": "write",
         "status": "failed",
         "blocks_completion": True,
+        # R-11P：证据卡消费的 additive 字段（旧字段保持不变）
+        "reason": "read_back 内容不一致",
+        "evidence": None,
     }
     completion = _events(client, "completion_decided")
     assert len(completion) == 1
@@ -824,7 +827,7 @@ def test_run_task_graph_emits_checkpoint_saved_on_plan_interrupt(monkeypatch: py
 
     saved = _events(client, "checkpoint_saved")
     assert len(saved) == 1
-    assert saved[0]["semantic_key"] == "checkpoint:sess-1:ckpt-7:saved"
+    assert saved[0]["semantic_key"] == "checkpoint:task:1001:ckpt-7:saved"
     assert saved[0]["payload"]["node"] == "await_confirmation"
 
 
@@ -854,7 +857,8 @@ def test_resume_task_graph_emits_resumed_then_saved_on_reinterrupt(monkeypatch: 
     graph = _Graph()
     monkeypatch.setattr(orch, "_get_task_graph", lambda: graph)
     monkeypatch.setattr(orch, "_assert_mandate_active", lambda task_id: None)
-    monkeypatch.setattr(orch, "_start_run_heartbeat_for", lambda task_id, run_id: None)
+    # R-10P 心跳签名新增 user_id/agent_id：桩必须接受关键字，否则恢复链提前异常。
+    monkeypatch.setattr(orch, "_start_run_heartbeat_for", lambda *args, **kwargs: None)
 
     async def _ensure_run(*args: Any, **kwargs: Any) -> None:
         return None
@@ -872,9 +876,9 @@ def test_resume_task_graph_emits_resumed_then_saved_on_reinterrupt(monkeypatch: 
     saved = _events(client, "checkpoint_saved")
     assert len(resumed) == 1 and len(saved) == 1
     assert resumed[0]["payload"]["resume_kind"] == "clarify"
-    assert resumed[0]["semantic_key"] == "checkpoint:sess-1:ckpt-before:resumed"
+    assert resumed[0]["semantic_key"] == "checkpoint:task:1001:ckpt-before:resumed"
     assert saved[0]["payload"]["node"] == "clarify"
-    assert saved[0]["semantic_key"] == "checkpoint:sess-1:ckpt-after:saved"
+    assert saved[0]["semantic_key"] == "checkpoint:task:1001:ckpt-after:saved"
 
 
 def test_error_raised_stores_hash_and_length_not_message(monkeypatch: pytest.MonkeyPatch) -> None:

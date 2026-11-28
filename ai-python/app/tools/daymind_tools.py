@@ -26,11 +26,12 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import httpx
 
+from app.core.http import internal_async_client
 from app.schemas.common import UpstreamError
 from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
 
@@ -82,7 +83,9 @@ async def _request(method: str, path: str, payload: Optional[dict[str, Any]] = N
         "Content-Type": "application/json",
     }
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+        # R-04：DayMind 是本机固定服务（默认 127.0.0.1:3000），走内部工厂
+        # （trust_env=False），不读取宿主 HTTP(S)_PROXY/NO_PROXY。
+        async with internal_async_client(timeout=_TIMEOUT_SECONDS) as client:
             response = await client.request(method, url, json=payload, headers=headers)
     except httpx.HTTPError as exc:
         logger.warning("DayMind 请求失败：%s %s（%s）", method, path, type(exc).__name__)
@@ -258,6 +261,35 @@ async def daymind_create_task(
         message=f"已创建 {len(tasks)} 条任务",
         elapsed_ms=int((time.perf_counter() - start_ts) * 1000),
     )
+
+
+class DayMindNotConfigured(RuntimeError):
+    """DayMind 未配置 API Key。"""
+
+
+async def create_daymind_reminder(
+    *,
+    title: str,
+    description: str,
+    reminder_at: datetime,
+    dedupe_marker: str = "",
+) -> dict[str, Any]:
+    """发送一条 DayMind 灵动岛通知；同一 dedupeKey 由服务端幂等去重。"""
+    if not _api_key():
+        raise DayMindNotConfigured("DAYMIND_API_KEY 未配置")
+
+    payload: dict[str, Any] = {
+        "title": title.strip()[:80] or "任务回顾",
+        "body": description,
+        "level": "info",
+        "expiresAt": (reminder_at + timedelta(hours=24)).astimezone(timezone.utc).isoformat(),
+    }
+    dedupe_key = dedupe_marker.strip().strip("[]")
+    if dedupe_key:
+        payload["dedupeKey"] = dedupe_key[:160]
+
+    created = await _request("POST", "/api/notifications", payload)
+    return created if isinstance(created, dict) else {}
 
 
 async def daymind_update_task(
@@ -460,6 +492,8 @@ async def daymind_due_reminders(window_minutes: int = 15, *, agent_id: Optional[
 
 
 __all__ = [
+    "DayMindNotConfigured",
+    "create_daymind_reminder",
     "daymind_query_schedule",
     "daymind_create_task",
     "daymind_update_task",

@@ -520,7 +520,7 @@ class CallbackServiceImplTest {
     // ---------------------- 6. callbackMemory ----------------------
 
     @Test
-    @DisplayName("全局记忆：插入 global_memories，source 固定 ai_extracted，并回传自增 id")
+    @DisplayName("全局记忆：插入 global_memories，source=ai_extracted + review_status=pending，并回传自增 id")
     void memory_insertsWithAiExtracted() {
         CallbackMemoryRequest request = new CallbackMemoryRequest();
         request.setUserId(1L);
@@ -541,6 +541,10 @@ class CallbackServiceImplTest {
         verify(globalMemoryMapper).insert(captor.capture());
         assertEquals(1L, captor.getValue().getUserId());
         assertEquals("ai_extracted", captor.getValue().getSource());
+        assertEquals("pending", captor.getValue().getReviewStatus(),
+                "R-09：AI 抽取的记忆必须待审核，不得直接 approved");
+        assertNull(captor.getValue().getApprovedBy());
+        assertNull(captor.getValue().getApprovedAt());
         assertFalse(captor.getValue().getIsDeleted());
     }
 
@@ -749,6 +753,7 @@ class CallbackServiceImplTest {
         ArgumentCaptor<GlobalMemory> captor = ArgumentCaptor.forClass(GlobalMemory.class);
         verify(globalMemoryMapper).insert(captor.capture());
         assertEquals(1L, captor.getValue().getUserId());
+        assertEquals("pending", captor.getValue().getReviewStatus());
     }
 
     @Test

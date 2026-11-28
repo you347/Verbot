@@ -146,6 +146,54 @@ export interface TaskStepTag {
   color?: string | null
 }
 
+/**
+ * 写后校验状态（R-11；口径同 canonical 事件 ``verification_result.status``）。
+ * 旧后端/未接入证据时不返回，前端不得据此改变任务状态。
+ */
+export type TaskVerificationStatus = 'verified' | 'failed' | 'unverified' | 'skipped'
+
+/**
+ * 写后校验短证据（R-11；只含引用/长度/哈希/枚举，禁正文/密钥）。
+ * 所有字段均可选：缺失项不展示，不补造。
+ */
+export interface TaskVerificationEvidence {
+  /** 交付物路径（工作区内；仅引用） */
+  path?: string | null
+  /** 文件大小（字节） */
+  size?: number | null
+  /** sha256（后端取前 16 位；前端展示前 12 位） */
+  hash?: string | null
+  /** 探针时间（UTC ISO 8601） */
+  probe_at?: string | null
+  /** 产物格式：docx / xlsx / txt … */
+  format?: string | null
+  /** exec 声明式交付物的退出码（0 是有效值） */
+  exit_code?: number | null
+  /** docx 表数 */
+  table_count?: number | null
+  /** xlsx 工作表数 */
+  sheet_count?: number | null
+  /** docx 段落数 */
+  paragraph_count?: number | null
+}
+
+/**
+ * 一条写后校验（R-11）。
+ *
+ * 可来自 canonical ``verification_result`` 事件的短投影，或任务步骤上的可选详情字段
+ * （``TaskStep.verification``）。字段全部可选/可缺省：旧后端没有时组件整块不渲染。
+ */
+export interface TaskStepVerification {
+  /** verified / failed / unverified / skipped（未知值原样保留） */
+  status: TaskVerificationStatus | string
+  /** 校验原因/说明（服务端已脱敏的短文本） */
+  reason?: string | null
+  /** 是否阻断完成（事件 ``blocks_completion``；缺失表示旧事件） */
+  blocks_completion?: boolean | null
+  /** 短证据；无证据时为 null/缺失（组件只展示状态/原因） */
+  evidence?: TaskVerificationEvidence | null
+}
+
 /** 任务步骤（文档 7.8 steps 项） */
 export interface TaskStep {
   id: number
@@ -164,6 +212,11 @@ export interface TaskStep {
   input_params?: Record<string, unknown> | null
   /** 工具执行结果（成功为结果摘要，被拒绝/越界/失败为原因文本；L3 工具卡「结果」区数据源） */
   output_result?: string | null
+  /**
+   * 写后校验（R-11，additive 可选）。
+   * 详情未返回时组件回退到 canonical ``verification_result`` 事件；两者都没有则不渲染。
+   */
+  verification?: TaskStepVerification | null
 }
 
 /** 任务详情（文档 7.8） */
@@ -198,6 +251,15 @@ export interface TaskDetail {
    * 两者步数可能不同，不强行对齐。
    */
   plan_steps?: TaskPlanStep[] | null
+  /** 计划规范化 SHA-256（R-02；确认时回传 expected_plan_hash；null=无计划/旧任务） */
+  plan_hash?: string | null
+  /** 计划版本（R-02；每次生成/编辑 +1） */
+  plan_version?: number | null
+  /**
+   * 计划 vs 实际对账（R-02；来自 task_plan_steps）。
+   * null = 尚未对账（旧任务/Python 未写）：只展示计划，不伪造进度。
+   */
+  plan_progress?: TaskPlanProgress | null
   /** token 预算（null = 不限制） */
   token_budget?: number | null
   /** 本任务已消耗 token（llm_usage 汇总） */
@@ -217,6 +279,38 @@ export interface TaskPlanStep {
   description: string
   /** 预期工具代码；不需要工具时为 none */
   tool?: string | null
+}
+
+/** 计划对账状态（R-02；extra=计划外的实际步骤） */
+export type PlanStepProgressStatus = 'pending' | 'done' | 'skipped' | 'failed' | 'extra'
+
+/** 一条计划对账行（java-api.yaml#TaskPlanProgressStep） */
+export interface TaskPlanProgressStep {
+  /** 计划步骤序号（extra 行沿用实际步骤序号） */
+  order?: number | null
+  description?: string | null
+  tool?: string | null
+  status: PlanStepProgressStatus | string
+  /** 对应的 task_steps.step_order（尽力匹配；未匹配为 null） */
+  evidence_step_order?: number | null
+}
+
+/**
+ * 计划 vs 实际对账（java-api.yaml#TaskPlanProgress）。
+ *
+ * 进度口径：`percent = round((done+skipped+failed)/total*100)`，
+ * `extra` 不计入 total、也不虚增进度（V-7）。
+ */
+export interface TaskPlanProgress {
+  run_id?: string | null
+  total: number
+  done: number
+  skipped: number
+  failed: number
+  pending: number
+  extra: number
+  percent: number
+  steps: TaskPlanProgressStep[]
 }
 
 /**
@@ -256,18 +350,42 @@ export interface TaskListQuery extends PageQuery {
   session_id?: string
 }
 
-/** POST /api/v1/tasks/{task_id}/confirm 请求体（plan 模式计划确认） */
+/** 计划决策（R-02；revise 仅 Python 内部使用，Java 对外不开放） */
+export type TaskPlanDecision = 'approve' | 'reject' | 'edit'
+
+/** POST /api/v1/tasks/{task_id}/confirm 请求体（plan 模式计划确认/决策） */
 export interface TaskConfirmRequest {
-  /** true=确认执行, false=取消 */
+  /** true=确认执行, false=取消（兼容旧行为；decision 非空时以 decision 为准） */
   confirmed: boolean
+  /**
+   * 计划决策（R-02）：
+   * - approve 确认执行；
+   * - edit 修改后确认（必须带 modified_steps）；
+   * - reject 拒绝计划（任务 cancelled，不调用 stop）。
+   * 缺省走旧路径（按 confirmed 文本确认/取消）。
+   */
+  decision?: TaskPlanDecision | null
+  /** 用户看到的计划 hash（R-02）；陈旧 → 409 plan_stale */
+  expected_plan_hash?: string | null
+  /** 可选：拒绝原因 / 修改意见 */
+  instruction?: string | null
   /**
    * 用户修改后的步骤列表（可选）。
    *
    * 2026-10-30 契约收口：`TaskConfirmRequest.modified_steps` 已类型化为 `TaskPlanStep[]`，
    * 与 `PUT /tasks/{task_id}/plan-steps` 的 `steps` 共用同一套校验与状态约束
-   * （非空时先覆盖写 `tasks.plan_steps` 再执行）。
+   * （非空时先覆盖写 `tasks.plan_steps` 并更新 plan_hash/plan_version 再执行）。
    */
   modified_steps?: TaskPlanStep[] | null
+}
+
+/** PUT /api/v1/tasks/{task_id}/plan-steps 响应 data（R-02 追加 hash/version） */
+export interface TaskPlanStepsData {
+  task_id: number
+  plan_steps: TaskPlanStep[]
+  /** 落库后的计划 hash；保存后必须用它刷新 expected_plan_hash */
+  plan_hash?: string | null
+  plan_version?: number | null
 }
 
 /** POST /api/v1/tasks/{task_id}/input 请求体（等待输入时用户回复） */

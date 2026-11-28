@@ -19,6 +19,9 @@ public class GlobalMemoryItem {
     /** 来源：manual（用户手动）/ ai_extracted（AI 提取）。 */
     private String source;
 
+    /** 审核状态：pending=AI 抽取待审核 / approved=已通过 / rejected=已拒绝（R-09）。 */
+    private String reviewStatus;
+
     private LocalDateTime createdAt;
 
     public Long getId() {
@@ -51,6 +54,14 @@ public class GlobalMemoryItem {
 
     public void setSource(String source) {
         this.source = source;
+    }
+
+    public String getReviewStatus() {
+        return reviewStatus;
+    }
+
+    public void setReviewStatus(String reviewStatus) {
+        this.reviewStatus = reviewStatus;
     }
 
     public LocalDateTime getCreatedAt() {

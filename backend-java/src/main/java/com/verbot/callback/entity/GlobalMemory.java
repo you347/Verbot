@@ -31,6 +31,15 @@ public class GlobalMemory {
 
     private String source;
 
+    /** 审核状态：pending=AI 抽取待审核 / approved=已通过 / rejected=已拒绝（R-09）。 */
+    private String reviewStatus;
+
+    /** 审核人用户ID（R-09；approve/reject 时写，历史行与 AI 待审核行为 NULL）。 */
+    private Long approvedBy;
+
+    /** 审核通过时间（R-09；仅 approve 写，reject 保持 NULL）。 */
+    private LocalDateTime approvedAt;
+
     private String vectorId;
 
     private Boolean isDeleted;
@@ -77,6 +86,30 @@ public class GlobalMemory {
 
     public void setSource(String source) {
         this.source = source;
+    }
+
+    public String getReviewStatus() {
+        return reviewStatus;
+    }
+
+    public void setReviewStatus(String reviewStatus) {
+        this.reviewStatus = reviewStatus;
+    }
+
+    public Long getApprovedBy() {
+        return approvedBy;
+    }
+
+    public void setApprovedBy(Long approvedBy) {
+        this.approvedBy = approvedBy;
+    }
+
+    public LocalDateTime getApprovedAt() {
+        return approvedAt;
+    }
+
+    public void setApprovedAt(LocalDateTime approvedAt) {
+        this.approvedAt = approvedAt;
     }
 
     public String getVectorId() {
