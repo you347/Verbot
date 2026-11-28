@@ -160,12 +160,15 @@ class ProactiveService:
         clock: Callable[[], datetime] = _now_utc,
         rng: Callable[[], float] = random.random,
         choice: Callable[[Any], Any] = random.choice,
+        outbox_client: Any = None,
     ) -> None:
         self._state_path = state_path or settings.resolved_proactive_state_path
         self._notes_dir = notes_dir or settings.resolved_proactive_notes_dir
         self._clock = clock
         self._rng = rng
         self._choice = choice
+        #: K-A12：fake client 可注入；默认惰性取 Java internal outbox 单例。
+        self._outbox_client = outbox_client
         self._state: dict[str, Any] = self._empty_state()
         self._active_tasks: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
@@ -178,6 +181,18 @@ class ProactiveService:
     @property
     def enabled(self) -> bool:
         return bool(settings.proactive_enabled)
+
+    @property
+    def use_outbox(self) -> bool:
+        """K-A12 开关：开启后提醒先入 Java outbox，不再直接发送。"""
+        return bool(getattr(settings, "proactive_use_outbox", False))
+
+    def _get_outbox_client(self) -> Any:
+        if self._outbox_client is not None:
+            return self._outbox_client
+        from app.services.kernel_outbox import get_kernel_outbox_client
+
+        return get_kernel_outbox_client()
 
     async def start(self) -> None:
         if not self.enabled or self._loop_task is not None:
@@ -268,6 +283,11 @@ class ProactiveService:
                 await self._save_locked()
             logger.warning("写入任务小结失败：task_id=%s", task.get("task_id"), exc_info=True)
 
+        # K-A12：开关开启时，提醒在任务收口后立即写入 Java outbox（next_attempt_at=due_at，
+        # 由 dispatcher 到期投递），不再走下方旧直发路径。入队失败保留 pending 供轮询重试。
+        if self.use_outbox:
+            await self._queue_reminder(reminder)
+
         started_at = _parse_datetime((active or {}).get("started_at")) or _parse_datetime(task.get("started_at"))
         if started_at is not None:
             await self._maybe_send_care_reminder(
@@ -279,6 +299,9 @@ class ProactiveService:
 
     async def dispatch_due(self) -> None:
         if not self.enabled:
+            return
+        if self.use_outbox:
+            await self._dispatch_due_to_outbox()
             return
         now = self._clock()
         due: list[dict[str, Any]] = []
@@ -312,6 +335,102 @@ class ProactiveService:
                         retry_at = self._clock() + timedelta(seconds=min(30 * (2 ** (attempts - 1)), 300))
                         reminder["next_attempt_at"] = _iso(retry_at)
                 await self._save_locked()
+
+    async def _dispatch_due_to_outbox(self) -> None:
+        """K-A12：重试尚未入队的提醒（首次入队在 on_task_finished 完成）。
+
+        入队失败沿用旧路径的 attempts/退避；入队成功后本地状态置 ``queued``，
+        后续由 ``kernel_outbox.OutboxDispatcher`` 负责 DayMind/WS 投递。
+        首次入队已成功/已过期/已失败的提醒不会重复入队（dedupe_key 仍由 Java 兜底）。
+        """
+        now = self._clock()
+        due: list[dict[str, Any]] = []
+        async with self._lock:
+            for reminder in self._state["reminders"].values():
+                if reminder.get("status") != "pending":
+                    continue
+                due_at = _parse_datetime(reminder.get("due_at")) or now
+                next_attempt = _parse_datetime(reminder.get("next_attempt_at")) or due_at
+                if next_attempt <= now:
+                    reminder["status"] = "enqueueing"
+                    due.append(reminder)
+            if due:
+                await self._save_locked()
+
+        for reminder in due:
+            await self._queue_reminder(reminder)
+
+    async def _queue_reminder(self, reminder: dict[str, Any]) -> bool:
+        """尝试写入 outbox：成功置 ``queued``；失败按 attempts 退避（≥5 次置 failed）。"""
+        try:
+            await self._enqueue_reminder(reminder)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - Java 不可用时保留提醒并退避
+            async with self._lock:
+                attempts = int(reminder.get("attempts") or 0) + 1
+                reminder["attempts"] = attempts
+                reminder["last_error"] = _clean_text(type(exc).__name__, 300)
+                if attempts >= 5:
+                    reminder["status"] = "failed"
+                    retry_at = self._clock()
+                else:
+                    reminder["status"] = "pending"
+                    retry_at = self._clock() + timedelta(
+                        seconds=min(30 * (2 ** (attempts - 1)), 300)
+                    )
+                    reminder["next_attempt_at"] = _iso(retry_at)
+                await self._save_locked()
+            logger.warning(
+                "提醒入 Outbox 失败：user_id=%s task_id=%s attempts=%s next=%s",
+                reminder.get("user_id"),
+                reminder.get("task_id"),
+                attempts,
+                retry_at.isoformat(timespec="seconds"),
+            )
+            return False
+        async with self._lock:
+            reminder["status"] = "queued"
+            reminder["queued_at"] = _iso(self._clock())
+            reminder.pop("last_error", None)
+            await self._save_locked()
+        return True
+
+    async def _enqueue_reminder(self, reminder: dict[str, Any]) -> None:
+        """把一条提醒写入 Java internal outbox（dedupe_key 只依赖 id，跨重启稳定）。"""
+        from app.services.kernel_outbox import build_proactive_dedupe_key
+
+        user_id = int(reminder.get("user_id") or 0)
+        if user_id <= 0:
+            raise ValueError("reminder 缺少 user_id")
+        dedupe_key = build_proactive_dedupe_key(
+            user_id=user_id,
+            task_id=reminder.get("task_id"),
+            run_id=reminder.get("run_id"),
+            kind="review",
+        )
+        due_at = _parse_datetime(reminder.get("due_at")) or self._clock()
+        task_id = reminder.get("task_id")
+        try:
+            related_task_id = int(task_id)
+        except (TypeError, ValueError):
+            related_task_id = None
+        data = await self._get_outbox_client().enqueue_message(
+            user_id=user_id,
+            channel="daymind",
+            priority="low",
+            title=f"任务回顾：{reminder.get('title') or '任务'}",
+            body=build_reminder_text(reminder),
+            dedupe_key=dedupe_key,
+            next_attempt_at=due_at,
+            expires_at=due_at + timedelta(hours=24),
+            related_task_id=related_task_id if (related_task_id or 0) > 0 else None,
+        )
+        message = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message, dict) or message.get("id") is None:
+            raise RuntimeError("Outbox 入队响应缺少 message.id")
+        reminder["dedupe_key"] = dedupe_key
+        reminder["outbox_id"] = int(message["id"])
 
     async def _deliver(self, reminder: dict[str, Any]) -> tuple[bool, str]:
         try:
@@ -463,7 +582,7 @@ class ProactiveService:
             "completed": raw.get("completed") if isinstance(raw.get("completed"), dict) else {},
         }
         for reminder in self._state["reminders"].values():
-            if isinstance(reminder, dict) and reminder.get("status") == "delivering":
+            if isinstance(reminder, dict) and reminder.get("status") in {"delivering", "enqueueing"}:
                 reminder["status"] = "pending"
 
     async def _save_locked(self) -> None:

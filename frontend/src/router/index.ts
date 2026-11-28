@@ -107,6 +107,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '定时任务' }
       },
       {
+        // K-F：自主中心（目标 / 待审核提案 / Outbox / 策略与 DND / 暂停全部）
+        path: 'autonomy',
+        name: 'autonomy',
+        component: () => import('@/views/Autonomy.vue'),
+        meta: { title: '自主中心' }
+      },
+      {
         path: 'skills',
         name: 'skills',
         component: () => import('@/views/Skills.vue'),

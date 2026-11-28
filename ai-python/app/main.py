@@ -108,6 +108,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.proactive_service.start()
     except Exception:  # noqa: BLE001 - 主动提醒失败不影响主服务
         logger.warning("主动提醒启动失败（已关闭）", exc_info=True)
+    # K-A12：仅当 proactive_use_outbox + autonomy_enabled 同时开启时启动投递器；
+    # 否则不创建客户端、不发任何内部请求（旧直发路径默认不变）。
+    try:
+        from app.services.kernel_outbox import start_outbox_dispatcher
+
+        app.state.outbox_dispatcher = await start_outbox_dispatcher()
+    except Exception:  # noqa: BLE001 - 投递器失败不影响主服务
+        app.state.outbox_dispatcher = None
+        logger.warning("Outbox 投递器启动失败（已关闭）", exc_info=True)
     # H3A-P2：仅在开关开启时启动 Job Manager；关闭时不检查 spool、不报错。
     if getattr(settings, "harness_jobs_enabled", False):
         try:
@@ -216,6 +225,16 @@ async def _shutdown_resources(app: FastAPI | None = None) -> None:
         except Exception:  # noqa: BLE001
             logger.warning("关闭主动提醒时出现异常", exc_info=True)
         app.state.proactive_service = None
+
+    # K-A12：先停投递器（并释放 outbox 客户端），再关闭回调/队列等共享资源。
+    if app is not None and getattr(app.state, "outbox_dispatcher", None) is not None:
+        try:
+            from app.services.kernel_outbox import stop_outbox_dispatcher
+
+            await stop_outbox_dispatcher()
+        except Exception:  # noqa: BLE001 - 关闭阶段不抛出
+            logger.warning("关闭 Outbox 投递器时出现异常", exc_info=True)
+        app.state.outbox_dispatcher = None
 
     # P5/B9：先取消/等待后台启动重放，避免关闭队列时仍有任务写入或任务泄漏
     task = getattr(app.state, "effect_startup_task", None) if app is not None else None

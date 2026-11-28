@@ -280,6 +280,28 @@ verbot:
       # 扫描间隔（毫秒，默认 10 分钟）；同时作为首轮延迟。
       cleanup-interval-ms: ${VERBOT_HARNESS_OUTPUT_CLEANUP_INTERVAL_MS:600000}
 
+  # Autonomy Kernel（K-J1；契约 R-Batch4-AA-Kernel-规划 §5）。
+  # enabled=false 只关闭调度/自主执行（K-S），不阻止用户目标 CRUD（契约明文要求）；
+  # scheduler.enabled 单独控制 @Scheduled 扫描器。回滚只需置回默认 false，四表与已落数据保留。
+  autonomy:
+    enabled: ${VERBOT_AUTONOMY_ENABLED:false}
+    scheduler:
+      enabled: ${VERBOT_AUTONOMY_SCHEDULER_ENABLED:false}
+    goals:
+      # 单用户 status=active 目标上限；超限创建 409 AUTONOMY_GOAL_LIMIT_EXCEEDED。
+      max-active-per-user: ${VERBOT_AUTONOMY_MAX_ACTIVE_PER_USER:5}
+    inbox:
+      # 内部 claim 单批上限 / 租约秒数（K-J2 消费）。
+      claim-limit: ${VERBOT_AUTONOMY_INBOX_CLAIM_LIMIT:20}
+      lease-seconds: ${VERBOT_AUTONOMY_INBOX_LEASE_SECONDS:60}
+    outbox:
+      # 投递重试上限，超过置 dead（K-J2 消费）。
+      max-attempts: ${VERBOT_AUTONOMY_OUTBOX_MAX_ATTEMPTS:3}
+    dnd:
+      # 免打扰窗口（默认 22:00–08:00；K-S/K-J2 消费）。
+      start: "${VERBOT_AUTONOMY_DND_START:22:00}"
+      end: "${VERBOT_AUTONOMY_DND_END:08:00}"
+
 # ============================================================================
 # SpringDoc OpenAPI
 # ============================================================================

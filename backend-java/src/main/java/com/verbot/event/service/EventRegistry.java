@@ -157,6 +157,51 @@ public final class EventRegistry {
                     "tool_execution:{execution_id}:unknown",
                     List.of("execution_id", "tool", "error_code"), "public"),
 
+            // ------------------------- Autonomy Kernel 事件（K-J1 登记；producer=java） -------------------------
+            // 依据 contracts/events/canonical-events.yaml（K-C 冻结，14 个）。payload 只允许
+            // id/枚举/版本/计数/短码；正文留在 agent_inbox.payload_json / agent_outbox.body。
+            // goal_* 为关键事件（目标状态变化必须同事务 fail-closed）；inbox_received/
+            // inbox_deduplicated/outbox_queued/outbox_failed 为非关键（高频，允许 best_effort）。
+            // 契约 status 仍为 planned（K-J1 禁改契约），本类按 YAML 原样登记以保证对拍；
+            // 契约翻为 implemented 后需同步此处的 Status。
+            new EventSpec("goal_created", Producer.JAVA, true, Status.PLANNED,
+                    "goal:{goal_id}:created", List.of("goal_id", "status"), "public"),
+            new EventSpec("goal_updated", Producer.JAVA, true, Status.PLANNED,
+                    "goal:{goal_id}:updated:{version}",
+                    List.of("goal_id", "status", "version"), "public"),
+            new EventSpec("goal_paused", Producer.JAVA, true, Status.PLANNED,
+                    "goal:{goal_id}:paused", List.of("goal_id", "status"), "public"),
+            new EventSpec("goal_resumed", Producer.JAVA, true, Status.PLANNED,
+                    "goal:{goal_id}:resumed", List.of("goal_id", "status"), "public"),
+            new EventSpec("goal_achieved", Producer.JAVA, true, Status.PLANNED,
+                    "goal:{goal_id}:achieved", List.of("goal_id", "status"), "public"),
+            new EventSpec("goal_abandoned", Producer.JAVA, true, Status.PLANNED,
+                    "goal:{goal_id}:abandoned", List.of("goal_id", "status"), "public"),
+            new EventSpec("inbox_received", Producer.JAVA, false, Status.PLANNED,
+                    "inbox:{inbox_id}:received",
+                    List.of("inbox_id", "event_type", "source"), "public"),
+            new EventSpec("inbox_deduplicated", Producer.JAVA, false, Status.PLANNED,
+                    "inbox:{inbox_id}:deduplicated",
+                    List.of("inbox_id", "event_type"), "public"),
+            new EventSpec("inbox_dropped", Producer.JAVA, true, Status.PLANNED,
+                    "inbox:{inbox_id}:dropped",
+                    List.of("inbox_id", "event_type", "reason_code"), "public"),
+            new EventSpec("inbox_decided", Producer.JAVA, true, Status.PLANNED,
+                    "inbox:{inbox_id}:decided:{decision}",
+                    List.of("inbox_id", "event_type", "decision"), "public"),
+            new EventSpec("outbox_queued", Producer.JAVA, false, Status.PLANNED,
+                    "outbox:{outbox_id}:queued",
+                    List.of("outbox_id", "channel", "status"), "public"),
+            new EventSpec("outbox_sent", Producer.JAVA, true, Status.PLANNED,
+                    "outbox:{outbox_id}:sent",
+                    List.of("outbox_id", "channel", "status"), "public"),
+            new EventSpec("outbox_failed", Producer.JAVA, false, Status.PLANNED,
+                    "outbox:{outbox_id}:failed:{attempts}",
+                    List.of("outbox_id", "attempts", "error_code"), "public"),
+            new EventSpec("outbox_dead", Producer.JAVA, true, Status.PLANNED,
+                    "outbox:{outbox_id}:dead",
+                    List.of("outbox_id", "attempts", "error_code"), "public"),
+
             // ------------------------- Python 语义事件（WB-3d 实现；已登记） -------------------------
             new EventSpec("session_opened", Producer.JAVA, false, Status.PLANNED,
                     "session:{session_id}:opened", List.of("session_id", "agent_id"), "public"),

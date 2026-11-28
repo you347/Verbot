@@ -1,0 +1,359 @@
+package com.verbot.autonomy.scheduler.service;
+
+import com.verbot.autonomy.goal.config.AutonomyProperties;
+import com.verbot.autonomy.goal.entity.AgentGoal;
+import com.verbot.autonomy.goal.mapper.AgentGoalMapper;
+import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxAckRequest;
+import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxEventRequest;
+import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxItem;
+import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxListData;
+import com.verbot.autonomy.inbox.service.AutonomyInboxException;
+import com.verbot.autonomy.inbox.service.AutonomyInboxService;
+import com.verbot.autonomy.outbox.dto.InternalAutonomyOutboxMessageRequest;
+import com.verbot.autonomy.outbox.service.AutonomyOutboxService;
+import com.verbot.autonomy.policy.dto.AutonomyPolicyView;
+import com.verbot.autonomy.policy.eval.AutonomyPolicyEvaluator;
+import com.verbot.autonomy.policy.service.AutonomyPolicyService;
+import com.verbot.autonomy.scheduler.mapper.AutonomySchedulerMapper;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * 调度器单测（K-S）：开关关闭零调用、EXECUTE/PROPOSE/DROP/DEFER 落地、提案幂等、
+ * proposal 事件跳过、单条异常隔离、claim 冲突跳过。
+ *
+ * <p>服务/Mapper 用 Mockito，策略评估器用真实纯函数实现。</p>
+ */
+class AutonomySchedulerTest {
+
+    private static final long USER = 1L;
+
+    private static final long GOAL_ID = 10L;
+
+    private static final String DEDUPE = "a".repeat(64);
+
+    private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
+
+    private AutonomyProperties properties;
+
+    private AutonomyInboxService inboxService;
+
+    private AutonomyOutboxService outboxService;
+
+    private AutonomyPolicyService policyService;
+
+    private AgentGoalMapper goalMapper;
+
+    private AutonomySchedulerMapper schedulerMapper;
+
+    private AutonomyScheduler scheduler;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @BeforeEach
+    void setUp() {
+        properties = new AutonomyProperties();
+        properties.setEnabled(true);
+        properties.getScheduler().setEnabled(true);
+        properties.getInbox().setClaimLimit(20);
+        properties.getInbox().setLeaseSeconds(60);
+        inboxService = mock(AutonomyInboxService.class);
+        outboxService = mock(AutonomyOutboxService.class);
+        policyService = mock(AutonomyPolicyService.class);
+        goalMapper = mock(AgentGoalMapper.class);
+        schedulerMapper = mock(AutonomySchedulerMapper.class);
+        scheduler = new AutonomyScheduler(properties, inboxService, outboxService,
+                policyService, goalMapper, schedulerMapper,
+                new AutonomyPolicyEvaluator(properties), objectMapper);
+    }
+
+    // ==================================================================
+    // 开关关闭
+    // ==================================================================
+
+    @Test
+    @DisplayName("autonomy.enabled=false：runOnce 零副作用、零依赖调用")
+    void autonomyDisabledIsZeroSideEffect() {
+        properties.setEnabled(false);
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertTrue(summary.disabled());
+        assertEquals(0, summary.scanned());
+        verifyNoInteractions(inboxService, outboxService, policyService, goalMapper,
+                schedulerMapper);
+    }
+
+    @Test
+    @DisplayName("scheduler.enabled=false：runOnce 零副作用、零依赖调用")
+    void schedulerDisabledIsZeroSideEffect() {
+        properties.getScheduler().setEnabled(false);
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertTrue(summary.disabled());
+        verifyNoInteractions(inboxService, outboxService, policyService, goalMapper,
+                schedulerMapper);
+    }
+
+    // ==================================================================
+    // 动作落地
+    // ==================================================================
+
+    @Test
+    @DisplayName("EXECUTE：入队 outbox（channel=inbox，复用 inbox dedupe_key）并 ack done")
+    void executeEnqueuesOutboxAndAcksDone() {
+        InternalAutonomyInboxItem due = event(1L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(1L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.scanned());
+        assertEquals(1, summary.executed());
+        ArgumentCaptor<InternalAutonomyOutboxMessageRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyOutboxMessageRequest.class);
+        verify(outboxService).createMessage(captor.capture());
+        assertEquals("inbox", captor.getValue().getChannel());
+        assertEquals(DEDUPE, captor.getValue().getDedupeKey());
+        assertEquals(USER, captor.getValue().getUserId());
+        assertTrue(captor.getValue().getTitle().contains("测试目标"));
+        assertTrue(captor.getValue().getBody().contains("首切片"));
+        verifyAck("done");
+        verify(inboxService, never()).createEvent(any());
+    }
+
+    @Test
+    @DisplayName("PROPOSE：生成 proposal（source=scheduler/source_id=inbox:{id}）并 ack done")
+    void proposeCreatesProposalAndAcksDone() {
+        InternalAutonomyInboxItem due = event(2L, Map.of("risk", "high",
+                "summary", "需要用户审批的动作"));
+        stubList(due);
+        stubClaim(2L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        ArgumentCaptor<InternalAutonomyInboxEventRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxEventRequest.class);
+        verify(inboxService).createEvent(captor.capture());
+        InternalAutonomyInboxEventRequest request = captor.getValue();
+        assertEquals("proposal", request.getEventType());
+        assertEquals("scheduler", request.getSource());
+        assertEquals("inbox:2", request.getSourceId());
+        assertEquals(GOAL_ID, request.getGoalId());
+        assertEquals("high", request.getPayloadJson().get("risk"));
+        assertEquals("需要用户审批的动作", request.getPayloadJson().get("summary"));
+        verifyAck("done");
+        verify(outboxService, never()).createMessage(any());
+    }
+
+    @Test
+    @DisplayName("同 goal 已有 pending 提案：按幂等成功 ack done，不抛异常")
+    void proposalPendingIsIdempotent() {
+        InternalAutonomyInboxItem due = event(3L, Map.of("risk", "high"));
+        stubList(due);
+        stubClaim(3L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+        when(inboxService.createEvent(any())).thenThrow(AutonomyInboxException
+                .conflict("AUTONOMY_INBOX_PROPOSAL_PENDING", "已有待审核提案"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        assertEquals(0, summary.failed());
+        verifyAck("done");
+    }
+
+    @Test
+    @DisplayName("proposal 事件不 claim、不重复生成提案")
+    void proposalEventsAreSkipped() {
+        InternalAutonomyInboxItem proposal = new InternalAutonomyInboxItem(4L, USER,
+                GOAL_ID, "proposal", "python", "p-1", Map.of("summary", "x"),
+                DEDUPE, "pending", LocalDateTime.now(), null, null, 0, null,
+                LocalDateTime.now(), LocalDateTime.now(), null);
+        stubList(proposal);
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.scanned());
+        assertEquals(1, summary.skipped());
+        verify(inboxService, never()).claim(anyString(), any());
+        verify(inboxService, never()).createEvent(any());
+        verify(inboxService, never()).ack(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("DROP：目标 paused 时 ack dropped，不生成提案/通知")
+    void dropInactiveGoalAcksDropped() {
+        InternalAutonomyInboxItem due = event(5L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(5L, due);
+        stubGoal("paused", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.dropped());
+        verifyAck("dropped");
+        verify(inboxService, never()).createEvent(any());
+        verify(outboxService, never()).createMessage(any());
+    }
+
+    @Test
+    @DisplayName("DEFER：DND 中保留 pending，释放租约并推进 available_at，不 ack")
+    void deferDuringDndKeepsPending() {
+        LocalDateTime now = LocalDateTime.now();
+        Map<String, Object> dnd = Map.of(
+                "start", now.minusHours(1).format(HH_MM),
+                "end", now.plusHours(1).format(HH_MM));
+        InternalAutonomyInboxItem due = event(6L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(6L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, dnd);
+        when(schedulerMapper.releaseForDefer(eq(6L), anyString(), any(), anyString(), any()))
+                .thenReturn(1);
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.deferred());
+        ArgumentCaptor<LocalDateTime> until = ArgumentCaptor.forClass(LocalDateTime.class);
+        ArgumentCaptor<String> note = ArgumentCaptor.forClass(String.class);
+        verify(schedulerMapper).releaseForDefer(eq(6L), anyString(), until.capture(),
+                note.capture(), any());
+        assertTrue(until.getValue().isAfter(now));
+        assertEquals("deferred:dnd", note.getValue());
+        verify(inboxService, never()).ack(anyString(), any());
+        verify(outboxService, never()).createMessage(any());
+    }
+
+    // ==================================================================
+    // 异常隔离 / claim 冲突
+    // ==================================================================
+
+    @Test
+    @DisplayName("单条异常隔离：第一条 ack failed，第二条照常执行")
+    void exceptionIsIsolatedPerEvent() {
+        InternalAutonomyInboxItem first = event(7L, Map.of("risk", "low"));
+        InternalAutonomyInboxItem second = event(8L, Map.of("risk", "low"));
+        stubList(first, second);
+        stubClaim(7L, first);
+        stubClaim(8L, second);
+        stubGoal("active", "L2");
+        when(policyService.get(USER))
+                .thenThrow(new IllegalStateException("policy read boom"))
+                .thenReturn(policy(true, "L2", null, noDnd()));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(2, summary.scanned());
+        assertEquals(1, summary.failed());
+        assertEquals(1, summary.executed());
+        ArgumentCaptor<InternalAutonomyInboxAckRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxAckRequest.class);
+        verify(inboxService, times(2)).ack(anyString(), captor.capture());
+        List<String> outcomes = captor.getAllValues().stream()
+                .map(InternalAutonomyInboxAckRequest::getOutcome).toList();
+        assertTrue(outcomes.contains("failed"));
+        assertTrue(outcomes.contains("done"));
+    }
+
+    @Test
+    @DisplayName("claim 冲突（租约被占用）：跳过且不评估、不 ack")
+    void claimConflictIsSkipped() {
+        InternalAutonomyInboxItem due = event(9L, Map.of("risk", "low"));
+        stubList(due);
+        when(inboxService.claim(eq("9"), any())).thenThrow(AutonomyInboxException
+                .conflict("AUTONOMY_INBOX_LEASE_HELD", "租约被占用"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.skipped());
+        assertEquals(0, summary.failed());
+        verifyNoInteractions(policyService, goalMapper, schedulerMapper);
+        verify(inboxService, never()).ack(anyString(), any());
+    }
+
+    // ==================================================================
+    // 辅助
+    // ==================================================================
+
+    private void stubList(InternalAutonomyInboxItem... events) {
+        when(inboxService.listInternal(any(), any(), any()))
+                .thenReturn(new InternalAutonomyInboxListData(List.of(events), null));
+    }
+
+    private void stubClaim(long id, InternalAutonomyInboxItem event) {
+        when(inboxService.claim(eq(String.valueOf(id)), any())).thenReturn(event);
+    }
+
+    private void stubGoal(String status, String level) {
+        AgentGoal goal = new AgentGoal();
+        goal.setId(GOAL_ID);
+        goal.setUserId(USER);
+        goal.setStatus(status);
+        goal.setAutonomyLevel(level);
+        goal.setTitle("测试目标");
+        when(goalMapper.selectOwned(GOAL_ID, USER)).thenReturn(goal);
+    }
+
+    private void stubPolicy(boolean enabled, String level, Map<String, Object> budget,
+                            Map<String, Object> dnd) {
+        when(policyService.get(USER)).thenReturn(policy(enabled, level, budget, dnd));
+    }
+
+    private static AutonomyPolicyView policy(boolean enabled, String level,
+                                             Map<String, Object> budget,
+                                             Map<String, Object> dnd) {
+        return new AutonomyPolicyView(1L, "user", null, level, null, budget, dnd,
+                enabled, 1, LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    private static Map<String, Object> noDnd() {
+        return Map.of("start", "00:00", "end", "00:00");
+    }
+
+    private static InternalAutonomyInboxItem event(long id, Map<String, Object> payload) {
+        LocalDateTime now = LocalDateTime.now();
+        return new InternalAutonomyInboxItem(id, USER, GOAL_ID, "memory_due", "python",
+                "src-" + id, payload, DEDUPE, "pending", now, null, null, 0, null,
+                now, now, null);
+    }
+
+    private void verifyAck(String outcome) {
+        ArgumentCaptor<InternalAutonomyInboxAckRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxAckRequest.class);
+        verify(inboxService).ack(anyString(), captor.capture());
+        assertEquals(outcome, captor.getValue().getOutcome());
+        assertNotNull(captor.getValue().getClaimedBy());
+        assertFalse(captor.getValue().getClaimedBy().isBlank());
+    }
+}

@@ -92,6 +92,14 @@ tags:
       （tool_execution_attempts，C3-C / Harness §7）。仅内部（X-Internal-Key）：
       创建（幂等键）/ attempt 开始与结束 / finish / 按 task_id+state 查询；
       公共只读查询后续再开。DTO 不含参数正文或工具结果正文。
+  - name: autonomy
+    description: |
+      Autonomy Kernel —— 持久目标（agent_goals）、事件收件箱/提案（agent_inbox）、
+      策略/预算/DND（agent_policies）、主动消息 Outbox（agent_outbox），
+      R-Batch4-AA-Kernel 规划 §2-§4（K-C 冻结）。用户侧 JWT：goals/inbox/outbox/
+      policies/overview/pause-all|resume-all；内部（X-Internal-Key）：inbox
+      events/claim/ack、outbox messages/mark-sent/mark-failed。
+      公共 DTO 不暴露 claimed_by/lease_until/attempts/last_error 等内部 claim/lease 字段。
 
 security:
   - bearerAuth: []
@@ -6986,6 +6994,865 @@ paths:
         '503':
           description: 工具账本开关关闭（TOOL_LEDGER_DISABLED）
 
+  # ===========================================================================
+  # Autonomy Kernel 用户 API（K-C 契约冻结；tag: autonomy；JWT）
+  #   目标 / 收件箱 / Outbox / 策略 / 概览 / 暂停全部。
+  #   不存在与越权统一 404（40401，不枚举）；公共 DTO 不暴露 claimed_by /
+  #   lease_until / attempts / last_error 等内部 claim/lease 字段。
+  # ===========================================================================
+  /api/v1/autonomy/goals:
+    get:
+      operationId: autonomyGoalList
+      tags:
+        - autonomy
+      summary: 查询当前用户的持久目标列表
+      description: |
+        Autonomy Kernel 目标列表（规划 §3）：
+
+        - 归属：`agent_goals.user_id` = 当前登录用户；不存在/越权统一 404，不枚举；
+        - `status` 为 AutonomyGoalStatus，非法值 400（40001）；
+        - 稳定排序 `created_at DESC, id DESC`；`cursor` 为上一页 `next_cursor` 原样回传
+          （opaque），空=从头；空结果 200：`{"items":[],"next_cursor":null}`；
+        - 不返回别的用户的任何行。
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: 按目标状态过滤
+          schema:
+            $ref: '#/components/schemas/AutonomyGoalStatus'
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: 上一页 next_cursor 原样回传（opaque）；空=从头
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: 查询成功（items 可能为空；next_cursor=null 表示无更多）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyGoalListData'
+        '400':
+          description: 非法 status/limit/cursor（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+    post:
+      operationId: autonomyGoalCreate
+      tags:
+        - autonomy
+      summary: 创建持久目标
+      description: |
+        归属只取 JWT `user_id`；请求体不接受 user_id。
+
+        - `status` 新建固定为 `active`；`version` 初始 1；
+        - 活跃目标数受 `verbot.autonomy.goals.max-active-per-user`（默认 5）限制，
+          超限 409（AUTONOMY_GOAL_LIMIT_EXCEEDED）；
+        - `agent_id`/`budget_json`/`next_action_at`/`expires_at` 可选；
+        - 同事务发射 canonical `goal_created`（payload 只含 goal_id/status）；
+        - `verbot.autonomy.enabled=false` 只关闭调度/执行，不阻止用户 CRUD。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutonomyGoalCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyGoal'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '409':
+          description: 活跃目标数超限（AUTONOMY_GOAL_LIMIT_EXCEEDED）
+
+  /api/v1/autonomy/goals/{id}:
+    get:
+      operationId: autonomyGoalGet
+      tags:
+        - autonomy
+      summary: 查询单个目标详情
+      description: |
+        返回目标公共视图；目标不存在、不属于当前用户或已不可见统一 404（40401，不枚举）。
+        `id` 非正整数 → 400（40001）。
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyGoal'
+        '400':
+          description: id 非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 目标不存在或不属于当前用户（业务码 40401，不枚举）
+    patch:
+      operationId: autonomyGoalPatch
+      tags:
+        - autonomy
+      summary: 更新目标（含 pause/resume/abandon 状态切换）
+      description: |
+        部分更新；未提供的字段不变。状态切换通过 `status` 表达（规划 §3）：
+
+        - `active → paused`（pause）、`paused → active`（resume）、
+          `active|paused → abandoned`（abandon）、`active → achieved`（目标完成）；
+        - 重复提交**相同状态**幂等 200（不重复发事件）；非法迁移 409
+          （AUTONOMY_GOAL_STATE_CONFLICT）；`achieved`/`abandoned` 为终态；
+        - `version` 可选：提供时按乐观锁校验，不一致 409（AUTONOMY_VERSION_CONFLICT）；
+          未提供时服务端仍以当前版本 +1；
+        - 状态变化同事务发射对应 `goal_updated/goal_paused/goal_resumed/
+          goal_achieved/goal_abandoned`；
+        - 不存在/越权 404（40401，不枚举）。
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutonomyGoalPatchRequest'
+      responses:
+        '200':
+          description: 更新成功（重复相同状态幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyGoal'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 目标不存在或不属于当前用户（业务码 40401，不枚举）
+        '409':
+          description: 版本冲突（AUTONOMY_VERSION_CONFLICT）或非法状态迁移（AUTONOMY_GOAL_STATE_CONFLICT）
+
+  /api/v1/autonomy/inbox:
+    get:
+      operationId: autonomyInboxList
+      tags:
+        - autonomy
+      summary: 查询当前用户待审核/待处理事件（含提案）
+      description: |
+        用户可见收件箱（规划 §3）：返回待审核提案、等待输入与审核队列。
+
+        - 归属：`agent_inbox.user_id` = 当前登录用户；
+        - `status`/`event_type` 可选过滤；`event_type=proposal` 只取提案；
+        - 公共视图**不返回** `claimed_by`/`lease_until`/`attempts`/`last_error`/`dedupe_key`；
+        - 稳定排序 `created_at DESC, id DESC`；`cursor` 语义同 goals；
+        - 提案载荷 `payload_json` 含 goal_id/task_id/plan_hash/risk/summary（用户可见）。
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: 按收件箱状态过滤
+          schema:
+            $ref: '#/components/schemas/AutonomyInboxStatus'
+        - name: event_type
+          in: query
+          required: false
+          description: 按事件类型过滤（如 proposal）
+          schema:
+            type: string
+            maxLength: 64
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: 上一页 next_cursor 原样回传（opaque）；空=从头
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: 查询成功（items 可能为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyInboxListData'
+        '400':
+          description: 非法 status/event_type/limit/cursor（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/autonomy/inbox/{id}/decision:
+    post:
+      operationId: autonomyInboxDecide
+      tags:
+        - autonomy
+      summary: 对提案/待审核事件做决策（approve/reject/defer）
+      description: |
+        提案决策（提案使用 `agent_inbox.event_type='proposal'`，无独立提案表）：
+
+        - 仅 `event_type=proposal` 且 `status=pending` 的行可决策；其它类型/状态 409
+          （AUTONOMY_INBOX_NOT_DECIDABLE）；
+        - **决策幂等**：同一 decision 重复提交返回同一结果（200，不重复发事件）；
+          已有不同 decision → 409（AUTONOMY_INBOX_ALREADY_DECIDED）；
+        - `approve`/`reject` 收敛为 done/dropped；`defer` 保持 pending 并推迟
+          `available_at`（不产生终态）；
+        - 同事务发射 `inbox_decided`（payload 只含 inbox_id/event_type/decision）；
+        - 不存在/越权 404（40401，不枚举）。
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutonomyInboxDecisionRequest'
+      responses:
+        '200':
+          description: 决策成功（重复相同决策幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyInboxItem'
+        '400':
+          description: decision 非 approve/reject/defer（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 收件箱行不存在或不属于当前用户（业务码 40401，不枚举）
+        '409':
+          description: 不可决策（AUTONOMY_INBOX_NOT_DECIDABLE）或决策冲突（AUTONOMY_INBOX_ALREADY_DECIDED）
+
+  /api/v1/autonomy/outbox:
+    get:
+      operationId: autonomyOutboxList
+      tags:
+        - autonomy
+      summary: 查询当前用户主动消息历史
+      description: |
+        Outbox 用户视图（规划 §3）：
+
+        - 归属：`agent_outbox.user_id` = 当前登录用户；
+        - `status` 可选过滤；公共视图不返回 `attempts`/`last_error` 等重试内部字段；
+        - `body` 是用户本人消息内容，可返回；
+        - 稳定排序 `created_at DESC, id DESC`；`cursor` 语义同 goals。
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: 按投递状态过滤
+          schema:
+            $ref: '#/components/schemas/AutonomyOutboxStatus'
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: 上一页 next_cursor 原样回传（opaque）；空=从头
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: 查询成功（items 可能为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyOutboxListData'
+        '400':
+          description: 非法 status/limit/cursor（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/autonomy/policies:
+    get:
+      operationId: autonomyPolicyGet
+      tags:
+        - autonomy
+      summary: 查询当前用户的自主策略（user scope）
+      description: |
+        返回 user 作用域策略；未配置时返回默认策略（`id=null`、`version=0`）：
+
+        - 默认 DND 22:00–08:00；非紧急 3/h、5/day；外部写必须审批；
+        - 默认自主等级 L2；`enabled=true`；预算为 null 表示按默认策略。
+      responses:
+        '200':
+          description: 查询成功（未配置返回默认策略）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyPolicy'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+    put:
+      operationId: autonomyPolicyPut
+      tags:
+        - autonomy
+      summary: 新建或替换当前用户的自主策略（user scope）
+      description: |
+        PUT 语义：user 作用域**单行**（不存在则创建，存在则整体替换）。
+
+        - `autonomy_level` 可选（缺省 L2）；`allowed_tools_json`/`budget_json`/`dnd_json`
+          为 JSON，服务端做结构校验，非法 400（40001）；
+        - `enabled=false` 只暂停自主能力，不停止用户任务；
+        - `version` 可选：提供时按乐观锁校验，不一致 409（AUTONOMY_VERSION_CONFLICT）；
+        - 注意：MySQL 唯一键 `(user_id, scope_type, scope_id)` 对 NULL 不判重，
+          user 作用域单行由服务层事务保证（见 K-C 报告未决）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutonomyPolicyPutRequest'
+      responses:
+        '200':
+          description: 保存成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyPolicy'
+        '400':
+          description: 参数或策略 JSON 非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '409':
+          description: 版本冲突（AUTONOMY_VERSION_CONFLICT）
+
+  /api/v1/autonomy/overview:
+    get:
+      operationId: autonomyOverview
+      tags:
+        - autonomy
+      summary: Autonomy Center 概览（目标/待审核/Outbox/预算/DND）
+      description: |
+        只读聚合（规划 §3）：active/paused 目标数、待审核提案数、pending inbox、
+        pending/failed/dead outbox、暂停全部状态、当前 user 策略的等级/预算/DND 与
+        最近 next_action_at。本接口不返回任何内部 claim/lease 字段。
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyOverview'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/autonomy/pause-all:
+    post:
+      operationId: autonomyPauseAll
+      tags:
+        - autonomy
+      summary: 暂停全部自主能力（不停止用户任务）
+      description: |
+        全局急停（规划 §3/§7）：
+
+        - 置 user 策略 `enabled=false`，并把 `active` 目标批量置 `paused`；
+        - **只影响自主能力，不停止用户发起/正在执行的任务**（task/job 状态不变）；
+        - 幂等：已暂停时重复调用 200，`affected_goals=0`；
+        - 与 resume-all 成对；事件按目标状态迁移逐条发射（goal_paused）。
+      responses:
+        '200':
+          description: 已暂停（幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyPauseAllData'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  /api/v1/autonomy/resume-all:
+    post:
+      operationId: autonomyResumeAll
+      tags:
+        - autonomy
+      summary: 恢复自主能力（仅恢复由 pause-all 暂停的目标）
+      description: |
+        恢复语义（规划 §3）：
+
+        - 置 user 策略 `enabled=true`；
+        - 只恢复 `pause-all` 暂停的 `active→paused` 目标；用户手动暂停的目标不自动恢复；
+        - 幂等：已恢复时重复调用 200，`affected_goals=0`；
+        - 不启动任何立即执行；下一次触发仍由调度器按 `next_action_at` 决定。
+      responses:
+        '200':
+          description: 已恢复（幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AutonomyPauseAllData'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+
+  # ===========================================================================
+  # Autonomy Kernel 内部 API（K-C 契约冻结；tag: autonomy；X-Internal-Key）
+  #   Python -> Java；inbox 写入按 dedupe_key 幂等、claim 单赢家、ack 幂等；
+  #   outbox 入队按 dedupe_key 幂等，mark-sent/mark-failed 由投递器回写。
+  # ===========================================================================
+  /api/v1/internal/inbox/events:
+    post:
+      operationId: internalInboxEventCreate
+      tags:
+        - autonomy
+      summary: 写入 agent_inbox 事件（按 dedupe_key 幂等）
+      description: |
+        Python 事件入口（规划 §2.2/§3）：
+
+        - `dedupe_key = sha256(event_type|source|source_id|user_id)`，
+          由 Java 计算并 UNIQUE；重复写入返回**已有行**（`deduplicated=true`），
+          不新建、不覆盖首写字段；
+        - 归属 `user_id` 由内部调用方提供（可信通道），不来自用户请求；
+        - `payload_json` 只存引用/枚举/短摘要；正文不入事件；
+        - 重复写入同事务发射 `inbox_deduplicated`，首写发射 `inbox_received`；
+        - 本端点只落库，不评估、不创建任务。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAutonomyInboxEventRequest'
+      responses:
+        '200':
+          description: 写入成功（幂等键重复返回已有行且 deduplicated=true）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyInboxEventData'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/inbox:
+    get:
+      operationId: internalInboxList
+      tags:
+        - autonomy
+      summary: 内部 inbox 到期事件查询（供调度器领取）
+      description: |
+        按 `status` 与 `available_before` 过滤，稳定排序 `available_at ASC, id ASC`
+        （先到先领）；返回内部视图（含 claimed_by/lease_until/attempts/last_error）。
+        仅内部通道使用，禁止透传给前端。
+      security:
+        - internalKey: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: 按收件箱状态过滤（缺省 pending）
+          schema:
+            $ref: '#/components/schemas/AutonomyInboxStatus'
+        - name: available_before
+          in: query
+          required: false
+          description: 只返回 available_at ≤ 该时间的行（ISO 8601；缺省=当前时间）
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数（受 claim-limit 配置钳制）
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: 查询成功（events 可能为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyInboxListData'
+        '400':
+          description: 非法 status/available_before/limit（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/inbox/{id}/claim:
+    post:
+      operationId: internalInboxClaim
+      tags:
+        - autonomy
+      summary: 领取 inbox 事件（单赢家；写入租约）
+      description: |
+        领取语义（规划 §2.2、K-J2）：
+
+        - 仅 `pending`/`processing` 且 `available_at <= now`、租约未生效的行可领取；
+        - 单赢家：并发 claim 只有一个成功，其余 409（AUTONOMY_INBOX_LEASE_HELD）；
+        - 成功写 `claimed_by`、`lease_until = now + lease_seconds`（默认 60）、
+          `attempts += 1`，状态置 `processing`；
+        - 租约过期后可被重新领取（旧持有者 ack 409 AUTONOMY_INBOX_LEASE_LOST）；
+        - 不存在 404（40401）。
+      security:
+        - internalKey: []
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAutonomyInboxClaimRequest'
+      responses:
+        '200':
+          description: 领取成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyInboxItem'
+        '400':
+          description: claimed_by/lease_seconds 非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 事件不存在（业务码 40401）
+        '409':
+          description: 事件不可领取或租约被占用（AUTONOMY_INBOX_LEASE_HELD / AUTONOMY_INBOX_NOT_CLAIMABLE）
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/inbox/{id}/ack:
+    post:
+      operationId: internalInboxAck
+      tags:
+        - autonomy
+      summary: 回写 inbox 处理结果（终态幂等）
+      description: |
+        处理结果回写（规划 §3、K-J2）：
+
+        - `outcome=done|dropped|failed`；写 `processed_at` 并清空租约字段；
+        - **幂等**：重复相同 outcome 200，不重复发事件；不同 outcome 409
+          （AUTONOMY_INBOX_ACK_CONFLICT）；
+        - 只有当前租约持有者（`claimed_by` 匹配且未过期）可 ack；否则 409
+          （AUTONOMY_INBOX_LEASE_LOST）；
+        - `dropped` 发射 `inbox_dropped`；`done`/`failed` 不额外发射（决策事件由
+          decision 端点产生）；
+        - 不存在 404（40401）。
+      security:
+        - internalKey: []
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAutonomyInboxAckRequest'
+      responses:
+        '200':
+          description: 回写成功（重复相同 outcome 幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyInboxItem'
+        '400':
+          description: claimed_by/outcome 非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 事件不存在（业务码 40401）
+        '409':
+          description: 租约丢失（AUTONOMY_INBOX_LEASE_LOST）或终态冲突（AUTONOMY_INBOX_ACK_CONFLICT）
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/outbox/messages:
+    post:
+      operationId: internalOutboxCreate
+      tags:
+        - autonomy
+      summary: 写入 agent_outbox 待投递消息（按 dedupe_key 幂等）
+      description: |
+        投递消息入队（规划 §2.4/§3）：
+
+        - `dedupe_key` 由生产者提供（CHAR(64) 十六进制），UNIQUE；重复入队返回**已有行**
+          （`deduplicated=true`），不新建、不覆盖首写字段；
+        - `title/body` 为用户可见内容；正文只留 `agent_outbox.body`，不入事件/日志；
+        - `next_attempt_at` 缺省=当前时间；`expires_at` 到期后不再投递；
+        - 入队成功同事务发射 `outbox_queued`（payload 只含 outbox_id/channel/status）；
+        - 本端点只入队，不发送。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAutonomyOutboxMessageRequest'
+      responses:
+        '200':
+          description: 入队成功（幂等键重复返回已有行且 deduplicated=true）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyOutboxMessageData'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/outbox:
+    get:
+      operationId: internalOutboxList
+      tags:
+        - autonomy
+      summary: 内部 outbox 到期消息查询（供投递器领取）
+      description: |
+        按 `status` 过滤，稳定排序 `next_attempt_at ASC, id ASC`（先到先投）；
+        返回内部视图（含 attempts/last_error）。仅内部通道使用，禁止透传给前端。
+      security:
+        - internalKey: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: 按投递状态过滤（缺省 pending）
+          schema:
+            $ref: '#/components/schemas/AutonomyOutboxStatus'
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: 查询成功（messages 可能为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyOutboxListData'
+        '400':
+          description: 非法 status/limit（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/outbox/{id}/mark-sent:
+    post:
+      operationId: internalOutboxMarkSent
+      tags:
+        - autonomy
+      summary: 回写投递成功（幂等）
+      description: |
+        投递器发送成功后回写：`status=sent`、`sent_at`（缺省当前时间）、清空
+        `next_attempt_at`；重复回写**幂等** 200（不重复发事件）。
+        已 `dead` 或不同终态 → 409（AUTONOMY_OUTBOX_STATE_CONFLICT）。
+        同事务发射 `outbox_sent`（payload 只含 outbox_id/channel/status）。
+      security:
+        - internalKey: []
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAutonomyOutboxMarkSentRequest'
+      responses:
+        '200':
+          description: 回写成功（重复回写幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyOutboxItem'
+        '400':
+          description: sent_at 非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 消息不存在（业务码 40401）
+        '409':
+          description: 状态冲突（AUTONOMY_OUTBOX_STATE_CONFLICT）
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
+  /api/v1/internal/outbox/{id}/mark-failed:
+    post:
+      operationId: internalOutboxMarkFailed
+      tags:
+        - autonomy
+      summary: 回写投递失败（重试/退避/死信）
+      description: |
+        投递失败回写（规划 §2.4、§6.4）：
+
+        - `attempts += 1`；`retryable=true` 且 `attempts < max-attempts`（默认 3）
+          → `status=failed`，`next_attempt_at = now + backoff`（指数退避），
+          发射 `outbox_failed`；
+        - 超过上限或 `retryable=false` → `status=dead`（死信，人工处理），
+          发射 `outbox_dead`；
+        - 已 `sent`/`dead` 的重复/冲突回写 409（AUTONOMY_OUTBOX_STATE_CONFLICT）；
+        - `last_error` 只存脱敏摘要（≤512 字符），禁止正文/宿主路径。
+      security:
+        - internalKey: []
+      parameters:
+        - $ref: '#/components/parameters/AutonomyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAutonomyOutboxMarkFailedRequest'
+      responses:
+        '200':
+          description: 回写成功（failed 或 dead）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalAutonomyOutboxItem'
+        '400':
+          description: error_message 缺失或非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 消息不存在（业务码 40401）
+        '409':
+          description: 状态冲突（AUTONOMY_OUTBOX_STATE_CONFLICT）
+        '503':
+          description: 自主能力开关关闭（AUTONOMY_DISABLED）
+
 components:
   securitySchemes:
     bearerAuth:
@@ -7003,6 +7870,17 @@ components:
         Python -> Java 回调与内部命令的内部共享密钥，用于 /api/v1/callback/** 与
         /api/v1/internal/** 下的接口，由 X-Internal-Key 拦截器校验，与用户侧 JWT 通道分离
         （文档第十五节；ADR R1）。
+
+  parameters:
+    AutonomyIdPath:
+      name: id
+      in: path
+      required: true
+      description: 资源 ID（正整数；不存在/越权统一 404，不枚举）
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
 
   schemas:
     # ---------------------------------------------------------------------
@@ -13391,3 +14269,931 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ToolExecution'
+
+    # ---------------------------------------------------------------------
+    # Autonomy Kernel（K-C；表 agent_goals / agent_inbox / agent_policies / agent_outbox）
+    #   公共 DTO 以 Autonomy*，内部（Python 专用）以 InternalAutonomy*；
+    #   公共 DTO 不暴露 claimed_by/lease_until/attempts/last_error 等内部字段。
+    # ---------------------------------------------------------------------
+    AutonomyGoalStatus:
+      type: string
+      description: 目标状态（终态：achieved/abandoned）
+      enum:
+        - active
+        - paused
+        - achieved
+        - abandoned
+
+    AutonomyInboxStatus:
+      type: string
+      description: 收件箱状态（processing 表示租约处理中）
+      enum:
+        - pending
+        - processing
+        - done
+        - dropped
+        - failed
+
+    AutonomyOutboxStatus:
+      type: string
+      description: 投递状态（dead=死信，需人工处理）
+      enum:
+        - pending
+        - sent
+        - failed
+        - dead
+
+    AutonomyChannel:
+      type: string
+      description: 投递渠道（daymind 灵动岛 / ws 站内 / tauri 系统通知 / inbox 用户收件箱）
+      enum:
+        - daymind
+        - ws
+        - tauri
+        - inbox
+
+    AutonomyOutboxPriority:
+      type: string
+      description: 投递优先级
+      enum:
+        - high
+        - normal
+        - low
+
+    AutonomyDecision:
+      type: string
+      description: 提案决策（defer 保持 pending 并推迟 available_at）
+      enum:
+        - approve
+        - reject
+        - defer
+
+    AutonomyLevel:
+      type: string
+      description: |
+        自主等级：L0 关闭（仅手动）、L1 低（只读/建议）、L2 中（默认；低风险可逆动作）、
+        L3 高（外部写，需显式策略，K2 前不启用）。
+      enum:
+        - L0
+        - L1
+        - L2
+        - L3
+
+    AutonomyScopeType:
+      type: string
+      description: 策略作用域（用户 API 只操作 user scope）
+      enum:
+        - user
+        - goal
+        - agent
+
+    AutonomyGoal:
+      type: object
+      description: |
+        目标公共视图（agent_goals 行）。不含 user_id/内部租约字段；
+        `version` 供前端做乐观锁回传。
+      required:
+        - id
+        - title
+        - status
+        - priority
+        - autonomy_level
+        - version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 目标 ID
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 执行 Agent ID（可空）
+        title:
+          type: string
+          maxLength: 255
+          description: 目标标题
+        objective:
+          type: string
+          nullable: true
+          description: 目标描述
+        success_criteria:
+          type: string
+          nullable: true
+          description: 成功标准（可验证）
+        status:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyGoalStatus'
+        priority:
+          type: integer
+          default: 50
+          description: 优先级（数值越大越优先）
+        autonomy_level:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyLevel'
+        budget_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 目标预算快照（token/费用/时长/工具次数/并发）
+        next_action_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 下一次可自主推进时间
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 目标过期时间
+        current_task_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 当前关联任务 ID（可空）
+        version:
+          type: integer
+          minimum: 1
+          description: 版本号（乐观锁；每次更新 +1）
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AutonomyGoalListData:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AutonomyGoal'
+        next_cursor:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 下一页游标（opaque）；null=无更多
+
+    AutonomyGoalCreateRequest:
+      type: object
+      description: 创建目标；归属只取 JWT，请求体不接受 user_id
+      required:
+        - title
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        objective:
+          type: string
+          nullable: true
+        success_criteria:
+          type: string
+          nullable: true
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+        priority:
+          type: integer
+          default: 50
+        autonomy_level:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyLevel'
+          description: 缺省 L2
+        budget_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        next_action_at:
+          type: string
+          format: date-time
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    AutonomyGoalPatchRequest:
+      type: object
+      description: |
+        部分更新；status 承载 pause/resume/abandon/achieve；重复相同状态幂等。
+        version 可选：提供则做乐观锁校验（不一致 409 AUTONOMY_VERSION_CONFLICT）。
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        success_criteria:
+          type: string
+          nullable: true
+        status:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyGoalStatus'
+        priority:
+          type: integer
+        autonomy_level:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyLevel'
+        budget_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        version:
+          type: integer
+          minimum: 1
+          description: 期望版本（可选；乐观锁）
+
+    AutonomyInboxItem:
+      type: object
+      description: |
+        收件箱公共视图（agent_inbox 行）。不暴露 claimed_by/lease_until/attempts/
+        last_error/dedupe_key 等内部字段；提案内容在 payload_json。
+      required:
+        - id
+        - event_type
+        - source
+        - source_id
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        goal_id:
+          type: integer
+          format: int64
+          nullable: true
+        event_type:
+          type: string
+          maxLength: 64
+          description: 事件类型（proposal=待审核提案）
+        source:
+          type: string
+          maxLength: 64
+        source_id:
+          type: string
+          maxLength: 128
+          description: 来源内唯一 ID（便于用户定位；不暴露 dedupe_key）
+        payload_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 事件载荷（提案含 goal_id/task_id/plan_hash/risk/summary）
+        status:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyInboxStatus'
+        attempts:
+          type: integer
+          minimum: 0
+          description: 处理尝试次数（公共展示用；不含租约字段）
+        last_error:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 最近失败摘要（脱敏；无则 null）
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        processed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 进入终态的时间
+
+    AutonomyInboxListData:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AutonomyInboxItem'
+        next_cursor:
+          type: string
+          nullable: true
+          maxLength: 512
+
+    AutonomyInboxDecisionRequest:
+      type: object
+      description: 提案决策；同一 decision 重复提交幂等
+      required:
+        - decision
+      properties:
+        decision:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyDecision'
+        reason:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 决策说明（用户可见；不写入事件 payload）
+
+    AutonomyOutboxItem:
+      type: object
+      description: |
+        Outbox 公共视图（用户本人消息历史）。不返回 attempts/last_error 等重试内部字段。
+      required:
+        - id
+        - channel
+        - priority
+        - title
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        channel:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyChannel'
+        priority:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyOutboxPriority'
+        title:
+          type: string
+          maxLength: 255
+        body:
+          type: string
+          nullable: true
+          description: 消息正文（用户本人内容）
+        status:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyOutboxStatus'
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 下一次投递尝试时间（公共展示；不含退避内部细节）
+        related_task_id:
+          type: integer
+          format: int64
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        attempts:
+          type: integer
+          minimum: 0
+          description: 投递尝试次数
+        last_error:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 最近失败摘要（脱敏；无则 null）
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AutonomyOutboxListData:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AutonomyOutboxItem'
+        next_cursor:
+          type: string
+          nullable: true
+          maxLength: 512
+
+    AutonomyPolicy:
+      type: object
+      description: |
+        user 作用域策略公共视图。未配置时返回默认策略（id=null、version=0）；
+        DND 默认 22:00–08:00，非紧急 3/h、5/day，外部写必须审批。
+      required:
+        - scope_type
+        - autonomy_level
+        - enabled
+        - version
+      properties:
+        id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 策略 ID（未配置时为 null）
+        scope_type:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyScopeType'
+        scope_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 作用域 ID（user scope 为 null；goal/agent 为目标/Agent ID）
+        autonomy_level:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyLevel'
+        allowed_tools_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 允许工具范围
+        budget_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 预算策略
+        dnd_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 免打扰策略（默认 {"start":"22:00","end":"08:00"}）
+        enabled:
+          type: boolean
+          description: 自主能力开关（false 不停止用户任务）
+        version:
+          type: integer
+          minimum: 0
+          description: 版本号（0=默认策略）
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    AutonomyPolicyPutRequest:
+      type: object
+      description: 新建或整体替换 user 作用域策略；version 可选乐观锁
+      properties:
+        autonomy_level:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyLevel'
+          description: 缺省 L2（省略时按默认策略回填）
+        allowed_tools_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        budget_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        dnd_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        enabled:
+          type: boolean
+          default: true
+        version:
+          type: integer
+          minimum: 0
+          description: 期望版本（0/缺省=不校验；不一致 409）
+
+    AutonomyOverview:
+      type: object
+      description: Autonomy Center 只读聚合（不含内部 claim/lease 字段）
+      required:
+        - active_goals
+        - paused_goals
+        - pending_proposals
+        - pending_inbox
+        - pending_outbox
+        - failed_outbox
+        - dead_outbox
+        - autonomy_paused
+        - autonomy_level
+      properties:
+        active_goals:
+          type: integer
+          minimum: 0
+        paused_goals:
+          type: integer
+          minimum: 0
+        pending_proposals:
+          type: integer
+          minimum: 0
+          description: 待审核提案数（event_type=proposal 且 status=pending）
+        pending_inbox:
+          type: integer
+          minimum: 0
+          description: pending/processing 的收件箱行数
+        pending_outbox:
+          type: integer
+          minimum: 0
+        failed_outbox:
+          type: integer
+          minimum: 0
+        dead_outbox:
+          type: integer
+          minimum: 0
+        autonomy_paused:
+          type: boolean
+          description: 是否处于 pause-all（user 策略 enabled=false）
+        autonomy_level:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyLevel'
+        budget_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        dnd_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        next_action_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 最近一个 active 目标的 next_action_at
+
+    AutonomyPauseAllData:
+      type: object
+      description: pause-all/resume-all 结果（幂等；只影响自主能力）
+      required:
+        - paused
+        - affected_goals
+      properties:
+        paused:
+          type: boolean
+          description: 当前是否暂停全部自主能力
+        affected_goals:
+          type: integer
+          minimum: 0
+          description: 本次实际变更的目标数（幂等重放为 0）
+        affected_policies:
+          type: integer
+          minimum: 0
+          description: 本次实际变更的策略行数
+
+    InternalAutonomyInboxEventRequest:
+      type: object
+      description: |
+        Python 写入 inbox 事件（内部通道）。dedupe_key 由 Java 计算：
+        sha256(event_type|source|source_id|user_id)，请求不携带 dedupe_key。
+      required:
+        - user_id
+        - event_type
+        - source
+        - source_id
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 归属用户 ID（内部可信通道提供）
+        goal_id:
+          type: integer
+          format: int64
+          nullable: true
+        event_type:
+          type: string
+          maxLength: 64
+          description: 事件类型（proposal=提案）
+        source:
+          type: string
+          maxLength: 64
+        source_id:
+          type: string
+          maxLength: 128
+          description: 来源内唯一 ID（参与 dedupe；空串而非省略）
+        payload_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: 事件载荷（只存引用/枚举/短摘要）
+        available_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 可领取时间（缺省=当前时间）
+
+    InternalAutonomyInboxItem:
+      type: object
+      description: |
+        内部 inbox 完整视图（Python 专用）。含 claimed_by/lease_until/attempts/
+        last_error/dedupe_key，禁止透传给前端。
+      required:
+        - id
+        - user_id
+        - event_type
+        - source
+        - source_id
+        - dedupe_key
+        - status
+        - available_at
+        - attempts
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        goal_id:
+          type: integer
+          format: int64
+          nullable: true
+        event_type:
+          type: string
+          maxLength: 64
+        source:
+          type: string
+          maxLength: 64
+        source_id:
+          type: string
+          maxLength: 128
+        payload_json:
+          type: object
+          nullable: true
+          additionalProperties: true
+        dedupe_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: sha256(event_type|source|source_id|user_id)
+        status:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyInboxStatus'
+        available_at:
+          type: string
+          format: date-time
+        claimed_by:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 当前租约持有者（内部字段）
+        lease_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 租约到期时间（内部字段）
+        attempts:
+          type: integer
+          minimum: 0
+        last_error:
+          type: string
+          nullable: true
+          maxLength: 512
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        processed_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    InternalAutonomyInboxEventData:
+      type: object
+      required:
+        - deduplicated
+        - event
+      properties:
+        deduplicated:
+          type: boolean
+          description: true=幂等键已存在，返回已有行
+        event:
+          $ref: '#/components/schemas/InternalAutonomyInboxItem'
+
+    InternalAutonomyInboxListData:
+      type: object
+      required:
+        - events
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalAutonomyInboxItem'
+        next_cursor:
+          type: string
+          nullable: true
+          maxLength: 512
+
+    InternalAutonomyInboxClaimRequest:
+      type: object
+      description: 领取事件；租约默认 60 秒（配置 inbox.lease-seconds）
+      required:
+        - claimed_by
+      properties:
+        claimed_by:
+          type: string
+          maxLength: 64
+          description: 领取者标识（进程内唯一）
+        lease_seconds:
+          type: integer
+          default: 60
+          minimum: 1
+          maximum: 600
+
+    InternalAutonomyInboxAckRequest:
+      type: object
+      description: 回写处理结果；重复相同 outcome 幂等
+      required:
+        - claimed_by
+        - outcome
+      properties:
+        claimed_by:
+          type: string
+          maxLength: 64
+          description: 必须与当前租约持有者一致
+        outcome:
+          type: string
+          enum:
+            - done
+            - dropped
+            - failed
+          description: 终态（done/dropped/failed）
+        last_error:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: outcome=failed 时的脱敏摘要
+
+    InternalAutonomyOutboxMessageRequest:
+      type: object
+      description: |
+        投递消息入队（内部通道）。dedupe_key 由生产者提供（UNIQUE），重复入队返回已有行。
+      required:
+        - user_id
+        - channel
+        - title
+        - dedupe_key
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 归属用户 ID（内部可信通道提供）
+        channel:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyChannel'
+        priority:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyOutboxPriority'
+          description: 缺省 normal
+        title:
+          type: string
+          maxLength: 255
+        body:
+          type: string
+          nullable: true
+          description: 消息正文（只留 agent_outbox.body，不入事件/日志）
+        dedupe_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 去重/合并键（64 位小写十六进制）；UNIQUE
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 下一次尝试时间（缺省=当前时间）
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        related_task_id:
+          type: integer
+          format: int64
+          nullable: true
+
+    InternalAutonomyOutboxItem:
+      type: object
+      description: 内部 Outbox 完整视图（Python 专用）；含 attempts/last_error
+      required:
+        - id
+        - user_id
+        - channel
+        - priority
+        - title
+        - dedupe_key
+        - status
+        - attempts
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        channel:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyChannel'
+        priority:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyOutboxPriority'
+        title:
+          type: string
+          maxLength: 255
+        body:
+          type: string
+          nullable: true
+        dedupe_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        status:
+          allOf:
+            - $ref: '#/components/schemas/AutonomyOutboxStatus'
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        related_task_id:
+          type: integer
+          format: int64
+          nullable: true
+        attempts:
+          type: integer
+          minimum: 0
+        last_error:
+          type: string
+          nullable: true
+          maxLength: 512
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    InternalAutonomyOutboxMessageData:
+      type: object
+      required:
+        - deduplicated
+        - message
+      properties:
+        deduplicated:
+          type: boolean
+          description: true=幂等键已存在，返回已有行
+        message:
+          $ref: '#/components/schemas/InternalAutonomyOutboxItem'
+
+    InternalAutonomyOutboxListData:
+      type: object
+      required:
+        - messages
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalAutonomyOutboxItem'
+
+    InternalAutonomyOutboxMarkSentRequest:
+      type: object
+      description: 投递成功回写；sent_at 缺省当前时间
+      properties:
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    InternalAutonomyOutboxMarkFailedRequest:
+      type: object
+      description: |
+        投递失败回写；Java 按 attempts 与 max-attempts 决定 failed/backoff 或 dead。
+      required:
+        - error_message
+      properties:
+        error_message:
+          type: string
+          maxLength: 512
+          description: 脱敏失败摘要（禁止正文/宿主路径）
+        retryable:
+          type: boolean
+          default: true
+          description: false=直接进入死信
+        retry_after_seconds:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 86400
+          description: 退避秒数提示（缺省由 Java 指数退避计算）

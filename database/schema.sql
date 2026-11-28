@@ -1284,6 +1284,146 @@ CREATE TABLE tool_execution_attempts (
 
 -- C3-C 增量合计：新增 2 张表（tool_executions/tool_execution_attempts）；新增后 schema.sql 共 39 张表。
 
+-- ============================================================================
+-- K-C 增量（Batch4，additive）：Autonomy Kernel 契约表
+--   agent_goals / agent_inbox / agent_policies / agent_outbox
+-- ============================================================================
+--   为什么需要：Autonomy Kernel 需要持久目标（跨 run）、事件收件箱（去重/租约/背压）、
+--     用户/目标策略（等级/预算/DND）与可靠投递 Outbox（去重/重试/死信）。
+--   边界：不建物理外键（归属只做逻辑校验）；不建 agent_proposals（提案走
+--     agent_inbox.event_type='proposal'，同 goal pending 提案最多 1 条由服务层保证）；
+--     正文只留 agent_outbox.body，不入事件/日志；不改既有表与事件语义。
+--   写权归属：Java（autonomy 包）；Python 只经 /api/v1/internal/inbox|outbox 读写。
+--   迁移脚本见 database/migrations/2026-11-28_autonomy_kernel.sql
+--   （回滚脚本同目录 2026-11-28_autonomy_kernel_rollback.sql）。
+DROP TABLE IF EXISTS agent_outbox;
+DROP TABLE IF EXISTS agent_inbox;
+DROP TABLE IF EXISTS agent_policies;
+DROP TABLE IF EXISTS agent_goals;
+CREATE TABLE agent_goals (
+  id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '目标ID，主键',
+  user_id           BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（JWT 解析；逻辑关联 users.id）',
+  agent_id          BIGINT UNSIGNED DEFAULT NULL COMMENT '执行 Agent ID（可空；逻辑关联 agent_configs.id）',
+  title             VARCHAR(255)    NOT NULL COMMENT '目标标题',
+  objective         TEXT            DEFAULT NULL COMMENT '目标描述（给模型/用户看的意图）',
+  success_criteria  TEXT            DEFAULT NULL COMMENT '成功标准（可验证；K-G 验证依据）',
+  status            VARCHAR(16)     NOT NULL DEFAULT 'active' COMMENT 'active/paused/achieved/abandoned',
+  priority          INT             NOT NULL DEFAULT 50 COMMENT '优先级（数值越大越优先；默认 50）',
+  autonomy_level    VARCHAR(16)     NOT NULL DEFAULT 'L2' COMMENT '自主等级（L1/L2/L3；默认 L2）',
+  budget_json       JSON            DEFAULT NULL COMMENT '目标预算快照（token/费用/时长/工具次数/并发）',
+  next_action_at    DATETIME(3)     DEFAULT NULL COMMENT '下一次可自主推进时间（调度器扫描依据）',
+  expires_at        DATETIME(3)     DEFAULT NULL COMMENT '目标过期时间（到期不再自主执行）',
+  current_task_id   BIGINT UNSIGNED DEFAULT NULL COMMENT '当前关联任务ID（逻辑关联 tasks.id；可空）',
+  version           INT             NOT NULL DEFAULT 1 COMMENT '版本号（Java 乐观锁；每次更新 +1）',
+  created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_agent_goals_user_status (user_id, status),
+  KEY idx_agent_goals_status_next (status, next_action_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Autonomy Kernel：持久目标（K-C；Java 单写，跨 task_run 存活）';
+CREATE TABLE agent_inbox (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '收件箱行ID，主键',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（去重键输入；逻辑关联 users.id）',
+  goal_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '关联目标ID（逻辑关联 agent_goals.id；可空）',
+  event_type    VARCHAR(64)     NOT NULL COMMENT '事件类型（含 proposal；canonical 事件名同口径）',
+  source        VARCHAR(64)     NOT NULL COMMENT '来源（scheduler/task/daymind/memory/user/system 等）',
+  source_id     VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '来源内唯一ID（参与 dedupe；空串而非 NULL）',
+  payload_json  JSON            DEFAULT NULL COMMENT '事件载荷（提案含 goal_id/task_id/plan_hash/risk/summary）',
+  dedupe_key    CHAR(64)        NOT NULL COMMENT '去重键：sha256(event_type|source|source_id|user_id)',
+  status        VARCHAR(16)     NOT NULL DEFAULT 'pending' COMMENT 'pending/processing/done/dropped/failed',
+  available_at  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '可被调度/领取的时间',
+  claimed_by    VARCHAR(64)     DEFAULT NULL COMMENT '当前租约持有者（内部字段；公共 DTO 不暴露）',
+  lease_until   DATETIME(3)     DEFAULT NULL COMMENT '租约到期时间（内部字段；过期可被重新领取）',
+  attempts      INT             NOT NULL DEFAULT 0 COMMENT '领取/处理尝试次数',
+  last_error    VARCHAR(512)    DEFAULT NULL COMMENT '最近一次失败摘要（≤512 字符；禁止正文）',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  processed_at  DATETIME(3)     DEFAULT NULL COMMENT '进入终态（done/dropped/failed）的时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_agent_inbox_dedupe_key (dedupe_key),
+  KEY idx_agent_inbox_status_available (status, available_at),
+  KEY idx_agent_inbox_user_event_type (user_id, event_type),
+  KEY idx_agent_inbox_goal (goal_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Autonomy Kernel：待评估事件/提案（K-C；dedupe_key 唯一，提案走 event_type=proposal）';
+CREATE TABLE agent_policies (
+  id                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '策略ID，主键',
+  user_id            BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（逻辑关联 users.id）',
+  scope_type         VARCHAR(16)     NOT NULL COMMENT '作用域：user/goal/agent',
+  scope_id           BIGINT UNSIGNED DEFAULT NULL COMMENT '作用域ID（user 作用域为 NULL；goal/agent 为目标/Agent ID）',
+  autonomy_level     VARCHAR(16)     NOT NULL DEFAULT 'L2' COMMENT '自主等级（L1/L2/L3；默认 L2）',
+  allowed_tools_json JSON            DEFAULT NULL COMMENT '允许工具范围（JSON；NULL=按默认策略）',
+  budget_json        JSON            DEFAULT NULL COMMENT '预算策略（JSON；token/费用/时长/工具次数/并发）',
+  dnd_json           JSON            DEFAULT NULL COMMENT '免打扰策略（JSON；默认 22:00–08:00）',
+  enabled            TINYINT(1)      NOT NULL DEFAULT 1 COMMENT '自主能力开关：1=启用 0=暂停（不停止用户任务）',
+  version            INT             NOT NULL DEFAULT 1 COMMENT '版本号（Java 乐观锁；每次更新 +1）',
+  created_at         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_agent_policies_scope (user_id, scope_type, scope_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Autonomy Kernel：自主策略（K-C；user/goal/agent 作用域，DND/预算/工具白名单）';
+CREATE TABLE agent_outbox (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '投递消息ID，主键',
+  user_id         BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（逻辑关联 users.id）',
+  channel         VARCHAR(16)     NOT NULL COMMENT '渠道：daymind/ws/tauri/inbox',
+  priority        VARCHAR(8)      NOT NULL DEFAULT 'normal' COMMENT '优先级：high/normal/low',
+  title           VARCHAR(255)    NOT NULL COMMENT '消息标题',
+  body            TEXT            DEFAULT NULL COMMENT '消息正文（只留本表；不入事件/日志）',
+  dedupe_key      CHAR(64)        NOT NULL COMMENT '去重/合并键（生产者定义；CHAR(64) 十六进制）',
+  status          VARCHAR(12)     NOT NULL DEFAULT 'pending' COMMENT 'pending/sent/failed/dead',
+  next_attempt_at DATETIME(3)     DEFAULT NULL COMMENT '下一次投递尝试时间（投递器扫描依据）',
+  expires_at      DATETIME(3)     DEFAULT NULL COMMENT '过期时间（过期不再投递）',
+  related_task_id BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID（逻辑关联 tasks.id；可空）',
+  attempts        INT             NOT NULL DEFAULT 0 COMMENT '投递尝试次数（超过上限置 dead）',
+  last_error      VARCHAR(512)    DEFAULT NULL COMMENT '最近一次投递失败摘要（≤512 字符）',
+  sent_at         DATETIME(3)     DEFAULT NULL COMMENT '发送成功时间（status=sent 时写）',
+  created_at      DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at      DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_agent_outbox_dedupe_key (dedupe_key),
+  KEY idx_agent_outbox_status_next (status, next_attempt_at),
+  KEY idx_agent_outbox_user_created (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Autonomy Kernel：可靠投递/主动消息 Outbox（K-C；去重/重试/死信，正文只留本表）';
+
+-- K-C 增量合计：新增 4 张表（agent_goals/agent_inbox/agent_policies/agent_outbox）；
+-- 新增后 schema.sql 共 43 张表（39 + 4；不建 agent_proposals）。
+
+-- ============================================================================
+-- K-EVENT 增量（Batch4，additive）：Autonomy 审计事件独立表
+--   agent_events
+-- ============================================================================
+--   为什么需要：K-J1/J2 把 goal_*/inbox_*/outbox_* 事件写入 task_events 的哨兵
+--     task_id=0，所有用户共享 stream 0，缺用户隔离与任务归属（K-G 阻塞项）。
+--   边界：按 user_id 隔离；event_type 必须已在 EventRegistry 登记；payload 只允许
+--     id/枚举/版本/计数/短码（正文留在 agent_inbox.payload_json / agent_outbox.body）；
+--     不建物理外键；不改 task_events/task_event_streams 与既有事件语义；
+--     不迁移历史 task_id=0 行（K-J1/J2 未提交）。
+--   写权归属：Java（autonomy 包 AgentEventStore，同业务事务、fail-closed）。
+--   迁移脚本见 database/migrations/2026-11-29_agent_events.sql
+--   （回滚脚本同目录 2026-11-29_agent_events_rollback.sql）。
+DROP TABLE IF EXISTS agent_events;
+CREATE TABLE agent_events (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '审计事件ID，主键',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（隔离维度；逻辑关联 users.id）',
+  event_type    VARCHAR(32)     NOT NULL COMMENT 'canonical 事件名（必须已登记 EventRegistry）',
+  goal_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '关联目标ID（逻辑关联 agent_goals.id；可空）',
+  inbox_id      BIGINT UNSIGNED DEFAULT NULL COMMENT '关联收件箱行ID（逻辑关联 agent_inbox.id；可空）',
+  outbox_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联投递行ID（逻辑关联 agent_outbox.id；可空）',
+  payload_json  JSON            DEFAULT NULL COMMENT '短载荷（只含 id/枚举/版本/计数/短码；禁止正文）',
+  semantic_key  VARCHAR(191)    DEFAULT NULL COMMENT '稳定语义键（同用户同 event_type+semantic_key 重复投递吸收）',
+  created_at    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '事件发生时间（服务端时钟）',
+  PRIMARY KEY (id),
+  KEY idx_agent_events_user_created (user_id, created_at),
+  KEY idx_agent_events_type_created (event_type, created_at),
+  KEY idx_agent_events_goal (goal_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Autonomy 审计事件（K-EVENT；按 user_id 隔离，不再写 task_events.task_id=0）';
+
+-- K-EVENT 增量合计：新增 1 张表（agent_events）；
+-- 新增后 schema.sql 共 44 张表（43 + 1）。
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）

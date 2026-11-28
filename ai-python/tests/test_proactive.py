@@ -64,6 +64,12 @@ def _task(**overrides) -> dict:
     return task
 
 
+@pytest.fixture(autouse=True)
+def _pin_proactive_outbox_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """K-A12：回归用例固定旧直发路径（开关默认 false），不受部署 .env 漂移影响。"""
+    monkeypatch.setattr(settings, "proactive_use_outbox", False)
+
+
 @pytest.fixture
 def proactive_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "proactive_enabled", True)

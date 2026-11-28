@@ -286,10 +286,17 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VERBOT_EFFECTS_DB", "EFFECTS_DB_PATH"),
     )
 
+    # ---------- Autonomy Kernel 总开关（K-A12，默认关闭） ----------
+    # 与 Java ``verbot.autonomy.enabled`` 对齐：关闭时内部 inbox/outbox 端点返回
+    # 503 AUTONOMY_DISABLED，Python outbox 投递器也不启动。
+    autonomy_enabled: bool = False
+
     # ---------- 主动提醒（本地低打扰闭环） ----------
     # 任务结束后写“现状/问题/建议”小结，并在 18~48 分钟后安排一次回顾；
     # 任务类提醒优先送 DayMind 灵动岛，关怀类提醒走 Verbot TTS。
     proactive_enabled: bool = True
+    #: K-A12：任务回顾先写 Java ``agent_outbox``，由投递器发送（默认 false = 旧直发路径）。
+    proactive_use_outbox: bool = False
     proactive_poll_seconds: int = 30
     proactive_state_path: str = Field(
         default="data/proactive/state.json",

@@ -1,0 +1,55 @@
+=== apply run1: verbot ===
+exit=0
+=== apply run2: verbot ===
+exit=0
+=== apply run1: verbot_test ===
+exit=0
+=== apply run2: verbot_test ===
+exit=0
+=== register schema_migrations: verbot ===
+ERROR at line 1: Failed to open file '(filename, skipped_object_errors) VALUES ('2026-11-29_agent_events.sql', 0) ON DUPLICATE KEY UPDATE applied_at = applied_at; SELECT filename, skipped_object_errors FROM \.schema_migrations WHERE filename='2026-11-29_agent_events.sql';', error: 2
+exit=1
+=== register schema_migrations: verbot_test ===
+ERROR at line 1: Failed to open file '(filename, skipped_object_errors) VALUES ('2026-11-29_agent_events.sql', 0) ON DUPLICATE KEY UPDATE applied_at = applied_at; SELECT filename, skipped_object_errors FROM \.schema_migrations WHERE filename='2026-11-29_agent_events.sql';', error: 2
+exit=1
+--- verify structure ---
+=== verbot ===
+verbot columns	9
+verbot indexes	idx_agent_events_goal	goal_id
+verbot indexes	idx_agent_events_type_created	event_type,created_at
+verbot indexes	idx_agent_events_user_created	user_id,created_at
+verbot indexes	PRIMARY	id
+verbot base_tables	44
+=== verbot_test ===
+verbot_test columns	9
+verbot_test indexes	idx_agent_events_goal	goal_id
+verbot_test indexes	idx_agent_events_type_created	event_type,created_at
+verbot_test indexes	idx_agent_events_user_created	user_id,created_at
+verbot_test indexes	PRIMARY	id
+verbot_test base_tables	44
+=== register schema_migrations: verbot ===
+2026-11-29_agent_events.sql	0
+exit=0
+=== register schema_migrations: verbot_test ===
+2026-11-29_agent_events.sql	0
+exit=0
+=== verify: verbot ===
+columns	9
+index	idx_agent_events_goal	goal_id
+index	idx_agent_events_type_created	event_type,created_at
+index	idx_agent_events_user_created	user_id,created_at
+index	PRIMARY	id
+base_tables_excl_migrations	44
+migration_rows	30
+agent_events_rows	0
+task_events_task_id0	0
+=== verify: verbot_test ===
+columns	9
+index	idx_agent_events_goal	goal_id
+index	idx_agent_events_type_created	event_type,created_at
+index	idx_agent_events_user_created	user_id,created_at
+index	PRIMARY	id
+base_tables_excl_migrations	44
+migration_rows	30
+agent_events_rows	0
+task_events_task_id0	0
