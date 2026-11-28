@@ -80,6 +80,18 @@ tags:
     description: 内部回调 —— Python -> Java 回调统一入口，挂载于 /api/v1/callback/**，由 X-Internal-Key 鉴权（文档第十五节、ADR R1）
   - name: files
     description: 文件 —— 用户上传任务附件（multipart/form-data）；落盘到本地可配置目录并登记 uploaded_files 表，返回服务端绝对路径供任务 attachments(type=file) 引用
+  - name: job
+    description: |
+      Harness Job —— 后台命令执行 Job（表 harness_jobs，R-Batch3A §3.2）。
+      公共（JWT）：列表 / 详情 / 增量输出 / 取消；内部（X-Internal-Key）：
+      创建（幂等）/ 列表 / 领取 / 心跳 / 回写结果 / 取消。公共 DTO 不暴露
+      worker_id/fencing_token/container_name/spool_ref/lease_expires_at 等内部字段。
+  - name: ledger
+    description: |
+      工具执行账本 —— 一次逻辑工具调用（tool_executions）与每次实际尝试
+      （tool_execution_attempts，C3-C / Harness §7）。仅内部（X-Internal-Key）：
+      创建（幂等键）/ attempt 开始与结束 / finish / 按 task_id+state 查询；
+      公共只读查询后续再开。DTO 不含参数正文或工具结果正文。
 
 security:
   - bearerAuth: []
@@ -6161,6 +6173,819 @@ paths:
         '500':
           description: 语义检索不可用（Chroma / 嵌入），业务码 50001
 
+  # ===========================================================================
+  # Harness Job 公共 API（H3A-C 契约冻结；tag: job；用户 JWT）
+  #   依据 R-Batch3A-规划.md §3.2；归属：harness_jobs.user_id = 当前登录用户，
+  #   关联任务不得软删；不存在/越权/软删统一 404（不枚举）。
+  # ===========================================================================
+  /api/v1/jobs:
+    get:
+      operationId: listJobs
+      tags:
+        - job
+      summary: 查询当前用户的 Harness Job 列表（游标分页）
+      description: |
+        Harness Job 只读列表（H3A-C 冻结）：
+
+        - 归属：`harness_jobs.user_id` = 当前登录用户；所属任务已软删的 Job 不返回；
+          不存在/越权/软删统一 404（40401，不枚举）；
+        - `task_id` 有值时只返回该任务下的 Job（任务不属于当前用户 → 404）；
+        - `state` 为 JobState 枚举，非法值 400（40001）；
+        - 稳定排序 `created_at DESC, job_id DESC`；`cursor` 为上一页 `next_cursor` 原样回传
+          （opaque），空=从头；同一 cursor 重试返回同一窗口；
+        - 空结果 200：`{"jobs":[],"next_cursor":null}`。
+      parameters:
+        - name: task_id
+          in: query
+          required: false
+          description: 按任务 ID 过滤（只能查本人任务）
+          schema:
+            type: integer
+            format: int64
+        - name: state
+          in: query
+          required: false
+          description: 按 Job 状态过滤
+          schema:
+            $ref: '#/components/schemas/JobState'
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: 上一页 next_cursor 原样回传（opaque）；空=从头
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: 查询成功（data.jobs 可能为空；data.next_cursor=null 表示无更多）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/JobListData'
+        '400':
+          description: 非法 state/limit/cursor/task_id（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: task_id 指定任务不存在、不属于当前用户或已软删（业务码 40401，不枚举）
+
+  /api/v1/jobs/{job_id}:
+    get:
+      operationId: getJob
+      tags:
+        - job
+      summary: 查询单个 Harness Job 详情
+      description: |
+        公共 Job 视图（`JobPublic`）：只含短字段，不返回 worker/fencing/容器/spool/租约等内部字段。
+        断线恢复以本接口为权威状态源。job_id 非 UUID → 400（40001）。
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/JobPublic'
+        '400':
+          description: job_id 格式非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: Job 不存在、不属于当前用户或所属任务已软删（业务码 40401，不枚举）
+
+  /api/v1/jobs/{job_id}/output:
+    get:
+      operationId: getJobOutput
+      tags:
+        - job
+      summary: 按字节游标读取 Job 输出（增量，UTF-8 安全）
+      description: |
+        Harness 输出游标 API（R-Batch3A §3.2；HTTP 是恢复真源，WS `job_output_available` 只是提示）：
+
+        - `cursor` 为**字节偏移**（stdout/stderr 各自独立），默认 0；
+        - Java 按 `user_id/task_id/job_id` 构造 spool 路径（不暴露、不信任宿主路径）；
+        - 不切断 UTF-8 多字节字符：返回块末尾回退到字符边界，`next_cursor` 为实际消费的字节偏移；
+        - `eof=true` 仅当 Job 为终态且 `next_cursor >= total_bytes`；
+        - cursor 超过当前 EOF 返回空 chunk（`chunk=""`）；
+        - 文件不存在：非终态返回空 chunk；终态且输出已按保留期清理返回 410（`OUTPUT_EXPIRED`）；
+        - `truncated=true` 表示该流曾因配额截断（不代表本次 chunk 被截断）；
+        - `max_bytes` 范围 1..65536，缺省 65536。
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+        - name: stream
+          in: query
+          required: false
+          description: 输出流（stdout/stderr 独立游标）
+          schema:
+            type: string
+            enum:
+              - stdout
+              - stderr
+            default: stdout
+        - name: cursor
+          in: query
+          required: false
+          description: 字节偏移（上一页 next_cursor 原样回传）
+          schema:
+            type: integer
+            format: int64
+            default: 0
+            minimum: 0
+        - name: max_bytes
+          in: query
+          required: false
+          description: 本次最多返回字节数（1..65536）
+          schema:
+            type: integer
+            default: 65536
+            minimum: 1
+            maximum: 65536
+      responses:
+        '200':
+          description: 读取成功（可能为空 chunk；eof 表示该流已读完）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/JobOutputData'
+        '400':
+          description: job_id/stream/cursor/max_bytes 非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: Job 不存在、不属于当前用户或所属任务已软删（业务码 40401，不枚举）
+        '410':
+          description: 输出已过期清理（业务码沿用 ApiResponse；错误标识 OUTPUT_EXPIRED）
+
+  /api/v1/jobs/{job_id}/cancel:
+    post:
+      operationId: cancelJob
+      tags:
+        - job
+      summary: 取消 Job（queued 直接 cancelled；running 置 cancel_requested）
+      description: |
+        用户取消语义（R-Batch3A §3.2）：
+
+        - `queued` → 直接 `cancelled`（无容器，`confirmed=true`）；
+        - `running` → 置 `cancel_requested`（`confirmed=false`，等 Python kill 后回报
+          `cancelled`/`cancel_failed`，前端不得提前显示「已安全停止」）；
+        - `unknown` → 409 `JOB_UNKNOWN`（不做假确认）；
+        - 已终态 → 200 原状态幂等返回，`confirmed` 仅在该状态为 `cancelled` 时为 true；
+        - 响应 `{job_id, state, confirmed}`；**只有 `cancelled` 才 `confirmed=true`**。
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 已受理或幂等返回当前状态（confirmed 仅 cancelled 时为 true）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/JobCancelData'
+        '400':
+          description: job_id 格式非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: Job 不存在、不属于当前用户或所属任务已软删（业务码 40401，不枚举）
+        '409':
+          description: Job 处于 unknown，拒绝假确认（错误标识 JOB_UNKNOWN）
+
+  # ===========================================================================
+  # Harness Job 内部 API（H3A-C 契约冻结；tag: job；X-Internal-Key）
+  #   Python -> Java；创建按 idempotency_key 幂等；claim 单赢家；
+  #   心跳/回写/取消必须携带 fencing_token，旧 worker 迟到写入拒绝。
+  # ===========================================================================
+  /api/v1/internal/harness/jobs:
+    post:
+      operationId: internalCreateHarnessJob
+      tags:
+        - job
+      summary: 创建 Harness Job（幂等；queued）
+      description: |
+        Python 工具层在 `background=true` 且全部门禁通过后调用（R-Batch3A §3.2/§3.6）：
+
+        - 归属由 Java 从 `tasks` 行解析 `user_id/agent_id`，**不采信**请求中的归属；
+          任务不存在或已软删 → 404（40401，不枚举）；
+        - `idempotency_key` = sha256(user_id|task_id|run_id|tool_call_id|tool|canonical_args_hash)，
+          UNIQUE；重复提交返回**已有** Job（不新建、不覆盖首写字段）；
+        - `args_hash`/`args_preview` 必填口径：Java 不落命令明文，只存 hash 与脱敏预览；
+        - `timeout_seconds` 缺省 900，硬上限 3600（A8）；越界 400；
+        - 并发/排队额度按 `verbot.harness.jobs.max-*` 校验，超限 429（`JOB_LIMIT_EXCEEDED`）；
+        - 本端点只建账本，不执行命令、不改任务状态。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalJobCreateRequest'
+      responses:
+        '200':
+          description: 创建成功（幂等键重复返回已有 Job）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalJobCreateData'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: 任务不存在或已软删（业务码 40401，不枚举）
+        '429':
+          description: 并发/排队额度超限（错误标识 JOB_LIMIT_EXCEEDED）
+    get:
+      operationId: internalListHarnessJobs
+      tags:
+        - job
+      summary: 内部 Job 列表（供 Python 领取/对账）
+      description: |
+        返回内部 Job 视图（`InternalJob`，含 worker/fencing/lease/spool_ref 等内部字段，
+        仅供 Python）。按 `state` 过滤；稳定排序 `created_at ASC, job_id ASC`（先到先领）。
+      security:
+        - internalKey: []
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: 按 Job 状态过滤
+          schema:
+            $ref: '#/components/schemas/JobState'
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: 查询成功（data.jobs 可能为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalJobListData'
+        '400':
+          description: 非法 state/limit（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+
+  /api/v1/internal/harness/jobs/{job_id}/claim:
+    post:
+      operationId: internalClaimHarnessJob
+      tags:
+        - job
+      summary: 领取 Job（单赢家；生成新 fencing_token 与租约）
+      description: |
+        领取语义（R-Batch3A §3.2；Gate 3A-B 单赢家）：
+
+        - 仅 `queued`（或租约已过期的可领取态）可领取；并发领取只有一个成功，
+          其余 409 `JOB_NOT_CLAIMABLE`；
+        - 成功时同一事务：`state=running`、`attempt_no+1`、写入 `worker_id`、
+          生成**新的** `fencing_token`、`lease_expires_at=now+lease-seconds`；
+        - 响应携带执行所需字段（含 `spool_ref` 与 `args_hash/args_preview`），
+          `spool_ref` 只作相对引用，Java 不把它当任意宿主路径。
+      security:
+        - internalKey: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalJobClaimRequest'
+      responses:
+        '200':
+          description: 领取成功（state 已置 running）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalJobClaimData'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: Job 不存在（40401）
+        '409':
+          description: Job 非可领取态或已被其他 worker 领走（错误标识 JOB_NOT_CLAIMABLE）
+
+  /api/v1/internal/harness/jobs/{job_id}/heartbeat:
+    put:
+      operationId: internalHeartbeatHarnessJob
+      tags:
+        - job
+      summary: Job 心跳（续租；旧 fencing 拒绝）
+      description: |
+        Python 每 `heartbeat-seconds`（默认 5s）调用，续租 `lease-seconds`（默认 30s）：
+
+        - 必须携带当前 `worker_id` + `fencing_token`；不匹配/已过期 → 409 `FENCING_STALE`；
+        - 可顺带上报 `container_name`（内部字段）与 `stdout_bytes/stderr_bytes`；
+        - 仅 `running` / `cancel_requested` 接受心跳，其它状态 409 `JOB_NOT_RUNNING`；
+        - 心跳失败不得重试旧 token，worker 应停止写入并由 Java 租约清扫置 `unknown`。
+      security:
+        - internalKey: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalJobHeartbeatRequest'
+      responses:
+        '200':
+          description: 续租成功（返回最新 state 与 lease_expires_at）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalJobHeartbeatData'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: Job 不存在（40401）
+        '409':
+          description: fencing_token 过期/不匹配（FENCING_STALE）或状态不接受心跳（JOB_NOT_RUNNING）
+
+  /api/v1/internal/harness/jobs/{job_id}/result:
+    put:
+      operationId: internalReportHarnessJobResult
+      tags:
+        - job
+      summary: 回写 Job 终态结果（fencing 校验；只接受终态）
+      description: |
+        Python runner 结束（成功/失败/超时/取消确认）后调用：
+
+        - 必须携带 `worker_id` + `fencing_token`；租约过期或 token 不匹配 → 409 `FENCING_STALE`，
+          旧 worker 迟到写入必须被拒（不得覆盖新 attempt）；
+        - `state` 只允许终态：`succeeded` / `failed` / `timed_out` / `cancelled` / `cancel_failed`；
+          `timed_out` 必须先真实 kill 容器；非法状态 400；
+        - 同事务写终态、`exit_code/timed_out/cancelled/truncated`、字节计数、
+          `error_code/error_message/spool_ref`、`finished_at`，并发射对应 canonical event；
+        - `spool_ref` 只作相对引用落库，Java 输出 API 只按数字 id + UUID 构造路径。
+      security:
+        - internalKey: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalJobResultRequest'
+      responses:
+        '200':
+          description: 终态已落库
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalJobResultData'
+        '400':
+          description: 参数缺失/非法或 state 非终态（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: Job 不存在（40401）
+        '409':
+          description: fencing_token 过期/不匹配或与当前状态冲突（FENCING_STALE / JOB_STATE_CONFLICT）
+
+  /api/v1/internal/harness/jobs/{job_id}/cancel:
+    post:
+      operationId: internalConfirmHarnessJobCancel
+      tags:
+        - job
+      summary: 回报取消结果（confirmed=true→cancelled；false→cancel_failed）
+      description: |
+        Python 响应 `cancel_requested`（kill 容器）后回报：
+
+        - 必须携带 `worker_id` + `fencing_token`；不匹配 → 409 `FENCING_STALE`；
+        - `confirmed=true` → `cancelled`；`confirmed=false` → `cancel_failed`（附 `error_message`）；
+        - 仅 `cancel_requested` 状态接受本回报；`unknown` → 409 `JOB_UNKNOWN`；
+        - 响应 `{job_id, state, confirmed}`，`confirmed` 只在 state=cancelled 时为 true。
+      security:
+        - internalKey: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalJobCancelRequest'
+      responses:
+        '200':
+          description: 取消结果已落库
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/JobCancelData'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: Job 不存在（40401）
+        '409':
+          description: fencing_token 过期/不匹配（FENCING_STALE）或状态冲突（JOB_UNKNOWN）
+
+  # ===========================================================================
+  # 工具执行账本内部 API（C3-C 契约冻结；tag: ledger；X-Internal-Key）
+  #   Python -> Java；创建按 idempotency_key 幂等；attempt 开始/结束与 finish 条件更新；
+  #   旧 attempt 迟到写入不得覆盖新 attempt；参数正文/工具结果正文不落 Java。
+  # ===========================================================================
+  /api/v1/internal/tool-executions:
+    post:
+      operationId: internalCreateToolExecution
+      tags:
+        - ledger
+      summary: 创建工具执行（幂等键；pending）
+      description: |
+        Python 工具层在一次逻辑工具调用开始时调用（C3-C / Harness §7.1/§11.2）：
+
+        - 归属由 Java 从 `tasks` 行解析 `user_id/agent_id`，**不采信**请求中的归属；
+          任务不存在或已软删 → 404（40401，不枚举）；
+        - `idempotency_key` = sha256(task_id|run_id|step_order|tool_call_id|tool|args_hash)，
+          64 位小写 hex，UNIQUE；重复返回**已有**行（不新建、不覆盖首写字段）；
+          同键但坐标/args_hash 与首写不一致 → 409 `TOOL_LEDGER_CONFLICT`；
+        - 完整参数不落 Java：只存 `args_hash` 与脱敏 `args_preview`；正文留在
+          LangGraph checkpoint / tool_result_events；
+        - `retry_mode`/`max_attempts` 只作策略快照（账本不改变工具行为，C1）；
+        - 本端点只建账本，**不执行工具、不改任务状态**；
+        - 开关关闭时返回 503 `TOOL_LEDGER_DISABLED`（Python 客户端 fail-soft，不阻断主链路）。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalToolExecutionCreateRequest'
+      responses:
+        '200':
+          description: 创建成功（幂等键重复返回已有行）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ToolExecution'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: task_id 不存在或已软删（业务码 40401，不枚举）
+        '409':
+          description: 幂等键已存在但坐标/args_hash 与首写不一致（TOOL_LEDGER_CONFLICT）
+        '503':
+          description: 工具账本开关关闭（TOOL_LEDGER_DISABLED）
+    get:
+      operationId: internalListToolExecutions
+      tags:
+        - ledger
+      summary: 内部工具执行查询（按 task_id/state）
+      description: |
+        供 Python 对账/排查（C3-C）。按 `task_id`、`state` 过滤；稳定排序
+        `created_at ASC, execution_id ASC`；结果受 `limit` 约束。内部视图含
+        `attempt_count/result_ref/error_*`，禁止透传给前端。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: query
+          required: false
+          description: 归属任务 ID（可选；不存在/软删 → 404）
+          schema:
+            type: integer
+            format: int64
+        - name: state
+          in: query
+          required: false
+          description: 按执行状态过滤
+          schema:
+            $ref: '#/components/schemas/ToolExecutionState'
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: 查询成功（data.executions 可能为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalToolExecutionListData'
+        '400':
+          description: 非法 state/limit（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: task_id 不存在或已软删（业务码 40401）
+        '503':
+          description: 工具账本开关关闭（TOOL_LEDGER_DISABLED）
+
+  /api/v1/internal/tool-executions/{execution_id}/attempts:
+    post:
+      operationId: internalStartToolAttempt
+      tags:
+        - ledger
+      summary: 开始一次 attempt（execution → running）
+      description: |
+        创建 attempt 并把逻辑执行推进到 `running`（C3-C / Harness §7.2/§11.3）：
+
+        - `attempt_no` 从 1 起；同一 `(execution_id, attempt_no)` 只落一行（UNIQUE），
+          并发开始只有一个成功；重复同一 `attempt_no` 且已有 `running` 行时**幂等返回**
+          已有行（不重置 `started_at`）；已终态或非下一个序号 → 409；
+        - 允许的状态迁移：`pending`/`retry_wait`/`failed` → `running`；
+          `succeeded`/`unknown` 为不可逆终态，再开 attempt → 409
+          `TOOL_EXECUTION_STATE_CONFLICT`；
+        - 同事务：execution `attempt_count = max(attempt_count, attempt_no)`、
+          `updated_at=now`；attempt 行 `state=running`、`started_at=now`；
+        - `attempt_no≥2` 表示重试（调度由 Python 策略决定，C2/C3-R）；可选
+          `error_class`/`delay_ms` 供 Java 同事务发射 `tool_retry_scheduled`
+          （缺省时 Java 按上一 attempt 的 error_class 与时间差补齐）；
+        - `fencing_token` 只作本次 attempt 快照；旧 attempt 的迟到回写由结束端点拒绝。
+      security:
+        - internalKey: []
+      parameters:
+        - name: execution_id
+          in: path
+          required: true
+          description: 逻辑执行 ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalToolAttemptStartRequest'
+      responses:
+        '200':
+          description: attempt 已开始（重复开始幂等返回已有行）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ToolAttempt'
+        '400':
+          description: 参数缺失/非法（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: execution 不存在（TOOL_EXECUTION_NOT_FOUND）
+        '409':
+          description: 状态/序号冲突（TOOL_EXECUTION_STATE_CONFLICT / TOOL_ATTEMPT_STALE / TOOL_LEDGER_CONFLICT）
+        '503':
+          description: 工具账本开关关闭（TOOL_LEDGER_DISABLED）
+
+  /api/v1/internal/tool-executions/{execution_id}/attempts/{attempt_no}:
+    put:
+      operationId: internalFinishToolAttempt
+      tags:
+        - ledger
+      summary: 回写 attempt 终态（旧 attempt 拒绝覆盖）
+      description: |
+        attempt 结束（C3-C / Harness §7.2）：
+
+        - 只接受终态 `succeeded`/`failed`/`unknown`；重复相同终态**幂等** 200；
+          写入其它终态或已被新 attempt 取代 → 409 `TOOL_ATTEMPT_STALE`
+          （旧 worker 不得覆盖新 attempt）；
+        - `duration_ms` 可选提示；Java 以 `started_at`/`finished_at` 差值落库
+          （缺时间时取提示值，钳制非负）；
+        - `error_class` 按设计 §7.4：RetryableTransient/NonRetryable/OutcomeUnknown/
+          SideEffectCommitted；`result_ref` 只存引用，不存正文；
+        - 本端点**不**直接改 execution 终态；execution 由 `PUT .../finish` 收敛
+          （重试场景由 Java 按策略置 `retry_wait` 后再次开始 attempt）。
+      security:
+        - internalKey: []
+      parameters:
+        - name: execution_id
+          in: path
+          required: true
+          description: 逻辑执行 ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+        - name: attempt_no
+          in: path
+          required: true
+          description: attempt 序号（从 1 起）
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalToolAttemptFinishRequest'
+      responses:
+        '200':
+          description: attempt 终态已落库（重复相同终态幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ToolAttempt'
+        '400':
+          description: 参数缺失/非法或 state 非终态（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: execution 或 attempt 不存在（TOOL_EXECUTION_NOT_FOUND / TOOL_ATTEMPT_NOT_FOUND）
+        '409':
+          description: 旧 attempt 被新 attempt 取代或终态冲突（TOOL_ATTEMPT_STALE）
+        '503':
+          description: 工具账本开关关闭（TOOL_LEDGER_DISABLED）
+
+  /api/v1/internal/tool-executions/{execution_id}/finish:
+    put:
+      operationId: internalFinishToolExecution
+      tags:
+        - ledger
+      summary: 结束逻辑执行（终态幂等）
+      description: |
+        逻辑执行收敛（C3-C / Harness §7.2）：
+
+        - 只接受终态 `succeeded`/`failed`/`unknown`；`succeeded`/`unknown` 不可逆；
+          `failed` 只允许服务端重试策略继续推进 `retry_wait` → `running`，
+          客户端不得直接写 `retry_wait`；
+        - 重复相同终态**幂等** 200；与已落库终态不同 → 409
+          `TOOL_EXECUTION_STATE_CONFLICT`；
+        - `state=unknown`（结果未知，可能已产生副作用）时同事务发射 canonical
+          `tool_execution_unknown`（critical=true，payload 只含 execution_id/tool/error_code）；
+          unknown **禁止自动重跑**（C6），交人工确认；
+        - `attempt_count` 为可选提示；Java 以 attempts 实际行数收敛（不采信更小值）；
+        - `result_ref` 只存引用（Job ID / tool_result_event 引用），不存正文。
+      security:
+        - internalKey: []
+      parameters:
+        - name: execution_id
+          in: path
+          required: true
+          description: 逻辑执行 ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalToolExecutionFinishRequest'
+      responses:
+        '200':
+          description: 终态已落库（重复相同终态幂等）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ToolExecution'
+        '400':
+          description: 参数缺失/非法或 state 非终态（业务码 40001）
+        '401':
+          description: 内部密钥缺失或不匹配
+        '404':
+          description: execution 不存在（TOOL_EXECUTION_NOT_FOUND）
+        '409':
+          description: 与已落库终态冲突（TOOL_EXECUTION_STATE_CONFLICT）
+        '503':
+          description: 工具账本开关关闭（TOOL_LEDGER_DISABLED）
+
 components:
   securitySchemes:
     bearerAuth:
@@ -11504,3 +12329,1065 @@ components:
           type: object
           additionalProperties: true
           description: 子 Agent 完整配置（与 SupervisorTaskPayload.agent_configs 同形，不含密钥）
+
+    # ---------------------------------------------------------------------
+    # Harness Job（H3A-C 契约冻结；表 harness_jobs，R-Batch3A §3.1/§3.2）
+    # 公共 DTO（JobPublic/JobListData/JobOutputData/JobCancelData）不得出现
+    # worker_id/fencing_token/container_name/spool_ref/lease_expires_at；
+    # 内部 DTO（InternalJob*）才允许这些字段。
+    # ---------------------------------------------------------------------
+    JobState:
+      type: string
+      description: |
+        Job 状态词表（与 harness_jobs.state 一致）。
+        终态：succeeded/failed/timed_out/cancelled/cancel_failed；
+        unknown 非终态但禁止自动重跑（租约清扫置位，交人工/3B 对账）。
+      enum:
+        - queued
+        - running
+        - cancel_requested
+        - succeeded
+        - failed
+        - timed_out
+        - cancelled
+        - cancel_failed
+        - unknown
+
+    JobPublic:
+      type: object
+      description: |
+        公共 Job 视图（列表项与详情共用）。只含短字段；不出现 worker_id /
+        fencing_token / container_name / spool_ref / lease_expires_at 等内部字段。
+      required:
+        - job_id
+        - task_id
+        - tool
+        - state
+        - attempt_no
+        - timeout_seconds
+        - timed_out
+        - cancelled
+        - truncated
+        - stdout_bytes
+        - stderr_bytes
+        - created_at
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          description: Job ID（UUID，36 字符）
+        task_id:
+          type: integer
+          format: int64
+          description: 归属任务 ID
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 运行实例 ID（task_runs.run_id，可空）
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 执行 Agent ID（Java 从 tasks 行解析，可空）
+        tool:
+          type: string
+          maxLength: 64
+          description: 工具编码（如 shell_exec / code_exec）
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+          description: 当前 Job 状态
+        attempt_no:
+          type: integer
+          minimum: 0
+          description: 已领取次数（每次 claim +1）
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: 本 Job 超时（秒；后台默认 900，硬上限 3600）
+        exit_code:
+          type: integer
+          nullable: true
+          description: 进程退出码；未取到/非进程退出为 null
+        timed_out:
+          type: boolean
+          description: 是否因超时收口（timed_out 已真实 kill 容器）
+        cancelled:
+          type: boolean
+          description: 是否被取消收口
+        truncated:
+          type: boolean
+          description: 输出是否曾因配额截断
+        stdout_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: stdout 已落盘字节数（非正文）
+        stderr_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: stderr 已落盘字节数（非正文）
+        error_code:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 失败分类码（如 background_context_missing）
+        error_message:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 脱敏错误摘要（不含宿主路径/命令原文）
+        cancel_requested_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 进入 cancel_requested 的时间
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 首次进入 running 的时间
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 终态收口时间
+        output_retention_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 输出保留截止时间；过期后读取返回 410
+
+    JobListData:
+      type: object
+      description: 公共 Job 列表（游标分页）
+      required:
+        - jobs
+      properties:
+        jobs:
+          type: array
+          description: 本页 Job（可能为空数组）
+          items:
+            $ref: '#/components/schemas/JobPublic'
+        next_cursor:
+          type: string
+          nullable: true
+          description: 下一页游标（opaque，原样作为 cursor 回传）；null 表示没有更多
+
+    JobOutputData:
+      type: object
+      description: |
+        Job 输出增量块。cursor 为字节偏移；Java 不切断 UTF-8 多字节字符，
+        next_cursor 为实际消费的字节偏移；chunk 不含宿主路径。
+      required:
+        - job_id
+        - stream
+        - chunk
+        - next_cursor
+        - eof
+        - truncated
+        - total_bytes
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          description: Job ID
+        stream:
+          type: string
+          enum:
+            - stdout
+            - stderr
+          description: 输出流（stdout/stderr 各自独立 cursor）
+        chunk:
+          type: string
+          description: 本次输出文本（可为空串；按 UTF-8 字符边界截取）
+        next_cursor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 下一页字节偏移（原样回传 cursor）
+        eof:
+          type: boolean
+          description: true 仅当 Job 终态且 next_cursor >= total_bytes
+        truncated:
+          type: boolean
+          description: 该流是否曾因配额截断（不代表本 chunk 被截断）
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 该流当前总字节数
+
+    JobCancelData:
+      type: object
+      description: 取消响应（公共与内部取消回报共用）；只有 cancelled 才 confirmed=true
+      required:
+        - job_id
+        - state
+        - confirmed
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          description: Job ID
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+          description: 处理后（或幂等返回）的 Job 状态
+        confirmed:
+          type: boolean
+          description: 是否已确认取消（仅 state=cancelled 时为 true）
+
+    InternalJobCreateRequest:
+      type: object
+      description: |
+        Python 创建 Job 请求（内部通道）。归属由 Java 从 tasks 行解析，
+        请求不携带 user_id/agent_id；参数只存 args_hash + 脱敏 args_preview。
+      required:
+        - task_id
+        - tool
+        - idempotency_key
+        - args_hash
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 归属任务 ID（Java 反查 user_id/agent_id；不存在/软删 → 404）
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 运行实例 ID（可为空）
+        tool:
+          type: string
+          maxLength: 64
+          description: 工具编码
+        idempotency_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            幂等键 sha256(user_id|task_id|run_id|tool_call_id|tool|canonical_args_hash)，
+            64 位小写十六进制；UNIQUE，重复返回已有 Job。
+        args_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 规范化参数 SHA-256（64 位小写十六进制）
+        args_preview:
+          type: string
+          maxLength: 512
+          default: ''
+          description: 脱敏参数预览（不含密钥/完整命令原文）
+        timeout_seconds:
+          type: integer
+          default: 900
+          minimum: 1
+          maximum: 3600
+          description: 超时秒数（后台默认 900，硬上限 3600）
+
+    InternalJobCreateData:
+      type: object
+      description: 创建响应；幂等键重复时返回已有 Job（不新建、不覆盖首写）
+      required:
+        - job_id
+        - state
+        - user_id
+        - task_id
+        - timeout_seconds
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          description: Job ID
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+          description: 当前状态（新建为 queued）
+        user_id:
+          type: integer
+          format: int64
+          description: Java 解析得到的归属用户
+        task_id:
+          type: integer
+          format: int64
+          description: 归属任务 ID
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 运行实例 ID（可空）
+        timeout_seconds:
+          type: integer
+          description: 生效超时（秒）
+
+    InternalJob:
+      type: object
+      description: |
+        内部 Job 完整视图（Python 专用）。含 worker_id/fencing_token/container_name/
+        spool_ref/lease_expires_at 等内部字段，禁止透传给前端/公共 DTO。
+      required:
+        - job_id
+        - idempotency_key
+        - task_id
+        - user_id
+        - tool
+        - args_hash
+        - args_preview
+        - state
+        - attempt_no
+        - timeout_seconds
+        - timed_out
+        - cancelled
+        - truncated
+        - stdout_bytes
+        - stderr_bytes
+        - spool_ref
+        - created_at
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        idempotency_key:
+          type: string
+          description: 幂等键（64 位小写十六进制）
+        task_id:
+          type: integer
+          format: int64
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+        user_id:
+          type: integer
+          format: int64
+        tool:
+          type: string
+          maxLength: 64
+        args_hash:
+          type: string
+          description: 规范化参数 SHA-256（64 位小写十六进制）
+        args_preview:
+          type: string
+          maxLength: 512
+          description: 脱敏参数预览
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+        attempt_no:
+          type: integer
+          minimum: 0
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+        container_name:
+          type: string
+          nullable: true
+          maxLength: 128
+          description: 执行容器名（内部字段，禁止外泄）
+        worker_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 当前持有租约的 worker（内部字段）
+        fencing_token:
+          type: string
+          nullable: true
+          description: 当前 fencing token（内部字段；每次 claim 重新生成）
+        lease_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 租约到期时间（内部字段；过期由 Java 清扫为 unknown）
+        exit_code:
+          type: integer
+          nullable: true
+        timed_out:
+          type: boolean
+        cancelled:
+          type: boolean
+        truncated:
+          type: boolean
+        stdout_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        stderr_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        spool_ref:
+          type: string
+          maxLength: 255
+          description: spool 相对引用（内部字段；Java 输出 API 不把它当任意路径）
+        error_code:
+          type: string
+          nullable: true
+          maxLength: 64
+        error_message:
+          type: string
+          nullable: true
+          maxLength: 512
+        cancel_requested_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        output_retention_until:
+          type: string
+          format: date-time
+          nullable: true
+
+    InternalJobListData:
+      type: object
+      description: 内部 Job 列表（Python 领取/对账用）
+      required:
+        - jobs
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalJob'
+
+    InternalJobClaimRequest:
+      type: object
+      required:
+        - worker_id
+      properties:
+        worker_id:
+          type: string
+          maxLength: 64
+          description: 领取方 worker 标识（进程内唯一）
+
+    InternalJobClaimData:
+      type: object
+      description: 领取响应（含执行所需字段与新的 fencing/租约）
+      required:
+        - job_id
+        - state
+        - worker_id
+        - fencing_token
+        - lease_expires_at
+        - attempt_no
+        - task_id
+        - user_id
+        - tool
+        - args_hash
+        - args_preview
+        - timeout_seconds
+        - spool_ref
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+          description: 领取后为 running
+        worker_id:
+          type: string
+          maxLength: 64
+        fencing_token:
+          type: string
+          description: 本次 attempt 的 fencing token（写入必须携带）
+        lease_expires_at:
+          type: string
+          format: date-time
+          description: 租约到期时间（续租见 heartbeat）
+        attempt_no:
+          type: integer
+          minimum: 1
+          description: 本次 attempt 序号（领取时 +1）
+        task_id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+        tool:
+          type: string
+          maxLength: 64
+        args_hash:
+          type: string
+          description: 规范化参数 SHA-256（64 位小写十六进制）
+        args_preview:
+          type: string
+          maxLength: 512
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+        spool_ref:
+          type: string
+          maxLength: 255
+          description: spool 相对引用（runner 只按 id+UUID 解析，不当作任意路径）
+
+    InternalJobHeartbeatRequest:
+      type: object
+      required:
+        - worker_id
+        - fencing_token
+      properties:
+        worker_id:
+          type: string
+          maxLength: 64
+        fencing_token:
+          type: string
+          description: 当前 attempt 的 fencing token（旧 token → 409 FENCING_STALE）
+        container_name:
+          type: string
+          nullable: true
+          maxLength: 128
+          description: 容器名（内部字段，可空）
+        stdout_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 当前 stdout 已落盘字节数（可选上报）
+        stderr_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 当前 stderr 已落盘字节数（可选上报）
+
+    InternalJobHeartbeatData:
+      type: object
+      description: 心跳响应（续租后的状态与租约）
+      required:
+        - state
+        - lease_expires_at
+      properties:
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+        lease_expires_at:
+          type: string
+          format: date-time
+
+    InternalJobResultRequest:
+      type: object
+      description: |
+        runner 回写终态。state 只允许 succeeded/failed/timed_out/cancelled/cancel_failed；
+        timed_out 必须先真实 kill 容器；旧 fencing 写入一律拒绝。
+      required:
+        - worker_id
+        - fencing_token
+        - state
+        - exit_code
+        - timed_out
+        - cancelled
+        - truncated
+        - stdout_bytes
+        - stderr_bytes
+        - spool_ref
+      properties:
+        worker_id:
+          type: string
+          maxLength: 64
+        fencing_token:
+          type: string
+          description: 当前 attempt 的 fencing token
+        state:
+          type: string
+          enum:
+            - succeeded
+            - failed
+            - timed_out
+            - cancelled
+            - cancel_failed
+          description: 终态（非终态值 → 400）
+        exit_code:
+          type: integer
+          nullable: true
+          description: 进程退出码（取不到为 null）
+        timed_out:
+          type: boolean
+        cancelled:
+          type: boolean
+        truncated:
+          type: boolean
+        stdout_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        stderr_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        error_code:
+          type: string
+          nullable: true
+          maxLength: 64
+        error_message:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 脱敏错误摘要
+        spool_ref:
+          type: string
+          maxLength: 255
+          description: spool 相对引用（只作引用落库）
+
+    InternalJobResultData:
+      type: object
+      description: 终态回写成功的确认
+      required:
+        - job_id
+        - state
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        state:
+          allOf:
+            - $ref: '#/components/schemas/JobState'
+          description: 落库后的终态
+        exit_code:
+          type: integer
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    InternalJobCancelRequest:
+      type: object
+      description: |
+        Python 回报取消结果。confirmed=true → cancelled；false → cancel_failed
+        （需 error_message 说明 kill 失败原因）。
+      required:
+        - worker_id
+        - fencing_token
+        - confirmed
+      properties:
+        worker_id:
+          type: string
+          maxLength: 64
+        fencing_token:
+          type: string
+          description: 当前 attempt 的 fencing token
+        confirmed:
+          type: boolean
+          description: true=容器已 kill 并确认取消；false=取消失败
+        error_message:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: confirmed=false 时的脱敏失败原因
+
+    # ---------------------------------------------------------------------
+    # 工具执行账本（C3-C；表 tool_executions / tool_execution_attempts）
+    # ---------------------------------------------------------------------
+    ToolExecutionState:
+      type: string
+      description: |
+        逻辑执行状态机（Harness §7.2）：pending → running → succeeded/failed/unknown；
+        failed → retry_wait → running（仅服务端重试策略允许时）。
+        succeeded/unknown 不可逆；unknown 禁止自动重跑（C6）。
+      enum:
+        - pending
+        - running
+        - succeeded
+        - failed
+        - unknown
+        - retry_wait
+
+    ToolAttemptState:
+      type: string
+      description: 单次 attempt 状态（attempt 不承载 retry_wait）
+      enum:
+        - running
+        - succeeded
+        - failed
+        - unknown
+
+    ToolRetryMode:
+      type: string
+      description: 重试策略快照（C2：仅只读 + transient 才允许自动重试）
+      enum:
+        - never
+        - transient
+        - idempotent
+
+    ToolExecution:
+      type: object
+      description: |
+        一次逻辑工具调用（tool_executions 行）。完整参数不落 Java：
+        `args_hash` + 脱敏 `args_preview`；正文留在 checkpoint / tool_result_events。
+      required:
+        - execution_id
+        - idempotency_key
+        - task_id
+        - step_order
+        - tool_call_id
+        - tool
+        - args_hash
+        - args_preview
+        - retry_mode
+        - max_attempts
+        - state
+        - attempt_count
+        - created_at
+        - updated_at
+      properties:
+        execution_id:
+          type: string
+          format: uuid
+          description: 逻辑执行 ID
+        idempotency_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            幂等键 sha256(task_id|run_id|step_order|tool_call_id|tool|canonical_args_hash)，
+            64 位小写十六进制；UNIQUE。
+        task_id:
+          type: integer
+          format: int64
+          description: 归属任务 ID
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 来源运行 ID（可空）
+        step_order:
+          type: integer
+          minimum: 0
+          description: ReAct 步骤序号
+        tool_call_id:
+          type: string
+          maxLength: 64
+          description: LLM tool_calls 调用 ID
+        tool:
+          type: string
+          maxLength: 64
+          description: 工具编码
+        args_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 规范化参数 SHA-256（64 位小写十六进制）
+        args_preview:
+          type: string
+          maxLength: 512
+          description: 脱敏参数短预览（不含密钥/正文）
+        retry_mode:
+          allOf:
+            - $ref: '#/components/schemas/ToolRetryMode'
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: 最大 attempt 数（策略快照；设计 §7.5 上限 3）
+        state:
+          allOf:
+            - $ref: '#/components/schemas/ToolExecutionState'
+        attempt_count:
+          type: integer
+          minimum: 0
+          description: 已创建 attempt 数（以 attempts 唯一键为准）
+        result_ref:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: 结果引用（Job ID / tool_result_event 引用；不存正文）
+        error_class:
+          type: string
+          nullable: true
+          enum:
+            - RetryableTransient
+            - NonRetryable
+            - OutcomeUnknown
+            - SideEffectCommitted
+          description: 错误分类（设计 §7.4）
+        error_code:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 错误码（短枚举）
+        error_message:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 脱敏错误摘要（禁止正文/宿主路径）
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 进入终态的时间（unknown 也写；retry_wait 不写）
+
+    ToolAttempt:
+      type: object
+      description: 一次实际尝试（tool_execution_attempts 行）；不包括参数正文
+      required:
+        - attempt_id
+        - execution_id
+        - attempt_no
+        - state
+      properties:
+        attempt_id:
+          type: string
+          format: uuid
+          description: 尝试 ID（Java 生成）
+        execution_id:
+          type: string
+          format: uuid
+          description: 所属逻辑执行 ID
+        attempt_no:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: 第几次尝试（从 1 起）
+        state:
+          allOf:
+            - $ref: '#/components/schemas/ToolAttemptState'
+        worker_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 执行者 worker（内部字段）
+        fencing_token:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 本次 attempt 的 fencing 令牌快照（内部字段）
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        duration_ms:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: 耗时毫秒（Java 以时间列差值落库）
+        error_class:
+          type: string
+          nullable: true
+          enum:
+            - RetryableTransient
+            - NonRetryable
+            - OutcomeUnknown
+            - SideEffectCommitted
+        result_ref:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: 结果引用（不存正文）
+
+    InternalToolExecutionCreateRequest:
+      type: object
+      description: |
+        Python 创建逻辑执行请求（内部通道）。归属由 Java 从 tasks 行解析；
+        请求不携带 user_id/agent_id；参数只存 args_hash + 脱敏 args_preview。
+      required:
+        - task_id
+        - step_order
+        - tool_call_id
+        - tool
+        - idempotency_key
+        - args_hash
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 归属任务 ID（Java 反查 user_id/agent_id；不存在/软删 → 404）
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 运行实例 ID（可为空）
+        step_order:
+          type: integer
+          minimum: 0
+          description: ReAct 步骤序号
+        tool_call_id:
+          type: string
+          maxLength: 64
+          description: LLM tool_calls 调用 ID
+        tool:
+          type: string
+          maxLength: 64
+          description: 工具编码
+        idempotency_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            幂等键 sha256(task_id|run_id|step_order|tool_call_id|tool|canonical_args_hash)，
+            64 位小写十六进制；UNIQUE，重复返回已有行。
+        args_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 规范化参数 SHA-256（64 位小写十六进制）
+        args_preview:
+          type: string
+          maxLength: 512
+          default: ''
+          description: 脱敏参数预览（不含密钥/完整参数原文）
+        retry_mode:
+          allOf:
+            - $ref: '#/components/schemas/ToolRetryMode'
+          description: 重试策略快照（缺省 never）
+        max_attempts:
+          type: integer
+          default: 1
+          minimum: 1
+          maximum: 3
+          description: 最大 attempt 数（策略快照；只读瞬态工具默认 3）
+
+    InternalToolAttemptStartRequest:
+      type: object
+      required:
+        - attempt_no
+      properties:
+        attempt_no:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: 本次 attempt 序号（应从 1 递增；重复同序号幂等）
+        worker_id:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 执行者 worker（内部字段）
+        fencing_token:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 本次 attempt 的 fencing 令牌快照（内部字段）
+        error_class:
+          type: string
+          nullable: true
+          enum:
+            - RetryableTransient
+            - NonRetryable
+            - OutcomeUnknown
+            - SideEffectCommitted
+          description: 重试原因分类（可选；供 tool_retry_scheduled）
+        delay_ms:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 30000
+          description: 本次重试的退避毫秒（可选；供 tool_retry_scheduled，缺省由 Java 补齐）
+
+    InternalToolAttemptFinishRequest:
+      type: object
+      description: attempt 终态回写；旧 attempt 被新 attempt 取代时 409 TOOL_ATTEMPT_STALE
+      required:
+        - state
+      properties:
+        state:
+          type: string
+          enum:
+            - succeeded
+            - failed
+            - unknown
+          description: attempt 终态（非终态值 → 400）
+        duration_ms:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: 耗时提示；Java 以 started_at/finished_at 差值落库（缺时间时取本值）
+        error_class:
+          type: string
+          nullable: true
+          enum:
+            - RetryableTransient
+            - NonRetryable
+            - OutcomeUnknown
+            - SideEffectCommitted
+          description: 错误分类（设计 §7.4）
+        result_ref:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: 结果引用（不存正文）
+
+    InternalToolExecutionFinishRequest:
+      type: object
+      description: 逻辑执行终态回写；重复相同终态幂等，不同终态 409 TOOL_EXECUTION_STATE_CONFLICT
+      required:
+        - state
+      properties:
+        state:
+          type: string
+          enum:
+            - succeeded
+            - failed
+            - unknown
+          description: |
+            终态；succeeded/unknown 不可逆，failed 仅可由服务端重试策略推进
+            retry_wait → running（客户端不得直接写 retry_wait）。
+        attempt_count:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 3
+          description: attempt 数提示；Java 以 attempts 实际行数收敛（不采信更小值）
+        result_ref:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: 结果引用（Job ID / tool_result_event 引用；不存正文）
+        error_class:
+          type: string
+          nullable: true
+          enum:
+            - RetryableTransient
+            - NonRetryable
+            - OutcomeUnknown
+            - SideEffectCommitted
+          description: 错误分类（设计 §7.4）
+        error_code:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 错误码（短枚举）
+        error_message:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: 脱敏错误摘要（禁止正文/宿主路径）
+
+    InternalToolExecutionListData:
+      type: object
+      description: 内部工具执行查询结果（Python 专用）
+      required:
+        - executions
+      properties:
+        executions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolExecution'

@@ -1,0 +1,8 @@
+== R11 permission register/decision ==
+912:2026-11-28T13:55:51.640+08:00  INFO 114860 --- [verbot-backend] [nio-8082-exec-1] c.v.task.service.ToolPermissionService   : 审批请求已注册：task_id=10758210117 approval_task_id=10758210117 request_id=464c6279be62 tool=shell_exec
+1046:2026-11-28T13:55:55.598+08:00  INFO 114860 --- [verbot-backend] [io-8082-exec-10] c.v.c.service.CallbackServiceImpl        : 回调落库 tasks: task_id=10758210117 status=done
+
+== R11 Python ==
+12:INFO:     127.0.0.1:59040 - "POST /api/v1/tasks/10758210117/permission HTTP/1.1" 200 OK
+13:INFO:     127.0.0.1:59040 - "POST /api/v1/tasks/10758210117/permission HTTP/1.1" 200 OK
+14:INFO:     127.0.0.1:59040 - "POST /api/v1/tasks/10758210117/permission HTTP/1.1" 200 OK

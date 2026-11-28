@@ -108,6 +108,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.proactive_service.start()
     except Exception:  # noqa: BLE001 - 主动提醒失败不影响主服务
         logger.warning("主动提醒启动失败（已关闭）", exc_info=True)
+    # H3A-P2：仅在开关开启时启动 Job Manager；关闭时不检查 spool、不报错。
+    if getattr(settings, "harness_jobs_enabled", False):
+        try:
+            from app.jobs.manager import get_job_manager
+
+            manager = get_job_manager()
+            started = await manager.start()
+            app.state.job_manager = manager if started else None
+        except Exception:  # noqa: BLE001 - 后台任务不可用不影响同步主链路
+            app.state.job_manager = None
+            logger.warning("Harness Job Manager 启动失败（后台任务不可用）", exc_info=True)
+    else:
+        app.state.job_manager = None
     yield
     await _shutdown_resources(app)
 
@@ -187,6 +200,15 @@ async def _startup_effect_replay(handlers: Mapping[str, Any]) -> None:
 
 async def _shutdown_resources(app: FastAPI | None = None) -> None:
     """释放后台启动重放任务、WebSocket 连接、Redis、回调客户端与数据库引擎。"""
+    # H3A-P2：先收口后台 Job（5s 预算），再关 WS，保证终态提示还能下发。
+    job_manager = getattr(app.state, "job_manager", None) if app is not None else None
+    if job_manager is not None:
+        try:
+            await job_manager.stop()
+        except Exception:  # noqa: BLE001 - 关闭阶段不抛出
+            logger.warning("关闭 Harness Job Manager 时出现异常", exc_info=True)
+        app.state.job_manager = None
+
     proactive = getattr(app.state, "proactive_service", None) if app is not None else None
     if proactive is not None:
         try:

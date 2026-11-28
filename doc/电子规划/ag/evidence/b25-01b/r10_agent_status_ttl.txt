@@ -1,0 +1,9 @@
+key= agent:status:999999:999999
+snapshot_status= running updated_at= 2026-11-28T05:48:21.168Z
+redis_type= hash
+ttl_seconds= 90 ttl_ok_80_100= True
+hash_fields= ['agent_name', 'message', 'status', 'task_id', 'updated_at']
+hash_status= running hash_task_id= 
+get_agent_status_ok= True
+ttl_after_2s= 88 decreasing= True
+deleted= True

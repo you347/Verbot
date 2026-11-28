@@ -99,12 +99,34 @@ def _ticket(
 def client():
     """模块级 TestClient：只启动一次 lifespan。
 
-    本文件用例较多；反复创建 TestClient 会在 Windows + Python 3.13 下放大
+    本文件用例较多；反复创建 TestClient 会在 Windows + Python 3.13/3.14 下放大
     Effect 队列启动重放线程的退出竞态（基线既有问题，非本卡引入）。共用一次
     lifespan 既避免该竞态，也不影响每个用例的连接级断言。
+
+    H3B-G：module 级 TestClient 的 lifespan 早于 conftest 的函数级
+    ``_isolate_effect_lifespan`` 执行；必须在创建 TestClient 前用 module 级
+    MonkeyPatch 关闭 effect 启动/重放，否则全量 CI 会偶发 ``_retry_dead_sync``
+    原生 access violation。Effect 队列本身由 ``test_effect_queue.py`` 与
+    ``effects_lifespan`` marker 覆盖。
     """
-    with TestClient(app) as test_client:
-        yield test_client
+    from _pytest.monkeypatch import MonkeyPatch
+
+    from app import main as app_main
+
+    async def _no_start() -> dict:
+        return {}
+
+    async def _no_replay(_handlers) -> None:
+        return None
+
+    patch = MonkeyPatch()
+    patch.setattr(app_main, "_start_effect_queue", _no_start)
+    patch.setattr(app_main, "_startup_effect_replay", _no_replay)
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        patch.undo()
 
 
 def _connect(client: TestClient, query: str, origin: str | None = _ORIGIN):

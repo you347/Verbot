@@ -77,6 +77,34 @@ NotificationPriority = Literal["high", "normal", "low"]
 TTS_SCENE_VALUES = ("error", "waiting_input", "done", "status_change")
 TtsScene = Literal["error", "waiting_input", "done", "status_change"]
 
+#: Harness Job 状态词表 —— contracts/ws/events.md §5.12 / R-Batch3A §3.1。
+JOB_STATE_VALUES = (
+    "queued",
+    "running",
+    "cancel_requested",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "cancelled",
+    "cancel_failed",
+    "unknown",
+)
+JobState = Literal[
+    "queued",
+    "running",
+    "cancel_requested",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "cancelled",
+    "cancel_failed",
+    "unknown",
+]
+
+#: Job 输出流枚举 —— contracts/ws/events.md §5.13（两条流独立游标）。
+JOB_OUTPUT_STREAMS = ("stdout", "stderr")
+JobOutputStream = Literal["stdout", "stderr"]
+
 
 class WsMessageType(str, Enum):
     """``type`` 字段的取值（contracts/ws/events.md §4）。"""
@@ -91,6 +119,12 @@ class WsMessageType(str, Enum):
     TOOL_PERMISSION = "tool_permission_request"
     #: R-02：计划在挂起确认期间被编辑/重规划（第 13 类事件，§5.11）
     PLAN_UPDATED = "plan_updated"
+    #: H3A-C / H3A-P2：后台 Harness Job 状态变更（第 14 类事件，§5.12）
+    JOB_STATUS = "job_status"
+    #: H3A-C / H3A-P2：Job 有新字节可读（仅提示，§5.13）
+    JOB_OUTPUT_AVAILABLE = "job_output_available"
+    #: 契约预留（§5.14）：3A **不发送**，3B 接线；此处仅登记事件名。
+    TASK_STATUS = "task_status"
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +337,40 @@ class TtsRequestData(BaseModel):
     scene: TtsScene = Field(
         description="播报场景：error / waiting_input / done / status_change；前端按用户设置过滤"
     )
+
+
+class JobStatusData(BaseModel):
+    """``job_status`` 事件 data —— contracts/ws/events.md §5.12。
+
+    **字段边界（硬约束）**：只含短元数据；不得携带 stdout/stderr 正文、命令原文、
+    宿主/spool 路径、容器名、``worker_id`` / ``fencing_token`` / ``lease_expires_at``。
+    """
+
+    model_config = _STRICT
+
+    job_id: str = Field(description="Job ID（UUID，36 字符）")
+    task_id: int = Field(description="归属任务 ID")
+    state: JobState = Field(description="Job 状态（与 harness_jobs.state 同词表）")
+    exit_code: Optional[int] = Field(default=None, description="进程退出码（取不到为 null）")
+    error_code: Optional[str] = Field(default=None, description="失败分类码（≤64）")
+    stdout_bytes: int = Field(default=0, ge=0, description="已落盘 stdout 字节数（非正文）")
+    stderr_bytes: int = Field(default=0, ge=0, description="已落盘 stderr 字节数（非正文）")
+
+
+class JobOutputAvailableData(BaseModel):
+    """``job_output_available`` 事件 data —— contracts/ws/events.md §5.13。
+
+    只是「有新字节」的提示，不携带正文；HTTP 输出游标 API 才是读取/恢复真源。
+    """
+
+    model_config = _STRICT
+
+    job_id: str = Field(description="Job ID（UUID）")
+    stream: JobOutputStream = Field(description="输出流：stdout / stderr（独立游标）")
+    offset: int = Field(ge=0, description="本批新增字节的起始偏移（写入前位置）")
+    length: int = Field(gt=0, description="本批新增字节数（>0，不携带内容）")
+    seq: int = Field(ge=1, description="同一 job_id+stream 的进程内单调序号（1,2,3…）")
+    final: bool = Field(default=False, description="true = 该流已收口，之后不会再有新字节")
 
 
 class WsEnvelope(BaseModel):
@@ -676,6 +744,61 @@ def build_tool_permission_request(
     )
 
 
+def build_job_status(
+    *,
+    job_id: str,
+    task_id: int,
+    state: JobState,
+    exit_code: Optional[int] = None,
+    error_code: Optional[str] = None,
+    stdout_bytes: int = 0,
+    stderr_bytes: int = 0,
+) -> dict[str, Any]:
+    """构造 ``job_status`` 消息（contracts/ws/events.md §5.12）。
+
+    只输出短元数据；输出正文/命令/宿主路径/容器名/worker/fencing 一律不出现在事件里。
+    """
+    return _envelope(
+        WsMessageType.JOB_STATUS.value,
+        JobStatusData(
+            job_id=job_id,
+            task_id=task_id,
+            state=state,
+            exit_code=exit_code,
+            error_code=error_code,
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
+        ),
+    )
+
+
+def build_job_output_available(
+    *,
+    job_id: str,
+    stream: JobOutputStream,
+    offset: int,
+    length: int,
+    seq: int,
+    final: bool = False,
+) -> dict[str, Any]:
+    """构造 ``job_output_available`` 消息（contracts/ws/events.md §5.13）。
+
+    ``seq`` 是**业务流**序号（同一 ``job_id``+``stream`` 单调），与信封级
+    ``seq``（按 stream_id）语义不同；后者由 ``_envelope`` 另行分配。
+    """
+    return _envelope(
+        WsMessageType.JOB_OUTPUT_AVAILABLE.value,
+        JobOutputAvailableData(
+            job_id=job_id,
+            stream=stream,
+            offset=offset,
+            length=length,
+            seq=seq,
+            final=final,
+        ),
+    )
+
+
 def build_tts_request(
     *,
     agent_id: int,
@@ -710,6 +833,12 @@ __all__ = [
     "EVENT_ID_PREFIX",
     "GLOBAL_STREAM_ID",
     "HEARTBEAT_INTERVAL_SECONDS",
+    "JOB_OUTPUT_STREAMS",
+    "JOB_STATE_VALUES",
+    "JobOutputAvailableData",
+    "JobOutputStream",
+    "JobState",
+    "JobStatusData",
     "MessageRole",
     "NotificationData",
     "NotificationPriority",
@@ -728,6 +857,8 @@ __all__ = [
     "build_agent_status",
     "build_conversation_message",
     "build_event_id",
+    "build_job_output_available",
+    "build_job_status",
     "build_notification",
     "build_ping",
     "build_plan_review",

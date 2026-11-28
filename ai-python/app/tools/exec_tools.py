@@ -310,12 +310,60 @@ def _to_tool_result(tool: str, result: object, start: float) -> ToolResult:
     )
 
 
+def _is_background(value: Any) -> bool:
+    """严格解析 ``background``：只有显式真值才进后台分支。
+
+    模型偶尔把布尔参数写成字符串；``"false"`` 绝不能被当成真值
+    （否则会静默改变同步执行语义）。
+    """
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "on"}
+    return False
+
+
+async def _background_tool_result(
+    tool: str,
+    payload: dict[str, Any],
+    start: float,
+) -> ToolResult:
+    """H3A-P2：后台提交分支（不占沙箱信号量、不执行同步 runner）。
+
+    提交失败一律显式 ``ok=False`` + ``error_code``（不静默改同步）；
+    成功后只返回 ``{job_id, status, message}``，正文走 Job 输出 API。
+    """
+    from app.jobs.manager import submit_background_job  # 延迟导入，避免加载期副作用
+
+    submission = await submit_background_job(tool=tool, payload=payload)
+    if not submission.ok:
+        return ToolResult(
+            tool=tool,
+            ok=False,
+            error_code=submission.error_code,
+            message=submission.message,
+            elapsed_ms=_elapsed_ms(start),
+        )
+    return ToolResult(
+        tool=tool,
+        ok=True,
+        data={
+            "job_id": submission.job_id,
+            "status": submission.state,
+            "message": submission.message,
+        },
+        message=submission.message,
+        elapsed_ms=_elapsed_ms(start),
+    )
+
+
 async def code_exec(
     language: str = "python",
     source: str = "",
     *,
     workspace_path: Optional[str] = None,
     agent_id: Optional[int] = None,
+    background: bool = False,
 ) -> ToolResult:
     """在**执行沙箱**（断网容器）中执行一段代码。"""
     start = time.perf_counter()
@@ -332,6 +380,14 @@ async def code_exec(
         )
     if not (source or "").strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "source 不能为空", http_status=400)
+
+    # H3A-P2：background=true 走 Job Manager 提交；同步路径（默认）完全不变。
+    if _is_background(background):
+        return await _background_tool_result(
+            "code_exec",
+            {"source": source, "workspace_path": workspace_path},
+            start,
+        )
 
     from sandbox.runner import get_sandbox_executor  # 延迟导入，避免加载期副作用
 
@@ -373,6 +429,7 @@ async def shell_exec(
     *,
     workspace_path: Optional[str] = None,
     agent_id: Optional[int] = None,
+    background: bool = False,
 ) -> ToolResult:
     """在**执行沙箱**（断网容器）中执行一条 Shell 命令。"""
     start = time.perf_counter()
@@ -396,6 +453,15 @@ async def shell_exec(
         workdir = f"{_CONTAINER_WORKSPACE}/{rel.as_posix()}" if str(rel) != "." else _CONTAINER_WORKSPACE
 
     wrapped = f"cd {workdir} 2>/dev/null || true; {command}"
+
+    # H3A-P2：background=true 走 Job Manager 提交（payload 与同步路径同一 wrapped 命令）；
+    # 同步路径（默认）完全不变，仍受信号量与 120s 超时约束。
+    if _is_background(background):
+        return await _background_tool_result(
+            "shell_exec",
+            {"command": wrapped, "workspace_path": workspace_path},
+            start,
+        )
 
     from sandbox.runner import get_sandbox_executor
 

@@ -192,6 +192,26 @@ class Settings(BaseSettings):
     # 排队最长等待（秒），仅 wait 策略生效；0 = 无限等待（stop/取消仍可打断）。
     sandbox_queue_timeout_seconds: float = 0.0
 
+    # ---------- Harness 后台 Job（H3A-P2；字段名即 env 名，R-Batch3A §3.5） ----------
+    # 默认全关：关闭时 ``background=true`` 显式失败（不静默改同步），
+    # lifespan 不启动 Manager、不检查 spool。
+    harness_jobs_enabled: bool = False
+    harness_spool_dir: str = "../.run/harness-spool"
+    harness_job_max_concurrent: int = 2
+    harness_heartbeat_seconds: int = 5
+    harness_output_max_bytes_per_stream: int = 10485760
+    harness_output_max_bytes_per_job: int = 20971520
+    harness_output_max_api_bytes: int = 65536
+    harness_output_retention_hours: int = 24
+    harness_background_default_timeout_seconds: int = 900
+    harness_background_max_timeout_seconds: int = 3600
+    # H3B-P：启动容器对账（只清理带 ``verbot.managed=true`` 的失主容器）。
+    # 默认关闭：终止容器属于破坏性运维动作，需部署侧显式开启；开启后 Java 不可用
+    # 会 fail-open 跳过本轮（不杀），活跃 Job 容器永不处理。
+    harness_reconcile_enabled: bool = False
+    # 0 = 仅 Manager 启动时对账一次；>0 = 额外按该间隔周期对账（秒）。
+    harness_reconcile_interval_seconds: int = 0
+
     # ---------- L1 沙箱：文件与限流（D32） ----------
     file_read_max_mb: int = 100          # 单文件上限，ADR D28
     file_read_max_chars: int = 20000     # 文本截断阈值，超出置 truncated=True
@@ -220,6 +240,16 @@ class Settings(BaseSettings):
     # 短于它的正文既不会被折叠（阈值 4000）也不会被滑出（evict 跳过 ≤200 的行），
     # 入账只是徒增体积；长于它才存在「被压掉」的负债，才需要偿还坐标。
     tool_ledger_min_chars: int = 200
+
+    # ---------- C3-P2 工具执行账本 / 只读瞬态重试（默认关闭） ----------
+    # 与上面的「工具结果原文归档」不是同一功能：这里写 Java ``tool_executions``
+    # （幂等键 + attempt + 终态），失败只 WARN，不改变工具结果；关闭时零 HTTP。
+    # 环境变量 ``TOOL_EXEC_LEDGER_ENABLED``（Java 侧同名同义）。
+    tool_exec_ledger_enabled: bool = False
+    # 只读工具（side_effect=none 且 retry_mode=transient）遇到瞬态错误（429/503/
+    # 连接未建立）时按 C3-R 策略重试，最多 3 次 attempt、full jitter；
+    # exec / delegate / MCP / 写 / unknown 永不自动重试。默认关闭。
+    tool_readonly_retry_enabled: bool = False
 
     # ---------- L1 沙箱：出站请求校验（D32 / D37，SSRF 防护） ----------
     web_scrape_allowed_domains: str = ""     # 逗号/换行分隔；空表示拒绝全部出站抓取
@@ -291,13 +321,13 @@ class Settings(BaseSettings):
     #   没有事前确认等于把 rm -rf 的权限直接交给模型。
     tool_permission_enabled: bool = True
 
-    # ---------- AG Wave A（R-03：默认开启，先 shadow 观察再 enforce） ----------
+    # ---------- AG Wave A（R-03：默认 enforce；可用环境变量回滚 shadow） ----------
     # 权限策略（AG-3）：模式 + 默认工具能力；开启后只收紧，不替代 sandbox_guard。
-    # R-03 安全默认值：默认开启，但 ``ag_permission_enforce_mode=shadow`` 只计算并记录
-    # （日志 ``policy_shadow_deny``），不拦截工具；观察期后切 ``enforce`` 才真正生效。
-    # delegate/团队通道（``require=True``）不受 shadow 影响，始终强制。
+    # 2026-11-28 起默认 ``enforce``：真实任务已验证只读/写 allow、敏感 .env 走 policy ask；
+    # 需要观察/回滚时显式设置 ``AG_PERMISSION_ENFORCE_MODE=shadow``（只记录不拦截）。
+    # delegate/团队通道（``require=True``）始终强制，不受 shadow 影响。
     ag_permission_enabled: bool = True
-    ag_permission_enforce_mode: Literal["shadow", "enforce"] = "shadow"
+    ag_permission_enforce_mode: Literal["shadow", "enforce"] = "enforce"
     ag_permission_mode: str = "workspace_write"
     # 工作区文件快照（AG-4）：默认写到 <output>/.verbot/snapshots；只覆盖 file_write。
     ag_snapshot_enabled: bool = False

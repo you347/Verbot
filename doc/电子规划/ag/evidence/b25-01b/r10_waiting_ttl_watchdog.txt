@@ -1,0 +1,37 @@
+写后校验策略缺口：以下写/外部工具未注册固定只读探针，未声明交付物时将默认 unverified：['code_exec', 'shell_exec']
+===== R10-1 造 DB 夹具（测试数据） =====
+task_id=10758210114 mandate_id=3168 session_id=b25-01b-r10-1795844997 run_id=dae10aaf-0a84-41e6-ab86-64734a443021
+
+===== R10-2 调 Python 内部 execute(plan)，真实 LLM 生成计划并挂起 =====
+execute_http= 200 {"code":200,"message":"成功","data":{"task_id":10758210114,"status":"running","command_mode":"plan"}}
+poll_status= planning updated_at= 2026-11-28 13:49:57
+poll_status= waiting_input updated_at= 2026-11-28 13:50:02
+checkpoint_db= C:\Users\Lenovo\Desktop\Verbot\ai-python\data\checkpoints.sqlite thread_id= task:10758210114
+checkpoint_rows_before= 6
+
+===== R10-3 时间戳模拟：tasks.updated_at 改为 25h 前 =====
+simulated_row= {'status': 'waiting_input', 'updated_at': datetime.datetime(2026, 11, 27, 12, 50, 2), 'age_h': 25}
+
+===== R10-4 等待 TaskWatchdog（实际扫描间隔默认 120s，最多 240s） =====
+t+5s status=waiting_input error=None
+t+10s status=waiting_input error=None
+t+15s status=waiting_input error=None
+t+20s status=waiting_input error=None
+t+25s status=waiting_input error=None
+t+30s status=waiting_input error=None
+t+35s status=waiting_input error=None
+t+40s status=waiting_input error=None
+t+45s status=waiting_input error=None
+t+50s status=waiting_input error=None
+t+55s status=waiting_input error=None
+t+60s status=waiting_input error=None
+t+65s status=cancelled error=waiting_input_ttl_expired
+cancelled_row= {'status': 'cancelled', 'error_message': 'waiting_input_ttl_expired', 'completed_at': datetime.datetime(2026, 11, 28, 13, 51, 5), 'updated_at': datetime.datetime(2026, 11, 28, 13, 51, 5)}
+error_is_ttl= True
+completed_at_set= True
+checkpoint_rows_after= 0 cleaned= True
+notifications= [{'id': 83, 'type': 'waiting_input', 'title': '任务等待你的确认', 'content': '计划已生成，请查看后回复确认', 'is_read': 0}, {'id': 84, 'type': 'agent_error', 'title': '任务等待输入超时已取消：B25-01B-R10 1795844997', 'content': '等待用户输入超过 24 小时未响应，已自动取消。', 'is_read': 0}]
+
+===== R10-5 清理测试数据 =====
+cleanup_skip task_event_streams OperationalError
+cleanup_done task_id= 10758210114

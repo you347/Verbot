@@ -44,6 +44,7 @@ declare module 'vue' {
     EmptyState: typeof import('./components/EmptyState.vue')['default']
     FileName: typeof import('./components/FileName.vue')['default']
     FilterBar: typeof import('./components/pages/FilterBar.vue')['default']
+    JobOutput: typeof import('./components/workbench/JobOutput.vue')['default']
     MultiAgentPanel: typeof import('./components/MultiAgentPanel.vue')['default']
     NotificationPanel: typeof import('./components/NotificationPanel.vue')['default']
     OutputDiff: typeof import('./components/OutputDiff.vue')['default']

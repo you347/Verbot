@@ -1,0 +1,21 @@
+写后校验策略缺口：以下写/外部工具未注册固定只读探针，未声明交付物时将默认 unverified：['code_exec', 'shell_exec']
+===== R12A-1 造 DB 夹具 =====
+task_id=10758210118 mandate_id=3172 run_id=b8b37b36-91e9-44f6-acad-d88a76029ae3
+
+===== R12A-2 内部 execute(plan) 直到 waiting_input =====
+execute_http= 200 {"code":200,"message":"成功","data":{"task_id":10758210118,"status":"running","command_mode":"plan"}}
+status= waiting_input
+checkpoint_rows_before= 6
+
+===== R12A-3 模拟撤销：DB revoked_at + 内部 revoked 通知 =====
+notify_revoked_http= 200 {"code":200,"message":"成功","data":{"task_id":10758210118,"notified":true}}
+
+===== R12A-4 resume：plan-decision approve =====
+plan_decision_http= 200 {"code":200,"message":"成功","data":{"task_id":10758210118,"decision":"approve","plan_hash":"62ab3b3c263b405bb20437b675bfb86a988c175fceadf0ae5617319371be15cb","plan_version":1,"status":"error","message":"任务授权已撤销：b25-01b test revoke"}}
+poll= error MandateRevokedError: 任务授权已撤销：b25-01b test revoke
+final_row= {'status': 'error', 'error_message': 'MandateRevokedError: 任务授权已撤销：b25-01b test revoke'}
+fail_closed= True
+checkpoint_rows_after= 0
+
+===== R12A-5 清理 =====
+cleanup_done

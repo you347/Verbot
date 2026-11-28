@@ -38,10 +38,13 @@ import {
   type TeamTemplateItem
 } from '@/api/teamTemplate'
 import { ApiError } from '@/api/request'
+import { isTerminalJobState, jobStateLabel, type JobPublic } from '@/api/job'
 import { useAgentStore } from '@/stores/agent'
 import { useEventTraceStore } from '@/stores/eventTrace'
+import { useJobStore } from '@/stores/job'
 import { useImeEnter } from '@/composables/useImeEnter'
 import { status_meta } from '@/utils/status'
+import JobOutput from './JobOutput.vue'
 import {
   normalize_verification,
   verification_index_from_events,
@@ -65,6 +68,71 @@ const decompose_error = ref('')
 const pinned = ref(false)
 const cache = new Map<number, TaskDetail>()
 
+/* ------------- H3B-F：后台任务（独立 JobStore；仅按 task_id 拉取/引用） ------------- */
+
+const job_store = useJobStore()
+/** 当前展开输出的 Job ID（null=未展开；切换任务时收起） */
+const job_output_id = ref<string | null>(null)
+
+/** 本任务的后台 Job（created_at DESC；不含其它任务） */
+const task_jobs = computed(() => job_store.jobsForTask(props.task_id))
+const job_task_error = computed(() => job_store.taskErrorOf(props.task_id))
+
+function fmt_bytes(value: number | null | undefined): string {
+  const n = Number(value ?? 0)
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(2)} MB`
+}
+
+function toggle_job_output(job_id: string): void {
+  job_output_id.value = job_output_id.value === job_id ? null : job_id
+}
+
+/** 取消按钮文案（awaiting 确认时明确「等待确认」，不冒充已停止） */
+function job_cancel_label(job: JobPublic): string {
+  const view = job_store.cancelViewOf(job.job_id)
+  switch (view?.state) {
+    case 'requesting':
+      return '提交中…'
+    case 'cancel_requested':
+      return '等待确认'
+    case 'cancelled':
+      return '已停止'
+    case 'cancel_failed':
+      return '重试取消'
+    default:
+      return job.state === 'cancel_requested' ? '等待确认' : '取消'
+  }
+}
+
+function job_cancel_disabled(job: JobPublic): boolean {
+  if (isTerminalJobState(job.state) || job.state === 'cancel_requested') return true
+  const view = job_store.cancelViewOf(job.job_id)
+  return view?.state === 'requesting' || view?.state === 'cancel_requested'
+}
+
+/** 仅服务端确认 cancelled 才显示「已安全停止」 */
+function job_safe_stopped(job: JobPublic): boolean {
+  return job_store.isCancelConfirmed(job.job_id)
+}
+
+function job_cancel_pending(job: JobPublic): boolean {
+  const view = job_store.cancelViewOf(job.job_id)
+  return view?.state === 'cancel_requested'
+}
+
+function job_cancel_error(job: JobPublic): string {
+  const view = job_store.cancelViewOf(job.job_id)
+  return view?.state === 'cancel_failed' ? view.error || '取消未确认' : ''
+}
+
+async function handle_job_cancel(job: JobPublic): Promise<void> {
+  if (job_cancel_disabled(job)) return
+  await job_store.cancelJob(job.job_id)
+}
+
 const meta = computed(() => status_meta(detail.value?.status ?? ''))
 
 const steps = computed<TaskStep[]>(() =>
@@ -86,7 +154,12 @@ const verification_by_step = computed(() =>
 watch(
   () => props.task_id,
   (id) => {
-    if (id != null) void event_trace.load(id)
+    job_output_id.value = null
+    if (id != null) {
+      void event_trace.load(id)
+      // H3B-F：抽屉打开/切换任务时按 task_id 拉取后台任务（Job 不进 TaskStore）
+      void job_store.fetchJobs(id)
+    }
   },
   { immediate: true }
 )
@@ -960,6 +1033,70 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
             <el-button type="primary" :loading="reply_submitting" @click="handle_reply">回复</el-button>
           </div>
 
+          <!-- H3B-F：后台任务（独立 JobStore；仅按 task_id 引用，不并入 TaskStore） -->
+          <section class="se-drawer__section" data-h3b-jobs>
+            <h3 class="se-drawer__section-title">后台任务（{{ task_jobs.length }}）</h3>
+            <p v-if="job_task_error" class="se-drawer__error" data-h3b-jobs-error>
+              后台任务加载失败：{{ job_task_error }}
+            </p>
+            <p v-if="!task_jobs.length && !job_task_error" class="se-drawer__state">暂无后台任务。</p>
+            <ul v-if="task_jobs.length" class="se-drawer__jobs">
+              <li
+                v-for="job in task_jobs"
+                :key="job.job_id"
+                class="se-drawer__job"
+                :data-h3b-job="job.job_id"
+              >
+                <div class="se-drawer__job-row">
+                  <button
+                    type="button"
+                    class="se-drawer__job-main"
+                    :aria-expanded="job_output_id === job.job_id"
+                    @click="toggle_job_output(job.job_id)"
+                  >
+                    <span class="se-drawer__job-tool">{{ job.tool || '后台任务' }}</span>
+                    <span class="se-drawer__job-state" :class="`is-${job.state}`">
+                      {{ jobStateLabel(job.state) }}
+                    </span>
+                    <span class="se-drawer__job-bytes">
+                      stdout {{ fmt_bytes(job.stdout_bytes) }} · stderr {{ fmt_bytes(job.stderr_bytes) }}
+                    </span>
+                    <span v-if="job.exit_code != null" class="se-drawer__job-exit">
+                      exit {{ job.exit_code }}
+                    </span>
+                    <span v-if="job.error_code" class="se-drawer__job-code">{{ job.error_code }}</span>
+                  </button>
+                  <button
+                    v-if="!isTerminalJobState(job.state)"
+                    type="button"
+                    class="se-drawer__job-cancel"
+                    :disabled="job_cancel_disabled(job)"
+                    data-h3b-job-cancel
+                    @click="handle_job_cancel(job)"
+                  >{{ job_cancel_label(job) }}</button>
+                </div>
+                <p v-if="job_safe_stopped(job)" class="se-drawer__job-safe" data-h3b-job-safe>
+                  已安全停止（服务端已确认 cancelled）
+                </p>
+                <p
+                  v-else-if="job_cancel_pending(job)"
+                  class="se-drawer__job-pending"
+                  data-h3b-job-pending
+                >
+                  取消请求已提交，等待服务端确认停止（未确认前不代表已安全停止）
+                </p>
+                <p
+                  v-else-if="job_cancel_error(job)"
+                  class="se-drawer__job-cancel-error"
+                  data-h3b-job-cancel-error
+                >
+                  取消未确认：{{ job_cancel_error(job) }}
+                </p>
+                <JobOutput v-if="job_output_id === job.job_id" :job_id="job.job_id" />
+              </li>
+            </ul>
+          </section>
+
           <section v-if="plan_steps.length" class="se-drawer__section" data-r02-plan-vs-actual>
             <h3 class="se-drawer__section-title">
               计划 vs 实际（{{ plan_progress ? `${plan_settled} / ${plan_progress.total}` : '尚未对账' }}）
@@ -1826,6 +1963,116 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 .se-drawer__reply .el-input {
   flex: 1;
   min-width: 0;
+}
+
+/* ---- H3B-F：后台任务（JobStore 独立；状态/字节数/取消） ---- */
+.se-drawer__jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.se-drawer__job {
+  border: 1px solid var(--border-1, rgba(127, 127, 127, 0.18));
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.se-drawer__job-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.se-drawer__job-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.se-drawer__job-tool {
+  font-family: var(--font-mono, monospace);
+  color: var(--text-1, #e6e6e6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.se-drawer__job-state {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-3, rgba(127, 127, 127, 0.16));
+  color: var(--text-2, #b4b4b4);
+  font-size: 11px;
+}
+.se-drawer__job-state.is-running,
+.se-drawer__job-state.is-cancel_requested {
+  color: var(--st-running, #2fd08a);
+}
+.se-drawer__job-state.is-succeeded {
+  color: var(--st-done, #5b9bff);
+}
+.se-drawer__job-state.is-failed,
+.se-drawer__job-state.is-timed_out,
+.se-drawer__job-state.is-cancel_failed {
+  color: var(--st-error, #ff5a47);
+}
+
+.se-drawer__job-bytes,
+.se-drawer__job-exit,
+.se-drawer__job-code {
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.se-drawer__job-cancel {
+  flex: none;
+  border: 1px solid var(--border-1, rgba(127, 127, 127, 0.3));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-1, #e6e6e6);
+  font-size: 11px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.se-drawer__job-cancel:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+
+.se-drawer__job-safe {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--st-done, #5b9bff);
+}
+
+.se-drawer__job-pending {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--st-waiting, #e3a72f);
+}
+
+.se-drawer__job-cancel-error {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--st-error, #ff5a47);
 }
 
 /* ---- 拆解弹窗（slot 内容随 scope id teleport，scoped 仍生效） ---- */

@@ -214,9 +214,9 @@ def test_redis_password_parsed_from_env_and_masked(monkeypatch: pytest.MonkeyPat
     blob = repr(s) + str(s) + repr(s.model_dump())
     assert "ci-redis-secret-9f3" not in blob
 
-# ---------- 15. R-03P：权限默认开启 + shadow 模式（默认值可被环境覆盖） ----------
+# ---------- 15. R-03P：权限默认开启 + enforce 模式（默认值可被环境覆盖） ----------
 def test_ag_permission_defaults_secure(monkeypatch: pytest.MonkeyPatch):
-    """R-03：权限默认开启，先 shadow（只记录不拦截），workspace_write 模式不变。"""
+    """R-03：权限默认开启并 enforce；workspace_write 模式不变。"""
     for name in (
         "AG_PERMISSION_ENABLED",
         "AG_PERMISSION_ENFORCE_MODE",
@@ -225,7 +225,7 @@ def test_ag_permission_defaults_secure(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv(name, raising=False)
     s = fresh_settings()
     assert s.ag_permission_enabled is True
-    assert s.ag_permission_enforce_mode == "shadow"
+    assert s.ag_permission_enforce_mode == "enforce"
     assert s.ag_permission_mode == "workspace_write"
 
 

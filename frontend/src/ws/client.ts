@@ -7,8 +7,8 @@
  *   - 重连后：调用 GET /api/v1/agents/status 做全量状态恢复
  * 主要责任：
  *   1. 建立 / 关闭连接、心跳保活、指数退避自动重连；
- *   2. 把事件（agent_status/task_progress/conversation_message/notification/plan_review/plan_updated/tts_request）
- *      分发到对应 Pinia Store；
+ *   2. 把事件（agent_status/task_progress/conversation_message/notification/plan_review/plan_updated/tts_request/
+ *      job_status/job_output_available）分发到对应 Pinia Store；
  *   3. 连接建立/重连成功后触发全量恢复（由 main.ts 注入的具体拉取逻辑，避免本文件耦合业务细节）。
  *
  * V2-A3（事件补拉与重连恢复）：
@@ -36,7 +36,9 @@ import { useTaskStore } from '@/stores/task'
 import { useSessionStore } from '@/stores/session'
 import { useNotificationStore } from '@/stores/notification'
 import { useEventTraceStore } from '@/stores/eventTrace'
+import { useJobStore } from '@/stores/job'
 import type { EventItem } from '@/api/events'
+import type { JobState } from '@/api/job'
 
 /* -------------------------------------------------------------------------- */
 /* 事件类型（data 字段与 contracts/ws/events.md 第 5 节逐字对齐）              */
@@ -52,6 +54,8 @@ export type WsEventType =
   | 'plan_updated'
   | 'tts_request'
   | 'tool_permission_request'
+  | 'job_status'
+  | 'job_output_available'
 
 /** 操作许可事件（高风险工具执行前） */
 export interface ToolPermissionEventData {
@@ -79,6 +83,45 @@ export interface ToolPermissionEventData {
   tool_call_id?: string | null
   /** 过期时间 ISO 8601（UTC） */
   expires_at?: string | null
+}
+
+/**
+ * events.md 5.12 job_status（H3A-C 新增，H3B-F 前端接线）。
+ *
+ * 仅短元数据；不携带输出正文/命令原文/宿主路径/容器/租约等内部字段。
+ * 前端收到后以 `GET /api/v1/jobs/{job_id}` 拉取权威状态与计数。
+ */
+export interface JobStatusEventData {
+  job_id: string
+  task_id: number
+  state: JobState
+  /** 进程退出码；未取到/非进程退出为 null */
+  exit_code?: number | null
+  /** 失败分类码（≤64）；无错误为 null */
+  error_code?: string | null
+  /** 已落盘 stdout 字节数（非正文） */
+  stdout_bytes?: number
+  /** 已落盘 stderr 字节数（非正文） */
+  stderr_bytes?: number
+}
+
+/**
+ * events.md 5.13 job_output_available（H3A-C 新增，H3B-F 前端接线）。
+ *
+ * 只是「有新字节」的提示，不是输出内容；HTTP 输出游标 API 才是读取真源。
+ * `seq` 为发送进程内同一 (job_id, stream) 单调递增，不得跨进程比较。
+ */
+export interface JobOutputAvailableEventData {
+  job_id: string
+  stream: 'stdout' | 'stderr'
+  /** 本批新增字节的起始字节偏移（写入前位置） */
+  offset: number
+  /** 本批新增字节数（>0；不携带内容） */
+  length: number
+  /** 进程内同一 job_id+stream 单调递增（1,2,3…） */
+  seq: number
+  /** true = 该流已收口，之后不会再有新字节 */
+  final: boolean
 }
 
 /** 通用消息信封（events.md 第 3 节 + V2-A3 additive 可判漏字段） */
@@ -893,6 +936,12 @@ class WsClient {
     this.startHeartbeat()
     // V2-A3：新连接从零建立 seq 基线（服务端进程重启后 seq 会重置，不能沿用旧基线）
     this.streamRegistry.reset_connection()
+    // H3B-F：job_output_available 的 seq 也是进程内口径；新连接清空每流基线
+    try {
+      useJobStore().resetOutputSeqBaselines()
+    } catch {
+      // Pinia 未就绪时忽略（与其它 store 分发一致）
+    }
     // 连接建立与断线重连后均做一次全量恢复：增量通道无法补齐断线期间遗漏的状态
     void this.runFullRestore(wasReconnect)
     // V2-A3：消息/步骤/计划/审批/run 终态的权威恢复（单飞去抖；失败可见可重试）
@@ -1090,6 +1139,19 @@ class WsClient {
         case 'tool_permission_request':
           useTaskStore().applyToolPermission(
             envelope.data as ToolPermissionEventData
+          )
+          break
+        case 'job_status':
+          // §5.12：仅短元数据 upsert；权威状态以 HTTP GET /jobs/{id} 为准
+          useJobStore().applyJobStatus(
+            envelope.data as JobStatusEventData,
+            envelope.timestamp
+          )
+          break
+        case 'job_output_available':
+          // §5.13：只提示有新字节；正文由 JobStore 走 HTTP 游标拉取
+          useJobStore().applyOutputAvailable(
+            envelope.data as JobOutputAvailableEventData
           )
           break
         case 'tts_request':

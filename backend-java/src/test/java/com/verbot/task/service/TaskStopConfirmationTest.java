@@ -10,8 +10,10 @@ import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
 import com.verbot.common.util.AesUtils;
+import com.verbot.harness.service.HarnessJobService;
 import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.entity.Task;
+import com.verbot.task.entity.TaskRun;
 import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
@@ -27,6 +29,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -40,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -90,6 +94,8 @@ class TaskStopConfirmationTest {
     private TaskDispatchLimiter taskDispatchLimiter;
     @Mock
     private TaskStageService taskStageService;
+    @Mock
+    private HarnessJobService harnessJobService;
 
     private TaskServiceImpl service;
 
@@ -109,7 +115,10 @@ class TaskStopConfirmationTest {
                 pythonInternalClient, aesUtils, agentConfigAssembler, objectMapper,
                 userSettingMapper, jdbcTemplate, taskRunService, taskMandateService,
                 taskDispatchLimiter, taskStageService, writeTx, WorkspacePathGuard.defaults());
+        ReflectionTestUtils.setField(service, "harnessJobService", harnessJobService);
         lenient().when(taskMapper.update(isNull(), any())).thenReturn(1);
+        // 默认视为 Job 已确认；各用例按需覆盖
+        lenient().when(harnessJobService.awaitRunTerminal(anyString())).thenReturn(true);
     }
 
     private Task executingTask() {
@@ -217,5 +226,75 @@ class TaskStopConfirmationTest {
 
         assertEquals(com.verbot.common.api.ResultCode.PARAM_INVALID.getCode(), ex.getCode());
         verify(taskRunService, never()).markEnded(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("H3B-J：run 有非终态 Job（等待 false）→ 写 harness_jobs_not_confirmed，Task 仍收口")
+    void stop_harnessJobsNotConfirmed_writesStopError() {
+        when(taskMapper.selectOne(any())).thenReturn(executingTask());
+        when(taskRunService.findActiveRun(50L)).thenReturn(activeRun("run-jobs-pending"));
+        when(harnessJobService.awaitRunTerminal("run-jobs-pending")).thenReturn(false);
+
+        TaskStopData data = service.stop(1L, 50L);
+
+        assertEquals("cancelled", data.getStatus(), "等待失败不得改变 Task 收口");
+        assertNotNull(data.getStopConfirmedAt(), "Python 已确认，confirmed 不受 Job 观测影响");
+        assertEquals("harness_jobs_not_confirmed", data.getStopError());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<Task>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(taskMapper, org.mockito.Mockito.times(2)).update(isNull(), captor.capture());
+        assertTrue(captor.getAllValues().get(1).getSqlSet().contains("stop_error"),
+                "未确认必须落库 stop_error");
+    }
+
+    @Test
+    @DisplayName("H3B-J：Job 等待异常 → 按未确认写 stop_error，不阻断 stop")
+    void stop_harnessAwaitThrows_writesStopError() {
+        when(taskMapper.selectOne(any())).thenReturn(executingTask());
+        when(taskRunService.findActiveRun(50L)).thenReturn(activeRun("run-jobs-error"));
+        when(harnessJobService.awaitRunTerminal("run-jobs-error"))
+                .thenThrow(new RuntimeException("db down"));
+
+        TaskStopData data = service.stop(1L, 50L);
+
+        assertEquals("cancelled", data.getStatus());
+        assertEquals("harness_jobs_not_confirmed", data.getStopError());
+    }
+
+    @Test
+    @DisplayName("H3B-J：Python 失败 + Job 未确认 → stop_error 合并保留两段信息")
+    void stop_pythonFailureAndJobsUnconfirmed_mergesErrors() {
+        when(taskMapper.selectOne(any())).thenReturn(executingTask());
+        when(taskRunService.findActiveRun(50L)).thenReturn(activeRun("run-jobs-both"));
+        when(harnessJobService.awaitRunTerminal("run-jobs-both")).thenReturn(false);
+        doThrow(new RuntimeException("python down")).when(pythonInternalClient).stopTask(eq(50L), any());
+
+        TaskStopData data = service.stop(1L, 50L);
+
+        assertEquals("cancelled", data.getStatus());
+        assertEquals("python down; harness_jobs_not_confirmed", data.getStopError());
+        assertNull(data.getStopConfirmedAt());
+    }
+
+    @Test
+    @DisplayName("H3B-J：Job 全部终态（等待 true）→ 不写 stop_error")
+    void stop_harnessJobsConfirmed_noStopError() {
+        when(taskMapper.selectOne(any())).thenReturn(executingTask());
+        when(taskRunService.findActiveRun(50L)).thenReturn(activeRun("run-jobs-done"));
+
+        TaskStopData data = service.stop(1L, 50L);
+
+        assertEquals("cancelled", data.getStatus());
+        assertNull(data.getStopError());
+        verify(harnessJobService).cancelByRun("run-jobs-done");
+        verify(harnessJobService).awaitRunTerminal("run-jobs-done");
+    }
+
+    private static TaskRun activeRun(String runId) {
+        TaskRun run = new TaskRun();
+        run.setRunId(runId);
+        run.setTaskId(50L);
+        return run;
     }
 }

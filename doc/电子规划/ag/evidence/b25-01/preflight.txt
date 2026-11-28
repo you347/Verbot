@@ -1,0 +1,7 @@
+R11 probe ok= True evidence_keys= ['exists', 'exit_code', 'format', 'hash', 'path', 'probe_at', 'size'] reason= 声明交付物存在（只读检查，未执行命令）
+R14 rotation files= ['rotate.jsonl', 'rotate.jsonl.1'] sizes= [2097156, 51380322]
+R10 agent_status_keys= 0 ttls= []
+R12 real_http: task=10758210112 mandate=3166 -> active=true revoked=false scope_keys=['allowed_tools','workspace_path']; invalid mandate -> ApiError (HTTP 404)
+R13: /health tool_binding_gaps=[]; agent_skills=23; tool-bindings migration applied; skills page not re-tested this run
+R09: Memory UI pending approve/reject PASS (B25-04); real LLM extraction & semantic search N/A/unverified
+R10: agent:status keys=0 (no live agent) -> TTL not verifiable without starting a task; constants/tests only

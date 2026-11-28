@@ -1,0 +1,52 @@
+C:\Users\Lenovo\Desktop\Verbot\doc\电子规划\ag\evidence\b25-01b\r09_real_llm_extract.py:53: UserWarning: Parameters {'extra_body'} should be specified explicitly. Instead they were passed in as part of `model_kwargs` parameter.
+  private_items, shared_items = await memory._extract_payload_items(conversation)
+INFO langchain_openai.chat_models._client_utils: langchain-openai detected system proxy configuration and no explicit `http_socket_options` / `http_client` / `http_async_client` / `openai_proxy`; skipping the custom `httpx` transport so httpx's env-proxy auto-detection applies. Pass `http_socket_options=[...]` to opt back into kernel-level TCP keepalive tuning on top of the env proxy.
+INFO httpx2: HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+WARNING app.core.memory: 记忆内容命中敏感信息，整条丢弃：scope=private category=experience kinds=api_key length=41
+WARNING app.core.memory: 记忆内容命中敏感信息，整条丢弃：scope=shared category=preference kinds=api_key,secret length=31
+INFO app.core.memory: 私有记忆抽取超过条数上限，截断：limit=5
+INFO app.core.memory: 共享记忆抽取超过条数上限，截断：limit=5
+INFO app.core.memory: 记忆内容超长已截断：scope=private category=experience length=700 kept=500
+INFO httpx: HTTP Request: POST http://127.0.0.1:8082/api/v1/callback/memories "HTTP/1.1 200 "
+INFO httpx2: HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: POST http://127.0.0.1:8082/api/v1/callback/memories "HTTP/1.1 200 "
+INFO httpx2: HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: POST http://127.0.0.1:8082/api/v1/callback/memories "HTTP/1.1 200 "
+INFO httpx2: HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: POST http://127.0.0.1:8082/api/v1/callback/memories "HTTP/1.1 200 "
+INFO httpx2: HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings "HTTP/1.1 200 OK"
+INFO httpx: HTTP Request: POST http://127.0.0.1:8082/api/v1/callback/memories "HTTP/1.1 200 "
+INFO httpx2: HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings "HTTP/1.1 200 OK"
+INFO app.core.memory: 共享长期记忆提取落库：user_id=1 新增 5 条
+
+===== R09-1 真实 LLM 抽取（_extract_payload_items → chat 模型） =====
+llm_elapsed_s=3.46
+raw_private_count=0 raw_shared_count=4
+raw_contains_fake_secret=False
+raw_private= []
+raw_shared= [{"category": "habit", "content": "每周五 17:30 做复盘（代号 b25-01b-r09-1795844878）", "confidence": "high"}, {"category": "preference", "content": "写报告优先用 Markdown", "confidence": "high"}, {"category": "personal_info", "content": "住在杭州", "confidence": "high"}, {"category": "preference", "content": "喜欢简洁的中文表达", "confidence": "high"}]
+
+===== R09-2 真实输出经生产治理函数（私有/共享） =====
+governed_private_count=0 governed_shared_count=4
+governed_contains_fake_secret=False
+
+===== R09-3 治理硬约束（生产函数，合成 LLM 形状输入） =====
+forced_secret_private_dropped=True
+forced_secret_shared_dropped=True
+scrub_kinds=('bearer', 'authorization', 'api_key', 'password') scrub_has_real_secret=False
+scrub_cleaned_head='<redacted:authorization> <redacted> <redacted:password> sk-<redacted>'
+cap_items_private=5/5 cap_items_shared=5/5
+cap_chars_input=700 output=500/500
+
+===== R09-4 落库核对（私有 agent_memories / 共享 global_memories） =====
+inserted_private_ids=[]
+inserted_shared_ids=[31, 32, 33, 34, 35]
+db_shared: 31 habit ai_extracted pending 0 '每周五 17:30 做复盘（代号 b25-01b-r09-1795844878）'
+db_shared: 32 preference ai_extracted pending 0 '写报告优先用 Markdown'
+db_shared: 33 personal_info ai_extracted pending 0 '住在杭州'
+db_shared: 34 preference ai_extracted pending 0 '喜欢简洁的中文表达'
+db_shared: 35 preference ai_extracted pending 0 'b25-01b-r09-1795844878 共享偏好：报告使用中文（B25-01B 受控测试条目）'
+shared_all_pending=True statuses={'pending'}
+
+===== R09-5 清理（软删本轮测试行） =====
+cleanup_done {'private': [], 'shared': [31, 32, 33, 34, 35]}

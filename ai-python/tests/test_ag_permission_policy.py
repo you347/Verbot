@@ -13,6 +13,7 @@ import inspect
 import pytest
 
 from app.safety.permission_policy import (
+    DEFAULT_TOOL_CAPABILITIES,
     HIGH_RISK_TOOLS,
     PATH_REQUIRED_TOOLS,
     Capability,
@@ -24,6 +25,7 @@ from app.safety.permission_policy import (
     ProtectedPathRule,
     Rule,
     decide,
+    missing_tool_capabilities,
 )
 
 WS = r"C:\work\ws"
@@ -354,6 +356,65 @@ class TestHighRiskFloor:
             "office_xlsx_write",
             "office_read",
         }
+
+
+# ---------------------------------------------------------------------------
+# B25-03：真实工具清单的能力覆盖
+# ---------------------------------------------------------------------------
+
+
+class TestToolCapabilityCoverage:
+    def test_registry_builtin_tools_all_classified(self):
+        """registry 真实内置工具（含开关动态追加的 delegate）缺口必须为 0。"""
+        from app.tools.delegate_tool import DELEGATE_TOOL_CODE
+        from app.tools.registry import _BUILTIN_TOOLS
+
+        codes = [spec.code for spec in _BUILTIN_TOOLS]
+        assert len(codes) >= 20, "内置工具清单异常缩小，覆盖断言失去意义"
+        assert DELEGATE_TOOL_CODE not in codes, "delegate 应由开关动态追加"
+        assert missing_tool_capabilities([*codes, DELEGATE_TOOL_CODE]) == []
+
+    def test_orchestrator_param_table_all_classified(self):
+        """orchestrator 暴露给模型的工具参数表必须全部有分类。"""
+        from app.core.orchestrator import _TOOL_REQUIRED_PARAMS
+
+        assert _TOOL_REQUIRED_PARAMS
+        assert missing_tool_capabilities(_TOOL_REQUIRED_PARAMS) == []
+
+    def test_every_default_capability_is_an_enum(self):
+        for tool, capability in DEFAULT_TOOL_CAPABILITIES.items():
+            assert isinstance(tool, str) and tool
+            assert isinstance(capability, Capability)
+
+    def test_unknown_tools_are_reported_sorted_and_deduplicated(self):
+        assert missing_tool_capabilities(
+            ["zeta_tool", "file_read", "alpha_tool", "alpha_tool"]
+        ) == ["alpha_tool", "zeta_tool"]
+
+    def test_override_mapping_counts_as_classified(self):
+        assert (
+            missing_tool_capabilities(
+                ["mcp__demo__search"], {"mcp__demo__search": Capability.EXTERNAL}
+            )
+            == []
+        )
+
+    def test_mcp_names_are_not_implicitly_covered(self):
+        """MCP 分类由 orchestrator 运行期注入；空覆盖时按未分类返回（fail-closed）。"""
+        assert missing_tool_capabilities(["mcp__demo__search"]) == [
+            "mcp__demo__search"
+        ]
+
+    def test_empty_input_returns_empty(self):
+        assert missing_tool_capabilities([]) == []
+
+    def test_bare_string_is_rejected(self):
+        with pytest.raises(PolicyError):
+            missing_tool_capabilities("file_read")
+
+    def test_invalid_tool_name_is_rejected(self):
+        with pytest.raises(PolicyError):
+            missing_tool_capabilities(["file_read", ""])
 
 
 # ---------------------------------------------------------------------------

@@ -48,7 +48,7 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(settings, "ag_context_enabled", False)
     monkeypatch.setattr(settings, "ag_permission_enabled", False)
-    # R-03：权限策略默认 shadow（只记录不拦截）；需要拦截的用例显式切 enforce。
+    # 测试统一 pin shadow（生产默认 enforce）；需要拦截的用例显式切 enforce。
     monkeypatch.setattr(settings, "ag_permission_enforce_mode", "shadow")
     monkeypatch.setattr(settings, "ag_snapshot_enabled", False)
     # WB-8：delegate 开关默认关闭；隔离默认开启（仅 delegate 子 run 生效）。

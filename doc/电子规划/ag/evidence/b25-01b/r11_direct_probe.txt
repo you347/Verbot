@@ -1,0 +1,6 @@
+shell_exec_ok= True message= 沙箱执行完成
+data= {"level": "L2", "exit_code": 0, "stdout": "", "stderr": "", "timed_out": false, "sandbox_elapsed_ms": 402, "cwd": "/workspace"}
+probe_ok= True reason= 声明交付物存在（只读检查，未执行命令）
+probe_evidence= {"probe_at": "2026-11-28T05:56:04+00:00", "exit_code": 0, "path": "C:\\Users\\Lenovo\\Desktop\\Verbot\\output\\b25-01b-probe.txt", "format": "txt", "exists": true, "size": 16, "hash": "04b185beb2e1db0b"}
+file_exists= True size= 16 content= b25-01b-probe-ok
+cleaned= True
