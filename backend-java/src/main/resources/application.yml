@@ -236,6 +236,50 @@ verbot:
     reap-interval-ms: ${VERBOT_TOOL_LEDGER_REAP_INTERVAL_MS:600000}
     reap-initial-delay-ms: ${VERBOT_TOOL_LEDGER_REAP_INITIAL_DELAY_MS:60000}
 
+  # 工具执行账本（C3-J / C3-C）：tool_executions / tool_execution_attempts 的内部 API 开关。
+  # 与上面的 tool-ledger（P6/A1 工具【结果】原文归档）不是同一个账本，刻意分开命名。
+  # false（默认）时 5 个 /api/v1/internal/tool-executions 端点统一 503 TOOL_LEDGER_DISABLED
+  # （Python 客户端 fail-soft，不阻断工具主链路）；回滚只需置 false，新表与已落数据保留。
+  tool-exec-ledger:
+    enabled: ${TOOL_EXEC_LEDGER_ENABLED:false}
+
+  # Harness 后台 Job 控制面（H3A-J，additive；R-Batch3A-规划 §3.5）。
+  # 开关 false 时：创建 Job 返回 503（显式失败，不静默回退同步）、租约清扫不执行；
+  # 回滚只需把开关置回 false，新表与已落数据保留（不删表）。
+  harness:
+    jobs:
+      enabled: ${VERBOT_HARNESS_JOBS_ENABLED:false}
+      # 租约 30s / 心跳 5s：3 个心跳周期内未续约即视为失联（超过 30±15s 由清扫置 unknown）。
+      lease-seconds: ${VERBOT_HARNESS_JOBS_LEASE_SECONDS:30}
+      heartbeat-seconds: ${VERBOT_HARNESS_JOBS_HEARTBEAT_SECONDS:5}
+      # 后台默认 900s，硬上限 3600s；创建时 Java 钳制到 [1, max-timeout-seconds]。
+      default-timeout-seconds: ${VERBOT_HARNESS_JOBS_DEFAULT_TIMEOUT_SECONDS:900}
+      max-timeout-seconds: ${VERBOT_HARNESS_JOBS_MAX_TIMEOUT_SECONDS:3600}
+      # 并发配额（claim 时校验 running+cancel_requested）：全局 / 单用户 / 单 run。
+      max-concurrent: ${VERBOT_HARNESS_JOBS_MAX_CONCURRENT:8}
+      max-concurrent-per-user: ${VERBOT_HARNESS_JOBS_MAX_CONCURRENT_PER_USER:2}
+      max-concurrent-per-run: ${VERBOT_HARNESS_JOBS_MAX_CONCURRENT_PER_RUN:2}
+      # 单用户 queued 上限（创建时校验，防队列洪水）。
+      max-queued-per-user: ${VERBOT_HARNESS_JOBS_MAX_QUEUED_PER_USER:20}
+      # H3B-J：Task stop 级联后最多等待 Job 终态的秒数；超时只写
+      # stop_error=harness_jobs_not_confirmed，不改变 Task 状态机/收口语义。
+      stop-wait-seconds: ${VERBOT_HARNESS_JOBS_STOP_WAIT_SECONDS:5}
+    output:
+      # 共享 spool 根（Java/Python 必须指向同一目录；相对路径按进程工作目录解析）。
+      spool-dir: ${VERBOT_HARNESS_SPOOL_DIR:../.run/harness-spool}
+      # Python 写入侧配额（Java 只登记/透传，不做截断）。
+      max-bytes-per-stream: ${VERBOT_HARNESS_OUTPUT_MAX_BYTES_PER_STREAM:10485760}
+      max-bytes-per-job: ${VERBOT_HARNESS_OUTPUT_MAX_BYTES_PER_JOB:20971520}
+      # 公共输出 API 单次上限（硬上限 65536，超出 40001）。
+      max-api-bytes: ${VERBOT_HARNESS_OUTPUT_MAX_API_BYTES:65536}
+      # 输出保留小时数：结果落库时写 output_retention_until（到期后由 H3B-J 清理）。
+      retention-hours: ${VERBOT_HARNESS_OUTPUT_RETENTION_HOURS:24}
+      # H3B-J spool 到期清理（终态 + 保留期已过 + spool_ref 非空）：
+      # 只删 Job 目录文件并清空 spool_ref，保留 Job 行/事件；删除失败下轮重试。
+      cleanup-enabled: ${VERBOT_HARNESS_OUTPUT_CLEANUP_ENABLED:true}
+      # 扫描间隔（毫秒，默认 10 分钟）；同时作为首轮延迟。
+      cleanup-interval-ms: ${VERBOT_HARNESS_OUTPUT_CLEANUP_INTERVAL_MS:600000}
+
 # ============================================================================
 # SpringDoc OpenAPI
 # ============================================================================

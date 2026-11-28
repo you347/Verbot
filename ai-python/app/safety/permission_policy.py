@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
 
 class PolicyError(ValueError):
@@ -292,6 +292,36 @@ def shadow_log_code(effect: object) -> Optional[str]:
     if normalized == Effect.ASK.value:
         return "policy_shadow_ask"
     return None
+
+
+def missing_tool_capabilities(
+    tools: Iterable[str],
+    tool_capabilities: Optional[Mapping[str, Capability]] = None,
+) -> list[str]:
+    """返回未在 ``DEFAULT_TOOL_CAPABILITIES`` / 覆盖分类中登记的工具（升序去重）。
+
+    纯函数：不读 registry、不读配置，工具名由调用方注入（B25-03 覆盖检查）。
+    ``tool_capabilities`` 对应 ``PermissionPolicy.tool_capabilities``；MCP 工具由
+    orchestrator 在构造策略时按 ``EXTERNAL`` 动态注入，传空即按未分类返回
+    （fail-closed 口径，不会被误判为已覆盖）。
+
+    Raises:
+        PolicyError: ``tools`` 是单个字符串（会被误迭代成字符）或含非法工具名。
+    """
+    if isinstance(tools, str):
+        raise PolicyError("tools 必须是工具名可迭代对象，不能是单个字符串")
+    overrides = tool_capabilities if tool_capabilities is not None else {}
+    if not isinstance(overrides, Mapping):
+        raise PolicyError("tool_capabilities 必须是映射")
+    classified = set(DEFAULT_TOOL_CAPABILITIES)
+    classified.update(overrides.keys())
+    missing: set[str] = set()
+    for tool in tools:
+        if not isinstance(tool, str) or not tool:
+            raise PolicyError(f"工具名必须是非空字符串：{tool!r}")
+        if tool not in classified:
+            missing.add(tool)
+    return sorted(missing)
 
 
 def _validate_tool_pattern(tool: str) -> None:
@@ -1215,6 +1245,7 @@ __all__ = [
     "Rule",
     "decide",
     "min_mode",
+    "missing_tool_capabilities",
     "normalize_child_mode",
     "resolve_enforcement_mode",
     "shadow_log_code",

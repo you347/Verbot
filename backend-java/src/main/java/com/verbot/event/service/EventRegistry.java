@@ -122,6 +122,41 @@ public final class EventRegistry {
                     "cost:{task_id}:{request_id}",
                     List.of("input_tokens", "output_tokens", "llm_calls", "is_estimated"), "public"),
 
+            // ------------------------- Harness 后台 Job（H3A-J；producer=java） -------------------------
+            // payload 只允许短字段：job_id/state/tool/exit_code?/error_code?；正文留在 spool。
+            // job_unknown 可重复发生（租约清扫/对账）→ semantic_key=null，event_id 为 NULL。
+            new EventSpec("job_queued", Producer.JAVA, false, Status.IMPLEMENTED,
+                    "job:{job_id}:queued", List.of("job_id", "state"), "public"),
+            new EventSpec("job_started", Producer.JAVA, false, Status.IMPLEMENTED,
+                    "job:{job_id}:started", List.of("job_id", "state"), "public"),
+            new EventSpec("job_succeeded", Producer.JAVA, true, Status.IMPLEMENTED,
+                    "job:{job_id}:succeeded", List.of("job_id", "state"), "public"),
+            new EventSpec("job_failed", Producer.JAVA, true, Status.IMPLEMENTED,
+                    "job:{job_id}:failed", List.of("job_id", "state"), "public"),
+            new EventSpec("job_timed_out", Producer.JAVA, true, Status.IMPLEMENTED,
+                    "job:{job_id}:timed_out", List.of("job_id", "state"), "public"),
+            new EventSpec("job_cancel_requested", Producer.JAVA, false, Status.IMPLEMENTED,
+                    "job:{job_id}:cancel_requested", List.of("job_id", "state"), "public"),
+            new EventSpec("job_cancelled", Producer.JAVA, true, Status.IMPLEMENTED,
+                    "job:{job_id}:cancelled", List.of("job_id", "state"), "public"),
+            new EventSpec("job_cancel_failed", Producer.JAVA, true, Status.IMPLEMENTED,
+                    "job:{job_id}:cancel_failed", List.of("job_id", "state"), "public"),
+            new EventSpec("job_unknown", Producer.JAVA, false, Status.IMPLEMENTED,
+                    null, List.of("job_id", "state"), "public"),
+
+            // ------------------------- 工具执行账本（C3-J；producer=java） -------------------------
+            // payload 只允许短字段：execution_id/tool/attempt_no/error_class/delay_ms/error_code；
+            // 参数/命令/工具结果正文不得进入事件（正文留在 checkpoint / tool_result_events）。
+            // tool_retry_scheduled：每次安排重试各发一次，attempt_no 进 semantic_key；
+            // tool_execution_unknown：每个 execution 至多一条（unknown 禁止自动重跑，交人工确认）。
+            new EventSpec("tool_retry_scheduled", Producer.JAVA, false, Status.IMPLEMENTED,
+                    "tool_execution:{execution_id}:retry_scheduled:{attempt_no}",
+                    List.of("execution_id", "tool", "attempt_no", "error_class", "delay_ms"),
+                    "public"),
+            new EventSpec("tool_execution_unknown", Producer.JAVA, true, Status.IMPLEMENTED,
+                    "tool_execution:{execution_id}:unknown",
+                    List.of("execution_id", "tool", "error_code"), "public"),
+
             // ------------------------- Python 语义事件（WB-3d 实现；已登记） -------------------------
             new EventSpec("session_opened", Producer.JAVA, false, Status.PLANNED,
                     "session:{session_id}:opened", List.of("session_id", "agent_id"), "public"),

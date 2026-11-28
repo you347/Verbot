@@ -154,9 +154,12 @@ describe('R-02 · TaskDrawer（计划 vs 实际，不塞 JobStore）', () => {
     expect(DRAWER_SOURCE).toContain("progress?.status ?? 'pending'")
   })
 
-  it('不引入 JobStore（计划状态留在任务详情内）', () => {
-    expect(DRAWER_SOURCE).not.toContain('useJobStore')
+  it('计划状态不塞进 JobStore（H3B-F 起抽屉可引用 JobStore 展示后台任务）', () => {
     expect(DIALOG_SOURCE).not.toContain('useJobStore')
     expect(STORE_SOURCE).not.toContain('useJobStore')
+    // H3B-F：TaskDrawer 允许 useJobStore（后台任务区），但计划 vs 实际仍只读 detail/task store
+    expect(DRAWER_SOURCE).toContain('useJobStore')
+    expect(DRAWER_SOURCE).toContain('plan_progress.value?.percent')
+    expect(DRAWER_SOURCE).not.toContain('job_store.plan')
   })
 })

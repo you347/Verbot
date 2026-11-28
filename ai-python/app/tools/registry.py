@@ -284,21 +284,35 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         code="code_exec",
         name="代码执行",
-        description="在 L2 Docker 沙箱（断网）中执行代码（P0/P1 禁用，P2 起开放）。",
+        description=(
+            "在 L2 Docker 沙箱（断网）中执行代码（P0/P1 禁用，P2 起开放）。"
+            "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+        ),
         category="compute",
         phase="P2",
         requires_sandbox=True,
-        parameters={"language": "语言（当前仅 python）", "source": "源代码"},
+        parameters={
+            "language": "语言（当前仅 python）",
+            "source": "源代码",
+            "background": "是否后台执行（true 立即返回 job_id；需 HARNESS_JOBS_ENABLED=true）",
+        },
         handler=code_exec,
     ),
     ToolSpec(
         code="shell_exec",
         name="Shell 命令执行",
-        description="在 L2 Docker 沙箱（断网）中执行 Shell 命令（P0/P1 禁用，P2 起开放）。",
+        description=(
+            "在 L2 Docker 沙箱（断网）中执行 Shell 命令（P0/P1 禁用，P2 起开放）。"
+            "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+        ),
         category="compute",
         phase="P2",
         requires_sandbox=True,
-        parameters={"command": "命令", "cwd": "工作目录（须在工作区内）"},
+        parameters={
+            "command": "命令",
+            "cwd": "工作目录（须在工作区内）",
+            "background": "是否后台执行（true 立即返回 job_id；需 HARNESS_JOBS_ENABLED=true）",
+        },
         handler=shell_exec,
     ),
     # ------------------------------------------------------------------

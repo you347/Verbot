@@ -48,7 +48,7 @@ def _schemas(spec: dict[str, Any]) -> dict[str, Any]:
 def test_schema_has_expected_tables_and_sessions() -> None:
     text = SCHEMA_PATH.read_text(encoding="utf-8")
     tables = re.findall(r"^CREATE TABLE\s+([a-zA-Z0-9_]+)", text, flags=re.MULTILINE)
-    assert len(tables) == 36, f"schema.sql 表数量应为 36，实际 {len(tables)}：{tables}"
+    assert len(tables) == 39, f"schema.sql 表数量应为 39，实际 {len(tables)}：{tables}"
     assert "sessions" in tables, "schema.sql 缺少 sessions 表"
     assert "scheduled_tasks" in tables, "schema.sql 未回写 scheduled_tasks"
     for table in (
@@ -62,6 +62,9 @@ def test_schema_has_expected_tables_and_sessions() -> None:
         "tool_result_events",
         "team_templates",
         "tool_permission_requests",
+        "harness_jobs",
+        "tool_executions",
+        "tool_execution_attempts",
     ):
         assert table in tables, f"schema.sql 缺少 P5/P6/WB-3 表 {table}"
 

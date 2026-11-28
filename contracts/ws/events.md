@@ -102,11 +102,18 @@
 | 11 | `report_ready` | Python → Vue | 业务 Agent 提交结构化工作报告后（**M1 新增**） | `report_id`, `agent_id`, `task_id`（见 5.9） |
 | 12 | `tool_permission_request` | Python → Vue | 高风险工具（`shell_exec` / `code_exec`）执行前需用户许可时（2026-10-24 新增） | `request_id`, `task_id`, `agent_id`, `tool`, `args`, `workspace_path`, `risk`, `expires_in`, `reason`（见 5.10） |
 | 13 | `plan_updated` | Python → Vue | 计划被修改/重规划后（edit/revise），刷新待确认计划（**R-02 新增**） | `task_id`, `agent_id`, `steps[]`, `plan_hash`, `plan_version`, `instruction?`（见 5.11） |
+| 14 | `job_status` | Python → Vue | 后台 Harness Job 状态变更时（**H3A-C 新增**） | `job_id`, `task_id`, `state`, `exit_code?`, `error_code?`, `stdout_bytes`, `stderr_bytes`（见 5.12） |
+| 15 | `job_output_available` | Python → Vue | Job 输出有新字节可读时（仅提示，非正文；**H3A-C 新增**） | `job_id`, `stream`, `offset`, `length`, `seq`, `final`（见 5.13） |
+| 16 | `task_status` | Python → Vue | **契约预留：3A 不发；3B 接线**（H3A-C 登记） | 字段待 3B 冻结（见 5.14） |
 
 > 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
 > 事件 **7-9 为 P2 新增**（依据 D31 / D42），仅出现在 `ws/voice_stream` 端点上，**不在** `ws/agent_status` 端点出现——两个端点的消息类型互不混用。
 > 事件 **10-11 为 M1 新增**（依据 `doc/电子规划/p2/M1_最小闭环任务书.md` M1-D / M1-F 与 M1-G0），仅出现在 `ws/agent_status` 端点上，**不在** `ws/voice_stream` 端点出现。既有 6 类事件（1-6）字段未做任何改动。
 > 事件 **13 `plan_updated` 为 R-02 新增**（2026-11-27，additive，见 5.11）；事件 5 `plan_review` 同时追加可选 `plan_hash`/`plan_version`，旧 Python 不发送时前端按旧计划处理。
+> 事件 **14-16 为 H3A-C 新增**（Harness Job Phase 1 前半，2026-11-28，additive，见 5.12-5.14）：
+> `job_status` / `job_output_available` 由 Python 唯一发出（D3 不变），字段只含短元数据，
+> **不含输出正文、命令原文、宿主路径、容器名、worker/fencing/租约**；`task_status` 仅登记预留，
+> **3A 一律不发**，3B 接线时再冻结字段。事件 1-13 的字段与语义未做任何改动。
 
 ---
 
@@ -580,6 +587,102 @@ Python 用同结构事件刷新前端待确认计划，**不新增任务状态**
 > 前端处理：用本事件整体替换本地待确认计划，并显示「计划已更新，请重新确认」提示；
 > 旧客户端的未知事件按既有 `default` 分支忽略（向前兼容）。
 > 拒绝计划仍走既有 `task_status` / semantic event（`cancelled`），**不新造 UI 状态**。
+
+---
+
+### 5.12 `job_status` — 后台 Job 状态变更（**H3A-C 新增**）
+
+> **所属端点**：`ws://localhost:8000/ws/agent_status?ticket={ticket}`（**不是** `ws/voice_stream`）。
+> **producer**：Python（唯一；Java 只写 canonical event，不发 WS）。3A 契约冻结，发送侧由 H3A-P2
+> Job Manager 实现；在实现落地前本事件不出现。
+> 依据：`R-Batch3A-规划.md` §3.4；`Agent-Harness-执行面设计.md` §10.2。
+
+触发时机：`harness_jobs.state` 发生变更时（`queued → running → succeeded/failed/timed_out/cancelled/cancel_failed`，
+以及 `cancel_requested`、`unknown`）。仅推送短元数据，**不推送输出正文**。
+
+```json
+{
+  "type": "job_status",
+  "timestamp": "2026-11-28T10:30:00.000Z",
+  "data": {
+    "job_id": "3f2b8c1e-9d4a-4c6e-8b7a-1f0e2d3c4b5a",
+    "task_id": 42,
+    "state": "running",
+    "exit_code": null,
+    "error_code": null,
+    "stdout_bytes": 1234,
+    "stderr_bytes": 0
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `job_id` | String | Job ID（UUID，36 字符；公共唯一身份） |
+| `task_id` | Long | 归属任务 ID |
+| `state` | String | Job 状态：`queued` / `running` / `cancel_requested` / `succeeded` / `failed` / `timed_out` / `cancelled` / `cancel_failed` / `unknown`（与 `harness_jobs.state` 同词表；终态不可回退） |
+| `exit_code` | Integer? | 进程退出码；未取到/非进程退出为 `null` |
+| `error_code` | String? | 失败分类码（≤64）；无错误为 `null` |
+| `stdout_bytes` | Long | 已落盘 stdout 字节数（非正文） |
+| `stderr_bytes` | Long | 已落盘 stderr 字节数（非正文） |
+
+> **字段边界（硬约束）**：本事件**不得**携带 stdout/stderr 正文、命令原文、宿主/spool 路径、
+> 容器名、`worker_id` / `fencing_token` / `lease_expires_at` 等内部字段。
+> 前端收到后以 `GET /api/v1/jobs/{job_id}` 拉取权威状态与计数；断线恢复不以本事件为准。
+> 本事件不改变 §3 信封格式（可选扩展见 §8）。
+
+---
+
+### 5.13 `job_output_available` — Job 输出可读提示（**H3A-C 新增**）
+
+> **所属端点**：`ws://localhost:8000/ws/agent_status?ticket={ticket}`。
+> **producer**：Python（唯一）。3A 契约冻结，发送侧由 H3A-P2 实现。
+> **语义**：只是「有新字节」的提示，**不是输出内容**；HTTP 输出游标 API
+> `GET /api/v1/jobs/{job_id}/output` 才是恢复/读取真源。
+
+触发时机：Job 的 stdout/stderr reader 写入新批次（或流收口）后推送。
+
+```json
+{
+  "type": "job_output_available",
+  "timestamp": "2026-11-28T10:30:01.000Z",
+  "data": {
+    "job_id": "3f2b8c1e-9d4a-4c6e-8b7a-1f0e2d3c4b5a",
+    "stream": "stdout",
+    "offset": 0,
+    "length": 4096,
+    "seq": 7,
+    "final": false
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `job_id` | String | Job ID（UUID） |
+| `stream` | String | 输出流：`stdout` / `stderr`（两条流独立游标） |
+| `offset` | Long | 本批新增字节的起始字节偏移（写入前位置） |
+| `length` | Integer | 本批新增字节数（>0；不携带内容） |
+| `seq` | Long | **进程内**同一 `job_id`+`stream` 单调递增（1,2,3…）；Python 重启可重置，不得跨进程比较 |
+| `final` | Boolean | `true` = 该流已收口（Job 终态且 reader 结束），之后不会再有新字节 |
+
+> **消费约定**：前端按 `(job_id, stream)` 记录本地 `cursor`，收到提示后调用输出 API 从
+> `cursor` 续拉；`offset/length` 只用于判断是否有新数据，**不得**当作内容缓存。
+> 缺提示/丢提示不影响正确性（轮询输出 API 即可恢复）。`seq` 乱序/重复按 §8.2 的进程内口径丢弃。
+> 本事件不得携带输出正文、命令原文或宿主路径。
+
+---
+
+### 5.14 `task_status` — 任务状态（**契约预留，3A 不发；3B 接线**）
+
+> **状态**：H3A-C 仅登记事件名占位；**3A 阶段 Python 一律不发送**，前端/消费者不得依赖其出现。
+> 3B 接线时在本节冻结 `data` 字段（预期为任务收口/阶段提示的短元数据），届时同步
+> `ai-python/app/schemas/ws_events.py` 与前端 dispatch，再解除「不发」约束。
+> 在 3B 冻结前，任何实现不得发送本事件，也不得据此事件做状态收口。
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| （待 3B 冻结） | — | 3A 无 payload；本行仅为占位 |
 
 ---
 

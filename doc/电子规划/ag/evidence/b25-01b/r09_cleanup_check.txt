@@ -1,0 +1,3 @@
+global_r09_rows= [{'id': 31, 'review_status': 'pending', 'is_deleted': 1}, {'id': 32, 'review_status': 'pending', 'is_deleted': 1}, {'id': 33, 'review_status': 'pending', 'is_deleted': 1}, {'id': 34, 'review_status': 'pending', 'is_deleted': 1}, {'id': 35, 'review_status': 'pending', 'is_deleted': 1}]
+agent_r09_rows= [{'id': 82, 'is_deleted': 1}]
+memory_vectors_active_r09= 0

@@ -1,0 +1,10 @@
+写后校验策略缺口：以下写/外部工具未注册固定只读探针，未声明交付物时将默认 unverified：['code_exec', 'shell_exec']
+policy_shadow_ask（shadow 只记录不拦截）：tool=file_write effect=ask rule=builtin:env_file reason=受保护路径：环境变量文件（工作区内写入需确认）
+workspace= C:/Users/Lenovo/Desktop/Verbot/demo-workspace
+env_path= C:\Users\Lenovo\Desktop\Verbot\demo-workspace\.env exists= False
+service_enforce_mode= shadow
+service_mode= workspace_write
+tool_permission_enabled= True
+require_true_decision= {'effect': 'ask', 'rule_id': 'builtin:env_file', 'reason': '受保护路径：环境变量文件（工作区内写入需确认）', 'matched': ('builtin:env_file',)}
+require_false_decision= None
+env_exists_after= False

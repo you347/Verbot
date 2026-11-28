@@ -22,8 +22,9 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import pytest
 from pydantic import SecretStr
@@ -106,7 +107,12 @@ class _FakeCallback:
             data = data(task_id, mandate_id)
         if isinstance(data, BaseException):
             raise data
-        return dict(data or {})
+        if isinstance(data, Mapping):
+            return dict(data)
+        if data is None:
+            return {}
+        # 非 Mapping：模拟「Java 响应非法」，由调用方 fail-closed（不得静默放行）。
+        return data  # type: ignore[return-value]
 
 
 def _java_mandate(
@@ -606,6 +612,367 @@ def test_get_task_mandate_raises_on_business_code_or_missing_data(
         )
         with pytest.raises(ApiError):
             run(client.get_task_mandate(1, 2))
+
+
+# ---------------------------------------------------------------------------
+# 一·D、B25-02：resume/continue 安全点实时复核（绕过 10s 缓存，fail-closed）
+# ---------------------------------------------------------------------------
+
+
+async def _async_noop(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+def _resume_ctx(
+    *,
+    mandate_id: int = 5,
+    policy_version: str = "pv-test",
+    tools: list[str] | None = None,
+) -> "orch.TaskRunContext":
+    """待续跑 ctx：带 mandate 快照 + 真实工作区（复用 submit 时的校验结果）。"""
+    return orch.TaskRunContext(
+        task_id=_TASK_ID,
+        agent_id=1,
+        user_id=7,
+        command_mode="plan",  # type: ignore[arg-type]
+        workspace_path=str(AI_PYTHON_DIR),
+        input_text="帮我看看目录",
+        agent_config=AgentConfig(id=1, name="测试Agent"),
+        session_id="session-v3p",
+        run_id=_RUN_ID,
+        waiting_confirmation=True,
+        mandate_policy_version=policy_version,
+        mandate_id=mandate_id,
+        mandate_allowed_tools=list(tools if tools is not None else ["file_read"]),
+    )
+
+
+def _patch_resume_deps(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    graph_calls: list[Any],
+    handled: dict[str, Any] | None = None,
+) -> None:
+    """隔离续跑链的外部依赖：图、心跳、面包屑、steer、错误收口。"""
+
+    class _ResumeGraph:
+        async def ainvoke(self, command: Any, config: Any = None) -> dict[str, Any]:
+            graph_calls.append(command)
+            return {"final_output": "续跑完成"}
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _ResumeGraph())
+    monkeypatch.setattr(orch, "_emit_checkpoint_resumed", _async_noop)
+    monkeypatch.setattr(orch, "_start_run_heartbeat_for", lambda *a, **k: None)
+    monkeypatch.setattr(orch, "_stop_run_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(orch, "_clear_ctx_breadcrumb", _async_noop)
+    monkeypatch.setattr(orch, "_delete_task_thread_checkpoints", _async_noop)
+    from app.core import steer as steer_module  # noqa: WPS433
+
+    monkeypatch.setattr(steer_module, "ensure_run", _async_noop)
+    monkeypatch.setattr(steer_module, "end_run", _async_noop)
+
+    if handled is not None:
+
+        async def _fake_handle_error(ctx: Any, exc: Exception) -> None:
+            handled["exc"] = exc
+            handled["ctx"] = ctx
+            orch._running_tasks.pop(ctx.task_id, None)
+            orch._task_handles.pop(ctx.task_id, None)
+
+        monkeypatch.setattr(orch, "_handle_task_error", _fake_handle_error)
+
+
+def test_resume_revalidates_mandate_before_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    """有效 mandate：恢复前向 Java 实时复核一次，通过后照常 resume。"""
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert fake.mandate_calls == [(_TASK_ID, 5)]
+    assert len(call_graph) == 1, "复核通过后必须续跑图"
+    assert handled == {}
+    assert ctx.final_output == "续跑完成"
+    assert _TASK_ID not in orch._running_tasks
+
+
+def test_resume_bypasses_mandate_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """恢复点不吃 10s 缓存：TTL 内缓存为 active，Java 已 revoked 也必须立即拦截。"""
+    # 预置一条 TTL 内「有效」缓存（模拟正常循环刚查过）
+    orch._mandate_java_cache[(_TASK_ID, 5)] = (
+        time.monotonic(),
+        _java_mandate(AI_PYTHON_DIR),
+    )
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR, active=False))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert fake.mandate_calls == [(_TASK_ID, 5)], "恢复点必须实时重查 Java"
+    assert call_graph == [], "revoked 时不得执行/续跑图"
+    assert isinstance(handled.get("exc"), orch.MandateRevokedError)
+    # 恢复点不写缓存：预置条目保持不变（不因复核结果改写正常循环缓存）
+    assert orch._mandate_java_cache[(_TASK_ID, 5)][1]["active"] is True
+
+
+def test_resume_revoked_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeCallback({**_java_mandate(AI_PYTHON_DIR), "revoked": True})
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert call_graph == []
+    assert isinstance(handled.get("exc"), orch.MandateRevokedError)
+    assert "撤销" in str(handled["exc"])
+    assert _TASK_ID not in orch._running_tasks
+
+
+@pytest.mark.parametrize(
+    "mandate_error",
+    [
+        TimeoutError("2s timeout"),
+        ConnectionError("network down"),
+        ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502),
+        ValueError("invalid json"),
+        RuntimeError("unexpected"),
+    ],
+    ids=["timeout", "network", "5xx", "bad-json", "unexpected"],
+)
+def test_resume_java_unavailable_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, mandate_error: BaseException
+) -> None:
+    """Java 不可用/超时/5xx/非法 JSON：不续跑图，走既有任务错误收口（可读错误）。"""
+    fake = _FakeCallback(mandate_error=mandate_error)
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert fake.mandate_calls == [(_TASK_ID, 5)]
+    assert call_graph == [], "复核不可用时不得执行工具/续跑"
+    exc = handled.get("exc")
+    assert isinstance(exc, ApiError)
+    assert exc.http_status == 502
+    assert "复核不可用" in str(exc)
+
+
+def test_resume_non_mapping_response_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Java 返回非对象（非法 JSON 结构）→ fail-closed。"""
+    fake = _FakeCallback(["not-a-dict"])
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert call_graph == []
+    assert isinstance(handled.get("exc"), ApiError)
+    assert handled["exc"].http_status == 502
+
+
+@pytest.mark.parametrize(
+    "data_factory",
+    [
+        lambda: _java_mandate(AI_PYTHON_DIR, policy_version="pv-forged"),
+        lambda: _java_mandate(AI_PYTHON_DIR, tools=["file_read"]),
+        lambda: {**_java_mandate(AI_PYTHON_DIR), "scope": None},
+    ],
+    ids=["policy-version", "tools-narrower", "scope-missing"],
+)
+def test_resume_rejects_forged_or_mismatched_mandate(
+    monkeypatch: pytest.MonkeyPatch, data_factory
+) -> None:
+    """伪造/不一致（策略版本、工具集、scope）→ MandateRevokedError，不续跑。"""
+    fake = _FakeCallback(data_factory())
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    # payload 记有 file_read+file_write；Java 只授权 file_read → 视为伪造更宽 allowlist
+    ctx = _resume_ctx(tools=["file_read", "file_write"])
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert call_graph == []
+    assert isinstance(handled.get("exc"), orch.MandateRevokedError)
+
+
+def test_resume_without_mandate_keeps_old_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """无 mandate 任务（supervisor/旧 ctx）：不访问 Java，续跑行为不变。"""
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx(mandate_id=0, policy_version="")
+    ctx.mandate_allowed_tools = []
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert fake.mandate_calls == [], "无 mandate 任务不得新增 Java 依赖"
+    assert len(call_graph) == 1
+    assert handled == {}
+
+
+def test_resume_snapshot_missing_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """有策略版本但缺 mandate_id（升级前旧面包屑）：无法复核 → 不续跑。"""
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx(mandate_id=0, policy_version="pv-test")
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(orch._resume_task_graph(ctx, decision={"confirmed": True}))
+
+    assert fake.mandate_calls == []
+    assert call_graph == []
+    assert isinstance(handled.get("exc"), ApiError)
+    assert handled["exc"].http_status == 502
+
+
+def test_submit_user_input_resume_calls_realtime_mandate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """/input 续跑入口 → ``_resume_task_graph`` 安全点：实时复核后继续。"""
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    orch._running_tasks[_TASK_ID] = ctx
+
+    async def _scenario() -> dict[str, Any]:
+        result = await orch.submit_user_input(
+            task_id=_TASK_ID, content="确认", input_type="text"
+        )
+        handle = orch._task_handles.get(_TASK_ID)
+        if handle is not None:
+            await handle
+        return result
+
+    result = run(_scenario())
+
+    assert result["status"] == "confirmed"
+    assert fake.mandate_calls == [(_TASK_ID, 5)]
+    assert len(call_graph) == 1
+    assert handled == {}
+
+
+def test_plan_decision_resume_revalidates_mandate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """/plan-decision 续跑入口同样经 ``_resume_task_graph`` 实时复核（revoked → 错误收口）。"""
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR, active=False))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+
+    async def _noop_claim(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(orch, "_claim_plan_decision", _noop_claim)
+    monkeypatch.setattr(orch, "_store_plan_decision_result", _async_noop)
+    monkeypatch.setattr(orch, "_release_plan_decision", _async_noop)
+
+    ctx = _resume_ctx()
+    ctx.confirmed_plan_steps = [{"order": 1, "description": "读取 test.txt", "tool": "file_read"}]
+    ctx.plan_hash = "hash-b25"
+    orch._running_tasks[_TASK_ID] = ctx
+
+    async def _scenario() -> dict[str, Any]:
+        result = await orch.submit_plan_decision(
+            task_id=_TASK_ID, decision="approve", session_id="session-v3p"
+        )
+        handle = orch._task_handles.get(_TASK_ID)
+        if handle is not None:
+            await handle
+        return result
+
+    result = run(_scenario())
+
+    assert result["status"] == "executing"
+    assert fake.mandate_calls == [(_TASK_ID, 5)]
+    assert call_graph == []
+    assert isinstance(handled.get("exc"), orch.MandateRevokedError)
+
+
+def test_clarify_resume_revalidates_mandate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """/clarify → ``resume_task_graph_for_clarify`` → 安全点实时复核（revoked → 不续跑）。"""
+    fake = _FakeCallback(_java_mandate(AI_PYTHON_DIR, active=False))
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: fake
+    )
+    call_graph: list[Any] = []
+    handled: dict[str, Any] = {}
+    _patch_resume_deps(monkeypatch, graph_calls=call_graph, handled=handled)
+    ctx = _resume_ctx()
+    ctx.waiting_confirmation = False
+    ctx.waiting_clarify = True
+    orch._running_tasks[_TASK_ID] = ctx
+
+    run(
+        orch.resume_task_graph_for_clarify(
+            _TASK_ID,
+            {"resumeToken": "clr-b25", "status": "awaiting_input"},
+        )
+    )
+
+    assert fake.calls and fake.calls[0]["status"] == "executing"
+    assert fake.mandate_calls == [(_TASK_ID, 5)]
+    assert call_graph == []
+    assert isinstance(handled.get("exc"), orch.MandateRevokedError)
 
 
 # ---------------------------------------------------------------------------

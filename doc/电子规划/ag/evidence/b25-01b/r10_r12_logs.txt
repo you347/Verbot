@@ -1,0 +1,22 @@
+== R10 Java TaskWatchdog ==
+344:==> Parameters: dae10aaf-0a84-41e6-ab86-64734a443021(String), 10758210114(Long)
+346:<==        Row: 3904, dae10aaf-0a84-41e6-ab86-64734a443021, 10758210114, 1, running, 2026-11-28 13:49:57, null, null, waiting_input, <<BLOB>>, 2026-11-28 13:50:02, 2026-11-28 13:50:28, DESKTOP-UUV1DO4, 2026-11-28 13:49:57, 2026-11-28 13:50:28
+348:2026-11-28T13:50:58.727+08:00 DEBUG 114860 --- [verbot-backend] [nio-8082-exec-3] c.v.c.service.CallbackServiceImpl        : 回调 run 心跳：task_id=10758210114 run_id=dae10aaf-0a84-41e6-ab86-64734a443021 at=null host=DESKTOP-UUV1DO4
+349:2026-11-28T13:51:05.828+08:00  INFO 114860 --- [verbot-backend] [   scheduling-1] c.v.a.client.HttpPythonInternalClient    : 已下发 Python 内部接口：停止任务 path=/api/v1/tasks/10758210114/stop
+350:2026-11-28T13:51:05.838+08:00  WARN 114860 --- [verbot-backend] [   scheduling-1] com.verbot.task.service.TaskWatchdog     : 看门狗取消 waiting_input 超时任务：task_id=10758210114 阈值=24h
+Binary file .run/logs/java.out.log matches
+
+== R10 Python internal stop ==
+8:INFO:     127.0.0.1:53488 - "POST /api/v1/tasks/10758210114/stop HTTP/1.1" 200 OK
+
+== R12A Java/Python mandate revoke ==
+1289:<==        Row: 10758210118, b25-01b-r12a-1795845402, 1, 1, B25-01B-R12A 1795845402, <<BLOB>>, text, plan, C:/Users/Lenovo/Desktop/Verbot/demo-workspace, <<BLOB>>, <<BLOB>>, 62ab3b3c263b405bb20437b675bfb86a988c175fceadf0ae5617319371be15cb, 1, null, 0, waiting_input, <<BLOB>>, <<BLOB>>, null, null, null, 0, 0, 0, null, null, null, 2026-11-28 13:56:42, 2026-11-28 13:56:45
+1294:==> Parameters: b8b37b36-91e9-44f6-acad-d88a76029ae3(String), 10758210118(Long)
+1296:<==        Row: 3908, b8b37b36-91e9-44f6-acad-d88a76029ae3, 10758210118, 1, running, 2026-11-28 13:56:42, null, null, waiting_input, <<BLOB>>, 2026-11-28 13:56:44, 2026-11-28 13:56:42, null, 2026-11-28 13:56:42, 2026-11-28 13:56:44
+1300:==> Parameters: task_status(String), a43293f7-3da1-47e9-a403-f008d9f6e01f(String), 10758210118(Long)
+1308:2026-11-28T13:56:46.139+08:00  INFO 114860 --- [verbot-backend] [nio-8082-exec-3] c.v.c.service.CallbackServiceImpl        : 回调落库 tasks: task_id=10758210118 status=error
+1313:<==        Row: 3908, b8b37b36-91e9-44f6-acad-d88a76029ae3, 10758210118, 1, running, 2026-11-28 13:56:42, null, null, waiting_input, <<BLOB>>, 2026-11-28 13:56:44, 2026-11-28 13:56:42, null, 2026-11-28 13:56:42, 2026-11-28 13:56:44
+1319:==> Parameters: error(String), 2026-11-28T13:56:46.126739900(LocalDateTime), 2026-11-28T13:56:46.126739900(LocalDateTime), 10758210118(Long), executing(String), pending(String)
+Binary file .run/logs/java.out.log matches
+16:INFO:     127.0.0.1:62812 - "POST /api/v1/tasks/10758210118/mandate/revoked HTTP/1.1" 200 OK
+17:INFO:     127.0.0.1:62812 - "POST /api/v1/tasks/10758210118/plan-decision HTTP/1.1" 200 OK

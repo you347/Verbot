@@ -1167,6 +1167,123 @@ CREATE TABLE tool_permission_requests (
 
 -- V2-A1 增量合计：新增 1 张表（tool_permission_requests）；新增后 schema.sql 共 35 张表。
 
+-- ============================================================================
+-- H3A-J 增量（Batch3A，additive）：harness_jobs — Harness 后台 Job 控制面
+-- ============================================================================
+--   为什么需要：后台命令（shell_exec/code_exec background=true）需要持久化的 Job 真源，
+--     Java 负责 claim/fencing/租约/配额/取消状态机/输出游标/事件投影，Python 执行并心跳上报。
+--   状态：queued/running/cancel_requested/succeeded/failed/timed_out/cancelled/
+--     cancel_failed/unknown；终态 = succeeded/failed/timed_out/cancelled/cancel_failed；
+--     unknown 非终态但禁止自动重跑（租约清扫产物，交人工/3B 对账）。
+--   边界：不建物理外键；后台参数不落 Java（只存 args_hash/args_preview，故 3A 无 retry）；
+--     spool 正文留在 .run/harness-spool，公共输出 API 按 user_id/task_id/job_id/stream 构造路径；
+--     3A 只写 output_retention_until，不做 spool 定时清理（3B）。
+--   写权归属：Java（harness 包 HarnessJobService）；Python 只经内部 API 读写。
+--   迁移脚本见 database/migrations/2026-11-28_harness_jobs.sql
+--   （回滚脚本同目录 2026-11-28_harness_jobs_rollback.sql）。
+DROP TABLE IF EXISTS harness_jobs;
+CREATE TABLE harness_jobs (
+  job_id                 VARCHAR(36)  NOT NULL COMMENT 'Job ID（Java 生成 UUID，跨进程唯一）',
+  idempotency_key        CHAR(64)     NOT NULL COMMENT '幂等键：sha256(user_id|task_id|run_id|tool_call_id|tool|args_hash)',
+  task_id                BIGINT       NOT NULL COMMENT '归属任务ID（tasks.id；逻辑关联，无物理外键）',
+  run_id                 VARCHAR(64)  DEFAULT NULL COMMENT '来源运行ID（task_runs.run_id；可空）',
+  agent_id               BIGINT       DEFAULT NULL COMMENT '执行 Agent ID（从 tasks 行解析，不信任调用方）',
+  user_id                BIGINT       NOT NULL COMMENT '归属用户ID（从 tasks 行解析，公共 API 据此隔离）',
+  tool                   VARCHAR(64)  NOT NULL COMMENT '工具编码（shell_exec/code_exec）',
+  args_hash              CHAR(64)     NOT NULL COMMENT '规范化参数 SHA-256（命令原文不落 Java）',
+  args_preview           VARCHAR(512) NOT NULL DEFAULT '' COMMENT '参数短预览（≤512 字符；不含密钥/正文）',
+  state                  VARCHAR(24)  NOT NULL COMMENT 'queued/running/cancel_requested/succeeded/failed/timed_out/cancelled/cancel_failed/unknown',
+  attempt_no             INT          NOT NULL DEFAULT 0 COMMENT 'claim 次数（0=未被执行者领取）',
+  timeout_seconds        INT          NOT NULL DEFAULT 900 COMMENT '后台超时秒数（创建时钳制 [1, max-timeout]）',
+  container_name         VARCHAR(128) DEFAULT NULL COMMENT '执行容器名（心跳上报；3B 孤儿对账用）',
+  worker_id              VARCHAR(64)  DEFAULT NULL COMMENT '最近 claim 的执行者ID；租约清扫置 NULL',
+  fencing_token          CHAR(64)     DEFAULT NULL COMMENT 'fencing 令牌（claim 生成；旧令牌写入 409）；租约清扫置 NULL',
+  lease_expires_at       DATETIME(3)  DEFAULT NULL COMMENT '租约到期时间（心跳续约；过期由 Java 清扫器置 unknown）',
+  exit_code              INT          DEFAULT NULL COMMENT '进程退出码（结果上报；NULL=未结束/未知）',
+  timed_out              TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否超时被 kill（1=是）',
+  cancelled              TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否被取消（1=是）',
+  truncated              TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '输出是否因配额被截断（1=是）',
+  stdout_bytes           BIGINT       NOT NULL DEFAULT 0 COMMENT 'stdout 累计字节数（Python 上报）',
+  stderr_bytes           BIGINT       NOT NULL DEFAULT 0 COMMENT 'stderr 累计字节数（Python 上报）',
+  spool_ref              VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'spool 相对引用（{user_id}/{task_id}/{job_id}）；空=无输出',
+  error_code             VARCHAR(64)  DEFAULT NULL COMMENT '错误码（如 exec_failed/timeout/kill_failed；短枚举）',
+  error_message          VARCHAR(512) DEFAULT NULL COMMENT '错误摘要（≤512 字符；禁止正文/宿主路径）',
+  cancel_requested_at    DATETIME(3)  DEFAULT NULL COMMENT '用户/任务 stop 发起取消的时间（confirmed 之前）',
+  created_at             DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  started_at             DATETIME(3)  DEFAULT NULL COMMENT '首次 claim 开始时间',
+  finished_at            DATETIME(3)  DEFAULT NULL COMMENT '进入终态的时间（unknown 不写）',
+  output_retention_until DATETIME(3)  DEFAULT NULL COMMENT '输出保留截止（结果落库时写；3B 清理依据）',
+  PRIMARY KEY (job_id),
+  UNIQUE KEY uk_harness_jobs_idempotency_key (idempotency_key),
+  KEY idx_harness_jobs_task_created (task_id, created_at),
+  KEY idx_harness_jobs_state_lease (state, lease_expires_at),
+  KEY idx_harness_jobs_user_state (user_id, state)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Harness 后台 Job 控制面（H3A-J；claim/fencing/租约/配额/输出游标）';
+
+-- H3A-J 增量合计：新增 1 张表（harness_jobs）；新增后 schema.sql 共 36 张表。
+
+-- ============================================================================
+-- C3-C 增量（Batch3C，additive）：tool_executions / tool_execution_attempts — 工具执行账本
+-- ============================================================================
+--   为什么需要：工具执行需要可追溯真源（一次逻辑调用 + 每次实际尝试），支撑重试/unknown
+--     人工确认/审计；Java 提供内部 API 创建（幂等键）/attempt 开始与结束/finish/查询。
+--   状态机（设计 §7.2）：pending → running → succeeded/failed/unknown；
+--     failed → retry_wait → running；succeeded/unknown 不可逆，unknown 禁止自动重跑（C6）。
+--   边界：不建物理外键；完整参数不落 Java（只存 args_hash/args_preview）；正文留在
+--     LangGraph checkpoint / tool_result_events；不建第二套 Job/队列。
+--   写权归属：Java（tool/ledger 包）；Python 只经 /api/v1/internal/tool-executions 读写。
+--   迁移脚本见 database/migrations/2026-11-28_tool_ledger.sql
+--   （回滚脚本同目录 2026-11-28_tool_ledger_rollback.sql）。
+DROP TABLE IF EXISTS tool_execution_attempts;
+DROP TABLE IF EXISTS tool_executions;
+CREATE TABLE tool_executions (
+  execution_id  VARCHAR(36)  NOT NULL COMMENT '逻辑执行ID（Java 生成 UUID，跨进程唯一）',
+  idempotency_key CHAR(64)   NOT NULL COMMENT '幂等键：sha256(task_id|run_id|step_order|tool_call_id|tool|args_hash)',
+  task_id       BIGINT       NOT NULL COMMENT '归属任务ID（tasks.id；逻辑关联，无物理外键）',
+  run_id        VARCHAR(64)  DEFAULT NULL COMMENT '来源运行ID（task_runs.run_id；可空）',
+  step_order    INT          NOT NULL COMMENT 'ReAct 步骤序号（与 task_steps.step_order 同口径）',
+  tool_call_id  VARCHAR(64)  NOT NULL COMMENT 'LLM tool_calls 调用ID（与 step_order 共同定位一次调用）',
+  tool          VARCHAR(64)  NOT NULL COMMENT '工具编码（file_read/shell_exec/...）',
+  args_hash     CHAR(64)     NOT NULL COMMENT '规范化参数 SHA-256（参数原文不落 Java）',
+  args_preview  VARCHAR(512) NOT NULL DEFAULT '' COMMENT '参数短预览（≤512 字符；不含密钥/正文）',
+  retry_mode    VARCHAR(16)  NOT NULL DEFAULT 'never' COMMENT '重试策略快照：never/transient/idempotent',
+  max_attempts  INT          NOT NULL DEFAULT 1 COMMENT '最大 attempt 数（策略快照；设计 §7.5 上限 3）',
+  state         VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT 'pending/running/succeeded/failed/unknown/retry_wait',
+  attempt_count INT          NOT NULL DEFAULT 0 COMMENT '已创建 attempt 数（以 attempts 唯一键为准）',
+  result_ref    VARCHAR(255) DEFAULT NULL COMMENT '结果引用（Job ID 或 tool_result_event 引用；不存正文）',
+  error_class   VARCHAR(32)  DEFAULT NULL COMMENT 'RetryableTransient/NonRetryable/OutcomeUnknown/SideEffectCommitted',
+  error_code    VARCHAR(64)  DEFAULT NULL COMMENT '错误码（短枚举；便于检索）',
+  error_message VARCHAR(512) DEFAULT NULL COMMENT '错误摘要（≤512 字符；禁止正文/宿主路径）',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最近状态变更时间',
+  finished_at   DATETIME(3)  DEFAULT NULL COMMENT '进入终态的时间（unknown 也写；retry_wait 不写）',
+  PRIMARY KEY (execution_id),
+  UNIQUE KEY uk_tool_executions_idempotency_key (idempotency_key),
+  KEY idx_tool_executions_task_created (task_id, created_at),
+  KEY idx_tool_executions_run_step (run_id, step_order),
+  KEY idx_tool_executions_state_updated (state, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='工具执行账本：一次逻辑工具调用（C3-C；Java 单写，参数只存 hash/preview）';
+CREATE TABLE tool_execution_attempts (
+  attempt_id    VARCHAR(36)  NOT NULL COMMENT '尝试ID（Java 生成 UUID）',
+  execution_id  VARCHAR(36)  NOT NULL COMMENT '所属逻辑执行ID（tool_executions.execution_id；逻辑关联，无物理外键）',
+  attempt_no    INT          NOT NULL COMMENT '第几次尝试（从 1 起，(execution_id, attempt_no) 唯一）',
+  state         VARCHAR(16)  NOT NULL DEFAULT 'running' COMMENT 'running/succeeded/failed/unknown（attempt 不承载 retry_wait）',
+  worker_id     VARCHAR(64)  DEFAULT NULL COMMENT '执行者ID（进程内唯一）',
+  fencing_token CHAR(64)     DEFAULT NULL COMMENT 'fencing 令牌快照（旧 attempt 迟到写入由 Java 拒绝）',
+  started_at    DATETIME(3)  DEFAULT NULL COMMENT '本次尝试开始时间',
+  finished_at   DATETIME(3)  DEFAULT NULL COMMENT '本次尝试结束时间',
+  duration_ms   INT          DEFAULT NULL COMMENT '耗时毫秒（Java 依据时间列计算，不采信客户端）',
+  error_class   VARCHAR(32)  DEFAULT NULL COMMENT '错误分类（与 tool_executions.error_class 同口径）',
+  result_ref    VARCHAR(255) DEFAULT NULL COMMENT '结果引用（Job ID 或 tool_result_event 引用；不存正文）',
+  PRIMARY KEY (attempt_id),
+  UNIQUE KEY uk_tool_execution_attempts_no (execution_id, attempt_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='工具执行账本：每次实际尝试（C3-C；旧 attempt 不得覆盖新 attempt）';
+
+-- C3-C 增量合计：新增 2 张表（tool_executions/tool_execution_attempts）；新增后 schema.sql 共 39 张表。
+
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）

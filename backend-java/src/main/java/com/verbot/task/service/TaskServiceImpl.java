@@ -26,6 +26,7 @@ import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.exception.PlanStateConflictException;
 import com.verbot.common.util.AesUtils;
+import com.verbot.harness.service.HarnessJobService;
 import com.verbot.task.dto.Attachment;
 import com.verbot.task.dto.StepTag;
 import com.verbot.task.dto.TaskPlanStep;
@@ -246,6 +247,15 @@ public class TaskServiceImpl implements TaskService {
      */
     @Autowired
     private PlanDecisionPythonClient planDecisionPythonClient;
+
+    /**
+     * Harness 后台 Job 级联（H3A-J / A5）。
+     *
+     * <p>字段注入：既有单测用 16 参构造器手工实例化，本卡只允许新增，不改构造器签名；
+     * 为 {@code null}（纯单测）时级联 no-op。</p>
+     */
+    @Autowired
+    private HarnessJobService harnessJobService;
 
     public TaskServiceImpl(TaskMapper taskMapper,
                            TaskStepMapper taskStepMapper,
@@ -765,6 +775,8 @@ public class TaskServiceImpl implements TaskService {
      *   <li>Python 调用抛错时只写 {@code stop_error}（"失败"），仍按既有 best-effort
      *       语义把本地状态收口为 cancelled（Python 可能已无运行上下文），
      *       但绝不写 confirmed —— 前端据此区分"已安全停止"与"请求已发/未确认"。</li>
+     *   <li>H3B-J：级联后最多等 5s 观察该 run 的 Job 终态；未确认追加
+     *       {@code stop_error=harness_jobs_not_confirmed}，Task 仍按 best-effort 收口。</li>
      * </ol>
      */
     TaskStopData stop(long userId, long taskId) {
@@ -777,6 +789,9 @@ public class TaskServiceImpl implements TaskService {
         // R-07：先落"已请求"再调 Python；写失败说明状态被并发推进，下面 CAS 会按同一口径拒绝
         LocalDateTime requestedAt = LocalDateTime.now();
         taskWriteTxService.recordStopRequested(taskId, userId, requestedAt);
+
+        // H3A-J：在 run 被收口前取一次 active run_id，供 Python stop 后的 Job 级联使用
+        TaskRun activeRunBeforeStop = taskRunService.findActiveRun(taskId);
 
         LocalDateTime confirmedAt = null;
         String stopError = null;
@@ -791,15 +806,33 @@ public class TaskServiceImpl implements TaskService {
             stopError = truncateStopError(ex.getMessage());
             log.warn("停止任务时 Python 侧未确认（task_id={}），按 best-effort 收口：{}", taskId, stopError);
         }
+        // H3A-J / A5：Task stop 级联后台 Job（queued→cancelled、running→cancel_requested）。
+        cancelHarnessJobsBestEffort(activeRunBeforeStop);
+        // H3B-J：最多等待 stop-wait-seconds（默认 5s）观察 Job 终态；未确认只写 stop_error，
+        // 仍按既有 best-effort 收口 Task（3B 不把等待失败变成新的 Task 状态）。
+        boolean harnessJobsConfirmed = awaitHarnessJobsBestEffort(activeRunBeforeStop);
+        if (!harnessJobsConfirmed) {
+            stopError = mergeStopError(stopError, "harness_jobs_not_confirmed");
+            log.warn("Task stop 后后台 Job 未确认终态（task_id={} run_id={}），写入 stop_error：{}",
+                    taskId,
+                    activeRunBeforeStop == null ? null : activeRunBeforeStop.getRunId(),
+                    stopError);
+        }
         // P5/V5：active run 立即收口并归还并发槽（不能只改 tasks.status，否则槽泄漏）
         LocalDateTime now = LocalDateTime.now();
         // P5/R7：条件更新；并发回调已把任务推进到终态时返回 false，不覆盖终态
         if (!taskWriteTxService.cancelTaskWithStop(taskId, userId, now, confirmedAt, stopError)) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，停止指令未生效");
         }
-        String message = confirmedAt != null
-                ? "已停止执行"
-                : "停止请求已下发，Python 未确认（best-effort 收口）";
+        String message;
+        if (confirmedAt != null && harnessJobsConfirmed) {
+            message = "已停止执行";
+        } else if (confirmedAt != null) {
+            // Python 已确认但后台 Job 未确认：不声称安全停止，详情由 stop_error 说明
+            message = "已停止执行，后台任务未确认结束（best-effort 收口）";
+        } else {
+            message = "停止请求已下发，Python 未确认（best-effort 收口）";
+        }
         return new TaskStopData(taskId, STATUS_CANCELLED, now, message,
                 requestedAt, confirmedAt, stopError);
     }
@@ -811,6 +844,54 @@ public class TaskServiceImpl implements TaskService {
         }
         String trimmed = message.strip();
         return trimmed.length() <= 255 ? trimmed : trimmed.substring(0, 255);
+    }
+
+    /** 合并 stop_error：已有 Python 错误时追加；合并结果仍按列宽截断。 */
+    private static String mergeStopError(String existing, String extra) {
+        if (existing == null || existing.isBlank()) {
+            return extra;
+        }
+        return truncateStopError(existing + "; " + extra);
+    }
+
+    /**
+     * H3A-J / A5：把该 run 下的后台 Job 级联为取消（queued→cancelled、running→cancel_requested）。
+     *
+     * <p><b>不阻塞 Task 收口</b>：任何异常只记日志，绝不让 stop 失败或回滚 Task 状态。
+     * 纯单测（构造器实例化、字段未注入）时 {@code harnessJobService == null}，直接 no-op。</p>
+     */
+    private void cancelHarnessJobsBestEffort(TaskRun activeRun) {
+        if (harnessJobService == null || activeRun == null
+                || !StringUtils.hasText(activeRun.getRunId())) {
+            return;
+        }
+        try {
+            harnessJobService.cancelByRun(activeRun.getRunId());
+        } catch (RuntimeException e) {
+            log.warn("Task stop 级联 harness job 失败（不阻塞 Task 收口）：task_id={} run_id={}",
+                    activeRun.getTaskId(), activeRun.getRunId(), e);
+        }
+    }
+
+    /**
+     * H3B-J：等待该 run 的后台 Job 全部进入终态（最多 {@code stop-wait-seconds}，默认 5s）。
+     *
+     * <p><b>只做观测</b>：false 只让调用方写 {@code stop_error}，不阻断/回滚 Task 收口；
+     * 任何异常按「未确认」处理。纯单测未注入 {@code harnessJobService} 或没有 active run
+     * 时直接视为确认（保持既有 stop 行为不变）。</p>
+     */
+    private boolean awaitHarnessJobsBestEffort(TaskRun activeRun) {
+        if (harnessJobService == null || activeRun == null
+                || !StringUtils.hasText(activeRun.getRunId())) {
+            return true;
+        }
+        try {
+            return harnessJobService.awaitRunTerminal(activeRun.getRunId());
+        } catch (RuntimeException e) {
+            log.warn("Task stop 等待 harness job 终态异常（按未确认处理，不阻断收口）："
+                    + "task_id={} run_id={}", activeRun.getTaskId(), activeRun.getRunId(), e);
+            return false;
+        }
     }
 
     /**

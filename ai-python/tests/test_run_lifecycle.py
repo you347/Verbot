@@ -412,6 +412,98 @@ def test_restart_resume_error_callback_carries_original_run_id(
     assert orch._CTX_BREADCRUMB_KEY.format(task_id=_TASK_ID) not in redis.store
 
 
+def test_restart_resume_revalidates_mandate_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B25-02：重启后面包屑带回 mandate 快照，续跑前必须经 Java 实时复核。"""
+    redis = _FakeBreadcrumbRedis()
+    monkeypatch.setattr("app.core.state.get_redis", lambda: redis)
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_running_tasks", {})
+
+    calls: list[tuple[int, int]] = []
+
+    class _FakeJavaClient:
+        async def get_task_mandate(self, task_id: int, mandate_id: int) -> dict[str, Any]:
+            calls.append((task_id, mandate_id))
+            return {
+                "active": True,
+                "revoked": False,
+                "policy_version": "pv-test",
+                "scope": {
+                    "workspace_path": str(AI_PYTHON_DIR),
+                    "allowed_tools": ["file_read"],
+                },
+            }
+
+        async def report_task_status(self, task_id: int, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient()
+    )
+
+    observed: dict[str, Any] = {}
+
+    class _ResumeGraph:
+        async def ainvoke(self, command: Any, config: Any = None) -> dict[str, Any]:
+            observed["resumed"] = True
+            return {"final_output": "续跑完成"}
+
+    monkeypatch.setattr(orch, "_get_task_graph", lambda: _ResumeGraph())
+
+    ctx = _ctx()
+    ctx.workspace_path = str(AI_PYTHON_DIR)
+    ctx.mandate_policy_version = "pv-test"
+    ctx.mandate_id = 9
+    ctx.mandate_allowed_tools = ["file_read"]
+
+    async def _scenario() -> None:
+        await orch._remember_ctx_breadcrumb(ctx)
+        orch._running_tasks.clear()
+        await orch.submit_user_input(task_id=_TASK_ID, content="确认", input_type="text")
+        handle = orch._task_handles.get(_TASK_ID)
+        assert handle is not None
+        await handle
+
+    run(_scenario())
+
+    assert calls == [(_TASK_ID, 9)], "resume 前必须向 Java 实时复核 mandate"
+    assert observed.get("resumed") is True
+    assert _TASK_ID not in orch._running_tasks
+
+
+def test_breadcrumb_roundtrips_mandate_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B25-02：mandate_id/工具集随面包屑持久化；旧面包屑缺字段时按 0/[] 兼容。"""
+    redis = _FakeBreadcrumbRedis()
+    monkeypatch.setattr("app.core.state.get_redis", lambda: redis)
+
+    ctx = _ctx()
+    ctx.mandate_policy_version = "pv-test"
+    ctx.mandate_id = 42
+    ctx.mandate_allowed_tools = ["file_read", "file_write"]
+
+    async def _scenario() -> Any:
+        await orch._remember_ctx_breadcrumb(ctx)
+        return await orch._restore_ctx_breadcrumb(_TASK_ID)
+
+    restored = run(_scenario())
+
+    assert restored is not None
+    assert restored.mandate_id == 42
+    assert restored.mandate_allowed_tools == ["file_read", "file_write"]
+    assert restored.mandate_policy_version == "pv-test"
+
+    # 旧面包屑（无 mandate 字段）→ 0/[]，续跑按无 mandate 任务保持旧行为。
+    redis.store[orch._CTX_BREADCRUMB_KEY.format(task_id=_TASK_ID)] = _legacy_breadcrumb()
+    legacy = run(orch._restore_ctx_breadcrumb(_TASK_ID))
+    assert legacy is not None
+    assert legacy.mandate_id == 0
+    assert legacy.mandate_allowed_tools == []
+
+
 def test_legacy_breadcrumb_without_run_id_skips_heartbeat(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

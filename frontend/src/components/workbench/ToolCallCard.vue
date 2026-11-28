@@ -13,10 +13,13 @@
  *   - 执行中的步骤可能还没有参数/结果（契约已知边界）：那就只渲染骨架，不填假文本。
  * 关于「重试」：后端没有针对单步的重试接口，故卡片不出现重试按钮（不做点了没反应的假按钮）。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { status_meta } from '@/utils/status'
 import type { TaskStepVerification } from '@/api/task'
+import { useJobStore } from '@/stores/job'
+import { useTaskStore } from '@/stores/task'
 import { verification_view } from './verification'
+import JobOutput from './JobOutput.vue'
 import type { WorkbenchStep } from './types'
 
 const props = withDefaults(
@@ -46,6 +49,11 @@ const props = withDefaults(
      * 缺失（null）= 没有校验信息，整块不渲染；有状态无证据时只显示状态/原因。
      */
     verification?: TaskStepVerification | null
+    /**
+     * H3B-F：可选的后台 Job ID（父组件已知时直接传入）。
+     * 未传时仅从真实输出摘要/JobStore 中解析，不猜测。
+     */
+    job_id?: string | null
   }>(),
   {
     description: '',
@@ -57,7 +65,8 @@ const props = withDefaults(
     tags: null,
     input_params: null,
     output_result: null,
-    verification: null
+    verification: null,
+    job_id: null
   }
 )
 
@@ -144,6 +153,88 @@ const progress_pct = computed(() => {
 
 /** 写后校验视图：null → 整块不渲染；has_evidence=false → 只显示状态/原因（优雅降级） */
 const verify = computed(() => verification_view(props.verification))
+
+/* -------------------------------------------------------------------------- */
+/* H3B-F：后台 Job 入口（最小）                                                */
+/*   真实来源只有两类：显式 job_id prop、输出摘要/JSON 中真实出现的 job_id；    */
+/*   若输出明确说明「已提交后台执行」，回退到 JobStore 中同任务同工具的最新 Job。 */
+/* -------------------------------------------------------------------------- */
+
+const UUID_PATTERN =
+  '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+const UUID_RE = new RegExp(`^${UUID_PATTERN}$`)
+
+const job_store = useJobStore()
+const task_store = useTaskStore()
+const job_output_open = ref(false)
+
+/** 从 JSON 对象（可嵌套 data）里取真实 job_id；不猜、不补造 */
+function job_id_from_value(value: unknown, depth = 0): string {
+  if (depth > 3 || value == null) return ''
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = job_id_from_value(item, depth + 1)
+      if (found) return found
+    }
+    return ''
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const direct = typeof record.job_id === 'string' ? record.job_id.trim() : ''
+    if (direct && UUID_RE.test(direct)) return direct
+    if ('data' in record) return job_id_from_value(record.data, depth + 1)
+  }
+  return ''
+}
+
+/** 从输出摘要提取 job_id（JSON 优先，其次 job_id=.../job_id: ... 文本） */
+function extract_job_id(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const found = job_id_from_value(JSON.parse(trimmed))
+      if (found) return found
+    } catch {
+      // 非 JSON：继续文本匹配
+    }
+  }
+  const match = trimmed.match(
+    new RegExp(`"?job_id"?\\s*[=:]\\s*"?(${UUID_PATTERN})`, 'i')
+  )
+  return match?.[1] ?? ''
+}
+
+const background_hint = computed(() =>
+  /后台(执行|任务)/.test(String(props.output_result ?? ''))
+)
+
+// 结果明确是后台提交但本地尚无 Job 列表时，按当前任务补拉一次（真实 API，不伪造）
+watch(
+  () => [background_hint.value, task_store.current_task?.id ?? null] as const,
+  ([hint, task_id]) => {
+    if (!hint || task_id == null) return
+    if (job_store.jobsForTask(task_id).length > 0) return
+    void job_store.fetchJobs(task_id)
+  },
+  { immediate: true }
+)
+
+const resolved_job_id = computed(() => {
+  const explicit = typeof props.job_id === 'string' ? props.job_id.trim() : ''
+  if (explicit && UUID_RE.test(explicit)) return explicit
+  const parsed = extract_job_id(String(props.output_result ?? ''))
+  if (parsed) return parsed
+  // 工具结果摘要明确是后台提交时，才回退到 JobStore；同任务同工具必须唯一才链接
+  // （避免同一会话多个任务/多次同名工具调用时把入口指到错误的 Job）
+  if (!background_hint.value) return ''
+  const task_id = task_store.current_task?.id ?? null
+  if (task_id == null) return ''
+  const candidates = job_store
+    .jobsForTask(task_id)
+    .filter((job) => !props.tool || job.tool === props.tool)
+  return candidates.length === 1 ? candidates[0].job_id : ''
+})
 </script>
 
 <template>
@@ -231,8 +322,22 @@ const verify = computed(() => verification_view(props.verification))
       </button>
     </div>
 
+    <!-- H3B-F：后台 Job 入口（仅当真实拿到 job_id 时渲染；输出正文走 JobOutput/HTTP） -->
+    <div v-if="resolved_job_id" class="tcard__section tcard__job" data-h3b-tool-job>
+      <button
+        type="button"
+        class="tcard__toggle"
+        :aria-expanded="job_output_open"
+        data-h3b-tool-job-toggle
+        @click="job_output_open = !job_output_open"
+      >
+        {{ job_output_open ? '收起后台任务' : '查看后台任务' }}
+      </button>
+      <JobOutput v-if="job_output_open" :job_id="resolved_job_id" />
+    </div>
+
     <!-- 执行中且尚无结果：只留一个真实的状态说明，不填占位假文本 -->
-    <p v-else-if="is_active" class="tcard__pending">
+    <p v-if="!has_result && is_active" class="tcard__pending">
       工具执行中：参数与结果会在任务详情刷新后显示。
     </p>
   </article>

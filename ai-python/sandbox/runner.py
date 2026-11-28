@@ -31,7 +31,9 @@ L2 Docker 沙箱执行器：把不可信代码 / Shell 命令放进隔离容器�
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -39,10 +41,17 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from app.core.config import settings
+from app.jobs.spool import (
+    SpoolPaths,
+    SpoolUnavailableError,
+    ensure_spool_available,
+    job_spool_paths,
+)
 from app.schemas.common import ApiError, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -67,6 +76,36 @@ TMPFS_TMP_NET = "/tmp:rw,size=128m"
 
 #: 单次返回给模型的输出上限（超出置 ``truncated=True``，禁止静默截断）
 MAX_OUTPUT_CHARS = 20000
+
+# ---------------------------------------------------------------------------
+# 流式 Job 输出（H3A-P1；与 R-Batch3A §5.2 配置默认值一致，不得自行放宽）
+# ---------------------------------------------------------------------------
+
+#: reader 单次从容器管道读取的字节上限（禁止把整段输出读进内存）
+STREAM_READ_BYTES = 64 * 1024
+#: 单条流（stdout / stderr）的硬配额
+MAX_STREAM_BYTES = 10 * 1024 * 1024
+#: 单个 Job 两流合计的硬配额
+MAX_JOB_BYTES = 20 * 1024 * 1024
+#: 后台 Job 超时硬上限（单次 spec 不得超过；同步路径仍为 120 秒）
+MAX_STREAMING_TIMEOUT_SECONDS = 3600
+
+STREAM_STDOUT = "stdout"
+STREAM_STDERR = "stderr"
+
+#: 流式 Job 容器名前缀（复用 ``verbot-`` 前缀规则）
+JOB_CONTAINER_PREFIX = "verbot-job"
+
+#: 容器 label（供运维/对账识别本执行器创建的后台 Job 容器）
+LABEL_MANAGED = "verbot.managed"
+LABEL_JOB_ID = "verbot.job_id"
+LABEL_TASK_ID = "verbot.task_id"
+LABEL_RUN_ID = "verbot.run_id"
+LABEL_WORKER_ID = "verbot.worker_id"
+
+#: label 值只允许安全字符（禁止换行/控制字符；run_id 允许为空）
+_LABEL_VALUE_RE = re.compile(r"^[A-Za-z0-9_.:@/+=-]*$")
+_LABEL_VALUE_MAX = 64
 
 #: 沙箱目录（本文件所在目录）
 SANDBOX_DIR = Path(__file__).resolve().parent
@@ -312,10 +351,15 @@ class SandboxExecutor:
         network: str,
         tmpfs: str,
         workdir: str = "/workspace",
+        labels: Optional[Mapping[str, str]] = None,
     ) -> list[str]:
         exe = self.docker_path()
         if exe is None:  # pragma: no cover - 由 assert_available 先行拦截
             raise SandboxUnavailableError()
+        # H3A-P1：label 为 additive 参数；缺省 None 时 argv 与既有同步路径逐字节一致。
+        label_args: list[str] = []
+        for key, value in (labels or {}).items():
+            label_args += ["--label", f"{key}={value}"]
         argv = [
             exe, "run", "--rm", "--name", name,
             f"--memory={MEMORY_LIMIT}",
@@ -329,6 +373,7 @@ class SandboxExecutor:
             "-e", "HOME=/tmp",
             "-e", "PYTHONDONTWRITEBYTECODE=1",
             *self._mounts(workspace_path=workspace_path, writable_output=writable_output),
+            *label_args,
             image,
         ]
         return argv
@@ -514,18 +559,662 @@ def get_sandbox_executor() -> SandboxExecutor:
     return _executor
 
 
+# ---------------------------------------------------------------------------
+# H3A-P1：流式 Job（执行期有界，不走同步 capture_output）
+# ---------------------------------------------------------------------------
+
+
+def _label_value(name: str, value: object, *, allow_empty: bool) -> str:
+    """校验 Docker label 值（禁止换行/控制字符/超长，防止日志与对账被污染）。"""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} 必须是字符串")
+    if not value:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{name} 不能为空")
+    if len(value) > _LABEL_VALUE_MAX or not _LABEL_VALUE_RE.fullmatch(value):
+        raise ValueError(f"{name} 含非法字符或超过 {_LABEL_VALUE_MAX} 字符")
+    return value
+
+
+@dataclass
+class StreamingJobSpec:
+    """一个后台流式 Job 的执行参数（H3A-P2 从 ``request.json`` 构造）。"""
+
+    tool: str                 # code_exec | shell_exec
+    payload: dict             # source/command/workspace_path
+    job_id: str
+    task_id: int
+    run_id: Optional[str]
+    user_id: int
+    worker_id: str
+    spool_root: str
+    timeout_s: int
+    #: ``stream``: "stdout"|"stderr"；``offset``: 写入后的新 offset；
+    #: ``length``: 本次写入字节数。只在成功写入后触发；异常必须吞掉，不影响 drain。
+    on_output: Optional[Callable[[str, int, int], None]] = None
+
+
+@dataclass
+class StreamingJobResult:
+    """流式 Job 的终态结果。
+
+    ``timed_out`` 只由调用方（H3A-P2）在**确认 kill 后**决定；runner 自身
+    （包括 ``wait`` 超时）绝不把等待超时伪称为执行超时。
+    """
+
+    exit_code: int
+    stdout_bytes: int = 0
+    stderr_bytes: int = 0
+    truncated: bool = False
+    timed_out: bool = False
+    killed: bool = False
+    container_name: str = ""
+    error_message: Optional[str] = None
+
+
+def _validate_streaming_spec(spec: StreamingJobSpec) -> None:
+    """在创建任何容器/文件前校验 spec（fail-fast，不消费配额）。"""
+    if not isinstance(spec, StreamingJobSpec):
+        raise TypeError("spec 必须是 StreamingJobSpec")
+
+    if spec.tool not in ("code_exec", "shell_exec"):
+        raise ValueError("tool 只支持 code_exec / shell_exec")
+    if not isinstance(spec.payload, dict):
+        raise ValueError("payload 必须是 dict")
+
+    content_key = "source" if spec.tool == "code_exec" else "command"
+    content = spec.payload.get(content_key)
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError(f"payload.{content_key} 不能为空")
+
+    workspace = spec.payload.get("workspace_path")
+    if workspace is not None:
+        try:
+            workspace_fs = os.fspath(workspace)
+        except TypeError as exc:
+            raise ValueError("payload.workspace_path 必须是字符串路径") from exc
+        if not isinstance(workspace_fs, str):
+            raise ValueError("payload.workspace_path 必须是字符串路径")
+
+    if spec.run_id is not None:
+        _label_value("run_id", spec.run_id, allow_empty=True)
+    _label_value("worker_id", spec.worker_id, allow_empty=False)
+
+    if isinstance(spec.timeout_s, bool) or not isinstance(spec.timeout_s, int):
+        raise ValueError("timeout_s 必须是整数")
+    if not 1 <= spec.timeout_s <= MAX_STREAMING_TIMEOUT_SECONDS:
+        raise ValueError(f"timeout_s 必须在 1..{MAX_STREAMING_TIMEOUT_SECONDS} 秒之间")
+
+    if not isinstance(spec.spool_root, (str, os.PathLike)):
+        raise ValueError("spool_root 必须是路径")
+    try:
+        spool_root_fs = os.fspath(spec.spool_root)
+    except TypeError as exc:
+        raise ValueError("spool_root 必须是路径") from exc
+    if not isinstance(spool_root_fs, str):
+        raise ValueError("spool_root 必须是字符串路径")
+    if spec.on_output is not None and not callable(spec.on_output):
+        raise ValueError("on_output 必须是可调用对象或 None")
+
+
+def _job_labels(spec: StreamingJobSpec) -> dict[str, str]:
+    """后台 Job 容器 label（不含命令、宿主路径等敏感信息）。"""
+    return {
+        LABEL_MANAGED: "true",
+        LABEL_JOB_ID: spec.job_id.strip().lower(),
+        LABEL_TASK_ID: str(spec.task_id),
+        LABEL_RUN_ID: "" if spec.run_id is None else spec.run_id,
+        LABEL_WORKER_ID: spec.worker_id,
+    }
+
+
+def _streaming_argv(
+    executor: SandboxExecutor,
+    spec: StreamingJobSpec,
+    container_name: str,
+    labels: Mapping[str, str],
+) -> list[str]:
+    """复用 ``_base_argv`` 的 §四 安全参数，只追加 label 与内层命令。"""
+    if spec.tool == "code_exec":
+        inner = ["python", "-c", str(spec.payload["source"])]
+    else:
+        inner = ["sh", "-c", str(spec.payload["command"])]
+
+    workspace = spec.payload.get("workspace_path")
+    workspace_path = os.fspath(workspace) if workspace is not None else None
+    return executor._base_argv(
+        name=container_name,
+        image=EXEC_IMAGE,
+        workspace_path=workspace_path,
+        writable_output=True,
+        network="none",
+        tmpfs=TMPFS_TMP,
+        labels=labels,
+    ) + inner
+
+
+def _meta_payload(spec: StreamingJobSpec, container_name: str) -> dict[str, object]:
+    """meta.json 内容：**不含命令原文与宿主路径**。"""
+    created_at = (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    return {
+        "job_id": spec.job_id.strip().lower(),
+        "task_id": spec.task_id,
+        "run_id": spec.run_id,
+        "tool": spec.tool,
+        "container_name": container_name,
+        "created_at": created_at,
+    }
+
+
+def _write_meta_atomic(path: Path, payload: dict[str, object]) -> None:
+    """原子写 meta.json（临时文件 + ``os.replace``），避免 Java 读到半截 JSON。"""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    """尽力收紧 spool 权限（Windows 语义有限，失败不阻断 Job）。"""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _write_all(handle: object, data: bytes) -> int:
+    """把 ``data`` 全部阻塞写入文件；返回实际写入字节数。
+
+    文件以 ``buffering=0`` 打开，直接落到 OS 页缓存：磁盘慢时阻塞 reader 线程，
+    从而反压容器管道；不在 Python 侧堆积无界内存。
+    """
+    view = memoryview(data)
+    written = 0
+    while view:
+        count = handle.write(view)  # type: ignore[attr-defined]
+        if not count or count <= 0:  # pragma: no cover - 常规文件不会短写
+            raise OSError("spool 短写")
+        written += count
+        view = view[count:]
+    return written
+
+
+class StreamingJobHandle:
+    """一个正在运行的后台流式 Job。
+
+    - 两个 reader 线程分别 drain stdout/stderr，直接阻塞写 spool 文件；
+    - 单流 10MB / 单 Job 20MB 硬配额，超出后继续 drain 并丢弃，``truncated=True``；
+    - ``kill()`` 执行真实 ``docker kill`` 并等待 CLI 退出，未确认返回 ``False``；
+    - ``wait()`` 只 join reader 线程并返回事实，不自行决定 ``timed_out``。
+    """
+
+    def __init__(
+        self,
+        *,
+        spec: StreamingJobSpec,
+        container_name: str,
+        paths: SpoolPaths,
+        proc: subprocess.Popen,
+        executor: SandboxExecutor,
+        stdout_file: object,
+        stderr_file: object,
+        max_stream_bytes: int,
+        max_job_bytes: int,
+    ) -> None:
+        self.spec = spec
+        self.container_name = container_name
+        self._paths = paths
+        self._proc = proc
+        self._executor = executor
+        self._stdout_file = stdout_file
+        self._stderr_file = stderr_file
+        self._on_output = spec.on_output
+        self._job_id = spec.job_id
+        self._tool = spec.tool
+        self._started_at = time.monotonic()
+
+        self._quota_lock = threading.Lock()
+        self._stats_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._finish_lock = threading.Lock()
+
+        self._stream_remaining = {
+            STREAM_STDOUT: max(0, int(max_stream_bytes)),
+            STREAM_STDERR: max(0, int(max_stream_bytes)),
+        }
+        self._job_remaining = max(0, int(max_job_bytes))
+
+        self._stdout_bytes = 0
+        self._stderr_bytes = 0
+        self._truncated = False
+        self._killed = False
+        self._error: Optional[str] = None
+        self._result: Optional[StreamingJobResult] = None
+        self._callback_error_logged = False
+        self._write_failed = False
+
+        self._threads = [
+            threading.Thread(
+                target=self._reader,
+                args=(STREAM_STDOUT, proc.stdout, stdout_file),
+                name=f"{container_name}-stdout",
+                daemon=True,
+            ),
+            threading.Thread(
+                target=self._reader,
+                args=(STREAM_STDERR, proc.stderr, stderr_file),
+                name=f"{container_name}-stderr",
+                daemon=True,
+            ),
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    # -- 对外属性 -----------------------------------------------------------
+
+    @property
+    def stdout_bytes(self) -> int:
+        """stdout 实际写入 spool 的字节数（不含被配额丢弃的部分）。"""
+        with self._stats_lock:
+            return self._stdout_bytes
+
+    @property
+    def stderr_bytes(self) -> int:
+        """stderr 实际写入 spool 的字节数（不含被配额丢弃的部分）。"""
+        with self._stats_lock:
+            return self._stderr_bytes
+
+    @property
+    def truncated(self) -> bool:
+        """任一输出流是否因配额/写入失败而被截断（禁止静默截断）。"""
+        with self._state_lock:
+            return self._truncated
+
+    # -- reader / 配额 ------------------------------------------------------
+
+    def _reserve(self, stream_name: str, length: int) -> int:
+        """在同一把锁内预留两流共享的 Job 配额，返回可写字节数。"""
+        with self._quota_lock:
+            allowed = min(
+                length,
+                self._stream_remaining.get(stream_name, 0),
+                self._job_remaining,
+            )
+            if allowed > 0:
+                self._stream_remaining[stream_name] -= allowed
+                self._job_remaining -= allowed
+            return max(0, allowed)
+
+    def _mark_truncated(self, reason: str) -> None:
+        with self._state_lock:
+            first = not self._truncated
+            self._truncated = True
+        if first:
+            logger.warning(
+                "流式沙箱输出被截断（%s）：job_id=%s tool=%s",
+                reason,
+                self._job_id,
+                self._tool,
+            )
+
+    def _record_error(self, message: str) -> None:
+        """记录首个错误（不含宿主路径）；重复错误只打日志，不覆盖首因。"""
+        text = message[:500]
+        with self._state_lock:
+            if self._error is None:
+                self._error = text
+        logger.warning("流式沙箱异常：job_id=%s detail=%s", self._job_id, text)
+
+    def _emit(self, stream_name: str, offset: int, length: int) -> None:
+        callback = self._on_output
+        if callback is None or length <= 0:
+            return
+        try:
+            callback(stream_name, offset, length)
+        except Exception as exc:  # noqa: BLE001 - 回调失败不得影响 drain
+            if not self._callback_error_logged:
+                self._callback_error_logged = True
+                logger.warning(
+                    "on_output 回调异常（已吞掉，不影响 drain）：job_id=%s error=%s",
+                    self._job_id,
+                    type(exc).__name__,
+                )
+
+    def _consume(self, stream_name: str, handle: object, data: bytes) -> None:
+        with self._state_lock:
+            write_failed = self._write_failed
+        if write_failed:
+            self._mark_truncated("spool 写入已失败，后续内容丢弃并继续 drain")
+            return
+
+        allowed = self._reserve(stream_name, len(data))
+        if allowed <= 0:
+            self._mark_truncated("输出超过配额，后续内容丢弃并继续 drain")
+            return
+
+        try:
+            written = _write_all(handle, data[:allowed])
+        except OSError as exc:
+            # 写入失败意味着 spool 内容不完整：同样置 truncated，禁止静默。
+            with self._state_lock:
+                self._write_failed = True
+            self._mark_truncated("spool 写入失败，输出不完整")
+            self._record_error(
+                f"{stream_name} spool 写入失败（{type(exc).__name__} errno={getattr(exc, 'errno', None)}）"
+            )
+            return
+
+        with self._stats_lock:
+            if stream_name == STREAM_STDOUT:
+                self._stdout_bytes += written
+                offset = self._stdout_bytes
+            else:
+                self._stderr_bytes += written
+                offset = self._stderr_bytes
+
+        self._emit(stream_name, offset, written)
+
+        if allowed < len(data):
+            self._mark_truncated("输出超过配额，后续内容丢弃并继续 drain")
+
+    def _reader(self, stream_name: str, stream: object, handle: object) -> None:
+        """持续读管道（单次 ≤64KB），直写 spool；EOF 或读错误时结束。"""
+        try:
+            while True:
+                try:
+                    data = os.read(stream.fileno(), STREAM_READ_BYTES)  # type: ignore[attr-defined]
+                except (OSError, ValueError) as exc:
+                    if self._proc.poll() is None:
+                        self._record_error(
+                            f"{stream_name} 读取失败（{type(exc).__name__}）"
+                        )
+                    break
+                if not data:
+                    break
+                self._consume(stream_name, handle, data)
+        finally:
+            try:
+                stream.close()  # type: ignore[attr-defined]
+            except OSError:
+                pass
+            try:
+                handle.close()  # type: ignore[attr-defined]
+            except OSError as exc:
+                self._record_error(
+                    f"{stream_name} spool 关闭失败（{type(exc).__name__}）"
+                )
+
+    # -- 等待 / 终止 --------------------------------------------------------
+
+    def _join_readers(self, timeout_s: float | None) -> bool:
+        deadline = None if timeout_s is None else time.monotonic() + max(0.0, timeout_s)
+        for thread in self._threads:
+            if deadline is None:
+                thread.join()
+            else:
+                thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                return False
+        return True
+
+    def _snapshot(
+        self, exit_code: int, error_message: Optional[str] = None
+    ) -> StreamingJobResult:
+        with self._stats_lock:
+            stdout_bytes = self._stdout_bytes
+            stderr_bytes = self._stderr_bytes
+        with self._state_lock:
+            truncated = self._truncated
+            killed = self._killed
+            stored_error = self._error
+        return StreamingJobResult(
+            exit_code=exit_code,
+            stdout_bytes=stdout_bytes,
+            stderr_bytes=stderr_bytes,
+            truncated=truncated,
+            timed_out=False,
+            killed=killed,
+            container_name=self.container_name,
+            error_message=error_message if error_message is not None else stored_error,
+        )
+
+    def wait(self, timeout_s: float | None = None) -> StreamingJobResult:
+        """join reader 线程并返回结果（幂等）。
+
+        ``timeout_s`` 只限制**等待 reader 结束**的时间；到时返回一个未缓存的
+        事实快照（``timed_out`` 仍为 False），调用方应先 ``kill()`` 再重新
+        ``wait()`` 拿终态。``timed_out`` 永远由调用方决定。
+        """
+        if timeout_s is not None:
+            if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+                raise ValueError("timeout_s 必须是数字或 None")
+            timeout_s = max(0.0, float(timeout_s))
+
+        with self._finish_lock:
+            if self._result is not None:
+                return self._result
+
+            joined = self._join_readers(timeout_s)
+            exit_code = self._proc.poll()
+
+            if not joined:
+                logger.warning(
+                    "流式沙箱等待超时，reader 仍在运行：job_id=%s container=%s",
+                    self._job_id,
+                    self.container_name,
+                )
+                return self._snapshot(
+                    exit_code if exit_code is not None else -1,
+                    error_message="等待超时，输出 reader 仍在运行",
+                )
+
+            if exit_code is None:
+                try:
+                    exit_code = self._proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self._record_error("docker CLI 未在等待窗口内退出")
+                    exit_code = -1
+                except OSError as exc:
+                    self._record_error(
+                        f"docker CLI 等待失败（{type(exc).__name__}）"
+                    )
+                    exit_code = -1
+
+            result = self._snapshot(exit_code)
+            self._result = result
+            logger.info(
+                "流式沙箱执行完成：job_id=%s tool=%s container=%s exit=%s "
+                "stdout=%s stderr=%s truncated=%s killed=%s elapsed_ms=%s",
+                self._job_id,
+                self._tool,
+                self.container_name,
+                result.exit_code,
+                result.stdout_bytes,
+                result.stderr_bytes,
+                result.truncated,
+                result.killed,
+                int((time.monotonic() - self._started_at) * 1000),
+            )
+            return result
+
+    def kill(self) -> bool:
+        """真实 ``docker kill`` 并等待 CLI 退出；只有确认成功才返回 True。"""
+        logger.info(
+            "流式沙箱终止请求：job_id=%s container=%s",
+            self._job_id,
+            self.container_name,
+        )
+        try:
+            confirmed = bool(self._executor._docker_kill(self.container_name))
+        except Exception as exc:  # noqa: BLE001 - 终止失败如实返回 False
+            logger.warning(
+                "流式沙箱终止调用异常：job_id=%s error=%s",
+                self._job_id,
+                type(exc).__name__,
+            )
+            confirmed = False
+
+        if confirmed:
+            with self._state_lock:
+                self._killed = True
+            logger.info(
+                "流式沙箱容器已终止：job_id=%s container=%s",
+                self._job_id,
+                self.container_name,
+            )
+        else:
+            logger.warning(
+                "流式沙箱终止未确认：job_id=%s container=%s",
+                self._job_id,
+                self.container_name,
+            )
+        return confirmed
+
+
+def start_streaming_job(spec: StreamingJobSpec) -> StreamingJobHandle:
+    """启动一个后台流式 Job（H3A-P1 冻结入口）。
+
+    - 先校验 spec 与 spool 可用性（不可用抛 ``SpoolUnavailableError``）；
+    - Docker 不可用抛 ``SandboxUnavailableError``（fail-closed，不退化为宿主裸跑）；
+    - 复用 ``_base_argv`` 的 §四 参数与 ``_docker_kill``；
+    - 返回的 handle 由调用方负责 ``wait()``；超时由调用方先 ``kill()`` 再 ``wait()``。
+    """
+    _validate_streaming_spec(spec)
+    paths = job_spool_paths(
+        spec.spool_root,
+        user_id=spec.user_id,
+        task_id=spec.task_id,
+        job_id=spec.job_id,
+    )
+    ensure_spool_available(paths.root)
+
+    executor = get_sandbox_executor()
+    executor.assert_available()
+
+    container_name = executor.new_container_name(JOB_CONTAINER_PREFIX)
+    labels = _job_labels(spec)
+    argv = _streaming_argv(executor, spec, container_name, labels)
+
+    stdout_file = None
+    stderr_file = None
+    try:
+        paths.job_dir.mkdir(parents=True, exist_ok=True)
+        # mkdir 后再解析一次：防止 user/task 段被替换为指向 root 外的符号链接。
+        paths.job_dir.resolve(strict=True).relative_to(paths.root)
+        _chmod_best_effort(paths.job_dir, 0o700)
+        stdout_file = open(paths.stdout, "wb", buffering=0)
+        stderr_file = open(paths.stderr, "wb", buffering=0)
+        _chmod_best_effort(paths.stdout, 0o600)
+        _chmod_best_effort(paths.stderr, 0o600)
+        _write_meta_atomic(paths.meta, _meta_payload(spec, container_name))
+    except (OSError, ValueError) as exc:
+        for handle in (stdout_file, stderr_file):
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+        raise SpoolUnavailableError("spool 写入不可用") from exc
+
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+    except OSError as exc:
+        for handle in (stdout_file, stderr_file):
+            try:
+                handle.close()
+            except OSError:
+                pass
+        raise SandboxUnavailableError(
+            "沙箱容器启动失败，请确认 Docker Desktop 已启动"
+        ) from exc
+
+    try:
+        handle = StreamingJobHandle(
+            spec=spec,
+            container_name=container_name,
+            paths=paths,
+            proc=proc,
+            executor=executor,
+            stdout_file=stdout_file,
+            stderr_file=stderr_file,
+            max_stream_bytes=MAX_STREAM_BYTES,
+            max_job_bytes=MAX_JOB_BYTES,
+        )
+    except Exception:
+        # reader 线程未能启动：先尽力终止容器，绝不留孤儿。
+        try:
+            executor._docker_kill(container_name)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        for file_handle in (stdout_file, stderr_file):
+            try:
+                file_handle.close()
+            except OSError:
+                pass
+        raise
+
+    logger.info(
+        "流式沙箱已启动：job_id=%s tool=%s container=%s",
+        spec.job_id,
+        spec.tool,
+        container_name,
+    )
+    return handle
+
+
 __all__ = [
     "CPU_LIMIT",
     "CONTAINER_USER",
     "EXEC_IMAGE",
+    "JOB_CONTAINER_PREFIX",
+    "LABEL_JOB_ID",
+    "LABEL_MANAGED",
+    "LABEL_RUN_ID",
+    "LABEL_TASK_ID",
+    "LABEL_WORKER_ID",
+    "MAX_JOB_BYTES",
     "MAX_OUTPUT_CHARS",
+    "MAX_STREAMING_TIMEOUT_SECONDS",
+    "MAX_STREAM_BYTES",
     "MEMORY_LIMIT",
     "NET_IMAGE",
     "SANDBOX_DIR",
+    "STREAM_READ_BYTES",
+    "STREAM_STDERR",
+    "STREAM_STDOUT",
     "TIMEOUT_SECONDS",
     "SandboxCancelResult",
     "SandboxExecutor",
     "SandboxRunResult",
     "SandboxUnavailableError",
+    "StreamingJobHandle",
+    "StreamingJobResult",
+    "StreamingJobSpec",
     "get_sandbox_executor",
+    "start_streaming_job",
 ]
