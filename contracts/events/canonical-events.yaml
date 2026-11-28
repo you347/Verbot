@@ -417,3 +417,110 @@ events:
     semantic_key: "tool_execution:{execution_id}:unknown"
     payload_required: [execution_id, tool, error_code]
     sensitivity: public
+
+  # ------------------------- Autonomy Kernel 事件（K-C 冻结；K-J1/K-J2 落地） -------------------------
+  # 依据 doc/电子规划/ag/cards/K-C-AUTONOMY-CONTRACT.md §事件、
+  #   doc/电子规划/ag/design/R-Batch4-AA-Kernel-规划.md §4（producer=java）。
+  # payload 只允许 id/枚举/长度/哈希/计数；禁止事件正文、提案 summary 原文、Outbox body；
+  # 正文分别留在 agent_inbox.payload_json / agent_outbox.body。
+  # goal_* 为关键事件（目标状态变化必须同事务 fail-closed）；
+  # inbox_received/inbox_deduplicated 与 outbox_queued/outbox_failed 为非关键（高频，允许 best_effort）；
+  # inbox_dropped/inbox_decided 与 outbox_sent/outbox_dead 为关键事件。
+  - name: goal_created
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "goal:{goal_id}:created"
+    payload_required: [goal_id, status]
+    sensitivity: public
+  - name: goal_updated
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "goal:{goal_id}:updated:{version}"
+    payload_required: [goal_id, status, version]
+    sensitivity: public
+  - name: goal_paused
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "goal:{goal_id}:paused"
+    payload_required: [goal_id, status]
+    sensitivity: public
+  - name: goal_resumed
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "goal:{goal_id}:resumed"
+    payload_required: [goal_id, status]
+    sensitivity: public
+  - name: goal_achieved
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "goal:{goal_id}:achieved"
+    payload_required: [goal_id, status]
+    sensitivity: public
+  - name: goal_abandoned
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "goal:{goal_id}:abandoned"
+    payload_required: [goal_id, status]
+    sensitivity: public
+  - name: inbox_received
+    producer: java
+    critical: false
+    status: planned
+    semantic_key: "inbox:{inbox_id}:received"
+    payload_required: [inbox_id, event_type, source]
+    sensitivity: public
+  - name: inbox_deduplicated
+    producer: java
+    critical: false
+    status: planned
+    semantic_key: "inbox:{inbox_id}:deduplicated"
+    payload_required: [inbox_id, event_type]
+    sensitivity: public
+  - name: inbox_dropped
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "inbox:{inbox_id}:dropped"
+    payload_required: [inbox_id, event_type, reason_code]
+    sensitivity: public
+  - name: inbox_decided
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "inbox:{inbox_id}:decided:{decision}"
+    payload_required: [inbox_id, event_type, decision]
+    sensitivity: public
+  - name: outbox_queued
+    producer: java
+    critical: false
+    status: planned
+    semantic_key: "outbox:{outbox_id}:queued"
+    payload_required: [outbox_id, channel, status]
+    sensitivity: public
+  - name: outbox_sent
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "outbox:{outbox_id}:sent"
+    payload_required: [outbox_id, channel, status]
+    sensitivity: public
+  - name: outbox_failed
+    producer: java
+    critical: false
+    status: planned
+    semantic_key: "outbox:{outbox_id}:failed:{attempts}"
+    payload_required: [outbox_id, attempts, error_code]
+    sensitivity: public
+  - name: outbox_dead
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "outbox:{outbox_id}:dead"
+    payload_required: [outbox_id, attempts, error_code]
+    sensitivity: public

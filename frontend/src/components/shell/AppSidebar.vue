@@ -45,6 +45,7 @@ interface NavLink {
 }
 
 const main_links: NavLink[] = [
+  { to: '/autonomy', label: '自主中心', icon: 'sliders' },
   { to: '/outputs', label: '产出', icon: 'library' },
   { to: '/reports', label: '简报', icon: 'doc' }
 ]

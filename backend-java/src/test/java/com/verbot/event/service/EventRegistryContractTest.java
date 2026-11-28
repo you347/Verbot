@@ -75,7 +75,7 @@ class EventRegistryContractTest {
     }
 
     @Test
-    @DisplayName("关键级别：非关键仅 session_opened/notification_sent/cost_summarized/message_ws_only + H3A-J 4 个 job 事件 + C3-J tool_retry_scheduled")
+    @DisplayName("关键级别：非关键仅 session_opened/notification_sent/cost_summarized/message_ws_only + H3A-J 4 个 job 事件 + C3-J tool_retry_scheduled + autonomy 4 个非关键事件")
     void nonCriticalSetIsExplicit() {
         List<String> nonCritical = EventRegistry.catalog().stream()
                 .filter(spec -> !spec.critical())
@@ -85,9 +85,12 @@ class EventRegistryContractTest {
         // H3A-J：job_queued/job_started/job_cancel_requested/job_unknown 按契约 critical=false，
         // 其余 5 个 job_* 为关键事件；C3-J：tool_retry_scheduled 按 C3-C 契约为非关键，
         // tool_execution_unknown 为关键事件（同事务 fail-closed）。
+        // K-J1/K-J2：inbox_received/inbox_deduplicated/outbox_queued/outbox_failed 按 K-C
+        // 契约为非关键；goal_* 与 inbox_dropped/inbox_decided/outbox_sent/outbox_dead 为关键。
         // 名单必须显式，防止后续实现卡私自把事件降级为非关键。
-        assertEquals(List.of("cost_summarized", "job_cancel_requested", "job_queued",
-                        "job_started", "job_unknown", "message_ws_only", "notification_sent",
+        assertEquals(List.of("cost_summarized", "inbox_deduplicated", "inbox_received",
+                        "job_cancel_requested", "job_queued", "job_started", "job_unknown",
+                        "message_ws_only", "notification_sent", "outbox_failed", "outbox_queued",
                         "session_opened", "tool_retry_scheduled"),
                 nonCritical);
         assertTrue(EventRegistry.isCritical("unknown-event-type"), "未登记类型按关键处理（fail-closed）");
