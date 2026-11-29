@@ -133,6 +133,35 @@ class TaskRunServiceTest {
     }
 
     @Test
+    @DisplayName("R-10J ensureTeamParentRun：已有 active run 直接复用，不新增 attempt")
+    void ensureTeamParentRun_reusesActiveRun() {
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any())).thenReturn(List.of(42L));
+        when(taskRunMapper.selectOne(any())).thenReturn(run("team-parent-run", 42L, "running"));
+
+        TaskRun result = service.ensureTeamParentRun(task(42L));
+
+        assertEquals("team-parent-run", result.getRunId());
+        verify(taskRunMapper, never()).insert(any(TaskRun.class));
+        verify(eventStore, never()).appendBusinessEvent(any());
+    }
+
+    @Test
+    @DisplayName("R-10J ensureTeamParentRun：无 active run 时创建 pending 父 run（不申请并发槽）")
+    void ensureTeamParentRun_createsRunWithoutSlot() {
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any())).thenReturn(List.of(42L));
+        when(taskRunMapper.selectOne(any())).thenReturn(null);
+        when(jdbcTemplate.queryForObject(anyString(), eq(Long.class), eq(42L))).thenReturn(0L);
+
+        TaskRun created = service.ensureTeamParentRun(task(42L));
+
+        assertEquals("pending", created.getState());
+        assertEquals(42L, created.getTaskId());
+        verify(taskRunMapper).insert(any(TaskRun.class));
+        // 团队父任务只承载心跳：绝不申请并发槽（否则会挤占普通任务的执行许可）
+        verify(taskDispatchLimiter, never()).tryAcquire(anyLong(), anyLong());
+    }
+
+    @Test
     @DisplayName("startRun：attempt_no = MAX+1，state=pending，run_id 为 36 字符 UUID，写 dispatched 事件")
     void startRun_incrementsAttemptNo() {
         when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any())).thenReturn(List.of(42L));

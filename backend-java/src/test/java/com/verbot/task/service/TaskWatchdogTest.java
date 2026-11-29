@@ -163,7 +163,7 @@ class TaskWatchdogTest {
     }
 
     @Test
-    @DisplayName("SQL 契约：巡检 planning/executing/retrying，心跳取 tasks 与 task_steps 的较大值")
+    @DisplayName("SQL 契约：巡检 planning/executing/retrying，心跳取 tasks/task_steps/active run 三者最大值")
     void sweep_sqlCoversActiveStatusesAndHeartbeat() {
         when(jdbcTemplate.queryForList(anyString(), any(Object[].class))).thenReturn(List.of());
 
@@ -178,6 +178,12 @@ class TaskWatchdogTest {
         assertTrue(sql.contains("'planning','executing','retrying'"), "巡检状态集合被改动：" + sql);
         assertTrue(sql.contains("MAX(s.updated_at)"), "心跳未取 task_steps：" + sql);
         assertTrue(sql.contains("GREATEST(t.updated_at"), "心跳未与 tasks.updated_at 取较大值：" + sql);
+        // R-10J：团队父任务没有 task_steps，必须按 active run 心跳判，而不是只看 tasks.updated_at
+        assertTrue(sql.contains("MAX(r.heartbeat_at)"), "心跳未取 task_runs.heartbeat_at：" + sql);
+        assertTrue(sql.contains("r.state IN ('pending','running')"),
+                "run 心跳必须只认 active run（已收口 run 的迟到心跳不代表仍存活）：" + sql);
+        assertTrue(sql.contains("EXISTS (SELECT 1 FROM tasks c"),
+                "run 心跳只应有子任务的父任务生效（普通单 Agent 口径不变）：" + sql);
         assertFalse(sql.contains("'created'"), "created 属合法静止状态，不应参与巡检：" + sql);
     }
 

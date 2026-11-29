@@ -10,6 +10,7 @@ import com.verbot.task.mapper.TaskRunMapper;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -124,6 +125,46 @@ public class TaskRunService {
                 "{\"attempt_no\":" + attemptNo + "}", "system");
         log.info("创建 task_run：task_id={} run_id={} attempt_no={}", taskId, run.getRunId(), attemptNo);
         return run;
+    }
+
+    /**
+     * 团队父任务 run（R-10J）：确保父任务存在可承载心跳的 active run，已存在则复用。
+     *
+     * <p><b>为什么</b>：团队执行只调度既有成员 run，父任务本身不走普通派发；但看门狗按
+     * run 心跳判定失联（{@code task_runs.heartbeat_at}）。没有 run 行时 Python 的父任务
+     * 心跳无处落库，成员全部终态后的汇总期会被 {@code tasks.updated_at} 误判超时。</p>
+     *
+     * <p><b>不占并发槽</b>：本方法<b>不</b>调用 {@link TaskDispatchLimiter#tryAcquire}；
+     * {@link TaskDispatchLimiter#rebuildFromActiveRuns()} 也排除「有子任务的父任务」，
+     * 重启后不会给团队父任务回填槽位（团队只调度成员，父任务按设计不占槽）。</p>
+     *
+     * <p><b>幂等</b>：重复/并发启动团队执行复用同一 active run，不新增 attempt。</p>
+     */
+    @Transactional
+    public TaskRun ensureTeamParentRun(Task parent) {
+        if (parent == null || parent.getId() == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务不存在，无法创建团队父 run");
+        }
+        // 先锁任务行再读 active run：REPEATABLE READ 下普通 SELECT 可能读不到并发事务
+        // 刚提交的 run（首次读建立的快照早于对方提交），导致重复插入 attempt=1 冲突。
+        // 当前读（FOR UPDATE）后建立的快照一定能看到对方的 run。
+        jdbcTemplate.queryForList("SELECT id FROM tasks WHERE id = ? FOR UPDATE", Long.class,
+                parent.getId());
+        TaskRun active = findActiveRun(parent.getId());
+        if (active != null) {
+            return active;
+        }
+        try {
+            return startRun(parent);
+        } catch (BusinessException | DuplicateKeyException ex) {
+            // 并发启动（双击/重试）时另一请求已建 run：复用，不把幂等冲突升级为失败
+            TaskRun concurrent = findActiveRun(parent.getId());
+            if (concurrent != null) {
+                return concurrent;
+            }
+            throw ex;
+        }
     }
 
     /**

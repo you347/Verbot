@@ -657,8 +657,12 @@ async def run_team_task(
             reports=reports,
             cancelled=cancelled_by_parent or bool(ctx.cancelled),
         )
-    finally:
+    except BaseException:
+        # 主流程异常：汇总/上报不会执行，这里必须注销 ctx 与心跳，避免心跳空转泄漏
+        # （否则父任务永远「存活」，run 看门狗也不再收口）。
         unregister_team_supervisor(parent_task_id)
+        raise
+    finally:
         if java_client is not None:
             client = getattr(java_client, "_client", None)
             if client is not None and hasattr(client, "aclose"):
@@ -668,47 +672,60 @@ async def run_team_task(
                     pass
 
     # ③ 父汇总（既有 callback/report 路径；best-effort，不伪造 done）
+    #
+    # R-10J：父任务 run 心跳必须覆盖汇总与上报阶段——成员全部终态后 Java 的
+    # 「未终态子任务」豁免失效，若此刻停心跳，父任务会被 run 看门狗按
+    # task_runs.heartbeat_at 判失联（90s）并收口为 error。故 unregister（停心跳）
+    # 放到父状态回调之后：回调成功会把父 run 收口为 ended，心跳随后停止。
     try:
-        if report_parent is not None:
-            await report_parent(
-                parent_task_id,
-                status=outcome.status,
-                result_summary=outcome.summary[:200],
-                run_id=parent_run_id,
+        try:
+            if report_parent is not None:
+                await report_parent(
+                    parent_task_id,
+                    status=outcome.status,
+                    result_summary=outcome.summary[:200],
+                    run_id=parent_run_id,
+                )
+            else:
+                await _default_report_parent(
+                    parent_task_id,
+                    status=outcome.status,
+                    result_summary=outcome.summary[:200],
+                    run_id=parent_run_id,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "团队父任务状态回调失败：parent=%s %s", parent_task_id, type(exc).__name__
             )
-        else:
-            await _default_report_parent(
-                parent_task_id,
-                status=outcome.status,
-                result_summary=outcome.summary[:200],
-                run_id=parent_run_id,
-            )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("团队父任务状态回调失败：parent=%s %s", parent_task_id, type(exc).__name__)
 
-    try:
-        # V-4 假完成回归：取消不是完成——父任务已 cancelled 时汇总不得写成 done；
-        # 失败（critical）写 failed，其余未完成（含成员失败/超时/阻塞）写 partial。
-        if outcome.status == "error":
-            report_status = "failed"
-        elif outcome.status == "cancelled" or outcome.partial:
-            report_status = "partial"
-        else:
-            report_status = "done"
-        kwargs = dict(
-            parent_task_id=parent_task_id,
-            parent_agent_id=parent_agent_id,
-            status=report_status,
-            summary=outcome.summary,
-            members=outcome.members,
-            open_issues=outcome.open_issues,
-        )
-        if report_work_report is not None:
-            await report_work_report(**kwargs)
-        else:
-            await _default_report_work_report(**kwargs)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("团队父任务报告回调失败：parent=%s %s", parent_task_id, type(exc).__name__)
+        try:
+            # V-4 假完成回归：取消不是完成——父任务已 cancelled 时汇总不得写成 done；
+            # 失败（critical）写 failed，其余未完成（含成员失败/超时/阻塞）写 partial。
+            if outcome.status == "error":
+                report_status = "failed"
+            elif outcome.status == "cancelled" or outcome.partial:
+                report_status = "partial"
+            else:
+                report_status = "done"
+            kwargs = dict(
+                parent_task_id=parent_task_id,
+                parent_agent_id=parent_agent_id,
+                status=report_status,
+                summary=outcome.summary,
+                members=outcome.members,
+                open_issues=outcome.open_issues,
+            )
+            if report_work_report is not None:
+                await report_work_report(**kwargs)
+            else:
+                await _default_report_work_report(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "团队父任务报告回调失败：parent=%s %s", parent_task_id, type(exc).__name__
+            )
+    finally:
+        # 汇总/上报结束才停心跳；异常路径也保证注销，避免 ctx/心跳泄漏。
+        unregister_team_supervisor(parent_task_id)
 
     return {
         "parent_task_id": parent_task_id,

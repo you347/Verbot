@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 import time
 from pathlib import Path
@@ -281,6 +282,61 @@ def test_heartbeat_renews_agent_status_ttl(monkeypatch: pytest.MonkeyPatch) -> N
     run(scenario())
     assert renewed and renewed[0] == (7, 1)
     assert 70301 not in orch._run_heartbeat_status_targets
+
+
+def test_parent_run_heartbeat_reports_task_and_run_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """团队父 run 心跳真的上报（task_id, run_id）→ Java ``task_runs.heartbeat_at``。
+
+    R-10J 缺陷回归：Java 不建父 run 时该上报 404 空转，父任务只能靠
+    ``tasks.updated_at`` 判存活，成员完成后的汇总期会被看门狗误杀。
+    """
+    monkeypatch.setattr(orch, "RUN_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_run_heartbeat_status_targets", {})
+    calls: list[tuple[int, str]] = []
+
+    class _Java:
+        async def report_run_heartbeat(
+            self, task_id: int, run_id: str, **kwargs: Any
+        ) -> dict[str, Any]:
+            calls.append((task_id, run_id))
+            return {}
+
+    monkeypatch.setattr(
+        "app.services.java_callback.get_java_callback_client", lambda: _Java()
+    )
+
+    async def scenario() -> None:
+        orch._start_run_heartbeat_for(70401, "run-parent-70401")
+        heartbeat = orch._run_heartbeat_tasks[70401]
+        await asyncio.sleep(0.05)
+        orch._stop_run_heartbeat(70401)
+        try:
+            await heartbeat
+        except asyncio.CancelledError:
+            pass
+
+    run(scenario())
+    assert calls and calls[0] == (70401, "run-parent-70401")
+    assert 70401 not in orch._run_heartbeat_tasks
+
+
+def test_parent_run_heartbeat_without_run_id_skips_and_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """run_id 缺失：不建心跳协程、不伪造 run_id，只 WARN（旧客户端行为不变）。"""
+    monkeypatch.setattr(orch, "_run_heartbeat_tasks", {})
+    monkeypatch.setattr(orch, "_run_heartbeat_status_targets", {})
+
+    with caplog.at_level(logging.WARNING):
+        orch._start_run_heartbeat_for(70402, None, user_id=7, agent_id=1)
+
+    assert 70402 not in orch._run_heartbeat_tasks, "缺 run_id 时不得创建空转心跳"
+    assert any("缺少 run_id" in record.getMessage() for record in caplog.records)
+    # 状态续期目标仍可登记（心跳续期 agent:status 与 run 心跳解耦）
+    assert orch._run_heartbeat_status_targets.get(70402) == (7, 1)
 
 
 # ---------------------------------------------------------------------------
