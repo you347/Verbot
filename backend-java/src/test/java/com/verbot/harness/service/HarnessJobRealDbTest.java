@@ -17,6 +17,7 @@ import com.verbot.harness.dto.request.InternalJobHeartbeatRequest;
 import com.verbot.harness.dto.request.InternalJobResultRequest;
 import com.verbot.harness.entity.HarnessJob;
 import com.verbot.harness.mapper.HarnessJobMapper;
+import com.verbot.harness.metrics.HarnessMetrics;
 import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -24,6 +25,8 @@ import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -138,7 +141,8 @@ class HarnessJobRealDbTest {
             spool.initialize();
 
             service = new HarnessJobService(mapper, new EventStore(jdbcTemplate), properties, spool,
-                    new ObjectMapper());
+                    new ObjectMapper(),
+                    new HarnessMetrics(new SimpleMeterRegistry(), properties));
             tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
 
             taskMain = createTask(RealDbTestSupport.BASELINE_USER_ID,

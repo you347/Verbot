@@ -19,6 +19,7 @@ import com.verbot.harness.dto.request.InternalJobHeartbeatRequest;
 import com.verbot.harness.dto.request.InternalJobResultRequest;
 import com.verbot.harness.entity.HarnessJob;
 import com.verbot.harness.mapper.HarnessJobMapper;
+import com.verbot.harness.metrics.HarnessMetrics;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -113,14 +114,18 @@ public class HarnessJobService {
 
     private final ObjectMapper objectMapper;
 
+    /** H2-02 指标埋点（标签全部固定枚举，不含 job_id/user_id）。 */
+    private final HarnessMetrics metrics;
+
     public HarnessJobService(HarnessJobMapper mapper, EventStore eventStore,
                              HarnessProperties properties, HarnessSpool spool,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper objectMapper, HarnessMetrics metrics) {
         this.mapper = mapper;
         this.eventStore = eventStore;
         this.properties = properties;
         this.spool = spool;
         this.objectMapper = objectMapper;
+        this.metrics = metrics;
     }
 
     // ==================================================================
@@ -198,7 +203,8 @@ public class HarnessJobService {
                 throw HarnessJobException.conflict("IDEMPOTENCY_CONFLICT",
                         "idempotency_key 已用于其它任务/用户");
             }
-            return toCreateData(existing);
+            // H2-03 / L2：幂等命中 → created=false（不再对外宣称「已创建」）
+            return toCreateData(existing, false);
         }
         int maxQueued = Math.max(1, properties.getJobs().getMaxQueuedPerUser());
         if (mapper.countQueuedByUser(userId) >= maxQueued) {
@@ -235,12 +241,12 @@ public class HarnessJobService {
             if (winner == null) {
                 throw ex;
             }
-            return toCreateData(winner);
+            return toCreateData(winner, false);
         }
         appendEvent(job, HarnessJobState.QUEUED, null, null);
         log.info("创建 harness job：job_id={} task_id={} run_id={} tool={} timeout={}s",
                 job.getJobId(), job.getTaskId(), job.getRunId(), job.getTool(), job.getTimeoutSeconds());
-        return toCreateData(job);
+        return toCreateData(job, true);
     }
 
     // ==================================================================
@@ -301,6 +307,9 @@ public class HarnessJobService {
                 job.setSpoolRef(spoolRef);
             }
             appendEvent(job, HarnessJobState.RUNNING, null, null);
+            // H2-02：claim 即建立心跳基准（首次心跳的偏差以 claim 时刻为起点）。
+            metrics.recordHeartbeat(jobId);
+            metrics.recordLeaseRemaining(Math.max(0, leaseSeconds()));
             return toClaimData(job);
         }
         if (HarnessJobState.isLeaseHolder(job.getState())) {
@@ -338,6 +347,9 @@ public class HarnessJobService {
         if (rows == 0) {
             throw HarnessJobException.staleToken();
         }
+        // H2-02：心跳间隔偏差（与配置 heartbeat-seconds 比）+ 续约后剩余租约。
+        metrics.recordHeartbeat(jobId);
+        metrics.recordLeaseRemaining(Math.max(0, leaseSeconds()));
         return new InternalJobHeartbeatData(job.getState(), lease);
     }
 
@@ -387,6 +399,7 @@ public class HarnessJobService {
             throw HarnessJobException.staleToken();
         }
         appendEvent(job, target, request.exitCode(), truncateToNull(request.errorCode(), 64));
+        metrics.forgetJob(jobId);
         log.info("harness job 进入终态：job_id={} state={} exit={}", jobId, target, request.exitCode());
         return new InternalJobResultData(jobId, target, request.exitCode(), now);
     }
@@ -433,6 +446,7 @@ public class HarnessJobService {
         }
         appendEvent(job, target, job.getExitCode(),
                 HarnessJobState.CANCEL_FAILED.equals(target) ? "cancel_failed" : null);
+        metrics.forgetJob(jobId);
         return new JobCancelData(jobId, target, confirmed);
     }
 
@@ -502,6 +516,7 @@ public class HarnessJobService {
                     throw HarnessJobException.conflict("JOB_STATE_CHANGED", "Job 状态已变化，请刷新后重试");
                 }
                 appendEvent(job, HarnessJobState.CANCELLED, null, null);
+                metrics.forgetJob(jobId);
                 return new JobCancelData(jobId, HarnessJobState.CANCELLED, true);
             }
             case REQUEST_CANCEL -> {
@@ -564,16 +579,19 @@ public class HarnessJobService {
             return retryData(userId, original, existing);
         }
         if (!HarnessJobState.isRetryable(original.getState())) {
+            metrics.recordRetryRejected(HarnessMetrics.REASON_NOT_RETRYABLE);
             throw HarnessJobException.conflict("JOB_NOT_RETRYABLE",
                     "Job 状态不可重试（state=" + original.getState() + "）");
         }
         int currentDepth = original.getRetryDepth() == null ? 0 : original.getRetryDepth();
         if (currentDepth < 0 || currentDepth >= MAX_RETRY_DEPTH) {
+            metrics.recordRetryRejected(HarnessMetrics.REASON_DEPTH_EXCEEDED);
             throw HarnessJobException.conflict("JOB_RETRY_LIMIT",
                     "Job 人工重试层数已达上限（" + MAX_RETRY_DEPTH + "）");
         }
         int maxQueued = Math.max(1, properties.getJobs().getMaxQueuedPerUser());
         if (mapper.countQueuedByUser(userId) >= maxQueued) {
+            metrics.recordRetryRejected(HarnessMetrics.REASON_QUOTA);
             throw HarnessJobException.quota("JOB_LIMIT_EXCEEDED",
                     "该用户排队中的后台任务已达上限（" + maxQueued + "）");
         }
@@ -594,7 +612,10 @@ public class HarnessJobService {
         retry.setArgsPreview(original.getArgsPreview());
         retry.setState(HarnessJobState.QUEUED);
         retry.setAttemptNo(0);
-        retry.setTimeoutSeconds(original.getTimeoutSeconds());
+        // H2-03 / L4：重试必须按**当前** max-timeout-seconds 重新钳制。
+        // 原实现直接复制原 Job 的 timeout，配置收紧后重试仍以旧上限运行（等于绕过新上限）；
+        // 反向（上限放宽）也重算，保持「新建 Job 一律走同一钳制函数」的唯一口径。
+        retry.setTimeoutSeconds(clampTimeout(original.getTimeoutSeconds()));
         retry.setTimedOut(false);
         retry.setCancelled(false);
         retry.setTruncated(false);
@@ -617,6 +638,7 @@ public class HarnessJobService {
             return retryData(userId, original, winner);
         }
         appendRetryEvent(retry, now);
+        metrics.recordRetryCreated(retryDepth);
         log.info("人工重试创建 harness job：original_job_id={} job_id={} retry_depth={}",
                 originalId, retry.getJobId(), retryDepth);
         return retryData(userId, original, retry);
@@ -770,15 +792,18 @@ public class HarnessJobService {
                 }
                 if (!deleteJobSpoolDir(job)) {
                     // 删除失败：保留 spool_ref，下轮重试
+                    metrics.recordSpoolCleanup(false);
                     continue;
                 }
                 int rows = mapper.clearSpoolRef(job.getJobId(), spoolRef);
                 if (rows > 0) {
                     cleaned++;
+                    metrics.recordSpoolCleanup(true);
                 } else {
                     log.info("spool 已删除但 spool_ref 已被并发修改：job_id={}", job.getJobId());
                 }
             } catch (RuntimeException e) {
+                metrics.recordSpoolCleanup(false);
                 log.warn("spool 清理单条失败（保留 spool_ref，下轮重试）：job_id={}",
                         job.getJobId(), e);
             }
@@ -876,6 +901,8 @@ public class HarnessJobService {
                 job.setFencingToken(null);
                 job.setLeaseExpiresAt(null);
                 appendEvent(job, HarnessJobState.UNKNOWN, null, null);
+                metrics.recordLeaseExpired(fromState);
+                metrics.forgetJob(jobId);
                 log.warn("harness job 租约过期置 unknown：job_id={} from_state={} worker={}",
                         jobId, fromState, lostWorker);
                 swept++;
@@ -1100,9 +1127,9 @@ public class HarnessJobService {
         return job.getRetryDepth() == null ? 0 : job.getRetryDepth();
     }
 
-    private static InternalJobCreateData toCreateData(HarnessJob job) {
+    private static InternalJobCreateData toCreateData(HarnessJob job, boolean created) {
         return new InternalJobCreateData(job.getJobId(), job.getState(), job.getUserId(),
-                job.getTaskId(), job.getRunId(), job.getTimeoutSeconds());
+                job.getTaskId(), job.getRunId(), job.getTimeoutSeconds(), created);
     }
 
     private static InternalJobClaimData toClaimData(HarnessJob job) {

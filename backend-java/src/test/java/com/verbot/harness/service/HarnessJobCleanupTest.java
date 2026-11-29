@@ -4,6 +4,9 @@ import com.verbot.event.service.EventStore;
 import com.verbot.harness.config.HarnessProperties;
 import com.verbot.harness.entity.HarnessJob;
 import com.verbot.harness.mapper.HarnessJobMapper;
+import com.verbot.harness.metrics.HarnessMetrics;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -73,7 +76,8 @@ class HarnessJobCleanupTest {
         properties.getOutput().setRetentionHours(24);
         spool = new HarnessSpool(tempDir.toString());
         spool.initialize();
-        service = new HarnessJobService(mapper, eventStore, properties, spool, new ObjectMapper());
+        service = new HarnessJobService(mapper, eventStore, properties, spool, new ObjectMapper(),
+                new HarnessMetrics(new SimpleMeterRegistry(), properties));
     }
 
     @Test

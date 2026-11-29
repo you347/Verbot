@@ -332,6 +332,43 @@ springdoc:
     operations-sorter: alpha
   default-produces-media-type: application/json
 
+# ============================================================================
+# 可观测性（Wave B / H2-02）
+# ----------------------------------------------------------------------------
+# 依赖：spring-boot-starter-actuator + micrometer-registry-prometheus（版本由 Boot BOM 管理）。
+# 指标前缀：verbot_harness_*（Job 控制面）、verbot_tool_cache_*（工具结果缓存）。
+#
+# 【安全默认（用户已拍板）】
+#   - /actuator/health 可开（本文件默认暴露）；
+#   - /actuator/prometheus 默认 **不** 暴露：exposure.include 只有 health，
+#     未列出的端点即使 Bean 存在也返回 404（不是 401/403，避免暴露端点存在性）。
+#
+# 【临时开启方式（仅内网/本机排查，改完必须重启）】
+#   management.endpoints.web.exposure.include: health,prometheus
+#
+# 【开启后必须同时做的访问控制（三选一，缺一不可上线）】
+#   1) 反向代理/Nginx 只允许内网网段访问 /actuator/prometheus（如 allow 10.0.0.0/8; deny all;）；
+#   2) 网关或侧车加 Basic/Token 鉴权（Prometheus 侧配 bearer_token / basic_auth）；
+#   3) 若统一网关已有鉴权，必须在变更单里写清验证方式与验证人。
+#   注意：本项目 Sa-Token 只覆盖用户侧 /api/**，InternalKeyInterceptor 只覆盖
+#   /api/v1/callback/** 与 /api/v1/internal/**，**都不覆盖 /actuator/**；
+#   因此不能声称「已有鉴权能覆盖 actuator」，必须由上述 1/2 提供。
+# ============================================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        # 只暴露 health；不要把 prometheus 写进默认值
+        include: health
+  endpoint:
+    health:
+      # 不向未鉴权调用方展开组件明细（DB/Redis 连接串等不外泄）
+      show-details: never
+  metrics:
+    tags:
+      # 公共标签：区分实例/应用（低基数；禁止在此放 job_id/user_id）
+      application: verbot-backend
+
 logging:
   level:
     root: info

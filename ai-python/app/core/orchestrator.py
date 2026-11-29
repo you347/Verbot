@@ -5032,6 +5032,9 @@ async def _call_tool_handler_with_snapshot(
     # R-01：root logger 复用 main.py 的凭据过滤器（首次工具执行安装一次；失败只忽略）。
     ensure_root_credential_redaction()
     timeout_seconds = tool_timeout_for(name)
+    # H4-01：缓存句柄占位（默认 None；关闭/不适用时保持 None，收尾处据此跳过写回）。
+    cache: Any = None
+    cache_key: Any = None
     try:
         # V2-A2：调用参数不得覆盖工作区；一律以 ctx 中已校验的 canonical 值注入。
         tool_args = dict(call_args)
@@ -5048,6 +5051,32 @@ async def _call_tool_handler_with_snapshot(
             injected["agent_id"] = agent_id
         # R-01：按 handler 签名过滤注入，避免 handler 不接受上下文参数时 TypeError（签名漂移）。
         call_kwargs = {**tool_args, **filter_injected_kwargs(handler, injected)}
+        # H4-01：只读工具结果缓存（默认关闭）。命中直接返回副本，不进入 handler/账本/快照；
+        # 旁路（非白名单 / 非只读 / 无租户）不改变任何执行语义。缓存故障一律 fail-open。
+        if task_id is not None:
+            try:
+                from app.core.tool_cache import get_tool_cache  # noqa: WPS433
+
+                cache = get_tool_cache()
+                if cache.enabled:
+                    cache_key = cache.key_for(
+                        user_id=user_id,
+                        agent_id=agent_id,
+                        tool=name,
+                        args=tool_args,
+                    )
+                    cached_result = cache.lookup(cache_key)
+                    if cached_result is not None:
+                        logger.info("工具结果缓存命中：tool=%s（跳过执行）", name)
+                        return cached_result
+            except Exception as exc:  # noqa: BLE001 - 缓存故障不得影响工具执行
+                logger.warning(
+                    "工具结果缓存不可用（本次跳过缓存）：tool=%s error=%s",
+                    name,
+                    type(exc).__name__,
+                )
+                cache = None
+                cache_key = None
         # H3A-P2：后台 Job 需要任务上下文（幂等键来源）；只在 handler 调用期间可见。
         context_token = None
         if task_id is not None:
@@ -5340,6 +5369,12 @@ async def _call_tool_handler_with_snapshot(
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("AG-4 快照失败：task_id=%s error=%s", task_id, type(exc).__name__)
+    # H4-01：只写成功结果；失败/超大/不可拷贝一律不写（由缓存内部计数 bypass）。
+    if cache is not None and cache_key is not None:
+        try:
+            cache.store(cache_key, result)
+        except Exception as exc:  # noqa: BLE001 - 写缓存失败不影响工具结果
+            logger.warning("工具结果写缓存失败（忽略）：tool=%s error=%s", name, type(exc).__name__)
     return result
 
 

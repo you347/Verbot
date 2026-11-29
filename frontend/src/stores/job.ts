@@ -762,6 +762,7 @@ export const useJobStore = defineStore('job', () => {
    *
    * 终态不可回退：已终态时忽略晚到的非终态/其它终态事件（HTTP 刷新仍可覆盖）。
    * 收到后下一次 HTTP 刷新为权威；活动 Job 重置退避到 1s。
+   * H2-03/L3：事件已带 retry_of_job_id/retry_depth，命中时直接落库（不再等 HTTP 补全）。
    */
   function applyJobStatus(data: JobStatusEventData, timestamp?: string): void {
     if (!data || !data.job_id) return
@@ -774,8 +775,8 @@ export const useJobStore = defineStore('job', () => {
       job_id: data.job_id,
       task_id: data.task_id ?? existing?.task_id ?? 0,
       run_id: existing?.run_id ?? null,
-      retry_of_job_id: existing?.retry_of_job_id ?? null,
-      retry_depth: existing?.retry_depth ?? 0,
+      retry_of_job_id: data.retry_of_job_id ?? existing?.retry_of_job_id ?? null,
+      retry_depth: data.retry_depth ?? existing?.retry_depth ?? 0,
       agent_id: existing?.agent_id ?? null,
       tool: existing?.tool ?? '',
       state,
