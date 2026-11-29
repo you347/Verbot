@@ -6,6 +6,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -179,6 +182,14 @@ class AutonomyPolicyEvalTest {
         assertEquals("policy_disabled", evaluator.evaluate(input(NOON, "memory_due",
                 Map.of("risk", "low"), GOAL_ID, "active", "L2", null, null,
                 false, "L2", null, noDnd(), 0, 0, 0)).reasonCode());
+    }
+
+    @Test
+    @DisplayName("offset 时间按系统时区归一，不能直接丢弃偏移量")
+    void offsetDateTimeUsesSystemZone() {
+        OffsetDateTime utc = OffsetDateTime.of(2026, 11, 29, 7, 0, 0, 0, ZoneOffset.UTC);
+        LocalDateTime expected = utc.atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        assertEquals(expected, AutonomyPolicyEvaluator.parseDateTime(utc.toString()));
     }
 
     @Test

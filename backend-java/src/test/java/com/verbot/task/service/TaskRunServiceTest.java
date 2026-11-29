@@ -99,8 +99,13 @@ class TaskRunServiceTest {
     }
 
     private static Task task(long id) {
+        return task(id, null);
+    }
+
+    private static Task task(long id, Long userId) {
         Task task = new Task();
         task.setId(id);
+        task.setUserId(userId);
         return task;
     }
 
@@ -151,6 +156,51 @@ class TaskRunServiceTest {
                         && Long.valueOf(42L).equals(e.taskId())
                         && created.getRunId().equals(e.runId())
                         && "system".equals(e.actor())));
+    }
+
+    @Test
+    @DisplayName("startRun：无槽排队首次派发从目标 current_task_id 继承自主来源")
+    void startRun_inheritsAutonomyTraceFromGoalBinding() {
+        Task task = task(42L, 7L);
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any())).thenReturn(List.of(42L));
+        when(taskRunMapper.selectOne(any())).thenReturn(null);
+        when(jdbcTemplate.queryForObject(anyString(), eq(Long.class), eq(42L))).thenReturn(0L);
+        when(jdbcTemplate.queryForList(argThat(sql -> sql.contains("FROM agent_goals")),
+                eq(42L), eq(7L))).thenReturn(List.of(Map.of(
+                "goal_id", 99L,
+                "autonomy_level", "L2")));
+
+        TaskRun created = service.startRun(task);
+
+        assertEquals(99L, created.getGoalId());
+        assertEquals("autonomy", created.getTriggerType());
+        assertEquals("L2", created.getAutonomyLevel());
+        verify(jdbcTemplate).update(
+                argThat(sql -> sql.contains("UPDATE task_runs SET goal_id")),
+                eq(99L), eq("autonomy"), eq("L2"), eq(created.getRunId()));
+    }
+
+    @Test
+    @DisplayName("startRun：目标已切换后重试仍从同任务历史 run 继承自主来源")
+    void startRun_inheritsAutonomyTraceFromPreviousRun() {
+        Task task = task(42L, 7L);
+        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any())).thenReturn(List.of(42L));
+        when(taskRunMapper.selectOne(any())).thenReturn(null);
+        when(jdbcTemplate.queryForObject(anyString(), eq(Long.class), eq(42L))).thenReturn(1L);
+        when(jdbcTemplate.queryForList(argThat(sql -> sql.contains("FROM agent_goals")),
+                eq(42L), eq(7L))).thenReturn(List.of());
+        when(jdbcTemplate.queryForList(argThat(sql -> sql.contains("FROM task_runs")),
+                eq(42L))).thenReturn(List.of(Map.of(
+                "goal_id", 88L,
+                "trigger_type", "autonomy",
+                "autonomy_level", "L3")));
+
+        TaskRun created = service.startRun(task);
+
+        assertEquals(2, created.getAttemptNo());
+        assertEquals(88L, created.getGoalId());
+        assertEquals("autonomy", created.getTriggerType());
+        assertEquals("L3", created.getAutonomyLevel());
     }
 
     @Test

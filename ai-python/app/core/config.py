@@ -312,6 +312,20 @@ class Settings(BaseSettings):
     proactive_care_cooldown_minutes: int = 60
     proactive_max_note_entries: int = 20
 
+    # ---------- DayMind 到期事件 → Autonomy Inbox（默认关闭） ----------
+    daymind_inbox_enabled: bool = False
+    daymind_inbox_user_id: int = 0
+    daymind_inbox_goal_id: int = 0
+    daymind_inbox_agent_id: int = 0
+    daymind_inbox_poll_seconds: int = 60
+    daymind_inbox_lookback_minutes: int = 10
+    daymind_inbox_window_minutes: int = 5
+    daymind_inbox_grace_minutes: int = 10
+    daymind_inbox_state_path: str = Field(
+        default="data/proactive/daymind-inbox.json",
+        validation_alias=AliasChoices("VERBOT_DAYMIND_INBOX_STATE", "DAYMIND_INBOX_STATE_PATH"),
+    )
+
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
 
@@ -448,6 +462,11 @@ class Settings(BaseSettings):
     @property
     def resolved_proactive_notes_dir(self) -> Path:
         p = Path(self.proactive_notes_dir)
+        return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
+
+    @property
+    def resolved_daymind_inbox_state_path(self) -> Path:
+        p = Path(self.daymind_inbox_state_path)
         return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
 
     @property

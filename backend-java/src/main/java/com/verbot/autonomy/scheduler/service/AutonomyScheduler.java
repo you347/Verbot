@@ -9,6 +9,7 @@ import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxEventRequest;
 import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxItem;
 import com.verbot.autonomy.inbox.service.AutonomyInboxException;
 import com.verbot.autonomy.inbox.service.AutonomyInboxService;
+import com.verbot.autonomy.loop.GoalLoopCoordinator;
 import com.verbot.autonomy.outbox.dto.InternalAutonomyOutboxMessageRequest;
 import com.verbot.autonomy.outbox.service.AutonomyOutboxService;
 import com.verbot.autonomy.policy.dto.AutonomyPolicyView;
@@ -112,6 +113,9 @@ public class AutonomyScheduler {
     private final ObjectMapper objectMapper;
 
     private final AutonomyTaskLauncher taskLauncher;
+
+    @Autowired
+    private GoalLoopCoordinator goalLoopCoordinator;
 
     /** 进程内唯一租约持有者标识（多实例时避免冒领同 outcome 的 ack）。 */
     private final String claimedBy = "autonomy-scheduler-" + UUID.randomUUID();
@@ -240,6 +244,25 @@ public class AutonomyScheduler {
                                     Map<Long, AutonomyPolicyView> policyCache) {
         AgentGoal goal = event.goalId() == null
                 ? null : goalMapper.selectOwned(event.goalId(), event.userId());
+        if (properties.getLoop().isEnabled() && "task_done".equals(event.eventType())
+                && goalLoopCoordinator != null) {
+            GoalLoopCoordinator.Decision loop = goalLoopCoordinator.reflect(event, goal, now);
+            if (loop.action() == GoalLoopCoordinator.Action.CONTINUE) {
+                ack(event, "done", null);
+                return ProcessedAction.EXECUTED;
+            }
+            if (loop.action() == GoalLoopCoordinator.Action.DROP) {
+                ack(event, "dropped", null);
+                return ProcessedAction.DROPPED;
+            }
+            AutonomyPolicyDecision downgrade = AutonomyPolicyDecision.propose(
+                    "loop_" + loop.reason(),
+                    "目标循环未自动推进（" + loop.reason() + "），转人工提案",
+                    "medium");
+            createProposal(event, goal, downgrade);
+            ack(event, "done", null);
+            return ProcessedAction.PROPOSED;
+        }
         AutonomyPolicyView policy = policyCache.computeIfAbsent(event.userId(),
                 policyService::get);
         long processedLastHour = schedulerMapper.countDoneSince(event.userId(),
@@ -329,6 +352,9 @@ public class AutonomyScheduler {
                 decision.risk());
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("launch_reason", launch.reasonCode());
+        if (launch.taskId() != null) {
+            extra.put("task_id", launch.taskId());
+        }
         if (launch.error() != null) {
             extra.put("launch_error", truncate(launch.error(), MAX_ERROR_CHARS));
         }

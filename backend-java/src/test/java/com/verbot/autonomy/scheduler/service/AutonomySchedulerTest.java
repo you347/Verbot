@@ -9,6 +9,7 @@ import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxItem;
 import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxListData;
 import com.verbot.autonomy.inbox.service.AutonomyInboxException;
 import com.verbot.autonomy.inbox.service.AutonomyInboxService;
+import com.verbot.autonomy.loop.GoalLoopCoordinator;
 import com.verbot.autonomy.outbox.dto.InternalAutonomyOutboxMessageRequest;
 import com.verbot.autonomy.outbox.service.AutonomyOutboxService;
 import com.verbot.autonomy.policy.dto.AutonomyPolicyView;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -220,7 +222,7 @@ class AutonomySchedulerTest {
         stubGoal("active", "L2");
         stubPolicy(true, "L2", null, noDnd());
         when(taskLauncher.launch(any())).thenReturn(AutonomyTaskLauncher.LaunchResult
-                .failed("launch_failed", "RuntimeException: dispatch boom"));
+                .failedTask(77L, "launch_failed", "RuntimeException: dispatch boom"));
 
         AutonomySchedulerSummary summary = scheduler.runOnce();
 
@@ -232,6 +234,7 @@ class AutonomySchedulerTest {
                 captor.getValue().getPayloadJson().get("reason_code"));
         assertEquals("RuntimeException: dispatch boom",
                 captor.getValue().getPayloadJson().get("launch_error"));
+        assertEquals(77L, ((Number) captor.getValue().getPayloadJson().get("task_id")).longValue());
         verifyAck("done");
     }
 
@@ -430,6 +433,56 @@ class AutonomySchedulerTest {
     }
 
     // ==================================================================
+    // K2-LOOP
+    // ==================================================================
+
+    @Test
+    @DisplayName("task_done 循环 CONTINUE：只 ack done，不重复建任务或发提案")
+    void loopContinueAcksWithoutLaunchingTask() {
+        properties.getLoop().setEnabled(true);
+        GoalLoopCoordinator coordinator = org.mockito.Mockito.mock(GoalLoopCoordinator.class);
+        ReflectionTestUtils.setField(scheduler, "goalLoopCoordinator", coordinator);
+        InternalAutonomyInboxItem due = taskDoneEvent(21L);
+        stubList(due);
+        stubClaim(21L, due);
+        stubGoal("active", "L3");
+        when(coordinator.reflect(any(), any(), any())).thenReturn(
+                new GoalLoopCoordinator.Decision(GoalLoopCoordinator.Action.CONTINUE,
+                        "bounded_continue", LocalDateTime.now().plusMinutes(5)));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.executed());
+        assertEquals(0, summary.proposed());
+        verifyAck("done");
+        verifyNoInteractions(taskLauncher, outboxService);
+        verify(inboxService, never()).createEvent(any());
+    }
+
+    @Test
+    @DisplayName("task_done 循环 PROPOSE：生成 loop_* 提案并 ack done")
+    void loopProposeCreatesProposal() {
+        properties.getLoop().setEnabled(true);
+        GoalLoopCoordinator coordinator = org.mockito.Mockito.mock(GoalLoopCoordinator.class);
+        ReflectionTestUtils.setField(scheduler, "goalLoopCoordinator", coordinator);
+        InternalAutonomyInboxItem due = taskDoneEvent(22L);
+        stubList(due);
+        stubClaim(22L, due);
+        stubGoal("active", "L3");
+        when(coordinator.reflect(any(), any(), any())).thenReturn(
+                GoalLoopCoordinator.Decision.of(GoalLoopCoordinator.Action.PROPOSE, "no_progress"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        ArgumentCaptor<InternalAutonomyInboxEventRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxEventRequest.class);
+        verify(inboxService).createEvent(captor.capture());
+        assertEquals("loop_no_progress", captor.getValue().getPayloadJson().get("reason_code"));
+        verifyAck("done");
+    }
+
+    // ==================================================================
     // 辅助
     // ==================================================================
 
@@ -473,6 +526,14 @@ class AutonomySchedulerTest {
         return new InternalAutonomyInboxItem(id, USER, GOAL_ID, "memory_due", "python",
                 "src-" + id, payload, DEDUPE, "pending", now, null, null, 0, null,
                 now, now, null);
+    }
+
+    private static InternalAutonomyInboxItem taskDoneEvent(long id) {
+        LocalDateTime now = LocalDateTime.now();
+        return new InternalAutonomyInboxItem(id, USER, GOAL_ID, "task_done", "task",
+                "task:55:run:r-1:done",
+                Map.of("task_id", 55L, "run_id", "r-1", "task_status", "done", "goal_id", GOAL_ID),
+                DEDUPE, "pending", now, null, null, 0, null, now, now, null);
     }
 
     private void verifyAck(String outcome) {

@@ -450,6 +450,14 @@ async def daymind_check_habit(
     )
 
 
+async def list_daymind_tasks() -> list[dict[str, Any]]:
+    """只读拉取 DayMind 任务快照，供后台事件适配器使用。"""
+    if not _api_key():
+        raise DayMindNotConfigured("DAYMIND_API_KEY 未配置")
+    tasks = await _request("GET", "/api/tasks")
+    return tasks if isinstance(tasks, list) else []
+
+
 async def daymind_due_reminders(window_minutes: int = 15, *, agent_id: Optional[int] = None) -> ToolResult:
     """拉取未来 N 分钟内到点的未完成任务（供 Verbot 定时轮询并做桌面/语音提醒）。"""
     start_ts = time.perf_counter()
@@ -501,4 +509,5 @@ __all__ = [
     "daymind_create_habit",
     "daymind_check_habit",
     "daymind_due_reminders",
+    "list_daymind_tasks",
 ]

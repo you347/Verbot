@@ -118,11 +118,78 @@ public class TaskRunService {
         run.setCreatedAt(now);
         run.setUpdatedAt(now);
         taskRunMapper.insert(run);
+        applyAutonomyTrace(task, run);
 
         writeEvent(taskId, run.getRunId(), EVENT_DISPATCHED,
                 "{\"attempt_no\":" + attemptNo + "}", "system");
         log.info("创建 task_run：task_id={} run_id={} attempt_no={}", taskId, run.getRunId(), attemptNo);
         return run;
+    }
+
+    /**
+     * 自主任务来源继承：优先目标当前任务绑定，其次同任务历史 run。
+     * 无槽排队时首次 startRun 也能写入 goal_id，重试不依赖 launcher 再次回填。
+     */
+    private void applyAutonomyTrace(Task task, TaskRun run) {
+        if (task.getUserId() == null) {
+            return;
+        }
+        Long goalId;
+        String triggerType;
+        String autonomyLevel;
+        List<Map<String, Object>> bound = jdbcTemplate.queryForList(
+                "SELECT id AS goal_id, autonomy_level FROM agent_goals"
+                        + " WHERE current_task_id = ? AND user_id = ? LIMIT 1",
+                task.getId(), task.getUserId());
+        if (!bound.isEmpty()) {
+            goalId = asLong(bound.get(0).get("goal_id"));
+            triggerType = "autonomy";
+            autonomyLevel = asText(bound.get(0).get("autonomy_level"));
+        } else {
+            List<Map<String, Object>> previous = jdbcTemplate.queryForList(
+                    "SELECT goal_id, trigger_type, autonomy_level FROM task_runs"
+                            + " WHERE task_id = ? AND goal_id IS NOT NULL"
+                            + " ORDER BY attempt_no DESC, id DESC LIMIT 1",
+                    task.getId());
+            if (previous.isEmpty()) {
+                return;
+            }
+            goalId = asLong(previous.get(0).get("goal_id"));
+            triggerType = asText(previous.get(0).get("trigger_type"));
+            autonomyLevel = asText(previous.get(0).get("autonomy_level"));
+        }
+        if (goalId == null) {
+            return;
+        }
+        run.setGoalId(goalId);
+        run.setTriggerType(triggerType);
+        run.setAutonomyLevel(autonomyLevel);
+        jdbcTemplate.update(
+                "UPDATE task_runs SET goal_id = ?, trigger_type = ?, autonomy_level = ?,"
+                        + " updated_at = NOW() WHERE run_id = ?",
+                goalId, triggerType, autonomyLevel, run.getRunId());
+    }
+
+    private static Long asLong(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        if (value instanceof String text && StringUtils.hasText(text)) {
+            try {
+                return Long.parseLong(text.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String asText(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.toString().trim();
+        return text.isEmpty() ? null : text;
     }
 
     /** run 进入 running：补 {@code started_at}，首次进入时写 {@code task_events(run_started)}。 */
