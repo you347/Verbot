@@ -589,18 +589,28 @@ async def submit_background_job(
             message="后台任务参数落盘失败，已取消该 Job，请改用同步执行",
         )
 
+    # H2-03 / L2：Java 响应里的 created=false 表示幂等命中（同一 tool_call_id 重复提交），
+    # 此时 Job 早已存在，文案不能说「命令已提交」——否则会把「去重」说成「新提交」。
+    state_text = str(created.get("state") or "queued")
+    is_new = bool(created.get("created", True))
+    message = (
+        "命令已提交后台执行"
+        if is_new
+        else f"该调用此前已提交过后台任务（当前状态 {state_text}），未重复创建"
+    )
     logger.info(
-        "后台 Job 已提交：job_id=%s task_id=%s tool=%s state=%s",
+        "后台 Job %s：job_id=%s task_id=%s tool=%s state=%s",
+        "已提交" if is_new else "幂等命中（未重复创建）",
         job_id,
         owner_task,
         tool,
-        created.get("state") or "queued",
+        state_text,
     )
     return BackgroundSubmission(
         ok=True,
         job_id=job_id,
-        state=str(created.get("state") or "queued"),
-        message="命令已提交后台执行",
+        state=state_text,
+        message=message,
     )
 
 
@@ -1973,12 +1983,22 @@ class JobManager:
             )
             return
         try:
+            retry_of = active.claim.get("retry_of_job_id")
+            raw_depth = active.claim.get("retry_depth", 0)
             event = build_job_status(
                 job_id=active.job_id,
                 task_id=active.task_id,
                 state=state,  # type: ignore[arg-type]
                 exit_code=exit_code,
                 error_code=error_code,
+                # H2-03 / L3：重试链短元数据随 job_status 一起下发（claim 已校验类型/范围）。
+                retry_of_job_id=retry_of if isinstance(retry_of, str) and retry_of else None,
+                # 兜底钳制 0..3：脏数据（>3）不得让整个事件构造失败、静默丢掉状态推送
+                retry_depth=(
+                    max(0, min(3, raw_depth))
+                    if isinstance(raw_depth, int) and not isinstance(raw_depth, bool)
+                    else 0
+                ),
                 stdout_bytes=(
                     _handle_stat(active.handle, "stdout_bytes")
                     if stdout_bytes is None
