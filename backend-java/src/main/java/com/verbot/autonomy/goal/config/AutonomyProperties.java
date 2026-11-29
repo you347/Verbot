@@ -36,6 +36,8 @@ public class AutonomyProperties {
 
     private Execution execution = new Execution();
 
+    private Loop loop = new Loop();
+
     private Trigger trigger = new Trigger();
 
     public boolean isEnabled() {
@@ -92,6 +94,14 @@ public class AutonomyProperties {
 
     public void setExecution(Execution execution) {
         this.execution = execution;
+    }
+
+    public Loop getLoop() {
+        return loop;
+    }
+
+    public void setLoop(Loop loop) {
+        this.loop = loop;
     }
 
     public Trigger getTrigger() {
@@ -208,6 +218,28 @@ public class AutonomyProperties {
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
         }
+    }
+
+    /**
+     * {@code verbot.autonomy.loop.*}：K2-LOOP 有界自动续跑，默认关闭。
+     */
+    public static class Loop {
+        private boolean enabled = false;
+        private int maxAutoContinuations = 3;
+        private int noProgressLimit = 2;
+        private int minIntervalMinutes = 5;
+        private int maxIntervalMinutes = 15;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public int getMaxAutoContinuations() { return maxAutoContinuations; }
+        public void setMaxAutoContinuations(int value) { this.maxAutoContinuations = value; }
+        public int getNoProgressLimit() { return noProgressLimit; }
+        public void setNoProgressLimit(int value) { this.noProgressLimit = value; }
+        public int getMinIntervalMinutes() { return minIntervalMinutes; }
+        public void setMinIntervalMinutes(int value) { this.minIntervalMinutes = value; }
+        public int getMaxIntervalMinutes() { return maxIntervalMinutes; }
+        public void setMaxIntervalMinutes(int value) { this.maxIntervalMinutes = value; }
     }
 
     /**

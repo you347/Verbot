@@ -1319,6 +1319,7 @@ CREATE TABLE agent_goals (
   next_action_at    DATETIME(3)     DEFAULT NULL COMMENT '下一次可自主推进时间（调度器扫描依据）',
   expires_at        DATETIME(3)     DEFAULT NULL COMMENT '目标过期时间（到期不再自主执行）',
   current_task_id   BIGINT UNSIGNED DEFAULT NULL COMMENT '当前关联任务ID（逻辑关联 tasks.id；可空）',
+  loop_state_json   JSON            DEFAULT NULL COMMENT 'K2-LOOP 状态：最近处理 run/自动续跑次数/无进展计数/证据哈希/判定',
   version           INT             NOT NULL DEFAULT 1 COMMENT '版本号（Java 乐观锁；每次更新 +1）',
   created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   updated_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',

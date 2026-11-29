@@ -108,6 +108,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.proactive_service.start()
     except Exception:  # noqa: BLE001 - 主动提醒失败不影响主服务
         logger.warning("主动提醒启动失败（已关闭）", exc_info=True)
+    try:
+        from app.services.daymind_inbox import get_daymind_inbox_service
+
+        app.state.daymind_inbox_service = get_daymind_inbox_service()
+        await app.state.daymind_inbox_service.start()
+    except Exception:  # noqa: BLE001 - DayMind 事件适配失败不影响主服务
+        logger.warning("DayMind Inbox 启动失败（已关闭）", exc_info=True)
     # K-A12：仅当 proactive_use_outbox + autonomy_enabled 同时开启时启动投递器；
     # 否则不创建客户端、不发任何内部请求（旧直发路径默认不变）。
     try:
@@ -225,6 +232,14 @@ async def _shutdown_resources(app: FastAPI | None = None) -> None:
         except Exception:  # noqa: BLE001
             logger.warning("关闭主动提醒时出现异常", exc_info=True)
         app.state.proactive_service = None
+
+    daymind_inbox = getattr(app.state, "daymind_inbox_service", None) if app is not None else None
+    if daymind_inbox is not None:
+        try:
+            await daymind_inbox.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("关闭 DayMind Inbox 时出现异常", exc_info=True)
+        app.state.daymind_inbox_service = None
 
     # K-A12：先停投递器（并释放 outbox 客户端），再关闭回调/队列等共享资源。
     if app is not None and getattr(app.state, "outbox_dispatcher", None) is not None:

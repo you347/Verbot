@@ -47,6 +47,9 @@ public class AgentGoal {
 
     private Long currentTaskId;
 
+    /** K2-LOOP 原始 JSON 状态；由 GoalLoopCoordinator 单写。 */
+    private String loopStateJson;
+
     private Integer version;
 
     private LocalDateTime createdAt;
@@ -155,6 +158,14 @@ public class AgentGoal {
 
     public void setCurrentTaskId(Long currentTaskId) {
         this.currentTaskId = currentTaskId;
+    }
+
+    public String getLoopStateJson() {
+        return loopStateJson;
+    }
+
+    public void setLoopStateJson(String loopStateJson) {
+        this.loopStateJson = loopStateJson;
     }
 
     public Integer getVersion() {

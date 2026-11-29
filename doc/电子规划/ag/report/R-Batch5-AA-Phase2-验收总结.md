@@ -12,7 +12,7 @@
 | K2-TRIGGER | 完成 | timer/task_done 入 Inbox；EXECUTE 创建真实任务；9/9 真实 E2E |
 | K2-MEMORY | 完成 | 私有/共享召回注入、预算/去重/来源、事件对拍；42/42 |
 | K2-TAURI | 完成 | 系统通知命令、焦点/权限/防抖、深链；Rust 5/5、前端 33/33 |
-| K2-LOOP | 未做 | task_done 当前走提案，禁止无限自动任务链 |
+| K2-LOOP | 完成 | L3 有界续跑、次数/无进展停止；真实 E2E 7/7 |
 | K2-G | 完成 | A-E 通过；全量 CI 521.5s |
 
 ## 关键修正
@@ -31,7 +31,8 @@
 - 前端：type-check、type-check:tests、build 通过，Tauri 专项 33/33。
 - 真实 Trigger E2E：9/9。
 - 隔离迁移：31/31；dev 库未修改。
-- 全量 CI：PASS，521.5s（30 分钟预算）。
+- Phase 2 第一切片 CI：PASS，521.5s。
+- Phase 2 闭环 CI：PASS，1039.2s（30 分钟预算）。
 
 ## 默认关闭
 
@@ -40,8 +41,8 @@
 
 ## 已知限制
 
-- 未做真实 Chroma/embedding E2E。
-- 未做真实 Windows toast/点击 E2E。
-- 未接 DayMind 事件源。
-- K2-LOOP、无槽场景追溯继承、派发失败后的追溯强化仍未实现。
-- 上述限制不阻塞当前“事件触发 + 提案/执行 + 记忆注入 + 桌面通知”第一切片，但阻塞直接开放 L3 自动续跑。
+- 真实 Chroma/embedding 召回与删除后不再召回已通过。
+- DayMind 到期提醒已跨服务接入 Inbox；无损 CRUD 事件仍需 DayMind ChangeLog API。
+- K2-LOOP 已实现 L3 有界续跑；自动目标达成仍未开放。
+- Windows toast 命令真实返回 sent，但本机系统未展示通知，点击深链未验证。
+- 无槽追溯由单测覆盖，未做真实并发压力 E2E。

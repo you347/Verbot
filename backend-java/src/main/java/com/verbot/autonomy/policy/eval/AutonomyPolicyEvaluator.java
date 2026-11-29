@@ -188,7 +188,9 @@ public class AutonomyPolicyEvaluator {
             // 继续尝试带时区格式
         }
         try {
-            return OffsetDateTime.parse(value).toLocalDateTime();
+            return OffsetDateTime.parse(value)
+                    .atZoneSameInstant(java.time.ZoneId.systemDefault())
+                    .toLocalDateTime();
         } catch (DateTimeParseException ignored) {
             // 继续尝试 instant
         }

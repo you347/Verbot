@@ -7,6 +7,7 @@ import com.verbot.autonomy.goal.config.AutonomyProperties;
 import com.verbot.autonomy.goal.entity.AgentGoal;
 import com.verbot.autonomy.trigger.mapper.AutonomyTriggerMapper;
 import com.verbot.task.dto.request.TaskCreateRequest;
+import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.service.TaskRunService;
@@ -23,8 +24,9 @@ import java.util.Set;
 /**
  * 自主任务启动器（K2-TRIGGER · AA-15/AA-09 执行切片）。
  *
- * <p><b>唯一执行通道</b>：复用 {@link TaskService#createAndDispatch(long, TaskCreateRequest)}，
- * 不新建执行器、不直接调 Python；任务归属/配额/workspace 边界仍由 TaskService 统一校验。</p>
+ * <p><b>唯一执行通道</b>：复用 {@link TaskService#create(long, TaskCreateRequest)} 与
+ * {@link TaskService#execute(long, long)}，不新建执行器、不直连 Python；任务归属/配额/
+ * workspace 边界仍由 TaskService 统一校验。先绑定目标再派发，使无槽排队和重试也能继承来源。</p>
  *
  * <p><b>可执行条件</b>：{@code verbot.autonomy.execution.enabled=true} 且目标为 active、
  * 有 {@code agent_id}、Agent 属于同一用户且未删除、Agent 配置了非空 workspace。
@@ -142,13 +144,23 @@ public class AutonomyTaskLauncher {
         request.setCommandMode(COMMAND_MODE_GOAL);
         request.setWorkspacePath(workspace);
 
-        long taskId;
+        long taskId = 0L;
         try {
-            taskId = taskService.createAndDispatch(goal.getUserId(), request);
+            TaskCreateData created = taskService.create(goal.getUserId(), request);
+            taskId = created.getTaskId();
+            int linked = triggerMapper.updateCurrentTask(goal.getId(), goal.getUserId(), taskId);
+            if (linked != 1) {
+                log.warn("自主任务目标绑定失败：goal_id={} task_id={} user_id={} rows={}",
+                        goal.getId(), taskId, goal.getUserId(), linked);
+            }
+            taskService.execute(goal.getUserId(), taskId);
         } catch (RuntimeException e) {
-            log.warn("自主任务创建失败，等待调度器降级 PROPOSE：goal_id={} user_id={} reason={}",
+            if (taskId > 0) {
+                annotateTrace(goal, taskId);
+            }
+            log.warn("自主任务创建或派发失败，等待调度器降级 PROPOSE：goal_id={} user_id={} reason={}",
                     goal.getId(), goal.getUserId(), errorSummary(e));
-            return LaunchResult.failed(REASON_LAUNCH_FAILED, errorSummary(e));
+            return LaunchResult.failedTask(taskId, REASON_LAUNCH_FAILED, errorSummary(e));
         }
 
         annotateTrace(goal, taskId);
@@ -252,6 +264,10 @@ public class AutonomyTaskLauncher {
 
         public static LaunchResult failed(String reasonCode, String error) {
             return new LaunchResult(false, null, reasonCode, error);
+        }
+
+        public static LaunchResult failedTask(long taskId, String reasonCode, String error) {
+            return new LaunchResult(false, taskId > 0 ? taskId : null, reasonCode, error);
         }
     }
 }

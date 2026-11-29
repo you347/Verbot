@@ -68,4 +68,20 @@ public interface AutonomyTriggerMapper {
     int updateCurrentTask(@Param("goalId") long goalId,
                           @Param("userId") long userId,
                           @Param("taskId") long taskId);
+
+    /** K2-LOOP：任务最新一次 run（校验 task_done 不是陈旧事件）。 */
+    @Select("SELECT run_id, state, ended_reason, report_status, report_summary, goal_id"
+            + " FROM task_runs WHERE task_id = #{taskId}"
+            + " ORDER BY attempt_no DESC, id DESC LIMIT 1")
+    Map<String, Object> selectLatestRun(@Param("taskId") long taskId);
+
+    /** K2-LOOP：行锁内 CAS 更新循环状态和下一次行动时间。 */
+    @Update("UPDATE agent_goals SET loop_state_json = #{loopStateJson},"
+            + " next_action_at = #{nextActionAt}, version = version + 1, updated_at = NOW()"
+            + " WHERE id = #{goalId} AND user_id = #{userId} AND version = #{expectedVersion}")
+    int updateLoopState(@Param("goalId") long goalId,
+                        @Param("userId") long userId,
+                        @Param("expectedVersion") int expectedVersion,
+                        @Param("loopStateJson") String loopStateJson,
+                        @Param("nextActionAt") LocalDateTime nextActionAt);
 }

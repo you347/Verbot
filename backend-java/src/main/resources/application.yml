@@ -292,6 +292,13 @@ verbot:
     # 创建任务并回填 task_runs.goal_id/trigger_type/autonomy_level；失败降级 PROPOSE。
     execution:
       enabled: ${VERBOT_AUTONOMY_EXECUTION_ENABLED:false}
+    # K2-LOOP：有界自动续跑（默认关闭；仅 L3 目标参与）
+    loop:
+      enabled: ${VERBOT_AUTONOMY_LOOP_ENABLED:false}
+      max-auto-continuations: ${VERBOT_AUTONOMY_LOOP_MAX_AUTO_CONTINUATIONS:3}
+      no-progress-limit: ${VERBOT_AUTONOMY_LOOP_NO_PROGRESS_LIMIT:2}
+      min-interval-minutes: ${VERBOT_AUTONOMY_LOOP_MIN_INTERVAL_MINUTES:5}
+      max-interval-minutes: ${VERBOT_AUTONOMY_LOOP_MAX_INTERVAL_MINUTES:15}
     # K2-TRIGGER：事件触发器（任务终态 → task_done、目标 next_action_at 到期 → timer）。
     # 只在 autonomy.enabled=true 时扫描；写入 agent_inbox 由 dedupe_key 去重。
     trigger:

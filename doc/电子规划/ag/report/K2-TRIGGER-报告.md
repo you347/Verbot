@@ -69,8 +69,8 @@ E2E 同时验证：
 
 ## 5. 未闭环与限制
 
-- DayMind 事件源尚未接入，当前只实现 task_done 与 timer 两类真实事件。
-- K2-LOOP 的目标完成判断、自动推进 `next_action_at` 和有限自动续跑尚未实现。
-- `AutonomyTaskLauncher` 的追溯回填仍为 best-effort；若回填失败，任务可执行但自主审计链不完整，需在后续切片强化。
-- 无并发槽时任务先排队，run 创建后的追溯字段继承仍依赖后续派发路径，当前 E2E 未覆盖该竞争场景。
-- Autonomy、Scheduler、Execution 默认均为 false。
+- DayMind 到期提醒已接入；当前真实事件源包括 task_done、timer、daymind_reminder_due。
+- K2-LOOP 已实现 L3 有界续跑、`next_action_at` 推进、次数/无进展停止；自动目标达成仍未开放。
+- `AutonomyTaskLauncher` 已改为先绑定目标再派发，`startRun` 自动继承来源；DB 不可用时追溯仍无法保证。
+- 无并发槽追溯由单测覆盖，未做真实并发压力 E2E。
+- Autonomy、Scheduler、Execution、Loop 默认均为 false。
