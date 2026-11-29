@@ -381,8 +381,8 @@ class TestWsEndpointIntegration:
                 with client.websocket_connect(
                     f"/ws/agent_status?token={token}",
                     headers={"Origin": "http://evil.example.com"},
-                ):
-                    pass
+                ) as websocket:
+                    websocket.receive_text()
 
     def test_missing_token_is_rejected(self) -> None:
         with TestClient(app) as client:
@@ -390,8 +390,8 @@ class TestWsEndpointIntegration:
                 with client.websocket_connect(
                     "/ws/agent_status",
                     headers={"Origin": "http://localhost:5175"},
-                ):
-                    pass
+                ) as websocket:
+                    websocket.receive_text()
 
 
 # ---------------------------------------------------------------------------

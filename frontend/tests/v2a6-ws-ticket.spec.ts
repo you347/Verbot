@@ -246,3 +246,50 @@ describe('V2-A6 ws client：不落明文', () => {
     session_set.mockRestore()
   })
 })
+
+describe('V2-A6 ws client：1008 策略拒绝不得无限重连', () => {
+  /** 模拟服务端「先 accept 再 close 1008」：onopen 已触发，随后带关闭码关闭 */
+  function serverCloseWithCode(socket: FakeWebSocket, code: number, reason: string): void {
+    ;(socket.onclose as unknown as (event: { code: number; reason: string }) => void)?.({ code, reason })
+  }
+
+  it('握手成功后被 1008 拒绝：进入终态、不再取票、不再建新连接', async () => {
+    wsClient.connect()
+    await flush()
+
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    await flush()
+    socket.readyState = FakeWebSocket.CLOSED
+    serverCloseWithCode(socket, 1008, 'ticket auth failed')
+
+    expect(wsClient.currentState).toBe('closed')
+    expect(wsSyncState.phase).toBe('failed')
+    expect(wsSyncState.reason).toBe('rejected')
+    expect(wsSyncState.error).toBeTruthy()
+
+    const tickets_before = mocked_fetch.mock.calls.length
+    await vi.advanceTimersByTimeAsync(35_000)
+    await flush()
+
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(mocked_fetch.mock.calls.length).toBe(tickets_before)
+  })
+
+  it('普通异常关闭仍然按退避重连（1008 特判不误伤）', async () => {
+    wsClient.connect()
+    await flush()
+
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    await flush()
+    mocked_fetch.mockResolvedValue({ ticket: 'tk-2', expires_in: 60 })
+    socket.readyState = FakeWebSocket.CLOSED
+    serverCloseWithCode(socket, 1006, '')
+
+    expect(wsClient.currentState).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
+  })
+})

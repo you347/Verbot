@@ -145,8 +145,8 @@ def _expect_ticket_rejected(
     monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
     _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=False)
     with pytest.raises(WebSocketDisconnect) as excinfo:
-        with _connect(client, f"ticket={ticket}", origin=origin):
-            pass
+        with _connect(client, f"ticket={ticket}", origin=origin) as websocket:
+            websocket.receive_text()
     return excinfo.value
 
 
@@ -334,6 +334,37 @@ def test_endpoint_accepts_valid_ticket(monkeypatch: pytest.MonkeyPatch, client: 
     assert 1 <= ttl <= 60
 
 
+def test_endpoint_accepts_handshake_before_closing_replayed_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
+    _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=False)
+
+    async def _consume(jti: str, *, ttl_seconds: int, redis_client=None) -> bool:
+        return False
+
+    monkeypatch.setattr(ws, "consume_ticket_jti", _consume)
+
+    class RecordingWebSocket:
+        def __init__(self) -> None:
+            self.headers = {"origin": _ORIGIN}
+            self.query_params = {"ticket": _ticket(jti="jti-replay")}
+            self.calls: list[tuple] = []
+
+        async def accept(self) -> None:
+            self.calls.append(("accept",))
+
+        async def close(self, *, code: int, reason: str) -> None:
+            self.calls.append(("close", code, reason))
+
+    socket = RecordingWebSocket()
+    asyncio.run(ws.agent_status_endpoint(socket))
+    assert socket.calls == [
+        ("accept",),
+        ("close", 1008, "ticket auth failed"),
+    ]
+
+
 def test_endpoint_replay_is_rejected(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
     _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=False)
@@ -350,8 +381,8 @@ def test_endpoint_replay_is_rejected(monkeypatch: pytest.MonkeyPatch, client: Te
     with _connect(client, f"ticket={ticket}"):
         pass
     with pytest.raises(WebSocketDisconnect) as excinfo:
-        with _connect(client, f"ticket={ticket}"):
-            pass
+        with _connect(client, f"ticket={ticket}") as websocket:
+            websocket.receive_text()
     assert excinfo.value.code == 1008
     assert excinfo.value.reason == "ticket auth failed"
 
@@ -392,8 +423,8 @@ def test_endpoint_checks_origin_before_ticket(
     calls = _fake_consume(monkeypatch)
     _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=False)
     with pytest.raises(WebSocketDisconnect) as excinfo:
-        with _connect(client, f"ticket={_ticket()}", origin="http://evil.example"):
-            pass
+        with _connect(client, f"ticket={_ticket()}", origin="http://evil.example") as websocket:
+            websocket.receive_text()
     assert excinfo.value.code == 1008
     assert excinfo.value.reason == "origin not allowed"
     assert calls == [], "Origin 必须先于 ticket 校验，ticket 不被消费"
@@ -414,8 +445,8 @@ def test_endpoint_missing_ticket_is_rejected(
     monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
     _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=False)
     with pytest.raises(WebSocketDisconnect) as excinfo:
-        with _connect(client, ""):
-            pass
+        with _connect(client, "") as websocket:
+            websocket.receive_text()
     assert excinfo.value.code == 1008
     assert excinfo.value.reason == "ws auth failed"
 
@@ -435,8 +466,8 @@ def test_legacy_token_rejected_by_default(
     monkeypatch.delenv("WS_ALLOW_MISSING_ORIGIN", raising=False)
     _set(monkeypatch, jwt_secret=_SECRET, ws_allow_jwt_query=False)
     with pytest.raises(WebSocketDisconnect) as excinfo:
-        with _connect(client, f"token={_user_jwt()}"):
-            pass
+        with _connect(client, f"token={_user_jwt()}") as websocket:
+            websocket.receive_text()
     assert excinfo.value.code == 1008
     assert excinfo.value.reason == "ws auth failed"
 
@@ -476,8 +507,8 @@ def test_logs_never_contain_ticket_or_jwt(
         pass
     # 失败路径（重放）也不得打印 ticket 原文
     with pytest.raises(WebSocketDisconnect):
-        with _connect(client, f"ticket={ticket}"):
-            pass
+        with _connect(client, f"ticket={ticket}") as websocket:
+            websocket.receive_text()
 
     assert ticket not in caplog.text
     assert "jti-log-secret" not in caplog.text

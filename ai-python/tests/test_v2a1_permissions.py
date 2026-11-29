@@ -35,8 +35,16 @@ def _run(coro: Any) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _clear_pending_permissions() -> Any:
+def _clear_pending_permissions(monkeypatch: pytest.MonkeyPatch) -> Any:
     """进程内审批表是模块级状态：用例前后清空，避免跨用例串扰。"""
+    async def _register(**_kwargs: Any) -> None:
+        return None
+
+    async def _emit(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(orchestrator, "_register_tool_permission_with_java", _register)
+    monkeypatch.setattr(orchestrator, "_emit_semantic_event", _emit)
     orchestrator._pending_permissions.clear()
     yield
     orchestrator._pending_permissions.clear()

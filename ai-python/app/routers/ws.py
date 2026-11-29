@@ -606,6 +606,15 @@ def _handle_client_frame(raw_text: str, state: _ClientState) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def _reject_websocket(websocket: WebSocket, reason: str) -> None:
+    # Uvicorn 将 accept 前的 close 映射为 HTTP 403；先 accept 再 close 才能传递 1008。
+    await websocket.accept()
+    await websocket.close(
+        code=ws_status.WS_1008_POLICY_VIOLATION,
+        reason=reason,
+    )
+
+
 @router.websocket("/ws/agent_status")
 async def agent_status_endpoint(websocket: WebSocket) -> None:
     """唯一 WebSocket 端点：``/ws/agent_status?ticket={ticket}``（V2-A6）。
@@ -624,10 +633,7 @@ async def agent_status_endpoint(websocket: WebSocket) -> None:
     # 1) Origin 校验（防 CSWSH）——保持最先执行
     if not is_origin_allowed(origin):
         logger.warning("WebSocket 连接被拒：Origin 不在白名单（origin=%r）", origin)
-        await websocket.close(
-            code=ws_status.WS_1008_POLICY_VIOLATION,
-            reason="origin not allowed",
-        )
+        await _reject_websocket(websocket, "origin not allowed")
         return
 
     # 2) ticket 优先；旧 token 默认拒绝，仅 settings.ws_allow_jwt_query=True 临时放行
@@ -653,9 +659,9 @@ async def agent_status_endpoint(websocket: WebSocket) -> None:
     except WsAuthError as exc:
         # 日志只含类别（exc 文案不含任何凭证明文）；客户端 reason 进一步泛化
         logger.warning("WebSocket 连接被拒：%s", exc)
-        await websocket.close(
-            code=ws_status.WS_1008_POLICY_VIOLATION,
-            reason="ticket auth failed" if ticket_attempted else "ws auth failed",
+        await _reject_websocket(
+            websocket,
+            "ticket auth failed" if ticket_attempted else "ws auth failed",
         )
         return
 
