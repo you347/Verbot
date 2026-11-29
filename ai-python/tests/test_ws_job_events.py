@@ -67,6 +67,9 @@ def test_job_status_fields() -> None:
         "error_code": None,
         "stdout_bytes": 1234,
         "stderr_bytes": 0,
+        # H2-03 / L3（additive）：首跑固定 null / 0，字段始终存在（前端类型稳定）
+        "retry_of_job_id": None,
+        "retry_depth": 0,
     }
     # 信封：task 流（job_status 含 task_id）
     assert event["stream_id"] == "task:42"
@@ -78,6 +81,33 @@ def test_job_status_fields() -> None:
     }
     assert not (forbidden & set(event["data"]))
     assert all(key in ws_events.JOB_STATE_VALUES for key in [event["data"]["state"]])
+
+
+def test_job_status_carries_retry_chain_metadata() -> None:
+    """H2-03 / L3：job_status 必须能画出重试链（job → retry_of → 原 job）。"""
+    original = "11111111-1111-1111-1111-111111111111"
+    event = build_job_status(
+        job_id=JOB_ID,
+        task_id=42,
+        state="running",
+        retry_of_job_id=original,
+        retry_depth=2,
+    )
+
+    assert event["data"]["retry_of_job_id"] == original
+    assert event["data"]["retry_depth"] == 2
+    # 仍不得夹带高基数字段
+    assert "job_id" in event["data"]
+    assert not ({"stdout", "stderr", "command", "worker_id", "fencing_token"}
+                & set(event["data"]))
+
+
+def test_job_status_retry_depth_rejects_out_of_contract_range() -> None:
+    """契约 retry_depth 0..3：越界直接校验失败，不允许悄悄下发。"""
+    with pytest.raises(ValidationError):
+        JobStatusData(job_id=JOB_ID, task_id=42, state="running", retry_depth=4)
+    with pytest.raises(ValidationError):
+        JobStatusData(job_id=JOB_ID, task_id=42, state="running", retry_depth=-1)
 
 
 def test_job_status_rejects_unknown_state() -> None:

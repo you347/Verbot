@@ -466,6 +466,32 @@ describe('H3B-F JobStore · job_status upsert', () => {
     expect(store.jobs.get(JOB_ID)?.state).toBe('succeeded')
     expect(store.activeJobIds).toEqual([])
   })
+
+  it('H2-03/L3：事件自带 retry 元数据时直接落库（不等 HTTP 刷新）', () => {
+    store = useJobStore()
+    const original = '11111111-1111-1111-1111-111111111111'
+    store.applyJobStatus(
+      status_event({ state: 'running', retry_of_job_id: original, retry_depth: 2 })
+    )
+    expect(store.jobs.get(JOB_ID)?.retry_of_job_id).toBe(original)
+    expect(store.jobs.get(JOB_ID)?.retry_depth).toBe(2)
+  })
+
+  it('H2-03/L3：缺省字段视为首跑，且不覆盖已有的重试来源', () => {
+    store = useJobStore()
+    const original = '22222222-2222-2222-2222-222222222222'
+    store.applyJobStatus(
+      status_event({ state: 'running', retry_of_job_id: original, retry_depth: 1 })
+    )
+    // 旧服务端/丢字段的后续事件：保留已知来源，depth 不被抹成 0
+    store.applyJobStatus(status_event({ state: 'running' }))
+    expect(store.jobs.get(JOB_ID)?.retry_of_job_id).toBe(original)
+    expect(store.jobs.get(JOB_ID)?.retry_depth).toBe(1)
+
+    store.applyJobStatus(status_event({ job_id: JOB_ID_2, state: 'queued' }))
+    expect(store.jobs.get(JOB_ID_2)?.retry_of_job_id).toBeNull()
+    expect(store.jobs.get(JOB_ID_2)?.retry_depth).toBe(0)
+  })
 })
 
 /* -------------------------------------------------------------------------- */

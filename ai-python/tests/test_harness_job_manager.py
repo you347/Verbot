@@ -169,6 +169,19 @@ class FakeClient:
         }
 
 
+class _CreatedFlagClient(FakeClient):
+    """在 create 响应里带 ``created`` 标记（模拟升级后的 Java 内部接口）。"""
+
+    def __init__(self, *, created_flag: bool, state: str = "queued") -> None:
+        super().__init__(create_state=state)
+        self.created_flag = created_flag
+
+    async def create_job(self, **kwargs):
+        data = await super().create_job(**kwargs)
+        data["created"] = self.created_flag
+        return data
+
+
 class FakeHandle:
     """runner ``StreamingJobHandle`` 的最小替身（wait/kill/字节计数）。"""
 
@@ -400,6 +413,36 @@ class TestSubmit:
         assert document["payload"]["source"] == "print(1)"
         assert document["tool"] == "code_exec"
 
+    def test_created_flag_distinguishes_new_job_from_idempotent_hit(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """H2-03 / L2：Java 返回 created=false 时文案不得声称「命令已提交」。"""
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+
+        fresh = asyncio.run(
+            submit_background_job(
+                tool="code_exec",
+                payload={"source": "print(1)"},
+                client=_CreatedFlagClient(created_flag=True),
+                context=_context(),
+            )
+        )
+        dedup = asyncio.run(
+            submit_background_job(
+                tool="code_exec",
+                payload={"source": "print(1)"},
+                client=_CreatedFlagClient(created_flag=False, state="succeeded"),
+                context=_context(),
+            )
+        )
+
+        assert fresh.ok and dedup.ok
+        assert fresh.message == "命令已提交后台执行"
+        assert "此前已提交" in dedup.message
+        assert "命令已提交" not in dedup.message
+        assert dedup.state == "succeeded"
+
     def test_timeout_is_clamped_to_max(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -536,6 +579,54 @@ class TestClaimRetryFields:
 # ---------------------------------------------------------------------------
 
 
+class TestJobStatusRetryMetadata:
+    """H2-03 / L3：job_status 必须把 claim 里的重试链原样带出去。"""
+
+    def test_job_status_includes_retry_chain(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        events: list[tuple[int, dict]] = []
+        manager = _manager(FakeClient(), lambda spec: FakeHandle(), events, spool)
+        active = SimpleNamespace(
+            job_id=RETRY_JOB_ID,
+            task_id=TASK_ID,
+            user_id=USER_ID,
+            handle=None,
+            claim=_claim_payload(retry_of_job_id=ORIGINAL_JOB_ID, retry_depth=2),
+        )
+
+        asyncio.run(manager._send_status(active, "running"))
+
+        data = events[-1][1]["data"]
+        assert data["job_id"] == RETRY_JOB_ID
+        assert data["retry_of_job_id"] == ORIGINAL_JOB_ID
+        assert data["retry_depth"] == 2
+
+    def test_job_status_without_retry_fields_falls_back_to_first_run(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """旧 Java 响应缺 retry 字段时：按首跑处理，不抛异常、不瞎编来源。"""
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        events: list[tuple[int, dict]] = []
+        manager = _manager(FakeClient(), lambda spec: FakeHandle(), events, spool)
+        claim = _claim_payload()
+        claim.pop("retry_of_job_id", None)
+        claim.pop("retry_depth", None)
+        claim["retry_depth"] = "bad"  # 脏值也必须兜底成 0
+        active = SimpleNamespace(
+            job_id=JOB_ID, task_id=TASK_ID, user_id=USER_ID, handle=None, claim=claim
+        )
+
+        asyncio.run(manager._send_status(active, "running"))
+
+        data = events[-1][1]["data"]
+        assert data["retry_of_job_id"] is None
+        assert data["retry_depth"] == 0
+
+
 class TestRunLifecycle:
     def test_claim_running_succeeded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -573,6 +664,9 @@ class TestRunLifecycle:
         assert status_data["job_id"] == JOB_ID
         assert status_data["task_id"] == TASK_ID
         assert status_data["stdout_bytes"] == 5
+        # H2-03 / L3：首跑不带重试来源，但字段必须存在（前端类型稳定）
+        assert status_data["retry_of_job_id"] is None
+        assert status_data["retry_depth"] == 0
         assert events[-1][0] == USER_ID
 
     def test_nonzero_exit_reports_failed(
