@@ -45,7 +45,8 @@ import java.util.UUID;
  *
  * <p><b>启动回填</b>：{@link #rebuildFromActiveRuns()} 按
  * {@code task_runs state IN ('pending','running') AND tasks.parent_task_id IS NULL}
- * {@code INSERT IGNORE} 回填 {@code task_slots}，幂等且只统计顶层任务；已有行保留原持有实例。</p>
+ * 且「任务没有子任务」{@code INSERT IGNORE} 回填 {@code task_slots}，幂等且只统计顶层任务；
+ * 团队父任务（有子任务）的父 run 只承载心跳，不占槽。已有行保留原持有实例。</p>
  *
  * <p><b>事务边界</b>：占槽/释放/回收都用 {@code REQUIRES_NEW} 独立事务——调用方事务回滚
  * 不应撤销许可写入（B1 的「失败需显式归还新占槽」语义），释放也必须在调用方事务已标记
@@ -219,7 +220,9 @@ public class TaskDispatchLimiter {
     /**
      * 启动时按 DB 中的 active run 幂等回填槽行，避免重启后把已占用的槽当空闲。
      *
-     * <p>只统计顶层任务（{@code parent_task_id IS NULL}），与 B1「父占 1 槽、子 run 不占」口径一致；
+     * <p>只统计顶层任务（{@code parent_task_id IS NULL}）且<b>没有子任务</b>，
+     * 与 B1「父占 1 槽、子 run 不占」口径一致；R-10J 起团队父任务也有一条不占槽的父 run
+     * 承载心跳，必须排除「有子任务的父任务」，否则重启回填会给它多补一个槽。
      * 已有行保留原持有实例（{@code INSERT IGNORE}），不抢占别的实例的租约。
      * 回填与占槽共用 scope 锁，避免回填插行插进别人 INSERT+COUNT 的窗口里。</p>
      */
@@ -238,7 +241,11 @@ public class TaskDispatchLimiter {
                                 + " SELECT r.task_id, t.user_id, ?, NOW(), NOW()"
                                 + " FROM task_runs r JOIN tasks t ON t.id = r.task_id"
                                 + " WHERE r.state IN ('pending','running')"
-                                + "   AND t.parent_task_id IS NULL",
+                                + "   AND t.parent_task_id IS NULL"
+                                // R-10J：有子任务的父任务（团队/编排父）不占并发槽
+                                + "   AND NOT EXISTS (SELECT 1 FROM tasks c"
+                                + "                   WHERE c.parent_task_id = t.id"
+                                + "                     AND c.is_deleted = 0)",
                         instanceId);
             });
             int total = count("SELECT COUNT(*) FROM task_slots");

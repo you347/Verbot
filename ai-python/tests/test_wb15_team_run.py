@@ -499,6 +499,52 @@ def test_parent_timeout_marks_remaining_members_timeout() -> None:
     assert sink.reports[-1]["status"] == "partial"
 
 
+def test_parent_run_id_and_heartbeat_survive_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R-10J：父 run 心跳覆盖汇总/上报阶段（成员全终态后仍存活），结束后才注销。"""
+    monkeypatch.setattr(orchestrator, "_run_heartbeat_tasks", {})
+    started: list[tuple[int, str]] = []
+
+    async def fake_loop(task_id: int, run_id: str) -> None:
+        started.append((task_id, run_id))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(orchestrator, "_run_heartbeat_loop_for", fake_loop)
+
+    alive_at_report: list[bool] = []
+
+    async def probe(member: TeamRunMember) -> dict[str, Any]:
+        return {"run_state": "ended", "task_status": "done", "result_summary": "ok"}
+
+    sink = _Sink()
+
+    async def report_parent(parent_task_id: int, *, status: str,
+                            result_summary: str | None, run_id: str | None = None) -> None:
+        # 汇总上报时父 ctx（含心跳）必须还在，否则 Java 会按 run 心跳判失联
+        alive_at_report.append(orchestrator.get_run_context(parent_task_id) is not None)
+        await sink.report_parent(parent_task_id, status=status,
+                                 result_summary=result_summary, run_id=run_id)
+
+    result = _run(
+        run_team_task(
+            parent_task_id=7105,
+            user_id=1,
+            members=[_member(11, agent_id=1)],
+            parent_run_id="run-parent-7105",
+            probe=probe,
+            report_parent=report_parent,
+            report_work_report=sink.report_work_report,
+            sleep=asyncio.sleep,
+        )
+    )
+    assert result["status"] == "done"
+    assert started == [(7105, "run-parent-7105")]
+    assert alive_at_report == [True]
+    assert sink.parent[-1]["run_id"] == "run-parent-7105"
+    assert orchestrator.get_run_context(7105) is None
+
+
 def test_parent_stop_cancels_without_duplicate_cancel() -> None:
     cancelled_calls: list[int] = []
 

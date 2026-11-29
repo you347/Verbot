@@ -104,6 +104,9 @@ class TeamRunServiceTest {
         lenient().when(jdbcTemplate.queryForList(anyString(), eq(String.class),
                 any(Object[].class))).thenReturn(List.of());
         lenient().when(jdbcTemplate.update(anyString(), any(Object[].class))).thenReturn(1);
+        // R-10J：启动团队执行会确保父任务有 run（心跳承载）；默认给一条可复用的 active run。
+        lenient().when(taskRunService.ensureTeamParentRun(any()))
+                .thenReturn(run("run-parent-100", 100L, "pending"));
     }
 
     private TeamRunService newService(boolean enabled) {
@@ -271,7 +274,7 @@ class TeamRunServiceTest {
     }
 
     @Test
-    @DisplayName("启动：复用成员既有 run_id，不新建 run/task/mandate；返回 running")
+    @DisplayName("启动：复用成员既有 run_id，不新建成员 run/task/mandate；父 run_id 下发用于心跳")
     void start_dispatchesExistingRuns() throws Exception {
         when(taskMapper.selectOne(any())).thenReturn(task(100L, null, "created"));
         givenSnapshot("shared");
@@ -289,6 +292,23 @@ class TeamRunServiceTest {
         assertEquals("run-202", payload.getMembers().get(1).getRunId());
         assertEquals(List.of(201L), payload.getMembers().get(1).getDependsOn());
         assertTrue(payload.getMembers().get(1).getCritical());
+        // R-10J：父任务 run_id 必须下发，Python 才能把父 run 心跳上报到 task_runs
+        assertEquals("run-parent-100", payload.getRunId(),
+                "团队父任务必须携带 run_id，否则父心跳空转、汇总期被看门狗误杀");
+        verify(taskRunService, never()).startRun(any());
+    }
+
+    @Test
+    @DisplayName("R-10J：重复启动复用同一父 run（幂等，不新增 attempt）")
+    void start_reusesExistingParentRun() throws Exception {
+        when(taskMapper.selectOne(any())).thenReturn(task(100L, null, "created"));
+        givenSnapshot("shared");
+        givenChildren("created", "created");
+
+        service.start(1L, 100L);
+
+        verify(taskRunService).ensureTeamParentRun(any());
+        // 父 run 由 ensureTeamParentRun 负责创建/复用；这里不得直接 startRun（避免重复 attempt）
         verify(taskRunService, never()).startRun(any());
     }
 
@@ -343,6 +363,8 @@ class TeamRunServiceTest {
                 .when(teamRunPythonClient).startTeamRun(eq(100L), any());
 
         assertThrows(TeamPlanUpstreamException.class, () -> service.start(1L, 100L));
+        // 下发失败：父 run 收口 error，不留下永久 pending 的心跳源
+        verify(taskRunService).markEnded(eq("run-parent-100"), eq("error"), eq("error"), anyString());
         verify(jdbcTemplate, org.mockito.Mockito.times(2))
                 .update(contains("UPDATE tasks SET status"), any(Object[].class));
     }

@@ -50,7 +50,9 @@ import tools.jackson.databind.ObjectMapper;
  * <ul>
  *   <li>{@link #start(long, long)}：owner-only 启动团队 runner（Python 内部 {@code /team-run}）。
  *       前置 = 已确认 {@code team_plan_v1} 快照 + 成员子任务/run 与计划一致 + 开关；
- *       幂等：running 返回当前成员投影、已终态返回 {@code ended}；<b>不新建任何实体</b>。</li>
+ *       幂等：running 返回当前成员投影、已终态返回 {@code ended}；成员实体（子任务/成员
+ *       run/mandate）不新建；R-10J 额外为父任务建立/复用一条<b>不占并发槽</b>的父 run，
+ *       作为 Python 父任务心跳（{@code task_runs.heartbeat_at}）的承载。</li>
  *   <li>{@link #executeRun(long, String, InternalRunExecuteRequest)}：Python 团队 runner
  *       触发/轮询**既有 run** 的内部通道。首次调用用既有 run 调 Python
  *       {@code /api/v1/tasks/execute}；重复调用只返回 {@code run_state/task_status}
@@ -59,7 +61,7 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>零 schema/WS/事件：run 真源仍是 {@code task_runs}，状态投影仍是 {@code tasks.status}，
  * 团队结论只写既有 {@code tasks.result_summary} / {@code work_reports}（由 Python 既有
- * callback 路径完成）。</p>
+ * callback 路径完成）。R-10J 复用既有 {@code task_runs} 行承载父任务心跳，不新增表/字段。</p>
  */
 @Service
 public class TeamRunService {
@@ -249,7 +251,7 @@ public class TeamRunService {
         }
 
         if (claiming) {
-            // 条件推进父任务 executing（不建 run、不占并发槽；与 supervisor 的父 run 语义不同）
+            // 条件推进父任务 executing（R-10J：随后建立父 run 承载心跳，父 run 不占并发槽）
             int updated = jdbcTemplate.update(
                     "UPDATE tasks SET status = ?, started_at = COALESCE(started_at, ?),"
                             + " updated_at = ? WHERE id = ? AND user_id = ? AND is_deleted = 0"
@@ -271,27 +273,40 @@ public class TeamRunService {
         // parent 已是 executing 且无运行中成员：上一轮 runner 可能已崩溃/未触发成员。
         // 重新下发是安全的——Python 侧对同一父任务幂等（already_running=true 不重复启动）。
 
-        TeamRunPayload payload = new TeamRunPayload();
-        payload.setParentTaskId(parent.getId());
-        payload.setParentAgentId(parent.getAgentId());
-        payload.setUserId(parent.getUserId());
-        payload.setSessionId(parent.getSessionId());
-        payload.setWorkspacePath(parent.getWorkspacePath());
-        payload.setPlan(snapshot.getTeamPlan());
-        payload.setMembers(payloadMembers);
+        // R-10J：团队父任务必须有 run 心跳承载（父任务不走普通派发；已有 active run 则复用）。
+        // 不占并发槽：这里不申请 TaskDispatchLimiter，回填 SQL 也排除有子任务的父任务。
+        TaskRun parentRun = null;
         try {
+            parentRun = taskRunService.ensureTeamParentRun(parent);
+
+            TeamRunPayload payload = new TeamRunPayload();
+            payload.setParentTaskId(parent.getId());
+            payload.setParentAgentId(parent.getAgentId());
+            payload.setUserId(parent.getUserId());
+            payload.setSessionId(parent.getSessionId());
+            payload.setWorkspacePath(parent.getWorkspacePath());
+            payload.setRunId(parentRun.getRunId());
+            payload.setPlan(snapshot.getTeamPlan());
+            payload.setMembers(payloadMembers);
             teamRunPythonClient.startTeamRun(parent.getId(), payload);
         } catch (RuntimeException ex) {
+            // 父 run 收口 error：不留下永久 pending 的父 run（不能靠心跳自愈）
+            if (parentRun != null) {
+                taskRunService.markEnded(parentRun.getRunId(), STATUS_ERROR, STATUS_ERROR,
+                        "团队执行下发失败");
+            }
             // 启动失败：把父任务退回原状态（不留下 executing 假象；不伪造 done）
             jdbcTemplate.update(
                     "UPDATE tasks SET status = ?, updated_at = ?"
                             + " WHERE id = ? AND status = ?",
                     parentStatus, LocalDateTime.now(), taskId, STATUS_EXECUTING);
-            log.warn("团队执行下发失败：parent_id={} status={}", taskId,
+            log.warn("团队执行下发失败：parent_id={} parent_run_id={} status={}", taskId,
+                    parentRun == null ? null : parentRun.getRunId(),
                     ex.getClass().getSimpleName());
             throw ex;
         }
-        log.info("团队执行已启动：parent_id={} members={}", taskId, payloadMembers.size());
+        log.info("团队执行已启动：parent_id={} parent_run_id={} members={}", taskId,
+                parentRun.getRunId(), payloadMembers.size());
         return new TeamRunData(taskId, "running", false, loadMemberView(payloadMembers));
     }
 

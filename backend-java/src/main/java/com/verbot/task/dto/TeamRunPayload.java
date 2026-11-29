@@ -22,7 +22,11 @@ public class TeamRunPayload {
 
     private String workspacePath;
 
-    /** 父任务 run_id（团队执行不新开父 run，通常为 null）。 */
+    /**
+     * 父任务 run_id（R-10J）：Java 在启动团队执行时创建/复用一条<b>不占并发槽</b>的父 run，
+     * 供 Python 每 30s 上报心跳（失联按心跳判）；父任务终态回调原样带回以收口该 run。
+     * 旧调用未携带时为 {@code null}（Python 跳过父心跳，行为与改前一致）。
+     */
     private String runId;
 
     /** 已确认的 {@code team_plan_v1}（留痕；Python 只读不落库）。 */

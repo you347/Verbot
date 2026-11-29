@@ -24,9 +24,12 @@ import java.util.Map;
  * 前端状态栏就会一直显示「执行中 N」，用户既等不到结果也删不掉。这不是显示问题，
  * 是状态机缺了一个出口。</p>
  *
- * <p><b>心跳口径</b>：取 {@code tasks.updated_at} 与 {@code task_steps} 最近一条的
- * {@code updated_at} 的较大值。只看 tasks.updated_at 会误杀长任务（它只在状态变化时更新），
- * 而每一步工具调用都会写 task_steps，是真实心跳。</p>
+ * <p><b>心跳口径</b>：取 {@code tasks.updated_at}、{@code task_steps} 最近一条的
+ * {@code updated_at}、以及「有子任务的父任务」其 active run（{@code pending/running}）
+ * 的最近 {@code task_runs.heartbeat_at} 三者的最大值。只看 tasks.updated_at 会误杀长任务
+ * （它只在状态变化时更新），而每一步工具调用都会写 task_steps，是真实心跳；
+ * 团队父任务没有 task_steps，靠 Python 每 30s 的父 run 心跳续命（R-10J）。
+ * 普通单 Agent 任务不含 run 心跳项，口径与改前一致。</p>
  *
  * <p><b>阈值下限</b>：{@code task_steps} 是在<b>工具执行完成之后</b>才写入的
  * （{@code orchestrator._report_task_step} 传的是 done/error），因此长时间无心跳也可能只是
@@ -36,12 +39,13 @@ import java.util.Map;
  * <p><b>为什么不巡检 created</b>：{@code created} 既可能是「已下发、Python 还没回调」，
  * 也可能是「用户建了草稿但没点执行」。后者是合法的静止状态，误杀会把用户没开始的任务变成失败。</p>
  *
- * <p><b>团队父任务豁免（R-10）</b>：父任务存在 {@code parent_task_id} 指向它、且状态未终态
+ * <p><b>团队父任务（R-10）</b>：父任务存在 {@code parent_task_id} 指向它、且状态未终态
  * （{@code done/error/cancelled} 之外，含排队中的 {@code created}、等待用户的
  * {@code waiting_input}）的子任务时，不参与 15min stale 收口。团队/多 Agent 编排期间
  * 父任务的 {@code tasks.status} 长期停在 executing 且可能没有 task_steps 心跳，
- * 但成员仍在跑；父任务由 Python run 心跳（R-10P 团队 supervisor 心跳）与
- * {@link TaskRunWatchdog} 自己的口径收口，不能用「15 分钟无进度」误杀整队。</p>
+ * 但成员仍在跑。成员<b>全部终态后</b>父任务仍要做汇总，此时不再有非终态子任务，
+ * 由父任务自己的 run 心跳（{@code task_runs.heartbeat_at}，R-10J/P）继续兜底；
+ * 心跳停止（Python 进程挂掉）后才会按常规阈值收口，不会永不超时。</p>
  *
  * <p><b>waiting_input TTL（R-10）</b>：{@code waiting_input} 是任务状态机里唯一「等人」的挂起态，
  * 用户不回复时图（含 plan 确认与 clarify 追问）会一直挂着，占住 app 内并发资源。超过
@@ -72,11 +76,35 @@ public class TaskWatchdog {
      *
      * <p>「active」以非终态定义：除 {@code done/error/cancelled} 外的子任务状态都算团队仍在
      * 调度/执行（含预建但尚未触发的 {@code created} 与等待用户的 {@code waiting_input}）。
-     * 子任务全部终态后，父任务恢复常规巡检。</p>
+     * 子任务全部终态后本豁免失效，父任务改由自己的 run 心跳（{@link #LAST_SEEN_SQL}）兜底，
+     * 汇总期间不会因 {@code tasks.updated_at} 陈旧被误杀。</p>
      */
     private static final String ACTIVE_CHILD_FILTER = "NOT EXISTS (SELECT 1 FROM tasks c"
             + " WHERE c.parent_task_id = t.id AND c.is_deleted = 0"
             + "   AND c.status NOT IN ('done','error','cancelled'))";
+
+    /**
+     * 「最后心跳」口径（R-10J）：{@code tasks.updated_at}、{@code task_steps} 最新一条、
+     * active run（{@code pending/running}）的最新 {@code task_runs.heartbeat_at} 三者取最大。
+     * {@code GREATEST} 遇 {@code NULL} 返回 {@code NULL}，故每项 COALESCE 回 {@code t.updated_at}。
+     *
+     * <p><b>run 心跳只对「有子任务的父任务」生效</b>：团队/编排父任务没有 task_steps，
+     * 只能靠 Python 每 30s 的父 run 心跳续命（成员全部终态后的汇总期尤其如此）。
+     * 普通单 Agent 任务仍走 {@code tasks.updated_at + task_steps} 原口径，
+     * 不因本卡改变既有 stale 语义（硬约束：非团队行为不变）。</p>
+     *
+     * <p>只算 active run：已收口 run 的迟到心跳不代表任务仍在推进；若 run 已 ended 而任务
+     * 仍是 executing，说明回调缺失，应继续按 {@code tasks.updated_at} 收口。</p>
+     */
+    private static final String LAST_SEEN_SQL =
+            "GREATEST(t.updated_at,"
+                    + " COALESCE((SELECT MAX(s.updated_at) FROM task_steps s"
+                    + "   WHERE s.task_id = t.id), t.updated_at),"
+                    + " COALESCE((SELECT MAX(r.heartbeat_at) FROM task_runs r"
+                    + "   WHERE r.task_id = t.id AND r.state IN ('pending','running')"
+                    + "     AND EXISTS (SELECT 1 FROM tasks c"
+                    + "                 WHERE c.parent_task_id = t.id AND c.is_deleted = 0)),"
+                    + "   t.updated_at))";
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -129,14 +157,12 @@ public class TaskWatchdog {
         try {
             stuck = jdbcTemplate.queryForList(
                     "SELECT t.id, t.user_id, t.agent_id, t.title, t.status,"
-                            + " GREATEST(t.updated_at, COALESCE((SELECT MAX(s.updated_at)"
-                            + "   FROM task_steps s WHERE s.task_id = t.id), t.updated_at)) AS last_seen"
+                            + LAST_SEEN_SQL + " AS last_seen"
                             + " FROM tasks t"
                             + " WHERE t.status IN (" + ACTIVE_STATUSES + ")"
-                            // R-10：团队父任务有未终态子任务 → 豁免（由 run 心跳收口）
+                            // R-10：团队父任务有未终态子任务 → 豁免（由父 run 心跳收口）
                             + "   AND " + ACTIVE_CHILD_FILTER
-                            + "   AND GREATEST(t.updated_at, COALESCE((SELECT MAX(s.updated_at)"
-                            + "     FROM task_steps s WHERE s.task_id = t.id), t.updated_at))"
+                            + "   AND " + LAST_SEEN_SQL
                             + "       < DATE_SUB(NOW(), INTERVAL ? MINUTE)"
                             + " LIMIT 50",
                     minutes);

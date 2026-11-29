@@ -365,7 +365,7 @@ class TaskDispatchLimiterTest {
     // ---------------------- 启动回填 ----------------------
 
     @Test
-    @DisplayName("真实 MySQL：重建回填幂等，只统计顶层 active run（子 run 不占槽）")
+    @DisplayName("真实 MySQL：重建回填幂等，只统计顶层无子任务 active run；团队父任务不占槽")
     void realDb_rebuildFromActiveRuns_idempotentTopLevelOnly() {
         assumeTrue(dbAvailable, "MySQL/迁移不可用，未实测：" + dbUnavailableReason);
         List<Map<String, Object>> agents = jdbc.queryForList(
@@ -378,16 +378,24 @@ class TaskDispatchLimiterTest {
         long runningTask = uniqueTaskId();
         long endedTask = uniqueTaskId();
         long childTask = uniqueTaskId();
-        List<Long> taskIds = List.of(pendingTask, runningTask, endedTask, childTask);
+        // R-10J：团队父任务 + 成员子任务，父 run 只承载心跳，不占并发槽
+        long teamParent = uniqueTaskId();
+        long teamChild = uniqueTaskId();
+        List<Long> taskIds = List.of(pendingTask, runningTask, endedTask, childTask,
+                teamParent, teamChild);
         try {
             insertTask(pendingTask, userId, agentId, null);
             insertTask(runningTask, userId, agentId, null);
             insertTask(endedTask, userId, agentId, null);
-            insertTask(childTask, userId, agentId, pendingTask);
+            insertTask(childTask, userId, agentId, endedTask);
+            insertTask(teamParent, userId, agentId, null);
+            insertTask(teamChild, userId, agentId, teamParent);
             insertRun(pendingTask, "pending");
             insertRun(runningTask, "running");
             insertRun(endedTask, "ended");
             insertRun(childTask, "running");
+            insertRun(teamParent, "running");
+            insertRun(teamChild, "pending");
 
             TaskDispatchLimiter rebuilt = limiter(1000, 100, "b10-rebuild");
             rebuilt.rebuildFromActiveRuns();
@@ -397,13 +405,19 @@ class TaskDispatchLimiterTest {
             assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", endedTask));
             assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", childTask),
                     "子任务 run 不占槽");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", teamParent),
+                    "团队父任务只承载 run 心跳，不得占用并发槽");
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", teamChild),
+                    "团队成员 run 不占槽");
             assertTrue(rebuilt.isHeld(pendingTask));
             assertFalse(rebuilt.isHeld(childTask));
+            assertFalse(rebuilt.isHeld(teamParent));
 
             rebuilt.rebuildFromActiveRuns();
             assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", pendingTask),
                     "重复回填必须幂等");
             assertEquals(1, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", runningTask));
+            assertEquals(0, count("SELECT COUNT(*) FROM task_slots WHERE task_id = ?", teamParent));
 
             rebuilt.release(pendingTask);
             rebuilt.release(runningTask);
