@@ -79,11 +79,6 @@ public class AutonomyOutboxService {
     /** 事件 payload 的短错误码（契约要求 error_code；请求无 code 字段）。 */
     private static final String ERROR_CODE_DELIVERY_FAILED = "delivery_failed";
 
-    /** 指数退避基数 30s（attempts=1）；上限 1h；{@code retry_after_seconds} 优先。 */
-    private static final long BACKOFF_BASE_SECONDS = 30L;
-
-    private static final long BACKOFF_MAX_SECONDS = 3600L;
-
     private final AgentOutboxMapper mapper;
 
     private final AgentEventStore agentEventStore;
@@ -403,14 +398,20 @@ public class AutonomyOutboxService {
         }
     }
 
-    /** 指数退避：30s * 2^(attempts-1)，封顶 1h；请求提示优先。 */
-    private static long backoffSeconds(int attempts, Integer retryAfterSeconds) {
+    /** 指数退避：base * 2^(attempts-1)，封顶 retry-max-seconds；请求提示优先。 */
+    private long backoffSeconds(int attempts, Integer retryAfterSeconds) {
         if (retryAfterSeconds != null) {
             return retryAfterSeconds;
         }
-        int shift = Math.min(Math.max(attempts - 1, 0), 10);
-        long delay = BACKOFF_BASE_SECONDS << shift;
-        return Math.min(delay, BACKOFF_MAX_SECONDS);
+        long base = Math.max(1L, properties.getOutbox().getRetryBaseSeconds());
+        long cap = Math.max(base, properties.getOutbox().getRetryMaxSeconds());
+        int shift = Math.min(Math.max(attempts - 1, 0), 20);
+        long delay = base << shift;
+        if (delay <= 0) {
+            // 移位溢出兜底：直接封顶
+            return cap;
+        }
+        return Math.min(delay, cap);
     }
 
     /**

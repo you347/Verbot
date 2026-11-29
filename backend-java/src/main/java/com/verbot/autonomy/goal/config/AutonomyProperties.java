@@ -40,6 +40,8 @@ public class AutonomyProperties {
 
     private Trigger trigger = new Trigger();
 
+    private Resume resume = new Resume();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -112,6 +114,14 @@ public class AutonomyProperties {
         this.trigger = trigger;
     }
 
+    public Resume getResume() {
+        return resume;
+    }
+
+    public void setResume(Resume resume) {
+        this.resume = resume;
+    }
+
     /** {@code verbot.autonomy.scheduler.*}：K-S 调度器开关（默认关）。 */
     public static class Scheduler {
 
@@ -165,10 +175,22 @@ public class AutonomyProperties {
         }
     }
 
-    /** {@code verbot.autonomy.outbox.*}：K-J2 投递重试参数。 */
+    /**
+     * {@code verbot.autonomy.outbox.*}：K-J2 投递重试参数（K-01 起退避也可配）。
+     *
+     * <p>只影响 Java 侧 failed/backoff/dead 判定；渠道分流在 Python 投递器
+     * （一个 channel 一个 sender），此处不重复渠道语义。</p>
+     */
     public static class Outbox {
 
+        /** 单条消息最大投递尝试次数，达到即置 dead（死信不自动重投）。 */
         private int maxAttempts = 3;
+
+        /** 指数退避基数秒（attempts=1 → base，之后翻倍）。 */
+        private long retryBaseSeconds = 30L;
+
+        /** 退避上限秒（封顶，避免无限增长）。 */
+        private long retryMaxSeconds = 3600L;
 
         public int getMaxAttempts() {
             return maxAttempts;
@@ -176,6 +198,22 @@ public class AutonomyProperties {
 
         public void setMaxAttempts(int maxAttempts) {
             this.maxAttempts = maxAttempts;
+        }
+
+        public long getRetryBaseSeconds() {
+            return retryBaseSeconds;
+        }
+
+        public void setRetryBaseSeconds(long retryBaseSeconds) {
+            this.retryBaseSeconds = retryBaseSeconds;
+        }
+
+        public long getRetryMaxSeconds() {
+            return retryMaxSeconds;
+        }
+
+        public void setRetryMaxSeconds(long retryMaxSeconds) {
+            this.retryMaxSeconds = retryMaxSeconds;
         }
     }
 
@@ -240,6 +278,26 @@ public class AutonomyProperties {
         public void setMinIntervalMinutes(int value) { this.minIntervalMinutes = value; }
         public int getMaxIntervalMinutes() { return maxIntervalMinutes; }
         public void setMaxIntervalMinutes(int value) { this.maxIntervalMinutes = value; }
+    }
+
+    /**
+     * {@code verbot.autonomy.resume.*}：resume-all 不补跑窗口（K-02）。
+     *
+     * <p>恢复时若目标 {@code next_action_at} 已过期，推到 {@code now + grace-minutes}，
+     * 让“恢复”不等于“立刻补跑暂停期间错过的执行”；0 表示不推迟（仍不重放历史事件，
+     * 因为暂停期间的事件已被调度器 DROP）。</p>
+     */
+    public static class Resume {
+
+        private int graceMinutes = 5;
+
+        public int getGraceMinutes() {
+            return graceMinutes;
+        }
+
+        public void setGraceMinutes(int graceMinutes) {
+            this.graceMinutes = graceMinutes;
+        }
     }
 
     /**

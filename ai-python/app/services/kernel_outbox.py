@@ -4,9 +4,13 @@ K-A12（AA-12）：Java ``agent_outbox`` 内部客户端 + 投递器（dispatche
 
 proactive 任务回顾在开关 ``proactive_use_outbox=true`` 时不再直接发 DayMind/WS，
 而是先写入 Java internal outbox（``POST /api/v1/internal/outbox/messages``，
-``dedupe_key`` 稳定），由本模块的 dispatcher 轮询到期消息后投递：
-DayMind 优先、WS 回退；成功 ``mark-sent``、失败 ``mark-failed``（退避/死信由 Java），
+``dedupe_key`` 稳定），由本模块的 dispatcher 轮询到期消息后**按 channel 路由**投递：
+``daymind`` → DayMind 提醒，``ws``/``tauri`` → WebSocket 通知，``inbox`` → in-app
+收件箱（无外部传输）。成功 ``mark-sent``、失败 ``mark-failed``（退避/死信由 Java），
 过期消息丢弃。
+
+K-01 硬约束：**一个 sender 只投自己声明的 channel**，不做 DayMind→WS 之类的跨渠道
+回退（不同渠道实现隔离，失败按渠道熔断，见 ``ChannelHealth``）；渠道未知直接转死信。
 
 依据契约
 --------
@@ -39,8 +43,9 @@ import asyncio
 import hashlib
 import logging
 import re
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Optional
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Optional, Protocol
 
 from app.core.config import settings
 from app.schemas.common import ErrorCode
@@ -62,6 +67,15 @@ DEFAULT_TIMEOUT_SECONDS = 5.0
 #: 可重试 HTTP 状态（与 java_callback 口径一致）
 RETRIABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
+#: 单渠道连续失败达到该次数后进入冷却（不影响其它渠道）
+DEFAULT_FAILURE_THRESHOLD = 3
+
+#: 渠道冷却秒数（同时作为 mark-failed 的 retry_after_seconds，避免空转重试）
+DEFAULT_COOLDOWN_SECONDS = 60
+
+#: 只有活动态消息可投递；sent/dead 一律不重投（死信不自动重放）
+DELIVERABLE_STATUS = frozenset({"pending", "failed"})
+
 #: last_error 上限（契约 maxLength=512）
 MAX_ERROR_CHARS = 512
 
@@ -70,9 +84,6 @@ _DEDUPE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
 #: WS 通知优先级白名单
 _WS_PRIORITIES = frozenset({"high", "normal", "low"})
-
-MessageSender = Callable[[dict[str, Any]], Awaitable[tuple[bool, str]]]
-
 
 class KernelOutboxError(RuntimeError):
     """Outbox 内部通道失败（响应/传输）；message 已脱敏，不含正文与密钥。"""
@@ -366,70 +377,215 @@ def _ws_priority(value: Any) -> str:
     return priority if priority in _WS_PRIORITIES else "low"
 
 
-async def deliver_outbox_message(message: dict[str, Any]) -> tuple[bool, str]:
-    """默认投递：DayMind 优先，失败回退 Verbot WS 通知。
+class DeliveryError(RuntimeError):
+    """渠道投递失败（已脱敏）。
 
-    Returns:
-        ``(delivered, sanitized_error)``；错误摘要不含正文/标题，可安全写回
-        ``agent_outbox.last_error``。
+    ``retryable=False`` 表示永久失败（配置/渠道不支持/消息非法），投递器回写
+    ``retryable=false``，Java 一侧直接置死信，不再重试。
     """
-    title = _clean_text(message.get("title"), 255) or "Verbot 提醒"
-    body = _clean_text(message.get("body"), 2000) or title
-    try:
-        from app.tools.daymind_tools import create_daymind_reminder
 
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class RetriableDeliveryError(DeliveryError):
+    """可重试失败（离线/超时/上游 5xx）。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=True)
+
+
+class PermanentDeliveryError(DeliveryError):
+    """永久失败（渠道不支持/消息结构非法）。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=False)
+
+
+class OutboxSender(Protocol):
+    """单一渠道的投递实现。
+
+    约束：**一个 sender 只投自己声明的 channel**，内部不做跨渠道回退/回退混投；
+    跨渠道语义由生产者选择 channel 决定。
+    """
+
+    channel: str
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """投递一条消息；失败抛 :class:`DeliveryError`。"""
+
+
+class DaymindSender:
+    """``channel=daymind``：写入 DayMind 提醒（灵动岛）。"""
+
+    channel = "daymind"
+
+    async def send(self, message: dict[str, Any]) -> None:
+        title = _clean_text(message.get("title"), 255) or "Verbot 提醒"
+        body = _clean_text(message.get("body"), 2000) or title
         dedupe_key = str(message.get("dedupe_key") or "").strip()
         marker = f"[verbot-outbox:{dedupe_key[:64] or message.get('id')}]"
-        await create_daymind_reminder(
-            title=title,
-            description=body,
-            reminder_at=_parse_datetime(message.get("next_attempt_at")) or _now_utc(),
-            dedupe_marker=marker,
-        )
-        return True, ""
-    except Exception as exc:  # noqa: BLE001 - DayMind 不可用时回退 WS
-        daymind_error = type(exc).__name__
+        try:
+            from app.tools.daymind_tools import create_daymind_reminder
 
-    try:
-        from app.routers.ws import get_connection_manager
-        from app.schemas.ws_events import build_notification
+            await create_daymind_reminder(
+                title=title,
+                description=body,
+                reminder_at=_parse_datetime(message.get("next_attempt_at")) or _now_utc(),
+                dedupe_marker=marker,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 失败分类后交给投递器回写
+            raise RetriableDeliveryError(f"daymind_unavailable:{type(exc).__name__}") from exc
 
-        event = build_notification(
-            notification_type="task_review",
-            agent_id=0,
-            agent_name="Verbot",
-            title=title,
-            content=body,
-            priority=_ws_priority(message.get("priority")),
-        )
-        user_id = int(message.get("user_id") or 0)
-        sent = await get_connection_manager().send_to_user(user_id, event)
-        if sent:
-            return True, ""
-        return False, _clean_text(f"DayMind 不可用（{daymind_error}）；Verbot 用户离线")
-    except Exception as exc:  # noqa: BLE001 - 提醒失败只记录，不影响主任务
-        return False, _clean_text(
-            f"DayMind 不可用（{daymind_error}）；Verbot 通知失败（{type(exc).__name__}）"
-        )
+
+class WsSender:
+    """``channel=ws``：走 Verbot WebSocket 通知；用户离线按可重试失败处理。"""
+
+    channel = "ws"
+
+    async def send(self, message: dict[str, Any]) -> None:
+        title = _clean_text(message.get("title"), 255) or "Verbot 提醒"
+        body = _clean_text(message.get("body"), 2000) or title
+        try:
+            from app.routers.ws import get_connection_manager
+            from app.schemas.ws_events import build_notification
+
+            event = build_notification(
+                notification_type="task_review",
+                agent_id=0,
+                agent_name="Verbot",
+                title=title,
+                content=body,
+                priority=_ws_priority(message.get("priority")),
+            )
+            user_id = int(message.get("user_id") or 0)
+            sent = await get_connection_manager().send_to_user(user_id, event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 失败分类后交给投递器回写
+            raise RetriableDeliveryError(f"ws_error:{type(exc).__name__}") from exc
+        if not sent:
+            raise RetriableDeliveryError("ws_user_offline")
+
+
+class TauriSender(WsSender):
+    """``channel=tauri``：桌面窗口同样连接 Python WS，因此复用 WS 传输。
+
+    单独成类（而不是复用 ``ws`` 注册项）是为了保持「一渠道一实现」的路由表：
+    tauri 的送达判据、错误码与 ws 独立演进，不回退到其它渠道。
+    """
+
+    channel = "tauri"
+
+
+class InboxSender:
+    """``channel=inbox``：in-app 收件箱。
+
+    ``agent_outbox`` 行本身就是用户在 Autonomy Center 看到的消息，不需要外部传输；
+    投递器只需确认消息可读（有合法 id）并回写 sent。
+    """
+
+    channel = "inbox"
+
+    async def send(self, message: dict[str, Any]) -> None:
+        if _message_id(message) is None:
+            raise PermanentDeliveryError("inbox_message_invalid")
+
+
+class ChannelSenderRouter:
+    """channel → sender 路由表；未知 channel 返回 ``None``（由投递器判永久失败）。"""
+
+    def __init__(self, senders: Optional[Iterable[OutboxSender]] = None) -> None:
+        registry: dict[str, OutboxSender] = {}
+        for sender in senders if senders is not None else default_senders():
+            channel = str(getattr(sender, "channel", "") or "").strip().lower()
+            if not channel:
+                raise ValueError("sender 缺少 channel")
+            if channel in registry:
+                raise ValueError(f"channel 重复注册：{channel}")
+            registry[channel] = sender
+        self._senders = registry
+
+    def resolve(self, channel: Any) -> Optional[OutboxSender]:
+        return self._senders.get(str(channel or "").strip().lower())
+
+    def channels(self) -> tuple[str, ...]:
+        return tuple(sorted(self._senders))
+
+
+def default_senders() -> list[OutboxSender]:
+    """内置四渠道实现（ws / daymind / inbox / tauri）。"""
+    return [DaymindSender(), WsSender(), InboxSender(), TauriSender()]
+
+
+def get_default_router() -> ChannelSenderRouter:
+    return ChannelSenderRouter()
+
+
+@dataclass
+class ChannelHealth:
+    """单渠道熔断状态：只影响本渠道，不阻塞其它渠道。"""
+
+    consecutive_failures: int = 0
+
+    open_until: Optional[datetime] = None
+
+    def is_open(self, now: datetime) -> bool:
+        return self.open_until is not None and now < self.open_until
+
+    def record_success(self) -> None:
+        self.consecutive_failures = 0
+        self.open_until = None
+
+    def record_failure(self, now: datetime, threshold: int, cooldown_seconds: int) -> bool:
+        """记一次失败；返回是否本次触发冷却。"""
+        self.consecutive_failures += 1
+        if self.consecutive_failures < max(1, threshold):
+            return False
+        self.open_until = now + timedelta(seconds=max(1, cooldown_seconds))
+        return True
 
 
 class OutboxDispatcher:
-    """轮询 Java outbox 到期消息并投递（DayMind 优先、WS 回退）。"""
+    """轮询 Java outbox 到期消息，按 ``channel`` 路由到对应 sender 投递。
+
+    - 每条消息只走自己 channel 的 sender，不做跨渠道回退；
+    - channel 未知 → ``mark-failed(retryable=false)``，Java 置死信（可查、不重投）；
+    - 单渠道连续失败达阈值后进入冷却（:class:`ChannelHealth`），冷却期内跳过该渠道
+      消息（保持 pending 由 Java 下次到期再取），其它渠道照常投递；
+    - 全局 ``proactive_use_outbox`` 仍默认 false：开关不开时投递器不启动。
+    """
 
     def __init__(
         self,
         *,
         client: Optional[KernelOutboxClient] = None,
-        sender: Optional[MessageSender] = None,
+        router: Optional[ChannelSenderRouter] = None,
         clock: Callable[[], datetime] = _now_utc,
         poll_seconds: Optional[int] = None,
         limit: int = DEFAULT_LIST_LIMIT,
+        failure_threshold: int = DEFAULT_FAILURE_THRESHOLD,
+        cooldown_seconds: int = DEFAULT_COOLDOWN_SECONDS,
     ) -> None:
         self._client = client
-        self._sender = sender or deliver_outbox_message
+        self._router = router or get_default_router()
         self._clock = clock
         self._poll_seconds = max(5, int(poll_seconds or settings.proactive_poll_seconds))
         self._limit = max(1, min(MAX_LIST_LIMIT, int(limit)))
+        self._failure_threshold = max(1, int(failure_threshold))
+        self._cooldown_seconds = max(1, int(cooldown_seconds))
+        self._health: dict[str, ChannelHealth] = {}
+        #: 观测计数（单测断言渠道隔离；不含正文/标题）
+        self.stats: dict[str, int] = {
+            "delivered": 0,
+            "failed": 0,
+            "dead": 0,
+            "skipped": 0,
+            "unsupported": 0,
+        }
         self._loop_task: Optional[asyncio.Task[None]] = None
         self._expired_ids: set[int] = set()
         #: 过期丢弃计数（仅本地观测；Java 侧到期后不再投递）
@@ -492,11 +648,23 @@ class OutboxDispatcher:
             handled += 1
         return handled
 
-    async def _dispatch_one(self, message: dict[str, Any]) -> None:
+    async def _dispatch_one(self, message: dict[str, Any]) -> str:
+        """按 channel 投递一条消息，返回本轮判定（delivered/failed/dead/…）。
+
+        单条失败不向外抛（除取消外）：发送/回写异常只记日志并计数，不打断本轮。
+        """
         message_id = _message_id(message)
         if message_id is None:
             logger.warning("Outbox 消息缺少合法 id，跳过")
-            return
+            self.stats["skipped"] += 1
+            return "invalid"
+
+        status = str(message.get("status") or "pending").strip().lower()
+        if status not in DELIVERABLE_STATUS:
+            # 死信/已发送永不自动重投；Java 侧也不会再返回，这里防御性拒绝
+            self.stats["skipped"] += 1
+            return "status_skipped"
+
         now = self._clock()
         expires_at = _parse_datetime(message.get("expires_at"))
         if expires_at is not None and expires_at <= now:
@@ -506,32 +674,90 @@ class OutboxDispatcher:
                     self._expired_ids.clear()
                 self.dropped_expired += 1
                 logger.info("Outbox 消息已过期，丢弃：id=%s", message_id)
-            return
+            self.stats["skipped"] += 1
+            return "expired"
         next_attempt_at = _parse_datetime(message.get("next_attempt_at"))
         if next_attempt_at is not None and next_attempt_at > now:
-            return
+            self.stats["skipped"] += 1
+            return "not_due"
+
+        channel = str(message.get("channel") or "").strip().lower()
+        sender = self._router.resolve(channel)
+        if sender is None:
+            self.stats["unsupported"] += 1
+            self.stats["dead"] += 1
+            await self._mark_failed(
+                message_id,
+                f"channel_unsupported:{channel or 'missing'}",
+                retryable=False,
+            )
+            logger.warning("Outbox 渠道不支持，转死信：id=%s channel=%s",
+                           message_id, channel or "-")
+            return "unsupported"
+
+        health = self.channel_health(channel)
+        if health.is_open(now):
+            self.stats["skipped"] += 1
+            logger.info("Outbox 渠道冷却中，本轮跳过：id=%s channel=%s", message_id, channel)
+            return "cooldown"
 
         try:
-            delivered, error = await self._sender(message)
+            await sender.send(message)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - 发送器异常按失败回写
-            delivered, error = False, f"投递器异常（{type(exc).__name__}）"
+        except PermanentDeliveryError as exc:
+            health.record_failure(now, self._failure_threshold, self._cooldown_seconds)
+            self.stats["dead"] += 1
+            await self._mark_failed(message_id, str(exc) or "permanent_failure",
+                                    retryable=False)
+            return "dead"
+        except Exception as exc:  # noqa: BLE001 - 含可重试失败与未分类异常
+            opened = health.record_failure(
+                now, self._failure_threshold, self._cooldown_seconds
+            )
+            self.stats["failed"] += 1
+            await self._mark_failed(
+                message_id,
+                str(exc) or type(exc).__name__,
+                retryable=True,
+                retry_after_seconds=self._cooldown_seconds if opened else None,
+            )
+            if opened:
+                logger.warning(
+                    "Outbox 渠道连续失败进入冷却：channel=%s cooldown=%ss",
+                    channel, self._cooldown_seconds,
+                )
+            return "failed"
 
-        client = self._get_client()
-        if delivered:
-            try:
-                await client.mark_sent(message_id)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - 下轮 Java 仍 pending 时由 DayMind 幂等兜底
-                logger.warning("Outbox mark-sent 失败：id=%s", message_id)
-            return
+        health.record_success()
+        self.stats["delivered"] += 1
         try:
-            await client.mark_failed(
+            await self._get_client().mark_sent(message_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 下轮 Java 仍 pending 时由下游幂等兜底
+            logger.warning("Outbox mark-sent 失败：id=%s", message_id)
+        return "delivered"
+
+    def channel_health(self, channel: str) -> ChannelHealth:
+        """渠道熔断状态（观测/测试用；同一进程内单实例）。"""
+        key = str(channel or "").strip().lower()
+        return self._health.setdefault(key, ChannelHealth())
+
+    async def _mark_failed(
+        self,
+        message_id: int,
+        error: str,
+        *,
+        retryable: bool,
+        retry_after_seconds: Optional[int] = None,
+    ) -> None:
+        try:
+            await self._get_client().mark_failed(
                 message_id,
                 error_message=_clean_text(error) or "delivery failed",
-                retryable=True,
+                retryable=retryable,
+                retry_after_seconds=retry_after_seconds,
             )
         except asyncio.CancelledError:
             raise
@@ -591,14 +817,27 @@ def reset_kernel_outbox_for_tests() -> None:
 
 
 __all__ = [
+    "DEFAULT_COOLDOWN_SECONDS",
+    "DEFAULT_FAILURE_THRESHOLD",
     "DEFAULT_LIST_LIMIT",
     "INTERNAL_OUTBOX_PREFIX",
+    "ChannelHealth",
+    "ChannelSenderRouter",
+    "DaymindSender",
+    "DeliveryError",
+    "InboxSender",
     "KernelOutboxClient",
     "KernelOutboxError",
     "OutboxDispatcher",
+    "OutboxSender",
+    "PermanentDeliveryError",
+    "RetriableDeliveryError",
+    "TauriSender",
+    "WsSender",
     "build_proactive_dedupe_key",
     "close_kernel_outbox_client",
-    "deliver_outbox_message",
+    "default_senders",
+    "get_default_router",
     "get_kernel_outbox_client",
     "reset_kernel_outbox_for_tests",
     "start_outbox_dispatcher",
