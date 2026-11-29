@@ -957,3 +957,26 @@ harness.cache.tool-results.enabled=false
 8. 缓存只覆盖只读、确定性工具；provider prompt cache 单独计量。
 9. WS 是提示通道，HTTP cursor 是输出恢复真源。
 10. 无法证明状态完整时，宁可诚实失败，也不虚假恢复。
+
+---
+
+## 20. 并发与锁序约定（强制）
+
+M1 引入用户级串行化后，Harness 写路径的加锁顺序必须全局一致，否则会成环死锁：
+
+| 路径 | 加锁顺序 | 说明 |
+|---|---|---|
+| `create`（M1） | `tasks` → `users` → `harness_jobs` | 归属用 `selectTaskScopeForUpdate`（**当前读**）先锁任务行；再 `lockUserRow`；幂等查询、queued 配额、插入、事件全在锁内 |
+| `retry` | `users` → `harness_jobs`（原 Job） | `lockActiveUser` 过滤软删用户；随后 `selectForUpdate(originalJobId)` |
+| `claim` / `userCancel` / `cancelByRun` / 租约清扫 | `harness_jobs` | 单 Job 行锁，不涉及 users |
+
+1. **禁止**任何新代码采用 `users → tasks` 顺序（即持有用户行锁后再申请任务行锁）。当前全仓无此路径，新增即引入死锁风险。
+2. 归属解析必须用**当前读**（`FOR UPDATE`）：MySQL 默认 REPEATABLE READ 下，事务第一次普通 SELECT 会建立快照；若快照早于用户行锁，锁内的 `countQueuedByUser` 与幂等重读仍会漏掉并发已提交的 Job，M1 的 TOCTOU 会原样存在（`TaskRunService#ensureTeamParentRun` 是同类先例）。
+3. `create` 用 `lockUserRow`（**不过滤** `is_deleted`），保持「404 只由 tasks 归属决定」；`retry` 用 `lockActiveUser`（过滤软删），因为它是用户主动操作。
+4. 锁内只允许短 SQL：入参校验、`spool.isReady()` 等非事务 IO 必须在锁外。
+
+## 21. timeout 钳制口径与部署约束
+
+1. **权威口径**：Java claim/create 返回的 `timeout_seconds` 是 effective timeout；Python 重放时以它为权威，不得用原 `request.json` 的 `timeout_s` 做精确相等比较。
+2. Python 现行判定（`_timeouts_reconcilable`）：文档值必须等于其自身经 `_effective_timeout_seconds` 的结果，且 `claim ≤ document`；差异只能来自「Java 上限更小」这一种配置分叉，其余一律 `JOB_RETRY_MISMATCH` 并 fail-closed。
+3. **部署约束**：`verbot.harness.jobs.max-timeout-seconds`（Java，默认 3600）应 **≤** `harness_background_max_timeout_seconds`（Python，默认 3600）。若 Java 上限更大（如 7200），Java 账本会记录超过 Python 沙箱硬上限的值，Python 会在 3600s 提前 `timed_out`——不产生错误终态，但账本时长与实测不一致，排障会困惑。

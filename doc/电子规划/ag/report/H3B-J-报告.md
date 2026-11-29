@@ -3,7 +3,8 @@
 - 卡：`doc/电子规划/ag/cards/H3B-J-CLEANUP-STOP.md`
 - 规划：`doc/电子规划/ag/design/R-Batch3B-规划.md`（B3B-4 / B3B-5）
 - 基线：`afbf8ed` + Batch3A/2.5 工作树（未 commit / 未 push）
-- 状态：Java/application.yml/测试已落盘；8082 未重启，真实 HTTP/浏览器未实测
+- 状态：Java/application.yml/测试已落盘；stop 与 retry 已有真实隔离 HTTP 证据
+  （`.run/gate-p1-stop-ws3.log`、`.run/job-retry.log`）；8082 宿主服务未重启，未做浏览器实测
 - 范围：只改卡允许的 Java、`application.yml`、测试与本报；未改契约、DB 迁移/schema、Python、前端
 
 ## 1. 交付
@@ -114,8 +115,9 @@ TaskServiceImplTest             Tests run: 76, Failures: 0, Errors: 0, Skipped: 
 
 1. **定时触发未实跑**：未等到 10 分钟首个调度周期，也未用真实保留期（24h）跑完整
    「结果落库 → 到期 → 调度删除」链路；RealDb 用改写 `output_retention_until` 模拟到期。
-2. **真实 stop 未联调**：8082 未重启，`harness.jobs.enabled` 默认 false；未做浏览器/HTTP
-   stop + 后台 Job 运行中的真实 5s 等待；证据为单测/RealDb。
+2. **真实 stop 已有隔离 HTTP 证据**：`.run/gate-p1-stop-ws3.log` 实测 `stop-within-8s 2.45s`、
+   `stop-wait-about-5s 5.09s`、`stop-error-unknown-jobs`（`PASS=8 FAIL=0`）；宿主 8082 仍未重启，
+   未在宿主环境做浏览器触发 stop。
 3. **删除失败重试**：单测用「Job 路径是普通文件」模拟拒绝；未模拟 Windows 文件占用/
    共享冲突导致的 `IOException`（代码路径会保留 `spool_ref` 并下轮重试）。
 4. **多实例并发清理**：未起两个实例同时扫；逻辑依赖目录删除幂等 + 条件 UPDATE，未实测。
@@ -133,3 +135,59 @@ TaskServiceImplTest             Tests run: 76, Failures: 0, Errors: 0, Skipped: 
   仅把 `stop-wait-seconds` 设为 0 只会把等待缩到一次检查，仍可能在有非终态 Job 时写
   `stop_error`，不视为完整回滚。
 - 无 DB 迁移/schema/契约变更；`harness_jobs` 数据与事件不受回滚影响。
+
+## 7. 人工重试扩展（2026-11-29）
+
+本节是对 H3B-J 的后续 additive 扩展，范围扩展到契约、迁移、Java/Python/前端；不代表原卡白名单。
+
+### 7.1 冻结语义
+
+- 仅 `failed/timed_out` 可人工重试；`unknown/cancelled/cancel_failed/succeeded/queued/running/cancel_requested` 一律 409。
+- 重试创建新 Job，原 Job 不变；写入 `retry_of_job_id/retry_depth`，最大深度 3。
+- 幂等键固定为 `sha256(job-retry|user_id|original_job_id)`；重复请求返回首次创建的新 Job。
+- Java 在同事务内创建 Job 与 `job_retry_requested` 事件；用户行锁串行化 queued 配额检查，原 Job 行锁与唯一键兜底并发。
+- Python claim 到重试 Job 后，只从原 `request.json` 复制参数，并校验 `job_id/tool/task_id/user_id/run_id/timeout/args_hash`；缺失或不一致上报错误，不猜参数。
+- 前端仅对 `failed/timed_out` 展示人工重试；单飞提交，保留原 Job 并轮询新 Job。确认文案明确可能重复副作用。
+
+### 7.2 当前证据
+
+- Java：`mvn -Dtest='HarnessJob*Test,EventRegistryContractTest' test` → **82 passed / 0 failed / 0 error**。
+- Job retry 隔离 E2E：**20/20 PASS**（`PASS=20 FAIL=0 DURATION=45.2s`，`.run/job-retry.log`）。
+- stop 观测：**8/8 PASS**（`P1 RESULT PASS=8 FAIL=0`，`.run/gate-p1-stop-ws3.log`，
+  含 `stop-within-8s 2.45s`、`stop-wait-about-5s 5.09s`、`stop-error-unknown-jobs`）。
+- Python：Job manager + 客户端网络重试 → **48 passed**。
+- 真实网络重试 **10/10**：`py -3.14 scripts/gate_readonly_retry_network.py` →
+  `10 passed`，exit 0，覆盖 `429/503`（各 4 次尝试 + 1/3/9s 退避后耗尽）、真实 TCP 断连、
+  `400/401/403/409` 均 `attempts=1` 不重试。**证据来源说明**：`.run/` 下不存在
+  `gate_readonly_retry_network*.log`，该数字来自本 Lane 于 2026-11-29 的实跑输出，不是历史日志回读。
+- 前端：Job store → **37 passed**；类型检查与测试类型检查通过；全量前端 → **776 passed / 1 skipped**（live fixture 由 WS Gate 单独通过）。
+- 契约：`scripts/check_contracts.py` → **FAIL=0 WARN=8**；`git diff --check` 通过。
+- 迁移：`2026-11-29_job_retry.sql` 与成对 rollback 已落盘；上述隔离 E2E 已实测「公共 HTTP
+  创建重试 Job → Python claim → 从原 `request.json` 重放参数」（`retry-request-replayed retry-run`），
+  端到端链路闭合。
+
+### 7.3 边界
+
+- 不自动重试 shell/delegate/未知结果 MCP 写操作；`unknown` 不进入人工重试白名单。
+- 不把 stdout/stderr 写入 canonical events；重试事件只含 `job_id/retry_of_job_id/retry_depth`。
+- 当前未验证生产库迁移、多实例并发压力与完整 CI。
+
+### 7.4 契约补全（M2，2026-11-29）
+
+- `contracts/openapi/java-api.yaml` 的 `POST /api/v1/jobs/{job_id}/retry` 补 `429`
+  （`JOB_LIMIT_EXCEEDED`，业务码 42901）与 `503`（`HARNESS_SPOOL_UNAVAILABLE` /
+  `HARNESS_JOBS_DISABLED`，业务码 50001），错误体复用既有 `ApiResponse`，未新造结构、
+  未改 200/400/401/404/409 定义。
+- `HarnessJobContractTest.retryFrozen()` 改用集合等值冻结响应码，并断言 429/503 的
+  `application/json` schema 非空且 `$ref` 不悬空。测试 **5/5 passed**（`BUILD SUCCESS`，exit 0）。
+- 实现侧无改动：`HarnessJobService.retry()` 本就会抛
+  `quota("JOB_LIMIT_EXCEEDED")`（429）与 `unavailable("HARNESS_SPOOL_UNAVAILABLE")`（503）。
+
+### 7.5 未验证项
+
+1. **浏览器 DOM 未跑 Playwright**：重试按钮/确认文案/轮询新 Job 只在 vitest + happy-dom 与
+   夹具层验证，未用 Playwright 驱动真实浏览器页面。
+2. **Windows toast 展示与点击未验证**：失败/超时通知的服务端事件已验证，Windows 桌面通知的
+   弹出、点击跳转与去重未验证。
+3. **生产库迁移未执行**：`2026-11-29_job_retry.sql` 只在临时库（`01-schema.sql`/`02-seed.sql`）
+   上跑过；生产库未执行迁移，也未做生产数据量下的回滚演练。
