@@ -205,11 +205,40 @@ class Settings(BaseSettings):
     harness_output_retention_hours: int = 24
     harness_background_default_timeout_seconds: int = 900
     harness_background_max_timeout_seconds: int = 3600
-    # H3B-P：启动容器对账（只清理带 ``verbot.managed=true`` 的失主容器）。
-    # 默认关闭：终止容器属于破坏性运维动作，需部署侧显式开启；开启后 Java 不可用
-    # 会 fail-open 跳过本轮（不杀），活跃 Job 容器永不处理。
+    # ---------------- H3B-P：容器对账（默认关闭，运维显式开启） ----------------
+    # 作用：清理带 ``verbot.managed=true`` 标签的**失主**容器（Java 侧已无
+    # running/cancel_requested 记录），不写 Java 状态、不重跑 Job、不碰非 managed 容器。
+    #
+    # 【默认关闭的理由】kill 容器属于破坏性运维动作，误杀会直接中断用户正在跑的后台任务；
+    # 正确性依赖「Java 的 active 列表可信」，而这条假设只在 Java 与执行面同一套库/同一时刻
+    # 成立。因此默认 False，由部署侧显式开启并承担该假设。
+    #
+    # 【开启条件】（同时满足才建议开）
+    #   1. Java 与 Python 指向同一个 MySQL（不是读写分离从库、不是回滚前的旧库）；
+    #   2. Java 侧 harness_jobs 未被清库/重建，running 计数与实际执行基本一致；
+    #   3. 已接受「对账是兜底清理，不是强一致」——不承诺秒级收敛。
+    #
+    # 【推荐配置】harness_reconcile_enabled=true 且 interval=300（5 分钟）。
+    #   低于 60s 收益很小，却放大与 Java 状态切换的竞争窗口；0 只在进程启动时跑一次，
+    #   长跑进程等同「基本不对账」。
+    #
+    # 【fail-open 语义】（见 app/jobs/reconciler.py：任何一步拿不准就整轮跳过）
+    #   - list_jobs 任一状态（running / cancel_requested）抛错、返回非 list、或达到契约
+    #     上限 100（无法证明已拿全）→ 整轮跳过，0 kill；
+    #   - 容器清单获取失败 → 整轮跳过，0 kill；
+    #   - 单个 kill 失败/异常 → 只计 errors 并 WARN，不重试、不向上抛；
+    #   - 对账异常一律不阻断 claim loop（启动对账炸了也不影响接单）。
+    #
+    # 【最坏情况与现有防线】最坏是「Java 返回 200 但 active 集合不完整」（清库、切库、
+    #   回滚到旧快照、多环境串库）——此时所有 managed 容器都被判失主并 kill。现有防线：
+    #   (a) 默认关闭 + 开启需人工决策；(b) 两状态取并集而非单状态；
+    #   (c) 达到上限即跳过，宁可漏杀不可误杀；(d) 只处理 label + ``verbot-`` 名称 +
+    #   合法 UUID job_id 三者同时成立的容器；(e) 每轮只 kill 一次同名容器；
+    #   (f) 全程只记 WARN/ERROR 日志与计数，不改 Java 状态，误杀可凭日志人工复盘。
+    #   仍然存在的风险：Java 返回「合法但缺失」的 active 列表时无处可挡 —— 这是开启
+    #   对账必须接受的残余风险，不作为默认行为。
     harness_reconcile_enabled: bool = False
-    # 0 = 仅 Manager 启动时对账一次；>0 = 额外按该间隔周期对账（秒）。
+    # 0 = 仅 Manager 启动时对账一次；>0 = 额外按该间隔周期对账（秒，推荐 300）。
     harness_reconcile_interval_seconds: int = 0
 
     # ---------- L1 沙箱：文件与限流（D32） ----------
