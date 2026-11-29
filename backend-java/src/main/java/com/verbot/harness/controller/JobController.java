@@ -5,6 +5,7 @@ import com.verbot.harness.dto.JobCancelData;
 import com.verbot.harness.dto.JobListData;
 import com.verbot.harness.dto.JobOutputData;
 import com.verbot.harness.dto.JobPublic;
+import com.verbot.harness.dto.JobRetryData;
 import com.verbot.harness.service.HarnessJobOutputService;
 import com.verbot.harness.service.HarnessJobService;
 
@@ -26,9 +27,10 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>GET  /api/v1/jobs/{job_id}            详情</li>
  *   <li>GET  /api/v1/jobs/{job_id}/output     输出游标（stdout/stderr）</li>
  *   <li>POST /api/v1/jobs/{job_id}/cancel     取消（queued 直接确认；running 只请求）</li>
+ *   <li>POST /api/v1/jobs/{job_id}/retry      人工重试 failed/timed_out（创建新 Job）</li>
  * </ul>
  *
- * <p>不存在/越权/任务软删统一 404；无 retry 端点（3B）。公共 DTO 不含
+ * <p>不存在/越权/任务软删统一 404。公共 DTO 不含
  * {@code worker_id/fencing_token/container_name/spool_ref/lease_expires_at}。</p>
  */
 @RestController
@@ -70,6 +72,12 @@ public class JobController {
     @PostMapping("/{job_id}/cancel")
     public ApiResponse<JobCancelData> cancel(@PathVariable("job_id") String jobId) {
         return ApiResponse.ok(jobService.userCancel(currentUserId(), jobId));
+    }
+
+    /** 人工重试：仅 failed/timed_out；幂等创建新 queued Job，不修改原 Job。 */
+    @PostMapping("/{job_id}/retry")
+    public ApiResponse<JobRetryData> retry(@PathVariable("job_id") String jobId) {
+        return ApiResponse.ok(jobService.retry(currentUserId(), jobId));
     }
 
     /** 当前登录用户（SaTokenConfig 已对 /api/v1/** 做登录校验）。 */

@@ -13,6 +13,8 @@ public record InternalJob(
         String idempotencyKey,
         Long taskId,
         String runId,
+        String retryOfJobId,
+        Integer retryDepth,
         Long agentId,
         Long userId,
         String tool,

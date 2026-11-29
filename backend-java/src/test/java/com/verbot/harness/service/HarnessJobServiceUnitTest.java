@@ -22,6 +22,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -30,9 +31,12 @@ import org.springframework.http.HttpStatus;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -141,21 +146,60 @@ class HarnessJobServiceUnitTest {
     @Test
     @DisplayName("创建：任务不存在/软删 → 404（不枚举）")
     void create_taskMissingOrDeleted_404() {
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(null);
+        when(mapper.selectTaskScopeForUpdate(TASK_ID)).thenReturn(null);
         assertEquals(HttpStatus.NOT_FOUND,
                 assertThrows(HarnessJobException.class,
                         () -> service.create(createRequest(900))).getStatus());
 
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(1));
+        when(mapper.selectTaskScopeForUpdate(TASK_ID)).thenReturn(taskScope(1));
         assertEquals(HttpStatus.NOT_FOUND,
                 assertThrows(HarnessJobException.class,
                         () -> service.create(createRequest(900))).getStatus());
+        verify(mapper, never()).insert(any(HarnessJob.class));
+    }
+
+    @Test
+    @DisplayName("创建加锁顺序：tasks 当前读 → users 行锁 → 幂等读 → queued 配额 → insert")
+    void create_locksUserBeforeQuotaAndInsert() {
+        stubCreateOwnership();
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+        when(mapper.countQueuedByUser(USER_ID)).thenReturn(0L);
+
+        service.create(createRequest(900));
+
+        InOrder inOrder = inOrder(mapper);
+        inOrder.verify(mapper).selectTaskScopeForUpdate(TASK_ID);
+        inOrder.verify(mapper).lockUserRow(USER_ID);
+        inOrder.verify(mapper).selectByIdempotencyKey(anyString());
+        inOrder.verify(mapper).countQueuedByUser(USER_ID);
+        inOrder.verify(mapper).insert(any(HarnessJob.class));
+        // create 不得复用 retry 的 lockActiveUser（软删用户会被它变成新的 404）
+        verify(mapper, never()).lockActiveUser(anyLong());
+        // 归属解析不得走普通读（REPEATABLE READ 下会先建快照，锁内计数失真）
+        verify(mapper, never()).selectTaskScope(anyLong());
+    }
+
+    @Test
+    @DisplayName("创建：users 行不存在 → 404；行存在（含软删）→ 照常创建，不因加锁改判 404")
+    void create_userLockDoesNotChange404Semantics() {
+        when(mapper.selectTaskScopeForUpdate(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.lockUserRow(USER_ID)).thenReturn(null);
+        assertEquals(HttpStatus.NOT_FOUND,
+                assertThrows(HarnessJobException.class,
+                        () -> service.create(createRequest(900))).getStatus());
+        verify(mapper, never()).insert(any(HarnessJob.class));
+
+        // lockUserRow 命中 → 继续：create 的 404 只由 tasks 归属决定
+        when(mapper.lockUserRow(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+        when(mapper.countQueuedByUser(USER_ID)).thenReturn(0L);
+        assertEquals("queued", service.create(createRequest(900)).state());
     }
 
     @Test
     @DisplayName("创建：timeout 钳制到 [1, max-timeout]（0→默认 900；99999→3600）")
     void create_clampsTimeout() {
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        stubCreateOwnership();
         when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
         when(mapper.countQueuedByUser(USER_ID)).thenReturn(0L);
 
@@ -163,6 +207,8 @@ class HarnessJobServiceUnitTest {
         ArgumentCaptor<HarnessJob> captor = ArgumentCaptor.forClass(HarnessJob.class);
         verify(mapper).insert(captor.capture());
         assertEquals(900, captor.getValue().getTimeoutSeconds());
+        assertEquals(0, captor.getValue().getRetryDepth());
+        assertNull(captor.getValue().getRetryOfJobId());
         assertEquals(900, first.timeoutSeconds());
         assertEquals("queued", first.state());
         assertEquals(USER_ID, first.userId());
@@ -175,7 +221,6 @@ class HarnessJobServiceUnitTest {
         assertEquals("job_queued", events.getValue().eventType());
         assertEquals("job:" + first.jobId() + ":queued", events.getValue().semanticKey());
 
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
         InternalJobCreateData second = service.create(createRequest(99_999));
         assertEquals(3600, second.timeoutSeconds());
     }
@@ -185,7 +230,7 @@ class HarnessJobServiceUnitTest {
     void create_idempotent() {
         HarnessJob existing = job(HarnessJobState.QUEUED);
         when(mapper.selectByIdempotencyKey(anyString())).thenReturn(existing);
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        stubCreateOwnership();
 
         InternalJobCreateData data = service.create(createRequest(900));
         assertEquals(JOB_ID, data.jobId());
@@ -199,7 +244,7 @@ class HarnessJobServiceUnitTest {
         HarnessJob existing = job(HarnessJobState.QUEUED);
         existing.setTaskId(999L);
         when(mapper.selectByIdempotencyKey(anyString())).thenReturn(existing);
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        stubCreateOwnership();
 
         HarnessJobException ex = assertThrows(HarnessJobException.class,
                 () -> service.create(createRequest(900)));
@@ -210,7 +255,7 @@ class HarnessJobServiceUnitTest {
     @Test
     @DisplayName("创建配额：单用户 queued 达上限 → 429 JOB_LIMIT_EXCEEDED")
     void create_queuedQuota_429() {
-        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        stubCreateOwnership();
         when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
         when(mapper.countQueuedByUser(USER_ID)).thenReturn(20L);
 
@@ -393,6 +438,227 @@ class HarnessJobServiceUnitTest {
                 () -> service.internalCancel(JOB_ID,
                         new InternalJobCancelRequest("worker-1", TOKEN, true, null)));
         assertEquals("JOB_STATE_CONFLICT", ex.getReasonCode());
+    }
+
+    // ------------------------------------------------------------------
+    // 人工 retry
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("人工 retry 状态矩阵：仅 failed/timed_out 新建 Job，其余状态一律 409")
+    void retry_stateMatrix() {
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+        for (String state : HarnessJobState.ALL) {
+            HarnessJob original = job(state);
+            original.setRetryDepth(0);
+            when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+            if (HarnessJobState.isRetryable(state)) {
+                assertEquals("queued", service.retry(USER_ID, JOB_ID).job().state(), state);
+            } else {
+                HarnessJobException ex = assertThrows(HarnessJobException.class,
+                        () -> service.retry(USER_ID, JOB_ID), state);
+                assertEquals(HttpStatus.CONFLICT, ex.getStatus(), state);
+                assertEquals("JOB_NOT_RETRYABLE", ex.getReasonCode(), state);
+            }
+        }
+        verify(mapper, times(2)).insert(any(HarnessJob.class));
+        verify(eventStore, times(2)).appendBusinessEvent(any());
+    }
+
+    @Test
+    @DisplayName("人工 retry：复制执行元数据、重置运行态、固定 sha256 幂等键并同事务写事件")
+    void retry_createsQueuedCopyAndEvent() throws Exception {
+        HarnessJob original = job(HarnessJobState.FAILED);
+        original.setRetryOfJobId("11111111-1111-1111-1111-111111111111");
+        original.setRetryDepth(1);
+        original.setTimeoutSeconds(1234);
+        original.setAttemptNo(4);
+        original.setExitCode(9);
+        original.setFinishedAt(LocalDateTime.now());
+        original.setErrorCode("exec_failed");
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+
+        var data = service.retry(USER_ID, JOB_ID);
+        ArgumentCaptor<HarnessJob> jobs = ArgumentCaptor.forClass(HarnessJob.class);
+        verify(mapper).insert(jobs.capture());
+        HarnessJob created = jobs.getValue();
+        assertFalse(created.getJobId().equals(JOB_ID));
+        assertEquals(JOB_ID, created.getRetryOfJobId());
+        assertEquals(2, created.getRetryDepth());
+        assertEquals("queued", created.getState());
+        assertEquals(0, created.getAttemptNo());
+        assertEquals(original.getTaskId(), created.getTaskId());
+        assertEquals(original.getRunId(), created.getRunId());
+        assertEquals(original.getAgentId(), created.getAgentId());
+        assertEquals(original.getUserId(), created.getUserId());
+        assertEquals(original.getTool(), created.getTool());
+        assertEquals(original.getArgsHash(), created.getArgsHash());
+        assertEquals(original.getArgsPreview(), created.getArgsPreview());
+        assertEquals(1234, created.getTimeoutSeconds());
+        assertFalse(Boolean.TRUE.equals(created.getTimedOut()));
+        assertFalse(Boolean.TRUE.equals(created.getCancelled()));
+        assertFalse(Boolean.TRUE.equals(created.getTruncated()));
+        assertEquals(0L, created.getStdoutBytes());
+        assertEquals(0L, created.getStderrBytes());
+        assertEquals("", created.getSpoolRef());
+        assertNull(created.getExitCode());
+        assertNull(created.getFinishedAt());
+        assertEquals("failed", original.getState(), "原 Job 不得被修改");
+
+        String expectedKey = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(("job-retry|" + USER_ID + "|" + JOB_ID).getBytes(StandardCharsets.UTF_8)));
+        assertEquals(expectedKey, created.getIdempotencyKey());
+        assertEquals(created.getJobId(), data.job().jobId());
+        assertEquals(JOB_ID, data.retriedFrom());
+        assertEquals(2, data.retryDepth());
+        assertEquals(JOB_ID, data.job().retryOfJobId());
+        assertEquals(2, data.job().retryDepth());
+
+        ArgumentCaptor<EventStore.BusinessEvent> events =
+                ArgumentCaptor.forClass(EventStore.BusinessEvent.class);
+        verify(eventStore).appendBusinessEvent(events.capture());
+        assertEquals("job_retry_requested", events.getValue().eventType());
+        assertEquals("job:" + created.getJobId() + ":retry_requested",
+                events.getValue().semanticKey());
+        assertTrue(events.getValue().payloadJson().contains("\"job_id\":\"" + created.getJobId() + "\""));
+        assertTrue(events.getValue().payloadJson().contains("\"retry_of_job_id\":\"" + JOB_ID + "\""));
+        assertTrue(events.getValue().payloadJson().contains("\"retry_depth\":2"));
+    }
+
+    @Test
+    @DisplayName("人工 retry 幂等：重复请求返回同一新 Job，不重复 insert/事件")
+    void retry_idempotent() {
+        HarnessJob original = job(HarnessJobState.FAILED);
+        original.setRetryDepth(0);
+        HarnessJob existing = job(HarnessJobState.QUEUED);
+        existing.setJobId("22222222-2222-2222-2222-222222222222");
+        existing.setRetryOfJobId(JOB_ID);
+        existing.setRetryDepth(1);
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(existing);
+
+        var first = service.retry(USER_ID, JOB_ID);
+        var second = service.retry(USER_ID, JOB_ID);
+        assertEquals(existing.getJobId(), first.job().jobId());
+        assertEquals(first.job().jobId(), second.job().jobId());
+        verify(mapper, never()).insert(any(HarnessJob.class));
+        verify(eventStore, never()).appendBusinessEvent(any());
+    }
+
+    @Test
+    @DisplayName("人工 retry M4：撞 uk_harness_jobs_retry_of 后按来源回读，返回同一直接 retry")
+    void retry_duplicateOnRetryOfJobIdReturnsSameJob() {
+        HarnessJob original = job(HarnessJobState.FAILED);
+        original.setRetryDepth(0);
+        HarnessJob winner = job(HarnessJobState.QUEUED);
+        winner.setJobId("33333333-3333-3333-3333-333333333333");
+        winner.setRetryOfJobId(JOB_ID);
+        winner.setRetryDepth(1);
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+        when(mapper.insert(any(HarnessJob.class)))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("uk_harness_jobs_retry_of"));
+        when(mapper.selectByRetryOfJobId(JOB_ID)).thenReturn(winner);
+
+        var data = service.retry(USER_ID, JOB_ID);
+        assertEquals(winner.getJobId(), data.job().jobId());
+        assertEquals(JOB_ID, data.retriedFrom());
+        verify(mapper).selectByRetryOfJobId(JOB_ID);
+        verify(eventStore, never()).appendBusinessEvent(any());
+    }
+
+    @Test
+    @DisplayName("人工 retry 层数：depth=3 → 409 JOB_RETRY_LIMIT，不写库/事件")
+    void retry_depthLimit() {
+        HarnessJob original = job(HarnessJobState.TIMED_OUT);
+        original.setRetryDepth(3);
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+
+        HarnessJobException ex = assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID));
+        assertEquals("JOB_RETRY_LIMIT", ex.getReasonCode());
+        verify(mapper, never()).insert(any(HarnessJob.class));
+        verify(eventStore, never()).appendBusinessEvent(any());
+    }
+
+    @Test
+    @DisplayName("人工 retry 归属：非 UUID→400；跨用户/任务软删/用户软注销→404")
+    void retry_ownership() {
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, "not-a-uuid")).getStatus());
+        verify(mapper, never()).lockActiveUser(anyLong());
+
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(null);
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID)).getStatus());
+
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        HarnessJob other = job(HarnessJobState.FAILED);
+        other.setUserId(2L);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(other);
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID)).getStatus());
+
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(job(HarnessJobState.FAILED));
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(1));
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID)).getStatus());
+        verify(mapper, never()).insert(any(HarnessJob.class));
+    }
+
+    @Test
+    @DisplayName("人工 retry 开关/spool/queued 配额：503/503/429，均不写库")
+    void retry_guards() {
+        properties.getJobs().setEnabled(false);
+        assertEquals("HARNESS_JOBS_DISABLED", assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID)).getReasonCode());
+        properties.getJobs().setEnabled(true);
+
+        when(spool.isReady()).thenReturn(false);
+        when(spool.unavailableReason()).thenReturn("disk full");
+        assertEquals("HARNESS_SPOOL_UNAVAILABLE", assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID)).getReasonCode());
+        when(spool.isReady()).thenReturn(true);
+
+        HarnessJob original = job(HarnessJobState.FAILED);
+        original.setRetryDepth(0);
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+        when(mapper.countQueuedByUser(USER_ID)).thenReturn(20L);
+        HarnessJobException quota = assertThrows(HarnessJobException.class,
+                () -> service.retry(USER_ID, JOB_ID));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, quota.getStatus());
+        assertEquals("JOB_LIMIT_EXCEEDED", quota.getReasonCode());
+        verify(mapper, never()).insert(any(HarnessJob.class));
+        verify(eventStore, never()).appendBusinessEvent(any());
+    }
+
+    @Test
+    @DisplayName("claim 内部响应携带 retry_of_job_id/retry_depth，供 Python 复制重放参数")
+    void claim_exposesRetryMetadata() {
+        HarnessJob queued = job(HarnessJobState.QUEUED);
+        queued.setRetryOfJobId(JOB_ID);
+        queued.setRetryDepth(2);
+        when(mapper.selectForUpdate(queued.getJobId())).thenReturn(queued);
+
+        InternalJobClaimData data = service.claim(queued.getJobId(),
+                new InternalJobClaimRequest("worker-retry"));
+        assertEquals(JOB_ID, data.retryOfJobId());
+        assertEquals(2, data.retryDepth());
     }
 
     // ------------------------------------------------------------------
@@ -587,6 +853,12 @@ class HarnessJobServiceUnitTest {
 
     private static void stubQuotaOk() {
         // 配额查询在 claim 成功路径上会调用；由各测试自行 stub（此方法仅表意）
+    }
+
+    /** create 的归属 + 用户行锁（M1）：当前读 tasks → 锁 users 行。 */
+    private void stubCreateOwnership() {
+        when(mapper.selectTaskScopeForUpdate(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.lockUserRow(USER_ID)).thenReturn(USER_ID);
     }
 
     private static Map<String, Object> taskScope(int deleted) {

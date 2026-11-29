@@ -12,6 +12,8 @@ public record JobPublic(
         String jobId,
         Long taskId,
         String runId,
+        String retryOfJobId,
+        Integer retryDepth,
         Long agentId,
         String tool,
         String state,

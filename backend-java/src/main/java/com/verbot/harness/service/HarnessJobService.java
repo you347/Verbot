@@ -5,6 +5,7 @@ import com.verbot.harness.config.HarnessProperties;
 import com.verbot.harness.dto.JobCancelData;
 import com.verbot.harness.dto.JobListData;
 import com.verbot.harness.dto.JobPublic;
+import com.verbot.harness.dto.JobRetryData;
 import com.verbot.harness.dto.internal.InternalJob;
 import com.verbot.harness.dto.internal.InternalJobClaimData;
 import com.verbot.harness.dto.internal.InternalJobCreateData;
@@ -28,12 +29,15 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -49,8 +53,9 @@ import java.util.regex.Pattern;
 /**
  * Harness Job 控制面服务（H3A-J）。
  *
- * <p><b>职责</b>：创建（幂等 + 配额）、claim（事务 + 行锁 + 单赢家 + fencing 令牌）、
- * 心跳续约、结果上报、内部/公共取消状态机、租约清扫、Task stop 级联、公共列表/详情。
+ * <p><b>职责</b>：创建（幂等 + 配额）、人工重试（新 Job + 幂等 + 层数上限）、
+ * claim（事务 + 行锁 + 单赢家 + fencing 令牌）、心跳续约、结果上报、
+ * 内部/公共取消状态机、租约清扫、Task stop 级联、公共列表/详情。
  * 每次状态迁移与 canonical 事件在<b>同一事务</b>内提交（{@link EventStore#appendBusinessEvent}），
  * 事件失败即整体回滚。</p>
  *
@@ -58,8 +63,9 @@ import java.util.regex.Pattern;
  * 所有写 SQL 是条件 UPDATE（state + fencing_token），旧 worker 迟到写入影响 0 行 → 409
  * {@code STALE_FENCING_TOKEN}；租约清扫置 unknown 时清空 token，旧 worker 从此写不进来。</p>
  *
- * <p><b>不止损的边界</b>：本类不启动/杀死容器、不重试；unknown 只由租约清扫
- * 产生且不自动重跑（A6）。H3B-J 起只清理「终态 + 保留期已过」Job 的 spool 文件并清空
+ * <p><b>不止损的边界</b>：本类不启动/杀死容器、不自动重试；unknown 只由租约清扫
+ * 产生且不自动重跑（A6），人工重试仅接受 failed/timed_out。H3B-J 起只清理
+ * 「终态 + 保留期已过」Job 的 spool 文件并清空
  * {@code spool_ref}（保留行/事件），不触碰非终态或未到期 Job。</p>
  */
 @Service
@@ -71,6 +77,9 @@ public class HarnessJobService {
     private static final int DEFAULT_LIST_LIMIT = 20;
 
     private static final int MAX_LIST_LIMIT = 100;
+
+    /** 人工重试链最大层数（契约：retry_depth 0..3）。 */
+    private static final int MAX_RETRY_DEPTH = 3;
 
     /** 内部列表默认/上限（契约：limit 1..100 默认 20；Python 轮询 queued）。 */
     private static final int DEFAULT_INTERNAL_LIMIT = 20;
@@ -120,6 +129,20 @@ public class HarnessJobService {
 
     /**
      * 创建 Job（幂等）。归属从 {@code tasks} 行解析；spool 不可用或总开关关闭 → 503（fail-closed）。
+     *
+     * <p><b>原子性（M1）</b>：加锁顺序 {@code tasks → users → harness_jobs}。「幂等查询 +
+     * queued 配额检查 + 插入 + 事件」全部落在用户行锁内，同一用户的 create/retry 因此串行。
+     * 归属先用 {@code selectTaskScopeForUpdate}（当前读）：MySQL 默认 REPEATABLE READ 下
+     * 第一次普通 SELECT 会建立快照，若在用户行锁之前建快照，锁内计数与幂等重读仍看不到
+     * 并发已提交的 Job；当前读不建立快照，快照落到行锁之后，计数才是「锁内最新」。</p>
+     *
+     * <p><b>与 retry 的加锁顺序</b>：retry 是 {@code users → harness_jobs(原 Job) → insert}，
+     * create 是 {@code tasks → users → harness_jobs(insert)}；两者都先 users 再 harness_jobs，
+     * 且没有任何代码路径持有 users 行锁后再去申请 tasks 行锁，故不成环。{@code tasks} 行锁
+     * 与 {@code TaskRunService#startRun} 同法，只在短事务内持有（不足一次创建事务的时长）。</p>
+     *
+     * <p><b>404 语义</b>：只由 {@code tasks} 归属决定（任务不存在/软删 → 404）。用户行锁用
+     * {@code lockUserRow}（不过滤 {@code is_deleted}），因此软删用户不会因为「加锁」被改判 404。</p>
      */
     @Transactional
     public InternalJobCreateData create(InternalJobCreateRequest request) {
@@ -146,7 +169,10 @@ public class HarnessJobService {
         }
         String runId = normalizeRunId(request.runId());
 
-        Map<String, Object> taskScope = mapper.selectTaskScope(request.taskId());
+        // 归属解析用当前读（FOR UPDATE）：先锁 tasks 行，再锁 users 行。这里刻意不用普通
+        // selectTaskScope——REPEATABLE READ 下它会在用户行锁之前建立快照，锁内的 queued 计数
+        // 与幂等重读都会漏掉并发已提交的 Job（M1 的 TOCTOU 就还在）。
+        Map<String, Object> taskScope = mapper.selectTaskScopeForUpdate(request.taskId());
         if (taskScope == null || taskScope.get("user_id") == null) {
             throw HarnessJobException.notFound();
         }
@@ -157,6 +183,12 @@ public class HarnessJobService {
         long userId = ((Number) taskScope.get("user_id")).longValue();
         Long agentId = taskScope.get("agent_id") == null
                 ? null : ((Number) taskScope.get("agent_id")).longValue();
+
+        // 用户行锁：以下「幂等查询 + queued 配额检查 + 插入 + 事件」处于同一串行化边界。
+        // lockUserRow 不过滤 is_deleted：create 的 404 只由 tasks 归属决定，用户软删不因加锁改判。
+        if (mapper.lockUserRow(userId) == null) {
+            throw HarnessJobException.notFound();
+        }
 
         // 幂等：先读（唯一约束兜底并发插入）；跨任务复用同一幂等键 → 409（防归属串台）
         HarnessJob existing = mapper.selectByIdempotencyKey(idempotencyKey);
@@ -180,6 +212,7 @@ public class HarnessJobService {
         job.setIdempotencyKey(idempotencyKey.toLowerCase());
         job.setTaskId(request.taskId());
         job.setRunId(runId);
+        job.setRetryDepth(0);
         job.setAgentId(agentId);
         job.setUserId(userId);
         job.setTool(tool);
@@ -493,6 +526,100 @@ public class HarnessJobService {
                 return new JobCancelData(jobId, job.getState(), false);
             }
         }
+    }
+
+    /**
+     * 人工重试：仅 failed/timed_out 可创建新 queued Job，原 Job 不变。
+     *
+     * <p>用户行锁串行化同一用户的 queued 配额检查，原 Job 行锁与幂等键唯一约束保证并发
+     * 重复请求只返回首次创建的新 Job；Job 与 {@code job_retry_requested} 同事务提交。</p>
+     *
+     * <p><b>M4 双保险</b>：幂等键是 {@code sha256(user_id|original_job_id)}，同一原 Job 的并发
+     * 请求本就会撞同一个键；数据库另有 {@code uk_harness_jobs_retry_of}（retry_of_job_id 唯一）
+     * 兜住「同一原 Job 的第二条直接 retry」这种跨键/跨路径插入。撞唯一键后先按键回读，
+     * 再按来源回读，命中同一条链就返回同一 Job，否则保留原异常/409。</p>
+     */
+    @Transactional
+    public JobRetryData retry(long userId, String originalJobId) {
+        if (!HarnessSpool.isValidJobId(originalJobId)) {
+            throw HarnessJobException.badRequest("job_id 必须是 UUID");
+        }
+        requireEnabled();
+        if (!spool.isReady()) {
+            throw HarnessJobException.unavailable("HARNESS_SPOOL_UNAVAILABLE",
+                    "spool 不可用，后台任务暂不可提交（" + spool.unavailableReason() + "）");
+        }
+        if (mapper.lockActiveUser(userId) == null) {
+            throw HarnessJobException.notFound();
+        }
+        HarnessJob original = mapper.selectForUpdate(originalJobId);
+        if (original == null || !Objects.equals(original.getUserId(), userId)) {
+            throw HarnessJobException.notFound();
+        }
+        requireReadableTask(userId, original.getTaskId());
+        String originalId = original.getJobId();
+        String idempotencyKey = retryIdempotencyKey(userId, originalId);
+        HarnessJob existing = mapper.selectByIdempotencyKey(idempotencyKey);
+        if (existing != null) {
+            return retryData(userId, original, existing);
+        }
+        if (!HarnessJobState.isRetryable(original.getState())) {
+            throw HarnessJobException.conflict("JOB_NOT_RETRYABLE",
+                    "Job 状态不可重试（state=" + original.getState() + "）");
+        }
+        int currentDepth = original.getRetryDepth() == null ? 0 : original.getRetryDepth();
+        if (currentDepth < 0 || currentDepth >= MAX_RETRY_DEPTH) {
+            throw HarnessJobException.conflict("JOB_RETRY_LIMIT",
+                    "Job 人工重试层数已达上限（" + MAX_RETRY_DEPTH + "）");
+        }
+        int maxQueued = Math.max(1, properties.getJobs().getMaxQueuedPerUser());
+        if (mapper.countQueuedByUser(userId) >= maxQueued) {
+            throw HarnessJobException.quota("JOB_LIMIT_EXCEEDED",
+                    "该用户排队中的后台任务已达上限（" + maxQueued + "）");
+        }
+
+        int retryDepth = currentDepth + 1;
+        LocalDateTime now = LocalDateTime.now();
+        HarnessJob retry = new HarnessJob();
+        retry.setJobId(UUID.randomUUID().toString());
+        retry.setIdempotencyKey(idempotencyKey);
+        retry.setTaskId(original.getTaskId());
+        retry.setRunId(original.getRunId());
+        retry.setRetryOfJobId(originalId);
+        retry.setRetryDepth(retryDepth);
+        retry.setAgentId(original.getAgentId());
+        retry.setUserId(original.getUserId());
+        retry.setTool(original.getTool());
+        retry.setArgsHash(original.getArgsHash());
+        retry.setArgsPreview(original.getArgsPreview());
+        retry.setState(HarnessJobState.QUEUED);
+        retry.setAttemptNo(0);
+        retry.setTimeoutSeconds(original.getTimeoutSeconds());
+        retry.setTimedOut(false);
+        retry.setCancelled(false);
+        retry.setTruncated(false);
+        retry.setStdoutBytes(0L);
+        retry.setStderrBytes(0L);
+        retry.setSpoolRef("");
+        retry.setCreatedAt(now);
+        try {
+            mapper.insert(retry);
+        } catch (DuplicateKeyException ex) {
+            // 幂等键或 uk_harness_jobs_retry_of 撞车：回读已存在的直接 retry。
+            // 命中且与原 Job 同链（同任务/用户/层数）→ 幂等返回同一 Job；否则保留冲突。
+            HarnessJob winner = mapper.selectByIdempotencyKey(idempotencyKey);
+            if (winner == null) {
+                winner = mapper.selectByRetryOfJobId(originalId);
+            }
+            if (winner == null) {
+                throw ex;
+            }
+            return retryData(userId, original, winner);
+        }
+        appendRetryEvent(retry, now);
+        log.info("人工重试创建 harness job：original_job_id={} job_id={} retry_depth={}",
+                originalId, retry.getJobId(), retryDepth);
+        return retryData(userId, original, retry);
     }
 
     /** 公共输出前置校验：归属 + 任务未软删；返回 Job（内部字段不外泄）。 */
@@ -862,6 +989,47 @@ public class HarnessJobService {
                 HarnessJobState.semanticKey(job.getJobId(), state), LocalDateTime.now()));
     }
 
+    /** 契约固定幂等键：sha256(job-retry|user_id|original_job_id)，UTF-8 无分隔歧义。 */
+    private static String retryIdempotencyKey(long userId, String originalJobId) {
+        String input = "job-retry|" + userId + "|" + originalJobId;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 摘要不可用", e);
+        }
+    }
+
+    /** 同事务写人工重试事件；payload 仅含契约要求的三个短字段。 */
+    private void appendRetryEvent(HarnessJob retry, LocalDateTime occurredAt) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("job_id", retry.getJobId());
+        payload.put("retry_of_job_id", retry.getRetryOfJobId());
+        payload.put("retry_depth", retry.getRetryDepth());
+        final String payloadJson;
+        try {
+            payloadJson = objectMapper.writeValueAsString(payload);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("job_retry_requested 事件序列化失败", e);
+        }
+        eventStore.appendBusinessEvent(new EventStore.BusinessEvent(
+                retry.getTaskId(), retry.getRunId(), "job_retry_requested", payloadJson,
+                "java", null, "job:" + retry.getJobId() + ":retry_requested", occurredAt));
+    }
+
+    private static JobRetryData retryData(long userId, HarnessJob original, HarnessJob retry) {
+        int expectedDepth = (original.getRetryDepth() == null ? 0 : original.getRetryDepth()) + 1;
+        if (!Objects.equals(retry.getUserId(), userId)
+                || !Objects.equals(retry.getTaskId(), original.getTaskId())
+                || !Objects.equals(retry.getRetryOfJobId(), original.getJobId())
+                || !Objects.equals(retry.getRetryDepth(), expectedDepth)) {
+            throw HarnessJobException.conflict("IDEMPOTENCY_CONFLICT",
+                    "retry 幂等键已用于其它 Job");
+        }
+        return new JobRetryData(toPublic(retry), original.getJobId(), retry.getRetryDepth());
+    }
+
     private int clampTimeout(Integer requested) {
         int max = Math.max(1, properties.getJobs().getMaxTimeoutSeconds());
         int fallback = Math.max(1, Math.min(max, properties.getJobs().getDefaultTimeoutSeconds()));
@@ -928,6 +1096,10 @@ public class HarnessJobService {
         return trimmed.length() <= max ? trimmed : trimmed.substring(0, max);
     }
 
+    private static int retryDepth(HarnessJob job) {
+        return job.getRetryDepth() == null ? 0 : job.getRetryDepth();
+    }
+
     private static InternalJobCreateData toCreateData(HarnessJob job) {
         return new InternalJobCreateData(job.getJobId(), job.getState(), job.getUserId(),
                 job.getTaskId(), job.getRunId(), job.getTimeoutSeconds());
@@ -935,15 +1107,16 @@ public class HarnessJobService {
 
     private static InternalJobClaimData toClaimData(HarnessJob job) {
         return new InternalJobClaimData(job.getJobId(), job.getState(), job.getTaskId(),
-                job.getRunId(), job.getUserId(), job.getTool(), job.getArgsHash(),
-                job.getArgsPreview(), job.getTimeoutSeconds(),
+                job.getRunId(), job.getRetryOfJobId(), retryDepth(job), job.getUserId(),
+                job.getTool(), job.getArgsHash(), job.getArgsPreview(), job.getTimeoutSeconds(),
                 job.getSpoolRef() == null ? "" : job.getSpoolRef(),
                 job.getWorkerId(), job.getFencingToken(), job.getLeaseExpiresAt(),
                 job.getAttemptNo());
     }
 
     private static JobPublic toPublic(HarnessJob job) {
-        return new JobPublic(job.getJobId(), job.getTaskId(), job.getRunId(), job.getAgentId(),
+        return new JobPublic(job.getJobId(), job.getTaskId(), job.getRunId(),
+                job.getRetryOfJobId(), retryDepth(job), job.getAgentId(),
                 job.getTool(), job.getState(), job.getAttemptNo(), job.getTimeoutSeconds(),
                 job.getExitCode(), Boolean.TRUE.equals(job.getTimedOut()),
                 Boolean.TRUE.equals(job.getCancelled()), Boolean.TRUE.equals(job.getTruncated()),
@@ -955,8 +1128,9 @@ public class HarnessJobService {
 
     private static InternalJob toInternalJob(HarnessJob job) {
         return new InternalJob(job.getJobId(), job.getIdempotencyKey(), job.getTaskId(),
-                job.getRunId(), job.getAgentId(), job.getUserId(), job.getTool(),
-                job.getArgsHash(), job.getArgsPreview(), job.getState(), job.getAttemptNo(),
+                job.getRunId(), job.getRetryOfJobId(), retryDepth(job), job.getAgentId(),
+                job.getUserId(), job.getTool(), job.getArgsHash(), job.getArgsPreview(),
+                job.getState(), job.getAttemptNo(),
                 job.getTimeoutSeconds(), job.getContainerName(), job.getWorkerId(),
                 job.getFencingToken(), job.getLeaseExpiresAt(), job.getExitCode(),
                 Boolean.TRUE.equals(job.getTimedOut()), Boolean.TRUE.equals(job.getCancelled()),

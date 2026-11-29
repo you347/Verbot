@@ -1180,9 +1180,10 @@ CREATE TABLE tool_permission_requests (
 --   状态：queued/running/cancel_requested/succeeded/failed/timed_out/cancelled/
 --     cancel_failed/unknown；终态 = succeeded/failed/timed_out/cancelled/cancel_failed；
 --     unknown 非终态但禁止自动重跑（租约清扫产物，交人工/3B 对账）。
---   边界：不建物理外键；后台参数不落 Java（只存 args_hash/args_preview，故 3A 无 retry）；
+--   边界：不建物理外键；后台参数不落 Java（只存 args_hash/args_preview）；
+--     人工 retry 仅复制元数据，Python claim 后从原 Job request.json 重放并校验参数；
 --     spool 正文留在 .run/harness-spool，公共输出 API 按 user_id/task_id/job_id/stream 构造路径；
---     3A 只写 output_retention_until，不做 spool 定时清理（3B）。
+--     终态写 output_retention_until，由清理器按保留期处理。
 --   写权归属：Java（harness 包 HarnessJobService）；Python 只经内部 API 读写。
 --   迁移脚本见 database/migrations/2026-11-28_harness_jobs.sql
 --   （回滚脚本同目录 2026-11-28_harness_jobs_rollback.sql）。
@@ -1192,6 +1193,8 @@ CREATE TABLE harness_jobs (
   idempotency_key        CHAR(64)     NOT NULL COMMENT '幂等键：sha256(user_id|task_id|run_id|tool_call_id|tool|args_hash)',
   task_id                BIGINT       NOT NULL COMMENT '归属任务ID（tasks.id；逻辑关联，无物理外键）',
   run_id                 VARCHAR(64)  DEFAULT NULL COMMENT '来源运行ID（task_runs.run_id；可空）',
+  retry_of_job_id        VARCHAR(36)  DEFAULT NULL COMMENT '人工重试来源 Job ID（NULL=原始 Job）',
+  retry_depth            INT          NOT NULL DEFAULT 0 COMMENT '人工重试层数（0..3）',
   agent_id               BIGINT       DEFAULT NULL COMMENT '执行 Agent ID（从 tasks 行解析，不信任调用方）',
   user_id                BIGINT       NOT NULL COMMENT '归属用户ID（从 tasks 行解析，公共 API 据此隔离）',
   tool                   VARCHAR(64)  NOT NULL COMMENT '工具编码（shell_exec/code_exec）',
@@ -1220,9 +1223,13 @@ CREATE TABLE harness_jobs (
   output_retention_until DATETIME(3)  DEFAULT NULL COMMENT '输出保留截止（结果落库时写；3B 清理依据）',
   PRIMARY KEY (job_id),
   UNIQUE KEY uk_harness_jobs_idempotency_key (idempotency_key),
+  -- M4：retry_of_job_id 唯一化「同一原 Job 的直接 retry 来源」。MySQL 唯一索引允许多个 NULL，
+  --   故原始 Job（retry_of_job_id IS NULL）互不影响，只有非 NULL 的直接 retry 来源被唯一化。
+  UNIQUE KEY uk_harness_jobs_retry_of (retry_of_job_id),
   KEY idx_harness_jobs_task_created (task_id, created_at),
   KEY idx_harness_jobs_state_lease (state, lease_expires_at),
-  KEY idx_harness_jobs_user_state (user_id, state)
+  KEY idx_harness_jobs_user_state (user_id, state),
+  CONSTRAINT chk_harness_jobs_retry_depth CHECK (retry_depth BETWEEN 0 AND 3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='Harness 后台 Job 控制面（H3A-J；claim/fencing/租约/配额/输出游标）';
 

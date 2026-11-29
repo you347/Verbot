@@ -52,6 +52,7 @@ events:
     producer: java
     critical: true
     status: implemented
+    # R-10J：团队父任务也有一条不占并发槽的 run，创建时同样发 dispatched（形状零变更）。
     semantic_key: "task:{task_id}:run:{run_id}:dispatched"
     payload_required: [attempt_no]
     sensitivity: public
@@ -406,6 +407,13 @@ events:
     status: implemented
     semantic_key: null   # 可重复发生（租约清扫/对账均可再次置 unknown），event_id=NULL
     payload_required: [job_id, state]
+    sensitivity: public
+  - name: job_retry_requested
+    producer: java
+    critical: false
+    status: implemented
+    semantic_key: "job:{job_id}:retry_requested"
+    payload_required: [job_id, retry_of_job_id, retry_depth]
     sensitivity: public
 
   # ------------------------- 工具执行账本事件（C3-C 冻结；C3-J 落地） -------------------------

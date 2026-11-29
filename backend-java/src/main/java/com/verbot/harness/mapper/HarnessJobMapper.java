@@ -32,6 +32,22 @@ public interface HarnessJobMapper extends BaseMapper<HarnessJob> {
     @Select("SELECT * FROM harness_jobs WHERE idempotency_key = #{idempotencyKey} LIMIT 1")
     HarnessJob selectByIdempotencyKey(@Param("idempotencyKey") String idempotencyKey);
 
+    /** 锁未软注销用户行，串行化同一用户的重试创建与 queued 配额检查。 */
+    @Select("SELECT id FROM users WHERE id = #{userId} AND is_deleted = 0 FOR UPDATE")
+    Long lockActiveUser(@Param("userId") long userId);
+
+    /**
+     * 锁用户行（<b>不过滤</b> {@code is_deleted}），串行化同一用户的 queued 配额检查与插入。
+     *
+     * <p>与 {@link #lockActiveUser(long)} 的区别：create 的 404 语义只由 {@code tasks} 归属决定，
+     * 用户软删不能因为「加锁」变成新的 404（retry 是用户主动操作，软删即 404，故仍用
+     * {@code lockActiveUser}）。两者锁的是同一条 {@code users.id} 主键行，加锁顺序一致。</p>
+     *
+     * @return {@code null}=users 行不存在（tasks 归属数据异常）
+     */
+    @Select("SELECT id FROM users WHERE id = #{userId} FOR UPDATE")
+    Long lockUserRow(@Param("userId") long userId);
+
     /**
      * 任务归属解析（A9：Java 反查 tasks，不信任 Python 传入的归属）。
      *
@@ -39,6 +55,28 @@ public interface HarnessJobMapper extends BaseMapper<HarnessJob> {
      */
     @Select("SELECT user_id, agent_id, is_deleted FROM tasks WHERE id = #{taskId}")
     Map<String, Object> selectTaskScope(@Param("taskId") long taskId);
+
+    /**
+     * 任务归属解析（<b>当前读</b>）：{@code SELECT ... FOR UPDATE} 锁住 tasks 行。
+     *
+     * <p>create 专用。MySQL 默认 REPEATABLE READ 下，事务的第一次<b>普通</b> SELECT 会建立
+     * 一致性快照；若在拿用户行锁之前用它读 tasks，后续 {@code countQueuedByUser} 与幂等重读
+     * 都基于这个早于行锁的快照，看不到锁等待期间并发事务已提交的 Job——配额与幂等仍有
+     * TOCTOU 窗口。先做当前读（当前读不建立快照），快照就建立在用户行锁之后
+     * （同类先例：{@code TaskRunService#ensureTeamParentRun}）。</p>
+     *
+     * @return {@code null}=任务不存在；否则含 user_id/agent_id/is_deleted
+     */
+    @Select("SELECT user_id, agent_id, is_deleted FROM tasks WHERE id = #{taskId} FOR UPDATE")
+    Map<String, Object> selectTaskScopeForUpdate(@Param("taskId") long taskId);
+
+    /**
+     * 按重试来源回读（M4：{@code uk_harness_jobs_retry_of} 兜底后的重读）。
+     *
+     * @return 该原 Job 的直接 retry；无则 {@code null}
+     */
+    @Select("SELECT * FROM harness_jobs WHERE retry_of_job_id = #{retryOfJobId} LIMIT 1")
+    HarnessJob selectByRetryOfJobId(@Param("retryOfJobId") String retryOfJobId);
 
     /** 任务是否已软删（公共读路径统一 404 用）。 */
     @Select("SELECT is_deleted FROM tasks WHERE id = #{taskId}")

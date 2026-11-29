@@ -50,6 +50,20 @@ class HarnessJobStateMachineTest {
     }
 
     @Test
+    @DisplayName("人工重试矩阵：仅 failed/timed_out 可重试，unknown/其它终态/非终态一律拒绝")
+    void retryMatrix() {
+        assertTrue(HarnessJobState.isRetryable(HarnessJobState.FAILED));
+        assertTrue(HarnessJobState.isRetryable(HarnessJobState.TIMED_OUT));
+        for (String state : List.of(HarnessJobState.UNKNOWN, HarnessJobState.CANCELLED,
+                HarnessJobState.CANCEL_FAILED, HarnessJobState.SUCCEEDED,
+                HarnessJobState.QUEUED, HarnessJobState.RUNNING,
+                HarnessJobState.CANCEL_REQUESTED, "bogus")) {
+            assertFalse(HarnessJobState.isRetryable(state), String.valueOf(state));
+        }
+        assertFalse(HarnessJobState.isRetryable(null));
+    }
+
+    @Test
     @DisplayName("内部取消：confirmed=true → cancelled；false → cancel_failed（不假成功）")
     void internalCancelTarget() {
         assertEquals(HarnessJobState.CANCELLED, HarnessJobState.internalCancelTarget(true));

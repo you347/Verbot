@@ -49,6 +49,9 @@ public final class HarnessJobState {
     public static final Set<String> RESULT_TARGETS = Set.of(SUCCEEDED, FAILED, TIMED_OUT, CANCELLED,
             CANCEL_FAILED, UNKNOWN);
 
+    /** 人工重试仅允许失败/超时；unknown 与其它终态、非终态均不可重试。 */
+    private static final Set<String> RETRYABLE = Set.of(FAILED, TIMED_OUT);
+
     /** 非终态（含 unknown）：租约清扫/取消只在这些状态上动作。 */
     private static final Set<String> ACTIVE = Set.of(QUEUED, RUNNING, CANCEL_REQUESTED, UNKNOWN);
 
@@ -70,6 +73,11 @@ public final class HarnessJobState {
     /** 是否可执行「claim → running」（只有 queued）。 */
     public static boolean isClaimable(String state) {
         return QUEUED.equals(state);
+    }
+
+    /** 是否允许人工重试（只有 failed/timed_out）。 */
+    public static boolean isRetryable(String state) {
+        return state != null && RETRYABLE.contains(state);
     }
 
     /** 执行者是否仍可心跳/上报结果（running/cancel_requested 才持有租约）。 */
