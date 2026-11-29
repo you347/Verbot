@@ -417,7 +417,12 @@ class ToolCacheMetricsReporter:
             # 同步上下文（例如单测直接调 cache）：不擅自建 loop，丢弃本批
             return
         self._inflight = True
-        task = loop.create_task(self._post(dict(deltas)))
+        try:
+            task = loop.create_task(self._post(dict(deltas)))
+        except Exception as exc:  # noqa: BLE001 - 建任务失败不能让 _inflight 永久卡住
+            self._inflight = False
+            logger.warning("工具缓存指标上报任务创建失败（忽略）：%s", type(exc).__name__)
+            return
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
