@@ -3,6 +3,7 @@ package com.verbot.tool.ledger.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.verbot.tool.ledger.entity.ToolExecutionAttempt;
 
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -45,4 +46,38 @@ public interface ToolExecutionAttemptMapper extends BaseMapper<ToolExecutionAtte
                       @Param("durationMs") Integer durationMs,
                       @Param("errorClass") String errorClass,
                       @Param("resultRef") String resultRef);
+
+    // ------------------------------------------------------------------
+    // H2-01：attempt TTL 清理（只删终态且已过保留期；running 永不删）
+    // ------------------------------------------------------------------
+
+    /**
+     * 过期终态 attempt 计数（reaper 用来算「跳过数」，不参与删除决策）。
+     *
+     * <p><b>时间口径</b>：一律用库时钟 {@code NOW(3)}。{@code finished_at} 由本表写入方
+     * 以库时间落值，若改用应用时钟做阈值，应用时钟快于库时钟时会提前删除尚未过期的行。
+     * 保留期以「小时」为粒度，不做秒级精度竞争。</p>
+     */
+    @Select("SELECT COUNT(*) FROM tool_execution_attempts"
+            + " WHERE state IN ('succeeded','failed','unknown')"
+            + "   AND finished_at IS NOT NULL"
+            + "   AND finished_at < DATE_SUB(NOW(3), INTERVAL #{retentionHours} HOUR)")
+    long countExpiredTerminalAttempts(@Param("retentionHours") int retentionHours);
+
+    /**
+     * 删除过期终态 attempt（单轮上限 {@code limit}，避免一次长事务锁表）。
+     *
+     * <p><b>只删三类终态</b>：{@code running} 是唯一活跃态，谓词里不出现即永不删；
+     * {@code finished_at IS NULL} 的行（终态但缺结束时间，属脏数据）不删也不猜，
+     * 交给人工排查。不级联 {@code tool_executions}：主表是逻辑调用的真源，必须保留。</p>
+     *
+     * @return 实际删除行数（≤ limit）
+     */
+    @Delete("DELETE FROM tool_execution_attempts"
+            + " WHERE state IN ('succeeded','failed','unknown')"
+            + "   AND finished_at IS NOT NULL"
+            + "   AND finished_at < DATE_SUB(NOW(3), INTERVAL #{retentionHours} HOUR)"
+            + " LIMIT #{limit}")
+    int deleteExpiredTerminalAttempts(@Param("retentionHours") int retentionHours,
+                                      @Param("limit") int limit);
 }
