@@ -329,6 +329,38 @@ class AutonomyOutboxRealDbTest {
     // ==================================================================
 
     @Test
+    @DisplayName("退避可配：retry-base-seconds/retry-max-seconds 生效（不再写死 30s/1h）")
+    void backoffUsesConfiguredBaseAndCap() {
+        AutonomyProperties custom = new AutonomyProperties();
+        custom.setEnabled(true);
+        custom.getOutbox().setMaxAttempts(5);
+        custom.getOutbox().setRetryBaseSeconds(120);
+        custom.getOutbox().setRetryMaxSeconds(180);
+        AutonomyOutboxService customService = new AutonomyOutboxService(mapper,
+                new AgentEventStore(jdbc), custom, new ObjectMapper());
+
+        long id = inTx(() -> customService.createMessage(
+                messageRequest(USER, "ws", 'e'))).message().id();
+        LocalDateTime before = LocalDateTime.now();
+        InternalAutonomyOutboxItem first = inTx(() -> customService.markFailed(
+                String.valueOf(id), failedRequest("超时", null, null)));
+        assertEquals("failed", first.status());
+        assertTrue(first.nextAttemptAt().isAfter(before.plusSeconds(110)),
+                "第 1 次退避应取配置基数 120s");
+        assertTrue(first.nextAttemptAt().isBefore(before.plusSeconds(150)),
+                "第 1 次退避不应超过基数太多");
+
+        InternalAutonomyOutboxItem second = inTx(() -> customService.markFailed(
+                String.valueOf(id), failedRequest("超时", null, null)));
+        assertEquals(2, second.attempts());
+        // 指数退避 240s 应被 retry-max-seconds=180 截断
+        assertTrue(second.nextAttemptAt().isBefore(before.plusSeconds(200)),
+                "第 2 次退避应被配置上限 180s 截断");
+        assertTrue(second.nextAttemptAt().isAfter(before.plusSeconds(160)),
+                "第 2 次退避仍应接近上限 180s");
+    }
+
+    @Test
     @DisplayName("mark-failed：attempts+1、指数退避、outbox_failed；达上限→dead+outbox_dead；retryable=false 直接死信")
     void markFailedRetriesAndDeadLetter() {
         long id = inTx(() -> service.createMessage(
