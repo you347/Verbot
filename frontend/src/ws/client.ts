@@ -683,6 +683,8 @@ type DataHandler<T> = (data: T, envelope: WsEnvelope<T>) => void
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const
 const MAX_RETRIES = 10
+/** 1008 Policy Violation：服务端策略性拒绝（Origin 白名单 / ticket 永久失效），不自动重连 */
+const WS_CLOSE_POLICY_VIOLATION = 1008
 /** 心跳间隔 30 秒（events.md 第 2 节） */
 const HEARTBEAT_INTERVAL_MS = 30_000
 
@@ -889,7 +891,7 @@ class WsClient {
     this.socket.onerror = () => {
       // 错误细节交由 onclose 统一处理，避免重复弹窗
     }
-    this.socket.onclose = () => this.handleClose()
+    this.socket.onclose = (event) => this.handleClose(event)
   }
 
   /** 记录取 ticket 失败（可见状态；不含 ticket/JWT 明文）。 */
@@ -948,11 +950,23 @@ class WsClient {
     this.requestRealtimeRecovery(wasReconnect ? 'reconnect' : 'open', 0)
   }
 
-  private handleClose(): void {
+  private handleClose(event?: CloseEvent): void {
     this.stopHeartbeat()
     this.markRealtimeConnected(false)
     if (this.manualClose) {
       this.setState('closed')
+      return
+    }
+    // 1008 = Policy Violation。服务端为避免 Uvicorn 把 accept 前的 close 映射成 HTTP 403，
+    // 改为「先 accept 再 close 1008」，因此浏览器会先触发 onopen 再 onclose。若这里照旧重连，
+    // handleOpen 已把 retries 归零，MAX_RETRIES 永远达不到，会退化成每秒取票 + 全量恢复的死循环。
+    // 策略性拒绝（Origin 白名单/Ticket 永久失效）属于终态，重连无意义，直接停止并提示刷新。
+    if (event?.code === WS_CLOSE_POLICY_VIOLATION) {
+      this.retries = MAX_RETRIES
+      this.setState('closed')
+      wsSyncState.phase = 'failed'
+      wsSyncState.reason = 'rejected'
+      wsSyncState.error = event.reason || '连接被服务端拒绝（1008），请刷新页面或检查登录状态'
       return
     }
     this.scheduleReconnect()

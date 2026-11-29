@@ -17,12 +17,26 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from app.core import orchestrator
 
 TASK_ID = 99
 AGENT_ID = 1
 USER_ID = 1
 WORKSPACE = "C:/Users/Public/VerbotDemo"
+
+
+@pytest.fixture(autouse=True)
+def _mock_permission_side_effects(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _register(**_kwargs: Any) -> None:
+        return None
+
+    async def _emit(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(orchestrator, "_register_tool_permission_with_java", _register)
+    monkeypatch.setattr(orchestrator, "_emit_semantic_event", _emit)
 
 
 def _run(coro: Any) -> Any:

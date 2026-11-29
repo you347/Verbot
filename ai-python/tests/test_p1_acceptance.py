@@ -316,8 +316,8 @@ class TestSecurityForgedJwt:
             with pytest.raises(WebSocketDisconnect) as exc:
                 with client.websocket_connect(
                     f"{_WS_URL}?token={_forged_token()}", headers={"Origin": _ORIGIN}
-                ):
-                    pass
+                ) as websocket:
+                    websocket.receive_text()
         assert exc.value.code == 1008
 
     def test_ws_valid_token_connects(self, monkeypatch: pytest.MonkeyPatch) -> None:

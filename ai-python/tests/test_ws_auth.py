@@ -157,8 +157,8 @@ def _expect_rejected(monkeypatch: pytest.MonkeyPatch, token: str | None, origin:
     url = _URL if token is None else f"{_URL}?token={token}"
     with TestClient(app) as client:
         with pytest.raises(WebSocketDisconnect) as excinfo:
-            with client.websocket_connect(url, headers=_connect_headers(origin)):
-                pass
+            with client.websocket_connect(url, headers=_connect_headers(origin)) as websocket:
+                websocket.receive_text()
     return excinfo.value
 
 
