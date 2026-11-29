@@ -16,6 +16,9 @@ import com.verbot.harness.dto.request.InternalJobHeartbeatRequest;
 import com.verbot.harness.dto.request.InternalJobResultRequest;
 import com.verbot.harness.entity.HarnessJob;
 import com.verbot.harness.mapper.HarnessJobMapper;
+import com.verbot.harness.metrics.HarnessMetrics;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -113,7 +116,8 @@ class HarnessJobServiceUnitTest {
                 anyBoolean(), anyBoolean(), anyLong(), anyLong(), anyString(), any(), any(),
                 any(), any()))
                 .thenReturn(1);
-        service = new HarnessJobService(mapper, eventStore, properties, spool, new ObjectMapper());
+        service = new HarnessJobService(mapper, eventStore, properties, spool, new ObjectMapper(),
+                new HarnessMetrics(new SimpleMeterRegistry(), properties));
     }
 
     // ------------------------------------------------------------------
@@ -211,6 +215,8 @@ class HarnessJobServiceUnitTest {
         assertNull(captor.getValue().getRetryOfJobId());
         assertEquals(900, first.timeoutSeconds());
         assertEquals("queued", first.state());
+        // H2-03 / L2：新建必须显式告知 created=true（与幂等命中区分）
+        assertTrue(first.created());
         assertEquals(USER_ID, first.userId());
         assertEquals(TASK_ID, first.taskId());
 
@@ -234,6 +240,8 @@ class HarnessJobServiceUnitTest {
 
         InternalJobCreateData data = service.create(createRequest(900));
         assertEquals(JOB_ID, data.jobId());
+        // H2-03 / L2：幂等命中 → created=false（Python 侧据此不再说「已提交」）
+        assertFalse(data.created());
         verify(mapper, never()).insert(any(HarnessJob.class));
         verify(eventStore, never()).appendBusinessEvent(any());
     }
@@ -528,6 +536,26 @@ class HarnessJobServiceUnitTest {
         assertTrue(events.getValue().payloadJson().contains("\"job_id\":\"" + created.getJobId() + "\""));
         assertTrue(events.getValue().payloadJson().contains("\"retry_of_job_id\":\"" + JOB_ID + "\""));
         assertTrue(events.getValue().payloadJson().contains("\"retry_depth\":2"));
+    }
+
+    @Test
+    @DisplayName("人工 retry：timeout 按当前 max-timeout 重新钳制（H2-03/L4，不继承旧上限）")
+    void retry_reclampsTimeout() {
+        properties.getJobs().setMaxTimeoutSeconds(600);
+        HarnessJob original = job(HarnessJobState.FAILED);
+        original.setTimeoutSeconds(3600);
+        original.setRetryDepth(0);
+        when(mapper.lockActiveUser(USER_ID)).thenReturn(USER_ID);
+        when(mapper.selectForUpdate(JOB_ID)).thenReturn(original);
+        when(mapper.selectTaskScope(TASK_ID)).thenReturn(taskScope(0));
+        when(mapper.selectByIdempotencyKey(anyString())).thenReturn(null);
+
+        var data = service.retry(USER_ID, JOB_ID);
+        ArgumentCaptor<HarnessJob> jobs = ArgumentCaptor.forClass(HarnessJob.class);
+        verify(mapper).insert(jobs.capture());
+        assertEquals(600, jobs.getValue().getTimeoutSeconds(),
+                "原 Job 的 3600s 必须被当前上限 600s 钳制");
+        assertEquals(600, data.job().timeoutSeconds());
     }
 
     @Test

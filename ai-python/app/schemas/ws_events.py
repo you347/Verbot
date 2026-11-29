@@ -355,6 +355,14 @@ class JobStatusData(BaseModel):
     error_code: Optional[str] = Field(default=None, description="失败分类码（≤64）")
     stdout_bytes: int = Field(default=0, ge=0, description="已落盘 stdout 字节数（非正文）")
     stderr_bytes: int = Field(default=0, ge=0, description="已落盘 stderr 字节数（非正文）")
+    # H2-03 / L3（additive）：重试链短元数据。首跑为 retry_of_job_id=null + retry_depth=0，
+    # 前端据此直接画「原 Job → 重试 Job」，不必等 HTTP 刷新补齐（旧客户端忽略这两字段）。
+    retry_of_job_id: Optional[str] = Field(
+        default=None, description="本 Job 由哪个人工重试 Job 派生（首跑为 null）"
+    )
+    retry_depth: int = Field(
+        default=0, ge=0, le=3, description="人工重试层数（0=首跑，契约上限 3）"
+    )
 
 
 class JobOutputAvailableData(BaseModel):
@@ -753,10 +761,14 @@ def build_job_status(
     error_code: Optional[str] = None,
     stdout_bytes: int = 0,
     stderr_bytes: int = 0,
+    retry_of_job_id: Optional[str] = None,
+    retry_depth: int = 0,
 ) -> dict[str, Any]:
     """构造 ``job_status`` 消息（contracts/ws/events.md §5.12）。
 
     只输出短元数据；输出正文/命令/宿主路径/容器名/worker/fencing 一律不出现在事件里。
+    H2-03 / L3（additive）：带 ``retry_of_job_id`` / ``retry_depth``，让前端在 WS 事件里
+    就能画出重试链，不必等 HTTP 刷新；首跑固定为 ``null`` / ``0``。
     """
     return _envelope(
         WsMessageType.JOB_STATUS.value,
@@ -768,6 +780,8 @@ def build_job_status(
             error_code=error_code,
             stdout_bytes=stdout_bytes,
             stderr_bytes=stderr_bytes,
+            retry_of_job_id=retry_of_job_id,
+            retry_depth=retry_depth,
         ),
     )
 

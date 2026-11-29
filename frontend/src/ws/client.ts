@@ -103,6 +103,10 @@ export interface JobStatusEventData {
   stdout_bytes?: number
   /** 已落盘 stderr 字节数（非正文） */
   stderr_bytes?: number
+  /** H2-03/L3 additive：本 Job 由哪个人工重试 Job 派生（首跑为 null/缺省） */
+  retry_of_job_id?: string | null
+  /** H2-03/L3 additive：人工重试层数（0=首跑） */
+  retry_depth?: number
 }
 
 /**
