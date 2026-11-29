@@ -9,6 +9,7 @@
 // 本文件只保留 run()、托盘与 main 窗口；pet 逻辑见 pet.rs，命中几何见 hit.rs（动作 1）。
 
 mod hit;
+mod notify;
 mod pet;
 
 use std::sync::Mutex;
@@ -24,9 +25,11 @@ pub const DEV_URL: &str = "http://localhost:5175";
 pub const MAIN_LABEL: &str = "main";
 
 /// 只给 main 用：显示并取回键盘焦点。pet 必须走 pet::show_pet()，绝不带 set_focus（§6）。
-fn show_window(app: &AppHandle, label: &str) {
+/// 通知点击（notify.rs）也走这里：最小化状态必须先恢复，否则 show()+set_focus() 仍停在任务栏。
+pub(crate) fn show_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.show();
+        let _ = window.unminimize();
         let _ = window.set_focus();
     }
 }
@@ -79,7 +82,9 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_notification::init())
         .manage(Mutex::new(pet::PetShared::default()))
+        .manage(Mutex::new(notify::NotifyShared::default()))
         .invoke_handler(tauri::generate_handler![
             pet::pet_dispatch,
             pet::pet_report_safe_zones,
@@ -88,6 +93,7 @@ pub fn run() {
             pet::pet_report_hit_regions,
             pet::pet_get_diagnostics,
             pet::pet_set_size_ratio,
+            notify::desktop_notify,
         ])
         .setup(move |app| {
             if let Some(listener) = instance_listener {
@@ -170,6 +176,11 @@ pub fn run() {
 
             // ── 命中轮询（动作 5）─────────────────────────────────────────
             pet::start_hit_test(app.handle().clone());
+
+            // ── 通知点击（K2-TAURI / AA-17）：必须早于第一条通知注册，否则点击不被报告 ──
+            if let Err(e) = notify::register_activation(app.handle()) {
+                eprintln!("[notify] {e}；系统通知仅提示，点击不会深链");
+            }
 
             Ok(())
         })

@@ -287,6 +287,17 @@ verbot:
     enabled: ${VERBOT_AUTONOMY_ENABLED:false}
     scheduler:
       enabled: ${VERBOT_AUTONOMY_SCHEDULER_ENABLED:false}
+    # K2-TRIGGER：调度器 EXECUTE 是否创建真实任务（默认 false → 降级 PROPOSE）。
+    # true 且目标有 agent_id 且 Agent 配置了 workspace 时，经 TaskService.createAndDispatch
+    # 创建任务并回填 task_runs.goal_id/trigger_type/autonomy_level；失败降级 PROPOSE。
+    execution:
+      enabled: ${VERBOT_AUTONOMY_EXECUTION_ENABLED:false}
+    # K2-TRIGGER：事件触发器（任务终态 → task_done、目标 next_action_at 到期 → timer）。
+    # 只在 autonomy.enabled=true 时扫描；写入 agent_inbox 由 dedupe_key 去重。
+    trigger:
+      task-scan-ms: ${VERBOT_AUTONOMY_TRIGGER_TASK_SCAN_MS:30000}
+      timer-scan-ms: ${VERBOT_AUTONOMY_TRIGGER_TIMER_SCAN_MS:30000}
+      initial-delay-ms: ${VERBOT_AUTONOMY_TRIGGER_INITIAL_DELAY_MS:45000}
     goals:
       # 单用户 status=active 目标上限；超限创建 409 AUTONOMY_GOAL_LIMIT_EXCEEDED。
       max-active-per-user: ${VERBOT_AUTONOMY_MAX_ACTIVE_PER_USER:5}

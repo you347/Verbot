@@ -52,6 +52,15 @@ public class TaskRun {
     /** 执行主机名。 */
     private String host;
 
+    /** 自主任务来源目标（K2-TRIGGER，additive；NULL=非自主任务）。 */
+    private Long goalId;
+
+    /** 触发类型（K2-TRIGGER，additive；autonomy=调度器自主创建；NULL=非自主任务）。 */
+    private String triggerType;
+
+    /** 创建时目标自治等级快照（K2-TRIGGER，additive；NULL=未知）。 */
+    private String autonomyLevel;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
@@ -158,6 +167,30 @@ public class TaskRun {
 
     public void setHost(String host) {
         this.host = host;
+    }
+
+    public Long getGoalId() {
+        return goalId;
+    }
+
+    public void setGoalId(Long goalId) {
+        this.goalId = goalId;
+    }
+
+    public String getTriggerType() {
+        return triggerType;
+    }
+
+    public void setTriggerType(String triggerType) {
+        this.triggerType = triggerType;
+    }
+
+    public String getAutonomyLevel() {
+        return autonomyLevel;
+    }
+
+    public void setAutonomyLevel(String autonomyLevel) {
+        this.autonomyLevel = autonomyLevel;
     }
 
     public LocalDateTime getCreatedAt() {

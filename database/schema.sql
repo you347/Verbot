@@ -923,12 +923,17 @@ CREATE TABLE task_runs (
   report_at       DATETIME        DEFAULT NULL,
   heartbeat_at    DATETIME        DEFAULT NULL COMMENT 'Python 心跳；超过 90 秒视为失联',
   host            VARCHAR(100)    DEFAULT NULL COMMENT '执行主机名',
+  -- K2-TRIGGER（2026-11-29，additive）：自主任务可追溯；不改状态机，非自主任务为 NULL。
+  goal_id         BIGINT UNSIGNED DEFAULT NULL COMMENT '自主任务来源目标ID（逻辑关联 agent_goals.id；NULL=非自主任务）',
+  trigger_type    VARCHAR(32)     DEFAULT NULL COMMENT '触发类型（autonomy=调度器自主创建；NULL=非自主任务）',
+  autonomy_level  VARCHAR(8)      DEFAULT NULL COMMENT '创建时目标自治等级快照（L0-L3；NULL=未知）',
   created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uk_task_runs_run (run_id),
   UNIQUE KEY uk_task_runs_attempt (task_id, attempt_no),
-  KEY idx_task_runs_state (state, heartbeat_at)
+  KEY idx_task_runs_state (state, heartbeat_at),
+  KEY idx_task_runs_goal (goal_id, ended_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行实例表（运行态唯一真源）';
 
 -- P5.3 task_events — 任务审计事件表（只追加，不修改；WB-3 起兼作 canonical 事件日志）

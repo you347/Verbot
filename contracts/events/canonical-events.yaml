@@ -326,6 +326,18 @@ events:
     payload_required: [phase, error_code, error_class, message_chars, message_sha256]
     sensitivity: public
 
+  # ------------------------- 记忆召回注入（K2-MEMORY；AA-13/AA-16） -------------------------
+  # payload 只允许召回条数/耗时/来源枚举；记忆正文只进 system prompt，**不得**进入事件。
+  # source: chroma（检索成功）/ chroma_error（Chroma 不可用等降级，任务继续）。
+  # 开关 memory_recall_enabled=false 时不发本事件（零调用/零事件）。
+  - name: memory_recalled
+    producer: python
+    critical: false
+    status: planned
+    semantic_key: "memory_recall:{task_id}:{run_id}:{query_sha256_16}"
+    payload_required: [private_count, shared_count, latency_ms, source]
+    sensitivity: public
+
   # ------------------------- Harness Job 事件（H3A-C 冻结；H3A-J 落地） -------------------------
   # 依据 doc/电子规划/ag/design/R-Batch3A-规划.md §3.3（producer=java）。
   # payload 只允许短字段：job_id, state, tool, exit_code?, error_code?；

@@ -14,6 +14,7 @@ import router from './router'
 import { registerInteractionDirectives } from './directives/interaction'
 import { wsClient, recoverRealtimeState } from './ws/client'
 import { setUnauthorizedHandler } from './api/request'
+import { bind_desktop_notify_activation } from './composables/useDesktopNotify'
 import { useAgentStore } from './stores/agent'
 import { useAuthStore } from './stores/auth'
 import { useUiStore } from './stores/ui'
@@ -47,6 +48,12 @@ setUnauthorizedHandler(() => {
 wsClient.setFullRestoreHandler(async () => {
   await useAgentStore().fetchRealtimeStatus()
 })
+
+/*
+ * K2-TAURI（AA-17）：系统通知点击 → 深链 /tasks/{task_id}。
+ * 浏览器直开无 __TAURI__，订阅函数内部 no-op；无 task_id 的点击只由 Rust 打开主窗。
+ */
+bind_desktop_notify_activation(router)
 
 /*
  * V2-A3：重连/可见性恢复/缺口/手动重试时的权威数据恢复。

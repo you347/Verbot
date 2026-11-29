@@ -18,6 +18,7 @@ import com.verbot.autonomy.policy.eval.AutonomyPolicyEvaluator;
 import com.verbot.autonomy.policy.eval.AutonomyPolicyInput;
 import com.verbot.autonomy.policy.service.AutonomyPolicyService;
 import com.verbot.autonomy.scheduler.mapper.AutonomySchedulerMapper;
+import com.verbot.autonomy.trigger.service.AutonomyTaskLauncher;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,8 +53,11 @@ import java.util.UUID;
  *
  * <p><b>动作落地</b>：</p>
  * <ul>
- *   <li>{@code EXECUTE}：<b>不直接创建任务/外部写</b>，只入队 {@code agent_outbox}
- *       （channel=inbox）通知并 ack done；后续任务接入由 K-G/后续卡评估。</li>
+ *   <li>{@code EXECUTE}：{@code verbot.autonomy.execution.enabled=false}（默认）时保持
+ *       首切片语义：只入队 {@code agent_outbox}（channel=inbox）通知并 ack done；
+ *       开启时经 {@link AutonomyTaskLauncher#launch(AgentGoal)} 创建/复用自主任务，
+ *       成功 → ack done + outbox 通知；不可执行/失败 → 降级
+ *       同目标唯一的 {@code proposal}（payload 记录 {@code launch_reason}/<code>launch_error</code>）。</li>
  *   <li>{@code PROPOSE}：复用 {@link AutonomyInboxService#createEvent} 生成
  *       {@code event_type=proposal}（同 goal pending 最多 1；已存在则视为幂等成功），ack done。</li>
  *   <li>{@code DROP}：ack dropped（同事务发射 canonical {@code inbox_dropped}）。</li>
@@ -107,6 +111,8 @@ public class AutonomyScheduler {
 
     private final ObjectMapper objectMapper;
 
+    private final AutonomyTaskLauncher taskLauncher;
+
     /** 进程内唯一租约持有者标识（多实例时避免冒领同 outcome 的 ack）。 */
     private final String claimedBy = "autonomy-scheduler-" + UUID.randomUUID();
 
@@ -118,7 +124,8 @@ public class AutonomyScheduler {
                              AgentGoalMapper goalMapper,
                              AutonomySchedulerMapper schedulerMapper,
                              AutonomyPolicyEvaluator evaluator,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper objectMapper,
+                             AutonomyTaskLauncher taskLauncher) {
         this.properties = properties;
         this.inboxService = inboxService;
         this.outboxService = outboxService;
@@ -127,6 +134,7 @@ public class AutonomyScheduler {
         this.schedulerMapper = schedulerMapper;
         this.evaluator = evaluator;
         this.objectMapper = objectMapper;
+        this.taskLauncher = taskLauncher;
     }
 
     /** Spring 定时入口：开关关闭时立即返回（零副作用、零 DB 调用）。 */
@@ -254,13 +262,7 @@ public class AutonomyScheduler {
         AutonomyPolicyDecision decision = evaluator.evaluate(input);
 
         if (decision.action() == AutonomyPolicyAction.EXECUTE) {
-            enqueueExecuteNotice(event, goal, decision);
-            ack(event, "done", null);
-            log.info("autonomy EXECUTE（首切片仅通知）：inbox_id={} user_id={} goal_id={}"
-                            + " risk={} reason={}",
-                    event.id(), event.userId(), event.goalId(), decision.risk(),
-                    decision.reasonCode());
-            return ProcessedAction.EXECUTED;
+            return execute(event, goal, decision);
         }
         if (decision.action() == AutonomyPolicyAction.PROPOSE) {
             createProposal(event, goal, decision);
@@ -279,6 +281,64 @@ public class AutonomyScheduler {
             return ProcessedAction.DROPPED;
         }
         return defer(event, decision, now);
+    }
+
+    /**
+     * EXECUTE 落地（K2-TRIGGER）：
+     * <ul>
+     *   <li>{@code execution.enabled=false}（默认）：保持首切片语义，只入队通知并 ack done；</li>
+     *   <li>{@code execution.enabled=true}：调用 {@link AutonomyTaskLauncher}。成功（新建或复用
+     *       进行中任务）→ ack done + outbox 通知；不可执行/失败 → 降级为同 goal 唯一的
+     *       proposal（payload 记录 {@code launch_reason}/<code>launch_error</code>），ack done。</li>
+     * </ul>
+     * 降级不会把原事件 ack failed：事件已被消费，重试由 proposal 决策驱动，避免重复提案。
+     */
+    private ProcessedAction execute(InternalAutonomyInboxItem event, AgentGoal goal,
+                                    AutonomyPolicyDecision decision) {
+        if (!properties.getExecution().isEnabled()) {
+            enqueueExecuteNotice(event, goal, decision);
+            ack(event, "done", null);
+            log.info("autonomy EXECUTE（execution 关闭，仅通知）：inbox_id={} user_id={}"
+                            + " goal_id={} risk={} reason={}",
+                    event.id(), event.userId(), event.goalId(), decision.risk(),
+                    decision.reasonCode());
+            return ProcessedAction.EXECUTED;
+        }
+
+        AutonomyTaskLauncher.LaunchResult launch;
+        try {
+            launch = taskLauncher.launch(goal);
+        } catch (RuntimeException e) {
+            // 启动器只收敛 TaskService 异常；这里兜底 mapper 等意外，仍走 PROPOSE 降级
+            launch = AutonomyTaskLauncher.LaunchResult.failed(
+                    AutonomyTaskLauncher.REASON_LAUNCH_FAILED, errorSummary(e));
+        }
+        if (launch.launched()) {
+            enqueueTaskExecutedNotice(event, goal, launch);
+            ack(event, "done", null);
+            log.info("autonomy EXECUTE（自主任务）：inbox_id={} user_id={} goal_id={}"
+                            + " task_id={} launch_reason={}",
+                    event.id(), event.userId(), event.goalId(), launch.taskId(),
+                    launch.reasonCode());
+            return ProcessedAction.EXECUTED;
+        }
+
+        AutonomyPolicyDecision downgrade = AutonomyPolicyDecision.propose(
+                "execution_" + launch.reasonCode(),
+                "自主任务未执行（" + launch.reasonCode() + "），降级为提案",
+                decision.risk());
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("launch_reason", launch.reasonCode());
+        if (launch.error() != null) {
+            extra.put("launch_error", truncate(launch.error(), MAX_ERROR_CHARS));
+        }
+        createProposal(event, goal, downgrade, extra);
+        ack(event, "done", null);
+        log.info("autonomy EXECUTE 降级 PROPOSE：inbox_id={} user_id={} goal_id={}"
+                        + " launch_reason={} launch_error={}",
+                event.id(), event.userId(), event.goalId(), launch.reasonCode(),
+                launch.error());
+        return ProcessedAction.PROPOSED;
     }
 
     private ProcessedAction defer(InternalAutonomyInboxItem event,
@@ -334,6 +394,16 @@ public class AutonomyScheduler {
      */
     private void createProposal(InternalAutonomyInboxItem event, AgentGoal goal,
                                 AutonomyPolicyDecision decision) {
+        createProposal(event, goal, decision, null);
+    }
+
+    /**
+     * 生成提案（可附加执行降级原因）。复用 inbox service 的去重与“同 goal pending 最多 1”
+     * 事务保护；已存在 pending 提案时按幂等成功处理（该事件 ack done，不重复提案）。
+     */
+    private void createProposal(InternalAutonomyInboxItem event, AgentGoal goal,
+                                AutonomyPolicyDecision decision,
+                                Map<String, Object> extraPayload) {
         InternalAutonomyInboxEventRequest request = new InternalAutonomyInboxEventRequest();
         request.setUserId(event.userId());
         request.setGoalId(event.goalId());
@@ -357,6 +427,9 @@ public class AutonomyScheduler {
                 ? null : event.payloadJson().get("task_id");
         if (taskId instanceof Number number && number.longValue() > 0) {
             payload.put("task_id", number.longValue());
+        }
+        if (extraPayload != null) {
+            payload.putAll(extraPayload);
         }
         request.setPayloadJson(payload);
 
@@ -396,6 +469,32 @@ public class AutonomyScheduler {
         if (taskId instanceof Number number && number.longValue() > 0) {
             request.setRelatedTaskId(number.longValue());
         }
+        outboxService.createMessage(request);
+    }
+
+    /**
+     * EXECUTE（execution 开启且任务已创建/复用）：投递 outbox 通知并关联任务。
+     * 去重键直接复用 inbox 行的 dedupe_key，重复处理不会产生第二条通知。
+     */
+    private void enqueueTaskExecutedNotice(InternalAutonomyInboxItem event, AgentGoal goal,
+                                           AutonomyTaskLauncher.LaunchResult launch) {
+        InternalAutonomyOutboxMessageRequest request = new InternalAutonomyOutboxMessageRequest();
+        request.setUserId(event.userId());
+        request.setChannel(OUTBOX_CHANNEL);
+        request.setPriority(OUTBOX_PRIORITY);
+        String goalTitle = goal == null ? null : trimToNull(goal.getTitle());
+        String title = goalTitle != null
+                ? "目标「" + goalTitle + "」已自动创建任务"
+                : "自主事件已自动创建任务";
+        request.setTitle(truncate(title, MAX_TITLE_CHARS));
+        request.setBody("事件 #" + event.id() + "（" + event.eventType()
+                + "）已通过策略评估，自主任务 #" + launch.taskId()
+                + " 已创建（" + launch.reasonCode() + "）；请在任务列表查看进度。");
+        request.setDedupeKey(event.dedupeKey() != null
+                ? event.dedupeKey()
+                : sha256Hex("scheduler|execute|" + event.id() + "|" + event.userId()));
+        request.setExpiresAt(goal == null ? null : goal.getExpiresAt());
+        request.setRelatedTaskId(launch.taskId());
         outboxService.createMessage(request);
     }
 

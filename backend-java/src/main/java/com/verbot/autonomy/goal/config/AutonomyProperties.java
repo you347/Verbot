@@ -34,6 +34,10 @@ public class AutonomyProperties {
 
     private Dnd dnd = new Dnd();
 
+    private Execution execution = new Execution();
+
+    private Trigger trigger = new Trigger();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -80,6 +84,22 @@ public class AutonomyProperties {
 
     public void setDnd(Dnd dnd) {
         this.dnd = dnd;
+    }
+
+    public Execution getExecution() {
+        return execution;
+    }
+
+    public void setExecution(Execution execution) {
+        this.execution = execution;
+    }
+
+    public Trigger getTrigger() {
+        return trigger;
+    }
+
+    public void setTrigger(Trigger trigger) {
+        this.trigger = trigger;
     }
 
     /** {@code verbot.autonomy.scheduler.*}：K-S 调度器开关（默认关）。 */
@@ -170,6 +190,61 @@ public class AutonomyProperties {
 
         public void setEnd(String end) {
             this.end = end;
+        }
+    }
+
+    /**
+     * {@code verbot.autonomy.execution.*}：调度器 EXECUTE → 真实任务（K2-TRIGGER）。
+     * 默认 false：EXECUTE 降级 PROPOSE，不创建任务。
+     */
+    public static class Execution {
+
+        private boolean enabled = false;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+    }
+
+    /**
+     * {@code verbot.autonomy.trigger.*}：任务终态/目标到期触发器的扫描间隔（K2-TRIGGER）。
+     * 只在 {@code autonomy.enabled=true} 时生效。
+     */
+    public static class Trigger {
+
+        private long taskScanMs = 30_000L;
+
+        private long timerScanMs = 30_000L;
+
+        /** 首次延迟：避免与任务派发/启动高峰叠加。 */
+        private long initialDelayMs = 45_000L;
+
+        public long getTaskScanMs() {
+            return taskScanMs;
+        }
+
+        public void setTaskScanMs(long taskScanMs) {
+            this.taskScanMs = taskScanMs;
+        }
+
+        public long getTimerScanMs() {
+            return timerScanMs;
+        }
+
+        public void setTimerScanMs(long timerScanMs) {
+            this.timerScanMs = timerScanMs;
+        }
+
+        public long getInitialDelayMs() {
+            return initialDelayMs;
+        }
+
+        public void setInitialDelayMs(long initialDelayMs) {
+            this.initialDelayMs = initialDelayMs;
         }
     }
 }

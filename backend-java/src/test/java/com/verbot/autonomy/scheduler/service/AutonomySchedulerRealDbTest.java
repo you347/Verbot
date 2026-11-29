@@ -20,6 +20,7 @@ import com.verbot.autonomy.policy.mapper.AgentPolicyMapper;
 import com.verbot.autonomy.policy.eval.AutonomyPolicyEvaluator;
 import com.verbot.autonomy.policy.service.AutonomyPolicyService;
 import com.verbot.autonomy.scheduler.mapper.AutonomySchedulerMapper;
+import com.verbot.autonomy.trigger.service.AutonomyTaskLauncher;
 import com.verbot.testsupport.RealDbTestSupport;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -141,7 +142,8 @@ class AutonomySchedulerRealDbTest {
             AutonomyInboxService scopedInbox = inboxService;
             scheduler = new AutonomyScheduler(properties, inboxService, outboxService,
                     policyService, goalMapper, schedulerMapper,
-                    new AutonomyPolicyEvaluator(properties), objectMapper) {
+                    new AutonomyPolicyEvaluator(properties), objectMapper,
+                    org.mockito.Mockito.mock(AutonomyTaskLauncher.class)) {
                 @Override
                 protected java.util.List<InternalAutonomyInboxItem> dueEvents(
                         LocalDateTime now, int limit) {
