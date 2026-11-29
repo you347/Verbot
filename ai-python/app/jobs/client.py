@@ -32,6 +32,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import uuid
 from typing import Any, Mapping, Optional
 
 from app.core.config import settings
@@ -184,6 +185,36 @@ def _require_str(data: Mapping[str, Any], key: str, *, op: str) -> str:
     return value
 
 
+def _validate_retry_fields(data: Mapping[str, Any], *, op: str) -> None:
+    """校验 claim 中可选的人工重试字段；缺省按普通 Job 保持兼容。"""
+    retry_of_job_id = data.get("retry_of_job_id")
+    if retry_of_job_id is not None:
+        valid_uuid = (
+            isinstance(retry_of_job_id, str)
+            and retry_of_job_id.strip() == retry_of_job_id
+        )
+        if valid_uuid:
+            try:
+                valid_uuid = str(uuid.UUID(retry_of_job_id)) == retry_of_job_id.lower()
+            except (ValueError, AttributeError):
+                valid_uuid = False
+        if not valid_uuid:
+            raise HarnessJobClientError(
+                f"Java 内部 Job 响应 retry_of_job_id 非法（op={op}）"
+            )
+
+    # 旧 Java 响应可能没有这两个新属性；仅校验存在的 retry_depth。
+    retry_depth = data.get("retry_depth", 0)
+    if (
+        isinstance(retry_depth, bool)
+        or not isinstance(retry_depth, int)
+        or not 0 <= retry_depth <= 3
+    ):
+        raise HarnessJobClientError(
+            f"Java 内部 Job 响应 retry_depth 非法（op={op}）"
+        )
+
+
 class HarnessJobClient:
     """Harness Job 内部 API 客户端（进程内单例，惰性建连）。"""
 
@@ -258,12 +289,13 @@ class HarnessJobClient:
         attempts = max(1, int(max_attempts or self._max_attempts))
         last_status: Optional[int] = None
         last_exc: Optional[BaseException] = None
+        last_marker: Optional[str] = None
 
         for attempt in range(1, attempts + 1):
             try:
                 response = await client.request(method, path, json=json_body, params=params)
             except Exception as exc:  # noqa: BLE001 - 网络异常统一收敛，不回显堆栈
-                last_exc, last_status = exc, None
+                last_exc, last_status, last_marker = exc, None, None
             else:
                 last_status = response.status_code
                 if response.status_code < 400:
@@ -279,6 +311,7 @@ class HarnessJobClient:
                 marker = _extract_error_marker(
                     _safe_json(response)
                 )
+                last_marker = marker
                 if marker in NON_RETRY_MARKERS:
                     logger.warning(
                         "Harness Job 请求被永久拒绝（不重试）：op=%s http=%s marker=%s",
@@ -327,7 +360,10 @@ class HarnessJobClient:
             type(last_exc).__name__ if last_exc else None,
         )
         raise HarnessJobClientError(
-            f"Java 内部 Job API 不可用（op={op}）", retriable=True
+            f"Java 内部 Job API 不可用（op={op}）",
+            status_code=last_status,
+            error_code=last_marker,
+            retriable=True,
         ) from last_exc
 
     # ---------------- 契约方法 ----------------
@@ -388,6 +424,7 @@ class HarnessJobClient:
         payload = _require_mapping(data, op="claim")
         _require_str(payload, "fencing_token", op="claim")
         _require_str(payload, "job_id", op="claim")
+        _validate_retry_fields(payload, op="claim")
         return payload
 
     async def heartbeat(
