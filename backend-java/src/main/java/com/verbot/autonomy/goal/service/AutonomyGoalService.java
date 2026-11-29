@@ -272,6 +272,8 @@ public class AutonomyGoalService {
         }
         AgentGoal updated = mapper.selectOwned(id, userId);
         if (statusChanged) {
+            // K-02：用户手动改状态后清掉 pause-all 标记，resume-all 不再自动恢复该目标
+            mapper.clearPauseAllMarker(id, userId);
             String eventType = AutonomyGoalStatus.eventName(currentStatus, targetStatus);
             appendGoalEvent(updated, eventType,
                     AutonomyGoalStatus.semanticKey(id, targetStatus), payload(updated, false));
