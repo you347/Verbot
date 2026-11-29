@@ -20,11 +20,52 @@ public class ToolLedgerProperties {
 
     private boolean enabled = false;
 
+    /**
+     * H2-01：attempt TTL 清理开关（默认开）。
+     *
+     * <p>为什么默认开而主账本 {@link #enabled} 默认关：主账本开关控制的是「是否<b>写入</b>
+     * 新账本」，关掉会丢审计；reaper 只删<b>已过保留期</b>的历史 attempt，
+     * 属于容量维护。保留期默认 168 小时（7 天），足以覆盖排障窗口。</p>
+     */
+    private boolean attemptReaperEnabled = true;
+
+    /** 终态 attempt 保留小时数（&lt;1 按 1 处理，避免「立即过期」误删）。默认 168（7 天）。 */
+    private int attemptRetentionHours = 168;
+
+    /** 单轮删除上限（默认 500；上限 5000），避免一次长事务。 */
+    private int attemptReaperBatchSize = 500;
+
     public boolean isEnabled() {
         return enabled;
     }
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public boolean isAttemptReaperEnabled() {
+        return attemptReaperEnabled;
+    }
+
+    public void setAttemptReaperEnabled(boolean attemptReaperEnabled) {
+        this.attemptReaperEnabled = attemptReaperEnabled;
+    }
+
+    /** 保留期下限钳制：0/负数会让所有终态 attempt 立刻可删，按 1 小时处理。 */
+    public int getAttemptRetentionHours() {
+        return Math.max(1, attemptRetentionHours);
+    }
+
+    public void setAttemptRetentionHours(int attemptRetentionHours) {
+        this.attemptRetentionHours = attemptRetentionHours;
+    }
+
+    /** 批量上限钳制在 [1, 5000]：过小会让积压清不动，过大则单事务过长。 */
+    public int getAttemptReaperBatchSize() {
+        return Math.max(1, Math.min(5000, attemptReaperBatchSize));
+    }
+
+    public void setAttemptReaperBatchSize(int attemptReaperBatchSize) {
+        this.attemptReaperBatchSize = attemptReaperBatchSize;
     }
 }

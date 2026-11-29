@@ -1290,7 +1290,10 @@ CREATE TABLE tool_execution_attempts (
   error_class   VARCHAR(32)  DEFAULT NULL COMMENT '错误分类（与 tool_executions.error_class 同口径）',
   result_ref    VARCHAR(255) DEFAULT NULL COMMENT '结果引用（Job ID 或 tool_result_event 引用；不存正文）',
   PRIMARY KEY (attempt_id),
-  UNIQUE KEY uk_tool_execution_attempts_no (execution_id, attempt_no)
+  UNIQUE KEY uk_tool_execution_attempts_no (execution_id, attempt_no),
+  -- H2-01：attempt TTL 清理谓词索引（state 等值前缀 + finished_at 范围），
+  --   迁移见 database/migrations/2026-11-29_attempt_ttl.sql。
+  KEY idx_tool_execution_attempts_state_finished (state, finished_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='工具执行账本：每次实际尝试（C3-C；旧 attempt 不得覆盖新 attempt）';
 
