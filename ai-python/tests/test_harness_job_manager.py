@@ -6,6 +6,7 @@
 |---|---|
 | ``TestSubmit`` | 开关关显式失败、上下文缺失、幂等键稳定、request.json 落盘/写失败回滚取消 |
 | ``TestRunLifecycle`` | claim→running→succeeded；exit!=0→failed；request 缺失→failed/JOB_REQUEST_MISSING |
+| ``TestRetryReplay`` | 人工重试复制原 payload；缺失/归属/run/timeout/hash 不一致均 fail-closed |
 | ``TestCancel`` | cancel_requested→kill 确认→cancelled；kill 未确认→cancel_failed |
 | ``TestTimeout`` | 超时 kill 确认→timed_out；未确认→unknown/KILL_UNCONFIRMED（不写 Java） |
 | ``TestOutputEvents`` | seq 每 job/stream 单调、字段白名单、final 收口 |
@@ -36,7 +37,11 @@ if str(AI_PYTHON_DIR) not in sys.path:
 
 from app.core.config import settings  # noqa: E402
 from app.jobs import manager as job_manager_module  # noqa: E402
-from app.jobs.client import HarnessJobClientError  # noqa: E402
+from app.jobs.client import (  # noqa: E402
+    HarnessJobClient,
+    HarnessJobClientError,
+    canonical_args_hash,
+)
 from app.jobs.context import ToolCallContext, clear_tool_call_context  # noqa: E402
 from app.jobs.manager import (  # noqa: E402
     BackgroundSubmission,
@@ -49,6 +54,8 @@ from app.jobs.manager import (  # noqa: E402
 from app.jobs.spool import job_spool_paths  # noqa: E402
 
 JOB_ID = "3f2b8c1e-9d4a-4c6e-8b7a-1f0e2d3c4b5a"
+ORIGINAL_JOB_ID = "7a1c9e2b-4d3f-4a8e-9c6b-2f1e0d3c4b5a"
+RETRY_JOB_ID = "8b2d0f3c-5e4a-4b9f-8d7c-3a2f1e0d4c6b"
 USER_ID = 7
 TASK_ID = 42
 RUN_ID = "run-h3a-p2"
@@ -62,6 +69,9 @@ WORKER_ID = "worker-test-1"
 
 
 def _claim_payload(**overrides) -> dict:
+    # 账本里的 args_hash 默认与 _write_request 的默认 payload 对齐：
+    # 普通执行路径也会拿它校验 request.json 完整性，占位 hash 会制造假的“参数不一致”。
+    default_payload = overrides.pop("args_payload", {"source": "print(1)"})
     payload = {
         "job_id": JOB_ID,
         "state": "running",
@@ -72,8 +82,10 @@ def _claim_payload(**overrides) -> dict:
         "task_id": TASK_ID,
         "user_id": USER_ID,
         "run_id": RUN_ID,
+        "retry_of_job_id": None,
+        "retry_depth": 0,
         "tool": "code_exec",
-        "args_hash": "a" * 64,
+        "args_hash": canonical_args_hash(default_payload),
         "args_preview": "code_exec",
         "timeout_seconds": 5,
         "spool_ref": f"{USER_ID}/{TASK_ID}/{JOB_ID}",
@@ -250,18 +262,22 @@ def _write_request(
     tool: str = "code_exec",
     payload: dict | None = None,
     timeout_s: int = 5,
-) -> None:
-    paths = job_spool_paths(spool, user_id=USER_ID, task_id=TASK_ID, job_id=job_id)
+    user_id: int = USER_ID,
+    task_id: int = TASK_ID,
+    run_id: str | None = RUN_ID,
+) -> dict:
+    paths = job_spool_paths(spool, user_id=user_id, task_id=task_id, job_id=job_id)
     document = build_request_document(
         job_id=job_id,
         tool=tool,
         payload=payload or {"source": "print(1)"},
         timeout_s=timeout_s,
-        user_id=USER_ID,
-        task_id=TASK_ID,
-        run_id=RUN_ID,
+        user_id=user_id,
+        task_id=task_id,
+        run_id=run_id,
     )
     write_request_document(paths.request, document)
+    return document
 
 
 def _statuses(events: list[tuple[int, dict]]) -> list[str]:
@@ -293,6 +309,12 @@ def _manager(
         claim_interval=kwargs.pop("claim_interval", 0.01),
         **kwargs,
     )
+
+
+async def _claim_and_wait(manager: JobManager) -> None:
+    manager._loop = asyncio.get_running_loop()
+    await manager._claim_once()
+    await manager.wait_idle()
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +471,66 @@ class TestSubmit:
         assert client.created == []
 
 
+class TestClaimRetryFields:
+    def test_claim_preserves_retry_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = HarnessJobClient(base_url="http://java.invalid")
+        payload = _claim_payload(retry_of_job_id=ORIGINAL_JOB_ID, retry_depth=2)
+
+        async def _request(*args, **kwargs):
+            return payload
+
+        monkeypatch.setattr(client, "_request", _request)
+
+        result = asyncio.run(client.claim_job(RETRY_JOB_ID, worker_id=WORKER_ID))
+
+        assert result["retry_of_job_id"] == ORIGINAL_JOB_ID
+        assert result["retry_depth"] == 2
+
+    def test_claim_accepts_legacy_payload_without_retry_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = HarnessJobClient(base_url="http://java.invalid")
+        payload = _claim_payload()
+        payload.pop("retry_of_job_id")
+        payload.pop("retry_depth")
+
+        async def _request(*args, **kwargs):
+            return payload
+
+        monkeypatch.setattr(client, "_request", _request)
+
+        result = asyncio.run(client.claim_job(JOB_ID, worker_id=WORKER_ID))
+
+        assert result["job_id"] == JOB_ID
+
+    @pytest.mark.parametrize(
+        ("overrides", "marker"),
+        [
+            ({"retry_of_job_id": "../escape"}, "retry_of_job_id"),
+            ({"retry_of_job_id": 123}, "retry_of_job_id"),
+            ({"retry_depth": -1}, "retry_depth"),
+            ({"retry_depth": 4}, "retry_depth"),
+            ({"retry_depth": True}, "retry_depth"),
+        ],
+    )
+    def test_claim_rejects_invalid_retry_fields(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        overrides: dict,
+        marker: str,
+    ) -> None:
+        client = HarnessJobClient(base_url="http://java.invalid")
+        payload = _claim_payload(**overrides)
+
+        async def _request(*args, **kwargs):
+            return payload
+
+        monkeypatch.setattr(client, "_request", _request)
+
+        with pytest.raises(HarnessJobClientError, match=marker):
+            asyncio.run(client.claim_job(JOB_ID, worker_id=WORKER_ID))
+
+
 # ---------------------------------------------------------------------------
 # claim → running → 终态
 # ---------------------------------------------------------------------------
@@ -567,6 +649,362 @@ class TestRunLifecycle:
         assert client.results[-1]["state"] == "failed"
         assert client.results[-1]["error_code"] == "JOB_START_FAILED"
         assert "docker down" not in (client.results[-1]["error_message"] or "")
+
+
+# ---------------------------------------------------------------------------
+# 人工重试：复制原 request.json，绝不猜参数
+# ---------------------------------------------------------------------------
+
+
+class TestRetryReplay:
+    @staticmethod
+    def _client(payload: dict, **claim_overrides) -> FakeClient:
+        claim = _claim_payload(
+            job_id=RETRY_JOB_ID,
+            retry_of_job_id=ORIGINAL_JOB_ID,
+            retry_depth=1,
+            args_hash=canonical_args_hash(payload),
+            spool_ref=f"{USER_ID}/{TASK_ID}/{RETRY_JOB_ID}",
+        )
+        claim.update(claim_overrides)
+        return FakeClient(
+            queued=[{"job_id": RETRY_JOB_ID, "state": "queued"}],
+            claim_payload=claim,
+        )
+
+    @staticmethod
+    def _assert_failed(
+        client: FakeClient,
+        started: list[object],
+        events: list[tuple[int, dict]],
+        error_code: str,
+    ) -> None:
+        assert started == []
+        assert len(client.claims) == 1  # 不自动重试
+        assert len(client.results) == 1
+        assert client.results[0]["state"] == "failed"
+        assert client.results[0]["error_code"] == error_code
+        assert _statuses(events) == ["failed"]
+        assert events[-1][1]["data"]["error_code"] == error_code
+
+    def test_success_copies_payload_and_updates_request_identity(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        payload = {
+            "source": "print('original')",
+            "workspace_path": None,
+            "env": {"GREETING": "你好"},
+            "options": [1, {"enabled": True}],
+        }
+        original_paths = job_spool_paths(
+            spool, user_id=USER_ID, task_id=TASK_ID, job_id=ORIGINAL_JOB_ID
+        )
+        original = _write_request(
+            spool, job_id=ORIGINAL_JOB_ID, payload=payload, timeout_s=5
+        )
+        original["created_at"] = "2000-01-01T00:00:00.000Z"
+        write_request_document(original_paths.request, original)
+        client = self._client(payload)
+        handle = FakeHandle(exit_code=0)
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), handle)[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        assert len(started) == 1
+        spec = started[0]
+        assert spec.job_id == RETRY_JOB_ID
+        assert spec.payload == payload
+        assert spec.timeout_s == 5
+        replayed = read_request_document(
+            job_spool_paths(
+                spool, user_id=USER_ID, task_id=TASK_ID, job_id=RETRY_JOB_ID
+            ).request
+        )
+        assert replayed is not None
+        assert replayed["job_id"] == RETRY_JOB_ID
+        assert replayed["payload"] == payload
+        assert replayed["created_at"] != original["created_at"]
+        assert read_request_document(original_paths.request) == original
+        assert client.results[-1]["state"] == "succeeded"
+        assert client.results[-1]["spool_ref"] == f"{USER_ID}/{TASK_ID}/{RETRY_JOB_ID}"
+        assert _statuses(events) == ["running", "succeeded"]
+        assert len(client.claims) == 1
+
+    def test_missing_original_request_fails_without_start(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        client = self._client({"source": "print(1)"})
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        self._assert_failed(client, started, events, "JOB_RETRY_REQUEST_MISSING")
+        retry_paths = job_spool_paths(
+            spool, user_id=USER_ID, task_id=TASK_ID, job_id=RETRY_JOB_ID
+        )
+        assert not retry_paths.request.exists()
+
+    def test_args_hash_mismatch_fails_without_start(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        _write_request(spool, job_id=ORIGINAL_JOB_ID, payload={"source": "print(1)"})
+        client = self._client({"source": "print(1)"}, args_hash="f" * 64)
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        self._assert_failed(client, started, events, "JOB_RETRY_MISMATCH")
+
+    def test_timeout_config_divergence_replays_with_claim_effective_timeout(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """M3 核心用例：Java 上限(1800) 小于 Python 上限(3600) 时必须仍可重放。
+
+        原 request.json 保留提交时的 Python effective 值 3600，claim 返回 Java
+        钳制后的 1800。精确相等比较会 100% 失败；修复后应成功重放，并把新
+        request.json 写成 claim 的 1800（权威口径，不再二次钳制）。
+        """
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)  # Python 上限仍为 3600，与 Java 侧分叉
+        payload = {"source": "print('slow')"}
+        original = _write_request(
+            spool, job_id=ORIGINAL_JOB_ID, payload=payload, timeout_s=3600
+        )
+        client = self._client(payload, timeout_seconds=1800)
+        # 显式证明这就是「旧代码必败」的分叉组合：原文档 3600 != claim 1800。
+        assert original["timeout_s"] == 3600
+        assert client.claim_payload_data["timeout_seconds"] == 1800
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        assert len(started) == 1
+        spec = started[0]
+        assert spec.timeout_s == 1800
+        assert client.results[-1]["state"] == "succeeded"
+        retry_paths = job_spool_paths(
+            spool, user_id=USER_ID, task_id=TASK_ID, job_id=RETRY_JOB_ID
+        )
+        replayed = read_request_document(retry_paths.request)
+        assert replayed is not None
+        assert replayed["timeout_s"] == 1800
+
+    @pytest.mark.parametrize(
+        "document_timeout",
+        [999999, 3601, 0, -5, None, "1800", True],
+        ids=["far-above-cap", "above-cap", "zero", "negative", "none", "string", "bool"],
+    )
+    def test_tampered_timeout_fails_closed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        document_timeout: object,
+    ) -> None:
+        """超出 Python 上限、非正整数或类型非法 → 不可调和，仍 fail-closed。"""
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        payload = {"source": "print(1)"}
+        paths = job_spool_paths(
+            spool, user_id=USER_ID, task_id=TASK_ID, job_id=ORIGINAL_JOB_ID
+        )
+        document = build_request_document(
+            job_id=ORIGINAL_JOB_ID,
+            tool="code_exec",
+            payload=payload,
+            timeout_s=5,
+            user_id=USER_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+        )
+        document["timeout_s"] = document_timeout
+        write_request_document(paths.request, document)
+        client = self._client(payload, timeout_seconds=1800)
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        self._assert_failed(client, started, events, "JOB_RETRY_MISMATCH")
+
+    def test_timeout_below_claim_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """文档 timeout 小于 claim：Java 从不放大超时，只可能是篡改。"""
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        payload = {"source": "print(1)"}
+        _write_request(
+            spool, job_id=ORIGINAL_JOB_ID, payload=payload, timeout_s=4
+        )
+        client = self._client(payload, timeout_seconds=5)
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        self._assert_failed(client, started, events, "JOB_RETRY_MISMATCH")
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"job_id": JOB_ID},
+            {"task_id": TASK_ID + 1},
+            {"user_id": USER_ID + 1},
+            {"run_id": "another-run"},
+            # 4 < claim 的 5：Java 只向下钳制，比 claim 更小的文档值不可能来自钳制，
+            # 属于真实篡改。向上钳制（如 6 → 5）的配置分叉由上方专用用例覆盖。
+            {"timeout_s": 4},
+        ],
+        ids=["job-id", "task-id", "user-id", "run-id", "timeout"],
+    )
+    def test_document_metadata_mismatch_fails_without_start(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        overrides: dict,
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        payload = {"source": "print(1)"}
+        paths = job_spool_paths(
+            spool, user_id=USER_ID, task_id=TASK_ID, job_id=ORIGINAL_JOB_ID
+        )
+        document = build_request_document(
+            job_id=ORIGINAL_JOB_ID,
+            tool="code_exec",
+            payload=payload,
+            timeout_s=5,
+            user_id=USER_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+        )
+        document.update(overrides)
+        write_request_document(paths.request, document)
+        client = self._client(payload)
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        self._assert_failed(client, started, events, "JOB_RETRY_MISMATCH")
+
+    def test_tool_mismatch_fails_without_start(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        payload = {"command": "echo original"}
+        _write_request(
+            spool,
+            job_id=ORIGINAL_JOB_ID,
+            tool="shell_exec",
+            payload=payload,
+            timeout_s=5,
+        )
+        client = self._client(payload, tool="code_exec")
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        self._assert_failed(client, started, events, "JOB_RETRY_MISMATCH")
+
+    def test_ordinary_job_keeps_existing_request_and_hash_behavior(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        original = _write_request(spool, timeout_s=5)
+        client = FakeClient(queued=[{"job_id": JOB_ID}])  # 普通 claim：无重试指向
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle())[1], events, spool
+        )
+
+        asyncio.run(_claim_and_wait(manager))
+
+        assert len(started) == 1
+        assert client.results[-1]["state"] == "succeeded"
+        paths = job_spool_paths(spool, user_id=USER_ID, task_id=TASK_ID, job_id=JOB_ID)
+        assert read_request_document(paths.request) == original
+
+
+class TestTimeoutReconcile:
+    """M3：timeout 校验以 claim 的 effective timeout 为权威，只容忍钳制差异。"""
+
+    @pytest.mark.parametrize(
+        ("document_timeout", "claim_timeout", "expected"),
+        [
+            (5, 5, True),
+            (3600, 1800, True),  # 两侧上限分叉：Python 3600 / Java 1800
+            (3600, 3599, True),
+            (4, 5, False),  # Java 只向下钳制，文档更小必为篡改
+            (999999, 1800, False),
+            (999999, 3600, False),  # 合法文档绝不会超过 Python 上限
+            (0, 1800, False),
+            (-5, 1800, False),
+            (None, 1800, False),
+            (1800, None, False),
+            (True, 1800, False),  # bool 不是合法整数
+            ("1800", 1800, False),
+        ],
+        ids=[
+            "equal",
+            "config-divergence",
+            "small-divergence",
+            "below-claim",
+            "far-above-cap",
+            "above-cap-at-claim-cap",
+            "zero",
+            "negative",
+            "document-none",
+            "claim-none",
+            "bool",
+            "string",
+        ],
+    )
+    def test_reconcilable(
+        self, document_timeout: object, claim_timeout: object, expected: bool
+    ) -> None:
+        assert (
+            job_manager_module._timeouts_reconcilable(document_timeout, claim_timeout)
+            is expected
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -870,3 +1308,56 @@ def test_background_submission_shape() -> None:
 
 def test_clear_context_between_cases() -> None:
     clear_tool_call_context()
+
+
+class TestRequestDocumentIntegrity:
+    """普通执行路径也必须把 spool 的 request.json 与账本 args_hash 对账。"""
+
+    @staticmethod
+    def _run(spool: Path, monkeypatch: pytest.MonkeyPatch):
+        events: list[tuple[int, dict]] = []
+        started: list[object] = []
+        client = FakeClient(
+            queued=[{"job_id": JOB_ID, "state": "queued"}],
+            claim_payload=_claim_payload(),
+        )
+        manager = _manager(
+            client, lambda spec: (started.append(spec), FakeHandle(exit_code=0))[1], events, spool
+        )
+        asyncio.run(_claim_and_wait(manager))
+        return client, started, events
+
+    def test_tampered_payload_fails_before_start(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        payload = {"source": "print('safe')"}
+        document = _write_request(spool, payload=payload, timeout_s=5)
+        # 模拟本地进程篡改 spool 里的命令（账本仍记着原参数）
+        document["payload"] = {"source": "print('pwned')"}
+        write_request_document(
+            job_spool_paths(spool, user_id=USER_ID, task_id=TASK_ID, job_id=JOB_ID).request,
+            document,
+        )
+
+        client, started, events = self._run(spool, monkeypatch)
+
+        assert started == []
+        assert len(client.results) == 1
+        assert client.results[0]["state"] == "failed"
+        assert client.results[0]["error_code"] == "JOB_REQUEST_MISSING"
+        assert _statuses(events) == ["failed"]
+
+    def test_untouched_payload_still_runs(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        spool = tmp_path / "spool"
+        _enable(monkeypatch, spool)
+        _write_request(spool, timeout_s=5)
+
+        client, started, events = self._run(spool, monkeypatch)
+
+        assert len(started) == 1
+        assert client.results[-1]["state"] == "succeeded"
+        assert _statuses(events) == ["running", "succeeded"]

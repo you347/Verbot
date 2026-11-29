@@ -13,8 +13,9 @@ H3A-P2：Python 侧 **Job Manager**（提交、领取、心跳、取消、超时
 
 设计原则
 --------
-1. **request.json 是 3A 的唯一重放真源**：claim 后读不到 → ``failed/JOB_REQUEST_MISSING``，
-   绝不凭 claim 响应猜测参数重跑。
+1. **request.json 是 3A 的唯一重放真源**：普通 Job claim 后读不到 → ``failed/JOB_REQUEST_MISSING``；
+   人工重试从原 Job 复制并校验，缺失 → ``JOB_RETRY_REQUEST_MISSING``、不一致 →
+   ``JOB_RETRY_MISMATCH``，绝不凭 claim 响应猜测参数重跑。
 2. **不伪造终态**：``timed_out`` 只在真实 ``kill`` 确认后上报；kill 未确认 → 本地
    ``unknown``（``KILL_UNCONFIRMED``），不写 Java（result API 不接受 unknown），
    由 Java 租约清扫兜底。取消确认/未确认分别走内部 cancel 端点。
@@ -117,6 +118,8 @@ ERROR_REQUEST_WRITE_FAILED = "job_request_write_failed"
 
 #: Job 终态错误码（error_code 列；≤64）。
 CODE_REQUEST_MISSING = "JOB_REQUEST_MISSING"
+CODE_RETRY_REQUEST_MISSING = "JOB_RETRY_REQUEST_MISSING"
+CODE_RETRY_MISMATCH = "JOB_RETRY_MISMATCH"
 CODE_KILL_UNCONFIRMED = "KILL_UNCONFIRMED"
 CODE_START_FAILED = "JOB_START_FAILED"
 CODE_EXECUTION_ERROR = "JOB_EXECUTION_ERROR"
@@ -145,6 +148,34 @@ def _effective_timeout_seconds(timeout_s: Optional[int]) -> int:
     maximum = max(1, min(maximum, MAX_STREAMING_TIMEOUT_SECONDS))
     value = default if timeout_s is None else int(timeout_s)
     return max(1, min(value, maximum))
+
+
+def _timeouts_reconcilable(
+    document_timeout: Optional[int], claim_timeout: Optional[int]
+) -> bool:
+    """判断原 request 的 timeout 与 claim 的 effective timeout 是否同源。
+
+    口径以 Java claim 返回的 effective timeout 为权威。合法链路里 request.json 的
+    ``timeout_s`` 一定已经过 ``_effective_timeout_seconds`` 钳制（该函数幂等），而
+    Java ``clampTimeout`` 只会在此基础上再向下钳，因此唯一可容忍的差异是：文档值
+    本身已是 Python 的 effective 值，而 claim 更小——差异来自两侧 ``max-timeout``
+    配置分叉，而不是 request.json 被改写。
+
+    以下一律不可调和并 fail-closed：任一侧缺失/非整数/非正数；文档值小于 claim
+    （Java 从不放大 timeout）；文档值不是自身的 effective 值（超出 Python 上限，
+    例如 999999，只可能是被手工改写）。
+    """
+    if not isinstance(document_timeout, int) or isinstance(document_timeout, bool):
+        return False
+    if not isinstance(claim_timeout, int) or isinstance(claim_timeout, bool):
+        return False
+    if document_timeout <= 0 or claim_timeout <= 0:
+        return False
+    if document_timeout == claim_timeout:
+        return True
+    if claim_timeout > document_timeout:
+        return False
+    return _effective_timeout_seconds(document_timeout) == document_timeout
 
 
 def _utc_now_iso() -> str:
@@ -1045,45 +1076,77 @@ class JobManager:
         )
 
     async def _execute(self, active: _ActiveJob) -> None:
-        document = read_request_document(active.paths.request)
-        if document is None:
-            logger.warning(
-                "Harness Job 重放参数缺失：job_id=%s（不猜测重跑）", active.job_id
+        retry_of_job_id = active.claim.get("retry_of_job_id")
+        if retry_of_job_id is not None and str(retry_of_job_id).strip():
+            document, error_code, reason = self._copy_retry_request(
+                active, retry_of_job_id
             )
-            await self._report_result(
-                active,
-                state="failed",
-                exit_code=None,
-                timed_out=False,
-                cancelled=False,
-                truncated=False,
-                stdout_bytes=0,
-                stderr_bytes=0,
-                error_code=CODE_REQUEST_MISSING,
-                error_message="Job 重放参数缺失，无法执行",
-            )
-            return
+            if error_code is not None:
+                messages = {
+                    CODE_RETRY_REQUEST_MISSING: "人工重试原 Job 的重放参数缺失，无法执行",
+                    CODE_RETRY_MISMATCH: "人工重试原 Job 的重放参数与账本不一致，无法执行",
+                    CODE_REQUEST_WRITE_FAILED: "人工重试重放参数落盘失败，Job 未启动",
+                }
+                logger.warning(
+                    "Harness Job 人工重放失败：job_id=%s reason=%s error_code=%s",
+                    active.job_id,
+                    reason,
+                    error_code,
+                )
+                await self._report_result(
+                    active,
+                    state="failed",
+                    exit_code=None,
+                    timed_out=False,
+                    cancelled=False,
+                    truncated=False,
+                    stdout_bytes=0,
+                    stderr_bytes=0,
+                    error_code=error_code,
+                    error_message=messages[error_code],
+                )
+                return
+            assert document is not None
+        else:
+            document = read_request_document(active.paths.request)
+            if document is None:
+                logger.warning(
+                    "Harness Job 重放参数缺失：job_id=%s（不猜测重跑）", active.job_id
+                )
+                await self._report_result(
+                    active,
+                    state="failed",
+                    exit_code=None,
+                    timed_out=False,
+                    cancelled=False,
+                    truncated=False,
+                    stdout_bytes=0,
+                    stderr_bytes=0,
+                    error_code=CODE_REQUEST_MISSING,
+                    error_message="Job 重放参数缺失，无法执行",
+                )
+                return
 
-        problem = self._document_problem(document, active)
-        if problem is not None:
-            logger.warning(
-                "Harness Job 重放参数与账本不一致：job_id=%s reason=%s",
-                active.job_id,
-                problem,
-            )
-            await self._report_result(
-                active,
-                state="failed",
-                exit_code=None,
-                timed_out=False,
-                cancelled=False,
-                truncated=False,
-                stdout_bytes=0,
-                stderr_bytes=0,
-                error_code=CODE_REQUEST_MISSING,
-                error_message="Job 重放参数缺失或与账本不一致，无法执行",
-            )
-            return
+            problem = self._document_problem(document, active)
+            if problem is not None:
+                logger.warning(
+                    "Harness Job 重放参数与账本不一致：job_id=%s reason=%s",
+                    active.job_id,
+                    problem,
+                )
+                await self._report_result(
+                    active,
+                    state="failed",
+                    exit_code=None,
+                    timed_out=False,
+                    cancelled=False,
+                    truncated=False,
+                    stdout_bytes=0,
+                    stderr_bytes=0,
+                    error_code=CODE_REQUEST_MISSING,
+                    error_message="Job 重放参数缺失或与账本不一致，无法执行",
+                )
+                return
 
         timeout_s = self._resolve_job_timeout(document, active)
         try:
@@ -1173,6 +1236,89 @@ class JobManager:
             ),
         )
 
+    def _copy_retry_request(
+        self, active: _ActiveJob, retry_of_job_id: Any
+    ) -> tuple[Optional[dict[str, Any]], Optional[str], str]:
+        """从原 Job 复制重放参数；返回 ``(document, error_code, reason)``。
+
+        原请求只按当前 claim 的归属路径定位，不扫描其它用户/任务目录。任何
+        缺失、非法或不一致都在启动容器前失败，不猜测参数，也不触发自动重试。
+        """
+        if not isinstance(retry_of_job_id, str):
+            return None, CODE_RETRY_MISMATCH, "retry_of_job_id"
+        original_job_id = retry_of_job_id.strip().lower()
+        if not _looks_like_uuid(original_job_id) or original_job_id == active.job_id:
+            return None, CODE_RETRY_MISMATCH, "retry_of_job_id"
+
+        try:
+            original_paths = job_spool_paths(
+                self._spool_root(),
+                user_id=active.user_id,
+                task_id=active.task_id,
+                job_id=original_job_id,
+            )
+        except ValueError:
+            return None, CODE_RETRY_MISMATCH, "retry_of_job_id"
+
+        original = read_request_document(original_paths.request)
+        if original is None:
+            if original_paths.request.exists():
+                return None, CODE_RETRY_MISMATCH, "document"
+            return None, CODE_RETRY_REQUEST_MISSING, "request"
+
+        problem = self._retry_document_problem(original, active, original_job_id)
+        if problem is not None:
+            return None, CODE_RETRY_MISMATCH, problem
+
+        document = build_request_document(
+            job_id=active.job_id,
+            tool=active.tool,
+            payload=original["payload"],
+            timeout_s=int(active.claim["timeout_seconds"]),
+            user_id=active.user_id,
+            task_id=active.task_id,
+            run_id=active.run_id,
+        )
+        try:
+            write_request_document(active.paths.request, document)
+        except OSError:
+            return None, CODE_REQUEST_WRITE_FAILED, "write"
+        return document, None, ""
+
+    def _retry_document_problem(
+        self,
+        document: Mapping[str, Any],
+        active: _ActiveJob,
+        original_job_id: str,
+    ) -> Optional[str]:
+        """校验原 request 的归属/执行元数据与当前 claim 及参数哈希一致。"""
+        if str(document.get("job_id") or "").lower() != original_job_id:
+            return "job_id"
+        if str(document.get("tool") or "") != active.tool:
+            return "tool"
+        if _as_int(document.get("task_id")) != active.task_id:
+            return "task_id"
+        if _as_int(document.get("user_id")) != active.user_id:
+            return "user_id"
+        if "run_id" not in document or document.get("run_id") != active.run_id:
+            return "run_id"
+        # timeout 以 claim 的 effective timeout 为权威。原 request.json 记录的是
+        # 提交时 Python 侧的 effective 值，claim 记录 Java 侧再钳制后的值；两侧
+        # max-timeout 配置可能分叉（如 Java 1800 / Python 3600），不能精确相等
+        # 比较。只接受「钳制后同源」的差异，其余一律 fail-closed。
+        if not _timeouts_reconcilable(
+            _as_int(document.get("timeout_s")),
+            _as_int(active.claim.get("timeout_seconds")),
+        ):
+            return "timeout_s"
+        args_hash = active.claim.get("args_hash")
+        if (
+            not isinstance(args_hash, str)
+            or canonical_args_hash(document["payload"]) != args_hash
+        ):
+            return "args_hash"
+        return None
+
     def _document_problem(self, document: Mapping[str, Any], active: _ActiveJob) -> Optional[str]:
         if str(document.get("job_id") or "").lower() != active.job_id:
             return "job_id"
@@ -1182,6 +1328,14 @@ class JobManager:
             return "task_id"
         if str(document.get("tool") or "") != active.tool:
             return "tool"
+        # 与 retry 路径同口径：request.json 落在可写目录，必须与账本里的 args_hash 对账，
+        # 否则被篡改的 payload 会被照单执行，而审计记录仍显示原参数。
+        # claim 缺 args_hash（旧版 Java 灰度并存）时保持原有行为，不做误杀。
+        args_hash = active.claim.get("args_hash")
+        if isinstance(args_hash, str) and args_hash:
+            payload = document.get("payload")
+            if not isinstance(payload, Mapping) or canonical_args_hash(payload) != args_hash:
+                return "args_hash"
         return None
 
     def _resolve_job_timeout(self, document: Mapping[str, Any], active: _ActiveJob) -> int:
