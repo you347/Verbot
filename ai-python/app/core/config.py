@@ -323,6 +323,17 @@ class Settings(BaseSettings):
     #   偏好类记忆并直连写入 ``agent_memories``；任何失败均 fail-soft，不影响任务。
     memory_extraction_enabled: bool = False
 
+    # ---------- K2-MEMORY 记忆召回注入（AA-13 / AA-16，默认关闭） ----------
+    # 任务开始（intent 后、plan 前）召回私有 top-k + 共享 top-k 长期记忆，
+    # 去重/排序/截断后注入 system prompt（标注 private/shared 与 memory_id），
+    # 并上报 ``memory_recalled``（payload 只有条数/耗时/来源，不含正文）。
+    # 【默认 false】—— 关闭时零调用、零事件；开启后失败/空/无 key 均 fail-soft，
+    # 不阻断任务（Chroma/百炼 key 不可用只记 debug）。
+    memory_recall_enabled: bool = False
+    memory_recall_top_k: int = 5
+    memory_recall_shared_top_k: int = 3
+    memory_recall_max_chars: int = 1500
+
     # ---------------- 操作许可（高风险工具单步确认） ----------------
     # 【默认开启】shell_exec / code_exec 能在真机执行任意命令，
     #   没有事前确认等于把 rm -rf 的权限直接交给模型。

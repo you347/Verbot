@@ -164,6 +164,13 @@ PYTHON_EVENT_SPECS: dict[str, EventSpec] = {
         True,
         ("phase", "error_code", "error_class", "message_chars", "message_sha256"),
     ),
+    # K2-MEMORY（AA-13/AA-16）：记忆召回注入。payload 只有条数/耗时/来源枚举，
+    # 记忆正文只进 system prompt，**不得**进入事件；旁路可观测、失败不阻断任务 → 非关键。
+    "memory_recalled": EventSpec(
+        "memory_recalled",
+        False,
+        ("private_count", "shared_count", "latency_ms", "source"),
+    ),
 }
 
 #: 进程内已成功发送的 event_id（避免同节点重放/重试重复 HTTP；Java 侧仍按 event_id 幂等）。

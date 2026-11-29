@@ -12,6 +12,7 @@
  */
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { getToken } from '@/api/request'
+import { parse_task_deep_link } from '@/api/desktop'
 import AppLayout from '@/components/AppLayout.vue'
 
 /** 应用标题后缀 */
@@ -75,6 +76,20 @@ const routes: RouteRecordRaw[] = [
         path: 'tasks/:task_id',
         name: 'task_detail',
         redirect: (to) => ({ name: 'dashboard', query: { task: String(to.params.task_id) } })
+      },
+      {
+        // K2-TAURI（AA-17）：系统通知/OS 深链统一入口。
+        // 接受 ?url=/tasks/12、?url=verbot://tasks/12、?task=12、?task_id=12，
+        // 解析成功复用 task_detail 的旧链接归一（→ 工作台 ?task=），失败回工作台。
+        path: 'deeplink',
+        name: 'deeplink',
+        redirect: (to) => {
+          const raw = to.query.url ?? to.query.task ?? to.query.task_id
+          const parsed = parse_task_deep_link(raw)
+          return parsed
+            ? { name: 'task_detail', params: { task_id: parsed.task_id } }
+            : { name: 'dashboard' }
+        }
       },
       {
         path: 'messages',

@@ -281,6 +281,28 @@ public class TaskRunService {
         return false;
     }
 
+    /**
+     * 回填自主任务追溯字段（K2-TRIGGER，additive）：只写最近一次 run 的
+     * {@code goal_id/trigger_type/autonomy_level}，<b>不改状态机</b>、不动 state/heartbeat 等列。
+     *
+     * <p>自主任务可能因并发槽用尽而只建任务、不建 run：此时 UPDATE 影响 0 行，属正常 no-op。
+     * 追溯信息缺失不影响任务执行，由调用方 best-effort 记录日志。</p>
+     *
+     * @return 受影响行数（1=已回填；0=该任务尚无 run）
+     */
+    @Transactional
+    public int annotateLatestRun(Long taskId, Long goalId, String triggerType,
+                                 String autonomyLevel) {
+        if (taskId == null || goalId == null) {
+            return 0;
+        }
+        return jdbcTemplate.update(
+                "UPDATE task_runs SET goal_id = ?, trigger_type = ?, autonomy_level = ?,"
+                        + " updated_at = NOW() WHERE task_id = ?"
+                        + " ORDER BY attempt_no DESC, id DESC LIMIT 1",
+                goalId, triggerType, autonomyLevel, taskId);
+    }
+
     /** 当前 active run（{@code pending/running}）；无则 {@code null}。 */
     public TaskRun findActiveRun(Long taskId) {
         if (taskId == null) {

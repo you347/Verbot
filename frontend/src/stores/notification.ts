@@ -16,6 +16,7 @@ import type {
   NotificationListQuery
 } from '@/api/notification'
 import type { PageResult } from '@/api/request'
+import { useDesktopNotify } from '@/composables/useDesktopNotify'
 import type { NotificationEventData } from '@/ws/client'
 
 export const useNotificationStore = defineStore('notification', () => {
@@ -30,6 +31,12 @@ export const useNotificationStore = defineStore('notification', () => {
   const loading = ref(false)
   /** 实时推送得到但尚未落库确认的通知计数（供调试观察） */
   const pushed_count = ref(0)
+
+  /**
+   * K2-TAURI（AA-17）：系统通知出口。
+   * 开关（默认 false）/ 前台 / 优先级判定都在 composable 内；浏览器直开恒 no-op。
+   */
+  const desktop_notify = useDesktopNotify()
 
   /* --------------------------------- getters -------------------------------- */
   const hasUnread = computed(() => unread_count.value > 0)
@@ -103,6 +110,12 @@ export const useNotificationStore = defineStore('notification', () => {
     })
     unread_count.value += 1
     pushed_count.value += 1
+
+    // K2-TAURI：只有 high 才镜像到系统通知；normal/low 仍只站内（不新增通道风暴）。
+    // WS 事件不带 task_id，点击只打开主窗，不深链。
+    if (data.priority === 'high') {
+      void desktop_notify.notify(data.title, data.content, null, { priority: data.priority })
+    }
   }
 
   return {

@@ -15,6 +15,7 @@ import com.verbot.autonomy.policy.dto.AutonomyPolicyView;
 import com.verbot.autonomy.policy.eval.AutonomyPolicyEvaluator;
 import com.verbot.autonomy.policy.service.AutonomyPolicyService;
 import com.verbot.autonomy.scheduler.mapper.AutonomySchedulerMapper;
+import com.verbot.autonomy.trigger.service.AutonomyTaskLauncher;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -70,6 +71,8 @@ class AutonomySchedulerTest {
 
     private AutonomySchedulerMapper schedulerMapper;
 
+    private AutonomyTaskLauncher taskLauncher;
+
     private AutonomyScheduler scheduler;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -86,9 +89,10 @@ class AutonomySchedulerTest {
         policyService = mock(AutonomyPolicyService.class);
         goalMapper = mock(AgentGoalMapper.class);
         schedulerMapper = mock(AutonomySchedulerMapper.class);
+        taskLauncher = mock(AutonomyTaskLauncher.class);
         scheduler = new AutonomyScheduler(properties, inboxService, outboxService,
                 policyService, goalMapper, schedulerMapper,
-                new AutonomyPolicyEvaluator(properties), objectMapper);
+                new AutonomyPolicyEvaluator(properties), objectMapper, taskLauncher);
     }
 
     // ==================================================================
@@ -145,6 +149,129 @@ class AutonomySchedulerTest {
         assertTrue(captor.getValue().getBody().contains("首切片"));
         verifyAck("done");
         verify(inboxService, never()).createEvent(any());
+        verifyNoInteractions(taskLauncher);
+    }
+
+    // ==================================================================
+    // K2-TRIGGER：execution.enabled
+    // ==================================================================
+
+    @Test
+    @DisplayName("execution 开启且 launched：ack done + outbox 关联 task_id，不生成提案")
+    void executionEnabledLaunchedCreatesTaskNotice() {
+        properties.getExecution().setEnabled(true);
+        InternalAutonomyInboxItem due = event(11L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(11L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+        when(taskLauncher.launch(any())).thenReturn(
+                new AutonomyTaskLauncher.LaunchResult(true, 77L, "created", null));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.executed());
+        assertEquals(0, summary.proposed());
+        ArgumentCaptor<InternalAutonomyOutboxMessageRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyOutboxMessageRequest.class);
+        verify(outboxService).createMessage(captor.capture());
+        InternalAutonomyOutboxMessageRequest message = captor.getValue();
+        assertEquals(Long.valueOf(77L), message.getRelatedTaskId());
+        assertTrue(message.getBody().contains("#77"));
+        assertEquals(DEDUPE, message.getDedupeKey());
+        verify(inboxService, never()).createEvent(any());
+        verifyAck("done");
+    }
+
+    @Test
+    @DisplayName("execution 开启但不可执行：降级 PROPOSE，payload 记录 launch_reason，ack done")
+    void executionEnabledNotExecutableDowngradesToProposal() {
+        properties.getExecution().setEnabled(true);
+        InternalAutonomyInboxItem due = event(12L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(12L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+        when(taskLauncher.launch(any())).thenReturn(
+                AutonomyTaskLauncher.LaunchResult.notExecutable("no_agent"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        assertEquals(0, summary.executed());
+        ArgumentCaptor<InternalAutonomyInboxEventRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxEventRequest.class);
+        verify(inboxService).createEvent(captor.capture());
+        InternalAutonomyInboxEventRequest proposal = captor.getValue();
+        assertEquals("proposal", proposal.getEventType());
+        assertEquals("execution_no_agent", proposal.getPayloadJson().get("reason_code"));
+        assertEquals("no_agent", proposal.getPayloadJson().get("launch_reason"));
+        verify(outboxService, never()).createMessage(any());
+        verifyAck("done");
+    }
+
+    @Test
+    @DisplayName("execution 开启但启动失败：降级 PROPOSE 并记录 launch_error")
+    void executionEnabledLaunchFailedDowngradesWithError() {
+        properties.getExecution().setEnabled(true);
+        InternalAutonomyInboxItem due = event(13L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(13L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+        when(taskLauncher.launch(any())).thenReturn(AutonomyTaskLauncher.LaunchResult
+                .failed("launch_failed", "RuntimeException: dispatch boom"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        ArgumentCaptor<InternalAutonomyInboxEventRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxEventRequest.class);
+        verify(inboxService).createEvent(captor.capture());
+        assertEquals("execution_launch_failed",
+                captor.getValue().getPayloadJson().get("reason_code"));
+        assertEquals("RuntimeException: dispatch boom",
+                captor.getValue().getPayloadJson().get("launch_error"));
+        verifyAck("done");
+    }
+
+    @Test
+    @DisplayName("execution 开启且启动器抛异常：兜底降级 PROPOSE，不 ack failed")
+    void executionEnabledLauncherExceptionDowngrades() {
+        properties.getExecution().setEnabled(true);
+        InternalAutonomyInboxItem due = event(14L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(14L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+        when(taskLauncher.launch(any())).thenThrow(new IllegalStateException("mapper boom"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        assertEquals(0, summary.failed());
+        verifyAck("done");
+    }
+
+    @Test
+    @DisplayName("execution 开启：同 goal 已有 pending 提案时降级按幂等处理，不新增")
+    void executionDowngradeIsIdempotentPerGoal() {
+        properties.getExecution().setEnabled(true);
+        InternalAutonomyInboxItem due = event(15L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(15L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+        when(taskLauncher.launch(any())).thenReturn(
+                AutonomyTaskLauncher.LaunchResult.notExecutable("execution_disabled"));
+        when(inboxService.createEvent(any())).thenThrow(AutonomyInboxException
+                .conflict("AUTONOMY_INBOX_PROPOSAL_PENDING", "已有待审核提案"));
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        assertEquals(0, summary.failed());
+        verifyAck("done");
     }
 
     @Test

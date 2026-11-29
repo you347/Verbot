@@ -263,7 +263,15 @@ public final class EventRegistry {
             new EventSpec("error_raised", Producer.PYTHON, true, Status.PLANNED,
                     "error:{task_id}:{run_id}:{phase}:{error_class}:{message_sha256}",
                     List.of("phase", "error_code", "error_class", "message_chars", "message_sha256"),
-                    "public"));
+                    "public"),
+
+            // ------------------------- 记忆召回注入（K2-MEMORY；producer=python） -------------------------
+            // 依据 contracts/events/canonical-events.yaml（K2-MEMORY）。payload 只允许召回条数/
+            // 耗时/来源枚举；记忆正文只进 system prompt，不得进入事件。非关键（高频、旁路，
+            // 失败不阻断任务）；开关关闭时 Python 不发本事件。
+            new EventSpec("memory_recalled", Producer.PYTHON, false, Status.PLANNED,
+                    "memory_recall:{task_id}:{run_id}:{query_sha256_16}",
+                    List.of("private_count", "shared_count", "latency_ms", "source"), "public"));
 
     private static final Map<String, EventSpec> BY_NAME;
 
