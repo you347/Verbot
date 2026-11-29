@@ -107,13 +107,21 @@ class _FakeConnectionManager:
 
 
 class _RecordingSender:
-    def __init__(self, result: tuple[bool, str] = (True, "")) -> None:
-        self.result = result
+    """记录调用的渠道 sender（一个实例只服务一个 channel，不做跨渠道回退）。"""
+
+    def __init__(self, channel: str, error: Exception | None = None) -> None:
+        self.channel = channel
+        self.error = error
         self.calls: list[dict] = []
 
-    async def __call__(self, message: dict) -> tuple[bool, str]:
+    async def send(self, message: dict) -> None:
         self.calls.append(message)
-        return self.result
+        if self.error is not None:
+            raise self.error
+
+
+def _router(*senders: _RecordingSender) -> kernel_outbox.ChannelSenderRouter:
+    return kernel_outbox.ChannelSenderRouter(senders)
 
 
 def _run(coro):
@@ -295,8 +303,8 @@ def test_dispatcher_sends_then_marks_sent_once() -> None:
         expires_at=datetime(2026, 11, 28, 12, 33, tzinfo=UTC),
     )
     clock = _Clock(datetime(2026, 11, 27, 12, 34, tzinfo=UTC))
-    sender = _RecordingSender((True, ""))
-    dispatcher = OutboxDispatcher(client=fake, sender=sender, clock=clock)
+    sender = _RecordingSender("daymind")
+    dispatcher = OutboxDispatcher(client=fake, router=_router(sender), clock=clock)
 
     _run(dispatcher.dispatch_due())
     _run(dispatcher.dispatch_due())
@@ -308,7 +316,7 @@ def test_dispatcher_sends_then_marks_sent_once() -> None:
     assert fake.only_message()["status"] == "sent"
 
 
-def test_dispatcher_prefers_daymind(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dispatcher_routes_daymind_channel_only(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeOutboxClient()
     message = _seed_message(
         fake,
@@ -333,11 +341,14 @@ def test_dispatcher_prefers_daymind(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[0]["title"] == "任务回顾：整理季度复盘"
     assert "整理季度复盘" in calls[0]["description"]
     assert calls[0]["dedupe_marker"] == f"[verbot-outbox:{'a' * 64}]"
+    # K-01：channel=daymind 只走 DayMind，不再回退 WS
     assert manager.sent == []
     assert fake.sent == [message["id"]]
 
 
-def test_dispatcher_falls_back_to_ws_when_daymind_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dispatcher_daymind_failure_does_not_fall_back_to_ws(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = _FakeOutboxClient()
     message = _seed_message(
         fake,
@@ -356,16 +367,17 @@ def test_dispatcher_falls_back_to_ws_when_daymind_unavailable(monkeypatch: pytes
     dispatcher = OutboxDispatcher(client=fake, clock=clock)
     _run(dispatcher.dispatch_due())
 
-    assert len(manager.sent) == 1
-    user_id, event = manager.sent[0]
-    assert user_id == 1
-    assert event["type"] == "notification"
-    assert event["data"]["notification_type"] == "task_review"
-    assert "整理季度复盘" in event["data"]["content"]
-    assert fake.sent == [message["id"]]
+    assert manager.sent == []
+    assert fake.sent == []
+    assert len(fake.failed) == 1
+    message_id, error, retryable = fake.failed[0]
+    assert message_id == message["id"]
+    assert retryable is True
+    assert "daymind_unavailable:RuntimeError" in error
+    assert fake.only_message()["status"] == "failed"
 
 
-def test_dispatcher_marks_failed_when_both_channels_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dispatcher_marks_failed_with_sanitized_error(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeOutboxClient()
     message = _seed_message(
         fake,
@@ -373,13 +385,11 @@ def test_dispatcher_marks_failed_when_both_channels_unavailable(monkeypatch: pyt
         expires_at=datetime(2026, 11, 28, 12, 33, tzinfo=UTC),
     )
     clock = _Clock(datetime(2026, 11, 27, 12, 34, tzinfo=UTC))
-    manager = _FakeConnectionManager(online=False)
 
     async def unavailable(**kwargs):
         raise RuntimeError("daymind offline")
 
     monkeypatch.setattr(daymind_tools, "create_daymind_reminder", unavailable)
-    monkeypatch.setattr("app.routers.ws.get_connection_manager", lambda: manager)
 
     dispatcher = OutboxDispatcher(client=fake, clock=clock)
     _run(dispatcher.dispatch_due())
@@ -389,8 +399,6 @@ def test_dispatcher_marks_failed_when_both_channels_unavailable(monkeypatch: pyt
     message_id, error, retryable = fake.failed[0]
     assert message_id == message["id"]
     assert retryable is True
-    assert "DayMind" in error
-    assert "离线" in error
     assert "整理季度复盘" not in error
     assert "回顾一下" not in error
     assert len(error) <= 512
@@ -405,8 +413,8 @@ def test_dispatcher_discards_expired_message() -> None:
         expires_at=datetime(2026, 11, 27, 12, 30, tzinfo=UTC),
     )
     clock = _Clock(datetime(2026, 11, 27, 12, 34, tzinfo=UTC))
-    sender = _RecordingSender()
-    dispatcher = OutboxDispatcher(client=fake, sender=sender, clock=clock)
+    sender = _RecordingSender("daymind")
+    dispatcher = OutboxDispatcher(client=fake, router=_router(sender), clock=clock)
 
     _run(dispatcher.dispatch_due())
     _run(dispatcher.dispatch_due())
@@ -426,8 +434,8 @@ def test_dispatcher_skips_not_yet_due_message() -> None:
         expires_at=datetime(2026, 11, 28, 13, 0, tzinfo=UTC),
     )
     clock = _Clock(datetime(2026, 11, 27, 12, 34, tzinfo=UTC))
-    sender = _RecordingSender()
-    dispatcher = OutboxDispatcher(client=fake, sender=sender, clock=clock)
+    sender = _RecordingSender("daymind")
+    dispatcher = OutboxDispatcher(client=fake, router=_router(sender), clock=clock)
 
     _run(dispatcher.dispatch_due())
 

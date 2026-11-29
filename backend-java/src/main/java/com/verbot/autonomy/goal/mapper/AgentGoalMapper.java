@@ -84,4 +84,17 @@ public interface AgentGoalMapper extends BaseMapper<AgentGoal> {
                     @Param("autonomyLevel") String autonomyLevel,
                     @Param("budgetJson") String budgetJson,
                     @Param("expiresAt") LocalDateTime expiresAt);
+
+    /**
+     * 清除 {@code pause-all} 标记（用户手动改状态时调用，K-02）。
+     *
+     * <p>标记只存在于内部列 {@code loop_state_json} 的保留键 {@code pause_all_paused}：
+     * 用户手动暂停/恢复后，resume-all 不应再把该目标当成“由 pause-all 暂停”。</p>
+     *
+     * @return 1=清理了标记；0=本就没有标记（幂等）
+     */
+    @Update("UPDATE agent_goals SET loop_state_json ="
+            + " JSON_REMOVE(loop_state_json, '$.pause_all_paused')"
+            + " WHERE id = #{id} AND user_id = #{userId} AND loop_state_json IS NOT NULL")
+    int clearPauseAllMarker(@Param("id") long id, @Param("userId") long userId);
 }
