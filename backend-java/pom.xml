@@ -146,6 +146,25 @@
             <version>${springdoc.version}</version>
         </dependency>
 
+        <!-- ====================================================================
+             Wave B / B2：可观测性（H2-02，2026-11-29 新增）
+             - spring-boot-starter-actuator：/actuator/health 等管理端点 + MeterRegistry；
+             - micrometer-registry-prometheus：Prometheus 文本格式导出（仅当显式把
+               prometheus 加进 management.endpoints.web.exposure.include 时才可达）。
+             两者的版本均由 Spring Boot 4.0.8 BOM 统一管理（micrometer-bom /
+             prometheus-client BOM），本项目不写死版本号。
+             【安全默认】application.yml 的 exposure.include 只含 health，
+             /actuator/prometheus 默认不可达；开启方式与访问控制见该文件注释。
+             ==================================================================== -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
         <!-- 测试 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

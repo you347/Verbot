@@ -101,6 +101,15 @@ public interface HarnessJobMapper extends BaseMapper<HarnessJob> {
     long countQueuedByUser(@Param("userId") long userId);
 
     /**
+     * H2-02：按 state 一次聚合（指标 gauge 的数据源）。
+     *
+     * <p>返回 {@code [{state, cnt}]}；无行即无 Job。调用方按 state 取数、缺失按 0，
+     * 不让「状态从未出现」变成缺序列（否则告警表达式会因序列不存在而静默）。</p>
+     */
+    @Select("SELECT state, COUNT(*) AS cnt FROM harness_jobs GROUP BY state")
+    List<Map<String, Object>> countByState();
+
+    /**
      * queued → running（claim）。条件：state 仍为 queued；同时写 worker/token/租约并累计 attempt_no。
      *
      * @return 1=领取成功；0=已被并发领取
