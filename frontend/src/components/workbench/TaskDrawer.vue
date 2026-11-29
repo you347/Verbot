@@ -9,6 +9,7 @@
  *       重试 / 等待输入回复 / token 预算」迁到本抽屉，按抽屉自己的 detail 操作，不与中栏当前任务抢状态。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
   confirmTeamPlan,
@@ -38,7 +39,7 @@ import {
   type TeamTemplateItem
 } from '@/api/teamTemplate'
 import { ApiError } from '@/api/request'
-import { isTerminalJobState, jobStateLabel, type JobPublic } from '@/api/job'
+import { isRetryableJobState, isTerminalJobState, jobStateLabel, type JobPublic } from '@/api/job'
 import { useAgentStore } from '@/stores/agent'
 import { useEventTraceStore } from '@/stores/eventTrace'
 import { useJobStore } from '@/stores/job'
@@ -73,6 +74,9 @@ const cache = new Map<number, TaskDetail>()
 const job_store = useJobStore()
 /** 当前展开输出的 Job ID（null=未展开；切换任务时收起） */
 const job_output_id = ref<string | null>(null)
+/** 人工重试会创建新 Job 并重复副作用，确认文案与 JobOutput 保持一致 */
+const JOB_RETRY_CONFIRM_MESSAGE =
+  '将创建新后台任务并重新执行，可能重复副作用。原 Job 保持不变，确定继续？'
 
 /** 本任务的后台 Job（created_at DESC；不含其它任务） */
 const task_jobs = computed(() => job_store.jobsForTask(props.task_id))
@@ -131,6 +135,25 @@ function job_cancel_error(job: JobPublic): string {
 async function handle_job_cancel(job: JobPublic): Promise<void> {
   if (job_cancel_disabled(job)) return
   await job_store.cancelJob(job.job_id)
+}
+
+/** 仅 failed/timed_out 展示；确认重复副作用后由 Store 单飞提交 */
+async function handle_job_retry(job: JobPublic): Promise<void> {
+  if (!isRetryableJobState(job.state) || job_store.isJobRetrying(job.job_id)) return
+  try {
+    await ElMessageBox.confirm(JOB_RETRY_CONFIRM_MESSAGE, '确认重试后台任务', {
+      confirmButtonText: '确认重试',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  const result = await job_store.retryJob(job.job_id)
+  if (result) {
+    job_output_id.value = result.job.job_id
+    ElMessage.success(`已创建新后台任务（重试层数 ${result.retry_depth}）`)
+  }
 }
 
 const meta = computed(() => status_meta(detail.value?.status ?? ''))
@@ -1058,6 +1081,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
                     <span class="se-drawer__job-state" :class="`is-${job.state}`">
                       {{ jobStateLabel(job.state) }}
                     </span>
+                    <span
+                      v-if="job.retry_of_job_id"
+                      class="se-drawer__job-retry-origin"
+                      data-h3b-job-retry-origin
+                    >
+                      重试层数 {{ job.retry_depth ?? 0 }} · 来源 Job {{ job.retry_of_job_id }}
+                    </span>
                     <span class="se-drawer__job-bytes">
                       stdout {{ fmt_bytes(job.stdout_bytes) }} · stderr {{ fmt_bytes(job.stderr_bytes) }}
                     </span>
@@ -1074,6 +1104,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
                     data-h3b-job-cancel
                     @click="handle_job_cancel(job)"
                   >{{ job_cancel_label(job) }}</button>
+                  <button
+                    v-if="isRetryableJobState(job.state)"
+                    type="button"
+                    class="se-drawer__job-retry"
+                    :disabled="job_store.isJobRetrying(job.job_id)"
+                    data-h3b-job-retry
+                    @click="handle_job_retry(job)"
+                  >{{ job_store.isJobRetrying(job.job_id) ? '提交中…' : '重试' }}</button>
                 </div>
                 <p v-if="job_safe_stopped(job)" class="se-drawer__job-safe" data-h3b-job-safe>
                   已安全停止（服务端已确认 cancelled）
@@ -1091,6 +1129,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
                   data-h3b-job-cancel-error
                 >
                   取消未确认：{{ job_cancel_error(job) }}
+                </p>
+                <p
+                  v-if="job_store.retryErrorOf(job.job_id)"
+                  class="se-drawer__job-retry-error"
+                  data-h3b-job-retry-error
+                >
+                  {{ job_store.retryErrorOf(job.job_id) }}
                 </p>
                 <JobOutput v-if="job_output_id === job.job_id" :job_id="job.job_id" />
               </li>
@@ -2034,13 +2079,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 
 .se-drawer__job-bytes,
 .se-drawer__job-exit,
-.se-drawer__job-code {
+.se-drawer__job-code,
+.se-drawer__job-retry-origin {
   color: var(--text-3, #9b9b9b);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-.se-drawer__job-cancel {
+.se-drawer__job-cancel,
+.se-drawer__job-retry {
   flex: none;
   border: 1px solid var(--border-1, rgba(127, 127, 127, 0.3));
   border-radius: 999px;
@@ -2050,7 +2098,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   padding: 3px 10px;
   cursor: pointer;
 }
-.se-drawer__job-cancel:disabled {
+.se-drawer__job-cancel:disabled,
+.se-drawer__job-retry:disabled {
   opacity: 0.5;
   cursor: progress;
 }
@@ -2068,7 +2117,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   color: var(--st-waiting, #e3a72f);
 }
 
-.se-drawer__job-cancel-error {
+.se-drawer__job-cancel-error,
+.se-drawer__job-retry-error {
   margin: 6px 0 0;
   font-size: 11px;
   line-height: 1.5;

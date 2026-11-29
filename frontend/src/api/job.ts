@@ -7,7 +7,7 @@
  * 主要责任：
  *   1. 手写公共 DTO 类型（只含契约字段，不出现 worker_id / fencing_token /
  *      container_name / spool_ref / lease_expires_at 等内部字段）；
- *   2. 列表 / 详情 / 输出游标 / 取消四个只读或受控写入口；
+ *   2. 列表 / 详情 / 输出游标 / 取消 / 人工重试五个只读或受控写入口；
  *   3. 输出与详情轮询使用 silent，避免后台轮询失败反复弹全局错误提示。
  * 说明：Job 是独立于 Task 的实体；前端不把它塞进 TaskStore（B3B-1）。
  */
@@ -43,6 +43,11 @@ export function isTerminalJobState(state: string | null | undefined): boolean {
   return (TERMINAL_JOB_STATES as readonly string[]).includes(String(state ?? ''))
 }
 
+/** 仅 failed/timed_out 可人工重试；未知及其它状态一律不展示重试入口 */
+export function isRetryableJobState(state: string | null | undefined): boolean {
+  return state === 'failed' || state === 'timed_out'
+}
+
 /** 输出流（stdout/stderr 各自独立字节游标） */
 export type JobStream = 'stdout' | 'stderr'
 
@@ -52,6 +57,10 @@ export interface JobPublic {
   task_id: number
   /** 运行实例 ID（task_runs.run_id，可空） */
   run_id?: string | null
+  /** 原 Job ID；非空表示人工重试创建的新 Job */
+  retry_of_job_id?: string | null
+  /** 人工重试层数；0=原始 Job */
+  retry_depth?: number
   /** 执行 Agent ID（Java 从 tasks 行解析，可空） */
   agent_id?: number | null
   /** 工具编码（如 shell_exec / code_exec） */
@@ -138,6 +147,16 @@ export interface JobCancelData {
   confirmed: boolean
 }
 
+/** POST /api/v1/jobs/{job_id}/retry 响应 data（JobRetryData） */
+export interface JobRetryData {
+  /** 新创建并排队执行的 Job；原 Job 保持不变 */
+  job: JobPublic
+  /** 原 Job ID */
+  retried_from: string
+  /** 新 Job 的人工重试层数（1..3） */
+  retry_depth: number
+}
+
 /* -------------------------------------------------------------------------- */
 /* 展示辅助（不改变数据语义；未知值不冒充任何真实状态）                         */
 /* -------------------------------------------------------------------------- */
@@ -212,4 +231,18 @@ export function getJobOutput(
  */
 export function cancelJob(job_id: string): Promise<JobCancelData> {
   return http.post<JobCancelData>(`/api/v1/jobs/${encodeURIComponent(job_id)}/cancel`)
+}
+
+/**
+ * 人工重试已失败/超时的 Job（创建新 Job，不修改原 Job）。
+ *
+ * 仅 failed/timed_out 可重试；409 为 JOB_NOT_RETRYABLE/JOB_RETRY_LIMIT。
+ * 错误由 JobStore 内联展示，故请求层静默，避免重复全局提示。
+ */
+export function retryJob(job_id: string): Promise<JobRetryData> {
+  return http.post<JobRetryData>(
+    `/api/v1/jobs/${encodeURIComponent(job_id)}/retry`,
+    undefined,
+    { silent: true }
+  )
 }

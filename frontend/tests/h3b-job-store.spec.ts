@@ -7,14 +7,15 @@
  *   2. WS job_output_available 按 (job_id, stream) 的 seq 去重；HTTP 游标追加/eof/truncated/410；
  *   3. 游标缺口（next_cursor != cursor + UTF-8 字节数）重载该流；
  *   4. 取消状态机 idle→requesting→cancel_requested→cancelled/cancel_failed，未确认不显示安全停止；
- *   5. 组件/WS 接线静态门禁（仓库测试底座禁止 import .vue，沿用 readFileSync 风格）。
+ *   5. 人工重试门禁/确认/单飞/成功入列并轮询/409 错误可见；
+ *   6. 组件/WS 接线静态门禁（仓库测试底座禁止 import .vue，沿用 readFileSync 风格）。
  * 说明：HTTP adapter 用 vi.mock 桩掉，不是真实后端/浏览器 E2E（由 Gate 3B 负责）。
  */
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ApiError } from '@/api/request'
-import type { JobCancelData, JobOutputData, JobPublic } from '@/api/job'
+import type { JobCancelData, JobOutputData, JobPublic, JobRetryData } from '@/api/job'
 import type { JobOutputAvailableEventData, JobStatusEventData } from '@/ws/client'
 
 vi.mock('@/api/job', async (importOriginal) => {
@@ -24,7 +25,8 @@ vi.mock('@/api/job', async (importOriginal) => {
     listJobs: vi.fn(),
     getJob: vi.fn(),
     getJobOutput: vi.fn(),
-    cancelJob: vi.fn()
+    cancelJob: vi.fn(),
+    retryJob: vi.fn()
   }
 })
 
@@ -32,9 +34,11 @@ import {
   cancelJob,
   getJob,
   getJobOutput,
+  isRetryableJobState,
   isTerminalJobState,
   jobStateLabel,
-  listJobs
+  listJobs,
+  retryJob
 } from '@/api/job'
 import { JOB_POLL_DELAYS_MS, useJobStore } from '@/stores/job'
 
@@ -42,6 +46,7 @@ const mocked_list = vi.mocked(listJobs)
 const mocked_get = vi.mocked(getJob)
 const mocked_output = vi.mocked(getJobOutput)
 const mocked_cancel = vi.mocked(cancelJob)
+const mocked_retry = vi.mocked(retryJob)
 
 const TASK_ID = 7
 const JOB_ID = '3f2b8c1e-9d4a-4c6e-8b7a-1f0e2d3c4b5a'
@@ -56,6 +61,8 @@ function job(overrides: Partial<JobPublic> = {}): JobPublic {
     job_id: JOB_ID,
     task_id: TASK_ID,
     run_id: 'run-1',
+    retry_of_job_id: null,
+    retry_depth: 0,
     agent_id: 3,
     tool: 'shell_exec',
     state: 'running',
@@ -129,6 +136,21 @@ function cancel_data(overrides: Partial<JobCancelData> = {}): JobCancelData {
   }
 }
 
+function retry_data(overrides: Partial<JobRetryData> = {}): JobRetryData {
+  return {
+    job: job({
+      job_id: JOB_ID_2,
+      state: 'queued',
+      retry_of_job_id: JOB_ID,
+      retry_depth: 1,
+      created_at: '2026-11-28T10:01:00.000Z'
+    }),
+    retried_from: JOB_ID,
+    retry_depth: 1,
+    ...overrides
+  }
+}
+
 function deferred<T>(): {
   promise: Promise<T>
   resolve: (value: T) => void
@@ -180,6 +202,24 @@ describe('H3B-F api/job · 状态词表与终态判定', () => {
     expect(jobStateLabel('cancel_failed')).toBe('取消失败')
     expect(jobStateLabel('bogus')).toBe('状态未知')
     expect(jobStateLabel(null)).toBe('状态未知')
+  })
+
+  it('人工重试仅放行 failed/timed_out，unknown/cancelled/cancel_failed 均禁止', () => {
+    expect(isRetryableJobState('failed')).toBe(true)
+    expect(isRetryableJobState('timed_out')).toBe(true)
+    for (const state of [
+      'queued',
+      'running',
+      'cancel_requested',
+      'succeeded',
+      'unknown',
+      'cancelled',
+      'cancel_failed',
+      '',
+      null
+    ]) {
+      expect(isRetryableJobState(state)).toBe(false)
+    }
   })
 })
 
@@ -522,6 +562,95 @@ describe('H3B-F JobStore · 取消状态机', () => {
 })
 
 /* -------------------------------------------------------------------------- */
+/* 人工重试                                                                  */
+/* -------------------------------------------------------------------------- */
+
+describe('H3B-F JobStore · 人工重试', () => {
+  it('成功后保留原 Job，新 Job 入列表并启动轮询', async () => {
+    const source = job({ state: 'failed', finished_at: '2026-11-28T10:00:30.000Z' })
+    const created = retry_data()
+    mocked_list.mockResolvedValue({ jobs: [source], next_cursor: null })
+    mocked_retry.mockResolvedValue(created)
+    mocked_get.mockResolvedValue(created.job)
+
+    store = useJobStore()
+    await store.fetchJobs(TASK_ID)
+    const result = await store.retryJob(JOB_ID)
+
+    expect(mocked_retry).toHaveBeenCalledWith(JOB_ID)
+    expect(result?.job.job_id).toBe(JOB_ID_2)
+    expect(store.jobs.get(JOB_ID)?.state).toBe('failed')
+    expect(store.jobsForTask(TASK_ID).map((row) => row.job_id)).toEqual([JOB_ID_2, JOB_ID])
+    expect(store.jobs.get(JOB_ID_2)).toMatchObject({
+      retry_of_job_id: JOB_ID,
+      retry_depth: 1,
+      state: 'queued'
+    })
+    expect(store.activeJobIds).toEqual([JOB_ID_2])
+    expect(store.retryErrorOf(JOB_ID)).toBe('')
+    expect(store.isJobRetrying(JOB_ID)).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(JOB_POLL_DELAYS_MS[0] - 1)
+    expect(mocked_get).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocked_get).toHaveBeenCalledTimes(1)
+    expect(mocked_get).toHaveBeenCalledWith(JOB_ID_2)
+  })
+
+  it('同一原 Job 重试请求单飞，重复调用只发一次 HTTP', async () => {
+    mocked_list.mockResolvedValue({ jobs: [job({ state: 'timed_out' })], next_cursor: null })
+    const pending = deferred<JobRetryData>()
+    mocked_retry.mockReturnValue(pending.promise)
+
+    store = useJobStore()
+    await store.fetchJobs(TASK_ID)
+    const first = store.retryJob(JOB_ID)
+    const second = store.retryJob(JOB_ID)
+
+    expect(store.isJobRetrying(JOB_ID)).toBe(true)
+    expect(mocked_retry).toHaveBeenCalledTimes(1)
+
+    pending.resolve(retry_data())
+    await first
+    await second
+    expect(store.isJobRetrying(JOB_ID)).toBe(false)
+  })
+
+  it.each(['JOB_NOT_RETRYABLE', 'JOB_RETRY_LIMIT'])(
+    '409 %s 错误内联可见，不创建新 Job 也不启动轮询',
+    async (code) => {
+      mocked_list.mockResolvedValue({ jobs: [job({ state: 'failed' })], next_cursor: null })
+      mocked_retry.mockRejectedValue(new ApiError(409, code))
+
+      store = useJobStore()
+      await store.fetchJobs(TASK_ID)
+      const result = await store.retryJob(JOB_ID)
+
+      expect(result).toBeNull()
+      expect(store.retryErrorOf(JOB_ID)).toContain('409')
+      expect(store.retryErrorOf(JOB_ID)).toContain(code)
+      expect(store.jobsForTask(TASK_ID).map((row) => row.job_id)).toEqual([JOB_ID])
+      expect(store.isJobRetrying(JOB_ID)).toBe(false)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocked_get).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['unknown', 'cancelled', 'cancel_failed'] as const)(
+    '%s 状态在 Store 侧拒绝重试，错误可见且不发 HTTP',
+    async (state) => {
+      mocked_list.mockResolvedValue({ jobs: [job({ state })], next_cursor: null })
+      store = useJobStore()
+      await store.fetchJobs(TASK_ID)
+
+      expect(await store.retryJob(JOB_ID)).toBeNull()
+      expect(mocked_retry).not.toHaveBeenCalled()
+      expect(store.retryErrorOf(JOB_ID)).toContain('仅失败/超时可重试')
+    }
+  )
+})
+
+/* -------------------------------------------------------------------------- */
 /* 组件 / WS 接线（静态门禁）                                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -548,11 +677,17 @@ const WS_CLIENT = readFileSync(new URL('../src/ws/client.ts', import.meta.url), 
 const TASK_STORE = readFileSync(new URL('../src/stores/task.ts', import.meta.url), 'utf8')
 
 describe('H3B-F api/job · 契约字段与端点', () => {
-  it('四个公共端点与 JobCancelData.confirmed 存在', () => {
+  it('五个公共端点、重试 DTO 与 JobCancelData.confirmed 存在', () => {
     expect(JOB_API).toContain("'/api/v1/jobs'")
     expect(JOB_API).toContain('/api/v1/jobs/${encodeURIComponent(job_id)}')
     expect(JOB_API).toContain('/output')
     expect(JOB_API).toContain('/cancel')
+    expect(JOB_API).toContain('/retry')
+    expect(JOB_API).toContain('export interface JobRetryData')
+    expect(JOB_API).toContain('job: JobPublic')
+    expect(JOB_API).toContain('retried_from: string')
+    expect(JOB_API).toContain('retry_depth: number')
+    expect(JOB_API).toContain('retry_of_job_id?: string | null')
     expect(JOB_API).toContain('confirmed: boolean')
     expect(JOB_API).toContain('next_cursor')
     expect(JOB_API).toContain('state: JobState')
@@ -591,6 +726,22 @@ describe('H3B-F JobOutput.vue · 渲染与切换流', () => {
     expect(JOB_OUTPUT).toContain('JOB_OUTPUT_DISPLAY_LIMIT')
     expect(JOB_OUTPUT).toContain('text.slice(')
   })
+
+  it('仅失败/超时展示重试，确认重复副作用后才请求，并展示来源/层数/错误', () => {
+    expect(JOB_OUTPUT).toContain('isRetryableJobState(job.value?.state)')
+    expect(JOB_OUTPUT).toContain('v-if="can_retry"')
+    expect(JOB_OUTPUT).toContain('data-job-retry')
+    expect(JOB_OUTPUT).toContain('将创建新后台任务并重新执行，可能重复副作用')
+    expect(JOB_OUTPUT).toContain('data-job-retry-origin')
+    expect(JOB_OUTPUT).toContain('job.retry_depth')
+    expect(JOB_OUTPUT).toContain('job.retry_of_job_id')
+    expect(JOB_OUTPUT).toContain('data-job-retry-error')
+    expect(JOB_OUTPUT).toContain('store.retryErrorOf(props.job_id)')
+    const confirm_at = JOB_OUTPUT.indexOf('await ElMessageBox.confirm')
+    const retry_at = JOB_OUTPUT.indexOf('await store.retryJob(props.job_id)')
+    expect(confirm_at).toBeGreaterThanOrEqual(0)
+    expect(retry_at).toBeGreaterThan(confirm_at)
+  })
 })
 
 describe('H3B-F TaskDrawer · 后台任务区', () => {
@@ -607,6 +758,21 @@ describe('H3B-F TaskDrawer · 后台任务区', () => {
     expect(DRAWER).toContain('data-h3b-job-pending')
     expect(DRAWER).toContain('<JobOutput')
     expect(DRAWER).toContain('job_store.cancelJob(job.job_id)')
+  })
+
+  it('重试按钮沿用状态门禁，确认后提交，并展示新 Job 来源/层数与错误', () => {
+    expect(DRAWER).toContain('v-if="isRetryableJobState(job.state)"')
+    expect(DRAWER).toContain('data-h3b-job-retry')
+    expect(DRAWER).toContain('将创建新后台任务并重新执行，可能重复副作用')
+    expect(DRAWER).toContain('data-h3b-job-retry-origin')
+    expect(DRAWER).toContain('job.retry_depth')
+    expect(DRAWER).toContain('job.retry_of_job_id')
+    expect(DRAWER).toContain('data-h3b-job-retry-error')
+    expect(DRAWER).toContain('job_store.retryErrorOf(job.job_id)')
+    const confirm_at = DRAWER.indexOf('await ElMessageBox.confirm')
+    const retry_at = DRAWER.indexOf('await job_store.retryJob(job.job_id)')
+    expect(confirm_at).toBeGreaterThanOrEqual(0)
+    expect(retry_at).toBeGreaterThan(confirm_at)
   })
 
   it('只按 task_id 引用，不把 Job 塞进 TaskStore', () => {
