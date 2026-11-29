@@ -28,6 +28,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -35,8 +37,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -445,6 +450,254 @@ class HarnessJobRealDbTest {
         assertEquals(1L, rows);
     }
 
+    // ==================================================================
+    // M1：create 的用户级串行化（queued 配额 + 幂等）
+    // ==================================================================
+
+    @Test
+    @DisplayName("M1 并发 create（8 线程 / 不同幂等键）：queued 恰好到上限，不超限、无死锁/500")
+    void concurrentCreate_queuedQuotaNotExceeded() throws Exception {
+        long before = mapper.countQueuedByUser(RealDbTestSupport.BASELINE_USER_ID);
+        int originalMax = properties.getJobs().getMaxQueuedPerUser();
+        properties.getJobs().setMaxQueuedPerUser((int) before + 3);
+        try {
+            List<String> keys = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                keys.add(randomHex());
+            }
+            List<String> results = runConcurrentCreates(taskMain, keys);
+
+            assertEquals(3, results.stream().filter(r -> r.startsWith("ok:")).count(),
+                    "上限=before+3，只能成功 3 个：" + results);
+            assertEquals(5, results.stream().filter(r -> r.equals("fail:JOB_LIMIT_EXCEEDED")).count(),
+                    "其余必须是配额 429（出现其它 reason/异常即死锁或 500）：" + results);
+            assertEquals(before + 3, mapper.countQueuedByUser(RealDbTestSupport.BASELINE_USER_ID),
+                    "queued 行数必须恰好停在上限，不得突破");
+            assertEquals(before + 3, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                    + " WHERE user_id = ? AND state = 'queued'", Long.class,
+                    RealDbTestSupport.BASELINE_USER_ID));
+        } finally {
+            properties.getJobs().setMaxQueuedPerUser(originalMax);
+        }
+    }
+
+    @Test
+    @DisplayName("M1 并发 create（8 线程 / 同一幂等键）：只落一行，全部返回同一个 Job")
+    void concurrentCreate_sameIdempotencyKeySingleWinner() throws Exception {
+        String key = randomHex();
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            keys.add(key);
+        }
+        List<String> results = runConcurrentCreates(taskMain, keys);
+
+        assertTrue(results.stream().allMatch(r -> r.startsWith("ok:")), results.toString());
+        String jobId = results.getFirst().substring("ok:".length());
+        assertTrue(results.stream().allMatch(r -> r.equals("ok:" + jobId)),
+                "固定幂等键的并发请求必须返回同一个新 Job：" + results);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE idempotency_key = ?", Long.class, key));
+        assertEquals(1, countEvents(taskMain, "job_queued", jobId));
+    }
+
+    // ==================================================================
+    // 人工 retry
+    // ==================================================================
+
+    @Test
+    @DisplayName("人工 retry 真实状态矩阵：仅 failed/timed_out 新建 queued，原 Job 不变")
+    void retryStateMatrix() {
+        long userId = RealDbTestSupport.BASELINE_USER_ID;
+        for (String state : HarnessJobState.ALL) {
+            HarnessJob original = createJob(taskMain, "run-retry-matrix-" + state);
+            jdbc.update("UPDATE harness_jobs SET state = ?, retry_depth = 0 WHERE job_id = ?",
+                    state, original.getJobId());
+            if (HarnessJobState.isRetryable(state)) {
+                var data = inTx(() -> service.retry(userId, original.getJobId()));
+                HarnessJob created = mapper.selectById(data.job().jobId());
+                assertEquals("queued", created.getState());
+                assertEquals(original.getJobId(), created.getRetryOfJobId());
+                assertEquals(1, created.getRetryDepth());
+                assertEquals(state, mapper.selectById(original.getJobId()).getState());
+                assertEquals(1, countEvents(taskMain, "job_retry_requested", created.getJobId()));
+            } else {
+                HarnessJobException ex = assertThrows(HarnessJobException.class,
+                        () -> inTx(() -> service.retry(userId, original.getJobId())));
+                assertEquals("JOB_NOT_RETRYABLE", ex.getReasonCode(), state);
+            }
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE retry_of_job_id IS NOT NULL AND retry_depth <> 1", Long.class));
+    }
+
+    @Test
+    @DisplayName("人工 retry 并发幂等：8 个同原 Job 请求只创建一个新 Job/一条事件")
+    void concurrentRetry_idempotent() throws Exception {
+        HarnessJob original = createJob(taskMain, "run-retry-concurrent");
+        jdbc.update("UPDATE harness_jobs SET state = 'failed' WHERE job_id = ?", original.getJobId());
+        List<String> results = runConcurrentRetries(List.of(original.getJobId(), original.getJobId(),
+                original.getJobId(), original.getJobId(), original.getJobId(), original.getJobId(),
+                original.getJobId(), original.getJobId()));
+        assertTrue(results.stream().allMatch(r -> r.startsWith("ok:")), results.toString());
+        String retryId = results.getFirst().substring("ok:".length());
+        assertTrue(results.stream().allMatch(r -> r.equals("ok:" + retryId)), results.toString());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE retry_of_job_id = ?", Long.class, original.getJobId()));
+        assertEquals(1, countEvents(taskMain, "job_retry_requested", retryId));
+
+        HarnessJob stored = mapper.selectById(retryId);
+        String expectedKey = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(("job-retry|" + RealDbTestSupport.BASELINE_USER_ID + "|"
+                        + original.getJobId()).getBytes(StandardCharsets.UTF_8)));
+        assertEquals(expectedKey, stored.getIdempotencyKey());
+        String payload = jdbc.queryForObject("SELECT payload FROM task_events"
+                + " WHERE task_id = ? AND event_type = 'job_retry_requested'"
+                + " AND payload LIKE ?", String.class, taskMain, "%" + retryId + "%");
+        assertTrue(payload.contains(original.getJobId()));
+        assertEquals(1, new ObjectMapper().readTree(payload).get("retry_depth").asInt());
+    }
+
+    @Test
+    @DisplayName("人工 retry 层数：链式 depth 1..3，第 4 次 409 JOB_RETRY_LIMIT")
+    void retryDepthChain() {
+        HarnessJob current = createJob(taskMain, "run-retry-chain");
+        jdbc.update("UPDATE harness_jobs SET state = 'failed', retry_depth = 0 WHERE job_id = ?",
+                current.getJobId());
+        for (int depth = 1; depth <= 3; depth++) {
+            String fromId = current.getJobId();
+            var data = inTx(() -> service.retry(RealDbTestSupport.BASELINE_USER_ID, fromId));
+            current = mapper.selectById(data.job().jobId());
+            assertEquals(depth, current.getRetryDepth());
+            assertEquals(fromId, current.getRetryOfJobId());
+            assertEquals("queued", current.getState());
+            jdbc.update("UPDATE harness_jobs SET state = 'failed' WHERE job_id = ?",
+                    current.getJobId());
+        }
+        String lastJobId = current.getJobId();
+        HarnessJobException limit = assertThrows(HarnessJobException.class,
+                () -> inTx(() -> service.retry(RealDbTestSupport.BASELINE_USER_ID, lastJobId)));
+        assertEquals("JOB_RETRY_LIMIT", limit.getReasonCode());
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE task_id = ? AND retry_depth BETWEEN 1 AND 3", Long.class, taskMain));
+    }
+
+    @Test
+    @DisplayName("人工 retry 归属：跨用户/任务软删/用户软注销统一 404，且不创建 Job")
+    void retryOwnershipAndSoftDelete() {
+        HarnessJob original = createJob(taskMain, "run-retry-owner");
+        jdbc.update("UPDATE harness_jobs SET state = 'failed' WHERE job_id = ?", original.getJobId());
+        HarnessJobException other = assertThrows(HarnessJobException.class,
+                () -> inTx(() -> service.retry(RealDbTestSupport.OTHER_USER_ID,
+                        original.getJobId())));
+        assertEquals(HttpStatus.NOT_FOUND, other.getStatus());
+
+        jdbc.update("UPDATE tasks SET is_deleted = 1 WHERE id = ?", taskMain);
+        try {
+            HarnessJobException deletedTask = assertThrows(HarnessJobException.class,
+                    () -> inTx(() -> service.retry(RealDbTestSupport.BASELINE_USER_ID,
+                            original.getJobId())));
+            assertEquals(HttpStatus.NOT_FOUND, deletedTask.getStatus());
+        } finally {
+            jdbc.update("UPDATE tasks SET is_deleted = 0 WHERE id = ?", taskMain);
+        }
+
+        jdbc.update("UPDATE users SET is_deleted = 1 WHERE id = ?",
+                RealDbTestSupport.BASELINE_USER_ID);
+        try {
+            HarnessJobException deletedUser = assertThrows(HarnessJobException.class,
+                    () -> inTx(() -> service.retry(RealDbTestSupport.BASELINE_USER_ID,
+                            original.getJobId())));
+            assertEquals(HttpStatus.NOT_FOUND, deletedUser.getStatus());
+        } finally {
+            jdbc.update("UPDATE users SET is_deleted = 0 WHERE id = ?",
+                    RealDbTestSupport.BASELINE_USER_ID);
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE retry_of_job_id = ?", Long.class, original.getJobId()));
+    }
+
+    @Test
+    @DisplayName("人工 retry 并发 queued 配额：用户行锁串行化，上限 1 时仅一个成功")
+    void concurrentRetry_quotaSerialized() throws Exception {
+        HarnessJob first = createJob(taskMain, "run-retry-quota-a");
+        HarnessJob second = createJob(taskMain, "run-retry-quota-b");
+        jdbc.update("UPDATE harness_jobs SET state = 'failed' WHERE job_id IN (?, ?)",
+                first.getJobId(), second.getJobId());
+        int original = properties.getJobs().getMaxQueuedPerUser();
+        properties.getJobs().setMaxQueuedPerUser(1);
+        try {
+            List<String> results = runConcurrentRetries(List.of(first.getJobId(), second.getJobId()));
+            assertEquals(1, results.stream().filter(r -> r.startsWith("ok:")).count(), results.toString());
+            assertEquals(1, results.stream().filter(r -> r.equals("fail:JOB_LIMIT_EXCEEDED")).count(),
+                    results.toString());
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                    + " WHERE task_id = ? AND user_id = ? AND state = 'queued'", Long.class,
+                    taskMain, RealDbTestSupport.BASELINE_USER_ID));
+        } finally {
+            properties.getJobs().setMaxQueuedPerUser(original);
+        }
+    }
+
+    @Test
+    @DisplayName("人工 retry 事务原子性：业务回滚时新 Job 与 job_retry_requested 同时不存在")
+    void retryEventAndJobRollbackTogether() {
+        HarnessJob original = createJob(taskMain, "run-retry-rollback");
+        jdbc.update("UPDATE harness_jobs SET state = 'failed' WHERE job_id = ?", original.getJobId());
+        tx.execute(status -> {
+            service.retry(RealDbTestSupport.BASELINE_USER_ID, original.getJobId());
+            status.setRollbackOnly();
+            return null;
+        });
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE retry_of_job_id = ?", Long.class, original.getJobId()));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM task_events"
+                + " WHERE task_id = ? AND event_type = 'job_retry_requested' AND payload LIKE ?",
+                Long.class, taskMain, "%" + original.getJobId() + "%"));
+    }
+
+    @Test
+    @DisplayName("M4：同一原 Job 只有一条直接 retry；唯一键拒绝第二条；多 NULL 不受影响；原 Job 不变")
+    void retry_uniqueDirectRetryPerOriginal() throws Exception {
+        HarnessJob original = createJob(taskMain, "run-m4-unique");
+        jdbc.update("UPDATE harness_jobs SET state = 'failed' WHERE job_id = ?", original.getJobId());
+
+        // 并发两条 retry：用户行锁 + 固定幂等键 → 只成功一条链，两条返回同一个 Job
+        List<String> results = runConcurrentRetries(List.of(original.getJobId(), original.getJobId()));
+        assertTrue(results.stream().allMatch(r -> r.startsWith("ok:")), results.toString());
+        String retryId = results.getFirst().substring("ok:".length());
+        assertTrue(results.stream().allMatch(r -> r.equals("ok:" + retryId)), results.toString());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE retry_of_job_id = ?", Long.class, original.getJobId()),
+                "同一原 Job 只能有一条直接 retry");
+
+        // 唯一键本身：换一个幂等键直接插入第二条「直接 retry」→ 1062 被拒
+        assertThrows(DuplicateKeyException.class, () -> jdbc.update(
+                "INSERT INTO harness_jobs (job_id, idempotency_key, task_id, run_id, retry_of_job_id,"
+                        + " retry_depth, agent_id, user_id, tool, args_hash, args_preview, state,"
+                        + " spool_ref) VALUES (?, ?, ?, NULL, ?, 1, ?, ?, 'shell_exec', ?, 'echo hi',"
+                        + " 'queued', '')",
+                UUID.randomUUID().toString(), randomHex(), taskMain, original.getJobId(),
+                RealDbTestSupport.BASELINE_AGENT_ID, RealDbTestSupport.BASELINE_USER_ID, randomHex()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE retry_of_job_id = ?", Long.class, original.getJobId()));
+
+        // MySQL 唯一索引允许多个 NULL：原始 Job（retry_of_job_id IS NULL）可以共存
+        HarnessJob another = createJob(taskMain, "run-m4-null");
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM harness_jobs"
+                + " WHERE task_id = ? AND retry_of_job_id IS NULL", Long.class, taskMain),
+                "原 Job 与新原始 Job 两条 NULL 必须共存（唯一索引不限制 NULL）");
+        assertNull(mapper.selectById(another.getJobId()).getRetryOfJobId());
+
+        // 原 Job 状态与参数不得被 retry 改动
+        HarnessJob storedOriginal = mapper.selectById(original.getJobId());
+        assertEquals("failed", storedOriginal.getState());
+        assertEquals(original.getTool(), storedOriginal.getTool());
+        assertEquals(original.getArgsHash(), storedOriginal.getArgsHash());
+        assertEquals(original.getArgsPreview(), storedOriginal.getArgsPreview());
+        assertEquals(original.getTimeoutSeconds(), storedOriginal.getTimeoutSeconds());
+        assertEquals(original.getRetryDepth(), storedOriginal.getRetryDepth());
+    }
+
     @Test
     @DisplayName("spool 清理：仅终态+到期删除文件并清空 spool_ref；未到期/非终态保留")
     void cleanupExpiredSpools_terminalOnly() throws Exception {
@@ -566,6 +819,72 @@ class HarnessJobRealDbTest {
                         + " AND payload LIKE ?",
                 Integer.class, taskId, eventType, "%" + jobId + "%");
         return count == null ? 0 : count;
+    }
+
+    private static List<String> runConcurrentRetries(List<String> jobIds) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(jobIds.size());
+        CountDownLatch ready = new CountDownLatch(jobIds.size());
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (String jobId : jobIds) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await(5, TimeUnit.SECONDS);
+                    try {
+                        var data = inTx(() -> service.retry(RealDbTestSupport.BASELINE_USER_ID,
+                                jobId));
+                        return "ok:" + data.job().jobId();
+                    } catch (HarnessJobException e) {
+                        return "fail:" + e.getReasonCode();
+                    }
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            List<String> results = new ArrayList<>();
+            for (Future<String> future : futures) {
+                results.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** 并发 create（M1）：每个线程独立事务、独立幂等键/同键由调用方决定，返回 ok:jobId / fail:code。 */
+    private static List<String> runConcurrentCreates(long taskId, List<String> idempotencyKeys)
+            throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(idempotencyKeys.size());
+        CountDownLatch ready = new CountDownLatch(idempotencyKeys.size());
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (String key : idempotencyKeys) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await(5, TimeUnit.SECONDS);
+                    try {
+                        InternalJobCreateData data = inTx(() -> service.create(
+                                new InternalJobCreateRequest(taskId, "run-create-concurrent",
+                                        "shell_exec", key, randomHex(), "echo hi", 900)));
+                        return "ok:" + data.jobId();
+                    } catch (HarnessJobException e) {
+                        return "fail:" + e.getReasonCode();
+                    }
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            List<String> results = new ArrayList<>();
+            for (Future<String> future : futures) {
+                // 死锁/锁等待超时会以异常形式炸在这里，不会被当成业务失败吞掉
+                results.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static String randomHex() {

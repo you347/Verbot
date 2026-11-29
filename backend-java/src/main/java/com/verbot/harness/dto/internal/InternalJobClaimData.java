@@ -13,6 +13,8 @@ public record InternalJobClaimData(
         String state,
         Long taskId,
         String runId,
+        String retryOfJobId,
+        Integer retryDepth,
         Long userId,
         String tool,
         String argsHash,

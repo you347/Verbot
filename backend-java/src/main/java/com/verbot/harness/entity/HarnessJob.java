@@ -28,6 +28,10 @@ public class HarnessJob {
 
     private String runId;
 
+    private String retryOfJobId;
+
+    private Integer retryDepth;
+
     private Long agentId;
 
     private Long userId;
@@ -110,6 +114,22 @@ public class HarnessJob {
 
     public void setRunId(String runId) {
         this.runId = runId;
+    }
+
+    public String getRetryOfJobId() {
+        return retryOfJobId;
+    }
+
+    public void setRetryOfJobId(String retryOfJobId) {
+        this.retryOfJobId = retryOfJobId;
+    }
+
+    public Integer getRetryDepth() {
+        return retryDepth;
+    }
+
+    public void setRetryDepth(Integer retryDepth) {
+        this.retryDepth = retryDepth;
     }
 
     public Long getAgentId() {

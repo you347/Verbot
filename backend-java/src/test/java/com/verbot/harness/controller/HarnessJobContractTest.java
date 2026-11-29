@@ -1,5 +1,10 @@
 package com.verbot.harness.controller;
 
+import com.verbot.harness.dto.JobPublic;
+import com.verbot.harness.dto.JobRetryData;
+import com.verbot.harness.dto.internal.InternalJob;
+import com.verbot.harness.dto.internal.InternalJobClaimData;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
@@ -11,6 +16,8 @@ import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -64,7 +71,7 @@ class HarnessJobContractTest {
     }
 
     @Test
-    @DisplayName("端点冻结：公共 4 个 + 内部 6 个，方法与 operationId 一致")
+    @DisplayName("端点冻结：公共 5 个 + 内部 6 个，方法与 operationId 一致")
     void endpointsFrozen() throws Exception {
         Map<String, Object> root = loadContract();
         Map<String, String> expected = new LinkedHashMap<>();
@@ -72,6 +79,7 @@ class HarnessJobContractTest {
         expected.put("/api/v1/jobs/{job_id}#get", "getJob");
         expected.put("/api/v1/jobs/{job_id}/output#get", "getJobOutput");
         expected.put("/api/v1/jobs/{job_id}/cancel#post", "cancelJob");
+        expected.put("/api/v1/jobs/{job_id}/retry#post", "retryJob");
         expected.put("/api/v1/internal/harness/jobs#post", "internalCreateHarnessJob");
         expected.put("/api/v1/internal/harness/jobs#get", "internalListHarnessJobs");
         expected.put("/api/v1/internal/harness/jobs/{job_id}/claim#post", "internalClaimHarnessJob");
@@ -139,6 +147,71 @@ class HarnessJobContractTest {
         Map<String, Object> jobState = schema(root, "JobState");
         assertEquals(List.of("queued", "running", "cancel_requested", "succeeded", "failed",
                 "timed_out", "cancelled", "cancel_failed", "unknown"), jobState.get("enum"));
+    }
+
+    @Test
+    @DisplayName("人工 retry 冻结：响应键恰好 200/400/401/404/409/429/503、429/503 schema、JobRetryData 字段")
+    @SuppressWarnings("unchecked")
+    void retryFrozen() throws Exception {
+        Map<String, Object> root = loadContract();
+        Map<String, Object> operation = operation(root, "/api/v1/jobs/{job_id}/retry", "post");
+        assertEquals("retryJob", operation.get("operationId"));
+
+        Map<String, Object> responses = (Map<String, Object>) operation.get("responses");
+        assertNotNull(responses);
+        // 用集合等值冻结：新增/删除任一响应码（含悄悄删掉 429/503）都会变红。
+        // 401 是该端点既有声明（登录态接口），不在 M2 新增范围，但必须一起冻结。
+        assertEquals(new TreeSet<>(Set.of("200", "400", "401", "404", "409", "429", "503")),
+                new TreeSet<>(responses.keySet()),
+                "retry 端点响应码集合必须恰好是 {200,400,401,404,409,429,503}");
+        assertNotNull(responses.get("409"), "409 语义保持不变");
+        for (String status : List.of("429", "503")) {
+            Map<String, Object> schema = responseSchema(root, responses, status);
+            assertFalse(schema.isEmpty(), status + " 响应 schema 不得为空");
+        }
+
+        Map<String, Object> retry = schema(root, "JobRetryData");
+        assertEquals(List.of("job", "retried_from", "retry_depth"), retry.get("required"));
+        Map<String, Object> retryProps = (Map<String, Object>) retry.get("properties");
+        assertEquals(retryProps.keySet().stream().sorted().toList(),
+                recordFields(JobRetryData.class).stream().sorted().toList());
+
+        for (Class<?> dto : List.of(JobPublic.class, InternalJob.class, InternalJobClaimData.class)) {
+            Map<String, Object> dtoSchema = schema(root, dto.getSimpleName());
+            Map<String, Object> props = (Map<String, Object>) dtoSchema.get("properties");
+            assertEquals(props.keySet().stream().sorted().toList(),
+                    recordFields(dto).stream().sorted().toList(), dto.getSimpleName() + " 字段漂移");
+            assertTrue(props.containsKey("retry_of_job_id"));
+            assertTrue(props.containsKey("retry_depth"));
+        }
+    }
+
+    /** 取某个状态码的响应 schema；若为 {@code $ref} 则顺带校验引用不悬空。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> responseSchema(
+            Map<String, Object> root, Map<String, Object> responses, String status) {
+        Map<String, Object> response = (Map<String, Object>) responses.get(status);
+        assertNotNull(response, "契约缺少响应：" + status);
+        Map<String, Object> content = (Map<String, Object>) response.get("content");
+        assertNotNull(content, status + " 必须声明 content");
+        Map<String, Object> json = (Map<String, Object>) content.get("application/json");
+        assertNotNull(json, status + " 必须声明 application/json 错误响应体");
+        Map<String, Object> schema = (Map<String, Object>) json.get("schema");
+        assertNotNull(schema, status + " 必须声明 schema");
+        String ref = (String) schema.get("$ref");
+        if (ref != null) {
+            String prefix = "#/components/schemas/";
+            assertTrue(ref.startsWith(prefix), status + " schema $ref 必须指向 components.schemas");
+            assertNotNull(schema(root, ref.substring(prefix.length())), status + " schema 引用不得悬空");
+        }
+        return schema;
+    }
+
+    private static List<String> recordFields(Class<?> recordType) {
+        return List.of(recordType.getRecordComponents()).stream()
+                .map(component -> component.getName()
+                        .replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase())
+                .toList();
     }
 
     @Test

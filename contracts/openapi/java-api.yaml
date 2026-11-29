@@ -2030,6 +2030,13 @@ paths:
         触发其**既有** run（不新建 run/task/mandate）。
         幂等：running 返回当前成员投影（`idempotent=true`）；父任务已终态返回
         `team_run_state=ended`；不重复启动。
+        R-10J（additive 语义，无 schema 变更）：Java 在启动时为父任务创建/复用一条
+        **不占并发槽**的父 `task_runs` 行，并把其 `run_id` 下发给 Python；Python 每 30s
+        经 `PUT /api/v1/callback/tasks/{task_id}/runs/{run_id}/heartbeat` 上报父心跳，
+        看门狗据此判定失联（成员全部终态后的汇总期不再按 `tasks.updated_at` 误杀）。
+        父任务终态回调携带该 `run_id`，run 收口为 `ended`（completed/error/cancelled）。
+        契约 additive：请求/响应字段零变更（`TeamRunPayload.run_id` 早已存在），
+        旧调用方无需改动；`run_id` 缺失时 Python 跳过父心跳，行为与改前一致。
         汇总：父 `tasks.result_summary`/`work_reports` 由既有 callback 路径写入；
         非 critical 成员失败 → 结果 `partial`（下游 blocked），critical 失败 → 父 `error`；
         不新增任务状态/事件/WS。
@@ -5012,6 +5019,11 @@ paths:
         Python 每 30 秒调用一次，**只更新 task_runs.heartbeat_at**，不改 tasks.status；
         task_status 回调不再承担心跳语义（T0-2a）。
 
+        R-10J（additive 语义）：团队父任务同样通过本端点心跳（run 由 Java 在
+        `POST /api/v1/tasks/{task_id}/team-run` 时创建/复用，不占并发槽）；
+        `TaskWatchdog` 的 stale 判定对「有 active run 心跳」的任务按心跳判，
+        心跳停止（Python 进程挂掉）后仍会按阈值收口，不会永不超时。
+
         契约口径：路径归 /api/v1/callback/**（ADR D1/R1；
         `doc/架构决策记录.md:19,249,264-275`），security 用 internalKey；
         请求体可为空，或只带 heartbeat_at / host。
@@ -6286,6 +6298,67 @@ paths:
           description: 未登录或 Token 失效（业务码 40101）
         '404':
           description: Job 不存在、不属于当前用户或所属任务已软删（业务码 40401，不枚举）
+
+  /api/v1/jobs/{job_id}/retry:
+    post:
+      operationId: retryJob
+      tags:
+        - job
+      summary: 手动重试已失败的 Harness Job（创建新 Job，不改原 Job）
+      description: |
+        仅允许 `state=failed|timed_out` 的 Job 手动重试；`unknown/cancelled/cancel_failed/
+        succeeded/queued/running/cancel_requested` 一律 409 `JOB_NOT_RETRYABLE`。
+
+        - 归属：`harness_jobs.user_id` = 当前登录用户；任务不存在/软删统一 404；
+        - 重试创建**新 job_id**，复制 task/run/agent/tool/args_hash/args_preview/timeout，
+          写 `retry_of_job_id` 与 `retry_depth+1`；原 Job 保持终态不变；
+        - 幂等键固定为 `sha256(job-retry|user_id|original_job_id)`，重复请求返回同一新 Job；
+        - `retry_depth` 最大 3，超过返回 409 `JOB_RETRY_LIMIT`；
+        - Python claim 新 Job 后必须从原 Job 的 `request.json` 复制重放参数，
+          缺失或 args_hash/tool/task/run 不一致时新 Job 失败，绝不猜参数；
+        - 本接口是**人工显式重试**，不提供任何自动重试语义。
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          description: 原 Job ID（UUID，36 字符）
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 重试 Job 已创建或幂等返回
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/JobRetryData'
+        '400':
+          description: job_id 格式非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: Job 不存在、不属于当前用户或所属任务已软删（业务码 40401，不枚举）
+        '409':
+          description: 状态不可重试或超过重试层数（JOB_NOT_RETRYABLE / JOB_RETRY_LIMIT）
+        '429':
+          description: 用户排队中的 Job 已达上限（JOB_LIMIT_EXCEEDED，业务码 42901）
+          content:
+            application/json:
+              schema:
+                # 复用统一响应体 ApiResponse：{code:42901, message, data:{reason_code}}
+                $ref: '#/components/schemas/ApiResponse'
+        '503':
+          description: 后台任务暂不可用（HARNESS_SPOOL_UNAVAILABLE / HARNESS_JOBS_DISABLED，业务码 50001）
+          content:
+            application/json:
+              schema:
+                # 复用统一响应体 ApiResponse：{code:50001, message, data:{reason_code}}
+                $ref: '#/components/schemas/ApiResponse'
 
   /api/v1/jobs/{job_id}/output:
     get:
@@ -13263,6 +13336,16 @@ components:
           nullable: true
           maxLength: 64
           description: 运行实例 ID（task_runs.run_id，可空）
+        retry_of_job_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 原 Job ID；非空表示这是人工重试创建的新 Job
+        retry_depth:
+          type: integer
+          minimum: 0
+          maximum: 3
+          description: 人工重试层数；0=原始 Job
         agent_id:
           type: integer
           format: int64
@@ -13423,6 +13506,26 @@ components:
           type: boolean
           description: 是否已确认取消（仅 state=cancelled 时为 true）
 
+    JobRetryData:
+      type: object
+      description: 人工重试响应；原 Job 不变，job 为新创建的 queued Job
+      required:
+        - job
+        - retried_from
+        - retry_depth
+      properties:
+        job:
+          $ref: '#/components/schemas/JobPublic'
+        retried_from:
+          type: string
+          format: uuid
+          description: 原 Job ID
+        retry_depth:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: 新 Job 的重试层数
+
     InternalJobCreateRequest:
       type: object
       description: |
@@ -13541,6 +13644,16 @@ components:
           type: string
           nullable: true
           maxLength: 64
+        retry_of_job_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 原 Job ID；Python 据此复制 request.json 重放参数
+        retry_depth:
+          type: integer
+          minimum: 0
+          maximum: 3
+          description: 人工重试层数；0=原始 Job
         agent_id:
           type: integer
           format: int64
@@ -13706,6 +13819,16 @@ components:
           type: string
           nullable: true
           maxLength: 64
+        retry_of_job_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 原 Job ID；非空时 Python 必须复制并校验原 request.json
+        retry_depth:
+          type: integer
+          minimum: 0
+          maximum: 3
+          description: 人工重试层数；0=原始 Job
         tool:
           type: string
           maxLength: 64

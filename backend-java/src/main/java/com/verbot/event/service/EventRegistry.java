@@ -143,6 +143,9 @@ public final class EventRegistry {
                     "job:{job_id}:cancel_failed", List.of("job_id", "state"), "public"),
             new EventSpec("job_unknown", Producer.JAVA, false, Status.IMPLEMENTED,
                     null, List.of("job_id", "state"), "public"),
+            new EventSpec("job_retry_requested", Producer.JAVA, false, Status.IMPLEMENTED,
+                    "job:{job_id}:retry_requested",
+                    List.of("job_id", "retry_of_job_id", "retry_depth"), "public"),
 
             // ------------------------- 工具执行账本（C3-J；producer=java） -------------------------
             // payload 只允许短字段：execution_id/tool/attempt_no/error_class/delay_ms/error_code；
