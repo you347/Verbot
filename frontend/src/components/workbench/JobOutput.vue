@@ -10,11 +10,15 @@
  *   - 长文本不做完整虚拟化，但只渲染末尾窗口，避免大输出卡死。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useJobStore } from '@/stores/job'
-import { jobStateLabel, type JobStream } from '@/api/job'
+import { isRetryableJobState, jobStateLabel, type JobStream } from '@/api/job'
 
 /** 单次渲染的最大字符数（存储层另有 1M 上限；这里只限制 DOM 节点文本） */
 const JOB_OUTPUT_DISPLAY_LIMIT = 200_000
+/** 人工重试会重复执行副作用，确认文案在两个 Job 入口保持一致 */
+const JOB_RETRY_CONFIRM_MESSAGE =
+  '将创建新后台任务并重新执行，可能重复副作用。原 Job 保持不变，确定继续？'
 
 const props = defineProps<{ job_id: string }>()
 
@@ -32,6 +36,9 @@ const expired = computed(() => stream_state.value?.expired === true)
 const loading = computed(() => stream_state.value?.loading === true)
 const stream_error = computed(() => stream_state.value?.error ?? '')
 const job_error = computed(() => store.jobErrorOf(props.job_id))
+const retry_error = computed(() => store.retryErrorOf(props.job_id))
+const can_retry = computed(() => isRetryableJobState(job.value?.state))
+const retrying = computed(() => store.isJobRetrying(props.job_id))
 const omitted_chars = computed(() => stream_state.value?.omitted_chars ?? 0)
 
 /** 只渲染末尾窗口：截断只影响 DOM，不影响 JobStore 的 cursor 语义 */
@@ -66,6 +73,22 @@ function select_stream(stream: JobStream): void {
 /** 手动刷新当前流（不重置 cursor；缺口由 store 检测并重载） */
 function refresh(): void {
   void store.pullOutput(props.job_id, active_stream.value)
+}
+
+/** 明确确认重复副作用后才提交人工重试；取消/关闭确认框不产生请求 */
+async function retry(): Promise<void> {
+  if (!can_retry.value || retrying.value) return
+  try {
+    await ElMessageBox.confirm(JOB_RETRY_CONFIRM_MESSAGE, '确认重试后台任务', {
+      confirmButtonText: '确认重试',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  const result = await store.retryJob(props.job_id)
+  if (result) ElMessage.success(`已创建新后台任务（重试层数 ${result.retry_depth}）`)
 }
 
 /** 自动滚动：仅当开关打开且文本增长时滚到底部 */
@@ -106,6 +129,14 @@ watch(
       </span>
       <span v-if="job?.exit_code != null" class="jobout__exit">exit {{ job.exit_code }}</span>
       <button
+        v-if="can_retry"
+        type="button"
+        class="jobout__retry"
+        :disabled="retrying"
+        data-job-retry
+        @click="retry"
+      >{{ retrying ? '提交中…' : '重试' }}</button>
+      <button
         type="button"
         class="jobout__refresh"
         :disabled="loading"
@@ -113,6 +144,10 @@ watch(
         @click="refresh"
       >{{ loading ? '读取中…' : '刷新' }}</button>
     </header>
+
+    <p v-if="job?.retry_of_job_id" class="jobout__retry-origin" data-job-retry-origin>
+      重试层数 {{ job.retry_depth ?? 0 }} · 来源 Job {{ job.retry_of_job_id }}
+    </p>
 
     <div class="jobout__tabs">
       <button
@@ -144,6 +179,9 @@ watch(
     </p>
     <p v-if="omitted_chars > 0" class="jobout__mark is-warn">
       本地仅保留末尾输出（已省略前 {{ omitted_chars.toLocaleString('zh-CN') }} 字符）
+    </p>
+    <p v-if="retry_error" class="jobout__mark is-error" data-job-retry-error>
+      {{ retry_error }}
     </p>
     <p v-if="stream_error" class="jobout__mark is-error">{{ stream_error }}</p>
     <p v-else-if="job_error" class="jobout__mark is-error">{{ job_error }}</p>
@@ -206,8 +244,8 @@ watch(
   font-variant-numeric: tabular-nums;
 }
 
-.jobout__refresh {
-  margin-left: auto;
+.jobout__refresh,
+.jobout__retry {
   border: 1px solid var(--border-1, rgba(127, 127, 127, 0.3));
   border-radius: 999px;
   background: transparent;
@@ -216,9 +254,21 @@ watch(
   padding: 2px 10px;
   cursor: pointer;
 }
-.jobout__refresh:disabled {
+.jobout__refresh {
+  margin-left: auto;
+}
+.jobout__refresh:disabled,
+.jobout__retry:disabled {
   opacity: 0.5;
   cursor: progress;
+}
+
+.jobout__retry-origin {
+  margin: 0;
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .jobout__tabs {

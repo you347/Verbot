@@ -12,15 +12,19 @@
  *      响应 next_cursor 与预期（cursor + UTF-8 字节数）不一致时重载该流。
  *   4. 取消状态机 idle→requesting→cancel_requested→cancelled/cancel_failed；
  *      confirmed=false 时不得显示「已安全停止」。
+ *   5. 人工重试同一原 Job 单飞，仅 failed/timed_out 可提交；成功后保留原 Job，
+ *      将新 Job 加入 task 索引并启动轮询，409/其它错误内联可见。
  */
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import * as jobApi from '@/api/job'
 import { ApiError } from '@/api/request'
 import {
+  isRetryableJobState,
   isTerminalJobState,
   type JobCancelData,
   type JobPublic,
+  type JobRetryData,
   type JobState,
   type JobStream
 } from '@/api/job'
@@ -136,6 +140,10 @@ export const useJobStore = defineStore('job', () => {
   const task_errors = ref<Map<number, string>>(new Map())
   /** job_id → 详情刷新错误 */
   const job_errors = ref<Map<string, string>>(new Map())
+  /** job_id → 人工重试请求错误（独立于详情/输出错误） */
+  const retry_errors = ref<Map<string, string>>(new Map())
+  /** job_id → 是否正在提交人工重试 */
+  const retrying_jobs = ref<Map<string, boolean>>(new Map())
 
   /* --------------------------------- 轮询内部状态 ---------------------------- */
   interface PollEntry {
@@ -147,6 +155,7 @@ export const useJobStore = defineStore('job', () => {
   const pollers = new Map<string, PollEntry>()
   const refresh_in_flight = new Map<string, Promise<void>>()
   const output_in_flight = new Map<string, Promise<void>>()
+  const retry_in_flight = new Map<string, Promise<JobRetryData | null>>()
   const output_queued = new Set<string>()
 
   let disposed = false
@@ -219,6 +228,16 @@ export const useJobStore = defineStore('job', () => {
     return job_errors.value.get(job_id) ?? ''
   }
 
+  /** 人工重试错误（空串=无错） */
+  function retryErrorOf(job_id: string): string {
+    return retry_errors.value.get(job_id) ?? ''
+  }
+
+  /** 人工重试是否正在提交（按钮禁用/文案用） */
+  function isJobRetrying(job_id: string): boolean {
+    return retrying_jobs.value.get(job_id) === true
+  }
+
   /* --------------------------------- 基础写入 -------------------------------- */
 
   function put_job(job: JobPublic): void {
@@ -276,6 +295,20 @@ export const useJobStore = defineStore('job', () => {
     if (message) next.set(job_id, message)
     else next.delete(job_id)
     job_errors.value = next
+  }
+
+  function set_retry_error(job_id: string, message: string): void {
+    const next = new Map(retry_errors.value)
+    if (message) next.set(job_id, message)
+    else next.delete(job_id)
+    retry_errors.value = next
+  }
+
+  function set_retrying(job_id: string, value: boolean): void {
+    const next = new Map(retrying_jobs.value)
+    if (value) next.set(job_id, true)
+    else next.delete(job_id)
+    retrying_jobs.value = next
   }
 
   /** 把服务端状态映射到本地取消状态机（只覆盖已发起取消的 Job） */
@@ -667,6 +700,61 @@ export const useJobStore = defineStore('job', () => {
     }
   }
 
+  /* --------------------------------- 人工重试 -------------------------------- */
+
+  /** 提交人工重试（同一原 Job 单飞；成功后加入新 Job 并启动轮询） */
+  function retryJob(job_id: string): Promise<JobRetryData | null> {
+    const running = retry_in_flight.get(job_id)
+    if (running) return running
+
+    const source = jobs.value.get(job_id)
+    if (!source) {
+      set_retry_error(job_id, '后台任务尚未加载，无法重试')
+      return Promise.resolve(null)
+    }
+    if (!isRetryableJobState(source.state)) {
+      set_retry_error(job_id, '当前 Job 状态不可重试（仅失败/超时可重试）')
+      return Promise.resolve(null)
+    }
+
+    bind_visibility()
+    set_retrying(job_id, true)
+    set_retry_error(job_id, '')
+    const promise = do_retry_job(job_id).finally(() => {
+      retry_in_flight.delete(job_id)
+    })
+    retry_in_flight.set(job_id, promise)
+    return promise
+  }
+
+  async function do_retry_job(job_id: string): Promise<JobRetryData | null> {
+    try {
+      const data = await jobApi.retryJob(job_id)
+      if (!data?.job?.job_id || !data.retried_from || !Number.isFinite(data.retry_depth)) {
+        throw new Error('重试响应不完整')
+      }
+      if (data.job.job_id === job_id) throw new Error('重试响应未创建新 Job')
+
+      // 顶层 retried_from/retry_depth 与 JobPublic 同源；补全可选展示字段，不猜值。
+      const created: JobPublic = {
+        ...data.job,
+        retry_of_job_id: data.job.retry_of_job_id ?? data.retried_from,
+        retry_depth: data.job.retry_depth ?? data.retry_depth
+      }
+      put_job(created)
+      set_retry_error(job_id, '')
+      if (isTerminalJobState(created.state)) stop_polling(created.job_id)
+      else ensure_polling(created.job_id)
+      return { ...data, job: created }
+    } catch (error) {
+      const prefix = error_code(error) === 409 ? '重试冲突（409）' : '重试失败'
+      set_retry_error(job_id, `${prefix}：${error_text(error)}`)
+      return null
+    } finally {
+      set_retrying(job_id, false)
+    }
+  }
+
   /* ------------------------------- WS 事件入口 ------------------------------ */
 
   /**
@@ -686,6 +774,8 @@ export const useJobStore = defineStore('job', () => {
       job_id: data.job_id,
       task_id: data.task_id ?? existing?.task_id ?? 0,
       run_id: existing?.run_id ?? null,
+      retry_of_job_id: existing?.retry_of_job_id ?? null,
+      retry_depth: existing?.retry_depth ?? 0,
       agent_id: existing?.agent_id ?? null,
       tool: existing?.tool ?? '',
       state,
@@ -797,6 +887,7 @@ export const useJobStore = defineStore('job', () => {
     pollers.clear()
     refresh_in_flight.clear()
     output_in_flight.clear()
+    retry_in_flight.clear()
     output_queued.clear()
     if (
       visibility_bound &&
@@ -821,6 +912,8 @@ export const useJobStore = defineStore('job', () => {
     cancels,
     task_errors,
     job_errors,
+    retry_errors,
+    retrying_jobs,
     // getters
     activeJobIds,
     activeJobs,
@@ -832,12 +925,15 @@ export const useJobStore = defineStore('job', () => {
     isCancelConfirmed,
     taskErrorOf,
     jobErrorOf,
+    retryErrorOf,
+    isJobRetrying,
     // actions
     fetchJobs,
     refreshJob,
     openJob,
     pullOutput,
     cancelJob,
+    retryJob,
     applyJobStatus,
     applyOutputAvailable,
     resetOutputSeqBaselines,
