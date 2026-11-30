@@ -303,6 +303,10 @@ class AutonomyCenterRealDbTest {
 
         assertEquals("paused", goalMapper.selectOwned(first.getId(), USER).getStatus());
         assertEquals("paused", goalMapper.selectOwned(manualPaused.getId(), USER).getStatus());
+        assertEquals("pause_all", goalMapper.selectOwned(first.getId(), USER).getPausedBy(),
+                "pause-all 必须写正式列 paused_by=pause_all");
+        assertEquals("user", goalMapper.selectOwned(manualPaused.getId(), USER).getPausedBy(),
+                "用户手动暂停写 paused_by=user，resume-all 不会误恢复");
         assertFalse(policyService.get(USER).enabled());
 
         AutonomyOverviewView overview = centerService.overview(USER);
@@ -362,10 +366,12 @@ class AutonomyCenterRealDbTest {
 
         AgentGoal resumedGoal = goalMapper.selectOwned(marked.getId(), USER);
         assertEquals("active", resumedGoal.getStatus());
+        assertNull(resumedGoal.getPausedBy(), "恢复后必须清空 paused_by");
         assertTrue(resumedGoal.getNextActionAt().isAfter(now.plusMinutes(4)),
                 "过期 next_action_at 应推到 grace 之后，避免恢复瞬间补跑");
         assertEquals("paused", goalMapper.selectOwned(manual.getId(), USER).getStatus(),
                 "用户手动暂停的目标不得被 resume-all 恢复");
+        assertEquals("user", goalMapper.selectOwned(manual.getId(), USER).getPausedBy());
         assertTrue(policyService.get(USER).enabled());
 
         // 不补跑：触发器扫描不会为恢复的目标生成 timer 事件

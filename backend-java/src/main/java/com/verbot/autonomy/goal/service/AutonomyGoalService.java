@@ -264,16 +264,19 @@ public class AutonomyGoalService {
             return toView(current);
         }
 
+        // K-02：暂停来源正式列。用户手动暂停写 user；其它迁移清空。
+        // 非状态变更的 patch 保留原来源（否则改标题会把 pause_all 误标成 user）。
+        String pausedBy = statusChanged
+                ? (targetStatus == AutonomyGoalStatus.PAUSED ? "user" : null)
+                : current.getPausedBy();
         int rows = mapper.updateOwned(id, userId, current.getVersion(), title, successCriteria,
-                targetStatus.code(), priority, level, budgetJson, expiresAt);
+                targetStatus.code(), pausedBy, priority, level, budgetJson, expiresAt);
         if (rows == 0) {
             throw AutonomyGoalException.conflict("AUTONOMY_VERSION_CONFLICT",
                     "目标版本已变化，请刷新后重试");
         }
         AgentGoal updated = mapper.selectOwned(id, userId);
         if (statusChanged) {
-            // K-02：用户手动改状态后清掉 pause-all 标记，resume-all 不再自动恢复该目标
-            mapper.clearPauseAllMarker(id, userId);
             String eventType = AutonomyGoalStatus.eventName(currentStatus, targetStatus);
             appendGoalEvent(updated, eventType,
                     AutonomyGoalStatus.semanticKey(id, targetStatus), payload(updated, false));

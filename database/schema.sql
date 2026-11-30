@@ -1323,6 +1323,7 @@ CREATE TABLE agent_goals (
   objective         TEXT            DEFAULT NULL COMMENT '目标描述（给模型/用户看的意图）',
   success_criteria  TEXT            DEFAULT NULL COMMENT '成功标准（可验证；K-G 验证依据）',
   status            VARCHAR(16)     NOT NULL DEFAULT 'active' COMMENT 'active/paused/achieved/abandoned',
+  paused_by         VARCHAR(16)     DEFAULT NULL COMMENT '暂停来源：user/pause_all（K-02；NULL=非暂停态或历史数据未标注）',
   priority          INT             NOT NULL DEFAULT 50 COMMENT '优先级（数值越大越优先；默认 50）',
   autonomy_level    VARCHAR(16)     NOT NULL DEFAULT 'L2' COMMENT '自主等级（L1/L2/L3；默认 L2）',
   budget_json       JSON            DEFAULT NULL COMMENT '目标预算快照（token/费用/时长/工具次数/并发）',
