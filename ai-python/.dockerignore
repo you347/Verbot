@@ -1,0 +1,32 @@
+# ai-python 镜像构建上下文排除项
+# 目标：镜像内不含密钥、运行时数据、测试产物与虚拟环境。
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 运行时数据（compose 用 bind mount 提供）
+data/
+output/
+.run/
+*.sqlite
+*.sqlite-*
+
+# 非服务运行必需的内容
+tests/
+evals/
+sandbox/
+demo-workspace/
+*.log
+*.out.txt
+
+.git/
+.gitignore
+.venv/
+venv/

@@ -1,0 +1,16 @@
+# frontend 镜像构建上下文排除项
+.env
+.env.*
+!.env.example
+
+# 依赖与构建产物（镜像内 npm ci + build）
+node_modules/
+dist/
+
+# 测试与本地日志
+tests/
+coverage/
+*.log
+
+.git/
+.gitignore
