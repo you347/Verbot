@@ -535,6 +535,72 @@ class TeamRunRequest(BaseModel):
     )
 
 
+# ---------------------------------------------------------------------------
+# H3-02 恢复：checkpoint 短视图 / waiting_input 重挂
+# ---------------------------------------------------------------------------
+
+
+class RecoveryCheckpointData(BaseModel):
+    """``GET /internal/tasks/{task_id}/recovery/checkpoint`` 的 data。
+
+    只含判定/重挂所需短字段；**不含**消息、工具参数、正文或密钥。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_id: int = Field(gt=0, description="任务 ID")
+    source_run_id: str = Field(description="源 run_id")
+    state: str = Field(description="Python 图状态短枚举")
+    interrupts: int = Field(ge=0, description="待处理中断数量")
+    boundary: str = Field(description="clean/waiting_input/dirty/unknown")
+    unknown_tool: bool = Field(description="是否存在 unknown 终态的工具执行")
+    unfinished_non_idempotent_write: bool = Field(description="是否存在未完成的非幂等写")
+
+
+class RecoveryRehangRequest(BaseModel):
+    """``POST /internal/tasks/{task_id}/recovery/rehang`` 请求（H3-02）。
+
+    仅允许 ``waiting_input_rehang``：重发 plan/clarify 卡并置 waiting_input；
+    **不** resume、不执行工具、不猜用户决策。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    source_run_id: str = Field(min_length=1, max_length=64, description="源 run_id")
+    target_run_id: str = Field(min_length=1, max_length=64, description="目标 run_id（新 attempt）")
+    recovery_id: str = Field(min_length=1, max_length=64, description="H3-01 恢复记录 ID")
+    policy: str = Field(min_length=1, max_length=32, description="恢复策略（仅 waiting_input_rehang）")
+
+
+__all__ = [
+    "AgentConfig",
+    "AgentStartRequest",
+    "CommandMode",
+    "CommMessageRequest",
+    "DecomposeAgentInfo",
+    "DecomposeTaskRequest",
+    "InputType",
+    "MEMORY_REINDEX_MAX_ITEMS",
+    "MemoryReindexItem",
+    "MemoryReindexRequest",
+    "MandateRevokedRequest",
+    "PlanDecisionValue",
+    "RecoveryCheckpointData",
+    "RecoveryRehangRequest",
+    "SkillRef",
+    "SubtaskDescriptor",
+    "SupervisorTaskRequest",
+    "TaskExecuteRequest",
+    "TeamPlanRequest",
+    "TeamRunMemberRequest",
+    "TeamRunRequest",
+    "TaskInputRequest",
+    "TaskMandate",
+    "TaskPlanDecisionRequest",
+    "TaskPlanStepItem",
+]
+
+
 __all__ = [
     "AgentConfig",
     "AgentStartRequest",

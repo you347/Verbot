@@ -1,0 +1,402 @@
+"""任务级安全恢复：checkpoint 短视图 + waiting_input 重挂（H3-02）。
+
+是什么
+------
+Java 执行层在创建 target run 后调用本模块：只允许 ``waiting_input_rehang``，
+重新挂起 plan / clarify，**不** ``Command(resume)``、不执行工具、不猜用户决策。
+
+为什么独立
+----------
+``orchestrator`` 已持有共享编译图、落盘 checkpointer、面包屑与心跳；本模块只做
+「读 checkpoint 短视图」与「按唯一 interrupt 重发卡片并置 waiting_input」，
+不复制图/检查点逻辑，也不直读 Python SQLite（Java 经内部 HTTP 调用）。
+
+安全口径
+--------
+- checkpoint 视图只返回短字段（state/interrupts/boundary/unknown_tool/
+  unfinished_non_idempotent_write），不含消息、工具参数、正文或密钥；
+- 无法确认 §8.3 干净边界（非 plan/clarify 单中断）时一律 ``dirty/unknown``，
+  ``unknown_tool``/``unfinished_non_idempotent_write`` 取 True（fail-closed）；
+- 重挂失败显式抛 ``ApiError``，不伪造 succeeded；
+- 不调用 ``Command(resume)``，不写业务表。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from typing import Any, Optional
+
+from app.schemas.common import ApiError, ErrorCode
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "POLICY_WAITING_INPUT_REHANG",
+    "checkpoint_view",
+    "rehang",
+]
+
+#: H3-02 唯一允许的恢复策略（与 Java ``RecoveryEligibilityService`` 同值）。
+POLICY_WAITING_INPUT_REHANG = "waiting_input_rehang"
+
+_KIND_PLAN = "plan"
+_KIND_CLARIFY = "clarify"
+_KIND_UNSUPPORTED = "other"
+
+_WAITING_NODES = frozenset({"await_confirmation", "clarify"})
+
+
+# ---------------------------------------------------------------------------
+# 公共入口
+# ---------------------------------------------------------------------------
+
+
+async def checkpoint_view(
+    task_id: int,
+    source_run_id: str,
+    *,
+    graph: Any = None,
+    restore_ctx: Any = None,
+) -> dict[str, Any]:
+    """读取任务 checkpoint 的短视图（无副作用）。
+
+    Args:
+        task_id: 任务 ID。
+        source_run_id: 源 run（``task_runs.run_id``）；只用于回显，不参与定位 thread。
+        graph: 测试注入的编译图；缺省复用 ``orchestrator._get_task_graph()``。
+        restore_ctx: 测试注入的面包屑恢复函数；缺省走 orchestrator。
+
+    Raises:
+        ApiError: 参数非法 / checkpoint 不存在或不可读（404/409）。
+    """
+    _validate_ids(task_id, source_run_id)
+    snapshot = await _load_snapshot(task_id, graph=graph, restore_ctx=restore_ctx)
+    if snapshot is None:
+        raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 的 checkpoint 不存在",
+                       http_status=404)
+    payloads, node_names = _interrupt_payloads(snapshot)
+    kind = _single_kind(payloads)
+    state = _infer_state(snapshot, payloads)
+    boundary, unknown_tool, unfinished_write = _boundary(
+        snapshot, payloads, node_names, kind
+    )
+    return {
+        "task_id": int(task_id),
+        "source_run_id": str(source_run_id),
+        "state": state,
+        "interrupts": len(payloads),
+        "boundary": boundary,
+        "unknown_tool": unknown_tool,
+        "unfinished_non_idempotent_write": unfinished_write,
+    }
+
+
+async def rehang(
+    task_id: int,
+    source_run_id: str,
+    target_run_id: str,
+    recovery_id: str,
+    policy: str,
+    *,
+    graph: Any = None,
+    restore_ctx: Any = None,
+) -> dict[str, Any]:
+    """把 waiting_input 任务重新挂起（plan/clarify），只重发卡片，不续跑。
+
+    执行顺序（失败显式抛错，不伪造成功）：
+      1. 校验 policy 白名单与 run 对；
+      2. 恢复面包屑 ctx（或进程内 ctx），把 ``ctx.run_id`` 置 target 并写回面包屑；
+      3. 启动 run 心跳；
+      4. 读取 checkpoint 唯一 interrupt（0/多中断一律拒绝）；
+      5. plan：``_emit_plan_review`` + ``_park_for_plan_confirmation``；
+         clarify：**绕过** ``_emit_card_once`` 去重直接重发澄清卡 + 置 waiting_input；
+      6. 返回短结果（不返回卡片正文）。
+
+    Raises:
+        ApiError: 非法策略 / 无运行上下文 / 非唯一中断 / 不支持的挂起类型。
+    """
+    _validate_ids(task_id, source_run_id)
+    target = _require_text(target_run_id, "target_run_id")
+    recovery = _require_text(recovery_id, "recovery_id")
+    if source_run_id.strip().lower() == target.lower():
+        raise ApiError(ErrorCode.PARAM_INVALID, "source_run_id 与 target_run_id 不得相同",
+                       http_status=400)
+    if policy != POLICY_WAITING_INPUT_REHANG:
+        raise ApiError(ErrorCode.PARAM_INVALID,
+                       f"不支持的恢复策略（H3-02 仅 {POLICY_WAITING_INPUT_REHANG}）",
+                       http_status=400)
+
+    from app.core import orchestrator  # noqa: WPS433 - 避免模块加载期循环
+
+    loader = restore_ctx or orchestrator._restore_ctx_breadcrumb
+    ctx = orchestrator._running_tasks.get(int(task_id))
+    if ctx is None:
+        ctx = await loader(int(task_id))
+    if ctx is None:
+        raise ApiError(ErrorCode.NOT_FOUND,
+                       f"任务 {task_id} 缺少可恢复的运行上下文（面包屑不存在）",
+                       http_status=409)
+
+    # 1) run_id 切到 target 后再写面包屑：后续心跳/回调都按新 attempt 记账。
+    ctx.run_id = target
+    orchestrator._running_tasks[int(task_id)] = ctx
+    await orchestrator._remember_ctx_breadcrumb(ctx)
+    orchestrator._start_run_heartbeat(ctx)
+
+    snapshot = await _load_snapshot(task_id, graph=graph, restore_ctx=loader)
+    if snapshot is None:
+        raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 的 checkpoint 不存在",
+                       http_status=409)
+    payloads, node_names = _interrupt_payloads(snapshot)
+    if len(payloads) != 1:
+        raise ApiError(ErrorCode.INTERNAL_ERROR,
+                       f"checkpoint 中断数量不是 1（实际 {len(payloads)}），拒绝重挂",
+                       http_status=409)
+    payload = payloads[0]
+    kind = _interrupt_kind(payload)
+    if kind == _KIND_UNSUPPORTED:
+        raise ApiError(ErrorCode.INTERNAL_ERROR,
+                       "checkpoint 挂起类型不是 plan/clarify，拒绝重挂",
+                       http_status=409)
+    if kind == _KIND_PLAN and node_names and not ("await_confirmation" in node_names):
+        # 计划载荷却不在确认节点：无法证明干净边界，fail-closed。
+        raise ApiError(ErrorCode.INTERNAL_ERROR,
+                       "plan 中断不在 await_confirmation 节点，拒绝重挂",
+                       http_status=409)
+
+    state = _state_mapping(ctx)
+    if kind == _KIND_PLAN:
+        ctx.waiting_clarify = False
+        plan_steps = list(payload.get("plan_steps") or [])
+        await orchestrator._emit_plan_review(
+            state,
+            plan_steps,
+            plan_hash=payload.get("plan_hash"),
+            plan_version=payload.get("plan_version"),
+        )
+        # 统一处置：置 waiting_input、状态回调 Java、通知、写回面包屑。
+        await orchestrator._park_for_plan_confirmation(ctx, payload)
+    else:
+        await _reemit_clarify_card(state, payload)
+        ctx.waiting_clarify = True
+        ctx.waiting_confirmation = False
+        await orchestrator._remember_ctx_breadcrumb(ctx)
+        await _mark_waiting_input(ctx)
+
+    logger.info(
+        "恢复重挂完成：task_id=%s source_run_id=%s target_run_id=%s recovery_id=%s kind=%s",
+        task_id, source_run_id, target, recovery, kind,
+    )
+    return {
+        "task_id": int(task_id),
+        "source_run_id": str(source_run_id),
+        "target_run_id": target,
+        "recovery_id": recovery,
+        "policy": policy,
+        "kind": kind,
+        "status": "waiting_input",
+    }
+
+
+# ---------------------------------------------------------------------------
+# checkpoint 读取与判定投影
+# ---------------------------------------------------------------------------
+
+
+async def _load_snapshot(task_id: int, *, graph: Any = None,
+                         restore_ctx: Any = None) -> Any:
+    """读取 LangGraph 最新 StateSnapshot；无 checkpoint 返回 None。"""
+    from app.core import orchestrator  # noqa: WPS433
+
+    compiled = graph or orchestrator._get_task_graph()
+    ctx = orchestrator._running_tasks.get(int(task_id))
+    if ctx is None:
+        loader = restore_ctx or orchestrator._restore_ctx_breadcrumb
+        try:
+            ctx = await loader(int(task_id))
+        except Exception:  # noqa: BLE001 - 面包屑只用于 legacy thread，缺失不阻断 task:{id}
+            ctx = None
+    legacy_thread_id = getattr(ctx, "legacy_thread_id", None) if ctx is not None else None
+    config = {
+        "configurable": {
+            "thread_id": orchestrator._task_thread_id(
+                session_id=getattr(ctx, "session_id", None) if ctx is not None else None,
+                user_id=getattr(ctx, "user_id", 0) if ctx is not None else 0,
+                agent_id=getattr(ctx, "agent_id", 0) if ctx is not None else 0,
+                task_id=int(task_id),
+                legacy_thread_id=legacy_thread_id or None,
+            )
+        }
+    }
+    try:
+        snapshot = await compiled.aget_state(config)
+    except Exception as exc:  # noqa: BLE001 - checkpoint 不可读必须显式失败
+        logger.warning("读取 checkpoint 失败：task_id=%s error=%s", task_id, type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR, "checkpoint 不可读", http_status=409) from exc
+    if snapshot is None:
+        return None
+    values = getattr(snapshot, "values", None)
+    created_at = getattr(snapshot, "created_at", None)
+    if created_at is None and (not values) and not getattr(snapshot, "next", ()):
+        return None
+    return snapshot
+
+
+def _interrupt_payloads(snapshot: Any) -> tuple[list[Any], set[str]]:
+    """取所有待处理 interrupt 的 value，并收集当前活跃节点名。"""
+    payloads: list[Any] = []
+    interrupts = getattr(snapshot, "interrupts", None)
+    if interrupts:
+        for item in interrupts:
+            payloads.append(getattr(item, "value", item))
+    else:
+        for task in getattr(snapshot, "tasks", ()) or ():
+            for item in getattr(task, "interrupts", ()) or ():
+                payloads.append(getattr(item, "value", item))
+    nodes: set[str] = set()
+    for task in getattr(snapshot, "tasks", ()) or ():
+        name = getattr(task, "name", None)
+        if name:
+            nodes.add(str(name))
+    for name in getattr(snapshot, "next", ()) or ():
+        nodes.add(str(name))
+    return payloads, nodes
+
+
+def _interrupt_kind(payload: Any) -> str:
+    """按冻结键集识别挂起类型（clarify 卡 / plan 确认 / 其它）。"""
+    if not isinstance(payload, Mapping):
+        return _KIND_UNSUPPORTED
+    if "resumeToken" in payload and "status" in payload:
+        return _KIND_CLARIFY
+    if "plan_steps" in payload or "ask" in payload:
+        return _KIND_PLAN
+    return _KIND_UNSUPPORTED
+
+
+def _single_kind(payloads: list[Any]) -> str:
+    return _interrupt_kind(payloads[0]) if len(payloads) == 1 else _KIND_UNSUPPORTED
+
+
+def _infer_state(snapshot: Any, payloads: list[Any]) -> str:
+    if payloads:
+        return "waiting_input"
+    values = getattr(snapshot, "values", None) or {}
+    if values.get("error"):
+        return "error"
+    if getattr(snapshot, "next", ()):
+        return "executing"
+    if values:
+        return "done"
+    return "idle"
+
+
+def _boundary(snapshot: Any, payloads: list[Any], nodes: set[str],
+              kind: str) -> tuple[str, bool, bool]:
+    """返回 (boundary, unknown_tool, unfinished_non_idempotent_write)。
+
+    只有「唯一 plan/clarify 中断且活跃节点属于等待节点」才认为是干净
+    waiting_input 边界；其余一律 dirty/unknown，并在无法枚举工具账本时
+    把 unknown_tool/unfinished_write 置 True（fail-closed）。
+    """
+    if len(payloads) == 1 and kind in (_KIND_PLAN, _KIND_CLARIFY) and (
+        not nodes or bool(nodes & _WAITING_NODES)
+    ):
+        if kind == _KIND_CLARIFY and "clarify" not in nodes and nodes:
+            return "dirty", True, True
+        if kind == _KIND_PLAN and "await_confirmation" not in nodes and nodes:
+            return "dirty", True, True
+        # plan 在执行前、clarify 在执行前：checkpoint 中没有工具执行。
+        return "waiting_input", False, False
+    if len(payloads) == 0:
+        values = getattr(snapshot, "values", None) or {}
+        if values and not getattr(snapshot, "next", ()):
+            return "clean", False, False
+        return "unknown", True, True
+    if len(payloads) > 1:
+        return "dirty", True, True
+    return "unknown", True, True
+
+
+# ---------------------------------------------------------------------------
+# 重挂辅助
+# ---------------------------------------------------------------------------
+
+
+def _state_mapping(ctx: Any) -> dict[str, Any]:
+    """把运行上下文投影成 orchestrator 事件函数所需的最小 state（不落库）。"""
+    return {
+        "task_id": int(getattr(ctx, "task_id")),
+        "agent_id": int(getattr(ctx, "agent_id", 0) or 0),
+        "user_id": int(getattr(ctx, "user_id", 0) or 0),
+        "session_id": str(getattr(ctx, "session_id", "") or ""),
+        "agent_config": getattr(ctx, "agent_config", None),
+        "context_isolated": False,
+    }
+
+
+async def _reemit_clarify_card(state: Mapping[str, Any], card: Mapping[str, Any]) -> None:
+    """绕过 ``_emit_card_once`` 去重，原样重发澄清卡（metadata.clarify）。"""
+    from app.core import clarify as clarify_module  # noqa: WPS433
+    from app.core import orchestrator  # noqa: WPS433
+
+    content = clarify_module._card_content(card)
+    await orchestrator._emit_conversation_message(
+        state,  # type: ignore[arg-type]
+        role="assistant",
+        content=content,
+        metadata={"clarify": dict(card)},
+    )
+
+
+async def _mark_waiting_input(ctx: Any) -> None:
+    """clarify 重挂后置 waiting_input（Agent 状态 + Java 任务状态 + 通知，均 best-effort）。"""
+    state = _state_mapping(ctx)
+    task_id = state["task_id"]
+    try:
+        from app.core.state import set_agent_status  # noqa: WPS433
+
+        agent_config = getattr(ctx, "agent_config", None)
+        await set_agent_status(
+            user_id=state["user_id"],
+            agent_id=state["agent_id"],
+            agent_name=str(getattr(agent_config, "name", "") or "agent"),
+            status="waiting_input",
+            task_id=task_id,
+            message="等待你补充澄清信息",
+        )
+    except Exception as exc:  # noqa: BLE001 - 状态置位失败不改变「卡已重发」事实
+        logger.warning("重挂 clarify 置 Agent 状态失败：task_id=%s error=%s",
+                       task_id, type(exc).__name__)
+    try:
+        from app.services.java_callback import get_java_callback_client  # noqa: WPS433
+
+        await get_java_callback_client().report_task_status(
+            task_id=task_id,
+            status="waiting_input",
+            run_id=str(getattr(ctx, "run_id", "") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("重挂 clarify 回调 Java 状态失败：task_id=%s error=%s",
+                       task_id, type(exc).__name__)
+
+
+# ---------------------------------------------------------------------------
+# 参数校验
+# ---------------------------------------------------------------------------
+
+
+def _validate_ids(task_id: int, source_run_id: str) -> None:
+    if not isinstance(task_id, int) or task_id <= 0:
+        raise ApiError(ErrorCode.PARAM_INVALID, "task_id 必须为正整数", http_status=400)
+    _require_text(source_run_id, "source_run_id")
+
+
+def _require_text(value: Optional[str], field: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise ApiError(ErrorCode.PARAM_INVALID, f"{field} 不能为空", http_status=400)
+    if len(text) > 64:
+        raise ApiError(ErrorCode.PARAM_INVALID, f"{field} 过长", http_status=400)
+    return text

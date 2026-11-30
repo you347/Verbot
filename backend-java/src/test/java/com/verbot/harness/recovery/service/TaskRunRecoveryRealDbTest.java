@@ -80,13 +80,15 @@ class TaskRunRecoveryRealDbTest {
             DriverManagerDataSource dataSource =
                     (DriverManagerDataSource) RealDbTestSupport.dataSource();
             JdbcTemplate jdbcTemplate = RealDbTestSupport.jdbcTemplate();
-            Integer tableExists = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM information_schema.tables"
-                            + " WHERE table_schema = DATABASE() AND table_name = 'task_run_recoveries'",
+            Integer columns = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.columns"
+                            + " WHERE table_schema = DATABASE() AND table_name = 'task_run_recoveries'"
+                            + "   AND column_name IN ('recovery_id','reason','policy','status')",
                     Integer.class);
-            if (tableExists == null || tableExists == 0) {
-                unavailableReason = "测试库缺少 task_run_recoveries，请先运行"
-                        + " scripts/test-db-init.ps1 应用 2026-12-01_task_run_recoveries.sql";
+            if (columns == null || columns != 4) {
+                unavailableReason = "测试库缺少 task_run_recoveries/policy 列，请先运行"
+                        + " scripts/test-db-init.ps1 应用 2026-12-01_task_run_recoveries.sql"
+                        + " 与 2026-12-02_task_run_recoveries_policy.sql";
                 dbAvailable = false;
                 return;
             }
@@ -145,6 +147,7 @@ class TaskRunRecoveryRealDbTest {
         TaskRunRecovery stored = service.get(first.recovery().getRecoveryId());
         assertEquals(RecoveryState.PENDING, stored.getStatus());
         assertEquals(0, stored.getAttempts());
+        assertEquals(TaskRunRecoveryService.POLICY_WAITING_INPUT_REHANG, stored.getPolicy());
         assertEquals(64, stored.getDedupKey().length());
         assertEquals(1L, countRows());
     }
