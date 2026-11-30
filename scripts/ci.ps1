@@ -474,6 +474,10 @@ function Step-DockerGates {
         Write-Host "python scripts/gate_outbox_ws_e2e.py --skip-build"
         Invoke-Python @('-u', 'scripts/gate_outbox_ws_e2e.py', '--skip-build') | Out-Host
         Assert-LastExit 'gate_outbox_ws_e2e.py'
+
+        Write-Host "python scripts/gate_harness_reconciler_e2e.py --skip-build"
+        Invoke-Python @('-u', 'scripts/gate_harness_reconciler_e2e.py', '--skip-build') | Out-Host
+        Assert-LastExit 'gate_harness_reconciler_e2e.py'
     } finally {
         Pop-Location
     }
