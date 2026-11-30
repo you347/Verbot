@@ -1,0 +1,408 @@
+"""W3.3 / W8.4 上下文压缩（确定性裁剪，默认关闭）。
+
+为什么需要
+----------
+百炼每轮都会重发整条 ``messages``，长任务的成本与延迟随轮次线性放大（A1-12）。
+P6/C1 已做单条折叠（``tool_context_max_chars``）与总量滑出（``react_context_max_chars``），
+但滑出只处理 ``ToolMessage`` 且要求水位很高；这里补一层**模型调用前**的历史压缩：
+把更早的 assistant/tool 正文换成**确定性摘要行**（角色 / 工具名 / 状态 / 原长度），
+不动 system、不动用户消息、不动最近 N 条，也不需要调用 LLM。
+
+设计约束（评审口径）
+--------------------
+- **稳定前缀不可改写**：system prompt（含记忆召回段、硬规则）与用户消息一律不碰；
+  这也保证 provider prompt-cache 的前缀不被打散。
+- **配对不可拆**：``AIMessage.tool_calls`` 与 ``ToolMessage.tool_call_id`` 必须一一对应；
+  压缩只换 ``content``（用 ``model_copy(update=...)`` 保留其余字段），不删行；
+  最近 N 条的边界还会向前扩展，避免把一次工具调用拆到两侧。
+- **确定性**：同一输入重复调用结果一致；已压缩的行带 ``COMPRESSED_MARKER`` 前缀，二次调用跳过
+  （幂等，不会重复计数）。
+- **无外部依赖**：纯标准库 + duck typing（LangChain BaseMessage 或普通 Mapping 均可），
+  不联网、不调 LLM、不写库。
+- **不记正文**：日志/统计只含条数、字符数与策略名；事件 payload 由
+  ``CompressionStats.to_event_payload()`` 固定为 4 个短字段。
+
+开关
+----
+``Settings.context_compression_enabled``（默认 ``False``）。关闭时
+:func:`compress_messages` 立即返回**同一个 list 对象**（stats 为 ``None``），
+不遍历消息、不做任何字符统计；orchestrator 侧同样在调用前短路。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, replace
+from typing import Any, Mapping, Optional, Sequence
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "COMPRESSED_MARKER",
+    "DEFAULT_KEEP_RECENT",
+    "DEFAULT_TARGET_CHARS",
+    "DEFAULT_TRIGGER_CHARS",
+    "HEAD_CHARS",
+    "MAX_KEEP_RECENT",
+    "MIN_TARGET_CHARS",
+    "MIN_TRIGGER_CHARS",
+    "STRATEGY_NAME",
+    "CompressionConfig",
+    "CompressionResult",
+    "CompressionStats",
+    "compress_messages",
+    "message_role",
+    "messages_total_chars",
+]
+
+#: 策略名（写进事件 payload；改动策略语义时必须换名）。
+STRATEGY_NAME = "deterministic_trim_v1"
+
+DEFAULT_TRIGGER_CHARS = 120_000
+DEFAULT_TARGET_CHARS = 60_000
+DEFAULT_KEEP_RECENT = 8
+
+#: 触发水位的合法区间；越界视为配置非法 → 回落到默认值。
+MIN_TRIGGER_CHARS = 4_000
+MAX_TRIGGER_CHARS = 10_000_000
+#: 目标水位的下界；目标必须严格小于触发水位。
+MIN_TARGET_CHARS = 1_000
+#: 最近 N 条的合法区间。
+MAX_KEEP_RECENT = 500
+
+#: 压缩行前缀：用于日志识别与幂等跳过（二次压缩不再处理）。
+COMPRESSED_MARKER = "〔上下文已压缩〕"
+
+#: assistant 摘要里保留的开头字数（仅作“这条说过什么”的线索，不是正文）。
+HEAD_CHARS = 120
+
+#: 工具结果失败标记（只看段首，避免把正文中的字样当状态）。
+_TOOL_FAILURE_MARKERS = ("未成功", "失败", "error", "Error", "ERROR", "timed out", "超时")
+
+#: 角色归一：LangChain message.type → canonical role。
+_ROLE_ALIASES = {
+    "system": "system",
+    "human": "user",
+    "user": "user",
+    "ai": "assistant",
+    "assistant": "assistant",
+    "tool": "tool",
+    "function": "tool",
+}
+
+#: 只有这两类历史正文允许被压缩（system/user 属于稳定前缀）。
+_COMPRESSIBLE_ROLES = frozenset({"assistant", "tool"})
+
+
+@dataclass(frozen=True)
+class CompressionConfig:
+    """压缩配置（已钳制；非法值由 :meth:`clamped` 回落到安全默认）。"""
+
+    enabled: bool = False
+    trigger_chars: int = DEFAULT_TRIGGER_CHARS
+    target_chars: int = DEFAULT_TARGET_CHARS
+    keep_recent: int = DEFAULT_KEEP_RECENT
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> "CompressionConfig":
+        """从 ``app.core.config.Settings``（或任意同名属性对象）读取并钳制。
+
+        任一字段缺失/类型非法（``None``/字符串/负数）都回落默认值，绝不抛异常：
+        压缩是旁路优化，配置错误不应让任务失败。
+        """
+
+        def _read_int(name: str, default: int) -> int:
+            try:
+                return int(getattr(settings, name, default))
+            except (TypeError, ValueError):
+                return default
+
+        return cls(
+            enabled=bool(getattr(settings, "context_compression_enabled", False)),
+            trigger_chars=_read_int(
+                "context_compression_trigger_chars", DEFAULT_TRIGGER_CHARS
+            ),
+            target_chars=_read_int("context_compression_target_chars", DEFAULT_TARGET_CHARS),
+            keep_recent=_read_int("context_compression_keep_recent", DEFAULT_KEEP_RECENT),
+        ).clamped()
+
+    def clamped(self) -> "CompressionConfig":
+        """钳制到合法区间（幂等）。"""
+        trigger = self.trigger_chars
+        if not (MIN_TRIGGER_CHARS <= trigger <= MAX_TRIGGER_CHARS):
+            trigger = DEFAULT_TRIGGER_CHARS
+
+        target = self.target_chars
+        if target < MIN_TARGET_CHARS or target >= trigger:
+            # 目标至少比触发低 1 字符；不能用默认值直接压过 trigger 时按 trigger 收敛。
+            target = max(MIN_TARGET_CHARS, min(trigger - 1, DEFAULT_TARGET_CHARS))
+
+        keep = self.keep_recent
+        if keep < 0 or keep > MAX_KEEP_RECENT:
+            keep = DEFAULT_KEEP_RECENT
+
+        return replace(self, trigger_chars=trigger, target_chars=target, keep_recent=keep)
+
+
+@dataclass(frozen=True)
+class CompressionStats:
+    """压缩统计（只含条数/字符数/策略名；**不得**扩展出任何正文/参数/密钥字段）。"""
+
+    before_chars: int
+    after_chars: int
+    dropped_messages: int
+    strategy: str = STRATEGY_NAME
+
+    def to_event_payload(self) -> dict[str, Any]:
+        """``context_compacted`` 的 canonical payload（固定 4 个短字段）。"""
+        return {
+            "before_chars": int(self.before_chars),
+            "after_chars": int(self.after_chars),
+            "dropped_messages": int(self.dropped_messages),
+            "strategy": str(self.strategy),
+        }
+
+
+@dataclass(frozen=True)
+class CompressionResult:
+    """压缩结果；``stats is None`` 表示未压缩（``messages`` 仍是原对象）。"""
+
+    messages: list[Any]
+    stats: Optional[CompressionStats] = None
+
+    @property
+    def applied(self) -> bool:
+        return self.stats is not None
+
+
+# ---------------------------------------------------------------------------
+# 消息访问（duck typing：LangChain BaseMessage 或 Mapping）
+# ---------------------------------------------------------------------------
+
+
+def _field(message: Any, key: str, default: Any = None) -> Any:
+    if isinstance(message, Mapping):
+        return message.get(key, default)
+    return getattr(message, key, default)
+
+
+def _plain_text(message: Any) -> Optional[str]:
+    """纯字符串正文才参与压缩；结构化 content（多模态块）一律跳过。"""
+    content = _field(message, "content")
+    return content if isinstance(content, str) else None
+
+
+def _text_size(content: Any) -> int:
+    """字符数：字符串直接用 len；块列表按文本块求和；其它按 str()。"""
+    if content is None:
+        return 0
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, (list, tuple)):
+        total = 0
+        for part in content:
+            if isinstance(part, str):
+                total += len(part)
+            elif isinstance(part, Mapping):
+                total += len(str(part.get("text") or ""))
+            else:
+                total += len(str(part))
+        return total
+    return len(str(content))
+
+
+def messages_total_chars(messages: Sequence[Any]) -> int:
+    """整条上下文的字符总数（与压缩口径一致：只算 content）。"""
+    return sum(_text_size(_field(message, "content")) for message in messages)
+
+
+def message_role(message: Any) -> str:
+    """归一角色：``system`` / ``user`` / ``assistant`` / ``tool``（未知原样返回）。"""
+    raw = str(_field(message, "type") or _field(message, "role") or "").strip().lower()
+    if raw in _ROLE_ALIASES:
+        return _ROLE_ALIASES[raw]
+    class_name = type(message).__name__.lower()
+    for token, role in (
+        ("system", "system"),
+        ("tool", "tool"),
+        ("human", "user"),
+        ("user", "user"),
+        ("assistant", "assistant"),
+    ):
+        if token in class_name:
+            return role
+    return raw or "unknown"
+
+
+def _tool_call_ids(message: Any) -> tuple[str, ...]:
+    calls = _field(message, "tool_calls") or []
+    ids: list[str] = []
+    for call in calls:
+        call_id = call.get("id") if isinstance(call, Mapping) else getattr(call, "id", None)
+        if call_id:
+            ids.append(str(call_id))
+    return tuple(ids)
+
+
+def _tool_call_id(message: Any) -> str:
+    return str(_field(message, "tool_call_id") or "")
+
+
+def _with_content(message: Any, content: str) -> Any:
+    """只替换 content 的副本；无法安全复制时返回 ``None``（调用方跳过该条）。"""
+    if isinstance(message, Mapping):
+        clone = dict(message)
+        clone["content"] = content
+        return clone
+    copier = getattr(message, "model_copy", None)
+    if callable(copier):
+        try:
+            return copier(update={"content": content})
+        except Exception:  # noqa: BLE001 - 复制失败按“不压缩这一条”处理
+            return None
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 边界与摘要
+# ---------------------------------------------------------------------------
+
+
+def _recent_boundary(messages: Sequence[Any], keep_recent: int) -> int:
+    """返回最近窗口的起点；窗口内**出现**的工具调用会把它向前扩展到 owning AI 消息。
+
+    这样即使 ``keep_recent`` 恰好落在一次工具调用的中间，``AIMessage(tool_calls)`` 与它的
+    ``ToolMessage`` 也一起留在窗口内（配对不拆散）。
+    """
+    total = len(messages)
+    if keep_recent <= 0:
+        return total
+    if total <= keep_recent:
+        return 0
+    start = total - keep_recent
+
+    owners: dict[str, int] = {}
+    for index, message in enumerate(messages):
+        for call_id in _tool_call_ids(message):
+            owners.setdefault(call_id, index)
+
+    while start > 0:
+        moved = start
+        for index in range(start, total):
+            message = messages[index]
+            candidates = list(_tool_call_ids(message))
+            call_id = _tool_call_id(message)
+            if call_id:
+                candidates.append(call_id)
+            for item in candidates:
+                owner = owners.get(item)
+                if owner is not None and owner < moved:
+                    moved = owner
+        if moved == start:
+            break
+        start = moved
+    return start
+
+
+def _collapse(text: str, limit: int) -> str:
+    collapsed = re.sub(r"\s+", " ", text).strip()
+    if len(collapsed) > limit:
+        return collapsed[:limit] + "…"
+    return collapsed
+
+
+def _tool_status(text: str) -> str:
+    head = text[:300]
+    for marker in _TOOL_FAILURE_MARKERS:
+        if marker in head:
+            return "failed"
+    return "ok"
+
+
+def _build_stub(message: Any, role: str, text: str) -> str:
+    """确定性摘要行：角色 / 工具名 / 状态 / 原长度；工具结果**不保留正文**。"""
+    if role == "tool":
+        name = str(_field(message, "name") or "unknown")
+        call_id = _tool_call_id(message)
+        parts = [
+            f"{COMPRESSED_MARKER}工具结果 tool={name} status={_tool_status(text)}",
+            f"原 {len(text):,} 字符",
+        ]
+        if call_id:
+            parts.append(f"tool_call_id={call_id}")
+        parts.append("正文已移出上下文，需要时重新调用该工具获取，不要凭摘要复述。")
+        return " ".join(parts)
+    # assistant
+    call_ids = _tool_call_ids(message)
+    call_note = f"，含 {len(call_ids)} 个工具调用（调用记录保留）" if call_ids else ""
+    return (
+        f"{COMPRESSED_MARKER}assistant 历史回复（原 {len(text):,} 字符{call_note}）："
+        f"{_collapse(text, HEAD_CHARS)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 主入口
+# ---------------------------------------------------------------------------
+
+
+def compress_messages(
+    messages: list[Any],
+    config: Optional[CompressionConfig] = None,
+) -> CompressionResult:
+    """模型调用前压缩更早的历史（原地替换元素，返回同一 list 对象）。
+
+    行为：
+      1. 关闭 / 空列表 / 未超 ``trigger_chars`` → **原对象返回**，``stats=None``；
+      2. 计算最近窗口起点（含工具配对扩展），只处理窗口之前的 assistant/tool 纯文本；
+      3. 从最旧往最新替换，累计降到 ``target_chars`` 以下即停（尽量少丢信息）；
+      4. 一条都没替换成功（全是短行/结构化 content/system/user）→ 视为未压缩。
+
+    绝不动：system（含记忆召回段与硬规则）、user（当前任务目标/约束）、最近 N 条。
+    """
+    cfg = (config or CompressionConfig()).clamped()
+    if not cfg.enabled:
+        # 关闭路径：零遍历、零统计，返回同一对象（调用方可直接做身份比较）。
+        return CompressionResult(messages, None)
+    if not messages:
+        return CompressionResult(messages, None)
+
+    before = messages_total_chars(messages)
+    if before <= cfg.trigger_chars:
+        return CompressionResult(messages, None)
+
+    boundary = _recent_boundary(messages, cfg.keep_recent)
+    total = before
+    dropped = 0
+    for index in range(boundary):
+        if total <= cfg.target_chars:
+            break
+        message = messages[index]
+        role = message_role(message)
+        if role not in _COMPRESSIBLE_ROLES:
+            continue
+        text = _plain_text(message)
+        if not text or text.startswith(COMPRESSED_MARKER):
+            continue
+        stub = _build_stub(message, role, text)
+        if len(stub) >= len(text):
+            continue
+        replacement = _with_content(message, stub)
+        if replacement is None:
+            continue
+        messages[index] = replacement
+        total -= len(text) - len(stub)
+        dropped += 1
+
+    if not dropped:
+        return CompressionResult(messages, None)
+
+    after = messages_total_chars(messages)
+    stats = CompressionStats(
+        before_chars=before,
+        after_chars=after,
+        dropped_messages=dropped,
+        strategy=STRATEGY_NAME,
+    )
+    return CompressionResult(messages, stats)

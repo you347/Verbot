@@ -6407,6 +6407,72 @@ async def _persist_steered_messages(state: Mapping[str, Any], items: Sequence[An
         )
 
 
+async def _maybe_compress_context(
+    messages: list[Any],
+    *,
+    state: Optional[Mapping[str, Any]] = None,
+    task_id: Optional[int] = None,
+    step_order: int = 0,
+) -> None:
+    """W3.3 / W8.4：模型调用前按字符水位压缩更早历史（**默认关闭**）。
+
+    接入点：ReAct 循环每轮 ``ainvoke`` 之前、P6/C1 总量滑出之后（``_evict_stale_tool_messages``）。
+    顺序有讲究：先滑出（只碰 ToolMessage、水位很高），再压缩（assistant/tool 正文 → 摘要行），
+    保证同一轮里不会对同一条内容做两种改写。
+
+    安全口径：
+      - 关闭时**零改动**：不导入压缩模块、不遍历 ``messages``、不发事件；
+      - 开启且超 ``context_compression_trigger_chars`` 才压缩，SystemMessage（含记忆召回段与
+        硬规则）与 HumanMessage（当前任务目标/约束）永不改写，工具调用配对不拆；
+      - 任何异常 fail-open（沿用原上下文），只记 WARN，绝不阻断任务、绝不影响工具门禁；
+      - 事件 ``context_compacted`` 只带 before/after 字符数、条数与策略名，不含任何正文。
+    """
+    if not bool(getattr(settings, "context_compression_enabled", False)):
+        return
+    try:
+        from app.context.compression import (  # noqa: WPS433 - 关闭时零导入
+            CompressionConfig,
+            compress_messages,
+        )
+
+        config = CompressionConfig.from_settings(settings)
+        result = compress_messages(messages, config)
+        if result.messages is not messages:
+            # 当前实现原地替换；保留这层兼容，避免未来改成返回新列表时静默失效。
+            messages[:] = result.messages
+        stats = result.stats
+        if stats is None:
+            return
+        logger.info(
+            "上下文压缩：before_chars=%s after_chars=%s dropped=%s strategy=%s task_id=%s step=%s",
+            stats.before_chars,
+            stats.after_chars,
+            stats.dropped_messages,
+            stats.strategy,
+            task_id,
+            int(step_order or 0),
+        )
+        if task_id:
+            run_id = str((state or {}).get("run_id") or "")
+            await _emit_semantic_event(
+                "context_compacted",
+                task_id=task_id,
+                run_id=run_id,
+                # 跨重试稳定：task/run/step + 压缩前字符数（不含随机数/时间戳）。
+                semantic_key=(
+                    f"compact:{int(task_id)}:{run_id}:"
+                    f"{max(0, int(step_order or 0))}:{stats.before_chars}"
+                ),
+                payload=stats.to_event_payload(),
+            )
+    except Exception as exc:  # noqa: BLE001 - 压缩是旁路优化，失败必须 fail-open
+        logger.warning(
+            "上下文压缩失败（fail-open 沿用原上下文）：task_id=%s err=%s",
+            task_id,
+            type(exc).__name__,
+        )
+
+
 async def _call_llm_for_reply(
     agent_config: AgentConfig,
     conversation_history: list[dict[str, str]],
@@ -6684,6 +6750,11 @@ async def _call_llm_for_reply(
                     )
         # P6/C1：单条已折叠仍可能因轮次累积打满窗口，发送前先做总量水位保护。
         _evict_stale_tool_messages(messages)
+        # W3.3/W8.4：滑出之后再对更早历史做一次确定性压缩（默认关闭；关闭时零改动）。
+        # 只压 assistant/tool 正文，system/记忆/当前任务与最近 N 条不动；失败 fail-open。
+        await _maybe_compress_context(
+            messages, state=state, task_id=task_id, step_order=step_order
+        )
         turn_started = time.perf_counter()
         if task_id is not None:
             # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。

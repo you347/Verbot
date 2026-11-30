@@ -171,6 +171,13 @@ PYTHON_EVENT_SPECS: dict[str, EventSpec] = {
         False,
         ("private_count", "shared_count", "latency_ms", "source"),
     ),
+    # W3.3/W8.4：上下文压缩。payload 只有压缩前/后字符数、被替换条数与策略名，
+    # **不得**带消息正文/prompt 片段/工具参数/密钥；旁路可观测、失败不阻断任务 → 非关键。
+    "context_compacted": EventSpec(
+        "context_compacted",
+        False,
+        ("before_chars", "after_chars", "dropped_messages", "strategy"),
+    ),
 }
 
 #: 进程内已成功发送的 event_id（避免同节点重放/重试重复 HTTP；Java 侧仍按 event_id 幂等）。

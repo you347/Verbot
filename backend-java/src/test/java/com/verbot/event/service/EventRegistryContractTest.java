@@ -88,8 +88,10 @@ class EventRegistryContractTest {
         // K-J1/K-J2：inbox_received/inbox_deduplicated/outbox_queued/outbox_failed 按 K-C
         // 契约为非关键；goal_* 与 inbox_dropped/inbox_decided/outbox_sent/outbox_dead 为关键。
         // K2-MEMORY：memory_recalled 为旁路可观测事件（失败不阻断任务），按非关键上报。
+        // W3.3：context_compacted 同为旁路可观测事件（压缩失败 fail-open 且不发事件）。
         // 名单必须显式，防止后续实现卡私自把事件降级为非关键。
-        assertEquals(List.of("cost_summarized", "inbox_deduplicated", "inbox_received",
+        assertEquals(List.of("context_compacted", "cost_summarized", "inbox_deduplicated",
+                        "inbox_received",
                         "job_cancel_requested", "job_queued", "job_retry_requested", "job_started",
                         "job_unknown", "memory_recalled", "message_ws_only", "notification_sent",
                         "outbox_failed", "outbox_queued",

@@ -274,7 +274,16 @@ public final class EventRegistry {
             // 失败不阻断任务）；开关关闭时 Python 不发本事件。
             new EventSpec("memory_recalled", Producer.PYTHON, false, Status.PLANNED,
                     "memory_recall:{task_id}:{run_id}:{query_sha256_16}",
-                    List.of("private_count", "shared_count", "latency_ms", "source"), "public"));
+                    List.of("private_count", "shared_count", "latency_ms", "source"), "public"),
+
+            // ------------------------- 上下文压缩（W3.3/W8.4；producer=python） -------------------------
+            // 依据 contracts/events/canonical-events.yaml（W3.3）。payload 只允许字符数/条数/
+            // 策略名；消息正文、prompt 片段、工具参数与密钥**不得**进入事件。非关键（旁路可观测，
+            // 压缩失败 fail-open 且不发事件）；开关关闭时 Python 不发本事件。
+            new EventSpec("context_compacted", Producer.PYTHON, false, Status.PLANNED,
+                    "compact:{task_id}:{run_id}:{step_order}:{before_chars}",
+                    List.of("before_chars", "after_chars", "dropped_messages", "strategy"),
+                    "public"));
 
     private static final Map<String, EventSpec> BY_NAME;
 
