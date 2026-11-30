@@ -242,6 +242,13 @@ verbot:
   # （Python 客户端 fail-soft，不阻断工具主链路）；回滚只需置 false，新表与已落数据保留。
   tool-exec-ledger:
     enabled: ${TOOL_EXEC_LEDGER_ENABLED:false}
+    # H2-01 attempt TTL 清理：默认关闭（上线默认不产生任何不可逆删除）。
+    # 打开后只删「终态 + 已结束 + 超过保留期」的 tool_execution_attempts 行，主表不动；
+    # 保留期下限钳制为 1 小时，单轮删除上限钳制在 [1,5000]。
+    attempt-reaper-enabled: ${VERBOT_TOOL_EXEC_LEDGER_ATTEMPT_REAPER_ENABLED:false}
+    attempt-retention-hours: ${VERBOT_TOOL_EXEC_LEDGER_ATTEMPT_RETENTION_HOURS:168}
+    attempt-reaper-batch-size: ${VERBOT_TOOL_EXEC_LEDGER_ATTEMPT_REAPER_BATCH_SIZE:500}
+    attempt-reaper-interval-ms: ${VERBOT_TOOL_EXEC_LEDGER_ATTEMPT_REAPER_INTERVAL_MS:1800000}
 
   # Harness 后台 Job 控制面（H3A-J，additive；R-Batch3A-规划 §3.5）。
   # 开关 false 时：创建 Job 返回 503（显式失败，不静默回退同步）、租约清扫不执行；
@@ -315,6 +322,19 @@ verbot:
     outbox:
       # 投递重试上限，超过置 dead（K-J2 消费）。
       max-attempts: ${VERBOT_AUTONOMY_OUTBOX_MAX_ATTEMPTS:3}
+      # 按渠道覆盖最大投递尝试次数（未列出的渠道回退 max-attempts）。
+      # 例：DayMind 允许重试 5 次、WS 只重试 2 次，分别改对应 env 即可。
+      channel-max-attempts:
+        ws: ${VERBOT_AUTONOMY_OUTBOX_MAX_ATTEMPTS_WS:3}
+        daymind: ${VERBOT_AUTONOMY_OUTBOX_MAX_ATTEMPTS_DAYMIND:3}
+        tauri: ${VERBOT_AUTONOMY_OUTBOX_MAX_ATTEMPTS_TAURI:3}
+        inbox: ${VERBOT_AUTONOMY_OUTBOX_MAX_ATTEMPTS_INBOX:3}
+      # 指数退避基数/上限（秒）；代码默认 30/3600，显式登记便于 env 覆盖。
+      retry-base-seconds: ${VERBOT_AUTONOMY_OUTBOX_RETRY_BASE_SECONDS:30}
+      retry-max-seconds: ${VERBOT_AUTONOMY_OUTBOX_RETRY_MAX_SECONDS:3600}
+    # resume-all 不补跑窗口（K-02）：恢复时把已过期的 next_action_at 推到 now+grace。
+    resume:
+      grace-minutes: ${VERBOT_AUTONOMY_RESUME_GRACE_MINUTES:5}
     dnd:
       # 免打扰窗口（默认 22:00–08:00；K-S/K-J2 消费）。
       start: "${VERBOT_AUTONOMY_DND_START:22:00}"
@@ -355,6 +375,12 @@ springdoc:
 #   因此不能声称「已有鉴权能覆盖 actuator」，必须由上述 1/2 提供。
 # ============================================================================
 management:
+  health:
+    # 邮件不是 API 就绪的必要依赖：默认不把 SMTP 连通性并入 /actuator/health。
+    # 否则任何未配置/无出网环境都会因 MailHealthIndicator DOWN 把整体健康拖成 503。
+    # 需要监控邮件链路时显式置 VERBOT_HEALTH_MAIL_ENABLED=true。
+    mail:
+      enabled: ${VERBOT_HEALTH_MAIL_ENABLED:false}
   endpoints:
     web:
       exposure:

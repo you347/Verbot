@@ -21,13 +21,13 @@ public class ToolLedgerProperties {
     private boolean enabled = false;
 
     /**
-     * H2-01：attempt TTL 清理开关（默认开）。
+     * H2-01：attempt TTL 清理开关（默认<b>关</b>）。
      *
-     * <p>为什么默认开而主账本 {@link #enabled} 默认关：主账本开关控制的是「是否<b>写入</b>
-     * 新账本」，关掉会丢审计；reaper 只删<b>已过保留期</b>的历史 attempt，
-     * 属于容量维护。保留期默认 168 小时（7 天），足以覆盖排障窗口。</p>
+     * <p>reaper 是唯一会<b>不可逆删除</b>数据的默认行为，因此与其它危险开关一致默认关闭；
+     * 打开后只删「终态 + 已结束 + 超过保留期」的过程行，主表 {@code tool_executions}
+     * 一行不动。保留期默认 168 小时（7 天），足以覆盖排障窗口。</p>
      */
-    private boolean attemptReaperEnabled = true;
+    private boolean attemptReaperEnabled = false;
 
     /** 终态 attempt 保留小时数（&lt;1 按 1 处理，避免「立即过期」误删）。默认 168（7 天）。 */
     private int attemptRetentionHours = 168;

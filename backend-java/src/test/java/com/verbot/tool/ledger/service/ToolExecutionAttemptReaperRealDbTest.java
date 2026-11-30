@@ -88,6 +88,8 @@ class ToolExecutionAttemptReaperRealDbTest {
             }
 
             ToolLedgerProperties properties = new ToolLedgerProperties();
+            // reaper 默认关闭（安全默认）；RealDb 用例显式打开
+            properties.setAttemptReaperEnabled(true);
             properties.setAttemptRetentionHours(RETENTION_HOURS);
             reaper = new ToolExecutionAttemptReaper(mapper, properties);
             dbAvailable = true;
@@ -149,6 +151,7 @@ class ToolExecutionAttemptReaperRealDbTest {
         }
 
         ToolLedgerProperties smallBatch = new ToolLedgerProperties();
+        smallBatch.setAttemptReaperEnabled(true);
         smallBatch.setAttemptRetentionHours(RETENTION_HOURS);
         smallBatch.setAttemptReaperBatchSize(4);
         ToolExecutionAttemptReaper.ReapStats stats =

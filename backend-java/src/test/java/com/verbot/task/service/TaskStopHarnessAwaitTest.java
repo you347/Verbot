@@ -11,6 +11,7 @@ import com.verbot.common.util.AesUtils;
 import com.verbot.event.service.EventStore;
 import com.verbot.harness.config.HarnessProperties;
 import com.verbot.harness.mapper.HarnessJobMapper;
+import com.verbot.harness.metrics.HarnessMetrics;
 import com.verbot.harness.service.HarnessJobService;
 import com.verbot.harness.service.HarnessSpool;
 import com.verbot.task.dto.response.TaskStopData;
@@ -31,6 +32,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.ObjectMapper;
@@ -130,8 +133,10 @@ class TaskStopHarnessAwaitTest {
                 taskDispatchLimiter, taskStageService, writeTx, WorkspacePathGuard.defaults());
 
         harnessProperties = new HarnessProperties();
+        // H2-02 起 HarnessJobService 需要 HarnessMetrics（合流后构造参数 +1）
         harnessJobService = new HarnessJobService(harnessJobMapper, eventStore, harnessProperties,
-                harnessSpool, new ObjectMapper());
+                harnessSpool, new ObjectMapper(),
+                new HarnessMetrics(new SimpleMeterRegistry(), harnessProperties));
         // 真实实例注入：stop 的「Job 是否确认」判定必须由 harness 自己给出，而非测试桩
         ReflectionTestUtils.setField(service, "harnessJobService", harnessJobService);
 

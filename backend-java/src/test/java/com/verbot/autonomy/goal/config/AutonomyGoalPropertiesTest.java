@@ -32,6 +32,12 @@ class AutonomyGoalPropertiesTest {
         assertEquals(20, props.getInbox().getClaimLimit());
         assertEquals(60, props.getInbox().getLeaseSeconds());
         assertEquals(3, props.getOutbox().getMaxAttempts());
+        assertTrue(props.getOutbox().getChannelMaxAttempts().isEmpty(),
+                "未配置渠道覆盖时为空，全部回退全局 max-attempts");
+        assertEquals(3, props.getOutbox().maxAttemptsFor("ws"));
+        assertEquals(30L, props.getOutbox().getRetryBaseSeconds());
+        assertEquals(3600L, props.getOutbox().getRetryMaxSeconds());
+        assertEquals(5, props.getResume().getGraceMinutes());
         assertEquals("22:00", props.getDnd().getStart());
         assertEquals("08:00", props.getDnd().getEnd());
     }
@@ -46,6 +52,11 @@ class AutonomyGoalPropertiesTest {
                 .withProperty("verbot.autonomy.inbox.claim-limit", "5")
                 .withProperty("verbot.autonomy.inbox.lease-seconds", "30")
                 .withProperty("verbot.autonomy.outbox.max-attempts", "7")
+                .withProperty("verbot.autonomy.outbox.channel-max-attempts.daymind", "5")
+                .withProperty("verbot.autonomy.outbox.channel-max-attempts.ws", "2")
+                .withProperty("verbot.autonomy.outbox.retry-base-seconds", "5")
+                .withProperty("verbot.autonomy.outbox.retry-max-seconds", "60")
+                .withProperty("verbot.autonomy.resume.grace-minutes", "9")
                 .withProperty("verbot.autonomy.dnd.start", "23:30")
                 .withProperty("verbot.autonomy.dnd.end", "07:15");
 
@@ -59,6 +70,12 @@ class AutonomyGoalPropertiesTest {
         assertEquals(5, props.getInbox().getClaimLimit());
         assertEquals(30, props.getInbox().getLeaseSeconds());
         assertEquals(7, props.getOutbox().getMaxAttempts());
+        assertEquals(5, props.getOutbox().maxAttemptsFor("daymind"));
+        assertEquals(2, props.getOutbox().maxAttemptsFor("WS"), "渠道名大小写不敏感");
+        assertEquals(7, props.getOutbox().maxAttemptsFor("inbox"), "未列出的渠道回退全局值");
+        assertEquals(5L, props.getOutbox().getRetryBaseSeconds());
+        assertEquals(60L, props.getOutbox().getRetryMaxSeconds());
+        assertEquals(9, props.getResume().getGraceMinutes());
         assertEquals("23:30", props.getDnd().getStart());
         assertEquals("07:15", props.getDnd().getEnd());
     }

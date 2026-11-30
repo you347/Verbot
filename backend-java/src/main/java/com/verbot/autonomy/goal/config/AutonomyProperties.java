@@ -3,6 +3,9 @@ package com.verbot.autonomy.goal.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * Autonomy Kernel 配置（K-J1；前缀 {@code verbot.autonomy}）。
  *
@@ -186,6 +189,12 @@ public class AutonomyProperties {
         /** 单条消息最大投递尝试次数，达到即置 dead（死信不自动重投）。 */
         private int maxAttempts = 3;
 
+        /**
+         * 按渠道覆盖 {@link #maxAttempts}（key=channel，value=该渠道上限）。
+         * 未列出的渠道回退全局 {@code max-attempts}；空 map = 所有渠道同值。
+         */
+        private Map<String, Integer> channelMaxAttempts = new LinkedHashMap<>();
+
         /** 指数退避基数秒（attempts=1 → base，之后翻倍）。 */
         private long retryBaseSeconds = 30L;
 
@@ -198,6 +207,26 @@ public class AutonomyProperties {
 
         public void setMaxAttempts(int maxAttempts) {
             this.maxAttempts = maxAttempts;
+        }
+
+        public Map<String, Integer> getChannelMaxAttempts() {
+            return channelMaxAttempts;
+        }
+
+        public void setChannelMaxAttempts(Map<String, Integer> channelMaxAttempts) {
+            this.channelMaxAttempts = channelMaxAttempts == null
+                    ? new LinkedHashMap<>() : channelMaxAttempts;
+        }
+
+        /**
+         * 指定渠道的最大投递尝试次数（至少 1）。
+         *
+         * <p>渠道名大小写/空白不敏感；未配置时回退全局值。</p>
+         */
+        public int maxAttemptsFor(String channel) {
+            String key = channel == null ? "" : channel.trim().toLowerCase();
+            Integer override = key.isEmpty() ? null : channelMaxAttempts.get(key);
+            return Math.max(1, override == null ? maxAttempts : override);
         }
 
         public long getRetryBaseSeconds() {
