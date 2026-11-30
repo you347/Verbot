@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+============================================================================
+ Verbot Java 后端 —— JSON 日志配置（W6，可选）
+============================================================================
+ 用途   ：把 Java 日志写成 JSON Lines，字段固定为
+          time / level / logger / message / run_id / task_id / tool / event / exception；
+          关联字段从 MDC 读取，缺失为空串。
+ 启用   ：java -jar ... （命令行参数 logging.config=classpath:logback-json.xml）
+          （或在部署环境设 LOGGING_CONFIG=classpath:logback-json.xml）
+ 默认   ：不启用；logback-spring.xml 的可读文本格式保持不变。
+ 轮转   ：100MB × 7，写入 ${VERBOT_LOG_DIR:-.run/logs}/java-json.log
+          （与文本日志 java.log 分开命名，二者可并存）。
+ 依赖   ：编码器 com.verbot.common.logging.JsonLogEncoder 使用项目自带 Jackson 3，
+          不新增 Maven 依赖。
+ 注意   ：使用 logging.config 显式指定本文件后，Spring Boot 对 logging.level.* 的
+          自动覆盖不等同于默认 logback-spring.xml；需要时在此显式声明 <logger>。
+============================================================================
+-->
+<configuration>
+    <property name="LOG_DIR" value="${VERBOT_LOG_DIR:-.run/logs}"/>
+    <property name="JSON_LOG_FILE" value="${LOG_DIR}/java-json.log"/>
+
+    <!-- 文件：JSON Lines，100MB × 7（java-json.1.log ~ java-json.7.log） -->
+    <appender name="JSON_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${JSON_LOG_FILE}</file>
+        <encoder class="com.verbot.common.logging.JsonLogEncoder"/>
+        <rollingPolicy class="ch.qos.logback.core.rolling.FixedWindowRollingPolicy">
+            <fileNamePattern>${LOG_DIR}/java-json.%i.log</fileNamePattern>
+            <minIndex>1</minIndex>
+            <maxIndex>7</maxIndex>
+        </rollingPolicy>
+        <triggeringPolicy class="ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy">
+            <maxFileSize>100MB</maxFileSize>
+        </triggeringPolicy>
+    </appender>
+
+    <!-- 控制台：同一 JSON 编码器（容器日志采集友好）。
+         不需要控制台时删除下面 root 中的 <appender-ref ref="JSON_CONSOLE"/> 即可。 -->
+    <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="com.verbot.common.logging.JsonLogEncoder"/>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="JSON_FILE"/>
+        <appender-ref ref="JSON_CONSOLE"/>
+    </root>
+</configuration>
