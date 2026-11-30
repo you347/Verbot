@@ -1680,6 +1680,12 @@ paths:
                             type: string
                             nullable: true
                             description: 停止失败原因（R-07；成功时 null；列宽 255）
+                          human_message:
+                            type: string
+                            nullable: true
+                            description: |
+                              stop_error 的人类可读解释（B1-CR-2，additive）。
+                              机器码 stop_error 保持不变；成功/无错误时为 null。
 
   /api/v1/tasks/{task_id}/retry:
     post:

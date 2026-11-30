@@ -143,6 +143,7 @@ class TaskStopConfirmationTest {
         assertNotNull(data.getStopRequestedAt(), "请求时间必须写入");
         assertNotNull(data.getStopConfirmedAt(), "Python 成功返回后必须写确认时间");
         assertNull(data.getStopError(), "成功路径不得写 stop_error");
+        assertNull(data.getHumanMessage(), "成功路径 human_message 也必须为空");
         assertNotNull(data.getMessage());
 
         @SuppressWarnings("unchecked")
@@ -172,6 +173,8 @@ class TaskStopConfirmationTest {
         assertNotNull(data.getStopRequestedAt());
         assertNull(data.getStopConfirmedAt(), "调用失败不得写确认时间");
         assertEquals("python down", data.getStopError());
+        assertEquals("停止请求未获确认：python down", data.getHumanMessage(),
+                "Python 失败时 human_message 必须解释机器码");
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<LambdaUpdateWrapper<Task>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
@@ -240,6 +243,8 @@ class TaskStopConfirmationTest {
         assertEquals("cancelled", data.getStatus(), "等待失败不得改变 Task 收口");
         assertNotNull(data.getStopConfirmedAt(), "Python 已确认，confirmed 不受 Job 观测影响");
         assertEquals("harness_jobs_not_confirmed", data.getStopError());
+        assertEquals("后台任务尚未确认停止，请稍后重试或查看任务详情",
+                data.getHumanMessage());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<LambdaUpdateWrapper<Task>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
@@ -260,6 +265,8 @@ class TaskStopConfirmationTest {
 
         assertEquals("cancelled", data.getStatus());
         assertEquals("harness_jobs_not_confirmed", data.getStopError());
+        assertEquals("后台任务尚未确认停止，请稍后重试或查看任务详情",
+                data.getHumanMessage());
     }
 
     @Test
