@@ -1443,6 +1443,59 @@ CREATE TABLE agent_events (
 -- 新增后 schema.sql 共 44 张表（43 + 1）。
 
 -- ============================================================================
+-- H3-01 增量（Wave C，additive）：task_run_recoveries — 任务运行恢复记录与状态机
+-- ============================================================================
+--   为什么需要：安全恢复必须先有可审计的「恢复尝试」真源（来源 run/目标 run/原因/状态/
+--     幂等键/租约），否则无法证明「同一次故障只恢复一次、终态不回退、旧 worker 不抢占」。
+--   状态机：pending → claimed → dispatching → running → succeeded；
+--     旁路 pending/claimed/dispatching/running → failed | cancelled；
+--     终态 = succeeded/failed/cancelled，终态不可回退。
+--   唯一性：recovery_id 唯一；dedup_key = sha256(task_id|source_run_id|reason) 唯一（不含
+--     target_run_id，重复提交命中既有行）；(source_run_id, target_run_id) 唯一（同一对 run
+--     最多一条恢复记录，审计口径）。
+--   边界：不建物理外键；不做恢复执行/不创建 task_runs/不写 canonical event（H3-02 起）；
+--     不改 EventRegistry/contracts/orchestrator；过期租约清扫留给后续卡。
+--   写权归属：Java（harness/recovery 包 TaskRunRecoveryService）。
+--   迁移脚本见 database/migrations/2026-12-01_task_run_recoveries.sql
+--   （回滚脚本同目录 2026-12-01_task_run_recoveries_rollback.sql）。
+DROP TABLE IF EXISTS task_run_recoveries;
+CREATE TABLE task_run_recoveries (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增主键',
+  recovery_id   VARCHAR(36)  NOT NULL COMMENT '恢复记录ID（Java 生成 UUID，跨进程唯一）',
+  task_id       BIGINT UNSIGNED NOT NULL COMMENT '归属任务ID（tasks.id；逻辑关联，无物理外键）',
+  user_id       BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（tasks.user_id 快照；查询隔离维度）',
+  source_run_id VARCHAR(36)  NOT NULL COMMENT '被恢复的源运行ID（task_runs.run_id；UUID）',
+  target_run_id VARCHAR(36)  NOT NULL COMMENT '恢复目标运行ID（task_runs.run_id；UUID，不得等于 source）',
+  reason        VARCHAR(64)  NOT NULL COMMENT '恢复原因（waiting_input/clean_boundary/...；短枚举，小写归一）',
+  status        VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT 'pending/claimed/dispatching/running/succeeded/failed/cancelled',
+  dedup_key     CHAR(64)     NOT NULL COMMENT '幂等键：sha256(task_id|source_run_id|reason)；不含 target_run_id',
+  claimed_by    VARCHAR(64)  DEFAULT NULL COMMENT '当前恢复执行者ID（claim 写入；非 owner 不得迁移）',
+  lease_until   DATETIME(3)  DEFAULT NULL COMMENT '租约到期（claim/非终态迁移续租；过期后迁移失败）',
+  attempts      INT          NOT NULL DEFAULT 0 COMMENT '成功 claim 次数（每次 claim +1）',
+  last_error    VARCHAR(512) DEFAULT NULL COMMENT '最近错误摘要（≤512 字符；禁止正文/密钥/宿主路径）',
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最近状态变更时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_run_recoveries_recovery_id (recovery_id),
+  UNIQUE KEY uk_task_run_recoveries_dedup_key (dedup_key),
+  -- 同一「源 run → 目标 run」最多一条恢复记录（审计口径）。
+  UNIQUE KEY uk_task_run_recoveries_source_target (source_run_id, target_run_id),
+  KEY idx_task_run_recoveries_target (target_run_id),
+  KEY idx_task_run_recoveries_task_created (task_id, created_at),
+  KEY idx_task_run_recoveries_status_lease (status, lease_until),
+  KEY idx_task_run_recoveries_user_created (user_id, created_at),
+  CONSTRAINT chk_task_run_recoveries_status
+    CHECK (status IN ('pending','claimed','dispatching','running','succeeded','failed','cancelled')),
+  CONSTRAINT chk_task_run_recoveries_distinct_runs
+    CHECK (source_run_id <> target_run_id),
+  CONSTRAINT chk_task_run_recoveries_attempts CHECK (attempts >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='任务运行恢复记录（H3-01；dedupe + 单赢家 claim + owner/租约守卫的状态机）';
+
+-- H3-01 增量合计：新增 1 张表（task_run_recoveries）；
+-- 新增后 schema.sql 共 45 张表（44 + 1）。
+
+-- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
 -- ============================================================================
 --   业务域（6 张）
