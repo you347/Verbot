@@ -51,7 +51,7 @@ stages:
       # 与 mysql:8.0 / redis:7.2-alpine 镜像；不重复跑 Python/Java/前端单测。
       - step: shell@1
         name: docker_gates
-        displayName: Docker 隔离门禁（multiworker + P1 stop/WS + outbox→WS）
+        displayName: Docker 隔离门禁（multiworker + P1 stop/WS + outbox→WS + reconciler）
         inputs:
           command: |
             pwsh -NoProfile -File scripts/ci.ps1 -Fast -DockerGates -SkipPython -SkipJava -SkipFrontend
