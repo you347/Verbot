@@ -15,8 +15,11 @@
     任一步骤失败 → 退出码 1；总耗时超过 -TimeoutMinutes → 退出码 1。
     -Fast（默认）：任一步失败即停止后续步骤；-Full：继续跑完以收集全部失败。
     -SkipPython/-SkipJava/-SkipFrontend 用于静态门禁调试或分端执行。
-    -DockerGates：额外跑多 worker（gate_harness_multiwoker.py）与 P1 stop/WS
-    （gate_p1_stop_ws.py）隔离门禁；需要 Docker daemon 与沙箱镜像，默认关闭。
+    -DockerGates：额外跑多 worker（gate_harness_multiwoker.py）、P1 stop/WS
+    （gate_p1_stop_ws.py）、outbox→WS（gate_outbox_ws_e2e.py）与 reconciler
+    （gate_harness_reconciler_e2e.py）；需要 Docker daemon 与沙箱镜像，默认关闭。
+    -BrowserGates：额外跑 WebSocket 重连 + 系统 Edge 浏览器维度
+    （gate_ws_reconnect_e2e.py）；需要 Playwright + Edge，默认关闭。
 
     退出码：0 = 通过；1 = 失败/超时。
 #>
@@ -28,6 +31,7 @@ param(
     [switch]$SkipJava,
     [switch]$SkipFrontend,
     [switch]$DockerGates,
+    [switch]$BrowserGates,
     [int]$TimeoutMinutes = 15
 )
 
@@ -483,6 +487,17 @@ function Step-DockerGates {
     }
 }
 
+function Step-BrowserGates {
+    Push-Location $RepoRoot
+    try {
+        Write-Host "python scripts/gate_ws_reconnect_e2e.py"
+        Invoke-Python @('-u', 'scripts/gate_ws_reconnect_e2e.py') | Out-Host
+        Assert-LastExit 'gate_ws_reconnect_e2e.py'
+    } finally {
+        Pop-Location
+    }
+}
+
 function Write-Summary {
     Write-Host ""
     Write-Host "=== 汇总 ==="
@@ -521,6 +536,9 @@ try {
     Run-Step 'Migrations' { Step-Migrations }
     if ($DockerGates) {
         Run-Step 'DockerGates' { Step-DockerGates }
+    }
+    if ($BrowserGates) {
+        Run-Step 'BrowserGates' { Step-BrowserGates }
     }
     Write-Summary
 } finally {

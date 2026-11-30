@@ -281,6 +281,22 @@ async def run_e2e(args: argparse.Namespace, temp: Path,
         _check(results, "orphan-removed", _wait_container_gone(orphan_name))
         _check(results, "active-container-kept", _container_running(active_name))
         _check(results, "unlabelled-container-kept", _container_running(plain_name))
+
+        # ---- 多实例并发对账：两个 reconciler 同时处理同一批孤儿 ----
+        orphan_a = f"verbot-recon-conc-a-{uuid.uuid4().hex[:8]}"
+        orphan_b = f"verbot-recon-conc-b-{uuid.uuid4().hex[:8]}"
+        managed_names.extend([orphan_a, orphan_b])
+        _start_managed(orphan_a, str(uuid.uuid4()), managed=True)
+        _start_managed(orphan_b, str(uuid.uuid4()), managed=True)
+        stats_a, stats_b = await asyncio.gather(
+            reconcile_once(client=job_client),
+            reconcile_once(client=job_client),
+        )
+        _check(results, "concurrent-orphans-removed",
+               _wait_container_gone(orphan_a) and _wait_container_gone(orphan_b),
+               f"a:killed={stats_a.killed} err={stats_a.errors} "
+               f"b:killed={stats_b.killed} err={stats_b.errors}")
+        _check(results, "concurrent-active-kept", _container_running(active_name))
     finally:
         for name in managed_names:
             try:

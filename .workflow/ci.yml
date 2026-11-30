@@ -47,8 +47,13 @@ stages:
             pwsh -NoProfile -File scripts/ci.ps1 -Fast
         strategy:
           retry: '0'
-      # 隔离 Docker 门禁：多 worker + P1 stop/WS。需要构建机具备 Docker daemon
-      # 与 mysql:8.0 / redis:7.2-alpine 镜像；不重复跑 Python/Java/前端单测。
+      # 浏览器 WS 门禁（opt-in，默认不跑）：需要 Windows/Edge + Playwright。
+      # 在绑定 Windows 自建机时追加一步：
+      #   pwsh -NoProfile -File scripts/ci.ps1 -Fast -BrowserGates `
+      #     -SkipPython -SkipJava -SkipFrontend
+      # 隔离 Docker 门禁：多 worker + P1 stop/WS + outbox→WS + reconciler。
+      # 需要构建机具备 Docker daemon 与 mysql:8.0 / redis:7.2-alpine 镜像；
+      # 不重复跑 Python/Java/前端单测。
       - step: shell@1
         name: docker_gates
         displayName: Docker 隔离门禁（multiworker + P1 stop/WS + outbox→WS + reconciler）
