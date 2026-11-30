@@ -1,0 +1,44 @@
+# 仓库根 .dockerignore
+# 说明：当前三个 Dockerfile 各自的构建上下文是 ai-python/、backend-java/、frontend/，
+# 本文件用于「从仓库根构建」的兜底场景（例如 CI 统一打包），避免把密钥/大目录送进 daemon。
+
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+.git/
+**/node_modules/
+**/dist/
+**/target/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.venv/
+**/venv/
+
+# 运行时数据与本地工作产物
+.run/
+output/
+database/backup/
+ai-python/data/
+ai-python/output/
+demo-workspace/
+**/*.log
+**/*.sqlite
+**/*.sqlite-*
+
+# 参考/历史目录（不参与任何镜像）
+chatgpt_ui/
+VerbotPage/
+desktopPet-master/
+ds-superAgent/
+fronted_example/
+prototype/
+p0-handover/
+hardware-esp32/
+4.2/
+doc/
+contracts/

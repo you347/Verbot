@@ -1,18 +1,24 @@
 # ============================================
-# Verbot 本地依赖服务
-# MySQL 8.0 + Redis Stack
+# Verbot 本地依赖服务（默认） + 全栈应用（profile: app）
+# MySQL 8.0 + Redis Stack [+ ai-python / java / frontend]
 #
-# 启动：docker compose -f scripts/docker-compose.yml up -d
-# 停止：docker compose -f scripts/docker-compose.yml down
-# 查看：docker compose -f scripts/docker-compose.yml ps
-# 清空数据：docker compose -f scripts/docker-compose.yml down -v
+# 仅依赖（默认，行为不变）：
+#   启动：docker compose -f scripts/docker-compose.yml up -d
+#   停止：docker compose -f scripts/docker-compose.yml down
+#   查看：docker compose -f scripts/docker-compose.yml ps
+#   清空数据：docker compose -f scripts/docker-compose.yml down -v
 #
-# 【必需环境变量】REDIS_PASSWORD：Redis requirepass 口令。
-#   未设置时 docker compose 会直接报错退出（${REDIS_PASSWORD:?} 意图如此）。
+# 全栈（W7，profile `app`；含 mysql/redis 依赖）：
+#   docker compose --env-file deploy/.env -f scripts/docker-compose.yml --profile app up -d --build
+#   说明：mysql/redis 不带 profile，因此默认 `up -d` 仍只启动依赖，行为与旧版一致。
+#
+# 【必需环境变量】REDIS_PASSWORD（默认依赖）/ JWT_SECRET / VERBOT_INTERNAL_KEY（profile app）。
+#   未设置时 docker compose 会直接报错退出（${VAR:?} 意图如此）。
 #   设置方法（PowerShell，仅当前终端）：$env:REDIS_PASSWORD = '<本地口令>'
-#   仓库/脚本/文档中禁止写入真实口令。
+#   仓库/脚本/文档中禁止写入真实口令；模板见 deploy/.env.example。
 #
 # 【端口绑定】mysql/redis/redisinsight 一律只绑 127.0.0.1，避免局域网裸奔；
+#   app 服务同样只绑 127.0.0.1（8000/8082/5175），与前端默认 VITE_* 地址对齐。
 #   如需 LAN/WSL2 跨主机访问，用 docker-compose.override.yml 显式覆盖端口。
 #
 # 注意：Mosquitto（1883/9001）按架构决策 P0-P3 不启用，
@@ -25,8 +31,9 @@ services:
     container_name: verbot-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: verbot123
-      MYSQL_DATABASE: verbot
+      # 默认值与旧版一致（verbot123），可被环境变量覆盖；已初始化的数据卷不会因改值而改密码。
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-verbot123}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-verbot}
       TZ: Asia/Shanghai
     ports:
       - "127.0.0.1:3307:3306"
@@ -41,7 +48,8 @@ services:
       #   带日期前缀的文件名会排在 schema.sql 之前，导致建表未完成就 ALTER 而使初始化中断。
       - ../database:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pverbot123"]
+      # 口令从容器环境读取（$$ 由 compose 转义），不写进命令行历史/文档。
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -74,6 +82,151 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # ==========================================================================
+  # 全栈应用（W7，profile: app）
+  # --------------------------------------------------------------------------
+  # 只在显式 `--profile app` 时启动；默认 `up -d` 行为保持不变（仅 mysql/redis）。
+  # 所有密钥一律走环境变量（--env-file deploy/.env 或 shell env），本文件无明文密钥。
+  # 卷约定（与仓库现有目录一致）：
+  #   ../ai-python/data        → /app/data      （checkpoints/effects SQLite + chroma）
+  #   ../output                → /workspace/output（产出目录，Java/Python 同一路径）
+  #   ../.run/harness-spool    → /spool         （Java/Python 共享 Job 输出 spool）
+  #   ../.run/verbot-uploads   → /app/uploads   （Java 上传附件）
+  #   ../.run/verbot-workspace → /workspace     （任务工作区根；不挂仓库根，避免 .env/.git
+  #                                               进入容器；见 deploy/README.md）
+  # ==========================================================================
+  ai-python:
+    profiles: ["app"]
+    build:
+      context: ../ai-python
+      dockerfile: Dockerfile
+    image: verbot/ai-python:${VERBOT_IMAGE_TAG:-local}
+    container_name: verbot-ai-python
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      SERVICE_HOST: 0.0.0.0
+      SERVICE_PORT: "8000"
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-verbot}
+      MYSQL_USER: ${MYSQL_USER:-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-verbot123}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      JAVA_API_BASE_URL: http://java:8082
+      VERBOT_INTERNAL_KEY: ${VERBOT_INTERNAL_KEY:?set VERBOT_INTERNAL_KEY}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      # LLM 密钥可选注入（空值时聊天能力不可用，但服务可启动、健康检查通过）
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      BAILIAN_MODEL: ${BAILIAN_MODEL:-qwen3.8-flash}
+      BAILIAN_MODEL_REASONING: ${BAILIAN_MODEL_REASONING:-deepseek-v4.1-flash}
+      # 数据/产出/spool 路径（与卷挂载一一对应）
+      CHROMA_PERSIST_DIR: /app/data/chroma
+      VERBOT_CHECKPOINT_DB: /app/data/checkpoints.sqlite
+      VERBOT_EFFECTS_DB: /app/data/effects.sqlite
+      SANDBOX_OUTPUT_DIR: /workspace/output
+      HARNESS_SPOOL_DIR: /spool
+      # 容器内默认不启用 L2 沙箱（需要宿主 docker socket 与沙箱镜像，W7 未纳入）
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-false}
+    volumes:
+      - ../ai-python/data:/app/data
+      # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
+      - ../.run/verbot-workspace:/workspace
+      - ../.run/harness-spool:/spool
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); sys.exit(0)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  java:
+    profiles: ["app"]
+    build:
+      context: ../backend-java
+      dockerfile: Dockerfile
+    image: verbot/backend-java:${VERBOT_IMAGE_TAG:-local}
+    container_name: verbot-java
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      # application.yml 默认激活 dev（数据源 URL 只在该 profile 定义），容器内用环境变量覆盖主机名。
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USERNAME: ${MYSQL_USER:-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-verbot123}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DATABASE: "0"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      VERBOT_INTERNAL_KEY: ${VERBOT_INTERNAL_KEY:?set VERBOT_INTERNAL_KEY}
+      API_KEY_SECRET: ${API_KEY_SECRET:-}
+      PYTHON_BASE_URL: http://ai-python:8000
+      # 工作区/产出/上传/spool（与 ai-python 的卷路径对齐）
+      VERBOT_WORKSPACE_ALLOWED_ROOTS: /workspace
+      VERBOT_OUTPUT_ALLOWED_ROOTS: /workspace/output
+      VERBOT_FILE_UPLOAD_DIR: /app/uploads
+      VERBOT_HARNESS_SPOOL_DIR: /spool
+    volumes:
+      # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
+      - ../.run/verbot-workspace:/workspace
+      - ../.run/verbot-uploads:/app/uploads
+      - ../.run/harness-spool:/spool
+    ports:
+      - "127.0.0.1:8082:8082"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  frontend:
+    profiles: ["app"]
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        # 与 frontend/.env.example 默认值一致；对外只暴露 5175（nginx :80）。
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8082}
+        VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:8000/ws/agent_status}
+        VITE_PY_BASE_URL: ${VITE_PY_BASE_URL:-http://localhost:8000}
+    image: verbot/frontend:${VERBOT_IMAGE_TAG:-local}
+    container_name: verbot-frontend
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:5175:80"
+    depends_on:
+      java:
+        condition: service_healthy
+      ai-python:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # ---------- P5 硬件阶段启用 ----------
   # mosquitto:

@@ -1,0 +1,17 @@
+# backend-java 镜像构建上下文排除项
+.env
+.env.*
+!.env.example
+
+# Maven 构建产物与日志（镜像内重新编译）
+target/
+output/
+*.log
+
+# IDE / 本地数据
+.idea/
+*.iml
+.vscode/
+
+.git/
+.gitignore
