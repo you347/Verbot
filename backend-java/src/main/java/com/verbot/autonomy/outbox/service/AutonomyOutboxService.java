@@ -302,7 +302,8 @@ public class AutonomyOutboxService {
                     "已 sent/dead 的消息不可回写失败");
         }
         int attempts = (current.getAttempts() == null ? 0 : current.getAttempts()) + 1;
-        int maxAttempts = Math.max(1, properties.getOutbox().getMaxAttempts());
+        // 渠道可单独覆盖上限（如 daymind 5 次 / ws 2 次）；未配置回退全局 max-attempts
+        int maxAttempts = properties.getOutbox().maxAttemptsFor(current.getChannel());
         boolean dead = !retryable || attempts >= maxAttempts;
         String nextStatus = dead
                 ? AutonomyOutboxStatus.DEAD.code() : AutonomyOutboxStatus.FAILED.code();

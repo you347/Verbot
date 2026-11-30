@@ -33,7 +33,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ConditionalOnProperty(name = "verbot.tool-exec-ledger.attempt-reaper-enabled",
-        havingValue = "true", matchIfMissing = true)
+        havingValue = "true")
 public class ToolExecutionAttemptReaper {
 
     private static final Logger log = LoggerFactory.getLogger(ToolExecutionAttemptReaper.class);

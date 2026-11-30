@@ -43,7 +43,15 @@ class ToolExecutionAttemptReaperTest {
     @BeforeEach
     void setUp() {
         properties = new ToolLedgerProperties();
+        // reaper 默认关闭（安全默认）；本类除「关闭」用例外都显式打开
+        properties.setAttemptReaperEnabled(true);
         reaper = new ToolExecutionAttemptReaper(attemptMapper, properties);
+    }
+
+    @Test
+    @DisplayName("安全默认：attempt reaper 默认关闭，避免上线即产生不可逆删除")
+    void defaultDisabled() {
+        assertFalse(new ToolLedgerProperties().isAttemptReaperEnabled());
     }
 
     @Test

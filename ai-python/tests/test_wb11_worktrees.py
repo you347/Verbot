@@ -260,6 +260,9 @@ def _make_dir_link(link: Path, target: Path) -> None:
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,
         text=True,
+        # Windows cmd 输出可能是 GBK；强制 UTF-8 解码会抛 UnicodeDecodeError（0xb4）
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
 
