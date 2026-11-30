@@ -166,6 +166,8 @@ class TaskStopHarnessAwaitTest {
         assertNotNull(data.getStopConfirmedAt(), "Python 已确认，Task 级 confirmed 不受 Job 观测影响");
         assertEquals("harness_jobs_not_confirmed", data.getStopError(),
                 "Job 未确认必须落 stop_error，不得静默当成已停止");
+        assertEquals("后台任务尚未确认停止，请稍后重试或查看任务详情",
+                data.getHumanMessage(), "human_message 必须给出可读解释");
         // 0 = 明确不等待：只做一次判定，不做轮询
         verify(harnessJobMapper).countNonTerminalByRun("run-zero-wait");
     }
@@ -182,6 +184,7 @@ class TaskStopHarnessAwaitTest {
 
         assertEquals("cancelled", data.getStatus());
         assertNull(data.getStopError(), "无 Job 时必须判定为已确认，不写 stop_error");
+        assertNull(data.getHumanMessage(), "无 stop_error 时 human_message 也必须为空");
         verify(harnessJobMapper).countNonTerminalByRun("run-zero-empty");
     }
 
@@ -198,6 +201,8 @@ class TaskStopHarnessAwaitTest {
 
         assertEquals("cancelled", data.getStatus(), "中断只影响 Job 确认，不回滚 Task 收口");
         assertEquals("harness_jobs_not_confirmed", data.getStopError());
+        assertEquals("后台任务尚未确认停止，请稍后重试或查看任务详情",
+                data.getHumanMessage());
         assertTrue(Thread.currentThread().isInterrupted(),
                 "awaitRunTerminal 必须保留中断标志，交由上层处理");
         verify(harnessJobMapper, atLeastOnce()).countNonTerminalByRun("run-interrupted");

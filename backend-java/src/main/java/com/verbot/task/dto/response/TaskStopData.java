@@ -28,6 +28,12 @@ public class TaskStopData {
     /** 停止失败原因；null=无失败记录。 */
     private String stopError;
 
+    /**
+     * {@link #stopError} 的人类可读解释（additive）；stop_error 为 null 时也为 null。
+     * 保留 stop_error 机器码不变，前端/断言可继续按机器码判断。
+     */
+    private String humanMessage;
+
     public TaskStopData() {
     }
 
@@ -100,5 +106,13 @@ public class TaskStopData {
 
     public void setStopError(String stopError) {
         this.stopError = stopError;
+    }
+
+    public String getHumanMessage() {
+        return humanMessage;
+    }
+
+    public void setHumanMessage(String humanMessage) {
+        this.humanMessage = humanMessage;
     }
 }

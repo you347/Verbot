@@ -833,8 +833,23 @@ public class TaskServiceImpl implements TaskService {
         } else {
             message = "停止请求已下发，Python 未确认（best-effort 收口）";
         }
-        return new TaskStopData(taskId, STATUS_CANCELLED, now, message,
+        TaskStopData data = new TaskStopData(taskId, STATUS_CANCELLED, now, message,
                 requestedAt, confirmedAt, stopError);
+        data.setHumanMessage(humanStopError(stopError));
+        return data;
+    }
+
+    /**
+     * stop_error 的人话解释（additive）：机器码保持不变，前端可选用此字段展示。
+     */
+    private static String humanStopError(String stopError) {
+        if (stopError == null || stopError.isBlank()) {
+            return null;
+        }
+        if (stopError.contains("harness_jobs_not_confirmed")) {
+            return "后台任务尚未确认停止，请稍后重试或查看任务详情";
+        }
+        return "停止请求未获确认：" + stopError;
     }
 
     /** stop_error 列宽 255：超长按字符截断（只影响错误摘要，不影响状态语义）。 */
