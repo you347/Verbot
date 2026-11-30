@@ -35,6 +35,9 @@ public class TaskRunRecovery {
 
     private String reason;
 
+    /** 恢复策略（H3-02 白名单：仅 {@code waiting_input_rehang}）。 */
+    private String policy;
+
     private String status;
 
     private String dedupKey;
@@ -105,6 +108,14 @@ public class TaskRunRecovery {
 
     public void setReason(String reason) {
         this.reason = reason;
+    }
+
+    public String getPolicy() {
+        return policy;
+    }
+
+    public void setPolicy(String policy) {
+        this.policy = policy;
     }
 
     public String getStatus() {

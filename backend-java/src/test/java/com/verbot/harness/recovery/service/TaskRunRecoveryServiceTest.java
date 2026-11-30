@@ -99,6 +99,8 @@ class TaskRunRecoveryServiceTest {
         assertEquals(SOURCE_RUN, row.getSourceRunId(), "UUID 小写归一");
         assertEquals(TARGET_RUN, row.getTargetRunId());
         assertEquals(REASON, row.getReason(), "reason 小写归一");
+        assertEquals(TaskRunRecoveryService.POLICY_WAITING_INPUT_REHANG, row.getPolicy(),
+                "H3-01 既有调用默认 waiting_input_rehang");
         assertEquals(64, row.getDedupKey().length());
         assertEquals(row.getDedupKey().toLowerCase(), row.getDedupKey());
         UUID.fromString(row.getRecoveryId());
@@ -179,6 +181,39 @@ class TaskRunRecoveryServiceTest {
                 () -> service.create(0L, USER_ID, SOURCE_RUN, TARGET_RUN, REASON))
                 .getReasonCode());
         verify(mapper, never()).insert(any(TaskRunRecovery.class));
+    }
+
+    @Test
+    @DisplayName("create：policy 白名单仅 waiting_input_rehang；显式策略小写归一")
+    void create_policyWhitelist() {
+        when(mapper.selectByDedupKey(anyString())).thenReturn(null);
+        when(mapper.insert(any(TaskRunRecovery.class))).thenReturn(1);
+
+        RecoveryCreateResult result = service.create(TASK_ID, USER_ID, SOURCE_RUN, TARGET_RUN,
+                REASON, "WAITING_INPUT_REHANG");
+        assertEquals(TaskRunRecoveryService.POLICY_WAITING_INPUT_REHANG,
+                result.recovery().getPolicy());
+
+        assertEquals(RecoveryException.BAD_REQUEST, assertThrows(RecoveryException.class,
+                () -> service.create(TASK_ID, USER_ID, SOURCE_RUN, TARGET_RUN, REASON,
+                        "effect_resume"))
+                .getReasonCode());
+        assertEquals(RecoveryException.BAD_REQUEST, assertThrows(RecoveryException.class,
+                () -> service.create(TASK_ID, USER_ID, SOURCE_RUN, TARGET_RUN, REASON,
+                        "  "))
+                .getReasonCode());
+    }
+
+    @Test
+    @DisplayName("create：dedup 命中但 policy 不一致 → RECOVERY_DEDUP_CONFLICT")
+    void create_policyMismatchConflict() {
+        TaskRunRecovery existing = row(RecoveryState.PENDING, null, null);
+        existing.setPolicy("effect_resume");
+        when(mapper.selectByDedupKey(anyString())).thenReturn(existing);
+
+        RecoveryException ex = assertThrows(RecoveryException.class,
+                () -> service.create(TASK_ID, USER_ID, SOURCE_RUN, TARGET_RUN, REASON));
+        assertEquals(RecoveryException.DEDUP_CONFLICT, ex.getReasonCode());
     }
 
     // ==================================================================
@@ -481,6 +516,7 @@ class TaskRunRecoveryServiceTest {
         row.setSourceRunId(SOURCE_RUN);
         row.setTargetRunId(TARGET_RUN);
         row.setReason(REASON);
+        row.setPolicy(TaskRunRecoveryService.POLICY_WAITING_INPUT_REHANG);
         row.setStatus(status);
         row.setDedupKey(TaskRunRecoveryService.dedupKey(TASK_ID, SOURCE_RUN, REASON));
         row.setClaimedBy(claimedBy);

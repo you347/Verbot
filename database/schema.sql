@@ -1467,6 +1467,7 @@ CREATE TABLE task_run_recoveries (
   source_run_id VARCHAR(36)  NOT NULL COMMENT '被恢复的源运行ID（task_runs.run_id；UUID）',
   target_run_id VARCHAR(36)  NOT NULL COMMENT '恢复目标运行ID（task_runs.run_id；UUID，不得等于 source）',
   reason        VARCHAR(64)  NOT NULL COMMENT '恢复原因（waiting_input/clean_boundary/...；短枚举，小写归一）',
+  policy        VARCHAR(32)  NOT NULL DEFAULT 'waiting_input_rehang' COMMENT '恢复策略（H3-02 白名单：仅 waiting_input_rehang）',
   status        VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT 'pending/claimed/dispatching/running/succeeded/failed/cancelled',
   dedup_key     CHAR(64)     NOT NULL COMMENT '幂等键：sha256(task_id|source_run_id|reason)；不含 target_run_id',
   claimed_by    VARCHAR(64)  DEFAULT NULL COMMENT '当前恢复执行者ID（claim 写入；非 owner 不得迁移）',
@@ -1481,6 +1482,7 @@ CREATE TABLE task_run_recoveries (
   -- 同一「源 run → 目标 run」最多一条恢复记录（审计口径）。
   UNIQUE KEY uk_task_run_recoveries_source_target (source_run_id, target_run_id),
   KEY idx_task_run_recoveries_target (target_run_id),
+  KEY idx_task_run_recoveries_policy_source (policy, source_run_id),
   KEY idx_task_run_recoveries_task_created (task_id, created_at),
   KEY idx_task_run_recoveries_status_lease (status, lease_until),
   KEY idx_task_run_recoveries_user_created (user_id, created_at),

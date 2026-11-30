@@ -31,9 +31,9 @@ import hmac
 import logging
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Query, Request
 
-from app.core import orchestrator
+from app.core import orchestrator, recovery
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode, InternalResponse
 from app.schemas.internal import (
@@ -45,6 +45,7 @@ from app.schemas.internal import (
     MemoryReindexRequest,
     MemorySearchRequest,
     MandateRevokedRequest,
+    RecoveryRehangRequest,
     SupervisorTaskRequest,
     TaskClarifyRequest,
     TaskExecuteRequest,
@@ -311,6 +312,52 @@ async def submit_task_clarify(
         skip=payload.skip,
         # 方案 A（SE-6B §5.4）：复用 orchestrator 的 mandate 守卫 + run 心跳续跑
         deps=ClarifyDeps(schedule_resume=orchestrator.schedule_clarify_resume),
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# H3-02 恢复：checkpoint 短视图 / waiting_input 重挂（Java 执行层调用）
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/internal/tasks/{task_id}/recovery/checkpoint",
+    response_model=InternalResponse,
+    summary="读取任务 checkpoint 短视图（H3-02）",
+)
+async def get_recovery_checkpoint(
+    task_id: Annotated[int, Path(description="任务 ID")],
+    source_run_id: Annotated[str, Query(description="源 run_id（task_runs.run_id）")],
+) -> InternalResponse:
+    """只读 checkpoint 短视图；不存在返回 404，由 Java 资格判定 fail-closed。"""
+    data = await recovery.checkpoint_view(task_id, source_run_id)
+    return InternalResponse(data=data)
+
+
+@router.post(
+    "/internal/tasks/{task_id}/recovery/rehang",
+    response_model=InternalResponse,
+    summary="waiting_input 重新挂起 plan/clarify（H3-02）",
+)
+async def post_recovery_rehang(
+    payload: RecoveryRehangRequest,
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """仅 ``waiting_input_rehang``：重发 plan/clarify 卡并置 waiting_input，不 resume。"""
+    logger.info(
+        "收到恢复重挂：task_id=%s source_run_id=%s target_run_id=%s policy=%s",
+        task_id,
+        payload.source_run_id,
+        payload.target_run_id,
+        payload.policy,
+    )
+    data = await recovery.rehang(
+        task_id=task_id,
+        source_run_id=payload.source_run_id,
+        target_run_id=payload.target_run_id,
+        recovery_id=payload.recovery_id,
+        policy=payload.policy,
     )
     return InternalResponse(data=data)
 

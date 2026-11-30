@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -58,6 +59,16 @@ public class TaskRunRecoveryService {
     /** 租约上限（防止单次 claim 长期占位）。 */
     public static final int MAX_LEASE_SECONDS = 600;
 
+    /**
+     * H3-02 唯一允许的恢复策略：保持 waiting_input 悬挂，仅重新挂起 plan/clarify。
+     *
+     * <p>与 {@code RecoveryEligibilityService.POLICY_WAITING_INPUT_REHANG} 同值；H3-01
+     * 在此做落库端口白名单，防止非白名单策略被写入 {@code task_run_recoveries.policy}。</p>
+     */
+    public static final String POLICY_WAITING_INPUT_REHANG = "waiting_input_rehang";
+
+    private static final Set<String> ALLOWED_POLICIES = Set.of(POLICY_WAITING_INPUT_REHANG);
+
     private static final int DEFAULT_LIST_LIMIT = 20;
 
     private static final int MAX_LIST_LIMIT = 100;
@@ -86,6 +97,18 @@ public class TaskRunRecoveryService {
     // ==================================================================
 
     /**
+     * 幂等创建恢复记录（H3-01 既有调用兼容；policy 取 H3-02 默认白名单）。
+     *
+     * @see #create(long, long, String, String, String, String)
+     */
+    @Transactional
+    public RecoveryCreateResult create(long taskId, long userId, String sourceRunId,
+                                       String targetRunId, String reason) {
+        return create(taskId, userId, sourceRunId, targetRunId, reason,
+                POLICY_WAITING_INPUT_REHANG);
+    }
+
+    /**
      * 幂等创建恢复记录（status=pending、attempts=0）。
      *
      * @param taskId      归属任务ID（&gt; 0）
@@ -93,12 +116,13 @@ public class TaskRunRecoveryService {
      * @param sourceRunId 被恢复源 run（UUID；task_runs.run_id）
      * @param targetRunId 目标 run（UUID；不得等于 source）
      * @param reason      恢复原因（1..64 位字母/数字/_ . : -；按小写归一）
+     * @param policy      恢复策略（H3-02 白名单：仅 {@value #POLICY_WAITING_INPUT_REHANG}）
      * @return 落库行 + {@code created}（false=幂等命中）
      * @throws RecoveryException 入参非法 / 同一 run 对已有不同原因的恢复记录
      */
     @Transactional
     public RecoveryCreateResult create(long taskId, long userId, String sourceRunId,
-                                       String targetRunId, String reason) {
+                                       String targetRunId, String reason, String policy) {
         if (taskId <= 0) {
             throw RecoveryException.badRequest("task_id 必须为正整数");
         }
@@ -111,11 +135,12 @@ public class TaskRunRecoveryService {
             throw RecoveryException.badRequest("source_run_id 与 target_run_id 不得相同");
         }
         String normalizedReason = normalizeReason(reason);
+        String normalizedPolicy = normalizePolicy(policy);
         String dedupKey = dedupKey(taskId, source, normalizedReason);
 
         TaskRunRecovery existing = mapper.selectByDedupKey(dedupKey);
         if (existing != null) {
-            return reuse(existing, taskId, userId, source, normalizedReason);
+            return reuse(existing, taskId, userId, source, normalizedReason, normalizedPolicy);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -126,6 +151,7 @@ public class TaskRunRecoveryService {
         row.setSourceRunId(source);
         row.setTargetRunId(target);
         row.setReason(normalizedReason);
+        row.setPolicy(normalizedPolicy);
         row.setStatus(RecoveryState.PENDING);
         row.setDedupKey(dedupKey);
         row.setAttempts(0);
@@ -137,7 +163,7 @@ public class TaskRunRecoveryService {
             // 并发创建：dedup_key 唯一键兜底 → 重读命中行；若命中的是 run 对唯一键则明确冲突。
             TaskRunRecovery winner = mapper.selectByDedupKey(dedupKey);
             if (winner != null) {
-                return reuse(winner, taskId, userId, source, normalizedReason);
+                return reuse(winner, taskId, userId, source, normalizedReason, normalizedPolicy);
             }
             TaskRunRecovery pair = mapper.selectBySourceAndTarget(source, target);
             if (pair != null) {
@@ -147,21 +173,23 @@ public class TaskRunRecoveryService {
             }
             throw ex;
         }
-        log.info("创建恢复记录：recovery_id={} task_id={} source_run_id={} target_run_id={} reason={}",
-                row.getRecoveryId(), taskId, source, target, normalizedReason);
+        log.info("创建恢复记录：recovery_id={} task_id={} source_run_id={} target_run_id={}"
+                        + " reason={} policy={}",
+                row.getRecoveryId(), taskId, source, target, normalizedReason, normalizedPolicy);
         return new RecoveryCreateResult(row, true);
     }
 
-    /** 幂等命中：校验归属/来源/原因一致后返回既有行（不改写 target_run_id）。 */
+    /** 幂等命中：校验归属/来源/原因/策略一致后返回既有行（不改写 target_run_id）。 */
     private RecoveryCreateResult reuse(TaskRunRecovery existing, long taskId, long userId,
-                                       String source, String reason) {
+                                       String source, String reason, String policy) {
         boolean same = Objects.equals(existing.getTaskId(), taskId)
                 && Objects.equals(existing.getUserId(), userId)
                 && source.equals(existing.getSourceRunId())
-                && reason.equals(existing.getReason());
+                && reason.equals(existing.getReason())
+                && policy.equals(existing.getPolicy());
         if (!same) {
             throw RecoveryException.conflict(RecoveryException.DEDUP_CONFLICT,
-                    "dedup_key 命中但归属/来源/原因不一致");
+                    "dedup_key 命中但归属/来源/原因/策略不一致");
         }
         return new RecoveryCreateResult(existing, false);
     }
@@ -426,6 +454,20 @@ public class TaskRunRecoveryService {
             throw RecoveryException.badRequest(field + " 必须为 UUID（task_runs.run_id）");
         }
         return value.toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizePolicy(String policy) {
+        String value = trimToNull(policy);
+        if (value == null) {
+            throw RecoveryException.badRequest(
+                    "policy 不能为空（H3-02 白名单：" + POLICY_WAITING_INPUT_REHANG + "）");
+        }
+        String normalized = value.toLowerCase(Locale.ROOT);
+        if (!ALLOWED_POLICIES.contains(normalized)) {
+            throw RecoveryException.badRequest(
+                    "policy 不在 H3-02 白名单（仅 " + POLICY_WAITING_INPUT_REHANG + "）");
+        }
+        return normalized;
     }
 
     private static String normalizeReason(String reason) {
