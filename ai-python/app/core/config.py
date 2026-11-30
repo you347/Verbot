@@ -260,6 +260,22 @@ class Settings(BaseSettings):
     # ReAct 循环内 messages 的总字符水位；超限从最旧的 ToolMessage 起滑出（AI/user 不动）
     react_context_max_chars: int = 60000
 
+    # ---------- W3.3 / W8.4 上下文压缩（默认关闭） ----------
+    # 模型调用前把**更早**的 assistant/tool 正文换成确定性摘要行（角色/工具名/状态/原长度）。
+    # 与上面的折叠/滑出不是同一层：折叠限单条、滑出只碰 ToolMessage 且水位很高；这里按
+    # trigger_chars 整体水位裁剪，system（含记忆召回段与硬规则）、user（当前任务目标/约束）
+    # 与最近 keep_recent 条一律不动，工具调用配对不拆。
+    # 【默认 false】——关闭时 orchestrator 零导入/零遍历/零事件，行为与今天完全一致。
+    # 非法值（过小/过大/目标 ≥ 触发）由 app.context.compression.CompressionConfig.clamped()
+    # 回落到安全默认，不会让任务失败。
+    context_compression_enabled: bool = False
+    # 超过该字符数才压缩（默认 120k ≈ 24k token 量级的保守水位）。
+    context_compression_trigger_chars: int = 120000
+    # 压缩目标（必须小于触发水位）；降到该水位以下即停止，尽量少丢历史。
+    context_compression_target_chars: int = 60000
+    # 保留最近 N 条原文（含工具调用配对扩展）；0 = 不保留（仍不碰 system/user）。
+    context_compression_keep_recent: int = 8
+
     # ---------- 工具结果账本（P6/A1，CLC「压缩即负债、负债可偿还」） ----------
     # 折叠/滑出丢掉的那一份必须有地方查回来，否则 C1 的折叠就是不可偿还的负债。
     # Python 不直连业务表（ADR 边界铁律 1），原文经

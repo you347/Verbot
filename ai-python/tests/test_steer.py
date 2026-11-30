@@ -16,6 +16,7 @@ import pytest
 
 from app.core import steer
 from app.schemas.common import ApiError
+from app.services import semantic_events
 
 TASK = 12
 SESSION = "sess-1"
@@ -110,6 +111,20 @@ def _clean_runs() -> Any:
     steer.reset_all()
     yield
     steer.reset_all()
+
+
+@pytest.fixture(autouse=True)
+def _quiet_semantic_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """steer 的语义事件是 best-effort 外部上报；本文件只测状态机，不碰网络/Effect 队列。
+
+    不 mock 时 ``steer._emit_semantic`` 会走 ``java_callback`` 客户端；CI 无 Java 服务
+    时可能等待重试，导致用例挂起。这里只替换语义事件发射，保留 steer 全部业务逻辑。
+    """
+
+    async def _noop(**_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(semantic_events, "emit", _noop)
 
 
 def _run(coro: Any) -> Any:
