@@ -15,6 +15,8 @@
     任一步骤失败 → 退出码 1；总耗时超过 -TimeoutMinutes → 退出码 1。
     -Fast（默认）：任一步失败即停止后续步骤；-Full：继续跑完以收集全部失败。
     -SkipPython/-SkipJava/-SkipFrontend 用于静态门禁调试或分端执行。
+    -DockerGates：额外跑多 worker（gate_harness_multiwoker.py）与 P1 stop/WS
+    （gate_p1_stop_ws.py）隔离门禁；需要 Docker daemon 与沙箱镜像，默认关闭。
 
     退出码：0 = 通过；1 = 失败/超时。
 #>
@@ -25,6 +27,7 @@ param(
     [switch]$SkipPython,
     [switch]$SkipJava,
     [switch]$SkipFrontend,
+    [switch]$DockerGates,
     [int]$TimeoutMinutes = 15
 )
 
@@ -441,6 +444,41 @@ function Step-Migrations {
     if ($code -ne 0) { throw ("check_migrations.ps1 退出码 " + $code) }
 }
 
+function Step-DockerGates {
+    $docker = Get-Command docker -ErrorAction SilentlyContinue
+    if (-not $docker) {
+        throw "Docker 不可用：-DockerGates 需要 Docker daemon（MySQL/Redis/沙箱镜像）"
+    }
+    & docker info *> $null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Docker daemon 不可用：请先启动 Docker Desktop/daemon"
+    }
+    Push-Location $RepoRoot
+    try {
+        Write-Host "mvn -q -f backend-java/pom.xml -DskipTests package"
+        & mvn -q -f backend-java/pom.xml -DskipTests package
+        Assert-LastExit 'mvn package'
+        $jar = Get-ChildItem (Join-Path $RepoRoot 'backend-java/target') -Filter 'verbot-backend-*.jar' |
+            Where-Object { $_.Name -notlike '*.original' } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($null -eq $jar) { throw "未找到 backend-java/target/verbot-backend-*.jar" }
+
+        Write-Host ("python scripts/gate_harness_multiwoker.py --jar " + $jar.FullName)
+        Invoke-Python @('-u', 'scripts/gate_harness_multiwoker.py', '--jar', $jar.FullName) | Out-Host
+        Assert-LastExit 'gate_harness_multiwoker.py'
+
+        Write-Host "python scripts/gate_p1_stop_ws.py --skip-build"
+        Invoke-Python @('-u', 'scripts/gate_p1_stop_ws.py', '--skip-build') | Out-Host
+        Assert-LastExit 'gate_p1_stop_ws.py'
+
+        Write-Host "python scripts/gate_outbox_ws_e2e.py --skip-build"
+        Invoke-Python @('-u', 'scripts/gate_outbox_ws_e2e.py', '--skip-build') | Out-Host
+        Assert-LastExit 'gate_outbox_ws_e2e.py'
+    } finally {
+        Pop-Location
+    }
+}
+
 function Write-Summary {
     Write-Host ""
     Write-Host "=== 汇总 ==="
@@ -477,6 +515,9 @@ try {
     Run-Step 'Java' { Step-Java }
     Run-Step 'Frontend' { Step-Frontend }
     Run-Step 'Migrations' { Step-Migrations }
+    if ($DockerGates) {
+        Run-Step 'DockerGates' { Step-DockerGates }
+    }
     Write-Summary
 } finally {
     Pop-Location

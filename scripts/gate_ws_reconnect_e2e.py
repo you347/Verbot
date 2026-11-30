@@ -28,8 +28,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,51 @@ DUPLICATE_OBJECT_CODES = {"1050", "1060", "1061", "1062", "1091", "1826", "3822"
 
 class GateFailure(RuntimeError):
     pass
+
+
+class _OriginHandler(BaseHTTPRequestHandler):
+    """为浏览器探针提供一个真实的 http origin（WS Origin 校验不绕过）。"""
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+        body = b"<!doctype html><html><body>ws-origin</body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args: Any) -> None:
+        return
+
+
+async def browser_ws_probe(origin: str, ws_uri: str, tickets: list[str]) -> list[str]:
+    """系统 Edge（Playwright）原生 WebSocket 握手；每个 ticket 只连一次。"""
+    from playwright.async_api import async_playwright  # noqa: PLC0415
+
+    results: list[str] = []
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(channel="msedge", headless=True)
+        try:
+            page = await browser.new_page()
+            await page.goto(origin + "/", wait_until="domcontentloaded")
+            script = """([uri, ticket]) => new Promise((resolve) => {
+                const ws = new WebSocket(uri + ticket);
+                const timer = setTimeout(() => {
+                    try { ws.close(); } catch (e) {}
+                    resolve("timeout");
+                }, 8000);
+                ws.onopen = () => {
+                    clearTimeout(timer);
+                    try { ws.close(); } catch (e) {}
+                    resolve("open");
+                };
+                ws.onerror = () => { clearTimeout(timer); resolve("error"); };
+            })"""
+            for ticket in tickets:
+                results.append(str(await page.evaluate(script, [ws_uri, ticket])))
+        finally:
+            await browser.close()
+    return results
 
 
 def free_port() -> int:
@@ -290,6 +337,8 @@ async def run_gate(workdir: Path, hide: list[str]) -> int:
 
     mysql_port, redis_port, java_port, python_port, origin_port = [free_port() for _ in range(5)]
     origin = f"http://127.0.0.1:{origin_port}"
+    origin_server = ThreadingHTTPServer(("127.0.0.1", origin_port), _OriginHandler)
+    threading.Thread(target=origin_server.serve_forever, daemon=True).start()
     mysql_password = secrets.token_urlsafe(24)
     redis_password = secrets.token_urlsafe(24)
     jwt_secret = secrets.token_urlsafe(40)
@@ -627,6 +676,21 @@ async def run_gate(workdir: Path, hide: list[str]) -> int:
                 ), "received=5 including event_id replay + seq gap + same-seq clone")
                 await ws.close()
 
+            # ---- 真浏览器（系统 Edge）原生 WS 握手 + 新 ticket 重连 ----
+            browser_tickets = []
+            for _ in range(2):
+                ticket = str((await api_data(
+                    client, "POST", "/api/v1/ws-ticket", token=token, origin=origin,
+                ))["ticket"])
+                hide.append(ticket)
+                browser_tickets.append(ticket)
+            try:
+                browser_results = await browser_ws_probe(origin, ws_uri, browser_tickets)
+                check("browser-ws-connect", browser_results[0] == "open", browser_results[0])
+                check("browser-ws-reconnect", browser_results[1] == "open", browser_results[1])
+            except Exception as exc:  # noqa: BLE001 - Playwright/Edge 不可用时如实失败
+                check("browser-ws-runner", False, f"{type(exc).__name__}: {str(exc)[:160]}")
+
             fixture = {
                 "task_id": task_id,
                 "session_id": session_id,
@@ -668,6 +732,8 @@ async def run_gate(workdir: Path, hide: list[str]) -> int:
             print("[SERVICE-LOG-TAIL]", flush=True)
             print(tail, flush=True)
     finally:
+        origin_server.shutdown()
+        origin_server.server_close()
         if uvicorn_server is not None:
             uvicorn_server.should_exit = True
         if python_task is not None:
@@ -690,7 +756,7 @@ async def run_gate(workdir: Path, hide: list[str]) -> int:
 
     print(f"\nWS RECONNECT RESULT PASS={len(passed)} FAIL={len(failed)}", flush=True)
     print(
-        "[BOUNDARY] browser=not-run (repository has no Playwright browser runner); "
+        "[BOUNDARY] browser=edge-ws-probe (Playwright msedge, 2 fresh tickets); "
         "real_ws=websockets client against real FastAPI; "
         "frontend=Vitest real stores/client orchestration over captured live API snapshots.",
         flush=True,
