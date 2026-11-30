@@ -34,6 +34,9 @@ public class AgentGoal {
 
     private String status;
 
+    /** 暂停来源（user/pause_all）；仅 status=paused 时有意义。 */
+    private String pausedBy;
+
     private Integer priority;
 
     private String autonomyLevel;
@@ -110,6 +113,14 @@ public class AgentGoal {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getPausedBy() {
+        return pausedBy;
+    }
+
+    public void setPausedBy(String pausedBy) {
+        this.pausedBy = pausedBy;
     }
 
     public Integer getPriority() {
