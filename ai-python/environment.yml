@@ -44,6 +44,7 @@ dependencies:
   # ----- 仅 PyPI 可用，走同环境 pip -----
   - pip:
       - openai                # 百炼 OpenAI 兼容接口底层 SDK（langchain-openai 依赖它）
+      - prometheus-client     # W6 /metrics（process_* + WS 连接数）
       - dashscope             # 百炼原生 SDK：实时语音识别与语音合成均走 WebSocket，必须用它
       - redis>=5.0         # Agent 实时状态（app/core/state.py 用 redis.asyncio + protocol=2）；实测 8.1.0
       - chromadb

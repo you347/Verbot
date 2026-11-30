@@ -18,9 +18,8 @@
 #   Prometheus 自带
 #         up{job="..."}  抓取目标存活（1=UP，0=DOWN）
 #
-# Python（ai-python）当前 **没有** /metrics 端点（只有 GET /health）；
-# /health 不是指标端点，改用 blackbox_exporter 的 probe_success{job="verbot-python-health"}
-# 判断进程存活，不引用任何 Python 业务指标。
+# Python（ai-python）W6 起提供 /metrics（process_* + verbot_python_ws_connections），
+# 使用 up{job="verbot-ai-python"} 判断抓取存活；不引用未暴露的 Job 业务指标。
 #
 # 阈值依据（Java 默认配置，见 backend-java/src/main/resources/application.yml §verbot.harness）：
 #   lease-seconds=30 / heartbeat-seconds=5   → 租约过期计数只要增长就异常
@@ -50,9 +49,9 @@ groups:
             若仅 /actuator/prometheus 返回 404，检查 management.endpoints.web.exposure.include。
 
       - alert: VerbotPythonDown
-        # Python 无 /metrics；/health 不是指标端点，不能直接抓成 up。
-        # 用 blackbox_exporter 的 probe_success（见 README §2.2 / blackbox/blackbox.yml）。
-        expr: probe_success{job="verbot-python-health"} == 0
+        # W6 已提供 /metrics（process_* + WS 连接数），直接按 scrape up 判定。
+        # 外部网络探测可另用 blackbox/blackbox.yml，本告警不依赖它。
+        expr: up{job="verbot-ai-python"} == 0
         for: 2m
         labels:
           severity: critical
@@ -60,8 +59,8 @@ groups:
         annotations:
           summary: "Python AI 服务 (:8000) 抓取失败"
           description: >-
-            blackbox_exporter 连续 2 分钟探测 http://127.0.0.1:8000/health 失败
-            （job=verbot-python-health）。
+            Prometheus 连续 2 分钟无法抓取 http://127.0.0.1:8000/metrics
+            （job=verbot-ai-python）。
             先查 http://localhost:8000/health 是否返回 200，再看 .run/logs/ai.jsonl
             启动异常（模型密钥/Redis 连接/依赖缺失）。注意 /health 只用于存活判定，
             它不返回 Prometheus 指标。

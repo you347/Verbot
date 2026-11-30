@@ -50,43 +50,22 @@ scrape_configs:
     #   password_file: /etc/prometheus/verbot-java.pass
 ```
 
-### 2.2 Python（:8000，**没有** metrics 端点）
+### 2.2 Python（:8000，已有 `/metrics`）
 
-`ai-python` 当前只提供 `GET /health`（`app/main.py`），仓库中**不存在** `/metrics`
-或 prometheus-fastapi-instrumentator 接线。`/health` 不是指标端点，**不能直接当 scrape
-目标用 `up` 判断**；这里用 blackbox_exporter 的 `probe_success` 做存活探测：
+W6 已给 `ai-python` 增加 `GET /metrics`（prometheus-client；process_* 与
+`verbot_python_ws_connections`）。直接 scrape：
 
 ```yaml
-  - job_name: verbot-python-health
-    metrics_path: /probe
-    params:
-      module: [http_2xx]
+  - job_name: verbot-ai-python
+    metrics_path: /metrics
     scrape_interval: 30s
     static_configs:
-      - targets: ["http://127.0.0.1:8000/health"]
-    relabel_configs:
-      - source_labels: [__address__]
-        target_label: __param_target
-      - source_labels: [__param_target]
-        target_label: instance
-      - target_label: __address__
-        replacement: 127.0.0.1:9115   # blackbox_exporter
+      - targets: ["127.0.0.1:8000"]
 ```
 
-```yaml
-# deploy/monitoring/blackbox/blackbox.yml
-modules:
-  http_2xx:
-    prober: http
-    timeout: 5s
-    http:
-      preferred_ip_protocol: ip4
-      valid_status_codes: [200]
-```
-
-> 若后续给 Python 加 `/metrics`，可另加一个 `verbot-ai-python` scrape job 并使用
-> `up{job="verbot-ai-python"}`；当前 `VerbotPythonDown` 固定用 blackbox 的
-> `probe_success{job="verbot-python-health"}`。
+> 若从外部网络探测（不经内网 scrape），可选 blackbox_exporter
+> `deploy/monitoring/blackbox/blackbox.yml`；当前 `VerbotPythonDown` 使用
+> `up{job="verbot-ai-python"} == 0`，不依赖 blackbox。
 
 ### 2.3 加载规则
 
@@ -108,7 +87,7 @@ promtool check rules alerts.yml
 | 告警 | 表达式（简） | for | 严重度 | 阈值依据 |
 |---|---|---|---|---|
 | `VerbotJavaDown` | `up{job="verbot-java"} == 0` | 2m | critical | 一次 scrape 失败可能只是重启，2 分钟连续失败才算 down |
-| `VerbotPythonDown` | `probe_success{job="verbot-python-health"} == 0` | 2m | critical | blackbox 探测 `/health`；`/health` 本身不是指标端点 |
+| `VerbotPythonDown` | `up{job="verbot-ai-python"} == 0` | 2m | critical | scrape `/metrics` 失败；health 仍可人工 curl |
 | `VerbotHarnessJobUnknown` | `verbot_harness_jobs{state="unknown"} > 0` | 1m | critical | unknown = 租约过期/执行方失联，副作用不确定，0 容忍 |
 | `VerbotHarnessLeaseExpired` | `increase(verbot_harness_job_lease_expired_total[10m]) > 0` | 5m | warning | 租约 30s/心跳 5s，正常不应过期；任意增长即异常 |
 | `VerbotHarnessQueueBacklog` | `verbot_harness_jobs{state="queued"} > 20` | 10m | warning | 单用户 queued 上限 20；全局 >20 持续 10m 说明消费不足 |

@@ -73,6 +73,7 @@ from starlette import status as ws_status
 from starlette.websockets import WebSocketState
 
 from app.core.config import settings
+from app.core.metrics import dec_ws_connections, inc_ws_connections
 from app.core.state import get_redis
 from app.schemas.ws_events import (
     HEARTBEAT_INTERVAL_SECONDS,
@@ -465,17 +466,29 @@ class ConnectionManager:
         self._lock = asyncio.Lock()
 
     async def connect(self, user_id: int, websocket: WebSocket) -> None:
+        # 幂等：同一 socket 重复 connect 只登记一次、只自增一次 Gauge
+        added = False
         async with self._lock:
-            self._connections.setdefault(user_id, set()).add(websocket)
+            sockets = self._connections.setdefault(user_id, set())
+            if websocket not in sockets:
+                sockets.add(websocket)
+                added = True
+        if added:
+            inc_ws_connections()
 
     async def disconnect(self, user_id: int, websocket: WebSocket) -> None:
+        # 幂等：只有真正从登记表移除时才自减，重复断开/WARN 清理不会减穿
+        removed = False
         async with self._lock:
             sockets = self._connections.get(user_id)
-            if not sockets:
+            if not sockets or websocket not in sockets:
                 return
             sockets.discard(websocket)
+            removed = True
             if not sockets:
                 self._connections.pop(user_id, None)
+        if removed:
+            dec_ws_connections()
 
     async def send_to_user(self, user_id: int, message: dict[str, Any]) -> int:
         """向指定用户的全部在线连接推送一条消息，返回成功发送的连接数。"""
@@ -522,7 +535,11 @@ class ConnectionManager:
         """关闭全部连接（应用关闭时调用）。"""
         async with self._lock:
             snapshot = [(uid, list(socks)) for uid, socks in self._connections.items()]
+            removed = sum(len(socks) for _uid, socks in snapshot)
             self._connections.clear()
+        if removed:
+            # 登记表已清空：Gauge 同步归零（按实际移除数自减，钳制到 ≥0）
+            dec_ws_connections(removed)
         for _user_id, sockets in snapshot:
             for websocket in sockets:
                 if websocket.client_state == WebSocketState.CONNECTED:

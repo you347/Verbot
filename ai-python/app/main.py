@@ -32,7 +32,7 @@ from typing import Any, AsyncIterator, Mapping
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
@@ -329,6 +329,9 @@ def create_app() -> FastAPI:
     # 4) 健康检查
     _register_health_endpoint(application)
 
+    # 5) Prometheus 指标（W6；process_* + WS 连接数）
+    _register_metrics_endpoint(application)
+
     return application
 
 
@@ -407,6 +410,22 @@ def _register_health_endpoint(application: FastAPI) -> None:
                 "tool_binding_gaps": await _tool_binding_gaps(),
             }
         )
+
+
+def _register_metrics_endpoint(application: FastAPI) -> None:
+    """注册 ``GET /metrics``（Prometheus 文本格式，无需鉴权）。"""
+
+    @application.get(
+        "/metrics",
+        include_in_schema=False,
+        tags=["system"],
+        summary="Prometheus 指标",
+    )
+    async def metrics() -> Response:
+        """输出默认 registry：process_*/python_* 与 verbot_python_ws_connections。"""
+        from app.core.metrics import CONTENT_TYPE_LATEST, render_metrics
+
+        return Response(content=render_metrics(), media_type=CONTENT_TYPE_LATEST)
 
 
 def _register_exception_handlers(application: FastAPI) -> None:
