@@ -1,0 +1,15 @@
+# =============================================================================
+# blackbox_exporter 最小配置（W6）
+# -----------------------------------------------------------------------------
+# 用途：Python 只有 /health，不是 Prometheus 指标端点；用 blackbox 的
+#       probe_success{job="verbot-python-health"} 判断存活。
+# 启动：blackbox_exporter --config.file=/etc/blackbox_exporter/blackbox.yml
+# 默认监听 9115；Prometheus 的 scrape 示例见 deploy/monitoring/README.md §2.2。
+# =============================================================================
+modules:
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+      valid_status_codes: [200]

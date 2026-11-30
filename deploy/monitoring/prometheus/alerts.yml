@@ -1,0 +1,211 @@
+# =============================================================================
+# Verbot 告警规则（Prometheus rule file，W6）
+# -----------------------------------------------------------------------------
+# 加载方式：prometheus.yml 中
+#   rule_files:
+#     - /etc/prometheus/rules/verbot-alerts.yml
+#
+# 指标来源（只使用代码中真实注册的指标，禁止编造）：
+#   Java  backend-java/src/main/java/com/verbot/harness/metrics/HarnessMetrics.java
+#         verbot_harness_jobs{state="queued|running|cancel_requested|unknown"}   gauge
+#         verbot_harness_job_retries_total{depth="1..3"}                          counter
+#         verbot_harness_job_retry_rejected_total{reason="not_retryable|depth_exceeded|quota"}
+#         verbot_harness_job_lease_expired_total{from_state="running|cancel_requested"}
+#         verbot_harness_job_heartbeat_interval_deviation_seconds_{count,sum}     summary
+#         verbot_harness_job_spool_cleanup_total{result="success|failure"}        counter
+#   Java  backend-java/src/main/java/com/verbot/tool/cache/ToolCacheMetricsRecorder.java
+#         verbot_tool_cache_lookups_total{result="hit|miss|bypass"}               counter
+#   Prometheus 自带
+#         up{job="..."}  抓取目标存活（1=UP，0=DOWN）
+#
+# Python（ai-python）当前 **没有** /metrics 端点（只有 GET /health）；
+# /health 不是指标端点，改用 blackbox_exporter 的 probe_success{job="verbot-python-health"}
+# 判断进程存活，不引用任何 Python 业务指标。
+#
+# 阈值依据（Java 默认配置，见 backend-java/src/main/resources/application.yml §verbot.harness）：
+#   lease-seconds=30 / heartbeat-seconds=5   → 租约过期计数只要增长就异常
+#   max-concurrent=8 / max-queued-per-user=20 → queued 全局 > 20 且持续 10m 视为积压
+#   cancel_requested 正常应在 ≤30s 内被清扫 → > 3 且持续 10m 视为取消卡住
+# =============================================================================
+
+groups:
+  # ---------------------------------------------------------------------------
+  # 1) 进程存活
+  # ---------------------------------------------------------------------------
+  - name: verbot-availability
+    rules:
+      - alert: VerbotJavaDown
+        # job 名必须与 prometheus.yml 的 scrape_configs.job_name 一致
+        expr: up{job="verbot-java"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: java
+        annotations:
+          summary: "Java 后端 (:8082) 抓取失败"
+          description: >-
+            Prometheus 连续 2 分钟无法抓取 job=verbot-java。先看容器/进程是否存活
+            （Invoke-RestMethod http://localhost:8082/actuator/health），
+            再查 .run/logs/java.log 启动失败原因（DB/Redis/端口占用）。
+            若仅 /actuator/prometheus 返回 404，检查 management.endpoints.web.exposure.include。
+
+      - alert: VerbotPythonDown
+        # Python 无 /metrics；/health 不是指标端点，不能直接抓成 up。
+        # 用 blackbox_exporter 的 probe_success（见 README §2.2 / blackbox/blackbox.yml）。
+        expr: probe_success{job="verbot-python-health"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: python
+        annotations:
+          summary: "Python AI 服务 (:8000) 抓取失败"
+          description: >-
+            blackbox_exporter 连续 2 分钟探测 http://127.0.0.1:8000/health 失败
+            （job=verbot-python-health）。
+            先查 http://localhost:8000/health 是否返回 200，再看 .run/logs/ai.jsonl
+            启动异常（模型密钥/Redis 连接/依赖缺失）。注意 /health 只用于存活判定，
+            它不返回 Prometheus 指标。
+
+  # ---------------------------------------------------------------------------
+  # 2) Harness Job 状态 / 租约 / 重试 / spool
+  # ---------------------------------------------------------------------------
+  - name: verbot-harness-jobs
+    rules:
+      - alert: VerbotHarnessJobUnknown
+        # unknown 表示租约过期/执行方失联，任务副作用状态不确定，必须人工确认
+        expr: verbot_harness_jobs{state="unknown"} > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: harness
+        annotations:
+          summary: "存在 {{ $value }} 个 Harness Job 处于 unknown"
+          description: >-
+            unknown 是 H3「安全恢复」的人工确认态：Job 执行方心跳中断、租约过期被清扫。
+            禁止直接重跑（可能重复副作用）。按 runbook 核对 spool 输出与 tool_executions
+            账本，确认无副作用后再决定人工重试或标记失败。
+
+      - alert: VerbotHarnessLeaseExpired
+        # 租约 30s / 心跳 5s：任一 from_state 的过期计数增长即说明执行方曾失联
+        expr: increase(verbot_harness_job_lease_expired_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: harness
+        annotations:
+          summary: "Harness 租约过期（from_state={{ $labels.from_state }}）"
+          description: >-
+            最近 10 分钟出现租约过期清扫（按清扫前状态 {{ $labels.from_state }}）。
+            常见原因：Python 执行进程 CPU 饱和/被 kill、心跳线程被阻塞、多 worker 争抢。
+            若同一时段出现 unknown 告警，按 unknown runbook 处理；否则检查 Python 日志
+            心跳偏差 verbot_harness_job_heartbeat_interval_deviation_seconds。
+
+      - alert: VerbotHarnessQueueBacklog
+        # 阈值 20：单用户 queued 上限即 20，全局超过 20 且持续 10m 说明消费能力不足
+        expr: verbot_harness_jobs{state="queued"} > 20
+        for: 10m
+        labels:
+          severity: warning
+          component: harness
+        annotations:
+          summary: "Harness 队列积压（queued={{ $value }}）"
+          description: >-
+            queued 连续 10 分钟超过 20。检查：① running 是否已达 max-concurrent=8；
+            ② Python Job Runner 是否在消费（/api/v1/internal/harness/jobs/claim）；
+            ③ 是否有长任务占满并发（default-timeout=900s）。积压持续时新提交会被
+            max-queued-per-user=20 拒绝。
+
+      - alert: VerbotHarnessCancelStuck
+        # 租约 30s：cancel_requested 正常应在一个租约周期内被终态化
+        expr: verbot_harness_jobs{state="cancel_requested"} > 3
+        for: 10m
+        labels:
+          severity: warning
+          component: harness
+        annotations:
+          summary: "取消请求未收口（cancel_requested={{ $value }}）"
+          description: >-
+            连续 10 分钟有超过 3 个 Job 停留在 cancel_requested。说明执行方未响应取消
+            或未回写终态。检查 Python 侧 stop/cancel 处理与容器 kill 是否确认；
+            前端在确认前不应显示「已停止」。
+
+      - alert: VerbotHarnessRetryRejected
+        # 人工重试被拒（配额/深度超限）：阈值 10 次/15 分钟，避免单次误触
+        expr: increase(verbot_harness_job_retry_rejected_total{reason=~"quota|depth_exceeded"}[15m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+          component: harness
+        annotations:
+          summary: "Harness 重试被拒（reason={{ $labels.reason }}）"
+          description: >-
+            15 分钟内重试被拒超过 10 次（reason={{ $labels.reason }}）。
+            quota=并发配额耗尽（running+cancel_requested 达上限）；depth_exceeded=重试深度
+            超过契约上限 3。先处理积压/失联 Job，再引导用户等待而不是反复重试。
+
+      - alert: VerbotHarnessSpoolCleanupFailing
+        # spool 清理失败会累积磁盘占用；只要出现失败即告警（30 分钟窗口）
+        expr: increase(verbot_harness_job_spool_cleanup_total{result="failure"}[30m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: harness
+        annotations:
+          summary: "Harness spool 清理失败"
+          description: >-
+            最近 30 分钟 spool 到期清理出现失败（spool_ref 保留、下轮重试）。
+            检查 .run/harness-spool 目录权限、文件是否被占用、磁盘是否已满。
+            持续失败会导致输出文件堆积并占满磁盘。
+
+  # ---------------------------------------------------------------------------
+  # 3) 工具结果缓存（只有 lookups 一个指标；无可用的 error 计数器）
+  # ---------------------------------------------------------------------------
+  - name: verbot-tool-cache
+    rules:
+      - alert: VerbotToolCacheHitRatioLow
+        # 命中率 = hit / (hit + miss)，bypass 不计入（缓存关闭时全是 bypass，不会误报）。
+        # 阈值 10% 持续 30m：只读工具缓存开启后命中率长期过低，说明键设计或 TTL 失效。
+        expr: |
+          (
+            sum(rate(verbot_tool_cache_lookups_total{result="hit"}[30m]))
+            /
+            sum(rate(verbot_tool_cache_lookups_total{result=~"hit|miss"}[30m]))
+          ) < 0.10
+          and
+          sum(rate(verbot_tool_cache_lookups_total{result=~"hit|miss"}[30m])) > 0.01
+        for: 30m
+        labels:
+          severity: warning
+          component: tool-cache
+        annotations:
+          summary: "只读工具缓存命中率低于 10%"
+          description: >-
+            30 分钟窗口内 hit/(hit+miss) < 10%（且存在实际查询）。
+            检查：缓存开关是否刚开启、缓存键是否包含易变字段（时间/随机数）、
+            TTL 是否过短、是否有大量 bypass 主导流量。
+            若缓存本来关闭，则本告警不会触发（bypass 被排除在分母外）。
+
+# =============================================================================
+# 可选告警（默认注释，未在本仓库验证）：HTTP 5xx 率
+# -----------------------------------------------------------------------------
+# Spring Boot Actuator 打开 prometheus 端点后，Micrometer 通常会导出
+#   http_server_requests_seconds_count{status="500",...}
+# 但本仓库（Boot 4.0.8）没有实测过该指标名是否仍为 http_server_requests_seconds；
+# 确认方法：暴露端点后执行
+#   curl -s http://localhost:8082/actuator/prometheus | Select-String http_server
+# 确认真实名字/标签后再取消注释并调整。
+#
+#      - alert: VerbotHttp5xxRateHigh
+#        expr: |
+#          sum(rate(http_server_requests_seconds_count{job="verbot-java",status=~"5.."}[5m]))
+#          /
+#          clamp_min(sum(rate(http_server_requests_seconds_count{job="verbot-java"}[5m])), 0.001)
+#          > 0.05
+#        for: 10m
+#        labels:
+#          severity: warning
+#          component: java
+#        annotations:
+#          summary: "Java HTTP 5xx 率超过 5%"
+#          description: "5 分钟窗口 5xx 占比 > 5%，按 uri 标签定位接口后查 java.log。"
+# =============================================================================
