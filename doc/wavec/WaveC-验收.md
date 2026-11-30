@@ -21,7 +21,8 @@
 - 主控修正：工作区卷从仓库根改为 `.run/verbot-workspace`，避免容器看到 `.env/.git`。
 - 证据：`docker compose --profile app config` **exit 0**（5 服务）；
   三个 Dockerfile `docker buildx --check` 无告警；compose 默认 `up -d` 仍只起 mysql/redis。
-- 未验证：完整镜像构建、全栈启动/健康端点、备份成功路径、恢复演练、30 分钟干净机器部署。
+- 已补：完整镜像构建、全栈健康端点、备份成功路径、restore 预演。
+- 未验证：`restore -Confirm` 真实覆盖演练、30 分钟干净机器部署计时。
 
 ### Lane C · W3.3/W8.4 上下文压缩
 
@@ -51,6 +52,10 @@
 | 契约 | FAIL=0 WARN=8 |
 | 迁移 | FAIL=0 WARN=15（新迁移成对 OK） |
 | compose | `--profile app config` exit 0，5 服务；默认仍 mysql/redis |
+| 备份成功路径 | exit 0；manifest.status=ok；135 文件/41.52MB；mysql+redis+data+spool |
+| 恢复预演 | 不带 `-Confirm` exit 2，零修改 |
+| 镜像构建 | 3 镜像成功（backend 346MB / ai-python 778MB / frontend 65.6MB） |
+| 全栈健康 | Java `/health`+`/actuator/health`、Python `/health`、前端 `/healthz`/首页均 200 |
 | `git diff --check` | clean |
 
 说明：完整 `ci.ps1` 首轮在 Python 全量中因 schema 表数旧断言失败（已修）；
@@ -59,7 +64,7 @@
 
 ## 4. 残余风险 / 下一步
 
-- W7：镜像实际构建、全栈健康、备份成功/恢复演练、30 分钟部署计时未做。
+- W7：镜像构建/全栈健康/备份成功/restore 预演已做；`restore -Confirm` 覆盖演练与 30 分钟计时未做。
 - H3：仅 H3-01 地基；H3-02 资格判定、H3-03 Effect resume、H3-04 chaos 未做。
 - 压缩：默认关闭；摘要丢早期细节；provider prompt cache 联动未做。
 - 部署：容器内工作区路径 `/workspace` 与桌面端 `C:\...` 需产品/前端适配；
