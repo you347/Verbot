@@ -54,6 +54,11 @@ openpyxl
 numpy
 psutil
 
+# ---------- 可观测性（W6） ----------
+# GET /metrics：process_*/python_* 默认指标 + verbot_python_ws_connections
+# （app/core/metrics.py；依赖 psutil 导出 process_*，已在上方声明）
+prometheus-client
+
 # ---------- 沙箱 / 浏览器：均已移除，P2 再引入 ----------
 # langchain-sandbox：Pyodide 方案废弃（ADR §11.1）
 # playwright：P2 随联网沙箱重新引入（D27 / D37）——注意它装在**联网沙箱镜像内**，不装在宿主环境
