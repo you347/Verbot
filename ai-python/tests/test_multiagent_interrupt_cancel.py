@@ -38,6 +38,22 @@ from typing import Any, Optional, TypedDict
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _no_external_services(monkeypatch: pytest.MonkeyPatch) -> None:
+    """图挂起/续跑会上报语义事件并重建插话缓冲；单测不依赖真实 Java/Redis。"""
+    from app.core import steer
+    from app.services import semantic_events
+
+    async def _noop(**kwargs: Any) -> bool:
+        return True
+
+    async def _ensure_run(task_id: int, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(semantic_events, "emit", _noop)
+    monkeypatch.setattr(steer, "ensure_run", _ensure_run)
+
 AI_PYTHON_DIR = Path(__file__).resolve().parents[1]
 if str(AI_PYTHON_DIR) not in sys.path:
     sys.path.insert(0, str(AI_PYTHON_DIR))

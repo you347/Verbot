@@ -116,10 +116,11 @@ class TestRateLimit:
         check_rate_limit(1, now=1060.0)  # 下一分钟窗口，计数清零
 
     def test_custom_limit(self) -> None:
-        check_rate_limit(1, limit=2)
-        check_rate_limit(1, limit=2)
+        # 固定窗口：避免三次真实调用跨越分钟边界导致计数清零（时间相关 flake）。
+        check_rate_limit(1, limit=2, now=1000.0)
+        check_rate_limit(1, limit=2, now=1000.0)
         with pytest.raises(RateLimitedError):
-            check_rate_limit(1, limit=2)
+            check_rate_limit(1, limit=2, now=1000.0)
 
 
 class TestSnapshotOnlyAdds:

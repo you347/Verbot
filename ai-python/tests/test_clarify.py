@@ -18,6 +18,18 @@ import pytest
 from app.core import clarify, orchestrator
 from app.schemas.common import ApiError
 
+
+@pytest.fixture(autouse=True)
+def _no_semantic_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """clarify 节点会 best-effort 上报语义事件；单测不得依赖真实 Java（重试会卡 40s+）。"""
+    from app.services import semantic_events
+
+    async def _noop(**kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(semantic_events, "emit", _noop)
+
+
 FROZEN_CARD_KEYS = {
     "cardId",
     "round",
