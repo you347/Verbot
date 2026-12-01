@@ -83,10 +83,16 @@ class FakeGraph:
     def __init__(self, snapshot: Any) -> None:
         self.snapshot = snapshot
         self.config: dict[str, Any] | None = None
+        self.updates: list[dict[str, Any]] = []
 
     async def aget_state(self, config: dict[str, Any]) -> Any:
         self.config = config
         return self.snapshot
+
+    async def aupdate_state(self, config: dict[str, Any], values: dict[str, Any]) -> Any:
+        self.config = config
+        self.updates.append(dict(values))
+        return config
 
 
 def _ctx(run_id: str = SOURCE_RUN) -> orchestrator.TaskRunContext:
@@ -205,7 +211,18 @@ def _patch_runtime(monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]) -> No
     async def mark_waiting(ctx: Any) -> None:
         calls["mark_waiting"] = ctx.run_id
 
+    async def emit_recovered(task_id: int, recovery_id: str, target_run_id: str,
+                             kind: str) -> bool:
+        calls["recovered"] = {
+            "task_id": task_id,
+            "recovery_id": recovery_id,
+            "target_run_id": target_run_id,
+            "kind": kind,
+        }
+        return True
+
     monkeypatch.setattr(orchestrator, "_running_tasks", {})
+    monkeypatch.setattr(recovery, "_emit_recovered", emit_recovered)
     monkeypatch.setattr(orchestrator, "_remember_ctx_breadcrumb", remember)
     monkeypatch.setattr(orchestrator, "_start_run_heartbeat", heartbeat)
     monkeypatch.setattr(orchestrator, "_emit_plan_review", emit_plan_review)
@@ -243,6 +260,13 @@ def test_rehang_plan_switches_run_and_reemits(monkeypatch: pytest.MonkeyPatch) -
     assert data["status"] == "waiting_input"
     assert data["target_run_id"] == TARGET_RUN
     assert "message" not in calls, "plan 重挂不重发 clarify 卡"
+    assert graph.updates == [{"run_id": TARGET_RUN}], "checkpoint run_id 必须重绑到 target"
+    assert calls["recovered"] == {
+        "task_id": TASK_ID,
+        "recovery_id": RECOVERY_ID,
+        "target_run_id": TARGET_RUN,
+        "kind": "plan",
+    }, "成功重挂后上报 run_recovered（target run）"
 
 
 def test_rehang_clarify_reemits_card_bypassing_dedupe(
@@ -267,6 +291,8 @@ def test_rehang_clarify_reemits_card_bypassing_dedupe(
     assert calls["mark_waiting"] == TARGET_RUN
     assert data["kind"] == "clarify"
     assert "plan_review" not in calls
+    assert calls["recovered"]["kind"] == "clarify"
+    assert calls["recovered"]["recovery_id"] == RECOVERY_ID
 
 
 def test_rehang_rejects_invalid_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,3 +354,37 @@ def test_rehang_rejects_unsupported_interrupt(monkeypatch: pytest.MonkeyPatch) -
                              restore_ctx=_restore_ctx_factory(_ctx())))
     assert exc.value.http_status == 409
     assert "plan_review" not in calls and "message" not in calls
+
+
+def test_emit_recovered_uses_canonical_key_and_short_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import semantic_events
+
+    captured: dict[str, Any] = {}
+
+    async def fake_emit(**kwargs: Any) -> bool:
+        captured.update(kwargs)
+        return True
+
+    monkeypatch.setattr(semantic_events, "emit", fake_emit)
+    ok = _run(recovery._emit_recovered(TASK_ID, RECOVERY_ID, TARGET_RUN, "plan"))
+
+    assert ok is True
+    assert captured["event_type"] == "run_recovered"
+    assert captured["task_id"] == TASK_ID
+    assert captured["run_id"] == TARGET_RUN
+    assert captured["semantic_key"] == (
+        f"task:{TASK_ID}:run:{TARGET_RUN}:recovered:{RECOVERY_ID}"
+    )
+    assert captured["payload"] == {"recovery_id": RECOVERY_ID, "divergences": []}
+
+
+def test_emit_recovered_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import semantic_events
+
+    async def boom(**kwargs: Any) -> bool:
+        raise RuntimeError("java callback down")
+
+    monkeypatch.setattr(semantic_events, "emit", boom)
+    assert _run(recovery._emit_recovered(TASK_ID, RECOVERY_ID, TARGET_RUN, "plan")) is False

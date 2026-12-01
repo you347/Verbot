@@ -6056,17 +6056,20 @@ async def handle_notify_effect(payload: dict[str, Any]) -> None:
 def build_effect_handlers() -> dict[str, Callable[[dict[str, Any]], Awaitable[None]]]:
     """构造 Effect 队列启动重放所需的 handler 表（main.py 启动钩子使用）。
 
-    **不注册 ``resume``**：Python 目前没有可靠的幂等判定（无法在不新增 Java 状态
-    查询的前提下知道任务是否已 resume），重放会导致重复续跑。resume 重放推迟到
-    V7（或后续新增 Java 状态查询后）实现；``EffectQueue`` 对 ``resume`` kind 的
-    通用存取能力保留，但 V4 不注册 producer/handler，因此不会产生该 kind 的行。
+    ``resume``（H3-03）只在 ``VERBOT_EFFECT_RESUME_ENABLED=true`` 时注册：
+    handler 以 ``resume_marker.graph_started_at`` 判定可否重放（已开始一律置 dead，
+    不重复发卡/续跑）。关闭时不注册，保持 H3-02 直连语义且不产生 resume 行。
     """
+    from app.core import resume_effect
     from app.services.java_callback import build_callback_effect_handler
 
-    return {
+    handlers: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
         "callback": build_callback_effect_handler(),
         "notify": handle_notify_effect,
     }
+    if resume_effect.enabled():
+        handlers["resume"] = resume_effect.handle_resume_effect
+    return handlers
 
 
 def _estimate_total_steps(command_mode: CommandMode) -> int:

@@ -263,6 +263,15 @@ public final class EventRegistry {
             new EventSpec("run_recovered", Producer.PYTHON, true, Status.PLANNED,
                     "task:{task_id}:run:{run_id}:recovered:{recovery_id}",
                     List.of("recovery_id", "divergences"), "public"),
+
+            // ------------------------- Harness 恢复事件（H3-02；producer=java） -------------------------
+            // Java 执行层在 H3-01 create/claim 成功后、调用 Python 重挂前写一条，表示「发起一次
+            // waiting_input 自动恢复」。payload 只允许短字段 recovery_id/source_run_id/target_run_id/
+            // policy；禁止任务正文/工具参数/命令/密钥。semantic_key 用 recovery_id（H3-01 UUID）稳定。
+            new EventSpec("run_recovery_requested", Producer.JAVA, true, Status.PLANNED,
+                    "task:{task_id}:recovery:{recovery_id}:requested",
+                    List.of("recovery_id", "source_run_id", "target_run_id", "policy"), "public"),
+
             new EventSpec("error_raised", Producer.PYTHON, true, Status.PLANNED,
                     "error:{task_id}:{run_id}:{phase}:{error_class}:{message_sha256}",
                     List.of("phase", "error_code", "error_class", "message_chars", "message_sha256"),

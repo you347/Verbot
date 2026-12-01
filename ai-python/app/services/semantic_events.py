@@ -111,7 +111,7 @@ class EventSpec:
 
 #: WB-3d 上报的 Python 事件白名单（逐条对齐 canonical-events.yaml；未登记一律拒绝）。
 #:
-#: 说明：不在本表的事件类型即使已登记（如 ``message_ws_only`` / ``run_recovered``）
+#: 说明：不在本表的事件类型即使已登记（如 ``message_ws_only``）
 #: 也不允许由本 helper 发送 —— 防止实现卡私自扩展 producer 职责。
 PYTHON_EVENT_SPECS: dict[str, EventSpec] = {
     "tool_call_started": EventSpec(
@@ -137,6 +137,12 @@ PYTHON_EVENT_SPECS: dict[str, EventSpec] = {
     ),
     "checkpoint_resumed": EventSpec(
         "checkpoint_resumed", True, ("thread_id", "resume_kind")
+    ),
+    # H3-02：waiting_input 重挂成功后上报（producer=python）。payload 只含
+    # recovery_id 与 divergences（重挂观察到的偏差枚举列表，正常为空），
+    # **不得**带卡片正文/槽位值/工具参数/密钥。
+    "run_recovered": EventSpec(
+        "run_recovered", True, ("recovery_id", "divergences")
     ),
     "clarify_requested": EventSpec(
         "clarify_requested", True, ("card_id", "round", "message_id"), "conversation"

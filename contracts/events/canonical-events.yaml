@@ -327,6 +327,22 @@ events:
     payload_required: [phase, error_code, error_class, message_chars, message_sha256]
     sensitivity: public
 
+  # ------------------------- Harness 恢复事件（H3-02；producer=java） -------------------------
+  # 依据 doc/后续任务安排-2026-11-29.md §7（H3-02）与 Agent-Harness-执行面设计 §8.2/§8.3。
+  # run_recovery_requested：Java 执行层在 H3-01 create/claim 成功后、调用 Python 重挂前写一条，
+  #   表示「发起一次 waiting_input 自动恢复」。payload 只允许短字段：
+  #   recovery_id/source_run_id/target_run_id/policy；禁止任务正文、工具参数、命令、密钥。
+  #   semantic_key 用 recovery_id（H3-01 唯一 UUID）跨重试稳定，event_id 由 Java 计算。
+  #   关键事件（恢复发起必须同事务 fail-closed）。
+  # 恢复成功的 run_recovered 由 Python rehang 成功后上报（producer=python，见上方语义事件段）。
+  - name: run_recovery_requested
+    producer: java
+    critical: true
+    status: planned
+    semantic_key: "task:{task_id}:recovery:{recovery_id}:requested"
+    payload_required: [recovery_id, source_run_id, target_run_id, policy]
+    sensitivity: public
+
   # ------------------------- 记忆召回注入（K2-MEMORY；AA-13/AA-16） -------------------------
   # payload 只允许召回条数/耗时/来源枚举；记忆正文只进 system prompt，**不得**进入事件。
   # source: chroma（检索成功）/ chroma_error（Chroma 不可用等降级，任务继续）。

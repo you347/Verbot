@@ -331,6 +331,17 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VERBOT_EFFECTS_DB", "EFFECTS_DB_PATH"),
     )
 
+    # ---------- H3-03 Effect resume（默认关闭） ----------
+    # 开启后，waiting_input 恢复重挂先落 ``resume:{recovery_id}`` Effect 再执行：
+    # 进程在 graph_started 之前崩溃可安全重放；之后崩溃一律不自动重放（防重复发卡/
+    # 重复续跑）。关闭时保持 H3-02 直连语义。
+    effect_resume_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "VERBOT_EFFECT_RESUME_ENABLED", "EFFECT_RESUME_ENABLED"
+        ),
+    )
+
     # ---------- Autonomy Kernel 总开关（K-A12，默认关闭） ----------
     # 与 Java ``verbot.autonomy.enabled`` 对齐：关闭时内部 inbox/outbox 端点返回
     # 503 AUTONOMY_DISABLED，Python outbox 投递器也不启动。

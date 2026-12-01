@@ -286,6 +286,16 @@ verbot:
       cleanup-enabled: ${VERBOT_HARNESS_OUTPUT_CLEANUP_ENABLED:true}
       # 扫描间隔（毫秒，默认 10 分钟）；同时作为首轮延迟。
       cleanup-interval-ms: ${VERBOT_HARNESS_OUTPUT_CLEANUP_INTERVAL_MS:600000}
+    # H3-02 自动恢复看门狗（默认关闭）：只在 enabled=true 时注册 Bean。
+    # 候选 = waiting_input + 最新 run 已 ended 且 updated_at 已过宽限期；
+    # 命中后仍由 RecoveryEligibilityService 完整判定（这里只做粗筛）。
+    recovery:
+      watchdog:
+        enabled: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_ENABLED:false}
+        scan-interval-ms: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_SCAN_INTERVAL_MS:60000}
+        initial-delay-ms: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_INITIAL_DELAY_MS:60000}
+        grace-seconds: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_GRACE_SECONDS:30}
+        max-candidates: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_MAX_CANDIDATES:20}
 
   # Autonomy Kernel（K-J1；契约 R-Batch4-AA-Kernel-规划 §5）。
   # enabled=false 只关闭调度/自主执行（K-S），不阻止用户目标 CRUD（契约明文要求）；

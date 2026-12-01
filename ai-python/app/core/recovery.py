@@ -18,6 +18,8 @@ Java 执行层在创建 target run 后调用本模块：只允许 ``waiting_inpu
 - 无法确认 §8.3 干净边界（非 plan/clarify 单中断）时一律 ``dirty/unknown``，
   ``unknown_tool``/``unfinished_non_idempotent_write`` 取 True（fail-closed）；
 - 重挂失败显式抛 ``ApiError``，不伪造 succeeded；
+- 成功后 best-effort 上报 ``run_recovered`` canonical 事件（producer=python，
+  payload 仅 recovery_id + divergences 枚举；事件失败不回滚已重挂的卡片）；
 - 不调用 ``Command(resume)``，不写业务表。
 """
 
@@ -102,6 +104,38 @@ async def rehang(
     graph: Any = None,
     restore_ctx: Any = None,
 ) -> dict[str, Any]:
+    """恢复重挂入口（H3-03 路由）。
+
+    ``VERBOT_EFFECT_RESUME_ENABLED=false``（默认）→ 直连 :func:`_rehang_direct`；
+    开启后 → 先落 ``resume:{recovery_id}`` Effect，再同步 claim/执行/ack：
+    进程在 ``graph_started`` 之前崩溃可安全重放，之后崩溃不自动重放。
+    """
+    from app.core import resume_effect  # noqa: WPS433 - 避免循环导入
+
+    if resume_effect.enabled():
+        return await resume_effect.run_resume_effect(
+            task_id=task_id,
+            source_run_id=source_run_id,
+            target_run_id=target_run_id,
+            recovery_id=recovery_id,
+            policy=policy,
+        )
+    return await _rehang_direct(
+        task_id, source_run_id, target_run_id, recovery_id, policy,
+        graph=graph, restore_ctx=restore_ctx,
+    )
+
+
+async def _rehang_direct(
+    task_id: int,
+    source_run_id: str,
+    target_run_id: str,
+    recovery_id: str,
+    policy: str,
+    *,
+    graph: Any = None,
+    restore_ctx: Any = None,
+) -> dict[str, Any]:
     """把 waiting_input 任务重新挂起（plan/clarify），只重发卡片，不续跑。
 
     执行顺序（失败显式抛错，不伪造成功）：
@@ -165,6 +199,19 @@ async def rehang(
                        "plan 中断不在 await_confirmation 节点，拒绝重挂",
                        http_status=409)
 
+    # 续跑必须记到**新 attempt**：把 checkpoint 内的 run_id 重绑到 target，
+    # 否则 Command(resume) 之后的状态回调/心跳仍带旧（已 ended）run。
+    # 只更新 run_id 通道，不 resume、不动其它状态；失败 fail-closed。
+    compiled, config = _task_config(int(task_id), graph=graph)
+    try:
+        await compiled.aupdate_state(config, {"run_id": target})
+    except Exception as exc:  # noqa: BLE001 - 无法重绑则续跑会写错 run，必须拒绝
+        logger.warning("重绑 checkpoint run_id 失败：task_id=%s error=%s",
+                       task_id, type(exc).__name__)
+        raise ApiError(ErrorCode.INTERNAL_ERROR,
+                       "更新 checkpoint run_id 失败，拒绝重挂",
+                       http_status=409) from exc
+
     state = _state_mapping(ctx)
     if kind == _KIND_PLAN:
         ctx.waiting_clarify = False
@@ -188,6 +235,8 @@ async def rehang(
         "恢复重挂完成：task_id=%s source_run_id=%s target_run_id=%s recovery_id=%s kind=%s",
         task_id, source_run_id, target, recovery, kind,
     )
+    # 卡片已重发/已置 waiting_input：事件只是证据，失败不回滚重挂（best-effort）。
+    await _emit_recovered(int(task_id), recovery, target, kind)
     return {
         "task_id": int(task_id),
         "source_run_id": str(source_run_id),
@@ -204,19 +253,14 @@ async def rehang(
 # ---------------------------------------------------------------------------
 
 
-async def _load_snapshot(task_id: int, *, graph: Any = None,
-                         restore_ctx: Any = None) -> Any:
-    """读取 LangGraph 最新 StateSnapshot；无 checkpoint 返回 None。"""
+def _task_config(task_id: int, *, graph: Any = None,
+                 ctx: Any = None) -> tuple[Any, dict[str, Any]]:
+    """返回 (编译图, LangGraph config)；使用给定/进程内 ctx 确定 thread_id。"""
     from app.core import orchestrator  # noqa: WPS433
 
     compiled = graph or orchestrator._get_task_graph()
-    ctx = orchestrator._running_tasks.get(int(task_id))
     if ctx is None:
-        loader = restore_ctx or orchestrator._restore_ctx_breadcrumb
-        try:
-            ctx = await loader(int(task_id))
-        except Exception:  # noqa: BLE001 - 面包屑只用于 legacy thread，缺失不阻断 task:{id}
-            ctx = None
+        ctx = orchestrator._running_tasks.get(int(task_id))
     legacy_thread_id = getattr(ctx, "legacy_thread_id", None) if ctx is not None else None
     config = {
         "configurable": {
@@ -229,6 +273,22 @@ async def _load_snapshot(task_id: int, *, graph: Any = None,
             )
         }
     }
+    return compiled, config
+
+
+async def _load_snapshot(task_id: int, *, graph: Any = None,
+                         restore_ctx: Any = None) -> Any:
+    """读取 LangGraph 最新 StateSnapshot；无 checkpoint 返回 None。"""
+    from app.core import orchestrator  # noqa: WPS433
+
+    ctx = orchestrator._running_tasks.get(int(task_id))
+    if ctx is None:
+        loader = restore_ctx or orchestrator._restore_ctx_breadcrumb
+        try:
+            ctx = await loader(int(task_id))
+        except Exception:  # noqa: BLE001 - 面包屑只用于 legacy thread，缺失不阻断 task:{id}
+            ctx = None
+    compiled, config = _task_config(int(task_id), graph=graph, ctx=ctx)
     try:
         snapshot = await compiled.aget_state(config)
     except Exception as exc:  # noqa: BLE001 - checkpoint 不可读必须显式失败
@@ -380,6 +440,33 @@ async def _mark_waiting_input(ctx: Any) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("重挂 clarify 回调 Java 状态失败：task_id=%s error=%s",
                        task_id, type(exc).__name__)
+
+
+async def _emit_recovered(
+    task_id: int, recovery_id: str, target_run_id: str, kind: str
+) -> bool:
+    """上报 ``run_recovered``（critical 批模式，best-effort 不阻断已完成的重挂）。
+
+    semantic_key 按契约 ``task:{task_id}:run:{run_id}:recovered:{recovery_id}``
+    （run_id=target），同一恢复重试时 event_id 稳定、Java 侧幂等去重。
+    """
+    from app.services import semantic_events  # noqa: WPS433 - 惰性导入避免循环
+
+    semantic_key = f"task:{task_id}:run:{target_run_id}:recovered:{recovery_id}"
+    try:
+        return await semantic_events.emit(
+            event_type="run_recovered",
+            task_id=task_id,
+            semantic_key=semantic_key,
+            payload={"recovery_id": recovery_id, "divergences": []},
+            run_id=target_run_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 事件不得掩盖「重挂已完成」事实
+        logger.warning(
+            "run_recovered 上报异常（不影响重挂）：task_id=%s recovery_id=%s kind=%s error=%s",
+            task_id, recovery_id, kind, type(exc).__name__,
+        )
+        return False
 
 
 # ---------------------------------------------------------------------------
