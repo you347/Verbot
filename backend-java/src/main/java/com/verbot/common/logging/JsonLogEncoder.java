@@ -12,6 +12,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Logback JSON Lines 编码器（W6，可选启用）。
@@ -39,6 +40,51 @@ public class JsonLogEncoder extends EncoderBase<ILoggingEvent> {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
 
     private static final byte[] EMPTY = new byte[0];
+
+    /** 内容级脱敏占位符：只替换敏感值，不改变 JSON 字段集合。 */
+    private static final String REDACTED = "<redacted>";
+
+    /**
+     * {@code Authorization: Bearer/Basic <credential>}。
+     *
+     * <p>保留方案名（Bearer/Basic）便于排查，凭据整体替换。</p>
+     */
+    private static final Pattern AUTHORIZATION = Pattern.compile(
+            "(?i)\\b(authorization\\s*[:=]\\s*(?:bearer|basic))\\s+"
+                    + "(\"[^\"]*\"|'[^']*'|[^\\s,;]+)");
+
+    /**
+     * {@code token=... / ticket=... / password=... / api_key=...} 等键值对。
+     *
+     * <p>保留键名（诊断需要），值支持裸值、单引号、双引号三种形式；
+     * 裸值在 {@code & , ;} 与引号处截断，避免吞掉同一行后续字段。</p>
+     */
+    private static final Pattern KEY_VALUE_SECRET = Pattern.compile(
+            "(?i)\\b(token|ticket|password|passwd|pwd|api[_-]?key|apikey|secret|"
+                    + "client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token)\\b"
+                    + "(\"?\\s*[:=]\\s*)"
+                    + "(\"[^\"]*\"|'[^']*'|[^\\s&,;\"']+)");
+
+    /** Verbot 自有 API Key 前缀（{@code dmak_}）。 */
+    private static final Pattern DMAK_KEY = Pattern.compile("\\bdmak_[A-Za-z0-9._-]+");
+
+    /** OpenAI 风格密钥（{@code sk-...}）。 */
+    private static final Pattern SK_KEY = Pattern.compile("\\bsk-[A-Za-z0-9_-]+");
+
+    /** JWT：header.payload.signature（header 的 Base64URL 通常以 eyJ 开头）。 */
+    private static final Pattern JWT = Pattern.compile(
+            "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b");
+
+    /** 长 hex（32 字符以上，覆盖 AES 密钥 / SHA-256 / HMAC 的常见十六进制形态）。 */
+    private static final Pattern LONG_HEX = Pattern.compile("\\b[0-9a-fA-F]{32,}\\b");
+
+    /**
+     * 通用「密钥样式」长串：40 字符以上、仅由字母/数字/下划线/连字符组成，
+     * 且同时含字母与数字（避免误伤长英文单词或纯数字）。
+     */
+    private static final Pattern LONG_KEY = Pattern.compile(
+            "\\b(?=[A-Za-z0-9_-]{40,}\\b)(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])"
+                    + "[A-Za-z0-9_-]{40,}\\b");
 
     /** 编码失败兜底行：字段集合与正常行一致，避免下游解析器遇到异构结构。 */
     private static final String FALLBACK_LINE = "{\"time\":\"\",\"level\":\"ERROR\","
@@ -70,13 +116,33 @@ public class JsonLogEncoder extends EncoderBase<ILoggingEvent> {
         payload.put("time", formatTime(event.getTimeStamp()));
         payload.put("level", event.getLevel() == null ? "" : event.getLevel().toString());
         payload.put("logger", nullToEmpty(event.getLoggerName()));
-        payload.put("message", messageOf(event));
+        payload.put("message", redact(messageOf(event)));
         payload.put("run_id", mdcValue(mdc, "run_id"));
         payload.put("task_id", mdcValue(mdc, "task_id"));
         payload.put("tool", mdcValue(mdc, "tool"));
         payload.put("event", mdcValue(mdc, "event"));
-        payload.put("exception", exceptionOf(event));
+        payload.put("exception", redact(exceptionOf(event)));
         return payload;
+    }
+
+    /**
+     * 内容级脱敏：只处理正文（message / exception），字段结构保持不变。
+     *
+     * <p>顺序很重要：先处理 {@code key=value} 与 Authorization，再处理独立密钥形态，
+     * 最后兜底长 hex / 长密钥样式，确保已替换的 {@code <redacted>} 不会被二次匹配。</p>
+     */
+    static String redact(String value) {
+        if (value == null || value.isEmpty()) {
+            return nullToEmpty(value);
+        }
+        String out = AUTHORIZATION.matcher(value).replaceAll("$1 " + REDACTED);
+        out = KEY_VALUE_SECRET.matcher(out).replaceAll("$1$2" + REDACTED);
+        out = DMAK_KEY.matcher(out).replaceAll(REDACTED);
+        out = SK_KEY.matcher(out).replaceAll(REDACTED);
+        out = JWT.matcher(out).replaceAll(REDACTED);
+        out = LONG_HEX.matcher(out).replaceAll(REDACTED);
+        out = LONG_KEY.matcher(out).replaceAll(REDACTED);
+        return out;
     }
 
     private static String formatTime(long timestamp) {
