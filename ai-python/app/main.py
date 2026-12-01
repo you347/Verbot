@@ -170,8 +170,9 @@ async def _startup_effect_replay(handlers: Mapping[str, Any]) -> None:
     - dead 自动补偿每进程最多一次（``_dead_replay_attempted``），失败也不重试；
     - 协程不向上抛异常（取消除外），后台任务不会变成未处理异常。
 
-    ``replay_notify=False``：WS 离线不补发（M-4）；V4 只重放 ``callback``
-    （``resume`` 无幂等判定，推迟到 V7）。
+    ``replay_notify=False``：WS 离线不补发（M-4）；``callback`` 正常重放；
+    ``resume``（H3-03）仅在开关打开时注册 handler，且以 ``resume_marker``
+    的 ``graph_started`` 守卫防重复续跑。
     """
     global _dead_replay_attempted
     try:

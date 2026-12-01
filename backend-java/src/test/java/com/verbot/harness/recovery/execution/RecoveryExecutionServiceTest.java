@@ -2,6 +2,7 @@ package com.verbot.harness.recovery.execution;
 
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.event.service.EventStore;
 import com.verbot.harness.recovery.adapters.RecoveryPythonClient;
 import com.verbot.harness.recovery.dto.RecoveryCreateResult;
 import com.verbot.harness.recovery.eligibility.RecoveryDecision;
@@ -25,11 +26,14 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.LocalDateTime;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -77,6 +82,12 @@ class RecoveryExecutionServiceTest {
     @Mock
     private RecoveryPythonClient pythonClient;
 
+    @Mock
+    private EventStore eventStore;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
     private RecoveryExecutionService service;
 
     private Task task;
@@ -87,8 +98,10 @@ class RecoveryExecutionServiceTest {
 
     @BeforeEach
     void setUp() {
+        when(transactionManager.getTransaction(any()))
+                .thenReturn(new SimpleTransactionStatus());
         service = new RecoveryExecutionService(eligibilityService, taskMapper,
-                taskRunService, recoveryService, pythonClient);
+                taskRunService, recoveryService, pythonClient, eventStore, transactionManager);
 
         task = new Task();
         task.setId(TASK_ID);
@@ -147,6 +160,23 @@ class RecoveryExecutionServiceTest {
                 eq(RecoveryState.RUNNING), anyString());
         order.verify(recoveryService).transition(eq(RECOVERY_ID),
                 eq(RecoveryState.SUCCEEDED), anyString());
+
+        // run_recovery_requested：create/claim 后、DISPATCHING 迁移前写一条（actor=system，短字段）
+        ArgumentCaptor<EventStore.BusinessEvent> eventCaptor =
+                ArgumentCaptor.forClass(EventStore.BusinessEvent.class);
+        verify(eventStore).appendBusinessEvent(eventCaptor.capture());
+        EventStore.BusinessEvent event = eventCaptor.getValue();
+        assertEquals("run_recovery_requested", event.eventType());
+        assertEquals("system", event.actor());
+        assertEquals(TASK_ID, event.taskId());
+        assertEquals(TARGET_RUN, event.runId());
+        assertEquals("task:" + TASK_ID + ":recovery:" + RECOVERY_ID + ":requested",
+                event.semanticKey());
+        assertTrue(event.payloadJson().contains(RECOVERY_ID));
+        assertTrue(event.payloadJson().contains(SOURCE_RUN));
+        assertTrue(event.payloadJson().contains(TARGET_RUN));
+        assertTrue(event.payloadJson().contains(RecoveryEligibilityService.POLICY_WAITING_INPUT_REHANG));
+        assertFalse(event.payloadJson().contains("正文"), "事件 payload 不得含任务正文");
     }
 
     @Test
@@ -262,5 +292,25 @@ class RecoveryExecutionServiceTest {
                 anyString());
         verify(pythonClient, never()).rehang(anyLong(), anyString(), anyString(), anyString(),
                 anyString());
+    }
+
+    @Test
+    @DisplayName("run_recovery_requested 事件写入失败：fail-closed 补偿（recovery failed + target 收口，不重挂）")
+    void executeEventWriteFailureCompensates() {
+        doThrow(new IllegalStateException("event store down"))
+                .when(eventStore).appendBusinessEvent(any());
+
+        RecoveryExecutionException ex = assertThrows(RecoveryExecutionException.class,
+                () -> service.execute(TASK_ID, SOURCE_RUN));
+        assertEquals(RecoveryExecutionException.EXECUTION_FAILED, ex.getReasonCode());
+
+        verify(recoveryService).transition(eq(RECOVERY_ID), eq(RecoveryState.FAILED),
+                anyString(), anyString());
+        verify(taskRunService).markEnded(eq(TARGET_RUN), eq("error"), eq("error"),
+                anyString());
+        verify(pythonClient, never()).rehang(anyLong(), anyString(), anyString(), anyString(),
+                anyString());
+        verify(recoveryService, never()).transition(eq(RECOVERY_ID),
+                eq(RecoveryState.SUCCEEDED), anyString());
     }
 }

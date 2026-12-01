@@ -24,12 +24,11 @@
    启动任务（launch）的跨重启恢复交给 V2 ``task_runs`` + Java retry/run watchdog，
    本模块**不实现** launch 重放（验收记录标注偏差）。
 3. **M-4**：只对回调做 outbox；WS/notify 不补发（启动时 pending notify → ``dropped``）。
-4. **resume 重放推迟到 V7**：Python 当前没有可靠的幂等判定（无法在不新增 Java 状态
-   查询的前提下知道任务是否已 resume），重放会重复续跑。``EffectQueue`` 保留对
-   ``resume`` kind 的通用存取能力（表/claim/drain 不特判），但 V4 **不注册**
-   producer/handler（``orchestrator.build_effect_handlers`` 只含 callback/notify），
-   因此 V4 只保证 **callback/notify** 的持久化；resume 重放留待 V7 或后续新增
-   Java 状态查询后实现。
+4. **resume（H3-03，默认关闭）**：``VERBOT_EFFECT_RESUME_ENABLED=true`` 时，
+   恢复重挂先落 ``resume:{recovery_id}`` Effect 并同步执行；``resume_marker``
+   持久化 ``graph_started``，启动 drain 只重放未开始过的行，已开始的一律置 dead。
+   关闭时不注册 producer/handler（``orchestrator.build_effect_handlers`` 只含
+   callback/notify），保持 H3-02 直连语义。
 
 实现状态
 --------
@@ -48,9 +47,9 @@
   回退成 ``pending``。未过期租约视为其他 worker 正在执行，不回退、不重复投递；
   租约到期后仍存活的 worker 可能被接管（at-least-once），故 handler 必须幂等
   （callback 以 ``request_id`` 去重）。``_drain_lock`` 仍只保证单进程内 drain 串行。
-- **resume 不重放**：V4 不产生 ``resume`` 行；正常用户续跑仍由
-  ``submit_user_input → _resume_task_graph`` 直连完成，跨重启不自动续跑
-  （用户可重新提交追问，V7 覆盖）。
+- **resume 防重放**：H3-03 开启时，``graph_started`` 之前的崩溃可安全重放；
+  之后崩溃只置 dead（outcome unknown），不自动重复发卡/续跑。默认关闭时
+  不产生 ``resume`` 行，行为与 H3-02 直连一致。
 """
 
 from __future__ import annotations
@@ -70,7 +69,7 @@ from app.core.config import AI_PYTHON_DIR, settings
 logger = logging.getLogger(__name__)
 
 #: 三种 effect 类别（顺序即 ``drain`` 的分组顺序：callback → notify → resume）。
-#: ``resume`` 为保留 kind：V4 不注册 producer/handler（见模块 docstring 第 4 条）。
+#: ``resume`` 由 H3-03 在 ``VERBOT_EFFECT_RESUME_ENABLED=true`` 时注册（默认关闭）。
 KIND_CALLBACK = "callback"
 KIND_NOTIFY = "notify"
 KIND_RESUME = "resume"
@@ -126,6 +125,20 @@ CREATE TABLE IF NOT EXISTS effect (
 );
 CREATE INDEX IF NOT EXISTS idx_effect_due ON effect(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_effect_seq ON effect(kind, seq);
+
+-- H3-03：resume effect 的 graph_started 守卫（跨重启防自动重放）。
+CREATE TABLE IF NOT EXISTS resume_marker (
+  resume_key      TEXT PRIMARY KEY,
+  task_id         INTEGER NOT NULL,
+  source_run_id   TEXT NOT NULL,
+  target_run_id   TEXT NOT NULL,
+  state           TEXT NOT NULL DEFAULT 'claimed',
+  graph_started_at INTEGER,
+  claimed_at      INTEGER NOT NULL,
+  acked_at        INTEGER,
+  last_error      TEXT,
+  updated_at      INTEGER NOT NULL
+);
 """
 
 Handler = Callable[[dict[str, Any]], Awaitable[None]]
@@ -165,6 +178,24 @@ class ClaimedEffect:
     attempts: int
     seq: int
     owner: str
+
+
+@dataclass(frozen=True)
+class ResumeMarker:
+    """H3-03 resume 执行标记（``resume:{recovery_id}``）。
+
+    ``graph_started_at`` 非空即表示「图相关动作已开始」：此后崩溃**不得**自动重放，
+    否则可能重复发卡/重复续跑；为空时重放是安全的（还没有任何图副作用）。
+    """
+
+    resume_key: str
+    task_id: int
+    source_run_id: str
+    target_run_id: str
+    state: str
+    graph_started_at: Optional[int]
+    acked_at: Optional[int]
+    last_error: Optional[str]
 
 
 def _lease_guard(owner: Optional[str]) -> tuple[str, tuple[Any, ...]]:
@@ -615,6 +646,202 @@ class EffectQueue:
             sql += " AND quiet=0"
         return int(conn.execute(sql, params).fetchone()[0])
 
+    # ---------------- H3-03 resume：claim / graph_started / ack / status ----------------
+
+    async def claim_key(self, kind: str, key: str) -> Optional[ClaimedEffect]:
+        """领取**指定** ``(kind, key)`` 的 pending/later 行（H3-03 同步续跑入口）。
+
+        与 :meth:`claim_due` 相同的租约/代际守卫；不可领取（不存在、未到期、
+        已被其他 worker 领取）时返回 ``None``，由调用方决定 409/重试。
+        """
+        return await self._run(self._claim_key_sync, kind, key)
+
+    def _claim_key_sync(self, kind: str, key: str) -> Optional[ClaimedEffect]:
+        conn = self._connect_sync()
+        now = _now_ms()
+        lease_expires_at = now + self._lease_ms
+        with conn:
+            row = conn.execute(
+                "SELECT payload, generation, attempts, seq, state, due_at "
+                "FROM effect WHERE kind=? AND key=?",
+                (kind, key),
+            ).fetchone()
+            if row is None:
+                return None
+            payload_json, generation, attempts, seq, state, due_at = row
+            if state not in (STATE_PENDING, STATE_LATER) or int(due_at) > now:
+                return None
+            cursor = conn.execute(
+                "UPDATE effect SET state='running', owner=?, lease_expires_at=?, "
+                "updated_at=? WHERE kind=? AND key=? AND generation=? "
+                "AND state IN ('pending','later') AND due_at<=? "
+                "AND (owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?)",
+                (self._owner, lease_expires_at, now, kind, key, generation, now, now),
+            )
+            if not cursor.rowcount:
+                return None
+        return ClaimedEffect(
+            kind=kind,
+            key=key,
+            payload=json.loads(payload_json),
+            generation=int(generation),
+            attempts=int(attempts),
+            seq=int(seq),
+            owner=self._owner,
+        )
+
+    async def claim_resume(
+        self,
+        resume_key: str,
+        *,
+        task_id: int,
+        source_run_id: str,
+        target_run_id: str,
+    ) -> ResumeMarker:
+        """登记/读取 resume 标记（幂等）。
+
+        已有 ``graph_started_at`` 或 ``acked`` 的标记保持原状态（调用方据此拒绝重放）；
+        未开始过（首次/失败但未开始）则重置为 ``claimed``。
+        """
+        return await self._run(
+            self._claim_resume_sync, resume_key, int(task_id),
+            str(source_run_id), str(target_run_id),
+        )
+
+    def _claim_resume_sync(
+        self,
+        resume_key: str,
+        task_id: int,
+        source_run_id: str,
+        target_run_id: str,
+    ) -> ResumeMarker:
+        conn = self._connect_sync()
+        now = _now_ms()
+        with conn:
+            row = conn.execute(
+                "SELECT task_id, source_run_id, target_run_id, state, graph_started_at, "
+                "acked_at, last_error FROM resume_marker WHERE resume_key=?",
+                (resume_key,),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO resume_marker (resume_key, task_id, source_run_id, "
+                    "target_run_id, state, graph_started_at, claimed_at, acked_at, "
+                    "last_error, updated_at) VALUES (?,?,?,?,'claimed',NULL,?,NULL,NULL,?)",
+                    (resume_key, task_id, source_run_id, target_run_id, now, now),
+                )
+            elif row[4] is None and str(row[3]) in ("claimed", "failed"):
+                conn.execute(
+                    "UPDATE resume_marker SET task_id=?, source_run_id=?, target_run_id=?, "
+                    "state='claimed', last_error=NULL, updated_at=? WHERE resume_key=?",
+                    (task_id, source_run_id, target_run_id, now, resume_key),
+                )
+            else:
+                conn.execute(
+                    "UPDATE resume_marker SET task_id=?, source_run_id=?, target_run_id=?, "
+                    "updated_at=? WHERE resume_key=?",
+                    (task_id, source_run_id, target_run_id, now, resume_key),
+                )
+            row = conn.execute(
+                "SELECT task_id, source_run_id, target_run_id, state, graph_started_at, "
+                "acked_at, last_error FROM resume_marker WHERE resume_key=?",
+                (resume_key,),
+            ).fetchone()
+        return ResumeMarker(
+            resume_key=resume_key,
+            task_id=int(row[0]),
+            source_run_id=str(row[1]),
+            target_run_id=str(row[2]),
+            state=str(row[3]),
+            graph_started_at=None if row[4] is None else int(row[4]),
+            acked_at=None if row[5] is None else int(row[5]),
+            last_error=row[6],
+        )
+
+    async def mark_resume_graph_started(self, resume_key: str) -> bool:
+        """持久化 ``graph_started``（必须在任何图相关动作**之前**调用并提交）。"""
+        return bool(await self._run(self._mark_resume_graph_started_sync, resume_key))
+
+    def _mark_resume_graph_started_sync(self, resume_key: str) -> bool:
+        conn = self._connect_sync()
+        now = _now_ms()
+        with conn:
+            cursor = conn.execute(
+                "UPDATE resume_marker SET state='graph_started', "
+                "graph_started_at=COALESCE(graph_started_at, ?), updated_at=? "
+                "WHERE resume_key=?",
+                (now, now, resume_key),
+            )
+        return bool(cursor.rowcount)
+
+    async def ack_resume(self, resume_key: str) -> bool:
+        """续跑动作成功 → ``acked``（幂等；保留 graph_started_at）。"""
+        return bool(await self._run(self._ack_resume_sync, resume_key))
+
+    def _ack_resume_sync(self, resume_key: str) -> bool:
+        conn = self._connect_sync()
+        now = _now_ms()
+        with conn:
+            cursor = conn.execute(
+                "UPDATE resume_marker SET state='acked', acked_at=?, last_error=NULL, "
+                "updated_at=? WHERE resume_key=?",
+                (now, now, resume_key),
+            )
+        return bool(cursor.rowcount)
+
+    async def fail_resume(self, resume_key: str, error: str) -> bool:
+        """续跑动作失败 → ``failed``（``graph_started_at`` 保留 = 不再自动重放）。"""
+        return bool(await self._run(self._fail_resume_sync, resume_key, str(error)))
+
+    def _fail_resume_sync(self, resume_key: str, error: str) -> bool:
+        conn = self._connect_sync()
+        with conn:
+            cursor = conn.execute(
+                "UPDATE resume_marker SET state='failed', last_error=?, updated_at=? "
+                "WHERE resume_key=?",
+                (error[:1000], _now_ms(), resume_key),
+            )
+        return bool(cursor.rowcount)
+
+    async def resume_status(self, resume_key: str) -> Optional[ResumeMarker]:
+        """只读查询续跑标记（运维/测试/内部 status 接口）。"""
+        return await self._run(self._resume_status_sync, resume_key)
+
+    def _resume_status_sync(self, resume_key: str) -> Optional[ResumeMarker]:
+        conn = self._connect_sync()
+        row = conn.execute(
+            "SELECT task_id, source_run_id, target_run_id, state, graph_started_at, "
+            "acked_at, last_error FROM resume_marker WHERE resume_key=?",
+            (resume_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ResumeMarker(
+            resume_key=resume_key,
+            task_id=int(row[0]),
+            source_run_id=str(row[1]),
+            target_run_id=str(row[2]),
+            state=str(row[3]),
+            graph_started_at=None if row[4] is None else int(row[4]),
+            acked_at=None if row[5] is None else int(row[5]),
+            last_error=row[6],
+        )
+
+    async def mark_dead_by_key(self, kind: str, key: str, error: str) -> bool:
+        """按 key 直接置 ``dead``（H3-03：已 graph_started 的 resume 禁止重放）。"""
+        return bool(await self._run(self._mark_dead_by_key_sync, kind, key, str(error)))
+
+    def _mark_dead_by_key_sync(self, kind: str, key: str, error: str) -> bool:
+        conn = self._connect_sync()
+        with conn:
+            cursor = conn.execute(
+                "UPDATE effect SET state='dead', last_error=?, owner=NULL, "
+                "lease_expires_at=NULL, updated_at=? "
+                "WHERE kind=? AND key=? AND state IN ('pending','running','later')",
+                (error[:1000], _now_ms(), kind, key),
+            )
+        return bool(cursor.rowcount)
+
     async def dead_count(self) -> int:
         """``dead`` 条数（只读；供 ``/health`` 暴露）。"""
         return int(await self._run(self._dead_count_sync))
@@ -829,6 +1056,7 @@ __all__ = [
     "KIND_CALLBACK",
     "KIND_NOTIFY",
     "KIND_RESUME",
+    "ResumeMarker",
     "close_effect_queue",
     "get_effect_queue",
     "get_effect_queue_if_ready",

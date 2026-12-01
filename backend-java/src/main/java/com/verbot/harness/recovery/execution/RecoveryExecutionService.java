@@ -1,5 +1,6 @@
 package com.verbot.harness.recovery.execution;
 
+import com.verbot.event.service.EventStore;
 import com.verbot.harness.recovery.adapters.RecoveryPythonClient;
 import com.verbot.harness.recovery.dto.RecoveryCreateResult;
 import com.verbot.harness.recovery.eligibility.RecoveryDecision;
@@ -15,6 +16,8 @@ import com.verbot.task.service.TaskRunService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -36,8 +39,10 @@ import java.util.UUID;
  * H3-01 自身方法各自短事务。失败补偿显式执行：recovery → failed（脱敏 last_error）+
  * target run → ended(error)，然后抛出异常，<b>不会留下「succeeded 但没重挂」</b>。</p>
  *
- * <p><b>边界</b>：本卡不新增 Controller/事件；人工触发入口与 {@code run_recovered} canonical
- * 事件留给主控/H3-03 接线。</p>
+ * <p><b>边界</b>：本卡在 H3-01 create/claim 成功后写一条 {@code run_recovery_requested}
+ * canonical 事件（critical，短事务 fail-closed）；{@code run_recovered} 由 Python rehang
+ * 成功后上报。人工触发入口见 {@code InternalRecoveryController}，自动扫描见
+ * {@code RecoveryWatchdog}。</p>
  */
 @Service
 public class RecoveryExecutionService {
@@ -50,6 +55,12 @@ public class RecoveryExecutionService {
 
     private static final int MAX_ERROR_CHARS = 200;
 
+    /** 恢复发起事件类型（canonical，producer=java；contracts/events/canonical-events.yaml）。 */
+    static final String EVENT_RECOVERY_REQUESTED = "run_recovery_requested";
+
+    /** event actor：恢复由系统/看门狗发起（allowed_actors 含 system）。 */
+    private static final String EVENT_ACTOR = "system";
+
     private final RecoveryEligibilityService eligibilityService;
 
     private final TaskMapper taskMapper;
@@ -60,16 +71,28 @@ public class RecoveryExecutionService {
 
     private final RecoveryPythonClient pythonClient;
 
+    private final EventStore eventStore;
+
+    /**
+     * 事件短事务模板：{@code execute} 本身不包大事务（避免远程 HTTP 长事务），
+     * 事件写入单独起短事务保证 per-stream seq 分配原子（critical fail-closed）。
+     */
+    private final TransactionTemplate eventTx;
+
     public RecoveryExecutionService(RecoveryEligibilityService eligibilityService,
                                     TaskMapper taskMapper,
                                     TaskRunService taskRunService,
                                     TaskRunRecoveryService recoveryService,
-                                    RecoveryPythonClient pythonClient) {
+                                    RecoveryPythonClient pythonClient,
+                                    EventStore eventStore,
+                                    PlatformTransactionManager transactionManager) {
         this.eligibilityService = eligibilityService;
         this.taskMapper = taskMapper;
         this.taskRunService = taskRunService;
         this.recoveryService = recoveryService;
         this.pythonClient = pythonClient;
+        this.eventStore = eventStore;
+        this.eventTx = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -121,6 +144,11 @@ public class RecoveryExecutionService {
             String recoveryId = recovery.getRecoveryId();
 
             recoveryService.claim(recoveryId, workerId, null);
+
+            // H3-01 create/claim 成功后写 run_recovery_requested（critical，短事务 fail-closed）：
+            // 失败即由下方 catch 触发补偿（recovery failed + target run 收口），绝不「已重挂但无事件」。
+            emitRequested(taskId, target.getRunId(), recoveryId, sourceRunId);
+
             recoveryService.transition(recoveryId, RecoveryState.DISPATCHING, workerId);
 
             // 远程重挂：显式失败（Python 非 2xx/连接失败/中断不唯一）→ 下方补偿。
@@ -170,6 +198,28 @@ public class RecoveryExecutionService {
                         target.getRunId(), e.getClass().getSimpleName());
             }
         }
+    }
+
+    /**
+     * 写 {@code run_recovery_requested} canonical 事件（critical，独立短事务）。
+     *
+     * <p>payload 只含短字段 recovery_id/source_run_id/target_run_id/policy（均为 UUID/白名单枚举，
+     * 无正文/工具参数/密钥）；{@code semantic_key} 用 recovery_id（H3-01 唯一）跨重试稳定。
+     * 事件写入独立事务：{@code TaskRunRecoveryService} 各步已各自提交，无法与本方法共享事务，
+     * 但事件本身（stream_seq 行锁 + INSERT）必须原子，故用 {@link TransactionTemplate#executeWithoutResult}。</p>
+     *
+     * <p>critical 语义 fail-closed：事件写入失败直接抛出，由 {@link #execute} 的 catch 触发补偿。</p>
+     */
+    private void emitRequested(long taskId, String targetRunId, String recoveryId,
+                              String sourceRunId) {
+        String payload = "{\"recovery_id\":\"" + recoveryId
+                + "\",\"source_run_id\":\"" + sourceRunId
+                + "\",\"target_run_id\":\"" + targetRunId
+                + "\",\"policy\":\"" + POLICY + "\"}";
+        String semanticKey = "task:" + taskId + ":recovery:" + recoveryId + ":requested";
+        eventTx.executeWithoutResult(status -> eventStore.appendBusinessEvent(
+                new EventStore.BusinessEvent(taskId, targetRunId, EVENT_RECOVERY_REQUESTED,
+                        payload, EVENT_ACTOR, null, semanticKey, LocalDateTime.now())));
     }
 
     /** 安全错误摘要：类型 + 单行消息，截断；不含正文/密钥（调用方异常本身已脱敏）。 */
