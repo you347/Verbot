@@ -28,6 +28,22 @@ from typing import Any, Mapping
 
 import pytest
 from pydantic import SecretStr
+
+
+@pytest.fixture(autouse=True)
+def _no_external_services(monkeypatch: pytest.MonkeyPatch) -> None:
+    """续跑路径会上报 checkpoint_resumed / 重建插话缓冲；单测不依赖真实 Java/Redis。"""
+    from app.core import steer
+    from app.services import semantic_events
+
+    async def _noop(**kwargs: Any) -> bool:
+        return True
+
+    async def _ensure_run(task_id: int, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(semantic_events, "emit", _noop)
+    monkeypatch.setattr(steer, "ensure_run", _ensure_run)
 from fastapi.testclient import TestClient
 
 AI_PYTHON_DIR = Path(__file__).resolve().parents[1]
