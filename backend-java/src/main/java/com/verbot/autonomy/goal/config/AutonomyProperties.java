@@ -31,6 +31,9 @@ public class AutonomyProperties {
 
     private Goals goals = new Goals();
 
+    /** {@code verbot.autonomy.goal.*}：P2-01 自动目标达成 evaluator（默认关闭）。 */
+    private Goal goal = new Goal();
+
     private Inbox inbox = new Inbox();
 
     private Outbox outbox = new Outbox();
@@ -67,6 +70,14 @@ public class AutonomyProperties {
 
     public void setGoals(Goals goals) {
         this.goals = goals;
+    }
+
+    public Goal getGoal() {
+        return goal;
+    }
+
+    public void setGoal(Goal goal) {
+        this.goal = goal;
     }
 
     public Inbox getInbox() {
@@ -151,6 +162,70 @@ public class AutonomyProperties {
 
         public void setMaxActivePerUser(int maxActivePerUser) {
             this.maxActivePerUser = maxActivePerUser;
+        }
+    }
+
+    /**
+     * {@code verbot.autonomy.goal.*}：P2-01 自动目标达成 evaluator。
+     *
+     * <p><b>默认关闭</b>：{@code achieved-evaluator.enabled=false} 时扫描入口不加载目标/run，
+     * 也不调用目标服务，行为与 P2-01 之前完全一致。</p>
+     *
+     * <p>与 {@link Goals}（{@code verbot.autonomy.goals.*}，目标数量上限）是不同前缀，
+     * 不要合并：本类只承载单目标级别的达成判定参数。</p>
+     */
+    public static class Goal {
+
+        private AchievedEvaluator achievedEvaluator = new AchievedEvaluator();
+
+        public AchievedEvaluator getAchievedEvaluator() {
+            return achievedEvaluator;
+        }
+
+        public void setAchievedEvaluator(AchievedEvaluator achievedEvaluator) {
+            this.achievedEvaluator = achievedEvaluator;
+        }
+
+        /**
+         * {@code verbot.autonomy.goal.achieved-evaluator.*}：结构化证据达成 evaluator。
+         *
+         * <p>只读取 {@code task_runs}（state/ended_reason/report_summary/ended_at）与
+         * {@code agent_goals.success_criteria}；不读取任何模型自述/聊天文本。</p>
+         */
+        public static class AchievedEvaluator {
+
+            /** 总开关；false 时零扫描、零写入。 */
+            private boolean enabled = false;
+
+            /** 结果摘要最小有效字符数（trim 后）；1 = 非空即可。 */
+            private int minReportChars = 1;
+
+            /** run 结束时间的新鲜度上限（分钟）；超过即视为陈旧 run。 */
+            private int maxRunAgeMinutes = 120;
+
+            public boolean isEnabled() {
+                return enabled;
+            }
+
+            public void setEnabled(boolean enabled) {
+                this.enabled = enabled;
+            }
+
+            public int getMinReportChars() {
+                return minReportChars;
+            }
+
+            public void setMinReportChars(int minReportChars) {
+                this.minReportChars = minReportChars;
+            }
+
+            public int getMaxRunAgeMinutes() {
+                return maxRunAgeMinutes;
+            }
+
+            public void setMaxRunAgeMinutes(int maxRunAgeMinutes) {
+                this.maxRunAgeMinutes = maxRunAgeMinutes;
+            }
         }
     }
 

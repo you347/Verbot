@@ -69,8 +69,14 @@ public interface AutonomyTriggerMapper {
                           @Param("userId") long userId,
                           @Param("taskId") long taskId);
 
-    /** K2-LOOP：任务最新一次 run（校验 task_done 不是陈旧事件）。 */
-    @Select("SELECT run_id, state, ended_reason, report_status, report_summary, goal_id"
+    /**
+     * K2-LOOP/P2-01：任务最新一次 run（校验 task_done 不是陈旧事件）。
+     *
+     * <p>P2-01 追加 {@code task_id/attempt_no/ended_at} 三列（additive，read-only）：
+     * 达成 evaluator 需要 run 结束时间做新鲜度判定，并确认扫描到的 run 就是最新 attempt。</p>
+     */
+    @Select("SELECT run_id, task_id, attempt_no, state, ended_reason, report_status,"
+            + " report_summary, goal_id, ended_at"
             + " FROM task_runs WHERE task_id = #{taskId}"
             + " ORDER BY attempt_no DESC, id DESC LIMIT 1")
     Map<String, Object> selectLatestRun(@Param("taskId") long taskId);
