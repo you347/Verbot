@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ResumeAlreadyStarted",
+    "ResumeSkipped",
     "build_payload",
     "enabled",
     "handle_resume_effect",
@@ -49,11 +50,19 @@ _MAX_ERROR = 200
 
 
 class ResumeAlreadyStarted(RuntimeError):
-    """该 ``resume:{recovery_id}`` 已 graph_started/acked：拒绝重放。"""
+    """该 ``resume:{recovery_id}`` 已 graph_started/acked/skipped：拒绝重放。"""
 
     def __init__(self, marker: ResumeMarker) -> None:
         super().__init__(f"resume already {marker.state}")
         self.marker = marker
+
+
+class ResumeSkipped(RuntimeError):
+    """pre-start 重放前 Java 状态不允许（已补偿/不可达）：跳过且不再重放。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def enabled() -> bool:
@@ -156,12 +165,18 @@ async def handle_resume_effect(
     key = resume_key(str(payload.get("resume_token") or ""))
     target_queue = queue or get_effect_queue()
     try:
-        await _execute(key, dict(payload), queue=target_queue)
+        await _execute(key, dict(payload), queue=target_queue, verify_java=True)
     except ResumeAlreadyStarted:
         await target_queue.mark_dead_by_key(
             effects.KIND_RESUME, key, "resume_already_started")
         logger.warning(
             "Effect resume 已开始过，拒绝自动重放：key=%s", key)
+    except ResumeSkipped as skipped:
+        await target_queue.mark_dead_by_key(
+            effects.KIND_RESUME, key, f"resume_skipped:{skipped.reason}"[:1000])
+        logger.warning(
+            "Effect resume Java 状态不允许重放，已跳过：key=%s reason=%s",
+            key, skipped.reason)
 
 
 async def _execute(
@@ -169,8 +184,9 @@ async def _execute(
     payload: Mapping[str, Any],
     *,
     queue: EffectQueue,
+    verify_java: bool = False,
 ) -> dict[str, Any]:
-    """claim marker → graph_started → 重挂 → ack（异常保留 started 标记）。"""
+    """claim marker → (可选)Java 复核 → graph_started → 重挂 → ack。"""
     from app.core import recovery  # noqa: WPS433
 
     task_id = int(payload.get("task_id") or 0)
@@ -183,8 +199,16 @@ async def _execute(
         key, task_id=task_id, source_run_id=source_run_id,
         target_run_id=target_run_id,
     )
-    if marker.graph_started_at is not None or marker.state == "acked":
+    if marker.graph_started_at is not None or marker.state in ("acked", "skipped"):
         raise ResumeAlreadyStarted(marker)
+    if verify_java:
+        status = await _java_recovery_status(recovery_id)
+        if not _java_allows_replay(status):
+            reason = "java_status_unavailable" if status is None else (
+                f"java_state:{status.get('status')}/"
+                f"{status.get('target_run_state')}/{status.get('task_status')}")
+            await queue.skip_resume(key, reason)
+            raise ResumeSkipped(reason)
     if not await queue.mark_resume_graph_started(key):
         raise ApiError(ErrorCode.INTERNAL_ERROR,
                        "恢复续跑标记写入失败", http_status=409)
@@ -198,6 +222,31 @@ async def _execute(
         raise
     await queue.ack_resume(key)
     return result
+
+
+async def _java_recovery_status(recovery_id: str) -> Optional[dict[str, Any]]:
+    """查询 Java 恢复状态；不可用返回 None（调用方 fail-closed）。"""
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        return await get_java_callback_client().get_recovery_status(recovery_id)
+    except Exception as exc:  # noqa: BLE001 - 状态未知按不可用处理
+        logger.warning(
+            "恢复状态查询异常：recovery_id=%s error=%s",
+            recovery_id, type(exc).__name__,
+        )
+        return None
+
+
+def _java_allows_replay(status: Optional[Mapping[str, Any]]) -> bool:
+    """仅 dispatching + target 未结束 + 任务 waiting_input 允许 pre-start 重放。"""
+    if not isinstance(status, Mapping):
+        return False
+    return (
+        str(status.get("status") or "") == "dispatching"
+        and str(status.get("target_run_state") or "") in ("pending", "running")
+        and str(status.get("task_status") or "") == "waiting_input"
+    )
 
 
 def _require_text(value: Any, field: str) -> str:

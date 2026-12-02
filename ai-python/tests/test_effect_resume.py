@@ -198,11 +198,23 @@ def test_run_resume_effect_failure_keeps_started_and_never_replays(
 # ---------------------------------------------------------------------------
 
 
+def _stub_java_status(monkeypatch: pytest.MonkeyPatch,
+                      status: dict[str, Any] | None) -> None:
+    async def _status(_recovery_id: str) -> dict[str, Any] | None:
+        return status
+
+    monkeypatch.setattr(resume_effect, "_java_recovery_status", _status)
+
+
 def test_startup_replay_before_started_is_safe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, Any]] = []
     _fake_rehang(monkeypatch, calls)
+    _stub_java_status(monkeypatch, {
+        "status": "dispatching", "target_run_state": "pending",
+        "task_status": "waiting_input",
+    })
     queue = _queue(tmp_path)
     _run(queue.claim_resume(
         KEY, task_id=TASK_ID, source_run_id=SOURCE_RUN, target_run_id=TARGET_RUN))
@@ -234,6 +246,42 @@ def test_startup_replay_after_started_marks_dead_without_rerun(
     assert _effect_state(queue) == ["dead"]
     marker = _run(queue.resume_status(KEY))
     assert marker is not None and marker.state == "graph_started"
+
+
+@pytest.mark.parametrize("java_status", [
+    {"status": "failed", "target_run_state": "ended", "task_status": "waiting_input"},
+    {"status": "succeeded", "target_run_state": "running", "task_status": "done"},
+    None,
+])
+def test_startup_replay_skipped_when_java_not_dispatching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, java_status: Any,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    _fake_rehang(monkeypatch, calls)
+    _stub_java_status(monkeypatch, java_status)
+    queue = _queue(tmp_path)
+    _run(queue.claim_resume(
+        KEY, task_id=TASK_ID, source_run_id=SOURCE_RUN, target_run_id=TARGET_RUN))
+    _run(queue.enqueue(effects.KIND_RESUME, KEY, _payload()))
+
+    handled = _run(queue.drain({"resume": resume_effect.handle_resume_effect}))
+
+    assert handled == 1
+    assert calls == [], "Java 已补偿/状态不可确认时不得重放"
+    assert _effect_state(queue) == ["dead"]
+    marker = _run(queue.resume_status(KEY))
+    assert marker is not None and marker.state == "skipped"
+    assert marker.graph_started_at is None
+
+
+def test_skip_resume_is_terminal(tmp_path: Path) -> None:
+    queue = _queue(tmp_path)
+    _run(queue.claim_resume(
+        KEY, task_id=TASK_ID, source_run_id=SOURCE_RUN, target_run_id=TARGET_RUN))
+    assert _run(queue.skip_resume(KEY, "java_state:failed")) is True
+    again = _run(queue.claim_resume(
+        KEY, task_id=TASK_ID, source_run_id=SOURCE_RUN, target_run_id=TARGET_RUN))
+    assert again.state == "skipped", "skipped 不得被 claim_resume 重置为 claimed"
 
 
 # ---------------------------------------------------------------------------

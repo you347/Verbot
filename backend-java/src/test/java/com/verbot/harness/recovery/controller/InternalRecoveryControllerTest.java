@@ -6,6 +6,7 @@ import com.verbot.harness.recovery.eligibility.RecoveryEligibilityService;
 import com.verbot.harness.recovery.execution.RecoveryExecutionException;
 import com.verbot.harness.recovery.execution.RecoveryExecutionResult;
 import com.verbot.harness.recovery.execution.RecoveryExecutionService;
+import com.verbot.harness.recovery.service.RecoveryStatusService;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -15,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,11 +39,14 @@ class InternalRecoveryControllerTest {
     @Mock
     private RecoveryExecutionService executionService;
 
+    @Mock
+    private RecoveryStatusService statusService;
+
     private InternalRecoveryController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new InternalRecoveryController(executionService);
+        controller = new InternalRecoveryController(executionService, statusService);
     }
 
     private static RecoveryRunRequest request() {
@@ -85,5 +90,24 @@ class InternalRecoveryControllerTest {
         RecoveryExecutionException ex = assertThrows(RecoveryExecutionException.class,
                 () -> controller.run(request()));
         assertEquals(RecoveryExecutionException.NOT_ELIGIBLE, ex.getReasonCode());
+    }
+
+    @Test
+    @DisplayName("状态查询：命中返回脱敏投影；不存在抛 RECOVERY_NOT_FOUND")
+    void statusProjectionAndNotFound() {
+        RecoveryStatusData data = new RecoveryStatusData(
+                RECOVERY_ID, "dispatching", TASK_ID, "waiting_input",
+                SOURCE_RUN, TARGET_RUN, "pending");
+        when(statusService.find(RECOVERY_ID)).thenReturn(Optional.of(data));
+
+        ApiResponse<RecoveryStatusData> response = controller.status(RECOVERY_ID);
+        assertEquals(200, response.getCode());
+        assertEquals("dispatching", response.getData().status());
+        assertEquals("pending", response.getData().targetRunState());
+
+        when(statusService.find("missing")).thenReturn(Optional.empty());
+        RecoveryExecutionException ex = assertThrows(RecoveryExecutionException.class,
+                () -> controller.status("missing"));
+        assertEquals(RecoveryExecutionException.RECOVERY_NOT_FOUND, ex.getReasonCode());
     }
 }

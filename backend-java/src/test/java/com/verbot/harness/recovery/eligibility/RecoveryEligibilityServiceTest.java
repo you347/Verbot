@@ -4,6 +4,7 @@ import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.Checkpoi
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.MandateSnapshot;
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.RecoveryHistory;
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.RunSnapshot;
+import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.SideEffectSnapshot;
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.TaskSnapshot;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -329,6 +330,75 @@ class RecoveryEligibilityServiceTest {
     }
 
     // ==================================================================
+    // H3-04 副作用阻塞
+    // ==================================================================
+
+    @Test
+    @DisplayName("UNKNOWN_JOB：unknown Harness Job 阻断恢复")
+    void unknownJobBlocks() {
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(
+                new SideEffectSnapshot(1, 0, 0, 0, 0));
+
+        RecoveryDecision decision = evaluate();
+
+        assertFalse(decision.allowed());
+        assertEquals(RecoveryEligibilityService.UNKNOWN_JOB, decision.reasonCode());
+        assertEquals(1, decision.evidence().get("unknownJobs"));
+    }
+
+    @Test
+    @DisplayName("JOB_NOT_TERMINAL：未终态 Job 阻断恢复")
+    void nonTerminalJobBlocks() {
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(
+                new SideEffectSnapshot(0, 2, 0, 0, 0));
+
+        RecoveryDecision decision = evaluate();
+
+        assertFalse(decision.allowed());
+        assertEquals(RecoveryEligibilityService.JOB_NOT_TERMINAL, decision.reasonCode());
+        assertEquals(2, decision.evidence().get("nonTerminalJobs"));
+    }
+
+    @Test
+    @DisplayName("TOOLS_NOT_TERMINAL：unknown/未终态工具账本阻断恢复")
+    void unknownOrNonTerminalToolBlocks() {
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(
+                new SideEffectSnapshot(0, 0, 1, 0, 0));
+        assertEquals(RecoveryEligibilityService.TOOLS_NOT_TERMINAL, evaluate().reasonCode());
+
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(
+                new SideEffectSnapshot(0, 0, 0, 1, 0));
+        assertEquals(RecoveryEligibilityService.TOOLS_NOT_TERMINAL, evaluate().reasonCode());
+    }
+
+    @Test
+    @DisplayName("PENDING_APPROVAL：未消费高风险审批阻断恢复")
+    void pendingApprovalBlocks() {
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(
+                new SideEffectSnapshot(0, 0, 0, 0, 1));
+
+        RecoveryDecision decision = evaluate();
+
+        assertFalse(decision.allowed());
+        assertEquals(RecoveryEligibilityService.PENDING_APPROVAL,
+                decision.reasonCode());
+        assertEquals(1, decision.evidence().get("pendingApprovals"));
+    }
+
+    @Test
+    @DisplayName("SIDE_EFFECTS_UNKNOWN：阻塞快照不可读时 fail-closed")
+    void sideEffectsUnreadableFailsClosed() {
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(null);
+
+        RecoveryDecision decision = evaluate();
+
+        assertFalse(decision.allowed());
+        assertEquals(RecoveryEligibilityService.SIDE_EFFECTS_UNKNOWN,
+                decision.reasonCode());
+        assertEquals(false, decision.evidence().get("sideEffectsKnown"));
+    }
+
+    // ==================================================================
     // evidence 脱敏 / 确定性
     // ==================================================================
 
@@ -412,6 +482,8 @@ class RecoveryEligibilityServiceTest {
         when(ports.loadCheckpoint(SOURCE_RUN)).thenReturn(
                 new CheckpointSnapshot("waiting_input", 1,
                         RecoveryEligibilityPorts.BOUNDARY_WAITING_INPUT, false, false));
+        when(ports.loadSideEffects(TASK_ID)).thenReturn(
+                new SideEffectSnapshot(0, 0, 0, 0, 0));
         when(ports.loadHistory(TASK_ID, SOURCE_RUN, REASON)).thenReturn(
                 new RecoveryHistory(false, 0));
     }

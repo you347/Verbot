@@ -31,6 +31,12 @@ class RecoveryExceptionHandlerTest {
         assertEquals(40401, response.getBody().getCode());
         assertEquals("RECOVERY_TASK_NOT_FOUND",
                 response.getBody().getData().get("reason_code"));
+
+        ResponseEntity<ApiResponse<Map<String, String>>> missing =
+                handle(RecoveryExecutionException.RECOVERY_NOT_FOUND);
+        assertEquals(HttpStatus.NOT_FOUND, missing.getStatusCode());
+        assertEquals("RECOVERY_NOT_FOUND",
+                missing.getBody().getData().get("reason_code"));
     }
 
     @Test

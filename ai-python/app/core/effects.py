@@ -803,6 +803,20 @@ class EffectQueue:
             )
         return bool(cursor.rowcount)
 
+    async def skip_resume(self, resume_key: str, reason: str) -> bool:
+        """标记为 ``skipped``（终态）：Java 已补偿/状态不可确认，禁止重放。"""
+        return bool(await self._run(self._skip_resume_sync, resume_key, str(reason)))
+
+    def _skip_resume_sync(self, resume_key: str, reason: str) -> bool:
+        conn = self._connect_sync()
+        with conn:
+            cursor = conn.execute(
+                "UPDATE resume_marker SET state='skipped', last_error=?, updated_at=? "
+                "WHERE resume_key=?",
+                (reason[:1000], _now_ms(), resume_key),
+            )
+        return bool(cursor.rowcount)
+
     async def resume_status(self, resume_key: str) -> Optional[ResumeMarker]:
         """只读查询续跑标记（运维/测试/内部 status 接口）。"""
         return await self._run(self._resume_status_sync, resume_key)
