@@ -1,5 +1,6 @@
 package com.verbot.autonomy.trigger.service;
 
+import com.verbot.autonomy.goal.achieved.GoalAchievedService;
 import com.verbot.autonomy.goal.config.AutonomyProperties;
 import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxEventData;
 import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxEventRequest;
@@ -57,6 +58,8 @@ class AutonomyTaskCompletionTriggerTest {
 
     private AutonomyInboxService inboxService;
 
+    private GoalAchievedService goalAchievedService;
+
     private TaskCompletionTrigger trigger;
 
     private final Set<String> seenDedupeKeys = new HashSet<>();
@@ -67,7 +70,9 @@ class AutonomyTaskCompletionTriggerTest {
         properties.setEnabled(true);
         triggerMapper = mock(AutonomyTriggerMapper.class);
         inboxService = mock(AutonomyInboxService.class);
-        trigger = new TaskCompletionTrigger(properties, triggerMapper, inboxService);
+        goalAchievedService = mock(GoalAchievedService.class);
+        trigger = new TaskCompletionTrigger(properties, triggerMapper, inboxService,
+                goalAchievedService);
         seenDedupeKeys.clear();
         when(inboxService.createEvent(any())).thenAnswer(invocation ->
                 dedupe(invocation.getArgument(0)));
@@ -82,7 +87,52 @@ class AutonomyTaskCompletionTriggerTest {
 
         assertTrue(summary.disabled());
         assertEquals(0, summary.scanned());
-        verifyNoInteractions(triggerMapper, inboxService);
+        verifyNoInteractions(triggerMapper, inboxService, goalAchievedService);
+    }
+
+    @Test
+    @DisplayName("P2-01 evaluator 默认关闭：done 行不调用达成服务（零行为变化）")
+    void evaluatorDisabledDoesNotConsiderAchievement() {
+        when(triggerMapper.selectRecentTerminalRuns(any(), anyInt()))
+                .thenReturn(List.of(row(TASK, USER, "done", RUN, GOAL, LocalDateTime.now())));
+
+        AutonomyTriggerSummary summary = trigger.runOnce();
+
+        assertEquals(1, summary.created());
+        verifyNoInteractions(goalAchievedService);
+    }
+
+    @Test
+    @DisplayName("P2-01 evaluator 开启：done 行调用一次达成判定，error 行不调用")
+    void evaluatorEnabledConsidersOnlyDoneRows() {
+        properties.getGoal().getAchievedEvaluator().setEnabled(true);
+        when(triggerMapper.selectRecentTerminalRuns(any(), anyInt()))
+                .thenReturn(List.of(
+                        row(TASK, USER, "done", RUN, GOAL, LocalDateTime.now()),
+                        row(TASK + 1, USER, "error", "r-2", GOAL, LocalDateTime.now())));
+
+        trigger.runOnce();
+
+        verify(goalAchievedService).consider(USER, GOAL, TASK, RUN);
+        verify(goalAchievedService, never()).consider(USER, GOAL, TASK + 1, "r-2");
+    }
+
+    @Test
+    @DisplayName("P2-01 达成判定异常按条隔离：不影响 task_done 计数与后续行")
+    void achievementFailureIsIsolated() {
+        properties.getGoal().getAchievedEvaluator().setEnabled(true);
+        when(triggerMapper.selectRecentTerminalRuns(any(), anyInt()))
+                .thenReturn(List.of(
+                        row(TASK, USER, "done", RUN, GOAL, LocalDateTime.now()),
+                        row(TASK + 1, USER, "done", "r-2", GOAL, LocalDateTime.now())));
+        when(goalAchievedService.consider(USER, GOAL, TASK, RUN))
+                .thenThrow(new IllegalStateException("evaluator boom"));
+
+        AutonomyTriggerSummary summary = trigger.runOnce();
+
+        assertEquals(2, summary.created());
+        assertEquals(0, summary.failed());
+        verify(goalAchievedService).consider(USER, GOAL, TASK + 1, "r-2");
     }
 
     @Test

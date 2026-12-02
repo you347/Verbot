@@ -21,7 +21,7 @@ class AutonomyGoalPropertiesTest {
             Bindable.of(AutonomyProperties.class);
 
     @Test
-    @DisplayName("默认值：enabled/scheduler 关闭；上限 5、claim 20、lease 60、max-attempts 3、DND 22:00–08:00")
+    @DisplayName("默认值：enabled/scheduler/evaluator 关闭；上限 5、claim 20、lease 60、max-attempts 3、DND 22:00–08:00")
     void defaults() {
         AutonomyProperties props = Binder.get(new MockEnvironment())
                 .bind("verbot.autonomy", BINDABLE).orElseGet(AutonomyProperties::new);
@@ -40,6 +40,10 @@ class AutonomyGoalPropertiesTest {
         assertEquals(5, props.getResume().getGraceMinutes());
         assertEquals("22:00", props.getDnd().getStart());
         assertEquals("08:00", props.getDnd().getEnd());
+        assertFalse(props.getGoal().getAchievedEvaluator().isEnabled(),
+                "P2-01 evaluator 默认关闭");
+        assertEquals(1, props.getGoal().getAchievedEvaluator().getMinReportChars());
+        assertEquals(120, props.getGoal().getAchievedEvaluator().getMaxRunAgeMinutes());
     }
 
     @Test
@@ -58,7 +62,10 @@ class AutonomyGoalPropertiesTest {
                 .withProperty("verbot.autonomy.outbox.retry-max-seconds", "60")
                 .withProperty("verbot.autonomy.resume.grace-minutes", "9")
                 .withProperty("verbot.autonomy.dnd.start", "23:30")
-                .withProperty("verbot.autonomy.dnd.end", "07:15");
+                .withProperty("verbot.autonomy.dnd.end", "07:15")
+                .withProperty("verbot.autonomy.goal.achieved-evaluator.enabled", "true")
+                .withProperty("verbot.autonomy.goal.achieved-evaluator.min-report-chars", "8")
+                .withProperty("verbot.autonomy.goal.achieved-evaluator.max-run-age-minutes", "45");
 
         AutonomyProperties props = Binder.get(env)
                 .bind("verbot.autonomy", BINDABLE)
@@ -78,5 +85,8 @@ class AutonomyGoalPropertiesTest {
         assertEquals(9, props.getResume().getGraceMinutes());
         assertEquals("23:30", props.getDnd().getStart());
         assertEquals("07:15", props.getDnd().getEnd());
+        assertTrue(props.getGoal().getAchievedEvaluator().isEnabled());
+        assertEquals(8, props.getGoal().getAchievedEvaluator().getMinReportChars());
+        assertEquals(45, props.getGoal().getAchievedEvaluator().getMaxRunAgeMinutes());
     }
 }

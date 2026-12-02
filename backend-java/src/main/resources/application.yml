@@ -325,6 +325,15 @@ verbot:
     goals:
       # 单用户 status=active 目标上限；超限创建 409 AUTONOMY_GOAL_LIMIT_EXCEEDED。
       max-active-per-user: ${VERBOT_AUTONOMY_MAX_ACTIVE_PER_USER:5}
+    # P2-01：自动目标达成 evaluator（默认关闭）。只依据 task_runs 结构化证据
+    # （state=ended + ended_reason=completed + report_summary 非空 + ended_at 新鲜）
+    # 与 agent_goals.success_criteria；不读取模型自述/聊天正文。
+    # 关闭时任务终态扫描器不加载目标/run，行为与 P2-01 之前一致。
+    goal:
+      achieved-evaluator:
+        enabled: ${VERBOT_AUTONOMY_GOAL_ACHIEVED_EVALUATOR_ENABLED:false}
+        min-report-chars: ${VERBOT_AUTONOMY_GOAL_ACHIEVED_EVALUATOR_MIN_REPORT_CHARS:1}
+        max-run-age-minutes: ${VERBOT_AUTONOMY_GOAL_ACHIEVED_EVALUATOR_MAX_RUN_AGE_MINUTES:120}
     inbox:
       # 内部 claim 单批上限 / 租约秒数（K-J2 消费）。
       claim-limit: ${VERBOT_AUTONOMY_INBOX_CLAIM_LIMIT:20}

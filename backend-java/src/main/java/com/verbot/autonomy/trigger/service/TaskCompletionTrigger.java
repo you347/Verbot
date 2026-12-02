@@ -1,5 +1,6 @@
 package com.verbot.autonomy.trigger.service;
 
+import com.verbot.autonomy.goal.achieved.GoalAchievedService;
 import com.verbot.autonomy.goal.config.AutonomyProperties;
 import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxEventData;
 import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxEventRequest;
@@ -34,6 +35,12 @@ import java.util.Map;
  * <p><b>开关</b>：{@code verbot.autonomy.enabled=false} 时轮询立即返回，
  * {@link #runOnce()} 返回 disabled 摘要且不访问数据库（零副作用）。</p>
  *
+ * <p><b>P2-01 自动达成</b>：同一轮扫描内，对 {@code task_status=done} 的行追加一次
+ * {@link GoalAchievedService#consider} 判定（仅在
+ * {@code verbot.autonomy.goal.achieved-evaluator.enabled=true} 时调用；关闭时不加载目标/run）。
+ * evaluator 只读结构化证据，重复扫描因目标已终态而不再迁移/发事件；单条失败只记 warn，
+ * 不影响 {@link AutonomyTriggerSummary} 的既有计数语义。</p>
+ *
  * <p><b>扫描窗口</b>：取 {@code max(task-scan-ms × 3, 5 分钟)} 的回看窗口，
  * 允许上一轮延迟/重启后补扫；更早的终态任务不回溯（避免上线首轮洪水），需要补历史时
  * 由运维手工写入事件。单轮上限 {@value #MAX_SCAN_ROWS} 行。</p>
@@ -59,12 +66,16 @@ public class TaskCompletionTrigger {
 
     private final AutonomyInboxService inboxService;
 
+    private final GoalAchievedService goalAchievedService;
+
     public TaskCompletionTrigger(AutonomyProperties properties,
                                  AutonomyTriggerMapper triggerMapper,
-                                 AutonomyInboxService inboxService) {
+                                 AutonomyInboxService inboxService,
+                                 GoalAchievedService goalAchievedService) {
         this.properties = properties;
         this.triggerMapper = triggerMapper;
         this.inboxService = inboxService;
+        this.goalAchievedService = goalAchievedService;
     }
 
     /** Spring 定时入口：关闭时立即返回（零副作用、零 DB 调用）。 */
@@ -134,10 +145,32 @@ public class TaskCompletionTrigger {
                     log.warn("task_done 事件写入失败：task_id={} run_id={} user_id={} reason={}",
                             taskId, runId, userId, e.getMessage());
                 }
+                considerAchievement(userId, goalId, taskId, runId, taskStatus);
             }
         }
         return new AutonomyTriggerSummary(false, scanned, created, deduplicated,
                 skipped, failed);
+    }
+
+    /**
+     * P2-01：同一轮扫描内对已完成任务追加一次达成判定。
+     *
+     * <p>只在 {@code achieved-evaluator.enabled=true} 且任务终态为 {@code done} 时调用；
+     * 关闭时直接返回（不加载目标/run，保持 P2-01 之前的零行为变化）。单条异常只记 warn，
+     * 不改变本轮 summary 计数（summary 仍只描述 inbox 事件写入）。</p>
+     */
+    private void considerAchievement(long userId, long goalId, long taskId, String runId,
+                                     String taskStatus) {
+        if (!properties.getGoal().getAchievedEvaluator().isEnabled()
+                || !"done".equalsIgnoreCase(taskStatus)) {
+            return;
+        }
+        try {
+            goalAchievedService.consider(userId, goalId, taskId, runId);
+        } catch (RuntimeException e) {
+            log.warn("P2-01 自动达成判定失败：task_id={} run_id={} user_id={} reason={}",
+                    taskId, runId, userId, e.getMessage());
+        }
     }
 
     private InternalAutonomyInboxEventRequest toRequest(long taskId, long userId, long goalId,
