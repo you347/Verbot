@@ -164,7 +164,12 @@ try {
     Write-Step '2/5 恢复 Redis 数据卷 ...'
     $redisBackup = Join-Path $BackupDir 'redis-data'
     if (Test-Path $redisBackup) {
-        $volumeName = (& docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' $RedisContainer).Trim()
+        # PowerShell/Win32 会剥离模板内的双引号，改用 json 模板再解析，避免模板语法被破坏。
+        $mountsJson = & docker inspect -f '{{json .Mounts}}' $RedisContainer
+        Assert-ExitCode '读取 redis /data 卷'
+        $volumeName = (($mountsJson | ConvertFrom-Json) |
+            Where-Object { $_.Destination -eq '/data' } |
+            Select-Object -First 1).Name
         if (-not $volumeName) { throw "无法解析 $RedisContainer 的 /data 卷名" }
 
         $redisWasRunning = Test-ContainerRunning $RedisContainer
