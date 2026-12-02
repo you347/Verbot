@@ -12,14 +12,20 @@
  *   - 本文件**不 import vite.config.ts**（卡 §3 动作 1 明示）：那份配置里的 server/proxy 段绑死了
  *     8082/8000 端口与 5175 strictPort，插件链（unplugin-auto-import / unplugin-vue-components）
  *     还会去读写 src/auto-imports.d.ts、src/components.d.ts，测试进程里带上是纯风险。
- *     因此这里不加载 `@vitejs/plugin-vue`：**测试不得 import 任何 `.vue`**（卡 §3 动作 5 的「不做」）。
+ *     因此这里不加载 unplugin-* 插件链。
+ *   - 2026-12 P2-03 修订：加载 `@vitejs/plugin-vue`，只为了让「点击通知 → router.push」
+ *     这类交互能被真实挂载验证（用例：tests/p2-03-notification-panel.spec.ts）。
+ *     默认环境仍是 node；需要 DOM 的文件自行 `// @vitest-environment happy-dom`。
+ *     组件只允许用 SFC 里**显式 import** 的依赖，不依赖 unplugin-auto-import 的全局注入。
  *   - 不配 `globals: true`，也不往 tsconfig 的 types 里塞 `vitest/globals`（卡 §0.4）：
  *     每个用例文件显式 `import { describe, it, expect } from 'vitest'`。
  */
 import { fileURLToPath, URL } from 'node:url'
+import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  plugins: [vue()],
   resolve: {
     // 与 vite.config.ts:31-35 同一别名；手写而非复用，避免把 server/proxy/build 段一起带进来
     alias: {
