@@ -164,7 +164,7 @@ function to_url(text: string): URL | null {
  * 解析任务深链。接受：
  *   - `/tasks/12`、`/task/12/`、`/tasks/12?tab=x`
  *   - `?task=12`、`?task_id=12`、`task=12`（裸 query）
- *   - `verbot://tasks/12`、`verbot://task/12`（OS 协议）
+ *   - `verbot://tasks/12`、`verbot://task/12`、`desktop://tasks/12`（自定义协议）
  *   - 完整 URL（`http://localhost:5175/tasks/12`，含 hash 路由 `#/tasks/12`）
  *   - 裸任务 ID（`12`，来自 `?task=12` 的 query 值）
  * 其余（`/tasks/new`、`javascript:`、空串、超长文本、非数字 ID）返回 null。
@@ -199,9 +199,13 @@ export function parse_task_deep_link(raw: unknown): TaskDeepLink | null {
   )
   if (query_id) return task_link(query_id)
 
-  // `verbot://tasks/12` 的 URL 形态是 host='tasks' + pathname='/12'，需要拼回路径
+  // 自定义协议的 URL 形态是 host='tasks' + pathname='/12'，需要拼回路径。
+  // 只对 http/https 用 pathname；`verbot://tasks/12` 与 `desktop://tasks/12` 都走拼接，
+  // 不把 scheme 写成白名单，避免新增一个协议就静默返回 null。
   let path = url.pathname
-  if (url.protocol === 'verbot:') path = `/${url.hostname}${url.pathname}`
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    path = `/${url.hostname}${url.pathname}`
+  }
 
   const match = /^\/tasks?\/([^/]+)\/?$/.exec(path)
   if (!match) return null
