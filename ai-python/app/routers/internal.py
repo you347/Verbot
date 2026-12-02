@@ -40,6 +40,7 @@ from app.schemas.internal import (
     MEMORY_REINDEX_MAX_ITEMS,
     AgentStartRequest,
     CommMessageRequest,
+    DayMindChangesRequest,
     DeadReplayRequest,
     DecomposeTaskRequest,
     MemoryReindexRequest,
@@ -312,6 +313,31 @@ async def submit_task_clarify(
         skip=payload.skip,
         # 方案 A（SE-6B §5.4）：复用 orchestrator 的 mandate 守卫 + run 心跳续跑
         deps=ClarifyDeps(schedule_resume=orchestrator.schedule_clarify_resume),
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
+# P2-02 DayMind ChangeLog/Webhook（默认关闭；按 event_id 去重后入 Autonomy Inbox）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/internal/daymind/changes",
+    response_model=InternalResponse,
+    summary="接收 DayMind CRUD 变更并去重入队（P2-02）",
+)
+async def ingest_daymind_changes(payload: DayMindChangesRequest) -> InternalResponse:
+    """create/update/delete/reschedule 事件无损入队；失败不写 seen，可重放。"""
+    from app.services import daymind_changes
+
+    data = await daymind_changes.get_daymind_change_service().apply_changes(
+        [change.model_dump() for change in payload.changes]
+    )
+    logger.info(
+        "收到 DayMind ChangeLog：scanned=%s created=%s dedup=%s failed=%s",
+        data.get("scanned"), data.get("created"), data.get("deduplicated"),
+        data.get("failed"),
     )
     return InternalResponse(data=data)
 

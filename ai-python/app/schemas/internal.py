@@ -557,6 +557,35 @@ class RecoveryCheckpointData(BaseModel):
     unfinished_non_idempotent_write: bool = Field(description="是否存在未完成的非幂等写")
 
 
+DayMindChangeOperation = Literal["create", "update", "delete", "reschedule"]
+
+
+class DayMindChangeItem(BaseModel):
+    """单条 DayMind ChangeLog 事件（P2-02 webhook/轮询适配）。
+
+    ``event_id`` 必须由 DayMind 稳定生成（同一变更重放同值）；payload 只承载任务
+    CRUD 所需的短字段，不接收正文/密钥。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    event_id: str = Field(min_length=1, max_length=128, description="稳定事件 ID")
+    operation: DayMindChangeOperation = Field(description="create/update/delete/reschedule")
+    task_id: str = Field(min_length=1, max_length=64, description="DayMind 任务 ID")
+    title: str = Field(default="", max_length=200, description="任务标题（可空）")
+    reminder_at: Optional[str] = Field(default=None, max_length=64, description="提醒时间 ISO")
+    completed: bool = Field(default=False, description="是否完成")
+    changed_at: Optional[str] = Field(default=None, max_length=64, description="变更时间 ISO")
+
+
+class DayMindChangesRequest(BaseModel):
+    """``POST /api/v1/internal/daymind/changes``（X-Internal-Key）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    changes: list[DayMindChangeItem] = Field(min_length=1, max_length=100)
+
+
 class RecoveryRehangRequest(BaseModel):
     """``POST /internal/tasks/{task_id}/recovery/rehang`` 请求（H3-02）。
 
@@ -577,6 +606,9 @@ __all__ = [
     "AgentStartRequest",
     "CommandMode",
     "CommMessageRequest",
+    "DayMindChangeItem",
+    "DayMindChangeOperation",
+    "DayMindChangesRequest",
     "DecomposeAgentInfo",
     "DecomposeTaskRequest",
     "InputType",
@@ -606,6 +638,9 @@ __all__ = [
     "AgentStartRequest",
     "CommandMode",
     "CommMessageRequest",
+    "DayMindChangeItem",
+    "DayMindChangeOperation",
+    "DayMindChangesRequest",
     "DecomposeAgentInfo",
     "DecomposeTaskRequest",
     "InputType",
