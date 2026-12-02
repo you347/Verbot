@@ -166,8 +166,20 @@ function Ensure-Dependencies() {
         Start-Sleep -Seconds 3
     }
     if ($health -ne 'healthy') { throw 'MySQL 容器未在 180s 内 healthy' }
+    # 容器 healthcheck 在 init 临时 server 阶段也可能通过；再用 TCP 真实 ping 等正式 server。
+    $env:MYSQL_PWD = $env:MYSQL_PASSWORD
+    $mysqlDeadline = (Get-Date).AddSeconds(180)
+    $pingOk = $false
+    while ((Get-Date) -lt $mysqlDeadline) {
+        & docker exec -e MYSQL_PWD verbot-mysql `
+            mysqladmin ping -h 127.0.0.1 -uroot --silent *> $null
+        if ($LASTEXITCODE -eq 0) { $pingOk = $true; break }
+        Start-Sleep -Seconds 2
+    }
+    Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+    if (-not $pingOk) { throw 'MySQL TCP ping 未就绪（init/重启未完成）' }
     Wait-Tcp '127.0.0.1' 6380 120
-    Write-Host '[OK] mysql healthy / redis port ready' -ForegroundColor Green
+    Write-Host '[OK] mysql tcp-ready / redis port ready' -ForegroundColor Green
 }
 
 function Invoke-Smoke() {

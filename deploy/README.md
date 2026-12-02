@@ -161,7 +161,17 @@ docker build -t verbot/frontend:local frontend
 - 迁移登记：`scripts/db_migrate.py`（见下）；升级结束执行
   `db_migrate verify --require-no-pending`；
 - 健康检查：Java `8082/health`、Python `8000/health`、前端 `5175/`；
-- 任务级 golden smoke（登录→简单任务 done→WS）仍需按本文件 §4 手动执行。
+- 任务级 golden smoke：可手动执行，或用 fake LLM 演练脚本（无真实 Key/费用）：
+
+```powershell
+# stack env 额外设置：
+#   DASHSCOPE_API_KEY=fake
+#   DASHSCOPE_BASE_URL=http://host.docker.internal:18099/v1
+#   BAILIAN_MODEL=fake  BAILIAN_MODEL_REASONING=fake
+py -3.14 scripts/smoke_compose_task.py --mysql-password <pwd> --api-key-secret <hex>
+```
+
+脚本会启动本地 fake OpenAI（18099）、登录、创建 plan 任务、approve、等待 done 并握手 WS。
 
 ### 迁移执行器（W8）
 
