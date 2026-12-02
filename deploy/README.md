@@ -155,6 +155,7 @@ docker build -t verbot/frontend:local frontend
 .\scripts\upgrade.ps1 -Rollback -DryRun
 ```
 
+- 自动先确保 MySQL/Redis 就绪（`compose up -d mysql redis` + 健康/端口等待）；
 - 默认**先备份**（`scripts/backup.ps1`）；`-SkipBackup` 仅限本地/演练；
 - 状态：`.run/upgrade/state.json` 记录 `current/previous` 的 `image_tag` 与 `schema_head`；
 - 迁移登记：`scripts/db_migrate.py`（见下）；升级结束执行

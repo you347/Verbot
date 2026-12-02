@@ -327,7 +327,37 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"rc={real_up.returncode} applied={applied_count}/{expected_count} "
               f"err={(real_up.stderr or '')[:100]}")
 
-        # 7) upgrade.ps1 -DryRun（零变更）
+        # 7) 旧 schema 增量升级：模拟 H3 之前的库，baseline 到 11-30，再 up 两个 H3 迁移
+        old_db = "verbot_w8_old"
+        conn = mysql_connect(port, mysql_password)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"CREATE DATABASE `{old_db}` CHARACTER SET utf8mb4")
+                cur.execute(f"USE `{old_db}`")
+                for statement in split_sql(schema_sql):
+                    cur.execute(statement)
+                cur.execute("DROP TABLE IF EXISTS task_run_recoveries")
+        finally:
+            conn.close()
+        old_baseline = migrate(env, REPO / "database/migrations",
+                               REPO / "deploy/version.json", "baseline", "--yes",
+                               "--to", "2026-11-30_agent_goals_paused_by",
+                               database=old_db)
+        old_up = migrate(env, REPO / "database/migrations",
+                         REPO / "deploy/version.json", "up", database=old_db)
+        old_verify = migrate(env, REPO / "database/migrations",
+                             REPO / "deploy/version.json", "verify",
+                             "--require-no-pending", database=old_db)
+        check(results, "old-schema-incremental-upgrade",
+              old_baseline.returncode == 0 and old_up.returncode == 0
+              and old_verify.returncode == 0
+              and table_exists(port, mysql_password, "task_run_recoveries", old_db)
+              and column_exists(port, mysql_password, "task_run_recoveries",
+                                "policy", old_db),
+              f"baseline={old_baseline.returncode} up={old_up.returncode} "
+              f"verify={old_verify.returncode}")
+
+        # 8) upgrade.ps1 -DryRun（零变更）
         upgrade_env = temp / "deploy.env"
         upgrade_env.write_text(
             "MYSQL_HOST=127.0.0.1\n"

@@ -140,6 +140,36 @@ function Wait-Health([string]$Url, [string]$Name) {
     throw ("健康检查超时：{0} {1}" -f $Name, $Url)
 }
 
+function Wait-Tcp([string]$HostName, [int]$Port, [int]$TimeoutSeconds = 120) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $async = $client.BeginConnect($HostName, $Port, $null, $null)
+            if ($async.AsyncWaitHandle.WaitOne(1000, $false) -and $client.Connected) {
+                $client.EndConnect($async)
+                return
+            }
+        } catch { } finally { $client.Close() }
+        Start-Sleep -Seconds 2
+    }
+    throw ("等待依赖端口超时：{0}:{1}" -f $HostName, $Port)
+}
+
+function Ensure-Dependencies() {
+    Write-Step '确保 MySQL/Redis 就绪'
+    Invoke-Compose @('up', '-d', 'mysql', 'redis')
+    $deadline = (Get-Date).AddSeconds(180)
+    while ((Get-Date) -lt $deadline) {
+        $health = (& docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' verbot-mysql 2>$null)
+        if ($health -eq 'healthy') { break }
+        Start-Sleep -Seconds 3
+    }
+    if ($health -ne 'healthy') { throw 'MySQL 容器未在 180s 内 healthy' }
+    Wait-Tcp '127.0.0.1' 6380 120
+    Write-Host '[OK] mysql healthy / redis port ready' -ForegroundColor Green
+}
+
 function Invoke-Smoke() {
     Write-Step '冒烟：健康 + 迁移一致性'
     Wait-Health 'http://127.0.0.1:8082/health' 'java'
@@ -179,6 +209,7 @@ if ($Rollback) {
         Write-Host '[DRY] 未执行任何变更'
         exit 0
     }
+    Ensure-Dependencies
     if (-not $SkipMigrations) {
         Write-Step '回滚数据库迁移'
         if ($targetHead) {
@@ -234,6 +265,7 @@ if ($DryRun) {
 # ---------------------------------------------------------------------------
 # 升级
 # ---------------------------------------------------------------------------
+Ensure-Dependencies
 if (-not $SkipBackup) {
     Write-Step '备份数据库/Redis/SQLite/spool'
     & (Join-Path $PSScriptRoot 'backup.ps1')
