@@ -157,6 +157,8 @@ docker build -t verbot/frontend:local frontend
 
 - 自动先确保 MySQL/Redis 就绪（`compose up -d mysql redis` + 健康/端口等待）；
 - 默认**先备份**（`scripts/backup.ps1`）；`-SkipBackup` 仅限本地/演练；
+- Linux/macOS 等价：`bash scripts/upgrade.sh --dry-run`、`--image-tag <tag>`、`--rollback`
+  （备份走 `scripts/backup.sh`）；
 - 状态：`.run/upgrade/state.json` 记录 `current/previous` 的 `image_tag` 与 `schema_head`；
 - 迁移登记：`scripts/db_migrate.py`（见下）；升级结束执行
   `db_migrate verify --require-no-pending`；
