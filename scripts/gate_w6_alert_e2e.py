@@ -218,6 +218,15 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
         raise GateError("Prometheus 未就绪")
     check("prometheus-ready", True, f"port={prom_port}")
 
+    rules_test = run_command([
+        "docker", "run", "--rm",
+        "-v", f"{RULES_FILE.parent}:/rules",
+        "--entrypoint", "promtool", "prom/prometheus:latest",
+        "test", "rules", "/rules/alerts_test.yml",
+    ], timeout=300)
+    check("promtool-all-9-rules", rules_test.returncode == 0,
+           f"rc={rules_test.returncode} {(rules_test.stderr or '')[:120]}")
+
     deadline = time.monotonic() + args.fire_timeout
     firing: dict[str, Any] | None = None
     while time.monotonic() < deadline:
