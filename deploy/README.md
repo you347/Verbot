@@ -139,7 +139,48 @@ docker build -t verbot/frontend:local frontend
 
 ## 4. 升级与回滚
 
-### 升级（构建新 tag → 起新容器）
+### 推荐：一键升级/回滚（W8）
+
+```powershell
+# 计划（只打印 pending 迁移与镜像步骤，零变更）
+.\scripts\upgrade.ps1 -DryRun
+
+# 升级：备份 → db_migrate up → compose build → up -d → 健康/迁移核对
+.\scripts\upgrade.ps1                       # tag = git short SHA
+.\scripts\upgrade.ps1 -ImageTag 138792c
+.\scripts\upgrade.ps1 -SkipBuild -ImageTag <已构建tag>
+
+# 回滚到上一次成功升级（state.previous）
+.\scripts\upgrade.ps1 -Rollback
+.\scripts\upgrade.ps1 -Rollback -DryRun
+```
+
+- 默认**先备份**（`scripts/backup.ps1`）；`-SkipBackup` 仅限本地/演练；
+- 状态：`.run/upgrade/state.json` 记录 `current/previous` 的 `image_tag` 与 `schema_head`；
+- 迁移登记：`scripts/db_migrate.py`（见下）；升级结束执行
+  `db_migrate verify --require-no-pending`；
+- 健康检查：Java `8082/health`、Python `8000/health`、前端 `5175/`；
+- 任务级 golden smoke（登录→简单任务 done→WS）仍需按本文件 §4 手动执行。
+
+### 迁移执行器（W8）
+
+```powershell
+py -3.14 scripts/db_migrate.py status --json
+py -3.14 scripts/db_migrate.py up                  # 应用 pending（默认容忍对象已存在错误码）
+py -3.14 scripts/db_migrate.py up --dry-run
+py -3.14 scripts/db_migrate.py down --steps 1      # 或 --to <file> / --all
+py -3.14 scripts/db_migrate.py verify --require-no-pending
+py -3.14 scripts/db_migrate.py baseline --yes      # 既有库首次接登记表（不执行 SQL）
+```
+
+- `schema_migrations` 在原 `filename` 基础上追加 `checksum/execution_ms/direction`；
+- 已应用文件内容变化 → `drift`，`up/verify` 拒绝（确认后 `--allow-drift`）；
+- `deploy/version.json#schema_version` 与库 head 对账；不一致 `verify` 失败；
+- 回滚必须存在成对 `*_rollback.sql`，否则 preflight 直接拒绝；
+- 历史迁移含硬编码 `USE verbot;`：同库跳过、跨库默认拒绝；测试库用
+  `--allow-use-rewrite` 显式放行。
+
+### 手工：升级（构建新 tag → 起新容器）
 
 ```powershell
 $env:VERBOT_IMAGE_TAG = (git rev-parse --short HEAD)
