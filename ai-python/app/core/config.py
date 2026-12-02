@@ -382,6 +382,22 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VERBOT_DAYMIND_INBOX_STATE", "DAYMIND_INBOX_STATE_PATH"),
     )
 
+    # ---------- DayMind CRUD ChangeLog/Webhook（P2-02，默认关闭） ----------
+    # 接收 DayMind 推送的 create/update/delete/reschedule 事件，按 event_id 去重后
+    # 无损入队 Autonomy Inbox；失败不写 seen（下次可重放）。
+    daymind_changes_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "VERBOT_DAYMIND_CHANGES_ENABLED", "DAYMIND_CHANGES_ENABLED"
+        ),
+    )
+    daymind_changes_state_path: str = Field(
+        default="data/proactive/daymind-changes.json",
+        validation_alias=AliasChoices(
+            "VERBOT_DAYMIND_CHANGES_STATE", "DAYMIND_CHANGES_STATE_PATH"
+        ),
+    )
+
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
 
@@ -523,6 +539,11 @@ class Settings(BaseSettings):
     @property
     def resolved_daymind_inbox_state_path(self) -> Path:
         p = Path(self.daymind_inbox_state_path)
+        return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
+
+    @property
+    def resolved_daymind_changes_state_path(self) -> Path:
+        p = Path(self.daymind_changes_state_path)
         return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
 
     @property
