@@ -12,11 +12,12 @@
 | 项 | 结果 | 证据 |
 |---|---|---|
 | JSON 日志正文脱敏 | 代码 + 测试完成；`JsonLogEncoderTest` 5/5、全量 Java 1277/0 通过；新 jar 运行时以 `logback-json.xml` 启动，9 字段 JSON 行且无密钥泄漏 | `JsonLogEncoder.java`、`JsonLogEncoderTest.java`、`.run/h3-e2e-json.log` |
-| 告警真实 firing | 先以临时 fixture 验证规则引擎；随后**真实 Java 指标**（MySQL `harness_jobs.state=unknown` → `/actuator/prometheus`）经 Prometheus 抓取后 `VerbotHarnessJobUnknown` 进入 `firing`（gate PASS=3） | `.run/wavec/w6-prom-alert-firing.json`、`.run/wavec/w6-real-firing.json`、`.run/w6-alert-e2e.log` |
+| 告警真实 firing | 先以临时 fixture 验证规则引擎；随后**真实 Java 指标**（MySQL `harness_jobs.state=unknown` → `/actuator/prometheus`）经 Prometheus 抓取后 `VerbotHarnessJobUnknown` 进入 `firing`（gate PASS=4） | `.run/wavec/w6-real-firing.json`、`.run/w6-alert-all-rules.log` |
+| 9 条规则覆盖 | `promtool test rules alerts_test.yml`：9/9 规则在确定性时间序列下触发成功 | `deploy/monitoring/prometheus/alerts_test.yml` |
 | Java `/actuator/prometheus` | HTTP 200，含 `verbot_harness_jobs` 4 个状态 + 54 行 `jvm_*` | `.run/wavec/java-actuator-prometheus.txt` |
 | Prometheus 抓取 Java | `up{job="verbot-java"}=1`，target health=up | `.run/wavec/w6-prom-targets.json` |
 | Grafana Java 面板 | 原看板 Java UP=UP；临时 Java 面板显示 Harness unknown=0、JVM heap=87MiB 且 JVM 曲线有数据 | `.run/wavec/grafana-java-w6.png`、`grafana-original-dashboard.png` |
-| 未验证项 | 告警用临时 fixture 制造 unknown、其余 8 条规则未逐一实弹 | 见 §6 |
+| 未验证项 | 除 unknown 外的规则未在真实业务负载下逐一制造条件（规则层已 promtool 全触发） | 见 §6 |
 
 ---
 
@@ -138,6 +139,25 @@ verbot_harness_jobs{state="unknown"} 1
 
 ---
 
+### 3.5 9 条规则确定性触发（promtool）
+
+`deploy/monitoring/prometheus/alerts_test.yml` 覆盖：
+
+- `VerbotJavaDown` / `VerbotPythonDown`（up=0 持续 2m）
+- `VerbotHarnessJobUnknown`、`VerbotHarnessLeaseExpired`、`VerbotHarnessQueueBacklog`、
+  `VerbotHarnessCancelStuck`、`VerbotHarnessRetryRejected`、`VerbotHarnessSpoolCleanupFailing`
+- `VerbotToolCacheHitRatioLow`（hit/miss rate 比值 + `for 30m`）
+
+```text
+docker run --rm -v deploy/monitoring/prometheus:/rules \
+  --entrypoint promtool prom/prometheus:latest test rules /rules/alerts_test.yml
+→ SUCCESS
+```
+
+`gate_w6_alert_e2e.py` 已把该测试纳入门禁（PASS=4）。
+
+---
+
 ## 4. Java scrape
 
 ### 4.1 启动
@@ -213,8 +233,8 @@ Grafana 数据源代理查询证据：
    原 §5 的 scraper/Grafana 证据仍来自旧 jar，但只依赖指标端点，与本次编码器改动无关。
 2. **firing 已完成真实指标补口**：§3.2 的 fixture 仅用于规则引擎验证；§3.3 已用真实 Java
    `/actuator/prometheus`（MySQL `harness_jobs.state=unknown`）完成 firing（`gate_w6_alert_e2e.py`）。
-   仍未做：其余 8 条规则逐一实弹（见下条）。
-3. **仅实弹验证 `VerbotHarnessJobUnknown`**：其余 8 条规则未逐一制造条件触发；`promtool check rules` 已确认 9 条语法可加载。
+3. **9 条规则已全部规则层触发**：`alerts_test.yml` 用 `promtool test rules` 对 9 条规则
+   逐一构造指标与 `for` 时间窗，`SUCCESS`；未在真实业务负载下逐一制造其余 8 条条件。
 4. **原看板 Harness Jobs 面板显示 No data**：Grafana 面板请求已返回 8 个序列（每序列 3 个采样点），但当前 Grafana 版本未渲染出折线；未修改 `deploy/monitoring/grafana/verbot-dashboard.json`。Java UP stat 面板正常显示 UP。临时 Java 面板已证明 `verbot_harness_jobs` 与 JVM 指标可正常展示。
 5. **Grafana/JVM 面板**：仓库原看板未内置 JVM 面板（README 已注明），本次用临时看板补充验证，不代表原看板新增 JVM 面板。
 6. **清理**：`w6-firing-prometheus`、`w6-java-grafana` 容器已删除；Java 临时进程已停止；`verbot-mysql`/`verbot-redis` 已恢复为停止状态。
@@ -231,6 +251,7 @@ Grafana 数据源代理查询证据：
 
 `.run/wavec` 临时配置/证据：
 
+- `deploy/monitoring/prometheus/alerts_test.yml`（9 条规则 promtool 测试）
 - `prometheus-firing.yml`
 - `w6_fixture_server.py`、`w6_live_verify.py`、`w6_stack_up.py`、`w6_grafana_debug.py`、`w6_grafana_temp_dashboard.py`
 - `w6-prom-alert-firing.json`、`w6-prom-alerts.json`、`w6-prom-alerts-state.json`、`w6-prom-rules.json`、`w6-prom-targets.json`、`w6-prom-java-jobs-query.json`、`w6-promtool-check.txt`

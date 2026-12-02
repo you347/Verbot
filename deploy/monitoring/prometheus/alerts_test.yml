@@ -1,0 +1,154 @@
+rule_files:
+- alerts.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: up{job="verbot-java",instance="java:8082"}
+    values: '0x5'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VerbotJavaDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: java
+        instance: java:8082
+        job: verbot-java
+      exp_annotations:
+        summary: Java 后端 (:8082) 抓取失败
+        description: Prometheus 连续 2 分钟无法抓取 job=verbot-java。先看容器/进程是否存活 （Invoke-RestMethod
+          http://localhost:8082/actuator/health）， 再查 .run/logs/java.log 启动失败原因（DB/Redis/端口占用）。
+          若仅 /actuator/prometheus 返回 404，检查 management.endpoints.web.exposure.include。
+- interval: 1m
+  input_series:
+  - series: up{job="verbot-ai-python",instance="python:8000"}
+    values: '0x5'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VerbotPythonDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: python
+        instance: python:8000
+        job: verbot-ai-python
+      exp_annotations:
+        summary: Python AI 服务 (:8000) 抓取失败
+        description: Prometheus 连续 2 分钟无法抓取 http://127.0.0.1:8000/metrics （job=verbot-ai-python）。
+          先查 http://localhost:8000/health 是否返回 200，再看 .run/logs/ai.jsonl 启动异常（模型密钥/Redis
+          连接/依赖缺失）。注意 /health 只用于存活判定， 它不返回 Prometheus 指标。
+- interval: 1m
+  input_series:
+  - series: verbot_harness_jobs{state="unknown"}
+    values: 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: VerbotHarnessJobUnknown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: harness
+        state: unknown
+      exp_annotations:
+        summary: 存在 1 个 Harness Job 处于 unknown
+        description: unknown 是 H3「安全恢复」的人工确认态：Job 执行方心跳中断、租约过期被清扫。 禁止直接重跑（可能重复副作用）。按
+          runbook 核对 spool 输出与 tool_executions 账本，确认无副作用后再决定人工重试或标记失败。
+- interval: 1m
+  input_series:
+  - series: verbot_harness_job_lease_expired_total{from_state="running"}
+    values: 0+1x12
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: VerbotHarnessLeaseExpired
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: harness
+        from_state: running
+      exp_annotations:
+        summary: Harness 租约过期（from_state=running）
+        description: 最近 10 分钟出现租约过期清扫（按清扫前状态 running）。 常见原因：Python 执行进程 CPU 饱和/被 kill、心跳线程被阻塞、多
+          worker 争抢。 若同一时段出现 unknown 告警，按 unknown runbook 处理；否则检查 Python 日志 心跳偏差 verbot_harness_job_heartbeat_interval_deviation_seconds。
+- interval: 1m
+  input_series:
+  - series: verbot_harness_jobs{state="queued"}
+    values: 21x15
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: VerbotHarnessQueueBacklog
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: harness
+        state: queued
+      exp_annotations:
+        summary: Harness 队列积压（queued=21）
+        description: queued 连续 10 分钟超过 20。检查：① running 是否已达 max-concurrent=8； ② Python
+          Job Runner 是否在消费（/api/v1/internal/harness/jobs/claim）； ③ 是否有长任务占满并发（default-timeout=900s）。积压持续时新提交会被
+          max-queued-per-user=20 拒绝。
+- interval: 1m
+  input_series:
+  - series: verbot_harness_jobs{state="cancel_requested"}
+    values: 4x15
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: VerbotHarnessCancelStuck
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: harness
+        state: cancel_requested
+      exp_annotations:
+        summary: 取消请求未收口（cancel_requested=4）
+        description: 连续 10 分钟有超过 3 个 Job 停留在 cancel_requested。说明执行方未响应取消 或未回写终态。检查
+          Python 侧 stop/cancel 处理与容器 kill 是否确认； 前端在确认前不应显示「已停止」。
+- interval: 1m
+  input_series:
+  - series: verbot_harness_job_retry_rejected_total{reason="quota"}
+    values: 0+1x25
+  alert_rule_test:
+  - eval_time: 17m
+    alertname: VerbotHarnessRetryRejected
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: harness
+        reason: quota
+      exp_annotations:
+        summary: Harness 重试被拒（reason=quota）
+        description: 15 分钟内重试被拒超过 10 次（reason=quota）。 quota=并发配额耗尽（running+cancel_requested
+          达上限）；depth_exceeded=重试深度 超过契约上限 3。先处理积压/失联 Job，再引导用户等待而不是反复重试。
+- interval: 1m
+  input_series:
+  - series: verbot_harness_job_spool_cleanup_total{result="failure"}
+    values: 0+1x15
+  alert_rule_test:
+  - eval_time: 13m
+    alertname: VerbotHarnessSpoolCleanupFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: harness
+        result: failure
+      exp_annotations:
+        summary: Harness spool 清理失败
+        description: 最近 30 分钟 spool 到期清理出现失败（spool_ref 保留、下轮重试）。 检查 .run/harness-spool
+          目录权限、文件是否被占用、磁盘是否已满。 持续失败会导致输出文件堆积并占满磁盘。
+- interval: 1m
+  input_series:
+  - series: verbot_tool_cache_lookups_total{result="hit"}
+    values: 0+1x40
+  - series: verbot_tool_cache_lookups_total{result="miss"}
+    values: 0+20x40
+  alert_rule_test:
+  - eval_time: 35m
+    alertname: VerbotToolCacheHitRatioLow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: tool-cache
+      exp_annotations:
+        summary: 只读工具缓存命中率低于 10%
+        description: 30 分钟窗口内 hit/(hit+miss) < 10%（且存在实际查询）。 检查：缓存开关是否刚开启、缓存键是否包含易变字段（时间/随机数）、
+          TTL 是否过短、是否有大量 bypass 主导流量。 若缓存本来关闭，则本告警不会触发（bypass 被排除在分母外）。
