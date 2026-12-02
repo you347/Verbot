@@ -275,7 +275,7 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
         "VERBOT_TEAM_ENABLED": "false", "VERBOT_AUTONOMY_ENABLED": "false",
         "VERBOT_AUTONOMY_SCHEDULER_ENABLED": "false",
         "VERBOT_TASK_DISPATCH_SCANNER_ENABLED": "false",
-        "TOOL_EXEC_LEDGER_ENABLED": "false",
+        "TOOL_EXEC_LEDGER_ENABLED": "true",
         "VERBOT_LOG_DIR": str(temp / "logs"),
         "TZ": "Asia/Shanghai", "LOG_LEVEL": "INFO",
     })
@@ -695,6 +695,44 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
            final_target[0]["state"] == "ended"
            and final_target[0]["ended_reason"] == "completed",
            f"reason={final_target[0].get('ended_reason')}")
+
+    if args.chaos:
+        # H3-04「唯一 op_id 恰好一次」：用真实工具账本幂等键证明重复上报只落一行。
+        op_id = uuid.uuid4().hex + uuid.uuid4().hex
+        args_hash = uuid.uuid4().hex + uuid.uuid4().hex
+        ledger_body = {
+            "task_id": task_id,
+            "run_id": source_run,
+            "step_order": 1,
+            "tool_call_id": f"chaos-{op_id[:16]}",
+            "tool": "file_read",
+            "idempotency_key": op_id,
+            "args_hash": args_hash,
+            "args_preview": "",
+            "retry_mode": "never",
+            "max_attempts": 1,
+        }
+        first = httpx.post(
+            f"{java_url}/api/v1/internal/tool-executions",
+            headers={"X-Internal-Key": internal_key}, json=ledger_body,
+            timeout=30, trust_env=False)
+        second = httpx.post(
+            f"{java_url}/api/v1/internal/tool-executions",
+            headers={"X-Internal-Key": internal_key}, json=ledger_body,
+            timeout=30, trust_env=False)
+        first_data = (first.json().get("data") or {}) if first.status_code == 200 else {}
+        second_data = (second.json().get("data") or {}) if second.status_code == 200 else {}
+        ledger_rows = db_query(
+            mysql_port, mysql_password,
+            "SELECT COUNT(*) AS cnt FROM tool_executions WHERE idempotency_key=%s",
+            (op_id,))
+        _check(results, "chaos-tool-ledger-op-id-once",
+               first.status_code == 200 and second.status_code == 200
+               and first_data.get("execution_id")
+               and first_data.get("execution_id") == second_data.get("execution_id")
+               and int(ledger_rows[0]["cnt"]) == 1,
+               f"http={first.status_code}/{second.status_code} "
+               f"rows={ledger_rows[0]['cnt']}")
 
     if args.chaos and args.effect_resume:
         import sqlite3
