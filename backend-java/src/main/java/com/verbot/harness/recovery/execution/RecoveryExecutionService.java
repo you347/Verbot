@@ -1,5 +1,6 @@
 package com.verbot.harness.recovery.execution;
 
+import com.verbot.common.exception.BusinessException;
 import com.verbot.event.service.EventStore;
 import com.verbot.harness.recovery.adapters.RecoveryPythonClient;
 import com.verbot.harness.recovery.dto.RecoveryCreateResult;
@@ -120,6 +121,10 @@ public class RecoveryExecutionService {
         TaskRun target;
         try {
             target = taskRunService.startRun(task);
+        } catch (BusinessException e) {
+            // 并发恢复/已有 active run 属状态冲突：409，不当作 502 上游失败。
+            throw new RecoveryExecutionException(RecoveryExecutionException.ALREADY_EXISTS,
+                    "创建恢复目标 run 失败（任务状态冲突）", e);
         } catch (RuntimeException e) {
             // 尚未创建恢复记录/新 run 之后的资源：这里无补偿对象。
             throw new RecoveryExecutionException(RecoveryExecutionException.EXECUTION_FAILED,

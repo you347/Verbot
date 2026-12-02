@@ -69,6 +69,17 @@ public interface RecoveryEligibilityPorts {
     CheckpointSnapshot loadCheckpoint(String sourceRunId);
 
     /**
+     * 读取副作用阻塞快照（H3-04）：unknown/未终态 Job、unknown/未终态工具、未消费审批。
+     *
+     * <p>判定器对「任一计数 &gt; 0」一律拒绝，防止在副作用未收口时恢复导致重复执行；
+     * 实现方查询失败应返回 {@code null}，由判定器 fail-closed。</p>
+     *
+     * @param taskId 任务 ID
+     * @return 阻塞快照；查询失败返回 {@code null}
+     */
+    SideEffectSnapshot loadSideEffects(long taskId);
+
+    /**
      * 读取自动恢复历史计数。
      *
      * <p>口径：{@code sameSourceAutoRecovered} = 该源 run 是否已经自动恢复过（无论原因）；
@@ -136,5 +147,19 @@ public interface RecoveryEligibilityPorts {
      * @param sameReasonAutoRecoveries 同一原因已自动恢复次数
      */
     record RecoveryHistory(boolean sameSourceAutoRecovered, int sameReasonAutoRecoveries) {
+    }
+
+    /**
+     * 副作用阻塞快照（H3-04；只含计数，不含命令/参数/正文）。
+     *
+     * @param unknownJobs         {@code harness_jobs.state='unknown'} 数
+     * @param nonTerminalJobs     非终态 Job 数（queued/running/cancel_requested/cancel_failed）
+     * @param unknownTools        {@code tool_executions.state='unknown'} 数
+     * @param nonTerminalTools    非终态工具数（pending/running/retry_wait）
+     * @param pendingApprovals    未消费审批数（requested/submitting 且未过期）
+     */
+    record SideEffectSnapshot(int unknownJobs, int nonTerminalJobs,
+                              int unknownTools, int nonTerminalTools,
+                              int pendingApprovals) {
     }
 }

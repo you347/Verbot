@@ -117,6 +117,38 @@ public class JdbcRecoveryEligibilityPorts implements RecoveryEligibilityPorts {
     }
 
     @Override
+    public SideEffectSnapshot loadSideEffects(long taskId) {
+        // H3-04：按 task 维度统计（比 run 维度更保守）；查询失败由判定器 fail-closed。
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT"
+                        + " (SELECT COUNT(*) FROM harness_jobs"
+                        + "   WHERE task_id = ? AND state = 'unknown') AS unknown_jobs,"
+                        + " (SELECT COUNT(*) FROM harness_jobs"
+                        + "   WHERE task_id = ? AND state IN"
+                        + "     ('queued','running','cancel_requested','cancel_failed'))"
+                        + "   AS nonterminal_jobs,"
+                        + " (SELECT COUNT(*) FROM tool_executions"
+                        + "   WHERE task_id = ? AND state = 'unknown') AS unknown_tools,"
+                        + " (SELECT COUNT(*) FROM tool_executions"
+                        + "   WHERE task_id = ? AND state IN"
+                        + "     ('pending','running','retry_wait')) AS nonterminal_tools,"
+                        + " (SELECT COUNT(*) FROM tool_permission_requests"
+                        + "   WHERE task_id = ? AND status IN ('requested','submitting')"
+                        + "     AND expires_at > NOW()) AS pending_approvals",
+                taskId, taskId, taskId, taskId, taskId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> row = rows.get(0);
+        return new SideEffectSnapshot(
+                intOf(row, "unknown_jobs"),
+                intOf(row, "nonterminal_jobs"),
+                intOf(row, "unknown_tools"),
+                intOf(row, "nonterminal_tools"),
+                intOf(row, "pending_approvals"));
+    }
+
+    @Override
     public RecoveryHistory loadHistory(long taskId, String sourceRunId, String reason) {
         // sameSource：该源 run 是否已自动恢复过（无论原因）；
         // sameReason：该任务在该原因下已自动恢复次数（每类失败上限 1 次）。
@@ -161,6 +193,11 @@ public class JdbcRecoveryEligibilityPorts implements RecoveryEligibilityPorts {
         }
         String text = value.toString().trim();
         return text.isEmpty() ? null : text;
+    }
+
+    private static int intOf(Map<String, Object> row, String column) {
+        Long value = asLong(row, column, 0L);
+        return value == null ? 0 : (int) Math.min(Integer.MAX_VALUE, Math.max(0L, value));
     }
 
     private static Long asLong(Map<String, Object> row, String column, Long fallback) {

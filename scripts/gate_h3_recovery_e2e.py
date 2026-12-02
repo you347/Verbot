@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
+import json
 import os
 import secrets
 import shutil
@@ -89,6 +91,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="用 logback-json.xml 启动 Java，并断言 9 字段 JSON 行")
     parser.add_argument("--effect-resume", action="store_true",
                         help="开启 H3-03 Effect resume，并断言 effect done/marker acked")
+    parser.add_argument("--chaos", action="store_true",
+                        help="H3-04：注入 unknown Job/tool、未消费审批、撤销 Mandate 并验证阻断；"
+                             "并发双触发验证恰好一次")
     return parser.parse_args(argv)
 
 
@@ -161,6 +166,21 @@ def _wait_task_status(client: httpx.Client, task_id: int, statuses: set[str],
             return last
         time.sleep(0.5)
     raise GateError(f"{label} 超时（last_status={last.get('status')}）")
+
+
+def _recovery_call(java_url: str, internal_key: str, task_id: int,
+                   source_run: str) -> tuple[int, dict[str, Any]]:
+    response = httpx.post(
+        f"{java_url}/api/v1/internal/recovery/run",
+        headers={"X-Internal-Key": internal_key},
+        json={"task_id": task_id, "source_run_id": source_run},
+        timeout=60, trust_env=False,
+    )
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    return response.status_code, body if isinstance(body, dict) else {}
 
 
 def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
@@ -414,19 +434,127 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
     wait_health(health_client, f"{python_url}/health", python_process, args.ready_timeout)
     _check(results, "python-restarted", True)
 
-    # ---------------- C. 触发恢复（真实 Java → Python 重挂） ----------------
-    response = httpx.post(
-        f"{java_url}/api/v1/internal/recovery/run",
-        headers={"X-Internal-Key": internal_key},
-        json={"task_id": task_id, "source_run_id": source_run},
-        timeout=60, trust_env=False,
-    )
-    body = response.json() if response.headers.get("content-type", "").startswith(
-        "application/json") else {}
+    # ---------------- C1. H3-04 chaos：副作用未收口一律阻断 ----------------
+    if args.chaos:
+        def _assert_blocked(name: str, expected: str, insert_sql: str,
+                            insert_params: Sequence[Any], cleanup_sql: str,
+                            cleanup_params: Sequence[Any]) -> None:
+            db_execute(mysql_port, mysql_password, insert_sql, insert_params)
+            try:
+                status, blocked_body = _recovery_call(
+                    java_url, internal_key, task_id, source_run)
+                message = str((blocked_body or {}).get("message") or "")
+                _check(results, f"chaos-{name}-blocked",
+                       status == 409 and expected in message,
+                       f"http={status} msg={message[:70]}")
+            finally:
+                db_execute(mysql_port, mysql_password, cleanup_sql, cleanup_params)
+            rows = db_query(
+                mysql_port, mysql_password,
+                "SELECT COUNT(*) AS cnt FROM task_run_recoveries WHERE task_id=%s",
+                (task_id,))
+            _check(results, f"chaos-{name}-no-recovery",
+                   int(rows[0]["cnt"]) == 0, f"count={rows[0]['cnt']}")
+
+        job_id = str(uuid.uuid4())
+        idem = uuid.uuid4().hex + uuid.uuid4().hex
+        args_hash = uuid.uuid4().hex + uuid.uuid4().hex
+        job_insert = (
+            "INSERT INTO harness_jobs (job_id,idempotency_key,task_id,run_id,user_id,"
+            "tool,args_hash,args_preview,state,attempt_no,timeout_seconds)"
+            " VALUES (%s,%s,%s,%s,%s,'shell_exec',%s,'',%s,0,900)")
+        job_params = (job_id, idem, task_id, source_run, user_id, args_hash)
+        _assert_blocked(
+            "unknown-job", "UNKNOWN_JOB", job_insert, job_params + ("unknown",),
+            "DELETE FROM harness_jobs WHERE job_id=%s", (job_id,))
+        _assert_blocked(
+            "nonterminal-job", "JOB_NOT_TERMINAL", job_insert, job_params + ("running",),
+            "DELETE FROM harness_jobs WHERE job_id=%s", (job_id,))
+
+        execution_id = str(uuid.uuid4())
+        tool_params = (execution_id, uuid.uuid4().hex + uuid.uuid4().hex, task_id,
+                       source_run, f"chaos-{uuid.uuid4().hex[:24]}",
+                       uuid.uuid4().hex + uuid.uuid4().hex)
+        _assert_blocked(
+            "unknown-tool", "TOOLS_NOT_TERMINAL",
+            "INSERT INTO tool_executions (execution_id,idempotency_key,task_id,run_id,"
+            "step_order,tool_call_id,tool,args_hash,state)"
+            " VALUES (%s,%s,%s,%s,0,%s,'shell_exec',%s,'unknown')",
+            tool_params,
+            "DELETE FROM tool_executions WHERE execution_id=%s", (execution_id,))
+
+        request_id = f"chaos-{uuid.uuid4().hex}"[:64]
+        approval_params = (request_id, task_id, task_id, user_id, agent_id,
+                           source_run, uuid.uuid4().hex + uuid.uuid4().hex)
+        _assert_blocked(
+            "pending-approval", "PENDING_APPROVAL",
+            "INSERT INTO tool_permission_requests (request_id,task_id,approval_task_id,"
+            "user_id,agent_id,run_id,tool,args_hash,policy_version,status,expires_at)"
+            " VALUES (%s,%s,%s,%s,%s,%s,'shell_exec',%s,'v1','requested',"
+            "DATE_ADD(NOW(), INTERVAL 10 MINUTE))",
+            approval_params,
+            "DELETE FROM tool_permission_requests WHERE request_id=%s",
+            (request_id,))
+
+        db_execute(mysql_port, mysql_password,
+                   "UPDATE task_mandates SET revoked_at=NOW() WHERE task_id=%s",
+                   (task_id,))
+        try:
+            status, blocked_body = _recovery_call(
+                java_url, internal_key, task_id, source_run)
+            message = str((blocked_body or {}).get("message") or "")
+            _check(results, "chaos-revoked-mandate-blocked",
+                   status == 409 and "MANDATE_REVOKED" in message,
+                   f"http={status} msg={message[:70]}")
+        finally:
+            db_execute(mysql_port, mysql_password,
+                       "UPDATE task_mandates SET revoked_at=NULL WHERE task_id=%s",
+                       (task_id,))
+        rows = db_query(
+            mysql_port, mysql_password,
+            "SELECT COUNT(*) AS cnt FROM task_run_recoveries WHERE task_id=%s",
+            (task_id,))
+        _check(results, "chaos-revoked-mandate-no-recovery",
+               int(rows[0]["cnt"]) == 0, f"count={rows[0]['cnt']}")
+
+        runs_after_chaos = db_query(
+            mysql_port, mysql_password,
+            "SELECT COUNT(*) AS cnt FROM task_runs WHERE task_id=%s", (task_id,))
+        _check(results, "chaos-no-target-run-created",
+               int(runs_after_chaos[0]["cnt"]) == 1,
+               f"runs={runs_after_chaos[0]['cnt']}")
+
+    # ---------------- C2. 触发恢复（chaos 下并发双触发，恰好一次） ----------------
+    if args.chaos:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(_recovery_call, java_url, internal_key, task_id, source_run)
+                for _ in range(2)
+            ]
+            outcomes = [future.result() for future in futures]
+        statuses = sorted(status for status, _ in outcomes)
+        _check(results, "chaos-concurrent-one-winner",
+               statuses.count(200) == 1 and any(s != 200 for s in statuses),
+               f"statuses={statuses}")
+        winner_body = next(body for status, body in outcomes if status == 200)
+        response_status = 200
+        body = winner_body
+    else:
+        response = httpx.post(
+            f"{java_url}/api/v1/internal/recovery/run",
+            headers={"X-Internal-Key": internal_key},
+            json={"task_id": task_id, "source_run_id": source_run},
+            timeout=60, trust_env=False,
+        )
+        response_status = response.status_code
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
     data = body.get("data") if isinstance(body, dict) else None
     data = data if isinstance(data, dict) else {}
-    _check(results, "recovery-http-200", response.status_code == 200,
-           f"http={response.status_code} body={str(body)[:160]}")
+    _check(results, "recovery-http-200", response_status == 200,
+           f"http={response_status} body={str(body)[:160]}")
     recovery_id = str(data.get("recovery_id") or "")
     target_run = str(data.get("target_run_id") or "")
     _check(results, "recovery-allowed",
@@ -480,6 +608,30 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
     _check(results, "python-rehang-logged",
            f"恢复重挂完成" in restart_log and target_run in restart_log,
            "日志含「恢复重挂完成」且带 target run")
+
+    if args.chaos:
+        recoveries = db_query(
+            mysql_port, mysql_password,
+            "SELECT COUNT(*) AS cnt FROM task_run_recoveries"
+            " WHERE task_id=%s AND source_run_id=%s",
+            (task_id, source_run))
+        _check(results, "chaos-single-recovery-row",
+               int(recoveries[0]["cnt"]) == 1, f"count={recoveries[0]['cnt']}")
+        runs = db_query(
+            mysql_port, mysql_password,
+            "SELECT COUNT(*) AS cnt FROM task_runs WHERE task_id=%s", (task_id,))
+        _check(results, "chaos-single-target-run",
+               int(runs[0]["cnt"]) == 2, f"runs={runs[0]['cnt']}")
+        for event_type in ("run_recovery_requested", "run_recovered"):
+            rows = db_query(
+                mysql_port, mysql_password,
+                "SELECT COUNT(*) AS cnt FROM task_events"
+                " WHERE task_id=%s AND event_type=%s", (task_id, event_type))
+            _check(results, f"chaos-single-{event_type}",
+                   int(rows[0]["cnt"]) == 1, f"count={rows[0]['cnt']}")
+        _check(results, "chaos-single-rehang",
+               restart_log.count("恢复重挂完成") == 1,
+               f"count={restart_log.count('恢复重挂完成')}")
 
     if args.effect_resume:
         import sqlite3
@@ -544,6 +696,98 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
            and final_target[0]["ended_reason"] == "completed",
            f"reason={final_target[0].get('ended_reason')}")
 
+    if args.chaos and args.effect_resume:
+        import sqlite3
+
+        # 外部 sink 故障注入：模拟「graph_started 后崩溃」。注入一条 pending resume
+        # Effect + 已 started marker，重启 Python；drain 只能置 dead，绝不能再次重挂。
+        effects_db = temp / "effects.sqlite"
+        token = f"chaos-{uuid.uuid4().hex}"
+        chaos_key = f"resume:{token}"
+        compensated_recovery = str(uuid.uuid4())
+        compensated_source = str(uuid.uuid4())
+        compensated_target = str(uuid.uuid4())
+        compensated_key = f"resume:{compensated_recovery}"
+        now_ms = int(time.time() * 1000)
+        # 模拟 Java 已补偿：recovery=failed，target run 不存在；pre-start Effect 不得重放。
+        db_execute(
+            mysql_port, mysql_password,
+            "INSERT INTO task_run_recoveries (recovery_id,task_id,user_id,source_run_id,"
+            "target_run_id,reason,policy,status,dedup_key,attempts,last_error)"
+            " VALUES (%s,%s,%s,%s,%s,'chaos','waiting_input_rehang','failed',%s,0,"
+            "'chaos_compensated')",
+            (compensated_recovery, task_id, user_id, compensated_source,
+             compensated_target, uuid.uuid4().hex + uuid.uuid4().hex),
+        )
+        python_process.stop()
+        with sqlite3.connect(str(effects_db)) as conn:
+            for key, token_value, src, tgt, started in (
+                (chaos_key, token, source_run, target_run, True),
+                (compensated_key, compensated_recovery, compensated_source,
+                 compensated_target, False),
+            ):
+                seq = int(conn.execute(
+                    "SELECT COALESCE(MAX(seq),0)+1 FROM effect").fetchone()[0])
+                payload = json.dumps({
+                    "task_id": task_id,
+                    "source_run_id": src,
+                    "target_run_id": tgt,
+                    "resume_token": token_value,
+                }, ensure_ascii=False)
+                conn.execute(
+                    "INSERT OR REPLACE INTO effect (kind,key,payload,state,attempts,"
+                    "due_at,last_error,created_at,updated_at,seq,generation,quiet,"
+                    "dead_replays) VALUES ('resume',?,?,'pending',0,?,NULL,?,?,?,1,0,0)",
+                    (key, payload, now_ms, now_ms, now_ms, seq))
+                conn.execute(
+                    "INSERT OR REPLACE INTO resume_marker (resume_key,task_id,"
+                    "source_run_id,target_run_id,state,graph_started_at,claimed_at,"
+                    "acked_at,last_error,updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,NULL,NULL,?)",
+                    (key, task_id, src, tgt,
+                     "graph_started" if started else "claimed",
+                     now_ms if started else None, now_ms, now_ms))
+            conn.commit()
+        python_process = _start_python(python_port, python_env, temp, secrets_to_hide,
+                                       log_name="python-chaos-replay.log")
+        services.append(python_process)
+        wait_health(health_client, f"{python_url}/health", python_process, args.ready_timeout)
+        deadline = time.monotonic() + 25
+        effect_states: dict[str, str] = {}
+        marker_states: dict[str, str] = {}
+        while time.monotonic() < deadline:
+            with sqlite3.connect(str(effects_db)) as conn:
+                rows = conn.execute(
+                    "SELECT key, state FROM effect WHERE kind='resume'"
+                    " AND key IN (?,?)", (chaos_key, compensated_key)).fetchall()
+                markers = conn.execute(
+                    "SELECT resume_key, state FROM resume_marker"
+                    " WHERE resume_key IN (?,?)", (chaos_key, compensated_key)).fetchall()
+            effect_states = {str(k): str(v) for k, v in rows}
+            marker_states = {str(k): str(v) for k, v in markers}
+            if (effect_states.get(chaos_key) == "dead"
+                    and effect_states.get(compensated_key) == "dead"):
+                break
+            time.sleep(0.5)
+        try:
+            replay_log = (temp / "python-chaos-replay.log").read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            replay_log = ""
+        rehang_count = replay_log.count("恢复重挂完成")
+        _check(results, "chaos-after-started-no-replay",
+               effect_states.get(chaos_key) == "dead"
+               and marker_states.get(chaos_key) == "graph_started"
+               and rehang_count == 0,
+               f"effect={effect_states.get(chaos_key)} "
+               f"marker={marker_states.get(chaos_key)} rehang={rehang_count}")
+        _check(results, "chaos-pre-start-compensated-skipped",
+               effect_states.get(compensated_key) == "dead"
+               and marker_states.get(compensated_key) == "skipped"
+               and rehang_count == 0,
+               f"effect={effect_states.get(compensated_key)} "
+               f"marker={marker_states.get(compensated_key)}")
+
     # 清理测试数据（保留 task_events/recovery 作为审计？门禁容器整体销毁，无需清理）
     passed = sum(1 for _, ok, _ in results if ok)
     failed = len(results) - passed
@@ -560,6 +804,10 @@ def run_e2e(args: argparse.Namespace, temp: Path, containers: list[str],
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 - 旧终端不支持时保持默认
+        pass
     args = parse_args(argv)
     temp = Path(tempfile.mkdtemp(prefix="verbot-h3-recovery-"))
     containers: list[str] = []

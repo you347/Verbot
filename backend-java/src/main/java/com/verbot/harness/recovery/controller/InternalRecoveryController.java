@@ -1,10 +1,14 @@
 package com.verbot.harness.recovery.controller;
 
 import com.verbot.common.api.ApiResponse;
+import com.verbot.harness.recovery.execution.RecoveryExecutionException;
 import com.verbot.harness.recovery.execution.RecoveryExecutionService;
+import com.verbot.harness.recovery.service.RecoveryStatusService;
 
 import jakarta.validation.Valid;
 
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -27,8 +31,12 @@ public class InternalRecoveryController {
 
     private final RecoveryExecutionService recoveryExecutionService;
 
-    public InternalRecoveryController(RecoveryExecutionService recoveryExecutionService) {
+    private final RecoveryStatusService recoveryStatusService;
+
+    public InternalRecoveryController(RecoveryExecutionService recoveryExecutionService,
+                                      RecoveryStatusService recoveryStatusService) {
         this.recoveryExecutionService = recoveryExecutionService;
+        this.recoveryStatusService = recoveryStatusService;
     }
 
     /** 触发一次 waiting_input 自动恢复（task_id + source_run_id）。 */
@@ -36,5 +44,14 @@ public class InternalRecoveryController {
     public ApiResponse<RecoveryRunData> run(@Valid @RequestBody RecoveryRunRequest request) {
         return ApiResponse.ok(RecoveryRunData.from(
                 recoveryExecutionService.execute(request.getTaskId(), request.getSourceRunId())));
+    }
+
+    /** 只读恢复状态（Python pre-start 重放前复核；不含正文/密钥）。 */
+    @GetMapping("/{recovery_id}")
+    public ApiResponse<RecoveryStatusData> status(
+            @PathVariable("recovery_id") String recoveryId) {
+        return ApiResponse.ok(recoveryStatusService.find(recoveryId)
+                .orElseThrow(() -> new RecoveryExecutionException(
+                        RecoveryExecutionException.RECOVERY_NOT_FOUND, "恢复记录不存在")));
     }
 }

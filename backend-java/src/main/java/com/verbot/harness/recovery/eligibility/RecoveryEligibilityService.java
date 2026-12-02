@@ -4,6 +4,7 @@ import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.Checkpoi
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.MandateSnapshot;
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.RecoveryHistory;
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.RunSnapshot;
+import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.SideEffectSnapshot;
 import com.verbot.harness.recovery.eligibility.RecoveryEligibilityPorts.TaskSnapshot;
 
 import java.util.LinkedHashMap;
@@ -28,6 +29,7 @@ import java.util.regex.Pattern;
  *   <li>Mandate 有效（未撤销）；</li>
  *   <li>checkpoint 恰好 1 个中断、图状态 waiting_input、边界 clean/waiting_input；</li>
  *   <li>无 unknown 工具、无未完成非幂等写；</li>
+ *   <li>无 unknown/未终态 Job、无 unknown/未终态工具、无未消费审批（H3-04）；</li>
  *   <li>同一源 run 未自动恢复过，且同一原因自动恢复次数 &lt; 1；</li>
  *   <li>策略在 H3-02 白名单内（仅 {@value #POLICY_WAITING_INPUT_REHANG}）。</li>
  * </ol>
@@ -69,6 +71,18 @@ public class RecoveryEligibilityService {
 
     /** 存在 unknown 工具终态或未完成的非幂等写。 */
     public static final String TOOLS_NOT_TERMINAL = "TOOLS_NOT_TERMINAL";
+
+    /** 存在 unknown 状态的 Harness Job（副作用结果未知，禁止自动恢复）。 */
+    public static final String UNKNOWN_JOB = "UNKNOWN_JOB";
+
+    /** 存在未到终态的 Harness Job。 */
+    public static final String JOB_NOT_TERMINAL = "JOB_NOT_TERMINAL";
+
+    /** 存在未消费的高风险工具审批。 */
+    public static final String PENDING_APPROVAL = "PENDING_APPROVAL";
+
+    /** 无法读取副作用阻塞快照（fail-closed）。 */
+    public static final String SIDE_EFFECTS_UNKNOWN = "SIDE_EFFECTS_UNKNOWN";
 
     /** 同一源 run 已恢复过，或同一原因自动恢复次数已达上限。 */
     public static final String RECOVERY_ALREADY_ATTEMPTED = "RECOVERY_ALREADY_ATTEMPTED";
@@ -200,7 +214,32 @@ public class RecoveryEligibilityService {
             return RecoveryDecision.deny(TOOLS_NOT_TERMINAL, policyCode, evidence);
         }
 
-        // 7. 自动恢复配额：同一源 run 最多 1 次，同一失败类型最多 1 次
+        // 7. 副作用阻塞（H3-04）：unknown/未终态 Job、unknown/未终态工具、未消费审批
+        SideEffectSnapshot side = ports.loadSideEffects(taskId);
+        if (side == null) {
+            evidence.put("sideEffectsKnown", false);
+            return RecoveryDecision.deny(SIDE_EFFECTS_UNKNOWN, policyCode, evidence);
+        }
+        evidence.put("sideEffectsKnown", true);
+        evidence.put("unknownJobs", side.unknownJobs());
+        evidence.put("nonTerminalJobs", side.nonTerminalJobs());
+        evidence.put("unknownTools", side.unknownTools());
+        evidence.put("nonTerminalTools", side.nonTerminalTools());
+        evidence.put("pendingApprovals", side.pendingApprovals());
+        if (side.unknownJobs() > 0) {
+            return RecoveryDecision.deny(UNKNOWN_JOB, policyCode, evidence);
+        }
+        if (side.nonTerminalJobs() > 0) {
+            return RecoveryDecision.deny(JOB_NOT_TERMINAL, policyCode, evidence);
+        }
+        if (side.unknownTools() > 0 || side.nonTerminalTools() > 0) {
+            return RecoveryDecision.deny(TOOLS_NOT_TERMINAL, policyCode, evidence);
+        }
+        if (side.pendingApprovals() > 0) {
+            return RecoveryDecision.deny(PENDING_APPROVAL, policyCode, evidence);
+        }
+
+        // 8. 自动恢复配额：同一源 run 最多 1 次，同一失败类型最多 1 次
         String reasonCode = reason == null ? "" : reason.trim();
         RecoveryHistory history = ports.loadHistory(taskId, sourceRunKey, reasonCode);
         if (history == null) {
@@ -216,7 +255,7 @@ public class RecoveryEligibilityService {
             return RecoveryDecision.deny(RECOVERY_ALREADY_ATTEMPTED, policyCode, evidence);
         }
 
-        // 8. 策略白名单（H3-02 只允许 waiting_input_rehang）
+        // 9. 策略白名单（H3-02 只允许 waiting_input_rehang）
         if (policyCode == null || !ALLOWED_POLICIES.contains(policyCode)) {
             return RecoveryDecision.deny(POLICY_NOT_ALLOWED, policyCode, evidence);
         }

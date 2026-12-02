@@ -35,7 +35,8 @@ public class RecoveryExceptionHandler {
         HttpStatus status;
         ResultCode code;
         switch (reason == null ? "" : reason) {
-            case RecoveryExecutionException.TASK_NOT_FOUND -> {
+            case RecoveryExecutionException.TASK_NOT_FOUND,
+                 RecoveryExecutionException.RECOVERY_NOT_FOUND -> {
                 status = HttpStatus.NOT_FOUND;
                 code = ResultCode.NOT_FOUND;
             }

@@ -604,6 +604,42 @@ class JavaCallbackClient:
             raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502)
         return data
 
+    async def get_recovery_status(self, recovery_id: str) -> Optional[dict[str, Any]]:
+        """只读查询恢复状态（H3-04 pre-start 重放前复核）。
+
+        端点：``GET /api/v1/internal/recovery/{recovery_id}``。与 mandate 查询同口径：
+        **不重试/不写 Effect**、单请求 3s 超时；任何失败返回 ``None``（调用方跳过重放，
+        fail-closed，绝不因状态未知而重复发卡）。
+        """
+        token = str(recovery_id or "").strip()
+        if not token or len(token) > 64:
+            return None
+        client = self._ensure_client()
+        path = f"{INTERNAL_PREFIX}/recovery/{token}"
+        try:
+            response = await client.request("GET", path, timeout=3.0)
+        except Exception as exc:  # noqa: BLE001 - 状态未知按 fail-closed 处理
+            logger.warning(
+                "恢复状态查询失败（网络/超时）：recovery_id=%s error=%s",
+                token, type(exc).__name__,
+            )
+            return None
+        if int(getattr(response, "status_code", 0) or 0) < 200 or \
+                int(getattr(response, "status_code", 0) or 0) >= 300:
+            logger.warning(
+                "恢复状态查询非成功：recovery_id=%s HTTP %s",
+                token, getattr(response, "status_code", None),
+            )
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        if not isinstance(body, dict):
+            return None
+        data = body.get("data")
+        return data if isinstance(data, dict) else None
+
     async def report_usage(
         self,
         payload: CallbackUsageRequest | dict[str, Any],

@@ -258,6 +258,19 @@ class RecoveryExecutionServiceTest {
     }
 
     @Test
+    @DisplayName("startRun 状态冲突（active run）：映射 409 ALREADY_EXISTS，不当作 502")
+    void executeStartRunStateConflict() {
+        when(taskRunService.startRun(task)).thenThrow(
+                new BusinessException(ResultCode.PARAM_INVALID, "任务已有进行中的运行实例"));
+
+        RecoveryExecutionException ex = assertThrows(RecoveryExecutionException.class,
+                () -> service.execute(TASK_ID, SOURCE_RUN));
+        assertEquals(RecoveryExecutionException.ALREADY_EXISTS, ex.getReasonCode());
+        verify(recoveryService, never()).create(anyLong(), anyLong(), anyString(),
+                anyString(), anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("资格拒绝：不创建 run/恢复记录（fail-closed）")
     void executeNotEligible() {
         when(eligibilityService.evaluate(eq(TASK_ID), eq(SOURCE_RUN), anyString(), anyString()))

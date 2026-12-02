@@ -16,6 +16,9 @@ public class RecoveryExecutionException extends RuntimeException {
     /** 任务不存在或已软删。 */
     public static final String TASK_NOT_FOUND = "RECOVERY_TASK_NOT_FOUND";
 
+    /** 恢复记录不存在（状态查询端点）。 */
+    public static final String RECOVERY_NOT_FOUND = "RECOVERY_NOT_FOUND";
+
     /** H3-01 创建命中既有记录（并发/幂等冲突），本次不接管。 */
     public static final String ALREADY_EXISTS = "RECOVERY_ALREADY_EXISTS";
 
