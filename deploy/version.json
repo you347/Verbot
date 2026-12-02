@@ -1,0 +1,8 @@
+{
+  "app": "verbot",
+  "schema_version": "2026-12-02_task_run_recoveries_policy",
+  "contract_version": "v1",
+  "python_min": "3.14",
+  "java": "21",
+  "notes": "schema_version = database/migrations 最新基础迁移文件名（不含 .sql）；升级前 db_migrate verify 必须通过"
+}

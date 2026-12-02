@@ -17,8 +17,9 @@
     -SkipPython/-SkipJava/-SkipFrontend 用于静态门禁调试或分端执行。
     -DockerGates：额外跑多 worker（gate_harness_multiwoker.py）、P1 stop/WS
     （gate_p1_stop_ws.py）、outbox→WS（gate_outbox_ws_e2e.py）、reconciler
-    （gate_harness_reconciler_e2e.py）、H3-02 恢复全栈（gate_h3_recovery_e2e.py）
-    与 W6 真实告警 firing（gate_w6_alert_e2e.py）；需要 Docker daemon 与沙箱镜像，默认关闭。
+    （gate_harness_reconciler_e2e.py）、H3-02 恢复全栈（gate_h3_recovery_e2e.py）、
+    W6 真实告警 firing（gate_w6_alert_e2e.py）与 W8 迁移/升级
+    （gate_w8_migrations_e2e.py）；需要 Docker daemon 与沙箱镜像，默认关闭。
     -BrowserGates：额外跑 WebSocket 重连 + 系统 Edge 浏览器维度
     （gate_ws_reconnect_e2e.py）；需要 Playwright + Edge，默认关闭。
 
@@ -484,13 +485,17 @@ function Step-DockerGates {
         Invoke-Python @('-u', 'scripts/gate_harness_reconciler_e2e.py', '--skip-build') | Out-Host
         Assert-LastExit 'gate_harness_reconciler_e2e.py'
 
-        Write-Host "python scripts/gate_h3_recovery_e2e.py --skip-build --effect-resume"
-        Invoke-Python @('-u', 'scripts/gate_h3_recovery_e2e.py', '--skip-build', '--effect-resume') | Out-Host
+        Write-Host "python scripts/gate_h3_recovery_e2e.py --skip-build --effect-resume --chaos"
+        Invoke-Python @('-u', 'scripts/gate_h3_recovery_e2e.py', '--skip-build', '--effect-resume', '--chaos') | Out-Host
         Assert-LastExit 'gate_h3_recovery_e2e.py'
 
         Write-Host "python scripts/gate_w6_alert_e2e.py --skip-build"
         Invoke-Python @('-u', 'scripts/gate_w6_alert_e2e.py', '--skip-build') | Out-Host
         Assert-LastExit 'gate_w6_alert_e2e.py'
+
+        Write-Host "python scripts/gate_w8_migrations_e2e.py"
+        Invoke-Python @('-u', 'scripts/gate_w8_migrations_e2e.py') | Out-Host
+        Assert-LastExit 'gate_w8_migrations_e2e.py'
     } finally {
         Pop-Location
     }
