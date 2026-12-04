@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
@@ -42,7 +43,8 @@ def _parse_local(value: Any) -> Optional[datetime]:
 
 def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # 同进程并发轮询也可能同时写：pid 不够，必须带随机后缀，否则临时文件撞名。
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(content, encoding="utf-8")
     tmp.replace(path)
 
@@ -62,6 +64,8 @@ class DayMindInboxService:
         self._inbox_client = inbox_client
         self._state: dict[str, Any] = {"version": 1, "seen": {}, "last_scan_at": None}
         self._lock = asyncio.Lock()
+        # 扫描 + 写 seen 必须整体串行：同进程并发 poll_due 否则会重复入队。
+        self._poll_lock = asyncio.Lock()
         self._loop_task: Optional[asyncio.Task[None]] = None
 
     @property
@@ -106,6 +110,13 @@ class DayMindInboxService:
                 logger.warning("DayMind Inbox 轮询异常", exc_info=True)
 
     async def poll_due(self) -> dict[str, Any]:
+        """串行执行一次到期扫描；并发调用共用同一锁，避免重复入队/临时文件撞名。"""
+        if not self.enabled:
+            return {"enabled": False, "scanned": 0, "created": 0, "deduplicated": 0, "skipped": 0, "failed": 0}
+        async with self._poll_lock:
+            return await self._poll_due_unlocked()
+
+    async def _poll_due_unlocked(self) -> dict[str, Any]:
         if not self.enabled:
             return {"enabled": False, "scanned": 0, "created": 0, "deduplicated": 0, "skipped": 0, "failed": 0}
         await self._load()

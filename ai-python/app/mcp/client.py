@@ -48,10 +48,18 @@ def _validate_safe_name(value: Any, label: str) -> str:
     return value
 
 
+def _validate_server_name(value: Any) -> str:
+    """server 名额外禁止 ``__``：它是命名空间分隔符，否则 split 非单射。"""
+    validated = _validate_safe_name(value, "server 名")
+    if "__" in validated:
+        raise McpValidationError("MCP server 名不得包含 '__'（命名空间分隔符）")
+    return validated
+
+
 def namespace_tool(server: str, tool: str) -> str:
     """生成 LLM 函数名安全的命名空间工具名。"""
 
-    _validate_safe_name(server, "server 名")
+    _validate_server_name(server)
     _validate_safe_name(tool, "工具名")
     namespaced = f"{NAMESPACE_PREFIX}{server}__{tool}"
     if len(namespaced) > _MAX_FUNCTION_NAME:
@@ -69,6 +77,9 @@ def split_namespaced_tool(name: str) -> tuple[str, str]:
     parts = name.split("__", 2)
     if len(parts) != 3 or not parts[1] or not parts[2]:
         raise McpValidationError(f"MCP 命名空间工具名格式非法：{name!r}")
+    # 两段都必须是 LLM 安全名；server 不允许 __（split 后已不可能，但防止手工构造）。
+    _validate_server_name(parts[1])
+    _validate_safe_name(parts[2], "工具名")
     return parts[1], parts[2]
 
 
