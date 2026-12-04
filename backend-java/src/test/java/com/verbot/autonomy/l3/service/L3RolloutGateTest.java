@@ -13,8 +13,13 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 class L3RolloutGateTest {
 
@@ -86,6 +91,36 @@ class L3RolloutGateTest {
 
         assertTrue(registry.counter("verbot_autonomy.l3.decisions", "outcome", "allowed").count() >= 2);
         assertTrue(registry.counter("verbot_autonomy.l3.decisions", "outcome", "blocked").count() >= 1);
+    }
+
+    @Test
+    @DisplayName("持久化回滚标记：Redis 有键时即使本进程未触发也拒绝 L3")
+    void redisRollbackMarkerIsHonored() {
+        properties.getL3().setEnabled(true);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.hasKey(L3RolloutGate.ROLLBACK_KEY)).thenReturn(true);
+        ReflectionTestUtils.setField(gate, "redisTemplate", redis);
+
+        L3RolloutGate.Decision denied = gate.evaluate(7L, 10L, l3Decision(), Map.of());
+        assertFalse(denied.allowed());
+        org.junit.jupiter.api.Assertions.assertEquals("l3_auto_rollback", denied.reasonCode());
+        assertTrue(gate.isAutoRollback());
+    }
+
+    @Test
+    @DisplayName("Prometheus 导出名与告警规则一致")
+    void prometheusMetricNames() {
+        properties.getL3().setEnabled(true);
+        properties.getL3().setMaxConsecutiveLaunchFailures(1);
+        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        ReflectionTestUtils.setField(gate, "meterRegistry", registry);
+
+        gate.evaluate(7L, 10L, l3Decision(), Map.of());
+        gate.recordLaunchFailure();
+        String scrape = registry.scrape();
+        assertTrue(scrape.contains("verbot_autonomy_l3_decisions_total"));
+        assertTrue(scrape.contains("verbot_autonomy_l3_launches_total"));
+        assertTrue(scrape.contains("verbot_autonomy_l3_auto_rollback_active"));
     }
 
     @Test
