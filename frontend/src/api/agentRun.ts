@@ -37,7 +37,7 @@ export interface AgentRunItem {
   agent_id: number
   /** Agent 名称（agent_configs.name；行缺失/回收站时为 null） */
   agent_name: string | null
-  /** 任务状态（tasks.status：created/planning/executing/waiting_input/done/error/retrying/cancelled） */
+  /** 任务状态（tasks.status：created/planning/executing/waiting_input/paused/done/error/retrying/cancelled） */
   status: string
   /** 运行态（task_runs.state：pending/running/ended；未知值保留原文） */
   run_state: string
@@ -727,13 +727,14 @@ const ACTIVE_TASK_STATUSES = new Set([
   'planning',
   'executing',
   'waiting_input',
-  'retrying'
+  'retrying',
+  'paused'
 ])
 
 /**
  * 成员是否处于 active（可显示 stop/send）。
  *
- * 口径：tasks.status ∈ created/planning/executing/waiting_input/retrying，
+ * 口径：tasks.status ∈ created/planning/executing/waiting_input/retrying/paused，
  * 或 run_state ∈ pending/running；两者都缺失/终态 → false。仅用于 UI 显隐，
  * 最终是否可停仍以后端既有 stop 语义为准。
  */

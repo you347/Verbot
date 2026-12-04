@@ -111,7 +111,7 @@ public class TeamPlanService {
     private static final String COMMAND_MODE_GOAL = "goal";
 
     private static final String ACTIVE_STATUS_SQL =
-            "('created','planning','executing','waiting_input','retrying')";
+            "('created','planning','executing','waiting_input','retrying','paused')";
 
     private static final String MODE_READ_ONLY = "read_only";
     private static final String MODE_WORKSPACE_WRITE = "workspace_write";

@@ -109,6 +109,12 @@ public interface TaskService {
     /** 停止任务（调 Python {@code POST /api/v1/tasks/{task_id}/stop}）。 */
     TaskStopData stop(long taskId);
 
+    /** 运行中任务安全暂停（AA-18；调 Python pause，成功后才落 paused）。 */
+    TaskActionData pause(long taskId);
+
+    /** 从安全边界恢复暂停任务（AA-18）。 */
+    TaskActionData resume(long taskId);
+
     /** 重试失败任务。 */
     TaskRetryData retry(long taskId);
 

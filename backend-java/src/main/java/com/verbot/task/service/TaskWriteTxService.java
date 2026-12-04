@@ -49,11 +49,11 @@ public class TaskWriteTxService {
 
     /** 非终态集合：停止等「收口」类迁移只允许从这些状态出发（P5/R7）。 */
     private static final Set<String> ACTIVE_STATUSES =
-            Set.of("created", "planning", "executing", "waiting_input", "retrying");
+            Set.of("created", "planning", "executing", "waiting_input", "retrying", "paused");
 
     /** 占用「单 Agent 并发 ≤1」的任务状态 SQL（与 TaskDelegateService.ACTIVE_STATUS_SQL 同口径）。 */
     private static final String ACTIVE_STATUS_SQL =
-            "('created','planning','executing','waiting_input','retrying')";
+            "('created','planning','executing','waiting_input','retrying','paused')";
 
     /** 撤销后允许被收敛的非终态（P5/R2）。 */
     private static final Set<String> REVOKE_CONVERGE_STATUSES = ACTIVE_STATUSES;

@@ -1,5 +1,6 @@
 package com.verbot.autonomy.goal.achieved;
 
+import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -33,6 +34,7 @@ import java.time.LocalDateTime;
  * <p>顺序设计：先排除“不该写”的目标状态，再排除证据不成立；报告检查放最后，
  * 便于日志区分“任务没完成”和“完成了但没有结构化报告”。</p>
  */
+@Component
 public final class GoalAchievedEvaluator {
 
     /** 结果摘要最小字符数默认值：trim 后非空即可。 */

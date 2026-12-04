@@ -40,6 +40,7 @@ TaskStatusValue = Literal[
     "planning",
     "executing",
     "waiting_input",
+    "paused",
     "done",
     "error",
     "retrying",
@@ -146,7 +147,7 @@ class CallbackMemoryRequest(BaseModel):
 class CallbackTaskStatusRequest(BaseModel):
     """回调任务状态 —— java-api.yaml#CallbackTaskStatusRequest（写入 tasks）。
 
-    字段与枚举严格照契约：``status`` 必填（planning/executing/waiting_input/done/
+    字段与枚举严格照契约：``status`` 必填（planning/executing/waiting_input/paused/done/
     error/retrying/cancelled），其余可选。注意：契约请求体 **不含** ``task_id``
     （它在路径参数中），也不含 ``agent_id``/``user_id``。
     """

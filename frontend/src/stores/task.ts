@@ -82,7 +82,7 @@ function expires_at_ms(data: ToolPermissionEventData): number {
 
 /**
  * 非终态任务状态集合（与 java-api.yaml TaskStatus 一致）：
- *   created / planning / executing / waiting_input / retrying 为「进行中」；
+ *   created / planning / executing / waiting_input / retrying / paused 为「进行中」；
  *   done / error / cancelled 为终态。
  * 注意：任务状态用 `executing`（不是 Agent 五态的 `running`），无 `running`。
  */
@@ -91,7 +91,8 @@ export const RUNNING_TASK_STATUSES = [
   'planning',
   'executing',
   'waiting_input',
-  'retrying'
+  'retrying',
+  'paused'
 ] as const
 
 /** 进行中任务列表每状态展示上限（计数不以它为准，取后端返回的 total） */
@@ -192,7 +193,7 @@ export const useTaskStore = defineStore('task', () => {
 
   /**
    * 精确拉取「进行中任务」并计数（替代旧的「fetchTasks(size=50) 后本地归类」口径）。
-   * 做法：对非终态状态集合（created/planning/executing/waiting_input/retrying）各并行发一次
+   * 做法：对非终态状态集合（created/planning/executing/waiting_input/retrying/paused）各并行发一次
    *   `GET /api/v1/tasks?status={s}&page=1&size=...`，计数 = 各响应 total 之和。
    * 关键点：计数取后端 total（与分页窗口无关），任务量 >50 也不会少计；
    *   同一轮并行请求返回的 records 用于「进行中任务」表，避免再依赖单一全局 size=50 窗口。

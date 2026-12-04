@@ -63,6 +63,8 @@ import {
 } from '@/api/resource'
 import {
   stopTask as stopTask_api,
+  pauseTask as pauseTask_api,
+  resumeTask as resumeTask_api,
   sendSessionMessage,
   submitTaskInput,
   stageGroup,
@@ -370,7 +372,7 @@ const composer_hint = computed(() => {
 const session_latest = computed(() => session_store.latest_task ?? task_store.current_task)
 
 /** 与后端 RUNNING_STATUSES（planning/executing/retrying）保持一致；waiting_input 允许续写 */
-const SESSION_BLOCKING = ['planning', 'executing', 'retrying']
+const SESSION_BLOCKING = ['planning', 'executing', 'retrying', 'paused']
 
 /**
  * 与后端 RUNNING_STATUSES（planning/executing/retrying）保持一致；waiting_input 允许续写。
@@ -393,13 +395,27 @@ const composer_submit_label = computed(() => {
 })
 
 /** 非终态：可停止 */
-const RUNNING_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying']
+const RUNNING_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying', 'paused']
 const TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
 
 const can_stop = computed(() => {
   const task = task_store.current_task
   if (!task || budget_stopped.value) return false
   return RUNNING_STATUSES.includes(String(task.status))
+})
+
+/** AA-18：只有真正执行中的任务可暂停；等待输入/暂停态不显示 */
+const can_pause = computed(() => {
+  const task = task_store.current_task
+  if (!task || budget_stopped.value) return false
+  return ['executing', 'retrying'].includes(String(task.status))
+})
+
+/** AA-18：暂停态可恢复 */
+const can_resume = computed(() => {
+  const task = task_store.current_task
+  if (!task || budget_stopped.value) return false
+  return String(task.status) === 'paused'
 })
 
 /** 终态：可重试（error / cancelled / done）；预算叫停不提供重试（没有改预算的接口，点了也没用） */
@@ -478,6 +494,34 @@ async function handle_stop(): Promise<void> {
   } catch (error) {
     stop_phase.value = 'failed'
     stop_error.value = error instanceof Error ? error.message : '停止请求失败'
+  }
+}
+
+/** AA-18：暂停运行中任务（安全边界生效；状态回执由详情/WS 同步） */
+async function handle_pause(): Promise<void> {
+  const task = task_store.current_task
+  if (!task) return
+  try {
+    await pauseTask_api(task.id)
+    ElMessage.success('暂停请求已发出，将在安全边界生效')
+    void task_store.fetchTaskDetail(task.id)
+    void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+  } catch {
+    // 统一错误提示（request.ts）
+  }
+}
+
+/** AA-18：从安全边界恢复暂停任务 */
+async function handle_resume(): Promise<void> {
+  const task = task_store.current_task
+  if (!task) return
+  try {
+    await resumeTask_api(task.id)
+    ElMessage.success('已从安全边界恢复执行')
+    start_task_poll()
+    void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
+  } catch {
+    // 统一错误提示（request.ts）
   }
 }
 
@@ -1537,11 +1581,15 @@ watch(
           :error="error_message"
           :can_stop="can_stop"
           :can_retry="can_retry"
+          :can_pause="can_pause"
+          :can_resume="can_resume"
           :stop_phase="stop_phase"
           :stop_error="stop_error"
           @open-task="open_task_drawer"
           @stop="handle_stop"
           @retry="handle_retry"
+          @pause="handle_pause"
+          @resume="handle_resume"
         >
           <!-- SE-6F：澄清卡挂 SE-5 任务卡内联插槽（不跳转/不新页、非阻塞） -->
           <template #task-clarify="{ clarify, card, task }">

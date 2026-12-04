@@ -54,7 +54,7 @@ public class TeamPlanTxService {
     static final String SNAPSHOT_SUMMARY_PREFIX = "team_plan_v1|";
 
     private static final String ACTIVE_STATUS_SQL =
-            "('created','planning','executing','waiting_input','retrying')";
+            "('created','planning','executing','waiting_input','retrying','paused')";
 
     private final TaskMapper taskMapper;
 

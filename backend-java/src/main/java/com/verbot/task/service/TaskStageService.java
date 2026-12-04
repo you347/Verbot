@@ -51,6 +51,9 @@ public class TaskStageService {
 
     public static final String STAGE_PERSON_ANSWER = "person/answer";
 
+    /** AA-18：运行中安全暂停，等用户恢复。 */
+    public static final String STAGE_PERSON_PAUSED = "person/paused";
+
     public static final String STAGE_WORKING_QUEUED = "working/queued";
 
     public static final String STAGE_WORKING = "working";
@@ -64,6 +67,8 @@ public class TaskStageService {
     private static final Set<String> QUEUED_STATUSES = Set.of("created", "planning");
 
     private static final String STATUS_WAITING_INPUT = "waiting_input";
+
+    private static final String STATUS_PAUSED = "paused";
 
     private static final String STATUS_EXECUTING = "executing";
 
@@ -117,6 +122,10 @@ public class TaskStageService {
         // 2) 等人（仅当仍持有有效授权，撤销后不再显示「待你确认」）
         if (STATUS_WAITING_INPUT.equals(status) && mandateActive) {
             return STAGE_PERSON_ANSWER;
+        }
+        // AA-18：暂停由用户恢复，不是执行失联；优先级高于 running/heartbeat 判定。
+        if (STATUS_PAUSED.equals(status)) {
+            return STAGE_PERSON_PAUSED;
         }
         boolean hasRunningRun = activeRun != null && RUN_STATE_RUNNING.equals(activeRun.getState());
         // 3) 排队

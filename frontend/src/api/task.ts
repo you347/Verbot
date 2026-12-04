@@ -58,6 +58,7 @@ export type TaskStage =
   | 'working/queued'
   | 'working'
   | 'person/recovery'
+  | 'person/paused'
   | 'idle'
 
 /** 阶段分组（Dashboard 分组顺序：待你处理 → 进行中 → 已结束 → 空闲） */
@@ -73,6 +74,8 @@ export function stageLabel(stage?: string | null): string {
       return '待你回答'
     case 'person/recovery':
       return '待重新执行'
+    case 'person/paused':
+      return '已暂停'
     case 'working/queued':
       return '排队中'
     case 'working':
@@ -96,6 +99,8 @@ export function stagePriority(stage?: string | null): number {
       return 5
     case 'person/recovery':
       return 4
+    case 'person/paused':
+      return 4
     case 'working':
       return 3
     case 'working/queued':
@@ -114,6 +119,7 @@ export function stageGroup(stage?: string | null): TaskStageGroup {
   switch (stage) {
     case 'person/answer':
     case 'person/recovery':
+    case 'person/paused':
       return 'person'
     case 'working':
     case 'working/queued':
@@ -344,7 +350,7 @@ export interface TaskListItem {
 /** GET /api/v1/tasks 查询参数 */
 export interface TaskListQuery extends PageQuery {
   agent_id?: number
-  /** 任务状态过滤，取值：created / planning / executing / waiting_input / done / error / retrying / cancelled（无 running） */
+  /** 任务状态过滤，取值：created / planning / executing / waiting_input / paused / done / error / retrying / cancelled（无 running） */
   status?: string
   /** 会话过滤（P4.5）；聊天页按会话拉任务卡片用，后端已支持 */
   session_id?: string
@@ -583,6 +589,16 @@ export function stopTask(task_id: number): Promise<TaskStopData> {
 /** 重试任务 */
 export function retryTask(task_id: number): Promise<TaskRetryData> {
   return http.post<TaskRetryData>(`/api/v1/tasks/${task_id}/retry`)
+}
+
+/** AA-18：请求在安全边界暂停运行中任务 */
+export function pauseTask(task_id: number): Promise<TaskActionData> {
+  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/pause`)
+}
+
+/** AA-18：从安全边界恢复暂停任务 */
+export function resumeTask(task_id: number): Promise<TaskActionData> {
+  return http.post<TaskActionData>(`/api/v1/tasks/${task_id}/resume`)
 }
 
 /** 提交用户输入回复（Agent 等待输入时） */

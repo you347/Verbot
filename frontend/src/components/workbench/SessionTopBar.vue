@@ -83,6 +83,8 @@ const state_view = computed<StateView>(() => {
     case 'waiting_input':
       // budget_exceeded=true 已在函数开头优先拦截；这里只可能是真正等用户说话
       return { key: 'awaiting', tone: 'waiting', label: '等待你的输入', detail: '' }
+    case 'paused':
+      return { key: 'paused', tone: 'waiting', label: '已暂停', detail: '可从安全边界恢复' }
     case 'retrying': {
       const n = Math.max(1, Number(h?.retry_count ?? 1))
       return { key: 'retrying', tone: 'running', label: `第 ${n} 次重试中`, detail: '' }

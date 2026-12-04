@@ -178,7 +178,7 @@ describe('V-9 · 非阻塞：clarify 卡不碰 composer/发送锁', () => {
   })
 
   it('Dashboard 的 SESSION_BLOCKING 不含 clarify 状态（挂起走 waiting_input，不新增锁）', () => {
-    expect(DASH).toContain("const SESSION_BLOCKING = ['planning', 'executing', 'retrying']")
+    expect(DASH).toContain("const SESSION_BLOCKING = ['planning', 'executing', 'retrying', 'paused']")
     expect(DASH).not.toMatch(/SESSION_BLOCKING[^\n]*awaiting_input/)
   })
 })

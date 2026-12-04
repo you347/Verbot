@@ -322,7 +322,7 @@ const agent_options = computed(() =>
   agent_store.agents.map((a) => ({ label: a.name, value: a.id }))
 )
 
-const RUNNING_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying']
+const RUNNING_STATUSES = ['created', 'planning', 'executing', 'waiting_input', 'retrying', 'paused']
 const budget_stopped = computed(() => detail.value?.budget_exceeded === true)
 const task_stage = computed(() => detail.value?.stage ?? null)
 /** 终态可重试；预算叫停不提供重试（没有改预算的接口，点了也没用） */
@@ -348,6 +348,7 @@ const can_supervise = computed(() => !!detail.value && detail.value.parent_task_
 /** 是否仍在执行（决定重试/拆解之外要不要提示「执行中」） */
 const is_running = computed(
   () => !!detail.value && RUNNING_STATUSES.includes(String(detail.value.status))
+    && String(detail.value.status) !== 'paused'
 )
 
 const budget_pct = computed(() => {

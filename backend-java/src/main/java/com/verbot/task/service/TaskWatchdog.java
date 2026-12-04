@@ -69,7 +69,7 @@ public class TaskWatchdog {
     private static final String ACTIVE_STATUSES = "'planning','executing','retrying'";
 
     /** 撤销收敛巡检的状态（P5/R2）：只处理 Mandate 已撤销的任务，正常 waiting_input 不受影响。 */
-    private static final String REVOKED_STATUSES = "'created','planning','executing','waiting_input','retrying'";
+    private static final String REVOKED_STATUSES = "'created','planning','executing','waiting_input','retrying','paused'";
 
     /**
      * 团队父任务豁免（R-10）：存在未终态子任务时，父任务不参与 15min stale 收口。

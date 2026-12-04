@@ -24,6 +24,8 @@ export const AGENT_STATUS_META: Record<string, StatusMeta> = {
   idle: { color: 'var(--st-idle)', tint: 'var(--st-idle-tint)', label: '空闲' },
   running: { color: 'var(--st-running)', tint: 'var(--st-running-tint)', label: '执行中' },
   waiting_input: { color: 'var(--st-waiting)', tint: 'var(--st-waiting-tint)', label: '等待输入' },
+  // AA-18：任务暂停是展示态，不是 Agent 五态之一；复用 waiting 色。
+  paused: { color: 'var(--st-waiting)', tint: 'var(--st-waiting-tint)', label: '已暂停' },
   error: { color: 'var(--st-error)', tint: 'var(--st-error-tint)', label: '错误' },
   done: { color: 'var(--st-done)', tint: 'var(--st-done-tint)', label: '已完成' }
 }

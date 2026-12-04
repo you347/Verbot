@@ -47,6 +47,12 @@ public interface PythonInternalClient {
     /** {@code POST /api/v1/tasks/{task_id}/stop} —— 停止任务。 */
     void stopTask(long taskId, TaskStopPayload payload);
 
+    /** {@code POST /api/v1/tasks/{task_id}/pause} —— 请求在安全边界暂停（AA-18）。 */
+    void pauseTask(long taskId);
+
+    /** {@code POST /api/v1/tasks/{task_id}/resume} —— 从安全边界恢复（AA-18）。 */
+    void resumeTask(long taskId);
+
     /**
      * {@code POST /api/v1/tasks/{task_id}/mandate/revoked} —— 通知 Python Mandate 已撤销（V3-P）。
      *
