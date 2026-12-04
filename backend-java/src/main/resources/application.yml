@@ -319,6 +319,8 @@ verbot:
     # 创建任务并回填 task_runs.goal_id/trigger_type/autonomy_level；失败降级 PROPOSE。
     execution:
       enabled: ${VERBOT_AUTONOMY_EXECUTION_ENABLED:false}
+      # 全局零 token 影子：所有 EXECUTE 只生成提案/指标，不建任务、不调 LLM。
+      shadow: ${VERBOT_AUTONOMY_EXECUTION_SHADOW:false}
     # AA-19：L3 中风险自主执行灰度（默认关闭；只影响 l3_medium_risk_auto）
     l3:
       enabled: ${VERBOT_AUTONOMY_L3_ENABLED:false}
