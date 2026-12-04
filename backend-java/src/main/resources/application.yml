@@ -319,6 +319,12 @@ verbot:
     # 创建任务并回填 task_runs.goal_id/trigger_type/autonomy_level；失败降级 PROPOSE。
     execution:
       enabled: ${VERBOT_AUTONOMY_EXECUTION_ENABLED:false}
+    # AA-19：L3 中风险自主执行灰度（默认关闭；只影响 l3_medium_risk_auto）
+    l3:
+      enabled: ${VERBOT_AUTONOMY_L3_ENABLED:false}
+      allowed-users: ${VERBOT_AUTONOMY_L3_ALLOWED_USERS:}
+      allowed-goals: ${VERBOT_AUTONOMY_L3_ALLOWED_GOALS:}
+      allowed-tools: ${VERBOT_AUTONOMY_L3_ALLOWED_TOOLS:}
     # K2-LOOP：有界自动续跑（默认关闭；仅 L3 目标参与）
     loop:
       enabled: ${VERBOT_AUTONOMY_LOOP_ENABLED:false}

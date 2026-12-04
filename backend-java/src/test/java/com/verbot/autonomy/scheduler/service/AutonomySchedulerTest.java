@@ -186,6 +186,30 @@ class AutonomySchedulerTest {
     }
 
     @Test
+    @DisplayName("AA-19：L3 中风险默认被灰度闸门降级 PROPOSE，不调用启动器")
+    void l3MediumRiskBlockedByDefault() {
+        properties.getExecution().setEnabled(true);
+        ReflectionTestUtils.setField(scheduler, "l3RolloutGate",
+                new com.verbot.autonomy.l3.service.L3RolloutGate(properties));
+        InternalAutonomyInboxItem due = event(13L, Map.of("risk", "medium", "tool", "file_write"));
+        stubList(due);
+        stubClaim(13L, due);
+        stubGoal("active", "L3");
+        stubPolicy(true, "L3", null, noDnd());
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        assertEquals(0, summary.executed());
+        ArgumentCaptor<InternalAutonomyInboxEventRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxEventRequest.class);
+        verify(inboxService).createEvent(captor.capture());
+        assertEquals("l3_rollout_disabled", captor.getValue().getPayloadJson().get("reason_code"));
+        verifyNoInteractions(taskLauncher, outboxService);
+        verifyAck("done");
+    }
+
+    @Test
     @DisplayName("execution 开启但不可执行：降级 PROPOSE，payload 记录 launch_reason，ack done")
     void executionEnabledNotExecutableDowngradesToProposal() {
         properties.getExecution().setEnabled(true);

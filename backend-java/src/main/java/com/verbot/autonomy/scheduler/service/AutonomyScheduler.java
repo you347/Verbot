@@ -10,6 +10,7 @@ import com.verbot.autonomy.inbox.dto.InternalAutonomyInboxItem;
 import com.verbot.autonomy.inbox.service.AutonomyInboxException;
 import com.verbot.autonomy.inbox.service.AutonomyInboxService;
 import com.verbot.autonomy.loop.GoalLoopCoordinator;
+import com.verbot.autonomy.l3.service.L3RolloutGate;
 import com.verbot.autonomy.outbox.dto.InternalAutonomyOutboxMessageRequest;
 import com.verbot.autonomy.outbox.service.AutonomyOutboxService;
 import com.verbot.autonomy.policy.dto.AutonomyPolicyView;
@@ -113,6 +114,9 @@ public class AutonomyScheduler {
     private final ObjectMapper objectMapper;
 
     private final AutonomyTaskLauncher taskLauncher;
+
+    @Autowired(required = false)
+    private L3RolloutGate l3RolloutGate;
 
     @Autowired
     private GoalLoopCoordinator goalLoopCoordinator;
@@ -329,6 +333,21 @@ public class AutonomyScheduler {
         }
 
         AutonomyTaskLauncher.LaunchResult launch;
+        if (l3RolloutGate != null) {
+            L3RolloutGate.Decision rollout = l3RolloutGate.evaluate(
+                    event.userId(), event.goalId(), decision, event.payloadJson());
+            if (!rollout.allowed()) {
+                AutonomyPolicyDecision downgrade = AutonomyPolicyDecision.propose(
+                        rollout.reasonCode(),
+                        "L3 灰度未放行（" + rollout.reasonCode() + "），降级为提案",
+                        decision.risk());
+                createProposal(event, goal, downgrade);
+                ack(event, "done", null);
+                log.info("autonomy L3 灰度拦截：inbox_id={} user_id={} goal_id={} reason={}",
+                        event.id(), event.userId(), event.goalId(), rollout.reasonCode());
+                return ProcessedAction.PROPOSED;
+            }
+        }
         try {
             launch = taskLauncher.launch(goal);
         } catch (RuntimeException e) {
