@@ -3,7 +3,9 @@ package com.verbot.autonomy.goal.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -47,6 +49,9 @@ public class AutonomyProperties {
     private Trigger trigger = new Trigger();
 
     private Resume resume = new Resume();
+
+    /** AA-19：L3 中风险自主执行的灰度放行（默认关闭）。 */
+    private L3 l3 = new L3();
 
     public boolean isEnabled() {
         return enabled;
@@ -134,6 +139,63 @@ public class AutonomyProperties {
 
     public void setResume(Resume resume) {
         this.resume = resume;
+    }
+
+    public L3 getL3() {
+        return l3;
+    }
+
+    public void setL3(L3 l3) {
+        this.l3 = l3;
+    }
+
+    /**
+     * {@code verbot.autonomy.l3.*}：AA-19 L3 灰度白名单。
+     *
+     * <p>只影响 evaluator 已判定为 L3 中风险 EXECUTE 的事件；L2 低风险与高风险审批路径不变。
+     * 默认关闭，且用户/目标/工具任一非空白名单均不匹配即降级 PROPOSE。</p>
+     */
+    public static class L3 {
+
+        private boolean enabled = false;
+
+        private List<Long> allowedUsers = new ArrayList<>();
+
+        private List<Long> allowedGoals = new ArrayList<>();
+
+        private List<String> allowedTools = new ArrayList<>();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public List<Long> getAllowedUsers() {
+            return allowedUsers;
+        }
+
+        public void setAllowedUsers(List<Long> allowedUsers) {
+            this.allowedUsers = allowedUsers == null ? new ArrayList<>() : allowedUsers;
+        }
+
+        public List<Long> getAllowedGoals() {
+            return allowedGoals;
+        }
+
+        public void setAllowedGoals(List<Long> allowedGoals) {
+            this.allowedGoals = allowedGoals == null ? new ArrayList<>() : allowedGoals;
+        }
+
+        public List<String> getAllowedTools() {
+            return allowedTools;
+        }
+
+        public void setAllowedTools(List<String> allowedTools) {
+            this.allowedTools = allowedTools == null ? new ArrayList<>() : allowedTools;
+        }
     }
 
     /** {@code verbot.autonomy.scheduler.*}：K-S 调度器开关（默认关）。 */
