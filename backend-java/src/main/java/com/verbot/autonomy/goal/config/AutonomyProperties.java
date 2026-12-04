@@ -437,12 +437,23 @@ public class AutonomyProperties {
 
         private boolean enabled = false;
 
+        /** true=全局影子：所有 EXECUTE 只生成提案/指标，绝不建任务（零 LLM 消耗）。 */
+        private boolean shadow = false;
+
         public boolean isEnabled() {
             return enabled;
         }
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+
+        public boolean isShadow() {
+            return shadow;
+        }
+
+        public void setShadow(boolean shadow) {
+            this.shadow = shadow;
         }
     }
 

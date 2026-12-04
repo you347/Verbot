@@ -334,6 +334,22 @@ public class AutonomyScheduler {
 
         AutonomyTaskLauncher.LaunchResult launch;
         boolean l3Medium = "l3_medium_risk_auto".equals(decision.reasonCode());
+        if (properties.getExecution().isShadow()) {
+            // 零 token 影子：只评估/记录，不调用 launcher，绝不创建任务。
+            if (l3Medium && l3RolloutGate != null) {
+                l3RolloutGate.evaluate(event.userId(), event.goalId(), decision, event.payloadJson());
+            }
+            AutonomyPolicyDecision shadow = AutonomyPolicyDecision.propose(
+                    "execution_shadow",
+                    "全局影子模式：只记录本可执行，不创建自主任务",
+                    decision.risk());
+            createProposal(event, goal, shadow);
+            ack(event, "done", null);
+            log.info("autonomy 全局影子：inbox_id={} user_id={} goal_id={} risk={} reason={}",
+                    event.id(), event.userId(), event.goalId(), decision.risk(),
+                    decision.reasonCode());
+            return ProcessedAction.PROPOSED;
+        }
         if (l3RolloutGate != null) {
             L3RolloutGate.Decision rollout = l3RolloutGate.evaluate(
                     event.userId(), event.goalId(), decision, event.payloadJson());

@@ -186,6 +186,29 @@ class AutonomySchedulerTest {
     }
 
     @Test
+    @DisplayName("execution.shadow：所有 EXECUTE 只提案，不建任务（零 token）")
+    void executionShadowNeverLaunchesTask() {
+        properties.getExecution().setEnabled(true);
+        properties.getExecution().setShadow(true);
+        InternalAutonomyInboxItem due = event(14L, Map.of("risk", "low"));
+        stubList(due);
+        stubClaim(14L, due);
+        stubGoal("active", "L2");
+        stubPolicy(true, "L2", null, noDnd());
+
+        AutonomySchedulerSummary summary = scheduler.runOnce();
+
+        assertEquals(1, summary.proposed());
+        assertEquals(0, summary.executed());
+        ArgumentCaptor<InternalAutonomyInboxEventRequest> captor =
+                ArgumentCaptor.forClass(InternalAutonomyInboxEventRequest.class);
+        verify(inboxService).createEvent(captor.capture());
+        assertEquals("execution_shadow", captor.getValue().getPayloadJson().get("reason_code"));
+        verifyNoInteractions(taskLauncher, outboxService);
+        verifyAck("done");
+    }
+
+    @Test
     @DisplayName("AA-19：L3 中风险默认被灰度闸门降级 PROPOSE，不调用启动器")
     void l3MediumRiskBlockedByDefault() {
         properties.getExecution().setEnabled(true);
