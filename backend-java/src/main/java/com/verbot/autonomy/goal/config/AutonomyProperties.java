@@ -159,6 +159,9 @@ public class AutonomyProperties {
 
         private boolean enabled = false;
 
+        /** true=影子：只记录“本可放行”，仍降级 PROPOSE，绝不建任务。 */
+        private boolean shadow = false;
+
         private List<Long> allowedUsers = new ArrayList<>();
 
         private List<Long> allowedGoals = new ArrayList<>();
@@ -174,6 +177,14 @@ public class AutonomyProperties {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+
+        public boolean isShadow() {
+            return shadow;
+        }
+
+        public void setShadow(boolean shadow) {
+            this.shadow = shadow;
         }
 
         public List<Long> getAllowedUsers() {

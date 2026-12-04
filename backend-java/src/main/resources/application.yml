@@ -322,6 +322,7 @@ verbot:
     # AA-19：L3 中风险自主执行灰度（默认关闭；只影响 l3_medium_risk_auto）
     l3:
       enabled: ${VERBOT_AUTONOMY_L3_ENABLED:false}
+      shadow: ${VERBOT_AUTONOMY_L3_SHADOW:false}
       allowed-users: ${VERBOT_AUTONOMY_L3_ALLOWED_USERS:}
       allowed-goals: ${VERBOT_AUTONOMY_L3_ALLOWED_GOALS:}
       allowed-tools: ${VERBOT_AUTONOMY_L3_ALLOWED_TOOLS:}
