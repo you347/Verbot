@@ -171,6 +171,8 @@ public class AutonomyProperties {
         /** 连续启动失败达到该值自动回滚（0 = 关闭自动回滚）。 */
         private int maxConsecutiveLaunchFailures = 3;
 
+        private OnlineEval onlineEval = new OnlineEval();
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -217,6 +219,41 @@ public class AutonomyProperties {
 
         public void setMaxConsecutiveLaunchFailures(int maxConsecutiveLaunchFailures) {
             this.maxConsecutiveLaunchFailures = maxConsecutiveLaunchFailures;
+        }
+
+        public OnlineEval getOnlineEval() {
+            return onlineEval;
+        }
+
+        public void setOnlineEval(OnlineEval onlineEval) {
+            this.onlineEval = onlineEval;
+        }
+
+        /** {@code verbot.autonomy.l3.online-eval.*}：近窗口 L3 运行的质量/时延/成本越界回滚。 */
+        public static class OnlineEval {
+
+            private boolean enabled = true;
+            private int windowMinutes = 60;
+            private int minSamples = 5;
+            private double maxFailureRate = 0.5;
+            private int maxAvgLatencySeconds = 600;
+            private int maxAvgTokens = 100000;
+            private long scanIntervalMs = 300000;
+
+            public boolean isEnabled() { return enabled; }
+            public void setEnabled(boolean enabled) { this.enabled = enabled; }
+            public int getWindowMinutes() { return windowMinutes; }
+            public void setWindowMinutes(int value) { this.windowMinutes = value; }
+            public int getMinSamples() { return minSamples; }
+            public void setMinSamples(int value) { this.minSamples = value; }
+            public double getMaxFailureRate() { return maxFailureRate; }
+            public void setMaxFailureRate(double value) { this.maxFailureRate = value; }
+            public int getMaxAvgLatencySeconds() { return maxAvgLatencySeconds; }
+            public void setMaxAvgLatencySeconds(int value) { this.maxAvgLatencySeconds = value; }
+            public int getMaxAvgTokens() { return maxAvgTokens; }
+            public void setMaxAvgTokens(int value) { this.maxAvgTokens = value; }
+            public long getScanIntervalMs() { return scanIntervalMs; }
+            public void setScanIntervalMs(long value) { this.scanIntervalMs = value; }
         }
     }
 

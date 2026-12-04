@@ -193,6 +193,8 @@ verbot:
     # 注意：与 MAX_TASKS_PER_AGENT=8（单 Agent 未终止顶层任务数）无关，后者语义不变。
     max-concurrent-runs: ${VERBOT_TASK_MAX_CONCURRENT_RUNS:12}
     max-concurrent-runs-per-user: ${VERBOT_TASK_MAX_CONCURRENT_RUNS_PER_USER:3}
+    # AA-18：暂停时释放并发槽，恢复时重新占槽（避免长暂停堵住同 Agent）。
+    pause-release-slot: ${VERBOT_TASK_PAUSE_RELEASE_SLOT:true}
     # P5/B10：并发槽改为多实例 DB 行级许可（task_slots）。
     # instance-id 为空时自动生成「主机名-UUID」；多实例部署建议显式设置以便审计。
     instance-id: ${VERBOT_TASK_INSTANCE_ID:}
@@ -329,6 +331,14 @@ verbot:
       allowed-goals: ${VERBOT_AUTONOMY_L3_ALLOWED_GOALS:}
       allowed-tools: ${VERBOT_AUTONOMY_L3_ALLOWED_TOOLS:}
       max-consecutive-launch-failures: ${VERBOT_AUTONOMY_L3_MAX_CONSECUTIVE_LAUNCH_FAILURES:3}
+      online-eval:
+        enabled: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_ENABLED:true}
+        window-minutes: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_WINDOW_MINUTES:60}
+        min-samples: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_MIN_SAMPLES:5}
+        max-failure-rate: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_MAX_FAILURE_RATE:0.5}
+        max-avg-latency-seconds: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_MAX_AVG_LATENCY_SECONDS:600}
+        max-avg-tokens: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_MAX_AVG_TOKENS:100000}
+        scan-interval-ms: ${VERBOT_AUTONOMY_L3_ONLINE_EVAL_SCAN_INTERVAL_MS:300000}
     # K2-LOOP：有界自动续跑（默认关闭；仅 L3 目标参与）
     loop:
       enabled: ${VERBOT_AUTONOMY_LOOP_ENABLED:false}

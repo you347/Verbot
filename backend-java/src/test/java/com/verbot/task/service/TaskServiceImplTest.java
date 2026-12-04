@@ -1713,6 +1713,7 @@ class TaskServiceImplTest {
         assertEquals("paused", data.getStatus());
         verify(pythonInternalClient).pauseTask(50L);
         verify(taskMapper).update(isNull(), any());
+        verify(taskDispatchLimiter).release(50L);
     }
 
     @Test
@@ -1732,6 +1733,7 @@ class TaskServiceImplTest {
     void resume_pythonFailureRollsBackToPaused() {
         when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "paused"));
         when(taskMapper.update(isNull(), any())).thenReturn(1);
+        when(taskDispatchLimiter.tryAcquire(50L, 1L)).thenReturn(true);
         doThrow(new IllegalStateException("python down"))
                 .when(pythonInternalClient).resumeTask(50L);
 
@@ -1739,6 +1741,19 @@ class TaskServiceImplTest {
 
         // CAS paused→executing 与失败回滚 executing→paused 各一次
         verify(taskMapper, times(2)).update(isNull(), any());
+        verify(taskDispatchLimiter).release(50L);
+    }
+
+    @Test
+    @DisplayName("AA-18 恢复：无并发槽 → 保持 paused，不调 Python")
+    void resume_withoutSlotStaysPaused() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "paused"));
+        when(taskDispatchLimiter.tryAcquire(50L, 1L)).thenReturn(false);
+
+        assertThrows(BusinessException.class, () -> service.resume(1L, 50L));
+
+        verify(pythonInternalClient, never()).resumeTask(anyLong());
+        verify(taskMapper, never()).update(isNull(), any());
     }
 
     @Test

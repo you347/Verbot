@@ -135,16 +135,23 @@ public class L3RolloutGate {
         }
         int threshold = properties.getL3() == null
                 ? 0 : properties.getL3().getMaxConsecutiveLaunchFailures();
-        if (threshold > 0 && failures >= threshold && !autoRollback) {
-            autoRollback = true;
-            Counter rollback = autoRollbackCounter();
-            if (rollback != null) {
-                rollback.increment();
-            }
-            persistRollback(failures, threshold);
-            log.error("L3 自动回滚：连续启动失败 {} 次（阈值 {}），关闭 L3 自主执行",
-                    failures, threshold);
+        if (threshold > 0 && failures >= threshold) {
+            triggerAutoRollback("launch_failures=" + failures + ";threshold=" + threshold);
         }
+    }
+
+    /** 在线评估/人工急停复用：触发自动回滚并持久化（幂等）。 */
+    public void triggerAutoRollback(String detail) {
+        if (autoRollback) {
+            return;
+        }
+        autoRollback = true;
+        Counter rollback = autoRollbackCounter();
+        if (rollback != null) {
+            rollback.increment();
+        }
+        persistRollback(detail);
+        log.error("L3 自动回滚：{}，关闭 L3 自主执行", detail);
     }
 
     public boolean isAutoRollback() {
@@ -172,13 +179,12 @@ public class L3RolloutGate {
         }
     }
 
-    private void persistRollback(int failures, int threshold) {
+    private void persistRollback(String detail) {
         if (redisTemplate == null) {
             return;
         }
         try {
-            redisTemplate.opsForValue().set(ROLLBACK_KEY,
-                    "consecutive_failures=" + failures + ";threshold=" + threshold);
+            redisTemplate.opsForValue().set(ROLLBACK_KEY, detail);
         } catch (RuntimeException e) {
             log.warn("写入 L3 回滚标记失败（进程内仍已回滚）：{}", e.getClass().getSimpleName());
         }
