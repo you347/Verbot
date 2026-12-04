@@ -152,3 +152,20 @@ tests:
         summary: 只读工具缓存命中率低于 10%
         description: 30 分钟窗口内 hit/(hit+miss) < 10%（且存在实际查询）。 检查：缓存开关是否刚开启、缓存键是否包含易变字段（时间/随机数）、
           TTL 是否过短、是否有大量 bypass 主导流量。 若缓存本来关闭，则本告警不会触发（bypass 被排除在分母外）。
+- interval: 1m
+  input_series:
+  - series: verbot_autonomy_l3_auto_rollback_active
+    values: 1x5
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: VerbotAutonomyL3AutoRollback
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: autonomy
+      exp_annotations:
+        summary: "L3 自主执行已自动回滚"
+        description: >-
+          连续 L3 自主任务启动失败达到阈值，本进程内已关闭 L3 自主执行。
+          检查 java.log 中 “L3 自动回滚” 与 verbot_autonomy_l3_launches_total{outcome="failed"}；
+          修复后重启 Java 或显式重新启用 L3，并先补 Phase 2 影子样本。

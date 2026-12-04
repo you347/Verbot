@@ -208,3 +208,20 @@ groups:
 #          summary: "Java HTTP 5xx 率超过 5%"
 #          description: "5 分钟窗口 5xx 占比 > 5%，按 uri 标签定位接口后查 java.log。"
 # =============================================================================
+  # ---------------------------------------------------------------------------
+  # 3) Autonomy L3 自动回滚（AA-20）
+  # ---------------------------------------------------------------------------
+  - name: verbot-autonomy
+    rules:
+      - alert: VerbotAutonomyL3AutoRollback
+        expr: verbot_autonomy_l3_auto_rollback_active == 1
+        for: 1m
+        labels:
+          severity: critical
+          component: autonomy
+        annotations:
+          summary: "L3 自主执行已自动回滚"
+          description: >-
+            连续 L3 自主任务启动失败达到阈值，本进程内已关闭 L3 自主执行。
+            检查 java.log 中 “L3 自动回滚” 与 verbot_autonomy_l3_launches_total{outcome="failed"}；
+            修复后重启 Java 或显式重新启用 L3，并先补 Phase 2 影子样本。

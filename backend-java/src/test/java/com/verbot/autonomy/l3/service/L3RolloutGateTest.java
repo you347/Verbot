@@ -6,12 +6,15 @@ import com.verbot.autonomy.policy.eval.AutonomyPolicyDecision;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 class L3RolloutGateTest {
 
@@ -47,6 +50,42 @@ class L3RolloutGateTest {
         assertTrue(gate.evaluate(7L, 10L, l3Decision(), Map.of()).allowed());
         assertFalse(gate.evaluate(8L, 10L, l3Decision(), Map.of()).allowed());
         assertFalse(gate.evaluate(7L, 11L, l3Decision(), Map.of()).allowed());
+    }
+
+    @Test
+    @DisplayName("连续启动失败达到阈值自动回滚；成功会清零计数")
+    void autoRollbackAfterConsecutiveFailures() {
+        properties.getL3().setEnabled(true);
+        properties.getL3().setMaxConsecutiveLaunchFailures(2);
+
+        gate.recordLaunchFailure();
+        gate.recordLaunchSuccess();
+        gate.recordLaunchFailure();
+        assertFalse(gate.isAutoRollback(), "成功应清零连续失败");
+        assertTrue(gate.evaluate(7L, 10L, l3Decision(), Map.of()).allowed());
+
+        gate.recordLaunchFailure();
+        assertTrue(gate.isAutoRollback());
+        L3RolloutGate.Decision denied = gate.evaluate(7L, 10L, l3Decision(), Map.of());
+        assertFalse(denied.allowed());
+        org.junit.jupiter.api.Assertions.assertEquals("l3_auto_rollback", denied.reasonCode());
+    }
+
+    @Test
+    @DisplayName("在线指标：allowed/blocked 计数可被 Prometheus 抓取")
+    void emitsDecisionCounters() {
+        properties.getL3().setEnabled(true);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ReflectionTestUtils.setField(gate, "meterRegistry", registry);
+
+        gate.evaluate(7L, 10L, l3Decision(), Map.of());
+        gate.evaluate(8L, 10L, l3Decision(), Map.of());
+        // 默认未配置用户白名单，第二次也应允许；显式制造 blocked 用工具白名单
+        properties.getL3().setAllowedTools(List.of("file_read"));
+        gate.evaluate(7L, 10L, l3Decision(), Map.of("tool", "shell_exec"));
+
+        assertTrue(registry.counter("verbot_autonomy.l3.decisions", "outcome", "allowed").count() >= 2);
+        assertTrue(registry.counter("verbot_autonomy.l3.decisions", "outcome", "blocked").count() >= 1);
     }
 
     @Test

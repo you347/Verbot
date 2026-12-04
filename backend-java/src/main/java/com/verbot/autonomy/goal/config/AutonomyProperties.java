@@ -165,6 +165,9 @@ public class AutonomyProperties {
 
         private List<String> allowedTools = new ArrayList<>();
 
+        /** 连续启动失败达到该值自动回滚（0 = 关闭自动回滚）。 */
+        private int maxConsecutiveLaunchFailures = 3;
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -195,6 +198,14 @@ public class AutonomyProperties {
 
         public void setAllowedTools(List<String> allowedTools) {
             this.allowedTools = allowedTools == null ? new ArrayList<>() : allowedTools;
+        }
+
+        public int getMaxConsecutiveLaunchFailures() {
+            return maxConsecutiveLaunchFailures;
+        }
+
+        public void setMaxConsecutiveLaunchFailures(int maxConsecutiveLaunchFailures) {
+            this.maxConsecutiveLaunchFailures = maxConsecutiveLaunchFailures;
         }
     }
 

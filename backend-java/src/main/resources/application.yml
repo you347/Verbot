@@ -325,6 +325,7 @@ verbot:
       allowed-users: ${VERBOT_AUTONOMY_L3_ALLOWED_USERS:}
       allowed-goals: ${VERBOT_AUTONOMY_L3_ALLOWED_GOALS:}
       allowed-tools: ${VERBOT_AUTONOMY_L3_ALLOWED_TOOLS:}
+      max-consecutive-launch-failures: ${VERBOT_AUTONOMY_L3_MAX_CONSECUTIVE_LAUNCH_FAILURES:3}
     # K2-LOOP：有界自动续跑（默认关闭；仅 L3 目标参与）
     loop:
       enabled: ${VERBOT_AUTONOMY_LOOP_ENABLED:false}
