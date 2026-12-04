@@ -226,6 +226,10 @@ public class TaskServiceImpl implements TaskService {
     /** 派发并发槽（P5/V5）：无槽不建 run、不调 Python，留在排队。 */
     private final TaskDispatchLimiter taskDispatchLimiter;
 
+    /** AA-18：暂停时释放并发槽（默认 true），恢复时重新占槽；避免长暂停堵住同 Agent。 */
+    @org.springframework.beans.factory.annotation.Value("${verbot.task.pause-release-slot:true}")
+    private boolean pauseReleaseSlot = true;
+
     /** 阶段投影（P5/V6）：派生、不落库，详情/列表/创建响应填充。 */
     private final TaskStageService taskStageService;
 
@@ -836,6 +840,9 @@ public class TaskServiceImpl implements TaskService {
             }
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，暂停未生效");
         }
+        if (pauseReleaseSlot) {
+            taskDispatchLimiter.release(taskId);
+        }
         return new TaskActionData(taskId, STATUS_PAUSED, "暂停请求已生效，等待安全边界");
     }
 
@@ -852,8 +859,16 @@ public class TaskServiceImpl implements TaskService {
                     "仅暂停任务可恢复（当前 " + task.getStatus() + "）");
         }
         assertActiveOrConverge(task, userId);
+        boolean slotAcquired = !pauseReleaseSlot || taskDispatchLimiter.tryAcquire(taskId, userId);
+        if (!slotAcquired) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "并发槽已满，任务保持暂停，请稍后重试");
+        }
         if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_EXECUTING,
                 Set.of(STATUS_PAUSED))) {
+            if (pauseReleaseSlot) {
+                taskDispatchLimiter.release(taskId);
+            }
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，恢复未生效");
         }
         try {
@@ -861,6 +876,9 @@ public class TaskServiceImpl implements TaskService {
         } catch (RuntimeException ex) {
             taskWriteTxService.advanceStatus(taskId, userId, STATUS_PAUSED,
                     Set.of(STATUS_EXECUTING));
+            if (pauseReleaseSlot) {
+                taskDispatchLimiter.release(taskId);
+            }
             log.warn("Python 恢复任务失败，已回滚 paused（task_id={}）：{}", taskId, ex.getMessage());
             throw new BusinessException(ResultCode.PARAM_INVALID, "恢复失败，任务仍保持暂停");
         }

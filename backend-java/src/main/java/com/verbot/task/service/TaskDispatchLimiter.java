@@ -242,6 +242,7 @@ public class TaskDispatchLimiter {
                                 + " FROM task_runs r JOIN tasks t ON t.id = r.task_id"
                                 + " WHERE r.state IN ('pending','running')"
                                 + "   AND t.parent_task_id IS NULL"
+                                + "   AND t.status <> 'paused'"
                                 // R-10J：有子任务的父任务（团队/编排父）不占并发槽
                                 + "   AND NOT EXISTS (SELECT 1 FROM tasks c"
                                 + "                   WHERE c.parent_task_id = t.id"
