@@ -333,6 +333,7 @@ public class AutonomyScheduler {
         }
 
         AutonomyTaskLauncher.LaunchResult launch;
+        boolean l3Medium = "l3_medium_risk_auto".equals(decision.reasonCode());
         if (l3RolloutGate != null) {
             L3RolloutGate.Decision rollout = l3RolloutGate.evaluate(
                     event.userId(), event.goalId(), decision, event.payloadJson());
@@ -356,6 +357,9 @@ public class AutonomyScheduler {
                     AutonomyTaskLauncher.REASON_LAUNCH_FAILED, errorSummary(e));
         }
         if (launch.launched()) {
+            if (l3Medium && l3RolloutGate != null) {
+                l3RolloutGate.recordLaunchSuccess();
+            }
             enqueueTaskExecutedNotice(event, goal, launch);
             ack(event, "done", null);
             log.info("autonomy EXECUTE（自主任务）：inbox_id={} user_id={} goal_id={}"
@@ -369,6 +373,10 @@ public class AutonomyScheduler {
                 "execution_" + launch.reasonCode(),
                 "自主任务未执行（" + launch.reasonCode() + "），降级为提案",
                 decision.risk());
+        if (l3Medium && l3RolloutGate != null
+                && AutonomyTaskLauncher.REASON_LAUNCH_FAILED.equals(launch.reasonCode())) {
+            l3RolloutGate.recordLaunchFailure();
+        }
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("launch_reason", launch.reasonCode());
         if (launch.taskId() != null) {
