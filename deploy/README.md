@@ -299,3 +299,26 @@ $env:MYSQL_PASSWORD='<口令>'; $env:REDIS_PASSWORD='<口令>'
 5. **单机部署定位**：三个端口只绑 `127.0.0.1`；跨机访问需自建反代并调整 CORS / WS Origin / `VITE_*`。
 6. **compose 项目名**：沿用目录名 `scripts`（未加 `name:`），避免改动已有数据卷（`scripts_mysql-data` 等）；
    不要随意重命名 compose 目录，否则旧卷不会被复用。
+---
+
+## 7. 7×24 进程守护与开机自启
+
+Compose 服务已是 `restart: unless-stopped`；还需保证 Docker Desktop 与外部依赖开机启动。
+
+```powershell
+# 登录自启（默认 dry-run，-Confirm 才写计划任务）
+.\scripts\ops\install-autostart.ps1 -EnvFile deploy/.env -Confirm
+# 同时拉起 Kwey/DayMind（需两仓目录在 Verbot 同级）
+.\scripts\ops\install-autostart.ps1 -EnvFile deploy/.env -StartKwey -StartDayMind -Confirm
+# 卸载
+.\scripts\ops\install-autostart.ps1 -Remove -Confirm
+```
+
+- `scripts/ops/start-all.ps1` 是统一入口：检查 Docker、`compose --profile app up -d`，可选启动
+  Kwey/DayMind；端口/环境以 `deploy/.env` 为准。
+- Kwey/DayMind 的数据库/API Key 仍由各自仓库配置；本脚本只负责拉起进程。
+- 监控告警：Prometheus/Grafana 见第 5 节；Alertmanager 通知渠道需按实际 webhook/邮件
+  接收端配置，仓库不内置真实凭据。
+- 验证：`/actuator/health`、`/health`、`/healthz`；`docker compose ps` 全部 healthy。
+- 监控抓取需要显式 `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,prometheus`（compose 已透传）。
+- 本次 shadow 栈：Java 29082 / Python 29000 / frontend 25175；保持 Compose `restart: unless-stopped`。
