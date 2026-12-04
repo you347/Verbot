@@ -130,3 +130,19 @@ def test_failed_enqueue_is_not_marked_seen(monkeypatch: pytest.MonkeyPatch, tmp_
     assert first["failed"] == 1
     assert second["created"] == 1
     assert len(client.calls) == 2
+
+
+def test_concurrent_poll_due_is_serialized(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """同进程并发扫描必须串行：同一提醒只入队一次，不因临时文件撞名失败。"""
+    _configure(monkeypatch, tmp_path)
+    tasks = [{"id": "dm-c", "title": "并发提醒", "reminderAt": "2026-11-29T02:00:00+00:00", "completed": False}]
+    client = _Client()
+    service = _service(tmp_path, tasks, client)
+
+    async def _run() -> list[dict[str, Any]]:
+        return await asyncio.gather(service.poll_due(), service.poll_due())
+
+    results = asyncio.run(_run())
+    assert len(client.calls) == 1, "并发扫描不得重复入队"
+    assert sum(int(r.get("created") or 0) for r in results) == 1
+    assert sum(int(r.get("deduplicated") or 0) for r in results) == 1

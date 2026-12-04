@@ -99,16 +99,16 @@ class TestRateLimit:
 
     def test_61st_call_returns_429(self) -> None:
         for _ in range(60):
-            check_rate_limit(1)
+            check_rate_limit(1, now=1000.0)
         with pytest.raises(RateLimitedError) as exc:
-            check_rate_limit(1)
+            check_rate_limit(1, now=1000.0)
         assert exc.value.code == 42901
         assert exc.value.http_status == 429
 
     def test_buckets_are_per_agent(self) -> None:
         for _ in range(60):
-            check_rate_limit(1)
-        check_rate_limit(2)  # 另一 Agent 不受影响
+            check_rate_limit(1, now=1000.0)
+        check_rate_limit(2, now=1000.0)  # 另一 Agent 不受影响
 
     def test_window_rollover_resets(self) -> None:
         for _ in range(60):

@@ -70,6 +70,9 @@ class TestSystemMonitor:
     def test_rate_limit_integration(self, monkeypatch: pytest.MonkeyPatch) -> None:
         reset_rate_limit_state()
         monkeypatch.setattr(settings, "tool_rate_limit_per_min", 1)
+        # 固定分钟窗口，避免跨 :59 边界导致第二次调用落入下一分钟。
+        from app.safety import rate_limit
+        monkeypatch.setattr(rate_limit.time, "time", lambda: 1000.0)
         run(system_monitor("cpu", agent_id=99))
         with pytest.raises(RateLimitedError):
             run(system_monitor("cpu", agent_id=99))
