@@ -168,6 +168,9 @@ class TestRateLimitIntegration:
         (workspace / "a.txt").write_text("x", encoding="utf-8")
         reset_rate_limit_state()
         monkeypatch.setattr(settings, "tool_rate_limit_per_min", 1)
+        # 固定分钟窗口，避免第一次调用在 :59、第二次落到下一分钟导致“未超限”的时序 flake。
+        from app.safety import rate_limit
+        monkeypatch.setattr(rate_limit.time, "time", lambda: 1000.0)
 
         asyncio.run(file_search(str(workspace), "*.txt", workspace_path=str(workspace), agent_id=7))
         with pytest.raises(RateLimitedError):

@@ -36,7 +36,7 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-verbot}
       TZ: Asia/Shanghai
     ports:
-      - "127.0.0.1:3307:3306"
+      - "127.0.0.1:${VERBOT_MYSQL_PORT:-3307}:3306"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -72,8 +72,8 @@ services:
       - --protected-mode
       - "yes"
     ports:
-      - "127.0.0.1:6380:6379"   # Redis 服务端口（仅回环）
-      - "127.0.0.1:8002:8001"   # RedisInsight 可视化（仅回环）
+      - "127.0.0.1:${VERBOT_REDIS_PORT:-6380}:6379"   # Redis 服务端口（仅回环）
+      - "127.0.0.1:${VERBOT_REDISINSIGHT_PORT:-8002}:8001"   # RedisInsight 可视化（仅回环）
     volumes:
       - redis-data:/data
     healthcheck:
@@ -90,10 +90,10 @@ services:
   # 所有密钥一律走环境变量（--env-file deploy/.env 或 shell env），本文件无明文密钥。
   # 卷约定（与仓库现有目录一致）：
   #   ../ai-python/data        → /app/data      （checkpoints/effects SQLite + chroma）
-  #   ../output                → /workspace/output（产出目录，Java/Python 同一路径）
+  #   ../output                → /workspaces/output（产出目录，Java/Python 同一路径）
   #   ../.run/harness-spool    → /spool         （Java/Python 共享 Job 输出 spool）
   #   ../.run/verbot-uploads   → /app/uploads   （Java 上传附件）
-  #   ../.run/verbot-workspace → /workspace     （任务工作区根；不挂仓库根，避免 .env/.git
+  #   ../.run/verbot-workspace → /workspaces    （任务工作区根；不挂仓库根，避免 .env/.git
   #                                               进入容器；见 deploy/README.md）
   # ==========================================================================
   ai-python:
@@ -104,6 +104,10 @@ services:
     image: verbot/ai-python:${VERBOT_IMAGE_TAG:-local}
     container_name: verbot-ai-python
     restart: unless-stopped
+    # 访问宿主 docker.sock 需要与 socket 同组：Docker Desktop 通常 gid=0；
+    # Linux 用 `stat -c %g /var/run/docker.sock` 填 VERBOT_DOCKER_GID。
+    group_add:
+      - "${VERBOT_DOCKER_GID:-0}"
     environment:
       TZ: Asia/Shanghai
       SERVICE_HOST: 0.0.0.0
@@ -129,17 +133,23 @@ services:
       CHROMA_PERSIST_DIR: /app/data/chroma
       VERBOT_CHECKPOINT_DB: /app/data/checkpoints.sqlite
       VERBOT_EFFECTS_DB: /app/data/effects.sqlite
-      SANDBOX_OUTPUT_DIR: /workspace/output
+      SANDBOX_OUTPUT_DIR: /workspaces/output
       HARNESS_SPOOL_DIR: /spool
-      # 容器内默认不启用 L2 沙箱（需要宿主 docker socket 与沙箱镜像，W7 未纳入）
-      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-false}
+      # L2 沙箱默认启用：挂宿主 docker.sock；需预构建 sandbox 镜像（见 ai-python/sandbox）
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
+      # 容器内看到的挂载根 / 宿主绝对根（sandbox runner 用后者给 docker -v）
+      SANDBOX_CONTAINER_WORKSPACE_ROOT: /workspaces
+      SANDBOX_HOST_WORKSPACE_ROOT: ${VERBOT_HOST_WORKSPACE_ROOT_ABS:-${VERBOT_HOST_WORKSPACE_ROOT:-}}
+      SANDBOX_HOST_OUTPUT_DIR: ${VERBOT_HOST_OUTPUT_DIR_ABS:-${VERBOT_HOST_OUTPUT_DIR:-}}
     volumes:
       - ../ai-python/data:/app/data
       # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
-      - ../.run/verbot-workspace:/workspace
+      - ${VERBOT_HOST_WORKSPACE_ROOT:-../.run/verbot-workspace}:/workspaces
+      - ${VERBOT_HOST_OUTPUT_DIR:-../output}:/workspaces/output
+      - /var/run/docker.sock:/var/run/docker.sock
       - ../.run/harness-spool:/spool
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${VERBOT_PYTHON_PORT:-8000}:8000"
     depends_on:
       mysql:
         condition: service_healthy
@@ -176,17 +186,21 @@ services:
       API_KEY_SECRET: ${API_KEY_SECRET:-}
       PYTHON_BASE_URL: http://ai-python:8000
       # 工作区/产出/上传/spool（与 ai-python 的卷路径对齐）
-      VERBOT_WORKSPACE_ALLOWED_ROOTS: /workspace
-      VERBOT_OUTPUT_ALLOWED_ROOTS: /workspace/output
+      VERBOT_WORKSPACE_ALLOWED_ROOTS: /workspaces
+      VERBOT_WORKSPACE_HOST_ROOT: ${VERBOT_HOST_WORKSPACE_ROOT_ABS:-${VERBOT_HOST_WORKSPACE_ROOT:-}}
+      VERBOT_WORKSPACE_CONTAINER_ROOT: /workspaces
+      VERBOT_WORKSPACE_DEFAULT_DIR: /workspaces
+      VERBOT_OUTPUT_ALLOWED_ROOTS: /workspaces/output
       VERBOT_FILE_UPLOAD_DIR: /app/uploads
       VERBOT_HARNESS_SPOOL_DIR: /spool
     volumes:
       # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
-      - ../.run/verbot-workspace:/workspace
+      - ${VERBOT_HOST_WORKSPACE_ROOT:-../.run/verbot-workspace}:/workspaces
+      - ${VERBOT_HOST_OUTPUT_DIR:-../output}:/workspaces/output
       - ../.run/verbot-uploads:/app/uploads
       - ../.run/harness-spool:/spool
     ports:
-      - "127.0.0.1:8082:8082"
+      - "127.0.0.1:${VERBOT_JAVA_PORT:-8082}:8082"
     depends_on:
       mysql:
         condition: service_healthy
@@ -215,7 +229,7 @@ services:
     environment:
       TZ: Asia/Shanghai
     ports:
-      - "127.0.0.1:5175:80"
+      - "127.0.0.1:${VERBOT_FRONTEND_PORT:-5175}:80"
     depends_on:
       java:
         condition: service_healthy

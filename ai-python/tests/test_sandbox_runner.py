@@ -335,3 +335,36 @@ class TestExecToolsWiring:
         assert result.ok is False
         assert "超时" in result.message
         assert result.data["timed_out"] is True
+
+
+def _posix(path: object) -> str:
+    return str(path).replace("\\", "/")
+
+
+def test_host_path_maps_container_workspace_and_output(tmp_path, monkeypatch) -> None:
+    host_ws = tmp_path / "host-ws"
+    host_out = tmp_path / "host-out"
+    monkeypatch.setenv("SANDBOX_HOST_WORKSPACE_ROOT", str(host_ws))
+    monkeypatch.setenv("SANDBOX_CONTAINER_WORKSPACE_ROOT", "/workspaces")
+    monkeypatch.setenv("SANDBOX_HOST_OUTPUT_DIR", str(host_out))
+    container_out = tmp_path / "container-out"
+    monkeypatch.setattr(settings, "sandbox_output_dir", str(container_out), raising=False)
+
+    mapped_ws = runner._host_path("/workspaces/demo/sub")
+    mapped_out = runner._host_path(str(container_out / "file.txt"))
+    passthrough = runner._host_path("/tmp/other")
+
+    assert mapped_ws == _posix((host_ws / "demo" / "sub"))
+    assert mapped_out == _posix((host_out / "file.txt"))
+    assert passthrough == str(Path("/tmp/other").expanduser().resolve(strict=False))
+
+
+def test_host_path_prefers_output_root_inside_workspace(monkeypatch) -> None:
+    """产出根嵌在工作区挂载点内时（/workspaces/output），必须映射到独立宿主 output。"""
+    monkeypatch.setenv("SANDBOX_HOST_WORKSPACE_ROOT", "/host/ws")
+    monkeypatch.setenv("SANDBOX_CONTAINER_WORKSPACE_ROOT", "/workspaces")
+    monkeypatch.setenv("SANDBOX_HOST_OUTPUT_DIR", "/host/out")
+    monkeypatch.setattr(settings, "sandbox_output_dir", "/workspaces/output", raising=False)
+
+    assert runner._host_path("/workspaces/output/report.xlsx") == "/host/out/report.xlsx"
+    assert runner._host_path("/workspaces/demo/note.txt") == "/host/ws/demo/note.txt"

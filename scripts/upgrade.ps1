@@ -84,8 +84,22 @@ function Import-DotEnv([string]$Path) {
         [Environment]::SetEnvironmentVariable($name, $value, 'Process')
     }
     if (-not $env:MYSQL_HOST) { $env:MYSQL_HOST = '127.0.0.1' }
-    if (-not $env:MYSQL_PORT) { $env:MYSQL_PORT = '3307' }
+    if (-not $env:MYSQL_PORT) { $env:MYSQL_PORT = if ($env:VERBOT_MYSQL_PORT) { $env:VERBOT_MYSQL_PORT } else { '3307' } }
     if (-not $env:MYSQL_USER) { $env:MYSQL_USER = 'root' }
+    if (-not $env:VERBOT_HOST_WORKSPACE_ROOT) { $env:VERBOT_HOST_WORKSPACE_ROOT = Join-Path $RepoRoot '.run/verbot-workspace' }
+    if (-not [IO.Path]::IsPathRooted($env:VERBOT_HOST_WORKSPACE_ROOT)) {
+        $env:VERBOT_HOST_WORKSPACE_ROOT = Join-Path $RepoRoot ('scripts/' + $env:VERBOT_HOST_WORKSPACE_ROOT)
+    }
+    if (-not (Test-Path -LiteralPath $env:VERBOT_HOST_WORKSPACE_ROOT)) { New-Item -ItemType Directory -Path $env:VERBOT_HOST_WORKSPACE_ROOT -Force | Out-Null }
+    $env:VERBOT_HOST_WORKSPACE_ROOT = (Resolve-Path -LiteralPath $env:VERBOT_HOST_WORKSPACE_ROOT).Path
+    $env:VERBOT_HOST_WORKSPACE_ROOT_ABS = $env:VERBOT_HOST_WORKSPACE_ROOT
+    if (-not $env:VERBOT_HOST_OUTPUT_DIR) { $env:VERBOT_HOST_OUTPUT_DIR = Join-Path $RepoRoot 'output' }
+    if (-not [IO.Path]::IsPathRooted($env:VERBOT_HOST_OUTPUT_DIR)) {
+        $env:VERBOT_HOST_OUTPUT_DIR = Join-Path $RepoRoot ('scripts/' + $env:VERBOT_HOST_OUTPUT_DIR)
+    }
+    if (-not (Test-Path -LiteralPath $env:VERBOT_HOST_OUTPUT_DIR)) { New-Item -ItemType Directory -Path $env:VERBOT_HOST_OUTPUT_DIR -Force | Out-Null }
+    $env:VERBOT_HOST_OUTPUT_DIR = (Resolve-Path -LiteralPath $env:VERBOT_HOST_OUTPUT_DIR).Path
+    $env:VERBOT_HOST_OUTPUT_DIR_ABS = $env:VERBOT_HOST_OUTPUT_DIR
 }
 
 function Invoke-Migrate([string[]]$Arguments) {
@@ -178,15 +192,19 @@ function Ensure-Dependencies() {
     }
     Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
     if (-not $pingOk) { throw 'MySQL TCP ping 未就绪（init/重启未完成）' }
-    Wait-Tcp '127.0.0.1' 6380 120
+    $redisPort = if ($env:VERBOT_REDIS_PORT) { [int]$env:VERBOT_REDIS_PORT } else { 6380 }
+    Wait-Tcp '127.0.0.1' $redisPort 120
     Write-Host '[OK] mysql tcp-ready / redis port ready' -ForegroundColor Green
 }
 
 function Invoke-Smoke() {
     Write-Step '冒烟：健康 + 迁移一致性'
-    Wait-Health 'http://127.0.0.1:8082/health' 'java'
-    Wait-Health 'http://127.0.0.1:8000/health' 'python'
-    Wait-Health 'http://127.0.0.1:5175/' 'frontend'
+    $javaPort = if ($env:VERBOT_JAVA_PORT) { $env:VERBOT_JAVA_PORT } else { '8082' }
+    $pythonPort = if ($env:VERBOT_PYTHON_PORT) { $env:VERBOT_PYTHON_PORT } else { '8000' }
+    $frontendPort = if ($env:VERBOT_FRONTEND_PORT) { $env:VERBOT_FRONTEND_PORT } else { '5175' }
+    Wait-Health "http://127.0.0.1:$javaPort/health" 'java'
+    Wait-Health "http://127.0.0.1:$pythonPort/health" 'python'
+    Wait-Health "http://127.0.0.1:$frontendPort/" 'frontend'
     Invoke-Migrate @('verify', '--require-no-pending')
     Write-Warn '任务级 golden smoke（登录→简单任务 done→WS）仍需按 deploy/README 手动执行'
 }

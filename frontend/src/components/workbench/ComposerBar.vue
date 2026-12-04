@@ -12,10 +12,13 @@
  *   - 附件由「+ 添加文件」经 POST /api/v1/files/upload 真实上传，落盘后以服务端绝对路径
  *     按 Attachment{type:'file', path} 提交（file_name 仅用于 chip 展示）。
  * 能力清单（一个都不能丢）：IME 回车守卫 / 附件上传 / 工作区选择 / 草稿持久化 / 语音入口 / 斜杠与 @ 引用。
- * 已知限制（浏览器安全模型）：
- *   - 网页端无法获取所选文件夹的真实绝对路径：故「选择工作区」改为弹出自研目录树
- *     （`WorkspacePicker`，数据源 `GET /api/v1/files/browse`，由后端列本机目录），
- *     点选后直接得到绝对路径；chip 仍支持点击手动编辑。
+ * 工作区选择（工作区选择卡，Qoder 式）：
+ *   - 桌面端（Tauri）：系统原生文件夹选择器拿真实绝对路径 → `POST /api/v1/workspaces/resolve`
+ *     换成容器路径（宿主根 → /workspaces/<relative>，越界 403）；调用失败回退目录树；
+ *   - 浏览器：沿用自研目录树（`WorkspacePicker`，数据源 `GET /api/v1/files/browse`），
+ *     网页端无法获取所选文件夹的真实绝对路径，故仍由后端列本机目录；
+ *   - 不选 = 默认工作区：chip 显示「默认工作区（首次发送时创建）」，服务端在第一次发送消息时
+ *     才在默认根下创建 `yyyyMMdd-HHmmss-xxxx`，前端不再强制要求工作区。
  */
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -25,6 +28,9 @@ import type { Attachment } from '@/api/task'
 import { uploadFile } from '@/api/file'
 import { listSkills } from '@/api/agent'
 import { listOutputs } from '@/api/resource'
+import { DEFAULT_WORKSPACE_LABEL, resolveWorkspace } from '@/api/workspace'
+import { pick_directory_native } from '@/api/folderPicker'
+import { is_desktop } from '@/api/desktop'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
 import FileName from '@/components/FileName.vue'
 
@@ -140,7 +146,30 @@ const workspace_leaf = computed(() => {
   return parts[parts.length - 1] || p
 })
 
+/** chip 上的工作区文本：未选时明确说明「默认工作区，首次发送时创建」 */
+const workspace_chip_text = computed(() =>
+  workspace_path.value ? workspace_leaf.value : DEFAULT_WORKSPACE_LABEL
+)
+
 /* ------------------------------ 工作区 ------------------------------ */
+
+/**
+ * 把任意来源（原生选择器 / 目录树 / 手动输入）的路径交给后端解析：
+ * 宿主 → 容器映射 + 白名单校验都在 `POST /api/v1/workspaces/resolve`。
+ *
+ * @returns 规范化后的工作区；解析失败返回 null（不写入、不破坏已有值）
+ */
+async function resolve_workspace_path(raw: string): Promise<string | null> {
+  const text = raw.trim()
+  if (!text) return ''
+  try {
+    const data = await resolveWorkspace(text)
+    return data.normalized_path ?? ''
+  } catch (error) {
+    ElMessage.warning(error instanceof Error ? error.message : '该目录不在允许的工作区范围内')
+    return null
+  }
+}
 
 /** 进入手动编辑：填入当前值并聚焦选中，便于补全绝对路径 */
 async function start_edit_ws(): Promise<void> {
@@ -152,11 +181,18 @@ async function start_edit_ws(): Promise<void> {
   ws_input.value?.select()
 }
 
-/** 提交手动编辑 */
+/** 提交手动编辑（经后端解析：容器路径透传，宿主路径映射后越界即拒绝） */
 function commit_ws(): void {
   if (!ws_editing.value) return
-  workspace_path.value = ws_draft.value.trim()
+  const draft = ws_draft.value.trim()
   ws_editing.value = false
+  if (!draft) {
+    workspace_path.value = ''
+    return
+  }
+  void resolve_workspace_path(draft).then((normalized) => {
+    if (normalized) workspace_path.value = normalized
+  })
 }
 
 /** 路径里可能敲中文，选字中的 Enter 不能算「提交编辑」 */
@@ -176,16 +212,40 @@ function clear_ws(): void {
 /** 目录树选择器显隐 */
 const picker_open = ref(false)
 
-/** 点击工作区按钮：打开目录树选择器（后端列目录，点选即得绝对路径） */
-function pick_workspace(): void {
+/**
+ * 点击工作区按钮。
+ *
+ * 桌面端优先原生文件夹选择器（真实宿主绝对路径 → resolve 换容器路径）；
+ * 非桌面环境、或原生对话框不可用时回退到目录树（数据源 GET /files/browse）。
+ */
+async function pick_workspace(): Promise<void> {
   if (props.locked_workspace) return
+  // 桌面端：先走系统文件夹选择器；浏览器 / 原生不可用 / 调用失败 → 回退目录树
+  if (is_desktop()) {
+    const native = await pick_directory_native()
+    if (native.ok) {
+      // 用户取消：保持原值，不弹目录树（避免"点了取消又冒出个树"）
+      if (!native.path) return
+      const normalized = await resolve_workspace_path(native.path)
+      if (normalized) {
+        workspace_path.value = normalized
+        ws_editing.value = false
+        return
+      }
+      // 解析失败（越界/不存在）：明确回退目录树，让用户在允许范围内重新选
+    }
+  }
   picker_open.value = true
 }
 
-/** 目录树选中回调 */
+/** 目录树选中回调（浏览器兜底路径；同样过一次后端解析，保证落库值是 canonical） */
 function on_workspace_picked(path: string): void {
-  workspace_path.value = path
   ws_editing.value = false
+  if (!path.trim()) return
+  void resolve_workspace_path(path).then((normalized) => {
+    // 解析失败：不写入，保留原值（提示已由 resolve_workspace_path 给出）
+    if (normalized) workspace_path.value = normalized
+  })
 }
 
 /* ------------------------------ 附件 ------------------------------ */
@@ -695,8 +755,8 @@ onMounted(() => {
         </div>
       </Transition>
 
-      <!-- 已选的上下文（工作区 / 附件）：有才显示，不占空位 -->
-      <div v-if="workspace_path || attachments.length" class="composer__ctx">
+      <!-- 上下文（工作区 / 附件）：工作区为空时显示「默认工作区（首次发送时创建）」 -->
+      <div class="composer__ctx">
         <span v-if="ws_editing" class="ctx-chip ctx-chip--edit">
           <input
             ref="ws_input"
@@ -718,9 +778,21 @@ onMounted(() => {
             type="button"
             class="ctx-chip__x"
             :disabled="locked_workspace"
-            :aria-label="locked_workspace ? '会话已锁定工作区' : '清除工作区'"
+            :aria-label="locked_workspace ? '会话已锁定工作区' : '清除工作区为默认工作区'"
             @click="clear_ws"
           >×</button>
+        </span>
+        <!-- 未选择工作区：明确告知「首次发送时创建」，点击走同一个选择入口 -->
+        <span v-else class="ctx-chip ctx-chip--default" :title="DEFAULT_WORKSPACE_LABEL">
+          <span class="ctx-chip__key">工作区</span>
+          <button
+            type="button"
+            class="ctx-chip__val ctx-chip__val--muted"
+            :disabled="locked_workspace"
+            @click="pick_workspace"
+          >
+            {{ workspace_chip_text }}
+          </button>
         </span>
 
         <span v-for="(a, i) in attachments" :key="`${a.type}-${i}`" class="ctx-chip" :title="attachment_label(a)">
@@ -770,7 +842,7 @@ onMounted(() => {
             class="tool-btn"
             :class="{ 'has-value': !!workspace_path, 'is-locked': locked_workspace }"
             :disabled="locked_workspace"
-            :title="locked_workspace ? `会话工作区已锁定：${workspace_path}` : workspace_path || '选择工作区目录'"
+            :title="locked_workspace ? `会话工作区已锁定：${workspace_path}` : workspace_path || DEFAULT_WORKSPACE_LABEL"
             @click="pick_workspace"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
@@ -965,6 +1037,16 @@ onMounted(() => {
 }
 .ctx-chip__val--static {
   cursor: default;
+}
+/* 默认工作区 chip：虚线描边 + 次要字色，视觉上明确「还没选，发出去才建」 */
+.ctx-chip--default {
+  border-style: dashed;
+}
+.ctx-chip--default .ctx-chip__val {
+  max-width: 220px;
+}
+.ctx-chip__val--muted {
+  color: var(--text-3, #9b9b9b);
 }
 .ctx-chip__val:hover {
   color: var(--accent);

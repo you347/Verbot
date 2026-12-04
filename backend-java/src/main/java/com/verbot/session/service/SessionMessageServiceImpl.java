@@ -18,6 +18,7 @@ import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.service.TaskService;
+import com.verbot.workspace.service.WorkspacePathResolver;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -51,7 +52,8 @@ import java.util.Set;
  * <p>事务边界与顺序：</p>
  * <ol>
  *   <li>{@code SELECT sessions ... FOR UPDATE} 串行化同一会话（首次创建用唯一键兜底）；</li>
- *   <li>校验 / 创建 Session（首条消息必须带 agent_id / workspace_path / command_mode）；</li>
+ *   <li>校验 / 创建 Session（首条消息必须带 agent_id / command_mode；workspace_path 可为空，
+ *       为空即「默认工作区」，在本步懒创建）；</li>
  *   <li>插入 user 消息（受开关 {@code verbot.session.write-user-message} 控制，P2 阶段关闭，由 Python 写）；</li>
  *   <li>解析最新顶层任务：{@code waiting_input} 复用，非终态 40001，终态/不存在则同会话新建；</li>
  *   <li>新建任务（{@code status=created}）拿 task_id；</li>
@@ -123,6 +125,14 @@ public class SessionMessageServiceImpl implements SessionMessageService {
     /** 工作区边界（V2-A2）：会话首次建任务与后续消息的 lazy 复核。 */
     private final com.verbot.task.service.WorkspacePathGuard workspacePathGuard;
 
+    /**
+     * 工作区选择解析（工作区选择卡）：空白 workspace → 默认工作区懒创建；非空 → 宿主/容器映射。
+     *
+     * <p>字段注入：既有单测按 8 参构造器手工实例化，不改签名；未注入时按 Guard 兜底。</p>
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkspacePathResolver workspacePathResolver;
+
     public SessionMessageServiceImpl(SessionMapper sessionMapper,
                                      TaskMapper taskMapper,
                                      ConversationLogMapper conversationLogMapper,
@@ -140,6 +150,21 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         this.eventStore = eventStore;
         this.writeUserMessage = writeUserMessage;
         this.workspacePathGuard = workspacePathGuard;
+    }
+
+    /** 纯单测注入工作区解析器（生产由 Spring 字段注入）。 */
+    void setWorkspacePathResolver(WorkspacePathResolver workspacePathResolver) {
+        this.workspacePathResolver = workspacePathResolver;
+    }
+
+    /** 工作区解析器：未注入时按 Guard + 开发机默认根兜底（不改变既有单测行为）。 */
+    private WorkspacePathResolver workspaceResolver() {
+        WorkspacePathResolver resolver = workspacePathResolver;
+        if (resolver == null) {
+            resolver = WorkspacePathResolver.devDefaults(workspacePathGuard);
+            workspacePathResolver = resolver;
+        }
+        return resolver;
     }
 
     @Override
@@ -253,17 +278,16 @@ public class SessionMessageServiceImpl implements SessionMessageService {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "首次创建会话时 agent_id 不能为空");
         }
-        if (!StringUtils.hasText(request.getWorkspacePath())) {
-            throw new BusinessException(ResultCode.PARAM_INVALID,
-                    "首次创建会话时 workspace_path 不能为空");
-        }
         if (!StringUtils.hasText(request.getCommandMode())) {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "首次创建会话时 command_mode 不能为空");
         }
 
-        // V2-A2：会话首次建任务保存 canonical workspace；失败不插 session 行。
-        String canonicalWorkspace = workspacePathGuard.normalizeWorkspace(request.getWorkspacePath());
+        // V2-A2 + 工作区选择卡：会话首次建任务保存 canonical workspace；失败不插 session 行。
+        // 空白 workspace 不再报错：默认工作区在「第一次发送消息」的这一刻懒创建
+        // （yyyyMMdd-HHmmss-xxxx），一次请求只建一次，重试复用已存在的同名目录。
+        String canonicalWorkspace = workspaceResolver()
+                .resolveForCreate(request.getWorkspacePath()).normalizedPath();
 
         Session session = new Session();
         session.setSessionId(sessionId);
@@ -306,7 +330,9 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         // V2-A2：旧会话 lazy 复核；请求携带 workspace 时按 canonical 比较（大小写/尾斜杠不误判）。
         String sessionWorkspace = workspacePathGuard.normalizeWorkspace(session.getWorkspacePath());
         if (StringUtils.hasText(request.getWorkspacePath())) {
-            String requested = workspacePathGuard.normalizeWorkspace(request.getWorkspacePath());
+            // 请求侧可能是原生选择器给的宿主路径：先映射成容器路径再比较
+            String requested = workspaceResolver()
+                    .resolve(request.getWorkspacePath()).normalizedPath();
             if (!workspacePathGuard.sameCanonical(requested, sessionWorkspace)) {
                 throw new BusinessException(ResultCode.PARAM_INVALID, "workspace_path 与会话绑定的工作区不一致");
             }

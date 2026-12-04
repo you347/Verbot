@@ -8,6 +8,9 @@
     "dev": "tauri dev",
     "build": "tauri build"
   },
+  "dependencies": {
+    "@tauri-apps/plugin-dialog": "^2"
+  },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
   }

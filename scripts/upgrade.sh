@@ -69,8 +69,29 @@ load_env() {
     export "$key=$value"
   done < "$ENV_FILE"
   : "${MYSQL_HOST:=127.0.0.1}"; export MYSQL_HOST
-  : "${MYSQL_PORT:=3307}"; export MYSQL_PORT
+  : "${MYSQL_PORT:=${VERBOT_MYSQL_PORT:-3307}}"; export MYSQL_PORT
   : "${MYSQL_USER:=root}"; export MYSQL_USER
+  # 相对路径与 docker compose 同基准（compose 文件所在目录 = REPO_ROOT/scripts），
+# 否则 ../output 会落到仓库上一级。
+  case "$VERBOT_HOST_WORKSPACE_ROOT" in
+    /*|[A-Za-z]:*) ;;
+    *) VERBOT_HOST_WORKSPACE_ROOT="$REPO_ROOT/scripts/$VERBOT_HOST_WORKSPACE_ROOT" ;;
+  esac
+  mkdir -p "$VERBOT_HOST_WORKSPACE_ROOT"
+  VERBOT_HOST_WORKSPACE_ROOT=$(cd "$VERBOT_HOST_WORKSPACE_ROOT" && (pwd -W 2>/dev/null || pwd))
+  export VERBOT_HOST_WORKSPACE_ROOT
+  VERBOT_HOST_WORKSPACE_ROOT_ABS=$VERBOT_HOST_WORKSPACE_ROOT
+  export VERBOT_HOST_WORKSPACE_ROOT_ABS
+  : "${VERBOT_HOST_OUTPUT_DIR:=$REPO_ROOT/output}"
+  case "$VERBOT_HOST_OUTPUT_DIR" in
+    /*|[A-Za-z]:*) ;;
+    *) VERBOT_HOST_OUTPUT_DIR="$REPO_ROOT/scripts/$VERBOT_HOST_OUTPUT_DIR" ;;
+  esac
+  mkdir -p "$VERBOT_HOST_OUTPUT_DIR"
+  VERBOT_HOST_OUTPUT_DIR=$(cd "$VERBOT_HOST_OUTPUT_DIR" && (pwd -W 2>/dev/null || pwd))
+  export VERBOT_HOST_OUTPUT_DIR
+  VERBOT_HOST_OUTPUT_DIR_ABS=$VERBOT_HOST_OUTPUT_DIR
+  export VERBOT_HOST_OUTPUT_DIR_ABS
 }
 
 migrate() {
@@ -165,7 +186,7 @@ ensure_dependencies() {
     die "MySQL TCP ping 未就绪"
   fi
   unset MYSQL_PWD
-  wait_tcp 127.0.0.1 6380 || die "Redis 端口未就绪"
+  wait_tcp 127.0.0.1 "${VERBOT_REDIS_PORT:-6380}" || die "Redis 端口未就绪"
   echo "[OK] mysql tcp-ready / redis port ready"
 }
 
@@ -183,9 +204,9 @@ wait_health() {  # url name
 
 run_smoke() {
   step "冒烟：健康 + 迁移一致性"
-  wait_health "http://127.0.0.1:8082/health" java
-  wait_health "http://127.0.0.1:8000/health" python
-  wait_health "http://127.0.0.1:5175/" frontend
+  wait_health "http://127.0.0.1:${VERBOT_JAVA_PORT:-8082}/health" java
+  wait_health "http://127.0.0.1:${VERBOT_PYTHON_PORT:-8000}/health" python
+  wait_health "http://127.0.0.1:${VERBOT_FRONTEND_PORT:-5175}/" frontend
   migrate verify --require-no-pending
   warn "任务级 golden smoke 可用 scripts/smoke_compose_task.py（fake LLM）"
 }

@@ -83,6 +83,8 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        // 工作区选择卡：原生文件夹选择器（只做目录选择；权限见 capabilities/default.json）
+        .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(pet::PetShared::default()))
         .manage(Mutex::new(notify::NotifyShared::default()))
         .invoke_handler(tauri::generate_handler![

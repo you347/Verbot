@@ -300,6 +300,62 @@ paths:
                             type: string
                             description: 状态描述
 
+  /api/v1/tasks/{task_id}/pause:
+    post:
+      operationId: pythonPauseTask
+      tags:
+        - internal
+      summary: 请求在安全边界暂停任务（AA-18）
+      description: |
+        Java 请求 Python 在下一个 ReAct turn 边界（上一批工具已完成、下一轮 LLM 未开始）
+        落 checkpoint 并挂起。返回 applied=true 表示请求已受理；真正 paused 由任务状态
+        回调确认。等待输入 / 已暂停任务返回 409 或幂等 paused。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 暂停请求已受理
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+        '404':
+          description: 任务不在本进程运行
+        '409':
+          description: 当前状态不可暂停
+  /api/v1/tasks/{task_id}/resume:
+    post:
+      operationId: pythonResumeTask
+      tags:
+        - internal
+      summary: 从安全边界恢复任务（AA-18）
+      description: |
+        从 pause_gate checkpoint 续跑；进程重启后按面包屑 + checkpoint 重建上下文。
+        同一任务只允许一个续跑协程。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已受理恢复（可能幂等返回 resuming）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalResponse'
+        '404':
+          description: 任务不存在或已结束
+        '409':
+          description: 任务不在暂停状态
+
   /api/v1/tasks/{task_id}/input:
     post:
       operationId: pythonTaskInput

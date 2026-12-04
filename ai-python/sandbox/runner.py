@@ -166,8 +166,51 @@ class SandboxCancelResult:
     detail: str = ""
 
 
+def _join_host(root: str, rel: str) -> str:
+    """拼接宿主路径；Windows 盘符路径不能用 Linux 的 Path.resolve（会变成 /app/C:/…）。"""
+    base = root.rstrip("/\\")
+    if len(base) >= 2 and base[1] == ":":
+        base = base.replace("\\", "/")
+    return base + ("/" + rel if rel else "")
+
+
 def _host_path(path: str | Path) -> str:
-    """把宿主路径转为 Docker Desktop 可接受的绑定挂载形式。"""
+    """把路径转为 Docker Desktop 可接受的宿主绑定挂载形式。
+
+    容器部署时 Python 进程只看到 ``/workspaces`` 与其下的 ``output``，
+    但 ``docker run -v`` 的源路径由**宿主 daemon** 解析；必须用
+    ``SANDBOX_HOST_WORKSPACE_ROOT`` / ``SANDBOX_HOST_OUTPUT_DIR``
+    映射回宿主绝对路径，否则会创建空目录或挂载失败。
+    """
+    raw = str(path)
+
+    def _rel(root: str) -> str | None:
+        # 容器路径一律按正斜杠比较；Windows 下 Path 可能把 /workspaces 转成反斜杠。
+        raw_norm = raw.replace("\\", "/").rstrip("/")
+        root_norm = root.replace("\\", "/").rstrip("/")
+        # Windows 下 Path("/workspaces") 会带盘符（C:/workspaces）；容器侧路径不带，去掉后比较。
+        if len(root_norm) > 1 and root_norm[1] == ":" and not (
+                len(raw_norm) > 1 and raw_norm[1] == ":"):
+            root_norm = root_norm[2:]
+        if raw_norm == root_norm:
+            return ""
+        if raw_norm.startswith(root_norm + "/"):
+            return raw_norm[len(root_norm) + 1:]
+        return None
+
+    # 产出目录可能嵌在工作区挂载点内（/workspaces/output），必须先匹配更具体的产出根，
+    # 否则会被上面的工作区映射抢走，挂到宿主工作区而不是独立 output 目录。
+    host_out = os.getenv("SANDBOX_HOST_OUTPUT_DIR", "").strip()
+    if host_out:
+        rel = _rel(str(settings.sandbox_output_path))
+        if rel is not None:
+            return _join_host(host_out, rel)
+    host_ws = os.getenv("SANDBOX_HOST_WORKSPACE_ROOT", "").strip()
+    container_ws = os.getenv("SANDBOX_CONTAINER_WORKSPACE_ROOT", "/workspaces")
+    if host_ws:
+        rel = _rel(container_ws)
+        if rel is not None:
+            return _join_host(host_ws, rel)
     return str(Path(path).expanduser().resolve(strict=False))
 
 
