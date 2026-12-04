@@ -40,6 +40,7 @@ import com.verbot.task.entity.TaskStep;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
 import com.verbot.user.mapper.UserSettingMapper;
+import com.verbot.workspace.service.WorkspacePathResolver;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
@@ -55,6 +56,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -218,6 +220,37 @@ class TaskServiceImplTest {
         assertEquals(100L, data.getTaskId());
         assertEquals("created", data.getStatus());
         verify(taskMapper).insert(any(Task.class));
+    }
+
+    @Test
+    @DisplayName("新建：workspace_path 为空 → 默认工作区懒创建（默认根下时间戳目录），落库为 canonical")
+    void create_blankWorkspaceLazilyCreatesDefault() throws Exception {
+        Path defaultRoot = tempWorkspace.resolve("default-workspaces");
+        WorkspacePathGuard defaultGuard = new WorkspacePathGuard(
+                List.of(tempWorkspace.toString()), List.of(),
+                Path.of(System.getProperty("user.home")));
+        service.setWorkspacePathResolver(new WorkspacePathResolver(
+                defaultGuard, null, tempWorkspace.toString(), defaultRoot));
+
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        when(taskMapper.selectCount(any())).thenReturn(0L);
+        AtomicReference<Task> inserted = new AtomicReference<>();
+        doAnswer(inv -> {
+            Task t = inv.getArgument(0);
+            t.setId(102L);
+            inserted.set(t);
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        TaskCreateRequest request = createRequest(5L);
+        request.setWorkspacePath("   ");
+        service.create(1L, request);
+
+        Path created = Path.of(inserted.get().getWorkspacePath());
+        assertTrue(Files.isDirectory(created), "默认工作区目录应真实创建");
+        assertEquals(defaultRoot.toRealPath(), created.getParent());
+        assertTrue(created.getFileName().toString().matches("\\d{8}-\\d{6}-[0-9a-z]{4}"),
+                "默认工作区目录名应为 yyyyMMdd-HHmmss-xxxx，实际：" + created.getFileName());
     }
 
     @Test
@@ -1667,5 +1700,55 @@ class TaskServiceImplTest {
 
         // 第一次推进 executing，第二次退回 waiting_input
         verify(taskMapper, times(2)).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("AA-18 暂停：Python 接受后才把 executing 推进到 paused")
+    void pause_executingCallsPythonAndSetsPaused() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+
+        TaskActionData data = service.pause(1L, 50L);
+
+        assertEquals("paused", data.getStatus());
+        verify(pythonInternalClient).pauseTask(50L);
+        verify(taskMapper).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("AA-18 暂停：Python 失败不落 paused")
+    void pause_pythonFailureKeepsExecuting() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+        doThrow(new IllegalStateException("python down"))
+                .when(pythonInternalClient).pauseTask(50L);
+
+        assertThrows(BusinessException.class, () -> service.pause(1L, 50L));
+
+        verify(taskMapper, never()).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("AA-18 恢复：paused → executing，Python 失败回滚 paused")
+    void resume_pythonFailureRollsBackToPaused() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "paused"));
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        doThrow(new IllegalStateException("python down"))
+                .when(pythonInternalClient).resumeTask(50L);
+
+        assertThrows(BusinessException.class, () -> service.resume(1L, 50L));
+
+        // CAS paused→executing 与失败回滚 executing→paused 各一次
+        verify(taskMapper, times(2)).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("AA-18 恢复：已在执行 → 幂等返回，不重复调用 Python")
+    void resume_alreadyExecutingIsIdempotent() {
+        when(taskMapper.selectOne(any())).thenReturn(task(50L, 1L, 5L, "executing"));
+
+        TaskActionData data = service.resume(1L, 50L);
+
+        assertEquals("executing", data.getStatus());
+        verify(pythonInternalClient, never()).resumeTask(anyLong());
     }
 }

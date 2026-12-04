@@ -33,6 +33,9 @@ const props = withDefaults(
     /** 停止/重试下沉到当前轮卡片（页头不再持有）；仅 is_current 时渲染 */
     can_stop?: boolean
     can_retry?: boolean
+    /** AA-18：执行中可暂停 / 暂停后可恢复 */
+    can_pause?: boolean
+    can_resume?: boolean
     stop_phase?: 'idle' | 'requested' | 'stopped' | 'failed'
     stop_error?: string
   }>(),
@@ -43,6 +46,8 @@ const props = withDefaults(
     is_current: false,
     can_stop: false,
     can_retry: false,
+    can_pause: false,
+    can_resume: false,
     stop_phase: 'idle',
     stop_error: ''
   }
@@ -52,6 +57,8 @@ const emit = defineEmits<{
   'open-drawer': [task_id: number]
   stop: []
   retry: []
+  pause: []
+  resume: []
 }>()
 
 const cards_store = useSessionCardsStore()
@@ -105,7 +112,7 @@ const stop_text = computed(() => {
 const show_stopped = computed(() => props.is_current && props.stop_phase === 'stopped')
 /** 只有当前轮才显示停止/重试（历史轮 terminal，动作无意义） */
 const show_live_acts = computed(
-  () => props.is_current && !superseded.value && (props.can_stop || props.can_retry || show_stopped.value)
+  () => props.is_current && !superseded.value && (props.can_stop || props.can_pause || props.can_resume || props.can_retry || show_stopped.value)
 )
 
 function open_drawer(): void {
@@ -157,6 +164,26 @@ function open_drawer(): void {
           </svg>
           已安全停止
         </span>
+        <button
+          v-if="can_pause"
+          type="button"
+          class="se-task-card__act"
+          title="在安全边界暂停本轮任务"
+          data-aa18-pause
+          @click="emit('pause')"
+        >
+          ⏸ 暂停
+        </button>
+        <button
+          v-if="can_resume"
+          type="button"
+          class="se-task-card__act"
+          title="从安全边界恢复本轮任务"
+          data-aa18-resume
+          @click="emit('resume')"
+        >
+          ▶ 恢复
+        </button>
         <button
           v-if="can_stop"
           type="button"

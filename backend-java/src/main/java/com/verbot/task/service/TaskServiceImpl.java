@@ -65,6 +65,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.verbot.user.entity.UserSetting;
 import com.verbot.user.mapper.UserSettingMapper;
+import com.verbot.workspace.service.WorkspacePathResolver;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -135,6 +136,9 @@ public class TaskServiceImpl implements TaskService {
 
     private static final String STATUS_WAITING_INPUT = "waiting_input";
 
+    /** AA-18：运行中安全暂停（Python checkpoint 停在 pause_gate）。 */
+    private static final String STATUS_PAUSED = "paused";
+
     private static final String STATUS_ERROR = "error";
 
     private static final String STATUS_RETRYING = "retrying";
@@ -170,7 +174,8 @@ public class TaskServiceImpl implements TaskService {
 
     /** stop 允许收口的状态（P5/R7）：终态（done/cancelled/error）一律拒绝且不写库。 */
     private static final Set<String> STOPPABLE_STATUSES =
-            Set.of(STATUS_CREATED, STATUS_PLANNING, STATUS_EXECUTING, STATUS_WAITING_INPUT, STATUS_RETRYING);
+            Set.of(STATUS_CREATED, STATUS_PLANNING, STATUS_EXECUTING, STATUS_WAITING_INPUT,
+                    STATUS_RETRYING, STATUS_PAUSED);
 
     /** 初始占位步骤的步骤类型（P2.7：task_steps.step_type，缺省 action）。 */
     private static final String STEP_TYPE_ACTION = "action";
@@ -229,6 +234,16 @@ public class TaskServiceImpl implements TaskService {
 
     /** 工作区边界（V2-A2）：创建/派发前规范化与根约束。 */
     private final WorkspacePathGuard workspacePathGuard;
+
+    /**
+     * 工作区选择解析（工作区选择卡）：宿主 → 容器映射 + 默认工作区懒创建。
+     *
+     * <p>字段注入而非构造器注入：既有单测用 16 参构造器手工实例化，本卡只允许新增、
+     * 不改既有构造器签名（与 {@link #toolPermissionService} 同口径）。纯单测未注入时回落到
+     * {@link WorkspacePathResolver#devDefaults(WorkspacePathGuard)}。</p>
+     */
+    @Autowired
+    private WorkspacePathResolver workspacePathResolver;
 
     /**
      * 审批状态服务（V2-A1）。
@@ -296,6 +311,21 @@ public class TaskServiceImpl implements TaskService {
         this.planDecisionPythonClient = planDecisionPythonClient;
     }
 
+    /** 纯单测注入工作区解析器（生产由 Spring 字段注入）。 */
+    void setWorkspacePathResolver(WorkspacePathResolver workspacePathResolver) {
+        this.workspacePathResolver = workspacePathResolver;
+    }
+
+    /** 工作区解析器：未注入时按 Guard + 开发机默认根兜底（不改变既有单测行为）。 */
+    private WorkspacePathResolver workspaceResolver() {
+        WorkspacePathResolver resolver = workspacePathResolver;
+        if (resolver == null) {
+            resolver = WorkspacePathResolver.devDefaults(workspacePathGuard);
+            workspacePathResolver = resolver;
+        }
+        return resolver;
+    }
+
     // ---------------------------------------------------------------------
     // 对外接口：从登录态取 userId 后委托给带 userId 的内部实现（便于单测）
     // ---------------------------------------------------------------------
@@ -345,6 +375,16 @@ public class TaskServiceImpl implements TaskService {
     @Override
     public TaskPlanStepsData updatePlanSteps(long taskId, List<TaskPlanStep> steps) {
         return updatePlanSteps(requireLoginUserId(), taskId, steps);
+    }
+
+    @Override
+    public TaskActionData pause(long taskId) {
+        return pause(requireLoginUserId(), taskId);
+    }
+
+    @Override
+    public TaskActionData resume(long taskId) {
+        return resume(requireLoginUserId(), taskId);
     }
 
     @Override
@@ -419,7 +459,10 @@ public class TaskServiceImpl implements TaskService {
         String commandMode = normalizeCommandMode(request.getCommandMode());
         findOwnedAgent(userId, request.getAgentId());
         // V2-A2：workspace 校验/规范化必须在落库与 mandate 签发之前；失败不产生半任务/半授权。
-        String canonicalWorkspace = workspacePathGuard.normalizeWorkspace(request.getWorkspacePath());
+        // 工作区选择卡：空白 = 默认工作区（本请求内懒创建一次 yyyyMMdd-HHmmss-xxxx）；
+        // 非空 = 宿主 → 容器映射 + 白名单（原生选择器不绕过 allowed-roots）。
+        String canonicalWorkspace = workspaceResolver()
+                .resolveForCreate(request.getWorkspacePath()).normalizedPath();
 
         LocalDateTime now = LocalDateTime.now();
         Task task = new Task();
@@ -763,6 +806,65 @@ public class TaskServiceImpl implements TaskService {
         } catch (RuntimeException e) {
             throw new BusinessException(ResultCode.INTERNAL_ERROR, "计划步骤序列化失败");
         }
+    }
+
+    /**
+     * AA-18：请求暂停运行中任务。只有 Python 接受暂停请求后才把 Java 状态推进到 paused；
+     * Python 会在下一个 ReAct turn 边界落 checkpoint，再回调 paused（重复同状态幂等）。
+     */
+    TaskActionData pause(long userId, long taskId) {
+        Task task = findOwnedTask(userId, taskId);
+        if (STATUS_PAUSED.equals(task.getStatus())) {
+            return new TaskActionData(taskId, STATUS_PAUSED, "任务已暂停");
+        }
+        if (!Set.of(STATUS_EXECUTING, STATUS_RETRYING).contains(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "仅执行中任务可暂停（当前 " + task.getStatus() + "）");
+        }
+        try {
+            pythonInternalClient.pauseTask(taskId);
+        } catch (RuntimeException ex) {
+            log.warn("Python 未接受暂停请求（task_id={}）：{}", taskId, ex.getMessage());
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "任务当前无法暂停，请稍后重试");
+        }
+        if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_PAUSED,
+                Set.of(STATUS_EXECUTING, STATUS_RETRYING))) {
+            Task latest = taskMapper.selectById(taskId);
+            if (latest != null && STATUS_PAUSED.equals(latest.getStatus())) {
+                return new TaskActionData(taskId, STATUS_PAUSED, "任务已暂停");
+            }
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，暂停未生效");
+        }
+        return new TaskActionData(taskId, STATUS_PAUSED, "暂停请求已生效，等待安全边界");
+    }
+
+    /**
+     * AA-18：恢复暂停任务。先 CAS paused→executing 再调 Python；Python 失败则回滚 paused。
+     */
+    TaskActionData resume(long userId, long taskId) {
+        Task task = findOwnedTask(userId, taskId);
+        if (Set.of(STATUS_EXECUTING, STATUS_RETRYING).contains(task.getStatus())) {
+            return new TaskActionData(taskId, task.getStatus(), "任务已在执行");
+        }
+        if (!STATUS_PAUSED.equals(task.getStatus())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "仅暂停任务可恢复（当前 " + task.getStatus() + "）");
+        }
+        assertActiveOrConverge(task, userId);
+        if (!taskWriteTxService.advanceStatus(taskId, userId, STATUS_EXECUTING,
+                Set.of(STATUS_PAUSED))) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "任务状态已变化，恢复未生效");
+        }
+        try {
+            pythonInternalClient.resumeTask(taskId);
+        } catch (RuntimeException ex) {
+            taskWriteTxService.advanceStatus(taskId, userId, STATUS_PAUSED,
+                    Set.of(STATUS_EXECUTING));
+            log.warn("Python 恢复任务失败，已回滚 paused（task_id={}）：{}", taskId, ex.getMessage());
+            throw new BusinessException(ResultCode.PARAM_INVALID, "恢复失败，任务仍保持暂停");
+        }
+        return new TaskActionData(taskId, STATUS_EXECUTING, "已从安全边界恢复执行");
     }
 
     /**
@@ -1327,12 +1429,13 @@ public class TaskServiceImpl implements TaskService {
         boolean idle = taskRunService.findActiveRun(taskId) == null;
         boolean converge = STATUS_CREATED.equals(status)
                 || STATUS_WAITING_INPUT.equals(status)
+                || STATUS_PAUSED.equals(status)
                 || ((STATUS_PLANNING.equals(status) || STATUS_EXECUTING.equals(status)) && idle);
         if (!converge || !taskWriteTxService.convergeRevokedTask(taskId, userId, TaskMandateService.REVOKED_MESSAGE)) {
             return;
         }
         log.warn("任务授权撤销后已收敛为 error：task_id={} 原状态={}", taskId, status);
-        if (!STATUS_WAITING_INPUT.equals(status)) {
+        if (!STATUS_WAITING_INPUT.equals(status) && !STATUS_PAUSED.equals(status)) {
             return;
         }
         // 挂起的图不会自行退出，且 Python 仍占用 task_id（内存态 _running_tasks）；

@@ -25,7 +25,7 @@ public class CallbackTaskStatusRequest {
     /** 运行 ID（P5/V2，可选）：绑定 {@code task_runs.run_id}；旧版 Python 缺省时按旧行为只更新 tasks。 */
     private String runId;
 
-    /** 任务状态：planning/executing/waiting_input/done/error/retrying/cancelled。 */
+    /** 任务状态：planning/executing/waiting_input/paused/done/error/retrying/cancelled。 */
     @NotBlank(message = "不能为空")
     private String status;
 

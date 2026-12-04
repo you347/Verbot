@@ -56,6 +56,8 @@ const props = withDefaults(
     /** 停止/重试下沉到当前轮任务卡（页头不再持有）；仅 is_current 卡渲染 */
     can_stop?: boolean
     can_retry?: boolean
+    can_pause?: boolean
+    can_resume?: boolean
     stop_phase?: 'idle' | 'requested' | 'stopped' | 'failed'
     stop_error?: string
   }>(),
@@ -71,6 +73,8 @@ const props = withDefaults(
     error: '',
     can_stop: false,
     can_retry: false,
+    can_pause: false,
+    can_resume: false,
     stop_phase: 'idle',
     stop_error: ''
   }
@@ -81,6 +85,8 @@ const emit = defineEmits<{
   'open-task': [task_id: number]
   stop: []
   retry: []
+  pause: []
+  resume: []
 }>()
 
 /**
@@ -439,11 +445,15 @@ defineExpose({ scroll_el: () => stream_ref.value })
             :is_current="is_current_round(m.task_id)"
             :can_stop="can_stop"
             :can_retry="can_retry"
+            :can_pause="can_pause"
+            :can_resume="can_resume"
             :stop_phase="stop_phase"
             :stop_error="stop_error"
             @open-drawer="emit('open-task', $event)"
             @stop="emit('stop')"
             @retry="emit('retry')"
+            @pause="emit('pause')"
+            @resume="emit('resume')"
           >
             <template v-if="$slots['task-clarify']" #clarify="slot">
               <slot name="task-clarify" v-bind="slot" />

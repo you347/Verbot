@@ -19,6 +19,8 @@ import com.verbot.agent.dto.response.AgentDraftData;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 
+import java.util.Map;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -105,6 +107,16 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     @Override
     public void stopTask(long taskId, TaskStopPayload payload) {
         post("/api/v1/tasks/" + taskId + "/stop", payload, "停止任务");
+    }
+
+    @Override
+    public void pauseTask(long taskId) {
+        post("/api/v1/tasks/" + taskId + "/pause", Map.of(), "暂停任务");
+    }
+
+    @Override
+    public void resumeTask(long taskId) {
+        post("/api/v1/tasks/" + taskId + "/resume", Map.of(), "恢复任务");
     }
 
     @Override

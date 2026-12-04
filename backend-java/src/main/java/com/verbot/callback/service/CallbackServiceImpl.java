@@ -107,7 +107,7 @@ public class CallbackServiceImpl implements CallbackService {
 
     /** tasks 表允许通过回调设置的状态（schema.sql：created/planning/executing/waiting_input/done/error/retrying/cancelled）。 */
     private static final Set<String> TASK_STATUSES = Set.of(
-            "planning", "executing", "waiting_input", "done", "error", "retrying", "cancelled");
+            "planning", "executing", "waiting_input", "paused", "done", "error", "retrying", "cancelled");
 
     /** task_steps 表允许的步骤状态（schema.sql：pending/executing/done/error/skipped）。 */
     private static final Set<String> STEP_STATUSES = Set.of(
@@ -130,11 +130,12 @@ public class CallbackServiceImpl implements CallbackService {
      * 反向迁移（如 executing → planning）是乱序回调，一律拒绝。</p>
      */
     private static final Map<String, Set<String>> LEGACY_NON_TERMINAL_TRANSITIONS = Map.of(
-            "created", Set.of("planning", "executing", "waiting_input", "retrying"),
-            "planning", Set.of("planning", "executing", "waiting_input", "retrying"),
-            "executing", Set.of("executing", "waiting_input", "retrying"),
+            "created", Set.of("planning", "executing", "waiting_input", "retrying", "paused"),
+            "planning", Set.of("planning", "executing", "waiting_input", "retrying", "paused"),
+            "executing", Set.of("executing", "waiting_input", "retrying", "paused"),
             "waiting_input", Set.of("waiting_input", "executing", "retrying"),
-            "retrying", Set.of("retrying", "planning", "executing", "waiting_input"));
+            "retrying", Set.of("retrying", "planning", "executing", "waiting_input", "paused"),
+            "paused", Set.of("paused", "executing", "waiting_input", "retrying"));
 
     /** 被拒绝回调的审计事件类型（P5/B3；{@code task_events} 只追加）。 */
     private static final String EVENT_REPORT_REJECTED = "report_rejected";
@@ -147,7 +148,7 @@ public class CallbackServiceImpl implements CallbackService {
 
     /** 非终态回调状态：run 进入 running（P5/V2）。 */
     private static final Set<String> RUNNING_REPORT_STATUSES = Set.of(
-            "planning", "executing", "retrying", "waiting_input");
+            "planning", "executing", "retrying", "waiting_input", "paused");
 
     /** 终态任务映射到的步骤收口状态：error→error，cancelled→skipped，其余→done。 */
     private static String terminalStepStatus(String taskStatus) {

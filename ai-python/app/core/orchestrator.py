@@ -48,6 +48,7 @@ plan 模式确认机制（P2/T21 起改为 LangGraph ``interrupt``）
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import inspect
 import json
@@ -154,6 +155,8 @@ class TaskRunContext:
     mandate_allowed_tools: list[str] = field(default_factory=list)
     cancelled: bool = False
     waiting_confirmation: bool = False
+    #: AA-18：已安全暂停（checkpoint 停在 ``pause_gate``），等待 resume。
+    paused: bool = False
     #: SE-6B：澄清挂起（与 plan 确认并列，用于 ctx 保留判定与续跑路由）。
     waiting_clarify: bool = False
     confirmed_plan_steps: list[dict[str, Any]] = field(default_factory=list)
@@ -180,6 +183,21 @@ class TaskRunContext:
 #: P5/V2：判重/恢复的**真源是 Java ``task_runs``**，本表只缓存本进程已加载的上下文，
 #: 不得据它跨进程推断 run 是否仍在运行。
 _running_tasks: dict[int, TaskRunContext] = {}
+
+#: AA-18：暂停请求旗标（turn 边界消费）。只对本进程运行中的任务生效；
+#: 跨进程 pause 由 Java 状态机 + 重启后的 breadcrumb/checkpoint 恢复兜底。
+_pause_requested: set[int] = set()
+
+#: AA-18：resume 防重（同一 task 只允许一个后台续跑协程）。
+_resume_inflight: set[int] = set()
+
+
+class PauseRequested(Exception):
+    """AA-18：ReAct turn 边界收到暂停请求，携带可持久化快照。"""
+
+    def __init__(self, snapshot: dict[str, Any]) -> None:
+        super().__init__("run pause requested")
+        self.snapshot = snapshot
 
 #: R-10P：本进程观察到的 ``task_id -> parent_task_id``（delegate/团队子任务）。
 #: 仅用于 ``TaskExecuteRequest.parent_task_id`` 的深度（≤2）与关系校验，
@@ -996,6 +1014,12 @@ class TaskGraphState(TypedDict, total=False):
     clarify_questions: list[dict[str, Any]]
     clarify_routes: list[dict[str, Any]]
     clarify_memory: dict[str, Any]
+    # ---- AA-18：安全暂停/恢复（turn 边界快照；空 = 未暂停）----
+    #: True 时 execute 刚在安全边界停下，条件边路由到无副作用的 pause_gate。
+    paused: bool
+    #: 可持久化续跑快照（messages/tool_trace/plan_progress/verifications/budget/step_order）。
+    #: 由 checkpoint 落盘；resume 后 execute 从该快照继续，不重放已完成的工具。
+    pause_snapshot: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
@@ -1841,23 +1865,25 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
     input_text: str = state["input_text"]
     conversation_history: list[dict[str, str]] = list(state.get("conversation_history", []))
     workspace_path: str = state.get("workspace_path") or (agent_config.workspace_path or "")
+    raw_snapshot = state.get("pause_snapshot")
+    pause_seed: Optional[dict[str, Any]] = (
+        dict(raw_snapshot) if isinstance(raw_snapshot, Mapping) and raw_snapshot else None
+    )
 
     # V3-P 安全点：每轮执行开始前重校验授权（已撤销则抛 MandateRevokedError 收尾）。
     _assert_mandate_active(task_id)
 
     logger.info("节点 execute：task_id=%s 调 LLM 生成回复（ReAct 工具循环）", task_id)
 
-    # 把用户输入追加到对话历史
-    conversation_history.append({"role": "user", "content": input_text})
-
-    # 推送进度
-    await _emit_task_progress(
-        state, step_order=2, total_steps=_estimate_total_steps(state["command_mode"]),
-        progress=50, step_description="正在生成回复", tool_used="llm_chat",
-    )
-
-    # 推送 conversation_message（user 消息，让前端实时显示）
-    await _emit_conversation_message(state, role="user", content=input_text)
+    if pause_seed is None:
+        # 首次进入：把用户输入追加到对话历史并展示。resume 时快照里已有 user 消息，
+        # 重放这两步会产生重复消息/事件。
+        conversation_history.append({"role": "user", "content": input_text})
+        await _emit_task_progress(
+            state, step_order=2, total_steps=_estimate_total_steps(state["command_mode"]),
+            progress=50, step_description="正在生成回复", tool_used="llm_chat",
+        )
+        await _emit_conversation_message(state, role="user", content=input_text)
 
     # 调 LLM 生成回复（内部走 ReAct 工具循环）
     # 【注意】私有短期记忆（D43）只作为**上下文**喂给 LLM，**不并入** conversation_history：
@@ -1866,20 +1892,42 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         *state.get("short_term_context", []),
         *conversation_history,
     ]
-    tool_trace: list[dict[str, Any]] = []
-    verifications: list[VerificationResult] = []
-    budget_state: dict[str, Any] = {
-        "limit": state.get("token_budget"),
-        "used": int(state.get("tokens_used") or 0),
-        "warned": bool(state.get("budget_warned")),
-        "exceeded": False,
-    }
-    # R-02 执行对账：计划模式下初始化「计划 vs 实际」（全部 pending）；
-    # goal 模式无计划 → None，不产生 extra/对账上报。
-    plan_steps_state = list(state.get("plan_steps") or [])
-    plan_progress: Optional[list[dict[str, Any]]] = (
-        _init_plan_progress(plan_steps_state) if plan_steps_state else None
-    )
+    if pause_seed is not None:
+        tool_trace = list(pause_seed.get("tool_trace") or [])
+        verifications = [
+            VerificationResult(
+                tool=str(item.get("tool") or ""),
+                status=str(item.get("status") or "unverified"),
+                reason=str(item.get("reason") or ""),
+                evidence=item.get("evidence"),
+            )
+            for item in (pause_seed.get("verification_blockers") or [])
+            if isinstance(item, Mapping)
+        ]
+        budget_state = {
+            "limit": state.get("token_budget"),
+            "used": int(state.get("tokens_used") or 0),
+            "warned": bool(state.get("budget_warned")),
+            "exceeded": False,
+        }
+        budget_state.update(dict(pause_seed.get("budget") or {}))
+        plan_steps_state = list(pause_seed.get("plan_steps") or state.get("plan_steps") or [])
+        plan_progress = list(pause_seed.get("plan_progress") or [])
+    else:
+        tool_trace = []
+        verifications = []
+        budget_state = {
+            "limit": state.get("token_budget"),
+            "used": int(state.get("tokens_used") or 0),
+            "warned": bool(state.get("budget_warned")),
+            "exceeded": False,
+        }
+        # R-02 执行对账：计划模式下初始化「计划 vs 实际」（全部 pending）；
+        # goal 模式无计划 → None，不产生 extra/对账上报。
+        plan_steps_state = list(state.get("plan_steps") or [])
+        plan_progress = (
+            _init_plan_progress(plan_steps_state) if plan_steps_state else None
+        )
     try:
         assistant_content = await _call_llm_for_reply(
             agent_config,
@@ -1893,7 +1941,26 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
             trace=tool_trace,
             budget=budget_state,
             verifications=verifications,
+            seed=pause_seed,
         )
+    except PauseRequested as paused:
+        # AA-18：turn 边界安全暂停。回写快照后由 pause_gate interrupt 落 checkpoint；
+        # 不执行完成闸/assistant 消息，也不释放运行上下文。
+        snap = paused.snapshot
+        logger.info(
+            "任务在安全边界暂停：task_id=%s step=%s", task_id, snap.get("step_order")
+        )
+        return {
+            "paused": True,
+            "pause_snapshot": snap,
+            "conversation_history": conversation_history,
+            "tool_trace": list(snap.get("tool_trace") or []),
+            "tokens_used": int((snap.get("budget") or {}).get("used") or 0),
+            "budget_warned": bool((snap.get("budget") or {}).get("warned")),
+            "budget_exceeded": False,
+            "verification_blockers": list(snap.get("verification_blockers") or []),
+            "plan_progress": list(snap.get("plan_progress") or []),
+        }
     finally:
         # WB-2b：任务结束（含异常/取消路径）关闭 MCP client。只断开连接、不删工具目录，
         # 下一轮任务按需重连；关闭失败只 WARN，不掩盖任务原始异常。
@@ -1996,7 +2063,34 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
         "verification_blockers": blocker_payload,
         # R-02：计划 vs 实际（plan 模式；goal 模式为空列表）。
         "plan_progress": list(plan_progress),
+        # AA-18：正常结束/续跑完成都清空暂停态与快照。
+        "paused": False,
+        "pause_snapshot": {},
     }
+
+
+async def pause_gate_node(state: TaskGraphState) -> dict[str, Any]:
+    """AA-18：无副作用的暂停闸门。首次进入 ``interrupt`` 挂起；resume 后放行回 execute。
+
+    关键：本节点在 ``interrupt`` 之前不做任何工具/消息副作用，因此 LangGraph
+    “节点重启”只重放本节点，不会重放 execute 里的工具调用。
+    """
+    from langgraph.types import interrupt  # noqa: WPS433
+
+    interrupt(
+        {
+            "kind": "run_pause",
+            "task_id": int(state.get("task_id") or 0),
+            "run_id": str(state.get("run_id") or ""),
+            "step_order": int((state.get("pause_snapshot") or {}).get("step_order") or 0),
+        }
+    )
+    return {"paused": False}
+
+
+def _route_after_execute(state: TaskGraphState) -> str:
+    """AA-18：在安全边界暂停时先过 pause_gate，否则正常持久化。"""
+    return "pause_gate" if bool(state.get("paused")) else "persist"
 
 
 async def _run_proactive_hook(hook: str, task: dict[str, Any]) -> None:
@@ -2075,7 +2169,7 @@ async def persist_node(state: TaskGraphState) -> dict[str, Any]:
                     )
 
         # 任务状态回调：status 必须落在契约枚举内（CallbackTaskStatusRequest 枚举：
-        # planning/executing/waiting_input/done/error/retrying/cancelled），完成态取 "done"。
+        # planning/executing/waiting_input/paused/done/error/retrying/cancelled），完成态取 "done"。
         # 调用采用【关键字参数，参数名与 T7 强类型化的模型字段同名】——T7 会把本方法的
         # 入参由 dict 改为强类型模型（见 P1-Wave2任务提示词.md 附录 B #2 的交叉点约定）。
         #
@@ -2301,6 +2395,7 @@ def build_worker_graph(*, thread_namespace: str = "task", checkpointer: Any = No
     graph.add_node("await_confirmation", await_confirmation_node)
     graph.add_node("plan_rejected", plan_rejected_node)
     graph.add_node("execute", execute_node)
+    graph.add_node("pause_gate", pause_gate_node)
     graph.add_node("persist", persist_node)
     graph.add_node("notify", notify_node)
 
@@ -2340,7 +2435,12 @@ def build_worker_graph(*, thread_namespace: str = "task", checkpointer: Any = No
         },
     )
     graph.add_edge("plan_rejected", END)
-    graph.add_edge("execute", "persist")
+    graph.add_conditional_edges(
+        "execute",
+        _route_after_execute,
+        {"pause_gate": "pause_gate", "persist": "persist"},
+    )
+    graph.add_edge("pause_gate", "execute")
     graph.add_edge("persist", "notify")
     graph.add_edge("notify", END)
 
@@ -2884,7 +2984,24 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         }
         result = await graph.ainvoke(initial_state, config=config)
         if isinstance(result, dict):
-            if "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
+            if "__interrupt__" in result and _is_pause_interrupt(
+                    _first_interrupt_value(result)):
+                interrupt_payload = _first_interrupt_value(result) or {}
+                ctx.paused = True
+                ctx.waiting_confirmation = False
+                ctx.waiting_clarify = False
+                await _emit_checkpoint_saved(
+                    ctx=ctx,
+                    graph=graph,
+                    config=config,
+                    thread_id=str(config["configurable"]["thread_id"]),
+                    node="pause_gate",
+                    seq_hint=f"pause-{int((interrupt_payload or {}).get('step_order') or 0)}",
+                )
+                await _remember_ctx_breadcrumb(ctx)
+                await _report_task_paused(ctx)
+                logger.info("任务已安全暂停：task_id=%s", ctx.task_id)
+            elif "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
                 # WB-3d：只在 interrupt 挂起时记 checkpoint_saved（AG-6 D8，不按 super-step）。
                 interrupt_payload = _first_interrupt_value(result)
                 await _emit_checkpoint_saved(
@@ -2934,7 +3051,7 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
         # plan 模式图挂起在 interrupt、等用户确认，须保留 ctx 供
         # ``submit_user_input`` → ``_resume_task_graph``（其自身 finally 负责释放）。
         # 心跳同理：挂起期间保留，ctx 真正释放时才取消。
-        if not ctx.waiting_confirmation and not ctx.waiting_clarify:
+        if not ctx.waiting_confirmation and not ctx.waiting_clarify and not ctx.paused:
             from app.core import steer  # noqa: WPS433
 
             # SE-7B：run 结束 → 未注入项降级（不自动重发）+ 清计数（幂等）。
@@ -3014,6 +3131,22 @@ async def _park_for_plan_confirmation(ctx: TaskRunContext, result: Mapping[str, 
         )
     except Exception:  # noqa: BLE001 - 播报失败不阻断挂起语义
         logger.warning("plan 挂起播报失败：task_id=%s", ctx.task_id)
+
+
+async def _report_task_paused(ctx: TaskRunContext) -> None:
+    """AA-18：暂停已真正落到 checkpoint 后回调 Java（best-effort，不改变暂停事实）。"""
+    try:
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_task_status(
+            task_id=ctx.task_id,
+            status="paused",
+            run_id=ctx.run_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "pause 状态回调失败（task_id=%s）：%s", ctx.task_id, type(exc).__name__
+        )
 
 
 async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
@@ -3225,6 +3358,7 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
 
     clarify_wait = False
     plan_wait = False
+    pause_wait = False
     try:
         # V3-P 安全点：恢复前重校验授权；已撤销则不 resume，直接走错误收尾（error 回调带 run_id）。
         _assert_mandate_active(ctx.task_id)
@@ -3253,7 +3387,23 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
         )
         result = await graph.ainvoke(Command(resume=decision), config=config)
         if isinstance(result, dict):
-            if "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
+            if "__interrupt__" in result and _is_pause_interrupt(
+                    _first_interrupt_value(result)):
+                interrupt_payload = _first_interrupt_value(result) or {}
+                ctx.paused = True
+                pause_wait = True
+                await _emit_checkpoint_saved(
+                    ctx=ctx,
+                    graph=graph,
+                    config=config,
+                    thread_id=str(config["configurable"]["thread_id"]),
+                    node="pause_gate",
+                    seq_hint=f"pause-{int((interrupt_payload or {}).get('step_order') or 0)}",
+                )
+                await _remember_ctx_breadcrumb(ctx)
+                await _report_task_paused(ctx)
+                logger.info("任务续跑后再次安全暂停：task_id=%s", ctx.task_id)
+            elif "__interrupt__" in result and _is_clarify_interrupt(_first_interrupt_value(result)):
                 interrupt_payload = _first_interrupt_value(result)
                 await _emit_checkpoint_saved(
                     ctx=ctx,
@@ -3296,13 +3446,15 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
     finally:
         ctx.waiting_confirmation = plan_wait
         ctx.waiting_clarify = clarify_wait
+        ctx.paused = pause_wait
         _task_handles.pop(ctx.task_id, None)
-        if clarify_wait or plan_wait:
-            # 再次挂起（新一轮澄清 / 计划确认）：run 未结束，保留 ctx 与心跳。
+        if clarify_wait or plan_wait or pause_wait:
+            # 再次挂起（新一轮澄清 / 计划确认 / 暂停）：run 未结束，保留 ctx 与心跳。
             logger.info(
-                "续跑后再次挂起（clarify=%s plan=%s），保留运行上下文：task_id=%s",
+                "续跑后再次挂起（clarify=%s plan=%s pause=%s），保留运行上下文：task_id=%s",
                 clarify_wait,
                 plan_wait,
+                pause_wait,
                 ctx.task_id,
             )
         else:
@@ -3346,6 +3498,11 @@ def _first_interrupt_value(result: Mapping[str, Any]) -> Any:
 def _is_clarify_interrupt(payload: Any) -> bool:
     """clarify 卡载荷带 resumeToken + status；plan 确认载荷带 plan_steps/ask。"""
     return isinstance(payload, Mapping) and "resumeToken" in payload and "status" in payload
+
+
+def _is_pause_interrupt(payload: Any) -> bool:
+    """AA-18：pause_gate 的挂起载荷（kind=run_pause）。"""
+    return isinstance(payload, Mapping) and payload.get("kind") == "run_pause"
 
 
 async def resume_task_graph_for_clarify(task_id: int, decision: Any) -> None:
@@ -3408,6 +3565,69 @@ async def _stop_supervisor_task(ctx: TaskRunContext) -> dict[str, Any]:
     return {"task_id": ctx.task_id, "status": "stopped"}
 
 
+async def request_pause_task(task_id: int) -> dict[str, Any]:
+    """AA-18：请求在下一个安全边界暂停（不打断正在执行的工具批次）。"""
+    ctx = _running_tasks.get(task_id)
+    if ctx is None:
+        raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
+    if ctx.waiting_confirmation or ctx.waiting_clarify:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "任务当前在等待用户输入，不能暂停",
+            http_status=409,
+        )
+    if ctx.paused:
+        return {"task_id": task_id, "status": "paused", "applied": True, "duplicate": True}
+    if not ctx.cancelled:
+        _pause_requested.add(task_id)
+    return {"task_id": task_id, "status": "pause_requested", "applied": True,
+            "duplicate": False}
+
+
+async def request_resume_task(task_id: int) -> dict[str, Any]:
+    """AA-18：从 pause_gate checkpoint 续跑；同一 task 只允许一个续跑协程。"""
+    if task_id in _resume_inflight:
+        return {"task_id": task_id, "status": "resuming", "applied": False,
+                "duplicate": True}
+    ctx = _running_tasks.get(task_id)
+    if ctx is None:
+        ctx = await _restore_ctx_breadcrumb(task_id)
+        if ctx is not None:
+            _running_tasks[task_id] = ctx
+    if ctx is None:
+        raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
+    if not ctx.paused:
+        if task_id in _pause_requested:
+            # 暂停请求尚未落到边界：撤销请求，用户继续执行。
+            _pause_requested.discard(task_id)
+            return {"task_id": task_id, "status": "executing", "applied": False,
+                    "reason": "pause_cancelled"}
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            "任务当前不在暂停状态",
+            http_status=409,
+        )
+    _pause_requested.discard(task_id)
+    ctx.paused = False
+    ctx.waiting_confirmation = False
+    ctx.waiting_clarify = False
+    _resume_inflight.add(task_id)
+    handle = asyncio.create_task(
+        _resume_task_graph(ctx, decision={"kind": "run_resume"})
+    )
+    _task_handles[task_id] = handle
+
+    def _done(_task: asyncio.Task[Any]) -> None:
+        _resume_inflight.discard(task_id)
+        if _task_handles.get(task_id) is _task:
+            _task_handles.pop(task_id, None)
+
+    handle.add_done_callback(_done)
+    logger.info("任务恢复执行：task_id=%s run_id=%s", task_id, ctx.run_id)
+    return {"task_id": task_id, "status": "executing", "applied": True,
+            "duplicate": False}
+
+
 async def stop_task(task_id: int) -> dict[str, Any]:
     """停止指定任务（``POST /api/v1/tasks/{task_id}/stop``，文档 12.2）。
 
@@ -3424,6 +3644,8 @@ async def stop_task(task_id: int) -> dict[str, Any]:
     if ctx is None:
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
 
+    _pause_requested.discard(task_id)
+    ctx.paused = False
     ctx.cancelled = True
     # P5/R3：supervisor 父任务走级联停止（父/子句柄 + 全部 run 心跳）。
     if ctx.is_supervisor:
@@ -4143,6 +4365,8 @@ async def _remember_ctx_breadcrumb(ctx: TaskRunContext) -> None:
                 "plan_hash": ctx.plan_hash,
                 "plan_version": ctx.plan_version,
                 "plan_revision": ctx.plan_revision,
+                # AA-18：暂停态随面包屑存活；进程重启后 resume 仍能识别。
+                "paused": bool(ctx.paused),
             },
             ensure_ascii=False,
         )
@@ -4230,6 +4454,8 @@ async def _restore_ctx_breadcrumb(task_id: int) -> Optional[TaskRunContext]:
                 if data.get("parent_task_id") is not None
                 else None
             ),
+            # AA-18：旧面包屑无该字段 → False（未暂停，保持旧行为）。
+            paused=bool(data.get("paused")),
         )
     except Exception:  # noqa: BLE001
         logger.warning("读任务上下文面包屑失败：task_id=%s", task_id, exc_info=True)
@@ -4617,6 +4843,8 @@ async def _emit_checkpoint_resumed(
 
 def _resume_kind_and_hint(decision: Any) -> tuple[str, str]:
     """resume 类型 + 稳定 seq_hint（clarify token 只取哈希，不存可重放 token）。"""
+    if isinstance(decision, Mapping) and decision.get("kind") == "run_resume":
+        return "run_resume", "pause"
     if isinstance(decision, Mapping) and decision.get("resumeToken"):
         token = str(decision.get("resumeToken") or "")
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
@@ -6489,6 +6717,7 @@ async def _call_llm_for_reply(
     trace: Optional[list[dict[str, Any]]] = None,
     budget: Optional[dict[str, Any]] = None,
     verifications: Optional[list[VerificationResult]] = None,
+    seed: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """调 LLM 生成最终回复：**ReAct 工具循环**（P1 落地设计 §5.2 / §5.3）。
 
@@ -6732,11 +6961,42 @@ async def _call_llm_for_reply(
             failure_streak_count = 1
         return failure_streak_count
 
+    if seed is not None:
+        # AA-18 resume：直接复用暂停前的消息/轮次/熔断计数，避免重建上下文与重放工具。
+        seeded_messages = seed.get("messages")
+        if isinstance(seeded_messages, list) and seeded_messages:
+            messages = list(seeded_messages)
+        step_order = int(seed.get("step_order") or 0)
+        raw_key = seed.get("failure_streak_key")
+        if isinstance(raw_key, (list, tuple)) and len(raw_key) == 2:
+            failure_streak_key = (str(raw_key[0]), str(raw_key[1]))
+            failure_streak_count = int(seed.get("failure_streak_count") or 0)
+
     from app.core import steer  # noqa: WPS433
 
     for _turn in range(max_turns):
         # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权（子 run 同时校验父授权）。
         _assert_child_mandates_active(state, task_id)
+        if task_id is not None and int(task_id) in _pause_requested:
+            # AA-18：只在上一个 turn 的工具批次全部完成后暂停；快照可持久化到 checkpoint。
+            _pause_requested.discard(int(task_id))
+            raise PauseRequested(
+                {
+                    "messages": copy.deepcopy(messages),
+                    "tool_trace": copy.deepcopy(trace or []),
+                    "plan_progress": copy.deepcopy(plan_progress or []),
+                    "verification_blockers": [
+                        item.to_dict() for item in (verifications or [])
+                    ],
+                    "plan_steps": copy.deepcopy(plan_steps or []),
+                    "budget": copy.deepcopy(budget or {}),
+                    "step_order": int(step_order),
+                    "failure_streak_key": list(failure_streak_key)
+                    if failure_streak_key
+                    else None,
+                    "failure_streak_count": int(failure_streak_count),
+                }
+            )
         # SE-7B：turn 边界注入插话（上次工具回填已完成、下次 LLM 调用未开始；禁 mid-token）。
         if state is not None and task_id is not None:
             injected = await steer.inject_at_boundary(state, step_order=max(1, step_order))

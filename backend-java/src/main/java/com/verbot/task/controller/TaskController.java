@@ -218,6 +218,18 @@ public class TaskController {
         return ApiResponse.ok(taskService.stop(taskId));
     }
 
+    /** AA-18：运行中安全暂停（下一个 ReAct turn 边界生效）。 */
+    @PostMapping("/{task_id}/pause")
+    public ApiResponse<TaskActionData> pause(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(taskService.pause(taskId));
+    }
+
+    /** AA-18：从安全边界恢复。 */
+    @PostMapping("/{task_id}/resume")
+    public ApiResponse<TaskActionData> resume(@PathVariable("task_id") long taskId) {
+        return ApiResponse.ok(taskService.resume(taskId));
+    }
+
     @PostMapping("/{task_id}/retry")
     public ApiResponse<TaskRetryData> retry(@PathVariable("task_id") long taskId) {
         return ApiResponse.ok(taskService.retry(taskId));

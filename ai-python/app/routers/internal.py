@@ -140,6 +140,34 @@ async def stop_task(
 
 
 @router.post(
+    "/tasks/{task_id}/pause",
+    response_model=InternalResponse,
+    summary="请求任务在安全边界暂停（AA-18）",
+)
+async def pause_task(
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """请求暂停；实际生效点在 ReAct turn 边界，由 Java 状态机等待 paused 回调。"""
+    logger.info("收到暂停任务请求：task_id=%s", task_id)
+    data = await orchestrator.request_pause_task(task_id)
+    return InternalResponse(data=data)
+
+
+@router.post(
+    "/tasks/{task_id}/resume",
+    response_model=InternalResponse,
+    summary="从安全边界恢复任务（AA-18）",
+)
+async def resume_task(
+    task_id: Annotated[int, Path(description="任务 ID")],
+) -> InternalResponse:
+    """从 pause_gate checkpoint 续跑（复用 mandate 复核与 run 心跳）。"""
+    logger.info("收到恢复任务请求：task_id=%s", task_id)
+    data = await orchestrator.request_resume_task(task_id)
+    return InternalResponse(data=data)
+
+
+@router.post(
     "/tasks/{task_id}/mandate/revoked",
     response_model=InternalResponse,
     summary="通知 Python 任务 Mandate 已撤销（V3-P）",
