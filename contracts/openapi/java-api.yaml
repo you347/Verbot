@@ -1114,6 +1114,43 @@ paths:
                       data:
                         $ref: '#/components/schemas/WorkspaceItem'
 
+  /api/v1/workspaces/resolve:
+    post:
+      operationId: workspaceResolve
+      tags:
+        - workspace
+      summary: 解析工作区路径（只读；宿主 → 容器映射）
+      description: |
+        工作区选择卡新增。把原生文件夹选择器（Tauri）、浏览器目录树或手动输入得到的路径
+        交给后端统一校验：宿主根内路径相对映射为 `container_root/<relative>`；已是容器路径则
+        透传；最终一律再过工作区白名单（存在、是目录、无链接、allowed-roots 内）。
+        本接口**只读**：不建目录、不落库。空白 path 返回空 normalized_path，
+        表示「默认工作区」——真正的 `yyyyMMdd-HHmmss-xxxx` 目录在首次发送消息时懒创建。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceResolveRequest'
+      responses:
+        '200':
+          description: 解析成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WorkspaceResolveData'
+        '400':
+          description: 路径非法/不存在/相对/UNC（业务码 40001）
+        '401':
+          description: 未登录（业务码 40101）
+        '403':
+          description: 不在宿主根或容器根内（业务码 40301）
+
   # ===========================================================================
   # 六、Skill 管理接口（tag: skill，只读）
   # ===========================================================================
@@ -1192,7 +1229,7 @@ paths:
         - name: status
           in: query
           required: false
-          description: 任务状态过滤（created / planning / executing / waiting_input / done / error / retrying / cancelled；与 database/schema.sql tasks.status 一致，无 running / failed）
+          description: 任务状态过滤（created / planning / executing / waiting_input / paused / done / error / retrying / cancelled；与 database/schema.sql tasks.status 一致，无 running / failed）
           schema:
             type: string
         - name: session_id
@@ -1618,6 +1655,86 @@ paths:
           description: 任务不存在（业务码 40401）
         '409':
           description: 任务不在 planning 状态（已开始执行或已结束），计划已锁定
+
+  /api/v1/tasks/{task_id}/pause:
+    post:
+      operationId: taskPause
+      tags:
+        - task
+      summary: 在安全边界暂停运行中任务（AA-18）
+      description: |
+        仅 owner；仅 executing/retrying 可暂停。Java 先请求 Python，在下一个 ReAct turn
+        边界落 checkpoint 后进入 paused；已暂停重复调用幂等。默认能力，不改变 stop/input 语义。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 暂停已受理/已暂停
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                          status:
+                            type: string
+                          message:
+                            type: string
+        '400':
+          description: 当前状态不可暂停（40001）
+        '404':
+          description: 任务不存在/越权（40401）
+  /api/v1/tasks/{task_id}/resume:
+    post:
+      operationId: taskResume
+      tags:
+        - task
+      summary: 从安全边界恢复暂停任务（AA-18）
+      description: |
+        仅 owner；paused → executing。Java 先 CAS 再请求 Python 续跑；Python 失败回滚 paused。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 已恢复
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                          status:
+                            type: string
+                          message:
+                            type: string
+        '400':
+          description: 当前状态不可恢复（40001）
+        '404':
+          description: 任务不存在/越权（40401）
 
   /api/v1/tasks/{task_id}/stop:
     post:
@@ -9054,6 +9171,37 @@ components:
           nullable: true
           description: 工作区描述（最长 255 字符）
 
+    WorkspaceResolveRequest:
+      type: object
+      description: 工作区路径解析请求（工作区选择卡）
+      properties:
+        path:
+          type: string
+          nullable: true
+          description: |
+            绝对路径（宿主路径或容器路径）；空白 / 缺省 = 未选择（默认工作区）。
+            相对路径与 UNC 返回 40001；配置宿主根时，宿主根之外返回 40301。
+
+    WorkspaceResolveData:
+      type: object
+      description: 工作区路径解析结果（只读；不建目录、不落库）
+      required:
+        - input_path
+        - normalized_path
+        - display_path
+      properties:
+        input_path:
+          type: string
+          description: 调用方传入的原值（回显）
+        normalized_path:
+          type: string
+          description: |
+            规范化后的最终工作区（后续 workspace_path 一律传它）；空串 = 未选择，
+            默认工作区将在首次发送消息时由服务端创建。
+        display_path:
+          type: string
+          description: UI 展示用路径（当前与 normalized_path 同值）
+
     WorkspaceListResponse:
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
@@ -9343,7 +9491,6 @@ components:
         - input_text
         - input_type
         - command_mode
-        - workspace_path
       properties:
         agent_id:
           type: integer
@@ -9366,7 +9513,12 @@ components:
           description: "命令模式: plan/goal"
         workspace_path:
           type: string
-          description: 任务工作区路径
+          nullable: true
+          description: |
+            任务工作区（可选）。空白 = 默认工作区：服务端在首次建任务时于默认根下
+            懒创建 `yyyyMMdd-HHmmss-xxxx` 目录；非空须在 allowed-roots 内。
+            原生选择器得到的宿主路径应先经 `POST /api/v1/workspaces/resolve`
+            换成规范化容器路径再提交。
         session_id:
           type: string
           nullable: true
@@ -9511,7 +9663,8 @@ components:
       description: |
         会话内发消息请求体（2026-10-28；P4.5 收紧语义）。
         content 与 input_type 恒必填。
-        首次创建 Session 时 agent_id / workspace_path 必填；已有 Session 可省略，
+        首次创建 Session 时 agent_id / command_mode 必填；workspace_path 可省略或为空
+        （表示默认工作区，服务端在首条消息建任务时懒创建）；已有 Session 可省略，
         传了且与 Session 绑定值不一致 → 40001。
         command_mode 新建 Task 时必填；已有 Session 可省略，省略时沿用上一顶层 Task。
       required:
@@ -9542,7 +9695,7 @@ components:
         workspace_path:
           type: string
           nullable: true
-          description: 首次创建 Session 时的工作区；已有 Session 可省略且必须与绑定值一致
+          description: 首次创建 Session 时的工作区（可选；空白 = 默认工作区，首条消息时懒创建）；已有 Session 可省略且必须与绑定值一致
         attachments:
           type: array
           nullable: true
@@ -11805,6 +11958,7 @@ components:
             - planning
             - executing
             - waiting_input
+            - paused
             - done
             - error
             - retrying
@@ -12307,7 +12461,7 @@ components:
           description: Agent 名称（agent_configs.name 只读；行缺失/回收站时为 null）
         status:
           type: string
-          description: 任务状态（tasks.status：created/planning/executing/waiting_input/done/error/retrying/cancelled）
+          description: 任务状态（tasks.status：created/planning/executing/waiting_input/paused/done/error/retrying/cancelled）
         run_state:
           type: string
           enum:

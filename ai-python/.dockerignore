@@ -21,7 +21,6 @@ output/
 # 非服务运行必需的内容
 tests/
 evals/
-sandbox/
 demo-workspace/
 *.log
 *.out.txt

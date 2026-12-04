@@ -161,6 +161,16 @@ verbot:
   # 文件系统根、UNC 与 symlink/junction；非空时 canonical 工作区必须位于其中（逗号/分号分隔）。
   workspace:
     allowed-roots: ${VERBOT_WORKSPACE_ALLOWED_ROOTS:}
+    # ── 工作区选择卡（additive，默认不改变旧模式）──────────────────────────────
+    # 容器单机：宿主机工作区根目录（bind mount 到 container-root）。原生文件夹选择器（Tauri）
+    # 给的是宿主绝对路径，后端按 host-root 相对映射为 /workspaces/<relative>；越界拒绝（403）。
+    # 留空 = 不做宿主映射（容器内 JVM 本来就只看得到 /workspaces；开发机直接传绝对路径）。
+    host-root: ${VERBOT_WORKSPACE_HOST_ROOT:}
+    # 容器内工作区根（映射目标，也是容器部署的 allowed-roots 口径）。
+    container-root: ${VERBOT_WORKSPACE_CONTAINER_ROOT:/workspaces}
+    # 默认工作区根（用户不选工作区时在此懒创建 yyyyMMdd-HHmmss-xxxx）。
+    # 留空 = 自动：container-root 真实存在（容器内）用它，否则用项目 .run/verbot-workspace。
+    default-dir: ${VERBOT_WORKSPACE_DEFAULT_DIR:}
   # 产出登记/读取的额外允许根（V2-A2，additive；与 Python sandbox_output_path 对齐时配置）。
   # 为空 = 产出文件只允许位于任务 workspace；无 task_id 的回调产出将被拒绝。
   output:

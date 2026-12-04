@@ -36,26 +36,28 @@ docker build -t verbot/frontend:local frontend
 
 | 服务 | 容器名 | 宿主端口（仅 127.0.0.1） | 依赖（healthy 才启动） | 说明 |
 |---|---|---|---|---|
-| mysql | verbot-mysql | 3307 → 3306 | — | 数据卷 `mysql-data`；初始化脚本 `database/`（仅空卷时执行） |
-| redis | verbot-redis | 6380 → 6379，8002 → 8001 | — | 数据卷 `redis-data`；requirepass 必填 |
-| ai-python | verbot-ai-python | 8000 → 8000 | mysql, redis | 卷：`ai-python/data`、`.run/verbot-workspace`(`/workspace`)、`.run/harness-spool` |
-| java | verbot-java | 8082 → 8082 | mysql, redis | 卷：`.run/verbot-workspace`(`/workspace`)、`.run/verbot-uploads`、`.run/harness-spool` |
-| frontend | verbot-frontend | 5175 → 80 | java, ai-python | 静态站点 + `/healthz` |
+| mysql | verbot-mysql | `${VERBOT_MYSQL_PORT:-3307}` → 3306 | — | 数据卷 `mysql-data`；初始化脚本 `database/`（仅空卷时执行） |
+| redis | verbot-redis | `${VERBOT_REDIS_PORT:-6380}` → 6379，`${VERBOT_REDISINSIGHT_PORT:-8002}` → 8001 | — | 数据卷 `redis-data`；requirepass 必填 |
+| ai-python | verbot-ai-python | `${VERBOT_PYTHON_PORT:-8000}` → 8000 | mysql, redis | 卷：`ai-python/data`、`.run/verbot-workspace`(`/workspaces`)、`output`(`/workspaces/output`)、spool；挂 `docker.sock` |
+| java | verbot-java | `${VERBOT_JAVA_PORT:-8082}` → 8082 | mysql, redis | 卷：`.run/verbot-workspace`(`/workspaces`)、`output`(`/workspaces/output`)、`.run/verbot-uploads`、`.run/harness-spool` |
+| frontend | verbot-frontend | `${VERBOT_FRONTEND_PORT:-5175}` → 80 | java, ai-python | 静态站点 + `/healthz` |
 
 容器内路径约定（Java/Python 必须一致，否则产出登记、Job spool 会互相看不见）：
 
-| 宿主（相对仓库根） | 容器内 | 用途 |
+| 宿主（相对 `scripts/`） | 容器内 | 用途 |
 |---|---|---|
 | `ai-python/data/` | `/app/data` | checkpointer / effect SQLite、chroma 向量库 |
-| `output/` | `/workspace/output` | 产出文件（`SANDBOX_OUTPUT_DIR` / `VERBOT_OUTPUT_ALLOWED_ROOTS`） |
-| `.run/harness-spool/` | `/spool` | Harness 后台 Job 输出（`HARNESS_SPOOL_DIR` / `VERBOT_HARNESS_SPOOL_DIR`） |
-| `.run/verbot-uploads/` | `/app/uploads` | Java 上传附件（`VERBOT_FILE_UPLOAD_DIR`） |
-| `.run/verbot-workspace/` | `/workspace` | 任务工作区根（`VERBOT_WORKSPACE_ALLOWED_ROOTS=/workspace`；**不挂仓库根**，避免容器看到 `.env/.git`） |
+| `../output/` | `/workspaces/output` | 产出文件（`SANDBOX_OUTPUT_DIR` / `VERBOT_OUTPUT_ALLOWED_ROOTS`） |
+| `../.run/harness-spool/` | `/spool` | Harness 后台 Job 输出（`HARNESS_SPOOL_DIR` / `VERBOT_HARNESS_SPOOL_DIR`） |
+| `../.run/verbot-uploads/` | `/app/uploads` | Java 上传附件（`VERBOT_FILE_UPLOAD_DIR`） |
+| `../.run/verbot-workspace/` | `/workspaces` | 任务工作区根（`VERBOT_WORKSPACE_ALLOWED_ROOTS=/workspaces`；**不挂仓库根**，避免容器看到 `.env/.git`） |
 
-> **工作区注意**：容器模式下任务的工作区路径必须是**容器内路径**（以 `/workspace/` 开头），
-> 不能直接使用宿主 `C:\...` 路径。启动前创建 `.run/verbot-workspace/`（Windows：
-> `New-Item -ItemType Directory -Force .run/verbot-workspace`）；前端/API 下发 workspace 时
-> 填 `/workspace/<子目录>`。不要在仓库根放任务文件，也不要挂载仓库根。
+> **工作区注意**：容器模式下 Agent 使用的工作区路径是**容器路径**（`/workspaces/<子目录>`）。
+> 桌面端（Tauri）原生选择器拿到的是宿主路径（如 `C:\work\proj`），前端会先调
+> `POST /api/v1/workspaces/resolve`，由 Java 按 `VERBOT_WORKSPACE_HOST_ROOT` 相对映射到
+> `/workspaces` 下并做白名单校验；不选工作区时，首次发送消息会在 `/workspaces` 下懒创建
+> `yyyyMMdd-HHmmss-xxxx`。Linux 容器内的 Java 用字符串级路径归一化处理 Windows 盘符，
+> 不依赖宿主文件系统。不要在仓库根放任务文件，也不要挂载仓库根。
 
 ### 端口与服务地址对齐
 
@@ -73,7 +75,15 @@ docker build -t verbot/frontend:local frontend
 
 - Windows 10/11 + Docker Desktop（启用 WSL2 后端），或 Linux + Docker Engine 24+ / Compose v2.20+。
 - 仓库已 clone；PowerShell 5.1+。
-- 若本机开发服务（`scripts/dev.ps1`）正在占用 3307/6380/8082/8000/5175，请先停止，否则端口冲突。
+- 端口全部可配：`VERBOT_MYSQL_PORT` / `VERBOT_REDIS_PORT` / `VERBOT_PYTHON_PORT` /
+  `VERBOT_JAVA_PORT` / `VERBOT_FRONTEND_PORT`（默认 3307/6380/8000/8082/5175）；
+  若本机开发服务占用默认端口，改 `deploy/.env` 即可，不必停 dev。
+- 工作区根：`VERBOT_HOST_WORKSPACE_ROOT`（挂载到容器 `/workspaces`，默认
+  `../.run/verbot-workspace`）；桌面/Tauri 选目录后由 Java 映射到该根内的容器路径。
+- 沙箱：默认 `SANDBOX_ENABLED=true`，会挂宿主 `/var/run/docker.sock`；仅适合可信单用户。
+  Python 容器以非 root 运行，需与 socket 同组：Docker Desktop 默认 `VERBOT_DOCKER_GID=0`；
+  Linux 用 `stat -c %g /var/run/docker.sock` 填。首次需
+  `docker compose -f ai-python/sandbox/docker-compose.yml build` 预构建两个 sandbox 镜像。
 
 ### 步骤（预计 15–25 分钟，取决于镜像拉取/编译）
 
@@ -257,20 +267,35 @@ $env:MYSQL_PASSWORD='<口令>'; $env:REDIS_PASSWORD='<口令>'
 - `-KeepServices` 跳过停服（仅建议在容器未启动时使用；运行中复制 SQLite 可能不一致）。
 
 **恢复不是日常操作**：生产环境应先按 `doc/audit_2026-11-27` 的演练流程在测试库执行一次（每季度），
-并确认真实密钥（`JWT_SECRET` / `API_KEY_SECRET`）与备份用途一致——备份**不包含**任何密钥。
+并确认真实密钥（`JWT_SECRET` / `API_KEY_SECRET`）与备份用途一致——数据备份**不包含**任何密钥。
+
+### 密钥独立加密备份（W8）
+
+```powershell
+./scripts/backup-secrets.ps1        # DPAPI CurrentUser 加密 deploy/.env
+./scripts/restore-secrets.ps1 -BackupFile "database/backup/secrets/secrets-xxx.dpapi" -Confirm
+```
+
+- 输出 `database/backup/secrets/secrets-<ts>.dpapi` + manifest（仅 sha256 指纹，不含值）；
+- DPAPI 只能由当前 Windows 用户解密，换机/换用户不可恢复；请离线保管密文+manifest；
+- **Linux/macOS**：`VERBOT_SECRETS_PASSPHRASE='<离线口令>' ./scripts/backup-secrets.sh`；
+  恢复用 `./scripts/restore-secrets.sh --backup-file ...`（默认 dry-run，`--confirm` 才覆盖），
+  AES-256-CBC/PBKDF2 + SHA-256 校验；口令离线保管，不要放进备份包；
+- 数据备份默认不包含 `.env`，恢复后必须另外恢复密钥，否则历史 API Key 无法解密。
 
 ---
 
 ## 6. 已知限制 / 未验证项
 
-1. **镜像未做全量构建验证**：三份 Dockerfile 通过 `docker buildx build --check` 静态检查；
-   完整构建（含 chromadb 安装、Maven 编译、npm ci）未在本波执行，首次部署请预留网络与时间。
-   `ai-python/requirements.txt` 未 pin 版本，构建结果可能随 PyPI 漂移（见 W7 报告"未验证项"）。
+1. **镜像构建**：三份应用镜像已在本机完整构建通过；`ai-python/requirements.txt` 未 pin 版本，
+   重建结果仍可能随 PyPI 漂移。首次部署请预留网络与时间。
 2. **Spring profile 仍为 dev**：数据源 URL 只定义在 `application-dev.yml`，容器通过环境变量覆盖主机名；
    dev profile 的 MyBatis SQL stdout 日志（A4-09）会留在 Java 容器日志里。补 `application-prod.yml` 超出本波允许改动范围。
-3. **容器内沙箱默认关闭**（`SANDBOX_ENABLED=false`）：exec 类工具需要宿主 Docker socket 与
-   `ai-python/sandbox` 镜像，W7 未纳入（安全上也不建议默认挂 socket）。
-4. **工作区路径**：容器内工作区必须是 `/workspace/...`，与桌面端/宿主路径不一致，需要调用方适配。
+3. **沙箱**：`SANDBOX_ENABLED` 默认 `true`，容器挂宿主 `/var/run/docker.sock`。这等价于把宿主 Docker
+   控制面交给 Python 容器，**仅适合可信单机/单用户**；多租户或不可信环境必须关闭。需预构建
+   `verbot-sandbox:py3.13-prebuilt`（`exec` 类工具）与 `verbot-sandbox:py3.13-net`（联网工具）。
+4. **工作区映射**：宿主根通过 `VERBOT_WORKSPACE_HOST_ROOT` 配置；手工 compose 时必须填**绝对路径**
+   （升级脚本会自动把相对路径解析为绝对路径）。未配置时只接受容器内 `/workspaces/...`。
 5. **单机部署定位**：三个端口只绑 `127.0.0.1`；跨机访问需自建反代并调整 CORS / WS Origin / `VITE_*`。
 6. **compose 项目名**：沿用目录名 `scripts`（未加 `name:`），避免改动已有数据卷（`scripts_mysql-data` 等）；
    不要随意重命名 compose 目录，否则旧卷不会被复用。

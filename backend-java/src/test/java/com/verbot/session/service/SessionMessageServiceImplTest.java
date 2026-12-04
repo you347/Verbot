@@ -160,16 +160,29 @@ class SessionMessageServiceImplTest {
     }
 
     @Test
-    @DisplayName("首次消息缺 workspace_path → 40001")
-    void send_firstMessageWithoutWorkspace() {
+    @DisplayName("首次消息缺 workspace_path → 默认工作区懒创建（不再 40001）")
+    void send_firstMessageWithBlankWorkspaceLazilyCreatesDefault() throws Exception {
+        java.nio.file.Path defaultRoot = tempWorkspace.resolve("default-ws");
+        service.setWorkspacePathResolver(new com.verbot.workspace.service.WorkspacePathResolver(
+                workspacePathGuard, null, tempWorkspace.toString(), defaultRoot));
+        when(taskService.create(eq(USER_ID), any(TaskCreateRequest.class)))
+                .thenReturn(new TaskCreateData(100L, "created", LocalDateTime.now()));
+        when(taskMapper.selectById(100L)).thenReturn(task(100L, "created"));
+
         SessionMessageRequest request = textRequest("你好");
         request.setAgentId(5L);
         request.setCommandMode("goal");
 
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.send(USER_ID, SESSION_ID, request));
+        SessionMessageData data = service.send(USER_ID, SESSION_ID, request);
 
-        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
+        ArgumentCaptor<Session> sessionCaptor = ArgumentCaptor.forClass(Session.class);
+        verify(sessionMapper).insert(sessionCaptor.capture());
+        java.nio.file.Path created = java.nio.file.Path.of(sessionCaptor.getValue().getWorkspacePath());
+        assertTrue(java.nio.file.Files.isDirectory(created), "默认工作区目录应真实创建");
+        assertEquals(defaultRoot.toRealPath(), created.getParent());
+        assertTrue(created.getFileName().toString().matches("\\d{8}-\\d{6}-[0-9a-z]{4}"));
+        assertEquals("created", data.getAction());
+        assertEquals(100L, data.getTaskId());
     }
 
     @Test

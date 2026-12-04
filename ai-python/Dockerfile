@@ -32,7 +32,7 @@ WORKDIR /app
 
 COPY requirements.txt ./
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential libgomp1 \
+    && apt-get install -y --no-install-recommends build-essential libgomp1 docker.io \
     && pip install --upgrade pip --index-url "${PIP_INDEX_URL}" \
     && pip install --index-url "${PIP_INDEX_URL}" -r requirements.txt \
     && apt-get purge -y --auto-remove build-essential \
@@ -40,6 +40,8 @@ RUN apt-get update \
 
 COPY main.py ./
 COPY app ./app
+# exec 工具（code_exec/shell_exec）在运行时延迟导入 sandbox.runner，必须进镜像。
+COPY sandbox ./sandbox
 
 # 运行时目录（compose 会用 bind mount 覆盖 data / workspace，这里保证镜像单独可跑）
 RUN groupadd -g 10001 verbot \

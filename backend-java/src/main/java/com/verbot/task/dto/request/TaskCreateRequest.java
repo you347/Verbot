@@ -10,7 +10,11 @@ import java.util.List;
 /**
  * 创建任务请求体，对应 {@code java-api.yaml#TaskCreateRequest}（文档 7.1）。
  *
- * <p>必填：agentId / inputText / inputType / commandMode / workspacePath。</p>
+ * <p>必填：agentId / inputText / inputType / commandMode。</p>
+ *
+ * <p>{@code workspacePath} 为<b>可选</b>（工作区选择卡）：空白表示「默认工作区」，
+ * 由服务端在 {@code create} 时于默认根下懒创建 {@code yyyyMMdd-HHmmss-xxxx} 目录；
+ * 非空白则先做「宿主 → 容器」映射与 {@code WorkspacePathGuard} 白名单校验。</p>
  */
 public class TaskCreateRequest {
 
@@ -26,7 +30,13 @@ public class TaskCreateRequest {
     @NotBlank(message = "不能为空")
     private String commandMode;
 
-    @NotBlank(message = "不能为空")
+    /**
+     * 任务工作区（可选）。
+     *
+     * <p>空白 = 默认工作区（首次发送时由服务端创建）；非空白必须是宿主根/容器根/白名单内的目录，
+     * 校验与映射见 {@code WorkspacePathResolver}。前端原生选择器得到的宿主路径应先走
+     * {@code POST /api/v1/workspaces/resolve} 换成容器路径。</p>
+     */
     private String workspacePath;
 
     private List<Attachment> attachments;

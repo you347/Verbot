@@ -17,6 +17,9 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 # K2-TAURI（AA-17）：系统通知 + 点击深链。桌面端权限恒为 Granted，Rust 侧再校验一次焦点。
 tauri-plugin-notification = "2"
+# 工作区选择卡：原生文件夹选择器（只选目录，不做额外文件操作）。
+# 前端经 `@tauri-apps/plugin-dialog` 的 open({ directory: true }) 调用；权限见 capabilities/default.json。
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

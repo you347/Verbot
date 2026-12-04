@@ -142,8 +142,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--mysql-password", default=os.getenv("MYSQL_PASSWORD") or "")
     parser.add_argument("--api-key-secret", default=os.getenv("API_KEY_SECRET") or "")
     parser.add_argument("--fake-llm-port", type=int, default=18099)
-    parser.add_argument("--workspace", default="/workspace")
+    parser.add_argument("--workspace", default="/workspaces")
     parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument("--real-llm", action="store_true",
+                        help="不启动 fake LLM；使用栈内真实 DASHSCOPE/模型配置")
+    parser.add_argument("--input-text", default="请读取工作区并给出一句结论")
     args = parser.parse_args(argv)
     if not args.mysql_password:
         raise SystemExit("需要 --mysql-password 或 MYSQL_PASSWORD")
@@ -151,8 +154,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("需要 --api-key-secret 或 API_KEY_SECRET")
 
     started = time.monotonic()
-    server = _start_fake_llm(args.fake_llm_port)
-    print(f"[INFO] fake_llm=0.0.0.0:{args.fake_llm_port}", flush=True)
+    server = None
+    if not args.real_llm:
+        server = _start_fake_llm(args.fake_llm_port)
+        print(f"[INFO] fake_llm=0.0.0.0:{args.fake_llm_port}", flush=True)
+    else:
+        print("[INFO] real_llm=stack-configured", flush=True)
     try:
         conn = mysql_connect(args.mysql_port, args.mysql_password)
         try:
@@ -194,7 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             response = client.post("/api/v1/tasks", json={
                 "agent_id": agent_id,
-                "input_text": "请读取工作区并给出一句结论",
+                "input_text": args.input_text,
                 "input_type": "text",
                 "command_mode": "plan",
                 "workspace_path": args.workspace,
@@ -244,8 +251,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"[ERROR] {type(exc).__name__}: {exc}", flush=True)
         return 1
     finally:
-        server.shutdown()
-        server.server_close()
+        if server is not None:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
