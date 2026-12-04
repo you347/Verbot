@@ -38,6 +38,7 @@ public class L3RolloutGate {
     public static final String REASON_GOAL = "l3_goal_not_allowed";
     public static final String REASON_TOOL = "l3_tool_not_allowed";
     public static final String REASON_AUTO_ROLLBACK = "l3_auto_rollback";
+    public static final String REASON_SHADOW = "l3_shadow";
 
     /** 跨重启的自动回滚标记；删除该键才允许重新评估 L3。 */
     public static final String ROLLBACK_KEY = "verbot:autonomy:l3:rollback";
@@ -108,6 +109,10 @@ public class L3RolloutGate {
             if (eventTools.stream().anyMatch(tool -> !allowedTools.contains(tool))) {
                 return blocked(REASON_TOOL);
             }
+        }
+        if (l3.isShadow()) {
+            shadowAllowed();
+            return Decision.deny(REASON_SHADOW);
         }
         return allowed();
     }
@@ -185,6 +190,15 @@ public class L3RolloutGate {
             counter.increment();
         }
         return Decision.allow("l3_rollout_allowed");
+    }
+
+    private void shadowAllowed() {
+        MeterRegistry registry = meterRegistry;
+        if (registry == null) {
+            return;
+        }
+        Counter.builder("verbot_autonomy.l3.decisions")
+                .tag("outcome", "shadow_allowed").register(registry).increment();
     }
 
     private Decision blocked(String reason) {

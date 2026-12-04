@@ -124,6 +124,17 @@ class L3RolloutGateTest {
     }
 
     @Test
+    @DisplayName("影子模式：本可放行也降级 PROPOSE，绝不返回 allowed")
+    void shadowModeNeverAllowsExecution() {
+        properties.getL3().setEnabled(true);
+        properties.getL3().setShadow(true);
+
+        L3RolloutGate.Decision decision = gate.evaluate(7L, 10L, l3Decision(), Map.of());
+        assertFalse(decision.allowed());
+        org.junit.jupiter.api.Assertions.assertEquals("l3_shadow", decision.reasonCode());
+    }
+
+    @Test
     @DisplayName("工具白名单：payload 工具必须全部命中")
     void toolAllowlist() {
         properties.getL3().setEnabled(true);
