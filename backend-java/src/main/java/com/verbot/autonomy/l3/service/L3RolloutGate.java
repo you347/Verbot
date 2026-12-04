@@ -10,6 +10,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -38,6 +39,11 @@ public class L3RolloutGate {
     public static final String REASON_TOOL = "l3_tool_not_allowed";
     public static final String REASON_AUTO_ROLLBACK = "l3_auto_rollback";
 
+    /** 跨重启的自动回滚标记；删除该键才允许重新评估 L3。 */
+    public static final String ROLLBACK_KEY = "verbot:autonomy:l3:rollback";
+
+    private static final long REDIS_CHECK_INTERVAL_MS = 5_000L;
+
     private final AutonomyProperties properties;
 
     private final AtomicInteger consecutiveLaunchFailures = new AtomicInteger();
@@ -46,6 +52,11 @@ public class L3RolloutGate {
 
     @Autowired(required = false)
     private MeterRegistry meterRegistry;
+
+    @Autowired(required = false)
+    private StringRedisTemplate redisTemplate;
+
+    private volatile long lastRedisCheckMs = 0L;
 
     private volatile Counter allowedCounter;
 
@@ -80,6 +91,7 @@ public class L3RolloutGate {
         if (l3 == null || !l3.isEnabled()) {
             return blocked(REASON_DISABLED);
         }
+        refreshAutoRollback();
         if (autoRollback) {
             return blocked(REASON_AUTO_ROLLBACK);
         }
@@ -124,13 +136,47 @@ public class L3RolloutGate {
             if (rollback != null) {
                 rollback.increment();
             }
-            log.error("L3 自动回滚：连续启动失败 {} 次（阈值 {}），本进程内关闭 L3 自主执行",
+            persistRollback(failures, threshold);
+            log.error("L3 自动回滚：连续启动失败 {} 次（阈值 {}），关闭 L3 自主执行",
                     failures, threshold);
         }
     }
 
     public boolean isAutoRollback() {
+        refreshAutoRollback();
         return autoRollback;
+    }
+
+    /** 读取持久化回滚标记（每 5s 最多查一次 Redis；不可用时不阻断进程内判断）。 */
+    private void refreshAutoRollback() {
+        if (autoRollback || redisTemplate == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastRedisCheckMs < REDIS_CHECK_INTERVAL_MS) {
+            return;
+        }
+        lastRedisCheckMs = now;
+        try {
+            if (Boolean.TRUE.equals(redisTemplate.hasKey(ROLLBACK_KEY))) {
+                autoRollback = true;
+                log.warn("检测到持久化 L3 自动回滚标记，保持 L3 关闭：key={}", ROLLBACK_KEY);
+            }
+        } catch (RuntimeException e) {
+            log.warn("读取 L3 回滚标记失败（按进程内状态继续）：{}", e.getClass().getSimpleName());
+        }
+    }
+
+    private void persistRollback(int failures, int threshold) {
+        if (redisTemplate == null) {
+            return;
+        }
+        try {
+            redisTemplate.opsForValue().set(ROLLBACK_KEY,
+                    "consecutive_failures=" + failures + ";threshold=" + threshold);
+        } catch (RuntimeException e) {
+            log.warn("写入 L3 回滚标记失败（进程内仍已回滚）：{}", e.getClass().getSimpleName());
+        }
     }
 
     private Decision allowed() {
