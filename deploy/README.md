@@ -309,7 +309,8 @@ Compose 服务已是 `restart: unless-stopped`；还需保证 Docker Desktop 与
 # 登录自启（默认 dry-run，-Confirm 才写计划任务）
 .\scripts\ops\install-autostart.ps1 -EnvFile deploy/.env -Confirm
 # 同时拉起 Kwey/DayMind（需两仓目录在 Verbot 同级）
-.\scripts\ops\install-autostart.ps1 -EnvFile deploy/.env -StartKwey -StartDayMind -Confirm
+.\scripts\ops\install-autostart.ps1 -EnvFile deploy/.env -StartKwey -StartDayMind `
+  -KweyVault "C:/path/to/vault" -DayMindBuild -Confirm
 # 卸载
 .\scripts\ops\install-autostart.ps1 -Remove -Confirm
 ```
@@ -317,6 +318,9 @@ Compose 服务已是 `restart: unless-stopped`；还需保证 Docker Desktop 与
 - `scripts/ops/start-all.ps1` 是统一入口：检查 Docker、`compose --profile app up -d`，可选启动
   Kwey/DayMind；端口/环境以 `deploy/.env` 为准。
 - Kwey/DayMind 的数据库/API Key 仍由各自仓库配置；本脚本只负责拉起进程。
+- Kwey 需传 `-KweyVault`（否则 `/api/health` 可能显示 `vault:null`）；DayMind 生产模式用
+  `next start`，`-DayMindBuild` 会先构建。
+- start-all 启动后会等待 Kwey `/api/health`、DayMind `/api/health`，失败即报错。
 - 监控告警：Prometheus/Grafana 见第 5 节；Alertmanager 通知渠道需按实际 webhook/邮件
   接收端配置，仓库不内置真实凭据。
 - 验证：`/actuator/health`、`/health`、`/healthz`；`docker compose ps` 全部 healthy。

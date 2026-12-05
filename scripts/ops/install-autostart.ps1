@@ -4,6 +4,8 @@ param(
     [string]$EnvFile = "deploy/.env",
     [switch]$StartKwey,
     [switch]$StartDayMind,
+    [string]$KweyVault = "",
+    [switch]$DayMindBuild,
     [switch]$Confirm,
     [switch]$Remove
 )
@@ -21,6 +23,8 @@ if ($Remove) {
 $args = "-NoProfile -ExecutionPolicy Bypass -File `"$startScript`" -EnvFile `"$EnvFile`""
 if ($StartKwey) { $args += " -StartKwey" }
 if ($StartDayMind) { $args += " -StartDayMind" }
+if ($KweyVault) { $args += " -KweyVault `"$KweyVault`"" }
+if ($DayMindBuild) { $args += " -DayMindBuild" }
 $action = "powershell.exe $args"
 
 if (-not $Confirm) {
