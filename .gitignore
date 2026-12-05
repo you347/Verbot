@@ -91,3 +91,9 @@ logs/
 # ---------- SE-1：稳定 API_KEY_SECRET 本地文件（禁止入库） ----------
 # scripts/provision-api-key-secret.ps1 生成的持久密钥文件；verify-runtime.ps1 会读取它
 scripts/.api-key-secret.local
+
+# ---------- 大体积资料与第三方模型资产（本地保留，不入库） ----------
+# 手写规划扫描件（约 29MB，仅评审期参考用）
+doc/手写规划/
+# desktopPet 模板自带的 Live2D 模型副本（约 72MB），正式运行时资源在 frontend/public/live2d
+desktopPet-master/assets/live2d/
