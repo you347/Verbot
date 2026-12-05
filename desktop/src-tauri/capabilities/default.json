@@ -3,6 +3,9 @@
   "identifier": "default",
   "description": "Verbot desktop windows (main + pet)",
   "windows": ["main", "pet"],
+  "remote": {
+    "urls": ["http://localhost:5175/*", "http://127.0.0.1:5175/*"]
+  },
   "permissions": [
     "core:default",
     "core:event:default",
