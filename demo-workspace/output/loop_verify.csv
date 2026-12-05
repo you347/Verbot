@@ -1,0 +1,4 @@
+iteration,result,action
+1,PASS,write loop_test.md
+2,PASS,readback verify (362 chars)
+3,PASS,checksum markers present
