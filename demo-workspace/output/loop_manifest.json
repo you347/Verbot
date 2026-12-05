@@ -1,0 +1,29 @@
+{
+  "task": "LOOP-E2E",
+  "goal": "循环测试",
+  "successCriteria": "生成可验证交付物",
+  "status": "PASS",
+  "converged": true,
+  "totalIterationsRun": 10,
+  "iterations": [
+    {"n": 1, "action": "write report", "result": "ok", "bytes": 250},
+    {"n": 2, "action": "append iteration table", "result": "ok", "bytes": 389},
+    {"n": 3, "action": "read-back verify", "result": "consistent", "chars": 205},
+    {"n": 4, "action": "finalize report", "result": "ok", "bytes": 772},
+    {"n": 5, "action": "read-back verify", "result": "consistent", "chars": 410},
+    {"n": 6, "action": "write manifest", "result": "ok", "jsonValid": true},
+    {"n": 7, "action": "expand manifest + readback", "result": "ok", "chars": 767},
+    {"n": 8, "action": "report readback + cross-check", "result": "ok", "chars": 692},
+    {"n": 9, "action": "idempotency readback", "result": "identical", "chars": 797},
+    {"n": 10, "action": "terminal snapshot write + readback", "result": "identical", "chars": 860}
+  ],
+  "convergenceCriterion": "write -> readback byte-identical with no new information delta",
+  "deliverables": ["output/loop_test_report.md", "output/loop_manifest.json"],
+  "verification": {
+    "checks": [
+      "manifest JSON parses and status == PASS",
+      "report title contains CONVERGED",
+      "two consecutive reads of the report return identical content"
+    ]
+  }
+}
