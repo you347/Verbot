@@ -4,6 +4,8 @@ param(
     [string]$Project = "scripts",
     [switch]$StartKwey,
     [switch]$StartDayMind,
+    [string]$KweyVault = "",
+    [switch]$DayMindBuild,
     [int]$KweyPort = 17630,
     [int]$DayMindPort = 3000
 )
@@ -39,15 +41,34 @@ if ($LASTEXITCODE -ne 0) { throw "compose up 失败" }
 if ($StartKwey) {
     $kwey = Join-Path (Split-Path $RepoRoot -Parent) "Kwey"
     if (-not (Test-Path $kwey)) { throw "Kwey 目录不存在：$kwey" }
-    Start-Process -FilePath "py" -ArgumentList "-3.14","main.py","--server","--port",$KweyPort `
-        -WorkingDirectory $kwey -WindowStyle Hidden
+    $kweyArgs = @("-3.14", "main.py", "--server", "--no-browser", "--port", "$KweyPort")
+    if ($KweyVault) { $kweyArgs += @("--vault", $KweyVault) }
+    Start-Process -FilePath "py" -ArgumentList $kweyArgs -WorkingDirectory $kwey -WindowStyle Hidden
+    $ok = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        try { Invoke-RestMethod "http://127.0.0.1:$KweyPort/api/health" -TimeoutSec 2 | Out-Null; $ok = $true; break } catch {}
+    }
+    if (-not $ok) { throw "Kwey 健康检查失败（port=$KweyPort）" }
 }
 
 if ($StartDayMind) {
     $daymind = Join-Path (Split-Path $RepoRoot -Parent) "DayMind"
     if (-not (Test-Path $daymind)) { throw "DayMind 目录不存在：$daymind" }
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c","npm run dev -- -p $DayMindPort" `
+    if ($DayMindBuild) {
+        Push-Location $daymind
+        try { npm run build; if ($LASTEXITCODE -ne 0) { throw "DayMind build 失败" } }
+        finally { Pop-Location }
+    }
+    Start-Process -FilePath "cmd.exe" `
+        -ArgumentList "/c","npm run start -- -H 127.0.0.1 -p $DayMindPort" `
         -WorkingDirectory $daymind -WindowStyle Hidden
+    $ok = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        try { Invoke-RestMethod "http://127.0.0.1:$DayMindPort/api/health" -TimeoutSec 2 | Out-Null; $ok = $true; break } catch {}
+    }
+    if (-not $ok) { throw "DayMind 健康检查失败（port=$DayMindPort）" }
 }
 
 Write-Host "Verbot 7x24 启动完成：project=$Project env=$EnvFile"
