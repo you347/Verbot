@@ -18,12 +18,26 @@ if (-not (Test-Path $EnvFile)) {
     throw "env 文件不存在：$EnvFile（先复制 deploy/.env.example）"
 }
 
-# Docker Desktop 未运行则尝试启动（路径可按本机调整）
+function Get-EnvValue([string]$Name, [string]$Default) {
+    $line = Get-Content $EnvFile | Where-Object { $_ -match "^$([regex]::Escape($Name))=" } | Select-Object -First 1
+    if ($line) { return ($line -split '=', 2)[1].Trim().Trim('"').Trim("'") }
+    return $Default
+}
+
+# Docker Desktop 未运行则尝试启动
 try {
     docker info *> $null
 } catch {
-    $desktop = "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe"
-    if (Test-Path $desktop) {
+    $candidates = @(
+        "$env:ProgramFiles/Docker/Docker/Docker Desktop.exe",
+        "$env:LOCALAPPDATA/Programs/DockerDesktop/frontend/Docker Desktop.exe"
+    )
+    $desktop = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $desktop) {
+        $desktop = (Get-Process "Docker Desktop" -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Path)
+    }
+    if ($desktop) {
         Start-Process $desktop
         for ($i = 0; $i -lt 90; $i++) {
             Start-Sleep -Seconds 2
@@ -41,6 +55,15 @@ if ($LASTEXITCODE -ne 0) { throw "compose up 失败" }
 if ($StartKwey) {
     $kwey = Join-Path (Split-Path $RepoRoot -Parent) "Kwey"
     if (-not (Test-Path $kwey)) { throw "Kwey 目录不存在：$kwey" }
+    if (-not $KweyVault) {
+        $vaultsFile = Join-Path $env:LOCALAPPDATA "Kwey/vaults.json"
+        if (Test-Path $vaultsFile) {
+            try {
+                $json = [IO.File]::ReadAllText($vaultsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                $KweyVault = $json.items[0].path
+            } catch { Write-Warning "读取 Kwey vaults.json 失败：$($_.Exception.Message)" }
+        }
+    }
     $kweyArgs = @("-3.14", "main.py", "--server", "--no-browser", "--port", "$KweyPort")
     if ($KweyVault) { $kweyArgs += @("--vault", $KweyVault) }
     Start-Process -FilePath "py" -ArgumentList $kweyArgs -WorkingDirectory $kwey -WindowStyle Hidden
@@ -71,6 +94,10 @@ if ($StartDayMind) {
     if (-not $ok) { throw "DayMind 健康检查失败（port=$DayMindPort）" }
 }
 
+$javaPort = Get-EnvValue "VERBOT_JAVA_PORT" "8082"
+$pythonPort = Get-EnvValue "VERBOT_PYTHON_PORT" "8000"
+$frontendPort = Get-EnvValue "VERBOT_FRONTEND_PORT" "5175"
 Write-Host "Verbot 7x24 启动完成：project=$Project env=$EnvFile"
-Write-Host "Java  http://127.0.0.1:8082/actuator/health"
-Write-Host "Python http://127.0.0.1:8000/health"
+Write-Host "Java     http://127.0.0.1:$javaPort/actuator/health"
+Write-Host "Python   http://127.0.0.1:$pythonPort/health"
+Write-Host "Frontend http://127.0.0.1:$frontendPort/"
