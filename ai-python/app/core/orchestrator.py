@@ -4916,6 +4916,7 @@ def _evaluate_permission_policy(
     workspace_path: str,
     *,
     child_mode: Optional[str] = None,
+    authoritative_mode: bool = False,
     require: bool = False,
 ) -> Any:
     """AG-3 策略层（默认关闭；delegate 子 run 强制开启）。返回 ``Decision`` 或 None。
@@ -4927,6 +4928,8 @@ def _evaluate_permission_policy(
       - ``require=True``（delegate 子 run）时不依赖 ``ag_permission_enabled``，策略层必须生效；
       - ``child_mode`` 非空时模式取 ``min(父全局, 子 run 请求)``，``auto`` 视为
         ``workspace_write``（只收紧，父更严时子不得放宽）。
+      - ``authoritative_mode=True`` 时 ``child_mode`` 是用户在新建任务里显式选择的模式，
+        直接生效（仍受受保护路径规则约束）；仅顶层用户任务使用，团队/委派子任务保持 min。
     WB-15 C1：团队成员把计划 ``permission_mode`` 写入 state，调用点无条件传入
     ``child_mode`` 并强制策略层（``require``），因此 min 语义同样作用于团队通道。
 
@@ -4953,12 +4956,18 @@ def _evaluate_permission_policy(
 
     try:
         parent_mode = Mode(str(getattr(settings, "ag_permission_mode", "workspace_write")))
-        mode = min_mode(parent_mode, child_mode) if child_mode else parent_mode
+        if child_mode and authoritative_mode:
+            mode = Mode(str(child_mode))
+        else:
+            mode = min_mode(parent_mode, child_mode) if child_mode else parent_mode
         roots = tuple(str(p) for p in default_allowed_roots(workspace_path or None))
         policy = PermissionPolicy(
             mode=mode,
             workspace_roots=roots,
             tool_capabilities=_mcp_tool_capabilities(),
+            # 任务级 danger_full_access 是用户在新建任务时显式选择并确认的授权；
+            # 策略层的受保护路径仍默认拒绝（allow_protected_in_danger=False）。
+            danger_acknowledged=(mode is Mode.DANGER_FULL_ACCESS),
         )
         path_value, is_symlink = _policy_path_for_tool(tool, call_args, workspace_path)
         request = PermissionRequest(
@@ -6755,6 +6764,10 @@ async def _call_llm_for_reply(
     # WB-15 C1：state 里只要有 permission_mode 就取 min(父全局, 模式)（团队通道会传）；
     # delegate 子 run 行为不变（其 permission_mode 本就写在 state 中）。
     child_mode = str(state_view.get("permission_mode") or "")
+    # 只有顶层用户任务可以直接采用选择的模式；团队成员/委派/父子任务仍只收紧。
+    user_task_mode = bool(child_mode) and not delegate_child and not (
+        state_view.get("approval_task_id") or state_view.get("parent_task_id")
+    )
     # WB-4 收口：步骤事件回填 run 归属（Java 侧 task_events.run_id；缺失时保持 NULL）。
     step_run_id = str(state_view.get("run_id") or "").strip() or None
     # WB-2b：flag 开启时懒连接 MCP server，并把工具合并进 registry（失败只告警）。
@@ -7225,6 +7238,7 @@ async def _call_llm_for_reply(
                 call_args,
                 workspace_path,
                 child_mode=child_mode or None,
+                authoritative_mode=user_task_mode,
                 # WB-15 C1：团队通道用 state.permission_mode 强制策略层；
                 # 旧路径（无 mode）仍不依赖 ag_permission_enabled，行为不变。
                 require=delegate_child or bool(child_mode),

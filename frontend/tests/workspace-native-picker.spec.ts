@@ -202,6 +202,18 @@ describe('工作区选择卡 · 前端接线', () => {
     // 空工作区原样提交：默认工作区由后端在首次发送时创建
     expect(dashboard).toContain('workspace_path: composer_workspace.value')
   })
+
+  it('新建任务可选择权限模式并随消息下发', () => {
+    const composer = read('frontend', 'src', 'components', 'workbench', 'ComposerBar.vue')
+    expect(composer).toContain("defineModel<PermissionMode>('permission_mode'")
+    for (const label of ['手动确认', '自动执行', '完全访问']) {
+      expect(composer).toContain(label)
+    }
+    expect(composer).toContain('danger_full_access')
+    const dashboard = read('frontend', 'src', 'views', 'Dashboard.vue')
+    expect(dashboard).toContain('permission_mode: composer_permission.value')
+    expect(dashboard).toContain('v-model:permission_mode="composer_permission"')
+  })
 })
 
 /* -------------------------------------------------------------------------- */

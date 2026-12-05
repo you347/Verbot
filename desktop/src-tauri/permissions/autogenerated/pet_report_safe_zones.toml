@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pet-report-safe-zones"
+description = "Enables the pet_report_safe_zones command without any pre-configured scope."
+commands.allow = ["pet_report_safe_zones"]
+
+[[permission]]
+identifier = "deny-pet-report-safe-zones"
+description = "Denies the pet_report_safe_zones command without any pre-configured scope."
+commands.deny = ["pet_report_safe_zones"]

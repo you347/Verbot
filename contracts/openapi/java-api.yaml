@@ -9523,6 +9523,17 @@ components:
           type: string
           nullable: true
           description: 会话标识：同一聊天区共用；为空表示独立任务（服务端生成 UUID）
+        permission_mode:
+          type: string
+          nullable: true
+          enum:
+            - read_only
+            - workspace_write
+            - auto
+            - danger_full_access
+          description: |
+            新建任务的权限模式（可选；空 = 全局默认）。
+            danger_full_access 是用户显式选择的高权限模式；受保护路径仍拒绝。
         idempotency_key:
           type: string
           maxLength: 64
@@ -9696,6 +9707,15 @@ components:
           type: string
           nullable: true
           description: 首次创建 Session 时的工作区（可选；空白 = 默认工作区，首条消息时懒创建）；已有 Session 可省略且必须与绑定值一致
+        permission_mode:
+          type: string
+          nullable: true
+          enum:
+            - read_only
+            - workspace_write
+            - auto
+            - danger_full_access
+          description: 新开任务时的权限模式（可选；空 = 全局默认；会话续写时忽略）
         attachments:
           type: array
           nullable: true

@@ -29,6 +29,9 @@ export interface Attachment {
   name?: string | null
 }
 
+/** 任务级权限模式（与后端 AG-3 枚举一致） */
+export type PermissionMode = 'read_only' | 'workspace_write' | 'auto' | 'danger_full_access'
+
 /** POST /api/v1/tasks 请求体 */
 export interface TaskCreateRequest {
   agent_id: number
@@ -36,6 +39,8 @@ export interface TaskCreateRequest {
   input_type: InputType
   command_mode: CommandMode
   workspace_path: string
+  /** 新任务权限模式；空 = 全局默认 */
+  permission_mode?: PermissionMode | null
   /**
    * 会话标识（同一聊天区共用）。
    * - 空 / 缺省：服务端生成新 UUID（新会话）；
@@ -421,6 +426,8 @@ export interface SessionMessageRequest {
   command_mode?: CommandMode | null
   /** 新开任务时必填：工作区绝对路径 */
   workspace_path?: string | null
+  /** 新开任务时的权限模式；空 = 全局默认 */
+  permission_mode?: PermissionMode | null
   /** 附件（仅新开任务时生效） */
   attachments?: Attachment[] | null
 }

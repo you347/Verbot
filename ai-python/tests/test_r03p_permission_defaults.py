@@ -157,6 +157,44 @@ def test_delegate_require_ignores_shadow(monkeypatch: pytest.MonkeyPatch) -> Non
     assert decision.effect is Effect.DENY
 
 
+def test_top_level_task_mode_is_authoritative(monkeypatch: pytest.MonkeyPatch) -> None:
+    """新建任务显式选择的完全访问直接生效（父全局仍是 workspace_write）。"""
+    monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
+    monkeypatch.setattr(settings, "ag_permission_enforce_mode", "enforce")
+
+    decision = orch._evaluate_permission_policy(
+        "file_write",
+        {"path": "C:/outside/a.txt"},
+        WS,
+        child_mode="danger_full_access",
+        authoritative_mode=True,
+        require=True,
+    )
+
+    assert decision is not None
+    assert decision.effect is Effect.ALLOW
+
+
+def test_team_child_mode_cannot_widen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """团队成员即使请求完全访问也仍按 min(父, 子) 收紧。"""
+    monkeypatch.setattr(settings, "ag_permission_enabled", True)
+    monkeypatch.setattr(settings, "ag_permission_mode", "workspace_write")
+    monkeypatch.setattr(settings, "ag_permission_enforce_mode", "enforce")
+
+    decision = orch._evaluate_permission_policy(
+        "file_write",
+        {"path": "C:/outside/a.txt"},
+        WS,
+        child_mode="danger_full_access",
+        authoritative_mode=False,
+        require=True,
+    )
+
+    assert decision is not None
+    assert decision.effect is Effect.ASK
+
+
 # ---------------------------------------------------------------------------
 # C：无任务上下文 → deny(no_context)（fail-closed）
 # ---------------------------------------------------------------------------

@@ -71,6 +71,7 @@ import {
   stageLabel,
   stagePriority,
   type Attachment,
+  type PermissionMode,
   type TaskStage,
   type TaskStageGroup
 } from '@/api/task'
@@ -105,6 +106,8 @@ const chat_session_id = computed(() => session_store.current_session_id)
 const composer_agent_id = ref<number | null>(null)
 const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
+/** 新任务权限模式（手动 / 自动 / 完全访问）；仅新建任务时下发 */
+const composer_permission = ref<PermissionMode>('workspace_write')
 /** 输入条文本（可被空态建议胶囊预填） */
 const composer_text = ref('')
 /** 输入条附件（用户可增删；随「创建任务」提交为 attachments） */
@@ -996,6 +999,7 @@ async function handle_submit(text: string): Promise<void> {
       agent_id: composer_agent_id.value,
       command_mode: composer_mode.value,
       workspace_path: composer_workspace.value,
+      permission_mode: composer_permission.value,
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
     /*
@@ -1255,6 +1259,7 @@ async function flush_outbox(): Promise<void> {
       agent_id: decode_agent_id(payload.model) ?? composer_agent_id.value,
       command_mode: payload.mode,
       workspace_path: payload.workspace || composer_workspace.value,
+      permission_mode: composer_permission.value,
       attachments: attachments.length ? attachments : null
     })
     // CAS 用发送前 version：期间被 recall/drop 则失败，但不回滚已发送事实
@@ -1451,6 +1456,7 @@ watch(
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
             v-model:mode="composer_mode"
+            v-model:permission_mode="composer_permission"
             v-model:text="composer_text"
             :agents="agent_options"
             v-model:attachments="composer_attachments"
@@ -1653,6 +1659,7 @@ watch(
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
             v-model:mode="composer_mode"
+            v-model:permission_mode="composer_permission"
             v-model:text="composer_text"
             :agents="agent_options"
             v-model:attachments="composer_attachments"
