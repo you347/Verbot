@@ -97,3 +97,6 @@ scripts/.api-key-secret.local
 doc/手写规划/
 # desktopPet 模板自带的 Live2D 模型副本（约 72MB），正式运行时资源在 frontend/public/live2d
 desktopPet-master/assets/live2d/
+
+# 本地安装包构建产物（不入库）
+/release/

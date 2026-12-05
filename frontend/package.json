@@ -14,7 +14,7 @@
     "test:run": "vitest run"
   },
   "dependencies": {
-    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-dialog": "2.8.4",
     "axios": "^1.7.7",
     "element-plus": "^2.8.8",
     "pinia": "^2.2.6",
