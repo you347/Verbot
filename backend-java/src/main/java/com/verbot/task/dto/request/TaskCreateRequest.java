@@ -51,6 +51,13 @@ public class TaskCreateRequest {
      */
     private String sessionId;
 
+    /**
+     * 可选权限模式（Qoder/Trae 式新建任务设置）：
+     * {@code read_only / workspace_write / auto / danger_full_access}。
+     * 空 = 沿用全局默认（Python {@code ag_permission_mode}，默认 workspace_write）。
+     */
+    private String permissionMode;
+
     public Long getAgentId() {
         return agentId;
     }
@@ -113,5 +120,13 @@ public class TaskCreateRequest {
 
     public void setSessionId(String sessionId) {
         this.sessionId = sessionId;
+    }
+
+    public String getPermissionMode() {
+        return permissionMode;
+    }
+
+    public void setPermissionMode(String permissionMode) {
+        this.permissionMode = permissionMode;
     }
 }

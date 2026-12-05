@@ -406,6 +406,7 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         if (request != null) {
             create.setAttachments(request.getAttachments());
             create.setTokenBudget(request.getTokenBudget());
+            create.setPermissionMode(request.getPermissionMode());
         }
         return create;
     }

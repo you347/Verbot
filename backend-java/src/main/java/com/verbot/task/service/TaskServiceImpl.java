@@ -67,6 +67,7 @@ import com.verbot.user.entity.UserSetting;
 import com.verbot.user.mapper.UserSettingMapper;
 import com.verbot.workspace.service.WorkspacePathResolver;
 
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -75,6 +76,7 @@ import org.springframework.util.StringUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -166,6 +168,15 @@ public class TaskServiceImpl implements TaskService {
 
     private static final Set<String> COMMAND_MODES = Set.of("plan", "goal");
 
+    /** 新建任务可选的权限模式（与 Python AG-3 枚举一致）。 */
+    private static final Set<String> PERMISSION_MODES = Set.of(
+            "read_only", "workspace_write", "auto", "danger_full_access");
+
+    /** 任务级权限模式的运行期存储（不扩表；TTL 覆盖任务生命周期）。 */
+    private static final String PERMISSION_MODE_KEY_PREFIX = "verbot:task:permission:";
+
+    private static final Duration PERMISSION_MODE_TTL = Duration.ofDays(30);
+
     /**
      * confirm 允许推进的状态（P5/R7）：plan 模式 interrupt 挂起时 Python 回调置
      * {@code waiting_input}，生成计划阶段为 {@code planning}；其余状态一律拒绝。
@@ -238,6 +249,10 @@ public class TaskServiceImpl implements TaskService {
 
     /** 工作区边界（V2-A2）：创建/派发前规范化与根约束。 */
     private final WorkspacePathGuard workspacePathGuard;
+
+    /** 任务级权限模式存储；纯单测未注入时为 null（不启用选择，沿用全局）。 */
+    @Autowired(required = false)
+    private StringRedisTemplate stringRedisTemplate;
 
     /**
      * 工作区选择解析（工作区选择卡）：宿主 → 容器映射 + 默认工作区懒创建。
@@ -461,6 +476,7 @@ public class TaskServiceImpl implements TaskService {
     public TaskCreateData create(long userId, TaskCreateRequest request) {
         String inputType = normalizeInputType(request.getInputType());
         String commandMode = normalizeCommandMode(request.getCommandMode());
+        String permissionMode = normalizePermissionMode(request.getPermissionMode());
         findOwnedAgent(userId, request.getAgentId());
         // V2-A2：workspace 校验/规范化必须在落库与 mandate 签发之前；失败不产生半任务/半授权。
         // 工作区选择卡：空白 = 默认工作区（本请求内懒创建一次 yyyyMMdd-HHmmss-xxxx）；
@@ -494,6 +510,7 @@ public class TaskServiceImpl implements TaskService {
         task.setUpdatedAt(now);
         // P5/R7：配额检查（锁 Agent 行后 COUNT）与 INSERT、Mandate 签发同一事务，避免并发超限
         TaskMandateService.Mandate mandate = taskWriteTxService.insertWithQuota(task, userId, MAX_TASKS_PER_AGENT);
+        storePermissionMode(task.getId(), permissionMode);
 
         TaskCreateData created = new TaskCreateData(task.getId(), task.getStatus(), now);
         created.setSessionId(task.getSessionId());
@@ -1592,6 +1609,7 @@ public class TaskServiceImpl implements TaskService {
             payload.setInputText(task.getInputText());
             payload.setCommandMode(task.getCommandMode());
             payload.setWorkspacePath(canonicalWorkspace);
+            payload.setPermissionMode(loadPermissionMode(task.getId()));
             payload.setTokenBudget(task.getTokenBudget());
             payload.setMandate(new TaskMandatePayload(
                     mandate.id(), mandate.scope(), mandate.policyVersion()));
@@ -2111,6 +2129,48 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "command_mode 仅支持 plan/goal");
         }
         return commandMode;
+    }
+
+    /** 校验任务级权限模式；空白 = 未指定（沿用全局）。 */
+    private String normalizePermissionMode(String permissionMode) {
+        if (!StringUtils.hasText(permissionMode)) {
+            return null;
+        }
+        String mode = permissionMode.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!PERMISSION_MODES.contains(mode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "permission_mode 仅支持 read_only/workspace_write/auto/danger_full_access");
+        }
+        return mode;
+    }
+
+    private void storePermissionMode(long taskId, String mode) {
+        if (mode == null || stringRedisTemplate == null) {
+            return;
+        }
+        try {
+            stringRedisTemplate.opsForValue().set(
+                    PERMISSION_MODE_KEY_PREFIX + taskId, mode, PERMISSION_MODE_TTL);
+        } catch (RuntimeException ex) {
+            // Redis 短暂不可用不应阻止建任务：落回全局默认模式。
+            log.warn("任务权限模式暂存失败，沿用全局默认：task_id={} error={}",
+                    taskId, ex.getClass().getSimpleName());
+        }
+    }
+
+    /** 读取任务级权限模式；未选择/不可用时返回 null（Python 沿用全局 default）。 */
+    private String loadPermissionMode(long taskId) {
+        if (stringRedisTemplate == null) {
+            return null;
+        }
+        try {
+            String mode = stringRedisTemplate.opsForValue().get(PERMISSION_MODE_KEY_PREFIX + taskId);
+            return mode != null && PERMISSION_MODES.contains(mode) ? mode : null;
+        } catch (RuntimeException ex) {
+            log.warn("读取任务权限模式失败，沿用全局默认：task_id={} error={}",
+                    taskId, ex.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private String deriveTitle(String inputText) {

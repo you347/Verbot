@@ -52,7 +52,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -118,6 +121,12 @@ class TaskServiceImplTest {
     @Mock
     private JdbcTemplate jdbcTemplate;
 
+    /** 任务级权限模式存储。 */
+    @Mock
+    private StringRedisTemplate stringRedisTemplate;
+    @Mock
+    private ValueOperations<String, String> valueOperations;
+
     /** 运行态真源（P5/V2）：派发前创建 task_runs。 */
     @Mock
     private TaskRunService taskRunService;
@@ -170,6 +179,8 @@ class TaskServiceImplTest {
         lenient().when(taskMandateService.issue(any(Task.class))).thenReturn(mandate);
         lenient().when(taskMandateService.assertActive(anyLong())).thenReturn(mandate);
         lenient().when(taskDispatchLimiter.tryAcquire(anyLong(), anyLong())).thenReturn(true);
+        lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        ReflectionTestUtils.setField(service, "stringRedisTemplate", stringRedisTemplate);
     }
 
     private Agent agent(long id, long userId, long apiKeyId) {
@@ -220,6 +231,19 @@ class TaskServiceImplTest {
         assertEquals(100L, data.getTaskId());
         assertEquals("created", data.getStatus());
         verify(taskMapper).insert(any(Task.class));
+    }
+
+    @Test
+    @DisplayName("新建：非法权限模式 → 40001，不落库")
+    void create_invalidPermissionModeRejected() {
+        TaskCreateRequest request = createRequest(5L);
+        request.setPermissionMode("root");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.create(1L, request));
+
+        assertEquals(40001, ex.getCode());
+        verify(taskMapper, never()).insert(any(Task.class));
     }
 
     @Test
@@ -552,6 +576,36 @@ class TaskServiceImplTest {
         assertEquals("executing", data.getStatus());
         verify(taskMapper).update(isNull(), any());
         verify(taskStepMapper).insert(any(TaskStep.class));
+    }
+
+    @Test
+    @DisplayName("execute：任务级权限模式从 Redis 读取并随下发请求体发送")
+    void execute_carriesTaskPermissionMode() {
+        Task task = task(51L, 1L, 5L, "created");
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        Agent agent = agent(5L, 1L, 7L);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(7L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("qq-key");
+        apiKey.setEncryptedKey("AES-CIPHERTEXT");
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
+        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("33333333-3333-3333-3333-333333333333");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
+        when(valueOperations.get("verbot:task:permission:51")).thenReturn("danger_full_access");
+
+        service.execute(1L, 51L);
+
+        ArgumentCaptor<TaskExecutePayload> captor = ArgumentCaptor.forClass(TaskExecutePayload.class);
+        verify(pythonInternalClient).executeTask(captor.capture());
+        assertEquals("danger_full_access", captor.getValue().getPermissionMode());
     }
 
     @Test

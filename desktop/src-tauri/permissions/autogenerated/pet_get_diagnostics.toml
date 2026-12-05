@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pet-get-diagnostics"
+description = "Enables the pet_get_diagnostics command without any pre-configured scope."
+commands.allow = ["pet_get_diagnostics"]
+
+[[permission]]
+identifier = "deny-pet-get-diagnostics"
+description = "Denies the pet_get_diagnostics command without any pre-configured scope."
+commands.deny = ["pet_get_diagnostics"]

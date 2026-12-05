@@ -24,7 +24,7 @@ import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useImeEnter } from '@/composables/useImeEnter'
 import { useDictation } from '@/composables/useDictation'
-import type { Attachment } from '@/api/task'
+import type { Attachment, PermissionMode } from '@/api/task'
 import { uploadFile } from '@/api/file'
 import { listSkills } from '@/api/agent'
 import { listOutputs } from '@/api/resource'
@@ -95,6 +95,10 @@ const ime = useImeEnter()
 const agent_id = defineModel<number | null>('agent_id', { default: null })
 const workspace_path = defineModel<string>('workspace_path', { default: '' })
 const mode = defineModel<'plan' | 'goal'>('mode', { default: 'plan' })
+/** 新任务权限模式：手动确认 / 自动执行 / 完全访问（会话续写时忽略） */
+const permission_mode = defineModel<PermissionMode>('permission_mode', {
+  default: 'workspace_write'
+})
 const text = defineModel<string>('text', { default: '' })
 /** 任务附件（真实：TaskDetail.attachments 初始化，用户可增删） */
 const attachments = defineModel<Attachment[]>('attachments', { default: () => [] })
@@ -207,6 +211,26 @@ function clear_ws(): void {
   if (props.locked_workspace) return
   workspace_path.value = ''
   ws_editing.value = false
+}
+
+/* ------------------------------ 权限模式 ------------------------------ */
+
+/** 切换权限模式：完全访问需二次确认，取消则保持原值 */
+async function on_permission_change(event: Event): Promise<void> {
+  const next = (event.target as HTMLSelectElement).value as PermissionMode
+  if (next === 'danger_full_access') {
+    try {
+      await ElMessageBox.confirm(
+        '完全访问允许 Agent 在本机执行读写命令，受保护路径仍会拒绝。确定仅对本次新任务开启？',
+        '开启完全访问',
+        { type: 'warning', confirmButtonText: '开启', cancelButtonText: '取消' }
+      )
+    } catch {
+      ;(event.target as HTMLSelectElement).value = permission_mode.value
+      return
+    }
+  }
+  permission_mode.value = next
 }
 
 /** 目录树选择器显隐 */
@@ -889,6 +913,24 @@ onMounted(() => {
               自主完成
             </button>
           </div>
+
+          <!-- 权限模式：新建任务时生效（手动 / 自动 / 完全访问） -->
+          <label class="perm-pick" :class="{ 'is-danger': permission_mode === 'danger_full_access' }">
+            <span class="sr-only">权限模式</span>
+            <select
+              class="perm-pick__select"
+              :value="permission_mode"
+              title="新任务权限模式（会话续写时沿用原任务）"
+              @change="on_permission_change"
+            >
+              <option value="workspace_write">手动确认</option>
+              <option value="auto">自动执行</option>
+              <option value="danger_full_access">完全访问</option>
+            </select>
+            <svg class="perm-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </label>
         </div>
 
         <div class="composer__right">
@@ -1125,6 +1167,22 @@ onMounted(() => {
   gap: 4px;
   min-width: 0;
 }
+.composer__left {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.composer__right {
+  flex: none;
+  margin-left: auto;
+}
+.tool-btn,
+.agent-pick,
+.mode-switch,
+.perm-pick {
+  flex: none;
+  white-space: nowrap;
+}
 
 .icon-btn {
   display: inline-flex;
@@ -1278,6 +1336,51 @@ onMounted(() => {
   color: var(--text-3, #9b9b9b);
 }
 
+/* 权限模式：与 Agent 选择同形态；完全访问用警示色描边 */
+.perm-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius-pill, 999px);
+  transition: background 120ms ease;
+}
+.perm-pick:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.perm-pick.is-danger {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+}
+.perm-pick__select {
+  max-width: 92px;
+  height: 32px;
+  padding: 0 16px 0 0;
+  border: none;
+  background: transparent;
+  appearance: none;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+}
+.perm-pick.is-danger .perm-pick__select {
+  color: var(--st-error, #ff5a47);
+}
+.perm-pick__select:focus {
+  outline: none;
+}
+.perm-pick__select option {
+  background: var(--surface-elevated, #303030);
+  color: var(--text, #ececec);
+}
+.perm-pick__chevron {
+  position: absolute;
+  right: 6px;
+  pointer-events: none;
+  color: currentColor;
+}
+
 /* 模式：两段胶囊，选中项浅底 */
 .mode-switch {
   display: inline-flex;
@@ -1296,6 +1399,7 @@ onMounted(() => {
   background: transparent;
   font-family: inherit;
   font-size: 12px;
+  white-space: nowrap;
   color: var(--text-3, #9b9b9b);
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
@@ -1499,12 +1603,22 @@ onMounted(() => {
 @media (max-width: 640px) {
   .composer__bar {
     padding: 2px 6px 6px 8px;
+    align-items: flex-end;
   }
   .tool-btn {
     padding: 0 8px;
   }
   .mode-switch__btn {
     padding: 0 8px;
+  }
+  .agent-pick__select {
+    max-width: 96px;
+  }
+  .perm-pick {
+    padding: 0 6px 0 8px;
+  }
+  .perm-pick__select {
+    max-width: 76px;
   }
 }
 </style>

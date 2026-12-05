@@ -37,6 +37,9 @@ public class SessionMessageRequest {
     /** 可选 token 预算；为空时取用户设置里的默认预算。 */
     private Integer tokenBudget;
 
+    /** 新开任务时的权限模式；空 = 全局默认。 */
+    private String permissionMode;
+
     public String getContent() {
         return content;
     }
@@ -91,5 +94,13 @@ public class SessionMessageRequest {
 
     public void setTokenBudget(Integer tokenBudget) {
         this.tokenBudget = tokenBudget;
+    }
+
+    public String getPermissionMode() {
+        return permissionMode;
+    }
+
+    public void setPermissionMode(String permissionMode) {
+        this.permissionMode = permissionMode;
     }
 }
