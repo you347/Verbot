@@ -777,7 +777,7 @@ def _patch_execute_io(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, An
 def _execute_state(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from test_orchestrator import _agent_config, _execute_state as _base
 
-    state = _base(_agent_config(skills=[]))
+    state = _base(_agent_config(tools=[]))
     state.update(
         {
             "run_id": "run-1",

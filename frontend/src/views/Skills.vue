@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
- * 本文件用途：技能中心（内置 Skill 目录 + 参数说明 + 「用这个技能建任务」）。
+ * 本文件用途：技能中心（工作流技能：触发条件/步骤/约束 + 「用这个技能建任务」）。
  * 依据契约：scaffold_spec.md 第 9 节 Skills + contracts/openapi/java-api.yaml 第六节 skill（只读）
  * 形态：列表型（52 标题区 + 48 筛选条 + max 1080 内容区 + 56 分页）
  *
  * 字段现实：SkillListItem 只有 id / skill_code / name / description / phase / is_active。
- *   契约里没有「风险等级」，所以本页不按 skill_code 前缀猜高危，也不硬编码高危名单；
+ *   契约里没有「风险等级」，所以
  *   唯一可见的安全信号就是 is_active（是否已启用、能被任务调用），本页把它做成表格里的显式列。
  *
  * 真实性约束：Skill 目录只读，不提供任何写操作；阶段禁用如实标注。
@@ -96,7 +96,7 @@ async function open_detail(skill: SkillListItem): Promise<void> {
     selected.value = await getSkill(skill.id)
   } catch {
     // 详情失败时仍展示列表项信息，不把抽屉关掉
-    selected.value = { ...skill, parameters: {} }
+    selected.value = { ...skill, workflow: null, constraints: null, required_tools: [] }
   } finally {
     detail_loading.value = false
   }
@@ -107,16 +107,13 @@ function close_drawer(): void {
   selected.value = null
 }
 
-/** 参数定义渲染为「参数名 / 类型」数组 */
-const parameter_entries = computed<[string, string][]>(() =>
-  Object.entries(selected.value?.parameters ?? {})
-)
+const required_tools = computed(() => selected.value?.required_tools ?? [])
 
 /** 用这个技能建任务：把技能写进输入条预填，再跳到工作台 */
 function use_in_task(): void {
   const skill = selected.value
   if (!skill) return
-  ui.composer_prefill = `用 ${skill.skill_code} 技能，`
+  ui.composer_prefill = `请使用「${skill.name}」工作流技能：`
   ui.openNewTask()
   drawer_open.value = false
   void router.push('/dashboard')
@@ -214,7 +211,7 @@ function phase_hint(phase: string): string {
           <el-table-column label="操作" width="92" align="right">
             <template #default="{ row }">
               <button type="button" class="act" @click="open_detail(row as SkillListItem)">
-                看参数
+                看说明
               </button>
             </template>
           </el-table-column>
@@ -258,26 +255,41 @@ function phase_hint(phase: string): string {
                 <b class="num">{{ selected.is_active ? '已启用' : '未启用' }}</b>
               </div>
               <div>
-                <span>参数</span><b class="num">{{ parameter_entries.length }}</b>
+                <span>依赖工具</span><b class="num">{{ required_tools.length }}</b>
               </div>
             </div>
 
             <div class="sdrawer__section">
               <div class="sdrawer__section-head">
-                <span>参数定义</span>
-                <span class="num">{{ parameter_entries.length }} 项</span>
+                <span>触发条件</span>
               </div>
-              <div v-if="parameter_entries.length">
-                <div v-for="[name, type] in parameter_entries" :key="name" class="params__row">
-                  <span class="params__name">{{ name }}</span>
-                  <span class="params__type">{{ type }}</span>
-                </div>
+              <p class="sdrawer__desc">{{ selected.trigger_text || '—' }}</p>
+            </div>
+            <div class="sdrawer__section">
+              <div class="sdrawer__section-head">
+                <span>执行步骤</span>
               </div>
-              <div v-else class="params__empty">该技能无参数</div>
+              <pre class="sdrawer__wf">{{ selected.workflow || '—' }}</pre>
+            </div>
+            <div class="sdrawer__section">
+              <div class="sdrawer__section-head">
+                <span>硬约束</span>
+              </div>
+              <pre class="sdrawer__wf">{{ selected.constraints || '—' }}</pre>
+            </div>
+            <div class="sdrawer__section">
+              <div class="sdrawer__section-head">
+                <span>依赖工具</span>
+                <span class="num">{{ required_tools.length }} 项</span>
+              </div>
+              <div v-if="required_tools.length" class="params__row">
+                <span class="params__name">{{ required_tools.join('、') }}</span>
+              </div>
+              <div v-else class="params__empty">无必需工具</div>
             </div>
 
             <p class="sdrawer__note">
-              P0/P1 阶段禁用 shell_exec / code_exec（调用返回「P2 阶段开放」）。
+              工作流技能只提供方法论，不直接执行；实际动作仍由原子工具完成，并受权限模式与工具门禁约束。
             </p>
           </div>
 
@@ -590,6 +602,20 @@ function phase_hint(phase: string): string {
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   font-size: 13px;
   color: var(--text-4, #7a7a7a);
+}
+
+.sdrawer__wf {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-2, #2b2b2b);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  color: var(--text-2, #b4b4b4);
 }
 
 .sdrawer__note {

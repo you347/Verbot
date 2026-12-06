@@ -175,11 +175,34 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         return String.format("%0" + CODE_LENGTH + "d", RANDOM.nextInt(CODE_BOUND));
     }
 
-    /** 本地验证码只面向回环地址，避免误开放到局域网。 */
+    /**
+     * 本地验证码只面向本机部署：回环或私有/容器桥接网段。
+     *
+     * <p>Docker Desktop 把 127.0.0.1 端口映射进容器时，容器看到的来源通常是
+     * 172.17+/10.x/192.168.x 网关，而非回环地址；compose 已把端口绑定在 127.0.0.1。</p>
+     */
     private static boolean isLoopback(String ip) {
-        return ip != null
-                && ("127.0.0.1".equals(ip) || "::1".equals(ip)
-                || "0:0:0:0:0:0:0:1".equals(ip));
+        if (ip == null) return false;
+        String addr = ip.startsWith("::ffff:") ? ip.substring(7) : ip;
+        if ("127.0.0.1".equals(addr) || "::1".equals(addr)
+                || "0:0:0:0:0:0:0:1".equals(addr) || addr.startsWith("127.")) {
+            return true;
+        }
+        if (addr.startsWith("10.") || addr.startsWith("192.168.")) {
+            return true;
+        }
+        if (addr.startsWith("172.")) {
+            int dot = addr.indexOf('.', 4);
+            if (dot > 4) {
+                try {
+                    int second = Integer.parseInt(addr.substring(4, dot));
+                    return second >= 16 && second <= 31;
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     private boolean constantTimeEquals(String expected, String actual) {

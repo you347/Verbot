@@ -1,7 +1,7 @@
 package com.verbot.task.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.verbot.agent.dto.response.AgentSkillRef;
+import com.verbot.agent.dto.response.AgentToolRef;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
@@ -235,12 +235,12 @@ public class TeamPlanService {
         }
         List<TeamPlanPythonPayload.TeamPlanAgentPayload> catalog = new ArrayList<>(agents.size());
         for (Agent agent : agents) {
-            List<String> skills = agentConfigAssembler.loadSkillRefs(agent.getId()).stream()
-                    .map(AgentSkillRef::getSkillCode)
+            List<String> tools = agentConfigAssembler.loadToolRefs(agent.getId()).stream()
+                    .map(AgentToolRef::getToolCode)
                     .filter(StringUtils::hasText)
                     .toList();
             catalog.add(new TeamPlanPythonPayload.TeamPlanAgentPayload(
-                    agent.getId(), agent.getName(), agent.getRoleDescription(), skills));
+                    agent.getId(), agent.getName(), agent.getRoleDescription(), tools));
         }
 
         Long remainingBudget = remainingBudget(parent);

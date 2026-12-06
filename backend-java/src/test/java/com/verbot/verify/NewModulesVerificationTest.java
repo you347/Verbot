@@ -6,9 +6,11 @@ import com.verbot.agent.client.PythonInternalClient;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.entity.Skill;
+import com.verbot.agent.entity.WorkflowSkill;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.mapper.SkillMapper;
+import com.verbot.agent.mapper.WorkflowSkillMapper;
 import com.verbot.apikey.dto.request.ApiKeyCreateRequest;
 import com.verbot.apikey.dto.response.ApiKeyItem;
 import com.verbot.apikey.service.ApiKeyServiceImpl;
@@ -93,6 +95,8 @@ class NewModulesVerificationTest {
     @Mock
     private SkillMapper skillMapper;
     @Mock
+    private WorkflowSkillMapper workflowSkillMapper;
+    @Mock
     private NotificationMapper notificationMapper;
     @Mock
     private OutputMapper outputMapper;
@@ -118,6 +122,7 @@ class NewModulesVerificationTest {
         TableInfoHelper.initTableInfo(assistant, ApiKey.class);
         TableInfoHelper.initTableInfo(assistant, Agent.class);
         TableInfoHelper.initTableInfo(assistant, Skill.class);
+        TableInfoHelper.initTableInfo(assistant, WorkflowSkill.class);
         TableInfoHelper.initTableInfo(assistant, Notification.class);
         TableInfoHelper.initTableInfo(assistant, Output.class);
         TableInfoHelper.initTableInfo(assistant, ConversationLog.class);
@@ -318,21 +323,23 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("skill.getDetail：parameters JSON 字符串解析为对象；不存在 → 40401")
     void skillGetDetail_parsesParameters() {
-        SkillServiceImpl service = new SkillServiceImpl(skillMapper, objectMapper);
+        SkillServiceImpl service = new SkillServiceImpl(workflowSkillMapper, objectMapper);
 
-        Skill skill = new Skill();
+        WorkflowSkill skill = new WorkflowSkill();
         skill.setId(1L);
-        skill.setSkillCode("file_search");
-        skill.setName("文件检索");
-        skill.setParameters("{\"path\":\"string\",\"pattern\":\"string\"}");
-        skill.setPhase("P0");
+        skill.setSkillCode("frontend_design");
+        skill.setName("前端设计");
+        skill.setWorkflow("先确认方向，再写代码");
+        skill.setConstraints("必须可运行");
+        skill.setRequiredTools("[\"file_read\",\"file_write\"]");
+        skill.setPhase("P1");
         skill.setIsActive(true);
-        when(skillMapper.selectById(1L)).thenReturn(skill);
-        when(skillMapper.selectById(99L)).thenReturn(null);
+        when(workflowSkillMapper.selectById(1L)).thenReturn(skill);
+        when(workflowSkillMapper.selectById(99L)).thenReturn(null);
 
         SkillDetail detail = service.getDetail(1L);
-        assertEquals("string", detail.getParameters().get("path"));
-        assertEquals("string", detail.getParameters().get("pattern"));
+        assertEquals("先确认方向，再写代码", detail.getWorkflow());
+        assertEquals(List.of("file_read", "file_write"), detail.getRequiredTools());
 
         BusinessException ex = assertThrows(BusinessException.class, () -> service.getDetail(99L));
         assertEquals(ResultCode.NOT_FOUND.getCode(), ex.getCode());

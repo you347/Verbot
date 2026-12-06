@@ -35,6 +35,8 @@ public class AgentUpdateRequest {
     @Size(max = 500, message = "长度不能超过 500 个字符")
     private String workspacePath;
 
+    private List<Long> toolIds;
+
     private List<Long> skillIds;
 
     /** 能力契约：输入/输出 JSON Schema（可选，object，部分更新）。 */
@@ -119,6 +121,14 @@ public class AgentUpdateRequest {
 
     public void setWorkspacePath(String workspacePath) {
         this.workspacePath = workspacePath;
+    }
+
+    public List<Long> getToolIds() {
+        return toolIds;
+    }
+
+    public void setToolIds(List<Long> toolIds) {
+        this.toolIds = toolIds;
     }
 
     public List<Long> getSkillIds() {

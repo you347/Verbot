@@ -35,7 +35,7 @@ core 层；由 ``app/core/orchestrator.py`` 在任务启动阶段调用。
    （规则见 ``_select_model_role``）。不在业务代码硬编码模型名，统一走 ``app.core.llm.build_chat_model``。
 3. 思考模式：**本层不传 ``enable_thinking``** —— ``app/core/llm.py`` 已对非 reasoning 档硬关闭。
 4. 温度：意图分类需稳定可复现，固定低值 ``_INTENT_TEMPERATURE``（≤0.3），不用 llm.py 的默认 0.7。
-5. 技能双重过滤：候选集 = ``registry.list_enabled()`` ∩ ``agent_config.skills``（Prompt 约束），
+5. 技能双重过滤：候选集 = ``registry.list_enabled()`` ∩ ``agent_config.tools``（Prompt 约束），
    模型返回后再过滤一次并经 ``sandbox_guard.guard_tools`` 兜底（防幻觉技能名与门禁工具）。
 6. 解析失败兜底：重试 1 次（附「上次输出不合法」提示）→ 仍失败则降级为纯问答分支
    （``goal`` / ``chitchat`` / ``confidence=0.0`` / 空技能），**绝不抛异常中断链路、绝不伪造高置信度**。
@@ -189,8 +189,8 @@ def _collect_candidate_skills(agent_config: Optional[AgentConfig]) -> list[str]:
     enabled_codes = {spec.code for spec in registry.list_enabled()}
     if agent_config is None:
         return sorted(enabled_codes)
-    skill_codes = {s.skill_code for s in agent_config.skills}
-    return sorted(enabled_codes & skill_codes)
+    tool_codes = {t.tool_code for t in agent_config.tools}
+    return sorted(enabled_codes & tool_codes)
 
 
 def _filter_skills(suggested: list[str], candidates: list[str]) -> list[str]:

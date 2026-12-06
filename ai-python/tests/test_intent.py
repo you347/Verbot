@@ -26,7 +26,7 @@ from app.core.intent import (
     classify,
 )
 from app.core.prompts.intent import INTENT_LABEL_DESCRIPTIONS
-from app.schemas.internal import AgentConfig, SkillRef
+from app.schemas.internal import AgentConfig, ToolRef
 
 
 # ---------------------------------------------------------------------------
@@ -100,8 +100,8 @@ def _agent(skill_codes: tuple[str, ...], **kwargs: Any) -> AgentConfig:
     return AgentConfig(
         id=1,
         name="测试 Agent",
-        skills=[
-            SkillRef(id=i + 1, skill_code=code, name=code)
+        tools=[
+            ToolRef(id=i + 1, tool_code=code, name=code)
             for i, code in enumerate(skill_codes)
         ],
         **kwargs,

@@ -20,7 +20,7 @@ import pytest
 
 from app.core import orchestrator as orch
 from app.core.config import settings
-from app.schemas.internal import AgentConfig, SkillRef
+from app.schemas.internal import AgentConfig, ToolRef
 from app.tools.base import ToolResult
 from app.tools.registry import ToolRegistry, ToolSpec
 
@@ -119,7 +119,7 @@ def _agent_config(*, max_turns: int = 5) -> AgentConfig:
         system_prompt="你是一个助手。",
         max_turns=max_turns,
         temperature=0.2,
-        skills=[SkillRef(id=1, skill_code="file_read", name="读文件")],
+        tools=[ToolRef(id=1, tool_code="file_read", name="读文件")],
     )
 
 

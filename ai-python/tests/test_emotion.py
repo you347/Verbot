@@ -166,7 +166,7 @@ def _agent_config() -> AgentConfig:
         system_prompt="你是一个助手。",
         max_turns=2,
         temperature=0.2,
-        skills=[],
+        tools=[],
     )
 
 

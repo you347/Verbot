@@ -52,6 +52,7 @@ const main_links: NavLink[] = [
 
 const agent_links: NavLink[] = [
   { to: '/agents', label: '智能体管理', icon: 'sparkle' },
+  { to: '/tools', label: '工具中心', icon: 'sliders' },
   { to: '/skills', label: '技能中心', icon: 'code' },
   { to: '/memory', label: '记忆管理', icon: 'archive' },
   { to: '/voice', label: '语音助手', icon: 'mic' }

@@ -31,7 +31,7 @@ if str(AI_PYTHON_DIR) not in sys.path:
 from app.core import orchestrator as orch  # noqa: E402
 from app.core import state as st  # noqa: E402
 from app.core.config import settings  # noqa: E402
-from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.schemas.internal import AgentConfig, ToolRef  # noqa: E402
 from app.tools import delegate_context  # noqa: E402
 from app.tools.delegate_tool import delegate  # noqa: E402
 
@@ -104,7 +104,7 @@ def _agent_config(agent_id: int = 7) -> AgentConfig:
         system_prompt="你是子 Agent。",
         max_turns=2,
         temperature=0.1,
-        skills=[SkillRef(id=1, skill_code="file_read", name="读文件")],
+        tools=[ToolRef(id=1, tool_code="file_read", name="读文件")],
     )
 
 

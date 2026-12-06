@@ -88,7 +88,7 @@ class AgentProfile:
     agent_id: int
     name: str
     description: str = ""
-    skills: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -206,7 +206,7 @@ def _normalize_request(
             agent_id=agent.agent_id,
             name=name,
             description=(agent.description or "").strip(),
-            skills=tuple(str(s).strip() for s in agent.skills if str(s).strip()),
+            tools=tuple(str(s).strip() for s in agent.tools if str(s).strip()),
         )
     return text, instr, catalog, remaining_budget
 
@@ -265,10 +265,10 @@ def _build_user_prompt(
     """构造用户提示词：父任务输入 + Agent 简目 + 剩余预算 + 可选补充要求。"""
     lines = ["父任务输入：", input_text, "", "可用 Agent 目录："]
     for agent in catalog.values():
-        skills = ", ".join(agent.skills) if agent.skills else "(无)"
+        tools = ", ".join(agent.tools) if agent.tools else "(无)"
         lines.append(
             f"- agent_id={agent.agent_id} | name={agent.name} | "
-            f"description={agent.description or '(无)'} | skills={skills}"
+            f"description={agent.description or '(无)'} | tools={tools}"
         )
     lines.append("")
     if remaining_budget is not None:

@@ -8,7 +8,7 @@ import com.verbot.agent.client.dto.DecomposeAgentPayload;
 import com.verbot.agent.client.dto.DecomposeSubtaskPayload;
 import com.verbot.agent.client.dto.DecomposeTaskPayload;
 import com.verbot.agent.client.dto.DecomposeTaskResult;
-import com.verbot.agent.dto.response.AgentSkillRef;
+import com.verbot.agent.dto.response.AgentToolRef;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
@@ -159,8 +159,8 @@ class TaskDecomposeServiceTest {
         when(agentMapper.selectList(any())).thenReturn(List.of(
                 agent(5L, "reviewer", "只读代码审查"),
                 agent(6L, "writer", "撰写文档")));
-        when(agentConfigAssembler.loadSkillRefs(5L)).thenReturn(
-                List.of(new AgentSkillRef(1L, "file_read", "读文件")));
+        when(agentConfigAssembler.loadToolRefs(5L)).thenReturn(
+                List.of(new AgentToolRef(1L, "file_read", "读文件", "low")));
     }
 
     private void verifyNoBusinessWrites() {
@@ -206,7 +206,7 @@ class TaskDecomposeServiceTest {
         assertEquals(5L, reviewer.getAgentId());
         assertEquals("reviewer", reviewer.getName());
         assertEquals("只读代码审查", reviewer.getDescription());
-        assertEquals(List.of("file_read"), reviewer.getSkills());
+        assertEquals(List.of("file_read"), reviewer.getTools());
 
         verifyNoBusinessWrites();
     }

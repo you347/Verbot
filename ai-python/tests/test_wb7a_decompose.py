@@ -47,9 +47,9 @@ KEY = "wb7a-internal-key"
 HEADERS = {"X-Internal-Key": KEY}
 
 AGENTS = [
-    AgentProfile(agent_id=1, name="reviewer", description="只读代码审查", skills=("file_read",)),
-    AgentProfile(agent_id=2, name="writer", description="撰写文档", skills=("file_write",)),
-    AgentProfile(agent_id=3, name="tester", description="运行测试", skills=("shell_exec",)),
+    AgentProfile(agent_id=1, name="reviewer", description="只读代码审查", tools=("file_read",)),
+    AgentProfile(agent_id=2, name="writer", description="撰写文档", tools=("file_write",)),
+    AgentProfile(agent_id=3, name="tester", description="运行测试", tools=("shell_exec",)),
 ]
 
 
@@ -388,7 +388,7 @@ def test_prompt_contains_input_and_catalog_without_secrets(
     assert "不得调用任何工具" in system_text
     assert "把 README 补齐" in user_text
     assert "agent_id=1" in user_text and "reviewer" in user_text
-    assert "skills=file_read" in user_text
+    assert "tools=file_read" in user_text
     assert "优先只读操作" in user_text
     # 不包含密钥 / system_prompt / 文件正文
     combined = system_text + user_text

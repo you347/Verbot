@@ -75,7 +75,7 @@ DELETE FROM skills;
 --   注：本清单必须与 ai-python/app/tools/registry.py 的内置 ToolSpec 一一对应
 --       （tests/test_tool_binding.py 会校验差集为 0）。
 -- ----------------------------------------------------------------------------
-INSERT INTO skills (skill_code, name, description, parameters, phase, is_active) VALUES
+INSERT INTO tools (tool_code, name, description, parameters, phase, is_active) VALUES
 (
   'file_search',
   '文件搜索',
@@ -332,6 +332,78 @@ SELECT
 FROM users
 WHERE username = 'demo';
 
+-- 工具风险分级（用于折叠/审批展示；执行安全仍由权限模式与工具门禁约束）
+UPDATE tools SET risk_level = 'low' WHERE tool_code IN (
+  'file_search','file_read','system_monitor','web_search','web_scrape','office_read',
+  'kwey_search','kwey_read','daymind_query_schedule','daymind_due_reminders'
+);
+UPDATE tools SET risk_level = 'high' WHERE tool_code IN (
+  'file_write','code_exec','shell_exec','kwey_write','kwey_create'
+);
+UPDATE tools SET risk_level = 'medium' WHERE tool_code IN (
+  'kwey_append','office_docx_write','office_xlsx_write','daymind_create_task',
+  'daymind_update_task','daymind_delete_task','daymind_create_habit','daymind_check_habit'
+);
+
+-- 工作流技能（方法论层；本身不执行，只注入 system prompt，依赖 tools 完成动作）
+INSERT INTO skills (skill_code, name, description, trigger_text, workflow, constraints, required_tools, phase, is_active) VALUES
+(
+  'frontend_design',
+  '前端设计',
+  '生成有辨识度的生产级前端界面：排版、色彩、布局、动效与可运行代码。',
+  '用户要求做页面、组件、落地页、仪表盘，或要求修复“AI 味/模板感”界面时。',
+  '1. 先确认目标用户、场景、现有设计系统与不可改约束；
+2. 给出视觉方向与信息架构，再动手；
+3. 用真实可运行代码实现（HTML/CSS/JS 或项目已有框架）；
+4. 检查响应式、可访问性、焦点态与动效降级；
+5. 交付前在真实渲染环境复核。',
+  '禁止只给设计描述不给代码；禁止引入项目未使用的第二套设计系统；不得牺牲可读性与可访问性换取视觉效果；必须复用项目已有设计令牌。',
+  '["file_search","file_read","file_write","code_exec","shell_exec"]',
+  'P1', 1
+),
+(
+  'desktop_agent_ui',
+  '桌面 Agent UI',
+  '设计/实现/审查桌面 Agent 外壳、会话流、输入框、工具反馈与工作区布局。',
+  '用户要做或修桌面 Agent 工作台、会话状态、工具执行反馈、多窗口与输入法体验时。',
+  '1. 先识别现有组件系统与窗口约束；
+2. 明确任务生命周期与三态（执行中/暂停/失败）；
+3. 设计渐进披露：结论常显、证据可展开、原始输出折叠；
+4. 处理滚动、阴影裁切、IME 与焦点；
+5. 用真实窗口/真实交互验收。',
+  '不得引入第二套组件库；失败与阻断必须外露；输入框不得因流式更新丢焦点；动效必须支持 reduced-motion。',
+  '["file_search","file_read","file_write","code_exec"]',
+  'P1', 1
+),
+(
+  'product_manager',
+  '产品经理工作流',
+  'PRD、用户故事、竞品分析、路线图、SaaS 指标与产品决策评审。',
+  '用户要求写/评审 PRD、拆用户故事、做竞品分析、优先级、路线图或产品指标诊断时。',
+  '1. 先明确决策目标与受众；
+2. 区分事实、假设与未知；
+3. 用模板组织问题/机会/方案/指标；
+4. 给出取舍与反模式；
+5. 输出可执行下一步。',
+  '所有结论必须标注假设；不得编造数据；必须显式写出权衡；优先给出决策而非堆模板。',
+  '["file_read","file_write","office_docx_write","web_search","web_scrape"]',
+  'P1', 1
+),
+(
+  'resume_copilot',
+  '简历打磨与定制',
+  '从结构化经历源出发，按 JD 生成不矛盾、可复用的定制简历。',
+  '用户要创建/优化/定制简历、按 JD 调整、去 AI 味或做 ATS 关键词对齐时。',
+  '1. 先建立唯一事实来源（经历源）；
+2. 解析 JD 与规则；
+3. 从经历源取材生成专用版本；
+4. 逐句纠偏、去 AI 味、检查版式与 ATS；
+5. 交付前人工确认。',
+  '禁止编造经历；所有版本必须来自同一经历源；不得跨版本新增事实；敏感背景按用户配置脱敏。',
+  '["file_read","file_write","office_docx_write"]',
+  'P1', 1
+);
+
 -- 演示 Agent（P1 文件助手；workspace_path 指向本机真实存在的目录）
 INSERT INTO agent_configs (
   user_id, name, role_description, system_prompt, api_key_id, model_name,
@@ -364,19 +436,10 @@ WHERE u.username = 'demo';
 --   · SANDBOX_ENABLED=false 时 sandbox_guard 直接拒绝（提示「P2 阶段开放」）；
 --   · =true 时每次调用都要过「单步操作许可」面板，默认超时即拒绝（events.md §5.10）。
 -- uk_agent_skills_agent_id_skill_id 保证幂等，INSERT IGNORE 防重。
-INSERT IGNORE INTO agent_skills (agent_id, skill_id)
-SELECT a.id, s.id
+INSERT IGNORE INTO agent_tools (agent_id, tool_id)
+SELECT a.id, t.id
 FROM agent_configs a
-JOIN skills s ON s.skill_code IN (
-  'file_search', 'file_read', 'file_write',
-  'system_monitor', 'web_search', 'web_scrape',
-  'office_docx_write', 'office_xlsx_write', 'office_read',
-  'code_exec', 'shell_exec',
-  'kwey_search', 'kwey_read', 'kwey_write', 'kwey_append', 'kwey_create',
-  'daymind_query_schedule', 'daymind_create_task', 'daymind_update_task',
-  'daymind_delete_task', 'daymind_create_habit', 'daymind_check_habit',
-  'daymind_due_reminders'
-)
+JOIN tools t ON t.is_active = 1
 WHERE a.name = '百炼助手'
   AND a.user_id = (SELECT id FROM users WHERE username = 'demo');
 

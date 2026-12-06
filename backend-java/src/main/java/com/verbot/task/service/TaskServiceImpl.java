@@ -15,7 +15,7 @@ import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskMandatePayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
-import com.verbot.agent.dto.response.AgentSkillRef;
+import com.verbot.agent.dto.response.AgentToolRef;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
@@ -1284,12 +1284,12 @@ public class TaskServiceImpl implements TaskService {
 
         List<DecomposeAgentPayload> catalog = new ArrayList<>(agents.size());
         for (Agent agent : agents) {
-            List<String> skills = agentConfigAssembler.loadSkillRefs(agent.getId()).stream()
-                    .map(AgentSkillRef::getSkillCode)
+            List<String> tools = agentConfigAssembler.loadToolRefs(agent.getId()).stream()
+                    .map(AgentToolRef::getToolCode)
                     .filter(StringUtils::hasText)
                     .toList();
             DecomposeAgentPayload item = new DecomposeAgentPayload(
-                    agent.getId(), agent.getName(), agent.getRoleDescription(), skills);
+                    agent.getId(), agent.getName(), agent.getRoleDescription(), tools);
             catalog.add(item);
         }
 

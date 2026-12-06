@@ -24,7 +24,7 @@ from typing import Any, Optional
 import pytest
 
 from app.core import orchestrator as orch
-from app.schemas.internal import AgentConfig, SkillRef
+from app.schemas.internal import AgentConfig, ToolRef
 from app.tools.base import ToolResult
 from app.tools.registry import ToolRegistry, ToolSpec
 
@@ -88,9 +88,9 @@ def _agent_config() -> AgentConfig:
         system_prompt="你是一个助手。",
         max_turns=5,
         temperature=0.2,
-        skills=[
-            SkillRef(id=1, skill_code="file_read", name="读文件"),
-            SkillRef(id=2, skill_code="file_write", name="写文件"),
+        tools=[
+            ToolRef(id=1, tool_code="file_read", name="读文件"),
+            ToolRef(id=2, tool_code="file_write", name="写文件"),
         ],
     )
 

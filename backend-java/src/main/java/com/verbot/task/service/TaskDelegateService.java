@@ -2,7 +2,7 @@ package com.verbot.task.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.agent.client.dto.AgentConfigPayload;
-import com.verbot.agent.client.dto.SkillRefPayload;
+import com.verbot.agent.client.dto.ToolRefPayload;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
@@ -366,14 +366,14 @@ public class TaskDelegateService {
         AgentConfigPayload agentConfig = agentConfigAssembler.assemble(
                 agent, apiKey != null ? apiKey.getAlias() : null);
         // 只收紧：下发给 Python 的技能清单裁到有效工具集（运行时还会按 allowlist 再过滤）
-        if (agentConfig.getSkills() != null) {
-            List<SkillRefPayload> narrowed = new ArrayList<>();
-            for (SkillRefPayload skill : agentConfig.getSkills()) {
-                if (skill != null && effectiveTools.contains(skill.getSkillCode())) {
-                    narrowed.add(skill);
+        if (agentConfig.getTools() != null) {
+            List<ToolRefPayload> narrowed = new ArrayList<>();
+            for (ToolRefPayload tool : agentConfig.getTools()) {
+                if (tool != null && effectiveTools.contains(tool.getToolCode())) {
+                    narrowed.add(tool);
                 }
             }
-            agentConfig.setSkills(narrowed);
+            agentConfig.setTools(narrowed);
         }
 
         log.info("delegate 已受理：parent_id={} child_id={} agent_id={} run_id={} tools={} budget={} mode={} isolation={}",

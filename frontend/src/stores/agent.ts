@@ -20,6 +20,7 @@ import type {
   AgentRealtimeStatus,
   AgentUpdateRequest,
   SkillListItem,
+  ToolListItem,
   TrashAgentItem
 } from '@/api/agent'
 import type { PageResult } from '@/api/request'
@@ -31,7 +32,9 @@ export const useAgentStore = defineStore('agent', () => {
   const agents = ref<AgentListItem[]>([])
   /** 回收站 Agent 列表 */
   const trash_agents = ref<TrashAgentItem[]>([])
-  /** 内置 Skill 目录（只读，供 Agents 表单与 Skills 页共用） */
+  /** 原子工具目录（只读，供 Agents 表单与 Tools 页共用） */
+  const tools = ref<ToolListItem[]>([])
+  /** 工作流技能目录（只读，供 Agents 表单与 Skills 页共用） */
   const skills = ref<SkillListItem[]>([])
   /** 实时状态表：agent_id -> 状态快照（面板唯一数据源） */
   const realtime_status = ref<Record<number, AgentRealtimeStatus>>({})
@@ -80,7 +83,12 @@ export const useAgentStore = defineStore('agent', () => {
     trash_agents.value = result.records
   }
 
-  /** 拉取内置 Skill 目录（只读） */
+  /** 拉取原子工具目录（只读） */
+  async function fetchTools(): Promise<void> {
+    tools.value = await agentApi.listTools()
+  }
+
+  /** 拉取工作流技能目录（只读） */
   async function fetchSkills(): Promise<void> {
     skills.value = await agentApi.listSkills()
   }
@@ -187,6 +195,7 @@ export const useAgentStore = defineStore('agent', () => {
     // state
     agents,
     trash_agents,
+    tools,
     skills,
     realtime_status,
     current_agent,
@@ -199,6 +208,7 @@ export const useAgentStore = defineStore('agent', () => {
     // actions
     fetchAgents,
     fetchTrashAgents,
+    fetchTools,
     fetchSkills,
     fetchAgentDetail,
     fetchRealtimeStatus,

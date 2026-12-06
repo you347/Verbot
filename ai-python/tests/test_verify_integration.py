@@ -39,7 +39,7 @@ def _patch_async(monkeypatch: pytest.MonkeyPatch, name: str, sink: list[Any] | N
 
 
 def test_execute_blocks_completion_when_verification_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    state = _execute_state(_agent_config(skills=[]))
+    state = _execute_state(_agent_config(tools=[]))
 
     async def fake_llm(*args: Any, **kwargs: Any) -> str:
         kwargs["verifications"].append(
@@ -68,7 +68,7 @@ def test_execute_blocks_completion_when_verification_fails(monkeypatch: pytest.M
 
 
 def test_execute_without_verification_keeps_reply(monkeypatch: pytest.MonkeyPatch) -> None:
-    state = _execute_state(_agent_config(skills=[]))
+    state = _execute_state(_agent_config(tools=[]))
 
     async def fake_llm(*args: Any, **kwargs: Any) -> str:
         return "你好，很高兴见到你"
@@ -83,7 +83,7 @@ def test_execute_without_verification_keeps_reply(monkeypatch: pytest.MonkeyPatc
 
 
 def test_persist_reports_error_when_verification_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
-    state = _execute_state(_agent_config(skills=[]))
+    state = _execute_state(_agent_config(tools=[]))
     state.update(
         {
             "final_output": "⚠️ 存在未闭环的写后校验：file_write:failed",
@@ -113,7 +113,7 @@ def test_persist_reports_error_when_verification_blocked(monkeypatch: pytest.Mon
 
 def _denied_tool_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
     from app.core.config import settings
-    from app.schemas.internal import SkillRef
+    from app.schemas.internal import ToolRef
     from app.tools.base import ToolResult
     from app.tools.registry import ToolRegistry
     from test_orchestrator import _FakeChatModel, _SpyHandler, _ai_text, _ai_tool_call, _file_write_spec
@@ -140,7 +140,7 @@ def _denied_tool_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
         )
     )
     registry = ToolRegistry((_file_write_spec(spy),))
-    state = _execute_state(_agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")]))
+    state = _execute_state(_agent_config(tools=[ToolRef(id=2, tool_code="file_write", name="写文件")]))
     state["workspace_path"] = str(tmp_path / "ws")
     model = _FakeChatModel([
         _ai_tool_call("file_write", {"path": str(target), "content": "hi", "mode": "w"}),
@@ -196,7 +196,7 @@ def test_execute_blocks_when_permission_panel_closed(
 
 
 def test_notify_with_blockers_suppresses_task_done_and_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    state = _execute_state(_agent_config(skills=[]))
+    state = _execute_state(_agent_config(tools=[]))
     state.update(
         {
             "final_output": "⚠️ 存在未闭环的写后校验：file_write:failed",
