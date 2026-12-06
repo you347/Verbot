@@ -581,7 +581,7 @@ async def decompose_task_endpoint(payload: DecomposeTaskRequest) -> InternalResp
             agent_id=agent.agent_id,
             name=agent.name,
             description=agent.description,
-            skills=tuple(agent.skills),
+            tools=tuple(agent.tools),
         )
         for agent in payload.agents
     ]
@@ -652,7 +652,7 @@ async def generate_team_plan_endpoint(
             agent_id=agent.agent_id,
             name=agent.name,
             description=agent.description,
-            skills=tuple(agent.skills),
+            tools=tuple(agent.tools),
         )
         for agent in payload.agents
     ]

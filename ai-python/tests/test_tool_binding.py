@@ -194,10 +194,14 @@ class TestMigrationCatalog:
 
 
 class TestBindingDiscipline:
-    def test_seed_demo_agent_binds_all_skills(self) -> None:
+    def test_seed_demo_agent_binds_all_tools(self) -> None:
         sql = SEED_SQL.read_text(encoding="utf-8")
-        assert _binding_in_codes(_strip_sql_comments(sql)) == set(expected_skill_codes())
+        body = _strip_sql_comments(sql)
+        assert "INSERT IGNORE INTO agent_tools" in body
+        assert "JOIN tools t ON t.is_active = 1" in body
         assert "username = 'demo'" in sql and "a.name = '百炼助手'" in sql
+        # 新语义：工具全量绑定，不再逐个工具编码枚举
+        assert "agent_skills" in body  # 工作流技能仍走独立关联表
 
     def test_migration_binds_r13_codes_to_demo_default_agent(self) -> None:
         sql = MIGRATION_SQL.read_text(encoding="utf-8")
@@ -338,13 +342,13 @@ class TestMigrationIdempotencyLive:
             with conn.cursor() as cur:
                 cur.execute(
                     "INSERT IGNORE INTO agent_skills (agent_id, skill_id) "
-                    "SELECT 2, id FROM skills WHERE skill_code='office_read'"
+                    "SELECT 2, id FROM skills WHERE tool_code='office_read'"
                 )
             _apply_migration(conn, migration_sql)  # 再跑一次仍不删自定义绑定
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT COUNT(*) FROM agent_skills ak JOIN skills s ON s.id=ak.skill_id "
-                    "WHERE ak.agent_id=2 AND s.skill_code='office_read'"
+                    "WHERE ak.agent_id=2 AND s.tool_code='office_read'"
                 )
                 assert cur.fetchone()[0] == 1
 
@@ -360,11 +364,11 @@ class TestMigrationIdempotencyLive:
                 )
                 assert cur.fetchone()[0] == 0  # demo 绑定已移除
                 cur.execute(
-                    "SELECT COUNT(*) FROM skills WHERE skill_code='office_read'"
+                    "SELECT COUNT(*) FROM skills WHERE tool_code='office_read'"
                 )
                 assert cur.fetchone()[0] == 1  # 仍被 alice-agent 引用 → 保留
                 cur.execute(
-                    "SELECT COUNT(*) FROM skills WHERE skill_code='office_docx_write'"
+                    "SELECT COUNT(*) FROM skills WHERE tool_code='office_docx_write'"
                 )
                 assert cur.fetchone()[0] == 0  # 无引用 → 回滚删除
         finally:

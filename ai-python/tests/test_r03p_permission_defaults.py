@@ -20,7 +20,7 @@ import pytest
 from app.core import orchestrator as orch
 from app.core.config import settings
 from app.safety.permission_policy import Effect
-from app.schemas.internal import SkillRef
+from app.schemas.internal import ToolRef
 
 WS = "C:/Users/Public/VerbotDemo"
 TASK_ID = 9301
@@ -264,7 +264,7 @@ def test_no_context_high_risk_tool_not_executed_and_message_readable(
     text = run(
         orch._call_llm_for_reply(
             _agent_config(
-                skills=[SkillRef(id=9, skill_code="kwey_write", name="Kwey 写入")]
+                tools=[ToolRef(id=9, tool_code="kwey_write", name="Kwey 写入")]
             ),
             [],
             workspace_path=WS,
@@ -495,7 +495,7 @@ def test_policy_reason_code_only_for_pure_policy_ask(
     )
 
     state = _execute_state(
-        _agent_config(skills=[SkillRef(id=9, skill_code=tool, name=tool)])
+        _agent_config(tools=[ToolRef(id=9, tool_code=tool, name=tool)])
     )
     state["workspace_path"] = str(workspace)
     # V2-A1：审批注册要求绑定策略版本与 run_id（缺失会 fail-closed 为 unavailable）。
@@ -594,7 +594,7 @@ def _deny_feedback_for(
     monkeypatch.setattr(orch, "_emit_tool_call_event", _capture_blocked)
 
     state = _execute_state(
-        _agent_config(skills=[SkillRef(id=9, skill_code=tool, name=tool)])
+        _agent_config(tools=[ToolRef(id=9, tool_code=tool, name=tool)])
     )
     out = run(orch.execute_node(state))
     assert out is not None

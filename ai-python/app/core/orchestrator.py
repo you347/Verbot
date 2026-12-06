@@ -6737,7 +6737,7 @@ async def _call_llm_for_reply(
     ``function_calling`` 承载 schema 的做法一致。
 
     循环约定：
-      - 工具集 = ``agent_config.skills`` ∩ ``registry.list_enabled()``，执行前逐个过
+      - 工具集 = ``agent_config.tools`` ∩ ``registry.list_enabled()``，执行前逐个过
         ``registry.assert_invokable`` 门禁（不复制任何工具实现）；
       - 每轮 LLM 返回 ``tool_calls`` 则逐个执行、以 ``ToolMessage`` 回填，直到无 ``tool_calls``；
       - ``ToolMessage`` 进上下文前按 P6/C1 折叠（单条上限 ``tool_context_max_chars``，
@@ -6941,6 +6941,19 @@ async def _call_llm_for_reply(
         "需要写文件时必须使用 /output/... 绝对路径；不要写 workspace 内的相对 output/。\n"
         "需要写工作区文件时改用 file_write（仍受权限/审批约束）。"
     )
+    for skill in getattr(agent_config, "skills", []) or []:
+        block = [
+            f"\n\n## 工作流技能：{skill.name}（{skill.skill_code}）",
+        ]
+        if skill.trigger_text:
+            block.append(f"触发条件：{skill.trigger_text}")
+        if skill.workflow:
+            block.append(f"执行步骤：\n{skill.workflow}")
+        if skill.constraints:
+            block.append(f"硬约束（不可违反）：\n{skill.constraints}")
+        if skill.required_tools:
+            block.append(f"依赖工具：{', '.join(skill.required_tools)}")
+        system_parts.append("\n".join(block))
     if system_parts:
         # ReAct 约束必须放在 system prompt 里，否则模型只描述不调用。
         # "每次回复只能做一个动作"限制并行幻觉；"必须输出工具调用"把描述转为行动。
@@ -7931,7 +7944,7 @@ def _select_enabled_skill_specs(
     include_delegate: bool = False,
     include_mcp: bool = False,
 ) -> list[Any]:
-    """取本次可绑定的工具集：``agent_config.skills`` ∩ ``registry.list_enabled()``。
+    """取本次可绑定的工具集：``agent_config.tools`` ∩ ``registry.list_enabled()``。
 
     执行前用 ``registry.assert_invokable`` 逐个过滤（被门禁拦截的技能剔除并记日志）。
 
@@ -7949,8 +7962,8 @@ def _select_enabled_skill_specs(
     allow = {code for code in (tool_allowlist or []) if isinstance(code, str) and code.strip()}
     selected: list[Any] = []
     seen: set[str] = set()
-    for skill in agent_config.skills:
-        code = skill.skill_code
+    for tool in agent_config.tools:
+        code = tool.tool_code
         if code in seen or code not in enabled:
             continue
         if strict:

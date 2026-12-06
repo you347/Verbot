@@ -172,25 +172,61 @@ CREATE TABLE agent_configs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='智能体配置表';
 
 -- ----------------------------------------------------------------------------
--- 5. skills — 内置技能定义表
+-- 5. tools — 原子工具定义表（可执行能力）
 -- ----------------------------------------------------------------------------
-DROP TABLE IF EXISTS skills;
-CREATE TABLE skills (
-  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '技能ID，主键',
-  skill_code  VARCHAR(30)     NOT NULL COLLATE utf8mb4_bin COMMENT '技能代码（区分大小写，全小写 snake_case），如 file_search',
+DROP TABLE IF EXISTS tools;
+CREATE TABLE tools (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '工具ID，主键',
+  tool_code   VARCHAR(30)     NOT NULL COLLATE utf8mb4_bin COMMENT '工具代码（区分大小写，全小写 snake_case），如 file_search',
   name        VARCHAR(50)     NOT NULL COMMENT '展示名称（中文）',
-  description VARCHAR(500)    NOT NULL COMMENT '技能说明：用途与适用场景',
+  description VARCHAR(500)    NOT NULL COMMENT '工具说明：用途与适用场景',
   parameters  JSON            DEFAULT NULL COMMENT '参数定义（JSON Schema 风格），如 {"path":"string","pattern":"string","recursive":"boolean"}',
+  risk_level  VARCHAR(10)     NOT NULL DEFAULT 'medium' COMMENT '风险等级：low/medium/high',
   phase       VARCHAR(10)     NOT NULL COMMENT '引入阶段：P0/P1/P2',
   is_active   TINYINT         NOT NULL DEFAULT 1 COMMENT '是否可用：1=可用 0=停用',
   created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
-  UNIQUE KEY uk_skills_skill_code (skill_code)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='内置技能定义表';
+  UNIQUE KEY uk_tools_tool_code (tool_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='原子工具定义表';
 
 -- ----------------------------------------------------------------------------
--- 6. agent_skills — Agent 技能关联表（多对多）
+-- 6. agent_tools — Agent 工具关联表（多对多；默认全部启用工具）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS agent_tools;
+CREATE TABLE agent_tools (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '关联ID，主键',
+  agent_id   BIGINT UNSIGNED NOT NULL COMMENT 'Agent ID，外键→agent_configs.id',
+  tool_id    BIGINT UNSIGNED NOT NULL COMMENT '工具ID，外键→tools.id',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '绑定时间',
+  updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_agent_tools_agent_id_tool_id (agent_id, tool_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent工具关联表';
+
+-- ----------------------------------------------------------------------------
+-- 6.1 skills — 工作流技能定义表（方法论/编排，不直接执行）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS skills;
+CREATE TABLE skills (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '技能ID，主键',
+  skill_code     VARCHAR(40)     NOT NULL COLLATE utf8mb4_bin COMMENT '技能代码（全小写 snake_case），如 frontend_design',
+  name           VARCHAR(80)     NOT NULL COMMENT '展示名称（中文）',
+  description    VARCHAR(500)    NOT NULL COMMENT '技能说明：适用场景',
+  trigger_text   VARCHAR(500)    DEFAULT NULL COMMENT '触发条件（自然语言）',
+  workflow       TEXT            DEFAULT NULL COMMENT '执行步骤（自然语言或 DSL）',
+  constraints    TEXT            DEFAULT NULL COMMENT '硬约束（注入 system prompt）',
+  required_tools JSON            DEFAULT NULL COMMENT '依赖工具代码数组，如 ["web_search","office_docx_write"]',
+  phase          VARCHAR(10)     NOT NULL DEFAULT 'P1' COMMENT '引入阶段：P0/P1/P2',
+  is_active      TINYINT         NOT NULL DEFAULT 1 COMMENT '是否可用：1=可用 0=停用',
+  created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_skills_skill_code (skill_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='工作流技能定义表';
+
+-- ----------------------------------------------------------------------------
+-- 6.2 agent_skills — Agent 工作流技能关联表（多对多）
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS agent_skills;
 CREATE TABLE agent_skills (
@@ -201,7 +237,7 @@ CREATE TABLE agent_skills (
   updated_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_agent_skills_agent_id_skill_id (agent_id, skill_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent技能关联表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent工作流技能关联表';
 
 
 -- ============================================================================

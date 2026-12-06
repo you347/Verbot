@@ -40,7 +40,7 @@ from app.safety.permission_policy import (  # noqa: E402
     PermissionRequest,
     decide,
 )
-from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.schemas.internal import AgentConfig, ToolRef  # noqa: E402
 from app.tools import registry as tool_registry  # noqa: E402
 from app.tools.registry import (  # noqa: E402
     ToolRegistry,
@@ -94,7 +94,7 @@ def _agent_config() -> AgentConfig:
         system_prompt="你是一个助手。",
         max_turns=5,
         temperature=0.2,
-        skills=[SkillRef(id=1, skill_code="file_search", name="文件搜索")],
+        tools=[ToolRef(id=1, tool_code="file_search", name="文件搜索")],
     )
 
 

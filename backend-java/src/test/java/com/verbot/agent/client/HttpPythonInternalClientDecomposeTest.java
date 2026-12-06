@@ -59,7 +59,7 @@ class HttpPythonInternalClientDecomposeTest {
         assertTrue(json.contains("\"user_id\":1"));
         assertTrue(json.contains("\"max_subtasks\":3"));
         assertTrue(json.contains("\"agent_id\":7"));
-        assertTrue(json.contains("\"skills\":[\"file_read\"]"));
+        assertTrue(json.contains("\"tools\":[\"file_read\"]"));
         assertFalse(json.contains("api_key"));
         assertFalse(json.contains("system_prompt"));
     }

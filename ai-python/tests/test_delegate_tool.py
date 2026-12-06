@@ -34,7 +34,7 @@ from app.core import orchestrator as orch  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.schemas.common import ApiError, ErrorCode  # noqa: E402
 from app.schemas.delegate import SUMMARY_MAX_BYTES  # noqa: E402
-from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.schemas.internal import AgentConfig, ToolRef  # noqa: E402
 from app.tools import delegate_context  # noqa: E402
 from app.tools.base import ToolResult  # noqa: E402
 from app.tools.delegate_tool import DELEGATE_TOOL_CODE, delegate  # noqa: E402
@@ -67,7 +67,7 @@ class _FakeJavaClient:
             "agent_config": {
                 "id": 7,
                 "name": "子Agent",
-                "skills": [{"id": 1, "skill_code": "file_read", "name": "读文件"}],
+                "tools": [{"id": 1, "tool_code": "file_read", "name": "读文件"}],
             },
         }
         self.delegate_calls: list[tuple[int, dict[str, Any]]] = []
@@ -118,14 +118,14 @@ def _patch_ws(monkeypatch: pytest.MonkeyPatch) -> _FakeConnectionManager:
     return manager
 
 
-def _agent_config(*, agent_id: int = 7, skills: Optional[list[str]] = None) -> AgentConfig:
+def _agent_config(*, agent_id: int = 7, tools: Optional[list[str]] = None) -> AgentConfig:
     return AgentConfig(
         id=agent_id,
         name="子Agent",
         system_prompt="你是子 Agent。",
         max_turns=2,
         temperature=0.1,
-        skills=[SkillRef(id=i + 1, skill_code=code, name=code) for i, code in enumerate(skills or [])],
+        tools=[ToolRef(id=i + 1, tool_code=code, name=code) for i, code in enumerate(tools or [])],
     )
 
 
@@ -451,7 +451,7 @@ def test_run_delegate_child_summary_bytes_and_refs(monkeypatch: pytest.MonkeyPat
     result = run(orch.run_delegate_child(
         agent_run_id="run-9001", task_id=9001, parent_task_id=8001, agent_id=7,
         prompt="子任务说明",
-        agent_config_payload={"id": 7, "name": "子Agent", "skills": []},
+        agent_config_payload={"id": 7, "name": "子Agent", "tools": []},
         workspace_path="ws", user_id=3, tool_allowlist=["file_read"],
         mandate=_mandate(["file_read"]),
     ))
@@ -476,7 +476,7 @@ def test_run_delegate_child_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run(orch.run_delegate_child(
         agent_run_id="run-9001", task_id=9001, parent_task_id=8001, agent_id=7,
         prompt="x",
-        agent_config_payload={"id": 7, "name": "子Agent", "skills": []},
+        agent_config_payload={"id": 7, "name": "子Agent", "tools": []},
         workspace_path="ws", user_id=3,
         tool_allowlist=["file_read"], mandate=_mandate(["file_read"]),
     ))
@@ -498,7 +498,7 @@ def test_run_delegate_child_cancel_reports_and_reraises(monkeypatch: pytest.Monk
         run(orch.run_delegate_child(
             agent_run_id="run-9001", task_id=9001, parent_task_id=8001, agent_id=7,
             prompt="x",
-            agent_config_payload={"id": 7, "name": "子Agent", "skills": []},
+            agent_config_payload={"id": 7, "name": "子Agent", "tools": []},
             workspace_path="ws", user_id=3,
             tool_allowlist=["file_read"], mandate=_mandate(["file_read"]),
         ))
@@ -523,7 +523,7 @@ def test_select_enabled_specs_applies_allowlist(monkeypatch: pytest.MonkeyPatch)
         )
 
     registry = ToolRegistry((_spec("file_read"), _spec("file_write")))
-    cfg = _agent_config(skills=["file_read", "file_write"])
+    cfg = _agent_config(tools=["file_read", "file_write"])
     selected = orch._select_enabled_skill_specs(cfg, registry, ["file_read"])
     assert [spec.code for spec in selected] == ["file_read"]
     # None/空 = 不额外收紧（旧路径）
@@ -590,7 +590,7 @@ def test_headless_child_denies_high_risk_tool(monkeypatch: pytest.MonkeyPatch) -
         "user_id": 3,
         "session_id": "",
         "command_mode": "goal",
-        "agent_config": _agent_config(skills=["kwey_write"]),
+        "agent_config": _agent_config(tools=["kwey_write"]),
         "input_text": "写笔记",
         "workspace_path": str(AI_PYTHON_DIR),
         "conversation_history": [],
@@ -613,7 +613,7 @@ def test_parent_delegate_tool_binding_only_when_flag_enabled(monkeypatch: pytest
     # 本地 registry 已含 delegate；绕过 guard_tool_call 对进程单例的二次门禁检查。
     monkeypatch.setattr("app.tools.registry.guard_tool_call", lambda code: None)
     registry = ToolRegistry()
-    parent = _agent_config(skills=[])
+    parent = _agent_config(tools=[])
     parent_specs = orch._select_enabled_skill_specs(
         parent, registry, include_delegate=True
     )

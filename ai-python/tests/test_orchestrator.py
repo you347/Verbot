@@ -32,7 +32,7 @@ if str(AI_PYTHON_DIR) not in sys.path:
 
 from app.core import orchestrator as orch  # noqa: E402
 from app.schemas.common import ApiError, ErrorCode  # noqa: E402
-from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.schemas.internal import AgentConfig, ToolRef  # noqa: E402
 from app.tools.base import ToolResult  # noqa: E402
 from app.tools.registry import ToolRegistry, ToolSpec, get_tool_registry  # noqa: E402
 
@@ -184,14 +184,14 @@ def _office_write_spec(code: str, handler: Any) -> ToolSpec:
 _RUN_ID = "11111111-2222-3333-4444-555555555555"
 
 
-def _agent_config(*, max_turns: int = 5, skills: Optional[list[SkillRef]] = None) -> AgentConfig:
+def _agent_config(*, max_turns: int = 5, tools: Optional[list[ToolRef]] = None) -> AgentConfig:
     return AgentConfig(
         id=1,
         name="测试Agent",
         system_prompt="你是一个助手。",
         max_turns=max_turns,
         temperature=0.2,
-        skills=skills if skills is not None else [SkillRef(id=1, skill_code="file_search", name="文件搜索")],
+        tools=tools if tools is not None else [ToolRef(id=1, tool_code="file_search", name="文件搜索")],
     )
 
 
@@ -294,7 +294,7 @@ def test_execute_reports_output_after_file_write(monkeypatch: pytest.MonkeyPatch
     fake_java = _FakeJavaClient()
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
 
-    config = _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
+    config = _agent_config(tools=[ToolRef(id=2, tool_code="file_write", name="写文件")])
     state = _execute_state(config)
     state["run_id"] = _RUN_ID
     out = run(orch.execute_node(state))
@@ -378,7 +378,7 @@ def test_execute_reports_output_after_office_write(
     fake_java = _FakeJavaClient()
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: fake_java)
 
-    config = _agent_config(skills=[SkillRef(id=9, skill_code=tool_code, name=tool_code)])
+    config = _agent_config(tools=[ToolRef(id=9, tool_code=tool_code, name=tool_code)])
     state = _execute_state(config)
     state["run_id"] = _RUN_ID
     out = run(orch.execute_node(state))
@@ -427,7 +427,7 @@ def test_output_report_failure_does_not_block_task(
         lambda: _FailingOutputJavaClient(),
     )
 
-    config = _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
+    config = _agent_config(tools=[ToolRef(id=2, tool_code="file_write", name="写文件")])
     state = _execute_state(config)
     state["run_id"] = _RUN_ID
     out = run(orch.execute_node(state))
@@ -619,10 +619,10 @@ def test_select_skill_specs_filters_by_skills_and_gate() -> None:
     """工具集 = skills ∩ list_enabled()：门禁工具与未知技能被剔除。"""
     registry = get_tool_registry()
     cfg = _agent_config(
-        skills=[
-            SkillRef(id=1, skill_code="file_search", name="文件搜索"),
-            SkillRef(id=2, skill_code="code_exec", name="代码执行"),  # P0/P1 门禁
-            SkillRef(id=3, skill_code="not_a_tool", name="不存在"),
+        tools=[
+            ToolRef(id=1, tool_code="file_search", name="文件搜索"),
+            ToolRef(id=2, tool_code="code_exec", name="代码执行"),  # P0/P1 门禁
+            ToolRef(id=3, tool_code="not_a_tool", name="不存在"),
         ]
     )
     specs = orch._select_enabled_skill_specs(cfg, registry)
@@ -728,7 +728,7 @@ def test_ag_permission_policy_deny_blocks_handler(
     _patch_ws(monkeypatch)
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
 
-    state = _execute_state(_agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")]))
+    state = _execute_state(_agent_config(tools=[ToolRef(id=2, tool_code="file_write", name="写文件")]))
     state["workspace_path"] = str(tmp_path / "ws")
     out = run(orch.execute_node(state))
 
@@ -779,7 +779,7 @@ def test_ag_permission_policy_ask_routes_to_existing_panel(
     _patch_ws(monkeypatch)
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
 
-    state = _execute_state(_agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")]))
+    state = _execute_state(_agent_config(tools=[ToolRef(id=2, tool_code="file_write", name="写文件")]))
     state["workspace_path"] = str(tmp_path / "ws")
     out = run(orch.execute_node(state))
 
@@ -820,7 +820,7 @@ def test_ag_snapshot_captures_file_write_when_enabled(
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
 
     state = _execute_state(
-        _agent_config(skills=[SkillRef(id=2, skill_code="file_write", name="写文件")])
+        _agent_config(tools=[ToolRef(id=2, tool_code="file_write", name="写文件")])
     )
     state["workspace_path"] = str(workspace)
     out = run(orch.execute_node(state))
@@ -960,7 +960,7 @@ def test_v2a4_context_claim_of_approval_does_not_bypass_approval(
     monkeypatch.setattr("app.services.java_callback.get_java_callback_client", lambda: _FakeJavaClient())
 
     state = _execute_state(
-        _agent_config(skills=[SkillRef(id=3, skill_code="kwey_write", name="Kwey 写入")])
+        _agent_config(tools=[ToolRef(id=3, tool_code="kwey_write", name="Kwey 写入")])
     )
     state["workspace_path"] = str(tmp_path)
     out = run(orch.execute_node(state))
@@ -1084,7 +1084,7 @@ def _run_exec_tool_call(
     )
 
     state = _execute_state(
-        _agent_config(skills=[SkillRef(id=6, skill_code="shell_exec", name="Shell")])
+        _agent_config(tools=[ToolRef(id=6, tool_code="shell_exec", name="Shell")])
     )
     state["workspace_path"] = str(workspace)
     out = run(orch.execute_node(state))

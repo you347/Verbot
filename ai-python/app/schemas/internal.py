@@ -76,14 +76,29 @@ class MemoryReindexRequest(BaseModel):
     items: list[MemoryReindexItem] = Field(description="待重建条目（1-100 条）")
 
 
+class ToolRef(BaseModel):
+    """Agent 绑定的原子工具。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: int = Field(description="工具 ID")
+    tool_code: str = Field(description="工具编码（如 file_search）")
+    name: str = Field(description="工具名称")
+    risk_level: Optional[str] = Field(default=None, description="风险等级 low/medium/high")
+
+
 class SkillRef(BaseModel):
-    """Agent 绑定的 Skill 简要信息 —— python-internal.yaml#SkillRef。"""
+    """Agent 绑定的工作流技能（方法论层）。"""
 
     model_config = ConfigDict(extra="ignore")
 
     id: int = Field(description="Skill ID")
-    skill_code: str = Field(description="Skill 编码（如 file_search）")
+    skill_code: str = Field(description="Skill 编码（如 frontend_design）")
     name: str = Field(description="Skill 名称")
+    trigger_text: Optional[str] = Field(default=None, description="触发条件")
+    workflow: Optional[str] = Field(default=None, description="执行步骤")
+    constraints: Optional[str] = Field(default=None, description="硬约束")
+    required_tools: list[str] = Field(default_factory=list, description="依赖工具编码")
 
 
 class AgentConfig(BaseModel):
@@ -130,7 +145,8 @@ class AgentConfig(BaseModel):
     comm_permissions: Optional[str] = Field(
         default=None, description="通信权限策略（原始 JSON 文本）"
     )
-    skills: list[SkillRef] = Field(default_factory=list, description="绑定的 Skill 列表")
+    tools: list[ToolRef] = Field(default_factory=list, description="绑定的原子工具列表")
+    skills: list[SkillRef] = Field(default_factory=list, description="绑定的工作流技能列表")
     # Java 在下发 Agent 配置时一并下发解密后的模型密钥（doc/电子规划/p1/P1落地设计.md §7.2）。
     # 用 SecretStr 承载：序列化与 repr 自动遮蔽，不落盘、不回显、不写日志。
     api_key: Optional[SecretStr] = Field(
@@ -416,7 +432,7 @@ class DecomposeAgentInfo(BaseModel):
     agent_id: int = Field(gt=0, description="Agent ID（来自当前用户 Agent 目录）")
     name: str = Field(min_length=1, description="Agent 名称")
     description: str = Field(default="", description="角色/职能描述（agent_configs.role_description）")
-    skills: list[str] = Field(default_factory=list, description="绑定的 Skill 编码列表")
+    tools: list[str] = Field(default_factory=list, description="绑定的原子工具编码列表")
 
 
 class DecomposeTaskRequest(BaseModel):
@@ -619,6 +635,7 @@ __all__ = [
     "PlanDecisionValue",
     "RecoveryCheckpointData",
     "RecoveryRehangRequest",
+    "ToolRef",
     "SkillRef",
     "SubtaskDescriptor",
     "SupervisorTaskRequest",
@@ -649,6 +666,7 @@ __all__ = [
     "MemoryReindexRequest",
     "MandateRevokedRequest",
     "PlanDecisionValue",
+    "ToolRef",
     "SkillRef",
     "SubtaskDescriptor",
     "SupervisorTaskRequest",

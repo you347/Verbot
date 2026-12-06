@@ -162,7 +162,7 @@ def _spec(code: str, handler: Any) -> ToolSpec:
 
 
 def _state(*, tool_code: str = "file_search", max_turns: int = 5) -> dict[str, Any]:
-    from app.schemas.internal import AgentConfig, SkillRef
+    from app.schemas.internal import AgentConfig, ToolRef
 
     agent_config = AgentConfig(
         id=1,
@@ -170,7 +170,7 @@ def _state(*, tool_code: str = "file_search", max_turns: int = 5) -> dict[str, A
         system_prompt="你是一个助手。",
         max_turns=max_turns,
         temperature=0.2,
-        skills=[SkillRef(id=1, skill_code=tool_code, name=tool_code)],
+        tools=[ToolRef(id=1, tool_code=tool_code, name=tool_code)],
     )
     return {
         "task_id": 20001,

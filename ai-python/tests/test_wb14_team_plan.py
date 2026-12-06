@@ -49,9 +49,9 @@ KEY = "wb14-internal-key"
 HEADERS = {"X-Internal-Key": KEY}
 
 AGENTS = [
-    AgentProfile(agent_id=1, name="researcher", description="检索与调研", skills=("web_search",)),
-    AgentProfile(agent_id=2, name="writer", description="撰写文档", skills=("file_write",)),
-    AgentProfile(agent_id=3, name="reviewer", description="只读审查", skills=("file_read",)),
+    AgentProfile(agent_id=1, name="researcher", description="检索与调研", tools=("web_search",)),
+    AgentProfile(agent_id=2, name="writer", description="撰写文档", tools=("file_write",)),
+    AgentProfile(agent_id=3, name="reviewer", description="只读审查", tools=("file_read",)),
 ]
 
 
@@ -542,7 +542,7 @@ def test_prompt_contains_input_and_catalog_without_secrets(
     assert "不得调用任何工具" in system_text
     assert "调研竞品" in user_text
     assert "agent_id=1" in user_text and "researcher" in user_text
-    assert "skills=web_search" in user_text
+    assert "tools=web_search" in user_text
     assert "30000" in user_text
     assert "优先只读" in user_text
     combined = system_text + user_text

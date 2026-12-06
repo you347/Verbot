@@ -83,6 +83,19 @@ class VerificationCodeServiceImplTest {
     }
 
     @Test
+    @DisplayName("PHONE 本地模式：Docker 私有桥接网段也允许返回明文码")
+    void sendCode_phone_localModeAllowsDockerBridgeIp() {
+        ReflectionTestUtils.setField(service, "localCodeEnabled", true);
+        when(verificationCodeMapper.selectOne(any())).thenReturn(null);
+
+        String code = service.sendCode(
+                "13800138001", VerificationScene.LOGIN, "+86", "172.18.0.1");
+
+        assertEquals(6, code.length());
+        verify(verificationCodeSender, never()).send(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("PHONE 本地模式：不调短信通道，入库摘要并返回明文码")
     void sendCode_phone_localModeReturnsCode() {
         ReflectionTestUtils.setField(service, "localCodeEnabled", true);

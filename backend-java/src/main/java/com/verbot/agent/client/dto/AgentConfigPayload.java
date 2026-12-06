@@ -50,6 +50,8 @@ public class AgentConfigPayload {
 
     private String apiKeyAlias;
 
+    private List<ToolRefPayload> tools;
+
     private List<SkillRefPayload> skills;
 
     /** 工作区 ID（M1 单工作区，暂可空）。 */
@@ -216,6 +218,14 @@ public class AgentConfigPayload {
 
     public void setApiKeyAlias(String apiKeyAlias) {
         this.apiKeyAlias = apiKeyAlias;
+    }
+
+    public List<ToolRefPayload> getTools() {
+        return tools;
+    }
+
+    public void setTools(List<ToolRefPayload> tools) {
+        this.tools = tools;
     }
 
     public List<SkillRefPayload> getSkills() {

@@ -186,7 +186,7 @@ def _agent_config() -> AgentConfig:
         system_prompt="你是一个助手。",
         max_turns=3,
         temperature=0.2,
-        skills=[],
+        tools=[],
     )
 
 
@@ -198,7 +198,7 @@ def _patch_classify(monkeypatch: pytest.MonkeyPatch) -> None:
             command_mode="goal",
             intent="chat",
             confidence=0.9,
-            suggested_skills=[],
+            suggested_tools=[],
             requires_plan_review=False,
         )
 

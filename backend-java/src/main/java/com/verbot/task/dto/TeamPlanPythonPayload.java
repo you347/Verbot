@@ -91,17 +91,17 @@ public class TeamPlanPythonPayload {
 
         private String description;
 
-        private List<String> skills;
+        private List<String> tools;
 
         public TeamPlanAgentPayload() {
         }
 
         public TeamPlanAgentPayload(Long agentId, String name, String description,
-                                    List<String> skills) {
+                                    List<String> tools) {
             this.agentId = agentId;
             this.name = name;
             this.description = description;
-            this.skills = skills;
+            this.tools = tools;
         }
 
         public Long getAgentId() {
@@ -128,12 +128,12 @@ public class TeamPlanPythonPayload {
             this.description = description;
         }
 
-        public List<String> getSkills() {
-            return skills;
+        public List<String> getTools() {
+            return tools;
         }
 
-        public void setSkills(List<String> skills) {
-            this.skills = skills;
+        public void setTools(List<String> tools) {
+            this.tools = tools;
         }
     }
 }

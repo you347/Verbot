@@ -1155,13 +1155,47 @@ paths:
   # ===========================================================================
   # 六、Skill 管理接口（tag: skill，只读）
   # ===========================================================================
+  /api/v1/tools:
+    get:
+      operationId: toolList
+      tags:
+        - tool
+      summary: 获取原子工具目录
+      description: 返回全部原子工具（只读）。
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/tools/{tool_id}:
+    get:
+      operationId: toolGetDetail
+      tags:
+        - tool
+      summary: 获取工具详情
+      parameters:
+        - name: tool_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
   /api/v1/skills:
     get:
       operationId: skillList
       tags:
         - skill
-      summary: 获取所有内置 Skill
-      description: 返回全部内置 Skill 列表（只读）。（文档 6.1）
+      summary: 获取工作流技能目录
+      description: 返回全部工作流技能（方法论/编排，只读）。
       responses:
         '200':
           description: 查询成功
@@ -1174,8 +1208,8 @@ paths:
       operationId: skillGetDetail
       tags:
         - skill
-      summary: 获取 Skill 详情（含参数定义）
-      description: 返回 Skill 详情，含 parameters 参数定义（只读）。（文档 6.2）
+      summary: 获取工作流技能详情
+      description: 返回触发条件、执行步骤、硬约束与依赖工具（只读）。
       parameters:
         - name: skill_id
           in: path
@@ -8804,9 +8838,27 @@ components:
     # ---------------------------------------------------------------------
     # Agent（文档第五节）
     # ---------------------------------------------------------------------
+    AgentToolRef:
+      type: object
+      description: Agent 绑定的原子工具
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 工具 ID
+        tool_code:
+          type: string
+          description: 工具编码（如 file_search）
+        name:
+          type: string
+          description: 工具名称
+        risk_level:
+          type: string
+          description: 风险等级 low/medium/high
+
     AgentSkillRef:
       type: object
-      description: Agent 绑定的 Skill 简要信息（文档 5.2 响应示例）
+      description: Agent 绑定的工作流技能（方法论层）
       properties:
         id:
           type: integer
@@ -8919,11 +8971,16 @@ components:
           format: date-time
           nullable: true
           description: 回收站自动清除时间
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentToolRef'
+          description: 绑定的原子工具列表
         skills:
           type: array
           items:
             $ref: '#/components/schemas/AgentSkillRef'
-          description: 绑定的 Skill 列表
+          description: 绑定的工作流技能列表
         task_count:
           type: integer
           description: 关联任务数量
@@ -8995,12 +9052,19 @@ components:
         workspace_path:
           type: string
           description: 工作区路径
+        tool_ids:
+          type: array
+          nullable: true
+          items:
+            type: integer
+            format: int64
+          description: 绑定的原子工具 ID；缺省/空时默认全部启用工具
         skill_ids:
           type: array
           items:
             type: integer
             format: int64
-          description: 绑定的 Skill ID 列表
+          description: 绑定的工作流技能 ID 列表
         workspace_id:
           type: integer
           format: int64
@@ -9403,9 +9467,13 @@ components:
         description:
           type: string
           description: Skill 描述
+        trigger_text:
+          type: string
+          nullable: true
+          description: 触发条件
         phase:
           type: string
-          description: 开放阶段（如 P0）
+          description: 开放阶段
         is_active:
           type: boolean
           description: 是否启用
@@ -9427,11 +9495,24 @@ components:
         description:
           type: string
           description: Skill 描述
-        parameters:
-          type: object
-          additionalProperties:
+        trigger_text:
+          type: string
+          nullable: true
+          description: 触发条件
+        workflow:
+          type: string
+          nullable: true
+          description: 执行步骤
+        constraints:
+          type: string
+          nullable: true
+          description: 硬约束
+        required_tools:
+          type: array
+          nullable: true
+          items:
             type: string
-          description: Skill 参数定义，键为参数名，值为类型字符串（文档 6.2 示例）
+          description: 依赖工具编码
         phase:
           type: string
           description: 开放阶段

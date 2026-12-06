@@ -24,8 +24,14 @@ import com.verbot.agent.dto.response.TrashAgentItem;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.AgentSkill;
 import com.verbot.agent.entity.ApiKey;
+import com.verbot.agent.entity.Skill;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.mapper.AgentSkillMapper;
+import com.verbot.agent.entity.AgentWorkflowSkill;
+import com.verbot.agent.entity.WorkflowSkill;
+import com.verbot.agent.mapper.AgentWorkflowSkillMapper;
+import com.verbot.agent.mapper.WorkflowSkillMapper;
+import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
 import com.verbot.common.api.PageResult;
@@ -127,6 +133,15 @@ public class AgentServiceImpl implements AgentService {
     private final AgentMapper agentMapper;
 
     private final AgentSkillMapper agentSkillMapper;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SkillMapper toolCatalogMapper;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgentWorkflowSkillMapper agentWorkflowSkillMapper;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private WorkflowSkillMapper workflowSkillMapper;
 
     private final ApiKeyMapper apiKeyMapper;
 
@@ -353,7 +368,8 @@ public class AgentServiceImpl implements AgentService {
         agent.setIsDeleted(false);
         agentMapper.insert(agent);
 
-        replaceSkills(agent.getId(), request.getSkillIds());
+        replaceTools(agent.getId(), request.getToolIds());
+        replaceWorkflowSkills(agent.getId(), request.getSkillIds());
         return buildDetail(userId, agent.getId());
     }
 
@@ -421,8 +437,11 @@ public class AgentServiceImpl implements AgentService {
         if (changed) {
             agentMapper.updateById(update);
         }
+        if (request.getToolIds() != null) {
+            replaceTools(agentId, request.getToolIds());
+        }
         if (request.getSkillIds() != null) {
-            replaceSkills(agentId, request.getSkillIds());
+            replaceWorkflowSkills(agentId, request.getSkillIds());
         }
         return buildDetail(userId, agentId);
     }
@@ -732,20 +751,54 @@ public class AgentServiceImpl implements AgentService {
         return workspaceService.getOrCreateDefaultWorkspaceId(userId);
     }
 
-    private void replaceSkills(long agentId, List<Long> skillIds) {
+    /**
+     * 替换 Agent 工具绑定。
+     *
+     * <p>{@code toolIds == null} = 创建时未指定 → 默认绑定全部启用工具；
+     * 显式空数组 = 用户主动取消全部（保留最小权限能力）。</p>
+     */
+    /**
+     * 替换 Agent 工具绑定。
+     *
+     * <p>{@code toolIds == null} = 创建时未指定 → 默认绑定全部启用工具；
+     * 显式空数组 = 用户主动取消全部（保留最小权限能力）。</p>
+     */
+    private void replaceTools(long agentId, List<Long> toolIds) {
         agentSkillMapper.delete(Wrappers.<AgentSkill>lambdaQuery().eq(AgentSkill::getAgentId, agentId));
-        if (skillIds == null || skillIds.isEmpty()) {
-            return;
-        }
-        Set<Long> distinct = new LinkedHashSet<>(skillIds);
-        for (Long skillId : distinct) {
-            if (skillId == null) {
-                continue;
+        List<Long> effective = toolIds;
+        if (effective == null) {
+            if (toolCatalogMapper == null) {
+                return;
             }
+            effective = toolCatalogMapper.selectList(Wrappers.<Skill>lambdaQuery()
+                            .eq(Skill::getIsActive, true))
+                    .stream().map(Skill::getId).toList();
+        }
+        for (Long toolId : new LinkedHashSet<>(effective)) {
+            if (toolId == null) continue;
             AgentSkill relation = new AgentSkill();
             relation.setAgentId(agentId);
-            relation.setSkillId(skillId);
+            relation.setSkillId(toolId);
             agentSkillMapper.insert(relation);
+        }
+    }
+
+    /** 替换 Agent 工作流技能绑定。 */
+    private void replaceWorkflowSkills(long agentId, List<Long> skillIds) {
+        if (agentWorkflowSkillMapper == null) {
+            return;
+        }
+        agentWorkflowSkillMapper.delete(Wrappers.<AgentWorkflowSkill>lambdaQuery()
+                .eq(AgentWorkflowSkill::getAgentId, agentId));
+        if (skillIds == null) {
+            return;
+        }
+        for (Long skillId : new LinkedHashSet<>(skillIds)) {
+            if (skillId == null) continue;
+            AgentWorkflowSkill relation = new AgentWorkflowSkill();
+            relation.setAgentId(agentId);
+            relation.setSkillId(skillId);
+            agentWorkflowSkillMapper.insert(relation);
         }
     }
 
@@ -767,6 +820,7 @@ public class AgentServiceImpl implements AgentService {
         detail.setIsDeleted(agent.getIsDeleted());
         detail.setExpireAt(agent.getExpireAt());
         detail.setCreatedAt(agent.getCreatedAt());
+        detail.setTools(agentConfigAssembler.loadToolRefs(agentId));
         detail.setSkills(agentConfigAssembler.loadSkillRefs(agentId));
         detail.setWorkspaceId(agent.getWorkspaceId());
         detail.setCapabilityContract(parseObject(agent.getCapabilityContract()));

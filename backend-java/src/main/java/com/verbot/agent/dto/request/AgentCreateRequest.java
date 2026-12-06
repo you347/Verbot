@@ -41,6 +41,8 @@ public class AgentCreateRequest {
     @Size(max = 500, message = "长度不能超过 500 个字符")
     private String workspacePath;
 
+    private List<Long> toolIds;
+
     private List<Long> skillIds;
 
     /** 能力契约：输入/输出 JSON Schema（可选；契约 AgentDetail.capability_contract 为 object，勿强类型化）。 */
@@ -132,6 +134,14 @@ public class AgentCreateRequest {
 
     public void setWorkspacePath(String workspacePath) {
         this.workspacePath = workspacePath;
+    }
+
+    public List<Long> getToolIds() {
+        return toolIds;
+    }
+
+    public void setToolIds(List<Long> toolIds) {
+        this.toolIds = toolIds;
     }
 
     public List<Long> getSkillIds() {

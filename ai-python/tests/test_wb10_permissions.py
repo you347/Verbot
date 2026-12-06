@@ -29,7 +29,7 @@ if str(AI_PYTHON_DIR) not in sys.path:
 from app.core import orchestrator as orch  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.schemas.common import ApiError  # noqa: E402
-from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.schemas.internal import AgentConfig, ToolRef  # noqa: E402
 from app.services import semantic_events  # noqa: E402
 from app.tools.base import ToolResult  # noqa: E402
 from app.tools.delegate_tool import delegate  # noqa: E402
@@ -83,15 +83,15 @@ def _patch_ws(monkeypatch: pytest.MonkeyPatch) -> _FakeConnectionManager:
     return manager
 
 
-def _agent_config(*, agent_id: int = 7, skills: Optional[list[str]] = None) -> AgentConfig:
+def _agent_config(*, agent_id: int = 7, tools: Optional[list[str]] = None) -> AgentConfig:
     return AgentConfig(
         id=agent_id,
         name="子Agent",
         system_prompt="你是子 Agent。",
         max_turns=2,
         temperature=0.1,
-        skills=[SkillRef(id=i + 1, skill_code=code, name=code)
-                for i, code in enumerate(skills or [])],
+        tools=[ToolRef(id=i + 1, tool_code=code, name=code)
+                for i, code in enumerate(tools or [])],
     )
 
 
@@ -102,7 +102,7 @@ def _child_state(**overrides: Any) -> dict[str, Any]:
         "user_id": 3,
         "session_id": "",
         "command_mode": "goal",
-        "agent_config": _agent_config(skills=["file_read", "file_write", "kwey_write"]),
+        "agent_config": _agent_config(tools=["file_read", "file_write", "kwey_write"]),
         "input_text": "子任务说明",
         "workspace_path": WORKSPACE,
         "conversation_history": [],
@@ -235,7 +235,7 @@ def test_strict_allowlist_empty_blocks_all_tools() -> None:
                         phase="P1", parameters={"path": "p"})
 
     registry = ToolRegistry((_spec("file_read"), _spec("file_write")))
-    cfg = _agent_config(skills=["file_read", "file_write"])
+    cfg = _agent_config(tools=["file_read", "file_write"])
     # 子 run：空 allowlist = 无工具（fail-closed），不得退化为「不收紧」
     assert orch._select_enabled_skill_specs(cfg, registry, [], strict=True) == []
     # 旧路径：空 = 不额外收紧（行为不变）

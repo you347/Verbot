@@ -584,7 +584,7 @@ def test_budget_clone_payload_and_restore_payload() -> None:
         "temperature": 0.7,
         "workspacePath": "D:/ws",
         "workspaceId": 2,
-        "skills": [{"id": 11}, {"id": 12}],
+        "tools": [{"id": 11}, {"id": 12}],
     }
     payload = build_clone_payload(detail, max_turns=3)
     assert payload["maxTurns"] == 3

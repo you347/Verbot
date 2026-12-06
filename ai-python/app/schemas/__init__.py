@@ -27,6 +27,7 @@ from app.schemas.common import (
 )
 from app.schemas.internal import (
     AgentConfig,
+    ToolRef,
     SkillRef,
     TaskExecuteRequest,
     TaskInputRequest,
@@ -79,6 +80,7 @@ __all__ = [
     "PlanStep",
     "RECONNECT_BACKOFF_MS",
     "RECONNECT_MAX_RETRIES",
+    "ToolRef",
     "SkillRef",
     "TaskExecuteRequest",
     "TaskInputRequest",

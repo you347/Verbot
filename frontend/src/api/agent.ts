@@ -14,7 +14,15 @@ import { http, type PageQuery, type PageResult } from './request'
 /** Agent 实时/持久状态枚举（events.md 5.1 与 java-api.yaml AgentListItem.status 一致） */
 export type AgentStatus = 'idle' | 'running' | 'waiting_input' | 'error' | 'done'
 
-/** Agent 绑定的 Skill 简要信息 */
+/** Agent 绑定的原子工具 */
+export interface AgentToolRef {
+  id: number
+  tool_code: string
+  name: string
+  risk_level?: string | null
+}
+
+/** Agent 绑定的工作流技能 */
 export interface AgentSkillRef {
   id: number
   skill_code: string
@@ -56,6 +64,7 @@ export interface AgentDetail {
   last_run_at: string | null
   is_deleted: boolean
   expire_at: string | null
+  tools: AgentToolRef[]
   skills: AgentSkillRef[]
   task_count: number
   created_at: string
@@ -80,6 +89,9 @@ export interface AgentCreateRequest {
   memory_enabled?: boolean
   temperature?: number
   workspace_path?: string
+  /** 原子工具 ID；空/缺省时后端默认绑定全部启用工具 */
+  tool_ids?: number[]
+  /** 工作流技能 ID */
   skill_ids?: number[]
   /** 能力契约：输入/输出 JSON Schema（M1；后端已支持，创建/更新可选） */
   capability_contract?: Record<string, unknown>
@@ -162,21 +174,38 @@ export interface AgentStatusData {
   agents: AgentRealtimeStatus[]
 }
 
-/** Skill 列表项（内置 Skill，只读） */
+/** 原子工具列表项（只读） */
+export interface ToolListItem {
+  id: number
+  tool_code: string
+  name: string
+  description: string
+  risk_level: 'low' | 'medium' | 'high' | string
+  phase: string
+  is_active: boolean
+}
+
+/** 原子工具详情 */
+export interface ToolDetail extends ToolListItem {
+  parameters: Record<string, string>
+}
+
+/** 工作流技能列表项（只读） */
 export interface SkillListItem {
   id: number
   skill_code: string
   name: string
   description: string
-  /** 开放阶段，如 P0 */
+  trigger_text?: string | null
   phase: string
   is_active: boolean
 }
 
-/** Skill 详情（含参数定义） */
+/** 工作流技能详情 */
 export interface SkillDetail extends SkillListItem {
-  /** 参数定义：键为参数名，值为类型字符串 */
-  parameters: Record<string, string>
+  workflow?: string | null
+  constraints?: string | null
+  required_tools?: string[] | null
 }
 
 /* -------------------------------------------------------------------------- */
@@ -259,10 +288,20 @@ export function getAgentsStatus(): Promise<AgentStatusData> {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Skill 接口（只读）                                                         */
+/* Tool / Skill 接口（只读）                                                  */
 /* -------------------------------------------------------------------------- */
 
-/** 获取内置 Skill 列表 */
+/** 获取原子工具列表 */
+export function listTools(): Promise<ToolListItem[]> {
+  return http.get<ToolListItem[]>('/api/v1/tools')
+}
+
+/** 获取工具详情 */
+export function getTool(tool_id: number): Promise<ToolDetail> {
+  return http.get<ToolDetail>(`/api/v1/tools/${tool_id}`)
+}
+
+/** 获取工作流技能列表 */
 export function listSkills(): Promise<SkillListItem[]> {
   return http.get<SkillListItem[]>('/api/v1/skills')
 }

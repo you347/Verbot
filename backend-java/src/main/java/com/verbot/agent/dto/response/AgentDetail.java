@@ -45,6 +45,8 @@ public class AgentDetail {
 
     private LocalDateTime expireAt;
 
+    private List<AgentToolRef> tools;
+
     private List<AgentSkillRef> skills;
 
     /** 所属工作区 ID（M1 新增，可空；契约 java-api.yaml#AgentDetail.workspace_id）。 */
@@ -197,6 +199,14 @@ public class AgentDetail {
 
     public void setExpireAt(LocalDateTime expireAt) {
         this.expireAt = expireAt;
+    }
+
+    public List<AgentToolRef> getTools() {
+        return tools;
+    }
+
+    public void setTools(List<AgentToolRef> tools) {
+        this.tools = tools;
     }
 
     public List<AgentSkillRef> getSkills() {

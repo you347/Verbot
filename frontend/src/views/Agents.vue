@@ -91,6 +91,7 @@ const form = reactive<AgentCreateRequest>({
   memory_enabled: true,
   temperature: 0.7,
   workspace_path: '',
+  tool_ids: [],
   skill_ids: [],
   capability_tags: []
 })
@@ -168,7 +169,15 @@ watch([keyword, memory_filter, sort_by], () => {
 const api_key_options = computed(() =>
   api_keys.value.map((key) => ({ label: `${key.alias}（${key.key_mask}）`, value: key.id }))
 )
-/** 创建表单：Skill 下拉选项（真实内置 Skill 目录） */
+/** 创建表单：工具下拉选项（全部启用工具） */
+const tool_options = computed(() =>
+  agent_store.tools.map((tool) => ({
+    label: `${tool.name}（${tool.tool_code}）· ${tool.risk_level || 'medium'}`,
+    value: tool.id
+  }))
+)
+
+/** 创建表单：工作流技能下拉选项 */
 const skill_options = computed(() =>
   agent_store.skills.map((skill) => ({ label: `${skill.name}（${skill.skill_code}）`, value: skill.id }))
 )
@@ -179,6 +188,7 @@ const skill_options = computed(() =>
 
 onMounted(async () => {
   await load_agents()
+  load_tools()
   load_skills()
   load_api_keys()
   load_stats()
@@ -198,7 +208,20 @@ async function load_agents(): Promise<void> {
   }
 }
 
-/** 加载内置 Skill 目录（真实接口） */
+/** 加载原子工具目录（真实接口） */
+async function load_tools(): Promise<void> {
+  try {
+    await agent_store.fetchTools()
+    // 新建表单默认绑定全部启用工具
+    if (editing_id.value === null) {
+      form.tool_ids = agent_store.tools.filter((tool) => tool.is_active).map((tool) => tool.id)
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '加载工具目录失败')
+  }
+}
+
+/** 加载工作流技能目录（真实接口） */
 async function load_skills(): Promise<void> {
   skills_error.value = ''
   skills_loading.value = true
@@ -268,6 +291,7 @@ function reset_form(): void {
   form.memory_enabled = true
   form.temperature = 0.7
   form.workspace_path = ''
+  form.tool_ids = agent_store.tools.filter((tool) => tool.is_active).map((tool) => tool.id)
   form.skill_ids = []
   form.capability_tags = []
 }
@@ -311,6 +335,7 @@ async function open_detail(agent_id: number): Promise<void> {
     form.memory_enabled = detail.memory_enabled
     form.temperature = detail.temperature
     form.workspace_path = detail.workspace_path
+    form.tool_ids = detail.tools.map((tool) => tool.id)
     form.skill_ids = detail.skills.map((skill) => skill.id)
     form.capability_tags = detail.capability_tags ?? []
     capability_contract_text.value = detail.capability_contract
@@ -420,6 +445,10 @@ async function handle_submit(): Promise<void> {
   }
   if (!payload.capability_tags || payload.capability_tags.length === 0) {
     delete payload.capability_tags
+  }
+  // 工具目录尚未加载时不要显式提交空数组（后端会把缺省视为“全部启用工具”）。
+  if (editing_id.value === null && (form.tool_ids?.length ?? 0) === 0 && agent_store.tools.length === 0) {
+    delete payload.tool_ids
   }
 
   submitting.value = true
@@ -546,15 +575,34 @@ async function handle_remove(): Promise<void> {
       <!-- P2/T27：多 Agent 并发状态（按 parent_task_id 分组，每 worker 一行） -->
       <MultiAgentPanel />
 
-      <!-- 内置 Skill -->
+      <!-- 原子工具目录 -->
       <section class="ag-section">
-        <h3 class="ag-section__title">内置 Skill · 创建 Agent 时可绑定</h3>
+        <h3 class="ag-section__title">原子工具 · 新 Agent 默认全部绑定</h3>
+        <div class="ag-skills">
+          <div v-for="tool in agent_store.tools" :key="tool.id" class="ag-skill">
+            <div class="ag-skill__code">{{ tool.tool_code }}</div>
+            <div class="ag-skill__name">{{ tool.name }}</div>
+            <div class="ag-skill__desc">{{ tool.description || '—' }}</div>
+            <div class="ag-skill__meta">
+              <span class="ag-skill__phase">{{ tool.phase }}</span>
+              <span class="ag-skill__phase">{{ tool.risk_level || 'medium' }}</span>
+              <span class="ag-skill__state" :class="{ 'is-on': tool.is_active }">
+                {{ tool.is_active ? '启用' : '未启用' }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 工作流技能目录 -->
+      <section class="ag-section">
+        <h3 class="ag-section__title">工作流技能 · 方法论/编排</h3>
         <Skeleton v-if="skills_loading" type="cards" :rows="3" />
         <EmptyState
           v-else-if="!agent_store.skills.length"
           mark="▤"
-          :title="skills_error ? '加载失败' : '暂无内置 Skill'"
-          :desc="skills_error ? skills_error : '创建 Agent 时可绑定 Skill'"
+          :title="skills_error ? '加载失败' : '暂无工作流技能'"
+          :desc="skills_error ? skills_error : '工作流技能是可选的编排知识'"
           :size="'sm'"
         />
         <div v-else class="ag-skills">
@@ -658,8 +706,18 @@ async function handle_remove(): Promise<void> {
         <el-form-item label="模型名（留空使用 API Key 默认模型）">
           <el-input v-model="form.model_name" placeholder="如 qwen3.8-flash" />
         </el-form-item>
-        <el-form-item label="绑定 Skill">
-          <el-select v-model="form.skill_ids" multiple placeholder="选择 Skill" style="width: 100%">
+        <el-form-item label="可用工具（默认全部启用）">
+          <el-select v-model="form.tool_ids" multiple filterable placeholder="选择工具" style="width: 100%">
+            <el-option
+              v-for="option in tool_options"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="绑定工作流技能">
+          <el-select v-model="form.skill_ids" multiple placeholder="选择工作流技能" style="width: 100%">
             <el-option
               v-for="option in skill_options"
               :key="option.value"

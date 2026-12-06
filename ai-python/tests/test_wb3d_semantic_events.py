@@ -39,7 +39,7 @@ if str(AI_PYTHON_DIR) not in sys.path:
 from app.core import clarify, orchestrator as orch, steer  # noqa: E402
 from app.core.verify import VerificationResult  # noqa: E402
 from app.schemas.common import ApiError, ErrorCode  # noqa: E402
-from app.schemas.internal import AgentConfig, SkillRef  # noqa: E402
+from app.schemas.internal import AgentConfig, ToolRef  # noqa: E402
 from app.services import semantic_events  # noqa: E402
 from app.tools.base import ToolResult  # noqa: E402
 from app.tools.registry import ToolRegistry, ToolSpec  # noqa: E402
@@ -224,7 +224,7 @@ def _agent_config(skill_code: str = "file_search") -> AgentConfig:
         system_prompt="你是一个助手。",
         max_turns=5,
         temperature=0.2,
-        skills=[SkillRef(id=1, skill_code=skill_code, name=skill_code)],
+        tools=[ToolRef(id=1, tool_code=skill_code, name=skill_code)],
     )
 
 
@@ -522,7 +522,7 @@ def test_approval_deny_emits_blocked_and_failed_verification(monkeypatch: pytest
         [_ai_tool_call("kwey_write", {"path": "a.md", "content": "x"}), _ai_text("用户拒绝了")],
     )
 
-    out = run(orch.execute_node(_execute_state(skill_code="kwey_write")))
+    out = run(orch.execute_node(_execute_state(tool_code="kwey_write")))
 
     assert handler.calls == []
     assert _events(client, "tool_call_started") == []
@@ -634,7 +634,7 @@ def test_write_verification_failure_emits_result_and_blocks_completion(monkeypat
         [_ai_tool_call("file_write", {"path": "a.txt", "content": "abc"}), _ai_text("已完成")],
     )
 
-    out = run(orch.execute_node(_execute_state(skill_code="file_write")))
+    out = run(orch.execute_node(_execute_state(tool_code="file_write")))
 
     verification = _events(client, "verification_result")
     assert len(verification) == 1
@@ -673,7 +673,7 @@ def test_verified_write_emits_completion_true(monkeypatch: pytest.MonkeyPatch) -
         [_ai_tool_call("file_write", {"path": "a.txt", "content": "abc"}), _ai_text("已完成")],
     )
 
-    run(orch.execute_node(_execute_state(skill_code="file_write")))
+    run(orch.execute_node(_execute_state(tool_code="file_write")))
 
     completion = _events(client, "completion_decided")
     assert completion[-1]["payload"] == {"completed": True, "blockers_count": 0}
