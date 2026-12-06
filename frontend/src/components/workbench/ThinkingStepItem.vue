@@ -21,6 +21,9 @@ const props = withDefaults(
 /** 「+N more」是否已展开 */
 const show_extra = ref(false)
 
+/** 详细内容（模型意图/思考文本）是否展开 */
+const detail_open = ref(false)
+
 /** 当前展示的标签 = 已展示标签 +（展开后的）额外标签 */
 const visible_tags = computed<StepTag[]>(() => {
   const base = props.step.tags ?? []
@@ -87,7 +90,18 @@ function expand_tags(): void {
 
     <!-- 右侧内容区 -->
     <div class="tc-item__body">
-      <div class="tc-item__title">{{ step.title }}</div>
+      <button
+        v-if="step.detail"
+        type="button"
+        class="tc-item__title tc-item__title--toggle"
+        :aria-expanded="detail_open"
+        @click="detail_open = !detail_open"
+      >
+        <span>{{ step.title }}</span>
+        <svg class="tc-item__chevron" :class="{ 'is-open': detail_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
+      </button>
+      <div v-else class="tc-item__title">{{ step.title }}</div>
+      <pre v-if="step.detail && detail_open" class="tc-item__detail">{{ step.detail }}</pre>
       <div v-if="step.subtitle" class="tc-item__subtitle">{{ step.subtitle }}</div>
 
       <div v-if="visible_tags.length || has_more" class="tc-tags">
@@ -219,6 +233,47 @@ function expand_tags(): void {
   font-size: 14px;
   line-height: 1.5;
   color: var(--tc-text-primary, var(--text, #ececec));
+  overflow-wrap: anywhere;
+}
+.tc-item__title--toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--tc-text-primary, var(--text, #ececec));
+  cursor: pointer;
+}
+.tc-item__title--toggle:hover {
+  color: var(--text, #ececec);
+}
+.tc-item__chevron {
+  flex: none;
+  margin-top: 5px;
+  color: var(--text-3, #9b9b9b);
+  transition: transform 160ms ease;
+}
+.tc-item__chevron.is-open {
+  transform: rotate(90deg);
+}
+.tc-item__detail {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface-2, #2b2b2b);
+  color: var(--text-2, #b4b4b4);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .tc-item--child .tc-item__title {

@@ -86,6 +86,20 @@ const is_active = computed(() =>
   ['pending', 'executing', 'running'].includes(String(props.status))
 )
 
+/** 整卡折叠：完成默认收起；执行中/失败自动展开（失败必须外露） */
+const card_open = ref(false)
+watch(
+  () => [is_failed.value, is_active.value] as const,
+  ([failed, active]) => {
+    if (failed || active) card_open.value = true
+  },
+  { immediate: true }
+)
+
+function toggle_card(): void {
+  card_open.value = !card_open.value
+}
+
 /** 参数区是否展开（默认折叠） */
 const params_open = ref(false)
 
@@ -153,6 +167,14 @@ const progress_pct = computed(() => {
 
 /** 写后校验视图：null → 整块不渲染；has_evidence=false → 只显示状态/原因（优雅降级） */
 const verify = computed(() => verification_view(props.verification))
+// 写后校验失败也必须自动展开，不能因「工具状态 done」而藏在折叠区里。
+watch(
+  () => verify.value?.tone,
+  (tone) => {
+    if (tone === 'failed') card_open.value = true
+  },
+  { immediate: true }
+)
 
 /* -------------------------------------------------------------------------- */
 /* H3B-F：后台 Job 入口（最小）                                                */
@@ -239,7 +261,16 @@ const resolved_job_id = computed(() => {
 
 <template>
   <article class="tcard" :class="{ 'is-failed': is_failed, 'is-active': is_active }">
-    <header class="tcard__head">
+    <header
+      class="tcard__head"
+      role="button"
+      tabindex="0"
+      :aria-expanded="card_open"
+      @click="toggle_card"
+      @keydown.enter="toggle_card"
+      @keydown.space.prevent="toggle_card"
+    >
+      <svg class="tcard__chevron" :class="{ 'is-open': card_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
       <span
         class="tcard__dot"
         :class="{ 'tcard__dot--pulse': is_active }"
@@ -255,6 +286,7 @@ const resolved_job_id = computed(() => {
       <span v-if="duration_text" class="tcard__dur">{{ duration_text }}</span>
     </header>
 
+    <div v-show="card_open" class="tcard__body">
     <p v-if="description" class="tcard__desc">{{ description }}</p>
 
     <!-- 标签：真实 TaskStep.tags -->
@@ -340,6 +372,7 @@ const resolved_job_id = computed(() => {
     <p v-if="!has_result && is_active" class="tcard__pending">
       工具执行中：参数与结果会在任务详情刷新后显示。
     </p>
+    </div>
   </article>
 </template>
 
@@ -362,6 +395,22 @@ const resolved_job_id = computed(() => {
   gap: 8px;
   min-height: 40px;
   padding: 8px 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.tcard__head:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.05));
+}
+.tcard__chevron {
+  flex: none;
+  color: var(--text-3, #9b9b9b);
+  transition: transform 160ms ease;
+}
+.tcard__chevron.is-open {
+  transform: rotate(90deg);
+}
+.tcard__body {
+  padding: 0;
 }
 
 .tcard__dot {

@@ -83,6 +83,7 @@ function to_node(step: WorkbenchStep): ThinkingStep {
     title: step.description,
     subtitle: step.tool_used ? `工具 · ${step.tool_used}` : undefined,
     tool_name: step.tool_used || undefined,
+    detail: !step.tool_used && step.output_result ? String(step.output_result) : undefined,
     icon: to_icon(type, status),
     tags: step.tags && step.tags.length ? step.tags : undefined,
     status

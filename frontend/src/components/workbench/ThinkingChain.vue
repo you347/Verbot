@@ -76,10 +76,10 @@ const head_label = computed(() => {
     if (props.phase_label) return props.phase_label
     const active = active_step.value
     if (active?.tool_name) return `正在调用 ${active.tool_name}`
-    return '正在执行'
+    return '正在思考'
   }
-  if (failed_count.value > 0 && done_count.value === 0) return '执行失败'
-  return `已完成 ${done_count.value} 步`
+  if (failed_count.value > 0 && done_count.value === 0) return '思考失败'
+  return `已思考 ${done_count.value} 步`
 })
 
 /** 头部右侧读数：失败数优先外露，其次用时 */

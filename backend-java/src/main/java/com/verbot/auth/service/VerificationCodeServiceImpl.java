@@ -11,6 +11,7 @@ import com.verbot.common.util.HashUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -57,6 +58,10 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     /** 验证码投递通道（P1=邮箱；短信属 P3）。新增依赖，不改变既有校验逻辑。 */
     private final VerificationCodeSender verificationCodeSender;
 
+    /** 个人单机部署：无短信网关时，手机验证码直接返回给本机前端（默认关闭）。 */
+    @Value("${verbot.auth.local-code-enabled:false}")
+    private boolean localCodeEnabled;
+
     public VerificationCodeServiceImpl(VerificationCodeMapper verificationCodeMapper,
                                        VerificationCodeSender verificationCodeSender) {
         this.verificationCodeMapper = verificationCodeMapper;
@@ -64,17 +69,22 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     }
 
     @Override
-    public void sendCode(String target, VerificationScene scene, String areaCode, String sendIp) {
+    public String sendCode(String target, VerificationScene scene, String areaCode, String sendIp) {
         verifyTargetFormat(target);
-        // 通道可用性前置校验：PHONE 分支在此直接返回明确「P3 未实现」提示，避免无意义入库
-        verificationCodeSender.ensureSupported(TargetType.detect(target));
+        TargetType targetType = TargetType.detect(target);
+        boolean localPhone = localCodeEnabled && targetType == TargetType.PHONE
+                && isLoopback(sendIp);
+        // 通道可用性前置校验：非本地模式且 PHONE 时沿用既有 P3 提示。
+        if (!localPhone) {
+            verificationCodeSender.ensureSupported(targetType);
+        }
         LocalDateTime now = LocalDateTime.now();
         ensureSendInterval(target, scene, now);
 
         String code = generateCode();
         VerificationCode entity = new VerificationCode();
         entity.setTarget(target);
-        entity.setTargetType(TargetType.detect(target).getValue());
+        entity.setTargetType(targetType.getValue());
         entity.setScene(scene.getValue());
         // 只存 SHA-256 摘要，不存明文
         entity.setCodeHash(HashUtils.sha256Hex(code));
@@ -84,11 +94,13 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         entity.setSendIp(sendIp);
         verificationCodeMapper.insert(entity);
 
-        // 接入实际发送渠道：P1 邮箱（D38）；短信通道属 P3，见 SmtpVerificationCodeSender。
-        // 日志不打印验证码明文，收件地址由发送实现做掩码。
-        verificationCodeSender.send(target, code, scene);
-        log.info("验证码已生成并入库: scene={} target={} areaCode={}（日志不打印验证码）",
-                scene.getValue(), maskTarget(target), areaCode == null ? "+86" : areaCode);
+        if (!localPhone) {
+            // 接入实际发送渠道：P1 邮箱（D38）；短信通道属 P3，见 SmtpVerificationCodeSender。
+            verificationCodeSender.send(target, code, scene);
+        }
+        log.info("验证码已生成并入库: scene={} target={} areaCode={} local={}（日志不打印验证码）",
+                scene.getValue(), maskTarget(target), areaCode == null ? "+86" : areaCode, localPhone);
+        return localPhone ? code : null;
     }
 
     @Override
@@ -161,6 +173,13 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     /** 生成定长数字验证码（不足位补前导 0）。 */
     private String generateCode() {
         return String.format("%0" + CODE_LENGTH + "d", RANDOM.nextInt(CODE_BOUND));
+    }
+
+    /** 本地验证码只面向回环地址，避免误开放到局域网。 */
+    private static boolean isLoopback(String ip) {
+        return ip != null
+                && ("127.0.0.1".equals(ip) || "::1".equals(ip)
+                || "0:0:0:0:0:0:0:1".equals(ip));
     }
 
     private boolean constantTimeEquals(String expected, String actual) {

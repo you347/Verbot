@@ -146,8 +146,12 @@ const last_is_new = computed(() => {
  * 否则一条 20:45 停下、21:18 才打开的任务会显示「用时 1867s」，那不是执行时间。
  */
 const RUNNING_FOR_ELAPSED = ['created', 'planning', 'executing', 'retrying']
+/** 思考链只展示无工具的执行步骤（模型意图/思考文本）；工具步骤走独立可折叠卡。 */
+const reasoning_steps = computed(() =>
+  props.steps.filter((s) => !s.tool_used && String(s.step_type ?? '') === 'subaction')
+)
 const thinking = computed(() => {
-  const view = buildThinkingChain(props.steps)
+  const view = buildThinkingChain(reasoning_steps.value)
   if (view.duration > 0) return view
   const status = String(props.header?.status ?? '')
   if (!RUNNING_FOR_ELAPSED.includes(status)) return view
@@ -203,8 +207,11 @@ const display_steps = computed(() => {
   return thinking.value.steps.map(finish)
 })
 
-/** 有步骤可展示 */
+/** 有思考步骤可展示 */
 const has_thinking = computed(() => thinking.value.steps.length > 0)
+
+/** 工具卡整组折叠（默认展开；每张卡自身仍可折叠） */
+const tools_open = ref(true)
 
 /** L3 工具卡：每次带工具名的真实步骤一张卡 */
 const tool_steps = computed(() =>
@@ -469,7 +476,12 @@ defineExpose({ scroll_el: () => stream_ref.value })
               :duration="thinking.duration"
               :phase_label="phase_label"
             />
-            <div v-if="tool_cards.length" class="process__tools">
+            <div v-if="tool_cards.length" class="process__tools" :class="{ 'is-collapsed': !tools_open }">
+              <button type="button" class="process__tools-head" :aria-expanded="tools_open" @click="tools_open = !tools_open">
+                <svg class="process__tools-chevron" :class="{ 'is-open': tools_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
+                执行工具 {{ tool_cards.length }} 次
+              </button>
+              <div v-show="tools_open" class="process__tools-body">
               <div v-for="card in tool_cards" :key="card.step.id" class="process__tool">
                 <span
                   v-if="card.approval"
@@ -492,6 +504,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
                   :output_result="card.step.output_result"
                   :verification="tool_verification(card.step)"
                 />
+              </div>
               </div>
             </div>
           </div>
@@ -582,7 +595,12 @@ defineExpose({ scroll_el: () => stream_ref.value })
             :duration="thinking.duration"
             :phase_label="phase_label"
           />
-          <div v-if="tool_cards.length" class="process__tools">
+          <div v-if="tool_cards.length" class="process__tools" :class="{ 'is-collapsed': !tools_open }">
+            <button type="button" class="process__tools-head" :aria-expanded="tools_open" @click="tools_open = !tools_open">
+              <svg class="process__tools-chevron" :class="{ 'is-open': tools_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
+              执行工具 {{ tool_cards.length }} 次
+            </button>
+            <div v-show="tools_open" class="process__tools-body">
             <div v-for="card in tool_cards" :key="card.step.id" class="process__tool">
               <span
                 v-if="card.approval"
@@ -605,6 +623,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
                 :output_result="card.step.output_result"
                 :verification="tool_verification(card.step)"
               />
+            </div>
             </div>
           </div>
 
@@ -816,6 +835,34 @@ defineExpose({ scroll_el: () => stream_ref.value })
   gap: 12px;
 }
 .process__tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.process__tools-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3, #9b9b9b);
+  font-size: 12px;
+  cursor: pointer;
+}
+.process__tools-head:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-2, #b4b4b4);
+}
+.process__tools-chevron {
+  transition: transform 160ms ease;
+}
+.process__tools-chevron.is-open {
+  transform: rotate(90deg);
+}
+.process__tools-body {
   display: flex;
   flex-direction: column;
   gap: 8px;

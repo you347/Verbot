@@ -9,6 +9,7 @@ import com.verbot.auth.dto.request.SendCodeRequest;
 import com.verbot.auth.dto.response.CheckPhoneData;
 import com.verbot.auth.dto.response.LoginData;
 import com.verbot.auth.dto.response.RegisterData;
+import com.verbot.auth.dto.response.SendCodeData;
 import com.verbot.auth.dto.response.TokenData;
 import com.verbot.auth.service.AuthService;
 import com.verbot.common.api.ApiResponse;
@@ -55,9 +56,10 @@ public class AuthController {
      * <p>注：契约未定义该接口成功时的 data 结构（java-api.yaml 已标 TODO），故返回无 data。</p>
      */
     @PostMapping("/send-code")
-    public ApiResponse<Void> sendCode(@Valid @RequestBody SendCodeRequest request, HttpServletRequest httpRequest) {
-        authService.sendCode(request, resolveClientIp(httpRequest));
-        return ApiResponse.ok();
+    public ApiResponse<SendCodeData> sendCode(@Valid @RequestBody SendCodeRequest request,
+                                              HttpServletRequest httpRequest) {
+        String localCode = authService.sendCode(request, resolveClientIp(httpRequest));
+        return localCode == null ? ApiResponse.ok() : ApiResponse.ok(new SendCodeData(localCode));
     }
 
     /**

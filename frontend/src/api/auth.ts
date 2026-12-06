@@ -201,9 +201,14 @@ export interface ApiKeyUpdateRequest {
 /* Auth 接口（9 个）                                                          */
 /* -------------------------------------------------------------------------- */
 
+/** 发送验证码响应（个人单机部署可返回本地验证码） */
+export interface SendCodeData {
+  local_code?: string | null
+}
+
 /** 发送验证码（scaffold_spec 第 5 节 / java-api.yaml 2.1） */
-export function sendCode(payload: SendCodeRequest): Promise<null> {
-  return http.post<null>('/api/v1/auth/send-code', payload)
+export function sendCode(payload: SendCodeRequest): Promise<SendCodeData | null> {
+  return http.post<SendCodeData | null>('/api/v1/auth/send-code', payload)
 }
 
 /** 注册 */

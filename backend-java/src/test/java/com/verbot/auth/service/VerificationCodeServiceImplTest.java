@@ -15,6 +15,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -79,5 +80,23 @@ class VerificationCodeServiceImplTest {
 
         verify(verificationCodeMapper, never()).insert(any(VerificationCode.class));
         verify(verificationCodeSender, never()).send(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("PHONE 本地模式：不调短信通道，入库摘要并返回明文码")
+    void sendCode_phone_localModeReturnsCode() {
+        ReflectionTestUtils.setField(service, "localCodeEnabled", true);
+        when(verificationCodeMapper.selectOne(any())).thenReturn(null);
+
+        String code = service.sendCode(
+                "13800138000", VerificationScene.LOGIN, "+86", "127.0.0.1");
+
+        assertEquals(6, code.length());
+        verify(verificationCodeSender, never()).ensureSupported(any());
+        verify(verificationCodeSender, never()).send(any(), any(), any());
+        ArgumentCaptor<VerificationCode> entityCaptor = ArgumentCaptor.forClass(VerificationCode.class);
+        verify(verificationCodeMapper).insert(entityCaptor.capture());
+        assertEquals("phone", entityCaptor.getValue().getTargetType());
+        assertEquals(HashUtils.sha256Hex(code), entityCaptor.getValue().getCodeHash());
     }
 }

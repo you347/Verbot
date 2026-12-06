@@ -83,9 +83,10 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    public void sendCode(SendCodeRequest request, String sendIp) {
+    public String sendCode(SendCodeRequest request, String sendIp) {
         VerificationScene scene = VerificationScene.fromValue(request.getType());
-        verificationCodeService.sendCode(request.getTarget(), scene, request.getAreaCode(), sendIp);
+        return verificationCodeService.sendCode(
+                request.getTarget(), scene, request.getAreaCode(), sendIp);
     }
 
     @Override
