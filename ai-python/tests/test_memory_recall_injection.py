@@ -198,7 +198,7 @@ def _patch_classify(monkeypatch: pytest.MonkeyPatch) -> None:
             command_mode="goal",
             intent="chat",
             confidence=0.9,
-            suggested_tools=[],
+            suggested_skills=[],
             requires_plan_review=False,
         )
 

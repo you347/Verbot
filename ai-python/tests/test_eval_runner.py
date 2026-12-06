@@ -585,11 +585,13 @@ def test_budget_clone_payload_and_restore_payload() -> None:
         "workspacePath": "D:/ws",
         "workspaceId": 2,
         "tools": [{"id": 11}, {"id": 12}],
+        "skills": [{"id": 21}],
     }
     payload = build_clone_payload(detail, max_turns=3)
     assert payload["maxTurns"] == 3
     assert payload["apiKeyId"] == 5
-    assert payload["skillIds"] == [11, 12]
+    assert payload["toolIds"] == [11, 12]
+    assert payload["skillIds"] == [21]
     assert payload["name"].startswith("eval-clone-1")
     assert "encryptedKey" not in payload
     assert build_restore_payload(detail) == {"maxTurns": 20}

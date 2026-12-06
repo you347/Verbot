@@ -75,20 +75,37 @@ def build_clone_name(source_agent_id: int, *, suffix: str = "wb1") -> str:
     return base[:NAME_MAX_LENGTH]
 
 
-def _skill_ids(detail: Mapping[str, Any]) -> list[int] | None:
-    raw = detail.get("skills") or detail.get("skillIds") or detail.get("skill_ids")
+def _ref_ids(raw: Any, *keys: str) -> list[int] | None:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         return None
     ids: list[int] = []
     for item in raw:
         if isinstance(item, Mapping):
-            value = item.get("id", item.get("skillId", item.get("skill_id")))
+            value = None
+            for key in keys:
+                if item.get(key) is not None:
+                    value = item.get(key)
+                    break
         else:
             value = item
-        skill_id = _int(value, 0)
-        if skill_id > 0:
-            ids.append(skill_id)
+        ref_id = _int(value, 0)
+        if ref_id > 0:
+            ids.append(ref_id)
     return ids or None
+
+
+def _tool_ids(detail: Mapping[str, Any]) -> list[int] | None:
+    return _ref_ids(
+        detail.get("tools") or detail.get("toolIds") or detail.get("tool_ids"),
+        "id", "toolId", "tool_id",
+    )
+
+
+def _skill_ids(detail: Mapping[str, Any]) -> list[int] | None:
+    return _ref_ids(
+        detail.get("skills") or detail.get("skillIds") or detail.get("skill_ids"),
+        "id", "skillId", "skill_id",
+    )
 
 
 def build_clone_payload(
@@ -137,9 +154,12 @@ def build_clone_payload(
     for key, value in optional.items():
         if value is not None:
             payload[key] = value
-    skills = _skill_ids(detail)
-    if skills:
-        payload["skillIds"] = skills
+    tool_ids = _tool_ids(detail)
+    if tool_ids:
+        payload["toolIds"] = tool_ids
+    skill_ids = _skill_ids(detail)
+    if skill_ids:
+        payload["skillIds"] = skill_ids
     return payload
 
 
