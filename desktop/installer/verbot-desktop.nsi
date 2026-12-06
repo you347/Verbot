@@ -8,7 +8,7 @@
   !define APP_VERSION "0.1.0"
 !endif
 
-Name "Verbot"
+Name "Verbot Desktop"
 OutFile "${REPO_ROOT}\release\VerbotDesktop-Setup-${APP_VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\Verbot Desktop"
 RequestExecutionLevel user
@@ -29,18 +29,20 @@ Section "Install"
   SetOverwrite on
   AllowSkipFiles off
   File "/oname=verbot-desktop.exe" "${REPO_ROOT}\desktop\src-tauri\target\release\verbot-desktop.exe"
+  File "/oname=verbot.ico" "${REPO_ROOT}\desktop\src-tauri\icons\icon.ico"
   File "/oname=README.txt" "${REPO_ROOT}\desktop\installer\README.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  ; 桌面/开始菜单统一为 Verbot.lnk；图标显式指向新 exe，避免旧快捷方式缓存。
+  ; 使用独立 verbot.ico，避免复用 exe 路径时读取到旧的图标缓存。
+  ; 快捷方式命名为 Verbot Desktop，避免与桌面上的 Verbot 仓库文件夹同名。
   Delete "$DESKTOP\Verbot.lnk"
   Delete "$DESKTOP\Verbot Desktop.lnk"
-  CreateShortCut "$DESKTOP\Verbot.lnk" "$INSTDIR\verbot-desktop.exe" "" "$INSTDIR\verbot-desktop.exe" 0 SW_SHOWNORMAL "" "Verbot"
+  CreateShortCut "$DESKTOP\Verbot Desktop.lnk" "$INSTDIR\verbot-desktop.exe" "" "$INSTDIR\verbot.ico" 0 SW_SHOWNORMAL "" "Verbot Desktop"
 
   CreateDirectory "$SMPROGRAMS\Verbot"
   Delete "$SMPROGRAMS\Verbot\Verbot Desktop.lnk"
   Delete "$SMPROGRAMS\Verbot\Verbot.lnk"
-  CreateShortCut "$SMPROGRAMS\Verbot\Verbot.lnk" "$INSTDIR\verbot-desktop.exe" "" "$INSTDIR\verbot-desktop.exe" 0 SW_SHOWNORMAL "" "Verbot"
+  CreateShortCut "$SMPROGRAMS\Verbot\Verbot Desktop.lnk" "$INSTDIR\verbot-desktop.exe" "" "$INSTDIR\verbot.ico" 0 SW_SHOWNORMAL "" "Verbot Desktop"
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VerbotDesktop" "DisplayName" "Verbot"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\VerbotDesktop" "DisplayIcon" "$INSTDIR\verbot-desktop.exe,0"
@@ -50,6 +52,7 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\verbot-desktop.exe"
+  Delete "$INSTDIR\verbot.ico"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
