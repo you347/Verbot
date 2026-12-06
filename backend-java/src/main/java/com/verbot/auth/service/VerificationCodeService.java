@@ -26,8 +26,9 @@ public interface VerificationCodeService {
      * @param areaCode 手机号地区码，可为 null（默认 +86）
      * @param sendIp   请求来源 IP，用于风控
      * @throws com.verbot.common.exception.BusinessException 格式错误(40003) 或 发送过频(42901)
+     * @return 本地验证码通道开启且为手机号时返回明文（仅个人单机部署）；否则 null
      */
-    void sendCode(String target, VerificationScene scene, String areaCode, String sendIp);
+    String sendCode(String target, VerificationScene scene, String areaCode, String sendIp);
 
     /**
      * 校验验证码（一次性核销）。

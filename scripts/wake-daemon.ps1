@@ -54,7 +54,10 @@ param(
 
     [int]$UserId = 0,
 
-    [int]$AgentId = 0
+    [int]$AgentId = 0,
+
+    # 部署 env（默认自动查找个人安装包 .env / 仓库 deploy\.env）
+    [string]$EnvFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,6 +71,36 @@ $StateFile = Join-Path $RunDir 'wake.state.json'
 $OutLog    = Join-Path $LogDir 'wake.out.log'
 $ErrLog    = Join-Path $LogDir 'wake.err.log'
 $Name      = 'wake'
+
+# 唤醒守护是宿主机进程：必须使用部署 .env 里的 Redis 端口/密码与模型 Key，
+# 否则会连到默认 6379 / 缺 ASR 密钥。进程环境变量优先级高于 ai-python/.env。
+function Import-DeployEnv([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+        if ($line -match '^\s*#' -or $line -notmatch '=') { continue }
+        $pair = $line -split '=', 2
+        $key = $pair[0].Trim()
+        if (-not $key) { continue }
+        $value = $pair[1].Trim().Trim('"').Trim("'")
+        [Environment]::SetEnvironmentVariable($key, $value, 'Process')
+    }
+    if ($env:VERBOT_REDIS_PORT) { $env:REDIS_PORT = $env:VERBOT_REDIS_PORT }
+    if (-not $env:REDIS_HOST) { $env:REDIS_HOST = '127.0.0.1' }
+    if (-not $env:REDIS_DB) { $env:REDIS_DB = '0' }
+    if ($env:VERBOT_JAVA_PORT -and -not $env:VERBOT_WAKE_FALLBACK_URL) {
+        $env:VERBOT_WAKE_FALLBACK_URL = "http://127.0.0.1:$($env:VERBOT_JAVA_PORT)"
+    }
+}
+
+if (-not $EnvFile) {
+    $EnvCandidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Verbot Personal\.env'),
+        (Join-Path $Root 'deploy\.env'),
+        (Join-Path $Root '.env')
+    )
+    $EnvFile = $EnvCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+}
+if ($EnvFile) { Import-DeployEnv -Path $EnvFile }
 
 function Write-Head($text) {
     Write-Host ''
@@ -91,10 +124,23 @@ function Resolve-Python {
                 Join-Path $condaDrive.Root (Join-Path $condaDirName 'envs\verbot\python.exe')
             }
         }
+        # py launcher（本机 Python 3.14）：返回真实解释器路径，避免依赖固定安装盘符
+        try {
+            $resolved = (& py -3.14 -c "import sys;print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($resolved -and (Test-Path $resolved.Trim())) { $resolved.Trim() }
+        }
+        catch { }
     )
-    $found = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $found = $null
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    foreach ($candidate in ($candidates | Where-Object { $_ -and (Test-Path $_) })) {
+        & $candidate -c "import sounddevice" *> $null
+        if ($LASTEXITCODE -eq 0) { $found = $candidate; break }
+    }
+    $ErrorActionPreference = $prev
     if (-not $found) {
-        Write-Host '[错误] 没找到 verbot 环境的 python.exe；用 VERBOT_PYTHON 指定解释器。' -ForegroundColor Red
+        Write-Host '[错误] 没找到装好 sounddevice 的 Python；用 VERBOT_PYTHON 指定解释器（py -3.14 -m pip install sounddevice）。' -ForegroundColor Red
         exit 1
     }
     return $found

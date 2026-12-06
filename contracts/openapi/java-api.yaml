@@ -131,6 +131,7 @@ paths:
             application/json:
               schema:
                 # 校对结论（2026-10-14）：实现为 ApiResponse<Void>，成功仅返回 {code, message}，不含 data。
+                # 2026-12-06 additive：个人单机部署开启本地手机验证码时返回 data.local_code（仅回环地址）。
                 # 发送频率限制信息由 429 响应（业务码 42901）承载。
                 $ref: '#/components/schemas/ApiResponse'
         '429':

@@ -6948,6 +6948,7 @@ async def _call_llm_for_reply(
         system_parts.append(
             "\n\n【注意】每次回复只能做一个动作。"
             "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
+            "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
         )
         messages.append(SystemMessage(content="\n".join(system_parts)))
     for msg in conversation_history:
@@ -7080,6 +7081,34 @@ async def _call_llm_for_reply(
         if not tool_calls:
             final_text = _message_text(getattr(ai, "content", ""))
             break
+
+        # 思考链：把「调用工具前的意图/推理」落成一条无工具步骤。
+        # 只记录真实模型输出（reasoning_content 或 content），不生成、不补造。
+        reasoning_text = _reasoning_text_from_ai(ai)
+        reasoning_summary = _reasoning_summary(reasoning_text)
+        if reasoning_text and reasoning_summary:
+            step_order += 1
+            reasoning_step = step_order
+            if state is not None:
+                await _emit_task_progress(
+                    state,
+                    step_order=reasoning_step,
+                    total_steps=max(max_turns, reasoning_step),
+                    progress=min(90, 50 + reasoning_step * 10),
+                    step_description=reasoning_summary,
+                    tool_used="",
+                )
+            if task_id is not None:
+                await _report_task_step(
+                    task_id=task_id,
+                    run_id=step_run_id,
+                    step_order=reasoning_step,
+                    description=reasoning_summary,
+                    status="done",
+                    step_type="subaction",
+                    output_result=reasoning_text,
+                    duration_ms=int((time.perf_counter() - turn_started) * 1000),
+                )
 
         for call in tool_calls:
             name = call.get("name") or ""
@@ -8420,6 +8449,30 @@ def _message_text(content: Any) -> str:
                 parts.append(str(item["text"]))
         return "".join(parts)
     return str(content or "")
+
+
+def _reasoning_text_from_ai(ai: Any) -> str:
+    """提取本轮可展示的思考/意图文本。
+
+    优先使用推理模型单独的 reasoning_content；否则用模型在工具调用前输出的意图说明。
+    不做二次 LLM 摘要，避免额外成本与编造。
+    """
+    extra = getattr(ai, "additional_kwargs", None)
+    if isinstance(extra, dict):
+        for key in ("reasoning_content", "reasoning"):
+            value = extra.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return _message_text(getattr(ai, "content", "")).strip()
+
+
+def _reasoning_summary(text: str, limit: int = 80) -> str:
+    """一行摘要：取第一段非空文本，去掉常见 Markdown 前缀并限长。"""
+    for raw in str(text or "").splitlines():
+        line = raw.strip().lstrip("#>-* ").strip()
+        if line:
+            return line if len(line) <= limit else line[:limit].rstrip() + "…"
+    return ""
 
 
 async def _report_llm_usage_from_message(

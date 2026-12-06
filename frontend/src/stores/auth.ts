@@ -20,6 +20,7 @@ import type {
   RegisterData,
   RegisterRequest,
   ResetPasswordRequest,
+  SendCodeData,
   SendCodeRequest,
   UserProfile,
   UserSettings,
@@ -95,8 +96,8 @@ export const useAuthStore = defineStore('auth', () => {
   /* --------------------------------- actions -------------------------------- */
 
   /** 发送验证码（注册 / 登录 / 重置密码 / 绑定邮箱共用） */
-  async function sendCode(payload: SendCodeRequest): Promise<void> {
-    await authApi.sendCode(payload)
+  async function sendCode(payload: SendCodeRequest): Promise<SendCodeData | null> {
+    return authApi.sendCode(payload)
   }
 
   /** 检查手机号是否已注册（登录/注册前置探测） */

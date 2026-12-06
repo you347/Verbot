@@ -847,7 +847,9 @@ const wake_hint = computed(() => {
 
 function load_wake_prefs(): void {
   try {
-    wake_listen.value = localStorage.getItem(WAKE_LISTEN_KEY) === '1'
+    const stored = localStorage.getItem(WAKE_LISTEN_KEY)
+    // 首次进入页面默认开启轮询；用户显式关闭后尊重旧值。
+    wake_listen.value = stored === null ? true : stored === '1'
     wake_autosubmit.value = localStorage.getItem(WAKE_AUTOSUBMIT_KEY) === '1'
   } catch {
     // 隐私模式读写不了 storage：本页仍可用，只是不记忆偏好

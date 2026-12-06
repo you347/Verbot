@@ -192,8 +192,21 @@ async function handle_send_code(target: string, scene: VerificationScene): Promi
     return
   }
   try {
-    await auth.sendCode({ target, type: scene, area_code: '+86' })
-    toast('验证码已发送，5 分钟内有效')
+    const data = await auth.sendCode({ target, type: scene, area_code: '+86' })
+    const localCode = (data?.local_code ?? '').trim()
+    if (localCode) {
+      if (scene === 'login') {
+        if (isEmail) login_form.email_code = localCode
+        else login_form.phone_code = localCode
+      } else if (scene === 'register') {
+        register_form.phone_code = localCode
+      } else if (scene === 'reset_password') {
+        reset_form.phone_code = localCode
+      }
+      toast(`本地验证码：${localCode}（已自动填入，5 分钟内有效）`)
+    } else {
+      toast('验证码已发送，5 分钟内有效')
+    }
     start_countdown()
   } catch {
     // 错误提示由 request.ts 统一处理（如 42901 请求过于频繁）
@@ -451,13 +464,28 @@ function ripple(e: MouseEvent): void {
   const r = btn.getBoundingClientRect()
   const s = Math.max(r.width, r.height)
   const sp = document.createElement('span')
-  sp.className = 'ripple'
-  sp.style.width = `${s}px`
-  sp.style.height = `${s}px`
-  sp.style.left = `${e.clientX - r.left - s / 2}px`
-  sp.style.top = `${e.clientY - r.top - s / 2}px`
+  // 动态节点没有 scoped 的 data-v 属性，不能用 scoped 类样式；全部内联，避免挤动按钮文字。
+  Object.assign(sp.style, {
+    position: 'absolute',
+    left: `${e.clientX - r.left - s / 2}px`,
+    top: `${e.clientY - r.top - s / 2}px`,
+    width: `${s}px`,
+    height: `${s}px`,
+    borderRadius: '50%',
+    pointerEvents: 'none',
+    background: 'color-mix(in srgb, currentColor 18%, transparent)',
+    transform: 'scale(0)',
+    opacity: '1'
+  })
   btn.appendChild(sp)
-  setTimeout(() => sp.remove(), 720)
+  sp.animate(
+    [
+      { transform: 'scale(0)', opacity: 1 },
+      { transform: 'scale(2.6)', opacity: 0 }
+    ],
+    { duration: 600, easing: 'ease-out' }
+  )
+  setTimeout(() => sp.remove(), 650)
 }
 
 onBeforeUnmount(() => {
@@ -904,8 +932,6 @@ onBeforeUnmount(() => {
 .auth-foot button:hover { text-decoration: underline; }
 .link-btn { width: 100%; padding: var(--sp-2) 0; font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); text-align: center; }
 .link-btn:hover { color: var(--text); text-decoration: underline; }
-.ripple { position: absolute; border-radius: 50%; transform: scale(0); pointer-events: none; background: color-mix(in srgb, currentColor 18%, transparent); animation: ripple .6s var(--ease-out) forwards; }
-@keyframes ripple { to { transform: scale(2.6); opacity: 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ========================= 8 · 密码强度 ========================= */

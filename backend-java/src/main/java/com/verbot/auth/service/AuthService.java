@@ -29,8 +29,9 @@ public interface AuthService {
      *
      * @param request 发送请求（target + type + area_code）
      * @param sendIp  请求来源 IP（写入 verification_codes.send_ip）
+     * @return 本地验证码通道开启且为手机号时返回明文；否则 null
      */
-    void sendCode(SendCodeRequest request, String sendIp);
+    String sendCode(SendCodeRequest request, String sendIp);
 
     /**
      * 注册（{@code POST /api/v1/auth/register}）。

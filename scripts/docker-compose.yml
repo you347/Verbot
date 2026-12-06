@@ -193,6 +193,8 @@ services:
       VERBOT_WORKSPACE_CONTAINER_ROOT: /workspaces
       VERBOT_WORKSPACE_DEFAULT_DIR: ${VERBOT_WORKSPACE_DEFAULT_DIR:-/workspaces}
       VERBOT_OUTPUT_ALLOWED_ROOTS: /workspaces/output
+      # 个人单机部署可开启本地手机验证码（无短信网关时直接返回给本机前端；默认关闭）。
+      VERBOT_AUTH_LOCAL_CODE_ENABLED: ${VERBOT_AUTH_LOCAL_CODE_ENABLED:-false}
       VERBOT_FILE_UPLOAD_DIR: /app/uploads
       VERBOT_HARNESS_SPOOL_DIR: /spool
       # AutoAgent Kernel 开关必须显式透传（compose 不会自动注入 env 文件全部键）。
