@@ -64,6 +64,14 @@ describe('reconcile_echoed_user_messages：实时回显 vs 持久化 user 行去
     const out = reconcile_echoed_user_messages([user, assistant])
     expect(out).toHaveLength(2)
   })
+
+  it('没有持久化行时，同一 task 同文的多条 id=0 回显只留一条', () => {
+    const echo1 = msg(0, 901, 'user', '2026-11-23T23:30:00', '同文')
+    const echo2 = msg(0, 901, 'user', '2026-11-23T23:30:01', '同文')
+    const out = reconcile_echoed_user_messages([echo1, echo2])
+    expect(out).toHaveLength(1)
+    expect(out[0].created_at).toBe('2026-11-23T23:30:00')
+  })
 })
 
 describe('mergeRoundInstructions：缺用户消息的轮次用 input_text 兜底', () => {
@@ -144,5 +152,22 @@ describe('compareMessageTime：created_at → task_id → id 三级升序', () =
   })
   it('同刻同轮按 id 升序（合成负 id 在真实正 id 前）', () => {
     expect(compareMessageTime(msg(-5, 5, 'user', 't'), msg(201, 5, 'assistant', 't'))).toBeLessThan(0)
+  })
+  it('同轮首条 user 即使回显时间更晚也排在 assistant 前', () => {
+    expect(
+      compareMessageTime(
+        msg(0, 5, 'user', '2026-11-23T23:30:10'),
+        msg(201, 5, 'assistant', '2026-11-23T23:30:01')
+      )
+    ).toBeLessThan(0)
+  })
+  it('steered 插话不享受首条 user 的强制前置，仍按时间排序', () => {
+    const steered: ConversationMessage = {
+      ...msg(0, 5, 'user', '2026-11-23T23:30:10'),
+      metadata: { steered: true }
+    }
+    expect(
+      compareMessageTime(steered, msg(201, 5, 'assistant', '2026-11-23T23:30:01'))
+    ).toBeGreaterThan(0)
   })
 })

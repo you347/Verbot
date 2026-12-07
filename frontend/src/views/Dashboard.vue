@@ -643,6 +643,11 @@ function start_task_poll(): void {
         stop_task_poll()
         void task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
         void load_outputs()
+        // 终态后用持久化消息重新对账：替换 id=0 实时回显，避免回显/落库行双气泡。
+        const sid = session_store.current_session_id
+        if (sid) {
+          void session_store.reconcileSessionMessages(sid).catch(() => undefined)
+        }
       }
     } catch {
       // 忽略轮询错误

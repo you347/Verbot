@@ -79,11 +79,18 @@ export function reconcile_echoed_user_messages(
       persisted.add(`${item.task_id}\u0000${item.content}`)
     }
   }
-  if (persisted.size === 0) return [...list]
+  const seen_echo = new Set<string>()
   return list.filter((item) => {
-    if (item.id !== 0 || item.role !== 'user' || item.task_id == null) return true
+    if (item.role !== 'user' || item.task_id == null) return true
     if ((item.metadata as { steered?: boolean } | undefined)?.steered) return true
-    return !persisted.has(`${item.task_id}\u0000${item.content}`)
+    const key = `${item.task_id}\u0000${item.content}`
+    if (item.id > 0) return true
+    if (item.id === 0) {
+      // 已有持久化行 → 丢弃回显；没有持久化行时，同一 task 同文的多条回显也只留第一条。
+      if (persisted.has(key) || seen_echo.has(key)) return false
+      seen_echo.add(key)
+    }
+    return true
   })
 }
 
@@ -106,12 +113,27 @@ export interface RoundInstruction {
  * 合成指令 id 为负（-task_id），同轮里排在真实助手回复（id>0）之前。
  */
 export function compareMessageTime(a: ConversationMessage, b: ConversationMessage): number {
-  if (a.created_at < b.created_at) return -1
-  if (a.created_at > b.created_at) return 1
   const ta = a.task_id ?? 0
   const tb = b.task_id ?? 0
-  if (ta !== tb) return ta - tb
-  return a.id - b.id
+  if (ta === tb) {
+    // 同轮首条用户指令必须排在助手回复/工具消息之前；实时回显的到达时间晚于任务开始，
+    // 不能让它按「到达时间」掉到最终回答后面。steered 插话仍按真实时间排序。
+    const a_initial_user =
+      a.role === 'user' &&
+      a.id === 0 &&
+      !(a.metadata as { steered?: boolean } | undefined)?.steered
+    const b_initial_user =
+      b.role === 'user' &&
+      b.id === 0 &&
+      !(b.metadata as { steered?: boolean } | undefined)?.steered
+    if (a_initial_user !== b_initial_user) return a_initial_user ? -1 : 1
+    if (a.created_at < b.created_at) return -1
+    if (a.created_at > b.created_at) return 1
+    return a.id - b.id
+  }
+  if (a.created_at < b.created_at) return -1
+  if (a.created_at > b.created_at) return 1
+  return ta - tb
 }
 
 /**

@@ -312,6 +312,36 @@ class TestFileReadFormats:
 
 
 # ---------------------------------------------------------------------------
+# 沙箱路径映射（模型常用 /workspace、/output）
+# ---------------------------------------------------------------------------
+
+
+class TestSandboxPathMapping:
+    def test_read_output_prefix(self, sandbox_output: Path) -> None:
+        sandbox_output.mkdir(parents=True, exist_ok=True)
+        target = sandbox_output / "mapped.txt"
+        target.write_text("mapped", encoding="utf-8")
+        result = run(file_read("/output/mapped.txt"))
+        assert result.ok is True
+        assert result.data["content"] == "mapped"
+
+    def test_read_workspace_prefix(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws-map"
+        workspace.mkdir()
+        (workspace / "inside.txt").write_text("inside", encoding="utf-8")
+        result = run(file_read("/workspace/inside.txt", workspace_path=str(workspace)))
+        assert result.ok is True
+        assert result.data["content"] == "inside"
+
+    def test_write_workspace_prefix(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws-map-write"
+        workspace.mkdir()
+        result = run(file_write("/workspace/new.txt", "new", workspace_path=str(workspace)))
+        assert result.ok is True
+        assert (workspace / "new.txt").read_text(encoding="utf-8") == "new"
+
+
+# ---------------------------------------------------------------------------
 # file_write
 # ---------------------------------------------------------------------------
 

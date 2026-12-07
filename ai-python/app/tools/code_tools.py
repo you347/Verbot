@@ -26,6 +26,7 @@ from app.safety.sandbox_guard import (
     assert_file_size_allowed,
     assert_file_type_allowed,
     is_path_allowed,
+    normalize_agent_path,
     resolve_safe_path,
 )
 from app.schemas.common import ApiError, ErrorCode
@@ -90,7 +91,9 @@ def _write_roots(workspace_path: Optional[str]) -> list[Path]:
 
 
 def _resolve_editable(path: str, workspace_path: Optional[str]) -> Path:
-    resolved = resolve_safe_path(path, workspace_path=workspace_path, must_exist=True)
+    resolved = resolve_safe_path(
+        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=True
+    )
     if not resolved.is_file():
         raise ApiError(ErrorCode.PARAM_INVALID, "目标是目录或不存在，无法编辑", http_status=400)
     if not is_path_allowed(resolved, _write_roots(workspace_path)):
@@ -472,7 +475,10 @@ async def grep(
     if not str(pattern or ""):
         raise ApiError(ErrorCode.PARAM_INVALID, "pattern 不能为空", http_status=400)
     root = await asyncio.to_thread(
-        resolve_safe_path, path, workspace_path=workspace_path, must_exist=True
+        resolve_safe_path,
+        normalize_agent_path(path, workspace_path),
+        workspace_path=workspace_path,
+        must_exist=True,
     )
     if not recursive and root.is_dir():
         files = [
@@ -592,7 +598,10 @@ async def code_search(
     if not symbol:
         raise ApiError(ErrorCode.PARAM_INVALID, "query 不能为空", http_status=400)
     root = await asyncio.to_thread(
-        resolve_safe_path, path, workspace_path=workspace_path, must_exist=True
+        resolve_safe_path,
+        normalize_agent_path(path, workspace_path),
+        workspace_path=workspace_path,
+        must_exist=True,
     )
     pattern = rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])"
     matcher = re.compile(pattern)

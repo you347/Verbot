@@ -247,6 +247,24 @@ def test_strict_allowlist_empty_blocks_all_tools() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_danger_full_access_skips_native_high_risk_approval() -> None:
+    assert orch._needs_user_approval(
+        "shell_exec", policy_ask=False, danger_full_access=False
+    ) is True
+    assert orch._needs_user_approval(
+        "shell_exec", policy_ask=False, danger_full_access=True
+    ) is False
+    assert orch._needs_user_approval(
+        "shell_exec", policy_ask=True, danger_full_access=True
+    ) is True, "受保护路径的 policy_ask 仍须确认"
+    assert orch._needs_user_approval(
+        "mcp__demo__tool", policy_ask=False, danger_full_access=True
+    ) is True, "MCP 外部工具仍须确认"
+    assert orch._needs_user_approval(
+        "file_read", policy_ask=False, danger_full_access=False
+    ) is False
+
+
 def test_permission_mode_min_matrix() -> None:
     from app.safety.permission_policy import min_mode, normalize_child_mode
 

@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.safety.net_guard import assert_outbound_allowed
+from app.safety.sandbox_guard import normalize_agent_path
 from app.schemas.common import ApiError, ErrorCode
 from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
 from app.tools.file_tools import _atomic_write
@@ -442,7 +443,7 @@ async def browser(
     if screenshot and screenshot.get("base64"):
         raw = base64.b64decode(screenshot["base64"], validate=True)
         target = _screenshot_target(screenshots[0]) if screenshots else _screenshot_target({})
-        resolved = Path(target).expanduser()
+        resolved = Path(normalize_agent_path(str(target), workspace_path)).expanduser()
         if not resolved.is_absolute() and workspace_path:
             resolved = Path(workspace_path) / resolved
         allowed_roots = [Path(settings.sandbox_output_path)]

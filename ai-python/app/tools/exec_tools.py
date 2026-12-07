@@ -29,13 +29,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 import uuid
 import weakref
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from app.safety.sandbox_guard import resolve_safe_path
+from app.safety.sandbox_guard import normalize_agent_path, resolve_safe_path
 from app.schemas.common import ApiError, ErrorCode
 from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
 from app.tools.diagnostics import attach_diagnostics
@@ -63,6 +64,65 @@ _TOOL_TIMEOUT_GRACE_SECONDS = 5.0
 _semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]]" = (
     weakref.WeakKeyDictionary()
 )
+
+
+_MAX_OUTPUT_SNAPSHOT_FILES = 5000
+
+
+def _snapshot_output_state() -> Optional[dict[str, tuple[int, int]]]:
+    """记录产出目录的 (mtime_ns,size)；超过上限或读取失败返回 None（按未知处理）。"""
+    from app.core.config import settings
+
+    root = Path(settings.sandbox_output_path)
+    if not root.exists():
+        return {}
+    state: dict[str, tuple[int, int]] = {}
+    try:
+        for current, _dirs, files in os.walk(root):
+            for name in files:
+                if len(state) >= _MAX_OUTPUT_SNAPSHOT_FILES:
+                    return None
+                path = Path(current) / name
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                state[str(path)] = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+    return state
+
+
+def _output_changed(
+    before: Optional[dict[str, tuple[int, int]]],
+    after: Optional[dict[str, tuple[int, int]]],
+) -> Optional[bool]:
+    if before is None or after is None:
+        return None
+    return before != after
+
+
+def _map_host_paths_for_container(text: str, workspace_path: Optional[str]) -> str:
+    """把宿主任务路径/产出路径替换成沙箱内挂载点。
+
+    模型经常把 file_read 用的宿主路径原样带进 code_exec/shell_exec；容器里并不存在
+    ``/workspaces/...``，只会导致 FileNotFoundError。这里只做已知挂载点的字符串映射：
+    任务工作区 → ``/workspace``，产出目录 → ``/output``。
+    """
+    if not text:
+        return text
+    from app.core.config import settings
+
+    pairs: list[tuple[str, str]] = []
+    if workspace_path:
+        pairs.append((str(workspace_path), "/workspace"))
+    pairs.append((str(settings.sandbox_output_path), "/output"))
+    for host, container in sorted(pairs, key=lambda item: len(item[0]), reverse=True):
+        if not host:
+            continue
+        text = text.replace(host, container)
+        text = text.replace(host.replace("\\", "/"), container)
+    return text
 
 
 def _elapsed_ms(start: float) -> int:
@@ -381,6 +441,7 @@ async def code_exec(
         )
     if not (source or "").strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "source 不能为空", http_status=400)
+    source = _map_host_paths_for_container(source, workspace_path)
 
     # H3A-P2：background=true 走 Job Manager 提交；同步路径（默认）完全不变。
     if _is_background(background):
@@ -399,6 +460,7 @@ async def code_exec(
 
     executor = get_sandbox_executor()
     name = _new_container_name()
+    output_before = _snapshot_output_state()
     try:
         result, kill_detail = await _run_sandbox(
             "code_exec",
@@ -412,6 +474,10 @@ async def code_exec(
         sem.release()
 
     tool_result = _to_tool_result("code_exec", result, start)
+    if tool_result.data:
+        tool_result.data["output_changed"] = _output_changed(
+            output_before, _snapshot_output_state()
+        )
     if kill_detail:
         tool_result.message = f"{tool_result.message}；{kill_detail}"
     if tool_result.data:
@@ -444,11 +510,14 @@ async def shell_exec(
 
     if not (command or "").strip():
         raise ApiError(ErrorCode.PARAM_INVALID, "command 不能为空", http_status=400)
+    command = _map_host_paths_for_container(command, workspace_path)
 
     workdir = _CONTAINER_WORKSPACE
     if cwd:
         # cwd 必须在白名单内，且能映射进容器挂载点（否则 403，不静默忽略）
-        resolved = resolve_safe_path(cwd, workspace_path=workspace_path, must_exist=False)
+        resolved = resolve_safe_path(
+            normalize_agent_path(cwd, workspace_path), workspace_path=workspace_path, must_exist=False
+        )
         if not workspace_path:
             raise ApiError(ErrorCode.FORBIDDEN, "未配置工作区，无法指定 cwd", http_status=403)
         ws = Path(workspace_path).resolve(strict=False)
@@ -478,6 +547,7 @@ async def shell_exec(
 
     executor = get_sandbox_executor()
     name = _new_container_name()
+    output_before = _snapshot_output_state()
     try:
         result, kill_detail = await _run_sandbox(
             "shell_exec",
@@ -491,6 +561,10 @@ async def shell_exec(
         sem.release()
 
     tool_result = _to_tool_result("shell_exec", result, start)
+    if tool_result.data:
+        tool_result.data["output_changed"] = _output_changed(
+            output_before, _snapshot_output_state()
+        )
     if kill_detail:
         tool_result.message = f"{tool_result.message}；{kill_detail}"
     if tool_result.data:

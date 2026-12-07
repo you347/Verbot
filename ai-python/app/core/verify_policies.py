@@ -7,14 +7,15 @@
   （存在/可解析/段落或表数/表头），失败 failed、解析异常 unverified（R-11）；
 - ``kwey_write/create/append``：经 ``kwey.read`` 只读回读（内容包含/一致）；
 - ``daymind_create/update/delete_task``、``create/check_habit``：经 DayMind GET 只读回查；
-- ``code_exec/shell_exec``：无通用只读探针；**模型声明 expected_path 时**只读检查该
-  交付物（存在/大小/短哈希，不执行命令），未声明仍默认 ``unverified``（不自动完成）；
+- ``code_exec/shell_exec``：**模型声明 expected_path 时**只读检查该交付物（存在/大小/
+  短哈希）；未声明时用产出目录前后快照区分「只读执行」与「未知写操作」：
+  目录无变化 → ``skipped``，有变化/快照不可用 → ``unverified``（不自动完成）；
 - 读类工具：``None``（跳过校验，调用方不改变行为）。
 
 边界
 ----
-- 未注册的写/外部工具（当前即 exec 两枚在未声明交付物时）由 ``TOOL_MODES`` 兜底为
-  unverified，不允许静默当成功；启动时打印一次覆盖缺口告警（写工具注册完整性自检）；
+- 未注册的写/外部工具由 ``TOOL_MODES`` 兜底为 unverified，不允许静默当成功；
+  启动时打印一次覆盖缺口告警（写工具注册完整性自检）；exec 另有产出目录快照兜底；
 - 探针只读、超时 ≤2s；异常/超时 → unverified；
 - 证据只放短字段，不放正文/密钥；
 - 本模块不依赖 orchestrator；单测 monkeypatch ``verify_probes``/工具客户端注入 fake。
@@ -165,13 +166,13 @@ _MISSING_POLICIES = sorted(
 if _MISSING_POLICIES:
     # 写工具注册完整性自检：缺口显式告警（未声明交付物时默认 unverified，不静默当成功）
     logger.warning(
-        "写后校验策略缺口：以下写/外部工具未注册固定只读探针，未声明交付物时将默认 unverified：%s",
+        "写后校验策略缺口：以下写/外部工具未注册固定只读探针；未声明交付物时按产出目录快照判定：%s",
         _MISSING_POLICIES,
     )
 
 
 def missing_policies() -> list[str]:
-    """返回未注册固定探针的写/外部工具（exec 两枚；未声明 expected_path 时 unverified）。"""
+    """返回未注册固定探针的写/外部工具（exec 两枚；未声明时按产出目录快照判定）。"""
     return list(_MISSING_POLICIES)
 
 
@@ -327,6 +328,41 @@ def _expected_path_declared(
     return False, None
 
 
+def _exec_without_expected_path(
+    tool: str,
+    exit_code: Any,
+    output_changed: Any,
+) -> VerificationResult:
+    """未声明 expected_path：用产出目录快照区分只读执行与未知写操作。"""
+    if output_changed is False:
+        return VerificationResult(
+            tool,
+            "skipped",
+            "exec 只读执行：产出目录无变化，不要求 expected_path",
+            {"exit_code": exit_code, "output_changed": False}
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool)
+            else {"output_changed": False},
+        )
+    if output_changed is True:
+        return VerificationResult(
+            tool,
+            "unverified",
+            "exec 修改了产出目录但未声明 expected_path：无法确认交付物（默认不判完成）",
+            {"output_changed": True},
+        )
+    evidence = (
+        {"exit_code": exit_code}
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool)
+        else None
+    )
+    return VerificationResult(
+        tool,
+        "unverified",
+        "exec 未声明 expected_path：无可复核的只读探针（默认不判完成）",
+        evidence,
+    )
+
+
 def _verify_exec_result(
     tool: str,
     ok: bool,
@@ -335,7 +371,7 @@ def _verify_exec_result(
     call_args: Mapping[str, Any],
     workspace_path: Optional[str],
 ) -> VerificationResult:
-    """exec 无通用探针：仅当模型声明 expected_path 时做只读交付物检查。"""
+    """exec：声明 expected_path 时回读交付物；未声明时按产出目录是否变化判定。"""
     spec = EXEC_DELIVERABLE_SPECS[tool]
     outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
     payload = _data_map(data)
@@ -344,17 +380,7 @@ def _verify_exec_result(
         return verify_side_effect(spec, outcome, probe=None)
     declared, expected_path = _expected_path_declared(data, call_args)
     if not declared:
-        evidence = (
-            {"exit_code": exit_code}
-            if isinstance(exit_code, int) and not isinstance(exit_code, bool)
-            else None
-        )
-        return VerificationResult(
-            tool,
-            "unverified",
-            "exec 未声明 expected_path：无可复核的只读探针（默认不判完成）",
-            evidence,
-        )
+        return _exec_without_expected_path(tool, exit_code, payload.get("output_changed"))
     if not isinstance(expected_path, str) or not expected_path.strip():
         return VerificationResult(
             tool,
@@ -384,17 +410,7 @@ async def _verify_exec_result_async(
         return await verify_side_effect_async(spec, outcome, probe=None)
     declared, expected_path = _expected_path_declared(data, call_args)
     if not declared:
-        evidence = (
-            {"exit_code": exit_code}
-            if isinstance(exit_code, int) and not isinstance(exit_code, bool)
-            else None
-        )
-        return VerificationResult(
-            tool,
-            "unverified",
-            "exec 未声明 expected_path：无可复核的只读探针（默认不判完成）",
-            evidence,
-        )
+        return _exec_without_expected_path(tool, exit_code, payload.get("output_changed"))
     if not isinstance(expected_path, str) or not expected_path.strip():
         return VerificationResult(
             tool,
@@ -460,7 +476,8 @@ async def verify_tool_result_async(
 ) -> Optional[VerificationResult]:
     """异步入口（orchestrator 使用）：支持本机文件/Office/HTTP 只读探针。
 
-    exec 未声明 expected_path → unverified；声明后只读检查交付物（不执行命令）。
+    exec 未声明 expected_path：产出目录无变化 → skipped；有变化/未知 → unverified。
+    声明后只读检查交付物（不执行命令）。
     ``workspace_path`` 供 exec 声明路径收窄到工作区（缺省时退回默认白名单根）。
     """
     spec = POLICIES.get(tool)

@@ -108,6 +108,21 @@ class TestApplyPatch:
         assert verification.status == "verified"
 
 
+class TestSandboxPathMapping:
+    def test_edit_workspace_prefix(self, workspace: Path) -> None:
+        target = workspace / "mapped.py"
+        target.write_text("x = 1\n", encoding="utf-8")
+        result = run(file_edit("/workspace/mapped.py", "x = 1", "x = 2", workspace_path=str(workspace)))
+        assert result.ok is True
+        assert target.read_text(encoding="utf-8") == "x = 2\n"
+
+    def test_grep_workspace_prefix(self, workspace: Path) -> None:
+        (workspace / "mapped.py").write_text("needle\n", encoding="utf-8")
+        result = run(grep("/workspace", "needle", workspace_path=str(workspace)))
+        assert result.ok is True
+        assert result.data["matches"]
+
+
 class TestGrep:
     def test_finds_content_and_skips_secrets(self, workspace: Path) -> None:
         (workspace / "a.py").write_text("def target():\n    pass\n", encoding="utf-8")
