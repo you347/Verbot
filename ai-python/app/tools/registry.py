@@ -50,6 +50,9 @@ from app.tools.daymind_tools import (
 )
 from app.tools.exec_tools import code_exec, shell_exec
 from app.tools.file_tools import file_read, file_search, file_write
+from app.tools.code_tools import apply_patch, code_search, file_edit, grep
+from app.tools.browser_tools import BROWSER_INPUT_SCHEMA, browser
+from app.tools.interaction_tools import ask_user, todo
 from app.tools.kwey_tools import (
     kwey_append,
     kwey_create,
@@ -69,6 +72,61 @@ from app.tools.system_tools import system_monitor
 from app.tools.web_tools import web_scrape, web_search
 
 logger = logging.getLogger(__name__)
+
+ASK_USER_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "questions": {
+            "type": "array",
+            "maxItems": 3,
+            "description": "需要用户补充的问题（1-3 个）；每个问题可带选项与跳过默认值。",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "slot": {"type": "string", "description": "稳定槽位名，如 target_os"},
+                    "question": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                    "defaultIfSkipped": {},
+                },
+                "required": ["question"],
+            },
+        },
+        "question": {"type": "string", "description": "单问题快捷写法（questions 为空时使用）"},
+        "context": {"type": "string", "description": "为什么要问（可选，给用户看的上下文）"},
+    },
+    "required": [],
+}
+
+TODO_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["list", "write", "replace", "add", "update", "clear"],
+            "description": "list/write/add/update/clear",
+        },
+        "items": {
+            "type": "array",
+            "description": "write/add 的待办项",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "content": {"type": "string"},
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "in_progress", "done", "blocked", "cancelled"],
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+        "id": {"type": "string", "description": "update 的目标待办 id"},
+        "status": {"type": "string", "description": "update 的新状态"},
+        "content": {"type": "string", "description": "update 的新内容"},
+    },
+    "required": ["action"],
+}
 
 
 @dataclass(frozen=True)
@@ -130,6 +188,74 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         phase="P1",
         parameters={"path": "目标路径（须在产出目录内）", "content": "写入内容", "mode": "写入模式 w/a"},
         handler=file_write,
+    ),
+    ToolSpec(
+        code="file_edit",
+        name="精确文件编辑",
+        description=(
+            "按 old_text → new_text 精确替换文件内容；默认要求唯一命中，"
+            "可用 replace_all 或 expected_replacements 控制歧义。"
+        ),
+        category="file",
+        phase="P1",
+        parameters={
+            "path": "目标文件绝对路径（工作区或产出目录）",
+            "old_text": "待替换的原文（必须精确匹配）",
+            "new_text": "替换后的文本（可为空串）",
+            "replace_all": "是否替换全部命中（默认 false）",
+            "expected_replacements": "期望命中数（可选；不符即拒绝）",
+        },
+        handler=file_edit,
+    ),
+    ToolSpec(
+        code="apply_patch",
+        name="补丁应用",
+        description=(
+            "应用标准 unified diff（@@ hunk）；任一 hunk 上下文不匹配即整体拒绝，"
+            "不执行部分写入。适合多段精确修改。"
+        ),
+        category="file",
+        phase="P1",
+        parameters={"path": "目标文件绝对路径", "patch": "unified diff 文本"},
+        handler=apply_patch,
+    ),
+    ToolSpec(
+        code="grep",
+        name="内容检索",
+        description=(
+            "按内容/正则检索工作区文本，返回文件、行号、列号与预览；"
+            "跳过二进制、密钥文件和依赖/构建目录。"
+        ),
+        category="file",
+        phase="P1",
+        parameters={
+            "path": "检索根目录或文件",
+            "pattern": "内容或正则",
+            "glob": "文件名过滤（如 *.py，可逗号分隔）",
+            "recursive": "是否递归（默认 true）",
+            "case_sensitive": "是否区分大小写（默认 true）",
+            "regex": "pattern 是否按正则解释（默认 true）",
+            "max_results": "最多返回条数",
+            "context_lines": "命中前后上下文行数（0-3）",
+        },
+        handler=grep,
+    ),
+    ToolSpec(
+        code="code_search",
+        name="代码符号检索",
+        description=(
+            "按符号名检索定义/引用，返回结构化命中并标记疑似定义行；"
+            "适合先定位函数/类再精确读取。"
+        ),
+        category="file",
+        phase="P1",
+        parameters={
+            "query": "符号名（函数/类/变量）",
+            "path": "检索根目录或文件",
+            "language": "语言过滤（python/typescript/javascript/java/go/rust 等）",
+            "max_results": "最多返回条数",
+        },
+        handler=code_search,
     ),
     # ------------------------------------------------------------------
     # D1-1 Office 工具链（additive；docx/xlsx 写入与读取，仅工作区内）
@@ -214,6 +340,20 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         handler=web_scrape,
     ),
     ToolSpec(
+        code="browser",
+        name="动态浏览器",
+        description=(
+            "在联网 Playwright 沙箱中执行动态网页动作：open/click/fill/press/wait/"
+            "select/check/screenshot/extract；单次按顺序执行，截图落盘到工作区或产出目录。"
+        ),
+        category="web",
+        phase="P2",
+        requires_sandbox=True,
+        parameters={"actions": "动作数组（见 JSON Schema）"},
+        input_schema=BROWSER_INPUT_SCHEMA,
+        handler=browser,
+    ),
+    ToolSpec(
         code="kwey_search",
         name="Kwey 知识库搜索",
         description=(
@@ -287,6 +427,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "在 L2 Docker 沙箱（断网）中执行代码（P0/P1 禁用，P2 起开放）。"
             "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+            "若输出是 pytest/jest/tsc/eslint 等测试或 lint 结果，会附带结构化 diagnostics。"
         ),
         category="compute",
         phase="P2",
@@ -304,6 +445,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "在 L2 Docker 沙箱（断网）中执行 Shell 命令（P0/P1 禁用，P2 起开放）。"
             "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+            "运行测试/lint 时返回结构化 diagnostics（通过/失败/错误位置）。"
         ),
         category="compute",
         phase="P2",
@@ -399,6 +541,32 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         phase="P1",
         parameters={"window_minutes": "回看窗口分钟数，默认 15"},
         handler=daymind_due_reminders,
+    ),
+    ToolSpec(
+        code="ask_user",
+        name="向用户追问",
+        description=(
+            "信息不足时发结构化澄清卡（最多 3 问，可带选项/跳过默认值）并等待用户作答；"
+            "不要在能自行查证时滥用。"
+        ),
+        category="interaction",
+        phase="P1",
+        parameters={"questions": "问题数组或单问题 question"},
+        input_schema=ASK_USER_INPUT_SCHEMA,
+        handler=ask_user,
+    ),
+    ToolSpec(
+        code="todo",
+        name="任务待办状态",
+        description=(
+            "维护当前长任务的待办/计划状态（list/write/add/update/clear），"
+            "Redis 持久化，任务跨轮次可恢复。"
+        ),
+        category="interaction",
+        phase="P1",
+        parameters={"action": "list/write/add/update/clear", "items": "待办数组"},
+        input_schema=TODO_INPUT_SCHEMA,
+        handler=todo,
     ),
 )
 

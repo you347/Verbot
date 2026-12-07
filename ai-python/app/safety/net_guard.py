@@ -92,12 +92,19 @@ def _default_port(scheme: str) -> int:
     return 443 if scheme == "https" else 80
 
 
-def assert_outbound_allowed(url: str, *, resolver: Optional[Resolver] = None) -> list[str]:
+def assert_outbound_allowed(
+    url: str,
+    *,
+    resolver: Optional[Resolver] = None,
+    require_allowed_domain: bool = True,
+) -> list[str]:
     """校验出站目标，返回解析出的 IP 列表；违规抛 ``OutboundBlockedError``(403)。
 
     Args:
         url: 待抓取的完整 URL。
         resolver: 覆盖 DNS 解析函数（仅供单测注入，避免真实网络请求）。
+        require_allowed_domain: 是否要求域名在白名单内；browser 可传 False，
+            此时仍校验协议/端口/DNS/私网地址，只跳过域名白名单。
 
     Returns:
         list[str]: 校验通过的 IP 列表（全部记录均已确认非拒网段）。
@@ -129,10 +136,10 @@ def assert_outbound_allowed(url: str, *, resolver: Optional[Resolver] = None) ->
         logger.warning("拦截非白名单端口：%s", port)
         raise OutboundBlockedError(f"端口不允许: {port}")
 
-    # 3. 域名白名单（空 = 拒绝全部）
+    # 3. 域名白名单（空 = 拒绝全部；browser 可显式跳过域名白名单，仍受端口/DNS/私网拦截）
     allowed_domains = settings.web_scrape_allowed_domain_list
     host_lower = host.lower()
-    if not allowed_domains or host_lower not in allowed_domains:
+    if require_allowed_domain and (not allowed_domains or host_lower not in allowed_domains):
         logger.warning("拦截非白名单域名：%s", host_lower)
         raise OutboundBlockedError(f"域名不在白名单: {host_lower}")
 

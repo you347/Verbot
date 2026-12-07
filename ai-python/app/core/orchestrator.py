@@ -213,7 +213,7 @@ _team_supervisor_contexts: dict[int, TaskRunContext] = {}
 #: （Kwey 侧 journal + 回收站可回滚；读类 kwey_search/kwey_read 不弹窗）。
 _KWEY_WRITE_TOOLS: frozenset[str] = frozenset({"kwey_write", "kwey_append", "kwey_create"})
 
-_HIGH_RISK_TOOLS: set[str] = {"shell_exec", "code_exec"} | set(_KWEY_WRITE_TOOLS)
+_HIGH_RISK_TOOLS: set[str] = {"shell_exec", "code_exec", "browser"} | set(_KWEY_WRITE_TOOLS)
 
 #: WB-2b：MCP 工具名命名空间前缀（与 ``app.mcp.client.NAMESPACE_PREFIX`` 同值）。
 #: 这里用字面量而不是导入，避免 orchestrator 在模块加载期拉入 MCP/httpx 依赖。
@@ -3988,6 +3988,14 @@ async def _submit_user_input_unlocked(
     # SE-6B §5.4 建议守卫：澄清挂起期间用户直接从会话输入框发消息 →
     # 当作「其他补充」续跑澄清卡（而不是报 40001）。plan 确认挂起不在此列。
     from app.core import clarify as clarify_core  # noqa: WPS433
+    from app.core import ask_user as ask_user_core  # noqa: WPS433
+
+    if await ask_user_core.has_pending(task_id):
+        logger.info("ask_user 挂起期间的会话输入按「其他补充」作答：task_id=%s", task_id)
+        try:
+            return await ask_user_core.resume_from_other(task_id, content)
+        except ask_user_core.AskUserError as exc:
+            raise ApiError(ErrorCode.PARAM_INVALID, str(exc), http_status=409) from exc
 
     clarify_ctx = await clarify_core.read_clarify_context(task_id)
     if (
@@ -4863,7 +4871,11 @@ def _policy_path_for_tool(
     if tool in {
         "file_search",
         "file_read",
+        "grep",
+        "code_search",
         "file_write",
+        "file_edit",
+        "apply_patch",
         # D1-1 集成：Office 工具与 file_* 同口径，否则权限开启会因 path 缺失 fail-closed
         "office_docx_write",
         "office_xlsx_write",
@@ -5202,6 +5214,8 @@ async def _call_tool_handler_with_snapshot(
     run_id: str = "",
     user_id: Optional[int] = None,
     tool_call_id: Optional[str] = None,
+    session_id: str = "",
+    agent_name: str = "",
     budget: Optional[Mapping[str, Any]] = None,
     mandate_guard: Optional[Callable[[], None]] = None,
 ) -> Any:
@@ -5227,7 +5241,7 @@ async def _call_tool_handler_with_snapshot(
     path_value = call_args.get("path")
     if (
         bool(getattr(settings, "ag_snapshot_enabled", False))
-        and name == "file_write"
+        and name in ("file_write", "file_edit", "apply_patch")
         and task_id is not None
         and workspace_path
         and isinstance(path_value, str)
@@ -5329,6 +5343,9 @@ async def _call_tool_handler_with_snapshot(
                     run_id=str(run_id or ""),
                     tool_call_id=str(tool_call_id or ""),
                     step_order=int(step_order or 0),
+                    session_id=str(session_id or ""),
+                    agent_id=int(agent_id or 0),
+                    agent_name=str(agent_name or ""),
                 )
             )
         # C3-P2：两个开关默认关闭；关闭时不额外 sleep/HTTP，行为与接线前一致。
@@ -7661,6 +7678,11 @@ async def _call_llm_for_reply(
                                 run_id=str(step_run_id or ""),
                                 user_id=(int(state.get("user_id") or 0) if state else None),
                                 tool_call_id=tool_call_id,
+                                session_id=str(state.get("session_id") or "") if state else "",
+                                agent_name=str(
+                                    getattr(state.get("agent_config"), "name", "")
+                                    if state else ""
+                                ),
                                 # C3-P2：重试门禁沿用已通过的计划/审批与实时预算/授权信号。
                                 budget=budget,
                                 mandate_guard=(
@@ -7679,6 +7701,11 @@ async def _call_llm_for_reply(
                             run_id=str(step_run_id or ""),
                             user_id=(int(state.get("user_id") or 0) if state else None),
                             tool_call_id=tool_call_id,
+                            session_id=str(state.get("session_id") or "") if state else "",
+                            agent_name=str(
+                                getattr(state.get("agent_config"), "name", "")
+                                if state else ""
+                            ),
                             budget=budget,
                             mandate_guard=(
                                 lambda: _assert_child_mandates_active(state, task_id)
@@ -8006,6 +8033,10 @@ _TOOL_REQUIRED_PARAMS: dict[str, list[str]] = {
     "file_search": ["path", "pattern"],
     "file_read": ["path"],
     "file_write": ["path", "content"],
+    "file_edit": ["path", "old_text", "new_text"],
+    "apply_patch": ["path", "patch"],
+    "grep": ["path", "pattern"],
+    "code_search": ["query", "path"],
     "web_search": ["query"],
     "web_scrape": ["url"],
     "kwey_search": ["query"],
@@ -8030,6 +8061,15 @@ _TOOL_REQUIRED_PARAMS: dict[str, list[str]] = {
 _TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {
     "file_search": {"recursive": "boolean"},
     "file_read": {"page": "integer"},
+    "file_edit": {"replace_all": "boolean", "expected_replacements": "integer"},
+    "grep": {
+        "recursive": "boolean",
+        "case_sensitive": "boolean",
+        "regex": "boolean",
+        "max_results": "integer",
+        "context_lines": "integer",
+    },
+    "code_search": {"max_results": "integer"},
     "web_search": {"max_results": "integer"},
     "kwey_search": {"limit": "integer"},
     "kwey_read": {"offset": "integer", "max_chars": "integer"},
@@ -8142,7 +8182,7 @@ TOOL_TRUST_WORKSPACE = "workspace"
 TOOL_TRUST_EXTERNAL = "external"
 
 #: 联网工具 → trust=web（其余内置工具默认 workspace；MCP/delegate 为 external）。
-_WEB_TOOL_CODES: frozenset[str] = frozenset({"web_search", "web_scrape"})
+_WEB_TOOL_CODES: frozenset[str] = frozenset({"web_search", "web_scrape", "browser"})
 
 #: 正文中伪造的边界标记/长尖括号串 → 中性化，防止工具结果提前闭合数据段。
 _TOOL_BOUNDARY_TOKEN_RE = re.compile(r"(?i)verbot[_-][a-z0-9_-]*(?:begin|end)[a-z0-9_-]*")
@@ -8868,10 +8908,17 @@ async def _report_tool_result(
 _STEP_TYPE_BY_TOOL: dict[str, str] = {
     "web_search": "search",
     "web_scrape": "search",
+    "browser": "search",
     "file_search": "search",
+    "grep": "search",
+    "code_search": "search",
     "file_read": "action",
     "file_write": "action",
+    "file_edit": "action",
+    "apply_patch": "action",
     "shell_exec": "action",
+    "ask_user": "action",
+    "todo": "action",
 }
 
 #: 文件扩展名 → 标签图标编码（thinking-chain-spec §4.2）。
@@ -8912,19 +8959,31 @@ def _tag_icon_for_name(name: str) -> str:
 def _derive_step_tags(tool_name: str, args: Mapping[str, Any]) -> list[dict[str, Any]]:
     """按工具与入参推导步骤标签（文件/来源）；无可用信息时返回空列表。"""
     tags: list[dict[str, Any]] = []
-    if tool_name in ("file_read", "file_write", "file_search"):
+    if tool_name in ("file_read", "file_write", "file_edit", "apply_patch", "file_search"):
         raw = args.get("path") or args.get("pattern")
         if isinstance(raw, str) and raw.strip():
             name = raw.strip().replace("\\", "/").rsplit("/", 1)[-1]
             tags.append({"icon": _tag_icon_for_name(name), "label": name})
+    elif tool_name in ("grep", "code_search"):
+        raw = args.get("pattern") or args.get("query") or args.get("glob")
+        if isinstance(raw, str) and raw.strip():
+            tags.append({"icon": "code", "label": raw.strip()[:80]})
     elif tool_name == "web_search":
         query = args.get("query")
         if isinstance(query, str) and query.strip():
             tags.append({"icon": "web", "label": query.strip()})
-    elif tool_name == "web_scrape":
+    elif tool_name in ("web_scrape",):
         url = args.get("url")
         if isinstance(url, str) and url.strip():
             tags.append({"icon": "web", "label": url.strip()})
+    elif tool_name == "browser":
+        actions = args.get("actions")
+        if isinstance(actions, list):
+            for action in actions:
+                if isinstance(action, dict) and action.get("type") == "open":
+                    url = action.get("url")
+                    if isinstance(url, str) and url.strip():
+                        tags.append({"icon": "web", "label": url.strip()[:200]})
     return tags
 
 

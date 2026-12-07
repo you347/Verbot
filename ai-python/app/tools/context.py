@@ -49,6 +49,8 @@ CONTEXT_FREE_TOOLS: frozenset[str] = frozenset(
         "daymind_create_habit",
         "daymind_check_habit",
         "daymind_due_reminders",
+        "ask_user",  # 仅依赖 ToolCallContext（contextvar），不接收 workspace_path
+        "todo",      # 同上
     }
 )
 
@@ -57,6 +59,7 @@ DEFAULT_TOOL_TIMEOUTS: dict[str, float] = {
     "read": 30.0,
     "write": 60.0,
     "web": 30.0,
+    "browser": 90.0,
     "office": 60.0,
     "mcp": 60.0,
     "exec": 120.0,
@@ -67,7 +70,11 @@ DEFAULT_TOOL_TIMEOUTS: dict[str, float] = {
 _TOOL_CATEGORY: dict[str, str] = {
     "file_search": "read",
     "file_read": "read",
+    "grep": "read",
+    "code_search": "read",
     "file_write": "write",
+    "file_edit": "write",
+    "apply_patch": "write",
     "kwey_search": "read",
     "kwey_read": "read",
     "kwey_write": "write",
@@ -76,6 +83,7 @@ _TOOL_CATEGORY: dict[str, str] = {
     "system_monitor": "read",
     "web_search": "web",
     "web_scrape": "web",
+    "browser": "browser",
     "office_docx_write": "office",
     "office_xlsx_write": "office",
     "office_read": "office",

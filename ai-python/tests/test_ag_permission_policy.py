@@ -343,6 +343,7 @@ class TestHighRiskFloor:
         assert HIGH_RISK_TOOLS == {
             "shell_exec",
             "code_exec",
+            "browser",
             "kwey_write",
             "kwey_create",
             "kwey_append",
@@ -351,7 +352,11 @@ class TestHighRiskFloor:
         assert PATH_REQUIRED_TOOLS == {
             "file_search",
             "file_read",
+            "grep",
+            "code_search",
             "file_write",
+            "file_edit",
+            "apply_patch",
             "office_docx_write",
             "office_xlsx_write",
             "office_read",

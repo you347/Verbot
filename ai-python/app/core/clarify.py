@@ -1205,6 +1205,21 @@ async def resume_clarify(
     if not token:
         raise ApiError(ErrorCode.PARAM_INVALID, "resume_token 不能为空", http_status=400)
 
+    # ask_user 工具与 clarify 共用同一张卡/端点；先检查工具级追问，命中则不入图续跑。
+    from app.core import ask_user as ask_user_core  # noqa: WPS433
+
+    if await ask_user_core.has_pending(task_id):
+        try:
+            return await ask_user_core.resume_ask(
+                task_id=task_id,
+                resume_token=token,
+                slot_patch=slot_patch,
+                other_text=other_text,
+                skip=skip,
+            )
+        except ask_user_core.AskUserError as exc:
+            raise _conflict(str(exc)) from exc
+
     context = await read_clarify_context(task_id, deps)
     if not context:
         raise _conflict("澄清卡已失效或已过期（无挂起上下文，请重新发起任务）")
