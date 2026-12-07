@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional
 from app.safety.sandbox_guard import resolve_safe_path
 from app.schemas.common import ApiError, ErrorCode
 from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
+from app.tools.diagnostics import attach_diagnostics
 
 logger = logging.getLogger(__name__)
 
@@ -420,6 +421,11 @@ async def code_exec(
         tool_result.data["stderr"] = _sanitize(
             str(tool_result.data.get("stderr") or ""), workspace_path=workspace_path
         )
+        tool_result.data = attach_diagnostics(
+            tool_result.data,
+            command=source,
+            exit_code=tool_result.data.get("exit_code"),
+        )
     return tool_result
 
 
@@ -494,6 +500,11 @@ async def shell_exec(
         )
         tool_result.data["stderr"] = _sanitize(
             str(tool_result.data.get("stderr") or ""), workspace_path=workspace_path
+        )
+        tool_result.data = attach_diagnostics(
+            tool_result.data,
+            command=command,
+            exit_code=tool_result.data.get("exit_code"),
         )
     return tool_result
 

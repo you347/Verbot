@@ -40,6 +40,9 @@ class ToolCallContext:
     run_id: str
     tool_call_id: str
     step_order: int = 0
+    session_id: str = ""
+    agent_id: int = 0
+    agent_name: str = ""
 
 
 #: 当前工具调用上下文（默认 None = 非 Agent 工具调用路径，如测试/直调）。

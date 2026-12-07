@@ -1,17 +1,17 @@
 -- ============================================================================
 -- seed-daymind-skills.sql — 登记 DayMind 日程编排技能并绑定到 Agent
 --
--- 用途  ：把 ai-python/app/tools/daymind_tools.py 的 7 个执行层工具写入 skills 表，
+-- 用途  ：把 ai-python/app/tools/daymind_tools.py 的 7 个执行层工具写入 tools 表，
 --         并绑定到现有 Agent，让 LangGraph 的 tool calling 能真正调用它们。
 -- 依据  ：doc/DayMind接入说明.md
 --         app/tools/registry.py（ToolSpec 元数据）
---         schema.sql 表 5 skills / 表 6 agent_skills
+--         schema.sql 表 5 tools / 表 6 agent_tools
 -- 执行  ：mysql -u<user> -p<pass> verbot < database/seed-daymind-skills.sql
 -- 幂等  ：ON DUPLICATE KEY UPDATE + INSERT IGNORE，可重复执行
--- 注意  ：UNIQUE(skill_code)；绑定按 agent_id + skill_id 去重，不会重复插入
+-- 注意  ：UNIQUE(tool_code)；绑定按 agent_id + tool_id 去重，不会重复插入
 -- ============================================================================
 
-INSERT INTO skills (skill_code, name, description, parameters, phase, is_active) VALUES
+INSERT INTO tools (tool_code, name, description, parameters, phase, is_active) VALUES
 (
   'daymind_query_schedule',
   '日程查询',
@@ -76,8 +76,8 @@ ON DUPLICATE KEY UPDATE
   is_active = VALUES(is_active);
 
 -- 绑定到所有未删除的 Agent（如只想绑给某个 Agent，把 WHERE 改成 a.id = ?）
-INSERT IGNORE INTO agent_skills (agent_id, skill_id)
-SELECT a.id, s.id
+INSERT IGNORE INTO agent_tools (agent_id, tool_id)
+SELECT a.id, t.id
 FROM agent_configs a
-JOIN skills s ON LEFT(s.skill_code, 8) = 'daymind_'
+JOIN tools t ON LEFT(t.tool_code, 8) = 'daymind_'
 WHERE a.is_deleted = 0;

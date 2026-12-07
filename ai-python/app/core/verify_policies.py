@@ -46,6 +46,18 @@ FILE_WRITE_SPEC = VerificationSpec(
     probe_label="file_read_back",
     note="写后只读回读：路径存在、大小一致、mode=w 时内容哈希一致",
 )
+FILE_EDIT_SPEC = VerificationSpec(
+    tool="file_edit",
+    mode="write",
+    probe_label="file_sha256_read_back",
+    note="写后只读回读：路径存在、大小一致、sha256 与工具回报一致",
+)
+APPLY_PATCH_SPEC = VerificationSpec(
+    tool="apply_patch",
+    mode="write",
+    probe_label="file_sha256_read_back",
+    note="补丁写后只读回读：路径存在、大小一致、sha256 与工具回报一致",
+)
 OFFICE_DOCX_WRITE_SPEC = VerificationSpec(
     tool="office_docx_write",
     mode="write",
@@ -96,6 +108,8 @@ POLICIES: dict[str, VerificationSpec] = {
     spec.tool: spec
     for spec in (
         FILE_WRITE_SPEC,
+        FILE_EDIT_SPEC,
+        APPLY_PATCH_SPEC,
         OFFICE_DOCX_WRITE_SPEC,
         OFFICE_XLSX_WRITE_SPEC,
         KWEY_WRITE_SPEC,
@@ -109,14 +123,19 @@ POLICIES: dict[str, VerificationSpec] = {
     )
 }
 
-#: 工具分类（与 registry 20 个工具一一对应）：read_only 跳过；write/external 必须有探针
+#: 工具分类（与 registry 内置工具一一对应）：read_only 跳过；write/external 必须有探针
 TOOL_MODES: dict[str, str] = {
     # 读类
     "file_search": "read_only",
     "file_read": "read_only",
+    "grep": "read_only",
+    "code_search": "read_only",
+    "ask_user": "read_only",
+    "todo": "read_only",
     "system_monitor": "read_only",
     "web_search": "read_only",
     "web_scrape": "read_only",
+    "browser": "read_only",
     "kwey_search": "read_only",
     "kwey_read": "read_only",
     "daymind_query_schedule": "read_only",
@@ -124,6 +143,8 @@ TOOL_MODES: dict[str, str] = {
     "office_read": "read_only",
     # 写/外部
     "file_write": "write",
+    "file_edit": "write",
+    "apply_patch": "write",
     "office_docx_write": "write",
     "office_xlsx_write": "write",
     "kwey_write": "external",
@@ -272,6 +293,17 @@ def _office_probe(
 def _build_probe(tool: str, data: Any, call_args: Mapping[str, Any]) -> Optional[Callable[[], Any]]:
     if tool == "file_write":
         return _file_write_probe(data, call_args)
+    if tool in ("file_edit", "apply_patch"):
+        payload = _data_map(data)
+        path_value = payload.get("path")
+        sha256 = payload.get("sha256")
+        size = payload.get("size")
+        if not isinstance(path_value, str) or not isinstance(sha256, str):
+            return None
+        expected_size = size if isinstance(size, int) and size >= 0 else None
+        return lambda: verify_probes.probe_file_sha256(
+            path_value, sha256, expected_size=expected_size
+        )
     if tool in ("office_docx_write", "office_xlsx_write"):
         return _office_probe(tool, data, call_args)
     if tool in ("kwey_write", "kwey_create", "kwey_append"):
@@ -403,7 +435,7 @@ def verify_tool_result(
             return _unregistered_write(tool)
         return None
 
-    if tool not in ("file_write", "office_docx_write", "office_xlsx_write"):
+    if tool not in ("file_write", "file_edit", "apply_patch", "office_docx_write", "office_xlsx_write"):
         return VerificationResult(tool, "unverified", "该工具的探针为异步，请使用 verify_tool_result_async")
 
     outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)

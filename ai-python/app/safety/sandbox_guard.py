@@ -39,12 +39,13 @@ from app.schemas.common import PHASE_GATE_MESSAGE, ApiError, ErrorCode, FileType
 logger = logging.getLogger(__name__)
 
 #: P0/P1 阶段禁用、计划 P2 开放的高危工具（doc/安全沙箱设计.md §3.4，ADR D15）
-PHASE_BLOCKED_TOOLS: frozenset[str] = frozenset({"shell_exec", "code_exec"})
+PHASE_BLOCKED_TOOLS: frozenset[str] = frozenset({"shell_exec", "code_exec", "browser"})
 
 #: 各被禁工具的开放阶段说明
 PHASE_BLOCKED_REASON: dict[str, str] = {
     "shell_exec": PHASE_GATE_MESSAGE,
     "code_exec": PHASE_GATE_MESSAGE,
+    "browser": PHASE_GATE_MESSAGE,
 }
 
 

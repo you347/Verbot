@@ -111,6 +111,36 @@ def probe_file_write(
     return ProbeResult(True, evidence, "回读一致")
 
 
+def probe_file_sha256(
+    path_value: str,
+    expected_sha256: str,
+    expected_size: Optional[int] = None,
+) -> ProbeResult:
+    """写后只读回读：文件存在、大小一致、sha256 与工具回报一致。"""
+    path = Path(path_value)
+    if not path.is_file():
+        return ProbeResult(
+            False,
+            {"path": str(path), "exists": False, "probe_at": _probe_at()},
+            "回读失败：文件不存在",
+        )
+    actual_size = path.stat().st_size
+    actual_hash = _hash_file(path)
+    expected = str(expected_sha256 or "").strip().lower()
+    evidence: dict[str, Any] = {
+        "path": str(path),
+        "size": actual_size,
+        "expected_size": expected_size,
+        "sha256_prefix": actual_hash,
+        "probe_at": _probe_at(),
+    }
+    if expected_size is not None and actual_size != expected_size:
+        return ProbeResult(False, evidence, f"回读大小不一致（{actual_size} != {expected_size}）")
+    if not expected or not actual_hash.startswith(expected[:16]):
+        return ProbeResult(False, evidence, "回读内容哈希与写入结果不一致")
+    return ProbeResult(True, evidence, "回读一致")
+
+
 # ---------------------------------------------------------------------------
 # Kwey 笔记回读（异步；本机 127.0.0.1:17630）
 # ---------------------------------------------------------------------------

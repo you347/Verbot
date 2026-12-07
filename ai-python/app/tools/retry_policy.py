@@ -76,6 +76,8 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "file_search",
         "file_read",
+        "grep",
+        "code_search",
         "office_read",
         "system_monitor",
         "web_search",
@@ -94,6 +96,8 @@ _EXEC_TOOLS: frozenset[str] = frozenset({"code_exec", "shell_exec"})
 _WRITE_TOOLS: frozenset[str] = frozenset(
     {
         "file_write",
+        "file_edit",
+        "apply_patch",
         "office_docx_write",
         "office_xlsx_write",
         "kwey_write",

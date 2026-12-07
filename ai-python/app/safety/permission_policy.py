@@ -80,7 +80,11 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
     {
         "file_search": Capability.READ,
         "file_read": Capability.READ,
+        "grep": Capability.READ,
+        "code_search": Capability.READ,
         "file_write": Capability.WRITE,
+        "file_edit": Capability.WRITE,
+        "apply_patch": Capability.WRITE,
         # D1-1 Office 工具链：写入按 WRITE、读取按 READ（与 file_write/file_read 同口径）
         "office_docx_write": Capability.WRITE,
         "office_xlsx_write": Capability.WRITE,
@@ -92,6 +96,9 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
         "system_monitor": Capability.READ,
         "web_search": Capability.NETWORK,
         "web_scrape": Capability.NETWORK,
+        "browser": Capability.NETWORK,
+        "ask_user": Capability.READ,
+        "todo": Capability.READ,
         "kwey_search": Capability.READ,
         "kwey_read": Capability.READ,
         "kwey_write": Capability.EXTERNAL,
@@ -112,7 +119,7 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
 #: 与 ``orchestrator._HIGH_RISK_TOOLS`` 对齐（本卡禁止改 orchestrator）。
 #: 非 danger 模式下，allow 规则不能把这些工具降为静默 allow。
 HIGH_RISK_TOOLS: frozenset[str] = frozenset(
-    {"shell_exec", "code_exec", "kwey_write", "kwey_create", "kwey_append"}
+    {"shell_exec", "code_exec", "browser", "kwey_write", "kwey_create", "kwey_append"}
 )
 
 #: 这些工具的 ``path`` 参数是文件系统路径且必需；缺失时 fail-closed。
@@ -120,7 +127,11 @@ PATH_REQUIRED_TOOLS: frozenset[str] = frozenset(
     {
         "file_search",
         "file_read",
+        "grep",
+        "code_search",
         "file_write",
+        "file_edit",
+        "apply_patch",
         # D1-1：Office 读写与 file_write/file_read 同口径，路径缺失即拒绝
         "office_docx_write",
         "office_xlsx_write",

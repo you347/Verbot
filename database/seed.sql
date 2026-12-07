@@ -9,7 +9,7 @@
 -- 生成日期：2026-09-22（2026-10-05 G0-2 按 §4.8 冻结为 8 条并补演示数据）
 -- ----------------------------------------------------------------------------
 -- 【口径说明（2026-10-24 起：exec 工具通电；2026-11-28 R-13 补齐 Office/DayMind）】
---   内置 Skill 统一以「工具型」为准，共 23 条，全部 is_active=1：
+--   内置 Skill 统一以「工具型」为准，共 30 条，全部 is_active=1：
 --     P1 可用：file_search / file_read / file_write / system_monitor / web_search / web_scrape
 --     P1 可用：kwey_search / kwey_read / kwey_write / kwey_append / kwey_create
 --     P1 可用：office_docx_write / office_xlsx_write / office_read（R-13：A2-09）
@@ -20,24 +20,20 @@
 --   is_active 只表达「已登记且对外可见」，**不是**运行时开关；两个 exec 工具是否真能被调用，
 --   由 ai-python 的 SANDBOX_ENABLED（L2 容器开关）决定，且每次调用还要过「单步操作许可」面板
 --   （超时按拒绝处理，见 contracts/ws/events.md §5.10）。
---   理由：skills 表服务于 agent_skills 绑定关系，Agent 启动时按绑定关系加载可调工具；
---         若把「前端设计」「编程规范」这类业务规范写进同一张表，会与工具白名单混淆。
+--   理由：tools 表服务于 agent_tools 绑定关系，Agent 启动时按绑定关系加载可调工具；
+--         工作流方法论放 skills/agent_skills，不混进工具白名单。
 -- ----------------------------------------------------------------------------
 -- 【可重复执行说明】
---   本脚本先执行 DELETE FROM skills 再插入，可反复执行而不会产生主键冲突；
---   同时附带 INSERT ... ON DUPLICATE KEY UPDATE，以 uk_skills_skill_code 为幂等键，
---   即使跳过 DELETE 也能保证重复执行时数据收敛到同一状态。
+--   全部使用 INSERT ... ON DUPLICATE KEY UPDATE / INSERT IGNORE，可反复执行；
+--   不 DELETE tools/agent_tools，避免清掉个人库里已有的 Agent 工具配置。
 --
--- 【注意】DELETE FROM skills 会经由外键 fk_agent_skills_skill_id（ON DELETE CASCADE）
---         级联删除 agent_skills 中已绑定的技能关联记录，请仅在初始化环境执行。
---
--- 【字段对齐】仅使用 schema.sql 中 skills 表已存在的字段：
---   skill_code / name / description / parameters / phase / is_active
+-- 【字段对齐】仅使用 schema.sql 中 tools 表已存在的字段：
+--   tool_code / name / description / parameters / phase / is_active
 --   （id 自增、created_at / updated_at 由表默认值自动填充，脚本不显式写入）
---   skill_code 统一为全小写 snake_case；name 为中文；parameters 为可执行语义的 JSON。
+--   tool_code 统一为全小写 snake_case；name 为中文；parameters 为可执行语义的 JSON。
 --
 -- 【关于 phase / is_active 与实际可调用性的关系】
---   is_active=1 表示「已登记到 skills 表并对外呈现为可用」，不代表「立即可被 Agent 调用」。
+--   is_active=1 表示「已登记到 tools 表并对外呈现为可用」，不代表「立即可被 Agent 调用」。
 --   实际可调用性由 ai-python/app/safety/sandbox_guard.py 控制（架构决策记录 §11）：
 --     - file_search / file_read / file_write / web_search / web_scrape / system_monitor
 --       属只读或产出的低危工具，P1 开放；
@@ -56,11 +52,11 @@
 SET NAMES utf8mb4;
 USE verbot;
 
--- 清空内置技能表（可重复执行；会级联清除 agent_skills 中的绑定关系）
-DELETE FROM skills;
+-- 可重复执行：全部使用 ON DUPLICATE KEY UPDATE / INSERT IGNORE 收敛，不再 DELETE 清表。
+-- 【注意】不要在这里 DELETE tools/agent_tools：个人库已有 Agent 绑定，清表会丢用户配置。
 
 -- ----------------------------------------------------------------------------
--- 内置技能初始化（共 23 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电
+-- 内置技能初始化（共 30 条，全部 is_active=1；依据 P1落地设计 §4.8 冻结表 + 2026-10-24 通电
 --   + 2026-11-19 Kwey 知识库集成 + 2026-11-28 R-13 Office/DayMind 补齐）
 --   顺序与 §4.8 冻结表一致：
 --     P1：file_search / file_read / file_write / system_monitor / web_search / web_scrape
@@ -101,6 +97,38 @@ INSERT INTO tools (tool_code, name, description, parameters, phase, is_active) V
   1
 ),
 (
+  'file_edit',
+  '精确文件编辑',
+  '按 old_text → new_text 精确替换文件内容，默认要求唯一命中；支持 replace_all 与期望命中数校验。适用场景：修改代码/配置中的一小段，避免整文件覆盖。',
+  '{"path":"string","old_text":"string","new_text":"string","replace_all":"boolean","expected_replacements":"int"}',
+  'P1',
+  1
+),
+(
+  'apply_patch',
+  '补丁应用',
+  '应用标准 unified diff（@@ hunk），任一 hunk 上下文不匹配即整体拒绝，不做部分写入。适用场景：多段精确修改、复用代码评审补丁。',
+  '{"path":"string","patch":"string"}',
+  'P1',
+  1
+),
+(
+  'grep',
+  '内容检索',
+  '按内容或正则检索工作区文本，返回文件、行号、列号与预览；跳过二进制、密钥文件和依赖/构建目录。适用场景：定位报错文本、查找配置项、确认调用点。',
+  '{"path":"string","pattern":"string","glob":"string","recursive":"boolean","case_sensitive":"boolean","regex":"boolean","max_results":"int","context_lines":"int"}',
+  'P1',
+  1
+),
+(
+  'code_search',
+  '代码符号检索',
+  '按符号名检索定义与引用，返回结构化命中并标记疑似定义行。适用场景：先定位函数/类，再用 file_read/file_edit 精确处理。',
+  '{"query":"string","path":"string","language":"string","max_results":"int"}',
+  'P1',
+  1
+),
+(
   'system_monitor',
   '系统监控',
   '读取本机 CPU / 内存 / 磁盘 / 进程状态。适用场景：任务执行前的资源检查、长时间任务的负载观察、异常发生时的环境排查。',
@@ -122,6 +150,14 @@ INSERT INTO tools (tool_code, name, description, parameters, phase, is_active) V
   '抓取指定 URL 的网页内容并抽取标题与正文文本。适用场景：获取指定页面原始内容、为搜索补充正文、抓取需要二次处理的数据页。',
   '{"url":"string"}',
   'P1',
+  1
+),
+(
+  'browser',
+  '动态浏览器',
+  '在联网 Playwright 沙箱中执行动态网页动作：open/click/fill/press/wait/select/check/screenshot/extract。适用场景：JS 渲染页面、登录后操作、填表与截图（高危：需沙箱镜像，且每次调用需人工确认）。',
+  '{"actions":"array<object>"}',
+  'P2',
   1
 ),
 (
@@ -259,6 +295,22 @@ INSERT INTO tools (tool_code, name, description, parameters, phase, is_active) V
   '{"window_minutes":"integer(默认15)"}',
   'P1',
   1
+),
+(
+  'ask_user',
+  '向用户追问',
+  '信息不足时发结构化澄清卡（最多 3 问，可带选项与跳过默认值）并等待用户作答。适用场景：缺少目标路径、范围、偏好或确认项，且无法从工作区自行查证。',
+  '{"questions":"array<object>","question":"string","context":"string"}',
+  'P1',
+  1
+),
+(
+  'todo',
+  '任务待办状态',
+  '维护当前长任务的待办/计划状态（list/write/add/update/clear），Redis 持久化，跨轮次可恢复。适用场景：多步长任务、需要持续追踪完成度与阻塞项。',
+  '{"action":"string","items":"array<object>","id":"string","status":"string","content":"string"}',
+  'P1',
+  1
 )
 ON DUPLICATE KEY UPDATE
   name        = VALUES(name),
@@ -273,7 +325,7 @@ ON DUPLICATE KEY UPDATE
 -- 目的：让 P1 标志性演示「帮我看看桌面上有哪些 PDF 文件」能通过沙箱白名单——
 --       安全边界由【数据配置】决定，禁止为此放宽 sandbox_guard 白名单。
 -- 组成：1 个演示用户 + 1 个演示 API Key（占位）+ 1 个演示 Agent
---       + 23 条技能绑定（= skills 全量：8 条内置 + 5 个 Kwey + Office 3 + DayMind 7；
+--       + 30 条技能绑定（= tools 全量；含精确编辑/检索、Browser、Ask/Todo、Kwey/Office/DayMind）；
 --         运行时由沙箱门禁 + 单步许可把关，Kwey 写入类 risk=write）
 --       + 1 条 user_settings。
 -- 依据：
@@ -334,11 +386,12 @@ WHERE username = 'demo';
 
 -- 工具风险分级（用于折叠/审批展示；执行安全仍由权限模式与工具门禁约束）
 UPDATE tools SET risk_level = 'low' WHERE tool_code IN (
-  'file_search','file_read','system_monitor','web_search','web_scrape','office_read',
-  'kwey_search','kwey_read','daymind_query_schedule','daymind_due_reminders'
+  'file_search','file_read','grep','code_search','system_monitor','web_search','web_scrape',
+  'office_read','kwey_search','kwey_read','daymind_query_schedule','daymind_due_reminders',
+  'ask_user','todo'
 );
 UPDATE tools SET risk_level = 'high' WHERE tool_code IN (
-  'file_write','code_exec','shell_exec','kwey_write','kwey_create'
+  'file_write','file_edit','apply_patch','browser','code_exec','shell_exec','kwey_write','kwey_create'
 );
 UPDATE tools SET risk_level = 'medium' WHERE tool_code IN (
   'kwey_append','office_docx_write','office_xlsx_write','daymind_create_task',
@@ -427,7 +480,7 @@ FROM users u
 JOIN api_keys k ON k.user_id = u.id
 WHERE u.username = 'demo';
 
--- 演示 Agent 技能绑定（23 条全绑：8 条内置 + 5 条 Kwey + Office 3 + DayMind 7；
+-- 演示 Agent 技能绑定（30 条全绑：tools 全量；含精确编辑/检索、Browser、Ask/Todo、Kwey/Office/DayMind；
 --   2026-10-24 起含 exec 类高危工具，2026-11-28 R-13 补齐 Office/DayMind）
 -- 依据 P1落地设计 §4.8 + 2026-10-24 通电：`_select_enabled_skill_specs` 取的是
 --   agent_skills 绑定 ∩ registry 已启用，只把 is_active 改成 1 而不绑定，exec 工具
@@ -466,12 +519,12 @@ ON DUPLICATE KEY UPDATE
   workspace_paths = VALUES(workspace_paths);
 
 -- ============================================================================
--- 校验（skills 执行后应返回 23 行；演示数据应各返回 1 行）
+-- 校验（tools 执行后应返回 30 行；演示数据应各返回 1 行）
 -- ============================================================================
--- SELECT id, skill_code, name, phase, is_active FROM skills ORDER BY skill_code;
+-- SELECT id, tool_code, name, phase, is_active FROM tools ORDER BY tool_code;
 -- SELECT id, username FROM users WHERE username = 'demo';
 -- SELECT id, name, workspace_path FROM agent_configs WHERE name = '百炼助手';
--- SELECT COUNT(*) AS bound FROM agent_skills WHERE agent_id = (
+-- SELECT COUNT(*) AS bound FROM agent_tools WHERE agent_id = (
 --   SELECT id FROM agent_configs WHERE name = '百炼助手'
 --     AND user_id = (SELECT id FROM users WHERE username = 'demo'));
 -- SELECT * FROM user_settings WHERE user_id = (SELECT id FROM users WHERE username = 'demo');

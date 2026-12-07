@@ -114,7 +114,7 @@ def _binding_in_codes(sql: str) -> set[str]:
 class TestRegistryHelpers:
     def test_expected_codes_equal_builtin_specs(self) -> None:
         assert expected_skill_codes() == tuple(spec.code for spec in _BUILTIN_TOOLS)
-        assert len(expected_skill_codes()) == 23  # 8 内置 + Kwey 5 + Office 3 + DayMind 7
+        assert len(expected_skill_codes()) == 30  # 原 23 + 精确编辑/检索/浏览器/追问/待办
 
     def test_gaps_zero_when_catalog_complete(self) -> None:
         assert skill_binding_gaps(expected_skill_codes()) == []
@@ -148,7 +148,7 @@ class TestSeedCatalog:
         seed_rows = _parse_skill_rows(SEED_SQL)
         assert set(seed_rows) == set(expected_skill_codes())
         assert skill_binding_gaps(seed_rows) == []
-        assert len(seed_rows) == 23
+        assert len(seed_rows) == 30
 
     def test_seed_phase_and_active_match_registry(self) -> None:
         seed_rows = _parse_skill_rows(SEED_SQL)
@@ -201,7 +201,7 @@ class TestBindingDiscipline:
         assert "JOIN tools t ON t.is_active = 1" in body
         assert "username = 'demo'" in sql and "a.name = '百炼助手'" in sql
         # 新语义：工具全量绑定，不再逐个工具编码枚举
-        assert "agent_skills" in body  # 工作流技能仍走独立关联表
+        assert "INSERT INTO skills (skill_code" in body  # 工作流技能仍走独立关联表
 
     def test_migration_binds_r13_codes_to_demo_default_agent(self) -> None:
         sql = MIGRATION_SQL.read_text(encoding="utf-8")
