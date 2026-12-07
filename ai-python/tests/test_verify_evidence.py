@@ -444,6 +444,36 @@ def test_exec_expected_path_empty_file_failed(workspace: Path) -> None:
     assert "0 字节" in result.reason
 
 
+def test_exec_read_only_output_unchanged_is_skipped() -> None:
+    result = run(
+        verify_tool_result_async(
+            "shell_exec",
+            True,
+            "沙箱执行完成",
+            {"exit_code": 0, "output_changed": False},
+            {"command": "ls"},
+            workspace_path="C:/some/workspace",
+        )
+    )
+    assert result is not None and result.status == "skipped"
+    assert result.blocks_completion is False
+
+
+def test_exec_changed_output_without_expected_path_is_unverified() -> None:
+    result = run(
+        verify_tool_result_async(
+            "code_exec",
+            True,
+            "沙箱执行完成",
+            {"exit_code": 0, "output_changed": True},
+            {"source": "open('/output/x.txt','w').write('x')"},
+            workspace_path="C:/some/workspace",
+        )
+    )
+    assert result is not None and result.status == "unverified"
+    assert result.blocks_completion is True
+
+
 def test_exec_without_expected_path_stays_unverified() -> None:
     result = run(
         verify_tool_result_async(

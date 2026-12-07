@@ -38,6 +38,7 @@ from app.safety.sandbox_guard import (
     assert_file_size_allowed,
     assert_file_type_allowed,
     is_path_allowed,
+    normalize_agent_path,
     resolve_safe_path,
 )
 from app.schemas.common import ApiError, ErrorCode
@@ -302,7 +303,9 @@ async def file_search(
     assert_tool_invokable("file_search")
     enforce_rate_limit(agent_id)
 
-    root = resolve_safe_path(path, workspace_path=workspace_path, must_exist=True)
+    root = resolve_safe_path(
+        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=True
+    )
     if not root.is_dir():
         raise ApiError(ErrorCode.PARAM_INVALID, "检索根不是目录", http_status=400)
 
@@ -334,7 +337,9 @@ async def file_read(
     assert_tool_invokable("file_read")
     enforce_rate_limit(agent_id)
 
-    resolved = resolve_safe_path(path, workspace_path=workspace_path, must_exist=True)
+    resolved = resolve_safe_path(
+        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=True
+    )
     if resolved.is_dir():
         raise ApiError(ErrorCode.PARAM_INVALID, "目标是目录，无法读取", http_status=400)
 
@@ -409,7 +414,9 @@ async def file_write(
         raise ApiError(ErrorCode.PARAM_INVALID, "mode 只支持 'w' 或 'a'", http_status=400)
 
     # 通用白名单（含 workspace），再叠加"仅产出目录或工作区"的限定
-    resolved = resolve_safe_path(path, workspace_path=workspace_path, must_exist=False)
+    resolved = resolve_safe_path(
+        normalize_agent_path(path, workspace_path), workspace_path=workspace_path, must_exist=False
+    )
     allowed_roots = [settings.sandbox_output_path]
     if workspace_path:
         allowed_roots.append(Path(workspace_path))

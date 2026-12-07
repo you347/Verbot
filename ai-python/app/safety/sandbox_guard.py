@@ -122,6 +122,30 @@ def guard_tools(tool_names: Iterable[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def normalize_agent_path(path: str | Path, workspace_path: Optional[str] = None) -> str:
+    """把模型常用的沙箱路径映射回宿主可校验路径。
+
+    - ``/workspace`` / ``/workspace/...`` → 当前任务工作区；
+    - ``/output`` / ``/output/...`` → 产出目录（settings.sandbox_output_path）；
+    - 其它绝对/相对路径原样返回，交由 ``resolve_safe_path`` 校验。
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        return raw
+    normalized = raw.replace("\\", "/")
+    if normalized == "/workspace" or normalized.startswith("/workspace/"):
+        if not workspace_path:
+            return raw
+        suffix = normalized[len("/workspace"):].lstrip("/")
+        root = Path(workspace_path).expanduser()
+        return str(root / suffix) if suffix else str(root)
+    if normalized == "/output" or normalized.startswith("/output/"):
+        suffix = normalized[len("/output"):].lstrip("/")
+        root = settings.sandbox_output_path
+        return str(root / suffix) if suffix else str(root)
+    return raw
+
+
 def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
     """返回默认允许读写的根目录列表（doc/安全沙箱设计.md §3.1「三处根，不多不少」）。
 
@@ -324,6 +348,7 @@ __all__ = [
     "guard_tools",
     "is_path_allowed",
     "is_tool_blocked",
+    "normalize_agent_path",
     "resolve_safe_path",
     "same_workspace",
     "sandbox_config_snapshot",

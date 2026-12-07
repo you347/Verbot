@@ -174,7 +174,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         code="file_read",
         name="文件读取",
-        description="读取工作区内文本类文件内容。",
+        description="读取工作区/产出目录内的文本类文件；可直接接收 /workspace/... 与 /output/... 路径。",
         category="file",
         phase="P1",
         parameters={"path": "文件路径（须在工作区白名单内）", "page": "PDF 页码（从 1 起，可选）"},
@@ -183,7 +183,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         code="file_write",
         name="文件写入",
-        description="在产出目录内写出文件（产出经回调 Java 落库 outputs）。",
+        description="在工作区或产出目录写出文件；支持 /workspace/... 与 /output/... 路径（产出经回调 Java 落库 outputs）。",
         category="file",
         phase="P1",
         parameters={"path": "目标路径（须在产出目录内）", "content": "写入内容", "mode": "写入模式 w/a"},
@@ -212,7 +212,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         name="补丁应用",
         description=(
             "应用标准 unified diff（@@ hunk）；任一 hunk 上下文不匹配即整体拒绝，"
-            "不执行部分写入。适合多段精确修改。"
+            "不执行部分写入。支持 /workspace/... 与 /output/... 路径。"
         ),
         category="file",
         phase="P1",
@@ -224,7 +224,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         name="内容检索",
         description=(
             "按内容/正则检索工作区文本，返回文件、行号、列号与预览；"
-            "跳过二进制、密钥文件和依赖/构建目录。"
+            "支持 /workspace/... 与 /output/... 路径，跳过二进制、密钥文件和依赖/构建目录。"
         ),
         category="file",
         phase="P1",
@@ -427,6 +427,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "在 L2 Docker 沙箱（断网）中执行代码（P0/P1 禁用，P2 起开放）。"
             "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+            "只读执行（产出目录无变化）不要求 expected_path；写 /output 时请声明 expected_path。"
             "若输出是 pytest/jest/tsc/eslint 等测试或 lint 结果，会附带结构化 diagnostics。"
         ),
         category="compute",
@@ -445,6 +446,7 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "在 L2 Docker 沙箱（断网）中执行 Shell 命令（P0/P1 禁用，P2 起开放）。"
             "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+            "只读执行（产出目录无变化）不要求 expected_path；写 /output 时请声明 expected_path。"
             "运行测试/lint 时返回结构化 diagnostics（通过/失败/错误位置）。"
         ),
         category="compute",

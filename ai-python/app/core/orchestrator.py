@@ -226,6 +226,22 @@ def _is_mcp_tool(name: str) -> bool:
     return isinstance(name, str) and name.startswith(_MCP_TOOL_PREFIX)
 
 
+def _needs_user_approval(
+    name: str,
+    *,
+    policy_ask: bool,
+    danger_full_access: bool,
+) -> bool:
+    """高风险工具是否需要审批。
+
+    任务级 ``danger_full_access`` 是用户新建任务时显式二次确认的授权，策略层已
+    返回 allow；此时原生高风险工具不再重复弹窗。受保护路径触发的 ``policy_ask``
+    仍必须确认，MCP 外部工具仍保持一律确认（数据会离开本机）。
+    """
+    high_risk_native = name in _HIGH_RISK_TOOLS and not danger_full_access
+    return high_risk_native or policy_ask or _is_mcp_tool(name)
+
+
 def _tool_risk(name: str) -> str:
     """许可面板/审计的 risk 枚举：MCP 一律 ``external``，Kwey 写 ``write``，其余 ``exec``。"""
 
@@ -6785,6 +6801,7 @@ async def _call_llm_for_reply(
     user_task_mode = bool(child_mode) and not delegate_child and not (
         state_view.get("approval_task_id") or state_view.get("parent_task_id")
     )
+    danger_full_access = user_task_mode and child_mode == "danger_full_access"
     # WB-4 收口：步骤事件回填 run 归属（Java 侧 task_events.run_id；缺失时保持 NULL）。
     step_run_id = str(state_view.get("run_id") or "").strip() or None
     # WB-2b：flag 开启时懒连接 MCP server，并把工具合并进 registry（失败只告警）。
@@ -6956,7 +6973,12 @@ async def _call_llm_for_reply(
         "\n\n【沙箱输出路径（硬规则）】\n"
         "shell_exec / code_exec 在断网沙箱中执行：工作区 /workspace 只读，唯一可写目录是 /output。\n"
         "需要写文件时必须使用 /output/... 绝对路径；不要写 workspace 内的相对 output/。\n"
-        "需要写工作区文件时改用 file_write（仍受权限/审批约束）。"
+        "code_exec/shell_exec 的容器内没有 /workspaces/... 这类宿主路径：引用工作区用 /workspace/...，"
+        "引用产出用 /output/...。\n"
+        "file_read / grep / code_search / file_edit 可直接接收 /workspace/... 与 /output/... 路径；"
+        "读取文件优先用 file_read，不要为了看文件内容反复调用 code_exec/shell_exec。\n"
+        "code_exec/shell_exec 只读执行（产出目录无变化）不要求 expected_path；"
+        "写 /output 时请声明 expected_path，或改用 file_write（仍受权限/审批约束）。"
     )
     for skill in getattr(agent_config, "skills", []) or []:
         block = [
@@ -7412,9 +7434,16 @@ async def _call_llm_for_reply(
 
             # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
             # WB-2b：MCP 外部工具**一律 ask**（数据会离开本机，读类也不例外）。
-            needs_user_approval = (
-                (name in _HIGH_RISK_TOOLS) or policy_ask or _is_mcp_tool(name)
+            needs_user_approval = _needs_user_approval(
+                name,
+                policy_ask=policy_ask,
+                danger_full_access=danger_full_access,
             )
+            if danger_full_access and name in _HIGH_RISK_TOOLS:
+                logger.info(
+                    "完全访问模式跳过高风险工具许可：task_id=%s tool=%s",
+                    task_id, name,
+                )
             # ---- WB-10 / D7：审批集中 leader ----
             # 子 run 有审批人（父任务在线且交互）→ 许可面板/回执归属父任务；
             # headless（无审批人）→ ask/高风险一律 deny(no_approver)，不得默认放行。
