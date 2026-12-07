@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from app.core.config import settings
 from app.core.verify import ProbeResult
 
 
@@ -445,13 +446,21 @@ def _resolve_declared_path(expected_path: str, workspace_path: Optional[str]) ->
     root: Optional[Path] = None
     if isinstance(workspace_path, str) and workspace_path.strip():
         root = Path(workspace_path).expanduser()
-    if root is not None and not Path(raw).is_absolute():
+
+    # exec 在沙箱里看到的 /workspace 与 /output 是容器内挂载点；
+    # 探针运行在 Python 进程，必须翻译回任务工作区/产出目录，否则会误判越界。
+    if root is not None and (raw == "/workspace" or raw.startswith("/workspace/")):
+        raw = str(root / raw[len("/workspace"):].lstrip("/"))
+    elif raw == "/output" or raw.startswith("/output/"):
+        raw = str(settings.sandbox_output_path / raw[len("/output"):].lstrip("/"))
+    elif root is not None and not Path(raw).is_absolute():
         raw = str(root / raw)
 
     resolved = resolve_safe_path(
         raw, workspace_path=str(root) if root is not None else None, must_exist=False
     )
-    if root is not None and not is_path_allowed(resolved, [root]):
+    allowed = [root, settings.sandbox_output_path] if root is not None else []
+    if allowed and not is_path_allowed(resolved, allowed):
         raise PathNotAllowedError(raw)
     return resolved
 

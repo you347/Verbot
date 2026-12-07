@@ -280,6 +280,13 @@ class TestFileReadFormats:
         assert result.ok is True
         assert "HelloTXT" in result.data["content"]
 
+    def test_read_html_as_text(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "page.html").write_text("<html><body>HelloHTML</body></html>", encoding="utf-8")
+        result = run(file_read(str(workspace / "page.html"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert "HelloHTML" in result.data["content"]
+
     def test_truncation_sets_flag_and_message(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         workspace = self._ws(tmp_path)
         (workspace / "long.txt").write_text("A" * 30, encoding="utf-8")

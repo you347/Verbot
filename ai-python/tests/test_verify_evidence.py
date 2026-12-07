@@ -392,6 +392,24 @@ def test_exec_declared_expected_path_hit_verified(workspace: Path) -> None:
     assert "probe_at" in evidence
 
 
+def test_exec_sandbox_workspace_path_is_translated(workspace: Path) -> None:
+    target = workspace / "out.txt"
+    target.write_text("hello", encoding="utf-8")
+    result = run(
+        verify_tool_result_async(
+            "shell_exec",
+            True,
+            "沙箱执行完成",
+            {"exit_code": 0},
+            _exec_args("/workspace/out.txt"),
+            workspace_path=str(workspace),
+        )
+    )
+    assert result is not None and result.status == "verified"
+    assert result.evidence is not None
+    assert result.evidence["path"] == str(target)
+
+
 def test_exec_expected_path_missing_failed(workspace: Path) -> None:
     missing = workspace / "absent.txt"
     result = run(
