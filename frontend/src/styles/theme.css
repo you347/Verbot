@@ -279,10 +279,12 @@
 }
 
 :root {
-  /* 布局几何：clone 的固定栏宽与正文列宽（现有令牌无对应项，新增） */
-  --shell-w: 260px;
+  /* 布局几何：clone 的固定栏宽与正文列宽（现有令牌无对应项，新增）
+     正文列宽用 clamp 随视口舒展：窄屏保底 760px 由父级 width:100% 兜住，不会横向溢出；
+     宽屏收到 900px，1920 下阅读行长仍在舒适区。 */
+  --shell-w: 272px;
   --topbar-h: 52px;
-  --content-w: 768px;
+  --content-w: clamp(760px, 62vw, 900px);
 
   /* 圆角只补两个缺档；控件 8px 用 --radius-md、卡片 12px 用 --radius-lg */
   --radius-composer: 26px;

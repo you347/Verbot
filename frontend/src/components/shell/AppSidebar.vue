@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 全局左侧栏（260px，全路由唯一侧栏）：品牌 + 新建任务 + 后台任务计数胶囊 + 可折叠会话列表 + 分组导航 + 底部账号区。
+ * 全局左侧栏（272px，全路由唯一侧栏）：品牌 + 新建任务 + 后台任务计数胶囊 + 可折叠会话列表 + 分组导航 + 底部账号区。
  *
  * P4.5 起侧栏一行 = 一个 Session（不是一条任务）：数据源是 GET /api/v1/sessions
  * （见 stores/session.ts），点击进入 /chat/{session_id}，会话内的多轮任务在聊天页
@@ -17,6 +17,8 @@ import { useAgentStore } from '@/stores/agent'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notification'
 import { useSessionStore } from '@/stores/session'
+import { useTaskStore } from '@/stores/task'
+import { useClarifyStore } from '@/stores/clarify'
 import { useUiStore } from '@/stores/ui'
 import { AGENT_STATUS_META, TASK_STATUS_TO_AGENT, status_meta } from '@/utils/status'
 import { bar_width, clamp_progress } from '@/utils/format'
@@ -35,6 +37,8 @@ const auth = useAuthStore()
 const notification = useNotificationStore()
 const session_store = useSessionStore()
 const agent_store = useAgentStore()
+const task_store = useTaskStore()
+const clarify_store = useClarifyStore()
 const ui = useUiStore()
 
 interface NavLink {
@@ -64,6 +68,25 @@ const unread_count = computed(() => notification.unread_count)
 const unread_text = computed(() =>
   unread_count.value > 99 ? '99+' : String(unread_count.value)
 )
+
+/**
+ * 「需要我」徽标数：任务列表里 stage 以 `person/` 开头的任务
+ * + 实时待确认（计划 / 工具审批 / 澄清），按 task_id 去重（同一任务只计一次）。
+ * 全部来自既有真实 slice（tasks / plan_review / pendingPermissions / clarify），不造数据；
+ * 为 0 时 SidebarNavItem 自动隐藏徽标。
+ */
+const needs_count = computed(() => {
+  const ids = new Set<number>()
+  for (const task of task_store.tasks) {
+    if (String(task.stage ?? '').startsWith('person/')) ids.add(task.id)
+  }
+  if (task_store.plan_review) ids.add(task_store.plan_review.task_id)
+  for (const perm of task_store.pendingPermissions) ids.add(perm.task_id)
+  for (const entry of clarify_store.clarify_by_card_id.values()) {
+    if (entry.status === 'awaiting_input' && entry.taskId != null) ids.add(entry.taskId)
+  }
+  return ids.size
+})
 
 const system_links = computed<NavLink[]>(() => [
   { to: '/schedules', label: '定时任务', icon: 'clock' },
@@ -357,6 +380,10 @@ const theme_label = computed(() =>
         </button>
       </div>
 
+      <div class="side__group">
+        <SidebarNavItem to="/needs-me" label="需要我" icon="list" :badge="needs_count" />
+      </div>
+
       <div v-if="bg_rows.length" class="side__group">
         <button
           type="button"
@@ -601,7 +628,7 @@ const theme_label = computed(() =>
   align-items: center;
   justify-content: space-between;
   height: var(--topbar-h);
-  padding: 0 8px 0 12px;
+  padding: 0 8px 0 14px;
 }
 .side__brand-link {
   display: flex;
@@ -679,14 +706,14 @@ const theme_label = computed(() =>
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px 8px 8px;
+  padding: 6px 10px 10px;
 }
 .side__group + .side__group {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 .side__caption {
   margin: 0;
-  padding: 16px 8px 4px;
+  padding: 18px 8px 6px;
   font-size: 12px;
   font-weight: var(--fw-medium);
   line-height: 1;
@@ -707,7 +734,7 @@ const theme_label = computed(() =>
 
 /* ---------- 新建任务（侧栏唯一 primary） ---------- */
 .side__new {
-  padding: 4px 0;
+  padding: 6px 0 4px;
 }
 .side__new-btn {
   display: flex;
@@ -868,7 +895,7 @@ const theme_label = computed(() =>
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 16px 0 4px;
+  padding: 18px 0 6px;
 }
 .side__head-btn {
   display: flex;
@@ -1108,7 +1135,7 @@ const theme_label = computed(() =>
 /* ---------- 底部：额度入口 + 账号 ---------- */
 .side__foot {
   flex: none;
-  padding: 8px;
+  padding: 10px 10px 12px;
   border-top: 1px solid var(--shell-border);
 }
 .side__upgrade {
@@ -1147,7 +1174,7 @@ const theme_label = computed(() =>
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px 0 0;
+  padding: 10px 0 2px;
 }
 .acct {
   display: flex;

@@ -11,28 +11,53 @@
  * 若该入口不可用（404），把「任务不存在或计划入口不可用」如实显示在弹窗里 —— 不伪造成功、不假装保存。</p>
  *
  * <p>状态约束：仅 `planning` 可改计划；服务端 403/409 时把可读原因显示在弹窗内。</p>
+ *
+ * <p>状态机（草稿 / 编辑 / 保存 / 三决策 / 409 plan_stale）已抽取到
+ * `workbench/usePlanReview.ts`，与工作台内联计划卡（InlinePlanCard）共用同一套实现；
+ * 本弹窗只保留「全局是否可见」与模板。</p>
+ *
+ * <p>契约对照（R-02；实现在 usePlanReview.ts，两处入口共用，字段不得漂移）：
+ * <ul>
+ *   <li>确认体：`expected_plan_hash: pending.plan_hash ?? null`、
+ *       `instruction: instruction.value.trim() || null`；</li>
+ *   <li>保存回填：`plan_hash: data.plan_hash ?? pending.plan_hash ?? null`、
+ *       `plan_version: data.plan_version ?? pending.plan_version ?? null`；</li>
+ *   <li>计划身份：`() => [plan.value?.task_id, plan.value?.plan_hash]` —— plan_updated 刷新同一任务
+ *       （hash 变化）时重置草稿/编辑态。</li>
+ * </ul>
+ * </p>
  */
-import { computed, reactive, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useTaskStore } from '@/stores/task'
-import { http, ApiError } from '@/api/request'
-import type { TaskPlanStep, TaskPlanStepsData } from '@/api/task'
-import { plan_edit_tick } from '@/components/workbench/planEditor'
+import { usePlanReview } from '@/components/workbench/usePlanReview'
 
 const task_store = useTaskStore()
 
-const plan = computed(() => task_store.plan_review)
+/** 计划审核状态机（默认来源即全局 store.plan_review / plan_updated） */
+const review = usePlanReview()
 
-/** R-02：计划在挂起期间被 plan_updated 刷新 → 提示重新确认 */
-const plan_was_updated = computed(() => task_store.plan_updated)
+const {
+  plan,
+  plan_was_updated,
+  plan_version,
+  plan_hash,
+  plan_hash_short,
+  submitting,
+  editing,
+  draft,
+  inline_error,
+  instruction,
+  total,
+  can_remove,
+  lock_hint,
+  cancel_edit,
+  add_step,
+  remove_step,
+  save_plan,
+  submit_decision
+} = review
 
-/** 计划版本 / hash 摘要（旧事件无 hash 时不显示，不伪造） */
-const plan_version = computed<number | null>(() => {
-  const value = plan.value?.plan_version
-  return typeof value === 'number' ? value : null
-})
-const plan_hash = computed(() => (plan.value?.plan_hash ? String(plan.value.plan_hash) : ''))
-const plan_hash_short = computed(() => (plan_hash.value ? plan_hash.value.slice(0, 12) : ''))
-
+/** 弹窗可见性：跟随待确认计划；关闭即清空全局 plan_review */
 const visible = computed({
   get: () => plan.value !== null,
   set: (v: boolean) => {
@@ -40,218 +65,9 @@ const visible = computed({
   }
 })
 
-const submitting = ref(false)
-
-/** 编辑态 */
-const editing = ref(false)
-/** 编辑草稿（真实计划步骤的副本；不在前端编造步骤） */
-const draft = reactive<TaskPlanStep[]>([])
-/** 弹窗内的可读错误（接口未开放 / 403 / 409 …） */
-const inline_error = ref('')
-/** R-02：可选意见（拒绝原因 / 修改说明），随决策透传 */
-const instruction = ref('')
-
-/** 步骤总数（用于编号 N/M） */
-const total = computed(() => (editing.value ? draft.length : plan.value?.steps.length ?? 0))
-
-/** 至少保留一步（服务端也要求非空） */
-const can_remove = computed(() => draft.length > 1)
-
-/**
- * 是否提前提示「可能已锁定」。
- *
- * 注意：不能用 `current_task.status` 去**禁用**按钮。plan_review 事件到达时，
- * Java 侧的 task.status 可能还没从 executing 翻到 waiting_input（实测存在这个竞态），
- * 用陈旧状态拦下确认只会让用户永远确认不了计划。状态约束以服务端 403/409 为最终裁决。
- */
-const task_status = computed(() => {
-  const p = plan.value
-  const t = task_store.current_task
-  if (!p || !t || t.id !== p.task_id) return ''
-  return String(t.status)
-})
-
-/** 仅用于提示文案；不阻断操作 */
-const lock_hint = computed(() => {
-  if (!task_status.value) return ''
-  if (task_status.value === 'planning' || task_status.value === 'waiting_input') return ''
-  return `客户端缓存的任务状态为 ${task_status.value}，可能与计划事件不同步；以服务端返回为准。`
-})
-
-/** 把待确认计划复制成草稿 */
-function reset_draft(): void {
-  draft.splice(0, draft.length)
-  for (const step of plan.value?.steps ?? []) {
-    draft.push({ order: step.order, description: step.description, tool: step.tool })
-  }
-}
-
-watch(
-  // task_id + plan_hash：同一任务被 plan_updated 刷新（hash 变化）时也要重置草稿/编辑态
-  () => [plan.value?.task_id, plan.value?.plan_hash],
-  () => {
-    editing.value = false
-    inline_error.value = ''
-    instruction.value = ''
-    reset_draft()
-  },
-  { immediate: true }
-)
-
-// 追踪面板「改计划」→ 进入编辑态（信号来自 workbench/planEditor.ts）
-watch(plan_edit_tick, () => {
-  if (!plan.value) return
-  if (!editing.value) {
-    reset_draft()
-    editing.value = true
-  }
-})
-
+/** 模板入口：进入编辑态（草稿重置 / 错误清理在 composable 内） */
 function start_edit(): void {
-  reset_draft()
-  inline_error.value = ''
-  editing.value = true
-}
-
-function cancel_edit(): void {
-  reset_draft()
-  inline_error.value = ''
-  editing.value = false
-}
-
-function add_step(): void {
-  draft.push({ order: draft.length + 1, description: '', tool: 'none' })
-}
-
-function remove_step(index: number): void {
-  if (!can_remove.value) return
-  draft.splice(index, 1)
-}
-
-/** 草稿 → 提交体（去首尾空白，order 按数组顺序重排 1..N，空描述直接拦下） */
-function build_steps(): TaskPlanStep[] | null {
-  const steps = draft.map((s, i) => ({
-    order: i + 1,
-    description: String(s.description ?? '').trim(),
-    tool: String(s.tool ?? 'none').trim() || 'none'
-  }))
-  if (!steps.length) {
-    inline_error.value = '计划至少需要一步。'
-    return null
-  }
-  if (steps.some((s) => !s.description)) {
-    inline_error.value = '每一步都要填写描述（服务端会以 400 拒绝空描述）。'
-    return null
-  }
-  return steps
-}
-
-/** 接口错误 → 可读文案（404 = 任务/入口不可用；403/409 = 权限/状态） */
-function readable_error(error: unknown, action: string): string {
-  if (error instanceof ApiError) {
-    if (error.code === 40401 || error.code === 404) {
-      return `任务不存在或计划入口不可用：${error.message || 'PUT /api/v1/tasks/{task_id}/plan-steps 返回 404'}`
-    }
-    if (error.code === 40301 || error.code === 403) {
-      return `无权修改该任务：${error.message}`
-    }
-    if (error.code === 409 || error.code === 40901 || error.code === 40902 || error.code === 40903) {
-      return `任务不在 planning 状态，计划已锁定：${error.message}`
-    }
-    return `${action}失败：${error.message}`
-  }
-  return `${action}失败：${error instanceof Error ? error.message : '未知错误'}`
-}
-
-/** 保存计划（只保存、不触发执行；契约 PUT /tasks/{id}/plan-steps） */
-async function save_plan(): Promise<boolean> {
-  const pending = plan.value
-  if (!pending || submitting.value) return false
-  const steps = build_steps()
-  if (!steps) return false
-  inline_error.value = ''
-  submitting.value = true
-  try {
-    // R-02：保存只改计划；响应带 plan_hash/plan_version，必须回填到待确认计划，
-    // 否则随后的确认会因 hash 已变化而被服务端判为 plan_stale。
-    const data = await http.put<TaskPlanStepsData>(
-      `/api/v1/tasks/${pending.task_id}/plan-steps`,
-      { steps },
-      { silent: true }
-    )
-    // 用服务端返回的计划（order 已重排）回填草稿与待确认计划
-    if (data?.plan_steps?.length) {
-      task_store.plan_review = {
-        ...pending,
-        steps: data.plan_steps.map((s, i) => ({
-          order: s.order ?? i + 1,
-          description: String(s.description ?? ''),
-          tool: String(s.tool ?? 'none').trim() || 'none'
-        })),
-        plan_hash: data.plan_hash ?? pending.plan_hash ?? null,
-        plan_version: data.plan_version ?? pending.plan_version ?? null
-      }
-      reset_draft()
-    }
-    ElMessage.success('计划已保存（尚未执行）')
-    editing.value = false
-    return true
-  } catch (error) {
-    inline_error.value = readable_error(error, '保存计划')
-    return false
-  } finally {
-    submitting.value = false
-  }
-}
-
-/**
- * 提交计划决策（R-02）：
- * - approve：确认执行；
- * - edit：修改后确认（必须带 modified_steps，由服务端先落库再续跑）；
- * - reject：拒绝计划（任务 cancelled，Java 不调用 stop）。
- *
- * `expected_plan_hash` 原样回传弹窗里看到的计划 hash；服务端发现计划已更新时返回
- * 409 plan_stale，弹窗提示「计划已更新，请重新确认」而不是假装成功。
- */
-async function submit_decision(decision: 'approve' | 'edit' | 'reject'): Promise<void> {
-  const pending = plan.value
-  if (!pending || submitting.value) return
-
-  let modified: TaskPlanStep[] | null = null
-  if (decision === 'edit') {
-    modified = build_steps()
-    if (!modified) return
-  }
-
-  inline_error.value = ''
-  submitting.value = true
-  try {
-    await task_store.confirmPlan(pending.task_id, {
-      confirmed: decision !== 'reject',
-      decision,
-      expected_plan_hash: pending.plan_hash ?? null,
-      instruction: instruction.value.trim() || null,
-      // 契约 TaskConfirmRequest.modified_steps 即 TaskPlanStep[]，直接传编辑后的真实步骤
-      modified_steps: modified
-    })
-    ElMessage.success(
-      decision === 'approve'
-        ? '计划已确认，开始执行'
-        : decision === 'edit'
-          ? '修改已保存，开始执行'
-          : '计划已拒绝'
-    )
-    // 拉一次详情：状态章要立刻从「等待输入」变成「执行中」或「已取消」
-    await task_store.fetchTaskDetail(pending.task_id).catch(() => undefined)
-    await task_store.fetchTasks({ page: 1, size: 50 }).catch(() => undefined)
-  } catch (error) {
-    inline_error.value = readable_error(
-      error,
-      decision === 'approve' ? '确认计划' : decision === 'edit' ? '保存并确认' : '拒绝计划'
-    )
-  } finally {
-    submitting.value = false
-  }
+  review.start_edit()
 }
 </script>
 

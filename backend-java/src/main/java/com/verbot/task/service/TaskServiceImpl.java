@@ -497,6 +497,7 @@ public class TaskServiceImpl implements TaskService {
         task.setInputText(request.getInputText());
         task.setInputType(inputType);
         task.setCommandMode(commandMode);
+        task.setPermissionMode(permissionMode);
         task.setWorkspacePath(canonicalWorkspace);
         task.setAttachments(serializeAttachments(request.getAttachments()));
         // 预算：请求显式给了就用请求的，否则取用户设置里的默认值
@@ -1609,7 +1610,9 @@ public class TaskServiceImpl implements TaskService {
             payload.setInputText(task.getInputText());
             payload.setCommandMode(task.getCommandMode());
             payload.setWorkspacePath(canonicalWorkspace);
-            payload.setPermissionMode(loadPermissionMode(task.getId()));
+            payload.setPermissionMode(task.getPermissionMode() != null
+                    ? task.getPermissionMode()
+                    : loadPermissionMode(task.getId()));
             payload.setTokenBudget(task.getTokenBudget());
             payload.setMandate(new TaskMandatePayload(
                     mandate.id(), mandate.scope(), mandate.policyVersion()));
@@ -1880,6 +1883,9 @@ public class TaskServiceImpl implements TaskService {
         detail.setInputText(task.getInputText());
         detail.setInputType(task.getInputType());
         detail.setCommandMode(task.getCommandMode());
+        detail.setPermissionMode(task.getPermissionMode() != null
+                ? task.getPermissionMode()
+                : loadPermissionMode(task.getId()));
         detail.setStatus(task.getStatus());
         detail.setSessionId(task.getSessionId());
         detail.setWorkspacePath(task.getWorkspacePath());

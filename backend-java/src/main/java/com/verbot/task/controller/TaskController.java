@@ -19,6 +19,8 @@ import com.verbot.task.dto.request.TaskUpdateRequest;
 import com.verbot.task.dto.response.ClarifyResumeData;
 import com.verbot.task.dto.response.SteerResponse;
 import com.verbot.task.dto.response.TaskActionData;
+import com.verbot.task.dto.response.TaskChangeSetData;
+import com.verbot.task.dto.response.TaskChangesSummaryData;
 import com.verbot.task.dto.response.TaskCreateData;
 import com.verbot.task.dto.response.TaskDecomposeData;
 import com.verbot.task.dto.response.TaskDetail;
@@ -29,6 +31,7 @@ import com.verbot.task.dto.response.TaskStopData;
 import com.verbot.task.dto.response.TaskSuperviseData;
 import com.verbot.task.dto.response.ToolPermissionPendingData;
 import com.verbot.task.service.TaskClarifyService;
+import com.verbot.task.service.TaskChangeEvidenceService;
 import com.verbot.task.service.PlanStaleException;
 import com.verbot.task.service.TaskSteerService;
 import com.verbot.task.service.TaskService;
@@ -104,6 +107,14 @@ public class TaskController {
      */
     @Autowired
     private TaskSteerService taskSteerService;
+
+    /**
+     * 任务变更证据（Wave 2，只读）。
+     *
+     * <p>字段注入与 {@link #taskSteerService} 同理：不改既有构造器签名，Spring 回填。</p>
+     */
+    @Autowired
+    private TaskChangeEvidenceService taskChangeEvidenceService;
 
     @GetMapping
     public ApiResponse<PageResult<TaskListItem>> list(
@@ -188,6 +199,54 @@ public class TaskController {
     public ResponseEntity<ApiResponse<Void>> handleToolPermissionGone(ToolPermissionGoneException ex) {
         return ResponseEntity.status(HttpStatus.GONE)
                 .body(ApiResponse.fail(ResultCode.NOT_FOUND, ex.getMessage()));
+    }
+
+    /**
+     * 任务变更证据摘要（Wave 2，additive，只读）。
+     *
+     * <p>snapshot-first：AG-4 checkpoint 提供精确 before/after；AG-4 未启用/无 checkpoint
+     * 时降级为 {@code task_steps} 写工具触碰文件（无内容 Diff）。Python 快照服务不可达
+     * 返回 503（50001），不伪装成「没有变更」。</p>
+     *
+     * @param taskId 任务 ID（正整数）
+     * @param limit  checkpoint 条数（1..50，默认 20）
+     * @param runId  可选 run_id 过滤（UUID）
+     */
+    @GetMapping("/{task_id}/changes")
+    public ApiResponse<TaskChangesSummaryData> changes(
+            @PathVariable("task_id") long taskId,
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "run_id", required = false) String runId) {
+        if (taskChangeEvidenceService == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "变更证据服务未装配");
+        }
+        return ApiResponse.ok(taskChangeEvidenceService.listChanges(taskId, limit, runId));
+    }
+
+    /**
+     * 单 checkpoint 变更文件与 Diff（Wave 2，additive，只读）。
+     *
+     * <p>checkpoint 必须属于该 task；{@code path} 只取单文件 Diff，不传则返回聚合 Diff；
+     * 路径越界/绝对路径/符号链接 → 400；不存在/越权 → 404。</p>
+     *
+     * @param taskId       任务 ID（正整数）
+     * @param checkpointId checkpoint ID（{@code cp_} 前缀）
+     * @param path         可选单文件相对路径（大 Diff 下钻）
+     * @param contextLines unified diff 上下文行数（0..10，默认 3）
+     * @param maxChars     Diff 文本上限（1..500000，默认 200000）
+     */
+    @GetMapping("/{task_id}/changes/{checkpoint_id}")
+    public ApiResponse<TaskChangeSetData> changeSet(
+            @PathVariable("task_id") long taskId,
+            @PathVariable("checkpoint_id") String checkpointId,
+            @RequestParam(value = "path", required = false) String path,
+            @RequestParam(value = "context_lines", required = false) Integer contextLines,
+            @RequestParam(value = "max_chars", required = false) Integer maxChars) {
+        if (taskChangeEvidenceService == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "变更证据服务未装配");
+        }
+        return ApiResponse.ok(taskChangeEvidenceService.getChangeSet(
+                taskId, checkpointId, path, contextLines, maxChars));
     }
 
     @PostMapping("/{task_id}/execute")

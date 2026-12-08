@@ -17,6 +17,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -60,6 +61,19 @@ public class GlobalExceptionHandler {
         log.warn("计划状态冲突：{}", ex.getMessage());
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiResponse.fail(ResultCode.PARAM_INVALID, ex.getMessage()));
+    }
+
+    /**
+     * 上游依赖暂不可用（如 Python 快照服务不可达 / 5xx）：HTTP 503 + 业务码 50001。
+     *
+     * <p>契约 {@code /tasks/{task_id}/changes} 明确要求：快照服务不可达不得伪装成
+     * 「没有变更」；前端据此显示「证据暂不可用，可重试」。</p>
+     */
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleServiceUnavailable(ServiceUnavailableException ex) {
+        log.warn("上游服务不可用 code={} message={}", ex.getCode(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
     }
 
     /** Sa-Token 未登录 / Token 失效：返回 401 + 冻结码 40101（契约 java-api.yaml）。 */
@@ -115,6 +129,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
         log.warn("上传文件超出大小限制: {}", ex.getMessage());
         return badRequest("上传文件超出大小限制");
+    }
+
+    /** 查询参数类型不匹配（如 limit=abc）：返回 400 + 冻结码 40001。 */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return badRequest("参数类型错误: " + ex.getName());
     }
 
     /** 请求体不可读（JSON 解析失败 / 类型不匹配）。 */

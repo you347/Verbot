@@ -257,6 +257,7 @@ CREATE TABLE tasks (
   input_text     TEXT            NOT NULL COMMENT '用户输入文本',
   input_type     VARCHAR(10)     NOT NULL COMMENT '输入方式：text/voice',
   command_mode   VARCHAR(10)     NOT NULL COMMENT '命令模式：plan/goal',
+  permission_mode VARCHAR(20)    DEFAULT NULL COMMENT '任务级权限模式：read_only/workspace_write/auto/danger_full_access；NULL=旧任务/未指定',
   workspace_path VARCHAR(500)    NOT NULL COMMENT '任务工作区（文件操作范围）',
   attachments    JSON            DEFAULT NULL COMMENT '附件列表，如 [{"type":"file","path":"..."},{"type":"skill","id":3},{"type":"output","id":5}]',
   token_budget   INT             DEFAULT NULL COMMENT '任务 token 预算（NULL=不限制；达 80% 提示，达 100% 停止）',

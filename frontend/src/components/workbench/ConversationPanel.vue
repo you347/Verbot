@@ -23,6 +23,8 @@ import { useTaskStore, type ToolPermissionRequest } from '@/stores/task'
 import { useEventTraceStore } from '@/stores/eventTrace'
 import type { TaskStepVerification } from '@/api/task'
 import ToolCallCard from './ToolCallCard.vue'
+import InlineToolApproval from './InlineToolApproval.vue'
+import InlinePlanCard from './InlinePlanCard.vue'
 import ThinkingChain from './ThinkingChain.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import { verification_index_from_events } from './verification'
@@ -253,6 +255,25 @@ const tool_cards = computed(() =>
     approval: approval_by_step_id.value.get(step.id) ?? null
   }))
 )
+
+/**
+ * Wave 1 Lane C：中栏内联审批卡。
+ *
+ * 只挑「当前任务」的活动审批（task_id === header.id）交给 InlineToolApproval 就地渲染；
+ * 组件内部直接回执 store，本组件保持只读（不写审批状态、不影响全局弹窗队列）。
+ * 其他任务的待审批只计数，用于卡片底部「见『需要我』」提示。
+ */
+const inline_approvals = computed<ToolPermissionRequest[]>(() => {
+  const task_id = props.header?.id
+  if (task_id == null) return []
+  return task_store.pendingPermissions.filter((item) => item.task_id === task_id)
+})
+
+/** 其他任务仍在等待的审批条数（不在中栏操作，仅提示去处） */
+const other_task_approvals = computed(() => {
+  const task_id = props.header?.id
+  return task_store.pendingPermissions.filter((item) => item.task_id !== task_id).length
+})
 
 /** 审批徽标文案（与 ToolPermissionDialog 同口径，只读） */
 function approval_label(status: string): string {
@@ -665,6 +686,18 @@ defineExpose({ scroll_el: () => stream_ref.value })
             {{ failed_step.output_result || failed_step.description }}
           </p>
         </div>
+
+        <!-- Wave 2：当前任务的待确认计划（就地确认；无计划时整块不渲染，与内联审批相邻）
+             计划是执行的前置门禁，因此排在工具审批之前 -->
+        <InlinePlanCard v-if="header" :task_id="header.id" />
+
+        <!-- Wave 1 Lane C：本任务待审批就地操作（非模态；无请求时整块不渲染） -->
+        <InlineToolApproval
+          v-if="header"
+          :requests="inline_approvals"
+          :task_id="header.id"
+          :other_tasks_count="other_task_approvals"
+        />
       </div>
     </div>
 
@@ -717,16 +750,21 @@ defineExpose({ scroll_el: () => stream_ref.value })
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 20px 16px 8px;
+  padding: 24px 20px 12px;
 }
 
 .stream__inner {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 24px;
   max-width: var(--content-w, 768px);
   margin: 0 auto;
   width: 100%;
+}
+
+/* 轮次卡是「分隔物」：卡与其后的第一条消息更近，靠上留白更大 —— 轮次节奏一眼可读 */
+.stream__inner > .se-task-card + * {
+  margin-top: -6px;
 }
 
 /* ------------------------------ 消息 ------------------------------ */
@@ -734,16 +772,17 @@ defineExpose({ scroll_el: () => stream_ref.value })
   min-width: 0;
 }
 
-/* 用户：右对齐 + 24px 圆角气泡 */
+/* 用户：右对齐 + 24px 圆角气泡（留白略收，气泡贴住操作行） */
 .msg--user {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  gap: 2px;
 }
 .bubble {
-  max-width: 80%;
+  max-width: min(80%, 640px);
   padding: 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
   border-radius: 24px;
   background: var(--surface-3, #303030);
   font-size: 16px;
@@ -753,7 +792,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
   overflow-wrap: anywhere;
 }
 
-/* Agent：无气泡，16 / 28，段落间距 16 */
+/* Agent：无气泡，16 / 28，行长收在 44em 内，段落间距 16 */
 .msg--agent {
   display: flex;
   flex-direction: column;
@@ -764,6 +803,11 @@ defineExpose({ scroll_el: () => stream_ref.value })
   font-size: 16px;
   line-height: 28px;
   color: var(--text, #ececec);
+  text-wrap: pretty;
+}
+/* 回答正文限制行长（≈44 个汉字），结论卡仍占满卡片 */
+.msg--agent .rich {
+  max-width: 44em;
 }
 .rich__block {
   margin: 0;
@@ -827,34 +871,49 @@ defineExpose({ scroll_el: () => stream_ref.value })
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
   color: var(--text, #ececec);
 }
+.act:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
+}
 
 /* ------------------------------ 过程 / 工具 ------------------------------ */
+/* 过程块属于「上一条用户消息的延续」：与消息之间收紧 2px，但内部不挤；
+   与正文同一行长（44em），工具卡不会比回答更宽 */
 .process {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  max-width: 44em;
+  margin-block: -2px;
 }
 .process__tools {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .process__tools-head {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   align-self: flex-start;
-  padding: 4px 8px;
+  padding: 3px 8px;
+  margin-left: -2px;
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-3, #9b9b9b);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 .process__tools-head:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.08));
   color: var(--text-2, #b4b4b4);
+}
+.process__tools-head:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
 }
 .process__tools-chevron {
   transition: transform 160ms ease;
@@ -865,7 +924,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .process__tools-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 /* V2-A1：工具卡审批徽标（只读展示，映射不到不渲染） */
@@ -1039,9 +1098,16 @@ defineExpose({ scroll_el: () => stream_ref.value })
   font-size: 12px;
   color: var(--text-2, #b4b4b4);
   cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
 }
 .jump-latest:hover {
   color: var(--text, #ececec);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+  background: var(--surface-2, #2b2b2b);
+}
+.jump-latest:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 2px;
 }
 
 /* 新消息落笔：轻微上移 */
@@ -1063,6 +1129,11 @@ defineExpose({ scroll_el: () => stream_ref.value })
   .is-new,
   .thinking__dot {
     animation: none;
+  }
+  .process__tools-head,
+  .process__tools-chevron,
+  .jump-latest {
+    transition: none;
   }
 }
 </style>

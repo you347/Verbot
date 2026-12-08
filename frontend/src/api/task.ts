@@ -240,6 +240,8 @@ export interface TaskDetail {
   input_text: string
   input_type: InputType | string
   command_mode: CommandMode | string
+  /** 任务级权限模式；null=旧任务/未指定，前端回退默认 */
+  permission_mode?: PermissionMode | null
   status: string
   /** 任务阶段（P5 V6 后端派生；只读展示，缺失表示旧后端/接口未返回） */
   stage?: TaskStage

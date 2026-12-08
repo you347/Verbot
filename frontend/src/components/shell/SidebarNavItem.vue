@@ -125,15 +125,23 @@ const count_text = computed(() => {
   color: var(--text-4);
 }
 
-/* 最近任务：无图标、文字略小、颜色次要 */
+/* 会话行：hover / active 用色阶表达，不靠描边；active 在左侧留一道 2px 主色导线 */
 .snav.is-muted {
   height: 32px;
   font-size: 13px;
   color: var(--text-2);
   padding-left: 8px;
 }
+.snav.is-muted:hover {
+  color: var(--text);
+}
 .snav.is-muted.is-active {
   color: var(--text);
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--accent) 32%, transparent) 0 2px,
+    var(--accent-tint) 2px 100%
+  );
 }
 /* 状态点占图标位，宽 18 与图标同宽，文字基线不跳 */
 .snav__dot {

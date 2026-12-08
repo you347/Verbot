@@ -2,7 +2,7 @@
 /**
  * 本文件用途：登录后的主框架（Verbot 左侧栏外壳）。
  * 依据：
- *   - doc/前端重构/01-基座与外壳-任务书.md §2.1/§2.4（顶栏 → 260px 左侧栏）
+ *   - doc/前端重构/01-基座与外壳-任务书.md §2.1/§2.4（顶栏 → 272px 左侧栏）
  *   - contracts/ws/events.md 5.4 —— 通知未读角标
  * 主要责任：
  *   1. 组合左侧栏与内容区（≤768px 时侧栏转抽屉，顶栏给汉堡）；
@@ -69,6 +69,21 @@ const page_title = computed(() => (route.meta.title as string | undefined) ?? 'V
 const is_workbench = computed(
   () => route.path.startsWith('/dashboard') || route.path.startsWith('/chat/')
 )
+/**
+ * 工作台只抑制「当前任务」的全局弹窗：它已由中栏内联卡接管。
+ * 其他后台任务的计划/审批仍走全局弹窗，避免用户切到别的任务后漏掉。
+ * current_task 未加载时宁可不抑制（弹窗兜底），也不静默吞掉审批。
+ */
+const pending_plan_is_current = computed(() => {
+  const pending = task_store.plan_review
+  const current = task_store.current_task
+  return !!pending && !!current && pending.task_id === current.id
+})
+const pending_tool_is_current = computed(() => {
+  const pending = task_store.tool_permission
+  const current = task_store.current_task
+  return !!pending && !!current && pending.task_id === current.id
+})
 const unread_count = computed(() => notification_store.unread_count)
 const realtime_connected = computed(() => agent_store.realtime_connected)
 /** macOS 上把快捷键提示写成 ⌘K，其余写 Ctrl K */
@@ -349,11 +364,24 @@ function on_menu_keydown(event: KeyboardEvent): void {
       计划确认（plan_review 是 WS 事件，可能在任何页面到达）。
       条件挂载 + 异步加载：绝大多数会话不会出现计划确认，
       没必要为它把 Element Plus 弹窗拖进首屏包。
-    -->
-    <PlanReviewDialog v-if="task_store.plan_review" />
 
-    <!-- 操作许可（高风险工具执行前，可能在任何页面到达） -->
-    <ToolPermissionDialog v-if="task_store.tool_permission" />
+      Wave 2：工作台（/dashboard、/chat/:id）改用中栏内联计划卡（InlinePlanCard），
+      这里抑制全局弹窗，保证同一任务同一时刻只有一个可见的计划入口；
+      非工作台没有中栏，仍由本弹窗兜底。
+    -->
+    <PlanReviewDialog
+      v-if="task_store.plan_review && !(is_workbench && pending_plan_is_current)"
+    />
+
+    <!--
+      操作许可（高风险工具执行前，可能在任何页面到达）。
+      工作台（/dashboard、/chat/:id）改用中栏内联审批卡（InlineToolApproval），
+      这里抑制全局弹窗，避免同一请求出现两个审批入口；
+      非工作台没有中栏，仍由本弹窗兜底。
+    -->
+    <ToolPermissionDialog
+      v-if="task_store.tool_permission && !(is_workbench && pending_tool_is_current)"
+    />
 
     <!-- 安全区上报（纯副作用，不渲染可见节点）：把禁区矩形交给 Rust 做避让 -->
     <SafeZoneReporter />

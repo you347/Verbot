@@ -660,6 +660,140 @@ paths:
         '409':
           description: 回执与挂起记录不匹配或决定冲突（冻结码 40901，不执行）
 
+  # ---------------------------------------------------------------------------
+  # Wave 2：AG-4 工作区快照只读证据（Java -> Python）
+  #   Java 公共 /tasks/{task_id}/changes 的数据源；仅 X-Internal-Key 调用。
+  #   - workspace_path 由 Java 从 tasks.workspace_path 读取后传入；
+  #     Python 必须校验与 checkpoint manifest.workspace_root 一致；
+  #   - Python 使用自身 ag_snapshot_root（或默认 <output>/.verbot/snapshots），
+  #     不接受外部指定快照根；
+  #   - ag_snapshot_enabled=false → 200 + available=false + reason_code=snapshot_disabled；
+  #   - 路径一律相对工作区；不返回宿主绝对路径/存储路径。
+  # ---------------------------------------------------------------------------
+  /api/v1/tasks/{task_id}/snapshots:
+    get:
+      operationId: pythonTaskSnapshots
+      tags:
+        - internal
+      summary: 列出任务 AG-4 checkpoint（只读）
+      description: |
+        返回该任务在工作区快照存储中的 checkpoint 摘要；按 created_at 倒序。
+        `workspace_path` 必须与 checkpoint manifest 的 workspace_root 一致；
+        不一致返回 409；目录不存在/不可用返回 400。
+        AG-4 未启用返回 200 + available=false + reason_code=snapshot_disabled。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: workspace_path
+          in: query
+          required: true
+          description: 任务工作区绝对路径（Java 从 tasks.workspace_path 读取）
+          schema:
+            type: string
+            maxLength: 500
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: 查询成功（可能 available=false）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalTaskSnapshotsData'
+        '400':
+          description: workspace_path 非法/目录不存在
+        '404':
+          description: 任务目录不存在（40401）
+        '409':
+          description: workspace_path 与 manifest.workspace_root 不一致（workspace_mismatch）
+
+  /api/v1/tasks/{task_id}/snapshots/{checkpoint_id}:
+    get:
+      operationId: pythonTaskSnapshotDetail
+      tags:
+        - internal
+      summary: 读取单 checkpoint 的文件与 Diff（只读）
+      description: |
+        checkpoint 必须属于 task_id；`workspace_path` 必须与 manifest 一致。
+        `path` 只取单文件 Diff；不传则返回聚合 Diff。
+        文本文件返回 unified diff；二进制只返回摘要行。
+        `max_chars` 超限时截断并置 truncated/diff_truncated。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: checkpoint_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^cp_[0-9A-Za-z_-]{8,64}$'
+        - name: workspace_path
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 500
+        - name: path
+          in: query
+          required: false
+          description: 可选单文件相对路径
+          schema:
+            type: string
+            maxLength: 1000
+        - name: context_lines
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 3
+            minimum: 0
+            maximum: 10
+        - name: max_chars
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 200000
+            minimum: 1
+            maximum: 500000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalTaskSnapshotData'
+        '400':
+          description: 参数非法、路径越界或符号链接
+        '404':
+          description: checkpoint 不存在或不属于该任务（40401）
+        '409':
+          description: workspace_path 与 manifest.workspace_root 不一致（workspace_mismatch）
+
   /api/v1/tasks/supervisor:
     post:
       operationId: pythonRunSupervisorTask
@@ -891,6 +1025,155 @@ components:
           type: object
           nullable: true
           description: 返回数据，各接口具体定义
+
+    # ---------------------------------------------------------------------
+    # AG-4 工作区快照只读证据（Wave 2）
+    # ---------------------------------------------------------------------
+    InternalSnapshotCounts:
+      type: object
+      properties:
+        added:
+          type: integer
+        modified:
+          type: integer
+        deleted:
+          type: integer
+        unchanged:
+          type: integer
+
+    InternalSnapshotCheckpoint:
+      type: object
+      required:
+        - checkpoint_id
+        - created_at
+        - status
+        - file_count
+        - change_counts
+      properties:
+        checkpoint_id:
+          type: string
+          pattern: '^cp_[0-9A-Za-z_-]{8,64}$'
+        turn_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - completed
+            - partial
+        file_count:
+          type: integer
+        change_counts:
+          $ref: '#/components/schemas/InternalSnapshotCounts'
+        reverted_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    InternalTaskSnapshotsData:
+      type: object
+      required:
+        - task_id
+        - available
+        - snapshot_enabled
+        - checkpoints
+        - truncated
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        available:
+          type: boolean
+        snapshot_enabled:
+          type: boolean
+        reason_code:
+          type: string
+          nullable: true
+          enum:
+            - snapshot_disabled
+            - no_checkpoint
+        checkpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalSnapshotCheckpoint'
+        truncated:
+          type: boolean
+
+    InternalSnapshotFile:
+      type: object
+      required:
+        - path
+        - change_type
+        - binary
+        - before_size
+        - after_size
+        - additions
+        - deletions
+        - diff
+        - diff_truncated
+      properties:
+        path:
+          type: string
+        change_type:
+          type: string
+          enum:
+            - added
+            - modified
+            - deleted
+        binary:
+          type: boolean
+        before_size:
+          type: integer
+        after_size:
+          type: integer
+        before_hash:
+          type: string
+          nullable: true
+        after_hash:
+          type: string
+          nullable: true
+        additions:
+          type: integer
+        deletions:
+          type: integer
+        diff:
+          type: string
+        diff_truncated:
+          type: boolean
+
+    InternalTaskSnapshotData:
+      type: object
+      required:
+        - task_id
+        - checkpoint_id
+        - created_at
+        - files
+        - diff
+        - truncated
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        checkpoint_id:
+          type: string
+          pattern: '^cp_[0-9A-Za-z_-]{8,64}$'
+        turn_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalSnapshotFile'
+        diff:
+          type: string
+        truncated:
+          type: boolean
 
     # ---------------------------------------------------------------------
     # 记忆语义检索（P3 / T38）

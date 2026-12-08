@@ -75,7 +75,7 @@ export function useSafeZone() {
 
   /**
    * 左侧栏。真实 DOM 有两种形态（以 AppSidebar.vue 实测为准，不是设计稿拍脑袋）：
-   *   - >768px：桌面停靠态，.side 恒在（260 × 满高），没有「收起」这个概念；
+   *   - >768px：桌面停靠态，.side 恒在（272 × 满高），没有「收起」这个概念；
    *   - ≤768px：抽屉态，展开时追加 .is-open，收起时 transform: translateX(-100%) 移出视口。
    * 所以先取展开态，再退回停靠态；离屏抽屉会被 clamp 成 w=0 自动丢弃。
    */

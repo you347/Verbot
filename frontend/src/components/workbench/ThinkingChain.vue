@@ -9,9 +9,17 @@
  * 真实性约束：N / 用时 / 阶段全部来自传入的真实步骤与耗时；本组件不取数、不造数。
  * 计时说明：不做秒表自增（那是用定时器"演"进度）；「用时」只取真实 duration_ms 汇总。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import ThinkingStepItem from './ThinkingStepItem.vue'
 import type { ThinkingStep } from './thinkingChain.types'
+
+/**
+ * 进行中活动指示器（LeiBox ai-generating 点阵的紧凑适配版，见 components/leibox/ai-generating/）。
+ * 异步懒加载：动画代码不进首屏主包；加载中/失败时渲染为空，不影响思考链自身的文案与渲染。
+ */
+const AgentActivityDots = defineAsyncComponent(
+  () => import('@/components/leibox/ai-generating/AgentActivityDots.vue')
+)
 
 const props = withDefaults(
   defineProps<{
@@ -119,7 +127,7 @@ watch(
       <svg class="chain__arrow" :class="{ 'is-collapsed': !expanded }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="m6 9 6 6 6-6" />
       </svg>
-      <span v-if="is_thinking" class="chain__pulse" aria-hidden="true" />
+      <AgentActivityDots v-if="is_thinking" class="chain__activity" :size="30" />
       <span class="chain__label">{{ head_label }}</span>
       <span v-if="head_meta" class="chain__meta">{{ head_meta }}</span>
     </button>
@@ -196,25 +204,10 @@ watch(
   color: var(--st-error, #ff5a47);
 }
 
-/* 进行中的呼吸点 */
-.chain__pulse {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--st-running, #2fd08a);
-  animation: chain-pulse 1.2s ease-in-out infinite;
-}
-@keyframes chain-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
+/* 进行中的活动点阵：颜色取运行态令牌，随主题亮暗切换（点间明暗由组件内部 opacity/scale 完成） */
+.chain__activity {
+  color: var(--st-running, #2fd08a);
+  opacity: 0.92;
 }
 
 /* 时间线折叠：grid-template-rows 0fr↔1fr，收起高度严格等于内容高度 */
@@ -240,10 +233,6 @@ watch(
   .chain__timeline,
   .chain__arrow {
     transition: none;
-  }
-  .chain__pulse {
-    animation: none;
-    opacity: 1;
   }
 }
 </style>
