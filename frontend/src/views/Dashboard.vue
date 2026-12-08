@@ -16,9 +16,9 @@
  *   3. budget_exceeded 直接读字段，不猜摘要；错误原因外露在会话流与输入条上方；
  *   4. 轮询只用于「拉真实状态」，不用于推进任何步骤/百分比。
  * 说明：宽屏两栏（中栏会话流 + 右栏任务追踪）。左侧栏由 AppLayout 统一提供（全路由唯一），
- * 本页不再自渲染侧栏；窄屏（<1080）右栏变抽屉，<768 左侧栏由 AppLayout 转成抽屉。
+ * 本页不再自渲染侧栏；窄屏（<1320）右栏变抽屉，<768 左侧栏由 AppLayout 转成抽屉。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
@@ -26,6 +26,7 @@ import TaskDrawer from '@/components/workbench/TaskDrawer.vue'
 import ClarifyCard from '@/components/workbench/ClarifyCard.vue'
 import QueueBar from '@/components/workbench/QueueBar.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
+import QuickActionWheel from '@/components/workbench/QuickActionWheel.vue'
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import OutputPreview from '@/components/OutputPreview.vue'
@@ -72,6 +73,7 @@ import {
   stagePriority,
   type Attachment,
   type PermissionMode,
+  type TaskDetail,
   type TaskStage,
   type TaskStageGroup
 } from '@/api/task'
@@ -108,6 +110,27 @@ const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
 /** 新任务权限模式（手动 / 自动 / 完全访问）；仅新建任务时下发 */
 const composer_permission = ref<PermissionMode>('workspace_write')
+
+const PERMISSION_MODES: readonly PermissionMode[] = [
+  'read_only',
+  'workspace_write',
+  'auto',
+  'danger_full_access'
+]
+
+/**
+ * 恢复任务创建时的计划/自主模式与权限模式。
+ * 任务详情是权威来源；旧任务没有 permission_mode 时保留当前值，不伪造历史选择。
+ */
+function apply_task_composer_settings(task: TaskDetail): void {
+  if (task.command_mode === 'plan' || task.command_mode === 'goal') {
+    composer_mode.value = task.command_mode
+  }
+  const mode = task.permission_mode
+  if (mode && PERMISSION_MODES.includes(mode)) {
+    composer_permission.value = mode
+  }
+}
 /** 输入条文本（可被空态建议胶囊预填） */
 const composer_text = ref('')
 /** 输入条附件（用户可增删；随「创建任务」提交为 attachments） */
@@ -148,6 +171,41 @@ const starter_pills = [
 /** 胶囊点击：填入输入框（不自动发送，用户仍可修改） */
 function apply_pill(prompt: string): void {
   composer_text.value = prompt
+}
+
+/* --------------------------- 空态快捷操作轮 / 环境点阵 --------------------------- */
+/**
+ * 环境点阵（Ambient Dots）：复用 LeiBox ai-generating 点阵的紧凑适配版，
+ * 异步懒加载（首屏不抢主包），纯装饰、aria-hidden、pointer-events:none。
+ */
+const AgentActivityDots = defineAsyncComponent(
+  () => import('@/components/leibox/ai-generating/AgentActivityDots.vue')
+)
+
+/** 快捷轮的非「聚焦输入」动作 → 现有页面路由（只跳转，不改任何业务状态） */
+const QUICK_ACTION_ROUTES: Record<string, string> = {
+  search: '/search',
+  tools: '/tools',
+  agents: '/agents',
+  schedules: '/schedules',
+  voice: '/voice'
+}
+
+/**
+ * 空态快捷轮 select：
+ * - focus：只把焦点交给输入框（等 ComposerBar 渲染完再聚焦）；
+ * - 其余：走既有路由（/search、/tools、/agents、/schedules、/voice）。
+ */
+function handle_quick_action(key: string): void {
+  if (key === 'focus') {
+    void nextTick(() => {
+      const el = document.querySelector<HTMLTextAreaElement>('.composer__box textarea')
+      el?.focus()
+    })
+    return
+  }
+  const target = QUICK_ACTION_ROUTES[key]
+  if (target) void router.push(target)
 }
 
 /* -------------------------------- 数据派生 -------------------------------- */
@@ -656,7 +714,7 @@ function start_task_poll(): void {
 }
 
 /* --------------------------- 响应式（中栏 + 右栏） --------------------------- */
-/** <1080：右栏变抽屉 */
+/** <1320：右栏变抽屉（1200–1319 中栏会被右栏挤窄，故提前收起） */
 const narrow = ref(false)
 const tracker_drawer = ref(false)
 
@@ -756,7 +814,7 @@ onMounted(() => {
 })
 
 function sync_media(): void {
-  const tracker_mq = window.matchMedia('(max-width: 1079px)')
+  const tracker_mq = window.matchMedia('(max-width: 1319px)')
   narrow.value = tracker_mq.matches
   mq_narrow = tracker_mq
   tracker_mq.addEventListener('change', on_narrow_change)
@@ -814,9 +872,7 @@ async function select_task(task_id: number): Promise<void> {
   composer_workspace.value = task.workspace_path || ''
   composer_agent_id.value = task.agent_id
   composer_attachments.value = task.attachments ?? []
-  if (task.command_mode === 'plan' || task.command_mode === 'goal') {
-    composer_mode.value = task.command_mode
-  }
+  apply_task_composer_settings(task)
 
   await Promise.allSettled([
     session_store.openSession(task.session_id ?? `legacy-${task.id}`),
@@ -881,6 +937,10 @@ async function open_session_route(session_id: string): Promise<void> {
     agent_store.fetchAgentDetail(latest.agent_id),
     load_outputs()
   ])
+  const latest_detail = task_store.current_task
+  if (latest_detail && latest_detail.id === latest.id) {
+    apply_task_composer_settings(latest_detail)
+  }
   if (TERMINAL_STATUSES.includes(String(latest.status))) {
     stop_task_poll()
   } else {
@@ -1452,9 +1512,15 @@ watch(
         <button type="button" class="wb__error-act" @click="retry_event_trace">重试</button>
       </div>
 
-      <!-- 空态：居中标题 + 居中 Composer（max 720）+ 一行 36px 胶囊 -->
+      <!-- 空态：居中标题（上下留白加大）+ 居中 Composer（max 800）+ 一行 32px 胶囊 + 快捷操作轮 -->
       <div v-if="selected_task_id == null" class="empty">
-        <h1 class="empty__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h1>
+        <div class="empty__hero">
+          <!-- 环境点阵：标题背后的低透明度装饰层（不拦截点击、不进阅读顺序） -->
+          <div class="empty__ambient" aria-hidden="true">
+            <AgentActivityDots :size="150" />
+          </div>
+          <h1 class="empty__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h1>
+        </div>
 
         <div class="empty__composer">
           <ComposerBar
@@ -1514,70 +1580,78 @@ watch(
             {{ p.label }}
           </button>
         </div>
+
+        <!-- LeiBox soft-action-wheel 适配版：6 个动作顺时针错峰成环；只发 select，由本页决定路由/聚焦 -->
+        <div class="empty__wheel">
+          <QuickActionWheel @select="handle_quick_action" />
+        </div>
       </div>
 
       <!-- 会话态 -->
       <template v-else>
-        <!-- 多 Agent 并发状态（原任务中心的面板迁移到工作台，默认收起，选择记在本地） -->
-        <section class="collab">
-          <button
-            type="button"
-            class="collab__head"
-            :aria-expanded="collab_open"
-            aria-controls="wb-collab"
-            @click="toggle_collab"
-          >
-            <span class="collab__title">多 Agent 并发状态</span>
-            <span class="collab__hint">子任务拆解与并发进度 · 实时通道驱动</span>
-            <svg class="collab__chev" :class="{ 'is-closed': !collab_open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
-          <div v-if="collab_open" id="wb-collab" class="collab__body">
-            <MultiAgentPanel :refresh_ms="0" />
-          </div>
-        </section>
+        <!-- 顶部两条折叠栏收进统一工具条：同一列宽 / 圆角 / 背景 / 间距，降低顶部视觉噪音 -->
+        <div class="wb-tools">
+          <!-- 多 Agent 并发状态（原任务中心的面板迁移到工作台，默认收起，选择记在本地） -->
+          <section class="collab">
+            <button
+              type="button"
+              class="collab__head"
+              :aria-expanded="collab_open"
+              aria-controls="wb-collab"
+              @click="toggle_collab"
+            >
+              <span class="collab__title">多 Agent 并发状态</span>
+              <span class="collab__hint">子任务拆解与并发进度 · 实时通道驱动</span>
+              <svg class="collab__chev" :class="{ 'is-closed': !collab_open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <div v-if="collab_open" id="wb-collab" class="collab__body">
+              <MultiAgentPanel :refresh_ms="0" />
+            </div>
+          </section>
 
-        <!--
-          本会话任务大纲（替代旧「按阶段」整页切换器）：默认收起；展开是**轮次顺序扁平列表**。
-          点击只滚动到对应任务卡 + 闪光 1.2s（jump_to_task），不切视图/不改路由/不重渲/不增删流中 DOM。
-          大纲按钮不带 data-round / data-se-task-card，避免污染流中轮次/卡片计数。
-        -->
-        <section v-if="outline_items.length" class="outline" data-se-outline>
-          <button
-            type="button"
-            class="outline__toggle"
-            :aria-expanded="outline_open"
-            @click="outline_open = !outline_open"
-          >
-            <span class="outline__caret" :class="{ 'is-open': outline_open }" aria-hidden="true">▸</span>
-            <span class="outline__title">本会话任务</span>
-            <span class="outline__count">共 {{ round_count }} 轮</span>
-            <span
-              v-if="session_stage"
-              class="stage-badge"
-              :class="`stage-badge--${stageGroup(session_stage)}`"
-              title="取会话内任务中优先级最高的阶段"
-            >{{ stageLabel(session_stage) }}</span>
-          </button>
-          <ol v-show="outline_open" class="outline__list">
-            <li v-for="item in outline_items" :key="item.id">
-              <button
-                type="button"
-                class="outline__item"
-                :class="{ 'is-current': item.id === selected_task_id }"
-                :title="`滚动到第 ${item.round} 轮`"
-                @click="outline_jump(item)"
-              >
-                <span class="outline__round">{{ item.round }}</span>
-                <span class="outline__item-title">{{ item.title }}</span>
-                <span v-if="item.stage" class="stage-badge" :class="`stage-badge--${item.group}`">
-                  {{ stageLabel(item.stage) }}
-                </span>
-              </button>
-            </li>
-          </ol>
-        </section>
+          <!--
+            本会话任务大纲（替代旧「按阶段」整页切换器）：默认收起；展开是**轮次顺序扁平列表**。
+            点击只滚动到对应任务卡 + 闪光 1.2s（jump_to_task），不切视图/不改路由/不重渲/不增删流中 DOM。
+            大纲按钮不带 data-round / data-se-task-card，避免污染流中轮次/卡片计数。
+          -->
+          <section v-if="outline_items.length" class="outline" data-se-outline>
+            <button
+              type="button"
+              class="outline__toggle"
+              :aria-expanded="outline_open"
+              @click="outline_open = !outline_open"
+            >
+              <span class="outline__caret" :class="{ 'is-open': outline_open }" aria-hidden="true">▸</span>
+              <span class="outline__title">本会话任务</span>
+              <span class="outline__count">共 {{ round_count }} 轮</span>
+              <span
+                v-if="session_stage"
+                class="stage-badge"
+                :class="`stage-badge--${stageGroup(session_stage)}`"
+                title="取会话内任务中优先级最高的阶段"
+              >{{ stageLabel(session_stage) }}</span>
+            </button>
+            <ol v-show="outline_open" class="outline__list">
+              <li v-for="item in outline_items" :key="item.id">
+                <button
+                  type="button"
+                  class="outline__item"
+                  :class="{ 'is-current': item.id === selected_task_id }"
+                  :title="`滚动到第 ${item.round} 轮`"
+                  @click="outline_jump(item)"
+                >
+                  <span class="outline__round">{{ item.round }}</span>
+                  <span class="outline__item-title">{{ item.title }}</span>
+                  <span v-if="item.stage" class="stage-badge" :class="`stage-badge--${item.group}`">
+                    {{ stageLabel(item.stage) }}
+                  </span>
+                </button>
+              </li>
+            </ol>
+          </section>
+        </div>
 
         <ConversationPanel
           ref="panel_ref"
@@ -1683,7 +1757,7 @@ watch(
       </template>
     </div>
 
-    <!-- 右栏：≥1080 内嵌 360px -->
+    <!-- 右栏：≥1320 内嵌 420px -->
     <TaskTrackerPanel
       v-if="!narrow && tracker_visible"
       class="wb__tracker"
@@ -1701,7 +1775,7 @@ watch(
       @preview="open_preview"
     />
 
-    <!-- <1080：右栏抽屉 -->
+    <!-- <1320：右栏抽屉（宽度仍 420px，窄屏收成 92vw） -->
     <Teleport to="body">
       <Transition name="wb-drawer">
         <div v-if="narrow && tracker_drawer" class="wb-drawer-root">
@@ -1809,57 +1883,99 @@ watch(
   align-items: center;
   justify-content: center;
   overflow-y: auto;
-  padding: 24px 16px 56px;
+  padding: clamp(32px, 6vh, 64px) 16px 56px;
+}
+
+.empty__hero {
+  position: relative;
+  width: 100%;
+  max-width: 800px;
+  display: flex;
+  justify-content: center;
+  margin: 0 0 clamp(28px, 4.5vh, 40px);
+}
+
+/* 环境点阵层：低透明度装饰，压在标题/Composer 之下，永不拦截点击 */
+.empty__ambient {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150px;
+  height: 150px;
+  transform: translate(-50%, -50%);
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent, #ececec);
+  opacity: 0.22;
+  pointer-events: none;
+  /* 边缘柔化：点阵圆场不吃硬边，避免像“加载中” */
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 42%, transparent 76%);
+  mask-image: radial-gradient(circle at 50% 50%, #000 42%, transparent 76%);
 }
 
 .empty__title {
-  margin: 0 0 32px;
+  position: relative;
+  z-index: 1;
+  margin: 0;
   text-align: center;
-  font-size: 26px;
+  font-size: clamp(26px, 2vw + 14px, 32px);
   font-weight: 400;
   letter-spacing: -0.01em;
   line-height: 1.25;
   color: var(--text, #ececec);
 }
-@media (min-width: 640px) {
-  .empty__title {
-    font-size: 30px;
-  }
-}
 
 .empty__composer {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  max-width: 720px;
+  max-width: 800px;
 }
 
 .empty__pills {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
-  margin-top: 20px;
-  max-width: 720px;
+  gap: 6px;
+  margin-top: 18px;
+  max-width: 800px;
 }
 
-/* 单个胶囊：36px / 全圆角 / 13px */
+/* 快捷操作轮挂载位：与胶囊同节奏的居中留白，不挤占 Composer，不产生横向溢出 */
+.empty__wheel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
+  padding-bottom: 4px;
+}
+
+/* 单个胶囊：32px / 全圆角 / 12px（比 Composer 低一档，收成辅助入口） */
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 14px;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   border-radius: var(--radius-pill, 999px);
   background: transparent;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   font-family: inherit;
-  font-size: 13px;
-  color: var(--text, #ececec);
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .pill:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+  color: var(--text, #ececec);
 }
 .pill__icon {
   flex: none;
@@ -1877,32 +1993,62 @@ watch(
   color: var(--pill-i4);
 }
 
-/* ======================= 多 Agent 并发面板（可折叠） ======================= */
-.collab {
+/* ======================= 会话态顶部工具条（并发 + 大纲统一观感） ======================= */
+/* 外层负责列宽与留白：max-width 多留 32px 抵消左右 16px 内边距，
+   使工具条与消息正文（.stream__inner）严格同宽。 */
+.wb-tools {
   flex: none;
-  padding: 0 16px;
+  width: 100%;
+  max-width: calc(var(--content-w, 768px) + 32px);
+  margin: 0 auto;
+  padding: 8px 16px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.collab__head {
+.collab,
+.outline {
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* 两条折叠栏共用一套工具条形体：同宽 / 同圆角 / 同底色 / 同内距 */
+.collab__head,
+.outline__toggle {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  max-width: var(--content-w, 768px);
-  margin: 0 auto;
-  padding: 6px 4px;
-  border: none;
-  background: transparent;
+  min-height: 34px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 8px);
+  background: color-mix(in srgb, var(--surface-2, #2b2b2b) 62%, transparent);
+  color: var(--text-3, #9b9b9b);
   font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
   text-align: left;
   cursor: pointer;
-  color: var(--text-3, #9b9b9b);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
-.collab__head:hover {
+.collab__head:hover,
+.outline__toggle:hover {
+  background: color-mix(in srgb, var(--surface-3, #303030) 72%, transparent);
+  border-color: var(--border, rgba(255, 255, 255, 0.1));
   color: var(--text-2, #b4b4b4);
 }
 .collab__title {
+  flex: none;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
+  color: var(--text-2, #b4b4b4);
 }
 .collab__hint {
   min-width: 0;
@@ -1922,8 +2068,7 @@ watch(
   transform: rotate(-90deg);
 }
 .collab__body {
-  max-width: var(--content-w, 768px);
-  margin: 0 auto 8px;
+  margin: 8px 0 2px;
 }
 @media (prefers-reduced-motion: reduce) {
   .collab__chev {
@@ -1932,32 +2077,6 @@ watch(
 }
 
 /* ======================= 本会话任务大纲（轮次导航，默认收起） ======================= */
-.outline {
-  flex: none;
-  box-sizing: border-box;
-  width: 100%;
-  max-width: var(--content-w, 768px);
-  margin: 0 auto 8px;
-  padding: 0 16px;
-}
-.outline__toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 8px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-md, 8px);
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  color: var(--text-2, #b4b4b4);
-  font: inherit;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.outline__toggle:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-  color: var(--text, #ececec);
-}
 .outline__caret {
   flex: none;
   font-size: 11px;
@@ -1971,6 +2090,7 @@ watch(
   flex: none;
   font-size: 12px;
   font-weight: 600;
+  color: var(--text-2, #b4b4b4);
 }
 .outline__count {
   flex: 1;
@@ -1981,7 +2101,7 @@ watch(
 }
 .outline__list {
   list-style: none;
-  margin: 4px 0 0;
+  margin: 6px 0 2px;
   padding: 4px;
   max-height: 240px;
   overflow-y: auto;
@@ -2126,11 +2246,27 @@ watch(
 }
 
 .wb__composer {
+  position: relative;
+  isolation: isolate;
   flex: none;
   width: 100%;
-  max-width: var(--content-w, 768px);
+  /* 多留 32px 抵消左右 padding：Composer 主体与消息正文同宽 */
+  max-width: calc(var(--content-w, 768px) + 32px);
   margin: 0 auto;
   padding: 8px 16px 16px;
+}
+
+/* 输入区上沿的轻微渐变遮罩：让滚动中的消息在 Composer 前自然淡出，
+   只是一层背景（pointer-events: none），不遮挡内容、不改变点击区域。 */
+.wb__composer::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -16px;
+  height: 16px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--bg, #212121) 25%, transparent);
 }
 
 /* 预算叫停面板：替代输入框，只给结论与下一步 */
@@ -2165,7 +2301,7 @@ watch(
   color: var(--text-3, #9b9b9b);
 }
 
-/* ======================= 右栏抽屉（<1080） ======================= */
+/* ======================= 右栏抽屉（<1200） ======================= */
 .wb-drawer-root {
   position: fixed;
   inset: 0;
@@ -2180,7 +2316,7 @@ watch(
 }
 .wb-drawer {
   position: relative;
-  width: min(380px, 92vw);
+  width: min(420px, 92vw);
   height: 100%;
   display: flex;
   min-height: 0;

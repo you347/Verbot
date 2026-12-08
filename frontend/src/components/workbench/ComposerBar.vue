@@ -743,7 +743,18 @@ onMounted(() => {
 
 <template>
   <div class="composer">
-    <div class="composer__box">
+    <div
+      class="composer__box"
+      :class="{ 'is-dictating': dictation_phase === 'recording', 'is-sending': submitting }"
+    >
+      <!--
+        装饰光效层（纯视觉）：录音时从边缘升起柔光，发送时一次扫光。
+        两层都在 z-index:-1（盒子 isolation:isolate 内），只画在输入面底色之上、文字之下；
+        全部 pointer-events:none，不参与布局、不影响 textarea 自适应 / IME / 附件 / 听写。
+      -->
+      <span class="composer__glow" aria-hidden="true"></span>
+      <span class="composer__sweep" aria-hidden="true"></span>
+
       <!-- 内联菜单：/ 斜杠命令 与 @ 上下文引用（挂在输入框上方，不遮内容） -->
       <Transition name="cmenu">
         <div
@@ -1021,14 +1032,194 @@ onMounted(() => {
 
 .composer__box {
   position: relative;
-  background: var(--surface-3, #303030);
+  /* 自成层叠上下文：录音/发送光效层用 z-index:-1 压在底色之上、内容之下 */
+  isolation: isolate;
+  /* 语音光效取色（视觉参考 LeiBox voice-glow）：全部由主题状态令牌混出，双主题自动适配 */
+  --voice-a: var(--st-done, #5b9bff);
+  --voice-b: var(--st-running, #2fd08a);
+  --voice-c: color-mix(in srgb, var(--st-done, #5b9bff) 58%, var(--st-idle, #667c8d));
+  /* 层次：输入面比页面高一档，再从顶部扫一层 3% 的极浅高光 —— 有层次但不是玻璃 */
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, transparent) 0%, transparent 42%),
+    var(--surface-3, #303030);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   border-radius: var(--radius-composer, 26px);
   box-shadow: var(--composer-shadow, none);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    outline-color 160ms ease,
+    transform 160ms ease;
 }
-.composer__box:focus-within {
+.composer__box:hover {
   border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+}
+/* 聚焦：中性 accent ring（--ring 降到 42%）+ 1px 抬升；只做视觉，不动高度与自适应 */
+.composer__box:focus-within {
+  border-color: var(--border-accent, rgba(255, 255, 255, 0.22));
+  outline: 3px solid color-mix(in srgb, var(--ring, rgba(255, 255, 255, 0.3)) 42%, transparent);
+  outline-offset: 1px;
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.2));
+  transform: translateY(-1px);
+}
+
+/* ==========================================================================
+ * 录音 / 发送光效（视觉参考 LeiBox voice-glow 的「光从边缘升起」概念，纯 CSS）
+ * --------------------------------------------------------------------------
+ * 原则：
+ *   - 只画在输入面底色之上、文字之下（z-index:-1 + isolation），不压字、不遮控件；
+ *   - 全部 pointer-events:none，零布局参与（不改 textarea 高度、IME、附件、权限、听写）；
+ *   - 低饱和、小面积：暗色用 8%–20% 混色，亮色随主题令牌自然压深；
+ *   - 录音呼吸做长周期（2.8s+），发送只跑一次（≤700ms），不持续闪烁。
+ * ========================================================================== */
+
+.composer__glow,
+.composer__sweep {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: calc(var(--radius-composer, 26px) + 1px);
+  pointer-events: none;
+  /* 兜底：任何意外溢出都不产生可交互区域 */
+  overflow: hidden;
+}
+
+/* 录音：底部两角升起蓝 / 绿柔光，中段带一层极淡的蓝紫过渡 */
+.composer__glow {
+  opacity: 0;
+  background:
+    radial-gradient(
+      88% 120% at 10% 124%,
+      color-mix(in srgb, var(--voice-a) 20%, transparent) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      84% 118% at 92% 126%,
+      color-mix(in srgb, var(--voice-b) 16%, transparent) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      120% 92% at 50% 118%,
+      color-mix(in srgb, var(--voice-c) 12%, transparent) 0%,
+      transparent 58%
+    );
+  transition: opacity 320ms ease;
+}
+/* 底缘一道流动的细光：录音时轻微横向流动（4.2s，慢且低透明） */
+.composer__glow::after {
+  content: '';
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 1px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--voice-a) 70%, transparent) 30%,
+    color-mix(in srgb, var(--voice-b) 70%, transparent) 55%,
+    color-mix(in srgb, var(--voice-c) 60%, transparent) 72%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  filter: blur(1.5px);
+  opacity: 0;
+  transition: opacity 320ms ease;
+}
+
+.composer__box.is-dictating .composer__glow {
+  opacity: 1;
+  animation: composer-voice-breathe 3.2s ease-in-out infinite;
+}
+.composer__box.is-dictating .composer__glow::after {
+  opacity: 0.55;
+  animation: composer-voice-flow 4.2s linear infinite;
+}
+/* 录音描边：极轻的状态色描边 + 一圈贴边微光；不改 outline（focus ring 仍归 focus-within） */
+.composer__box.is-dictating {
+  border-color: color-mix(in srgb, var(--voice-a) 36%, var(--border, rgba(255, 255, 255, 0.1)));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--voice-a) 16%, transparent),
+    0 6px 22px -16px color-mix(in srgb, var(--voice-a) 55%, transparent),
+    0 12px 34px -26px color-mix(in srgb, var(--voice-b) 50%, transparent);
+}
+/* 录音时主键同步轻微 pulse（停止键不参与，语义与配色都归状态色） */
+.composer__box.is-dictating .primary-btn:not(.is-stop) {
+  animation: composer-voice-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes composer-voice-breathe {
+  0%,
+  100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes composer-voice-flow {
+  from {
+    background-position: 0% 0;
+  }
+  to {
+    background-position: 220% 0;
+  }
+}
+@keyframes composer-voice-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--voice-a) 26%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--voice-a) 10%, transparent);
+  }
+}
+
+/* 发送：一次短促扫光（由左向右掠过输入面，640ms 跑一次即止） */
+.composer__sweep {
+  opacity: 0;
+  background: linear-gradient(
+    104deg,
+    transparent 32%,
+    color-mix(in srgb, var(--text, #ececec) 9%, transparent) 50%,
+    transparent 68%
+  );
+  background-size: 240% 100%;
+  background-position: 130% 0;
+}
+.composer__box.is-sending .composer__sweep {
+  animation: composer-send-sweep 640ms cubic-bezier(0.4, 0, 0.2, 1) 1 both;
+}
+/* 发送描边：比录音更中性的强调色（不抢录音的状态语义） */
+.composer__box.is-sending {
+  border-color: color-mix(in srgb, var(--accent, #ececec) 28%, var(--border, rgba(255, 255, 255, 0.1)));
+}
+/* 主键同步一次外扩光环，与扫光同时结束 */
+.composer__box.is-sending .primary-btn:not(.is-stop) {
+  animation: composer-send-ring 640ms ease-out 1;
+}
+
+@keyframes composer-send-sweep {
+  0% {
+    opacity: 0;
+    background-position: 130% 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    background-position: -130% 0;
+  }
+}
+@keyframes composer-send-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent, #ececec) 34%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 9px transparent;
+  }
 }
 
 .composer__ctx {
@@ -1142,39 +1333,53 @@ onMounted(() => {
   font-size: 16px;
   line-height: 24px;
   color: var(--text, #ececec);
+  caret-color: var(--accent, #ececec);
 }
 .composer__box textarea::placeholder {
   color: var(--text-3, #9b9b9b);
+  opacity: 0.9;
 }
 .composer__box textarea:focus {
   outline: none;
   box-shadow: none;
 }
 
-/* 底部工具条：一行，左右分组 */
+/* 底部工具条：一行，左右分组（左=上下文，右=动作） */
 .composer__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px 8px 10px;
+  padding: 4px 10px 9px 12px;
   flex-wrap: wrap;
 }
 .composer__left,
 .composer__right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 .composer__left {
   flex: 1 1 auto;
   flex-wrap: wrap;
-  row-gap: 2px;
+  row-gap: 4px;
 }
 .composer__right {
   flex: none;
+  gap: 4px;
   margin-left: auto;
+  padding-left: 10px;
+}
+/* 动作组与上下文组之间的发丝分隔：分组一眼可见（窄屏换行时收起） */
+.composer__right::before {
+  content: '';
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin-right: 4px;
+  border-radius: 1px;
+  background: var(--border, rgba(255, 255, 255, 0.1));
 }
 .tool-btn,
 .agent-pick,
@@ -1182,6 +1387,16 @@ onMounted(() => {
 .perm-pick {
   flex: none;
   white-space: nowrap;
+}
+/* 上下文组（工作区 / Agent）与行为组（模式 / 权限）之间留 4px 断点 */
+.agent-pick {
+  margin-left: 2px;
+}
+.mode-switch {
+  margin-left: 4px;
+}
+.perm-pick {
+  margin-left: 2px;
 }
 
 .icon-btn {
@@ -1201,6 +1416,14 @@ onMounted(() => {
 }
 .icon-btn:hover:not(:disabled) {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.icon-btn:active:not(:disabled) {
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+}
+.icon-btn:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
 }
 .icon-btn:disabled {
   opacity: 0.5;
@@ -1262,11 +1485,19 @@ onMounted(() => {
   cursor: pointer;
   transition: background 120ms ease;
 }
-.tool-btn:hover {
+.tool-btn:hover:not(:disabled) {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.tool-btn:active:not(:disabled) {
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+}
+.tool-btn:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
 }
 .tool-btn.has-value {
   background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
 }
 /* 会话锁定的上下文：可读但不可改（不做「假禁用」，靠 cursor + 降透明度表达） */
 .tool-btn:disabled,
@@ -1301,6 +1532,9 @@ onMounted(() => {
 .agent-pick:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
 }
+.agent-pick:active {
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+}
 .agent-pick.is-locked {
   opacity: 0.62;
 }
@@ -1321,6 +1555,11 @@ onMounted(() => {
 }
 .agent-pick__select:focus {
   outline: none;
+}
+.agent-pick__select:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
+  border-radius: var(--radius-sm, 6px);
 }
 .agent-pick__select:disabled {
   cursor: default;
@@ -1349,6 +1588,9 @@ onMounted(() => {
 .perm-pick:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
 }
+.perm-pick:active {
+  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+}
 .perm-pick.is-danger {
   background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
 }
@@ -1369,6 +1611,11 @@ onMounted(() => {
 }
 .perm-pick__select:focus {
   outline: none;
+}
+.perm-pick__select:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
+  border-radius: var(--radius-sm, 6px);
 }
 .perm-pick__select option {
   background: var(--surface-elevated, #303030);
@@ -1406,14 +1653,20 @@ onMounted(() => {
 }
 .mode-switch__btn:hover {
   color: var(--text-2, #b4b4b4);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+}
+.mode-switch__btn:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: -1px;
 }
 .mode-switch__btn.on {
   background: var(--surface, #262626);
   color: var(--text, #ececec);
   font-weight: 500;
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.2));
 }
 
-/* 圆形主键 32px：实底 --accent */
+/* 圆形主键 32px：实底 --accent（hover 提亮 + ring，active 收一下，反馈明确） */
 .primary-btn {
   display: inline-flex;
   align-items: center;
@@ -1427,10 +1680,24 @@ onMounted(() => {
   background: var(--accent, #ececec);
   color: var(--accent-contrast, #0d0d0d);
   cursor: pointer;
-  transition: opacity 120ms ease, background 120ms ease;
+  transition:
+    background 120ms ease,
+    box-shadow 140ms ease,
+    transform 120ms ease,
+    opacity 120ms ease;
 }
-.primary-btn:hover:not(:disabled) {
+.primary-btn:hover:not(:disabled):not(.is-stop) {
   background: var(--accent-hover, #ffffff);
+  box-shadow: 0 0 0 3px var(--accent-tint, rgba(255, 255, 255, 0.1));
+  transform: translateY(-1px);
+}
+.primary-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.96);
+  box-shadow: none;
+}
+.primary-btn:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 2px;
 }
 .primary-btn:disabled,
 .primary-btn.is-disabled,
@@ -1441,6 +1708,10 @@ onMounted(() => {
 .primary-btn.is-stop {
   background: var(--st-error, #ff5a47);
   color: #ffffff;
+}
+.primary-btn.is-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--st-error, #ff5a47) 86%, #000000);
+  box-shadow: 0 0 0 3px var(--st-error-tint, rgba(255, 90, 71, 0.16));
 }
 .primary-btn.is-pending {
   animation: composer-pulse 1.4s ease-in-out infinite;
@@ -1594,9 +1865,42 @@ onMounted(() => {
   .cmenu-leave-active,
   .primary-btn.is-pending,
   .icon-btn__spinner,
-  .primary-btn__spinner {
+  .primary-btn__spinner,
+  .icon-btn.is-recording {
     animation: none;
     transition: none;
+  }
+  /* 光效降级：停掉呼吸 / 流动 / 扫光，只保留一层静态微光（状态仍可辨） */
+  .composer__box.is-dictating .composer__glow {
+    animation: none;
+    opacity: 0.55;
+  }
+  .composer__box.is-dictating .composer__glow::after {
+    animation: none;
+    opacity: 0.35;
+  }
+  .composer__box.is-dictating .primary-btn:not(.is-stop),
+  .composer__box.is-sending .primary-btn:not(.is-stop),
+  .composer__box.is-sending .composer__sweep {
+    animation: none;
+  }
+  .composer__box.is-sending .composer__sweep {
+    opacity: 0;
+  }
+  .composer__glow {
+    transition: none;
+  }
+  .composer__box,
+  .icon-btn,
+  .tool-btn,
+  .mode-switch__btn,
+  .primary-btn {
+    transition: none;
+  }
+  .composer__box:focus-within,
+  .primary-btn:hover:not(:disabled),
+  .primary-btn:active:not(:disabled) {
+    transform: none;
   }
 }
 
@@ -1604,6 +1908,12 @@ onMounted(() => {
   .composer__bar {
     padding: 2px 6px 6px 8px;
     align-items: flex-end;
+  }
+  .composer__right {
+    padding-left: 0;
+  }
+  .composer__right::before {
+    display: none;
   }
   .tool-btn {
     padding: 0 8px;

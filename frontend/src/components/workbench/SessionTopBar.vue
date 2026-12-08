@@ -237,7 +237,7 @@ function on_sync_retry(): void {
         <span v-if="state_view.detail" class="now__detail">{{ state_view.detail }}</span>
       </span>
 
-      <!-- 追踪面板开关（≥1080 内嵌 / <1080 抽屉） -->
+      <!-- 追踪面板开关（≥1320 内嵌 / <1320 抽屉） -->
       <button
         v-if="show_tracker"
         type="button"
@@ -258,7 +258,7 @@ function on_sync_retry(): void {
 </template>
 
 <style scoped>
-/* 几何照 clone：h-52 / px-12 / 左右两端 */
+/* 几何照 clone：h-52 / 左右 16px 内距（与右栏追踪面板标题同基线） */
 .topbar {
   position: relative;
   display: flex;
@@ -267,7 +267,7 @@ function on_sync_retry(): void {
   gap: 12px;
   height: var(--topbar-h, 52px);
   flex: none;
-  padding: 0 12px;
+  padding: 0 16px;
 }
 
 .topbar__left,

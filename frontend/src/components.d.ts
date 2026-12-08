@@ -11,10 +11,13 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AgentActivityDots: typeof import('./components/leibox/ai-generating/AgentActivityDots.vue')['default']
     AgentCard: typeof import('./components/AgentCard.vue')['default']
     AppIcon: typeof import('./components/shell/AppIcon.vue')['default']
     AppLayout: typeof import('./components/AppLayout.vue')['default']
     AppSidebar: typeof import('./components/shell/AppSidebar.vue')['default']
+    BorderBeam: typeof import('./components/leibox/border-beam/BorderBeam.vue')['default']
+    ChangeEvidencePanel: typeof import('./components/workbench/ChangeEvidencePanel.vue')['default']
     ClarifyCard: typeof import('./components/workbench/ClarifyCard.vue')['default']
     CommandPalette: typeof import('./components/CommandPalette.vue')['default']
     ComposerBar: typeof import('./components/workbench/ComposerBar.vue')['default']
@@ -45,6 +48,8 @@ declare module 'vue' {
     EmptyState: typeof import('./components/EmptyState.vue')['default']
     FileName: typeof import('./components/FileName.vue')['default']
     FilterBar: typeof import('./components/pages/FilterBar.vue')['default']
+    InlinePlanCard: typeof import('./components/workbench/InlinePlanCard.vue')['default']
+    InlineToolApproval: typeof import('./components/workbench/InlineToolApproval.vue')['default']
     JobOutput: typeof import('./components/workbench/JobOutput.vue')['default']
     MultiAgentPanel: typeof import('./components/MultiAgentPanel.vue')['default']
     NotificationPanel: typeof import('./components/NotificationPanel.vue')['default']
@@ -57,6 +62,7 @@ declare module 'vue' {
     PlanReviewDialog: typeof import('./components/PlanReviewDialog.vue')['default']
     ProgressBar: typeof import('./components/ProgressBar.vue')['default']
     QueueBar: typeof import('./components/workbench/QueueBar.vue')['default']
+    QuickActionWheel: typeof import('./components/workbench/QuickActionWheel.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SafeZoneReporter: typeof import('./components/shell/SafeZoneReporter.vue')['default']

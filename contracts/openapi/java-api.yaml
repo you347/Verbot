@@ -2896,6 +2896,152 @@ paths:
           description: run 不存在、不属于当前用户或任务已软删（业务码 40401，不枚举）
 
   # ===========================================================================
+  # 七·补充、任务变更证据（Wave 2，tag: task；只读）
+  #   snapshot-first：AG-4 checkpoint 提供精确 before/after + diff；
+  #   AG-4 未启用/无 checkpoint 时降级为 task_steps 写工具触碰文件（无内容 Diff）；
+  #   不提供回滚（回滚是写操作，另行定义）；不把 outputs 当变更。
+  # ===========================================================================
+  /api/v1/tasks/{task_id}/changes:
+    get:
+      operationId: taskChangesSummary
+      tags:
+        - task
+      summary: 读取任务变更证据摘要（checkpoint 列表 / 触碰文件降级）
+      description: |
+        Wave 2 已签口径（additive，只读）：
+
+        - 数据源优先级：AG-4 工作区快照 checkpoint > `task_steps` 写工具触碰文件；
+        - 有快照：`source=snapshot`、`diff_available=true`；
+        - 无快照但有写步骤：`source=steps`、`diff_available=false`、`reason_code=no_checkpoint`
+          （`snapshot_enabled=false` 时为 `snapshot_disabled`）；**不伪造 Diff**；
+        - 都没有：`available=false`、`source=none`；
+        - `outputs` 属于产物，不属于变更，不在本接口返回；
+        - 当前 checkpoint manifest 无 run_id 时 `run_id=null`，不伪造；
+        - Python 快照服务不可达 → 503（业务码 50001），不伪装成“没有变更”；
+        - owner-only：任务不存在/越权/已软删统一 404（40401，不枚举）；
+        - 路径一律相对工作区、POSIX 风格；不返回宿主绝对路径或 blob 存储路径。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（正整数）
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          description: checkpoint 条数（默认 20，最大 50）
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 50
+        - name: run_id
+          in: query
+          required: false
+          description: 可选 run_id 过滤；manifest 无 run_id 时返回空列表，不伪造
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 查询成功（data.available 可能为 false；data.reason_code 说明原因）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskChangesSummary'
+        '400':
+          description: task_id/limit/run_id 非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 任务不存在、不属于当前用户或已软删（业务码 40401，不枚举）
+        '503':
+          description: Python 快照服务不可达（业务码 50001；前端显示“证据暂不可用，可重试”）
+
+  /api/v1/tasks/{task_id}/changes/{checkpoint_id}:
+    get:
+      operationId: taskChangeSetDetail
+      tags:
+        - task
+      summary: 读取单个 checkpoint 的变更文件与 Diff（只读）
+      description: |
+        Wave 2 已签口径（additive，只读）：
+
+        - checkpoint 必须属于该 task，且请求者为任务 owner；不存在/越权统一 404；
+        - `path` 只取单个文件 Diff（大 Diff 下钻）；不传则返回聚合 Diff；
+        - 文本文件返回 unified diff；二进制只返回摘要行（additions/deletions=0）；
+        - `max_chars` 默认 200000、硬上限 500000；超限截断并置 `truncated/diff_truncated`；
+        - 路径必须相对工作区且经过安全校验；越界/绝对路径/符号链接 → 400（40001）；
+        - 不返回宿主绝对路径、workspace_path 或 blob 存储路径。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（正整数）
+          schema:
+            type: integer
+            format: int64
+        - name: checkpoint_id
+          in: path
+          required: true
+          description: 快照 checkpoint ID（cp_ 前缀）
+          schema:
+            type: string
+            pattern: '^cp_[0-9A-Za-z_-]{8,64}$'
+        - name: path
+          in: query
+          required: false
+          description: 可选单文件相对路径（POSIX）；用于大 Diff 下钻
+          schema:
+            type: string
+            maxLength: 1000
+        - name: context_lines
+          in: query
+          required: false
+          description: unified diff 上下文行数（0..10）
+          schema:
+            type: integer
+            default: 3
+            minimum: 0
+            maximum: 10
+        - name: max_chars
+          in: query
+          required: false
+          description: Diff 文本上限（默认 200000，硬上限 500000）
+          schema:
+            type: integer
+            default: 200000
+            minimum: 1
+            maximum: 500000
+      responses:
+        '200':
+          description: 查询成功（files 可能为空；diff 可能被截断）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskChangeSet'
+        '400':
+          description: 参数非法、路径越界或符号链接（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 任务/checkpoint/文件不存在、不属于当前用户或已软删（业务码 40401，不枚举）
+        '503':
+          description: Python 快照服务不可达（业务码 50001）
+
+  # ===========================================================================
   # 七·补充、会话实体（P4.5，tag: session）
   #   sessions 是一等实体；tasks.session_id 仍是关联列。列表/重命名/删除/历史均走本组接口。
   # ===========================================================================
@@ -11076,6 +11222,12 @@ components:
         command_mode:
           type: string
           description: "命令模式: plan/goal"
+        permission_mode:
+          type: string
+          nullable: true
+          description: |
+            任务级权限模式：read_only/workspace_write/auto/danger_full_access。
+            null=旧任务/未指定，前端回退到全局默认。
         status:
           type: string
           description: 任务状态
@@ -11197,6 +11349,217 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/TaskDetail'
+
+    # ---------------------------------------------------------------------
+    # 任务变更证据（Wave 2，只读；snapshot-first + steps 降级）
+    # ---------------------------------------------------------------------
+    ChangeCounts:
+      type: object
+      description: checkpoint 内各变更类型的文件数（真实计数，不推算）
+      properties:
+        added:
+          type: integer
+        modified:
+          type: integer
+        deleted:
+          type: integer
+        unchanged:
+          type: integer
+
+    ChangeCheckpoint:
+      type: object
+      description: AG-4 工作区快照 checkpoint 摘要（来自 Python SnapshotManager）
+      required:
+        - checkpoint_id
+        - created_at
+        - status
+        - file_count
+        - change_counts
+        - diff_available
+      properties:
+        checkpoint_id:
+          type: string
+          pattern: '^cp_[0-9A-Za-z_-]{8,64}$'
+        turn_id:
+          type: string
+          nullable: true
+          description: 写入轮次（当前为 `step-N`）；旧数据可为 null
+        run_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 来源 run_id；manifest 无该字段时为 null，不伪造
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - completed
+            - partial
+        file_count:
+          type: integer
+        change_counts:
+          $ref: '#/components/schemas/ChangeCounts'
+        reverted_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 已回滚时间；null=未回滚（首版只读，不提供回滚入口）
+        diff_available:
+          type: boolean
+
+    TouchedFile:
+      type: object
+      description: 无快照时的降级证据：task_steps 写工具记录（只有触碰事实，无内容 Diff）
+      required:
+        - path
+        - tool
+        - step_order
+        - status
+        - evidence
+      properties:
+        path:
+          type: string
+          description: 相对工作区、POSIX 风格路径
+        tool:
+          type: string
+          description: file_write / file_edit / apply_patch 等
+        step_order:
+          type: integer
+        status:
+          type: string
+          description: task_steps.status 原文（不归并、不伪造）
+        evidence:
+          type: string
+          enum:
+            - step
+
+    TaskChangesSummary:
+      type: object
+      required:
+        - task_id
+        - available
+        - diff_available
+        - source
+        - snapshot_enabled
+        - checkpoints
+        - touched_files
+        - truncated
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        available:
+          type: boolean
+          description: 是否存在任何变更证据（快照或触碰文件）
+        diff_available:
+          type: boolean
+          description: 是否可读取内容 Diff；steps 降级时为 false
+        source:
+          type: string
+          enum:
+            - snapshot
+            - steps
+            - none
+        snapshot_enabled:
+          type: boolean
+          description: AG-4 快照是否启用（ag_snapshot_enabled）
+        reason_code:
+          type: string
+          nullable: true
+          enum:
+            - snapshot_disabled
+            - no_checkpoint
+            - no_write_steps
+          description: 降级/为空的原因；available=true 时也可有（如 no_checkpoint）
+        checkpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeCheckpoint'
+        touched_files:
+          type: array
+          items:
+            $ref: '#/components/schemas/TouchedFile'
+        truncated:
+          type: boolean
+          description: checkpoint 列表是否因 limit 截断
+
+    ChangeFile:
+      type: object
+      required:
+        - path
+        - change_type
+        - binary
+        - before_size
+        - after_size
+        - additions
+        - deletions
+        - diff
+        - diff_truncated
+      properties:
+        path:
+          type: string
+          description: 相对工作区、POSIX 风格路径
+        change_type:
+          type: string
+          enum:
+            - added
+            - modified
+            - deleted
+        binary:
+          type: boolean
+        before_size:
+          type: integer
+        after_size:
+          type: integer
+        before_hash:
+          type: string
+          nullable: true
+        after_hash:
+          type: string
+          nullable: true
+        additions:
+          type: integer
+        deletions:
+          type: integer
+        diff:
+          type: string
+          description: unified diff；binary=true 时为摘要行
+        diff_truncated:
+          type: boolean
+
+    TaskChangeSet:
+      type: object
+      required:
+        - task_id
+        - checkpoint_id
+        - created_at
+        - files
+        - diff
+        - truncated
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        checkpoint_id:
+          type: string
+          pattern: '^cp_[0-9A-Za-z_-]{8,64}$'
+        turn_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeFile'
+        diff:
+          type: string
+          description: 聚合 unified diff；可能被 max_chars 截断
+        truncated:
+          type: boolean
 
     # ---------------------------------------------------------------------
     # 对话（文档第八节）

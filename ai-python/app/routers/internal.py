@@ -927,6 +927,104 @@ async def reindex_memories(payload: MemoryReindexRequest) -> InternalResponse:
 
 
 # ---------------------------------------------------------------------------
+# Wave 2：AG-4 工作区快照只读证据（Java 公共 /tasks/{task_id}/changes 的数据源）
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/tasks/{task_id}/snapshots",
+    response_model=InternalResponse,
+    summary="列出任务 AG-4 checkpoint（只读，Wave 2）",
+)
+async def list_task_snapshots_endpoint(
+    task_id: Annotated[int, Path(description="任务 ID")],
+    workspace_path: Annotated[
+        str,
+        Query(
+            min_length=1,
+            max_length=500,
+            description="任务工作区绝对路径（Java 从 tasks.workspace_path 读取）",
+        ),
+    ],
+    limit: Annotated[
+        int,
+        Query(ge=1, le=50, description="返回条数上限（1-50）"),
+    ] = 20,
+) -> InternalResponse:
+    """按 created_at 倒序列出 checkpoint 摘要。
+
+    ``ag_snapshot_enabled=false`` 时返回 200 + ``available=false`` +
+    ``reason_code=snapshot_disabled``（不构造 manager）；任务目录存在但 manifest
+    全部来自其他 workspace 时 fail-closed 409 ``workspace_mismatch``。
+    """
+    from app.services import change_evidence
+
+    data = change_evidence.list_task_snapshots(
+        task_id=task_id,
+        workspace_path=workspace_path,
+        limit=limit,
+    )
+    logger.info(
+        "收到快照列表请求：task_id=%s available=%s checkpoints=%s truncated=%s",
+        task_id,
+        data.get("available"),
+        len(data.get("checkpoints") or []),
+        data.get("truncated"),
+    )
+    return InternalResponse(data=data)
+
+
+@router.get(
+    "/tasks/{task_id}/snapshots/{checkpoint_id}",
+    response_model=InternalResponse,
+    summary="读取单 checkpoint 的文件与 Diff（只读，Wave 2）",
+)
+async def get_task_snapshot_endpoint(
+    task_id: Annotated[int, Path(description="任务 ID")],
+    checkpoint_id: Annotated[str, Path(description="checkpoint ID（cp_...）")],
+    workspace_path: Annotated[
+        str,
+        Query(
+            min_length=1,
+            max_length=500,
+            description="任务工作区绝对路径（Java 从 tasks.workspace_path 读取）",
+        ),
+    ],
+    path: Annotated[
+        Optional[str],
+        Query(max_length=1000, description="可选：只取该文件的相对路径（POSIX）"),
+    ] = None,
+    context_lines: Annotated[
+        int,
+        Query(ge=0, le=10, description="unified diff 上下文行数（0-10）"),
+    ] = 3,
+    max_chars: Annotated[
+        int,
+        Query(ge=1, le=500_000, description="diff 字符上限（1-500000）"),
+    ] = 200_000,
+) -> InternalResponse:
+    """只读单 checkpoint diff；flag 关闭返回 404；workspace 不一致 409。"""
+    from app.services import change_evidence
+
+    data = change_evidence.get_task_snapshot(
+        task_id=task_id,
+        checkpoint_id=checkpoint_id,
+        workspace_path=workspace_path,
+        path=path,
+        context_lines=context_lines,
+        max_chars=max_chars,
+    )
+    logger.info(
+        "收到快照详情请求：task_id=%s checkpoint_id=%s files=%s truncated=%s",
+        task_id,
+        checkpoint_id,
+        len(data.get("files") or []),
+        data.get("truncated"),
+    )
+    return InternalResponse(data=data)
+
+
+# ---------------------------------------------------------------------------
 # Effect dead 人工重放（D1 自动补偿的显式入口）
 # ---------------------------------------------------------------------------
 

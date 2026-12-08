@@ -10,6 +10,8 @@ import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.MandateRevokedPayload;
+import com.verbot.agent.client.dto.PythonTaskSnapshotData;
+import com.verbot.agent.client.dto.PythonTaskSnapshotsData;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
@@ -103,4 +105,30 @@ public interface PythonInternalClient {
      * {@link PythonDecomposeException}（安全文案，不含 prompt/密钥）。</p>
      */
     DecomposeTaskResult decomposeTask(DecomposeTaskPayload payload);
+
+    /**
+     * {@code GET /api/v1/tasks/{task_id}/snapshots} —— 列出任务 AG-4 checkpoint（Wave 2，只读）。
+     *
+     * <p>Python 侧按 {@code workspace_path} 校验 manifest 一致性；AG-4 未启用时返回
+     * {@code available=false + reason_code=snapshot_disabled}。不可达 / 5xx 抛
+     * {@link com.verbot.common.exception.ServiceUnavailableException}（对外 503），
+     * 4xx 按资源/参数错误抛出，由上层决定是否降级。
+     *
+     * @param workspacePath 任务工作区绝对路径（Java 从 tasks.workspace_path 读取）
+     * @param limit         返回 checkpoint 条数（1..50）
+     */
+    PythonTaskSnapshotsData listTaskSnapshots(long taskId, String workspacePath, int limit);
+
+    /**
+     * {@code GET /api/v1/tasks/{task_id}/snapshots/{checkpoint_id}} —— 读取单 checkpoint
+     * 的文件与 Diff（Wave 2，只读）。
+     *
+     * <p>checkpoint 不属于任务 → 40401；路径越界/符号链接 → 40001；不可达 / 5xx → 503。
+     *
+     * @param path         可选单文件相对路径（null/空 = 聚合 Diff）
+     * @param contextLines unified diff 上下文行数（0..10，null = 默认 3）
+     * @param maxChars     Diff 文本上限（1..500000，null = 默认 200000）
+     */
+    PythonTaskSnapshotData getTaskSnapshot(long taskId, String checkpointId, String workspacePath,
+                                           String path, Integer contextLines, Integer maxChars);
 }

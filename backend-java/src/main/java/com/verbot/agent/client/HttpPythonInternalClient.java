@@ -10,6 +10,8 @@ import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.MandateRevokedPayload;
+import com.verbot.agent.client.dto.PythonTaskSnapshotData;
+import com.verbot.agent.client.dto.PythonTaskSnapshotsData;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
@@ -18,7 +20,9 @@ import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.dto.response.AgentDraftData;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.common.exception.ServiceUnavailableException;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -168,6 +172,121 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     public MemoryReindexResult reindexMemories(MemoryReindexPayload payload) {
         String responseBody = postForBody("/api/v1/memories/reindex", payload, "记忆索引重建");
         return parseMemoryReindexResult(responseBody);
+    }
+
+    /**
+     * 列出任务 AG-4 checkpoint（Wave 2，只读）。
+     *
+     * <p>只读 GET，携带 {@code X-Internal-Key}；Python 4xx 按资源/参数错误抛出，
+     * 5xx 或连接失败抛 {@link ServiceUnavailableException}（对外 503）。</p>
+     */
+    @Override
+    public PythonTaskSnapshotsData listTaskSnapshots(long taskId, String workspacePath, int limit) {
+        Map<String, Object> query = new LinkedHashMap<>();
+        query.put("workspace_path", workspacePath);
+        query.put("limit", limit);
+        String responseBody = getForBody("/api/v1/tasks/" + taskId + "/snapshots", query,
+                "列出任务快照");
+        return parseTaskSnapshots(responseBody);
+    }
+
+    @Override
+    public PythonTaskSnapshotData getTaskSnapshot(long taskId, String checkpointId,
+                                                  String workspacePath, String path,
+                                                  Integer contextLines, Integer maxChars) {
+        Map<String, Object> query = new LinkedHashMap<>();
+        query.put("workspace_path", workspacePath);
+        query.put("path", path);
+        query.put("context_lines", contextLines);
+        query.put("max_chars", maxChars);
+        String responseBody = getForBody(
+                "/api/v1/tasks/" + taskId + "/snapshots/" + checkpointId, query, "读取任务快照");
+        return parseTaskSnapshot(responseBody);
+    }
+
+    /**
+     * 只读 GET（统一内部通道）：携带 {@code X-Internal-Key}，失败按 404/400/503 映射。
+     *
+     * <p>仅用于快照证据：4xx 不降级为「空数据」，由上层决定 steps 降级；5xx/连接失败
+     * 一律 503，避免把上游故障伪装成「没有变更」。</p>
+     */
+    private String getForBody(String path, Map<String, Object> query, String action) {
+        try {
+            return restClient.get()
+                    .uri(uriBuilder -> {
+                        uriBuilder.path(path);
+                        query.forEach((key, value) -> {
+                            if (value != null && !(value instanceof String s && s.isBlank())) {
+                                uriBuilder.queryParam(key, value);
+                            }
+                        });
+                        return uriBuilder.build();
+                    })
+                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            log.warn("Python 快照接口非成功响应：{} path={} status={}", action, path, status);
+            throw mapSnapshotFailure(status, action);
+        } catch (RestClientException e) {
+            log.warn("无法连接 Python 快照服务：{} path={}", action, path);
+            throw new ServiceUnavailableException("Python 快照服务不可用，请稍后重试");
+        }
+    }
+
+    /**
+     * 快照接口 HTTP 状态映射（Wave 2）：
+     * 404 → 40401（checkpoint/任务目录不存在）；400/409 → 40001（路径越界/工作区不一致）；
+     * 其余（5xx 等）→ 503（{@link ServiceUnavailableException}，业务码 50001）。
+     */
+    static RuntimeException mapSnapshotFailure(int status, String action) {
+        if (status == 404) {
+            return new BusinessException(ResultCode.NOT_FOUND, action + "不存在或不属于该任务");
+        }
+        if (status == 400 || status == 409) {
+            return new BusinessException(ResultCode.PARAM_INVALID,
+                    action + "请求不合法（路径越界或工作区不一致）");
+        }
+        return new ServiceUnavailableException("Python 快照服务不可用（HTTP " + status + "）");
+    }
+
+    /** 解析快照列表响应体 {@code {code,message,data}}；空/坏响应按 503 处理。 */
+    PythonTaskSnapshotsData parseTaskSnapshots(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new ServiceUnavailableException("Python 快照服务返回空响应");
+        }
+        try {
+            SnapshotListEnvelope envelope =
+                    objectMapper.readValue(responseBody, SnapshotListEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new ServiceUnavailableException("Python 快照服务返回数据为空");
+            }
+            return envelope.getData();
+        } catch (ServiceUnavailableException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new ServiceUnavailableException("解析 Python 快照响应失败");
+        }
+    }
+
+    /** 解析快照详情响应体 {@code {code,message,data}}；空/坏响应按 503 处理。 */
+    PythonTaskSnapshotData parseTaskSnapshot(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new ServiceUnavailableException("Python 快照服务返回空响应");
+        }
+        try {
+            SnapshotDetailEnvelope envelope =
+                    objectMapper.readValue(responseBody, SnapshotDetailEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new ServiceUnavailableException("Python 快照服务返回数据为空");
+            }
+            return envelope.getData();
+        } catch (ServiceUnavailableException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new ServiceUnavailableException("解析 Python 快照响应失败");
+        }
     }
 
     private void post(String path, Object payload, String action) {
@@ -510,6 +629,74 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
 
         public void setData(MemorySearchData data) {
+            this.data = data;
+        }
+    }
+
+    /** 快照列表响应体外壳（{@code {code, message, data:{available, checkpoints...}}}）。 */
+    private static final class SnapshotListEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private PythonTaskSnapshotsData data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public PythonTaskSnapshotsData getData() {
+            return data;
+        }
+
+        public void setData(PythonTaskSnapshotsData data) {
+            this.data = data;
+        }
+    }
+
+    /** 快照详情响应体外壳（{@code {code, message, data:{files, diff...}}}）。 */
+    private static final class SnapshotDetailEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private PythonTaskSnapshotData data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public PythonTaskSnapshotData getData() {
+            return data;
+        }
+
+        public void setData(PythonTaskSnapshotData data) {
             this.data = data;
         }
     }

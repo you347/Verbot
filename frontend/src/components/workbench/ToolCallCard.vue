@@ -20,6 +20,7 @@ import { useJobStore } from '@/stores/job'
 import { useTaskStore } from '@/stores/task'
 import { verification_view } from './verification'
 import JobOutput from './JobOutput.vue'
+import BorderBeam from '@/components/leibox/border-beam/BorderBeam.vue'
 import type { WorkbenchStep } from './types'
 
 const props = withDefaults(
@@ -261,6 +262,8 @@ const resolved_job_id = computed(() => {
 
 <template>
   <article class="tcard" :class="{ 'is-failed': is_failed, 'is-active': is_active }">
+    <!-- 执行中的流光边框：比任务卡更细更慢，避免一屏多卡同时闪 -->
+    <BorderBeam v-if="is_active" :size="1.5" :duration="3" data-border-beam />
     <header
       class="tcard__head"
       role="button"
@@ -281,9 +284,12 @@ const resolved_job_id = computed(() => {
 
       <span class="tcard__tool" :title="tool">{{ tool || '未知工具' }}</span>
 
-      <span v-if="step_text" class="tcard__step">{{ step_text }}</span>
-      <span class="tcard__status">{{ meta.label }}</span>
-      <span v-if="duration_text" class="tcard__dur">{{ duration_text }}</span>
+      <!-- 右侧元信息列：步序 · 耗时 · 状态（耗时定宽，多卡纵向扫读时对齐） -->
+      <span class="tcard__meta">
+        <span v-if="step_text" class="tcard__step">{{ step_text }}</span>
+        <span v-if="duration_text" class="tcard__dur">{{ duration_text }}</span>
+        <span class="tcard__status">{{ meta.label }}</span>
+      </span>
     </header>
 
     <div v-show="card_open" class="tcard__body">
@@ -383,34 +389,54 @@ const resolved_job_id = computed(() => {
  * 几何用 01 的令牌（radius-lg 12px / border / surface），颜色带兜底。
  */
 .tcard {
+  /* 流光边框（BorderBeam）的定位父级：只铺边不占位 */
+  position: relative;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   border-radius: var(--radius-lg, 12px);
   background: var(--surface, #262626);
   overflow: hidden;
+  transition: border-color 160ms ease;
+}
+/* 失败/执行中在卡片边缘就可见（失败仍自动展开，见脚本） */
+.tcard.is-failed {
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 38%, var(--border, rgba(255, 255, 255, 0.1)));
+}
+.tcard.is-active {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
 }
 
 .tcard__head {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 8px 12px;
+  min-height: 38px;
+  padding: 7px 12px;
   cursor: pointer;
   user-select: none;
+  transition: background 120ms ease;
 }
 .tcard__head:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.05));
 }
+.tcard__head:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: -2px;
+}
+.tcard__head:hover .tcard__chevron {
+  color: var(--text-2, #b4b4b4);
+}
 .tcard__chevron {
   flex: none;
-  color: var(--text-3, #9b9b9b);
-  transition: transform 160ms ease;
+  color: var(--text-4, #7a7a7a);
+  transition: transform 160ms ease, color 120ms ease;
 }
 .tcard__chevron.is-open {
   transform: rotate(90deg);
 }
+/* 展开区整体压暗 2.5%：折叠态是标题行，展开态是明细层，层级一眼可分 */
 .tcard__body {
   padding: 0;
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
 }
 
 .tcard__dot {
@@ -445,15 +471,23 @@ const resolved_job_id = computed(() => {
   color: var(--text, #ececec);
 }
 
+/* 右侧元信息：小字、定宽、等宽数字 —— 多张卡纵向扫读时列对齐 */
+.tcard__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
 .tcard__step {
   flex: none;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-3, #9b9b9b);
 }
 
 .tcard__status {
   flex: none;
-  margin-left: auto;
   padding: 2px 8px;
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-2, #2b2b2b);
@@ -464,9 +498,15 @@ const resolved_job_id = computed(() => {
   background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
   color: var(--st-error, #ff5a47);
 }
+.tcard.is-active .tcard__status {
+  background: var(--surface-3, #303030);
+  color: var(--text, #ececec);
+}
 
 .tcard__dur {
   flex: none;
+  min-width: 48px;
+  text-align: right;
   font-size: 12px;
   color: var(--text-3, #9b9b9b);
   font-variant-numeric: tabular-nums;
@@ -474,9 +514,9 @@ const resolved_job_id = computed(() => {
 
 .tcard__desc {
   margin: 0;
-  padding: 0 12px 10px;
+  padding: 2px 12px 11px;
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-2, #b4b4b4);
   overflow-wrap: anywhere;
 }
@@ -497,7 +537,7 @@ const resolved_job_id = computed(() => {
 
 .tcard__bar {
   height: 3px;
-  margin: 0 12px 10px;
+  margin: 2px 12px 10px;
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-3, #303030);
   overflow: hidden;
@@ -511,7 +551,7 @@ const resolved_job_id = computed(() => {
 }
 
 .tcard__section {
-  padding: 8px 12px 10px;
+  padding: 10px 12px 12px;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 .tcard__section--error {
@@ -616,17 +656,25 @@ const resolved_job_id = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 0;
+  padding: 3px 6px;
+  margin-left: -6px;
   border: none;
+  border-radius: var(--radius-sm, 6px);
   background: transparent;
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-2, #b4b4b4);
   cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 .tcard__toggle:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
   color: var(--text, #ececec);
+}
+.tcard__toggle:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
 }
 .tcard__chevron {
   transition: transform 160ms ease;
@@ -640,19 +688,25 @@ const resolved_job_id = computed(() => {
 }
 
 .tcard__label {
+  display: block;
+  margin-bottom: 2px;
   font-size: 12px;
   font-weight: 500;
+  letter-spacing: 0.01em;
   color: var(--text-3, #9b9b9b);
 }
 .tcard__label.is-error {
   color: var(--st-error, #ff5a47);
+  font-weight: 600;
 }
 
+/* 代码/参数块：比展开区再深一档 + 发丝描边，与正文清晰分层 */
 .tcard__pre {
   margin: 6px 0 0;
   padding: 8px 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   border-radius: var(--radius-md, 8px);
-  background: var(--surface-2, #2b2b2b);
+  background: color-mix(in srgb, var(--text) 5%, var(--surface, #262626));
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.6;
@@ -667,7 +721,8 @@ const resolved_job_id = computed(() => {
 }
 .tcard__pre.is-error {
   color: var(--st-error, #ff5a47);
-  background: var(--surface, #262626);
+  background: color-mix(in srgb, var(--st-error, #ff5a47) 7%, var(--surface, #262626));
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 34%, var(--border, rgba(255, 255, 255, 0.1)));
 }
 
 .tcard__more {
@@ -679,6 +734,9 @@ const resolved_job_id = computed(() => {
   font-size: 12px;
   color: var(--accent-text, #ececec);
   cursor: pointer;
+}
+.tcard__more:hover {
+  text-decoration: underline;
 }
 
 .tcard__pending {

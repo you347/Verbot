@@ -34,6 +34,14 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '任务栏' }
       },
       {
+        // Wave 1 Lane A「需要我」聚合页：待你回答 / 待恢复 / 计划确认 / 工具审批 / 澄清，
+        // 数据全部来自任务列表与既有实时 slice，不造 fixture。
+        path: 'needs-me',
+        name: 'needs_me',
+        component: () => import('@/views/NeedsMe.vue'),
+        meta: { title: '需要我' }
+      },
+      {
         path: 'agents',
         name: 'agents',
         component: () => import('@/views/Agents.vue'),

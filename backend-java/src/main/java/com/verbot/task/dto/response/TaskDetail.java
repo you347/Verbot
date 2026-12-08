@@ -24,6 +24,9 @@ public class TaskDetail {
 
     private String commandMode;
 
+    /** 任务级权限模式（null=旧任务/未指定，前端回退默认）。 */
+    private String permissionMode;
+
     private String status;
 
     /** 会话标识：同一聊天区的多轮任务共用；为空表示独立任务。 */
@@ -144,6 +147,14 @@ public class TaskDetail {
 
     public void setCommandMode(String commandMode) {
         this.commandMode = commandMode;
+    }
+
+    public String getPermissionMode() {
+        return permissionMode;
+    }
+
+    public void setPermissionMode(String permissionMode) {
+        this.permissionMode = permissionMode;
     }
 
     public String getStatus() {

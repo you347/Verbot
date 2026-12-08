@@ -9,7 +9,7 @@
  *   - 任务事件只 patch 本卡，不 append 消息；superseded 只灰显/禁按钮，内容仍可展开；
  *   - clarify 扩展点：metadata.clarify 存在时由父级传入 clarify prop，本卡提供 #clarify 插槽（SE-6F 即插）。
  */
-import { computed, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { status_meta } from '@/utils/status'
 import {
   card_id_of,
@@ -18,6 +18,15 @@ import {
   useSessionCardsStore
 } from '@/stores/sessionCards'
 import type { WorkbenchTaskCard } from './types'
+import BorderBeam from '@/components/leibox/border-beam/BorderBeam.vue'
+
+/**
+ * 执行中活动指示器（LeiBox ai-generating 点阵的紧凑适配版，与思考链同一个组件）。
+ * 异步懒加载，仅当前轮处于执行态时渲染；加载失败时只是缺少装饰，不影响卡片。
+ */
+const AgentActivityDots = defineAsyncComponent(
+  () => import('@/components/leibox/ai-generating/AgentActivityDots.vue')
+)
 
 const props = withDefaults(
   defineProps<{
@@ -103,6 +112,17 @@ const elapsed_label = computed(() => {
 
 const failed = computed(() => ['error', 'failed'].includes(status.value))
 
+/**
+ * 活动指示器只在「当前轮 + 执行中（executing/running）+ 未失败」时出现：
+ * 历史轮与终态一律不显示，避免已完成卡片还在跳动。
+ */
+const running_now = computed(
+  () => !failed.value && ['executing', 'running'].includes(status.value)
+)
+const show_activity = computed(
+  () => props.is_current && !superseded.value && running_now.value
+)
+
 /** 停止两个瞬间的文案（与页头/追踪面板同一口径，不自己造过渡） */
 const stop_text = computed(() => {
   if (props.stop_phase === 'requested') return '停止请求已发出'
@@ -130,6 +150,8 @@ function open_drawer(): void {
     :data-superseded="superseded ? 'true' : 'false'"
     :data-card-id="card_id_of(task_id)"
   >
+    <!-- 运行中流光边框：仅 is_current && running_now && !superseded，纯装饰，覆盖在边框内侧不遮正文 -->
+    <BorderBeam v-if="show_activity" data-se-border-beam />
     <!-- 头部一行：折叠按钮（flex:1）+ 当前轮停止/重试（兄弟节点，绝不嵌进 button 里） -->
     <div class="se-task-card__head-row">
       <button
@@ -141,6 +163,12 @@ function open_drawer(): void {
       >
         <span class="se-task-card__dot" :style="{ background: meta.color }" aria-hidden="true" />
         <span class="se-task-card__title">{{ title }}</span>
+        <AgentActivityDots
+          v-if="show_activity"
+          class="se-task-card__activity"
+          :size="24"
+          data-se-activity
+        />
         <span
           v-if="superseded"
           class="se-task-card__badge"
@@ -257,6 +285,8 @@ function open_drawer(): void {
 
 <style scoped>
 .se-task-card {
+  /* 流光边框（BorderBeam）以本卡为定位父级：绝对铺满、不吃指针事件 */
+  position: relative;
   border: 1px solid var(--border-1, color-mix(in srgb, currentColor 12%, transparent));
   border-radius: var(--radius-md, 10px);
   background: var(--surface-2, transparent);
@@ -387,6 +417,12 @@ function open_drawer(): void {
   text-overflow: ellipsis;
   flex: 1;
   min-width: 0;
+}
+
+/* 执行中活动点阵：颜色取运行态令牌，随主题亮暗切换（点间明暗由组件内部 opacity/scale 完成） */
+.se-task-card__activity {
+  color: var(--st-running, #2fd08a);
+  opacity: 0.92;
 }
 
 .se-task-card__badge {

@@ -40,6 +40,9 @@ public class Task {
 
     private String commandMode;
 
+    /** 任务级权限模式（read_only/workspace_write/auto/danger_full_access；null=旧任务/未指定）。 */
+    private String permissionMode;
+
     private String workspacePath;
 
     private String attachments;
@@ -154,6 +157,14 @@ public class Task {
 
     public void setCommandMode(String commandMode) {
         this.commandMode = commandMode;
+    }
+
+    public String getPermissionMode() {
+        return permissionMode;
+    }
+
+    public void setPermissionMode(String permissionMode) {
+        this.permissionMode = permissionMode;
     }
 
     public String getWorkspacePath() {
