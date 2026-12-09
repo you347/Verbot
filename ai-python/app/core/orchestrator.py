@@ -424,6 +424,27 @@ def _tool_args_hash(args: Optional[Mapping[str, Any]]) -> str:
     return hashlib.sha256(_normalize_tool_args(args).encode("utf-8")).hexdigest()
 
 
+#: P1：同轮可批量的只读工具。写/执行/审批动作永远串行，避免并行副作用。
+READONLY_BATCH_TOOLS = frozenset(
+    {"file_read", "file_search", "grep", "code_search", "web_search"}
+)
+
+
+def _split_tool_batch(
+    tool_calls: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """同轮多工具只允许全为只读；混合批次只执行第一个，其余回灌跳过说明。
+
+    返回 ``(allowed, skipped)``。纯函数，供门禁测试；不执行任何工具。
+    """
+    if len(tool_calls) <= 1:
+        return list(tool_calls), []
+    names = [str(call.get("name") or "") for call in tool_calls]
+    if all(name in READONLY_BATCH_TOOLS for name in names):
+        return list(tool_calls), []
+    return [tool_calls[0]], list(tool_calls[1:])
+
+
 def _purge_pending_permissions(task_id: Optional[int]) -> None:
     """清掉某个审批归属任务的挂起/已决记录（上下文释放时调用，防进程内泄漏）。"""
     if task_id is None:
@@ -6999,11 +7020,23 @@ async def _call_llm_for_reply(
         # ReAct 约束必须放在 system prompt 里，否则模型只描述不调用。
         # "每次回复只能做一个动作"限制并行幻觉；"必须输出工具调用"把描述转为行动。
         system_parts.insert(0, "【系统指令】")
-        system_parts.append(
-            "\n\n【注意】每次回复只能做一个动作。"
-            "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
-            "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
-        )
+        if getattr(settings, "react_parallel_readonly_enabled", False):
+            system_parts.append(
+                "\n\n【注意】每轮最多发起一个写文件、执行命令或需要审批的动作；"
+                "互不依赖的只读工具（file_read / file_search / grep / code_search / web_search）"
+                "可以在同一轮批量发起，不要为了并行把写/执行动作混进同一轮。"
+                "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
+                "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
+                "\n\n【停止与配方】验证通过后不要重复验证，直接给出最终答复；"
+                "同一工具+同一参数已成功时优先复用，不要为确认再跑一遍。"
+                "代码/文件任务按「批量读取定位 → 最小修改 → 一次性执行校验/断言 → 只修失败点 → 通过即结束」推进。"
+            )
+        else:
+            system_parts.append(
+                "\n\n【注意】每次回复只能做一个动作。"
+                "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
+                "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
+            )
     system_text = "\n".join(system_parts)
     if system_parts:
         messages.append(SystemMessage(content=system_text))
@@ -7140,6 +7173,25 @@ async def _call_llm_for_reply(
         if not tool_calls:
             final_text = _message_text(getattr(ai, "content", ""))
             break
+
+        # P1：只读工具可同轮批量；含写/执行/审批的混合批次只执行第一个，
+        # 其余逐个回灌 ToolMessage（保留 tool_call_id 配对），下一轮再单独发起。
+        if getattr(settings, "react_parallel_readonly_enabled", False):
+            tool_calls, skipped_calls = _split_tool_batch(tool_calls)
+            for skipped_call in skipped_calls:
+                logger.info(
+                    "同轮混合工具批次已拆分：task_id=%s skipped_tool=%s",
+                    task_id, skipped_call.get("name"),
+                )
+                messages.append(
+                    ToolMessage(
+                        content=(
+                            "[同一轮只允许一个写/执行/审批动作；该调用已跳过。"
+                            "请下一轮单独发起，或先把当前只读结果消化后再决定。]"
+                        ),
+                        tool_call_id=skipped_call.get("id"),
+                    )
+                )
 
         # 思考链：把「调用工具前的意图/推理」落成一条无工具步骤。
         # 只记录真实模型输出（reasoning_content 或 content），不生成、不补造。
