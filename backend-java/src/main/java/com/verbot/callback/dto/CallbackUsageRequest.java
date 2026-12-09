@@ -37,6 +37,9 @@ public class CallbackUsageRequest {
     /** 来源运行 ID（R-07：task_runs.run_id；可空，超长按 NULL 落库并 WARN）。 */
     private String runId;
 
+    /** 请求稳定前缀 SHA-256（P0.3 A/B；未知 null，非法值按 null 落库）。 */
+    private String prefixHash;
+
     /** 模型名（必填）。 */
     @NotBlank(message = "不能为空")
     private String modelName;
@@ -134,6 +137,14 @@ public class CallbackUsageRequest {
 
     public void setRunId(String runId) {
         this.runId = runId;
+    }
+
+    public String getPrefixHash() {
+        return prefixHash;
+    }
+
+    public void setPrefixHash(String prefixHash) {
+        this.prefixHash = prefixHash;
     }
 
     public String getModelName() {

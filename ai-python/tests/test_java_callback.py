@@ -302,7 +302,12 @@ def test_report_usage_parses_cache_read_from_input_token_details(callback_env) -
     client = callback_env()
     _run(
         client.report_usage(
-            {"model_name": "qwen3.8-flash", "task_id": 203, "is_estimated": False},
+            {
+                "model_name": "qwen3.8-flash",
+                "task_id": 203,
+                "prefix_hash": "a" * 64,
+                "is_estimated": False,
+            },
             run_id="run-cache-read",
             usage_metadata={
                 "input_tokens": 1000,
@@ -318,6 +323,7 @@ def test_report_usage_parses_cache_read_from_input_token_details(callback_env) -
     sent = _body_without_request_id(_calls()[0])
     assert sent["cached_input_tokens"] == 640
     assert sent["cache_report_status"] == "reported"
+    assert sent["prefix_hash"] == "a" * 64
 
 
 def test_report_usage_keeps_reported_zero_and_explicit_status(callback_env) -> None:

@@ -6618,6 +6618,7 @@ async def _generate_plan_steps(
                 user_id=user_id,
                 duration_ms=int((time.perf_counter() - plan_started) * 1000),
                 run_id=run_id,
+                prefix_hash=_compute_prefix_hash(system_prompt, []),
             )
             content = result.content if hasattr(result, "content") else str(result)
             if not isinstance(content, str):
@@ -6831,7 +6832,8 @@ async def _call_llm_for_reply(
     # chat 档即默认档（settings.bailian_model，D10）；工具循环属非推理节点，
     # llm.py 已对非 reasoning 档硬关闭思考模式（§5.3）。
     model = build_chat_model("chat", temperature=agent_config.temperature)
-    bound_model = model.bind_tools(_build_tool_schemas(specs)) if specs else model
+    tool_schemas = _build_tool_schemas(specs) if specs else []
+    bound_model = model.bind_tools(tool_schemas) if specs else model
 
     messages: list[Any] = []
     # 组装系统提示词：Agent 配置 + 工作区上下文
@@ -7002,7 +7004,11 @@ async def _call_llm_for_reply(
             "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
             "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
         )
-        messages.append(SystemMessage(content="\n".join(system_parts)))
+    system_text = "\n".join(system_parts)
+    if system_parts:
+        messages.append(SystemMessage(content=system_text))
+    # P0.3：记录本次请求的稳定前缀（system + 工具 schema），供缓存 A/B。
+    prefix_hash = _compute_prefix_hash(system_text, tool_schemas)
     for msg in conversation_history:
         role = msg.get("role")
         if role == "user":
@@ -7100,6 +7106,7 @@ async def _call_llm_for_reply(
             user_id=(state or {}).get("user_id"),
             duration_ms=int((time.perf_counter() - turn_started) * 1000),
             run_id=step_run_id,
+            prefix_hash=prefix_hash,
         )
         messages.append(ai)
 
@@ -8557,6 +8564,28 @@ def _reasoning_summary(text: str, limit: int = 80) -> str:
     return ""
 
 
+def _compute_prefix_hash(system_text: str, tool_schemas: Sequence[Any]) -> Optional[str]:
+    """计算请求稳定前缀（system + 工具 schema）的 SHA-256，供缓存 A/B。
+
+    只做哈希，不改 prompt/工具；dynamic 的 workspace/记忆/计划若进入 system，
+    会让 hash 随任务变化 —— P3 重排后再追求跨任务稳定。空前缀返回 None。
+    """
+    try:
+        system = str(system_text or "")
+        tools = list(tool_schemas or [])
+        if not system and not tools:
+            return None
+        material = json.dumps(
+            {"system": system, "tools": tools},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    except Exception:  # noqa: BLE001 - 哈希失败不阻断调用/上报
+        return None
+
+
 async def _report_llm_usage_from_message(
     ai: Any,
     *,
@@ -8566,6 +8595,7 @@ async def _report_llm_usage_from_message(
     user_id: Optional[int] = None,
     duration_ms: Optional[int] = None,
     run_id: Optional[str] = None,
+    prefix_hash: Optional[str] = None,
 ) -> None:
     """把一次 LLM 调用的 token 用量回调给 Java（写 ``llm_usage``）。
 
@@ -8602,6 +8632,7 @@ async def _report_llm_usage_from_message(
             agent_id=agent_id,
             task_id=task_id,
             run_id=run_id_value,
+            prefix_hash=prefix_hash,
             model_name=model_name,
             input_tokens=input_tokens,
             output_tokens=output_tokens,

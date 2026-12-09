@@ -1121,6 +1121,7 @@ public class CallbackServiceImpl implements CallbackService {
         usage.setAgentId(owner.agentId());
         usage.setTaskId(request.getTaskId());
         usage.setRunId(normalizeUsageRunId(request.getRunId(), request.getTaskId()));
+        usage.setPrefixHash(normalizePrefixHash(request.getPrefixHash(), request.getTaskId()));
         usage.setModelName(request.getModelName());
         usage.setInputTokens(request.getInputTokens());
         usage.setOutputTokens(request.getOutputTokens());
@@ -1180,6 +1181,19 @@ public class CallbackServiceImpl implements CallbackService {
             return null;
         }
         return trimmed;
+    }
+
+    /** 前缀哈希只接受 64 位小写 hex；非法值按 null 落库，不把脏值当 A/B 证据。 */
+    private String normalizePrefixHash(String prefixHash, Long taskId) {
+        if (!StringUtils.hasText(prefixHash)) {
+            return null;
+        }
+        String normalized = prefixHash.strip().toLowerCase(java.util.Locale.ROOT);
+        if (!normalized.matches("[0-9a-f]{64}")) {
+            log.warn("用量回调 prefix_hash 非法（非 64 位 hex），按 NULL 落库: task_id={}", taskId);
+            return null;
+        }
+        return normalized;
     }
 
     /**

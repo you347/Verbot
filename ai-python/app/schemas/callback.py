@@ -262,6 +262,10 @@ class CallbackUsageRequest(BaseModel):
     task_id: Optional[int] = Field(default=None, description="关联任务 ID")
     # R-07P additive：run 维度 + cache 读数（缺失 = null，绝不写 0 冒充实测）
     run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
+    # P0.3：请求稳定前缀（system + 工具 schema）的 SHA-256，用于缓存 A/B；未知 null
+    prefix_hash: Optional[str] = Field(
+        default=None, description="请求稳定前缀 SHA-256 小写 hex（P0.3 A/B；未知 null）"
+    )
     model_name: str = Field(description="模型名")
     input_tokens: Optional[int] = Field(default=None, description="输入 token 数")
     output_tokens: Optional[int] = Field(default=None, description="输出 token 数")
