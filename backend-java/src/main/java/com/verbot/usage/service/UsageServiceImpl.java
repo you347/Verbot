@@ -5,6 +5,7 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.usage.dto.response.TaskUsageData;
 import com.verbot.usage.dto.response.TaskUsageData.ByModel;
 import com.verbot.usage.dto.response.TaskUsageData.TopCall;
+import com.verbot.usage.dto.response.TaskUsageData.UsageRun;
 import com.verbot.usage.dto.response.UsageSummaryData;
 import com.verbot.usage.dto.response.UsageSummaryData.UsageByAgent;
 import com.verbot.usage.dto.response.UsageSummaryData.UsageByDay;
@@ -22,7 +23,12 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 用量统计实现：直接对 {@code llm_usage} 做 SQL 聚合。
@@ -158,98 +164,320 @@ public class UsageServiceImpl implements UsageService {
 
         int limit = normalizeTop(top);
 
-        Totals totals = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(input_tokens),0) AS input_tokens,"
-                        + " COALESCE(SUM(output_tokens),0) AS output_tokens,"
-                        + " COALESCE(SUM(llm_calls),0) AS llm_calls,"
-                        + " COALESCE(SUM(is_estimated),0) AS estimated_rows,"
-                        + " CASE WHEN COUNT(cached_input_tokens) = 0 THEN NULL"
-                        + " ELSE SUM(cached_input_tokens) END AS cached_input_tokens,"
-                        + " CASE WHEN COUNT(cache_creation_input_tokens) = 0 THEN NULL"
-                        + " ELSE SUM(cache_creation_input_tokens) END AS cache_creation_input_tokens"
-                        + " FROM llm_usage WHERE task_id = ?",
-                (rs, rowNum) -> new Totals(
-                        rs.getLong("input_tokens"),
-                        rs.getLong("output_tokens"),
-                        rs.getLong("llm_calls"),
-                        rs.getLong("estimated_rows"),
-                        nullableLong(rs, "cached_input_tokens"),
-                        nullableLong(rs, "cache_creation_input_tokens")),
-                taskId);
-        if (totals == null) {
-            totals = new Totals(0, 0, 0, 0, null, null);
-        }
-
-        List<TopCall> topCalls = jdbcTemplate.query(
-                "SELECT id, model_name,"
-                        + " COALESCE(input_tokens,0) AS input_tokens,"
-                        + " COALESCE(output_tokens,0) AS output_tokens,"
-                        + " llm_calls, duration_ms, success, is_estimated,"
-                        + " cached_input_tokens, created_at"
-                        + " FROM llm_usage WHERE task_id = ?"
-                        + " ORDER BY COALESCE(input_tokens,0) DESC, id ASC LIMIT ?",
-                (rs, rowNum) -> new TopCall(
+        // 明细：按时间顺序读取；LEFT JOIN task_runs 取 attempt/时间区间（run_id 为 null 时不匹配）
+        List<UsageDetail> details = jdbcTemplate.query(
+                "SELECT u.id, u.run_id, u.model_name, u.input_tokens, u.output_tokens, u.llm_calls,"
+                        + " u.duration_ms, u.success, u.is_estimated, u.cached_input_tokens,"
+                        + " u.cache_creation_input_tokens, u.created_at,"
+                        + " r.attempt_no, r.started_at, r.ended_at"
+                        + " FROM llm_usage u LEFT JOIN task_runs r ON r.run_id = u.run_id"
+                        + " WHERE u.task_id = ?"
+                        + " ORDER BY u.created_at ASC, u.id ASC",
+                (rs, rowNum) -> new UsageDetail(
                         rs.getLong("id"),
+                        rs.getString("run_id"),
                         rs.getString("model_name"),
-                        rs.getLong("input_tokens"),
-                        rs.getLong("output_tokens"),
+                        nullableLong(rs, "input_tokens"),
+                        nullableLong(rs, "output_tokens"),
                         rs.getLong("llm_calls"),
                         nullableLong(rs, "duration_ms"),
                         rs.getBoolean("success"),
                         rs.getBoolean("is_estimated"),
                         nullableLong(rs, "cached_input_tokens"),
-                        toLocalDateTime(rs.getTimestamp("created_at"))),
-                taskId, limit);
-
-        List<ByModel> byModel = jdbcTemplate.query(
-                "SELECT model_name,"
-                        + " COALESCE(SUM(input_tokens),0) AS input_tokens,"
-                        + " COALESCE(SUM(output_tokens),0) AS output_tokens,"
-                        + " COALESCE(SUM(llm_calls),0) AS llm_calls,"
-                        + " COALESCE(SUM(is_estimated),0) AS estimated_rows"
-                        + " FROM llm_usage WHERE task_id = ?"
-                        + " GROUP BY model_name"
-                        + " ORDER BY (COALESCE(SUM(input_tokens),0)"
-                        + " + COALESCE(SUM(output_tokens),0)) DESC, model_name ASC",
-                (rs, rowNum) -> new ByModel(
-                        rs.getString("model_name"),
-                        rs.getLong("input_tokens"),
-                        rs.getLong("output_tokens"),
-                        rs.getLong("llm_calls"),
-                        rs.getLong("estimated_rows")),
+                        nullableLong(rs, "cache_creation_input_tokens"),
+                        toLocalDateTime(rs.getTimestamp("created_at")),
+                        nullableInteger(rs, "attempt_no"),
+                        toLocalDateTime(rs.getTimestamp("started_at")),
+                        toLocalDateTime(rs.getTimestamp("ended_at"))),
                 taskId);
 
-        Long averageInputTokens = totals.llmCalls() == 0
-                ? null
-                : Math.round((double) totals.inputTokens() / totals.llmCalls());
+        // 合计（缓存字段保留 null 语义：全未上报 ≠ 0）
+        long inputTokens = 0;
+        long outputTokens = 0;
+        long llmCalls = 0;
+        long estimatedRows = 0;
+        long cachedSum = 0;
+        long cacheCreationSum = 0;
+        long cacheReportedRows = 0;
+        boolean anyCached = false;
+        boolean anyCacheCreation = false;
+        for (UsageDetail d : details) {
+            if (d.inputTokens() != null) {
+                inputTokens += d.inputTokens();
+            }
+            if (d.outputTokens() != null) {
+                outputTokens += d.outputTokens();
+            }
+            llmCalls += d.llmCalls();
+            if (d.isEstimated()) {
+                estimatedRows++;
+            }
+            if (d.cachedInputTokens() != null) {
+                anyCached = true;
+                cacheReportedRows++;
+                cachedSum += d.cachedInputTokens();
+            }
+            if (d.cacheCreationInputTokens() != null) {
+                anyCacheCreation = true;
+                cacheCreationSum += d.cacheCreationInputTokens();
+            }
+        }
+        Long cachedInputTokens = anyCached ? cachedSum : null;
+        Long cacheCreationInputTokens = anyCacheCreation ? cacheCreationSum : null;
+        Double cacheHitRate = (anyCached && inputTokens > 0)
+                ? (double) cachedSum / inputTokens : null;
+        Long averageInputTokens = llmCalls == 0
+                ? null : Math.round((double) inputTokens / llmCalls);
+
+        // top_calls：按 input_tokens 倒序、同值按 id 升序取前 top 条
+        List<UsageDetail> ordered = new ArrayList<>(details);
+        ordered.sort(Comparator
+                .comparingLong((UsageDetail d) -> d.inputTokens() == null ? 0L : d.inputTokens())
+                .reversed()
+                .thenComparingLong(UsageDetail::id));
+        List<TopCall> topCalls = new ArrayList<>();
+        for (int i = 0; i < ordered.size() && i < limit; i++) {
+            UsageDetail d = ordered.get(i);
+            topCalls.add(new TopCall(
+                    d.id(),
+                    d.runId(),
+                    d.modelName(),
+                    d.inputTokens() == null ? 0 : d.inputTokens(),
+                    d.outputTokens() == null ? 0 : d.outputTokens(),
+                    d.llmCalls(),
+                    d.durationMs(),
+                    d.success(),
+                    d.isEstimated(),
+                    d.cachedInputTokens(),
+                    d.createdAt()));
+        }
+
+        // runs：按 run_id 分组（LinkedHashMap 保持首次出现顺序），attempt/时间来自 task_runs
+        Map<String, RunAccum> runMap = new LinkedHashMap<>();
+        for (UsageDetail d : details) {
+            runMap.computeIfAbsent(d.runId(),
+                            key -> new RunAccum(d.runId(), d.attemptNo(), d.startedAt(), d.endedAt()))
+                    .add(d);
+        }
+        List<UsageRun> runs = new ArrayList<>();
+        for (RunAccum acc : runMap.values()) {
+            runs.add(acc.toUsageRun());
+        }
+        // attempt_no 升序，null 后排；稳定排序保证同 attempt/全 null 时保留首次出现顺序
+        runs.sort(Comparator.comparing(UsageRun::attemptNo,
+                Comparator.nullsLast(Comparator.naturalOrder())));
+
+        // by_model：按模型分组，按总 token 倒序、同值按模型名升序
+        Map<String, ByModelAccum> modelMap = new LinkedHashMap<>();
+        for (UsageDetail d : details) {
+            modelMap.computeIfAbsent(d.modelName(), ByModelAccum::new).add(d);
+        }
+        List<ByModel> byModel = new ArrayList<>();
+        for (ByModelAccum acc : modelMap.values()) {
+            byModel.add(acc.toByModel());
+        }
+        byModel.sort(Comparator
+                .comparingLong((ByModel m) -> m.inputTokens() + m.outputTokens())
+                .reversed()
+                .thenComparing(ByModel::modelName));
+
+        // 上下文指标：只取非 null input，按时间顺序
+        List<Long> inputs = new ArrayList<>();
+        for (UsageDetail d : details) {
+            if (d.inputTokens() != null) {
+                inputs.add(d.inputTokens());
+            }
+        }
+        Long firstInputTokens = inputs.isEmpty() ? null : inputs.get(0);
+        Long lastInputTokens = inputs.isEmpty() ? null : inputs.get(inputs.size() - 1);
+        Double recentMedianInputTokens = medianOfLast(inputs, 3);
+        Double inputGrowthPerTurn = null;
+        if (inputs.size() >= 2) {
+            long delta = inputs.get(inputs.size() - 1) - inputs.get(0);
+            inputGrowthPerTurn = (double) delta / (inputs.size() - 1);
+        }
+
+        // 工具统计：只读 task_steps 计量字段，不返回参数正文
+        List<ToolStep> steps = jdbcTemplate.query(
+                "SELECT tool_used, input_params, status FROM task_steps"
+                        + " WHERE task_id = ? AND tool_used IS NOT NULL",
+                (rs, rowNum) -> new ToolStep(
+                        rs.getString("tool_used"),
+                        rs.getString("input_params"),
+                        rs.getString("status")),
+                taskId);
+        long toolCalls = steps.size();
+        long toolSuccess = 0;
+        long toolFailed = 0;
+        Map<ToolKey, Integer> toolGroups = new HashMap<>();
+        for (ToolStep step : steps) {
+            if ("done".equals(step.status())) {
+                toolSuccess++;
+            } else if ("error".equals(step.status())) {
+                toolFailed++;
+            }
+            toolGroups.merge(new ToolKey(step.toolUsed(), step.inputParams()), 1, Integer::sum);
+        }
+        long duplicateToolCalls = 0;
+        for (Integer count : toolGroups.values()) {
+            if (count > 1) {
+                duplicateToolCalls += count - 1;
+            }
+        }
 
         return new TaskUsageData(
                 taskId,
                 tokenBudget,
-                totals.inputTokens(),
-                totals.outputTokens(),
-                totals.llmCalls(),
-                totals.estimatedRows(),
+                inputTokens,
+                outputTokens,
+                llmCalls,
+                estimatedRows,
                 averageInputTokens,
-                totals.cachedInputTokens(),
-                totals.cacheCreationInputTokens(),
+                cachedInputTokens,
+                cacheCreationInputTokens,
+                cacheReportedRows,
+                cacheHitRate,
+                toolCalls,
+                toolSuccess,
+                toolFailed,
+                duplicateToolCalls,
+                recentMedianInputTokens,
+                firstInputTokens,
+                lastInputTokens,
+                inputGrowthPerTurn,
                 topCalls,
+                runs,
                 byModel);
     }
 
-    /** 聚合中间值（缓存字段保留 null 语义：全未上报 ≠ 0）。 */
-    private record Totals(
-            long inputTokens,
-            long outputTokens,
+    /** llm_usage 明细行（LEFT JOIN task_runs 取 attempt 与时间区间）。 */
+    private record UsageDetail(
+            long id,
+            String runId,
+            String modelName,
+            Long inputTokens,
+            Long outputTokens,
             long llmCalls,
-            long estimatedRows,
+            Long durationMs,
+            boolean success,
+            boolean isEstimated,
             Long cachedInputTokens,
-            Long cacheCreationInputTokens) {
+            Long cacheCreationInputTokens,
+            LocalDateTime createdAt,
+            Integer attemptNo,
+            LocalDateTime startedAt,
+            LocalDateTime endedAt) {
+    }
+
+    /** task_steps 工具计量行（不含参数/结果正文）。 */
+    private record ToolStep(String toolUsed, String inputParams, String status) {
+    }
+
+    /** 工具重复分组键：(tool_used, input_params)；input_params 为 null 时按 null 分组。 */
+    private record ToolKey(String tool, String params) {
+    }
+
+    /** 单个 run 的累加器；run_id 可为 null（历史行）。 */
+    private static final class RunAccum {
+        private final String runId;
+        private final Integer attemptNo;
+        private final LocalDateTime startedAt;
+        private final LocalDateTime endedAt;
+        private long inputTokens;
+        private long outputTokens;
+        private long llmCalls;
+        private long estimatedRows;
+        private long cachedSum;
+        private long cacheReportedRows;
+        private boolean anyCached;
+
+        private RunAccum(String runId, Integer attemptNo, LocalDateTime startedAt, LocalDateTime endedAt) {
+            this.runId = runId;
+            this.attemptNo = attemptNo;
+            this.startedAt = startedAt;
+            this.endedAt = endedAt;
+        }
+
+        private void add(UsageDetail d) {
+            if (d.inputTokens() != null) {
+                inputTokens += d.inputTokens();
+            }
+            if (d.outputTokens() != null) {
+                outputTokens += d.outputTokens();
+            }
+            llmCalls += d.llmCalls();
+            if (d.isEstimated()) {
+                estimatedRows++;
+            }
+            if (d.cachedInputTokens() != null) {
+                anyCached = true;
+                cacheReportedRows++;
+                cachedSum += d.cachedInputTokens();
+            }
+        }
+
+        private UsageRun toUsageRun() {
+            Long average = llmCalls == 0 ? null : Math.round((double) inputTokens / llmCalls);
+            Long cached = anyCached ? cachedSum : null;
+            Double hitRate = (anyCached && inputTokens > 0) ? (double) cachedSum / inputTokens : null;
+            return new UsageRun(runId, attemptNo, inputTokens, outputTokens, llmCalls,
+                    estimatedRows, average, cached, cacheReportedRows, hitRate, startedAt, endedAt);
+        }
+    }
+
+    /** 按模型累加器。 */
+    private static final class ByModelAccum {
+        private final String modelName;
+        private long inputTokens;
+        private long outputTokens;
+        private long llmCalls;
+        private long estimatedRows;
+
+        private ByModelAccum(String modelName) {
+            this.modelName = modelName;
+        }
+
+        private void add(UsageDetail d) {
+            if (d.inputTokens() != null) {
+                inputTokens += d.inputTokens();
+            }
+            if (d.outputTokens() != null) {
+                outputTokens += d.outputTokens();
+            }
+            llmCalls += d.llmCalls();
+            if (d.isEstimated()) {
+                estimatedRows++;
+            }
+        }
+
+        private ByModel toByModel() {
+            return new ByModel(modelName, inputTokens, outputTokens, llmCalls, estimatedRows);
+        }
+    }
+
+    /** 最后 window 条值的中位数（偶数取中间两值平均）；无值返回 null。 */
+    private static Double medianOfLast(List<Long> values, int window) {
+        if (values.isEmpty()) {
+            return null;
+        }
+        int from = Math.max(0, values.size() - window);
+        List<Long> tail = new ArrayList<>(values.subList(from, values.size()));
+        Collections.sort(tail);
+        int mid = tail.size() / 2;
+        if (tail.size() % 2 == 1) {
+            return (double) tail.get(mid);
+        }
+        return (tail.get(mid - 1) + tail.get(mid)) / 2.0;
     }
 
     private static Long nullableLong(ResultSet rs, String column) throws SQLException {
         Object raw = rs.getObject(column);
         return raw == null ? null : ((Number) raw).longValue();
+    }
+
+    private static Integer nullableInteger(ResultSet rs, String column) throws SQLException {
+        Object raw = rs.getObject(column);
+        return raw == null ? null : ((Number) raw).intValue();
     }
 
     private static LocalDateTime toLocalDateTime(Timestamp timestamp) {

@@ -4,6 +4,7 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.usage.dto.response.TaskUsageData;
 import com.verbot.usage.dto.response.TaskUsageData.ByModel;
 import com.verbot.usage.dto.response.TaskUsageData.TopCall;
+import com.verbot.usage.dto.response.TaskUsageData.UsageRun;
 
 import cn.dev33.satoken.stp.StpUtil;
 
@@ -34,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -45,8 +45,8 @@ import static org.mockito.Mockito.when;
 /**
  * {@link UsageServiceImpl#taskUsage(long, Integer)} 单元测试。
  *
- * <p>纯 Mockito，不连 MySQL/Redis：验证 owner-only 404、top 1..10 边界、SUM 与 average 口径、
- * 缓存全 NULL 保持 null、top_calls/by_model 映射、空数据不造行。</p>
+ * <p>纯 Mockito，不连 MySQL/Redis：验证 owner-only 404、top 1..10 边界、按明细计算的
+ * totals/runs/cache、context 首末/中位数/增速、工具 success/fail/duplicate、空数据不造行。</p>
  */
 @ExtendWith(MockitoExtension.class)
 class UsageServiceImplTaskUsageTest {
@@ -54,6 +54,11 @@ class UsageServiceImplTaskUsageTest {
     private static final long TASK_ID = 42L;
 
     private static final long USER_ID = 7L;
+
+    private static final LocalDateTime T1 = LocalDateTime.of(2026, 12, 9, 10, 0, 0);
+    private static final LocalDateTime T2 = LocalDateTime.of(2026, 12, 9, 10, 5, 0);
+    private static final LocalDateTime T3 = LocalDateTime.of(2026, 12, 9, 10, 10, 0);
+    private static final LocalDateTime T4 = LocalDateTime.of(2026, 12, 9, 10, 15, 0);
 
     @Mock
     private JdbcTemplate jdbcTemplate;
@@ -99,37 +104,26 @@ class UsageServiceImplTaskUsageTest {
         }).when(jdbcTemplate).query(contains("SELECT token_budget"), any(RowMapper.class), any(Object[].class));
     }
 
-    /** 合计查询：返回给定聚合行。 */
+    /** llm_usage 明细查询（LEFT JOIN task_runs）。 */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void stubTotalsQuery(Map<String, Object> totalsRow) {
-        doAnswer(invocation -> {
-            String sql = invocation.getArgument(0);
-            RowMapper mapper = invocation.getArgument(1);
-            queries.add(new CapturedQuery(sql, varargs(invocation)));
-            return mapper.mapRow(resultSet(totalsRow), 0);
-        }).when(jdbcTemplate).queryForObject(anyString(), any(RowMapper.class), any(Object[].class));
-    }
-
-    /** top_calls 查询（ORDER BY ... LIMIT ?）。 */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private void stubTopCallsQuery(List<Map<String, Object>> rows) {
+    private void stubDetailQuery(List<Map<String, Object>> rows) {
         doAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             RowMapper mapper = invocation.getArgument(1);
             queries.add(new CapturedQuery(sql, varargs(invocation)));
             return mapAll(mapper, rows);
-        }).when(jdbcTemplate).query(contains("LIMIT ?"), any(RowMapper.class), any(Object[].class));
+        }).when(jdbcTemplate).query(contains("LEFT JOIN task_runs"), any(RowMapper.class), any(Object[].class));
     }
 
-    /** by_model 查询（GROUP BY model_name）。 */
+    /** task_steps 工具统计查询。 */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void stubByModelQuery(List<Map<String, Object>> rows) {
+    private void stubToolQuery(List<Map<String, Object>> rows) {
         doAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             RowMapper mapper = invocation.getArgument(1);
             queries.add(new CapturedQuery(sql, varargs(invocation)));
             return mapAll(mapper, rows);
-        }).when(jdbcTemplate).query(contains("GROUP BY model_name"), any(RowMapper.class), any(Object[].class));
+        }).when(jdbcTemplate).query(contains("FROM task_steps"), any(RowMapper.class), any(Object[].class));
     }
 
     /** JdbcTemplate 的 {@code Object...} 实参：取原始参数中的最后一个数组。 */
@@ -172,23 +166,13 @@ class UsageServiceImplTaskUsageTest {
         return rs;
     }
 
-    private static Map<String, Object> totalsRow(long input, long output, long calls, long estimated,
-                                                 Long cached, Long cacheCreation) {
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("input_tokens", input);
-        row.put("output_tokens", output);
-        row.put("llm_calls", calls);
-        row.put("estimated_rows", estimated);
-        row.put("cached_input_tokens", cached);
-        row.put("cache_creation_input_tokens", cacheCreation);
-        return row;
-    }
-
-    private static Map<String, Object> topCallRow(long id, String model, long input, long output,
-                                                  long calls, Long durationMs, boolean success,
-                                                  boolean estimated, Long cached, LocalDateTime createdAt) {
+    private static Map<String, Object> detailRow(long id, String runId, String model, Long input, Long output,
+                                                 long calls, Long durationMs, boolean success, boolean estimated,
+                                                 Long cached, Long cacheCreation, LocalDateTime createdAt,
+                                                 Integer attemptNo, LocalDateTime startedAt, LocalDateTime endedAt) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", id);
+        row.put("run_id", runId);
         row.put("model_name", model);
         row.put("input_tokens", input);
         row.put("output_tokens", output);
@@ -197,18 +181,19 @@ class UsageServiceImplTaskUsageTest {
         row.put("success", success);
         row.put("is_estimated", estimated);
         row.put("cached_input_tokens", cached);
+        row.put("cache_creation_input_tokens", cacheCreation);
         row.put("created_at", createdAt);
+        row.put("attempt_no", attemptNo);
+        row.put("started_at", startedAt);
+        row.put("ended_at", endedAt);
         return row;
     }
 
-    private static Map<String, Object> byModelRow(String model, long input, long output,
-                                                  long calls, long estimated) {
+    private static Map<String, Object> toolRow(String tool, String params, String status) {
         Map<String, Object> row = new LinkedHashMap<>();
-        row.put("model_name", model);
-        row.put("input_tokens", input);
-        row.put("output_tokens", output);
-        row.put("llm_calls", calls);
-        row.put("estimated_rows", estimated);
+        row.put("tool_used", tool);
+        row.put("input_params", params);
+        row.put("status", status);
         return row;
     }
 
@@ -220,7 +205,7 @@ class UsageServiceImplTaskUsageTest {
     }
 
     @Test
-    @DisplayName("owner-only：任务不存在/不属于本人/已软删 → 404 且不查 llm_usage")
+    @DisplayName("owner-only：任务不存在/不属于本人/已软删 → 404 且不查明细/工具")
     void missingOwnedTaskReturnsNotFound() {
         stubTaskQuery(List.of());
 
@@ -232,7 +217,8 @@ class UsageServiceImplTaskUsageTest {
         assertTrue(ownerQuery.sql().contains("user_id = ?"));
         assertTrue(ownerQuery.sql().contains("is_deleted = 0"));
         assertEquals(USER_ID, ownerQuery.args()[1]);
-        verify(jdbcTemplate, never()).queryForObject(anyString(), any(RowMapper.class), any(Object[].class));
+        verify(jdbcTemplate, never()).query(contains("LEFT JOIN task_runs"), any(RowMapper.class), any(Object[].class));
+        verify(jdbcTemplate, never()).query(contains("FROM task_steps"), any(RowMapper.class), any(Object[].class));
     }
 
     @Test
@@ -247,109 +233,166 @@ class UsageServiceImplTaskUsageTest {
     }
 
     @Test
-    @DisplayName("汇总映射：SUM、average=round(input/calls)、缓存合计、top 与 by_model 映射")
-    void mapsTotalsTopCallsAndByModel() {
+    @DisplayName("按明细汇总：totals/cache/runs/top/context/tools 全部口径")
+    void mapsTotalsRunsContextAndTools() {
         stubTaskQuery(List.of(8000));
-        stubTotalsQuery(totalsRow(1200, 300, 5, 1, 400L, 200L));
-        stubTopCallsQuery(List.of(
-                topCallRow(11, "qwen-plus", 900, 200, 3, 850L, true, true, null,
-                        LocalDateTime.of(2026, 12, 9, 10, 30, 15)),
-                topCallRow(9, "qwen-turbo", 300, 100, 2, null, false, false, 120L,
-                        LocalDateTime.of(2026, 12, 9, 10, 31, 0))));
-        stubByModelQuery(List.of(
-                byModelRow("qwen-plus", 900, 200, 3, 1),
-                byModelRow("qwen-turbo", 300, 100, 2, 0)));
-
-        TaskUsageData data = service.taskUsage(TASK_ID, 5);
-
-        assertEquals(TASK_ID, data.taskId());
-        assertEquals(8000, data.tokenBudget());
-        assertEquals(1200, data.inputTokens());
-        assertEquals(300, data.outputTokens());
-        assertEquals(5, data.llmCalls());
-        assertEquals(1, data.estimatedRows());
-        assertEquals(240L, data.averageInputTokens());
-        assertEquals(400L, data.cachedInputTokens());
-        assertEquals(200L, data.cacheCreationInputTokens());
-
-        assertEquals(2, data.topCalls().size());
-        TopCall first = data.topCalls().get(0);
-        assertEquals(11, first.id());
-        assertEquals("qwen-plus", first.modelName());
-        assertEquals(900, first.inputTokens());
-        assertEquals(200, first.outputTokens());
-        assertEquals(3, first.llmCalls());
-        assertEquals(850L, first.durationMs());
-        assertTrue(first.success());
-        assertTrue(first.isEstimated());
-        assertNull(first.cachedInputTokens());
-        assertEquals(LocalDateTime.of(2026, 12, 9, 10, 30, 15), first.createdAt());
-
-        TopCall second = data.topCalls().get(1);
-        assertNull(second.durationMs());
-        assertFalse(second.success());
-        assertFalse(second.isEstimated());
-        assertEquals(120L, second.cachedInputTokens());
-
-        assertEquals(2, data.byModel().size());
-        ByModel model = data.byModel().get(0);
-        assertEquals("qwen-plus", model.modelName());
-        assertEquals(900, model.inputTokens());
-        assertEquals(200, model.outputTokens());
-        assertEquals(3, model.llmCalls());
-        assertEquals(1, model.estimatedRows());
-
-        CapturedQuery topQuery = query("LIMIT ?");
-        assertTrue(topQuery.sql().contains("ORDER BY COALESCE(input_tokens,0) DESC, id ASC"));
-        assertFalse(topQuery.sql().contains("prompt"));
-        assertEquals(TASK_ID, topQuery.args()[0]);
-        assertEquals(5, topQuery.args()[1]);
-        assertTrue(query("GROUP BY model_name").sql().contains("ORDER BY (COALESCE(SUM(input_tokens),0)"));
-    }
-
-    @Test
-    @DisplayName("top 缺省 → LIMIT 3；top=1/10 合法")
-    void defaultAndBoundaryTopValues() {
-        stubTaskQuery(List.of(1));
-        stubTotalsQuery(totalsRow(10, 2, 1, 0, null, null));
-        stubTopCallsQuery(List.of());
-        stubByModelQuery(List.of());
-
-        service.taskUsage(TASK_ID, null);
-        service.taskUsage(TASK_ID, 1);
-        service.taskUsage(TASK_ID, 10);
-
-        List<CapturedQuery> topQueries = queries.stream()
-                .filter(q -> q.sql().contains("LIMIT ?"))
-                .toList();
-        assertEquals(3, topQueries.size());
-        assertEquals(3, topQueries.get(0).args()[1]);
-        assertEquals(1, topQueries.get(1).args()[1]);
-        assertEquals(10, topQueries.get(2).args()[1]);
-    }
-
-    @Test
-    @DisplayName("缓存全 NULL 保持 null（不写 0）；无调用时 average=null")
-    void keepsNullCacheAndAverageWhenNotReported() {
-        stubTaskQuery(List.of(500));
-        stubTotalsQuery(totalsRow(0, 0, 0, 0, null, null));
-        stubTopCallsQuery(List.of());
-        stubByModelQuery(List.of());
+        stubDetailQuery(List.of(
+                // run r1, attempt 1
+                detailRow(1, "r1", "qwen-plus", 100L, 10L, 1, 100L, true, false, 50L, 5L,
+                        T1, 1, T1, T2),
+                detailRow(2, "r1", "qwen-plus", 200L, 20L, 1, 200L, true, true, null, 5L,
+                        T2, 1, T1, T2),
+                // run r2, attempt 2
+                detailRow(3, "r2", "qwen-turbo", 300L, 30L, 2, null, false, false, 30L, null,
+                        T3, 2, T3, T4),
+                // 历史行，无 run
+                detailRow(4, null, "qwen-turbo", 400L, 40L, 1, 50L, true, false, null, null,
+                        T4, null, null, null)));
+        stubToolQuery(List.of(
+                toolRow("file_search", "{\"q\":\"a\"}", "done"),
+                toolRow("file_search", "{\"q\":\"a\"}", "done"),
+                toolRow("shell_exec", "{\"cmd\":\"ls\"}", "error"),
+                toolRow("shell_exec", "{\"cmd\":\"ls\"}", "error"),
+                toolRow("web_search", null, "done"),
+                toolRow("web_search", null, "pending")));
 
         TaskUsageData data = service.taskUsage(TASK_ID, 3);
 
-        assertNull(data.cachedInputTokens());
-        assertNull(data.cacheCreationInputTokens());
-        assertNull(data.averageInputTokens());
+        // totals
+        assertEquals(TASK_ID, data.taskId());
+        assertEquals(8000, data.tokenBudget());
+        assertEquals(1000, data.inputTokens());
+        assertEquals(100, data.outputTokens());
+        assertEquals(5, data.llmCalls());
+        assertEquals(1, data.estimatedRows());
+        assertEquals(200L, data.averageInputTokens());
+        assertEquals(80L, data.cachedInputTokens());
+        assertEquals(10L, data.cacheCreationInputTokens());
+        assertEquals(2, data.cacheReportedRows());
+        assertEquals(0.08, data.cacheHitRate(), 1e-9);
+
+        // context: inputs [100,200,300,400] → first/last, median(last 3)=300, growth=(400-100)/3
+        assertEquals(100L, data.firstInputTokens());
+        assertEquals(400L, data.lastInputTokens());
+        assertEquals(300.0, data.recentMedianInputTokens(), 1e-9);
+        assertEquals(100.0, data.inputGrowthPerTurn(), 1e-9);
+
+        // runs: attempt 1, 2, null（null 后排）
+        assertEquals(3, data.runs().size());
+        UsageRun run1 = data.runs().get(0);
+        assertEquals("r1", run1.runId());
+        assertEquals(1, run1.attemptNo());
+        assertEquals(300, run1.inputTokens());
+        assertEquals(30, run1.outputTokens());
+        assertEquals(2, run1.llmCalls());
+        assertEquals(1, run1.estimatedRows());
+        assertEquals(150L, run1.averageInputTokens());
+        assertEquals(50L, run1.cachedInputTokens());
+        assertEquals(1, run1.cacheReportedRows());
+        assertEquals(50.0 / 300, run1.cacheHitRate(), 1e-9);
+        assertEquals(T1, run1.startedAt());
+        assertEquals(T2, run1.endedAt());
+
+        UsageRun run2 = data.runs().get(1);
+        assertEquals("r2", run2.runId());
+        assertEquals(2, run2.attemptNo());
+        assertEquals(300, run2.inputTokens());
+        assertEquals(2, run2.llmCalls());
+        assertEquals(30L, run2.cachedInputTokens());
+        assertEquals(0.1, run2.cacheHitRate(), 1e-9);
+
+        UsageRun legacy = data.runs().get(2);
+        assertNull(legacy.runId());
+        assertNull(legacy.attemptNo());
+        assertEquals(400, legacy.inputTokens());
+        assertEquals(1, legacy.llmCalls());
+        assertNull(legacy.cachedInputTokens());
+        assertEquals(0, legacy.cacheReportedRows());
+        assertNull(legacy.cacheHitRate());
+        assertNull(legacy.startedAt());
+        assertNull(legacy.endedAt());
+
+        // top_calls: input desc → 400(null run),300(r2),200(r1)
+        assertEquals(3, data.topCalls().size());
+        assertEquals(4, data.topCalls().get(0).id());
+        assertNull(data.topCalls().get(0).runId());
+        assertEquals(400, data.topCalls().get(0).inputTokens());
+        assertEquals(3, data.topCalls().get(1).id());
+        assertEquals("r2", data.topCalls().get(1).runId());
+        assertFalse(data.topCalls().get(1).success());
+        assertEquals(2, data.topCalls().get(2).id());
+        assertEquals("r1", data.topCalls().get(2).runId());
+        assertTrue(data.topCalls().get(2).isEstimated());
+        assertEquals("qwen-plus", data.topCalls().get(2).modelName());
+
+        // by_model: qwen-turbo(770) > qwen-plus(330)
+        assertEquals(2, data.byModel().size());
+        ByModel turbo = data.byModel().get(0);
+        assertEquals("qwen-turbo", turbo.modelName());
+        assertEquals(700, turbo.inputTokens());
+        assertEquals(70, turbo.outputTokens());
+        assertEquals(3, turbo.llmCalls());
+        assertEquals(0, turbo.estimatedRows());
+        ByModel plus = data.byModel().get(1);
+        assertEquals("qwen-plus", plus.modelName());
+        assertEquals(300, plus.inputTokens());
+        assertEquals(2, plus.llmCalls());
+        assertEquals(1, plus.estimatedRows());
+
+        // tools: 6 calls, done=3, error=2, duplicates=(2-1)+(2-1)+(2-1)=3
+        assertEquals(6, data.toolCalls());
+        assertEquals(3, data.toolSuccess());
+        assertEquals(2, data.toolFailed());
+        assertEquals(3, data.duplicateToolCalls());
+
+        // SQL 口径：明细按时间排序、不含 prompt 正文
+        CapturedQuery detail = query("LEFT JOIN task_runs");
+        assertTrue(detail.sql().contains("ORDER BY u.created_at ASC, u.id ASC"));
+        assertFalse(detail.sql().toLowerCase().contains("prompt"));
+        assertTrue(query("FROM task_steps").sql().contains("tool_used IS NOT NULL"));
     }
 
     @Test
-    @DisplayName("空数据：totals=0、top_calls=[]、by_model=[]、budget=null，不造行")
+    @DisplayName("top 缺省=LIMIT 3；top=1/10 在明细上截断")
+    void defaultAndBoundaryTopValues() {
+        stubTaskQuery(List.of(1));
+        stubDetailQuery(List.of(
+                detailRow(1, null, "m", 100L, 1L, 1, null, true, false, null, null, T1, null, null, null),
+                detailRow(2, null, "m", 200L, 1L, 1, null, true, false, null, null, T2, null, null, null),
+                detailRow(3, null, "m", 300L, 1L, 1, null, true, false, null, null, T3, null, null, null),
+                detailRow(4, null, "m", 400L, 1L, 1, null, true, false, null, null, T4, null, null, null)));
+        stubToolQuery(List.of());
+
+        assertEquals(3, service.taskUsage(TASK_ID, null).topCalls().size());
+        assertEquals(1, service.taskUsage(TASK_ID, 1).topCalls().size());
+        assertEquals(4, service.taskUsage(TASK_ID, 10).topCalls().size());
+    }
+
+    @Test
+    @DisplayName("context 只取非 null input：首末跳过 null，偶数样本取中间两值平均")
+    void contextIgnoresNullInputsAndEvenMedian() {
+        stubTaskQuery(List.of(500));
+        stubDetailQuery(List.of(
+                detailRow(1, null, "m", 100L, 1L, 1, null, true, false, null, null, T1, null, null, null),
+                detailRow(2, null, "m", null, 1L, 1, null, true, false, null, null, T2, null, null, null),
+                detailRow(3, null, "m", 300L, 1L, 1, null, true, false, null, null, T3, null, null, null)));
+        stubToolQuery(List.of());
+
+        TaskUsageData data = service.taskUsage(TASK_ID, 3);
+
+        assertEquals(400, data.inputTokens()); // 只累加非 null：100 + 300
+        assertEquals(100L, data.firstInputTokens());
+        assertEquals(300L, data.lastInputTokens());
+        assertEquals(200.0, data.recentMedianInputTokens(), 1e-9); // [100,300] 偶数中位
+        assertEquals(200.0, data.inputGrowthPerTurn(), 1e-9); // (300-100)/(2-1)
+    }
+
+    @Test
+    @DisplayName("空数据：totals=0、列表空、context/cache 全 null，不造行")
     void emptyUsageReturnsZerosAndEmptyLists() {
         stubTaskQuery(java.util.Collections.<Integer>singletonList(null));
-        stubTotalsQuery(totalsRow(0, 0, 0, 0, null, null));
-        stubTopCallsQuery(List.of());
-        stubByModelQuery(List.of());
+        stubDetailQuery(List.of());
+        stubToolQuery(List.of());
 
         TaskUsageData data = service.taskUsage(TASK_ID, 3);
 
@@ -359,7 +402,20 @@ class UsageServiceImplTaskUsageTest {
         assertEquals(0, data.llmCalls());
         assertEquals(0, data.estimatedRows());
         assertNull(data.averageInputTokens());
+        assertNull(data.cachedInputTokens());
+        assertNull(data.cacheCreationInputTokens());
+        assertEquals(0, data.cacheReportedRows());
+        assertNull(data.cacheHitRate());
+        assertNull(data.recentMedianInputTokens());
+        assertNull(data.firstInputTokens());
+        assertNull(data.lastInputTokens());
+        assertNull(data.inputGrowthPerTurn());
+        assertEquals(0, data.toolCalls());
+        assertEquals(0, data.toolSuccess());
+        assertEquals(0, data.toolFailed());
+        assertEquals(0, data.duplicateToolCalls());
         assertTrue(data.topCalls().isEmpty());
+        assertTrue(data.runs().isEmpty());
         assertTrue(data.byModel().isEmpty());
     }
 }

@@ -943,6 +943,32 @@ def _as_optional_int(value: Any) -> Optional[int]:
         return None
 
 
+def _cache_read_value(payload: Mapping[str, Any]) -> Any:
+    """从 usage 明细/元数据里找 cache_read（兼容 tier 前缀键）；缺失返回 None。"""
+    for key, value in payload.items():
+        if not isinstance(key, str):
+            continue
+        lowered = key.lower()
+        if lowered in {"cache_read", "cache_read_input_tokens"} or lowered.endswith(
+            "_cache_read"
+        ):
+            return value
+    return None
+
+
+def _cache_creation_value(payload: Mapping[str, Any]) -> Any:
+    """从 usage 明细/元数据里找 cache_creation（兼容 tier 前缀键）；缺失返回 None。"""
+    for key, value in payload.items():
+        if not isinstance(key, str):
+            continue
+        lowered = key.lower()
+        if lowered in {"cache_creation", "cache_creation_input_tokens"} or lowered.endswith(
+            "_cache_creation"
+        ):
+            return value
+    return None
+
+
 def _enrich_usage_payload(
     body: dict[str, Any],
     *,
@@ -968,14 +994,21 @@ def _enrich_usage_payload(
         raw_details = meta.get("input_token_details")
         details = raw_details if isinstance(raw_details, Mapping) else {}
         if cached is None:
+            # LangChain/供应商差异：既有 cached_tokens，也有 input_token_details.cache_read，
+            # 以及带 service-tier 前缀的 *cache_read；全部按同一语义读取。
             cached = _first_not_none(
-                details.get("cached_tokens"), meta.get("cached_input_tokens")
+                _cache_read_value(details),
+                _cache_read_value(meta),
+                details.get("cached_tokens"),
+                meta.get("cached_input_tokens"),
             )
         if creation is None:
             creation = _first_not_none(
                 details.get("cache_creation_input_tokens"),
                 details.get("cache_creation"),
+                _cache_creation_value(details),
                 meta.get("cache_creation_input_tokens"),
+                _cache_creation_value(meta),
             )
     merged["cached_input_tokens"] = _as_optional_int(cached)
     merged["cache_creation_input_tokens"] = _as_optional_int(creation)
