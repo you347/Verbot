@@ -30,6 +30,8 @@ import {
 const props = defineProps<{
   /** 当前任务 ID（正整数；非法时不发请求） */
   task_id: number
+  /** 当前任务状态：run 完成/进入终态时重拉，避免显示上一轮 run 的旧成本 */
+  task_status?: string
 }>()
 
 /* ------------------------------ 状态 ------------------------------ */
@@ -169,7 +171,7 @@ async function load(): Promise<void> {
 }
 
 watch(
-  () => props.task_id,
+  [() => props.task_id, () => props.task_status],
   () => {
     void load()
   },
