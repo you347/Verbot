@@ -134,6 +134,26 @@ class CallbackUsageCacheTest {
     }
 
     @Test
+    @DisplayName("prefix_hash：64 位 hex 规范化为小写；非法值按 null 落库")
+    void usage_prefixHash_normalizedOrNull() {
+        CallbackUsageRequest valid = request();
+        valid.setPrefixHash("A".repeat(64));
+        service.callbackUsage(valid);
+
+        ArgumentCaptor<LlmUsage> first = ArgumentCaptor.forClass(LlmUsage.class);
+        verify(llmUsageMapper).insert(first.capture());
+        assertEquals("a".repeat(64), first.getValue().getPrefixHash());
+
+        CallbackUsageRequest invalid = request();
+        invalid.setPrefixHash("not-a-sha256");
+        service.callbackUsage(invalid);
+
+        ArgumentCaptor<LlmUsage> second = ArgumentCaptor.forClass(LlmUsage.class);
+        verify(llmUsageMapper, org.mockito.Mockito.times(2)).insert(second.capture());
+        assertNull(second.getAllValues().get(1).getPrefixHash());
+    }
+
+    @Test
     @DisplayName("usage 缺失 cache 上报：新字段全为 null（不写 0），cache_hits 仍为旧口径 0")
     void usage_missingCacheReport_staysNull() {
         service.callbackUsage(request());

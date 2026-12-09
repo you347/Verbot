@@ -35,6 +35,9 @@ public class LlmUsage {
     /** 来源运行 ID（{@code task_runs.run_id}；R-07；未知/系统级为 null）。 */
     private String runId;
 
+    /** 请求稳定前缀 SHA-256（P0.3 A/B；未知 null，非法值按 null 落库）。 */
+    private String prefixHash;
+
     private String modelName;
 
     private Integer inputTokens;
@@ -126,6 +129,14 @@ public class LlmUsage {
 
     public void setRunId(String runId) {
         this.runId = runId;
+    }
+
+    public String getPrefixHash() {
+        return prefixHash;
+    }
+
+    public void setPrefixHash(String prefixHash) {
+        this.prefixHash = prefixHash;
     }
 
     public String getModelName() {

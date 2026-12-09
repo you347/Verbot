@@ -705,6 +705,7 @@ CREATE TABLE llm_usage (
   agent_id      BIGINT UNSIGNED DEFAULT NULL COMMENT '关联 Agent ID，外键→agent_configs.id',
   task_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID，外键→tasks.id',
   run_id        VARCHAR(36)     DEFAULT NULL COMMENT '来源运行 ID（task_runs.run_id；R-07）；NULL=未知/系统级',
+  prefix_hash   CHAR(64)        DEFAULT NULL COMMENT '请求稳定前缀 SHA-256（P0.3 A/B；NULL=未采集，不得伪造）',
   model_name    VARCHAR(50)     NOT NULL COMMENT '模型名（如 qwen-plus）',
   input_tokens  INT             DEFAULT NULL COMMENT '输入 Token',
   output_tokens INT             DEFAULT NULL COMMENT '输出 Token',

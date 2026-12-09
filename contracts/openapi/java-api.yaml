@@ -13556,6 +13556,14 @@ components:
           type: string
           nullable: true
           description: 来源运行 ID（task_runs.run_id，R-07；未知/系统级为 null）
+        prefix_hash:
+          type: string
+          nullable: true
+          maxLength: 64
+          pattern: '^[a-f0-9]{64}$'
+          description: |
+            请求稳定前缀（system + 工具 schema）的 SHA-256 小写 hex（P0.3 A/B）。
+            未计算时缺省/null，不得伪造；Java 对非法值按 null 落库。
         model_name:
           type: string
           description: 模型名
