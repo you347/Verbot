@@ -118,7 +118,18 @@ function usage(): TaskUsageData {
     average_input_tokens: 75,
     cached_input_tokens: null,
     cache_creation_input_tokens: null,
+    cache_reported_rows: 0,
+    cache_hit_rate: null,
+    tool_calls: 0,
+    tool_success: 0,
+    tool_failed: 0,
+    duplicate_tool_calls: 0,
+    recent_median_input_tokens: null,
+    first_input_tokens: null,
+    last_input_tokens: null,
+    input_growth_per_turn: null,
     top_calls: [],
+    runs: [],
     by_model: []
   }
 }

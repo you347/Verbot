@@ -1,18 +1,22 @@
 <script setup lang="ts">
 /**
- * 本文件用途：右栏「成本」块 —— 只展示 llm_usage 能证明的单任务 LLM 用量。
+ * 本文件用途：右栏「成本」块 —— 只展示 llm_usage / task_steps 能证明的单任务 LLM 用量。
  * 依据契约：contracts/openapi/java-api.yaml#/api/v1/usage/tasks/{task_id}
- *   （input/output/llm_calls/estimated_rows / average_input_tokens / cached_* / top_calls）。
+ *   （input/output/llm_calls/estimated_rows / average_input_tokens / cached_* / cache_hit_rate /
+ *    tool_* / recent_median_input_tokens / input_growth_per_turn / runs / top_calls）。
  * 四态：
  *   1. loading：读取中；
  *   2. error：503（用量服务不可达）/ 404（任务不存在或无权查看）/ 网络失败——
  *      统一「成本数据暂不可用」+ 真实原因 + 重试，不伪装成「没有调用」；
  *   3. empty：真实无调用记录（llm_calls=0），明确「暂无调用记录」，不造行；
- *   4. data：已用/预算、调用次数、平均单次输入、估算行提示、Top 调用列表。
+ *   4. data：已用/预算、调用次数、平均单次输入、缓存命中率 / 未上报、工具统计、
+ *      上下文指标（近 3 轮中位数 / 每轮输入变化）、按 run 列表、估算行提示、Top 调用列表。
  * 真实性约束：
  *   - 只消费接口返回字段；缓存字段（cached_*）为 null 时整行不渲染，不写 0；
+ *   - cache_reported_rows=0 → 「缓存未上报」，绝不写 0%；
  *   - token_budget 为 null → 「未设预算 · 已用 X」，不伪造预算入口；
  *   - estimated_rows>0 必须可见（提示哪些 token 是估算值）；
+ *   - runs 按接口顺序展示，attempt 缺失时回退 run 短码 / 「无 run」，不伪造 run 归属；
  *   - 不绘制上下文构成（接口没有按段埋点，不伪造）。
  */
 import { computed, ref, watch } from 'vue'
@@ -24,7 +28,8 @@ import {
   getTaskUsage,
   is_valid_task_id,
   type TaskUsageData,
-  type TopCall
+  type TopCall,
+  type UsageRun
 } from '@/api/taskUsage'
 
 const props = defineProps<{
@@ -88,6 +93,34 @@ const estimated_rows = computed(() => Number(usage.value?.estimated_rows ?? 0))
 
 const top_calls = computed<TopCall[]>(() => usage.value?.top_calls ?? [])
 
+/* 缓存命中：null 不写 0%；reported_rows=0 表示未上报 */
+const cache_reported_rows = computed(() => Number(usage.value?.cache_reported_rows ?? 0))
+
+const cache_hit_rate = computed(() => {
+  const value = usage.value?.cache_hit_rate
+  return value == null ? null : Number(value)
+})
+
+/* 工具统计：来自 task_steps；tool_calls=0 整行不渲染 */
+const tool_calls = computed(() => Number(usage.value?.tool_calls ?? 0))
+const tool_success = computed(() => Number(usage.value?.tool_success ?? 0))
+const tool_failed = computed(() => Number(usage.value?.tool_failed ?? 0))
+const duplicate_tool_calls = computed(() => Number(usage.value?.duplicate_tool_calls ?? 0))
+
+/* 上下文指标：缺失不显示（中位数按整数展示） */
+const recent_median = computed(() => {
+  const value = usage.value?.recent_median_input_tokens
+  return value == null ? null : Math.round(Number(value))
+})
+
+const input_growth = computed(() => {
+  const value = usage.value?.input_growth_per_turn
+  return value == null ? null : Number(value)
+})
+
+/* 按 run：保持接口顺序；空数组不渲染整块 */
+const runs = computed<UsageRun[]>(() => usage.value?.runs ?? [])
+
 const empty_text = computed(() =>
   invalid_id.value ? '任务 ID 非法，未发起查询。' : '暂无调用记录'
 )
@@ -116,6 +149,38 @@ function fmt_duration(ms: number | null | undefined): string {
   if (!Number.isFinite(n)) return ''
   if (n < 1000) return `${Math.round(n)} ms`
   return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)} s`
+}
+
+/** 命中率 0..1 -> 百分比文本（保留 1 位小数，整数不带 .0；不写 0%） */
+function fmt_pct(rate: number | null | undefined): string {
+  if (rate == null) return ''
+  const n = Number(rate)
+  if (!Number.isFinite(n)) return ''
+  return `${(n * 100).toFixed(1).replace(/\.0$/, '')}%`
+}
+
+/** 带符号的 token 增量（正负号保留；k/M 口径与 token 读数一致） */
+function fmt_signed(value: number | null | undefined): string {
+  if (value == null) return ''
+  const n = Number(value)
+  if (!Number.isFinite(n)) return ''
+  const rounded = Math.round(n)
+  if (rounded === 0) return '0'
+  return `${rounded > 0 ? '+' : '-'}${fmt_tokens(Math.abs(rounded))}`
+}
+
+/** run 短码：去掉 run_/run- 前缀后取前 8 位（仅展示缩写，title 保留全量） */
+function short_run(run_id: string | null | undefined): string {
+  if (!run_id) return ''
+  const raw = String(run_id)
+  const stripped = raw.replace(/^run[_-]/i, '')
+  return (stripped || raw).slice(0, 8)
+}
+
+/** run 行标签：优先 attempt；无 attempt 回退 run 短码 / 「无 run」 */
+function run_label(run: UsageRun): string {
+  if (run.attempt_no != null) return `第 ${run.attempt_no} 次`
+  return short_run(run.run_id) || '无 run'
 }
 
 /* ------------------------------ 错误文案 ------------------------------ */
@@ -224,8 +289,12 @@ watch(
         </div>
       </div>
 
-      <!-- 缓存字段：null 整行不渲染（不写 0） -->
-      <dl v-if="cached != null || cache_creation != null" class="usage__kv">
+      <!-- 缓存：命中率非 null 才写百分比；cached_* 为 null 整行不渲染 -->
+      <dl v-if="cached != null || cache_creation != null || cache_hit_rate != null" class="usage__kv">
+        <div v-if="cache_hit_rate != null" data-usage-cache-rate>
+          <dt>缓存命中</dt>
+          <dd>{{ fmt_pct(cache_hit_rate) }}</dd>
+        </div>
         <div v-if="cached != null" data-usage-cached>
           <dt>缓存输入</dt>
           <dd :title="`${exact(cached)} tokens`">{{ fmt_tokens(cached) }}</dd>
@@ -235,11 +304,49 @@ watch(
           <dd :title="`${exact(cache_creation)} tokens`">{{ fmt_tokens(cache_creation) }}</dd>
         </div>
       </dl>
+      <!-- 未上报就说未上报，绝不写 0% -->
+      <p v-if="cache_reported_rows === 0" class="usage__metric" data-usage-cache-unreported>缓存未上报</p>
+
+      <!-- 工具统计：tool_calls>0 才显示（来自 task_steps，不造数） -->
+      <p v-if="tool_calls > 0" class="usage__tools" data-usage-tools>工具 {{ exact(tool_calls) }} 次 · 成功 {{ exact(tool_success) }} · 失败 {{ exact(tool_failed) }} · 重复 {{ exact(duplicate_tool_calls) }}</p>
+
+      <!-- 上下文指标：中位数 / 每轮输入变化，缺失不显示 -->
+      <div v-if="recent_median != null || input_growth != null" class="usage__ctx" data-usage-context>
+        <p v-if="recent_median != null" class="usage__metric" data-usage-median>近 3 轮输入中位数 {{ fmt_tokens(recent_median) }}</p>
+        <p v-if="input_growth != null" class="usage__metric" data-usage-growth>每轮输入变化 {{ fmt_signed(input_growth) }}</p>
+      </div>
 
       <!-- 估算行：estimated_rows>0 必须可见 -->
       <p v-if="estimated_rows > 0" class="usage__warn" data-usage-estimated>
         其中 {{ estimated_rows }} 行模型未返回 usage，token 为估算值。
       </p>
+
+      <!-- 按 run：保持接口顺序；空数组整块不渲染 -->
+      <div v-if="runs.length" class="usage__runs" data-usage-runs>
+        <p class="usage__subtitle">按 run · 真实成本</p>
+        <ul class="usage__run-list">
+          <li
+            v-for="(run, index) in runs"
+            :key="run.run_id ?? `run-none-${index}`"
+            class="usage__run-row"
+            data-usage-run
+          >
+            <div class="usage__run-head">
+              <span class="usage__run-label" :title="run.run_id ?? '无 run'">{{ run_label(run) }}</span>
+              <span class="usage__run-calls" :title="`${exact(run.llm_calls)} 次调用`">{{ exact(run.llm_calls) }} 次调用</span>
+            </div>
+            <div class="usage__call-meta">
+              <span :title="`${exact(run.input_tokens)} tokens`">in {{ fmt_tokens(run.input_tokens) }}</span>
+              <span :title="`${exact(run.output_tokens)} tokens`">out {{ fmt_tokens(run.output_tokens) }}</span>
+              <span
+                v-if="run.average_input_tokens != null"
+                data-usage-run-avg
+                :title="`${exact(run.average_input_tokens)} tokens`"
+              >平均输入 {{ fmt_tokens(run.average_input_tokens) }}</span>
+            </div>
+          </li>
+        </ul>
+      </div>
 
       <!-- Top 调用：模型 / input/output / 耗时 / 失败 / 估算 -->
       <div v-if="top_calls.length" class="usage__top" data-usage-top>
@@ -248,6 +355,9 @@ watch(
           <li v-for="call in top_calls" :key="call.id" class="usage__call" data-usage-call>
             <div class="usage__call-head">
               <span class="usage__model" :title="call.model_name">{{ call.model_name || '未知模型' }}</span>
+              <span v-if="call.run_id" class="usage__run" data-usage-call-run :title="call.run_id">
+                {{ short_run(call.run_id) }}
+              </span>
               <span v-if="!call.success" class="usage__tag is-error" data-usage-call-failed>失败</span>
               <span v-if="call.is_estimated" class="usage__tag is-warn" data-usage-call-estimated>估算</span>
               <span v-if="call.duration_ms != null" class="usage__dur" data-usage-call-duration>
@@ -422,6 +532,61 @@ watch(
   color: var(--st-waiting, #e3a72f);
 }
 
+/* 工具统计与上下文指标：单行读数，无数据整行不渲染 */
+.usage__tools,
+.usage__metric {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  font-variant-numeric: tabular-nums;
+}
+.usage__ctx {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 按 run 列表 */
+.usage__runs {
+  margin-top: 10px;
+}
+.usage__run-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.usage__run-row {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, #262626);
+}
+.usage__run-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.usage__run-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--text, #ececec);
+}
+.usage__run-calls {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Top 调用列表 */
 .usage__top {
   margin-top: 10px;
@@ -466,6 +631,16 @@ watch(
   border-radius: var(--radius-pill, 999px);
   font-size: 10px;
   line-height: 15px;
+}
+.usage__run {
+  flex: none;
+  max-width: 72px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  color: var(--text-3, #9b9b9b);
 }
 .usage__tag.is-error {
   background: var(--st-error-tint, rgba(255, 90, 71, 0.16));

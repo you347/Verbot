@@ -5727,6 +5727,11 @@ paths:
         - `estimated_rows` = 模型未返回 usage 的估算行数，前端必须展示；
         - `average_input_tokens` = round(input_tokens / llm_calls)，无调用时为 null；
         - `cached_input_tokens` / `cache_creation_input_tokens` 未上报时保持 null，不写 0；
+        - `cache_hit_rate` = cached_input_tokens / input_tokens（0..1）；任一缺失时为 null；
+        - `runs` 按 task_runs.run_id 分组的真实成本，供右栏按 run 展示；无 run 的历史行归入 run_id=null；
+        - `tool_calls/tool_success/tool_failed/duplicate_tool_calls` 来自 task_steps；重复 = 同 tool_used + input_params 的额外次数；
+        - `recent_median_input_tokens` = 最近 3 次调用的输入中位数；`first/last_input_tokens` 为按时间首/末次；
+          `input_growth_per_turn` = (last-first)/(调用数-1)，调用不足 2 次为 null；
         - `top_calls` 按 input_tokens 倒序取前 top 条（1..10，默认 3），不含 prompt/工具参数正文；
         - 不返回上下文构成（当前没有按段埋点），前端不得伪造。
       parameters:
@@ -5788,6 +5793,41 @@ paths:
                             type: integer
                             format: int64
                             nullable: true
+                          cache_reported_rows:
+                            type: integer
+                            format: int64
+                          cache_hit_rate:
+                            type: number
+                            format: double
+                            nullable: true
+                          tool_calls:
+                            type: integer
+                            format: int64
+                          tool_success:
+                            type: integer
+                            format: int64
+                          tool_failed:
+                            type: integer
+                            format: int64
+                          duplicate_tool_calls:
+                            type: integer
+                            format: int64
+                          recent_median_input_tokens:
+                            type: number
+                            format: double
+                            nullable: true
+                          first_input_tokens:
+                            type: integer
+                            format: int64
+                            nullable: true
+                          last_input_tokens:
+                            type: integer
+                            format: int64
+                            nullable: true
+                          input_growth_per_turn:
+                            type: number
+                            format: double
+                            nullable: true
                           top_calls:
                             type: array
                             items:
@@ -5796,6 +5836,9 @@ paths:
                                 id:
                                   type: integer
                                   format: int64
+                                run_id:
+                                  type: string
+                                  nullable: true
                                 model_name:
                                   type: string
                                 input_tokens:
@@ -5821,6 +5864,52 @@ paths:
                                 created_at:
                                   type: string
                                   format: date-time
+                          runs:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                run_id:
+                                  type: string
+                                  nullable: true
+                                attempt_no:
+                                  type: integer
+                                  nullable: true
+                                input_tokens:
+                                  type: integer
+                                  format: int64
+                                output_tokens:
+                                  type: integer
+                                  format: int64
+                                llm_calls:
+                                  type: integer
+                                  format: int64
+                                estimated_rows:
+                                  type: integer
+                                  format: int64
+                                average_input_tokens:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                cached_input_tokens:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                cache_reported_rows:
+                                  type: integer
+                                  format: int64
+                                cache_hit_rate:
+                                  type: number
+                                  format: double
+                                  nullable: true
+                                started_at:
+                                  type: string
+                                  format: date-time
+                                  nullable: true
+                                ended_at:
+                                  type: string
+                                  format: date-time
+                                  nullable: true
                           by_model:
                             type: array
                             items:

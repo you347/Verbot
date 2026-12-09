@@ -297,6 +297,29 @@ def test_report_usage_parses_cached_tokens_from_usage_metadata(callback_env) -> 
     assert "usage_metadata" not in sent
 
 
+def test_report_usage_parses_cache_read_from_input_token_details(callback_env) -> None:
+    """LangChain 的 ``input_token_details.cache_read`` 也要落 cached_input_tokens。"""
+    client = callback_env()
+    _run(
+        client.report_usage(
+            {"model_name": "qwen3.8-flash", "task_id": 203, "is_estimated": False},
+            run_id="run-cache-read",
+            usage_metadata={
+                "input_tokens": 1000,
+                "output_tokens": 50,
+                "input_token_details": {
+                    "cache_read": 640,
+                    "service_tier_cache_read": 640,
+                },
+            },
+        )
+    )
+
+    sent = _body_without_request_id(_calls()[0])
+    assert sent["cached_input_tokens"] == 640
+    assert sent["cache_report_status"] == "reported"
+
+
 def test_report_usage_keeps_reported_zero_and_explicit_status(callback_env) -> None:
     """显式上报的 0 是实测值（保留），与「缺失」区分；显式 unsupported 不被改写。"""
     client = callback_env()

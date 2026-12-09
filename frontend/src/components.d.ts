@@ -76,6 +76,7 @@ declare module 'vue' {
     TaskCard: typeof import('./components/workbench/TaskCard.vue')['default']
     TaskDrawer: typeof import('./components/workbench/TaskDrawer.vue')['default']
     TaskTrackerPanel: typeof import('./components/workbench/TaskTrackerPanel.vue')['default']
+    TaskUsageSection: typeof import('./components/workbench/TaskUsageSection.vue')['default']
     TeamPanel: typeof import('./components/TeamPanel.vue')['default']
     ThinkingChain: typeof import('./components/workbench/ThinkingChain.vue')['default']
     ThinkingStepItem: typeof import('./components/workbench/ThinkingStepItem.vue')['default']
