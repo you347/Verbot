@@ -13,8 +13,9 @@
  *   - 产出列表来自 `GET /api/v1/outputs` 按 task_id 过滤，空就是空（不造条目）；
  *   - 改计划入口只在 planning 态可用；接口未就绪时由弹窗提示「该功能尚未开放」，不伪造成功。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { format_datetime, format_time_hm } from '@/utils/format'
+import { status_meta } from '@/utils/status'
 import type { OutputItem } from '@/api/resource'
 import type { TaskStepVerification } from '@/api/task'
 import {
@@ -256,8 +257,124 @@ const TRACKER_TABS: { key: TabKey; label: string; badge: boolean }[] = [
 
 const TAB_KEYS: TabKey[] = TRACKER_TABS.map((tab) => tab.key)
 
-/** 默认「概览」 */
+/**
+ * P0-A：默认「三层」导航（概览 / 过程 / 证据），经典六标签作为兼容开关保留。
+ * - 开关持久化到 localStorage（读写都用 try/catch，失败静默回退默认三层）；
+ * - 切模式回到安全默认「概览」，避免停留在隐藏层。
+ */
+const CLASSIC_MODE_STORAGE_KEY = 'verbot.tracker.classic_mode'
+
+function tracker_storage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+function read_classic_mode(): boolean {
+  try {
+    return tracker_storage()?.getItem(CLASSIC_MODE_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function persist_classic_mode(value: boolean): void {
+  try {
+    tracker_storage()?.setItem(CLASSIC_MODE_STORAGE_KEY, value ? '1' : '0')
+  } catch {
+    /* 隐私模式/禁用存储：只影响下次启动的偏好，不阻塞切换 */
+  }
+}
+
+const classic_mode = ref(read_classic_mode())
+
+type LayerKey = 'overview' | 'process' | 'evidence'
+
+const TRACKER_LAYERS: { key: LayerKey; label: string }[] = [
+  { key: 'overview', label: '概览' },
+  { key: 'process', label: '过程' },
+  { key: 'evidence', label: '证据' }
+]
+
+const LAYER_KEYS: LayerKey[] = TRACKER_LAYERS.map((layer) => layer.key)
+
+/** 三层模式的激活层（默认概览） */
+const active_layer = ref<LayerKey>('overview')
+/** 六标签模式的激活段（兼容旧行为；默认概览） */
 const active_tab = ref<TabKey>('overview')
+
+/** 面板可见性：同一份 DOM，三层模式下多个 panel 可同时展示（证据层三块并列） */
+const show_overview = computed(() =>
+  classic_mode.value ? active_tab.value === 'overview' : active_layer.value === 'overview'
+)
+const show_run = computed(() =>
+  classic_mode.value ? active_tab.value === 'run' : active_layer.value === 'process'
+)
+const show_context = computed(() =>
+  classic_mode.value ? active_tab.value === 'context' : active_layer.value === 'process'
+)
+const show_changes = computed(() =>
+  classic_mode.value ? active_tab.value === 'changes' : active_layer.value === 'evidence'
+)
+const show_verify = computed(() =>
+  classic_mode.value ? active_tab.value === 'verify' : active_layer.value === 'evidence'
+)
+const show_outputs = computed(() =>
+  classic_mode.value ? active_tab.value === 'outputs' : active_layer.value === 'evidence'
+)
+
+/** 三层 tab 的 aria-controls：一个层可能对应多个既有 panel */
+function layer_controls(key: LayerKey): string {
+  if (key === 'overview') return 'tracker-panel-overview'
+  if (key === 'process') return 'tracker-panel-run tracker-panel-context'
+  return 'tracker-panel-changes tracker-panel-verify tracker-panel-outputs'
+}
+
+/** panel 的 aria-labelledby：三层模式下归到所属层 tab */
+function panel_label(key: TabKey): string {
+  if (classic_mode.value) return `tracker-tab-${key}`
+  if (key === 'overview') return 'tracker-tab-overview'
+  if (key === 'run' || key === 'context') return 'tracker-tab-process'
+  return 'tracker-tab-evidence'
+}
+
+/** 任务头右侧的小按钮：文案指向「下一个模式」，aria-pressed 表示经典六标签是否开启 */
+const mode_toggle_text = computed(() => (classic_mode.value ? '三层' : '六标签'))
+
+function toggle_mode(): void {
+  classic_mode.value = !classic_mode.value
+  active_layer.value = 'overview'
+  active_tab.value = 'overview'
+  persist_classic_mode(classic_mode.value)
+}
+
+function select_layer(key: LayerKey): void {
+  active_layer.value = key
+}
+
+/** 三层 tab 键盘：左右/上下循环、Home/End 首尾；焦点跟随选中项 */
+function handle_layer_keydown(event: KeyboardEvent, key: LayerKey): void {
+  const index = LAYER_KEYS.indexOf(key)
+  let next = -1
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    next = (index + 1) % LAYER_KEYS.length
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    next = (index - 1 + LAYER_KEYS.length) % LAYER_KEYS.length
+  } else if (event.key === 'Home') {
+    next = 0
+  } else if (event.key === 'End') {
+    next = LAYER_KEYS.length - 1
+  } else {
+    return
+  }
+  event.preventDefault()
+  const target = LAYER_KEYS[next] as LayerKey
+  select_layer(target)
+  const list = (event.currentTarget as HTMLElement | null)?.parentElement
+  list?.querySelector<HTMLButtonElement>(`[data-wb-layer="${target}"]`)?.focus()
+}
 
 /** 验证段：只挑 canonical verification 卡（无证据不造卡） */
 const verification_items = computed(() =>
@@ -289,6 +406,100 @@ const skill_names = computed(() =>
     .map((skill) => skill.name || skill.skill_code)
     .filter((name) => Boolean(name))
 )
+
+/* ---------------------------- 关注聚合（P0-A） ---------------------------- */
+
+/**
+ * 只聚合真实问题，四类都用现有数据源：
+ * 1. 失败步骤：沿用上方 failed_count 口径（steps.status ∈ error/failed）；
+ * 2. 验证未通过：verification_by_step 的最新状态 tone=failed，加上无 step_order 的失败事件；
+ * 3. 预算：直接读 task.budget_exceeded === true；
+ * 4. 等待确认：真实 task.status ∈ planning/waiting_input。
+ * 四类都为空时整块不渲染（不显示占位）。
+ */
+const verification_failed_count = computed(() => {
+  let count = 0
+  for (const raw of verification_by_step.value.values()) {
+    if (verification_view(raw)?.tone === 'failed') count += 1
+  }
+  for (const item of verification_items.value) {
+    if (item.status !== 'failed') continue
+    // 带 step_order 的失败已由「每步最新校验」计入，避免同一事件重复计数
+    const has_step = item.refs.some((ref) => ref.label === 'step_order')
+    if (!has_step) count += 1
+  }
+  return count
+})
+
+const budget_attention = computed(() => props.task?.budget_exceeded === true)
+const waiting_attention = computed(() =>
+  ['planning', 'waiting_input'].includes(String(props.task?.status ?? ''))
+)
+const has_attention = computed(
+  () => failed_count.value > 0 || verification_failed_count.value > 0 || budget_attention.value || waiting_attention.value
+)
+
+/** 失败步骤跳转目标：按 step_order 升序的第一条失败步骤 */
+const first_failed_order = computed<number | null>(() => {
+  const failed = props.steps
+    .filter((step) => ['error', 'failed'].includes(String(step.status)))
+    .slice()
+    .sort((a, b) => a.step_order - b.step_order)
+  return failed.length ? failed[0].step_order : null
+})
+
+/* ------------------------ 关注卡点击：切层 + 滚动 + 高亮 ------------------------ */
+
+const aside_ref = ref<HTMLElement | null>(null)
+const flash_order = ref<number | null>(null)
+let flash_timer: ReturnType<typeof setTimeout> | null = null
+
+function highlight_order(order: number | null): void {
+  if (flash_timer) {
+    clearTimeout(flash_timer)
+    flash_timer = null
+  }
+  flash_order.value = order
+  if (order == null) return
+  // 1.2s 高亮；只做视觉提示，不改变任何数据
+  flash_timer = setTimeout(() => {
+    flash_order.value = null
+    flash_timer = null
+  }, 1200)
+}
+
+/** 滚动目标可能不存在（事件未加载/步骤无工具卡）→ 静默不跳 */
+function scroll_to(selector: string): void {
+  const el = aside_ref.value?.querySelector<HTMLElement>(selector)
+  if (!el || typeof el.scrollIntoView !== 'function') return
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+}
+
+/** 失败步骤：切到过程层，滚到对应 data-wb-step-order 并高亮 */
+async function focus_failed_steps(): Promise<void> {
+  const order = first_failed_order.value
+  if (order == null) return
+  if (classic_mode.value) active_tab.value = 'run'
+  else active_layer.value = 'process'
+  await nextTick()
+  highlight_order(order)
+  scroll_to(`[data-wb-step-order="${order}"]`)
+}
+
+/** 验证未通过：切到证据层，滚到验证区 */
+async function focus_verification(): Promise<void> {
+  if (classic_mode.value) active_tab.value = 'verify'
+  else active_layer.value = 'evidence'
+  await nextTick()
+  scroll_to('[data-wb-verify-section]')
+}
+
+onBeforeUnmount(() => {
+  if (flash_timer) {
+    clearTimeout(flash_timer)
+    flash_timer = null
+  }
+})
 
 /** 变更段徽标：由 ChangeEvidencePanel 回报真实计数（checkpoint 数或触碰文件数） */
 const change_evidence_count = ref(0)
@@ -342,6 +553,17 @@ function fmt_size(bytes: number | null | undefined): string {
 
 const status = computed(() => String(props.task?.status ?? ''))
 
+/** 任务头状态徽标：复用 utils/status 的唯一状态色/文案；预算叫停优先（与顶栏同口径） */
+const header_status = computed(() => {
+  if (props.task?.budget_exceeded === true) {
+    return { color: 'var(--st-error, #ff5a47)', tint: 'var(--st-error-tint, rgba(255, 90, 71, 0.14))', label: '预算已用尽' }
+  }
+  return status_meta(status.value)
+})
+
+/** 命令模式文案（TaskDetail.command_mode） */
+const mode_label = computed(() => (props.task?.command_mode === 'plan' ? '计划优先' : '自主完成'))
+
 /** 改计划只在 planning 态可用（契约硬约束：仅 planning 可改） */
 const plan_editable = computed(() => status.value === 'planning')
 
@@ -353,7 +575,7 @@ const stop_text = computed(() => {
 </script>
 
 <template>
-  <aside class="tracker" :class="{ 'is-overlay': overlay }">
+  <aside ref="aside_ref" class="tracker" :class="{ 'is-overlay': overlay }">
     <header class="tracker__head">
       <span class="tracker__title">任务追踪</span>
       <button
@@ -369,25 +591,90 @@ const stop_text = computed(() => {
       </button>
     </header>
 
-    <!-- 六段证据面 tab：概览 / 运行 / 变更 / 验证 / 产物 / 上下文（键盘可切，焦点跟随） -->
+    <!-- 常驻任务头（不可折叠）：标题 / 状态 / 模式 / 工作区 / 一行进度 -->
+    <section v-if="task && !loading" class="task-head" data-wb-task-header aria-label="当前任务">
+      <div class="task-head__row">
+        <span class="task-head__title" :title="task.title || '未命名任务'" data-wb-task-title>
+          {{ task.title || '未命名任务' }}
+        </span>
+        <span
+          class="task-head__badge"
+          :style="{ color: header_status.color, background: header_status.tint }"
+          data-wb-task-status
+        >{{ header_status.label }}</span>
+        <button
+          type="button"
+          class="task-head__mode-toggle"
+          :aria-pressed="classic_mode"
+          :aria-label="classic_mode ? '切换为三层模式' : '切换为经典六标签模式'"
+          :title="classic_mode ? '切换为三层模式' : '切换为经典六标签模式'"
+          data-wb-mode-toggle
+          @click="toggle_mode"
+        >{{ mode_toggle_text }}</button>
+      </div>
+      <div class="task-head__meta">
+        <span class="task-head__mode" data-wb-task-mode>{{ mode_label }}</span>
+        <span
+          class="task-head__workspace mono"
+          :title="task.workspace_path || '未设置'"
+          data-wb-task-workspace
+        >{{ task.workspace_path || '未设置' }}</span>
+      </div>
+      <div class="task-head__progress-line">
+        <div
+          class="progress task-head__progress"
+          role="progressbar"
+          :aria-valuenow="settled_pct"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-label="`已收口 ${settled_pct}%`"
+          data-wb-task-progress
+        >
+          <i :style="{ width: `${settled_pct}%` }" />
+        </div>
+        <span class="task-head__pct">{{ settled_pct }}%</span>
+      </div>
+    </section>
+
+    <!-- 导航：默认三层（概览 / 过程 / 证据）；经典六标签作为兼容开关（计数只在六标签模式显示） -->
     <div v-if="task && !loading" class="tabs" role="tablist" aria-label="任务追踪分区">
-      <button
-        v-for="tab in TRACKER_TABS"
-        :id="`tracker-tab-${tab.key}`"
-        :key="tab.key"
-        type="button"
-        role="tab"
-        class="tab"
-        :data-wb-tab="tab.key"
-        :aria-controls="`tracker-panel-${tab.key}`"
-        :aria-selected="active_tab === tab.key"
-        :tabindex="active_tab === tab.key ? 0 : -1"
-        @click="select_tab(tab.key)"
-        @keydown="handle_tab_keydown($event, tab.key)"
-      >
-        <span class="tab__label">{{ tab.label }}</span>
-        <span v-if="tab.badge" class="tab__count">{{ tab_count(tab.key) }}</span>
-      </button>
+      <template v-if="!classic_mode">
+        <button
+          v-for="layer in TRACKER_LAYERS"
+          :id="`tracker-tab-${layer.key}`"
+          :key="layer.key"
+          type="button"
+          role="tab"
+          class="tab"
+          :data-wb-layer="layer.key"
+          :aria-controls="layer_controls(layer.key)"
+          :aria-selected="active_layer === layer.key"
+          :tabindex="active_layer === layer.key ? 0 : -1"
+          @click="select_layer(layer.key)"
+          @keydown="handle_layer_keydown($event, layer.key)"
+        >
+          <span class="tab__label">{{ layer.label }}</span>
+        </button>
+      </template>
+      <template v-else>
+        <button
+          v-for="tab in TRACKER_TABS"
+          :id="`tracker-tab-${tab.key}`"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          class="tab"
+          :data-wb-tab="tab.key"
+          :aria-controls="`tracker-panel-${tab.key}`"
+          :aria-selected="active_tab === tab.key"
+          :tabindex="active_tab === tab.key ? 0 : -1"
+          @click="select_tab(tab.key)"
+          @keydown="handle_tab_keydown($event, tab.key)"
+        >
+          <span class="tab__label">{{ tab.label }}</span>
+          <span v-if="tab.badge" class="tab__count">{{ tab_count(tab.key) }}</span>
+        </button>
+      </template>
     </div>
 
     <div class="tracker__scroll">
@@ -400,40 +687,52 @@ const stop_text = computed(() => {
       </div>
 
       <template v-else>
-        <!-- 概览：任务信息 / 步骤统计 / 预算 -->
+        <!-- 概览：步骤统计 / 预算 / 关注聚合（任务头之外，不重复任务信息） -->
         <div
-          v-show="active_tab === 'overview'"
+          v-show="show_overview"
           id="tracker-panel-overview"
           class="panel"
           role="tabpanel"
-          aria-labelledby="tracker-tab-overview"
+          :aria-labelledby="panel_label('overview')"
           data-wb-panel="overview"
         >
-        <!-- 任务信息 -->
-        <section class="sect">
-          <h3 class="sect__title">任务</h3>
-          <dl class="kv">
-            <div>
-              <dt>Agent</dt>
-              <dd>{{ task.agent_name || '—' }}</dd>
+        <!-- 关注聚合：只在有真实问题时出现；无问题整块隐藏（不显示占位） -->
+        <section v-if="has_attention" class="sect" data-wb-attention>
+          <h3 class="sect__title">需要关注</h3>
+          <div class="attention">
+            <button
+              v-if="failed_count > 0"
+              type="button"
+              class="attention__item is-error"
+              data-wb-attention-failed
+              @click="focus_failed_steps"
+            >
+              <span class="attention__dot" aria-hidden="true" />
+              <span class="attention__label">失败步骤</span>
+              <span class="attention__count">{{ failed_count }}</span>
+              <span class="attention__go">查看</span>
+            </button>
+            <button
+              v-if="verification_failed_count > 0"
+              type="button"
+              class="attention__item is-error"
+              data-wb-attention-verify
+              @click="focus_verification"
+            >
+              <span class="attention__dot" aria-hidden="true" />
+              <span class="attention__label">验证未通过</span>
+              <span class="attention__count">{{ verification_failed_count }}</span>
+              <span class="attention__go">查看</span>
+            </button>
+            <div v-if="budget_attention" class="attention__item is-error" data-wb-attention-budget>
+              <span class="attention__dot" aria-hidden="true" />
+              <span class="attention__label">预算已用尽</span>
             </div>
-            <div>
-              <dt>模式</dt>
-              <dd>{{ task.command_mode === 'plan' ? '计划优先' : '自主完成' }}</dd>
+            <div v-if="waiting_attention" class="attention__item is-waiting" data-wb-attention-waiting>
+              <span class="attention__dot" aria-hidden="true" />
+              <span class="attention__label">等待你的确认</span>
             </div>
-            <div class="kv__wide">
-              <dt>工作区</dt>
-              <dd class="mono" :title="task.workspace_path || '未设置'">{{ task.workspace_path || '未设置' }}</dd>
-            </div>
-            <div>
-              <dt>开始</dt>
-              <dd>{{ format_datetime(task.started_at, '—') }}</dd>
-            </div>
-            <div>
-              <dt>完成</dt>
-              <dd>{{ format_datetime(task.completed_at, '—') }}</dd>
-            </div>
-          </dl>
+          </div>
         </section>
 
         <!-- 步骤统计：成功 / 跳过 / 失败（真实计数） -->
@@ -460,9 +759,6 @@ const stop_text = computed(() => {
               <span>进行中</span>
             </div>
           </div>
-          <div class="progress" role="progressbar" :aria-valuenow="settled_pct" aria-valuemin="0" aria-valuemax="100" :aria-label="`已收口 ${settled_pct}%`">
-            <i :style="{ width: `${settled_pct}%` }" />
-          </div>
           <p class="sect__note">已收口 {{ settled }} / {{ total }} 步 · {{ settled_pct }}%</p>
         </section>
 
@@ -488,13 +784,13 @@ const stop_text = computed(() => {
         </section>
         </div>
 
-        <!-- 运行：事件 Trace（WB-5）—— canonical 事件为证据源；不可用时显示降级，不阻塞聊天 -->
+        <!-- 运行：事件 Trace（WB-5）—— canonical 事件为证据源；上下文接在 Trace 下方 -->
         <div
-          v-show="active_tab === 'run'"
+          v-show="show_run"
           id="tracker-panel-run"
           class="panel"
           role="tabpanel"
-          aria-labelledby="tracker-tab-run"
+          :aria-labelledby="panel_label('run')"
           data-wb-panel="run"
         >
         <section class="sect" data-wb5-trace>
@@ -558,23 +854,34 @@ const stop_text = computed(() => {
             <div v-show="trace_open" class="trace-list">
               <template v-for="item in trace_items" :key="item.key">
                 <!-- 工具卡：参数/结果/耗时来自关联 TaskStep；缺失只渲染骨架 -->
-                <ToolCallCard
+                <div
                   v-if="item.kind === 'tool'"
-                  :tool="item.tool || '工具'"
-                  :description="item.subtitle"
-                  :status="tool_ui_status(item)"
-                  :duration_ms="item.duration_ms"
-                  :step_order="item.step_order"
-                  :input_params="item.step?.input_params ?? null"
-                  :output_result="item.step?.output_result ?? null"
-                  :verification="tool_verification(item)"
-                />
+                  class="trace-item"
+                  :class="{ 'is-flash': flash_order != null && flash_order === item.step_order }"
+                  :data-wb-step-order="item.step_order ?? undefined"
+                >
+                  <ToolCallCard
+                    :tool="item.tool || '工具'"
+                    :description="item.subtitle"
+                    :status="tool_ui_status(item)"
+                    :duration_ms="item.duration_ms"
+                    :step_order="item.step_order"
+                    :input_params="item.step?.input_params ?? null"
+                    :output_result="item.step?.output_result ?? null"
+                    :verification="tool_verification(item)"
+                  />
+                </div>
                 <!-- 步骤 / 权限 / 校验 / checkpoint / 完成判定 / 错误 / 通用卡 -->
                 <article
                   v-else
                   class="trace-card"
-                  :class="[`trace-card--${item.kind}`, `is-${item.status}`]"
+                  :class="[
+                    `trace-card--${item.kind}`,
+                    `is-${item.status}`,
+                    { 'is-flash': flash_order != null && flash_order === item.step_order }
+                  ]"
                   :data-event-type="item.event_type"
+                  :data-wb-step-order="item.step_order ?? undefined"
                 >
                   <header class="trace-card__head">
                     <span class="trace-card__dot" aria-hidden="true" />
@@ -630,11 +937,11 @@ const stop_text = computed(() => {
 
         <!-- 变更：任务变更证据（Wave 2；snapshot / steps / none，只读，不把 outputs 当变更） -->
         <div
-          v-show="active_tab === 'changes'"
+          v-show="show_changes"
           id="tracker-panel-changes"
           class="panel"
           role="tabpanel"
-          aria-labelledby="tracker-tab-changes"
+          :aria-labelledby="panel_label('changes')"
           data-wb-panel="changes"
         >
           <ChangeEvidencePanel
@@ -646,14 +953,14 @@ const stop_text = computed(() => {
 
         <!-- 验证：写后校验证据（canonical verification_result）；无证据给明确空态 -->
         <div
-          v-show="active_tab === 'verify'"
+          v-show="show_verify"
           id="tracker-panel-verify"
           class="panel"
           role="tabpanel"
-          aria-labelledby="tracker-tab-verify"
+          :aria-labelledby="panel_label('verify')"
           data-wb-panel="verify"
         >
-        <section class="sect">
+        <section class="sect" data-wb-verify-section>
           <h3 class="sect__title">
             写后校验
             <span class="sect__hint">
@@ -740,11 +1047,11 @@ const stop_text = computed(() => {
 
         <!-- 产物：产出文件（GET /outputs 按 task_id 过滤；点开用 OutputPreview 只读引用） -->
         <div
-          v-show="active_tab === 'outputs'"
+          v-show="show_outputs"
           id="tracker-panel-outputs"
           class="panel"
           role="tabpanel"
-          aria-labelledby="tracker-tab-outputs"
+          :aria-labelledby="panel_label('outputs')"
           data-wb-panel="outputs"
         >
         <section class="sect">
@@ -766,13 +1073,13 @@ const stop_text = computed(() => {
         </section>
         </div>
 
-        <!-- 上下文：Agent / 模型 / 技能 / 工作区 / 命令模式 / 开始与完成时间（缺失 —） -->
+        <!-- 上下文：过程层 Trace 下方的小节（Agent / 模型 / 技能 / 工作区 / 模式 / 时间；缺失 —） -->
         <div
-          v-show="active_tab === 'context'"
+          v-show="show_context"
           id="tracker-panel-context"
           class="panel"
           role="tabpanel"
-          aria-labelledby="tracker-tab-context"
+          :aria-labelledby="panel_label('context')"
           data-wb-panel="context"
         >
         <section class="sect">
@@ -858,6 +1165,8 @@ const stop_text = computed(() => {
   flex-direction: column;
   background: var(--bg, #212121);
   border-left: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  font-size: 13px;
+  line-height: 20px;
 }
 .tracker.is-overlay {
   width: 100%;
@@ -896,11 +1205,101 @@ const stop_text = computed(() => {
   color: var(--text, #ececec);
 }
 
+/* 常驻任务头：标题 / 状态 / 模式 / 工作区 / 一行进度（不可折叠） */
+.task-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.task-head__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.task-head__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text, #ececec);
+}
+.task-head__badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.task-head__mode-toggle {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.task-head__mode-toggle:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.task-head__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.task-head__mode {
+  flex: none;
+  color: var(--text-2, #b4b4b4);
+}
+.task-head__workspace {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  color: var(--text-3, #9b9b9b);
+}
+.task-head__progress-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.task-head__progress {
+  flex: 1;
+  margin-top: 0;
+}
+.task-head__pct {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+
 .tracker__scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 18px 24px;
+  padding: 4px 14px 20px;
   scrollbar-gutter: stable;
 }
 
@@ -922,12 +1321,12 @@ const stop_text = computed(() => {
   line-height: 1.6;
 }
 
-/* 六段证据面 tab：概览 / 运行 / 变更 / 验证 / 产物 / 上下文 */
+/* 导航：三层（概览/过程/证据）或经典六标签 */
 .tabs {
   flex: none;
   display: flex;
   gap: 2px;
-  padding: 0 12px;
+  padding: 0 10px;
   overflow-x: auto;
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   scrollbar-width: none;
@@ -978,22 +1377,26 @@ const stop_text = computed(() => {
 }
 
 /* 面板：首段不重复画顶部发丝线（tab 已有下边线） */
+.panel {
+  font-size: 13px;
+  line-height: 20px;
+}
 .panel > .sect:first-child {
   border-top: 0;
-  padding-top: 12px;
+  padding-top: 10px;
 }
 
 /* 操作区常驻面板底部（不随 tab 切换消失） */
 .tracker__acts {
   flex: none;
-  padding: 12px 18px 16px;
+  padding: 10px 14px 14px;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   background: var(--bg, #212121);
 }
 
-/* 分区：标题 12px + 顶部发丝线 */
+/* 分区：标题 12px/600 + 顶部发丝线；内边距收紧 */
 .sect {
-  padding: 16px 0;
+  padding: 12px 0;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
 }
 .sect__title {
@@ -1001,9 +1404,10 @@ const stop_text = computed(() => {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 18px;
   color: var(--text-3, #9b9b9b);
 }
 .sect__hint {
@@ -1018,29 +1422,48 @@ const stop_text = computed(() => {
   color: var(--text-3, #9b9b9b);
 }
 
-/* 键值表 */
+/* 键值表：单行栅格（16px 图标位 + 标签 + 值右对齐），长路径省略 */
 .kv {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 12px;
+  display: flex;
+  flex-direction: column;
   margin: 0;
 }
 .kv > div {
+  display: grid;
+  grid-template-columns: 16px minmax(52px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.kv > div::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.kv > div:last-child {
+  border-bottom: 0;
 }
 .kv__wide {
   grid-column: 1 / -1;
 }
 .kv dt {
   font-size: 12px;
+  line-height: 18px;
   color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
 }
 .kv dd {
-  margin: 2px 0 0;
+  margin: 0;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  text-align: right;
   font-size: 13px;
+  line-height: 20px;
   color: var(--text, #ececec);
 }
 .mono {
@@ -1073,6 +1496,75 @@ const stop_text = computed(() => {
 }
 .stat.is-error b {
   color: var(--st-error, #ff5a47);
+}
+
+/* 关注聚合：只用真实问题；颜色 + 文案双通道，不只靠颜色 */
+.attention {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.attention__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text, #ececec);
+  text-align: left;
+  cursor: pointer;
+}
+.attention__item:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+div.attention__item {
+  cursor: default;
+}
+div.attention__item:hover {
+  background: var(--surface, #262626);
+}
+.attention__item.is-error {
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 36%, transparent);
+}
+.attention__item.is-waiting {
+  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 36%, transparent);
+}
+.attention__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3, #9b9b9b);
+}
+.attention__item.is-error .attention__dot {
+  background: var(--st-error, #ff5a47);
+}
+.attention__item.is-waiting .attention__dot {
+  background: var(--st-waiting, #e3a72f);
+}
+.attention__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.attention__count {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--st-error, #ff5a47);
+}
+.attention__go {
+  flex: none;
+  font-size: 11px;
+  color: var(--st-done, #5b9bff);
 }
 
 /* 进度：宽度由真实「已收口步数 / 总步数」得出 */
@@ -1172,11 +1664,13 @@ const stop_text = computed(() => {
   color: var(--text-3, #9b9b9b);
 }
 
-/* 上下文：技能 chip（真实 task.skills；空则 —） */
+/* 上下文：技能 chip（真实 task.skills；空则 —）；值区右对齐但允许换行 */
 .skills {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
+  overflow: visible;
   white-space: normal;
 }
 .chip {
@@ -1377,6 +1871,28 @@ const stop_text = computed(() => {
   margin-top: 6px;
 }
 
+.trace-item {
+  border-radius: var(--radius-md, 8px);
+}
+
+/* 关注卡点击后的 1.2s 高亮（只做视觉提示，不改变数据） */
+.trace-item.is-flash,
+.trace-card.is-flash {
+  animation: tracker-flash 1.2s ease;
+}
+@keyframes tracker-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  12%,
+  58% {
+    box-shadow:
+      0 0 0 2px var(--st-waiting, #e3a72f),
+      0 0 0 4px var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  }
+}
+
 .trace-card {
   padding: 8px 10px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
@@ -1527,8 +2043,11 @@ const stop_text = computed(() => {
   .act,
   .progress i,
   .budget i,
-  .file {
+  .file,
+  .trace-item.is-flash,
+  .trace-card.is-flash {
     transition: none;
+    animation: none;
   }
 }
 </style>

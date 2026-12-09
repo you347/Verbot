@@ -190,7 +190,34 @@ function steps_summary(overrides: Partial<TaskChangesSummary> = {}): TaskChanges
 let pinia: Pinia
 let app: App<Element> | null = null
 
+/** P0-A：多数既有断言仍针对「经典六标签」兼容模式；默认三层单独覆盖 */
+const CLASSIC_MODE_KEY = 'verbot.tracker.classic_mode'
+
+/** happy-dom（vitest 环境）未暴露 localStorage 时，用同语义内存实现补上（真实浏览器仍是原生存储） */
+function install_storage(): void {
+  const map = new Map<string, string>()
+  const fake: Storage = {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value))
+    },
+    removeItem: (key: string) => {
+      map.delete(key)
+    },
+    clear: () => {
+      map.clear()
+    },
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    get length() {
+      return map.size
+    }
+  }
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: fake })
+}
+
 beforeEach(() => {
+  install_storage()
+  window.localStorage.setItem(CLASSIC_MODE_KEY, '1')
   pinia = createPinia()
   setActivePinia(pinia)
   changes_mock.getTaskChanges.mockReset()
@@ -203,6 +230,7 @@ afterEach(() => {
   app?.unmount()
   app = null
   document.body.replaceChildren()
+  window.localStorage.removeItem(CLASSIC_MODE_KEY)
   vi.clearAllMocks()
 })
 
@@ -263,6 +291,37 @@ async function click_tab(key: string): Promise<void> {
 /* -------------------------------------------------------------------------- */
 /* 1. tab 位置与徽标                                                           */
 /* -------------------------------------------------------------------------- */
+
+describe('变更 tab · P0-A 默认三层与六标签兼容', () => {
+  it('默认三层：进入「证据」层可见变更 panel；六标签模式仍有「变更」tab', async () => {
+    window.localStorage.removeItem(CLASSIC_MODE_KEY)
+    changes_mock.getTaskChanges.mockResolvedValue(snapshot_summary())
+    changes_mock.getTaskChangeSet.mockResolvedValue(change_set())
+    mount_tracker()
+
+    // 默认三层，没有「变更」tab
+    expect(
+      Array.from(document.querySelectorAll('[role="tab"]')).map(
+        (btn) => btn.querySelector('.tab__label')?.textContent
+      )
+    ).toEqual(['概览', '过程', '证据'])
+    expect(document.querySelector('[data-wb-tab="changes"]')).toBeNull()
+
+    // 证据层：变更 panel 与 ChangeEvidencePanel 同屏可见
+    document.querySelector<HTMLButtonElement>('[data-wb-layer="evidence"]')?.click()
+    await nextTick()
+    expect(visible(panel('changes'))).toBe(true)
+    expect(panel('changes').contains(document.querySelector('[data-change-panel]'))).toBe(true)
+    await vi.waitFor(() => expect(state()).toBe('snapshot'))
+
+    // 切到经典六标签：仍保留「变更」tab，点开仍是同一块 panel
+    document.querySelector<HTMLButtonElement>('[data-wb-mode-toggle]')?.click()
+    await nextTick()
+    expect(tab('changes').querySelector('.tab__label')?.textContent).toBe('变更')
+    await click_tab('changes')
+    expect(visible(panel('changes'))).toBe(true)
+  })
+})
 
 describe('变更 tab · 位置与徽标', () => {
   it('「变更」紧邻「运行」之后，徽标取 checkpoint 数', async () => {
