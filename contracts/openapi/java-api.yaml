@@ -5713,6 +5713,140 @@ paths:
                                   type: integer
                                   format: int64
 
+  /api/v1/usage/tasks/{task_id}:
+    get:
+      operationId: taskUsage
+      tags:
+        - usage
+      summary: 单任务 LLM 用量（owner-only，只读）
+      description: |
+        从 `llm_usage` 读取单个任务的真实用量，供右栏成本块使用。
+
+        - owner-only：任务不存在/不属于当前用户/已软删统一 404（40401）；
+        - `input_tokens` / `output_tokens` / `llm_calls` 均为 SUM；
+        - `estimated_rows` = 模型未返回 usage 的估算行数，前端必须展示；
+        - `average_input_tokens` = round(input_tokens / llm_calls)，无调用时为 null；
+        - `cached_input_tokens` / `cache_creation_input_tokens` 未上报时保持 null，不写 0；
+        - `top_calls` 按 input_tokens 倒序取前 top 条（1..10，默认 3），不含 prompt/工具参数正文；
+        - 不返回上下文构成（当前没有按段埋点），前端不得伪造。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: top
+          in: query
+          required: false
+          description: Top 调用条数（1..10，默认 3）
+          schema:
+            type: integer
+            default: 3
+            minimum: 1
+            maximum: 10
+      responses:
+        '200':
+          description: 查询成功（无用量时 totals=0、top_calls=[]）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          task_id:
+                            type: integer
+                            format: int64
+                          token_budget:
+                            type: integer
+                            nullable: true
+                          input_tokens:
+                            type: integer
+                            format: int64
+                          output_tokens:
+                            type: integer
+                            format: int64
+                          llm_calls:
+                            type: integer
+                            format: int64
+                          estimated_rows:
+                            type: integer
+                            format: int64
+                          average_input_tokens:
+                            type: integer
+                            format: int64
+                            nullable: true
+                          cached_input_tokens:
+                            type: integer
+                            format: int64
+                            nullable: true
+                          cache_creation_input_tokens:
+                            type: integer
+                            format: int64
+                            nullable: true
+                          top_calls:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: integer
+                                  format: int64
+                                model_name:
+                                  type: string
+                                input_tokens:
+                                  type: integer
+                                  format: int64
+                                output_tokens:
+                                  type: integer
+                                  format: int64
+                                llm_calls:
+                                  type: integer
+                                  format: int64
+                                duration_ms:
+                                  type: integer
+                                  nullable: true
+                                success:
+                                  type: boolean
+                                is_estimated:
+                                  type: boolean
+                                cached_input_tokens:
+                                  type: integer
+                                  format: int64
+                                  nullable: true
+                                created_at:
+                                  type: string
+                                  format: date-time
+                          by_model:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                model_name:
+                                  type: string
+                                input_tokens:
+                                  type: integer
+                                  format: int64
+                                output_tokens:
+                                  type: integer
+                                  format: int64
+                                llm_calls:
+                                  type: integer
+                                  format: int64
+                                estimated_rows:
+                                  type: integer
+                                  format: int64
+        '400':
+          description: task_id/top 非法（业务码 40001）
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '404':
+          description: 任务不存在、不属于当前用户或已软删（业务码 40401，不枚举）
+
   # ---------------------------------------------------------------------------
   # V2-A1（additive）：审批请求补拉（owner-only）
   # ---------------------------------------------------------------------------

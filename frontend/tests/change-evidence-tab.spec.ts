@@ -21,6 +21,7 @@ import type {
   TaskChangesSummary,
   TouchedFile
 } from '@/api/changeEvidence'
+import type { TaskUsageData } from '@/api/taskUsage'
 import type { OutputItem } from '@/api/resource'
 import type { WorkbenchTaskHeader } from '@/components/workbench/types'
 
@@ -29,6 +30,7 @@ const changes_mock = vi.hoisted(() => ({
   getTaskChangeSet: vi.fn()
 }))
 const events_mock = vi.hoisted(() => ({ listTaskEvents: vi.fn() }))
+const usage_mock = vi.hoisted(() => ({ getTaskUsage: vi.fn() }))
 
 vi.mock('@/api/changeEvidence', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/changeEvidence')>()
@@ -42,6 +44,11 @@ vi.mock('@/api/changeEvidence', async (importOriginal) => {
 vi.mock('@/api/events', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/events')>()
   return { ...actual, listTaskEvents: events_mock.listTaskEvents }
+})
+
+vi.mock('@/api/taskUsage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/taskUsage')>()
+  return { ...actual, getTaskUsage: usage_mock.getTaskUsage }
 })
 
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
@@ -224,6 +231,20 @@ beforeEach(() => {
   changes_mock.getTaskChangeSet.mockReset()
   events_mock.listTaskEvents.mockReset()
   events_mock.listTaskEvents.mockResolvedValue({ events: [], next_cursor: null } as EventPageData)
+  usage_mock.getTaskUsage.mockReset()
+  usage_mock.getTaskUsage.mockResolvedValue({
+    task_id: TASK_ID,
+    token_budget: 2000,
+    input_tokens: 150,
+    output_tokens: 50,
+    llm_calls: 2,
+    estimated_rows: 0,
+    average_input_tokens: 75,
+    cached_input_tokens: null,
+    cache_creation_input_tokens: null,
+    top_calls: [],
+    by_model: []
+  } satisfies TaskUsageData)
 })
 
 afterEach(() => {

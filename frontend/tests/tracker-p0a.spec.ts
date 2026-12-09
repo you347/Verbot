@@ -16,11 +16,13 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EventItem, EventPageData } from '@/api/events'
 import type { TaskChangesSummary } from '@/api/changeEvidence'
+import type { TaskUsageData } from '@/api/taskUsage'
 import type { OutputItem } from '@/api/resource'
 import type { WorkbenchStep, WorkbenchTaskHeader } from '@/components/workbench/types'
 
 const events_mock = vi.hoisted(() => ({ listTaskEvents: vi.fn() }))
 const changes_mock = vi.hoisted(() => ({ getTaskChanges: vi.fn(), getTaskChangeSet: vi.fn() }))
+const usage_mock = vi.hoisted(() => ({ getTaskUsage: vi.fn() }))
 
 vi.mock('@/api/events', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/events')>()
@@ -34,6 +36,11 @@ vi.mock('@/api/changeEvidence', async (importOriginal) => {
     getTaskChanges: changes_mock.getTaskChanges,
     getTaskChangeSet: changes_mock.getTaskChangeSet
   }
+})
+
+vi.mock('@/api/taskUsage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/taskUsage')>()
+  return { ...actual, getTaskUsage: usage_mock.getTaskUsage }
 })
 
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
@@ -99,6 +106,23 @@ function step(overrides: Partial<WorkbenchStep> = {}): WorkbenchStep {
 
 const NO_OUTPUTS: OutputItem[] = []
 
+/** 成本块 mock 数据（契约样本；避免测试里发起真实 /usage/tasks 请求） */
+function usage(): TaskUsageData {
+  return {
+    task_id: TASK_ID,
+    token_budget: 1000,
+    input_tokens: 150,
+    output_tokens: 50,
+    llm_calls: 2,
+    estimated_rows: 0,
+    average_input_tokens: 75,
+    cached_input_tokens: null,
+    cache_creation_input_tokens: null,
+    top_calls: [],
+    by_model: []
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* 挂载底座                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -152,6 +176,9 @@ beforeEach(() => {
     truncated: false
   } satisfies TaskChangesSummary)
   changes_mock.getTaskChangeSet.mockReset()
+
+  usage_mock.getTaskUsage.mockReset()
+  usage_mock.getTaskUsage.mockResolvedValue(usage())
 
   scroll_spy = vi.fn()
   Object.defineProperty(Element.prototype, 'scrollIntoView', {
@@ -234,7 +261,7 @@ async function flush_layers(): Promise<void> {
 /* -------------------------------------------------------------------------- */
 
 describe('Tracker P0-A · 默认三层与任务头', () => {
-  it('三层 tab 无计数；任务头展示标题/状态/模式/工作区/进度（settled_pct）', () => {
+  it('三层 tab 无计数；任务头展示标题/状态/模式/工作区/进度（settled_pct）', async () => {
     mount_panel({
       steps: [step({ step_order: 1, status: 'done' }), step({ id: 12, step_order: 2, status: 'pending' })]
     })
@@ -261,6 +288,20 @@ describe('Tracker P0-A · 默认三层与任务头', () => {
     const progress = header?.querySelector<HTMLElement>('[data-wb-task-progress]')
     expect(progress?.getAttribute('aria-valuenow')).toBe('50')
     expect(panel('overview').textContent).toContain('已收口 1 / 2 步')
+
+    // 成本块：概览层预算之后，展示 llm_usage 真实用量
+    await vi.waitFor(() =>
+      expect(panel('overview').querySelector('[data-usage-state="data"]')).not.toBeNull()
+    )
+    const cost = panel('overview').querySelector<HTMLElement>('[data-wb-usage]')
+    const budget_sect = panel('overview').querySelector<HTMLElement>('[data-wb-budget]')
+    expect(cost).not.toBeNull()
+    expect(budget_sect).not.toBeNull()
+    expect(cost?.textContent).toContain('成本')
+    expect(
+      budget_sect!.compareDocumentPosition(cost!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(usage_mock.getTaskUsage).toHaveBeenCalledWith(TASK_ID)
   })
 
   it('空任务：明确空态，不渲染任务头与导航', () => {
