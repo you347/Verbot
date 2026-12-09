@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 本文件用途：右侧任务追踪面板（420px）—— L4 产物层六段证据面：
- *   概览（任务信息 / 步骤统计 / 预算）、运行（事件 Trace）、变更（变更证据：snapshot / steps / none）、
+ *   概览（任务信息 / 步骤统计 / 预算 / 成本）、运行（事件 Trace）、变更（变更证据：snapshot / steps / none）、
  *   验证（写后校验）、产物（产出文件）、上下文（Agent / 模型 / 技能 / 工作区 / 模式 / 时间），操作区常驻底部。
  * 依据契约：
  *   - contracts/openapi/java-api.yaml#TaskDetail（steps / token_budget / tokens_used / budget_exceeded /
@@ -27,6 +27,7 @@ import {
 } from '@/stores/eventTrace'
 import ToolCallCard from './ToolCallCard.vue'
 import ChangeEvidencePanel from './ChangeEvidencePanel.vue'
+import TaskUsageSection from './TaskUsageSection.vue'
 import {
   verification_from_event,
   verification_index_from_events,
@@ -763,7 +764,7 @@ const stop_text = computed(() => {
         </section>
 
         <!-- 预算：budget_exceeded 直接读字段，红条 + 明确文案 -->
-        <section class="sect">
+        <section class="sect" data-wb-budget>
           <h3 class="sect__title">
             预算
             <span class="sect__hint">{{ budget_limit > 0 ? `${budget_pct}%` : '未设置' }}</span>
@@ -782,6 +783,9 @@ const stop_text = computed(() => {
           </template>
           <p v-else class="sect__note">该任务未设置 token 预算（null = 不限制）。</p>
         </section>
+
+        <!-- 成本：llm_usage 真实用量（GET /usage/tasks/{id}；四态与错误都在组件内联，不伪造） -->
+        <TaskUsageSection :task_id="task.id" data-wb-cost />
         </div>
 
         <!-- 运行：事件 Trace（WB-5）—— canonical 事件为证据源；上下文接在 Trace 下方 -->

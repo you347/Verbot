@@ -2,6 +2,9 @@ package com.verbot.usage.service;
 
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.usage.dto.response.TaskUsageData;
+import com.verbot.usage.dto.response.TaskUsageData.ByModel;
+import com.verbot.usage.dto.response.TaskUsageData.TopCall;
 import com.verbot.usage.dto.response.UsageSummaryData;
 import com.verbot.usage.dto.response.UsageSummaryData.UsageByAgent;
 import com.verbot.usage.dto.response.UsageSummaryData.UsageByDay;
@@ -14,6 +17,10 @@ import cn.dev33.satoken.stp.StpUtil;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -32,6 +39,12 @@ public class UsageServiceImpl implements UsageService {
     private static final int DEFAULT_DAYS = 7;
 
     private static final int MAX_DAYS = 90;
+
+    private static final int DEFAULT_TOP_CALLS = 3;
+
+    private static final int MIN_TOP_CALLS = 1;
+
+    private static final int MAX_TOP_CALLS = 10;
 
     /** 归属过滤：本人，或（无 user_id 但 Agent 归本人）。参数顺序：userId, userId。 */
     private static final String OWNER_FILTER =
@@ -124,6 +137,133 @@ public class UsageServiceImpl implements UsageService {
                 params.toArray());
 
         return new UsageSummaryData(window, total, byAgent, byModel, byDay);
+    }
+
+    @Override
+    public TaskUsageData taskUsage(long taskId, Integer top) {
+        long userId = requireLoginUserId();
+
+        // owner-only：不存在 / 不属于本人 / 已软删统一 404，不枚举他人任务
+        List<Integer> budgets = jdbcTemplate.query(
+                "SELECT token_budget FROM tasks WHERE id = ? AND user_id = ? AND is_deleted = 0",
+                (rs, rowNum) -> {
+                    Object raw = rs.getObject("token_budget");
+                    return raw == null ? null : ((Number) raw).intValue();
+                },
+                taskId, userId);
+        if (budgets.isEmpty()) {
+            throw new BusinessException(ResultCode.NOT_FOUND);
+        }
+        Integer tokenBudget = budgets.get(0);
+
+        int limit = normalizeTop(top);
+
+        Totals totals = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(input_tokens),0) AS input_tokens,"
+                        + " COALESCE(SUM(output_tokens),0) AS output_tokens,"
+                        + " COALESCE(SUM(llm_calls),0) AS llm_calls,"
+                        + " COALESCE(SUM(is_estimated),0) AS estimated_rows,"
+                        + " CASE WHEN COUNT(cached_input_tokens) = 0 THEN NULL"
+                        + " ELSE SUM(cached_input_tokens) END AS cached_input_tokens,"
+                        + " CASE WHEN COUNT(cache_creation_input_tokens) = 0 THEN NULL"
+                        + " ELSE SUM(cache_creation_input_tokens) END AS cache_creation_input_tokens"
+                        + " FROM llm_usage WHERE task_id = ?",
+                (rs, rowNum) -> new Totals(
+                        rs.getLong("input_tokens"),
+                        rs.getLong("output_tokens"),
+                        rs.getLong("llm_calls"),
+                        rs.getLong("estimated_rows"),
+                        nullableLong(rs, "cached_input_tokens"),
+                        nullableLong(rs, "cache_creation_input_tokens")),
+                taskId);
+        if (totals == null) {
+            totals = new Totals(0, 0, 0, 0, null, null);
+        }
+
+        List<TopCall> topCalls = jdbcTemplate.query(
+                "SELECT id, model_name,"
+                        + " COALESCE(input_tokens,0) AS input_tokens,"
+                        + " COALESCE(output_tokens,0) AS output_tokens,"
+                        + " llm_calls, duration_ms, success, is_estimated,"
+                        + " cached_input_tokens, created_at"
+                        + " FROM llm_usage WHERE task_id = ?"
+                        + " ORDER BY COALESCE(input_tokens,0) DESC, id ASC LIMIT ?",
+                (rs, rowNum) -> new TopCall(
+                        rs.getLong("id"),
+                        rs.getString("model_name"),
+                        rs.getLong("input_tokens"),
+                        rs.getLong("output_tokens"),
+                        rs.getLong("llm_calls"),
+                        nullableLong(rs, "duration_ms"),
+                        rs.getBoolean("success"),
+                        rs.getBoolean("is_estimated"),
+                        nullableLong(rs, "cached_input_tokens"),
+                        toLocalDateTime(rs.getTimestamp("created_at"))),
+                taskId, limit);
+
+        List<ByModel> byModel = jdbcTemplate.query(
+                "SELECT model_name,"
+                        + " COALESCE(SUM(input_tokens),0) AS input_tokens,"
+                        + " COALESCE(SUM(output_tokens),0) AS output_tokens,"
+                        + " COALESCE(SUM(llm_calls),0) AS llm_calls,"
+                        + " COALESCE(SUM(is_estimated),0) AS estimated_rows"
+                        + " FROM llm_usage WHERE task_id = ?"
+                        + " GROUP BY model_name"
+                        + " ORDER BY (COALESCE(SUM(input_tokens),0)"
+                        + " + COALESCE(SUM(output_tokens),0)) DESC, model_name ASC",
+                (rs, rowNum) -> new ByModel(
+                        rs.getString("model_name"),
+                        rs.getLong("input_tokens"),
+                        rs.getLong("output_tokens"),
+                        rs.getLong("llm_calls"),
+                        rs.getLong("estimated_rows")),
+                taskId);
+
+        Long averageInputTokens = totals.llmCalls() == 0
+                ? null
+                : Math.round((double) totals.inputTokens() / totals.llmCalls());
+
+        return new TaskUsageData(
+                taskId,
+                tokenBudget,
+                totals.inputTokens(),
+                totals.outputTokens(),
+                totals.llmCalls(),
+                totals.estimatedRows(),
+                averageInputTokens,
+                totals.cachedInputTokens(),
+                totals.cacheCreationInputTokens(),
+                topCalls,
+                byModel);
+    }
+
+    /** 聚合中间值（缓存字段保留 null 语义：全未上报 ≠ 0）。 */
+    private record Totals(
+            long inputTokens,
+            long outputTokens,
+            long llmCalls,
+            long estimatedRows,
+            Long cachedInputTokens,
+            Long cacheCreationInputTokens) {
+    }
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        Object raw = rs.getObject(column);
+        return raw == null ? null : ((Number) raw).longValue();
+    }
+
+    private static LocalDateTime toLocalDateTime(Timestamp timestamp) {
+        return timestamp == null ? null : timestamp.toLocalDateTime();
+    }
+
+    private int normalizeTop(Integer top) {
+        if (top == null) {
+            return DEFAULT_TOP_CALLS;
+        }
+        if (top < MIN_TOP_CALLS || top > MAX_TOP_CALLS) {
+            throw new BusinessException(ResultCode.PARAM_INVALID);
+        }
+        return top;
     }
 
     private boolean ownsAgent(long userId, long agentId) {

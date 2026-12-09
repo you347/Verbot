@@ -16,14 +16,21 @@ import { createApp, nextTick, type App } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EventItem, EventPageData } from '@/api/events'
+import type { TaskUsageData } from '@/api/taskUsage'
 import type { OutputItem } from '@/api/resource'
 import type { WorkbenchStep, WorkbenchTaskHeader } from '@/components/workbench/types'
 
 const events_mock = vi.hoisted(() => ({ listTaskEvents: vi.fn() }))
+const usage_mock = vi.hoisted(() => ({ getTaskUsage: vi.fn() }))
 
 vi.mock('@/api/events', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/events')>()
   return { ...actual, listTaskEvents: events_mock.listTaskEvents }
+})
+
+vi.mock('@/api/taskUsage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/taskUsage')>()
+  return { ...actual, getTaskUsage: usage_mock.getTaskUsage }
 })
 
 import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
@@ -95,6 +102,23 @@ const OUTPUT: OutputItem = {
   created_at: '2026-12-01T09:05:00'
 }
 
+/** 成本块 mock 数据（契约样本；避免测试里发起真实 /usage/tasks 请求） */
+function usage(): TaskUsageData {
+  return {
+    task_id: 7,
+    token_budget: null,
+    input_tokens: 150,
+    output_tokens: 50,
+    llm_calls: 2,
+    estimated_rows: 0,
+    average_input_tokens: 75,
+    cached_input_tokens: null,
+    cache_creation_input_tokens: null,
+    top_calls: [],
+    by_model: []
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* 挂载底座                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -132,6 +156,8 @@ beforeEach(() => {
   setActivePinia(pinia)
   events_mock.listTaskEvents.mockReset()
   events_mock.listTaskEvents.mockResolvedValue(page([]))
+  usage_mock.getTaskUsage.mockReset()
+  usage_mock.getTaskUsage.mockResolvedValue(usage())
 })
 
 afterEach(() => {
@@ -217,7 +243,7 @@ async function click_classic(key: string): Promise<void> {
 /* -------------------------------------------------------------------------- */
 
 describe('右栏 P0-A · 默认三层与可访问性', () => {
-  it('默认三层：tab 为 概览/过程/证据，且不显示任何计数', () => {
+  it('默认三层：tab 为 概览/过程/证据，且不显示任何计数', async () => {
     mount_panel()
     expect(tabs().map((btn) => btn.querySelector('.tab__label')?.textContent)).toEqual([
       '概览',
@@ -242,6 +268,18 @@ describe('右栏 P0-A · 默认三层与可访问性', () => {
     }
     expect(panel('overview').textContent).toContain('步骤统计')
     expect(panel('overview').textContent).toContain('预算')
+
+    // 成本块：概览层预算之后（llm_usage 真实用量；测试已 mock，不碰网络）
+    await vi.waitFor(() =>
+      expect(panel('overview').querySelector('[data-usage-state="data"]')).not.toBeNull()
+    )
+    const cost = panel('overview').querySelector<HTMLElement>('[data-wb-usage]')
+    const budget_sect = panel('overview').querySelector<HTMLElement>('[data-wb-budget]')
+    expect(cost?.textContent).toContain('成本')
+    expect(cost?.textContent).toContain('未设预算')
+    expect(
+      budget_sect!.compareDocumentPosition(cost!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
   })
 
   it('既有 data-wb5-trace 仍在文档中（v-show 不销毁），且运行段含事件 Trace', () => {
@@ -397,7 +435,8 @@ describe('右栏 P0-A · 经典六标签兼容', () => {
     expect(document.querySelector<HTMLButtonElement>('[data-wb-mode-toggle]')?.getAttribute('aria-pressed')).toBe('true')
     expect(document.querySelector<HTMLButtonElement>('[data-wb-mode-toggle]')?.textContent?.trim()).toBe('三层')
 
-    // 六标签模式仍按原行为切段
+    // 六标签模式仍按原行为切段；成本块仍在概览（DOM 常驻）
+    expect(panel('overview').querySelector('[data-wb-usage]')?.textContent).toContain('成本')
     await click_classic('outputs')
     expect(visible(panel('outputs'))).toBe(true)
     expect(visible(panel('overview'))).toBe(false)
