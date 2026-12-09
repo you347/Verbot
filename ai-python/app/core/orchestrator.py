@@ -7030,6 +7030,8 @@ async def _call_llm_for_reply(
                 "\n\n【停止与配方】验证通过后不要重复验证，直接给出最终答复；"
                 "同一工具+同一参数已成功时优先复用，不要为确认再跑一遍。"
                 "代码/文件任务按「批量读取定位 → 最小修改 → 一次性执行校验/断言 → 只修失败点 → 通过即结束」推进。"
+                "多处互不依赖的修改优先用 apply_patch 一次提交多个 hunk；不要连续多次 file_edit。"
+                "定位文件后，尽量一轮批量发出所需 grep/file_read，而不是逐个试。"
             )
         else:
             system_parts.append(
@@ -7055,6 +7057,8 @@ async def _call_llm_for_reply(
     # R-01：同 (tool, args_hash) 连续失败熔断（成功一次即清零）。
     failure_streak_key: Optional[tuple[str, str]] = None
     failure_streak_count = 0
+    # P1.2：同任务内只读工具「同参成功」集合；写/执行后清空，防止读到旧文件。
+    readonly_success_keys: set[tuple[str, str]] = set()
 
     def _note_tool_failure(tool: str, args: Mapping[str, Any]) -> int:
         nonlocal failure_streak_key, failure_streak_count
@@ -7714,6 +7718,30 @@ async def _call_llm_for_reply(
 
             # V3-P 安全点：每次工具调用前重校验授权（撤销后不再启动任何工具；子 run 含父授权）。
             _assert_child_mandates_active(state, task_id)
+            # P1.2：只读工具同参成功过 → 不再执行，返回短提示让模型收口（不重复读旧结果）。
+            if (
+                getattr(settings, "react_readonly_result_cache_enabled", False)
+                and name in READONLY_BATCH_TOOLS
+            ):
+                cache_key = (name, _tool_args_hash(call_args))
+                if cache_key in readonly_success_keys:
+                    messages.append(
+                        ToolMessage(
+                            content=(
+                                f"[只读结果未变化：{name} 相同参数已成功执行过，本次复用上次结果、"
+                                "未重复执行，也不新增文件/输出。若没有新信息，请直接总结或推进下一步。]"
+                            ),
+                            tool_call_id=call_id,
+                            name=name,
+                        )
+                    )
+                    logger.info(
+                        "只读工具同参复用（未执行）：task_id=%s tool=%s", task_id, name
+                    )
+                    continue
+            if name not in READONLY_BATCH_TOOLS:
+                # 写/执行一开始就清空只读复用，防写后仍读到旧结果（即使写中途异常）。
+                readonly_success_keys.clear()
             # WB-3d：started 在权限/审批通过后、handler 执行前（blocked 分支不会到这里）。
             await _emit_tool_call_event(
                 "tool_call_started",
@@ -7903,6 +7931,14 @@ async def _call_llm_for_reply(
                             ),
                         }
                     )
+
+            # P1.2：只读成功才登记；校验失败已把 result.ok 置 false，不会登记为可复用。
+            if (
+                name in READONLY_BATCH_TOOLS
+                and result.ok
+                and getattr(settings, "react_readonly_result_cache_enabled", False)
+            ):
+                readonly_success_keys.add((name, _tool_args_hash(call_args)))
 
             # 真实工具轨迹：工作简报的证据链只从这里来，不另行编造
             if trace is not None:
