@@ -785,7 +785,7 @@ const stop_text = computed(() => {
         </section>
 
         <!-- 成本：llm_usage 真实用量（GET /usage/tasks/{id}；四态与错误都在组件内联，不伪造） -->
-        <TaskUsageSection :task_id="task.id" data-wb-cost />
+        <TaskUsageSection :task_id="task.id" :task_status="task.status" data-wb-cost />
         </div>
 
         <!-- 运行：事件 Trace（WB-5）—— canonical 事件为证据源；上下文接在 Trace 下方 -->

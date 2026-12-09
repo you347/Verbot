@@ -355,7 +355,39 @@ describe('成本块 · 切换任务防竞态', () => {
 })
 
 /* -------------------------------------------------------------------------- */
-/* 6. API 参数校验                                                             */
+/* 6. 任务状态变化：run 完成/终态后重拉                                         */
+/* -------------------------------------------------------------------------- */
+
+describe('成本块 · 任务状态变化重拉', () => {
+  it('run 进入终态后重新拉取，避免显示上一轮 run 的旧成本', async () => {
+    usage_mock.getTaskUsage
+      .mockResolvedValueOnce(
+        usage({ input_tokens: 174435, output_tokens: 8063, llm_calls: 13 })
+      )
+      .mockResolvedValueOnce(
+        usage({ input_tokens: 520085, output_tokens: 9729, llm_calls: 33 })
+      )
+
+    const status = ref('executing')
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    app = createApp({
+      render: () => h(TaskUsageSection, { task_id: TASK_ID, task_status: status.value })
+    })
+    app.mount(host)
+
+    await vi.waitFor(() => expect(state()).toBe('data'))
+    expect(text('[data-usage-total]')).toContain('182.5k')
+
+    status.value = 'done'
+    await nextTick()
+    await vi.waitFor(() => expect(usage_mock.getTaskUsage).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(text('[data-usage-total]')).toContain('529.8k'))
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* 7. API 参数校验                                                             */
 /* -------------------------------------------------------------------------- */
 
 describe('成本块 · API 参数校验', () => {
