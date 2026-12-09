@@ -256,6 +256,8 @@ class Settings(BaseSettings):
     # 开启：互不依赖的只读工具可同轮批量；写/执行/审批仍严格串行。
     # 关闭：恢复旧行为（提示词要求每次只做一个动作），用于回滚/AB。
     react_parallel_readonly_enabled: bool = True
+    # 同工具+同参数已成功时，只读工具不再重复执行；写/执行后清空，避免读到旧文件。
+    react_readonly_result_cache_enabled: bool = True
 
     # ---------- 上下文折叠（P6/C1，CLC-006） ----------
     # 只作用于「喂给模型的这一份」；审计侧（trace / task_steps）不受影响。
