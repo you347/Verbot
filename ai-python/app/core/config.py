@@ -252,6 +252,11 @@ class Settings(BaseSettings):
     tool_timeout_seconds: str = ""
     sandbox_temp_dirname: str = "verbot" # %TEMP% 下的子目录名，见安全沙箱设计 §3.1 根 #2
 
+    # ---------- P1 ReAct 轮次优化 ----------
+    # 开启：互不依赖的只读工具可同轮批量；写/执行/审批仍严格串行。
+    # 关闭：恢复旧行为（提示词要求每次只做一个动作），用于回滚/AB。
+    react_parallel_readonly_enabled: bool = True
+
     # ---------- 上下文折叠（P6/C1，CLC-006） ----------
     # 只作用于「喂给模型的这一份」；审计侧（trace / task_steps）不受影响。
     tool_context_fold_enabled: bool = True
