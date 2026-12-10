@@ -73,6 +73,12 @@ import ProgressBar from '@/components/ProgressBar.vue'
 import StatusDot from '@/components/StatusDot.vue'
 import TeamPanel from '@/components/TeamPanel.vue'
 import ToolCallCard from '@/components/workbench/ToolCallCard.vue'
+import AgentAvatar from '@/components/effects/AgentAvatar.vue'
+import {
+  derive_agent_avatar_state,
+  is_agent_avatar_type,
+  type AgentAvatarType
+} from '@/components/effects/agentAvatarTypes'
 
 const props = withDefaults(
   defineProps<{
@@ -313,6 +319,18 @@ const groups = computed<ParentGroup[]>(() => {
   }
   // 最近的父任务排在前面，只保留 MAX_GROUPS 组
   return list.sort((a, b) => b.parent_task_id - a.parent_task_id).slice(0, MAX_GROUPS)
+})
+
+/** Agent 头像配置（agent_id → 体型/颜色）；旧 Agent 缺省时由 AgentAvatar 稳定派生 */
+const agent_avatar_map = computed<Record<number, { type: AgentAvatarType | null; color: string | null }>>(() => {
+  const map: Record<number, { type: AgentAvatarType | null; color: string | null }> = {}
+  for (const agent of agent_store.agents) {
+    map[agent.id] = {
+      type: is_agent_avatar_type(agent.avatar_type) ? agent.avatar_type : null,
+      color: agent.avatar_color ?? null
+    }
+  }
+  return map
 })
 
 /** 全部 worker 数（用于副标题） */
@@ -726,7 +744,17 @@ defineExpose({ refresh: load_structure })
           <el-table :data="group.workers" size="small" class="multi-agent__workers">
           <el-table-column label="Worker" min-width="150">
             <template #default="{ row }">
-              <span class="multi-agent__worker-name" data-wb12-worker-agent-name>{{ row.agent_name }}</span>
+              <span class="multi-agent__worker-identity">
+                <AgentAvatar
+                  :agent-id="row.agent_id"
+                  :name="row.agent_name"
+                  :type="agent_avatar_map[row.agent_id]?.type ?? null"
+                  :color="agent_avatar_map[row.agent_id]?.color ?? null"
+                  :state="derive_agent_avatar_state(row.status)"
+                  :size="24"
+                />
+                <span class="multi-agent__worker-name" data-wb12-worker-agent-name>{{ row.agent_name }}</span>
+              </span>
               <span class="multi-agent__worker-id">#{{ row.task_id }}</span>
             </template>
           </el-table-column>
@@ -1000,6 +1028,14 @@ defineExpose({ refresh: load_structure })
 .multi-agent__run-empty {
   background: var(--surface);
   color: var(--text-3);
+}
+
+.multi-agent__worker-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  vertical-align: middle;
 }
 
 .multi-agent__worker-name {

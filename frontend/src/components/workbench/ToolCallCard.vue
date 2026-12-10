@@ -55,6 +55,12 @@ const props = withDefaults(
      * 未传时仅从真实输出摘要/JobStore 中解析，不猜测。
      */
     job_id?: string | null
+    /**
+     * 外观变体：
+     *   - card（默认）：独立卡片（边框 + 底色），供 MultiAgentPanel / TaskTrackerPanel 等复用；
+     *   - flat：执行树内的 L3 工具行，去边框/底色，只留左引导线（层级由外层缩进表达）。
+     */
+    variant?: 'card' | 'flat'
   }>(),
   {
     description: '',
@@ -67,12 +73,21 @@ const props = withDefaults(
     input_params: null,
     output_result: null,
     verification: null,
-    job_id: null
+    job_id: null,
+    variant: 'card'
   }
 )
 
 /** 状态元数据（颜色/中文标签唯一来源：utils/status.ts） */
 const meta = computed(() => status_meta(String(props.status)))
+
+/**
+ * 状态文案：步骤被跳过（工具未绑定 / 被策略拦截）时说「已跳过」。
+ * 不能沿用 Agent 五态降级出的「空闲」—— 那会被误读成「没在执行」，而实际是有意跳过。
+ */
+const status_label = computed(() =>
+  String(props.status) === 'skipped' ? '已跳过' : meta.value.label
+)
 
 /** 失败/被拒：原因必须外露，不折叠 */
 const is_failed = computed(() =>
@@ -143,10 +158,11 @@ const result_text = computed(() => {
   return `${text.slice(0, RESULT_LIMIT)}…`
 })
 
-/** 耗时读数：<1s 用 ms，其余一位小数秒 */
+/** 耗时读数：<1s 用 ms，其余一位小数秒；0/未知不显示（执行中还没有真实耗时） */
 const duration_text = computed(() => {
   if (props.duration_ms == null || !Number.isFinite(props.duration_ms)) return ''
   const ms = Number(props.duration_ms)
+  if (ms <= 0) return ''
   if (ms < 1000) return `${Math.round(ms)} ms`
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
 })
@@ -261,9 +277,9 @@ const resolved_job_id = computed(() => {
 </script>
 
 <template>
-  <article class="tcard" :class="{ 'is-failed': is_failed, 'is-active': is_active }">
-    <!-- 执行中的流光边框：比任务卡更细更慢，避免一屏多卡同时闪 -->
-    <BorderBeam v-if="is_active" :size="1.5" :duration="3" data-border-beam />
+  <article class="tcard" :class="{ 'is-failed': is_failed, 'is-active': is_active, 'tcard--flat': variant === 'flat' }">
+    <!-- 执行中的流光边框：比任务卡更细更慢，避免一屏多卡同时闪（flat 无边框，不加载） -->
+    <BorderBeam v-if="is_active && variant !== 'flat'" :size="1.5" :duration="3" data-border-beam />
     <header
       class="tcard__head"
       role="button"
@@ -288,7 +304,7 @@ const resolved_job_id = computed(() => {
       <span class="tcard__meta">
         <span v-if="step_text" class="tcard__step">{{ step_text }}</span>
         <span v-if="duration_text" class="tcard__dur">{{ duration_text }}</span>
-        <span class="tcard__status">{{ meta.label }}</span>
+        <span class="tcard__status">{{ status_label }}</span>
       </span>
     </header>
 
@@ -745,6 +761,60 @@ const resolved_job_id = computed(() => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-3, #9b9b9b);
+}
+
+/* ==================== flat：执行树内的 L3 工具行（无卡片边框） ==================== */
+/* 层级由执行树的缩进与左引导线表达，避免“一层套一层盒子”；默认 card 外观不变。 */
+.tcard--flat {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.tcard--flat .tcard__head {
+  min-height: 0;
+  padding: 2px 0;
+}
+.tcard--flat .tcard__head:hover {
+  background: transparent;
+}
+.tcard--flat .tcard__tool {
+  font-size: var(--fs-xs, 12px);
+}
+/* L1 组头已给总步数，L3 行不再重复“步骤 N/M” */
+.tcard--flat .tcard__step {
+  display: none;
+}
+.tcard--flat .tcard__meta {
+  gap: 6px;
+}
+.tcard--flat .tcard__body {
+  background: transparent;
+}
+.tcard--flat .tcard__desc {
+  padding: 1px 0 6px 12px;
+  font-size: var(--fs-xs, 12px);
+}
+.tcard--flat .tcard__tags {
+  padding: 0 0 6px 12px;
+}
+/* L4：参数 / 结果 / 写后校验再深一级（+16px），用左引导线代替卡片 */
+.tcard--flat .tcard__section {
+  border-top: none;
+  margin-left: 6px;
+  padding: 4px 0 6px 10px;
+  border-left: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.1)));
+}
+.tcard--flat .tcard__section--error {
+  background: transparent;
+}
+.tcard--flat .tcard__pre {
+  margin-top: 4px;
+  max-height: 200px;
+}
+.tcard--flat .tcard__pending {
+  padding: 0 0 4px 12px;
+  font-size: var(--fs-xs, 12px);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -17,6 +17,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { synthesizeSpeech } from '@/api/voice'
 import { useAuthStore } from '@/stores/auth'
+import { claim_tts_playback, tts_event_fingerprint } from '@/utils/ttsClaim'
 import type { TtsRequestEventData } from '@/ws/client'
 
 /** 缺省值：与 Voice.vue / Profile.vue 现有默认值保持一致 */
@@ -307,6 +308,15 @@ export const useTtsStore = defineStore('tts', () => {
     if (!enabled.value) return
     // P4.5/T44-R1：旧后端不传 scene 时不拦截；只在明确 false 时跳过该场景。
     if (data.scene && auth.settings?.tts_scenes?.[data.scene] === false) return
+    // 跨页面/标签页去重：同一用户多个页面同时收到同一 tts_request 时只播一次。
+    // 典型场景：主窗口 + 语音页/宠物窗口同时在线，或开发期 HMR 残留旧订阅。
+    const fingerprint = tts_event_fingerprint(
+      data.agent_id,
+      data.session_id,
+      data.scene,
+      data.text
+    )
+    if (!(await claim_tts_playback(fingerprint))) return
     await speak(data.text, data.session_id)
   }
 

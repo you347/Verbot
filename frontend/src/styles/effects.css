@@ -1,0 +1,31 @@
+/*
+ * React 岛基础样式。
+ *
+ * 只做三件事：让 React root 不产生额外布局盒、统一盒模型、隔离全局 button reset。
+ * 具体尺寸/定位由各调用方的 hostClass 与局部样式决定。
+ */
+.vb-island {
+  display: contents;
+}
+
+.vb-island,
+.vb-island * {
+  box-sizing: border-box;
+}
+
+.vb-island button {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+.vb-island button:focus-visible {
+  outline: 2px solid var(--accent, #5b9bff);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vb-island [data-orb-thinking] canvas {
+    animation: none !important;
+  }
+}

@@ -1,3 +1,4 @@
+import OrbThinking from "./effects/OrbThinking";
 import { Copy, More, Refresh, Speaker, ThumbDown, ThumbUp } from "./Icons";
 
 function Inline({ text }) {
@@ -46,14 +47,9 @@ function ActionButton({ label, onClick, children }) {
 
 function Thinking() {
   return (
-    <div className="flex items-center gap-1.5 py-1" aria-label="ChatGPT is thinking">
-      {[0, 1, 2].map((index) => (
-        <span
-          key={index}
-          className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8f8f8f] dark:bg-[#9b9b9b]"
-          style={{ animationDelay: `${index * 0.12}s` }}
-        />
-      ))}
+    <div className="flex items-center gap-2.5 py-1" aria-label="ChatGPT is thinking">
+      <OrbThinking state="working" size={20} label="ChatGPT is thinking" />
+      <span className="text-[13px] text-[#8f8f8f] dark:text-[#9b9b9b]">Thinking…</span>
     </div>
   );
 }

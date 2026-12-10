@@ -1,0 +1,152 @@
+<script setup lang="ts">
+/**
+ * 会话页聊天框下的最大上下文滑杆。
+ *
+ * 值属于当前 Agent（agent_configs.max_context_tokens），只影响下一轮任务；
+ * 拖动时先更新本地值，父级防抖持久化，失败由父级回滚并提示。
+ */
+import { computed } from 'vue'
+
+import {
+  CONTEXT_MAX_TOKENS,
+  CONTEXT_MIN_TOKENS,
+  CONTEXT_STEP_TOKENS,
+  context_slider_value,
+  context_value_label
+} from '@/utils/contextBudget'
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: number | null
+    disabled?: boolean
+    saving?: boolean
+  }>(),
+  {
+    disabled: false,
+    saving: false
+  }
+)
+
+const emit = defineEmits<{
+  'update:modelValue': [value: number | null]
+  change: [value: number | null]
+  reset: []
+}>()
+
+const slider_value = computed(() => context_slider_value(props.modelValue))
+const value_label = computed(() => context_value_label(props.modelValue))
+const is_default = computed(() => props.modelValue == null || props.modelValue <= 0)
+
+function on_input(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  emit('update:modelValue', value)
+  emit('change', value)
+}
+
+function on_reset(): void {
+  emit('update:modelValue', null)
+  emit('change', null)
+  emit('reset')
+}
+</script>
+
+<template>
+  <div class="ctx-budget" :class="{ 'is-disabled': disabled }" data-context-budget>
+    <span class="ctx-budget__label">最大上下文</span>
+    <input
+      class="ctx-budget__range"
+      type="range"
+      :min="CONTEXT_MIN_TOKENS"
+      :max="CONTEXT_MAX_TOKENS"
+      :step="CONTEXT_STEP_TOKENS"
+      :value="slider_value"
+      :disabled="disabled"
+      :aria-label="`最大上下文：${value_label}`"
+      :title="disabled ? '先选择 Agent，再设置上下文预算' : `当前：${value_label}（下一轮任务生效）`"
+      @input="on_input"
+    />
+    <span class="ctx-budget__value" :class="{ 'is-default': is_default }">{{ value_label }}</span>
+    <button
+      v-if="!is_default"
+      type="button"
+      class="ctx-budget__reset"
+      :disabled="disabled || saving"
+      @click="on_reset"
+    >
+      恢复默认
+    </button>
+    <span v-if="saving" class="ctx-budget__state">保存中…</span>
+    <span v-else-if="disabled" class="ctx-budget__state">先选择 Agent</span>
+    <span v-else class="ctx-budget__state">下一轮任务生效</span>
+  </div>
+</template>
+
+<style scoped>
+.ctx-budget {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 0;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  user-select: none;
+}
+
+.ctx-budget.is-disabled {
+  opacity: 0.6;
+}
+
+.ctx-budget__label {
+  flex: none;
+  font-weight: 500;
+  color: var(--text-2, #b4b4b4);
+}
+
+.ctx-budget__range {
+  width: 168px;
+  max-width: 42vw;
+  height: 16px;
+  accent-color: var(--accent, #ececec);
+  cursor: pointer;
+}
+
+.ctx-budget__range:disabled {
+  cursor: not-allowed;
+}
+
+.ctx-budget__value {
+  min-width: 36px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text, #ececec);
+}
+
+.ctx-budget__value.is-default {
+  font-weight: 500;
+  color: var(--text-3, #9b9b9b);
+}
+
+.ctx-budget__reset {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent, #ececec);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ctx-budget__reset:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.ctx-budget__reset:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ctx-budget__state {
+  flex: none;
+  color: var(--text-3, #8f8f8f);
+}
+</style>

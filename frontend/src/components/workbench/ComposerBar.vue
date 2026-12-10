@@ -33,11 +33,19 @@ import { pick_directory_native } from '@/api/folderPicker'
 import { is_desktop } from '@/api/desktop'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
 import FileName from '@/components/FileName.vue'
+import VoiceComposerGlow from '@/components/effects/VoiceComposerGlow.vue'
+import MetalSendButton from '@/components/effects/MetalSendButton.vue'
+import ContextBudgetSlider from '@/components/workbench/ContextBudgetSlider.vue'
 
 const props = withDefaults(
   defineProps<{
     /** 可选执行 Agent（真实：GET /api/v1/agents） */
     agents: { id: number; name: string }[]
+    /**
+     * 当前 Agent 可切换的模型（已启用；2026-12-10 多模型切换）。
+     * 只作用当前 Agent，切换后下一轮任务生效。
+     */
+    models?: { id: number; display_name: string; model_name: string }[]
     /** 是否禁用发送 */
     disabled?: boolean
     /** 提交中 */
@@ -71,6 +79,8 @@ const props = withDefaults(
     locked_agent?: boolean
     /** 会话已确定工作区：同上，锁定后不可改选 */
     locked_workspace?: boolean
+    /** 上下文预算保存中（父级防抖持久化） */
+    context_saving?: boolean
   }>(),
   {
     disabled: false,
@@ -80,11 +90,20 @@ const props = withDefaults(
     stop_phase: 'idle',
     send_blocked: false,
     locked_agent: false,
-    locked_workspace: false
+    locked_workspace: false,
+    context_saving: false,
+    models: () => []
   }
 )
 
-const emit = defineEmits<{ submit: [text: string]; stop: [] }>()
+const emit = defineEmits<{
+  submit: [text: string]
+  stop: []
+  /** 切换当前 Agent 的模型（父级负责持久化到 Agent；下一轮任务生效） */
+  'model-change': [model_id: number | null]
+  /** 当前 Agent 的上下文预算变化（父级防抖持久化；null=清除） */
+  'context-change': [value: number | null]
+}>()
 
 const router = useRouter()
 
@@ -93,6 +112,10 @@ const ime = useImeEnter()
 
 /** 双向绑定：执行 Agent / 工作区 / 命令模式 / 输入文本 / 附件 */
 const agent_id = defineModel<number | null>('agent_id', { default: null })
+/** 当前 Agent 的模型 ID（null=旧口径/未绑定；切换经父级持久化到 Agent） */
+const model_id = defineModel<number | null>('model_id', { default: null })
+/** 当前 Agent 的上下文预算（null=默认；0=清除哨兵由父级转换） */
+const max_context_tokens = defineModel<number | null>('max_context_tokens', { default: null })
 const workspace_path = defineModel<string>('workspace_path', { default: '' })
 const mode = defineModel<'plan' | 'goal'>('mode', { default: 'plan' })
 /** 新任务权限模式：手动确认 / 自动执行 / 完全访问（会话续写时忽略） */
@@ -114,6 +137,31 @@ const ws_draft = ref('')
 
 /** 有内容时发送键可点；无内容时主键变成语音入口（clone 行为） */
 const has_text = computed(() => text.value.trim().length > 0)
+
+/* ------------------------------ 模型切换 ------------------------------ */
+
+/** 无 Agent 或没有可用模型时禁用（切换只作用当前 Agent） */
+const model_disabled = computed(() => agent_id.value == null || props.models.length === 0)
+
+const model_placeholder = computed(() => {
+  if (agent_id.value == null) return '选择模型（先选 Agent）'
+  if (!props.models.length) return '未添加模型'
+  return '默认模型'
+})
+
+const model_title = computed(() => {
+  if (agent_id.value == null) return '先选择 Agent，再切换模型'
+  if (!props.models.length) return '还没有可用模型，请先到「模型管理」添加'
+  return '切换当前 Agent 的模型（下一轮任务生效）'
+})
+
+/** 原生 select 变更：写入 v-model 并通知父级持久化 */
+function on_model_change(event: Event): void {
+  const raw = (event.target as HTMLSelectElement).value
+  const next = raw ? Number(raw) : null
+  model_id.value = next
+  emit('model-change', next)
+}
 
 /** 停止按钮文案（两个瞬间必须分开，不许一次跳到底） */
 const stop_label = computed(() => {
@@ -244,20 +292,23 @@ const picker_open = ref(false)
  */
 async function pick_workspace(): Promise<void> {
   if (props.locked_workspace) return
-  // 桌面端：先走系统文件夹选择器；浏览器 / 原生不可用 / 调用失败 → 回退目录树
+  // 桌面端：只用系统文件夹选择器（可新建文件夹、可选任意本地盘）；
+  // 浏览器：浏览器安全模型拿不到绝对路径，才回退到服务端目录树。
   if (is_desktop()) {
     const native = await pick_directory_native()
-    if (native.ok) {
-      // 用户取消：保持原值，不弹目录树（避免"点了取消又冒出个树"）
-      if (!native.path) return
-      const normalized = await resolve_workspace_path(native.path)
-      if (normalized) {
-        workspace_path.value = normalized
-        ws_editing.value = false
-        return
-      }
-      // 解析失败（越界/不存在）：明确回退目录树，让用户在允许范围内重新选
+    if (!native.ok) {
+      ElMessage.error('系统文件夹选择器不可用，请重启桌面端后重试')
+      return
     }
+    // 用户取消：保持原值
+    if (!native.path) return
+    const normalized = await resolve_workspace_path(native.path)
+    if (normalized) {
+      workspace_path.value = normalized
+      ws_editing.value = false
+    }
+    // 解析失败：错误提示已由 resolve_workspace_path 给出，不再回退容器目录树
+    return
   }
   picker_open.value = true
 }
@@ -587,6 +638,20 @@ const primary_label = computed(() => {
   return '开始听写'
 })
 
+/** 主键视觉态：发送 / 停止 / 待处理 / 被阻断 / 语音 */
+const send_mode = computed<'send' | 'stop' | 'voice' | 'pending' | 'blocked'>(() => {
+  if (props.can_stop) return 'stop'
+  if (has_text.value && props.send_blocked) return 'blocked'
+  if (props.submitting) return 'pending'
+  if (has_text.value) return 'send'
+  return 'voice'
+})
+const send_disabled = computed(() => {
+  if (props.can_stop) return props.stop_phase !== 'idle'
+  if (has_text.value) return props.disabled || props.submitting || props.send_blocked
+  return false
+})
+
 /* ==========================================================================
  * 内联听写（评审 §9 / PET-4）：麦克风 → 文字插光标处
  * --------------------------------------------------------------------------
@@ -603,6 +668,7 @@ const {
   phase: dictation_phase,
   partial: dictation_partial,
   error: dictation_error,
+  level_getter: dictation_level_getter,
   start: start_dictation,
   stop: stop_dictation,
   cancel: cancel_dictation
@@ -754,6 +820,13 @@ onMounted(() => {
       -->
       <span class="composer__glow" aria-hidden="true"></span>
       <span class="composer__sweep" aria-hidden="true"></span>
+      <!-- 录音声波：voice-glow 1:1，电平来自 useDictation 的真实麦克风 -->
+      <VoiceComposerGlow
+        v-if="dictation_phase === 'recording'"
+        :level="dictation_level_getter"
+        :active="true"
+        :border-radius="27"
+      />
 
       <!-- 内联菜单：/ 斜杠命令 与 @ 上下文引用（挂在输入框上方，不遮内容） -->
       <Transition name="cmenu">
@@ -905,6 +978,24 @@ onMounted(() => {
             </svg>
           </label>
 
+          <!-- 模型：切换只作用当前 Agent，下一轮任务生效 -->
+          <label class="agent-pick model-pick" :class="{ 'is-locked': model_disabled }">
+            <span class="sr-only">模型</span>
+            <select
+              class="agent-pick__select model-pick__select"
+              :value="model_id ?? ''"
+              :disabled="model_disabled"
+              :title="model_title"
+              @change="on_model_change"
+            >
+              <option value="" disabled>{{ model_placeholder }}</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.display_name }}</option>
+            </select>
+            <svg class="agent-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </label>
+
           <!-- 命令模式：plan / goal -->
           <div class="mode-switch" role="group" aria-label="命令模式">
             <button
@@ -963,36 +1054,24 @@ onMounted(() => {
             </svg>
           </button>
 
-          <!-- 主键：有内容=发送（↑） · 无内容=语音 · 执行中=停止（■，双态） -->
-          <button
-            type="button"
-            class="primary-btn"
-            :class="{
-              'is-stop': can_stop,
-              'is-pending': can_stop && stop_phase === 'requested',
-              'is-disabled': !can_stop && has_text && (disabled || submitting),
-              'is-blocked': !can_stop && has_text && send_blocked
-            }"
-            :disabled="can_stop ? stop_phase !== 'idle' : has_text ? disabled || submitting || send_blocked : false"
-            :aria-label="primary_label"
-            :title="primary_label"
-            @mousedown.prevent
-            @click="primary_action"
-          >
-            <span v-if="submitting" class="primary-btn__spinner" aria-hidden="true" />
-            <svg v-else-if="can_stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-              <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" fill="currentColor" />
-            </svg>
-            <svg v-else-if="has_text" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />
-            </svg>
-            <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M3 12h2m3.5-5.5v11M12 4v16m3.5-13v10M19 9v6m2-3h0" />
-            </svg>
-          </button>
+          <!-- 主键：有内容=发送（↑） · 无内容=语音 · 执行中=停止（■，双态）；金属环 1:1 -->
+          <MetalSendButton
+            :mode="send_mode"
+            :disabled="send_disabled"
+            :label="primary_label"
+            @activate="primary_action"
+          />
         </div>
       </div>
     </div>
+
+    <!-- 会话页聊天框下的最大上下文滑杆（Agent 级，下一轮任务生效） -->
+    <ContextBudgetSlider
+      v-model="max_context_tokens"
+      :disabled="agent_id == null"
+      :saving="context_saving"
+      @change="emit('context-change', $event)"
+    />
 
     <!-- 脚注：真实提示（不是装饰文案） -->
     <p class="composer__foot">
@@ -1391,6 +1470,13 @@ onMounted(() => {
 /* 上下文组（工作区 / Agent）与行为组（模式 / 权限）之间留 4px 断点 */
 .agent-pick {
   margin-left: 2px;
+}
+/* 模型下拉：与 Agent 同形态，宽度按展示名收紧 */
+.model-pick {
+  margin-left: 0;
+}
+.model-pick__select {
+  max-width: 132px;
 }
 .mode-switch {
   margin-left: 4px;

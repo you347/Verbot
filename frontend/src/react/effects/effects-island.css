@@ -1,0 +1,113 @@
+/* React 岛内部样式：不复用 Tailwind，只吃 Verbot 主题令牌。 */
+
+.vb-metal-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.vb-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent, #ececec);
+  color: var(--accent-contrast, #0d0d0d);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    box-shadow 140ms ease,
+    transform 120ms ease,
+    opacity 120ms ease;
+}
+
+.vb-send:hover:not(:disabled) {
+  background: var(--accent-hover, #ffffff);
+  box-shadow: 0 0 0 3px var(--accent-tint, rgba(255, 255, 255, 0.1));
+  transform: translateY(-1px);
+}
+
+.vb-send:active:not(:disabled) {
+  transform: translateY(0) scale(0.96);
+  box-shadow: none;
+}
+
+.vb-send:disabled,
+.vb-send--blocked,
+.vb-send--pending {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vb-send--stop {
+  background: var(--st-error, #e5484d);
+  color: #fff;
+}
+
+.vb-send--stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--st-error, #e5484d) 88%, white);
+}
+
+.vb-send__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: vb-spin 0.7s linear infinite;
+}
+
+@keyframes vb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vb-dock-btn {
+  display: flex;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 999px;
+  background: var(--surface-3, #303030);
+  color: var(--text, #ececec);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.vb-dock-btn:hover {
+  background: var(--surface-2, #262626);
+}
+
+.vb-dock-btn:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 2px;
+}
+
+.vb-dock-icon {
+  transition: transform 300ms ease;
+}
+
+.vb-dock-icon.is-open {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vb-send,
+  .vb-dock-btn,
+  .vb-dock-icon {
+    transition: none;
+  }
+  .vb-send:hover:not(:disabled) {
+    transform: none;
+  }
+}

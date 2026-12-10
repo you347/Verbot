@@ -23,6 +23,7 @@ import './styles/index.css'
 import './styles/theme.css'
 import './styles/interactions.css'
 import './styles/motion.css'
+import './styles/effects.css'
 
 /* Element Plus 按需样式：ElMessageBox 为函数式组件，需显式引入其样式
    （普通 <el-*> 组件与 ElMessage 由 unplugin 解析器按需注入样式） */

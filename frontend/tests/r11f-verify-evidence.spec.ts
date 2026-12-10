@@ -35,6 +35,10 @@ const CONVERSATION = readFileSync(
   new URL('../src/components/workbench/ConversationPanel.vue', import.meta.url),
   'utf8'
 )
+const EXECUTION_TREE = readFileSync(
+  new URL('../src/components/workbench/ExecutionTree.vue', import.meta.url),
+  'utf8'
+)
 const API_TASK = readFileSync(new URL('../src/api/task.ts', import.meta.url), 'utf8')
 
 let fixture_seq = 0
@@ -269,9 +273,10 @@ describe('R-11F 组件接线门禁（不 import .vue）', () => {
     expect(TRACKER).toContain('data-r11-trace-evidence')
   })
 
-  it('ConversationPanel：中栏工具卡也按 step_order 透传校验（事件未加载则空）', () => {
+  it('ConversationPanel/ExecutionTree：中栏工具卡按 step_order 透传校验（事件未加载则空）', () => {
     expect(CONVERSATION).toContain('useEventTraceStore')
     expect(CONVERSATION).toContain('verification_index_from_events')
-    expect(CONVERSATION).toContain('tool_verification(card.step)')
+    expect(CONVERSATION).toContain(':verifications="verification_by_step"')
+    expect(EXECUTION_TREE).toContain('verifications.get(card.step.step_order)')
   })
 })

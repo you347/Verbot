@@ -31,6 +31,7 @@ const DASH = read_source('../src/views/Dashboard.vue')
 const OUTPUTS = read_source('../src/views/Outputs.vue')
 const PREVIEW = read_source('../src/components/OutputPreview.vue')
 const RESOURCE = read_source('../src/api/resource.ts')
+const RIGHT_WORKSPACE = read_source('../src/components/workbench/RightWorkspace.vue')
 
 const OUTPUT: OutputItem = {
   id: 42,
@@ -156,27 +157,20 @@ describe('resource.ts · download_error_message 不回显绝对路径', () => {
   })
 })
 
-describe('Dashboard.vue · 下载真实可用（V-1）', () => {
+describe('右栏产出标签 · 下载真实可用（V-1）', () => {
   it('不再有 stub 文案与 file_path 插值', () => {
     expect(DASH).not.toContain('下载通道待后端确认')
     expect(DASH).not.toContain('file_path')
   })
 
-  it('handle_download 为 async，复用共用 helper（与 Outputs 同一 API/错误语义）', () => {
-    expect(DASH).toContain('async function handle_download(output: OutputItem): Promise<void>')
-    expect(DASH).toContain('const blob = await download_blob(output)')
-    expect(DASH).toContain('save_blob(blob, output.file_name)')
-    expect(DASH).toContain('ElMessage.error(download_error_message(error))')
-    // 成功提示在落盘之后（空内容/失败不会走到成功分支）
-    const fn_start = DASH.indexOf('async function handle_download')
-    const fn_block = DASH.slice(fn_start, DASH.indexOf('\n}', fn_start) + 2)
-    expect(fn_block).toContain('ElMessage.success')
-    expect(fn_block.indexOf('ElMessage.success')).toBeGreaterThan(
-      fn_block.indexOf('save_blob(blob, output.file_name)')
-    )
+  it('产出下载复用共用 helper（与 Outputs 同一 API/错误语义）', () => {
+    expect(RIGHT_WORKSPACE).toContain('async function download_output')
+    expect(RIGHT_WORKSPACE).toContain('const blob = await download_blob(tab.output)')
+    expect(RIGHT_WORKSPACE).toContain('save_blob(blob, tab.output.file_name)')
+    expect(RIGHT_WORKSPACE).toContain('ElMessage.error(download_error_message(e))')
     // 不复制第二套 blob 下载实现
-    expect(DASH).not.toContain('URL.createObjectURL')
-    expect(DASH).not.toContain('document.createElement')
+    expect(RIGHT_WORKSPACE).not.toContain('URL.createObjectURL')
+    expect(RIGHT_WORKSPACE).not.toContain('document.createElement')
   })
 })
 

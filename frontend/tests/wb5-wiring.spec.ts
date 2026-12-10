@@ -80,9 +80,9 @@ describe('WB-5 TaskTrackerPanel · 事件时间线/降级/折叠', () => {
     expect(TRACKER).toContain(':duration_ms="item.duration_ms"')
   })
 
-  it('完成后折叠、失败/拒绝/未验证保持展开（复用思考链规则）', () => {
-    expect(TRACKER).toContain("const TRACE_TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']")
-    expect(TRACKER).toContain('trace_open.value = !TRACE_TERMINAL_STATUSES.includes(task_status) || attention > 0')
+  it('技术证据默认折叠，仅在出现需关注项时自动展开（用户手动切换后不再自动改）', () => {
+    expect(TRACKER).toContain('const trace_open = ref(false)')
+    expect(TRACKER).toContain('trace_open.value = attention > 0')
     expect(TRACKER).toContain('trace_user_toggled')
     expect(TRACKER).toContain('trace_attention')
   })

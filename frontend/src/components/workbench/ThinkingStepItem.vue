@@ -24,6 +24,14 @@ const show_extra = ref(false)
 /** 详细内容（模型意图/思考文本）是否展开 */
 const detail_open = ref(false)
 
+/** 是否是模型思考行：无工具且有真实思考全文（TaskStep.output_result） */
+const is_reasoning = computed(() => !props.step.tool_name && !!props.step.detail)
+
+/** 思考全文的无障碍文案（展开/收起） */
+const detail_toggle_label = computed(() =>
+  detail_open.value ? '收起思考内容' : '展开思考内容'
+)
+
 /** 当前展示的标签 = 已展示标签 +（展开后的）额外标签 */
 const visible_tags = computed<StepTag[]>(() => {
   const base = props.step.tags ?? []
@@ -94,10 +102,14 @@ function expand_tags(): void {
         v-if="step.detail"
         type="button"
         class="tc-item__title tc-item__title--toggle"
+        :class="{ 'tc-item__title--think': is_reasoning }"
         :aria-expanded="detail_open"
+        :aria-label="detail_toggle_label"
+        :title="detail_toggle_label"
         @click="detail_open = !detail_open"
       >
-        <span>{{ step.title }}</span>
+        <span v-if="is_reasoning" class="tc-item__think-prefix">已思考 ·</span>
+        <span class="tc-item__title-text">{{ step.title }}</span>
         <svg class="tc-item__chevron" :class="{ 'is-open': detail_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
       </button>
       <div v-else class="tc-item__title">{{ step.title }}</div>
@@ -227,12 +239,12 @@ function expand_tags(): void {
 /* ---------------------------- 内容 ---------------------------- */
 .tc-item__body {
   min-width: 0;
-  padding-bottom: 12px;
+  padding-bottom: 8px;
 }
 .tc-item__title {
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--tc-text-primary, var(--text, #ececec));
+  font-size: var(--fs-xs, 12px);
+  line-height: 1.6;
+  color: var(--tc-text-secondary, var(--text-2, #b4b4b4));
   overflow-wrap: anywhere;
 }
 .tc-item__title--toggle {
@@ -245,13 +257,31 @@ function expand_tags(): void {
   background: transparent;
   text-align: left;
   font: inherit;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--tc-text-primary, var(--text, #ececec));
+  font-size: var(--fs-xs, 12px);
+  line-height: 1.6;
+  color: var(--tc-text-secondary, var(--text-2, #b4b4b4));
   cursor: pointer;
 }
 .tc-item__title--toggle:hover {
   color: var(--text, #ececec);
+}
+/* 模型思考行：固定前缀「已思考」+ 单行摘要（截断），点击展开全文 */
+.tc-item__title--think {
+  gap: 4px;
+}
+.tc-item__think-prefix {
+  flex: none;
+  color: var(--tc-text-muted, var(--text-3, #9b9b9b));
+  font-weight: var(--fw-medium, 500);
+}
+.tc-item__title-text {
+  min-width: 0;
+}
+.tc-item__title--think .tc-item__title-text {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .tc-item__chevron {
   flex: none;
@@ -262,22 +292,24 @@ function expand_tags(): void {
 .tc-item__chevron.is-open {
   transform: rotate(90deg);
 }
+/* L4：模型思考全文 —— 灰底面板，默认收起；失败/展开时可见（与执行树其他层级区隔） */
 .tc-item__detail {
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  max-height: 280px;
+  margin: 6px 0 0 8px;
+  padding: 10px 12px;
+  max-height: 320px;
   overflow: auto;
-  border-radius: 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
   background: var(--surface-2, #2b2b2b);
   color: var(--text-2, #b4b4b4);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 1.6;
+  font-family: var(--font-ui, inherit);
+  font-size: var(--fs-xs, 12px);
+  line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .tc-item--child .tc-item__title {
-  font-size: 13px;
+  font-size: var(--fs-xs, 12px);
   color: var(--tc-text-secondary, var(--text-2, #b4b4b4));
 }
 .tc-item--deadend .tc-item__title {
@@ -333,7 +365,8 @@ function expand_tags(): void {
 /* ---------------------------- 子步骤缩进 ---------------------------- */
 .tc-children {
   margin-top: 8px;
-  padding-left: 14px;
+  padding-left: 16px;
+  border-left: 1px solid var(--card-border, var(--border, rgba(255, 255, 255, 0.1)));
 }
 
 @keyframes tc-spin {

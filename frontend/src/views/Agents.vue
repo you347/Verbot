@@ -15,6 +15,12 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentCard from '@/components/AgentCard.vue'
+import AgentAvatar from '@/components/effects/AgentAvatar.vue'
+import {
+  AGENT_AVATAR_TYPES,
+  is_agent_avatar_type,
+  type AgentAvatarType
+} from '@/components/effects/agentAvatarTypes'
 import EmptyState from '@/components/EmptyState.vue'
 import Skeleton from '@/components/Skeleton.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
@@ -22,6 +28,7 @@ import WorkspacePicker from '@/components/WorkspacePicker.vue'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
 import { useAgentStore } from '@/stores/agent'
+import { useModelStore } from '@/stores/model'
 import { listApiKeys, type ApiKey } from '@/api/auth'
 import {
   draftAgent,
@@ -36,6 +43,7 @@ import { listOutputs } from '@/api/resource'
 const route = useRoute()
 const router = useRouter()
 const agent_store = useAgentStore()
+const model_store = useModelStore()
 
 /** API Key 列表（真实拉取，供创建表单下拉） */
 const api_keys = ref<ApiKey[]>([])
@@ -86,8 +94,12 @@ const form = reactive<AgentCreateRequest>({
   role_description: '',
   system_prompt: '',
   api_key_id: 0,
+  model_id: null,
   model_name: '',
   max_turns: 20,
+  max_context_tokens: null,
+  avatar_type: null,
+  avatar_color: null,
   memory_enabled: true,
   temperature: 0.7,
   workspace_path: '',
@@ -95,6 +107,11 @@ const form = reactive<AgentCreateRequest>({
   skill_ids: [],
   capability_tags: []
 })
+
+/** 表单头像体型（非法存量值回退稳定派生） */
+const form_avatar_type = computed<AgentAvatarType | null>(() =>
+  is_agent_avatar_type(form.avatar_type) ? form.avatar_type : null
+)
 
 /* -------------------------------------------------------------------------- */
 /* 派生展示                                                                   */
@@ -177,6 +194,39 @@ const tool_options = computed(() =>
   }))
 )
 
+/**
+ * 创建/编辑表单：模型下拉（已添加模型）。
+ * 停用模型不可选；若当前 Agent 绑定的模型已停用，保留一行只读展示，提示重新选择。
+ */
+const model_options = computed(() => {
+  const rows = model_store.models.map((model) => ({
+    value: model.id,
+    label: `${model.display_name}（${model.model_name}）${model.is_active ? '' : ' · 已停用'}`,
+    disabled: !model.is_active
+  }))
+  if (form.model_id != null && !rows.some((row) => row.value === form.model_id)) {
+    rows.unshift({
+      value: form.model_id,
+      label: `模型 #${form.model_id}（不可用，请重新选择）`,
+      disabled: true
+    })
+  }
+  return rows
+})
+
+/** 旧 Agent 没有 model_id：如实提示需重新选择，不伪造已绑定 */
+const legacy_model_hint = computed(() => form.model_id == null && !!form.model_name)
+
+/** 选模型时同步归属 Key（后端仍会以模型归属为准，这里只保持表单一致） */
+watch(
+  () => form.model_id,
+  (model_id) => {
+    if (model_id == null) return
+    const model = model_store.models.find((item) => item.id === model_id)
+    if (model) form.api_key_id = model.api_key_id
+  }
+)
+
 /** 创建表单：工作流技能下拉选项 */
 const skill_options = computed(() =>
   agent_store.skills.map((skill) => ({ label: `${skill.name}（${skill.skill_code}）`, value: skill.id }))
@@ -191,6 +241,7 @@ onMounted(async () => {
   load_tools()
   load_skills()
   load_api_keys()
+  load_models()
   load_stats()
   // 支持 /agents/:agent_id 直达详情（复用既有 agent_detail 路由）
   if (route.params.agent_id) {
@@ -243,6 +294,15 @@ async function load_api_keys(): Promise<void> {
   }
 }
 
+/** 加载模型列表（含停用项：编辑旧 Agent 时需回显当前绑定，停用项在选项中禁选） */
+async function load_models(): Promise<void> {
+  try {
+    await model_store.fetchModels(true)
+  } catch {
+    // 保持空列表；保存时后端仍会校验模型归属
+  }
+}
+
 /** 加载统计：仅累计任务数与产出数为真实值，失败置 null（展示「—」） */
 async function load_stats(): Promise<void> {
   const [tasks_result, outputs_result] = await Promise.allSettled([
@@ -286,8 +346,12 @@ function reset_form(): void {
   form.role_description = ''
   form.system_prompt = ''
   form.api_key_id = 0
+  form.model_id = null
   form.model_name = ''
   form.max_turns = 20
+  form.max_context_tokens = null
+  form.avatar_type = null
+  form.avatar_color = null
   form.memory_enabled = true
   form.temperature = 0.7
   form.workspace_path = ''
@@ -330,8 +394,12 @@ async function open_detail(agent_id: number): Promise<void> {
     form.role_description = detail.role_description
     form.system_prompt = detail.system_prompt
     form.api_key_id = detail.api_key_id
+    form.model_id = detail.model_id ?? null
     form.model_name = detail.model_name
     form.max_turns = detail.max_turns
+    form.max_context_tokens = detail.max_context_tokens ?? null
+    form.avatar_type = is_agent_avatar_type(detail.avatar_type) ? detail.avatar_type : null
+    form.avatar_color = detail.avatar_color ?? null
     form.memory_enabled = detail.memory_enabled
     form.temperature = detail.temperature
     form.workspace_path = detail.workspace_path
@@ -433,6 +501,9 @@ async function handle_submit(): Promise<void> {
   if (!permissions.ok) return
 
   const payload: AgentCreateRequest = { ...form }
+  // 模型以 model_id 为准；model_name 仅用于旧数据回显，不再随表单提交
+  // （避免旧值超过 50 字或覆盖后端由 model_id 同步出的真实模型名）
+  delete payload.model_name
   if (contract.value) {
     payload.capability_contract = contract.value
   } else {
@@ -687,13 +758,43 @@ async function handle_remove(): Promise<void> {
         <el-form-item label="名称（同一用户下唯一）">
           <el-input v-model="form.name" placeholder="如：财务分析助手" />
         </el-form-item>
+        <el-form-item label="Agent 头像（体型 / 颜色）">
+          <div class="ag-avatar-field">
+            <AgentAvatar
+              :agent-id="editing_id"
+              :name="form.name"
+              :type="form_avatar_type"
+              :color="form.avatar_color || null"
+              state="default"
+              :size="56"
+              :interactive="true"
+            />
+            <div class="ag-avatar-field__controls">
+              <el-select
+                v-model="form.avatar_type"
+                clearable
+                placeholder="按名称稳定派生"
+                style="width: 180px"
+              >
+                <el-option
+                  v-for="avatar_type in AGENT_AVATAR_TYPES"
+                  :key="avatar_type"
+                  :label="avatar_type"
+                  :value="avatar_type"
+                />
+              </el-select>
+              <el-color-picker v-model="form.avatar_color" />
+              <span class="ag-avatar-field__hint">留空则按 Agent 名称稳定派生</span>
+            </div>
+          </div>
+        </el-form-item>
         <el-form-item label="身份职能描述">
           <el-input v-model="form.role_description" type="textarea" :rows="2" />
         </el-form-item>
         <el-form-item label="系统提示词">
           <el-input v-model="form.system_prompt" type="textarea" :rows="4" />
         </el-form-item>
-        <el-form-item label="绑定 API Key">
+        <el-form-item label="绑定 API Key（选择模型后自动同步归属 Key）">
           <el-select v-model="form.api_key_id" placeholder="选择 API Key" style="width: 100%">
             <el-option
               v-for="option in api_key_options"
@@ -703,8 +804,29 @@ async function handle_remove(): Promise<void> {
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="模型名（留空使用 API Key 默认模型）">
-          <el-input v-model="form.model_name" placeholder="如 qwen3.8-flash" />
+        <el-form-item label="模型（从已添加模型中选择）">
+          <el-select
+            v-model="form.model_id"
+            placeholder="选择模型"
+            clearable
+            filterable
+            style="width: 100%"
+            :disabled="!model_options.length"
+          >
+            <el-option
+              v-for="option in model_options"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+              :disabled="option.disabled"
+            />
+          </el-select>
+          <p v-if="!model_options.length" class="ag-model-hint">
+            还没有可选模型：先到「模型管理」添加模型。
+          </p>
+          <p v-else-if="legacy_model_hint" class="ag-model-hint">
+            该 Agent 使用旧口径模型「{{ form.model_name }}」，请重新选择模型以便聊天输入条可切换。
+          </p>
         </el-form-item>
         <el-form-item label="可用工具（默认全部启用）">
           <el-select v-model="form.tool_ids" multiple filterable placeholder="选择工具" style="width: 100%">
@@ -814,6 +936,14 @@ async function handle_remove(): Promise<void> {
 .lp {
   padding: 0;
   gap: 0;
+}
+
+/* 模型选择提示（旧口径 / 未添加模型）：12px，页内可见 */
+.ag-model-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
 }
 
 .lp__content {
@@ -1013,6 +1143,24 @@ async function handle_remove(): Promise<void> {
   display: flex;
   gap: 24px;
   flex-wrap: wrap;
+}
+
+.ag-avatar-field {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ag-avatar-field__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ag-avatar-field__hint {
+  font-size: 12px;
+  color: var(--text-3);
 }
 
 .ag-dialog-foot {

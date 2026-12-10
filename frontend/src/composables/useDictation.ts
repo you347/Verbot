@@ -117,6 +117,8 @@ export function useDictation(options: DictationOptions = {}) {
   const partial = ref('')
   /** 失败原因（轻量 inline 文案，不弹 alert / confirm） */
   const error = ref('')
+  /** 实时麦克风电平（0–1，平滑后）；只服务录音光效，不参与识别 */
+  const level = ref(0)
 
   /** 是否正在占用麦克风或等待识别（供 UI 判断是否显示「识别中」） */
   const is_active = computed(() => phase.value === 'recording' || phase.value === 'uploading')
@@ -130,8 +132,77 @@ export function useDictation(options: DictationOptions = {}) {
   let chunks: Blob[] = []
   let auto_stop_timer: ReturnType<typeof setTimeout> | null = null
 
+  /* ------------------------- 录音电平（纯视觉） ------------------------- */
+  let meter_ctx: AudioContext | null = null
+  let meter_source: MediaStreamAudioSourceNode | null = null
+  let meter_raf = 0
+  let meter_last = 0
+
+  /** 停止电平采样并释放 AudioContext（幂等；失败不影响录音主链路） */
+  function stop_meter(): void {
+    if (meter_raf !== 0) {
+      cancelAnimationFrame(meter_raf)
+      meter_raf = 0
+    }
+    if (meter_source) {
+      try {
+        meter_source.disconnect()
+      } catch {
+        // 已断开则忽略
+      }
+      meter_source = null
+    }
+    if (meter_ctx) {
+      const ctx = meter_ctx
+      meter_ctx = null
+      void ctx.close().catch(() => undefined)
+    }
+    meter_last = 0
+    level.value = 0
+  }
+
+  /**
+   * 从同一路 MediaStream 采样 RMS，平滑成 0–1 电平。
+   * 不连 destination（不回放），~30fps 采样；AnalyserNode 不可用时静默降级。
+   */
+  function start_meter(media: MediaStream): void {
+    stop_meter()
+    try {
+      const Ctx = window.AudioContext
+      if (!Ctx) return
+      const ctx = new Ctx()
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 512
+      const source = ctx.createMediaStreamSource(media)
+      source.connect(analyser)
+      void ctx.resume().catch(() => undefined)
+      const buffer = new Uint8Array(analyser.fftSize)
+      const tick = (time: number): void => {
+        meter_raf = requestAnimationFrame(tick)
+        if (time - meter_last < 33) return
+        meter_last = time
+        analyser.getByteTimeDomainData(buffer)
+        let sum = 0
+        for (let index = 0; index < buffer.length; index += 1) {
+          const delta = (buffer[index] - 128) / 128
+          sum += delta * delta
+        }
+        const rms = Math.sqrt(sum / buffer.length)
+        const target = Math.min(1, rms * 4)
+        level.value += (target - level.value) * 0.25
+      }
+      meter_ctx = ctx
+      meter_source = source
+      meter_raf = requestAnimationFrame(tick)
+    } catch {
+      // 音频分析失败只影响光效，不影响听写
+      stop_meter()
+    }
+  }
+
   /** 释放麦克风与所有定时器（幂等） */
   function release(): void {
+    stop_meter()
     if (auto_stop_timer !== null) {
       clearTimeout(auto_stop_timer)
       auto_stop_timer = null
@@ -218,6 +289,7 @@ export function useDictation(options: DictationOptions = {}) {
       }
 
       phase.value = 'recording'
+      start_meter(media)
       partial.value = '正在听写… 说完再点一次麦克风结束，Esc 取消'
       // 到点自动停：既守住 60s 上限，也保证相位不会永远停在 recording
       auto_stop_timer = setTimeout(() => {
@@ -339,5 +411,8 @@ export function useDictation(options: DictationOptions = {}) {
     cancel()
   })
 
-  return { phase, partial, error, is_active, start, stop, cancel }
+  /** 稳定 getter：给 React 岛每帧采样，避免 Vue 响应式重渲染 */
+  const level_getter = (): number => level.value
+
+  return { phase, partial, error, is_active, level, level_getter, start, stop, cancel }
 }

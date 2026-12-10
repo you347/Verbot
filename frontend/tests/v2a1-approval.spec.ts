@@ -42,6 +42,10 @@ const PANEL = readFileSync(
   new URL('../src/components/workbench/ConversationPanel.vue', import.meta.url),
   'utf8'
 )
+const EXECUTION_TREE = readFileSync(
+  new URL('../src/components/workbench/ExecutionTree.vue', import.meta.url),
+  'utf8'
+)
 const API = readFileSync(new URL('../src/api/task.ts', import.meta.url), 'utf8')
 
 /** 去掉注释后的代码（避免文件头注释里的反例文本误伤门禁） */
@@ -348,15 +352,17 @@ describe('V2-A1 ToolPermissionDialog · 模板改用 current + 队列/状态/重
 })
 
 describe('V2-A1 ConversationPanel · 工具卡审批徽标接线', () => {
-  it('审批请求按 tool_call_id / step_order 映射到工具卡（两处渲染均带徽标）', () => {
+  it('审批请求按 tool_call_id / step_order 映射到工具卡（执行树统一渲染徽标）', () => {
     expect(PANEL).toContain("import { useTaskStore, type ToolPermissionRequest } from '@/stores/task'")
     expect(PANEL).toContain('approval_by_step_id')
     expect(PANEL).toContain('request.tool_call_id === call_id')
     expect(PANEL).toContain('request.step_order === step.step_order')
-    expect(PANEL).toContain('data-v2a1-approval-badge')
-    expect(PANEL.match(/data-v2a1-approval-badge/g)?.length).toBe(2)
-    expect(PANEL).toContain('v-for="card in tool_cards"')
-    expect(PANEL).toContain('approval_label(card.approval.status)')
+    // 工具卡与徽标收进执行树（L3 工具行）：父级只做映射与透传，两处过程位共用同一组件
+    expect(PANEL).toContain(':cards="tool_cards"')
+    expect(EXECUTION_TREE).toContain('data-v2a1-approval-badge')
+    expect(EXECUTION_TREE.match(/data-v2a1-approval-badge/g)?.length).toBe(1)
+    expect(EXECUTION_TREE).toContain('v-for="card in group.cards"')
+    expect(EXECUTION_TREE).toContain('approval_label(card.approval.status)')
   })
 
   it('徽标只读：不写审批状态、不回执、不影响弹窗队列', () => {

@@ -45,6 +45,13 @@ import {
   type TeamPlanSnapshot
 } from '@/api/agentRun'
 import StatusDot from '@/components/StatusDot.vue'
+import AgentAvatar from '@/components/effects/AgentAvatar.vue'
+import {
+  derive_agent_avatar_state,
+  is_agent_avatar_type,
+  type AgentAvatarType
+} from '@/components/effects/agentAvatarTypes'
+import { useAgentStore } from '@/stores/agent'
 
 const props = defineProps<{
   /** 父任务 ID（用于数据归属展示；成员数据均按该父任务快照） */
@@ -65,6 +72,20 @@ const props = defineProps<{
 
 /** 操作成功后通知父组件按既有通道刷新（不新增 WS/定时器）。 */
 const emit = defineEmits<{ (e: 'refresh'): void }>()
+
+const agent_store = useAgentStore()
+
+/** Agent 头像配置（agent_id → 体型/颜色）；缺省由 AgentAvatar 稳定派生 */
+const agent_avatar_map = computed<Record<number, { type: AgentAvatarType | null; color: string | null }>>(() => {
+  const map: Record<number, { type: AgentAvatarType | null; color: string | null }> = {}
+  for (const agent of agent_store.agents) {
+    map[agent.id] = {
+      type: is_agent_avatar_type(agent.avatar_type) ? agent.avatar_type : null,
+      color: agent.avatar_color ?? null
+    }
+  }
+  return map
+})
 
 /** 成员行（快照 + 读模型 + 子任务详情合并；纯函数在 api/agentRun.ts） */
 const rows = computed<TeamMemberRow[]>(() =>
@@ -329,7 +350,18 @@ async function submit_reassign(): Promise<void> {
       </el-table-column>
       <el-table-column label="Agent" min-width="104">
         <template #default="{ row }">
-          <span data-wb16-team-agent>{{ row.agent_name || '—' }}</span>
+          <span class="team-panel__agent">
+            <AgentAvatar
+              v-if="row.agent_id != null"
+              :agent-id="row.agent_id"
+              :name="row.agent_name || `Agent #${row.agent_id}`"
+              :type="agent_avatar_map[row.agent_id]?.type ?? null"
+              :color="agent_avatar_map[row.agent_id]?.color ?? null"
+              :state="derive_agent_avatar_state(row.status || row.run_state)"
+              :size="22"
+            />
+            <span data-wb16-team-agent>{{ row.agent_name || '—' }}</span>
+          </span>
           <span v-if="row.agent_id != null" class="team-panel__key">#{{ row.agent_id }}</span>
         </template>
       </el-table-column>
@@ -620,6 +652,14 @@ async function submit_reassign(): Promise<void> {
 
 .team-panel__role {
   color: var(--text);
+}
+
+.team-panel__agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  vertical-align: middle;
 }
 
 .team-panel__key,

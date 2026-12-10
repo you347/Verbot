@@ -5,7 +5,11 @@
  * 文案沿用原有说明，不新增未经核实的内容。
  */
 import { ref } from 'vue'
+import { useRouter } from 'vue-router'
 import SettingsLayout from '@/components/pages/SettingsLayout.vue'
+import BeamCard from '@/components/effects/BeamCard.vue'
+
+const router = useRouter()
 
 const GROUPS = [
   { id: 'guide', label: '上手引导' },
@@ -95,6 +99,15 @@ function toggle_faq(i: number): void {
     <!-- ==================== 上手引导 ==================== -->
     <section id="guide" class="sp-sec">
       <h2 class="sp-sec__title">上手引导</h2>
+      <BeamCard
+        class="hp-beamer"
+        title="三步上手 Verbot"
+        description="先起依赖服务与 Java/Python，再登录工作台；右下角液态坞可快速新建任务、进语音助手或回到本页。"
+        action-label="回到工作台"
+        size="line"
+        color-variant="ocean"
+        @action="router.push('/dashboard')"
+      />
       <div class="hp-steps">
         <div v-for="(step, i) in steps" :key="step.title" class="hp-step">
           <span class="hp-step__no">{{ String(i + 1).padStart(2, '0') }}</span>
@@ -165,6 +178,11 @@ function toggle_faq(i: number): void {
 }
 
 /* ============ 上手引导 ============ */
+.hp-beamer {
+  display: block;
+  margin-bottom: 16px;
+}
+
 .hp-steps {
   display: flex;
   flex-direction: column;

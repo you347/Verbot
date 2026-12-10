@@ -13,6 +13,13 @@
  *     不新增弹窗、不改布局 IA；失败重试是用户显式操作（只读补拉，不写业务接口）。
  */
 import { computed } from 'vue'
+import AgentAvatar from '@/components/effects/AgentAvatar.vue'
+import {
+  derive_agent_avatar_state,
+  is_agent_avatar_type,
+  type AgentAvatarState,
+  type AgentAvatarType
+} from '@/components/effects/agentAvatarTypes'
 import { wsClient, wsSyncState } from '@/ws/client'
 import type { WorkbenchTaskHeader } from './types'
 
@@ -34,9 +41,18 @@ const props = withDefaults(
     show_tracker?: boolean
     /** 是否显示窄屏侧栏开关（任务抽屉里隐藏） */
     show_menu?: boolean
+    /** 当前执行 Agent（用于顶栏头像；null=不显示） */
+    agent?: {
+      id: number
+      name: string
+      avatar_type?: string | null
+      avatar_color?: string | null
+      state?: AgentAvatarState
+    } | null
   }>(),
   {
     header: null,
+    agent: null,
     session_title: null,
     round_count: 0,
     live_step_order: null,
@@ -104,6 +120,14 @@ const state_view = computed<StateView>(() => {
 /** 标题：会话名优先；无会话名时退回当前任务标题；都无则「新任务」 */
 const title = computed(
   () => props.session_title || props.header?.title || '新任务'
+)
+
+/** 顶栏 Agent 头像：配置体型优先，状态优先用父级显式值 */
+const agent_avatar_type = computed<AgentAvatarType | null>(() =>
+  is_agent_avatar_type(props.agent?.avatar_type) ? props.agent.avatar_type : null
+)
+const agent_avatar_state = computed<AgentAvatarState>(
+  () => props.agent?.state ?? derive_agent_avatar_state(props.header?.status)
 )
 
 /* ------------------------------------------------------------------ */
@@ -194,6 +218,17 @@ function on_sync_retry(): void {
         </svg>
       </button>
 
+      <AgentAvatar
+        v-if="agent"
+        class="topbar__agent"
+        :agent-id="agent.id"
+        :name="agent.name"
+        :type="agent_avatar_type"
+        :color="agent.avatar_color || null"
+        :state="agent_avatar_state"
+        :size="28"
+      />
+
       <div class="topbar__title-wrap">
         <span class="topbar__title" :title="title">{{ title }}</span>
         <span v-if="round_count > 0" class="topbar__id">共 {{ round_count }} 轮</span>
@@ -276,6 +311,10 @@ function on_sync_retry(): void {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+.topbar__agent {
+  flex: none;
+  margin-right: 2px;
 }
 .topbar__title-wrap {
   display: flex;

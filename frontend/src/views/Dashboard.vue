@@ -27,9 +27,11 @@ import ClarifyCard from '@/components/workbench/ClarifyCard.vue'
 import QueueBar from '@/components/workbench/QueueBar.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
 import QuickActionWheel from '@/components/workbench/QuickActionWheel.vue'
-import TaskTrackerPanel from '@/components/workbench/TaskTrackerPanel.vue'
+import RightWorkspace from '@/components/workbench/RightWorkspace.vue'
+import RightInsightsPanel from '@/components/workbench/RightInsightsPanel.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
-import OutputPreview from '@/components/OutputPreview.vue'
+import { resolveWorkspace } from '@/api/workspace'
+import { desktop_open_in_explorer, is_desktop } from '@/api/desktop'
 import { request_plan_edit } from '@/components/workbench/planEditor'
 import { useTurnNav } from '@/composables/useTurnNav'
 import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'
@@ -41,6 +43,8 @@ import {
   type QueuePayload
 } from '@/stores/messageQueue'
 import { steer_bridge } from '@/utils/steerBridge'
+import { context_update_payload } from '@/utils/contextBudget'
+import { derive_agent_avatar_state } from '@/components/effects/agentAvatarTypes'
 import '@/styles/session.css'
 import type {
   WorkbenchMessage,
@@ -50,16 +54,14 @@ import type {
   WorkbenchTaskHeader
 } from '@/components/workbench/types'
 import { useAgentStore } from '@/stores/agent'
+import { useModelStore } from '@/stores/model'
 import { useTaskStore } from '@/stores/task'
 import { useEventTraceStore } from '@/stores/eventTrace'
 import { compareMessageTime, useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import {
-  download_blob,
-  download_error_message,
   listOutputs,
-  save_blob,
   type OutputItem
 } from '@/api/resource'
 import {
@@ -82,6 +84,7 @@ import { ApiError } from '@/api/request'
 const route = useRoute()
 const router = useRouter()
 const agent_store = useAgentStore()
+const model_store = useModelStore()
 const task_store = useTaskStore()
 const event_trace = useEventTraceStore()
 const session_store = useSessionStore()
@@ -106,6 +109,121 @@ const chat_session_id = computed(() => session_store.current_session_id)
 
 /* ------------------------------ 输入条双向绑定 ----------------------------- */
 const composer_agent_id = ref<number | null>(null)
+/**
+ * 输入条当前 Agent 的模型 ID（2026-12-10 多模型切换）。
+ * 数据源 = Agent 详情的 model_id；切换会 PUT /agents/{id} 持久化，只影响下一轮任务。
+ */
+const composer_model_id = ref<number | null>(null)
+/** 当前 Agent 的上下文预算（null=默认；下一轮任务生效） */
+const composer_max_context = ref<number | null>(null)
+const context_saving = ref(false)
+/** 输入条模型选项：启用模型 + 当前绑定（已停用时保留展示并标注） */
+const composer_model_options = computed(() => {
+  const rows = model_store.active_models.map((model) => ({
+    id: model.id,
+    display_name: model.display_name,
+    model_name: model.model_name
+  }))
+  const current = composer_model_id.value
+  if (current != null && !rows.some((row) => row.id === current)) {
+    const bound = model_store.byId(current)
+    rows.unshift({
+      id: current,
+      display_name: `${bound?.display_name ?? `模型 #${current}`}（已停用）`,
+      model_name: bound?.model_name ?? ''
+    })
+  }
+  return rows
+})
+
+/** 读取 Agent 详情并把其模型回填到输入条（无 model_id 即 null，不伪造绑定） */
+async function sync_composer_model(agent_id: number | null): Promise<void> {
+  if (agent_id == null) {
+    composer_model_id.value = null
+    composer_max_context.value = null
+    return
+  }
+  let detail = agent_store.current_agent
+  if (!detail || detail.id !== agent_id) {
+    try {
+      await agent_store.fetchAgentDetail(agent_id)
+    } catch {
+      composer_model_id.value = null
+      composer_max_context.value = null
+      return
+    }
+    detail = agent_store.current_agent
+  }
+  if (detail && detail.id === agent_id) {
+    composer_model_id.value = detail.model_id ?? null
+    composer_max_context.value = detail.max_context_tokens ?? null
+  } else {
+    composer_model_id.value = null
+    composer_max_context.value = null
+  }
+}
+
+watch(composer_agent_id, (agent_id) => {
+  void sync_composer_model(agent_id)
+})
+
+/** 输入条切换模型：持久化到当前 Agent，成功后以详情为准回写；失败回滚 */
+async function handle_model_change(model_id: number | null): Promise<void> {
+  const agent_id = composer_agent_id.value
+  if (agent_id == null || model_id == null) return
+  const previous = composer_model_id.value
+  composer_model_id.value = model_id
+  try {
+    await agent_store.updateAgent(agent_id, { model_id })
+    await sync_composer_model(agent_id)
+    const label = model_store.byId(model_id)?.display_name ?? `模型 #${model_id}`
+    ElMessage.success(`已切换当前智能体的模型：${label}（下一轮任务生效）`)
+  } catch (error) {
+    composer_model_id.value = previous
+    ElMessage.error(error instanceof Error ? error.message : '切换模型失败')
+  }
+}
+
+/**
+ * 上下文预算：拖动时先更新本地值，500ms 防抖后 PUT /agents/{id}。
+ * 并发用 context_seq 丢弃过期响应；失败重新拉详情回滚。
+ */
+let context_timer: ReturnType<typeof setTimeout> | null = null
+let context_seq = 0
+
+function handle_context_change(value: number | null): void {
+  composer_max_context.value = value
+  if (context_timer !== null) clearTimeout(context_timer)
+  context_timer = setTimeout(() => {
+    context_timer = null
+    void persist_context(value)
+  }, 500)
+}
+
+async function persist_context(value: number | null): Promise<void> {
+  const agent_id = composer_agent_id.value
+  if (agent_id == null) return
+  const seq = ++context_seq
+  context_saving.value = true
+  try {
+    await agent_store.updateAgent(agent_id, {
+      max_context_tokens: context_update_payload(value)
+    })
+    if (seq !== context_seq) return
+    await sync_composer_model(agent_id)
+    ElMessage.success(
+      value == null
+        ? '已恢复默认上下文预算'
+        : `上下文预算已设为 ${Math.round(context_update_payload(value) / 1000)}k（下一轮任务生效）`
+    )
+  } catch (error) {
+    if (seq !== context_seq) return
+    await sync_composer_model(agent_id).catch(() => undefined)
+    ElMessage.error(error instanceof Error ? error.message : '保存上下文预算失败')
+  } finally {
+    if (seq === context_seq) context_saving.value = false
+  }
+}
 const composer_workspace = ref('')
 const composer_mode = ref<'plan' | 'goal'>('plan')
 /** 新任务权限模式（手动 / 自动 / 完全访问）；仅新建任务时下发 */
@@ -237,6 +355,20 @@ const header = computed<WorkbenchTaskHeader | null>(() => {
     tokens_used: task.tokens_used ?? null,
     budget_exceeded: task.budget_exceeded === true,
     plan_steps: task.plan_steps ?? null
+  }
+})
+
+/** 顶栏 AgentAvatar：当前输入条 Agent + 真实任务状态；无 Agent 时不显示 */
+const composer_agent = computed(() => {
+  const id = composer_agent_id.value
+  if (id == null) return null
+  const detail = agent_store.current_agent?.id === id ? agent_store.current_agent : null
+  return {
+    id,
+    name: detail?.name ?? agent_store.agentNameMap[id] ?? `Agent #${id}`,
+    avatar_type: detail?.avatar_type ?? null,
+    avatar_color: detail?.avatar_color ?? null,
+    state: derive_agent_avatar_state(header.value?.status)
   }
 })
 
@@ -626,28 +758,73 @@ async function load_outputs(): Promise<void> {
   }
 }
 
-/** 产出预览（只读引用 OutputPreview，不改那个组件） */
-const preview_output = ref<OutputItem | null>(null)
-const preview_visible = ref(false)
+/** 右栏工作区（浏览器式标签）：产出/文件/网页都在这里打开，不再用弹窗 */
+const right_workspace_ref = ref<{
+  open_output: (output: OutputItem) => void
+  open_file: (path: string, task_id?: number | null) => void
+  open_link: (url: string) => void
+  open_task_tab: () => void
+  open_files_tab: () => void
+  open_changes_tab: () => void
+  open_terminal_tab: () => void
+  open_sites_tab: () => void
+  open_side_chat: () => void
+  open_browser: (url?: string) => void
+  open_workspace: () => void
+} | null>(null)
 
 function open_preview(output: OutputItem): void {
-  preview_output.value = output
-  preview_visible.value = true
+  right_workspace_ref.value?.open_output(output)
 }
-function close_preview(): void {
-  preview_visible.value = false
+
+/** 会话消息里的链接：网页 → 浏览器标签；文件路径 → 文件标签 */
+function on_message_link(url: string): void {
+  right_workspace_ref.value?.open_link(url)
 }
-/**
- * 下载产出（V2-B3）：与「产出管理」页共用同一 helper（GET /outputs/{id}/download → Blob → 落盘）。
- * 成功/空内容/失败都有明确反馈；不生成假文件，不展示服务器绝对路径。
- */
-async function handle_download(output: OutputItem): Promise<void> {
+
+/** 第二右栏快捷操作 → 右栏标签 */
+function on_insights_open_tab(
+  kind: 'task' | 'files' | 'browser' | 'sidechat' | 'changes' | 'terminal' | 'sites'
+): void {
+  const workspace = right_workspace_ref.value
+  if (!workspace) return
+  if (kind === 'task') workspace.open_task_tab()
+  else if (kind === 'files') workspace.open_files_tab()
+  else if (kind === 'browser') workspace.open_browser()
+  else if (kind === 'sidechat') workspace.open_side_chat()
+  else if (kind === 'changes') workspace.open_changes_tab()
+  else if (kind === 'terminal') workspace.open_terminal_tab()
+  else if (kind === 'sites') workspace.open_sites_tab()
+}
+
+/** 在系统资源管理器打开当前工作区（桌面壳）；浏览器模式复制路径 */
+async function open_workspace_explorer(): Promise<void> {
+  const workspace =
+    task_store.current_task?.workspace_path || composer_workspace.value || ''
+  if (!workspace) {
+    ElMessage.info('当前任务没有工作区路径')
+    return
+  }
   try {
-    const blob = await download_blob(output)
-    save_blob(blob, output.file_name)
-    ElMessage.success(`已开始下载：${output.file_name}`)
-  } catch (error) {
-    ElMessage.error(download_error_message(error))
+    const resolved = await resolveWorkspace(workspace)
+    const host = resolved.host_path || resolved.normalized_path || workspace
+    if (is_desktop()) {
+      const result = await desktop_open_in_explorer(host)
+      if (result.ok) {
+        ElMessage.success('已在资源管理器打开工作区')
+      } else {
+        ElMessage.error(result.error || '打开资源管理器失败')
+      }
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(host)
+      ElMessage.success(`浏览器模式无法打开资源管理器，路径已复制：${host}`)
+    } catch {
+      ElMessage.info(`工作区路径：${host}`)
+    }
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '工作区路径解析失败')
   }
 }
 
@@ -721,6 +898,27 @@ const tracker_drawer = ref(false)
 const TRACKER_KEY = 'verbot.wb.tracker.visible'
 const tracker_visible = ref(true)
 
+/* ---------------- 第二右栏（洞察）：状态持久化 ---------------- */
+const INSIGHTS_KEY = 'verbot.insights.open'
+const insights_open = ref(false)
+
+function read_insights_pref(): void {
+  try {
+    insights_open.value = localStorage.getItem(INSIGHTS_KEY) === '1'
+  } catch {
+    insights_open.value = false
+  }
+}
+
+function set_insights_open(value: boolean): void {
+  insights_open.value = value
+  try {
+    localStorage.setItem(INSIGHTS_KEY, value ? '1' : '0')
+  } catch {
+    /* 隐私模式下只失去持久化 */
+  }
+}
+
 /* ---------------- 多 Agent 并发面板（原任务中心迁移到工作台） ---------------- */
 const COLLAB_KEY = 'verbot.wb.collab_open'
 const collab_open = ref(false)
@@ -780,6 +978,7 @@ function on_global_key(event: KeyboardEvent): void {
 
 onMounted(() => {
   read_tracker_pref()
+  read_insights_pref()
   read_collab_pref()
   sync_media()
   window.addEventListener('keydown', on_global_key)
@@ -825,6 +1024,10 @@ onUnmounted(() => {
   stop_stop_confirm()
   window.removeEventListener('keydown', on_global_key)
   mq_narrow?.removeEventListener('change', on_narrow_change)
+  if (context_timer !== null) {
+    clearTimeout(context_timer)
+    context_timer = null
+  }
 })
 
 /** 首次加载：会话列表（侧栏）+ 任务列表 + Agent 列表 + 实时状态 并行拉取 */
@@ -834,7 +1037,8 @@ async function load_all(): Promise<void> {
     session_store.fetchSessions(),
     task_store.fetchTasks({ page: 1, size: 50 }),
     agent_store.fetchAgents({ page: 1, size: 50 }),
-    agent_store.fetchRealtimeStatus()
+    agent_store.fetchRealtimeStatus(),
+    model_store.fetchModels()
   ])
   const failed = results.find((r) => r.status === 'rejected')
   if (failed && failed.status === 'rejected') {
@@ -1489,6 +1693,7 @@ watch(
     <div class="wb__center">
       <SessionTopBar
         :header="header"
+        :agent="composer_agent"
         :session_title="session_title"
         :round_count="round_count"
         :live_step_order="live.order"
@@ -1536,7 +1741,13 @@ watch(
             :hint="composer_hint"
             :locked_agent="chat_session_id != null"
             :locked_workspace="chat_session_id != null"
+            v-model:model_id="composer_model_id"
+            :models="composer_model_options"
+            v-model:max_context_tokens="composer_max_context"
+            :context_saving="context_saving"
             submit_label="创建任务"
+            @model-change="handle_model_change"
+            @context-change="handle_context_change"
             @submit="handle_submit"
           />
         </div>
@@ -1671,6 +1882,7 @@ watch(
           :stop_phase="stop_phase"
           :stop_error="stop_error"
           @open-task="open_task_drawer"
+          @open-link="on_message_link"
           @stop="handle_stop"
           @retry="handle_retry"
           @pause="handle_pause"
@@ -1747,7 +1959,13 @@ watch(
             :hint="composer_hint"
             :locked_agent="chat_session_id != null"
             :locked_workspace="chat_session_id != null"
+            v-model:model_id="composer_model_id"
+            :models="composer_model_options"
+            v-model:max_context_tokens="composer_max_context"
+            :context_saving="context_saving"
             :submit_label="composer_submit_label"
+            @model-change="handle_model_change"
+            @context-change="handle_context_change"
             :can_stop="can_stop"
             :stop_phase="stop_phase === 'idle' || stop_phase === 'requested' ? stop_phase : 'idle'"
             @submit="handle_submit"
@@ -1757,9 +1975,10 @@ watch(
       </template>
     </div>
 
-    <!-- 右栏：≥1320 内嵌 420px -->
-    <TaskTrackerPanel
+    <!-- 右栏：≥1320 浏览器式标签工作区 + 第二右栏（洞察） -->
+    <RightWorkspace
       v-if="!narrow && tracker_visible"
+      ref="right_workspace_ref"
       class="wb__tracker"
       :task="header"
       :steps="steps"
@@ -1769,19 +1988,42 @@ watch(
       :can_stop="can_stop"
       :can_retry="can_retry"
       :loading="selected_task_id != null && !header"
+      :messages="messages"
+      :agent_id="composer_agent_id"
+      :workspace_path="composer_workspace"
       @stop="handle_stop"
       @retry="handle_retry"
       @edit_plan="handle_edit_plan"
       @preview="open_preview"
+      @open-insights="set_insights_open(true)"
+      @close="toggle_tracker"
     />
 
-    <!-- <1320：右栏抽屉（宽度仍 420px，窄屏收成 92vw） -->
+    <RightInsightsPanel
+      v-if="!narrow && tracker_visible"
+      :visible="insights_open"
+      :task="header"
+      :session_tasks="session_tasks"
+      :steps="steps"
+      :workspace_path="composer_workspace"
+      :agent_id="composer_agent_id"
+      :outputs_count="outputs.length"
+      :round_count="round_count"
+      @open="set_insights_open(true)"
+      @close="set_insights_open(false)"
+      @new-task="start_new_task"
+      @select-task="select_task"
+      @open-tab="on_insights_open_tab"
+      @open-workspace="open_workspace_explorer"
+    />
+
+    <!-- <1320：右栏抽屉（与桌面同一套标签工作区，宽度收成 92vw） -->
     <Teleport to="body">
       <Transition name="wb-drawer">
         <div v-if="narrow && tracker_drawer" class="wb-drawer-root">
           <div class="wb-drawer-mask" @click="tracker_drawer = false" />
           <aside class="wb-drawer">
-            <TaskTrackerPanel
+            <RightWorkspace
               overlay
               :task="header"
               :steps="steps"
@@ -1791,6 +2033,9 @@ watch(
               :can_stop="can_stop"
               :can_retry="can_retry"
               :loading="selected_task_id != null && !header"
+              :messages="messages"
+              :agent_id="composer_agent_id"
+              :workspace_path="composer_workspace"
               @stop="handle_stop"
               @retry="handle_retry"
               @edit_plan="handle_edit_plan"
@@ -1801,14 +2046,6 @@ watch(
         </div>
       </Transition>
     </Teleport>
-
-    <!-- 产出预览（只读引用 OutputPreview） -->
-    <OutputPreview
-      :visible="preview_visible"
-      :output="preview_output"
-      @close="close_preview"
-      @download="handle_download"
-    />
 
     <!-- SE-5：右侧非模态任务抽屉（query ?task= 驱动；overlay 不挤主布局宽度） -->
     <TaskDrawer :task_id="drawer_task_id" @close="close_task_drawer" />

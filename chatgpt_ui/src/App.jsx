@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import ChatHeader from "./components/ChatHeader";
 import Composer from "./components/Composer";
+import EffectsLab from "./components/EffectsLab";
 import EmptyState from "./components/EmptyState";
 import Message from "./components/Message";
 import Sidebar from "./components/Sidebar";
+import GooeyDock from "./components/effects/GooeyDock";
 import { demoReply, seedChats } from "./data";
-import { Help } from "./components/Icons";
 
 const suggestionPrompts = {
   Brainstorm: "Brainstorm a few ideas for ",
@@ -31,6 +32,7 @@ export default function App() {
   const [activeId, setActiveId] = useState(null);
   const [input, setInput] = useState("");
   const [busyChatId, setBusyChatId] = useState(null);
+  const [labOpen, setLabOpen] = useState(false);
   const timerRef = useRef(null);
   const scrollRef = useRef(null);
 
@@ -121,6 +123,9 @@ export default function App() {
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen(true)}
           isChat={isChat}
+          busy={busy}
+          theme={theme}
+          onOpenLab={() => setLabOpen(true)}
         />
 
         {isChat ? (
@@ -134,7 +139,13 @@ export default function App() {
               </div>
             </div>
             <div className="mx-auto w-full max-w-[768px] px-4">
-              <Composer value={input} onChange={setInput} onSend={handleSend} busy={busy} />
+              <Composer
+                value={input}
+                onChange={setInput}
+                onSend={handleSend}
+                busy={busy}
+                theme={theme}
+              />
               <p className="py-2 text-center text-[12px] text-[#8f8f8f] dark:text-[#9b9b9b]">
                 ChatGPT can make mistakes. Check important info.
               </p>
@@ -147,6 +158,7 @@ export default function App() {
               onInput={setInput}
               onSend={handleSend}
               busy={busy}
+              theme={theme}
               onPickSuggestion={handleSuggestion}
             />
             <p className="pb-3 text-center text-[12px] text-[#8f8f8f] dark:text-[#9b9b9b]">
@@ -164,13 +176,12 @@ export default function App() {
         )}
       </div>
 
-      <button
-        type="button"
-        aria-label="Help"
-        className="fixed bottom-4 right-4 hidden h-9 w-9 items-center justify-center rounded-full border border-black/[0.08] bg-white text-[#0d0d0d] shadow-sm hover:bg-[#f7f7f7] dark:border-white/10 dark:bg-[#303030] dark:text-[#ececec] dark:hover:bg-white/10 md:flex"
-      >
-        <Help size={18} />
-      </button>
+      <GooeyDock
+        theme={theme}
+        onNewChat={handleNewChat}
+        onOpenLab={() => setLabOpen(true)}
+      />
+      <EffectsLab open={labOpen} theme={theme} onClose={() => setLabOpen(false)} />
     </div>
   );
 }

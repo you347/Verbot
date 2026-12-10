@@ -226,6 +226,78 @@ export function task_deep_link(task_id: unknown): string | null {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 资源管理器 / 独立预览窗口（右栏增强）                                      */
+/* -------------------------------------------------------------------------- */
+
+/** 打开结果：浏览器/失败均返回结构化结果，不抛错 */
+export interface DesktopActionOutcome {
+  ok: boolean
+  reason: string
+  error?: string
+}
+
+/** 在系统资源管理器打开绝对目录（仅桌面壳；浏览器返回 not-desktop） */
+export async function desktop_open_in_explorer(
+  path: string
+): Promise<DesktopActionOutcome> {
+  const tauri = desktop_tauri()
+  const invoke = tauri?.core?.invoke
+  if (typeof invoke !== 'function') {
+    return { ok: false, reason: 'not-desktop' }
+  }
+  const trimmed = (path || '').trim()
+  if (!trimmed) {
+    return { ok: false, reason: 'invalid', error: '路径为空' }
+  }
+  try {
+    await invoke.call(tauri?.core, 'open_in_explorer', { path: trimmed })
+    return { ok: true, reason: 'opened' }
+  } catch (err) {
+    return { ok: false, reason: 'error', error: error_message(err) }
+  }
+}
+
+/**
+ * 打开独立预览窗口。
+ *
+ * - 桌面壳：Rust 新建可缩放 WebviewWindow（可全屏）；
+ * - 浏览器：window.open 新窗口；弹窗被拦截时返回 blocked。
+ */
+export async function desktop_open_preview_window(
+  url: string,
+  title = 'Verbot 预览'
+): Promise<DesktopActionOutcome> {
+  const trimmed = (url || '').trim()
+  if (!trimmed) {
+    return { ok: false, reason: 'invalid', error: '预览地址为空' }
+  }
+  const tauri = desktop_tauri()
+  const invoke = tauri?.core?.invoke
+  if (typeof invoke === 'function') {
+    try {
+      await invoke.call(tauri?.core, 'open_preview_window', { url: trimmed, title })
+      return { ok: true, reason: 'opened' }
+    } catch (err) {
+      return { ok: false, reason: 'error', error: error_message(err) }
+    }
+  }
+  const opened = window.open(trimmed, '_blank', 'width=1080,height=760')
+  if (opened) {
+    try {
+      opened.opener = null
+    } catch {
+      /* 跨域窗口允许失败：预览页本身不依赖 opener */
+    }
+    return { ok: true, reason: 'opened' }
+  }
+  return {
+    ok: false,
+    reason: 'blocked',
+    error: '浏览器拦截了新窗口，请允许弹窗后重试'
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* 通知点击激活                                                               */
 /* -------------------------------------------------------------------------- */
 
