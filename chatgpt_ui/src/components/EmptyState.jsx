@@ -8,7 +8,7 @@ const suggestions = [
   { label: "Get advice", icon: Shield, color: "text-[#22b8a6]" },
 ];
 
-export default function EmptyState({ input, onInput, onSend, busy, onPickSuggestion }) {
+export default function EmptyState({ input, onInput, onSend, busy, theme, onPickSuggestion }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-14 pt-6">
       <h1 className="mb-8 text-center text-[26px] font-normal tracking-[-0.01em] text-[#0d0d0d] dark:text-[#ececec] sm:text-[30px]">
@@ -16,7 +16,7 @@ export default function EmptyState({ input, onInput, onSend, busy, onPickSuggest
       </h1>
 
       <div className="w-full max-w-[720px]">
-        <Composer value={input} onChange={onInput} onSend={onSend} busy={busy} />
+        <Composer value={input} onChange={onInput} onSend={onSend} busy={busy} theme={theme} />
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
           {suggestions.map(({ label, icon: Icon, color }) => (
             <button

@@ -28,13 +28,14 @@ import {
 import ToolCallCard from './ToolCallCard.vue'
 import ChangeEvidencePanel from './ChangeEvidencePanel.vue'
 import TaskUsageSection from './TaskUsageSection.vue'
+import ContextPie, { type ContextSlice } from './ContextPie.vue'
 import {
   verification_from_event,
   verification_index_from_events,
   verification_view,
   type VerificationRef
 } from './verification'
-import type { WorkbenchStep, WorkbenchTaskHeader } from './types'
+import type { WorkbenchMessage, WorkbenchStep, WorkbenchTaskHeader } from './types'
 
 const props = withDefaults(
   defineProps<{
@@ -51,9 +52,12 @@ const props = withDefaults(
     /** 是否可停止 / 可重试 */
     can_stop?: boolean
     can_retry?: boolean
-    /** <1320px 时以抽屉形态出现（加遮罩由父级负责） */
+    /** 是否嵌入右栏标签页（隐藏自带标题栏与固定宽度） */
     overlay?: boolean
+    embedded?: boolean
     loading?: boolean
+    /** 会话消息（上下文构成饼图只统计可见文本字符数） */
+    messages?: WorkbenchMessage[]
   }>(),
   {
     task: null,
@@ -64,7 +68,9 @@ const props = withDefaults(
     can_stop: false,
     can_retry: false,
     overlay: false,
-    loading: false
+    embedded: false,
+    loading: false,
+    messages: () => []
   }
 )
 
@@ -74,6 +80,7 @@ const emit = defineEmits<{
   edit_plan: []
   preview: [output: OutputItem]
   close: []
+  open_workspace: []
 }>()
 
 /* ------------------------------ 事件 Trace（WB-5） ------------------------------ */
@@ -126,20 +133,20 @@ function verification_reason_for(key: string): string {
   return raw ? (verification_view(raw)?.reason ?? '') : ''
 }
 
-const trace_open = ref(true)
+/** 技术证据默认折叠：只有出现需关注项时才自动展开（用户手动切换后不再自动改） */
+const trace_open = ref(false)
 const trace_user_toggled = ref(false)
 const last_trace_task_id = ref<number | null>(null)
-const TRACE_TERMINAL_STATUSES = ['done', 'error', 'cancelled', 'failed']
 
 watch(
-  () => [trace_task_id.value, String(props.task?.status ?? ''), trace_attention.value] as const,
-  ([id, task_status, attention]) => {
+  () => [trace_task_id.value, trace_attention.value] as const,
+  ([id, attention]) => {
     if (id !== last_trace_task_id.value) {
       last_trace_task_id.value = id
       trace_user_toggled.value = false
     }
     if (trace_user_toggled.value) return
-    trace_open.value = !TRACE_TERMINAL_STATUSES.includes(task_status) || attention > 0
+    trace_open.value = attention > 0
   },
   { immediate: true }
 )
@@ -408,6 +415,56 @@ const skill_names = computed(() =>
     .filter((name) => Boolean(name))
 )
 
+/* ---------------------------- 上下文构成（字符数近似） ---------------------------- */
+
+/**
+ * 后端没有上下文 token 分段埋点（契约明确不返回上下文构成），这里只统计前端
+ * 真实可见的字符数：对话消息 / 工具结果 / 工具参数 / 技能名。
+ * 饼图明确标注「近似」，不伪造 token 比例。
+ */
+const context_slices = computed<ContextSlice[]>(() => {
+  const conversation = props.messages.reduce(
+    (sum, message) => sum + String(message.content ?? '').length,
+    0
+  )
+  const tool_result = props.steps.reduce(
+    (sum, step) => sum + String(step.output_result ?? '').length,
+    0
+  )
+  const tool_params = props.steps.reduce((sum, step) => {
+    if (!step.input_params) return sum
+    try {
+      return sum + JSON.stringify(step.input_params).length
+    } catch {
+      return sum
+    }
+  }, 0)
+  const skills = skill_names.value.reduce((sum, name) => sum + name.length, 0)
+  return [
+    { key: 'conversation', label: '对话消息', chars: conversation, color: '#4f7cff' },
+    { key: 'tool_result', label: '工具结果', chars: tool_result, color: '#2fd08a' },
+    { key: 'tool_params', label: '工具参数', chars: tool_params, color: '#e3a72f' },
+    { key: 'skills', label: '技能名称', chars: skills, color: '#a78bfa' }
+  ]
+})
+
+/** 校验汇总：只统计有校验证据的步骤（tone 口径来自 verification.ts） */
+const verify_passed_count = computed(
+  () => verification_steps.value.filter((row) => row.tone === 'verified').length
+)
+const verify_failed_count = computed(
+  () => verification_steps.value.filter((row) => row.tone === 'failed').length
+)
+const verify_other_count = computed(
+  () =>
+    verification_steps.value.length - verify_passed_count.value - verify_failed_count.value
+)
+
+/** 技术细节折叠：证据明细 / 用量 / 上下文详情默认收起（用户可展开） */
+const verify_detail_open = ref(false)
+const usage_open = ref(false)
+const context_detail_open = ref(false)
+
 /* ---------------------------- 关注聚合（P0-A） ---------------------------- */
 
 /**
@@ -576,20 +633,33 @@ const stop_text = computed(() => {
 </script>
 
 <template>
-  <aside ref="aside_ref" class="tracker" :class="{ 'is-overlay': overlay }">
-    <header class="tracker__head">
+  <aside ref="aside_ref" class="tracker" :class="{ 'is-overlay': overlay, 'is-embedded': embedded }">
+    <header v-if="!embedded" class="tracker__head">
       <span class="tracker__title">任务追踪</span>
-      <button
-        v-if="overlay"
-        type="button"
-        class="tracker__close"
-        aria-label="关闭任务追踪"
-        @click="emit('close')"
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="m6 6 12 12M18 6 6 18" />
-        </svg>
-      </button>
+      <div class="tracker__head-actions">
+        <button
+          type="button"
+          class="tracker__close"
+          title="在资源管理器打开工作区"
+          aria-label="在资源管理器打开工作区"
+          @click="emit('open_workspace')"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+        </button>
+        <button
+          v-if="overlay"
+          type="button"
+          class="tracker__close"
+          aria-label="关闭任务追踪"
+          @click="emit('close')"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="m6 6 12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
     </header>
 
     <!-- 常驻任务头（不可折叠）：标题 / 状态 / 模式 / 工作区 / 一行进度 -->
@@ -784,8 +854,20 @@ const stop_text = computed(() => {
           <p v-else class="sect__note">该任务未设置 token 预算（null = 不限制）。</p>
         </section>
 
-        <!-- 成本：llm_usage 真实用量（GET /usage/tasks/{id}；四态与错误都在组件内联，不伪造） -->
-        <TaskUsageSection :task_id="task.id" :task_status="task.status" data-wb-cost />
+        <!-- 成本：默认收起，避免第一屏堆技术细节 -->
+        <section class="sect" data-wb-cost>
+          <button
+            type="button"
+            class="trace-fold"
+            :aria-expanded="usage_open"
+            @click="usage_open = !usage_open"
+          >
+            <span class="trace-fold__arrow" :class="{ 'is-open': usage_open }" aria-hidden="true">▸</span>
+            <span>{{ usage_open ? '收起用量与成本' : '展开用量与成本' }}</span>
+            <span class="trace-fold__meta">Token / 调用统计</span>
+          </button>
+          <TaskUsageSection v-show="usage_open" :task_id="task.id" :task_status="task.status" />
+        </section>
         </div>
 
         <!-- 运行：事件 Trace（WB-5）—— canonical 事件为证据源；上下文接在 Trace 下方 -->
@@ -808,7 +890,7 @@ const stop_text = computed(() => {
           </h3>
 
           <div class="trace-bar">
-            <span class="trace-bar__src">canonical 事件 · /tasks/{id}/events</span>
+            <span class="trace-bar__src">任务事件流（只读）</span>
             <button
               type="button"
               class="trace-bar__btn"
@@ -966,10 +1048,8 @@ const stop_text = computed(() => {
         >
         <section class="sect" data-wb-verify-section>
           <h3 class="sect__title">
-            写后校验
-            <span class="sect__hint">
-              {{ verification_items.length }} 条事件 · {{ verification_steps.length }} 步
-            </span>
+            校验结果
+            <span class="sect__hint">{{ verification_steps.length }} 步</span>
           </h3>
 
           <p
@@ -977,9 +1057,27 @@ const stop_text = computed(() => {
             class="sect__note"
             data-wb-verify-empty
           >
-            本次任务暂无写后校验证据
+            本次任务暂无校验证据
           </p>
 
+          <template v-else>
+            <p class="sect__note">
+              通过 {{ verify_passed_count }} · 未通过 {{ verify_failed_count }}
+              <template v-if="verify_other_count > 0"> · 其它 {{ verify_other_count }}</template>
+            </p>
+            <button
+              type="button"
+              class="trace-fold"
+              :aria-expanded="verify_detail_open"
+              @click="verify_detail_open = !verify_detail_open"
+            >
+              <span class="trace-fold__arrow" :class="{ 'is-open': verify_detail_open }" aria-hidden="true">▸</span>
+              <span>{{ verify_detail_open ? '收起校验明细' : '展开校验明细' }}</span>
+              <span class="trace-fold__meta">{{ verification_items.length }} 条事件</span>
+            </button>
+          </template>
+
+          <div v-show="verify_detail_open">
           <!-- 按步骤的校验汇总：只列有校验证据的步骤 -->
           <div v-if="verification_steps.length" class="verify-steps" data-wb-verify-steps>
             <div
@@ -1046,10 +1144,11 @@ const stop_text = computed(() => {
               </dl>
             </article>
           </div>
+          </div>
         </section>
         </div>
 
-        <!-- 产物：产出文件（GET /outputs 按 task_id 过滤；点开用 OutputPreview 只读引用） -->
+        <!-- 产物：产出文件（GET /outputs 按 task_id 过滤；点开在右栏标签中预览） -->
         <div
           v-show="show_outputs"
           id="tracker-panel-outputs"
@@ -1087,8 +1186,18 @@ const stop_text = computed(() => {
           data-wb-panel="context"
         >
         <section class="sect">
-          <h3 class="sect__title">上下文</h3>
-          <dl class="kv">
+          <h3 class="sect__title">上下文构成</h3>
+          <ContextPie :slices="context_slices" />
+          <button
+            type="button"
+            class="trace-fold"
+            :aria-expanded="context_detail_open"
+            @click="context_detail_open = !context_detail_open"
+          >
+            <span class="trace-fold__arrow" :class="{ 'is-open': context_detail_open }" aria-hidden="true">▸</span>
+            <span>{{ context_detail_open ? '收起上下文详情' : '展开上下文详情' }}</span>
+          </button>
+          <dl v-show="context_detail_open" class="kv">
             <div>
               <dt>Agent</dt>
               <dd>{{ task.agent_name || '—' }}</dd>
@@ -1176,6 +1285,17 @@ const stop_text = computed(() => {
   width: 100%;
   height: 100%;
   box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.4));
+}
+/* 嵌入右栏标签页：宽度交给外层，去掉重复的分隔线与标题栏 */
+.tracker.is-embedded {
+  width: 100%;
+  height: 100%;
+  border-left: none;
+}
+.tracker__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .tracker__head {

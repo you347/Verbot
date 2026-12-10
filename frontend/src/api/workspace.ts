@@ -24,6 +24,11 @@ export interface WorkspaceResolveData {
   normalized_path: string
   /** UI 展示用路径 */
   display_path: string
+  /**
+   * 宿主机可打开的绝对路径（容器部署经 host-root 反向映射；开发机与 normalized_path 同值）。
+   * 仅用于「打开资源管理器」，不参与 Agent 路径。
+   */
+  host_path?: string
 }
 
 /** 解析工作区路径（只读）。空输入也允许，返回 normalized_path='' */

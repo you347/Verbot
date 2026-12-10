@@ -299,7 +299,7 @@ describe('右栏 P0-A · 默认三层与可访问性', () => {
     expect(trace).not.toBeNull()
     expect(panel('run').contains(trace)).toBe(true)
     expect(panel('run').textContent).toContain('事件 Trace')
-    expect(panel('run').textContent).toContain('canonical 事件')
+    expect(panel('run').textContent).toContain('任务事件流（只读）')
     // 三层模式下「过程」tab 控制运行 + 上下文
     expect(panel('run').getAttribute('aria-labelledby')).toBe('tracker-tab-process')
     expect(panel('context').getAttribute('aria-labelledby')).toBe('tracker-tab-process')
@@ -373,7 +373,7 @@ describe('右栏 P0-A · 证据层', () => {
     expect(visible(panel('run'))).toBe(false)
 
     expect(panel('changes').contains(document.querySelector('[data-change-panel]')!)).toBe(true)
-    expect(panel('verify').textContent).toContain('本次任务暂无写后校验证据')
+    expect(panel('verify').textContent).toContain('本次任务暂无校验证据')
     expect(panel('outputs').textContent).toContain('周报.docx')
     expect(panel('outputs').textContent).toContain('35 KB')
 

@@ -169,13 +169,16 @@ describe('工作区选择卡 · resolveWorkspace', () => {
 describe('工作区选择卡 · 前端接线', () => {
   const composer = read('frontend', 'src', 'components', 'workbench', 'ComposerBar.vue')
 
-  it('桌面端优先原生选择器，解析失败回退目录树', () => {
+  it('桌面端优先原生选择器，解析失败明确报错且不回退目录树', () => {
     expect(composer).toContain("from '@/api/folderPicker'")
     expect(composer).toContain('pick_directory_native()')
     expect(composer).toContain('native.ok')
     expect(composer).toContain("from '@/api/workspace'")
     expect(composer).toContain('resolveWorkspace(')
-    // 原生不可用 / 解析失败 / 非桌面 → 打开目录树
+    // 桌面端失败不再回退容器目录树
+    expect(composer).toContain('系统文件夹选择器不可用')
+    expect(composer).toContain('不再回退容器目录树')
+    // 浏览器仍打开服务端目录树
     expect(composer).toContain('picker_open.value = true')
     expect(composer).toContain('is_desktop()')
   })

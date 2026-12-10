@@ -34,6 +34,8 @@ import NotificationPanel from '@/components/NotificationPanel.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import SafeZoneReporter from '@/components/shell/SafeZoneReporter.vue'
 import AppIcon from '@/components/shell/AppIcon.vue'
+import GooeyDock from '@/components/effects/GooeyDock.vue'
+import TeamPresenceDock from '@/components/effects/TeamPresenceDock.vue'
 
 import { useHealthStore } from '@/stores/health'
 import { useTaskStore } from '@/stores/task'
@@ -88,6 +90,12 @@ const unread_count = computed(() => notification_store.unread_count)
 const realtime_connected = computed(() => agent_store.realtime_connected)
 /** macOS 上把快捷键提示写成 ⌘K，其余写 Ctrl K */
 const is_mac = /mac/i.test(navigator.platform) || /mac/i.test(navigator.userAgent)
+
+/** 液态坞「新建任务」：在工作台就地打开；其他页面先回工作台 */
+function dock_new_task(): void {
+  ui.openNewTask()
+  if (!is_workbench.value) void router.push('/dashboard')
+}
 
 /** 抽屉开关在 ui store（工作台顶栏的侧栏按钮也用它，仅 ≤768px 生效） */
 watch(
@@ -283,6 +291,15 @@ function on_menu_keydown(event: KeyboardEvent): void {
           </Transition>
         </RouterView>
       </main>
+
+      <!-- 团队在场坞（运行中 Agent/子 Agent 头像，点击进入多 Agent 面板） -->
+      <TeamPresenceDock />
+      <!-- 液态快捷坞（新建任务 / 语音助手 / 帮助） -->
+      <GooeyDock
+        @new-task="dock_new_task"
+        @voice="router.push('/voice')"
+        @help="router.push('/help')"
+      />
 
       <!-- 底部状态栏：服务可达性 / 实时通道 / 执行中任务 / 快捷键提示 -->
       <footer class="statusbar mono">

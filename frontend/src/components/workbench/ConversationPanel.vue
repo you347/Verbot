@@ -21,14 +21,12 @@ import { buildTurnIndex } from '@/stores/sessionCards'
 import { steered_badge_text } from '@/stores/messageQueue'
 import { useTaskStore, type ToolPermissionRequest } from '@/stores/task'
 import { useEventTraceStore } from '@/stores/eventTrace'
-import type { TaskStepVerification } from '@/api/task'
 import ToolCallCard from './ToolCallCard.vue'
 import InlineToolApproval from './InlineToolApproval.vue'
 import InlinePlanCard from './InlinePlanCard.vue'
-import ThinkingChain from './ThinkingChain.vue'
+import ExecutionTree from './ExecutionTree.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import { verification_index_from_events } from './verification'
-import type { ThinkingStep } from './thinkingChain.types'
 import type {
   WorkbenchMessage,
   WorkbenchMessageMetadata,
@@ -89,6 +87,8 @@ const emit = defineEmits<{
   retry: []
   pause: []
   resume: []
+  /** 文本中的链接：网页/文件路径，由父级决定在右栏打开 */
+  'open-link': [href: string]
 }>()
 
 /**
@@ -100,9 +100,6 @@ const event_trace = useEventTraceStore()
 const verification_by_step = computed(() =>
   verification_index_from_events(event_trace.state_of(props.header?.id ?? null).events)
 )
-function tool_verification(step: WorkbenchStep): TaskStepVerification | null {
-  return verification_by_step.value.get(step.step_order) ?? null
-}
 
 /**
  * 落笔只给"真正新到的那一条"。
@@ -191,29 +188,11 @@ const is_thinking = computed(() => {
   return thinking.value.is_thinking
 })
 
-/** 展示用步骤：思考已结束时，把数据仍标为 active 的步骤按「已完成」渲染 */
-const display_steps = computed(() => {
-  if (is_thinking.value) return thinking.value.steps
-  const finish = (step: ThinkingStep): ThinkingStep => {
-    const children = step.children?.map(finish)
-    if (step.status !== 'active') {
-      return children ? { ...step, children } : step
-    }
-    return {
-      ...step,
-      status: 'completed',
-      icon: 'check-circle',
-      ...(children ? { children } : {})
-    }
-  }
-  return thinking.value.steps.map(finish)
-})
-
-/** 有思考步骤可展示 */
-const has_thinking = computed(() => thinking.value.steps.length > 0)
-
-/** 工具卡整组折叠（默认展开；每张卡自身仍可折叠） */
-const tools_open = ref(true)
+/**
+ * 是否有可展示的执行树：有真实步骤即有一棵（每个步骤必落进某个 L2 组，不丢步）。
+ * 过程与工具卡统一由 ExecutionTree 渲染（L1 总览 → L2 阶段组 → L3/L4）。
+ */
+const has_tree = computed(() => props.steps.length > 0)
 
 /** L3 工具卡：每次带工具名的真实步骤一张卡 */
 const tool_steps = computed(() =>
@@ -275,24 +254,6 @@ const other_task_approvals = computed(() => {
   return task_store.pendingPermissions.filter((item) => item.task_id !== task_id).length
 })
 
-/** 审批徽标文案（与 ToolPermissionDialog 同口径，只读） */
-function approval_label(status: string): string {
-  switch (status) {
-    case 'submitting':
-      return '审批提交中'
-    case 'failed':
-      return '审批提交失败'
-    case 'approved':
-      return '审批已允许'
-    case 'denied':
-      return '审批已拒绝'
-    case 'expired':
-      return '审批已过期'
-    default:
-      return '待审批'
-  }
-}
-
 /** 阶段标签（真实任务状态驱动，不编造） */
 const phase_label = computed(() => {
   const status = String(props.header?.status ?? '')
@@ -325,14 +286,54 @@ const conclusion_visible = computed(() => {
   return first_assistant_index.value < 0
 })
 
-/* ------------------------------ 富文本（仅 **加粗**） ------------------------------ */
+/* ------------------------------ 富文本（**加粗** + 链接） ------------------------------ */
 
 interface RichSeg {
   text: string
   bold: boolean
+  /** 链接目标：http(s) 网页或文件路径；由父级路由到右栏标签 */
+  href?: string
 }
 
-/** 把消息按空行分段；段内把 **xx** 解析为加粗（不引入 Markdown 渲染器，也不 v-html） */
+/**
+ * 行内链接识别：
+ *   - http(s) URL；
+ *   - 带扩展名的绝对/相对路径（Windows 盘符、/ 开头、./ 或 ../ 开头）。
+ * 只识别明确的文件形态，不把普通正文误判成链接；尾部标点不并入 href。
+ */
+const LINK_RE =
+  /(https?:\/\/[^\s<>"'）)\]]+)|((?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s<>"'）)\]]*\.[A-Za-z0-9]{1,8})(?=[\s，。；、）)\]]|$)/g
+
+function split_links(text: string): RichSeg[] {
+  const segments: RichSeg[] = []
+  let cursor = 0
+  LINK_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = LINK_RE.exec(text)) !== null) {
+    if (match.index > cursor) {
+      segments.push({ text: text.slice(cursor, match.index), bold: false })
+    }
+    const raw = match[0]
+    // URL 末尾的句读不并入链接
+    const href = raw.replace(/[.,;:!?]+$/, '')
+    if (href) {
+      segments.push({ text: href, bold: false, href })
+      const trailing = raw.slice(href.length)
+      if (trailing) {
+        segments.push({ text: trailing, bold: false })
+      }
+    } else {
+      segments.push({ text: raw, bold: false })
+    }
+    cursor = match.index + raw.length
+  }
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor), bold: false })
+  }
+  return segments.length ? segments : [{ text, bold: false }]
+}
+
+/** 把消息按空行分段；段内把 **xx** 解析为加粗，其余部分识别链接（不 v-html） */
 function rich_blocks(content: string): RichSeg[][] {
   return String(content ?? '')
     .split(/\n{2,}/)
@@ -340,10 +341,10 @@ function rich_blocks(content: string): RichSeg[][] {
       block
         .split(/(\*\*[^*]+\*\*)/g)
         .filter((part) => part.length > 0)
-        .map((part) =>
+        .flatMap((part) =>
           part.startsWith('**') && part.endsWith('**')
-            ? { text: part.slice(2, -2), bold: true }
-            : { text: part, bold: false }
+            ? [{ text: part.slice(2, -2), bold: true }]
+            : split_links(part)
         )
     )
 }
@@ -490,43 +491,23 @@ defineExpose({ scroll_el: () => stream_ref.value })
 
           <!-- 过程 + 工具卡：插在**第一条助手消息上方**（先过程、后回答） -->
           <div v-if="idx === first_assistant_index" class="process">
-            <ThinkingChain
-              v-if="has_thinking"
-              :steps="display_steps"
+            <ExecutionTree
+              v-if="has_tree"
+              :steps="steps"
+              :cards="tool_cards"
+              :verifications="verification_by_step"
               :is_thinking="is_thinking"
-              :duration="thinking.duration"
               :phase_label="phase_label"
+              :duration="thinking.duration"
+              :live_step_order="live_step_order"
+              :live_progress="live_progress"
+              :total_steps="steps.length"
             />
-            <div v-if="tool_cards.length" class="process__tools" :class="{ 'is-collapsed': !tools_open }">
-              <button type="button" class="process__tools-head" :aria-expanded="tools_open" @click="tools_open = !tools_open">
-                <svg class="process__tools-chevron" :class="{ 'is-open': tools_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
-                执行工具 {{ tool_cards.length }} 次
-              </button>
-              <div v-show="tools_open" class="process__tools-body">
-              <div v-for="card in tool_cards" :key="card.step.id" class="process__tool">
-                <span
-                  v-if="card.approval"
-                  class="conv__approval"
-                  :class="`is-${card.approval.status}`"
-                  data-v2a1-approval-badge
-                >
-                  {{ approval_label(card.approval.status) }}
-                </span>
-                <ToolCallCard
-                  :tool="card.step.tool_used"
-                  :description="card.step.description"
-                  :status="card.step.status"
-                  :duration_ms="card.step.duration_ms"
-                  :progress="live_step_order === card.step.step_order ? live_progress : null"
-                  :step_order="card.step.step_order"
-                  :total_steps="steps.length"
-                  :tags="card.step.tags"
-                  :input_params="card.step.input_params"
-                  :output_result="card.step.output_result"
-                  :verification="tool_verification(card.step)"
-                />
-              </div>
-              </div>
+            <!-- 尚无任何步骤时的进行中指示（有树后由 L1/L2 呼吸点承担） -->
+            <div v-if="is_thinking && !has_tree" class="thinking" aria-label="Agent 正在思考">
+              <span class="thinking__dot" />
+              <span class="thinking__dot" />
+              <span class="thinking__dot" />
             </div>
           </div>
 
@@ -589,11 +570,15 @@ defineExpose({ scroll_el: () => stream_ref.value })
           >
             <div class="rich">
               <p v-for="(block, bi) in rich_blocks(m.content)" :key="bi" class="rich__block">
-                <span
-                  v-for="(seg, si) in block"
-                  :key="si"
-                  :class="{ 'rich__bold': seg.bold }"
-                >{{ seg.text }}</span>
+                <template v-for="(seg, si) in block" :key="si">
+                  <a
+                    v-if="seg.href"
+                    class="rich__link"
+                    :href="seg.href"
+                    @click.prevent="emit('open-link', seg.href)"
+                  >{{ seg.text }}</a>
+                  <span v-else :class="{ 'rich__bold': seg.bold }">{{ seg.text }}</span>
+                </template>
               </p>
             </div>
             <div class="acts acts--left">
@@ -609,53 +594,27 @@ defineExpose({ scroll_el: () => stream_ref.value })
 
         <!-- 任务进行中（尚无助手消息）时，过程与工具卡落在流末尾 -->
         <div v-if="header && first_assistant_index === -1" class="process">
-          <ThinkingChain
-            v-if="has_thinking"
-            :steps="display_steps"
+          <ExecutionTree
+            v-if="has_tree"
+            :steps="steps"
+            :cards="tool_cards"
+            :verifications="verification_by_step"
             :is_thinking="is_thinking"
-            :duration="thinking.duration"
             :phase_label="phase_label"
+            :duration="thinking.duration"
+            :live_step_order="live_step_order"
+            :live_progress="live_progress"
+            :total_steps="steps.length"
           />
-          <div v-if="tool_cards.length" class="process__tools" :class="{ 'is-collapsed': !tools_open }">
-            <button type="button" class="process__tools-head" :aria-expanded="tools_open" @click="tools_open = !tools_open">
-              <svg class="process__tools-chevron" :class="{ 'is-open': tools_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 6 6 6-6 6" /></svg>
-              执行工具 {{ tool_cards.length }} 次
-            </button>
-            <div v-show="tools_open" class="process__tools-body">
-            <div v-for="card in tool_cards" :key="card.step.id" class="process__tool">
-              <span
-                v-if="card.approval"
-                class="conv__approval"
-                :class="`is-${card.approval.status}`"
-                data-v2a1-approval-badge
-              >
-                {{ approval_label(card.approval.status) }}
-              </span>
-              <ToolCallCard
-                :tool="card.step.tool_used"
-                :description="card.step.description"
-                :status="card.step.status"
-                :duration_ms="card.step.duration_ms"
-                :progress="live_step_order === card.step.step_order ? live_progress : null"
-                :step_order="card.step.step_order"
-                :total_steps="steps.length"
-                :tags="card.step.tags"
-                :input_params="card.step.input_params"
-                :output_result="card.step.output_result"
-                :verification="tool_verification(card.step)"
-              />
-            </div>
-            </div>
-          </div>
 
-          <!-- 思考中：三个 6px 圆点（clone 形体） -->
-          <div v-if="is_thinking" class="thinking" aria-label="Agent 正在思考">
+          <!-- 思考中：尚无步骤时的三个 6px 圆点（有树后由 L1/L2 呼吸点承担） -->
+          <div v-if="is_thinking && !has_tree" class="thinking" aria-label="Agent 正在思考">
             <span class="thinking__dot" />
             <span class="thinking__dot" />
             <span class="thinking__dot" />
           </div>
 
-          <p v-if="!has_thinking && !tool_steps.length" class="conv__hint">
+          <p v-if="!has_tree" class="conv__hint">
             {{ header.status === 'created' ? '任务已创建，等待开始执行。' : '尚无执行步骤。plan 模式下将推送计划审核事件，确认后在此展示。' }}
           </p>
         </div>
@@ -665,11 +624,15 @@ defineExpose({ scroll_el: () => stream_ref.value })
           <div class="conclusion__label">结论</div>
           <div class="rich">
             <p v-for="(block, bi) in rich_blocks(String(header?.result_summary))" :key="bi" class="rich__block">
-              <span
-                v-for="(seg, si) in block"
-                :key="si"
-                :class="{ 'rich__bold': seg.bold }"
-              >{{ seg.text }}</span>
+              <template v-for="(seg, si) in block" :key="si">
+                <a
+                  v-if="seg.href"
+                  class="rich__link"
+                  :href="seg.href"
+                  @click.prevent="emit('open-link', seg.href)"
+                >{{ seg.text }}</a>
+                <span v-else :class="{ 'rich__bold': seg.bold }">{{ seg.text }}</span>
+              </template>
             </p>
           </div>
         </div>
@@ -821,6 +784,19 @@ defineExpose({ scroll_el: () => stream_ref.value })
   font-weight: 600;
 }
 
+/* 行内链接：与正文同字号，下划线提示可点；点击交给父级在右栏打开 */
+.rich__link {
+  color: var(--accent, #4f7cff);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.rich__link:hover {
+  color: var(--accent-strong, #6b90ff);
+}
+
 /* 系统提示：弱化 */
 .msg--system {
   font-size: 13px;
@@ -878,74 +854,13 @@ defineExpose({ scroll_el: () => stream_ref.value })
 
 /* ------------------------------ 过程 / 工具 ------------------------------ */
 /* 过程块属于「上一条用户消息的延续」：与消息之间收紧 2px，但内部不挤；
-   与正文同一行长（44em），工具卡不会比回答更宽 */
+   与正文同一行长（44em），执行树不会比回答更宽 */
 .process {
   display: flex;
   flex-direction: column;
   gap: 10px;
   max-width: 44em;
   margin-block: -2px;
-}
-.process__tools {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.process__tools-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  align-self: flex-start;
-  padding: 3px 8px;
-  margin-left: -2px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-3, #9b9b9b);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.process__tools-head:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
-  color: var(--text-2, #b4b4b4);
-}
-.process__tools-head:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: 1px;
-}
-.process__tools-chevron {
-  transition: transform 160ms ease;
-}
-.process__tools-chevron.is-open {
-  transform: rotate(90deg);
-}
-.process__tools-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* V2-A1：工具卡审批徽标（只读展示，映射不到不渲染） */
-.process__tool {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.conv__approval {
-  align-self: flex-start;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--st-waiting, #e3a72f) 42%, transparent);
-  color: var(--st-waiting, #e3a72f);
-  font-size: 11px;
-  line-height: 1.6;
-}
-.conv__approval.is-failed,
-.conv__approval.is-expired {
-  color: var(--st-error, #ff5a47);
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
 }
 
 /* 思考中：三个 6px 圆点 */
@@ -1130,8 +1045,6 @@ defineExpose({ scroll_el: () => stream_ref.value })
   .thinking__dot {
     animation: none;
   }
-  .process__tools-head,
-  .process__tools-chevron,
   .jump-latest {
     transition: none;
   }

@@ -9,6 +9,7 @@
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import react from '@vitejs/plugin-react'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
@@ -16,6 +17,8 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 export default defineConfig({
   plugins: [
     vue(),
+    // React 岛：只转译 src/react/**/*.tsx，Vue SFC 仍由 vue() 处理
+    react(),
     // Element Plus 按需自动引入（含 v-loading 等指令）与按需样式，替代全量引入
     AutoImport({
       // ElMessageBox 未被 ElementPlusResolver 覆盖，显式加入自动导入
@@ -31,7 +34,12 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url))
-    }
+    },
+    // 岛屿与宿主共用同一份 React，避免 Invalid hook call
+    dedupe: ['react', 'react-dom']
+  },
+  optimizeDeps: {
+    include: ['react', 'react-dom/client']
   },
   server: {
     // 架构冻结：前端开发服务器固定 5175（原 5173，因端口冲突迁移；后端 CORS / WS Origin 白名单已同步）
@@ -57,6 +65,17 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    sourcemap: false
+    sourcemap: false,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
+            return 'vendor-react'
+          }
+          return undefined
+        }
+      }
+    }
   }
 })

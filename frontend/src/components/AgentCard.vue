@@ -12,6 +12,12 @@
  */
 import { computed } from 'vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import AgentAvatar from '@/components/effects/AgentAvatar.vue'
+import {
+  derive_agent_avatar_state,
+  is_agent_avatar_type,
+  type AgentAvatarType
+} from '@/components/effects/agentAvatarTypes'
 import { format_datetime } from '@/utils/format'
 import type { AgentListItem, AgentRealtimeStatus } from '@/api/agent'
 
@@ -33,12 +39,11 @@ const emit = defineEmits<{
 /** 展示状态：优先实时快照 */
 const status = computed(() => props.realtime?.status ?? props.agent.status)
 
-/** 头像文字：取名称前 2 个字符（中文取字、英文取字母） */
-const avatar_text = computed(() => {
-  const name = props.agent.name.trim()
-  if (!name) return '—'
-  return Array.from(name).slice(0, 2).join('').toUpperCase()
-})
+/** 头像：配置优先，缺省按 id/name 稳定派生；状态跟随真实运行态 */
+const avatar_type = computed<AgentAvatarType | null>(() =>
+  is_agent_avatar_type(props.agent.avatar_type) ? props.agent.avatar_type : null
+)
+const avatar_state = computed(() => derive_agent_avatar_state(status.value))
 
 /** 是否展示「当前任务」（实时快照带 task_id 视为进行中） */
 const has_live_task = computed(() => (props.realtime?.task_id ?? null) !== null)
@@ -57,7 +62,14 @@ const last_run_text = computed(() => format_datetime(props.agent.last_run_at, '�
 <template>
   <button v-ripple class="agent-card" type="button" @click="emit('open', agent.id)">
     <header class="agent-card__head">
-      <span class="agent-card__avatar">{{ avatar_text }}</span>
+      <AgentAvatar
+        :agent-id="agent.id"
+        :name="agent.name"
+        :type="avatar_type"
+        :color="agent.avatar_color || null"
+        :state="avatar_state"
+        :size="40"
+      />
       <span class="agent-card__who">
         <span class="agent-card__name">{{ agent.name }}</span>
         <span class="agent-card__role">{{ agent.role_description || '—' }}</span>
@@ -115,24 +127,6 @@ const last_run_text = computed(() => format_datetime(props.agent.last_run_at, '�
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-/* 头像：方形小片，沿用页面既有的方块语言 */
-.agent-card__avatar {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
-  background: var(--surface-2, #2b2b2b);
-  font-family: var(--font-cond);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--text, #ececec);
 }
 
 .agent-card__who {

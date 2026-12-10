@@ -11,6 +11,7 @@
  */
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import ThinkingStepItem from './ThinkingStepItem.vue'
+import OrbThinking from '@/components/effects/OrbThinking.vue'
 import type { ThinkingStep } from './thinkingChain.types'
 
 /**
@@ -31,8 +32,13 @@ const props = withDefaults(
     duration?: number
     /** 任务态阶段标签（如「正在规划」；由父级按真实任务状态传入） */
     phase_label?: string
+    /**
+     * 嵌入模式：只渲染步骤轨道，不渲染自己的折叠头。
+     * 供执行树（ExecutionTree）把思考过程作为 L2 组体时使用 —— 组头由执行树统一负责。
+     */
+    embedded?: boolean
   }>(),
-  { is_thinking: false, duration: 0, phase_label: '' }
+  { is_thinking: false, duration: 0, phase_label: '', embedded: false }
 )
 
 /** 折叠/展开（spec §7.1）；支持 v-model:expanded 双向绑定 */
@@ -101,14 +107,30 @@ const head_meta = computed(() => {
   return parts.join(' · ')
 })
 
+/** OrbThinking 状态：当前工具名/阶段标签映射；只在 is_thinking 时有意义 */
+const orb_state = computed<'working' | 'searching' | 'solving' | 'connecting'>(
+  () => {
+    const tool = String(active_step.value?.tool_name ?? '').toLowerCase()
+    if (tool.includes('search') || tool.includes('browse') || tool.includes('搜索')) {
+      return 'searching'
+    }
+    const phase = String(props.phase_label ?? '')
+    if (phase.includes('规划')) return 'solving'
+    if (phase.includes('重试')) return 'connecting'
+    return 'working'
+  }
+)
+const orb_failed = ref(false)
+
 /** 失败时不允许自动收起 */
 const has_failure = computed(() => failed_count.value > 0)
 
 // 进行中自动展开；完成后自动收起；存在失败则保持展开（用户手动操作过则不再自动切换）
+// 嵌入模式由执行树的 L2 组头控制折叠，本组件不再自行切换。
 watch(
   () => [props.is_thinking, has_failure.value] as const,
   ([thinking, failure]) => {
-    if (user_toggled.value) return
+    if (props.embedded || user_toggled.value) return
     expanded.value = thinking || failure
   },
   { immediate: true }
@@ -116,9 +138,18 @@ watch(
 </script>
 
 <template>
-  <section class="chain" :class="{ 'is-thinking': is_thinking, 'is-expanded': expanded, 'is-failed': has_failure }">
-    <!-- 折叠头：一行小字 + 箭头，无卡片边框（参考 DeepSeek / clone 的紧凑样式） -->
+  <section
+    class="chain"
+    :class="{
+      'is-thinking': is_thinking,
+      'is-expanded': expanded,
+      'is-failed': has_failure,
+      'chain--embedded': embedded
+    }"
+  >
+    <!-- 折叠头：一行小字 + 箭头，无卡片边框（嵌入模式由执行树的组头承担） -->
     <button
+      v-if="!embedded"
       type="button"
       class="chain__head"
       :aria-expanded="expanded"
@@ -127,13 +158,24 @@ watch(
       <svg class="chain__arrow" :class="{ 'is-collapsed': !expanded }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="m6 9 6 6 6-6" />
       </svg>
-      <AgentActivityDots v-if="is_thinking" class="chain__activity" :size="30" />
+      <OrbThinking
+        v-if="is_thinking && !orb_failed"
+        class="chain__activity"
+        :state="orb_state"
+        :size="20"
+        @error="orb_failed = true"
+      />
+      <AgentActivityDots
+        v-else-if="is_thinking && orb_failed"
+        class="chain__activity"
+        :size="30"
+      />
       <span class="chain__label">{{ head_label }}</span>
       <span v-if="head_meta" class="chain__meta">{{ head_meta }}</span>
     </button>
 
-    <!-- 时间线（可折叠） -->
-    <div class="chain__timeline" :class="{ 'is-collapsed': !expanded }">
+    <!-- 时间线（可折叠；嵌入模式恒展开） -->
+    <div class="chain__timeline" :class="{ 'is-collapsed': !embedded && !expanded }">
       <div class="chain__track">
         <ThinkingStepItem
           v-for="(s, i) in steps"
@@ -227,6 +269,14 @@ watch(
   min-height: 0;
   overflow: hidden;
   padding: 4px 0 2px 8px;
+}
+
+/* 嵌入模式：作为执行树的 L2 组体，缩进与折叠交给外层，本组件只出步骤轨道 */
+.chain--embedded {
+  font-size: var(--fs-xs, 12px);
+}
+.chain--embedded .chain__track {
+  padding: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

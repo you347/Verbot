@@ -19,6 +19,7 @@ import {
 } from '@/stores/sessionCards'
 import type { WorkbenchTaskCard } from './types'
 import BorderBeam from '@/components/leibox/border-beam/BorderBeam.vue'
+import OrbThinking from '@/components/effects/OrbThinking.vue'
 
 /**
  * 执行中活动指示器（LeiBox ai-generating 点阵的紧凑适配版，与思考链同一个组件）。
@@ -123,6 +124,18 @@ const show_activity = computed(
   () => props.is_current && !superseded.value && running_now.value
 )
 
+/** OrbThinking 状态：真实任务状态映射；不显示时返回 null */
+const orb_state = computed<'working' | 'solving' | 'connecting' | 'breathing' | null>(() => {
+  if (!props.is_current || superseded.value) return null
+  if (status.value === 'planning') return 'solving'
+  if (status.value === 'executing' || status.value === 'running') return 'working'
+  if (status.value === 'retrying') return 'connecting'
+  if (status.value === 'waiting_input' || status.value === 'paused') return 'breathing'
+  return null
+})
+/** OrbThinking 岛加载失败时退回原 AgentActivityDots */
+const orb_failed = ref(false)
+
 /** 停止两个瞬间的文案（与页头/追踪面板同一口径，不自己造过渡） */
 const stop_text = computed(() => {
   if (props.stop_phase === 'requested') return '停止请求已发出'
@@ -163,8 +176,16 @@ function open_drawer(): void {
       >
         <span class="se-task-card__dot" :style="{ background: meta.color }" aria-hidden="true" />
         <span class="se-task-card__title">{{ title }}</span>
+        <OrbThinking
+          v-if="orb_state && !orb_failed"
+          class="se-task-card__activity"
+          :state="orb_state"
+          :size="20"
+          data-se-activity
+          @error="orb_failed = true"
+        />
         <AgentActivityDots
-          v-if="show_activity"
+          v-else-if="show_activity || orb_failed"
           class="se-task-card__activity"
           :size="24"
           data-se-activity

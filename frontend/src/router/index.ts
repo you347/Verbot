@@ -48,6 +48,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '智能体管理' }
       },
       {
+        // 模型管理（2026-12-10）：一把 Key 可挂多个模型，独立启停；供智能体与输入条选择。
+        path: 'models',
+        name: 'models',
+        component: () => import('@/views/Models.vue'),
+        meta: { title: '模型管理' }
+      },
+      {
         path: 'agents/:agent_id',
         name: 'agent_detail',
         component: () => import('@/views/Agents.vue'),
@@ -193,6 +200,13 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/Login.vue'),
     // 登录页无需鉴权（登录 / 注册 / 找回密码三 Tab）
     meta: { requiresAuth: false, title: '登录' }
+  },
+  {
+    // 独立预览页（右栏「在外部打开」）：不挂 AppLayout，供 window.open / Tauri 独立窗口加载。
+    path: '/preview',
+    name: 'preview',
+    component: () => import('@/views/PreviewWindow.vue'),
+    meta: { requiresAuth: true, title: '预览' }
   },
   {
     // Tauri 桌面浮窗专用入口（P4 / PET-2）：不挂 AppLayout，透明背景

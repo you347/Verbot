@@ -38,6 +38,12 @@ export interface AgentListItem {
   last_run_at: string | null
   is_deleted: boolean
   memory_enabled: boolean
+  /** Agent 级上下文预算（null=默认） */
+  max_context_tokens?: number | null
+  /** BotAvatar 体型（null=按 id/name 稳定派生） */
+  avatar_type?: string | null
+  /** BotAvatar 身体颜色（null=用体型自带色） */
+  avatar_color?: string | null
   created_at: string
 }
 
@@ -55,8 +61,16 @@ export interface AgentDetail {
   system_prompt: string
   api_key_id: number
   api_key_alias: string
+  /** 绑定的模型 ID（2026-12-10 多模型切换；null=旧口径，沿用 api_key/model_name） */
+  model_id?: number | null
   model_name: string
   max_turns: number
+  /** Agent 级上下文预算（null=默认） */
+  max_context_tokens?: number | null
+  /** BotAvatar 体型（null=按 id/name 稳定派生） */
+  avatar_type?: string | null
+  /** BotAvatar 身体颜色（null=用体型自带色） */
+  avatar_color?: string | null
   memory_enabled: boolean
   temperature: number
   workspace_path: string
@@ -84,8 +98,16 @@ export interface AgentCreateRequest {
   role_description: string
   system_prompt: string
   api_key_id: number
+  /** 绑定的模型 ID（优先于 model_name；后端会同步 api_key_id/model_name） */
+  model_id?: number | null
   model_name?: string
   max_turns?: number
+  /** Agent 级上下文预算（0=清除，null=不设） */
+  max_context_tokens?: number | null
+  /** BotAvatar 体型（空字符串=清除） */
+  avatar_type?: string | null
+  /** BotAvatar 身体颜色（空字符串=清除） */
+  avatar_color?: string | null
   memory_enabled?: boolean
   temperature?: number
   workspace_path?: string
