@@ -23,6 +23,12 @@ public class TrashAgentItem {
 
     private Boolean memoryEnabled;
 
+    private Integer maxContextTokens;
+
+    private String avatarType;
+
+    private String avatarColor;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime expireAt;
@@ -81,6 +87,30 @@ public class TrashAgentItem {
 
     public void setMemoryEnabled(Boolean memoryEnabled) {
         this.memoryEnabled = memoryEnabled;
+    }
+
+    public Integer getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(Integer maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
+    }
+
+    public String getAvatarType() {
+        return avatarType;
+    }
+
+    public void setAvatarType(String avatarType) {
+        this.avatarType = avatarType;
+    }
+
+    public String getAvatarColor() {
+        return avatarColor;
+    }
+
+    public void setAvatarColor(String avatarColor) {
+        this.avatarColor = avatarColor;
     }
 
     public LocalDateTime getCreatedAt() {

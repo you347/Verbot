@@ -34,9 +34,18 @@ public class Agent {
 
     private Long apiKeyId;
 
+    /** 绑定的模型 ID（对应列 agent_configs.model_id；NULL=沿用旧 api_key/model_name 口径）。 */
+    private Long modelId;
+
     private String modelName;
 
     private Integer maxTurns;
+
+    private Integer maxContextTokens;
+
+    private String avatarType;
+
+    private String avatarColor;
 
     private Boolean memoryEnabled;
 
@@ -124,6 +133,14 @@ public class Agent {
         this.apiKeyId = apiKeyId;
     }
 
+    public Long getModelId() {
+        return modelId;
+    }
+
+    public void setModelId(Long modelId) {
+        this.modelId = modelId;
+    }
+
     public String getModelName() {
         return modelName;
     }
@@ -138,6 +155,30 @@ public class Agent {
 
     public void setMaxTurns(Integer maxTurns) {
         this.maxTurns = maxTurns;
+    }
+
+    public Integer getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(Integer maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
+    }
+
+    public String getAvatarType() {
+        return avatarType;
+    }
+
+    public void setAvatarType(String avatarType) {
+        this.avatarType = avatarType;
+    }
+
+    public String getAvatarColor() {
+        return avatarColor;
+    }
+
+    public void setAvatarColor(String avatarColor) {
+        this.avatarColor = avatarColor;
     }
 
     public Boolean getMemoryEnabled() {

@@ -4,7 +4,8 @@
   "description": "Verbot desktop windows (main + pet)",
   "windows": [
     "main",
-    "pet"
+    "pet",
+    "preview-*"
   ],
   "remote": {
     "urls": [
@@ -24,6 +25,8 @@
     "allow-pet-report-hit-regions",
     "allow-pet-get-diagnostics",
     "allow-pet-set-size-ratio",
-    "allow-desktop-notify"
+    "allow-desktop-notify",
+    "allow-open-in-explorer",
+    "allow-open-preview-window"
   ]
 }

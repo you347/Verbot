@@ -75,7 +75,8 @@ public class WorkspaceController {
         WorkspacePathResolver.Resolved resolved =
                 workspacePathResolver.resolve(request == null ? null : request.getPath());
         return ApiResponse.ok(new WorkspaceResolveData(
-                resolved.inputPath(), resolved.normalizedPath(), resolved.displayPath()));
+                resolved.inputPath(), resolved.normalizedPath(), resolved.displayPath(),
+                resolved.hostPath()));
     }
 
     private long requireLoginUserId() {

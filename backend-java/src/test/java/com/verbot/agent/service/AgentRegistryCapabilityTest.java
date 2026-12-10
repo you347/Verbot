@@ -63,6 +63,8 @@ class AgentRegistryCapabilityTest {
     @Mock
     private ApiKeyMapper apiKeyMapper;
     @Mock
+    private com.verbot.model.mapper.ModelMapper modelMapper;
+    @Mock
     private TaskMapper taskMapper;
     @Mock
     private PythonInternalClient pythonInternalClient;
@@ -89,7 +91,7 @@ class AgentRegistryCapabilityTest {
 
     @BeforeEach
     void setUp() {
-        service = new AgentServiceImpl(agentMapper, agentSkillMapper, apiKeyMapper, taskMapper,
+        service = new AgentServiceImpl(agentMapper, agentSkillMapper, apiKeyMapper, modelMapper, taskMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, redisTemplate, objectMapper,
                 workspaceService);
     }

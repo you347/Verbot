@@ -205,6 +205,22 @@ def _host_path(path: str | Path) -> str:
         rel = _rel(str(settings.sandbox_output_path))
         if rel is not None:
             return _join_host(host_out, rel)
+
+    # 整盘挂载（2026-12-11 additive）：/host/c/... → C:/...
+    # 仅映射 SANDBOX_HOST_DRIVES 声明的盘符；未声明的路径继续走工作区映射。
+    drive_letters = {
+        item.strip().upper()
+        for item in os.getenv("SANDBOX_HOST_DRIVES", "").split(",")
+        if item.strip()
+    }
+    container_drive_root = os.getenv("SANDBOX_CONTAINER_DRIVE_ROOT", "/host").rstrip("/")
+    raw_norm = raw.replace("\\", "/").rstrip("/")
+    if drive_letters and raw_norm.startswith(container_drive_root + "/"):
+        rest = raw_norm[len(container_drive_root) + 1:]
+        letter, _, rel = rest.partition("/")
+        if len(letter) == 1 and letter.isalpha() and letter.upper() in drive_letters:
+            return letter.upper() + ":/" + rel
+
     host_ws = os.getenv("SANDBOX_HOST_WORKSPACE_ROOT", "").strip()
     container_ws = os.getenv("SANDBOX_CONTAINER_WORKSPACE_ROOT", "/workspaces")
     if host_ws:

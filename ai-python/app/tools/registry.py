@@ -428,6 +428,9 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
             "在 L2 Docker 沙箱（断网）中执行代码（P0/P1 禁用，P2 起开放）。"
             "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
             "只读执行（产出目录无变化）不要求 expected_path；写 /output 时请声明 expected_path。"
+            "沙箱内置 Python 3.13：numpy/pandas/openpyxl/python-docx/requests + "
+            "matplotlib/Pillow/scipy/scikit-learn/seaborn/pypdf/pdfplumber/reportlab/python-pptx；"
+            "Node.js 18（node/npm）可在 Python 中用 subprocess 调用（如 node --check）。"
             "若输出是 pytest/jest/tsc/eslint 等测试或 lint 结果，会附带结构化 diagnostics。"
         ),
         category="compute",
@@ -446,6 +449,9 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "在 L2 Docker 沙箱（断网）中执行 Shell 命令（P0/P1 禁用，P2 起开放）。"
             "工作区 /workspace 只读，唯一可写目录是 /output；产出请写 /output/...。"
+            "可用命令：python / node / npm / git / jq / zip / unzip / file / "
+            "pandoc / soffice / tesseract / gcc / curl / wget 及基础 Unix 工具。"
+            "沙箱断网：npm install / pip install 不可用；工作区已有 node_modules 可直接调用。"
             "只读执行（产出目录无变化）不要求 expected_path；写 /output 时请声明 expected_path。"
             "运行测试/lint 时返回结构化 diagnostics（通过/失败/错误位置）。"
         ),

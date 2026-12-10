@@ -292,6 +292,15 @@ public final class EventRegistry {
             new EventSpec("context_compacted", Producer.PYTHON, false, Status.PLANNED,
                     "compact:{task_id}:{run_id}:{step_order}:{before_chars}",
                     List.of("before_chars", "after_chars", "dropped_messages", "strategy"),
+                    "public"),
+
+            // ------------------------- Agent 级 token 预算（producer=python） -------------------------
+            // payload 只允许 token 计数/条数与策略名；**不得**带消息正文/prompt 片段/工具参数/密钥。
+            // 非关键（旁路可观测，压不到目标时 fail-open 且不发事件）。
+            new EventSpec("context_budget_applied", Producer.PYTHON, false, Status.IMPLEMENTED,
+                    "budget:{task_id}:{run_id}:{step_order}:{before_tokens}",
+                    List.of("before_tokens", "after_tokens", "max_context_tokens",
+                            "summarized_messages", "dropped_messages", "strategy"),
                     "public"));
 
     private static final Map<String, EventSpec> BY_NAME;

@@ -53,7 +53,7 @@ import java.util.zip.ZipFile;
  *
  * <p>本类无状态，静态方法可并发调用。</p>
  */
-final class OfficePreviewParser {
+public final class OfficePreviewParser {
 
     /** 允许预览的 Office 文件本身字节上限（50 MB）。 */
     static final long MAX_FILE_BYTES = 50L * 1024 * 1024;
@@ -105,7 +105,7 @@ final class OfficePreviewParser {
     }
 
     /** 本次预览生效的上限（随响应返回，前端据此解释截断）。 */
-    static Limits limits() {
+    public static Limits limits() {
         return new Limits(MAX_BLOCKS, MAX_TABLE_ROWS, MAX_TABLE_COLS,
                 MAX_SHEETS, MAX_SHEET_ROWS, MAX_SHEET_COLS, MAX_CELL_CHARS);
     }
@@ -115,7 +115,7 @@ final class OfficePreviewParser {
     // ---------------------------------------------------------------------
 
     /** 解析 docx 的 word/document.xml：正文段落/标题与表格，按出现顺序输出。 */
-    static DocxPreview parseDocx(Path path) {
+    public static DocxPreview parseDocx(Path path) {
         checkFileSize(path);
         try (ZipFile zip = openZip(path)) {
             ZipBudget budget = new ZipBudget();
@@ -246,7 +246,7 @@ final class OfficePreviewParser {
     // ---------------------------------------------------------------------
 
     /** 解析 xlsx：workbook sheet 名 + 每 sheet 单元格矩阵（公式保留原文，不求值）。 */
-    static XlsxPreview parseXlsx(Path path) {
+    public static XlsxPreview parseXlsx(Path path) {
         checkFileSize(path);
         try (ZipFile zip = openZip(path)) {
             ZipBudget budget = new ZipBudget();

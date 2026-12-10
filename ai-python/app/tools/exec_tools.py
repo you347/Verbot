@@ -43,7 +43,8 @@ from app.tools.diagnostics import attach_diagnostics
 
 logger = logging.getLogger(__name__)
 
-#: 预构建镜像（D28）当前只装 Python 运行时
+#: code_exec 的 language 入口当前只支持 python；沙箱镜像另装 Node.js 18
+#: （node/npm）与 git/jq/zip/unzip/file，可由 Python subprocess 或 shell_exec 调用。
 _SUPPORTED_LANGUAGES = frozenset({"python"})
 
 #: 容器内固定挂载点

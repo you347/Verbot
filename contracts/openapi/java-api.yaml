@@ -657,6 +657,126 @@ paths:
           description: 冲突 —— 该 API Key 已被 Agent 绑定，需先解除绑定
 
   # ===========================================================================
+  # 四·一、模型管理接口（tag: model）
+  # 说明：models 与 api_keys 解耦（一把 Key 可挂多个模型）；本组为 2026-12-10 追加。
+  # ===========================================================================
+  /api/v1/models:
+    get:
+      operationId: modelList
+      tags:
+        - model
+      summary: 获取当前用户已添加的模型
+      description: |
+        返回当前用户的模型列表；默认只返回启用项，设置页可带 include_inactive=true 查看全部。
+      parameters:
+        - name: include_inactive
+          in: query
+          required: false
+          description: 是否包含停用模型（设置页用），默认 false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ModelItem'
+    post:
+      operationId: modelCreate
+      tags:
+        - model
+      summary: 添加模型
+      description: |
+        api_key_id 必须属于当前用户；同一 (user_id, api_key_id, model_name) 不可重复。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelCreateRequest'
+      responses:
+        '200':
+          description: 添加成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ModelItem'
+
+  /api/v1/models/{model_id}:
+    put:
+      operationId: modelUpdate
+      tags:
+        - model
+      summary: 更新模型
+      description: |
+        可更新 display_name / base_url / supports_vision / enable_thinking / is_active / sort_order；
+        不支持修改 api_key_id 与 model_name（需删除后重新添加）。
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          description: 模型 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ModelItem'
+    delete:
+      operationId: modelDelete
+      tags:
+        - model
+      summary: 删除模型
+      description: |
+        被未删除 Agent 引用时返回 40301，需先改绑。
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          description: 模型 ID
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: 模型被 Agent 引用，禁止删除
+
+  # ===========================================================================
   # 五、Agent 管理接口（tag: agent）
   # ===========================================================================
   /api/v1/agents:
@@ -8453,6 +8573,416 @@ paths:
         '503':
           description: 自主能力开关关闭（AUTONOMY_DISABLED）
 
+  # ==========================================================================
+  # 右栏增强（2026-12-10，additive）：工作区文件 / 站点 / 集成 / 只读终端
+  # ==========================================================================
+  /api/v1/files/workspace/list:
+    get:
+      tags: [files]
+      summary: 列出任务工作区目录（文件+目录）
+      description: 归属：任务必须属于当前用户；path 为相对工作区根的路径（空=根）。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: path
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: 目录列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WorkspaceFileListData'
+        '400': { description: 路径非法/越界（40001/40301） }
+        '401': { description: 未登录（40101） }
+        '404': { description: 任务或目录不存在（40401） }
+
+  /api/v1/files/workspace/content:
+    get:
+      tags: [files]
+      summary: 读取工作区文本文件（512KB 上限）
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 文本内容（binary=true 时 content 为空）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WorkspaceFileContentData'
+        '400': { description: 路径非法/是目录（40001） }
+        '401': { description: 未登录（40101） }
+        '404': { description: 任务或文件不存在（40401） }
+
+  /api/v1/files/workspace/raw:
+    get:
+      tags: [files]
+      summary: 工作区文件原始字节（图片/PDF/下载）
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+        - name: download
+          in: query
+          required: false
+          schema: { type: string, enum: ['1'] }
+      responses:
+        '200':
+          description: 文件字节流（Content-Type 按扩展名）
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '401': { description: 未登录（40101） }
+        '404': { description: 任务或文件不存在（40401） }
+
+  /api/v1/files/workspace/preview:
+    get:
+      tags: [files]
+      summary: 工作区 docx/xlsx 结构化预览
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 结构化内容
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WorkspaceFilePreviewData'
+        '400': { description: 非 docx/xlsx 或文件损坏（40001） }
+
+  /api/v1/files/workspace/ticket:
+    get:
+      tags: [files]
+      summary: 换取工作区预览票据（iframe 用）
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: HMAC 票据（默认 12 小时）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WorkspaceFileTicketData'
+        '404': { description: 任务不存在或不属于当前用户（40401） }
+
+  /api/v1/public-workspace/{token}/{path}:
+    get:
+      tags: [files]
+      summary: 工作区文件公开渲染（iframe；票据鉴权，无 Bearer）
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+        - name: path
+          in: path
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: 文件内容（HTML 直接渲染，相对资源同目录解析）
+        '403': { description: 票据无效或过期 }
+        '404': { description: 文件不存在 }
+
+  /api/v1/sites:
+    get:
+      tags: [sites]
+      summary: 当前用户的已发布站点
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: false
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 站点列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SiteItem'
+    post:
+      tags: [sites]
+      summary: 发布任务工作区为只读静态站点
+      description: 只登记 token → 工作区映射，不复制文件；入口文件必须存在。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SiteCreateRequest'
+      responses:
+        '200':
+          description: 站点
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SiteItem'
+        '400': { description: 入口不存在/参数非法（40001） }
+        '404': { description: 任务不存在或不属于当前用户（40401） }
+
+  /api/v1/sites/{site_id}:
+    delete:
+      tags: [sites]
+      summary: 删除（软删除）站点
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: site_id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200': { description: 已删除 }
+        '404': { description: 站点不存在或越权（40401） }
+
+  /api/v1/public-sites/{token}/{path}:
+    get:
+      tags: [sites]
+      summary: 已发布站点公开访问（token 即凭据）
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+        - name: path
+          in: path
+          required: false
+          schema: { type: string }
+      responses:
+        '200': { description: 站点文件 }
+        '404': { description: 站点不存在、已暂停或文件不存在 }
+
+  /api/v1/integrations/status:
+    get:
+      tags: [integrations]
+      summary: Kwey / DayMind 连接状态
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 状态（Python 不可用时也返回结构，reachable=false）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/IntegrationStatusData'
+
+  /api/v1/integrations/dispatch:
+    post:
+      tags: [integrations]
+      summary: 从当前会话派发到 Kwey/DayMind
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchCreateRequest'
+      responses:
+        '200':
+          description: 派发记录（status=failed 时 detail 给出原因）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/DispatchItem'
+        '400': { description: 参数非法（40001） }
+        '404': { description: 任务不存在或不属于当前用户（40401） }
+        '503': { description: Python/沙箱不可用 }
+
+  /api/v1/integrations/dispatches:
+    get:
+      tags: [integrations]
+      summary: 派发记录（按任务过滤；顺带刷新 DayMind 状态）
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: query
+          required: false
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 记录列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/DispatchItem'
+
+  /api/v1/integrations/daymind/tasks:
+    get:
+      tags: [integrations]
+      summary: DayMind 任务快照（只读）
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 任务列表（未配置时 configured=false）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          configured: { type: boolean }
+                          tasks: { type: array, items: { type: object } }
+                          error: { type: string }
+
+  /api/v1/integrations/kwey/note:
+    get:
+      tags: [integrations]
+      summary: Kwey 笔记详情（只读）
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 笔记内容
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { type: object }
+
+  /api/v1/terminal/exec:
+    post:
+      tags: [terminal]
+      summary: 工作区只读终端（Docker 沙箱）
+      description: 工作区由 task_id 在服务端解析并以只读挂载；超时 1~120 秒。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TerminalExecRequest'
+      responses:
+        '200':
+          description: 执行结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ok: { type: boolean }
+                          exit_code: { type: integer }
+                          stdout: { type: string }
+                          stderr: { type: string }
+                          timed_out: { type: boolean }
+                          truncated: { type: boolean }
+                          elapsed_ms: { type: integer }
+                          timeout_s: { type: integer }
+                          read_only: { type: boolean }
+        '400': { description: 命令为空/过长（40001） }
+        '503': { description: 沙箱不可用 }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -9205,6 +9735,114 @@ components:
           description: 是否启用
 
     # ---------------------------------------------------------------------
+    # 模型（2026-12-10 追加，与 api_keys 解耦）
+    # ---------------------------------------------------------------------
+    ModelItem:
+      type: object
+      description: 用户添加的模型
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 模型 ID
+        api_key_id:
+          type: integer
+          format: int64
+          description: 归属的 API Key ID
+        provider:
+          type: string
+          description: 提供商（建时从 API Key 复制）
+        model_name:
+          type: string
+          description: 传给 LLM 的真实模型名
+        display_name:
+          type: string
+          description: 界面展示名
+        base_url:
+          type: string
+          nullable: true
+          description: 自定义 API 基础 URL；空表示继承 API Key
+        supports_vision:
+          type: boolean
+          description: 是否支持图像输入
+        enable_thinking:
+          type: boolean
+          description: chat/reasoning 档是否透传 thinking
+        is_active:
+          type: boolean
+          description: 是否启用
+        sort_order:
+          type: integer
+          description: 输入条展示排序（小在前）
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+
+    ModelCreateRequest:
+      type: object
+      required:
+        - api_key_id
+        - model_name
+        - display_name
+      properties:
+        api_key_id:
+          type: integer
+          format: int64
+          description: 归属的 API Key ID（必须属于当前用户）
+        model_name:
+          type: string
+          maxLength: 100
+          description: 传给 LLM 的真实模型名
+        display_name:
+          type: string
+          maxLength: 50
+          description: 界面展示名
+        base_url:
+          type: string
+          nullable: true
+          maxLength: 200
+          description: 自定义 API 基础 URL
+        supports_vision:
+          type: boolean
+          description: 是否支持图像输入，默认 false
+        enable_thinking:
+          type: boolean
+          description: chat/reasoning 档是否透传 thinking，默认 false
+        is_active:
+          type: boolean
+          description: 是否启用，默认 true
+        sort_order:
+          type: integer
+          description: 输入条展示排序，默认 0
+
+    ModelUpdateRequest:
+      type: object
+      description: 更新模型请求体；不支持修改 api_key_id / model_name
+      properties:
+        display_name:
+          type: string
+          maxLength: 50
+          description: 界面展示名
+        base_url:
+          type: string
+          nullable: true
+          maxLength: 200
+          description: 自定义 API 基础 URL
+        supports_vision:
+          type: boolean
+          description: 是否支持图像输入
+        enable_thinking:
+          type: boolean
+          description: chat/reasoning 档是否透传 thinking
+        is_active:
+          type: boolean
+          description: 是否启用
+        sort_order:
+          type: integer
+          description: 输入条展示排序
+
+    # ---------------------------------------------------------------------
     # Agent（文档第五节）
     # ---------------------------------------------------------------------
     AgentToolRef:
@@ -9268,6 +9906,18 @@ components:
         memory_enabled:
           type: boolean
           description: 是否启用记忆
+        max_context_tokens:
+          type: integer
+          nullable: true
+          description: Agent 级上下文预算（token）；null=沿用全局压缩
+        avatar_type:
+          type: string
+          nullable: true
+          description: BotAvatar 体型；null=按 id/name 稳定派生
+        avatar_color:
+          type: string
+          nullable: true
+          description: BotAvatar 身体颜色（#rrggbb）；null=用体型自带色
         created_at:
           type: string
           format: date-time
@@ -9305,6 +9955,11 @@ components:
           type: integer
           format: int64
           description: 绑定的 API Key ID
+        model_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 绑定的模型 ID（2026-12-10 追加；NULL 表示沿用旧 api_key/model_name 口径）
         api_key_alias:
           type: string
           description: 绑定 API Key 的别名
@@ -9314,6 +9969,18 @@ components:
         max_turns:
           type: integer
           description: 最大对话轮数，默认 20
+        max_context_tokens:
+          type: integer
+          nullable: true
+          description: Agent 级上下文预算（token）；null=沿用全局压缩
+        avatar_type:
+          type: string
+          nullable: true
+          description: BotAvatar 体型；null=按 id/name 稳定派生
+        avatar_color:
+          type: string
+          nullable: true
+          description: BotAvatar 身体颜色（#rrggbb）；null=用体型自带色
         memory_enabled:
           type: boolean
           description: 是否启用记忆
@@ -9405,12 +10072,31 @@ components:
           type: integer
           format: int64
           description: 绑定的 API Key ID
+        model_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 绑定的模型 ID（优先于 model_name；服务端会同步 api_key_id/model_name）
         model_name:
           type: string
           description: 覆盖 API Key 默认模型
         max_turns:
           type: integer
           description: 最大对话轮数，默认 20
+        max_context_tokens:
+          type: integer
+          nullable: true
+          description: Agent 级上下文预算（token）；null=沿用全局压缩；0=清除
+        avatar_type:
+          type: string
+          nullable: true
+          maxLength: 20
+          description: BotAvatar 体型；空字符串=按 id/name 稳定派生
+        avatar_color:
+          type: string
+          nullable: true
+          maxLength: 20
+          description: BotAvatar 身体颜色（#rrggbb）；空字符串=用体型自带色
         memory_enabled:
           type: boolean
           description: 是否启用记忆，默认 true
@@ -9477,12 +10163,31 @@ components:
           type: integer
           format: int64
           description: 绑定的 API Key ID
+        model_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 绑定的模型 ID（优先于 model_name；服务端会同步 api_key_id/model_name）
         model_name:
           type: string
           description: 覆盖 API Key 默认模型
         max_turns:
           type: integer
           description: 最大对话轮数
+        max_context_tokens:
+          type: integer
+          nullable: true
+          description: Agent 级上下文预算（token）；null=不更新；0=清除并沿用全局压缩
+        avatar_type:
+          type: string
+          nullable: true
+          maxLength: 20
+          description: BotAvatar 体型；null=不更新；空字符串=清除并回退稳定派生
+        avatar_color:
+          type: string
+          nullable: true
+          maxLength: 20
+          description: BotAvatar 身体颜色（#rrggbb）；null=不更新；空字符串=清除并回退体型自带色
         memory_enabled:
           type: boolean
           description: 是否启用记忆
@@ -9635,6 +10340,141 @@ components:
         display_path:
           type: string
           description: UI 展示用路径（当前与 normalized_path 同值）
+        host_path:
+          type: string
+          description: |
+            宿主机可打开的绝对路径（容器部署经 host-root 反向映射；开发机与 normalized_path 同值）。
+            仅用于「打开资源管理器」，不参与 Agent 路径。
+
+    WorkspaceFileEntry:
+      type: object
+      required: [name, path, is_dir]
+      properties:
+        name: { type: string }
+        path: { type: string, description: 相对工作区根的正斜杠路径 }
+        is_dir: { type: boolean }
+        size_bytes: { type: integer, format: int64, nullable: true }
+        modified_at: { type: string, format: date-time, nullable: true }
+
+    WorkspaceFileListData:
+      type: object
+      required: [path, entries]
+      properties:
+        path: { type: string, description: 当前相对路径（根为空串） }
+        parent_path: { type: string, nullable: true }
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkspaceFileEntry'
+        truncated: { type: boolean }
+
+    WorkspaceFileContentData:
+      type: object
+      required: [path, name, size_bytes, content, truncated, binary]
+      properties:
+        path: { type: string }
+        name: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        content: { type: string, description: '文本内容（binary=true 时为空串）' }
+        truncated: { type: boolean }
+        binary: { type: boolean }
+
+    WorkspaceFilePreviewData:
+      type: object
+      description: 工作区 docx/xlsx 结构化预览（与产出预览同构，去掉产出专有字段）
+      required: [file_name, file_type, kind, size_bytes, truncated]
+      properties:
+        file_name: { type: string }
+        file_type: { type: string, enum: [docx, xlsx] }
+        kind: { type: string, enum: [docx, xlsx] }
+        size_bytes: { type: integer, format: int64 }
+        truncated: { type: boolean }
+        limits: { type: object }
+        docx: { type: object, nullable: true }
+        xlsx: { type: object, nullable: true }
+
+    WorkspaceFileTicketData:
+      type: object
+      required: [token, base_url, expires_at]
+      properties:
+        token: { type: string }
+        base_url:
+          type: string
+          description: iframe 根路径（形如 /api/v1/public-workspace/{token}）
+        expires_at: { type: string, format: date-time }
+
+    SiteItem:
+      type: object
+      required: [id, task_id, name, entry_path, url, status, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        task_id: { type: integer, format: int64 }
+        name: { type: string }
+        entry_path: { type: string }
+        url: { type: string, description: '同源公开访问路径 /api/v1/public-sites/{token}/' }
+        status: { type: string, enum: [active, paused] }
+        created_at: { type: string, format: date-time }
+
+    SiteCreateRequest:
+      type: object
+      required: [task_id]
+      properties:
+        task_id: { type: integer, format: int64 }
+        name: { type: string, maxLength: 100 }
+        entry_path: { type: string, maxLength: 500, description: '缺省 index.html' }
+
+    DispatchItem:
+      type: object
+      required: [id, task_id, target, title, status]
+      properties:
+        id: { type: integer, format: int64 }
+        task_id: { type: integer, format: int64 }
+        target: { type: string, enum: [kwey, daymind] }
+        title: { type: string }
+        status: { type: string, enum: [created, pending, completed, failed] }
+        external_ref: { type: string, nullable: true }
+        detail: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time, nullable: true }
+
+    DispatchCreateRequest:
+      type: object
+      required: [task_id, target, title]
+      properties:
+        task_id: { type: integer, format: int64 }
+        target: { type: string, enum: [kwey, daymind] }
+        title: { type: string, maxLength: 80 }
+        content: { type: string, maxLength: 4000 }
+
+    IntegrationTargetStatus:
+      type: object
+      required: [configured, reachable, detail]
+      properties:
+        configured: { type: boolean }
+        reachable: { type: boolean }
+        detail: { type: string }
+
+    IntegrationStatusData:
+      type: object
+      required: [python, kwey, daymind]
+      properties:
+        python:
+          $ref: '#/components/schemas/IntegrationTargetStatus'
+        kwey:
+          $ref: '#/components/schemas/IntegrationTargetStatus'
+        daymind:
+          $ref: '#/components/schemas/IntegrationTargetStatus'
+        kwey_base_url: { type: string, nullable: true }
+        daymind_base_url: { type: string, nullable: true }
+        checked_at: { type: string, nullable: true }
+
+    TerminalExecRequest:
+      type: object
+      required: [task_id, command]
+      properties:
+        task_id: { type: integer, format: int64 }
+        command: { type: string, minLength: 1, maxLength: 2000 }
+        timeout_s: { type: integer, minimum: 1, maximum: 120, default: 30 }
 
     WorkspaceListResponse:
       allOf:

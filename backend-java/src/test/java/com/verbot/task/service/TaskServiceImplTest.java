@@ -107,6 +107,8 @@ class TaskServiceImplTest {
     @Mock
     private ApiKeyMapper apiKeyMapper;
     @Mock
+    private com.verbot.model.mapper.ModelMapper modelMapper;
+    @Mock
     private PythonInternalClient pythonInternalClient;
     @Mock
     private AesUtils aesUtils;
@@ -162,6 +164,7 @@ class TaskServiceImplTest {
         TableInfoHelper.initTableInfo(assistant, TaskStep.class);
         TableInfoHelper.initTableInfo(assistant, Agent.class);
         TableInfoHelper.initTableInfo(assistant, ApiKey.class);
+        TableInfoHelper.initTableInfo(assistant, com.verbot.model.entity.Model.class);
     }
 
     @BeforeEach
@@ -181,6 +184,7 @@ class TaskServiceImplTest {
         lenient().when(taskDispatchLimiter.tryAcquire(anyLong(), anyLong())).thenReturn(true);
         lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
         ReflectionTestUtils.setField(service, "stringRedisTemplate", stringRedisTemplate);
+        ReflectionTestUtils.setField(service, "modelMapper", modelMapper);
     }
 
     private Agent agent(long id, long userId, long apiKeyId) {
@@ -553,7 +557,7 @@ class TaskServiceImplTest {
         when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
 
         AgentConfigPayload config = new AgentConfigPayload();
-        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(config);
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(config);
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskRun run = new TaskRun();
@@ -570,12 +574,56 @@ class TaskServiceImplTest {
         assertEquals(5L, payload.getAgentId());
         assertEquals(1L, payload.getUserId());
         assertSame(config, payload.getAgentConfig());
+        assertEquals("sk-SECRET-XYZ", config.getApiKey(), "解密后的 Key 必须随配置下发给 Python");
         assertEquals("11111111-1111-1111-1111-111111111111", payload.getRunId());
         assertNotNull(payload.getMandate(), "下发请求必须携带 mandate");
         assertEquals(900L, payload.getMandate().getMandateId());
         assertEquals("executing", data.getStatus());
         verify(taskMapper).update(isNull(), any());
         verify(taskStepMapper).insert(any(TaskStep.class));
+    }
+
+    @Test
+    @DisplayName("execute：智能体绑定模型时按模型归属 Key 派发（模型 + 解密 Key 下发）")
+    void execute_usesAgentModelKey() {
+        Task task = task(52L, 1L, 5L, "created");
+        when(taskMapper.selectOne(any())).thenReturn(task);
+        Agent agent = agent(5L, 1L, 7L);
+        agent.setModelId(3L);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+
+        com.verbot.model.entity.Model model = new com.verbot.model.entity.Model();
+        model.setId(3L);
+        model.setUserId(1L);
+        model.setApiKeyId(8L);
+        model.setProvider("deepseek");
+        model.setModelName("deepseek-chat");
+        model.setEnableThinking(true);
+        model.setIsActive(true);
+        when(modelMapper.selectOne(any())).thenReturn(model);
+
+        ApiKey apiKey = new ApiKey();
+        apiKey.setId(8L);
+        apiKey.setUserId(1L);
+        apiKey.setAlias("ds-key");
+        apiKey.setEncryptedKey("MODEL-CIPHER");
+        when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
+        when(aesUtils.decrypt("MODEL-CIPHER")).thenReturn("sk-MODEL-XYZ");
+
+        AgentConfigPayload config = new AgentConfigPayload();
+        when(agentConfigAssembler.assemble(agent, apiKey, model)).thenReturn(config);
+        when(taskStepMapper.selectCount(any())).thenReturn(0L);
+        when(taskMapper.update(isNull(), any())).thenReturn(1);
+        TaskRun run = new TaskRun();
+        run.setRunId("22222222-2222-2222-2222-222222222222");
+        when(taskRunService.startRun(any(Task.class))).thenReturn(run);
+
+        service.execute(1L, 52L);
+
+        ArgumentCaptor<TaskExecutePayload> captor = ArgumentCaptor.forClass(TaskExecutePayload.class);
+        verify(pythonInternalClient).executeTask(captor.capture());
+        assertEquals("sk-MODEL-XYZ", captor.getValue().getAgentConfig().getApiKey());
+        verify(agentConfigAssembler).assemble(agent, apiKey, model);
     }
 
     @Test
@@ -593,7 +641,7 @@ class TaskServiceImplTest {
         apiKey.setEncryptedKey("AES-CIPHERTEXT");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
-        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(new AgentConfigPayload());
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskRun run = new TaskRun();
@@ -625,7 +673,7 @@ class TaskServiceImplTest {
         apiKey.setEncryptedKey("AES-CIPHERTEXT");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
-        when(agentConfigAssembler.assemble(agent, "qq-key"))
+        when(agentConfigAssembler.assemble(agent, apiKey, null))
                 .thenReturn(new AgentConfigPayload());
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.update(isNull(), any())).thenReturn(1);
@@ -672,7 +720,7 @@ class TaskServiceImplTest {
         apiKey.setEncryptedKey("AES-CIPHERTEXT");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-XYZ");
-        when(agentConfigAssembler.assemble(any(), any())).thenReturn(new AgentConfigPayload());
+        when(agentConfigAssembler.assemble(any(), any(), any())).thenReturn(new AgentConfigPayload());
         when(taskMapper.update(isNull(), any())).thenReturn(1);
         when(taskDispatchLimiter.tryAcquire(51L, 1L)).thenReturn(true);
         TaskRun run = new TaskRun();
@@ -842,7 +890,7 @@ class TaskServiceImplTest {
         apiKey.setEncryptedKey("ENC");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("ENC")).thenReturn("sk-XYZ");
-        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(new AgentConfigPayload());
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskRun run = new TaskRun();
@@ -990,7 +1038,7 @@ class TaskServiceImplTest {
         apiKey.setEncryptedKey("ENC");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("ENC")).thenReturn("sk-XYZ");
-        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(new AgentConfigPayload());
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskRun run = new TaskRun();
@@ -1158,7 +1206,7 @@ class TaskServiceImplTest {
         apiKey.setEncryptedKey("ENC");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("ENC")).thenReturn("sk-XYZ");
-        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(new AgentConfigPayload());
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(new AgentConfigPayload());
         when(taskStepMapper.selectCount(any())).thenReturn(0L);
         when(taskMapper.update(isNull(), any())).thenReturn(1);
         TaskRun run = new TaskRun();

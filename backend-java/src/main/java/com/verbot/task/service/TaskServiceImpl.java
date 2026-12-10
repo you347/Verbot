@@ -21,12 +21,15 @@ import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
+import com.verbot.agent.support.AgentModelResolver;
 import com.verbot.common.api.PageResult;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.exception.PlanStateConflictException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.harness.service.HarnessJobService;
+import com.verbot.model.entity.Model;
+import com.verbot.model.mapper.ModelMapper;
 import com.verbot.task.dto.Attachment;
 import com.verbot.task.dto.StepTag;
 import com.verbot.task.dto.TaskPlanStep;
@@ -208,6 +211,15 @@ public class TaskServiceImpl implements TaskService {
     private final AgentMapper agentMapper;
 
     private final ApiKeyMapper apiKeyMapper;
+
+    /**
+     * 模型 Mapper（2026-12-10 多模型切换）。
+     *
+     * <p>字段注入而非构造器注入：既有单测用 16 参构造器手工实例化，本卡只新增、
+     * 不改既有构造器签名；Spring 构造器注入后回填本字段（纯单测为 null 时按旧口径处理）。</p>
+     */
+    @Autowired(required = false)
+    private ModelMapper modelMapper;
 
     /**
      * 计划确认时转发给 Python 的文本。
@@ -1215,9 +1227,7 @@ public class TaskServiceImpl implements TaskService {
             descriptor.setDependsOn(mapDependsOn(spec.getDependsOn(), prepared.childTaskIds()));
             descriptors.add(descriptor);
             if (!configByAgent.containsKey(agent.getId())) {
-                ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
-                configByAgent.put(agent.getId(),
-                        agentConfigAssembler.assemble(agent, apiKey != null ? apiKey.getAlias() : null));
+                configByAgent.put(agent.getId(), buildDispatchAgentConfig(userId, agent));
             }
         }
 
@@ -1593,12 +1603,14 @@ public class TaskServiceImpl implements TaskService {
         String dispatchedRunId = null;
         try {
             Agent agent = findOwnedAgent(userId, task.getAgentId());
-            ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+            Model model = AgentModelResolver.resolveForDispatch(modelMapper, userId, agent);
+            ApiKey apiKey = loadOwnedApiKey(userId, model != null ? model.getApiKeyId() : agent.getApiKeyId());
             if (apiKey == null) {
                 throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
             }
             String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
-            AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
+            AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey, model);
+            config.setApiKey(plainKey);
 
             TaskExecutePayload payload = new TaskExecutePayload();
             payload.setTaskId(task.getId());
@@ -1836,6 +1848,22 @@ public class TaskServiceImpl implements TaskService {
                 .eq(ApiKey::getId, apiKeyId)
                 .eq(ApiKey::getUserId, userId)
                 .last("LIMIT 1"));
+    }
+
+    /**
+     * 装配派发用 Agent 配置（多 Agent 编排路径）：解析模型 → 归属 Key → 解密 Key。
+     *
+     * <p>与单任务派发同口径；Key 缺失时仍下发配置（Python 回落全局），不在此处吞掉
+     * 模型被删/停用的显式错误。</p>
+     */
+    private AgentConfigPayload buildDispatchAgentConfig(long userId, Agent agent) {
+        Model model = AgentModelResolver.resolveForDispatch(modelMapper, userId, agent);
+        ApiKey apiKey = loadOwnedApiKey(userId, model != null ? model.getApiKeyId() : agent.getApiKeyId());
+        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey, model);
+        if (apiKey != null) {
+            config.setApiKey(aesUtils.decrypt(apiKey.getEncryptedKey()));
+        }
+        return config;
     }
 
     /**

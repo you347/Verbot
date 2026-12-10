@@ -47,6 +47,9 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 .excludePathPatterns("/api/v1/internal/**")
                 // 放行：健康检查与接口文档
                 .excludePathPatterns("/health")
+                // 放行：工作区/站点公开渲染（iframe 无法带 Bearer；分别用 HMAC 票据与站点 token 鉴权）
+                .excludePathPatterns("/api/v1/public-workspace/**")
+                .excludePathPatterns("/api/v1/public-sites/**")
                 .excludePathPatterns("/v3/api-docs/**")
                 .excludePathPatterns("/swagger-ui/**")
                 .excludePathPatterns("/swagger-ui.html");

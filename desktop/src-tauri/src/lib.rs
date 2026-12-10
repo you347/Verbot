@@ -67,6 +67,76 @@ fn spawn_instance_server(app: AppHandle, listener: std::net::TcpListener) {
     });
 }
 
+/// 在系统资源管理器打开一个绝对目录（右栏「打开工作区」）。
+///
+/// 只接受绝对路径且必须真实存在，避免把任意字符串交给 shell。
+#[tauri::command]
+fn open_in_explorer(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("路径为空".into());
+    }
+    // 后端返回的是正斜杠路径（C:/Users/...）；explorer.exe 对正斜杠参数会
+    // 忽略路径并退回到「文档」。Windows 下统一转成反斜杠再交给资源管理器。
+    #[cfg(target_os = "windows")]
+    let launch_path = trimmed.replace('/', "\\");
+    #[cfg(not(target_os = "windows"))]
+    let launch_path = trimmed.to_string();
+
+    let target = std::path::Path::new(&launch_path);
+    if !target.is_absolute() {
+        return Err("路径必须是绝对路径".into());
+    }
+    if !target.exists() {
+        return Err("目录不存在".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer").arg(&launch_path).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(&launch_path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(&launch_path).spawn();
+
+    match result {
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("打开资源管理器失败：{err}")),
+    }
+}
+
+/// 在独立窗口打开右栏里的文件/网页预览（可缩放、可全屏，不挤主界面）。
+#[tauri::command]
+async fn open_preview_window(
+    app: AppHandle,
+    url: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    let trimmed = url.trim();
+    // 只允许 http/https：文件预览走本机 SPA 的 /preview；网页标签允许用户输入的外部站点。
+    let allowed = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    if !allowed {
+        return Err("仅支持打开 http/https 预览地址".into());
+    }
+    let label = format!(
+        "preview-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let parsed = trimmed
+        .parse()
+        .map_err(|_| "预览地址格式非法".to_string())?;
+    WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
+        .title(title.unwrap_or_else(|| "Verbot 预览".into()))
+        .inner_size(1080.0, 760.0)
+        .min_inner_size(480.0, 360.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("创建预览窗口失败：{e}"))?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let instance_listener = claim_single_instance();
@@ -96,6 +166,8 @@ pub fn run() {
             pet::pet_get_diagnostics,
             pet::pet_set_size_ratio,
             notify::desktop_notify,
+            open_in_explorer,
+            open_preview_window,
         ])
         .setup(move |app| {
             if let Some(listener) = instance_listener {

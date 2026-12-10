@@ -122,7 +122,24 @@ class AgentConfig(BaseModel):
     api_key_id: Optional[int] = Field(default=None, description="绑定的 API Key ID")
     api_key_alias: Optional[str] = Field(default=None, description="绑定 API Key 的别名")
     model_name: Optional[str] = Field(default=None, description="模型名")
+    # 2026-12-10 多模型切换：models 派生字段（非 agent_configs 表列）。
+    # api_key 在下方定义；此处仅承载模型快照，Python 据此构造真实 LLM 客户端。
+    model_id: Optional[int] = Field(default=None, description="绑定的模型 ID（models.id；None=旧口径）")
+    model_base_url: Optional[str] = Field(
+        default=None, description="模型自定义 base_url（None=继承 API Key/全局设置）"
+    )
+    model_provider: Optional[str] = Field(default=None, description="模型提供商（建时从 API Key 复制）")
+    enable_thinking: Optional[bool] = Field(
+        default=None, description="chat/reasoning 档是否透传 thinking（None=沿用全局配置）"
+    )
+    supports_vision: Optional[bool] = Field(
+        default=None, description="该模型是否支持图像输入（vision 档仅在此为真时使用）"
+    )
     max_turns: int = Field(default=20, description="最大对话轮数")
+    max_context_tokens: Optional[int] = Field(
+        default=None,
+        description="Agent 级上下文预算（agent_configs.max_context_tokens；None=沿用全局压缩）",
+    )
     memory_enabled: bool = Field(default=True, description="是否启用记忆")
     temperature: float = Field(default=0.7, description="LLM 温度")
     workspace_path: Optional[str] = Field(default=None, description="工作区路径（文件操作白名单）")

@@ -48,7 +48,10 @@ def _schemas(spec: dict[str, Any]) -> dict[str, Any]:
 def test_schema_has_expected_tables_and_sessions() -> None:
     text = SCHEMA_PATH.read_text(encoding="utf-8")
     tables = re.findall(r"^CREATE TABLE\s+([a-zA-Z0-9_]+)", text, flags=re.MULTILINE)
-    assert len(tables) == 45, f"schema.sql 表数量应为 45，实际 {len(tables)}：{tables}"
+    # 2026-12-10：新增 models 表（多模型管理），基线 47 → 48；
+    # 同日右栏增强新增 deployed_sites / integration_dispatches，48 → 50
+    assert len(tables) == 50, f"schema.sql 表数量应为 50，实际 {len(tables)}：{tables}"
+    assert "models" in tables, "schema.sql 缺少 models 表（多模型管理）"
     assert "sessions" in tables, "schema.sql 缺少 sessions 表"
     assert "scheduled_tasks" in tables, "schema.sql 未回写 scheduled_tasks"
     for table in (

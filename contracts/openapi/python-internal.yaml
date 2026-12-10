@@ -992,6 +992,168 @@ paths:
         '503':
           description: Effect 队列未初始化（启动期装配失败）
 
+  # ==========================================================================
+  # 右栏增强（2026-12-10，additive）：集成状态/派发/快照 + 只读终端
+  # ==========================================================================
+  /api/v1/integrations/status:
+    get:
+      tags: [sidebar]
+      summary: Kwey / DayMind 连接状态探测
+      security:
+        - internalKey: []
+      responses:
+        '200':
+          description: 状态（外部服务失败软返回 reachable=false）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          python: { type: object }
+                          kwey: { type: object }
+                          daymind: { type: object }
+                          kwey_base_url: { type: string, nullable: true }
+                          daymind_base_url: { type: string }
+                          checked_at: { type: string }
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+
+  /api/v1/integrations/dispatch:
+    post:
+      tags: [sidebar]
+      summary: 向 Kwey/DayMind 派发一条任务摘要
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, title]
+              properties:
+                target: { type: string, enum: [kwey, daymind] }
+                title: { type: string, maxLength: 80 }
+                content: { type: string, maxLength: 4000 }
+                date: { type: string, nullable: true }
+                time_key: { type: string, nullable: true }
+      responses:
+        '200':
+          description: 派发结果（ok=false 时 detail 给出可读原因）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ok: { type: boolean }
+                          target: { type: string }
+                          status: { type: string }
+                          external_ref: { type: string, nullable: true }
+                          detail: { type: string }
+                          tasks: { type: array, items: { type: object } }
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+
+  /api/v1/integrations/daymind/tasks:
+    get:
+      tags: [sidebar]
+      summary: DayMind 任务快照（状态轮询）
+      security:
+        - internalKey: []
+      responses:
+        '200':
+          description: 任务列表（未配置 configured=false）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          configured: { type: boolean }
+                          tasks: { type: array, items: { type: object } }
+                          error: { type: string }
+
+  /api/v1/integrations/kwey/note:
+    get:
+      tags: [sidebar]
+      summary: Kwey 笔记详情（只读）
+      security:
+        - internalKey: []
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: 笔记内容（失败软返回 ok=false）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data: { type: object }
+
+  /api/v1/terminal/exec:
+    post:
+      tags: [sidebar]
+      summary: 工作区只读终端（Docker 执行沙箱）
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command]
+              properties:
+                command: { type: string, minLength: 1, maxLength: 2000 }
+                workspace_path: { type: string, nullable: true }
+                timeout_s: { type: integer, minimum: 1, maximum: 120, default: 30 }
+      responses:
+        '200':
+          description: 执行结果（read_only=true）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ok: { type: boolean }
+                          exit_code: { type: integer }
+                          stdout: { type: string }
+                          stderr: { type: string }
+                          timed_out: { type: boolean }
+                          truncated: { type: boolean }
+                          elapsed_ms: { type: integer }
+                          timeout_s: { type: integer }
+                          read_only: { type: boolean }
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+        '503':
+          description: 沙箱不可用
+
 components:
   securitySchemes:
     internalKey:
@@ -1426,9 +1588,42 @@ components:
           type: string
           nullable: true
           description: 覆盖 API Key 默认模型（agent_configs.model_name，可空）
+        model_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 绑定的模型 ID（2026-12-10 追加；models.id，可空）
+        model_base_url:
+          type: string
+          nullable: true
+          description: 派生字段（非表列）：模型自定义 base_url；空表示使用全局或 Key 默认
+        model_provider:
+          type: string
+          nullable: true
+          description: 派生字段（非表列）：模型提供商（建模型时从 API Key 复制）
+        enable_thinking:
+          type: boolean
+          nullable: true
+          description: 派生字段（非表列）：chat/reasoning 档是否透传 thinking；空表示沿用全局配置
+        supports_vision:
+          type: boolean
+          nullable: true
+          description: 派生字段（非表列）：该模型是否支持图像输入
+        api_key:
+          type: string
+          nullable: true
+          description: |
+            派生字段（非表列）：Java 解密后的模型密钥。任务派发与 Agent 启动均用它；
+            Python 以 SecretStr 承载，不落盘、不回显、不写日志。为空时回落全局 DASHSCOPE_API_KEY。
         max_turns:
           type: integer
           description: 最大对话轮数（agent_configs.max_turns，默认 20）
+        max_context_tokens:
+          type: integer
+          nullable: true
+          description: |
+            Agent 级上下文预算（agent_configs.max_context_tokens，token）。
+            null=沿用全局压缩；>0 时 Python 在每次 LLM 调用前执行确定性上下文预算。
         memory_enabled:
           type: boolean
           description: 是否启用记忆（agent_configs.memory_enabled，TINYINT 0/1，默认 1）

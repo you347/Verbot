@@ -141,11 +141,18 @@ services:
       SANDBOX_CONTAINER_WORKSPACE_ROOT: /workspaces
       SANDBOX_HOST_WORKSPACE_ROOT: ${VERBOT_HOST_WORKSPACE_ROOT_ABS:-${VERBOT_HOST_WORKSPACE_ROOT:-}}
       SANDBOX_HOST_OUTPUT_DIR: ${VERBOT_HOST_OUTPUT_DIR_ABS:-${VERBOT_HOST_OUTPUT_DIR:-}}
+      # 整盘挂载（桌面端可选任意本地磁盘项目）：/host/c → C:/、/host/d → D:/
+      SANDBOX_HOST_DRIVES: ${VERBOT_WORKSPACE_HOST_DRIVES:-}
+      SANDBOX_CONTAINER_DRIVE_ROOT: ${VERBOT_WORKSPACE_HOST_DRIVE_CONTAINER_ROOT:-/host}
     volumes:
       - ../ai-python/data:/app/data
       # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
       - ${VERBOT_HOST_WORKSPACE_ROOT:-../.run/verbot-workspace}:/workspaces
       - ${VERBOT_HOST_OUTPUT_DIR:-../output}:/workspaces/output
+      # 整盘挂载：让 Java/Python 能访问用户选择的任意本地项目目录
+      - ${VERBOT_HOST_DRIVE_C:-C:/}:/host/c
+      - ${VERBOT_HOST_DRIVE_D:-D:/}:/host/d
+      - ${VERBOT_HOST_DRIVE_E:-E:/}:/host/e
       - /var/run/docker.sock:/var/run/docker.sock
       - ../.run/harness-spool:/spool
     ports:
@@ -188,10 +195,15 @@ services:
       # Actuator 暴露面：默认只 health；监控栈需显式加 prometheus。
       MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health}
       # 工作区/产出/上传/spool（与 ai-python 的卷路径对齐）
-      VERBOT_WORKSPACE_ALLOWED_ROOTS: /workspaces
+      VERBOT_WORKSPACE_ALLOWED_ROOTS: ${VERBOT_WORKSPACE_ALLOWED_ROOTS:-/workspaces}
       VERBOT_WORKSPACE_HOST_ROOT: ${VERBOT_HOST_WORKSPACE_ROOT_ABS:-${VERBOT_HOST_WORKSPACE_ROOT:-}}
       VERBOT_WORKSPACE_CONTAINER_ROOT: /workspaces
       VERBOT_WORKSPACE_DEFAULT_DIR: ${VERBOT_WORKSPACE_DEFAULT_DIR:-/workspaces}
+      # 整盘挂载：允许选择 C:/、D:/、E:/ 下的任意项目目录
+      VERBOT_WORKSPACE_HOST_DRIVES: ${VERBOT_WORKSPACE_HOST_DRIVES:-}
+      VERBOT_WORKSPACE_HOST_DRIVE_CONTAINER_ROOT: ${VERBOT_WORKSPACE_HOST_DRIVE_CONTAINER_ROOT:-/host}
+      VERBOT_WORKSPACE_OUTPUT_HOST_ROOT: ${VERBOT_HOST_OUTPUT_DIR_ABS:-${VERBOT_HOST_OUTPUT_DIR:-}}
+      VERBOT_WORKSPACE_OUTPUT_CONTAINER_ROOT: /workspaces/output
       VERBOT_OUTPUT_ALLOWED_ROOTS: /workspaces/output
       # 个人单机部署可开启本地手机验证码（无短信网关时直接返回给本机前端；默认关闭）。
       VERBOT_AUTH_LOCAL_CODE_ENABLED: ${VERBOT_AUTH_LOCAL_CODE_ENABLED:-false}
@@ -209,6 +221,10 @@ services:
       # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
       - ${VERBOT_HOST_WORKSPACE_ROOT:-../.run/verbot-workspace}:/workspaces
       - ${VERBOT_HOST_OUTPUT_DIR:-../output}:/workspaces/output
+      # 整盘挂载：让 Java 能浏览/预览用户选择的任意本地项目目录
+      - ${VERBOT_HOST_DRIVE_C:-C:/}:/host/c
+      - ${VERBOT_HOST_DRIVE_D:-D:/}:/host/d
+      - ${VERBOT_HOST_DRIVE_E:-E:/}:/host/e
       - ../.run/verbot-uploads:/app/uploads
       - ../.run/harness-spool:/spool
     ports:

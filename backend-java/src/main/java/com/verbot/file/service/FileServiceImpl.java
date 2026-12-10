@@ -5,14 +5,22 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.file.dto.response.FileBrowseData;
 import com.verbot.file.dto.response.FileBrowseEntry;
 import com.verbot.file.dto.response.FileUploadData;
+import com.verbot.file.dto.response.WorkspaceFileContentData;
+import com.verbot.file.dto.response.WorkspaceFileEntry;
+import com.verbot.file.dto.response.WorkspaceFileListData;
+import com.verbot.file.dto.response.WorkspaceFilePreviewData;
 import com.verbot.file.entity.UploadedFile;
 import com.verbot.file.mapper.UploadedFileMapper;
+import com.verbot.output.dto.response.OutputPreviewData;
+import com.verbot.output.service.OfficePreviewParser;
+import com.verbot.task.entity.Task;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,11 +29,19 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -54,15 +70,32 @@ public class FileServiceImpl implements FileService {
     /** 目录浏览单层返回上限（超出置 truncated，防大目录刷爆前端）。 */
     private static final int BROWSE_MAX_ENTRIES = 500;
 
+    /** 工作区目录浏览单层上限（文件 + 目录）。 */
+    private static final int WORKSPACE_LIST_MAX_ENTRIES = 1000;
+
+    /** 工作区文本预览字节上限（与产出一致：512KB）。 */
+    private static final int WORKSPACE_CONTENT_MAX_BYTES = 512 * 1024;
+
     private final UploadedFileMapper uploadedFileMapper;
+
+    /** 工作区文件安全访问（任务归属 + 路径校验）。 */
+    private final WorkspaceFileAccess workspaceFileAccess;
 
     /** 上传落盘根目录（绝对化 + 归一化，已去除结尾分隔符）。 */
     private final Path uploadRoot;
 
+    @Autowired
     public FileServiceImpl(UploadedFileMapper uploadedFileMapper,
+                           WorkspaceFileAccess workspaceFileAccess,
                            @Value("${verbot.file.upload-dir}") String uploadDir) {
         this.uploadedFileMapper = uploadedFileMapper;
+        this.workspaceFileAccess = workspaceFileAccess;
         this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
+    }
+
+    /** 兼容既有单测（不使用工作区能力时 workspace 访问器可为 null）。 */
+    public FileServiceImpl(UploadedFileMapper uploadedFileMapper, String uploadDir) {
+        this(uploadedFileMapper, null, uploadDir);
     }
 
     @Override
@@ -253,6 +286,200 @@ public class FileServiceImpl implements FileService {
         }
         entries.sort(Comparator.comparing(FileBrowseEntry::getPath));
         return new FileBrowseData("", null, entries, false);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 工作区文件（右栏「文件」标签 / 文件预览）                            */
+    /* ------------------------------------------------------------------ */
+
+    @Override
+    public WorkspaceFileListData listWorkspaceFiles(long taskId, String path) {
+        long userId = requireLoginUserId();
+        WorkspaceFileAccess access = requireWorkspaceAccess();
+        Task task = access.requireOwnedTask(taskId, userId);
+        Path root = access.workspaceRoot(task);
+        Path dir = access.resolve(root, path, true);
+
+        String relative = access.relative(root, dir);
+        List<WorkspaceFileEntry> entries = new ArrayList<>();
+        boolean truncated = false;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            List<Path> children = new ArrayList<>();
+            for (Path child : stream) {
+                children.add(child);
+                if (children.size() > WORKSPACE_LIST_MAX_ENTRIES * 4L) {
+                    truncated = true;
+                    break;
+                }
+            }
+            children.sort(Comparator
+                    .comparing((Path p) -> !Files.isDirectory(p))
+                    .thenComparing(p -> p.getFileName() == null
+                            ? ""
+                            : p.getFileName().toString().toLowerCase(Locale.ROOT)));
+            for (Path child : children) {
+                if (entries.size() >= WORKSPACE_LIST_MAX_ENTRIES) {
+                    truncated = true;
+                    break;
+                }
+                boolean isDir = Files.isDirectory(child);
+                long size = -1L;
+                LocalDateTime modified = null;
+                try {
+                    if (!isDir) {
+                        size = Files.size(child);
+                    }
+                    FileTime time = Files.getLastModifiedTime(child);
+                    modified = LocalDateTime.ofInstant(time.toInstant(), ZoneId.systemDefault());
+                } catch (IOException | SecurityException ignored) {
+                    // 单个条目读取失败不影响整个列表，字段保持缺失
+                }
+                String name = child.getFileName() == null ? "" : child.getFileName().toString();
+                String childPath = relative.isEmpty() ? name : relative + "/" + name;
+                entries.add(new WorkspaceFileEntry(
+                        name, childPath, isDir, isDir ? null : Math.max(0L, size), modified));
+            }
+        } catch (IOException | SecurityException e) {
+            log.warn("工作区目录浏览失败：task_id={} path={} reason={}", taskId, relative, e.getMessage());
+            throw new BusinessException(ResultCode.PARAM_INVALID, "目录不可访问");
+        }
+
+        String parent = relative.isEmpty()
+                ? null
+                : relative.contains("/")
+                        ? relative.substring(0, relative.lastIndexOf('/'))
+                        : "";
+        return new WorkspaceFileListData(relative, parent, entries, truncated);
+    }
+
+    @Override
+    public WorkspaceFileContentData readWorkspaceContent(long taskId, String path) {
+        long userId = requireLoginUserId();
+        WorkspaceFileAccess access = requireWorkspaceAccess();
+        Task task = access.requireOwnedTask(taskId, userId);
+        Path root = access.workspaceRoot(task);
+        Path file = access.resolve(root, path, false);
+        if (Files.isDirectory(file)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "该路径是目录");
+        }
+        String relative = access.relative(root, file);
+        String name = file.getFileName() == null ? "" : file.getFileName().toString();
+        long size;
+        try {
+            size = Files.size(file);
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "文件不存在");
+        }
+        if (!access.isText(file)) {
+            return new WorkspaceFileContentData(relative, name, size, "", false, true);
+        }
+
+        byte[] bytes;
+        boolean truncated;
+        try {
+            try (InputStream in = Files.newInputStream(file)) {
+                bytes = in.readNBytes(WORKSPACE_CONTENT_MAX_BYTES + 1);
+            }
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "文件读取失败");
+        }
+        truncated = bytes.length > WORKSPACE_CONTENT_MAX_BYTES;
+        if (truncated) {
+            bytes = java.util.Arrays.copyOf(bytes, WORKSPACE_CONTENT_MAX_BYTES);
+        }
+        String content = decodeText(bytes);
+        if (content == null) {
+            return new WorkspaceFileContentData(relative, name, size, "", truncated, true);
+        }
+        return new WorkspaceFileContentData(relative, name, size, content, truncated, false);
+    }
+
+    @Override
+    public WorkspaceRawFile resolveWorkspaceRaw(long taskId, String path) {
+        long userId = requireLoginUserId();
+        WorkspaceFileAccess access = requireWorkspaceAccess();
+        Task task = access.requireOwnedTask(taskId, userId);
+        Path root = access.workspaceRoot(task);
+        Path file = access.resolve(root, path, false);
+        if (Files.isDirectory(file)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "该路径是目录");
+        }
+        return new WorkspaceRawFile(file, access.contentType(file),
+                file.getFileName() == null ? "file" : file.getFileName().toString());
+    }
+
+    @Override
+    public WorkspaceFilePreviewData previewWorkspaceOffice(long taskId, String path) {
+        long userId = requireLoginUserId();
+        WorkspaceFileAccess access = requireWorkspaceAccess();
+        Task task = access.requireOwnedTask(taskId, userId);
+        Path root = access.workspaceRoot(task);
+        Path file = access.resolve(root, path, false);
+        String kind = access.officeKind(file);
+        if (kind == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "仅支持 docx/xlsx 结构化预览");
+        }
+        long size;
+        try {
+            size = Files.size(file);
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "文件不存在");
+        }
+        OutputPreviewData.Limits limits = OfficePreviewParser.limits();
+        if ("docx".equals(kind)) {
+            OutputPreviewData.DocxPreview docx = OfficePreviewParser.parseDocx(file);
+            return new WorkspaceFilePreviewData(
+                    file.getFileName().toString(), "docx", kind, size,
+                    Boolean.TRUE.equals(docx.truncated()), limits, docx, null);
+        }
+        OutputPreviewData.XlsxPreview xlsx = OfficePreviewParser.parseXlsx(file);
+        return new WorkspaceFilePreviewData(
+                file.getFileName().toString(), "xlsx", kind, size,
+                Boolean.TRUE.equals(xlsx.truncated()), limits, null, xlsx);
+    }
+
+    private WorkspaceFileAccess requireWorkspaceAccess() {
+        if (workspaceFileAccess == null) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "工作区文件服务未初始化");
+        }
+        return workspaceFileAccess;
+    }
+
+    /**
+     * 文本解码：UTF-8 严格（含 BOM）→ GB18030 兜底；都失败返回 null（按二进制处理）。
+     * 截断点可能切在多字节字符中间，先最多回退 3 字节再解一次。
+     */
+    private static String decodeText(byte[] raw) {
+        byte[] bytes = raw;
+        if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF
+                && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
+            bytes = java.util.Arrays.copyOfRange(bytes, 3, bytes.length);
+        }
+        for (int trim = 0; trim <= 3 && trim < bytes.length; trim++) {
+            byte[] candidate = trim == 0
+                    ? bytes
+                    : java.util.Arrays.copyOf(bytes, bytes.length - trim);
+            try {
+                return StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(candidate))
+                        .toString();
+            } catch (CharacterCodingException ignored) {
+                // 尝试下一个回退长度
+            } catch (RuntimeException ignored) {
+                break;
+            }
+        }
+        try {
+            return Charset.forName("GB18030").newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException | RuntimeException e) {
+            return null;
+        }
     }
 
     private long requireLoginUserId() {

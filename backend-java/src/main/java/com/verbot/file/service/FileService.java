@@ -2,6 +2,9 @@ package com.verbot.file.service;
 
 import com.verbot.file.dto.response.FileBrowseData;
 import com.verbot.file.dto.response.FileUploadData;
+import com.verbot.file.dto.response.WorkspaceFileContentData;
+import com.verbot.file.dto.response.WorkspaceFileListData;
+import com.verbot.file.dto.response.WorkspaceFilePreviewData;
 
 import org.springframework.web.multipart.MultipartFile;
 
@@ -33,4 +36,21 @@ public interface FileService {
      * 路径不存在或不是目录 → 40001；无权限目录静默跳过（不暴露存在性）。</p>
      */
     FileBrowseData browse(String path);
+
+    /**
+     * 列出任务工作区目录（文件 + 子目录），用于右栏「文件」标签。
+     *
+     * <p>归属：任务必须属于当前登录用户；{@code path} 为相对工作区根的路径，
+     * 空串 = 根。路径穿越/符号链接越界 → 403；不存在 → 404。</p>
+     */
+    WorkspaceFileListData listWorkspaceFiles(long taskId, String path);
+
+    /** 读取工作区文本文件内容（上限 512KB；二进制返回 {@code binary=true} 空内容）。 */
+    WorkspaceFileContentData readWorkspaceContent(long taskId, String path);
+
+    /** 解析工作区文件的原始字节路径（下载/图片/PDF/HTML）。 */
+    WorkspaceRawFile resolveWorkspaceRaw(long taskId, String path);
+
+    /** docx/xlsx 结构化预览（复用产出预览解析器；其它类型 40001）。 */
+    WorkspaceFilePreviewData previewWorkspaceOffice(long taskId, String path);
 }

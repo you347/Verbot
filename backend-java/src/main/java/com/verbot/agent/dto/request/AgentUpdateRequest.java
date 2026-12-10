@@ -1,5 +1,7 @@
 package com.verbot.agent.dto.request;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
@@ -23,10 +25,26 @@ public class AgentUpdateRequest {
 
     private Long apiKeyId;
 
+    /** 绑定的模型 ID（提供时服务端同步 api_key_id/model_name；仅改 apiKeyId 时清空）。 */
+    private Long modelId;
+
     @Size(max = 50, message = "长度不能超过 50 个字符")
     private String modelName;
 
     private Integer maxTurns;
+
+    /** Agent 级上下文预算（token）；null=不更新；0=清除。 */
+    @Min(value = 0, message = "上下文预算不能为负数")
+    @Max(value = 2_000_000, message = "上下文预算不能超过 2,000,000")
+    private Integer maxContextTokens;
+
+    /** BotAvatar 体型；null=不更新；空字符串=清除。 */
+    @Size(max = 20, message = "头像体型长度不能超过 20 个字符")
+    private String avatarType;
+
+    /** BotAvatar 身体颜色（#rrggbb）；null=不更新；空字符串=清除。 */
+    @Size(max = 20, message = "头像颜色长度不能超过 20 个字符")
+    private String avatarColor;
 
     private Boolean memoryEnabled;
 
@@ -83,6 +101,14 @@ public class AgentUpdateRequest {
         this.apiKeyId = apiKeyId;
     }
 
+    public Long getModelId() {
+        return modelId;
+    }
+
+    public void setModelId(Long modelId) {
+        this.modelId = modelId;
+    }
+
     public String getModelName() {
         return modelName;
     }
@@ -97,6 +123,30 @@ public class AgentUpdateRequest {
 
     public void setMaxTurns(Integer maxTurns) {
         this.maxTurns = maxTurns;
+    }
+
+    public Integer getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(Integer maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
+    }
+
+    public String getAvatarType() {
+        return avatarType;
+    }
+
+    public void setAvatarType(String avatarType) {
+        this.avatarType = avatarType;
+    }
+
+    public String getAvatarColor() {
+        return avatarColor;
+    }
+
+    public void setAvatarColor(String avatarColor) {
+        this.avatarColor = avatarColor;
     }
 
     public Boolean getMemoryEnabled() {

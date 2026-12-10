@@ -9,9 +9,12 @@ import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
+import com.verbot.agent.support.AgentModelResolver;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
+import com.verbot.model.entity.Model;
+import com.verbot.model.mapper.ModelMapper;
 import com.verbot.task.dto.TeamPlanMember;
 import com.verbot.task.dto.TeamPlanSnapshot;
 import com.verbot.task.dto.TeamPlanV1;
@@ -29,6 +32,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -104,6 +108,10 @@ public class TeamRunService {
     private final AesUtils aesUtils;
 
     private final AgentConfigAssembler agentConfigAssembler;
+
+    /** 模型 Mapper（2026-12-10 多模型切换；字段注入以保持既有单测构造器签名不变）。 */
+    @Autowired(required = false)
+    private ModelMapper modelMapper;
 
     private final PythonInternalClient pythonInternalClient;
 
@@ -373,13 +381,15 @@ public class TeamRunService {
         // P5/V3：授权必须仍有效（缺失/撤销 → 403，且不派发）
         TaskMandateService.Mandate mandate = taskMandateService.assertActive(taskId);
         Agent agent = findOwnedAgent(userId, task.getAgentId());
-        ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+        Model model = AgentModelResolver.resolveForDispatch(modelMapper, userId, agent);
+        ApiKey apiKey = loadOwnedApiKey(userId, model != null ? model.getApiKeyId() : agent.getApiKeyId());
         if (apiKey == null) {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "Agent 绑定的 API Key 不存在或不属于当前用户");
         }
         String plainKey = aesUtils.decrypt(apiKey.getEncryptedKey());
-        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
+        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey, model);
+        config.setApiKey(plainKey);
 
         TaskExecutePayload payload = new TaskExecutePayload();
         payload.setTaskId(task.getId());

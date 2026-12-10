@@ -209,7 +209,7 @@ class TeamRunServiceTest {
         apiKey.setAlias("default");
         lenient().when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         lenient().when(aesUtils.decrypt(any())).thenReturn("sk-test");
-        lenient().when(agentConfigAssembler.assemble(any(), any()))
+        lenient().when(agentConfigAssembler.assemble(any(), any(), any()))
                 .thenReturn(new com.verbot.agent.client.dto.AgentConfigPayload());
         lenient().when(taskRunService.findByRunIdAndTaskId(runId, childTaskId))
                 .thenReturn(run(runId, childTaskId, "pending"));
