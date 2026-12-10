@@ -337,6 +337,17 @@ public class WorkspacePathGuard {
         for (String unix : List.of("/etc", "/proc", "/sys", "/dev", "/bin", "/sbin", "/boot", "/root")) {
             addIfPresent(roots, unix);
         }
+        // 整盘挂载后的 Windows 系统目录（容器内 JVM 没有 SystemRoot 环境变量，
+        // 但 C:/ 已挂到 /host/c；存在时一并拒绝，避免误选系统目录作为工作区）。
+        for (String mountedWindows : List.of(
+                "/host/c/Windows",
+                "/host/c/Program Files",
+                "/host/c/Program Files (x86)",
+                "/host/c/ProgramData",
+                "/host/c/System Volume Information",
+                "/host/c/$Recycle.Bin")) {
+            addIfPresent(roots, mountedWindows);
+        }
         return List.copyOf(roots);
     }
 

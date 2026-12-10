@@ -17,7 +17,9 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -55,6 +57,12 @@ public class WorkspacePathResolver {
     /** 容器内工作区挂载点默认值（与主线 compose 的 volumes 目标一致）。 */
     public static final String DEFAULT_CONTAINER_ROOT = "/workspaces";
 
+    /** 整盘挂载的容器根默认值（宿主 C:/ → /host/c，D:/ → /host/d …）。 */
+    public static final String DEFAULT_DRIVE_CONTAINER_ROOT = "/host";
+
+    /** 产出目录在容器内的挂载点默认值（嵌套挂载，反查宿主路径时必须先于 container-root）。 */
+    public static final String DEFAULT_OUTPUT_CONTAINER_ROOT = "/workspaces/output";
+
     /** 开发机默认宿主根（相对启动目录；容器内不可用时自动改用 container-root）。 */
     public static final String DEFAULT_HOST_DIR = ".run/verbot-workspace";
 
@@ -81,6 +89,18 @@ public class WorkspacePathResolver {
     /** 容器工作区根（字符串形式，形如 {@code /workspaces}，已去尾部斜杠）。 */
     private final String containerRoot;
 
+    /** 额外盘符挂载的容器根（形如 {@code /host}，已去尾部斜杠）。 */
+    private final String driveContainerRoot;
+
+    /** 允许映射的宿主盘符（大写，如 {@code C}、{@code D}）；空 = 不开放整盘。 */
+    private final List<String> driveLetters;
+
+    /** 产出目录的宿主根（嵌套挂载；null = 不做单独映射）。 */
+    private final String outputHostRootText;
+
+    /** 产出目录的容器根（默认 {@code /workspaces/output}）。 */
+    private final String outputContainerRoot;
+
     /** 默认工作区根（懒创建目录的父目录，绝对、归一化）。 */
     private final Path defaultRoot;
 
@@ -89,16 +109,34 @@ public class WorkspacePathResolver {
             WorkspacePathGuard guard,
             @Value("${verbot.workspace.host-root:}") String hostRoot,
             @Value("${verbot.workspace.container-root:" + DEFAULT_CONTAINER_ROOT + "}") String containerRoot,
-            @Value("${verbot.workspace.default-dir:}") String defaultDir) {
+            @Value("${verbot.workspace.default-dir:}") String defaultDir,
+            @Value("${verbot.workspace.host-drives:}") String hostDrives,
+            @Value("${verbot.workspace.host-drive-container-root:/host}") String driveContainerRoot,
+            @Value("${verbot.workspace.output-host-root:}") String outputHostRoot,
+            @Value("${verbot.workspace.output-container-root:" + DEFAULT_OUTPUT_CONTAINER_ROOT + "}")
+            String outputContainerRoot) {
         this(guard, parseHostRoot(hostRoot), normalizeContainerRoot(containerRoot),
-                resolveDefaultRoot(defaultDir, normalizeContainerRoot(containerRoot)));
+                resolveDefaultRoot(defaultDir, normalizeContainerRoot(containerRoot)),
+                parseDriveLetters(hostDrives), normalizeContainerRoot(driveContainerRoot),
+                parseHostRoot(outputHostRoot), normalizeContainerRoot(outputContainerRoot));
     }
 
     /** 显式构造（单测注入临时目录；不访问 Spring 配置）。 */
     public WorkspacePathResolver(WorkspacePathGuard guard, Path hostRoot,
                                  String containerRoot, Path defaultRoot) {
         this(guard, hostRoot == null ? null : parseHostRoot(hostRoot.toString()),
-                normalizeContainerRoot(containerRoot), defaultRoot);
+                normalizeContainerRoot(containerRoot), defaultRoot, List.of(), DEFAULT_DRIVE_CONTAINER_ROOT,
+                null, DEFAULT_OUTPUT_CONTAINER_ROOT);
+    }
+
+    /**
+     * 文本构造（单测/兼容旧调用）：宿主根、容器根、默认根都以文本传入；不开放整盘。
+     */
+    public WorkspacePathResolver(WorkspacePathGuard guard, String hostRoot,
+                                 String containerRoot, String defaultDir) {
+        this(guard, parseHostRoot(hostRoot), normalizeContainerRoot(containerRoot),
+                resolveDefaultRoot(defaultDir, normalizeContainerRoot(containerRoot)),
+                List.of(), DEFAULT_DRIVE_CONTAINER_ROOT, null, DEFAULT_OUTPUT_CONTAINER_ROOT);
     }
 
     /**
@@ -110,15 +148,37 @@ public class WorkspacePathResolver {
             WorkspacePathGuard guard, String hostRoot, String containerRoot,
             Path defaultRoot) {
         return new WorkspacePathResolver(guard, parseHostRoot(hostRoot),
-                normalizeContainerRoot(containerRoot), defaultRoot);
+                normalizeContainerRoot(containerRoot), defaultRoot, List.of(),
+                DEFAULT_DRIVE_CONTAINER_ROOT, null, DEFAULT_OUTPUT_CONTAINER_ROOT);
+    }
+
+    /**
+     * 支持「宿主盘符 → 容器挂载点」的构造（单测/诊断用）。
+     *
+     * @param driveLetters 形如 {@code ["C","D"]}；容器路径为 {@code /host/c}、{@code /host/d}
+     */
+    public static WorkspacePathResolver forPortableDrives(
+            WorkspacePathGuard guard, String hostRoot, String containerRoot,
+            Path defaultRoot, List<String> driveLetters, String driveContainerRoot) {
+        return new WorkspacePathResolver(guard, parseHostRoot(hostRoot),
+                normalizeContainerRoot(containerRoot), defaultRoot,
+                parseDriveLetters(String.join(",", driveLetters)),
+                normalizeContainerRoot(driveContainerRoot),
+                null, DEFAULT_OUTPUT_CONTAINER_ROOT);
     }
 
     private WorkspacePathResolver(WorkspacePathGuard guard, String hostRootText,
-                                  String containerRoot, Path defaultRoot) {
+                                  String containerRoot, Path defaultRoot,
+                                  List<String> driveLetters, String driveContainerRoot,
+                                  String outputHostRootText, String outputContainerRoot) {
         this.guard = guard;
         this.hostRootText = hostRootText;
         this.hostRoot = hostRootText == null ? null : Paths.get(hostRootText);
         this.containerRoot = normalizeContainerRoot(containerRoot);
+        this.driveContainerRoot = normalizeContainerRoot(driveContainerRoot);
+        this.driveLetters = List.copyOf(driveLetters);
+        this.outputHostRootText = outputHostRootText;
+        this.outputContainerRoot = normalizeContainerRoot(outputContainerRoot);
         this.defaultRoot = (defaultRoot == null
                 ? Paths.get(DEFAULT_HOST_DIR)
                 : defaultRoot).toAbsolutePath().normalize();
@@ -140,14 +200,15 @@ public class WorkspacePathResolver {
      * @param inputPath      调用方原样传入的路径（空串 = 未选择）
      * @param normalizedPath 规范化后的最终工作区（Agent/Python 使用的路径真源；空串 = 待懒创建）
      * @param displayPath    UI 展示用路径（与 normalizedPath 同值，便于未来加「相对挂载点」展示）
+     * @param hostPath       宿主机可打开的路径（容器部署为 host-root 反向映射；开发机与 normalized 同值）
      * @param lazyDefault    是否「默认工作区」语义（首次发送时才真正建目录）
      */
     public record Resolved(String inputPath, String normalizedPath, String displayPath,
-                           boolean lazyDefault) {
+                           String hostPath, boolean lazyDefault) {
 
         /** 未选择工作区（只读解析口径：不建目录）。 */
         public static Resolved unselected() {
-            return new Resolved("", "", "", true);
+            return new Resolved("", "", "", "", true);
         }
 
         public boolean isEmpty() {
@@ -172,23 +233,42 @@ public class WorkspacePathResolver {
         String input = raw.trim();
         String portable = parsePortableAbsolute(input, "工作区路径");
 
-        if (hostRootText != null) {
-            String mapped = mapHostToContainer(portable);
+        // 0) 产出目录是嵌套挂载：必须先于主工作区根映射（宿主 output → /workspaces/output）
+        if (outputHostRootText != null) {
+            String mapped = mapHostToContainer(portable, outputHostRootText, outputContainerRoot);
             if (mapped != null) {
-                String canonical = guard.normalizeWorkspace(mapped);
-                return new Resolved(input, canonical, canonical, false);
+                return resolved(input, guard.normalizeWorkspace(mapped));
             }
-            if (isContainerPath(portable)) {
-                String canonical = guard.normalizeWorkspace(portable);
-                return new Resolved(input, canonical, canonical, false);
-            }
-            // 不泄露宿主根配置：只说明「不在允许范围内」
-            log.warn("工作区既不在宿主根内也不是容器路径，拒绝：{}", input);
-            throw new BusinessException(ResultCode.FORBIDDEN, "工作区不在允许的宿主根目录内");
         }
 
-        String canonical = guard.normalizeWorkspace(input);
-        return new Resolved(input, canonical, canonical, false);
+        // 1) 专用工作区根映射（旧行为，优先）
+        if (hostRootText != null) {
+            String mapped = mapHostToContainer(portable, hostRootText, containerRoot);
+            if (mapped != null) {
+                return resolved(input, guard.normalizeWorkspace(mapped));
+            }
+        }
+
+        // 2) 整盘映射（桌面端选择任意本地磁盘项目，additive）
+        for (String drive : driveLetters) {
+            String mapped = mapHostToContainer(portable, drive + ":", driveMountRoot(drive));
+            if (mapped != null) {
+                return resolved(input, guard.normalizeWorkspace(mapped));
+            }
+        }
+
+        if (isContainerPath(portable)) {
+            return resolved(input, guard.normalizeWorkspace(portable));
+        }
+
+        // 未做任何宿主映射（开发机直跑）：沿用旧行为，交给白名单校验
+        if (hostRootText == null && driveLetters.isEmpty()) {
+            return resolved(input, guard.normalizeWorkspace(input));
+        }
+
+        // 不泄露宿主根配置：只说明「不在允许范围内」
+        log.warn("工作区既不在宿主根内也不是容器路径，拒绝：{}", input);
+        throw new BusinessException(ResultCode.FORBIDDEN, "工作区不在允许的宿主根目录内");
     }
 
     /**
@@ -226,7 +306,53 @@ public class WorkspacePathResolver {
             throw new BusinessException(ResultCode.INTERNAL_ERROR, "默认工作区创建失败");
         }
         String canonical = guard.normalizeWorkspace(dir.toString());
-        return new Resolved("", canonical, canonical, true);
+        return new Resolved("", canonical, canonical, toHostPath(canonical), true);
+    }
+
+    /**
+     * 容器路径 → 宿主机路径（反向映射，供「打开资源管理器」）。
+     *
+     * <p>未配置 host-root（开发机）时原样返回规范化路径；已配置时把
+     * {@code containerRoot/...} 还原为 {@code hostRoot/...}；不属于容器根且
+     * 不是宿主路径的输入原样返回（调用方仅用于展示/打开，不做安全判定）。</p>
+     */
+    public String toHostPath(String workspacePath) {
+        if (workspacePath == null || workspacePath.isBlank()) {
+            return "";
+        }
+        String path = lexicalNormalize(workspacePath);
+        // 产出目录（嵌套挂载）：/workspaces/output → 宿主 output 根；必须先于主工作区根
+        if (outputHostRootText != null) {
+            if (path.equals(outputContainerRoot)) {
+                return outputHostRootText;
+            }
+            if (path.startsWith(outputContainerRoot + "/")) {
+                String relative = path.substring(outputContainerRoot.length() + 1);
+                return lexicalNormalize(outputHostRootText + "/" + relative);
+            }
+        }
+        // 整盘挂载：/host/c/... → C:/...
+        for (String drive : driveLetters) {
+            String mountRoot = driveMountRoot(drive);
+            if (path.equals(mountRoot)) {
+                return drive + ":/";
+            }
+            if (path.startsWith(mountRoot + "/")) {
+                String relative = path.substring(mountRoot.length() + 1);
+                return lexicalNormalize(drive + ":/" + relative);
+            }
+        }
+        if (hostRootText == null) {
+            return path;
+        }
+        if (path.equals(containerRoot)) {
+            return hostRootText;
+        }
+        if (path.startsWith(containerRoot + "/")) {
+            String relative = path.substring(containerRoot.length() + 1);
+            return lexicalNormalize(hostRootText + "/" + relative);
+        }
+        return path;
     }
 
     /** 默认工作区目录名：{@code yyyyMMdd-HHmmss-<suffix>}（suffix 已净化）。 */
@@ -258,9 +384,26 @@ public class WorkspacePathResolver {
     // 内部实现
     // ---------------------------------------------------------------------
 
+    /**
+     * 解析结果装配：拒绝「整个挂载根/磁盘根」作为工作区（必须选具体项目文件夹）。
+     */
+    private Resolved resolved(String input, String canonical) {
+        if (canonical.equals(containerRoot)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "请选择工作区根目录下的具体项目文件夹，不能直接使用根目录");
+        }
+        for (String drive : driveLetters) {
+            if (canonical.equals(driveMountRoot(drive))) {
+                throw new BusinessException(ResultCode.PARAM_INVALID,
+                        "请选择磁盘中的具体项目文件夹，不能直接使用磁盘根目录");
+            }
+        }
+        return new Resolved(input, canonical, canonical, toHostPath(canonical), false);
+    }
+
     /** 宿主路径 → 容器路径；不在宿主根内返回 null（由调用方决定透传或拒绝）。 */
-    private String mapHostToContainer(String portable) {
-        String root = hostRootText;
+    private String mapHostToContainer(String portable, String hostRoot, String containerRoot) {
+        String root = hostRoot;
         boolean windows = isWindowsAbsolute(root) || isWindowsAbsolute(portable);
         boolean same = windows ? portable.equalsIgnoreCase(root) : portable.equals(root);
         if (same) {
@@ -283,9 +426,40 @@ public class WorkspacePathResolver {
         return mapped;
     }
 
-    /** 输入是否已经是容器路径（容器内 JVM 的挂载点路径）。 */
+    /** 输入是否已经是容器路径（容器内 JVM 的挂载点路径：/workspaces 或 /host/x）。 */
     private boolean isContainerPath(String portable) {
-        return portable.equals(containerRoot) || portable.startsWith(containerRoot + "/");
+        if (portable.equals(containerRoot) || portable.startsWith(containerRoot + "/")) {
+            return true;
+        }
+        for (String drive : driveLetters) {
+            String mountRoot = driveMountRoot(drive);
+            if (portable.equals(mountRoot) || portable.startsWith(mountRoot + "/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 盘符在容器内的挂载点（{@code C} → {@code /host/c}）。 */
+    private String driveMountRoot(String drive) {
+        return driveContainerRoot + "/" + drive.toLowerCase(Locale.ROOT);
+    }
+
+    /** 解析盘符列表：接受 {@code "C,D,E"} / {@code "C;D"} / {@code "C:\"} 等写法。 */
+    private static List<String> parseDriveLetters(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> letters = new ArrayList<>();
+        for (String token : raw.split("[;,\\s]+")) {
+            String value = token.trim().toUpperCase(Locale.ROOT)
+                    .replace(":", "").replace("\\", "").replace("/", "");
+            if (value.length() == 1 && value.charAt(0) >= 'A' && value.charAt(0) <= 'Z'
+                    && !letters.contains(value)) {
+                letters.add(value);
+            }
+        }
+        return List.copyOf(letters);
     }
 
     /**

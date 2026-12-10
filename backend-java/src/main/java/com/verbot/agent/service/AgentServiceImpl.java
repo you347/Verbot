@@ -34,10 +34,13 @@ import com.verbot.agent.mapper.WorkflowSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
+import com.verbot.agent.support.AgentModelResolver;
 import com.verbot.common.api.PageResult;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
+import com.verbot.model.entity.Model;
+import com.verbot.model.mapper.ModelMapper;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.workspace.service.WorkspaceService;
@@ -145,6 +148,8 @@ public class AgentServiceImpl implements AgentService {
 
     private final ApiKeyMapper apiKeyMapper;
 
+    private final ModelMapper modelMapper;
+
     private final TaskMapper taskMapper;
 
     private final PythonInternalClient pythonInternalClient;
@@ -162,6 +167,7 @@ public class AgentServiceImpl implements AgentService {
     public AgentServiceImpl(AgentMapper agentMapper,
                             AgentSkillMapper agentSkillMapper,
                             ApiKeyMapper apiKeyMapper,
+                            ModelMapper modelMapper,
                             TaskMapper taskMapper,
                             PythonInternalClient pythonInternalClient,
                             AesUtils aesUtils,
@@ -172,6 +178,7 @@ public class AgentServiceImpl implements AgentService {
         this.agentMapper = agentMapper;
         this.agentSkillMapper = agentSkillMapper;
         this.apiKeyMapper = apiKeyMapper;
+        this.modelMapper = modelMapper;
         this.taskMapper = taskMapper;
         this.pythonInternalClient = pythonInternalClient;
         this.aesUtils = aesUtils;
@@ -355,7 +362,16 @@ public class AgentServiceImpl implements AgentService {
         agent.setSystemPrompt(request.getSystemPrompt());
         agent.setApiKeyId(request.getApiKeyId());
         agent.setModelName(request.getModelName());
+        if (request.getModelId() != null) {
+            Model model = requireActiveOwnedModel(userId, request.getModelId());
+            agent.setModelId(model.getId());
+            agent.setApiKeyId(model.getApiKeyId());
+            agent.setModelName(model.getModelName());
+        }
         agent.setMaxTurns(request.getMaxTurns() != null ? request.getMaxTurns() : DEFAULT_MAX_TURNS);
+        agent.setMaxContextTokens(normalizeMaxContextTokens(request.getMaxContextTokens()));
+        agent.setAvatarType(normalizeOptionalText(request.getAvatarType()));
+        agent.setAvatarColor(normalizeOptionalText(request.getAvatarColor()));
         agent.setMemoryEnabled(request.getMemoryEnabled() != null ? request.getMemoryEnabled() : Boolean.TRUE);
         agent.setTemperature(request.getTemperature() != null ? request.getTemperature() : DEFAULT_TEMPERATURE);
         agent.setWorkspacePath(request.getWorkspacePath());
@@ -380,6 +396,10 @@ public class AgentServiceImpl implements AgentService {
         Agent update = new Agent();
         update.setId(agentId);
         boolean changed = false;
+        boolean clearModelId = false;
+        boolean clearMaxContext = false;
+        boolean clearAvatarType = false;
+        boolean clearAvatarColor = false;
         if (request.getName() != null) {
             ensureNameAvailable(userId, request.getName(), agentId);
             update.setName(request.getName());
@@ -393,9 +413,18 @@ public class AgentServiceImpl implements AgentService {
             update.setSystemPrompt(request.getSystemPrompt());
             changed = true;
         }
-        if (request.getApiKeyId() != null) {
+        if (request.getModelId() != null) {
+            // 选模型：模型归属 Key 覆盖请求里的 apiKeyId，并同步 model_name 兼容列
+            Model model = requireActiveOwnedModel(userId, request.getModelId());
+            update.setModelId(model.getId());
+            update.setApiKeyId(model.getApiKeyId());
+            update.setModelName(model.getModelName());
+            changed = true;
+        } else if (request.getApiKeyId() != null) {
+            // 只改 Key：旧模型绑定失效，需清空 model_id（updateById 忽略 null，故单独置空）
             ensureApiKeyOwned(userId, request.getApiKeyId());
             update.setApiKeyId(request.getApiKeyId());
+            clearModelId = true;
             changed = true;
         }
         if (request.getModelName() != null) {
@@ -405,6 +434,32 @@ public class AgentServiceImpl implements AgentService {
         if (request.getMaxTurns() != null) {
             update.setMaxTurns(request.getMaxTurns());
             changed = true;
+        }
+        if (request.getMaxContextTokens() != null) {
+            if (request.getMaxContextTokens() == 0) {
+                clearMaxContext = true;
+            } else {
+                update.setMaxContextTokens(normalizeMaxContextTokens(request.getMaxContextTokens()));
+                changed = true;
+            }
+        }
+        if (request.getAvatarType() != null) {
+            String avatarType = normalizeOptionalText(request.getAvatarType());
+            if (avatarType == null) {
+                clearAvatarType = true;
+            } else {
+                update.setAvatarType(avatarType);
+                changed = true;
+            }
+        }
+        if (request.getAvatarColor() != null) {
+            String avatarColor = normalizeOptionalText(request.getAvatarColor());
+            if (avatarColor == null) {
+                clearAvatarColor = true;
+            } else {
+                update.setAvatarColor(avatarColor);
+                changed = true;
+            }
         }
         if (request.getMemoryEnabled() != null) {
             update.setMemoryEnabled(request.getMemoryEnabled());
@@ -436,6 +491,24 @@ public class AgentServiceImpl implements AgentService {
         }
         if (changed) {
             agentMapper.updateById(update);
+        }
+        if (clearModelId || clearMaxContext || clearAvatarType || clearAvatarColor) {
+            var wrapper = Wrappers.<Agent>lambdaUpdate()
+                    .eq(Agent::getId, agentId)
+                    .eq(Agent::getUserId, userId);
+            if (clearModelId) {
+                wrapper.set(Agent::getModelId, null);
+            }
+            if (clearMaxContext) {
+                wrapper.set(Agent::getMaxContextTokens, null);
+            }
+            if (clearAvatarType) {
+                wrapper.set(Agent::getAvatarType, null);
+            }
+            if (clearAvatarColor) {
+                wrapper.set(Agent::getAvatarColor, null);
+            }
+            agentMapper.update(null, wrapper);
         }
         if (request.getToolIds() != null) {
             replaceTools(agentId, request.getToolIds());
@@ -493,7 +566,8 @@ public class AgentServiceImpl implements AgentService {
     @Transactional
     AgentActionData start(long userId, long agentId) {
         Agent agent = findOwnedAgent(userId, agentId, true);
-        ApiKey apiKey = loadOwnedApiKey(userId, agent.getApiKeyId());
+        Model model = requireDispatchModel(userId, agent);
+        ApiKey apiKey = loadOwnedApiKey(userId, model != null ? model.getApiKeyId() : agent.getApiKeyId());
         if (apiKey == null) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "Agent 绑定的 API Key 不存在或不属于当前用户");
         }
@@ -505,7 +579,7 @@ public class AgentServiceImpl implements AgentService {
                     agentId, apiKey.getId(), aesUtils.keyFingerprint());
             throw e;
         }
-        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey.getAlias());
+        AgentConfigPayload config = agentConfigAssembler.assemble(agent, apiKey, model);
         pythonInternalClient.startAgent(agentId, new AgentStartPayload(userId, config, plainKey));
 
         agentMapper.update(null, Wrappers.<Agent>lambdaUpdate()
@@ -723,6 +797,39 @@ public class AgentServiceImpl implements AgentService {
         }
     }
 
+    /** 读取当前用户名下的模型；不存在返回 {@code null}（不抛错，供派发区分「无绑定」与「被删」）。 */
+    private Model loadOwnedModel(long userId, Long modelId) {
+        if (modelId == null) {
+            return null;
+        }
+        return modelMapper.selectOne(Wrappers.<Model>lambdaQuery()
+                .eq(Model::getId, modelId)
+                .eq(Model::getUserId, userId)
+                .last("LIMIT 1"));
+    }
+
+    /** 创建/更新 Agent 选模型：必须归属当前用户且处于启用态。 */
+    private Model requireActiveOwnedModel(long userId, Long modelId) {
+        Model model = loadOwnedModel(userId, modelId);
+        if (model == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "模型不存在或不属于当前用户");
+        }
+        if (!Boolean.TRUE.equals(model.getIsActive())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "模型已停用，请先在设置中启用");
+        }
+        return model;
+    }
+
+    /**
+     * 派发/启动前解析 Agent 绑定的模型。
+     *
+     * <p>{@code model_id} 为空 = 旧口径（全局默认），返回 {@code null} 不阻断；
+     * 有绑定但模型被删/停用则显式拒绝，避免静默回落到全局模型造成「假切换」。</p>
+     */
+    private Model requireDispatchModel(long userId, Agent agent) {
+        return AgentModelResolver.resolveForDispatch(modelMapper, userId, agent);
+    }
+
     private void ensureNameAvailable(long userId, String name, Long excludeAgentId) {
         LambdaQueryWrapper<Agent> wrapper = Wrappers.<Agent>lambdaQuery()
                 .eq(Agent::getUserId, userId)
@@ -810,8 +917,12 @@ public class AgentServiceImpl implements AgentService {
         detail.setRoleDescription(agent.getRoleDescription());
         detail.setSystemPrompt(agent.getSystemPrompt());
         detail.setApiKeyId(agent.getApiKeyId());
+        detail.setModelId(agent.getModelId());
         detail.setModelName(agent.getModelName());
         detail.setMaxTurns(agent.getMaxTurns());
+        detail.setMaxContextTokens(agent.getMaxContextTokens());
+        detail.setAvatarType(agent.getAvatarType());
+        detail.setAvatarColor(agent.getAvatarColor());
         detail.setMemoryEnabled(agent.getMemoryEnabled());
         detail.setTemperature(agent.getTemperature());
         detail.setWorkspacePath(agent.getWorkspacePath());
@@ -846,6 +957,9 @@ public class AgentServiceImpl implements AgentService {
         item.setLastRunAt(agent.getLastRunAt());
         item.setIsDeleted(agent.getIsDeleted());
         item.setMemoryEnabled(agent.getMemoryEnabled());
+        item.setMaxContextTokens(agent.getMaxContextTokens());
+        item.setAvatarType(agent.getAvatarType());
+        item.setAvatarColor(agent.getAvatarColor());
         item.setCreatedAt(agent.getCreatedAt());
         return item;
     }
@@ -859,9 +973,33 @@ public class AgentServiceImpl implements AgentService {
         item.setLastRunAt(agent.getLastRunAt());
         item.setIsDeleted(agent.getIsDeleted());
         item.setMemoryEnabled(agent.getMemoryEnabled());
+        item.setMaxContextTokens(agent.getMaxContextTokens());
+        item.setAvatarType(agent.getAvatarType());
+        item.setAvatarColor(agent.getAvatarColor());
         item.setCreatedAt(agent.getCreatedAt());
         item.setExpireAt(agent.getExpireAt());
         return item;
+    }
+
+    /** 0=清除；null=不设；其余钳制到 4000..2,000,000。 */
+    private Integer normalizeMaxContextTokens(Integer value) {
+        if (value == null || value == 0) {
+            return null;
+        }
+        if (value < 4_000 || value > 2_000_000) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "上下文预算需为 0（清除）或 4000–2000000");
+        }
+        return value;
+    }
+
+    /** 空串=清除（回退稳定派生/体型自带色）；null=不设。 */
+    private String normalizeOptionalText(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private int normalizePage(int page) {

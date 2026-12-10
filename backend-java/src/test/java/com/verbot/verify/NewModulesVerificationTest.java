@@ -93,6 +93,8 @@ class NewModulesVerificationTest {
     @Mock
     private AgentMapper agentMapper;
     @Mock
+    private com.verbot.model.mapper.ModelMapper modelMapper;
+    @Mock
     private SkillMapper skillMapper;
     @Mock
     private WorkflowSkillMapper workflowSkillMapper;
@@ -138,7 +140,7 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("apikey.create：明文加密存储 + 只返回掩码，不落明文")
     void apiKeyCreate_encryptsAndMasks() {
-        ApiKeyServiceImpl service = new ApiKeyServiceImpl(apiKeyMapper, agentMapper, new AesUtils(AES_KEY));
+        ApiKeyServiceImpl service = new ApiKeyServiceImpl(apiKeyMapper, agentMapper, modelMapper, new AesUtils(AES_KEY));
 
         ApiKeyCreateRequest request = new ApiKeyCreateRequest();
         request.setProvider("bailian");
@@ -165,7 +167,7 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("apikey.delete：被 Agent 绑定 → 拒绝删除（40301）")
     void apiKeyDelete_whenBound_rejected() {
-        ApiKeyServiceImpl service = new ApiKeyServiceImpl(apiKeyMapper, agentMapper, new AesUtils(AES_KEY));
+        ApiKeyServiceImpl service = new ApiKeyServiceImpl(apiKeyMapper, agentMapper, modelMapper, new AesUtils(AES_KEY));
 
         ApiKey key = new ApiKey();
         key.setId(7L);
@@ -183,7 +185,7 @@ class NewModulesVerificationTest {
     @Test
     @DisplayName("apikey.delete：未被绑定 → 物理删除")
     void apiKeyDelete_whenFree_deletes() {
-        ApiKeyServiceImpl service = new ApiKeyServiceImpl(apiKeyMapper, agentMapper, new AesUtils(AES_KEY));
+        ApiKeyServiceImpl service = new ApiKeyServiceImpl(apiKeyMapper, agentMapper, modelMapper, new AesUtils(AES_KEY));
 
         ApiKey key = new ApiKey();
         key.setId(7L);

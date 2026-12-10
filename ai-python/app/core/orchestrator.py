@@ -6549,6 +6549,43 @@ def _normalize_plan_steps(
     return steps
 
 
+def _agent_llm_override(agent_config: AgentConfig, role: str) -> dict[str, Any]:
+    """构造 ``build_chat_model`` 的 Agent 模型覆盖参数（2026-12-10 多模型切换）。
+
+    <p>口径：</p>
+    <ul>
+      <li>{@code model_name} 为空 = 旧口径（全局默认模型），返回空覆盖；</li>
+      <li>{@code model_base_url} 为空 = 不覆盖（llm.py 回落 API Key/全局设置）；</li>
+      <li>{@code api_key}（SecretStr）解包为明文传入，仅驻留内存；</li>
+      <li>vision 档：模型未声明 {@code supports_vision=True} 时整体不覆盖，
+          回落全局 vision 模型（宁可看不到图，也不把图发给不支持视觉的模型）；</li>
+      <li>{@code enable_thinking} 对 reasoning/chat 档透传（Agent 模型设置里显式开启时），
+          None 时让 llm.py 回落全局/关闭。</li>
+    </ul>
+    """
+    model_name = getattr(agent_config, "model_name", None)
+    if not model_name:
+        return {}
+    if role == "vision" and not bool(getattr(agent_config, "supports_vision", False)):
+        return {}
+    overrides: dict[str, Any] = {"model_name": str(model_name)}
+    base_url = getattr(agent_config, "model_base_url", None)
+    if base_url:
+        overrides["base_url"] = str(base_url)
+    secret = getattr(agent_config, "api_key", None)
+    if secret is not None:
+        overrides["api_key"] = (
+            secret.get_secret_value()
+            if hasattr(secret, "get_secret_value")
+            else str(secret)
+        )
+    if role in ("reasoning", "chat"):
+        thinking = getattr(agent_config, "enable_thinking", None)
+        if thinking is not None:
+            overrides["enable_thinking"] = bool(thinking)
+    return overrides
+
+
 async def _generate_plan_steps(
     agent_config: AgentConfig,
     input_text: str,
@@ -6608,7 +6645,11 @@ async def _generate_plan_steps(
         )
 
     try:
-        model = build_chat_model("reasoning", temperature=0.2)
+        model = build_chat_model(
+            "reasoning",
+            temperature=0.2,
+            **_agent_llm_override(agent_config, "reasoning"),
+        )
     except Exception as exc:  # noqa: BLE001
         logger_.warning("规划模型不可用，降级：%s", type(exc).__name__)
         return [{"order": 1, "description": PLAN_FALLBACK_DESC, "tool": "none"}]
@@ -6768,6 +6809,63 @@ async def _maybe_compress_context(
         )
 
 
+async def _maybe_enforce_context_budget(
+    messages: list[Any],
+    *,
+    agent_config: Optional[AgentConfig] = None,
+    state: Optional[Mapping[str, Any]] = None,
+    task_id: Optional[int] = None,
+    step_order: int = 0,
+) -> None:
+    """Agent 级 token 预算（Token Budget v1）。
+
+    接入点：``_maybe_compress_context`` 之后、``ainvoke`` 之前。
+    只有 ``agent_config.max_context_tokens > 0`` 时才执行；未配置时零改动、零事件。
+    system / 所有 user / 最近 N 条永不改写或删除；工具调用与 ToolMessage 整组处理；
+    任何异常 fail-open，只记 WARN。
+    """
+    max_tokens = int(getattr(agent_config, "max_context_tokens", 0) or 0)
+    if max_tokens <= 0:
+        return
+    try:
+        from app.context.budget import BudgetConfig, enforce_budget  # noqa: WPS433
+
+        result = enforce_budget(messages, BudgetConfig(max_tokens=max_tokens))
+        if result.messages is not messages:
+            messages[:] = result.messages
+        stats = result.stats
+        if stats is None:
+            return
+        logger.info(
+            "上下文预算：before=%s after=%s max=%s summarized=%s dropped=%s task_id=%s step=%s",
+            stats.before_tokens,
+            stats.after_tokens,
+            stats.max_context_tokens,
+            stats.summarized_messages,
+            stats.dropped_messages,
+            task_id,
+            int(step_order or 0),
+        )
+        if task_id:
+            run_id = str((state or {}).get("run_id") or "")
+            await _emit_semantic_event(
+                "context_budget_applied",
+                task_id=task_id,
+                run_id=run_id,
+                semantic_key=(
+                    f"budget:{int(task_id)}:{run_id}:"
+                    f"{max(0, int(step_order or 0))}:{stats.before_tokens}"
+                ),
+                payload=stats.to_event_payload(),
+            )
+    except Exception as exc:  # noqa: BLE001 - 预算是旁路优化，失败必须 fail-open
+        logger.warning(
+            "上下文预算失败（fail-open 沿用原上下文）：task_id=%s err=%s",
+            task_id,
+            type(exc).__name__,
+        )
+
+
 async def _call_llm_for_reply(
     agent_config: AgentConfig,
     conversation_history: list[dict[str, str]],
@@ -6852,7 +6950,11 @@ async def _call_llm_for_reply(
 
     # chat 档即默认档（settings.bailian_model，D10）；工具循环属非推理节点，
     # llm.py 已对非 reasoning 档硬关闭思考模式（§5.3）。
-    model = build_chat_model("chat", temperature=agent_config.temperature)
+    model = build_chat_model(
+        "chat",
+        temperature=agent_config.temperature,
+        **_agent_llm_override(agent_config, "chat"),
+    )
     tool_schemas = _build_tool_schemas(specs) if specs else []
     bound_model = model.bind_tools(tool_schemas) if specs else model
 
@@ -7070,6 +7172,35 @@ async def _call_llm_for_reply(
             failure_streak_count = 1
         return failure_streak_count
 
+    async def _record_reasoning(text: str, started: float) -> None:
+        """思考链：把模型真实思考/意图落成一条无工具步骤（空文本不落，绝不补造）。"""
+        nonlocal step_order
+        summary = _reasoning_summary(text)
+        if not (text and summary):
+            return
+        step_order += 1
+        reasoning_step = step_order
+        if state is not None:
+            await _emit_task_progress(
+                state,
+                step_order=reasoning_step,
+                total_steps=max(max_turns, reasoning_step),
+                progress=min(90, 50 + reasoning_step * 10),
+                step_description=summary,
+                tool_used="",
+            )
+        if task_id is not None:
+            await _report_task_step(
+                task_id=task_id,
+                run_id=step_run_id,
+                step_order=reasoning_step,
+                description=summary,
+                status="done",
+                step_type="subaction",
+                output_result=text,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+
     if seed is not None:
         # AA-18 resume：直接复用暂停前的消息/轮次/熔断计数，避免重建上下文与重放工具。
         seeded_messages = seed.get("messages")
@@ -7127,6 +7258,14 @@ async def _call_llm_for_reply(
         await _maybe_compress_context(
             messages, state=state, task_id=task_id, step_order=step_order
         )
+        # Agent 级 token 预算：未配置 max_context_tokens 时零改动。
+        await _maybe_enforce_context_budget(
+            messages,
+            agent_config=agent_config,
+            state=state,
+            task_id=task_id,
+            step_order=step_order,
+        )
         turn_started = time.perf_counter()
         if task_id is not None:
             # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。
@@ -7176,6 +7315,11 @@ async def _call_llm_for_reply(
         tool_calls = list(getattr(ai, "tool_calls", None) or [])
         if not tool_calls:
             final_text = _message_text(getattr(ai, "content", ""))
+            # 最终回答轮：原生 reasoning_content 同样落思考链；
+            # 不回退正文，避免把最终答案当「思考」重复展示。
+            await _record_reasoning(
+                _reasoning_text_from_ai(ai, fallback_to_content=False), turn_started
+            )
             break
 
         # P1：只读工具可同轮批量；含写/执行/审批的混合批次只执行第一个，
@@ -7199,31 +7343,7 @@ async def _call_llm_for_reply(
 
         # 思考链：把「调用工具前的意图/推理」落成一条无工具步骤。
         # 只记录真实模型输出（reasoning_content 或 content），不生成、不补造。
-        reasoning_text = _reasoning_text_from_ai(ai)
-        reasoning_summary = _reasoning_summary(reasoning_text)
-        if reasoning_text and reasoning_summary:
-            step_order += 1
-            reasoning_step = step_order
-            if state is not None:
-                await _emit_task_progress(
-                    state,
-                    step_order=reasoning_step,
-                    total_steps=max(max_turns, reasoning_step),
-                    progress=min(90, 50 + reasoning_step * 10),
-                    step_description=reasoning_summary,
-                    tool_used="",
-                )
-            if task_id is not None:
-                await _report_task_step(
-                    task_id=task_id,
-                    run_id=step_run_id,
-                    step_order=reasoning_step,
-                    description=reasoning_summary,
-                    status="done",
-                    step_type="subaction",
-                    output_result=reasoning_text,
-                    duration_ms=int((time.perf_counter() - turn_started) * 1000),
-                )
+        await _record_reasoning(_reasoning_text_from_ai(ai), turn_started)
 
         for call in tool_calls:
             name = call.get("name") or ""
@@ -8080,7 +8200,11 @@ async def _call_llm_for_reply(
         messages.append(
             HumanMessage(content="已达到工具调用轮数上限，请基于以上已知信息直接给出最终回复。")
         )
+        summary_started = time.perf_counter()
         summary = await model.ainvoke(messages)
+        await _record_reasoning(
+            _reasoning_text_from_ai(summary, fallback_to_content=False), summary_started
+        )
         final_text = _message_text(getattr(summary, "content", ""))
 
     return final_text or ""
@@ -8628,11 +8752,12 @@ def _message_text(content: Any) -> str:
     return str(content or "")
 
 
-def _reasoning_text_from_ai(ai: Any) -> str:
+def _reasoning_text_from_ai(ai: Any, *, fallback_to_content: bool = True) -> str:
     """提取本轮可展示的思考/意图文本。
 
-    优先使用推理模型单独的 reasoning_content；否则用模型在工具调用前输出的意图说明。
-    不做二次 LLM 摘要，避免额外成本与编造。
+    优先使用推理模型单独的 reasoning_content；``fallback_to_content=True`` 时
+    回退到模型在工具调用前输出的意图说明（最终回答轮应传 False，避免把答案
+    当思考重复展示）。不做二次 LLM 摘要，避免额外成本与编造。
     """
     extra = getattr(ai, "additional_kwargs", None)
     if isinstance(extra, dict):
@@ -8640,6 +8765,8 @@ def _reasoning_text_from_ai(ai: Any) -> str:
             value = extra.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
+    if not fallback_to_content:
+        return ""
     return _message_text(getattr(ai, "content", "")).strip()
 
 

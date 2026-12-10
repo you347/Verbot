@@ -70,7 +70,7 @@ class TaskDelegateBudgetQuotaTest {
         mandateService = mock(TaskMandateService.class);
         writeTxService = mock(TaskWriteTxService.class);
         AgentConfigAssembler assembler = mock(AgentConfigAssembler.class);
-        when(assembler.assemble(any(), any())).thenReturn(new AgentConfigPayload());
+        when(assembler.assemble(any(), any(), any())).thenReturn(new AgentConfigPayload());
 
         when(taskMapper.selectOne(any())).thenReturn(parentTask());
         when(agentMapper.selectOne(any())).thenReturn(childAgent());

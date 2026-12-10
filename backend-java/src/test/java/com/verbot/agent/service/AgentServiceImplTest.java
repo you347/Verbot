@@ -76,6 +76,8 @@ class AgentServiceImplTest {
     @Mock
     private ApiKeyMapper apiKeyMapper;
     @Mock
+    private com.verbot.model.mapper.ModelMapper modelMapper;
+    @Mock
     private TaskMapper taskMapper;
     @Mock
     private PythonInternalClient pythonInternalClient;
@@ -104,7 +106,7 @@ class AgentServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new AgentServiceImpl(agentMapper, agentSkillMapper, apiKeyMapper, taskMapper,
+        service = new AgentServiceImpl(agentMapper, agentSkillMapper, apiKeyMapper, modelMapper, taskMapper,
                 pythonInternalClient, aesUtils, agentConfigAssembler, redisTemplate, objectMapper,
                 workspaceService);
     }
@@ -162,7 +164,7 @@ class AgentServiceImplTest {
         when(aesUtils.decrypt("AES-CIPHERTEXT")).thenReturn("sk-SECRET-ABCDEF123456");
 
         AgentConfigPayload config = new AgentConfigPayload();
-        when(agentConfigAssembler.assemble(agent, "qq-key")).thenReturn(config);
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(config);
 
         AgentActionData data = service.start(1L, 5L);
 

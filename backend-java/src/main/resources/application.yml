@@ -171,6 +171,16 @@ verbot:
     # 默认工作区根（用户不选工作区时在此懒创建 yyyyMMdd-HHmmss-xxxx）。
     # 留空 = 自动：container-root 真实存在（容器内）用它，否则用项目 .run/verbot-workspace。
     default-dir: ${VERBOT_WORKSPACE_DEFAULT_DIR:}
+    # ── 整盘挂载（2026-12-11，additive）：桌面端可选任意本地磁盘项目 ──────────
+    # 宿主盘符（逗号/分号分隔，如 C,D,E）；每个盘挂到 host-drive-container-root/<小写盘符>。
+    # 例：C:/ → /host/c，D:/ → /host/d。留空 = 不开放整盘（仅 host-root）。
+    host-drives: ${VERBOT_WORKSPACE_HOST_DRIVES:}
+    # 整盘挂载的容器根（需与 compose 的 volumes 目标一致）。
+    host-drive-container-root: ${VERBOT_WORKSPACE_HOST_DRIVE_CONTAINER_ROOT:/host}
+    # 产出目录是嵌套挂载（/workspaces/output）：反向映射必须先于 container-root，
+    # 否则「打开工作区」会把输出目录错误映射到 宿主根/output。
+    output-host-root: ${VERBOT_WORKSPACE_OUTPUT_HOST_ROOT:}
+    output-container-root: ${VERBOT_WORKSPACE_OUTPUT_CONTAINER_ROOT:/workspaces/output}
   # 产出登记/读取的额外允许根（V2-A2，additive；与 Python sandbox_output_path 对齐时配置）。
   # 为空 = 产出文件只允许位于任务 workspace；无 task_id 的回调产出将被拒绝。
   output:

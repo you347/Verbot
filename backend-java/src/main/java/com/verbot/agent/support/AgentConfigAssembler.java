@@ -9,12 +9,14 @@ import com.verbot.agent.dto.response.AgentToolRef;
 import com.verbot.agent.entity.Agent;
 import com.verbot.agent.entity.AgentSkill;
 import com.verbot.agent.entity.AgentWorkflowSkill;
+import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.entity.Skill;
 import com.verbot.agent.entity.WorkflowSkill;
 import com.verbot.agent.mapper.AgentSkillMapper;
 import com.verbot.agent.mapper.AgentWorkflowSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.agent.mapper.WorkflowSkillMapper;
+import com.verbot.model.entity.Model;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -86,17 +88,44 @@ public class AgentConfigAssembler {
         return refs;
     }
 
-    /** 装配下发 Python 的 Agent 完整配置（不含密钥）。 */
+    /** 装配下发 Python 的 Agent 完整配置（不含密钥；旧口径，无模型快照）。 */
     public AgentConfigPayload assemble(Agent agent, String apiKeyAlias) {
+        return assemble(agent, null, null, apiKeyAlias);
+    }
+
+    /**
+     * 装配下发 Python 的 Agent 完整配置（含模型快照，不含密钥）。
+     *
+     * <p>模型快照用于 Python 侧真实切换 LLM：{@code modelName/baseUrl/provider/
+     * enableThinking/supportsVision} 随 {@code agent_config} 下发；密钥由调用方在
+     * 派发时单独写入 {@link AgentConfigPayload#setApiKey(String)}（或启动入参）。</p>
+     */
+    public AgentConfigPayload assemble(Agent agent, ApiKey apiKey, Model model) {
+        return assemble(agent, apiKey, model, apiKey != null ? apiKey.getAlias() : null);
+    }
+
+    private AgentConfigPayload assemble(Agent agent, ApiKey apiKey, Model model, String apiKeyAlias) {
         AgentConfigPayload config = new AgentConfigPayload();
         config.setId(agent.getId());
         config.setUserId(agent.getUserId());
         config.setName(agent.getName());
         config.setRoleDescription(agent.getRoleDescription());
         config.setSystemPrompt(agent.getSystemPrompt());
-        config.setApiKeyId(agent.getApiKeyId());
+        config.setApiKeyId(model != null ? model.getApiKeyId() : agent.getApiKeyId());
         config.setModelName(agent.getModelName());
+        if (model != null) {
+            config.setModelId(model.getId());
+            config.setModelName(model.getModelName());
+            config.setModelProvider(model.getProvider());
+            // 模型 base_url 为空 = 继承所属 API Key；Key 也为空则 Python 回落全局设置
+            config.setModelBaseUrl(model.getBaseUrl() != null
+                    ? model.getBaseUrl()
+                    : (apiKey != null ? apiKey.getBaseUrl() : null));
+            config.setEnableThinking(Boolean.TRUE.equals(model.getEnableThinking()));
+            config.setSupportsVision(Boolean.TRUE.equals(model.getSupportsVision()));
+        }
         config.setMaxTurns(agent.getMaxTurns());
+        config.setMaxContextTokens(agent.getMaxContextTokens());
         config.setMemoryEnabled(agent.getMemoryEnabled());
         config.setTemperature(agent.getTemperature());
         config.setWorkspacePath(agent.getWorkspacePath());

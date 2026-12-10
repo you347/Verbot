@@ -21,6 +21,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -74,6 +75,25 @@ public class GlobalExceptionHandler {
         log.warn("上游服务不可用 code={} message={}", ex.getCode(), ex.getMessage());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
+    }
+
+    /**
+     * 控制器主动抛出的 HTTP 状态（公开渲染入口用）：保留原状态码，不落成 500。
+     *
+     * <p>仅用于 {@code /api/v1/public-workspace/**} 与 {@code /api/v1/public-sites/**}
+     * 这类 iframe 直连的只读入口；业务错误体仍用统一响应格式。</p>
+     */
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ApiResponse<Void>> handleResponseStatus(ResponseStatusException ex) {
+        int status = ex.getStatusCode().value();
+        int code = status == 404 ? ResultCode.NOT_FOUND.getCode()
+                : status == 403 ? ResultCode.FORBIDDEN.getCode()
+                : ResultCode.PARAM_INVALID.getCode();
+        String message = ex.getReason();
+        if (message == null || message.isBlank()) {
+            message = status == 404 ? "资源不存在" : "请求不合法";
+        }
+        return ResponseEntity.status(ex.getStatusCode()).body(ApiResponse.fail(code, message));
     }
 
     /** Sa-Token 未登录 / Token 失效：返回 401 + 冻结码 40101（契约 java-api.yaml）。 */

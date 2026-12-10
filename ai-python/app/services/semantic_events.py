@@ -184,6 +184,19 @@ PYTHON_EVENT_SPECS: dict[str, EventSpec] = {
         False,
         ("before_chars", "after_chars", "dropped_messages", "strategy"),
     ),
+    # Agent 级 token 预算：只有计数与策略名，不含正文/消息内容；旁路可观测 → 非关键。
+    "context_budget_applied": EventSpec(
+        "context_budget_applied",
+        False,
+        (
+            "before_tokens",
+            "after_tokens",
+            "max_context_tokens",
+            "summarized_messages",
+            "dropped_messages",
+            "strategy",
+        ),
+    ),
 }
 
 #: 进程内已成功发送的 event_id（避免同节点重放/重试重复 HTTP；Java 侧仍按 event_id 幂等）。

@@ -10,6 +10,8 @@ fn main() {
                 "pet_get_diagnostics",
                 "pet_set_size_ratio",
                 "desktop_notify",
+                "open_in_explorer",
+                "open_preview_window",
             ]),
         ),
     )

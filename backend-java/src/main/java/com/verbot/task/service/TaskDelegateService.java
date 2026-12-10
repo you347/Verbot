@@ -8,6 +8,10 @@ import com.verbot.agent.entity.ApiKey;
 import com.verbot.agent.mapper.AgentMapper;
 import com.verbot.agent.mapper.ApiKeyMapper;
 import com.verbot.agent.support.AgentConfigAssembler;
+import com.verbot.agent.support.AgentModelResolver;
+import com.verbot.common.util.AesUtils;
+import com.verbot.model.entity.Model;
+import com.verbot.model.mapper.ModelMapper;
 import com.verbot.task.dto.DelegateWriteScope;
 import com.verbot.task.dto.request.InternalDelegateRequest;
 import com.verbot.task.dto.response.InternalDelegateData;
@@ -16,6 +20,7 @@ import com.verbot.task.mapper.TaskMapper;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -135,6 +140,14 @@ public class TaskDelegateService {
     private final AgentConfigAssembler agentConfigAssembler;
 
     private final JdbcTemplate jdbcTemplate;
+
+    /** 模型 Mapper（2026-12-10 多模型切换；字段注入以保持既有单测构造器签名不变）。 */
+    @Autowired(required = false)
+    private ModelMapper modelMapper;
+
+    /** AES 工具（子任务配置内联解密后的 Key；纯单测未注入时不下发密钥）。 */
+    @Autowired(required = false)
+    private AesUtils aesUtils;
 
     public TaskDelegateService(TaskMapper taskMapper,
                                AgentMapper agentMapper,
@@ -357,14 +370,17 @@ public class TaskDelegateService {
             return rejected(ex.getReasonCode(), ex.getMessage());
         }
 
-        // 12) 子 Agent 配置（不含任何密钥；Python 用环境变量 LLM key）
-        ApiKey apiKey = agent.getApiKeyId() == null ? null
+        // 12) 子 Agent 配置（含模型快照；模型绑定时内联解密 Key，供 Python 子 run 使用）
+        Model model = AgentModelResolver.resolveForDispatch(modelMapper, userId, agent);
+        ApiKey apiKey = agent.getApiKeyId() == null && model == null ? null
                 : apiKeyMapper.selectOne(Wrappers.<ApiKey>lambdaQuery()
-                .eq(ApiKey::getId, agent.getApiKeyId())
+                .eq(ApiKey::getId, model != null ? model.getApiKeyId() : agent.getApiKeyId())
                 .eq(ApiKey::getUserId, userId)
                 .last("LIMIT 1"));
-        AgentConfigPayload agentConfig = agentConfigAssembler.assemble(
-                agent, apiKey != null ? apiKey.getAlias() : null);
+        AgentConfigPayload agentConfig = agentConfigAssembler.assemble(agent, apiKey, model);
+        if (apiKey != null && aesUtils != null) {
+            agentConfig.setApiKey(aesUtils.decrypt(apiKey.getEncryptedKey()));
+        }
         // 只收紧：下发给 Python 的技能清单裁到有效工具集（运行时还会按 allowlist 再过滤）
         if (agentConfig.getTools() != null) {
             List<ToolRefPayload> narrowed = new ArrayList<>();

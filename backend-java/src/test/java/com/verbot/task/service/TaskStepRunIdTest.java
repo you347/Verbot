@@ -148,7 +148,7 @@ class TaskStepRunIdTest {
         apiKey.setEncryptedKey("ENC");
         when(apiKeyMapper.selectOne(any())).thenReturn(apiKey);
         when(aesUtils.decrypt("ENC")).thenReturn("sk-X");
-        when(agentConfigAssembler.assemble(agent, "k")).thenReturn(new AgentConfigPayload());
+        when(agentConfigAssembler.assemble(agent, apiKey, null)).thenReturn(new AgentConfigPayload());
         when(taskMapper.update(isNull(), any())).thenReturn(1);
 
         TaskRun run = new TaskRun();

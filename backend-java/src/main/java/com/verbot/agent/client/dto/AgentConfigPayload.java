@@ -7,8 +7,10 @@ import java.util.List;
 /**
  * 下发 Python 的 Agent 完整配置，对应 {@code python-internal.yaml#AgentConfig}。
  *
- * <p>字段与 {@code agent_configs} 表逐列对应；本对象<b>不含</b>模型密钥，
- * 密钥由 {@link AgentStartPayload#getApiKey()} 单列下发（N1 裁决）。</p>
+ * <p>字段与 {@code agent_configs} 表逐列对应；2026-12-10 起携带 Agent 绑定的模型快照
+ * （{@code modelId/modelBaseUrl/modelProvider/enableThinking/supportsVision}）与
+ * 派发时一次性下发的解密密钥 {@link #apiKey}（启动路径仍走
+ * {@link AgentStartPayload#getApiKey()} 单列下发）。</p>
  *
  * <p>安全说明：任何情况下都不得在日志中打印本对象（尤其不含密钥，但仍遵循最小暴露原则）。</p>
  */
@@ -28,7 +30,33 @@ public class AgentConfigPayload {
 
     private String modelName;
 
+    /**
+     * 解密后的模型密钥明文（内部下发字段，2026-12-10 追加）。
+     *
+     * <p>安全说明：仅用于派发时一次性下发 Python；<b>禁止</b>出现在任何对外响应、
+     * 日志或异常消息中。</p>
+     */
+    private String apiKey;
+
+    /** 绑定的模型 ID（NULL=旧口径，Python 回落全局模型）。 */
+    private Long modelId;
+
+    /** 模型自定义 base_url（NULL=继承 API Key 的 base_url）。 */
+    private String modelBaseUrl;
+
+    /** 模型提供商（建时从 API Key 复制）。 */
+    private String modelProvider;
+
+    /** reasoning 档是否透传 thinking（NULL=回落全局设置）。 */
+    private Boolean enableThinking;
+
+    /** 是否支持图像输入（vision 档可用该模型）。 */
+    private Boolean supportsVision;
+
     private Integer maxTurns;
+
+    /** Agent 级上下文预算（token）；NULL=沿用全局压缩。 */
+    private Integer maxContextTokens;
 
     private Boolean memoryEnabled;
 
@@ -132,12 +160,68 @@ public class AgentConfigPayload {
         this.modelName = modelName;
     }
 
+    public String getApiKey() {
+        return apiKey;
+    }
+
+    public void setApiKey(String apiKey) {
+        this.apiKey = apiKey;
+    }
+
+    public Long getModelId() {
+        return modelId;
+    }
+
+    public void setModelId(Long modelId) {
+        this.modelId = modelId;
+    }
+
+    public String getModelBaseUrl() {
+        return modelBaseUrl;
+    }
+
+    public void setModelBaseUrl(String modelBaseUrl) {
+        this.modelBaseUrl = modelBaseUrl;
+    }
+
+    public String getModelProvider() {
+        return modelProvider;
+    }
+
+    public void setModelProvider(String modelProvider) {
+        this.modelProvider = modelProvider;
+    }
+
+    public Boolean getEnableThinking() {
+        return enableThinking;
+    }
+
+    public void setEnableThinking(Boolean enableThinking) {
+        this.enableThinking = enableThinking;
+    }
+
+    public Boolean getSupportsVision() {
+        return supportsVision;
+    }
+
+    public void setSupportsVision(Boolean supportsVision) {
+        this.supportsVision = supportsVision;
+    }
+
     public Integer getMaxTurns() {
         return maxTurns;
     }
 
     public void setMaxTurns(Integer maxTurns) {
         this.maxTurns = maxTurns;
+    }
+
+    public Integer getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(Integer maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
     }
 
     public Boolean getMemoryEnabled() {

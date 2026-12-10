@@ -11,6 +11,8 @@ import com.verbot.apikey.dto.response.ApiKeyItem;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
+import com.verbot.model.entity.Model;
+import com.verbot.model.mapper.ModelMapper;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -54,11 +56,15 @@ public class ApiKeyServiceImpl implements ApiKeyService {
 
     private final AgentMapper agentMapper;
 
+    private final ModelMapper modelMapper;
+
     private final AesUtils aesUtils;
 
-    public ApiKeyServiceImpl(ApiKeyMapper apiKeyMapper, AgentMapper agentMapper, AesUtils aesUtils) {
+    public ApiKeyServiceImpl(ApiKeyMapper apiKeyMapper, AgentMapper agentMapper,
+                             ModelMapper modelMapper, AesUtils aesUtils) {
         this.apiKeyMapper = apiKeyMapper;
         this.agentMapper = agentMapper;
+        this.modelMapper = modelMapper;
         this.aesUtils = aesUtils;
     }
 
@@ -127,6 +133,13 @@ public class ApiKeyServiceImpl implements ApiKeyService {
         long userId = requireLoginUserId();
         findOwnedKey(userId, keyId);
 
+        // Key → Model → Agent 三重引用：先看模型层，再看到 Agent 的直绑，逐层给明确错误。
+        long boundModels = modelMapper.selectCount(Wrappers.<Model>lambdaQuery()
+                .eq(Model::getApiKeyId, keyId)
+                .eq(Model::getUserId, userId));
+        if (boundModels > 0) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "该 API Key 已关联模型，请先删除关联模型");
+        }
         long boundAgents = agentMapper.selectCount(Wrappers.<Agent>lambdaQuery()
                 .eq(Agent::getApiKeyId, keyId));
         if (boundAgents > 0) {

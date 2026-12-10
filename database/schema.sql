@@ -119,6 +119,30 @@ CREATE TABLE api_keys (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='API密钥管理表';
 
 -- ----------------------------------------------------------------------------
+-- 2.1 models — 用户添加的模型（与 api_keys 解耦：一把 Key 可挂多个模型）
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS models;
+CREATE TABLE models (
+  id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '模型ID，主键',
+  user_id          BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，外键→users.id',
+  api_key_id       BIGINT UNSIGNED NOT NULL COMMENT '归属 API Key ID，外键→api_keys.id（建后不可改）',
+  provider         VARCHAR(30)     NOT NULL COMMENT '模型提供商（建时从 API Key 复制）',
+  model_name       VARCHAR(100)    NOT NULL COMMENT '传给 LLM 的真实模型名',
+  display_name     VARCHAR(50)     NOT NULL COMMENT '界面展示名',
+  base_url         VARCHAR(200)    DEFAULT NULL COMMENT 'API 基础 URL；NULL=继承 API Key',
+  supports_vision  TINYINT         NOT NULL DEFAULT 0 COMMENT '是否支持图像输入：1=是 0=否',
+  enable_thinking  TINYINT         NOT NULL DEFAULT 0 COMMENT 'chat/reasoning 档是否透传 thinking：1=是 0=否',
+  is_active        TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用 0=停用（停用后不可被选中/派发）',
+  sort_order       INT             NOT NULL DEFAULT 0 COMMENT '输入条展示排序（小在前）',
+  created_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_models_user_key_model (user_id, api_key_id, model_name),
+  KEY idx_models_user_active (user_id, is_active, sort_order),
+  KEY idx_models_api_key_id (api_key_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户添加的模型表';
+
+-- ----------------------------------------------------------------------------
 -- 3. user_settings — 用户设置表（与 users 一对一）
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS user_settings;
@@ -154,8 +178,12 @@ CREATE TABLE agent_configs (
   role_description VARCHAR(500)    NOT NULL COMMENT '身份职能描述',
   system_prompt    TEXT            NOT NULL COMMENT '系统提示词',
   api_key_id       BIGINT UNSIGNED NOT NULL COMMENT '绑定的 API Key ID，外键→api_keys.id',
-  model_name       VARCHAR(50)     DEFAULT NULL COMMENT '覆盖 API Key 默认模型（可选）',
+  model_id         BIGINT UNSIGNED DEFAULT NULL COMMENT '绑定的模型 ID，外键→models.id（NULL=沿用旧 api_key/model_name 口径）',
+  model_name       VARCHAR(100)    DEFAULT NULL COMMENT '覆盖 API Key 默认模型（可选；由 model_id 同步写入，兼容旧数据）',
   max_turns        INT             NOT NULL DEFAULT 20 COMMENT '最大对话轮数',
+  max_context_tokens INT UNSIGNED  DEFAULT NULL COMMENT 'Agent 级上下文预算（token）；NULL=沿用全局压缩',
+  avatar_type      VARCHAR(20)     DEFAULT NULL COMMENT 'BotAvatar 体型；NULL=按 id/name 稳定派生',
+  avatar_color     VARCHAR(20)     DEFAULT NULL COMMENT 'BotAvatar 身体颜色（#rrggbb）；NULL=用体型自带色',
   memory_enabled   TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用记忆系统：1=启用 0=关闭',
   temperature      DECIMAL(3,2)    NOT NULL DEFAULT 0.70 COMMENT 'LLM 温度参数',
   workspace_path   VARCHAR(500)    DEFAULT NULL COMMENT '工作区路径（文件操作白名单）',
@@ -168,7 +196,10 @@ CREATE TABLE agent_configs (
   PRIMARY KEY (id),
   KEY idx_agent_configs_user_id_is_deleted (user_id, is_deleted),
   KEY idx_agent_configs_user_id_status (user_id, status),
-  KEY idx_agent_configs_is_deleted_expire_at (is_deleted, expire_at)
+  KEY idx_agent_configs_is_deleted_expire_at (is_deleted, expire_at),
+  KEY idx_agent_configs_model_id (model_id),
+  CONSTRAINT chk_agent_configs_max_context_tokens
+    CHECK (max_context_tokens IS NULL OR max_context_tokens BETWEEN 4000 AND 2000000)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='智能体配置表';
 
 -- ----------------------------------------------------------------------------
@@ -706,7 +737,7 @@ CREATE TABLE llm_usage (
   task_id       BIGINT UNSIGNED DEFAULT NULL COMMENT '关联任务ID，外键→tasks.id',
   run_id        VARCHAR(36)     DEFAULT NULL COMMENT '来源运行 ID（task_runs.run_id；R-07）；NULL=未知/系统级',
   prefix_hash   CHAR(64)        DEFAULT NULL COMMENT '请求稳定前缀 SHA-256（P0.3 A/B；NULL=未采集，不得伪造）',
-  model_name    VARCHAR(50)     NOT NULL COMMENT '模型名（如 qwen-plus）',
+  model_name    VARCHAR(100)    NOT NULL COMMENT '模型名（如 qwen-plus；对齐 models.model_name 上限 100）',
   input_tokens  INT             DEFAULT NULL COMMENT '输入 Token',
   output_tokens INT             DEFAULT NULL COMMENT '输出 Token',
   llm_calls     INT             NOT NULL DEFAULT 0 COMMENT 'LLM 调用次数',
@@ -1534,6 +1565,54 @@ CREATE TABLE task_run_recoveries (
 
 -- H3-01 增量合计：新增 1 张表（task_run_recoveries）；
 -- 新增后 schema.sql 共 45 张表（44 + 1）。
+
+-- ============================================================================
+-- 右侧栏增强增量（2026-12-10，additive）：deployed_sites / integration_dispatches
+-- ============================================================================
+--   为什么需要：右侧栏新增「部署站点」与「Kwey/DayMind 派发」能力，需要可追溯真源。
+--   边界：deployed_sites 不复制文件，只登记 token → 工作区路径的只读映射；
+--     integration_dispatches 只存派发摘要与外部引用，不存正文/密钥；均不建物理外键。
+--   迁移脚本见 database/migrations/2026-12-10_sidebar_sites_dispatch.sql
+--   （回滚脚本同目录 2026-12-10_sidebar_sites_dispatch_rollback.sql）。
+DROP TABLE IF EXISTS deployed_sites;
+CREATE TABLE deployed_sites (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '站点ID，主键',
+  user_id        BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（逻辑关联 users.id）',
+  task_id        BIGINT UNSIGNED NOT NULL COMMENT '来源任务ID（逻辑关联 tasks.id）',
+  name           VARCHAR(100)    NOT NULL COMMENT '站点名称（用户可读）',
+  workspace_path VARCHAR(500)    NOT NULL COMMENT '发布时工作区绝对路径快照',
+  entry_path     VARCHAR(500)    NOT NULL DEFAULT 'index.html' COMMENT '入口相对路径（默认 index.html）',
+  token          CHAR(32)        NOT NULL COMMENT '公开访问 token（32 位小写十六进制）',
+  status         VARCHAR(16)     NOT NULL DEFAULT 'active' COMMENT 'active=可访问；paused=暂停',
+  is_deleted     TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除：1=已删除',
+  created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_deployed_sites_token (token),
+  KEY idx_deployed_sites_user_created (user_id, created_at),
+  KEY idx_deployed_sites_task (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='工作区静态站点发布（只读对外服务，不复制文件）';
+
+DROP TABLE IF EXISTS integration_dispatches;
+CREATE TABLE integration_dispatches (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '派发记录ID，主键',
+  user_id      BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（逻辑关联 users.id）',
+  task_id      BIGINT UNSIGNED NOT NULL COMMENT '来源任务ID（逻辑关联 tasks.id）',
+  target       VARCHAR(16)     NOT NULL COMMENT '目标生态：kwey / daymind',
+  title        VARCHAR(200)    NOT NULL COMMENT '派发标题',
+  external_ref VARCHAR(255)    DEFAULT NULL COMMENT '外部引用：kwey 笔记路径 / daymind 任务 id 列表（逗号分隔）',
+  status       VARCHAR(24)     NOT NULL DEFAULT 'created' COMMENT 'created/pending/completed/failed（轮询更新）',
+  detail       TEXT            DEFAULT NULL COMMENT '可读详情（外部返回摘要；不含密钥）',
+  is_deleted   TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除：1=已删除',
+  created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_integration_dispatches_user_created (user_id, created_at),
+  KEY idx_integration_dispatches_task (task_id),
+  KEY idx_integration_dispatches_target_status (target, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Kwey/DayMind 会话派发记录与状态';
+
+-- 右侧栏增强增量合计：新增 2 张表（deployed_sites / integration_dispatches）。
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
