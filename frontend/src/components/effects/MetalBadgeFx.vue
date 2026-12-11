@@ -16,7 +16,13 @@ const props = defineProps<{
 const failed = ref(false)
 const load_badge = () => import('@/react/effects/MetalBadgeIsland')
 
-const island_props = computed(() => ({ text: props.text }))
+const island_props = computed(() => ({
+  text: props.text,
+  /** WebGL2/渲染失败：退回普通 pill */
+  onError: () => {
+    failed.value = true
+  }
+}))
 </script>
 
 <template>

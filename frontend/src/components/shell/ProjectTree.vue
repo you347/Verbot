@@ -19,6 +19,7 @@ import { desktop_open_in_explorer } from '@/api/desktop'
 import type { ProjectItem } from '@/api/projects'
 import type { SessionListItem } from '@/api/session'
 import AppIcon from './AppIcon.vue'
+import ProjectActiveFx from '@/components/effects/ProjectActiveFx.vue'
 
 const emit = defineEmits<{
   'new-task': [project_id: number]
@@ -58,6 +59,14 @@ function toggle_project(project_id: number): void {
 const active_session_id = computed(() =>
   typeof route.params.session_id === 'string' ? route.params.session_id : ''
 )
+
+/** 当前激活项目：优先当前会话所属项目，回退到项目选择器选中的项目 */
+const active_project_id = computed(() => {
+  const current = session_store.sessions.find(
+    (s) => s.session_id === active_session_id.value
+  )
+  return current?.project_id ?? project_store.selected_project_id
+})
 
 /** 会话状态点颜色（真实 last_task_status） */
 const task_dot = (status: string | null): string => status_meta(status).color
@@ -266,33 +275,38 @@ watch(
     <p v-if="project_store.loading && !project_store.projects.length" class="pt__empty">加载中…</p>
 
     <div v-for="group in project_store.tree" :key="group.project.id" class="pt__proj">
-      <div
-        class="pt__proj-row"
-        :class="{ 'is-inbox': group.project.is_inbox }"
-        @click="toggle_project(group.project.id)"
-        @contextmenu.prevent="open_menu($event, { kind: 'project', project: group.project })"
+      <ProjectActiveFx
+        :active="active_project_id === group.project.id"
+        :current="project_store.selected_project_id === group.project.id && !group.project.is_inbox"
       >
-        <AppIcon
-          name="chevronDown"
-          :size="12"
-          class="pt__chev"
-          :class="{ 'is-closed': !is_open(group.project.id) }"
-        />
-        <AppIcon :name="group.project.is_inbox ? 'archive' : 'folder'" :size="15" class="pt__ico" />
-        <span class="pt__name" :title="group.project.workspace_path || group.project.name">
-          {{ group.project.name }}
-        </span>
-        <span v-if="group.sessions.length" class="pt__count">{{ group.sessions.length }}</span>
-        <button
-          type="button"
-          class="pt__more"
-          title="项目菜单"
-          aria-label="项目菜单"
-          @click.stop="open_menu($event, { kind: 'project', project: group.project })"
+        <div
+          class="pt__proj-row"
+          :class="{ 'is-inbox': group.project.is_inbox }"
+          @click="toggle_project(group.project.id)"
+          @contextmenu.prevent="open_menu($event, { kind: 'project', project: group.project })"
         >
-          <AppIcon name="more" :size="14" />
-        </button>
-      </div>
+          <AppIcon
+            name="chevronDown"
+            :size="12"
+            class="pt__chev"
+            :class="{ 'is-closed': !is_open(group.project.id) }"
+          />
+          <AppIcon :name="group.project.is_inbox ? 'archive' : 'folder'" :size="15" class="pt__ico" />
+          <span class="pt__name" :title="group.project.workspace_path || group.project.name">
+            {{ group.project.name }}
+          </span>
+          <span v-if="group.sessions.length" class="pt__count">{{ group.sessions.length }}</span>
+          <button
+            type="button"
+            class="pt__more"
+            title="项目菜单"
+            aria-label="项目菜单"
+            @click.stop="open_menu($event, { kind: 'project', project: group.project })"
+          >
+            <AppIcon name="more" :size="14" />
+          </button>
+        </div>
+      </ProjectActiveFx>
 
       <div v-show="is_open(group.project.id)" class="pt__sessions">
         <RouterLink
