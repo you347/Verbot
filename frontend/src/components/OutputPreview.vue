@@ -20,6 +20,7 @@ import {
   type OutputItem,
   type OutputPreviewData
 } from '@/api/resource'
+import GeneratedImageFx from '@/components/effects/GeneratedImageFx.vue'
 
 interface Props {
   visible: boolean
@@ -344,7 +345,7 @@ function on_close(): void {
           :on-action="on_download"
           :size="'sm'"
         />
-        <img
+        <GeneratedImageFx
           v-else-if="binary_url"
           :src="binary_url"
           :alt="output.file_name"
