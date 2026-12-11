@@ -8,20 +8,23 @@
 import { computed } from 'vue'
 
 import {
-  CONTEXT_MAX_TOKENS,
   CONTEXT_MIN_TOKENS,
-  CONTEXT_STEP_TOKENS,
   context_slider_value,
-  context_value_label
+  context_step,
+  context_value_label,
+  normalize_context_max
 } from '@/utils/contextBudget'
 
 const props = withDefaults(
   defineProps<{
     modelValue: number | null
+    /** 当前模型最大上下文窗口（滑杆上限）；缺省 128K */
+    maxTokens?: number
     disabled?: boolean
     saving?: boolean
   }>(),
   {
+    maxTokens: 128_000,
     disabled: false,
     saving: false
   }
@@ -33,8 +36,10 @@ const emit = defineEmits<{
   reset: []
 }>()
 
-const slider_value = computed(() => context_slider_value(props.modelValue))
-const value_label = computed(() => context_value_label(props.modelValue))
+const slider_max = computed(() => normalize_context_max(props.maxTokens))
+const slider_step = computed(() => context_step(props.maxTokens))
+const slider_value = computed(() => context_slider_value(props.modelValue, props.maxTokens))
+const value_label = computed(() => context_value_label(props.modelValue, props.maxTokens))
 const is_default = computed(() => props.modelValue == null || props.modelValue <= 0)
 
 function on_input(event: Event): void {
@@ -57,12 +62,12 @@ function on_reset(): void {
       class="ctx-budget__range"
       type="range"
       :min="CONTEXT_MIN_TOKENS"
-      :max="CONTEXT_MAX_TOKENS"
-      :step="CONTEXT_STEP_TOKENS"
+      :max="slider_max"
+      :step="slider_step"
       :value="slider_value"
       :disabled="disabled"
       :aria-label="`最大上下文：${value_label}`"
-      :title="disabled ? '先选择 Agent，再设置上下文预算' : `当前：${value_label}（下一轮任务生效）`"
+      :title="disabled ? '先选择 Agent，再设置上下文窗口' : `当前：${value_label}（下一轮任务生效）`"
       @input="on_input"
     />
     <span class="ctx-budget__value" :class="{ 'is-default': is_default }">{{ value_label }}</span>
@@ -73,7 +78,7 @@ function on_reset(): void {
       :disabled="disabled || saving"
       @click="on_reset"
     >
-      恢复默认
+      跟随模型上限
     </button>
     <span v-if="saving" class="ctx-budget__state">保存中…</span>
     <span v-else-if="disabled" class="ctx-budget__state">先选择 Agent</span>

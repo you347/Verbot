@@ -29,7 +29,10 @@ public class SessionMessageRequest {
     /** 新开任务时必填：plan / goal。 */
     private String commandMode;
 
-    /** 新开任务时必填：任务工作区。 */
+    /** 新开任务时所属项目（优先于 workspacePath）；未归档项目不能新建任务。 */
+    private Long projectId;
+
+    /** 新开任务时必填：任务工作区（传了 projectId 时由项目派生，客户端值仅作兼容）。 */
     private String workspacePath;
 
     private List<Attachment> attachments;
@@ -70,6 +73,14 @@ public class SessionMessageRequest {
 
     public void setCommandMode(String commandMode) {
         this.commandMode = commandMode;
+    }
+
+    public Long getProjectId() {
+        return projectId;
+    }
+
+    public void setProjectId(Long projectId) {
+        this.projectId = projectId;
     }
 
     public String getWorkspacePath() {

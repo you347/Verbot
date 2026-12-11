@@ -27,6 +27,9 @@ public class Session {
 
     private Long agentId;
 
+    /** 所属项目 ID（projects.id）；NULL=未归档。 */
+    private Long projectId;
+
     private String workspacePath;
 
     private String title;
@@ -73,6 +76,14 @@ public class Session {
 
     public void setAgentId(Long agentId) {
         this.agentId = agentId;
+    }
+
+    public Long getProjectId() {
+        return projectId;
+    }
+
+    public void setProjectId(Long projectId) {
+        this.projectId = projectId;
     }
 
     public String getWorkspacePath() {

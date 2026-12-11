@@ -79,10 +79,8 @@ const settings_form = reactive({
   tts_status_change: false,
   theme: 'light',
   workspace_paths: '',
-  default_token_budget: ''
 })
 
-const budget_saving = ref(false)
 
 onMounted(async () => {
   profile_form.username = auth.profile?.username ?? ''
@@ -302,29 +300,8 @@ async function load_settings(): Promise<void> {
     settings_form.tts_status_change = settings.value.tts_scenes?.status_change ?? false
     settings_form.theme = settings.value.theme ?? 'light'
     settings_form.workspace_paths = (settings.value.workspace_paths ?? []).join('\n')
-    settings_form.default_token_budget =
-      settings.value.default_token_budget == null ? '' : String(settings.value.default_token_budget)
   } catch {
     // 统一错误提示
-  }
-}
-
-/** 保存默认预算：留空 = 不限制；传 0 后端会清除限制 */
-async function handle_save_budget(): Promise<void> {
-  const raw = String(settings_form.default_token_budget ?? '').trim()
-  if (raw && !/^\d+$/.test(raw)) {
-    ElMessage.warning('预算只能是整数 token 数')
-    return
-  }
-  budget_saving.value = true
-  try {
-    await auth.updateSettings({ default_token_budget: raw ? Number(raw) : 0 })
-    ElMessage.success(raw ? `默认预算已设为 ${Number(raw).toLocaleString('zh-CN')} token` : '已取消预算限制')
-    await load_settings()
-  } catch {
-    // 统一错误提示
-  } finally {
-    budget_saving.value = false
   }
 }
 
@@ -373,7 +350,7 @@ async function handle_save_settings(): Promise<void> {
 </script>
 
 <template>
-  <SettingsLayout title="个人中心" desc="账号、偏好、播报与安全" :groups="GROUPS">
+  <SettingsLayout title="账号与安全" desc="账号、偏好、播报与安全" :groups="GROUPS" embedded>
     <!-- ==================== 账号 ==================== -->
     <section id="account" class="sp-sec">
       <h2 class="sp-sec__title">账号</h2>
@@ -521,18 +498,6 @@ async function handle_save_settings(): Promise<void> {
       </div>
       <p class="pf-note">每行一个路径。任务执行时只允许在这些目录内读写。</p>
 
-      <div class="pf-field">
-        <span class="pf-field__label">默认 token 预算</span>
-        <el-input
-          v-model="settings_form.default_token_budget"
-          placeholder="留空 = 不限制；例如 50000"
-        />
-      </div>
-      <p class="pf-note">
-        新建任务时套用。累计用量达 80% 会在任务里提示，达 100% 立即停止并置为「等待输入」——
-        停在哪一步、花了多少，都能在任务详情和简报里看到。
-      </p>
-
       <div class="pf-acts">
         <button
           v-ripple
@@ -542,15 +507,6 @@ async function handle_save_settings(): Promise<void> {
           @click="handle_save_settings"
         >
           {{ settings_saving ? '保存中…' : '保存设置' }}
-        </button>
-        <button
-          v-ripple
-          type="button"
-          class="pf-btn"
-          :disabled="budget_saving"
-          @click="handle_save_budget"
-        >
-          {{ budget_saving ? '保存中…' : '保存预算' }}
         </button>
       </div>
     </section>

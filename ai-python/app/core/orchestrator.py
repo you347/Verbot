@@ -6580,9 +6580,28 @@ def _agent_llm_override(agent_config: AgentConfig, role: str) -> dict[str, Any]:
             else str(secret)
         )
     if role in ("reasoning", "chat"):
-        thinking = getattr(agent_config, "enable_thinking", None)
-        if thinking is not None:
-            overrides["enable_thinking"] = bool(thinking)
+        # 2026-12-11 思考档位：Agent 覆盖 > 模型档位中间值；模型声明了 thinking_mode 时
+        # 由 llm.py 按厂商形态映射（enable_thinking / thinking_budget / reasoning_effort）。
+        mode = str(getattr(agent_config, "model_thinking_mode", None) or "").strip().lower()
+        levels = [
+            item.strip().lower()
+            for item in str(getattr(agent_config, "model_thinking_levels", None) or "").split(",")
+            if item.strip()
+        ]
+        level = str(getattr(agent_config, "thinking_level", None) or "").strip().lower()
+        if mode and mode != "none":
+            if not level or (levels and level not in levels):
+                level = levels[len(levels) // 2] if levels else "medium"
+            overrides["thinking_mode"] = mode
+            overrides["thinking_level"] = level
+            budget_max = getattr(agent_config, "model_thinking_budget_max", None)
+            if budget_max is not None and int(budget_max) > 0:
+                overrides["thinking_budget_max"] = int(budget_max)
+            overrides["enable_thinking"] = level != "off"
+        else:
+            thinking = getattr(agent_config, "enable_thinking", None)
+            if thinking is not None:
+                overrides["enable_thinking"] = bool(thinking)
     return overrides
 
 
@@ -6809,6 +6828,23 @@ async def _maybe_compress_context(
         )
 
 
+def _effective_context_tokens(agent_config: Optional[AgentConfig]) -> int:
+    """有效上下文窗口：Agent 覆盖优先，否则模型最大值；两者都按模型窗口钳制。
+
+    返回 0 表示未知（不执行预算压缩，保持旧的「未配置不动作」行为）。
+    """
+    if agent_config is None:
+        return 0
+    agent_max = int(getattr(agent_config, "max_context_tokens", 0) or 0)
+    model_window = int(getattr(agent_config, "model_context_window", 0) or 0)
+    effective = agent_max if agent_max > 0 else model_window
+    if effective <= 0:
+        return 0
+    if model_window > 0:
+        effective = min(effective, model_window)
+    return effective
+
+
 async def _maybe_enforce_context_budget(
     messages: list[Any],
     *,
@@ -6820,11 +6856,12 @@ async def _maybe_enforce_context_budget(
     """Agent 级 token 预算（Token Budget v1）。
 
     接入点：``_maybe_compress_context`` 之后、``ainvoke`` 之前。
-    只有 ``agent_config.max_context_tokens > 0`` 时才执行；未配置时零改动、零事件。
+    有效窗口 = Agent 覆盖（``max_context_tokens``）否则模型最大窗口（``model_context_window``），
+    并整体钳制到模型窗口；两者都未知时零改动、零事件（沿用旧的「未配置不动作」口径）。
     system / 所有 user / 最近 N 条永不改写或删除；工具调用与 ToolMessage 整组处理；
     任何异常 fail-open，只记 WARN。
     """
-    max_tokens = int(getattr(agent_config, "max_context_tokens", 0) or 0)
+    max_tokens = _effective_context_tokens(agent_config)
     if max_tokens <= 0:
         return
     try:
@@ -6925,12 +6962,15 @@ async def _call_llm_for_reply(
     # WB-4 收口：步骤事件回填 run 归属（Java 侧 task_events.run_id；缺失时保持 NULL）。
     step_run_id = str(state_view.get("run_id") or "").strip() or None
     # WB-2b：flag 开启时懒连接 MCP server，并把工具合并进 registry（失败只告警）。
-    mcp_enabled = bool(getattr(settings, "ag_mcp_enabled", False))
+    # 2026-12-11：Java 下发的 per-agent ``mcp_servers`` 优先（None=旧口径回落环境配置；
+    # [] = 该 Agent 明确无 MCP，不得沿用上一个 Agent 的工具目录）。
+    agent_mcp_servers = getattr(agent_config, "mcp_servers", None)
+    mcp_enabled = bool(agent_mcp_servers) or bool(getattr(settings, "ag_mcp_enabled", False))
     if mcp_enabled:
         try:
             from app.mcp import runtime as mcp_runtime  # noqa: WPS433
 
-            await mcp_runtime.load_mcp_tools(settings)
+            await mcp_runtime.load_mcp_tools(settings, agent_servers=agent_mcp_servers)
             registry.merge_external_tools(mcp_runtime.cached_tool_specs())
         except Exception as exc:  # noqa: BLE001 - MCP 不可用不得阻断任务
             logger.warning("MCP 工具加载失败（按无 MCP 工具继续）：%s", type(exc).__name__)

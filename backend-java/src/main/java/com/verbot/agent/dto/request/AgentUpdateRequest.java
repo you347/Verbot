@@ -38,6 +38,10 @@ public class AgentUpdateRequest {
     @Max(value = 2_000_000, message = "上下文预算不能超过 2,000,000")
     private Integer maxContextTokens;
 
+    /** Agent 级思考档位覆盖；null=不更新；空字符串=清除并跟随模型默认。 */
+    @Size(max = 16, message = "思考档位长度不能超过 16 个字符")
+    private String thinkingLevel;
+
     /** BotAvatar 体型；null=不更新；空字符串=清除。 */
     @Size(max = 20, message = "头像体型长度不能超过 20 个字符")
     private String avatarType;
@@ -56,6 +60,9 @@ public class AgentUpdateRequest {
     private List<Long> toolIds;
 
     private List<Long> skillIds;
+
+    /** 允许使用的 MCP 服务器 ID 列表；null=不更新。 */
+    private List<Long> mcpServerIds;
 
     /** 能力契约：输入/输出 JSON Schema（可选，object，部分更新）。 */
     private Map<String, Object> capabilityContract;
@@ -131,6 +138,22 @@ public class AgentUpdateRequest {
 
     public void setMaxContextTokens(Integer maxContextTokens) {
         this.maxContextTokens = maxContextTokens;
+    }
+
+    public String getThinkingLevel() {
+        return thinkingLevel;
+    }
+
+    public void setThinkingLevel(String thinkingLevel) {
+        this.thinkingLevel = thinkingLevel;
+    }
+
+    public List<Long> getMcpServerIds() {
+        return mcpServerIds;
+    }
+
+    public void setMcpServerIds(List<Long> mcpServerIds) {
+        this.mcpServerIds = mcpServerIds;
     }
 
     public String getAvatarType() {

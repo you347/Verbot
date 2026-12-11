@@ -7,7 +7,7 @@
  *   - 停用后不可被 Agent 选中/派发，但设置页仍可见（include_inactive=true）；
  *   - 被未删除 Agent 引用的模型不允许删除（后端 40301，页面提示先改绑）。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { listApiKeys, type ApiKey } from '@/api/auth'
 import { ApiError } from '@/api/request'
 import {
@@ -17,8 +17,10 @@ import {
   updateModel,
   type ModelCreateRequest,
   type ModelItem,
-  type ModelUpdateRequest
+  type ModelUpdateRequest,
+  type ThinkingLevel
 } from '@/api/models'
+import { THINKING_LEVEL_LABELS } from '@/api/models'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import Skeleton from '@/components/Skeleton.vue'
@@ -41,11 +43,68 @@ const form = reactive<ModelCreateRequest & { is_active: boolean }>({
   model_name: '',
   display_name: '',
   base_url: '',
+  context_window: 128000,
   supports_vision: false,
   enable_thinking: false,
+  thinking_mode: 'none',
+  thinking_levels: [],
+  thinking_budget_max: null,
   is_active: true,
   sort_order: 0
 })
+
+/** 上下文窗口预设（主流 Agent 常见档位） */
+const CONTEXT_PRESETS = [
+  { label: '128K', value: 128_000 },
+  { label: '200K', value: 200_000 },
+  { label: '300K', value: 300_000 },
+  { label: '600K', value: 600_000 },
+  { label: '1M', value: 1_000_000 },
+  { label: '2M', value: 2_000_000 }
+]
+
+/** 全部可配档位（顺序即 UI 顺序） */
+const ALL_LEVELS: ThinkingLevel[] = ['off', 'low', 'medium', 'high', 'xhigh']
+
+/** 思考形态选项 */
+const THINKING_MODES = [
+  { value: 'none', label: '不开启思考' },
+  { value: 'enable_thinking', label: 'enable_thinking（通义/DeepSeek）' },
+  { value: 'thinking_budget', label: 'thinking_budget（Claude/Gemini 风格）' },
+  { value: 'reasoning_effort', label: 'reasoning_effort（OpenAI o 系）' }
+]
+
+/** 开关与形态联动：开启思考但形态为 none 时自动选 enable_thinking */
+watch(
+  () => form.enable_thinking,
+  (on) => {
+    if (on && form.thinking_mode === 'none') {
+      form.thinking_mode = 'enable_thinking'
+      if (!(form.thinking_levels ?? []).length) {
+        form.thinking_levels = ['low', 'medium', 'high', 'xhigh']
+      }
+    }
+    if (!on) {
+      form.thinking_mode = 'none'
+    }
+  }
+)
+
+/** 形态切换时补默认档位（用户可再改） */
+function on_thinking_mode_change(mode: ModelItem['thinking_mode']): void {
+  if (mode === 'none') {
+    form.thinking_levels = []
+    form.enable_thinking = false
+    return
+  }
+  form.enable_thinking = true
+  if (!(form.thinking_levels ?? []).length) {
+    form.thinking_levels =
+      mode === 'reasoning_effort'
+        ? ['low', 'medium', 'high']
+        : ['low', 'medium', 'high', 'xhigh']
+  }
+}
 
 /** 行数（真实接口返回，不做本地假数据） */
 const row_count = computed(() => models.value.length)
@@ -91,8 +150,12 @@ function reset_form(): void {
   form.model_name = ''
   form.display_name = ''
   form.base_url = ''
+  form.context_window = 128000
   form.supports_vision = false
   form.enable_thinking = false
+  form.thinking_mode = 'none'
+  form.thinking_levels = []
+  form.thinking_budget_max = null
   form.is_active = true
   form.sort_order = 0
 }
@@ -111,8 +174,12 @@ function open_edit(row: ModelItem): void {
   form.model_name = row.model_name
   form.display_name = row.display_name
   form.base_url = row.base_url ?? ''
+  form.context_window = row.context_window ?? 128000
   form.supports_vision = row.supports_vision
   form.enable_thinking = row.enable_thinking
+  form.thinking_mode = row.thinking_mode ?? 'none'
+  form.thinking_levels = [...(row.thinking_levels ?? [])]
+  form.thinking_budget_max = row.thinking_budget_max ?? null
   form.is_active = row.is_active
   form.sort_order = row.sort_order
   dialog_visible.value = true
@@ -128,12 +195,20 @@ async function handle_save(): Promise<void> {
       ElMessage.warning('模型名与展示名不能为空')
       return
     }
+    if (form.thinking_mode !== 'none' && !(form.thinking_levels ?? []).length) {
+      ElMessage.warning('请至少勾选一个思考档位（不需要调档可选择「不开启思考」）')
+      return
+    }
     const payload: ModelCreateRequest = {
       api_key_id: form.api_key_id,
       model_name: form.model_name.trim(),
       display_name: form.display_name.trim(),
+      context_window: form.context_window,
       supports_vision: form.supports_vision,
       enable_thinking: form.enable_thinking,
+      thinking_mode: form.thinking_mode,
+      thinking_levels: form.thinking_levels ?? [],
+      thinking_budget_max: form.thinking_budget_max,
       is_active: form.is_active,
       sort_order: form.sort_order
     }
@@ -158,10 +233,18 @@ async function handle_save(): Promise<void> {
     ElMessage.warning('展示名不能为空')
     return
   }
+  if (form.thinking_mode !== 'none' && !(form.thinking_levels ?? []).length) {
+    ElMessage.warning('请至少勾选一个思考档位（不需要调档可选择「不开启思考」）')
+    return
+  }
   const payload: ModelUpdateRequest = {
     display_name: form.display_name.trim(),
+    context_window: form.context_window,
     supports_vision: form.supports_vision,
     enable_thinking: form.enable_thinking,
+    thinking_mode: form.thinking_mode,
+    thinking_levels: form.thinking_levels ?? [],
+    thinking_budget_max: form.thinking_budget_max,
     is_active: form.is_active,
     sort_order: form.sort_order
   }
@@ -262,8 +345,11 @@ async function handle_delete(row: ModelItem): Promise<void> {
           <span class="mdl-key">{{ key_alias(row.api_key_id) }}</span>
         </span>
         <span class="mdl-caps" role="cell">
+          <span class="mdl-cap is-muted">{{ Math.round((row.context_window || 0) / 1000) }}K</span>
           <span v-if="row.supports_vision" class="mdl-cap">视觉</span>
-          <span v-if="row.enable_thinking" class="mdl-cap">思考</span>
+          <span v-if="row.enable_thinking" class="mdl-cap">
+            思考{{ row.thinking_levels?.length ? `·${row.thinking_levels.length}档` : '' }}
+          </span>
           <span v-if="!row.supports_vision && !row.enable_thinking" class="mdl-cap is-muted">
             通用
           </span>
@@ -320,6 +406,63 @@ async function handle_delete(row: ModelItem): Promise<void> {
           <el-input v-model="form.base_url" maxlength="200" show-word-limit placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
         </el-form-item>
 
+        <el-form-item label="上下文窗口（token，会话滑杆上限）">
+          <div class="mdl-ctx">
+            <el-input-number
+              v-model="form.context_window"
+              :min="1000"
+              :max="4000000"
+              :step="1000"
+              controls-position="right"
+            />
+            <div class="mdl-ctx__presets">
+              <el-button
+                v-for="preset in CONTEXT_PRESETS"
+                :key="preset.value"
+                size="small"
+                text
+                @click="form.context_window = preset.value"
+              >
+                {{ preset.label }}
+              </el-button>
+            </div>
+          </div>
+        </el-form-item>
+
+        <el-form-item label="思考参数形态">
+          <el-select
+            v-model="form.thinking_mode"
+            placeholder="选择厂商参数形态"
+            @change="on_thinking_mode_change"
+          >
+            <el-option v-for="m in THINKING_MODES" :key="m.value" :label="m.label" :value="m.value" />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="支持的思考档位（前端只渲染勾选项）">
+          <el-checkbox-group
+            v-model="form.thinking_levels"
+            :disabled="form.thinking_mode === 'none'"
+          >
+            <el-checkbox v-for="level in ALL_LEVELS" :key="level" :value="level">
+              {{ THINKING_LEVEL_LABELS[level] }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+
+        <el-form-item
+          v-if="form.thinking_mode === 'thinking_budget'"
+          label="「极高」档思考预算上限（token，可选）"
+        >
+          <el-input-number
+            v-model="form.thinking_budget_max"
+            :min="0"
+            :max="200000"
+            :step="1024"
+            controls-position="right"
+          />
+        </el-form-item>
+
         <div class="mdl-switches">
           <label class="mdl-switch">
             <el-switch v-model="form.supports_vision" />
@@ -358,6 +501,18 @@ async function handle_delete(row: ModelItem): Promise<void> {
   background: var(--st-error-tint);
   font-size: 13px;
   color: var(--st-error);
+}
+
+.mdl-ctx {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.mdl-ctx__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
 }
 
 /* 表格：五列网格（模型 / 服务商 / 能力 / 状态 / 操作），行高 56px */

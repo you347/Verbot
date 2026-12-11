@@ -39,6 +39,7 @@ import {
 } from '@/api/agent'
 import { listTasks } from '@/api/task'
 import { listOutputs } from '@/api/resource'
+import { listMcpServers, type McpServerItem } from '@/api/mcp'
 
 const route = useRoute()
 const router = useRouter()
@@ -52,6 +53,8 @@ const agents_error = ref('')
 /** 内置 Skill 加载态与失败信息（页内可见） */
 const skills_loading = ref(false)
 const skills_error = ref('')
+/** MCP 服务器目录（编辑弹窗勾选；全局管理在 设置 → MCP 与集成） */
+const mcp_servers = ref<McpServerItem[]>([])
 
 /** 筛选 / 排序（全部基于真实字段，不引入不存在的度量） */
 const keyword = ref('')
@@ -97,7 +100,6 @@ const form = reactive<AgentCreateRequest>({
   model_id: null,
   model_name: '',
   max_turns: 20,
-  max_context_tokens: null,
   avatar_type: null,
   avatar_color: null,
   memory_enabled: true,
@@ -105,6 +107,7 @@ const form = reactive<AgentCreateRequest>({
   workspace_path: '',
   tool_ids: [],
   skill_ids: [],
+  mcp_server_ids: [],
   capability_tags: []
 })
 
@@ -232,6 +235,15 @@ const skill_options = computed(() =>
   agent_store.skills.map((skill) => ({ label: `${skill.name}（${skill.skill_code}）`, value: skill.id }))
 )
 
+/** 编辑表单：MCP 服务器多选（仅启用项可选；已绑定但停用的仍回显） */
+const mcp_options = computed(() =>
+  mcp_servers.value.map((server) => ({
+    label: `${server.name}${server.enabled ? '' : ' · 已停用'}`,
+    value: server.id,
+    disabled: !server.enabled
+  }))
+)
+
 /* -------------------------------------------------------------------------- */
 /* 数据加载                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -242,6 +254,7 @@ onMounted(async () => {
   load_skills()
   load_api_keys()
   load_models()
+  load_mcp_servers()
   load_stats()
   // 支持 /agents/:agent_id 直达详情（复用既有 agent_detail 路由）
   if (route.params.agent_id) {
@@ -303,6 +316,15 @@ async function load_models(): Promise<void> {
   }
 }
 
+/** 加载 MCP 服务器目录（供编辑弹窗勾选；失败不阻塞页面） */
+async function load_mcp_servers(): Promise<void> {
+  try {
+    mcp_servers.value = await listMcpServers(true)
+  } catch {
+    mcp_servers.value = []
+  }
+}
+
 /** 加载统计：仅累计任务数与产出数为真实值，失败置 null（展示「—」） */
 async function load_stats(): Promise<void> {
   const [tasks_result, outputs_result] = await Promise.allSettled([
@@ -349,7 +371,6 @@ function reset_form(): void {
   form.model_id = null
   form.model_name = ''
   form.max_turns = 20
-  form.max_context_tokens = null
   form.avatar_type = null
   form.avatar_color = null
   form.memory_enabled = true
@@ -357,6 +378,7 @@ function reset_form(): void {
   form.workspace_path = ''
   form.tool_ids = agent_store.tools.filter((tool) => tool.is_active).map((tool) => tool.id)
   form.skill_ids = []
+  form.mcp_server_ids = []
   form.capability_tags = []
 }
 
@@ -397,7 +419,6 @@ async function open_detail(agent_id: number): Promise<void> {
     form.model_id = detail.model_id ?? null
     form.model_name = detail.model_name
     form.max_turns = detail.max_turns
-    form.max_context_tokens = detail.max_context_tokens ?? null
     form.avatar_type = is_agent_avatar_type(detail.avatar_type) ? detail.avatar_type : null
     form.avatar_color = detail.avatar_color ?? null
     form.memory_enabled = detail.memory_enabled
@@ -405,6 +426,7 @@ async function open_detail(agent_id: number): Promise<void> {
     form.workspace_path = detail.workspace_path
     form.tool_ids = detail.tools.map((tool) => tool.id)
     form.skill_ids = detail.skills.map((skill) => skill.id)
+    form.mcp_server_ids = detail.mcp_server_ids ?? []
     form.capability_tags = detail.capability_tags ?? []
     capability_contract_text.value = detail.capability_contract
       ? JSON.stringify(detail.capability_contract, null, 2)
@@ -520,6 +542,10 @@ async function handle_submit(): Promise<void> {
   // 工具目录尚未加载时不要显式提交空数组（后端会把缺省视为“全部启用工具”）。
   if (editing_id.value === null && (form.tool_ids?.length ?? 0) === 0 && agent_store.tools.length === 0) {
     delete payload.tool_ids
+  }
+  // MCP 绑定只支持更新（创建后到编辑弹窗勾选），创建请求不带该字段。
+  if (editing_id.value === null) {
+    delete payload.mcp_server_ids
   }
 
   submitting.value = true
@@ -847,6 +873,26 @@ async function handle_remove(): Promise<void> {
               :value="option.value"
             />
           </el-select>
+        </el-form-item>
+        <el-form-item v-if="editing_id !== null" label="MCP 服务器（设置 → MCP 与集成）">
+          <el-select
+            v-model="form.mcp_server_ids"
+            multiple
+            filterable
+            placeholder="选择该 Agent 可用的 MCP 服务器"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="option in mcp_options"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+              :disabled="option.disabled"
+            />
+          </el-select>
+          <p v-if="!mcp_servers.length" class="ag-model-hint">
+            还没有 MCP 服务器：先到「设置 → MCP 与集成」添加（内置 Gitee / QQ 邮箱）。
+          </p>
         </el-form-item>
         <el-form-item label="能力标签（capability_tags）">
           <el-select

@@ -657,6 +657,160 @@ paths:
           description: 冲突 —— 该 API Key 已被 Agent 绑定，需先解除绑定
 
   # ===========================================================================
+  # 四·〇、MCP 服务器管理（tag: mcp；2026-12-11 追加）
+  # 凭据（env / headers）落库前加密，响应只回掩码，明文永不回显。
+  # ===========================================================================
+  /api/v1/mcp/presets:
+    get:
+      operationId: mcpPresetList
+      tags:
+        - mcp
+      summary: 内置 MCP 预设模板
+      description: 返回 gitee / qqmail 等内置模板，前端据此渲染"添加服务器"表单。
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/McpPreset'
+
+  /api/v1/mcp/servers:
+    get:
+      operationId: mcpServerList
+      tags:
+        - mcp
+      summary: MCP 服务器列表
+      parameters:
+        - name: include_inactive
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/McpServerItem'
+    post:
+      operationId: mcpServerCreate
+      tags:
+        - mcp
+      summary: 添加 MCP 服务器
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpServerCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/McpServerItem'
+        '400':
+          description: 参数不合法（名称冲突 / transport 字段不匹配）
+
+  /api/v1/mcp/servers/{server_id}:
+    patch:
+      operationId: mcpServerUpdate
+      tags:
+        - mcp
+      summary: 更新 MCP 服务器
+      parameters:
+        - name: server_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpServerUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/McpServerItem'
+        '404':
+          description: 服务器不存在或不属于当前用户
+    delete:
+      operationId: mcpServerDelete
+      tags:
+        - mcp
+      summary: 删除 MCP 服务器（软删并解绑所有 Agent）
+      parameters:
+        - name: server_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+
+  /api/v1/mcp/servers/{server_id}/test:
+    post:
+      operationId: mcpServerTest
+      tags:
+        - mcp
+      summary: 测试 MCP 服务器连接并拉取工具目录
+      parameters:
+        - name: server_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 测试完成（成功与否看 ok 字段）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/McpTestResult'
+
+  # ===========================================================================
   # 四·一、模型管理接口（tag: model）
   # 说明：models 与 api_keys 解耦（一把 Key 可挂多个模型）；本组为 2026-12-10 追加。
   # ===========================================================================
@@ -3165,6 +3319,122 @@ paths:
   # 七·补充、会话实体（P4.5，tag: session）
   #   sessions 是一等实体；tasks.session_id 仍是关联列。列表/重命名/删除/历史均走本组接口。
   # ===========================================================================
+  # ---------------------------------------------------------------------------
+  # 项目（2026-12-11）：项目 = 本地文件夹工作区，会话挂在项目下
+  # ---------------------------------------------------------------------------
+  /api/v1/projects:
+    get:
+      operationId: projectList
+      tags:
+        - project
+      summary: 项目列表
+      description: |
+        按用户列出项目。排序：pinned DESC、sort_order ASC、updated_at DESC。
+        默认不含归档项目；is_inbox 的「未归档」项目始终返回，供历史会话兜底。
+      parameters:
+        - name: include_archived
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ProjectItem'
+    post:
+      operationId: projectCreate
+      tags:
+        - project
+      summary: 创建项目
+      description: 工作区必须是当前允许根下的已存在目录；未归档项目不允许手工创建。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreateRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ProjectItem'
+        '400':
+          description: 参数不合法 / 工作区不存在 / 同路径项目已存在
+
+  /api/v1/projects/{project_id}:
+    patch:
+      operationId: projectUpdate
+      tags:
+        - project
+      summary: 更新项目（名称 / 置顶 / 归档）
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ProjectItem'
+        '404':
+          description: 项目不存在或不属于当前用户
+    delete:
+      operationId: projectDelete
+      tags:
+        - project
+      summary: 软删除项目
+      description: |
+        软删项目，项目下会话移入「未归档」项目（不删除会话与任务）。
+        未归档系统项目不可删除。
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
+        '400':
+          description: 未归档项目不可删除
+        '404':
+          description: 项目不存在或不属于当前用户
+
   /api/v1/sessions:
     get:
       operationId: sessionList
@@ -3213,6 +3483,13 @@ paths:
           schema:
             type: string
             maxLength: 50
+        - name: project_id
+          in: query
+          required: false
+          description: 按项目 ID 过滤（2026-12-11 追加）
+          schema:
+            type: integer
+            format: int64
       responses:
         '200':
           description: 查询成功
@@ -9561,6 +9838,20 @@ components:
           type: integer
           nullable: true
           description: 新建任务的默认 token 预算（null = 不限制）
+        default_thinking_level:
+          type: string
+          nullable: true
+          enum:
+            - off
+            - low
+            - medium
+            - high
+            - xhigh
+          description: 全局默认思考档位（2026-12-11 追加）；Agent/模型都未指定时生效
+        ui_prefs_json:
+          type: string
+          nullable: true
+          description: UI 偏好 JSON（字体等；2026-12-11 追加；本机 localStorage 为准，云端仅备份）
 
     UserSettingsResponse:
       allOf:
@@ -9596,6 +9887,20 @@ components:
           description: |
             新建任务的默认 token 预算。传 0 表示清除限制；省略/null 表示不修改
             （与「设为不限制」区分开）。
+        default_thinking_level:
+          type: string
+          nullable: true
+          enum:
+            - off
+            - low
+            - medium
+            - high
+            - xhigh
+          description: 全局默认思考档位；null=不修改
+        ui_prefs_json:
+          type: string
+          nullable: true
+          description: UI 偏好 JSON（字体等）；null=不修改
 
     UserProfile:
       type: object
@@ -9762,12 +10067,38 @@ components:
           type: string
           nullable: true
           description: 自定义 API 基础 URL；空表示继承 API Key
+        context_window:
+          type: integer
+          description: 模型最大上下文窗口（token，2026-12-11 追加）
         supports_vision:
           type: boolean
           description: 是否支持图像输入
         enable_thinking:
           type: boolean
           description: chat/reasoning 档是否透传 thinking
+        thinking_mode:
+          type: string
+          enum:
+            - none
+            - enable_thinking
+            - reasoning_effort
+            - thinking_budget
+          description: 思考参数形态（2026-12-11 追加）
+        thinking_levels:
+          type: array
+          items:
+            type: string
+            enum:
+              - off
+              - low
+              - medium
+              - high
+              - xhigh
+          description: 支持的思考档位（2026-12-11 追加；前端只渲染这些档位）
+        thinking_budget_max:
+          type: integer
+          nullable: true
+          description: 「极高」档对应的思考 token 预算上限（2026-12-11 追加）
         is_active:
           type: boolean
           description: 是否启用
@@ -9803,12 +10134,38 @@ components:
           nullable: true
           maxLength: 200
           description: 自定义 API 基础 URL
+        context_window:
+          type: integer
+          description: 模型最大上下文窗口（token），默认 128000
         supports_vision:
           type: boolean
           description: 是否支持图像输入，默认 false
         enable_thinking:
           type: boolean
           description: chat/reasoning 档是否透传 thinking，默认 false
+        thinking_mode:
+          type: string
+          enum:
+            - none
+            - enable_thinking
+            - reasoning_effort
+            - thinking_budget
+          description: 思考参数形态，默认 none
+        thinking_levels:
+          type: array
+          items:
+            type: string
+            enum:
+              - off
+              - low
+              - medium
+              - high
+              - xhigh
+          description: 支持的思考档位；空=不支持调档
+        thinking_budget_max:
+          type: integer
+          nullable: true
+          description: 「极高」档思考 token 预算上限
         is_active:
           type: boolean
           description: 是否启用，默认 true
@@ -9829,12 +10186,38 @@ components:
           nullable: true
           maxLength: 200
           description: 自定义 API 基础 URL
+        context_window:
+          type: integer
+          description: 模型最大上下文窗口（token）
         supports_vision:
           type: boolean
           description: 是否支持图像输入
         enable_thinking:
           type: boolean
           description: chat/reasoning 档是否透传 thinking
+        thinking_mode:
+          type: string
+          enum:
+            - none
+            - enable_thinking
+            - reasoning_effort
+            - thinking_budget
+          description: 思考参数形态
+        thinking_levels:
+          type: array
+          items:
+            type: string
+            enum:
+              - off
+              - low
+              - medium
+              - high
+              - xhigh
+          description: 支持的思考档位
+        thinking_budget_max:
+          type: integer
+          nullable: true
+          description: 「极高」档思考 token 预算上限
         is_active:
           type: boolean
           description: 是否启用
@@ -9972,7 +10355,23 @@ components:
         max_context_tokens:
           type: integer
           nullable: true
-          description: Agent 级上下文预算（token）；null=沿用全局压缩
+          description: Agent 级上下文预算（token）；null=模型最大上下文窗口
+        thinking_level:
+          type: string
+          nullable: true
+          enum:
+            - off
+            - low
+            - medium
+            - high
+            - xhigh
+          description: Agent 级思考档位覆盖（2026-12-11 追加）；null=跟随模型默认
+        mcp_server_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 允许使用的 MCP 服务器 ID 列表（2026-12-11 追加）
         avatar_type:
           type: string
           nullable: true
@@ -10177,7 +10576,23 @@ components:
         max_context_tokens:
           type: integer
           nullable: true
-          description: Agent 级上下文预算（token）；null=不更新；0=清除并沿用全局压缩
+          description: Agent 级上下文预算（token）；null=不更新；0=清除并回退模型最大窗口
+        thinking_level:
+          type: string
+          nullable: true
+          enum:
+            - off
+            - low
+            - medium
+            - high
+            - xhigh
+          description: Agent 级思考档位覆盖；null=不更新；空字符串=清除并跟随模型默认
+        mcp_server_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: 允许使用的 MCP 服务器 ID 列表；null=不更新
         avatar_type:
           type: string
           nullable: true
@@ -10854,6 +11269,324 @@ components:
           type: boolean
           description: 是否因超出预算而停止（前端据此区分"等待输入"与"预算叫停"）
 
+    # ---------------------------------------------------------------------
+    # 项目与 MCP（2026-12-11）
+    # ---------------------------------------------------------------------
+    ProjectItem:
+      type: object
+      description: 项目（项目=本地文件夹工作区）
+      required:
+        - id
+        - name
+        - workspace_path
+        - pinned
+        - archived
+        - is_inbox
+        - session_count
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 项目 ID
+        name:
+          type: string
+          description: 项目名称
+        workspace_path:
+          type: string
+          description: 项目工作区绝对路径；未归档项目为空串
+        pinned:
+          type: boolean
+          description: 是否置顶
+        archived:
+          type: boolean
+          description: 是否已归档（侧栏隐藏）
+        is_inbox:
+          type: boolean
+          description: 是否「未归档」系统项目（不可删除、不可新建任务）
+        session_count:
+          type: integer
+          description: 项目下会话数
+        last_message_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 项目下最近一条消息时间
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新时间
+
+    ProjectCreateRequest:
+      type: object
+      required:
+        - name
+        - workspace_path
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: 项目名称（去首尾空白后不得为空）
+        workspace_path:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 本地文件夹绝对路径（必须存在且在允许根内）
+
+    ProjectUpdateRequest:
+      type: object
+      description: 更新项目；至少传一个字段
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: 新名称
+        pinned:
+          type: boolean
+          description: 是否置顶
+        archived:
+          type: boolean
+          description: 是否归档
+
+    McpPreset:
+      type: object
+      description: 内置 MCP 服务器模板
+      properties:
+        key:
+          type: string
+          description: 模板键：gitee / qqmail
+        name:
+          type: string
+          description: 建议名称
+        description:
+          type: string
+          description: 用途说明
+        transport:
+          type: string
+          enum:
+            - stdio
+            - http
+          description: 传输方式
+        command:
+          type: string
+          nullable: true
+          description: stdio 启动命令
+        args:
+          type: array
+          items:
+            type: string
+          description: stdio 启动参数
+        env_fields:
+          type: array
+          description: 需要用户填写的环境变量
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              label:
+                type: string
+              required:
+                type: boolean
+              secret:
+                type: boolean
+        url:
+          type: string
+          nullable: true
+          description: http 端点
+
+    McpServerItem:
+      type: object
+      description: MCP 服务器（凭据只回掩码）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 服务器 ID
+        name:
+          type: string
+          description: 服务器名称（工具命名空间）
+        preset_key:
+          type: string
+          nullable: true
+          description: 预设模板键
+        transport:
+          type: string
+          enum:
+            - stdio
+            - http
+          description: 传输方式
+        command:
+          type: string
+          nullable: true
+          description: stdio 启动命令
+        args:
+          type: array
+          items:
+            type: string
+          description: stdio 启动参数
+        url:
+          type: string
+          nullable: true
+          description: http 端点
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: 环境变量（只回掩码，如 GITEE_TOKEN=****）
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: HTTP 头（只回掩码）
+        allowed_tools:
+          type: array
+          items:
+            type: string
+          description: 允许暴露的工具；空=全部
+        enabled:
+          type: boolean
+          description: 是否启用
+        last_status:
+          type: string
+          nullable: true
+          enum:
+            - ok
+            - error
+          description: 最近连接测试结果
+        last_error:
+          type: string
+          nullable: true
+          description: 最近失败原因
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    McpServerCreateRequest:
+      type: object
+      required:
+        - name
+        - transport
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 名称（同一用户下唯一；只允许小写字母/数字/下划线/短横线）
+        preset_key:
+          type: string
+          nullable: true
+          description: 预设模板键
+        transport:
+          type: string
+          enum:
+            - stdio
+            - http
+        command:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: stdio 启动命令
+        args:
+          type: array
+          items:
+            type: string
+          description: stdio 启动参数
+        url:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: http 端点
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: 环境变量明文（仅入站，响应掩码）
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: HTTP 头明文（仅入站，响应掩码）
+        allowed_tools:
+          type: array
+          items:
+            type: string
+          description: 允许暴露的工具；空=全部
+        enabled:
+          type: boolean
+          description: 是否启用，默认 true
+
+    McpServerUpdateRequest:
+      type: object
+      description: 更新 MCP 服务器；env / headers 省略=不修改，空对象=清空
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        transport:
+          type: string
+          enum:
+            - stdio
+            - http
+        command:
+          type: string
+          nullable: true
+          maxLength: 255
+        args:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+          nullable: true
+          maxLength: 500
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          nullable: true
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          nullable: true
+        allowed_tools:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+
+    McpTestResult:
+      type: object
+      description: MCP 连接测试结果
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+          description: 是否连接成功
+        tools:
+          type: array
+          items:
+            type: string
+          description: 拉取到的工具名（命名空间化）
+        error:
+          type: string
+          nullable: true
+          description: 失败原因（截断）
+
     SessionListItem:
       type: object
       description: 会话列表项（P4.5，一 Session 一行）
@@ -10880,6 +11613,11 @@ components:
           type: integer
           format: int64
           description: 绑定的 Agent ID（创建后不可变）
+        project_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 所属项目 ID（2026-12-11 追加）；null=未归档
         workspace_path:
           type: string
           description: 绑定的工作区（创建后不可变）
@@ -10994,10 +11732,17 @@ components:
             - plan
             - goal
           description: 新建 Task 时的命令模式；已有 Session 可省略
+        project_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            首次创建 Session 时所属项目（2026-12-11 追加）；服务端由项目派生 workspace_path。
+            未归档项目（is_inbox=1）不能新建任务。老调用方可继续只传 workspace_path。
         workspace_path:
           type: string
           nullable: true
-          description: 首次创建 Session 时的工作区（可选；空白 = 默认工作区，首条消息时懒创建）；已有 Session 可省略且必须与绑定值一致
+          description: 首次创建 Session 时的工作区（可选；空白 = 默认工作区，首条消息时懒创建）；已有 Session 可省略且必须与绑定值一致；传了 project_id 时以项目路径为准
         permission_mode:
           type: string
           nullable: true

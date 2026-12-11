@@ -130,8 +130,12 @@ CREATE TABLE models (
   model_name       VARCHAR(100)    NOT NULL COMMENT '传给 LLM 的真实模型名',
   display_name     VARCHAR(50)     NOT NULL COMMENT '界面展示名',
   base_url         VARCHAR(200)    DEFAULT NULL COMMENT 'API 基础 URL；NULL=继承 API Key',
+  context_window   INT UNSIGNED    NOT NULL DEFAULT 128000 COMMENT '模型最大上下文窗口（token）；会话上下文滑杆上限以此为准',
   supports_vision  TINYINT         NOT NULL DEFAULT 0 COMMENT '是否支持图像输入：1=是 0=否',
   enable_thinking  TINYINT         NOT NULL DEFAULT 0 COMMENT 'chat/reasoning 档是否透传 thinking：1=是 0=否',
+  thinking_mode    VARCHAR(24)     NOT NULL DEFAULT 'none' COMMENT '思考参数形态：none / enable_thinking / reasoning_effort / thinking_budget',
+  thinking_levels  VARCHAR(64)     NOT NULL DEFAULT '' COMMENT '支持的思考档位 CSV（off,low,medium,high,xhigh）；空=不支持调档',
+  thinking_budget_max INT UNSIGNED DEFAULT NULL COMMENT '「极高」档对应的思考 token 预算上限；NULL=按厂商默认',
   is_active        TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用 0=停用（停用后不可被选中/派发）',
   sort_order       INT             NOT NULL DEFAULT 0 COMMENT '输入条展示排序（小在前）',
   created_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -155,6 +159,8 @@ CREATE TABLE user_settings (
   theme           VARCHAR(20)     NOT NULL DEFAULT 'dark' COMMENT '主题：dark/light',
   language        VARCHAR(10)     NOT NULL DEFAULT 'zh-CN' COMMENT '界面语言',
   default_token_budget INT        DEFAULT NULL COMMENT '新建任务的默认 token 预算（NULL=不限制）',
+  default_thinking_level VARCHAR(16) DEFAULT NULL COMMENT '全局默认思考档位；Agent/模型都未指定时生效',
+  ui_prefs_json   TEXT            DEFAULT NULL COMMENT 'UI 偏好 JSON（字体等；本机 localStorage 为准，云端仅备份）',
   workspace_paths JSON            DEFAULT NULL COMMENT '工作区路径白名单，如 ["C:/Users/.../Desktop","C:/Users/.../Documents"]',
   created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
@@ -181,7 +187,8 @@ CREATE TABLE agent_configs (
   model_id         BIGINT UNSIGNED DEFAULT NULL COMMENT '绑定的模型 ID，外键→models.id（NULL=沿用旧 api_key/model_name 口径）',
   model_name       VARCHAR(100)    DEFAULT NULL COMMENT '覆盖 API Key 默认模型（可选；由 model_id 同步写入，兼容旧数据）',
   max_turns        INT             NOT NULL DEFAULT 20 COMMENT '最大对话轮数',
-  max_context_tokens INT UNSIGNED  DEFAULT NULL COMMENT 'Agent 级上下文预算（token）；NULL=沿用全局压缩',
+  max_context_tokens INT UNSIGNED  DEFAULT NULL COMMENT 'Agent 级上下文预算（token）；NULL=模型最大上下文窗口',
+  thinking_level   VARCHAR(16)     DEFAULT NULL COMMENT 'Agent 级思考档位覆盖：off/low/medium/high/xhigh；NULL=跟随模型默认',
   avatar_type      VARCHAR(20)     DEFAULT NULL COMMENT 'BotAvatar 体型；NULL=按 id/name 稳定派生',
   avatar_color     VARCHAR(20)     DEFAULT NULL COMMENT 'BotAvatar 身体颜色（#rrggbb）；NULL=用体型自带色',
   memory_enabled   TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用记忆系统：1=启用 0=关闭',
@@ -894,6 +901,7 @@ CREATE TABLE sessions (
   session_id      VARCHAR(64)     NOT NULL COMMENT '会话标识，主键；UUID 或 legacy-<task_id>',
   user_id         BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID',
   agent_id        BIGINT UNSIGNED NOT NULL COMMENT '会话绑定的 Agent ID（创建后不可变）',
+  project_id      BIGINT UNSIGNED DEFAULT NULL COMMENT '所属项目ID，逻辑关联 projects.id；NULL=未归档',
   workspace_path  VARCHAR(500)    NOT NULL COMMENT '会话绑定的工作区（创建后不可变）',
   title           VARCHAR(200)    NOT NULL COMMENT '会话标题（首条消息生成，可 PATCH 重命名）',
   status          VARCHAR(20)     NOT NULL DEFAULT 'active' COMMENT '会话状态：active/archived',
@@ -908,7 +916,8 @@ CREATE TABLE sessions (
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (session_id),
   KEY idx_sessions_user_list (user_id, is_deleted, status, pinned, last_message_at),
-  KEY idx_sessions_user_agent (user_id, agent_id, is_deleted, last_message_at)
+  KEY idx_sessions_user_agent (user_id, agent_id, is_deleted, last_message_at),
+  KEY idx_sessions_project (project_id, is_deleted, status, last_message_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='会话表（P4.5）';
 
 -- 11.2 scheduled_tasks — 定时任务表（原 2026-10-24 迁移，2026-11-03 回写）
@@ -1613,6 +1622,66 @@ CREATE TABLE integration_dispatches (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Kwey/DayMind 会话派发记录与状态';
 
 -- 右侧栏增强增量合计：新增 2 张表（deployed_sites / integration_dispatches）。
+
+-- ============================================================================
+-- 十四、项目工作区与 MCP 增量（2026-12-11）
+--     项目 = 本地文件夹工作区；会话挂在项目下（sessions.project_id）。
+--     MCP 服务器全局配置 + Agent 勾选绑定；凭据加密后存 env_encrypted / headers_encrypted。
+-- ============================================================================
+
+DROP TABLE IF EXISTS projects;
+CREATE TABLE projects (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '项目ID，主键',
+  user_id        BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，逻辑关联 users.id',
+  name           VARCHAR(100)    NOT NULL COMMENT '项目名称（可重命名）',
+  workspace_path VARCHAR(500)    NOT NULL DEFAULT '' COMMENT '项目工作区绝对路径；未归档项目为空串',
+  pinned         TINYINT         NOT NULL DEFAULT 0 COMMENT '置顶：0-否 1-是',
+  archived       TINYINT         NOT NULL DEFAULT 0 COMMENT '归档：0-正常 1-已归档（侧栏隐藏）',
+  sort_order     INT             NOT NULL DEFAULT 0 COMMENT '排序（小在前；同置顶状态内生效）',
+  is_inbox       TINYINT         NOT NULL DEFAULT 0 COMMENT '是否「未归档」系统项目：1=是（每用户一个）',
+  created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  deleted_at     DATETIME        DEFAULT NULL COMMENT '软删除时间；NULL=正常',
+  PRIMARY KEY (id),
+  KEY idx_projects_user_list (user_id, deleted_at, archived, pinned, sort_order),
+  KEY idx_projects_user_path (user_id, workspace_path)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='项目表（项目=本地文件夹工作区）';
+
+DROP TABLE IF EXISTS mcp_servers;
+CREATE TABLE mcp_servers (
+  id                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'MCP 服务器ID，主键',
+  user_id             BIGINT UNSIGNED NOT NULL COMMENT '所属用户ID，逻辑关联 users.id',
+  name                VARCHAR(64)     NOT NULL COMMENT '服务器名称（工具命名空间 mcp__<name>__<tool>）',
+  preset_key          VARCHAR(32)     DEFAULT NULL COMMENT '预设模板：gitee / qqmail / NULL=自定义',
+  transport           VARCHAR(16)     NOT NULL DEFAULT 'stdio' COMMENT '传输：stdio / http',
+  command             VARCHAR(255)    DEFAULT NULL COMMENT 'stdio 启动命令',
+  args_json           JSON            DEFAULT NULL COMMENT 'stdio 启动参数数组',
+  url                 VARCHAR(500)    DEFAULT NULL COMMENT 'http 端点 URL',
+  env_encrypted       TEXT            DEFAULT NULL COMMENT 'stdio 环境变量 JSON 的密文（含凭据）',
+  headers_encrypted   TEXT            DEFAULT NULL COMMENT 'http 请求头 JSON 的密文（含凭据）',
+  allowed_tools_json  JSON            DEFAULT NULL COMMENT '允许暴露的工具名数组；NULL=全部',
+  enabled             TINYINT         NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用 0=停用',
+  last_status         VARCHAR(16)     DEFAULT NULL COMMENT '最近一次连接测试结果：ok / error；NULL=未测试',
+  last_error          VARCHAR(500)    DEFAULT NULL COMMENT '最近一次连接失败原因（截断≤500字符）',
+  is_deleted          TINYINT         NOT NULL DEFAULT 0 COMMENT '软删除：0-正常 1=已删除',
+  deleted_at          DATETIME        DEFAULT NULL COMMENT '软删除时间',
+  created_at          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_mcp_servers_user (user_id, is_deleted, enabled),
+  KEY idx_mcp_servers_preset (preset_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MCP 服务器配置表';
+
+DROP TABLE IF EXISTS agent_mcp_servers;
+CREATE TABLE agent_mcp_servers (
+  agent_id   BIGINT UNSIGNED NOT NULL COMMENT 'Agent ID，逻辑关联 agent_configs.id',
+  server_id  BIGINT UNSIGNED NOT NULL COMMENT 'MCP 服务器 ID，逻辑关联 mcp_servers.id',
+  created_at DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '绑定时间',
+  PRIMARY KEY (agent_id, server_id),
+  KEY idx_agent_mcp_servers_server (server_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent 与 MCP 服务器绑定表';
+
+-- 项目与 MCP 增量合计：新增 3 张表（projects / mcp_servers / agent_mcp_servers）。
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）

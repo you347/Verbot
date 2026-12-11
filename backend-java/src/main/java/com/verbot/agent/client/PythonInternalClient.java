@@ -10,6 +10,8 @@ import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.MandateRevokedPayload;
+import com.verbot.agent.client.dto.McpTestData;
+import com.verbot.agent.client.dto.McpTestPayload;
 import com.verbot.agent.client.dto.PythonTaskSnapshotData;
 import com.verbot.agent.client.dto.PythonTaskSnapshotsData;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
@@ -105,6 +107,15 @@ public interface PythonInternalClient {
      * {@link PythonDecomposeException}（安全文案，不含 prompt/密钥）。</p>
      */
     DecomposeTaskResult decomposeTask(DecomposeTaskPayload payload);
+
+    /**
+     * {@code POST /api/v1/mcp/test} —— MCP 连接测试（2026-12-11）。
+     *
+     * <p>携带解密后的 env/headers 建连并拉取工具目录；Python 侧只做连接测试，
+     * 不注册任何工具、不写业务表。返回 {@code ok/tools/error}，不抛 5xx 语义的业务错误
+     * （由上层决定如何落库）。</p>
+     */
+    McpTestData testMcpServer(McpTestPayload payload);
 
     /**
      * {@code GET /api/v1/tasks/{task_id}/snapshots} —— 列出任务 AG-4 checkpoint（Wave 2，只读）。

@@ -17,6 +17,7 @@ import com.verbot.agent.mapper.AgentWorkflowSkillMapper;
 import com.verbot.agent.mapper.SkillMapper;
 import com.verbot.agent.mapper.WorkflowSkillMapper;
 import com.verbot.model.entity.Model;
+import com.verbot.mcp.service.McpServerService;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -38,6 +39,15 @@ public class AgentConfigAssembler {
     private final AgentWorkflowSkillMapper agentSkillMapper;
     private final WorkflowSkillMapper skillMapper;
     private final ObjectMapper objectMapper;
+
+    /**
+     * MCP 服务器装配（2026-12-11）。
+     *
+     * <p>用字段注入 + {@code required=false}：保留既有构造函数签名，单测无需构造 MCP 服务；
+     * 未注入时按「无 MCP 服务器」下发。</p>
+     */
+    @Autowired(required = false)
+    private McpServerService mcpServerService;
 
     @Autowired
     public AgentConfigAssembler(AgentSkillMapper agentToolMapper, SkillMapper toolMapper,
@@ -94,11 +104,14 @@ public class AgentConfigAssembler {
     }
 
     /**
-     * 装配下发 Python 的 Agent 完整配置（含模型快照，不含密钥）。
+     * 装配下发 Python 的 Agent 完整配置（含模型快照；不含模型密钥，MCP 凭据按需解密下发）。
      *
      * <p>模型快照用于 Python 侧真实切换 LLM：{@code modelName/baseUrl/provider/
-     * enableThinking/supportsVision} 随 {@code agent_config} 下发；密钥由调用方在
+     * enableThinking/supportsVision} 随 {@code agent_config} 下发；模型密钥由调用方在
      * 派发时单独写入 {@link AgentConfigPayload#setApiKey(String)}（或启动入参）。</p>
+     *
+     * <p>2026-12-11：MCP 服务器的 {@code env}/{@code headers} 在此解密并随
+     * {@code mcp_servers} 下发（仅内部链路，<b>禁止写日志</b>）。</p>
      */
     public AgentConfigPayload assemble(Agent agent, ApiKey apiKey, Model model) {
         return assemble(agent, apiKey, model, apiKey != null ? apiKey.getAlias() : null);
@@ -123,9 +136,14 @@ public class AgentConfigAssembler {
                     : (apiKey != null ? apiKey.getBaseUrl() : null));
             config.setEnableThinking(Boolean.TRUE.equals(model.getEnableThinking()));
             config.setSupportsVision(Boolean.TRUE.equals(model.getSupportsVision()));
+            config.setModelContextWindow(model.getContextWindow());
+            config.setModelThinkingMode(model.getThinkingMode());
+            config.setModelThinkingLevels(model.getThinkingLevels());
+            config.setModelThinkingBudgetMax(model.getThinkingBudgetMax());
         }
         config.setMaxTurns(agent.getMaxTurns());
         config.setMaxContextTokens(agent.getMaxContextTokens());
+        config.setThinkingLevel(agent.getThinkingLevel());
         config.setMemoryEnabled(agent.getMemoryEnabled());
         config.setTemperature(agent.getTemperature());
         config.setWorkspacePath(agent.getWorkspacePath());
@@ -141,6 +159,10 @@ public class AgentConfigAssembler {
                         ref.getRiskLevel()))
                 .toList());
         config.setSkills(loadSkillPayloads(agent.getId()));
+        // 2026-12-11：下发当前 Agent 绑定且启用的 MCP 服务器（env/headers 已解密，禁止日志）。
+        config.setMcpServers(mcpServerService == null
+                ? List.of()
+                : mcpServerService.loadEnabledRefs(agent.getUserId(), agent.getId()));
         config.setWorkspaceId(agent.getWorkspaceId());
         config.setCapabilityContract(agent.getCapabilityContract());
         config.setCapabilityTags(agent.getCapabilityTags());

@@ -45,7 +45,20 @@ const props = withDefaults(
      * 当前 Agent 可切换的模型（已启用；2026-12-10 多模型切换）。
      * 只作用当前 Agent，切换后下一轮任务生效。
      */
-    models?: { id: number; display_name: string; model_name: string }[]
+    models?: {
+      id: number
+      display_name: string
+      model_name: string
+      context_window?: number
+      thinking_mode?: string
+      thinking_levels?: string[]
+    }[]
+    /** 当前 Agent 的思考档位覆盖（null=跟随模型默认） */
+    thinking_level?: string | null
+    /** 思考档位保存中 */
+    thinking_busy?: boolean
+    /** 当前模型最大上下文窗口（滑杆上限） */
+    context_window?: number
     /** 是否禁用发送 */
     disabled?: boolean
     /** 提交中 */
@@ -92,6 +105,9 @@ const props = withDefaults(
     locked_agent: false,
     locked_workspace: false,
     context_saving: false,
+    thinking_level: null,
+    thinking_busy: false,
+    context_window: 128_000,
     models: () => []
   }
 )
@@ -103,6 +119,8 @@ const emit = defineEmits<{
   'model-change': [model_id: number | null]
   /** 当前 Agent 的上下文预算变化（父级防抖持久化；null=清除） */
   'context-change': [value: number | null]
+  /** 当前 Agent 的思考档位变化（null=跟随模型默认） */
+  'thinking-change': [level: string | null]
 }>()
 
 const router = useRouter()
@@ -155,13 +173,111 @@ const model_title = computed(() => {
   return '切换当前 Agent 的模型（下一轮任务生效）'
 })
 
-/** 原生 select 变更：写入 v-model 并通知父级持久化 */
-function on_model_change(event: Event): void {
-  const raw = (event.target as HTMLSelectElement).value
-  const next = raw ? Number(raw) : null
+/* --------------------------- 模型 / 思考强度面板 --------------------------- */
+
+/** 悬停/点击弹出状态 */
+const model_menu_open = ref(false)
+let open_timer: ReturnType<typeof setTimeout> | null = null
+let close_timer: ReturnType<typeof setTimeout> | null = null
+
+/** 当前模型元数据（上下文窗口/思考档位由模型管理配置） */
+const current_model = computed(
+  () => props.models.find((item) => item.id === model_id.value) ?? null
+)
+
+const current_levels = computed(() => current_model.value?.thinking_levels ?? [])
+
+/** 模型默认档位：优先 medium，否则取中间档（与后端「档位中间值」口径一致） */
+const default_level = computed(() => {
+  const levels = current_levels.value
+  if (!levels.length) return ''
+  if (levels.includes('medium')) return 'medium'
+  return levels[Math.floor((levels.length - 1) / 2)]
+})
+
+const level_labels: Record<string, string> = {
+  off: '关',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高'
+}
+
+const effective_level = computed(() => props.thinking_level || default_level.value)
+
+const current_level_label = computed(() => {
+  if (!current_levels.value.length) return ''
+  return props.thinking_level ? level_labels[props.thinking_level] ?? props.thinking_level : '默认'
+})
+
+/** 上下文窗口展示：128K / 300K / 1M */
+function format_context(tokens?: number): string {
+  const value = Number(tokens || 0)
+  if (value <= 0) return '—'
+  if (value >= 1_000_000) {
+    const millions = value / 1_000_000
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
+  }
+  return `${Math.round(value / 1000)}K`
+}
+
+function clear_timers(): void {
+  if (open_timer !== null) clearTimeout(open_timer)
+  if (close_timer !== null) clearTimeout(close_timer)
+  open_timer = null
+  close_timer = null
+}
+
+function schedule_open(): void {
+  if (model_disabled.value) return
+  clear_timers()
+  open_timer = setTimeout(() => {
+    model_menu_open.value = true
+  }, 120)
+}
+
+function schedule_close(): void {
+  clear_timers()
+  close_timer = setTimeout(() => {
+    model_menu_open.value = false
+  }, 220)
+}
+
+function toggle_menu(): void {
+  if (model_disabled.value) return
+  clear_timers()
+  model_menu_open.value = !model_menu_open.value
+}
+
+/** 选择模型：写入 v-model 并通知父级持久化 */
+function choose_model(next: number): void {
+  if (next === model_id.value) {
+    model_menu_open.value = false
+    return
+  }
   model_id.value = next
   emit('model-change', next)
+  model_menu_open.value = false
 }
+
+/** 选择思考档位（null=清除覆盖，跟随模型默认） */
+function pick_level(level: string | null): void {
+  if (props.thinking_busy) return
+  emit('thinking-change', level)
+  model_menu_open.value = false
+}
+
+/** 去模型管理配置档位/上下文窗口 */
+function go_models(): void {
+  model_menu_open.value = false
+  void router.push('/models')
+}
+
+function on_outside_click(): void {
+  model_menu_open.value = false
+}
+onMounted(() => document.addEventListener('click', on_outside_click))
+onScopeDispose(() => document.removeEventListener('click', on_outside_click))
 
 /** 停止按钮文案（两个瞬间必须分开，不许一次跳到底） */
 const stop_label = computed(() => {
@@ -978,23 +1094,94 @@ onMounted(() => {
             </svg>
           </label>
 
-          <!-- 模型：切换只作用当前 Agent，下一轮任务生效 -->
-          <label class="agent-pick model-pick" :class="{ 'is-locked': model_disabled }">
-            <span class="sr-only">模型</span>
-            <select
-              class="agent-pick__select model-pick__select"
-              :value="model_id ?? ''"
+          <!-- 模型 + 思考强度：悬停展开；切换只作用当前 Agent，下一轮任务生效 -->
+          <div
+            class="model-picker"
+            :class="{ 'is-locked': model_disabled }"
+            @mouseenter="schedule_open"
+            @mouseleave="schedule_close"
+            @click.stop
+          >
+            <button
+              type="button"
+              class="model-picker__btn"
               :disabled="model_disabled"
               :title="model_title"
-              @change="on_model_change"
+              :aria-expanded="model_menu_open"
+              @click.stop="toggle_menu"
             >
-              <option value="" disabled>{{ model_placeholder }}</option>
-              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.display_name }}</option>
-            </select>
-            <svg class="agent-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </label>
+              <span class="model-picker__name">
+                {{ current_model?.display_name ?? model_placeholder }}
+              </span>
+              <span v-if="current_level_label" class="model-picker__level">
+                {{ current_level_label }}
+              </span>
+              <svg class="model-picker__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+
+            <div v-if="model_menu_open" class="model-pop" @click.stop>
+              <div class="model-pop__main">
+                <div class="model-pop__info">
+                  <div class="model-pop__title">
+                    {{ current_model?.display_name ?? '未选择模型' }}
+                  </div>
+                  <div class="model-pop__code">{{ current_model?.model_name ?? '' }}</div>
+                  <div class="model-pop__meta">
+                    上下文 {{ format_context(current_model?.context_window) }}
+                  </div>
+
+                  <div class="model-pop__think">
+                    <div class="model-pop__think-head">
+                      <span>思考强度</span>
+                      <button
+                        v-if="props.thinking_level"
+                        type="button"
+                        class="model-pop__reset"
+                        :disabled="thinking_busy"
+                        @click="pick_level(null)"
+                      >
+                        跟随默认
+                      </button>
+                    </div>
+                    <div v-if="current_levels.length" class="model-pop__levels">
+                      <button
+                        v-for="level in current_levels"
+                        :key="level"
+                        type="button"
+                        class="model-pop__level"
+                        :class="{ 'is-on': effective_level === level }"
+                        :disabled="thinking_busy"
+                        @click="pick_level(level)"
+                      >
+                        {{ level_labels[level] ?? level }}
+                      </button>
+                    </div>
+                    <p v-else class="model-pop__empty">该模型未配置思考档位</p>
+                  </div>
+                </div>
+
+                <div class="model-pop__list">
+                  <button
+                    v-for="m in models"
+                    :key="m.id"
+                    type="button"
+                    class="model-pop__item"
+                    :class="{ 'is-on': m.id === model_id }"
+                    @click="choose_model(m.id)"
+                  >
+                    <span class="model-pop__item-name">{{ m.display_name }}</span>
+                    <span class="model-pop__item-meta">{{ format_context(m.context_window) }}</span>
+                  </button>
+                  <div class="model-pop__sep" />
+                  <button type="button" class="model-pop__manage" @click="go_models">
+                    模型管理
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
 
           <!-- 命令模式：plan / goal -->
           <div class="mode-switch" role="group" aria-label="命令模式">
@@ -1068,6 +1255,7 @@ onMounted(() => {
     <!-- 会话页聊天框下的最大上下文滑杆（Agent 级，下一轮任务生效） -->
     <ContextBudgetSlider
       v-model="max_context_tokens"
+      :max-tokens="context_window"
       :disabled="agent_id == null"
       :saving="context_saving"
       @change="emit('context-change', $event)"
@@ -1471,12 +1659,186 @@ onMounted(() => {
 .agent-pick {
   margin-left: 2px;
 }
-/* 模型下拉：与 Agent 同形态，宽度按展示名收紧 */
-.model-pick {
+/* 模型选择 + 思考强度面板（悬停展开） */
+.model-picker {
+  position: relative;
+  flex: none;
   margin-left: 0;
 }
-.model-pick__select {
-  max-width: 132px;
+.model-picker.is-locked {
+  opacity: 0.62;
+}
+.model-picker__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--text-2, #b4b4b4);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  max-width: 220px;
+}
+.model-picker__btn:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.model-picker__btn:disabled {
+  cursor: not-allowed;
+}
+.model-picker__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+.model-picker__level {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+}
+.model-picker__chevron {
+  flex: none;
+}
+.model-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 120;
+  width: 560px;
+  max-width: min(560px, calc(100vw - 24px));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 14px;
+  background: var(--surface, #1d1f25);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.model-pop__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+}
+.model-pop__info {
+  padding: 14px 16px;
+}
+.model-pop__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #ececec);
+}
+.model-pop__code {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+}
+.model-pop__meta {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.model-pop__think {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.model-pop__think-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.model-pop__levels {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+.model-pop__level {
+  flex: 1;
+  height: 28px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2, #b4b4b4);
+  font-size: 12px;
+  cursor: pointer;
+}
+.model-pop__level:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+}
+.model-pop__level.is-on {
+  border-color: var(--text, #ececec);
+  color: var(--text, #ececec);
+  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  box-shadow: inset 0 -2px 0 var(--text, #ececec);
+}
+.model-pop__empty {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+}
+.model-pop__reset {
+  border: none;
+  background: transparent;
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+  cursor: pointer;
+}
+.model-pop__list {
+  border-left: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  padding: 6px;
+  max-height: 300px;
+  overflow: auto;
+}
+.model-pop__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2, #b4b4b4);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.model-pop__item:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+}
+.model-pop__item.is-on {
+  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  color: var(--text, #ececec);
+}
+.model-pop__item-meta {
+  color: var(--text-3, #9b9b9b);
+  font-size: 11px;
+}
+.model-pop__sep {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--border, rgba(255, 255, 255, 0.1));
+}
+.model-pop__manage {
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2, #b4b4b4);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.model-pop__manage:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
 }
 .mode-switch {
   margin-left: 4px;

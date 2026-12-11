@@ -14,11 +14,31 @@ export interface ModelItem {
   model_name: string
   display_name: string
   base_url: string | null
+  /** 模型最大上下文窗口（token） */
+  context_window: number
   supports_vision: boolean
   enable_thinking: boolean
+  /** 思考参数形态：none / enable_thinking / reasoning_effort / thinking_budget */
+  thinking_mode: 'none' | 'enable_thinking' | 'reasoning_effort' | 'thinking_budget'
+  /** 支持的思考档位（空=不支持调档） */
+  thinking_levels: ThinkingLevel[]
+  /** 「极高」档思考 token 预算上限 */
+  thinking_budget_max: number | null
   is_active: boolean
   sort_order: number
   created_at: string
+}
+
+/** 思考档位（与后端/模型能力一致） */
+export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh'
+
+/** 思考档位中文名 */
+export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
+  off: '关',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高'
 }
 
 /** POST /api/v1/models 请求体 */
@@ -27,8 +47,12 @@ export interface ModelCreateRequest {
   model_name: string
   display_name: string
   base_url?: string
+  context_window?: number
   supports_vision?: boolean
   enable_thinking?: boolean
+  thinking_mode?: ModelItem['thinking_mode']
+  thinking_levels?: ThinkingLevel[]
+  thinking_budget_max?: number | null
   is_active?: boolean
   sort_order?: number
 }

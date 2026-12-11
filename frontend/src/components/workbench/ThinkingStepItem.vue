@@ -4,7 +4,7 @@
  * 依据：thinking-chain-spec.md §3.2（节点类型）/ §4（步骤内容）/ §4.2（标签）/ §4.3（嵌套）。
  * 说明：纯表现层组件，递归渲染 children；自身不取数。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { StepTag, ThinkingStep } from './thinkingChain.types'
 
 const props = withDefaults(
@@ -14,15 +14,23 @@ const props = withDefaults(
     is_last?: boolean
     /** 嵌套深度（0=主步骤，>0=子步骤，用于缩进与虚线连接） */
     depth?: number
+    /** 全局展开/收起思考全文（父级「展开思考」按钮控制） */
+    detail_open_all?: boolean
   }>(),
-  { is_last: false, depth: 0 }
+  { is_last: false, depth: 0, detail_open_all: false }
 )
 
 /** 「+N more」是否已展开 */
 const show_extra = ref(false)
 
 /** 详细内容（模型意图/思考文本）是否展开 */
-const detail_open = ref(false)
+const detail_open = ref(props.detail_open_all)
+watch(
+  () => props.detail_open_all,
+  (open) => {
+    detail_open.value = open
+  }
+)
 
 /** 是否是模型思考行：无工具且有真实思考全文（TaskStep.output_result） */
 const is_reasoning = computed(() => !props.step.tool_name && !!props.step.detail)
@@ -134,6 +142,7 @@ function expand_tags(): void {
           :step="c"
           :is_last="i === step.children.length - 1"
           :depth="depth + 1"
+          :detail_open_all="detail_open_all"
         />
       </div>
     </div>

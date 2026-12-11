@@ -46,6 +46,7 @@ from app.schemas.internal import (
     MemoryReindexRequest,
     MemorySearchRequest,
     MandateRevokedRequest,
+    McpTestRequest,
     RecoveryRehangRequest,
     SupervisorTaskRequest,
     TaskClarifyRequest,
@@ -1071,6 +1072,34 @@ async def replay_dead_effects(
         attempted,
     )
     return InternalResponse(data={"replayed": replayed, "attempted": attempted})
+
+
+# ---------------------------------------------------------------------------
+# MCP 连接测试（Java「测试连接」按钮，2026-12-11）
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/mcp/test",
+    response_model=InternalResponse,
+    summary="测试 MCP 服务器连接并拉取工具目录",
+)
+async def test_mcp_server(payload: McpTestRequest) -> InternalResponse:
+    """按 Java 下发的（已解密）env/headers 建连 + ``tools/list``，**不注册工具**。
+
+    任何失败都归一化为 ``{ok:false, error}``（HTTP 200），便于 Java 落库
+    ``last_status/last_error``；错误文本截断且不含凭据。
+    """
+    from app.mcp import runtime as mcp_runtime
+
+    data = await mcp_runtime.test_mcp_server(payload)
+    logger.info(
+        "MCP 连接测试完成：name=%s ok=%s tools=%s",
+        payload.name,
+        data.get("ok"),
+        len(data.get("tools") or []),
+    )
+    return InternalResponse(data=data)
 
 
 __all__ = ["require_internal_key", "router"]

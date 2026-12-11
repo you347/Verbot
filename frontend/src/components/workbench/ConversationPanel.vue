@@ -780,6 +780,18 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .rich__block + .rich__block {
   margin-top: 16px;
 }
+/* P4 字体设置：对话正文与代码块各自可调（默认保持原视觉） */
+.bubble,
+.rich {
+  font-family: var(--vb-font-chat-family, var(--font-ui));
+  font-size: var(--vb-font-chat-size, 16px);
+}
+.bubble code,
+.rich code,
+.msg pre {
+  font-family: var(--vb-font-code-family, var(--font-mono));
+  font-size: var(--vb-font-code-size, 13px);
+}
 .rich__bold {
   font-weight: 600;
 }

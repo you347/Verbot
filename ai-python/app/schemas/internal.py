@@ -101,6 +101,55 @@ class SkillRef(BaseModel):
     required_tools: list[str] = Field(default_factory=list, description="依赖工具编码")
 
 
+class McpServerRef(BaseModel):
+    """Java 下发的 MCP 服务器配置 —— python-internal.yaml#McpServerRef（2026-12-11）。
+
+    安全说明：``env`` / ``headers`` 是 Java 解密后的**明文**，仅用于启动子进程/建连；
+    本模型不参与日志输出（``repr`` 已关闭），任何代码都不得把这两个字段写日志或事件。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(description="服务器名（工具命名空间 mcp__<name>__<tool>）")
+    transport: Literal["stdio", "http"] = Field(default="stdio", description="传输方式")
+    command: Optional[str] = Field(default=None, description="stdio 启动命令")
+    args: list[str] = Field(default_factory=list, description="stdio 启动参数")
+    url: Optional[str] = Field(default=None, description="http 端点")
+    env: dict[str, str] = Field(default_factory=dict, description="stdio 环境变量（明文）")
+    headers: dict[str, str] = Field(default_factory=dict, description="http 请求头（明文）")
+    allowed_tools: list[str] = Field(default_factory=list, description="允许暴露的工具名；空=全部")
+
+    def __repr__(self) -> str:  # pragma: no cover - 防御性：避免调试打印泄露凭据
+        return (
+            f"McpServerRef(name={self.name!r}, transport={self.transport!r}, "
+            f"env_keys={sorted(self.env)}, header_keys={sorted(self.headers)})"
+        )
+
+
+class McpTestRequest(BaseModel):
+    """MCP 连接测试请求 —— POST /api/v1/mcp/test（2026-12-11）。
+
+    Java 在「测试连接」时下发解密后的 env/headers；Python 只建连并拉取工具目录，
+    不注册工具、不写业务表。任何失败都归一化为 ``{ok:false, error}`` 而非抛 5xx。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(description="服务器名（用于命名空间化工具名）")
+    transport: Literal["stdio", "http"] = Field(default="stdio", description="传输方式")
+    command: Optional[str] = Field(default=None, description="stdio 启动命令")
+    args: list[str] = Field(default_factory=list, description="stdio 启动参数")
+    url: Optional[str] = Field(default=None, description="http 端点")
+    env: dict[str, str] = Field(default_factory=dict, description="stdio 环境变量（明文）")
+    headers: dict[str, str] = Field(default_factory=dict, description="http 请求头（明文）")
+
+    def __repr__(self) -> str:  # pragma: no cover - 防御性：避免调试打印泄露凭据
+        return (
+            f"McpTestRequest(name={self.name!r}, transport={self.transport!r}, "
+            f"env_keys={sorted(self.env)}, header_keys={sorted(self.headers)})"
+        )
+
+
 class AgentConfig(BaseModel):
     """Agent 完整配置 —— python-internal.yaml#AgentConfig。
 
@@ -135,10 +184,27 @@ class AgentConfig(BaseModel):
     supports_vision: Optional[bool] = Field(
         default=None, description="该模型是否支持图像输入（vision 档仅在此为真时使用）"
     )
+    # 2026-12-11 思考档位与上下文窗口（模型元数据 + Agent 覆盖）
+    thinking_level: Optional[str] = Field(
+        default=None, description="Agent 级思考档位覆盖：off/low/medium/high/xhigh；None=跟随模型默认"
+    )
+    model_context_window: Optional[int] = Field(
+        default=None, description="模型最大上下文窗口（models.context_window）；None=未知"
+    )
+    model_thinking_mode: Optional[str] = Field(
+        default=None,
+        description="模型思考参数形态：none/enable_thinking/reasoning_effort/thinking_budget",
+    )
+    model_thinking_levels: Optional[str] = Field(
+        default=None, description="模型支持的思考档位 CSV（off,low,medium,high,xhigh）"
+    )
+    model_thinking_budget_max: Optional[int] = Field(
+        default=None, description="「极高」档思考 token 预算上限（models.thinking_budget_max）"
+    )
     max_turns: int = Field(default=20, description="最大对话轮数")
     max_context_tokens: Optional[int] = Field(
         default=None,
-        description="Agent 级上下文预算（agent_configs.max_context_tokens；None=沿用全局压缩）",
+        description="Agent 级上下文上限（agent_configs.max_context_tokens；None=模型最大上下文窗口）",
     )
     memory_enabled: bool = Field(default=True, description="是否启用记忆")
     temperature: float = Field(default=0.7, description="LLM 温度")
@@ -164,6 +230,11 @@ class AgentConfig(BaseModel):
     )
     tools: list[ToolRef] = Field(default_factory=list, description="绑定的原子工具列表")
     skills: list[SkillRef] = Field(default_factory=list, description="绑定的工作流技能列表")
+    # 2026-12-11：Java 下发的 MCP 服务器（启用且已绑定）。
+    # None = 旧口径（未携带该字段，回落 AG_MCP_* 环境配置）；[] = 明确无 MCP 工具。
+    mcp_servers: Optional[list[McpServerRef]] = Field(
+        default=None, description="可用 MCP 服务器（env/headers 为解密明文，禁止日志）"
+    )
     # Java 在下发 Agent 配置时一并下发解密后的模型密钥（doc/电子规划/p1/P1落地设计.md §7.2）。
     # 用 SecretStr 承载：序列化与 repr 自动遮蔽，不落盘、不回显、不写日志。
     api_key: Optional[SecretStr] = Field(

@@ -30,9 +30,21 @@ public class Model {
 
     private String baseUrl;
 
+    /** 模型最大上下文窗口（token）；会话上下文滑杆上限以此为准。 */
+    private Integer contextWindow;
+
     private Boolean supportsVision;
 
     private Boolean enableThinking;
+
+    /** 思考参数形态：none / enable_thinking / reasoning_effort / thinking_budget。 */
+    private String thinkingMode;
+
+    /** 支持的思考档位 CSV（off,low,medium,high,xhigh）；空=不支持调档。 */
+    private String thinkingLevels;
+
+    /** 「极高」档对应的思考 token 预算上限；NULL=按厂商默认。 */
+    private Integer thinkingBudgetMax;
 
     private Boolean isActive;
 
@@ -98,6 +110,14 @@ public class Model {
         this.baseUrl = baseUrl;
     }
 
+    public Integer getContextWindow() {
+        return contextWindow;
+    }
+
+    public void setContextWindow(Integer contextWindow) {
+        this.contextWindow = contextWindow;
+    }
+
     public Boolean getSupportsVision() {
         return supportsVision;
     }
@@ -112,6 +132,30 @@ public class Model {
 
     public void setEnableThinking(Boolean enableThinking) {
         this.enableThinking = enableThinking;
+    }
+
+    public String getThinkingMode() {
+        return thinkingMode;
+    }
+
+    public void setThinkingMode(String thinkingMode) {
+        this.thinkingMode = thinkingMode;
+    }
+
+    public String getThinkingLevels() {
+        return thinkingLevels;
+    }
+
+    public void setThinkingLevels(String thinkingLevels) {
+        this.thinkingLevels = thinkingLevels;
+    }
+
+    public Integer getThinkingBudgetMax() {
+        return thinkingBudgetMax;
+    }
+
+    public void setThinkingBudgetMax(Integer thinkingBudgetMax) {
+        this.thinkingBudgetMax = thinkingBudgetMax;
     }
 
     public Boolean getIsActive() {

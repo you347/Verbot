@@ -48,11 +48,80 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '智能体管理' }
       },
       {
-        // 模型管理（2026-12-10）：一把 Key 可挂多个模型，独立启停；供智能体与输入条选择。
+        // 设置页（P3）：左侧分组导航 + 右侧内容；旧路由统一重定向到子路由。
+        path: 'settings',
+        component: () => import('@/components/settings/SettingsShell.vue'),
+        redirect: { name: 'settings_account' },
+        meta: { title: '设置' },
+        children: [
+          {
+            path: 'account',
+            name: 'settings_account',
+            component: () => import('@/views/Profile.vue'),
+            meta: { title: '账号与安全' }
+          },
+          {
+            path: 'appearance',
+            name: 'settings_appearance',
+            component: () => import('@/views/settings/AppearanceSettings.vue'),
+            meta: { title: '外观与字体' }
+          },
+          {
+            path: 'models',
+            name: 'settings_models',
+            component: () => import('@/views/Models.vue'),
+            meta: { title: '模型与思考' }
+          },
+          {
+            path: 'tools',
+            name: 'settings_tools',
+            component: () => import('@/views/Tools.vue'),
+            meta: { title: '工具中心' }
+          },
+          {
+            // MCP 与集成（2026-12-11）：全局服务器管理 + Agent 勾选绑定。
+            path: 'mcp',
+            name: 'settings_mcp',
+            component: () => import('@/views/settings/McpSettings.vue'),
+            meta: { title: 'MCP 与集成' }
+          },
+          {
+            path: 'skills',
+            name: 'settings_skills',
+            component: () => import('@/views/Skills.vue'),
+            meta: { title: '技能中心' }
+          },
+          {
+            path: 'memory',
+            name: 'settings_memory',
+            component: () => import('@/views/Memory.vue'),
+            meta: { title: '记忆管理' }
+          },
+          {
+            path: 'usage',
+            name: 'settings_usage',
+            component: () => import('@/views/Usage.vue'),
+            meta: { title: '用量与成本' }
+          },
+          {
+            path: 'voice',
+            name: 'settings_voice',
+            component: () => import('@/views/Voice.vue'),
+            meta: { title: '语音助手' }
+          },
+          {
+            path: 'help',
+            name: 'settings_help',
+            component: () => import('@/views/Help.vue'),
+            meta: { title: '帮助与关于' }
+          }
+        ]
+      },
+      {
+        // 模型管理已收进设置页（P3），旧入口保留重定向。
         path: 'models',
         name: 'models',
-        component: () => import('@/views/Models.vue'),
-        meta: { title: '模型管理' }
+        redirect: { name: 'settings_models' }
       },
       {
         path: 'agents/:agent_id',
@@ -127,8 +196,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'usage',
         name: 'usage',
-        component: () => import('@/views/Usage.vue'),
-        meta: { title: '用量与成本' }
+        redirect: { name: 'settings_usage' }
       },
       {
         path: 'schedules',
@@ -146,20 +214,17 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'tools',
         name: 'tools',
-        component: () => import('@/views/Tools.vue'),
-        meta: { title: '工具中心' }
+        redirect: { name: 'settings_tools' }
       },
       {
         path: 'skills',
         name: 'skills',
-        component: () => import('@/views/Skills.vue'),
-        meta: { title: '技能中心' }
+        redirect: { name: 'settings_skills' }
       },
       {
         path: 'memory',
         name: 'memory',
-        component: () => import('@/views/Memory.vue'),
-        meta: { title: '记忆管理' }
+        redirect: { name: 'settings_memory' }
       },
       {
         path: 'search',
@@ -170,8 +235,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'profile',
         name: 'profile',
-        component: () => import('@/views/Profile.vue'),
-        meta: { title: '个人中心' }
+        redirect: { name: 'settings_account' }
       },
       {
         // 设备码登录闭环：网页端确认授权（需登录，未登录由守卫带 redirect 回来）
@@ -183,14 +247,12 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'help',
         name: 'help',
-        component: () => import('@/views/Help.vue'),
-        meta: { title: '帮助' }
+        redirect: { name: 'settings_help' }
       },
       {
         path: 'voice',
         name: 'voice',
-        component: () => import('@/views/Voice.vue'),
-        meta: { title: '桌面语音助手' }
+        redirect: { name: 'settings_voice' }
       }
     ]
   },

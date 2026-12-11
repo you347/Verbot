@@ -16,6 +16,9 @@ public class SessionListItem {
 
     private Long agentId;
 
+    /** 所属项目 ID；null=未归档。 */
+    private Long projectId;
+
     private String workspacePath;
 
     /** 会话生命周期：active / archived。 */
@@ -61,6 +64,14 @@ public class SessionListItem {
 
     public void setAgentId(Long agentId) {
         this.agentId = agentId;
+    }
+
+    public Long getProjectId() {
+        return projectId;
+    }
+
+    public void setProjectId(Long projectId) {
+        this.projectId = projectId;
     }
 
     public String getWorkspacePath() {

@@ -21,7 +21,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 模型管理服务实现。
@@ -86,8 +89,14 @@ public class ModelServiceImpl implements ModelService {
         entity.setModelName(modelName);
         entity.setDisplayName(request.getDisplayName().trim());
         entity.setBaseUrl(normalizeBaseUrl(request.getBaseUrl()));
+        entity.setContextWindow(request.getContextWindow() == null ? 128000 : request.getContextWindow());
+        boolean enableThinking = Boolean.TRUE.equals(request.getEnableThinking());
         entity.setSupportsVision(Boolean.TRUE.equals(request.getSupportsVision()));
-        entity.setEnableThinking(Boolean.TRUE.equals(request.getEnableThinking()));
+        entity.setEnableThinking(enableThinking);
+        String thinkingMode = normalizeThinkingMode(request.getThinkingMode(), enableThinking);
+        entity.setThinkingMode(thinkingMode);
+        entity.setThinkingLevels(normalizeThinkingLevels(request.getThinkingLevels(), thinkingMode));
+        entity.setThinkingBudgetMax(request.getThinkingBudgetMax());
         entity.setIsActive(request.getIsActive() == null || request.getIsActive());
         entity.setSortOrder(request.getSortOrder() == null ? 0 : request.getSortOrder());
         try {
@@ -113,6 +122,22 @@ public class ModelServiceImpl implements ModelService {
         }
         if (request.getBaseUrl() != null) {
             update.setBaseUrl(normalizeBaseUrl(request.getBaseUrl()));
+            changed = true;
+        }
+        if (request.getContextWindow() != null) {
+            update.setContextWindow(request.getContextWindow());
+            changed = true;
+        }
+        if (request.getThinkingMode() != null) {
+            update.setThinkingMode(normalizeThinkingMode(request.getThinkingMode(), false));
+            changed = true;
+        }
+        if (request.getThinkingLevels() != null) {
+            update.setThinkingLevels(normalizeThinkingLevels(request.getThinkingLevels(), null));
+            changed = true;
+        }
+        if (request.getThinkingBudgetMax() != null) {
+            update.setThinkingBudgetMax(request.getThinkingBudgetMax());
             changed = true;
         }
         if (request.getSupportsVision() != null) {
@@ -192,6 +217,70 @@ public class ModelServiceImpl implements ModelService {
         return baseUrl.trim();
     }
 
+    /** 思考档位合法值（顺序即 UI 顺序）。 */
+    private static final List<String> THINKING_LEVELS =
+            List.of("off", "low", "medium", "high", "xhigh");
+
+    private static final Set<String> THINKING_MODES =
+            Set.of("none", "enable_thinking", "reasoning_effort", "thinking_budget");
+
+    /**
+     * 归一思考形态：非法/空 → none；开启 thinking 但未指定形态 → enable_thinking。
+     * {@code enableThinking=false} 且未显式指定形态时保持 none。
+     */
+    private String normalizeThinkingMode(String mode, boolean enableThinking) {
+        String value = StringUtils.hasText(mode) ? mode.trim() : "";
+        if (!THINKING_MODES.contains(value)) {
+            value = "none";
+        }
+        if ("none".equals(value) && enableThinking) {
+            return "enable_thinking";
+        }
+        return value;
+    }
+
+    /**
+     * 归一档位 CSV：过滤非法值、去重、按固定顺序排列。
+     * {@code mode} 为空表示调用方未同时改形态（更新场景），此时只清洗档位本身。
+     */
+    private String normalizeThinkingLevels(List<String> levels, String mode) {
+        if ("none".equals(mode)) {
+            return "";
+        }
+        List<String> cleaned = new ArrayList<>();
+        if (levels != null) {
+            for (String level : levels) {
+                String value = level == null ? "" : level.trim();
+                if (THINKING_LEVELS.contains(value) && !cleaned.contains(value)) {
+                    cleaned.add(value);
+                }
+            }
+        }
+        if (cleaned.isEmpty() && ("enable_thinking".equals(mode) || "thinking_budget".equals(mode))) {
+            cleaned.addAll(THINKING_LEVELS);
+        }
+        if (cleaned.isEmpty() && "reasoning_effort".equals(mode)) {
+            cleaned.addAll(List.of("low", "medium", "high"));
+        }
+        cleaned.sort(Comparator.comparingInt(THINKING_LEVELS::indexOf));
+        return String.join(",", cleaned);
+    }
+
+    /** CSV → 列表；空串返回空列表。 */
+    private List<String> parseThinkingLevels(String csv) {
+        if (!StringUtils.hasText(csv)) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String part : csv.split(",")) {
+            String value = part.trim();
+            if (!value.isEmpty()) {
+                out.add(value);
+            }
+        }
+        return out;
+    }
+
     private ModelItem toItem(Model model) {
         ModelItem item = new ModelItem();
         item.setId(model.getId());
@@ -200,8 +289,12 @@ public class ModelServiceImpl implements ModelService {
         item.setModelName(model.getModelName());
         item.setDisplayName(model.getDisplayName());
         item.setBaseUrl(model.getBaseUrl());
+        item.setContextWindow(model.getContextWindow());
         item.setSupportsVision(model.getSupportsVision());
         item.setEnableThinking(model.getEnableThinking());
+        item.setThinkingMode(model.getThinkingMode());
+        item.setThinkingLevels(parseThinkingLevels(model.getThinkingLevels()));
+        item.setThinkingBudgetMax(model.getThinkingBudgetMax());
         item.setIsActive(model.getIsActive());
         item.setSortOrder(model.getSortOrder());
         item.setCreatedAt(model.getCreatedAt());

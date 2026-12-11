@@ -41,6 +41,7 @@ import com.verbot.common.exception.BusinessException;
 import com.verbot.common.util.AesUtils;
 import com.verbot.model.entity.Model;
 import com.verbot.model.mapper.ModelMapper;
+import com.verbot.mcp.service.McpServerService;
 import com.verbot.task.entity.Task;
 import com.verbot.task.mapper.TaskMapper;
 import com.verbot.workspace.service.WorkspaceService;
@@ -163,6 +164,13 @@ public class AgentServiceImpl implements AgentService {
     private final ObjectMapper objectMapper;
 
     private final WorkspaceService workspaceService;
+
+    /**
+     * MCP 服务器绑定（2026-12-11）：字段注入 + required=false，保持既有构造函数签名，
+     * 单测未注入时按「无绑定」处理。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private McpServerService mcpServerService;
 
     public AgentServiceImpl(AgentMapper agentMapper,
                             AgentSkillMapper agentSkillMapper,
@@ -398,6 +406,7 @@ public class AgentServiceImpl implements AgentService {
         boolean changed = false;
         boolean clearModelId = false;
         boolean clearMaxContext = false;
+        boolean clearThinkingLevel = false;
         boolean clearAvatarType = false;
         boolean clearAvatarColor = false;
         if (request.getName() != null) {
@@ -440,6 +449,15 @@ public class AgentServiceImpl implements AgentService {
                 clearMaxContext = true;
             } else {
                 update.setMaxContextTokens(normalizeMaxContextTokens(request.getMaxContextTokens()));
+                changed = true;
+            }
+        }
+        if (request.getThinkingLevel() != null) {
+            String thinkingLevel = normalizeOptionalText(request.getThinkingLevel());
+            if (thinkingLevel == null) {
+                clearThinkingLevel = true;
+            } else {
+                update.setThinkingLevel(requireThinkingLevel(thinkingLevel));
                 changed = true;
             }
         }
@@ -492,7 +510,7 @@ public class AgentServiceImpl implements AgentService {
         if (changed) {
             agentMapper.updateById(update);
         }
-        if (clearModelId || clearMaxContext || clearAvatarType || clearAvatarColor) {
+        if (clearModelId || clearMaxContext || clearThinkingLevel || clearAvatarType || clearAvatarColor) {
             var wrapper = Wrappers.<Agent>lambdaUpdate()
                     .eq(Agent::getId, agentId)
                     .eq(Agent::getUserId, userId);
@@ -501,6 +519,9 @@ public class AgentServiceImpl implements AgentService {
             }
             if (clearMaxContext) {
                 wrapper.set(Agent::getMaxContextTokens, null);
+            }
+            if (clearThinkingLevel) {
+                wrapper.set(Agent::getThinkingLevel, null);
             }
             if (clearAvatarType) {
                 wrapper.set(Agent::getAvatarType, null);
@@ -515,6 +536,9 @@ public class AgentServiceImpl implements AgentService {
         }
         if (request.getSkillIds() != null) {
             replaceWorkflowSkills(agentId, request.getSkillIds());
+        }
+        if (request.getMcpServerIds() != null && mcpServerService != null) {
+            mcpServerService.replaceBindings(userId, agentId, request.getMcpServerIds());
         }
         return buildDetail(userId, agentId);
     }
@@ -921,6 +945,7 @@ public class AgentServiceImpl implements AgentService {
         detail.setModelName(agent.getModelName());
         detail.setMaxTurns(agent.getMaxTurns());
         detail.setMaxContextTokens(agent.getMaxContextTokens());
+        detail.setThinkingLevel(agent.getThinkingLevel());
         detail.setAvatarType(agent.getAvatarType());
         detail.setAvatarColor(agent.getAvatarColor());
         detail.setMemoryEnabled(agent.getMemoryEnabled());
@@ -933,6 +958,9 @@ public class AgentServiceImpl implements AgentService {
         detail.setCreatedAt(agent.getCreatedAt());
         detail.setTools(agentConfigAssembler.loadToolRefs(agentId));
         detail.setSkills(agentConfigAssembler.loadSkillRefs(agentId));
+        detail.setMcpServerIds(mcpServerService == null
+                ? List.of()
+                : mcpServerService.listBoundServerIds(agentId));
         detail.setWorkspaceId(agent.getWorkspaceId());
         detail.setCapabilityContract(parseObject(agent.getCapabilityContract()));
         detail.setCapabilityTags(parseStringArray(agent.getCapabilityTags()));
@@ -989,6 +1017,18 @@ public class AgentServiceImpl implements AgentService {
         if (value < 4_000 || value > 2_000_000) {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "上下文预算需为 0（清除）或 4000–2000000");
+        }
+        return value;
+    }
+
+    /** 思考档位合法值；非法一律 40001。 */
+    private static final java.util.Set<String> THINKING_LEVELS =
+            java.util.Set.of("off", "low", "medium", "high", "xhigh");
+
+    private String requireThinkingLevel(String value) {
+        if (!THINKING_LEVELS.contains(value)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "思考档位只能是 off/low/medium/high/xhigh");
         }
         return value;
     }

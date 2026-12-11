@@ -10,6 +10,8 @@ import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.client.dto.MandateRevokedPayload;
+import com.verbot.agent.client.dto.McpTestData;
+import com.verbot.agent.client.dto.McpTestPayload;
 import com.verbot.agent.client.dto.PythonTaskSnapshotData;
 import com.verbot.agent.client.dto.PythonTaskSnapshotsData;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
@@ -172,6 +174,30 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     public MemoryReindexResult reindexMemories(MemoryReindexPayload payload) {
         String responseBody = postForBody("/api/v1/memories/reindex", payload, "记忆索引重建");
         return parseMemoryReindexResult(responseBody);
+    }
+
+    @Override
+    public McpTestData testMcpServer(McpTestPayload payload) {
+        String responseBody = postForBody("/api/v1/mcp/test", payload, "测试 MCP 连接");
+        return parseMcpTestData(responseBody);
+    }
+
+    /** 解析 Python {@code {code, message, data:{ok,tools,error}}} 响应体。 */
+    private McpTestData parseMcpTestData(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python MCP 测试接口返回空响应");
+        }
+        try {
+            McpTestEnvelope envelope = objectMapper.readValue(responseBody, McpTestEnvelope.class);
+            if (envelope == null || envelope.getData() == null) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python MCP 测试接口返回数据为空");
+            }
+            return envelope.getData();
+        } catch (BusinessException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python MCP 测试响应失败");
+        }
     }
 
     /**
@@ -601,7 +627,6 @@ public class HttpPythonInternalClient implements PythonInternalClient {
 
     /** 语义检索响应体外壳（{@code {code, message, data:{items}}}）。 */
     private static final class MemorySearchEnvelope {
-
         private int code;
 
         private String message;
@@ -629,6 +654,40 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         }
 
         public void setData(MemorySearchData data) {
+            this.data = data;
+        }
+    }
+
+    /** MCP 连接测试响应体外壳（{@code {code, message, data:{ok,tools,error}}}）。 */
+    private static final class McpTestEnvelope {
+
+        private int code;
+
+        private String message;
+
+        private McpTestData data;
+
+        public int getCode() {
+            return code;
+        }
+
+        public void setCode(int code) {
+            this.code = code;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+        }
+
+        public McpTestData getData() {
+            return data;
+        }
+
+        public void setData(McpTestData data) {
             this.data = data;
         }
     }

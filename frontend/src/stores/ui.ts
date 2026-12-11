@@ -13,8 +13,73 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 const THEME_KEY = 'verbot-theme'
+const FONTS_KEY = 'verbot-fonts'
+const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width'
 
 export type Theme = 'dark' | 'light'
+
+/** 字体设置：全局界面 / 对话正文 / 代码块 / 侧栏（P4） */
+export interface FontSettings {
+  ui_family: string
+  ui_size: number
+  chat_family: string
+  chat_size: number
+  code_family: string
+  code_size: number
+  sidebar_size: number
+}
+
+const UI_FAMILY_DEFAULT =
+  "'Barlow', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
+const CODE_FAMILY_DEFAULT =
+  "'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace"
+
+export const DEFAULT_FONTS: FontSettings = {
+  ui_family: UI_FAMILY_DEFAULT,
+  ui_size: 14,
+  chat_family: UI_FAMILY_DEFAULT,
+  chat_size: 16,
+  code_family: CODE_FAMILY_DEFAULT,
+  code_size: 13,
+  sidebar_size: 13
+}
+
+function clamp_font_size(value: unknown, min: number, max: number, fallback: number): number {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return fallback
+  return Math.min(max, Math.max(min, Math.round(numeric)))
+}
+
+function read_fonts(): FontSettings {
+  try {
+    const raw = localStorage.getItem(FONTS_KEY)
+    if (!raw) return { ...DEFAULT_FONTS }
+    const parsed = JSON.parse(raw) as Partial<FontSettings>
+    return {
+      ui_family: typeof parsed.ui_family === 'string' && parsed.ui_family.trim()
+        ? parsed.ui_family
+        : DEFAULT_FONTS.ui_family,
+      ui_size: clamp_font_size(parsed.ui_size, 12, 18, DEFAULT_FONTS.ui_size),
+      chat_family: typeof parsed.chat_family === 'string' && parsed.chat_family.trim()
+        ? parsed.chat_family
+        : DEFAULT_FONTS.chat_family,
+      chat_size: clamp_font_size(parsed.chat_size, 12, 20, DEFAULT_FONTS.chat_size),
+      code_family: typeof parsed.code_family === 'string' && parsed.code_family.trim()
+        ? parsed.code_family
+        : DEFAULT_FONTS.code_family,
+      code_size: clamp_font_size(parsed.code_size, 11, 18, DEFAULT_FONTS.code_size),
+      sidebar_size: clamp_font_size(parsed.sidebar_size, 11, 16, DEFAULT_FONTS.sidebar_size)
+    }
+  } catch {
+    return { ...DEFAULT_FONTS }
+  }
+}
+
+function read_sidebar_width(): number {
+  const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+  if (Number.isFinite(raw) && raw >= 200 && raw <= 360) return raw
+  return 272
+}
 
 /** 触发元素的视口矩形（用于弹层就近定位） */
 export interface UserMenuAnchor {
@@ -39,6 +104,59 @@ export const useUiStore = defineStore('ui', () => {
   /** 工作台输入条的预填文本（由技能页等页面写入，Dashboard 消费后清空） */
   const composer_prefill = ref('')
   const user_menu_anchor = ref<UserMenuAnchor | null>(null)
+  /** 字体设置（P4） */
+  const fonts = ref<FontSettings>(read_fonts())
+  /** 左侧栏宽度（P3，可拖拽伸缩） */
+  const sidebar_width = ref<number>(read_sidebar_width())
+
+  /** 把字体设置写入 CSS 变量（全局/对话/代码/侧栏四作用域） */
+  function applyFonts(): void {
+    const f = fonts.value
+    const root = document.documentElement
+    const scale = f.ui_size / DEFAULT_FONTS.ui_size
+    root.style.setProperty('--font-ui', f.ui_family)
+    root.style.setProperty('--fs-base', `${f.ui_size}px`)
+    root.style.setProperty('--fs-xs', `${Math.max(10, Math.round(12 * scale))}px`)
+    root.style.setProperty('--fs-sm', `${Math.max(11, Math.round(13 * scale))}px`)
+    root.style.setProperty('--fs-md', `${Math.round(16 * scale)}px`)
+    root.style.setProperty('--vb-font-chat-family', f.chat_family)
+    root.style.setProperty('--vb-font-chat-size', `${f.chat_size}px`)
+    root.style.setProperty('--font-mono', f.code_family)
+    root.style.setProperty('--vb-font-code-size', `${f.code_size}px`)
+    root.style.setProperty('--vb-font-sidebar-size', `${f.sidebar_size}px`)
+  }
+
+  function persistFonts(): void {
+    try {
+      localStorage.setItem(FONTS_KEY, JSON.stringify(fonts.value))
+    } catch {
+      /* 隐私模式：只失去持久化 */
+    }
+  }
+
+  /** 局部更新字体设置（设置页滑杆/字体族实时调用） */
+  function updateFonts(patch: Partial<FontSettings>): void {
+    fonts.value = { ...fonts.value, ...patch }
+    applyFonts()
+    persistFonts()
+  }
+
+  function resetFonts(): void {
+    fonts.value = { ...DEFAULT_FONTS }
+    applyFonts()
+    persistFonts()
+  }
+
+  /** 左侧栏宽度（P3）：200–360，双击复位由调用方传 272 */
+  function setSidebarWidth(value: number): void {
+    const clamped = Math.min(360, Math.max(200, Math.round(value)))
+    sidebar_width.value = clamped
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped))
+    } catch {
+      /* 隐私模式：只失去持久化 */
+    }
+  }
 
   function applyTheme(next: Theme): void {
     theme.value = next
@@ -153,9 +271,15 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   applyTheme(theme.value)
+  applyFonts()
 
   return {
     theme,
+    fonts,
+    updateFonts,
+    resetFonts,
+    sidebar_width,
+    setSidebarWidth,
     new_task_open,
     drawer_agent_id,
     message_open,

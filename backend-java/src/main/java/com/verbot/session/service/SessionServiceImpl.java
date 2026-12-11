@@ -94,10 +94,21 @@ public class SessionServiceImpl implements SessionService {
 
     @Override
     public PageResult<SessionListItem> list(int page, int size, Long agentId, String status, String keyword) {
-        return list(requireLoginUserId(), page, size, agentId, status, keyword);
+        return list(page, size, agentId, status, keyword, null);
+    }
+
+    @Override
+    public PageResult<SessionListItem> list(int page, int size, Long agentId, String status, String keyword,
+                                            Long projectId) {
+        return list(requireLoginUserId(), page, size, agentId, status, keyword, projectId);
     }
 
     PageResult<SessionListItem> list(long userId, int page, int size, Long agentId, String status, String keyword) {
+        return list(userId, page, size, agentId, status, keyword, null);
+    }
+
+    PageResult<SessionListItem> list(long userId, int page, int size, Long agentId, String status, String keyword,
+                                     Long projectId) {
         int p = normalizePage(page);
         int s = normalizeSize(size);
         String normalizedStatus = normalizeListStatus(status);
@@ -114,6 +125,9 @@ public class SessionServiceImpl implements SessionService {
         }
         if (normalizedKeyword != null) {
             wrapper.like(Session::getTitle, normalizedKeyword);
+        }
+        if (projectId != null) {
+            wrapper.eq(Session::getProjectId, projectId);
         }
         long total = sessionMapper.selectCount(wrapper);
 
@@ -302,6 +316,7 @@ public class SessionServiceImpl implements SessionService {
         item.setSessionId(session.getSessionId());
         item.setTitle(session.getTitle());
         item.setAgentId(session.getAgentId());
+        item.setProjectId(session.getProjectId());
         item.setWorkspacePath(session.getWorkspacePath());
         item.setStatus(session.getStatus());
         item.setPinned(session.getPinned() != null && session.getPinned() == 1);

@@ -28,12 +28,13 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import hashlib
 import json
 import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
 
 from app.mcp.client import (
@@ -58,6 +59,8 @@ MAX_MESSAGE_CHARS = 4000
 _MAX_ERROR_CHARS = 300
 #: ``env`` 的值只允许是系统环境变量名（形如 ``GITHUB_TOKEN``）。
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#: HTTP 请求头名允许的字符（比环境变量名宽：``X-Api-Key`` 等）。
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
 
 
 # ---------------------------------------------------------------------------
@@ -73,14 +76,17 @@ class McpRuntimeServer:
     transport: str = "stdio"
     command: Optional[str] = None
     args: tuple[str, ...] = ()
-    env: Optional[Mapping[str, str]] = None
+    #: repr=False：即使被误打印也不输出凭据。
+    env: Optional[Mapping[str, str]] = field(default=None, repr=False)
     url: Optional[str] = None
+    headers: Optional[Mapping[str, str]] = field(default=None, repr=False)
     allowed_tools: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "args", tuple(self.args))
         object.__setattr__(self, "allowed_tools", tuple(self.allowed_tools))
         object.__setattr__(self, "env", dict(self.env or {}))
+        object.__setattr__(self, "headers", dict(self.headers or {}))
 
     def to_client_config(self, *, timeout: float = DEFAULT_CALL_TIMEOUT) -> McpServerConfig:
         """转为 ``McpClient`` 的连接配置（复用既有校验，不复制协议逻辑）。"""
@@ -92,6 +98,7 @@ class McpRuntimeServer:
             args=self.args,
             env=self.env or None,
             url=self.url,
+            headers=self.headers or None,
             timeout=timeout,
         )
 
@@ -154,6 +161,31 @@ def _resolve_env(
             )
             continue
         resolved[key] = actual
+    return resolved
+
+
+def _trusted_secret_map(server: str, raw: Any, *, label: str) -> dict[str, str]:
+    """**trusted 路径**：接受 Java 已解密的字面量 env/headers。
+
+    与 ``_resolve_env``（环境变量名引用）不同：Java 从加密库读出后一次性下发，
+    Python 只原样注入子进程/请求头，**不查 os.environ、不写日志**。
+    空值（Java 侧「保留旧值」语义）直接跳过；非法键名 WARN 并跳过。
+    """
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        logger.warning("MCP server %s 的 %s 必须是对象，已忽略", server, label)
+        return {}
+    pattern = _ENV_NAME_RE if label == "env" else _HEADER_NAME_RE
+    resolved: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not pattern.fullmatch(key):
+            logger.warning("MCP server %s 的 %s 键非法，已跳过：%r", server, label, key)
+            continue
+        if not isinstance(value, str) or value == "":
+            continue
+        resolved[key] = value
     return resolved
 
 
@@ -230,6 +262,83 @@ def parse_mcp_servers(
         seen.add(server.name)
         servers.append(server)
     return servers
+
+
+def parse_server_refs(refs: Iterable[Any]) -> list[McpRuntimeServer]:
+    """解析 Java 下发的 ``agent_config.mcp_servers``（trusted 明文路径）。
+
+    - 支持 pydantic 对象（``model_dump()``）或原始 dict；
+    - ``env`` / ``headers`` 按**字面量**接受（Java 已解密），不查环境变量、不写日志；
+    - 任何非法项只 WARN 跳过；server 名重复时保留前者。
+    """
+
+    servers: list[McpRuntimeServer] = []
+    seen: set[str] = set()
+    for index, item in enumerate(refs or ()):
+        if hasattr(item, "model_dump"):
+            data = item.model_dump()
+        else:
+            data = item
+        if not isinstance(data, Mapping):
+            logger.warning("agent_config.mcp_servers[%d] 不是对象，已跳过", index)
+            continue
+        raw_name = data.get("name")
+        server_name = raw_name if isinstance(raw_name, str) else str(raw_name or "")
+        args_raw = data.get("args") or ()
+        allowed_raw = data.get("allowed_tools") or ()
+        if not isinstance(args_raw, (list, tuple)) or not all(
+            isinstance(arg, str) for arg in args_raw
+        ):
+            logger.warning("MCP server %r 的 args 必须是字符串数组，已跳过", server_name)
+            continue
+        allowed: tuple[str, ...] = ()
+        if isinstance(allowed_raw, (list, tuple)) and all(
+            isinstance(code, str) and code for code in allowed_raw
+        ):
+            allowed = tuple(allowed_raw)
+        server = McpRuntimeServer(
+            name=server_name,
+            transport=str(data.get("transport") or "stdio"),
+            command=data.get("command") if isinstance(data.get("command"), str) else None,
+            args=tuple(args_raw),
+            env=_trusted_secret_map(server_name, data.get("env"), label="env"),
+            url=data.get("url") if isinstance(data.get("url"), str) else None,
+            headers=_trusted_secret_map(server_name, data.get("headers"), label="headers"),
+            allowed_tools=allowed,
+        )
+        try:
+            server.to_client_config()
+        except McpValidationError as exc:
+            logger.warning(
+                "MCP server 配置非法，已跳过：name=%r error=%s", server_name, exc
+            )
+            continue
+        if server.name in seen:
+            logger.warning("agent_config.mcp_servers 出现重复 server=%r，已跳过后者", server.name)
+            continue
+        seen.add(server.name)
+        servers.append(server)
+    return servers
+
+
+def _servers_fingerprint(servers: Iterable[McpRuntimeServer]) -> str:
+    """配置指纹（含凭据），只用于判断「是否需要重连」，**不写日志**。"""
+
+    payload = [
+        {
+            "name": server.name,
+            "transport": server.transport,
+            "command": server.command,
+            "args": list(server.args),
+            "url": server.url,
+            "env": dict(server.env or {}),
+            "headers": dict(server.headers or {}),
+            "allowed_tools": list(server.allowed_tools),
+        }
+        for server in servers
+    ]
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -525,31 +634,57 @@ async def _connect_servers(servers: Iterable[McpRuntimeServer]) -> None:
         )
 
 
-async def load_mcp_tools(settings_obj: Any = None) -> list[McpToolSpec]:
+async def _clear_catalog() -> None:
+    """清空工具目录并断开连接（per-agent 模式切换 / 明确无 MCP 时使用）。"""
+
+    async with _lock_for_loop():
+        _drop_stale_clients()
+        if _CATALOG_KEY is not None or _STATE.clients:
+            await close_mcp_clients()
+            _reset_catalog()
+
+
+async def load_mcp_tools(
+    settings_obj: Any = None, agent_servers: Optional[Iterable[Any]] = None
+) -> list[McpToolSpec]:
     """按配置懒连接、``list_tools`` 并缓存工具目录。
 
-    - flag 关闭 → 返回空列表（**不连接、不改目录**，默认行为零变化）；
-    - flag 开启但无 server 配置 → WARN 一次并返回空（不空转）；
+    - ``agent_servers`` 为 **None** → 旧口径（``AG_MCP_ENABLED`` + ``AG_MCP_SERVERS_JSON``）；
+    - ``agent_servers`` 非空 → per-agent 配置（Java 已解密 env/headers，trusted 路径）；
+    - ``agent_servers == []`` → 该 Agent 明确无 MCP：清空目录，防止跨 Agent 工具泄漏；
     - 连接失败只 WARN：任务照常继续（只是没有对应 MCP 工具）。
     """
 
     global _CATALOG_KEY, _EMPTY_WARNED
 
-    cfg = settings_obj if settings_obj is not None else _settings()
-    if not bool(getattr(cfg, "ag_mcp_enabled", False)):
-        return []
-    raw = str(getattr(cfg, "ag_mcp_servers_json", "") or "")
-    servers = parse_mcp_servers(raw)
-    if not servers:
-        if not _EMPTY_WARNED:
-            _EMPTY_WARNED = True
-            logger.warning(
-                "AG_MCP_ENABLED=true 但 AG_MCP_SERVERS_JSON 为空/不可解析："
-                "MCP 不启用（不空转、无工具注入）"
-            )
+    servers_ref = list(agent_servers) if agent_servers is not None else None
+    explicit_empty = servers_ref is not None and len(servers_ref) == 0
+    if explicit_empty:
+        await _clear_catalog()
         return []
 
-    key = (True, raw.strip())
+    if servers_ref is not None:
+        servers = parse_server_refs(servers_ref)
+        if not servers:
+            logger.warning("agent_config.mcp_servers 无可用配置：本次任务不注入 MCP 工具")
+            await _clear_catalog()
+            return []
+    else:
+        cfg = settings_obj if settings_obj is not None else _settings()
+        if not bool(getattr(cfg, "ag_mcp_enabled", False)):
+            return []
+        raw = str(getattr(cfg, "ag_mcp_servers_json", "") or "")
+        servers = parse_mcp_servers(raw)
+        if not servers:
+            if not _EMPTY_WARNED:
+                _EMPTY_WARNED = True
+                logger.warning(
+                    "AG_MCP_ENABLED=true 但 AG_MCP_SERVERS_JSON 为空/不可解析："
+                    "MCP 不启用（不空转、无工具注入）"
+                )
+            return []
+
+    key = (True, _servers_fingerprint(servers))
     async with _lock_for_loop():
         _drop_stale_clients()
         if _CATALOG_KEY != key:
@@ -568,6 +703,60 @@ async def load_mcp_tools(settings_obj: Any = None) -> list[McpToolSpec]:
         if _REGISTRY_SPECS:
             register_verification_modes(_CATALOG.values())
     return list(_CATALOG.values())
+
+
+async def test_mcp_server(
+    payload: Any, *, timeout: Optional[float] = None
+) -> dict[str, Any]:
+    """连接测试（Java「测试连接」按钮）：建连 + 拉取工具目录，**不注册任何工具**。
+
+    返回 ``{"ok": bool, "tools": [命名空间名], "error": str|None}``；
+    任何失败都归一化为 ``ok=False``（不向 Java 抛 5xx），错误文本截断且不含凭据。
+    """
+
+    data = payload.model_dump() if hasattr(payload, "model_dump") else payload
+    if not isinstance(data, Mapping):
+        return {"ok": False, "tools": [], "error": "请求体必须是对象"}
+    raw_name = data.get("name")
+    name = raw_name if isinstance(raw_name, str) else str(raw_name or "")
+    args_raw = data.get("args") or ()
+    if not isinstance(args_raw, (list, tuple)) or not all(
+        isinstance(arg, str) for arg in args_raw
+    ):
+        return {"ok": False, "tools": [], "error": "args 必须是字符串数组"}
+
+    try:
+        server = McpRuntimeServer(
+            name=name,
+            transport=str(data.get("transport") or "stdio"),
+            command=data.get("command") if isinstance(data.get("command"), str) else None,
+            args=tuple(args_raw),
+            env=_trusted_secret_map(name, data.get("env"), label="env"),
+            url=data.get("url") if isinstance(data.get("url"), str) else None,
+            headers=_trusted_secret_map(name, data.get("headers"), label="headers"),
+        )
+        client = McpClient(server.to_client_config())
+    except McpValidationError as exc:
+        return {"ok": False, "tools": [], "error": f"配置非法：{str(exc)[:200]}"}
+
+    effective_timeout = float(timeout if timeout is not None else DEFAULT_CALL_TIMEOUT * 2)
+    try:
+        await asyncio.wait_for(client.connect(), timeout=effective_timeout)
+        tools = [tool.namespaced_name for tool in client.tools]
+        return {"ok": True, "tools": tools, "error": None}
+    except asyncio.TimeoutError:
+        return {"ok": False, "tools": [], "error": f"连接超时（{effective_timeout:.0f}s）"}
+    except Exception as exc:  # noqa: BLE001 - 测试失败必须归一化为 ok=False
+        return {
+            "ok": False,
+            "tools": [],
+            "error": f"{type(exc).__name__}: {str(exc)[:_MAX_ERROR_CHARS]}",
+        }
+    finally:
+        try:
+            await client.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _join_content(payload: Any) -> str:
@@ -724,7 +913,9 @@ __all__ = [
     "connected_servers",
     "load_mcp_tools",
     "parse_mcp_servers",
+    "parse_server_refs",
     "register_verification_modes",
     "reset_mcp_runtime",
+    "test_mcp_server",
     "to_registry_spec",
 ]
