@@ -39,7 +39,11 @@ const island_props = computed(() => ({
   alt: props.alt,
   width: Math.max(160, Math.round(width.value)),
   height: Math.max(160, Math.round(props.height)),
-  reducedMotion: reduced.value
+  reducedMotion: reduced.value,
+  /** WebGL/渲染失败：切回普通 img（不重试，避免同屏反复初始化失败） */
+  onError: () => {
+    failed.value = true
+  }
 }))
 
 onMounted(() => {

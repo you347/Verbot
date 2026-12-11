@@ -6,6 +6,7 @@
  */
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import AppIcon from '@/components/shell/AppIcon.vue'
+import BorderBeam from '@/components/leibox/border-beam/BorderBeam.vue'
 import type { IconName } from '@/components/shell/icons'
 
 interface SettingsNavItem {
@@ -76,6 +77,7 @@ function is_active(to: string): boolean {
           :class="{ 'is-active': is_active(item.to) }"
           :title="item.label"
         >
+          <BorderBeam v-if="is_active(item.to)" :size="1.2" :duration="6" />
           <AppIcon :name="item.icon" :size="17" />
           <span class="st__label">{{ item.label }}</span>
         </RouterLink>
@@ -128,6 +130,7 @@ function is_active(to: string): boolean {
   letter-spacing: 0.04em;
 }
 .st__item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
