@@ -75,6 +75,10 @@ Desktop.ini
 .trae-temp/
 .impeccable/
 .workbuddy-ai/
+# Trae 本地计划文档与技能安装产物（随工具环境变化，不入库）
+.trae/
+.agents/
+skills-lock.json
 
 # ---------- 本地数据备份与模块级运行时产出 ----------
 database/backup/
