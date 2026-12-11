@@ -18,7 +18,17 @@ public interface SessionService {
      *
      * @param status {@code active / archived / all}，空按 {@code active}
      */
-    PageResult<SessionListItem> list(int page, int size, Long agentId, String status, String keyword);
+    default PageResult<SessionListItem> list(int page, int size, Long agentId, String status, String keyword) {
+        return list(page, size, agentId, status, keyword, null);
+    }
+
+    /**
+     * 会话列表（2026-12-11 追加项目过滤）。
+     *
+     * @param projectId 可选：只看某个项目下的会话
+     */
+    PageResult<SessionListItem> list(int page, int size, Long agentId, String status, String keyword,
+                                     Long projectId);
 
     /** 改 title / pinned / status（至少一个），返回更新后的列表项。 */
     SessionListItem update(String sessionId, SessionPatchRequest request);

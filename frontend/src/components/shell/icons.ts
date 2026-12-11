@@ -81,7 +81,16 @@ export const icons = {
     { t: 'circle', cx: 12, cy: 12, r: 4 },
     path('M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4')
   ],
-  moon: [path('M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z')]
+  moon: [path('M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z')],
+  folder: [path('M3.5 7.5A2 2 0 0 1 5.5 5.5h3.4l2 2h7.6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z')],
+  more: [
+    { t: 'circle', cx: 5.5, cy: 12, r: 1.3, solid: true },
+    { t: 'circle', cx: 12, cy: 12, r: 1.3, solid: true },
+    { t: 'circle', cx: 18.5, cy: 12, r: 1.3, solid: true }
+  ],
+  external: [path('M14 4h6v6'), path('M20 4 10.5 13.5'), path('M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5')],
+  pin: [path('M9 3.5h6l-1 5 3.5 3.5H6.5L10 8.5Z'), path('M12 12v8')],
+  trash: [path('M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5M14 11v5')]
 } as const satisfies Record<string, readonly IconShape[]>
 
 export type IconName = keyof typeof icons

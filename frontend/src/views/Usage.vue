@@ -164,6 +164,7 @@ function row_tokens(input: number, output: number): number {
     title="用量与成本"
     :desc="`近 ${days} 天 · 数据来自每次模型调用的 usage 回调`"
     :groups="GROUPS"
+    embedded
   >
     <template #actions>
       <el-select

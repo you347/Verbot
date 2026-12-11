@@ -1,6 +1,7 @@
 package com.verbot.model.dto.response;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 模型列表/详情项，对应 {@code java-api.yaml#ModelItem}。
@@ -21,9 +22,21 @@ public class ModelItem {
 
     private String baseUrl;
 
+    /** 模型最大上下文窗口（token）。 */
+    private Integer contextWindow;
+
     private Boolean supportsVision;
 
     private Boolean enableThinking;
+
+    /** 思考参数形态：none / enable_thinking / reasoning_effort / thinking_budget。 */
+    private String thinkingMode;
+
+    /** 支持的思考档位（off/low/medium/high/xhigh）；空=不支持调档。 */
+    private List<String> thinkingLevels;
+
+    /** 「极高」档对应的思考 token 预算上限。 */
+    private Integer thinkingBudgetMax;
 
     private Boolean isActive;
 
@@ -77,6 +90,38 @@ public class ModelItem {
 
     public void setBaseUrl(String baseUrl) {
         this.baseUrl = baseUrl;
+    }
+
+    public Integer getContextWindow() {
+        return contextWindow;
+    }
+
+    public void setContextWindow(Integer contextWindow) {
+        this.contextWindow = contextWindow;
+    }
+
+    public String getThinkingMode() {
+        return thinkingMode;
+    }
+
+    public void setThinkingMode(String thinkingMode) {
+        this.thinkingMode = thinkingMode;
+    }
+
+    public List<String> getThinkingLevels() {
+        return thinkingLevels;
+    }
+
+    public void setThinkingLevels(List<String> thinkingLevels) {
+        this.thinkingLevels = thinkingLevels;
+    }
+
+    public Integer getThinkingBudgetMax() {
+        return thinkingBudgetMax;
+    }
+
+    public void setThinkingBudgetMax(Integer thinkingBudgetMax) {
+        this.thinkingBudgetMax = thinkingBudgetMax;
     }
 
     public Boolean getSupportsVision() {

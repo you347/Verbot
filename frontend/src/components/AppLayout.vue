@@ -52,17 +52,19 @@ const task_store = useTaskStore()
 const ui = useUiStore()
 const tts = useTtsStore()
 
-/** 头像弹窗内的二级入口（工作台左栏也用它） */
-const menu_items = [
-  { name: 'messages', label: '消息' },
-  { name: 'skills', label: '技能' },
-  { name: 'profile', label: '个人中心' },
-  { name: 'memory', label: '全局记忆' },
-  { name: 'usage', label: '用量与成本' },
-  { name: 'schedules', label: '定时任务' },
-  { name: 'voice', label: '桌面语音助手' },
-  { name: 'help', label: '帮助' }
-]
+/** 快捷键文案（macOS 用 ⌘） */
+const SETTINGS_SHORTCUT = /mac/i.test(navigator.platform) ? '⌘,' : 'Ctrl,'
+
+/** 设置入口：统一进 /settings（P3） */
+function open_settings(): void {
+  ui.closeUserMenu()
+  void router.push('/settings')
+}
+
+function open_messages(): void {
+  ui.closeUserMenu()
+  void router.push('/messages')
+}
 
 const username = computed(() => auth.profile?.username ?? '未登录')
 /** 移动端顶栏标题：跟随当前路由的 meta.title */
@@ -185,7 +187,42 @@ function handle_tts_request(data: TtsRequestEventData): void {
   void tts.handle_request(data)
 }
 
+/* --------------------------- 左侧栏拖拽伸缩（P3） --------------------------- */
+const side_dragging = ref(false)
+
+function start_side_resize(event: PointerEvent): void {
+  if (window.innerWidth <= 768) return
+  event.preventDefault()
+  side_dragging.value = true
+  const start_x = event.clientX
+  const start_width = ui.sidebar_width
+  const on_move = (move_event: PointerEvent): void => {
+    ui.setSidebarWidth(start_width + (move_event.clientX - start_x))
+  }
+  const on_up = (): void => {
+    side_dragging.value = false
+    window.removeEventListener('pointermove', on_move)
+    window.removeEventListener('pointerup', on_up)
+  }
+  window.addEventListener('pointermove', on_move)
+  window.addEventListener('pointerup', on_up)
+}
+
+/** 双击复位左侧栏宽度 */
+function reset_side_width(): void {
+  ui.setSidebarWidth(272)
+}
+
+/** Ctrl/⌘ + , 打开设置（P3） */
+function on_global_keydown(event: KeyboardEvent): void {
+  if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+    event.preventDefault()
+    open_settings()
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', on_global_keydown)
   void notification_store.fetchUnreadCount().catch(() => undefined)
   // 状态栏探针：登录后的页面才挂载，所以在这里启停即可
   health.start()
@@ -196,6 +233,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', on_global_keydown)
   health.stop()
   wsClient.off<TtsRequestEventData>('tts_request', handle_tts_request)
   tts.stop()
@@ -207,11 +245,6 @@ function handle_logout(): void {
   tts.reset()
   auth.logout()
   void router.replace({ name: 'login' })
-}
-
-function go(name: string): void {
-  ui.closeUserMenu()
-  void router.push({ name })
 }
 
 /** 用户菜单容器引用（打开后聚焦首项用） */
@@ -247,7 +280,12 @@ function on_menu_keydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="shell" @click="ui.closeUserMenu(); ui.closeNotification()">
+  <div
+    class="shell"
+    :class="{ 'is-resizing': side_dragging }"
+    :style="{ '--shell-w': `${ui.sidebar_width}px` }"
+    @click="ui.closeUserMenu(); ui.closeNotification()"
+  >
     <!-- 图框：视口内两枚定位角标（工程制图的图纸边界，本项目保留的身份装置） -->
     <div class="frame" aria-hidden="true" />
 
@@ -256,6 +294,17 @@ function on_menu_keydown(event: KeyboardEvent): void {
       @close="ui.closeSide()"
       @toggle-theme="swap_theme"
       @logout="handle_logout"
+    />
+
+    <!-- 左侧栏拖拽手柄：200–360px，双击复位（≤768px 隐藏） -->
+    <div
+      class="side-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整左侧栏宽度"
+      title="拖动调整左侧栏宽度，双击复位"
+      @pointerdown="start_side_resize"
+      @dblclick="reset_side_width"
     />
 
     <div v-if="ui.side_open" class="scrim" aria-hidden="true" @click="ui.closeSide()" />
@@ -355,18 +404,22 @@ function on_menu_keydown(event: KeyboardEvent): void {
           </div>
         </div>
         <div class="menu-list">
-          <button v-for="m in menu_items" :key="m.name" class="menu-item" role="menuitem" @click="go(m.name)">
-            <span>{{ m.label }}</span>
-            <span v-if="m.name === 'messages' && unread_count" class="menu-badge">
+          <button class="menu-item" role="menuitem" @click="open_settings">
+            <span>设置</span>
+            <span class="menu-hint mono">{{ SETTINGS_SHORTCUT }}</span>
+          </button>
+          <button class="menu-item" role="menuitem" @click="open_messages">
+            <span>消息</span>
+            <span v-if="unread_count" class="menu-badge">
               {{ unread_count > 99 ? '99+' : unread_count }}
             </span>
           </button>
+          <button class="menu-item" role="menuitem" @click="ui.toggleTheme()">
+            <span>主题</span>
+            <span class="menu-hint mono">{{ ui.theme === 'dark' ? 'DARK' : 'LIGHT' }}</span>
+          </button>
         </div>
         <div class="menu-sep" />
-        <button class="menu-item" role="menuitem" @click="ui.toggleTheme()">
-          <span>外观</span>
-          <span class="menu-hint mono">{{ ui.theme === 'dark' ? 'DARK' : 'LIGHT' }}</span>
-        </button>
         <button class="menu-item danger" role="menuitem" @click="handle_logout">退出登录</button>
       </div>
     </Transition>
@@ -413,6 +466,40 @@ function on_menu_keydown(event: KeyboardEvent): void {
   overflow: hidden;
   background: var(--bg);
   position: relative;
+}
+
+/* 左侧栏拖拽手柄（P3）：视觉上是 1px 分隔线，命中区域 6px */
+.side-resizer {
+  flex: none;
+  width: 6px;
+  margin-left: -3px;
+  z-index: 20;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+}
+.side-resizer::after {
+  content: '';
+  position: absolute;
+  left: 2.5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.side-resizer:hover::after,
+.shell.is-resizing .side-resizer::after {
+  background: var(--accent, #ececec);
+}
+.shell.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+@media (max-width: 768px) {
+  .side-resizer {
+    display: none;
+  }
 }
 
 /* 内容区：顶栏 + 主区 + 状态栏，纵向排布，独立滚动 */

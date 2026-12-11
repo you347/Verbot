@@ -343,6 +343,15 @@ a {
   font-family: var(--font-mono);
 }
 
+/* P4：代码块跟随用户设置的等宽字体（字体族由 ui store 写入 --font-mono） */
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--font-mono);
+  font-size: var(--vb-font-code-size, inherit);
+}
+
 /* 全大写标签：字段名 / 区块题 */
 .label-caps {
   font-family: var(--font-cond);

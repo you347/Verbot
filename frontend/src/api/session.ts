@@ -26,6 +26,8 @@ export interface SessionListItem {
   /** 会话标题（首条消息生成，可 PATCH 改名） */
   title: string
   agent_id: number
+  /** 所属项目 ID；null=未归档（旧接口可能不返回该字段） */
+  project_id?: number | null
   workspace_path: string
   status: SessionStatus
   pinned: boolean
@@ -48,6 +50,8 @@ export interface SessionListQuery extends PageQuery {
   status?: SessionStatus | 'all'
   /** 标题包含（≤50 字） */
   keyword?: string
+  /** 只看某个项目下的会话 */
+  project_id?: number
 }
 
 /** `PATCH /api/v1/sessions/{session_id}` 请求体：至少传一个字段 */

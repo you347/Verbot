@@ -20,12 +20,16 @@ import { useSessionStore } from '@/stores/session'
 import { useTaskStore } from '@/stores/task'
 import { useClarifyStore } from '@/stores/clarify'
 import { useUiStore } from '@/stores/ui'
+import { useProjectStore } from '@/stores/project'
 import { AGENT_STATUS_META, TASK_STATUS_TO_AGENT, status_meta } from '@/utils/status'
 import { bar_width, clamp_progress } from '@/utils/format'
 import { ApiError } from '@/api/request'
 import type { SessionListItem } from '@/api/session'
 import AppIcon from './AppIcon.vue'
 import SidebarNavItem from './SidebarNavItem.vue'
+import ProjectTree from './ProjectTree.vue'
+import ProjectPickerDialog from './ProjectPickerDialog.vue'
+import CreateProjectDialog from './CreateProjectDialog.vue'
 import type { IconName } from './icons'
 
 defineProps<{ open: boolean }>()
@@ -40,6 +44,7 @@ const agent_store = useAgentStore()
 const task_store = useTaskStore()
 const clarify_store = useClarifyStore()
 const ui = useUiStore()
+const project_store = useProjectStore()
 
 interface NavLink {
   to: string
@@ -54,13 +59,9 @@ const main_links: NavLink[] = [
   { to: '/reports', label: '简报', icon: 'doc' }
 ]
 
+// 模型/工具/技能/记忆/语音已收进设置页（P3），侧栏只保留高频入口。
 const agent_links: NavLink[] = [
-  { to: '/agents', label: '智能体管理', icon: 'sparkle' },
-  { to: '/models', label: '模型管理', icon: 'grid' },
-  { to: '/tools', label: '工具中心', icon: 'sliders' },
-  { to: '/skills', label: '技能中心', icon: 'code' },
-  { to: '/memory', label: '记忆管理', icon: 'archive' },
-  { to: '/voice', label: '语音助手', icon: 'mic' }
+  { to: '/agents', label: '智能体管理', icon: 'sparkle' }
 ]
 
 const username = computed(() => auth.profile?.username ?? '未登录')
@@ -91,9 +92,7 @@ const needs_count = computed(() => {
 
 const system_links = computed<NavLink[]>(() => [
   { to: '/schedules', label: '定时任务', icon: 'clock' },
-  { to: '/messages', label: '消息中心', icon: 'bell', badge: unread_count.value },
-  { to: '/usage', label: '用量与成本', icon: 'chart' },
-  { to: '/help', label: '帮助', icon: 'help' }
+  { to: '/messages', label: '消息中心', icon: 'bell', badge: unread_count.value }
 ])
 
 /** 会话行的状态点：颜色只取 utils/status.ts 的 --st-* 令牌，状态来自最近一条顶层任务 */
@@ -107,12 +106,59 @@ const session_title = (s: SessionListItem): string => {
   return parts.join('  ')
 }
 
-/** 「＋ 新建任务」：统一走 ui.openNewTask()；不在工作台时先回工作台再消费 */
-function start_new_task(): void {
+/**
+ * 「＋ 新建任务」：工作区必须来自项目（2026-12-11）。
+ * - 已有选中项目 → 直接开新任务；
+ * - 有项目但未选 → 弹项目选择；
+ * - 一个项目都没有 → 先创建项目。
+ */
+const project_picker_open = ref(false)
+const create_project_open = ref(false)
+
+async function start_new_task(): Promise<void> {
   emit('close')
   ui.closeSide()
+  await project_store.load(false, true).catch(() => undefined)
+  if (project_store.selected_project_id != null && project_store.selected_project) {
+    open_new_task()
+    return
+  }
+  if (!project_store.task_projects.length) {
+    create_project_open.value = true
+    return
+  }
+  project_picker_open.value = true
+}
+
+/** 进入工作台新任务态（项目已由弹窗/菜单选好） */
+function open_new_task(): void {
   if (route.path !== '/dashboard') void router.push('/dashboard')
   ui.openNewTask()
+}
+
+/** 项目选择完成 */
+function on_project_picked(): void {
+  project_picker_open.value = false
+  open_new_task()
+}
+
+/** 项目创建完成：选中并直接开新任务 */
+function on_project_created(): void {
+  create_project_open.value = false
+  project_picker_open.value = false
+  open_new_task()
+}
+
+/** 项目树「创建新任务」：先选中该项目 */
+function on_project_new_task(project_id: number): void {
+  project_store.select(project_id)
+  open_new_task()
+}
+
+/** 项目选择弹窗里的「新建项目」 */
+function on_create_from_picker(): void {
+  project_picker_open.value = false
+  create_project_open.value = true
 }
 
 /** 会话列表折叠态：默认展开，选择记在本地，重开浏览器保持 */
@@ -423,93 +469,11 @@ const theme_label = computed(() =>
         <SidebarNavItem to="/search" label="搜索" icon="search" />
       </div>
 
-      <div class="side__group">
-        <div class="side__head">
-          <button
-            type="button"
-            class="side__head-btn"
-            :aria-expanded="sessions_open"
-            aria-controls="side-sessions"
-            @click="toggle_sessions"
-          >
-            <span>会话</span>
-            <i class="side__count" v-if="session_store.sessions.length">
-              {{ session_store.sessions.length }}
-            </i>
-            <AppIcon
-              name="chevronDown"
-              :size="14"
-              class="side__chev"
-              :class="{ 'is-closed': !sessions_open }"
-            />
-          </button>
-          <button
-            v-if="session_store.sessions.length && sessions_open"
-            type="button"
-            class="side__bulk-toggle"
-            @click="toggle_select_mode"
-          >
-            {{ select_mode ? '取消' : '批量' }}
-          </button>
-        </div>
-
-        <div v-show="sessions_open" id="side-sessions" class="side__tasks">
-          <div v-if="select_mode" class="side__bulk">
-            <button type="button" class="side__bulk-all" @click="toggle_pick_all">
-              <span class="pick__box" :class="{ 'is-on': all_selected }">
-                <AppIcon v-if="all_selected" name="check" :size="11" />
-              </span>
-              <span>全选</span>
-            </button>
-            <button
-              type="button"
-              class="side__bulk-del"
-              :disabled="!selected_ids.length"
-              @click="remove_selected"
-            >
-              删除 {{ selected_ids.length }}
-            </button>
-          </div>
-
-          <template v-if="select_mode">
-            <button
-              v-for="s in session_store.sessions"
-              :key="s.session_id"
-              type="button"
-              class="pick"
-              :class="{ 'is-on': is_selected(s.session_id) }"
-              :title="session_title(s)"
-              @click="toggle_pick(s.session_id)"
-            >
-              <span class="pick__box" :class="{ 'is-on': is_selected(s.session_id) }">
-                <AppIcon v-if="is_selected(s.session_id)" name="check" :size="11" />
-              </span>
-              <span class="pick__dot" :style="{ background: task_dot(s.last_task_status) }" />
-              <span class="pick__label">{{ s.title || '未命名会话' }}</span>
-            </button>
-          </template>
-          <template v-else>
-            <div
-              v-for="s in session_store.sessions"
-              :key="s.session_id"
-              class="side__row"
-              @contextmenu="open_menu($event, s)"
-            >
-              <SidebarNavItem
-                :to="`/chat/${encodeURIComponent(s.session_id)}`"
-                :label="s.title || '未命名会话'"
-                :dot="task_dot(s.last_task_status)"
-                :count="s.task_count"
-                :title="session_title(s)"
-                muted
-              />
-            </div>
-          </template>
-
-          <p v-if="!session_store.sessions.length" class="side__empty">
-            {{ session_store.sessions_loading ? '加载中…' : '还没有会话' }}
-          </p>
-        </div>
+      <div class="side__group side__group--projects">
+        <ProjectTree
+          @new-task="on_project_new_task"
+          @create-project="create_project_open = true"
+        />
       </div>
 
       <div class="side__group">
@@ -608,6 +572,14 @@ const theme_label = computed(() =>
         </button>
       </div>
     </Teleport>
+
+    <!-- 新建任务：先选项目（工作区由项目派生） -->
+    <ProjectPickerDialog
+      v-model="project_picker_open"
+      @picked="on_project_picked"
+      @create="on_create_from_picker"
+    />
+    <CreateProjectDialog v-model="create_project_open" @created="on_project_created" />
   </aside>
 </template>
 

@@ -36,6 +36,12 @@ public class AgentDetail {
 
     private Integer maxContextTokens;
 
+    /** Agent 级思考档位覆盖；NULL=跟随模型默认。 */
+    private String thinkingLevel;
+
+    /** 允许使用的 MCP 服务器 ID 列表（2026-12-11 追加）。 */
+    private List<Long> mcpServerIds;
+
     private String avatarType;
 
     private String avatarColor;
@@ -168,6 +174,22 @@ public class AgentDetail {
 
     public void setMaxContextTokens(Integer maxContextTokens) {
         this.maxContextTokens = maxContextTokens;
+    }
+
+    public String getThinkingLevel() {
+        return thinkingLevel;
+    }
+
+    public void setThinkingLevel(String thinkingLevel) {
+        this.thinkingLevel = thinkingLevel;
+    }
+
+    public List<Long> getMcpServerIds() {
+        return mcpServerIds;
+    }
+
+    public void setMcpServerIds(List<Long> mcpServerIds) {
+        this.mcpServerIds = mcpServerIds;
     }
 
     public String getAvatarType() {

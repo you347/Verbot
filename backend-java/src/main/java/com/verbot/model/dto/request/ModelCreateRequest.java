@@ -1,8 +1,12 @@
 package com.verbot.model.dto.request;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+
+import java.util.List;
 
 /**
  * 添加模型请求体，对应 {@code java-api.yaml#ModelCreateRequest}。
@@ -26,9 +30,25 @@ public class ModelCreateRequest {
     @Size(max = 200, message = "长度不能超过 200 个字符")
     private String baseUrl;
 
+    /** 模型最大上下文窗口（token）；缺省 128000。 */
+    @Min(value = 1000, message = "上下文窗口不能小于 1000")
+    @Max(value = 4000000, message = "上下文窗口不能大于 4000000")
+    private Integer contextWindow;
+
     private Boolean supportsVision;
 
     private Boolean enableThinking;
+
+    /** 思考参数形态：none / enable_thinking / reasoning_effort / thinking_budget。 */
+    private String thinkingMode;
+
+    /** 支持的思考档位：off/low/medium/high/xhigh。 */
+    private List<String> thinkingLevels;
+
+    /** 「极高」档思考 token 预算上限。 */
+    @Min(value = 0, message = "思考预算不能为负")
+    @Max(value = 200000, message = "思考预算不能大于 200000")
+    private Integer thinkingBudgetMax;
 
     private Boolean isActive;
 
@@ -64,6 +84,38 @@ public class ModelCreateRequest {
 
     public void setBaseUrl(String baseUrl) {
         this.baseUrl = baseUrl;
+    }
+
+    public Integer getContextWindow() {
+        return contextWindow;
+    }
+
+    public void setContextWindow(Integer contextWindow) {
+        this.contextWindow = contextWindow;
+    }
+
+    public String getThinkingMode() {
+        return thinkingMode;
+    }
+
+    public void setThinkingMode(String thinkingMode) {
+        this.thinkingMode = thinkingMode;
+    }
+
+    public List<String> getThinkingLevels() {
+        return thinkingLevels;
+    }
+
+    public void setThinkingLevels(List<String> thinkingLevels) {
+        this.thinkingLevels = thinkingLevels;
+    }
+
+    public Integer getThinkingBudgetMax() {
+        return thinkingBudgetMax;
+    }
+
+    public void setThinkingBudgetMax(Integer thinkingBudgetMax) {
+        this.thinkingBudgetMax = thinkingBudgetMax;
     }
 
     public Boolean getSupportsVision() {

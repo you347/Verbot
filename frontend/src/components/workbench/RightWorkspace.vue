@@ -95,6 +95,51 @@ interface WorkspaceTab {
   output?: OutputItem
 }
 
+/* ------------------------------ 宽度 / 拖拽（P3） ------------------------------ */
+const RW_WIDTH_KEY = 'verbot.tracker.width'
+const RW_MIN_WIDTH = 320
+const RW_MAX_WIDTH = 900
+const RW_DEFAULT_WIDTH = 420
+
+function read_rw_width(): number {
+  const raw = Number(localStorage.getItem(RW_WIDTH_KEY))
+  if (Number.isFinite(raw) && raw >= RW_MIN_WIDTH && raw <= RW_MAX_WIDTH) return raw
+  return RW_DEFAULT_WIDTH
+}
+
+const rw_width = ref(read_rw_width())
+
+function start_resize(event: PointerEvent): void {
+  if (props.overlay) return
+  event.preventDefault()
+  const start_x = event.clientX
+  const start_width = rw_width.value
+  const on_move = (move_event: PointerEvent): void => {
+    const next = start_width + (start_x - move_event.clientX)
+    rw_width.value = Math.max(RW_MIN_WIDTH, Math.min(RW_MAX_WIDTH, Math.round(next)))
+  }
+  const on_up = (): void => {
+    window.removeEventListener('pointermove', on_move)
+    window.removeEventListener('pointerup', on_up)
+    try {
+      localStorage.setItem(RW_WIDTH_KEY, String(rw_width.value))
+    } catch {
+      /* 隐私模式：只失去持久化 */
+    }
+  }
+  window.addEventListener('pointermove', on_move)
+  window.addEventListener('pointerup', on_up)
+}
+
+function reset_rw_width(): void {
+  rw_width.value = RW_DEFAULT_WIDTH
+  try {
+    localStorage.setItem(RW_WIDTH_KEY, String(RW_DEFAULT_WIDTH))
+  } catch {
+    /* 只失去持久化 */
+  }
+}
+
 const tabs = ref<WorkspaceTab[]>([])
 const active_id = ref('')
 const menu_open = ref(false)
@@ -409,7 +454,21 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside class="rw" :class="{ 'is-overlay': overlay }">
+  <aside
+    class="rw"
+    :class="{ 'is-overlay': overlay }"
+    :style="overlay ? undefined : { width: `${rw_width}px` }"
+  >
+    <div
+      v-if="!overlay"
+      class="rw__resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整右侧栏宽度"
+      title="拖动调整右侧栏宽度，双击复位"
+      @pointerdown="start_resize"
+      @dblclick="reset_rw_width"
+    />
     <div class="rw__head">
       <div class="rw__tabs" role="tablist" aria-label="右侧栏标签">
         <button
@@ -618,6 +677,29 @@ onBeforeUnmount(() => {
   flex-direction: column;
   border-left: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   background: var(--bg, #212121);
+}
+/* 右侧栏左缘拖拽手柄（P3）：命中区 6px，hover 显示 1px 高亮线 */
+.rw__resize {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 6;
+  cursor: col-resize;
+}
+.rw__resize::after {
+  content: '';
+  position: absolute;
+  left: 2.5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.rw__resize:hover::after {
+  background: var(--accent, #ececec);
 }
 
 .rw.is-overlay {

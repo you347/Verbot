@@ -125,6 +125,15 @@ const orb_failed = ref(false)
 /** 失败时不允许自动收起 */
 const has_failure = computed(() => failed_count.value > 0)
 
+/** 是否存在可展开的详细思考（真实 TaskStep.output_result） */
+const has_details = computed(() => flat.value.some((step) => !!step.detail))
+
+/** 一键展开/收起全部思考全文 */
+const details_open = ref(false)
+function toggle_details(): void {
+  details_open.value = !details_open.value
+}
+
 // 进行中自动展开；完成后自动收起；存在失败则保持展开（用户手动操作过则不再自动切换）
 // 嵌入模式由执行树的 L2 组头控制折叠，本组件不再自行切换。
 watch(
@@ -172,6 +181,17 @@ watch(
       />
       <span class="chain__label">{{ head_label }}</span>
       <span v-if="head_meta" class="chain__meta">{{ head_meta }}</span>
+      <span
+        v-if="has_details"
+        class="chain__details-toggle"
+        role="button"
+        tabindex="0"
+        :aria-pressed="details_open"
+        @click.stop="toggle_details"
+        @keydown.enter.stop="toggle_details"
+      >
+        {{ details_open ? '收起思考' : '展开思考' }}
+      </span>
     </button>
 
     <!-- 时间线（可折叠；嵌入模式恒展开） -->
@@ -182,6 +202,7 @@ watch(
           :key="s.id"
           :step="s"
           :is_last="i === steps.length - 1"
+          :detail_open_all="details_open"
         />
       </div>
     </div>
@@ -240,6 +261,19 @@ watch(
   font-size: 12px;
   color: var(--text-3, #9b9b9b);
   opacity: 0.9;
+}
+/* 一键展开/收起思考全文（真实 output_result） */
+.chain__details-toggle {
+  margin-left: 2px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  cursor: pointer;
+}
+.chain__details-toggle:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-2, #b4b4b4);
 }
 .chain.is-failed .chain__label,
 .chain.is-failed .chain__meta {

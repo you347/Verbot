@@ -426,7 +426,9 @@ export interface SessionMessageRequest {
   agent_id?: number | null
   /** 新开任务时必填：plan / goal */
   command_mode?: CommandMode | null
-  /** 新开任务时必填：工作区绝对路径 */
+  /** 新开任务时所属项目（优先于 workspace_path；2026-12-11） */
+  project_id?: number | null
+  /** 新开任务时必填：工作区绝对路径（传了 project_id 时由项目派生） */
   workspace_path?: string | null
   /** 新开任务时的权限模式；空 = 全局默认 */
   permission_mode?: PermissionMode | null

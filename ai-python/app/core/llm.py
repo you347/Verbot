@@ -58,25 +58,80 @@ _ROLE_TO_MODEL = {
 }
 
 
-def _build_extra_body(role: ModelRole, enable_thinking: bool | None = None) -> dict:
-    """构造透传给百炼的额外参数。
+#: 思考档位 → OpenAI 风格 reasoning_effort（不支持 xhigh 的厂商降级 high）。
+_LEVEL_TO_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high"}
 
-    注意：enable_thinking 不是 OpenAI 请求体的顶层字段，必须放在 extra_body 中，
-    否则请求会被判为非法参数。联调时请以实际返回为准验证一次。
+#: 思考档位 → 思考预算占模型上限的比例（仅有 thinking_budget_max 时生效）。
+_LEVEL_TO_BUDGET_RATIO = {"low": 0.08, "medium": 0.25, "high": 0.6, "xhigh": 1.0}
 
-    ``enable_thinking`` 对 reasoning 与 chat 档生效（None 时 reasoning 沿用全局配置、
-    chat 保持关闭）；vision 一律关闭。Agent 在模型设置里显式开启「透传思考模式」后，
-    chat 档也能返回 ``reasoning_content``，供思考链展示。
+#: 模型未声明 thinking_budget_max 时的兜底预算（token）。
+_LEVEL_TO_BUDGET_TOKENS = {"low": 1_024, "medium": 4_096, "high": 16_384, "xhigh": 32_768}
+
+THINKING_MODES = ("none", "enable_thinking", "reasoning_effort", "thinking_budget")
+
+
+def _thinking_budget(level: str, budget_max: int | None) -> int | None:
+    """把档位换算成 thinking_budget（token）；未知档位返回 None。"""
+    ratio = _LEVEL_TO_BUDGET_RATIO.get(level)
+    if ratio is None:
+        return None
+    if budget_max is not None and int(budget_max) > 0:
+        return max(1_024, int(int(budget_max) * ratio))
+    return _LEVEL_TO_BUDGET_TOKENS.get(level)
+
+
+def _build_extra_body(
+    role: ModelRole,
+    enable_thinking: bool | None = None,
+    *,
+    thinking_mode: str | None = None,
+    thinking_level: str | None = None,
+    thinking_budget_max: int | None = None,
+) -> dict:
+    """构造透传给 LLM 的思考参数。
+
+    注意：enable_thinking / thinking_budget / reasoning_effort 都不是 OpenAI 请求体的
+    顶层标准字段，必须放在 extra_body 中，否则请求会被判为非法参数。
+
+    口径（2026-12-11 思考档位）：
+      - ``thinking_mode`` 为空 = 老口径，只看 ``enable_thinking``；
+      - ``enable_thinking`` / ``thinking_budget``：关→false；其余档位开 thinking 并按档位
+        换算 ``thinking_budget``（比例见 ``_LEVEL_TO_BUDGET_RATIO``）；
+      - ``reasoning_effort``：直接映射 low/medium/high（xhigh 降级 high）；
+      - ``none``：显式关闭 thinking，不传任何厂商私有参数；
+      - vision 档一律关闭（不看图时开思考没有收益）。
     """
-    if role in ("reasoning", "chat"):
-        if enable_thinking is not None:
-            return {"enable_thinking": bool(enable_thinking)}
-        return {
-            "enable_thinking": settings.bailian_enable_thinking
-            if role == "reasoning"
-            else False
-        }
-    return {"enable_thinking": False}
+    if role not in ("reasoning", "chat"):
+        return {"enable_thinking": False}
+
+    mode = (thinking_mode or "").strip().lower()
+    level = (thinking_level or "").strip().lower()
+
+    if mode in THINKING_MODES:
+        if mode == "none":
+            return {"enable_thinking": False}
+        if mode in ("enable_thinking", "thinking_budget"):
+            if level == "off":
+                return {"enable_thinking": False}
+            body: dict[str, Any] = {"enable_thinking": True}
+            if mode == "thinking_budget":
+                budget = _thinking_budget(level or "medium", thinking_budget_max)
+                if budget:
+                    body["thinking_budget"] = budget
+            return body
+        if mode == "reasoning_effort":
+            if level == "off":
+                return {}
+            return {"reasoning_effort": _LEVEL_TO_EFFORT.get(level or "medium", "medium")}
+
+    # 老口径：Agent/模型只给了布尔开关。
+    if enable_thinking is not None:
+        return {"enable_thinking": bool(enable_thinking)}
+    return {
+        "enable_thinking": settings.bailian_enable_thinking
+        if role == "reasoning"
+        else False
+    }
 
 
 def build_chat_model(
@@ -87,6 +142,9 @@ def build_chat_model(
     base_url: str | None = None,
     api_key: str | None = None,
     enable_thinking: bool | None = None,
+    thinking_mode: str | None = None,
+    thinking_level: str | None = None,
+    thinking_budget_max: int | None = None,
     **overrides,
 ):
     """按用途构造 ChatOpenAI 实例。
@@ -125,7 +183,15 @@ def build_chat_model(
         "base_url": base_url or settings.resolved_dashscope_base_url,
         "api_key": resolved_api_key,
         "temperature": temperature,
-        "model_kwargs": {"extra_body": _build_extra_body(role, enable_thinking)},
+        "model_kwargs": {
+            "extra_body": _build_extra_body(
+                role,
+                enable_thinking,
+                thinking_mode=thinking_mode,
+                thinking_level=thinking_level,
+                thinking_budget_max=thinking_budget_max,
+            )
+        },
         "timeout": 60,
         "max_retries": 2,
     }

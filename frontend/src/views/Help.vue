@@ -95,7 +95,7 @@ function toggle_faq(i: number): void {
 </script>
 
 <template>
-  <SettingsLayout title="帮助" desc="上手引导、快捷键与常见问题" :groups="GROUPS">
+  <SettingsLayout title="帮助与关于" desc="上手引导、快捷键与常见问题" :groups="GROUPS" embedded>
     <!-- ==================== 上手引导 ==================== -->
     <section id="guide" class="sp-sec">
       <h2 class="sp-sec__title">上手引导</h2>

@@ -69,8 +69,9 @@ public class SessionController {
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestParam(value = "agent_id", required = false) Long agentId,
             @RequestParam(value = "status", required = false) String status,
-            @RequestParam(value = "keyword", required = false) String keyword) {
-        return ApiResponse.ok(sessionService.list(page, size, agentId, status, keyword));
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @RequestParam(value = "project_id", required = false) Long projectId) {
+        return ApiResponse.ok(sessionService.list(page, size, agentId, status, keyword, projectId));
     }
 
     /**

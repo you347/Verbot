@@ -60,6 +60,7 @@ import { useEventTraceStore } from '@/stores/eventTrace'
 import { compareMessageTime, useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
+import { useProjectStore } from '@/stores/project'
 import {
   listOutputs,
   type OutputItem
@@ -90,6 +91,7 @@ const event_trace = useEventTraceStore()
 const session_store = useSessionStore()
 const auth = useAuthStore()
 const ui = useUiStore()
+const project_store = useProjectStore()
 
 /* --------------------------------- 页面状态 -------------------------------- */
 /** 当前选中任务 ID（null = 空态） */
@@ -114,15 +116,21 @@ const composer_agent_id = ref<number | null>(null)
  * 数据源 = Agent 详情的 model_id；切换会 PUT /agents/{id} 持久化，只影响下一轮任务。
  */
 const composer_model_id = ref<number | null>(null)
-/** 当前 Agent 的上下文预算（null=默认；下一轮任务生效） */
+/** 当前 Agent 的上下文上限（null=模型最大窗口；下一轮任务生效） */
 const composer_max_context = ref<number | null>(null)
+/** 当前 Agent 的思考档位覆盖（null=跟随模型默认） */
+const composer_thinking_level = ref<string | null>(null)
 const context_saving = ref(false)
+const thinking_saving = ref(false)
 /** 输入条模型选项：启用模型 + 当前绑定（已停用时保留展示并标注） */
 const composer_model_options = computed(() => {
   const rows = model_store.active_models.map((model) => ({
     id: model.id,
     display_name: model.display_name,
-    model_name: model.model_name
+    model_name: model.model_name,
+    context_window: model.context_window,
+    thinking_mode: model.thinking_mode,
+    thinking_levels: model.thinking_levels ?? []
   }))
   const current = composer_model_id.value
   if (current != null && !rows.some((row) => row.id === current)) {
@@ -130,17 +138,26 @@ const composer_model_options = computed(() => {
     rows.unshift({
       id: current,
       display_name: `${bound?.display_name ?? `模型 #${current}`}（已停用）`,
-      model_name: bound?.model_name ?? ''
+      model_name: bound?.model_name ?? '',
+      context_window: bound?.context_window ?? 128000,
+      thinking_mode: bound?.thinking_mode ?? 'none',
+      thinking_levels: bound?.thinking_levels ?? []
     })
   }
   return rows
 })
+
+/** 当前模型的最大上下文窗口（会话滑杆上限；未知按 128K） */
+const current_context_window = computed(
+  () => model_store.byId(composer_model_id.value)?.context_window ?? 128000
+)
 
 /** 读取 Agent 详情并把其模型回填到输入条（无 model_id 即 null，不伪造绑定） */
 async function sync_composer_model(agent_id: number | null): Promise<void> {
   if (agent_id == null) {
     composer_model_id.value = null
     composer_max_context.value = null
+    composer_thinking_level.value = null
     return
   }
   let detail = agent_store.current_agent
@@ -150,6 +167,7 @@ async function sync_composer_model(agent_id: number | null): Promise<void> {
     } catch {
       composer_model_id.value = null
       composer_max_context.value = null
+      composer_thinking_level.value = null
       return
     }
     detail = agent_store.current_agent
@@ -157,9 +175,11 @@ async function sync_composer_model(agent_id: number | null): Promise<void> {
   if (detail && detail.id === agent_id) {
     composer_model_id.value = detail.model_id ?? null
     composer_max_context.value = detail.max_context_tokens ?? null
+    composer_thinking_level.value = detail.thinking_level ?? null
   } else {
     composer_model_id.value = null
     composer_max_context.value = null
+    composer_thinking_level.value = null
   }
 }
 
@@ -181,6 +201,32 @@ async function handle_model_change(model_id: number | null): Promise<void> {
   } catch (error) {
     composer_model_id.value = previous
     ElMessage.error(error instanceof Error ? error.message : '切换模型失败')
+  }
+}
+
+/**
+ * 输入栏悬停面板切换思考强度：写入当前 Agent 覆盖（下一轮任务生效）。
+ * 成功后以 Agent 详情回写；失败回滚并提示。
+ */
+async function handle_thinking_change(level: string | null): Promise<void> {
+  const agent_id = composer_agent_id.value
+  if (agent_id == null || thinking_saving.value) return
+  const previous = composer_thinking_level.value
+  composer_thinking_level.value = level
+  thinking_saving.value = true
+  try {
+    await agent_store.updateAgent(agent_id, { thinking_level: level ?? '' })
+    await sync_composer_model(agent_id)
+    const label =
+      level == null
+        ? '跟随模型默认'
+        : { off: '关', low: '低', medium: '中', high: '高', xhigh: '极高' }[level] ?? level
+    ElMessage.success(`思考强度：${label}（下一轮任务生效）`)
+  } catch (error) {
+    composer_thinking_level.value = previous
+    ElMessage.error(error instanceof Error ? error.message : '设置思考强度失败')
+  } finally {
+    thinking_saving.value = false
   }
 }
 
@@ -207,14 +253,14 @@ async function persist_context(value: number | null): Promise<void> {
   context_saving.value = true
   try {
     await agent_store.updateAgent(agent_id, {
-      max_context_tokens: context_update_payload(value)
+      max_context_tokens: context_update_payload(value, current_context_window.value)
     })
     if (seq !== context_seq) return
     await sync_composer_model(agent_id)
     ElMessage.success(
       value == null
-        ? '已恢复默认上下文预算'
-        : `上下文预算已设为 ${Math.round(context_update_payload(value) / 1000)}k（下一轮任务生效）`
+        ? '已跟随模型最大上下文窗口'
+        : `上下文已设为 ${context_update_payload(value, current_context_window.value).toLocaleString('zh-CN')} token（下一轮任务生效）`
     )
   } catch (error) {
     if (seq !== context_seq) return
@@ -225,6 +271,8 @@ async function persist_context(value: number | null): Promise<void> {
   }
 }
 const composer_workspace = ref('')
+/** 新建任务所属项目（2026-12-11）：工作区由项目派生，未选项目不允许发送 */
+const composer_project_id = ref<number | null>(null)
 const composer_mode = ref<'plan' | 'goal'>('plan')
 /** 新任务权限模式（手动 / 自动 / 完全访问）；仅新建任务时下发 */
 const composer_permission = ref<PermissionMode>('workspace_write')
@@ -1135,6 +1183,7 @@ async function open_session_route(session_id: string): Promise<void> {
   // Agent/工作区以会话锁定值为准（会话创建后不可变），列表项不含 workspace_path
   const sess = session_store.sessions.find((s) => s.session_id === session_id)
   composer_agent_id.value = sess?.agent_id ?? latest.agent_id
+  composer_project_id.value = sess?.project_id ?? null
   composer_workspace.value = sess?.workspace_path || ''
   await Promise.allSettled([
     task_store.fetchTaskDetail(latest.id),
@@ -1163,6 +1212,10 @@ function start_new_task(): void {
   composer_text.value = ui.composer_prefill || ''
   ui.composer_prefill = ''
   composer_attachments.value = []
+  // 新任务的工作区来自项目（侧栏已保证选中/创建）；未选中时保持空，发送前拦截。
+  const project = project_store.selected_project
+  composer_project_id.value = project?.id ?? null
+  composer_workspace.value = project?.workspace_path || ''
   stop_phase.value = 'idle'
   stop_error.value = ''
   outputs.value = []
@@ -1257,6 +1310,10 @@ async function handle_submit(text: string): Promise<void> {
     ElMessage.warning('请选择执行 Agent')
     return
   }
+  if (!chat_session_id.value && composer_project_id.value == null) {
+    ElMessage.warning('请先在左侧选择或创建项目')
+    return
+  }
 
   const sid = chat_session_id.value ?? new_session_id()
   submitting.value = true
@@ -1267,6 +1324,7 @@ async function handle_submit(text: string): Promise<void> {
       // 新开任务时必填；续写时服务端忽略
       agent_id: composer_agent_id.value,
       command_mode: composer_mode.value,
+      project_id: composer_project_id.value,
       workspace_path: composer_workspace.value,
       permission_mode: composer_permission.value,
       attachments: composer_attachments.value.length ? composer_attachments.value : null
@@ -1745,9 +1803,13 @@ watch(
             :models="composer_model_options"
             v-model:max_context_tokens="composer_max_context"
             :context_saving="context_saving"
+            :context_window="current_context_window"
+            :thinking-level="composer_thinking_level"
+            :thinking-busy="thinking_saving"
             submit_label="创建任务"
             @model-change="handle_model_change"
             @context-change="handle_context_change"
+            @thinking-change="handle_thinking_change"
             @submit="handle_submit"
           />
         </div>
@@ -1963,9 +2025,13 @@ watch(
             :models="composer_model_options"
             v-model:max_context_tokens="composer_max_context"
             :context_saving="context_saving"
+            :context_window="current_context_window"
+            :thinking-level="composer_thinking_level"
+            :thinking-busy="thinking_saving"
             :submit_label="composer_submit_label"
             @model-change="handle_model_change"
             @context-change="handle_context_change"
+            @thinking-change="handle_thinking_change"
             :can_stop="can_stop"
             :stop_phase="stop_phase === 'idle' || stop_phase === 'requested' ? stop_phase : 'idle'"
             @submit="handle_submit"

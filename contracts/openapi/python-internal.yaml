@@ -948,6 +948,53 @@ paths:
         '500':
           description: 向量重建不可用（Chroma / 嵌入）
 
+  /api/v1/mcp/test:
+    post:
+      operationId: pythonTestMcpServer
+      tags:
+        - internal
+      summary: 测试 MCP 服务器连接并拉取工具目录（2026-12-11）
+      description: |
+        Java「MCP 与集成」页的「测试连接」入口。Java 解密 ``env`` / ``headers`` 后下发；
+        Python 只建连 + ``tools/list``，**不注册工具、不写业务表**。
+
+        - 任何失败（配置非法/启动失败/超时/协议错误）都返回 HTTP 200 + ``ok=false``，
+          便于 Java 落库 ``last_status/last_error``；
+        - ``error`` 截断 ≤300 字符，不含凭据明文。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpTestRequest'
+      responses:
+        '200':
+          description: 测试完成（成功与否看 ok 字段）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required:
+                          - ok
+                        properties:
+                          ok:
+                            type: boolean
+                          tools:
+                            type: array
+                            items:
+                              type: string
+                            description: 命名空间化工具名（mcp__server__tool）
+                          error:
+                            type: string
+                            nullable: true
+        '403':
+          description: 缺少或错误的 X-Internal-Key
+
   /api/v1/effects/dead/replay:
     post:
       operationId: pythonReplayDeadEffects
@@ -1623,7 +1670,47 @@ components:
           nullable: true
           description: |
             Agent 级上下文预算（agent_configs.max_context_tokens，token）。
-            null=沿用全局压缩；>0 时 Python 在每次 LLM 调用前执行确定性上下文预算。
+            null=模型最大上下文窗口；>0 时 Python 在每次 LLM 调用前执行确定性上下文预算。
+        thinking_level:
+          type: string
+          nullable: true
+          enum:
+            - off
+            - low
+            - medium
+            - high
+            - xhigh
+          description: |
+            Agent 级思考档位覆盖（agent_configs.thinking_level，2026-12-11 追加）。
+            null=跟随模型默认档位（model_thinking_levels 的中间档）。
+        model_context_window:
+          type: integer
+          nullable: true
+          description: 派生字段：模型最大上下文窗口（models.context_window）；null=未知
+        model_thinking_mode:
+          type: string
+          nullable: true
+          enum:
+            - none
+            - enable_thinking
+            - reasoning_effort
+            - thinking_budget
+          description: 派生字段：模型思考参数形态（models.thinking_mode）
+        model_thinking_levels:
+          type: string
+          nullable: true
+          description: 派生字段：模型支持的思考档位 CSV（models.thinking_levels）
+        model_thinking_budget_max:
+          type: integer
+          nullable: true
+          description: 派生字段：「极高」档思考 token 预算上限（models.thinking_budget_max）
+        mcp_servers:
+          type: array
+          description: |
+            派生字段（非表列）：当前 Agent 可用且已启用的 MCP 服务器（2026-12-11 追加）。
+            env / headers 为 Java 解密后的明文，仅内部链路使用，Python 不得写日志。
+          items:
+            $ref: '#/components/schemas/McpServerRef'
         memory_enabled:
           type: boolean
           description: 是否启用记忆（agent_configs.memory_enabled，TINYINT 0/1，默认 1）
@@ -1693,6 +1780,91 @@ components:
           items:
             $ref: '#/components/schemas/SkillRef'
           description: 派生字段（非表列）：join agent_skills 的技能列表
+
+    McpTestRequest:
+      type: object
+      description: MCP 连接测试请求（2026-12-11）；env/headers 为 Java 解密后的明文，禁止日志。
+      required:
+        - name
+        - transport
+      properties:
+        name:
+          type: string
+          description: 服务器名（用于工具命名空间 mcp__<name>__<tool>）
+        transport:
+          type: string
+          enum:
+            - stdio
+            - http
+        command:
+          type: string
+          nullable: true
+          description: stdio 启动命令
+        args:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+          nullable: true
+          description: http 端点
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: stdio 环境变量（明文，内部链路）
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: http 请求头（明文，内部链路）
+
+    McpServerRef:
+      type: object
+      description: |
+        Java 下发给 Python 的 MCP 服务器配置（2026-12-11）。
+        env / headers 含解密后的凭据，仅用于启动子进程/建连，禁止写入日志或事件 payload。
+      required:
+        - name
+        - transport
+      properties:
+        name:
+          type: string
+          description: 服务器名（工具命名空间 mcp__<name>__<tool>）
+        transport:
+          type: string
+          enum:
+            - stdio
+            - http
+          description: 传输方式
+        command:
+          type: string
+          nullable: true
+          description: stdio 启动命令
+        args:
+          type: array
+          items:
+            type: string
+          description: stdio 启动参数
+        url:
+          type: string
+          nullable: true
+          description: http 端点
+        env:
+          type: object
+          additionalProperties:
+            type: string
+          description: stdio 环境变量（明文，内部链路）
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: http 请求头（明文，内部链路）
+        allowed_tools:
+          type: array
+          items:
+            type: string
+          description: 允许暴露的工具名；空=全部
 
     SkillRef:
       type: object

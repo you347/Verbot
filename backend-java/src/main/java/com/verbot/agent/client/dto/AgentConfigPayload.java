@@ -53,6 +53,21 @@ public class AgentConfigPayload {
     /** 是否支持图像输入（vision 档可用该模型）。 */
     private Boolean supportsVision;
 
+    /** 模型最大上下文窗口（token）；NULL=未知（Python 回落全局默认）。 */
+    private Integer modelContextWindow;
+
+    /** 模型思考参数形态：none / enable_thinking / reasoning_effort / thinking_budget。 */
+    private String modelThinkingMode;
+
+    /** 模型支持的思考档位 CSV（off,low,medium,high,xhigh）。 */
+    private String modelThinkingLevels;
+
+    /** 「极高」档思考 token 预算上限。 */
+    private Integer modelThinkingBudgetMax;
+
+    /** Agent 级思考档位覆盖；NULL=跟随模型默认。 */
+    private String thinkingLevel;
+
     private Integer maxTurns;
 
     /** Agent 级上下文预算（token）；NULL=沿用全局压缩。 */
@@ -81,6 +96,14 @@ public class AgentConfigPayload {
     private List<ToolRefPayload> tools;
 
     private List<SkillRefPayload> skills;
+
+    /**
+     * 当前 Agent 可用且已启用的 MCP 服务器（2026-12-11）。
+     *
+     * <p>安全说明：{@code env}/{@code headers} 为解密后的明文，仅用于启动子进程/建连，
+     * <b>禁止</b>写日志或出现在事件 payload 中。</p>
+     */
+    private List<McpServerRefPayload> mcpServers;
 
     /** 工作区 ID（M1 单工作区，暂可空）。 */
     private Long workspaceId;
@@ -208,6 +231,46 @@ public class AgentConfigPayload {
         this.supportsVision = supportsVision;
     }
 
+    public Integer getModelContextWindow() {
+        return modelContextWindow;
+    }
+
+    public void setModelContextWindow(Integer modelContextWindow) {
+        this.modelContextWindow = modelContextWindow;
+    }
+
+    public String getModelThinkingMode() {
+        return modelThinkingMode;
+    }
+
+    public void setModelThinkingMode(String modelThinkingMode) {
+        this.modelThinkingMode = modelThinkingMode;
+    }
+
+    public String getModelThinkingLevels() {
+        return modelThinkingLevels;
+    }
+
+    public void setModelThinkingLevels(String modelThinkingLevels) {
+        this.modelThinkingLevels = modelThinkingLevels;
+    }
+
+    public Integer getModelThinkingBudgetMax() {
+        return modelThinkingBudgetMax;
+    }
+
+    public void setModelThinkingBudgetMax(Integer modelThinkingBudgetMax) {
+        this.modelThinkingBudgetMax = modelThinkingBudgetMax;
+    }
+
+    public String getThinkingLevel() {
+        return thinkingLevel;
+    }
+
+    public void setThinkingLevel(String thinkingLevel) {
+        this.thinkingLevel = thinkingLevel;
+    }
+
     public Integer getMaxTurns() {
         return maxTurns;
     }
@@ -318,6 +381,14 @@ public class AgentConfigPayload {
 
     public void setSkills(List<SkillRefPayload> skills) {
         this.skills = skills;
+    }
+
+    public List<McpServerRefPayload> getMcpServers() {
+        return mcpServers;
+    }
+
+    public void setMcpServers(List<McpServerRefPayload> mcpServers) {
+        this.mcpServers = mcpServers;
     }
 
     public Long getWorkspaceId() {

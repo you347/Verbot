@@ -133,6 +133,14 @@ public class SessionMessageServiceImpl implements SessionMessageService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private WorkspacePathResolver workspacePathResolver;
 
+    /**
+     * 项目服务（2026-12-11）：首条消息带 project_id 时由项目派生工作区。
+     *
+     * <p>字段注入：既有单测不注入；测试不传 project_id，行为保持原样。</p>
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.verbot.project.service.ProjectService projectService;
+
     public SessionMessageServiceImpl(SessionMapper sessionMapper,
                                      TaskMapper taskMapper,
                                      ConversationLogMapper conversationLogMapper,
@@ -283,16 +291,35 @@ public class SessionMessageServiceImpl implements SessionMessageService {
                     "首次创建会话时 command_mode 不能为空");
         }
 
+        // 2026-12-11：项目模式优先级最高 —— 由项目派生工作区，未归档项目禁止新建任务。
+        Long projectId = request.getProjectId();
+        String projectWorkspace = null;
+        if (projectId != null) {
+            if (projectService == null) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "项目功能未启用");
+            }
+            projectWorkspace = projectService.requireTaskProject(userId, projectId).getWorkspacePath();
+        }
+
         // V2-A2 + 工作区选择卡：会话首次建任务保存 canonical workspace；失败不插 session 行。
         // 空白 workspace 不再报错：默认工作区在「第一次发送消息」的这一刻懒创建
         // （yyyyMMdd-HHmmss-xxxx），一次请求只建一次，重试复用已存在的同名目录。
         String canonicalWorkspace = workspaceResolver()
-                .resolveForCreate(request.getWorkspacePath()).normalizedPath();
+                .resolveForCreate(projectWorkspace != null ? projectWorkspace : request.getWorkspacePath())
+                .normalizedPath();
+        if (projectId == null && projectService != null) {
+            // 兼容只传 workspace_path 的旧调用方：按工作区反查项目，避免落到未归档。
+            var matched = projectService.findByWorkspace(userId, canonicalWorkspace);
+            if (matched != null) {
+                projectId = matched.getId();
+            }
+        }
 
         Session session = new Session();
         session.setSessionId(sessionId);
         session.setUserId(userId);
         session.setAgentId(request.getAgentId());
+        session.setProjectId(projectId);
         session.setWorkspacePath(canonicalWorkspace);
         session.setTitle(deriveSessionTitle(content));
         session.setStatus(STATUS_ACTIVE);
@@ -326,6 +353,9 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         }
         if (request.getAgentId() != null && !Objects.equals(request.getAgentId(), session.getAgentId())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "agent_id 与会话绑定的 Agent 不一致");
+        }
+        if (request.getProjectId() != null && !Objects.equals(request.getProjectId(), session.getProjectId())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "project_id 与会话绑定的项目不一致");
         }
         // V2-A2：旧会话 lazy 复核；请求携带 workspace 时按 canonical 比较（大小写/尾斜杠不误判）。
         String sessionWorkspace = workspacePathGuard.normalizeWorkspace(session.getWorkspacePath());

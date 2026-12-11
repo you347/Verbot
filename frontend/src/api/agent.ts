@@ -65,8 +65,10 @@ export interface AgentDetail {
   model_id?: number | null
   model_name: string
   max_turns: number
-  /** Agent 级上下文预算（null=默认） */
+  /** Agent 级上下文上限（null=模型最大窗口） */
   max_context_tokens?: number | null
+  /** Agent 级思考档位覆盖（null=跟随模型默认） */
+  thinking_level?: string | null
   /** BotAvatar 体型（null=按 id/name 稳定派生） */
   avatar_type?: string | null
   /** BotAvatar 身体颜色（null=用体型自带色） */
@@ -80,6 +82,8 @@ export interface AgentDetail {
   expire_at: string | null
   tools: AgentToolRef[]
   skills: AgentSkillRef[]
+  /** 允许使用的 MCP 服务器 ID 列表（2026-12-11） */
+  mcp_server_ids?: number[] | null
   task_count: number
   created_at: string
   /** 能力契约：输入/输出 JSON Schema（M1 新增） */
@@ -102,8 +106,10 @@ export interface AgentCreateRequest {
   model_id?: number | null
   model_name?: string
   max_turns?: number
-  /** Agent 级上下文预算（0=清除，null=不设） */
+  /** Agent 级上下文上限（0=清除，null=不设） */
   max_context_tokens?: number | null
+  /** Agent 级思考档位覆盖（空字符串=清除并跟随模型默认） */
+  thinking_level?: string | null
   /** BotAvatar 体型（空字符串=清除） */
   avatar_type?: string | null
   /** BotAvatar 身体颜色（空字符串=清除） */
@@ -115,6 +121,8 @@ export interface AgentCreateRequest {
   tool_ids?: number[]
   /** 工作流技能 ID */
   skill_ids?: number[]
+  /** 允许使用的 MCP 服务器 ID（仅更新生效；null=不更新） */
+  mcp_server_ids?: number[]
   /** 能力契约：输入/输出 JSON Schema（M1；后端已支持，创建/更新可选） */
   capability_contract?: Record<string, unknown>
   /** 能力标签（M1） */

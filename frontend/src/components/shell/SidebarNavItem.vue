@@ -75,7 +75,7 @@ const count_text = computed(() => {
   height: 36px;
   padding: 0 8px;
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--vb-font-sidebar-size, 14px);
   line-height: 1;
   color: var(--text);
   text-align: left;

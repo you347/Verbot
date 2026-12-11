@@ -13,8 +13,10 @@ const props = withDefaults(
     desc?: string
     /** 分组锚点：id 对应页面里 <section id="..."> */
     groups: { id: string; label: string }[]
+    /** 嵌入设置页右侧时隐藏自身标题与锚点导航（P3） */
+    embedded?: boolean
   }>(),
-  { desc: '' }
+  { desc: '', embedded: false }
 )
 
 const active = ref(props.groups[0]?.id ?? '')
@@ -53,13 +55,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="verbot-page sp">
+  <div class="verbot-page sp" :class="{ 'is-embedded': embedded }">
     <PageHeader :title="title" :desc="desc">
       <slot name="actions" />
     </PageHeader>
 
-    <div class="sp__body">
-      <nav class="sp__nav" aria-label="页面分区">
+    <div class="sp__body" :class="{ 'is-embedded': embedded }">
+      <nav v-if="!embedded" class="sp__nav" aria-label="页面分区">
         <a
           v-for="group in groups"
           :key="group.id"
@@ -95,6 +97,13 @@ onBeforeUnmount(() => {
   width: 100%;
   padding: 24px var(--sp-6, 24px) 64px;
   box-sizing: border-box;
+}
+/* 嵌入设置页：只保留内容列（外层的设置左导航已提供分组入口） */
+.sp__body.is-embedded {
+  display: block;
+  max-width: 860px;
+  margin: 0 auto;
+  padding-top: 8px;
 }
 
 .sp__nav {

@@ -43,6 +43,9 @@ public class Agent {
 
     private Integer maxContextTokens;
 
+    /** Agent 级思考档位覆盖（off/low/medium/high/xhigh）；NULL=跟随模型默认。 */
+    private String thinkingLevel;
+
     private String avatarType;
 
     private String avatarColor;
@@ -163,6 +166,14 @@ public class Agent {
 
     public void setMaxContextTokens(Integer maxContextTokens) {
         this.maxContextTokens = maxContextTokens;
+    }
+
+    public String getThinkingLevel() {
+        return thinkingLevel;
+    }
+
+    public void setThinkingLevel(String thinkingLevel) {
+        this.thinkingLevel = thinkingLevel;
     }
 
     public String getAvatarType() {
