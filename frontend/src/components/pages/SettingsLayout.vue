@@ -6,6 +6,7 @@
  */
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import PageHeader from './PageHeader.vue'
+import BorderBeam from '@/components/leibox/border-beam/BorderBeam.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -68,6 +69,7 @@ onBeforeUnmount(() => {
           :href="`#${group.id}`"
           @click.prevent="jump(group.id)"
         >
+          <BorderBeam v-if="active === group.id" :size="1.2" :duration="6" />
           {{ group.label }}
         </a>
       </nav>
@@ -107,6 +109,7 @@ onBeforeUnmount(() => {
 }
 
 .sp__nav-item {
+  position: relative;
   display: block;
   padding: 8px 12px;
   border-left: 2px solid transparent;
