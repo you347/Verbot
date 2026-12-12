@@ -29,6 +29,9 @@ interface EnvRow {
   label: string
 }
 
+/** embedded=true：作为插件市场 MCP 标签内容渲染（隐藏页面标题，只保留操作区）。 */
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+
 const servers = ref<McpServerItem[]>([])
 const presets = ref<McpPreset[]>([])
 const loading = ref(false)
@@ -427,9 +430,9 @@ onMounted(load_all)
 </script>
 
 <template>
-  <div class="verbot-page mcp">
+  <div class="verbot-page mcp" :class="{ 'mcp--embedded': props.embedded }">
     <header class="mcp__head">
-      <div>
+      <div v-if="!props.embedded">
         <h1>MCP 与集成</h1>
         <p>统一管理外部工具服务器（内置 Gitee / QQ 邮箱，也支持自定义 stdio / http），再到 Agent 编辑中勾选启用。</p>
       </div>
@@ -697,6 +700,13 @@ onMounted(load_all)
 <style scoped>
 .mcp {
   padding: 24px 28px 40px;
+}
+.mcp--embedded {
+  padding: 0;
+}
+.mcp--embedded .mcp__head {
+  justify-content: flex-end;
+  margin-bottom: 12px;
 }
 .mcp__head {
   display: flex;

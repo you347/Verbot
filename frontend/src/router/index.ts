@@ -42,6 +42,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '需要我' }
       },
       {
+        // 插件市场（2026-12-12）：插件 / 技能 / MCP 统一入口，侧栏位于「搜索」下方。
+        path: 'marketplace',
+        name: 'marketplace',
+        component: () => import('@/views/Marketplace.vue'),
+        meta: { title: '插件市场' }
+      },
+      {
         path: 'agents',
         name: 'agents',
         component: () => import('@/views/Agents.vue'),

@@ -1469,7 +1469,7 @@ paths:
       tags:
         - skill
       summary: 获取工作流技能目录
-      description: 返回全部工作流技能（方法论/编排，只读）。
+      description: 返回全部工作流技能（方法论/编排）。
       responses:
         '200':
           description: 查询成功
@@ -1477,13 +1477,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillListResponse'
+    post:
+      operationId: skillUpload
+      tags:
+        - skill
+      summary: 上传技能（2026-12-12）
+      description: |
+        插件市场「技能」标签的上架入口。接受 `.md` / `.skill` 文本或含根级 SKILL.md 的 `.zip`；
+        解析 YAML frontmatter（name/description/trigger/constraints/tools），正文写入 workflow。
+        文件只在内存解析、不落盘；skill_code 由名称 slug 化并唯一化。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: SKILL.md / .skill / 含根级 SKILL.md 的 .zip（≤2MB）
+      responses:
+        '200':
+          description: 上架成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillDetailResponse'
+        '400':
+          description: 文件为空 / 超限 / 解析失败 / 未找到 SKILL.md（业务码 40001）
   /api/v1/skills/{skill_id}:
     get:
       operationId: skillGetDetail
       tags:
         - skill
       summary: 获取工作流技能详情
-      description: 返回触发条件、执行步骤、硬约束与依赖工具（只读）。
+      description: 返回触发条件、执行步骤、硬约束与依赖工具。
       parameters:
         - name: skill_id
           in: path
@@ -1499,6 +1530,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillDetailResponse'
+        '404':
+          description: 资源不存在（业务码 40401）
+    delete:
+      operationId: skillDelete
+      tags:
+        - skill
+      summary: 删除技能（2026-12-12）
+      description: 删除 skills 行并解绑所有 agent_skills；不存在返回 40401。
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 删除成功
         '404':
           description: 资源不存在（业务码 40401）
 

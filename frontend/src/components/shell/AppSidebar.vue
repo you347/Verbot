@@ -467,6 +467,7 @@ const theme_label = computed(() =>
 
       <div class="side__group">
         <SidebarNavItem to="/search" label="搜索" icon="search" />
+        <SidebarNavItem to="/marketplace" label="插件市场" icon="plug" />
       </div>
 
       <div class="side__group side__group--projects">
