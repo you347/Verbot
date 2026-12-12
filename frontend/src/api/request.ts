@@ -285,9 +285,19 @@ export async function request<T>(
   options: RequestOptions = {}
 ): Promise<T> {
   const response_type = options.responseType ?? 'json'
+  const request_config: AxiosRequestConfig = { ...config, responseType: response_type }
+  // FormData 上传：实例默认 Content-Type 是 application/json，
+  // axios 会把 FormData 转成 JSON 导致后端收不到文件；这里显式标为 multipart，
+  // 浏览器 XHR 适配器会把该头置空并自动补 boundary。
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    request_config.headers = {
+      ...(config.headers as Record<string, string | undefined> | undefined),
+      'Content-Type': 'multipart/form-data'
+    } as AxiosRequestConfig['headers']
+  }
   let response
   try {
-    response = await service.request<ApiResponse<T>>({ ...config, responseType: response_type })
+    response = await service.request<ApiResponse<T>>(request_config)
   } catch (error) {
     const { code, message } = await resolveError(error)
     if (!options.silent) {

@@ -90,6 +90,7 @@ export const icons = {
   ],
   external: [path('M14 4h6v6'), path('M20 4 10.5 13.5'), path('M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5')],
   pin: [path('M9 3.5h6l-1 5 3.5 3.5H6.5L10 8.5Z'), path('M12 12v8')],
+  plug: [path('M9 3v4M15 3v4'), path('M6 7h12v3a6 6 0 0 1-12 0Z'), path('M12 16v5')],
   trash: [path('M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5M14 11v5')]
 } as const satisfies Record<string, readonly IconShape[]>
 

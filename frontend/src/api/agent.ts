@@ -336,6 +336,21 @@ export function listSkills(): Promise<SkillListItem[]> {
   return http.get<SkillListItem[]>('/api/v1/skills')
 }
 
+/**
+ * 上传技能（插件市场 → 技能）：`POST /api/v1/skills`（multipart，字段名 file）。
+ * 支持 `.md` / `.skill` 文本或含根级 SKILL.md 的 `.zip`。
+ */
+export function uploadSkill(file: File): Promise<SkillDetail> {
+  const form = new FormData()
+  form.append('file', file)
+  return http.post<SkillDetail>('/api/v1/skills', form)
+}
+
+/** 删除技能（同时解绑所有 Agent） */
+export function deleteSkill(skill_id: number): Promise<null> {
+  return http.delete<null>(`/api/v1/skills/${skill_id}`)
+}
+
 /** 获取 Skill 详情（含参数说明） */
 export function getSkill(skill_id: number): Promise<SkillDetail> {
   return http.get<SkillDetail>(`/api/v1/skills/${skill_id}`)
