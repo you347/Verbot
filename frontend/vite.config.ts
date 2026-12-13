@@ -10,6 +10,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
@@ -19,6 +20,9 @@ export default defineConfig({
     vue(),
     // React 岛：只转译 src/react/**/*.tsx，Vue SFC 仍由 vue() 处理
     react(),
+    // beUI 组件库用 Tailwind v4 工具类；入口 src/styles/beui.css 已跳过 preflight，
+    // 不会重置 Element Plus / Verbot 既有样式。
+    tailwindcss(),
     // Element Plus 按需自动引入（含 v-loading 等指令）与按需样式，替代全量引入
     AutoImport({
       // ElMessageBox 未被 ElementPlusResolver 覆盖，显式加入自动导入
@@ -33,7 +37,9 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url))
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      // beUI 源码内置在 src/react/beui：独立前缀，避免与 Vue 侧 @/components 撞名
+      '@beui': fileURLToPath(new URL('./src/react/beui', import.meta.url))
     },
     // 岛屿与宿主共用同一份 React，避免 Invalid hook call
     dedupe: ['react', 'react-dom']

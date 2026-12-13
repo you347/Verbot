@@ -3,7 +3,7 @@
  * 覆盖：
  *   1. api/models.ts adapter 的路径/参数（GET/POST/PUT/DELETE，include_inactive）；
  *   2. stores/model.ts 行为：全量缓存、active_models 过滤、byId、增删改后刷新；
- *   3. 页面/路由/设置页源码门禁（Models.vue、router、SettingsShell）。
+ *   3. 页面/路由/侧栏源码门禁（src/react/pages/Models.tsx、router、AppSidebar）。
  * 说明：HTTP adapter 用 vi.mock 桩掉，不是真实后端 E2E（真实 E2E 在交付报告单独执行）。
  */
 import { readFileSync } from 'node:fs'
@@ -30,7 +30,7 @@ const mocked_list = vi.mocked(listModels)
 const mocked_create = vi.mocked(createModel)
 const mocked_update = vi.mocked(updateModel)
 const mocked_delete = vi.mocked(deleteModel)
-const MODELS_SRC = readFileSync(new URL('../src/views/Models.vue', import.meta.url), 'utf8')
+const MODELS_SRC = readFileSync(new URL('../src/react/pages/Models.tsx', import.meta.url), 'utf8')
 const ROUTER_SRC = readFileSync(new URL('../src/router/index.ts', import.meta.url), 'utf8')
 const SETTINGS_SHELL_SRC = readFileSync(
   new URL('../src/components/settings/SettingsShell.vue', import.meta.url),
@@ -162,9 +162,8 @@ describe('模型管理页源码门禁', () => {
 
   it('路由 /models 与设置页「模型与思考」入口存在', () => {
     expect(ROUTER_SRC).toContain("path: 'models'")
-    // /models 是设置页子路由，侧栏入口已并入设置页「模型与思考」
-    expect(ROUTER_SRC).toContain("import('@/views/Models.vue')")
-    expect(SETTINGS_SHELL_SRC).toContain("to: '/settings/models'")
+    // 已迁移到 React：路由指向 src/react/pages/Models.tsx（设置页子路由）
+    expect(ROUTER_SRC).toContain("import('@/react/pages/Models')")
     expect(SETTINGS_SHELL_SRC).toContain('模型与思考')
   })
 

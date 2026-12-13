@@ -1,0 +1,885 @@
+/**
+ * 任务追踪面板样式（React 区域）。
+ *
+ * 由原 TaskTrackerPanel.vue 的 scoped <style> 迁出：所有子选择器统一收在
+ * `.vb-tracker` 下，避免 .panel / .tab / .file 这类通用类名污染全局；
+ * 根节点的 .tracker* 规则保持原样。React 组件保留原来的类名与 data-* 选择器，
+ * 视觉与迁移前一致。
+ */
+
+/* 420px 的 L4 面板：六段 tab + 常驻操作区，滚动只在内容区（不堆卡片） */
+.tracker {
+  width: 420px;
+  flex: none;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #212121);
+  border-left: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  font-size: 13px;
+  line-height: 20px;
+}
+.tracker.is-overlay {
+  width: 100%;
+  height: 100%;
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.4));
+}
+/* 嵌入右栏标签页：宽度交给外层，去掉重复的分隔线与标题栏 */
+.tracker.is-embedded {
+  width: 100%;
+  height: 100%;
+  border-left: none;
+}
+.vb-tracker .tracker__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.vb-tracker .tracker__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--topbar-h, 52px);
+  padding: 0 16px;
+}
+.vb-tracker .tracker__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .tracker__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--text-3, #9b9b9b);
+  cursor: pointer;
+}
+.vb-tracker .tracker__close:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+/* 常驻任务头：标题 / 状态 / 模式 / 工作区 / 一行进度（不可折叠） */
+.vb-tracker .task-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.vb-tracker .task-head__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vb-tracker .task-head__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text, #ececec);
+}
+.vb-tracker .task-head__badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill, 999px);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.vb-tracker .task-head__mode-toggle {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.vb-tracker .task-head__mode-toggle:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.vb-tracker .task-head__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.vb-tracker .task-head__mode {
+  flex: none;
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .task-head__workspace {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .task-head__progress-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vb-tracker .task-head__progress {
+  flex: 1;
+  margin-top: 0;
+}
+.vb-tracker .task-head__pct {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.vb-tracker .tracker__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 14px 20px;
+  scrollbar-gutter: stable;
+}
+.vb-tracker .tracker__hint {
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .tracker__empty {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .tracker__empty-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  line-height: 1.6;
+}
+/* 导航：三层（概览/过程/证据）或经典六标签 */
+.vb-tracker .tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 0 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  scrollbar-width: none;
+}
+.vb-tracker .tabs::-webkit-scrollbar {
+  display: none;
+}
+.vb-tracker .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 8px 8px 7px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+.vb-tracker .tab:hover {
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .tab[aria-selected='true'] {
+  color: var(--text, #ececec);
+  border-bottom-color: var(--accent, #ececec);
+}
+.vb-tracker .tab:focus-visible {
+  outline: 2px solid var(--st-done, #5b9bff);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm, 6px);
+}
+.vb-tracker .tab__count {
+  padding: 0 5px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, #303030);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.vb-tracker .tab[aria-selected='true'] .tab__count {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+/* 面板：首段不重复画顶部发丝线（tab 已有下边线） */
+.vb-tracker .panel {
+  font-size: 13px;
+  line-height: 20px;
+}
+.vb-tracker .panel > .sect:first-child {
+  border-top: 0;
+  padding-top: 10px;
+}
+/* 操作区常驻面板底部（不随 tab 切换消失） */
+.vb-tracker .tracker__acts {
+  flex: none;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg, #212121);
+}
+/* 分区：标题 12px/600 + 顶部发丝线；内边距收紧 */
+.vb-tracker .sect {
+  padding: 12px 0;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+.vb-tracker .sect__title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .sect__hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .sect__note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3, #9b9b9b);
+}
+/* 键值表：单行栅格（16px 图标位 + 标签 + 值右对齐），长路径省略 */
+.vb-tracker .kv {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.vb-tracker .kv > div {
+  display: grid;
+  grid-template-columns: 16px minmax(52px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.vb-tracker .kv > div::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.vb-tracker .kv > div:last-child {
+  border-bottom: 0;
+}
+.vb-tracker .kv__wide {
+  grid-column: 1 / -1;
+}
+.vb-tracker .kv dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
+}
+.vb-tracker .kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text, #ececec);
+}
+.vb-tracker .mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+/* 步骤统计：4 格数字 */
+.vb-tracker .stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.vb-tracker .stat {
+  padding: 8px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+  text-align: center;
+}
+.vb-tracker .stat b {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text, #ececec);
+  font-variant-numeric: tabular-nums;
+}
+.vb-tracker .stat span {
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .stat.is-error b {
+  color: var(--st-error, #ff5a47);
+}
+/* 关注聚合：只用真实问题；颜色 + 文案双通道，不只靠颜色 */
+.vb-tracker .attention {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vb-tracker .attention__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text, #ececec);
+  text-align: left;
+  cursor: pointer;
+}
+.vb-tracker .attention__item:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.vb-tracker div.attention__item {
+  cursor: default;
+}
+.vb-tracker div.attention__item:hover {
+  background: var(--surface, #262626);
+}
+.vb-tracker .attention__item.is-error {
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 36%, transparent);
+}
+.vb-tracker .attention__item.is-waiting {
+  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 36%, transparent);
+}
+.vb-tracker .attention__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3, #9b9b9b);
+}
+.vb-tracker .attention__item.is-error .attention__dot {
+  background: var(--st-error, #ff5a47);
+}
+.vb-tracker .attention__item.is-waiting .attention__dot {
+  background: var(--st-waiting, #e3a72f);
+}
+.vb-tracker .attention__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vb-tracker .attention__count {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--st-error, #ff5a47);
+}
+.vb-tracker .attention__go {
+  flex: none;
+  font-size: 11px;
+  color: var(--st-done, #5b9bff);
+}
+/* 进度：宽度由真实「已收口步数 / 总步数」得出 */
+.vb-tracker .progress {
+  height: 4px;
+  margin-top: 10px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, #303030);
+  overflow: hidden;
+}
+.vb-tracker .progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent, #ececec);
+}
+/* 预算：超限红条 */
+.vb-tracker .budget {
+  height: 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-3, #303030);
+  overflow: hidden;
+}
+.vb-tracker .budget i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent, #ececec);
+}
+.vb-tracker .budget.is-over i {
+  background: var(--st-error, #ff5a47);
+}
+.vb-tracker .alert {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--st-error, #ff5a47);
+}
+.vb-tracker .warn {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--st-waiting, #e3a72f);
+}
+/* 产出文件列表 */
+.vb-tracker .files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vb-tracker .file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.vb-tracker .file:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+.vb-tracker .file__type {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-sm, 6px);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3, #9b9b9b);
+  text-transform: lowercase;
+}
+.vb-tracker .file__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--text, #ececec);
+}
+.vb-tracker .file__size {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+/* 上下文：技能 chip（真实 task.skills；空则 —）；值区右对齐但允许换行 */
+.vb-tracker .skills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  overflow: visible;
+  white-space: normal;
+}
+.vb-tracker .chip {
+  padding: 0 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill, 999px);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2, #b4b4b4);
+}
+/* 验证段：按步骤的校验汇总（状态沿用既有状态色） */
+.vb-tracker .verify-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vb-tracker .verify-step {
+  padding: 7px 9px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+}
+.vb-tracker .verify-step.is-failed {
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 36%, transparent);
+}
+.vb-tracker .verify-step.is-unverified {
+  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 36%, transparent);
+}
+.vb-tracker .verify-step__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vb-tracker .verify-step__order {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .verify-step__desc {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--text, #ececec);
+}
+.vb-tracker .verify-step__badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 11px;
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .verify-step.is-verified .verify-step__badge {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.vb-tracker .verify-step.is-failed .verify-step__badge {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  color: var(--st-error, #ff5a47);
+}
+.vb-tracker .verify-step.is-unverified .verify-step__badge {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+.vb-tracker .verify-step__reason {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+.vb-tracker .verify-step.is-failed .verify-step__reason {
+  color: var(--st-error, #ff5a47);
+}
+.vb-tracker .verify-step.is-unverified .verify-step__reason {
+  color: var(--st-waiting, #e3a72f);
+}
+/* 操作区 */
+.vb-tracker .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vb-tracker .act {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.vb-tracker .act:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.vb-tracker .act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.vb-tracker .act--danger {
+  color: var(--st-error, #ff5a47);
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
+}
+.vb-tracker .act--danger:hover:not(:disabled) {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
+}
+/* ---- 事件 Trace（WB-5）：紧凑卡片，与右栏发丝线分区一致 ---- */
+.vb-tracker .trace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.vb-tracker .trace-bar__src {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .trace-bar__btn {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent-text, var(--st-done, #5b9bff));
+  cursor: pointer;
+}
+.vb-tracker .trace-bar__btn:disabled {
+  color: var(--text-3, #9b9b9b);
+  cursor: default;
+}
+.vb-tracker .trace-degraded {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.14));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .trace-degraded b {
+  color: var(--st-waiting, #e3a72f);
+  font-weight: 600;
+}
+.vb-tracker .trace-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+  text-align: left;
+  cursor: pointer;
+}
+.vb-tracker .trace-fold__arrow {
+  flex: none;
+  color: var(--text-3, #9b9b9b);
+  transition: transform 160ms ease;
+}
+.vb-tracker .trace-fold__arrow.is-open {
+  transform: rotate(90deg);
+}
+.vb-tracker .trace-fold__meta {
+  margin-left: auto;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.vb-tracker .trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.vb-tracker .trace-item {
+  border-radius: var(--radius-md, 8px);
+}
+/* 关注卡点击后的 1.2s 高亮（只做视觉提示，不改变数据） */
+.vb-tracker .trace-item.is-flash,
+.vb-tracker .trace-card.is-flash {
+  animation: tracker-flash 1.2s ease;
+}
+@keyframes tracker-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  12%,
+  58% {
+    box-shadow:
+      0 0 0 2px var(--st-waiting, #e3a72f),
+      0 0 0 4px var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  }
+}
+.vb-tracker .trace-card {
+  padding: 8px 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+}
+.vb-tracker .trace-card.is-failed,
+.vb-tracker .trace-card.is-denied {
+  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 36%, transparent);
+}
+.vb-tracker .trace-card.is-warning {
+  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 36%, transparent);
+}
+.vb-tracker .trace-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vb-tracker .trace-card__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-3, #9b9b9b);
+}
+.vb-tracker .trace-card.is-done .trace-card__dot {
+  background: var(--st-done, #5b9bff);
+}
+.vb-tracker .trace-card.is-running .trace-card__dot {
+  background: var(--st-running, #2fd08a);
+}
+.vb-tracker .trace-card.is-failed .trace-card__dot,
+.vb-tracker .trace-card.is-denied .trace-card__dot {
+  background: var(--st-error, #ff5a47);
+}
+.vb-tracker .trace-card.is-warning .trace-card__dot {
+  background: var(--st-waiting, #e3a72f);
+}
+.vb-tracker .trace-card.is-pending .trace-card__dot {
+  background: var(--st-idle, #667c8d);
+}
+.vb-tracker .trace-card__title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text, #ececec);
+}
+.vb-tracker .trace-card__badge {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2, #2b2b2b);
+  font-size: 11px;
+  color: var(--text-2, #b4b4b4);
+}
+.vb-tracker .trace-card.is-done .trace-card__badge {
+  background: var(--st-done-tint, rgba(91, 155, 255, 0.16));
+  color: var(--st-done, #5b9bff);
+}
+.vb-tracker .trace-card.is-failed .trace-card__badge,
+.vb-tracker .trace-card.is-denied .trace-card__badge {
+  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
+  color: var(--st-error, #ff5a47);
+}
+.vb-tracker .trace-card.is-warning .trace-card__badge {
+  background: var(--st-waiting-tint, rgba(227, 167, 47, 0.16));
+  color: var(--st-waiting, #e3a72f);
+}
+.vb-tracker .trace-card__dur,
+.vb-tracker .trace-card__time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3, #9b9b9b);
+  font-variant-numeric: tabular-nums;
+}
+.vb-tracker .trace-card__sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+/* R-11：校验原因沿用既有状态色（失败红 / 未验证黄），不新增色值 */
+.vb-tracker .trace-card.is-failed .trace-card__verify-reason {
+  color: var(--st-error, #ff5a47);
+}
+.vb-tracker .trace-card.is-warning .trace-card__verify-reason {
+  color: var(--st-waiting, #e3a72f);
+}
+.vb-tracker .trace-card__verify-refs dt {
+  min-width: 52px;
+}
+.vb-tracker .trace-card__refs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0;
+}
+.vb-tracker .trace-card__refs > div {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+.vb-tracker .trace-card__refs dt {
+  flex: none;
+  color: var(--text-3, #9b9b9b);
+}
+.vb-tracker .trace-card__refs dd {
+  min-width: 0;
+  margin: 0;
+}
+.vb-tracker .trace-card__refs code {
+  font-family: var(--font-mono);
+  color: var(--text-2, #b4b4b4);
+  overflow-wrap: anywhere;
+}
+.vb-tracker .trace-more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent-text, var(--st-done, #5b9bff));
+  cursor: pointer;
+}
+.vb-tracker .trace-more:disabled {
+  color: var(--text-3, #9b9b9b);
+  cursor: default;
+}
+@media (max-width: 1319px) {
+.tracker {
+    width: min(420px, 92vw);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+.vb-tracker .act,
+.vb-tracker .progress i,
+.vb-tracker .budget i,
+.vb-tracker .file,
+.vb-tracker .trace-item.is-flash,
+.vb-tracker .trace-card.is-flash {
+    transition: none;
+    animation: none;
+  }
+}

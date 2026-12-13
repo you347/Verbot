@@ -41,11 +41,19 @@ const props = withDefaults(
     card?: CardState | null
     /** 会话任务列表项（可空；taskId 兜底） */
     task?: WorkbenchTaskCard | null
+    /**
+     * 渲染形态：
+     *   inline   = 时间线内联卡（默认，保留原有交互与测试契约）
+     *   composer = 输入框上方的问题面板（参考图：编号选项 + 其他输入 + 跳过/提交）
+     *   status   = 时间线里只显示「正在向用户提问」状态条
+     */
+    variant?: 'inline' | 'composer' | 'status'
   }>(),
   {
     clarify: null,
     card: null,
-    task: null
+    task: null,
+    variant: 'inline'
   }
 )
 
@@ -78,7 +86,7 @@ const status = computed<ClarifyStatus>(() => {
 const locked = computed(() => status.value !== 'awaiting_input')
 
 const STATUS_LABELS: Record<ClarifyStatus, string> = {
-  awaiting_input: '等待确认',
+  awaiting_input: '等待你的回复',
   resolved: '已确认',
   superseded: '已作废',
   expired: '已过期'
@@ -211,8 +219,94 @@ async function submit(skip: boolean): Promise<void> {
 </script>
 
 <template>
+  <!-- 时间线状态条：交互统一移到输入框上方，时间线只保留「正在向用户提问」 -->
+  <div
+    v-if="meta && variant === 'status'"
+    class="se-clarify-status"
+    data-se-clarify-statusline
+    :data-se-clarify-card-id="meta.cardId"
+    :data-se-clarify-status="status"
+  >
+    <span class="se-clarify-status__icon" aria-hidden="true">?</span>
+    <span class="se-clarify-status__text">正在向用户提问</span>
+    <span class="se-clarify-status__badge" :class="`is-${status}`">{{ status_label }}</span>
+  </div>
+
+  <!-- 输入框上方的问题面板：编号选项 + 其他输入 + 跳过/提交 -->
   <section
-    v-if="meta"
+    v-else-if="meta && variant === 'composer'"
+    class="se-clarify se-clarify--composer"
+    data-se-clarify-composer
+    :data-se-clarify-card-id="meta.cardId"
+    :data-se-clarify-status="status"
+  >
+    <p v-if="questions.length === 0" class="se-clarify__done" data-se-clarify-resolved>
+      本卡问题已确认。
+    </p>
+
+    <div v-for="q in questions" :key="q.slot" class="se-clarify-cq">
+      <p class="se-clarify-cq__text">{{ q.question }}</p>
+      <div class="se-clarify-cq__opts">
+        <button
+          v-for="(opt, oi) in q.options"
+          :key="opt.value"
+          type="button"
+          class="se-clarify-co"
+          :class="{ 'is-picked': is_picked(q.slot, opt.value) }"
+          :aria-pressed="is_picked(q.slot, opt.value)"
+          :disabled="locked || submitting"
+          @click="pick(q.slot, opt.value)"
+        >
+          <span class="se-clarify-co__num">{{ oi + 1 }}</span>
+          <span class="se-clarify-co__label">{{ opt.label }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 其他：与参考图一致，始终展示一行输入 + 字数 -->
+    <div class="se-clarify-cother">
+      <span class="se-clarify-co__num">
+        {{ (questions[0]?.options.length ?? 0) + 1 }}
+      </span>
+      <input
+        v-model="other_text"
+        class="se-clarify-cother__input"
+        data-se-clarify-other
+        maxlength="500"
+        placeholder="其他，请输入"
+        :disabled="locked || submitting"
+      />
+      <span class="se-clarify-cother__count">{{ other_text.length }}/500</span>
+    </div>
+
+    <p v-if="assumption_text" class="se-clarify__assumption" data-se-clarify-assumption>
+      {{ assumption_text }}
+    </p>
+    <ul v-if="new_intents.length" class="se-clarify__intents" data-se-clarify-new-intents role="status">
+      <li v-for="intent in new_intents" :key="intent">已新增需求：{{ intent }}</li>
+    </ul>
+    <p v-if="error_text" class="se-clarify__error" data-se-clarify-error>{{ error_text }}</p>
+
+    <div class="se-clarify-cacts">
+      <button
+        type="button"
+        class="se-clarify-cskip"
+        data-se-clarify-skip
+        :disabled="locked || submitting"
+        @click="submit(true)"
+      >跳过</button>
+      <button
+        type="button"
+        class="se-clarify-csubmit"
+        data-se-clarify-submit
+        :disabled="!can_submit"
+        @click="submit(false)"
+      >{{ submitting ? '提交中…' : '提交' }}</button>
+    </div>
+  </section>
+
+  <section
+    v-else-if="meta"
     class="se-clarify"
     :class="{ 'is-inactive': locked }"
     data-se-clarify
@@ -535,5 +629,196 @@ async function submit(skip: boolean): Promise<void> {
   .se-clarify__option {
     transition: none;
   }
+}
+
+/* ---------------- 时间线状态条（variant=status） ---------------- */
+.se-clarify-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 12px;
+  color: var(--text-3, inherit);
+}
+
+.se-clarify-status__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--border, var(--text-3));
+  border-radius: 50%;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-2, inherit);
+}
+
+.se-clarify-status__badge {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--st-waiting-tint, rgba(245, 158, 11, 0.12));
+  color: var(--st-waiting);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* ---------------- 输入框上方的问题面板（variant=composer） ---------------- */
+.se-clarify--composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, var(--text-3));
+  border-radius: 16px;
+  background: var(--surface-2, transparent);
+  color: var(--text, inherit);
+  overflow: hidden;
+}
+
+.se-clarify-cq__text {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text, inherit);
+}
+
+.se-clarify-cq__opts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.se-clarify-co {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2, inherit);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.se-clarify-co:hover:not(:disabled) {
+  background: var(--surface-hover, transparent);
+  color: var(--text, inherit);
+}
+
+.se-clarify-co.is-picked {
+  border-color: var(--border-strong, var(--text-3));
+  background: var(--surface-hover, transparent);
+  color: var(--text, inherit);
+}
+
+.se-clarify-co:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.se-clarify-co__num {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--surface-3, rgba(255, 255, 255, 0.08));
+  color: var(--text-3, inherit);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.se-clarify-co__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.se-clarify-cother {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--surface-3, rgba(255, 255, 255, 0.04));
+}
+
+.se-clarify-cother__input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--text, inherit);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.se-clarify-cother__input:focus {
+  outline: none;
+}
+
+.se-clarify-cother__count {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3, inherit);
+}
+
+.se-clarify-cacts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.se-clarify-cskip,
+.se-clarify-csubmit {
+  height: 32px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.se-clarify-cskip {
+  border: 1px solid var(--border, var(--text-3));
+  background: transparent;
+  color: var(--text-2, inherit);
+}
+
+.se-clarify-cskip:hover:not(:disabled) {
+  background: var(--surface-hover, transparent);
+}
+
+.se-clarify-csubmit {
+  border: none;
+  background: var(--text);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.se-clarify-csubmit:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.se-clarify-cskip:disabled,
+.se-clarify-csubmit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

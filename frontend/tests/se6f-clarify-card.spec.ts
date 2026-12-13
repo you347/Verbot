@@ -37,7 +37,8 @@ const NEW_FILES = [CARD, STORE, UTILS, API]
 
 describe('V-1 · 无 clarify → 不渲染澄清卡', () => {
   it('ClarifyCard 根节点 v-if="meta"；解析缺 cardId/resumeToken 返回 null', () => {
-    expect(CARD).toContain('v-if="meta"')
+    // 三形态（status/composer/inline）由 variant 分流；根节点必须是 meta 门禁
+    expect(CARD).toMatch(/v-(?:else-)?if="meta\b/)
     expect(CARD).toContain('parseClarifyMetadata(props.clarify)')
     expect(UTILS).toContain('if (!cardId || !resumeToken) return null')
     expect(UTILS).toContain('export function parseClarifyMetadata')
@@ -150,7 +151,7 @@ describe('V-8 · superseded / expired 灰显 + 按钮 disabled + 内容可展开
     expect(CARD).toContain("superseded: '已作废'")
     expect(CARD).toContain("expired: '已过期'")
     expect(CARD).toContain("resolved: '已确认'")
-    expect(CARD).toContain("awaiting_input: '等待确认'")
+    expect(CARD).toContain("awaiting_input: '等待你的回复'")
     expect(CARD).toContain("'is-inactive': locked")
     expect(CARD).toContain('data-se-clarify-status')
     expect(CARD_STYLE).toContain('opacity: 0.62')

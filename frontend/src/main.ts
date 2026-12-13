@@ -7,9 +7,9 @@
  * 主要责任：安装插件、注入未授权跳转回调、注入 WebSocket 全量恢复回调、恢复本地登录会话。
  */
 import { createApp } from 'vue'
-import { createPinia } from 'pinia'
 
 import App from './App.vue'
+import { pinia } from './stores/pinia'
 import router from './router'
 import { registerInteractionDirectives } from './directives/interaction'
 import { wsClient, recoverRealtimeState } from './ws/client'
@@ -30,7 +30,6 @@ import './styles/effects.css'
 import 'element-plus/es/components/message-box/style/css'
 
 const app = createApp(App)
-const pinia = createPinia()
 
 app.use(pinia)
 app.use(router)

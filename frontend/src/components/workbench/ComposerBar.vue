@@ -32,6 +32,9 @@ import { DEFAULT_WORKSPACE_LABEL, resolveWorkspace } from '@/api/workspace'
 import { pick_directory_native } from '@/api/folderPicker'
 import { is_desktop } from '@/api/desktop'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
+import ComposerPlusMenu, {
+  type PlusCommand
+} from '@/components/workbench/ComposerPlusMenu.vue'
 import FileName from '@/components/FileName.vue'
 import VoiceComposerGlow from '@/components/effects/VoiceComposerGlow.vue'
 import MetalSendButton from '@/components/effects/MetalSendButton.vue'
@@ -94,6 +97,11 @@ const props = withDefaults(
     locked_workspace?: boolean
     /** 上下文预算保存中（父级防抖持久化） */
     context_saving?: boolean
+    /**
+     * 当前任务 ID（工作区文件按任务归属查询）。
+     * 新建任务未创建前为 null：＋ 菜单里的「Verbot 的文件」会禁用并说明原因。
+     */
+    task_id?: number | null
   }>(),
   {
     disabled: false,
@@ -108,7 +116,8 @@ const props = withDefaults(
     thinking_level: null,
     thinking_busy: false,
     context_window: 128_000,
-    models: () => []
+    models: () => [],
+    task_id: null
   }
 )
 
@@ -121,6 +130,8 @@ const emit = defineEmits<{
   'context-change': [value: number | null]
   /** 当前 Agent 的思考档位变化（null=跟随模型默认） */
   'thinking-change': [level: string | null]
+  /** ＋ 菜单里的区域命令：由父级打开右栏对应标签 */
+  'open-zone': [zone: 'sidechat' | 'browser' | 'spec', seed?: string]
 }>()
 
 const router = useRouter()
@@ -135,7 +146,7 @@ const model_id = defineModel<number | null>('model_id', { default: null })
 /** 当前 Agent 的上下文预算（null=默认；0=清除哨兵由父级转换） */
 const max_context_tokens = defineModel<number | null>('max_context_tokens', { default: null })
 const workspace_path = defineModel<string>('workspace_path', { default: '' })
-const mode = defineModel<'plan' | 'goal'>('mode', { default: 'plan' })
+const mode = defineModel<'plan' | 'goal'>('mode', { default: 'goal' })
 /** 新任务权限模式：手动确认 / 自动执行 / 完全访问（会话续写时忽略） */
 const permission_mode = defineModel<PermissionMode>('permission_mode', {
   default: 'workspace_write'
@@ -162,7 +173,7 @@ const has_text = computed(() => text.value.trim().length > 0)
 const model_disabled = computed(() => agent_id.value == null || props.models.length === 0)
 
 const model_placeholder = computed(() => {
-  if (agent_id.value == null) return '选择模型（先选 Agent）'
+  if (agent_id.value == null) return '选择模型'
   if (!props.models.length) return '未添加模型'
   return '默认模型'
 })
@@ -171,6 +182,14 @@ const model_title = computed(() => {
   if (agent_id.value == null) return '先选择 Agent，再切换模型'
   if (!props.models.length) return '还没有可用模型，请先到「模型管理」添加'
   return '切换当前 Agent 的模型（下一轮任务生效）'
+})
+
+/** 脚注主句：空态补快捷键，会话态只留当前语义提示 */
+const foot_lead = computed(() => {
+  const parts: string[] = []
+  if (props.task_id == null) parts.push('Enter 发送 · Shift+Enter 换行')
+  if (props.hint) parts.push(props.hint)
+  return parts.join(' · ')
 })
 
 /* --------------------------- 模型 / 思考强度面板 --------------------------- */
@@ -276,8 +295,6 @@ function go_models(): void {
 function on_outside_click(): void {
   model_menu_open.value = false
 }
-onMounted(() => document.addEventListener('click', on_outside_click))
-onScopeDispose(() => document.removeEventListener('click', on_outside_click))
 
 /** 停止按钮文案（两个瞬间必须分开，不许一次跳到底） */
 const stop_label = computed(() => {
@@ -314,9 +331,9 @@ const workspace_leaf = computed(() => {
   return parts[parts.length - 1] || p
 })
 
-/** chip 上的工作区文本：未选时明确说明「默认工作区，首次发送时创建」 */
+/** chip 上的工作区文本：未选时只显示「默认工作区」，完整说明走 title */
 const workspace_chip_text = computed(() =>
-  workspace_path.value ? workspace_leaf.value : DEFAULT_WORKSPACE_LABEL
+  workspace_path.value ? workspace_leaf.value : '默认工作区'
 )
 
 /* ------------------------------ 工作区 ------------------------------ */
@@ -479,6 +496,74 @@ function remove_attachment(index: number): void {
 }
 
 /* ==========================================================================
+ * ＋ 菜单：上传附件 / 文件 / 产物 / 命令 / 插件 / 技能
+ * --------------------------------------------------------------------------
+ * 菜单位置按 ＋ 按钮的视口坐标计算（fixed），避免被输入面或滚动容器裁切。
+ * 所有条目都对应真实动作或真实接口；没有后端的插件入口明确标注，不造假数据。
+ * ========================================================================== */
+
+const plus_open = ref(false)
+const plus_btn = ref<HTMLButtonElement | null>(null)
+const plus_anchor = ref({ left: 12, bottom: 96 })
+
+function toggle_plus(): void {
+  if (plus_open.value) {
+    plus_open.value = false
+    return
+  }
+  const rect = plus_btn.value?.getBoundingClientRect()
+  if (rect) {
+    // 菜单宽度：宽屏是「根菜单 + 子菜单」并排（约 444px），窄屏改为上下堆叠（约 280px）。
+    // 先按更宽的形态留出空间，避免悬停子菜单时溢出右边缘。
+    const menu_width = window.innerWidth < 640 ? 288 : 452
+    plus_anchor.value = {
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - menu_width)),
+      bottom: Math.max(8, window.innerHeight - rect.top + 10)
+    }
+  }
+  plus_open.value = true
+}
+
+function close_plus(): void {
+  plus_open.value = false
+}
+
+function on_plus_pick_files(): void {
+  pick_files()
+}
+
+function on_plus_attach(attachment: Attachment): void {
+  add_attachment(attachment)
+}
+
+/** 命令子菜单：Plan/Goal 改输入条模式，其余交给父级打开右栏标签 */
+function on_plus_command(command: PlusCommand): void {
+  if (command === 'plan' || command === 'goal') {
+    mode.value = command
+    return
+  }
+  const seed = command === 'spec' ? text.value.trim() : undefined
+  emit('open-zone', command, seed || undefined)
+}
+
+/** 菜单里的页面入口（插件市场）：关闭菜单并跳转 */
+function on_plus_navigate(path: string): void {
+  close_plus()
+  void router.push(path)
+}
+
+function on_plus_window_resize(): void {
+  if (plus_open.value) plus_open.value = false
+}
+
+onMounted(() => window.addEventListener('resize', on_plus_window_resize))
+onScopeDispose(() => window.removeEventListener('resize', on_plus_window_resize))
+
+// 模型/思考面板：点击页面其它位置收起（面板内部用 click.stop 阻止冒泡）
+onMounted(() => document.addEventListener('click', on_outside_click))
+onScopeDispose(() => document.removeEventListener('click', on_outside_click))
+
+/* ==========================================================================
  * 输入条内联菜单：`/` 斜杠命令 与 `@` 上下文引用
  * --------------------------------------------------------------------------
  * 这两样是主流 Agent 客户端的共同语法（Claude Code / Codex / Trae / Cursor）：
@@ -516,7 +601,7 @@ const slash_items: MenuItem[] = [
   {
     key: 'plan',
     label: '/plan',
-    meta: '计划优先：先出计划再执行',
+    meta: '只读调研 + 计划 + 提问（不写文件）',
     badge: 'P',
     run: () => {
       mode.value = 'plan'
@@ -525,7 +610,7 @@ const slash_items: MenuItem[] = [
   {
     key: 'goal',
     label: '/goal',
-    meta: '自主完成：一口气做到结束',
+    meta: '直接执行到完成（默认）',
     badge: 'G',
     run: () => {
       mode.value = 'goal'
@@ -682,36 +767,69 @@ function accept_menu(): void {
   textarea_ref.value?.focus()
 }
 
-/** 键盘：IME 安全 → Ctrl/⌘+Enter 发送 → 菜单打开时接管 ↑↓ / Enter / Tab / Esc */
+/**
+ * 键盘：
+ *   - Enter 发送（IME 选字时除外）；Shift+Enter 换行；
+ *   - Ctrl/⌘+Enter 兼容旧习惯，仍是发送；
+ *   - Esc 依次关闭 ＋ 菜单 / 斜杠菜单、取消听写、停止执行中的任务；
+ *   - 斜杠 / @ 菜单打开时，↑↓ 选择、Enter/Tab 确认。
+ */
 function on_keydown(event: KeyboardEvent): void {
   // 选字那一下的 Enter 意思是「确认候选词」，既不发送也不能补全菜单
   if (event.key === 'Enter' && ime.is_ime_busy(event)) return
+
+  if (event.key === 'Escape') {
+    if (plus_open.value) {
+      event.preventDefault()
+      close_plus()
+      return
+    }
+    if (menu_kind.value !== 'none') {
+      event.preventDefault()
+      close_menu()
+      return
+    }
+    // 听写中按 Esc：取消本次听写（不写 text.value、不清草稿、不禁用输入框）
+    if (dictation_phase.value !== 'idle') {
+      event.preventDefault()
+      cancel_dictation()
+      return
+    }
+    // 执行中按 Esc：停止任务（与主键停止同一入口）
+    if (props.can_stop && props.stop_phase === 'idle') {
+      event.preventDefault()
+      emit('stop')
+      return
+    }
+    return
+  }
+
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault()
     submit()
     return
   }
-  // 听写中按 Esc：取消本次听写（不写 text.value、不清草稿、不禁用输入框）
-  if (event.key === 'Escape' && dictation_phase.value !== 'idle') {
-    event.preventDefault()
-    cancel_dictation()
+
+  // 斜杠 / @ 菜单打开时，方向键与 Enter 优先服务菜单
+  if (menu_kind.value !== 'none') {
+    const count = menu_items.value.length
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      if (count) menu_index.value = (menu_index.value + 1) % count
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (count) menu_index.value = (menu_index.value - 1 + count) % count
+    } else if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      accept_menu()
+    }
     return
   }
-  // 菜单关闭时只管导航之外的事（打开由 input 事件负责，那里字符已经落进 DOM）
-  if (menu_kind.value === 'none') return
-  const count = menu_items.value.length
-  if (event.key === 'ArrowDown') {
+
+  // 聊天输入：Enter 发送，Shift+Enter 换行
+  if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
-    if (count) menu_index.value = (menu_index.value + 1) % count
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault()
-    if (count) menu_index.value = (menu_index.value - 1 + count) % count
-  } else if (event.key === 'Enter' || event.key === 'Tab') {
-    event.preventDefault()
-    accept_menu()
-  } else if (event.key === 'Escape') {
-    event.preventDefault()
-    close_menu()
+    submit()
   }
 }
 
@@ -722,6 +840,7 @@ function submit(): void {
   if (!value) return
   emit('submit', value)
   text.value = ''
+  if (plus_open.value) plus_open.value = false
 }
 
 /** 主键（圆形 32px）：有内容 → 发送；无内容 → 内联听写（PET-4） */
@@ -1030,7 +1149,7 @@ onMounted(() => {
         ref="textarea_ref"
         v-model="text"
         rows="1"
-        placeholder="描述任务…（/ 命令 · @ 引用 · Ctrl+Enter 发送）"
+        placeholder="描述任务…"
         @input="detect_trigger"
         @keydown="on_keydown"
         @compositionstart="on_composition_start"
@@ -1045,20 +1164,37 @@ onMounted(() => {
 
       <div class="composer__bar">
         <div class="composer__left">
-          <!-- ＋ 附件 -->
-          <button
-            type="button"
-            class="icon-btn"
-            :disabled="uploading"
-            aria-label="添加文件作为任务附件"
-            :title="uploading ? '上传中…' : '添加附件'"
-            @click="pick_files"
-          >
-            <svg v-if="!uploading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            <span v-else class="icon-btn__spinner" aria-hidden="true" />
-          </button>
+          <!-- ＋ 菜单：附件 / 文件 / 产物 / 命令 / 插件 / 技能 -->
+          <div class="plus-wrap">
+            <button
+              ref="plus_btn"
+              type="button"
+              class="icon-btn"
+              :disabled="uploading"
+              aria-label="添加内容"
+              aria-haspopup="menu"
+              :aria-expanded="plus_open"
+              :title="uploading ? '上传中…' : '添加内容'"
+              data-composer-plus-trigger
+              @click="toggle_plus"
+            >
+              <svg v-if="!uploading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span v-else class="icon-btn__spinner" aria-hidden="true" />
+            </button>
+            <ComposerPlusMenu
+              v-model:open="plus_open"
+              :anchor_left="plus_anchor.left"
+              :anchor_bottom="plus_anchor.bottom"
+              :task_id="props.task_id"
+              :workspace_path="workspace_path"
+              @pick-files="on_plus_pick_files"
+              @attach="on_plus_attach"
+              @command="on_plus_command"
+              @navigate="on_plus_navigate"
+            />
+          </div>
 
           <!-- ⚙ 工具 / 工作区 -->
           <button
@@ -1094,6 +1230,7 @@ onMounted(() => {
             </svg>
           </label>
 
+          <!-- 模型：切换只作用当前 Agent，下一轮任务生效 -->
           <!-- 模型 + 思考强度：悬停展开；切换只作用当前 Agent，下一轮任务生效 -->
           <div
             class="model-picker"
@@ -1183,25 +1320,18 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 命令模式：plan / goal -->
-          <div class="mode-switch" role="group" aria-label="命令模式">
-            <button
-              type="button"
-              class="mode-switch__btn"
-              :class="{ on: mode === 'plan' }"
-              @click="mode = 'plan'"
-            >
-              计划优先
-            </button>
-            <button
-              type="button"
-              class="mode-switch__btn"
-              :class="{ on: mode === 'goal' }"
-              @click="mode = 'goal'"
-            >
-              自主完成
-            </button>
-          </div>
+          <!-- 任务默认直接执行（goal）；选中 Plan 时提示只读，并可一键切回 -->
+          <button
+            v-if="mode === 'plan'"
+            type="button"
+            class="plan-chip"
+            title="Plan 模式：只读调研 + 计划 + 提问，不执行写操作；点击切回直接执行"
+            @click="mode = 'goal'"
+          >
+            <span class="plan-chip__dot" aria-hidden="true" />
+            Plan 只读
+            <span class="plan-chip__x" aria-hidden="true">×</span>
+          </button>
 
           <!-- 权限模式：新建任务时生效（手动 / 自动 / 完全访问） -->
           <label class="perm-pick" :class="{ 'is-danger': permission_mode === 'danger_full_access' }">
@@ -1261,9 +1391,9 @@ onMounted(() => {
       @change="emit('context-change', $event)"
     />
 
-    <!-- 脚注：真实提示（不是装饰文案） -->
+    <!-- 脚注：真实提示（不是装饰文案）；空态补快捷键，会话态只留当前语义 -->
     <p class="composer__foot">
-      {{ hint }}<span class="composer__foot-note"> · Verbot 会按你的授权执行工具，高风险操作需逐步确认</span>
+      {{ foot_lead }}<span v-if="foot_lead" class="composer__foot-note"> · </span><span class="composer__foot-note">高风险操作会逐步确认</span>
     </p>
 
     <input
@@ -1650,7 +1780,6 @@ onMounted(() => {
 }
 .tool-btn,
 .agent-pick,
-.mode-switch,
 .perm-pick {
   flex: none;
   white-space: nowrap;
@@ -1840,11 +1969,14 @@ onMounted(() => {
 .model-pop__manage:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.08));
 }
-.mode-switch {
-  margin-left: 4px;
-}
 .perm-pick {
   margin-left: 2px;
+}
+
+/* ＋ 与它的菜单：菜单 Teleport 到 body，这里只负责按钮布局 */
+.plus-wrap {
+  display: inline-flex;
+  flex: none;
 }
 
 .icon-btn {
@@ -2042,6 +2174,36 @@ onMounted(() => {
 .perm-pick.is-danger {
   background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
 }
+/* Plan 模式提示：只读调研 + 计划 + 提问；点击切回默认执行 */
+.plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.plan-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.plan-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-waiting);
+}
+.plan-chip__x {
+  color: var(--text-4);
+}
 .perm-pick__select {
   max-width: 92px;
   height: 32px;
@@ -2074,44 +2236,6 @@ onMounted(() => {
   right: 6px;
   pointer-events: none;
   color: currentColor;
-}
-
-/* 模式：两段胶囊，选中项浅底 */
-.mode-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 2px;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--surface-2, #2b2b2b);
-}
-.mode-switch__btn {
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  font-family: inherit;
-  font-size: 12px;
-  white-space: nowrap;
-  color: var(--text-3, #9b9b9b);
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.mode-switch__btn:hover {
-  color: var(--text-2, #b4b4b4);
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
-}
-.mode-switch__btn:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: -1px;
-}
-.mode-switch__btn.on {
-  background: var(--surface, #262626);
-  color: var(--text, #ececec);
-  font-weight: 500;
-  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.2));
 }
 
 /* 圆形主键 32px：实底 --accent（hover 提亮 + ring，active 收一下，反馈明确） */
@@ -2341,7 +2465,6 @@ onMounted(() => {
   .composer__box,
   .icon-btn,
   .tool-btn,
-  .mode-switch__btn,
   .primary-btn {
     transition: none;
   }
@@ -2364,9 +2487,6 @@ onMounted(() => {
     display: none;
   }
   .tool-btn {
-    padding: 0 8px;
-  }
-  .mode-switch__btn {
     padding: 0 8px;
   }
   .agent-pick__select {

@@ -27,13 +27,21 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   plugins: [vue()],
   resolve: {
-    // 与 vite.config.ts:31-35 同一别名；手写而非复用，避免把 server/proxy/build 段一起带进来
+    // 与 vite.config.ts 同一别名口径（含 beUI 内置库的 @beui）；
+    // 手写而非复用，避免把 server/proxy/build 段一起带进来
     alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url))
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      '@beui': fileURLToPath(new URL('./src/react/beui', import.meta.url))
     }
+  },
+  esbuild: {
+    // .tsx 用例（React 区域）按自动运行时编译，与 tsconfig 的 jsx: react-jsx 一致
+    jsx: 'automatic'
   },
   test: {
     environment: 'node',
-    include: ['tests/**/*.spec.ts']
+    include: ['tests/**/*.spec.ts', 'tests/**/*.spec.tsx'],
+    // 组件测试统一走 reduced-motion：happy-dom 取消 motion 动画会抛 AbortError
+    setupFiles: ['tests/setup.ts']
   }
 })

@@ -41,6 +41,7 @@ import { useHealthStore } from '@/stores/health'
 import { useTaskStore } from '@/stores/task'
 import { useTtsStore } from '@/stores/tts'
 import { wsClient, type TtsRequestEventData } from '@/ws/client'
+import { install_verbot_bridge } from '@/react/host/bridge'
 
 const route = useRoute()
 const router = useRouter()
@@ -97,6 +98,19 @@ const is_mac = /mac/i.test(navigator.platform) || /mac/i.test(navigator.userAgen
 function dock_new_task(): void {
   ui.openNewTask()
   if (!is_workbench.value) void router.push('/dashboard')
+}
+
+/**
+ * 左侧栏关闭按钮：
+ *   - ≤768px：关闭抽屉；
+ *   - >768px：折叠/展开桌面侧栏（Q弹过渡）。
+ */
+function on_sidebar_close(): void {
+  if (typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches) {
+    ui.closeSide()
+    return
+  }
+  ui.toggleSideCollapsed()
 }
 
 /** 抽屉开关在 ui store（工作台顶栏的侧栏按钮也用它，仅 ≤768px 生效） */
@@ -210,7 +224,7 @@ function start_side_resize(event: PointerEvent): void {
 
 /** 双击复位左侧栏宽度 */
 function reset_side_width(): void {
-  ui.setSidebarWidth(272)
+  ui.setSidebarWidth(208)
 }
 
 /** Ctrl/⌘ + , 打开设置（P3） */
@@ -230,6 +244,16 @@ onMounted(() => {
   // 播报设置以 user_settings 为准；订阅随壳挂载/卸载成对出现
   void tts.init()
   wsClient.on<TtsRequestEventData>('tts_request', handle_tts_request)
+  // 迁移期能力桥：React 页面需要 Pinia / vue-router 的动作从这里走
+  install_verbot_bridge({
+    open_new_task_with_prefill: (text) => {
+      ui.composer_prefill = text
+      ui.openNewTask()
+      void router.push('/dashboard')
+    },
+    navigate: (path) => void router.push(path),
+    theme: () => (ui.theme === 'light' ? 'light' : 'dark')
+  })
 })
 
 onUnmounted(() => {
@@ -291,10 +315,24 @@ function on_menu_keydown(event: KeyboardEvent): void {
 
     <AppSidebar
       :open="ui.side_open"
-      @close="ui.closeSide()"
+      @close="on_sidebar_close"
       @toggle-theme="swap_theme"
       @logout="handle_logout"
     />
+
+    <!-- 桌面端侧栏折叠后的展开把手：工作台用顶栏开关，其他页面用左上角把手 -->
+    <Transition name="side-handle">
+      <button
+        v-if="ui.side_collapsed && !is_workbench"
+        type="button"
+        class="side-handle"
+        title="展开侧栏"
+        aria-label="展开侧栏"
+        @click="ui.toggleSideCollapsed()"
+      >
+        <AppIcon name="panelLeft" :size="18" />
+      </button>
+    </Transition>
 
     <!-- 左侧栏拖拽手柄：200–360px，双击复位（≤768px 隐藏） -->
     <div
@@ -439,8 +477,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
       这里抑制全局弹窗，保证同一任务同一时刻只有一个可见的计划入口；
       非工作台没有中栏，仍由本弹窗兜底。
     -->
+    <!-- Plan 模式的只读计划只在中栏展示，不弹全局确认框 -->
     <PlanReviewDialog
-      v-if="task_store.plan_review && !(is_workbench && pending_plan_is_current)"
+      v-if="
+        task_store.plan_review &&
+        !task_store.plan_review.readonly &&
+        !(is_workbench && pending_plan_is_current)
+      "
     />
 
     <!--
@@ -518,6 +561,56 @@ function on_menu_keydown(event: KeyboardEvent): void {
   inset: 0;
   z-index: 55;
   background: rgba(0, 0, 0, 0.3);
+  animation: scrim-fade 220ms var(--ease-out);
+}
+@keyframes scrim-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 桌面端侧栏折叠后的展开把手：非工作台页面固定在左上角（工作台用顶栏开关） */
+.side-handle {
+  display: none;
+  position: fixed;
+  left: 8px;
+  top: 12px;
+  z-index: 56;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  color: var(--text-2);
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+}
+.side-handle:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.side-handle-enter-active,
+.side-handle-leave-active {
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 320ms cubic-bezier(0.22, 1.45, 0.36, 1);
+}
+.side-handle-enter-from,
+.side-handle-leave-to {
+  opacity: 0;
+  transform: translateX(-10px) scale(0.9);
+}
+@media (min-width: 769px) {
+  .side-handle {
+    display: inline-flex;
+  }
 }
 
 /* 移动端顶栏：52px，桌面端整体隐藏 */
@@ -805,6 +898,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
 @media (prefers-reduced-motion: reduce) {
   .page-enter-active,
   .page-leave-active {
+    transition: none;
+  }
+  .scrim {
+    animation: none;
+  }
+  .side-handle-enter-active,
+  .side-handle-leave-active {
     transition: none;
   }
 }
