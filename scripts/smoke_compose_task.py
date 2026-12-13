@@ -207,7 +207,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "workspace_path": args.workspace,
             })
             if response.status_code != 200:
-                raise GateError(f"任务创建失败：{response.status_code}")
+                raise GateError(
+                    f"任务创建失败：{response.status_code} {response.text[:500]}")
             task_id = int(((response.json().get("data") or {}).get("task_id")) or 0)
             if task_id <= 0:
                 raise GateError("任务创建缺少 task_id")
