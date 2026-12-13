@@ -4925,6 +4925,10 @@ def _policy_path_for_tool(
         return None, False
     if not isinstance(raw, str) or not raw.strip():
         return None, False
+    # Windows 盘符路径按文本传给策略层：Java/Python 常跑在 Linux 容器里，
+    # 而工具入参可能是 Windows 宿主路径；Path 在 Linux 上会把它当相对路径拼接。
+    if re.match(r"^[A-Za-z]:[\\/]", raw.strip()):
+        return raw.strip().replace("\\", "/"), False
     try:
         candidate = Path(raw).expanduser()
         if not candidate.is_absolute() and workspace_path:
