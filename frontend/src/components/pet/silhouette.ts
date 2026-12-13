@@ -155,7 +155,7 @@ function has_alpha(frame: AlphaFrame): boolean {
 }
 
 function read_webgl_frame(canvas: HTMLCanvasElement): AlphaFrame | null {
-  let gl: WebGLRenderingContext | WebGL2RenderingContext | null = null
+  let gl: WebGLRenderingContext | WebGL2RenderingContext | null
   try {
     gl =
       (canvas.getContext('webgl2') as WebGL2RenderingContext | null) ??
@@ -243,7 +243,7 @@ export function create_silhouette_tracker(options: SilhouetteTrackerOptions): Si
     dirty = false
     last_sample_at = at
     samples++
-    let taken: FrameSample | null = null
+    let taken: FrameSample | null
     try {
       taken = sample()
     } catch {
