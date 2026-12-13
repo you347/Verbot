@@ -130,11 +130,18 @@ def _bench_hash(size_mb: int) -> dict[str, Any]:
         for _ in range(loops):
             store.put(payload)
         put_rate = size_mb * loops / (time.perf_counter() - started)
+
+        digest = sha256_bytes(payload)
+        started = time.perf_counter()
+        for _ in range(loops):
+            store.put(payload, digest=digest)
+        prehashed_rate = size_mb * loops / (time.perf_counter() - started)
         return {
             "size_mb": size_mb,
             "sha256_bytes_mb_s": round(bytes_rate, 1),
             "sha256_file_mb_s": round(file_rate, 1),
             "blob_put_mb_s": round(put_rate, 1),
+            "blob_put_prehashed_mb_s": round(prehashed_rate, 1),
         }
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -247,7 +254,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     hashed = report["hash"]
     print(
         f"[hash] {hashed['size_mb']}MB sha256_bytes={hashed['sha256_bytes_mb_s']}MB/s "
-        f"sha256_file={hashed['sha256_file_mb_s']}MB/s blob_put={hashed['blob_put_mb_s']}MB/s"
+        f"sha256_file={hashed['sha256_file_mb_s']}MB/s blob_put={hashed['blob_put_mb_s']}MB/s "
+        f"blob_put_prehashed={hashed['blob_put_prehashed_mb_s']}MB/s"
     )
     vad = report["vad"]
     if vad.get("skipped"):

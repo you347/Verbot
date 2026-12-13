@@ -131,6 +131,10 @@ class _FakeVad:
     def reset(self) -> None:
         self.frames = 0
 
+    def new_stream(self) -> "_FakeVad":
+        """新接口：每连接独立 VAD 状态；测试替身返回自身即可。"""
+        return self
+
     def process(self, frame) -> VadEvent:  # noqa: ANN001
         self.frames += 1
         return VadEvent(probability=0.9 if self._speech_end else 0.01, is_speech=False, speech_end=self._speech_end)

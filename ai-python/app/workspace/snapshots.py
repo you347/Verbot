@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -72,7 +72,6 @@ class _ContentState:
     size: int = 0
     mode: int | None = None
     binary: bool = False
-    data: bytes | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -427,9 +426,10 @@ class SnapshotManager:
             size=len(data),
             mode=stat.S_IMODE(st.st_mode),
             binary=looks_binary(data),
-            data=data,
         )
-        self.blobs.put(data)
+        # 复用已算好的摘要，避免 BlobStore 再哈希一次；data 不挂在 state 上，
+        # 防止一个 checkpoint 把最多 100 个文件的内容一直留在内存里。
+        self.blobs.put(data, digest=digest)
         return state
 
     def _disk_state(self, resolved: Path) -> _DiskState:
