@@ -134,7 +134,9 @@ def compose(args: argparse.Namespace, *extra: str, env: dict[str, str]) -> list[
     ]
 
 
-def start_dependencies(args: argparse.Namespace) -> dict[str, str]:
+def start_dependencies(
+    args: argparse.Namespace, *, jwt_secret: str, internal_key: str
+) -> dict[str, str]:
     env = clean_env()
     env.update(
         {
@@ -144,6 +146,10 @@ def start_dependencies(args: argparse.Namespace) -> dict[str, str]:
             "VERBOT_MYSQL_PORT": str(args.mysql_port),
             "VERBOT_REDIS_PORT": str(args.redis_port),
             "VERBOT_REDISINSIGHT_PORT": str(args.redisinsight_port),
+            # compose 用 ${VAR:?} 强制要求；clean_env 已清掉宿主真实密钥，
+            # 这里显式注入本次运行生成（或 CI 传入）的同一组测试值。
+            "JWT_SECRET": jwt_secret,
+            "VERBOT_INTERNAL_KEY": internal_key,
         }
     )
 
@@ -307,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = True
 
     try:
-        start_dependencies(args)
+        start_dependencies(args, jwt_secret=jwt_secret, internal_key=internal_key)
         apply_migrations(args)
 
         jar = build_jar(args)
