@@ -96,10 +96,12 @@ describe('stores/agent.updateAgent 模型切换', () => {
 
 describe('智能体模型切换源码门禁', () => {
   it('ComposerBar 提供 models prop / model_id v-model / model-change 事件', () => {
-    expect(COMPOSER_SRC).toContain('models?: { id: number; display_name: string; model_name: string }[]')
+    expect(COMPOSER_SRC).toContain('models?: {')
+    expect(COMPOSER_SRC).toContain('thinking_levels?: string[]')
     expect(COMPOSER_SRC).toContain("defineModel<number | null>('model_id'")
     expect(COMPOSER_SRC).toContain("'model-change': [model_id: number | null]")
-    expect(COMPOSER_SRC).toContain('on_model_change')
+    expect(COMPOSER_SRC).toContain("'thinking-change': [level: string | null]")
+    expect(COMPOSER_SRC).toContain('choose_model')
     expect(COMPOSER_SRC).toContain('切换当前 Agent 的模型（下一轮任务生效）')
   })
 
