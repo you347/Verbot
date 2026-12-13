@@ -94,8 +94,9 @@ class BlobStore:
             raise BlobIntegrityError(f"非法 blob 摘要：{digest!r}")
         return self.root / digest[:2] / digest
 
-    def put(self, data: bytes) -> str:
-        digest = sha256_bytes(data)
+    def put(self, data: bytes, *, digest: str | None = None) -> str:
+        """写入 blob；调用方已算好摘要时传 ``digest`` 可跳过一次重复哈希。"""
+        digest = digest or sha256_bytes(data)
         target = self.path_for(digest)
         if target.is_file():
             return digest
