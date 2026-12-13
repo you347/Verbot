@@ -45,8 +45,12 @@ function model(overrides: Partial<ModelItem> = {}): ModelItem {
     model_name: 'qwen3.8-flash',
     display_name: '通义千问 Flash',
     base_url: null,
+    context_window: 128_000,
     supports_vision: false,
     enable_thinking: false,
+    thinking_mode: 'none',
+    thinking_levels: [],
+    thinking_budget_max: null,
     is_active: true,
     sort_order: 0,
     created_at: '2026-12-10T10:00:00',
@@ -124,7 +128,7 @@ describe('stores/model 行为', () => {
     mocked_list.mockResolvedValue([model()])
     mocked_create.mockResolvedValue(model({ id: 2 }))
     mocked_update.mockResolvedValue(model({ id: 1, display_name: '改名' }))
-    mocked_delete.mockResolvedValue(undefined)
+    mocked_delete.mockResolvedValue(null)
     const store = useModelStore()
 
     await store.createModel({ api_key_id: 7, model_name: 'm2', display_name: '模型 2' })

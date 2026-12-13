@@ -88,10 +88,14 @@ jobs:
           fi
 
       - name: gitleaks
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_CONFIG: .gitleaks.toml
+        # 直接用 CLI：gitleaks-action 会调 GitHub API 创建检查/评论，
+        # PR 的只读 token 会报 "Resource not accessible by integration"。
+        run: |
+          set -euo pipefail
+          VERSION=8.24.3
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tgz
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks detect --no-git --redact --config .gitleaks.toml --source . --exit-code 1
 
   python:
     name: python
