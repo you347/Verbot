@@ -142,13 +142,12 @@ export async function create_pcm_streamer(
   const frame_bytes = options.frameBytes ?? STREAM_FRAME_BYTES
   const ctx = new AudioContext()
   const source = ctx.createMediaStreamSource(stream)
-  // eslint-disable-next-line deprecation/deprecation -- 见上方「实现说明」
   const processor = ctx.createScriptProcessor(4096, 1, 1)
 
   const ratio = ctx.sampleRate / TARGET_SAMPLE_RATE
   let pending = new Float32Array(0)
   let next_pos = 0
-  let out = new Int16Array(Math.max(1, Math.floor(frame_bytes / 2)))
+  const out = new Int16Array(Math.max(1, Math.floor(frame_bytes / 2)))
   let out_len = 0
 
   const emit = (sample: number): void => {

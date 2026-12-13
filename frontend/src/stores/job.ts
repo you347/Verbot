@@ -411,19 +411,21 @@ export const useJobStore = defineStore('job', () => {
     entry.in_flight = true
     try {
       await refreshJob(job_id)
+    } catch {
+      // 轮询失败不终止循环：按既有退避继续，下一轮再试
     } finally {
       entry.in_flight = false
-      // stop_polling（终态/404/dispose）会删除 entry：删除后不再续排
-      if (!pollers.has(job_id)) return
-      const job = jobs.value.get(job_id)
-      if (disposed || !page_visible) return
-      if (!job || isTerminalJobState(job.state)) {
-        stop_polling(job_id)
-        return
-      }
-      entry.step = Math.min(entry.step + 1, JOB_POLL_DELAYS_MS.length - 1)
-      schedule_poll(job_id, entry.step)
     }
+    // stop_polling（终态/404/dispose）会删除 entry：删除后不再续排
+    if (!pollers.has(job_id)) return
+    const job = jobs.value.get(job_id)
+    if (disposed || !page_visible) return
+    if (!job || isTerminalJobState(job.state)) {
+      stop_polling(job_id)
+      return
+    }
+    entry.step = Math.min(entry.step + 1, JOB_POLL_DELAYS_MS.length - 1)
+    schedule_poll(job_id, entry.step)
   }
 
   /* --------------------------------- 输出实现 -------------------------------- */

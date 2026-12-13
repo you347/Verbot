@@ -1,0 +1,200 @@
+# =============================================================================
+# Verbot GitHub Actions CI（Linux runner）
+# -----------------------------------------------------------------------------
+# 定位：scripts/ci.ps1 的远端等价实现。本地仍以 ci.ps1 为权威；
+#       本文件只做 Linux 上的并行编排，不复制任何业务逻辑。
+#
+# 门禁：
+#   static    契约 / 迁移 / 版本清单 / 空白与冲突标记 / gitleaks
+#   python    pytest -m "not live and not e2e"（含 16 个 TestClient 文件拆跑）
+#   java      Maven test
+#   frontend  vue-tsc + vitest + eslint
+#
+# 说明：
+#   - 需要 Docker 的核心 E2E 在 e2e-core.yml，先作为 master/nightly 门禁，
+#     首次稳定跑绿后再提升为 PR 必过 check。
+#   - 分支保护不在 YAML 里配置，见 scripts/ops/apply-branch-protection.ps1。
+# =============================================================================
+name: ci
+
+on:
+  push:
+    branches:
+      - master
+      - "release/**"
+  pull_request:
+    branches:
+      - master
+      - "release/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.13"
+  NODE_VERSION: "22"
+  JAVA_VERSION: "21"
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ai-python/requirements.txt
+
+      - name: Install contract checker dependency
+        run: python -m pip install --upgrade pip pyyaml
+
+      - name: Contracts
+        run: python scripts/check_contracts.py
+
+      - name: Migrations
+        run: python scripts/check_migrations.py
+
+      - name: Version manifest
+        run: python scripts/release_check.py
+
+      - name: Whitespace and conflict markers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # 仓库存在历史 CRLF 文件：把 CR 视为行尾，不误报 trailing whitespace
+          git config core.whitespace cr-at-eol
+          if [ -n "${BASE_SHA:-}" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git diff --check "$BASE_SHA...HEAD"
+          else
+            git show --check --oneline HEAD
+          fi
+          if git grep -n -E '^(<<<<<<< |>>>>>>> )' -- .; then
+            echo "::error::发现 Git 冲突标记"
+            exit 1
+          fi
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  python:
+    name: python
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ai-python/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r ai-python/requirements.txt pytest-timeout
+
+      - name: Pytest
+        working-directory: ai-python
+        env:
+          PYTHONHASHSEED: "0"
+        run: |
+          set -euo pipefail
+          # Python 3.14 原生 flake：TestClient 关闭与 Effect 队列线程在全量套件中偶发
+          # access violation。CI 先沿用 ci.ps1 的拆跑清单；Linux 稳定后再合并。
+          isolated=(
+            tests/test_effect_queue.py
+            tests/test_health.py
+            tests/test_internal_memory_reindex.py
+            tests/test_internal_memory_search.py
+            tests/test_m1_acceptance.py
+            tests/test_mandate_enforcement.py
+            tests/test_p1_acceptance.py
+            tests/test_v2a6_ws_ticket.py
+            tests/test_voice_asr.py
+            tests/test_voice_stream_endpoint.py
+            tests/test_voice_tts.py
+            tests/test_wake_endpoint.py
+            tests/test_wb14_team_plan.py
+            tests/test_wb15_team_run.py
+            tests/test_wb7a_decompose.py
+            tests/test_ws_auth.py
+          )
+          args=(-m "not live and not e2e" -q --maxfail=1 --timeout=180)
+          for file in "${isolated[@]}"; do
+            args+=("--ignore=$file")
+          done
+          python -m pytest "${args[@]}"
+          for file in "${isolated[@]}"; do
+            echo "--- isolated: $file ---"
+            python -m pytest "$file" -q --maxfail=1 --timeout=180
+          done
+
+  java:
+    name: java
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Maven test
+        run: mvn -B -ntp -q -f backend-java/pom.xml test -DskipTests=false
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --prefix frontend --no-audit --no-fund
+
+      - name: Type check
+        run: npm --prefix frontend run type-check
+
+      - name: Type check tests
+        run: npm --prefix frontend run type-check:tests
+
+      - name: Vitest
+        env:
+          CI: "true"
+        run: npm --prefix frontend run test:run -- --reporter=dot
+
+      - name: ESLint
+        run: npm --prefix frontend run lint
