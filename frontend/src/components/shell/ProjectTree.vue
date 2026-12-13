@@ -608,4 +608,22 @@ watch(
   margin: 4px 2px;
   background: var(--line, rgba(255, 255, 255, 0.1));
 }
+
+/* 触屏：树行/菜单补到 44px；更多按钮常显（触屏没有 hover） */
+@media (max-width: 767px), (pointer: coarse) {
+  .pt__add {
+    width: 44px;
+    height: 44px;
+  }
+  .pt__proj-row,
+  .pt__sess,
+  .pt-menu__item {
+    min-height: 44px;
+  }
+  .pt__more {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+}
 </style>

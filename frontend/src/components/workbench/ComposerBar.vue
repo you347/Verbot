@@ -586,7 +586,20 @@ interface MenuItem {
   run: () => void
 }
 
+/** 同页可能挂两个 Composer（空态/会话态），id 必须实例唯一 */
+let composer_instance_seq = 0
+composer_instance_seq += 1
+const composer_id = `composer-${composer_instance_seq}`
+const slash_list_id = `${composer_id}-slash-list`
+const at_list_id = `${composer_id}-at-list`
+
 const menu_kind = ref<MenuKind>('none')
+const active_menu_list_id = computed(() =>
+  menu_kind.value === 'slash' ? slash_list_id : at_list_id
+)
+function menu_option_id(index: number): string {
+  return `${active_menu_list_id.value}-opt-${index}`
+}
 /** 触发符之后的查询串（用于过滤） */
 const menu_query = ref('')
 const menu_index = ref(0)
@@ -1067,6 +1080,7 @@ onMounted(() => {
       <Transition name="cmenu">
         <div
           v-if="menu_kind !== 'none'"
+          :id="active_menu_list_id"
           class="cmenu"
           role="listbox"
           :aria-label="menu_kind === 'slash' ? '斜杠命令' : '引用上下文'"
@@ -1080,6 +1094,7 @@ onMounted(() => {
           <button
             v-for="(item, i) in menu_items"
             :key="item.key"
+            :id="menu_option_id(i)"
             type="button"
             class="cmenu__row"
             :class="{ 'is-active': i === menu_index }"
@@ -1150,6 +1165,15 @@ onMounted(() => {
         v-model="text"
         rows="1"
         placeholder="描述任务…"
+        role="combobox"
+        aria-label="输入任务"
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        :aria-expanded="menu_kind !== 'none'"
+        :aria-controls="menu_kind !== 'none' ? active_menu_list_id : undefined"
+        :aria-activedescendant="
+          menu_kind !== 'none' && menu_items.length ? menu_option_id(menu_index) : undefined
+        "
         @input="detect_trigger"
         @keydown="on_keydown"
         @compositionstart="on_composition_start"
@@ -2476,6 +2500,14 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
+  /* 底部贴上安全区（刘海屏 / 手势条）：不把输入面压进系统手势带 */
+  .composer {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* 弹层在移动端用 position:fixed 贴视口；focus 的 1px 抬升会生成包含块，这里关掉 */
+  .composer__box:focus-within {
+    transform: none;
+  }
   .composer__bar {
     padding: 2px 6px 6px 8px;
     align-items: flex-end;
@@ -2497,6 +2529,49 @@ onMounted(() => {
   }
   .perm-pick__select {
     max-width: 76px;
+  }
+
+  /* 模型弹层：窄屏不再是 560px 双栏浮层，改成贴底的整宽抽屉（单列纵向堆叠） */
+  .model-pop {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-width: none;
+    max-height: 60dvh;
+    overflow: auto;
+    border-radius: 16px;
+  }
+  .model-pop__main {
+    grid-template-columns: 1fr;
+  }
+  .model-pop__list {
+    border-left: none;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* 触屏（窄屏或粗指针）：主键与工具键放到 44px 热区，桌面鼠标尺寸不变 */
+@media (max-width: 767px), (pointer: coarse) {
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .tool-btn {
+    height: 44px;
+  }
+  .model-picker__btn {
+    height: 44px;
+  }
+  /* 主键在 React 岛内部（MetalFx 按宿主尺寸适配画布），故用 :deep 放宽按钮本体 */
+  .composer__right :deep(.vb-send),
+  .composer__right :deep(.metal-send-fallback) {
+    width: 44px;
+    height: 44px;
   }
 }
 </style>

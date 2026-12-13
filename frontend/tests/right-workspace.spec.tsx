@@ -88,7 +88,8 @@ describe('右栏标签工作区（React 区域）', () => {
     expect(tab.textContent).toContain('浏览器')
     expect(tab.getAttribute('aria-selected')).toBe('true')
 
-    fireEvent.click(within(tab).getByLabelText('关闭标签'))
+    // 关闭按钮与 tab 是合法兄弟节点（不能嵌套交互控件），从父级容器查询
+    fireEvent.click(within(tab.parentElement as HTMLElement).getByLabelText('关闭标签'))
     await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
     expect(screen.getByText('从这里开始')).toBeTruthy()
   })

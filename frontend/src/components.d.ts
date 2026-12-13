@@ -113,4 +113,7 @@ declare module 'vue' {
     WorkspacePicker: typeof import('./components/WorkspacePicker.vue')['default']
     WorkspaceZoneHost: typeof import('./components/workbench/WorkspaceZoneHost.vue')['default']
   }
+  export interface GlobalDirectives {
+    vLoading: typeof import('element-plus/es')['ElLoadingDirective']
+  }
 }

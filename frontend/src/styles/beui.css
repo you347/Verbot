@@ -15,6 +15,26 @@
 
 @source "../react";
 
+/* Verbot 用 data-theme 切换主题；beUI 的 dark: 变体必须跟随 .dark 祖先类，
+   而不是操作系统 prefers-color-scheme。 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* 移动端输入控件 >= 16px，避免 iOS 聚焦时自动放大页面 */
+@media (max-width: 767px) {
+  .vb-beui input,
+  .vb-beui textarea,
+  .vb-beui select {
+    font-size: 16px;
+  }
+}
+
+/* 触屏：审批卡内的详情/允许/拒绝等操作至少 44px 高 */
+@media (max-width: 767px), (pointer: coarse) {
+  .vb-beui .vb-touch-actions button {
+    min-height: 44px;
+  }
+}
+
 /* ============ 1. 令牌（原 beUI theme.css 的 :root，改为 .vb-beui） ============ */
 
 .vb-beui {
@@ -103,9 +123,11 @@
   --color-vb-text: var(--text);
   --color-vb-text-2: var(--text-2);
   --color-vb-text-3: var(--text-3);
-  --color-vb-border: var(--border);
-  --color-vb-border-strong: var(--border-strong);
-  --color-vb-accent: var(--accent);
+  /* 不能引用 --border/--accent：它们在 .vb-beui 内被 beUI 令牌覆盖。
+     使用 theme.css 保留的 raw 值，避免 vb-accent 变成 beUI 青色。 */
+  --color-vb-border: var(--vb-border-raw);
+  --color-vb-border-strong: var(--vb-border-strong-raw);
+  --color-vb-accent: var(--vb-accent-raw);
   --color-vb-accent-tint: var(--accent-tint);
   --color-vb-running: var(--st-running);
   --color-vb-done: var(--st-done);

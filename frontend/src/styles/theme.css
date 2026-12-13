@@ -53,6 +53,11 @@
   --accent-tint: rgba(255, 255, 255, 0.1);
   --accent-text: #ececec;
   --ring: rgba(255, 255, 255, 0.3);
+
+  /* beUI 会在 .vb-beui 内覆盖 --accent/--border；保留 Verbot 原值供 vb-* 映射使用 */
+  --vb-border-raw: rgba(255, 255, 255, 0.1);
+  --vb-border-strong-raw: rgba(255, 255, 255, 0.16);
+  --vb-accent-raw: #ececec;
   --glow-accent: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 8px 24px rgba(0, 0, 0, 0.5);
   /* 主色实底上的字：亮灰底必须配深字 */
   --accent-contrast: #0d0d0d;
@@ -135,6 +140,11 @@
   --accent-tint: rgba(13, 13, 13, 0.06);
   --accent-text: #0d0d0d;
   --ring: rgba(13, 13, 13, 0.25);
+
+  /* beUI 会在 .vb-beui 内覆盖 --accent/--border；保留 Verbot 原值供 vb-* 映射使用 */
+  --vb-border-raw: rgba(0, 0, 0, 0.08);
+  --vb-border-strong-raw: rgba(0, 0, 0, 0.14);
+  --vb-accent-raw: #0d0d0d;
   --glow-accent: 0 0 0 1px rgba(13, 13, 13, 0.18), 0 8px 20px rgba(0, 0, 0, 0.08);
   --accent-contrast: #ffffff;
 

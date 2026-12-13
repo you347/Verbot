@@ -9,6 +9,8 @@
  *   - 原弹簧引擎 → CSS transition + 逐项 transition-delay：展开顺时针错峰 42ms，收拢逆序 24ms；
  *   - prefers-reduced-motion 下取消位移与错峰，只做瞬时显隐；
  *   - 自包含：不取数、不发请求，只 emit('select', key) 交由宿主处理。
+ *   - `compact` 模式：同一套开合/键盘逻辑，渲染为「更多功能」胶囊 + 下拉动作列表，
+ *     供会话页等不适合占一整块环形舞台的位置使用（空态不再同时出现胶囊与环形轮）。
  * 无障碍：触发钮 aria-expanded / aria-haspopup，动作区 role="menu" + 动作 role="menuitem"；
  *   Esc 关闭并回焦触发钮、点击外部/焦点移出关闭、方向键 + Home/End 在动作间移动、Enter/Space 原生触发。
  */
@@ -30,8 +32,11 @@ const props = withDefaults(
   defineProps<{
     /** 动作列表；默认内置 6 项（新建/聚焦输入、搜索、工具、智能体、定时、语音） */
     items?: QuickActionItem[]
+    /** 紧凑模式：渲染「更多功能」胶囊 + 下拉列表（不占环形舞台），开合/键盘行为一致 */
+    compact?: boolean
   }>(),
   {
+    compact: false,
     items: (): QuickActionItem[] => [
       { key: 'focus', label: '新建 / 聚焦输入', icon: 'plus' },
       { key: 'search', label: '全局搜索', icon: 'search' },
@@ -86,11 +91,11 @@ function item_style(index: number): Record<string, string> {
   }
 }
 
-/** 动作按钮（按 DOM 顺序，供方向键遍历） */
+/** 动作按钮（按 DOM 顺序，供方向键遍历；环形与紧凑列表同一选择器） */
 function item_buttons(): HTMLButtonElement[] {
   const root = root_ref.value
   if (!root) return []
-  return Array.from(root.querySelectorAll<HTMLButtonElement>('.wheel__item'))
+  return Array.from(root.querySelectorAll<HTMLButtonElement>('[data-quick-action]'))
 }
 
 function toggle(): void {
@@ -187,44 +192,102 @@ onBeforeUnmount(() => {
   <div
     ref="root_ref"
     class="wheel"
-    :class="{ 'is-open': open }"
+    :class="{ 'is-open': open, 'is-compact': compact }"
     data-quick-wheel
     @keydown="on_keydown"
     @focusout="on_focusout"
   >
-    <span class="wheel__orbit" aria-hidden="true" />
-
-    <div :id="menu_id" class="wheel__items" role="menu" aria-label="快捷操作" :aria-hidden="!open">
+    <!-- 紧凑模式：「更多功能」胶囊 + 下拉动作列表（同一套 emit/键盘/外点关闭） -->
+    <template v-if="compact">
       <button
-        v-for="(item, i) in items"
-        :key="item.key"
+        ref="trigger_ref"
         type="button"
-        class="wheel__item"
-        role="menuitem"
-        data-quick-action
-        :data-action="item.key"
-        :title="item.label"
-        :aria-label="item.label"
-        :tabindex="open ? 0 : -1"
-        :style="item_style(i)"
-        @click="pick(item)"
+        class="wheel__chip"
+        :aria-expanded="open"
+        aria-haspopup="menu"
+        :aria-controls="menu_id"
+        :aria-label="open ? '收起更多功能' : '展开更多功能'"
+        title="更多功能"
+        @click="toggle"
       >
-        <AppIcon :name="item.icon" :size="17" />
+        <AppIcon name="sliders" :size="14" />
+        <span class="wheel__chip-label">更多功能</span>
+        <svg
+          class="wheel__chip-chev"
+          :class="{ 'is-open': open }"
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
       </button>
-    </div>
 
-    <button
-      ref="trigger_ref"
-      type="button"
-      class="wheel__trigger"
-      :aria-expanded="open"
-      aria-haspopup="menu"
-      :aria-controls="menu_id"
-      :aria-label="open ? '收起快捷操作' : '展开快捷操作'"
-      @click="toggle"
-    >
-      <AppIcon name="plus" :size="20" :stroke="1.8" />
-    </button>
+      <div
+        :id="menu_id"
+        class="wheel__menu"
+        role="menu"
+        aria-label="更多功能"
+        :aria-hidden="!open"
+      >
+        <button
+          v-for="item in items"
+          :key="item.key"
+          type="button"
+          class="wheel__menu-item"
+          role="menuitem"
+          data-quick-action
+          :data-action="item.key"
+          :tabindex="open ? 0 : -1"
+          @click="pick(item)"
+        >
+          <AppIcon :name="item.icon" :size="15" />
+          <span class="wheel__menu-label">{{ item.label }}</span>
+        </button>
+      </div>
+    </template>
+
+    <template v-else>
+      <span class="wheel__orbit" aria-hidden="true" />
+
+      <div :id="menu_id" class="wheel__items" role="menu" aria-label="快捷操作" :aria-hidden="!open">
+        <button
+          v-for="(item, i) in items"
+          :key="item.key"
+          type="button"
+          class="wheel__item"
+          role="menuitem"
+          data-quick-action
+          :data-action="item.key"
+          :title="item.label"
+          :aria-label="item.label"
+          :tabindex="open ? 0 : -1"
+          :style="item_style(i)"
+          @click="pick(item)"
+        >
+          <AppIcon :name="item.icon" :size="17" />
+        </button>
+      </div>
+
+      <button
+        ref="trigger_ref"
+        type="button"
+        class="wheel__trigger"
+        :aria-expanded="open"
+        aria-haspopup="menu"
+        :aria-controls="menu_id"
+        :aria-label="open ? '收起快捷操作' : '展开快捷操作'"
+        @click="toggle"
+      >
+        <AppIcon name="plus" :size="20" :stroke="1.8" />
+      </button>
+    </template>
   </div>
 </template>
 
@@ -310,7 +373,9 @@ onBeforeUnmount(() => {
   color: var(--text, #ececec);
 }
 .wheel__item:focus-visible,
-.wheel__trigger:focus-visible {
+.wheel__trigger:focus-visible,
+.wheel__chip:focus-visible,
+.wheel__menu-item:focus-visible {
   outline: 2px solid var(--accent-text, #ececec);
   outline-offset: 2px;
 }
@@ -349,11 +414,128 @@ onBeforeUnmount(() => {
   color: var(--text, #ececec);
 }
 
+/* ======================= 紧凑模式（更多功能胶囊 + 下拉列表） ======================= */
+/* 覆盖环形舞台的固定尺寸：只占一枚胶囊的宽高，动作收进下拉 */
+.wheel.is-compact {
+  position: relative;
+  width: auto;
+  height: auto;
+}
+
+.wheel__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 8px);
+  background: color-mix(in srgb, var(--surface-2, #2b2b2b) 62%, transparent);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3, #9b9b9b);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.wheel__chip:hover {
+  background: color-mix(in srgb, var(--surface-3, #303030) 72%, transparent);
+  border-color: var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text-2, #b4b4b4);
+}
+.wheel.is-open .wheel__chip {
+  border-color: var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text-2, #b4b4b4);
+}
+.wheel__chip-label {
+  white-space: nowrap;
+}
+.wheel__chip-chev {
+  flex: none;
+  transition: transform 160ms ease;
+}
+.wheel__chip-chev.is-open {
+  transform: rotate(180deg);
+}
+
+/* 下拉动作列表：绝对定位到胶囊下方，不挤占首屏布局 */
+.wheel__menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 152px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #262626);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.3));
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 160ms ease;
+}
+.wheel.is-open .wheel__menu {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.wheel__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.wheel__menu-item:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text, #ececec);
+}
+.wheel__menu-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 触屏：轮盘动作、快捷胶囊与下拉项补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  /* 动作钮视觉仍是 40px（保持环形舞台 73 ≤ 74 的边界），热区向外扩到 44px */
+  .wheel__item::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: inherit;
+  }
+  .wheel__chip {
+    height: 44px;
+  }
+  .wheel__menu-item {
+    min-height: 44px;
+  }
+}
+
 /* ======================= 减少动态：只留瞬时显隐 ======================= */
 @media (prefers-reduced-motion: reduce) {
   .wheel__orbit,
   .wheel__item,
-  .wheel__trigger {
+  .wheel__trigger,
+  .wheel__chip,
+  .wheel__chip-chev,
+  .wheel__menu,
+  .wheel__menu-item {
     transition: none;
   }
   .wheel__item {

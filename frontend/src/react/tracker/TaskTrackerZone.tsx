@@ -26,6 +26,7 @@ import {
   type AgentActivityItem,
   type AgentStepStatus,
 } from "@beui/components/agents/agent-activity";
+import { AgentProgress } from "@beui/components/agents/loading-states/agent-progress";
 import { AnimatedBadge, type AnimatedBadgeStatus } from "@beui/components/motion/animated-badge";
 import { ThinkingShimmer } from "@beui/components/agents/loading-states/thinking-shimmer";
 import { format_datetime, format_time_hm } from "@/utils/format";
@@ -636,6 +637,24 @@ export default function TaskTrackerZone({
   /* ------------------------------ 任务头 / 操作 ------------------------------ */
 
   const task_status = String(task?.status ?? "");
+  const activity_running = ["created", "planning", "executing", "retrying", "running"].includes(
+    task_status,
+  );
+  const task_elapsed_seconds = useMemo(() => {
+    const start = task?.started_at ? Date.parse(task.started_at) : Number.NaN;
+    if (!Number.isFinite(start)) return 0;
+    const end = task?.completed_at ? Date.parse(task.completed_at) : Date.now();
+    if (!Number.isFinite(end)) return 0;
+    return Math.max(0, Math.floor((end - start) / 1000));
+  }, [task?.started_at, task?.completed_at]);
+  const current_action = useMemo(() => {
+    const running_item = trace_items.find((item) => item.status === "running");
+    if (running_item) return running_item.subtitle || running_item.title || "执行中";
+    const running_step = steps.find((step) =>
+      ["executing", "running"].includes(String(step.status)),
+    );
+    return running_step?.description || "执行中";
+  }, [trace_items, steps]);
   const header_status =
     task?.budget_exceeded === true
       ? {
@@ -755,6 +774,23 @@ export default function TaskTrackerZone({
             </div>
             <span className="task-head__pct">{settled_pct}%</span>
           </div>
+          {activity_running ? (
+            <div className="mt-1 flex min-w-0 items-center" data-wb-agent-progress>
+              {reduce_motion ? (
+                <span className="min-w-0 truncate text-[11px] text-vb-text-3">
+                  正在执行 · {current_action}
+                  {task_elapsed_seconds > 0 ? ` · ${task_elapsed_seconds}s` : ""}
+                </span>
+              ) : (
+                <AgentProgress
+                  label={current_action}
+                  initialSeconds={task_elapsed_seconds}
+                  running
+                  className="min-w-0 max-w-full text-[11px] [&>span:nth-child(2)]:max-w-[180px] [&>span:nth-child(2)]:truncate"
+                />
+              )}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

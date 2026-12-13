@@ -455,8 +455,9 @@ defineExpose({ scroll_el: () => stream_ref.value })
 <template>
   <section class="conv">
     <!-- 加载 / 失败 可见状态 -->
-    <div v-if="loading" class="conv__state">加载任务详情中…</div>
-    <div v-else-if="error" class="conv__state is-error">加载失败：{{ error }}</div>
+    <!-- 错误优先：请求已失败时不能再显示“加载中”，否则两个状态互相矛盾 -->
+    <div v-if="error" class="conv__state is-error">加载失败：{{ error }}</div>
+    <div v-else-if="loading" class="conv__state">加载任务详情中…</div>
 
     <div ref="stream_ref" class="stream">
       <div class="stream__inner">
@@ -508,6 +509,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
               <span class="thinking__dot" />
               <span class="thinking__dot" />
               <span class="thinking__dot" />
+              <span class="thinking__label">正在思考</span>
             </div>
           </div>
 
@@ -895,6 +897,11 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .thinking__dot:nth-child(3) {
   animation-delay: 0.24s;
 }
+.thinking__label {
+  color: var(--text-3, #9b9b9b);
+  font-size: 12px;
+  line-height: 18px;
+}
 @keyframes thinking-bounce {
   0%,
   80%,
@@ -1049,6 +1056,20 @@ defineExpose({ scroll_el: () => stream_ref.value })
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* 触屏：消息操作与「跳至最新」补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .acts {
+    gap: 4px;
+  }
+  .act {
+    width: 44px;
+    height: 44px;
+  }
+  .jump-latest {
+    height: 44px;
   }
 }
 

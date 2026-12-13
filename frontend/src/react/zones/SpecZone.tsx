@@ -225,7 +225,7 @@ export default function SpecZone({ seed, onConsumeSeed, onUseSpec }: SpecZonePro
             <button
               type="button"
               onClick={start_new}
-              className="inline-flex h-7 items-center gap-1 rounded-vb-sm bg-vb-accent px-2.5 text-[12px] font-medium text-white transition-opacity hover:opacity-90"
+              className="inline-flex h-7 items-center gap-1 rounded-vb-sm bg-vb-accent px-2.5 text-[12px] font-medium text-[var(--accent-contrast,#0d0d0d)] transition-opacity hover:opacity-90"
             >
               <FilePlus2 size={13} />
               新建规格
@@ -294,7 +294,7 @@ export default function SpecZone({ seed, onConsumeSeed, onUseSpec }: SpecZonePro
                 type="button"
                 disabled={saving}
                 onClick={() => void save()}
-                className="inline-flex h-7 items-center gap-1.5 rounded-vb-sm bg-vb-accent px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="inline-flex h-7 items-center gap-1.5 rounded-vb-sm bg-vb-accent px-3 text-[12px] font-medium text-[var(--accent-contrast,#0d0d0d)] transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 {saving ? <Loader2 size={13} className="animate-spin" /> : null}
                 {saving ? "保存中…" : "保存"}

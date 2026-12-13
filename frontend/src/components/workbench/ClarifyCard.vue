@@ -618,6 +618,18 @@ async function submit(skip: boolean): Promise<void> {
   cursor: not-allowed;
 }
 
+/* 触屏：选项与提交按钮补到 44px 热区；输入 16px 防 iOS 聚焦放大 */
+@media (max-width: 767px), (pointer: coarse) {
+  .se-clarify__option,
+  .se-clarify__submit,
+  .se-clarify__skip {
+    height: 44px;
+  }
+  .se-clarify__textarea {
+    font-size: 16px;
+  }
+}
+
 .se-clarify__hint {
   margin-left: auto;
   font-size: 11px;

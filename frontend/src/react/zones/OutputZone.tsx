@@ -9,6 +9,15 @@
  * 不消费 file_path，不伪造内容；失败原因原样展示。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useReducedMotion } from "motion/react";
+import {
+  Alert,
+  AlertContent,
+  AlertDescription,
+  AlertIcon,
+  AlertTitle,
+} from "@beui/components/motion/alert";
+import { Loader } from "@beui/components/motion/loader";
 import { cn } from "@beui/lib/utils";
 import FileCode from "@/react/beui-host/adapters/FileCode";
 import { use_verbot_theme } from "@/react/host/useTheme";
@@ -79,6 +88,28 @@ function code_language_of(file_name: string): CodeLanguage {
   return "text";
 }
 
+function LoadingRow({ label = "加载中…" }: { label?: string }) {
+  const reduce = useReducedMotion();
+  return (
+    <div className="flex flex-1 items-center justify-center gap-2 px-3 py-4 text-[12px] text-vb-text-3">
+      {reduce ? null : <Loader variant="dots" size={12} label={label} />}
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function ErrorAlert({ text }: { text: string }) {
+  return (
+    <Alert variant="destructive" open className="m-2 p-3">
+      <AlertIcon />
+      <AlertContent>
+        <AlertTitle className="text-[12px]">预览失败</AlertTitle>
+        <AlertDescription className="text-[11px] leading-relaxed">{text}</AlertDescription>
+      </AlertContent>
+    </Alert>
+  );
+}
+
 export default function OutputZone({ output, onDownload }: OutputZoneProps) {
   // beUI 主题令牌都收在 .vb-beui 下，区域根节点必须自己挂上作用域与深色类
   const theme = use_verbot_theme();
@@ -96,6 +127,8 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
   const [binary_error, set_binary_error] = useState("");
   const binary_url_ref = useRef("");
   const binary_seq = useRef(0);
+  /** 文本 / Office / HTML 共用切换序列：旧请求不得覆盖新产出 */
+  const content_seq = useRef(0);
 
   const office_kind = output_preview_kind(output?.file_type);
   const code_language = useMemo(() => code_language_of(output?.file_name || ""), [output?.file_name]);
@@ -123,36 +156,43 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
   }
 
   async function load_text(): Promise<void> {
+    const seq = ++content_seq.current;
     set_content_loading(true);
     set_content_error("");
     set_content("");
     try {
       const data = await getOutputContent(output.id);
+      if (seq !== content_seq.current) return;
       set_content(data.content);
       if (data.truncated) {
         set_content_error(`文件 ${Math.round(data.size_bytes / 1024)} KB，仅显示前 512 KB`);
       }
     } catch (e) {
+      if (seq !== content_seq.current) return;
       set_content_error(
         e instanceof Error && e.message ? e.message : "该文件不支持文本预览"
       );
     } finally {
-      set_content_loading(false);
+      if (seq === content_seq.current) set_content_loading(false);
     }
   }
 
   async function load_office(): Promise<void> {
+    const seq = ++content_seq.current;
     set_office_loading(true);
     set_office_error("");
     set_office_data(null);
     set_active_sheet(0);
     try {
-      set_office_data(await getOutputPreview(output.id));
+      const data = await getOutputPreview(output.id);
+      if (seq !== content_seq.current) return;
+      set_office_data(data);
       set_active_sheet(0);
     } catch (e) {
+      if (seq !== content_seq.current) return;
       set_office_error(e instanceof Error && e.message ? e.message : "该文件无法预览");
     } finally {
-      set_office_loading(false);
+      if (seq === content_seq.current) set_office_loading(false);
     }
   }
 
@@ -172,21 +212,26 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
   }
 
   async function load_html(): Promise<void> {
+    const seq = ++content_seq.current;
     set_content_loading(true);
     set_content_error("");
     set_content("");
     try {
       // HTML 不在产出文本白名单内：走原始下载后按文本解码
       const blob = await download_blob(output);
+      if (seq !== content_seq.current) return;
       set_content(await blob.text());
     } catch (e) {
+      if (seq !== content_seq.current) return;
       set_content_error(download_error_message(e));
     } finally {
-      set_content_loading(false);
+      if (seq === content_seq.current) set_content_loading(false);
     }
   }
 
   function load(): void {
+    // 任何产出切换都先取消上一轮文本/Office/HTML 请求的写回
+    content_seq.current += 1;
     invalidate_binary();
     set_binary_loading(false);
     set_binary_error("");
@@ -275,20 +320,37 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {is_html ? (
-          <iframe
-            className="min-h-0 w-full flex-1 border-0 bg-white"
-            srcDoc={content}
-            sandbox="allow-scripts allow-forms allow-modals allow-popups"
-            title="HTML 预览"
-          />
+          <div className="flex min-h-0 flex-1 flex-col">
+            {content_loading ? (
+              <LoadingRow label="加载 HTML 预览中…" />
+            ) : content_error && !content ? (
+              <ErrorAlert text={content_error} />
+            ) : !content ? (
+              <div className="flex flex-1 items-center justify-center text-[12px] text-vb-text-3">
+                HTML 内容为空
+              </div>
+            ) : (
+              <>
+                {content_error ? (
+                  <p className="mx-2.5 mt-2 rounded-vb-sm bg-[color-mix(in_srgb,var(--st-waiting)_14%,transparent)] px-2.5 py-1.5 text-[11px] text-vb-text-2">
+                    {content_error}
+                  </p>
+                ) : null}
+                <iframe
+                  className="min-h-0 w-full flex-1 border-0 bg-white"
+                  srcDoc={content}
+                  sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                  title="HTML 预览"
+                />
+              </>
+            )}
+          </div>
         ) : is_text(output.file_type) ? (
           <div className="flex min-h-0 flex-1 flex-col">
             {content_loading ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-text-3">加载中…</div>
+              <LoadingRow />
             ) : content_error && !content ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-error">
-                {content_error}
-              </div>
+              <ErrorAlert text={content_error} />
             ) : (
               <>
                 {content_error ? (
@@ -303,11 +365,9 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
         ) : office_kind ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {office_loading ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-text-3">加载中…</div>
+              <LoadingRow />
             ) : office_error ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-error">
-                {office_error}
-              </div>
+              <ErrorAlert text={office_error} />
             ) : office_data ? (
               <>
                 {office_data.truncated ? (
@@ -383,11 +443,9 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
         ) : is_image(output.file_type) ? (
           <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
             {binary_loading ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-text-3">加载中…</div>
+              <LoadingRow />
             ) : binary_error ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-error">
-                {binary_error}
-              </div>
+              <ErrorAlert text={binary_error} />
             ) : binary_url ? (
               <img
                 src={binary_url}
@@ -400,11 +458,9 @@ export default function OutputZone({ output, onDownload }: OutputZoneProps) {
         ) : is_pdf(output.file_type) ? (
           <>
             {binary_loading ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-text-3">加载中…</div>
+              <LoadingRow />
             ) : binary_error ? (
-              <div className="px-3 py-4 text-center text-[12px] text-vb-error">
-                {binary_error}
-              </div>
+              <ErrorAlert text={binary_error} />
             ) : binary_url ? (
               <iframe
                 className="min-h-0 w-full flex-1 border-0 bg-white"

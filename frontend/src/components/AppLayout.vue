@@ -504,6 +504,8 @@ function on_menu_keydown(event: KeyboardEvent): void {
 <style scoped>
 .shell {
   height: 100vh;
+  /* 移动浏览器动态视口：优先 dvh，旧内核回退 100vh */
+  height: 100dvh;
   display: flex;
   flex-direction: row;
   overflow: hidden;
@@ -628,8 +630,9 @@ function on_menu_keydown(event: KeyboardEvent): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  /* 仅移动端出现：直接给 44px 触控热区 */
+  width: 44px;
+  height: 44px;
   flex: none;
   border-radius: var(--radius-md);
   color: var(--text-2);
@@ -882,6 +885,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
   }
   .statusbar__right {
     display: none;
+  }
+}
+
+/* 触屏：用户菜单项补到 44px 触控热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .menu-item {
+    min-height: 44px;
   }
 }
 

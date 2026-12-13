@@ -521,6 +521,25 @@ function on_sync_retry(): void {
   }
 }
 
+/* 触屏：顶栏图标与同步重试补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .tb-icon {
+    width: 44px;
+    height: 44px;
+  }
+  .sync {
+    /* 胶囊随重试按钮一起长到 44px，避免按钮溢出 24px 的旧高度 */
+    height: auto;
+    min-height: 44px;
+  }
+  .sync__retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 4px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .now--running .now__dot {
     animation: none;

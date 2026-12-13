@@ -353,6 +353,17 @@ onUnmounted(() => window.removeEventListener('keydown', on_key))
 }
 
 /* 降低动效：系统开启「减少动态效果」时一律立即到位 */
+/* 触屏：关闭与「全部已读」补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .np__act,
+  .np__close {
+    min-height: 44px;
+  }
+  .np__close {
+    width: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

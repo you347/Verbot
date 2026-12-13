@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 全局左侧栏（图标模式，默认 208px，全路由唯一侧栏）：品牌 + 新建任务 + 后台任务计数胶囊 + 项目工作树 + 分组导航 + 底部账号区。
- * 菜单项只显示图标（名称走 title 悬停）；项目工作树保留文字。
+ * 全局左侧栏（默认 208px，全路由唯一侧栏）：品牌 + 新建任务 + 后台任务计数胶囊 + 项目工作树 + 分组导航 + 底部账号区。
+ * 菜单项显示图标 + 名称（title 仍保留给截断文本悬停）；项目工作树保留原有布局。
  *
  * P4.5 起侧栏一行 = 一个 Session（不是一条任务）：数据源是 GET /api/v1/sessions
  * （见 stores/session.ts），点击进入 /chat/{session_id}，会话内的多轮任务在聊天页
@@ -397,7 +397,7 @@ const theme_label = computed(() =>
 </script>
 
 <template>
-  <aside class="side side--icons" :class="{ 'is-open': open, 'is-collapsed': ui.side_collapsed }" aria-label="主导航">
+  <aside class="side" :class="{ 'is-open': open, 'is-collapsed': ui.side_collapsed }" aria-label="主导航">
     <div class="side__brand">
       <RouterLink to="/dashboard" class="side__brand-link" aria-label="Verbot 任务栏">
         <span class="side__mark" aria-hidden="true" />
@@ -1213,6 +1213,32 @@ const theme_label = computed(() =>
   text-overflow: ellipsis;
 }
 
+/* 触屏：侧栏可点元素补到 44px 热区（桌面鼠标尺寸不变） */
+@media (max-width: 767px), (pointer: coarse) {
+  .sbtn {
+    width: 44px;
+    height: 44px;
+  }
+  .side__new-btn {
+    height: 44px;
+  }
+  .side__bg {
+    height: 44px;
+  }
+  .side__bulk-toggle,
+  .side__bulk-all,
+  .side__bulk-del {
+    min-height: 44px;
+  }
+  .pick {
+    height: 44px;
+  }
+  .side__upgrade,
+  .acct {
+    min-height: 44px;
+  }
+}
+
 /* ---------- ≤768px：抽屉 ---------- */
 @media (max-width: 768px) {
   .side {
@@ -1244,59 +1270,4 @@ const theme_label = computed(() =>
   }
 }
 
-/* ==========================================================================
- * 图标模式（2026-12-13）：菜单只保留图标，名称走 title 悬停；
- * 项目工作树保留文字与原有布局，不受此模式影响。
- * ========================================================================== */
-.side--icons :deep(.snav) {
-  position: relative;
-  justify-content: flex-start;
-  padding: 0 8px;
-}
-.side--icons :deep(.snav__label),
-.side--icons :deep(.snav__count) {
-  display: none;
-}
-.side--icons :deep(.snav__badge) {
-  position: absolute;
-  top: 3px;
-  left: 24px;
-  right: auto;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  font-size: 10px;
-}
-.side--icons .side__caption {
-  display: none;
-}
-.side--icons .side__group + .side__group {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--shell-border);
-}
-.side--icons .side__new {
-  display: flex;
-  justify-content: flex-start;
-  padding: 2px 0 4px;
-}
-.side--icons .side__new-btn {
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border-radius: var(--radius-pill, 999px);
-  justify-content: center;
-}
-.side--icons .side__new-btn span {
-  display: none;
-}
-
-/* 底部额度入口也只留图标（名称走 title 悬停） */
-.side--icons .side__upgrade {
-  justify-content: flex-start;
-  padding: 6px 8px;
-}
-.side--icons .side__upgrade-txt {
-  display: none;
-}
 </style>

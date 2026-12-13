@@ -532,4 +532,14 @@ onBeforeUnmount(() => {
   background: var(--surface-2, #2b2b2b);
   color: var(--text, #ececec);
 }
+
+/* 触屏：文件操作与工作表标签补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .wfv__btn,
+  .wfv__btn--cta,
+  .wfv__error button,
+  .wfv__tab {
+    height: 44px;
+  }
+}
 </style>

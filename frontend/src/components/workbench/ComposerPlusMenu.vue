@@ -693,6 +693,17 @@ onBeforeUnmount(() => {
   color: var(--st-error, #ff5a47);
 }
 
+/* 触屏：菜单行与返回键补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .pmenu__row {
+    min-height: 44px;
+  }
+  .pmenu__back {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 @media (max-width: 640px) {
   .pmenu {
     align-items: stretch;

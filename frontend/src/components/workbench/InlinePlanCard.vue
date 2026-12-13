@@ -590,6 +590,23 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
   border-color: transparent;
 }
 
+/* 触屏：计划编辑与确认按钮补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .ip__remove {
+    width: 44px;
+    height: 44px;
+  }
+  .ip__add {
+    min-height: 44px;
+  }
+  .ip__btn {
+    min-height: 44px;
+  }
+  .ip__input {
+    font-size: 16px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ip__btn {
     transition: none;

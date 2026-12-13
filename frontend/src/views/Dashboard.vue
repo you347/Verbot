@@ -97,6 +97,8 @@ const project_store = useProjectStore()
 /* --------------------------------- 页面状态 -------------------------------- */
 /** 当前选中任务 ID（null = 空态） */
 const selected_task_id = ref<number | null>(null)
+/** 任务详情请求状态：与 header 是否为空解耦，失败时不能再伪装成“加载中” */
+const task_detail_loading = ref(false)
 /** 页内可见的加载失败信息（不静默吞掉） */
 const error_message = ref('')
 /** 提交中 */
@@ -357,9 +359,11 @@ const QUICK_ACTION_ROUTES: Record<string, string> = {
 }
 
 /**
- * 空态快捷轮 select：
+ * 快捷操作轮 select：
  * - focus：只把焦点交给输入框（等 ComposerBar 渲染完再聚焦）；
  * - 其余：走既有路由（/search、/tools、/agents、/schedules、/voice）。
+ * 空态不再展示整块快捷轮（只留问候 + Composer + 4 个建议胶囊），
+ * 会话打开后以紧凑的「更多功能」入口恢复，动作与路由口径不变。
  */
 function handle_quick_action(key: string): void {
   if (key === 'focus') {
@@ -968,6 +972,80 @@ function start_task_poll(): void {
 /** <1320：右栏变抽屉（1200–1319 中栏会被右栏挤窄，故提前收起） */
 const narrow = ref(false)
 const tracker_drawer = ref(false)
+/** 窄屏右栏抽屉：dialog 语义 + 焦点圈定 + 关闭后回焦 */
+const drawer_el = ref<HTMLElement | null>(null)
+let drawer_return_focus: HTMLElement | null = null
+let drawer_inert_target: HTMLElement | null = null
+
+function drawer_focusables(): HTMLElement[] {
+  const el = drawer_el.value
+  if (!el) return []
+  return Array.from(
+    el.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  )
+}
+
+function focus_drawer_first(): void {
+  const first = drawer_focusables()[0]
+  if (first) first.focus()
+  else drawer_el.value?.focus()
+}
+
+function on_drawer_keydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    tracker_drawer.value = false
+    return
+  }
+  if (event.key !== 'Tab') return
+  const items = drawer_focusables()
+  if (!items.length) {
+    event.preventDefault()
+    return
+  }
+  const first = items[0]
+  const last = items[items.length - 1]
+  const active = document.activeElement
+  const inside = drawer_el.value?.contains(active) ?? false
+  if (event.shiftKey && (active === first || !inside)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !inside)) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+watch([tracker_drawer, narrow], ([open, is_narrow]) => {
+  const active = open && is_narrow
+  if (active) {
+    if (!drawer_return_focus) {
+      drawer_return_focus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+    }
+    const app = document.getElementById('app')
+    if (app) {
+      app.setAttribute('inert', '')
+      drawer_inert_target = app
+    }
+    void nextTick(focus_drawer_first)
+    return
+  }
+  if (drawer_inert_target) {
+    drawer_inert_target.removeAttribute('inert')
+    drawer_inert_target = null
+  }
+  if (drawer_return_focus) {
+    drawer_return_focus.focus()
+    drawer_return_focus = null
+  }
+})
+
+onUnmounted(() => {
+  if (drawer_inert_target) drawer_inert_target.removeAttribute('inert')
+})
 
 const TRACKER_KEY = 'verbot.wb.tracker.visible'
 const tracker_visible = ref(true)
@@ -996,6 +1074,25 @@ function set_insights_open(value: boolean): void {
 /* ---------------- 多 Agent 并发面板（原任务中心迁移到工作台） ---------------- */
 const COLLAB_KEY = 'verbot.wb.collab_open'
 const collab_open = ref(false)
+
+/**
+ * 是否有真实的多 Agent 并发活动（只读既有数据，不新增请求）：
+ * - 实时状态表（WS agent_status / task_progress 驱动）里 ≥2 个 Agent 正在执行；
+ * - 或当前任务本身就是某个父任务拆出的子任务（parent_task_id 非空）。
+ * 无活动时「多 Agent 并发状态」条不出现，避免会话页首屏叠两条空工具栏。
+ */
+const multi_agent_running_count = computed(
+  () =>
+    agent_store.realtimeList.filter((s) => s.status === 'running' && s.task_id != null).length
+)
+const multi_agent_active = computed(
+  () => multi_agent_running_count.value >= 2 || task_store.current_task?.parent_task_id != null
+)
+
+/** 并发活动开始 → 默认展开一次；用户仍可手动收起（偏好写本地） */
+watch(multi_agent_active, (active, previous) => {
+  if (active && !previous) collab_open.value = true
+})
 
 function read_collab_pref(): void {
   try {
@@ -1142,11 +1239,14 @@ async function select_task(task_id: number): Promise<void> {
   stop_phase.value = 'idle'
   stop_error.value = ''
   tracker_drawer.value = false
+  task_detail_loading.value = true
   try {
     await task_store.fetchTaskDetail(task_id)
   } catch (error) {
     error_message.value = error instanceof Error ? error.message : '加载任务详情失败'
     return
+  } finally {
+    task_detail_loading.value = false
   }
   const task = task_store.current_task
   if (!task) return
@@ -1308,8 +1408,16 @@ function new_session_id(): string {
  * - 新聊天区 → 生成 session_id 后同样走该接口（服务端建任务并立即执行）。
  * - 40001（最新一条还在执行）只提示等待，不重试；正常情况下发送键已被 send_blocked 禁用。
  */
+/** 发送失败时恢复草稿；只在输入框当前为空时恢复，避免覆盖用户新输入 */
+function restore_composer_draft(text: string): void {
+  if (!composer_text.value.trim()) composer_text.value = text
+}
+
 async function handle_submit(text: string): Promise<void> {
-  if (budget_stopped.value) return
+  if (budget_stopped.value) {
+    restore_composer_draft(text)
+    return
+  }
   if (run_active.value) {
     // SE-7F：运行中不再拦截输入，改为入队（run 结束按序 flush；可 ∧ 提升为步骤边界插话）
     enqueue_outbox(text)
@@ -1336,6 +1444,7 @@ async function handle_submit(text: string): Promise<void> {
         await task_store.fetchTaskDetail(task.id).catch(() => undefined)
       } else {
         ElMessage.error(error instanceof Error ? error.message : '回复失败')
+        restore_composer_draft(text)
       }
     } finally {
       submitting.value = false
@@ -1345,15 +1454,18 @@ async function handle_submit(text: string): Promise<void> {
 
   if (!composer_agent_id.value) {
     ElMessage.warning('请选择执行 Agent')
+    restore_composer_draft(text)
     return
   }
   if (!chat_session_id.value && composer_project_id.value == null) {
     ElMessage.warning('请先在左侧选择或创建项目')
+    restore_composer_draft(text)
     return
   }
 
   const sid = chat_session_id.value ?? new_session_id()
   submitting.value = true
+  let accepted = false
   try {
     const data = await sendSessionMessage(sid, {
       content: text,
@@ -1366,6 +1478,7 @@ async function handle_submit(text: string): Promise<void> {
       permission_mode: composer_permission.value,
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
+    accepted = true
     /*
      * 会话标识由 stores/session 单一持有：这里只刷新侧栏（新会话立刻出现一行），
      * 真正的 openSession 交给 select_task —— 以任务详情里的 session_id 为准。
@@ -1392,6 +1505,8 @@ async function handle_submit(text: string): Promise<void> {
       enqueue_outbox(text)
     } else {
       ElMessage.error(error instanceof Error ? error.message : '发送失败')
+      // 请求未被后端受理时才恢复草稿；已创建任务后 select_task 失败不恢复，避免重复提交
+      if (!accepted) restore_composer_draft(text)
     }
   } finally {
     submitting.value = false
@@ -1917,77 +2032,89 @@ watch(
             {{ p.label }}
           </button>
         </div>
-
-        <!-- LeiBox soft-action-wheel 适配版：6 个动作顺时针错峰成环；只发 select，由本页决定路由/聚焦 -->
-        <div class="empty__wheel">
-          <QuickActionWheel @select="handle_quick_action" />
-        </div>
       </div>
 
       <!-- 会话态 -->
       <template v-else>
-        <!-- 顶部两条折叠栏收进统一工具条：同一列宽 / 圆角 / 背景 / 间距，降低顶部视觉噪音 -->
-        <div class="wb-tools">
-          <!-- 多 Agent 并发状态（原任务中心的面板迁移到工作台，默认收起，选择记在本地） -->
-          <section class="collab">
-            <button
-              type="button"
-              class="collab__head"
-              :aria-expanded="collab_open"
-              aria-controls="wb-collab"
-              @click="toggle_collab"
-            >
-              <span class="collab__title">多 Agent 并发状态</span>
-              <span class="collab__hint">子任务拆解与并发进度 · 实时通道驱动</span>
-              <svg class="collab__chev" :class="{ 'is-closed': !collab_open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </button>
-            <div v-if="collab_open" id="wb-collab" class="collab__body">
-              <MultiAgentPanel :refresh_ms="0" />
-            </div>
-          </section>
+        <!--
+          会话工具条：单行折叠入口，两条状态栏只在有真实内容时出现（避免空工具栏堆叠）。
+          - 多 Agent 并发：仅有真实并发活动时出现（活动开始自动展开，仍可手动收起）；
+          - 本会话任务：轮次总数已在顶栏展示，这里只保留折叠入口，不重复统计；
+          - 空态的快捷操作轮收进「更多功能」，会话/任务打开后在此恢复（同一套动作与路由）。
+        -->
+        <div v-if="multi_agent_active || outline_items.length || chat_session_id != null" class="wb-tools">
+          <div class="wb-tools__row">
+            <section v-if="multi_agent_active" class="collab">
+              <button
+                type="button"
+                class="collab__head"
+                :aria-expanded="collab_open"
+                aria-controls="wb-collab"
+                @click="toggle_collab"
+              >
+                <span class="collab__title">多 Agent 并发</span>
+                <span v-if="multi_agent_running_count > 0" class="collab__hint">
+                  {{ multi_agent_running_count }} 个执行中
+                </span>
+                <span v-else class="collab__hint">子任务</span>
+                <svg class="collab__chev" :class="{ 'is-closed': !collab_open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </button>
+            </section>
 
-          <!--
-            本会话任务大纲（替代旧「按阶段」整页切换器）：默认收起；展开是**轮次顺序扁平列表**。
-            点击只滚动到对应任务卡 + 闪光 1.2s（jump_to_task），不切视图/不改路由/不重渲/不增删流中 DOM。
-            大纲按钮不带 data-round / data-se-task-card，避免污染流中轮次/卡片计数。
-          -->
-          <section v-if="outline_items.length" class="outline" data-se-outline>
-            <button
-              type="button"
-              class="outline__toggle"
-              :aria-expanded="outline_open"
-              @click="outline_open = !outline_open"
-            >
-              <span class="outline__caret" :class="{ 'is-open': outline_open }" aria-hidden="true">▸</span>
-              <span class="outline__title">本会话任务</span>
-              <span class="outline__count">共 {{ round_count }} 轮</span>
-              <span
-                v-if="session_stage"
-                class="stage-badge"
-                :class="`stage-badge--${stageGroup(session_stage)}`"
-                title="取会话内任务中优先级最高的阶段"
-              >{{ stageLabel(session_stage) }}</span>
-            </button>
-            <ol v-show="outline_open" class="outline__list">
-              <li v-for="item in outline_items" :key="item.id">
-                <button
-                  type="button"
-                  class="outline__item"
-                  :class="{ 'is-current': item.id === selected_task_id }"
-                  :title="`滚动到第 ${item.round} 轮`"
-                  @click="outline_jump(item)"
-                >
-                  <span class="outline__round">{{ item.round }}</span>
-                  <span class="outline__item-title">{{ item.title }}</span>
-                  <span v-if="item.stage" class="stage-badge" :class="`stage-badge--${item.group}`">
-                    {{ stageLabel(item.stage) }}
-                  </span>
-                </button>
-              </li>
-            </ol>
-          </section>
+            <!--
+              本会话任务大纲（替代旧「按阶段」整页切换器）：默认收起；展开是**轮次顺序扁平列表**。
+              点击只滚动到对应任务卡 + 闪光 1.2s（jump_to_task），不切视图/不改路由/不重渲/不增删流中 DOM。
+              大纲按钮不带 data-round / data-se-task-card，避免污染流中轮次/卡片计数。
+            -->
+            <section v-if="outline_items.length" class="outline" data-se-outline>
+              <button
+                type="button"
+                class="outline__toggle"
+                :aria-expanded="outline_open"
+                @click="outline_open = !outline_open"
+              >
+                <span class="outline__caret" :class="{ 'is-open': outline_open }" aria-hidden="true">▸</span>
+                <span class="outline__title">本会话任务</span>
+                <span
+                  v-if="session_stage"
+                  class="stage-badge"
+                  :class="`stage-badge--${stageGroup(session_stage)}`"
+                  title="取会话内任务中优先级最高的阶段"
+                >{{ stageLabel(session_stage) }}</span>
+              </button>
+            </section>
+
+            <!-- 空态收起的快捷操作：会话/任务打开后以「更多功能」入口恢复（同一套 select/路由） -->
+            <QuickActionWheel
+              compact
+              class="wb-tools__more"
+              @select="handle_quick_action"
+            />
+          </div>
+
+          <div v-if="multi_agent_active && collab_open" id="wb-collab" class="collab__body">
+            <MultiAgentPanel :refresh_ms="0" />
+          </div>
+
+          <ol v-if="outline_items.length" v-show="outline_open" class="outline__list">
+            <li v-for="item in outline_items" :key="item.id">
+              <button
+                type="button"
+                class="outline__item"
+                :class="{ 'is-current': item.id === selected_task_id }"
+                :title="`滚动到第 ${item.round} 轮`"
+                @click="outline_jump(item)"
+              >
+                <span class="outline__round">{{ item.round }}</span>
+                <span class="outline__item-title">{{ item.title }}</span>
+                <span v-if="item.stage" class="stage-badge" :class="`stage-badge--${item.group}`">
+                  {{ stageLabel(item.stage) }}
+                </span>
+              </button>
+            </li>
+          </ol>
         </div>
 
         <ConversationPanel
@@ -1999,7 +2126,7 @@ watch(
           :steps="steps"
           :live_step_order="live.order"
           :live_progress="live.progress"
-          :loading="!header"
+          :loading="task_detail_loading"
           :error="error_message"
           :can_stop="can_stop"
           :can_retry="can_retry"
@@ -2124,7 +2251,7 @@ watch(
       :stop_phase="stop_phase"
       :can_stop="can_stop"
       :can_retry="can_retry"
-      :loading="selected_task_id != null && !header"
+      :loading="task_detail_loading"
       :messages="messages"
       :agent_id="composer_agent_id"
       :workspace_path="composer_workspace"
@@ -2160,8 +2287,16 @@ watch(
     <Teleport to="body">
       <Transition name="wb-drawer">
         <div v-if="narrow && tracker_drawer" class="wb-drawer-root">
-          <div class="wb-drawer-mask" @click="tracker_drawer = false" />
-          <aside class="wb-drawer">
+          <div class="wb-drawer-mask" aria-hidden="true" @click="tracker_drawer = false" />
+          <aside
+            ref="drawer_el"
+            class="wb-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="任务追踪"
+            tabindex="-1"
+            @keydown="on_drawer_keydown"
+          >
             <WorkspaceZoneHost
               overlay
               :task="header"
@@ -2171,7 +2306,7 @@ watch(
               :stop_phase="stop_phase"
               :can_stop="can_stop"
               :can_retry="can_retry"
-              :loading="selected_task_id != null && !header"
+              :loading="task_detail_loading"
               :messages="messages"
               :agent_id="composer_agent_id"
               :workspace_path="composer_workspace"
@@ -2323,16 +2458,6 @@ watch(
   max-width: 800px;
 }
 
-/* 快捷操作轮挂载位：与胶囊同节奏的居中留白，不挤占 Composer，不产生横向溢出 */
-.empty__wheel {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  justify-content: center;
-  margin-top: 14px;
-  padding-bottom: 4px;
-}
-
 /* 单个胶囊：32px / 全圆角 / 12px（比 Composer 低一档，收成辅助入口） */
 .pill {
   display: inline-flex;
@@ -2371,10 +2496,13 @@ watch(
   color: var(--pill-i4);
 }
 
-/* ======================= 会话态顶部工具条（并发 + 大纲统一观感） ======================= */
+/* ======================= 会话态顶部工具条（单行折叠入口） ======================= */
 /* 外层负责列宽与留白：max-width 多留 32px 抵消左右 16px 内边距，
    使工具条与消息正文（.stream__inner）严格同宽。 */
 .wb-tools {
+  position: relative;
+  /* 高于会话流，保证「更多功能」下拉不被消息层盖住 */
+  z-index: 2;
   flex: none;
   width: 100%;
   max-width: calc(var(--content-w, 768px) + 32px);
@@ -2384,24 +2512,35 @@ watch(
   flex-direction: column;
   gap: 6px;
 }
+/* 一行放折叠入口：有真实内容才渲染，标题让位给会话流 */
+.wb-tools__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.wb-tools__more {
+  flex: none;
+  margin-left: auto;
+}
 .collab,
 .outline {
   flex: none;
   box-sizing: border-box;
-  width: 100%;
-  max-width: none;
+  max-width: 100%;
+  min-width: 0;
   margin: 0;
   padding: 0;
 }
 
-/* 两条折叠栏共用一套工具条形体：同宽 / 同圆角 / 同底色 / 同内距 */
+/* 折叠入口共用一套形体：内容自适应宽度 / 同圆角 / 同底色 / 同内距 */
 .collab__head,
 .outline__toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 34px;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
   margin: 0;
   padding: 0 10px;
   border: 1px solid transparent;
@@ -2436,6 +2575,7 @@ watch(
   font-size: 12px;
   color: var(--text-3, #9b9b9b);
   opacity: 0.85;
+  font-variant-numeric: tabular-nums;
 }
 .collab__chev {
   margin-left: auto;
@@ -2469,13 +2609,6 @@ watch(
   font-size: 12px;
   font-weight: 600;
   color: var(--text-2, #b4b4b4);
-}
-.outline__count {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--text-3, #9b9b9b);
-  font-variant-numeric: tabular-nums;
 }
 .outline__list {
   list-style: none;

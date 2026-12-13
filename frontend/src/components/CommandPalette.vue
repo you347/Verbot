@@ -352,8 +352,10 @@ function on_keydown(e: KeyboardEvent): void {
 /** 全局快捷键：Ctrl/⌘ + K 开关；Esc 关闭（面板未聚焦时也生效） */
 function on_global_key(e: KeyboardEvent): void {
   const meta = e.ctrlKey || e.metaKey
-  if (meta && e.key.toLowerCase() === 'k') {
+  if (meta && !e.altKey && e.key.toLowerCase() === 'k') {
+    // 浏览器级组合键先吃掉；长按重复与输入法组合期间不反复开关
     e.preventDefault()
+    if (e.repeat || e.isComposing) return
     ui.togglePalette()
     return
   }
@@ -578,6 +580,12 @@ watch(
 .cp-row.is-active .cp-row__badge {
   border-color: var(--border-accent);
   color: var(--accent);
+}
+/* 触屏：结果行至少 44px 高，避免误触相邻条目 */
+@media (max-width: 767px), (pointer: coarse) {
+  .cp-row {
+    min-height: 44px;
+  }
 }
 .cp-row__label {
   font-size: var(--fs-sm);

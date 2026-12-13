@@ -28,6 +28,7 @@ import { useHoverGesture } from "@beui/lib/hooks/use-hover-gesture";
 import { useTapGesture } from "@beui/lib/hooks/use-tap-gesture";
 import { assignRef } from "@beui/lib/merge-refs";
 import { cn } from "@beui/lib/utils";
+import { get_beui_portal_root } from "@beui/lib/portal-root";
 import { focusFromKeyboard, graceArea, inBox, inPolygon, watchModality } from "./tooltip/grace";
 import { TooltipArrow, TooltipPositioner } from "./tooltip/positioner";
 import {
@@ -714,7 +715,7 @@ export function TooltipContent({
         ) : null}
       </AnimatePresence>
     </>,
-    document.body,
+    get_beui_portal_root(),
   );
 }
 

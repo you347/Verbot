@@ -867,6 +867,20 @@
   color: var(--text-3, #9b9b9b);
   cursor: default;
 }
+/* 触屏：右栏追踪器的关闭、模式切换与操作按钮补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .vb-tracker .tracker__close {
+    width: 44px;
+    height: 44px;
+  }
+  .vb-tracker .task-head__mode-toggle {
+    min-height: 44px;
+  }
+  .vb-tracker .act {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 1319px) {
 .tracker {
     width: min(420px, 92vw);

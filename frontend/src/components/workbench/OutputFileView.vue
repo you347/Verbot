@@ -477,6 +477,15 @@ onBeforeUnmount(invalidate_binary)
   color: var(--text, #ececec);
 }
 
+/* 触屏：文件操作与工作表标签补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .ofv__btn,
+  .ofv__error button,
+  .ofv__tab {
+    height: 44px;
+  }
+}
+
 .ofv__image {
   flex: 1;
   min-height: 0;

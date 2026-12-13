@@ -17,7 +17,9 @@ import {
   useReducer,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -229,6 +231,9 @@ export default function WorkspaceZone({
   const [state, dispatch] = useReducer(workspace_reducer, task, initial_state);
   const [menu_open, set_menu_open] = useState(false);
   const [ctx, set_ctx] = useState<{ x: number; y: number; tab_id: string } | null>(null);
+  const ctx_menu_ref = useRef<HTMLDivElement | null>(null);
+  const long_press_timer = useRef<number | null>(null);
+  const suppress_tab_click = useRef(false);
   const [spec_seed, set_spec_seed] = useState("");
   const reduce_motion = useReducedMotion();
 
@@ -492,10 +497,137 @@ export default function WorkspaceZone({
     ? ["browser", "file", "output"].includes(ctx_tab.kind)
     : false;
 
+  function open_context(tab: WorkspaceTab, x: number, y: number): void {
+    set_menu_open(false);
+    set_ctx({ x, y, tab_id: tab.id });
+  }
+
   function on_context(event: ReactMouseEvent, tab: WorkspaceTab): void {
     event.preventDefault();
-    set_menu_open(false);
-    set_ctx({ x: event.clientX, y: event.clientY, tab_id: tab.id });
+    open_context(tab, event.clientX, event.clientY);
+  }
+
+  /** Shift+F10 / ContextMenu 键：键盘打开标签右键菜单 */
+  function on_ctx_keydown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    const menu = ctx_menu_ref.current;
+    if (!menu) return;
+    const items = Array.from(
+      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).filter((item) => !item.hasAttribute("disabled"));
+    if (!items.length) return;
+    const active = document.activeElement as HTMLElement | null;
+    const index = items.indexOf(active as HTMLElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      const tab_id = ctx?.tab_id;
+      set_ctx(null);
+      if (tab_id) {
+        requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLElement>(`[data-workspace-tab="${tab_id}"]`)
+            ?.focus();
+        });
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(index + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
+
+  /** 触屏长按标签：打开同一套右键菜单（鼠标不触发） */
+  function on_tab_pointer_down(
+    event: ReactPointerEvent<HTMLButtonElement>,
+    tab: WorkspaceTab,
+  ): void {
+    if (event.pointerType === "mouse") return;
+    if (long_press_timer.current != null) window.clearTimeout(long_press_timer.current);
+    long_press_timer.current = window.setTimeout(() => {
+      long_press_timer.current = null;
+      suppress_tab_click.current = true;
+      // 长按后抬手会补一个 click；压制它，避免刚打开的菜单被全局 click 立即关掉
+      window.setTimeout(() => {
+        suppress_tab_click.current = false;
+      }, 1000);
+      open_context(tab, event.clientX, event.clientY);
+    }, 500);
+  }
+
+  function on_tab_pointer_end(): void {
+    if (long_press_timer.current != null) {
+      window.clearTimeout(long_press_timer.current);
+      long_press_timer.current = null;
+    }
+  }
+
+  function on_tab_click(event: ReactMouseEvent<HTMLButtonElement>, tab: WorkspaceTab): void {
+    if (suppress_tab_click.current) {
+      suppress_tab_click.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    activate(tab.id);
+  }
+
+  useEffect(() => {
+    if (!ctx) return;
+    const id = window.setTimeout(() => {
+      ctx_menu_ref.current
+        ?.querySelector<HTMLElement>('[role="menuitem"]')
+        ?.focus();
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [ctx]);
+
+  useEffect(
+    () => () => {
+      if (long_press_timer.current != null) window.clearTimeout(long_press_timer.current);
+    },
+    [],
+  );
+
+  /* ------------------------------ 键盘漫游 ------------------------------ */
+  /** ←/→ 循环、Home/End 首尾：切换激活并把焦点交给目标 tab（按 data-workspace-tab 查询） */
+  function on_tab_keydown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void {
+    if ((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu") {
+      event.preventDefault();
+      const tab = state.tabs[index];
+      if (tab) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        open_context(tab, rect.left + rect.width / 2, rect.bottom);
+      }
+      return;
+    }
+    const count = state.tabs.length;
+    if (!count) return;
+    let next: number;
+    if (event.key === "ArrowLeft") next = (index - 1 + count) % count;
+    else if (event.key === "ArrowRight") next = (index + 1) % count;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = count - 1;
+    else return;
+    event.preventDefault();
+    const target = state.tabs[next];
+    if (!target) return;
+    activate(target.id);
+    event.currentTarget
+      .closest('[role="tablist"]')
+      ?.querySelector<HTMLElement>(`[data-workspace-tab="${target.id}"]`)
+      ?.focus();
   }
 
   /* ------------------------------ 命令总线 ------------------------------ */
@@ -670,58 +802,70 @@ export default function WorkspaceZone({
           aria-label="右侧栏标签"
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {state.tabs.map((tab) => {
+          {state.tabs.map((tab, index) => {
             const active = tab.id === state.active_id;
             return (
-              <button
+              <div
                 key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                title={tab.title}
-                onClick={() => activate(tab.id)}
-                onContextMenu={(event) => on_context(event, tab)}
-                className={cn(
-                  "group relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border pl-2.5 pr-1.5 text-[12px] transition-colors",
-                  active
-                    ? "border-vb-border-strong text-vb-text"
-                    : "border-transparent text-vb-text-3 hover:bg-vb-surface-hover hover:text-vb-text-2",
-                )}
+                role="presentation"
+                className="group relative flex shrink-0 items-center"
               >
-                {active ? (
-                  reduce_motion ? (
-                    <span
-                      className="absolute inset-0 rounded-full bg-vb-surface-2"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <motion.span
-                      layoutId="workspace-tab-active"
-                      className="absolute inset-0 rounded-full bg-vb-surface-2"
-                      transition={{ type: "spring", stiffness: 420, damping: 36 }}
-                      aria-hidden="true"
-                    />
-                  )
-                ) : null}
-                <span className="relative z-10 max-w-[124px] truncate">{tab.title}</span>
+                <button
+                  type="button"
+                  role="tab"
+                  id={`workspace-tab-${tab.id}`}
+                  aria-selected={active}
+                  aria-controls={`workspace-panel-${tab.id}`}
+                  data-workspace-tab={tab.id}
+                  tabIndex={active ? 0 : -1}
+                  title={tab.title}
+                  onClick={(event) => on_tab_click(event, tab)}
+                  onContextMenu={(event) => on_context(event, tab)}
+                  onKeyDown={(event) => on_tab_keydown(event, index)}
+                  onPointerDown={(event) => on_tab_pointer_down(event, tab)}
+                  onPointerUp={on_tab_pointer_end}
+                  onPointerCancel={on_tab_pointer_end}
+                  onPointerLeave={on_tab_pointer_end}
+                  className={cn(
+                    "relative inline-flex h-11 shrink-0 items-center rounded-full border text-[12px] transition-colors md:h-7",
+                    tab.closable ? "pl-2.5 pr-11 md:pr-5" : "px-2.5",
+                    active
+                      ? "border-vb-border-strong text-vb-text"
+                      : "border-transparent text-vb-text-3 hover:bg-vb-surface-hover hover:text-vb-text-2",
+                  )}
+                >
+                  {active ? (
+                    reduce_motion ? (
+                      <span
+                        className="absolute inset-0 rounded-full bg-vb-surface-2"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <motion.span
+                        layoutId="workspace-tab-active"
+                        className="absolute inset-0 rounded-full bg-vb-surface-2"
+                        transition={{ type: "spring", stiffness: 420, damping: 36 }}
+                        aria-hidden="true"
+                      />
+                    )
+                  ) : null}
+                  <span className="relative z-10 max-w-[124px] truncate">{tab.title}</span>
+                </button>
                 {tab.closable ? (
-                  <span
-                    role="button"
-                    tabIndex={-1}
+                  <button
+                    type="button"
                     aria-label="关闭标签"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      close_tab(tab.id);
-                    }}
+                    title="关闭标签"
+                    onClick={() => close_tab(tab.id)}
                     className={cn(
-                      "relative z-10 flex size-[16px] shrink-0 items-center justify-center rounded-full text-[13px] leading-none transition-colors",
+                      "absolute right-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-full text-[13px] leading-none transition-colors md:size-[16px]",
                       "opacity-55 group-hover:opacity-100 hover:bg-vb-surface-hover",
                     )}
                   >
                     ×
-                  </span>
+                  </button>
                 ) : null}
-              </button>
+              </div>
             );
           })}
         </div>
@@ -732,7 +876,7 @@ export default function WorkspaceZone({
             title="打开工作区（资源管理器）"
             aria-label="打开工作区（资源管理器）"
             onClick={() => void on_open_workspace()}
-            className="flex size-7 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-7"
           >
             <FolderOpen size={15} strokeWidth={1.8} />
           </button>
@@ -746,7 +890,7 @@ export default function WorkspaceZone({
               set_menu_open((open) => !open);
             }}
             className={cn(
-              "flex size-7 items-center justify-center rounded-full transition-colors",
+              "flex size-11 items-center justify-center rounded-full transition-colors md:size-7",
               menu_open
                 ? "bg-vb-surface-hover text-vb-text"
                 : "text-vb-text-3 hover:bg-vb-surface-hover hover:text-vb-text",
@@ -759,7 +903,7 @@ export default function WorkspaceZone({
             title="打开第二侧栏"
             aria-label="打开第二侧栏"
             onClick={() => onOpenInsights?.()}
-            className="flex size-7 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-7"
           >
             <PanelRight size={15} strokeWidth={1.8} />
           </button>
@@ -768,7 +912,7 @@ export default function WorkspaceZone({
             title="收起右侧栏"
             aria-label="收起右侧栏"
             onClick={() => onClose?.()}
-            className="flex size-7 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-7"
           >
             <PanelRightClose size={15} strokeWidth={1.8} />
           </button>
@@ -788,7 +932,7 @@ export default function WorkspaceZone({
                     set_menu_open(false);
                     item.run();
                   }}
-                  className="flex w-full items-center gap-2 rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-0"
                 >
                   <item.icon size={13} strokeWidth={1.8} className="shrink-0 text-vb-text-3" />
                   <span>{item.label}</span>
@@ -830,7 +974,9 @@ export default function WorkspaceZone({
           {state.tabs.map((tab) => (
             <div
               key={tab.id}
+              id={`workspace-panel-${tab.id}`}
               role="tabpanel"
+              aria-labelledby={`workspace-tab-${tab.id}`}
               className="flex min-h-0 min-w-0 flex-1 flex-col"
               style={{ display: tab.id === state.active_id ? "flex" : "none" }}
             >
@@ -843,17 +989,20 @@ export default function WorkspaceZone({
       {ctx && ctx_tab
         ? createPortal(
             <div
+              ref={ctx_menu_ref}
               role="menu"
+              aria-label="标签操作"
               className="fixed z-[3000] min-w-[136px] rounded-vb-lg border border-vb-border bg-vb-elevated p-1 shadow-2xl"
               style={{ left: ctx.x, top: ctx.y }}
               onClick={(event) => event.stopPropagation()}
+              onKeyDown={on_ctx_keydown}
             >
               {ctx_can_external ? (
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => void open_external(ctx_tab)}
-                  className="flex w-full items-center gap-2 rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-0"
                 >
                   <ExternalLink size={13} strokeWidth={1.8} className="text-vb-text-3" />
                   <span>在外部打开</span>
@@ -887,7 +1036,7 @@ export default function WorkspaceZone({
                   type="button"
                   role="menuitem"
                   onClick={item.run}
-                  className="block w-full rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+                  className="block min-h-11 w-full rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-0"
                 >
                   {item.label}
                 </button>
