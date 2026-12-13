@@ -32,6 +32,8 @@ paths = [
   '''(^|[\\/])\.workbuddy''',
   '''(^|[\\/])package-lock\.json$''',
   '''(^|[\\/])pnpm-lock\.yaml$''',
+  # 需求/接口文档里的示例 JWT（eyJhbGciOiJIUzI1NiJ9...），不是真实凭据
+  '''(^|[\\/])aurora-landing[\\/]docs[\\/]ALL\.txt$''',
 ]
 regexes = [
   # 仓库既有测试夹具中的假 key（见 ai-python/tests/test_ag_context_index.py、
@@ -42,4 +44,11 @@ regexes = [
   # 模板占位值
   '''change-me-shared-with-java''',
   '''unit-internal-key''',
+  # 2026-12-13：门禁/夹具新增的内网调用假 key 与测试向量（只放行字面量）
+  '''v7-internal-key''',
+  '''wb7a-internal-key''',
+  '''wb14-internal-key''',
+  '''wb15-internal-key''',
+  '''abcdef123456''',
+  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
 ]
