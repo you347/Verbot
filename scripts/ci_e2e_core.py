@@ -175,13 +175,23 @@ def apply_migrations(args: argparse.Namespace) -> None:
             "MYSQL_PASSWORD": args.mysql_password,
         }
     )
-    run(
-        [sys.executable, str(SCRIPTS / "db_migrate.py"), "up", "--allow-use-rewrite"],
-        cwd=REPO,
-        env=env,
-        timeout=300,
-    )
-    log("database migrations applied")
+    # MySQL 容器 entrypoint 的临时实例通过 socket 响应 healthcheck，正式 TCP 实例稍后才就绪；
+    # Docker 端口代理会先接受连接再断开（Lost connection），因此对迁移做有限重试。
+    for attempt in range(1, 7):
+        result = run(
+            [sys.executable, str(SCRIPTS / "db_migrate.py"), "up", "--allow-use-rewrite"],
+            cwd=REPO,
+            env=env,
+            timeout=300,
+            check=False,
+        )
+        if result.returncode == 0:
+            log("database migrations applied")
+            return
+        if attempt >= 6:
+            raise RuntimeError("db_migrate 连续 6 次失败；MySQL 可能未就绪")
+        log(f"db_migrate 第 {attempt} 次失败，3 秒后重试（等待 MySQL 正式实例）")
+        time.sleep(3)
 
 
 def find_jar() -> Path:
@@ -469,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "MYSQL_PASSWORD": args.mysql_password,
                     "REDIS_PASSWORD": args.redis_password,
+                    "JWT_SECRET": jwt_secret,
+                    "VERBOT_INTERNAL_KEY": internal_key,
                     "VERBOT_MYSQL_PORT": str(args.mysql_port),
                     "VERBOT_REDIS_PORT": str(args.redis_port),
                     "VERBOT_REDISINSIGHT_PORT": str(args.redisinsight_port),
