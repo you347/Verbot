@@ -117,6 +117,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r ai-python/requirements.txt pytest-timeout
 
+      - name: Install ripgrep (grep backend)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+
       - name: Pytest
         working-directory: ai-python
         env:
