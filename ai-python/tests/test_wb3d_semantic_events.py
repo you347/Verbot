@@ -228,7 +228,7 @@ def _agent_config(skill_code: str = "file_search") -> AgentConfig:
     )
 
 
-def _execute_state(*, task_id: int = 1001, run_id: str = "run-1", skill_code: str = "file_search") -> dict[str, Any]:
+def _execute_state(*, task_id: int = 1001, run_id: str = "run-1", tool_code: str = "file_search") -> dict[str, Any]:
     return {
         "task_id": task_id,
         "agent_id": 1,
@@ -236,7 +236,7 @@ def _execute_state(*, task_id: int = 1001, run_id: str = "run-1", skill_code: st
         "session_id": "sess-1",
         "run_id": run_id,
         "command_mode": "goal",
-        "agent_config": _agent_config(skill_code),
+        "agent_config": _agent_config(tool_code),
         "input_text": "帮我处理一下",
         "workspace_path": "ws",
         "conversation_history": [],

@@ -121,6 +121,8 @@ jobs:
         working-directory: ai-python
         env:
           PYTHONHASHSEED: "0"
+          # 测试夹具要用真实密钥签名（require_jwt_secret 缺失时 fail-closed 抛错）
+          JWT_SECRET: "ci-only-test-jwt-secret-0123456789abcdef"
         run: |
           set -euo pipefail
           # Python 3.14 原生 flake：TestClient 关闭与 Effect 队列线程在全量套件中偶发

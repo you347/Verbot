@@ -248,7 +248,9 @@ class TestSecurityPathBoundary:
 
 class TestSecurityPhaseGate:
     def test_phase_blocked_tools_frozen(self) -> None:
-        assert sandbox_guard.PHASE_BLOCKED_TOOLS == frozenset({"shell_exec", "code_exec"})
+        assert sandbox_guard.PHASE_BLOCKED_TOOLS == frozenset(
+            {"shell_exec", "code_exec", "browser"}
+        )
 
     @pytest.mark.parametrize("code", ["code_exec", "shell_exec"])
     def test_s10_blocked_with_40301_and_gate_message(self, code: str) -> None:
@@ -260,17 +262,19 @@ class TestSecurityPhaseGate:
         assert err.http_status == 403
         assert err.message == PHASE_GATE_MESSAGE == "P2 阶段开放"
 
-    def test_registry_catalog_has_p1_tools_and_2_p2(self) -> None:
+    def test_registry_catalog_has_p1_tools_and_blocked_phase_tools(self) -> None:
         registry = get_tool_registry()
         all_tools = registry.list_all()
-        # 工具总数随外部集成增长（P6 起 +4 个 Kwey 工具）；不变量是「仅 2 个 P2 exec 被禁用」。
+        # 工具总数随外部集成增长（P6 起 +4 个 Kwey 工具）；不变量是「仅阶段门禁工具被禁用」。
         assert {t.code for t in all_tools} >= {
             "file_search", "file_read", "file_write", "system_monitor",
             "web_search", "web_scrape", "code_exec", "shell_exec",
             "kwey_search", "kwey_read", "kwey_write", "kwey_append", "kwey_create",
         }
-        assert len(registry.list_enabled()) == len(all_tools) - 2
-        assert {t.code for t in all_tools if not t.enabled} == {"code_exec", "shell_exec"}
+        assert len(registry.list_enabled()) == len(all_tools) - 3
+        assert {t.code for t in all_tools if not t.enabled} == {
+            "code_exec", "shell_exec", "browser",
+        }
 
 
 # ===========================================================================
