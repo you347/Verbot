@@ -166,6 +166,9 @@ class SileroVad:
         min_silence_ms: int = 500,
         min_speech_ms: int = 250,
     ) -> None:
+        self._threshold = threshold
+        self._min_silence_ms = min_silence_ms
+        self._min_speech_ms = min_speech_ms
         self.detector = SpeechEndDetector(
             threshold=threshold,
             min_silence_ms=min_silence_ms,
@@ -215,25 +218,85 @@ class SileroVad:
 
     def probability(self, frame: np.ndarray) -> float:
         """对**单帧**（512 采样）返回语音概率；模型不可用时返回 0.0。"""
+        probability, self._state = self.probability_with_state(frame, self._state)
+        return probability
+
+    def probability_with_state(
+        self, frame: np.ndarray, state: Optional[np.ndarray]
+    ) -> tuple[float, Optional[np.ndarray]]:
+        """用调用方持有的模型 state 推理并返回 ``(probability, new_state)``。
+
+        供 :class:`VadStream` 实现「共享 ONNX 会话、按连接隔离 state」。
+        """
         if not self._ensure_session():
-            return 0.0
+            return 0.0, state
         x = _to_frame(frame)
         outputs = self._session.run(
             None,
             {
                 "input": x,
-                "state": self._state,
+                "state": state if state is not None else np.zeros((2, 1, 128), dtype=np.float32),
                 "sr": np.array(SAMPLING_RATE, dtype=np.int64),
             },
         )
-        self._state = np.asarray(outputs[1], dtype=np.float32)
-        return float(np.asarray(outputs[0]).ravel()[0])
+        return float(np.asarray(outputs[0]).ravel()[0]), np.asarray(
+            outputs[1], dtype=np.float32
+        )
+
+    def new_stream(self) -> "VadStream":
+        """创建单连接 VAD 状态（模型会话共享，state/detector 独立）。"""
+        return VadStream(
+            self,
+            threshold=self._threshold,
+            min_silence_ms=self._min_silence_ms,
+            min_speech_ms=self._min_speech_ms,
+        )
 
     def process(self, frame: np.ndarray) -> VadEvent:
         """处理一帧并返回判定结果；模型不可用时返回「非语音」且永不触发断句。"""
         if not self._ensure_session():
             return VadEvent(probability=0.0, is_speech=False, speech_end=False)
         return self.detector.push(self.probability(frame))
+
+
+class VadStream:
+    """单连接 VAD：共享进程内 ONNX 会话，state 与断句判定按连接隔离。
+
+    为什么需要：``SileroVad`` 是进程级单例，``_state`` 与 ``detector`` 可变；
+    并发语音会话共用同一实例时，``reset()`` 会互相清空状态、断句判定串用。
+    每个 WebSocket 连接持有一个 ``VadStream``，避免跨会话污染。
+    """
+
+    def __init__(
+        self,
+        vad: SileroVad,
+        *,
+        threshold: float = 0.5,
+        min_silence_ms: int = 500,
+        min_speech_ms: int = 250,
+    ) -> None:
+        self._vad = vad
+        self.detector = SpeechEndDetector(
+            threshold=threshold,
+            min_silence_ms=min_silence_ms,
+            min_speech_ms=min_speech_ms,
+            frame_ms=FRAME_SAMPLES / SAMPLING_RATE * 1000.0,
+        )
+        self._state: Optional[np.ndarray] = None
+        self.reset()
+
+    def available(self) -> bool:
+        return self._vad.available()
+
+    def reset(self) -> None:
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.detector.reset()
+
+    def process(self, frame: np.ndarray) -> VadEvent:
+        if not self._vad.available():
+            return VadEvent(probability=0.0, is_speech=False, speech_end=False)
+        probability, self._state = self._vad.probability_with_state(frame, self._state)
+        return self.detector.push(probability)
 
 
 def _to_frame(frame: np.ndarray) -> np.ndarray:
@@ -272,6 +335,7 @@ __all__ = [
     "SileroVad",
     "SpeechEndDetector",
     "VadEvent",
+    "VadStream",
     "get_vad",
     "model_path",
 ]

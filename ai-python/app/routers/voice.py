@@ -330,7 +330,8 @@ async def _receive_loop(websocket: WebSocket, session: asr.StreamingAsrSession, 
         if data is not None:
             await session.push_audio_chunk(data)
             buffer.extend(data)
-            if _feed_vad(session, buffer, vad):
+            # VAD 是 CPU 推理（numpy + onnxruntime）：移出事件循环，避免阻塞其他连接。
+            if await asyncio.to_thread(_feed_vad, session, buffer, vad):
                 logger.info("VAD 静音断句，自动 commit：session_id=%s", session.session_id)
                 await session.commit()
             continue
@@ -382,7 +383,8 @@ async def voice_stream_endpoint(websocket: WebSocket) -> None:
     session_id = websocket.query_params.get("session_id") or uuid.uuid4().hex
     language = websocket.query_params.get("language")
     session = asr.StreamingAsrSession(language=language, session_id=session_id)
-    vad = get_vad()
+    # 每个连接持有独立 VAD state（共享进程内 ONNX 会话）；避免并发会话互相 reset。
+    vad = get_vad().new_stream()
     vad.reset()
 
     logger.info(
