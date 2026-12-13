@@ -49,8 +49,11 @@ def test_schema_has_expected_tables_and_sessions() -> None:
     text = SCHEMA_PATH.read_text(encoding="utf-8")
     tables = re.findall(r"^CREATE TABLE\s+([a-zA-Z0-9_]+)", text, flags=re.MULTILINE)
     # 2026-12-10：新增 models 表（多模型管理），基线 47 → 48；
-    # 同日右栏增强新增 deployed_sites / integration_dispatches，48 → 50
-    assert len(tables) == 50, f"schema.sql 表数量应为 50，实际 {len(tables)}：{tables}"
+    # 同日右栏增强新增 deployed_sites / integration_dispatches，48 → 50；
+    # 2026-12-13：新增 projects / mcp_servers / agent_mcp_servers，基线 50 → 53。
+    # 用「不低于基线」断言：后续新增表（additive 迁移）不阻断，删表会立即失败。
+    assert len(tables) >= 53, f"schema.sql 表数量不应少于 53，实际 {len(tables)}：{tables}"
+    assert len(tables) == len(set(tables)), f"schema.sql 存在重复建表：{tables}"
     assert "models" in tables, "schema.sql 缺少 models 表（多模型管理）"
     assert "sessions" in tables, "schema.sql 缺少 sessions 表"
     assert "scheduled_tasks" in tables, "schema.sql 未回写 scheduled_tasks"

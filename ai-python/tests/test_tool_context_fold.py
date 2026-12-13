@@ -386,8 +386,8 @@ def test_execute_node_evicts_when_loop_accumulates(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(settings, "react_context_max_chars", 9000)
     handler = _StubHandler([_big_read(), _big_read(), _big_read(), _big_read()])
 
-    def _turn(call_id: str):
-        return _ai_tool_call("file_read", {"path": "a.txt"}, call_id=call_id)
+    def _turn(call_id: str, path: str):
+        return _ai_tool_call("file_read", {"path": path}, call_id=call_id)
 
     sizes: list[int] = []
 
@@ -399,10 +399,11 @@ def test_execute_node_evicts_when_loop_accumulates(monkeypatch: pytest.MonkeyPat
         monkeypatch,
         handler=handler,
         responses=[
-            _turn("c0"),
-            _turn("c1"),
-            _turn("c2"),
-            _turn("c3"),
+            # 每轮读不同文件：同参只读会被复用结果（只执行一次），压不出累积水位
+            _turn("c0", "a.txt"),
+            _turn("c1", "b.txt"),
+            _turn("c2", "c.txt"),
+            _turn("c3", "d.txt"),
             lambda messages: _inspect(messages),
         ],
     )

@@ -9,8 +9,8 @@
       Secrets      gitleaks（未安装则正则回退，只报 文件:行号，不打印值）
       Python       pytest -m "not live and not e2e"（ai-python）
       Java         mvn -q -f backend-java/pom.xml test -DskipTests=false
-      Frontend     npm run type-check / type-check:tests / test:run
-      Migrations   scripts/check_migrations.ps1（只读，不连 DB）
+      Frontend     npm run type-check / type-check:tests / lint / test:run
+      Migrations   scripts/check_migrations.py（只读，不连 DB；与 Linux CI 共用）
 
     任一步骤失败 → 退出码 1；总耗时超过 -TimeoutMinutes → 退出码 1。
     -Fast（默认）：任一步失败即停止后续步骤；-Full：继续跑完以收集全部失败。
@@ -239,9 +239,10 @@ function Step-Contracts {
     Assert-LastExit 'check_contracts.py'
 
     Write-Host "git diff --check ..."
-    & git diff --check 2>$null
+    # 仓库存在历史 CRLF 文件：CR 视为行尾，避免误报 trailing whitespace
+    & git -c core.whitespace=cr-at-eol diff --check 2>$null
     Assert-LastExit 'git diff --check'
-    & git diff --cached --check 2>$null
+    & git -c core.whitespace=cr-at-eol diff --cached --check 2>$null
     Assert-LastExit 'git diff --cached --check'
 
     $conflicts = & git grep -n -E '^(<<<<<<< |>>>>>>> )' -- . 2>$null
@@ -429,7 +430,7 @@ function Step-Frontend {
     }
     Push-Location $RepoRoot
     try {
-        foreach ($task in @('type-check', 'type-check:tests')) {
+        foreach ($task in @('type-check', 'type-check:tests', 'lint')) {
             Write-Host ("npm --prefix frontend run " + $task)
             & npm --prefix frontend run $task
             Assert-LastExit ("npm run " + $task)
@@ -443,11 +444,11 @@ function Step-Frontend {
 }
 
 function Step-Migrations {
-    $migrationScript = Join-Path $PSScriptRoot 'check_migrations.ps1'
-    & $migrationScript
-    $code = $LASTEXITCODE
-    if ($null -eq $code) { $code = 0 }
-    if ($code -ne 0) { throw ("check_migrations.ps1 退出码 " + $code) }
+    # 跨平台实现：与 GitHub Actions 共用同一份校验逻辑；.ps1 仅保留作旧入口。
+    $migrationScript = Join-Path $PSScriptRoot 'check_migrations.py'
+    Write-Host ("python " + $migrationScript)
+    Invoke-Python @($migrationScript) | Out-Host
+    Assert-LastExit 'check_migrations.py'
 }
 
 function Step-DockerGates {

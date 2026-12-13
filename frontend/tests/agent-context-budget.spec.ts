@@ -35,16 +35,18 @@ const DICTATION_SRC = readFileSync(
 )
 
 describe('contextBudget 纯函数', () => {
-  it('钳制到 8k–512k 并对齐 8k 步长', () => {
+  it('钳制到 8k–模型窗口并对齐步长（未声明窗口按 128K）', () => {
     expect(clamp_context_tokens(1)).toBe(CONTEXT_MIN_TOKENS)
-    expect(clamp_context_tokens(999_999)).toBe(CONTEXT_MAX_TOKENS)
+    expect(clamp_context_tokens(999_999)).toBe(CONTEXT_DEFAULT_TOKENS)
     expect(clamp_context_tokens(65_000)).toBe(64_000)
+    expect(clamp_context_tokens(1, CONTEXT_MAX_TOKENS)).toBe(CONTEXT_MIN_TOKENS)
   })
 
-  it('null/0 在滑杆上显示默认值', () => {
+  it('null/0 在滑杆上显示模型最大窗口', () => {
     expect(context_slider_value(null)).toBe(CONTEXT_DEFAULT_TOKENS)
     expect(context_slider_value(0)).toBe(CONTEXT_DEFAULT_TOKENS)
-    expect(context_value_label(null)).toBe('默认')
+    expect(context_value_label(null)).toBe('128K（模型上限）')
+    expect(context_value_label(null, 1_000_000)).toBe('1M（模型上限）')
   })
 
   it('更新 payload：null → 0（清除），有值 → 钳制后的 token', () => {
@@ -61,9 +63,9 @@ describe('Vue 接线门禁', () => {
     expect(COMPOSER_SRC).toContain("@change=\"emit('context-change', $event)\"")
   })
 
-  it('滑杆是横向 range，且有恢复默认与保存态', () => {
+  it('滑杆是横向 range，且有跟随模型上限与保存态', () => {
     expect(SLIDER_SRC).toContain('type="range"')
-    expect(SLIDER_SRC).toContain('恢复默认')
+    expect(SLIDER_SRC).toContain('跟随模型上限')
     expect(SLIDER_SRC).toContain('下一轮任务生效')
     expect(SLIDER_SRC).toContain('context_slider_value')
   })
@@ -72,7 +74,9 @@ describe('Vue 接线门禁', () => {
     expect(DASH_SRC).toContain('persist_context')
     expect(DASH_SRC).toContain('context_update_payload')
     expect(DASH_SRC).toContain('context_seq')
-    expect(DASH_SRC).toContain('max_context_tokens: context_update_payload(value)')
+    expect(DASH_SRC).toContain(
+      'max_context_tokens: context_update_payload(value, current_context_window.value)'
+    )
     expect(DASH_SRC).toContain('sync_composer_model(agent_id).catch')
   })
 
