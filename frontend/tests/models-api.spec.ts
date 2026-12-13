@@ -3,7 +3,7 @@
  * 覆盖：
  *   1. api/models.ts adapter 的路径/参数（GET/POST/PUT/DELETE，include_inactive）；
  *   2. stores/model.ts 行为：全量缓存、active_models 过滤、byId、增删改后刷新；
- *   3. 页面/路由/侧栏源码门禁（Models.vue、router、AppSidebar）。
+ *   3. 页面/路由/设置页源码门禁（Models.vue、router、SettingsShell）。
  * 说明：HTTP adapter 用 vi.mock 桩掉，不是真实后端 E2E（真实 E2E 在交付报告单独执行）。
  */
 import { readFileSync } from 'node:fs'
@@ -32,8 +32,8 @@ const mocked_update = vi.mocked(updateModel)
 const mocked_delete = vi.mocked(deleteModel)
 const MODELS_SRC = readFileSync(new URL('../src/views/Models.vue', import.meta.url), 'utf8')
 const ROUTER_SRC = readFileSync(new URL('../src/router/index.ts', import.meta.url), 'utf8')
-const SIDEBAR_SRC = readFileSync(
-  new URL('../src/components/shell/AppSidebar.vue', import.meta.url),
+const SETTINGS_SHELL_SRC = readFileSync(
+  new URL('../src/components/settings/SettingsShell.vue', import.meta.url),
   'utf8'
 )
 
@@ -45,8 +45,12 @@ function model(overrides: Partial<ModelItem> = {}): ModelItem {
     model_name: 'qwen3.8-flash',
     display_name: '通义千问 Flash',
     base_url: null,
+    context_window: 128_000,
     supports_vision: false,
     enable_thinking: false,
+    thinking_mode: 'none',
+    thinking_levels: [],
+    thinking_budget_max: null,
     is_active: true,
     sort_order: 0,
     created_at: '2026-12-10T10:00:00',
@@ -124,7 +128,7 @@ describe('stores/model 行为', () => {
     mocked_list.mockResolvedValue([model()])
     mocked_create.mockResolvedValue(model({ id: 2 }))
     mocked_update.mockResolvedValue(model({ id: 1, display_name: '改名' }))
-    mocked_delete.mockResolvedValue(undefined)
+    mocked_delete.mockResolvedValue(null)
     const store = useModelStore()
 
     await store.createModel({ api_key_id: 7, model_name: 'm2', display_name: '模型 2' })
@@ -156,11 +160,12 @@ describe('模型管理页源码门禁', () => {
     expect(MODELS_SRC).toContain('handle_toggle')
   })
 
-  it('路由 /models 与侧栏「模型管理」入口存在', () => {
+  it('路由 /models 与设置页「模型与思考」入口存在', () => {
     expect(ROUTER_SRC).toContain("path: 'models'")
+    // /models 是设置页子路由，侧栏入口已并入设置页「模型与思考」
     expect(ROUTER_SRC).toContain("import('@/views/Models.vue')")
-    expect(SIDEBAR_SRC).toContain("to: '/models'")
-    expect(SIDEBAR_SRC).toContain('模型管理')
+    expect(SETTINGS_SHELL_SRC).toContain("to: '/settings/models'")
+    expect(SETTINGS_SHELL_SRC).toContain('模型与思考')
   })
 
   it('页面不写死模型数据（无 fixture 数组），一律走接口', () => {

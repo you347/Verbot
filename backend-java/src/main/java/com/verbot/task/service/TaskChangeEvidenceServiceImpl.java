@@ -289,6 +289,27 @@ public class TaskChangeEvidenceServiceImpl implements TaskChangeEvidenceService 
                 || normalized.startsWith("//")) {
             return null;
         }
+        // Windows 盘符路径按文本比较：Java 可能跑在 Linux 容器里，而 task_steps
+        // 里的路径来自 Windows 宿主；Path/Paths 在 Linux 上无法正确 relativize C:\…。
+        if (DRIVE_PATH_PATTERN.matcher(normalized).matches()) {
+            String workspacePosix = workspacePath == null
+                    ? "" : workspacePath.trim().replace('\\', '/');
+            while (workspacePosix.endsWith("/")) {
+                workspacePosix = workspacePosix.substring(0, workspacePosix.length() - 1);
+            }
+            if (!DRIVE_PATH_PATTERN.matcher(workspacePosix).matches()) {
+                return null;
+            }
+            if (normalized.equalsIgnoreCase(workspacePosix)) {
+                return null;
+            }
+            if (normalized.length() > workspacePosix.length()
+                    && normalized.regionMatches(true, 0, workspacePosix, 0, workspacePosix.length())
+                    && normalized.charAt(workspacePosix.length()) == '/') {
+                return toPosix(Paths.get(normalized.substring(workspacePosix.length() + 1)));
+            }
+            return null;
+        }
         Path workspace = parseWorkspace(workspacePath);
         if (normalized.equals("/workspace") || normalized.startsWith("/workspace/")) {
             if (workspace == null) {

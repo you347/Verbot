@@ -105,11 +105,12 @@ class WorkspacePathResolverTest {
     }
 
     @Test
-    @DisplayName("宿主根本身 → 映射为容器根本身")
-    void resolve_hostRootItselfMapsToContainerRoot() throws IOException {
-        WorkspacePathResolver.Resolved resolved = resolver.resolve(hostRoot.toString());
+    @DisplayName("宿主根本身 → 40001：必须选择具体项目文件夹")
+    void resolve_hostRootItselfIsRejected() throws IOException {
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> resolver.resolve(hostRoot.toString()));
 
-        assertEquals(containerRoot.toRealPath().toString(), resolved.normalizedPath());
+        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
     }
 
     @Test

@@ -178,7 +178,7 @@ describe('reduceQueueEvent：乱序 version 丢弃 + 终态不可逆', () => {
       seq: 1,
       status: 'draft'
     })
-    let state = reduceQueueEvent(empty_queue_state(), { type: 'ENQUEUE', item: draft })
+    const state = reduceQueueEvent(empty_queue_state(), { type: 'ENQUEUE', item: draft })
     const to_queued = compareAndSet(state, 'q-draft', 0, 'queued')
     expect(to_queued.ok).toBe(true)
     const to_steer = compareAndSet(to_queued.state, 'q-draft', 1, 'steering')

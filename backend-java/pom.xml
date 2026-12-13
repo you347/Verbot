@@ -42,7 +42,7 @@
 
     <groupId>com.verbot</groupId>
     <artifactId>verbot-backend</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <version>0.1.0</version>
     <name>verbot-backend</name>
     <description>Verbot 多智能体桌面 AI 协作助手 —— Java 后端（Spring Boot 4.0.8 / JDK 21 / :8080）</description>
 

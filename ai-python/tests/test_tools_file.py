@@ -187,6 +187,7 @@ class TestFileReadSecurity:
         with pytest.raises(PathNotAllowedError):
             run(file_read("C:\\WINDOWS\\System32\\drivers\\etc\\hosts"))
 
+    @pytest.mark.skipif(os.name != "nt", reason="大小写不敏感只成立于 Windows 文件系统")
     def test_s3_case_variant_inside_workspace_allowed(self, tmp_path: Path) -> None:
         workspace = tmp_path / "ws"
         workspace.mkdir()
