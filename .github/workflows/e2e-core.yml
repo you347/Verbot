@@ -35,6 +35,12 @@ jobs:
     name: e2e-core
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # scripts/docker-compose.yml 用 ${VAR:?} 强制要求，缺一律报错退出；
+      # 这里只放 CI 固定测试值，不使用任何真实密钥。
+      REDIS_PASSWORD: "ci-only-redis-password"
+      VERBOT_INTERNAL_KEY: "change-me-shared-with-java"
+      JWT_SECRET: "ci-only-test-jwt-secret-0123456789abcdef"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
