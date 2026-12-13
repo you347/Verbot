@@ -27,12 +27,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 ARG PIP_INDEX_URL=https://pypi.org/simple
 
 # chromadb 的 hnsw 扩展在无 cp313 wheel 时需要本地编译，故构建阶段临时装 build-essential，
-# 安装依赖后同一层内清除（libgomp1 是 onnxruntime 的运行时依赖，必须保留）。
+# 安装依赖后同一层内清除（libgomp1 是 onnxruntime 的运行时依赖，必须保留；
+# ripgrep 是 grep 可选后端，镜像内预装后 VERBOT_GREP_BACKEND=auto 才会真正启用）。
 WORKDIR /app
 
 COPY requirements.txt ./
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential libgomp1 docker.io \
+    && apt-get install -y --no-install-recommends build-essential libgomp1 ripgrep docker.io \
     && pip install --upgrade pip --index-url "${PIP_INDEX_URL}" \
     && pip install --index-url "${PIP_INDEX_URL}" -r requirements.txt \
     && apt-get purge -y --auto-remove build-essential \
