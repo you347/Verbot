@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
-from app.core.config import settings
+from app.core.config import AI_PYTHON_DIR, settings
 from app.schemas.common import PHASE_GATE_MESSAGE, ApiError, ErrorCode, FileTypeBlockedError
 
 logger = logging.getLogger(__name__)
@@ -146,6 +148,27 @@ def normalize_agent_path(path: str | Path, workspace_path: Optional[str] = None)
     return raw
 
 
+@lru_cache(maxsize=64)
+def _cached_roots(
+    output_dir: str, temp_dirname: str, temp_base: str, workspace: str
+) -> tuple[Path, ...]:
+    """按配置值缓存已解析的白名单根。
+
+    键使用**原始配置字符串**，测试 monkeypatch ``settings.*`` 时会自然失效；
+    避免每次工具调用都 ``Path.resolve``（Windows bind mount 上单次可达 1-3ms）。
+    """
+    output = Path(output_dir)
+    if not output.is_absolute():
+        output = (AI_PYTHON_DIR / output).resolve()
+    roots: list[Path] = [output]
+    if workspace:
+        roots.append(Path(workspace).expanduser().resolve(strict=False))
+    temp_root = (Path(temp_base) / temp_dirname).resolve()
+    if temp_root not in roots:
+        roots.append(temp_root)
+    return tuple(roots)
+
+
 def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
     """返回默认允许读写的根目录列表（doc/安全沙箱设计.md §3.1「三处根，不多不少」）。
 
@@ -155,14 +178,16 @@ def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
 
     说明：本函数【只返回路径】，不创建目录（安全策略：创建时机由实际写入方决定，
     且只允许创建 ``sandbox_temp_path`` 自身及其子目录，见 file_write）。
+    已解析根按配置值缓存，避免检索类工具逐文件重复 resolve。
     """
-    roots: list[Path] = [settings.sandbox_output_path]
-    if workspace_path:
-        roots.append(Path(workspace_path))
-    temp_root = settings.sandbox_temp_path
-    if temp_root not in [Path(r).expanduser().resolve(strict=False) for r in roots]:
-        roots.append(temp_root)
-    return roots
+    return list(
+        _cached_roots(
+            str(settings.sandbox_output_dir),
+            str(settings.sandbox_temp_dirname),
+            tempfile.gettempdir(),
+            str(workspace_path or ""),
+        )
+    )
 
 
 def canonical_workspace_path(raw: Optional[str]) -> Optional[str]:
@@ -248,13 +273,15 @@ def resolve_safe_path(
     """
     roots = default_allowed_roots(workspace_path)
     if extra_roots:
-        roots.extend(Path(r) for r in extra_roots)
+        roots.extend(Path(r).expanduser().resolve(strict=False) for r in extra_roots)
 
-    if not is_path_allowed(path, roots):
+    resolved = Path(path).expanduser().resolve(strict=False)
+    # 根已解析（default_allowed_roots 缓存了 resolve 结果），只需要解析目标一次；
+    # 不再调用 is_path_allowed（它会对每个根重复 resolve）。
+    if not any(_is_within(resolved, root) for root in roots):
         logger.warning("拦截越界路径访问：%s", path)
         raise PathNotAllowedError(str(path))
 
-    resolved = Path(path).expanduser().resolve(strict=False)
     if must_exist and not resolved.exists():
         raise ApiError(ErrorCode.NOT_FOUND, "资源不存在", http_status=404)
     return resolved
