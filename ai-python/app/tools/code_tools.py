@@ -518,7 +518,15 @@ def _search_rg(
     command.append("--case-sensitive" if case_sensitive else "--ignore-case")
     command.extend(["-F", "--", pattern, str(root)])
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            # rg 固定输出 UTF-8；Windows 中文环境默认 cp936 会把非 ASCII 路径/行解码坏。
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
     except (OSError, subprocess.SubprocessError):
         logger.warning("ripgrep 执行失败，回退 Python 检索", exc_info=True)
         return None
