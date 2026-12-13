@@ -303,12 +303,14 @@ def main(argv: list[str] | None = None) -> int:
 
     work_dir = Path(args.work_dir).resolve()
     workspace = work_dir / "workspace"
+    # 产品语义：工作区必须是根目录下的具体项目文件夹，不能直接用根目录。
+    workspace_project = workspace / "project"
     output = work_dir / "output"
     spool = work_dir / "spool"
     uploads = work_dir / "uploads"
     data_dir = work_dir / "data"
     logs = work_dir / "logs"
-    for path in (workspace, output, spool, uploads, data_dir, logs):
+    for path in (workspace, workspace_project, output, spool, uploads, data_dir, logs):
         path.mkdir(parents=True, exist_ok=True)
 
     args.mysql_password = os.environ.get("MYSQL_PASSWORD") or f"ci-mysql-{secrets.token_hex(8)}"
@@ -365,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
                 "VERBOT_WORKSPACE_ALLOWED_ROOTS": str(workspace),
                 "VERBOT_WORKSPACE_HOST_ROOT": str(workspace),
                 "VERBOT_WORKSPACE_CONTAINER_ROOT": str(workspace),
-                "VERBOT_WORKSPACE_DEFAULT_DIR": str(workspace),
+                "VERBOT_WORKSPACE_DEFAULT_DIR": str(workspace_project),
                 "VERBOT_WORKSPACE_OUTPUT_HOST_ROOT": str(output),
                 "VERBOT_WORKSPACE_OUTPUT_CONTAINER_ROOT": str(output),
                 "VERBOT_OUTPUT_ALLOWED_ROOTS": str(output),
@@ -470,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
             "--mysql-port",
             str(args.mysql_port),
             "--workspace",
-            str(workspace),
+            str(workspace_project),
             "--fake-llm-port",
             str(args.fake_llm_port),
             "--timeout",
