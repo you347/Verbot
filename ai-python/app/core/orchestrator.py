@@ -6478,50 +6478,13 @@ def _extract_plan_json(content: str) -> list[Any]:
 # ---------------------------------------------------------------------------
 # R-02 计划 hash 规范化（与 Java PlanHashSupport 同口径，陷阱 13）
 # ---------------------------------------------------------------------------
-
-#: 计划步骤描述上限（与 contracts/ws/events.md §5.5 / Java canonicalSteps 一致）。
-PLAN_STEP_DESCRIPTION_MAX = 500
-
-
-def canonicalize_plan_steps(steps: Sequence[Any]) -> list[dict[str, Any]]:
-    """把计划步骤规整为 hash 唯一口径：``order`` 1..N、description trim/≤500、tool 缺省 none。
-
-    跨语言最大陷阱（R-02 陷阱 13）：Java 用 Jackson 紧凑序列化，键序
-    order/description/tool、无空白、不转义非 ASCII。Python 侧必须重建**同形 dict**
-    后再 ``json.dumps(..., ensure_ascii=False, separators=(",", ":"))``，
-    不得直接把模型输出（可能带额外键/顺序）拿去 dump。
-
-    Raises:
-        ValueError: 空列表、空项、description 为空或超过 500 字。
-    """
-    if not steps:
-        raise ValueError("计划步骤不能为空")
-    normalized: list[dict[str, Any]] = []
-    for i, step in enumerate(steps, 1):
-        if hasattr(step, "model_dump"):
-            step = step.model_dump()
-        if not isinstance(step, Mapping):
-            raise ValueError("计划步骤必须是对象")
-        description = str(step.get("description") or "").strip()
-        if not description:
-            raise ValueError("步骤描述不能为空")
-        if len(description) > PLAN_STEP_DESCRIPTION_MAX:
-            raise ValueError(f"步骤描述不能超过 {PLAN_STEP_DESCRIPTION_MAX} 字")
-        tool = str(step.get("tool") or "").strip() or "none"
-        normalized.append({"order": i, "description": description, "tool": tool})
-    return normalized
-
-
-def plan_steps_canonical_json(steps: Sequence[Any]) -> str:
-    """canonical JSON：键序 order/description/tool、无多余空白、不转义非 ASCII。"""
-    return json.dumps(
-        canonicalize_plan_steps(steps), ensure_ascii=False, separators=(",", ":")
-    )
-
-
-def compute_plan_hash(steps: Sequence[Any]) -> str:
-    """``sha256(UTF-8(canonical JSON))`` → 小写 hex（与 Java PlanHashSupport 一致）。"""
-    return hashlib.sha256(plan_steps_canonical_json(steps).encode("utf-8")).hexdigest()
+# 已拆到 app/core/orch_plan.py（纯标准库）；此处导入，facade 导入面不变。
+from app.core.orch_plan import (
+    PLAN_STEP_DESCRIPTION_MAX,
+    canonicalize_plan_steps,
+    compute_plan_hash,
+    plan_steps_canonical_json,
+)
 
 
 def _normalize_plan_steps(
