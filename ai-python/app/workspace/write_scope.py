@@ -97,6 +97,9 @@ def _normalize_entry(raw: Any) -> tuple[str, str, str]:
         raise ScopeValidationError("write_scope 路径不能含 NUL 字节")
     if text.startswith(("/", "//")):
         raise ScopeValidationError(f"write_scope 只接受相对工作区路径：{raw}")
+    # 盘符路径按文本拒绝（Linux 上 os.path.splitdrive 识别不到 C:/...）。
+    if len(text) >= 2 and text[1] == ":" and text[0].isascii() and text[0].isalpha():
+        raise ScopeValidationError(f"write_scope 不允许盘符/UNC 路径：{raw}")
     drive, _ = os.path.splitdrive(text)
     if drive:
         raise ScopeValidationError(f"write_scope 不允许盘符/UNC 路径：{raw}")
