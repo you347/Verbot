@@ -194,3 +194,42 @@ class TestFallback:
 
     def test_get_vad_is_singleton(self) -> None:
         assert vad_mod.get_vad() is vad_mod.get_vad()
+
+
+# ---------------------------------------------------------------------------
+# 五、并发会话隔离（每个连接持有独立 VadStream）
+# ---------------------------------------------------------------------------
+
+
+class TestVadStreamIsolation:
+    """进程内单例只共享 ONNX 会话；state/detector 必须按连接隔离。"""
+
+    class _StubVad(SileroVad):
+        def available(self) -> bool:  # noqa: D401 - 测试替身，不加载模型
+            return True
+
+        def probability_with_state(self, frame, state):  # noqa: ANN001, ARG002
+            return 0.9, state
+
+    def test_streams_do_not_share_state(self) -> None:
+        vad = self._StubVad()
+        first = vad.new_stream()
+        second = vad.new_stream()
+        frame = np.zeros(FRAME_SAMPLES, dtype=np.float32)
+        for _ in range(10):  # > min_speech_frames(8)，第一路进入说话
+            first.process(frame)
+        assert first.detector.in_speech is True
+        assert second.detector.in_speech is False, "第二路不得被第一路的 VAD 状态污染"
+
+    def test_reset_is_per_stream(self) -> None:
+        vad = self._StubVad()
+        first = vad.new_stream()
+        second = vad.new_stream()
+        frame = np.zeros(FRAME_SAMPLES, dtype=np.float32)
+        for _ in range(10):
+            first.process(frame)
+            second.process(frame)
+        assert first.detector.in_speech and second.detector.in_speech
+        second.reset()
+        assert first.detector.in_speech is True, "reset 只作用于本连接"
+        assert second.detector.in_speech is False
