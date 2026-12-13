@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import secrets
 import shutil
@@ -134,7 +135,9 @@ def compose(args: argparse.Namespace, *extra: str, env: dict[str, str]) -> list[
     ]
 
 
-def start_dependencies(args: argparse.Namespace) -> dict[str, str]:
+def start_dependencies(
+    args: argparse.Namespace, *, jwt_secret: str, internal_key: str
+) -> dict[str, str]:
     env = clean_env()
     env.update(
         {
@@ -144,6 +147,10 @@ def start_dependencies(args: argparse.Namespace) -> dict[str, str]:
             "VERBOT_MYSQL_PORT": str(args.mysql_port),
             "VERBOT_REDIS_PORT": str(args.redis_port),
             "VERBOT_REDISINSIGHT_PORT": str(args.redisinsight_port),
+            # compose 用 ${VAR:?} 强制要求；clean_env 已清掉宿主真实密钥，
+            # 这里显式注入本次运行生成（或 CI 传入）的同一组测试值。
+            "JWT_SECRET": jwt_secret,
+            "VERBOT_INTERNAL_KEY": internal_key,
         }
     )
 
@@ -158,7 +165,12 @@ def start_dependencies(args: argparse.Namespace) -> dict[str, str]:
 
 
 def apply_migrations(args: argparse.Namespace) -> None:
-    """schema.sql/seed.sql 只覆盖基线；增量迁移必须由 db_migrate.py 补齐。"""
+    """新库先按 manifest 基线登记，再 up 应用较新的迁移。
+
+    schema.sql + seed.sql 已把结构/种子建到 ``deploy/version.json`` 的
+    ``schema_version``；若直接 ``up``，会把历史数据迁移重放到已演进的
+    schema 上（例如 skills.parameters 已被移除）而失败。
+    """
     env = clean_env()
     env.update(
         {
@@ -169,13 +181,36 @@ def apply_migrations(args: argparse.Namespace) -> None:
             "MYSQL_PASSWORD": args.mysql_password,
         }
     )
-    run(
-        [sys.executable, str(SCRIPTS / "db_migrate.py"), "up", "--allow-use-rewrite"],
-        cwd=REPO,
-        env=env,
-        timeout=300,
+    manifest = json.loads((REPO / "deploy" / "version.json").read_text(encoding="utf-8"))
+    baseline = str(manifest.get("schema_version") or "").strip()
+    if not baseline:
+        raise RuntimeError("deploy/version.json 缺少 schema_version")
+    steps = (
+        ("baseline", ["baseline", "--to", baseline, "--yes"]),
+        ("up", ["up", "--allow-use-rewrite"]),
     )
-    log("database migrations applied")
+    # MySQL 容器 entrypoint 的临时实例通过 socket 响应 healthcheck，正式 TCP 实例稍后才就绪；
+    # Docker 端口代理会先接受连接再断开（Lost connection），因此对迁移做有限重试。
+    for attempt in range(1, 7):
+        failed_step = ""
+        for label, extra in steps:
+            result = run(
+                [sys.executable, str(SCRIPTS / "db_migrate.py"), *extra],
+                cwd=REPO,
+                env=env,
+                timeout=300,
+                check=False,
+            )
+            if result.returncode != 0:
+                failed_step = label
+                break
+        if not failed_step:
+            log(f"database migrations applied（baseline={baseline}）")
+            return
+        if attempt >= 6:
+            raise RuntimeError(f"db_migrate {failed_step} 连续 6 次失败；MySQL 可能未就绪")
+        log(f"db_migrate {failed_step} 第 {attempt} 次失败，3 秒后重试（等待 MySQL 正式实例）")
+        time.sleep(3)
 
 
 def find_jar() -> Path:
@@ -268,12 +303,14 @@ def main(argv: list[str] | None = None) -> int:
 
     work_dir = Path(args.work_dir).resolve()
     workspace = work_dir / "workspace"
+    # 产品语义：工作区必须是根目录下的具体项目文件夹，不能直接用根目录。
+    workspace_project = workspace / "project"
     output = work_dir / "output"
     spool = work_dir / "spool"
     uploads = work_dir / "uploads"
     data_dir = work_dir / "data"
     logs = work_dir / "logs"
-    for path in (workspace, output, spool, uploads, data_dir, logs):
+    for path in (workspace, workspace_project, output, spool, uploads, data_dir, logs):
         path.mkdir(parents=True, exist_ok=True)
 
     args.mysql_password = os.environ.get("MYSQL_PASSWORD") or f"ci-mysql-{secrets.token_hex(8)}"
@@ -307,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = True
 
     try:
-        start_dependencies(args)
+        start_dependencies(args, jwt_secret=jwt_secret, internal_key=internal_key)
         apply_migrations(args)
 
         jar = build_jar(args)
@@ -330,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
                 "VERBOT_WORKSPACE_ALLOWED_ROOTS": str(workspace),
                 "VERBOT_WORKSPACE_HOST_ROOT": str(workspace),
                 "VERBOT_WORKSPACE_CONTAINER_ROOT": str(workspace),
-                "VERBOT_WORKSPACE_DEFAULT_DIR": str(workspace),
+                "VERBOT_WORKSPACE_DEFAULT_DIR": str(workspace_project),
                 "VERBOT_WORKSPACE_OUTPUT_HOST_ROOT": str(output),
                 "VERBOT_WORKSPACE_OUTPUT_CONTAINER_ROOT": str(output),
                 "VERBOT_OUTPUT_ALLOWED_ROOTS": str(output),
@@ -435,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
             "--mysql-port",
             str(args.mysql_port),
             "--workspace",
-            str(workspace),
+            str(workspace_project),
             "--fake-llm-port",
             str(args.fake_llm_port),
             "--timeout",
@@ -463,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "MYSQL_PASSWORD": args.mysql_password,
                     "REDIS_PASSWORD": args.redis_password,
+                    "JWT_SECRET": jwt_secret,
+                    "VERBOT_INTERNAL_KEY": internal_key,
                     "VERBOT_MYSQL_PORT": str(args.mysql_port),
                     "VERBOT_REDIS_PORT": str(args.redis_port),
                     "VERBOT_REDISINSIGHT_PORT": str(args.redisinsight_port),
