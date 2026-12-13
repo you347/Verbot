@@ -20,10 +20,11 @@ const SCHEMAS_PY = readFileSync(
   new URL('../../ai-python/app/schemas/internal.py', import.meta.url),
   'utf8'
 )
-const ORCH = readFileSync(
-  new URL('../../ai-python/app/core/orchestrator.py', import.meta.url),
-  'utf8'
-)
+// 图构建与条件路由已拆到 orch_graph.py；接线门禁同时读 facade 与图模块。
+const ORCH = [
+  readFileSync(new URL('../../ai-python/app/core/orchestrator.py', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../ai-python/app/core/orch_graph.py', import.meta.url), 'utf8')
+].join('\n')
 
 describe('G3 接线 · Dashboard', () => {
   it('clarify：metadata.clarify 入 slice + 作废态灰禁 + 任务卡插槽转发', () => {
