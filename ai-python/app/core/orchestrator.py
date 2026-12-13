@@ -1482,24 +1482,22 @@ def _extract_plan_tools(plan_steps: Sequence[Any]) -> list[str]:
     return sorted(tools)
 
 
-def _parse_plan_resume(decision: Any) -> tuple[str, Optional[Mapping[str, Any]]]:
-    """解析 ``interrupt`` 续跑值 → ``(decision, payload)``。
-
-    兼容：
-      - 新结构 ``{"decision": "approve|reject|edit|revise", ...}``；
-      - 旧结构 ``{"confirmed": bool}``（false → reject）；
-      - 旧默认：dict 无 decision/confirmed 或标量真值 → approve（保持 P1 兼容）。
-    """
-    if isinstance(decision, Mapping):
-        raw = str(decision.get("decision") or "").strip().lower()
-        if raw in PLAN_DECISION_VALUES:
-            return raw, decision
-        if "confirmed" in decision:
-            return ("approve" if bool(decision.get("confirmed")) else "reject"), decision
-        return "approve", decision
-    if decision is None:
-        return "approve", None
-    return ("approve" if bool(decision) else "reject"), None
+# 已拆到 app/core/orch_recovery.py；此处重导出，导入面不变。
+from app.core.orch_recovery import (
+    _parse_plan_resume,
+    _checkpoint_db_path,
+    _legacy_task_thread_id,
+    _task_thread_id,
+    _worker_thread_id,
+    _delete_task_thread_checkpoints,
+    _resolve_checkpoint_id,
+    _emit_checkpoint_saved,
+    _emit_checkpoint_resumed,
+    _resume_kind_and_hint,
+    _get_durable_checkpointer,
+    _delete_thread_checkpoint,
+    close_checkpointer_singleton,
+)
 
 
 async def await_confirmation_node(state: TaskGraphState) -> dict[str, Any]:
@@ -2529,62 +2527,6 @@ _task_graph_singleton: Any = None
 #: 任务永久卡在 waiting_input。改为 sqlite 落盘后，按 ``thread_id`` 就能重放。
 _checkpointer_singleton: Any = None
 
-
-def _checkpoint_db_path() -> Path:
-    """检查点数据库路径（默认 ``ai-python/data/checkpoints.sqlite``，可用环境变量覆盖）。"""
-    raw = os.getenv("VERBOT_CHECKPOINT_DB")
-    if raw:
-        return Path(raw)
-    return Path(__file__).resolve().parents[2] / "data" / "checkpoints.sqlite"
-
-
-def _get_durable_checkpointer() -> Any:
-    """取落盘检查点后端（懒加载单例）。
-
-    为什么不用官方 ``SqliteSaver`` 直接编译：它**不支持异步**（``graph.ainvoke`` 会走
-    ``aget_tuple`` → ``NotImplementedError``，实测），而官方 ``AsyncSqliteSaver`` 需要
-    ``await aiosqlite.connect(...)``，会让 ``_get_task_graph()`` 从同步变异步 ——
-    既有测试（``test_get_task_graph_is_singleton`` 等）直接同步调用它。
-
-    折中：用同步 ``sqlite3`` 连接 + 子类把异步接口丢进线程池（``asyncio.to_thread``）。
-    sqlite 自身串行化，单进程足够；图是单例，天然只有一个消费者。
-    """
-    global _checkpointer_singleton
-    if _checkpointer_singleton is None:
-        from langgraph.checkpoint.sqlite import SqliteSaver
-
-        class _ThreadedSqliteSaver(SqliteSaver):
-            """同步 SqliteSaver 的异步外壳（见 _get_durable_checkpointer 注释）。"""
-
-            async def aget_tuple(self, config: Any) -> Any:
-                return await asyncio.to_thread(self.get_tuple, config)
-
-            async def alist(self, config: Any, **kwargs: Any) -> Any:
-                rows = await asyncio.to_thread(
-                    lambda: list(self.list(config, **kwargs))
-                )
-                for row in rows:
-                    yield row
-
-            async def aput(self, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
-                return await asyncio.to_thread(self.put, config, checkpoint, metadata, new_versions)
-
-            async def aput_writes(
-                self, config: Any, writes: Any, task_id: str, task_path: str = ""
-            ) -> None:
-                await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
-
-            async def adelete_thread(self, thread_id: str) -> None:
-                await asyncio.to_thread(self.delete_thread, thread_id)
-
-        path = _checkpoint_db_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        _checkpointer_singleton = _ThreadedSqliteSaver(conn)
-        logger.info("检查点已落盘：%s（Python 重启后可续跑 plan 任务）", path)
-    return _checkpointer_singleton
-
-
 def _get_task_graph() -> Any:
     """取单 Agent 任务链路的**共享**编译图（懒加载单例，供 ``interrupt`` 续跑复用）。
 
@@ -2604,133 +2546,19 @@ def _get_task_graph() -> Any:
 
 def _reset_task_graph() -> None:
     """丢弃共享图单例并关闭检查点连接（测试用；亦可在需要清空全部 checkpoint 时调用）。"""
-    global _task_graph_singleton, _checkpointer_singleton
+    global _task_graph_singleton
     _task_graph_singleton = None
-    if _checkpointer_singleton is not None:
-        try:
-            _checkpointer_singleton.conn.close()
-        except Exception:  # noqa: BLE001 - 关闭失败不影响重置
-            logger.debug("关闭检查点连接失败", exc_info=True)
-        _checkpointer_singleton = None
+    close_checkpointer_singleton()
 
 
-def _legacy_task_thread_id(
-    *,
-    session_id: Optional[str],
-    user_id: int,
-    agent_id: int,
-    task_id: Optional[int],
-    worker: bool = False,
-) -> str:
-    """**合并前的旧规则**（session 级）拼 ``thread_id``。
-
-    只用于读取 R-07 之前写入的 checkpoint（旧面包屑没有 ``thread_id`` 字段时回退一次），
-    不得用于新写：同 session 的两个任务共享 checkpoint 正是 A2-13 的根因。
-    """
-    if session_id:
-        return f"{session_id}:{task_id}" if worker else session_id
-    base = f"legacy:{user_id}:{agent_id}"
-    if task_id is not None:
-        base = f"{base}:{task_id}"
-    return f"{base}:worker" if worker else base
 
 
-def _task_thread_id(
-    *,
-    session_id: Optional[str],
-    user_id: int,
-    agent_id: int,
-    task_id: Optional[int],
-    worker: bool = False,
-    legacy_thread_id: Optional[str] = None,
-) -> str:
-    """按 R-07 / Harness Phase 0 的任务级规则拼 LangGraph ``thread_id``。
-
-    - 有任务 ID：主图 ``task:{task_id}``，worker ``task:{task_id}:worker``；
-      同 session 的两个新任务不再共享 checkpoint（audit A2-13）。
-    - ``task_id`` 缺失（旧调用/测试）：退回旧规则（与合并前完全一致），
-      主图 ``session_id`` / ``legacy:{user_id}:{agent_id}:{task_id}``，
-      worker 追加 ``:worker``。
-    - ``legacy_thread_id``：**仅旧 checkpoint 恢复**时传入（面包屑里记录的挂起 thread），
-      原样复用一次；续跑到终态后新任务重新按 ``task:{task_id}`` 规则，不沿用。
-    """
-    if legacy_thread_id:
-        return legacy_thread_id
-    if task_id is not None:
-        return f"task:{task_id}:worker" if worker else f"task:{task_id}"
-    return _legacy_task_thread_id(
-        session_id=session_id, user_id=user_id, agent_id=agent_id, task_id=None, worker=worker
-    )
 
 
-def _worker_thread_id(
-    user_id: int,
-    agent_id: int,
-    task_id: Optional[int] = None,
-    *,
-    session_id: Optional[str] = None,
-) -> str:
-    """worker 子图的 ``thread_id``（多 worker 并行时按子任务隔离 checkpoint）。
-
-    - 有任务 ID：``task:{task_id}:worker``（不再带 session，避免同会话子任务串扰）；
-    - ``task_id`` 缺失：旧规则兜底（``{session_id}:{task_id}:worker`` 或 legacy）。
-    """
-    return _task_thread_id(
-        session_id=session_id,
-        user_id=user_id,
-        agent_id=agent_id,
-        task_id=task_id,
-        worker=True,
-    )
 
 
-async def _delete_thread_checkpoint(thread_id: str) -> None:
-    """best-effort 删除单个 ``thread_id`` 的 LangGraph checkpoint（R-10P）。
-
-    只在任务**终态**（done/error/cancelled）调用；挂起（waiting_input/clarify）不删，
-    否则续跑会丢挂起点。检查点后端未初始化时直接跳过（不为了删除而创建 sqlite）。
-    """
-    if not thread_id:
-        return
-    checkpointer = _checkpointer_singleton
-    if checkpointer is None:
-        return
-    try:
-        deleter = getattr(checkpointer, "adelete_thread", None) or getattr(
-            checkpointer, "delete_thread", None
-        )
-        if deleter is None:
-            return
-        result = deleter(thread_id)
-        if inspect.isawaitable(result):
-            await result
-    except Exception as exc:  # noqa: BLE001 - 清理失败不改变任务终态
-        logger.debug(
-            "删除任务 checkpoint 失败（thread_id=%s）：%s", thread_id, type(exc).__name__
-        )
 
 
-async def _delete_task_thread_checkpoints(ctx: TaskRunContext) -> None:
-    """删除某任务的主图 / worker 两条 thread 的 checkpoint（终态 best-effort，幂等）。"""
-    thread_ids = [
-        _task_thread_id(
-            session_id=ctx.session_id,
-            user_id=ctx.user_id,
-            agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
-            legacy_thread_id=ctx.legacy_thread_id or None,
-        ),
-        _task_thread_id(
-            session_id=ctx.session_id,
-            user_id=ctx.user_id,
-            agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
-            worker=True,
-            legacy_thread_id=ctx.legacy_thread_id or None,
-        ),
-    ]
-    for thread_id in dict.fromkeys(thread_ids):
-        await _delete_thread_checkpoint(thread_id)
 
 
 def _route_after_intent(state: TaskGraphState) -> Literal["plan", "execute"]:
@@ -4776,135 +4604,22 @@ async def _emit_tool_call_event(
     )
 
 
-async def _emit_verification_event(
-    *,
-    task_id: Optional[int],
-    state: Optional[Mapping[str, Any]],
-    step_order: int,
-    tool: str,
-    tool_call_id: str,
-    verification: VerificationResult,
-) -> None:
-    """``verification_result``：写后校验结果（含被阻断工具的 failed 校验）。"""
-    if not task_id:
-        return
-    run_id = str((state or {}).get("run_id") or "")
-    mode = str(TOOL_MODES.get(tool) or "unknown")
-    key_call_id = tool_call_id or f"no-call-id-{tool}"
-    # R-11P：追加 reason/evidence 短字段（构造期已脱敏），旧字段保持原样（additive）。
-    detail = verification.to_dict()
-    await _emit_semantic_event(
-        "verification_result",
-        task_id=task_id,
-        run_id=run_id,
-        semantic_key=(
-            f"verify:{int(task_id)}:{run_id}:{step_order}:{key_call_id}:{mode}"
-        ),
-        payload={
-            "step_order": step_order,
-            "tool": tool,
-            "tool_call_id": tool_call_id,
-            "mode": mode,
-            "status": verification.status,
-            "blocks_completion": bool(verification.blocks_completion),
-            "reason": detail["reason"],
-            "evidence": detail["evidence"],
-        },
-    )
+# 已拆到 app/core/orch_verify.py；此处重导出，导入面不变。
+from app.core.orch_verify import (
+    _emit_verification_event,
+    _build_work_report,
+    _reports_to_prompt,
+    _report_sources,
+    _build_subtask_report,
+)
 
 
-async def _resolve_checkpoint_id(
-    graph: Any, config: Mapping[str, Any]
-) -> Optional[str]:
-    """读 LangGraph checkpoint_id（AG-6 D8：可得则写，不可得按稳定 key 兜底）。
-
-    只做只读探测；任何异常都返回 ``None``，不得影响挂起/续跑语义。
-    """
-    try:
-        snapshot = await graph.aget_state(config)
-    except Exception as exc:  # noqa: BLE001 - 探测失败按不可得处理
-        logger.debug("读取 checkpoint_id 失败（按 D8 稳定 key 兜底）：%s", type(exc).__name__)
-        return None
-    try:
-        configurable = (getattr(snapshot, "config", None) or {}).get("configurable") or {}
-        checkpoint_id = configurable.get("checkpoint_id")
-    except Exception:  # noqa: BLE001
-        return None
-    return str(checkpoint_id) if checkpoint_id else None
 
 
-async def _emit_checkpoint_saved(
-    *,
-    ctx: TaskRunContext,
-    graph: Any,
-    config: Mapping[str, Any],
-    thread_id: str,
-    node: str,
-    seq_hint: str,
-) -> None:
-    """``checkpoint_saved``：只在 interrupt 挂起时记（AG-6 D8，不按 super-step）。"""
-    checkpoint_id = await _resolve_checkpoint_id(graph, config)
-    fallback = f"task-{ctx.task_id}-{seq_hint}"
-    key_part = checkpoint_id or fallback
-    payload: dict[str, Any] = {
-        "thread_id": thread_id,
-        "node": node,
-        "interrupted": True,
-    }
-    if checkpoint_id:
-        payload["checkpoint_id"] = checkpoint_id
-    else:
-        payload["seq_hint"] = fallback
-    await _emit_semantic_event(
-        "checkpoint_saved",
-        task_id=ctx.task_id,
-        run_id=ctx.run_id,
-        semantic_key=f"checkpoint:{thread_id}:{key_part}:saved",
-        payload=payload,
-        correlation_id=ctx.run_id or None,
-    )
 
 
-async def _emit_checkpoint_resumed(
-    *,
-    ctx: TaskRunContext,
-    graph: Any,
-    config: Mapping[str, Any],
-    thread_id: str,
-    resume_kind: str,
-    seq_hint: str,
-) -> None:
-    """``checkpoint_resumed``：只在 ``Command(resume=...)`` 中断恢复时记（D8）。"""
-    checkpoint_id = await _resolve_checkpoint_id(graph, config)
-    fallback = f"task-{ctx.task_id}-{seq_hint}"
-    key_part = checkpoint_id or fallback
-    payload: dict[str, Any] = {
-        "thread_id": thread_id,
-        "resume_kind": resume_kind,
-    }
-    if checkpoint_id:
-        payload["checkpoint_id"] = checkpoint_id
-    else:
-        payload["seq_hint"] = fallback
-    await _emit_semantic_event(
-        "checkpoint_resumed",
-        task_id=ctx.task_id,
-        run_id=ctx.run_id,
-        semantic_key=f"checkpoint:{thread_id}:{key_part}:resumed",
-        payload=payload,
-        correlation_id=ctx.run_id or None,
-    )
 
 
-def _resume_kind_and_hint(decision: Any) -> tuple[str, str]:
-    """resume 类型 + 稳定 seq_hint（clarify token 只取哈希，不存可重放 token）。"""
-    if isinstance(decision, Mapping) and decision.get("kind") == "run_resume":
-        return "run_resume", "pause"
-    if isinstance(decision, Mapping) and decision.get("resumeToken"):
-        token = str(decision.get("resumeToken") or "")
-        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
-        return "clarify", f"clarify-{digest}"
-    return "plan_confirmation", "plan"
 
 
 def _ag_permission_enabled() -> bool:
@@ -8472,77 +8187,6 @@ async def _report_llm_usage_from_message(
         return None
 
 
-def _build_work_report(state: TaskGraphState, status: str = "done") -> Any:
-    """把一次任务的真实执行轨迹整理成结构化工作简报（``work_reports``）。
-
-    <p><b>只写事实</b>：摘要取最终回复原文，交付物只收 ``file_write`` 成功的那几次，
-    证据逐条来自工具轨迹。``conclusions`` 留空 —— 让模型"总结几条结论"很容易产出
-    听起来对、实际无来源的话；宁可空着，也不给交接的人假依据。</p>
-    """
-    from app.schemas.callback import CallbackReportRequest
-
-    trace: list[dict[str, Any]] = list(state.get("tool_trace") or [])
-    final_output = (state.get("final_output") or "").strip()
-    agent_config = state["agent_config"]
-
-    deliverables: list[dict[str, Any]] = []
-    evidence: list[dict[str, Any]] = []
-    for item in trace[:40]:
-        tool = str(item.get("tool") or "")
-        evidence.append({
-            "tool": tool,
-            "ok": bool(item.get("ok")),
-            "elapsed_ms": item.get("elapsed_ms"),
-            "args": item.get("args") or {},
-            "result": item.get("message") or "",
-        })
-        if tool == "file_write" and item.get("ok"):
-            data = item.get("data") or {}
-            path = str(data.get("path") or "")
-            name = str(data.get("file_name") or path.replace("\\", "/").split("/")[-1] or "")
-            deliverables.append({
-                "type": "file",
-                "name": name,
-                "path": path,
-                "size_bytes": data.get("size"),
-                "source_tool": "file_write",
-            })
-
-    # WB-8 / D4：delegate 子 run 的 work_reports 里追加一段约定键（JSON，不新建表），
-    # 让「子 run 结果协议」可在既有 work_reports.evidence 中追溯；不存正文/堆栈/密钥。
-    if bool(state.get("context_isolated")):
-        evidence.append(
-            {
-                "kind": "agent_run_result_v1",
-                "agent_run_id": state.get("run_id") or None,
-                "task_id": state.get("task_id"),
-                "parent_task_id": state.get("parent_task_id"),
-                "agent_id": state.get("agent_id"),
-                "status": status,
-                "summary_chars": len(final_output),
-                "usage": {
-                    "tokens_used": int(state.get("tokens_used") or 0),
-                    "is_estimated": True,
-                },
-                "checkpoint_refs": [],
-                "checkpoint_status": "unavailable",
-                "diff": {"available": False, "reason": "wb8_no_worktree"},
-            }
-        )
-
-    return CallbackReportRequest(
-        # 幂等键按任务固定：同一任务重复回调不会堆出多份简报
-        request_id=f"report-{state['task_id']}",
-        workspace_id=agent_config.workspace_id,
-        agent_id=state["agent_id"],
-        task_id=state["task_id"],
-        status=status,
-        summary=final_output[:1000] or "任务已完成（模型未给出文字摘要）",
-        deliverables=deliverables or None,
-        conclusions=None,
-        evidence=evidence or None,
-        open_issues=None,
-    )
 
 
 async def _report_task_plan(
@@ -9454,38 +9098,8 @@ class ManagerAgent:
         }
 
 
-def _reports_to_prompt(reports: Sequence[dict[str, Any]]) -> str:
-    """把结构化报告序列化为给管理者的紧凑提示文本（含来源标注）。"""
-    import json
-
-    lines: list[str] = []
-    for r in reports:
-        lines.append(
-            json.dumps(
-                {
-                    "task_id": r.get("task_id"),
-                    "agent_id": r.get("agent_id"),
-                    "status": r.get("status"),
-                    "summary": r.get("summary"),
-                    "conclusions": r.get("conclusions") or [],
-                    "open_issues": r.get("open_issues") or [],
-                },
-                ensure_ascii=False,
-            )
-        )
-    return "\n".join(lines)
 
 
-def _report_sources(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """逐条报告来源（**保留来源**，不得因雷同即认定正确）。"""
-    return [
-        {
-            "task_id": r.get("task_id"),
-            "agent_id": r.get("agent_id"),
-            "status": r.get("status"),
-        }
-        for r in reports
-    ]
 
 
 def _collect_open_issues(reports: Sequence[dict[str, Any]]) -> list[Any]:
@@ -9670,39 +9284,6 @@ async def _run_worker_subtask(
     }
 
 
-def _build_subtask_report(
-    subtask: Subtask,
-    *,
-    runner_result: Optional[dict[str, Any]] = None,
-) -> dict[str, Any]:
-    """把子任务终态组装为**结构化工作报告**（字段对齐 M1-F ``work_reports``）。
-
-    WB-8：``runner_result`` 额外携带的 ``tool_trace/tokens_used`` 以 additive 键透传，
-    供 delegate 收集 D4 的 artifacts/usage/evidence；旧 supervisor 汇总忽略这些键。
-    """
-    status = subtask.status
-    output = (runner_result or {}).get("output") if runner_result else subtask.result
-    report = {
-        "task_id": subtask.task_id,
-        "parent_task_id": subtask.parent_task_id,
-        "agent_id": subtask.agent_id,
-        "status": "done" if status == "done" else status,
-        "summary": (output or subtask.result or subtask.error or subtask.description or "")[:500],
-        "deliverables": [],
-        "conclusions": [],
-        "evidence": [{"source": "worker", "task_id": subtask.task_id, "agent_id": subtask.agent_id}],
-        "open_issues": [] if status == "done" else [subtask.error or status],
-    }
-    if runner_result:
-        report["tool_trace"] = list(runner_result.get("tool_trace") or [])
-        report["tokens_used"] = int(runner_result.get("tokens_used") or 0)
-        # WB-13：预算/完成闸结果随报告透传（delegate D4 与父汇总用；旧路径无这些键）
-        report["budget_exceeded"] = bool(runner_result.get("budget_exceeded"))
-        if runner_result.get("token_budget") is not None:
-            report["token_budget"] = int(runner_result.get("token_budget"))
-        if runner_result.get("verification_blockers"):
-            report["verification_blockers"] = list(runner_result.get("verification_blockers"))
-    return report
 
 
 async def _persist_subtask_status(subtask: Subtask) -> None:
