@@ -14,7 +14,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { PageResult } from '@/api/request'
 import type { EventItem, EventPageData } from '@/api/events'
 import type {
-  ConversationMessage,
   PendingToolPermission,
   TaskDetail,
   TaskListItem

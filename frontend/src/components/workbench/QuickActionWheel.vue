@@ -55,7 +55,8 @@ const STAGGER_CLOSE = 24
 
 /** aria-controls 用的稳定 id（同页多实例不冲突） */
 let seq = 0
-const menu_id = `quick-wheel-menu-${++seq}`
+seq += 1
+const menu_id = `quick-wheel-menu-${seq}`
 
 const open = ref(false)
 const root_ref = ref<HTMLDivElement | null>(null)
@@ -136,14 +137,18 @@ function on_keydown(event: KeyboardEvent): void {
   if (!list.length) return
   const active = document.activeElement
   const current = list.indexOf(active as HTMLButtonElement)
-  let next = 0
-  if (event.key === 'Home') next = 0
-  else if (event.key === 'End') next = list.length - 1
-  else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-    next = current < 0 ? 0 : (current + 1) % list.length
-  } else {
-    next = current <= 0 ? list.length - 1 : current - 1
-  }
+  const next =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? list.length - 1
+        : event.key === 'ArrowDown' || event.key === 'ArrowRight'
+          ? current < 0
+            ? 0
+            : (current + 1) % list.length
+          : current <= 0
+            ? list.length - 1
+            : current - 1
   event.preventDefault()
   list[next]?.focus()
 }
