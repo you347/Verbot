@@ -12,6 +12,13 @@
   box-sizing: border-box;
 }
 
+/* React 页面宿主（createReactPage 产出）：撑满 router-view，页面内部自己滚 */
+.vbr-host {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
 html,
 body,
 #app {

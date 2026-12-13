@@ -53,7 +53,7 @@ function reset_fonts(): void {
 
 function reset_all(): void {
   ui.resetFonts()
-  ui.setSidebarWidth(272)
+  ui.setSidebarWidth(208)
   ElMessage.success('外观设置已恢复默认')
 }
 </script>

@@ -15,9 +15,10 @@
  */
 import { computed, ref, watch } from 'vue'
 import { getOutputContent, listOutputs, type OutputItem } from '@/api/resource'
-import { count_lines, diff_lines, type DiffRow } from '@/utils/diff'
+import { count_lines, diff_lines } from '@/utils/diff'
 import { format_datetime } from '@/utils/format'
 import FileName from '@/components/FileName.vue'
+import BeUIFileDiff from '@/components/beui/BeUIFileDiff.vue'
 
 interface Props {
   visible: boolean
@@ -42,61 +43,25 @@ const candidates = ref<OutputItem[]>([])
 /** 当前选中的对照版本 */
 const left = ref<OutputItem | null>(null)
 
-/** 未改动区域的折叠半径（上下各保留几行） */
-const CONTEXT = 3
-/** 已展开的折叠块起始下标集合 */
-const expanded = ref<Set<number>>(new Set())
-
 const result = computed(() => diff_lines(left_text.value, right_text.value))
 
-interface FoldRow {
-  kind: 'fold'
-  count: number
-  from: number
-}
-type DisplayRow = DiffRow | FoldRow
-
-const display_rows = computed<DisplayRow[]>(() => {
-  const rows = result.value.rows
-  const out: DisplayRow[] = []
-  let i = 0
-  while (i < rows.length) {
-    if (rows[i].kind !== 'same') {
-      out.push(rows[i])
-      i += 1
-      continue
-    }
-    let j = i
-    while (j < rows.length && rows[j].kind === 'same') j += 1
-    const run = j - i
-    const keep_head = i === 0 ? CONTEXT * 2 : CONTEXT
-    const keep_tail = j === rows.length ? CONTEXT * 2 : CONTEXT
-    const foldable = run - keep_head - keep_tail
-
-    if (foldable > 0 && !expanded.value.has(i)) {
-      for (let k = 0; k < keep_head; k += 1) out.push(rows[i + k])
-      out.push({ kind: 'fold', count: foldable, from: i + keep_head })
-      for (let k = 0; k < keep_tail; k += 1) out.push(rows[j - keep_tail + k])
-    } else {
-      for (let k = i; k < j; k += 1) out.push(rows[k])
-    }
-    i = j
-  }
-  return out
+/** beUI FileDiff 只支持这 6 种语法；未知扩展名收敛到 text。 */
+const diff_language = computed<'bash' | 'diff' | 'json' | 'text' | 'tsx' | 'typescript'>(() => {
+  const name = String(props.target?.file_name ?? '').toLowerCase()
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
+  if (ext === 'json') return 'json'
+  if (ext === 'diff' || ext === 'patch') return 'diff'
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return 'bash'
+  if (ext === 'ts') return 'typescript'
+  if (['tsx', 'jsx', 'js', 'mjs', 'cjs', 'vue'].includes(ext)) return 'tsx'
+  return 'text'
 })
-
-function unfold(from: number): void {
-  const next = new Set(expanded.value)
-  next.add(from)
-  expanded.value = next
-}
 
 /** 拉两份内容并计算 */
 async function load_pair(): Promise<void> {
   if (!left.value || !props.target) return
   loading.value = true
   error.value = ''
-  expanded.value = new Set()
   try {
     const [a, b] = await Promise.all([
       getOutputContent(left.value.id),
@@ -266,31 +231,14 @@ const overwritten = computed(
         <div v-else-if="identical" class="body__state mono">两份内容完全一致</div>
         <div v-else-if="!result.rows.length" class="body__state mono">没有可对比的内容</div>
 
-        <div v-else class="diff">
-          <div class="diff__head mono">
-            <span class="diff__col diff__col--no">旧</span>
-            <span class="diff__col diff__col--no">新</span>
-            <span class="diff__col diff__col--mark" />
-            <span class="diff__col">内容</span>
-          </div>
-
-          <div class="diff__scroll">
-            <template v-for="(row, idx) in display_rows" :key="idx">
-              <button v-if="row.kind === 'fold'" type="button" class="fold" @click="unfold(row.from)">
-                <span class="fold__rule" aria-hidden="true" />
-                <span class="fold__text mono">展开 {{ row.count }} 行未改动</span>
-                <span class="fold__rule" aria-hidden="true" />
-              </button>
-
-              <div v-else class="line" :class="`is-${row.kind}`">
-                <span class="line__no mono">{{ row.left_no ?? '' }}</span>
-                <span class="line__no mono">{{ row.right_no ?? '' }}</span>
-                <span class="line__mark" aria-hidden="true" />
-                <span class="line__text">{{ row.text || '\u00a0' }}</span>
-              </div>
-            </template>
-          </div>
-        </div>
+        <!-- 行级差异交给 beUI FileDiff：+/- 着色、双行号、复制、限高滚动内建 -->
+        <BeUIFileDiff
+          v-else
+          :file="target?.file_name ?? ''"
+          :rows="result.rows"
+          :language="diff_language"
+          :copy-text="right_text"
+        />
       </div>
 
       <div v-if="error" class="note mono">{{ error }}</div>

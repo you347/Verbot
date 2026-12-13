@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * 全局左侧栏（272px，全路由唯一侧栏）：品牌 + 新建任务 + 后台任务计数胶囊 + 可折叠会话列表 + 分组导航 + 底部账号区。
+ * 全局左侧栏（图标模式，默认 208px，全路由唯一侧栏）：品牌 + 新建任务 + 后台任务计数胶囊 + 项目工作树 + 分组导航 + 底部账号区。
+ * 菜单项只显示图标（名称走 title 悬停）；项目工作树保留文字。
  *
  * P4.5 起侧栏一行 = 一个 Session（不是一条任务）：数据源是 GET /api/v1/sessions
  * （见 stores/session.ts），点击进入 /chat/{session_id}，会话内的多轮任务在聊天页
@@ -254,7 +255,7 @@ async function act_rename(): Promise<void> {
   const item = menu.value.item
   close_menu()
   if (!item) return
-  let title = ''
+  let title: string
   try {
     const result = await ElMessageBox.prompt('请输入新的会话标题', '重命名会话', {
       inputValue: item.title,
@@ -396,7 +397,7 @@ const theme_label = computed(() =>
 </script>
 
 <template>
-  <aside class="side" :class="{ 'is-open': open }" aria-label="主导航">
+  <aside class="side side--icons" :class="{ 'is-open': open, 'is-collapsed': ui.side_collapsed }" aria-label="主导航">
     <div class="side__brand">
       <RouterLink to="/dashboard" class="side__brand-link" aria-label="Verbot 任务栏">
         <span class="side__mark" aria-hidden="true" />
@@ -421,7 +422,13 @@ const theme_label = computed(() =>
 
     <div class="side__scroll">
       <div class="side__new">
-        <button type="button" class="side__new-btn" @click="start_new_task">
+        <button
+          type="button"
+          class="side__new-btn"
+          title="新建任务"
+          aria-label="新建任务"
+          @click="start_new_task"
+        >
           <AppIcon name="plus" :size="16" />
           <span>新建任务</span>
         </button>
@@ -516,7 +523,7 @@ const theme_label = computed(() =>
     </div>
 
     <div class="side__foot">
-      <RouterLink to="/usage" class="side__upgrade">
+      <RouterLink to="/usage" class="side__upgrade" title="用量与额度">
         <AppIcon name="sparkle" :size="18" />
         <span class="side__upgrade-txt">
           <b>用量与额度</b>
@@ -595,6 +602,26 @@ const theme_label = computed(() =>
   border-right: 1px solid var(--shell-border);
 }
 
+/* 桌面端折叠：宽度弹回 0（Q弹过冲在展开时可见）；窄屏抽屉不受影响 */
+@media (min-width: 769px) {
+  .side {
+    overflow: hidden;
+    transition:
+      width 360ms cubic-bezier(0.22, 1.45, 0.36, 1),
+      border-right-width 240ms var(--ease-out);
+  }
+  .side.is-collapsed {
+    width: 0;
+    border-right-width: 0;
+    /* 收起后不参与键盘焦点；延迟到宽度动画结束再隐藏 */
+    visibility: hidden;
+    transition:
+      width 360ms cubic-bezier(0.22, 1.45, 0.36, 1),
+      border-right-width 240ms var(--ease-out),
+      visibility 0s 360ms;
+  }
+}
+
 /* ---------- 品牌区 52px ---------- */
 .side__brand {
   flex: none;
@@ -671,7 +698,7 @@ const theme_label = computed(() =>
 }
 /* 抽屉模式才有"收起"按钮 */
 .side__close {
-  display: none;
+  display: inline-flex;
 }
 
 /* ---------- 导航滚动区 ---------- */
@@ -1194,12 +1221,17 @@ const theme_label = computed(() =>
     bottom: 0;
     left: 0;
     z-index: 60;
-    transform: translateX(-100%);
-    transition: transform 200ms var(--ease-out);
+    transform: translateX(-102%) scale(0.985);
+    transform-origin: left center;
+    /* Q弹：过冲曲线让抽屉打开时向右轻弹一下，收起时顺滑退出 */
+    transition:
+      transform 360ms cubic-bezier(0.22, 1.45, 0.36, 1),
+      box-shadow 240ms var(--ease-out);
+    will-change: transform;
     box-shadow: var(--shadow-lg);
   }
   .side.is-open {
-    transform: none;
+    transform: translateX(0) scale(1);
   }
   .side__close {
     display: inline-flex;
@@ -1210,5 +1242,61 @@ const theme_label = computed(() =>
   .side {
     transition: none;
   }
+}
+
+/* ==========================================================================
+ * 图标模式（2026-12-13）：菜单只保留图标，名称走 title 悬停；
+ * 项目工作树保留文字与原有布局，不受此模式影响。
+ * ========================================================================== */
+.side--icons :deep(.snav) {
+  position: relative;
+  justify-content: flex-start;
+  padding: 0 8px;
+}
+.side--icons :deep(.snav__label),
+.side--icons :deep(.snav__count) {
+  display: none;
+}
+.side--icons :deep(.snav__badge) {
+  position: absolute;
+  top: 3px;
+  left: 24px;
+  right: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+.side--icons .side__caption {
+  display: none;
+}
+.side--icons .side__group + .side__group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--shell-border);
+}
+.side--icons .side__new {
+  display: flex;
+  justify-content: flex-start;
+  padding: 2px 0 4px;
+}
+.side--icons .side__new-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--radius-pill, 999px);
+  justify-content: center;
+}
+.side--icons .side__new-btn span {
+  display: none;
+}
+
+/* 底部额度入口也只留图标（名称走 title 悬停） */
+.side--icons .side__upgrade {
+  justify-content: flex-start;
+  padding: 6px 8px;
+}
+.side--icons .side__upgrade-txt {
+  display: none;
 }
 </style>

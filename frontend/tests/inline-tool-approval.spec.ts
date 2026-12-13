@@ -337,10 +337,10 @@ describe('Lane C AppLayout · workbench 抑制全局弹窗（源码门禁）', (
     expect(LAYOUT).toContain("route.path.startsWith('/chat/')")
   })
 
-  it('PlanReviewDialog 与工具审批同口径：当前任务内联、其他任务弹窗', () => {
-    expect(LAYOUT).toMatch(
-      /<PlanReviewDialog\s+v-if="task_store\.plan_review && !\(is_workbench && pending_plan_is_current\)"/
-    )
+  it('PlanReviewDialog 与工具审批同口径：只读计划不弹窗；当前任务内联、其他任务弹窗', () => {
+    expect(LAYOUT).toContain('<PlanReviewDialog')
+    expect(LAYOUT).toContain('!task_store.plan_review.readonly')
+    expect(LAYOUT).toContain('!(is_workbench && pending_plan_is_current)')
     expect(LAYOUT).toContain('const pending_plan_is_current = computed(')
   })
 })

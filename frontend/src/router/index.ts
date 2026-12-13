@@ -76,13 +76,21 @@ const routes: RouteRecordRaw[] = [
           {
             path: 'models',
             name: 'settings_models',
-            component: () => import('@/views/Models.vue'),
+            // React 重构页：src/react/pages/Models.tsx
+            component: () =>
+              import('@/react/host/createReactPage').then((m) =>
+                m.createReactPage(() => import('@/react/pages/Models'))
+              ),
             meta: { title: '模型与思考' }
           },
           {
             path: 'tools',
             name: 'settings_tools',
-            component: () => import('@/views/Tools.vue'),
+            // React 重构样板页：页面本体在 src/react/pages/Tools.tsx
+            component: () =>
+              import('@/react/host/createReactPage').then((m) =>
+                m.createReactPage(() => import('@/react/pages/Tools'))
+              ),
             meta: { title: '工具中心' }
           },
           {
@@ -119,7 +127,11 @@ const routes: RouteRecordRaw[] = [
           {
             path: 'help',
             name: 'settings_help',
-            component: () => import('@/views/Help.vue'),
+            // React 重构页：src/react/pages/Help.tsx
+            component: () =>
+              import('@/react/host/createReactPage').then((m) =>
+                m.createReactPage(() => import('@/react/pages/Help'))
+              ),
             meta: { title: '帮助与关于' }
           }
         ]
@@ -283,6 +295,14 @@ const routes: RouteRecordRaw[] = [
     name: 'pet',
     component: () => import('@/views/PetWindow.vue'),
     meta: { requiresAuth: true, title: '悬浮助手' }
+  },
+  {
+    // beUI 组件廊（React 岛）：验证内置组件在 Verbot 主题下可用。
+    // 不挂 AppLayout，避免 Vue 全局样式干扰 React 组件测量。
+    path: '/beui',
+    name: 'beui',
+    component: () => import('@/views/BeUIGallery.vue'),
+    meta: { requiresAuth: false, title: 'beUI 组件库' }
   },
   {
     // 兜底：未匹配路径回工作台

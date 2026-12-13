@@ -27,12 +27,13 @@ import ClarifyCard from '@/components/workbench/ClarifyCard.vue'
 import QueueBar from '@/components/workbench/QueueBar.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
 import QuickActionWheel from '@/components/workbench/QuickActionWheel.vue'
-import RightWorkspace from '@/components/workbench/RightWorkspace.vue'
-import RightInsightsPanel from '@/components/workbench/RightInsightsPanel.vue'
+import WorkspaceZoneHost from '@/components/workbench/WorkspaceZoneHost.vue'
+import InsightsZoneHost from '@/components/workbench/InsightsZoneHost.vue'
 import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import { resolveWorkspace } from '@/api/workspace'
 import { desktop_open_in_explorer, is_desktop } from '@/api/desktop'
 import { request_plan_edit } from '@/components/workbench/planEditor'
+import { run_workspace_command } from '@/react/host/workspaceController'
 import { useTurnNav } from '@/composables/useTurnNav'
 import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'
 import { useClarifyStore } from '@/stores/clarify'
@@ -116,7 +117,7 @@ const composer_agent_id = ref<number | null>(null)
  * 数据源 = Agent 详情的 model_id；切换会 PUT /agents/{id} 持久化，只影响下一轮任务。
  */
 const composer_model_id = ref<number | null>(null)
-/** 当前 Agent 的上下文上限（null=模型最大窗口；下一轮任务生效） */
+/** 当前 Agent 的上下文预算（null=默认；下一轮任务生效） */
 const composer_max_context = ref<number | null>(null)
 /** 当前 Agent 的思考档位覆盖（null=跟随模型默认） */
 const composer_thinking_level = ref<string | null>(null)
@@ -273,7 +274,7 @@ async function persist_context(value: number | null): Promise<void> {
 const composer_workspace = ref('')
 /** 新建任务所属项目（2026-12-11）：工作区由项目派生，未选项目不允许发送 */
 const composer_project_id = ref<number | null>(null)
-const composer_mode = ref<'plan' | 'goal'>('plan')
+const composer_mode = ref<'plan' | 'goal'>('goal')
 /** 新任务权限模式（手动 / 自动 / 完全访问）；仅新建任务时下发 */
 const composer_permission = ref<PermissionMode>('workspace_write')
 
@@ -285,13 +286,11 @@ const PERMISSION_MODES: readonly PermissionMode[] = [
 ]
 
 /**
- * 恢复任务创建时的计划/自主模式与权限模式。
- * 任务详情是权威来源；旧任务没有 permission_mode 时保留当前值，不伪造历史选择。
+ * 恢复任务创建时的权限模式。
+ * 任务默认直接执行（goal）：不再把旧任务的 plan 模式带回输入条，
+ * 避免旧会话的下一轮新任务又落回「计划确认」。任务详情仍是权限的权威来源。
  */
 function apply_task_composer_settings(task: TaskDetail): void {
-  if (task.command_mode === 'plan' || task.command_mode === 'goal') {
-    composer_mode.value = task.command_mode
-  }
   const mode = task.permission_mode
   if (mode && PERMISSION_MODES.includes(mode)) {
     composer_permission.value = mode
@@ -587,20 +586,20 @@ const waiting_input = computed(
  */
 const composer_hint = computed(() => {
   if (budget_stopped.value) {
-    return '预算已用尽，无法在此续跑：请在「用量与成本」调高预算后重试，或新建任务。'
+    return '预算已用尽：请在「用量与成本」调高预算，或新建任务。'
   }
   if (waiting_input.value) {
-    return '当前任务正在等待输入：发送将直接回复它（同一个 session，不新增任务）。'
+    return '任务正在等待输入：发送即回复，不新增任务。'
   }
   if (run_active.value) {
-    return '当前轮次运行中：发送将加入队列；点队列项 ∧ 可在步骤边界插话。'
+    return '运行中：发送将加入队列，可在步骤边界插话。'
   }
   const task = task_store.current_task
   if (task) {
     const name = agent_store.agentNameMap[task.agent_id] || `#${task.agent_id}`
-    return `继续对话：沿用 Agent「${name}」与当前工作区；再发一条会归并到侧栏同一会话行。`
+    return `继续对话：沿用 Agent「${name}」与当前工作区。`
   }
-  return '描述任务后发送：将创建任务并执行（执行 Agent + 命令模式 + 工作区），随后由实时事件填充会话。'
+  return ''
 })
 
 /**
@@ -817,12 +816,39 @@ const right_workspace_ref = ref<{
   open_terminal_tab: () => void
   open_sites_tab: () => void
   open_side_chat: () => void
+  open_spec: (seed?: string) => void
   open_browser: (url?: string) => void
   open_workspace: () => void
 } | null>(null)
 
 function open_preview(output: OutputItem): void {
   right_workspace_ref.value?.open_output(output)
+}
+
+/**
+ * 输入条 ＋ 菜单里的区域命令：先确保右栏/抽屉可见，再下发命令。
+ * 窄屏抽屉首次打开时 React 还没挂载，run_workspace_command 会排队到登记后补发。
+ */
+function on_composer_open_zone(
+  zone: 'sidechat' | 'browser' | 'spec',
+  seed?: string
+): void {
+  if (narrow.value) tracker_drawer.value = true
+  else tracker_visible.value = true
+  run_workspace_command((commands) => {
+    if (zone === 'sidechat') commands.open_side_chat()
+    else if (zone === 'browser') commands.open_browser()
+    else commands.open_spec(seed)
+  })
+}
+
+/** 规格面板「用规格创建任务」：填入输入条并聚焦，不自动发送 */
+function apply_spec_to_composer(text: string): void {
+  composer_text.value = text
+  void nextTick(() => {
+    const el = document.querySelector<HTMLTextAreaElement>('.composer__box textarea')
+    el?.focus()
+  })
 }
 
 /** 会话消息里的链接：网页 → 浏览器标签；文件路径 → 文件标签 */
@@ -1007,6 +1033,15 @@ function toggle_tracker(): void {
   } catch {
     // 隐私模式下只失去持久化
   }
+}
+
+/** 顶栏侧栏开关：窄屏开抽屉，桌面端折叠/展开左侧栏 */
+function on_toggle_sidebar(): void {
+  if (narrow.value) {
+    ui.toggleSide()
+    return
+  }
+  ui.toggleSideCollapsed()
 }
 
 let mq_narrow: MediaQueryList | null = null
@@ -1207,6 +1242,8 @@ function start_new_task(): void {
   stop_task_poll()
   selected_task_id.value = null
   task_store.current_task = null
+  // 新任务默认直接执行（goal），不再进入计划确认
+  composer_mode.value = 'goal'
   // 新聊天区 = 新会话：清空 stores/session 的当前会话与消息/任务，第一次提交时生成 session_id
   session_store.reset_current()
   composer_text.value = ui.composer_prefill || ''
@@ -1338,9 +1375,11 @@ async function handle_submit(text: string): Promise<void> {
     if (data.action === 'created') {
       ElMessage.success(
         composer_mode.value === 'plan'
-          ? '已开启新一轮执行（计划待确认）'
+          ? '已开启只读计划任务（不写文件，会向你确认细节）'
           : '已开启新一轮执行'
       )
+      // Plan 只作用于本轮任务；新任务默认回到直接执行
+      composer_mode.value = 'goal'
     } else {
       ElMessage.success('已发送到当前任务')
     }
@@ -1455,6 +1494,29 @@ const queue_bar_ref = ref<{
 const queue_task_id = computed(() => task_store.current_task?.id ?? session_latest.value?.id ?? null)
 const queue_run_active = computed(() => run_active.value)
 const queue_run_status = computed(() => session_run_status.value || null)
+
+/**
+ * 当前等待用户回复的澄清卡 → 渲染到输入框上方（参考图：问题 + 编号选项 + 其他 + 跳过/提交）。
+ * 时间线里只保留「正在向用户提问」状态条，交互统一收到这里。
+ */
+const composer_clarify = computed(() => {
+  // 空态/新任务不弹他人会话的挂起问题：必须有选中任务，且取该任务自己的卡
+  const task_id = selected_task_id.value
+  if (task_id == null) return null
+  const entry = clarify_store.active_clarify_for(task_id)
+  if (!entry) return null
+  return {
+    cardId: entry.cardId,
+    round: entry.round,
+    slots: entry.slots,
+    questions: entry.questions,
+    resumeToken: entry.resumeToken,
+    allowOther: true,
+    defaultIfSkipped: entry.defaultIfSkipped,
+    status: entry.status,
+    assumptionNote: entry.assumptionNote
+  }
+})
 
 /** 历史/实时消息里出现 metadata.clarify → 入 clarify slice（同 (task,resumeToken) 只 apply 一次） */
 const seen_clarify = new Set<string>()
@@ -1758,7 +1820,7 @@ watch(
         :total_steps="live.total ?? steps.length"
         :tracker_visible="narrow ? tracker_drawer : tracker_visible"
         @toggle_tracker="toggle_tracker"
-        @toggle_sidebar="ui.toggleSide()"
+        @toggle_sidebar="on_toggle_sidebar"
       />
 
       <div v-if="error_message" class="wb__error">
@@ -1793,6 +1855,7 @@ watch(
             v-model:permission_mode="composer_permission"
             v-model:text="composer_text"
             :agents="agent_options"
+            :task_id="selected_task_id"
             v-model:attachments="composer_attachments"
             :disabled="composer_disabled"
             :submitting="submitting"
@@ -1810,6 +1873,7 @@ watch(
             @model-change="handle_model_change"
             @context-change="handle_context_change"
             @thinking-change="handle_thinking_change"
+            @open-zone="on_composer_open_zone"
             @submit="handle_submit"
           />
         </div>
@@ -1950,9 +2014,9 @@ watch(
           @pause="handle_pause"
           @resume="handle_resume"
         >
-          <!-- SE-6F：澄清卡挂 SE-5 任务卡内联插槽（不跳转/不新页、非阻塞） -->
+          <!-- SE-6F：时间线只保留「正在向用户提问」状态条，交互在输入框上方 -->
           <template #task-clarify="{ clarify, card, task }">
-            <ClarifyCard :clarify="clarify" :card="card" :task="task" />
+            <ClarifyCard :clarify="clarify" :card="card" :task="task" variant="status" />
           </template>
         </ConversationPanel>
 
@@ -2008,6 +2072,10 @@ watch(
               @resume-flush="flush_outbox"
             />
           </div>
+          <!-- 提问面板：调用成功后从输入框上方弹出（不锁输入、可继续发消息） -->
+          <div v-if="composer_clarify" class="wb__clarify" data-wb-clarify>
+            <ClarifyCard :clarify="composer_clarify" variant="composer" />
+          </div>
           <ComposerBar
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
@@ -2015,6 +2083,7 @@ watch(
             v-model:permission_mode="composer_permission"
             v-model:text="composer_text"
             :agents="agent_options"
+            :task_id="selected_task_id"
             v-model:attachments="composer_attachments"
             :disabled="composer_disabled"
             :submitting="submitting"
@@ -2034,6 +2103,7 @@ watch(
             @thinking-change="handle_thinking_change"
             :can_stop="can_stop"
             :stop_phase="stop_phase === 'idle' || stop_phase === 'requested' ? stop_phase : 'idle'"
+            @open-zone="on_composer_open_zone"
             @submit="handle_submit"
             @stop="handle_stop"
           />
@@ -2042,10 +2112,11 @@ watch(
     </div>
 
     <!-- 右栏：≥1320 浏览器式标签工作区 + 第二右栏（洞察） -->
-    <RightWorkspace
-      v-if="!narrow && tracker_visible"
+    <WorkspaceZoneHost
+      v-if="!narrow"
       ref="right_workspace_ref"
       class="wb__tracker"
+      :visible="tracker_visible"
       :task="header"
       :steps="steps"
       :outputs="outputs"
@@ -2062,11 +2133,13 @@ watch(
       @edit_plan="handle_edit_plan"
       @preview="open_preview"
       @open-insights="set_insights_open(true)"
+      @use_spec="apply_spec_to_composer"
       @close="toggle_tracker"
     />
 
-    <RightInsightsPanel
-      v-if="!narrow && tracker_visible"
+    <InsightsZoneHost
+      v-if="!narrow"
+      :enabled="tracker_visible"
       :visible="insights_open"
       :task="header"
       :session_tasks="session_tasks"
@@ -2089,7 +2162,7 @@ watch(
         <div v-if="narrow && tracker_drawer" class="wb-drawer-root">
           <div class="wb-drawer-mask" @click="tracker_drawer = false" />
           <aside class="wb-drawer">
-            <RightWorkspace
+            <WorkspaceZoneHost
               overlay
               :task="header"
               :steps="steps"
@@ -2106,6 +2179,7 @@ watch(
               @retry="handle_retry"
               @edit_plan="handle_edit_plan"
               @preview="open_preview"
+              @use_spec="apply_spec_to_composer"
               @close="tracker_drawer = false"
             />
           </aside>
@@ -2186,7 +2260,7 @@ watch(
   align-items: center;
   justify-content: center;
   overflow-y: auto;
-  padding: clamp(32px, 6vh, 64px) 16px 56px;
+  padding: clamp(24px, 4vh, 48px) 16px 40px;
 }
 
 .empty__hero {
@@ -2195,7 +2269,7 @@ watch(
   max-width: 800px;
   display: flex;
   justify-content: center;
-  margin: 0 0 clamp(28px, 4.5vh, 40px);
+  margin: 0 0 clamp(20px, 3vh, 28px);
 }
 
 /* 环境点阵层：低透明度装饰，压在标题/Composer 之下，永不拦截点击 */
@@ -2227,6 +2301,7 @@ watch(
   font-weight: 400;
   letter-spacing: -0.01em;
   line-height: 1.25;
+  text-wrap: balance;
   color: var(--text, #ececec);
 }
 
@@ -2244,7 +2319,7 @@ watch(
   flex-wrap: wrap;
   justify-content: center;
   gap: 6px;
-  margin-top: 18px;
+  margin-top: 14px;
   max-width: 800px;
 }
 
@@ -2254,7 +2329,7 @@ watch(
   z-index: 1;
   display: flex;
   justify-content: center;
-  margin-top: 20px;
+  margin-top: 14px;
   padding-bottom: 4px;
 }
 
@@ -2559,6 +2634,12 @@ watch(
   padding: 8px 16px 16px;
 }
 
+/* 提问面板：贴在输入框上方，宽度与输入条一致 */
+.wb__clarify {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
 /* 输入区上沿的轻微渐变遮罩：让滚动中的消息在 Composer 前自然淡出，
    只是一层背景（pointer-events: none），不遮挡内容、不改变点击区域。 */
 .wb__composer::before {
@@ -2631,7 +2712,7 @@ watch(
 }
 .wb-drawer-enter-active .wb-drawer,
 .wb-drawer-leave-active .wb-drawer {
-  transition: transform 220ms cubic-bezier(0.1, 0.9, 0.2, 1);
+  transition: transform 320ms cubic-bezier(0.22, 1.45, 0.36, 1);
 }
 .wb-drawer-enter-from,
 .wb-drawer-leave-to {
@@ -2639,7 +2720,7 @@ watch(
 }
 .wb-drawer-enter-from .wb-drawer,
 .wb-drawer-leave-to .wb-drawer {
-  transform: translateX(24px);
+  transform: translateX(48px) scale(0.97);
 }
 
 /* ======================= 窄屏（<768） ======================= */

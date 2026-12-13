@@ -14,7 +14,8 @@ import { ref } from 'vue'
 
 const THEME_KEY = 'verbot-theme'
 const FONTS_KEY = 'verbot-fonts'
-const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width'
+const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width-v2'
+const SIDEBAR_COLLAPSED_KEY = 'verbot.sidebar.collapsed'
 
 export type Theme = 'dark' | 'light'
 
@@ -78,7 +79,17 @@ function read_fonts(): FontSettings {
 function read_sidebar_width(): number {
   const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
   if (Number.isFinite(raw) && raw >= 200 && raw <= 360) return raw
-  return 272
+  // 图标模式默认更窄；项目树仍保留文字，208 足够放下两级名称。
+  return 208
+}
+
+/** 桌面端左侧栏折叠偏好（>768px 生效；默认展开） */
+function read_sidebar_collapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
 }
 
 /** 触发元素的视口矩形（用于弹层就近定位） */
@@ -101,6 +112,8 @@ export const useUiStore = defineStore('ui', () => {
   const notification_open = ref(false)
   /** 全局左侧栏抽屉（≤768px 由抽屉承载，工作台顶栏的侧栏按钮也走这里） */
   const side_open = ref(false)
+  /** 桌面端左侧栏折叠（>768px 生效；持久化，默认展开） */
+  const side_collapsed = ref(read_sidebar_collapsed())
   /** 工作台输入条的预填文本（由技能页等页面写入，Dashboard 消费后清空） */
   const composer_prefill = ref('')
   const user_menu_anchor = ref<UserMenuAnchor | null>(null)
@@ -147,7 +160,7 @@ export const useUiStore = defineStore('ui', () => {
     persistFonts()
   }
 
-  /** 左侧栏宽度（P3）：200–360，双击复位由调用方传 272 */
+  /** 左侧栏宽度（P3）：200–360，双击复位由调用方传 208 */
   function setSidebarWidth(value: number): void {
     const clamped = Math.min(360, Math.max(200, Math.round(value)))
     sidebar_width.value = clamped
@@ -249,6 +262,16 @@ export const useUiStore = defineStore('ui', () => {
     side_open.value = !side_open.value
   }
 
+  /** 桌面端折叠/展开左侧栏；持久化偏好，下次打开沿用 */
+  function toggleSideCollapsed(): void {
+    side_collapsed.value = !side_collapsed.value
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, side_collapsed.value ? '1' : '0')
+    } catch {
+      /* 隐私模式/禁用存储：只影响下次启动的偏好，不阻塞切换 */
+    }
+  }
+
   /** 弹层内联定位：触发元素在视口下半部时弹出到其上方，否则到其下方；水平对齐触发元素左缘 */
   function userMenuStyle(): Record<string, string> {
     const a = user_menu_anchor.value
@@ -304,6 +327,8 @@ export const useUiStore = defineStore('ui', () => {
     openSide,
     closeSide,
     toggleSide,
+    side_collapsed,
+    toggleSideCollapsed,
     composer_prefill,
     userMenuStyle
   }

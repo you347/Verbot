@@ -25,6 +25,7 @@ import {
   type WorkspaceFilePreviewData,
   type WorkspaceFileTicketData
 } from '@/api/workspaceFile'
+import BeUIFileCode from '@/components/beui/BeUIFileCode.vue'
 
 const props = defineProps<{
   task_id: number
@@ -55,6 +56,22 @@ const kind = computed(() => {
 const ext = computed(() => file_extension(props.path))
 const name = computed(() => file_basename(props.path))
 
+/**
+ * 代码高亮语言：beUI 只内置 bash/diff/json/text/tsx/typescript 六种语法，
+ * 其余扩展名一律收敛到 text —— 传未知语言会让 shiki 抛错。
+ */
+const code_language = computed<
+  'bash' | 'diff' | 'json' | 'text' | 'tsx' | 'typescript'
+>(() => {
+  const e = ext.value
+  if (e === 'json') return 'json'
+  if (e === 'diff' || e === 'patch') return 'diff'
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(e)) return 'bash'
+  if (e === 'ts') return 'typescript'
+  if (['tsx', 'jsx', 'js', 'mjs', 'cjs', 'vue'].includes(e)) return 'tsx'
+  return 'text'
+})
+
 const active_sheet_data = computed(() => {
   const sheets = office.value?.xlsx?.sheets ?? []
   return sheets[active_sheet.value] ?? null
@@ -82,8 +99,7 @@ const preview_src = computed(() => {
   return workspace_preview_url(ticket.value, props.path)
 })
 
-function is_text_path(path: string): boolean {
-  const ext = file_extension(path)
+function is_text_path(path: string): boolean {  const ext = file_extension(path)
   if (
     [
       'txt', 'md', 'markdown', 'json', 'csv', 'log', 'yaml', 'yml', 'toml', 'ini',
@@ -242,7 +258,13 @@ onBeforeUnmount(() => {
       <!-- 文本 / 代码 -->
       <template v-else-if="kind === 'text' && text">
         <p v-if="text.truncated" class="wfv__notice">文件较大，仅显示前 512KB。</p>
-        <pre class="wfv__pre">{{ text.content }}</pre>
+        <!-- 代码预览交给 beUI CodeBlock：语法高亮 / 行号 / 复制 / 折行内建 -->
+        <BeUIFileCode
+          :code="text.content"
+          :filename="name"
+          :language="code_language"
+          :truncated="text.truncated"
+        />
       </template>
 
       <!-- 其他二进制 -->

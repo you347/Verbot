@@ -116,7 +116,7 @@ const plan_rows = computed<NeedsRow[]>(() => {
     }
   }
   const live = task_store.plan_review
-  if (live && !by_id.has(live.task_id)) {
+  if (live && !live.readonly && !by_id.has(live.task_id)) {
     by_id.set(live.task_id, {
       key: `plan-${live.task_id}`,
       task_id: live.task_id,

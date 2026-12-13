@@ -226,6 +226,8 @@ export interface PlanReviewEventData {
   plan_hash?: string | null
   /** R-02 additive：计划版本（每次生成/编辑 +1） */
   plan_version?: number | null
+  /** 2026-12-13：Plan 模式只读计划（展示用；无确认/修改动作） */
+  readonly?: boolean
 }
 
 /**

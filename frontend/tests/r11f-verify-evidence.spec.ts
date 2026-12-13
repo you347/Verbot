@@ -28,7 +28,7 @@ const TASK_DRAWER = readFileSync(
   'utf8'
 )
 const TRACKER = readFileSync(
-  new URL('../src/components/workbench/TaskTrackerPanel.vue', import.meta.url),
+  new URL('../src/react/tracker/TaskTrackerZone.tsx', import.meta.url),
   'utf8'
 )
 const CONVERSATION = readFileSync(
@@ -266,8 +266,8 @@ describe('R-11F 组件接线门禁（不 import .vue）', () => {
     )
   })
 
-  it('TaskTrackerPanel：工具卡透传当前步骤校验；verification 卡补原因/证据', () => {
-    expect(TRACKER).toContain(':verification="tool_verification(item)"')
+  it('TaskTrackerZone：工具卡透传当前步骤校验；verification 卡补原因/证据', () => {
+    expect(TRACKER).toContain('verification: tool_verification(item)')
     expect(TRACKER).toContain('verification_index_from_events')
     expect(TRACKER).toContain('data-r11-trace-reason')
     expect(TRACKER).toContain('data-r11-trace-evidence')
