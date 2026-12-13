@@ -505,7 +505,15 @@ def test_max_turns_bounds_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = ToolRegistry((_file_search_spec(spy),))
     monkeypatch.setattr("app.tools.registry.get_tool_registry", lambda: registry)
 
-    always_tool = lambda messages: _ai_tool_call("file_search", {"path": "ws", "pattern": "*"})
+    # 每轮换一个 pattern，避免只读工具「同参复用」跳过 handler（复用的是成功结果，
+    # 不是 max_turns 本身）；这样每次调用都会真正执行，能验证轮数上限。
+    patterns = iter(["*", "*.py", "*.md"])
+
+    def always_tool(messages):
+        return _ai_tool_call(
+            "file_search", {"path": "ws", "pattern": next(patterns, "*")}
+        )
+
     fake_model = _FakeChatModel([always_tool])
     monkeypatch.setattr("app.core.llm.build_chat_model", lambda role="chat", **kw: fake_model)
     _patch_ws(monkeypatch)
