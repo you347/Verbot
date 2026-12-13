@@ -1,0 +1,86 @@
+# =============================================================================
+# Verbot 核心 E2E（Linux host 进程 + Docker MySQL/Redis + 确定性 fake LLM）
+# -----------------------------------------------------------------------------
+# 覆盖：三服务健康 → 登录 → plan 任务挂起 → approve → done → WS ticket。
+# 不覆盖：真实 LLM、exec 沙箱、Tauri 真壳、浏览器渲染。
+#
+# 定位：先作为 master push / nightly / manual 门禁；首次稳定跑绿后，
+#       再把 e2e-core 加入分支保护必过 check（见 apply-branch-protection.ps1）。
+# =============================================================================
+name: e2e-core
+
+on:
+  push:
+    branches:
+      - master
+  schedule:
+    # 每天 UTC 18:10（北京时间 02:10），避开白天 PR 高峰
+    - cron: "10 18 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-core-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.13"
+  NODE_VERSION: "22"
+  JAVA_VERSION: "21"
+
+jobs:
+  smoke:
+    name: e2e-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ai-python/requirements.txt
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # cryptography 仅 smoke_compose_task.py 加密假 API Key 需要，应用依赖清单未包含
+          python -m pip install -r ai-python/requirements.txt cryptography
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend --no-audit --no-fund
+
+      - name: Build backend jar
+        run: mvn -B -ntp -q -f backend-java/pom.xml -DskipTests package
+
+      - name: Run core E2E
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: python scripts/ci_e2e_core.py --skip-build --reset-db --cleanup
+
+      - name: Upload E2E logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-core-logs
+          path: .run/ci-e2e/logs/**
+          if-no-files-found: ignore
