@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import secrets
 import shutil
@@ -164,7 +165,12 @@ def start_dependencies(
 
 
 def apply_migrations(args: argparse.Namespace) -> None:
-    """schema.sql/seed.sql 只覆盖基线；增量迁移必须由 db_migrate.py 补齐。"""
+    """新库先按 manifest 基线登记，再 up 应用较新的迁移。
+
+    schema.sql + seed.sql 已把结构/种子建到 ``deploy/version.json`` 的
+    ``schema_version``；若直接 ``up``，会把历史数据迁移重放到已演进的
+    schema 上（例如 skills.parameters 已被移除）而失败。
+    """
     env = clean_env()
     env.update(
         {
@@ -175,22 +181,35 @@ def apply_migrations(args: argparse.Namespace) -> None:
             "MYSQL_PASSWORD": args.mysql_password,
         }
     )
+    manifest = json.loads((REPO / "deploy" / "version.json").read_text(encoding="utf-8"))
+    baseline = str(manifest.get("schema_version") or "").strip()
+    if not baseline:
+        raise RuntimeError("deploy/version.json 缺少 schema_version")
+    steps = (
+        ("baseline", ["baseline", "--to", baseline, "--yes"]),
+        ("up", ["up", "--allow-use-rewrite"]),
+    )
     # MySQL 容器 entrypoint 的临时实例通过 socket 响应 healthcheck，正式 TCP 实例稍后才就绪；
     # Docker 端口代理会先接受连接再断开（Lost connection），因此对迁移做有限重试。
     for attempt in range(1, 7):
-        result = run(
-            [sys.executable, str(SCRIPTS / "db_migrate.py"), "up", "--allow-use-rewrite"],
-            cwd=REPO,
-            env=env,
-            timeout=300,
-            check=False,
-        )
-        if result.returncode == 0:
-            log("database migrations applied")
+        failed_step = ""
+        for label, extra in steps:
+            result = run(
+                [sys.executable, str(SCRIPTS / "db_migrate.py"), *extra],
+                cwd=REPO,
+                env=env,
+                timeout=300,
+                check=False,
+            )
+            if result.returncode != 0:
+                failed_step = label
+                break
+        if not failed_step:
+            log(f"database migrations applied（baseline={baseline}）")
             return
         if attempt >= 6:
-            raise RuntimeError("db_migrate 连续 6 次失败；MySQL 可能未就绪")
-        log(f"db_migrate 第 {attempt} 次失败，3 秒后重试（等待 MySQL 正式实例）")
+            raise RuntimeError(f"db_migrate {failed_step} 连续 6 次失败；MySQL 可能未就绪")
+        log(f"db_migrate {failed_step} 第 {attempt} 次失败，3 秒后重试（等待 MySQL 正式实例）")
         time.sleep(3)
 
 
