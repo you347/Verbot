@@ -193,19 +193,24 @@ public class AuthServiceImpl implements AuthService {
         }
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userMapper.updateById(user);
+        // 改密后吊销该账号全部已签发 Token，防止旧 Token 继续访问
+        StpUtil.logout(userId);
     }
 
     @Override
     @Transactional
     public void resetPassword(ResetPasswordRequest request) {
+        // 先核销验证码再查用户，避免未持有验证码时通过错误码探测手机号是否注册
+        verificationCodeService.verifyCode(
+                request.getPhone(), VerificationScene.RESET_PASSWORD, request.getPhoneCode());
         User user = findActiveByPhone(request.getPhone());
         if (user == null) {
             throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
         }
-        verificationCodeService.verifyCode(
-                request.getPhone(), VerificationScene.RESET_PASSWORD, request.getPhoneCode());
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userMapper.updateById(user);
+        // 重置密码后吊销该账号全部已签发 Token（含当前设备与其他设备）
+        StpUtil.logout(user.getId());
     }
 
     @Override
@@ -238,8 +243,8 @@ public class AuthServiceImpl implements AuthService {
         user.setIsDeleted(true);
         user.setDeletedAt(LocalDateTime.now());
         userMapper.updateById(user);
-        // Token 立即失效
-        StpUtil.logout();
+        // 注销后吊销该账号全部设备的 Token（而非仅当前请求 Token）
+        StpUtil.logout(userId);
     }
 
     // ---------------------------------------------------------------------
