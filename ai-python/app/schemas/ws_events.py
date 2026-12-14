@@ -259,6 +259,10 @@ class PlanReviewData(BaseModel):
     plan_version: Optional[int] = Field(
         default=None, description="计划版本（每次生成/编辑 +1；R-02 additive）"
     )
+    # 2026-12-13：Plan 模式改为只读计划，不再等待确认；前端据此隐藏确认/修改按钮。
+    readonly: bool = Field(
+        default=False, description="只读计划（Plan 模式）：展示用，不可确认/修改"
+    )
 
 
 class PlanUpdatedData(BaseModel):
@@ -664,11 +668,13 @@ def build_plan_review(
     steps: list[PlanStep | dict[str, Any]],
     plan_hash: Optional[str] = None,
     plan_version: Optional[int] = None,
+    readonly: bool = False,
 ) -> dict[str, Any]:
     """构造 ``plan_review`` 消息（contracts/ws/events.md §5.5）。
 
     R-02：``plan_hash`` / ``plan_version`` 为 additive 可选字段，旧调用方不传时
     事件结构与旧版一致（值为 null，前端按「无 hash 的旧计划」处理）。
+    ``readonly``：Plan 模式的只读计划（无确认动作）。
     """
     normalized = [s if isinstance(s, PlanStep) else PlanStep(**s) for s in steps]
     return _envelope(
@@ -679,6 +685,7 @@ def build_plan_review(
             steps=normalized,
             plan_hash=plan_hash,
             plan_version=plan_version,
+            readonly=readonly,
         ),
     )
 

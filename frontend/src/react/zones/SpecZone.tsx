@@ -8,7 +8,7 @@
  * 不在前端伪造文档、进度或成功状态。没有规格时显示空态。
  */
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ElMessage } from "element-plus";
+import { ElMessage } from "@/ui/message";
 import { FilePlus2, Loader2, ScrollText, Trash2 } from "lucide-react";
 import { cn } from "@beui/lib/utils";
 import { format_datetime } from "@/utils/format";

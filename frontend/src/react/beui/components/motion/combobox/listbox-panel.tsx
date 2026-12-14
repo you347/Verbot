@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 import { usePopoverPortalPosition } from "@beui/components/motion/popover-position";
 import { SPRING_MORPH } from "@beui/lib/ease";
+import { get_beui_portal_root } from "@beui/lib/portal-root";
 import { cn } from "@beui/lib/utils";
 
 export type ListboxPanelSide = "top" | "bottom";
@@ -155,6 +156,6 @@ export function ListboxPanel({
         {children}
       </motion.div>
     </motion.div>,
-    document.body,
+    get_beui_portal_root(),
   );
 }

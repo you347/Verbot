@@ -14,6 +14,7 @@ import router from './router'
 import { registerInteractionDirectives } from './directives/interaction'
 import { wsClient, recoverRealtimeState } from './ws/client'
 import { setUnauthorizedHandler } from './api/request'
+import { alert_session_expired } from './ui/message'
 import { bind_desktop_notify_activation } from './composables/useDesktopNotify'
 import { useAgentStore } from './stores/agent'
 import { useAuthStore } from './stores/auth'
@@ -41,8 +42,15 @@ registerInteractionDirectives(app as unknown as Parameters<typeof registerIntera
 setUnauthorizedHandler(() => {
   const current = router.currentRoute.value
   if (current.name === 'login') return
+  alert_session_expired()
   void router.replace({ name: 'login', query: { redirect: current.fullPath } })
 })
+
+/* 全局产品提示宿主：右上角 beUI Alert，覆盖登录页与所有业务路由 */
+void import('./react/ui/mountAlertHost')
+
+/* 智能体运行状态：右下角 beUI AnimatedToastStack，订阅真实 agent_status */
+void import('./react/ui/mountAgentStatusToasts')
 
 /* WebSocket 重连成功后的全量恢复：GET /api/v1/agents/status（events.md 第 6 节） */
 wsClient.setFullRestoreHandler(async () => {

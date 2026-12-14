@@ -303,6 +303,18 @@ class Settings(BaseSettings):
     # exec / delegate / MCP / 写 / unknown 永不自动重试。默认关闭。
     tool_readonly_retry_enabled: bool = False
 
+    # ---------- LLM/HTTP 网络重试（2026-12-13） ----------
+    # 只重试传输层瞬态错误（连接/超时/DNS/429/5xx），指数退避 + 抖动；
+    # 401/403/400/404/422、TLS/代理与未知异常不重试。
+    # 双上限：次数 + 总耗时；SDK 级 max_retries 已设为 0，避免叠加。
+    llm_network_retry_enabled: bool = True
+    llm_retry_max_attempts: int = 10
+    llm_retry_max_elapsed_seconds: float = 300.0
+    llm_retry_base_delay_seconds: float = 2.0
+    llm_retry_max_delay_seconds: float = 30.0
+    llm_retry_jitter_ratio: float = 0.3
+    llm_retry_rate_limit_attempts: int = 5
+
     # ---------- L1 沙箱：出站请求校验（D32 / D37，SSRF 防护） ----------
     web_scrape_allowed_domains: str = ""     # 逗号/换行分隔；空表示拒绝全部出站抓取
     web_scrape_allowed_ports: str = "80,443" # 对齐 ADR D27

@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from app.core.config import settings
+from app.core.network_retry import ainvoke_with_retry
 from app.schemas.common import ApiError, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -300,8 +301,10 @@ async def _invoke_llm(system_prompt: str, user_prompt: str) -> Any:
         temperature=TEAM_PLAN_TEMPERATURE,
         timeout=TEAM_PLAN_TIMEOUT_SECONDS,
     )
-    return await model.ainvoke(
-        [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+    return await ainvoke_with_retry(
+        model,
+        [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
+        operation_name="团队计划",
     )
 
 

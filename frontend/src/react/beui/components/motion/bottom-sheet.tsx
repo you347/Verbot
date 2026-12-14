@@ -11,6 +11,7 @@ import {
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EASE_DRAWER } from "@beui/lib/ease";
+import { get_beui_portal_root } from "@beui/lib/portal-root";
 import { useFocusTrap } from "@beui/lib/hooks/use-focus-trap";
 import { useOnOpen } from "@beui/lib/hooks/use-on-open";
 import { useMessages } from "@beui/lib/i18n";
@@ -130,9 +131,11 @@ export function BottomSheet({
       ? { maxHeight: "92vh" }
       : { height: `${snapValue * 100}vh` };
 
-  // Portal to <body>: an ancestor with backdrop-filter or transform becomes
-  // the containing block for fixed descendants, which would position the
-  // sheet against that ancestor instead of the viewport.
+  // Portal to the shared beUI host: an ancestor with backdrop-filter or
+  // transform becomes the containing block for fixed descendants, which would
+  // position the sheet against that ancestor instead of the viewport. The host
+  // is `display: contents` and carries the `.vb-beui` theme tokens, so the
+  // sheet keeps its colours outside the original React tree.
   if (!mounted) return null;
 
   // Two fixed siblings, no wrapper: the scrim spans the viewport edges but
@@ -236,6 +239,6 @@ export function BottomSheet({
         </PresenceGate>
       ) : null}
     </AnimatePresence>,
-    document.body,
+    get_beui_portal_root(),
   );
 }

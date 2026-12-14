@@ -21,7 +21,7 @@ import {
   save_blob,
   type OutputItem
 } from '@/api/resource'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 
 const route = useRoute()
 

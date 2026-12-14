@@ -24,6 +24,7 @@ import { format_datetime, format_relative_time } from '@/utils/format'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
 import DataTable from '@/components/pages/DataTable.vue'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 
 const router = useRouter()
 const agent_store = useAgentStore()
@@ -481,7 +482,7 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
         </el-form-item>
 
         <el-form-item label="启用">
-          <el-switch v-model="form.enabled" />
+          <SwitchHost v-model="form.enabled" />
         </el-form-item>
       </el-form>
 

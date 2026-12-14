@@ -37,7 +37,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { ElMessage } from "element-plus";
+import { ElMessage } from "@/ui/message";
 import { cn } from "@beui/lib/utils";
 import VueIsland from "@/react/host/VueIsland";
 import TaskTrackerZone from "@/react/tracker/TaskTrackerZone";
@@ -45,6 +45,7 @@ import BrowserZone from "@/react/zones/BrowserZone";
 import ChangesZone from "@/react/zones/ChangesZone";
 import DeploySitesZone from "@/react/zones/DeploySitesZone";
 import FilesZone from "@/react/zones/FilesZone";
+import WorkspaceFileTree from "@/react/zones/WorkspaceFileTree";
 import OutputZone from "@/react/zones/OutputZone";
 import SideChatZone from "@/react/zones/SideChatZone";
 import SpecZone from "@/react/zones/SpecZone";
@@ -170,6 +171,53 @@ function initial_state(task: WorkbenchTaskHeader | null): WorkspaceState {
 /** 必须是稳定引用，否则 VueIsland 会重复 import / 重建 app */
 
 const load_file_view = () => import("@/components/workbench/WorkspaceFileView.vue");
+
+/* ------------------------------ 文件预览 + 文件树 ------------------------------ */
+
+/** 文件预览右侧的文件树面板：可收起，收起后留一个悬浮展开按钮 */
+function FileTreePanel({
+  task_id,
+  active_path,
+  onOpenFile,
+}: {
+  task_id: number;
+  active_path: string;
+  onOpenFile: (path: string) => void;
+}) {
+  const [open, set_open] = useState(true);
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        aria-label="展开文件树"
+        title="展开文件树"
+        onClick={() => set_open(true)}
+        className="absolute right-2 top-2 z-10 grid size-8 place-items-center rounded-full border border-vb-border bg-vb-surface-2 text-vb-text-3 transition-colors hover:text-vb-text"
+      >
+        <PanelRight size={15} />
+      </button>
+    );
+  }
+
+  return (
+    <aside className="flex w-[232px] shrink-0 flex-col border-l border-vb-border bg-vb-bg">
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-vb-border pl-2.5 pr-1.5">
+        <span className="text-[12px] font-medium text-vb-text-3">文件树</span>
+        <button
+          type="button"
+          aria-label="收起文件树"
+          title="收起文件树"
+          onClick={() => set_open(false)}
+          className="grid size-8 place-items-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text"
+        >
+          <PanelRightClose size={15} />
+        </button>
+      </div>
+      <WorkspaceFileTree task_id={task_id} active_path={active_path} onOpenFile={onOpenFile} />
+    </aside>
+  );
+}
 
 /* ------------------------------ Props ------------------------------ */
 
@@ -708,12 +756,23 @@ export default function WorkspaceZone({
       );
     }
     if (tab.kind === "file" && tab.file_task_id != null && tab.file_path) {
+      const file_task_id = tab.file_task_id;
+      const file_path = tab.file_path;
       return (
-        <VueIsland
-          component={load_file_view}
-          props={{ task_id: tab.file_task_id, path: tab.file_path }}
-          on={{ onDownload: () => void download_file(tab) }}
-        />
+        <div className="relative flex min-h-0 flex-1">
+          <div className="min-w-0 flex-1">
+            <VueIsland
+              component={load_file_view}
+              props={{ task_id: file_task_id, path: file_path }}
+              on={{ onDownload: () => void download_file(tab) }}
+            />
+          </div>
+          <FileTreePanel
+            task_id={file_task_id}
+            active_path={file_path}
+            onOpenFile={(path) => open_file(path, file_task_id)}
+          />
+        </div>
       );
     }
     if (tab.kind === "output" && tab.output) {
@@ -827,8 +886,8 @@ export default function WorkspaceZone({
                   onPointerCancel={on_tab_pointer_end}
                   onPointerLeave={on_tab_pointer_end}
                   className={cn(
-                    "relative inline-flex h-11 shrink-0 items-center rounded-full border text-[12px] transition-colors md:h-7",
-                    tab.closable ? "pl-2.5 pr-11 md:pr-5" : "px-2.5",
+                    "relative inline-flex h-11 shrink-0 items-center rounded-full border text-[13px] transition-colors md:h-8",
+                    tab.closable ? "pl-3 pr-11 md:pr-6" : "px-3",
                     active
                       ? "border-vb-border-strong text-vb-text"
                       : "border-transparent text-vb-text-3 hover:bg-vb-surface-hover hover:text-vb-text-2",
@@ -858,7 +917,7 @@ export default function WorkspaceZone({
                     title="关闭标签"
                     onClick={() => close_tab(tab.id)}
                     className={cn(
-                      "absolute right-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-full text-[13px] leading-none transition-colors md:size-[16px]",
+                      "absolute right-1 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-full text-[15px] leading-none transition-colors md:size-5",
                       "opacity-55 group-hover:opacity-100 hover:bg-vb-surface-hover",
                     )}
                   >
@@ -876,9 +935,9 @@ export default function WorkspaceZone({
             title="打开工作区（资源管理器）"
             aria-label="打开工作区（资源管理器）"
             onClick={() => void on_open_workspace()}
-            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-7"
+            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-8"
           >
-            <FolderOpen size={15} strokeWidth={1.8} />
+            <FolderOpen size={16} strokeWidth={1.8} />
           </button>
           <button
             type="button"
@@ -890,37 +949,37 @@ export default function WorkspaceZone({
               set_menu_open((open) => !open);
             }}
             className={cn(
-              "flex size-11 items-center justify-center rounded-full transition-colors md:size-7",
+              "flex size-11 items-center justify-center rounded-full transition-colors md:size-8",
               menu_open
                 ? "bg-vb-surface-hover text-vb-text"
                 : "text-vb-text-3 hover:bg-vb-surface-hover hover:text-vb-text",
             )}
           >
-            <Plus size={15} strokeWidth={2} />
+            <Plus size={16} strokeWidth={2} />
           </button>
           <button
             type="button"
             title="打开第二侧栏"
             aria-label="打开第二侧栏"
             onClick={() => onOpenInsights?.()}
-            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-7"
+            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-8"
           >
-            <PanelRight size={15} strokeWidth={1.8} />
+            <PanelRight size={16} strokeWidth={1.8} />
           </button>
           <button
             type="button"
             title="收起右侧栏"
             aria-label="收起右侧栏"
             onClick={() => onClose?.()}
-            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-7"
+            className="flex size-11 items-center justify-center rounded-full text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:size-8"
           >
-            <PanelRightClose size={15} strokeWidth={1.8} />
+            <PanelRightClose size={16} strokeWidth={1.8} />
           </button>
 
           {menu_open ? (
             <div
               role="menu"
-              className="absolute right-0 top-9 z-30 min-w-[156px] rounded-vb-lg border border-vb-border bg-vb-elevated p-1 shadow-2xl"
+              className="absolute right-0 top-8 z-30 min-w-[176px] rounded-vb-lg border border-vb-border bg-vb-elevated p-1 shadow-2xl"
               onClick={(event) => event.stopPropagation()}
             >
               {start_items.map((item) => (
@@ -932,9 +991,9 @@ export default function WorkspaceZone({
                     set_menu_open(false);
                     item.run();
                   }}
-                  className="flex min-h-11 w-full items-center gap-2 rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-0"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-vb-sm px-2.5 py-2 text-left text-[13px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-8"
                 >
-                  <item.icon size={13} strokeWidth={1.8} className="shrink-0 text-vb-text-3" />
+                  <item.icon size={15} strokeWidth={1.8} className="shrink-0 text-vb-text-3" />
                   <span>{item.label}</span>
                 </button>
               ))}
@@ -945,7 +1004,7 @@ export default function WorkspaceZone({
 
       {!state.tabs.length ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 py-6">
-          <p className="m-0 text-[13px] font-semibold text-vb-text">从这里开始</p>
+          <p className="m-0 text-[14px] font-semibold text-vb-text">从这里开始</p>
           <div className="grid w-full max-w-[320px] grid-cols-3 gap-1.5">
             {start_items.map((item) => (
               <button
@@ -955,12 +1014,12 @@ export default function WorkspaceZone({
                 onClick={item.run}
                 className={cn(
                   "group flex flex-col items-center gap-1.5 rounded-vb-lg border border-vb-border bg-vb-surface/40 px-2 py-3",
-                  "text-[11px] text-vb-text-2 transition-colors active:scale-[0.98]",
+                  "text-[12px] text-vb-text-2 transition-colors active:scale-[0.98]",
                   "hover:border-vb-border-strong hover:bg-vb-surface-hover hover:text-vb-text",
                 )}
               >
                 <item.icon
-                  size={15}
+                  size={17}
                   strokeWidth={1.7}
                   className="text-vb-text-3 transition-colors group-hover:text-vb-accent"
                 />
@@ -1002,9 +1061,9 @@ export default function WorkspaceZone({
                   type="button"
                   role="menuitem"
                   onClick={() => void open_external(ctx_tab)}
-                  className="flex min-h-11 w-full items-center gap-2 rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-0"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-vb-sm px-2.5 py-2 text-left text-[13px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-8"
                 >
-                  <ExternalLink size={13} strokeWidth={1.8} className="text-vb-text-3" />
+                  <ExternalLink size={15} strokeWidth={1.8} className="text-vb-text-3" />
                   <span>在外部打开</span>
                 </button>
               ) : null}
@@ -1036,7 +1095,7 @@ export default function WorkspaceZone({
                   type="button"
                   role="menuitem"
                   onClick={item.run}
-                  className="block min-h-11 w-full rounded-vb-sm px-2 py-1.5 text-left text-[12px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-0"
+                  className="block min-h-11 w-full rounded-vb-sm px-2.5 py-2 text-left text-[13px] text-vb-text-2 transition-colors hover:bg-vb-surface-hover hover:text-vb-text md:min-h-8"
                 >
                   {item.label}
                 </button>

@@ -8,7 +8,9 @@
  *   - Agent 绑定入口在「智能体」编辑弹窗（全局服务器 + Agent 勾选）。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { ElMessage } from '@/ui/message'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 import {
   createMcpServer,
   deleteMcpServer,
@@ -488,10 +490,9 @@ onMounted(load_all)
             </p>
           </div>
           <div class="mcp__actions">
-            <el-switch
+            <SwitchHost
               :model-value="server.enabled"
-              size="small"
-              @change="toggle(server, $event)"
+              @update:model-value="toggle(server, $event)"
             />
             <button
               class="btn btn-ghost btn-sm"
@@ -681,7 +682,7 @@ onMounted(load_all)
 
         <div class="field field--inline">
           <label>启用</label>
-          <el-switch v-model="form.enabled" />
+          <SwitchHost v-model="form.enabled" />
         </div>
       </div>
 

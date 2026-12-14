@@ -12,12 +12,18 @@
  *   1. 本页不再自带设计令牌，颜色 / 圆角 / 字号 / 字体全部取自 theme.css 全局令牌；
  *   2. 深浅主题与工作台同源（stores/ui.ts 的 verbot-theme，写在 :root 的 data-theme 上），
  *      登录页切换主题后进入控制台仍是同一套世界；
- *   3. 页内提示使用设计稿自带 toast；后端错误仍由 request.ts 统一弹出。
+ *   3. 成功/失败走全局右上角 beUI Alert；中性提示（如本地验证码）保留页内 toast。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
+import { alert_error, alert_success } from '@/ui/message'
+import BirthdayPickerHost from '@/components/auth/BirthdayPickerHost.vue'
+import AuthFieldHost from '@/components/auth/AuthFieldHost.vue'
+import AuthSubmitHost from '@/components/auth/AuthSubmitHost.vue'
+import AuthTitleHost from '@/components/auth/AuthTitleHost.vue'
+import LoginHeroHost from '@/components/auth/LoginHeroHost.vue'
 import { getToken } from '@/api/request'
 import type { DeviceCodeData, DeviceStatus, VerificationScene } from '@/api/auth'
 import { pollDeviceToken, requestDeviceCode } from '@/api/auth'
@@ -90,7 +96,24 @@ const method_tabs: { value: LoginMethod; label: string }[] = [
 
 const mode = ref<PageMode>('login')
 const method = ref<LoginMethod>('password')
-const loading = ref(false)
+/** 提交按钮四态：idle → loading → success / error（由 beUI StatefulButton 呈现） */
+const submit_state = ref<'idle' | 'loading' | 'success' | 'error'>('idle')
+let submit_timer: ReturnType<typeof setTimeout> | null = null
+
+function set_submit_state(next: 'idle' | 'loading' | 'success' | 'error'): void {
+  submit_state.value = next
+  if (submit_timer) {
+    clearTimeout(submit_timer)
+    submit_timer = null
+  }
+  // success / error 停留一会儿再回到 idle，避免按钮一直停在结果态
+  if (next === 'success' || next === 'error') {
+    submit_timer = setTimeout(() => {
+      submit_state.value = 'idle'
+      submit_timer = null
+    }, 1800)
+  }
+}
 
 const tab_index = computed(() => tabs.findIndex((t) => t.value === mode.value))
 
@@ -121,7 +144,15 @@ const subtitle = computed(() => {
 
 /* --------------------------- 表单字段与本地状态 --------------------------- */
 const login_form = reactive({ username: '', password: '', phone: '', phone_code: '', email: '', email_code: '' })
-const register_form = reactive({ username: '', password: '', phone: '', phone_code: '', email: '' })
+const register_form = reactive({
+  username: '',
+  password: '',
+  phone: '',
+  phone_code: '',
+  email: '',
+  /** 生日 YYYY-MM-DD；空字符串表示未填写 */
+  birthday: ''
+})
 const reset_form = reactive({ phone: '', phone_code: '', new_password: '' })
 
 const login_remember = ref(false)
@@ -130,18 +161,59 @@ const register_agree = ref(false)
 const pwd_visible = ref(false)
 const rg_pwd_visible = ref(false)
 
+/**
+ * 字段级错误：键与 AuthFieldHost 一一对应。
+ * 交给 beUI Input 画红框 + 抖动；输入后立即清除，不再只用 toast 兜底。
+ */
+const errors = reactive<Record<string, string>>({})
+
+function clear_errors(): void {
+  for (const key of Object.keys(errors)) delete errors[key]
+}
+
+/** 写字段 + 清掉该字段旧错误 */
+function set_field(form: Record<string, string>, key: string, value: string): void {
+  form[key] = value
+  if (errors[key]) delete errors[key]
+}
+
+/** 确认密码是独立 ref，不在 register_form 里，单独同步 */
+function set_confirm_password(value: string): void {
+  register_pwd2.value = value
+  if (errors.register_pwd2) delete errors.register_pwd2
+}
+
 const PHONE_PATTERN = /^1[3-9]\d{9}$/
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /* ------------------------------- 页内 toast ------------------------------- */
 const toast_msg = ref('')
 let toast_timer: ReturnType<typeof setTimeout> | null = null
-function toast(msg: string): void {
+function toast(msg: string, kind: 'info' | 'error' | 'success' = 'info'): void {
+  if (kind === 'error') {
+    alert_error(msg)
+    return
+  }
+  if (kind === 'success') {
+    alert_success(msg)
+    return
+  }
   toast_msg.value = msg
   if (toast_timer) clearTimeout(toast_timer)
   toast_timer = setTimeout(() => {
     toast_msg.value = ''
   }, 2800)
+}
+
+/** 生日可选；填写时必须早于今天且年龄严格大于 8 岁 */
+function birthday_valid(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00`)
+  if (Number.isNaN(date.getTime())) return false
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const max = new Date(now.getFullYear() - 8, now.getMonth(), now.getDate() - 1)
+  return date < today && date <= max
 }
 
 /* ----------------------------- 注册密码强度 ----------------------------- */
@@ -179,16 +251,16 @@ function start_countdown(): void {
 async function handle_send_code(target: string, scene: VerificationScene): Promise<void> {
   if (countdown.value > 0) return
   if (!target) {
-    toast('请先填写手机号或邮箱')
+    toast('请先填写手机号或邮箱', 'error')
     return
   }
   const isEmail = target.includes('@')
   if (!isEmail && !PHONE_PATTERN.test(target)) {
-    toast('手机号格式不正确')
+    toast('手机号格式不正确', 'error')
     return
   }
   if (isEmail && !EMAIL_PATTERN.test(target)) {
-    toast('邮箱格式不正确')
+    toast('邮箱格式不正确', 'error')
     return
   }
   try {
@@ -221,19 +293,23 @@ async function redirect_after_auth(): Promise<void> {
 
 /* --------------------------------- 登录 --------------------------------- */
 async function handle_login(): Promise<void> {
-  if (method.value === 'password' && (!login_form.username || !login_form.password)) {
-    toast('请输入账号与密码')
-    return
+  clear_errors()
+  if (method.value === 'password') {
+    if (!login_form.username) errors.username = '请输入账号'
+    if (!login_form.password) errors.password = '请输入密码'
+    if (errors.username || errors.password) return
   }
-  if (method.value === 'phone' && (!PHONE_PATTERN.test(login_form.phone) || !login_form.phone_code)) {
-    toast('请填写正确的手机号与验证码')
-    return
+  if (method.value === 'phone') {
+    if (!PHONE_PATTERN.test(login_form.phone)) errors.phone = '请输入正确的手机号'
+    if (!login_form.phone_code) errors.phone_code = '请输入短信验证码'
+    if (errors.phone || errors.phone_code) return
   }
-  if (method.value === 'email' && (!EMAIL_PATTERN.test(login_form.email) || !login_form.email_code)) {
-    toast('请填写邮箱与验证码')
-    return
+  if (method.value === 'email') {
+    if (!EMAIL_PATTERN.test(login_form.email)) errors.email = '请输入正确的邮箱'
+    if (!login_form.email_code) errors.email_code = '请输入邮箱验证码'
+    if (errors.email || errors.email_code) return
   }
-  loading.value = true
+  set_submit_state('loading')
   try {
     if (method.value === 'password') {
       await auth.login({ method: 'password', username: login_form.username, password: login_form.password })
@@ -242,87 +318,86 @@ async function handle_login(): Promise<void> {
     } else {
       await auth.login({ method: 'email', email: login_form.email, email_code: login_form.email_code })
     }
-    toast('登录成功')
+    set_submit_state('success')
+    toast('登录成功', 'success')
     await redirect_after_auth()
   } catch {
     // 统一错误提示已在 request.ts 处理
-  } finally {
-    loading.value = false
+    set_submit_state('error')
   }
 }
 
 /* --------------------------------- 注册 --------------------------------- */
 async function handle_register(): Promise<void> {
-  if (!PHONE_PATTERN.test(register_form.phone)) {
-    toast('手机号格式不正确')
-    return
-  }
-  if (!register_form.phone_code) {
-    toast('请填写手机验证码')
-    return
-  }
+  clear_errors()
+  if (!PHONE_PATTERN.test(register_form.phone)) errors.register_phone = '请输入正确的手机号'
+  if (!register_form.phone_code) errors.register_code = '请输入手机验证码'
   if (register_form.email && !EMAIL_PATTERN.test(register_form.email)) {
-    toast('邮箱格式不正确')
-    return
+    errors.register_email = '请输入正确的邮箱'
   }
-  if (!register_form.username) {
-    toast('请填写昵称')
-    return
-  }
-  if (register_form.password.length < 8) {
-    toast('密码至少 8 位')
-    return
-  }
+  if (!register_form.username) errors.register_name = '请填写昵称'
+  if (register_form.password.length < 8) errors.register_password = '密码至少 8 位'
   if (register_form.password !== register_pwd2.value) {
-    toast('两次输入的密码不一致')
+    errors.register_pwd2 = '两次输入的密码不一致'
+  }
+  if (
+    errors.register_phone ||
+    errors.register_code ||
+    errors.register_email ||
+    errors.register_name ||
+    errors.register_password ||
+    errors.register_pwd2
+  ) {
+    return
+  }
+  if (register_form.birthday && !birthday_valid(register_form.birthday)) {
+    toast('生日需早于今天且年龄大于 8 岁', 'error')
     return
   }
   if (!register_agree.value) {
-    toast('请先阅读并同意服务条款')
+    toast('请先阅读并同意服务条款', 'error')
     return
   }
-  loading.value = true
+  set_submit_state('loading')
   try {
     await auth.register({
       username: register_form.username,
       password: register_form.password,
       phone: register_form.phone,
       phone_code: register_form.phone_code,
-      email: register_form.email || undefined
+      email: register_form.email || undefined,
+      birthday: register_form.birthday || undefined
     })
-    toast('注册成功，已自动登录')
+    set_submit_state('success')
+    toast('注册成功，已自动登录', 'success')
     await redirect_after_auth()
   } catch {
     // 40901/40902/40903 等由 request.ts 统一提示
-  } finally {
-    loading.value = false
+    set_submit_state('error')
   }
 }
 
 /* ------------------------------- 找回密码 ------------------------------- */
 async function handle_reset(): Promise<void> {
-  if (!PHONE_PATTERN.test(reset_form.phone)) {
-    toast('手机号格式不正确')
-    return
-  }
-  if (!reset_form.phone_code || reset_form.new_password.length < 8) {
-    toast('请填写验证码与新密码(≥8)')
-    return
-  }
-  loading.value = true
+  clear_errors()
+  if (!PHONE_PATTERN.test(reset_form.phone)) errors.reset_phone = '请输入正确的手机号'
+  if (!reset_form.phone_code) errors.reset_code = '请输入验证码'
+  if (reset_form.new_password.length < 8) errors.reset_password = '新密码至少 8 位'
+  if (errors.reset_phone || errors.reset_code || errors.reset_password) return
+  set_submit_state('loading')
   try {
     await auth.resetPassword({
       phone: reset_form.phone,
       phone_code: reset_form.phone_code,
       new_password: reset_form.new_password
     })
-    toast('密码已重置，请重新登录')
+    set_submit_state('success')
+    toast('密码已重置，请重新登录', 'success')
     mode.value = 'login'
     method.value = 'password'
   } catch {
     // 统一错误提示
-  } finally {
-    loading.value = false
+    set_submit_state('error')
   }
 }
 
@@ -398,7 +473,7 @@ async function poll_once(): Promise<void> {
         username: res.username ?? '',
         expires_in: res.expires_in
       })
-      toast('授权成功，已登录本机')
+      toast('授权成功，已登录本机', 'success')
       await redirect_after_auth()
     } else if (res.status === 'denied' || res.status === 'expired') {
       device_status.value = res.status
@@ -413,15 +488,18 @@ async function copy_code(): Promise<void> {
   if (!device_info.value) return
   try {
     await navigator.clipboard.writeText(device_info.value.user_code)
-    toast('授权码已复制')
+    toast('授权码已复制', 'success')
   } catch {
-    toast('复制失败，请手动选择')
+    toast('复制失败，请手动选择', 'error')
   }
 }
 
 /* --------------------------------- 交互 --------------------------------- */
 function setMode(next: PageMode): void {
   mode.value = next
+  // 切换页签时清掉上一页的字段错误与按钮结果态
+  clear_errors()
+  set_submit_state('idle')
   if (next === 'login') method.value = 'password'
   if (next === 'device') {
     if (!device_info.value) void start_device_flow()
@@ -458,39 +536,10 @@ onMounted(() => {
   }
 })
 
-function ripple(e: MouseEvent): void {
-  const btn = e.currentTarget as HTMLElement | null
-  if (!btn) return
-  const r = btn.getBoundingClientRect()
-  const s = Math.max(r.width, r.height)
-  const sp = document.createElement('span')
-  // 动态节点没有 scoped 的 data-v 属性，不能用 scoped 类样式；全部内联，避免挤动按钮文字。
-  Object.assign(sp.style, {
-    position: 'absolute',
-    left: `${e.clientX - r.left - s / 2}px`,
-    top: `${e.clientY - r.top - s / 2}px`,
-    width: `${s}px`,
-    height: `${s}px`,
-    borderRadius: '50%',
-    pointerEvents: 'none',
-    background: 'color-mix(in srgb, currentColor 18%, transparent)',
-    transform: 'scale(0)',
-    opacity: '1'
-  })
-  btn.appendChild(sp)
-  sp.animate(
-    [
-      { transform: 'scale(0)', opacity: 1 },
-      { transform: 'scale(2.6)', opacity: 0 }
-    ],
-    { duration: 600, easing: 'ease-out' }
-  )
-  setTimeout(() => sp.remove(), 650)
-}
-
 onBeforeUnmount(() => {
   if (countdown_timer) clearInterval(countdown_timer)
   if (toast_timer) clearTimeout(toast_timer)
+  if (submit_timer) clearTimeout(submit_timer)
   stop_device_polling()
   recover_alive = false
   stop_recover_watch()
@@ -526,8 +575,14 @@ onBeforeUnmount(() => {
     </header>
 
     <main class="lp-main">
+      <div class="lp-stage">
+      <aside class="lp-hero">
+        <LoginHeroHost />
+      </aside>
       <section class="lp-card">
-        <h1 class="lp-title">{{ title }}</h1>
+        <h1 class="lp-title" :aria-label="title">
+          <AuthTitleHost :text="title" />
+        </h1>
         <p class="lp-sub">{{ subtitle }}</p>
 
         <div class="lp-tabs">
@@ -561,66 +616,119 @@ onBeforeUnmount(() => {
 
             <!-- 账号密码 -->
             <form v-if="method === 'password'" class="stg" @submit.prevent="handle_login">
-              <div class="fld">
-                <input id="lp_user" v-model="login_form.username" type="text" placeholder=" " autocomplete="username" />
-                <label for="lp_user">用户名 / 手机号 / 邮箱</label>
-              </div>
-              <div class="fld">
-                <input id="lp_pwd" v-model="login_form.password" :type="pwd_visible ? 'text' : 'password'" placeholder=" " autocomplete="current-password" />
-                <label for="lp_pwd">登录密码</label>
-                <button type="button" class="eye" :aria-label="pwd_visible ? '隐藏密码' : '显示密码'" @click="pwd_visible = !pwd_visible">
-                  <svg v-if="!pwd_visible" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
-                  <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" /></svg>
-                </button>
-              </div>
+              <AuthFieldHost
+                id="lp_user"
+                label="用户名 / 手机号 / 邮箱"
+                icon="user"
+                autocomplete="username"
+                :model-value="login_form.username"
+                :error="errors.username"
+                @update:model-value="set_field(login_form, 'username', $event)"
+              />
+              <AuthFieldHost
+                id="lp_pwd"
+                label="登录密码"
+                icon="lock"
+                :type="pwd_visible ? 'text' : 'password'"
+                autocomplete="current-password"
+                right="password"
+                :revealed="pwd_visible"
+                :model-value="login_form.password"
+                :error="errors.password"
+                @update:model-value="set_field(login_form, 'password', $event)"
+                @right-click="pwd_visible = !pwd_visible"
+              />
               <div class="row-between">
                 <label class="chk"><input v-model="login_remember" type="checkbox" /><span class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span> 7 天内自动登录</label>
                 <a class="lnk" href="#" @click.prevent="setMode('reset')">忘记密码？</a>
               </div>
-              <button type="submit" class="auth-submit" :class="{ 'is-loading': loading }" :disabled="loading" @click="ripple">
-                <span class="lbl">登录控制台</span><span class="sp" />
-                <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
-              </button>
+              <AuthSubmitHost
+                label="登录控制台"
+                loading-text="登录中…"
+                success-text="登录成功"
+                error-text="登录失败"
+                :state="submit_state"
+              />
             </form>
 
             <!-- 手机验证码 -->
             <form v-else-if="method === 'phone'" class="stg" @submit.prevent="handle_login">
-              <div class="fld">
-                <input id="lp_phone" v-model="login_form.phone" type="tel" placeholder=" " maxlength="11" inputmode="numeric" />
-                <label for="lp_phone">手机号</label>
-                <button type="button" class="lp-send" :disabled="countdown > 0" @click="handle_send_code(login_form.phone, 'login')">
-                  {{ countdown > 0 ? `${countdown}s 后重试` : '发送验证码' }}
-                </button>
-              </div>
-              <div class="fld">
-                <input id="lp_phone_code" v-model="login_form.phone_code" maxlength="6" placeholder=" " inputmode="numeric" />
-                <label for="lp_phone_code">6 位验证码</label>
-              </div>
+              <AuthFieldHost
+                id="lp_phone"
+                label="手机号"
+                icon="phone"
+                type="tel"
+                inputmode="numeric"
+                :maxlength="11"
+                autocomplete="tel"
+                right="send"
+                :send-seconds="countdown"
+                :send-disabled="countdown > 0"
+                :success="PHONE_PATTERN.test(login_form.phone)"
+                :model-value="login_form.phone"
+                :error="errors.phone"
+                @update:model-value="set_field(login_form, 'phone', $event)"
+                @right-click="handle_send_code(login_form.phone, 'login')"
+              />
+              <AuthFieldHost
+                id="lp_phone_code"
+                label="6 位验证码"
+                icon="shield"
+                inputmode="numeric"
+                :maxlength="6"
+                autocomplete="one-time-code"
+                :success="login_form.phone_code.length === 6"
+                :model-value="login_form.phone_code"
+                :error="errors.phone_code"
+                @update:model-value="set_field(login_form, 'phone_code', $event)"
+              />
               <p class="form-fine">同一手机号每分钟 1 次、每天 10 次</p>
-              <button type="submit" class="auth-submit" :class="{ 'is-loading': loading }" :disabled="loading" @click="ripple">
-                <span class="lbl">登录控制台</span><span class="sp" />
-                <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
-              </button>
+              <AuthSubmitHost
+                label="登录控制台"
+                loading-text="登录中…"
+                success-text="登录成功"
+                error-text="登录失败"
+                :state="submit_state"
+              />
             </form>
 
             <!-- 邮箱验证码 -->
             <form v-else class="stg" @submit.prevent="handle_login">
-              <div class="fld">
-                <input id="lp_email" v-model="login_form.email" type="email" placeholder=" " autocomplete="email" />
-                <label for="lp_email">邮箱</label>
-                <button type="button" class="lp-send" :disabled="countdown > 0" @click="handle_send_code(login_form.email, 'login')">
-                  {{ countdown > 0 ? `${countdown}s 后重试` : '发送验证码' }}
-                </button>
-              </div>
-              <div class="fld">
-                <input id="lp_email_code" v-model="login_form.email_code" maxlength="6" placeholder=" " inputmode="numeric" />
-                <label for="lp_email_code">6 位验证码</label>
-              </div>
+              <AuthFieldHost
+                id="lp_email"
+                label="邮箱"
+                icon="mail"
+                type="email"
+                autocomplete="email"
+                right="send"
+                :send-seconds="countdown"
+                :send-disabled="countdown > 0"
+                :success="EMAIL_PATTERN.test(login_form.email)"
+                :model-value="login_form.email"
+                :error="errors.email"
+                @update:model-value="set_field(login_form, 'email', $event)"
+                @right-click="handle_send_code(login_form.email, 'login')"
+              />
+              <AuthFieldHost
+                id="lp_email_code"
+                label="6 位验证码"
+                icon="shield"
+                inputmode="numeric"
+                :maxlength="6"
+                autocomplete="one-time-code"
+                :success="login_form.email_code.length === 6"
+                :model-value="login_form.email_code"
+                :error="errors.email_code"
+                @update:model-value="set_field(login_form, 'email_code', $event)"
+              />
               <p class="form-fine">验证码 5 分钟内有效</p>
-              <button type="submit" class="auth-submit" :class="{ 'is-loading': loading }" :disabled="loading" @click="ripple">
-                <span class="lbl">登录控制台</span><span class="sp" />
-                <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
-              </button>
+              <AuthSubmitHost
+                label="登录控制台"
+                loading-text="登录中…"
+                success-text="登录成功"
+                error-text="登录失败"
+                :state="submit_state"
+              />
             </form>
 
             <p class="auth-foot">还没有账号？ <button type="button" @click="setMode('register')">立即注册</button></p>
@@ -630,52 +738,103 @@ onBeforeUnmount(() => {
           <div v-else-if="mode === 'register'" class="lp-view">
             <p class="form-note">注册时<strong class="form-strong">手机号必填</strong>，邮箱为推荐但可选。昵称在同一系统内唯一。</p>
             <form class="stg" @submit.prevent="handle_register">
-              <div class="fld">
-                <input id="rg_phone" v-model="register_form.phone" type="tel" placeholder=" " maxlength="11" inputmode="numeric" />
-                <label for="rg_phone">手机号（必填）</label>
-                <button type="button" class="lp-send" :disabled="countdown > 0" @click="handle_send_code(register_form.phone, 'register')">
-                  {{ countdown > 0 ? `${countdown}s 后重试` : '发送验证码' }}
-                </button>
+              <AuthFieldHost
+                id="rg_phone"
+                label="手机号（必填）"
+                icon="phone"
+                type="tel"
+                inputmode="numeric"
+                :maxlength="11"
+                autocomplete="tel"
+                right="send"
+                :send-seconds="countdown"
+                :send-disabled="countdown > 0"
+                :success="PHONE_PATTERN.test(register_form.phone)"
+                :model-value="register_form.phone"
+                :error="errors.register_phone"
+                @update:model-value="set_field(register_form, 'phone', $event)"
+                @right-click="handle_send_code(register_form.phone, 'register')"
+              />
+              <AuthFieldHost
+                id="rg_phone_code"
+                label="手机验证码"
+                icon="shield"
+                inputmode="numeric"
+                :maxlength="6"
+                autocomplete="one-time-code"
+                :success="register_form.phone_code.length === 6"
+                :model-value="register_form.phone_code"
+                :error="errors.register_code"
+                @update:model-value="set_field(register_form, 'phone_code', $event)"
+              />
+              <AuthFieldHost
+                id="rg_email"
+                label="邮箱（可选）"
+                icon="mail"
+                type="email"
+                autocomplete="email"
+                :success="!!register_form.email && EMAIL_PATTERN.test(register_form.email)"
+                :model-value="register_form.email"
+                :error="errors.register_email"
+                @update:model-value="set_field(register_form, 'email', $event)"
+              />
+              <div class="fld fld--birthday">
+                <span class="fld-label">生日（可选）</span>
+                <BirthdayPickerHost v-model="register_form.birthday" />
+                <small class="fld-hint">填写后需早于今天且年龄大于 8 岁</small>
               </div>
-              <div class="fld">
-                <input id="rg_phone_code" v-model="register_form.phone_code" maxlength="6" placeholder=" " inputmode="numeric" />
-                <label for="rg_phone_code">手机验证码</label>
-              </div>
-              <div class="fld">
-                <input id="rg_email" v-model="register_form.email" type="email" placeholder=" " autocomplete="email" />
-                <label for="rg_email">邮箱（可选）</label>
-              </div>
-              <div class="fld">
-                <input id="rg_name" v-model="register_form.username" type="text" placeholder=" " maxlength="50" />
-                <label for="rg_name">昵称（系统内唯一）</label>
-              </div>
-              <div class="fld">
-                <input id="rg_pwd" v-model="register_form.password" :type="rg_pwd_visible ? 'text' : 'password'" placeholder=" " autocomplete="new-password" />
-                <label for="rg_pwd">设置密码（≥ 8 位）</label>
-                <button type="button" class="eye" :aria-label="rg_pwd_visible ? '隐藏密码' : '显示密码'" @click="rg_pwd_visible = !rg_pwd_visible">
-                  <svg v-if="!rg_pwd_visible" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
-                  <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" /></svg>
-                </button>
-              </div>
+              <AuthFieldHost
+                id="rg_name"
+                label="昵称（系统内唯一）"
+                icon="user"
+                :maxlength="50"
+                autocomplete="nickname"
+                :model-value="register_form.username"
+                :error="errors.register_name"
+                @update:model-value="set_field(register_form, 'username', $event)"
+              />
+              <AuthFieldHost
+                id="rg_pwd"
+                label="设置密码（≥ 8 位）"
+                icon="lock"
+                :type="rg_pwd_visible ? 'text' : 'password'"
+                autocomplete="new-password"
+                right="password"
+                :revealed="rg_pwd_visible"
+                :model-value="register_form.password"
+                :error="errors.register_password"
+                @update:model-value="set_field(register_form, 'password', $event)"
+                @right-click="rg_pwd_visible = !rg_pwd_visible"
+              />
               <div class="lp-strength">
                 <div class="bars">
                   <i v-for="n in 4" :key="n" :style="{ background: n <= pwd_score ? pwd_color : 'var(--border)' }" />
                 </div>
                 <small :style="{ color: pwd_color }">{{ pwd_label }}</small>
               </div>
-              <div class="fld">
-                <input id="rg_pwd2" v-model="register_pwd2" type="password" placeholder=" " autocomplete="new-password" />
-                <label for="rg_pwd2">再次输入密码</label>
-              </div>
+              <AuthFieldHost
+                id="rg_pwd2"
+                label="再次输入密码"
+                icon="lock"
+                type="password"
+                autocomplete="new-password"
+                :success="!!register_pwd2 && register_pwd2 === register_form.password"
+                :model-value="register_pwd2"
+                :error="errors.register_pwd2"
+                @update:model-value="set_confirm_password($event)"
+              />
               <label class="chk">
                 <input v-model="register_agree" type="checkbox" />
                 <span class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
                 我已阅读并同意 <a href="#" @click.prevent>《服务条款》</a> 与 <a href="#" @click.prevent>《隐私协议》</a>
               </label>
-              <button type="submit" class="auth-submit" :class="{ 'is-loading': loading }" :disabled="loading" @click="ripple">
-                <span class="lbl">创建账号</span><span class="sp" />
-                <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
-              </button>
+              <AuthSubmitHost
+                label="创建账号"
+                loading-text="创建中…"
+                success-text="注册成功"
+                error-text="注册失败"
+                :state="submit_state"
+              />
             </form>
             <p class="auth-foot">已有账号？ <button type="button" @click="setMode('login')">直接登录</button></p>
           </div>
@@ -684,25 +843,53 @@ onBeforeUnmount(() => {
           <div v-else-if="mode === 'reset'" class="lp-view">
             <p class="form-note">通过已注册的手机号 + 验证码重置密码。</p>
             <form class="stg" @submit.prevent="handle_reset">
-              <div class="fld">
-                <input id="fp_phone" v-model="reset_form.phone" type="tel" placeholder=" " maxlength="11" inputmode="numeric" />
-                <label for="fp_phone">已注册手机号</label>
-                <button type="button" class="lp-send" :disabled="countdown > 0" @click="handle_send_code(reset_form.phone, 'reset_password')">
-                  {{ countdown > 0 ? `${countdown}s 后重试` : '发送验证码' }}
-                </button>
-              </div>
-              <div class="fld">
-                <input id="fp_code" v-model="reset_form.phone_code" maxlength="6" placeholder=" " inputmode="numeric" />
-                <label for="fp_code">6 位验证码</label>
-              </div>
-              <div class="fld">
-                <input id="fp_pwd" v-model="reset_form.new_password" type="password" placeholder=" " autocomplete="new-password" />
-                <label for="fp_pwd">新密码（≥ 8 位）</label>
-              </div>
-              <button type="submit" class="auth-submit" :class="{ 'is-loading': loading }" :disabled="loading" @click="ripple">
-                <span class="lbl">重置密码</span><span class="sp" />
-                <span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
-              </button>
+              <AuthFieldHost
+                id="fp_phone"
+                label="已注册手机号"
+                icon="phone"
+                type="tel"
+                inputmode="numeric"
+                :maxlength="11"
+                autocomplete="tel"
+                right="send"
+                :send-seconds="countdown"
+                :send-disabled="countdown > 0"
+                :success="PHONE_PATTERN.test(reset_form.phone)"
+                :model-value="reset_form.phone"
+                :error="errors.reset_phone"
+                @update:model-value="set_field(reset_form, 'phone', $event)"
+                @right-click="handle_send_code(reset_form.phone, 'reset_password')"
+              />
+              <AuthFieldHost
+                id="fp_code"
+                label="6 位验证码"
+                icon="shield"
+                inputmode="numeric"
+                :maxlength="6"
+                autocomplete="one-time-code"
+                :success="reset_form.phone_code.length === 6"
+                :model-value="reset_form.phone_code"
+                :error="errors.reset_code"
+                @update:model-value="set_field(reset_form, 'phone_code', $event)"
+              />
+              <AuthFieldHost
+                id="fp_pwd"
+                label="新密码（≥ 8 位）"
+                icon="lock"
+                type="password"
+                autocomplete="new-password"
+                :success="reset_form.new_password.length >= 8"
+                :model-value="reset_form.new_password"
+                :error="errors.reset_password"
+                @update:model-value="set_field(reset_form, 'new_password', $event)"
+              />
+              <AuthSubmitHost
+                label="重置密码"
+                loading-text="重置中…"
+                success-text="已重置"
+                error-text="重置失败"
+                :state="submit_state"
+              />
             </form>
             <p class="auth-foot">想起密码了？ <button type="button" @click="setMode('login')">返回登录</button></p>
           </div>
@@ -742,6 +929,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+      </div>
 
       <p class="lp-legal">Verbot 沃博特 · 本地 Agent 工作台</p>
     </main>
@@ -788,10 +976,12 @@ onBeforeUnmount(() => {
 
 /* ========================= 2 · 基础 ========================= */
 /* 重置用 :where() 把特异性压到 0，后面的组件类才压得住，
-   不必像旧稿那样写 `.login-page .auth-submit` 这种补丁。 */
+   不必像旧稿那样写 `.login-page .auth-submit` 这种补丁。
+   注意：必须放过 React 岛（[data-react-island] 内）——beUI 按钮/复选框的
+   背景来自 Tailwind 工具类，页面级 `background: none` 会把它们一起抹掉。 */
 .login-page :where(a) { color: inherit; text-decoration: none; }
-.login-page :where(button) { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
-.login-page :where(input) { font: inherit; color: inherit; }
+.login-page :where(button, input):not(:where([data-react-island] *)) { font: inherit; color: inherit; }
+.login-page :where(button):not(:where([data-react-island] *)) { background: none; border: 0; cursor: pointer; }
 .login-page ::selection { background: var(--accent); color: var(--accent-contrast); }
 /* 统一焦点环：2px 实线 + 2px 外扩，不靠颜色区分 */
 .login-page :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
@@ -855,6 +1045,9 @@ onBeforeUnmount(() => {
 
 /* ========================= 4 · 主体 / 卡片 ========================= */
 .lp-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-6); padding: var(--sp-8) var(--sp-4) var(--sp-12); }
+/* 宽屏下左叙事、右表单；窄屏只留表单，叙事区完全隐藏 */
+.lp-stage { display: flex; align-items: center; justify-content: center; width: 100%; }
+.lp-hero { display: none; }
 .lp-card { width: 100%; max-width: 400px; animation: lpIn var(--dur-slow) var(--ease-out) both; }
 .lp-title { font-size: var(--fs-2xl); font-weight: var(--fw-semibold); line-height: var(--lh-tight); letter-spacing: -.01em; text-align: center; color: var(--text); }
 .lp-sub { margin-top: var(--sp-2); text-align: center; font-size: var(--fs-base); color: var(--text-2); }
@@ -895,6 +1088,9 @@ onBeforeUnmount(() => {
 .fld input:focus ~ label,
 .fld input:not(:placeholder-shown) ~ label { top: 3px; transform: none; font-size: var(--fs-xs); color: var(--text-2); }
 .fld:has(> .lp-send) input { padding-right: var(--fld-inset-send); }
+.fld--birthday { display: flex; flex-direction: column; gap: 6px; }
+.fld--birthday .fld-label { font-size: var(--fs-xs); color: var(--text-2); }
+.fld--birthday .fld-hint { font-size: var(--fs-xs); color: var(--text-3); }
 .fld .eye { position: absolute; right: var(--sp-1); top: 50%; transform: translateY(-50%); width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--text-3); transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
 .fld .eye:hover { background: var(--surface-hover); color: var(--text); }
 .fld .eye svg { width: 16px; height: 16px; }
@@ -960,6 +1156,16 @@ onBeforeUnmount(() => {
 @keyframes lpView { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* ========================= 11 · 响应式 / 降低动效 ========================= */
+/* 宽屏：左侧品牌叙事（彩色扫光标题 + 真实数字），右侧表单 */
+@media (min-width: 1024px) {
+  .lp-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 440px) minmax(0, 400px);
+    gap: clamp(48px, 7vw, 104px);
+    max-width: 960px;
+  }
+  .lp-hero { position: relative; display: block; }
+}
 @media (max-width: 480px) {
   .lp-top { padding: 0 var(--sp-2); }
   .lp-main { padding: var(--sp-6) var(--sp-4) var(--sp-10); }

@@ -31,9 +31,24 @@ export interface FontSettings {
 }
 
 const UI_FAMILY_DEFAULT =
-  "'Barlow', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
+  "'Inter Variable', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
 const CODE_FAMILY_DEFAULT =
-  "'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace"
+  "'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace"
+
+/**
+ * 旧版本持久化过 Barlow / 旧版 JetBrains Mono。
+ * 读回时迁到 beUI 字体层（Inter / JetBrains Mono Variable），保证「全量换字」对老用户也生效；
+ * 用户显式选过的系统中文字体会原样保留。
+ */
+function normalize_family(value: unknown, fallback: string): string {
+  const next = typeof value === 'string' ? value.trim() : ''
+  if (!next) return fallback
+  if (next.includes('Barlow')) return fallback
+  if (next.includes("'JetBrains Mono'") || next.includes('"JetBrains Mono"')) {
+    return CODE_FAMILY_DEFAULT
+  }
+  return next
+}
 
 export const DEFAULT_FONTS: FontSettings = {
   ui_family: UI_FAMILY_DEFAULT,
@@ -57,17 +72,11 @@ function read_fonts(): FontSettings {
     if (!raw) return { ...DEFAULT_FONTS }
     const parsed = JSON.parse(raw) as Partial<FontSettings>
     return {
-      ui_family: typeof parsed.ui_family === 'string' && parsed.ui_family.trim()
-        ? parsed.ui_family
-        : DEFAULT_FONTS.ui_family,
+      ui_family: normalize_family(parsed.ui_family, DEFAULT_FONTS.ui_family),
       ui_size: clamp_font_size(parsed.ui_size, 12, 18, DEFAULT_FONTS.ui_size),
-      chat_family: typeof parsed.chat_family === 'string' && parsed.chat_family.trim()
-        ? parsed.chat_family
-        : DEFAULT_FONTS.chat_family,
+      chat_family: normalize_family(parsed.chat_family, DEFAULT_FONTS.chat_family),
       chat_size: clamp_font_size(parsed.chat_size, 12, 20, DEFAULT_FONTS.chat_size),
-      code_family: typeof parsed.code_family === 'string' && parsed.code_family.trim()
-        ? parsed.code_family
-        : DEFAULT_FONTS.code_family,
+      code_family: normalize_family(parsed.code_family, DEFAULT_FONTS.code_family),
       code_size: clamp_font_size(parsed.code_size, 11, 18, DEFAULT_FONTS.code_size),
       sidebar_size: clamp_font_size(parsed.sidebar_size, 11, 16, DEFAULT_FONTS.sidebar_size)
     }

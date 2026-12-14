@@ -231,6 +231,7 @@ public class UserService {
         profile.setEmail(user.getEmail());
         profile.setHasEmail(user.getEmail() != null);
         profile.setAvatarUrl(user.getAvatarUrl());
+        profile.setBirthday(user.getBirthday());
         return profile;
     }
 

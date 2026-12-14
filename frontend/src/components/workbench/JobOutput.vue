@@ -10,7 +10,8 @@
  *   - 长文本不做完整虚拟化，但只渲染末尾窗口，避免大输出卡死。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import { useJobStore } from '@/stores/job'
 import { isRetryableJobState, jobStateLabel, type JobStream } from '@/api/job'
 

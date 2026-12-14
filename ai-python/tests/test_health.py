@@ -512,7 +512,20 @@ class TestWsEventShape:
             "steps",
             "plan_hash",
             "plan_version",
+            "readonly",
         }
+        assert msg["data"]["readonly"] is False
+
+    def test_plan_review_readonly_preview(self) -> None:
+        msg = self._envelope(
+            build_plan_review(
+                task_id=42,
+                agent_id=1,
+                steps=[{"order": 1, "description": "只读调研", "tool": "file_read"}],
+                readonly=True,
+            )
+        )
+        assert msg["data"]["readonly"] is True
         assert msg["data"]["plan_hash"] is None
         assert msg["data"]["plan_version"] is None
         assert set(msg["data"]["steps"][0].keys()) == {"order", "description", "tool"}

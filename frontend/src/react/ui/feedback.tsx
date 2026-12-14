@@ -14,6 +14,7 @@ import {
   type ToastInput
 } from "@beui/components/motion/animated-toast-stack";
 import { cn } from "@beui/lib/utils";
+import BeUISurface from "../beui-host/BeUISurface";
 
 export type ToastKind = "success" | "error" | "warning" | "info";
 
@@ -59,17 +60,18 @@ export function ToastHost() {
   }, [showToast]);
 
   return (
-    <AnimatedToastStack
-      toasts={toasts}
-      onDismiss={dismissToast}
-      position="bottom-center"
-      fixed
-      // 留在 .vb-beui 作用域内，避免 portal 到 body 后丢失 beUI 主题令牌
-      portal={false}
-      onPause={pause}
-      onResume={resume}
-      labels={{ dismiss: "关闭通知", region: "通知", more: "{count} 条更多" }}
-    />
+    <BeUISurface className="h-auto w-auto">
+      <AnimatedToastStack
+        toasts={toasts}
+        onDismiss={dismissToast}
+        position="bottom-center"
+        fixed
+        portal={false}
+        onPause={pause}
+        onResume={resume}
+        labels={{ dismiss: "关闭通知", region: "通知", more: "{count} 条更多" }}
+      />
+    </BeUISurface>
   );
 }
 

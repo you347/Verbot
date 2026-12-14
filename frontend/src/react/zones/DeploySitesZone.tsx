@@ -5,8 +5,10 @@
  * 真实口径：发布只登记「token → 工作区」映射，不复制文件；失败原因原样展示。
  */
 import { useEffect, useState } from "react";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessageBox } from "element-plus";
+import { ElMessage } from "@/ui/message";
 import { cn } from "@beui/lib/utils";
+import { AnimatedQrCode } from "@beui/components/motion/qr-code";
 import { use_verbot_theme } from "@/react/host/useTheme";
 import {
   createSite,
@@ -44,6 +46,8 @@ export default function DeploySitesZone({
   const [name, set_name] = useState(task_title);
   const [entry, set_entry] = useState("index.html");
   const [publishing, set_publishing] = useState(false);
+  /** 正在展示二维码的站点；null 表示关闭 */
+  const [qr_site, set_qr_site] = useState<SiteItem | null>(null);
 
   async function load(): Promise<void> {
     set_loading(true);
@@ -107,7 +111,7 @@ export default function DeploySitesZone({
   return (
     <div
       className={cn(
-        "vb-beui flex min-h-0 flex-1 flex-col bg-vb-bg",
+        "vb-beui relative flex min-h-0 flex-1 flex-col bg-vb-bg",
         theme === "dark" && "dark",
       )}
     >
@@ -148,7 +152,7 @@ export default function DeploySitesZone({
           type="button"
           disabled={publishing}
           onClick={() => void publish()}
-          className="h-7 shrink-0 rounded-vb-sm bg-vb-accent px-3 text-[12px] font-medium text-[var(--accent-contrast,#0d0d0d)] transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="h-7 shrink-0 rounded-vb-sm bg-vb-text px-3 text-[12px] font-medium text-vb-bg transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {publishing ? "发布中…" : "发布"}
         </button>
@@ -207,6 +211,13 @@ export default function DeploySitesZone({
                   </button>
                   <button
                     type="button"
+                    onClick={() => set_qr_site(site)}
+                    className={button_class}
+                  >
+                    二维码
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void remove(site)}
                     className={cn(button_class, "hover:border-vb-error hover:text-vb-error")}
                   >
@@ -218,6 +229,35 @@ export default function DeploySitesZone({
           </ul>
         )}
       </div>
+
+      {qr_site ? (
+        <div
+          className="absolute inset-0 z-30 grid place-items-center bg-black/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="站点二维码"
+          onClick={() => set_qr_site(null)}
+        >
+          <div
+            className="flex flex-col items-center gap-2.5 rounded-vb-xl border border-vb-border bg-vb-surface p-4 shadow-lg"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <span className="text-[12px] font-medium text-vb-text">扫码在手机上打开</span>
+            <AnimatedQrCode
+              value={site_absolute_url(qr_site)}
+              shown
+              size={228}
+              variant="swarm"
+            />
+            <span className="max-w-[228px] break-all text-center font-vb-mono text-[10px] leading-relaxed text-vb-text-3">
+              {site_absolute_url(qr_site)}
+            </span>
+            <button type="button" className={button_class} onClick={() => set_qr_site(null)}>
+              关闭
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -67,7 +67,12 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, NoReturn, Optiona
 
 from app.core.clarify import clarify_node
 from app.core.config import settings
-from app.core.verify import VerificationResult, decide_completion
+from app.core.verify import (
+    VerificationResult,
+    decide_completion,
+    supersede_retried_failures,
+)
+from app.core.network_retry import NetworkRetryExhausted, ainvoke_with_retry, retry_async
 from app.core.verify_policies import (
     TOOL_MODES,
     verification_for_blocked_tool,
@@ -1381,13 +1386,17 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
         logger.warning("计划步骤不满足 canonical 口径（按无 hash 处理）：task_id=%s", task_id)
         plan_hash = None
     plan_version = int(state.get("plan_version") or 0) + 1
+    plan_mode = str(state.get("command_mode") or "") == "plan"
 
     # 落库：计划只在 WS 事件里出现一次，刷新页面就没了
     await _report_task_plan(task_id=task_id, plan_steps=plan_steps, plan_hash=plan_hash)
 
-    # 发 plan_review（首版）或 plan_updated（revise 重规划后），均带 hash/version
+    # Plan 模式：不展示计划卡（用户明确不需要），计划仍落库供任务详情/审计；
+    # 执行期用只读门禁 + ask_user 提问 + 最终计划消息。
     plan_revision = int(state.get("plan_revision") or 0)
-    if plan_revision > 0:
+    if plan_mode:
+        logger.info("节点 plan：Plan 模式不展示计划卡，直接进入只读执行：task_id=%s", task_id)
+    elif plan_revision > 0:
         await _emit_plan_updated(
             state,
             plan_steps,
@@ -1403,20 +1412,27 @@ async def plan_node(state: TaskGraphState) -> dict[str, Any]:
     # 推送 task_progress（plan 阶段进度 30%）
     await _emit_task_progress(
         state, step_order=1, total_steps=_estimate_total_steps(state["command_mode"]),
-        progress=30, step_description="已生成执行计划，等待用户确认", tool_used="llm_plan",
+        progress=30,
+        step_description=(
+            "已生成只读计划，正在调研并确认细节"
+            if plan_mode
+            else "已生成执行计划，等待用户确认"
+        ),
+        tool_used="llm_plan",
     )
 
-    # 置 Agent 状态为 waiting_input（写 Redis + 推 WS）
-    from app.core.state import set_agent_status
+    # Plan 模式不进入等待确认：图会直接放行到 execute 做只读调研 + 提问。
+    if not plan_mode:
+        from app.core.state import set_agent_status
 
-    await set_agent_status(
-        user_id=user_id,
-        agent_id=agent_config.id,
-        agent_name=agent_config.name,
-        status="waiting_input",
-        task_id=task_id,
-        message="等待用户确认执行计划",
-    )
+        await set_agent_status(
+            user_id=user_id,
+            agent_id=agent_config.id,
+            agent_name=agent_config.name,
+            status="waiting_input",
+            task_id=task_id,
+            message="等待用户确认执行计划",
+        )
 
     # 标记「等待用户确认」不再由本节点写进程内 ctx（P2/T21）：
     # 图会在紧随其后的 ``await_confirmation`` 节点用 LangGraph ``interrupt`` 真正暂停，
@@ -1472,6 +1488,7 @@ def _extract_plan_tools(plan_steps: Sequence[Any]) -> list[str]:
     return sorted(tools)
 
 
+
 def _parse_plan_resume(decision: Any) -> tuple[str, Optional[Mapping[str, Any]]]:
     """解析 ``interrupt`` 续跑值 → ``(decision, payload)``。
 
@@ -1507,6 +1524,16 @@ async def await_confirmation_node(state: TaskGraphState) -> dict[str, Any]:
         waiting 并在下一次 interrupt 载荷带 ``notice``）。
     """
     from langgraph.types import interrupt  # noqa: WPS433
+
+    # Plan 模式（2026-12-13 语义）：只读调研 + 计划 + 提问，不做计划确认。
+    # 直接放行到 execute，由工具门禁保证不执行写操作。
+    if str(state.get("command_mode") or "") == "plan":
+        return {
+            "plan_decision": "approve",
+            "plan_confirmed": True,
+            "plan_waiting_notice": "",
+            "plan_strict_tools": None,
+        }
 
     plan_steps = list(state.get("plan_steps") or [])
     plan_hash = state.get("plan_hash") or _safe_plan_hash(plan_steps)
@@ -2020,13 +2047,15 @@ async def execute_node(state: TaskGraphState) -> dict[str, Any]:
 
     # AG-1 任务级完成闸：任一写后校验 failed/unverified → 任务不得 done。
     # 用阻断摘要替换模型自述，避免时间线出现「已完成」的假完成文案。
-    decision = decide_completion(verifications)
+    # 2026-12-13：同一工具下一次执行成功时，允许覆盖此前「工具自报失败」的阻断。
+    decision = decide_completion(supersede_retried_failures(verifications))
     # R-11P：阻塞项用 ``to_dict()`` 拍平（旧字段 tool/status/reason 保留，evidence 为 additive）。
     blocker_payload: list[dict[str, Any]] = [
         item.to_dict() for item in decision.blockers
     ]
     # R-02 完成闸：存在 failed 计划步 → 任务不得 done（skipped 在最终回复说明）。
-    plan_failed_steps = [step for step in plan_progress if step.get("status") == "failed"]
+    # 2026-12-13：同一工具下一次执行 done 时，视为重试成功，不再阻断完成。
+    plan_failed_steps = _retry_recovered_plan_failures(plan_progress)
     plan_skipped_steps = [step for step in plan_progress if step.get("status") == "skipped"]
     plan_blockers = [
         {
@@ -6086,11 +6115,13 @@ async def _emit_plan_review(
     *,
     plan_hash: Optional[str] = None,
     plan_version: Optional[int] = None,
+    readonly: bool = False,
 ) -> None:
     """推送 ``plan_review`` 事件（contracts/ws/events.md §5.5）。
 
     R-02：事件 data 增加 ``plan_hash`` / ``plan_version``（additive）。事件里的
     steps 走 canonical 形状，保证前端展示与 hash 输入完全同源。
+    ``readonly``：Plan 模式的只读计划（前端不渲染确认/修改按钮）。
     """
     from app.routers.ws import get_connection_manager
 
@@ -6104,6 +6135,7 @@ async def _emit_plan_review(
         steps=[PlanStep(**step) if isinstance(step, dict) else step for step in steps],
         plan_hash=plan_hash,
         plan_version=plan_version,
+        readonly=readonly,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
 
@@ -6693,7 +6725,10 @@ async def _generate_plan_steps(
     for attempt, messages in enumerate(attempts, 1):
         try:
             plan_started = time.perf_counter()
-            result = await model.ainvoke(messages)
+            # 传输层网络重试：只重试连接/超时/429/5xx，不重试参数/权限错误。
+            result = await ainvoke_with_retry(
+                model, messages, operation_name="任务规划"
+            )
             # 规划本身也是一次计费调用，同样计入用量（否则看板只看到执行、看不到计划）
             await _report_llm_usage_from_message(
                 result,
@@ -6991,6 +7026,13 @@ async def _call_llm_for_reply(
         include_mcp=mcp_enabled,
     )
     tool_codes = {spec.code for spec in specs}
+    # Plan 模式（只读）：只允许只读工具 + ask_user/todo；写/执行/外部副作用一律拒绝。
+    plan_mode = str(state_view.get("command_mode") or "") == "plan"
+    plan_mode_tools: frozenset[str] = frozenset()
+    if plan_mode:
+        from app.tools.retry_policy import READ_ONLY_TOOLS  # noqa: WPS433
+
+        plan_mode_tools = frozenset(READ_ONLY_TOOLS | {"ask_user", "todo"})
 
     # chat 档即默认档（settings.bailian_model，D10）；工具循环属非推理节点，
     # llm.py 已对非 reasoning 档硬关闭思考模式（§5.3）。
@@ -7026,6 +7068,17 @@ async def _call_llm_for_reply(
     memory_context = str(state_view.get("memory_recall_context") or "").strip()
     if memory_context:
         system_parts.append("\n\n" + memory_context)
+    if str(state_view.get("command_mode") or "") == "plan":
+        system_parts.append(
+            "\n\n【Plan 模式（只读）】\n"
+            "本轮只做调研与计划：只能使用只读工具（搜索、读取、网页检索等）；"
+            "禁止写入/修改文件、执行命令，以及调用会创建/删除外部资源的工具。\n"
+            "先按计划用只读工具了解现状；"
+            "在输出最终计划之前，必须调用 ask_user 提出 1-3 个待确认问题（尽量给选项），"
+            "等用户回答后再继续。\n"
+            "用户回答后输出最终计划：分步骤说明每一步做什么、涉及哪些文件或工具；"
+            "不要执行计划中的写操作，也不要声称已经写入或完成。"
+        )
     if plan_steps:
         # 已确认的计划注入执行提示词：让 ReAct 循环按计划走，而不是重新自由发挥。
         # 注意措辞是"按此顺序推进"而非"严格逐步执行"—— 计划是指导，不是脚本；
@@ -7185,6 +7238,14 @@ async def _call_llm_for_reply(
                 "如果某个动作需要调用工具，必须输出工具调用，不能只在文字里描述。"
                 "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
             )
+    if plan_mode:
+        system_parts.append(
+            "\n\n【Plan 模式硬性要求（优先级最高）】\n"
+            "1. 绝不调用写入/执行/外部副作用工具；文件写入、命令执行、创建/删除外部资源一律不做。\n"
+            "2. 在输出最终计划之前，必须调用 ask_user 至少一次，提出 1-3 个待确认问题"
+            "（优先给可选项）；即使用户描述较完整，也要确认范围、优先级或约束。\n"
+            "3. 用户回答后只输出最终计划，不执行计划中的写操作，也不要声称已经完成写入。"
+        )
     system_text = "\n".join(system_parts)
     if system_parts:
         messages.append(SystemMessage(content=system_text))
@@ -7205,6 +7266,11 @@ async def _call_llm_for_reply(
     failure_streak_count = 0
     # P1.2：同任务内只读工具「同参成功」集合；写/执行后清空，防止读到旧文件。
     readonly_success_keys: set[tuple[str, str]] = set()
+    # Plan 模式：输出最终计划前必须至少调用一次 ask_user；只催一次，防死循环。
+    ask_user_called = False
+    plan_ask_nudged = False
+    # 下一轮强制模型选择 ask_user（tool_choice），避免它只把问题写在正文里。
+    force_ask_user_next = False
 
     def _note_tool_failure(tool: str, args: Mapping[str, Any]) -> int:
         nonlocal failure_streak_key, failure_streak_count
@@ -7311,12 +7377,75 @@ async def _call_llm_for_reply(
             step_order=step_order,
         )
         turn_started = time.perf_counter()
-        if task_id is not None:
-            # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。
-            async with steer.critical_section(int(task_id)):
-                ai = await bound_model.ainvoke(messages)
-        else:
-            ai = await bound_model.ainvoke(messages)
+
+        async def _on_network_retry(
+            attempt: int, max_attempts: int, delay: float, decision: Any
+        ) -> None:
+            logger.warning(
+                "LLM 网络重试：task_id=%s attempt=%s/%s delay=%.1fs reason=%s",
+                task_id, attempt, max_attempts, delay, decision.reason,
+            )
+            if state is not None:
+                await _emit_task_progress(
+                    state,
+                    step_order=max(1, step_order),
+                    total_steps=max(max_turns, step_order + 1),
+                    progress=min(90, 40 + step_order * 5),
+                    step_description=(
+                        f"网络异常，{delay:.0f} 秒后重试"
+                        f"（{attempt}/{max_attempts}）：{decision.reason}"
+                    ),
+                    tool_used="network_retry",
+                )
+
+        async def _invoke_llm() -> Any:
+            target = bound_model
+            forced = False
+            if force_ask_user_next and specs:
+                try:
+                    target = model.bind_tools(tool_schemas, tool_choice="ask_user")
+                    forced = True
+                except Exception:  # noqa: BLE001 - 不支持 tool_choice 时回退普通调用
+                    target = bound_model
+                    forced = False
+
+            async def _call(model_to_use: Any) -> Any:
+                if task_id is not None:
+                    # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。
+                    async with steer.critical_section(int(task_id)):
+                        return await model_to_use.ainvoke(messages)
+                return await model_to_use.ainvoke(messages)
+
+            try:
+                return await _call(target)
+            except Exception:  # noqa: BLE001 - 强制 tool_choice 被供应商拒绝时回退
+                if not forced:
+                    raise
+                logger.warning(
+                    "强制 ask_user 的 tool_choice 调用失败，回退普通工具调用：task_id=%s",
+                    task_id,
+                )
+                return await _call(bound_model)
+
+        try:
+            ai = await retry_async(
+                _invoke_llm,
+                operation_name="LLM 调用",
+                on_retry=_on_network_retry,
+            )
+        except NetworkRetryExhausted as exc:
+            if state is not None:
+                await _emit_task_progress(
+                    state,
+                    step_order=max(1, step_order),
+                    total_steps=max(max_turns, step_order + 1),
+                    progress=90,
+                    step_description=str(exc),
+                    tool_used="network_retry",
+                )
+            raise
+        # 强制 ask_user 只作用于这一轮；下一轮恢复常规工具选择。
+        force_ask_user_next = False
         # 每次调用都记一条用量：成本看板的数据源，缺 usage 时如实标 is_estimated
         reported = await _report_llm_usage_from_message(
             ai,
@@ -7358,6 +7487,19 @@ async def _call_llm_for_reply(
                     break
         tool_calls = list(getattr(ai, "tool_calls", None) or [])
         if not tool_calls:
+            if plan_mode and not ask_user_called and not plan_ask_nudged:
+                plan_ask_nudged = True
+                force_ask_user_next = True
+                messages.append(
+                    SystemMessage(
+                        content=(
+                            "[Plan 模式硬性要求] 你还没有向用户确认任何细节。"
+                            "现在必须调用 ask_user 提出 1-3 个待确认问题（尽量给选项），"
+                            "等用户回答后再输出最终计划；不要直接给最终计划。"
+                        )
+                    )
+                )
+                continue
             final_text = _message_text(getattr(ai, "content", ""))
             # 最终回答轮：原生 reasoning_content 同样落思考链；
             # 不回退正文，避免把最终答案当「思考」重复展示。
@@ -7411,6 +7553,30 @@ async def _call_llm_for_reply(
                 messages.append(
                     ToolMessage(
                         content=f"[工具 {name} 未在本 Agent 的技能范围内，已忽略]",
+                        tool_call_id=call_id,
+                    )
+                )
+                continue
+
+            # Plan 模式只读门禁：写文件/执行命令/外部写操作一律不执行，
+            # 把「为什么拒绝 + 正确做法」回灌给模型，避免它换个工具继续尝试。
+            if plan_mode and name not in plan_mode_tools:
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code="plan_mode_readonly",
+                )
+                messages.append(
+                    ToolMessage(
+                        content=(
+                            f"[Plan 模式只读：工具 {name} 会产生写入、执行或外部副作用，已拒绝。"
+                            "请改用只读工具（搜索/读取/网页检索）；"
+                            "需要用户拍板时调用 ask_user。]"
+                        ),
                         tool_call_id=call_id,
                     )
                 )
@@ -7907,6 +8073,8 @@ async def _call_llm_for_reply(
                 # 写/执行一开始就清空只读复用，防写后仍读到旧结果（即使写中途异常）。
                 readonly_success_keys.clear()
             # WB-3d：started 在权限/审批通过后、handler 执行前（blocked 分支不会到这里）。
+            if name == "ask_user":
+                ask_user_called = True
             await _emit_tool_call_event(
                 "tool_call_started",
                 task_id=task_id,
@@ -8245,7 +8413,9 @@ async def _call_llm_for_reply(
             HumanMessage(content="已达到工具调用轮数上限，请基于以上已知信息直接给出最终回复。")
         )
         summary_started = time.perf_counter()
-        summary = await model.ainvoke(messages)
+        summary = await ainvoke_with_retry(
+            model, messages, operation_name="强制汇总"
+        )
         await _record_reasoning(
             _reasoning_text_from_ai(summary, fallback_to_content=False), summary_started
         )
@@ -9074,6 +9244,42 @@ def _finalize_plan_progress(plan_progress: Sequence[dict[str, Any]]) -> list[dic
     return list(plan_progress)
 
 
+def _retry_recovered_plan_failures(
+    plan_progress: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """允许重试覆盖：同一工具的下一次执行 done 时，之前的 failed 计划步不再阻断完成。
+
+    判定只看 ``evidence_step_order`` 之后、同 tool 的**下一次**执行：
+      - done → 视为重试成功，从阻断列表移除；
+      - failed / extra / skipped → 保留原失败。
+    计划步状态本身不改写（task_plan_steps / 时间线仍保留 failed 审计记录）。
+    """
+    def evidence(step: Mapping[str, Any]) -> int:
+        return int(step.get("evidence_step_order") or 0)
+
+    def tool(step: Mapping[str, Any]) -> str:
+        return str(step.get("tool") or "none")
+
+    ordered = sorted(plan_progress, key=evidence)
+    blockers: list[Mapping[str, Any]] = []
+    for step in plan_progress:
+        if step.get("status") != "failed":
+            continue
+        failed_order = evidence(step)
+        next_same_tool = next(
+            (
+                row
+                for row in ordered
+                if evidence(row) > failed_order and tool(row) == tool(step)
+            ),
+            None,
+        )
+        if next_same_tool is not None and next_same_tool.get("status") == "done":
+            continue
+        blockers.append(step)
+    return blockers
+
+
 async def _report_plan_progress(
     task_id: Optional[int],
     run_id: Optional[str],
@@ -9768,8 +9974,10 @@ class ManagerAgent:
 
         model = self._get_model()
         self.used_llm = True
-        result = await model.ainvoke(
-            [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+        result = await ainvoke_with_retry(
+            model,
+            [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
+            operation_name="管理智能体 LLM 调用",
         )
         content = result.content if hasattr(result, "content") else str(result)
         return _parse_json_object(_message_text(content))

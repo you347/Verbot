@@ -9594,6 +9594,11 @@ components:
           type: string
           nullable: true
           description: 邮箱（推荐绑定，用于登录和找回密码，用户可跳过）
+        birthday:
+          type: string
+          format: date
+          nullable: true
+          description: 生日（可选；填写时必须早于今天且年龄大于 8 岁）
 
     RegisterData:
       type: object
@@ -9976,6 +9981,11 @@ components:
           type: string
           nullable: true
           description: 头像路径
+        birthday:
+          type: string
+          format: date
+          nullable: true
+          description: 生日；未填写时不返回
 
     UserProfileResponse:
       allOf:

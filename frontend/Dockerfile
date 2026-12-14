@@ -50,6 +50,12 @@ RUN rm -f /etc/nginx/conf.d/default.conf \
         '        add_header Content-Type text/plain;' \
         '        return 200 "ok\n";' \
         '    }' \
+        '    location = /index.html {' \
+        '        add_header Cache-Control "no-cache, must-revalidate";' \
+        '    }' \
+        '    location /assets/ {' \
+        '        add_header Cache-Control "public, max-age=31536000, immutable";' \
+        '    }' \
         '    location / {' \
         '        try_files $uri $uri/ /index.html;' \
         '    }' \

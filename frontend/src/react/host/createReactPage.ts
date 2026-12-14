@@ -19,6 +19,9 @@ export function createReactPage(loader: () => Promise<{ default: ComponentType }
   return defineComponent({
     name: 'VerbotReactPage',
     setup() {
+      // 页面根不套 .vb-beui：这些页面用的是 Verbot 令牌（--accent / --border），
+      // beUI 的 .vb-beui 会覆盖同名变量。页面里若出现 beUI 组件（如 toast），
+      // 由该组件自己的 BeUISurface 提供作用域。
       return () => h(ReactIsland, { module: loader, class: 'vbr-host' })
     }
   })

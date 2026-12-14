@@ -201,7 +201,9 @@ def test_registry_flag_true_registers_delegate(monkeypatch: pytest.MonkeyPatch) 
     spec = registry.get(DELEGATE_TOOL_CODE)
     assert spec is not None
     assert spec.enabled
-    assert set(spec.parameters) >= {"agent_id", "description", "tool_allowlist", "budget"}
+    assert set(spec.parameters) >= {"agent_id", "description", "tool_allowlist"}
+    # 2026-12-13：预算功能已移除，工具目录不再暴露 budget 参数
+    assert "budget" not in spec.parameters
     # schema 必填/类型（LLM 原生 tool calling）
     schemas = orch._build_tool_schemas([spec])
     fn = schemas[0]["function"]
@@ -255,7 +257,8 @@ def test_delegate_success_returns_d4(monkeypatch: pytest.MonkeyPatch) -> None:
     assert payload["agent_id"] == 7
     assert payload["description"] == "调研 X"
     assert payload["tool_allowlist"] == ["file_read"]
-    assert payload["budget"] == 1000
+    # 2026-12-13：budget 入参被忽略，不再下发到 Java
+    assert "budget" not in payload
     assert payload["constraints"] == ["只读"]
     assert payload["references"] == ["message:901"]
     assert "conversation_history" not in json.dumps(payload, ensure_ascii=False)

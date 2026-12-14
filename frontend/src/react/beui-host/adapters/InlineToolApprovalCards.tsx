@@ -86,7 +86,7 @@ export default function InlineToolApprovalCards({
         className="flex flex-col gap-2 rounded-xl border border-amber-500/40 bg-amber-500/[0.08] p-3"
       >
         <header className="flex flex-wrap items-center gap-2">
-          <span className="text-[13px] font-semibold text-foreground">操作许可 · 本任务</span>
+          <span className="text-sm font-semibold text-foreground">操作许可 · 本任务</span>
           {queue_count > 1 ? (
             <span
               data-inline-count

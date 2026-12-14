@@ -63,8 +63,12 @@ describe('Vue 接线门禁', () => {
     expect(COMPOSER_SRC).toContain("@change=\"emit('context-change', $event)\"")
   })
 
-  it('滑杆是横向 range，且有跟随模型上限与保存态', () => {
-    expect(SLIDER_SRC).toContain('type="range"')
+  it('滑杆改用 beUI RangeSlider，且保留跟随模型上限与保存态', () => {
+    // 原生 input[type=range] 已替换为 beUI RangeSlider 适配器（刻度点 + 胶囊拇指）
+    expect(SLIDER_SRC).toContain('ContextRangeSliderHost')
+    expect(SLIDER_SRC).toContain(':min="CONTEXT_MIN_TOKENS"')
+    expect(SLIDER_SRC).toContain(':max="slider_max"')
+    expect(SLIDER_SRC).toContain(':step="slider_step"')
     expect(SLIDER_SRC).toContain('跟随模型上限')
     expect(SLIDER_SRC).toContain('下一轮任务生效')
     expect(SLIDER_SRC).toContain('context_slider_value')

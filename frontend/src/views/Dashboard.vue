@@ -37,6 +37,9 @@ import { run_workspace_command } from '@/react/host/workspaceController'
 import { useTurnNav } from '@/composables/useTurnNav'
 import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'
 import { useClarifyStore } from '@/stores/clarify'
+import { postClarify } from '@/api/clarify'
+import ClarifySheetHost from '@/components/workbench/ClarifySheetHost.vue'
+import ClarifySkipConfirmHost from '@/components/workbench/ClarifySkipConfirmHost.vue'
 import {
   mergeIntoComposer,
   useMessageQueueStore,
@@ -208,28 +211,44 @@ async function handle_model_change(model_id: number | null): Promise<void> {
 }
 
 /**
- * 输入栏悬停面板切换思考强度：写入当前 Agent 覆盖（下一轮任务生效）。
- * 成功后以 Agent 详情回写；失败回滚并提示。
+ * 输入栏悬停面板切换思考强度：拖动时先更新本地值（滑杆即时跟手），
+ * 350ms 防抖后写入当前 Agent（下一轮任务生效）。
+ * 保存期间不锁死滑杆、也不丢弃后续档位 —— 否则拖动经过的档位会被吞掉，
+ * 手感就是「拖不动」。并发用 thinking_seq 丢弃过期响应，失败回读详情回滚。
  */
-async function handle_thinking_change(level: string | null): Promise<void> {
-  const agent_id = composer_agent_id.value
-  if (agent_id == null || thinking_saving.value) return
-  const previous = composer_thinking_level.value
+let thinking_timer: ReturnType<typeof setTimeout> | null = null
+let thinking_seq = 0
+
+function handle_thinking_change(level: string | null): void {
   composer_thinking_level.value = level
+  if (thinking_timer !== null) clearTimeout(thinking_timer)
+  thinking_timer = setTimeout(() => {
+    thinking_timer = null
+    void persist_thinking(level)
+  }, 350)
+}
+
+async function persist_thinking(level: string | null): Promise<void> {
+  const agent_id = composer_agent_id.value
+  if (agent_id == null) return
+  const seq = ++thinking_seq
   thinking_saving.value = true
   try {
     await agent_store.updateAgent(agent_id, { thinking_level: level ?? '' })
-    await sync_composer_model(agent_id)
+    if (seq !== thinking_seq) return
+    // 拖动仍在进行时以本地值为准，避免回读覆盖刚经过的档位
+    if (thinking_timer === null) await sync_composer_model(agent_id)
     const label =
       level == null
         ? '跟随模型默认'
         : { off: '关', low: '低', medium: '中', high: '高', xhigh: '极高' }[level] ?? level
     ElMessage.success(`思考强度：${label}（下一轮任务生效）`)
   } catch (error) {
-    composer_thinking_level.value = previous
+    if (seq !== thinking_seq) return
+    if (thinking_timer === null) await sync_composer_model(agent_id).catch(() => undefined)
     ElMessage.error(error instanceof Error ? error.message : '设置思考强度失败')
   } finally {
-    thinking_saving.value = false
+    if (seq === thinking_seq) thinking_saving.value = false
   }
 }
 
@@ -1208,6 +1227,10 @@ onUnmounted(() => {
     clearTimeout(context_timer)
     context_timer = null
   }
+  if (thinking_timer !== null) {
+    clearTimeout(thinking_timer)
+    thinking_timer = null
+  }
 })
 
 /** 首次加载：会话列表（侧栏）+ 任务列表 + Agent 列表 + 实时状态 并行拉取 */
@@ -1414,6 +1437,17 @@ function restore_composer_draft(text: string): void {
 }
 
 async function handle_submit(text: string): Promise<void> {
+  // 有挂起的提问时，直接发送 = 跳过提问：先确认（可勾选不再提醒），
+  // 再让 Agent 按默认假设续跑，消息进入队列等本轮结束。
+  if (composer_clarify.value) {
+    if (clarify_skip_quiet.value) {
+      await skip_clarify_and_queue(text)
+      return
+    }
+    pending_skip_text = text
+    clarify_confirm_open.value = true
+    return
+  }
   if (budget_stopped.value) {
     restore_composer_draft(text)
     return
@@ -1633,8 +1667,100 @@ const composer_clarify = computed(() => {
   }
 })
 
-/** 历史/实时消息里出现 metadata.clarify → 入 clarify slice（同 (task,resumeToken) 只 apply 一次） */
-const seen_clarify = new Set<string>()
+/* ---------------- 提问板：Bottom Sheet + 「发送即跳过」 ---------------- */
+
+const CLARIFY_SKIP_PREF = 'verbot.clarify.skip_notice'
+
+function read_skip_pref(): boolean {
+  try {
+    return localStorage.getItem(CLARIFY_SKIP_PREF) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 提问抽屉是否展开（收起只作用于当前这张卡，不取消提问） */
+const clarify_sheet_open = ref(false)
+/** true = 已勾选「下次不再提醒」：直接跳过，不再弹确认 */
+const clarify_skip_quiet = ref(read_skip_pref())
+const clarify_confirm_open = ref(false)
+/** 等待确认是否跳过提问的那条输入 */
+let pending_skip_text = ''
+
+watch(
+  () => composer_clarify.value?.cardId ?? '',
+  (card_id) => {
+    if (!card_id) {
+      clarify_sheet_open.value = false
+      return
+    }
+    // 新提问到达：默认展开抽屉
+    clarify_sheet_open.value = true
+  }
+)
+
+function remember_skip_pref(value: boolean): void {
+  clarify_skip_quiet.value = value
+  try {
+    localStorage.setItem(CLARIFY_SKIP_PREF, value ? '1' : '0')
+  } catch {
+    // 隐私模式 / 禁用存储：只在本次会话内记住
+  }
+}
+
+function cancel_skip_confirm(): void {
+  clarify_confirm_open.value = false
+  if (pending_skip_text) restore_composer_draft(pending_skip_text)
+  pending_skip_text = ''
+}
+
+/**
+ * 跳过当前提问并按默认假设续跑，随后把这条消息放进队列。
+ * 队列在本轮 run 结束后由 flush_outbox 统一发送（SE-7F 已有能力）。
+ */
+async function skip_clarify_and_queue(text: string): Promise<void> {
+  const current = composer_clarify.value
+  if (!current) {
+    enqueue_outbox(text)
+    return
+  }
+  const task_id = clarify_store.entry(current.cardId)?.taskId ?? selected_task_id.value
+  if (task_id == null) {
+    ElMessage.warning('缺少任务标识，暂时无法跳过提问')
+    restore_composer_draft(text)
+    return
+  }
+  try {
+    await postClarify(
+      task_id,
+      {
+        resumeToken: String(current.resumeToken ?? ''),
+        slotPatch: {},
+        otherText: '',
+        skip: true
+      },
+      { silent: true }
+    )
+    clarify_store.resolveClarify(current.cardId, { skipped: true })
+  } catch (error) {
+    // 409：卡已失效/作废——仍把消息入队，用户的话不能丢
+    if (error instanceof ApiError && error.code === 40901) {
+      clarify_store.supersedeClarify(current.cardId)
+    }
+  }
+  clarify_sheet_open.value = false
+  enqueue_outbox(text)
+}
+
+function confirm_skip_and_queue(remember: boolean): void {
+  if (remember) remember_skip_pref(true)
+  const text = pending_skip_text
+  pending_skip_text = ''
+  clarify_confirm_open.value = false
+  if (text) void skip_clarify_and_queue(text)
+}
+
+/** 历史/实时消息里出现 metadata.clarify → 入 clarify slice（同 (task,resumeToken) 只 apply 一次） */const seen_clarify = new Set<string>()
 watch(
   () => messages.value,
   (list) => {
@@ -1982,8 +2108,8 @@ watch(
             v-model:max_context_tokens="composer_max_context"
             :context_saving="context_saving"
             :context_window="current_context_window"
-            :thinking-level="composer_thinking_level"
-            :thinking-busy="thinking_saving"
+            :thinking_level="composer_thinking_level"
+            :thinking_busy="thinking_saving"
             submit_label="创建任务"
             @model-change="handle_model_change"
             @context-change="handle_context_change"
@@ -2199,10 +2325,24 @@ watch(
               @resume-flush="flush_outbox"
             />
           </div>
-          <!-- 提问面板：调用成功后从输入框上方弹出（不锁输入、可继续发消息） -->
-          <div v-if="composer_clarify" class="wb__clarify" data-wb-clarify>
-            <ClarifyCard :clarify="composer_clarify" variant="composer" />
+          <!-- 提问抽屉：可拖拽/收起；收起后聊天照常，直接发送即跳过提问 -->
+          <div v-if="composer_clarify && !clarify_sheet_open" class="wb__clarify">
+            <button
+              type="button"
+              class="wb__clarify-chip"
+              data-wb-clarify-reopen
+              @click="clarify_sheet_open = true"
+            >
+              <span class="wb__clarify-chip-dot" aria-hidden="true" />
+              Agent 正在等你确认细节 · 打开提问板
+            </button>
           </div>
+          <ClarifySheetHost v-model:open="clarify_sheet_open" :clarify="composer_clarify" />
+          <ClarifySkipConfirmHost
+            :open="clarify_confirm_open"
+            @cancel="cancel_skip_confirm"
+            @confirm="confirm_skip_and_queue"
+          />
           <ComposerBar
             v-model:agent_id="composer_agent_id"
             v-model:workspace_path="composer_workspace"
@@ -2222,8 +2362,8 @@ watch(
             v-model:max_context_tokens="composer_max_context"
             :context_saving="context_saving"
             :context_window="current_context_window"
-            :thinking-level="composer_thinking_level"
-            :thinking-busy="thinking_saving"
+            :thinking_level="composer_thinking_level"
+            :thinking_busy="thinking_saving"
             :submit_label="composer_submit_label"
             @model-change="handle_model_change"
             @context-change="handle_context_change"
@@ -2297,26 +2437,29 @@ watch(
             tabindex="-1"
             @keydown="on_drawer_keydown"
           >
-            <WorkspaceZoneHost
-              overlay
-              :task="header"
-              :steps="steps"
-              :outputs="outputs"
-              :outputs_error="outputs_error"
-              :stop_phase="stop_phase"
-              :can_stop="can_stop"
-              :can_retry="can_retry"
-              :loading="task_detail_loading"
-              :messages="messages"
-              :agent_id="composer_agent_id"
-              :workspace_path="composer_workspace"
-              @stop="handle_stop"
-              @retry="handle_retry"
-              @edit_plan="handle_edit_plan"
-              @preview="open_preview"
-              @use_spec="apply_spec_to_composer"
-              @close="tracker_drawer = false"
-            />
+            <!-- 窄屏：任务详情直接铺满抽屉（轮次导航已收进聊天区右侧 rail） -->
+            <div class="wb-drawer__workspace">
+              <WorkspaceZoneHost
+                overlay
+                :task="header"
+                :steps="steps"
+                :outputs="outputs"
+                :outputs_error="outputs_error"
+                :stop_phase="stop_phase"
+                :can_stop="can_stop"
+                :can_retry="can_retry"
+                :loading="task_detail_loading"
+                :messages="messages"
+                :agent_id="composer_agent_id"
+                :workspace_path="composer_workspace"
+                @stop="handle_stop"
+                @retry="handle_retry"
+                @edit_plan="handle_edit_plan"
+                @preview="open_preview"
+                @use_spec="apply_spec_to_composer"
+                @close="tracker_drawer = false"
+              />
+            </div>
           </aside>
         </div>
       </Transition>
@@ -2672,7 +2815,7 @@ watch(
 }
 .outline__item.is-current .outline__round {
   background: var(--accent, #4f7cff);
-  color: #fff;
+  color: var(--accent-contrast, #0d0d0d);
 }
 .outline__item-title {
   flex: 1;
@@ -2767,10 +2910,35 @@ watch(
   padding: 8px 16px 16px;
 }
 
-/* 提问面板：贴在输入框上方，宽度与输入条一致 */
+/* 提问面板收起后的唤回条：贴在输入框上方，宽度与输入条一致 */
 .wb__clarify {
   width: 100%;
   margin-bottom: 8px;
+}
+.wb__clarify-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--st-waiting, #e5b566) 38%, transparent);
+  border-radius: var(--radius-pill, 999px);
+  background: color-mix(in srgb, var(--st-waiting, #e5b566) 10%, var(--surface, #262626));
+  color: var(--text-2, #b4b4b4);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.wb__clarify-chip:hover {
+  color: var(--text, #ececec);
+  border-color: var(--st-waiting, #e5b566);
+}
+.wb__clarify-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-waiting, #e5b566);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-waiting, #e5b566) 22%, transparent);
 }
 
 /* 输入区上沿的轻微渐变遮罩：让滚动中的消息在 Composer 前自然淡出，
@@ -2836,8 +3004,14 @@ watch(
   width: min(420px, 92vw);
   height: 100%;
   display: flex;
+  flex-direction: column;
   min-height: 0;
   background: var(--bg, #212121);
+}
+.wb-drawer__workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
 .wb-drawer-enter-active,
 .wb-drawer-leave-active {

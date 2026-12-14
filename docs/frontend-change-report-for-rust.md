@@ -236,3 +236,171 @@ npm run test:run -- --reporter=dot
 - Rust 前端重写：先按第 2 节行为契约建验收用例，再替换实现；不要恢复旧的 Vue 内联审批 DOM，也不要把审批状态搬进 React。
 - 合并前先确认以下新增文件仍在：`ToolApprovalCard.tsx`、`InlineToolApprovalCards.tsx`、`portal-root.ts`、`command-palette-shortcut.spec.ts`。
 - 不要对 `frontend/` 跑全量格式化覆盖；本报告列出的文件均为有意改动。
+
+---
+
+# 附录 A：2026-12-13 追加批次（Alert / 失败折叠 / 生日 / 时间线）
+
+本批次仍在同一未提交工作树上，包含前端、Java、MySQL 与 OpenAPI 契约改动。Rust 改造若只替换后端，请重点对齐 A.4 的 `birthday` 字段与 A.3 的 ElMessage/Alert 约定。
+
+## A.1 新增文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `frontend/src/ui/message.ts` | 全局产品提示队列 + `ElMessage` 兼容壳 + `alert_session_expired()` |
+| `frontend/src/react/ui/AlertHost.tsx` | 右上角 beUI Alert 宿主（成功/错误/警告/信息、动作、关闭、自动消失、上限 4） |
+| `frontend/src/react/ui/mountAlertHost.ts` | 命令式把 AlertHost 挂到 body（登录页/所有路由可见） |
+| `frontend/src/react/beui-host/adapters/TaskFailureNotice.tsx` | 任务失败：beUI Alert（友好摘要）+ Collapsible（原始错误/失败步骤/结果） |
+| `frontend/src/components/workbench/TaskFailureNoticeHost.vue` | 失败提示 Vue 薄壳 |
+| `frontend/src/react/beui-host/adapters/BirthdayPicker.tsx` | 生日单日选择器（beUI DateRangePicker，限制最晚 8 年前昨天） |
+| `frontend/src/components/auth/BirthdayPickerHost.vue` | 生日选择器 Vue 薄壳 |
+| `frontend/src/react/zones/RoundTimelineRail.tsx` | 每轮任务 Preview Rail + 右键菜单 + Timeline 抽屉 |
+| `frontend/src/components/workbench/RoundTimelineRailHost.vue` | 窄屏右栏抽屉复用同一套轮次时间线的 Vue 薄壳 |
+| `frontend/tests/global-alert.spec.tsx` | Alert 宿主/ElMessage 迁移门禁 |
+| `frontend/tests/task-failure-notice.spec.ts` | 失败摘要与折叠详情门禁 |
+| `frontend/tests/birthday-picker.spec.ts` | 生日边界/接线门禁 |
+| `frontend/tests/round-timeline.spec.tsx` | 轮次刻度/右键菜单/Timeline 抽屉门禁 |
+| `database/migrations/2026-12-13_users_birthday.sql` | `users.birthday DATE NULL` |
+| `database/migrations/2026-12-13_users_birthday_rollback.sql` | 回滚脚本 |
+
+## A.2 修改文件
+
+| 文件 | 改动 |
+| --- | --- |
+| `frontend/vite.config.ts` | AutoImport 不再从 element-plus 解析 `ElMessage`，改为 `@/ui/message`；`ElMessageBox` 仍来自 element-plus |
+| `frontend/src/main.ts` | 挂载全局 Alert 宿主；401 未授权回调先弹「登录已过期」再跳登录 |
+| `frontend/src/api/request.ts` | 登录/注册/验证码入口的 401 仍显示具体错误；其他 401 交给全局会话过期提示；普通错误统一走 Alert |
+| `frontend/src/views/Login.vue` | 成功/失败消息走 Alert，中性验证码提示保留页内 toast；注册表单新增可选生日与 8 岁校验 |
+| `frontend/src/api/auth.ts` | `RegisterRequest.birthday?`、`UserProfile.birthday?` |
+| `frontend/src/components/workbench/ConversationPanel.vue` | 旧 `.failure` 块替换为 `TaskFailureNoticeHost` |
+| `frontend/src/react/zones/InsightsZone.tsx` | 新增「任务时间线」区块，渲染 `RoundTimelineRail` |
+| `frontend/src/views/Dashboard.vue` | ≥1320 由洞察栏承载时间线；<1320 在任务追踪抽屉顶部复用同一套时间线 |
+| `frontend/src/react/beui/components/motion/popover-morph.tsx` | Popover portal 改到 `get_beui_portal_root()`，避免日期面板丢失 `.vb-beui` 主题 |
+| `database/schema.sql` | `users` 新增 `birthday DATE NULL` |
+| `backend-java/.../auth/entity/User.java` | 新增 `LocalDate birthday` + getter/setter |
+| `backend-java/.../auth/dto/request/RegisterRequest.java` | 新增 `@Past LocalDate birthday` |
+| `backend-java/.../auth/service/AuthServiceImpl.java` | `applyBirthday`：早于今天、年龄严格 > 8、下限 1900-01-01 |
+| `backend-java/.../user/dto/response/UserProfile.java` | 返回 `birthday` |
+| `backend-java/.../user/service/UserService.java` | `toProfile` 填充 `birthday` |
+| `contracts/openapi/java-api.yaml` | `RegisterRequest` 与 `UserProfile` 增加 `birthday: date, nullable` |
+
+## A.3 必须保留的行为
+
+- **ElMessage 全量迁移**：全项目 `ElMessage.success/error/warning/info` 现在都由 `@/ui/message` 兼容壳接管，渲染为右上角 beUI Alert。不要恢复 `ElementPlusResolver` 的 ElMessage 自动导入；否则会退回 Element Plus 样式。
+- **Alert 队列**：最多 4 条；同标题同类型去重；错误默认 6s、警告 5s、其他 3.5s；自动消失后必须把整个节点移出 DOM（不能留下空壳）。
+- **401**：登录/注册/验证码入口显示具体失败原因；其他接口显示常驻「登录已过期」并提供「重新登录」。
+- **任务失败**：标题必须是用户能懂的归类（超时/网络/预算/权限/模型/工具/取消/兜底），原始 `error_message`、失败步骤与 `result_summary` 必须保留在 Collapsible 中，不能丢。
+- **生日**：可选；填写时必须是 `YYYY-MM-DD`、早于今天、年龄严格大于 8 岁、不早于 1900-01-01；最晚可选日期为「今天 - 8 年 - 1 天」。
+- **时间线**：`session_tasks` 每轮一个 tick；hover 预览；右键菜单「详细查看 / 跳到该轮」；「全部轮次」打开 Timeline 抽屉；点击刻度/「跳到该轮」复用 `select_task`。数据结构仍是 `WorkbenchTaskCard`，不要另造轮次。桌面（≥1320）在洞察右二栏，窄屏（<1320）在任务追踪抽屉顶部，二者共用 `RoundTimelineRail`。
+- **Portal**：Tooltip、Popover（含生日日历）必须挂 `#vb-beui-portal`，保持 beUI 主题令牌。
+
+## A.4 后端/契约（Rust 后端替换时）
+
+- `POST /api/v1/auth/register` 新增可选 `birthday`（`YYYY-MM-DD`）；`GET /api/v1/users/profile` 在填写时返回 `birthday`，未填写不返回。
+- 校验口径：`birthday < today`、`birthday + 8 years < today`（严格大于 8 岁）、`birthday >= 1900-01-01`；失败返回 `40001`。
+- `users.birthday DATE NULL`；迁移文件 `2026-12-13_users_birthday.sql` 已在本地库应用并登记。
+- 其余 HTTP/WS 契约与第 3 节一致；本批次未改任何 API 路径。
+
+## A.5 验证基线（追加）
+
+- 前端 `type-check` / `lint` / `build`：通过。
+- 全量 vitest：81 个文件通过、1 个跳过；1077 例通过、1 例跳过。
+- 真实浏览器：
+  - 错误密码登录 → 右上角红色 Alert「账号或密码错误」；
+  - 注册页生日选择器/日历/提示可见且最晚月份为 8 年前；
+  - 会话洞察面板 →「任务时间线」→「全部轮次」→ Timeline 抽屉（2 轮）；
+  - 窄屏任务追踪抽屉 →「任务时间线」→「全部轮次」→ Timeline 抽屉（2 轮）。
+- 真实后端：
+  - 未来生日注册 → HTTP 400；
+  - 刚好 8 岁生日注册 → HTTP 400；
+  - 10 年前生日注册 → 200，`GET /users/profile` 返回同一 `birthday`；
+  - 测试用户与验证码已清理。
+- Java 全量测试：1416 例，1 个与本批次无关的既有失败 `WorkspacePathResolverTest.resolve_hostRootItselfIsRejected`（工作区路径解析，不在本批次改动文件内）。
+
+## A.6 新增冲突热点
+
+1. `frontend/vite.config.ts`（ElMessage 自动导入映射）
+2. `frontend/src/ui/message.ts` 与 `frontend/src/react/ui/AlertHost.tsx`
+3. `frontend/src/views/Login.vue`（生日 + Alert）
+4. `frontend/src/react/zones/InsightsZone.tsx` / `RoundTimelineRail.tsx`
+5. `contracts/openapi/java-api.yaml` 与 `database/migrations/2026-12-13_users_birthday.sql`
+6. `backend-java` 的 `User` / `RegisterRequest` / `AuthServiceImpl` / `UserProfile` / `UserService`
+
+合并前确认：`AlertHost.tsx`、`mountAlertHost.ts`、`TaskFailureNotice.tsx`、`BirthdayPicker.tsx`、`RoundTimelineRail.tsx`、`2026-12-13_users_birthday.sql` 仍在；不要把 `ElMessage` 的自动导入指回 element-plus。
+
+
+
+---
+
+# 附录 B：beUI 全量组件升级（2026-12-14）
+
+本批次只改前端表现层与一个全局样式作用域修复；不改任何 HTTP/WS 契约、数据库表结构与后端接口。
+
+## B.1 组件落点（全部来自 vendored beUI）
+
+| beUI 组件 | 落点 | 说明 |
+|---|---|---|
+| ChromaticTextReveal / TextReveal / AnimatedNumber | 登录页左侧品牌栏 `LoginHero.tsx` | 宽屏（≥1024px）显示；窄屏整体隐藏 |
+| TextCascade | 登录页标题 `AuthTitle.tsx` | 登录/注册/找回密码/网页授权切换时逐字换标题 |
+| Input | 登录/注册/找回密码字段 `AuthField.tsx` | 错误抖动 + 红框 + 成功勾线 + 右侧密码/验证码动作 |
+| StatefulButton + Magnetic | 登录/注册/重置提交 `AuthSubmit.tsx` | idle→loading→success/error；Cta 用内联色保证两主题对比 |
+| AnimatedNumber（倒计时） | 验证码发送按钮内 | 60s 倒计时按秒滚动 |
+| Switch | 全局开关 `SwitchField.tsx` / `SwitchHost.vue` | 替换 Models/Agents/Schedules/Voice/Mcp/TaskDrawer 的 el-switch |
+| ExpandingArrowButton | 统一空态 `EmptyState.vue` 的 action | 悬停展开点状箭头 |
+| HoldActionButton | Memory 页两个「清空」 | 按住 1.2s 清空，跳过二次确认框 |
+| SlideActionButton | Profile「注销账号」 | 拖动滑块到终点即确认注销 |
+| AnimatedQrCode（swarm） | 部署站点 `DeploySitesZone.tsx` | 每个站点新增「二维码」，弹层扫码 |
+| ActionSwap | 消息元信息 `MessageMeta.tsx` | 角色标识（你/Agent）+ 复制↔已复制图标互换 |
+| PreviewRail | 聊天区右侧轮次 rail `ChatTurnRail.tsx` | 按用户消息打点，hover 摘要、点击滚回；<1180px 隐藏 |
+| BottomSheet | 提问板 `ClarifySheet.tsx` | 抽屉内嵌 Vue ClarifyCard；可收起，提问不取消 |
+| ArcPicker（side=right） | 对话栏模型列表 `ModelArcPicker.tsx` | 滚动经过即预览，Vue 侧 260ms 防抖后真正切换 |
+| Combobox | 左侧项目树顶部 `ProjectSearch.tsx` | 分组（项目/对话）搜索 + 键盘选择 |
+| FileTree | 右栏文件预览右侧 `WorkspaceFileTree.tsx` | 目录按需加载；当前文件祖先自动展开；可收起 |
+| RangeSlider | 上下文预算 `ContextRangeSlider.tsx`、思考强度 `LevelRangeSlider.tsx` | 刻度点 + 胶囊拇指；思考档位离散 0..n-1 |
+| AnimatedToastStack | 右下角智能体状态 `AgentStatusToasts.tsx` | 订阅真实 WS agent_status；每 Agent 一条原地变形的岛 |
+
+## B.2 新增文件
+
+- `frontend/src/react/beui-host/adapters/`：`AuthField.tsx`、`AuthSubmit.tsx`、`AuthTitle.tsx`、`LoginHero.tsx`、`SwitchField.tsx`、`ExpandingCta.tsx`、`HoldAction.tsx`、`SlideAction.tsx`、`MessageMeta.tsx`、`ClarifySheet.tsx`、`ClarifySkipConfirm.tsx`、`ModelArcPicker.tsx`、`ProjectSearch.tsx`、`ContextRangeSlider.tsx`、`LevelRangeSlider.tsx`
+- `frontend/src/react/zones/`：`ChatTurnRail.tsx`、`WorkspaceFileTree.tsx`
+- `frontend/src/react/ui/`：`AgentStatusToasts.tsx`、`mountAgentStatusToasts.ts`
+- `frontend/src/components/auth/`：`AuthFieldHost.vue`、`AuthSubmitHost.vue`、`AuthTitleHost.vue`、`LoginHeroHost.vue`
+- `frontend/src/components/ui/`：`SwitchHost.vue`、`ExpandingCtaHost.vue`、`HoldActionHost.vue`、`SlideActionHost.vue`
+- `frontend/src/components/shell/ProjectSearchHost.vue`
+- `frontend/src/components/workbench/`：`MessageMetaHost.vue`、`ChatTurnRailHost.vue`、`ClarifySheetHost.vue`、`ClarifySkipConfirmHost.vue`、`ModelArcPickerHost.vue`、`ContextRangeSliderHost.vue`、`ThinkingLevelSliderHost.vue`
+
+## B.3 改动文件（含冲突热点）
+
+1. `frontend/src/styles/theme.css`（**最高冲突热点**）：全局 `button` / `input,textarea,select` 重置增加 `:not(.vb-beui ...)` 与 `:not([data-react-island] ...)` 排除。原因：未分层的全局重置会压过 Tailwind 工具类，导致 beUI 按钮透明、输入框被套上 Verbot 边框/内边距。合并时不要移除这些排除。
+2. `frontend/src/views/Login.vue`：双栏布局（左 hero/右表单）、字段级错误、提交四态、验证码倒计时；页面级 `:where(button/input)` 重置同样排除 React 岛。
+3. `frontend/src/views/Dashboard.vue`：提问板改为 BottomSheet；新增「发送即跳过提问」：确认框（可勾选不再提醒，localStorage `verbot.clarify.skip_notice`）→ `POST /tasks/{id}/clarify {skip:true}` → `enqueue_outbox(text)` 排队。
+4. `frontend/src/components/workbench/ComposerBar.vue`：模型列表换 ArcPicker；思考强度换 RangeSlider（不关闭面板）。
+5. `frontend/src/components/workbench/ConversationPanel.vue`：消息元信息换 ActionSwap；新增右侧 ChatTurnRail；剪贴板 API 失败时回退 execCommand。
+6. `frontend/src/components/workbench/ContextBudgetSlider.vue`：原生 range 换 RangeSlider 适配器。
+7. `frontend/src/components/workbench/TaskDrawer.vue`、`views/Models.vue`、`views/Agents.vue`、`views/Schedules.vue`、`views/Voice.vue`、`views/settings/McpSettings.vue`：el-switch → SwitchHost。
+8. `frontend/src/components/shell/ProjectTree.vue`：顶部新增项目/对话搜索。
+9. `frontend/src/components/EmptyState.vue`：action 换 ExpandingArrowButton。
+10. `frontend/src/views/Memory.vue`：两个清空入口换长按；handler 支持 `confirmed=true` 跳过确认框。
+11. `frontend/src/views/Profile.vue`：注销账号换滑动确认；`handle_delete_account` 不再弹 ElMessageBox。
+12. `frontend/src/react/zones/WorkspaceZone.tsx`：文件预览右侧接入文件树 + 收起按钮。
+13. `frontend/src/react/zones/DeploySitesZone.tsx`：站点二维码弹层；发布按钮改用 vb 令牌对比色。
+14. `frontend/src/main.ts`：`mountAgentStatusToasts`。
+
+## B.4 vendored beUI 补丁（勿回滚）
+
+- `frontend/src/react/beui/components/motion/bottom-sheet.tsx`：portal 目标改为 `get_beui_portal_root()`。
+- `frontend/src/react/beui/components/motion/combobox/listbox-panel.tsx`：同上。
+原因：portal 到 body 会脱离 `.vb-beui`，主题令牌与 `.dark` 全部丢失。
+
+## B.5 重要发现（Rust 侧需保留）
+
+- Java 的会话消息 DTO 目前只透出已知 metadata 字段；`GET /sessions/{id}/messages` 会把 `metadata.clarify` 过滤成 `{}`，导致刷新后提问板无法从历史恢复（仅靠 WS 实时事件可见）。Rust 迁移时请保留 `metadata` 原样透传，尤其是 `clarify`（cardId/resumeToken/questions/status/allowOther/defaultIfSkipped）。
+- 消息排队复用既有 `stores/messageQueue`（draft→queued→steering→injected/sent）与 `flush_outbox`；本批次未改其状态机。
+
+## B.6 验证基线
+
+- `type-check` / `lint`：通过。
+- 全量 vitest：81 文件通过、1 跳过；1077 例通过、1 例跳过（`agent-context-budget.spec.ts` 的滑杆门禁已改为断言 RangeSlider 适配器）。
+- `npm run build`：通过；镜像 `verbot/frontend:local` 已用当前代码重建并重启（18082 构建参数）。
+- 真实浏览器（1440×1000）：登录页双栏（hero/表单/实底按钮）、错误字段红框；会话页项目树顶部搜索框、消息角色 chip、模型面板中的弧形列表与思考滑杆、上下文滑杆 1M。
+- 未完成的可视化验证：提问抽屉（种子数据被 Java DTO 过滤，见 B.5）与右栏文件树（窄视口下右栏整体不渲染）；两者已通过类型检查与源码接线，需在 Rust 历史 metadata 透传后按真实 clarify 再验一次。

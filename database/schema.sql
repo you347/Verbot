@@ -60,6 +60,7 @@ CREATE TABLE users (
   email         VARCHAR(100)    DEFAULT NULL COMMENT '邮箱（可选绑定，可用于登录与找回密码；未绑定时为 NULL）',
   email_verified_at DATETIME    DEFAULT NULL COMMENT '邮箱完成验证的时间（bind-email 成功即写入）',
   avatar_url    VARCHAR(500)    DEFAULT NULL COMMENT '头像文件路径',
+  birthday      DATE            DEFAULT NULL COMMENT '生日（可选；填写时必须早于今天且年龄大于 8 岁）',
   status        TINYINT         NOT NULL DEFAULT 1 COMMENT '账号状态：1=正常 0=禁用（管理员封禁，用户不可自解）',
   is_deleted    TINYINT         NOT NULL DEFAULT 0 COMMENT '注销标记：1=已注销（软注销，注销后全部关联数据不可见）',
   deleted_at    DATETIME        DEFAULT NULL COMMENT '注销时间（软注销起算，保留 30 天后由定时任务物理清除）',
@@ -1682,6 +1683,30 @@ CREATE TABLE agent_mcp_servers (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent 与 MCP 服务器绑定表';
 
 -- 项目与 MCP 增量合计：新增 3 张表（projects / mcp_servers / agent_mcp_servers）。
+-- ============================================================================
+-- 十五、规格文档增量（2026-12-13，additive）：spec_documents
+-- ============================================================================
+--   为什么需要：右栏「规格文档」面板要做 Kiro 风格规格（需求 / 设计 / 任务三段），
+--     需要按用户持久化正文，而不是每次重建。
+--   边界：三段正文均为可空 Markdown（允许空字符串）；只按 user_id 隔离，不建物理外键；
+--     列表按 updated_at 倒序，故建 (user_id, updated_at) 联合索引。
+--   迁移脚本见 database/migrations/2026-12-13_spec_documents.sql
+--   （回滚脚本同目录 2026-12-13_spec_documents_rollback.sql）。
+DROP TABLE IF EXISTS spec_documents;
+CREATE TABLE spec_documents (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '规格文档ID，主键',
+  user_id     BIGINT UNSIGNED NOT NULL COMMENT '归属用户ID（逻辑关联 users.id）',
+  title       VARCHAR(200)    NOT NULL COMMENT '标题（去空白后 1-200 字符）',
+  requirement MEDIUMTEXT      DEFAULT NULL COMMENT '需求段落（Markdown，可空）',
+  design      MEDIUMTEXT      DEFAULT NULL COMMENT '设计段落（Markdown，可空）',
+  tasks       MEDIUMTEXT      DEFAULT NULL COMMENT '任务段落（Markdown，可空）',
+  created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (id),
+  KEY idx_spec_documents_user (user_id, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='规格文档表（需求/设计/任务三段）';
+
+-- 规格文档增量合计：新增 1 张表（spec_documents）。
 
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）

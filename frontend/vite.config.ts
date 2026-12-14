@@ -23,11 +23,12 @@ export default defineConfig({
     // beUI 组件库用 Tailwind v4 工具类；入口 src/styles/beui.css 已跳过 preflight，
     // 不会重置 Element Plus / Verbot 既有样式。
     tailwindcss(),
-    // Element Plus 按需自动引入（含 v-loading 等指令）与按需样式，替代全量引入
+    // 函数式 API：ElMessage 统一走 beUI Alert 桥，ElMessageBox 仍是 Element Plus
     AutoImport({
-      // ElMessageBox 未被 ElementPlusResolver 覆盖，显式加入自动导入
-      imports: [{ 'element-plus': ['ElMessageBox'] }],
-      resolvers: [ElementPlusResolver()],
+      imports: [
+        { 'element-plus': ['ElMessageBox'] },
+        { '@/ui/message': ['ElMessage'] }
+      ],
       dts: 'src/auto-imports.d.ts'
     }),
     Components({

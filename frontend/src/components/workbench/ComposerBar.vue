@@ -39,6 +39,9 @@ import FileName from '@/components/FileName.vue'
 import VoiceComposerGlow from '@/components/effects/VoiceComposerGlow.vue'
 import MetalSendButton from '@/components/effects/MetalSendButton.vue'
 import ContextBudgetSlider from '@/components/workbench/ContextBudgetSlider.vue'
+import ModelArcPickerHost from '@/components/workbench/ModelArcPickerHost.vue'
+import ArcSelect from '@/components/workbench/ArcSelect.vue'
+import ThinkingLevelSliderHost from '@/components/workbench/ThinkingLevelSliderHost.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -184,6 +187,33 @@ const model_title = computed(() => {
   return '切换当前 Agent 的模型（下一轮任务生效）'
 })
 
+/* --------------------------- Agent / 权限（弧形选择） --------------------------- */
+
+/** 权限模式选项：与输入条弧形选择器共用一份文案 */
+const PERMISSION_OPTIONS: { value: PermissionMode; label: string }[] = [
+  { value: 'workspace_write', label: '手动确认' },
+  { value: 'auto', label: '自动执行' },
+  { value: 'danger_full_access', label: '完全访问' }
+]
+
+const agent_arc_options = computed(() =>
+  props.agents.map((agent) => ({ value: String(agent.id), label: agent.name }))
+)
+
+const current_agent_name = computed(
+  () => props.agents.find((agent) => agent.id === agent_id.value)?.name ?? '选择 Agent'
+)
+
+const permission_label = computed(
+  () =>
+    PERMISSION_OPTIONS.find((item) => item.value === permission_mode.value)?.label ?? '权限模式'
+)
+
+function on_agent_pick(value: string): void {
+  const next = Number(value)
+  if (Number.isFinite(next)) agent_id.value = next
+}
+
 /** 脚注主句：空态补快捷键，会话态只留当前语义提示 */
 const foot_lead = computed(() => {
   const parts: string[] = []
@@ -279,11 +309,46 @@ function choose_model(next: number): void {
   model_menu_open.value = false
 }
 
-/** 选择思考档位（null=清除覆盖，跟随模型默认） */
-function pick_level(level: string | null): void {
-  if (props.thinking_busy) return
+/* ------------------------- 模型弧形选择器（ArcPicker） ------------------------- */
+/** 滚动经过的模型先高亮；停 260ms 才真正切换，避免每格发一次请求 */
+const arc_model_id = ref<number | null>(null)
+let arc_timer: ReturnType<typeof setTimeout> | null = null
+
+const arc_options = computed(() =>
+  props.models.map((m) => ({ value: String(m.id), label: m.display_name }))
+)
+
+function on_arc_change(value: string): void {
+  const next = Number(value)
+  if (!Number.isFinite(next)) return
+  arc_model_id.value = next
+  if (arc_timer) clearTimeout(arc_timer)
+  arc_timer = setTimeout(() => {
+    arc_timer = null
+    const target = arc_model_id.value
+    if (target == null || target === model_id.value) return
+    model_id.value = target
+    emit('model-change', target)
+  }, 260)
+}
+
+onScopeDispose(() => {
+  if (arc_timer) clearTimeout(arc_timer)
+})
+
+/** 选择思考档位（null=清除覆盖，跟随模型默认）；close=false 用于滑杆连续调节 */
+function pick_level(level: string | null, close = true): void {
+  // 不因保存中而丢弃档位：父级已做乐观更新 + 防抖落库，
+  // 这里拦截会让拖动经过的档位消失（表现为滑杆拖不动）。
   emit('thinking-change', level)
-  model_menu_open.value = false
+  if (close) model_menu_open.value = false
+}
+
+/** 滑杆档位下标 → 档位值（不关闭面板，便于连续比较） */
+function on_level_index(index: number): void {
+  const level = current_levels.value[index]
+  if (!level) return
+  pick_level(level, false)
 }
 
 /** 去模型管理配置档位/上下文窗口 */
@@ -397,8 +462,8 @@ function clear_ws(): void {
 /* ------------------------------ 权限模式 ------------------------------ */
 
 /** 切换权限模式：完全访问需二次确认，取消则保持原值 */
-async function on_permission_change(event: Event): Promise<void> {
-  const next = (event.target as HTMLSelectElement).value as PermissionMode
+async function on_permission_pick(value: string): Promise<void> {
+  const next = value as PermissionMode
   if (next === 'danger_full_access') {
     try {
       await ElMessageBox.confirm(
@@ -407,7 +472,6 @@ async function on_permission_change(event: Event): Promise<void> {
         { type: 'warning', confirmButtonText: '开启', cancelButtonText: '取消' }
       )
     } catch {
-      ;(event.target as HTMLSelectElement).value = permission_mode.value
       return
     }
   }
@@ -1237,22 +1301,17 @@ onMounted(() => {
             <span v-if="workspace_path" class="tool-btn__dot" aria-hidden="true" />
           </button>
 
-          <!-- 执行 Agent（真实：GET /agents） -->
-          <label class="agent-pick" :class="{ 'is-locked': locked_agent }">
-            <span class="sr-only">执行 Agent</span>
-            <select
-              v-model="agent_id"
-              class="agent-pick__select"
-              :disabled="locked_agent"
-              :title="locked_agent ? '会话执行 Agent 已锁定（换 Agent 请新建会话）' : '执行 Agent（真实：Agent 列表）'"
-            >
-              <option :value="null" disabled>选择 Agent</option>
-              <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
-            </select>
-            <svg class="agent-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </label>
+          <!-- 执行 Agent（真实：GET /agents；与模型同款弧形选择器） -->
+          <ArcSelect
+            class="agent-pick"
+            :model-value="agent_id != null ? String(agent_id) : ''"
+            :options="agent_arc_options"
+            :label="current_agent_name"
+            aria_label="执行 Agent"
+            :title="locked_agent ? '会话执行 Agent 已锁定（换 Agent 请新建会话）' : '执行 Agent（真实：Agent 列表）'"
+            :disabled="locked_agent"
+            @change="on_agent_pick"
+          />
 
           <!-- 模型：切换只作用当前 Agent，下一轮任务生效 -->
           <!-- 模型 + 思考强度：悬停展开；切换只作用当前 Agent，下一轮任务生效 -->
@@ -1307,34 +1366,24 @@ onMounted(() => {
                       </button>
                     </div>
                     <div v-if="current_levels.length" class="model-pop__levels">
-                      <button
-                        v-for="level in current_levels"
-                        :key="level"
-                        type="button"
-                        class="model-pop__level"
-                        :class="{ 'is-on': effective_level === level }"
-                        :disabled="thinking_busy"
-                        @click="pick_level(level)"
-                      >
-                        {{ level_labels[level] ?? level }}
-                      </button>
+                      <ThinkingLevelSliderHost
+                        :labels="current_levels.map((level) => level_labels[level] ?? level)"
+                        :value="Math.max(0, current_levels.indexOf(effective_level))"
+                        @change="on_level_index"
+                      />
                     </div>
                     <p v-else class="model-pop__empty">该模型未配置思考档位</p>
                   </div>
                 </div>
 
                 <div class="model-pop__list">
-                  <button
-                    v-for="m in models"
-                    :key="m.id"
-                    type="button"
-                    class="model-pop__item"
-                    :class="{ 'is-on': m.id === model_id }"
-                    @click="choose_model(m.id)"
-                  >
-                    <span class="model-pop__item-name">{{ m.display_name }}</span>
-                    <span class="model-pop__item-meta">{{ format_context(m.context_window) }}</span>
-                  </button>
+                  <ModelArcPickerHost
+                    v-if="models.length"
+                    :options="arc_options"
+                    :value="model_id != null ? String(model_id) : ''"
+                    @change="on_arc_change"
+                  />
+                  <p v-else class="model-pop__empty">还没有可用模型</p>
                   <div class="model-pop__sep" />
                   <button type="button" class="model-pop__manage" @click="go_models">
                     模型管理
@@ -1357,23 +1406,18 @@ onMounted(() => {
             <span class="plan-chip__x" aria-hidden="true">×</span>
           </button>
 
-          <!-- 权限模式：新建任务时生效（手动 / 自动 / 完全访问） -->
-          <label class="perm-pick" :class="{ 'is-danger': permission_mode === 'danger_full_access' }">
-            <span class="sr-only">权限模式</span>
-            <select
-              class="perm-pick__select"
-              :value="permission_mode"
-              title="新任务权限模式（会话续写时沿用原任务）"
-              @change="on_permission_change"
-            >
-              <option value="workspace_write">手动确认</option>
-              <option value="auto">自动执行</option>
-              <option value="danger_full_access">完全访问</option>
-            </select>
-            <svg class="perm-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </label>
+          <!-- 权限模式：与模型 / Agent 同款弧形选择器；完全访问用警示色 -->
+          <ArcSelect
+            class="perm-pick"
+            :model-value="permission_mode"
+            :options="PERMISSION_OPTIONS"
+            :label="permission_label"
+            aria_label="权限模式"
+            title="新任务权限模式（会话续写时沿用原任务）"
+            :tone="permission_mode === 'danger_full_access' ? 'danger' : 'default'"
+            align="right"
+            @change="on_permission_pick"
+          />
         </div>
 
         <div class="composer__right">
@@ -1802,14 +1846,13 @@ onMounted(() => {
   border-radius: 1px;
   background: var(--border, rgba(255, 255, 255, 0.1));
 }
-.tool-btn,
-.agent-pick,
-.perm-pick {
+.tool-btn {
   flex: none;
   white-space: nowrap;
 }
 /* 上下文组（工作区 / Agent）与行为组（模式 / 权限）之间留 4px 断点 */
-.agent-pick {
+.agent-pick,
+.perm-pick {
   margin-left: 2px;
 }
 /* 模型选择 + 思考强度面板（悬停展开） */
@@ -1907,9 +1950,8 @@ onMounted(() => {
   color: var(--text-2, #b4b4b4);
 }
 .model-pop__levels {
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
+  display: block;
+  margin-top: 10px;
 }
 .model-pop__level {
   flex: 1;
@@ -1992,9 +2034,6 @@ onMounted(() => {
 }
 .model-pop__manage:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.08));
-}
-.perm-pick {
-  margin-left: 2px;
 }
 
 /* ＋ 与它的菜单：菜单 Teleport 到 body，这里只负责按钮布局 */
@@ -2123,81 +2162,7 @@ onMounted(() => {
   background: var(--st-running, #2fd08a);
 }
 
-/* Agent 选择：原生 select 的最小可用形态 */
-.agent-pick {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-pill, 999px);
-  transition: background 120ms ease;
-}
-.agent-pick:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-}
-.agent-pick:active {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
-}
-.agent-pick.is-locked {
-  opacity: 0.62;
-}
-.agent-pick.is-locked:hover {
-  background: transparent;
-}
-.agent-pick__select {
-  max-width: 132px;
-  height: 32px;
-  padding: 0 16px 0 0;
-  border: none;
-  background: transparent;
-  appearance: none;
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text-2, #b4b4b4);
-  cursor: pointer;
-}
-.agent-pick__select:focus {
-  outline: none;
-}
-.agent-pick__select:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: 1px;
-  border-radius: var(--radius-sm, 6px);
-}
-.agent-pick__select:disabled {
-  cursor: default;
-}
-.agent-pick__select option {
-  background: var(--surface-elevated, #303030);
-  color: var(--text, #ececec);
-}
-.agent-pick__chevron {
-  position: absolute;
-  right: 6px;
-  pointer-events: none;
-  color: var(--text-3, #9b9b9b);
-}
-
-/* 权限模式：与 Agent 选择同形态；完全访问用警示色描边 */
-.perm-pick {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-pill, 999px);
-  transition: background 120ms ease;
-}
-.perm-pick:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-}
-.perm-pick:active {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
-}
-.perm-pick.is-danger {
-  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
-}
+/* Agent / 权限选择：外观与交互统一由 ArcSelect（弧形选择器）承担 */
 /* Plan 模式提示：只读调研 + 计划 + 提问；点击切回默认执行 */
 .plan-chip {
   display: inline-flex;
@@ -2228,40 +2193,6 @@ onMounted(() => {
 .plan-chip__x {
   color: var(--text-4);
 }
-.perm-pick__select {
-  max-width: 92px;
-  height: 32px;
-  padding: 0 16px 0 0;
-  border: none;
-  background: transparent;
-  appearance: none;
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text-2, #b4b4b4);
-  cursor: pointer;
-}
-.perm-pick.is-danger .perm-pick__select {
-  color: var(--st-error, #ff5a47);
-}
-.perm-pick__select:focus {
-  outline: none;
-}
-.perm-pick__select:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: 1px;
-  border-radius: var(--radius-sm, 6px);
-}
-.perm-pick__select option {
-  background: var(--surface-elevated, #303030);
-  color: var(--text, #ececec);
-}
-.perm-pick__chevron {
-  position: absolute;
-  right: 6px;
-  pointer-events: none;
-  color: currentColor;
-}
-
 /* 圆形主键 32px：实底 --accent（hover 提亮 + ring，active 收一下，反馈明确） */
 .primary-btn {
   display: inline-flex;
@@ -2520,15 +2451,6 @@ onMounted(() => {
   }
   .tool-btn {
     padding: 0 8px;
-  }
-  .agent-pick__select {
-    max-width: 96px;
-  }
-  .perm-pick {
-    padding: 0 6px 0 8px;
-  }
-  .perm-pick__select {
-    max-width: 76px;
   }
 
   /* 模型弹层：窄屏不再是 560px 双栏浮层，改成贴底的整宽抽屉（单列纵向堆叠） */

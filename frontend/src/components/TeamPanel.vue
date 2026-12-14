@@ -24,7 +24,8 @@
  * 快照存在时渲染本组件；否则保留旧多 Agent 面板（404/不可用回退，不阻塞聊天）。
  */
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import type { AgentListItem } from '@/api/agent'
 import { submitTaskInput, type TaskDetail } from '@/api/task'
 import { postSteer } from '@/api/steer'

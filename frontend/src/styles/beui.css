@@ -14,6 +14,9 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 
 @source "../react";
+/* font-display / font-sans / font-mono 需要被扫描到才会生成工具类；
+   Vue 模板不在 @source 范围，这里显式登记，保证全局类可生成。 */
+@source inline("font-display font-sans font-mono");
 
 /* Verbot 用 data-theme 切换主题；beUI 的 dark: 变体必须跟随 .dark 祖先类，
    而不是操作系统 prefers-color-scheme。 */
@@ -90,6 +93,12 @@
 }
 
 @theme inline {
+  /* ── beUI 字体层（与 theme.css 的 :root 令牌一一对应）──
+     Inter = 正文/UI，Plus Jakarta Sans = 标题，JetBrains Mono = 代码。 */
+  --font-sans: var(--font-ui), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-code), ui-monospace, monospace;
+  --font-display: var(--font-head), var(--font-ui), ui-sans-serif, system-ui, sans-serif;
+
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-neon: var(--neon);

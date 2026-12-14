@@ -13,7 +13,7 @@
  *   - 加载中/失败/空目录均有可见状态，不静默吞错。
  */
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import { browseDirectory, type FileBrowseEntry } from '@/api/file'
 import { useImeEnter } from '@/composables/useImeEnter'
 

@@ -33,6 +33,7 @@ import { EASE_OUT } from "@beui/lib/ease";
 import { FOCUSABLE_SELECTOR } from "@beui/lib/focusable";
 import { useDismiss } from "@beui/lib/hooks/use-dismiss";
 import { mergeRefs } from "@beui/lib/merge-refs";
+import { get_beui_portal_root } from "@beui/lib/portal-root";
 import { cn } from "@beui/lib/utils";
 
 type Side = "top" | "bottom";
@@ -304,7 +305,7 @@ export function MorphPopoverContent(props: MorphPopoverContentProps) {
     <AnimatePresence>
       {ctx.open && <MorphPopoverSurface {...props} />}
     </AnimatePresence>,
-    document.body,
+    get_beui_portal_root(),
   );
 }
 

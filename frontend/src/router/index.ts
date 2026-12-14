@@ -341,4 +341,27 @@ router.afterEach((to) => {
   document.title = title ? `${title} · ${APP_TITLE}` : APP_TITLE
 })
 
+/**
+ * 懒加载 chunk 失效兜底：前端每次重建都会换掉带哈希的资源文件，
+ * 仍开着旧页面的客户端点击「设置 / 需要我」这类懒加载路由时，
+ * 动态 import 会 404，表现为「按钮点了没反应」。
+ * 检测到这类错误就整页重载一次，拿到新的 index.html 与资源清单。
+ */
+const CHUNK_RELOAD_KEY = 'verbot.chunk-reload'
+
+router.onError((error, to) => {
+  const message = error instanceof Error ? error.message : String(error)
+  const chunk_failed =
+    /dynamically imported module|Importing a module script failed|Failed to fetch/i.test(message)
+  if (!chunk_failed) return
+  try {
+    // 同一路径只重载一次，避免资源真的缺失时无限刷新
+    if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === to.fullPath) return
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, to.fullPath)
+  } catch {
+    /* 隐私模式拿不到 sessionStorage：直接重载 */
+  }
+  window.location.assign(to.fullPath)
+})
+
 export default router

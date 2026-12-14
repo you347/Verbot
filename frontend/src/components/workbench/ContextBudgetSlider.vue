@@ -6,6 +6,7 @@
  * 拖动时先更新本地值，父级防抖持久化，失败由父级回滚并提示。
  */
 import { computed } from 'vue'
+import ContextRangeSliderHost from './ContextRangeSliderHost.vue'
 
 import {
   CONTEXT_MIN_TOKENS,
@@ -49,8 +50,7 @@ const control_title = computed(() =>
 )
 const is_default = computed(() => props.modelValue == null || props.modelValue <= 0)
 
-function on_input(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
+function on_slider_change(value: number): void {
   emit('update:modelValue', value)
   emit('change', value)
 }
@@ -65,18 +65,18 @@ function on_reset(): void {
 <template>
   <div class="ctx-budget" :class="{ 'is-disabled': disabled }" data-context-budget>
     <span class="ctx-budget__label">上下文</span>
-    <input
-      class="ctx-budget__range"
-      type="range"
-      :min="CONTEXT_MIN_TOKENS"
-      :max="slider_max"
-      :step="slider_step"
-      :value="slider_value"
-      :disabled="disabled"
-      :aria-label="`最大上下文：${value_label}`"
-      :title="control_title"
-      @input="on_input"
-    />
+    <div class="ctx-budget__slider" :title="control_title">
+      <ContextRangeSliderHost
+        :model-value="slider_value"
+        :min="CONTEXT_MIN_TOKENS"
+        :max="slider_max"
+        :step="slider_step"
+        :disabled="disabled"
+        :aria-label="`最大上下文：${value_label}`"
+        :format="(value: number) => context_value_label(value, maxTokens)"
+        @change="on_slider_change"
+      />
+    </div>
     <span class="ctx-budget__value" :class="{ 'is-default': is_default }">{{ short_value_label }}</span>
     <button
       v-if="!is_default"
@@ -112,16 +112,10 @@ function on_reset(): void {
   color: var(--text-2, #b4b4b4);
 }
 
-.ctx-budget__range {
+.ctx-budget__slider {
   width: 168px;
   max-width: 42vw;
-  height: 16px;
-  accent-color: var(--accent, #ececec);
-  cursor: pointer;
-}
-
-.ctx-budget__range:disabled {
-  cursor: not-allowed;
+  flex: none;
 }
 
 .ctx-budget__value {
