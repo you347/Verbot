@@ -190,11 +190,12 @@ const sync_view = computed(() => {
     }
   }
   if (wsSyncState.last_sync_at) {
+    const clock = sync_clock(wsSyncState.last_sync_at)
     return {
       key: 'synced',
       tone: 'synced',
-      label: `已同步 ${sync_clock(wsSyncState.last_sync_at)}`,
-      title: '消息/步骤/计划/待审批已与权威数据对齐',
+      label: '已同步',
+      title: `消息/步骤/计划/待审批已与权威数据对齐${clock ? ` · ${clock}` : ''}`,
       retry: false
     }
   }
@@ -210,8 +211,8 @@ function on_sync_retry(): void {
 <template>
   <header class="topbar">
     <div class="topbar__left">
-      <!-- 窄屏：本页左栏变抽屉，按钮由父级挂载 -->
-      <button type="button" class="tb-icon topbar__menu" aria-label="打开侧栏" @click="emit('toggle_sidebar')">
+      <!-- 桌面端折叠左侧栏 / 窄屏打开左栏抽屉：同一个顶部开关 -->
+      <button type="button" class="tb-icon topbar__menu" aria-label="切换侧栏" title="切换侧栏" @click="emit('toggle_sidebar')">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
           <rect x="3" y="4" width="18" height="16" rx="2" />
           <path d="M9 4v16" />
@@ -362,7 +363,8 @@ function on_sync_retry(): void {
   color: var(--text, #ececec);
 }
 .topbar__menu {
-  display: none;
+  /* 桌面端也显示：作为左侧栏折叠开关的顶部入口 */
+  display: inline-flex;
 }
 
 /* V2-A3 同步状态胶囊：与八态状态条并列，仅展示真实连接/恢复状态 */
@@ -516,6 +518,25 @@ function on_sync_retry(): void {
 @media (max-width: 520px) {
   .now__detail {
     display: none;
+  }
+}
+
+/* 触屏：顶栏图标与同步重试补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .tb-icon {
+    width: 44px;
+    height: 44px;
+  }
+  .sync {
+    /* 胶囊随重试按钮一起长到 44px，避免按钮溢出 24px 的旧高度 */
+    height: auto;
+    min-height: 44px;
+  }
+  .sync__retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 4px;
   }
 }
 

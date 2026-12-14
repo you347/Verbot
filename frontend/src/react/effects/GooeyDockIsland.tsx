@@ -91,7 +91,7 @@ export default function GooeyDockIsland({
   }
 
   return (
-    <div style={{ width: 48, height: 144 }} data-gooey-dock>
+    <div style={{ width: 48, height: 196 }} data-gooey-dock>
       <Liquid
         blur={8}
         contrast={20}
@@ -108,6 +108,19 @@ export default function GooeyDockIsland({
           height: '100%'
         }}
       >
+        <Liquid.Item x={0} y={open ? 0 : 150} transition="bouncy" delay={80}>
+          <button
+            type="button"
+            className="vb-dock-btn"
+            aria-label="新建任务"
+            title="新建任务"
+            tabIndex={open ? 0 : -1}
+            onClick={run(onNewTask)}
+          >
+            <PencilIcon />
+          </button>
+        </Liquid.Item>
+
         <Liquid.Item x={0} y={open ? 0 : 100} transition="bouncy">
           <button
             type="button"

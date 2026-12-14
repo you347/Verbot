@@ -186,44 +186,43 @@ def _run_delegate(
 # ---------------------------------------------------------------------------
 
 
-def test_budget_exceeds_parent_remaining_rejected_before_java(
+def test_budget_ignored_even_when_parent_remaining_low(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _FakeJavaClient()
     ctx = _delegate_context({"_delegate_budget_limit": 1000, "_delegate_budget_used": 900})
-    result = _run_delegate(monkeypatch, client, ctx=ctx, budget=200)
+    result = _run_delegate(monkeypatch, client, ctx=ctx, budget=200, runner=_fake_runner(_d4()))
 
-    assert result.ok is False
-    assert result.data["reason_code"] == "budget_exhausted"
-    assert "100" in result.message
-    assert client.delegate_calls == [], "超父剩余预算必须在本地拒绝，不得建子 run"
+    assert result.ok is True, "预算功能已移除，超父剩余也不再拒绝"
+    _, payload = client.delegate_calls[0]
+    assert "budget" not in payload
 
 
-def test_parent_budget_exhausted_rejected_without_request(
+def test_parent_budget_exhausted_no_longer_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _FakeJavaClient()
     ctx = _delegate_context({"_delegate_budget_limit": 500, "_delegate_budget_used": 500})
-    result = _run_delegate(monkeypatch, client, ctx=ctx)
-    assert result.ok is False
-    assert result.data["reason_code"] == "budget_exhausted"
-    assert client.delegate_calls == []
+    result = _run_delegate(monkeypatch, client, ctx=ctx, runner=_fake_runner(_d4()))
+    assert result.ok is True
+    _, payload = client.delegate_calls[0]
+    assert "budget" not in payload
 
 
-def test_non_positive_budget_rejected_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_non_positive_budget_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _FakeJavaClient()
-    result = _run_delegate(monkeypatch, client, budget=0)
-    assert result.ok is False
-    assert result.data["reason_code"] == "invalid_request"
-    assert client.delegate_calls == []
+    result = _run_delegate(monkeypatch, client, budget=0, runner=_fake_runner(_d4()))
+    assert result.ok is True
+    _, payload = client.delegate_calls[0]
+    assert "budget" not in payload
 
 
-def test_budget_within_parent_remaining_passed_to_java(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_budget_not_passed_to_java(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _FakeJavaClient()
     ctx = _delegate_context({"_delegate_budget_limit": 1000, "_delegate_budget_used": 200})
     _run_delegate(monkeypatch, client, ctx=ctx, budget=700, runner=_fake_runner(_d4()))
     _, payload = client.delegate_calls[0]
-    assert payload["budget"] == 700
+    assert "budget" not in payload
 
 
 # ---------------------------------------------------------------------------
@@ -255,24 +254,24 @@ def _fake_runner(result: dict[str, Any]):
     return runner
 
 
-def test_delegate_uses_java_echoed_default_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_delegate_ignores_java_echoed_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     response = _FakeJavaClient().delegate_response | {"budget": 600}
     client = _FakeJavaClient(response)
     runner = _fake_runner(_d4())
     _run_delegate(monkeypatch, client, runner=runner)  # 未显式传 budget
 
     _, payload = client.delegate_calls[0]
-    assert "budget" not in payload, "未显式分配时请求体不伪造 budget"
-    assert runner.captured["token_budget"] == 600, "子 worker 必须使用 Java 封顶后的预算"
+    assert "budget" not in payload, "预算功能已移除，请求体不携带 budget"
+    assert runner.captured["token_budget"] is None, "子 worker 不再接收预算"
 
 
-def test_delegate_prefers_java_echoed_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_delegate_ignores_request_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     response = _FakeJavaClient().delegate_response | {"budget": 300}
     client = _FakeJavaClient(response)
     runner = _fake_runner(_d4())
     _run_delegate(monkeypatch, client, runner=runner, budget=900)
 
-    assert runner.captured["token_budget"] == 300, "以 Java 回显（≤ 父剩余）为准"
+    assert runner.captured["token_budget"] is None
 
 
 def test_worker_state_carries_token_budget(monkeypatch: pytest.MonkeyPatch) -> None:

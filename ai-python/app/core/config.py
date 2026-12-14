@@ -283,6 +283,42 @@ class Settings(BaseSettings):
     # 保留最近 N 条原文（含工具调用配对扩展）；0 = 不保留（仍不碰 system/user）。
     context_compression_keep_recent: int = 8
 
+    # ---------- CLC-R1 / R1-B：工具账本水合（W1 集成，02 §4.2/§8） ----------
+    # 开启后注册只读工具 ``tool_result_read``，并把折叠/滑出/压缩脚注改为按账本坐标
+    # 取回原文（`context_ledger_hydration_enabled=true`）。关闭时工具不注册、脚注文案
+    # 回退到「重新调用工具」，但**坐标仍保留**（安全修复不回退）。
+    context_ledger_hydration_enabled: bool = True
+    #: 每个 run 的账本读取预算（工具包装层的权威计数；工具内另有兜底）。
+    context_ledger_max_reads_per_run: int = 8
+
+    # ---------- CLC-R1 / R1-B：上下文负债计量（CLC-DEBT-V1，02 §6） ----------
+    # 折叠/滑出/压缩产生 L，成功水合产生 R；D 只做保守估算，不冒充 provider token。
+    context_debt_enabled: bool = True
+    context_debt_warn_ratio: float = 0.60
+    context_debt_repay_ratio: float = 0.25
+    context_debt_hint_min_steps: int = 3
+    context_debt_hint_cooldown_steps: int = 3
+    context_debt_max_refs_per_hint: int = 3
+    #: 补账提示模式：``off`` / ``shadow``（默认：只计量与记录）/ ``inject``（注入短提示）。
+    #: 02 §8 第三阶段要求「先只记录，不注入提示」，因此默认 shadow，不改变 prompt。
+    context_debt_hint_mode: Literal["off", "shadow", "inject"] = "shadow"
+    #: open_omissions 上限（超出按最旧淘汰并保留聚合计数）。
+    context_debt_max_omissions: int = 32
+
+    # ---------- CLC-R1 / R1-C：上下文配方与交接（03 §3.4/§6） ----------
+    # 只记录 manifest/recipe hash，不重排、不改写 prompt 文本。
+    context_recipe_enabled: bool = True
+    context_manifest_max_bytes: int = 32768
+    #: Handoff 生产/消费首版默认关闭，Gate 通过后开启（03 §6）。
+    context_handoff_enabled: bool = False
+    context_handoff_max_bytes: int = 16384
+
+    # ---------- CLC-R1 / R1-D：Context Lint（04 §3.2） ----------
+    # 只读、默认 shadow；block 仅对白名单 P0/P1 码生效，且发生在 LLM 调用前。
+    context_lint_mode: Literal["off", "shadow", "warn", "block"] = "shadow"
+    context_lint_block_codes: str = "CLC-005,CLC-016"
+    context_lint_warn_ratio: float = 0.60
+
     # ---------- 工具结果账本（P6/A1，CLC「压缩即负债、负债可偿还」） ----------
     # 折叠/滑出丢掉的那一份必须有地方查回来，否则 C1 的折叠就是不可偿还的负债。
     # Python 不直连业务表（ADR 边界铁律 1），原文经
@@ -302,6 +338,18 @@ class Settings(BaseSettings):
     # 连接未建立）时按 C3-R 策略重试，最多 3 次 attempt、full jitter；
     # exec / delegate / MCP / 写 / unknown 永不自动重试。默认关闭。
     tool_readonly_retry_enabled: bool = False
+
+    # ---------- LLM/HTTP 网络重试（2026-12-13） ----------
+    # 只重试传输层瞬态错误（连接/超时/DNS/429/5xx），指数退避 + 抖动；
+    # 401/403/400/404/422、TLS/代理与未知异常不重试。
+    # 双上限：次数 + 总耗时；SDK 级 max_retries 已设为 0，避免叠加。
+    llm_network_retry_enabled: bool = True
+    llm_retry_max_attempts: int = 10
+    llm_retry_max_elapsed_seconds: float = 300.0
+    llm_retry_base_delay_seconds: float = 2.0
+    llm_retry_max_delay_seconds: float = 30.0
+    llm_retry_jitter_ratio: float = 0.3
+    llm_retry_rate_limit_attempts: int = 5
 
     # ---------- L1 沙箱：出站请求校验（D32 / D37，SSRF 防护） ----------
     web_scrape_allowed_domains: str = ""     # 逗号/换行分隔；空表示拒绝全部出站抓取
@@ -510,6 +558,39 @@ class Settings(BaseSettings):
         if v < 0:
             raise ValueError("沙箱超时配置必须 >= 0")
         return v
+
+    @field_validator("context_debt_warn_ratio", "context_debt_repay_ratio", "context_lint_warn_ratio")
+    @classmethod
+    def _clc_ratio_in_unit_interval(cls, v: float) -> float:
+        """负债/告警比例必须落在 [0, 1]；越界直接拒绝启动，避免静默失效。"""
+        if not 0.0 <= float(v) <= 1.0:
+            raise ValueError("CLC 上下文比例配置必须位于 [0, 1]")
+        return float(v)
+
+    @field_validator(
+        "context_ledger_max_reads_per_run",
+        "context_debt_hint_min_steps",
+        "context_debt_hint_cooldown_steps",
+        "context_debt_max_refs_per_hint",
+        "context_debt_max_omissions",
+        "context_manifest_max_bytes",
+        "context_handoff_max_bytes",
+    )
+    @classmethod
+    def _clc_positive_int(cls, v: int) -> int:
+        """计量/预算类上限必须为正整数：0 会让守卫静默失效。"""
+        if int(v) < 1:
+            raise ValueError("CLC 上下文预算/计量配置必须 >= 1")
+        return int(v)
+
+    @field_validator("context_debt_repay_ratio")
+    @classmethod
+    def _repay_not_above_warn(cls, v: float, info) -> float:
+        """偿还阈值高于告警阈值会让滞回永不重置；直接拒绝。"""
+        warn = info.data.get("context_debt_warn_ratio")
+        if warn is not None and float(v) > float(warn):
+            raise ValueError("context_debt_repay_ratio 不得大于 context_debt_warn_ratio")
+        return float(v)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

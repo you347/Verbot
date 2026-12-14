@@ -39,6 +39,8 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
+const island_state = ref<'loading' | 'ready' | 'error'>('loading')
+const island_error = ref('')
 let root: Root | null = null
 let component: ComponentType<any> | null = null
 let disposed = false
@@ -50,6 +52,8 @@ function render(): void {
 }
 
 async function mount(): Promise<void> {
+  island_state.value = 'loading'
+  island_error.value = ''
   try {
     const mod = await props.module()
     if (disposed || !host.value) return
@@ -59,8 +63,11 @@ async function mount(): Promise<void> {
     host.value.appendChild(container)
     root = createRoot(container)
     render()
+    island_state.value = 'ready'
     emit('ready')
   } catch (error) {
+    island_error.value = error instanceof Error ? error.message : String(error)
+    island_state.value = 'error'
     emit('error', error)
   }
 }
@@ -91,5 +98,33 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="host" :class="hostClass" data-react-island />
+  <div ref="host" :class="hostClass" data-react-island>
+    <div
+      v-if="island_state !== 'ready'"
+      class="react-island-state"
+      role="status"
+      :aria-label="island_state === 'error' ? 'React 区域加载失败' : 'React 区域加载中'"
+    >
+      <template v-if="island_state === 'error'">
+        模块加载失败{{ island_error ? `：${island_error}` : '' }}
+      </template>
+      <template v-else>加载中…</template>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+.react-island-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 48px;
+  padding: 12px;
+  color: var(--text-3, #9b9b9b);
+  font-size: 12px;
+  text-align: center;
+  overflow: hidden;
+}
+</style>

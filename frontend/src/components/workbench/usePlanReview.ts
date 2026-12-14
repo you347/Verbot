@@ -18,7 +18,7 @@
  *   - 不新增后端读接口：409 后只用既有 GET /tasks/{id} 刷新最新计划。
  */
 import { computed, reactive, ref, watch, type Ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import { useTaskStore } from '@/stores/task'
 import { http, ApiError } from '@/api/request'
 import type {

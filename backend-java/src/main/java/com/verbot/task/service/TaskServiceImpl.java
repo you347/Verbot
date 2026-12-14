@@ -512,11 +512,9 @@ public class TaskServiceImpl implements TaskService {
         task.setPermissionMode(permissionMode);
         task.setWorkspacePath(canonicalWorkspace);
         task.setAttachments(serializeAttachments(request.getAttachments()));
-        // 预算：请求显式给了就用请求的，否则取用户设置里的默认值
-        Integer budget = request.getTokenBudget() != null
-                ? request.getTokenBudget()
-                : defaultTokenBudget(userId);
-        task.setTokenBudget(budget != null && budget > 0 ? budget : null);
+        // 2026-12-13：任务 token 预算功能已移除（用户要求）；新任务一律不设上限。
+        // 保留 token_budget 列兼容历史数据与只读统计，但不再写入新预算。
+        task.setTokenBudget(null);
         task.setStatus(STATUS_CREATED);
         task.setRetryCount(0);
         task.setCreatedAt(now);
@@ -1394,20 +1392,7 @@ public class TaskServiceImpl implements TaskService {
             update.set(Task::getPinned, request.getPinned() ? 1 : 0);
             changed = true;
         }
-        if (request.getTokenBudget() != null) {
-            int budget = request.getTokenBudget();
-            if (budget <= 0) {
-                throw new BusinessException(ResultCode.PARAM_INVALID, "token 预算必须是正整数");
-            }
-            if (!isBudgetMutable(task.getStatus())) {
-                // 跑着的任务，预算已经随下发请求进了 Python 的图状态，改库只会在下次悄悄生效，
-                // 用户却以为这一轮生效了 —— 直接拒掉比静默成功诚实。
-                throw new BusinessException(ResultCode.PARAM_INVALID,
-                        "任务当前状态（" + task.getStatus() + "）不能改预算，等它结束或先停止后再改");
-            }
-            update.set(Task::getTokenBudget, budget);
-            changed = true;
-        }
+        // 2026-12-13：token 预算功能已移除，更新接口不再接受预算修改（请求字段忽略）。
         if (changed) {
             taskMapper.update(null, update);
         }
@@ -1947,13 +1932,6 @@ public class TaskServiceImpl implements TaskService {
     }
 
     /** 用户设置里的默认预算（无设置/未配置时返回 null）。 */
-    private Integer defaultTokenBudget(long userId) {
-        UserSetting setting = userSettingMapper.selectOne(Wrappers.<UserSetting>lambdaQuery()
-                .eq(UserSetting::getUserId, userId)
-                .last("LIMIT 1"));
-        return setting == null ? null : setting.getDefaultTokenBudget();
-    }
-
     /**
      * 本任务已消耗 token（input + output）。
      *

@@ -4723,7 +4723,13 @@ paths:
         - Python 不可用 → 50001，不伪造成功。
       responses:
         '200':
-          description: 重建完成
+          description: |
+            同步箱入队完成（CLC-R1 / R1-A，01 §4.5）。
+            `data.enqueued` = upsert + delete；`data.upsert` = 入箱 upsert 条数；
+            `data.delete` = 入箱 delete 条数（pending/rejected/deleted/过期）。
+            `total/indexed/skipped` 仅保留为兼容别名（deprecated）：total=扫描总数，
+            indexed=upsert，skipped=delete。实际向量写入/删除由 Java 同步 worker 异步完成，
+            本响应不代表向量已同步。
           content:
             application/json:
               schema:
@@ -5653,6 +5659,242 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/callback/tasks/{task_id}/tool-results/{result_id}:
+    get:
+      operationId: callbackReadToolResult
+      tags:
+        - callback
+      summary: 读取工具结果账本片段（CLC-R1 / R1-B）
+      description: |
+        Java 工具结果账本读取接口（只读）。按 `tool_result_events.id` 读取当前任务已入账的
+        工具结果切片，供 Python `tool_result_read` 水合能力使用。
+        契约依据 `doc/电子规划/ag/design/CLC-R1-升级修复/02-工具账本水合与补账.md` §3.1。
+
+        约束：
+        - `user_id` 必填；Java 必须校验 `tasks.id=task_id AND tasks.user_id=user_id`，
+          否则 404（不枚举任务/行是否存在）；
+        - `result_id` 为 `tool_result_events.id`，必须属于该 `task_id`；
+        - `offset >= 0`，`max_chars` 1～12000，缺省 8000；
+        - 只读：不写 `task_events` / `tool_result_events`，不推进任务状态；
+        - `content_slice` 按字符边界截取（不按字节），来自账本行 `content`；
+        - 若账本行本身被入账上限截断，`ledger_truncated=true`，不得把前缀冒充全文。
+
+        幂等：只读接口，无幂等 claim；账本 append-only，同一组参数重复调用返回同一片段。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+        - name: result_id
+          in: path
+          required: true
+          description: 账本行 ID（tool_result_events.id）
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: user_id
+          in: query
+          required: true
+          description: 归属用户 ID（必填；与 tasks.user_id 不一致按 404 拒绝）
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: offset
+          in: query
+          required: false
+          description: 切片起始字符偏移（默认 0；小于 0 返回 400）
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: max_chars
+          in: query
+          required: false
+          description: 单次切片最大字符数（默认 8000；1～12000，越界返回 400）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 12000
+            default: 8000
+      responses:
+        '200':
+          description: |
+            读取成功。返回账本行元数据与本次切片；`content_slice` 只是切片，不是全文。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackToolResultReadData'
+        '400':
+          description: |
+            参数非法（业务码 40001）：`user_id` 缺失、`offset < 0`、`max_chars` 不在 1～12000。
+        '401':
+          description: X-Internal-Key 缺失或错误（拦截器直接返回 401，不泄露资源存在性）。
+        '404':
+          description: |
+            任务不存在、账本行不存在、行不属于该任务，或任务不属于该用户（业务码 40401）。
+            四种情况统一 404，不泄露其他用户/其他任务的行是否存在。
+        '500':
+          description: 服务器内部错误（业务码 50001）。
+
+  # ---------------------------------------------------------------------------
+  # CLC-R1 / W0-B：任务交接契约（Handoff Contract）
+  #   契约依据 doc/电子规划/ag/design/CLC-R1-升级修复/03-上下文配方与交接契约.md §4.3；
+  #   落表 task_handoffs（只追加）。读写均复用既有 /api/v1/callback/** 的
+  #   X-Internal-Key 拦截器，不新增鉴权方式。
+  #   W0-B 只冻结表与接口，不实现生产/消费逻辑；无 UPDATE/DELETE 端点。
+  # ---------------------------------------------------------------------------
+  /api/v1/callback/tasks/{task_id}/handoffs:
+    post:
+      operationId: callbackTaskHandoff
+      tags:
+        - callback
+      summary: 写入任务交接契约（CLC-R1 / W0-B）
+      description: |
+        Python 在计划确认 interrupt 前、任务进入终态等时点写入一条有界交接契约，
+        落表 `task_handoffs`（只追加，不更新既有行）。契约结构见 03 §4.1，
+        持久化口径见 03 §4.3。
+
+        校验与安全：
+        - `user_id` 必填；Java 必须校验 `tasks.id=task_id AND tasks.user_id=user_id`，
+          否则 404（业务码 40401），不枚举任务/用户是否存在；
+        - `payload_json` 规范化（键按字典序、无多余空白、UTF-8 不转义非 ASCII、
+          数字不使用科学计数法）后，序列化字节数必须 ≤16384；
+          超限返回 400（40001），不静默截断；
+        - 写入前做敏感信息扫描（token/密钥/Authorization/工具正文/完整对话等）；
+          命中返回 400（40001）并拒绝写入，不落库、不回显命中内容；
+        - `handoff_hash` 由 Java 重算：`sha256(utf8(canonical contract))`，小写 hex。
+          请求中的 `handoff_hash` 只是可选的客户端声明值；若提供且与重算值不一致，
+          返回 400（40001），不得信任入参；
+        - 请求信封中的 `run_id`/`session_id`/`contract_version` 必须与
+          `payload_json` 内同名字段一致（`task_id` 以路径为准），不一致 400。
+
+        幂等：唯一键 `(task_id, run_id, handoff_hash)` 兜底；同一份契约重复提交
+        返回已有 `id`（`duplicate=true`），不新增第二行，不返回其他任务的行。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（必须属于 user_id）
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackTaskHandoffRequest'
+      responses:
+        '200':
+          description: |
+            写入成功；或同一 (task_id, run_id, handoff_hash) 已存在时幂等返回已有行
+            （duplicate=true，不新增第二行）。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackTaskHandoffWriteData'
+        '400':
+          description: |
+            参数非法、payload 超过 16384 字节、敏感信息命中、handoff_hash 不一致、
+            或信封字段与 payload 不一致（业务码 40001）。
+        '401':
+          description: X-Internal-Key 缺失或错误（拦截器直接返回 401，不泄露资源存在性）。
+        '404':
+          description: |
+            任务不存在，或任务不属于该 user_id（业务码 40401）；
+            统一 404，不泄露其他用户/其他任务是否存在。
+        '500':
+          description: 服务器内部错误（业务码 50001）。
+
+  /api/v1/callback/tasks/{task_id}/handoffs/latest:
+    get:
+      operationId: callbackTaskHandoffLatest
+      tags:
+        - callback
+      summary: 读取任务最新交接契约（CLC-R1 / W0-B）
+      description: |
+        读取该用户该任务最新一条交接契约（按 `id` 倒序取 1 条），供 Python
+        在恢复/续跑入口渲染 `handoff.latest` 分区。契约依据 03 §4.3。
+
+        约束：
+        - `user_id` 必填；Java 必须校验 `tasks.id=task_id AND tasks.user_id=user_id`，
+          否则 404（40401）；只返回该用户该任务的数据，不串任务/用户；
+        - `run_id` 可选：提供时只在该 run 内取最新一条；缺省时在该任务全部 run 中取；
+        - 读取上限 16384 字节（与写入上限一致）；若历史/旁路行的 `payload_json`
+          超过上限，返回 400（40001）拒绝，不截断成半份契约；
+        - 只读：不写 `task_handoffs` / `task_events`，不推进任务状态；
+        - 不存在时 404（40401），不伪造空契约。
+      security:
+        - internalKey: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID（必须属于 user_id）
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: user_id
+          in: query
+          required: true
+          description: 归属用户 ID（必填；与 tasks.user_id 不一致按 404 拒绝）
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: run_id
+          in: query
+          required: false
+          description: 运行 ID（可选；提供时只在该 run 内取最新一条，缺省取整个任务最新）
+          schema:
+            type: string
+            format: uuid
+            maxLength: 36
+      responses:
+        '200':
+          description: 读取成功（返回该用户该任务最新一条交接契约）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackTaskHandoffData'
+        '400':
+          description: |
+            `user_id` 缺失、`run_id` 非法，或 payload 超过 16384 字节读取上限
+            （业务码 40001）；超限拒绝，不截断。
+        '401':
+          description: X-Internal-Key 缺失或错误（拦截器直接返回 401，不泄露资源存在性）。
+        '404':
+          description: |
+            任务不存在、任务不属于该 user_id，或该范围内没有交接契约（业务码 40401）。
+        '500':
+          description: 服务器内部错误（业务码 50001）。
 
   /api/v1/callback/tasks/{task_id}/plan:
     put:
@@ -6694,6 +6936,60 @@ paths:
                         type: integer
                         format: int64
                         description: 新建（或幂等命中时已存在）的 global_memories.id
+
+  /api/v1/callback/memories/global/resolve:
+    post:
+      operationId: callbackResolveGlobalMemories
+      tags:
+        - callback
+      summary: 共享记忆权威回读（CLC-R1 / R1-A）
+      description: |
+        Java 共享记忆状态权威回读接口（只读）。Python 从 Chroma/`memory_vectors` 拿到候选后，
+        用本接口按 MySQL 当前状态确认「是否仍可见」并覆盖正文。
+        契约依据 `doc/电子规划/ag/design/CLC-R1-升级修复/01-记忆生命周期一致性.md` §3.1。
+
+        约束：
+        - `memory_ids` 1～32 个；服务端去重后升序处理（重复 ID 不报错）；
+        - `user_id` 必须存在；
+        - 只读：不写任何表，不触发幂等 claim；
+        - 仅返回 `review_status=approved`、`is_deleted=0`、
+          `valid_until IS NULL OR valid_until > NOW()` 的记忆；
+        - 正文以 MySQL 当前值为准，不信任 Python/Chroma 传入的正文；
+        - 不返回 `acl` 等内部字段，只返回召回所需最小集合；
+        - 未命中的 ID 不返回（不报错）；调用方据此剔除候选。
+
+        幂等：只读接口，无副作用；同一请求重复调用返回同一状态（除非权威表在两次调用间变更）。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackGlobalMemoryResolveRequest'
+      responses:
+        '200':
+          description: 回读成功（`data.items` 只含当前仍可见的记忆）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackGlobalMemoryResolveData'
+        '400':
+          description: |
+            参数非法（业务码 40001）：`user_id` 缺失/非法；`memory_ids` 为空或超过 32 个；
+            `memory_ids` 含非正整数。
+        '401':
+          description: X-Internal-Key 缺失或错误（拦截器直接返回 401，不泄露资源存在性）。
+        '404':
+          description: |
+            用户不存在（业务码 40401）。与 401 一样不泄露记忆是否存在；不得返回其他用户记忆。
+        '500':
+          description: 服务器内部错误（业务码 50001）。
 
   # ---------------------------------------------------------------------------
   # 下列三个回调为 M1 新增（通信审计 / 结构化报告 / 成本统计）
@@ -9594,6 +9890,11 @@ components:
           type: string
           nullable: true
           description: 邮箱（推荐绑定，用于登录和找回密码，用户可跳过）
+        birthday:
+          type: string
+          format: date
+          nullable: true
+          description: 生日（可选；填写时必须早于今天且年龄大于 8 岁）
 
     RegisterData:
       type: object
@@ -9976,6 +10277,11 @@ components:
           type: string
           nullable: true
           description: 头像路径
+        birthday:
+          type: string
+          format: date
+          nullable: true
+          description: 生日；未填写时不返回
 
     UserProfileResponse:
       allOf:
@@ -13550,20 +13856,44 @@ components:
 
     MemoryReindexData:
       type: object
-      description: 全局长期记忆索引重建结果（W3-A）
+      description: |
+        全局长期记忆索引同步结果（CLC-R1 / R1-A，对齐 01 §4.5）。
+        R1-A 起该端点不再逐条同步调用 Python，而是把当前用户全部 `global_memories`
+        分批写入 `memory_vector_sync` 同步箱：approved/未删/未过期 → upsert，
+        其余（pending/rejected/deleted/过期）→ delete；由 Java 同步 worker 消费。
+        `total/indexed/skipped` 保留用于兼容旧客户端，语义已 deprecated。
+      required:
+        - enqueued
+        - upsert
+        - delete
       properties:
+        enqueued:
+          type: integer
+          format: int64
+          description: 本次入箱总条数（upsert + delete）
+        upsert:
+          type: integer
+          format: int64
+          description: 入箱 upsert 条数（approved、未删除、未过期）
+        delete:
+          type: integer
+          format: int64
+          description: 入箱 delete 条数（pending/rejected/已删除/过期）
         total:
           type: integer
           format: int64
-          description: 当前用户未删除且已审核通过（approved）的全局记忆总数（R-09）
+          deprecated: true
+          description: 扫描总数（deprecated，仅兼容旧客户端）
         indexed:
           type: integer
           format: int64
-          description: 本次实际补建向量的条数
+          deprecated: true
+          description: 兼容别名，等于 upsert（deprecated；旧语义为补建向量条数）
         skipped:
           type: integer
           format: int64
-          description: 已有向量或上游判定跳过的条数
+          deprecated: true
+          description: 兼容别名，等于 delete（deprecated；旧语义为跳过条数）
 
     MemorySemanticSearchData:
       type: object
@@ -14479,6 +14809,163 @@ components:
           type: integer
           nullable: true
           description: 工具执行耗时（毫秒）
+
+    # ---------------------------------------------------------------------
+    # CLC-R1 / R1-A：共享记忆权威回读（读侧）
+    #   契约依据 01-记忆生命周期一致性.md §3.1
+    # ---------------------------------------------------------------------
+    CallbackGlobalMemoryResolveRequest:
+      type: object
+      description: |
+        Java 共享记忆权威回读请求体（CLC-R1 / R1-A，01 §3.1）。
+        只读；不得携带正文或 acl 等内部字段。
+      required:
+        - user_id
+        - memory_ids
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 用户 ID（必须存在；不存在按 404，不泄露记忆存在性）
+        memory_ids:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: |
+            候选记忆 ID（global_memories.id）。服务端去重后升序处理；
+            重复 ID 不报错；1～32 个，越界返回 400。
+          items:
+            type: integer
+            format: int64
+            minimum: 1
+
+    CallbackGlobalMemoryResolveData:
+      type: object
+      description: 回读结果（只含当前仍可见的记忆；未命中的 ID 不返回）
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          description: 可见记忆最小集合（approved、未删除、未过期）
+          items:
+            $ref: '#/components/schemas/CallbackGlobalMemoryResolveItem'
+
+    CallbackGlobalMemoryResolveItem:
+      type: object
+      description: |
+        单条可见共享记忆。正文以 MySQL 当前值为准，不信任 Python/Chroma 传入值；
+        不返回 acl 等内部字段。
+      required:
+        - memory_id
+        - category
+        - content
+        - version
+      properties:
+        memory_id:
+          type: integer
+          format: int64
+          description: global_memories.id
+        category:
+          type: string
+          description: 记忆分类（preference/personal_info/habit/special_memory）
+        content:
+          type: string
+          description: 记忆正文（MySQL 当前值）
+        version:
+          type: integer
+          description: global_memories.version（权威版本；供 Python 单调校验/回收）
+        valid_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: 有效期截止时间；null 表示长期有效
+
+    # ---------------------------------------------------------------------
+    # CLC-R1 / R1-B：工具结果账本片段读取（读 GET /api/v1/callback/tasks/{task_id}/tool-results/{result_id}）
+    #   契约依据 02-工具账本水合与补账.md §3.1
+    # ---------------------------------------------------------------------
+    CallbackToolResultReadData:
+      type: object
+      description: |
+        账本读取结果（CLC-R1 / R1-B，02 §3.1）。`content_slice` 只是切片，不是全文；
+        `sha256` 对应落库的 `content`（可能已是前缀），不是原始工具输出。
+      required:
+        - result_id
+        - task_id
+        - run_id
+        - step_order
+        - tool
+        - tool_call_id
+        - status
+        - content_slice
+        - offset
+        - total_chars
+        - has_more
+        - sha256
+        - ledger_truncated
+        - source_truncated
+        - created_at
+      properties:
+        result_id:
+          type: integer
+          format: int64
+          description: 账本行 ID（tool_result_events.id）
+        task_id:
+          type: integer
+          format: int64
+          description: 所属任务 ID
+        run_id:
+          type: string
+          description: 运行 ID（tool_result_events.run_id；无 run 时为空串）
+        step_order:
+          type: integer
+          description: 步骤序号（与 task_steps.step_order 同口径）
+        tool:
+          type: string
+          description: 工具编码（如 file_read / web_scrape）
+        tool_call_id:
+          type: string
+          description: LLM tool_calls 调用 ID
+        status:
+          type: string
+          enum:
+            - done
+            - error
+          description: 工具执行结果状态
+        content_slice:
+          type: string
+          description: 本次切片（按字符边界截取，不按字节；可能为空串）
+        offset:
+          type: integer
+          minimum: 0
+          description: 本次切片起始字符偏移
+        next_offset:
+          type: integer
+          nullable: true
+          description: 本次切片结束位置；无更多内容时为 null
+        total_chars:
+          type: integer
+          minimum: 0
+          description: 账本行 content 的总字符数
+        has_more:
+          type: boolean
+          description: 是否还有更多内容（next_offset 非 null 时为 true）
+        sha256:
+          type: string
+          nullable: true
+          description: 账本行 content（可能已是前缀）的 sha256；content 为空时为 null
+        ledger_truncated:
+          type: boolean
+          description: true=账本行 content 已被入账上限截断（不得把前缀冒充全文）
+        source_truncated:
+          type: boolean
+          description: true=工具侧已先行截断（ToolResult.truncated）
+        created_at:
+          type: string
+          format: date-time
+          description: 账本行创建时间
 
     # ---------------------------------------------------------------------
     # canonical 事件上报（WB-3b / AG-6；写 POST /api/v1/callback/events）
@@ -17810,3 +18297,131 @@ components:
           minimum: 0
           maximum: 86400
           description: 退避秒数提示（缺省由 Java 指数退避计算）
+
+    # ---------------------------------------------------------------------
+    # CLC-R1 / W0-B：任务交接契约（表 task_handoffs；03 §4.3）
+    #   只追加；payload 有界 ≤16384 字节；不放原始 trace/工具正文/密钥。
+    # ---------------------------------------------------------------------
+    CallbackTaskHandoffRequest:
+      type: object
+      description: |
+        交接契约写入请求（CLC-R1 / W0-B，03 §4.1/§4.3）。
+
+        `payload_json` 只允许引用/摘要/短枚举，禁止工具正文、完整对话、
+        token/密钥/Authorization 或原始 trace；写入前 Java 做敏感信息扫描。
+
+        canonical JSON 规范（供 handoff_hash 与大小上限使用）：键按字典序、
+        无多余空白（`,`/`:` 后无空格）、非 ASCII 字符不转义、数字不得使用
+        科学计数法；UTF-8 编码后 ≤16384 字节。
+      required:
+        - user_id
+        - contract_version
+        - payload_json
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 归属用户 ID（必须与 tasks.user_id 一致，否则 404）
+        run_id:
+          type: string
+          format: uuid
+          maxLength: 36
+          nullable: true
+          description: |
+            运行 ID（task_runs.run_id）。缺省或超长时 Java 按空串落库并 WARN；
+            不用 NULL，避免唯一键 (task_id, run_id, handoff_hash) 因 NULL 失效。
+        session_id:
+          type: string
+          maxLength: 64
+          nullable: true
+          description: 会话 ID（可选；缺省按空串落库）
+        contract_version:
+          type: integer
+          minimum: 1
+          description: |
+            契约主版本，必须与 `payload_json.contract_version` 一致；
+            当前仅支持 1（03 §4.1）。
+        handoff_hash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          nullable: true
+          description: |
+            可选的客户端声明哈希：sha256(canonical contract)，小写 hex。
+            Java 必须重算并比对；提供但不一致返回 400，不信任该值。
+        payload_json:
+          type: object
+          additionalProperties: true
+          description: |
+            HandoffContract（03 §4.1）：contract_version/task_id/run_id/session_id/
+            stage/goal/acceptance/hard_constraints/done/undone/refuted/debt/
+            next_action/source_refs/created_at。
+
+            规范化后 UTF-8 字节数 ≤16384，超限 400（40001）且不截断；
+            敏感信息命中 400（40001）且拒绝写入。`done` 项必须带可定位
+            `evidence_ref`，否则由生产侧降级到 `undone`（W0-B 只冻结字段，
+            不在本接口实现业务校验）。
+
+    CallbackTaskHandoffData:
+      type: object
+      description: |
+        交接契约读取结果（CLC-R1 / W0-B，03 §4.3）。只返回该用户该任务的数据；
+        `payload_json` 为完整契约对象，超读取上限时接口拒绝而不截断。
+      required:
+        - id
+        - task_id
+        - user_id
+        - run_id
+        - session_id
+        - contract_version
+        - handoff_hash
+        - payload_json
+        - created_at
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: task_handoffs.id
+        task_id:
+          type: integer
+          format: int64
+          description: 所属任务 ID（tasks.id）
+        user_id:
+          type: integer
+          format: int64
+          description: 归属用户 ID（tasks.user_id 快照）
+        run_id:
+          type: string
+          description: 运行 ID（无 run 时为空串）
+        session_id:
+          type: string
+          description: 会话 ID（无会话时为空串）
+        contract_version:
+          type: integer
+          description: 契约主版本（当前为 1）
+        handoff_hash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: sha256(canonical contract)，小写 hex（服务端重算值）
+        payload_json:
+          type: object
+          additionalProperties: true
+          description: 完整交接契约（HandoffContract，≤16384 字节）
+        created_at:
+          type: string
+          format: date-time
+          description: 落库时间（服务端时钟）
+
+    CallbackTaskHandoffWriteData:
+      description: |
+        写入结果（CLC-R1 / W0-B）。幂等命中时 duplicate=true 且返回已有行，
+        不新增第二行。
+      allOf:
+        - $ref: '#/components/schemas/CallbackTaskHandoffData'
+        - type: object
+          required:
+            - duplicate
+          properties:
+            duplicate:
+              type: boolean
+              description: true=同 (task_id, run_id, handoff_hash) 已存在，返回已有 id

@@ -290,6 +290,19 @@ export const useClarifyStore = defineStore('clarify', () => {
     return null
   })
 
+  /**
+   * 指定任务的第一张待回答澄清卡（输入框上方问题面板用）。
+   * 不能直接取 activeClarify：旧任务残留的 awaiting 卡会抢占，导致当前任务的问题不显示。
+   */
+  function active_clarify_for(task_id: number | null): ClarifyEntry | null {
+    for (const item of clarify_by_card_id.values()) {
+      if (item.status !== 'awaiting_input') continue
+      if (task_id != null && item.taskId != null && item.taskId !== task_id) continue
+      return item
+    }
+    return null
+  }
+
   /** getter：全部 newIntents（去重保序） */
   const all_new_intents = computed<string[]>(() => {
     const out: string[] = []
@@ -310,6 +323,7 @@ export const useClarifyStore = defineStore('clarify', () => {
     clarify_by_card_id,
     clarifyByCardId: clarify_by_card_id,
     activeClarify,
+    active_clarify_for,
     all_new_intents,
     entry,
     questions_for,

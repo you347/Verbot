@@ -137,6 +137,8 @@ services:
       HARNESS_SPOOL_DIR: /spool
       # L2 沙箱默认启用：挂宿主 docker.sock；需预构建 sandbox 镜像（见 ai-python/sandbox）
       SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
+      # 子智能体派发（delegate 工具）：父任务可把有界子任务派给指定 Agent 子 run 执行
+      AG_SUBAGENT_DELEGATE_ENABLED: ${AG_SUBAGENT_DELEGATE_ENABLED:-true}
       # 容器内看到的挂载根 / 宿主绝对根（sandbox runner 用后者给 docker -v）
       SANDBOX_CONTAINER_WORKSPACE_ROOT: /workspaces
       SANDBOX_HOST_WORKSPACE_ROOT: ${VERBOT_HOST_WORKSPACE_ROOT_ABS:-${VERBOT_HOST_WORKSPACE_ROOT:-}}

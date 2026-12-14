@@ -3,8 +3,6 @@ package com.verbot.memory.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.verbot.agent.client.PythonInternalClient;
-import com.verbot.agent.client.dto.MemoryReindexPayload;
-import com.verbot.agent.client.dto.MemoryReindexResult;
 import com.verbot.agent.client.dto.MemorySearchData;
 import com.verbot.agent.client.dto.MemorySearchPayload;
 import com.verbot.agent.entity.Agent;
@@ -24,6 +22,8 @@ import com.verbot.memory.dto.response.MemorySemanticItem;
 import com.verbot.memory.dto.response.MemorySemanticSearchData;
 import com.verbot.memory.entity.AgentMemory;
 import com.verbot.memory.mapper.AgentMemoryMapper;
+import com.verbot.memory.repository.GlobalMemoryAuthorityRepository;
+import com.verbot.memory.repository.GlobalMemoryState;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -35,7 +35,6 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-
 /**
  * 记忆服务实现。
  *
@@ -76,8 +75,8 @@ public class MemoryServiceImpl implements MemoryService {
     /** 语义检索返回条数上限（与契约一致）。 */
     private static final int MAX_SEMANTIC_TOP_K = 20;
 
-    /** 索引重建每批条数（与 python-internal 契约上限一致）。 */
-    private static final int REINDEX_BATCH_SIZE = 100;
+    /** 全量对账每批条数（01 §4.5：每批 200 入箱）。 */
+    private static final int REINDEX_BATCH_SIZE = 200;
 
     private final GlobalMemoryMapper globalMemoryMapper;
 
@@ -87,14 +86,38 @@ public class MemoryServiceImpl implements MemoryService {
 
     private final PythonInternalClient pythonInternalClient;
 
+    /** 共享记忆向量同步箱：生命周期动作与业务写入同一事务入箱（只存坐标）。 */
+    private final MemoryVectorSyncOutbox vectorSyncOutbox;
+
+    /** 权威状态只读访问：读取 version / valid_until 供入箱与对账。 */
+    private final GlobalMemoryAuthorityRepository authorityRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public MemoryServiceImpl(GlobalMemoryMapper globalMemoryMapper,
                              AgentMemoryMapper agentMemoryMapper,
                              AgentMapper agentMapper,
-                             PythonInternalClient pythonInternalClient) {
+                             PythonInternalClient pythonInternalClient,
+                             MemoryVectorSyncOutbox vectorSyncOutbox,
+                             GlobalMemoryAuthorityRepository authorityRepository) {
         this.globalMemoryMapper = globalMemoryMapper;
         this.agentMemoryMapper = agentMemoryMapper;
         this.agentMapper = agentMapper;
         this.pythonInternalClient = pythonInternalClient;
+        this.vectorSyncOutbox = vectorSyncOutbox;
+        this.authorityRepository = authorityRepository;
+    }
+
+    /**
+     * 兼容既有单元测试的旧构造签名（仅 memory 查询/软删路径使用）。
+     *
+     * <p>生产环境由 Spring 注入 6 参构造；本构造不被容器使用。缺少同步箱/权威仓库时，
+     * 任何会触发入箱或全量对账的方法都会以 NPE 失败，而不是静默跳过同步。</p>
+     */
+    public MemoryServiceImpl(GlobalMemoryMapper globalMemoryMapper,
+                      AgentMemoryMapper agentMemoryMapper,
+                      AgentMapper agentMapper,
+                      PythonInternalClient pythonInternalClient) {
+        this(globalMemoryMapper, agentMemoryMapper, agentMapper, pythonInternalClient, null, null);
     }
 
     // ---------------------------------------------------------------------
@@ -161,7 +184,8 @@ public class MemoryServiceImpl implements MemoryService {
                 .eq(GlobalMemory::getReviewStatus, REVIEW_PENDING)
                 .set(GlobalMemory::getReviewStatus, REVIEW_APPROVED)
                 .set(GlobalMemory::getApprovedBy, userId)
-                .set(GlobalMemory::getApprovedAt, now));
+                .set(GlobalMemory::getApprovedAt, now)
+                .setSql("version = version + 1"));
         if (updated == 0) {
             // 并发下被别人先审：已是目标态则幂等返回，否则按状态冲突拒绝。
             GlobalMemory current = findOwnedGlobal(userId, memoryId);
@@ -170,6 +194,7 @@ public class MemoryServiceImpl implements MemoryService {
             }
             throw new BusinessException(ResultCode.PARAM_INVALID, "记忆当前状态不接受审核操作");
         }
+        vectorSyncOutbox.enqueueCurrentState(userId, memoryId);
         return toGlobalItem(findOwnedGlobal(userId, memoryId));
     }
 
@@ -193,7 +218,8 @@ public class MemoryServiceImpl implements MemoryService {
                 .eq(GlobalMemory::getReviewStatus, REVIEW_PENDING)
                 .set(GlobalMemory::getReviewStatus, REVIEW_REJECTED)
                 .set(GlobalMemory::getApprovedBy, userId)
-                .set(GlobalMemory::getApprovedAt, null));
+                .set(GlobalMemory::getApprovedAt, null)
+                .setSql("version = version + 1"));
         if (updated == 0) {
             GlobalMemory current = findOwnedGlobal(userId, memoryId);
             if (REVIEW_REJECTED.equals(effectiveReviewStatus(current))) {
@@ -201,6 +227,7 @@ public class MemoryServiceImpl implements MemoryService {
             }
             throw new BusinessException(ResultCode.PARAM_INVALID, "记忆当前状态不接受审核操作");
         }
+        vectorSyncOutbox.enqueueCurrentState(userId, memoryId);
         return toGlobalItem(findOwnedGlobal(userId, memoryId));
     }
 
@@ -219,6 +246,7 @@ public class MemoryServiceImpl implements MemoryService {
         memory.setApprovedAt(LocalDateTime.now());
         memory.setIsDeleted(false);
         globalMemoryMapper.insert(memory);
+        vectorSyncOutbox.enqueueCurrentState(userId, memory.getId());
         return toGlobalItem(memory);
     }
 
@@ -228,13 +256,15 @@ public class MemoryServiceImpl implements MemoryService {
         long userId = requireLoginUserId();
         findOwnedGlobal(userId, memoryId);
 
-        GlobalMemory update = new GlobalMemory();
-        update.setId(memoryId);
-        update.setContent(request.getContent().trim());
-        if (StringUtils.hasText(request.getCategory())) {
-            update.setCategory(request.getCategory().trim());
-        }
-        globalMemoryMapper.updateById(update);
+        globalMemoryMapper.update(null, Wrappers.<GlobalMemory>lambdaUpdate()
+                .eq(GlobalMemory::getId, memoryId)
+                .eq(GlobalMemory::getUserId, userId)
+                .eq(GlobalMemory::getIsDeleted, false)
+                .set(GlobalMemory::getContent, request.getContent().trim())
+                .set(StringUtils.hasText(request.getCategory()), GlobalMemory::getCategory,
+                        StringUtils.hasText(request.getCategory()) ? request.getCategory().trim() : null)
+                .setSql("version = version + 1"));
+        vectorSyncOutbox.enqueueCurrentState(userId, memoryId);
         return toGlobalItem(findOwnedGlobal(userId, memoryId));
     }
 
@@ -246,7 +276,10 @@ public class MemoryServiceImpl implements MemoryService {
         globalMemoryMapper.update(null, Wrappers.<GlobalMemory>lambdaUpdate()
                 .eq(GlobalMemory::getId, memoryId)
                 .eq(GlobalMemory::getUserId, userId)
-                .set(GlobalMemory::getIsDeleted, true));
+                .eq(GlobalMemory::getIsDeleted, false)
+                .set(GlobalMemory::getIsDeleted, true)
+                .setSql("version = version + 1"));
+        vectorSyncOutbox.enqueueCurrentState(userId, memoryId);
         return new MemoryDeleteData(memoryId, Boolean.TRUE);
     }
 
@@ -391,39 +424,37 @@ public class MemoryServiceImpl implements MemoryService {
     @Override
     public MemoryReindexData reindexGlobal() {
         long userId = requireLoginUserId();
-        long total = globalMemoryMapper.selectCount(Wrappers.<GlobalMemory>lambdaQuery()
-                .eq(GlobalMemory::getUserId, userId)
-                .eq(GlobalMemory::getIsDeleted, false)
-                .eq(GlobalMemory::getReviewStatus, REVIEW_APPROVED));
+        long total = authorityRepository.countAll(userId);
         if (total <= 0) {
-            return new MemoryReindexData(0, 0, 0);
+            return new MemoryReindexData(0, 0, 0, 0, 0, 0);
         }
 
-        long indexed = 0;
-        long skipped = 0;
+        long upserted = 0;
+        long deleted = 0;
         long offset = 0;
         while (offset < total) {
-            List<GlobalMemory> batch = globalMemoryMapper.selectList(
-                    Wrappers.<GlobalMemory>lambdaQuery()
-                            .eq(GlobalMemory::getUserId, userId)
-                            .eq(GlobalMemory::getIsDeleted, false)
-                            .eq(GlobalMemory::getReviewStatus, REVIEW_APPROVED)
-                            .orderByAsc(GlobalMemory::getId)
-                            .last("LIMIT " + REINDEX_BATCH_SIZE + " OFFSET " + offset));
+            List<GlobalMemoryState> batch = authorityRepository.scanForReconcile(
+                    userId, REINDEX_BATCH_SIZE, offset);
             if (batch.isEmpty()) {
                 break;
             }
-            List<MemoryReindexPayload.Item> items = batch.stream()
-                    .map(memory -> new MemoryReindexPayload.Item(
-                            memory.getId(), memory.getContent(), memory.getCategory()))
-                    .toList();
-            MemoryReindexResult result = pythonInternalClient.reindexMemories(
-                    new MemoryReindexPayload(userId, items));
-            indexed += result.getIndexed();
-            skipped += result.getSkipped();
+            LocalDateTime now = authorityRepository.now();
+            for (GlobalMemoryState state : batch) {
+                if (state.isVisible(now)) {
+                    vectorSyncOutbox.enqueue(userId, state.id(), "upsert", state.version());
+                    upserted++;
+                } else {
+                    // pending / rejected / deleted / 过期：入箱 delete，修复历史残留向量。
+                    vectorSyncOutbox.enqueue(userId, state.id(), "delete", state.version());
+                    deleted++;
+                }
+            }
             offset += batch.size();
         }
-        return new MemoryReindexData(total, indexed, skipped);
+        // 契约字段：enqueued=upsert+delete；upsert/delete 为真实动作；
+        // total/indexed/skipped 保留为兼容别名（indexed=upsert，skipped=delete）。
+        return new MemoryReindexData(
+                total, upserted, deleted, upserted + deleted, upserted, deleted);
     }
 
     // ---------------------------------------------------------------------

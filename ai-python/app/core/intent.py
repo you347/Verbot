@@ -56,6 +56,7 @@ from typing import Literal, Optional, get_args
 from pydantic import BaseModel, Field
 
 from app.schemas.common import ApiError, ErrorCode
+from app.core.network_retry import ainvoke_with_retry
 from app.schemas.internal import AgentConfig, CommandMode
 
 logger = logging.getLogger(__name__)
@@ -267,8 +268,10 @@ async def _invoke_intent_llm(system_prompt: str, user_text: str, role: str) -> o
         method=_STRUCTURED_METHOD,
         include_raw=True,
     )
-    return await structured.ainvoke(
-        [SystemMessage(content=system_prompt), HumanMessage(content=user_text)]
+    return await ainvoke_with_retry(
+        structured,
+        [SystemMessage(content=system_prompt), HumanMessage(content=user_text)],
+        operation_name="意图识别",
     )
 
 

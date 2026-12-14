@@ -174,6 +174,7 @@ def build_chat_model(
             base_url=settings.local_llm_base_url,
             api_key="not-needed",
             temperature=temperature,
+            max_retries=0,
             **overrides,
         )
 
@@ -193,7 +194,9 @@ def build_chat_model(
             )
         },
         "timeout": 60,
-        "max_retries": 2,
+        # 网络重试统一交给 app.core.network_retry（指数退避/抖动/双上限）；
+        # SDK 自带重试会与本层叠加，故设为 0。
+        "max_retries": 0,
     }
     params.update(overrides)
     return ChatOpenAI(**params)

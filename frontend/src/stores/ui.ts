@@ -14,7 +14,8 @@ import { ref } from 'vue'
 
 const THEME_KEY = 'verbot-theme'
 const FONTS_KEY = 'verbot-fonts'
-const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width'
+const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width-v2'
+const SIDEBAR_COLLAPSED_KEY = 'verbot.sidebar.collapsed'
 
 export type Theme = 'dark' | 'light'
 
@@ -30,9 +31,24 @@ export interface FontSettings {
 }
 
 const UI_FAMILY_DEFAULT =
-  "'Barlow', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
+  "'Inter Variable', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
 const CODE_FAMILY_DEFAULT =
-  "'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace"
+  "'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace"
+
+/**
+ * 旧版本持久化过 Barlow / 旧版 JetBrains Mono。
+ * 读回时迁到 beUI 字体层（Inter / JetBrains Mono Variable），保证「全量换字」对老用户也生效；
+ * 用户显式选过的系统中文字体会原样保留。
+ */
+function normalize_family(value: unknown, fallback: string): string {
+  const next = typeof value === 'string' ? value.trim() : ''
+  if (!next) return fallback
+  if (next.includes('Barlow')) return fallback
+  if (next.includes("'JetBrains Mono'") || next.includes('"JetBrains Mono"')) {
+    return CODE_FAMILY_DEFAULT
+  }
+  return next
+}
 
 export const DEFAULT_FONTS: FontSettings = {
   ui_family: UI_FAMILY_DEFAULT,
@@ -56,17 +72,11 @@ function read_fonts(): FontSettings {
     if (!raw) return { ...DEFAULT_FONTS }
     const parsed = JSON.parse(raw) as Partial<FontSettings>
     return {
-      ui_family: typeof parsed.ui_family === 'string' && parsed.ui_family.trim()
-        ? parsed.ui_family
-        : DEFAULT_FONTS.ui_family,
+      ui_family: normalize_family(parsed.ui_family, DEFAULT_FONTS.ui_family),
       ui_size: clamp_font_size(parsed.ui_size, 12, 18, DEFAULT_FONTS.ui_size),
-      chat_family: typeof parsed.chat_family === 'string' && parsed.chat_family.trim()
-        ? parsed.chat_family
-        : DEFAULT_FONTS.chat_family,
+      chat_family: normalize_family(parsed.chat_family, DEFAULT_FONTS.chat_family),
       chat_size: clamp_font_size(parsed.chat_size, 12, 20, DEFAULT_FONTS.chat_size),
-      code_family: typeof parsed.code_family === 'string' && parsed.code_family.trim()
-        ? parsed.code_family
-        : DEFAULT_FONTS.code_family,
+      code_family: normalize_family(parsed.code_family, DEFAULT_FONTS.code_family),
       code_size: clamp_font_size(parsed.code_size, 11, 18, DEFAULT_FONTS.code_size),
       sidebar_size: clamp_font_size(parsed.sidebar_size, 11, 16, DEFAULT_FONTS.sidebar_size)
     }
@@ -78,7 +88,17 @@ function read_fonts(): FontSettings {
 function read_sidebar_width(): number {
   const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
   if (Number.isFinite(raw) && raw >= 200 && raw <= 360) return raw
-  return 272
+  // 图标模式默认更窄；项目树仍保留文字，208 足够放下两级名称。
+  return 208
+}
+
+/** 桌面端左侧栏折叠偏好（>768px 生效；默认展开） */
+function read_sidebar_collapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
 }
 
 /** 触发元素的视口矩形（用于弹层就近定位） */
@@ -101,6 +121,8 @@ export const useUiStore = defineStore('ui', () => {
   const notification_open = ref(false)
   /** 全局左侧栏抽屉（≤768px 由抽屉承载，工作台顶栏的侧栏按钮也走这里） */
   const side_open = ref(false)
+  /** 桌面端左侧栏折叠（>768px 生效；持久化，默认展开） */
+  const side_collapsed = ref(read_sidebar_collapsed())
   /** 工作台输入条的预填文本（由技能页等页面写入，Dashboard 消费后清空） */
   const composer_prefill = ref('')
   const user_menu_anchor = ref<UserMenuAnchor | null>(null)
@@ -147,7 +169,7 @@ export const useUiStore = defineStore('ui', () => {
     persistFonts()
   }
 
-  /** 左侧栏宽度（P3）：200–360，双击复位由调用方传 272 */
+  /** 左侧栏宽度（P3）：200–360，双击复位由调用方传 208 */
   function setSidebarWidth(value: number): void {
     const clamped = Math.min(360, Math.max(200, Math.round(value)))
     sidebar_width.value = clamped
@@ -249,6 +271,16 @@ export const useUiStore = defineStore('ui', () => {
     side_open.value = !side_open.value
   }
 
+  /** 桌面端折叠/展开左侧栏；持久化偏好，下次打开沿用 */
+  function toggleSideCollapsed(): void {
+    side_collapsed.value = !side_collapsed.value
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, side_collapsed.value ? '1' : '0')
+    } catch {
+      /* 隐私模式/禁用存储：只影响下次启动的偏好，不阻塞切换 */
+    }
+  }
+
   /** 弹层内联定位：触发元素在视口下半部时弹出到其上方，否则到其下方；水平对齐触发元素左缘 */
   function userMenuStyle(): Record<string, string> {
     const a = user_menu_anchor.value
@@ -304,6 +336,8 @@ export const useUiStore = defineStore('ui', () => {
     openSide,
     closeSide,
     toggleSide,
+    side_collapsed,
+    toggleSideCollapsed,
     composer_prefill,
     userMenuStyle
   }

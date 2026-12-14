@@ -290,33 +290,9 @@ public class TaskDelegateService {
             return rejected(REASON_AGENT_BUSY, "同一 Agent 在该父任务下已有运行中的子任务");
         }
 
-        // 8) 预算：子预算 ≤ 父剩余预算（父 token_budget 为空 = 不限额）。
-        //    WB-13：父剩余 = 父 token_budget − 父自身 llm_usage − 已分配子预算之和
-        //    （按派发分配；首版**不回收**未使用预算，已分配额度永久占用）；
-        //    未显式传 budget 时按父剩余封顶下发，保证子 run 不得突破父剩余。
-        Integer requestedBudget = request.getBudget();
-        if (requestedBudget != null && requestedBudget <= 0) {
-            return rejected(REASON_INVALID_REQUEST, "budget 必须为正整数");
-        }
-        Integer budget = requestedBudget;
-        if (parent.getTokenBudget() != null) {
-            long consumed = consumedTokens(parentTaskId);
-            long allocated = allocatedChildTokens(parentTaskId);
-            long remaining = Math.max(0L,
-                    (long) parent.getTokenBudget() - consumed - allocated);
-            if (remaining <= 0L) {
-                return rejected(REASON_BUDGET_EXHAUSTED,
-                        "父任务剩余预算不足（已用 " + consumed + "，已分配 " + allocated + "）");
-            }
-            if (requestedBudget != null && requestedBudget > remaining) {
-                return rejected(REASON_BUDGET_EXHAUSTED,
-                        "子预算 " + requestedBudget + " 超过父任务剩余预算 " + remaining);
-            }
-            if (budget == null) {
-                // 未显式分配 → 默认按父剩余封顶（精确到 int；父预算本身为 Integer）。
-                budget = (int) Math.min(Integer.MAX_VALUE, remaining);
-            }
-        }
+        // 2026-12-13：子任务 token 预算功能已移除（用户要求）；请求里的 budget 忽略，
+        // 子任务不再设上限（parent 预算也不再参与分配/校验）。
+        Integer budget = null;
 
         // 9) depends_on 必须是同父任务下既有子任务（WB-8 同步执行，仅校验/回显）
         List<Long> dependsOn = request.getDependsOn() == null

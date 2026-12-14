@@ -40,6 +40,7 @@ import { format_relative_time } from '@/utils/format'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
 import DataTable from '@/components/pages/DataTable.vue'
+import HoldActionHost from '@/components/ui/HoldActionHost.vue'
 
 type Quadrant = 'shared_long' | 'private_long' | 'shared_short' | 'private_short'
 
@@ -412,16 +413,21 @@ async function handle_delete_short(entry: GlobalShortTermItem): Promise<void> {
   await load_global_short()
 }
 
-/** 清空共享短期（删整个 Redis Hash，二次确认） */
-async function handle_clear_short(): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      '清空共享短期记忆会删除 Redis 中的会话键，且无法恢复。确定继续？',
-      '清空确认',
-      { type: 'warning', confirmButtonText: '清空' }
-    )
-  } catch {
-    return
+/**
+ * 清空共享短期（删整个 Redis Hash）。
+ * @param confirmed 长按按钮已完成时传 true，跳过二次确认弹窗
+ */
+async function handle_clear_short(confirmed = false): Promise<void> {
+  if (!confirmed) {
+    try {
+      await ElMessageBox.confirm(
+        '清空共享短期记忆会删除 Redis 中的会话键，且无法恢复。确定继续？',
+        '清空确认',
+        { type: 'warning', confirmButtonText: '清空' }
+      )
+    } catch {
+      return
+    }
   }
   try {
     const data = await clearGlobalShortTerm()
@@ -432,20 +438,25 @@ async function handle_clear_short(): Promise<void> {
   await load_global_short()
 }
 
-/** 清空私有短期（契约只有清空，没有单条删除） */
-async function handle_clear_agent_short(): Promise<void> {
+/**
+ * 清空私有短期（契约只有清空，没有单条删除）。
+ * @param confirmed 长按按钮已完成时传 true，跳过二次确认弹窗
+ */
+async function handle_clear_agent_short(confirmed = false): Promise<void> {
   if (!selected_agent_id.value) {
     ElMessage.warning('请先选择 Agent')
     return
   }
-  try {
-    await ElMessageBox.confirm(
-      `清空「${selected_agent_name.value}」的私有短期记忆？该操作无法恢复。`,
-      '清空确认',
-      { type: 'warning', confirmButtonText: '清空' }
-    )
-  } catch {
-    return
+  if (!confirmed) {
+    try {
+      await ElMessageBox.confirm(
+        `清空「${selected_agent_name.value}」的私有短期记忆？该操作无法恢复。`,
+        '清空确认',
+        { type: 'warning', confirmButtonText: '清空' }
+      )
+    } catch {
+      return
+    }
   }
   try {
     const data = await clearAgentShortTerm(selected_agent_id.value)
@@ -697,14 +708,14 @@ function reset_filters(): void {
           <span>
             共享短期 · <b>{{ global_short_ttl_text }}</b> · 共 {{ global_short_total }} 条
           </span>
-          <button
-            type="button"
-            class="act act--danger mem__clear"
+          <HoldActionHost
+            class="mem__clear"
+            label="按住清空"
+            holding-label="继续按住…"
+            complete-label="已清空"
             :disabled="!global_short.length"
-            @click="handle_clear_short"
-          >
-            清空
-          </button>
+            @complete="handle_clear_short(true)"
+          />
         </div>
 
         <div v-if="global_short_error" class="mem__error">
@@ -772,14 +783,14 @@ function reset_filters(): void {
             当前 Agent：<b>{{ selected_agent_name }}</b> · 私有短期 ·
             <b>{{ agent_short_ttl_text }}</b> · 共 {{ agent_short_total }} 条（由对话产生，本页只读与清空）
           </span>
-          <button
-            type="button"
-            class="act act--danger mem__clear"
+          <HoldActionHost
+            class="mem__clear"
+            label="按住清空"
+            holding-label="继续按住…"
+            complete-label="已清空"
             :disabled="!agent_short.length || !selected_agent_id"
-            @click="handle_clear_agent_short"
-          >
-            清空
-          </button>
+            @complete="handle_clear_agent_short(true)"
+          />
         </div>
 
         <div v-if="agent_short_error" class="mem__error">

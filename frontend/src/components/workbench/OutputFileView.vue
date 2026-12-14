@@ -15,6 +15,7 @@ import {
   type OutputItem,
   type OutputPreviewData
 } from '@/api/resource'
+import BeUIFileCode from '@/components/beui/BeUIFileCode.vue'
 
 const props = defineProps<{
   output: OutputItem
@@ -39,6 +40,18 @@ const binary_error = ref('')
 let binary_seq = 0
 
 const office_kind = computed(() => output_preview_kind(props.output?.file_type))
+
+/** beUI CodeBlock 只支持 6 种语法；未知扩展名收敛到 text。 */
+const code_language = computed<'bash' | 'diff' | 'json' | 'text' | 'tsx' | 'typescript'>(() => {
+  const name = (props.output?.file_name || '').toLowerCase()
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
+  if (ext === 'json') return 'json'
+  if (ext === 'diff' || ext === 'patch') return 'diff'
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return 'bash'
+  if (ext === 'ts') return 'typescript'
+  if (['tsx', 'jsx', 'js', 'mjs', 'cjs', 'vue'].includes(ext)) return 'tsx'
+  return 'text'
+})
 
 /** HTML 产出：按文件名扩展名识别，用 srcdoc 渲染（产出是单个文件，无同目录资源） */
 const is_html = computed(() => {
@@ -202,7 +215,12 @@ onBeforeUnmount(invalidate_binary)
         <div v-else-if="content_error && !content" class="ofv__error">{{ content_error }}</div>
         <template v-else>
           <p v-if="content_error" class="ofv__notice">{{ content_error }}</p>
-          <pre class="ofv__pre">{{ content }}</pre>
+          <!-- 文本产出交给 beUI CodeBlock：高亮 / 行号 / 复制内建 -->
+          <BeUIFileCode
+            :code="content"
+            :filename="output.file_name"
+            :language="code_language"
+          />
         </template>
       </div>
 
@@ -457,6 +475,15 @@ onBeforeUnmount(invalidate_binary)
   border-color: var(--border, rgba(255, 255, 255, 0.1));
   background: var(--surface-2, #2b2b2b);
   color: var(--text, #ececec);
+}
+
+/* 触屏：文件操作与工作表标签补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .ofv__btn,
+  .ofv__error button,
+  .ofv__tab {
+    height: 44px;
+  }
 }
 
 .ofv__image {

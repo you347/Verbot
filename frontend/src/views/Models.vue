@@ -24,6 +24,7 @@ import { THINKING_LEVEL_LABELS } from '@/api/models'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import Skeleton from '@/components/Skeleton.vue'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 
 /** 全量模型（含停用项） */
 const models = ref<ModelItem[]>([])
@@ -465,15 +466,15 @@ async function handle_delete(row: ModelItem): Promise<void> {
 
         <div class="mdl-switches">
           <label class="mdl-switch">
-            <el-switch v-model="form.supports_vision" />
+            <SwitchHost v-model="form.supports_vision" />
             <span>支持图像输入（vision 档可用）</span>
           </label>
           <label class="mdl-switch">
-            <el-switch v-model="form.enable_thinking" />
+            <SwitchHost v-model="form.enable_thinking" />
             <span>透传思考模式（聊天/推理；会增加延迟）</span>
           </label>
           <label class="mdl-switch">
-            <el-switch v-model="form.is_active" />
+            <SwitchHost v-model="form.is_active" />
             <span>启用（停用后不可被智能体选择）</span>
           </label>
           <label class="mdl-switch">

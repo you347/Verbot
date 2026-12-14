@@ -231,13 +231,13 @@ def _plan_state(**overrides: Any) -> dict[str, Any]:
 
 
 def _patch_plan_io(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    calls: dict[str, list[Any]] = {"review": [], "updated": [], "report": []}
+    calls: dict[str, list[Any]] = {"review": [], "updated": [], "report": [], "status": []}
 
     async def _fake_progress(*args: Any, **kwargs: Any) -> None:
         return None
 
     async def _noop_status(*args: Any, **kwargs: Any) -> None:
-        return None
+        calls["status"].append(kwargs)
 
     async def _fake_review(state: Any, steps: Any, **kwargs: Any) -> None:
         calls["review"].append({"steps": steps, **kwargs})
@@ -264,7 +264,7 @@ def test_plan_node_computes_hash_and_version(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(orch, "_generate_plan_steps", _fake_plan)
 
-    out = run(orch.plan_node(_plan_state(plan_version=0)))
+    out = run(orch.plan_node(_plan_state(command_mode="goal", plan_version=0)))
     expected_hash = orch.compute_plan_hash(
         [{"description": "读取 test.txt", "tool": "file_read"}]
     )
@@ -291,6 +291,7 @@ def test_plan_node_revise_bumps_version_and_emits_plan_updated(
     out = run(
         orch.plan_node(
             _plan_state(
+                command_mode="goal",
                 plan_version=1,
                 plan_revision=1,
                 plan_instruction="改成只读",
@@ -303,6 +304,46 @@ def test_plan_node_revise_bumps_version_and_emits_plan_updated(
     assert calls["updated"][0]["plan_version"] == 2
     assert calls["updated"][0]["instruction"] == "改成只读"
     assert not calls["review"]
+
+
+def test_plan_node_plan_mode_skips_plan_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plan 模式：不展示计划卡（用户不需要），但计划仍落库，且不进入等待确认。"""
+    calls = _patch_plan_io(monkeypatch)
+
+    async def _fake_plan(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [{"description": "向用户提问其年龄", "tool": "ask_user"}]
+
+    monkeypatch.setattr(orch, "_generate_plan_steps", _fake_plan)
+
+    out = run(orch.plan_node(_plan_state(plan_version=0, command_mode="plan")))
+
+    assert calls["report"], "计划仍要落库（刷新后可追溯）"
+    assert not calls["review"], "Plan 模式不应展示计划卡"
+    assert not calls["updated"]
+    assert not calls["status"], "Plan 模式不进入 waiting_input（不做计划确认）"
+    assert out["plan_version"] == 1
+
+
+def test_plan_node_plan_mode_never_shows_plan_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """计划里出现写步骤也只是计划内容；不展示计划卡，写操作由执行期门禁拦截。"""
+    calls = _patch_plan_io(monkeypatch)
+
+    async def _fake_plan(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {"description": "向用户提问其年龄", "tool": "ask_user"},
+            {"description": "写入结果", "tool": "file_write"},
+        ]
+
+    monkeypatch.setattr(orch, "_generate_plan_steps", _fake_plan)
+
+    run(orch.plan_node(_plan_state(plan_version=0, command_mode="plan")))
+
+    assert not calls["review"]
+    assert not calls["status"]
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +392,31 @@ def test_await_confirmation_payload_carries_hash(monkeypatch: pytest.MonkeyPatch
     assert captured["payload"]["plan_revision"] == 0
     assert out["plan_decision"] == "approve"
     assert out["plan_confirmed"] is True
+
+
+def test_await_confirmation_plan_mode_skips_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plan 模式：确认节点直接 approve，不进入 interrupt（没有计划确认）。"""
+    import langgraph.types as ltypes
+
+    def _boom(payload: Any) -> Any:
+        raise AssertionError("Plan 模式不应触发计划确认 interrupt")
+
+    monkeypatch.setattr(ltypes, "interrupt", _boom)
+    out = run(
+        orch.await_confirmation_node(
+            _confirm_state(
+                command_mode="plan",
+                plan_steps=[
+                    {"order": 1, "description": "向用户提问其年龄", "tool": "ask_user"}
+                ],
+            )
+        )
+    )
+    assert out["plan_decision"] == "approve"
+    assert out["plan_confirmed"] is True
+    assert orch._route_after_confirmation(out) == "execute"
 
 
 def test_await_confirmation_reject(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,48 +502,8 @@ def test_worker_graph_has_plan_decision_edges() -> None:
     assert ("plan_rejected", "__end__") in edges
 
 
-def test_plan_reject_end_to_end_real_graph(monkeypatch: pytest.MonkeyPatch) -> None:
-    """真实 LangGraph 链路：reject → plan_rejected 收口（不执行 execute/persist/notify）。"""
-    from test_multiagent_interrupt_cancel import _ctx as _ma_ctx
-    from test_multiagent_interrupt_cancel import _patch_graph_io
-
-    _patch_graph_io(monkeypatch)
-
-    async def _noop_status(*args: Any, **kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr("app.core.state.set_agent_status", _noop_status)
-
-    tid = 880101
-    ctx = _ma_ctx(tid, mode="plan")
-    ctx.run_id = "run-880101"
-    orch._running_tasks[tid] = ctx
-
-    async def _main() -> dict[str, Any]:
-        await orch._run_task_graph(ctx)
-        assert ctx.waiting_confirmation is True
-        result = await orch.submit_plan_decision(
-            task_id=tid,
-            decision="reject",
-            instruction="不需要执行",
-            expected_plan_hash=ctx.plan_hash,
-            session_id=ctx.session_id,
-        )
-        handle = orch._task_handles.pop(tid, None)
-        if handle is not None:
-            await handle
-        return result
-
-    try:
-        result = run(_main())
-    finally:
-        orch._running_tasks.pop(tid, None)
-        orch._task_handles.pop(tid, None)
-
-    assert result["status"] == "cancelled"
-    assert "拒绝" in ctx.final_output
-    assert ctx.waiting_confirmation is False
-    assert orch.get_run_context(tid) is None
+# 2026-12-13：Plan 模式不再有「计划确认/拒绝」链路（只读计划 + 提问），
+# 原 reject e2e 用例删除；plan_rejected_node / 条件边仍保留给历史 checkpoint。
 
 
 # ---------------------------------------------------------------------------

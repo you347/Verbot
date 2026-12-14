@@ -39,6 +39,7 @@ from app.core.prompts.agent_define import (
     normalize_draft,
 )
 from app.routers.internal import require_internal_key
+from app.core.network_retry import ainvoke_with_retry
 from app.schemas.common import InternalResponse
 
 logger = logging.getLogger(__name__)
@@ -90,8 +91,10 @@ async def _invoke_draft_llm(system_prompt: str, user_text: str, role: str) -> ob
         method=_STRUCTURED_METHOD,
         include_raw=True,
     )
-    return await structured.ainvoke(
-        [SystemMessage(content=system_prompt), HumanMessage(content=user_text)]
+    return await ainvoke_with_retry(
+        structured,
+        [SystemMessage(content=system_prompt), HumanMessage(content=user_text)],
+        operation_name="智能体草稿",
     )
 
 

@@ -35,6 +35,8 @@ export interface RegisterRequest {
   phone_code: string
   /** 推荐绑定，用户可跳过 */
   email?: string
+  /** 生日 YYYY-MM-DD（可选；填写时必须早于今天且年龄大于 8 岁） */
+  birthday?: string
 }
 
 /** 注册成功响应 data */
@@ -120,6 +122,8 @@ export interface UserProfile {
   email: string | null
   has_email: boolean
   avatar_url: string | null
+  /** 生日 YYYY-MM-DD；未填写时后端不返回 */
+  birthday?: string | null
 }
 
 /** PUT /api/v1/users/profile 请求体（均可选；绑定邮箱走 bind-email 流程） */

@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -130,6 +131,7 @@ public class AuthServiceImpl implements AuthService {
         if (StringUtils.hasText(email)) {
             user.setEmail(email);
         }
+        applyBirthday(user, request.getBirthday());
         user.setStatus(1);
         user.setIsDeleted(false);
         userMapper.insert(user);
@@ -294,6 +296,27 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /** 取当前登录用户 ID；未登录时转统一业务码 40101。 */
+    /**
+     * 生日可选；一旦填写，必须是真实日期、早于今天且年龄大于 8 岁。
+     * 放在服务层而不是只靠 DTO 注解，保证任何调用路径都过同一口径。
+     */
+    private void applyBirthday(User user, LocalDate birthday) {
+        if (birthday == null) {
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        if (!birthday.isBefore(today)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "生日必须早于今天");
+        }
+        if (!birthday.plusYears(8).isBefore(today)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "年龄必须大于 8 岁");
+        }
+        if (birthday.isBefore(LocalDate.of(1900, 1, 1))) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "生日格式不正确");
+        }
+        user.setBirthday(birthday);
+    }
+
     private long requireLoginUserId() {
         try {
             return StpUtil.getLoginIdAsLong();

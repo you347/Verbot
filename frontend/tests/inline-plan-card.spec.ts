@@ -62,7 +62,7 @@ function detail(overrides: Partial<TaskDetail> = {}): TaskDetail {
     title: '整理工作区计划',
     input_text: '整理工作区',
     input_type: 'text',
-    command_mode: 'plan',
+    command_mode: 'goal',
     status: 'planning',
     workspace_path: 'C:/work',
     attachments: null,
@@ -176,6 +176,22 @@ describe('Wave 2 InlinePlanCard · 实时 plan_review', () => {
     expect(decide_btn(root, 'approve')?.textContent).toContain('确认执行')
     // 非模态：不产生 dialog / mask 结构
     expect(root.querySelector('[aria-modal="true"]')).toBeNull()
+  })
+
+  it('Plan 模式不展示只读计划卡：时间线只留提问与最终计划', () => {
+    const store = useTaskStore()
+    store.applyPlanReview({
+      task_id: 7,
+      agent_id: 3,
+      readonly: true,
+      steps: [
+        { order: 1, description: '只读搜索相关文件', tool: 'file_search' },
+        { order: 2, description: '输出最终计划', tool: 'none' }
+      ]
+    })
+    const root = mount(7)
+
+    expect(root.querySelector('[data-inline-plan]')).toBeNull()
   })
 
   it('只展示当前任务的计划：其他任务的 plan_review 不串台', () => {
@@ -461,10 +477,10 @@ describe('Wave 2 InlinePlanCard · plan_updated', () => {
 })
 
 describe('Wave 2 · 单一计划入口（AppLayout / ConversationPanel 源码门禁）', () => {
-  it('当前任务计划走内联卡；其他任务仍由全局弹窗兜底', () => {
-    expect(LAYOUT).toMatch(
-      /<PlanReviewDialog\s+v-if="task_store\.plan_review && !\(is_workbench && pending_plan_is_current\)"/
-    )
+  it('当前任务计划走内联卡；只读计划不弹全局框；其他任务仍由全局弹窗兜底', () => {
+    expect(LAYOUT).toContain('<PlanReviewDialog')
+    expect(LAYOUT).toContain('!task_store.plan_review.readonly')
+    expect(LAYOUT).toContain('!(is_workbench && pending_plan_is_current)')
     expect(LAYOUT).toMatch(
       /<ToolPermissionDialog\s+v-if="task_store\.tool_permission && !\(is_workbench && pending_tool_is_current\)"/
     )

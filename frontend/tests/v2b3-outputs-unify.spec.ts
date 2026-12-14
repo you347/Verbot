@@ -31,7 +31,7 @@ const DASH = read_source('../src/views/Dashboard.vue')
 const OUTPUTS = read_source('../src/views/Outputs.vue')
 const PREVIEW = read_source('../src/components/OutputPreview.vue')
 const RESOURCE = read_source('../src/api/resource.ts')
-const RIGHT_WORKSPACE = read_source('../src/components/workbench/RightWorkspace.vue')
+const WORKSPACE_ZONE = read_source('../src/react/zones/WorkspaceZone.tsx')
 
 const OUTPUT: OutputItem = {
   id: 42,
@@ -164,13 +164,13 @@ describe('右栏产出标签 · 下载真实可用（V-1）', () => {
   })
 
   it('产出下载复用共用 helper（与 Outputs 同一 API/错误语义）', () => {
-    expect(RIGHT_WORKSPACE).toContain('async function download_output')
-    expect(RIGHT_WORKSPACE).toContain('const blob = await download_blob(tab.output)')
-    expect(RIGHT_WORKSPACE).toContain('save_blob(blob, tab.output.file_name)')
-    expect(RIGHT_WORKSPACE).toContain('ElMessage.error(download_error_message(e))')
+    expect(WORKSPACE_ZONE).toContain('async function download_output')
+    expect(WORKSPACE_ZONE).toContain('const blob = await download_blob(tab.output)')
+    expect(WORKSPACE_ZONE).toContain('save_blob(blob, tab.output.file_name)')
+    expect(WORKSPACE_ZONE).toContain('ElMessage.error(download_error_message(e))')
     // 不复制第二套 blob 下载实现
-    expect(RIGHT_WORKSPACE).not.toContain('URL.createObjectURL')
-    expect(RIGHT_WORKSPACE).not.toContain('document.createElement')
+    expect(WORKSPACE_ZONE).not.toContain('URL.createObjectURL')
+    expect(WORKSPACE_ZONE).not.toContain('document.createElement')
   })
 })
 

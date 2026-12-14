@@ -73,7 +73,6 @@ def build_delegate_tool_spec() -> ToolSpec:
                 "子 run 权限模式（可选）：read_only/workspace_write/auto/danger_full_access；"
                 "只收紧，最终取 min(父, 请求)，auto 对子 run 视为 workspace_write"
             ),
-            "budget": "子任务 token 预算（可选整数；不得超过父剩余预算）",
             "context_policy": "上下文策略：仅 isolated（可选，默认 isolated）",
             "constraints": "硬约束数组（可选，最多 10 条，每条 ≤500 字）",
             "references": "引用数组（可选，如 message:901 / step:42:3 / artifact:77 / path:docs/x.md）",
@@ -368,33 +367,9 @@ async def delegate(
                 data={"conflicts": conflicts},
             )
 
-    # ---- WB-13：子预算 ≤ 父剩余预算（请求侧快速拒绝；Java 事务侧再做权威校验）----
-    # 父剩余 = 父 token_budget − 本 run 已用 token。``_delegate_budget_*`` 由编排器在
-    # 工具调用点用「实时预算对象」注入（state 里的 tokens_used 只在 execute 收尾时更新）；
-    # 无实时值时回退 state 快照，二者都没有则不在此处限制（Java 以 tasks.token_budget 为准）。
-    budget_value = _as_int(budget) if budget is not None else None
-    if budget is not None and budget_value is None:
-        return _failed("invalid_request", "budget 必须是整数")
-    if budget_value is not None and budget_value <= 0:
-        return _failed("invalid_request", "budget 必须为正整数")
-    parent_limit = _as_int(ctx.state.get("_delegate_budget_limit"))
-    if parent_limit is None:
-        parent_limit = _as_int(ctx.state.get("token_budget"))
-    parent_used = _as_int(ctx.state.get("_delegate_budget_used"))
-    if parent_used is None:
-        parent_used = _as_int(ctx.state.get("tokens_used")) or 0
-    if parent_limit is not None and parent_limit > 0:
-        remaining = max(0, parent_limit - max(0, parent_used))
-        if remaining <= 0:
-            return _failed(
-                "budget_exhausted",
-                f"父任务剩余预算不足（已用 {parent_used} / 上限 {parent_limit}）",
-            )
-        if budget_value is not None and budget_value > remaining:
-            return _failed(
-                "budget_exhausted",
-                f"子预算 {budget_value} 超过父剩余预算 {remaining}（上限 {parent_limit}）",
-            )
+    # 2026-12-13：子任务 token 预算功能已移除（用户要求）。入参 budget 忽略，
+    # 请求体不再携带 budget；子任务由 Java 以 NULL 预算创建（不限额）。
+    budget_value = None
     depends = _as_int_list(depends_on)
     if depends is None:
         return _failed("invalid_request", "depends_on 必须是整数数组")
@@ -466,11 +441,8 @@ async def delegate(
     if child_task_id is None or not isinstance(agent_run_id, str) or not agent_run_id:
         raise ApiError(50001, "服务器内部错误", http_status=502)
 
-    # WB-13：子预算以 Java 回显为准（未传 budget 时 Java 会按父剩余预算封顶下发）；
-    # 兼容旧响应/测试替身未回显 budget 的情况，回退到请求值。
-    child_budget = _as_int(data.get("budget"))
-    if child_budget is None:
-        child_budget = budget_value
+    # 2026-12-13：子任务预算功能已移除；无论 Java 回显什么，都不再向子 run 下发预算。
+    child_budget = None
 
     from app.core import orchestrator as orch
 

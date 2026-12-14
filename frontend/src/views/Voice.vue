@@ -40,6 +40,7 @@ import { create_pcm_streamer, encode_base64, blob_to_wav_16k_mono, type PcmStrea
 import StatusDot from '@/components/StatusDot.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import VoiceAvatar from '@/components/VoiceAvatar.vue'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 
 /* ------------------------------- 采集参数（P1落地设计 §3.2 / D26） ------------------------------- */
 
@@ -1055,7 +1056,7 @@ onBeforeUnmount(() => {
         <!-- P2 流式识别开关（契约 contracts/ws/events.md §5.7） -->
         <div class="voice__setting-row">
           <span>流式识别（边说边出字）</span>
-          <el-switch v-model="streaming_enabled" :disabled="recording" />
+          <SwitchHost v-model="streaming_enabled" :disabled="recording" />
         </div>
         <p v-if="streaming_enabled" class="voice__hint">{{ stream_state_text }}</p>
       </section>
@@ -1132,7 +1133,7 @@ onBeforeUnmount(() => {
         </h3>
         <div class="voice__setting-row">
           <span>语音播报</span>
-          <el-switch :model-value="tts_enabled" @change="handle_tts_toggle" />
+          <SwitchHost :model-value="tts_enabled" @update:model-value="handle_tts_toggle" />
         </div>
         <div class="voice__setting-row">
           <span>播报音量</span>
@@ -1166,14 +1167,14 @@ onBeforeUnmount(() => {
         </h3>
         <div class="voice__setting-row">
           <span>唤醒监听<template v-if="wake_listen">（唤醒监听中）</template></span>
-          <el-switch :model-value="wake_listen" @change="handle_wake_listen_change" />
+          <SwitchHost :model-value="wake_listen" @update:model-value="handle_wake_listen_change" />
         </div>
         <div class="voice__setting-row">
           <span>唤醒后自动提交</span>
-          <el-switch
+          <SwitchHost
             :model-value="wake_autosubmit"
             :disabled="!wake_listen"
-            @change="handle_wake_autosubmit_change"
+            @update:model-value="handle_wake_autosubmit_change"
           />
         </div>
         <p class="voice__hint">{{ wake_hint }}</p>

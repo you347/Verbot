@@ -6,6 +6,7 @@
  * 拖动时先更新本地值，父级防抖持久化，失败由父级回滚并提示。
  */
 import { computed } from 'vue'
+import ContextRangeSliderHost from './ContextRangeSliderHost.vue'
 
 import {
   CONTEXT_MIN_TOKENS,
@@ -40,10 +41,16 @@ const slider_max = computed(() => normalize_context_max(props.maxTokens))
 const slider_step = computed(() => context_step(props.maxTokens))
 const slider_value = computed(() => context_slider_value(props.modelValue, props.maxTokens))
 const value_label = computed(() => context_value_label(props.modelValue, props.maxTokens))
+/** 视觉只留读数，括号说明进 title，避免输入条下方堆字 */
+const short_value_label = computed(() => value_label.value.replace('（模型上限）', ''))
+const control_title = computed(() =>
+  props.disabled
+    ? '先选择 Agent，再设置上下文窗口'
+    : `最大上下文 ${value_label.value}，下一轮任务生效`
+)
 const is_default = computed(() => props.modelValue == null || props.modelValue <= 0)
 
-function on_input(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
+function on_slider_change(value: number): void {
   emit('update:modelValue', value)
   emit('change', value)
 }
@@ -57,20 +64,20 @@ function on_reset(): void {
 
 <template>
   <div class="ctx-budget" :class="{ 'is-disabled': disabled }" data-context-budget>
-    <span class="ctx-budget__label">最大上下文</span>
-    <input
-      class="ctx-budget__range"
-      type="range"
-      :min="CONTEXT_MIN_TOKENS"
-      :max="slider_max"
-      :step="slider_step"
-      :value="slider_value"
-      :disabled="disabled"
-      :aria-label="`最大上下文：${value_label}`"
-      :title="disabled ? '先选择 Agent，再设置上下文窗口' : `当前：${value_label}（下一轮任务生效）`"
-      @input="on_input"
-    />
-    <span class="ctx-budget__value" :class="{ 'is-default': is_default }">{{ value_label }}</span>
+    <span class="ctx-budget__label">上下文</span>
+    <div class="ctx-budget__slider" :title="control_title">
+      <ContextRangeSliderHost
+        :model-value="slider_value"
+        :min="CONTEXT_MIN_TOKENS"
+        :max="slider_max"
+        :step="slider_step"
+        :disabled="disabled"
+        :aria-label="`最大上下文：${value_label}`"
+        :format="(value: number) => context_value_label(value, maxTokens)"
+        @change="on_slider_change"
+      />
+    </div>
+    <span class="ctx-budget__value" :class="{ 'is-default': is_default }">{{ short_value_label }}</span>
     <button
       v-if="!is_default"
       type="button"
@@ -81,8 +88,6 @@ function on_reset(): void {
       跟随模型上限
     </button>
     <span v-if="saving" class="ctx-budget__state">保存中…</span>
-    <span v-else-if="disabled" class="ctx-budget__state">先选择 Agent</span>
-    <span v-else class="ctx-budget__state">下一轮任务生效</span>
   </div>
 </template>
 
@@ -107,16 +112,10 @@ function on_reset(): void {
   color: var(--text-2, #b4b4b4);
 }
 
-.ctx-budget__range {
+.ctx-budget__slider {
   width: 168px;
   max-width: 42vw;
-  height: 16px;
-  accent-color: var(--accent, #ececec);
-  cursor: pointer;
-}
-
-.ctx-budget__range:disabled {
-  cursor: not-allowed;
+  flex: none;
 }
 
 .ctx-budget__value {

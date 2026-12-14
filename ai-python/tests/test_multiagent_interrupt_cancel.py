@@ -547,36 +547,20 @@ async def _noop_emit(*args: Any, **kwargs: Any) -> None:
 
 
 def test_plan_flow_end_to_end_on_real_graph(monkeypatch: pytest.MonkeyPatch) -> None:
-    """plan 模式全链路（**真实图**）：
+    """plan 模式全链路（**真实图**，2026-12-13 新语义）：
 
-    ``_run_task_graph`` 跑到 ``await_confirmation`` 挂起 → 返回 ``__interrupt__`` 且保留 ctx
-    → ``submit_user_input`` 用 ``Command(resume=...)`` 在同一 thread 续跑 → 走完
-    ``execute → persist → notify`` → 回写 final_output 并释放 ctx。
+    Plan 模式不再在 ``await_confirmation`` 挂起；计划只读预览后直接进入
+    ``execute → persist → notify``，回写 final_output 并释放 ctx。
     """
     _patch_graph_io(monkeypatch)
     tid = 880003
     ctx = _ctx(tid, mode="plan")
     orch._running_tasks[tid] = ctx
 
-    async def _main() -> None:
-        # 第一阶段：跑到 interrupt 挂起
-        await orch._run_task_graph(ctx)
-        assert ctx.waiting_confirmation is True, "应在 await_confirmation 处挂起"
-        assert orch.get_run_context(tid) is ctx, "挂起期间必须保留 ctx"
-        assert ctx.confirmed_plan_steps == [{"description": "读取文件", "tool": "file_read"}]
+    run(orch._run_task_graph(ctx))
 
-        # 第二阶段：用户确认 → 续跑
-        out = await orch.submit_user_input(task_id=tid, content="确认", input_type="text")
-        assert out["status"] == "confirmed"
-        handle = orch._task_handles.get(tid)
-        if handle is not None:
-            await handle
-
-    run(_main())
-
-    # R-02：fake 回复未调用任何工具 → 计划步如实标记 skipped，并在最终回复说明。
-    assert ctx.final_output.startswith("已按计划完成"), "续跑应走完 execute 并回写输出"
+    assert ctx.waiting_confirmation is False, "Plan 模式不做计划确认，不得挂起"
+    assert ctx.final_output.startswith("已按计划完成"), "应走完 execute 并回写输出"
     assert "未执行（计划中跳过 1 步" in ctx.final_output
-    assert ctx.waiting_confirmation is False
-    assert orch.get_run_context(tid) is None, "续跑结束必须释放 ctx"
+    assert orch.get_run_context(tid) is None, "结束必须释放 ctx"
     assert tid not in orch._task_handles

@@ -334,7 +334,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             with conn.cursor() as cur:
                 cur.execute(f"CREATE DATABASE `{old_db}` CHARACTER SET utf8mb4")
                 cur.execute(f"USE `{old_db}`")
-                for statement in split_sql(schema_sql):
+                # schema.sql 是 verbot 的初始化脚本，内含硬编码 `USE verbot;`；
+                # 若原样执行，表会建到 verbot 而 old_db 为空，新增的 memory 迁移
+                # 因缺 memory_vectors 失败。旧 schema 模拟必须让表落在 old_db。
+                old_schema_sql = schema_sql.replace("USE verbot;", "").replace("USE verbot", "")
+                for statement in split_sql(old_schema_sql):
                     cur.execute(statement)
                 cur.execute("DROP TABLE IF EXISTS task_run_recoveries")
         finally:

@@ -80,6 +80,10 @@ HEAD_CHARS = 120
 #: 工具结果失败标记（只看段首，避免把正文中的字样当状态）。
 _TOOL_FAILURE_MARKERS = ("未成功", "失败", "error", "Error", "ERROR", "timed out", "超时")
 
+#: CLC-R1：压缩 stub 必须保留的账本坐标（最多 3 个，避免 stub 膨胀）。
+_LEDGER_REF_RE = re.compile(r"tool_result_events#(\d+)")
+_MAX_LEDGER_REFS_IN_STUB = 3
+
 #: 角色归一：LangChain message.type → canonical role。
 _ROLE_ALIASES = {
     "system": "system",
@@ -103,6 +107,8 @@ class CompressionConfig:
     trigger_chars: int = DEFAULT_TRIGGER_CHARS
     target_chars: int = DEFAULT_TARGET_CHARS
     keep_recent: int = DEFAULT_KEEP_RECENT
+    #: CLC-R1：脚注是否指引 ``tool_result_read``（关闭时保留坐标但回到「重新调用」文案）。
+    hydration_enabled: bool = True
 
     @classmethod
     def from_settings(cls, settings: Any) -> "CompressionConfig":
@@ -125,6 +131,9 @@ class CompressionConfig:
             ),
             target_chars=_read_int("context_compression_target_chars", DEFAULT_TARGET_CHARS),
             keep_recent=_read_int("context_compression_keep_recent", DEFAULT_KEEP_RECENT),
+            hydration_enabled=bool(
+                getattr(settings, "context_ledger_hydration_enabled", True)
+            ),
         ).clamped()
 
     def clamped(self) -> "CompressionConfig":
@@ -153,6 +162,9 @@ class CompressionStats:
     after_chars: int
     dropped_messages: int
     strategy: str = STRATEGY_NAME
+    #: CLC-R1：逐条省略计量（kind/tool/ledger_ref/omitted_chars/retained_chars）。
+    #: 只含计数与引用；不进入 ``to_event_payload``（事件口径保持 4 键）。
+    omissions: tuple[dict[str, Any], ...] = ()
 
     def to_event_payload(self) -> dict[str, Any]:
         """``context_compacted`` 的 canonical payload（固定 4 个短字段）。"""
@@ -320,8 +332,24 @@ def _tool_status(text: str) -> str:
     return "ok"
 
 
-def _build_stub(message: Any, role: str, text: str) -> str:
-    """确定性摘要行：角色 / 工具名 / 状态 / 原长度；工具结果**不保留正文**。"""
+def _ledger_refs(text: str, limit: int = _MAX_LEDGER_REFS_IN_STUB) -> list[int]:
+    """按出现顺序提取账本行 id（去重、最多 ``limit`` 个）。"""
+    refs: list[int] = []
+    for match in _LEDGER_REF_RE.finditer(text or ""):
+        result_id = int(match.group(1))
+        if result_id > 0 and result_id not in refs:
+            refs.append(result_id)
+        if len(refs) >= limit:
+            break
+    return refs
+
+
+def _build_stub(message: Any, role: str, text: str, *, hydration: bool = True) -> str:
+    """确定性摘要行：角色 / 工具名 / 状态 / 原长度；工具结果**不保留正文**。
+
+    CLC-R1/02 §5.3：工具结果被压缩时必须保留 ``tool_result_events#id`` 坐标（最多 3 个），
+    并指引 ``tool_result_read``；没有坐标时明说「未入账、不可回溯」。
+    """
     if role == "tool":
         name = str(_field(message, "name") or "unknown")
         call_id = _tool_call_id(message)
@@ -331,7 +359,20 @@ def _build_stub(message: Any, role: str, text: str) -> str:
         ]
         if call_id:
             parts.append(f"tool_call_id={call_id}")
-        parts.append("正文已移出上下文，需要时重新调用该工具获取，不要凭摘要复述。")
+        refs = _ledger_refs(text)
+        if refs:
+            coords = "、".join(f"tool_result_events#{ref}" for ref in refs)
+            if hydration:
+                parts.append(
+                    f"{coords} 可用 tool_result_read 按片段读取；不要凭摘要复述。"
+                )
+            else:
+                parts.append(f"{coords} 可按 id 查回原文；不要凭摘要复述。")
+        else:
+            parts.append(
+                "原文未入账，不可回溯；只能重新调用该工具，且结果可能已漂移，"
+                "不要凭摘要复述。"
+            )
         return " ".join(parts)
     # assistant
     call_ids = _tool_call_ids(message)
@@ -375,6 +416,7 @@ def compress_messages(
     boundary = _recent_boundary(messages, cfg.keep_recent)
     total = before
     dropped = 0
+    omissions: list[dict[str, Any]] = []
     for index in range(boundary):
         if total <= cfg.target_chars:
             break
@@ -385,7 +427,7 @@ def compress_messages(
         text = _plain_text(message)
         if not text or text.startswith(COMPRESSED_MARKER):
             continue
-        stub = _build_stub(message, role, text)
+        stub = _build_stub(message, role, text, hydration=cfg.hydration_enabled)
         if len(stub) >= len(text):
             continue
         replacement = _with_content(message, stub)
@@ -394,6 +436,17 @@ def compress_messages(
         messages[index] = replacement
         total -= len(text) - len(stub)
         dropped += 1
+        refs = _ledger_refs(text) if role == "tool" else []
+        omissions.append(
+            {
+                "kind": "compress",
+                "tool": str(_field(message, "name") or "") if role == "tool" else "",
+                "ledger_ref": refs[0] if refs else None,
+                "ledger_refs": refs,
+                "omitted_chars": max(0, len(text) - len(stub)),
+                "retained_chars": len(stub),
+            }
+        )
 
     if not dropped:
         return CompressionResult(messages, None)
@@ -404,5 +457,6 @@ def compress_messages(
         after_chars=after,
         dropped_messages=dropped,
         strategy=STRATEGY_NAME,
+        omissions=tuple(omissions),
     )
     return CompressionResult(messages, stats)

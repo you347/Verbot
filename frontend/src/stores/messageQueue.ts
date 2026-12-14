@@ -194,7 +194,7 @@ function clone_payload(payload: QueuePayload): QueuePayload {
     slashCommand: payload.slashCommand ? { ...payload.slashCommand } : undefined,
     workspace: String(payload.workspace ?? ''),
     model: String(payload.model ?? ''),
-    mode: payload.mode === 'goal' ? 'goal' : 'plan',
+    mode: payload.mode === 'plan' ? 'plan' : 'goal',
     permission:
       payload.permission === 'auto' || payload.permission === 'ask'
         ? payload.permission
@@ -622,7 +622,7 @@ export function empty_composer_draft(): ComposerDraftLike {
     mentions: [],
     workspace: '',
     model: '',
-    mode: 'plan',
+    mode: 'goal',
     permission: 'default'
   }
 }

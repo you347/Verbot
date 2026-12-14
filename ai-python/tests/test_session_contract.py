@@ -77,6 +77,8 @@ def test_schema_has_expected_tables_and_sessions() -> None:
         "agent_outbox",
         "agent_events",
         "task_run_recoveries",
+        "memory_vector_sync",
+        "task_handoffs",
     ):
         assert table in tables, f"schema.sql 缺少 P5/P6/WB-3/K-C/H3 表 {table}"
 

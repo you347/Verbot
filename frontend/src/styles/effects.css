@@ -13,10 +13,15 @@
   box-sizing: border-box;
 }
 
-.vb-island button {
-  font: inherit;
-  color: inherit;
-  letter-spacing: inherit;
+/* React 岛内的按钮归一化放进 base 层：
+   utilities 层（text-vb-*、bg-vb-*）必须能覆盖这里的 color，
+   否则岛内按钮会被强制继承页面文字色（深色主题下白底白字）。 */
+@layer base {
+  .vb-island button {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+  }
 }
 
 .vb-island button:focus-visible {
