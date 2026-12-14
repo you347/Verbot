@@ -1,0 +1,3 @@
+{"case": "stable", "sections": ["policy.agent", "memory.long_term", "task.current"], "changed_section": null, "expect": {"recipe_hash_equal": true, "static_prefix_equal": true}}
+{"case": "section_changed", "sections": ["policy.agent", "memory.long_term", "task.current"], "changed_section": "memory.long_term", "expect": {"recipe_hash_equal": false, "static_prefix_equal": true}}
+{"case": "static_prefix_changed", "sections": ["policy.agent", "memory.long_term", "task.current"], "changed_section": "policy.agent", "expect": {"recipe_hash_equal": false, "static_prefix_equal": false}}

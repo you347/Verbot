@@ -690,14 +690,9 @@ def test_store_shared_memories_indexes_returned_id(
             "review_status": "pending",
         }
     ]
-    assert indexed_global == [
-        {
-            "user_id": 1,
-            "memory_id": 501,
-            "content": "喜欢深色主题",
-            "category": "preference",
-        }
-    ]
+    # CLC-R1 / R1-A：AI 抽取落库为 pending，**不得**在此建向量；
+    # 审核通过后由 Java 同步箱 worker 驱动 vector-sync。
+    assert indexed_global == []
 
 
 def test_store_shared_memories_is_fail_soft_on_callback_error(
@@ -774,9 +769,8 @@ def test_extract_and_store_routes_shared_through_callback(
     assert private_sync == ids
     rows = _run(memory.list_agent_memories(user_id=1, agent_id=10))
     assert [r["content"] for r in rows] == ["私有记忆"]
-    assert indexed_global == [
-        {"user_id": 1, "memory_id": 777, "content": "偏好中文", "category": "preference"}
-    ]
+    # pending 共享记忆不建向量（审核通过后由 Java 同步箱驱动）。
+    assert indexed_global == []
 
 
 def test_extract_and_store_skips_shared_when_empty(sqlite_engine, patch_llm, shared_callback) -> None:

@@ -995,6 +995,64 @@ paths:
         '403':
           description: 缺少或错误的 X-Internal-Key
 
+
+  /api/v1/memories/global/vector-sync:
+    post:
+      operationId: pythonMemoryGlobalVectorSync
+      tags:
+        - internal
+      summary: 共享记忆向量同步（CLC-R1 / R1-A）
+      description: |
+        Java 向量同步 worker 调用：把共享记忆的当前状态（upsert/delete）同步到 ChromaDB
+        与 ``memory_vectors``。契约依据
+        ``doc/电子规划/ag/design/CLC-R1-升级修复/01-记忆生命周期一致性.md`` §4.3。
+
+        约束：
+        - ``action`` 只能是 ``upsert`` / ``delete``；
+        - ``upsert`` 必须带非空 ``content``，单条 ≤ 2000 字符；超限拒绝，不截断冒充完整；
+        - 以 ``memory_vectors.source_version`` 做单调校验：
+          ``content_version < source_version`` → 200 ``{applied: false, reason: "stale"}``；
+          ``delete`` 同样受版本保护；
+        - ``upsert`` 写 ``memory_vectors`` 与 Chroma，metadata 必须包含
+          ``memory_type=global_memory``、``user_id``、``source_id``、``source_version``；
+        - ``delete`` 删除 Chroma 向量并把 ``memory_vectors.is_deleted=1``；
+        - 同版本重复调用幂等：不重复计数、不产生第二条 ``memory_vectors`` 行；
+        - 所有失败显式抛出（不得静默成功），Java worker 据此重试。
+
+        幂等：以 (user_id, memory_id, action, content_version) 为幂等语义；同版本重复调用
+        返回 ``applied=true``，但不新增行、不重复计数。陈旧版本返回 stale 且不覆盖高版本。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryVectorSyncRequest'
+      responses:
+        '200':
+          description: |
+            同步处理完成。``applied=false`` 仅用于版本陈旧等「明确未生效」场景，
+            不是错误；``applied=true`` 表示目标状态已达成（含幂等命中）。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MemoryVectorSyncData'
+        '400':
+          description: |
+            参数不合法：`action` 不在 upsert/delete；`upsert` 缺 `content` 或为空；
+            `content` 超过 2000 字符；`content_version < 1`；`memory_id/user_id` 非正整数；
+            `dedupe_key` 不是 64 位小写十六进制 sha256。
+        '403':
+          description: 缺少或错误的 X-Internal-Key。
+        '500':
+          description: 向量同步不可用（Chroma / 嵌入 / ``memory_vectors`` 写入失败）；不得伪造成功。
+
+
+
   /api/v1/effects/dead/replay:
     post:
       operationId: pythonReplayDeadEffects
@@ -1491,6 +1549,91 @@ components:
           type: string
           nullable: true
           description: 记忆分类，可空
+
+    # ---------------------------------------------------------------------
+    # 共享记忆向量同步（CLC-R1 / R1-A；契约依据 01 §4.3）
+    # ---------------------------------------------------------------------
+    MemoryVectorSyncRequest:
+      type: object
+      description: |
+        Java -> Python 共享记忆向量同步请求体（CLC-R1 / R1-A，01 §4.3）。
+        只传坐标与正文；同步失败由 Java worker 重试，不得静默成功。
+      required:
+        - user_id
+        - memory_id
+        - action
+        - content_version
+        - dedupe_key
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 用户 ID（Python 信任 Java，不重复鉴权）
+        memory_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: global_memories.id（来源记忆 ID）
+        action:
+          type: string
+          enum:
+            - upsert
+            - delete
+          description: 同步动作（upsert=写入/更新向量；delete=删除向量并软标记）
+        content_version:
+          type: integer
+          minimum: 1
+          description: |
+            本次同步携带的 global_memories.version 快照。与本地
+            ``memory_vectors.source_version`` 比较：更小返回 stale，不覆盖高版本。
+        content:
+          type: string
+          maxLength: 2000
+          nullable: true
+          description: |
+            ``action=upsert`` 时必填且非空（单条 ≤ 2000 字符，超限拒绝、不截断）；
+            ``action=delete`` 时必须为空/缺省。正文不写入同步箱（同步箱若使用也不落正文）。
+        category:
+          type: string
+          nullable: true
+          description: 记忆分类（preference/personal_info/habit/special_memory），可空
+        dedupe_key:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            幂等/去重键：``sha256(user_id|memory_id|action|content_version)``，
+            64 位小写十六进制。同版本重复投递命中同一键，不重复计数。
+      x-conditional-required:
+        - when: {action: upsert}
+          then_required: [content]
+
+    MemoryVectorSyncData:
+      type: object
+      description: 向量同步处理结果
+      required:
+        - applied
+        - source_version
+      properties:
+        applied:
+          type: boolean
+          description: |
+            true=目标状态已达成（含同版本幂等命中）；false=未生效（仅 ``reason=stale``）。
+        reason:
+          type: string
+          nullable: true
+          enum:
+            - stale
+          description: 未生效原因；``stale``=入参 content_version 低于本地 source_version；生效/幂等时为 null
+        source_version:
+          type: integer
+          minimum: 0
+          description: |
+            处理后的 ``memory_vectors.source_version``；无既有行且动作为 delete 时为 0。
+        chroma_id:
+          type: string
+          nullable: true
+          description: upsert 生效/幂等命中时的 Chroma 向量 ID；delete 或 stale 时为 null
 
     # ---------------------------------------------------------------------
     # dead effect 人工重放（P5/R6）

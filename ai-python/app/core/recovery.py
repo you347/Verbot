@@ -34,13 +34,18 @@ from app.schemas.common import ApiError, ErrorCode
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "HANDOFF_READ_TIMEOUT_SECONDS",
     "POLICY_WAITING_INPUT_REHANG",
     "checkpoint_view",
+    "read_latest_handoff",
     "rehang",
 ]
 
 #: H3-02 唯一允许的恢复策略（与 Java ``RecoveryEligibilityService`` 同值）。
 POLICY_WAITING_INPUT_REHANG = "waiting_input_rehang"
+
+#: CLC-R1：latest handoff 读取超时（秒）：恢复链路只做一次快速读取，失败按缺失处理。
+HANDOFF_READ_TIMEOUT_SECONDS = 3.0
 
 _KIND_PLAN = "plan"
 _KIND_CLARIFY = "clarify"
@@ -203,8 +208,26 @@ async def _rehang_direct(
     # 否则 Command(resume) 之后的状态回调/心跳仍带旧（已 ended）run。
     # 只更新 run_id 通道，不 resume、不动其它状态；失败 fail-closed。
     compiled, config = _task_config(int(task_id), graph=graph)
+    # CLC-R1/03 §4.4：恢复前读取 latest handoff，只作为背景注入（不自动执行 next_action）。
+    update_values: dict[str, Any] = {"run_id": target}
+    from app.core.config import settings  # noqa: WPS433 - 惰性读取开关
+
+    if bool(getattr(settings, "context_handoff_enabled", False)):
+        handoff_payload = await read_latest_handoff(
+            task_id=int(task_id),
+            user_id=int(getattr(ctx, "user_id", 0) or 0),
+        )
+        update_values["context_resumed"] = True
+        update_values["handoff_missing"] = handoff_payload is None
+        if handoff_payload is not None:
+            update_values["handoff_contract"] = handoff_payload
+        logger.info(
+            "恢复读取 latest handoff：task_id=%s found=%s",
+            task_id,
+            handoff_payload is not None,
+        )
     try:
-        await compiled.aupdate_state(config, {"run_id": target})
+        await compiled.aupdate_state(config, update_values)
     except Exception as exc:  # noqa: BLE001 - 无法重绑则续跑会写错 run，必须拒绝
         logger.warning("重绑 checkpoint run_id 失败：task_id=%s error=%s",
                        task_id, type(exc).__name__)
@@ -467,6 +490,90 @@ async def _emit_recovered(
             task_id, recovery_id, kind, type(exc).__name__,
         )
         return False
+
+
+# ---------------------------------------------------------------------------
+# CLC-R1：latest handoff 只读消费（测试可注入 client factory）
+# ---------------------------------------------------------------------------
+
+#: 可替换的内部客户端工厂（测试用 MockTransport 注入；生产用 app.core.http）。
+_handoff_client_factory: Optional[Any] = None
+
+
+def _new_handoff_client(**kwargs: Any) -> Any:
+    factory = _handoff_client_factory
+    if factory is None:
+        from app.core.http import internal_async_client  # noqa: WPS433
+
+        factory = internal_async_client
+    return factory(**kwargs)
+
+
+async def read_latest_handoff(
+    *,
+    task_id: int,
+    user_id: int,
+    run_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """读取该用户该任务最新一条 handoff 契约；缺失/失败返回 ``None``（不伪造）。
+
+    - 404 / 非 2xx / 网络异常 / 响应非法 → ``None``（恢复继续，标记 ``handoff_missing``）；
+    - 只读 GET；不写表、不推进任务状态、不缓存正文；
+    - 日志只记 ``task_id/status``，不记 payload 正文/密钥。
+    """
+    if int(task_id) <= 0 or int(user_id) <= 0:
+        return None
+    from app.core.config import settings  # noqa: WPS433
+
+    try:
+        internal_key = settings.require_internal_key()
+    except RuntimeError:
+        logger.warning("latest handoff 读取不可用：INTERNAL_KEY 未配置")
+        return None
+    path = f"/api/v1/callback/tasks/{int(task_id)}/handoffs/latest"
+    params: dict[str, Any] = {"user_id": int(user_id)}
+    if run_id:
+        params["run_id"] = str(run_id)
+    client = _new_handoff_client(
+        base_url=str(settings.java_api_base_url).rstrip("/"),
+        timeout=HANDOFF_READ_TIMEOUT_SECONDS,
+        headers={"X-Internal-Key": internal_key, "Accept": "application/json"},
+    )
+    try:
+        response = await client.request("GET", path, params=params)
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status == 404:
+            return None
+        if not 200 <= status < 300:
+            logger.warning("latest handoff 读取失败（按缺失处理）：task_id=%s http=%s", task_id, status)
+            return None
+        body = response.json()
+    except Exception as exc:  # noqa: BLE001 - 恢复链路的旁路信息，失败不阻断
+        logger.warning(
+            "latest handoff 读取异常（按缺失处理）：task_id=%s error=%s",
+            task_id,
+            type(exc).__name__,
+        )
+        return None
+    finally:
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001
+            pass
+
+    data = body.get("data") if isinstance(body, Mapping) else None
+    payload = data.get("payload_json") if isinstance(data, Mapping) else None
+    if isinstance(payload, str):
+        import json  # noqa: WPS433
+
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            logger.warning("latest handoff payload_json 非法 JSON：task_id=%s", task_id)
+            return None
+    if not isinstance(payload, Mapping):
+        return None
+    return dict(payload)
 
 
 # ---------------------------------------------------------------------------

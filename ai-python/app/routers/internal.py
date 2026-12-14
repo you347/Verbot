@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import hmac
 import logging
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core import orchestrator, recovery
 from app.core.config import settings
@@ -845,6 +846,76 @@ async def search_memories(payload: MemorySearchRequest) -> InternalResponse:
         for hit in hits
     ]
     return InternalResponse(data={"items": items})
+
+
+# ---------------------------------------------------------------------------
+# 共享记忆向量同步（CLC-R1 / R1-A，01 §4.3）
+# ---------------------------------------------------------------------------
+
+#: 单条同步正文上限（契约冻结：超限拒绝，不截断冒充完整）。
+MEMORY_VECTOR_SYNC_MAX_CONTENT = 2000
+
+
+class MemoryVectorSyncRequest(BaseModel):
+    """Java 向量同步 worker 的请求体（python-internal.yaml#MemoryVectorSyncRequest）。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: int = Field(ge=1)
+    memory_id: int = Field(ge=1)
+    action: Literal["upsert", "delete"]
+    content_version: int = Field(ge=1)
+    content: Optional[str] = None
+    category: Optional[str] = None
+    dedupe_key: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _validate_content_by_action(self) -> "MemoryVectorSyncRequest":
+        if self.action == "upsert":
+            if self.content is None or not self.content.strip():
+                raise ValueError("upsert 必须带非空 content")
+            if len(self.content) > MEMORY_VECTOR_SYNC_MAX_CONTENT:
+                raise ValueError(
+                    f"content 超过 {MEMORY_VECTOR_SYNC_MAX_CONTENT} 字符，拒绝同步"
+                )
+        elif self.content not in (None, ""):
+            raise ValueError("delete 不允许携带 content")
+        return self
+
+
+@router.post(
+    "/memories/global/vector-sync",
+    response_model=InternalResponse,
+    summary="共享记忆向量同步（upsert/delete，CLC-R1 / R1-A）",
+)
+async def sync_global_memory_vector(payload: MemoryVectorSyncRequest) -> InternalResponse:
+    """把共享记忆的当前状态同步到 ChromaDB 与 ``memory_vectors``。
+
+    - 以 ``memory_vectors.source_version`` 做单调校验：入参版本更低返回 stale；
+    - upsert 写 metadata ``memory_type/user_id/source_id/source_version``；
+    - delete 删除 Chroma 向量并软标记 ``memory_vectors.is_deleted=1``；
+    - 同版本重复调用幂等；所有失败显式抛出（500），不静默成功。
+    """
+    from app.core import memory
+
+    result = await memory.sync_global_memory_vector(
+        user_id=payload.user_id,
+        memory_id=payload.memory_id,
+        action=payload.action,
+        content_version=payload.content_version,
+        content=payload.content,
+        category=payload.category,
+    )
+    logger.info(
+        "共享记忆向量同步完成：user_id=%s memory_id=%s action=%s version=%s applied=%s stale=%s",
+        payload.user_id,
+        payload.memory_id,
+        payload.action,
+        payload.content_version,
+        result.get("applied"),
+        result.get("reason") == "stale",
+    )
+    return InternalResponse(data=result)
 
 
 # ---------------------------------------------------------------------------

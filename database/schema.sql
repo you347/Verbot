@@ -525,6 +525,7 @@ CREATE TABLE memory_vectors (
   collection_name VARCHAR(200)    NOT NULL COMMENT 'ChromaDB collection 名称：共享 user_{user_id}_global / 私有 user_{user_id}_agent_{agent_id}（记忆类型靠 metadata memory_type 区分）',
   embedding_model VARCHAR(50)     NOT NULL COMMENT '嵌入模型名（P3 走百炼云端，具体型号与维度见 P3落地设计 L1-P3-5）',
   content_preview VARCHAR(200)    DEFAULT NULL COMMENT '内容预览（前 200 字符）',
+  source_version  INT             NOT NULL DEFAULT 0 COMMENT '来源记忆版本（同步幂等与防陈旧覆盖）',
   is_deleted      TINYINT         NOT NULL DEFAULT 0 COMMENT 'ChromaDB 中是否已删除标记：1=已删除 0=有效',
   created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
@@ -532,6 +533,40 @@ CREATE TABLE memory_vectors (
   UNIQUE KEY uk_memory_vectors_chroma_id (chroma_id),
   KEY idx_memory_vectors_user_id_memory_type (user_id, memory_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='向量记忆索引表（ChromaDB元数据映射）';
+
+-- ----------------------------------------------------------------------------
+-- 15.1 memory_vector_sync — 共享记忆向量同步箱（CLC-R1 / R1-A；只存坐标不存正文）
+-- ----------------------------------------------------------------------------
+--   字段与 doc/电子规划/ag/design/CLC-R1-升级修复/01-记忆生命周期一致性.md §4.1 逐项一致。
+--   写权归属：Java（审核/修改/拒绝/删除与入箱同一 MySQL 事务）；Python 不直连本表。
+--   同步箱只保存 ID/动作/版本/调度信息，正文发送时从 global_memories 权威表读取。
+--   唯一键 uk_memory_vector_sync 保证同一 (user_id, memory_id, action, content_version)
+--   重复入箱幂等；索引 idx_memory_vector_sync_due 供 worker 扫描到期行。
+DROP TABLE IF EXISTS memory_vector_sync;
+CREATE TABLE memory_vector_sync (
+  id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id          BIGINT UNSIGNED NOT NULL,
+  memory_id        BIGINT UNSIGNED NOT NULL,
+  action           VARCHAR(16) NOT NULL COMMENT 'upsert/delete',
+  content_version  INT NOT NULL COMMENT 'global_memories.version 快照',
+  status           VARCHAR(16) NOT NULL DEFAULT 'pending'
+                   COMMENT 'pending/inflight/done/dead',
+  attempts         INT NOT NULL DEFAULT 0,
+  next_attempt_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_error_code  VARCHAR(64) DEFAULT NULL,
+  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_memory_vector_sync (user_id, memory_id, action, content_version),
+  KEY idx_memory_vector_sync_due (status, next_attempt_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='共享记忆向量同步箱（只存坐标，不存正文）';
+
+-- CLC-R1 W0-A 增量合计：新增 1 张表（memory_vector_sync）、memory_vectors +1 列
+--   （source_version）；W0-A 后共 46 张表（45 + 1）。
+--   迁移脚本见 database/migrations/2026-12-02_memory_vector_sync.sql
+--   （回滚脚本同目录 2026-12-02_memory_vector_sync_rollback.sql）。
+-- CLC-R1 W0-B 追加 task_handoffs 后，schema.sql 共 47 张表（46 + 1）。
 
 
 -- ============================================================================
@@ -1708,6 +1743,43 @@ CREATE TABLE spec_documents (
 
 -- 规格文档增量合计：新增 1 张表（spec_documents）。
 
+-- CLC-R1 W0-B 增量（additive）：task_handoffs — 任务交接契约（只追加）
+-- ============================================================================
+--   为什么需要：跨会话恢复只靠 checkpoint 只能接进度，接不上「欠了什么/下一步/
+--     哪些结论已被证伪」。task_handoffs 保存有界、可消费、可重放的交接契约。
+--   字段与 doc/电子规划/ag/design/CLC-R1-升级修复/03-上下文配方与交接契约.md
+--     §4.3 逐项一致；契约接口见 contracts/openapi/java-api.yaml
+--     （POST/GET /api/v1/callback/tasks/{task_id}/handoffs[/latest]）。
+--   边界：
+--     - 只追加：W0-B 不提供 UPDATE/DELETE 契约，审计记录不覆盖；
+--     - payload_json ≤16KB，只放引用/摘要/短枚举，不放工具正文、完整对话、
+--       token/密钥/Authorization 或原始 trace；写入前由 Java 做敏感信息扫描；
+--     - 唯一键 (task_id, run_id, handoff_hash) 保证同 payload 重复提交幂等；
+--     - 不建物理外键（与 task_run_recoveries/tool_result_events 同风格，
+--       任务/用户归属由 Java 按 tasks.id + tasks.user_id 逻辑校验）。
+--   写权归属：Java（callback 包，X-Internal-Key 通道）。
+--   迁移脚本见 database/migrations/2026-12-02_task_handoffs.sql
+--   （回滚脚本同目录 2026-12-02_task_handoffs_rollback.sql）。
+DROP TABLE IF EXISTS task_handoffs;
+CREATE TABLE task_handoffs (
+  id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task_id          BIGINT UNSIGNED NOT NULL,
+  run_id           CHAR(36) NOT NULL DEFAULT '',
+  session_id       VARCHAR(64) NOT NULL DEFAULT '',
+  user_id          BIGINT UNSIGNED NOT NULL,
+  contract_version INT NOT NULL,
+  handoff_hash     CHAR(64) NOT NULL,
+  payload_json     JSON NOT NULL,
+  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_handoffs_hash (task_id, run_id, handoff_hash),
+  KEY idx_task_handoffs_latest (task_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='任务交接契约（只追加；payload 有界，不放原始 trace）';
+
+-- CLC-R1 W0-B 增量合计：新增 1 张表（task_handoffs）；
+-- 新增后 schema.sql 共 47 张表（46 + 1）。
+
 -- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
 -- ============================================================================
@@ -1731,6 +1803,7 @@ CREATE TABLE spec_documents (
 --     13. global_memories    全局长期记忆表（共享+长期，本表不含 agent_id）
 --     14. agent_memories     私有长期记忆表（私有+长期，Python 直连）
 --     15. memory_vectors     向量记忆索引表（ChromaDB 元数据映射，Python 直连）
+--     15.1 memory_vector_sync 共享记忆向量同步箱（CLC-R1 / W0-A；Java 单写，只存坐标不存正文）
 --   系统域（1 张）
 --     16. system_logs        系统日志表
 --   上传域（增量）

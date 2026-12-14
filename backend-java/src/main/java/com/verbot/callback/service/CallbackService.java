@@ -10,6 +10,7 @@ import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackToolResultReadData;
 import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 
@@ -111,4 +112,23 @@ public interface CallbackService {
      *         查不到（如仅 {@code request_id} 命中、{@code run_id} 口径变了）返回 {@code null}
      */
     Long callbackToolResult(Long taskId, CallbackToolResultRequest request);
+
+    /**
+     * 读取工具结果账本片段（{@code GET /api/v1/callback/tasks/{task_id}/tool-results/{result_id}}，
+     * CLC-R1 / R1-B）。
+     *
+     * <p>只读：不写 {@code task_events} / {@code tool_result_events}，不推进任务状态。
+     * 必须同时校验任务归属（{@code tasks.user_id == userId}）与账本行归属
+     * （{@code tool_result_events.task_id == taskId}），任一不满足统一 404，不泄露
+     * 其他用户/任务的行是否存在。</p>
+     *
+     * @param taskId   任务 ID（路径参数）
+     * @param userId   归属用户 ID（必填；与 {@code tasks.user_id} 不一致按 404 拒绝）
+     * @param resultId 账本行 ID（{@code tool_result_events.id}）
+     * @param offset   切片起始字符偏移（{@code >= 0}，缺省 0）
+     * @param maxChars 单次最大字符数（1～12000，缺省 8000）
+     * @return 账本行元数据与本次切片；{@code content_slice} 只是切片，不是全文
+     */
+    CallbackToolResultReadData readToolResult(Long taskId, Long userId, Long resultId,
+                                              Integer offset, Integer maxChars);
 }

@@ -98,6 +98,7 @@ class TestRateLimit:
         reset_rate_limit_state()
 
     def test_61st_call_returns_429(self) -> None:
+        # 固定窗口：避免 60 次真实调用跨越分钟边界（或 Redis 回退耗时）导致计数清零。
         for _ in range(60):
             check_rate_limit(1, now=1000.0)
         with pytest.raises(RateLimitedError) as exc:
