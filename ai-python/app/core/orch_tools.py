@@ -480,7 +480,7 @@ def _evict_stale_tool_messages(messages: list[Any]) -> list[str]:
         pointer = (
             f"{ledger_ref.group(0)} 仍可按 id 查回原文"
             if ledger_ref
-            else "原文未入账"
+            else "原文未入账、不可回溯"
         )
         stub = (
             f"{_TOOL_EVICTED_PREFIX}工具 {getattr(msg, 'name', '') or 'unknown'} 的结果"

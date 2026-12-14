@@ -388,17 +388,25 @@ public class WorkspacePathResolver {
      * 解析结果装配：拒绝「整个挂载根/磁盘根」作为工作区（必须选具体项目文件夹）。
      */
     private Resolved resolved(String input, String canonical) {
-        if (canonical.equals(containerRoot)) {
+        if (samePath(canonical, containerRoot)) {
             throw new BusinessException(ResultCode.PARAM_INVALID,
                     "请选择工作区根目录下的具体项目文件夹，不能直接使用根目录");
         }
         for (String drive : driveLetters) {
-            if (canonical.equals(driveMountRoot(drive))) {
+            if (samePath(canonical, driveMountRoot(drive))) {
                 throw new BusinessException(ResultCode.PARAM_INVALID,
                         "请选择磁盘中的具体项目文件夹，不能直接使用磁盘根目录");
             }
         }
         return new Resolved(input, canonical, canonical, toHostPath(canonical), false);
+    }
+
+    /** 路径等价判断：统一正斜杠并忽略 Windows 盘符大小写（canonical 可能是反斜杠形式）。 */
+    private static boolean samePath(String left, String right) {
+        String a = lexicalNormalize(left);
+        String b = lexicalNormalize(right);
+        boolean windows = isWindowsAbsolute(a) || isWindowsAbsolute(b);
+        return windows ? a.equalsIgnoreCase(b) : a.equals(b);
     }
 
     /** 宿主路径 → 容器路径；不在宿主根内返回 null（由调用方决定透传或拒绝）。 */

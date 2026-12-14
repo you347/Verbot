@@ -404,8 +404,13 @@ def test_streaming_loop_can_wake_twice_in_one_asr_session() -> None:
     _feed(audio, count=60)
 
     async def _run() -> None:
+        import time
+
         task = asyncio.create_task(daemon._listen_streaming(audio))
-        await asyncio.sleep(0.8)
+        # 等待两次唤醒事件齐全再停，避免高负载下固定 sleep 不够导致时序 flake。
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline and len(daemon.events) < 6:
+            await asyncio.sleep(0.02)
         daemon._stop.set()
         await asyncio.wait_for(task, timeout=2)
 

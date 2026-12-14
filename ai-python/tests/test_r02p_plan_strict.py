@@ -208,6 +208,8 @@ def test_edit_to_read_only_skips_file_write(
     state = _exec_state(
         tmp_path, strict=["file_read"], instruction="改为只读执行：只读取源文件"
     )
+    # 本用例验证 R-02P-Strict 计划门禁本身；Plan 模式只读门禁由独立用例覆盖。
+    state["command_mode"] = "execute"
     out = run(orch.execute_node(state))
 
     assert write.calls == [], "计划外 file_write 不得执行 handler"
@@ -316,6 +318,8 @@ def test_plain_approve_still_executes_file_write(
         strict=None,
         plan_steps=[{"order": 1, "description": "写入 approved.txt", "tool": "file_write"}],
     )
+    # strict=None 不得收紧工具；Plan 模式只读门禁由独立用例覆盖。
+    state["command_mode"] = "execute"
     out = run(orch.execute_node(state))
 
     assert len(write.calls) == 1, "approve 未编辑时 file_write 必须照旧执行"
