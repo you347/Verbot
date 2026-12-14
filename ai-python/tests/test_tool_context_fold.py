@@ -304,7 +304,9 @@ def test_evict_oldest_tool_messages_keeps_everything_else() -> None:
     assert all(m.name == "file_read" for m in tools)
     assert not any("内" * 5000 in str(m.content) for m in messages[:4]), "从最旧的开始滑出"
     assert "已滑出上下文" in str(tools[0].content)
-    assert "重新调用该工具" in str(tools[0].content)
+    # CLC-R1：没有账本坐标时必须明说“不可回溯”，不得把“重新调用”当成唯一方案。
+    assert "不可回溯" in str(tools[0].content)
+    assert "tool_result_events#" not in str(tools[0].content)
     # AI / Human / System 一个字都不动
     assert str(messages[1].content) == "用户问题"
     assert str(messages[0].content) == "系统"

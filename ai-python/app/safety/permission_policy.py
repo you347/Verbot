@@ -106,6 +106,8 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
         "daymind_delete_task": Capability.EXTERNAL,
         "daymind_create_habit": Capability.EXTERNAL,
         "daymind_check_habit": Capability.EXTERNAL,
+        # CLC-R1：账本只读补账工具（只读、任务绑定、有界片段；与 file_read 同口径）
+        "tool_result_read": Capability.READ,
     }
 )
 

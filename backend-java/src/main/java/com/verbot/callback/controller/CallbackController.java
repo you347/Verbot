@@ -12,6 +12,7 @@ import com.verbot.callback.dto.CallbackTaskPlanProgressResponse;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackToolResultReadData;
 import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.service.CallbackService;
@@ -20,11 +21,13 @@ import com.verbot.common.api.ApiResponse;
 
 import jakarta.validation.Valid;
 
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -110,6 +113,24 @@ public class CallbackController {
     public ApiResponse<Long> callbackToolResult(@PathVariable("task_id") Long taskId,
                                                 @Valid @RequestBody CallbackToolResultRequest request) {
         return ApiResponse.ok(callbackService.callbackToolResult(taskId, request));
+    }
+
+    /**
+     * 读取工具结果账本片段（CLC-R1 / R1-B，只读）。
+     *
+     * <p>{@code GET /api/v1/callback/tasks/{task_id}/tool-results/{result_id}}；
+     * {@code user_id} 必填，{@code offset}/{@code max_chars} 可选（默认 0 / 8000）。
+     * 只返回切片与元数据，不返回整份正文；任务/行不属于该用户/任务时统一 404。</p>
+     */
+    @GetMapping("/tasks/{task_id}/tool-results/{result_id}")
+    public ApiResponse<CallbackToolResultReadData> callbackReadToolResult(
+            @PathVariable("task_id") Long taskId,
+            @PathVariable("result_id") Long resultId,
+            @RequestParam("user_id") Long userId,
+            @RequestParam(value = "offset", required = false, defaultValue = "0") Integer offset,
+            @RequestParam(value = "max_chars", required = false,
+                    defaultValue = "8000") Integer maxChars) {
+        return ApiResponse.ok(callbackService.readToolResult(taskId, userId, resultId, offset, maxChars));
     }
 
     /**

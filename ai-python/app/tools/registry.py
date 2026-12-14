@@ -71,6 +71,36 @@ from app.tools.web_tools import web_scrape, web_search
 logger = logging.getLogger(__name__)
 
 
+async def _ledger_result_read_handler(
+    *,
+    ledger_id: int,
+    offset: int = 0,
+    max_chars: int = 8000,
+    workspace_path: Optional[str] = None,
+    agent_id: Optional[int] = None,
+    task_id: Optional[int] = None,
+    run_id: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> ToolResult:
+    """``tool_result_read`` 的注册用入口：只做签名适配，不改 Lane 语义。
+
+    为什么需要这层：R-01 工具契约要求非 ``CONTEXT_FREE_TOOLS`` 的 handler 显式接收
+    ``workspace_path``/``agent_id``（防签名漂移）。账本工具只需要注入的
+    ``task_id/user_id/run_id``，因此在这里声明并忽略前两者，实际实现仍由
+    ``app.tools.ledger_tools.tool_result_read`` 负责（只调用，不改语义）。
+    """
+    from app.tools.ledger_tools import DEFAULT_MAX_CHARS, tool_result_read  # noqa: WPS433
+
+    return await tool_result_read(
+        ledger_id=ledger_id,
+        offset=offset,
+        max_chars=max_chars or DEFAULT_MAX_CHARS,
+        task_id=task_id,
+        run_id=run_id,
+        user_id=user_id,
+    )
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """单个执行层工具的元数据 + 执行体绑定。"""
@@ -410,12 +440,47 @@ def _builtin_tools() -> tuple[ToolSpec, ...]:
     默认关闭时工具目录与既有 supervisor 路径**零差异**（V-5）。开关读取失败按关闭处理
     （安全默认：不暴露管理类工具）。
 
+    CLC-R1/R1-B：``tool_result_read`` 只在 ``context_ledger_hydration_enabled`` 开启时追加；
+    它是只读补账工具，参数 schema 不含 ``task_id/user_id/run_id``（由 W1 注入）。
+
     WB-2b：``ag_mcp_enabled`` 开启时把**已加载**的 MCP 工具合并进目录（``mcp__server__tool``
     命名空间，不会与内置名冲突）；同名已登记时**跳过并告警**，内置优先。关闭时目录零差异。
     """
     tools: list[ToolSpec] = list(_BUILTIN_TOOLS)
     try:
         from app.core.config import settings  # noqa: WPS433 - 延迟导入，避免模块环
+
+        if bool(getattr(settings, "context_ledger_hydration_enabled", False)):
+            from app.tools.ledger_tools import (  # noqa: WPS433
+                TOOL_CODE,
+                TOOL_DESCRIPTION,
+                TOOL_NAME,
+                TOOL_PARAMETERS,
+            )
+
+            tools.append(
+                ToolSpec(
+                    code=TOOL_CODE,
+                    name=TOOL_NAME,
+                    description=TOOL_DESCRIPTION,
+                    category="context",
+                    phase="P1",
+                    parameters={
+                        "ledger_id": "账本行 id（tool_result_events#<id>）",
+                        "offset": "切片起始字符偏移（默认 0）",
+                        "max_chars": "单次最大字符数（默认 8000，上限 12000）",
+                    },
+                    # 原生 schema 保证必填/整数/上限，且**不含** task_id/user_id/run_id。
+                    input_schema=dict(TOOL_PARAMETERS),
+                    handler=_ledger_result_read_handler,
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - 配置/导入异常不应拖垮工具注册
+        logger.warning(
+            "tool_result_read 工具注册跳过（开关/导入失败）：%s", type(exc).__name__
+        )
+    try:
+        from app.core.config import settings  # noqa: WPS433
 
         if bool(getattr(settings, "ag_subagent_delegate_enabled", False)):
             from app.tools.delegate_tool import build_delegate_tool_spec  # noqa: WPS433

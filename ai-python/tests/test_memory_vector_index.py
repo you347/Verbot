@@ -80,6 +80,7 @@ _VECTOR_DDL = (
     "collection_name TEXT NOT NULL, "
     "embedding_model TEXT NOT NULL, "
     "content_preview TEXT, "
+    "source_version INTEGER NOT NULL DEFAULT 0, "
     "is_deleted INTEGER NOT NULL DEFAULT 0, "
     "created_at TEXT, "
     "updated_at TEXT)"
@@ -579,13 +580,30 @@ def test_index_global_memory_omits_category_when_absent(
     assert stub.upserts[0]["metadata"] == {"user_id": 1, "source_id": 9}
 
 
-def test_search_global_memories_returns_hits(engine, stub: _StubVectorStore) -> None:
+def test_search_global_memories_returns_hits(
+    engine, stub: _StubVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
     chroma_id = _seed_global_index(engine, memory_id=9, content="用户偏好深色主题")
     stub.query_result = {
         "ids": [[chroma_id]],
         "documents": [["用户偏好深色主题"]],
         "distances": [[0.2]],
     }
+
+    async def _resolve(user_id: int, memory_ids):
+        assert user_id == 1
+        assert memory_ids == [9]
+        return {
+            9: {
+                "memory_id": 9,
+                "category": "preference",
+                "content": "用户偏好深色主题",
+                "version": 2,
+                "valid_until": None,
+            }
+        }
+
+    monkeypatch.setattr(memory, "_resolve_global_memories_authority", _resolve)
 
     hits = _run(memory.search_global_memories(1, "主题偏好", top_k=3))
 
@@ -598,6 +616,8 @@ def test_search_global_memories_returns_hits(engine, stub: _StubVectorStore) -> 
     assert hits[0]["content"] == "用户偏好深色主题"
     assert hits[0]["distance"] == 0.2
     assert hits[0]["memory"] is None
+    assert hits[0]["memory_version"] == 2
+    assert hits[0]["authority"] == "java"
 
     call = stub.queries[0]
     assert call["collection_name"] == "user_1_global"
