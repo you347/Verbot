@@ -15,6 +15,7 @@ import com.verbot.callback.dto.CallbackRunHeartbeatRequest;
 import com.verbot.callback.dto.CallbackTaskPlanRequest;
 import com.verbot.callback.dto.CallbackTaskStatusRequest;
 import com.verbot.callback.dto.CallbackTaskStepRequest;
+import com.verbot.callback.dto.CallbackToolResultReadData;
 import com.verbot.callback.dto.CallbackToolResultRequest;
 import com.verbot.callback.dto.CallbackUsageRequest;
 import com.verbot.callback.dedup.CallbackDedupStore;
@@ -194,6 +195,12 @@ public class CallbackServiceImpl implements CallbackService {
 
     /** 入账正文上限默认值（字符）：与 {@code verbot.tool-ledger.max-chars} 的缺省一致。 */
     static final int TOOL_LEDGER_MAX_CHARS_DEFAULT = 200000;
+
+    /** 账本读取单次切片上限（CLC-R1 / R1-B；契约 1～12000）。 */
+    static final int TOOL_RESULT_READ_MAX_CHARS_LIMIT = 12000;
+
+    /** 账本读取单次切片缺省值（契约缺省 8000）。 */
+    static final int TOOL_RESULT_READ_MAX_CHARS_DEFAULT = 8000;
 
     /** 审计日志写入 {@code system_logs} 时使用的 module 值（P2/T22；仅审计，不再作为判重依据）。 */
     private static final String IDEMPOTENCY_MODULE = "callback";
@@ -1319,6 +1326,124 @@ public class CallbackServiceImpl implements CallbackService {
                 "tool_result:" + taskId + ":" + runId + ":" + stepOrder + ":" + toolCallId,
                 request.getRequestId(), payload);
         return event.getId();
+    }
+
+    // ---------------------------------------------------------------------
+    // 10.1) 工具结果账本读取（CLC-R1 / R1-B，只读）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 读取账本片段（只读）。
+     *
+     * <p>安全边界：先校验任务归属（{@code tasks.id=task_id AND tasks.user_id=user_id}），
+     * 再以 {@code (id=result_id AND task_id=task_id)} 查行；任一不满足统一 404，
+     * 不泄露其他用户/任务的行是否存在。查询不改任何表，也不写事件。</p>
+     *
+     * <p>返回的 {@code content_slice} 按 UTF-16 字符边界截取（中文不会乱码）；
+     * 若切点落在代理对中间则调整边界，保证不劈开 emoji 且分页可推进。
+     * {@code total_chars} 是落库 {@code content} 的长度，账本行本身被入账上限截断时
+     * {@code ledger_truncated=true}——不把前缀冒充全文。</p>
+     */
+    @Override
+    public CallbackToolResultReadData readToolResult(Long taskId, Long userId, Long resultId,
+                                                     Integer offset, Integer maxChars) {
+        if (taskId == null || taskId <= 0) {
+            throw invalidParam("task_id 必须为正整数");
+        }
+        if (userId == null || userId <= 0) {
+            throw invalidParam("user_id 必须为正整数");
+        }
+        if (resultId == null || resultId <= 0) {
+            throw invalidParam("result_id 必须为正整数");
+        }
+        int requestedOffset = offset == null ? 0 : offset;
+        if (requestedOffset < 0) {
+            throw invalidParam("offset 不能为负");
+        }
+        int limit = maxChars == null ? TOOL_RESULT_READ_MAX_CHARS_DEFAULT : maxChars;
+        if (limit < 1 || limit > TOOL_RESULT_READ_MAX_CHARS_LIMIT) {
+            throw invalidParam("max_chars 必须介于 1 与 " + TOOL_RESULT_READ_MAX_CHARS_LIMIT + " 之间");
+        }
+
+        Task task = taskMapper.selectById(taskId);
+        if (task == null || Integer.valueOf(1).equals(task.getIsDeleted())
+                || !userId.equals(task.getUserId())) {
+            // 四种情况（任务不存在/软删/不属于该用户/行不属于该任务）统一 404，不枚举
+            throw new BusinessException(ResultCode.NOT_FOUND, "工具结果账本不存在");
+        }
+
+        ToolResultEvent row = toolResultEventMapper.selectOne(
+                Wrappers.<ToolResultEvent>lambdaQuery()
+                        .eq(ToolResultEvent::getId, resultId)
+                        .eq(ToolResultEvent::getTaskId, taskId)
+                        .last("LIMIT 1"));
+        if (row == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "工具结果账本不存在");
+        }
+
+        String content = row.getContent() == null ? "" : row.getContent();
+        int totalChars = content.length();
+        int[] bounds = sliceBounds(content, requestedOffset, limit);
+        int actualOffset = bounds[0];
+        int end = bounds[1];
+        String slice = content.substring(actualOffset, end);
+        boolean hasMore = end < totalChars;
+
+        log.info("读取工具结果账本：task_id={} result_id={} offset={} max_chars={} "
+                        + "slice_chars={} total_chars={} has_more={} ledger_truncated={}",
+                taskId, resultId, actualOffset, limit, slice.length(), totalChars, hasMore,
+                Integer.valueOf(1).equals(row.getLedgerTruncated()));
+
+        return new CallbackToolResultReadData(
+                row.getId(),
+                row.getTaskId(),
+                row.getRunId() == null ? "" : row.getRunId(),
+                row.getStepOrder(),
+                row.getTool(),
+                row.getToolCallId(),
+                row.getStatus(),
+                slice,
+                actualOffset,
+                hasMore ? end : null,
+                totalChars,
+                hasMore,
+                content.isEmpty() ? null : sha256Hex(content),
+                Integer.valueOf(1).equals(row.getLedgerTruncated()),
+                Integer.valueOf(1).equals(row.getSourceTruncated()),
+                row.getCreatedAt());
+    }
+
+    /**
+     * 计算切片边界（UTF-16 字符下标），避免把代理对劈开。
+     *
+     * <p>起始落点若在低位代理上，前退一位补全代理对；结束落点若在高位代理上，
+     * 能退则退一位（留到下一页），退不了则进位一位（``max_chars=1`` 时仍要能推进，
+     * 否则分页会死循环）。</p>
+     *
+     * @return {@code [start, end]}（均为左闭右开边界）
+     */
+    static int[] sliceBounds(String content, int offset, int maxChars) {
+        int total = content == null ? 0 : content.length();
+        int start = Math.min(Math.max(offset, 0), total);
+        if (start > 0 && start < total
+                && Character.isLowSurrogate(content.charAt(start))
+                && Character.isHighSurrogate(content.charAt(start - 1))) {
+            start--;
+        }
+        int end = Math.min(total, start + maxChars);
+        if (end < total && end > start && Character.isHighSurrogate(content.charAt(end - 1))) {
+            if (end - 1 > start) {
+                end--;
+            } else {
+                end++;
+            }
+        }
+        return new int[] {start, end};
+    }
+
+    /** 参数非法：HTTP 400 + 冻结码 40001（与写路径的 50001 口径区分）。 */
+    private BusinessException invalidParam(String message) {
+        return new BusinessException(ResultCode.PARAM_INVALID, "账本读取参数校验失败：" + message);
     }
 
     /** 按唯一键回查已入账行的 id（重复投递时给 Python 一个可引用的坐标）；查不到返回 {@code null}。 */
