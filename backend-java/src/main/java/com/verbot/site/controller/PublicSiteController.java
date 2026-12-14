@@ -35,6 +35,13 @@ public class PublicSiteController {
 
     private static final String PREFIX = "/api/v1/public-sites/";
 
+    /**
+     * Agent 生成 HTML 的沙箱 CSP：允许脚本/表单/弹窗运行，但不授予同源身份
+     * （无 allow-same-origin），页面处于不透明源，无法读取主站 Cookie/存储或借同源凭证调用 API。
+     */
+    private static final String SANDBOX_CSP =
+            "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads";
+
     private final SiteService siteService;
 
     private final WorkspaceFileAccess fileAccess;
@@ -96,6 +103,7 @@ public class PublicSiteController {
                 .contentType(MediaType.parseMediaType(contentType))
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", SANDBOX_CSP)
                 .cacheControl(CacheControl.noStore())
                 .body(new FileSystemResource(file));
     }

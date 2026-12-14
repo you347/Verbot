@@ -37,7 +37,18 @@ RUN npm run build
 FROM nginx:1.27-alpine
 
 # 默认站点替换为 Verbot 配置：/healthz 探活 + SPA history 回退。
+# 安全响应头抽成 snippet：nginx 的 add_header 只继承最近的 http/server/location 块，
+# 各 location 一旦自带 add_header 就会丢掉 server 级响应头，因此需要在每个带 add_header
+# 的 location 内重复 include。CSP 兼容后端地址可配置（connect/frame 允许 http(s)/ws(s)）。
 RUN rm -f /etc/nginx/conf.d/default.conf \
+    && mkdir -p /etc/nginx/snippets \
+    && printf '%s\n' \
+        'add_header X-Content-Type-Options "nosniff" always;' \
+        'add_header X-Frame-Options "SAMEORIGIN" always;' \
+        'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' \
+        'add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;' \
+        'add_header Content-Security-Policy "default-src '"'"'self'"'"'; script-src '"'"'self'"'"'; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: blob: http: https:; font-src '"'"'self'"'"' data:; connect-src '"'"'self'"'"' http: https: ws: wss:; frame-src '"'"'self'"'"' blob: data: http: https:; object-src '"'"'none'"'"'; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"'" always;' \
+        > /etc/nginx/snippets/verbot-security-headers.conf \
     && printf '%s\n' \
         'server {' \
         '    listen 80;' \
@@ -45,15 +56,25 @@ RUN rm -f /etc/nginx/conf.d/default.conf \
         '    server_name _;' \
         '    root /usr/share/nginx/html;' \
         '    index index.html;' \
+        '    gzip on;' \
+        '    gzip_vary on;' \
+        '    gzip_comp_level 5;' \
+        '    gzip_min_length 1024;' \
+        '    gzip_proxied any;' \
+        '    gzip_types text/plain text/css application/javascript application/json application/xml image/svg+xml;' \
+        '    include /etc/nginx/snippets/verbot-security-headers.conf;' \
         '    location = /healthz {' \
         '        access_log off;' \
+        '        include /etc/nginx/snippets/verbot-security-headers.conf;' \
         '        add_header Content-Type text/plain;' \
         '        return 200 "ok\n";' \
         '    }' \
         '    location = /index.html {' \
+        '        include /etc/nginx/snippets/verbot-security-headers.conf;' \
         '        add_header Cache-Control "no-cache, must-revalidate";' \
         '    }' \
         '    location /assets/ {' \
+        '        include /etc/nginx/snippets/verbot-security-headers.conf;' \
         '        add_header Cache-Control "public, max-age=31536000, immutable";' \
         '    }' \
         '    location / {' \
