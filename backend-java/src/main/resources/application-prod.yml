@@ -1,0 +1,24 @@
+# ============================================================================
+# Verbot Java 后端 —— 生产环境配置（application-prod.yml）
+# ----------------------------------------------------------------------------
+# 用途     ：生产 profile（以 -Dspring.profiles.active=prod 覆盖默认 dev）
+# 覆盖关系 ：覆盖 application.yml 中的同名项
+# 原则     ：生产环境关闭接口文档与调试输出，减少攻击面；真实密钥一律由环境变量注入
+# ============================================================================
+
+# 生产关闭 OpenAPI 文档与 Swagger UI（对应端点直接 404）
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+mybatis-plus:
+  configuration:
+    # 生产不打印 SQL，避免参数/敏感字段落入日志
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+logging:
+  level:
+    root: info
+    com.verbot: info

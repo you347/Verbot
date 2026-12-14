@@ -185,6 +185,10 @@ verbot:
     # 否则「打开工作区」会把输出目录错误映射到 宿主根/output。
     output-host-root: ${VERBOT_WORKSPACE_OUTPUT_HOST_ROOT:}
     output-container-root: ${VERBOT_WORKSPACE_OUTPUT_CONTAINER_ROOT:/workspaces/output}
+    # 工作区预览票据签名密钥（留空回退 sa-token.jwt-secret-key；两者均空时 fail-closed 拒绝签发/校验）
+    preview-secret: ${VERBOT_WORKSPACE_PREVIEW_SECRET:}
+    # 工作区预览票据有效期（秒，默认 12 小时）
+    preview-ttl-seconds: ${VERBOT_WORKSPACE_PREVIEW_TTL_SECONDS:43200}
   # 产出登记/读取的额外允许根（V2-A2，additive；与 Python sandbox_output_path 对齐时配置）。
   # 为空 = 产出文件只允许位于任务 workspace；无 task_id 的回调产出将被拒绝。
   output:

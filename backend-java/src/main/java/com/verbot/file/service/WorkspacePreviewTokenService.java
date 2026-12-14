@@ -22,15 +22,15 @@ import java.util.Base64;
  *
  * <p>用途：iframe 渲染工作区 HTML 时无法携带 Authorization 头，因此由已登录的前端
  * 先换取一个短时票据，再把 {@code /api/v1/public-workspace/{token}/...} 交给 iframe。
- * 票据只包含 {@code userId/taskId/expires}，签名密钥取配置（缺省回退 JWT 密钥）。</p>
+ * 票据只包含 {@code userId/taskId/expires}，签名密钥取配置（优先 preview-secret，
+ * 缺省回退 JWT 密钥；两者均未配置时 fail-closed，拒绝签发与校验，不使用硬编码默认密钥）。</p>
  *
  * <p>安全：常量时间比较；过期/伪造/任务归属不符一律 403，不返回内部信息。</p>
  */
 @Component
 public class WorkspacePreviewTokenService {
 
-    private static final String FALLBACK_SECRET = "verbot-local-workspace-preview";
-
+    /** 签名密钥字节；为 null 表示未配置密钥，所有签发/校验均拒绝（fail-closed）。 */
     private final byte[] key;
 
     /** 票据有效期（秒）：默认 12 小时，覆盖一个工作时段。 */
@@ -44,15 +44,16 @@ public class WorkspacePreviewTokenService {
         if (secret.isEmpty()) {
             secret = jwtSecret == null ? "" : jwtSecret.trim();
         }
-        if (secret.isEmpty()) {
-            secret = FALLBACK_SECRET;
-        }
-        this.key = secret.getBytes(StandardCharsets.UTF_8);
+        this.key = secret.isEmpty() ? null : secret.getBytes(StandardCharsets.UTF_8);
         this.ttlSeconds = Math.max(60, Math.min(ttlSeconds, 7 * 24 * 3600L));
     }
 
     /** 为任务签发票据；base_url 由前端拼同源路径直接交给 iframe。 */
     public WorkspaceFileTicketData issue(long userId, long taskId) {
+        if (key == null) {
+            // 未配置签名密钥时拒绝签发，避免使用可预测密钥伪造票据
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "工作区预览签名密钥未配置");
+        }
         long expires = Instant.now().getEpochSecond() + ttlSeconds;
         String payload = userId + ":" + taskId + ":" + expires;
         String token = b64(payload.getBytes(StandardCharsets.UTF_8)) + "." + b64(sign(payload));
@@ -67,7 +68,7 @@ public class WorkspacePreviewTokenService {
      * @throws BusinessException 403（伪造/过期/格式错误）
      */
     public long[] verify(String token) {
-        if (token == null || token.isBlank()) {
+        if (key == null || token == null || token.isBlank()) {
             throw new BusinessException(ResultCode.FORBIDDEN, "预览票据无效");
         }
         int dot = token.indexOf('.');
