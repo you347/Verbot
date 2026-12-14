@@ -42,6 +42,7 @@ M1-C 要点
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -260,6 +261,23 @@ def _fetch_all(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 def _fetch_one(sql: str, params: dict[str, Any]) -> Optional[dict[str, Any]]:
     rows = _fetch_all(sql, params)
     return rows[0] if rows else None
+
+
+# ---------------------------------------------------------------------------
+# 异步包装：同步 SQLAlchemy 调用放入工作线程，避免阻塞 asyncio 事件循环
+# ---------------------------------------------------------------------------
+
+
+async def _aexecute(sql: str, params: dict[str, Any], *, want_id: bool = False) -> int:
+    return await asyncio.to_thread(_execute, sql, params, want_id=want_id)
+
+
+async def _afetch_all(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(_fetch_all, sql, params)
+
+
+async def _afetch_one(sql: str, params: dict[str, Any]) -> Optional[dict[str, Any]]:
+    return await asyncio.to_thread(_fetch_one, sql, params)
 
 
 # ---------------------------------------------------------------------------
@@ -537,7 +555,7 @@ async def write_agent_memory(record: AgentMemoryRecord) -> int:
         "created_at": now,
         "updated_at": now,
     }
-    memory_id = _execute(sql, params, want_id=True)
+    memory_id = await _aexecute(sql, params, want_id=True)
     await _sync_agent_memory_vector(
         user_id=record.user_id,
         agent_id=record.agent_id,
@@ -575,7 +593,7 @@ async def get_agent_memory(
     if not include_expired:
         sql += " AND (valid_until IS NULL OR valid_until > :now)"
         params["now"] = _now_str()
-    return _fetch_one(sql, params)
+    return await _afetch_one(sql, params)
 
 
 async def list_agent_memories(
@@ -601,7 +619,7 @@ async def list_agent_memories(
         sql += " AND (valid_until IS NULL OR valid_until > :now)"
         params["now"] = _now_str()
     sql += " ORDER BY id DESC"
-    return _fetch_all(sql, params)
+    return await _afetch_all(sql, params)
 
 
 async def read_agent_memory(
@@ -629,7 +647,7 @@ async def read_agent_memory(
     if not include_expired:
         sql += " AND (valid_until IS NULL OR valid_until > :now)"
         params["now"] = _now_str()
-    row = _fetch_one(sql, params)
+    row = await _afetch_one(sql, params)
     if row is None:
         return None
 
@@ -744,7 +762,7 @@ async def update_agent_memory(
 
         params["expected_version"] = expected
         params["updated_at"] = _now_str()
-        rowcount = _execute(sql, params)
+        rowcount = await _aexecute(sql, params)
         if rowcount > 0:
             updated = await get_agent_memory(
                 user_id=user_id, agent_id=agent_id, memory_id=memory_id,
@@ -784,7 +802,7 @@ async def delete_agent_memory(
         conditions += " AND agent_id = :agent_id"
         params["agent_id"] = agent_id
 
-    existing = _fetch_one(
+    existing = await _afetch_one(
         f"SELECT vector_id, agent_id FROM agent_memories WHERE {conditions}", params
     )
     vector_id = (existing or {}).get("vector_id")
@@ -792,7 +810,7 @@ async def delete_agent_memory(
 
     if hard:
         sql = f"DELETE FROM agent_memories WHERE {conditions}"
-        _execute(sql, params)
+        await _aexecute(sql, params)
         await _drop_agent_memory_vector(
             user_id=user_id,
             memory_id=memory_id,
@@ -806,7 +824,7 @@ async def delete_agent_memory(
         f"updated_at = :updated_at WHERE {conditions}"
     )
     params["updated_at"] = _now_str()
-    _execute(sql, params)
+    await _aexecute(sql, params)
     await _drop_agent_memory_vector(
         user_id=user_id,
         memory_id=memory_id,
@@ -1324,9 +1342,9 @@ async def record_vector_index(
     }
 
     if get_engine().dialect.name == "mysql":
-        _execute(_MEMORY_VECTOR_UPSERT_SQL, params)
+        await _aexecute(_MEMORY_VECTOR_UPSERT_SQL, params)
     else:
-        existing = _fetch_one(
+        existing = await _afetch_one(
             "SELECT id, source_version FROM memory_vectors WHERE chroma_id = :chroma_id",
             {"chroma_id": chroma_id},
         )
@@ -1335,11 +1353,11 @@ async def record_vector_index(
             params["source_version"] = max(
                 int(existing.get("source_version") or 0), int(params["source_version"])
             )
-            _execute(_MEMORY_VECTOR_UPDATE_SQL, params)
+            await _aexecute(_MEMORY_VECTOR_UPDATE_SQL, params)
         else:
-            _execute(_MEMORY_VECTOR_INSERT_SQL, params)
+            await _aexecute(_MEMORY_VECTOR_INSERT_SQL, params)
 
-    row = _fetch_one(
+    row = await _afetch_one(
         "SELECT id FROM memory_vectors WHERE chroma_id = :chroma_id",
         {"chroma_id": chroma_id},
     )
@@ -1383,7 +1401,7 @@ async def _sync_agent_memory_vector(
             agent_id=agent_id,
             content_preview=content,
         )
-        _execute(
+        await _aexecute(
             "UPDATE agent_memories SET vector_id = :vector_id "
             "WHERE id = :memory_id AND user_id = :user_id",
             {"vector_id": vector_id, "memory_id": memory_id, "user_id": user_id},
@@ -1413,7 +1431,7 @@ async def _drop_agent_memory_vector(
         if agent_id is not None:
             collection_name = vector_store.agent_collection_name(user_id, agent_id)
         else:
-            row = _fetch_one(
+            row = await _afetch_one(
                 "SELECT collection_name FROM memory_vectors WHERE chroma_id = :chroma_id",
                 {"chroma_id": chroma_id},
             )
@@ -1422,7 +1440,7 @@ async def _drop_agent_memory_vector(
             vector_store.delete_vector(
                 collection_name=str(collection_name), vector_id=chroma_id
             )
-        _execute(
+        await _aexecute(
             "UPDATE memory_vectors SET is_deleted = 1, updated_at = :updated_at "
             "WHERE chroma_id = :chroma_id",
             {"updated_at": _now_str(), "chroma_id": chroma_id},
@@ -1500,7 +1518,7 @@ async def search_agent_memories(
 
     hits: list[dict[str, Any]] = []
     for index, chroma_id in enumerate(ids):
-        row = _fetch_one(
+        row = await _afetch_one(
             "SELECT memory_type, source_id, agent_id, is_deleted FROM memory_vectors "
             "WHERE chroma_id = :chroma_id AND user_id = :user_id",
             {"chroma_id": chroma_id, "user_id": user_id},
@@ -1545,7 +1563,7 @@ async def reindex_agent_memories(user_id: int, agent_id: int) -> dict[str, Any]:
     if not memories:
         return {"indexed": 0, "skipped": 0, "collection_name": collection_name}
 
-    rows = _fetch_all(
+    rows = await _afetch_all(
         "SELECT source_id, is_deleted FROM memory_vectors "
         "WHERE user_id = :user_id AND agent_id = :agent_id AND memory_type = :memory_type",
         {"user_id": user_id, "agent_id": agent_id, "memory_type": "agent_memory"},
@@ -1587,7 +1605,7 @@ async def reindex_agent_memories(user_id: int, agent_id: int) -> dict[str, Any]:
                 agent_id=agent_id,
                 content_preview=str(memory["content"]),
             )
-            _execute(
+            await _aexecute(
                 "UPDATE agent_memories SET vector_id = :vector_id "
                 "WHERE id = :memory_id AND user_id = :user_id",
                 {"vector_id": chroma_id, "memory_id": memory_id, "user_id": user_id},
@@ -1826,7 +1844,7 @@ async def sync_global_memory_vector(
     from app.services import vector_store
 
     chroma_id = _global_memory_chroma_id(int(memory_id))
-    row = _fetch_one(
+    row = await _afetch_one(
         "SELECT source_version, is_deleted, collection_name FROM memory_vectors "
         "WHERE chroma_id = :chroma_id AND user_id = :user_id",
         {"chroma_id": chroma_id, "user_id": int(user_id)},
@@ -1847,7 +1865,7 @@ async def sync_global_memory_vector(
 
     if action == "delete":
         vector_store.delete_vector(collection_name=collection_name, vector_id=chroma_id)
-        _execute(
+        await _aexecute(
             "UPDATE memory_vectors SET is_deleted = 1, source_version = :source_version, "
             "updated_at = :updated_at WHERE chroma_id = :chroma_id AND user_id = :user_id",
             {
@@ -1949,7 +1967,7 @@ async def search_global_memories(
 
     candidates: list[dict[str, Any]] = []
     for index, chroma_id in enumerate(ids):
-        row = _fetch_one(
+        row = await _afetch_one(
             "SELECT memory_type, source_id, is_deleted FROM memory_vectors "
             "WHERE chroma_id = :chroma_id AND user_id = :user_id",
             {"chroma_id": chroma_id, "user_id": user_id},
@@ -2055,7 +2073,7 @@ async def reindex_global_memories(
         pending = [item for item in candidates if item["chroma_id"] not in existing]
         degraded = False
     else:
-        rows = _fetch_all(
+        rows = await _afetch_all(
             "SELECT source_id, chroma_id, content_preview FROM memory_vectors "
             "WHERE user_id = :user_id AND memory_type = :memory_type AND is_deleted = 0",
             {"user_id": user_id, "memory_type": "global_memory"},
