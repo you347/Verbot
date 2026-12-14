@@ -70,6 +70,12 @@ class MemoryServiceImplReviewTest {
     @Mock
     private PythonInternalClient pythonInternalClient;
 
+    @Mock
+    private MemoryVectorSyncOutbox vectorSyncOutbox;
+
+    @Mock
+    private com.verbot.memory.repository.GlobalMemoryAuthorityRepository authorityRepository;
+
     private MemoryServiceImpl service;
 
     private MockedStatic<StpUtil> stpUtilMock;
@@ -84,7 +90,8 @@ class MemoryServiceImplReviewTest {
 
     @BeforeEach
     void setUp() {
-        service = new MemoryServiceImpl(globalMemoryMapper, agentMemoryMapper, agentMapper, pythonInternalClient);
+        service = new MemoryServiceImpl(globalMemoryMapper, agentMemoryMapper, agentMapper,
+                pythonInternalClient, vectorSyncOutbox, authorityRepository);
         stpUtilMock = Mockito.mockStatic(StpUtil.class);
         stpUtilMock.when(StpUtil::getLoginIdAsLong).thenReturn(USER_ID);
     }
@@ -252,7 +259,11 @@ class MemoryServiceImplReviewTest {
     @Test
     @DisplayName("手动添加：默认 approved，审核人=当前用户")
     void createGlobal_defaultApproved() {
-        when(globalMemoryMapper.insert(any(GlobalMemory.class))).thenReturn(1);
+        when(globalMemoryMapper.insert(any(GlobalMemory.class))).thenAnswer(invocation -> {
+            GlobalMemory inserted = invocation.getArgument(0);
+            inserted.setId(31L);
+            return 1;
+        });
         GlobalMemoryCreateRequest request = new GlobalMemoryCreateRequest();
         request.setCategory("preference");
         request.setContent("喜欢深色主题");

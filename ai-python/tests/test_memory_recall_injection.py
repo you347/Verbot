@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -536,3 +537,189 @@ def test_execute_system_prompt_contains_memory_section(monkeypatch: pytest.Monke
     # 不与 UNTRUSTED 边界混淆：记忆段在前，工具结果信任边界硬规则仍在且在后
     assert "工具结果信任边界" in content
     assert content.index(memory_block) < content.index("工具结果信任边界")
+# ---------------------------------------------------------------------------
+# 八、共享召回：Java 权威回读（CLC-R1 / R1-A，只补状态/权威回读用例）
+# ---------------------------------------------------------------------------
+
+_RECALL_VECTOR_DDL = (
+    "CREATE TABLE memory_vectors ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+    "memory_type TEXT NOT NULL, source_id INTEGER NOT NULL, agent_id INTEGER, "
+    "chroma_id TEXT NOT NULL UNIQUE, collection_name TEXT NOT NULL, "
+    "embedding_model TEXT NOT NULL, content_preview TEXT, "
+    "source_version INTEGER NOT NULL DEFAULT 0, "
+    "is_deleted INTEGER NOT NULL DEFAULT 0, created_at TEXT, updated_at TEXT)"
+)
+
+
+@pytest.fixture()
+def recall_engine(monkeypatch: pytest.MonkeyPatch):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+
+    from app.core import memory as memory_module
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    with engine.begin() as conn:
+        conn.execute(text(_RECALL_VECTOR_DDL))
+    monkeypatch.setattr(memory_module, "get_engine", lambda: engine)
+    yield engine
+    engine.dispose()
+
+
+class _RecallVectorStore:
+    def __init__(self, ids: list[str], documents: list[str]) -> None:
+        self.ids = ids
+        self.documents = documents
+        self.queries: list[dict[str, Any]] = []
+
+    def global_collection_name(self, user_id: int) -> str:
+        return f"user_{user_id}_global"
+
+    def query_similar(self, **kwargs: Any) -> dict[str, Any]:
+        self.queries.append(kwargs)
+        return {
+            "ids": [list(self.ids)],
+            "documents": [list(self.documents)],
+            "distances": [[0.1 for _ in self.ids]],
+        }
+
+
+def _patch_recall_store(
+    monkeypatch: pytest.MonkeyPatch, stub: _RecallVectorStore
+) -> None:
+    monkeypatch.setattr(
+        "app.services.vector_store.global_collection_name", stub.global_collection_name
+    )
+    monkeypatch.setattr("app.services.vector_store.query_similar", stub.query_similar)
+
+
+def _seed_recall_vector(engine, memory_id: int) -> str:
+    from sqlalchemy import text
+
+    chroma_id = f"global_memory:{memory_id}"
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO memory_vectors (user_id, memory_type, source_id, chroma_id, "
+                "collection_name, embedding_model, content_preview, source_version, is_deleted) "
+                "VALUES (7, 'global_memory', :source_id, :chroma_id, 'user_7_global', 'm', "
+                "'旧正文', 1, 0)"
+            ),
+            {"source_id": memory_id, "chroma_id": chroma_id},
+        )
+    return chroma_id
+
+
+def _run_memory(coro):
+    return run(coro)
+
+
+def test_shared_recall_only_returns_java_visible_ids(
+    recall_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core import memory as memory_module
+
+    ids = [_seed_recall_vector(recall_engine, 1), _seed_recall_vector(recall_engine, 2)]
+    # 1=pending/rejected/deleted/过期（Java 不返回），2=approved。
+    stub = _RecallVectorStore(ids, ["旧正文1", "旧正文2"])
+    _patch_recall_store(monkeypatch, stub)
+
+    async def _resolve(user_id: int, memory_ids: list[int]):
+        assert user_id == 7
+        assert memory_ids == [1, 2]
+        return {
+            2: {
+                "memory_id": 2,
+                "category": "preference",
+                "content": "Java 权威正文",
+                "version": 4,
+                "valid_until": None,
+            }
+        }
+
+    monkeypatch.setattr(memory_module, "_resolve_global_memories_authority", _resolve)
+
+    hits = _run_memory(memory_module.search_global_memories(7, "偏好", top_k=5))
+
+    assert [hit["source_id"] for hit in hits] == [2]
+    assert hits[0]["content"] == "Java 权威正文"
+    assert hits[0]["memory_version"] == 4
+    assert hits[0]["authority"] == "java"
+    assert memory_module.get_last_shared_recall_source() == "java"
+
+
+def test_shared_recall_overwrites_drifted_chroma_content(
+    recall_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core import memory as memory_module
+
+    chroma_id = _seed_recall_vector(recall_engine, 9)
+    stub = _RecallVectorStore([chroma_id], ["Chroma 旧正文（已漂移）"])
+    _patch_recall_store(monkeypatch, stub)
+
+    async def _resolve(user_id: int, memory_ids: list[int]):
+        return {
+            9: {
+                "memory_id": 9,
+                "category": "habit",
+                "content": "MySQL 新正文",
+                "version": 6,
+                "valid_until": None,
+            }
+        }
+
+    monkeypatch.setattr(memory_module, "_resolve_global_memories_authority", _resolve)
+
+    hits = _run_memory(memory_module.search_global_memories(7, "习惯"))
+
+    assert hits[0]["content"] == "MySQL 新正文"
+    assert "漂移" not in hits[0]["content"]
+
+
+def test_shared_recall_fails_closed_when_resolver_fails(
+    recall_engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from app.core import memory as memory_module
+
+    chroma_id = _seed_recall_vector(recall_engine, 9)
+    stub = _RecallVectorStore([chroma_id], ["Chroma 正文不得泄露"])
+    _patch_recall_store(monkeypatch, stub)
+
+    async def _resolve(user_id: int, memory_ids: list[int]):
+        raise RuntimeError("java down")
+
+    monkeypatch.setattr(memory_module, "_resolve_global_memories_authority", _resolve)
+    caplog.set_level(logging.WARNING, logger="app.core.memory")
+
+    hits = _run_memory(memory_module.search_global_memories(7, "偏好"))
+
+    assert hits == []
+    assert memory_module.get_last_shared_recall_source() == "java_verify_error"
+    assert "candidate_count=1" in caplog.text
+    assert "java_verify_error" not in caplog.text  # 日志只记 error_class，不冒充枚举标记
+    assert "Chroma 正文不得泄露" not in caplog.text
+    assert "java down" not in caplog.text
+
+
+def test_shared_recall_skips_expired_memory(
+    recall_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core import memory as memory_module
+
+    chroma_id = _seed_recall_vector(recall_engine, 11)
+    stub = _RecallVectorStore([chroma_id], ["过期正文"])
+    _patch_recall_store(monkeypatch, stub)
+
+    async def _resolve(user_id: int, memory_ids: list[int]):
+        # Java resolver 按 valid_until > NOW() 过滤，过期项不在返回集合中。
+        return {}
+
+    monkeypatch.setattr(memory_module, "_resolve_global_memories_authority", _resolve)
+
+    assert _run_memory(memory_module.search_global_memories(7, "偏好")) == []

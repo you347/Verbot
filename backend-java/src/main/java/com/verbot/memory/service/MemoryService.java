@@ -60,9 +60,11 @@ public interface MemoryService {
     MemorySemanticSearchData semanticSearch(String query, String scope, Long agentId, int topK);
 
     /**
-     * 重建当前用户的全局长期记忆向量索引（W3-A）。
+     * 全量对账当前用户的全局长期记忆索引（CLC-R1 / R1-A）。
      *
-     * <p>按 100 条分批转发 Python；只对缺失向量计费，重复调用应为幂等（indexed 逐次下降）。</p>
+     * <p>按批扫描全部记忆并写入同步箱：approved 且未删且未过期 → {@code upsert}，
+     * 其余（pending/rejected/deleted/过期）→ {@code delete}；由同步 worker 统一发送，
+     * 本方法不再逐条调用 Python。</p>
      */
     MemoryReindexData reindexGlobal();
 }

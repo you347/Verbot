@@ -65,6 +65,12 @@ class MemoryServiceImplSemanticSearchTest {
     @Mock
     private PythonInternalClient pythonInternalClient;
 
+    @Mock
+    private MemoryVectorSyncOutbox vectorSyncOutbox;
+
+    @Mock
+    private com.verbot.memory.repository.GlobalMemoryAuthorityRepository authorityRepository;
+
     private MemoryServiceImpl service;
 
     private MockedStatic<StpUtil> stpUtilMock;
@@ -79,7 +85,8 @@ class MemoryServiceImplSemanticSearchTest {
 
     @BeforeEach
     void setUp() {
-        service = new MemoryServiceImpl(globalMemoryMapper, agentMemoryMapper, agentMapper, pythonInternalClient);
+        service = new MemoryServiceImpl(globalMemoryMapper, agentMemoryMapper, agentMapper,
+                pythonInternalClient, vectorSyncOutbox, authorityRepository);
         stpUtilMock = Mockito.mockStatic(StpUtil.class);
         stpUtilMock.when(StpUtil::getLoginIdAsLong).thenReturn(USER_ID);
     }
