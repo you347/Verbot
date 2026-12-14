@@ -6,7 +6,7 @@
  *       选择后自动用文件夹名填充项目名（用户可改）。
  */
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import { useProjectStore } from '@/stores/project'
 import type { ProjectItem } from '@/api/projects'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'

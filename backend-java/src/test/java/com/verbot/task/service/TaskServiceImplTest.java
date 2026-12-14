@@ -448,8 +448,8 @@ class TaskServiceImplTest {
     }
 
     @Test
-    @DisplayName("改预算：已停下（error）的允许改 —— 值本身由 e2e 校验，这里只挡回归")
-    void update_budgetAllowedWhenStopped() {
+    @DisplayName("预算功能已移除：更新接口忽略 tokenBudget（不落库、不报错）")
+    void update_budgetIgnored() {
         Task stopped = task(80L, 1L, 5L, "error");
         stopped.setTokenBudget(100);
         when(taskMapper.selectOne(any())).thenReturn(stopped);
@@ -460,36 +460,6 @@ class TaskServiceImplTest {
 
         service.updateTask(1L, 80L, request);
 
-        verify(taskMapper).update(isNull(), any());
-    }
-
-    @Test
-    @DisplayName("改预算：执行中的任务拒绝（预算已进图状态，改库不会影响本轮）")
-    void update_budgetRejectedWhileExecuting() {
-        when(taskMapper.selectOne(any())).thenReturn(task(81L, 1L, 5L, "executing"));
-
-        TaskUpdateRequest request = new TaskUpdateRequest();
-        request.setTokenBudget(5000);
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.updateTask(1L, 81L, request));
-
-        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
-        verify(taskMapper, org.mockito.Mockito.never()).update(any(), any());
-    }
-
-    @Test
-    @DisplayName("改预算：非正整数 → 40001，不落库")
-    void update_budgetRejectedWhenNonPositive() {
-        when(taskMapper.selectOne(any())).thenReturn(task(82L, 1L, 5L, "error"));
-
-        TaskUpdateRequest request = new TaskUpdateRequest();
-        request.setTokenBudget(0);
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.updateTask(1L, 82L, request));
-
-        assertEquals(ResultCode.PARAM_INVALID.getCode(), ex.getCode());
         verify(taskMapper, org.mockito.Mockito.never()).update(any(), any());
     }
 

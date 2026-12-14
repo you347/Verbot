@@ -2,8 +2,11 @@ package com.verbot.auth.dto.request;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Past;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+
+import java.time.LocalDate;
 
 /**
  * 用户注册请求体。
@@ -39,6 +42,10 @@ public class RegisterRequest {
     /** 邮箱（推荐绑定，用户可跳过；为空表示不绑定）。 */
     @Email(message = "邮箱格式错误")
     private String email;
+
+    /** 生日（可选；填写时必须早于今天且年龄大于 8 岁，由注册服务进一步校验）。 */
+    @Past(message = "生日必须早于今天")
+    private LocalDate birthday;
 
     public String getUsername() {
         return username;
@@ -78,5 +85,13 @@ public class RegisterRequest {
 
     public void setEmail(String email) {
         this.email = email;
+    }
+
+    public LocalDate getBirthday() {
+        return birthday;
+    }
+
+    public void setBirthday(LocalDate birthday) {
+        this.birthday = birthday;
     }
 }

@@ -286,6 +286,11 @@ export async function request<T>(
 ): Promise<T> {
   const response_type = options.responseType ?? 'json'
   const request_config: AxiosRequestConfig = { ...config, responseType: response_type }
+  // 登录/注册/验证码本身就是“失败要告诉用户”的入口，401 也要显示具体原因；
+  // 其他接口的 401 统一由 main.ts 的未授权回调提示“登录已过期”。
+  const auth_entry = /\/api\/v1\/auth\/(login|register|reset-password|send-code)/.test(
+    config.url ?? ''
+  )
   // FormData 上传：实例默认 Content-Type 是 application/json，
   // axios 会把 FormData 转成 JSON 导致后端收不到文件；这里显式标为 multipart，
   // 浏览器 XHR 适配器会把该头置空并自动补 boundary。
@@ -300,7 +305,10 @@ export async function request<T>(
     response = await service.request<ApiResponse<T>>(request_config)
   } catch (error) {
     const { code, message } = await resolveError(error)
-    if (!options.silent) {
+    if (
+      !options.silent &&
+      (auth_entry || (code !== 401 && code !== ErrorCode.UNAUTHORIZED))
+    ) {
       ElMessage.error(message)
     }
     throw new ApiError(code, message)
@@ -315,7 +323,7 @@ export async function request<T>(
     if (body.code === ErrorCode.UNAUTHORIZED) {
       handleUnauthorized()
     }
-    if (!options.silent) {
+    if (!options.silent && (auth_entry || body.code !== ErrorCode.UNAUTHORIZED)) {
       ElMessage.error(body.message || '请求失败')
     }
     throw new ApiError(body.code, body.message)

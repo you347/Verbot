@@ -2,7 +2,10 @@
 /**
  * 统一空态：符号 + 标题 + 说明 + 可选操作按钮。
  * 制图风格：不用插画，用几何符号（◇ ▤ ○ 等），保持和整体设计系统一致。
+ * 行动按钮用 beUI ExpandingArrowButton：悬停/聚焦时胶囊展开并拖出点状箭头。
  */
+import ExpandingCtaHost from '@/components/ui/ExpandingCtaHost.vue'
+
 interface Props {
   /** 几何符号（默认 ◇） */
   mark?: string
@@ -31,15 +34,12 @@ withDefaults(defineProps<Props>(), {
     <span class="es__mark" aria-hidden="true">{{ mark }}</span>
     <p class="es__title">{{ title }}</p>
     <p v-if="desc" class="es__desc">{{ desc }}</p>
-    <button
+    <ExpandingCtaHost
       v-if="actionLabel && onAction"
-      v-ripple
-      type="button"
-      class="es__act"
-      @click="onAction"
-    >
-      {{ actionLabel }}
-    </button>
+      class="es__cta"
+      :label="actionLabel"
+      @click="onAction?.()"
+    />
   </div>
 </template>
 
@@ -87,29 +87,8 @@ withDefaults(defineProps<Props>(), {
   color: var(--text-3);
 }
 
-.es__act {
+.es__cta {
   margin-top: var(--sp-2);
-  height: 32px;
-  padding: 0 var(--sp-3);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: transparent;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  color: var(--text-2);
-  transition:
-    background var(--dur-mid) var(--ease-out),
-    border-color var(--dur-mid) var(--ease-out),
-    color var(--dur-mid) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-}
-.es__act:hover {
-  background: var(--surface-2);
-  color: var(--text);
-  border-color: var(--text-3);
-}
-.es__act:active {
-  transform: translateY(1px) scale(0.985);
 }
 
 /* 降低动效：系统开启「减少动态效果」时一律立即到位 */

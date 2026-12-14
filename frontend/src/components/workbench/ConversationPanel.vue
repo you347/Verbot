@@ -13,7 +13,7 @@
  * P4.5 变更：消息流按**会话**合并（跨 task），每个 task 边界渲染任务卡片；
  *            思考链/工具卡只属于当前任务（header），历史轮次只保留消息本体。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { format_time_hm } from '@/utils/format'
 import { useStreamFollow } from '@/composables/useStreamFollow'
 import TaskCard from './TaskCard.vue'
@@ -24,6 +24,10 @@ import { useEventTraceStore } from '@/stores/eventTrace'
 import ToolCallCard from './ToolCallCard.vue'
 import InlineToolApproval from './InlineToolApproval.vue'
 import InlinePlanCard from './InlinePlanCard.vue'
+import TaskFailureNoticeHost from './TaskFailureNoticeHost.vue'
+import MessageMetaHost from './MessageMetaHost.vue'
+import ChatTurnRailHost from './ChatTurnRailHost.vue'
+import type { ChatTurnItem } from '@/react/zones/ChatTurnRail'
 import ExecutionTree from './ExecutionTree.vue'
 import { buildThinkingChain } from './thinkingChainMapper'
 import { verification_index_from_events } from './verification'
@@ -349,14 +353,83 @@ function rich_blocks(content: string): RichSeg[][] {
     )
 }
 
-/** 复制消息（真实剪贴板；失败可见提示） */
-async function copy_message(content: string): Promise<void> {
+/**
+ * 复制消息（真实剪贴板）。
+ * 成功不再弹 toast —— 按钮自己在「复制 ↔ 已复制」之间换图标和文案。
+ */
+const copied_key = ref('')
+let copied_timer: ReturnType<typeof setTimeout> | null = null
+
+function message_key(m: WorkbenchMessage, idx: number): string {
+  return `${m.id}-${idx}`
+}
+
+/**
+ * 写剪贴板：优先 async Clipboard API；在无权限 / 非安全上下文（内嵌窗口、
+ * 浏览器策略收紧）时退回 execCommand，避免「点了没反应」。
+ */
+async function write_clipboard(text: string): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(content)
-    ElMessage.success('已复制')
+    await navigator.clipboard.writeText(text)
+    return true
   } catch {
-    ElMessage.error('复制失败，请手动选择文本')
+    // 继续尝试旧接口
   }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.top = '-1000px'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+async function copy_message(content: string, key: string): Promise<void> {
+  const ok = await write_clipboard(content)
+  if (!ok) {
+    ElMessage.error('复制失败，请手动选择文本')
+    return
+  }
+  copied_key.value = key
+  if (copied_timer) clearTimeout(copied_timer)
+  copied_timer = setTimeout(() => {
+    copied_key.value = ''
+    copied_timer = null
+  }, 1600)
+}
+
+/** 右侧轮次 rail：只按用户消息打点（第 N 轮），用于回看与跳转 */
+const user_turns = computed<ChatTurnItem[]>(() => {
+  const out: ChatTurnItem[] = []
+  let index = 0
+  for (const m of props.messages) {
+    if (m.role !== 'user' || m.id <= 0) continue
+    index += 1
+    out.push({
+      id: m.id,
+      index,
+      excerpt: m.content.replace(/\s+/g, ' ').trim().slice(0, 120) || '（空消息）',
+      time: format_time_hm(m.created_at)
+    })
+  }
+  return out
+})
+const active_turn_id = computed(() => user_turns.value.at(-1)?.id ?? null)
+
+/** 点击 rail 刻度：把对应 user 消息滚到视口顶部 */
+function jump_to_message(message_id: number): void {
+  const target = stream_ref.value?.querySelector<HTMLElement>(
+    `[data-message-id="${message_id}"]`
+  )
+  target?.scrollIntoView({ block: 'start', behavior: 'smooth' })
 }
 
 /** task_id → 任务卡片（真实 TaskListItem；不在本次拉取范围内时缺失） */
@@ -448,6 +521,10 @@ function scroll_to_bottom_initial(): void {
 }
 onMounted(scroll_to_bottom_initial)
 
+onBeforeUnmount(() => {
+  if (copied_timer) clearTimeout(copied_timer)
+})
+
 /** SE-5：把滚动容器暴露给 Dashboard 的 useTurnNav（不在本组件内另建导航实现） */
 defineExpose({ scroll_el: () => stream_ref.value })
 </script>
@@ -455,8 +532,9 @@ defineExpose({ scroll_el: () => stream_ref.value })
 <template>
   <section class="conv">
     <!-- 加载 / 失败 可见状态 -->
-    <div v-if="loading" class="conv__state">加载任务详情中…</div>
-    <div v-else-if="error" class="conv__state is-error">加载失败：{{ error }}</div>
+    <!-- 错误优先：请求已失败时不能再显示“加载中”，否则两个状态互相矛盾 -->
+    <div v-if="error" class="conv__state is-error">加载失败：{{ error }}</div>
+    <div v-else-if="loading" class="conv__state">加载任务详情中…</div>
 
     <div ref="stream_ref" class="stream">
       <div class="stream__inner">
@@ -508,6 +586,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
               <span class="thinking__dot" />
               <span class="thinking__dot" />
               <span class="thinking__dot" />
+              <span class="thinking__label">正在思考</span>
             </div>
           </div>
 
@@ -526,15 +605,13 @@ defineExpose({ scroll_el: () => stream_ref.value })
               class="se-steered-badge"
               data-se-steered-badge
             >{{ steered_text(m.metadata) }}</span>
-            <div class="acts">
-              <span class="acts__time">{{ format_time_hm(m.created_at) }}</span>
-              <button type="button" class="act" aria-label="复制这条消息" title="复制" @click="copy_message(m.content)">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="9" y="9" width="11" height="11" rx="2" />
-                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-                </svg>
-              </button>
-            </div>
+            <MessageMetaHost
+              role="user"
+              align="right"
+              :time="format_time_hm(m.created_at)"
+              :copied="copied_key === message_key(m, idx)"
+              @copy="copy_message(m.content, message_key(m, idx))"
+            />
           </div>
 
           <!-- 系统提示：弱化（13px + 次级色），不当正文 -->
@@ -581,14 +658,12 @@ defineExpose({ scroll_el: () => stream_ref.value })
                 </template>
               </p>
             </div>
-            <div class="acts acts--left">
-              <button type="button" class="act" aria-label="复制这条回复" title="复制" @click="copy_message(m.content)">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="9" y="9" width="11" height="11" rx="2" />
-                  <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-                </svg>
-              </button>
-            </div>
+            <MessageMetaHost
+              role="agent"
+              align="left"
+              :copied="copied_key === message_key(m, idx)"
+              @copy="copy_message(m.content, message_key(m, idx))"
+            />
           </div>
         </template>
 
@@ -637,18 +712,13 @@ defineExpose({ scroll_el: () => stream_ref.value })
           </div>
         </div>
 
-        <!-- 失败原因：不折叠、不外藏 -->
-        <div v-if="task_error" class="failure">
-          <div class="failure__label">失败原因</div>
-          <p class="failure__text">{{ task_error }}</p>
-        </div>
-        <div v-else-if="failed_step" class="failure">
-          <div class="failure__label">失败步骤</div>
-          <p class="failure__text">
-            步骤 {{ failed_step.step_order }} · {{ failed_step.tool_used || '工具' }}：
-            {{ failed_step.output_result || failed_step.description }}
-          </p>
-        </div>
+        <!-- 失败提示：友好摘要 + 折叠原始详情（beUI Alert + Collapsible） -->
+        <TaskFailureNoticeHost
+          v-if="task_error || failed_step"
+          :error="task_error"
+          :failed_step="failed_step"
+          :result_summary="header?.result_summary"
+        />
 
         <!-- Wave 2：当前任务的待确认计划（就地确认；无计划时整块不渲染，与内联审批相邻）
              计划是执行的前置门禁，因此排在工具审批之前 -->
@@ -662,6 +732,11 @@ defineExpose({ scroll_el: () => stream_ref.value })
           :other_tasks_count="other_task_approvals"
         />
       </div>
+    </div>
+
+    <!-- 右侧竖向轮次 rail：按用户消息打点，悬停预览、点击回跳（宽屏才显示） -->
+    <div v-if="user_turns.length > 1" class="conv__rail">
+      <ChatTurnRailHost :items="user_turns" :active-id="active_turn_id" @select="jump_to_message" />
     </div>
 
     <!-- 离底超过 120px 才出现：新消息不再抢视线，但留一个回去的出口 -->
@@ -895,6 +970,11 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .thinking__dot:nth-child(3) {
   animation-delay: 0.24s;
 }
+.thinking__label {
+  color: var(--text-3, #9b9b9b);
+  font-size: 12px;
+  line-height: 18px;
+}
 @keyframes thinking-bounce {
   0%,
   80%,
@@ -927,26 +1007,6 @@ defineExpose({ scroll_el: () => stream_ref.value })
   font-size: 12px;
   font-weight: 500;
   color: var(--text-3, #9b9b9b);
-}
-
-.failure {
-  padding: 12px 14px;
-  border-radius: var(--radius-lg, 12px);
-  background: var(--st-error-tint, rgba(255, 90, 71, 0.14));
-  border: 1px solid color-mix(in srgb, var(--st-error, #ff5a47) 38%, transparent);
-}
-.failure__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--st-error, #ff5a47);
-}
-.failure__text {
-  margin: 4px 0 0;
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--text, #ececec);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* 任务边界卡片（P4.5）：一行说清「第几轮 · 任务标题 · 状态 · 开始时间」 */
@@ -1006,6 +1066,27 @@ defineExpose({ scroll_el: () => stream_ref.value })
   text-decoration: underline;
 }
 
+/* 右侧竖向轮次 rail：只做导航，不参与滚动内容布局 */
+.conv__rail {
+  position: absolute;
+  top: 20px;
+  right: 2px;
+  bottom: 64px;
+  z-index: 6;
+  width: 60px;
+  pointer-events: none;
+}
+.conv__rail > * {
+  height: 100%;
+  pointer-events: auto;
+}
+/* 窄屏让位给正文：轮次导航收起（仍可用「跳至最新」） */
+@media (max-width: 1180px) {
+  .conv__rail {
+    display: none;
+  }
+}
+
 /* 跳至最新 */
 .jump-latest {
   position: absolute;
@@ -1049,6 +1130,20 @@ defineExpose({ scroll_el: () => stream_ref.value })
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* 触屏：消息操作与「跳至最新」补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .acts {
+    gap: 4px;
+  }
+  .act {
+    width: 44px;
+    height: 44px;
+  }
+  .jump-latest {
+    height: 44px;
   }
 }
 

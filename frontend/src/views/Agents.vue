@@ -27,6 +27,7 @@ import MultiAgentPanel from '@/components/MultiAgentPanel.vue'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 import { useAgentStore } from '@/stores/agent'
 import { useModelStore } from '@/stores/model'
 import { listApiKeys, type ApiKey } from '@/api/auth'
@@ -935,7 +936,7 @@ async function handle_remove(): Promise<void> {
             <el-input-number v-model="form.temperature" :min="0" :max="2" :step="0.1" />
           </el-form-item>
           <el-form-item label="启用记忆">
-            <el-switch v-model="form.memory_enabled" />
+            <SwitchHost v-model="form.memory_enabled" />
           </el-form-item>
         </div>
       </el-form>

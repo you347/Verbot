@@ -15,12 +15,16 @@
  * - 三个按钮的视觉权重不同：拒绝是描边、允许一次是主色、本任务内允许是次级。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ReactIsland from '@/components/react/ReactIsland.vue'
 import {
   useTaskStore,
   type ToolPermissionDecision,
   type ToolPermissionRequest,
   type ToolPermissionStatus
 } from '@/stores/task'
+
+/** 稳定 loader：避免 ReactIsland 重复 import */
+const load_tool_approval = () => import('@/react/beui-host/adapters/ToolApprovalCard')
 
 const task_store = useTaskStore()
 
@@ -93,11 +97,23 @@ const risk_label = computed(() => {
 
 const is_submitting = computed(() => current.value?.status === 'submitting')
 
-/** 提交中 / 已收口（expired 等）时三按钮全部禁用（防重复点击） */
-const actions_disabled = computed(() => {
+/** beUI ToolApproval 的投影：状态机/倒计时/重试仍留在本组件，adapter 只渲染 */
+const approval_island_props = computed(() => {
   const request = current.value
-  if (!request) return true
-  return request.status !== 'requested' && request.status !== 'failed'
+  if (!request) return {}
+  return {
+    tool: request.tool || '',
+    command: command_text.value,
+    workspace: request.workspace_path || '—',
+    risk: risk_label.value,
+    remainingSeconds: remaining(request),
+    status: request.status,
+    reason: request.reason || '',
+    error: request.error || '',
+    onApprove: () => void decide('allow_once'),
+    onAllowTask: () => void decide('allow_task'),
+    onDeny: () => void decide('deny')
+  }
 })
 
 watch(
@@ -229,24 +245,11 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="tp__body">
-            <pre class="tp__cmd mono">{{ command_text }}</pre>
-
-            <dl class="tp__meta">
-              <div>
-                <dt class="mono">工作区</dt>
-                <dd class="mono" :title="current.workspace_path">{{ current.workspace_path || '—' }}</dd>
-              </div>
-              <div>
-                <dt>风险等级</dt>
-                <dd class="mono" :class="{ 'is-risk': !!current.risk }">{{ risk_label }}</dd>
-              </div>
-              <div>
-                <dt>剩余</dt>
-                <dd class="mono" :class="{ 'is-urgent': remaining(current) <= 15 }">
-                  {{ remaining(current) }}s
-                </dd>
-              </div>
-            </dl>
+            <ReactIsland
+              :module="load_tool_approval"
+              :component-props="approval_island_props"
+              class="tp__approval"
+            />
 
             <!-- V2-A1：当前请求自己的状态（requested/submitting/failed/expired） -->
             <p class="tp__state">
@@ -254,10 +257,6 @@ onBeforeUnmount(() => {
                 {{ label_of(current.status) }}
               </span>
               <span v-if="is_submitting" class="tp__state-hint">正在提交，请勿重复点击…</span>
-            </p>
-
-            <p v-if="current.reason" class="tp__hint tp__hint--reason">
-              服务端说明：{{ current.reason }}
             </p>
 
             <!-- 失败保留原请求 + 原因 + 重试（不吞错） -->
@@ -278,35 +277,7 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
-          <footer class="tp__foot">
-            <button
-              v-ripple
-              type="button"
-              class="tp__btn tp__btn--deny"
-              :disabled="actions_disabled"
-              @click="decide('deny')"
-            >
-              拒绝
-            </button>
-            <button
-              v-ripple
-              type="button"
-              class="tp__btn"
-              :disabled="actions_disabled"
-              @click="decide('allow_task')"
-            >
-              本任务内允许
-            </button>
-            <button
-              v-ripple
-              type="button"
-              class="tp__btn tp__btn--primary"
-              :disabled="actions_disabled"
-              @click="decide('allow_once')"
-            >
-              允许一次
-            </button>
-          </footer>
+
         </section>
       </div>
     </Transition>

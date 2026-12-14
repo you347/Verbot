@@ -363,6 +363,33 @@ def decide_completion(results: Sequence[VerificationResult]) -> CompletionDecisi
     )
 
 
+def supersede_retried_failures(
+    results: Sequence[VerificationResult],
+) -> tuple[VerificationResult, ...]:
+    """同一工具的「下一次执行」成功时，覆盖此前工具自报失败的阻断记录。
+
+    口径（2026-12-13，用户确认「允许重试覆盖」）：
+
+    1. 只覆盖 ``failed`` 且原因以「工具自报失败」开头的记录；
+       ``unverified`` / 探针 failed 说明副作用仍未确认，保持阻断。
+    2. 只看该工具的**下一次**校验：下一次为 verified/skipped 才算重试成功；
+       下一次仍 failed 则保留原阻断，避免把连续失败吞掉。
+    3. ``task_events`` 里的失败审计记录不删除；本函数只影响任务完成判定。
+    """
+    ordered = list(results)
+    kept: list[VerificationResult] = []
+    for index, item in enumerate(ordered):
+        if item.status == "failed" and item.reason.startswith("工具自报失败"):
+            next_same_tool = next(
+                (row for row in ordered[index + 1 :] if row.tool == item.tool),
+                None,
+            )
+            if next_same_tool is not None and next_same_tool.status in ("verified", "skipped"):
+                continue
+        kept.append(item)
+    return tuple(kept)
+
+
 def register_policy(
     registry: dict[str, VerificationSpec],
     spec: VerificationSpec,

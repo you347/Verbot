@@ -560,6 +560,13 @@ function open_drawer(): void {
   margin-top: 8px;
 }
 
+/* 触屏：卡内停止/重试补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .se-task-card__act {
+    height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .se-task-card__arrow {
     transition: none;

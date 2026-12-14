@@ -5,17 +5,21 @@
  * 说明：四类作用域各自可调字体族与字号；修改即时写入 CSS 变量并持久化到 localStorage。
  */
 import { computed } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import { DEFAULT_FONTS, useUiStore } from '@/stores/ui'
 import AppIcon from '@/components/shell/AppIcon.vue'
 
 const ui = useUiStore()
 
-/** 可选字体族（系统常见中文字体栈，不引入外部字体下载） */
+/** 可选字体族：默认走 beUI 字体层（Inter Variable），其余为系统中文字体回退 */
 const FAMILY_OPTIONS = [
   {
-    label: 'Barlow + 系统中文字体（默认）',
-    value: "'Barlow', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
+    label: 'Inter（beUI 默认）',
+    value: "'Inter Variable', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
+  },
+  {
+    label: 'Plus Jakarta Sans（标题字体）',
+    value: "'Plus Jakarta Sans Variable', 'Inter Variable', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif"
   },
   {
     label: '系统无衬线',
@@ -23,11 +27,14 @@ const FAMILY_OPTIONS = [
   },
   { label: '微软雅黑', value: "'Microsoft YaHei', 'PingFang SC', sans-serif" },
   { label: '苹方 / 思源黑体', value: "'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif" },
-  { label: '等宽（JetBrains Mono）', value: "'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace" }
+  { label: '等宽（JetBrains Mono）', value: "'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace" }
 ]
 
 const CODE_FAMILY_OPTIONS = [
-  { label: 'JetBrains Mono（默认）', value: "'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace" },
+  {
+    label: 'JetBrains Mono（beUI 默认）',
+    value: "'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace"
+  },
   { label: 'Cascadia Code', value: "'Cascadia Code', 'Cascadia Mono', ui-monospace, monospace" },
   { label: 'Consolas', value: "Consolas, 'Courier New', monospace" },
   { label: '系统等宽', value: 'ui-monospace, monospace' }
@@ -53,7 +60,7 @@ function reset_fonts(): void {
 
 function reset_all(): void {
   ui.resetFonts()
-  ui.setSidebarWidth(272)
+  ui.setSidebarWidth(208)
   ElMessage.success('外观设置已恢复默认')
 }
 </script>

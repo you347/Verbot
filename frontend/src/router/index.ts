@@ -76,13 +76,21 @@ const routes: RouteRecordRaw[] = [
           {
             path: 'models',
             name: 'settings_models',
-            component: () => import('@/views/Models.vue'),
+            // React 重构页：src/react/pages/Models.tsx
+            component: () =>
+              import('@/react/host/createReactPage').then((m) =>
+                m.createReactPage(() => import('@/react/pages/Models'))
+              ),
             meta: { title: '模型与思考' }
           },
           {
             path: 'tools',
             name: 'settings_tools',
-            component: () => import('@/views/Tools.vue'),
+            // React 重构样板页：页面本体在 src/react/pages/Tools.tsx
+            component: () =>
+              import('@/react/host/createReactPage').then((m) =>
+                m.createReactPage(() => import('@/react/pages/Tools'))
+              ),
             meta: { title: '工具中心' }
           },
           {
@@ -119,7 +127,11 @@ const routes: RouteRecordRaw[] = [
           {
             path: 'help',
             name: 'settings_help',
-            component: () => import('@/views/Help.vue'),
+            // React 重构页：src/react/pages/Help.tsx
+            component: () =>
+              import('@/react/host/createReactPage').then((m) =>
+                m.createReactPage(() => import('@/react/pages/Help'))
+              ),
             meta: { title: '帮助与关于' }
           }
         ]
@@ -285,6 +297,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, title: '悬浮助手' }
   },
   {
+    // beUI 组件廊（React 岛）：验证内置组件在 Verbot 主题下可用。
+    // 不挂 AppLayout，避免 Vue 全局样式干扰 React 组件测量。
+    path: '/beui',
+    name: 'beui',
+    component: () => import('@/views/BeUIGallery.vue'),
+    meta: { requiresAuth: false, title: 'beUI 组件库' }
+  },
+  {
     // 兜底：未匹配路径回工作台
     path: '/:pathMatch(.*)*',
     redirect: '/dashboard'
@@ -319,6 +339,29 @@ router.beforeEach((to) => {
 router.afterEach((to) => {
   const title = to.meta.title as string | undefined
   document.title = title ? `${title} · ${APP_TITLE}` : APP_TITLE
+})
+
+/**
+ * 懒加载 chunk 失效兜底：前端每次重建都会换掉带哈希的资源文件，
+ * 仍开着旧页面的客户端点击「设置 / 需要我」这类懒加载路由时，
+ * 动态 import 会 404，表现为「按钮点了没反应」。
+ * 检测到这类错误就整页重载一次，拿到新的 index.html 与资源清单。
+ */
+const CHUNK_RELOAD_KEY = 'verbot.chunk-reload'
+
+router.onError((error, to) => {
+  const message = error instanceof Error ? error.message : String(error)
+  const chunk_failed =
+    /dynamically imported module|Importing a module script failed|Failed to fetch/i.test(message)
+  if (!chunk_failed) return
+  try {
+    // 同一路径只重载一次，避免资源真的缺失时无限刷新
+    if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === to.fullPath) return
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, to.fullPath)
+  } catch {
+    /* 隐私模式拿不到 sessionStorage：直接重载 */
+  }
+  window.location.assign(to.fullPath)
 })
 
 export default router

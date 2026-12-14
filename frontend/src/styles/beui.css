@@ -1,0 +1,286 @@
+/**
+ * beUI 组件库的样式入口（被 React 岛按需加载，不进 Vue 侧全局 CSS）。
+ *
+ * 三条硬约束：
+ *   1. 不引入 Tailwind preflight —— 那会把 Element Plus 与 Verbot 既有排版整体重置；
+ *      改为在 `.vb-beui` 作用域内做等价的局部重置。
+ *   2. 主题令牌挂在 `.vb-beui` 而不是 `:root` —— Verbot 的 theme.css 已经在 `:root`
+ *      定义了 `--border / --border-strong / --accent / --ring`，直接覆盖会改坏既有界面。
+ *   3. 只扫描 src/react/beui —— 否则 Vue 模板里的字符串会被当成类名，CSS 体积暴涨。
+ */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@source "../react";
+/* font-display / font-sans / font-mono 需要被扫描到才会生成工具类；
+   Vue 模板不在 @source 范围，这里显式登记，保证全局类可生成。 */
+@source inline("font-display font-sans font-mono");
+
+/* Verbot 用 data-theme 切换主题；beUI 的 dark: 变体必须跟随 .dark 祖先类，
+   而不是操作系统 prefers-color-scheme。 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* 移动端输入控件 >= 16px，避免 iOS 聚焦时自动放大页面 */
+@media (max-width: 767px) {
+  .vb-beui input,
+  .vb-beui textarea,
+  .vb-beui select {
+    font-size: 16px;
+  }
+}
+
+/* 触屏：审批卡内的详情/允许/拒绝等操作至少 44px 高 */
+@media (max-width: 767px), (pointer: coarse) {
+  .vb-beui .vb-touch-actions button {
+    min-height: 44px;
+  }
+}
+
+/* ============ 1. 令牌（原 beUI theme.css 的 :root，改为 .vb-beui） ============ */
+
+.vb-beui {
+  /* Base palette */
+  --background: oklch(99% 0 0);
+  --foreground: oklch(15% 0 0);
+  --card: oklch(97% 0 0);
+  --muted-foreground: oklch(50% 0 0);
+  --border: oklch(15% 0 0 / 0.06);
+  /* beUI extensions */
+  --border-strong: oklch(15% 0 0 / 0.12);
+  --accent-fg: oklch(15% 0 0);
+  --neon: oklch(80% 0.22 145);
+  --danger: oklch(62% 0.22 25);
+  --success: oklch(70% 0.18 155);
+  --warning: oklch(78% 0.18 75);
+  --glass-bg: oklch(99% 0 0 / 0.55);
+  --glass-border: oklch(15% 0 0 / 0.08);
+  --glass-strong-bg: rgb(255 255 255 / 0.7);
+  --glass-thin-bg: rgb(255 255 255 / 0.45);
+  /* shadcn semantic tokens */
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --secondary: var(--card);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--card);
+  --accent: oklch(72% 0.18 195);
+  --accent-foreground: var(--accent-fg);
+  --destructive: var(--danger);
+  --input: var(--border);
+  --ring: var(--border-strong);
+}
+
+/* Verbot 用 data-theme 切主题；.vb-beui.dark 由 <BeUISurface> 同步挂上。 */
+.vb-beui.dark {
+  --background: #151515;
+  --foreground: oklch(96% 0 0);
+  --card: #1c1c1c;
+  --muted-foreground: oklch(62% 0 0);
+  --border: rgb(255 255 255 / 0.05);
+  --border-strong: rgb(255 255 255 / 0.1);
+  --accent: oklch(80% 0.18 195);
+  --accent-fg: #151515;
+  --primary: #f5f5f5;
+  --primary-foreground: #151515;
+  --glass-bg: rgb(28 28 28 / 0.55);
+  --glass-border: rgb(255 255 255 / 0.08);
+  --glass-strong-bg: rgb(28 28 28 / 0.6);
+  --glass-thin-bg: rgb(21 21 21 / 0.45);
+}
+
+@theme inline {
+  /* ── beUI 字体层（与 theme.css 的 :root 令牌一一对应）──
+     Inter = 正文/UI，Plus Jakarta Sans = 标题，JetBrains Mono = 代码。 */
+  --font-sans: var(--font-ui), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-code), ui-monospace, monospace;
+  --font-display: var(--font-head), var(--font-ui), ui-sans-serif, system-ui, sans-serif;
+
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-neon: var(--neon);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* ── Verbot 设计令牌映射：React 页面沿用既有视觉，不另起一套皮肤 ──
+     这些值来自 styles/theme.css 的 :root / [data-theme]，随应用主题自动切换。 */
+  --color-vb-bg: var(--bg);
+  --color-vb-surface: var(--surface);
+  --color-vb-surface-2: var(--surface-2);
+  --color-vb-surface-hover: var(--surface-hover);
+  --color-vb-elevated: var(--surface-elevated);
+  --color-vb-text: var(--text);
+  --color-vb-text-2: var(--text-2);
+  --color-vb-text-3: var(--text-3);
+  /* 不能引用 --border/--accent：它们在 .vb-beui 内被 beUI 令牌覆盖。
+     使用 theme.css 保留的 raw 值，避免 vb-accent 变成 beUI 青色。 */
+  --color-vb-border: var(--vb-border-raw);
+  --color-vb-border-strong: var(--vb-border-strong-raw);
+  --color-vb-accent: var(--vb-accent-raw);
+  --color-vb-accent-tint: var(--accent-tint);
+  --color-vb-running: var(--st-running);
+  --color-vb-done: var(--st-done);
+  --color-vb-waiting: var(--st-waiting);
+  --color-vb-error: var(--st-error);
+  --font-vb-mono: var(--font-mono);
+  --radius-vb-sm: 6px;
+  --radius-vb-md: 8px;
+  --radius-vb-lg: 12px;
+  --radius-vb-xl: 16px;
+}
+
+@theme {
+  --animate-marquee: marquee 30s linear infinite;
+  --animate-marquee-vertical: marquee-vertical 30s linear infinite;
+  --animate-shimmer: shimmer 2.5s linear infinite;
+
+  @keyframes marquee {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(calc(-100% - var(--gap, 1rem)));
+    }
+  }
+  @keyframes marquee-vertical {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      transform: translateY(calc(-100% - var(--gap, 1rem)));
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+}
+
+/* ============ 2. 作用域内的 preflight 等价物 ============ */
+
+@layer base {
+  .vb-beui,
+  .vb-beui *,
+  .vb-beui ::before,
+  .vb-beui ::after {
+    box-sizing: border-box;
+    border-width: 0;
+    border-style: solid;
+    border-color: currentColor;
+  }
+
+  .vb-beui {
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+    tab-size: 4;
+  }
+
+  .vb-beui :where(h1, h2, h3, h4, h5, h6, p, blockquote, figure, hr, pre) {
+    margin: 0;
+  }
+  .vb-beui :where(h1, h2, h3, h4, h5, h6) {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+  .vb-beui :where(ul, ol) {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .vb-beui :where(dl, dd) {
+    margin: 0;
+  }
+  .vb-beui :where(button, input, optgroup, select, textarea) {
+    margin: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    background: transparent;
+  }
+  .vb-beui :where(button, [type='button'], [type='reset'], [type='submit']) {
+    -webkit-appearance: button;
+    appearance: button;
+    cursor: pointer;
+    text-transform: none;
+  }
+  .vb-beui :where(button:disabled) {
+    cursor: default;
+  }
+  .vb-beui :where(textarea) {
+    resize: vertical;
+  }
+  .vb-beui :where(img, svg, video, canvas, audio, iframe, embed, object) {
+    display: block;
+    vertical-align: middle;
+  }
+  .vb-beui :where(img, video) {
+    max-width: 100%;
+    height: auto;
+  }
+  .vb-beui :where(a) {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  /* 工具类里的 .glass / .press 是通用名，必须收进作用域，避免和 Verbot 撞名。 */
+  .vb-beui .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .vb-beui .scrollbar-hide {
+    scrollbar-width: none;
+  }
+  .vb-beui .mask-radial-fade {
+    mask-image: radial-gradient(ellipse at center, black 40%, transparent 75%);
+  }
+  .vb-beui .mask-b-fade {
+    mask-image: linear-gradient(to bottom, black 60%, transparent);
+  }
+  .vb-beui .glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      0 1px 0 0 rgb(255 255 255 / 0.06) inset,
+      0 24px 60px -24px rgb(0 0 0 / 0.45);
+  }
+  .vb-beui .glass-strong {
+    background: var(--glass-strong-bg);
+    backdrop-filter: blur(16px);
+  }
+  .vb-beui .glass-thin {
+    background: var(--glass-thin-bg);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--glass-border);
+  }
+  .vb-beui .press {
+    transition: transform 120ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+  .vb-beui .press:active {
+    transform: scale(0.97);
+  }
+}

@@ -62,6 +62,15 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _pin_llm_retry_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """网络重试默认关闭：单测不等待真实退避/超时。
+
+    需要验证重试策略的用例在文件内显式开启（见 ``test_network_retry.py``）。
+    """
+    monkeypatch.setattr(settings, "llm_network_retry_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _stub_permission_registration(monkeypatch: pytest.MonkeyPatch) -> None:
     """V2-A1：单测默认不触网注册审批（生产路径必须先注册再发 WS）。
 

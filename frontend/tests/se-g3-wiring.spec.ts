@@ -31,7 +31,10 @@ describe('G3 接线 · Dashboard', () => {
     expect(DASH).toContain('clarify_store.applyClarify(clarify, m.task_id)')
     expect(DASH).toContain('clarify_store.supersedeClarify(entry.cardId)')
     expect(DASH).toContain('<template #task-clarify="{ clarify, card, task }">')
-    expect(DASH).toContain('<ClarifyCard :clarify="clarify" :card="card" :task="task" />')
+    // 时间线只显示状态条（variant=status）；交互面板上移到输入框上方
+    expect(DASH).toMatch(
+      /<ClarifyCard :clarify="clarify" :card="card" :task="task" variant="status" \/>/
+    )
   })
 
   it('outbox：运行中入队（不再拦截）+ 40001 兜底入队 + 队列挂载', () => {

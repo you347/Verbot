@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -51,6 +52,9 @@ public class User {
 
     /** 头像文件路径。 */
     private String avatarUrl;
+
+    /** 生日（可选；填写时由注册流程校验早于今天且年龄大于 8 岁）。 */
+    private LocalDate birthday;
 
     /** 账号状态：1=正常 0=禁用。 */
     private Integer status;
@@ -140,6 +144,14 @@ public class User {
 
     public void setAvatarUrl(String avatarUrl) {
         this.avatarUrl = avatarUrl;
+    }
+
+    public LocalDate getBirthday() {
+        return birthday;
+    }
+
+    public void setBirthday(LocalDate birthday) {
+        this.birthday = birthday;
     }
 
     public Integer getStatus() {

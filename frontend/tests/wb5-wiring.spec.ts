@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 const API = readFileSync(new URL('../src/api/events.ts', import.meta.url), 'utf8')
 const STORE = readFileSync(new URL('../src/stores/eventTrace.ts', import.meta.url), 'utf8')
 const TRACKER = readFileSync(
-  new URL('../src/components/workbench/TaskTrackerPanel.vue', import.meta.url),
+  new URL('../src/react/tracker/TaskTrackerZone.tsx', import.meta.url),
   'utf8'
 )
 const MULTI = readFileSync(new URL('../src/components/MultiAgentPanel.vue', import.meta.url), 'utf8')
@@ -70,19 +70,19 @@ describe('WB-5 eventTrace store · 游标/去重/降级', () => {
   })
 })
 
-describe('WB-5 TaskTrackerPanel · 事件时间线/降级/折叠', () => {
+describe('WB-5 TaskTrackerZone · 事件时间线/降级/折叠', () => {
   it('挂载事件 Trace，工具卡复用 ToolCallCard，按 TaskStep 取参数/结果', () => {
-    expect(TRACKER).toContain("import ToolCallCard from './ToolCallCard.vue'")
+    expect(TRACKER).toContain('@/components/workbench/ToolCallCard.vue')
     expect(TRACKER).toContain('useEventTraceStore')
     expect(TRACKER).toContain('data-wb5-trace')
-    expect(TRACKER).toContain(':input_params="item.step?.input_params ?? null"')
-    expect(TRACKER).toContain(':output_result="item.step?.output_result ?? null"')
-    expect(TRACKER).toContain(':duration_ms="item.duration_ms"')
+    expect(TRACKER).toContain('input_params: item.step?.input_params ?? null')
+    expect(TRACKER).toContain('output_result: item.step?.output_result ?? null')
+    expect(TRACKER).toContain('duration_ms: item.duration_ms')
   })
 
   it('技术证据默认折叠，仅在出现需关注项时自动展开（用户手动切换后不再自动改）', () => {
-    expect(TRACKER).toContain('const trace_open = ref(false)')
-    expect(TRACKER).toContain('trace_open.value = attention > 0')
+    expect(TRACKER).toContain('const [trace_open, set_trace_open] = useState(false)')
+    expect(TRACKER).toContain('set_trace_open(trace_attention > 0)')
     expect(TRACKER).toContain('trace_user_toggled')
     expect(TRACKER).toContain('trace_attention')
   })

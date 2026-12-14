@@ -160,6 +160,14 @@ const count_text = computed(() => {
   margin-left: 1px;
 }
 
+/* 触屏：导航行至少 44px 高，拇指点击不误触 */
+@media (max-width: 767px), (pointer: coarse) {
+  .snav,
+  .snav.is-muted {
+    height: 44px;
+  }
+}
+
 /* 降低动效：系统开启「减少动态效果」时一律立即到位 */
 @media (prefers-reduced-motion: reduce) {
   *,

@@ -32,10 +32,16 @@ import { DEFAULT_WORKSPACE_LABEL, resolveWorkspace } from '@/api/workspace'
 import { pick_directory_native } from '@/api/folderPicker'
 import { is_desktop } from '@/api/desktop'
 import WorkspacePicker from '@/components/WorkspacePicker.vue'
+import ComposerPlusMenu, {
+  type PlusCommand
+} from '@/components/workbench/ComposerPlusMenu.vue'
 import FileName from '@/components/FileName.vue'
 import VoiceComposerGlow from '@/components/effects/VoiceComposerGlow.vue'
 import MetalSendButton from '@/components/effects/MetalSendButton.vue'
 import ContextBudgetSlider from '@/components/workbench/ContextBudgetSlider.vue'
+import ModelArcPickerHost from '@/components/workbench/ModelArcPickerHost.vue'
+import ArcSelect from '@/components/workbench/ArcSelect.vue'
+import ThinkingLevelSliderHost from '@/components/workbench/ThinkingLevelSliderHost.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -94,6 +100,11 @@ const props = withDefaults(
     locked_workspace?: boolean
     /** 上下文预算保存中（父级防抖持久化） */
     context_saving?: boolean
+    /**
+     * 当前任务 ID（工作区文件按任务归属查询）。
+     * 新建任务未创建前为 null：＋ 菜单里的「Verbot 的文件」会禁用并说明原因。
+     */
+    task_id?: number | null
   }>(),
   {
     disabled: false,
@@ -108,7 +119,8 @@ const props = withDefaults(
     thinking_level: null,
     thinking_busy: false,
     context_window: 128_000,
-    models: () => []
+    models: () => [],
+    task_id: null
   }
 )
 
@@ -121,6 +133,8 @@ const emit = defineEmits<{
   'context-change': [value: number | null]
   /** 当前 Agent 的思考档位变化（null=跟随模型默认） */
   'thinking-change': [level: string | null]
+  /** ＋ 菜单里的区域命令：由父级打开右栏对应标签 */
+  'open-zone': [zone: 'sidechat' | 'browser' | 'spec', seed?: string]
 }>()
 
 const router = useRouter()
@@ -135,7 +149,7 @@ const model_id = defineModel<number | null>('model_id', { default: null })
 /** 当前 Agent 的上下文预算（null=默认；0=清除哨兵由父级转换） */
 const max_context_tokens = defineModel<number | null>('max_context_tokens', { default: null })
 const workspace_path = defineModel<string>('workspace_path', { default: '' })
-const mode = defineModel<'plan' | 'goal'>('mode', { default: 'plan' })
+const mode = defineModel<'plan' | 'goal'>('mode', { default: 'goal' })
 /** 新任务权限模式：手动确认 / 自动执行 / 完全访问（会话续写时忽略） */
 const permission_mode = defineModel<PermissionMode>('permission_mode', {
   default: 'workspace_write'
@@ -162,7 +176,7 @@ const has_text = computed(() => text.value.trim().length > 0)
 const model_disabled = computed(() => agent_id.value == null || props.models.length === 0)
 
 const model_placeholder = computed(() => {
-  if (agent_id.value == null) return '选择模型（先选 Agent）'
+  if (agent_id.value == null) return '选择模型'
   if (!props.models.length) return '未添加模型'
   return '默认模型'
 })
@@ -171,6 +185,41 @@ const model_title = computed(() => {
   if (agent_id.value == null) return '先选择 Agent，再切换模型'
   if (!props.models.length) return '还没有可用模型，请先到「模型管理」添加'
   return '切换当前 Agent 的模型（下一轮任务生效）'
+})
+
+/* --------------------------- Agent / 权限（弧形选择） --------------------------- */
+
+/** 权限模式选项：与输入条弧形选择器共用一份文案 */
+const PERMISSION_OPTIONS: { value: PermissionMode; label: string }[] = [
+  { value: 'workspace_write', label: '手动确认' },
+  { value: 'auto', label: '自动执行' },
+  { value: 'danger_full_access', label: '完全访问' }
+]
+
+const agent_arc_options = computed(() =>
+  props.agents.map((agent) => ({ value: String(agent.id), label: agent.name }))
+)
+
+const current_agent_name = computed(
+  () => props.agents.find((agent) => agent.id === agent_id.value)?.name ?? '选择 Agent'
+)
+
+const permission_label = computed(
+  () =>
+    PERMISSION_OPTIONS.find((item) => item.value === permission_mode.value)?.label ?? '权限模式'
+)
+
+function on_agent_pick(value: string): void {
+  const next = Number(value)
+  if (Number.isFinite(next)) agent_id.value = next
+}
+
+/** 脚注主句：空态补快捷键，会话态只留当前语义提示 */
+const foot_lead = computed(() => {
+  const parts: string[] = []
+  if (props.task_id == null) parts.push('Enter 发送 · Shift+Enter 换行')
+  if (props.hint) parts.push(props.hint)
+  return parts.join(' · ')
 })
 
 /* --------------------------- 模型 / 思考强度面板 --------------------------- */
@@ -260,11 +309,46 @@ function choose_model(next: number): void {
   model_menu_open.value = false
 }
 
-/** 选择思考档位（null=清除覆盖，跟随模型默认） */
-function pick_level(level: string | null): void {
-  if (props.thinking_busy) return
+/* ------------------------- 模型弧形选择器（ArcPicker） ------------------------- */
+/** 滚动经过的模型先高亮；停 260ms 才真正切换，避免每格发一次请求 */
+const arc_model_id = ref<number | null>(null)
+let arc_timer: ReturnType<typeof setTimeout> | null = null
+
+const arc_options = computed(() =>
+  props.models.map((m) => ({ value: String(m.id), label: m.display_name }))
+)
+
+function on_arc_change(value: string): void {
+  const next = Number(value)
+  if (!Number.isFinite(next)) return
+  arc_model_id.value = next
+  if (arc_timer) clearTimeout(arc_timer)
+  arc_timer = setTimeout(() => {
+    arc_timer = null
+    const target = arc_model_id.value
+    if (target == null || target === model_id.value) return
+    model_id.value = target
+    emit('model-change', target)
+  }, 260)
+}
+
+onScopeDispose(() => {
+  if (arc_timer) clearTimeout(arc_timer)
+})
+
+/** 选择思考档位（null=清除覆盖，跟随模型默认）；close=false 用于滑杆连续调节 */
+function pick_level(level: string | null, close = true): void {
+  // 不因保存中而丢弃档位：父级已做乐观更新 + 防抖落库，
+  // 这里拦截会让拖动经过的档位消失（表现为滑杆拖不动）。
   emit('thinking-change', level)
-  model_menu_open.value = false
+  if (close) model_menu_open.value = false
+}
+
+/** 滑杆档位下标 → 档位值（不关闭面板，便于连续比较） */
+function on_level_index(index: number): void {
+  const level = current_levels.value[index]
+  if (!level) return
+  pick_level(level, false)
 }
 
 /** 去模型管理配置档位/上下文窗口 */
@@ -276,8 +360,6 @@ function go_models(): void {
 function on_outside_click(): void {
   model_menu_open.value = false
 }
-onMounted(() => document.addEventListener('click', on_outside_click))
-onScopeDispose(() => document.removeEventListener('click', on_outside_click))
 
 /** 停止按钮文案（两个瞬间必须分开，不许一次跳到底） */
 const stop_label = computed(() => {
@@ -314,9 +396,9 @@ const workspace_leaf = computed(() => {
   return parts[parts.length - 1] || p
 })
 
-/** chip 上的工作区文本：未选时明确说明「默认工作区，首次发送时创建」 */
+/** chip 上的工作区文本：未选时只显示「默认工作区」，完整说明走 title */
 const workspace_chip_text = computed(() =>
-  workspace_path.value ? workspace_leaf.value : DEFAULT_WORKSPACE_LABEL
+  workspace_path.value ? workspace_leaf.value : '默认工作区'
 )
 
 /* ------------------------------ 工作区 ------------------------------ */
@@ -380,8 +462,8 @@ function clear_ws(): void {
 /* ------------------------------ 权限模式 ------------------------------ */
 
 /** 切换权限模式：完全访问需二次确认，取消则保持原值 */
-async function on_permission_change(event: Event): Promise<void> {
-  const next = (event.target as HTMLSelectElement).value as PermissionMode
+async function on_permission_pick(value: string): Promise<void> {
+  const next = value as PermissionMode
   if (next === 'danger_full_access') {
     try {
       await ElMessageBox.confirm(
@@ -390,7 +472,6 @@ async function on_permission_change(event: Event): Promise<void> {
         { type: 'warning', confirmButtonText: '开启', cancelButtonText: '取消' }
       )
     } catch {
-      ;(event.target as HTMLSelectElement).value = permission_mode.value
       return
     }
   }
@@ -479,6 +560,74 @@ function remove_attachment(index: number): void {
 }
 
 /* ==========================================================================
+ * ＋ 菜单：上传附件 / 文件 / 产物 / 命令 / 插件 / 技能
+ * --------------------------------------------------------------------------
+ * 菜单位置按 ＋ 按钮的视口坐标计算（fixed），避免被输入面或滚动容器裁切。
+ * 所有条目都对应真实动作或真实接口；没有后端的插件入口明确标注，不造假数据。
+ * ========================================================================== */
+
+const plus_open = ref(false)
+const plus_btn = ref<HTMLButtonElement | null>(null)
+const plus_anchor = ref({ left: 12, bottom: 96 })
+
+function toggle_plus(): void {
+  if (plus_open.value) {
+    plus_open.value = false
+    return
+  }
+  const rect = plus_btn.value?.getBoundingClientRect()
+  if (rect) {
+    // 菜单宽度：宽屏是「根菜单 + 子菜单」并排（约 444px），窄屏改为上下堆叠（约 280px）。
+    // 先按更宽的形态留出空间，避免悬停子菜单时溢出右边缘。
+    const menu_width = window.innerWidth < 640 ? 288 : 452
+    plus_anchor.value = {
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - menu_width)),
+      bottom: Math.max(8, window.innerHeight - rect.top + 10)
+    }
+  }
+  plus_open.value = true
+}
+
+function close_plus(): void {
+  plus_open.value = false
+}
+
+function on_plus_pick_files(): void {
+  pick_files()
+}
+
+function on_plus_attach(attachment: Attachment): void {
+  add_attachment(attachment)
+}
+
+/** 命令子菜单：Plan/Goal 改输入条模式，其余交给父级打开右栏标签 */
+function on_plus_command(command: PlusCommand): void {
+  if (command === 'plan' || command === 'goal') {
+    mode.value = command
+    return
+  }
+  const seed = command === 'spec' ? text.value.trim() : undefined
+  emit('open-zone', command, seed || undefined)
+}
+
+/** 菜单里的页面入口（插件市场）：关闭菜单并跳转 */
+function on_plus_navigate(path: string): void {
+  close_plus()
+  void router.push(path)
+}
+
+function on_plus_window_resize(): void {
+  if (plus_open.value) plus_open.value = false
+}
+
+onMounted(() => window.addEventListener('resize', on_plus_window_resize))
+onScopeDispose(() => window.removeEventListener('resize', on_plus_window_resize))
+
+// 模型/思考面板：点击页面其它位置收起（面板内部用 click.stop 阻止冒泡）
+onMounted(() => document.addEventListener('click', on_outside_click))
+onScopeDispose(() => document.removeEventListener('click', on_outside_click))
+
+/* ==========================================================================
  * 输入条内联菜单：`/` 斜杠命令 与 `@` 上下文引用
  * --------------------------------------------------------------------------
  * 这两样是主流 Agent 客户端的共同语法（Claude Code / Codex / Trae / Cursor）：
@@ -501,7 +650,20 @@ interface MenuItem {
   run: () => void
 }
 
+/** 同页可能挂两个 Composer（空态/会话态），id 必须实例唯一 */
+let composer_instance_seq = 0
+composer_instance_seq += 1
+const composer_id = `composer-${composer_instance_seq}`
+const slash_list_id = `${composer_id}-slash-list`
+const at_list_id = `${composer_id}-at-list`
+
 const menu_kind = ref<MenuKind>('none')
+const active_menu_list_id = computed(() =>
+  menu_kind.value === 'slash' ? slash_list_id : at_list_id
+)
+function menu_option_id(index: number): string {
+  return `${active_menu_list_id.value}-opt-${index}`
+}
 /** 触发符之后的查询串（用于过滤） */
 const menu_query = ref('')
 const menu_index = ref(0)
@@ -516,7 +678,7 @@ const slash_items: MenuItem[] = [
   {
     key: 'plan',
     label: '/plan',
-    meta: '计划优先：先出计划再执行',
+    meta: '只读调研 + 计划 + 提问（不写文件）',
     badge: 'P',
     run: () => {
       mode.value = 'plan'
@@ -525,7 +687,7 @@ const slash_items: MenuItem[] = [
   {
     key: 'goal',
     label: '/goal',
-    meta: '自主完成：一口气做到结束',
+    meta: '直接执行到完成（默认）',
     badge: 'G',
     run: () => {
       mode.value = 'goal'
@@ -682,36 +844,69 @@ function accept_menu(): void {
   textarea_ref.value?.focus()
 }
 
-/** 键盘：IME 安全 → Ctrl/⌘+Enter 发送 → 菜单打开时接管 ↑↓ / Enter / Tab / Esc */
+/**
+ * 键盘：
+ *   - Enter 发送（IME 选字时除外）；Shift+Enter 换行；
+ *   - Ctrl/⌘+Enter 兼容旧习惯，仍是发送；
+ *   - Esc 依次关闭 ＋ 菜单 / 斜杠菜单、取消听写、停止执行中的任务；
+ *   - 斜杠 / @ 菜单打开时，↑↓ 选择、Enter/Tab 确认。
+ */
 function on_keydown(event: KeyboardEvent): void {
   // 选字那一下的 Enter 意思是「确认候选词」，既不发送也不能补全菜单
   if (event.key === 'Enter' && ime.is_ime_busy(event)) return
+
+  if (event.key === 'Escape') {
+    if (plus_open.value) {
+      event.preventDefault()
+      close_plus()
+      return
+    }
+    if (menu_kind.value !== 'none') {
+      event.preventDefault()
+      close_menu()
+      return
+    }
+    // 听写中按 Esc：取消本次听写（不写 text.value、不清草稿、不禁用输入框）
+    if (dictation_phase.value !== 'idle') {
+      event.preventDefault()
+      cancel_dictation()
+      return
+    }
+    // 执行中按 Esc：停止任务（与主键停止同一入口）
+    if (props.can_stop && props.stop_phase === 'idle') {
+      event.preventDefault()
+      emit('stop')
+      return
+    }
+    return
+  }
+
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault()
     submit()
     return
   }
-  // 听写中按 Esc：取消本次听写（不写 text.value、不清草稿、不禁用输入框）
-  if (event.key === 'Escape' && dictation_phase.value !== 'idle') {
-    event.preventDefault()
-    cancel_dictation()
+
+  // 斜杠 / @ 菜单打开时，方向键与 Enter 优先服务菜单
+  if (menu_kind.value !== 'none') {
+    const count = menu_items.value.length
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      if (count) menu_index.value = (menu_index.value + 1) % count
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (count) menu_index.value = (menu_index.value - 1 + count) % count
+    } else if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      accept_menu()
+    }
     return
   }
-  // 菜单关闭时只管导航之外的事（打开由 input 事件负责，那里字符已经落进 DOM）
-  if (menu_kind.value === 'none') return
-  const count = menu_items.value.length
-  if (event.key === 'ArrowDown') {
+
+  // 聊天输入：Enter 发送，Shift+Enter 换行
+  if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
-    if (count) menu_index.value = (menu_index.value + 1) % count
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault()
-    if (count) menu_index.value = (menu_index.value - 1 + count) % count
-  } else if (event.key === 'Enter' || event.key === 'Tab') {
-    event.preventDefault()
-    accept_menu()
-  } else if (event.key === 'Escape') {
-    event.preventDefault()
-    close_menu()
+    submit()
   }
 }
 
@@ -722,6 +917,7 @@ function submit(): void {
   if (!value) return
   emit('submit', value)
   text.value = ''
+  if (plus_open.value) plus_open.value = false
 }
 
 /** 主键（圆形 32px）：有内容 → 发送；无内容 → 内联听写（PET-4） */
@@ -948,6 +1144,7 @@ onMounted(() => {
       <Transition name="cmenu">
         <div
           v-if="menu_kind !== 'none'"
+          :id="active_menu_list_id"
           class="cmenu"
           role="listbox"
           :aria-label="menu_kind === 'slash' ? '斜杠命令' : '引用上下文'"
@@ -961,6 +1158,7 @@ onMounted(() => {
           <button
             v-for="(item, i) in menu_items"
             :key="item.key"
+            :id="menu_option_id(i)"
             type="button"
             class="cmenu__row"
             :class="{ 'is-active': i === menu_index }"
@@ -1030,7 +1228,16 @@ onMounted(() => {
         ref="textarea_ref"
         v-model="text"
         rows="1"
-        placeholder="描述任务…（/ 命令 · @ 引用 · Ctrl+Enter 发送）"
+        placeholder="描述任务…"
+        role="combobox"
+        aria-label="输入任务"
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        :aria-expanded="menu_kind !== 'none'"
+        :aria-controls="menu_kind !== 'none' ? active_menu_list_id : undefined"
+        :aria-activedescendant="
+          menu_kind !== 'none' && menu_items.length ? menu_option_id(menu_index) : undefined
+        "
         @input="detect_trigger"
         @keydown="on_keydown"
         @compositionstart="on_composition_start"
@@ -1045,20 +1252,37 @@ onMounted(() => {
 
       <div class="composer__bar">
         <div class="composer__left">
-          <!-- ＋ 附件 -->
-          <button
-            type="button"
-            class="icon-btn"
-            :disabled="uploading"
-            aria-label="添加文件作为任务附件"
-            :title="uploading ? '上传中…' : '添加附件'"
-            @click="pick_files"
-          >
-            <svg v-if="!uploading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            <span v-else class="icon-btn__spinner" aria-hidden="true" />
-          </button>
+          <!-- ＋ 菜单：附件 / 文件 / 产物 / 命令 / 插件 / 技能 -->
+          <div class="plus-wrap">
+            <button
+              ref="plus_btn"
+              type="button"
+              class="icon-btn"
+              :disabled="uploading"
+              aria-label="添加内容"
+              aria-haspopup="menu"
+              :aria-expanded="plus_open"
+              :title="uploading ? '上传中…' : '添加内容'"
+              data-composer-plus-trigger
+              @click="toggle_plus"
+            >
+              <svg v-if="!uploading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span v-else class="icon-btn__spinner" aria-hidden="true" />
+            </button>
+            <ComposerPlusMenu
+              v-model:open="plus_open"
+              :anchor_left="plus_anchor.left"
+              :anchor_bottom="plus_anchor.bottom"
+              :task_id="props.task_id"
+              :workspace_path="workspace_path"
+              @pick-files="on_plus_pick_files"
+              @attach="on_plus_attach"
+              @command="on_plus_command"
+              @navigate="on_plus_navigate"
+            />
+          </div>
 
           <!-- ⚙ 工具 / 工作区 -->
           <button
@@ -1077,23 +1301,19 @@ onMounted(() => {
             <span v-if="workspace_path" class="tool-btn__dot" aria-hidden="true" />
           </button>
 
-          <!-- 执行 Agent（真实：GET /agents） -->
-          <label class="agent-pick" :class="{ 'is-locked': locked_agent }">
-            <span class="sr-only">执行 Agent</span>
-            <select
-              v-model="agent_id"
-              class="agent-pick__select"
-              :disabled="locked_agent"
-              :title="locked_agent ? '会话执行 Agent 已锁定（换 Agent 请新建会话）' : '执行 Agent（真实：Agent 列表）'"
-            >
-              <option :value="null" disabled>选择 Agent</option>
-              <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.name }}</option>
-            </select>
-            <svg class="agent-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </label>
+          <!-- 执行 Agent（真实：GET /agents；与模型同款弧形选择器） -->
+          <ArcSelect
+            class="agent-pick"
+            :model-value="agent_id != null ? String(agent_id) : ''"
+            :options="agent_arc_options"
+            :label="current_agent_name"
+            aria_label="执行 Agent"
+            :title="locked_agent ? '会话执行 Agent 已锁定（换 Agent 请新建会话）' : '执行 Agent（真实：Agent 列表）'"
+            :disabled="locked_agent"
+            @change="on_agent_pick"
+          />
 
+          <!-- 模型：切换只作用当前 Agent，下一轮任务生效 -->
           <!-- 模型 + 思考强度：悬停展开；切换只作用当前 Agent，下一轮任务生效 -->
           <div
             class="model-picker"
@@ -1146,34 +1366,24 @@ onMounted(() => {
                       </button>
                     </div>
                     <div v-if="current_levels.length" class="model-pop__levels">
-                      <button
-                        v-for="level in current_levels"
-                        :key="level"
-                        type="button"
-                        class="model-pop__level"
-                        :class="{ 'is-on': effective_level === level }"
-                        :disabled="thinking_busy"
-                        @click="pick_level(level)"
-                      >
-                        {{ level_labels[level] ?? level }}
-                      </button>
+                      <ThinkingLevelSliderHost
+                        :labels="current_levels.map((level) => level_labels[level] ?? level)"
+                        :value="Math.max(0, current_levels.indexOf(effective_level))"
+                        @change="on_level_index"
+                      />
                     </div>
                     <p v-else class="model-pop__empty">该模型未配置思考档位</p>
                   </div>
                 </div>
 
                 <div class="model-pop__list">
-                  <button
-                    v-for="m in models"
-                    :key="m.id"
-                    type="button"
-                    class="model-pop__item"
-                    :class="{ 'is-on': m.id === model_id }"
-                    @click="choose_model(m.id)"
-                  >
-                    <span class="model-pop__item-name">{{ m.display_name }}</span>
-                    <span class="model-pop__item-meta">{{ format_context(m.context_window) }}</span>
-                  </button>
+                  <ModelArcPickerHost
+                    v-if="models.length"
+                    :options="arc_options"
+                    :value="model_id != null ? String(model_id) : ''"
+                    @change="on_arc_change"
+                  />
+                  <p v-else class="model-pop__empty">还没有可用模型</p>
                   <div class="model-pop__sep" />
                   <button type="button" class="model-pop__manage" @click="go_models">
                     模型管理
@@ -1183,43 +1393,31 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 命令模式：plan / goal -->
-          <div class="mode-switch" role="group" aria-label="命令模式">
-            <button
-              type="button"
-              class="mode-switch__btn"
-              :class="{ on: mode === 'plan' }"
-              @click="mode = 'plan'"
-            >
-              计划优先
-            </button>
-            <button
-              type="button"
-              class="mode-switch__btn"
-              :class="{ on: mode === 'goal' }"
-              @click="mode = 'goal'"
-            >
-              自主完成
-            </button>
-          </div>
+          <!-- 任务默认直接执行（goal）；选中 Plan 时提示只读，并可一键切回 -->
+          <button
+            v-if="mode === 'plan'"
+            type="button"
+            class="plan-chip"
+            title="Plan 模式：只读调研 + 计划 + 提问，不执行写操作；点击切回直接执行"
+            @click="mode = 'goal'"
+          >
+            <span class="plan-chip__dot" aria-hidden="true" />
+            Plan 只读
+            <span class="plan-chip__x" aria-hidden="true">×</span>
+          </button>
 
-          <!-- 权限模式：新建任务时生效（手动 / 自动 / 完全访问） -->
-          <label class="perm-pick" :class="{ 'is-danger': permission_mode === 'danger_full_access' }">
-            <span class="sr-only">权限模式</span>
-            <select
-              class="perm-pick__select"
-              :value="permission_mode"
-              title="新任务权限模式（会话续写时沿用原任务）"
-              @change="on_permission_change"
-            >
-              <option value="workspace_write">手动确认</option>
-              <option value="auto">自动执行</option>
-              <option value="danger_full_access">完全访问</option>
-            </select>
-            <svg class="perm-pick__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </label>
+          <!-- 权限模式：与模型 / Agent 同款弧形选择器；完全访问用警示色 -->
+          <ArcSelect
+            class="perm-pick"
+            :model-value="permission_mode"
+            :options="PERMISSION_OPTIONS"
+            :label="permission_label"
+            aria_label="权限模式"
+            title="新任务权限模式（会话续写时沿用原任务）"
+            :tone="permission_mode === 'danger_full_access' ? 'danger' : 'default'"
+            align="right"
+            @change="on_permission_pick"
+          />
         </div>
 
         <div class="composer__right">
@@ -1261,9 +1459,9 @@ onMounted(() => {
       @change="emit('context-change', $event)"
     />
 
-    <!-- 脚注：真实提示（不是装饰文案） -->
+    <!-- 脚注：真实提示（不是装饰文案）；空态补快捷键，会话态只留当前语义 -->
     <p class="composer__foot">
-      {{ hint }}<span class="composer__foot-note"> · Verbot 会按你的授权执行工具，高风险操作需逐步确认</span>
+      {{ foot_lead }}<span v-if="foot_lead" class="composer__foot-note"> · </span><span class="composer__foot-note">高风险操作会逐步确认</span>
     </p>
 
     <input
@@ -1648,15 +1846,13 @@ onMounted(() => {
   border-radius: 1px;
   background: var(--border, rgba(255, 255, 255, 0.1));
 }
-.tool-btn,
-.agent-pick,
-.mode-switch,
-.perm-pick {
+.tool-btn {
   flex: none;
   white-space: nowrap;
 }
 /* 上下文组（工作区 / Agent）与行为组（模式 / 权限）之间留 4px 断点 */
-.agent-pick {
+.agent-pick,
+.perm-pick {
   margin-left: 2px;
 }
 /* 模型选择 + 思考强度面板（悬停展开） */
@@ -1754,9 +1950,8 @@ onMounted(() => {
   color: var(--text-2, #b4b4b4);
 }
 .model-pop__levels {
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
+  display: block;
+  margin-top: 10px;
 }
 .model-pop__level {
   flex: 1;
@@ -1840,11 +2035,11 @@ onMounted(() => {
 .model-pop__manage:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.08));
 }
-.mode-switch {
-  margin-left: 4px;
-}
-.perm-pick {
-  margin-left: 2px;
+
+/* ＋ 与它的菜单：菜单 Teleport 到 body，这里只负责按钮布局 */
+.plus-wrap {
+  display: inline-flex;
+  flex: none;
 }
 
 .icon-btn {
@@ -1967,153 +2162,37 @@ onMounted(() => {
   background: var(--st-running, #2fd08a);
 }
 
-/* Agent 选择：原生 select 的最小可用形态 */
-.agent-pick {
-  position: relative;
+/* Agent / 权限选择：外观与交互统一由 ArcSelect（弧形选择器）承担 */
+/* Plan 模式提示：只读调研 + 计划 + 提问；点击切回默认执行 */
+.plan-chip {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   height: 32px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-pill, 999px);
-  transition: background 120ms ease;
-}
-.agent-pick:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-}
-.agent-pick:active {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
-}
-.agent-pick.is-locked {
-  opacity: 0.62;
-}
-.agent-pick.is-locked:hover {
-  background: transparent;
-}
-.agent-pick__select {
-  max-width: 132px;
-  height: 32px;
-  padding: 0 16px 0 0;
-  border: none;
-  background: transparent;
-  appearance: none;
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text-2, #b4b4b4);
-  cursor: pointer;
-}
-.agent-pick__select:focus {
-  outline: none;
-}
-.agent-pick__select:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: 1px;
-  border-radius: var(--radius-sm, 6px);
-}
-.agent-pick__select:disabled {
-  cursor: default;
-}
-.agent-pick__select option {
-  background: var(--surface-elevated, #303030);
-  color: var(--text, #ececec);
-}
-.agent-pick__chevron {
-  position: absolute;
-  right: 6px;
-  pointer-events: none;
-  color: var(--text-3, #9b9b9b);
-}
-
-/* 权限模式：与 Agent 选择同形态；完全访问用警示色描边 */
-.perm-pick {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--radius-pill, 999px);
-  transition: background 120ms ease;
-}
-.perm-pick:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-}
-.perm-pick:active {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
-}
-.perm-pick.is-danger {
-  background: var(--st-error-tint, rgba(255, 90, 71, 0.16));
-}
-.perm-pick__select {
-  max-width: 92px;
-  height: 32px;
-  padding: 0 16px 0 0;
-  border: none;
-  background: transparent;
-  appearance: none;
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text-2, #b4b4b4);
-  cursor: pointer;
-}
-.perm-pick.is-danger .perm-pick__select {
-  color: var(--st-error, #ff5a47);
-}
-.perm-pick__select:focus {
-  outline: none;
-}
-.perm-pick__select:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: 1px;
-  border-radius: var(--radius-sm, 6px);
-}
-.perm-pick__select option {
-  background: var(--surface-elevated, #303030);
-  color: var(--text, #ececec);
-}
-.perm-pick__chevron {
-  position: absolute;
-  right: 6px;
-  pointer-events: none;
-  color: currentColor;
-}
-
-/* 模式：两段胶囊，选中项浅底 */
-.mode-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 2px;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--surface-2, #2b2b2b);
-}
-.mode-switch__btn {
-  height: 26px;
   padding: 0 10px;
-  border: none;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  font-family: inherit;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
   font-size: 12px;
   white-space: nowrap;
-  color: var(--text-3, #9b9b9b);
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
-.mode-switch__btn:hover {
-  color: var(--text-2, #b4b4b4);
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+.plan-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
-.mode-switch__btn:focus-visible {
-  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
-  outline-offset: -1px;
+.plan-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-waiting);
 }
-.mode-switch__btn.on {
-  background: var(--surface, #262626);
-  color: var(--text, #ececec);
-  font-weight: 500;
-  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.2));
+.plan-chip__x {
+  color: var(--text-4);
 }
-
 /* 圆形主键 32px：实底 --accent（hover 提亮 + ring，active 收一下，反馈明确） */
 .primary-btn {
   display: inline-flex;
@@ -2341,7 +2420,6 @@ onMounted(() => {
   .composer__box,
   .icon-btn,
   .tool-btn,
-  .mode-switch__btn,
   .primary-btn {
     transition: none;
   }
@@ -2353,6 +2431,14 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
+  /* 底部贴上安全区（刘海屏 / 手势条）：不把输入面压进系统手势带 */
+  .composer {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* 弹层在移动端用 position:fixed 贴视口；focus 的 1px 抬升会生成包含块，这里关掉 */
+  .composer__box:focus-within {
+    transform: none;
+  }
   .composer__bar {
     padding: 2px 6px 6px 8px;
     align-items: flex-end;
@@ -2366,17 +2452,48 @@ onMounted(() => {
   .tool-btn {
     padding: 0 8px;
   }
-  .mode-switch__btn {
-    padding: 0 8px;
+
+  /* 模型弹层：窄屏不再是 560px 双栏浮层，改成贴底的整宽抽屉（单列纵向堆叠） */
+  .model-pop {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-width: none;
+    max-height: 60dvh;
+    overflow: auto;
+    border-radius: 16px;
   }
-  .agent-pick__select {
-    max-width: 96px;
+  .model-pop__main {
+    grid-template-columns: 1fr;
   }
-  .perm-pick {
-    padding: 0 6px 0 8px;
+  .model-pop__list {
+    border-left: none;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    max-height: none;
+    overflow: visible;
   }
-  .perm-pick__select {
-    max-width: 76px;
+}
+
+/* 触屏（窄屏或粗指针）：主键与工具键放到 44px 热区，桌面鼠标尺寸不变 */
+@media (max-width: 767px), (pointer: coarse) {
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .tool-btn {
+    height: 44px;
+  }
+  .model-picker__btn {
+    height: 44px;
+  }
+  /* 主键在 React 岛内部（MetalFx 按宿主尺寸适配画布），故用 :deep 放宽按钮本体 */
+  .composer__right :deep(.vb-send),
+  .composer__right :deep(.metal-send-fallback) {
+    width: 44px;
+    height: 44px;
   }
 }
 </style>

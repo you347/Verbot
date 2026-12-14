@@ -24,6 +24,7 @@ import { format_datetime, format_relative_time } from '@/utils/format'
 import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
 import DataTable from '@/components/pages/DataTable.vue'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 
 const router = useRouter()
 const agent_store = useAgentStore()
@@ -62,7 +63,6 @@ const form = reactive({
   input_text: '',
   command_mode: 'goal' as 'plan' | 'goal',
   workspace_path: '',
-  token_budget: '',
   schedule_kind: 'daily' as ScheduleKind,
   hour: '09',
   minute: '00',
@@ -145,7 +145,6 @@ function reset_form(): void {
   form.input_text = ''
   form.command_mode = 'goal'
   form.workspace_path = ''
-  form.token_budget = ''
   form.schedule_kind = 'daily'
   form.hour = '09'
   form.minute = '00'
@@ -167,7 +166,6 @@ function open_edit(row: ScheduledTaskItem): void {
   form.input_text = row.input_text
   form.command_mode = row.command_mode
   form.workspace_path = row.workspace_path
-  form.token_budget = row.token_budget == null ? '' : String(row.token_budget)
   form.schedule_kind = row.schedule_kind
   form.hour = String(row.schedule_hour ?? 9).padStart(2, '0')
   form.minute = String(row.schedule_minute ?? 0).padStart(2, '0')
@@ -178,17 +176,14 @@ function open_edit(row: ScheduledTaskItem): void {
 }
 
 function build_payload() {
-  const budget = String(form.token_budget ?? '').trim()
-  if (budget && !/^\d+$/.test(budget)) {
-    throw new Error('预算只能是整数 token 数')
-  }
   return {
     name: form.name.trim(),
     agent_id: form.agent_id,
     input_text: form.input_text.trim(),
     command_mode: form.command_mode,
     workspace_path: form.workspace_path.trim(),
-    token_budget: budget ? Number(budget) : null,
+    // 2026-12-13：任务 token 预算功能已移除，定时任务不再设置预算。
+    token_budget: null,
     schedule_kind: form.schedule_kind,
     schedule_hour: form.schedule_kind === 'interval' ? null : Number(form.hour),
     schedule_minute: form.schedule_kind === 'interval' ? null : Number(form.minute),
@@ -486,12 +481,8 @@ async function remove(row: ScheduledTaskItem): Promise<void> {
           </div>
         </el-form-item>
 
-        <el-form-item label="单次 token 预算（留空 = 用个人中心默认值）">
-          <el-input v-model="form.token_budget" placeholder="例如 50000" />
-        </el-form-item>
-
         <el-form-item label="启用">
-          <el-switch v-model="form.enabled" />
+          <SwitchHost v-model="form.enabled" />
         </el-form-item>
       </el-form>
 

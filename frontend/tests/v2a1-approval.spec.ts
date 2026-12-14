@@ -319,13 +319,13 @@ describe('V2-A1 ToolPermissionDialog · 模板改用 current + 队列/状态/重
     expect(DIALOG_CODE).not.toMatch(/\bpending\b/)
     expect(DIALOG).toContain('v-if="current"')
     expect(DIALOG).toContain('current.task_id')
-    expect(DIALOG).toContain('current.workspace_path')
+    expect(DIALOG).toContain('workspace: request.workspace_path')
     expect(DIALOG).toContain('current.expires_in')
   })
 
-  it('倒计时按每条请求的 expires_at 计算（remaining(current)）', () => {
+  it('倒计时按每条请求的 expires_at 计算（remaining(request)）', () => {
     expect(DIALOG).toContain('function remaining(request: ToolPermissionRequest): number')
-    expect(DIALOG).toContain('remaining(current)')
+    expect(DIALOG).toContain('remainingSeconds: remaining(request)')
     expect(DIALOG).not.toMatch(/remaining\s*<=\s*15/)
   })
 
@@ -339,11 +339,19 @@ describe('V2-A1 ToolPermissionDialog · 模板改用 current + 队列/状态/重
     expect(DIALOG).toContain('data-v2a1-expired-count')
   })
 
-  it('失败显示原因 + 重试按钮；提交中禁用三按钮；Esc 仍为拒绝；不吞错', () => {
+  it('失败显示原因 + 重试按钮；三按钮由 ToolApproval adapter 接管；Esc 仍为拒绝；不吞错', () => {
     expect(DIALOG).toContain('data-v2a1-error')
     expect(DIALOG).toContain('data-v2a1-retry')
     expect(DIALOG).toContain('retry_current()')
-    expect(DIALOG.match(/:disabled="actions_disabled"/g)?.length).toBe(3)
+    // 三按钮视觉/禁用状态交给 beUI ToolApproval（status 驱动），Vue 只保留动作回调
+    expect(DIALOG).toContain('ToolApprovalCard')
+    expect(DIALOG).toContain('load_tool_approval')
+    expect(DIALOG).toContain('ReactIsland')
+    expect(DIALOG).toContain("onApprove: () => void decide('allow_once')")
+    expect(DIALOG).toContain("onAllowTask: () => void decide('allow_task')")
+    expect(DIALOG).toContain("onDeny: () => void decide('deny')")
+    expect(DIALOG).toContain('status: request.status')
+    expect(DIALOG).not.toContain(':disabled="actions_disabled"')
     expect(DIALOG).toContain("event.key === 'Escape'")
     expect(DIALOG).toContain("decide('deny')")
     expect(DIALOG).toContain('await task_store.respondToolPermission(')

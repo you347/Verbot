@@ -4,23 +4,28 @@
  * 依据：`contracts/ws/events.md` 5.10 tool_permission_request 与既有 ToolPermissionDialog 的按钮语义。
  * 主要责任：
  *   1. 在会话流末尾就地展示**当前任务**的待审批请求，不再用全屏模态遮罩打断阅读；
- *   2. 每条请求独立操作：拒绝 / 本任务内允许 / 允许一次；提交中禁用；失败可重试；过期只读。
+ *   2. 提供唯一的审批状态机：倒计时、排序、本地过期降级、回执、失败重试。
+ *
+ * 渲染已迁移到 React 适配器（`react/beui-host/adapters/InlineToolApprovalCards.tsx`，
+ * 内部使用 beUI ToolApproval）；本组件只把请求整形为行并转发回调，不再写卡片 DOM，
+ * 避免出现第二套状态源。
  *
  * 接线方式（重要，测试据此写）：
  * - 数据由父级（ConversationPanel）按 task_id 过滤后经 `requests` prop 传入，本组件不取数；
- * - 动作**直接调用 task store**（respondToolPermission / retryToolPermission），
- *   因此父级 ConversationPanel 保持只读（不写审批状态、不回执），
- *   测试用真实 store + 桩掉 `@/api/task` 即可断言回执与重试。
+ * - 动作直接调用 task store（respondToolPermission / retryToolPermission），
+ *   因此父级 ConversationPanel 保持只读（不写审批状态、不回执）；
  * - 倒计时到点只在本地把卡片降级为「已过期」只读（不写 store）；
- *   真正的过期收口仍由 store 的 expireToolPermission / 补拉负责，避免两处各写一遍状态机。
+ *   真正的过期收口仍由 store 的 expireToolPermission / 补拉负责。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ReactIsland from '@/components/react/ReactIsland.vue'
 import {
   useTaskStore,
   type ToolPermissionDecision,
   type ToolPermissionRequest,
   type ToolPermissionStatus
 } from '@/stores/task'
+import type { InlineApprovalRow } from '@/react/beui-host/adapters/InlineToolApprovalCards'
 
 const props = withDefaults(
   defineProps<{
@@ -53,10 +58,6 @@ const ordered = computed(() =>
   )
 )
 
-function key_of(request: ToolPermissionRequest): string {
-  return `${request.task_id}:${request.request_id}`
-}
-
 /** 每条请求各自的剩余秒数（按服务端 expires_at 折算） */
 function remaining(request: ToolPermissionRequest): number {
   const left = Math.ceil((request.expires_at_ms - now.value) / 1000)
@@ -71,25 +72,6 @@ function locally_expired(request: ToolPermissionRequest): boolean {
 
 function display_status(request: ToolPermissionRequest): ToolPermissionStatus {
   return locally_expired(request) ? 'expired' : request.status
-}
-
-function label_of(status?: ToolPermissionStatus): string {
-  switch (status) {
-    case 'requested':
-      return '待审批'
-    case 'submitting':
-      return '提交中'
-    case 'approved':
-      return '已允许'
-    case 'denied':
-      return '已拒绝'
-    case 'failed':
-      return '提交失败'
-    case 'expired':
-      return '已过期'
-    default:
-      return '待审批'
-  }
 }
 
 /** 命令优先；没有 command/code 时回退到参数 JSON 原文 */
@@ -126,17 +108,6 @@ const queue_count = computed(
 )
 const expired_count = computed(() => ordered.value.length - queue_count.value)
 
-/** 未过期的活动请求才显示按钮行（submitting 也显示，但禁用） */
-function show_actions(request: ToolPermissionRequest): boolean {
-  return ACTIVE_STATUSES.includes(request.status) && !locally_expired(request)
-}
-
-/** 提交中 / 已收口 / 本地过期 → 三按钮禁用（防重复点击） */
-function actions_disabled(request: ToolPermissionRequest): boolean {
-  if (locally_expired(request)) return true
-  return request.status !== 'requested' && request.status !== 'failed'
-}
-
 /** 回执用 task_id：优先 props（父级即当前任务），回退请求自带 */
 function task_id_of(request: ToolPermissionRequest): number {
   return props.task_id ?? request.task_id
@@ -158,6 +129,44 @@ async function retry(request: ToolPermissionRequest): Promise<void> {
   await task_store.retryToolPermission(request.request_id, task_id_of(request))
 }
 
+/** 请求 → 适配器行：状态、剩余秒数、命令原文、风险文案都在 Vue 侧算好 */
+const island_rows = computed<InlineApprovalRow[]>(() =>
+  ordered.value.map((item) => ({
+    request_id: item.request_id,
+    tool: item.tool || 'tool',
+    status: display_status(item),
+    args_text: args_text(item),
+    workspace: item.workspace_path || '',
+    risk: risk_label(item.risk),
+    remaining_seconds: remaining(item),
+    reason: item.reason || '',
+    error: item.error || ''
+  }))
+)
+
+function on_decide(request_id: string, decision: ToolPermissionDecision): void {
+  const request = props.requests.find((item) => item.request_id === request_id)
+  if (request) void decide(request, decision)
+}
+
+function on_retry(request_id: string): void {
+  const request = props.requests.find((item) => item.request_id === request_id)
+  if (request) void retry(request)
+}
+
+/** 稳定 loader：ReactIsland 只在挂载时 import 一次，切任务不重复加载 */
+const load_inline_approvals = () =>
+  import('@/react/beui-host/adapters/InlineToolApprovalCards')
+
+const island_props = computed(() => ({
+  rows: island_rows.value,
+  queue_count: queue_count.value,
+  expired_count: expired_count.value,
+  other_tasks_count: props.other_tasks_count,
+  on_decide,
+  on_retry
+}))
+
 function tick(): void {
   now.value = Date.now()
 }
@@ -175,318 +184,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="ordered.length" class="ia" data-inline-approval aria-label="本任务操作许可">
-    <header class="ia__head">
-      <span class="ia__title">操作许可 · 本任务</span>
-      <span v-if="queue_count > 1" class="ia__count" data-inline-count>
-        还有 {{ queue_count - 1 }} 个待审批
-      </span>
-      <span v-if="expired_count > 0" class="ia__count is-expired" data-inline-expired-count>
-        已过期 {{ expired_count }} 个
-      </span>
-    </header>
-
-    <article
-      v-for="item in ordered"
-      :key="key_of(item)"
-      class="ia__card"
-      :class="`is-${display_status(item)}`"
-      :data-request-id="item.request_id"
-    >
-      <div class="ia__row">
-        <span class="ia__tool mono">{{ item.tool || 'tool' }}</span>
-        <span class="ia__status" :class="`is-${display_status(item)}`" data-inline-status>
-          {{ label_of(display_status(item)) }}
-        </span>
-        <span class="ia__remain mono" :class="{ 'is-urgent': remaining(item) <= 15 }">
-          剩余 {{ remaining(item) }}s
-        </span>
-      </div>
-
-      <pre class="ia__args mono" data-inline-args>{{ args_text(item) }}</pre>
-
-      <dl class="ia__meta">
-        <div>
-          <dt>工作区</dt>
-          <dd class="mono" :title="item.workspace_path">{{ item.workspace_path || '—' }}</dd>
-        </div>
-        <div>
-          <dt>风险</dt>
-          <dd class="mono" :class="{ 'is-risk': !!item.risk }">{{ risk_label(item.risk) }}</dd>
-        </div>
-      </dl>
-
-      <p v-if="display_status(item) === 'submitting'" class="ia__hint">正在提交，请勿重复点击…</p>
-
-      <p v-if="item.reason" class="ia__hint">服务端说明：{{ item.reason }}</p>
-
-      <!-- 失败保留原请求 + 原因 + 重试（不吞错） -->
-      <p v-if="item.status === 'failed'" class="ia__hint ia__hint--error" data-inline-error>
-        提交失败：{{ item.error || '未知错误' }}
-        <button type="button" class="ia__retry" data-inline-retry @click="retry(item)">重试</button>
-      </p>
-
-      <!-- 过期只读：不给按钮，明确该命令不会执行 -->
-      <p
-        v-if="display_status(item) === 'expired'"
-        class="ia__hint ia__hint--error"
-        data-inline-expired
-      >
-        审批已过期（{{ item.error || '已超时' }}），该命令不会执行。
-      </p>
-
-      <div v-if="show_actions(item)" class="ia__acts">
-        <button
-          type="button"
-          class="ia__btn ia__btn--deny"
-          data-inline-decide="deny"
-          :disabled="actions_disabled(item)"
-          @click="decide(item, 'deny')"
-        >
-          拒绝
-        </button>
-        <button
-          type="button"
-          class="ia__btn"
-          data-inline-decide="allow_task"
-          :disabled="actions_disabled(item)"
-          @click="decide(item, 'allow_task')"
-        >
-          本任务内允许
-        </button>
-        <button
-          type="button"
-          class="ia__btn ia__btn--primary"
-          data-inline-decide="allow_once"
-          :disabled="actions_disabled(item)"
-          @click="decide(item, 'allow_once')"
-        >
-          允许一次
-        </button>
-      </div>
-    </article>
-
-    <p v-if="other_tasks_count > 0" class="ia__other" data-inline-other-hint>
-      其他任务的待审批见「需要我」（{{ other_tasks_count }} 条）。
-    </p>
-  </section>
+  <ReactIsland
+    v-if="island_rows.length"
+    :module="load_inline_approvals"
+    :component-props="island_props"
+  />
 </template>
-
-<style scoped>
-/* 内联卡不使用遮罩：占用会话流末尾，随消息一起滚动 */
-.ia {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  border-radius: var(--radius-lg, 12px);
-  border: 1px solid color-mix(in srgb, var(--st-waiting, #e3a72f) 40%, transparent);
-  background: color-mix(in srgb, var(--st-waiting, #e3a72f) 8%, var(--surface, #262626));
-}
-
-.ia__head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-}
-.ia__title {
-  font-size: var(--fs-sm, 13px);
-  font-weight: var(--fw-semibold, 600);
-  color: var(--text, #ececec);
-}
-.ia__count {
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--st-waiting, #e3a72f) 42%, transparent);
-  color: var(--st-waiting, #e3a72f);
-  font-size: var(--fs-micro, 11px);
-  line-height: 1.6;
-}
-.ia__count.is-expired {
-  color: var(--st-error, #ff5a47);
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
-}
-
-.ia__card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  border-radius: var(--radius-md, 10px);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-}
-.ia__card.is-failed {
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
-}
-.ia__card.is-expired {
-  opacity: 0.75;
-}
-
-.ia__row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.ia__tool {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid color-mix(in srgb, var(--st-waiting, #e3a72f) 42%, transparent);
-  font-size: var(--fs-micro, 11px);
-  font-weight: var(--fw-semibold, 600);
-  color: var(--st-waiting, #e3a72f);
-}
-.ia__status {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
-  color: var(--text-2, #b4b4b4);
-  font-size: var(--fs-micro, 11px);
-}
-.ia__status.is-submitting {
-  color: var(--st-waiting, #e3a72f);
-  border-color: color-mix(in srgb, var(--st-waiting, #e3a72f) 42%, transparent);
-}
-.ia__status.is-failed,
-.ia__status.is-expired {
-  color: var(--st-error, #ff5a47);
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 42%, transparent);
-}
-.ia__remain {
-  margin-left: auto;
-  flex: none;
-  font-size: var(--fs-micro, 11px);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3, #9b9b9b);
-}
-.ia__remain.is-urgent {
-  color: var(--st-error, #ff5a47);
-}
-
-/* 命令/参数：原文展示，限高可滚动（长命令不撑爆中栏） */
-.ia__args {
-  margin: 0;
-  max-height: 148px;
-  overflow-y: auto;
-  padding: var(--sp-2);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--surface, #262626);
-  font-size: var(--fs-xs, 12px);
-  line-height: 1.65;
-  color: var(--text, #ececec);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.ia__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2) var(--sp-4);
-  margin: 0;
-}
-.ia__meta div {
-  min-width: 0;
-}
-.ia__meta dt {
-  font-size: var(--fs-micro, 11px);
-  color: var(--text-3, #9b9b9b);
-}
-.ia__meta dd {
-  margin: 1px 0 0;
-  max-width: 34em;
-  font-size: var(--fs-micro, 11px);
-  color: var(--text-2, #b4b4b4);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ia__meta dd.is-risk {
-  color: var(--st-waiting, #e3a72f);
-}
-
-.ia__hint {
-  margin: 0;
-  font-size: var(--fs-xs, 12px);
-  line-height: 1.6;
-  color: var(--text-3, #9b9b9b);
-}
-.ia__hint--error {
-  color: var(--st-error, #ff5a47);
-}
-.ia__retry {
-  margin-left: 8px;
-  padding: 1px 10px;
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid color-mix(in srgb, var(--st-error, #ff5a47) 45%, transparent);
-  background: transparent;
-  color: var(--st-error, #ff5a47);
-  font-size: var(--fs-xs, 12px);
-  cursor: pointer;
-}
-.ia__retry:hover {
-  background: var(--st-error-tint);
-}
-
-.ia__acts {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-}
-.ia__btn {
-  padding: 5px 12px;
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
-  background: var(--surface, #262626);
-  color: var(--text-2, #b4b4b4);
-  font-size: var(--fs-xs, 12px);
-  font-weight: var(--fw-medium, 500);
-  cursor: pointer;
-  transition:
-    color var(--dur-fast, 120ms) var(--ease-out, ease),
-    border-color var(--dur-fast, 120ms) var(--ease-out, ease),
-    background var(--dur-fast, 120ms) var(--ease-out, ease);
-}
-.ia__btn:hover {
-  color: var(--text, #ececec);
-  border-color: var(--border-accent, rgba(255, 255, 255, 0.28));
-}
-.ia__btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.ia__btn--deny {
-  color: var(--st-error, #ff5a47);
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 38%, transparent);
-}
-.ia__btn--deny:hover {
-  background: var(--st-error-tint);
-  border-color: color-mix(in srgb, var(--st-error, #ff5a47) 58%, transparent);
-}
-.ia__btn--primary {
-  color: var(--accent-contrast, #fff);
-  background: var(--accent, #4f7cff);
-  border-color: transparent;
-}
-.ia__btn--primary:hover {
-  background: var(--accent-hover, #3f6cf0);
-  border-color: transparent;
-}
-
-.ia__other {
-  margin: 0;
-  font-size: var(--fs-micro, 11px);
-  color: var(--text-3, #9b9b9b);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ia__btn {
-    transition: none;
-  }
-}
-</style>

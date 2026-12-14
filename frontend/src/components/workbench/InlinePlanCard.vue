@@ -87,8 +87,17 @@ const source = computed<PlanReviewEventData | null>(
     (restored.value && restored.value.task_id === props.task_id ? restored.value : null)
 )
 
-const review = usePlanReview({
-  plan: source,
+/**
+ * Plan 模式只读计划：只展示，不提供「拒绝 / 修改 / 确认」。
+ * 新事件带 readonly；旧任务/恢复路径用 command_mode === 'plan' 兜底。
+ */
+const readonly = computed(
+  () =>
+    source.value?.readonly === true ||
+    task_store.current_task?.command_mode === 'plan'
+)
+
+const review = usePlanReview({  plan: source,
   updated: live_updated,
   /** 写回：恢复缓存始终更新；实时来源（store.plan_review）同步刷新 hash，避免二次确认仍用旧 hash */
   apply: (next) => {
@@ -135,7 +144,7 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
 </script>
 
 <template>
-  <section v-if="plan" class="ip" data-inline-plan aria-label="待确认计划">
+  <section v-if="plan && !readonly" class="ip" data-inline-plan aria-label="待确认计划">
     <header class="ip__head">
       <span class="ip__title">计划确认</span>
       <span class="ip__task mono">任务 № {{ plan.task_id }}</span>
@@ -579,6 +588,23 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
 .ip__btn--primary:hover:not(:disabled) {
   background: var(--accent-hover, #3f6cf0);
   border-color: transparent;
+}
+
+/* 触屏：计划编辑与确认按钮补到 44px 热区 */
+@media (max-width: 767px), (pointer: coarse) {
+  .ip__remove {
+    width: 44px;
+    height: 44px;
+  }
+  .ip__add {
+    min-height: 44px;
+  }
+  .ip__btn {
+    min-height: 44px;
+  }
+  .ip__input {
+    font-size: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

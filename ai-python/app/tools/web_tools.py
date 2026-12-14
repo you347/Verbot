@@ -31,6 +31,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.core.network_retry import ainvoke_with_retry
 from app.safety.net_guard import assert_outbound_allowed, assert_outbound_allowed_pinned
 from app.schemas.common import ApiError, ErrorCode, UpstreamError
 from app.tools.base import ToolResult, assert_tool_invokable, enforce_rate_limit
@@ -89,7 +90,9 @@ class BailianSearchProvider:
 
         try:
             model = self._model or self._build_model()
-            response = await model.ainvoke([HumanMessage(content=query)])
+            response = await ainvoke_with_retry(
+                model, [HumanMessage(content=query)], operation_name="网页搜索"
+            )
         except Exception as exc:  # noqa: BLE001 - 统一转成 UpstreamError，不回显堆栈
             logger.warning("百炼 web_search 调用失败：%s", type(exc).__name__)
             raise UpstreamError("网页搜索上游调用失败") from exc

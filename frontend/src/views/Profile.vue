@@ -22,6 +22,7 @@ import { getUsageSummary, type UsageSummary } from '@/api/usage'
 import EmptyState from '@/components/EmptyState.vue'
 import Skeleton from '@/components/Skeleton.vue'
 import SettingsLayout from '@/components/pages/SettingsLayout.vue'
+import SlideActionHost from '@/components/ui/SlideActionHost.vue'
 
 const auth = useAuthStore()
 
@@ -139,14 +140,8 @@ async function handle_change_password(): Promise<void> {
   password_form.new_password = ''
 }
 
+/** 注销账号：滑块拖到终点即视为确认，不再叠一层确认框 */
 async function handle_delete_account(): Promise<void> {
-  try {
-    await ElMessageBox.confirm('注销后账号与数据将保留 30 天后物理清除，确定继续？', '注销确认', {
-      type: 'warning'
-    })
-  } catch {
-    return
-  }
   await auth.deleteAccount().catch(() => undefined)
 }
 
@@ -684,9 +679,11 @@ async function handle_save_settings(): Promise<void> {
           <span class="pf-row__title">注销账号</span>
           <span class="pf-row__desc">账号与数据保留 30 天后物理清除</span>
         </div>
-        <button v-ripple type="button" class="pf-btn pf-btn--danger" @click="handle_delete_account">
-          注销账号
-        </button>
+        <SlideActionHost
+          label="滑动注销账号"
+          complete-label="已提交注销"
+          @complete="handle_delete_account"
+        />
       </div>
     </section>
 

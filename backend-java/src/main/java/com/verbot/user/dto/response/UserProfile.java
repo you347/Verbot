@@ -1,5 +1,7 @@
 package com.verbot.user.dto.response;
 
+import java.time.LocalDate;
+
 /**
  * 用户基本信息响应，对应 {@code contracts/openapi/java-api.yaml#UserProfile}（文档 3.3）。
  *
@@ -27,6 +29,9 @@ public class UserProfile {
 
     /** 头像文件路径；未设置时为 null。 */
     private String avatarUrl;
+
+    /** 生日；未填写时为 null。 */
+    private LocalDate birthday;
 
     public Long getUserId() {
         return userId;
@@ -74,5 +79,13 @@ public class UserProfile {
 
     public void setAvatarUrl(String avatarUrl) {
         this.avatarUrl = avatarUrl;
+    }
+
+    public LocalDate getBirthday() {
+        return birthday;
+    }
+
+    public void setBirthday(LocalDate birthday) {
+        this.birthday = birthday;
     }
 }

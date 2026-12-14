@@ -91,6 +91,9 @@ logs/
 .playwright-cli/
 # UI 验证用一次性脚本与临时凭据散件（本地验证产物，不入库）
 .tmp-ui-verify/
+# 本地工具配置（Claw / 安全扫描器写入，随机器变化，不入库）
+.arts/
+.security/
 
 # ---------- SE-1：稳定 API_KEY_SECRET 本地文件（禁止入库） ----------
 # scripts/provision-api-key-secret.ps1 生成的持久密钥文件；verify-runtime.ps1 会读取它

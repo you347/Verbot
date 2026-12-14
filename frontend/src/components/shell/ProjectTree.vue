@@ -8,8 +8,9 @@
  *   - 会话数据来自 session store，项目数据来自 project store，不造演示数据。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { ElMessageBox } from 'element-plus'
+import { ElMessage } from '@/ui/message'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
@@ -20,6 +21,7 @@ import type { ProjectItem } from '@/api/projects'
 import type { SessionListItem } from '@/api/session'
 import AppIcon from './AppIcon.vue'
 import ProjectActiveFx from '@/components/effects/ProjectActiveFx.vue'
+import ProjectSearchHost from './ProjectSearchHost.vue'
 
 const emit = defineEmits<{
   'new-task': [project_id: number]
@@ -30,6 +32,7 @@ const project_store = useProjectStore()
 const session_store = useSessionStore()
 const ui = useUiStore()
 const route = useRoute()
+const router = useRouter()
 
 /** 折叠状态：默认全部展开；用户折叠记本地 */
 const COLLAPSE_KEY = 'verbot_project_collapsed'
@@ -72,6 +75,49 @@ const active_project_id = computed(() => {
 const task_dot = (status: string | null): string => status_meta(status).color
 
 const total_sessions = computed(() => session_store.sessions.length)
+
+/* --------------------------- 顶部搜索（Combobox） --------------------------- */
+/** 值和类型用前缀区分：project:{id} / session:{session_id} */
+const search_groups = computed(() => [
+  {
+    label: '项目',
+    options: project_store.tree.map((group) => ({
+      value: `project:${group.project.id}`,
+      label: group.project.name,
+      hint: group.project.workspace_path || (group.project.is_inbox ? '未归档' : '')
+    }))
+  },
+  {
+    label: '对话',
+    options: session_store.sessions.map((session) => ({
+      value: `session:${session.session_id}`,
+      label: session.title || '未命名会话',
+      hint: session.last_task_status || ''
+    }))
+  }
+])
+
+function on_search_select(value: string): void {
+  if (value.startsWith('project:')) {
+    const project_id = Number(value.slice('project:'.length))
+    if (!Number.isFinite(project_id)) return
+    project_store.select(project_id)
+    // 选中项目时顺手展开，避免搜索到却在折叠组里看不到
+    if (collapsed.value.has(project_id)) {
+      collapsed.value.delete(project_id)
+      collapsed.value = new Set(collapsed.value)
+      persist_collapsed()
+    }
+    return
+  }
+  if (value.startsWith('session:')) {
+    const session_id = value.slice('session:'.length)
+    const target = session_store.sessions.find((s) => s.session_id === session_id)
+    if (target?.project_id != null) project_store.select(target.project_id)
+    ui.closeSide()
+    void router.push(`/chat/${encodeURIComponent(session_id)}`)
+  }
+}
 
 /* ------------------------------- 右键菜单 ------------------------------- */
 type MenuTarget =
@@ -272,6 +318,11 @@ watch(
       </button>
     </div>
 
+    <!-- 项目 / 对话搜索：输入即过滤，选中即跳转 -->
+    <div class="pt__search">
+      <ProjectSearchHost :groups="search_groups" @select="on_search_select" />
+    </div>
+
     <p v-if="project_store.loading && !project_store.projects.length" class="pt__empty">加载中…</p>
 
     <div v-for="group in project_store.tree" :key="group.project.id" class="pt__proj">
@@ -455,6 +506,9 @@ watch(
   display: flex;
   flex-direction: column;
 }
+.pt__search {
+  padding: 2px 6px 6px;
+}
 .pt__proj-row {
   display: flex;
   align-items: center;
@@ -607,5 +661,23 @@ watch(
   height: 1px;
   margin: 4px 2px;
   background: var(--line, rgba(255, 255, 255, 0.1));
+}
+
+/* 触屏：树行/菜单补到 44px；更多按钮常显（触屏没有 hover） */
+@media (max-width: 767px), (pointer: coarse) {
+  .pt__add {
+    width: 44px;
+    height: 44px;
+  }
+  .pt__proj-row,
+  .pt__sess,
+  .pt-menu__item {
+    min-height: 44px;
+  }
+  .pt__more {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
 }
 </style>

@@ -334,7 +334,7 @@ describe('WB-16 · build_team_member_rows（快照 + 读模型 + 子任务）', 
 
 describe('WB-16 · describe_team_outcome（critical/partial/blocked 语义）', () => {
   function rows_with(status_by_key: Record<string, string>, critical: string[] = []) {
-    const runs = Object.entries(status_by_key).map(([key, status], index) =>
+    const runs = Object.entries(status_by_key).map(([, status], index) =>
       run({
         task_id: 9101 + index,
         status,

@@ -46,6 +46,7 @@ import { useJobStore } from '@/stores/job'
 import { useImeEnter } from '@/composables/useImeEnter'
 import { status_meta } from '@/utils/status'
 import JobOutput from './JobOutput.vue'
+import SwitchHost from '@/components/ui/SwitchHost.vue'
 import {
   normalize_verification,
   verification_index_from_events,
@@ -1377,7 +1378,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
         >
           <div class="team-row__head">
             <b>#{{ index + 1 }} · {{ row.key }}</b>
-            <el-switch v-model="row.critical" active-text="critical" :disabled="team_submitting" />
+            <SwitchHost v-model="row.critical" label="critical" :disabled="team_submitting" />
           </div>
           <div class="team-row__grid">
             <el-select
@@ -1537,12 +1538,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--border-1, rgba(127, 127, 127, 0.2));
 }
 
 .se-drawer__title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -1561,9 +1562,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   border: 0;
   background: transparent;
   color: inherit;
-  font-size: 14px;
-  padding: 4px 6px;
-  border-radius: 6px;
+  font-size: 16px;
+  line-height: 1;
+  padding: 6px 8px;
+  border-radius: 8px;
   cursor: pointer;
 }
 
@@ -1575,11 +1577,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px 24px;
+  padding: 16px 16px 28px;
 }
 
 .se-drawer__state {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-3, #9b9b9b);
 }
 
@@ -1589,40 +1591,42 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 
 .se-drawer__line--title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
+  line-height: 1.5;
 }
 
 .se-drawer__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 6px;
-  font-size: 12px;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 13px;
   color: var(--text-3, #9b9b9b);
 }
 
 .se-drawer__status {
-  padding: 1px 6px;
+  padding: 2px 9px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .se-drawer__result,
 .se-drawer__error {
-  margin: 8px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.65;
   white-space: pre-wrap;
 }
 
 .se-drawer__section {
-  margin-top: 16px;
+  margin-top: 20px;
 }
 
 .se-drawer__section-title {
-  margin: 0 0 8px;
-  font-size: 13px;
+  margin: 0 0 10px;
+  font-size: 14px;
   color: var(--text-2, inherit);
 }
 
@@ -1652,9 +1656,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 
 .se-drawer__plan-meta {
-  margin: 4px 0 8px;
+  margin: 6px 0 10px;
   color: var(--text-3, #9b9b9b);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .se-drawer__plan-steps {
@@ -1663,14 +1667,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .se-drawer__plan-row {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .se-drawer__plan-row .se-drawer__step-status.is-done {
@@ -1690,7 +1694,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   margin-top: 8px;
   padding-top: 6px;
   border-top: 1px dashed var(--border-1, rgba(127, 127, 127, 0.18));
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .se-drawer__plan-extra-title {
@@ -1709,9 +1713,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 
 .se-drawer__step {
   border: 1px solid var(--border-1, rgba(127, 127, 127, 0.18));
-  border-radius: 8px;
-  padding: 6px 8px;
-  font-size: 12px;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
 }
 
 .se-drawer__step-sum {
@@ -1756,10 +1760,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 /* R-11：写后校验（失败/未验证沿用既有状态色令牌，不新增色值） */
 .se-drawer__verify-chip {
   flex: none;
-  padding: 0 6px;
+  padding: 1px 7px;
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-3, rgba(127, 127, 127, 0.16));
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3, #9b9b9b);
 }
 .se-drawer__verify-chip.is-verified {
@@ -1792,7 +1796,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   align-items: baseline;
   gap: 8px;
   margin: 0 0 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-3, #9b9b9b);
 }
 .se-drawer__verify-status {
@@ -1810,7 +1814,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 .se-drawer__verify-block {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--st-error, #ff5a47);
 }
 .se-drawer__verify.is-unverified .se-drawer__verify-block {
@@ -1818,8 +1822,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 .se-drawer__verify-reason {
   margin: 0 0 4px;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--text-2, #b4b4b4);
   overflow-wrap: anywhere;
 }
@@ -1828,7 +1832,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 .se-drawer__verify-empty {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3, #9b9b9b);
 }
 
@@ -1843,6 +1847,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   display: flex;
   gap: 8px;
   align-items: flex-start;
+  font-size: 13px;
 }
 
 .se-drawer__kv span {
@@ -1855,14 +1860,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   min-width: 0;
   white-space: pre-wrap;
   word-break: break-all;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* ---- 能力保全：stage / 执行中 / 动作条 / 恢复 / 预算 / 回复 ---- */
 .se-drawer__stage {
-  padding: 1px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 .se-drawer__stage--person {
@@ -1890,15 +1895,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .se-drawer__act {
   border: 1px solid var(--border-1, rgba(127, 127, 127, 0.3));
   background: transparent;
   color: var(--text-1, #e6e6e6);
-  font-size: 12px;
-  padding: 5px 12px;
+  font-size: 13px;
+  padding: 7px 15px;
   border-radius: 999px;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -1928,7 +1933,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 .se-drawer__recovery-text {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--text-2, #b4b4b4);
 }
@@ -1941,7 +1946,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-3, #9b9b9b);
 }
 .se-drawer__budget-head b {
@@ -1974,12 +1979,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 .se-drawer__budget-over {
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--st-error, #ff5a47);
 }
 .se-drawer__budget-warn {
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--st-waiting, #e3a72f);
 }
 
@@ -1995,8 +2000,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 .se-drawer__budget-stop p {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--text-2, #b4b4b4);
 }
 
@@ -2023,9 +2028,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 
 .se-drawer__job {
   border: 1px solid var(--border-1, rgba(127, 127, 127, 0.18));
-  border-radius: 8px;
-  padding: 6px 8px;
-  font-size: 12px;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
 }
 
 .se-drawer__job-row {
@@ -2059,11 +2064,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 
 .se-drawer__job-state {
-  padding: 0 6px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--surface-3, rgba(127, 127, 127, 0.16));
   color: var(--text-2, #b4b4b4);
-  font-size: 11px;
+  font-size: 12px;
 }
 .se-drawer__job-state.is-running,
 .se-drawer__job-state.is-cancel_requested {
@@ -2083,7 +2088,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 .se-drawer__job-code,
 .se-drawer__job-retry-origin {
   color: var(--text-3, #9b9b9b);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -2095,8 +2100,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   border-radius: 999px;
   background: transparent;
   color: var(--text-1, #e6e6e6);
-  font-size: 11px;
-  padding: 3px 10px;
+  font-size: 12px;
+  padding: 4px 12px;
   cursor: pointer;
 }
 .se-drawer__job-cancel:disabled,
@@ -2107,13 +2112,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 
 .se-drawer__job-safe {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--st-done, #5b9bff);
 }
 
 .se-drawer__job-pending {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--st-waiting, #e3a72f);
 }
@@ -2121,7 +2126,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 .se-drawer__job-cancel-error,
 .se-drawer__job-retry-error {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--st-error, #ff5a47);
 }

@@ -21,6 +21,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -142,67 +143,26 @@ class TaskDelegateBudgetQuotaTest {
     }
 
     @Test
-    @DisplayName("V-1：子 budget 超过父剩余预算 → budget_exhausted，且不建子任务")
-    void budgetExceedsParentRemaining_rejected() {
-        consumedTokens = 900; // 剩余 100
+    @DisplayName("预算功能已移除：请求 budget 被忽略，子任务不设上限")
+    void budgetIgnored_childHasNoBudget() {
+        stubPreparation();
         InternalDelegateData data = service.delegate(PARENT_ID, request(200));
 
-        assertFalse(data.isAccepted());
-        assertEquals(TaskDelegateService.REASON_BUDGET_EXHAUSTED, data.getReasonCode());
-        assertTrue(data.getReason().contains("100"));
-        verify(writeTxService, never())
-                .prepareDelegate(any(), anyLong(), any(), any(), any(Integer.class));
+        assertTrue(data.isAccepted());
+        assertNull(data.getBudget());
+        assertNull(capturedChild().task.getTokenBudget());
     }
 
     @Test
-    @DisplayName("V-1：父预算已耗尽（剩余 0）→ 即使未传 budget 也拒绝")
-    void parentBudgetExhausted_rejectedWithoutRequest() {
-        consumedTokens = 1000;
-        InternalDelegateData data = service.delegate(PARENT_ID, request(null));
-
-        assertFalse(data.isAccepted());
-        assertEquals(TaskDelegateService.REASON_BUDGET_EXHAUSTED, data.getReasonCode());
-    }
-
-    @Test
-    @DisplayName("V-1：未传 budget → 子 task.token_budget 默认=父剩余（1000-400=600）")
-    void omittedBudget_defaultsToParentRemaining() {
+    @DisplayName("预算功能已移除：超过旧父剩余预算也不再拒绝")
+    void budgetExceedingParentRemainingAccepted() {
+        consumedTokens = 900;
         stubPreparation();
-        InternalDelegateData data = service.delegate(PARENT_ID, request(null));
+        InternalDelegateData data = service.delegate(PARENT_ID, request(5000));
 
         assertTrue(data.isAccepted());
-        assertEquals(600, data.getBudget());
-        CapturedChild captured = capturedChild();
-        assertEquals(600, captured.task.getTokenBudget());
-        assertEquals(PARENT_ID, captured.task.getParentTaskId());
-        assertEquals(AGENT_ID, captured.task.getAgentId());
-    }
-
-    @Test
-    @DisplayName("V-1：父剩余扣除已分配子预算（首版不回收）→ 再派发被拒")
-    void allocatedChildBudgets_reduceParentRemaining() {
-        consumedTokens = 200;
-        allocatedChildTokens = 500; // 已派发子预算 500，剩余 300
-        InternalDelegateData overflow = service.delegate(PARENT_ID, request(400));
-        assertFalse(overflow.isAccepted());
-        assertEquals(TaskDelegateService.REASON_BUDGET_EXHAUSTED, overflow.getReasonCode());
-
-        stubPreparation();
-        InternalDelegateData data = service.delegate(PARENT_ID, request(null));
-        assertTrue(data.isAccepted());
-        assertEquals(300, data.getBudget(), "未传 budget 时只按剩余 300 分配");
-        assertEquals(300, capturedChild().task.getTokenBudget());
-    }
-
-    @Test
-    @DisplayName("V-1：显式 budget ≤ 父剩余 → 原样写入子 task.token_budget")
-    void explicitBudgetWithinRemaining_kept() {
-        stubPreparation();
-        InternalDelegateData data = service.delegate(PARENT_ID, request(250));
-
-        assertTrue(data.isAccepted());
-        assertEquals(250, data.getBudget());
-        assertEquals(250, capturedChild().task.getTokenBudget());
+        assertNull(data.getBudget());
+        assertNull(capturedChild().task.getTokenBudget());
     }
 
     @Test
@@ -250,15 +210,6 @@ class TaskDelegateBudgetQuotaTest {
         assertFalse(data.isAccepted());
         assertEquals(TaskDelegateService.REASON_TIMEOUT_EXHAUSTED, data.getReasonCode());
         assertEquals(1800L, TaskDelegateService.MAX_PARENT_TIMEOUT_SECONDS);
-    }
-
-    @Test
-    @DisplayName("V-1：budget=0/负数 → invalid_request（不进入预算/事务）")
-    void nonPositiveBudget_rejected() {
-        InternalDelegateData data = service.delegate(PARENT_ID, request(0));
-
-        assertFalse(data.isAccepted());
-        assertEquals(TaskDelegateService.REASON_INVALID_REQUEST, data.getReasonCode());
     }
 
     /** 从 mock 调用中取回传给 prepareDelegate 的子任务行。 */

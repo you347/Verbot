@@ -29,6 +29,13 @@
   --surface-hover: #2f2f2f;
   --surface-elevated: #303030;
 
+  /* 旧版 -1 后缀命名兼容：TaskDrawer / ProjectTree / Marketplace 等仍在读。
+     指向当前主题的语义令牌，避免这些组件在浅色主题里继续用暗色兜底值
+     （深底 + 深字 → 文字「消失」）。 */
+  --text-1: var(--text);
+  --surface-1: var(--surface);
+  --border-1: var(--border);
+
   /* 左侧栏：比主底更深一档（clone dark:bg-[#171717]） */
   --shell-bg: #171717;
   --shell-border: rgba(255, 255, 255, 0.1);
@@ -53,6 +60,11 @@
   --accent-tint: rgba(255, 255, 255, 0.1);
   --accent-text: #ececec;
   --ring: rgba(255, 255, 255, 0.3);
+
+  /* beUI 会在 .vb-beui 内覆盖 --accent/--border；保留 Verbot 原值供 vb-* 映射使用 */
+  --vb-border-raw: rgba(255, 255, 255, 0.1);
+  --vb-border-strong-raw: rgba(255, 255, 255, 0.16);
+  --vb-accent-raw: #ececec;
   --glow-accent: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 8px 24px rgba(0, 0, 0, 0.5);
   /* 主色实底上的字：亮灰底必须配深字 */
   --accent-contrast: #0d0d0d;
@@ -135,6 +147,11 @@
   --accent-tint: rgba(13, 13, 13, 0.06);
   --accent-text: #0d0d0d;
   --ring: rgba(13, 13, 13, 0.25);
+
+  /* beUI 会在 .vb-beui 内覆盖 --accent/--border；保留 Verbot 原值供 vb-* 映射使用 */
+  --vb-border-raw: rgba(0, 0, 0, 0.08);
+  --vb-border-strong-raw: rgba(0, 0, 0, 0.14);
+  --vb-accent-raw: #0d0d0d;
   --glow-accent: 0 0 0 1px rgba(13, 13, 13, 0.18), 0 8px 20px rgba(0, 0, 0, 0.08);
   --accent-contrast: #ffffff;
 
@@ -202,11 +219,18 @@
 }
 
 :root {
-  /* 三套字：Barlow 界面 / Barlow Semi Condensed 全大写标签 / JetBrains Mono 数值 */
-  --font-ui: 'Barlow', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
-  --font-latin: 'Barlow', system-ui, sans-serif;
-  --font-cond: 'Barlow Semi Condensed', 'Barlow', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
+  /* beUI 字体层：Inter 界面 / Plus Jakarta Sans 标题 / JetBrains Mono 代码。
+     与 @theme inline 的 --font-sans / --font-display / --font-mono 一一对应。 */
+  --font-ui: 'Inter Variable', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
+  --font-head: 'Plus Jakarta Sans Variable', 'Inter Variable', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-code: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace;
+  --font-latin: 'Inter Variable', system-ui, sans-serif;
+  --font-cond: 'Plus Jakarta Sans Variable', 'Inter Variable', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace;
+
+  /* Tailwind 主题字体令牌：@theme inline 未加载时（纯 Vue 页面）也能解析 */
+  --font-sans: var(--font-ui), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-head), var(--font-ui), ui-sans-serif, system-ui, sans-serif;
 
   --text-inverse: #ffffff;
   --accent-2: #b4b4b4;
@@ -282,7 +306,7 @@
   /* 布局几何：clone 的固定栏宽与正文列宽（现有令牌无对应项，新增）
      正文列宽用 clamp 随视口舒展：窄屏保底 760px 由父级 width:100% 兜住，不会横向溢出；
      宽屏收到 900px，1920 下阅读行长仍在舒适区。 */
-  --shell-w: 272px;
+  --shell-w: 208px;
   --topbar-h: 52px;
   --content-w: clamp(760px, 62vw, 900px);
 
@@ -310,7 +334,7 @@ body,
 }
 
 body {
-  font-family: var(--font-ui);
+  font-family: var(--font-sans, var(--font-ui));
   font-size: var(--fs-base);
   font-weight: var(--fw-normal);
   line-height: var(--lh-base);
@@ -318,10 +342,24 @@ body {
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   scrollbar-gutter: stable;
   transition:
     background var(--dur-slow) ease,
     color var(--dur-slow) ease;
+}
+
+/* beUI 标题层：Plus Jakarta Sans 字面较窄，用 word-spacing 补回词间距 */
+h1,
+h2,
+h3 {
+  font-family: var(--font-display, var(--font-head, var(--font-ui)));
+  word-spacing: 0.08em;
+}
+
+.font-display {
+  font-family: var(--font-display, var(--font-head, var(--font-ui)));
+  word-spacing: 0.08em;
 }
 
 h1,
@@ -389,6 +427,7 @@ textarea,
 .count,
 .time,
 .price,
+.tabular-nums,
 td,
 th,
 output {
@@ -419,60 +458,67 @@ output {
   scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
 }
 
-button {
-  font-family: inherit;
-  font-size: inherit;
-  border: none;
-  background: none;
-  /* UA 默认 1px 6px：不显式归零的图标按钮会继承这个野值，4px 网格就在这一刻破掉 */
-  padding: 0;
-  color: inherit;
-  cursor: pointer;
-}
+/* 表单控件重置放进 base 层：
+   - 不放进 unlayered，否则会压过 Tailwind 工具类（beUI 按钮会被刷成透明、输入框被套边框）；
+   - 也不排除 React 岛，否则岛内没写背景的工具类按钮会落回浏览器默认的浅色 buttonface，
+     深色主题下白底白字（模型管理右侧按钮即此问题）。
+   base 层 + utilities 层的先后关系由 beui.css 的 @layer 声明保证。 */
+@layer base {
+  button {
+    font-family: inherit;
+    font-size: inherit;
+    /* UA 默认 1px 6px：不显式归零的图标按钮会继承这个野值，4px 网格就在这一刻破掉 */
+    border: none;
+    background: none;
+    padding: 0;
+    color: inherit;
+    cursor: pointer;
+  }
 
-/* ============ 3. 输入控件：聚焦咬合，禁 outline ============ */
+  /* ============ 3 · 输入控件：聚焦咬合，禁 outline ============ */
 
-input,
-textarea,
-select {
-  font-family: inherit;
-  font-size: inherit;
-  color: var(--text);
-  background: var(--surface);
-  border: var(--line-hair) solid var(--border-strong);
-  border-radius: var(--radius-md);
-  outline: none;
-  padding: var(--sp-2) var(--sp-3);
-  transition:
-    box-shadow 200ms ease,
-    background 200ms ease,
-    border-color 200ms ease;
-}
-input::placeholder,
-textarea::placeholder {
-  color: var(--text-3);
-}
-input:hover,
-textarea:hover,
-select:hover {
-  border-color: color-mix(in srgb, var(--text) 22%, transparent);
-}
-input:focus,
-textarea:focus,
-select:focus {
-  background: var(--surface-elevated);
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
-    inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
-}
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+    font-size: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: var(--line-hair) solid var(--border-strong);
+    border-radius: var(--radius-md);
+    outline: none;
+    padding: var(--sp-2) var(--sp-3);
+    transition:
+      box-shadow 200ms ease,
+      background 200ms ease,
+      border-color 200ms ease;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-3);
+  }
+  input:hover,
+  textarea:hover,
+  select:hover {
+    border-color: color-mix(in srgb, var(--text) 22%, transparent);
+  }
+  input:focus,
+  textarea:focus,
+  select:focus {
+    background: var(--surface-elevated);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
+      inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+  }
 
-/* 键盘导航无障碍：焦点环只在键盘路径出现 */
-*:focus:not(:focus-visible) {
-  outline: none;
-}
-:where(a, button, [role='button'], [role='menuitem'], [role='tab'], [tabindex]:not([tabindex='-1'])):focus-visible {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
-  border-radius: var(--radius-sm);
+  /* 键盘导航无障碍：焦点环只在键盘路径出现 */
+  *:focus:not(:focus-visible) {
+    outline: none;
+  }
+  :where(a, button, [role='button'], [role='menuitem'], [role='tab'], [tabindex]:not([tabindex='-1'])):focus-visible {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+    border-radius: var(--radius-sm);
+  }
 }
 
 /* ============ 4. 通用元件 ============ */
@@ -801,6 +847,8 @@ select:focus {
   --el-color-primary: var(--accent);
   --el-color-primary-dark-2: var(--accent-hover);
   --el-color-primary-light-9: var(--accent-tint);
+  /* 主色实底上的字用对比色：暗色主题主色是浅灰，EP 默认白字会整块消失 */
+  --el-radio-button-checked-text-color: var(--accent-contrast);
   --el-border-radius-base: var(--radius-md);
   --el-border-radius-small: var(--radius-sm);
   --el-border-radius-round: var(--radius-pill);
@@ -824,6 +872,38 @@ select:focus {
   --el-border-color-light: var(--border);
   --el-border-color-lighter: var(--border);
   --el-box-shadow-light: var(--shadow-md);
+}
+
+/* 主按钮文字跟随主色对比：EP 默认白字，暗色主题主色是浅灰会看不见。
+   html 前缀只为一票否决 EP 组件级同优先级变量（EP CSS 可能在后面加载）。 */
+html .el-button--primary {
+  --el-button-text-color: var(--accent-contrast);
+  --el-button-hover-text-color: var(--accent-contrast);
+  --el-button-active-text-color: var(--accent-contrast);
+}
+
+/* 选中态的文字 / 勾选符号同理：主色实底必须用对比色，否则暗色主题下
+   浅灰底 + 白字（或白勾）整块消失。变量在 EP 组件自身的 scope 内定义，
+   只在 :root 覆盖无效，必须落到组件选择器上。 */
+html .el-radio-button {
+  --el-radio-button-checked-text-color: var(--accent-contrast);
+}
+html .el-radio__input.is-checked .el-radio__inner::after {
+  background-color: var(--accent-contrast);
+}
+html .el-checkbox {
+  --el-checkbox-checked-icon-color: var(--accent-contrast);
+}
+html .el-checkbox-button {
+  --el-checkbox-button-checked-text-color: var(--accent-contrast);
+}
+html .el-segmented {
+  --el-segmented-item-selected-color: var(--accent-contrast);
+}
+html .el-pagination.is-background .btn-prev.is-active,
+html .el-pagination.is-background .btn-next.is-active,
+html .el-pagination.is-background .el-pager li.is-active {
+  color: var(--accent-contrast);
 }
 
 /* ============ 9. 路由过渡 ============ */
