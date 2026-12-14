@@ -1,0 +1,4 @@
+{"case": "complete", "contract_version": 1, "stage": "waiting_input", "goal_chars": 200, "acceptance_count": 2, "hard_constraints_count": 2, "done_items": 1, "undone_items": 1, "refuted_count": 0, "serialized_bytes": 2400, "sensitive_hit": false, "expect": {"schema_valid": true, "consumable": true}}
+{"case": "missing", "handoff": null, "expect": {"schema_valid": false, "lint_code": "CLC-008", "blocking": false}}
+{"case": "oversize", "contract_version": 1, "stage": "done", "serialized_bytes": 20000, "expect": {"schema_valid": false, "rejected": true}}
+{"case": "sensitive", "contract_version": 1, "stage": "done", "serialized_bytes": 1800, "sensitive_hit": true, "sensitive_kind": "token", "expect": {"schema_valid": false, "rejected": true}}

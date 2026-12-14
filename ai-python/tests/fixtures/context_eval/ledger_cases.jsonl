@@ -1,0 +1,5 @@
+{"case": "short_tool_result", "total_chars": 120, "fold_threshold": 4000, "expect": {"folded": false, "ledger_ref": false, "hydrated": false}}
+{"case": "long_tool_result_fold", "total_chars": 20000, "fold_threshold": 4000, "expect": {"folded": true, "ledger_ref": true, "hydrated_mid": true}}
+{"case": "evict_stub", "total_chars": 20000, "expect": {"stub_retains_ledger_ref": true, "readable": true}}
+{"case": "history_compress", "total_chars": 15000, "expect": {"stub_retains_ledger_ref": true, "nested_compress": false}}
+{"case": "hydrate_slice", "total_chars": 20000, "offset": 8000, "max_chars": 8000, "expect": {"next_offset": 16000, "sha256_match": true, "has_more": true}}

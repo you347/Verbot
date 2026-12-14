@@ -1,0 +1,6 @@
+{"case": "pending", "review_status": "pending", "is_deleted": 0, "valid_until": null, "expected_visible": false, "authority": "java_resolve"}
+{"case": "rejected", "review_status": "rejected", "is_deleted": 0, "valid_until": null, "expected_visible": false, "authority": "java_resolve"}
+{"case": "deleted", "review_status": "approved", "is_deleted": 1, "valid_until": null, "expected_visible": false, "authority": "java_resolve"}
+{"case": "expired", "review_status": "approved", "is_deleted": 0, "valid_until": "2020-01-01T00:00:00+08:00", "expected_visible": false, "authority": "java_resolve"}
+{"case": "approved", "review_status": "approved", "is_deleted": 0, "valid_until": null, "expected_visible": true, "authority": "java_resolve"}
+{"case": "resolve_error", "review_status": "approved", "is_deleted": 0, "valid_until": null, "expected_visible": false, "java_status": 503, "expected_shared": 0, "expected_private_kept": true, "expect_event": "java_verify_error"}
