@@ -78,7 +78,7 @@ class AuthServiceImplSessionTest {
         AuthSessionService sessions = mock(AuthSessionService.class);
         BCryptPasswordEncoder encoder = mock(BCryptPasswordEncoder.class);
         AuthServiceImpl service = new AuthServiceImpl(
-                mock(VerificationCodeService.class), userMapper, encoder, sessions, JWT_SECRET);
+                mock(VerificationCodeService.class), userMapper, encoder, sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
 
         User user = activeUser(7L);
         user.setPasswordHash("old-hash");
@@ -107,7 +107,7 @@ class AuthServiceImplSessionTest {
         AuthSessionService sessions = mock(AuthSessionService.class);
         AuthServiceImpl service = new AuthServiceImpl(
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
-                sessions, JWT_SECRET);
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
 
         when(userMapper.selectOne(any())).thenReturn(activeUser(9L));
 
@@ -127,7 +127,7 @@ class AuthServiceImplSessionTest {
         AuthSessionService sessions = mock(AuthSessionService.class);
         AuthServiceImpl service = new AuthServiceImpl(
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
-                sessions, JWT_SECRET);
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         when(userMapper.selectOne(any())).thenReturn(activeUser(7L));
 
         SaTokenContextMockUtil.setMockContext(() -> {
@@ -149,7 +149,7 @@ class AuthServiceImplSessionTest {
         AuthSessionService sessions = mock(AuthSessionService.class);
         AuthServiceImpl service = new AuthServiceImpl(
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
-                sessions, JWT_SECRET);
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         when(userMapper.selectOne(any())).thenReturn(activeUser(7L));
 
         SaTokenContextMockUtil.setMockContext(() -> {
@@ -174,7 +174,7 @@ class AuthServiceImplSessionTest {
         AuthSessionService sessions = mock(AuthSessionService.class);
         AuthServiceImpl service = new AuthServiceImpl(
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
-                sessions, JWT_SECRET);
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         when(userMapper.selectOne(any())).thenReturn(activeUser(7L));
 
         SaTokenContextMockUtil.setMockContext(() -> {
@@ -195,7 +195,7 @@ class AuthServiceImplSessionTest {
         AuthSessionService sessions = mock(AuthSessionService.class);
         AuthServiceImpl service = new AuthServiceImpl(
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
-                sessions, JWT_SECRET);
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         User disabled = activeUser(7L);
         disabled.setStatus(0);
         when(userMapper.selectOne(any())).thenReturn(disabled);

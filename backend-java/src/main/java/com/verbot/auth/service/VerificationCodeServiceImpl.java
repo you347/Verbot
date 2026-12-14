@@ -58,14 +58,19 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     /** 验证码投递通道（P1=邮箱；短信属 P3）。新增依赖，不改变既有校验逻辑。 */
     private final VerificationCodeSender verificationCodeSender;
 
+    /** 发送频次/配额守卫（Redis 原子锁 + 计数）。 */
+    private final AuthAbuseGuard authAbuseGuard;
+
     /** 个人单机部署：无短信网关时，手机验证码直接返回给本机前端（默认关闭）。 */
     @Value("${verbot.auth.local-code-enabled:false}")
     private boolean localCodeEnabled;
 
     public VerificationCodeServiceImpl(VerificationCodeMapper verificationCodeMapper,
-                                       VerificationCodeSender verificationCodeSender) {
+                                       VerificationCodeSender verificationCodeSender,
+                                       AuthAbuseGuard authAbuseGuard) {
         this.verificationCodeMapper = verificationCodeMapper;
         this.verificationCodeSender = verificationCodeSender;
+        this.authAbuseGuard = authAbuseGuard;
     }
 
     @Override
@@ -79,7 +84,9 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
             verificationCodeSender.ensureSupported(targetType);
         }
         LocalDateTime now = LocalDateTime.now();
+        // 数据库间隔检查作为兜底；Redis 原子互斥锁负责并发下的 60 秒间隔与总量配额
         ensureSendInterval(target, scene, now);
+        authAbuseGuard.acquireVerificationSendLock(target, scene, sendIp);
 
         String code = generateCode();
         VerificationCode entity = new VerificationCode();
@@ -92,11 +99,16 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         entity.setUsed(false);
         entity.setAttempts(0);
         entity.setSendIp(sendIp);
-        verificationCodeMapper.insert(entity);
-
-        if (!localPhone) {
-            // 接入实际发送渠道：P1 邮箱（D38）；短信通道属 P3，见 SmtpVerificationCodeSender。
-            verificationCodeSender.send(target, code, scene);
+        try {
+            verificationCodeMapper.insert(entity);
+            if (!localPhone) {
+                // 接入实际发送渠道：P1 邮箱（D38）；短信通道属 P3，见 SmtpVerificationCodeSender。
+                verificationCodeSender.send(target, code, scene);
+            }
+        } catch (RuntimeException e) {
+            // 入库或投递失败时释放互斥锁，允许用户立即重试
+            authAbuseGuard.releaseVerificationSendLock(target, scene);
+            throw e;
         }
         log.info("验证码已生成并入库: scene={} target={} areaCode={} local={}（日志不打印验证码）",
                 scene.getValue(), maskTarget(target), areaCode == null ? "+86" : areaCode, localPhone);

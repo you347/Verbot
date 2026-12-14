@@ -71,6 +71,10 @@ public class AuthServiceImpl implements AuthService {
     /** 登录方式：邮箱 + 验证码。 */
     private static final String METHOD_EMAIL = "email";
 
+    /** 账号不存在时用于占位比对的 BCrypt 哈希，降低时序差异导致的账号枚举风险。 */
+    private static final String DUMMY_PASSWORD_HASH =
+            new BCryptPasswordEncoder().encode("verbot-dummy-password-not-used");
+
     private final VerificationCodeService verificationCodeService;
 
     private final UserMapper userMapper;
@@ -79,6 +83,8 @@ public class AuthServiceImpl implements AuthService {
 
     private final AuthSessionService authSessionService;
 
+    private final AuthAbuseGuard authAbuseGuard;
+
     /** JWT 签名密钥（与 Sa-Token 配置一致），用于过期宽限期刷新时校验 Token 签名。 */
     private final String jwtSecretKey;
 
@@ -86,11 +92,13 @@ public class AuthServiceImpl implements AuthService {
                            UserMapper userMapper,
                            BCryptPasswordEncoder passwordEncoder,
                            AuthSessionService authSessionService,
+                           AuthAbuseGuard authAbuseGuard,
                            @Value("${sa-token.jwt-secret-key:}") String jwtSecretKey) {
         this.verificationCodeService = verificationCodeService;
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
         this.authSessionService = authSessionService;
+        this.authAbuseGuard = authAbuseGuard;
         this.jwtSecretKey = jwtSecretKey;
     }
 
@@ -102,10 +110,12 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    public CheckPhoneData checkPhone(String phone) {
+    public CheckPhoneData checkPhone(String phone, String clientIp) {
         if (!StringUtils.hasText(phone)) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "手机号不能为空");
         }
+        // 按 IP 限流，提高批量探测手机号注册状态的攻击成本
+        authAbuseGuard.consumePhoneCheck(clientIp);
         User user = userMapper.selectOne(
                 Wrappers.<User>lambdaQuery()
                         .eq(User::getPhone, phone)
@@ -157,14 +167,14 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     @Transactional
-    public LoginData login(LoginRequest request) {
+    public LoginData login(LoginRequest request, String clientIp) {
         String method = request.getMethod();
         if (!StringUtils.hasText(method)) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "登录方式(method)不能为空");
         }
 
         User user = switch (method) {
-            case METHOD_PASSWORD -> loginByPassword(request);
+            case METHOD_PASSWORD -> loginByPassword(request, clientIp);
             case METHOD_PHONE -> loginByPhone(request);
             case METHOD_EMAIL -> loginByEmail(request);
             default -> throw new BusinessException(ResultCode.PARAM_INVALID, "不支持的登录方式(method): " + method);
@@ -294,22 +304,28 @@ public class AuthServiceImpl implements AuthService {
     // 内部方法
     // ---------------------------------------------------------------------
 
-    private User loginByPassword(LoginRequest request) {
+    private User loginByPassword(LoginRequest request, String clientIp) {
         if (!StringUtils.hasText(request.getUsername()) || !StringUtils.hasText(request.getPassword())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "账号与密码不能为空");
         }
+        String username = request.getUsername();
+        // 失败次数锁定 / IP 限流前置校验
+        authAbuseGuard.checkPasswordLoginAllowed(username, clientIp);
         User user = userMapper.selectOne(
                 Wrappers.<User>lambdaQuery()
-                        .eq(User::getUsername, request.getUsername())
+                        .eq(User::getUsername, username)
                         .eq(User::getIsDeleted, false)
                         .last("LIMIT 1"));
-        if (user == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
-        }
-        if (user.getPasswordHash() == null
-                || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+        boolean hasHash = user != null && user.getPasswordHash() != null;
+        // 未知账号同样执行一次 BCrypt 比对，避免通过响应耗时差异枚举账号
+        String hashToCheck = hasHash ? user.getPasswordHash() : DUMMY_PASSWORD_HASH;
+        boolean matched = passwordEncoder.matches(request.getPassword(), hashToCheck) && hasHash;
+        if (!matched) {
+            authAbuseGuard.recordPasswordLoginFailure(username, clientIp);
+            // 与验证码登录保持统一错误码与文案，避免暴露账号是否存在
             throw new BusinessException(ResultCode.UNAUTHORIZED, "账号或密码错误");
         }
+        authAbuseGuard.clearPasswordLoginFailures(username);
         return user;
     }
 
@@ -317,12 +333,13 @@ public class AuthServiceImpl implements AuthService {
         if (!StringUtils.hasText(request.getPhone()) || !StringUtils.hasText(request.getPhoneCode())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "手机号与验证码不能为空");
         }
-        User user = findActiveByPhone(request.getPhone());
-        if (user == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
-        }
+        // 先核销验证码再查用户，避免未持有验证码时通过错误码差异探测手机号是否注册
         verificationCodeService.verifyCode(
                 request.getPhone(), VerificationScene.LOGIN, request.getPhoneCode());
+        User user = findActiveByPhone(request.getPhone());
+        if (user == null) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "账号或验证码错误");
+        }
         return user;
     }
 
@@ -330,16 +347,17 @@ public class AuthServiceImpl implements AuthService {
         if (!StringUtils.hasText(request.getEmail()) || !StringUtils.hasText(request.getEmailCode())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "邮箱与验证码不能为空");
         }
+        // 先核销验证码再查用户，避免未持有验证码时通过错误码差异探测邮箱是否注册
+        verificationCodeService.verifyCode(
+                request.getEmail(), VerificationScene.LOGIN, request.getEmailCode());
         User user = userMapper.selectOne(
                 Wrappers.<User>lambdaQuery()
                         .eq(User::getEmail, request.getEmail())
                         .eq(User::getIsDeleted, false)
                         .last("LIMIT 1"));
         if (user == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "账号或验证码错误");
         }
-        verificationCodeService.verifyCode(
-                request.getEmail(), VerificationScene.LOGIN, request.getEmailCode());
         return user;
     }
 

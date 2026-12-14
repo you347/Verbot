@@ -42,11 +42,15 @@ class VerificationCodeServiceImplTest {
     @Mock
     private VerificationCodeSender verificationCodeSender;
 
+    @Mock
+    private AuthAbuseGuard authAbuseGuard;
+
     private VerificationCodeServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new VerificationCodeServiceImpl(verificationCodeMapper, verificationCodeSender);
+        service = new VerificationCodeServiceImpl(
+                verificationCodeMapper, verificationCodeSender, authAbuseGuard);
     }
 
     @Test

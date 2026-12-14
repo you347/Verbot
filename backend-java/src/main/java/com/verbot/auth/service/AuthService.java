@@ -46,8 +46,10 @@ public interface AuthService {
      *
      * <p>按 method 三选一：password（账号+密码校验）/ phone（手机号+验证码）/
      * email（邮箱+验证码），成功后统一签发 JWT 并更新 last_login_at。</p>
+     *
+     * @param clientIp 请求来源 IP，用于密码登录失败锁定与限流
      */
-    LoginData login(LoginRequest request);
+    LoginData login(LoginRequest request, String clientIp);
 
     /**
      * 刷新 Token（{@code POST /api/v1/auth/refresh}）。
@@ -81,10 +83,11 @@ public interface AuthService {
     /**
      * 检查手机号是否已注册（{@code GET /api/v1/auth/check-phone?phone=}）。
      *
-     * @param phone 待检查手机号
+     * @param phone    待检查手机号
+     * @param clientIp 请求来源 IP，用于按 IP 限流
      * @return {@code registered} 标识该手机号是否已被注册
      */
-    CheckPhoneData checkPhone(String phone);
+    CheckPhoneData checkPhone(String phone, String clientIp);
 
     /**
      * 注销账号（{@code DELETE /api/v1/auth/account}）。

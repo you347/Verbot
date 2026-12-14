@@ -78,8 +78,9 @@ public class AuthController {
      * <p>{@code POST /api/v1/auth/login}；请求体对应契约 {@code oneOf} 三种 schema。</p>
      */
     @PostMapping("/login")
-    public ApiResponse<LoginData> login(@Valid @RequestBody LoginRequest request) {
-        return ApiResponse.ok(authService.login(request));
+    public ApiResponse<LoginData> login(@Valid @RequestBody LoginRequest request,
+                                        HttpServletRequest httpRequest) {
+        return ApiResponse.ok(authService.login(request, resolveClientIp(httpRequest)));
     }
 
     /**
@@ -131,8 +132,9 @@ public class AuthController {
      * <p>{@code GET /api/v1/auth/check-phone?phone=}</p>
      */
     @GetMapping("/check-phone")
-    public ApiResponse<CheckPhoneData> checkPhone(@RequestParam("phone") String phone) {
-        return ApiResponse.ok(authService.checkPhone(phone));
+    public ApiResponse<CheckPhoneData> checkPhone(@RequestParam("phone") String phone,
+                                                  HttpServletRequest httpRequest) {
+        return ApiResponse.ok(authService.checkPhone(phone, resolveClientIp(httpRequest)));
     }
 
     /**
