@@ -1,0 +1,37 @@
+# ============================================
+# opt-in 宿主访问覆盖层（不默认启用）
+#
+# 用法：
+#   docker compose --env-file deploy/.env \
+#     -f scripts/docker-compose.yml -f scripts/docker-compose.host-access.yml \
+#     --profile app up -d --build
+#
+# 启用后授予：
+#   - ai-python: 挂载宿主 /var/run/docker.sock（用于 L2 沙箱，等同宿主 root 权限）
+#                + 开启 SANDBOX_ENABLED，并挂载宿主 C:/D:/E: 整盘
+#   - java:      挂载宿主 C:/D:/E: 整盘（桌面端选择任意本地项目目录）
+#
+# 安全提示：仅限可信单机/个人环境使用；多用户或公网部署请勿启用本覆盖层。
+# 路径与组 ID 可通过环境变量覆盖（Windows Docker Desktop 通常 gid=0；
+# Linux 用 `stat -c %g /var/run/docker.sock` 填 VERBOT_DOCKER_GID）。
+# ============================================
+
+services:
+  ai-python:
+    # 访问宿主 docker.sock 需要与 socket 同组。
+    group_add:
+      - "${VERBOT_DOCKER_GID:-0}"
+    environment:
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
+    volumes:
+      # 整盘挂载（桌面端可选任意本地磁盘项目）：/host/c → C:/、/host/d → D:/、/host/e → E:/
+      - ${VERBOT_HOST_DRIVE_C:-C:/}:/host/c
+      - ${VERBOT_HOST_DRIVE_D:-D:/}:/host/d
+      - ${VERBOT_HOST_DRIVE_E:-E:/}:/host/e
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  java:
+    volumes:
+      - ${VERBOT_HOST_DRIVE_C:-C:/}:/host/c
+      - ${VERBOT_HOST_DRIVE_D:-D:/}:/host/d
+      - ${VERBOT_HOST_DRIVE_E:-E:/}:/host/e

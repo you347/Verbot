@@ -116,6 +116,9 @@ class TestArgvConstruction:
             "--network=none",
             "--read-only",
             f"--user={runner.CONTAINER_USER}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--pids-limit={runner.PIDS_LIMIT}",
         ):
             assert flag in argv, f"缺少容器参数 {flag}"
         assert runner.TMPFS_TMP in argv

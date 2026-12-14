@@ -67,6 +67,8 @@ NET_IMAGE = "verbot-sandbox:py3.13-net"
 
 MEMORY_LIMIT = "256m"
 CPU_LIMIT = "0.5"
+#: 容器内最大进程/线程数，防 fork 炸弹耗尽宿主资源
+PIDS_LIMIT = 128
 TIMEOUT_SECONDS = 120
 CONTAINER_USER = "1000:1000"
 #: 只读根文件系统下唯一可写的临时区（§四「--read-only + 临时挂载」）
@@ -427,6 +429,10 @@ class SandboxExecutor:
             "--read-only",
             "--tmpfs", tmpfs,
             f"--user={CONTAINER_USER}",
+            # 最小权限：丢弃全部 Linux capabilities、禁止提权、限制进程数
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--pids-limit={PIDS_LIMIT}",
             "--workdir", workdir,
             # 只读根 + 无 home 目录：把 HOME 指到 tmpfs，避免库写缓存报错
             "-e", "HOME=/tmp",

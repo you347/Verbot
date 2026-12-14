@@ -21,6 +21,12 @@
 #   app 服务同样只绑 127.0.0.1（8000/8082/5175），与前端默认 VITE_* 地址对齐。
 #   如需 LAN/WSL2 跨主机访问，用 docker-compose.override.yml 显式覆盖端口。
 #
+# 【沙箱与宿主访问（最小权限默认）】默认 SANDBOX_ENABLED=false、不挂载 docker.sock、
+#   不挂载宿主整盘 C:/D:/E:。需要 L2 沙箱或访问宿主本地磁盘项目时，显式叠加 opt-in 覆盖文件：
+#   docker compose --env-file deploy/.env -f scripts/docker-compose.yml \
+#     -f scripts/docker-compose.host-access.yml --profile app up -d --build
+#   该覆盖文件会授予容器 docker.sock（≈宿主 root）与宿主磁盘读写能力，仅限可信单机环境使用。
+#
 # 注意：Mosquitto（1883/9001）按架构决策 P0-P3 不启用，
 #      待 P5 恢复 ESP32 硬件时再取消注释。
 # ============================================
@@ -104,10 +110,6 @@ services:
     image: verbot/ai-python:${VERBOT_IMAGE_TAG:-local}
     container_name: verbot-ai-python
     restart: unless-stopped
-    # 访问宿主 docker.sock 需要与 socket 同组：Docker Desktop 通常 gid=0；
-    # Linux 用 `stat -c %g /var/run/docker.sock` 填 VERBOT_DOCKER_GID。
-    group_add:
-      - "${VERBOT_DOCKER_GID:-0}"
     environment:
       TZ: Asia/Shanghai
       SERVICE_HOST: 0.0.0.0
@@ -135,8 +137,8 @@ services:
       VERBOT_EFFECTS_DB: /app/data/effects.sqlite
       SANDBOX_OUTPUT_DIR: /workspaces/output
       HARNESS_SPOOL_DIR: /spool
-      # L2 沙箱默认启用：挂宿主 docker.sock；需预构建 sandbox 镜像（见 ai-python/sandbox）
-      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
+      # L2 沙箱默认关闭；启用需预构建 sandbox 镜像并叠加 docker-compose.host-access.yml（挂载 docker.sock）
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-false}
       # 子智能体派发（delegate 工具）：父任务可把有界子任务派给指定 Agent 子 run 执行
       AG_SUBAGENT_DELEGATE_ENABLED: ${AG_SUBAGENT_DELEGATE_ENABLED:-true}
       # 容器内看到的挂载根 / 宿主绝对根（sandbox runner 用后者给 docker -v）
@@ -151,11 +153,6 @@ services:
       # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
       - ${VERBOT_HOST_WORKSPACE_ROOT:-../.run/verbot-workspace}:/workspaces
       - ${VERBOT_HOST_OUTPUT_DIR:-../output}:/workspaces/output
-      # 整盘挂载：让 Java/Python 能访问用户选择的任意本地项目目录
-      - ${VERBOT_HOST_DRIVE_C:-C:/}:/host/c
-      - ${VERBOT_HOST_DRIVE_D:-D:/}:/host/d
-      - ${VERBOT_HOST_DRIVE_E:-E:/}:/host/e
-      - /var/run/docker.sock:/var/run/docker.sock
       - ../.run/harness-spool:/spool
     ports:
       - "127.0.0.1:${VERBOT_PYTHON_PORT:-8000}:8000"
@@ -223,10 +220,6 @@ services:
       # 专用工作区目录：不把仓库根（含 .env/.git）挂进容器。
       - ${VERBOT_HOST_WORKSPACE_ROOT:-../.run/verbot-workspace}:/workspaces
       - ${VERBOT_HOST_OUTPUT_DIR:-../output}:/workspaces/output
-      # 整盘挂载：让 Java 能浏览/预览用户选择的任意本地项目目录
-      - ${VERBOT_HOST_DRIVE_C:-C:/}:/host/c
-      - ${VERBOT_HOST_DRIVE_D:-D:/}:/host/d
-      - ${VERBOT_HOST_DRIVE_E:-E:/}:/host/e
       - ../.run/verbot-uploads:/app/uploads
       - ../.run/harness-spool:/spool
     ports:
