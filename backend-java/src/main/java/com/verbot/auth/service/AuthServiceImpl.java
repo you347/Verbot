@@ -18,8 +18,10 @@ import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 
 import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.jwt.SaJwtUtil;
 import cn.dev33.satoken.stp.StpUtil;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -75,12 +77,21 @@ public class AuthServiceImpl implements AuthService {
 
     private final BCryptPasswordEncoder passwordEncoder;
 
+    private final AuthSessionService authSessionService;
+
+    /** JWT 签名密钥（与 Sa-Token 配置一致），用于过期宽限期刷新时校验 Token 签名。 */
+    private final String jwtSecretKey;
+
     public AuthServiceImpl(VerificationCodeService verificationCodeService,
                            UserMapper userMapper,
-                           BCryptPasswordEncoder passwordEncoder) {
+                           BCryptPasswordEncoder passwordEncoder,
+                           AuthSessionService authSessionService,
+                           @Value("${sa-token.jwt-secret-key:}") String jwtSecretKey) {
         this.verificationCodeService = verificationCodeService;
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
+        this.authSessionService = authSessionService;
+        this.jwtSecretKey = jwtSecretKey;
     }
 
     @Override
@@ -139,7 +150,9 @@ public class AuthServiceImpl implements AuthService {
         // 4. 签发 Token（Sa-Token，7200 秒）
         Long userId = user.getId();
         StpUtil.login(userId);
-        return new RegisterData(userId, username, phone, StpUtil.getTokenValue(), resolveExpiresIn());
+        String token = StpUtil.getTokenValue();
+        authSessionService.recordToken(token, userId);
+        return new RegisterData(userId, username, phone, token, resolveExpiresIn());
     }
 
     @Override
@@ -170,6 +183,7 @@ public class AuthServiceImpl implements AuthService {
 
         StpUtil.login(user.getId());
         String token = StpUtil.getTokenValue();
+        authSessionService.recordToken(token, user.getId());
         boolean hasEmail = StringUtils.hasText(user.getEmail());
         return new LoginData(user.getId(), user.getUsername(), user.getPhone(),
                 user.getEmail(), hasEmail, token, resolveExpiresIn());
@@ -177,10 +191,36 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public TokenData refreshToken() {
-        long userId = requireLoginUserId();
-        // 重新签发以换取新 Token（旧 Token 在有效期内仍可继续使用）
+        String oldToken = StpUtil.getTokenValue();
+        if (!StringUtils.hasText(oldToken)) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+        Long userId = resolveRefreshUserId(oldToken);
+        if (userId == null) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+        // 账号被注销/禁用后不再续签
+        User user = userMapper.selectOne(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getId, userId)
+                        .eq(User::getIsDeleted, false)
+                        .last("LIMIT 1"));
+        if (user == null || user.getStatus() == null || user.getStatus() != 1) {
+            authSessionService.revokeAllForUser(userId);
+            StpUtil.logout(userId);
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+        // 轮换：旧 Token 的服务端会话与刷新凭证一并作废，防止重放
+        authSessionService.consumeToken(oldToken, userId);
+        try {
+            StpUtil.logoutByTokenValue(oldToken);
+        } catch (RuntimeException ignored) {
+            // 旧 Token 已过期（服务端无记录）时忽略
+        }
         StpUtil.login(userId);
-        return new TokenData(StpUtil.getTokenValue(), resolveExpiresIn());
+        String newToken = StpUtil.getTokenValue();
+        authSessionService.recordToken(newToken, userId);
+        return new TokenData(newToken, resolveExpiresIn());
     }
 
     @Override
@@ -193,7 +233,8 @@ public class AuthServiceImpl implements AuthService {
         }
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userMapper.updateById(user);
-        // 改密后吊销该账号全部已签发 Token，防止旧 Token 继续访问
+        // 改密后吊销该账号全部已签发 Token（含宽限期刷新凭证），防止旧 Token 继续访问
+        authSessionService.revokeAllForUser(userId);
         StpUtil.logout(userId);
     }
 
@@ -209,7 +250,8 @@ public class AuthServiceImpl implements AuthService {
         }
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userMapper.updateById(user);
-        // 重置密码后吊销该账号全部已签发 Token（含当前设备与其他设备）
+        // 重置密码后吊销该账号全部已签发 Token（含当前设备与其他设备及刷新凭证）
+        authSessionService.revokeAllForUser(user.getId());
         StpUtil.logout(user.getId());
     }
 
@@ -243,7 +285,8 @@ public class AuthServiceImpl implements AuthService {
         user.setIsDeleted(true);
         user.setDeletedAt(LocalDateTime.now());
         userMapper.updateById(user);
-        // 注销后吊销该账号全部设备的 Token（而非仅当前请求 Token）
+        // 注销后吊销该账号全部设备的 Token（而非仅当前请求 Token）及刷新凭证
+        authSessionService.revokeAllForUser(userId);
         StpUtil.logout(userId);
     }
 
@@ -327,6 +370,53 @@ public class AuthServiceImpl implements AuthService {
             return StpUtil.getLoginIdAsLong();
         } catch (NotLoginException e) {
             throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+    }
+
+    /**
+     * 解析刷新请求对应的用户 ID。
+     *
+     * <p>优先走有效登录态；若 Token 已超过 2 小时服务端会话过期，
+     * 则校验 JWT 签名并核对 Redis 中的一次性刷新凭证（宽限期内允许换取新 Token）。
+     * 改密/重置/注销会清除刷新凭证，因此被吊销的会话无法借宽限期续命。</p>
+     */
+    private Long resolveRefreshUserId(String token) {
+        try {
+            Long fromDao = parseLoginId(StpUtil.getLoginIdByToken(token));
+            if (fromDao != null) {
+                return fromDao;
+            }
+        } catch (RuntimeException ignored) {
+            // Token 非法或已过期，继续尝试宽限期校验
+        }
+        if (!StringUtils.hasText(jwtSecretKey)) {
+            return null;
+        }
+        try {
+            // Simple 模式签发的 JWT 不带 eff，需跳过过期声明校验，仅保留签名与 loginType 校验
+            Object loginId = SaJwtUtil.getPayloadsNotCheck(token, StpUtil.getLoginType(), jwtSecretKey)
+                    .get("loginId");
+            Long parsed = parseLoginId(loginId);
+            if (parsed != null && authSessionService.isRefreshable(token, parsed)) {
+                return parsed;
+            }
+        } catch (RuntimeException ignored) {
+            // 签名错误/格式非法，按未登录处理
+        }
+        return null;
+    }
+
+    private static Long parseLoginId(Object loginId) {
+        if (loginId == null) {
+            return null;
+        }
+        if (loginId instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            return Long.parseLong(String.valueOf(loginId));
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 

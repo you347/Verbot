@@ -132,6 +132,13 @@
             <version>${sa-token.version}</version>
         </dependency>
 
+        <!-- Sa-Token Redis 会话存储：登录态持久化到 Redis，重启/多实例下不丢失 -->
+        <dependency>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-redis-template</artifactId>
+            <version>${sa-token.version}</version>
+        </dependency>
+
         <!-- Spring Security Crypto：仅取 BCryptPasswordEncoder（密码 BCrypt cost=10），
              不引入 Spring Security 过滤器链，避免与 Sa-Token 鉴权通道冲突。版本由 Boot BOM 管理。 -->
         <dependency>

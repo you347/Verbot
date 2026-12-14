@@ -71,6 +71,8 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
 
     private final UserMapper userMapper;
 
+    private final AuthSessionService authSessionService;
+
     private final SecureRandom random = new SecureRandom();
 
     /** 网页端授权地址（可配置；默认指向 Java 静态托管的登录确认页）。 */
@@ -78,9 +80,11 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
     private String verificationUri;
 
     public DeviceAuthorizationServiceImpl(DeviceAuthorizationMapper deviceAuthorizationMapper,
-                                          UserMapper userMapper) {
+                                          UserMapper userMapper,
+                                          AuthSessionService authSessionService) {
         this.deviceAuthorizationMapper = deviceAuthorizationMapper;
         this.userMapper = userMapper;
+        this.authSessionService = authSessionService;
     }
 
     @Override
@@ -183,6 +187,7 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
 
         StpUtil.login(user.getId());
         String token = StpUtil.getTokenValue();
+        authSessionService.recordToken(token, user.getId());
         entity.setStatus(STATUS_CONSUMED);
         entity.setConsumedAt(LocalDateTime.now());
         deviceAuthorizationMapper.updateById(entity);

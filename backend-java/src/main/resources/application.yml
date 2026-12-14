@@ -151,6 +151,10 @@ verbot:
   ws-ticket:
     ttl-seconds: ${VERBOT_WS_TICKET_TTL_SECONDS:60}
     max-per-minute: ${VERBOT_WS_TICKET_MAX_PER_MINUTE:30}
+  # 会话刷新宽限期（小时）：登录态过期后，凭 Redis 中记录的一次性刷新凭证仍可换取新 Token。
+  # 改密/重置/注销会清除刷新凭证，因此吊销后的会话无法借宽限期续命。
+  auth:
+    refresh-grace-hours: ${VERBOT_AUTH_REFRESH_GRACE_HOURS:24}
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
