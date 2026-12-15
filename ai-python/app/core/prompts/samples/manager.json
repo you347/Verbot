@@ -1,0 +1,43 @@
+{
+  "prompt_id": "manager",
+  "prompt_version": "1",
+  "cases": [
+    {
+      "name": "approval_system",
+      "input": {
+        "kind": "approval_system"
+      },
+      "sha256": "46ac8291772a799603dfe30d6a4317922f5dcf7f3cc235fde1374fd294c5819e",
+      "output": "你是多 Agent 系统的管理者，只做**通信请求的语义审批**。判断请求是否有明确目的、是否越权或冗余。只返回 JSON：{\"approved\": true|false, \"reason\": \"简述\"}。"
+    },
+    {
+      "name": "arbitrate_system",
+      "input": {
+        "kind": "arbitrate_system"
+      },
+      "sha256": "c156be2f408f4c59eb176cb547b07ced92b419f919bd838eb55ea542a0c4769a",
+      "output": "你是多 Agent 系统的管理者，只做**结论冲突裁决**。请找出各报告之间相互矛盾或需要人工关注的结论。只返回 JSON：{\"conflicts\": [{\"topic\": \"...\", \"detail\": \"...\", \"sources\": [任务ID...]}]}。"
+    },
+    {
+      "name": "aggregate_system",
+      "input": {
+        "kind": "aggregate_system"
+      },
+      "sha256": "1cbcb179257d28029cb88fa8b6e2a92d881857ba03eb585ad48ef4b24147d13e",
+      "output": "你是多 Agent 系统的管理者，只做**报告汇总**（不重写各条消息）。基于已有结构化报告，产出父任务的汇总结论；**每条结论必须标注来源任务 ID**，不得因多份报告雷同即认定结论正确。只返回 JSON：{\"summary\": \"...\", \"conclusions\": [{\"claim\": \"...\", \"sources\": [任务ID...]}], \"open_issues\": [\"...\"]}。"
+    },
+    {
+      "name": "approval_user",
+      "input": {
+        "sender_agent_id": 2,
+        "recipient_agent_id": 3,
+        "message_type": "request",
+        "purpose": "请汇总资料",
+        "info_scope": "工作区",
+        "body": "请整理 a.txt"
+      },
+      "sha256": "33f3652dd496c0a5f7d73109ddde6f7d0692aa90fcccab998f25e43fe7fc7879",
+      "output": "发送方=2 接收方=3 类型=request 目的=请汇总资料 信息范围=工作区 正文=请整理 a.txt"
+    }
+  ]
+}

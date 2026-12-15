@@ -48,9 +48,9 @@
 
   --text: #ececec;
   --text-2: #b4b4b4;
-  /* text-3 承载标签/时间戳/元信息这些**要读**的字，AA 4.5:1 是底线（#9b9b9b on #212121 ≈ 5.9:1） */
+  /* text-3 承载标签/时间戳/元信息这些**要读**的字，AA 4.5:1 是底线（#9b9b9b on #212121 ≈ 5.8:1） */
   --text-3: #9b9b9b;
-  /* text-4 只给发丝分隔线与装饰读数，允许降到 3:1 档 */
+  /* text-4 只给发丝分隔线与装饰读数，允许降到 3:1 档（#7a7a7a on #212121 ≈ 3.75:1） */
   --text-4: #7a7a7a;
   /* 主色实底上的字：暗色主色是浅灰，必须配深字 */
   --text-inverse: #0d0d0d;
@@ -155,7 +155,8 @@
   --text-2: #5d5d5d;
   /* 刻意偏离 clone 的 #8f8f8f：白底仅 3.1:1 不过 AA，#6f6f6f 为 5.2:1 */
   --text-3: #6f6f6f;
-  --text-4: #9b9b9b;
+  /* text-4 只给发丝分隔线与装饰读数：白底 #808080 ≈ 3.95:1（原 #9b9b9b 仅 2.78:1 不达 3:1） */
+  --text-4: #808080;
   --text-inverse: #ffffff;
 
   --accent: #0d0d0d;
@@ -257,9 +258,8 @@
   --font-sans: var(--font-ui), ui-sans-serif, system-ui, sans-serif;
   --font-display: var(--font-head), var(--font-ui), ui-sans-serif, system-ui, sans-serif;
 
-  --text-inverse: #ffffff;
-  --accent-2: #b4b4b4;
-  --accent-3: #8f8f8f;
+  /* 注意：--text-inverse 由上方双主题各自定义（暗色主色是浅灰配深字，浅色主色是墨黑配白字），
+     这里不得再写全局覆盖；旧版 --accent-2/--accent-3（蓝色世界残留）已无消费者，删除。 */
 
   /* 字号阶梯：正文 14–16px，标题档 20/24–28 */
   --fs-xs: 12px;

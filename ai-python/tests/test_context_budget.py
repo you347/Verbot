@@ -36,15 +36,24 @@ def _tool(text: str, call_id: str = "c1") -> dict:
 
 
 def test_estimate_text_tokens_cjk_and_ascii() -> None:
-    assert estimate_text_tokens("你好世界") == 4
+    from app.context.tokenizer import tokenizer_backend
+
+    assert tokenizer_backend() == "qwen-tiktoken"
+    assert estimate_text_tokens("你好世界") == 2
     assert estimate_text_tokens("abcd") == 1
     assert estimate_text_tokens("abcde") == 2
+    assert estimate_text_tokens("你好，世界 hello world") == 5
     assert estimate_text_tokens("") == 0
+    # 真实 tokenizer 对中文不再按 chars/4 低估
+    sample = "历史正文。" * 200
+    assert estimate_text_tokens(sample) > len(sample) // 4
 
 
 def test_estimate_messages_tokens_adds_overhead() -> None:
     messages = [_user("abcd"), _assistant("你好")]
-    assert estimate_messages_tokens(messages) == (1 + 4) + (2 + 4)
+    assert estimate_messages_tokens(messages) == (
+        estimate_text_tokens("abcd") + 4
+    ) + (estimate_text_tokens("你好") + 4)
 
 
 def test_estimate_messages_tokens_includes_tool_call_arguments() -> None:
@@ -59,7 +68,7 @@ def test_estimate_messages_tokens_includes_tool_call_arguments() -> None:
         ],
     )
     plain = _assistant("")
-    assert estimate_messages_tokens([message]) > estimate_messages_tokens([plain]) + 900
+    assert estimate_messages_tokens([message]) > estimate_messages_tokens([plain]) + 400
 
 
 def test_estimate_messages_tokens_counts_tool_results_and_system() -> None:
@@ -67,7 +76,7 @@ def test_estimate_messages_tokens_counts_tool_results_and_system() -> None:
         _system("S" * 2000),
         _tool("R" * 8000, "c1"),
     ]
-    assert estimate_messages_tokens(messages) >= 500 + 2000
+    assert estimate_messages_tokens(messages) >= 900 + 3900
 
 
 def test_noop_below_trigger() -> None:
@@ -81,8 +90,8 @@ def test_noop_below_trigger() -> None:
 def test_compresses_old_assistant_and_tool_without_touching_protected() -> None:
     system = _system("SYSTEM-MUST-STAY")
     last_user = _user("CURRENT-USER-MUST-STAY")
-    old_assistant = _assistant("旧回复" * 400)
-    old_tool = _tool("工具结果" * 400)
+    old_assistant = _assistant("旧回复" * 700)
+    old_tool = _tool("工具结果" * 700)
     messages = [system, old_assistant, old_tool, last_user]
 
     config = BudgetConfig(max_tokens=4_000, keep_recent=1, trigger_ratio=0.2, target_ratio=0.1)
@@ -144,7 +153,7 @@ def test_drops_oldest_complete_groups_when_target_requires() -> None:
 
 
 def test_idempotent_second_run_is_noop() -> None:
-    messages = [_system(), _assistant("x" * 5000), _tool("y" * 5000), _user("当前")]
+    messages = [_system(), _assistant("x" * 8000), _tool("y" * 8000), _user("当前")]
     config = BudgetConfig(max_tokens=4_000, keep_recent=1, trigger_ratio=0.2, target_ratio=0.1)
     first = enforce_budget(messages, config)
     assert first.stats is not None

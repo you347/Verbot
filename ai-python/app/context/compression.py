@@ -36,17 +36,22 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Optional, Sequence
 
+from app.context.tokenizer import count_text_tokens
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "COMPRESSED_MARKER",
     "DEFAULT_KEEP_RECENT",
     "DEFAULT_TARGET_CHARS",
+    "DEFAULT_TARGET_TOKENS",
     "DEFAULT_TRIGGER_CHARS",
+    "DEFAULT_TRIGGER_TOKENS",
     "HEAD_CHARS",
     "MAX_KEEP_RECENT",
-    "MIN_TARGET_CHARS",
-    "MIN_TRIGGER_CHARS",
+    "MAX_TRIGGER_TOKENS",
+    "MIN_TARGET_TOKENS",
+    "MIN_TRIGGER_TOKENS",
     "STRATEGY_NAME",
     "CompressionConfig",
     "CompressionResult",
@@ -54,20 +59,27 @@ __all__ = [
     "compress_messages",
     "message_role",
     "messages_total_chars",
+    "messages_total_tokens",
 ]
 
 #: 策略名（写进事件 payload；改动策略语义时必须换名）。
 STRATEGY_NAME = "deterministic_trim_v1"
 
+#: 旧字符水位（仅作历史配置兼容回退；真实门限见 token 水位）。
 DEFAULT_TRIGGER_CHARS = 120_000
 DEFAULT_TARGET_CHARS = 60_000
+
+#: 真实 token 水位（Qwen tokenizer 计量）：与旧 chars/4 口径的 120k/60k 等效意图
+#: （30k/15k token），但中文/英文统一按真实 token 计数，避免 chars/4 低估中文超限。
+DEFAULT_TRIGGER_TOKENS = 30_000
+DEFAULT_TARGET_TOKENS = 15_000
 DEFAULT_KEEP_RECENT = 8
 
 #: 触发水位的合法区间；越界视为配置非法 → 回落到默认值。
-MIN_TRIGGER_CHARS = 4_000
-MAX_TRIGGER_CHARS = 10_000_000
+MIN_TRIGGER_TOKENS = 1_000
+MAX_TRIGGER_TOKENS = 2_000_000
 #: 目标水位的下界；目标必须严格小于触发水位。
-MIN_TARGET_CHARS = 1_000
+MIN_TARGET_TOKENS = 200
 #: 最近 N 条的合法区间。
 MAX_KEEP_RECENT = 500
 
@@ -101,11 +113,14 @@ _COMPRESSIBLE_ROLES = frozenset({"assistant", "tool"})
 
 @dataclass(frozen=True)
 class CompressionConfig:
-    """压缩配置（已钳制；非法值由 :meth:`clamped` 回落到安全默认）。"""
+    """压缩配置（已钳制；非法值由 :meth:`clamped` 回落到安全默认）。
+
+    水位单位为真实 token（Qwen tokenizer，``app.context.tokenizer``）。
+    """
 
     enabled: bool = False
-    trigger_chars: int = DEFAULT_TRIGGER_CHARS
-    target_chars: int = DEFAULT_TARGET_CHARS
+    trigger_tokens: int = DEFAULT_TRIGGER_TOKENS
+    target_tokens: int = DEFAULT_TARGET_TOKENS
     keep_recent: int = DEFAULT_KEEP_RECENT
     #: CLC-R1：脚注是否指引 ``tool_result_read``（关闭时保留坐标但回到「重新调用」文案）。
     hydration_enabled: bool = True
@@ -116,6 +131,9 @@ class CompressionConfig:
 
         任一字段缺失/类型非法（``None``/字符串/负数）都回落默认值，绝不抛异常：
         压缩是旁路优化，配置错误不应让任务失败。
+
+        兼容旧 ``context_compression_trigger_chars/target_chars``：仅当 token 字段
+        保持默认且旧字符字段被显式改成非默认时，按 chars//4 换算为 token 水位。
         """
 
         def _read_int(name: str, default: int) -> int:
@@ -124,12 +142,33 @@ class CompressionConfig:
             except (TypeError, ValueError):
                 return default
 
+        trigger_tokens = _read_int(
+            "context_compression_trigger_tokens", DEFAULT_TRIGGER_TOKENS
+        )
+        target_tokens = _read_int(
+            "context_compression_target_tokens", DEFAULT_TARGET_TOKENS
+        )
+        legacy_trigger_chars = _read_int(
+            "context_compression_trigger_chars", DEFAULT_TRIGGER_CHARS
+        )
+        legacy_target_chars = _read_int(
+            "context_compression_target_chars", DEFAULT_TARGET_CHARS
+        )
+        if (
+            trigger_tokens == DEFAULT_TRIGGER_TOKENS
+            and legacy_trigger_chars != DEFAULT_TRIGGER_CHARS
+        ):
+            trigger_tokens = max(MIN_TRIGGER_TOKENS, legacy_trigger_chars // 4)
+        if (
+            target_tokens == DEFAULT_TARGET_TOKENS
+            and legacy_target_chars != DEFAULT_TARGET_CHARS
+        ):
+            target_tokens = max(MIN_TARGET_TOKENS, legacy_target_chars // 4)
+
         return cls(
             enabled=bool(getattr(settings, "context_compression_enabled", False)),
-            trigger_chars=_read_int(
-                "context_compression_trigger_chars", DEFAULT_TRIGGER_CHARS
-            ),
-            target_chars=_read_int("context_compression_target_chars", DEFAULT_TARGET_CHARS),
+            trigger_tokens=trigger_tokens,
+            target_tokens=target_tokens,
             keep_recent=_read_int("context_compression_keep_recent", DEFAULT_KEEP_RECENT),
             hydration_enabled=bool(
                 getattr(settings, "context_ledger_hydration_enabled", True)
@@ -138,20 +177,20 @@ class CompressionConfig:
 
     def clamped(self) -> "CompressionConfig":
         """钳制到合法区间（幂等）。"""
-        trigger = self.trigger_chars
-        if not (MIN_TRIGGER_CHARS <= trigger <= MAX_TRIGGER_CHARS):
-            trigger = DEFAULT_TRIGGER_CHARS
+        trigger = self.trigger_tokens
+        if not (MIN_TRIGGER_TOKENS <= trigger <= MAX_TRIGGER_TOKENS):
+            trigger = DEFAULT_TRIGGER_TOKENS
 
-        target = self.target_chars
-        if target < MIN_TARGET_CHARS or target >= trigger:
-            # 目标至少比触发低 1 字符；不能用默认值直接压过 trigger 时按 trigger 收敛。
-            target = max(MIN_TARGET_CHARS, min(trigger - 1, DEFAULT_TARGET_CHARS))
+        target = self.target_tokens
+        if target < MIN_TARGET_TOKENS or target >= trigger:
+            # 目标至少比触发低 1 token；不能用默认值直接压过 trigger 时按 trigger 收敛。
+            target = max(MIN_TARGET_TOKENS, min(trigger - 1, DEFAULT_TARGET_TOKENS))
 
         keep = self.keep_recent
         if keep < 0 or keep > MAX_KEEP_RECENT:
             keep = DEFAULT_KEEP_RECENT
 
-        return replace(self, trigger_chars=trigger, target_chars=target, keep_recent=keep)
+        return replace(self, trigger_tokens=trigger, target_tokens=target, keep_recent=keep)
 
 
 @dataclass(frozen=True)
@@ -165,6 +204,9 @@ class CompressionStats:
     #: CLC-R1：逐条省略计量（kind/tool/ledger_ref/omitted_chars/retained_chars）。
     #: 只含计数与引用；不进入 ``to_event_payload``（事件口径保持 4 键）。
     omissions: tuple[dict[str, Any], ...] = ()
+    #: 真实 tokenizer 计量的压缩前后 token 数（用于日志/诊断；事件口径保持 4 键）。
+    before_tokens: int = 0
+    after_tokens: int = 0
 
     def to_event_payload(self) -> dict[str, Any]:
         """``context_compacted`` 的 canonical payload（固定 4 个短字段）。"""
@@ -227,6 +269,13 @@ def _text_size(content: Any) -> int:
 def messages_total_chars(messages: Sequence[Any]) -> int:
     """整条上下文的字符总数（与压缩口径一致：只算 content）。"""
     return sum(_text_size(_field(message, "content")) for message in messages)
+
+
+def messages_total_tokens(messages: Sequence[Any]) -> int:
+    """整条上下文的真实 token 数（content + tool_calls + 每条消息结构开销）。"""
+    from app.context.tokenizer import count_messages_tokens
+
+    return count_messages_tokens(messages)
 
 
 def message_role(message: Any) -> str:
@@ -395,9 +444,9 @@ def compress_messages(
     """模型调用前压缩更早的历史（原地替换元素，返回同一 list 对象）。
 
     行为：
-      1. 关闭 / 空列表 / 未超 ``trigger_chars`` → **原对象返回**，``stats=None``；
+      1. 关闭 / 空列表 / 未超 ``trigger_tokens`` → **原对象返回**，``stats=None``；
       2. 计算最近窗口起点（含工具配对扩展），只处理窗口之前的 assistant/tool 纯文本；
-      3. 从最旧往最新替换，累计降到 ``target_chars`` 以下即停（尽量少丢信息）；
+      3. 从最旧往最新替换，累计降到 ``target_tokens`` 以下即停（尽量少丢信息）；
       4. 一条都没替换成功（全是短行/结构化 content/system/user）→ 视为未压缩。
 
     绝不动：system（含记忆召回段与硬规则）、user（当前任务目标/约束）、最近 N 条。
@@ -410,15 +459,18 @@ def compress_messages(
         return CompressionResult(messages, None)
 
     before = messages_total_chars(messages)
-    if before <= cfg.trigger_chars:
+    from app.context.tokenizer import count_messages_tokens
+
+    before_tokens = count_messages_tokens(messages)
+    if before_tokens <= cfg.trigger_tokens:
         return CompressionResult(messages, None)
 
     boundary = _recent_boundary(messages, cfg.keep_recent)
-    total = before
+    total_tokens = before_tokens
     dropped = 0
     omissions: list[dict[str, Any]] = []
     for index in range(boundary):
-        if total <= cfg.target_chars:
+        if total_tokens <= cfg.target_tokens:
             break
         message = messages[index]
         role = message_role(message)
@@ -428,13 +480,16 @@ def compress_messages(
         if not text or text.startswith(COMPRESSED_MARKER):
             continue
         stub = _build_stub(message, role, text, hydration=cfg.hydration_enabled)
-        if len(stub) >= len(text):
+        # 按真实 token 判断是否真的变小：token 变少才替换（chars 仅作诊断统计）。
+        text_tokens = count_text_tokens(text)
+        stub_tokens = count_text_tokens(stub)
+        if stub_tokens >= text_tokens:
             continue
         replacement = _with_content(message, stub)
         if replacement is None:
             continue
         messages[index] = replacement
-        total -= len(text) - len(stub)
+        total_tokens += stub_tokens - text_tokens
         dropped += 1
         refs = _ledger_refs(text) if role == "tool" else []
         omissions.append(
@@ -458,5 +513,7 @@ def compress_messages(
         dropped_messages=dropped,
         strategy=STRATEGY_NAME,
         omissions=tuple(omissions),
+        before_tokens=before_tokens,
+        after_tokens=count_messages_tokens(messages),
     )
     return CompressionResult(messages, stats)

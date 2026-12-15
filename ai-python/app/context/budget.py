@@ -5,9 +5,9 @@
 ``compression.py`` 是全局字符水位压缩（默认关闭）；本模块是 **Agent 级 token 预算**：
 当 ``agent_configs.max_context_tokens`` 有值时，每轮 LLM 调用前把上下文压到预算内。
 
-策略（确定性、无外部依赖）
+策略（确定性；token 由本地 Qwen tokenizer 计量，缺词表回退 CJK 启发式）
 --------------------------
-1. 估算：CJK 约 1 token/字；其他约 4 字符/token；每条消息加 4 token 开销。
+1. 估算：真实 Qwen tokenizer（``app.context.tokenizer``）；每条消息加 4 token 开销。
 2. 触发：``estimated_tokens > 0.85 * max_tokens``；目标：``<= 0.65 * max_tokens``。
 3. 第一步：把最近窗口之前的 assistant/tool 纯文本换成确定性摘要行（保留 tool_calls 配对）。
 4. 第二步：仍超目标时，按最旧优先整组删除 assistant(tool_calls)+tool 组。
@@ -106,12 +106,10 @@ class BudgetResult:
 
 
 def estimate_text_tokens(text: str) -> int:
-    """粗略 token 估算：CJK 1 token/字；其他 4 字符/token（向上取整）。"""
-    if not text:
-        return 0
-    cjk = len(_CJK_RE.findall(text))
-    other = len(text) - cjk
-    return cjk + (other + 3) // 4
+    """真实 token 数（Qwen tokenizer；缺词表时回退 CJK 启发式）。"""
+    from app.context.tokenizer import count_text_tokens
+
+    return count_text_tokens(text)
 
 
 def _field(message: Any, key: str, default: Any = None) -> Any:
@@ -182,8 +180,10 @@ def _message_tokens(message: Any) -> int:
 
 
 def estimate_messages_tokens(messages: Sequence[Any]) -> int:
-    """整条上下文的估算 token 数。"""
-    return sum(_message_tokens(message) for message in messages)
+    """整条上下文的真实 token 数（content + tool_calls + 每条消息结构开销）。"""
+    from app.context.tokenizer import count_messages_tokens
+
+    return count_messages_tokens(messages, message_overhead=MSG_OVERHEAD_TOKENS)
 
 
 def _tool_call_ids(message: Any) -> tuple[str, ...]:

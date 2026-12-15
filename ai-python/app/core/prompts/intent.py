@@ -21,6 +21,9 @@ api_key_alias / workspace_path 等敏感配置（见 T3 卡「已知陷阱」第
 
 from __future__ import annotations
 
+PROMPT_ID = "intent"
+PROMPT_VERSION = "1"
+
 #: 意图标签 → 中文语义（与 app/core/intent.py 的 INTENT_LABELS 一一对应；
 #: 由 tests/test_intent.py 断言两者同步）
 INTENT_LABEL_DESCRIPTIONS: dict[str, str] = {
@@ -113,5 +116,7 @@ def build_intent_system_prompt(
 __all__ = [
     "COMMAND_MODE_RULES",
     "INTENT_LABEL_DESCRIPTIONS",
+    "PROMPT_ID",
+    "PROMPT_VERSION",
     "build_intent_system_prompt",
 ]

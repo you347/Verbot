@@ -132,7 +132,7 @@ export default function AuthField({
         type="button"
         disabled={send_disabled || counting}
         onClick={on_right_click}
-        className="mr-1 inline-flex w-auto! items-center justify-center gap-0.5 rounded-full px-3 text-xs font-medium text-vb-text-2 transition-colors hover:bg-vb-surface-2 hover:text-vb-text disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+        className="mr-1 inline-flex w-auto! items-center justify-center gap-0.5 rounded-full px-3 text-xs font-medium text-vb-text-2 transition-colors hover:bg-vb-surface-2 hover:text-vb-text disabled:cursor-not-allowed disabled:text-vb-text-3 disabled:hover:bg-transparent"
       >
         {counting ? (
           <>

@@ -271,8 +271,9 @@ def test_totals_match_section_sums():
     manifest = build_manifest(_base_sections(), MODEL, CONFIG)
     assert manifest.total_chars == sum(s.chars for s in manifest.sections)
     assert manifest.total_est_tokens == sum(s.est_tokens for s in manifest.sections)
-    for section in manifest.sections:
-        assert section.est_tokens == estimate_tokens(section.chars)
+    assert estimate_tokens("你好世界") == 2
+    assert manifest.sections[0].est_tokens == estimate_tokens("You are Verbot.")
+    assert all(section.est_tokens > 0 for section in manifest.sections)
 
 
 # 9) config 参与 hash ------------------------------------------------------

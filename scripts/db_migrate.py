@@ -50,6 +50,32 @@ DEFAULT_MANIFEST = REPO / "deploy" / "version.json"
 #: dev.ps1 同口径：一次性 DDL 重跑时的「对象已存在」错误码（按已应用对齐）。
 DEFAULT_TOLERATED_CODES = frozenset({1050, 1060, 1061, 1062, 1091, 1826, 3822})
 
+#: 历史迁移兼容改写（2026-12-15）：仅给两处与新版 schema.sql 冲突的旧迁移加
+#: fresh-schema 条件守卫（旧库行为逐句不变）；已登记旧校验和的库继续视为未漂移，
+#: 并在下一次 up 时自动回填到新校验和，避免升级被误判为 drift。
+LEGACY_CHECKSUM_ALIASES: dict[str, dict[str, str]] = {
+    "2026-11-28_tool_bindings.sql": {
+        "bbaa138034d26baccfba6353fe93d72a92539c9adc63a78b974be9f0612e526e":
+            "16fce0ddf2813ea26fcaca93f19d0e0ee0034df7fc0c9ea41545450a00633bf4",
+    },
+    "2026-12-06_tools_skills_split.sql": {
+        "a6d50497300b7d6fb15fecf67f95dc6682b182b7925b5d138dfd165ffdf7bdd8":
+            "985450c41781a06676a6865b60c6c02645f483f64112b2d0bd85e8e7f3901260",
+    },
+}
+
+
+def _legacy_alias_current(filename: str, recorded_checksum: str | None) -> str | None:
+    if not recorded_checksum:
+        return None
+    return LEGACY_CHECKSUM_ALIASES.get(filename, {}).get(recorded_checksum)
+
+
+def _checksum_drifted(migration: "Migration", recorded_checksum: str | None) -> bool:
+    if not recorded_checksum or recorded_checksum == migration.checksum:
+        return False
+    return _legacy_alias_current(migration.filename, recorded_checksum) != migration.checksum
+
 _NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_([A-Za-z0-9][A-Za-z0-9_.-]*)\.sql$")
 _DELIMITER_RE = re.compile(r"^\s*DELIMITER\s+(\S+)\s*$", re.IGNORECASE)
 _USE_RE = re.compile(r"^\s*USE\s+`?([A-Za-z0-9_$-]+)`?\s*$", re.IGNORECASE)
@@ -320,8 +346,8 @@ def cmd_status(args: argparse.Namespace, conn: Any) -> int:
     pending = [m.filename for m in migrations if m.filename not in applied]
     drifted = [
         m.filename for m in migrations
-        if m.filename in applied and applied[m.filename]["checksum"]
-        and applied[m.filename]["checksum"] != m.checksum
+        if m.filename in applied
+        and _checksum_drifted(m, applied[m.filename]["checksum"])
     ]
     known = {m.filename for m in migrations}
     missing_files = sorted(set(applied) - known)
@@ -374,14 +400,29 @@ def cmd_up(args: argparse.Namespace, conn: Any) -> int:
                          + ", ".join(drifted) + "；确认后加 --allow-drift")
 
     # 回填历史行 checksum（一次性；不改变「已应用」事实）。
+    # 兼容改写过的迁移：旧校验和命中别名时同步升级为新校验和。
     for migration in migrations:
         row = applied.get(migration.filename)
-        if row and row["checksum"] is None and not args.dry_run:
+        if not row or args.dry_run:
+            continue
+        recorded = row["checksum"]
+        if recorded is None:
             with conn.cursor() as cur:
                 cur.execute(
                     "UPDATE schema_migrations SET checksum=%s"
                     " WHERE filename=%s AND checksum IS NULL",
                     (migration.checksum, migration.filename),
+                )
+            row["checksum"] = migration.checksum
+        elif (
+            recorded != migration.checksum
+            and _legacy_alias_current(migration.filename, recorded) == migration.checksum
+        ):
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE schema_migrations SET checksum=%s"
+                    " WHERE filename=%s AND checksum=%s",
+                    (migration.checksum, migration.filename, recorded),
                 )
             row["checksum"] = migration.checksum
 
@@ -473,7 +514,7 @@ def cmd_verify(args: argparse.Namespace, conn: Any) -> int:
             if args.require_no_pending:
                 problems.append(f"pending: {migration.filename}")
             continue
-        if row["checksum"] and row["checksum"] != migration.checksum:
+        if row["checksum"] and _checksum_drifted(migration, row["checksum"]):
             problems.append(f"drift: {migration.filename}")
     for filename in sorted(set(applied) - known):
         problems.append(f"missing-file: {filename}")

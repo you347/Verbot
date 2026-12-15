@@ -52,6 +52,10 @@ from typing import Any, Optional, Sequence
 
 from app.context.security import scrub_secrets as _redact_secrets
 from app.core.config import settings
+from app.core.prompts.memory_extract import (
+    EXTRACT_PROMPT_HEADER as _EXTRACT_PROMPT_HEADER,
+    build_memory_extract_prompt as _build_extract_prompt,
+)
 from app.schemas.common import ApiError, ErrorCode, NotImplementedYetError
 
 logger = logging.getLogger(__name__)
@@ -837,25 +841,7 @@ async def delete_agent_memory(
 # 记忆提取（LLM）→ 写私有长期
 # ---------------------------------------------------------------------------
 
-_EXTRACT_PROMPT_HEADER = (
-    "你是记忆抽取器。请从下面的对话中**一次**抽取两类值得长期记住的条目，"
-    "只输出一个 JSON 对象，不要解释、不要代码块，形如："
-    '{"private": [{"category": "task_preference|experience|user_interaction_pattern", '
-    '"content": "…", "confidence": "low|medium|high"}], '
-    '"shared": [{"category": "preference|personal_info|habit|special_memory", '
-    '"content": "…", "confidence": "low|medium|high"}]}。'
-    "private = 只与当前 Agent 的协作方式有关（任务偏好 / 经验 / 交互模式）；"
-    "shared = 跨 Agent 都成立的用户长期画像（偏好 / 个人信息 / 习惯 / 特殊记忆）。"
-    "**禁止抽取任何密钥、密码、token、Authorization/鉴权凭据、身份证号、银行卡号**；"
-    "对话中出现上述敏感信息时必须忽略、不得写入任何记忆条目。"
-    "两类都允许为空数组；若完全无可抽取内容，输出 "
-    '{"private": [], "shared": []}。\n\n对话：\n'
-)
-
-
-def _build_extract_prompt(dialogue: str) -> str:
-    """拼接抽取提示词（**不用** ``str.format``，避免提示词内 JSON 花括号被当占位符）。"""
-    return _EXTRACT_PROMPT_HEADER + dialogue
+# 记忆抽取提示词已拆到 app/core/prompts/memory_extract.py；此处重导出，导入面不变。
 
 
 #: 记忆敏感信息模式（R-09；保守启发式，命中即**整条丢弃**）。

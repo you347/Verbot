@@ -1,0 +1,19 @@
+{
+  "prompt_id": "intent",
+  "prompt_version": "1",
+  "cases": [
+    {
+      "name": "canonical",
+      "input": {
+        "candidate_skills": [
+          "file_read",
+          "file_write"
+        ],
+        "agent_system_prompt": "你是 Verbot 助手。",
+        "retry_hint": true
+      },
+      "sha256": "4a3c4e5302ed97a89aa79518f17ae1319a263b6e44efa856b7316ef200e810cc",
+      "output": "【Agent 背景（仅供理解语境，不要据此改变标签集）】\n你是 Verbot 助手。\n\n【任务】\n把用户输入归类为下面固定标签集中的一个意图，判定命令模式，并从给定候选技能中选出真正需要的子集。\n\n【意图标签集（只能从中选一个，不得自造标签）】\n- file_query：查询或列出工作区中的文件（只看清单、不读内容），通常用 file_search\n- file_read：读取某个文件的具体内容，通常用 file_read\n- file_write：新建、写入或保存文件（属高风险写操作），通常用 file_write\n- web_query：联网检索资料或抓取指定网页，通常用 web_search / web_scrape\n- system_query：查询系统或运行环境状态（CPU、内存、磁盘、进程等），通常用 system_monitor\n- chitchat：闲聊、打招呼，或无需任何工具即可直接回答的纯问答\n- complex_task：需要拆成多个步骤才能完成的任务（出现「先…再…然后…最后」等流程），倾向 plan 模式\n\n【候选技能集（只能从中选，不得编造不存在的技能；不需要技能则返回空数组）】\n[file_read, file_write]\n\n命令模式判定规则：\n- 选择 plan：任务包含多个先后依赖的步骤；或用户显式要求「做计划 / 分步 / 先规划」；\n  或涉及高风险写操作（写文件、删除、移动、重命名、覆盖、清空）。\n- 选择 goal：单步的查询、读取、检查或闲聊问答，可一次性直接完成。\n\n【输入说明】\n用户输入可能来自语音转写，存在口语化、无标点、同音字或重复词，请按最可能的真实意图理解，不要因表述不规范而放弃分类。\n\n【输出要求】\n严格输出一个 JSON 对象，字段如下（不要输出任何解释性文字）：\n- command_mode：\"plan\" 或 \"goal\"\n- intent：上面的意图标签之一\n- confidence：0.0 ~ 1.0 的置信度（模型自评）\n- suggested_skills：候选技能集中真正需要的子集（字符串数组）\n- reasoning：一句话说明判断依据（可选）\n\n【重试提示】上一次输出不是合法结果（字段缺失 / 枚举取值非法 / 非法 JSON）。请严格按上述字段名与取值范围重新输出。"
+    }
+  ]
+}

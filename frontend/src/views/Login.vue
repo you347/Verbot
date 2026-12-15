@@ -106,7 +106,7 @@ const method = ref<LoginMethod>('password')
 /** 注册 / 找回的验证方式：注册默认邮箱（不强制手机号），均可在两者间切换 */
 const register_method = ref<CodeChannel>('email')
 const reset_method = ref<CodeChannel>('phone')
-/** 提交按钮四态：idle → loading → success / error（由 beUI StatefulButton 呈现） */
+/** 提交按钮四态：idle → loading → success / error（由 AuthSubmitHost 呈现） */
 const submit_state = ref<'idle' | 'loading' | 'success' | 'error'>('idle')
 let submit_timer: ReturnType<typeof setTimeout> | null = null
 
@@ -180,7 +180,7 @@ const rg_pwd_visible = ref(false)
 
 /**
  * 字段级错误：键与 AuthFieldHost 一一对应。
- * 交给 beUI Input 画红框 + 抖动；输入后立即清除，不再只用 toast 兜底。
+ * 交给 AuthFieldHost 画红框 + 抖动；输入后立即清除，不再只用 toast 兜底。
  */
 const errors = reactive<Record<string, string>>({})
 
@@ -247,6 +247,12 @@ const pwd_score = computed(() => {
 })
 const pwd_label = computed(() => `强度：${PWD_TEXT[pwd_score.value] ?? '等待输入'}`)
 const pwd_color = computed(() => (pwd_score.value ? PWD_COLORS[pwd_score.value - 1] : 'var(--text-3)'))
+/** 强度小字是 12px 正文：状态原色在浅色主题略低于 4.5:1，混入 --text 压深/提亮；柱条仍用语义原色 */
+const pwd_text_color = computed(() =>
+  pwd_score.value
+    ? `color-mix(in srgb, ${PWD_COLORS[pwd_score.value - 1]} 78%, var(--text))`
+    : 'var(--text-3)'
+)
 
 /* ------------------------------ 验证码倒计时 ------------------------------ */
 const countdown = ref(0)
@@ -898,7 +904,7 @@ onBeforeUnmount(() => {
                 <div class="bars">
                   <i v-for="n in 4" :key="n" :style="{ background: n <= pwd_score ? pwd_color : 'var(--border)' }" />
                 </div>
-                <small :style="{ color: pwd_color }">{{ pwd_label }}</small>
+                <small :style="{ color: pwd_text_color }">{{ pwd_label }}</small>
               </div>
               <AuthFieldHost
                 id="rg_pwd2"
@@ -1086,10 +1092,6 @@ onBeforeUnmount(() => {
 .login-page {
   /* 控件高：输入框与主按钮同高，只在此一处定义 */
   --lp-ctl-h: 44px;
-  /* 输入框右内缩：眼睛图标 / 获取验证码按钮咬合，只能一处定义 */
-  --fld-inset-right: 44px;
-  /* 带「获取验证码」的输入框要给按钮的 112px 让位 */
-  --fld-inset-send: 112px;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -1111,14 +1113,13 @@ onBeforeUnmount(() => {
 /* ========================= 2 · 基础 ========================= */
 /* 重置用 :where() 把特异性压到 0，后面的组件类才压得住，
    不必像旧稿那样写 `.login-page .auth-submit` 这种补丁。
-   注意：必须放过 React 岛（[data-react-island] 内）——beUI 按钮/复选框的
-   背景来自 Tailwind 工具类，页面级 `background: none` 会把它们一起抹掉。 */
+   认证字段 / 提交 / 标题 / 生日 / 品牌侧栏均为纯 Vue 子组件，不再有 React 岛豁免。 */
 .login-page :where(a) { color: inherit; text-decoration: none; }
-.login-page :where(button, input):not(:where([data-react-island] *)) { font: inherit; color: inherit; }
-.login-page :where(button):not(:where([data-react-island] *)) { background: none; border: 0; cursor: pointer; }
+.login-page :where(button, input) { font: inherit; color: inherit; }
+.login-page :where(button) { background: none; border: 0; cursor: pointer; }
 .login-page ::selection { background: var(--accent); color: var(--accent-contrast); }
-/* 统一焦点环：2px 实线 + 2px 外扩，不靠颜色区分 */
-.login-page :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+/* 统一焦点环：2px 实线 + 2px 外扩，不靠颜色区分；--vb-cyan-strong 双主题 ≥ 3:1 */
+.login-page :focus-visible { outline: 2px solid var(--vb-cyan-strong); outline-offset: 2px; }
 
 /* ========================= 3 · 顶栏 ========================= */
 /* PET-33：pet 窗未登录紧凑提示卡。实底 surface + 边框 + 投影，保证透明窗/任意壁纸上可读；
@@ -1189,7 +1190,7 @@ onBeforeUnmount(() => {
 
 /* ========================= 5 · 标签页 / 分段控件 ========================= */
 .lp-tabs { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin: var(--sp-6) 0 var(--sp-4); padding: 2px; border-radius: var(--radius-md); background: var(--surface-2); overflow: hidden; }
-.lp-tabs__ind { position: absolute; top: 2px; left: 2px; width: calc((100% - 4px) / 4); height: calc(100% - 4px); border-radius: var(--radius-sm); background: var(--surface); border: 1px solid color-mix(in srgb, var(--vb-cyan) 30%, transparent); box-shadow: var(--shadow-sm); transition: transform var(--dur-mid) var(--ease-out); }
+.lp-tabs__ind { position: absolute; top: 2px; left: 2px; width: calc((100% - 4px) / 4); height: calc(100% - 4px); border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--vb-cyan-strong); box-shadow: var(--shadow-sm); transition: transform var(--dur-mid) var(--ease-out); }
 .lp-tab { position: relative; z-index: 1; height: 32px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); text-align: center; transition: color var(--dur-fast) ease; }
 .lp-tab:hover { color: var(--text); }
 .lp-tab.on { color: var(--text); font-weight: var(--fw-semibold); }
@@ -1200,46 +1201,24 @@ onBeforeUnmount(() => {
 .lp-methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-1); margin-bottom: var(--sp-4); }
 .lp-method { display: grid; place-items: center; height: 32px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); cursor: pointer; transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
 .lp-method:hover { background: var(--surface-hover); color: var(--text); }
-.lp-method.on { background: color-mix(in srgb, var(--vb-cyan) 12%, var(--surface-2)); color: var(--text); font-weight: var(--fw-semibold); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 28%, transparent); }
+.lp-method.on { background: color-mix(in srgb, var(--vb-cyan) 12%, var(--surface-2)); color: var(--text); font-weight: var(--fw-semibold); box-shadow: inset 0 0 0 1px var(--vb-cyan-strong); }
 
 /* ========================= 6 · 表单控件 ========================= */
+/* 输入框本体在 components/auth/AuthFieldHost.vue（纯 Vue）；这里只保留生日包装与复选框等页内控件 */
 .fld { position: relative; }
-.fld input {
-  width: 100%;
-  height: var(--lp-ctl-h);
-  padding: 18px var(--fld-inset-right) 2px var(--sp-4);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--fs-md);
-  line-height: 24px;
-  transition: border-color var(--dur-fast) ease;
-}
-.fld input:hover { border-color: var(--text-4); }
-.fld input:focus { border-color: var(--text-3); }
-.fld label { position: absolute; left: var(--sp-4); top: 50%; transform: translateY(-50%); font-size: var(--fs-md); color: var(--text-3); pointer-events: none; transition: top var(--dur-fast) ease, transform var(--dur-fast) ease, font-size var(--dur-fast) ease, color var(--dur-fast) ease; }
-.fld input:focus ~ label,
-.fld input:not(:placeholder-shown) ~ label { top: 3px; transform: none; font-size: var(--fs-xs); color: var(--text-2); }
-.fld:has(> .lp-send) input { padding-right: var(--fld-inset-send); }
 .fld--birthday { display: flex; flex-direction: column; gap: 6px; }
 .fld--birthday .fld-label { font-size: var(--fs-xs); color: var(--text-2); }
 .fld--birthday .fld-hint { font-size: var(--fs-xs); color: var(--text-3); }
-.fld .eye { position: absolute; right: var(--sp-1); top: 50%; transform: translateY(-50%); width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--text-3); transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
-.fld .eye:hover { background: var(--surface-hover); color: var(--text); }
-.fld .eye svg { width: 16px; height: 16px; }
-.lp-send { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); height: 32px; padding: 0 var(--sp-3); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text); background: var(--surface-2); transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
-.lp-send:hover:not(:disabled) { background: var(--surface-3); }
-.lp-send:disabled { color: var(--text-4); background: transparent; cursor: not-allowed; }
 
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .chk { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-2); cursor: pointer; user-select: none; }
 .chk input { position: absolute; width: 0; height: 0; opacity: 0; }
-.chk .bx { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs); border: 1px solid var(--border-strong); background: var(--surface); transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease; }
+/* 复选框边界走 --text-4（白底 ≈ 3.95:1、暗底 ≈ 3.75:1），不再用浅到看不见的 --border-strong */
+.chk .bx { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs); border: 1px solid var(--text-4); background: var(--surface); transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease; }
 .chk .bx svg { width: 11px; height: 11px; color: var(--vb-cyan-contrast); opacity: 0; transform: scale(.6); transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease; }
 .chk input:checked + .bx { background: var(--vb-cyan); border-color: var(--vb-cyan); }
 .chk input:checked + .bx svg { opacity: 1; transform: none; }
-.chk input:focus-visible + .bx { outline: 2px solid var(--ring); outline-offset: 2px; }
+.chk input:focus-visible + .bx { outline: 2px solid var(--vb-cyan-strong); outline-offset: 2px; }
 .lnk { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
 .lnk:hover { text-decoration: underline; }
 .form-note { font-size: var(--fs-sm); color: var(--text-2); line-height: var(--lh-base); text-align: left; }
@@ -1247,16 +1226,14 @@ onBeforeUnmount(() => {
 .form-fine { font-size: var(--fs-xs); color: var(--text-3); text-align: left; }
 
 /* ========================= 7 · 主按钮 / 页脚 ========================= */
-.auth-submit { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: var(--lp-ctl-h); border-radius: var(--radius-pill); overflow: hidden; background: var(--accent); color: var(--accent-contrast); font-size: var(--fs-md); font-weight: var(--fw-semibold); transition: background var(--dur-fast) ease, transform var(--dur-fast) ease, opacity var(--dur-fast) ease; }
+/* 登录/注册/找回的 CTA 在 AuthSubmitHost（纯 Vue）；这里的 .auth-submit 只供网页授权页按钮使用 */
+.auth-submit { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: var(--lp-ctl-h); border-radius: var(--radius-pill); overflow: hidden; background: var(--accent); color: var(--accent-contrast); font-size: var(--fs-md); font-weight: var(--fw-semibold); transition: background var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
 .auth-submit:hover:not(:disabled) { background: var(--accent-hover); }
 .auth-submit:active:not(:disabled) { transform: scale(.985); }
-.auth-submit:disabled { opacity: .5; cursor: default; }
+/* 禁用态不用 opacity 压对比：surface-2 + text-3 双主题 ≥ 4.5:1，描边让控件边界 ≥ 3:1 */
+.auth-submit:disabled { background: var(--surface-2); color: var(--text-3); box-shadow: inset 0 0 0 1px var(--text-4); cursor: not-allowed; }
 .auth-submit .lbl { transition: opacity var(--dur-fast) ease; }
 .auth-submit .sp { position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; opacity: 0; animation: spin .8s linear infinite; }
-.auth-submit .ck { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; }
-.auth-submit .ck svg { width: 18px; height: 18px; }
-.auth-submit.is-loading .lbl { opacity: 0; }
-.auth-submit.is-loading .sp { opacity: 1; }
 .auth-foot { margin-top: var(--sp-2); text-align: center; font-size: var(--fs-sm); color: var(--text-2); }
 .auth-foot button { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
 .auth-foot button:hover { text-decoration: underline; }
@@ -1274,14 +1251,15 @@ onBeforeUnmount(() => {
 .lp-device-banner { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--fs-sm); color: var(--text-2); line-height: var(--lh-base); }
 .lp-device-banner .ico { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-2); }
 .lp-device-banner .ico svg { width: 16px; height: 16px; }
-.lp-device-code { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); border-radius: var(--radius-md); border: 1px dashed var(--border-strong); background: var(--surface-2); cursor: pointer; transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease; }
-.lp-device-code:hover { border-color: color-mix(in srgb, var(--vb-cyan) 42%, transparent); background: var(--surface-3); }
+.lp-device-code { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); border-radius: var(--radius-md); border: 1px dashed var(--text-4); background: var(--surface-2); cursor: pointer; transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease; }
+.lp-device-code:hover { border-color: var(--vb-cyan-strong); background: var(--surface-3); }
 .lp-device-code .code { font-family: var(--font-mono); font-size: var(--fs-lg); font-weight: var(--fw-bold); letter-spacing: .2em; color: var(--text); }
 .lp-device-code .cp { font-size: var(--fs-xs); color: var(--text-3); }
 .lp-device-status { text-align: center; font-size: var(--fs-sm); color: var(--text-2); }
-.lp-device-status.pending { color: var(--st-waiting); }
-.lp-device-status.approved { color: var(--st-running); }
-.lp-device-status.expired, .lp-device-status.denied { color: var(--st-error); }
+/* 状态小字混入 --text：浅色主题的状态原色在白底略低于 4.5:1，混墨后双主题都 ≥ 6:1，色相语义不变 */
+.lp-device-status.pending { color: color-mix(in srgb, var(--st-waiting) 78%, var(--text)); }
+.lp-device-status.approved { color: color-mix(in srgb, var(--st-running) 78%, var(--text)); }
+.lp-device-status.expired, .lp-device-status.denied { color: color-mix(in srgb, var(--st-error) 78%, var(--text)); }
 
 /* ========================= 10 · Toast / 入场 ========================= */
 .lp-toast { position: fixed; left: 50%; bottom: var(--sp-8); z-index: 200; max-width: min(90vw, 420px); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--surface-elevated); box-shadow: var(--shadow-lg); color: var(--text); font-size: var(--fs-sm); text-align: center; opacity: 0; pointer-events: none; transform: translate(-50%, 160%); transition: transform var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out); }

@@ -12,7 +12,7 @@
         Administration: Read and write）；
       - 远端仓库为 GitHub（origin 是 Gitee 时需显式 -Repo owner/name）。
 
-    默认要求 4 个 check 必过：static / python / java / frontend。
+    默认要求 5 个 check 必过：static / migrations / python / java / frontend。
     -IncludeE2E 追加 e2e-core（建议该 workflow 首次稳定跑绿后再加）。
 
 .EXAMPLE
@@ -24,7 +24,7 @@
 param(
     [string]$Repo = 'you347/Verbot',
     [string]$Branch = 'master',
-    [string[]]$RequiredChecks = @('static', 'python', 'java', 'frontend'),
+    [string[]]$RequiredChecks = @('static', 'migrations', 'python', 'java', 'frontend'),
     [switch]$IncludeE2E,
     [switch]$DryRun
 )

@@ -37,6 +37,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
+PROMPT_ID = "agent_define"
+PROMPT_VERSION = "1"
+
 #: Agent 名称长度上限（与 java-api.yaml#AgentCreateRequest.name 校验一致）
 _NAME_MAX_LEN = 50
 
@@ -241,6 +244,8 @@ __all__ = [
     "AgentDraftDefinition",
     "AgentDraftIOSchema",
     "MEMORY_SCOPES",
+    "PROMPT_ID",
+    "PROMPT_VERSION",
     "build_agent_define_system_prompt",
     "build_fallback_draft",
     "normalize_draft",

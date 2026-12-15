@@ -1,0 +1,16 @@
+{
+  "prompt_id": "agent_define",
+  "prompt_version": "1",
+  "cases": [
+    {
+      "name": "canonical",
+      "input": {
+        "description": "帮我做一个整理会议纪要的助手，输出 Markdown 纪要。",
+        "language": "zh",
+        "retry_hint": true
+      },
+      "sha256": "6315068770fd758357d62be438cdc0c6680d299b1b9d9c7339a23bc5e602ea74",
+      "output": "【任务】\n你是 Agent 配置设计助手。请把下面这段自然语言描述，转写成一个**结构化**的 Agent 定义，用于后续创建多 Agent 系统中的智能体。只依据描述合理推断，不要编造与描述无关的职责。\n\n【用户描述（唯一输入依据）】\n帮我做一个整理会议纪要的助手，输出 Markdown 纪要。\n\n【输出字段说明（严格按此结构，不要输出任何解释性文字）】\n- name：Agent 名称建议，简短（不超过 50 字）\n- duty：身份职能描述，一句话说明它是谁、负责什么\n- capabilities：能力标签数组（如 [\"data_analysis\", \"report_writing\"]）\n- boundaries：职责边界 / 禁止事项数组\n- tools：建议使用的工具 / Skill 编码数组（可为空数组）\n- memory_scope：记忆范围，取 \"private\" / \"shared\" / \"none\" 之一\n- comm_permissions：通信权限对象（如 {\"can_request\": [...], \"can_be_requested_by\": [...]}）\n- io_schema：对象，必须同时含 input 与 output 两个 **JSON Schema** 字段，分别描述该 Agent 接受什么输入、产出什么结构化结果\n- done_conditions：完成条件数组\n- error_policy：错误处理策略（字符串）\n\n【硬性约束】\n1) io_schema.input 与 io_schema.output 必须是合法的 JSON Schema（至少含 type 字段），**不得为空**；\n2) capabilities / boundaries / done_conditions 必须为字符串数组，无内容时给空数组；\n3) 不得输出 Markdown、注释或多余文字，只输出结构化对象。\n\n【语言】请用中文填写 name/duty 等文本字段。\n\n【重试提示】上一次输出不是合法结果（字段缺失 / 非法 JSON / io_schema 缺失）。请严格按上述字段名与结构重新输出。"
+    }
+  ]
+}

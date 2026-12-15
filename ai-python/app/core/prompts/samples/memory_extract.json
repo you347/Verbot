@@ -1,0 +1,14 @@
+{
+  "prompt_id": "memory_extract",
+  "prompt_version": "1",
+  "cases": [
+    {
+      "name": "canonical",
+      "input": {
+        "dialogue": "用户：以后回答尽量简洁。\n助手：好的，我会保持简洁。"
+      },
+      "sha256": "41d799cc0a638626a0cef6275164aebf0b9aace8fbc969d9821944b4fcaef56d",
+      "output": "你是记忆抽取器。请从下面的对话中**一次**抽取两类值得长期记住的条目，只输出一个 JSON 对象，不要解释、不要代码块，形如：{\"private\": [{\"category\": \"task_preference|experience|user_interaction_pattern\", \"content\": \"…\", \"confidence\": \"low|medium|high\"}], \"shared\": [{\"category\": \"preference|personal_info|habit|special_memory\", \"content\": \"…\", \"confidence\": \"low|medium|high\"}]}。private = 只与当前 Agent 的协作方式有关（任务偏好 / 经验 / 交互模式）；shared = 跨 Agent 都成立的用户长期画像（偏好 / 个人信息 / 习惯 / 特殊记忆）。**禁止抽取任何密钥、密码、token、Authorization/鉴权凭据、身份证号、银行卡号**；对话中出现上述敏感信息时必须忽略、不得写入任何记忆条目。两类都允许为空数组；若完全无可抽取内容，输出 {\"private\": [], \"shared\": []}。\n\n对话：\n用户：以后回答尽量简洁。\n助手：好的，我会保持简洁。"
+    }
+  ]
+}

@@ -8,7 +8,8 @@
   分区内容与配置全部由调用方传入。
 - manifest **只存元数据**：``section_id/position/source_kind/source_ref/trust/
   sha256/chars/est_tokens/included/omission_reason``；正文只在构建时参与
-  ``section_hash`` 计算，不进入任何序列化结果。
+  ``section_hash`` 计算，不进入任何序列化结果。``est_tokens`` 由真实 Qwen tokenizer
+  计量（``app.context.tokenizer``，缺词表回退 CJK 启发式）。
 - hash 规范严格照 §3.3::
 
       section_hash = sha256(utf8(section_content))
@@ -79,9 +80,11 @@ _CONFIG_INT_KEYS: tuple[str, ...] = (
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def estimate_tokens(chars: int) -> int:
-    """字符数 → 估算 token（``ceil(chars/4)``，明确是估计值）。"""
-    return (max(0, int(chars)) + 3) // 4
+def estimate_tokens(text: str) -> int:
+    """真实 token 数（Qwen tokenizer；``app.context.tokenizer``）。"""
+    from app.context.tokenizer import count_text_tokens
+
+    return count_text_tokens(text)
 
 
 def section_hash(content: str) -> str:
@@ -201,7 +204,7 @@ def build_section(
         trust=trust,
         sha256=section_hash(text),
         chars=chars,
-        est_tokens=estimate_tokens(chars),
+        est_tokens=estimate_tokens(text),
         included=included,
         omission_reason=omission_reason,
     )

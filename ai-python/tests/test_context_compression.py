@@ -3,7 +3,7 @@
 覆盖卡 §验收：
 
 - 关闭时返回**同一 list 对象**、stats 为 None、不做任何字符统计（零遍历）；
-- 未超 ``trigger_chars`` 不压缩；超阈值压缩后字符数下降、条数可对账；
+- 未超 ``trigger_tokens`` 不压缩；超阈值压缩后 token / 字符数下降、条数可对账；
 - 稳定前缀不变：system（含记忆召回段/硬规则）与用户消息（当前任务目标/约束）逐字不变；
 - 最近 ``keep_recent`` 条原文保留；最近窗口边界向前扩展，工具调用配对不拆散；
 - 已压缩行带 ``COMPRESSED_MARKER``，二次调用幂等（不再计数）；
@@ -26,8 +26,9 @@ from app.context import compression
 from app.context.compression import (
     COMPRESSED_MARKER,
     DEFAULT_KEEP_RECENT,
-    DEFAULT_TARGET_CHARS,
-    DEFAULT_TRIGGER_CHARS,
+    DEFAULT_TARGET_TOKENS,
+    DEFAULT_TRIGGER_TOKENS,
+    MIN_TARGET_TOKENS,
     STRATEGY_NAME,
     CompressionConfig,
     CompressionStats,
@@ -43,7 +44,7 @@ BODY_SENTINEL = "绝密正文片段-Z9Q-不可外泄"
 
 #: 小水位：让用例在几十 KB 内触发压缩，避免测试慢。
 SMALL = CompressionConfig(
-    enabled=True, trigger_chars=8_000, target_chars=4_000, keep_recent=4
+    enabled=True, trigger_tokens=8_000, target_tokens=5_000, keep_recent=4
 )
 
 
@@ -109,6 +110,8 @@ def _ai_call_ids(messages: list[Any]) -> set[str]:
 def test_settings_defaults_off_and_conservative() -> None:
     fields = settings.__class__.model_fields
     assert fields["context_compression_enabled"].default is False
+    assert fields["context_compression_trigger_tokens"].default == 30_000
+    assert fields["context_compression_target_tokens"].default == 15_000
     assert fields["context_compression_trigger_chars"].default == 120_000
     assert fields["context_compression_target_chars"].default == 60_000
     assert fields["context_compression_keep_recent"].default == 8
@@ -158,7 +161,7 @@ def test_below_trigger_is_noop() -> None:
     ]
     result = compress_messages(
         messages,
-        CompressionConfig(enabled=True, trigger_chars=10_000, target_chars=5_000, keep_recent=2),
+        CompressionConfig(enabled=True, trigger_tokens=10_000, target_tokens=5_000, keep_recent=2),
     )
 
     assert result.messages is messages
@@ -235,7 +238,7 @@ def test_structured_content_is_left_untouched() -> None:
     ]
     result = compress_messages(
         messages,
-        CompressionConfig(enabled=True, trigger_chars=4_000, target_chars=1_000, keep_recent=1),
+        CompressionConfig(enabled=True, trigger_tokens=3_000, target_tokens=1_000, keep_recent=1),
     )
     assert result.stats is None
     # pydantic 会复制 list；用相等断言（块内容一字未改）。
@@ -262,7 +265,7 @@ def test_recent_boundary_expands_to_tool_owner() -> None:
     ]
     result = compress_messages(
         messages,
-        CompressionConfig(enabled=True, trigger_chars=5_000, target_chars=2_000, keep_recent=1),
+        CompressionConfig(enabled=True, trigger_tokens=6_000, target_tokens=3_000, keep_recent=1),
     )
 
     assert result.stats is not None
@@ -287,7 +290,7 @@ def test_dict_messages_are_supported() -> None:
     ]
     result = compress_messages(
         messages,
-        CompressionConfig(enabled=True, trigger_chars=4_000, target_chars=1_500, keep_recent=1),
+        CompressionConfig(enabled=True, trigger_tokens=3_000, target_tokens=1_000, keep_recent=1),
     )
     assert result.stats is not None
     assert messages[0]["content"] == "【系统指令】稳定前缀"
@@ -304,39 +307,53 @@ def test_dict_messages_are_supported() -> None:
 def test_invalid_config_falls_back_to_safe_defaults() -> None:
     class _Bad:
         context_compression_enabled = True
-        context_compression_trigger_chars = -1
-        context_compression_target_chars = 10**9
+        context_compression_trigger_tokens = -1
+        context_compression_target_tokens = 10**9
         context_compression_keep_recent = -5
 
     cfg = CompressionConfig.from_settings(_Bad())
 
     assert cfg.enabled is True
-    assert cfg.trigger_chars == DEFAULT_TRIGGER_CHARS
-    assert cfg.target_chars == DEFAULT_TARGET_CHARS
+    assert cfg.trigger_tokens == DEFAULT_TRIGGER_TOKENS
+    assert cfg.target_tokens == DEFAULT_TARGET_TOKENS
     assert cfg.keep_recent == DEFAULT_KEEP_RECENT
 
 
 def test_string_and_none_config_values_fall_back() -> None:
     class _Garbage:
         context_compression_enabled = False
-        context_compression_trigger_chars = "abc"
-        context_compression_target_chars = None
+        context_compression_trigger_tokens = "abc"
+        context_compression_target_tokens = None
         context_compression_keep_recent = "x"
 
     cfg = CompressionConfig.from_settings(_Garbage())
 
-    assert cfg.trigger_chars == DEFAULT_TRIGGER_CHARS
-    assert cfg.target_chars == DEFAULT_TARGET_CHARS
+    assert cfg.trigger_tokens == DEFAULT_TRIGGER_TOKENS
+    assert cfg.target_tokens == DEFAULT_TARGET_TOKENS
     assert cfg.keep_recent == DEFAULT_KEEP_RECENT
     assert cfg.clamped() == cfg  # 钳制幂等
 
 
+def test_legacy_char_settings_fall_back_to_token_watermarks() -> None:
+    """旧 .env 的 trigger_chars/target_chars 仍可用：token 字段为默认时按 chars//4 换算。"""
+
+    class _Legacy:
+        context_compression_enabled = True
+        context_compression_trigger_chars = 40_000
+        context_compression_target_chars = 20_000
+        context_compression_keep_recent = 4
+
+    cfg = CompressionConfig.from_settings(_Legacy())
+    assert cfg.trigger_tokens == 10_000
+    assert cfg.target_tokens == 5_000
+
+
 def test_target_above_trigger_is_clamped_below_it() -> None:
     cfg = CompressionConfig(
-        enabled=True, trigger_chars=10_000, target_chars=20_000, keep_recent=8
+        enabled=True, trigger_tokens=10_000, target_tokens=20_000, keep_recent=8
     ).clamped()
-    assert cfg.trigger_chars == 10_000
-    assert 1_000 <= cfg.target_chars < cfg.trigger_chars
+    assert cfg.trigger_tokens == 10_000
+    assert MIN_TARGET_TOKENS <= cfg.target_tokens < cfg.trigger_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -365,8 +382,8 @@ def test_orchestrator_emits_event_without_body(
 
     monkeypatch.setattr(orch, "_emit_semantic_event", _capture)
     monkeypatch.setattr(settings, "context_compression_enabled", True)
-    monkeypatch.setattr(settings, "context_compression_trigger_chars", SMALL.trigger_chars)
-    monkeypatch.setattr(settings, "context_compression_target_chars", SMALL.target_chars)
+    monkeypatch.setattr(settings, "context_compression_trigger_tokens", SMALL.trigger_tokens)
+    monkeypatch.setattr(settings, "context_compression_target_tokens", SMALL.target_tokens)
     monkeypatch.setattr(settings, "context_compression_keep_recent", SMALL.keep_recent)
 
     asyncio.run(
@@ -424,7 +441,7 @@ def test_compression_exception_fails_open(
 
     monkeypatch.setattr(compression, "compress_messages", _boom)
     monkeypatch.setattr(settings, "context_compression_enabled", True)
-    monkeypatch.setattr(settings, "context_compression_trigger_chars", 1)
+    monkeypatch.setattr(settings, "context_compression_trigger_tokens", 1)
 
     with caplog.at_level("WARNING"):
         asyncio.run(orch._maybe_compress_context(messages, state={"run_id": "r"}, task_id=1001))
@@ -469,8 +486,8 @@ def _run_with_compression(
     fake = _CapturingModel()
     monkeypatch.setattr(llm, "build_chat_model", lambda *_a, **_kw: fake)
     monkeypatch.setattr(settings, "context_compression_enabled", enabled)
-    monkeypatch.setattr(settings, "context_compression_trigger_chars", 6_000)
-    monkeypatch.setattr(settings, "context_compression_target_chars", 3_000)
+    monkeypatch.setattr(settings, "context_compression_trigger_tokens", 5_000)
+    monkeypatch.setattr(settings, "context_compression_target_tokens", 2_500)
     monkeypatch.setattr(settings, "context_compression_keep_recent", 4)
 
     async def _no_event(*_: Any, **__: Any) -> None:

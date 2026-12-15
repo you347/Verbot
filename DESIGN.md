@@ -19,16 +19,26 @@
 
 ## 两套世界
 
+> 取值以 `frontend/src/styles/theme.css` 的 `:root[data-theme='dark'|'light']` 为准；下表是文档镜像，改令牌必须同步两处。
+
 | | 科技黑（dark） | 高级白（light） |
 |---|---|---|
-| 底 | `#0b0b0a` 微偏高级灰（禁纯黑） | `#fafafa` 暖中性纸白 |
-| 表面 | `#151515` / `#1a1a19` / `#20201e` | `#fcfcfb` / `#f5f5f3` / `#efefec` |
+| 底 | `#212121` 中性高级灰（禁纯黑） | `#ffffff` 纯白 |
+| 表面 | `#262626` / `#2b2b2b` / `#303030`（hover `#2f2f2f`、浮层 `#303030`） | `#ffffff` / `#f7f7f7` / `#f0f0f0`（hover `#f7f7f7`、浮层 `#ffffff`） |
+| 侧栏 | `#171717` | `#f9f9f9` |
+| 边框 | 白 10% / 16% / 22%（`--border` / `--border-strong` / `--border-accent`） | 黑 8% / 14% / 22% |
 | 分层 | 色阶差 1%–3%，区块不画 border | 同 |
-| 主色 | `#60a5fa`  Precision 蓝 | `#3b82f6` 品牌蓝 |
-| 主色上的字 | `#0b1220`（亮蓝底必须配深字） | `#ffffff` |
-| 文字 | `#f0f0ef` / `#b4b4b3` / `#8b8b8a` / `#6b6b6a` | `#1a1a19` / `#4a4a49` / `#6a6a69` / `#858584` |
-| 对比 | `--text-3` ≥ 4.5:1（承载可读元信息）；`--text-4` ≥ 3:1（只给装饰读数与发丝线） | 同 |
+| 主色 | `#ececec` 单色月白（hover `#ffffff`） | `#0d0d0d` 墨黑（hover `#2f2f2f`） |
+| 主色上的字 | `#0d0d0d`（`--accent-contrast` / `--text-inverse`） | `#ffffff` |
+| 品牌点缀 | 青 `oklch(80% 0.18 195)` / strong `oklch(86% 0.15 195)` | 青 `oklch(62% 0.14 195)` / strong `oklch(55% 0.14 195)` |
+| 文字 | `#ececec` / `#b4b4b4` / `#9b9b9b` / `#7a7a7a` | `#0d0d0d` / `#5d5d5d` / `#6f6f6f` / `#808080` |
+| 对比 | `--text-3` ≥ 4.5:1（≈5.8:1）；`--text-4` ≥ 3:1（≈3.75:1，只给装饰读数与发丝线） | `--text-3` ≈5.0:1；`--text-4` ≈3.95:1（原 `#9b9b9b` 仅 2.78:1，已压深） |
 | 字重 | **补偿档**：normal 400 / medium 450 / semibold 550 / bold 600 | 标准档 400/500/600/700 |
+| 玻璃 | `rgba(23,23,23,.72)` / `.6`，blur `16px` | `rgba(255,255,255,.78)` / `.6`，blur `16px` |
+
+品牌青 `--vb-cyan` 只用于选中态 / 进度 / AI 态 / 焦点环等点缀，不做大面积底色；beUI 岛内也引用同一枚令牌。
+主色已收口为单色（暗月白 / 浅墨黑），旧蓝色主色世界已废止。
+`--border*` 只给输入类控件与分隔线，区块分层靠色阶 + 阴影。
 
 ## 令牌（theme.css 唯一真源）
 
@@ -37,52 +47,58 @@
    同心公式：子元素贴容器四角时，外圆角 = 子圆角 + 容器 padding；
    结果落在两档之间时优先下调内圆角到精确档（如 wp__list 12 = wp__item 4 + padding 8） */
 --radius-xs: 4px;   /* 滚动条滑块、贴角列表项（井 padding 8 / 菜单 padding 4 下） */
---radius-sm: 6px;   /* 按钮、Tag、印章 */
+--radius-sm: 6px;   /* 按钮、Tag、印章、滚动条滑块 */
 --radius-md: 8px;   /* 输入框、小卡片 */
 --radius-lg: 12px;  /* 中等卡片、下拉、表格 */
 --radius-xl: 16px;  /* 大面板、弹窗 */
 --radius-2xl: 24px; /* 页面级容器（按需） */
+--radius-pill: 999px; /* 胶囊控件（登录输入框 / 主按钮 / 状态章） */
 
 /* 三层阴影（禁单层硬阴影） */
---shadow-card; --shadow-card-hover; /* 悬浮上浮 2px + 品牌色淡影 */
+--shadow-card; --shadow-card-hover; /* 悬浮上浮 2px + 三层阴影加深 */
 --shadow-sm / --shadow-md / --shadow-lg;
 
-/* 玻璃（解禁，但只给导航/弹窗/浮动面板，blur ≤ 24px） */
---glass-bg / --glass-border / --glass-highlight / --glass-shadow / --glass-blur: 20px;
+/* 玻璃（解禁，但只给导航/弹窗/浮动面板；blur 固定 16px） */
+--glass-bg / --glass-bg-2 / --glass-border / --glass-highlight / --glass-shadow / --glass-blur: 16px;
 
 /* 间距：4px 基数，禁止 13px/17px 野值 */
 --sp-1: 4px … --sp-16: 64px;
 
 /* 字号：正文 14px 底线；大标题 clamp 平滑缩放 */
---fs-xs: 12px … --fs-2xl: clamp;  --fs-display / --fs-h2 / --fs-h3;
+--fs-xs: 12px … --fs-2xl: clamp(24px, 2.4vw + 8px, 28px);
+--fs-micro: 10px; --fs-nano: 9px;
+--fs-display / --fs-h2 / --fs-h3;
 
 /* 动效：基础档 + 两种性格 */
---dur-fast/mid/slow;
+--dur-fast: 110ms; --dur-mid: 190ms; --dur-slow: 300ms;
 --ease-out: cubic-bezier(.215,.61,.355,1);
+--ease-in-out: cubic-bezier(.65,0,.35,1);
 --ease-over: cubic-bezier(.1,.9,.2,1);    /* 拖拽：过阻尼零回弹 */
 --ease-spring: cubic-bezier(.34,1.56,.64,1); /* 确认：欠阻尼微回弹 */
 ```
 
 ## 字体
 
-| 角色 | 字体 | 用途 |
-|---|---|---|
-| 界面 | **Barlow** | 标题、正文、按钮（字重走 `--fw-*` 补偿变量） |
-| 标签 | **Barlow Semi Condensed** 全大写 + 拉开字距 | 区块标题、状态章、字段名 |
-| 数值 | **JetBrains Mono** + `tabular-nums` 全局锁定 | 编号、时间、路径、计数 |
-| 中文 | 系统栈（Microsoft YaHei / PingFang SC） | 所有中文 |
+字体层与 beUI 同源：`src/styles/fonts.css` 通过 `@fontsource-variable/*` 引入，随构建自托管打包，不依赖运行时 CDN。
 
-自托管 `frontend/public/fonts/`，不依赖 CDN。**没有字体的世界换不了世界，先换令牌。**
+| 角色 | 字体 | 令牌 | 用途 |
+|---|---|---|---|
+| 界面 / 正文 | **Inter Variable** | `--font-ui`（`--font-sans`） | 正文、按钮、表单、状态章；字重走 `--fw-*` 补偿变量 |
+| 标题 / 展示 | **Plus Jakarta Sans Variable** | `--font-head` / `--font-display`（`--font-cond` 同栈） | h1–h3、`.font-display`；字面较窄，用 `word-spacing: .08em` 补词距 |
+| 数值 / 代码 | **JetBrains Mono Variable** | `--font-code` / `--font-mono` | 编号、时间、路径、计数、代码块；配 `tabular-nums` 全局锁定 |
+| 中文 | 系统栈：Microsoft YaHei / PingFang SC / Noto Sans SC | 字体族尾部回落 | 所有中文 |
+
+旧世界标题 / 标签字体的 @font-face 已移除；`public/fonts/` 只服务静态官网 `public/verbot.html`，应用内不加载。
 
 ## 签名装置（柔化重制版）
 
 | 装置 | 旧形态 | 新形态 |
 |---|---|---|
-| 状态印章 `.stamp` | 1.5px 硬描边方框、直角 | 6px 圆角、色底 tint + 1px 描边；盖章动画改欠阻尼微回弹（scale 1.35→0.97→1） |
-| 引线 `.leader` + 编号圆 `.callout` | 实线发丝 | 保留悬停重画（`leader-draw`），描边降 1px，圆底 surface |
-| 图框 `.frame` | 直角一圈 + 方角刻线 | **整圈描边删除**（全视口 border 正是反模式），只留两枚角标，`z-index` 沉到玻璃层之下 |
-| 方格底纹 `.sheet-grid` | 测量表面主角 | 降为微纹理（透明度 ≈ 2.5%/4.5%），分层靠色阶；**高级白只留 40px 主格**，8px 细格在白底读成噪点 |
-| 尺寸链 `.dim-chain` | 制图标注 | 保留，用于时间轴 |
+| 状态印章 `.stamp` | 1.5px 硬描边方框、直角 | 胶囊圆角（`--radius-pill`）、无描边，`color-mix(currentColor 12%)` 色底；盖章动画欠阻尼微回弹（scale 1.35→0.97→1，透明度 0→1→0.94） |
+| 引线 `.leader` + 编号圆 `.callout` | 实线发丝 | 发丝线 `--border-strong` + 端点圆；悬停由 interactions.css 的 `leader-draw` 从编号圆重画（300ms `--ease-out`），编号圆描边转主色 |
+| 图框 `.frame` | 直角一圈 + 方角刻线 | **整圈描边删除**（全视口 border 正是反模式），只留两枚定位角标（`--ink-line` 发丝 + 6px 圆角），`z-index: 20` 沉到玻璃层之下 |
+| 方格底纹 `.sheet-grid` | 测量表面主角 | 双主题 `--grid-bg: none`（复刻目标没有图纸方格；令牌名与 `--grid-size` 保留兼容组件），分层靠色阶 |
+| 尺寸链 `.dim-chain` | 制图标注 | 保留，`--fs-nano` 刻度读数用于时间轴 |
 
 ## 顶栏窄屏让位
 
@@ -105,7 +121,7 @@
 | 标尺 `.scroll-dimension` | main 顶部 2px 线 | 滚动进度 scaleX（信息不是装饰，reduced-motion 下保留） |
 | 准星 `.xhair` | 英雄区空态 | 跟随指针两缕主色线 + 等宽读数，压在内容上自动隐藏 |
 | 盖章 `stamp-press` | 状态变化时刻 | `--ease-spring` 欠阻尼微回弹（真源 theme.css） |
-| 引线 `leader-draw` | 悬停重画 | 保留（theme.css） |
+| 引线 `leader-draw` | 悬停重画 | interactions.css（300ms `--ease-out`） |
 
 **已随旧世界删除**（新规范下无消费者或语义被取代，不留死规则）：
 `text-reveal` 逐字打字、`plot-rule` 墨线、`.drag-item`、`.anim-spring`、`.feedback-icon` 自熄、
@@ -126,7 +142,8 @@ transition 里（用 `--ease-over`），不再需要工具类。
 汉字一律 12px 起，没有例外。批次三把这条落到运行时：`--font-cond` 的眉标、`.stamp` 状态章、
 面板标题、抽屉标签、空态说明句此前都沉在 9–10px，中文在那个尺寸会糊成一团，全部提到 `--fs-xs`。
 提字号后原本的 `.14em/.16em` 字距会散架，同批收到 `.06–.08em` —— 字距是字号的函数，不是常量。
-唯一的中文例外是登录页右侧那台"桌面终端"插图：它画的是另一个界面，属于图形，不算界面标签。
+登录页已改为纯 Vue 品牌叙事（`components/auth/LoginHeroHost.vue`）与纯 Vue 表单，眉标 / 统计标签 /
+字段标签统一用 `--fs-xs`，不再保留 11px 中文例外。
 
 11/11.5px 是死区 —— 汉字在这个尺寸既不算小也不算清楚，一律上提到 `--fs-xs`。
 
@@ -138,9 +155,9 @@ transition 里（用 `--ease-over`），不再需要工具类。
 
 | 表面 | 处理 |
 |---|---|
-| `::selection` | 品牌蓝 25%（color-mix），`color: inherit` |
+| `::selection` | 主色 25%（color-mix），`color: inherit` |
 | 光标 | 主色笔尖（保留） |
-| 滚动条 | 8px、圆角 4px 滑块、hover 加深；`scrollbar-gutter: stable` 防抖 |
+| 滚动条 | 8px、圆角 6px 滑块（`--radius-sm`）、hover 加深；`scrollbar-gutter: stable` 防抖 |
 | 全局滚动 | `html { scroll-behavior: smooth }` |
 | 数字 | `.mono/.num/.numeric/.count/.time/.price/td/th/output` 全 `tabular-nums` |
 | 段落 | `text-wrap: pretty` + 0.01em 字距 |
@@ -172,6 +189,10 @@ transition 里（用 `--ease-over`），不再需要工具类。
 | 完成 | `#5b9bff` | `#1b5fa8` | 蓝 |
 | 错误 | `#ff5a47` | `#c8372d` | 红 |
 
+浅色主题的 `--st-running` / `--st-waiting` 在白底约 4.36 / 4.44:1，直接用于 ≤14px 小字略低于 4.5:1；
+小字场景混入 `--text` 提对比（登录页设备状态与密码强度标签用 `color-mix(... 78%, var(--text))`，双主题均 ≥ 6:1）。
+状态色本体是 PRODUCT.md 承诺，不改；色点 / 描边 / 大号图形按 3:1 达标。
+
 ## 反模式（新清单，替代旧「工程制图」清单）
 
 - 纯黑 `#000000` 背景 → 必须微色偏高级灰
@@ -184,7 +205,7 @@ transition 里（用 `--ease-over`），不再需要工具类。
 - `outline: none` 后不给 focus 环 → 必须 `box-shadow` 咬合环
 - 数字区漏 `tabular-nums`（布局抖动）
 - 动效无 `prefers-reduced-motion` 回退
-- 玻璃拟态进列表项/卡片内（只准导航/弹窗/浮动面板，blur ≤ 24px）
+- 玻璃拟态进列表项/卡片内（只准导航/弹窗/浮动面板，blur 固定 16px，硬上限 24px）
 - 回弹缓动用在不该回弹的地方（拖拽必须过阻尼零回弹）
 - 同色嵌套（子块与父卡都是 `--surface`，分层归零）→ 子块沿色阶走一档；
   **阴影表示"浮起"，色阶差表示"嵌在里面"**，二者别同时用在同一个内层块上
@@ -212,7 +233,8 @@ transition 里（用 `--ease-over`），不再需要工具类。
 | 状态栏 | `components/AppLayout.vue` | 26px，玻璃底，服务健康点保留 |
 | 通知中心 | `components/NotificationPanel.vue` | 右侧栏玻璃面板，条目 hover 色阶 |
 | 任务详情抽屉 | `views/Tasks.vue` | 过阻尼拖宽（`--ease-over`），`--radius-xl` |
-| 计划会签 | `components/PlanReviewDialog.vue` | 弹窗 `--radius-xl`，确认按钮 `.anim-spring` |
+| 计划会签 | `components/PlanReviewDialog.vue` | 弹窗 `--radius-xl`，确认按钮 `--ease-spring` |
+| 登录 / 认证 | `views/Login.vue` + `components/auth/*` | 纯 Vue（AuthFieldHost / AuthSubmitHost / AuthTitleHost / BirthdayPickerHost / LoginHeroHost 5 个宿主），页面路径不挂 React 岛；字段 / 复选框边界走 `--text-4`（≥3:1），禁用态用 `surface-2` + `text-3`（≥4.5:1）而非降 opacity |
 | 骨架屏 | `components/Skeleton.vue` | 扫光渐变（规范 §11） |
 | 空态 | `components/EmptyState.vue` | 主行动按钮保留 |
 | 产出对比 | `components/OutputDiff.vue` | 行号等宽，变更标柔化为圆角 4px |
@@ -223,18 +245,35 @@ transition 里（用 `--ease-over`），不再需要工具类。
 | 操作许可 | `components/ToolPermissionDialog.vue` | 居中弹层（z 高于计划会签）；命令原文用 mono 块完整展示；三档按钮权重刻意不同——拒绝描边、允许一次主色、「本任务内允许」次级；Esc 与超时都按拒绝 |
 | 定时任务 | `views/Schedules.vue` | 清单行（名称 + 频率胶囊 + 提示词两行 + 下次/上次）+ 操作默认半显；频率表单按时段/间隔切换字段 |
 
+## Vue / React 边界（机器门禁）
+
+**规则**：页面 / 布局 / 表单 / 认证一律 Vue。React 仅作为**既有** beUI 视觉 / 聊天渲染岛的过渡例外；
+新增功能不得引入新的 React 岛或 React 页面。
+
+- **ReactIsland 白名单**：`frontend/tests/react-boundary.spec.ts` 维护允许挂 `ReactIsland` 的 `.vue` 清单，
+  当前 **33 个**（原 38 个消费者 − 5 个认证宿主；不含 `ReactIsland.vue` 自身，含自身时总数为 34）。
+  登录 / 认证 5 个宿主（AuthFieldHost / AuthSubmitHost / AuthTitleHost / BirthdayPickerHost / LoginHeroHost）
+  已全部改为纯 Vue，Login 页面路径不加载任何 React 岛。
+- **路由级 React 页面**：`createReactPage` 只允许 `src/router/index.ts` 维持现有 3 个调用（Models / Tools / Help，
+  位于设置子路由）；其它任何文件引用或新增第 4 个调用即失败。
+- **机器检查**：`frontend/tests/react-boundary.spec.ts` 随 `npm --prefix frontend run test:run` 自动执行
+  （`type-check:tests` 与 `lint` 也覆盖该文件）；新增 `.vue` 引入 `ReactIsland`、新增路由级 `createReactPage`
+  或登录 / 认证路径出现 React 依赖，都会给出明确失败提示。
+- **白名单只减不增**：确属迁移例外须先做设计评审，再同步更新测试白名单与本节。
+
 ## 文件
 
 | 文件 | 职责 |
 |---|---|
-| `src/styles/fonts.css` | 自托管 @font-face |
+| `src/styles/fonts.css` | 字体入口：`@fontsource-variable/*` 引入 Inter / Plus Jakarta Sans / JetBrains Mono（随构建自托管） |
 | `src/styles/theme.css` | 令牌 + 基础 + 元件 + 装置 + 无障碍兜底（唯一真源） |
 | `src/styles/index.css` | 页面骨架 + Element Plus 对齐（6px 按钮 / 8px 输入 / 12 下拉 / 16 弹窗） |
 | `src/styles/motion.css` | 显影 / 未落定 / 换图纸 / 标尺 / 准星 |
 | `src/styles/interactions.css` | 五个交互指令的手感规则 |
-| `public/fonts/` | woff2 字体文件 |
+| `public/fonts/` | 静态官网 `public/verbot.html` 的字体资源（`gf-*.woff2`，应用内不使用） |
 | `scripts/tokenize.mjs` | 把散装 px 间距/字号吸附进 4px 网格（预览默认，`--apply` 写盘） |
 | `scripts/audit-micro.mjs` | 扫"装饰字号 × 中文字面量"残留，出候选行 |
+| `tests/react-boundary.spec.ts` | Vue / React 边界机器门禁（ReactIsland 白名单 + createReactPage 数量限制） |
 
 ## 页面批次进度
 
@@ -251,19 +290,24 @@ transition 里（用 `--ease-over`），不再需要工具类。
       UA `button { padding: 0 }` 归零、EP 内部件在 `index.css` 桥接、`.stamp` 组件重复定义删除、
       状态色改走令牌（`Voice.vue` 的 `#22c55e` 一类写死 hex 会让浅色主题拿到深色配色）。
       双主题 × 10 路由 + 浮层实测：0 脱网格 / 0 亚 12px 中文 / 0 裸 outline / 0 未解析 var。
-      Login 因会话已认证无法重新实测，只做了静态复核 + 桌面终端插图豁免）
+      Login 当时因会话已认证无法重新实测，只做了静态复核；2026-12 迁为纯 Vue 后已单独做静态与构建校验）
+- [x] 认证路径去 React 化 + 登录页对比度修复（2026-12）：5 个 auth Host 改纯 Vue、Login 0 React 岛；
+      浅色 `--text-4` 由 `#9b9b9b` 压深到 `#808080`（白底 2.78→3.95:1）；发送验证码 / 提交按钮 / 设备码按钮
+      禁用态与 loading 不再用 `opacity` 降对比；删除 Login 死 CSS（`.lp-send*` / `.fld input*` / `.is-loading` / `.ck`）；
+      theme.css 移除覆盖暗色值的全局 `--text-inverse` 与旧 `--accent-2/-3`；边界白名单 33 个
 
 ## 已知取舍
 
-- Barlow 为静态字重，暗色"降一档"通过 `--fw-*` 变量就近取整（450→无 450 时浏览器插值）。
+- 三套字体均为可变字体（`@fontsource-variable`），暗色"降一档"通过 `--fw-*` 变量就近取整（450/550 等中间档由可变字重原生承载），不再有静态字重缺档问题。
 - `data-theme` 属性驱动主题（非 `prefers-color-scheme`），规范中的媒体查询模板已按此适配。
 - 主题切换动效依赖 View Transitions；Firefox 退回 160ms 颜色过渡。
 - 旧「直角滚动条」是刻意的世界特征，现按新规范改回圆角 —— 这是有意为之的世界迁移，不是回退。
-- **饱和底 + 白墨够不到 AA**：浅色 `--accent: #3b82f6` 上的白字只有 3.68:1（需 4.5:1），影响主按钮、
-  头像、EP 选中态、登录 CTA 这一整类。等比加深主色到 `#2563eb` 可到 5.16:1，或按暗色那套
-  「亮底配深墨」让实底改走 `--accent-contrast`。两条都会动每一页的主行动色，留给用户拍板。
-  同理 `--st-idle/--st-running/--st-waiting` 在白纸上分别是 3.37 / 4.17 / 4.25:1，只在被当文字
-  用时才破线（色点/描边不受 1.4.3 约束）。
+- **对比度边界**：主色已收口为单色（暗 `#ececec` / 浅 `#0d0d0d`），主按钮与主色实底文字对比充分（≥ 13:1）。
+  浅色品牌青 `--vb-cyan`（`oklch(62% 0.14 195)`）在白底约 3.26:1、`--vb-cyan-strong` 约 4.25:1 —— 只用于
+  非文本控件 / 大号标题 / 焦点环（≥ 3:1），不承载 12–14px 正文。浅色状态色 `--st-idle` / `--st-running` /
+  `--st-waiting` 在白底约 3.52 / 4.36 / 4.44:1，小字场景需混入 `--text` 提对比（见登录页设备状态与密码强度）。
+- `--text-inverse` 按主题各自定义（暗 `#0d0d0d` / 浅 `#ffffff`）：旧版 `:root` 里的全局 `#ffffff` 覆盖会让暗色
+  `--text` 实底上的字消失，已删除；同批清理无消费者的 `--accent-2` / `--accent-3`。
 - 产出版本快照 / 内容接口等后端取舍不变，见 `doc/电子规划/前端升级规划-2026-10-20.md`。
 - 工作简报的 `conclusions` 当前为空：让模型"总结几条结论"很容易产出听起来对、实际无来源的话。
   宁可空着，也不给交接的人假依据；要补就得同时补「结论 → 证据」的绑定，否则不如不做。

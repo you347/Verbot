@@ -25,13 +25,21 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, computed_field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ai-python/ 目录的绝对路径。.env 与相对路径类配置都以它为基准，
 # 这样无论从仓库根目录还是 ai-python/ 目录启动，解析结果都一致。
 AI_PYTHON_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = AI_PYTHON_DIR / ".env"
+
+#: 演示基线一键打开的开关（显式单独配置优先）。
+DEMO_BASELINE_FLAGS: tuple[str, ...] = (
+    "memory_extraction_enabled",
+    "memory_recall_enabled",
+    "context_compression_enabled",
+    "ag_subagent_delegate_enabled",
+)
 
 
 class Settings(BaseSettings):
@@ -42,6 +50,18 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+    )
+
+    # ---------- 开箱即用演示基线（VERBOT_DEMO_BASELINE=true 一键启用） ----------
+    # 只影响本地演示/联调：打开后把记忆抽取/召回、上下文压缩、delegate 一并启用，
+    # 避免「能力都写好了但默认全关」导致演示看不到真实体验。
+    # 单个开关若被显式设置（环境变量 / .env / 构造参数），以显式值为准（可用于回滚）。
+    # 字段本身的默认值仍保持 False，不改变生产默认与既有单测断言。
+    demo_baseline_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "VERBOT_DEMO_BASELINE", "DEMO_BASELINE_ENABLED", "demo_baseline_enabled"
+        ),
     )
 
     # ---------- 云端 LLM：阿里云百炼 / DashScope ----------
@@ -295,15 +315,19 @@ class Settings(BaseSettings):
     # ---------- W3.3 / W8.4 上下文压缩（默认关闭） ----------
     # 模型调用前把**更早**的 assistant/tool 正文换成确定性摘要行（角色/工具名/状态/原长度）。
     # 与上面的折叠/滑出不是同一层：折叠限单条、滑出只碰 ToolMessage 且水位很高；这里按
-    # trigger_chars 整体水位裁剪，system（含记忆召回段与硬规则）、user（当前任务目标/约束）
-    # 与最近 keep_recent 条一律不动，工具调用配对不拆。
+    # trigger_tokens（真实 Qwen tokenizer 计量）整体水位裁剪，system（含记忆召回段与硬规则）、
+    # user（当前任务目标/约束）与最近 keep_recent 条一律不动，工具调用配对不拆。
     # 【默认 false】——关闭时 orchestrator 零导入/零遍历/零事件，行为与今天完全一致。
     # 非法值（过小/过大/目标 ≥ 触发）由 app.context.compression.CompressionConfig.clamped()
     # 回落到安全默认，不会让任务失败。
     context_compression_enabled: bool = False
-    # 超过该字符数才压缩（默认 120k ≈ 24k token 量级的保守水位）。
-    context_compression_trigger_chars: int = 120000
+    # 真实 token 水位（Qwen tokenizer）：超过即压缩；默认 30k/15k 与旧 chars/4
+    # 口径（120k/60k 字符）等效意图一致，但中文按真实 token 计数，避免低估超限。
+    context_compression_trigger_tokens: int = 30000
     # 压缩目标（必须小于触发水位）；降到该水位以下即停止，尽量少丢历史。
+    context_compression_target_tokens: int = 15000
+    # 旧字符水位（deprecated，仅兼容旧 .env；token 字段为默认且此处非默认时按 chars//4 换算）。
+    context_compression_trigger_chars: int = 120000
     context_compression_target_chars: int = 60000
     # 保留最近 N 条原文（含工具调用配对扩展）；0 = 不保留（仍不碰 system/user）。
     context_compression_keep_recent: int = 8
@@ -616,6 +640,17 @@ class Settings(BaseSettings):
         if warn is not None and float(v) > float(warn):
             raise ValueError("context_debt_repay_ratio 不得大于 context_debt_warn_ratio")
         return float(v)
+
+    @model_validator(mode="after")
+    def _apply_demo_baseline(self) -> "Settings":
+        """``demo_baseline_enabled=true`` 时打开演示基线（显式字段优先）。"""
+        if not self.demo_baseline_enabled:
+            return self
+        explicitly_set = self.model_fields_set
+        for flag in DEMO_BASELINE_FLAGS:
+            if flag not in explicitly_set:
+                object.__setattr__(self, flag, True)
+        return self
 
     @computed_field  # type: ignore[prop-decorator]
     @property

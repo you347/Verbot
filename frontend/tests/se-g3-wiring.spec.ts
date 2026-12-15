@@ -4,7 +4,7 @@
  *       Python 内部路由（/clarify /steer）、orchestrator 的 clarify 节点 / steer 边界注入 / run 释放钩子。
  * 说明：真后端 E2E 与真壳验收由主控在 G3 跑；本文件只锁接线结构，不冒充运行时证据。
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const DASH = readFileSync(new URL('../src/views/Dashboard.vue', import.meta.url), 'utf8')
@@ -20,11 +20,14 @@ const SCHEMAS_PY = readFileSync(
   new URL('../../ai-python/app/schemas/internal.py', import.meta.url),
   'utf8'
 )
-// 图构建与条件路由已拆到 orch_graph.py；接线门禁同时读 facade 与图模块。
-const ORCH = [
-  readFileSync(new URL('../../ai-python/app/core/orchestrator.py', import.meta.url), 'utf8'),
-  readFileSync(new URL('../../ai-python/app/core/orch_graph.py', import.meta.url), 'utf8')
-].join('\n')
+// 图构建与条件路由已拆到 orch_graph.py，续跑/steer 边界已拆到 orch_recovery.py / orch_loop.py；
+// 接线门禁同时读 facade 与拆分后的图/恢复/循环模块（拆分模块按存在性读取，兼容未拆分版本）。
+const ORCH = ['orchestrator.py', 'orch_graph.py', 'orch_recovery.py', 'orch_loop.py']
+  .map((name) => {
+    const file = new URL(`../../ai-python/app/core/${name}`, import.meta.url)
+    return existsSync(file) ? readFileSync(file, 'utf8') : ''
+  })
+  .join('\n')
 
 describe('G3 接线 · Dashboard', () => {
   it('clarify：metadata.clarify 入 slice + 作废态灰禁 + 任务卡插槽转发', () => {
@@ -107,7 +110,7 @@ describe('G3 接线 · orchestrator', () => {
     expect(ORCH).toContain('graph.add_edge("plan", "clarify")')
     expect(ORCH).toContain('"execute": "clarify"')
     expect(ORCH).toContain('def _load_clarify_criteria(')
-    expect(ORCH).toContain('"clarify_criteria": _load_clarify_criteria(),')
+    expect(ORCH).toMatch(/"clarify_criteria":\s*(?:_o\(\)\.)?_load_clarify_criteria\(\),/)
   })
 
   it('clarify 续跑复用 mandate 守卫 + run 心跳（方案 A）', () => {
@@ -123,7 +126,7 @@ describe('G3 接线 · orchestrator', () => {
     expect(ORCH).toContain('await steer.end_run(ctx.task_id)')
     expect(ORCH).toContain('steer.consume_replan_hint(int(task_id))')
     expect(ORCH).toContain('async def _persist_steered_messages(')
-    expect(ORCH).toContain('await _persist_steered_messages(state, injected)')
+    expect(ORCH).toMatch(/await (?:_o\(\)\.)?_persist_steered_messages\(state, injected\)/)
     expect(ORCH).toContain('digest = hashlib.sha1(item.client_message_id.encode("utf-8")).hexdigest()[:16]')
     expect(ORCH).toContain('f"steer:{int(task_id)}:{digest}"[:36]')
     expect(ORCH).toContain('澄清挂起期间的会话输入按「其他补充」续跑')

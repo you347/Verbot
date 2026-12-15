@@ -7,20 +7,48 @@ SET NAMES utf8mb4;
 --
 -- 回滚见 2026-12-06_tools_skills_split_rollback.sql（会丢失迁移后新建的工作流技能绑定）。
 
-RENAME TABLE skills TO tools, agent_skills TO agent_tools;
+-- fresh-schema 兼容（2026-12-15）：新库 schema.sql 已是拆分后的结构
+-- （tools/agent_tools 已存在、skills/agent_skills 是工作流表）；
+-- 仅在旧结构（skills 含 parameters 列）时执行 RENAME/ALTER 结构迁移，
+-- 新库跳过结构迁移、仅保留幂等的数据回填（risk_level/工作流技能/全量工具绑定）。
+SET @pre_split_tools := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'skills'
+    AND COLUMN_NAME = 'parameters'
+);
+SET @legacy_split_rename := IF(@pre_split_tools > 0,
+  'RENAME TABLE skills TO tools, agent_skills TO agent_tools',
+  'SELECT 1'
+);
+PREPARE stmt FROM @legacy_split_rename;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
-ALTER TABLE tools
+SET @legacy_split_tools_alter := IF(@pre_split_tools > 0,
+  'ALTER TABLE tools
   CHANGE COLUMN skill_code tool_code VARCHAR(30) NOT NULL COLLATE utf8mb4_bin
-    COMMENT '工具代码（全小写 snake_case）',
-  ADD COLUMN risk_level VARCHAR(10) NOT NULL DEFAULT 'medium'
-    COMMENT '风险等级：low/medium/high' AFTER parameters,
-  RENAME INDEX uk_skills_skill_code TO uk_tools_tool_code;
+    COMMENT ''工具代码（全小写 snake_case）'',
+  ADD COLUMN risk_level VARCHAR(10) NOT NULL DEFAULT ''medium''
+    COMMENT ''风险等级：low/medium/high'' AFTER parameters,
+  RENAME INDEX uk_skills_skill_code TO uk_tools_tool_code',
+  'SELECT 1'
+);
+PREPARE stmt FROM @legacy_split_tools_alter;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
-ALTER TABLE agent_tools
-  CHANGE COLUMN skill_id tool_id BIGINT UNSIGNED NOT NULL COMMENT '工具ID，外键→tools.id',
-  RENAME INDEX uk_agent_skills_agent_id_skill_id TO uk_agent_tools_agent_id_tool_id;
+SET @legacy_split_agents_alter := IF(@pre_split_tools > 0,
+  'ALTER TABLE agent_tools
+  CHANGE COLUMN skill_id tool_id BIGINT UNSIGNED NOT NULL COMMENT ''工具ID，外键→tools.id'',
+  RENAME INDEX uk_agent_skills_agent_id_skill_id TO uk_agent_tools_agent_id_tool_id',
+  'SELECT 1'
+);
+PREPARE stmt FROM @legacy_split_agents_alter;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
-CREATE TABLE skills (
+CREATE TABLE IF NOT EXISTS skills (
   id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   skill_code     VARCHAR(40)     NOT NULL COLLATE utf8mb4_bin,
   name           VARCHAR(80)     NOT NULL,
@@ -37,7 +65,7 @@ CREATE TABLE skills (
   UNIQUE KEY uk_skills_skill_code (skill_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='工作流技能定义表';
 
-CREATE TABLE agent_skills (
+CREATE TABLE IF NOT EXISTS agent_skills (
   id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   agent_id   BIGINT UNSIGNED NOT NULL,
   skill_id   BIGINT UNSIGNED NOT NULL,
