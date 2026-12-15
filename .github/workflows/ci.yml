@@ -107,6 +107,8 @@ jobs:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: ci-only-mysql-root-password
+          # 服务容器端口映射后从 runner 连接源 IP 非 localhost；允许 root 远程登录
+          MYSQL_ROOT_HOST: "%"
         ports:
           - 3306:3306
         options: >-
