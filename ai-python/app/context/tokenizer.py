@@ -2,15 +2,17 @@
 
 口径
 ----
-- 默认使用随 ``dashscope`` SDK 分发的 Qwen tokenizer（``qwen.tiktoken``，
-  本地文件、离线可用、不联网），计出的 token 数用于压缩/预算/配方 manifest；
-- 若运行环境缺少 ``dashscope`` 词表或 ``tiktoken``，回退到 CJK 感知启发式
+- 默认使用仓库内固定的 Qwen 词表 ``assets/qwen.tiktoken``（随代码离线分发，
+  不依赖 dashscope 新版本是否仍带 ``legacy_1x`` 目录），用 ``tiktoken`` 在本进程内
+  构造与 Qwen tokenizer 相同的 BPE 编码器；
+- 若运行环境缺少 ``tiktoken`` 或词表资产，回退到 CJK 感知启发式
   （CJK 1 token/字 + 其它 4 字符/token），并明确标记 backend 为 ``heuristic-fallback``；
 - 每条消息额外加少量结构开销（默认 4 token，覆盖角色/分隔符），工具调用参数计入。
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -25,6 +27,26 @@ logger = logging.getLogger(__name__)
 TOKENIZER_BACKEND_QWEN = "qwen-tiktoken"
 TOKENIZER_BACKEND_HEURISTIC = "heuristic-fallback"
 MSG_OVERHEAD_TOKENS = 4
+
+_ASSET_VOCAB = Path(__file__).resolve().parent / "assets" / "qwen.tiktoken"
+
+# 与 Qwen(tiktoken) tokenizer 一致的分词正则与特殊 token 编号。
+_PAT_STR = (
+    r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"""
+    r""" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+)
+_ENDOFTEXT = "<|endoftext|>"
+_IMSTART = "<|im_start|>"
+_IMEND = "<|im_end|>"
+_EXTRAS = tuple(f"<|extra_{i}|>" for i in range(205))
+_SPECIAL_START_ID = 151643
+_SPECIAL_TOKENS = {
+    token: index
+    for index, token in enumerate(
+        (_ENDOFTEXT, _IMSTART, _IMEND) + _EXTRAS, start=_SPECIAL_START_ID
+    )
+}
+_CHUNK_SIZE = 100_000
 
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 _LOCK = threading.Lock()
@@ -45,31 +67,88 @@ class _QwenTokenCounter:
     backend = TOKENIZER_BACKEND_QWEN
 
     def __init__(self) -> None:
+        import tiktoken
+
+        vocab_path = _find_vocab()
+        with vocab_path.open("rb") as handle:
+            mergeable_ranks = {
+                base64.b64decode(token): int(rank)
+                for token, rank in (
+                    line.split() for line in handle.read().splitlines() if line
+                )
+            }
+        self._encoding = tiktoken.Encoding(
+            "Qwen",
+            pat_str=_PAT_STR,
+            mergeable_ranks=mergeable_ranks,
+            special_tokens=_SPECIAL_TOKENS,
+        )
+
+    def count(self, text: str) -> int:
+        if not text:
+            return 0
+        text = unicodedata.normalize("NFC", text)
+        if len(text) <= _CHUNK_SIZE:
+            return len(
+                self._encoding.encode(
+                    text, allowed_special=set(), disallowed_special=()
+                )
+            )
+        total = 0
+        for chunk in _split_text(text, _CHUNK_SIZE):
+            total += len(
+                self._encoding.encode(
+                    chunk, allowed_special=set(), disallowed_special=()
+                )
+            )
+        return total
+
+
+def _find_vocab() -> Path:
+    """定位 Qwen 词表：优先仓库资产，其次旧版 dashscope 自带路径。"""
+    candidates = [_ASSET_VOCAB]
+    try:
         import dashscope
 
-        vocab = (
+        candidates.append(
             Path(dashscope.__file__).resolve().parent
             / "legacy_1x"
             / "tokenizers"
             / "qwen.tiktoken"
         )
-        if not vocab.is_file():
-            raise FileNotFoundError(f"Qwen tokenizer vocab missing: {vocab}")
-        from dashscope.legacy_1x.tokenizers.qwen_tokenizer import QwenTokenizer
+    except Exception:  # noqa: BLE001 - dashscope 缺失时只用仓库资产
+        pass
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise FileNotFoundError(f"Qwen tokenizer vocab missing: {candidates[0]}")
 
-        self._tokenizer = QwenTokenizer(str(vocab))
 
-    def count(self, text: str) -> int:
-        if not text:
-            return 0
-        # QwenTokenizer 内部做 NFC 归一；显式关闭 special token 解析，避免正文被当控制符。
-        return len(
-            self._tokenizer.encode(
-                unicodedata.normalize("NFC", text),
-                allowed_special=set(),
-                disallowed_special=(),
-            )
-        )
+def _split_text(text: str, chunk_size: int) -> list[str]:
+    """长文本按行聚合到 ≤chunk_size，避免 tiktoken 对超长输入的栈溢出。"""
+    parts: list[str] = []
+    for i, line in enumerate(text.split("\n")):
+        piece = line if i == 0 else "\n" + line
+        if len(piece) <= chunk_size:
+            parts.append(piece)
+        else:
+            for j in range(0, len(piece), chunk_size):
+                parts.append(piece[j : j + chunk_size])
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for part in parts:
+        if current_len + len(part) <= chunk_size:
+            current.append(part)
+            current_len += len(part)
+        else:
+            if current:
+                chunks.append("".join(current))
+            current = [part]
+            current_len = len(part)
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
 
 _counter_singleton: Any = None
