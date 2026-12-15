@@ -72,7 +72,7 @@ export const useAuthStore = defineStore('auth', () => {
     const normalized: LoginData = {
       user_id: data.user_id,
       username: data.username,
-      phone: 'phone' in data ? data.phone : undefined,
+      phone: 'phone' in data ? (data.phone ?? undefined) : undefined,
       email: 'email' in data ? (data.email as string | null | undefined) : undefined,
       has_email: 'has_email' in data ? (data.has_email as boolean | undefined) : undefined,
       token: data.token,
@@ -205,9 +205,15 @@ export const useAuthStore = defineStore('auth', () => {
     settings.value = { ...(settings.value as UserSettings), ...payload } as UserSettings
   }
 
-  /** 登出：清空会话并断开实时连接 */
-  function logout(): void {
-    clearSession()
+  /** 登出：通知服务端吊销 Token 与刷新凭证，清空会话并断开实时连接 */
+  async function logout(): Promise<void> {
+    try {
+      await authApi.logout()
+    } catch {
+      // 网络异常或 Token 已失效时仍完成本地登出
+    } finally {
+      clearSession()
+    }
   }
 
   /**

@@ -267,7 +267,7 @@ function handle_logout(): void {
   ui.closeUserMenu()
   // 先停播再清会话：登出后不应还有 Agent 声音在响
   tts.reset()
-  auth.logout()
+  void auth.logout()
   void router.replace({ name: 'login' })
 }
 

@@ -72,6 +72,42 @@ class AuthServiceImplSessionTest {
     }
 
     @Test
+    @DisplayName("登出：吊销当前 Token 并消费刷新凭证")
+    void logout_revokes_current_token_and_refresh_credential() {
+        UserMapper userMapper = mock(UserMapper.class);
+        AuthSessionService sessions = mock(AuthSessionService.class);
+        AuthServiceImpl service = new AuthServiceImpl(
+                mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
+
+        SaTokenContextMockUtil.setMockContext(() -> {
+            StpUtil.login(7L);
+            String token = StpUtil.getTokenValue();
+            service.logout();
+            assertNull(StpUtil.getLoginIdByToken(token), "登出后旧 Token 应失效");
+            verify(sessions).consumeToken(token, 7L);
+        });
+    }
+
+    @Test
+    @DisplayName("并发刷新：同一 Token 未抢到互斥锁时拒绝（42901）")
+    void refresh_concurrent_lock_rejected() {
+        UserMapper userMapper = mock(UserMapper.class);
+        AuthSessionService sessions = mock(AuthSessionService.class);
+        AuthServiceImpl service = new AuthServiceImpl(
+                mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
+                sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
+        when(sessions.tryAcquireRefreshLock(anyString())).thenReturn(false);
+
+        SaTokenContextMockUtil.setMockContext(() -> {
+            StpUtil.login(7L);
+            BusinessException ex = assertThrows(BusinessException.class, service::refreshToken);
+            assertEquals(42901, ex.getCode());
+        });
+        verify(sessions, never()).recordToken(anyString(), anyLong());
+    }
+
+    @Test
     @DisplayName("改密后吊销该账号全部 Token 并清除刷新凭证")
     void change_password_revokes_all_sessions() {
         UserMapper userMapper = mock(UserMapper.class);
@@ -129,6 +165,7 @@ class AuthServiceImplSessionTest {
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
                 sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         when(userMapper.selectOne(any())).thenReturn(activeUser(7L));
+        when(sessions.tryAcquireRefreshLock(anyString())).thenReturn(true);
 
         SaTokenContextMockUtil.setMockContext(() -> {
             StpUtil.login(7L);
@@ -151,6 +188,7 @@ class AuthServiceImplSessionTest {
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
                 sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         when(userMapper.selectOne(any())).thenReturn(activeUser(7L));
+        when(sessions.tryAcquireRefreshLock(anyString())).thenReturn(true);
 
         SaTokenContextMockUtil.setMockContext(() -> {
             StpUtil.login(7L);
@@ -176,6 +214,7 @@ class AuthServiceImplSessionTest {
                 mock(VerificationCodeService.class), userMapper, mock(BCryptPasswordEncoder.class),
                 sessions, mock(AuthAbuseGuard.class), JWT_SECRET);
         when(userMapper.selectOne(any())).thenReturn(activeUser(7L));
+        when(sessions.tryAcquireRefreshLock(anyString())).thenReturn(true);
 
         SaTokenContextMockUtil.setMockContext(() -> {
             StpUtil.login(7L);
@@ -199,6 +238,7 @@ class AuthServiceImplSessionTest {
         User disabled = activeUser(7L);
         disabled.setStatus(0);
         when(userMapper.selectOne(any())).thenReturn(disabled);
+        when(sessions.tryAcquireRefreshLock(anyString())).thenReturn(true);
 
         SaTokenContextMockUtil.setMockContext(() -> {
             StpUtil.login(7L);

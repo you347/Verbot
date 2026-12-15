@@ -443,6 +443,45 @@ a {
 .el-dialog__footer {
   padding: 0 var(--sp-5) var(--sp-4);
 }
+
+/* ---------- 确认框：沿用弹窗的圆角 / 阴影 / 字阶，避免退回 EP 默认样式 ---------- */
+.el-message-box {
+  border-radius: var(--radius-xl);
+  border: none;
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-lg);
+  padding: var(--sp-4) var(--sp-5);
+}
+.el-message-box__header {
+  padding: 0 0 var(--sp-2);
+}
+.el-message-box__title {
+  font-family: var(--font-latin);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.el-message-box__content {
+  padding: var(--sp-2) 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+.el-message-box__btns {
+  padding-top: var(--sp-4);
+}
+.el-message-box__btns .el-button {
+  height: 34px;
+  padding: 0 var(--sp-4);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+}
+.el-message-box__btns .el-button + .el-button {
+  margin-left: var(--sp-2);
+}
+.el-message-box__input .el-input__wrapper {
+  border-radius: var(--radius-md);
+}
 .el-form-item__label {
   font-family: var(--font-cond);
   font-size: var(--fs-micro);

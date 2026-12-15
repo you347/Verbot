@@ -141,8 +141,8 @@ onBeforeUnmount(() => {
 .sp__nav-item.is-active {
   color: var(--text, #ececec);
   font-weight: 600;
-  border-left-color: var(--accent, #ececec);
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  border-left-color: var(--vb-cyan);
+  background: var(--vb-cyan-tint);
 }
 
 .sp__nav-item:focus-visible {
@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
   }
 
   .sp__nav-item.is-active {
-    border-color: var(--accent, #ececec);
+    border-color: color-mix(in srgb, var(--vb-cyan) 45%, transparent);
   }
 }
 

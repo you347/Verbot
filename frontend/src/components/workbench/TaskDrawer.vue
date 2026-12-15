@@ -1530,7 +1530,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
 }
 
 .se-drawer.is-pinned {
-  border-left-color: var(--accent, #4c9aff);
+  border-left-color: var(--vb-cyan);
 }
 
 .se-drawer__head {
@@ -1916,12 +1916,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   cursor: not-allowed;
 }
 .se-drawer__act--primary {
-  border-color: var(--accent, #4c9aff);
-  color: var(--accent, #4c9aff);
+  border-color: color-mix(in srgb, var(--vb-cyan) 48%, transparent);
+  color: var(--vb-cyan);
 }
 .se-drawer__act.is-loading {
-  border-color: var(--accent, #4c9aff);
-  color: var(--accent, #4c9aff);
+  border-color: color-mix(in srgb, var(--vb-cyan) 48%, transparent);
+  color: var(--vb-cyan);
   cursor: progress;
 }
 
@@ -1968,7 +1968,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', on_keydown))
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--accent, #4c9aff);
+  background: var(--vb-cyan);
   transition: width 0.3s ease;
 }
 .se-drawer__budget-bar i.is-warn {

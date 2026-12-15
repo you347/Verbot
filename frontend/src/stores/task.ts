@@ -24,7 +24,12 @@ import type {
   TaskListQuery
 } from '@/api/task'
 import type { PageResult } from '@/api/request'
+import {
+  applyAssistantDeltaToMessages,
+  dropTempStreamMessages
+} from '@/stores/session'
 import type {
+  AssistantDeltaEventData,
   ConversationMessageEventData,
   PlanReviewEventData,
   PlanUpdatedEventData,
@@ -324,15 +329,32 @@ export const useTaskStore = defineStore('task', () => {
       const same = task.session_id ? data.session_id === task.session_id : data.task_id === task.id
       if (!same) return
     }
-    messages.value.push({
-      id: 0, // 实时消息暂无落库 ID，落库后由 HTTP 拉取覆盖
-      task_id: data.task_id,
-      session_id: data.session_id,
-      role: data.role,
-      content: data.content,
-      created_at: new Date().toISOString(),
-      metadata: data.metadata
-    })
+    const base =
+      data.role === 'assistant'
+        ? dropTempStreamMessages(messages.value, data.task_id)
+        : messages.value
+    messages.value = [
+      ...base,
+      {
+        id: 0, // 实时消息暂无落库 ID，落库后由 HTTP 拉取覆盖
+        task_id: data.task_id,
+        session_id: data.session_id,
+        role: data.role,
+        content: data.content,
+        created_at: new Date().toISOString(),
+        metadata: data.metadata
+      }
+    ]
+  }
+
+  /** 消费 assistant_delta：实时拼接流式助手气泡（与 applyConversation 相同的任务/会话过滤） */
+  function applyAssistantDelta(data: AssistantDeltaEventData): void {
+    const task = current_task.value
+    if (task) {
+      const same = task.session_id ? data.session_id === task.session_id : data.task_id === task.id
+      if (!same) return
+    }
+    messages.value = applyAssistantDeltaToMessages(messages.value, data)
   }
 
   /** 消费 plan_review：挂起待确认计划，驱动确认弹窗（events.md 5.5） */
@@ -600,6 +622,7 @@ export const useTaskStore = defineStore('task', () => {
     fetchConversations,
     applyProgress,
     applyConversation,
+    applyAssistantDelta,
     applyPlanReview,
     applyPlanUpdated,
     clearPlanReview,

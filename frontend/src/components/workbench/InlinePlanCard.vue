@@ -317,8 +317,8 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
   gap: var(--sp-2);
   padding: var(--sp-3);
   border-radius: var(--radius-lg, 12px);
-  border: 1px solid color-mix(in srgb, var(--accent, #4f7cff) 38%, transparent);
-  background: color-mix(in srgb, var(--accent, #4f7cff) 6%, var(--surface, #262626));
+  border: 1px solid color-mix(in srgb, var(--vb-cyan) 32%, var(--border));
+  background: color-mix(in srgb, var(--vb-cyan) 5%, var(--surface));
 }
 
 .ip__head {
@@ -338,10 +338,10 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
 }
 .ip__tag {
   padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-pill);
+  background: var(--vb-cyan-tint);
   font-size: var(--fs-micro, 11px);
-  color: var(--text-2, #b4b4b4);
+  color: var(--vb-cyan);
 }
 .ip__hash {
   font-size: var(--fs-micro, 11px);
@@ -368,8 +368,8 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
   color: var(--st-waiting, #e3a72f);
 }
 .ip__note--updated {
-  background: var(--accent-tint, rgba(90, 160, 255, 0.16));
-  color: var(--accent, #5aa0ff);
+  background: var(--vb-cyan-tint);
+  color: var(--vb-cyan);
 }
 
 .ip__error {
@@ -383,9 +383,9 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
 }
 
 .ip__plan {
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-md, 10px);
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
   overflow: hidden;
 }
 .ip__plan-head {
@@ -524,7 +524,7 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
   cursor: pointer;
 }
 .ip__add:hover {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--vb-cyan) 48%, var(--border));
   color: var(--text, #ececec);
 }
 
@@ -581,12 +581,12 @@ const instruction_id = computed(() => `inline-plan-instruction-${props.task_id ?
   border-color: color-mix(in srgb, var(--st-error, #ff5a47) 58%, transparent);
 }
 .ip__btn--primary {
-  color: var(--accent-contrast, #fff);
-  background: var(--accent, #4f7cff);
+  color: var(--vb-cyan-contrast);
+  background: var(--vb-cyan);
   border-color: transparent;
 }
 .ip__btn--primary:hover:not(:disabled) {
-  background: var(--accent-hover, #3f6cf0);
+  background: var(--vb-cyan-strong);
   border-color: transparent;
 }
 

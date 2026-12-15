@@ -1,6 +1,6 @@
 {
   "app": "verbot",
-  "schema_version": "2026-12-11_projects_thinking_mcp",
+  "schema_version": "2026-12-14_users_optional_phone",
   "contract_version": "v1",
   "python_min": "3.13",
   "java": "21",

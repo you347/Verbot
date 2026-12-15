@@ -94,3 +94,33 @@ def test_has_pending_reflects_status(monkeypatch: pytest.MonkeyPatch) -> None:
     assert run(ask_user.has_pending(8)) is True
     redis.data[key] = json.dumps({"task_id": 8, "status": "resolved", "token": "t"})
     assert run(ask_user.has_pending(8)) is False
+
+
+def test_wait_timeout_marks_expired_and_rejects_late_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """超时边界：置 expired 后迟到的作答必须被拒绝，不能把状态改回 resolved。"""
+    redis = FakeRedis()
+    monkeypatch.setattr(ask_user, "_redis", lambda: redis)
+    ctx = {
+        "task_id": 9,
+        "token": "ask-9-xyz",
+        "status": "awaiting_input",
+        "card": {"cardId": "c9", "resumeToken": "ask-9-xyz", "questions": []},
+    }
+    ctx_key = ask_user.ASK_CONTEXT_KEY.format(task_id=9)
+    redis.data[ctx_key] = json.dumps(ctx)
+
+    with pytest.raises(ask_user.AskUserError):
+        run(ask_user.wait_for_answer(ctx, timeout_seconds=0.01))
+
+    stored = json.loads(redis.data[ctx_key])
+    assert stored["status"] == "expired"
+    assert "expired_at" in stored
+    answer_key = ask_user.ASK_ANSWER_KEY.format(token="ask-9-xyz")
+    assert answer_key not in redis.data
+
+    with pytest.raises(ask_user.AskUserError):
+        run(ask_user.resume_ask(task_id=9, resume_token="ask-9-xyz", slot_patch={"a": "b"}))
+    assert answer_key not in redis.data
+    assert json.loads(redis.data[ctx_key])["status"] == "expired"

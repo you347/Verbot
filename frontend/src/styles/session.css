@@ -12,8 +12,8 @@
 /* 跳转高亮：1.2s 衰减（ADR/SE-5 冻结值；JS 到点移除 class） */
 @keyframes se-anchor-flash {
   0% {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #4c9aff) 70%, transparent);
-    background: color-mix(in srgb, var(--accent, #4c9aff) 14%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vb-cyan) 60%, transparent);
+    background: var(--vb-cyan-tint);
   }
   100% {
     box-shadow: 0 0 0 0 transparent;
@@ -29,7 +29,7 @@
 @media (prefers-reduced-motion: reduce) {
   .se-anchor-flash {
     animation: none;
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #4c9aff) 60%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 50%, transparent);
   }
 }
 

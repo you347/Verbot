@@ -5,8 +5,11 @@ import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.callback.entity.Notification;
 import com.verbot.callback.mapper.NotificationMapper;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -15,6 +18,7 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 执行超时看门狗：把「卡在 planning/executing/retrying 但长时间没有任何心跳」的任务标记为失败。
@@ -129,6 +133,12 @@ public class TaskWatchdog {
     @Value("${verbot.task.watchdog.waiting-input-ttl-hours:24}")
     private int waitingInputTtlHours;
 
+    /** 可观测指标（可选注入：单测直接 new 时不依赖 Spring 容器）。 */
+    @Autowired(required = false)
+    private MeterRegistry meterRegistry;
+
+    private final Map<String, Counter> compensationCounters = new ConcurrentHashMap<>();
+
     public TaskWatchdog(JdbcTemplate jdbcTemplate, NotificationMapper notificationMapper,
                         TaskWriteTxService taskWriteTxService,
                         PythonInternalClient pythonInternalClient) {
@@ -187,6 +197,10 @@ public class TaskWatchdog {
                 // 扫描到更新之间任务自己结束了，跳过
                 continue;
             }
+            // 超时补偿：任务 CAS 置 error 后同步收口 active run（归还并发槽，避免僵尸 run 占槽）
+            taskWriteTxService.closeActiveRunsForTask(taskId, "error", "error",
+                    "watchdog: stale timeout");
+            recordCompensation("stale_timeout", status, "error", taskId);
             log.warn("看门狗标记任务失败：task_id={} 原状态={} 最后心跳={}", taskId, status, row.get("last_seen"));
             notifyUser(userId, agentId, taskId, String.valueOf(row.get("title")), message);
         }
@@ -254,6 +268,10 @@ public class TaskWatchdog {
                 // 并发竞争失败：任务已被推进/已收口，不写通知
                 continue;
             }
+            // 超时补偿：任务 CAS 置 cancelled 后同步收口 active run（归还并发槽）
+            taskWriteTxService.closeActiveRunsForTask(taskId, "cancelled", null,
+                    "watchdog: waiting_input_ttl_expired");
+            recordCompensation("waiting_input_ttl", "waiting_input", "cancelled", taskId);
             log.warn("看门狗取消 waiting_input 超时任务：task_id={} 阈值={}h", taskId, hours);
             notifyWaitingInputExpired(userId, agentId, taskId,
                     title == null ? null : String.valueOf(title), message);
@@ -297,6 +315,20 @@ public class TaskWatchdog {
                 // 单条失败不影响其它任务
                 log.warn("看门狗收敛已撤销任务失败：task_id={}", taskId, e);
             }
+        }
+    }
+
+    /** 记录一次看门狗超时补偿（结构化日志 + 指标）。 */
+    private void recordCompensation(String reason, String fromStatus, String toStatus, long taskId) {
+        log.info("task_watchdog_compensation task_id={} reason={} from={} to={}",
+                taskId, reason, fromStatus, toStatus);
+        if (meterRegistry != null) {
+            String key = reason + ":" + fromStatus + "->" + toStatus;
+            compensationCounters.computeIfAbsent(key, ignored -> Counter
+                    .builder("verbot_task_watchdog_compensations_total")
+                    .description("看门狗超时补偿次数")
+                    .tags("reason", reason, "from", fromStatus, "to", toStatus)
+                    .register(meterRegistry)).increment();
         }
     }
 

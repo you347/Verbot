@@ -348,16 +348,9 @@ ON DUPLICATE KEY UPDATE
 --   · workspace_path 写【占位值 C:/Users/Public/VerbotDemo】：SQL 无法得知本机仓库
 --     绝对路径，导入后请执行 scripts/setup-demo.ps1 改写成仓库内 demo-workspace/
 --     的绝对路径（不改写就过不了沙箱 must_exist 校验）。
--- 幂等：先按用户名清理旧演示数据（子表→父表，规避 RESTRICT 外键），再重新插入。
+-- 幂等：不再 DELETE 演示用户/API Key（可能已被其他表或用户创建的 Agent 引用，
+--       删除会触发 RESTRICT 外键失败或误删数据），改用 UPSERT / NOT EXISTS 收敛。
 -- ============================================================================
-
--- 清理旧演示数据（先子后父；agent_configs 引用 api_keys 为 RESTRICT）
--- 注：DELETE agent_configs 会经外键 fk_agent_skills_agent_id（ON DELETE CASCADE）
---     级联清除其 agent_skills 绑定。
-DELETE FROM agent_configs WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
-DELETE FROM user_settings WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
-DELETE FROM api_keys      WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
-DELETE FROM users         WHERE username = 'demo';
 
 -- 演示用户（仅作演示 Agent 的外键父行）
 INSERT INTO users (username, password_hash, phone, phone_code, email, status, is_deleted)
@@ -369,20 +362,26 @@ VALUES (
   'demo@example.com',
   1,
   0
-);
+)
+ON DUPLICATE KEY UPDATE
+  status     = VALUES(status),
+  is_deleted = VALUES(is_deleted);
 
 -- 演示 API Key（占位，供演示 Agent 的 api_key_id 外键引用；is_active=0 表示非可用密钥）
 INSERT INTO api_keys (user_id, provider, alias, encrypted_key, key_mask, model_name, is_active)
 SELECT
-  id,
+  u.id,
   'bailian',
   '演示密钥（占位）',
   'bgYjX3uVJaiVbYNRzTWa5CpelkTxMXIkSgBPe1Yk1Q9ylb+OepgzkQ/LVDw+hoSKZaLE9w==',
   'sk-demo-****',
   'qwen-plus',
   0
-FROM users
-WHERE username = 'demo';
+FROM users u
+WHERE u.username = 'demo'
+  AND NOT EXISTS (
+    SELECT 1 FROM api_keys k WHERE k.user_id = u.id AND k.key_mask = 'sk-demo-****'
+  );
 
 -- 工具风险分级（用于折叠/审批展示；执行安全仍由权限模式与工具门禁约束）
 UPDATE tools SET risk_level = 'low' WHERE tool_code IN (
@@ -455,7 +454,16 @@ INSERT INTO skills (skill_code, name, description, trigger_text, workflow, const
   '禁止编造经历；所有版本必须来自同一经历源；不得跨版本新增事实；敏感背景按用户配置脱敏。',
   '["file_read","file_write","office_docx_write"]',
   'P1', 1
-);
+)
+ON DUPLICATE KEY UPDATE
+  name           = VALUES(name),
+  description    = VALUES(description),
+  trigger_text   = VALUES(trigger_text),
+  workflow       = VALUES(workflow),
+  constraints    = VALUES(constraints),
+  required_tools = VALUES(required_tools),
+  phase          = VALUES(phase),
+  is_active      = VALUES(is_active);
 
 -- 演示 Agent（P1 文件助手；workspace_path 指向本机真实存在的目录）
 INSERT INTO agent_configs (
@@ -477,8 +485,11 @@ SELECT
   0,
   NULL
 FROM users u
-JOIN api_keys k ON k.user_id = u.id
-WHERE u.username = 'demo';
+JOIN api_keys k ON k.user_id = u.id AND k.key_mask = 'sk-demo-****'
+WHERE u.username = 'demo'
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_configs a WHERE a.user_id = u.id AND a.name = '百炼助手'
+  );
 
 -- 演示 Agent 技能绑定（30 条全绑：tools 全量；含精确编辑/检索、Browser、Ask/Todo、Kwey/Office/DayMind；
 --   2026-10-24 起含 exec 类高危工具，2026-11-28 R-13 补齐 Office/DayMind）

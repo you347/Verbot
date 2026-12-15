@@ -61,7 +61,7 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     /** 发送频次/配额守卫（Redis 原子锁 + 计数）。 */
     private final AuthAbuseGuard authAbuseGuard;
 
-    /** 个人单机部署：无短信网关时，手机验证码直接返回给本机前端（默认关闭）。 */
+    /** 个人单机部署：无短信网关/未配置 SMTP 时，验证码直接返回给本机前端（默认关闭）。 */
     @Value("${verbot.auth.local-code-enabled:false}")
     private boolean localCodeEnabled;
 
@@ -77,10 +77,10 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     public String sendCode(String target, VerificationScene scene, String areaCode, String sendIp) {
         verifyTargetFormat(target);
         TargetType targetType = TargetType.detect(target);
-        boolean localPhone = localCodeEnabled && targetType == TargetType.PHONE
-                && isLoopback(sendIp);
+        // 个人单机部署：手机号无短信网关、邮箱未配置 SMTP 时，本机请求直接回显验证码
+        boolean localEcho = localCodeEnabled && isLoopback(sendIp);
         // 通道可用性前置校验：非本地模式且 PHONE 时沿用既有 P3 提示。
-        if (!localPhone) {
+        if (!localEcho) {
             verificationCodeSender.ensureSupported(targetType);
         }
         LocalDateTime now = LocalDateTime.now();
@@ -101,7 +101,7 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         entity.setSendIp(sendIp);
         try {
             verificationCodeMapper.insert(entity);
-            if (!localPhone) {
+            if (!localEcho) {
                 // 接入实际发送渠道：P1 邮箱（D38）；短信通道属 P3，见 SmtpVerificationCodeSender。
                 verificationCodeSender.send(target, code, scene);
             }
@@ -111,8 +111,8 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
             throw e;
         }
         log.info("验证码已生成并入库: scene={} target={} areaCode={} local={}（日志不打印验证码）",
-                scene.getValue(), maskTarget(target), areaCode == null ? "+86" : areaCode, localPhone);
-        return localPhone ? code : null;
+                scene.getValue(), maskTarget(target), areaCode == null ? "+86" : areaCode, localEcho);
+        return localEcho ? code : null;
     }
 
     @Override
@@ -136,21 +136,16 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         boolean matched = record.getCodeHash() != null
                 && constantTimeEquals(record.getCodeHash(), HashUtils.sha256Hex(code));
         if (!matched) {
-            attempts++;
-            record.setAttempts(attempts);
-            if (attempts >= MAX_ATTEMPTS) {
-                // 达到失败上限即作废，避免暴力枚举
-                record.setUsed(true);
-                record.setUsedAt(now);
-            }
-            verificationCodeMapper.updateById(record);
+            // 原子累计失败次数；达到上限即作废，避免暴力枚举与并发绕过
+            verificationCodeMapper.recordFailure(record.getId(), MAX_ATTEMPTS, now);
             throw new BusinessException(ResultCode.CODE_INVALID);
         }
 
-        // 一次性核销，同一码不可复用
-        record.setUsed(true);
-        record.setUsedAt(now);
-        verificationCodeMapper.updateById(record);
+        // 一次性核销（条件更新 used=0），并发校验同一码时只有一个请求成功
+        int consumed = verificationCodeMapper.consumeIfUnused(record.getId(), now);
+        if (consumed != 1) {
+            throw new BusinessException(ResultCode.CODE_INVALID);
+        }
     }
 
     private void verifyTargetFormat(String target) {

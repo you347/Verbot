@@ -7,8 +7,11 @@ import com.verbot.task.entity.Task;
 import com.verbot.task.entity.TaskRun;
 import com.verbot.task.mapper.TaskMapper;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -19,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 任务写事务边界（P5/R1）。
@@ -45,11 +49,10 @@ public class TaskWriteTxService {
 
     private static final String STATUS_RETRYING = "retrying";
 
-    private static final Set<String> TERMINAL_STATUSES = Set.of("done", "cancelled", "error");
+    private static final Set<String> TERMINAL_STATUSES = TaskStateMachine.TERMINAL_STATUSES;
 
     /** 非终态集合：停止等「收口」类迁移只允许从这些状态出发（P5/R7）。 */
-    private static final Set<String> ACTIVE_STATUSES =
-            Set.of("created", "planning", "executing", "waiting_input", "retrying", "paused");
+    private static final Set<String> ACTIVE_STATUSES = TaskStateMachine.ACTIVE_STATUSES;
 
     /** 占用「单 Agent 并发 ≤1」的任务状态 SQL（与 TaskDelegateService.ACTIVE_STATUS_SQL 同口径）。 */
     private static final String ACTIVE_STATUS_SQL =
@@ -73,6 +76,12 @@ public class TaskWriteTxService {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /** 可观测指标（可选注入：单测直接 new 时不依赖 Spring 容器）。 */
+    @Autowired(required = false)
+    private MeterRegistry meterRegistry;
+
+    private final Map<String, Counter> transitionCounters = new ConcurrentHashMap<>();
+
     public TaskWriteTxService(TaskMapper taskMapper,
                               TaskRunService taskRunService,
                               TaskMandateService taskMandateService,
@@ -83,6 +92,34 @@ public class TaskWriteTxService {
         this.taskMandateService = taskMandateService;
         this.taskDispatchLimiter = taskDispatchLimiter;
         this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * 记录一次任务状态迁移（结构化日志 + 指标），非法迁移仅告警不阻断兜底收敛，
+     * 便于线上按 task_id 追溯「谁在什么路径把任务推到了哪个状态」。
+     */
+    private void recordTransition(Long taskId, String from, String to, String source, boolean applied) {
+        boolean unexpected = applied && from != null && !TaskStateMachine.canTransition(from, to);
+        String result = !applied ? "rejected" : (unexpected ? "unexpected" : "applied");
+        if (unexpected) {
+            log.warn("task_state_transition task_id={} from={} to={} source={} result={}",
+                    taskId, from, to, source, result);
+        } else if (applied) {
+            log.info("task_state_transition task_id={} from={} to={} source={} result={}",
+                    taskId, from, to, source, result);
+        } else {
+            log.debug("task_state_transition task_id={} from={} to={} source={} result={}",
+                    taskId, from, to, source, result);
+        }
+        if (meterRegistry != null) {
+            String fromTag = from == null ? "unknown" : from;
+            String toTag = to == null ? "unknown" : to;
+            String key = fromTag + "->" + toTag + ":" + source + ":" + result;
+            transitionCounters.computeIfAbsent(key, ignored -> Counter.builder("verbot_task_state_transitions_total")
+                    .description("任务状态迁移次数")
+                    .tags("from", fromTag, "to", toTag, "source", source, "result", result)
+                    .register(meterRegistry)).increment();
+        }
     }
 
     /** 派发准备结果：run 已建、任务已置 executing，可供事务外下发使用。 */
@@ -121,6 +158,11 @@ public class TaskWriteTxService {
      */
     @Transactional
     public DispatchPreparation prepareRetry(Task task, long userId, int retryCount, String expectedStatus) {
+        String fromStatus = task.getStatus();
+        if (fromStatus != null && !TaskStateMachine.canTransition(fromStatus, STATUS_RETRYING)) {
+            recordTransition(task.getId(), fromStatus, STATUS_RETRYING, "retry", false);
+            throw new BusinessException(ResultCode.PARAM_INVALID, "当前任务状态不允许重试");
+        }
         LocalDateTime now = LocalDateTime.now();
         var update = Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, task.getId())
@@ -134,13 +176,20 @@ public class TaskWriteTxService {
                 .set(Task::getUpdatedAt, now);
         int updated = taskMapper.update(null, update);
         if (updated < 1) {
+            recordTransition(task.getId(), fromStatus, STATUS_RETRYING, "retry", false);
             return null;
         }
+        recordTransition(task.getId(), fromStatus, STATUS_RETRYING, "retry", true);
         task.setRetryCount(retryCount);
         return prepareDispatchInternal(task, userId, now);
     }
 
     private DispatchPreparation prepareDispatchInternal(Task task, long userId, LocalDateTime now) {
+        String fromStatus = task.getStatus();
+        if (fromStatus != null && !TaskStateMachine.canTransition(fromStatus, STATUS_EXECUTING)) {
+            recordTransition(task.getId(), fromStatus, STATUS_EXECUTING, "dispatch", false);
+            throw new BusinessException(ResultCode.PARAM_INVALID, "当前任务状态不允许下发执行");
+        }
         // startRun 内部锁 tasks 行并拒绝重复派发；失败抛错 → 本事务整体回滚
         TaskRun run = taskRunService.startRun(task);
         int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
@@ -152,8 +201,10 @@ public class TaskWriteTxService {
                 .set(Task::getUpdatedAt, now));
         if (updated < 1) {
             // 并发收口（stop/回调先到）：抛错回滚，run 不会残留
+            recordTransition(task.getId(), fromStatus, STATUS_EXECUTING, "dispatch", false);
             throw new BusinessException(ResultCode.PARAM_INVALID, "任务已结束，无法下发执行");
         }
+        recordTransition(task.getId(), fromStatus, STATUS_EXECUTING, "dispatch", true);
         return new DispatchPreparation(run.getRunId());
     }
 
@@ -161,12 +212,13 @@ public class TaskWriteTxService {
     @Transactional
     public void failDispatch(long taskId, long userId, String runId, String message) {
         taskRunService.markEnded(runId, "error", STATUS_ERROR, message);
-        taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
+        int updated = taskMapper.update(null, Wrappers.<Task>lambdaUpdate()
                 .eq(Task::getId, taskId)
                 .eq(Task::getUserId, userId)
                 .set(Task::getStatus, STATUS_ERROR)
                 .set(Task::getErrorMessage, message)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
+        recordTransition(taskId, STATUS_EXECUTING, STATUS_ERROR, "dispatch_failure", updated > 0);
     }
 
     /**
@@ -394,8 +446,10 @@ public class TaskWriteTxService {
         }
         int updated = taskMapper.update(null, update);
         if (updated < 1) {
+            recordTransition(taskId, null, STATUS_CANCELLED, "stop_with_confirm", false);
             return false;
         }
+        recordTransition(taskId, null, STATUS_CANCELLED, "stop_with_confirm", true);
         TaskRun activeRun = taskRunService.findActiveRun(taskId);
         if (activeRun != null) {
             taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户停止任务");
@@ -432,8 +486,10 @@ public class TaskWriteTxService {
                 .set(Task::getCompletedAt, now)
                 .set(Task::getUpdatedAt, now));
         if (updated < 1) {
+            recordTransition(taskId, null, STATUS_CANCELLED, "cancel", false);
             return false;
         }
+        recordTransition(taskId, null, STATUS_CANCELLED, "cancel", true);
         TaskRun activeRun = taskRunService.findActiveRun(taskId);
         if (activeRun != null) {
             taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, runEndReason);
@@ -479,6 +535,7 @@ public class TaskWriteTxService {
                 .in(Task::getStatus, fromStatuses)
                 .set(Task::getStatus, targetStatus)
                 .set(Task::getUpdatedAt, LocalDateTime.now()));
+        recordTransition(taskId, null, targetStatus, "advance_status", updated > 0);
         return updated > 0;
     }
 
@@ -541,14 +598,42 @@ public class TaskWriteTxService {
                 .set(Task::getCompletedAt, now)
                 .set(Task::getUpdatedAt, now));
         if (updated < 1) {
+            recordTransition(taskId, null, STATUS_ERROR, "revoked", false);
             return false;
         }
+        recordTransition(taskId, null, STATUS_ERROR, "revoked", true);
         TaskRun activeRun = taskRunService.findActiveRun(taskId);
         if (activeRun != null) {
             taskRunService.markEnded(activeRun.getRunId(), "revoked", STATUS_ERROR, message);
         }
         taskMandateService.writeEvent(taskId, EVENT_REVOKED_CONVERGED, Map.of("reason", message));
         return true;
+    }
+
+    /**
+     * 超时补偿收口：任务已被条件更新为终态后，把仍处于 {@code pending/running} 的
+     * active run 一并收口（写 run_ended 事件并归还并发槽），避免残留 run 持续占槽。
+     *
+     * <p>看门狗（stale 超时 / waiting_input TTL）在 CAS 成功后调用；尽力而为，失败只告警，
+     * 不回滚已生效的任务状态（后续 sweepStaleRuns 仍会兜底收口失联 run）。</p>
+     *
+     * @param taskId       任务 id
+     * @param endedReason  run 收口原因（如 {@code error}/{@code cancelled}）
+     * @param reportStatus 回报状态（可为 null，取消类收口沿用既有口径）
+     * @param message      收口摘要
+     */
+    public void closeActiveRunsForTask(long taskId, String endedReason, String reportStatus, String message) {
+        try {
+            TaskRun activeRun = taskRunService.findActiveRun(taskId);
+            if (activeRun != null) {
+                taskRunService.markEnded(activeRun.getRunId(), endedReason, reportStatus, message);
+                log.info("超时补偿收口 active run：task_id={} run_id={} reason={}",
+                        taskId, activeRun.getRunId(), endedReason);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("超时补偿收口 run 失败（不影响任务状态）：task_id={} err={}",
+                    taskId, ex.getMessage());
+        }
     }
 
     /** 计划步骤整体覆盖落库（含 R-02 计划 hash/版本，带乐观版本校验）。 */
@@ -589,8 +674,10 @@ public class TaskWriteTxService {
                 .set(Task::getCompletedAt, now)
                 .set(Task::getUpdatedAt, now));
         if (updated < 1) {
+            recordTransition(taskId, null, STATUS_CANCELLED, "reject_plan", false);
             return false;
         }
+        recordTransition(taskId, null, STATUS_CANCELLED, "reject_plan", true);
         TaskRun activeRun = taskRunService.findActiveRun(taskId);
         if (activeRun != null) {
             taskRunService.markEnded(activeRun.getRunId(), "cancelled", null, "用户拒绝计划");

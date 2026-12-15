@@ -33,10 +33,15 @@ describe('右栏浏览器（React 区域）', () => {
     expect(frame?.getAttribute('src')).toBe('https://example.com')
   })
 
-  it('点「↗」把当前地址交给外部打开回调', () => {
+  it('点「在新标签打开」把当前地址交给外部打开回调', () => {
     const on_external = vi.fn()
     render(<BrowserZone initial_url="https://example.com" onExternalOpen={on_external} />)
-    fireEvent.click(screen.getByTitle('在外部窗口打开'))
+    fireEvent.click(screen.getByTitle('在新标签打开'))
     expect(on_external).toHaveBeenCalledWith('https://example.com')
+  })
+
+  it('已输入网址时给出禁止内嵌提示', () => {
+    render(<BrowserZone initial_url="https://example.com" />)
+    expect(screen.getByText(/X-Frame-Options/)).toBeTruthy()
   })
 })

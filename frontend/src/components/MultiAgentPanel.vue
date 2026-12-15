@@ -1096,7 +1096,7 @@ defineExpose({ refresh: load_structure })
   background: transparent;
   font-family: inherit;
   font-size: var(--fs-sm);
-  color: var(--accent, #4c9aff);
+  color: var(--vb-cyan);
   cursor: pointer;
 }
 .worker-trace__btn + .worker-trace__btn {
@@ -1171,7 +1171,7 @@ defineExpose({ refresh: load_structure })
   background: transparent;
   font-family: inherit;
   font-size: var(--fs-sm);
-  color: var(--accent, #4c9aff);
+  color: var(--vb-cyan);
   cursor: pointer;
 }
 .worker-trace__more:disabled {

@@ -87,8 +87,21 @@ const count_text = computed(() => {
   background: var(--surface-hover);
 }
 .snav.is-active {
-  background: var(--surface-hover);
+  position: relative;
+  background: color-mix(in srgb, var(--vb-cyan) 9%, var(--surface-hover));
   font-weight: var(--fw-medium);
+}
+/* 选中态青色导线：与 beUI 青色点缀同一语言，只做小面积指示 */
+.snav.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--vb-cyan);
+  transform: translateY(-50%);
 }
 .snav__icon {
   flex: none;
@@ -139,8 +152,8 @@ const count_text = computed(() => {
   color: var(--text);
   background: linear-gradient(
     to right,
-    color-mix(in srgb, var(--accent) 32%, transparent) 0 2px,
-    var(--accent-tint) 2px 100%
+    var(--vb-cyan) 0 2px,
+    color-mix(in srgb, var(--vb-cyan) 10%, transparent) 2px 100%
   );
 }
 /* 状态点占图标位，宽 18 与图标同宽，文字基线不跳 */

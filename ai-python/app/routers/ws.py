@@ -75,6 +75,7 @@ from starlette.websockets import WebSocketState
 from app.core.config import settings
 from app.core.metrics import dec_ws_connections, inc_ws_connections
 from app.core.state import get_redis
+from app.core.ws_bus import get_ws_event_bus, parse_resume_param
 from app.schemas.ws_events import (
     HEARTBEAT_INTERVAL_SECONDS,
     WsControlType,
@@ -461,9 +462,50 @@ class ConnectionManager:
     身份来源为 Java 已校验的 JWT（Python 信任 Java，doc/架构决策记录.md §5 铁律 3）。
     """
 
+    #: 单连接推送超时（秒）：慢客户端/半开连接不能无限阻塞事件推送链路。
+    SEND_TIMEOUT_SECONDS = 5.0
+
     def __init__(self) -> None:
         self._connections: dict[int, set[WebSocket]] = {}
         self._lock = asyncio.Lock()
+        # 按用户串行化推送，保证同一 stream 的信封按 seq 顺序落到连接上，
+        # 也避免多个协程并发对同一 WebSocket 调用 send_json。
+        self._send_locks: dict[int, asyncio.Lock] = {}
+        # 跨实例事件总线（Redis 不可用时自动降级为进程内直推）
+        self._bus = get_ws_event_bus()
+
+    async def start(self) -> None:
+        """启动跨实例事件订阅（应用启动时调用；幂等）。"""
+
+        async def _on_remote(user_id: int, message: dict[str, Any]) -> None:
+            await self._deliver_remote(user_id, message)
+
+        control_handler = None
+        try:
+            from app.core.orchestrator import handle_remote_control_command
+
+            control_handler = handle_remote_control_command
+        except Exception:  # noqa: BLE001 - 编排器加载失败不影响事件广播
+            logger.debug("控制指令处理器注册失败", exc_info=True)
+        try:
+            await self._bus.start(on_remote_event=_on_remote, control_handler=control_handler)
+        except Exception:  # noqa: BLE001 - 总线启动失败降级单实例
+            logger.warning("WS 跨实例事件总线启动失败（降级单实例）", exc_info=True)
+
+    async def stop(self) -> None:
+        """关闭全部连接并停止事件总线（应用关闭时调用）。"""
+        await self.close_all()
+        try:
+            await self._bus.stop()
+        except Exception:  # noqa: BLE001 - 关闭阶段尽力而为
+            logger.debug("停止 WS 事件总线异常", exc_info=True)
+
+    async def _deliver_remote(self, user_id: int, message: dict[str, Any]) -> None:
+        """交付经总线广播到本实例的远端事件（已带跨实例 seq，不再重复 stamp）。"""
+        async with self._lock:
+            sockets = list(self._connections.get(user_id, ()))
+        if sockets:
+            await self._send_many(user_id, sockets, message, stamp=False)
 
     async def connect(self, user_id: int, websocket: WebSocket) -> None:
         # 幂等：同一 socket 重复 connect 只登记一次、只自增一次 Gauge
@@ -491,10 +533,16 @@ class ConnectionManager:
             dec_ws_connections()
 
     async def send_to_user(self, user_id: int, message: dict[str, Any]) -> int:
-        """向指定用户的全部在线连接推送一条消息，返回成功发送的连接数。"""
+        """向指定用户推送一条消息（跨实例广播 + 事件日志），返回本实例送达连接数。"""
+        # 先经总线规范化（stream/seq/event_id）、落事件日志并广播到其它实例；
+        # Redis 不可用时 publish 仅写进程内回放缓冲，不影响本地直推。
+        try:
+            message = await self._bus.publish(user_id, message)
+        except Exception:  # noqa: BLE001 - 总线故障不能阻断本地推送
+            logger.debug("WS 事件总线发布失败，降级本地直推", exc_info=True)
         async with self._lock:
             sockets = list(self._connections.get(user_id, ()))
-        return await self._send_many(user_id, sockets, message)
+        return await self._send_many(user_id, sockets, message, stamp=False)
 
     def is_user_online(self, user_id: int) -> bool:
         """用户是否至少有一个可用 WS 连接（用于主动提醒免打扰判断）。"""
@@ -512,21 +560,39 @@ class ConnectionManager:
             sent += await self._send_many(user_id, sockets, message)
         return sent
 
-    async def _send_many(self, user_id: int, sockets: list[WebSocket], message: dict[str, Any]) -> int:
+    async def _send_many(
+        self,
+        user_id: int,
+        sockets: list[WebSocket],
+        message: dict[str, Any],
+        *,
+        stamp: bool = True,
+    ) -> int:
         # V2-A3：无 task/session 归属的事件（信封 stream_id=global）按用户分流出站，
         # 避免多个用户共享进程级 global seq 流导致前端误判「跳号」。
-        message = stamp_user_stream(message, user_id)
+        # 已由事件总线规范化（stamp=False）的消息不再重复改写，避免 seq 错乱。
+        if stamp:
+            message = stamp_user_stream(message, user_id)
         sent = 0
         dead: list[WebSocket] = []
-        for websocket in sockets:
-            if websocket.client_state != WebSocketState.CONNECTED:
-                dead.append(websocket)
-                continue
-            try:
-                await websocket.send_json(message)
-                sent += 1
-            except (RuntimeError, ConnectionError):
-                dead.append(websocket)
+        send_lock = self._send_locks.setdefault(user_id, asyncio.Lock())
+        async with send_lock:
+            for websocket in sockets:
+                if websocket.client_state != WebSocketState.CONNECTED:
+                    dead.append(websocket)
+                    continue
+                try:
+                    await asyncio.wait_for(
+                        websocket.send_json(message),
+                        timeout=self.SEND_TIMEOUT_SECONDS,
+                    )
+                    sent += 1
+                except Exception as exc:  # noqa: BLE001 - 单连接发送失败/超时不能中断推送或无界阻塞
+                    logger.warning(
+                        "WebSocket 推送失败，移除连接：user_id=%s err=%s",
+                        user_id, type(exc).__name__,
+                    )
+                    dead.append(websocket)
         for websocket in dead:
             await self.disconnect(user_id, websocket)
         return sent
@@ -591,7 +657,7 @@ async def _heartbeat_loop(websocket: WebSocket, state: _ClientState) -> None:
                 return
             try:
                 await websocket.send_json(build_ping())
-            except (RuntimeError, ConnectionError):
+            except Exception:  # noqa: BLE001 - 连接已断开/发送异常时退出心跳循环
                 return
             if time.monotonic() - state.last_seen > HEARTBEAT_TIMEOUT_SECONDS:
                 logger.info("WebSocket 心跳超时，主动关闭连接（pong 次数=%d）", state.pong_count)
@@ -693,6 +759,25 @@ async def agent_status_endpoint(websocket: WebSocket) -> None:
         user_id,
         _manager.connection_count,
     )
+
+    # 3.1) 断线回放：携带 resume=stream:last_seq,... 时补发缺失事件（仅本人事件）。
+    resume_cursors = parse_resume_param(websocket.query_params.get("resume"))
+    if resume_cursors:
+        try:
+            missed = await get_ws_event_bus().replay_many(user_id, resume_cursors)
+            for event in missed:
+                await asyncio.wait_for(
+                    websocket.send_json(event),
+                    timeout=_manager.SEND_TIMEOUT_SECONDS,
+                )
+            logger.info(
+                "WebSocket 回放完成：user_id=%s 流数=%d 事件数=%d",
+                user_id,
+                len(resume_cursors),
+                len(missed),
+            )
+        except Exception:  # noqa: BLE001 - 回放失败不能影响实时连接
+            logger.debug("WebSocket 断线回放失败", exc_info=True)
 
     state = _ClientState(last_seen=time.monotonic())
     heartbeat_task = asyncio.create_task(_heartbeat_loop(websocket, state))

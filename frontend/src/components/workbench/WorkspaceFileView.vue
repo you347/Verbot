@@ -30,6 +30,8 @@ import BeUIFileCode from '@/components/beui/BeUIFileCode.vue'
 const props = defineProps<{
   task_id: number
   path: string
+  /** 定位行（1-based），来自正文文件 chip 或 Diff 跳转 */
+  line?: number
 }>()
 
 const emit = defineEmits<{
@@ -264,6 +266,7 @@ onBeforeUnmount(() => {
           :filename="name"
           :language="code_language"
           :truncated="text.truncated"
+          :highlight-line="line"
         />
       </template>
 

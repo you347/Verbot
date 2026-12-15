@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     bailian_model_reasoning: str = "qwen3.8-max"
     bailian_model_vision: str = "qwen3.8-max"
     bailian_enable_thinking: bool = False
+    #: LLM 单次请求超时（秒）：chat/vision 档；reasoning 档可用单独的更长超时。
+    #: 超时由 app.core.network_retry 按可重试错误退避重试，不会直接失败。
+    llm_timeout_seconds: float = 60.0
+    llm_reasoning_timeout_seconds: float = 180.0
 
     # ---------- 本地兜底模型：llama.cpp + Gemma 4 ----------
     local_llm_enabled: bool = False
@@ -88,6 +92,9 @@ class Settings(BaseSettings):
     #: 默认空串 = 兼容尚未配置口令的本机 Redis；设置后 state.create_redis 会传 password。
     #: SecretStr：日志/repr 中只显示 **********，真实值仅在建连处 get_secret_value()。
     redis_password: SecretStr = SecretStr("")
+    #: Redis 建连/读写超时（秒）：避免 Redis 不可用时请求无限等待（多实例总线/claim 降级依赖）。
+    redis_socket_connect_timeout_seconds: float = 2.0
+    redis_socket_timeout_seconds: float = 2.0
 
     # ---------- 向量库（本地持久化目录） ----------
     chroma_persist_dir: str = "./data/chroma"
@@ -122,6 +129,24 @@ class Settings(BaseSettings):
     ws_ticket_ttl_seconds: int = 60
     # 一次性消费的 Redis 键前缀（jti 去重；Python 用 SET NX EX 原子消费）。
     ws_ticket_jti_key_prefix: str = "ws:ticket:jti:"
+
+    # ---------- WebSocket 跨实例广播 / 事件回放（多实例部署） ----------
+    # 开启后事件经 Redis Pub/Sub 广播到所有实例，并写入按 stream_id 分组的
+    # 事件日志（Redis List + TTL/长度上限），供断线重连按 last_seq 补发。
+    # Redis 不可用时自动降级为本进程直推 + 进程内有限回放，不阻塞主链路。
+    ws_cross_instance_enabled: bool = True
+    ws_broadcast_channel: str = "verbot:ws:broadcast"
+    ws_control_channel: str = "verbot:ws:control"
+    ws_control_reply_channel: str = "verbot:ws:control:reply"
+    ws_event_journal_key_prefix: str = "verbot:ws:journal:"
+    ws_stream_seq_key_prefix: str = "verbot:ws:seq:"
+    #: 事件日志保留时长（秒）与单流最大条数（回放窗口）。
+    ws_event_journal_ttl_seconds: int = 1800
+    ws_event_journal_max_events: int = 500
+
+    # ---------- LLM 流式输出（assistant_delta） ----------
+    # 开启后 ReAct 最终回复按 token 增量经 WS 推送；模型不支持 astream 时自动回退 ainvoke。
+    llm_streaming_enabled: bool = True
 
     # ---------- 语音识别 ASR（云端实时流式为主，本地断网兜底） ----------
     asr_provider: Literal["bailian_streaming", "local"] = "bailian_streaming"

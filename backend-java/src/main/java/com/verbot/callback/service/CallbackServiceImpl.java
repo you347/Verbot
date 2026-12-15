@@ -48,6 +48,7 @@ import com.verbot.task.mapper.TaskMapper;
 import com.verbot.task.mapper.TaskStepMapper;
 import com.verbot.task.service.PlanHashSupport;
 import com.verbot.task.service.TaskRunService;
+import com.verbot.task.service.TaskStateMachine;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -106,9 +107,8 @@ public class CallbackServiceImpl implements CallbackService {
 
     private static final Logger log = LoggerFactory.getLogger(CallbackServiceImpl.class);
 
-    /** tasks 表允许通过回调设置的状态（schema.sql：created/planning/executing/waiting_input/done/error/retrying/cancelled）。 */
-    private static final Set<String> TASK_STATUSES = Set.of(
-            "planning", "executing", "waiting_input", "paused", "done", "error", "retrying", "cancelled");
+    /** tasks 表允许通过回调设置的状态（统一由 TaskStateMachine 维护，避免口径漂移）。 */
+    private static final Set<String> TASK_STATUSES = TaskStateMachine.CALLBACK_STATUSES;
 
     /** task_steps 表允许的步骤状态（schema.sql：pending/executing/done/error/skipped）。 */
     private static final Set<String> STEP_STATUSES = Set.of(
@@ -122,21 +122,14 @@ public class CallbackServiceImpl implements CallbackService {
     private static final String STEP_TYPE_DEFAULT = "action";
 
     /** 任务终态（进入后不再变更）：状态守卫、收口未闭合步骤与兜底 completed_at 共用。 */
-    private static final Set<String> TERMINAL_TASK_STATUSES = Set.of("done", "error", "cancelled");
+    private static final Set<String> TERMINAL_TASK_STATUSES = TaskStateMachine.TERMINAL_STATUSES;
 
     /**
-     * 无 {@code run_id} 的旧协议允许的非终态迁移（P5/B3）：当前状态 → 合法后继。
-     *
-     * <p>同状态重报视为幂等更新（继续刷新摘要等字段）；任意非终态均可收口到终态。
-     * 反向迁移（如 executing → planning）是乱序回调，一律拒绝。</p>
+     * 无 {@code run_id} 的旧协议允许的非终态迁移（P5/B3）：口径统一由
+     * {@link TaskStateMachine#LEGACY_NON_TERMINAL_TRANSITIONS} 维护。
      */
-    private static final Map<String, Set<String>> LEGACY_NON_TERMINAL_TRANSITIONS = Map.of(
-            "created", Set.of("planning", "executing", "waiting_input", "retrying", "paused"),
-            "planning", Set.of("planning", "executing", "waiting_input", "retrying", "paused"),
-            "executing", Set.of("executing", "waiting_input", "retrying", "paused"),
-            "waiting_input", Set.of("waiting_input", "executing", "retrying"),
-            "retrying", Set.of("retrying", "planning", "executing", "waiting_input", "paused"),
-            "paused", Set.of("paused", "executing", "waiting_input", "retrying"));
+    private static final Map<String, Set<String>> LEGACY_NON_TERMINAL_TRANSITIONS =
+            TaskStateMachine.LEGACY_NON_TERMINAL_TRANSITIONS;
 
     /** 被拒绝回调的审计事件类型（P5/B3；{@code task_events} 只追加）。 */
     private static final String EVENT_REPORT_REJECTED = "report_rejected";

@@ -1605,6 +1605,7 @@ public class TaskServiceImpl implements TaskService {
             payload.setSessionId(task.getSessionId());
             payload.setAgentConfig(config);
             payload.setInputText(task.getInputText());
+            payload.setAttachments(parseAttachments(task.getAttachments()));
             payload.setCommandMode(task.getCommandMode());
             payload.setWorkspacePath(canonicalWorkspace);
             payload.setPermissionMode(task.getPermissionMode() != null
@@ -2196,6 +2197,31 @@ public class TaskServiceImpl implements TaskService {
     private String serializeAttachments(List<Attachment> attachments) {
         if (attachments == null || attachments.isEmpty()) {
             return null;
+        }
+        if (attachments.size() > 20) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "附件数量超出上限（最多 20 个）");
+        }
+        for (Attachment attachment : attachments) {
+            if (attachment == null) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "附件不能为空");
+            }
+            String type = attachment.getType();
+            if (!StringUtils.hasText(type)) {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "附件类型不能为空");
+            }
+            if ("file".equals(type)) {
+                String path = attachment.getPath();
+                if (!StringUtils.hasText(path) || path.length() > 1024
+                        || path.indexOf('\0') >= 0) {
+                    throw new BusinessException(ResultCode.PARAM_INVALID, "附件路径非法");
+                }
+            } else if ("skill".equals(type) || "output".equals(type)) {
+                if (attachment.getId() == null) {
+                    throw new BusinessException(ResultCode.PARAM_INVALID, "附件标识不能为空");
+                }
+            } else {
+                throw new BusinessException(ResultCode.PARAM_INVALID, "不支持的附件类型：" + type);
+            }
         }
         try {
             return objectMapper.writeValueAsString(attachments);

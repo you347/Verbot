@@ -208,11 +208,10 @@ onMounted(async () => {
 
 <template>
   <div class="verbot-page market">
-    <header class="market__head">
-      <div>
-        <h1>插件市场</h1>
-        <p>发现并安装插件、技能和 MCP，拓展 Verbot 的能力。</p>
-      </div>
+    <PageHeader
+      title="插件市场"
+      desc="发现并安装插件、技能和 MCP，拓展 Verbot 的能力。"
+    >
       <button
         v-if="tab !== 'mcp'"
         class="btn btn-ghost pg-btn"
@@ -222,8 +221,9 @@ onMounted(async () => {
         <AppIcon name="sliders" :size="15" />
         <span>{{ manage_mode ? '完成' : '管理' }}</span>
       </button>
-    </header>
+    </PageHeader>
 
+    <div class="market__body">
     <div class="market__bar">
       <div class="market__tabs" role="tablist" aria-label="插件市场分类">
         <button
@@ -374,6 +374,7 @@ onMounted(async () => {
 
     <!-- MCP（复用设置页的服务器管理面板） -->
     <McpSettings v-else embedded />
+    </div>
 
     <!-- 上传技能（对齐参考图：拖放区 + 格式提示） -->
     <el-dialog v-model="upload_open" title="上传技能" width="520px" destroy-on-close>
@@ -422,24 +423,15 @@ onMounted(async () => {
 
 <style scoped>
 .market {
-  padding: 24px 28px 40px;
+  gap: 0;
+  padding: 0;
   max-width: 1120px;
 }
-.market__head {
+.market__body {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-}
-.market__head h1 {
-  margin: 0 0 6px;
-  font-size: 20px;
-}
-.market__head p {
-  margin: 0;
-  color: var(--text-3, #9b9b9b);
-  font-size: 13px;
+  flex-direction: column;
+  gap: var(--sp-4, 16px);
+  padding: 20px 28px 40px;
 }
 .market__bar {
   display: flex;
@@ -477,7 +469,7 @@ onMounted(async () => {
   bottom: -9px;
   height: 2px;
   border-radius: 2px;
-  background: var(--accent, #ececec);
+  background: var(--vb-cyan);
 }
 .market__tools {
   display: flex;
@@ -507,8 +499,8 @@ onMounted(async () => {
   color: var(--text, #ececec);
 }
 .mchip.is-on {
-  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
-  background: var(--surface-1, rgba(255, 255, 255, 0.1));
+  border-color: color-mix(in srgb, var(--vb-cyan) 38%, transparent);
+  background: var(--vb-cyan-tint);
   color: var(--text, #ececec);
 }
 .market__count {
@@ -608,7 +600,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 .upload:hover {
-  border-color: var(--accent, #ececec);
+  border-color: color-mix(in srgb, var(--vb-cyan) 45%, transparent);
 }
 .upload p {
   margin: 0;

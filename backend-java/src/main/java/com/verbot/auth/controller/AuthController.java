@@ -1,18 +1,23 @@
 package com.verbot.auth.controller;
 
 import com.verbot.auth.dto.request.BindEmailRequest;
+import com.verbot.auth.dto.request.BindPhoneRequest;
 import com.verbot.auth.dto.request.ChangePasswordRequest;
 import com.verbot.auth.dto.request.LoginRequest;
 import com.verbot.auth.dto.request.RegisterRequest;
 import com.verbot.auth.dto.request.ResetPasswordRequest;
 import com.verbot.auth.dto.request.SendCodeRequest;
+import com.verbot.auth.dto.request.UnbindEmailRequest;
+import com.verbot.auth.dto.request.UnbindPhoneRequest;
 import com.verbot.auth.dto.response.CheckPhoneData;
 import com.verbot.auth.dto.response.LoginData;
 import com.verbot.auth.dto.response.RegisterData;
 import com.verbot.auth.dto.response.SendCodeData;
+import com.verbot.auth.dto.response.SessionListData;
 import com.verbot.auth.dto.response.TokenData;
 import com.verbot.auth.service.AuthService;
 import com.verbot.common.api.ApiResponse;
+import com.verbot.common.security.ClientIpResolver;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -21,6 +26,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -44,8 +50,11 @@ public class AuthController {
 
     private final AuthService authService;
 
-    public AuthController(AuthService authService) {
+    private final ClientIpResolver clientIpResolver;
+
+    public AuthController(AuthService authService, ClientIpResolver clientIpResolver) {
         this.authService = authService;
+        this.clientIpResolver = clientIpResolver;
     }
 
     /**
@@ -63,7 +72,7 @@ public class AuthController {
     }
 
     /**
-     * 用户注册（手机号必填，邮箱推荐可选）。
+     * 用户注册（手机号或邮箱二选一验证，均不强制绑定）。
      *
      * <p>{@code POST /api/v1/auth/register}</p>
      */
@@ -94,6 +103,17 @@ public class AuthController {
     }
 
     /**
+     * 退出登录：吊销当前 Token、刷新凭证与设备会话。
+     *
+     * <p>{@code POST /api/v1/auth/logout}</p>
+     */
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout() {
+        authService.logout();
+        return ApiResponse.ok();
+    }
+
+    /**
      * 修改密码（需旧密码验证）。
      *
      * <p>{@code PUT /api/v1/auth/password}</p>
@@ -105,7 +125,7 @@ public class AuthController {
     }
 
     /**
-     * 通过手机验证码重置密码。
+     * 通过手机号或邮箱验证码重置密码。
      *
      * <p>{@code POST /api/v1/auth/reset-password}</p>
      */
@@ -123,6 +143,71 @@ public class AuthController {
     @PostMapping("/bind-email")
     public ApiResponse<Void> bindEmail(@Valid @RequestBody BindEmailRequest request) {
         authService.bindEmail(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 绑定手机号（需新手机验证码，type=bind_phone）。
+     *
+     * <p>{@code POST /api/v1/auth/bind-phone}；手机号已被占用返回 40902。</p>
+     */
+    @PostMapping("/bind-phone")
+    public ApiResponse<Void> bindPhone(@Valid @RequestBody BindPhoneRequest request) {
+        authService.bindPhone(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 解绑手机号（需当前绑定手机验证码，type=unbind_phone；账号需已绑定邮箱）。
+     *
+     * <p>{@code POST /api/v1/auth/unbind-phone}</p>
+     */
+    @PostMapping("/unbind-phone")
+    public ApiResponse<Void> unbindPhone(@Valid @RequestBody UnbindPhoneRequest request) {
+        authService.unbindPhone(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 解绑邮箱（需当前绑定邮箱验证码，type=unbind_email；账号需已绑定手机号）。
+     *
+     * <p>{@code POST /api/v1/auth/unbind-email}</p>
+     */
+    @PostMapping("/unbind-email")
+    public ApiResponse<Void> unbindEmail(@Valid @RequestBody UnbindEmailRequest request) {
+        authService.unbindEmail(request);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 列出当前用户有效登录会话。
+     *
+     * <p>{@code GET /api/v1/auth/sessions}</p>
+     */
+    @GetMapping("/sessions")
+    public ApiResponse<SessionListData> listSessions() {
+        return ApiResponse.ok(authService.listSessions());
+    }
+
+    /**
+     * 踢出指定会话。
+     *
+     * <p>{@code DELETE /api/v1/auth/sessions/{sessionId}}</p>
+     */
+    @DeleteMapping("/sessions/{sessionId}")
+    public ApiResponse<Void> revokeSession(@PathVariable("sessionId") String sessionId) {
+        authService.revokeSession(sessionId);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 下线当前用户全部会话。
+     *
+     * <p>{@code DELETE /api/v1/auth/sessions}</p>
+     */
+    @DeleteMapping("/sessions")
+    public ApiResponse<Void> revokeAllSessions() {
+        authService.revokeAllSessions();
         return ApiResponse.ok();
     }
 
@@ -151,10 +236,10 @@ public class AuthController {
     /**
      * 解析客户端 IP，写入 verification_codes.send_ip 用于风控。
      *
-     * <p>TODO(P1)：若部署在反向代理之后，需按受信任代理层数解析 X-Forwarded-For，
-     * 直接采信该头存在伪造风险。</p>
+     * <p>仅当直连来源是受信任代理（默认仅回环/私有网段）时才采信 X-Forwarded-For，
+     * 并从右往左跳过受信任代理，避免客户端伪造该头绕过限流。</p>
      */
     private String resolveClientIp(HttpServletRequest request) {
-        return request.getRemoteAddr();
+        return clientIpResolver.resolve(request);
     }
 }

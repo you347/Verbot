@@ -278,12 +278,31 @@ class JavaCallbackClient:
                 if response.status_code < 400:
                     try:
                         result = response.json()
-                    except ValueError:
-                        # Java 侧返回了非 JSON，按统一响应体降级处理
-                        result = {"code": ErrorCode.SUCCESS, "message": "成功", "data": None}
-                    await self._complete_effect(queue, effect_key, effect_generation)
-                    return result
-                if response.status_code not in RETRIABLE_STATUS:
+                    except ValueError as exc:
+                        # 2xx 但非 JSON（网关/代理错误页等）不能当成功，按失败重试并最终进死信。
+                        last_exc = exc
+                    else:
+                        code = result.get("code") if isinstance(result, dict) else None
+                        if code in (0, ErrorCode.SUCCESS):
+                            await self._complete_effect(queue, effect_key, effect_generation)
+                            return result
+                        if code is not None:
+                            # HTTP 200 但统一响应体业务失败：不可静默吞掉，也不能判成功。
+                            logger.error(
+                                "回调 Java 业务失败：op=%s task_id=%s %s %s → code=%s message=%s",
+                                op, task_id, method, path, code,
+                                result.get("message") if isinstance(result, dict) else None,
+                            )
+                            await self._mark_dead_effect(
+                                queue, effect_key, effect_generation,
+                                f"business code={code}",
+                                owner=effect_owner,
+                            )
+                            raise ApiError(
+                                ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=502
+                            )
+                        last_exc = ValueError("回调响应缺少统一响应码")
+                elif response.status_code not in RETRIABLE_STATUS:
                     logger.error(
                         "回调 Java 失败（不可重试）：op=%s task_id=%s %s %s → HTTP %s",
                         op, task_id, method, path, response.status_code,

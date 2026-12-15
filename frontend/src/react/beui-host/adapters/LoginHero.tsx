@@ -1,15 +1,16 @@
 /**
  * 登录页品牌侧栏适配器：beUI ChromaticTextReveal + TextReveal + AnimatedNumber。
  *
- * 宽屏时位于表单左侧，用「彩色扫光逐词揭示」讲清楚产品在做什么；
+ * 宽屏时位于表单左侧，用「青色扫光逐词揭示」讲清楚产品在做什么；
  * 文案与数字都是真实产品事实（登录方式、验证码节奏），不做假数据修饰。
+ * 配色遵循 Verbot 视觉方向：单色为主 + beUI 青点缀（扫光只取青色系）。
  */
 import { AnimatedNumber } from "@beui/components/motion/animated-number";
 import { ChromaticTextReveal } from "@beui/components/motion/chromatic-text-reveal";
 import { TextReveal } from "@beui/components/motion/text-reveal";
 import BeUISurface from "../BeUISurface";
 
-/** 彩色扫光会依次揭示的词，循环播放。 */
+/** 青色系扫光会依次揭示的词，循环播放。 */
 const SWEEP_WORDS = ["替你动手", "自己找答案", "把活干完"];
 
 const STATS = [
@@ -22,7 +23,8 @@ export default function LoginHero() {
   return (
     <BeUISurface className="h-auto w-full">
       <div className="flex flex-col gap-7" data-login-hero>
-        <p className="text-[11px] font-medium uppercase tracking-[0.3em] text-vb-text-3">
+        <p className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.3em] text-vb-text-3">
+          <span className="inline-block size-1.5 rounded-full bg-vb-cyan" aria-hidden />
           Verbot · 本地 Agent 工作台
         </p>
 
@@ -32,7 +34,7 @@ export default function LoginHero() {
             words={SWEEP_WORDS}
             startOnView={false}
             foregroundColor="var(--vb-text)"
-            colors={["#38bdf8", "#22d3ee", "#a78bfa", "#f472b6", "#fbbf24"]}
+            colors={["#67e8f9", "#22d3ee", "#38bdf8", "#2dd4bf", "#a5f3fc"]}
             duration={1.15}
             pauseDuration={1.9}
           />

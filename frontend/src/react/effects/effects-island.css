@@ -45,6 +45,14 @@
   cursor: not-allowed;
 }
 
+/* 空输入时的发送键：明确降为中性灰，而不是保留高亮强调色 */
+.vb-send--send:disabled {
+  background: color-mix(in srgb, var(--text, #ececec) 16%, transparent);
+  color: var(--text-3, #9b9b9b);
+  opacity: 0.85;
+  box-shadow: none;
+}
+
 .vb-send--stop {
   background: var(--st-error, #e5484d);
   color: #fff;

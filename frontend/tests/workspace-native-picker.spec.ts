@@ -189,10 +189,11 @@ describe('工作区选择卡 · 前端接线', () => {
     expect(composer).toContain('workspace_chip_text')
   })
 
-  it('会话锁定仍生效（locked_workspace 分支不被新逻辑绕过）', () => {
+  it('工作区入口已隐藏；会话锁定分支仍生效', () => {
     expect(composer).toContain('if (props.locked_workspace) return')
-    expect(composer).toContain(':disabled="locked_workspace"')
-    expect(composer).toContain('会话已锁定工作区')
+    // 输入条不再展示工作区 chip 与工具条按钮
+    expect(composer).not.toContain('清除工作区为默认工作区')
+    expect(composer).not.toContain('会话工作区已锁定')
     // Dashboard 仍把会话锁定值传给输入条
     expect(read('frontend', 'src', 'views', 'Dashboard.vue')).toContain(
       ':locked_workspace="chat_session_id != null"'

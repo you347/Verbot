@@ -621,7 +621,7 @@ export default function TaskTrackerZone({
     }, 0);
     const skills = skill_names.reduce((sum, name) => sum + name.length, 0);
     return [
-      { key: "conversation", label: "对话消息", chars: conversation, color: "#4f7cff" },
+      { key: "conversation", label: "对话消息", chars: conversation, color: "var(--vb-cyan, #22d3ee)" },
       { key: "tool_result", label: "工具结果", chars: tool_result, color: "#2fd08a" },
       { key: "tool_params", label: "工具参数", chars: tool_params, color: "#e3a72f" },
       { key: "skills", label: "技能名称", chars: skills, color: "#a78bfa" },

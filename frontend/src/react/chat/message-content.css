@@ -1,0 +1,391 @@
+/* 助手消息 GFM 正文样式：比纯文本更接近 Trae / WorkBuddy 的阅读节奏
+ *
+ * 取色说明：
+ *   - 正文/表格/折叠栏走 theme.css 的主题令牌（--text / --text-2 / --text-3 /
+ *     --surface* / --bg / --st-*），随 data-theme 明暗自动切换；
+ *   - 消息落在 .vb-beui 作用域内，--border / --accent 会被 beUI 令牌覆盖，
+ *     因此边框取 theme.css 保留的 --vb-border-raw / --vb-border-strong-raw；
+ *   - 可点击的链接与文件 chip 统一用状态蓝 --st-done 字体 + 同色下划线。
+ */
+
+.vb-md {
+  color: var(--text);
+  font-size: inherit;
+  line-height: 1.75;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.vb-md > :first-child {
+  margin-top: 0;
+}
+
+.vb-md > :last-child {
+  margin-bottom: 0;
+}
+
+.vb-md p {
+  margin: 0.55em 0;
+}
+
+.vb-md h1,
+.vb-md h2,
+.vb-md h3,
+.vb-md h4 {
+  margin: 1em 0 0.45em;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.vb-md h1 { font-size: 1.28em; }
+.vb-md h2 { font-size: 1.16em; }
+.vb-md h3 { font-size: 1.06em; }
+.vb-md h4 { font-size: 1em; }
+
+.vb-md strong {
+  font-weight: 660;
+  color: var(--text);
+}
+
+.vb-md em {
+  font-style: italic;
+}
+
+.vb-md a {
+  color: var(--st-done, #1b5fa8);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.vb-md a:hover {
+  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
+  text-decoration-thickness: 2px;
+}
+
+.vb-md ul,
+.vb-md ol {
+  margin: 0.5em 0;
+  padding-left: 1.5em;
+}
+
+.vb-md ul {
+  list-style: disc;
+}
+
+.vb-md ul ul {
+  list-style: circle;
+}
+
+.vb-md ul ul ul {
+  list-style: square;
+}
+
+.vb-md ol {
+  list-style: decimal;
+}
+
+.vb-md li {
+  margin: 0.28em 0;
+  padding-left: 0.15em;
+}
+
+.vb-md li > p {
+  margin: 0.25em 0;
+}
+
+.vb-md li::marker {
+  color: var(--text-3);
+}
+
+.vb-md blockquote {
+  margin: 0.7em 0;
+  padding: 0.35em 0.9em;
+  border-left: 3px solid var(--vb-border-strong-raw);
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  border-radius: 0 8px 8px 0;
+}
+
+.vb-md hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--vb-border-raw);
+}
+
+.vb-md code.vb-inline-code {
+  display: inline;
+  padding: 0.12em 0.4em;
+  border-radius: 5px;
+  border: 1px solid var(--vb-border-raw);
+  background: var(--surface-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  color: var(--text);
+  white-space: break-spaces;
+}
+
+/* 行内文件路径 chip：蓝色字体 + 蓝色下划线，点击在右侧面板定位打开 */
+.vb-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 1px 7px 1px 5px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--st-done, #1b5fa8) 38%, var(--vb-border-raw));
+  background: color-mix(in srgb, var(--st-done, #1b5fa8) 9%, var(--surface));
+  color: var(--st-done, #1b5fa8);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84em;
+  line-height: 1.55;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.vb-file-chip:hover {
+  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
+  border-color: color-mix(in srgb, var(--st-done, #1b5fa8) 62%, var(--vb-border-raw));
+  background: color-mix(in srgb, var(--st-done, #1b5fa8) 16%, var(--surface));
+  text-decoration-thickness: 2px;
+}
+
+.vb-file-chip__icon {
+  flex: none;
+  opacity: 0.85;
+}
+
+.vb-md-table-wrap {
+  margin: 0.75em 0;
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--vb-border-raw);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.vb-md table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.vb-md thead th {
+  padding: 9px 12px;
+  text-align: left;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-2) 85%, var(--bg));
+  border-bottom: 1px solid var(--vb-border-raw);
+}
+
+.vb-md tbody td {
+  padding: 9px 12px;
+  vertical-align: top;
+  color: var(--text-2);
+  border-bottom: 1px solid var(--vb-border-raw);
+}
+
+.vb-md tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.vb-md tbody tr:hover td {
+  background: color-mix(in srgb, var(--surface-hover) 70%, transparent);
+}
+
+.vb-md table code.vb-inline-code {
+  font-size: 0.9em;
+}
+
+/* 产物折叠栏 */
+.vb-artifacts {
+  margin-top: 12px;
+  border: 1px solid var(--vb-border-raw);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 75%, transparent);
+  overflow: hidden;
+}
+
+.vb-artifacts__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.vb-artifacts__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  height: 38px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vb-artifacts__toggle:hover {
+  color: var(--text);
+}
+
+.vb-artifacts__count {
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.vb-artifacts__added {
+  color: var(--st-running, #0f8a5f);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vb-artifacts__removed {
+  color: var(--st-error, #c8372d);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vb-artifacts__divider {
+  width: 1px;
+  height: 16px;
+  background: var(--vb-border-raw);
+  flex: none;
+}
+
+.vb-artifacts__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.vb-artifacts__open:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.vb-artifacts__list {
+  border-top: 1px solid var(--vb-border-raw);
+  padding: 4px;
+}
+
+.vb-artifacts__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--st-done, #1b5fa8);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.vb-artifacts__row:hover {
+  background: var(--surface-hover);
+  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
+}
+
+.vb-artifacts__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-underline-offset: 2px;
+}
+
+.vb-artifacts__empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* 结构化块（终端 / Diff）之间的间距与操作入口 */
+.vb-block {
+  margin: 10px 0;
+}
+
+.vb-block__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.vb-block__open {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--st-done, #1b5fa8);
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.vb-block__open:hover {
+  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
+  background: var(--surface-hover);
+}
+
+.vb-streaming-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 15px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--text-3);
+  animation: vb-cursor-blink 1.05s steps(2, start) infinite;
+}
+
+@keyframes vb-cursor-blink {
+  to {
+    visibility: hidden;
+  }
+}

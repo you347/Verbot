@@ -290,8 +290,9 @@ watch(
   cursor: pointer;
 }
 .jobout__tab.is-active {
-  border-color: var(--accent, #4c9aff);
-  color: var(--accent, #4c9aff);
+  border-color: color-mix(in srgb, var(--vb-cyan) 45%, transparent);
+  background: var(--vb-cyan-tint);
+  color: var(--vb-cyan);
 }
 
 .jobout__auto {

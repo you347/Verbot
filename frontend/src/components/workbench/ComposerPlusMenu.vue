@@ -541,10 +541,10 @@ onBeforeUnmount(() => {
   min-width: 208px;
   max-height: min(520px, 70vh);
   overflow: auto;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: 13px;
-  background: var(--surface-2, #262626);
-  box-shadow: var(--shadow-lg, 0 18px 50px rgba(0, 0, 0, 0.45));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-lg);
 }
 
 .pmenu__sub {
@@ -563,9 +563,9 @@ onBeforeUnmount(() => {
   min-height: 34px;
   padding: 0 8px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text, #ececec);
+  color: var(--text);
   font: inherit;
   font-size: 13px;
   text-align: left;
@@ -670,7 +670,7 @@ onBeforeUnmount(() => {
   width: 22px;
   height: 22px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-2, #b4b4b4);
   cursor: pointer;

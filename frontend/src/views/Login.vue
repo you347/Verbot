@@ -4,8 +4,9 @@
  * 设计基准：分屏结构沿用 VerbotPage/verbot-web/dist/verbot-login.html 的「SKYLINE · 晴空蓝」稿，
  * 外观与主题世界改为与工作台同源的「高指定制」（theme.css 全局令牌）。
  * 依据契约：
- *   - contracts/openapi/java-api.yaml 第二节 auth：登录 password/phone/email；注册 username+password+phone+phone_code；
- *     找回 phone+phone_code+new_password；验证码 6 位/5 分钟、同一 target 60s 不可重发
+ *   - contracts/openapi/java-api.yaml 第二节 auth：登录 password/phone/email；注册 username+password +
+ *     手机号/邮箱二选一验证（不强制绑定手机号）；找回 phone/email + 验证码 + new_password；
+ *     验证码 6 位/5 分钟、同一 target 60s 不可重发
  *   - contracts/openapi/java-api.yaml 设备授权：/device/code 申请、/device/token 轮询
  * 主要责任：真实认证表单、设备码授权流程编排（申请码 → 网页端登录确认 → 轮询领取 Token）。
  * 注意事项：
@@ -81,6 +82,8 @@ function recover_if_authed(): void {
 type PageMode = 'login' | 'register' | 'reset' | 'device'
 /** 登录方式 */
 type LoginMethod = 'password' | 'phone' | 'email'
+/** 验证码通道（注册 / 找回密码共用）：手机号或邮箱二选一 */
+type CodeChannel = 'phone' | 'email'
 
 const tabs: { value: PageMode; label: string }[] = [
   { value: 'login', label: '登录' },
@@ -93,9 +96,16 @@ const method_tabs: { value: LoginMethod; label: string }[] = [
   { value: 'phone', label: '手机验证码' },
   { value: 'email', label: '邮箱验证码' }
 ]
+const code_channel_tabs: { value: CodeChannel; label: string }[] = [
+  { value: 'phone', label: '手机验证码' },
+  { value: 'email', label: '邮箱验证码' }
+]
 
 const mode = ref<PageMode>('login')
 const method = ref<LoginMethod>('password')
+/** 注册 / 找回的验证方式：注册默认邮箱（不强制手机号），均可在两者间切换 */
+const register_method = ref<CodeChannel>('email')
+const reset_method = ref<CodeChannel>('phone')
 /** 提交按钮四态：idle → loading → success / error（由 beUI StatefulButton 呈现） */
 const submit_state = ref<'idle' | 'loading' | 'success' | 'error'>('idle')
 let submit_timer: ReturnType<typeof setTimeout> | null = null
@@ -132,9 +142,9 @@ const title = computed(() => {
 const subtitle = computed(() => {
   switch (mode.value) {
     case 'register':
-      return '手机号必填，邮箱可选 —— 绑定后即刻指挥你的 Agent 集群'
+      return '手机号与邮箱二选一验证 —— 不强制绑定手机号'
     case 'reset':
-      return '通过已注册的手机号 + 验证码，设置新密码'
+      return '通过已注册的手机号或邮箱 + 验证码，设置新密码'
     case 'device':
       return '在网页端登录并确认，授权同步到本机'
     default:
@@ -150,10 +160,17 @@ const register_form = reactive({
   phone: '',
   phone_code: '',
   email: '',
+  email_code: '',
   /** 生日 YYYY-MM-DD；空字符串表示未填写 */
   birthday: ''
 })
-const reset_form = reactive({ phone: '', phone_code: '', new_password: '' })
+const reset_form = reactive({
+  phone: '',
+  phone_code: '',
+  email: '',
+  email_code: '',
+  new_password: ''
+})
 
 const login_remember = ref(false)
 const register_pwd2 = ref('')
@@ -271,9 +288,11 @@ async function handle_send_code(target: string, scene: VerificationScene): Promi
         if (isEmail) login_form.email_code = localCode
         else login_form.phone_code = localCode
       } else if (scene === 'register') {
-        register_form.phone_code = localCode
+        if (isEmail) register_form.email_code = localCode
+        else register_form.phone_code = localCode
       } else if (scene === 'reset_password') {
-        reset_form.phone_code = localCode
+        if (isEmail) reset_form.email_code = localCode
+        else reset_form.phone_code = localCode
       }
       toast(`本地验证码：${localCode}（已自动填入，5 分钟内有效）`)
     } else {
@@ -330,10 +349,15 @@ async function handle_login(): Promise<void> {
 /* --------------------------------- 注册 --------------------------------- */
 async function handle_register(): Promise<void> {
   clear_errors()
-  if (!PHONE_PATTERN.test(register_form.phone)) errors.register_phone = '请输入正确的手机号'
-  if (!register_form.phone_code) errors.register_code = '请输入手机验证码'
-  if (register_form.email && !EMAIL_PATTERN.test(register_form.email)) {
-    errors.register_email = '请输入正确的邮箱'
+  if (register_method.value === 'phone') {
+    if (!PHONE_PATTERN.test(register_form.phone)) errors.register_phone = '请输入正确的手机号'
+    if (!register_form.phone_code) errors.register_code = '请输入手机验证码'
+    if (register_form.email && !EMAIL_PATTERN.test(register_form.email)) {
+      errors.register_email = '请输入正确的邮箱'
+    }
+  } else {
+    if (!EMAIL_PATTERN.test(register_form.email)) errors.register_email = '请输入正确的邮箱'
+    if (!register_form.email_code) errors.register_email_code = '请输入邮箱验证码'
   }
   if (!register_form.username) errors.register_name = '请填写昵称'
   if (register_form.password.length < 8) errors.register_password = '密码至少 8 位'
@@ -344,6 +368,7 @@ async function handle_register(): Promise<void> {
     errors.register_phone ||
     errors.register_code ||
     errors.register_email ||
+    errors.register_email_code ||
     errors.register_name ||
     errors.register_password ||
     errors.register_pwd2
@@ -363,9 +388,16 @@ async function handle_register(): Promise<void> {
     await auth.register({
       username: register_form.username,
       password: register_form.password,
-      phone: register_form.phone,
-      phone_code: register_form.phone_code,
-      email: register_form.email || undefined,
+      ...(register_method.value === 'phone'
+        ? {
+            phone: register_form.phone,
+            phone_code: register_form.phone_code,
+            email: register_form.email || undefined
+          }
+        : {
+            email: register_form.email,
+            email_code: register_form.email_code
+          }),
       birthday: register_form.birthday || undefined
     })
     set_submit_state('success')
@@ -380,15 +412,29 @@ async function handle_register(): Promise<void> {
 /* ------------------------------- 找回密码 ------------------------------- */
 async function handle_reset(): Promise<void> {
   clear_errors()
-  if (!PHONE_PATTERN.test(reset_form.phone)) errors.reset_phone = '请输入正确的手机号'
-  if (!reset_form.phone_code) errors.reset_code = '请输入验证码'
+  if (reset_method.value === 'phone') {
+    if (!PHONE_PATTERN.test(reset_form.phone)) errors.reset_phone = '请输入正确的手机号'
+    if (!reset_form.phone_code) errors.reset_code = '请输入验证码'
+  } else {
+    if (!EMAIL_PATTERN.test(reset_form.email)) errors.reset_email = '请输入正确的邮箱'
+    if (!reset_form.email_code) errors.reset_email_code = '请输入验证码'
+  }
   if (reset_form.new_password.length < 8) errors.reset_password = '新密码至少 8 位'
-  if (errors.reset_phone || errors.reset_code || errors.reset_password) return
+  if (
+    errors.reset_phone ||
+    errors.reset_code ||
+    errors.reset_email ||
+    errors.reset_email_code ||
+    errors.reset_password
+  ) {
+    return
+  }
   set_submit_state('loading')
   try {
     await auth.resetPassword({
-      phone: reset_form.phone,
-      phone_code: reset_form.phone_code,
+      ...(reset_method.value === 'phone'
+        ? { phone: reset_form.phone, phone_code: reset_form.phone_code }
+        : { email: reset_form.email, email_code: reset_form.email_code }),
       new_password: reset_form.new_password
     })
     set_submit_state('success')
@@ -736,48 +782,90 @@ onBeforeUnmount(() => {
 
           <!-- 注册 -->
           <div v-else-if="mode === 'register'" class="lp-view">
-            <p class="form-note">注册时<strong class="form-strong">手机号必填</strong>，邮箱为推荐但可选。昵称在同一系统内唯一。</p>
+            <p class="form-note">手机号与邮箱<strong class="form-strong">均不强制绑定</strong>，任选一种完成验证即可注册。昵称在同一系统内唯一。</p>
             <form class="stg" @submit.prevent="handle_register">
-              <AuthFieldHost
-                id="rg_phone"
-                label="手机号（必填）"
-                icon="phone"
-                type="tel"
-                inputmode="numeric"
-                :maxlength="11"
-                autocomplete="tel"
-                right="send"
-                :send-seconds="countdown"
-                :send-disabled="countdown > 0"
-                :success="PHONE_PATTERN.test(register_form.phone)"
-                :model-value="register_form.phone"
-                :error="errors.register_phone"
-                @update:model-value="set_field(register_form, 'phone', $event)"
-                @right-click="handle_send_code(register_form.phone, 'register')"
-              />
-              <AuthFieldHost
-                id="rg_phone_code"
-                label="手机验证码"
-                icon="shield"
-                inputmode="numeric"
-                :maxlength="6"
-                autocomplete="one-time-code"
-                :success="register_form.phone_code.length === 6"
-                :model-value="register_form.phone_code"
-                :error="errors.register_code"
-                @update:model-value="set_field(register_form, 'phone_code', $event)"
-              />
-              <AuthFieldHost
-                id="rg_email"
-                label="邮箱（可选）"
-                icon="mail"
-                type="email"
-                autocomplete="email"
-                :success="!!register_form.email && EMAIL_PATTERN.test(register_form.email)"
-                :model-value="register_form.email"
-                :error="errors.register_email"
-                @update:model-value="set_field(register_form, 'email', $event)"
-              />
+              <div class="lp-methods">
+                <div
+                  v-for="t in code_channel_tabs"
+                  :key="t.value"
+                  class="lp-method"
+                  :class="{ on: register_method === t.value }"
+                  @click="register_method = t.value"
+                >
+                  {{ t.label }}
+                </div>
+              </div>
+              <template v-if="register_method === 'phone'">
+                <AuthFieldHost
+                  id="rg_phone"
+                  label="手机号"
+                  icon="phone"
+                  type="tel"
+                  inputmode="numeric"
+                  :maxlength="11"
+                  autocomplete="tel"
+                  right="send"
+                  :send-seconds="countdown"
+                  :send-disabled="countdown > 0"
+                  :success="PHONE_PATTERN.test(register_form.phone)"
+                  :model-value="register_form.phone"
+                  :error="errors.register_phone"
+                  @update:model-value="set_field(register_form, 'phone', $event)"
+                  @right-click="handle_send_code(register_form.phone, 'register')"
+                />
+                <AuthFieldHost
+                  id="rg_phone_code"
+                  label="手机验证码"
+                  icon="shield"
+                  inputmode="numeric"
+                  :maxlength="6"
+                  autocomplete="one-time-code"
+                  :success="register_form.phone_code.length === 6"
+                  :model-value="register_form.phone_code"
+                  :error="errors.register_code"
+                  @update:model-value="set_field(register_form, 'phone_code', $event)"
+                />
+                <AuthFieldHost
+                  id="rg_email"
+                  label="邮箱（可选）"
+                  icon="mail"
+                  type="email"
+                  autocomplete="email"
+                  :success="!!register_form.email && EMAIL_PATTERN.test(register_form.email)"
+                  :model-value="register_form.email"
+                  :error="errors.register_email"
+                  @update:model-value="set_field(register_form, 'email', $event)"
+                />
+              </template>
+              <template v-else>
+                <AuthFieldHost
+                  id="rg_email"
+                  label="邮箱"
+                  icon="mail"
+                  type="email"
+                  autocomplete="email"
+                  right="send"
+                  :send-seconds="countdown"
+                  :send-disabled="countdown > 0"
+                  :success="EMAIL_PATTERN.test(register_form.email)"
+                  :model-value="register_form.email"
+                  :error="errors.register_email"
+                  @update:model-value="set_field(register_form, 'email', $event)"
+                  @right-click="handle_send_code(register_form.email, 'register')"
+                />
+                <AuthFieldHost
+                  id="rg_email_code"
+                  label="邮箱验证码"
+                  icon="shield"
+                  inputmode="numeric"
+                  :maxlength="6"
+                  autocomplete="one-time-code"
+                  :success="register_form.email_code.length === 6"
+                  :model-value="register_form.email_code"
+                  :error="errors.register_email_code"
+                  @update:model-value="set_field(register_form, 'email_code', $event)"
+                />
+              </template>
               <div class="fld fld--birthday">
                 <span class="fld-label">生日（可选）</span>
                 <BirthdayPickerHost v-model="register_form.birthday" />
@@ -841,37 +929,79 @@ onBeforeUnmount(() => {
 
           <!-- 找回密码 -->
           <div v-else-if="mode === 'reset'" class="lp-view">
-            <p class="form-note">通过已注册的手机号 + 验证码重置密码。</p>
+            <p class="form-note">通过已注册的手机号或邮箱 + 验证码重置密码。</p>
             <form class="stg" @submit.prevent="handle_reset">
-              <AuthFieldHost
-                id="fp_phone"
-                label="已注册手机号"
-                icon="phone"
-                type="tel"
-                inputmode="numeric"
-                :maxlength="11"
-                autocomplete="tel"
-                right="send"
-                :send-seconds="countdown"
-                :send-disabled="countdown > 0"
-                :success="PHONE_PATTERN.test(reset_form.phone)"
-                :model-value="reset_form.phone"
-                :error="errors.reset_phone"
-                @update:model-value="set_field(reset_form, 'phone', $event)"
-                @right-click="handle_send_code(reset_form.phone, 'reset_password')"
-              />
-              <AuthFieldHost
-                id="fp_code"
-                label="6 位验证码"
-                icon="shield"
-                inputmode="numeric"
-                :maxlength="6"
-                autocomplete="one-time-code"
-                :success="reset_form.phone_code.length === 6"
-                :model-value="reset_form.phone_code"
-                :error="errors.reset_code"
-                @update:model-value="set_field(reset_form, 'phone_code', $event)"
-              />
+              <div class="lp-methods">
+                <div
+                  v-for="t in code_channel_tabs"
+                  :key="t.value"
+                  class="lp-method"
+                  :class="{ on: reset_method === t.value }"
+                  @click="reset_method = t.value"
+                >
+                  {{ t.label }}
+                </div>
+              </div>
+              <template v-if="reset_method === 'phone'">
+                <AuthFieldHost
+                  id="fp_phone"
+                  label="已注册手机号"
+                  icon="phone"
+                  type="tel"
+                  inputmode="numeric"
+                  :maxlength="11"
+                  autocomplete="tel"
+                  right="send"
+                  :send-seconds="countdown"
+                  :send-disabled="countdown > 0"
+                  :success="PHONE_PATTERN.test(reset_form.phone)"
+                  :model-value="reset_form.phone"
+                  :error="errors.reset_phone"
+                  @update:model-value="set_field(reset_form, 'phone', $event)"
+                  @right-click="handle_send_code(reset_form.phone, 'reset_password')"
+                />
+                <AuthFieldHost
+                  id="fp_code"
+                  label="6 位验证码"
+                  icon="shield"
+                  inputmode="numeric"
+                  :maxlength="6"
+                  autocomplete="one-time-code"
+                  :success="reset_form.phone_code.length === 6"
+                  :model-value="reset_form.phone_code"
+                  :error="errors.reset_code"
+                  @update:model-value="set_field(reset_form, 'phone_code', $event)"
+                />
+              </template>
+              <template v-else>
+                <AuthFieldHost
+                  id="fp_email"
+                  label="已注册邮箱"
+                  icon="mail"
+                  type="email"
+                  autocomplete="email"
+                  right="send"
+                  :send-seconds="countdown"
+                  :send-disabled="countdown > 0"
+                  :success="EMAIL_PATTERN.test(reset_form.email)"
+                  :model-value="reset_form.email"
+                  :error="errors.reset_email"
+                  @update:model-value="set_field(reset_form, 'email', $event)"
+                  @right-click="handle_send_code(reset_form.email, 'reset_password')"
+                />
+                <AuthFieldHost
+                  id="fp_email_code"
+                  label="6 位验证码"
+                  icon="shield"
+                  inputmode="numeric"
+                  :maxlength="6"
+                  autocomplete="one-time-code"
+                  :success="reset_form.email_code.length === 6"
+                  :model-value="reset_form.email_code"
+                  :error="errors.reset_email_code"
+                  @update:model-value="set_field(reset_form, 'email_code', $event)"
+                />
+              </template>
               <AuthFieldHost
                 id="fp_pwd"
                 label="新密码（≥ 8 位）"
@@ -965,7 +1095,11 @@ onBeforeUnmount(() => {
   min-height: 100vh;
   min-height: 100dvh;
   font-family: var(--font-ui);
-  background: var(--bg);
+  /* 单色底 + 极淡青色环境光：只做氛围，不抢表单焦点 */
+  background:
+    radial-gradient(920px 520px at 82% -8%, color-mix(in srgb, var(--vb-cyan) 7%, transparent), transparent 62%),
+    radial-gradient(720px 420px at -10% 108%, color-mix(in srgb, var(--vb-cyan) 5%, transparent), transparent 60%),
+    var(--bg);
   color: var(--text);
   line-height: var(--lh-base);
   -webkit-font-smoothing: antialiased;
@@ -1055,7 +1189,7 @@ onBeforeUnmount(() => {
 
 /* ========================= 5 · 标签页 / 分段控件 ========================= */
 .lp-tabs { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin: var(--sp-6) 0 var(--sp-4); padding: 2px; border-radius: var(--radius-md); background: var(--surface-2); overflow: hidden; }
-.lp-tabs__ind { position: absolute; top: 2px; left: 2px; width: calc((100% - 4px) / 4); height: calc(100% - 4px); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); transition: transform var(--dur-mid) var(--ease-out); }
+.lp-tabs__ind { position: absolute; top: 2px; left: 2px; width: calc((100% - 4px) / 4); height: calc(100% - 4px); border-radius: var(--radius-sm); background: var(--surface); border: 1px solid color-mix(in srgb, var(--vb-cyan) 30%, transparent); box-shadow: var(--shadow-sm); transition: transform var(--dur-mid) var(--ease-out); }
 .lp-tab { position: relative; z-index: 1; height: 32px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); text-align: center; transition: color var(--dur-fast) ease; }
 .lp-tab:hover { color: var(--text); }
 .lp-tab.on { color: var(--text); font-weight: var(--fw-semibold); }
@@ -1066,7 +1200,7 @@ onBeforeUnmount(() => {
 .lp-methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-1); margin-bottom: var(--sp-4); }
 .lp-method { display: grid; place-items: center; height: 32px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); cursor: pointer; transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
 .lp-method:hover { background: var(--surface-hover); color: var(--text); }
-.lp-method.on { background: var(--surface-2); color: var(--text); font-weight: var(--fw-semibold); }
+.lp-method.on { background: color-mix(in srgb, var(--vb-cyan) 12%, var(--surface-2)); color: var(--text); font-weight: var(--fw-semibold); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 28%, transparent); }
 
 /* ========================= 6 · 表单控件 ========================= */
 .fld { position: relative; }
@@ -1102,8 +1236,8 @@ onBeforeUnmount(() => {
 .chk { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-2); cursor: pointer; user-select: none; }
 .chk input { position: absolute; width: 0; height: 0; opacity: 0; }
 .chk .bx { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs); border: 1px solid var(--border-strong); background: var(--surface); transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease; }
-.chk .bx svg { width: 11px; height: 11px; color: var(--accent-contrast); opacity: 0; transform: scale(.6); transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease; }
-.chk input:checked + .bx { background: var(--accent); border-color: var(--accent); }
+.chk .bx svg { width: 11px; height: 11px; color: var(--vb-cyan-contrast); opacity: 0; transform: scale(.6); transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease; }
+.chk input:checked + .bx { background: var(--vb-cyan); border-color: var(--vb-cyan); }
 .chk input:checked + .bx svg { opacity: 1; transform: none; }
 .chk input:focus-visible + .bx { outline: 2px solid var(--ring); outline-offset: 2px; }
 .lnk { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
@@ -1141,7 +1275,7 @@ onBeforeUnmount(() => {
 .lp-device-banner .ico { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--surface-3); color: var(--text-2); }
 .lp-device-banner .ico svg { width: 16px; height: 16px; }
 .lp-device-code { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); border-radius: var(--radius-md); border: 1px dashed var(--border-strong); background: var(--surface-2); cursor: pointer; transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease; }
-.lp-device-code:hover { border-color: var(--text-3); background: var(--surface-3); }
+.lp-device-code:hover { border-color: color-mix(in srgb, var(--vb-cyan) 42%, transparent); background: var(--surface-3); }
 .lp-device-code .code { font-family: var(--font-mono); font-size: var(--fs-lg); font-weight: var(--fw-bold); letter-spacing: .2em; color: var(--text); }
 .lp-device-code .cp { font-size: var(--fs-xs); color: var(--text-3); }
 .lp-device-status { text-align: center; font-size: var(--fs-sm); color: var(--text-2); }

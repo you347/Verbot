@@ -297,6 +297,53 @@ describe('merge_recovered_messages：恢复合并不重复、不丢失', () => {
     expect(merged.map((m) => m.id)).toEqual([1, 0])
   })
 
+  it('本地仅有乐观消息时，恢复的历史页排在新一轮之前（第 8 轮不会跑到第 3/4 轮上方）', () => {
+    const optimistic = {
+      ...message(-1, 'user', '第八轮问题', '2026-11-28T10:00:08.000Z'),
+      task_id: null,
+      metadata: { optimistic: true },
+      client_id: 'tmp-8',
+      status: 'complete' as const
+    }
+    const incoming = [
+      message(1, 'user', '第三轮问题', '2026-11-28T10:00:03.000Z', 3),
+      message(2, 'assistant', '第三轮回答', '2026-11-28T10:00:04.000Z', 3),
+      message(3, 'user', '第八轮问题', '2026-11-28T10:00:08.000Z', 8)
+    ]
+    const merged = merge_recovered_messages([optimistic], incoming)
+    expect(merged.map((m) => m.id)).toEqual([1, 2, 3])
+    expect(merged[2].client_id).toBe('tmp-8')
+    expect(merged[2].task_id).toBe(8)
+  })
+
+  it('本地只有较新的正 id 行时，早于它的历史页插到前面', () => {
+    const existing = [message(10, 'assistant', '较新回答', '2026-11-28T10:00:10.000Z', 8)]
+    const incoming = [
+      message(1, 'user', '第三轮问题', '2026-11-28T10:00:03.000Z', 3),
+      message(2, 'assistant', '第三轮回答', '2026-11-28T10:00:04.000Z', 3),
+      message(10, 'assistant', '较新回答', '2026-11-28T10:00:10.000Z', 8)
+    ]
+    const merged = merge_recovered_messages(existing, incoming)
+    expect(merged.map((m) => m.id)).toEqual([1, 2, 10])
+  })
+
+  it('多轮同文时，未绑定 task 的乐观用户消息绑定到最新一轮而非旧轮', () => {
+    const optimistic = {
+      ...message(-1, 'user', '你好', '2026-11-28T10:00:08.000Z'),
+      task_id: null,
+      metadata: { optimistic: true },
+      client_id: 'tmp-8',
+      status: 'complete' as const
+    }
+    const incoming = [
+      message(5, 'user', '你好', '2026-11-28T10:00:01.000Z', 1),
+      message(80, 'user', '你好', '2026-11-28T10:00:08.000Z', 8)
+    ]
+    const merged = merge_recovered_messages([optimistic], incoming)
+    expect(merged.map((m) => m.id)).toEqual([5, 80])
+    expect(merged[1].client_id).toBe('tmp-8')
+  })
+
   it('不改动入参数组', () => {
     const existing = [message(0, 'assistant', 'x')]
     const incoming = [message(1, 'assistant', 'y')]

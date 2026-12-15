@@ -1,5 +1,9 @@
 package com.verbot.agent.client.dto;
 
+import com.verbot.task.dto.Attachment;
+
+import java.util.List;
+
 /**
  * 任务执行请求体，对应 {@code python-internal.yaml#TaskExecuteRequest}。
  *
@@ -29,6 +33,9 @@ public class TaskExecutePayload {
     private AgentConfigPayload agentConfig;
 
     private String inputText;
+
+    /** 任务附件（type=file 携带 path；type=skill/output 携带 id），由 Python 注入执行上下文。 */
+    private List<Attachment> attachments;
 
     private String commandMode;
 
@@ -106,6 +113,14 @@ public class TaskExecutePayload {
 
     public void setInputText(String inputText) {
         this.inputText = inputText;
+    }
+
+    public List<Attachment> getAttachments() {
+        return attachments;
+    }
+
+    public void setAttachments(List<Attachment> attachments) {
+        this.attachments = attachments;
     }
 
     public String getCommandMode() {

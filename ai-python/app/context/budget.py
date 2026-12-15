@@ -139,8 +139,46 @@ def _content_text(message: Any) -> str:
     return str(content)
 
 
+def _tool_calls_text(message: Any) -> str:
+    """把 assistant.tool_calls 的名称与参数序列化，避免估算漏掉工具参数体积。"""
+    calls = _field(message, "tool_calls") or []
+    if not isinstance(calls, (list, tuple)):
+        return ""
+    parts: list[str] = []
+    for call in calls:
+        if isinstance(call, Mapping):
+            function = call.get("function")
+            if isinstance(function, Mapping):
+                name = function.get("name") or ""
+                arguments = function.get("arguments")
+            else:
+                name = call.get("name") or ""
+                arguments = call.get("args") if "args" in call else call.get("arguments")
+            call_id = call.get("id") or ""
+        else:
+            function = getattr(call, "function", None)
+            if function is not None:
+                name = getattr(function, "name", "") or ""
+                arguments = getattr(function, "arguments", None)
+            else:
+                name = getattr(call, "name", "") or ""
+                arguments = getattr(call, "args", None)
+            call_id = getattr(call, "id", "") or ""
+        if not isinstance(arguments, str):
+            try:
+                import json
+
+                arguments = json.dumps(arguments, ensure_ascii=False, default=str)
+            except Exception:  # noqa: BLE001 - 序列化失败退化为 str
+                arguments = str(arguments)
+        parts.append(f"{call_id}:{name}:{arguments or ''}")
+    return "\n".join(parts)
+
+
 def _message_tokens(message: Any) -> int:
-    return estimate_text_tokens(_content_text(message)) + MSG_OVERHEAD_TOKENS
+    content_tokens = estimate_text_tokens(_content_text(message))
+    tool_tokens = estimate_text_tokens(_tool_calls_text(message))
+    return content_tokens + tool_tokens + MSG_OVERHEAD_TOKENS
 
 
 def estimate_messages_tokens(messages: Sequence[Any]) -> int:

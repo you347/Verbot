@@ -135,10 +135,10 @@ describe('mergeRoundInstructions：缺用户消息的轮次用 input_text 兜底
     expect(merged[0].content).toBe('a')
   })
 
-  it('无指令 → 返回真实消息的升序副本（不伪造任何气泡）', () => {
+  it('无指令 → 保持传入数组顺序（不按 createdAt 重排、不伪造气泡）', () => {
     const real = [msg(2, 2, 'user', 't2'), msg(1, 1, 'user', 't1')]
     const merged = mergeRoundInstructions(real, [])
-    expect(merged.map((m) => m.id)).toEqual([1, 2])
+    expect(merged.map((m) => m.id)).toEqual([2, 1])
     expect(merged).not.toBe(real)
   })
 })

@@ -1,13 +1,9 @@
 package com.verbot.common.config;
 
-import cn.dev33.satoken.dao.SaTokenDao;
-import cn.dev33.satoken.dao.SaTokenDaoForRedisTemplate;
 import cn.dev33.satoken.interceptor.SaInterceptor;
 import cn.dev33.satoken.stp.StpUtil;
 
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -27,17 +23,6 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  */
 @Configuration
 public class SaTokenConfig implements WebMvcConfigurer {
-
-    /**
-     * 将 Sa-Token 会话存储切换为 Redis：登录态不再仅保存在 JVM 内存，
-     * 应用重启或多实例部署时不会丢失，踢人/注销也能全局生效。
-     */
-    @Bean
-    public SaTokenDao saTokenDao(RedisConnectionFactory connectionFactory) {
-        SaTokenDaoForRedisTemplate dao = new SaTokenDaoForRedisTemplate();
-        dao.init(connectionFactory);
-        return dao;
-    }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {

@@ -14,8 +14,10 @@ const props = withDefaults(
     filename: string
     language?: BeUILanguage
     truncated?: boolean
+    /** 定位行（1-based），着色并滚到可视区 */
+    highlightLine?: number
   }>(),
-  { language: 'text', truncated: false }
+  { language: 'text', truncated: false, highlightLine: 0 }
 )
 
 const emit = defineEmits<{ error: [unknown] }>()
@@ -26,7 +28,8 @@ const island_props = computed(() => ({
   code: props.code,
   filename: props.filename,
   language: props.language,
-  truncated: props.truncated
+  truncated: props.truncated,
+  highlightLine: props.highlightLine || undefined
 }))
 </script>
 

@@ -105,6 +105,7 @@
 | 14 | `job_status` | Python → Vue | 后台 Harness Job 状态变更时（**H3A-C 新增**） | `job_id`, `task_id`, `state`, `exit_code?`, `error_code?`, `stdout_bytes`, `stderr_bytes`（见 5.12） |
 | 15 | `job_output_available` | Python → Vue | Job 输出有新字节可读时（仅提示，非正文；**H3A-C 新增**） | `job_id`, `stream`, `offset`, `length`, `seq`, `final`（见 5.13） |
 | 16 | `task_status` | Python → Vue | **契约预留：3A 不发；3B 接线**（H3A-C 登记） | 字段待 3B 冻结（见 5.14） |
+| 17 | `assistant_delta` | Python → Vue | LLM 流式输出产生增量文本 / 收敛时（**流式输出新增**） | `task_id`, `agent_id`, `session_id`, `message_id`, `delta`, `done`, `discard`（见 5.15） |
 
 > 事件 1-5 的完整字段定义来自《通信协议设计.docx》3.3；事件 6 `tts_request` 来自《API接口文档.docx》第十三章事件速查表（方向 `Python->Vue(可选)`，前端处理为「前端播放语音」），源文档原未给出其 payload 字段明细，已于 §5.6 按 ADR D31 与实际实现正式定义。
 > 事件 **7-9 为 P2 新增**（依据 D31 / D42），仅出现在 `ws/voice_stream` 端点上，**不在** `ws/agent_status` 端点出现——两个端点的消息类型互不混用。
@@ -686,6 +687,48 @@ Python 用同结构事件刷新前端待确认计划，**不新增任务状态**
 
 ---
 
+### 5.15 `assistant_delta` — LLM 流式输出增量（**additive**）
+
+> **所属端点**：`ws://localhost:8000/ws/agent_status?ticket={ticket}`。
+> **producer**：Python（唯一）。**语义**：把 LLM 的流式 token 增量实时推给前端，
+> 前端按 `message_id` 拼接为一条临时 assistant 气泡；最终权威消息仍由
+> `conversation_message`（落库后）覆盖，本事件不替代对话消息。
+
+触发时机：编排器调用 LLM（流式），每收到一段增量文本时推送一帧；流结束时推送
+`done=true` 的收尾帧。当该轮流式文本属于工具调用中间轮（最终不展示）时，收尾帧
+携带 `discard=true`，前端丢弃对应临时气泡。
+
+```json
+{
+  "type": "assistant_delta",
+  "timestamp": "2026-12-15T10:30:00.000Z",
+  "data": {
+    "task_id": 42,
+    "agent_id": 1,
+    "session_id": "uuid-xxx",
+    "message_id": "d-9f3a1c22b7d4",
+    "delta": "我已找到",
+    "done": false,
+    "discard": false
+  }
+}
+```
+
+| data 字段 | 类型 | 说明 |
+|---|---|---|
+| `task_id` | Long | 任务 ID |
+| `agent_id` | Long | Agent ID |
+| `session_id` | String | 会话 ID（前端按它过滤当前聊天） |
+| `message_id` | String | 本次回复的流式消息标识（同一次回复内稳定） |
+| `delta` | String | 本帧新增文本（`done=true` 时可为空串） |
+| `done` | Boolean | 是否结束本流 |
+| `discard` | Boolean | 是否丢弃该临时消息（工具调用中间轮）；`done=true` 时有效 |
+
+> **兼容性**：additive 事件；旧前端按未知事件忽略即可。事件同样携带 §8 的可选
+> 信封字段（`event_id/seq/stream_id/...`），重连时可按 §8.4 `resume` 协议回放。
+
+---
+
 ## 6. 断线重连与状态恢复
 
 WebSocket 属于增量推送通道，断线期间的状态变更会丢失，因此重连后必须做一次全量状态拉取。
@@ -787,3 +830,19 @@ WebSocket 属于增量推送通道，断线期间的状态变更会丢失，因�
 6. 恢复成功记录 `last_sync_at`、清除 gap；失败保留旧数据并在顶栏显示「同步失败（重试）」，
    **不静默清空、不伪造完成**。localStorage 只可存 cursor/最近同步时间（当前实现为内存），
    不作权威真源。
+
+### 8.4 重连 `resume` 服务端补发（additive）
+
+前端在重连建连 URL 上追加 `resume` 查询参数，携带各事件流最后已处理的 `seq`：
+
+```
+ws://localhost:8000/ws/agent_status?ticket={ticket}&resume={urlencode("stream:seq,stream2:seq2")}
+```
+
+| 规则 | 说明 |
+|---|---|
+| 参数格式 | 逗号分隔的 `stream_id:seq` 列表，按**最后一个冒号**切分；最多 20 条，超长/空/负数/非法项忽略 |
+| 补发口径 | 服务端按 `seq > last_seq` 补发，且只补发给 `stream_id` 归属本 `user_id` 的事件（owner 过滤）；按 `event_id` 去重 |
+| seq 分配 | 多实例部署时通过 Redis `INCR` 为每个 `stream_id` 分配全局递增 `seq`；单实例降级为进程内加锁分配 |
+| 事件日志 | 服务端按流保存最近事件（List，TTL 与最大条数可配置）；日志缺失或 Redis 不可用时降级为不补发，前端仍按 §8.3 做 HTTP 权威恢复 |
+| 前端消费 | 补发事件按 §8.2 的 `event_id` / `seq` 去重规则处理；`seq` 小于等于本地基线的重复事件丢弃，缺口由 §8.3 恢复补齐 |

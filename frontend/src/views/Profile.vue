@@ -5,13 +5,20 @@
  */
 import { onMounted, reactive, ref } from 'vue'
 import {
+  bindPhone,
   createApiKey,
   deleteApiKey,
   getSettings,
   listApiKeys,
+  listSessions,
+  revokeAllSessions,
+  revokeSession,
+  unbindEmail,
+  unbindPhone,
   updateApiKey,
   type ApiKey,
   type ApiKeyCreateRequest,
+  type LoginSession,
   type UserSettings
 } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
@@ -40,6 +47,21 @@ const profile_form = reactive({ username: '', avatar_url: '' })
 const email_dialog = ref(false)
 const email_form = reactive({ email: '', email_code: '' })
 const email_countdown = ref(0)
+
+/* ------------------------------- 绑定手机 ------------------------------- */
+const phone_dialog = ref(false)
+const phone_form = reactive({ phone: '', phone_code: '' })
+const phone_countdown = ref(0)
+
+/* ------------------------------- 解绑手机/邮箱 ------------------------------- */
+const unbind_dialog = ref(false)
+const unbind_mode = ref<'phone' | 'email'>('phone')
+const unbind_form = reactive({ code: '' })
+const unbind_countdown = ref(0)
+
+/* ------------------------------- 登录会话 ------------------------------- */
+const sessions = ref<LoginSession[]>([])
+const sessions_loading = ref(false)
 
 /* ------------------------------- 修改密码 ------------------------------- */
 const password_dialog = ref(false)
@@ -90,7 +112,8 @@ onMounted(async () => {
     load_api_keys(),
     load_settings(),
     load_stats(),
-    load_usage()
+    load_usage(),
+    load_sessions()
   ])
   profile_form.username = auth.user_profile?.username ?? profile_form.username
   profile_form.avatar_url = auth.user_profile?.avatar_url ?? ''
@@ -130,6 +153,107 @@ async function handle_bind_email(): Promise<void> {
   email_dialog.value = false
   email_form.email = ''
   email_form.email_code = ''
+}
+
+function start_countdown(target: { value: number }): void {
+  target.value = 60
+  const timer = setInterval(() => {
+    target.value -= 1
+    if (target.value <= 0) clearInterval(timer)
+  }, 1000)
+}
+
+async function handle_send_phone_code(): Promise<void> {
+  if (!phone_form.phone) {
+    ElMessage.warning('请先填写手机号')
+    return
+  }
+  try {
+    await auth.sendCode({ target: phone_form.phone, type: 'bind_phone' })
+    ElMessage.success('验证码已发送')
+    start_countdown(phone_countdown)
+  } catch {
+    // 统一错误提示
+  }
+}
+
+async function handle_bind_phone(): Promise<void> {
+  try {
+    await bindPhone({ phone: phone_form.phone, phone_code: phone_form.phone_code })
+    ElMessage.success('手机号已绑定')
+    phone_dialog.value = false
+    phone_form.phone = ''
+    phone_form.phone_code = ''
+    await auth.fetchProfile().catch(() => undefined)
+  } catch {
+    // 统一错误提示
+  }
+}
+
+function open_unbind(mode: 'phone' | 'email'): void {
+  unbind_mode.value = mode
+  unbind_form.code = ''
+  unbind_dialog.value = true
+}
+
+async function handle_send_unbind_code(): Promise<void> {
+  const target =
+    unbind_mode.value === 'phone' ? auth.user_profile?.phone : auth.user_profile?.email
+  if (!target) return
+  try {
+    await auth.sendCode({
+      target,
+      type: unbind_mode.value === 'phone' ? 'unbind_phone' : 'unbind_email'
+    })
+    ElMessage.success('验证码已发送')
+    start_countdown(unbind_countdown)
+  } catch {
+    // 统一错误提示
+  }
+}
+
+async function handle_unbind(): Promise<void> {
+  try {
+    if (unbind_mode.value === 'phone') {
+      await unbindPhone({ phone_code: unbind_form.code })
+      ElMessage.success('手机号已解绑')
+    } else {
+      await unbindEmail({ email_code: unbind_form.code })
+      ElMessage.success('邮箱已解绑')
+    }
+    unbind_dialog.value = false
+    await auth.fetchProfile().catch(() => undefined)
+  } catch {
+    // 统一错误提示
+  }
+}
+
+async function load_sessions(): Promise<void> {
+  sessions_loading.value = true
+  try {
+    sessions.value = (await listSessions()).sessions
+  } catch {
+    sessions.value = []
+  } finally {
+    sessions_loading.value = false
+  }
+}
+
+async function handle_revoke_session(session: LoginSession): Promise<void> {
+  await revokeSession(session.session_id).catch(() => undefined)
+  await load_sessions()
+}
+
+async function handle_revoke_all_sessions(): Promise<void> {
+  try {
+    await ElMessageBox.confirm('将下线全部设备（含当前设备）的登录会话，确定继续？', '全部下线', {
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  await revokeAllSessions().catch(() => undefined)
+  await load_sessions()
 }
 
 async function handle_change_password(): Promise<void> {
@@ -380,7 +504,21 @@ async function handle_save_settings(): Promise<void> {
         </div>
         <div class="pf-field">
           <span class="pf-field__label">手机</span>
-          <span class="pf-field__value">{{ auth.user_profile?.phone ?? '—' }}</span>
+          <span class="pf-field__value pf-field__value--row">
+            {{ auth.user_profile?.phone ?? '未绑定' }}
+            <button v-ripple type="button" class="pf-link" @click="phone_dialog = true">
+              绑定/更换
+            </button>
+            <button
+              v-if="auth.user_profile?.phone"
+              v-ripple
+              type="button"
+              class="pf-link"
+              @click="open_unbind('phone')"
+            >
+              解绑
+            </button>
+          </span>
         </div>
         <div class="pf-field">
           <span class="pf-field__label">邮箱</span>
@@ -388,6 +526,15 @@ async function handle_save_settings(): Promise<void> {
             {{ auth.user_profile?.email ?? '未绑定' }}
             <button v-ripple type="button" class="pf-link" @click="email_dialog = true">
               绑定/更换
+            </button>
+            <button
+              v-if="auth.user_profile?.email"
+              v-ripple
+              type="button"
+              class="pf-link"
+              @click="open_unbind('email')"
+            >
+              解绑
             </button>
           </span>
         </div>
@@ -664,6 +811,52 @@ async function handle_save_settings(): Promise<void> {
         </article>
       </div>
 
+      <div class="pf-sub">
+        <h3 class="pf-sub__title">登录会话</h3>
+        <button
+          v-ripple
+          type="button"
+          class="pf-btn pf-btn--small pf-btn--danger"
+          @click="handle_revoke_all_sessions"
+        >
+          全部下线
+        </button>
+      </div>
+
+      <Skeleton v-if="sessions_loading && !sessions.length" type="list" :rows="2" />
+      <EmptyState
+        v-else-if="!sessions.length"
+        mark="◫"
+        title="暂无会话记录"
+        desc="登录后这里会列出当前账号的设备会话"
+      />
+      <div v-else class="pf-keys">
+        <article v-for="s in sessions" :key="s.session_id" class="pf-key">
+          <div class="pf-key__bar">
+            <span class="pf-key__no">{{ s.current ? '当前设备' : s.ip || '未知 IP' }}</span>
+            <span class="pf-key__state" :class="s.current ? 'is-on' : 'is-off'">
+              {{ s.current ? '在线' : '活跃' }}
+            </span>
+          </div>
+          <div class="pf-key__body">
+            <div class="pf-key__name">{{ s.user_agent || '未知设备' }}</div>
+            <div class="pf-key__meta">
+              <span class="pf-key__tag">最近活跃 {{ s.last_active_at }}</span>
+            </div>
+          </div>
+          <div v-if="!s.current" class="pf-key__acts">
+            <button
+              v-ripple
+              type="button"
+              class="pf-btn pf-btn--small pf-btn--danger"
+              @click="handle_revoke_session(s)"
+            >
+              踢出
+            </button>
+          </div>
+        </article>
+      </div>
+
       <div class="pf-row">
         <div class="pf-row__text">
           <span class="pf-row__title">修改密码</span>
@@ -705,6 +898,51 @@ async function handle_save_settings(): Promise<void> {
       <template #footer>
         <el-button @click="email_dialog = false">取消</el-button>
         <el-button type="primary" @click="handle_bind_email">确定绑定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="phone_dialog" title="绑定手机号" width="440px">
+      <el-form label-position="top">
+        <el-form-item label="手机号">
+          <el-input v-model="phone_form.phone" />
+        </el-form-item>
+        <el-form-item label="手机验证码">
+          <div class="pf-code-row">
+            <el-input v-model="phone_form.phone_code" maxlength="6" />
+            <el-button :disabled="phone_countdown > 0" @click="handle_send_phone_code">
+              {{ phone_countdown > 0 ? `${phone_countdown}s` : '获取验证码' }}
+            </el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="phone_dialog = false">取消</el-button>
+        <el-button type="primary" @click="handle_bind_phone">确定绑定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="unbind_dialog"
+      :title="unbind_mode === 'phone' ? '解绑手机号' : '解绑邮箱'"
+      width="440px"
+    >
+      <el-form label-position="top">
+        <el-form-item :label="unbind_mode === 'phone' ? '手机验证码' : '邮箱验证码'">
+          <div class="pf-code-row">
+            <el-input v-model="unbind_form.code" maxlength="6" />
+            <el-button :disabled="unbind_countdown > 0" @click="handle_send_unbind_code">
+              {{ unbind_countdown > 0 ? `${unbind_countdown}s` : '获取验证码' }}
+            </el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+      <p class="pf-note">
+        验证码将发送至当前已绑定的{{ unbind_mode === 'phone' ? '手机号' : '邮箱' }}；
+        {{ unbind_mode === 'phone' ? '解绑手机号前需已绑定邮箱' : '解绑邮箱前需已绑定手机号' }}。
+      </p>
+      <template #footer>
+        <el-button @click="unbind_dialog = false">取消</el-button>
+        <el-button type="primary" @click="handle_unbind">确定解绑</el-button>
       </template>
     </el-dialog>
 

@@ -183,7 +183,7 @@ async def notify_task_mandate_revoked(
     仅对运行中的任务置撤销标记；任务未运行时为幂等 no-op，同样返回 200。
     """
     reason = payload.reason if payload is not None else None
-    running = orchestrator.notify_mandate_revoked(task_id, reason)
+    running = await orchestrator.notify_mandate_revoked_routed(task_id, reason)
     logger.info(
         "收到 Mandate 撤销通知：task_id=%s running=%s reason=%s", task_id, running, reason
     )

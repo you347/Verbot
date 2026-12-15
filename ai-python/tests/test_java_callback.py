@@ -416,6 +416,34 @@ def test_retry_exhausted_raises_api_error(callback_env) -> None:
     assert len(_calls()) == 4  # 1 首发 + 3 重试
 
 
+def test_http_200_business_failure_is_not_swallowed(callback_env) -> None:
+    """HTTP 200 但统一响应体业务失败（code != 0/200）必须判失败且不重试。"""
+    _HTTP["queue"] = [
+        {"status_code": 200, "payload": {"code": 50001, "message": "state conflict", "data": None}},
+    ]
+    client = callback_env(max_attempts=4)
+    with pytest.raises(ApiError) as excinfo:
+        _run(client.report_task_status(1, status="error"))
+
+    assert excinfo.value.code == ErrorCode.INTERNAL_ERROR
+    assert excinfo.value.http_status == 502
+    assert len(_calls()) == 1
+
+
+def test_http_200_non_json_or_missing_code_is_retried_then_fails(callback_env) -> None:
+    """2xx 非 JSON / 缺统一响应码不能当成功（防网关错误页/代理响应被吞）。"""
+    _HTTP["queue"] = [
+        {"status_code": 200, "payload": ValueError("not json")},
+        {"status_code": 200, "payload": {"received": True}},
+    ]
+    client = callback_env(max_attempts=2)
+    with pytest.raises(ApiError) as excinfo:
+        _run(client.report_task_status(1, status="done"))
+
+    assert excinfo.value.http_status == 502
+    assert len(_calls()) == 2
+
+
 def test_client_error_is_not_retried(callback_env) -> None:
     _HTTP["queue"] = [{"status_code": 400, "payload": None}]
     client = callback_env(max_attempts=4)

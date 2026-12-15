@@ -679,12 +679,12 @@ async function submit(skip: boolean): Promise<void> {
 .se-clarify--composer {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--border, var(--text-3));
-  border-radius: 16px;
-  background: var(--surface-2, transparent);
-  color: var(--text, inherit);
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  color: var(--text);
   overflow: hidden;
 }
 
@@ -709,7 +709,7 @@ async function submit(skip: boolean): Promise<void> {
   min-height: 36px;
   padding: 6px 8px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-2, inherit);
   font: inherit;
@@ -742,8 +742,8 @@ async function submit(skip: boolean): Promise<void> {
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 6px;
-  background: var(--surface-3, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
   color: var(--text-3, inherit);
   font-size: 11px;
   line-height: 1;
@@ -762,8 +762,8 @@ async function submit(skip: boolean): Promise<void> {
   gap: 10px;
   min-height: 36px;
   padding: 0 8px;
-  border-radius: 10px;
-  background: var(--surface-3, rgba(255, 255, 255, 0.04));
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
 }
 
 .se-clarify-cother__input {
@@ -800,7 +800,7 @@ async function submit(skip: boolean): Promise<void> {
 .se-clarify-csubmit {
   height: 32px;
   padding: 0 18px;
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   font: inherit;
   font-size: 12.5px;
   cursor: pointer;

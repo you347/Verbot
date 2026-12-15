@@ -1,79 +1,42 @@
 /**
- * 本文件用途：Composer 输入框的内联听写（push-to-talk）状态机。
+ * 本文件用途：Composer 输入框的内联听写（push-to-talk）流式状态机。
  * 依据：
  *   - doc/电子规划/agent-system-design-review.md §9.2 —— 听写插入光标处 / 有选区替换 / 不自动发送 / 不跳页；
  *     §9.3 —— 统一 16kHz 单声道；§9 失败口径 —— 权限 / 无设备 / 后端不可用 / 空结果一律回 idle；
- *   - doc/电子规划/agent-system-design-review.md §11.1 / §11.5 —— 输入框永不禁用，绝不停在 uploading；
- *   - doc/电子规划/p4/cards/PET-4-DICTATION.md 动作 1 / 2 / 8；
- *   - contracts/openapi/python-voice.yaml（VoiceAsrRequest：audio_base64 / audio_format / sample_rate / language / session_id）。
+ *   - contracts/ws/events.md §5.7 —— 流式语音 WebSocket（PCM 分片上行、asr_partial / asr_final / asr_error）；
+ *   - doc/电子规划/p4/cards/PET-4-DICTATION.md 动作 1 / 2 / 8。
  * 主要责任：
- *   1. 采集链路**完全复用** utils/audio.ts（getUserMedia → MediaRecorder → blob_to_wav_16k_mono → encode_base64）；
- *   2. 对外只暴露 phase / partial / error 与 start / stop / cancel，不碰输入框、不发消息、不跳路由；
- *   3. 四类失败一律复位 idle，任何路径都不允许停在 uploading；
- *   4. 每个 Composer 实例一份状态（不做全局单例），组件卸载时自动 cancel 释放麦克风。
- * 已知限制（已在 PET-4 报告登记，非本卡可解）：
- *   recognizeSpeech 是整段非流式接口，没有临时转写回流，故 `partial` 只承载
- *   「正在听写 / 识别中」的状态提示，不是真正的流式 ghost 文本；等后端提供流式 ASR 再替换。
+ *   1. 采集链路：getUserMedia → create_pcm_streamer() → WebSocket 实时上行 PCM 分片；
+ *   2. 听写中把真实 partial 写进 `partial`（只读预览，不碰输入框草稿）；
+ *   3. 停止时发 commit 并等待 asr_final，拿到整轮文本后一次性通过 on_final 交付；
+ *   4. 取消 / 断线 / 超时 / 60 秒上限都能释放麦克风并复位 idle；
+ *   5. 每个 Composer 实例一份状态（不做全局单例），组件卸载时自动 cancel 释放麦克风。
+ * 说明：
+ *   不再使用整段录音与 POST /api/v1/voice/asr；识别失败也不自动回退整段 HTTP。
  */
 
 import { computed, onScopeDispose, ref } from 'vue'
 
-import { recognizeSpeech } from '@/api/voice'
 import {
   MAX_RECORDING_MS,
-  MAX_UPLOAD_BYTES,
-  TARGET_SAMPLE_RATE,
-  blob_to_wav_16k_mono,
-  encode_base64
+  create_pcm_streamer,
+  type PcmStreamer
 } from '@/utils/audio'
+import { createVoiceStream, type VoiceStreamSession } from '@/utils/voiceStream'
 
 /** 听写相位。注意：`error` 只是瞬时相，失败终态一律复位 `idle`（评审 §9 失败口径）。 */
 export type DictationPhase = 'idle' | 'recording' | 'uploading' | 'error'
 
 /** useDictation 的可选行为 */
 export interface DictationOptions {
-  /** 识别语言（默认 zh，字段同 python-voice.yaml 的 language） */
+  /** 识别语言（保留字段；流式通道当前由服务端决定识别语言） */
   language?: string
-  /** 拿到识别文本后的回调。手动停录与到点自动停录都走这一条路径，保证只有一处交付 */
+  /** 拿到整轮识别文本后的回调。手动停录与到点自动停录都走这一条路径，保证只有一处交付 */
   on_final?: (text: string) => void
 }
 
-/** MediaRecorder 的候选容器：浏览器逐个探测，取第一个支持的 */
-const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
-
-/** 识别请求的本地超时：后端卡住时也必须离开 uploading，不能一直转圈 */
-const RECOGNIZE_TIMEOUT_MS = 65_000
-
-/** 本地超时哨兵（与 axios 的 ECONNABORTED 区分，便于给出「服务不可用」文案） */
-class DictationTimeoutError extends Error {
-  constructor() {
-    super('dictation recognize timeout')
-    this.name = 'DictationTimeoutError'
-  }
-}
-
-/** 给任意 Promise 套一个本地超时 */
-function with_timeout<T>(task: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new DictationTimeoutError()), ms)
-    task.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      (error) => {
-        clearTimeout(timer)
-        reject(error)
-      }
-    )
-  })
-}
-
-/** 与 Voice.vue 同口径的 session_id（一次识别一个） */
-function new_session_id(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
-  return `voice-${Date.now()}`
-}
+/** 停止后等待终稿的宽限时间：超时用已收到的 partial 收口，避免永久等待 */
+const FINISH_TIMEOUT_MS = 4000
 
 /** getUserMedia 失败 → 用户能看懂的一句话（权限 / 无设备 / 被占用） */
 function describe_media_error(error: unknown): string {
@@ -90,21 +53,6 @@ function describe_media_error(error: unknown): string {
   return '未获得麦克风权限'
 }
 
-/** ASR 失败 → 用户能看懂的一句话（后端不可用 / 鉴权 / 超限 / 其他） */
-function describe_asr_error(error: unknown): string {
-  if (error instanceof DictationTimeoutError) {
-    return '语音服务不可用'
-  }
-  const e = error as { code?: string; response?: { status?: number } } | null
-  const status = e?.response?.status
-  if (status === 401) return '登录状态已失效，请重新登录后再听写'
-  if (status === 413) return '录音超过上传上限（≤5MB / ≤60 秒），请缩短后重试'
-  if (!status || e?.code === 'ERR_NETWORK' || e?.code === 'ECONNABORTED' || e?.code === 'ETIMEDOUT') {
-    return '语音服务不可用'
-  }
-  return `语音识别失败（HTTP ${status}），请稍后重试`
-}
-
 /**
  * 建立一份听写状态机。
  * 重要：**不要**在模块作用域缓存它的返回值 —— 每个 Composer 实例各建一份，
@@ -113,7 +61,7 @@ function describe_asr_error(error: unknown): string {
 export function useDictation(options: DictationOptions = {}) {
   /** 当前相位 */
   const phase = ref<DictationPhase>('idle')
-  /** 灰字提示（听写中 / 识别中）；真正的临时转写要等后端流式 ASR */
+  /** 灰字预览：真实流式临时文本（已定稿句 + 当前句 partial） */
   const partial = ref('')
   /** 失败原因（轻量 inline 文案，不弹 alert / confirm） */
   const error = ref('')
@@ -125,12 +73,16 @@ export function useDictation(options: DictationOptions = {}) {
 
   /** 每轮听写的令牌：旧轮次的异步回调据此自我作废，避免取消后又把文字插回来 */
   let run_id = 0
-  /** start() 是否还停在 getUserMedia 等待期（尚未进入 recording），用于拦截重复起录 */
+  /** start() 是否还停在 getUserMedia / 连接等待期（尚未进入 recording），用于拦截重复起录 */
   let starting = false
   let stream: MediaStream | null = null
-  let recorder: MediaRecorder | null = null
-  let chunks: Blob[] = []
+  let active_session: VoiceStreamSession | null = null
+  let pcm_streamer: PcmStreamer | null = null
   let auto_stop_timer: ReturnType<typeof setTimeout> | null = null
+  /** 本轮已收到的终稿（服务端 VAD 可能断出多句） */
+  let finalized_text = ''
+  /** 当前句已累积的 partial */
+  let current_partial = ''
 
   /* ------------------------- 录音电平（纯视觉） ------------------------- */
   let meter_ctx: AudioContext | null = null
@@ -200,19 +152,45 @@ export function useDictation(options: DictationOptions = {}) {
     }
   }
 
-  /** 释放麦克风与所有定时器（幂等） */
-  function release(): void {
-    stop_meter()
+  function clear_auto_stop(): void {
     if (auto_stop_timer !== null) {
       clearTimeout(auto_stop_timer)
       auto_stop_timer = null
     }
+  }
+
+  /** 释放麦克风、电平与定时器（幂等；不关 WebSocket 与 PCM 采集，由调用方分别处理） */
+  function release_media(): void {
+    stop_meter()
+    clear_auto_stop()
     if (stream) {
       for (const track of stream.getTracks()) track.stop()
       stream = null
     }
-    recorder = null
-    chunks = []
+  }
+
+  /** 停止 PCM 采集（幂等，等待音频上下文关闭） */
+  async function stop_streamer(): Promise<void> {
+    const pcm = pcm_streamer
+    pcm_streamer = null
+    if (!pcm) return
+    try {
+      await pcm.stop()
+    } catch {
+      /* 已停止则忽略 */
+    }
+  }
+
+  /** 释放本轮全部资源（PCM 采集、WebSocket、麦克风、电平、定时器） */
+  function teardown(): void {
+    clear_auto_stop()
+    const pcm = pcm_streamer
+    pcm_streamer = null
+    if (pcm) void pcm.stop().catch(() => undefined)
+    const session = active_session
+    active_session = null
+    if (session) session.close()
+    release_media()
   }
 
   /**
@@ -226,22 +204,29 @@ export function useDictation(options: DictationOptions = {}) {
     phase.value = 'idle'
   }
 
+  /** 识别过程中的异常出口：先作废本轮令牌并释放资源，再展示错误 */
+  function abort_with_error(message: string): void {
+    run_id += 1
+    teardown()
+    finalized_text = ''
+    current_partial = ''
+    fail(message)
+  }
+
   /** 开录。失败只写 error 并回 idle，不抛异常给调用方（调用方在点击回调里，抛出去就是 unhandled） */
   async function start(): Promise<void> {
-    // 启动中再次触发（如连续两次点击）直接忽略：否则会重开第二条录音流，把上一轮作废成断录
+    // 启动中再次触发（如连续两次点击）直接忽略：否则会重开第二条流，把上一轮作废成断录
     if (starting || phase.value === 'recording' || phase.value === 'uploading') return
     starting = true
     error.value = ''
     partial.value = ''
     const current = ++run_id
+    finalized_text = ''
+    current_partial = ''
 
     try {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         fail('当前环境不支持麦克风录音')
-        return
-      }
-      if (typeof MediaRecorder === 'undefined') {
-        fail('当前浏览器不支持录音')
         return
       }
 
@@ -260,37 +245,71 @@ export function useDictation(options: DictationOptions = {}) {
         for (const track of media.getTracks()) track.stop()
         return
       }
-
       stream = media
-      chunks = []
-      const mime = MIME_CANDIDATES.find((candidate) => MediaRecorder.isTypeSupported(candidate))
-      try {
-        recorder = mime ? new MediaRecorder(media, { mimeType: mime }) : new MediaRecorder(media)
-      } catch {
-        release()
-        fail('录音初始化失败，请检查麦克风')
+
+      const session = createVoiceStream({
+        on_partial: (_delta, full) => {
+          if (current !== run_id) return
+          current_partial = full
+          partial.value = finalized_text + current_partial
+        },
+        on_final: (text) => {
+          if (current !== run_id) return
+          const piece = text.trim()
+          if (piece) finalized_text += piece
+          current_partial = ''
+          partial.value = finalized_text
+        },
+        on_error: (message) => {
+          if (current !== run_id) return
+          abort_with_error(`语音识别失败：${message}`)
+        },
+        on_remote_close: () => {
+          if (current !== run_id) return
+          abort_with_error('语音服务连接已断开，请重试')
+        }
+      })
+      active_session = session
+
+      const connected = await session.connect()
+      if (current !== run_id) {
+        session.close()
+        if (active_session === session) active_session = null
+        return
+      }
+      if (!connected.ok) {
+        session.close()
+        if (active_session === session) active_session = null
+        release_media()
+        fail(connected.error || '无法连接语音服务（请确认 Python 服务已启动）')
         return
       }
 
-      recorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data && event.data.size > 0) chunks.push(event.data)
-      }
-      recorder.onerror = () => {
-        release()
-        fail('录音过程出错，请重试')
-      }
-
       try {
-        recorder.start()
+        const streamer = await create_pcm_streamer(media, (frame) => {
+          if (current !== run_id) return
+          if (active_session === session) session.send_frame(frame)
+        })
+        if (current !== run_id) {
+          try {
+            await streamer.stop()
+          } catch {
+            /* 已停止则忽略 */
+          }
+          return
+        }
+        pcm_streamer = streamer
       } catch {
-        release()
+        if (current !== run_id) return
+        session.close()
+        if (active_session === session) active_session = null
+        release_media()
         fail('录音启动失败，请重试')
         return
       }
 
       phase.value = 'recording'
       start_meter(media)
-      partial.value = '正在听写… 说完再点一次麦克风结束，Esc 取消'
       // 到点自动停：既守住 60s 上限，也保证相位不会永远停在 recording
       auto_stop_timer = setTimeout(() => {
         auto_stop_timer = null
@@ -301,112 +320,56 @@ export function useDictation(options: DictationOptions = {}) {
     }
   }
 
-  /** 停止并转写。音频解码 / 编码 / 识别全链路失败都回 idle，绝不滞留 uploading */
+  /**
+   * 停止听写并等待终稿：停 PCM → 释放麦克风 → commit → 等 asr_final。
+   * 等待超时 / 断线时用已收到的文本收口；任何失败都回 idle，绝不滞留 uploading。
+   */
   async function stop(): Promise<void> {
-    if (phase.value !== 'recording' || !recorder) return
-    if (auto_stop_timer !== null) {
-      clearTimeout(auto_stop_timer)
-      auto_stop_timer = null
-    }
+    if (phase.value !== 'recording') return
     const current = run_id
-    const active = recorder
+    const session = active_session
+    clear_auto_stop()
     phase.value = 'uploading'
-    partial.value = '识别中…'
 
-    // 收尾拿 Blob：stop() 之后 onstop 才派发最后一块数据
-    const blob = await new Promise<Blob | null>((resolve) => {
-      const settle = (): void => {
-        resolve(chunks.length ? new Blob(chunks, { type: active.mimeType || 'audio/webm' }) : null)
-      }
-      active.onstop = settle
-      try {
-        if (active.state === 'inactive') settle()
-        else active.stop()
-      } catch {
-        settle()
-      }
-    })
-    release()
+    // 先停采集与麦克风，再发 commit 等终稿
+    await stop_streamer()
+    release_media()
+
+    const result = session ? await session.finish(FINISH_TIMEOUT_MS) : 'closed'
     if (current !== run_id) return
-    if (!blob || blob.size === 0) {
+    active_session = null
+
+    // 终稿到齐时用已累积的终稿；超时 / 断线时把当前句 partial 一并收口，避免丢字
+    let text = finalized_text
+    if (result !== 'final') text += current_partial
+    text = text.trim()
+    finalized_text = ''
+    current_partial = ''
+    if (!text) {
       fail('没有录到声音，请再说一次')
       return
     }
-
-    let wav: Blob
-    try {
-      wav = await blob_to_wav_16k_mono(blob)
-    } catch {
-      if (current !== run_id) return
-      fail('音频处理失败：无法解析录音，请重试')
-      return
-    }
-    if (current !== run_id) return
-    if (wav.size > MAX_UPLOAD_BYTES) {
-      fail('录音超过上传上限（≤5MB / ≤60 秒），请缩短后重试')
-      return
-    }
-
-    let base64: string
-    try {
-      base64 = await encode_base64(wav)
-    } catch {
-      if (current !== run_id) return
-      fail('音频编码失败，请重试')
-      return
-    }
-    if (current !== run_id) return
-
-    try {
-      const response = await with_timeout(
-        recognizeSpeech({
-          audio_base64: base64,
-          audio_format: 'wav',
-          sample_rate: TARGET_SAMPLE_RATE,
-          language: options.language ?? 'zh',
-          session_id: new_session_id()
-        }),
-        RECOGNIZE_TIMEOUT_MS
-      )
-      if (current !== run_id) return
-      const text = typeof response?.text === 'string' ? response.text.trim() : ''
-      // 静音 / 极短录音被识别成空文本：按空结果提示，不插入空字符串（也不打断输入框）
-      if (!text) {
-        fail('没有录到声音，请再说一次')
-        return
-      }
-      partial.value = ''
-      error.value = ''
-      phase.value = 'idle'
-      options.on_final?.(text)
-    } catch (err) {
-      if (current !== run_id) return
-      fail(describe_asr_error(err))
-    }
+    partial.value = ''
+    error.value = ''
+    phase.value = 'idle'
+    options.on_final?.(text)
   }
 
   /**
-   * 取消本轮听写：停表、放麦克风、清灰字，不产生任何文本。
-   * 正在飞的识别请求由 run_id 作废，回调落地时直接返回（也不写 error）。
+   * 取消本轮听写：停表、放麦克风、关连接、清灰字，不产生任何文本。
+   * 正在飞的异步回调由 run_id 作废，落地时直接返回（也不写 error）。
    */
   function cancel(): void {
     run_id += 1
-    const active = recorder
-    if (active && active.state !== 'inactive') {
-      try {
-        active.onstop = null
-        active.stop()
-      } catch {
-        // 已停止则忽略
-      }
-    }
-    release()
+    teardown()
+    finalized_text = ''
+    current_partial = ''
     partial.value = ''
     error.value = ''
     phase.value = 'idle'
   }
 
-  // 组件卸载：释放麦克风，避免指示灯长亮与后台幽灵录音
+  // 组件卸载：释放麦克风与连接，避免指示灯长亮与后台幽灵录音
   onScopeDispose(() => {
     cancel()
   })

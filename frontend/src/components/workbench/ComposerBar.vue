@@ -528,30 +528,96 @@ function pick_files(): void {
   file_input.value?.click()
 }
 
-/** 文件选择结果：逐个真实上传（POST /files/upload），成功后按 Attachment{type:'file', path} 追加 chip */
-async function on_files_picked(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  input.value = ''
+/** 逐个真实上传（POST /files/upload），成功后按 Attachment{type:'file', path} 追加 chip */
+async function upload_files(files: File[]): Promise<void> {
   if (!files.length) return
+  if (uploading.value) {
+    ElMessage.info('文件正在上传，请稍候再试')
+    return
+  }
   uploading.value = true
   const added: Attachment[] = []
   let failed = 0
-  for (const f of files) {
-    try {
-      const data = await uploadFile(f)
-      added.push({ type: 'file', path: data.file_path, name: data.file_name })
-    } catch {
-      failed += 1
+  try {
+    for (const f of files) {
+      try {
+        const data = await uploadFile(f)
+        added.push({ type: 'file', path: data.file_path, name: data.file_name })
+      } catch {
+        failed += 1
+      }
     }
+    if (added.length) {
+      attachments.value = [...attachments.value, ...added]
+    }
+  } finally {
+    uploading.value = false
   }
-  if (added.length) {
-    attachments.value = [...attachments.value, ...added]
-  }
-  uploading.value = false
   if (failed > 0) {
     ElMessage.error(failed === files.length ? '文件上传失败' : `${failed} 个文件上传失败`)
   }
+}
+
+/** 文件选择结果：交给统一上传入口 */
+function on_files_picked(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  void upload_files(files)
+}
+
+/** 剪贴板粘贴文件（截图/复制的文件）作为附件 */
+function on_paste(event: ClipboardEvent): void {
+  const data = event.clipboardData
+  if (!data) return
+  const files: File[] = Array.from(data.files ?? [])
+  if (!files.length) {
+    for (const item of Array.from(data.items ?? [])) {
+      if (item.kind !== 'file') continue
+      const f = item.getAsFile()
+      if (f) files.push(f)
+    }
+  }
+  if (!files.length) return
+  event.preventDefault()
+  void upload_files(files)
+}
+
+/** 拖拽文件到聊天框作为附件 */
+const is_dragging = ref(false)
+let drag_depth = 0
+
+function has_drag_files(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+}
+
+function on_drag_enter(event: DragEvent): void {
+  if (!has_drag_files(event)) return
+  event.preventDefault()
+  drag_depth += 1
+  is_dragging.value = true
+}
+
+function on_drag_over(event: DragEvent): void {
+  if (!has_drag_files(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  is_dragging.value = true
+}
+
+function on_drag_leave(event: DragEvent): void {
+  if (!has_drag_files(event)) return
+  drag_depth = Math.max(0, drag_depth - 1)
+  if (drag_depth === 0) is_dragging.value = false
+}
+
+function on_drop(event: DragEvent): void {
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  drag_depth = 0
+  is_dragging.value = false
+  if (!files.length) return
+  event.preventDefault()
+  void upload_files(files)
 }
 
 /** 移除某个附件 chip */
@@ -920,18 +986,14 @@ function submit(): void {
   if (plus_open.value) plus_open.value = false
 }
 
-/** 主键（圆形 32px）：有内容 → 发送；无内容 → 内联听写（PET-4） */
+/** 主键（圆形 32px）：有内容 → 发送；无内容 → 置灰禁用（听写走左侧麦克风键） */
 function primary_action(): void {
   // 保持 can_stop 优先：任务可停止时主键就是停止键，听写不得抢走它（语义不改）
   if (props.can_stop) {
     if (props.stop_phase === 'idle') emit('stop')
     return
   }
-  if (has_text.value) {
-    submit()
-    return
-  }
-  open_voice()
+  if (has_text.value) submit()
 }
 
 /**
@@ -941,13 +1003,11 @@ function primary_action(): void {
 const primary_label = computed(() => {
   if (props.can_stop) return stop_label.value
   if (dictation_phase.value === 'recording') return '停止并转写'
-  if (dictation_phase.value === 'uploading') return '识别中'
-  if (has_text.value) {
-    return props.send_blocked
-      ? '会话最新一轮仍在执行，请等待完成或先停止'
-      : props.submit_label || '发送'
-  }
-  return '开始听写'
+  if (dictation_phase.value === 'uploading') return '正在完成识别…'
+  if (!has_text.value) return '发送（请先输入内容）'
+  return props.send_blocked
+    ? '会话最新一轮仍在执行，请等待完成或先停止'
+    : props.submit_label || '发送'
 })
 
 /** 主键视觉态：发送 / 停止 / 待处理 / 被阻断 / 语音 */
@@ -955,13 +1015,12 @@ const send_mode = computed<'send' | 'stop' | 'voice' | 'pending' | 'blocked'>(()
   if (props.can_stop) return 'stop'
   if (has_text.value && props.send_blocked) return 'blocked'
   if (props.submitting) return 'pending'
-  if (has_text.value) return 'send'
-  return 'voice'
+  return 'send'
 })
 const send_disabled = computed(() => {
   if (props.can_stop) return props.stop_phase !== 'idle'
-  if (has_text.value) return props.disabled || props.submitting || props.send_blocked
-  return false
+  if (!has_text.value) return true
+  return props.disabled || props.submitting || props.send_blocked
 })
 
 /* ==========================================================================
@@ -1006,8 +1065,22 @@ onScopeDispose(() => {
 /** 麦克风键文案（听写中要能看出「再点一下是停止」） */
 const mic_label = computed(() => {
   if (dictation_phase.value === 'recording') return '停止听写'
-  if (dictation_phase.value === 'uploading') return '正在识别语音'
+  if (dictation_phase.value === 'uploading') return '正在完成识别…'
   return '听写（右键打开语音页）'
+})
+
+/**
+ * 听写灰字区：展示真实流式 partial；还没有识别文本时显示状态提示。
+ * 只读预览，绝不写进 text.value（用户草稿始终保留）。
+ */
+const dictation_ghost = computed(() => {
+  if (dictation_phase.value === 'recording') {
+    return dictation_partial.value || '正在听写…'
+  }
+  if (dictation_phase.value === 'uploading') {
+    return dictation_partial.value ? `正在完成识别… ${dictation_partial.value}` : '正在完成识别…'
+  }
+  return ''
 })
 const mic_title = '听写：点一下开始，再点一下结束并转写；右键打开语音页'
 
@@ -1080,16 +1153,28 @@ const textarea_ref = ref<HTMLTextAreaElement | null>(null)
 const MAX_HEIGHT_PX = 200
 
 /**
- * 按内容重算 textarea 高度。
+ * 按内容重算 textarea 高度，并在行数变化时触发轻微弹动过渡。
  * 关键点：先把 height 置 auto 才能拿到真实 scrollHeight（否则只会越撑越大）。
+ * 用 FLIP 思路：先关过渡测量目标高度，再回到旧高度强制 reflow，最后恢复 CSS 过渡并设新高度。
  */
-function auto_resize(): void {
+function auto_resize(animate = true): void {
   const el = textarea_ref.value
   if (!el) return
+  const prev_height = el.getBoundingClientRect().height
+  el.style.transition = 'none'
   el.style.height = 'auto'
   const next = Math.min(el.scrollHeight, MAX_HEIGHT_PX)
-  el.style.height = `${next}px`
   el.style.overflowY = el.scrollHeight > MAX_HEIGHT_PX ? 'auto' : 'hidden'
+  if (!animate || !prev_height || Math.abs(prev_height - next) < 0.5) {
+    el.style.height = `${next}px`
+    el.style.transition = ''
+    return
+  }
+  el.style.height = `${prev_height}px`
+  // 强制在旧高度落一帧，确保下一次设为新高度时 CSS transition 能生效
+  void el.offsetHeight
+  el.style.transition = ''
+  el.style.height = `${next}px`
 }
 
 /* ------------------------------ 草稿持久化 ------------------------------ */
@@ -1103,7 +1188,7 @@ watch(text, (value) => {
   } catch {
     // 隐私模式下 localStorage 不可写：仅失去持久化，不影响输入
   }
-  void nextTick(auto_resize)
+  void nextTick(() => auto_resize())
 })
 
 onMounted(() => {
@@ -1115,12 +1200,20 @@ onMounted(() => {
   } catch {
     // 读不到草稿时照常从空开始
   }
-  void nextTick(auto_resize)
+  void nextTick(() => auto_resize(false))
 })
 </script>
 
 <template>
-  <div class="composer">
+  <div
+    class="composer"
+    :class="{ 'is-dragging': is_dragging }"
+    @paste="on_paste"
+    @dragenter="on_drag_enter"
+    @dragover="on_drag_over"
+    @dragleave="on_drag_leave"
+    @drop="on_drop"
+  >
     <div
       class="composer__box"
       :class="{ 'is-dictating': dictation_phase === 'recording', 'is-sending': submitting }"
@@ -1132,6 +1225,9 @@ onMounted(() => {
       -->
       <span class="composer__glow" aria-hidden="true"></span>
       <span class="composer__sweep" aria-hidden="true"></span>
+      <div v-if="is_dragging" class="composer__drop" aria-hidden="true">
+        <span class="composer__drop-text">松开以上传附件</span>
+      </div>
       <!-- 录音声波：voice-glow 1:1，电平来自 useDictation 的真实麦克风 -->
       <VoiceComposerGlow
         v-if="dictation_phase === 'recording'"
@@ -1177,46 +1273,8 @@ onMounted(() => {
         </div>
       </Transition>
 
-      <!-- 上下文（工作区 / 附件）：工作区为空时显示「默认工作区（首次发送时创建）」 -->
-      <div class="composer__ctx">
-        <span v-if="ws_editing" class="ctx-chip ctx-chip--edit">
-          <input
-            ref="ws_input"
-            v-model="ws_draft"
-            class="ctx-chip__input"
-            placeholder="工作区绝对路径"
-            @keydown="on_ws_keydown"
-            @compositionend="ime.on_composition_end"
-            @keydown.esc.prevent="ws_editing = false"
-            @blur="commit_ws"
-          />
-        </span>
-        <span v-else-if="workspace_path" class="ctx-chip" :title="workspace_path">
-          <span class="ctx-chip__key">工作区</span>
-          <button type="button" class="ctx-chip__val" :disabled="locked_workspace" @click="start_edit_ws">
-            {{ workspace_leaf }}
-          </button>
-          <button
-            type="button"
-            class="ctx-chip__x"
-            :disabled="locked_workspace"
-            :aria-label="locked_workspace ? '会话已锁定工作区' : '清除工作区为默认工作区'"
-            @click="clear_ws"
-          >×</button>
-        </span>
-        <!-- 未选择工作区：明确告知「首次发送时创建」，点击走同一个选择入口 -->
-        <span v-else class="ctx-chip ctx-chip--default" :title="DEFAULT_WORKSPACE_LABEL">
-          <span class="ctx-chip__key">工作区</span>
-          <button
-            type="button"
-            class="ctx-chip__val ctx-chip__val--muted"
-            :disabled="locked_workspace"
-            @click="pick_workspace"
-          >
-            {{ workspace_chip_text }}
-          </button>
-        </span>
-
+      <!-- 附件区（工作区入口已隐藏） -->
+      <div v-if="attachments.length" class="composer__ctx">
         <span v-for="(a, i) in attachments" :key="`${a.type}-${i}`" class="ctx-chip" :title="attachment_label(a)">
           <span class="ctx-chip__key">{{ attach_type_label(a.type) }}</span>
           <span class="ctx-chip__val ctx-chip__val--static"><FileName :name="attachment_label(a)" /></span>
@@ -1246,8 +1304,8 @@ onMounted(() => {
         @blur="close_menu"
       />
 
-      <!-- 听写灰字：只渲染 partial / 错误提示，绝不写进 text.value -->
-      <p v-if="dictation_partial" class="composer__ghost" aria-hidden="true">{{ dictation_partial }}</p>
+      <!-- 听写灰字：只渲染真实 partial / 状态提示 / 错误，绝不写进 text.value -->
+      <p v-if="dictation_ghost" class="composer__ghost" aria-hidden="true">{{ dictation_ghost }}</p>
       <p v-else-if="dictation_error" class="composer__ghost is-error" role="status">{{ dictation_error }}</p>
 
       <div class="composer__bar">
@@ -1283,23 +1341,6 @@ onMounted(() => {
               @navigate="on_plus_navigate"
             />
           </div>
-
-          <!-- ⚙ 工具 / 工作区 -->
-          <button
-            type="button"
-            class="tool-btn"
-            :class="{ 'has-value': !!workspace_path, 'is-locked': locked_workspace }"
-            :disabled="locked_workspace"
-            :title="locked_workspace ? `会话工作区已锁定：${workspace_path}` : workspace_path || DEFAULT_WORKSPACE_LABEL"
-            @click="pick_workspace"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-              <path d="M4 7h16M4 12h16M4 17h10" />
-              <circle cx="18.5" cy="17" r="1.6" fill="currentColor" stroke="none" />
-            </svg>
-            工作区
-            <span v-if="workspace_path" class="tool-btn__dot" aria-hidden="true" />
-          </button>
 
           <!-- 执行 Agent（真实：GET /agents；与模型同款弧形选择器） -->
           <ArcSelect
@@ -1519,10 +1560,10 @@ onMounted(() => {
 .composer__box:hover {
   border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
 }
-/* 聚焦：中性 accent ring（--ring 降到 42%）+ 1px 抬升；只做视觉，不动高度与自适应 */
+/* 聚焦：beUI 青作为「AI 输入态」唯一强调色 + 1px 抬升；只做视觉，不动高度与自适应 */
 .composer__box:focus-within {
-  border-color: var(--border-accent, rgba(255, 255, 255, 0.22));
-  outline: 3px solid color-mix(in srgb, var(--ring, rgba(255, 255, 255, 0.3)) 42%, transparent);
+  border-color: color-mix(in srgb, var(--vb-cyan) 42%, var(--border));
+  outline: 3px solid color-mix(in srgb, var(--vb-cyan) 16%, transparent);
   outline-offset: 1px;
   box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.2));
   transform: translateY(-1px);
@@ -1647,7 +1688,7 @@ onMounted(() => {
   background: linear-gradient(
     104deg,
     transparent 32%,
-    color-mix(in srgb, var(--text, #ececec) 9%, transparent) 50%,
+    color-mix(in srgb, var(--vb-cyan) 22%, transparent) 50%,
     transparent 68%
   );
   background-size: 240% 100%;
@@ -1656,11 +1697,30 @@ onMounted(() => {
 .composer__box.is-sending .composer__sweep {
   animation: composer-send-sweep 640ms cubic-bezier(0.4, 0, 0.2, 1) 1 both;
 }
-/* 发送描边：比录音更中性的强调色（不抢录音的状态语义） */
+/* 发送描边：与聚焦态同一枚青色（不抢录音的状态语义） */
 .composer__box.is-sending {
-  border-color: color-mix(in srgb, var(--accent, #ececec) 28%, var(--border, rgba(255, 255, 255, 0.1)));
+  border-color: color-mix(in srgb, var(--vb-cyan) 36%, var(--border));
 }
 /* 主键同步一次外扩光环，与扫光同时结束 */
+/* 拖拽文件到聊天框：覆盖提示层（不拦截鼠标事件） */
+.composer__drop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed color-mix(in srgb, var(--vb-cyan) 70%, var(--text));
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--vb-cyan) 12%, var(--surface-3, #303030));
+  pointer-events: none;
+}
+.composer__drop-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text, #ececec);
+}
+
 .composer__box.is-sending .primary-btn:not(.is-stop) {
   animation: composer-send-ring 640ms ease-out 1;
 }
@@ -1680,7 +1740,7 @@ onMounted(() => {
 }
 @keyframes composer-send-ring {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent, #ececec) 34%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--vb-cyan) 34%, transparent);
   }
   100% {
     box-shadow: 0 0 0 9px transparent;
@@ -1711,8 +1771,8 @@ onMounted(() => {
 }
 .ctx-chip--edit {
   padding: 0 10px;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--ring, rgba(255, 255, 255, 0.3));
+  border-color: color-mix(in srgb, var(--vb-cyan) 45%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--vb-cyan) 16%, transparent);
 }
 .ctx-chip__key {
   flex: none;
@@ -1747,7 +1807,7 @@ onMounted(() => {
   color: var(--text-3, #9b9b9b);
 }
 .ctx-chip__val:hover {
-  color: var(--accent);
+  color: var(--vb-cyan);
 }
 .ctx-chip__x {
   flex: none;
@@ -1798,7 +1858,10 @@ onMounted(() => {
   font-size: 16px;
   line-height: 24px;
   color: var(--text, #ececec);
-  caret-color: var(--accent, #ececec);
+  caret-color: var(--vb-cyan);
+  /* 行数增减时的轻微弹动（JS 用 FLIP 保留旧高度再切新高度） */
+  transition: height 220ms cubic-bezier(0.34, 1.45, 0.64, 1);
+  will-change: height;
 }
 .composer__box textarea::placeholder {
   color: var(--text-3, #9b9b9b);
@@ -1894,7 +1957,7 @@ onMounted(() => {
 .model-picker__level {
   flex: none;
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface-2, rgba(255, 255, 255, 0.08));
   color: var(--text-3, #9b9b9b);
   font-size: 11px;
@@ -1909,10 +1972,10 @@ onMounted(() => {
   z-index: 120;
   width: 560px;
   max-width: min(560px, calc(100vw - 24px));
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 14px;
-  background: var(--surface, #1d1f25);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
 .model-pop__main {
@@ -1920,7 +1983,7 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) 232px;
 }
 .model-pop__info {
-  padding: 14px 16px;
+  padding: var(--sp-3) var(--sp-4);
 }
 .model-pop__title {
   font-size: 14px;
@@ -1938,9 +2001,9 @@ onMounted(() => {
   color: var(--text-2, #b4b4b4);
 }
 .model-pop__think {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
 }
 .model-pop__think-head {
   display: flex;
@@ -1956,8 +2019,8 @@ onMounted(() => {
 .model-pop__level {
   flex: 1;
   height: 28px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-2, #b4b4b4);
   font-size: 12px;
@@ -1967,10 +2030,10 @@ onMounted(() => {
   background: var(--surface-hover, rgba(255, 255, 255, 0.08));
 }
 .model-pop__level.is-on {
-  border-color: var(--text, #ececec);
-  color: var(--text, #ececec);
-  background: var(--surface-2, rgba(255, 255, 255, 0.08));
-  box-shadow: inset 0 -2px 0 var(--text, #ececec);
+  border-color: color-mix(in srgb, var(--vb-cyan) 48%, transparent);
+  color: var(--vb-cyan);
+  background: var(--vb-cyan-tint);
+  box-shadow: inset 0 -2px 0 var(--vb-cyan);
 }
 .model-pop__empty {
   margin: 8px 0 0;
@@ -1996,20 +2059,20 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
+  padding: var(--sp-2) 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-2, #b4b4b4);
+  color: var(--text-2);
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
 }
 .model-pop__item:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  background: var(--surface-hover);
 }
 .model-pop__item.is-on {
-  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  background: var(--vb-cyan-tint);
   color: var(--text, #ececec);
 }
 .model-pop__item-meta {
@@ -2023,17 +2086,17 @@ onMounted(() => {
 }
 .model-pop__manage {
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--sp-2) 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-2, #b4b4b4);
+  color: var(--text-2);
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
 }
 .model-pop__manage:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  background: var(--surface-hover);
 }
 
 /* ＋ 与它的菜单：菜单 Teleport 到 body，这里只负责按钮布局 */
@@ -2139,7 +2202,7 @@ onMounted(() => {
   outline-offset: 1px;
 }
 .tool-btn.has-value {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  background: var(--vb-cyan-tint);
   color: var(--text, #ececec);
 }
 /* 会话锁定的上下文：可读但不可改（不做「假禁用」，靠 cursor + 降透明度表达） */
@@ -2153,7 +2216,7 @@ onMounted(() => {
   background: transparent;
 }
 .tool-btn.is-locked.has-value:hover {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  background: var(--vb-cyan-tint);
 }
 .tool-btn__dot {
   width: 5px;
@@ -2345,7 +2408,7 @@ onMounted(() => {
   cursor: pointer;
 }
 .cmenu__row.is-active {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  background: var(--vb-cyan-tint);
   color: var(--text, #ececec);
 }
 .cmenu__badge {
@@ -2393,7 +2456,8 @@ onMounted(() => {
   .primary-btn.is-pending,
   .icon-btn__spinner,
   .primary-btn__spinner,
-  .icon-btn.is-recording {
+  .icon-btn.is-recording,
+  .composer__box textarea {
     animation: none;
     transition: none;
   }

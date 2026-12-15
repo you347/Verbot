@@ -26,7 +26,16 @@ public enum VerificationScene {
     RESET_PASSWORD("reset_password"),
 
     /** 绑定邮箱。 */
-    BIND_EMAIL("bind_email");
+    BIND_EMAIL("bind_email"),
+
+    /** 绑定手机号。 */
+    BIND_PHONE("bind_phone"),
+
+    /** 解绑手机号。 */
+    UNBIND_PHONE("unbind_phone"),
+
+    /** 解绑邮箱。 */
+    UNBIND_EMAIL("unbind_email");
 
     private final String value;
 
@@ -42,7 +51,7 @@ public enum VerificationScene {
     /**
      * 由请求体字符串解析用途。
      *
-     * @param value register/login/reset_password/bind_email
+     * @param value register/login/reset_password/bind_email/bind_phone/unbind_phone/unbind_email
      * @return 对应枚举
      * @throws BusinessException 取值不在冻结集合内（40001 参数校验失败）
      */

@@ -67,7 +67,8 @@
   --secondary: var(--card);
   --secondary-foreground: var(--foreground);
   --muted: var(--card);
-  --accent: oklch(72% 0.18 195);
+  /* 青色点缀统一走 theme.css 的 --vb-cyan（浅/深主题各自取值），不再在岛内硬编码 */
+  --accent: var(--vb-cyan, oklch(72% 0.18 195));
   --accent-foreground: var(--accent-fg);
   --destructive: var(--danger);
   --input: var(--border);
@@ -82,7 +83,7 @@
   --muted-foreground: oklch(62% 0 0);
   --border: rgb(255 255 255 / 0.05);
   --border-strong: rgb(255 255 255 / 0.1);
-  --accent: oklch(80% 0.18 195);
+  --accent: var(--vb-cyan, oklch(80% 0.18 195));
   --accent-fg: #151515;
   --primary: #f5f5f5;
   --primary-foreground: #151515;
@@ -138,6 +139,11 @@
   --color-vb-border-strong: var(--vb-border-strong-raw);
   --color-vb-accent: var(--vb-accent-raw);
   --color-vb-accent-tint: var(--accent-tint);
+  /* 青色点缀（React 岛内用 text-vb-cyan / bg-vb-cyan-tint） */
+  --color-vb-cyan: var(--vb-cyan);
+  --color-vb-cyan-strong: var(--vb-cyan-strong);
+  --color-vb-cyan-tint: var(--vb-cyan-tint);
+  --color-vb-cyan-contrast: var(--vb-cyan-contrast);
   --color-vb-running: var(--st-running);
   --color-vb-done: var(--st-done);
   --color-vb-waiting: var(--st-waiting);

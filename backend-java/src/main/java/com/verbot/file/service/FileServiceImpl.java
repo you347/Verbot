@@ -84,18 +84,68 @@ public class FileServiceImpl implements FileService {
     /** 上传落盘根目录（绝对化 + 归一化，已去除结尾分隔符）。 */
     private final Path uploadRoot;
 
+    /** 目录浏览允许根白名单（canonical 路径）；配置为空时默认当前用户主目录。 */
+    private final List<Path> browseAllowedRoots;
+
     @Autowired
     public FileServiceImpl(UploadedFileMapper uploadedFileMapper,
                            WorkspaceFileAccess workspaceFileAccess,
-                           @Value("${verbot.file.upload-dir}") String uploadDir) {
+                           @Value("${verbot.file.upload-dir}") String uploadDir,
+                           @Value("${verbot.file.browse-roots:${verbot.workspace.allowed-roots:}}")
+                           String browseRoots) {
         this.uploadedFileMapper = uploadedFileMapper;
         this.workspaceFileAccess = workspaceFileAccess;
         this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
+        this.browseAllowedRoots = parseBrowseRoots(browseRoots);
     }
 
     /** 兼容既有单测（不使用工作区能力时 workspace 访问器可为 null）。 */
     public FileServiceImpl(UploadedFileMapper uploadedFileMapper, String uploadDir) {
-        this(uploadedFileMapper, null, uploadDir);
+        this(uploadedFileMapper, null, uploadDir, uploadDir);
+    }
+
+    private static List<Path> parseBrowseRoots(String raw) {
+        List<String> tokens = new ArrayList<>();
+        if (raw != null && !raw.isBlank()) {
+            for (String token : raw.split("[;,\\r\\n]")) {
+                String trimmed = token.trim();
+                if (!trimmed.isEmpty()) {
+                    tokens.add(trimmed);
+                }
+            }
+        }
+        if (tokens.isEmpty()) {
+            String home = System.getProperty("user.home");
+            if (home != null && !home.isBlank()) {
+                tokens.add(home);
+            }
+        }
+        List<Path> roots = new ArrayList<>();
+        for (String token : tokens) {
+            try {
+                Path path = Paths.get(token).toAbsolutePath().normalize();
+                if (!Files.isDirectory(path)) {
+                    log.warn("忽略不存在/非目录的浏览允许根配置：{}", token);
+                    continue;
+                }
+                Path real = path.toRealPath();
+                if (!roots.contains(real)) {
+                    roots.add(real);
+                }
+            } catch (IOException | RuntimeException e) {
+                log.warn("忽略非法的浏览允许根配置：{}", token);
+            }
+        }
+        return List.copyOf(roots);
+    }
+
+    private boolean isWithinBrowseRoots(Path realPath) {
+        for (Path root : browseAllowedRoots) {
+            if (realPath.startsWith(root)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -213,17 +263,36 @@ public class FileServiceImpl implements FileService {
             return listRoots();
         }
 
-        Path dir;
+        String trimmed = path.trim();
+        if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "不支持 UNC/网络路径");
+        }
+        Path lexical;
         try {
-            dir = Paths.get(path.trim()).toAbsolutePath().normalize();
+            lexical = Paths.get(trimmed);
         } catch (RuntimeException e) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "路径非法");
         }
-        if (!Files.exists(dir)) {
+        if (!lexical.isAbsolute()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "路径必须是绝对路径");
+        }
+        lexical = lexical.normalize();
+        if (!Files.exists(lexical)) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "路径不存在");
         }
-        if (!Files.isDirectory(dir)) {
+        if (!Files.isDirectory(lexical)) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "路径不是目录");
+        }
+        Path dir;
+        try {
+            // realpath 防止通过符号链接/junction 逃逸出允许根
+            dir = lexical.toRealPath();
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "目录不可访问");
+        }
+        if (!isWithinBrowseRoots(dir)) {
+            log.warn("目录浏览越界，拒绝：{}", dir);
+            throw new BusinessException(ResultCode.PARAM_INVALID, "目录不在允许浏览的根目录内");
         }
 
         List<FileBrowseEntry> entries = new ArrayList<>();
@@ -232,10 +301,14 @@ public class FileServiceImpl implements FileService {
             List<Path> dirs = new ArrayList<>();
             for (Path child : stream) {
                 try {
-                    if (!Files.isDirectory(child)) {
+                    if (Files.isSymbolicLink(child) || !Files.isDirectory(child)) {
                         continue;
                     }
-                } catch (SecurityException ignored) {
+                    Path realChild = child.toRealPath();
+                    if (!isWithinBrowseRoots(realChild)) {
+                        continue;
+                    }
+                } catch (IOException | SecurityException ignored) {
                     continue;
                 }
                 String name = child.getFileName() == null ? "" : child.getFileName().toString();
@@ -259,30 +332,23 @@ public class FileServiceImpl implements FileService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "目录不可访问");
         }
 
+        // 父路径不得越过允许根：到达允许根时隐藏上级路径
         Path parent = dir.getParent();
+        String parentPath = parent != null && isWithinBrowseRoots(parent.normalize()) ? parent.toString() : null;
         return new FileBrowseData(
                 dir.toString(),
-                parent == null ? null : parent.toString(),
+                parentPath,
                 entries,
                 truncated);
     }
 
-    /** 根列表：Windows 返回就绪盘符；Unix 返回 {@code /}。 */
+    /** 根列表：仅暴露配置的允许根（白名单），不枚举整机磁盘内容。 */
     private FileBrowseData listRoots() {
         List<FileBrowseEntry> entries = new ArrayList<>();
-        File[] roots = File.listRoots();
-        if (roots != null) {
-            for (File root : roots) {
-                if (!root.exists()) {
-                    continue;
-                }
-                String name = root.getPath();
-                // 去掉结尾分隔符，展示更干净（C:\ -> C:）
-                String display = name.length() > 1 && (name.endsWith("\\") || name.endsWith("/"))
-                        ? name.substring(0, name.length() - 1)
-                        : name;
-                entries.add(new FileBrowseEntry(display, root.getAbsolutePath(), true));
-            }
+        for (Path root : browseAllowedRoots) {
+            Path fileName = root.getFileName();
+            String display = fileName == null ? root.toString() : fileName.toString();
+            entries.add(new FileBrowseEntry(display, root.toString(), true));
         }
         entries.sort(Comparator.comparing(FileBrowseEntry::getPath));
         return new FileBrowseData("", null, entries, false);

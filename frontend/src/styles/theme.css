@@ -69,6 +69,16 @@
   /* 主色实底上的字：亮灰底必须配深字 */
   --accent-contrast: #0d0d0d;
 
+  /* 品牌点缀色（beUI 青）：只用于选中态 / 进度 / AI 态，不做大面积底色。
+     beui.css 的 --accent 直接引用它，保证 Vue 与 React 岛是同一枚青色。 */
+  --vb-cyan: oklch(80% 0.18 195);
+  --vb-cyan-strong: oklch(86% 0.15 195);
+  --vb-cyan-tint: color-mix(in srgb, var(--vb-cyan) 14%, transparent);
+  --vb-cyan-tint-strong: color-mix(in srgb, var(--vb-cyan) 24%, transparent);
+  --vb-cyan-contrast: #062126;
+  --vb-cyan-glow: 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 34%, transparent),
+    0 8px 24px color-mix(in srgb, var(--vb-cyan) 14%, transparent);
+
   /* 状态色：语义不变（绿=执行中 黄=等待 蓝=完成 红=错误 灰=空闲） */
   --st-idle: #667c8d;
   --st-running: #2fd08a;
@@ -125,6 +135,12 @@
   --surface-hover: #f7f7f7;
   --surface-elevated: #ffffff;
 
+  /* 旧版 -1 后缀命名兼容（同暗色主题）：浅色主题也必须指向当前语义令牌，
+     否则 TaskDrawer / ProjectTree 等会落到暗色兜底值，出现浅底浅字。 */
+  --text-1: var(--text);
+  --surface-1: var(--surface);
+  --border-1: var(--border);
+
   /* 左侧栏：clone light:bg-[#f9f9f9] */
   --shell-bg: #f9f9f9;
   --shell-border: rgba(0, 0, 0, 0.06);
@@ -154,6 +170,15 @@
   --vb-accent-raw: #0d0d0d;
   --glow-accent: 0 0 0 1px rgba(13, 13, 13, 0.18), 0 8px 20px rgba(0, 0, 0, 0.08);
   --accent-contrast: #ffffff;
+
+  /* 品牌点缀色（beUI 青）：浅色主题压深一档，保证白底上仍有足够对比 */
+  --vb-cyan: oklch(62% 0.14 195);
+  --vb-cyan-strong: oklch(55% 0.14 195);
+  --vb-cyan-tint: color-mix(in srgb, var(--vb-cyan) 11%, transparent);
+  --vb-cyan-tint-strong: color-mix(in srgb, var(--vb-cyan) 18%, transparent);
+  --vb-cyan-contrast: #062126;
+  --vb-cyan-glow: 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 28%, transparent),
+    0 8px 24px color-mix(in srgb, var(--vb-cyan) 10%, transparent);
 
   --st-idle: #7e8a96;
   --st-running: #0f8a5f;

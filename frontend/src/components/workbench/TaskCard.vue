@@ -308,11 +308,17 @@ function open_drawer(): void {
 .se-task-card {
   /* 流光边框（BorderBeam）以本卡为定位父级：绝对铺满、不吃指针事件 */
   position: relative;
-  border: 1px solid var(--border-1, color-mix(in srgb, currentColor 12%, transparent));
-  border-radius: var(--radius-md, 10px);
-  background: var(--surface-2, transparent);
-  color: var(--text-1, inherit);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  color: var(--text);
   overflow: hidden;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+/* 当前轮：与消息流里的轮次分隔卡同一套青色语义 */
+.se-task-card.is-current {
+  border-color: color-mix(in srgb, var(--vb-cyan) 38%, var(--border));
 }
 
 .se-task-card.is-superseded {
@@ -324,22 +330,30 @@ function open_drawer(): void {
 .se-task-card__head-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .se-task-card__head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   flex: 1;
   min-width: 0;
-  padding: 8px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 120ms ease;
+}
+.se-task-card__head:hover {
+  background: var(--surface-hover);
+}
+.se-task-card__head:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--vb-cyan) 55%, transparent);
+  outline-offset: -2px;
 }
 
 /* 当前轮停止/重试：几何照 SessionTopBar .tb-btn，缩到卡内 28px */
@@ -348,7 +362,7 @@ function open_drawer(): void {
   align-items: center;
   gap: 6px;
   flex: none;
-  padding-right: 10px;
+  padding-right: var(--sp-3);
 }
 
 .se-task-card__act {
@@ -358,11 +372,11 @@ function open_drawer(): void {
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
-  border-radius: var(--radius-pill, 999px);
+  border-radius: var(--radius-pill);
   background: transparent;
   font-family: inherit;
   font-size: 12px;
-  color: var(--text-2, #b4b4b4);
+  color: var(--text-2);
   cursor: pointer;
   white-space: nowrap;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -396,21 +410,21 @@ function open_drawer(): void {
 .se-task-card__stopped {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
   height: 28px;
   padding: 0 10px;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--st-done-tint, rgba(91, 155, 255, 0.12));
+  border-radius: var(--radius-pill);
+  background: var(--st-done-tint);
   font-size: 12px;
-  color: var(--st-done, #5b9bff);
+  color: var(--st-done);
   white-space: nowrap;
 }
 
 .se-task-card__stop-error {
   margin: 0;
-  padding: 0 12px 8px;
+  padding: 0 var(--sp-3) var(--sp-2);
   font-size: 12px;
-  color: var(--st-error, #ff5a47);
+  color: var(--st-error);
 }
 
 @keyframes se-act-pulse {
@@ -447,16 +461,16 @@ function open_drawer(): void {
 }
 
 .se-task-card__badge {
-  padding: 1px 6px;
-  border-radius: 999px;
+  padding: 1px var(--sp-2);
+  border-radius: var(--radius-pill);
   font-size: 11px;
-  background: var(--surface-3, rgba(127, 127, 127, 0.16));
-  color: var(--text-3, #9b9b9b);
+  background: var(--surface-3);
+  color: var(--text-3);
 }
 
 .se-task-card__status {
-  padding: 1px 6px;
-  border-radius: 999px;
+  padding: 1px var(--sp-2);
+  border-radius: var(--radius-pill);
   font-size: 11px;
 }
 
@@ -476,22 +490,22 @@ function open_drawer(): void {
 }
 
 .se-task-card__body {
-  padding: 4px 12px 10px;
-  border-top: 1px solid var(--border-1, color-mix(in srgb, currentColor 10%, transparent));
+  padding: var(--sp-1) var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--border);
 }
 
 .se-task-card__steps {
   list-style: none;
-  margin: 6px 0;
+  margin: var(--sp-2) 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .se-task-card__step {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   align-items: baseline;
   font-size: 12px;
 }
@@ -527,18 +541,19 @@ function open_drawer(): void {
 
 .se-task-card__empty,
 .se-task-card__error {
-  margin: 6px 0;
+  margin: var(--sp-2) 0;
   font-size: 12px;
-  color: var(--text-3, #9b9b9b);
+  color: var(--text-3);
 }
 
 .se-task-card__error {
-  color: var(--st-error, #ff5a47);
+  color: var(--st-error);
 }
 
 .se-task-card__acts {
   display: flex;
-  gap: 12px;
+  gap: var(--sp-3);
+  padding-top: var(--sp-1);
 }
 
 .se-task-card__link {
@@ -547,7 +562,7 @@ function open_drawer(): void {
   padding: 0;
   font: inherit;
   font-size: 12px;
-  color: var(--accent, #4c9aff);
+  color: var(--vb-cyan);
   cursor: pointer;
 }
 
@@ -557,7 +572,7 @@ function open_drawer(): void {
 }
 
 .se-task-card__clarify {
-  margin-top: 8px;
+  margin-top: var(--sp-2);
 }
 
 /* 触屏：卡内停止/重试补到 44px 热区 */
@@ -568,6 +583,10 @@ function open_drawer(): void {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .se-task-card,
+  .se-task-card__head {
+    transition: none;
+  }
   .se-task-card__arrow {
     transition: none;
   }

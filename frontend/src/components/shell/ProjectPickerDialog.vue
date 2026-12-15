@@ -89,7 +89,7 @@ function pick(): void {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   border-radius: 10px;
   background: transparent;
   color: inherit;
@@ -97,11 +97,11 @@ function pick(): void {
   text-align: left;
 }
 .pp__row:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.05));
+  background: var(--surface-hover, rgba(255, 255, 255, 0.05));
 }
 .pp__row.is-active {
-  border-color: var(--accent, #6ea8fe);
-  background: var(--accent-soft, rgba(110, 168, 254, 0.12));
+  border-color: color-mix(in srgb, var(--vb-cyan) 42%, transparent);
+  background: var(--vb-cyan-tint);
 }
 .pp__name {
   font-size: 13px;

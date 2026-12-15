@@ -12,8 +12,15 @@ import { http } from './request'
 /* 类型定义（字段与 java-api.yaml schema 逐字对齐）                            */
 /* -------------------------------------------------------------------------- */
 
-/** 验证码用途：register / login / reset_password / bind_email */
-export type VerificationScene = 'register' | 'login' | 'reset_password' | 'bind_email'
+/** 验证码用途：register / login / reset_password / bind_email / bind_phone / unbind_phone / unbind_email */
+export type VerificationScene =
+  | 'register'
+  | 'login'
+  | 'reset_password'
+  | 'bind_email'
+  | 'bind_phone'
+  | 'unbind_phone'
+  | 'unbind_email'
 
 export type TargetType = 'phone' | 'email'
 
@@ -27,14 +34,16 @@ export interface SendCodeRequest {
   area_code?: string
 }
 
-/** POST /api/v1/auth/register 请求体（username/password/phone/phone_code 必填，email 可选） */
+/** POST /api/v1/auth/register 请求体（手机号或邮箱二选一验证，均不强制绑定） */
 export interface RegisterRequest {
   username: string
   password: string
-  phone: string
-  phone_code: string
-  /** 推荐绑定，用户可跳过 */
+  /** 手机号（可选；填写时需同时提供 phone_code） */
+  phone?: string
+  phone_code?: string
+  /** 邮箱（可选；未填手机号时需同时提供 email_code） */
   email?: string
+  email_code?: string
   /** 生日 YYYY-MM-DD（可选；填写时必须早于今天且年龄大于 8 岁） */
   birthday?: string
 }
@@ -43,7 +52,8 @@ export interface RegisterRequest {
 export interface RegisterData {
   user_id: number
   username: string
-  phone: string
+  /** 未绑定手机号时为 null */
+  phone: string | null
   token: string
   /** Token 有效期（秒） */
   expires_in: number
@@ -96,10 +106,12 @@ export interface ChangePasswordRequest {
   new_password: string
 }
 
-/** POST /api/v1/auth/reset-password 请求体 */
+/** POST /api/v1/auth/reset-password 请求体（手机号或邮箱二选一 + 对应验证码） */
 export interface ResetPasswordRequest {
-  phone: string
-  phone_code: string
+  phone?: string
+  phone_code?: string
+  email?: string
+  email_code?: string
   new_password: string
 }
 
@@ -107,6 +119,39 @@ export interface ResetPasswordRequest {
 export interface BindEmailRequest {
   email: string
   email_code: string
+}
+
+/** POST /api/v1/auth/bind-phone 请求体 */
+export interface BindPhoneRequest {
+  phone: string
+  phone_code: string
+  area_code?: string
+}
+
+/** POST /api/v1/auth/unbind-phone 请求体 */
+export interface UnbindPhoneRequest {
+  phone_code: string
+}
+
+/** POST /api/v1/auth/unbind-email 请求体 */
+export interface UnbindEmailRequest {
+  email_code: string
+}
+
+/** 登录会话条目（GET /api/v1/auth/sessions 的 data.sessions 元素） */
+export interface LoginSession {
+  session_id: string
+  current: boolean
+  created_at: string
+  last_active_at: string
+  expires_at: string
+  ip: string
+  user_agent: string
+}
+
+/** GET /api/v1/auth/sessions 响应 data */
+export interface SessionListData {
+  sessions: LoginSession[]
 }
 
 /** GET /api/v1/auth/check-phone 响应 data */
@@ -230,12 +275,17 @@ export function refreshToken(): Promise<TokenData> {
   return http.post<TokenData>('/api/v1/auth/refresh')
 }
 
+/** 退出当前设备登录（服务端吊销 Token 与刷新凭证） */
+export function logout(): Promise<null> {
+  return http.post<null>('/api/v1/auth/logout', undefined, { silent: true })
+}
+
 /** 修改密码（旧密码 + 新密码） */
 export function changePassword(payload: ChangePasswordRequest): Promise<null> {
   return http.put<null>('/api/v1/auth/password', payload)
 }
 
-/** 手机验证码重置密码 */
+/** 通过手机号或邮箱验证码重置密码 */
 export function resetPassword(payload: ResetPasswordRequest): Promise<null> {
   return http.post<null>('/api/v1/auth/reset-password', payload)
 }
@@ -243,6 +293,36 @@ export function resetPassword(payload: ResetPasswordRequest): Promise<null> {
 /** 绑定邮箱（email + email_code） */
 export function bindEmail(payload: BindEmailRequest): Promise<null> {
   return http.post<null>('/api/v1/auth/bind-email', payload)
+}
+
+/** 绑定手机号（phone + phone_code，type=bind_phone） */
+export function bindPhone(payload: BindPhoneRequest): Promise<null> {
+  return http.post<null>('/api/v1/auth/bind-phone', payload)
+}
+
+/** 解绑手机号（当前手机验证码，type=unbind_phone；账号需已绑定邮箱） */
+export function unbindPhone(payload: UnbindPhoneRequest): Promise<null> {
+  return http.post<null>('/api/v1/auth/unbind-phone', payload)
+}
+
+/** 解绑邮箱（当前邮箱验证码，type=unbind_email；账号需已绑定手机号） */
+export function unbindEmail(payload: UnbindEmailRequest): Promise<null> {
+  return http.post<null>('/api/v1/auth/unbind-email', payload)
+}
+
+/** 列出当前用户有效登录会话 */
+export function listSessions(): Promise<SessionListData> {
+  return http.get<SessionListData>('/api/v1/auth/sessions')
+}
+
+/** 踢出指定登录会话 */
+export function revokeSession(sessionId: string): Promise<null> {
+  return http.delete<null>(`/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`)
+}
+
+/** 下线当前用户全部会话 */
+export function revokeAllSessions(): Promise<null> {
+  return http.delete<null>('/api/v1/auth/sessions')
 }
 
 /** 检查手机号是否已注册（silent：探测类请求，不弹全局错误提示） */

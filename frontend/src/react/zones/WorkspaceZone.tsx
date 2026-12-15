@@ -50,6 +50,9 @@ import OutputZone from "@/react/zones/OutputZone";
 import SideChatZone from "@/react/zones/SideChatZone";
 import SpecZone from "@/react/zones/SpecZone";
 import TerminalZone from "@/react/zones/TerminalZone";
+import DiffView from "@/react/beui-host/adapters/DiffView";
+import TerminalResult from "@/react/beui-host/adapters/TerminalResult";
+import type { DiffLine } from "@/react/chat/types";
 import {
   register_workspace_commands,
   type WorkspaceCommands,
@@ -85,7 +88,15 @@ export type TabKind =
   | "spec"
   | "changes"
   | "terminal"
+  | "terminal-result"
+  | "diff"
   | "sites";
+
+export interface TerminalResultPayload {
+  command: string;
+  output: string;
+  exitCode?: number;
+}
 
 interface WorkspaceTab {
   id: string;
@@ -94,8 +105,16 @@ interface WorkspaceTab {
   closable: boolean;
   file_task_id?: number;
   file_path?: string;
+  /** 文件预览定位行（1-based） */
+  file_line?: number;
   browser_url?: string;
   output?: OutputItem;
+  /** 对话终端块在右侧面板的独立展示（命令 + 输出 + 退出码） */
+  terminal_result?: TerminalResultPayload;
+  /** 对话 Diff 块在右侧面板的独立展示 */
+  diff_path?: string;
+  diff_language?: string;
+  diff_lines?: DiffLine[];
 }
 
 interface WorkspaceState {
@@ -132,7 +151,14 @@ function workspace_reducer(state: WorkspaceState, action: WorkspaceAction): Work
   switch (action.type) {
     case "add": {
       if (state.tabs.some((tab) => tab.id === action.tab.id)) {
-        return action.activate ? { ...state, active_id: action.tab.id } : state;
+        // 同一资源重复打开：复用标签，同时更新定位行等最新载荷
+        return {
+          ...state,
+          tabs: state.tabs.map((tab) =>
+            tab.id === action.tab.id ? { ...tab, ...action.tab } : tab
+          ),
+          active_id: action.activate ? action.tab.id : state.active_id,
+        };
       }
       return {
         tabs: [...state.tabs, action.tab],
@@ -284,9 +310,49 @@ export default function WorkspaceZone({
   const suppress_tab_click = useRef(false);
   const [spec_seed, set_spec_seed] = useState("");
   const reduce_motion = useReducedMotion();
+  const [panel_width, set_panel_width] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("verbot.workspace.width"));
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 760) return saved;
+    } catch {
+      /* ignore */
+    }
+    return 420;
+  });
+  const [resizing, set_resizing] = useState(false);
+
+  // 拖拽左边缘调宽（320–760px），窄屏 overlay 时不参与
+  function start_resize(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (overlay) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const start_x = event.clientX;
+    const start_width = panel_width;
+    let latest_width = start_width;
+    set_resizing(true);
+    const on_move = (move: PointerEvent): void => {
+      const next = Math.min(760, Math.max(320, start_width + (start_x - move.clientX)));
+      latest_width = next;
+      set_panel_width(next);
+    };
+    const on_up = (): void => {
+      set_resizing(false);
+      window.removeEventListener("pointermove", on_move);
+      window.removeEventListener("pointerup", on_up);
+      window.removeEventListener("pointercancel", on_up);
+      try {
+        localStorage.setItem("verbot.workspace.width", String(latest_width));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener("pointermove", on_move);
+    window.addEventListener("pointerup", on_up);
+    window.addEventListener("pointercancel", on_up);
+  }
 
   // 展开：带轻微过冲的弹簧（Q弹）；收起：短促缓出，避免宽度回弹产生抖动
-  const width_transition = reduce_motion
+  const width_transition = reduce_motion || resizing
     ? { duration: 0 }
     : visible
       ? { type: "spring" as const, stiffness: 340, damping: 26, mass: 0.9 }
@@ -394,7 +460,11 @@ export default function WorkspaceZone({
     add_tab({ id: "browser:new", kind: "browser", title: "浏览器", closable: true });
   }
 
-  function open_file(path: string, target_task_id: number | null = task?.id ?? null): void {
+  function open_file(
+    path: string,
+    target_task_id: number | null = task?.id ?? null,
+    line?: number,
+  ): void {
     if (target_task_id == null) {
       ElMessage.info("请先选择任务");
       return;
@@ -406,6 +476,34 @@ export default function WorkspaceZone({
       closable: true,
       file_task_id: target_task_id,
       file_path: path,
+      file_line: typeof line === "number" && line > 0 ? line : undefined,
+    });
+  }
+
+  function open_diff(
+    path: string,
+    language: string,
+    lines: DiffLine[],
+  ): void {
+    add_tab({
+      id: `diff:${path}`,
+      kind: "diff",
+      title: `Diff · ${file_basename(path)}`,
+      closable: true,
+      diff_path: path,
+      diff_language: language,
+      diff_lines: lines,
+    });
+  }
+
+  function open_terminal_result(payload: TerminalResultPayload): void {
+    const title = payload.command.trim().split(/\s+/)[0] || "终端";
+    add_tab({
+      id: `terminal-result:${payload.command}`,
+      kind: "terminal-result",
+      title: `终端 · ${title}`,
+      closable: true,
+      terminal_result: payload,
     });
   }
 
@@ -436,11 +534,17 @@ export default function WorkspaceZone({
       }
     }
     while (path.startsWith("./")) path = path.slice(2);
+    let line: number | undefined;
+    const line_match = path.match(/:(\d+)(?::\d+)?$/);
+    if (line_match) {
+      line = Number(line_match[1]);
+      path = path.slice(0, line_match.index);
+    }
     if (path.startsWith("/")) {
       ElMessage.warning("该文件不在当前工作区内");
       return;
     }
-    open_file(path);
+    open_file(path, task?.id ?? null, line);
   }
 
   /* ------------------------------ 工作区 / 外部打开 ------------------------------ */
@@ -512,6 +616,11 @@ export default function WorkspaceZone({
   }
 
   async function open_external_url(url: string, title = "Verbot 预览"): Promise<void> {
+    if (!is_desktop() && /^https?:\/\//i.test(url)) {
+      const opened = window.open(url, "_blank", "noopener,noreferrer");
+      if (!opened) ElMessage.warning("浏览器拦截了新标签，请允许弹出窗口");
+      return;
+    }
     const result = await desktop_open_preview_window(url, title);
     if (!result.ok) {
       ElMessage.error(result.error || "打开外部窗口失败");
@@ -691,6 +800,8 @@ export default function WorkspaceZone({
     open_spec,
     open_browser,
     open_file,
+    open_diff,
+    open_terminal_result,
     open_output,
     open_link,
     open_workspace: () => void on_open_workspace(),
@@ -763,7 +874,7 @@ export default function WorkspaceZone({
           <div className="min-w-0 flex-1">
             <VueIsland
               component={load_file_view}
-              props={{ task_id: file_task_id, path: file_path }}
+              props={{ task_id: file_task_id, path: file_path, line: tab.file_line }}
               on={{ onDownload: () => void download_file(tab) }}
             />
           </div>
@@ -818,6 +929,32 @@ export default function WorkspaceZone({
     if (tab.kind === "terminal" && task) {
       return <TerminalZone task_id={task.id} />;
     }
+    if (tab.kind === "terminal-result" && tab.terminal_result) {
+      return (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <TerminalResult
+            command={tab.terminal_result.command}
+            stdout={tab.terminal_result.output}
+            exit_code={tab.terminal_result.exitCode ?? null}
+          />
+        </div>
+      );
+    }
+    if (tab.kind === "diff" && tab.diff_lines) {
+      return (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <DiffView
+            file={tab.diff_path ?? ""}
+            rows={tab.diff_lines.map((line) => ({
+              kind: line.type === "add" ? "add" : line.type === "del" ? "del" : "same",
+              left_no: line.oldLine ?? null,
+              right_no: line.newLine ?? null,
+              text: line.content,
+            }))}
+          />
+        </div>
+      );
+    }
     if (tab.kind === "sites" && task) {
       return (
         <DeploySitesZone
@@ -835,7 +972,7 @@ export default function WorkspaceZone({
     <motion.aside
       initial={false}
       animate={{
-        width: overlay ? "100%" : visible ? 420 : 0,
+        width: overlay ? "100%" : visible ? panel_width : 0,
         borderLeftWidth: overlay || !visible ? 0 : 1,
       }}
       transition={width_transition}
@@ -846,13 +983,23 @@ export default function WorkspaceZone({
         overlay && "h-full w-full",
       )}
     >
+      {!overlay && visible ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整右侧面板宽度"
+          title="拖动调整宽度（320–760px）"
+          onPointerDown={start_resize}
+          className="absolute inset-y-0 left-0 z-20 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-vb-accent/40"
+        />
+      ) : null}
       <motion.div
         initial={false}
         animate={{ x: visible ? 0 : 32, opacity: visible ? 1 : 0 }}
         transition={content_transition}
+        style={{ width: overlay ? "100%" : `${panel_width}px` }}
         className={cn(
           "flex h-full min-h-0 flex-none flex-col",
-          overlay ? "w-full" : "w-[420px]",
         )}
       >
       <div className="flex h-[var(--topbar-h,52px)] shrink-0 items-center gap-1.5 border-b border-vb-border py-0 pl-2.5 pr-2">
@@ -1005,6 +1152,9 @@ export default function WorkspaceZone({
       {!state.tabs.length ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 py-6">
           <p className="m-0 text-[14px] font-semibold text-vb-text">从这里开始</p>
+          <p className="m-0 max-w-[300px] text-center text-[12px] leading-5 text-vb-text-3">
+            正文中的文件路径、链接、终端输出与 Diff 都可以点击，在这里以标签页打开查看。
+          </p>
           <div className="grid w-full max-w-[320px] grid-cols-3 gap-1.5">
             {start_items.map((item) => (
               <button

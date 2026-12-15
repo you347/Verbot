@@ -214,9 +214,9 @@ function start_edit(): void {
 .ph__tag {
   padding: 1px 8px;
   border-radius: var(--radius-pill, 999px);
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  background: var(--vb-cyan-tint);
   font-size: 12px;
-  color: var(--text-2, #b4b4b4);
+  color: var(--vb-cyan);
 }
 .ph__hash {
   font-family: var(--font-mono);
@@ -244,8 +244,8 @@ function start_edit(): void {
   color: var(--st-waiting, #e3a72f);
 }
 .inline-note--updated {
-  background: var(--accent-tint, rgba(90, 160, 255, 0.16));
-  color: var(--accent, #5aa0ff);
+  background: var(--vb-cyan-tint);
+  color: var(--vb-cyan);
 }
 
 .inline-error {
@@ -398,7 +398,7 @@ function start_edit(): void {
   cursor: pointer;
 }
 .edit-add:hover {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--vb-cyan) 45%, var(--border));
   color: var(--text, #ececec);
 }
 

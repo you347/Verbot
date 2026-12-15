@@ -56,6 +56,24 @@ class TestAllowedRoots:
         assert settings.sandbox_temp_path in roots
         assert tmp_path.resolve() in [r.expanduser().resolve(strict=False) for r in roots]
 
+    def test_temp_root_scoped_by_task_context(self) -> None:
+        from app.jobs.context import (
+            ToolCallContext,
+            reset_tool_call_context,
+            set_tool_call_context,
+        )
+
+        token = set_tool_call_context(
+            ToolCallContext(user_id=1, task_id=42, run_id="r1", tool_call_id="c1")
+        )
+        try:
+            roots = default_allowed_roots()
+        finally:
+            reset_tool_call_context(token)
+        expected = (settings.sandbox_temp_path / "tasks" / "42").resolve(strict=False)
+        assert expected in roots
+        assert settings.sandbox_temp_path not in roots
+
 
 class TestFileTypeGuard:
     @pytest.mark.parametrize("ext", [".exe", ".bat", ".ps1", ".cmd", ".com", ".scr"])

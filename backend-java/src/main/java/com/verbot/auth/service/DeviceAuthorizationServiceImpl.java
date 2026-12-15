@@ -126,10 +126,20 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
         if (STATUS_APPROVED.equals(entity.getStatus()) && userId == entity.getUserId()) {
             return;
         }
-        entity.setUserId(userId);
-        entity.setStatus(STATUS_APPROVED);
-        entity.setApprovedAt(LocalDateTime.now());
-        deviceAuthorizationMapper.updateById(entity);
+        if (!STATUS_PENDING.equals(entity.getStatus())) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "授权码不可用");
+        }
+        // 条件更新：并发确认时只有一个请求生效，且过期后不能再确认
+        LocalDateTime now = LocalDateTime.now();
+        int updated = deviceAuthorizationMapper.approveIfPending(entity.getId(), userId, now);
+        if (updated == 0) {
+            DeviceAuthorization latest = deviceAuthorizationMapper.selectById(entity.getId());
+            if (latest != null && STATUS_APPROVED.equals(latest.getStatus())
+                    && latest.getUserId() != null && latest.getUserId() == userId) {
+                return;
+            }
+            throw new BusinessException(ResultCode.NOT_FOUND, "授权码已失效");
+        }
     }
 
     @Override
@@ -185,12 +195,15 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
             return DeviceTokenData.of(STATUS_DENIED);
         }
 
+        // 先原子消费授权码，再签发 Token：并发轮询只有一个请求能成功
+        LocalDateTime now = LocalDateTime.now();
+        int consumed = deviceAuthorizationMapper.consumeIfApproved(entity.getId(), now);
+        if (consumed != 1) {
+            return DeviceTokenData.of(STATUS_EXPIRED);
+        }
         StpUtil.login(user.getId());
         String token = StpUtil.getTokenValue();
         authSessionService.recordToken(token, user.getId());
-        entity.setStatus(STATUS_CONSUMED);
-        entity.setConsumedAt(LocalDateTime.now());
-        deviceAuthorizationMapper.updateById(entity);
         return DeviceTokenData.approved(token, user.getId(), user.getUsername(), resolveExpiresIn());
     }
 

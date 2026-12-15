@@ -295,6 +295,12 @@ class TaskExecuteRequest(BaseModel):
     run_id: Optional[str] = Field(default=None, description="运行 ID（task_runs.run_id）")
     agent_config: AgentConfig = Field(description="Agent 完整配置")
     input_text: str = Field(description="用户输入")
+    #: 任务附件（Java tasks.attachments）：type=file 携带 path，type=skill/output 携带 id。
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list,
+        max_length=20,
+        description="任务附件列表",
+    )
     command_mode: CommandMode = Field(description="命令模式：plan/goal")
     workspace_path: str = Field(description="工作区路径")
     #: token 预算（None = 不限制）。Java 侧 tasks.token_budget 下发；达 80% 提示，达 100% 停止。

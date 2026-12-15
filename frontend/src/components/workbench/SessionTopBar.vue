@@ -66,6 +66,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   toggle_tracker: []
   toggle_sidebar: []
+  reset_session: []
 }>()
 
 /** 八态映射：唯一定义处（标签与色调，不依赖别处猜测） */
@@ -273,6 +274,16 @@ function on_sync_retry(): void {
         <span v-if="state_view.detail" class="now__detail">{{ state_view.detail }}</span>
       </span>
 
+      <!-- 重置会话：清空本地持久化并回到初始空态 -->
+      <button
+        type="button"
+        class="tb-reset"
+        title="清空当前会话的本地消息记录并回到初始状态"
+        @click="emit('reset_session')"
+      >
+        重置会话
+      </button>
+
       <!-- 追踪面板开关（≥1320 内嵌 / <1320 抽屉） -->
       <button
         v-if="show_tracker"
@@ -359,8 +370,25 @@ function on_sync_retry(): void {
   color: var(--text, #ececec);
 }
 .tb-icon.is-on {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  background: var(--vb-cyan-tint);
+  color: var(--vb-cyan);
+}
+.tb-reset {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--text-2, #b4b4b4);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.tb-reset:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
   color: var(--text, #ececec);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.22));
 }
 .topbar__menu {
   /* 桌面端也显示：作为左侧栏折叠开关的顶部入口 */

@@ -47,6 +47,29 @@ def test_estimate_messages_tokens_adds_overhead() -> None:
     assert estimate_messages_tokens(messages) == (1 + 4) + (2 + 4)
 
 
+def test_estimate_messages_tokens_includes_tool_call_arguments() -> None:
+    args = "x" * 4000
+    message = _assistant(
+        "",
+        [
+            {
+                "id": "call_1",
+                "function": {"name": "write_file", "arguments": args},
+            }
+        ],
+    )
+    plain = _assistant("")
+    assert estimate_messages_tokens([message]) > estimate_messages_tokens([plain]) + 900
+
+
+def test_estimate_messages_tokens_counts_tool_results_and_system() -> None:
+    messages = [
+        _system("S" * 2000),
+        _tool("R" * 8000, "c1"),
+    ]
+    assert estimate_messages_tokens(messages) >= 500 + 2000
+
+
 def test_noop_below_trigger() -> None:
     messages = [_system(), _user("small"), _assistant("small reply")]
     config = BudgetConfig(max_tokens=100_000, keep_recent=2)

@@ -61,7 +61,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useModelStore } from '@/stores/model'
 import { useTaskStore } from '@/stores/task'
 import { useEventTraceStore } from '@/stores/eventTrace'
-import { compareMessageTime, useSessionStore } from '@/stores/session'
+import { useSessionStore } from '@/stores/session'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { useProjectStore } from '@/stores/project'
@@ -459,21 +459,28 @@ const messages = computed<WorkbenchMessage[]>(() => {
     role: m.role,
     content: m.content,
     created_at: m.created_at,
+    status: m.status,
+    seq: m.seq,
+    createdAt: Number.isNaN(Date.parse(m.created_at)) ? undefined : Date.parse(m.created_at),
     metadata: m.metadata as WorkbenchMessageMetadata | undefined
   }))
   const task = task_store.current_task
   if (task && task.input_text && !list.some((m) => m.task_id === task.id && m.role === 'user')) {
     const st = session_store.tasks.find((t) => t.id === task.id)
-    list.push({
+    const synthetic: WorkbenchMessage = {
       id: -task.id,
       task_id: task.id,
       session_id: task.session_id ?? null,
       role: 'user',
       content: task.input_text,
       created_at: task.started_at ?? st?.created_at ?? new Date().toISOString(),
+      status: 'complete',
       metadata: { synthetic_instruction: true }
-    })
-    list.sort(compareMessageTime)
+    }
+    // 不按 createdAt 重排：插到同轮第一条消息之前，否则追加到末尾
+    const first_idx = list.findIndex((m) => m.task_id === task.id)
+    if (first_idx >= 0) list.splice(first_idx, 0, synthetic)
+    else list.push(synthetic)
   }
   return list
 })
@@ -831,7 +838,13 @@ async function load_outputs(): Promise<void> {
 /** 右栏工作区（浏览器式标签）：产出/文件/网页都在这里打开，不再用弹窗 */
 const right_workspace_ref = ref<{
   open_output: (output: OutputItem) => void
-  open_file: (path: string, task_id?: number | null) => void
+  open_file: (path: string, task_id?: number | null, line?: number) => void
+  open_diff: (path: string, language: string, lines: import('@/react/chat/types').DiffLine[]) => void
+  open_terminal_result: (payload: {
+    command: string
+    output: string
+    exitCode?: number
+  }) => void
   open_link: (url: string) => void
   open_task_tab: () => void
   open_files_tab: () => void
@@ -874,9 +887,54 @@ function apply_spec_to_composer(text: string): void {
   })
 }
 
+/** 确保右侧面板（桌面内嵌 / 窄屏抽屉）可见 */
+function ensure_workspace_visible(): void {
+  if (narrow.value) tracker_drawer.value = true
+  else tracker_visible.value = true
+}
+
 /** 会话消息里的链接：网页 → 浏览器标签；文件路径 → 文件标签 */
 function on_message_link(url: string): void {
-  right_workspace_ref.value?.open_link(url)
+  ensure_workspace_visible()
+  run_workspace_command((commands) => commands.open_link(url))
+}
+
+/** 正文行内文件 chip / 产物文件：在右侧文件标签打开并定位到行 */
+function on_message_open_file(path: string, line?: number): void {
+  ensure_workspace_visible()
+  run_workspace_command((commands) => {
+    if (line != null) commands.open_link(`${path}:${line}`)
+    else commands.open_link(path)
+  })
+}
+
+/** 正文 Diff 块：在右侧面板以 Diff 标签打开 */
+function on_message_open_diff(
+  path: string,
+  language: string,
+  lines: import('@/react/chat/types').DiffLine[]
+): void {
+  ensure_workspace_visible()
+  run_workspace_command((commands) => commands.open_diff(path, language, lines))
+}
+
+/** 正文终端块：在右侧面板以终端标签打开 */
+function on_message_open_terminal(payload: {
+  command: string
+  output: string
+  exitCode?: number
+}): void {
+  ensure_workspace_visible()
+  run_workspace_command((commands) => commands.open_terminal_result(payload))
+}
+
+/** 重置会话：清空当前会话本地存储并回到空态初始界面 */
+function handle_reset_session(): void {
+  const sid = session_store.current_session_id
+  if (sid) session_store.reset_session(sid)
+  else session_store.reset_current()
+  start_new_task()
+  ElMessage.success('会话已重置')
 }
 
 /** 第二右栏快捷操作 → 右栏标签 */
@@ -1436,6 +1494,20 @@ function restore_composer_draft(text: string): void {
   if (!composer_text.value.trim()) composer_text.value = text
 }
 
+/**
+ * 是否为「会话最新任务仍在运行」导致的 40001。
+ *
+ * <p>40001 是通用参数/状态错误码（如工作区路径非法），只有明确携带
+ * 任务进行中语义时才应入队兜底，否则会把真实报错吞进消息队列。</p>
+ */
+function is_session_task_busy_error(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.code === 40001 &&
+    /最新任务仍在进行中|等待结束或先停止/.test(error.message || '')
+  )
+}
+
 async function handle_submit(text: string): Promise<void> {
   // 有挂起的提问时，直接发送 = 跳过提问：先确认（可勾选不再提醒），
   // 再让 Agent 按默认假设续跑，消息进入队列等本轮结束。
@@ -1498,6 +1570,11 @@ async function handle_submit(text: string): Promise<void> {
   }
 
   const sid = chat_session_id.value ?? new_session_id()
+  // 乐观插入：用户消息立即上屏到数组末尾，不等接口返回
+  if (sid !== session_store.current_session_id) session_store.begin_session(sid)
+  const optimistic = session_store.append_local_message(sid, 'user', text, null, {
+    optimistic: true
+  })
   submitting.value = true
   let accepted = false
   try {
@@ -1513,6 +1590,15 @@ async function handle_submit(text: string): Promise<void> {
       attachments: composer_attachments.value.length ? composer_attachments.value : null
     })
     accepted = true
+    if (optimistic) {
+      const key = optimistic.client_id ?? optimistic.id
+      // 服务端确认只做 task_id / id 映射，不重建数组、不重排
+      session_store.bind_local_message_task(sid, key, data.task_id)
+      const server_user_message_id = (data as { user_message_id?: number }).user_message_id
+      if (typeof server_user_message_id === 'number' && server_user_message_id > 0) {
+        session_store.map_local_message_id(sid, key, server_user_message_id, data.task_id)
+      }
+    }
     /*
      * 会话标识由 stores/session 单一持有：这里只刷新侧栏（新会话立刻出现一行），
      * 真正的 openSession 交给 select_task —— 以任务详情里的 session_id 为准。
@@ -1533,14 +1619,18 @@ async function handle_submit(text: string): Promise<void> {
     // created=新任务；input=被续写的任务。两种都把聊天区切到响应里的 task_id
     await select_task(data.task_id)
   } catch (error) {
-    if (error instanceof ApiError && error.code === 40001) {
+    if (is_session_task_busy_error(error)) {
       // 竞态兜底：状态尚未刷新到运行中 → 入队，等本次 run 结束再发（不重试风暴）
-      ElMessage.warning(error.message || '会话里最新一条任务还在执行，已加入队列')
+      ElMessage.warning(error instanceof Error ? error.message : '会话里最新一条任务还在执行，已加入队列')
+      if (optimistic) session_store.remove_local_message(sid, optimistic.client_id ?? optimistic.id)
       enqueue_outbox(text)
     } else {
       ElMessage.error(error instanceof Error ? error.message : '发送失败')
       // 请求未被后端受理时才恢复草稿；已创建任务后 select_task 失败不恢复，避免重复提交
-      if (!accepted) restore_composer_draft(text)
+      if (!accepted) {
+        if (optimistic) session_store.remove_local_message(sid, optimistic.client_id ?? optimistic.id)
+        restore_composer_draft(text)
+      }
     }
   } finally {
     submitting.value = false
@@ -1896,7 +1986,7 @@ async function flush_outbox(): Promise<void> {
     queue_store.mark_sent(item.queueId, item.version)
     await select_task(data.task_id)
   } catch (error) {
-    if (error instanceof ApiError && error.code === 40001) {
+    if (is_session_task_busy_error(error)) {
       // run 仍活跃：保持 queued，等下一次 done 再 flush（不重试风暴）
     } else {
       ElMessage.error(error instanceof Error ? error.message : '队列发送失败')
@@ -2062,6 +2152,7 @@ watch(
         :tracker_visible="narrow ? tracker_drawer : tracker_visible"
         @toggle_tracker="toggle_tracker"
         @toggle_sidebar="on_toggle_sidebar"
+        @reset_session="handle_reset_session"
       />
 
       <div v-if="error_message" class="wb__error">
@@ -2262,6 +2353,9 @@ watch(
           :stop_error="stop_error"
           @open-task="open_task_drawer"
           @open-link="on_message_link"
+          @open-file="on_message_open_file"
+          @open-diff="on_message_open_diff"
+          @open-terminal="on_message_open_terminal"
           @stop="handle_stop"
           @retry="handle_retry"
           @pause="handle_pause"
@@ -2525,11 +2619,11 @@ watch(
 
 /* ======================= 空态（clone 形体） ======================= */
 .empty {
-  /* 四个胶囊图标色：clone 里唯一的彩色装饰，只在本页局部生效 */
-  --pill-i1: #e0a300;
-  --pill-i2: #7a5af8;
-  --pill-i3: #3b82f6;
-  --pill-i4: #22b8a6;
+  /* 四个胶囊图标统一走 beUI 青点缀：全页唯一的彩色装饰，只在本页局部生效 */
+  --pill-i1: var(--vb-cyan);
+  --pill-i2: var(--vb-cyan);
+  --pill-i3: var(--vb-cyan);
+  --pill-i4: var(--vb-cyan);
 
   flex: 1;
   min-height: 0;
@@ -2548,6 +2642,7 @@ watch(
   display: flex;
   justify-content: center;
   margin: 0 0 clamp(20px, 3vh, 28px);
+  animation: emptyRise var(--dur-slow) var(--ease-out) both;
 }
 
 /* 环境点阵层：低透明度装饰，压在标题/Composer 之下，永不拦截点击 */
@@ -2562,8 +2657,9 @@ watch(
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent, #ececec);
-  opacity: 0.22;
+  /* AI 态环境层：beUI 青，低透明度 */
+  color: var(--vb-cyan, var(--accent, #ececec));
+  opacity: 0.3;
   pointer-events: none;
   /* 边缘柔化：点阵圆场不吃硬边，避免像“加载中” */
   -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 42%, transparent 76%);
@@ -2588,6 +2684,7 @@ watch(
   z-index: 1;
   width: 100%;
   max-width: 800px;
+  animation: emptyRise var(--dur-slow) var(--ease-out) 70ms both;
 }
 
 .empty__pills {
@@ -2599,6 +2696,19 @@ watch(
   gap: 6px;
   margin-top: 14px;
   max-width: 800px;
+  animation: emptyRise var(--dur-slow) var(--ease-out) 130ms both;
+}
+
+/* 空态分级入场：只动 transform / opacity，减弱动效走全局回退 */
+@keyframes emptyRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* 单个胶囊：32px / 全圆角 / 12px（比 Composer 低一档，收成辅助入口） */
@@ -2616,11 +2726,14 @@ watch(
   font-size: 12px;
   color: var(--text-2, #b4b4b4);
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+.pill:active {
+  transform: scale(0.98);
 }
 .pill:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
-  border-color: var(--border-strong, rgba(255, 255, 255, 0.16));
+  background: color-mix(in srgb, var(--vb-cyan) 8%, var(--surface-hover, rgba(255, 255, 255, 0.1)));
+  border-color: color-mix(in srgb, var(--vb-cyan) 34%, transparent);
   color: var(--text, #ececec);
 }
 .pill__icon {
@@ -2798,7 +2911,7 @@ watch(
   background: var(--surface-hover, rgba(255, 255, 255, 0.1));
 }
 .outline__item.is-current {
-  background: var(--accent-tint, rgba(79, 124, 255, 0.12));
+  background: var(--vb-cyan-tint);
 }
 .outline__round {
   flex: none;
@@ -2814,8 +2927,8 @@ watch(
   font-variant-numeric: tabular-nums;
 }
 .outline__item.is-current .outline__round {
-  background: var(--accent, #4f7cff);
-  color: var(--accent-contrast, #0d0d0d);
+  background: var(--vb-cyan);
+  color: var(--vb-cyan-contrast);
 }
 .outline__item-title {
   flex: 1;

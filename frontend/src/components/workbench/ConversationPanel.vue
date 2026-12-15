@@ -26,6 +26,10 @@ import InlineToolApproval from './InlineToolApproval.vue'
 import InlinePlanCard from './InlinePlanCard.vue'
 import TaskFailureNoticeHost from './TaskFailureNoticeHost.vue'
 import MessageMetaHost from './MessageMetaHost.vue'
+import MessageContentHost from './MessageContentHost.vue'
+import type { ArtifactFile, DiffLine } from '@/react/chat/types'
+import type { TerminalOpenPayload } from '@/react/chat/MessageContent'
+import { load_task_change_artifacts } from '@/react/chat/changeMapping'
 import ChatTurnRailHost from './ChatTurnRailHost.vue'
 import type { ChatTurnItem } from '@/react/zones/ChatTurnRail'
 import ExecutionTree from './ExecutionTree.vue'
@@ -93,7 +97,73 @@ const emit = defineEmits<{
   resume: []
   /** 文本中的链接：网页/文件路径，由父级决定在右栏打开 */
   'open-link': [href: string]
+  /** 正文行内文件 chip / 产物条目 → 右侧面板定位打开 */
+  'open-file': [path: string, line?: number]
+  /** Diff 块 → 右侧面板 Diff 标签 */
+  'open-diff': [path: string, language: string, lines: DiffLine[]]
+  /** 终端块 → 右侧面板终端标签 */
+  'open-terminal': [payload: TerminalOpenPayload]
 }>()
+
+function on_open_file(path: string, line?: number): void {
+  emit('open-file', path, line)
+}
+
+function on_open_diff(path: string, language: string, lines: DiffLine[]): void {
+  emit('open-diff', path, language, lines)
+}
+
+function on_open_terminal(payload: TerminalOpenPayload): void {
+  emit('open-terminal', payload)
+}
+
+function message_metadata(m: WorkbenchMessage): Record<string, unknown> | undefined {
+  return m.metadata as unknown as Record<string, unknown> | undefined
+}
+
+/**
+ * 助手消息的产物汇总：后端 `metadata` 不携带文件变更字段，
+ * 这里对已完成的助手消息按 task_id 调 GET /tasks/{id}/changes（+ 最新 checkpoint 详情）
+ * 映射出 files[] → ArtifactFile[]，传给 MessageContentHost 渲染折叠栏。
+ */
+const task_artifacts = ref<Record<number, ArtifactFile[]>>({})
+const loaded_change_tasks = new Set<number>()
+const loading_change_tasks = new Set<number>()
+
+function sync_task_artifacts(): void {
+  for (const m of props.messages) {
+    if (m.role !== 'assistant' || m.status === 'streaming') continue
+    const task_id = m.task_id
+    if (task_id == null || task_id <= 0) continue
+    if (loaded_change_tasks.has(task_id) || loading_change_tasks.has(task_id)) continue
+    loading_change_tasks.add(task_id)
+    void load_task_change_artifacts(task_id)
+      .then((files) => {
+        task_artifacts.value = { ...task_artifacts.value, [task_id]: files }
+        loaded_change_tasks.add(task_id)
+      })
+      .catch(() => {
+        /* 变更证据不可用时不阻塞正文；下次消息更新可重试 */
+      })
+      .finally(() => {
+        loading_change_tasks.delete(task_id)
+      })
+  }
+}
+
+watch(() => props.messages, sync_task_artifacts, { immediate: true })
+
+function message_changes(m: WorkbenchMessage): ArtifactFile[] | undefined {
+  const task_id = m.task_id
+  if (task_id == null || task_id <= 0) return undefined
+  return task_artifacts.value[task_id]
+}
+
+function header_changes(): ArtifactFile[] | undefined {
+  const task_id = props.header?.id
+  if (task_id == null || task_id <= 0) return undefined
+  return task_artifacts.value[task_id]
+}
 
 /**
  * R-11：写后校验证据（只读既有 canonical verification_result 事件，不新增 WS/契约）。
@@ -289,69 +359,6 @@ const conclusion_visible = computed(() => {
   if (!['done', 'completed'].includes(String(h.status))) return false
   return first_assistant_index.value < 0
 })
-
-/* ------------------------------ 富文本（**加粗** + 链接） ------------------------------ */
-
-interface RichSeg {
-  text: string
-  bold: boolean
-  /** 链接目标：http(s) 网页或文件路径；由父级路由到右栏标签 */
-  href?: string
-}
-
-/**
- * 行内链接识别：
- *   - http(s) URL；
- *   - 带扩展名的绝对/相对路径（Windows 盘符、/ 开头、./ 或 ../ 开头）。
- * 只识别明确的文件形态，不把普通正文误判成链接；尾部标点不并入 href。
- */
-const LINK_RE =
-  /(https?:\/\/[^\s<>"'）)\]]+)|((?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s<>"'）)\]]*\.[A-Za-z0-9]{1,8})(?=[\s，。；、）)\]]|$)/g
-
-function split_links(text: string): RichSeg[] {
-  const segments: RichSeg[] = []
-  let cursor = 0
-  LINK_RE.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = LINK_RE.exec(text)) !== null) {
-    if (match.index > cursor) {
-      segments.push({ text: text.slice(cursor, match.index), bold: false })
-    }
-    const raw = match[0]
-    // URL 末尾的句读不并入链接
-    const href = raw.replace(/[.,;:!?]+$/, '')
-    if (href) {
-      segments.push({ text: href, bold: false, href })
-      const trailing = raw.slice(href.length)
-      if (trailing) {
-        segments.push({ text: trailing, bold: false })
-      }
-    } else {
-      segments.push({ text: raw, bold: false })
-    }
-    cursor = match.index + raw.length
-  }
-  if (cursor < text.length) {
-    segments.push({ text: text.slice(cursor), bold: false })
-  }
-  return segments.length ? segments : [{ text, bold: false }]
-}
-
-/** 把消息按空行分段；段内把 **xx** 解析为加粗，其余部分识别链接（不 v-html） */
-function rich_blocks(content: string): RichSeg[][] {
-  return String(content ?? '')
-    .split(/\n{2,}/)
-    .map((block) =>
-      block
-        .split(/(\*\*[^*]+\*\*)/g)
-        .filter((part) => part.length > 0)
-        .flatMap((part) =>
-          part.startsWith('**') && part.endsWith('**')
-            ? [{ text: part.slice(2, -2), bold: true }]
-            : split_links(part)
-        )
-    )
-}
 
 /**
  * 复制消息（真实剪贴板）。
@@ -646,17 +653,16 @@ defineExpose({ scroll_el: () => stream_ref.value })
             :data-round="round_of(m.task_id)"
           >
             <div class="rich">
-              <p v-for="(block, bi) in rich_blocks(m.content)" :key="bi" class="rich__block">
-                <template v-for="(seg, si) in block" :key="si">
-                  <a
-                    v-if="seg.href"
-                    class="rich__link"
-                    :href="seg.href"
-                    @click.prevent="emit('open-link', seg.href)"
-                  >{{ seg.text }}</a>
-                  <span v-else :class="{ 'rich__bold': seg.bold }">{{ seg.text }}</span>
-                </template>
-              </p>
+              <MessageContentHost
+                :content="m.content"
+                :metadata="message_metadata(m)"
+                :streaming="m.status === 'streaming'"
+                :changes-artifacts="message_changes(m)"
+                @open-link="emit('open-link', $event)"
+                @open-file="on_open_file"
+                @open-diff="on_open_diff"
+                @open-terminal="on_open_terminal"
+              />
             </div>
             <MessageMetaHost
               role="agent"
@@ -698,17 +704,14 @@ defineExpose({ scroll_el: () => stream_ref.value })
         <div v-if="conclusion_visible" class="conclusion">
           <div class="conclusion__label">结论</div>
           <div class="rich">
-            <p v-for="(block, bi) in rich_blocks(String(header?.result_summary))" :key="bi" class="rich__block">
-              <template v-for="(seg, si) in block" :key="si">
-                <a
-                  v-if="seg.href"
-                  class="rich__link"
-                  :href="seg.href"
-                  @click.prevent="emit('open-link', seg.href)"
-                >{{ seg.text }}</a>
-                <span v-else :class="{ 'rich__bold': seg.bold }">{{ seg.text }}</span>
-              </template>
-            </p>
+            <MessageContentHost
+              :content="String(header?.result_summary ?? '')"
+              :changes-artifacts="header_changes()"
+              @open-link="emit('open-link', $event)"
+              @open-file="on_open_file"
+              @open-diff="on_open_diff"
+              @open-terminal="on_open_terminal"
+            />
           </div>
         </div>
 
@@ -768,18 +771,18 @@ defineExpose({ scroll_el: () => stream_ref.value })
 }
 
 .conv__state {
-  padding: 16px 20px;
-  font-size: 14px;
-  color: var(--text-3, #9b9b9b);
+  padding: var(--sp-4) var(--sp-5);
+  font-size: var(--fs-base);
+  color: var(--text-3);
 }
 .conv__state.is-error {
   color: var(--st-error, #ff5a47);
 }
 .conv__empty {
-  padding: 40px 16px;
+  padding: var(--sp-10) var(--sp-4);
   text-align: center;
-  font-size: 14px;
-  color: var(--text-3, #9b9b9b);
+  font-size: var(--fs-base);
+  color: var(--text-3);
 }
 
 /* 滚动壳只管滚，内容层负责排布 —— 智能跟随盯的是内容层的高度 */
@@ -788,13 +791,13 @@ defineExpose({ scroll_el: () => stream_ref.value })
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 24px 20px 12px;
+  padding: var(--sp-6) var(--sp-5) var(--sp-3);
 }
 
 .stream__inner {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--sp-6);
   max-width: var(--content-w, 768px);
   margin: 0 auto;
   width: 100%;
@@ -819,13 +822,15 @@ defineExpose({ scroll_el: () => stream_ref.value })
 }
 .bubble {
   max-width: min(80%, 640px);
-  padding: 10px 16px;
+  padding: 10px var(--sp-4);
   border: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
-  border-radius: 24px;
-  background: var(--surface-3, #303030);
+  border-radius: var(--radius-2xl);
+  /* 右下角收一档圆角做「气泡尾」：外层大圆角、贴近发送侧的小圆角 */
+  border-bottom-right-radius: var(--radius-md);
+  background: var(--surface-3);
   font-size: 16px;
   line-height: 24px;
-  color: var(--text, #ececec);
+  color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -853,7 +858,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
   overflow-wrap: anywhere;
 }
 .rich__block + .rich__block {
-  margin-top: 16px;
+  margin-top: var(--sp-4);
 }
 /* P4 字体设置：对话正文与代码块各自可调（默认保持原视觉） */
 .bubble,
@@ -873,7 +878,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
 
 /* 行内链接：与正文同字号，下划线提示可点；点击交给父级在右栏打开 */
 .rich__link {
-  color: var(--accent, #4f7cff);
+  color: var(--vb-cyan);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -881,7 +886,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
 }
 
 .rich__link:hover {
-  color: var(--accent-strong, #6b90ff);
+  color: var(--vb-cyan-strong);
 }
 
 /* 系统提示：弱化 */
@@ -924,7 +929,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
   height: 28px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-3, #9b9b9b);
   cursor: pointer;
@@ -945,7 +950,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .process {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-2);
   max-width: 44em;
   margin-block: -2px;
 }
@@ -997,10 +1002,10 @@ defineExpose({ scroll_el: () => stream_ref.value })
 
 /* ------------------------------ 结论 / 失败 ------------------------------ */
 .conclusion {
-  padding: 14px 16px;
-  border-radius: var(--radius-lg, 12px);
-  background: var(--surface, #262626);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 .conclusion__label {
   margin-bottom: 6px;
@@ -1013,19 +1018,19 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .task-card {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
-  padding: 8px 12px;
-  border-radius: var(--radius-lg, 12px);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
   font-size: 12px;
-  color: var(--text-3, #9b9b9b);
+  color: var(--text-3);
 }
 /* 当前轮：描边提亮，明确「正在聊的是这一轮」 */
 .task-card.is-current {
-  border-color: color-mix(in srgb, var(--accent, #4f7cff) 42%, transparent);
-  background: var(--accent-tint, rgba(79, 124, 255, 0.1));
+  border-color: color-mix(in srgb, var(--vb-cyan) 42%, transparent);
+  background: var(--vb-cyan-tint);
 }
 .task-card.is-unknown {
   border-style: dashed;
@@ -1059,7 +1064,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .task-card__link {
   flex: none;
   white-space: nowrap;
-  color: var(--accent, #4f7cff);
+  color: var(--vb-cyan);
   text-decoration: none;
 }
 .task-card__link:hover {
@@ -1097,10 +1102,10 @@ defineExpose({ scroll_el: () => stream_ref.value })
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-pill, 999px);
-  background: var(--surface-elevated, #303030);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-elevated);
   box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.3));
   font-family: inherit;
   font-size: 12px;

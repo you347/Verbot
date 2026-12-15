@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 ASK_CONTEXT_KEY = "ask:ctx:{task_id}"
 ASK_ANSWER_KEY = "ask:answer:{token}"
+ASK_LOCK_KEY = "ask:lock:{task_id}"
+ASK_LOCK_TTL_SECONDS = 5
 ASK_TTL_SECONDS = 3600
 ASK_POLL_SECONDS = 0.5
 ASK_MAX_QUESTIONS = 3
@@ -244,6 +246,56 @@ async def pending_token(task_id: int) -> str:
     return str(context.get("token") or "")
 
 
+async def _acquire_ask_lock(redis: Any, task_id: int, timeout: float = 5.0) -> str:
+    """互斥锁：串行化「作答写入」与「超时过期」两个状态迁移，避免互相覆盖。"""
+    key = ASK_LOCK_KEY.format(task_id=task_id)
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        if await redis.set(key, "1", ex=ASK_LOCK_TTL_SECONDS, nx=True):
+            return key
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AskUserError("追问状态正在变更，请稍后重试")
+        await asyncio.sleep(0.05)
+
+
+async def _release_ask_lock(redis: Any, key: str) -> None:
+    try:
+        await redis.delete(key)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _complete_answer(
+    answer: Mapping[str, Any],
+    context: Mapping[str, Any],
+    task_id: int,
+) -> dict[str, Any]:
+    state = _state(context)
+    card = {**dict(context.get("card") or {}), "status": STATUS_RESOLVED}
+    from app.core import orchestrator
+    await orchestrator._emit_conversation_message(
+        state,
+        role="assistant",
+        content="补充已收到，继续执行。",
+        metadata={"clarify": card},
+    )
+    await orchestrator._emit_semantic_event(
+        "clarify_resumed",
+        task_id=task_id,
+        run_id=str(context.get("run_id") or ""),
+        semantic_key=f"clarify:{task_id}:{card.get('cardId')}:resumed:ask",
+        payload={
+            "card_id": str(card.get("cardId") or ""),
+            "decision_kind": "ask_user",
+            "message_id": "",
+            "slot_keys": sorted(str(k) for k in (answer.get("slotPatch") or {})),
+        },
+        correlation_id=str(card.get("cardId") or ""),
+    )
+    await _notify(state, parked=False)
+    return dict(answer)
+
+
 async def wait_for_answer(
     context: Mapping[str, Any],
     *,
@@ -253,37 +305,49 @@ async def wait_for_answer(
     task_id = int(context.get("task_id") or 0)
     token = str(context.get("token") or "")
     redis = _redis()
+    context_key = ASK_CONTEXT_KEY.format(task_id=task_id)
     answer_key = ASK_ANSWER_KEY.format(token=token)
     deadline = asyncio.get_running_loop().time() + max(1.0, float(timeout_seconds))
     try:
+        answer: Optional[dict[str, Any]] = None
         while asyncio.get_running_loop().time() < deadline:
             answer = await _read_json(await redis.get(answer_key))
             if answer is not None:
-                state = _state(context)
-                card = {**dict(context.get("card") or {}), "status": STATUS_RESOLVED}
-                from app.core import orchestrator
-                await orchestrator._emit_conversation_message(
-                    state,
-                    role="assistant",
-                    content="补充已收到，继续执行。",
-                    metadata={"clarify": card},
-                )
-                await orchestrator._emit_semantic_event(
-                    "clarify_resumed",
-                    task_id=task_id,
-                    run_id=str(context.get("run_id") or ""),
-                    semantic_key=f"clarify:{task_id}:{card.get('cardId')}:resumed:ask",
-                    payload={
-                        "card_id": str(card.get("cardId") or ""),
-                        "decision_kind": "ask_user",
-                        "message_id": "",
-                        "slot_keys": sorted(str(k) for k in (answer.get("slotPatch") or {})),
-                    },
-                    correlation_id=str(card.get("cardId") or ""),
-                )
-                await _notify(state, parked=False)
-                return answer
+                return await _complete_answer(answer, context, task_id)
             await asyncio.sleep(ASK_POLL_SECONDS)
+
+        # 超时边界与作答并发：加锁后重读，若用户恰好在边界完成作答则按成功处理；
+        # 否则仅在仍为 awaiting_input 时置 expired，避免覆盖已 resolved 的状态。
+        lock_key = await _acquire_ask_lock(redis, task_id)
+        try:
+            current = await _read_json(await redis.get(context_key)) or dict(context)
+            answer = await _read_json(await redis.get(answer_key))
+            if answer is None:
+                if str(current.get("status") or "") == STATUS_AWAITING:
+                    expired = {
+                        **current,
+                        "status": STATUS_EXPIRED,
+                        "expired_at": _now(),
+                    }
+                    try:
+                        await redis.set(
+                            context_key,
+                            _json(expired),
+                            ex=ASK_TTL_SECONDS,
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                    context["status"] = STATUS_EXPIRED
+                    context["expired_at"] = expired["expired_at"]
+                elif str(current.get("status") or "") == STATUS_RESOLVED:
+                    # 已作答但 answer key 已被消费/缺失：不能再判超时。
+                    context["status"] = STATUS_RESOLVED
+        finally:
+            await _release_ask_lock(redis, lock_key)
+
+        if answer is not None:
+            return await _complete_answer(answer, context, task_id)
+        raise AskUserError("等待用户补充超时，工具未继续执行")
     except asyncio.CancelledError:
         raise
     finally:
@@ -291,17 +355,6 @@ async def wait_for_answer(
             await redis.delete(answer_key)
         except Exception:  # noqa: BLE001
             pass
-    context["status"] = STATUS_EXPIRED
-    context["expired_at"] = _now()
-    try:
-        await redis.set(
-            ASK_CONTEXT_KEY.format(task_id=task_id),
-            _json(context),
-            ex=ASK_TTL_SECONDS,
-        )
-    except Exception:  # noqa: BLE001
-        pass
-    raise AskUserError("等待用户补充超时，工具未继续执行")
 
 
 async def resume_ask(
@@ -323,30 +376,46 @@ async def resume_ask(
             return {"ok": True, "cardVersion": 1, "duplicate": True, "status": STATUS_RESOLVED}
         raise AskUserError(f"追问当前状态为 {context.get('status')}，不再接受作答")
 
-    answer = {
-        "slotPatch": {str(k): v for k, v in (slot_patch or {}).items()},
-        "otherText": str(other_text or "").strip(),
-        "skip": bool(skip),
-        "answered_at": _now(),
-    }
     redis = _redis()
+    context_key = ASK_CONTEXT_KEY.format(task_id=task_id)
     answer_key = ASK_ANSWER_KEY.format(token=str(context.get("token") or ""))
-    claimed = await redis.set(answer_key, _json(answer), ex=ASK_TTL_SECONDS, nx=True)
-    if not claimed:
-        existing = await _read_json(await redis.get(answer_key))
-        return {"ok": True, "cardVersion": 1, "duplicate": True, "answer": existing}
-
-    context["status"] = STATUS_RESOLVED
-    context["answered_at"] = answer["answered_at"]
+    lock_key = await _acquire_ask_lock(redis, task_id)
     try:
-        await redis.set(
-            ASK_CONTEXT_KEY.format(task_id=task_id),
-            _json(context),
-            ex=ASK_TTL_SECONDS,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("写回 ask_user 上下文失败：task_id=%s err=%s", task_id, type(exc).__name__)
-    return {"ok": True, "cardVersion": 1, "status": STATUS_RESOLVED}
+        context = await read_context(task_id)
+        if not context:
+            raise AskUserError("追问已失效或已过期（无挂起上下文）")
+        if str(resume_token or "") != str(context.get("token") or ""):
+            raise AskUserError("resume_token 与挂起追问不一致")
+        status = str(context.get("status") or "")
+        if status != STATUS_AWAITING:
+            if status == STATUS_RESOLVED:
+                return {"ok": True, "cardVersion": 1, "duplicate": True, "status": STATUS_RESOLVED}
+            raise AskUserError(f"追问当前状态为 {status}，不再接受作答")
+
+        answer = {
+            "slotPatch": {str(k): v for k, v in (slot_patch or {}).items()},
+            "otherText": str(other_text or "").strip(),
+            "skip": bool(skip),
+            "answered_at": _now(),
+        }
+        claimed = await redis.set(answer_key, _json(answer), ex=ASK_TTL_SECONDS, nx=True)
+        if not claimed:
+            existing = await _read_json(await redis.get(answer_key))
+            return {"ok": True, "cardVersion": 1, "duplicate": True, "answer": existing}
+
+        context["status"] = STATUS_RESOLVED
+        context["answered_at"] = answer["answered_at"]
+        try:
+            await redis.set(
+                context_key,
+                _json(context),
+                ex=ASK_TTL_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("写回 ask_user 上下文失败：task_id=%s err=%s", task_id, type(exc).__name__)
+        return {"ok": True, "cardVersion": 1, "status": STATUS_RESOLVED}
+    finally:
+        await _release_ask_lock(redis, lock_key)
 
 
 async def resume_from_other(task_id: int, text: str) -> dict[str, Any]:

@@ -361,7 +361,7 @@ function go_dashboard(): void {
 }
 
 .notice.is-unread {
-  border-left-color: var(--accent, #ececec);
+  border-left-color: var(--vb-cyan);
 }
 
 /* 左侧状态圆点：颜色只承载通知语义（--st-* 保留） */
@@ -463,7 +463,7 @@ function go_dashboard(): void {
 }
 
 .msg.is-user {
-  border-left-color: var(--accent, #ececec);
+  border-left-color: var(--vb-cyan);
 }
 
 .msg.is-tool {
@@ -505,7 +505,7 @@ function go_dashboard(): void {
 }
 
 .msg.is-user .msg__bubble {
-  background: var(--accent-tint, rgba(255, 255, 255, 0.1));
+  background: var(--vb-cyan-tint);
 }
 
 .msg__text {

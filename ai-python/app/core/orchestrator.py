@@ -55,6 +55,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import time
@@ -105,6 +106,7 @@ from app.schemas.ws_events import (
     StepTagData,
     TtsScene,
     build_agent_status,
+    build_assistant_delta,
     build_conversation_message,
     build_notification,
     build_plan_review,
@@ -180,6 +182,8 @@ class TaskRunContext:
     is_supervisor: bool = False
     #: P5/R3：supervisor 父任务名下的子任务 ID（``stop_task`` 据此级联取消句柄/心跳）。
     child_task_ids: set[int] = field(default_factory=set)
+    #: 任务附件（已暂存到任务隔离临时目录的元数据）。
+    attachments: list[dict[str, Any]] = field(default_factory=list)
 
 
 #: 运行中的任务表：``task_id -> TaskRunContext``（**本进程已加载上下文缓存**）。
@@ -2460,6 +2464,175 @@ def _validate_parent_task_link(payload: TaskExecuteRequest) -> Optional[int]:
     return parent_task_id
 
 
+_MAX_TASK_ATTACHMENTS = 20
+_MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024
+_MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024
+_MAX_ATTACHMENT_BLOCK_CHARS = 4000
+
+
+def _task_temp_root(task_id: int) -> Path:
+    return (settings.sandbox_temp_path / "tasks" / str(task_id)).resolve(strict=False)
+
+
+def _cleanup_task_temp(task_id: int) -> None:
+    """清理任务隔离临时目录（含暂存附件），失败仅告警。"""
+    root = _task_temp_root(task_id)
+    try:
+        if root.exists():
+            shutil.rmtree(root, ignore_errors=True)
+    except OSError:
+        logger.warning("清理任务临时目录失败：task_id=%s path=%s", task_id, root)
+
+
+def _sanitize_attachment_name(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", name).strip("._")
+    return (cleaned or "attachment")[:120]
+
+
+def _prepare_attachments(
+    task_id: int, raw_attachments: Sequence[Any] | None
+) -> tuple[list[dict[str, Any]], str]:
+    """校验并暂存任务附件到按任务隔离的临时目录，返回 (元数据, 提示词块)。
+
+    只接受 file（路径需存在且为普通文件，受单文件/总量限制）与 skill/output（仅 id）。
+    文件会被复制进 ``<sandbox_temp>/tasks/<task_id>/attachments/``，既保证工具沙箱可读，
+    也避免跨任务共享临时目录带来的越权与清理问题。
+    """
+    items = list(raw_attachments or [])
+    if len(items) > _MAX_TASK_ATTACHMENTS:
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"附件数量超出上限（最多 {_MAX_TASK_ATTACHMENTS} 个）",
+            http_status=400,
+        )
+    staged_dir = _task_temp_root(task_id) / "attachments"
+    prepared: list[dict[str, Any]] = []
+    lines: list[str] = []
+    total_bytes = 0
+    for index, raw in enumerate(items, start=1):
+        if not isinstance(raw, Mapping):
+            continue
+        att_type = str(raw.get("type") or "file").strip().lower()[:32]
+        raw_id = raw.get("id")
+        raw_name = str(raw.get("name") or raw.get("filename") or "").strip()[:200]
+        if att_type == "file":
+            raw_path = str(raw.get("path") or "").strip()
+            if not raw_path:
+                raise ApiError(ErrorCode.PARAM_INVALID, "附件缺少文件路径", http_status=400)
+            source = Path(raw_path)
+            if not source.is_absolute() or not source.exists() or not source.is_file():
+                raise ApiError(
+                    ErrorCode.PARAM_INVALID,
+                    f"附件文件不存在或不可读取：{source.name or raw_path}",
+                    http_status=400,
+                )
+            try:
+                size = source.stat().st_size
+            except OSError as exc:
+                raise ApiError(
+                    ErrorCode.PARAM_INVALID, f"附件不可访问：{source.name}", http_status=400
+                ) from exc
+            if size > _MAX_ATTACHMENT_FILE_BYTES:
+                raise ApiError(
+                    ErrorCode.PARAM_INVALID,
+                    f"附件超过单文件大小上限：{source.name}",
+                    http_status=400,
+                )
+            total_bytes += size
+            if total_bytes > _MAX_ATTACHMENT_TOTAL_BYTES:
+                raise ApiError(ErrorCode.PARAM_INVALID, "附件总大小超出上限", http_status=400)
+            staged_dir.mkdir(parents=True, exist_ok=True)
+            name = _sanitize_attachment_name(raw_name or source.name)
+            target = staged_dir / f"{index:02d}_{name}"
+            try:
+                if not target.exists():
+                    shutil.copy2(source, target)
+            except OSError as exc:
+                raise ApiError(
+                    ErrorCode.PARAM_INVALID, f"附件暂存失败：{source.name}", http_status=400
+                ) from exc
+            staged_path = str(target.resolve())
+            meta = {
+                "type": "file",
+                "name": raw_name or source.name,
+                "path": staged_path,
+                "size": size,
+            }
+            if raw_id is not None:
+                meta["id"] = raw_id
+            prepared.append(meta)
+            lines.append(
+                f"{index}. 文件：{meta['name']}（已暂存到任务临时目录，可用文件工具读取：{staged_path}）"
+            )
+        elif att_type in {"skill", "output"}:
+            if raw_id is None or str(raw_id).strip() == "":
+                continue
+            meta = {"type": att_type, "id": raw_id}
+            if raw_name:
+                meta["name"] = raw_name
+            prepared.append(meta)
+            label = "技能" if att_type == "skill" else "产出"
+            lines.append(f"{index}. {label}：id={raw_id}")
+        else:
+            continue
+    if not lines:
+        return prepared, ""
+    block = "[用户附件]\n" + "\n".join(lines)
+    if len(block) > _MAX_ATTACHMENT_BLOCK_CHARS:
+        block = block[:_MAX_ATTACHMENT_BLOCK_CHARS] + "\n...(附件列表已截断)"
+    return prepared, block
+
+
+_TASK_CLAIM_KEY_PREFIX = "verbot:task:claim:"
+_TASK_CLAIM_TTL_SECONDS = 3600
+
+
+async def _claim_task_execution(task_id: int) -> bool:
+    """多实例任务执行权抢占（Redis SET NX EX；故障降级放行）。"""
+    bus = None
+    try:
+        from app.core.ws_bus import get_ws_event_bus
+
+        bus = get_ws_event_bus()
+        redis = await bus._get_redis()
+        if redis is None:
+            return True
+        key = f"{_TASK_CLAIM_KEY_PREFIX}{task_id}"
+        claimed = await redis.set(key, bus.instance_id, nx=True, ex=_TASK_CLAIM_TTL_SECONDS)
+        if claimed:
+            return True
+        current = await redis.get(key)
+        if current == bus.instance_id:
+            await redis.expire(key, _TASK_CLAIM_TTL_SECONDS)
+            return True
+        return False
+    except Exception as exc:  # noqa: BLE001 - Redis 故障不阻断任务执行
+        if bus is not None:
+            bus._mark_redis_failure(exc)
+        logger.debug("任务执行权抢占失败（降级放行）：%s", type(exc).__name__)
+        return True
+
+
+async def _release_task_claim(task_id: int) -> None:
+    """释放任务执行权（仅释放本实例持有的 claim；尽力而为）。"""
+    bus = None
+    try:
+        from app.core.ws_bus import get_ws_event_bus
+
+        bus = get_ws_event_bus()
+        redis = await bus._get_redis()
+        if redis is None:
+            return
+        key = f"{_TASK_CLAIM_KEY_PREFIX}{task_id}"
+        current = await redis.get(key)
+        if current == bus.instance_id:
+            await redis.delete(key)
+    except Exception as exc:  # noqa: BLE001
+        if bus is not None:
+            bus._mark_redis_failure(exc)
+        logger.debug("释放任务执行权失败：task_id=%s err=%s", task_id, type(exc).__name__)
+
+
 async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
     """接收并启动一个任务（``POST /api/v1/tasks/execute``，文档 12.1）。
 
@@ -2493,11 +2666,27 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
             f"任务 {task_id} 已在运行中",
             http_status=400,
         )
+    # 多实例防重：Redis SET NX 抢占执行权，避免同一任务被负载均衡到两个实例重复执行；
+    # Redis 不可用时放行（与单实例行为一致）。
+    if not await _claim_task_execution(task_id):
+        raise ApiError(
+            ErrorCode.PARAM_INVALID,
+            f"任务 {task_id} 已在其它实例运行中",
+            http_status=400,
+        )
 
     # R-10P：可选 parent_task_id（契约 additive）。仅 delegate/团队子任务允许，
     # 校验父存在 + 深度 ≤2；旧请求缺省 None → 不校验、行为不变。
     # 放在 mandate/运行态校验之后，避免非法请求留下父子链接。
     parent_task_id = _validate_parent_task_link(payload)
+
+    # 附件：校验限制 + 暂存到任务隔离临时目录 + 注入执行上下文提示词
+    prepared_attachments, attachment_block = _prepare_attachments(
+        task_id, getattr(payload, "attachments", None)
+    )
+    effective_input_text = payload.input_text
+    if attachment_block:
+        effective_input_text = f"{payload.input_text}\n\n{attachment_block}"
 
     ctx = TaskRunContext(
         task_id=task_id,
@@ -2506,7 +2695,8 @@ async def submit_task(payload: TaskExecuteRequest) -> dict[str, Any]:
         command_mode=payload.command_mode,
         # V2-A2：只使用 mandate 校验后的 canonical 工作区（不接受 payload 原始字符串直接进 ctx）。
         workspace_path=canonical_workspace,
-        input_text=payload.input_text,
+        input_text=effective_input_text,
+        attachments=prepared_attachments,
         agent_config=payload.agent_config,
         session_id=payload.session_id,
         run_id=run_id,
@@ -2707,6 +2897,7 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
             await steer.end_run(ctx.task_id)
             _stop_run_heartbeat(ctx.task_id)
             _running_tasks.pop(ctx.task_id, None)
+            await _release_task_claim(ctx.task_id)
             # V3-P：ctx 释放即清撤销标记，避免泄漏到后续同 id 任务。
             _revoked_mandates.pop(ctx.task_id, None)
             # V2-A1：审批挂起/已决记录随任务上下文释放清理（幂等）。
@@ -2716,6 +2907,7 @@ async def _run_task_graph(ctx: TaskRunContext) -> None:
             # R-10P：done 终态 best-effort 删除该任务 thread checkpoint（挂起分支不执行）。
             await _delete_task_thread_checkpoints(ctx)
             _task_parent_links.pop(ctx.task_id, None)
+            _cleanup_task_temp(ctx.task_id)
 
 
 async def _park_for_plan_confirmation(ctx: TaskRunContext, result: Mapping[str, Any]) -> None:
@@ -2910,6 +3102,7 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
         await steer.end_run(ctx.task_id)
         _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
+        await _release_task_claim(ctx.task_id)
         # V3-P：任务已收尾（含撤销收尾），撤销标记不得残留。
         _revoked_mandates.pop(ctx.task_id, None)
         # R-07：error 是终态，面包屑不得残留。
@@ -2917,6 +3110,7 @@ async def _handle_task_error(ctx: TaskRunContext, exc: Exception) -> None:
         # R-10P：error 终态 best-effort 删除 checkpoint（幂等；挂起路径不会到这里）。
         await _delete_task_thread_checkpoints(ctx)
         _task_parent_links.pop(ctx.task_id, None)
+        _cleanup_task_temp(ctx.task_id)
 
 
 async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
@@ -2933,6 +3127,7 @@ async def _mark_task_cancelled(ctx: TaskRunContext) -> None:
     _revoked_mandates.pop(ctx.task_id, None)
     # R-07：cancelled 是终态，面包屑不得残留（否则重启后仍能恢复出可续跑 ctx）。
     await _clear_ctx_breadcrumb(ctx.task_id)
+    _cleanup_task_temp(ctx.task_id)
     # R-10P：cancelled 终态 best-effort 删除 checkpoint（挂起不删）。
     await _delete_task_thread_checkpoints(ctx)
     _task_parent_links.pop(ctx.task_id, None)
@@ -3114,6 +3309,7 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
             # resume 已走到终态：此时才释放 ctx 与 run 心跳（挂起期间心跳一直在跑）。
             _stop_run_heartbeat(ctx.task_id)
             _running_tasks.pop(ctx.task_id, None)
+            await _release_task_claim(ctx.task_id)
             # V3-P：resume 结束即清撤销标记，避免泄漏到后续任务。
             _revoked_mandates.pop(ctx.task_id, None)
             # V2-A1：审批挂起/已决记录随任务上下文释放清理（幂等）。
@@ -3123,6 +3319,7 @@ async def _resume_task_graph(ctx: TaskRunContext, *, decision: Any = None) -> No
             # R-10P：resume 到终态同样删除 checkpoint（再次挂起分支不执行）。
             await _delete_task_thread_checkpoints(ctx)
             _task_parent_links.pop(ctx.task_id, None)
+            _cleanup_task_temp(ctx.task_id)
 
 
 def _first_interrupt_value(result: Mapping[str, Any]) -> Any:
@@ -3207,6 +3404,7 @@ async def _stop_supervisor_task(ctx: TaskRunContext) -> dict[str, Any]:
         parent_handle.cancel()
     _stop_run_heartbeat(ctx.task_id)
     _running_tasks.pop(ctx.task_id, None)
+    await _release_task_claim(ctx.task_id)
     logger.info(
         "已请求停止 supervisor 编排：parent_task_id=%s children=%s",
         ctx.task_id, sorted(ctx.child_task_ids),
@@ -3214,10 +3412,94 @@ async def _stop_supervisor_task(ctx: TaskRunContext) -> dict[str, Any]:
     return {"task_id": ctx.task_id, "status": "stopped"}
 
 
+async def _forward_control_command(
+    command: str, task_id: int, payload: Optional[dict[str, Any]] = None
+) -> Optional[dict[str, Any]]:
+    """多实例控制路由：把指令转发给持有该任务的实例并等待应答。
+
+    本实例未持有任务时调用；无持有者应答 / Redis 不可用返回 ``None``（调用方按未找到处理）。
+    远端执行抛出的 ApiError 在此还原抛出，保持单实例错误语义一致。
+    """
+    try:
+        from app.core.ws_bus import get_ws_event_bus
+    except Exception:  # noqa: BLE001
+        return None
+    reply = await get_ws_event_bus().request_control(command, task_id, payload or {})
+    if reply is None:
+        return None
+    if not reply.get("ok"):
+        err = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+        try:
+            code = ErrorCode(str(err.get("code")))
+        except Exception:  # noqa: BLE001
+            code = ErrorCode.NOT_FOUND
+        raise ApiError(
+            code,
+            str(err.get("message") or "任务控制失败"),
+            http_status=int(err.get("http_status") or 404),
+        )
+    result = reply.get("result")
+    return result if isinstance(result, dict) else {}
+
+
+async def handle_remote_control_command(
+    command: str, task_id: int, payload: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    """跨实例控制指令处理器：仅当本实例持有该任务时执行并返回结果。"""
+    if command == "resume":
+        if task_id in _running_tasks or task_id in _resume_inflight:
+            return await request_resume_task(task_id)
+        ctx = await _restore_ctx_breadcrumb(task_id)
+        if ctx is None:
+            return None
+        _running_tasks[task_id] = ctx
+        return await request_resume_task(task_id)
+    if task_id not in _running_tasks:
+        return None
+    if command == "stop":
+        return await stop_task(task_id)
+    if command == "pause":
+        return await request_pause_task(task_id)
+    if command == "mandate_revoked":
+        return {
+            "running": notify_mandate_revoked(
+                task_id, str(payload.get("reason") or "") or None
+            )
+        }
+    if command == "permission":
+        status = await resolve_tool_permission_checked(
+            task_id=task_id,
+            request_id=str(payload.get("request_id") or ""),
+            decision=str(payload.get("decision") or ""),
+            tool=payload.get("tool"),
+            args_hash=payload.get("args_hash"),
+            policy_version=payload.get("policy_version"),
+            run_id=payload.get("run_id"),
+        )
+        return {"status": status.value}
+    return None
+
+
+async def notify_mandate_revoked_routed(task_id: int, reason: Optional[str] = None) -> bool:
+    """跨实例 Mandate 撤销通知：本地未持有时转发给持有实例（幂等 no-op 兜底）。"""
+    if task_id in _running_tasks:
+        return notify_mandate_revoked(task_id, reason)
+    reply = await _forward_control_command(
+        "mandate_revoked", task_id, {"reason": reason or ""}
+    )
+    if reply is None:
+        logger.info("收到 Mandate 撤销通知，但任务未在运行（no-op）：task_id=%s", task_id)
+        return False
+    return bool(reply.get("running"))
+
+
 async def request_pause_task(task_id: int) -> dict[str, Any]:
     """AA-18：请求在下一个安全边界暂停（不打断正在执行的工具批次）。"""
     ctx = _running_tasks.get(task_id)
     if ctx is None:
+        forwarded = await _forward_control_command("pause", task_id)
+        if forwarded is not None:
+            return forwarded
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
     if ctx.waiting_confirmation or ctx.waiting_clarify:
         raise ApiError(
@@ -3244,6 +3526,9 @@ async def request_resume_task(task_id: int) -> dict[str, Any]:
         if ctx is not None:
             _running_tasks[task_id] = ctx
     if ctx is None:
+        forwarded = await _forward_control_command("resume", task_id)
+        if forwarded is not None:
+            return forwarded
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
     if not ctx.paused:
         if task_id in _pause_requested:
@@ -3291,6 +3576,9 @@ async def stop_task(task_id: int) -> dict[str, Any]:
     """
     ctx = _running_tasks.get(task_id)
     if ctx is None:
+        forwarded = await _forward_control_command("stop", task_id)
+        if forwarded is not None:
+            return forwarded
         raise ApiError(ErrorCode.NOT_FOUND, f"任务 {task_id} 不存在或已结束", http_status=404)
 
     _pause_requested.discard(task_id)
@@ -3315,6 +3603,7 @@ async def stop_task(task_id: int) -> dict[str, Any]:
 
     _stop_run_heartbeat(task_id)
     _running_tasks.pop(task_id, None)
+    await _release_task_claim(task_id)
     logger.info("任务已停止：task_id=%s", task_id)
     return {"task_id": task_id, "status": "stopped"}
 
@@ -3382,6 +3671,7 @@ async def stop_agent(agent_id: int) -> dict[str, Any]:
             await _mark_task_cancelled(ctx)
         _stop_run_heartbeat(ctx.task_id)
         _running_tasks.pop(ctx.task_id, None)
+        await _release_task_claim(ctx.task_id)
 
     # 清 Redis 状态（按 user_id 维度逐个清；P1 简化：遍历相关任务上下文）
     for ctx in related:
@@ -4204,6 +4494,53 @@ async def _emit_conversation_message(
         role=role,  # type: ignore[arg-type]
         content=content,
         metadata=metadata,
+    )
+    await get_connection_manager().send_to_user(state["user_id"], event)
+
+
+def _chunk_text(chunk: Any) -> str:
+    """从 LLM 流式 chunk 提取增量文本（兼容纯字符串与多模态内容块）。"""
+    content = getattr(chunk, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                if block.get("type") in (None, "text", "output_text"):
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+        return "".join(parts)
+    return ""
+
+
+async def _emit_assistant_delta(
+    state: TaskGraphState,
+    *,
+    task_id: int,
+    agent_id: int,
+    session_id: str,
+    message_id: str,
+    delta: str = "",
+    done: bool = False,
+    discard: bool = False,
+) -> None:
+    """推送 ``assistant_delta``（LLM 流式增量；context_isolated 子 run 不外发）。"""
+    if bool(state.get("context_isolated")):
+        return
+    from app.routers.ws import get_connection_manager
+
+    event = build_assistant_delta(
+        task_id=task_id,
+        agent_id=agent_id,
+        session_id=session_id,
+        message_id=message_id,
+        delta=delta,
+        done=done,
+        discard=discard,
     )
     await get_connection_manager().send_to_user(state["user_id"], event)
 
@@ -5544,6 +5881,25 @@ async def resolve_tool_permission_checked(
         run_id=run_id,
         require_all=True,
     )
+    # 多实例：本实例无该任务/挂起记录时，转发给持有任务的实例处理（审批态跨进程）。
+    if status == PermissionResolution.NOT_FOUND and task_id not in _running_tasks:
+        forwarded = await _forward_control_command(
+            "permission",
+            task_id,
+            {
+                "request_id": request_id,
+                "decision": decision,
+                "tool": tool,
+                "args_hash": args_hash,
+                "policy_version": policy_version,
+                "run_id": run_id,
+            },
+        )
+        if forwarded is not None:
+            try:
+                status = PermissionResolution(str(forwarded.get("status") or ""))
+            except ValueError:
+                status = PermissionResolution.NOT_FOUND
     if status == PermissionResolution.CONFLICT and entry is not None and reason:
         await _audit_permission_rejection(
             task_id=task_id, request_id=request_id, entry=entry, reason=reason
@@ -6482,6 +6838,15 @@ async def _call_llm_for_reply(
     system_parts: list[str] = []
     if agent_config.system_prompt:
         system_parts.append(agent_config.system_prompt)
+    system_parts.append(
+        "\n\n【回复格式】\n"
+        "回复使用 GitHub Flavored Markdown：\n"
+        "- 并列信息用无序列表，步骤用有序列表，支持嵌套\n"
+        "- 对比、参数、测试结果用 GFM 表格，必须有表头\n"
+        "- 文件路径、命令、变量名用反引号包裹\n"
+        "- 代码块标注语言\n"
+        "- 禁止输出 HTML、内联样式或 ASCII 拼的表格"
+    )
     if workspace_path:
         system_parts.append(
             f"\n\n【当前工作区】\n"
@@ -6809,6 +7174,17 @@ async def _call_llm_for_reply(
             task_id=task_id,
             step_order=step_order,
         )
+        # 预算预检：恢复/重试时若预算已耗尽，不得再发起新一轮 LLM 调用
+        if budget is not None:
+            _pre_limit = budget.get("limit")
+            if _pre_limit and int(_pre_limit) > 0 and int(budget.get("used") or 0) >= int(_pre_limit):
+                budget["exceeded"] = True
+                final_text = (
+                    f"⛔ 已达 token 预算上限（{int(budget.get('used') or 0)} / {_pre_limit}），"
+                    "已停止执行。可在「个人中心 → 任务预算」调高默认预算后重新发起任务。"
+                )
+                messages.append(AIMessage(content=final_text))
+                break
         turn_started = time.perf_counter()
 
         async def _on_network_retry(
@@ -6843,11 +7219,94 @@ async def _call_llm_for_reply(
                     forced = False
 
             async def _call(model_to_use: Any) -> Any:
-                if task_id is not None:
-                    # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。
-                    async with steer.critical_section(int(task_id)):
-                        return await model_to_use.ainvoke(messages)
-                return await model_to_use.ainvoke(messages)
+                stream_state = state if isinstance(state, dict) else None
+                stream_session_id = str((stream_state or {}).get("session_id") or "")
+                raw_agent_id = (stream_state or {}).get("agent_id")
+                stream_agent_id = int(raw_agent_id if raw_agent_id is not None else (agent_id or 0))
+                streaming = bool(
+                    getattr(settings, "llm_streaming_enabled", True)
+                    and stream_state is not None
+                    and not stream_state.get("context_isolated")
+                    and task_id is not None
+                    and stream_session_id
+                    and callable(getattr(model_to_use, "astream", None))
+                )
+
+                async def _ainvoke_once() -> Any:
+                    if task_id is not None:
+                        # SE-7B 临界区：LLM 生成中受理插话只回 pending，不发 APPLIED。
+                        async with steer.critical_section(int(task_id)):
+                            return await model_to_use.ainvoke(messages)
+                    return await model_to_use.ainvoke(messages)
+
+                if not streaming:
+                    return await _ainvoke_once()
+
+                message_id = f"stream-{uuid.uuid4().hex}"
+                emitted = False
+                aggregated: Any = None
+
+                async def _consume_stream() -> Any:
+                    nonlocal aggregated, emitted
+                    async for chunk in model_to_use.astream(messages):
+                        try:
+                            aggregated = chunk if aggregated is None else aggregated + chunk
+                        except TypeError:
+                            aggregated = chunk
+                        text = _chunk_text(chunk)
+                        if text:
+                            emitted = True
+                            await _emit_assistant_delta(
+                                stream_state,
+                                task_id=int(task_id),
+                                agent_id=stream_agent_id,
+                                session_id=stream_session_id,
+                                message_id=message_id,
+                                delta=text,
+                            )
+                    return aggregated
+
+                try:
+                    if task_id is not None:
+                        async with steer.critical_section(int(task_id)):
+                            final_chunk = await _consume_stream()
+                    else:
+                        final_chunk = await _consume_stream()
+                    if final_chunk is None:
+                        raise ValueError("LLM 流式响应为空")
+                    has_tool_calls = bool(getattr(final_chunk, "tool_calls", None))
+                    try:
+                        await _emit_assistant_delta(
+                            stream_state,
+                            task_id=int(task_id),
+                            agent_id=stream_agent_id,
+                            session_id=stream_session_id,
+                            message_id=message_id,
+                            delta="",
+                            done=True,
+                            discard=has_tool_calls,
+                        )
+                    except Exception:  # noqa: BLE001 - 收敛帧失败不影响主流程
+                        logger.debug("assistant_delta 收敛帧发送失败", exc_info=True)
+                    return final_chunk
+                except Exception:  # noqa: BLE001 - 流式不可用时回退普通调用
+                    if not emitted:
+                        # 尚未产出任何增量（模型/Mock 不支持 astream 等）→ 回退 ainvoke
+                        return await _ainvoke_once()
+                    try:
+                        await _emit_assistant_delta(
+                            stream_state,
+                            task_id=int(task_id),
+                            agent_id=stream_agent_id,
+                            session_id=stream_session_id,
+                            message_id=message_id,
+                            delta="",
+                            done=True,
+                            discard=True,
+                        )
+                    except Exception:  # noqa: BLE001 - 清理帧失败不覆盖原始异常
+                        logger.debug("assistant_delta 清理帧发送失败", exc_info=True)
+                    raise
 
             try:
                 return await _call(target)
@@ -6894,8 +7353,20 @@ async def _call_llm_for_reply(
 
         # ---- 预算护栏 ----
         # 先累加再判：宁可多花一次调用的钱，也不要在超限后继续跑下一轮。
-        if budget is not None and reported:
-            budget["used"] = int(budget.get("used") or 0) + sum(int(x or 0) for x in reported)
+        # 网关/模型未返回 usage 时用确定性估算兜底，避免预算护栏被静默绕过。
+        if budget is not None:
+            added = 0
+            if reported:
+                reported_values = [int(x) for x in reported if x is not None]
+                added = sum(reported_values)
+            if added <= 0:
+                try:
+                    from app.context.budget import estimate_messages_tokens
+
+                    added = estimate_messages_tokens(messages)
+                except Exception:  # noqa: BLE001 - 估算失败不阻断主流程
+                    added = 0
+            budget["used"] = int(budget.get("used") or 0) + added
             limit = budget.get("limit")
             if limit and int(limit) > 0:
                 used = int(budget["used"])
@@ -7227,37 +7698,6 @@ async def _call_llm_for_reply(
                         verification=blocked,
                     )
                 continue
-            if policy_ask and not settings.tool_permission_enabled:
-                await _emit_tool_call_event(
-                    "tool_call_blocked",
-                    task_id=task_id,
-                    state=state,
-                    step_order=event_step,
-                    tool=name,
-                    tool_call_id=tool_call_id,
-                    reason_code="policy_ask_panel_closed",
-                )
-                messages.append(
-                    ToolMessage(
-                        content="[权限策略要求人工确认，但许可面板已关闭，已跳过]",
-                        tool_call_id=call_id,
-                    )
-                )
-                blocked = verification_for_blocked_tool(
-                    name, "权限策略要求人工确认但许可面板已关闭，工具未执行"
-                )
-                if blocked is not None and verifications is not None:
-                    verifications.append(blocked)
-                    await _emit_verification_event(
-                        task_id=task_id,
-                        state=state,
-                        step_order=event_step,
-                        tool=name,
-                        tool_call_id=tool_call_id,
-                        verification=blocked,
-                    )
-                continue
-
             # ---- 操作许可：高风险工具/策略 ask 执行前必须经用户点头 ----
             # WB-2b：MCP 外部工具**一律 ask**（数据会离开本机，读类也不例外）。
             needs_user_approval = _needs_user_approval(
@@ -7270,6 +7710,46 @@ async def _call_llm_for_reply(
                     "完全访问模式跳过高风险工具许可：task_id=%s tool=%s",
                     task_id, name,
                 )
+            if needs_user_approval and not settings.tool_permission_enabled:
+                # 许可面板关闭时所有需审批工具必须 fail-closed（不能因面板关闭而放行高风险工具）。
+                closed_message = (
+                    "权限策略要求人工确认，但许可面板已关闭，已跳过"
+                    if policy_ask
+                    else f"{name} 需要人工许可，但许可面板已关闭，已跳过"
+                )
+                await _emit_tool_call_event(
+                    "tool_call_blocked",
+                    task_id=task_id,
+                    state=state,
+                    step_order=event_step,
+                    tool=name,
+                    tool_call_id=tool_call_id,
+                    reason_code=(
+                        "policy_ask_panel_closed"
+                        if policy_ask
+                        else "permission_panel_closed"
+                    ),
+                )
+                messages.append(
+                    ToolMessage(
+                        content=f"[{closed_message}]",
+                        tool_call_id=call_id,
+                    )
+                )
+                blocked = verification_for_blocked_tool(
+                    name, f"{closed_message}，工具未执行"
+                )
+                if blocked is not None and verifications is not None:
+                    verifications.append(blocked)
+                    await _emit_verification_event(
+                        task_id=task_id,
+                        state=state,
+                        step_order=event_step,
+                        tool=name,
+                        tool_call_id=tool_call_id,
+                        verification=blocked,
+                    )
+                continue
             # ---- WB-10 / D7：审批集中 leader ----
             # 子 run 有审批人（父任务在线且交互）→ 许可面板/回执归属父任务；
             # headless（无审批人）→ ask/高风险一律 deny(no_approver)，不得默认放行。
@@ -9610,6 +10090,7 @@ async def run_supervisor_task(
         _task_handles.pop(parent_task_id, None)
         _stop_run_heartbeat(parent_task_id)
         _running_tasks.pop(parent_task_id, None)
+        await _release_task_claim(parent_task_id)
         _revoked_mandates.pop(parent_task_id, None)
         for st in subtasks:
             _task_handles.pop(st.task_id, None)
@@ -10350,6 +10831,10 @@ def unregister_team_supervisor(parent_task_id: int) -> None:
         # 已被旧 supervisor 接管或已被 stop 收尾：不碰别人的句柄/心跳（不双停）。
         return
     _running_tasks.pop(parent_task_id, None)
+    try:
+        asyncio.get_running_loop().create_task(_release_task_claim(parent_task_id))
+    except RuntimeError:
+        pass
     _task_handles.pop(parent_task_id, None)
     _revoked_mandates.pop(parent_task_id, None)
     _stop_run_heartbeat(parent_task_id)

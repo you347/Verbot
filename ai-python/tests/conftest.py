@@ -62,6 +62,16 @@ def _pin_ag_flags_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _pin_ws_cross_instance_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WS 跨实例总线默认关闭：单测不连真实 Redis，避免环境差异导致阻塞/漂移。
+
+    需要验证多实例广播/回放的用例自行 ``monkeypatch.setattr(settings,
+    "ws_cross_instance_enabled", True)`` 并注入假 Redis。
+    """
+    monkeypatch.setattr(settings, "ws_cross_instance_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _pin_llm_retry_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """网络重试默认关闭：单测不等待真实退避/超时。
 

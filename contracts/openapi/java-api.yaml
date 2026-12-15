@@ -36,9 +36,9 @@ info:
     - 统一响应体：code / message / data（文档 1.3）；分页响应 data 含
       records / total / page / size（文档 1.4）。
     - 业务错误码（文档 1.5）：200 成功；40001 参数校验失败；40002 验证码错误或过期；
-      40003 手机号格式错误；40101 未登录或 Token 过期；40301 无权限；
-      40401 资源不存在；40402 用户不存在；40901 用户名已被占用；40902 手机号已被注册；
-      40903 邮箱已被绑定；42901 发送验证码太频繁。
+      40003 手机号或邮箱格式错误；40101 未登录或 Token 过期；40301 无权限；
+      40401 资源不存在；40402 Agent 不存在；40901 用户名已被占用；40902 手机号已被注册；
+      40903 邮箱已被绑定；42901 请求过于频繁（含验证码发送过频）；50001 服务器内部错误。
     - Python -> Java 回调统一入口为 /api/v1/callback/**，由 X-Internal-Key 拦截器鉴权。
     - Java 不提供任何 WebSocket 端点；唯一 WS 入口为 Python 的
       ws://localhost:8000/ws/agent_status（见 python-internal.yaml / 通信协议设计）。
@@ -142,9 +142,10 @@ paths:
       operationId: authRegister
       tags:
         - auth
-      summary: 用户注册（手机号必填，邮箱推荐可选）
+      summary: 用户注册（手机号或邮箱二选一验证，均不强制绑定）
       description: |
-        注册时手机号与验证码必填，验证通过才能注册；邮箱为推荐填写项，用户可跳过。
+        注册时手机号与邮箱均不强制绑定：填写手机号时校验 phone + phone_code；
+        未填写手机号时校验 email + email_code。两者至少提供一组已验证的联系方式。
         username 类似昵称，同一系统内必须唯一。（文档 2.2）
       requestBody:
         required: true
@@ -190,9 +191,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/LoginResponse'
         '400':
-          description: 验证码错误或过期（业务码 40002）
-        '404':
-          description: 用户不存在（业务码 40402）
+          description: 参数格式错误（业务码 40001）或验证码错误/过期（业务码 40002）
+        '401':
+          description: 账号或密码错误（业务码 40101）
+        '429':
+          description: 请求过于频繁（业务码 42901）
 
   /api/v1/auth/refresh:
     post:
@@ -240,9 +243,9 @@ paths:
       operationId: authResetPassword
       tags:
         - auth
-      summary: 通过手机验证码重置密码
+      summary: 通过手机号或邮箱验证码重置密码
       description: |
-        用户忘记密码时，通过已注册的手机号 + 验证码重置密码。（文档 2.6）
+        用户忘记密码时，通过已注册的手机号或邮箱 + 验证码重置密码（二选一）。（文档 2.6）
       requestBody:
         required: true
         content:
@@ -284,6 +287,136 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
           description: 邮箱已被绑定（业务码 40903）
+
+  /api/v1/auth/bind-phone:
+    post:
+      operationId: authBindPhone
+      tags:
+        - auth
+      summary: 为当前登录用户绑定手机号
+      description: |
+        校验新手机号验证码（type=bind_phone）与手机号唯一性后绑定；手机号已被占用返回 40902。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindPhoneRequest'
+      responses:
+        '200':
+          description: 绑定成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: 手机号已被绑定（业务码 40902）
+
+  /api/v1/auth/unbind-phone:
+    post:
+      operationId: authUnbindPhone
+      tags:
+        - auth
+      summary: 解绑当前登录用户的手机号
+      description: |
+        需当前已绑定手机号收到的验证码（type=unbind_phone），且账号必须已绑定邮箱作为兜底
+        联系方式；解绑后手机号置空。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnbindPhoneRequest'
+      responses:
+        '200':
+          description: 解绑成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '400':
+          description: 验证码错误/过期或尚未绑定手机号
+
+  /api/v1/auth/unbind-email:
+    post:
+      operationId: authUnbindEmail
+      tags:
+        - auth
+      summary: 解绑当前登录用户的邮箱
+      description: |
+        需当前已绑定邮箱收到的验证码（type=unbind_email），且账号必须已绑定手机号作为兜底
+        联系方式；解绑后邮箱置空。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnbindEmailRequest'
+      responses:
+        '200':
+          description: 解绑成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '400':
+          description: 验证码错误/过期或尚未绑定邮箱
+
+  /api/v1/auth/sessions:
+    get:
+      operationId: authListSessions
+      tags:
+        - auth
+      summary: 列出当前用户有效登录会话
+      description: |
+        返回当前账号未过期的登录会话列表（含当前会话标记），会话 ID 为 Token 摘要而非明文。
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionListResponse'
+    delete:
+      operationId: authRevokeAllSessions
+      tags:
+        - auth
+      summary: 下线当前用户全部会话
+      description: |
+        注销当前用户全部登录会话与 refresh token，并强制当前 Token 失效；随后需重新登录。
+      responses:
+        '200':
+          description: 全部下线成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+
+  /api/v1/auth/sessions/{sessionId}:
+    delete:
+      operationId: authRevokeSession
+      tags:
+        - auth
+      summary: 踢出指定登录会话
+      description: |
+        按会话 ID（Token 摘要）移除单个会话并撤销其 refresh token；会话不存在或不属于当前
+        用户统一返回 404（不枚举他人会话）。
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          description: 会话 ID（GET /api/v1/auth/sessions 返回的 session_id）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 踢出成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: 会话不存在（业务码 40401）
 
   /api/v1/auth/check-phone:
     get:
@@ -9860,19 +9993,22 @@ components:
             - login
             - reset_password
             - bind_email
-          description: "用途: register/login/reset_password/bind_email"
+            - bind_phone
+            - unbind_phone
+            - unbind_email
+          description: "用途: register/login/reset_password/bind_email/bind_phone/unbind_phone/unbind_email"
         area_code:
           type: string
           description: 手机号地区码，默认 +86
 
     RegisterRequest:
       type: object
-      description: 用户注册请求体（文档 2.2 参数表）
+      description: |
+        用户注册请求体（文档 2.2 参数表）。手机号与邮箱均不强制绑定，
+        需至少提供一组已验证的联系方式：phone + phone_code 或 email + email_code。
       required:
         - username
         - password
-        - phone
-        - phone_code
       properties:
         username:
           type: string
@@ -9882,14 +10018,20 @@ components:
           description: 密码（6-32 字符，BCrypt 加密存储）
         phone:
           type: string
-          description: 手机号（中国大陆 11 位）
+          nullable: true
+          description: 手机号（可选；中国大陆 11 位；填写时需同时提供 phone_code）
         phone_code:
           type: string
-          description: 手机验证码（通过 send-code 获取）
+          nullable: true
+          description: 手机验证码（填写手机号时必填，通过 send-code 获取，type=register）
         email:
           type: string
           nullable: true
-          description: 邮箱（推荐绑定，用于登录和找回密码，用户可跳过）
+          description: 邮箱（可选；未填写手机号时必填，需同时提供 email_code）
+        email_code:
+          type: string
+          nullable: true
+          description: 邮箱验证码（未填写手机号时必填，通过 send-code 获取，type=register）
         birthday:
           type: string
           format: date
@@ -9915,7 +10057,8 @@ components:
           description: 账号（昵称）
         phone:
           type: string
-          description: 手机号
+          nullable: true
+          description: 手机号（未绑定手机号时为 null）
         token:
           type: string
           description: JWT Token
@@ -10095,18 +10238,26 @@ components:
 
     ResetPasswordRequest:
       type: object
-      description: 通过手机号重置密码请求体（文档 2.6 参数表）
+      description: 重置密码请求体（文档 2.6 参数表；手机号或邮箱二选一 + 对应验证码）
       required:
-        - phone
-        - phone_code
         - new_password
       properties:
         phone:
           type: string
-          description: 已注册的手机号
+          nullable: true
+          description: 已注册的手机号（与 email 二选一）
         phone_code:
           type: string
-          description: 手机验证码（通过 send-code 获取，type=reset_password）
+          nullable: true
+          description: 手机验证码（使用手机号找回时必填，type=reset_password）
+        email:
+          type: string
+          nullable: true
+          description: 已注册的邮箱（与 phone 二选一）
+        email_code:
+          type: string
+          nullable: true
+          description: 邮箱验证码（使用邮箱找回时必填，type=reset_password）
         new_password:
           type: string
           description: 新密码，6-32 字符
@@ -10124,6 +10275,91 @@ components:
         email_code:
           type: string
           description: 邮箱验证码（通过 send-code 获取，type=bind_email）
+
+    BindPhoneRequest:
+      type: object
+      description: 绑定手机号请求体
+      required:
+        - phone
+        - phone_code
+      properties:
+        phone:
+          type: string
+          description: 待绑定手机号（未被其他账号绑定）
+        phone_code:
+          type: string
+          description: 手机验证码（通过 send-code 获取，type=bind_phone）
+        area_code:
+          type: string
+          description: 手机号地区码，默认 +86
+
+    UnbindPhoneRequest:
+      type: object
+      description: 解绑手机号请求体
+      required:
+        - phone_code
+      properties:
+        phone_code:
+          type: string
+          description: 当前绑定手机号收到的验证码（type=unbind_phone）
+
+    UnbindEmailRequest:
+      type: object
+      description: 解绑邮箱请求体
+      required:
+        - email_code
+      properties:
+        email_code:
+          type: string
+          description: 当前绑定邮箱收到的验证码（type=unbind_email）
+
+    LoginSessionData:
+      type: object
+      description: 登录会话条目
+      properties:
+        session_id:
+          type: string
+          description: 会话 ID（Token 的 SHA-256 摘要，不暴露 Token 明文）
+        current:
+          type: boolean
+          description: 是否为当前请求所用会话
+        created_at:
+          type: string
+          format: date-time
+          description: 创建时间
+        last_active_at:
+          type: string
+          format: date-time
+          description: 最近活跃时间
+        expires_at:
+          type: string
+          format: date-time
+          description: 会话过期时间
+        ip:
+          type: string
+          nullable: true
+          description: 登录来源 IP
+        user_agent:
+          type: string
+          nullable: true
+          description: 登录设备 User-Agent
+
+    SessionListData:
+      type: object
+      description: 会话列表响应 data
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/LoginSessionData'
+
+    SessionListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SessionListData'
 
     CheckPhoneData:
       type: object

@@ -70,6 +70,12 @@ export interface WorkbenchMessage {
   role: string
   content: string
   created_at: string
+  /** 前端渲染状态：streaming 不写入 localStorage */
+  status?: 'streaming' | 'complete'
+  /** 服务端单调递增序号（多端同步用，不用客户端时钟） */
+  seq?: number
+  /** 毫秒时间戳（仅用于展示/排序键兜底，渲染顺序以数组为准） */
+  createdAt?: number
   metadata?: WorkbenchMessageMetadata
 }
 

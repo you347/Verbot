@@ -12,8 +12,12 @@
  */
 import { computed } from 'vue'
 import ReactIsland from '@/components/react/ReactIsland.vue'
-import { workspace_commands } from '@/react/host/workspaceController'
+import {
+  workspace_commands,
+  type TerminalResultPayload
+} from '@/react/host/workspaceController'
 import type { OutputItem } from '@/api/resource'
+import type { DiffLine } from '@/react/chat/types'
 import type {
   WorkbenchMessage,
   WorkbenchStep,
@@ -105,8 +109,12 @@ defineExpose({
   open_side_chat: () => workspace_commands()?.open_side_chat(),
   open_spec: (seed?: string) => workspace_commands()?.open_spec(seed),
   open_browser: (url?: string) => workspace_commands()?.open_browser(url),
-  open_file: (path: string, task_id?: number | null) =>
-    workspace_commands()?.open_file(path, task_id),
+  open_file: (path: string, task_id?: number | null, line?: number) =>
+    workspace_commands()?.open_file(path, task_id, line),
+  open_diff: (path: string, language: string, lines: DiffLine[]) =>
+    workspace_commands()?.open_diff(path, language, lines),
+  open_terminal_result: (payload: TerminalResultPayload) =>
+    workspace_commands()?.open_terminal_result(payload),
   open_output: (output: OutputItem) => workspace_commands()?.open_output(output),
   open_link: (url: string) => workspace_commands()?.open_link(url),
   open_workspace: () => workspace_commands()?.open_workspace()

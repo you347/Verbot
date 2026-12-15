@@ -66,6 +66,17 @@ export default function BrowserZone({ initial_url = "", onExternalOpen }: Browse
     set_reload_key((k) => k + 1);
   }
 
+  /** 在新标签（或桌面独立窗口）打开，避免被拒绝内嵌的站点卡在空白 iframe */
+  function open_in_new_tab(): void {
+    if (!url) return;
+    if (onExternalOpen) {
+      onExternalOpen(url);
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+
   const can_back = index.current > 0;
   const can_forward = index.current < history.current.length - 1;
 
@@ -128,20 +139,35 @@ export default function BrowserZone({ initial_url = "", onExternalOpen }: Browse
 
         <button
           type="button"
-          title="在外部窗口打开"
+          title="在新标签打开"
           disabled={!url}
-          onClick={() => onExternalOpen?.(url)}
-          className="size-6 shrink-0 rounded-full text-[13px] leading-none text-vb-text-3 transition-colors hover:bg-vb-surface-hover hover:text-vb-text disabled:opacity-35"
+          onClick={open_in_new_tab}
+          className="h-6 shrink-0 rounded-full border border-vb-border px-2 text-[11px] leading-none text-vb-text-2 transition-colors hover:border-vb-border-strong hover:text-vb-text disabled:opacity-35"
         >
-          ↗
+          在新标签打开 ↗
         </button>
       </div>
+
+      {url ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-vb-border bg-vb-surface-2/60 px-3 py-1.5 text-[11px] leading-relaxed text-vb-text-3">
+          <span>
+            若页面空白或拒绝连接，通常是目标站点设置了 X-Frame-Options / CSP，禁止被嵌入。
+          </span>
+          <button
+            type="button"
+            onClick={open_in_new_tab}
+            className="shrink-0 font-medium text-vb-accent hover:underline"
+          >
+            在新标签打开
+          </button>
+        </div>
+      ) : null}
 
       {!url ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
           <p className="m-0 text-[14px] font-semibold text-vb-text">从这里开始浏览</p>
           <p className="m-0 max-w-[300px] text-[12px] leading-relaxed text-vb-text-3">
-            输入网址后回车；被站点策略拒绝嵌入时，可点右上角「↗」在独立窗口打开。
+            输入网址后回车；被站点策略拒绝嵌入时，可点右上角「在新标签打开」。
           </p>
           <div className="mt-1.5 flex flex-wrap justify-center gap-1.5">
             {QUICK_LINKS.map((link) => (

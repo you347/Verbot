@@ -1,15 +1,21 @@
 package com.verbot.auth.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.verbot.auth.dto.request.BindEmailRequest;
+import com.verbot.auth.dto.request.BindPhoneRequest;
 import com.verbot.auth.dto.request.ChangePasswordRequest;
 import com.verbot.auth.dto.request.LoginRequest;
 import com.verbot.auth.dto.request.RegisterRequest;
 import com.verbot.auth.dto.request.ResetPasswordRequest;
 import com.verbot.auth.dto.request.SendCodeRequest;
+import com.verbot.auth.dto.request.UnbindEmailRequest;
+import com.verbot.auth.dto.request.UnbindPhoneRequest;
 import com.verbot.auth.dto.response.CheckPhoneData;
 import com.verbot.auth.dto.response.LoginData;
+import com.verbot.auth.dto.response.LoginSessionData;
 import com.verbot.auth.dto.response.RegisterData;
+import com.verbot.auth.dto.response.SessionListData;
 import com.verbot.auth.dto.response.TokenData;
 import com.verbot.auth.entity.User;
 import com.verbot.auth.enums.VerificationScene;
@@ -29,11 +35,13 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 认证服务实现。
  *
- * <p>用途：实现 {@link AuthService} 的全部 9 个接口。已实现：{@link #sendCode}、{@link #checkPhone}、
+ * <p>用途：实现 {@link AuthService} 的全部 9 个接口。注册与找回密码支持手机号或邮箱二选一，
+ * 手机号不强制绑定。已实现：{@link #sendCode}、{@link #checkPhone}、
  * {@link #register}、{@link #login}、{@link #refreshToken}、{@link #changePassword}、
  * {@link #resetPassword}、{@link #bindEmail}、{@link #deleteAccount}。</p>
  *
@@ -128,29 +136,56 @@ public class AuthServiceImpl implements AuthService {
     @Transactional
     public RegisterData register(RegisterRequest request) {
         String username = request.getUsername();
-        String phone = request.getPhone();
-        String email = request.getEmail();
+        String phone = normalizeTarget(request.getPhone());
+        String email = normalizeTarget(request.getEmail());
+        String phoneCode = normalizeTarget(request.getPhoneCode());
+        String emailCode = normalizeTarget(request.getEmailCode());
+        boolean usePhone = StringUtils.hasText(phone);
+        boolean hasEmail = StringUtils.hasText(email);
 
-        // 1. 唯一性预检（先于验证码核销，避免用户改名字/换号时白白浪费验证码）。
-        //    唯一索引含软删记录，故此处不加 is_deleted 过滤。
+        // 手机号与邮箱均不强制绑定，但至少要有一组可验证的联系方式
+        if (!usePhone && !hasEmail) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写手机号或邮箱");
+        }
+        if (usePhone && !StringUtils.hasText(phoneCode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写手机验证码");
+        }
+        if (!usePhone && !StringUtils.hasText(emailCode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写邮箱验证码");
+        }
+
+        // 1. 先核销验证码（scene=register），再查唯一性：未持有验证码无法探测账号/手机号/邮箱是否已注册。
+        //    验证码一次性使用：有手机号走手机通道，否则走邮箱通道。
+        if (usePhone) {
+            verificationCodeService.verifyCode(phone, VerificationScene.REGISTER, phoneCode);
+        } else {
+            verificationCodeService.verifyCode(email, VerificationScene.REGISTER, emailCode);
+        }
+
+        // 2. 唯一性预检（唯一索引含软删记录，故此处不加 is_deleted 过滤）
         ensureUsernameAvailable(username);
-        ensurePhoneAvailable(phone);
-        if (StringUtils.hasText(email)) {
+        if (usePhone) {
+            ensurePhoneAvailable(phone);
+        }
+        if (hasEmail) {
             ensureEmailAvailable(email);
         }
 
-        // 2. 核销手机验证码（scene=register），一次性使用
-        verificationCodeService.verifyCode(phone, VerificationScene.REGISTER, request.getPhoneCode());
-
-        // 3. 落库：密码只存 BCrypt 哈希；注册以手机验证为准，邮箱此环节未经验证
+        // 3. 落库：密码只存 BCrypt 哈希；仅记录并标记本次实际验证的联系方式
+        LocalDateTime now = LocalDateTime.now();
         User user = new User();
         user.setUsername(username);
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setPhone(phone);
         user.setPhoneCode(DEFAULT_AREA_CODE);
-        user.setPhoneVerifiedAt(LocalDateTime.now());
-        if (StringUtils.hasText(email)) {
+        if (usePhone) {
+            user.setPhoneVerifiedAt(now);
+        }
+        if (hasEmail) {
             user.setEmail(email);
+            if (!usePhone) {
+                user.setEmailVerifiedAt(now);
+            }
         }
         applyBirthday(user, request.getBirthday());
         user.setStatus(1);
@@ -205,32 +240,61 @@ public class AuthServiceImpl implements AuthService {
         if (!StringUtils.hasText(oldToken)) {
             throw new BusinessException(ResultCode.UNAUTHORIZED);
         }
-        Long userId = resolveRefreshUserId(oldToken);
-        if (userId == null) {
-            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        // 并发刷新互斥：同一旧 Token 只允许一个请求完成轮换，避免一次凭证换出多个新 Token
+        if (!authSessionService.tryAcquireRefreshLock(oldToken)) {
+            throw new BusinessException(ResultCode.TOO_MANY_REQUESTS, "Token 正在刷新，请稍后重试");
         }
-        // 账号被注销/禁用后不再续签
-        User user = userMapper.selectOne(
-                Wrappers.<User>lambdaQuery()
-                        .eq(User::getId, userId)
-                        .eq(User::getIsDeleted, false)
-                        .last("LIMIT 1"));
-        if (user == null || user.getStatus() == null || user.getStatus() != 1) {
-            authSessionService.revokeAllForUser(userId);
-            StpUtil.logout(userId);
-            throw new BusinessException(ResultCode.UNAUTHORIZED);
-        }
-        // 轮换：旧 Token 的服务端会话与刷新凭证一并作废，防止重放
-        authSessionService.consumeToken(oldToken, userId);
         try {
-            StpUtil.logoutByTokenValue(oldToken);
-        } catch (RuntimeException ignored) {
-            // 旧 Token 已过期（服务端无记录）时忽略
+            Long userId = resolveRefreshUserId(oldToken);
+            if (userId == null) {
+                throw new BusinessException(ResultCode.UNAUTHORIZED);
+            }
+            // 账号被注销/禁用后不再续签
+            User user = userMapper.selectOne(
+                    Wrappers.<User>lambdaQuery()
+                            .eq(User::getId, userId)
+                            .eq(User::getIsDeleted, false)
+                            .last("LIMIT 1"));
+            if (user == null || user.getStatus() == null || user.getStatus() != 1) {
+                authSessionService.revokeAllForUser(userId);
+                StpUtil.logout(userId);
+                throw new BusinessException(ResultCode.UNAUTHORIZED);
+            }
+            // 轮换：旧 Token 的服务端会话与刷新凭证一并作废，防止重放
+            authSessionService.consumeToken(oldToken, userId);
+            try {
+                StpUtil.logoutByTokenValue(oldToken);
+            } catch (RuntimeException ignored) {
+                // 旧 Token 已过期（服务端无记录）时忽略
+            }
+            StpUtil.login(userId);
+            String newToken = StpUtil.getTokenValue();
+            authSessionService.recordToken(newToken, userId);
+            return new TokenData(newToken, resolveExpiresIn());
+        } finally {
+            authSessionService.releaseRefreshLock(oldToken);
         }
-        StpUtil.login(userId);
-        String newToken = StpUtil.getTokenValue();
-        authSessionService.recordToken(newToken, userId);
-        return new TokenData(newToken, resolveExpiresIn());
+    }
+
+    @Override
+    public void logout() {
+        String token = StpUtil.getTokenValue();
+        if (!StringUtils.hasText(token)) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+        Long userId = requireLoginUserId();
+        authSessionService.consumeToken(token, userId);
+        try {
+            StpUtil.logoutByTokenValue(token);
+        } catch (RuntimeException ignored) {
+            // Token 已失效时仍视为登出成功
+        }
+        // 若当前请求上下文仍绑定旧 Token，清理登录态避免继续被识别
+        try {
+            StpUtil.logout();
+        } catch (RuntimeException ignored) {
+            // 忽略：logoutByTokenValue 已完成吊销
+        }
     }
 
     @Override
@@ -251,12 +315,34 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void resetPassword(ResetPasswordRequest request) {
-        // 先核销验证码再查用户，避免未持有验证码时通过错误码探测手机号是否注册
-        verificationCodeService.verifyCode(
-                request.getPhone(), VerificationScene.RESET_PASSWORD, request.getPhoneCode());
-        User user = findActiveByPhone(request.getPhone());
+        String phone = normalizeTarget(request.getPhone());
+        String email = normalizeTarget(request.getEmail());
+        String phoneCode = normalizeTarget(request.getPhoneCode());
+        String emailCode = normalizeTarget(request.getEmailCode());
+        boolean usePhone = StringUtils.hasText(phone);
+        boolean hasEmail = StringUtils.hasText(email);
+        if (!usePhone && !hasEmail) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写手机号或邮箱");
+        }
+        if (usePhone && !StringUtils.hasText(phoneCode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写手机验证码");
+        }
+        if (!usePhone && !StringUtils.hasText(emailCode)) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写邮箱验证码");
+        }
+
+        // 先核销验证码再查用户，避免未持有验证码时通过错误码探测手机号/邮箱是否注册
+        User user;
+        if (usePhone) {
+            verificationCodeService.verifyCode(phone, VerificationScene.RESET_PASSWORD, phoneCode);
+            user = findActiveByPhone(phone);
+        } else {
+            verificationCodeService.verifyCode(email, VerificationScene.RESET_PASSWORD, emailCode);
+            user = findActiveByEmail(email);
+        }
         if (user == null) {
-            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+            // 反枚举：验证码已核销通过但账号不存在时同样返回成功，不暴露手机号/邮箱是否注册
+            return;
         }
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userMapper.updateById(user);
@@ -286,6 +372,129 @@ public class AuthServiceImpl implements AuthService {
         user.setEmail(request.getEmail());
         user.setEmailVerifiedAt(LocalDateTime.now());
         userMapper.updateById(user);
+    }
+
+    @Override
+    @Transactional
+    public void bindPhone(BindPhoneRequest request) {
+        long userId = requireLoginUserId();
+        User user = findActiveById(userId);
+        String phone = normalizeTarget(request.getPhone());
+        String phoneCode = normalizeTarget(request.getPhoneCode());
+        if (phone == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "手机号不能为空");
+        }
+        if (phoneCode == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写手机验证码");
+        }
+        if (phone.equals(user.getPhone())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "该手机号已绑定当前账号");
+        }
+        // 先核销新手机验证码再查唯一性，避免未持有验证码时探测手机号是否已被绑定
+        verificationCodeService.verifyCode(phone, VerificationScene.BIND_PHONE, phoneCode);
+        // 唯一性：不得被其他账号占用（唯一索引含软删记录，故不加 is_deleted 过滤）
+        Long boundByOthers = userMapper.selectCount(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getPhone, phone)
+                        .ne(User::getId, userId));
+        if (boundByOthers != null && boundByOthers > 0) {
+            throw new BusinessException(ResultCode.PHONE_REGISTERED);
+        }
+        String areaCode = normalizeTarget(request.getAreaCode());
+        user.setPhone(phone);
+        user.setPhoneCode(areaCode != null ? areaCode : DEFAULT_AREA_CODE);
+        user.setPhoneVerifiedAt(LocalDateTime.now());
+        userMapper.updateById(user);
+    }
+
+    @Override
+    @Transactional
+    public void unbindPhone(UnbindPhoneRequest request) {
+        long userId = requireLoginUserId();
+        User user = findActiveById(userId);
+        String phone = normalizeTarget(user.getPhone());
+        if (phone == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "当前账号未绑定手机号");
+        }
+        // 至少保留一种登录/找回凭证：未绑定邮箱时禁止解绑手机号
+        if (!StringUtils.hasText(user.getEmail())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请先绑定邮箱后再解绑手机号");
+        }
+        String phoneCode = normalizeTarget(request.getPhoneCode());
+        if (phoneCode == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写手机验证码");
+        }
+        verificationCodeService.verifyCode(phone, VerificationScene.UNBIND_PHONE, phoneCode);
+        // MyBatis-Plus updateById 忽略 null 字段，清空绑定必须用 UpdateWrapper 显式 SET NULL
+        userMapper.update(null, new LambdaUpdateWrapper<User>()
+                .eq(User::getId, userId)
+                .eq(User::getIsDeleted, false)
+                .set(User::getPhone, null)
+                .set(User::getPhoneCode, DEFAULT_AREA_CODE)
+                .set(User::getPhoneVerifiedAt, null));
+    }
+
+    @Override
+    @Transactional
+    public void unbindEmail(UnbindEmailRequest request) {
+        long userId = requireLoginUserId();
+        User user = findActiveById(userId);
+        String email = normalizeTarget(user.getEmail());
+        if (email == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "当前账号未绑定邮箱");
+        }
+        // 至少保留一种登录/找回凭证：未绑定手机号时禁止解绑邮箱
+        if (!StringUtils.hasText(user.getPhone())) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请先绑定手机号后再解绑邮箱");
+        }
+        String emailCode = normalizeTarget(request.getEmailCode());
+        if (emailCode == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "请填写邮箱验证码");
+        }
+        verificationCodeService.verifyCode(email, VerificationScene.UNBIND_EMAIL, emailCode);
+        userMapper.update(null, new LambdaUpdateWrapper<User>()
+                .eq(User::getId, userId)
+                .eq(User::getIsDeleted, false)
+                .set(User::getEmail, null)
+                .set(User::getEmailVerifiedAt, null));
+    }
+
+    @Override
+    public SessionListData listSessions() {
+        long userId = requireLoginUserId();
+        String currentToken = StpUtil.getTokenValue();
+        List<LoginSessionData> sessions = authSessionService.listSessions(userId, currentToken);
+        return new SessionListData(sessions);
+    }
+
+    @Override
+    public void revokeSession(String sessionId) {
+        long userId = requireLoginUserId();
+        String target = normalizeTarget(sessionId);
+        if (target == null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "会话 ID 不能为空");
+        }
+        boolean existed = authSessionService.revokeSession(userId, target);
+        // 同步吊销 Sa-Token 侧对应 Token（Simple 模式下会话与 Token 列表绑定）
+        try {
+            for (String token : StpUtil.getTokenValueListByLoginId(userId)) {
+                if (authSessionService.sessionIdOf(token).equals(target)) {
+                    StpUtil.logoutByTokenValue(token);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Sa-Token 会话已失效时忽略
+        }
+        if (!existed) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "会话不存在");
+        }
+    }
+
+    @Override
+    public void revokeAllSessions() {
+        long userId = requireLoginUserId();
+        authSessionService.revokeAllForUser(userId);
+        StpUtil.logout(userId);
     }
 
     @Override
@@ -457,6 +666,23 @@ public class AuthServiceImpl implements AuthService {
                         .eq(User::getPhone, phone)
                         .eq(User::getIsDeleted, false)
                         .last("LIMIT 1"));
+    }
+
+    private User findActiveByEmail(String email) {
+        return userMapper.selectOne(
+                Wrappers.<User>lambdaQuery()
+                        .eq(User::getEmail, email)
+                        .eq(User::getIsDeleted, false)
+                        .last("LIMIT 1"));
+    }
+
+    /** 空白字符串按未填写处理，避免手机号/邮箱可选字段把空串带入校验与查询。 */
+    private static String normalizeTarget(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private void ensureUsernameAvailable(String username) {

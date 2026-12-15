@@ -1,14 +1,18 @@
 package com.verbot.auth.service;
 
 import com.verbot.auth.dto.request.BindEmailRequest;
+import com.verbot.auth.dto.request.BindPhoneRequest;
 import com.verbot.auth.dto.request.ChangePasswordRequest;
 import com.verbot.auth.dto.request.LoginRequest;
 import com.verbot.auth.dto.request.RegisterRequest;
 import com.verbot.auth.dto.request.ResetPasswordRequest;
 import com.verbot.auth.dto.request.SendCodeRequest;
+import com.verbot.auth.dto.request.UnbindEmailRequest;
+import com.verbot.auth.dto.request.UnbindPhoneRequest;
 import com.verbot.auth.dto.response.CheckPhoneData;
 import com.verbot.auth.dto.response.LoginData;
 import com.verbot.auth.dto.response.RegisterData;
+import com.verbot.auth.dto.response.SessionListData;
 import com.verbot.auth.dto.response.TokenData;
 
 /**
@@ -36,8 +40,9 @@ public interface AuthService {
     /**
      * 注册（{@code POST /api/v1/auth/register}）。
      *
-     * <p>流程：校验手机验证码(type=register) -> username/phone/email 唯一性 ->
-     * BCrypt 加密 -> 写入 users（phone_verified_at 置当前时间）-> 签发 JWT。</p>
+     * <p>流程：手机号与邮箱均不强制绑定；提供手机号时校验手机验证码(type=register)，
+     * 否则校验邮箱验证码(type=register) -> username/phone/email 唯一性 ->
+     * BCrypt 加密 -> 写入 users（对应验证时间置当前时间）-> 签发 JWT。</p>
      */
     RegisterData register(RegisterRequest request);
 
@@ -59,6 +64,13 @@ public interface AuthService {
     TokenData refreshToken();
 
     /**
+     * 退出当前设备登录（{@code POST /api/v1/auth/logout}）。
+     *
+     * <p>吊销当前 Token 的服务端会话与刷新凭证。</p>
+     */
+    void logout();
+
+    /**
      * 修改密码（{@code PUT /api/v1/auth/password}）。
      *
      * <p>需携带当前有效 Token；先校验旧密码，再以 BCrypt 覆盖更新 password_hash。</p>
@@ -66,9 +78,9 @@ public interface AuthService {
     void changePassword(ChangePasswordRequest request);
 
     /**
-     * 手机验证码重置密码（{@code POST /api/v1/auth/reset-password}）。
+     * 通过手机号或邮箱验证码重置密码（{@code POST /api/v1/auth/reset-password}）。
      *
-     * <p>免登录；校验手机验证码(type=reset_password) 后更新 password_hash。</p>
+     * <p>免登录；手机号或邮箱二选一，校验对应验证码(type=reset_password) 后更新 password_hash。</p>
      */
     void resetPassword(ResetPasswordRequest request);
 
@@ -79,6 +91,45 @@ public interface AuthService {
      * 成功后写入 email 与 email_verified_at。</p>
      */
     void bindEmail(BindEmailRequest request);
+
+    /**
+     * 绑定手机号（{@code POST /api/v1/auth/bind-phone}）。
+     *
+     * <p>需携带当前有效 Token；校验手机验证码(type=bind_phone) 与手机号唯一性，
+     * 成功后写入 phone、area_code 与 phone_verified_at。</p>
+     */
+    void bindPhone(BindPhoneRequest request);
+
+    /**
+     * 解绑手机号（{@code POST /api/v1/auth/unbind-phone}）。
+     *
+     * <p>需携带当前有效 Token；校验当前绑定手机号的验证码(type=unbind_phone)，
+     * 且账号已绑定邮箱（至少保留一种凭证）。</p>
+     */
+    void unbindPhone(UnbindPhoneRequest request);
+
+    /**
+     * 解绑邮箱（{@code POST /api/v1/auth/unbind-email}）。
+     *
+     * <p>需携带当前有效 Token；校验当前绑定邮箱的验证码(type=unbind_email)，
+     * 且账号已绑定手机号（至少保留一种凭证）。</p>
+     */
+    void unbindEmail(UnbindEmailRequest request);
+
+    /**
+     * 列出当前用户的有效登录会话（{@code GET /api/v1/auth/sessions}）。
+     */
+    SessionListData listSessions();
+
+    /**
+     * 踢出指定会话（{@code DELETE /api/v1/auth/sessions/{sessionId}}）。
+     */
+    void revokeSession(String sessionId);
+
+    /**
+     * 下线当前用户全部会话（{@code DELETE /api/v1/auth/sessions}）。
+     */
+    void revokeAllSessions();
 
     /**
      * 检查手机号是否已注册（{@code GET /api/v1/auth/check-phone?phone=}）。

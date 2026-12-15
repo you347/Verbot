@@ -125,12 +125,14 @@ export default function ToolsPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-vb-bg text-vb-text">
       {/* 页头 */}
-      <header className="border-b border-vb-border px-6 pb-3 pt-5">
-        <h1 className="text-[20px] font-semibold tracking-tight">工具</h1>
-        <p className="mt-1 text-[12.5px] text-vb-text-3">
-          共 {tools.length} 个 · 启用 {active_count} 个 ·
-          原子能力，所有新 Agent 默认绑定全部启用工具
-        </p>
+      <header className="flex min-h-[52px] flex-none items-center justify-between gap-4 border-b border-vb-border px-6 py-2.5">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h1 className="truncate text-[20px] font-semibold leading-tight tracking-[-0.01em]">工具</h1>
+          <p className="truncate text-[13px] leading-snug text-vb-text-3">
+            共 {tools.length} 个 · 启用 {active_count} 个 ·
+            原子能力，所有新 Agent 默认绑定全部启用工具
+          </p>
+        </div>
       </header>
 
       {/* 筛选 */}

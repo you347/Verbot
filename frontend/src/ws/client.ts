@@ -49,6 +49,7 @@ export type WsEventType =
   | 'agent_status'
   | 'task_progress'
   | 'conversation_message'
+  | 'assistant_delta'
   | 'notification'
   | 'plan_review'
   | 'plan_updated'
@@ -197,6 +198,23 @@ export interface ConversationMessageEventData {
   role: string
   content: string
   metadata?: ConversationMessageMetadata
+}
+
+/**
+ * 5.3b assistant_delta：LLM 流式增量（最终以 conversation_message 落库为准）。
+ *
+ * - 同一 ``message_id`` 的 delta 顺序拼接为一条临时助手气泡；
+ * - ``done=true`` 且 ``discard=true`` 表示该轮流式结果被丢弃（如工具调用轮），前端删除临时气泡；
+ * - ``done=true`` 且 ``discard=false`` 为流结束（保留拼接结果，等待落库消息收敛）。
+ */
+export interface AssistantDeltaEventData {
+  task_id: number
+  agent_id: number
+  session_id: string
+  message_id: string
+  delta: string
+  done: boolean
+  discard?: boolean
 }
 
 /** events.md 5.4 notification */
@@ -406,6 +424,28 @@ export class WsStreamRegistry {
       state.error = message
     }
   }
+}
+
+/** 重连回放最多携带的流数量（与服务端 MAX_RESUME_STREAMS 一致） */
+export const WS_RESUME_MAX_STREAMS = 20
+
+/**
+ * 由当前流游标快照构造重连回放查询参数（形如 `&resume=task:12:8,session:ab:3`）。
+ *
+ * 仅携带 last_seq>0 的非全局流，按游标从大到小取前 N 条；无可用流返回空串。
+ * 必须在 `reset_connection()` 之前调用，否则游标已被清零。
+ */
+export function buildResumeQuery(snapshot: readonly WsStreamState[]): string {
+  const pairs = snapshot
+    .filter(
+      (state) =>
+        state.last_seq > 0 && state.stream_id && state.stream_id !== 'global'
+    )
+    .sort((a, b) => b.last_seq - a.last_seq)
+    .slice(0, WS_RESUME_MAX_STREAMS)
+    .map((state) => `${state.stream_id}:${state.last_seq}`)
+  if (!pairs.length) return ''
+  return `&resume=${encodeURIComponent(pairs.join(','))}`
 }
 
 /* -------------------------------------------------------------------------- */
@@ -858,7 +898,10 @@ class WsClient {
         if (legacy_query_token_fallback_enabled() && is_ticket_endpoint_missing(error)) {
           // 构建期显式迁移开关：仅旧后端 + 显式开启时回退；默认绝不把 JWT 放回 URL
           wsSyncState.reason = 'ticket-legacy'
-          this.openSocket(this.buildSocketUrl(`token=${encodeURIComponent(token)}`))
+          const resumeQuery = buildResumeQuery(this.streamRegistry.snapshot())
+          this.openSocket(
+            this.buildSocketUrl(`token=${encodeURIComponent(token)}${resumeQuery}`)
+          )
           return
         }
 
@@ -867,7 +910,11 @@ class WsClient {
       }
 
       if (this.manualClose) return
-      this.openSocket(this.buildSocketUrl(`ticket=${encodeURIComponent(ticket)}`))
+      // 重连回放：带上当前各流游标，服务端补发断线期间遗漏的事件
+      const resumeQuery = buildResumeQuery(this.streamRegistry.snapshot())
+      this.openSocket(
+        this.buildSocketUrl(`ticket=${encodeURIComponent(ticket)}${resumeQuery}`)
+      )
     } finally {
       this.ticketFetching = false
     }
@@ -1145,6 +1192,12 @@ class WsClient {
           useSessionStore().applyConversation(data)
           // 任务维度：消息中心（Messages 页仍读 task_store.messages）
           useTaskStore().applyConversation(data)
+          break
+        }
+        case 'assistant_delta': {
+          const data = envelope.data as AssistantDeltaEventData
+          useSessionStore().applyAssistantDelta(data)
+          useTaskStore().applyAssistantDelta(data)
           break
         }
         case 'notification':

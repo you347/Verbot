@@ -150,6 +150,8 @@ def create_redis():
     """
     try:
         import redis.asyncio as aioredis
+        from redis.asyncio.retry import Retry
+        from redis.backoff import NoBackoff
     except ImportError as exc:  # pragma: no cover - 依赖缺失时的可读报错
         logger.error("redis 客户端未安装，无法写入 Agent 实时状态")
         raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
@@ -164,6 +166,12 @@ def create_redis():
         # （连接即发 HELLO 3，被 5.0 拒绝）；显式回落 RESP2 以兼容既有服务端。
         # 若日后服务端升级到 ≥6，可删除本参数恢复 RESP3。
         protocol=2,
+        # Redis 不可用时快速失败并降级（redis-py 8 默认重试 10 次 + 指数退避会长时间挂起）。
+        retry=Retry(NoBackoff(), 0),
+        socket_connect_timeout=float(
+            getattr(settings, "redis_socket_connect_timeout_seconds", 2.0) or 2.0
+        ),
+        socket_timeout=float(getattr(settings, "redis_socket_timeout_seconds", 2.0) or 2.0),
     )
 
 

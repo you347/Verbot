@@ -137,6 +137,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.warning("Harness Job Manager 启动失败（后台任务不可用）", exc_info=True)
     else:
         app.state.job_manager = None
+    # WS 跨实例事件总线：订阅广播/控制通道（Redis 不可用时自动降级单实例直推）。
+    try:
+        from app.routers.ws import get_connection_manager
+
+        await get_connection_manager().start()
+    except Exception:  # noqa: BLE001 - 总线启动失败不影响主服务
+        logger.warning("WS 跨实例事件总线启动失败（降级单实例）", exc_info=True)
     yield
     await _shutdown_resources(app)
 
@@ -271,9 +278,9 @@ async def _shutdown_resources(app: FastAPI | None = None) -> None:
     from app.services.java_callback import close_java_callback_client
 
     try:
-        await get_connection_manager().close_all()
+        await get_connection_manager().stop()
     except Exception:  # noqa: BLE001
-        logger.warning("关闭 WebSocket 连接时出现异常", exc_info=True)
+        logger.warning("关闭 WebSocket 连接/事件总线时出现异常", exc_info=True)
     try:
         await state.close_redis()
     except Exception:  # noqa: BLE001

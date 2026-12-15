@@ -148,9 +148,27 @@ def normalize_agent_path(path: str | Path, workspace_path: Optional[str] = None)
     return raw
 
 
+def current_task_temp_root(base_temp_root: Path) -> Path:
+    """返回当前任务隔离的临时目录根（无任务上下文时回落到基础临时根）。
+
+    每个任务只能读写 ``<temp>/tasks/<task_id>``，避免共享整个临时根导致跨任务
+    读取/覆盖其他任务的临时文件。
+    """
+    try:
+        from app.jobs.context import get_tool_call_context  # noqa: WPS433
+
+        context = get_tool_call_context()
+    except Exception:  # noqa: BLE001 - 上下文不可用时保守回落
+        context = None
+    task_id = getattr(context, "task_id", 0) if context is not None else 0
+    if isinstance(task_id, int) and not isinstance(task_id, bool) and task_id > 0:
+        return (base_temp_root / "tasks" / str(task_id)).resolve(strict=False)
+    return base_temp_root
+
+
 @lru_cache(maxsize=64)
 def _cached_roots(
-    output_dir: str, temp_dirname: str, temp_base: str, workspace: str
+    output_dir: str, temp_dirname: str, temp_base: str, workspace: str, temp_scope: str
 ) -> tuple[Path, ...]:
     """按配置值缓存已解析的白名单根。
 
@@ -163,7 +181,11 @@ def _cached_roots(
     roots: list[Path] = [output]
     if workspace:
         roots.append(Path(workspace).expanduser().resolve(strict=False))
-    temp_root = (Path(temp_base) / temp_dirname).resolve()
+    base_temp_root = (Path(temp_base) / temp_dirname).resolve()
+    if temp_scope:
+        temp_root = (base_temp_root / temp_scope).resolve(strict=False)
+    else:
+        temp_root = base_temp_root
     if temp_root not in roots:
         roots.append(temp_root)
     return tuple(roots)
@@ -180,12 +202,21 @@ def default_allowed_roots(workspace_path: Optional[str] = None) -> list[Path]:
     且只允许创建 ``sandbox_temp_path`` 自身及其子目录，见 file_write）。
     已解析根按配置值缓存，避免检索类工具逐文件重复 resolve。
     """
+    base_temp_root = (Path(tempfile.gettempdir()) / str(settings.sandbox_temp_dirname)).resolve()
+    scoped_temp_root = current_task_temp_root(base_temp_root)
+    try:
+        temp_scope = scoped_temp_root.relative_to(base_temp_root).as_posix()
+    except ValueError:
+        temp_scope = ""
+    if temp_scope == ".":
+        temp_scope = ""
     return list(
         _cached_roots(
             str(settings.sandbox_output_dir),
             str(settings.sandbox_temp_dirname),
             tempfile.gettempdir(),
             str(workspace_path or ""),
+            temp_scope,
         )
     )
 
@@ -370,6 +401,7 @@ __all__ = [
     "assert_file_size_allowed",
     "assert_file_type_allowed",
     "canonical_workspace_path",
+    "current_task_temp_root",
     "default_allowed_roots",
     "guard_tool_call",
     "guard_tools",

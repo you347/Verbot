@@ -125,6 +125,8 @@ class WsMessageType(str, Enum):
     JOB_OUTPUT_AVAILABLE = "job_output_available"
     #: 契约预留（§5.14）：3A **不发送**，3B 接线；此处仅登记事件名。
     TASK_STATUS = "task_status"
+    #: LLM 流式输出增量（additive）：前端按 message_id 拼接，done=True 收敛。
+    ASSISTANT_DELTA = "assistant_delta"
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +212,25 @@ class TaskProgressData(BaseModel):
     step_type: Optional[str] = Field(default=None, description="步骤类型（P2.7；缺省 action）")
     parent_step_id: Optional[int] = Field(default=None, description="父步骤 ID（分层/嵌套；P2.7）")
     tags: Optional[list[StepTagData]] = Field(default=None, description="步骤标签（文件/来源；P2.7）")
+
+
+class AssistantDeltaData(BaseModel):
+    """``assistant_delta`` 事件 data —— LLM 流式增量（additive）。
+
+    ``message_id`` 标识一次回复的流；``delta`` 为本帧新增文本；``done=True``
+    表示该流结束（正常收敛或被动中止）；``discard=True`` 表示该流是工具调用轮
+    的中间文本，前端应丢弃对应临时消息（最终回复仍由 ``conversation_message`` 落定）。
+    """
+
+    model_config = _STRICT
+
+    task_id: int = Field(description="任务 ID")
+    agent_id: int = Field(description="Agent ID")
+    session_id: str = Field(description="会话 ID")
+    message_id: str = Field(description="流式消息标识（同一次回复内稳定）")
+    delta: str = Field(default="", description="本帧新增文本（done 可为空）")
+    done: bool = Field(default=False, description="是否结束")
+    discard: bool = Field(default=False, description="是否丢弃该临时消息（工具调用中间轮）")
 
 
 class ConversationMessageData(BaseModel):
@@ -634,6 +655,31 @@ def build_conversation_message(
             role=role,
             content=content,
             metadata=metadata,
+        ),
+    )
+
+
+def build_assistant_delta(
+    *,
+    task_id: int,
+    agent_id: int,
+    session_id: str,
+    message_id: str,
+    delta: str = "",
+    done: bool = False,
+    discard: bool = False,
+) -> dict[str, Any]:
+    """构造 ``assistant_delta`` 消息（LLM 流式增量）。"""
+    return _envelope(
+        WsMessageType.ASSISTANT_DELTA.value,
+        AssistantDeltaData(
+            task_id=task_id,
+            agent_id=agent_id,
+            session_id=session_id,
+            message_id=message_id,
+            delta=delta,
+            done=done,
+            discard=discard,
         ),
     )
 

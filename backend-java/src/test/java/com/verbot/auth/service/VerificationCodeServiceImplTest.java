@@ -100,6 +100,38 @@ class VerificationCodeServiceImplTest {
     }
 
     @Test
+    @DisplayName("校验成功：条件更新原子核销；并发下已被消费则拒绝")
+    void verifyCode_success_consumes_atomically() {
+        VerificationCode record = new VerificationCode();
+        record.setId(11L);
+        record.setCodeHash(HashUtils.sha256Hex("123456"));
+        record.setAttempts(0);
+        record.setUsed(false);
+        record.setExpiresAt(java.time.LocalDateTime.now().plusMinutes(3));
+        when(verificationCodeMapper.selectOne(any())).thenReturn(record);
+        when(verificationCodeMapper.consumeIfUnused(eq(11L), any())).thenReturn(1);
+
+        service.verifyCode("13800138000", VerificationScene.LOGIN, "123456");
+        verify(verificationCodeMapper).consumeIfUnused(eq(11L), any());
+    }
+
+    @Test
+    @DisplayName("校验成功但已被并发请求核销：返回验证码无效")
+    void verifyCode_concurrent_consumption_rejected() {
+        VerificationCode record = new VerificationCode();
+        record.setId(11L);
+        record.setCodeHash(HashUtils.sha256Hex("123456"));
+        record.setAttempts(0);
+        record.setUsed(false);
+        record.setExpiresAt(java.time.LocalDateTime.now().plusMinutes(3));
+        when(verificationCodeMapper.selectOne(any())).thenReturn(record);
+        when(verificationCodeMapper.consumeIfUnused(eq(11L), any())).thenReturn(0);
+
+        assertThrows(BusinessException.class,
+                () -> service.verifyCode("13800138000", VerificationScene.LOGIN, "123456"));
+    }
+
+    @Test
     @DisplayName("PHONE 本地模式：不调短信通道，入库摘要并返回明文码")
     void sendCode_phone_localModeReturnsCode() {
         ReflectionTestUtils.setField(service, "localCodeEnabled", true);

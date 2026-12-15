@@ -46,15 +46,15 @@ USE verbot;
 -- ----------------------------------------------------------------------------
 -- 1. users — 用户表
 --     认证方式（API接口文档 第二节）：账号+密码 / 手机号+短信验证码 / 邮箱+邮箱验证码
---     注册必填：username + password + phone + phone_code
---     注册可选：email（推荐绑定，可跳过，后续在设置页 bind-email 补绑）
+--     注册必填：username + password + 手机号或邮箱二选一（对应验证码验证）
+--     手机号与邮箱均不强制绑定；未绑定项为 NULL，后续可在设置页 bind-email 补绑
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS users;
 CREATE TABLE users (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID，主键',
   username      VARCHAR(50)     NOT NULL COMMENT '账号（类似昵称，3-50 字符，全局唯一）',
   password_hash VARCHAR(255)    NOT NULL COMMENT 'BCrypt 加密后的密码哈希（cost=10，禁止明文/可逆加密存储）',
-  phone         VARCHAR(20)     NOT NULL COMMENT '手机号（注册必填，登录/找回密码凭证）。默认中国大陆 11 位；含国际区号时存 E.164 形态如 +8613800138000',
+  phone         VARCHAR(20)     DEFAULT NULL COMMENT '手机号（可选绑定，注册未填或邮箱注册时为 NULL；登录/找回密码凭证）。默认中国大陆 11 位；含国际区号时存 E.164 形态如 +8613800138000',
   phone_code    VARCHAR(8)      DEFAULT '+86' COMMENT '手机号国际区号，默认 +86（中国大陆）',
   phone_verified_at DATETIME    DEFAULT NULL COMMENT '手机号完成验证的时间（注册成功即写入）',
   email         VARCHAR(100)    DEFAULT NULL COMMENT '邮箱（可选绑定，可用于登录与找回密码；未绑定时为 NULL）',
@@ -76,7 +76,7 @@ CREATE TABLE users (
 
 -- ----------------------------------------------------------------------------
 -- 1.1 verification_codes — 验证码表（短信 / 邮箱通用）
---     支撑 /api/v1/auth/send-code 与注册、登录、重置密码、绑定邮箱四类校验流程
+--     支撑 /api/v1/auth/send-code 与注册、登录、重置密码、绑定/解绑手机邮箱等校验流程
 --     安全约定：库中只存验证码的 SHA-256 摘要，不存明文；过期与使用状态双重校验
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS verification_codes;
@@ -85,7 +85,7 @@ CREATE TABLE verification_codes (
   user_id     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联用户ID，外键→users.id（注册场景用户尚未创建，为 NULL）',
   target      VARCHAR(120)    NOT NULL COMMENT '接收方：手机号或邮箱',
   target_type VARCHAR(10)     NOT NULL COMMENT '接收方类型：phone/email',
-  scene       VARCHAR(20)     NOT NULL COMMENT '用途：register/login/reset_password/bind_email',
+  scene       VARCHAR(30)     NOT NULL COMMENT '用途：register/login/reset_password/bind_email/bind_phone/unbind_phone/unbind_email',
   code_hash   CHAR(64)        NOT NULL COMMENT '验证码明文的 SHA-256 十六进制摘要（禁止存明文）',
   expires_at  DATETIME        NOT NULL COMMENT '过期时间（签发后 5 分钟）',
   used        TINYINT         NOT NULL DEFAULT 0 COMMENT '是否已使用：1=已核销（同一码不可复用）',

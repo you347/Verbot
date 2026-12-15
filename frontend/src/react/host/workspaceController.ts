@@ -11,6 +11,13 @@
  * 同时只登记一次，避免命令调用读到首帧的旧 props。
  */
 import type { OutputItem } from '@/api/resource'
+import type { DiffLine } from '@/react/chat/types'
+
+export interface TerminalResultPayload {
+  command: string
+  output: string
+  exitCode?: number
+}
 
 export interface WorkspaceCommands {
   open_task_tab: () => void
@@ -22,7 +29,9 @@ export interface WorkspaceCommands {
   /** 打开规格文档；seed 会作为新建草稿的需求文本 */
   open_spec: (seed?: string) => void
   open_browser: (url?: string) => void
-  open_file: (path: string, task_id?: number | null) => void
+  open_file: (path: string, task_id?: number | null, line?: number) => void
+  open_diff: (path: string, language: string, lines: DiffLine[]) => void
+  open_terminal_result: (payload: TerminalResultPayload) => void
   open_output: (output: OutputItem) => void
   open_link: (url: string) => void
   open_workspace: () => void

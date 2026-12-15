@@ -205,19 +205,19 @@ export default function ModelsPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-vb-bg text-vb-text">
-      <header className="flex items-start justify-between gap-4 border-b border-vb-border px-6 pb-3 pt-5">
-        <div className="min-w-0">
-          <h1 className="text-[20px] font-semibold tracking-tight">模型管理</h1>
-          <p className="mt-1 text-[12.5px] text-vb-text-3">
+      <header className="flex min-h-[52px] flex-none items-center justify-between gap-4 border-b border-vb-border px-6 py-2.5">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h1 className="truncate text-[20px] font-semibold leading-tight tracking-[-0.01em]">模型管理</h1>
+          <p className="truncate text-[13px] leading-snug text-vb-text-3">
             共 {models.length} 个模型 ·
             一把 API Key 可添加多个模型，智能体创建与聊天输入条从已启用模型中选择
           </p>
         </div>
-        <div className="flex flex-none gap-2">
+        <div className="flex flex-none items-center gap-2">
           <button
             type="button"
             onClick={open_create}
-            className="h-8 rounded-vb-md bg-vb-accent px-3 text-[12.5px] font-medium text-[var(--accent-contrast,#0d0d0d)] hover:opacity-90"
+            className="h-9 rounded-vb-md bg-vb-accent px-4 text-[13px] font-medium text-[var(--accent-contrast,#0d0d0d)] hover:opacity-90"
           >
             + 添加模型
           </button>
@@ -225,7 +225,7 @@ export default function ModelsPage() {
             type="button"
             disabled={loading}
             onClick={() => void load_all()}
-            className="h-8 rounded-vb-md border border-vb-border px-3 text-[12.5px] text-vb-text-2 hover:bg-vb-surface-hover disabled:opacity-50"
+            className="h-9 rounded-vb-md border border-vb-border px-4 text-[13px] font-medium text-vb-text-2 hover:bg-vb-surface-hover disabled:opacity-50"
           >
             刷新
           </button>
