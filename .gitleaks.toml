@@ -43,6 +43,9 @@ regexes = [
   '''sk-ABCDEFGHIJK123456''',
   '''sk-supersecret123456''',
   '''sk-abcdefghijklmnop''',
+  # 脱敏扫描测试夹具假 key（ai-python/tests/test_context_handoff.py、
+  # backend-java/.../HandoffSensitiveScannerTest.java）
+  '''sk-abcdefgh12345678''',
   # 模板占位值
   '''change-me-shared-with-java''',
   '''unit-internal-key''',
