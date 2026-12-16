@@ -1,0 +1,12 @@
+from billing import line_total, tax_amount
+from orders import order_summary
+
+
+def test_line_total():
+    assert line_total(12.5, 4) == 50.0
+    assert line_total(9.99, 3) == 29.97
+
+
+def test_tax_and_summary():
+    assert tax_amount(100.0, 6.5) == 6.5
+    assert order_summary(12.5, 4, 10) == {"subtotal": 50.0, "tax": 5.0}

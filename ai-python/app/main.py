@@ -24,6 +24,7 @@ FastAPI 应用工厂：装配中间件、路由、异常处理与生命周期钩
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -314,6 +315,11 @@ def create_app() -> FastAPI:
             "- 契约真源：`contracts/openapi/python-internal.yaml`、`contracts/ws/events.md`"
         ),
         lifespan=lifespan,
+        # P1（M-03）：文档端点默认关闭，避免发布环境暴露完整接口清单与参数结构；
+        # 本地排障时设 VERBOT_API_DOCS_ENABLED=true 临时打开（见 app/core/config.py）。
+        docs_url="/docs" if settings.api_docs_enabled else None,
+        redoc_url="/redoc" if settings.api_docs_enabled else None,
+        openapi_url="/openapi.json" if settings.api_docs_enabled else None,
     )
 
     # 1) CORS：仅放行前端开发服务器（与 WS Origin 白名单同源策略）
@@ -421,7 +427,10 @@ def _register_health_endpoint(application: FastAPI) -> None:
 
 
 def _register_metrics_endpoint(application: FastAPI) -> None:
-    """注册 ``GET /metrics``（Prometheus 文本格式，无需鉴权）。"""
+    """注册 ``GET /metrics``（Prometheus 文本格式）。
+
+    P1（M-03）：默认只允许回环访问；非回环直接 404，连「这里有指标端点」都不暴露。
+    """
 
     @application.get(
         "/metrics",
@@ -429,11 +438,28 @@ def _register_metrics_endpoint(application: FastAPI) -> None:
         tags=["system"],
         summary="Prometheus 指标",
     )
-    async def metrics() -> Response:
+    async def metrics(request: Request) -> Response:
         """输出默认 registry：process_*/python_* 与 verbot_python_ws_connections。"""
+        if settings.metrics_local_only and not _is_loopback_client(request):
+            return Response(status_code=404)
         from app.core.metrics import CONTENT_TYPE_LATEST, render_metrics
 
         return Response(content=render_metrics(), media_type=CONTENT_TYPE_LATEST)
+
+
+def _is_loopback_client(request: Request) -> bool:
+    """请求方是否来自回环地址。
+
+    ``TestClient`` 的 ``client.host`` 是 "testclient"（不是可解析 IP），
+    与 localhost 一样按回环处理；其余解析失败一律视为非回环。
+    """
+    host = request.client.host if request.client else ""
+    if host in {"localhost", "testclient"}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _register_exception_handlers(application: FastAPI) -> None:

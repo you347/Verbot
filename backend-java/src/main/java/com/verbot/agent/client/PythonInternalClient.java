@@ -14,6 +14,7 @@ import com.verbot.agent.client.dto.McpTestData;
 import com.verbot.agent.client.dto.McpTestPayload;
 import com.verbot.agent.client.dto.PythonTaskSnapshotData;
 import com.verbot.agent.client.dto.PythonTaskSnapshotsData;
+import com.verbot.agent.client.dto.SessionCompactData;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
@@ -116,6 +117,9 @@ public interface PythonInternalClient {
      * （由上层决定如何落库）。</p>
      */
     McpTestData testMcpServer(McpTestPayload payload);
+
+    /** {@code POST /api/v1/sessions/{session_id}/compact} —— 会话上下文压缩（手动触发）。 */
+    SessionCompactData compactSession(long userId, long agentId, String sessionId, int keepRecent);
 
     /**
      * {@code GET /api/v1/tasks/{task_id}/snapshots} —— 列出任务 AG-4 checkpoint（Wave 2，只读）。

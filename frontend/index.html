@@ -11,13 +11,12 @@
     <link rel="icon" type="image/png" href="/favicon-256.png" sizes="256x256" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#0a6e95" />
-    <script>
-      /* 首屏防闪：挂载前先按本地主题设置 <html data-theme>（默认深色） */
-      try {
-        var t = localStorage.getItem('verbot-theme')
-        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t
-      } catch (e) {}
-    </script>
+    <!-- 运行时端口配置：安装版由桌面壳动态返回；开发环境为占位文件。
+         独立脚本而非内联，以兼容严格 CSP（script-src 'self'）。 -->
+    <script src="/runtime-config.js"></script>
+    <!-- 首屏防闪：挂载前先按本地主题设置 <html data-theme>（默认深色）。
+         独立文件而非内联脚本，以兼容桌面端/容器部署的严格 CSP（script-src 'self'）。 -->
+    <script src="/theme-boot.js"></script>
   </head>
   <body>
     <!-- 应用挂载点，入口见 src/main.ts -->

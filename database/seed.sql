@@ -311,6 +311,30 @@ INSERT INTO tools (tool_code, name, description, parameters, phase, is_active) V
   '{"action":"string","items":"array<object>","id":"string","status":"string","content":"string"}',
   'P1',
   1
+),
+(
+  'pet_emote',
+  '桌宠表情',
+  '让桌面宠物换一个表情（11 档：neutral/happy/excited/sad/worried/shy/surprised/angry/confused/sleepy/proud），数秒后回落。适用场景：情绪反馈、任务节点提示；不要连续调用。',
+  '{"emotion":"string"}',
+  'P1',
+  1
+),
+(
+  'pet_say',
+  '桌宠说话',
+  '让桌面宠物在气泡里说一句不超过 80 字的短话，可同时换表情。适用场景：一句结果提示或俏皮反馈，不复述完整回答。',
+  '{"text":"string","emotion":"string"}',
+  'P1',
+  1
+),
+(
+  'pet_move',
+  '桌宠移动',
+  '把桌面宠物移到屏幕坐标（物理像素，duration_ms 默认 400）；越界会被钳制到显示器工作区，撞安全区自动找最近合法点。适用场景：主动靠近用户当前工作区域；不要频繁移动。',
+  '{"x":"integer","y":"integer","duration_ms":"integer"}',
+  'P1',
+  1
 )
 ON DUPLICATE KEY UPDATE
   name        = VALUES(name),
@@ -320,74 +344,23 @@ ON DUPLICATE KEY UPDATE
   is_active   = VALUES(is_active);
 
 -- ============================================================================
--- 演示数据（P1 演示用；依据 ADR v1.7 纠正项 C2 / D36 与 P1落地设计 §4.8）
+-- 演示数据（可选，默认不导入）
 -- ----------------------------------------------------------------------------
--- 目的：让 P1 标志性演示「帮我看看桌面上有哪些 PDF 文件」能通过沙箱白名单——
---       安全边界由【数据配置】决定，禁止为此放宽 sandbox_guard 白名单。
--- 组成：1 个演示用户 + 1 个演示 API Key（占位）+ 1 个演示 Agent
---       + 30 条技能绑定（= tools 全量；含精确编辑/检索、Browser、Ask/Todo、Kwey/Office/DayMind）；
---         运行时由沙箱门禁 + 单步许可把关，Kwey 写入类 risk=write）
---       + 1 条 user_settings。
--- 依据：
---   · 纠正项 C2：~/Desktop、~/Documents、~/Downloads 不进全局白名单；
---     改为把演示 Agent 的 workspace_path 指向可演示目录。
---   · D36：工作区白名单随 Agent 配置（agent_configs.workspace_path）。
---   · P1落地设计 §4.8：P1 可用技能为 file_search / file_read / file_write /
---     system_monitor / web_search / web_scrape 共 6 条；2026-11-19 起追加
---     kwey_search / kwey_read / kwey_write / kwey_append / kwey_create 共 11 条；
---     2026-11-28 R-13 起再追加 Office 3 + DayMind 7，共 21 条 P1 + 2 条 P2。
--- ----------------------------------------------------------------------------
--- 约束与安全说明：
---   · agent_configs.api_key_id 为 NOT NULL 且外键 fk_agent_configs_api_key_id
---     （ON DELETE RESTRICT），因此演示 Agent 必须有一个 api_keys 父行。
---   · 演示用户仅作外键父行，不用于真实登录；password_hash 为 BCrypt(cost=10) 的
---     【演示占位哈希】（对应一个固定演示口令，见 T5 报告；明文口令不落在本文件），
---     正式环境必须修改或删除。
---   · api_keys.encrypted_key 为【明确的演示占位】字符串，不是真实密文，
---     需用 Java CryptoConfig 的 AES-256-GCM 加密真实 Key 后替换。
---   · workspace_path 写【占位值 C:/Users/Public/VerbotDemo】：SQL 无法得知本机仓库
---     绝对路径，导入后请执行 scripts/setup-demo.ps1 改写成仓库内 demo-workspace/
---     的绝对路径（不改写就过不了沙箱 must_exist 校验）。
--- 幂等：不再 DELETE 演示用户/API Key（可能已被其他表或用户创建的 Agent 引用，
---       删除会触发 RESTRICT 外键失败或误删数据），改用 UPSERT / NOT EXISTS 收敛。
+-- 演示用户 / 演示 API Key / 演示 Agent「百炼助手」/ 工具绑定 / user_settings
+-- 已移至 database/demo/seed-demo.sql。
+--
+-- 原因：安装包会无条件导入本文件，而演示账号口令是仓库内公开的固定值，
+--       等同于随包发布默认凭据；生产/发布环境不得内置可登录账号。
+--
+-- 开发者需要 demo 账号时执行：.\scripts\setup-demo.ps1
+-- （该脚本会先导入 database/demo/seed-demo.sql，再改写工作区路径。）
 -- ============================================================================
-
--- 演示用户（仅作演示 Agent 的外键父行）
-INSERT INTO users (username, password_hash, phone, phone_code, email, status, is_deleted)
-VALUES (
-  'demo',
-  '$2b$10$yyH6o9P3FXhUnpjsW75Up.uhxLlx4wfAn1rjL/Lboc9mxY6U/z8wO',
-  '13800000000',
-  '+86',
-  'demo@example.com',
-  1,
-  0
-)
-ON DUPLICATE KEY UPDATE
-  status     = VALUES(status),
-  is_deleted = VALUES(is_deleted);
-
--- 演示 API Key（占位，供演示 Agent 的 api_key_id 外键引用；is_active=0 表示非可用密钥）
-INSERT INTO api_keys (user_id, provider, alias, encrypted_key, key_mask, model_name, is_active)
-SELECT
-  u.id,
-  'bailian',
-  '演示密钥（占位）',
-  'bgYjX3uVJaiVbYNRzTWa5CpelkTxMXIkSgBPe1Yk1Q9ylb+OepgzkQ/LVDw+hoSKZaLE9w==',
-  'sk-demo-****',
-  'qwen-plus',
-  0
-FROM users u
-WHERE u.username = 'demo'
-  AND NOT EXISTS (
-    SELECT 1 FROM api_keys k WHERE k.user_id = u.id AND k.key_mask = 'sk-demo-****'
-  );
 
 -- 工具风险分级（用于折叠/审批展示；执行安全仍由权限模式与工具门禁约束）
 UPDATE tools SET risk_level = 'low' WHERE tool_code IN (
   'file_search','file_read','grep','code_search','system_monitor','web_search','web_scrape',
   'office_read','kwey_search','kwey_read','daymind_query_schedule','daymind_due_reminders',
-  'ask_user','todo'
+  'ask_user','todo','pet_emote','pet_say','pet_move'
 );
 UPDATE tools SET risk_level = 'high' WHERE tool_code IN (
   'file_write','file_edit','apply_patch','browser','code_exec','shell_exec','kwey_write','kwey_create'
@@ -465,80 +438,13 @@ ON DUPLICATE KEY UPDATE
   phase          = VALUES(phase),
   is_active      = VALUES(is_active);
 
--- 演示 Agent（P1 文件助手；workspace_path 指向本机真实存在的目录）
-INSERT INTO agent_configs (
-  user_id, name, role_description, system_prompt, api_key_id, model_name,
-  max_turns, memory_enabled, temperature, workspace_path, status, is_deleted, expire_at
-)
-SELECT
-  u.id,
-  '百炼助手',
-  'P1 演示用的文件助手 Agent：帮助用户检索、读取与整理本地工作区内的文件。',
-  '你是一个本地文件助手。用户会让你查看工作区内的文件并做整理。请先使用 file_search 定位文件，再用 file_read 读取内容；所有文件操作都必须限制在 workspace_path 指定的目录内。',
-  k.id,
-  'qwen-plus',
-  20,
-  1,
-  0.70,
-  'C:/Users/Public/VerbotDemo',
-  'idle',
-  0,
-  NULL
-FROM users u
-JOIN api_keys k ON k.user_id = u.id AND k.key_mask = 'sk-demo-****'
-WHERE u.username = 'demo'
-  AND NOT EXISTS (
-    SELECT 1 FROM agent_configs a WHERE a.user_id = u.id AND a.name = '百炼助手'
-  );
-
--- 演示 Agent 技能绑定（30 条全绑：tools 全量；含精确编辑/检索、Browser、Ask/Todo、Kwey/Office/DayMind；
---   2026-10-24 起含 exec 类高危工具，2026-11-28 R-13 补齐 Office/DayMind）
--- 依据 P1落地设计 §4.8 + 2026-10-24 通电：`_select_enabled_skill_specs` 取的是
---   agent_skills 绑定 ∩ registry 已启用，只把 is_active 改成 1 而不绑定，exec 工具
---   在运行时依然拿不到 —— 这就是「护栏装好了没通电」。
--- 通电后的实际防线有两道，都不在绑定这一层：
---   · SANDBOX_ENABLED=false 时 sandbox_guard 直接拒绝（提示「P2 阶段开放」）；
---   · =true 时每次调用都要过「单步操作许可」面板，默认超时即拒绝（events.md §5.10）。
--- uk_agent_skills_agent_id_skill_id 保证幂等，INSERT IGNORE 防重。
-INSERT IGNORE INTO agent_tools (agent_id, tool_id)
-SELECT a.id, t.id
-FROM agent_configs a
-JOIN tools t ON t.is_active = 1
-WHERE a.name = '百炼助手'
-  AND a.user_id = (SELECT id FROM users WHERE username = 'demo');
-
--- 演示用户设置（播报开关 / 音量 / 播报场景 / 主题 / 语言 / 工作区白名单）
--- uk_user_settings_user_id 一对一；tts_scenes / workspace_paths 按 schema 的 JSON 字段给合理默认值。
--- workspace_paths 亦写占位值，同样由 scripts/setup-demo.ps1 改写为仓库内 demo-workspace/ 绝对路径。
-INSERT INTO user_settings (user_id, tts_enabled, tts_volume, tts_scenes, theme, language, workspace_paths)
-SELECT
-  id,
-  1,
-  80,
-  '{"error":true,"waiting_input":true,"done":false,"status_change":true}',
-  'dark',
-  'zh-CN',
-  '["C:/Users/Public/VerbotDemo"]'
-FROM users
-WHERE username = 'demo'
-ON DUPLICATE KEY UPDATE
-  tts_enabled     = VALUES(tts_enabled),
-  tts_volume      = VALUES(tts_volume),
-  tts_scenes      = VALUES(tts_scenes),
-  theme           = VALUES(theme),
-  language        = VALUES(language),
-  workspace_paths = VALUES(workspace_paths);
+-- 演示 Agent / 技能绑定 / user_settings 已移至 database/demo/seed-demo.sql（默认不导入）。
+-- 开发者需要时执行：.\scripts\setup-demo.ps1
 
 -- ============================================================================
--- 校验（tools 执行后应返回 30 行；演示数据应各返回 1 行）
+-- 校验（tools 执行后应返回预期行数；演示数据校验见 database/demo/seed-demo.sql）
 -- ============================================================================
 -- SELECT id, tool_code, name, phase, is_active FROM tools ORDER BY tool_code;
--- SELECT id, username FROM users WHERE username = 'demo';
--- SELECT id, name, workspace_path FROM agent_configs WHERE name = '百炼助手';
--- SELECT COUNT(*) AS bound FROM agent_tools WHERE agent_id = (
---   SELECT id FROM agent_configs WHERE name = '百炼助手'
---     AND user_id = (SELECT id FROM users WHERE username = 'demo'));
--- SELECT * FROM user_settings WHERE user_id = (SELECT id FROM users WHERE username = 'demo');
 -- ============================================================================
 -- 脚本结束（seed.sql）
 -- ============================================================================

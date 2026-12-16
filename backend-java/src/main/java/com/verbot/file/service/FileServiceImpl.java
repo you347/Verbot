@@ -11,6 +11,7 @@ import com.verbot.file.dto.response.WorkspaceFileListData;
 import com.verbot.file.dto.response.WorkspaceFilePreviewData;
 import com.verbot.file.entity.UploadedFile;
 import com.verbot.file.mapper.UploadedFileMapper;
+import com.verbot.file.support.FileTypePolicy;
 import com.verbot.output.dto.response.OutputPreviewData;
 import com.verbot.output.service.OfficePreviewParser;
 import com.verbot.task.entity.Task;
@@ -184,7 +185,9 @@ public class FileServiceImpl implements FileService {
         entity.setStoredName(storedName);
         entity.setFilePath(target.toString());
         entity.setFileSize(file.getSize());
-        entity.setMimeType(file.getContentType());
+        // P1（L-03）：不再信任客户端声明的 Content-Type，由服务端按扩展名 + 魔数判定；
+        // 白名单外的类型统一 octet-stream，下载时因此强制 attachment。
+        entity.setMimeType(FileTypePolicy.detect(target, originalName));
         entity.setIsDeleted(false);
         uploadedFileMapper.insert(entity);
         return toData(entity);

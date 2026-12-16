@@ -26,9 +26,9 @@ public class RegisterRequest {
     @Size(min = 3, max = 50, message = "长度需为 3-50 个字符")
     private String username;
 
-    /** 密码（6-32 字符，BCrypt 加密存储）。 */
+    /** 密码（8-64 字符，BCrypt 加密存储；弱口令由 PasswordPolicy 拦截）。 */
     @NotBlank(message = "不能为空")
-    @Size(min = 6, max = 32, message = "长度需为 6-32 个字符")
+    @Size(min = 8, max = 64, message = "长度需为 8-64 个字符")
     private String password;
 
     /** 手机号（可选；填写时须为大陆 11 位，验证码通过 send-code 获取，type=register）。 */

@@ -52,7 +52,8 @@ public class HttpRecoveryPythonClient implements RecoveryPythonClient {
     public HttpRecoveryPythonClient(
             ObjectMapper objectMapper,
             @Value("${verbot.python-base-url:http://localhost:8000}") String pythonBaseUrl,
-            @Value("${verbot.internal-key:}") String internalKey) {
+            @Value("${verbot.internal-key:}") String internalKey,
+            @Value("${verbot.internal-task-key:}") String internalTaskKey) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5))
@@ -64,7 +65,9 @@ public class HttpRecoveryPythonClient implements RecoveryPythonClient {
                 .requestFactory(requestFactory)
                 .build();
         this.objectMapper = objectMapper;
-        this.internalKey = internalKey;
+        // 恢复检查点/重挂属任务通道（M-04 密钥分域）：未配置任务钥匙时回退主密钥。
+        this.internalKey = internalTaskKey == null || internalTaskKey.isBlank()
+                ? internalKey : internalTaskKey;
     }
 
     @Override

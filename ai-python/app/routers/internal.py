@@ -28,11 +28,12 @@ P0 为工程准备阶段，编排能力属 ``TODO(P1)``。orchestrator 的占位
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import logging
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from app.core import orchestrator, recovery
 from app.core.config import settings
@@ -67,36 +68,106 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-async def require_internal_key(
-    x_internal_key: Annotated[
-        Optional[str],
-        Header(
-            alias="X-Internal-Key",
-            description="Java 与 Python 的内部共享密钥，必须与 Java 侧配置一致",
-        ),
-    ] = None,
-) -> None:
-    """校验 ``X-Internal-Key`` 请求头（doc/架构决策记录.md §8 D1 内部回调通道）。
+#: 内部密钥请求头（两条通道共用同一 header，值不同）。
+InternalKeyHeader = Annotated[
+    Optional[str],
+    Header(
+        alias="X-Internal-Key",
+        description="Java 与 Python 的内部共享密钥；任务通道与回调通道各一把",
+    ),
+]
 
-    密钥从环境变量读取（``settings.internal_key``，SecretStr），
-    使用 ``hmac.compare_digest`` 做常量时间比较；日志中绝不打印密钥明文。
+
+def _verify_internal_key(
+    request: Request,
+    provided: Optional[str],
+    domain_key: SecretStr,
+    channel: str,
+) -> None:
+    """校验收到的 ``X-Internal-Key`` 是否属于 ``domain_key`` 所指通道（M-04 密钥分域）。
+
+    ``domain_key`` 留空时回退 ``settings.internal_key``（兼容尚未拆分的旧部署）；
+    对应域配置了专属钥匙后，主密钥不再能调用该域端点——泄漏一把只影响一个域。
+    比较使用 ``hmac.compare_digest`` 常量时间；日志中绝不打印密钥明文。
+
+    P1（M-04）：密钥正确还不够——来源必须是回环或私网（Docker 容器网段），
+    公网来源直接拒绝。这样即便密钥经日志/崩溃转储泄露，外部主机也无法直接调用。
     """
-    expected = settings.internal_key.get_secret_value()
+    expected = domain_key.get_secret_value() or settings.internal_key.get_secret_value()
     if not expected:
-        logger.error("拒绝内部调用：INTERNAL_KEY 未配置（请参考 ai-python/.env.example）")
+        logger.error("拒绝内部调用：%s密钥未配置（请参考 ai-python/.env.example）", channel)
         raise ApiError(
             ErrorCode.INTERNAL_ERROR,
             "服务器内部错误",
             http_status=500,
         )
-    if not x_internal_key or not hmac.compare_digest(x_internal_key, expected):
+    if not provided or not hmac.compare_digest(provided, expected):
         raise ApiError(ErrorCode.FORBIDDEN, "无权限访问", http_status=403)
+    _ensure_internal_source(request)
 
+
+async def require_internal_task_key(
+    request: Request,
+    x_internal_key: InternalKeyHeader = None,
+) -> None:
+    """任务/执行通道：可下发执行、停止/恢复任务、转发许可、执行只读终端命令。"""
+    _verify_internal_key(request, x_internal_key, settings.internal_task_key, "任务通道")
+
+
+async def require_internal_callback_key(
+    request: Request,
+    x_internal_key: InternalKeyHeader = None,
+) -> None:
+    """回调/辅助通道：记忆检索与索引、会话压缩、集成状态、Agent 草稿等。
+
+    刻意不包含任务执行类端点，避免该钥匙泄漏后被用来驱动 Agent。
+    """
+    _verify_internal_key(request, x_internal_key, settings.internal_callback_key, "回调通道")
+
+
+#: TestClient 的 ``client.host`` 是 "testclient"，不是可解析 IP；localhost 同理按回环处理。
+_LOOPBACK_HOST_ALIASES = frozenset({"localhost", "testclient"})
+
+
+def _internal_source_allowed(host: str) -> bool:
+    """来源是否允许：回环、或（开关打开时的）私网/链路本地地址。"""
+    if host in _LOOPBACK_HOST_ALIASES:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    if settings.internal_allow_private_network:
+        return ip.is_private or ip.is_link_local
+    return False
+
+
+def _ensure_internal_source(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if _internal_source_allowed(host):
+        return
+    logger.warning(
+        "拒绝内部调用：来源 %s 不在允许范围（回环/私网）；密钥正确也不放行",
+        host or "<unknown>",
+    )
+    raise ApiError(ErrorCode.FORBIDDEN, "无权限访问", http_status=403)
+
+
+# 路由分域（M-04 / 内部 API 按域拆分）：同一 ``/api/v1`` 前缀下按用途挂不同钥匙。
+# - ``task_router``：任务/执行域（下发、停止、恢复、计划决策、许可、终端、快照等）
+# - ``router``     ：回调/辅助域（记忆、会话压缩、集成、DayMind 变更等）
+task_router = APIRouter(
+    prefix="/api/v1",
+    tags=["internal"],
+    dependencies=[Depends(require_internal_task_key)],
+)
 
 router = APIRouter(
     prefix="/api/v1",
     tags=["internal"],
-    dependencies=[Depends(require_internal_key)],
+    dependencies=[Depends(require_internal_callback_key)],
 )
 
 
@@ -105,7 +176,7 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/execute",
     response_model=InternalResponse,
     summary="Java 下发任务到 Python 执行（文档 12.1）",
@@ -127,7 +198,7 @@ async def execute_task(payload: TaskExecuteRequest) -> InternalResponse:
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/stop",
     response_model=InternalResponse,
     summary="停止指定任务（文档 12.2）",
@@ -141,7 +212,7 @@ async def stop_task(
     return InternalResponse(data=data)
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/pause",
     response_model=InternalResponse,
     summary="请求任务在安全边界暂停（AA-18）",
@@ -155,7 +226,7 @@ async def pause_task(
     return InternalResponse(data=data)
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/resume",
     response_model=InternalResponse,
     summary="从安全边界恢复任务（AA-18）",
@@ -169,7 +240,7 @@ async def resume_task(
     return InternalResponse(data=data)
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/mandate/revoked",
     response_model=InternalResponse,
     summary="通知 Python 任务 Mandate 已撤销（V3-P）",
@@ -195,7 +266,7 @@ async def notify_task_mandate_revoked(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/agents/{agent_id}/start",
     response_model=InternalResponse,
     summary="启动 Agent（文档 12.3）",
@@ -224,7 +295,7 @@ async def start_agent(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/agents/{agent_id}/stop",
     response_model=InternalResponse,
     summary="停止 Agent（文档 12.4）",
@@ -243,7 +314,7 @@ async def stop_agent(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/input",
     response_model=InternalResponse,
     summary="转发用户回复给 Python（文档 12.5）",
@@ -273,7 +344,7 @@ async def submit_task_input(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/plan-decision",
     response_model=InternalResponse,
     summary="转发计划决策给 Python（R-02）",
@@ -314,7 +385,7 @@ async def submit_task_plan_decision(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/clarify",
     response_model=InternalResponse,
     summary="转发澄清卡续跑给 Python（SE-6B / D58）",
@@ -344,7 +415,14 @@ async def submit_task_clarify(
         # 方案 A（SE-6B §5.4）：复用 orchestrator 的 mandate 守卫 + run 心跳续跑
         deps=ClarifyDeps(schedule_resume=orchestrator.schedule_clarify_resume),
     )
-    return InternalResponse(data=data)
+    # 内部契约（python-internal.yaml#TaskClarifyData）是 snake_case；核心函数按历史
+    # 口径返回 cardVersion/newIntents，这里统一转成契约键，避免 Java 反序列化丢字段。
+    renames = {"cardVersion": "card_version", "newIntents": "new_intents"}
+    wire = {
+        renames.get(str(key), str(key)): value
+        for key, value in dict(data or {}).items()
+    }
+    return InternalResponse(data=wire)
 
 
 # ---------------------------------------------------------------------------
@@ -377,7 +455,7 @@ async def ingest_daymind_changes(payload: DayMindChangesRequest) -> InternalResp
 # ---------------------------------------------------------------------------
 
 
-@router.get(
+@task_router.get(
     "/internal/tasks/{task_id}/recovery/checkpoint",
     response_model=InternalResponse,
     summary="读取任务 checkpoint 短视图（H3-02）",
@@ -391,7 +469,7 @@ async def get_recovery_checkpoint(
     return InternalResponse(data=data)
 
 
-@router.post(
+@task_router.post(
     "/internal/tasks/{task_id}/recovery/rehang",
     response_model=InternalResponse,
     summary="waiting_input 重新挂起 plan/clarify（H3-02）",
@@ -423,7 +501,7 @@ async def post_recovery_rehang(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/steer",
     response_model=InternalResponse,
     summary="转发运行中插话给 Python（SE-7B / D58）",
@@ -451,7 +529,7 @@ async def submit_task_steer(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/{task_id}/permission",
     response_model=InternalResponse,
     summary="转发用户对高风险工具的执行许可",
@@ -515,7 +593,7 @@ async def _run_supervisor_background(payload: SupervisorTaskRequest) -> None:
         logger.exception("多 Agent 编排后台执行失败：parent_task_id=%s", payload.parent_task_id)
 
 
-@router.post(
+@task_router.post(
     "/tasks/supervisor",
     response_model=InternalResponse,
     summary="多 Agent 编排：管理者汇总 + 子任务 worker（M1-E）",
@@ -559,7 +637,7 @@ async def run_supervisor(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/tasks/decompose",
     response_model=InternalResponse,
     summary="自动拆解：Leader LLM 生成子任务方案（WB-7A，零副作用）",
@@ -621,7 +699,7 @@ async def decompose_task_endpoint(payload: DecomposeTaskRequest) -> InternalResp
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/internal/tasks/{task_id}/team-plan",
     response_model=InternalResponse,
     summary="团队方案：Leader LLM 生成 team_plan_v1（WB-14，零副作用）",
@@ -680,7 +758,7 @@ async def generate_team_plan_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/internal/tasks/{task_id}/team-run",
     response_model=InternalResponse,
     summary="团队执行：调度 WB-14 已创建的成员 run（WB-15）",
@@ -721,7 +799,7 @@ async def start_team_run_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/comm/messages",
     response_model=InternalResponse,
     summary="通信中心转发：8 步流程（M1-D）",
@@ -1003,7 +1081,7 @@ async def reindex_memories(payload: MemoryReindexRequest) -> InternalResponse:
 # ---------------------------------------------------------------------------
 
 
-@router.get(
+@task_router.get(
     "/tasks/{task_id}/snapshots",
     response_model=InternalResponse,
     summary="列出任务 AG-4 checkpoint（只读，Wave 2）",
@@ -1046,7 +1124,7 @@ async def list_task_snapshots_endpoint(
     return InternalResponse(data=data)
 
 
-@router.get(
+@task_router.get(
     "/tasks/{task_id}/snapshots/{checkpoint_id}",
     response_model=InternalResponse,
     summary="读取单 checkpoint 的文件与 Diff（只读，Wave 2）",
@@ -1101,7 +1179,7 @@ async def get_task_snapshot_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@router.post(
+@task_router.post(
     "/effects/dead/replay",
     response_model=InternalResponse,
     summary="人工重放 dead effect（D1 自动补偿 + R6 即时重发）",
@@ -1112,7 +1190,7 @@ async def replay_dead_effects(
 ) -> InternalResponse:
     """把 ``dead`` 行改回 ``pending`` 并**立即** drain 一轮（P5/R6）。
 
-    鉴权与其他内部路由一致（``X-Internal-Key``，见 ``require_internal_key``）。
+    鉴权与其他内部路由一致（``X-Internal-Key``，见 ``require_internal_task_key``）。
     ``force`` 默认 true（人工可反复重放）；``kind='notify'`` 始终不重放（M-4）。
 
     返回 ``replayed``（本次改回 pending 的条数）与 ``attempted``（本轮 drain
@@ -1173,4 +1251,52 @@ async def test_mcp_server(payload: McpTestRequest) -> InternalResponse:
     return InternalResponse(data=data)
 
 
-__all__ = ["require_internal_key", "router"]
+# ---------------------------------------------------------------------------
+# 会话上下文压缩（用户手动「压缩当前对话」，Java 鉴权后转发）
+# ---------------------------------------------------------------------------
+
+
+class SessionCompactRequest(BaseModel):
+    """压缩请求：Java 已知的归属信息 + 保留条数。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: int = Field(ge=1, description="会话所属用户")
+    agent_id: int = Field(ge=1, description="会话绑定的 Agent")
+    keep_recent: int = Field(default=4, ge=0, le=50, description="压缩后保留的最近原文条数")
+
+
+@router.post(
+    "/sessions/{session_id}/compact",
+    response_model=InternalResponse,
+    summary="压缩指定会话的短期记忆并落摘要",
+)
+async def compact_session_context(
+    session_id: Annotated[str, Path(description="会话标识")],
+    payload: SessionCompactRequest,
+) -> InternalResponse:
+    """把更早的短期记忆压成摘要：规则优先，必要时补一次模型摘要，随后重写并落库。"""
+    from app.context.session_compact import compact_session  # noqa: WPS433
+
+    result = await compact_session(
+        user_id=payload.user_id,
+        agent_id=payload.agent_id,
+        session_id=session_id,
+        keep_recent=payload.keep_recent,
+    )
+    logger.info(
+        "会话压缩请求完成：session=%s strategy=%s before=%s after=%s",
+        session_id,
+        result.strategy,
+        result.before_tokens,
+        result.after_tokens,
+    )
+    return InternalResponse(data={**result.to_payload(), "summary": result.summary})
+
+
+__all__ = [
+    "require_internal_callback_key",
+    "require_internal_task_key",
+    "router",
+    "task_router",
+]

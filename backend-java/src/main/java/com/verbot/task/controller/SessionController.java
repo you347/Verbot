@@ -2,10 +2,12 @@ package com.verbot.task.controller;
 
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.PageResult;
+import com.verbot.agent.client.dto.SessionCompactData;
 import com.verbot.session.dto.request.SessionPatchRequest;
 import com.verbot.session.dto.response.SessionDeleteData;
 import com.verbot.session.dto.response.SessionListItem;
 import com.verbot.session.dto.response.SessionMessagesData;
+import com.verbot.session.service.SessionCompactService;
 import com.verbot.session.service.SessionMessageService;
 import com.verbot.session.service.SessionService;
 import com.verbot.task.dto.request.SessionMessageRequest;
@@ -48,10 +50,14 @@ public class SessionController {
 
     private final SessionMessageService sessionMessageService;
 
+    private final SessionCompactService sessionCompactService;
+
     public SessionController(SessionService sessionService,
-                             SessionMessageService sessionMessageService) {
+                             SessionMessageService sessionMessageService,
+                             SessionCompactService sessionCompactService) {
         this.sessionService = sessionService;
         this.sessionMessageService = sessionMessageService;
+        this.sessionCompactService = sessionCompactService;
     }
 
     /**
@@ -124,5 +130,21 @@ public class SessionController {
             @PathVariable("session_id") String sessionId,
             @Valid @RequestBody SessionMessageRequest request) {
         return ApiResponse.ok(sessionMessageService.send(sessionId, request));
+    }
+
+    /**
+     * 压缩当前会话的上下文（用户手动触发）。
+     *
+     * <p>把 Redis 里更早的短期记忆压成结构化摘要并重写为「摘要 + 最近 N 条」，
+     * 后续轮次模型看到的上下文会真的变小；MySQL 历史消息不受影响。</p>
+     *
+     * @param sessionId  会话标识
+     * @param keepRecent 压缩后保留的最近原文条数（0~50，缺省 8）
+     */
+    @PostMapping("/{session_id}/compact")
+    public ApiResponse<SessionCompactData> compact(
+            @PathVariable("session_id") String sessionId,
+            @RequestParam(value = "keep_recent", required = false) Integer keepRecent) {
+        return ApiResponse.ok(sessionCompactService.compact(sessionId, keepRecent));
     }
 }

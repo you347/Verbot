@@ -1,0 +1,6 @@
+"""Text helpers for the Verbot coding-tool-loop evaluation."""
+
+
+def slugify(text: str) -> str:
+    """Convert text to a lowercase, hyphen-separated slug."""
+    return text.replace(" ", "-")

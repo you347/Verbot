@@ -10,13 +10,14 @@
  *   1. 惰性加载引擎与模型，加载中显示骨架、失败降级为静态立绘（不黑屏、不假装成功）；
  *   2. 把业务状态（待机/聆听/思考/播报/异常）翻译成参数目标值，逐帧缓动逼近；
  *   3. 视线跟随指针、随机眨眼、呼吸起伏、播报时口型开合（装饰性，不是真实音素对齐）；
- *   4. PET-14（Wave 4 Lane A）：接收浮窗注入的情绪标签，叠加 6 档「附加姿势 + 表情」，
+ *   4. PET-14（Wave 4 Lane A）：接收浮窗注入的情绪标签，叠加 11 档「附加姿势 + 表情」
+ *      （2026-12-16 由 6 档扩到 11 档，并加入 ParamBodyAngleY 作为身体上下/真跳位移源），
  *      只使用 `current` 里已有的 20 个参数，`prefers-reduced-motion` 下只切表情不做位移。
  * 边界：模型体积约 12MB（moc3 8.3MB 无法压缩 + 贴图 4MB），只在语音页加载一次；
  *      浮球用的是 portrait.png，不触发这里。
  */
 
-import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Ref } from 'vue'
 import type { PetEmotion } from '@/components/pet/types'
 
@@ -80,6 +81,8 @@ interface PixiAppLike {
   stage: { addChild(child: unknown): void }
   view: HTMLCanvasElement
   renderer: { width: number; height: number; resize(w: number, h: number): void }
+  /** PIXI 的共享 ticker：maxFPS 决定渲染/物理更新频率（P2 低功耗靠它降档） */
+  ticker?: { maxFPS: number }
   destroy(removeView?: boolean, options?: Record<string, unknown>): void
 }
 
@@ -116,12 +119,20 @@ function inject_script(src: string): Promise<void> {
   })
 }
 
-/** 顺序固定：core → pixi → cubism4（cubism4 挂载 PIXI.live2d，必须最后） */
+/** 顺序固定：core → pixi → unsafe-eval → cubism4（cubism4 挂载 PIXI.live2d，必须最后） */
 function ensure_engine(): Promise<void> {
   if (!engine_promise) {
     engine_promise = (async () => {
       await inject_script(`${ENGINE_BASE}/live2dcubismcore.min.js`)
       await inject_script(`${ENGINE_BASE}/pixi.min.js`)
+      /**
+       * 外壳的 CSP 是 `script-src 'self'`（禁 eval，见 lib.rs 的 EMBEDDED_WEB_CSP），
+       * 而 pixi v5 的 ShaderSystem 初始化时会用 `new Function` 生成 uniform 同步函数，
+       * 在严格 CSP 下直接 throw：`Current environment does not allow unsafe-eval`。
+       * `@pixi/unsafe-eval` 是官方为这种环境提供的补丁（版本与 pixi 5.3.12 逐一对应），
+       * 必须在创建 PIXI.Application 之前、pixi 之后加载；它自执行、只改 ShaderSystem。
+       */
+      await inject_script(`${ENGINE_BASE}/unsafe-eval.min.js`)
       await inject_script(`${ENGINE_BASE}/cubism4.min.js`)
     })().catch((err: unknown) => {
       engine_promise = null
@@ -151,7 +162,11 @@ const current: Record<string, number> = {
   ParamBrowRForm: 0,
   ParamBrowLAngle: 0,
   ParamBrowRAngle: 0,
-  Param37: 0,
+  /**
+   * 2026-12-16：移除 Param37（Brows Raise 是物理输出，由眉形驱动，直接写会被每帧覆盖），
+   * 换成 ParamBodyAngleY（身体上下输入）。它同时是「真跳」的位移源（见 frame 的 jump_px）。
+   */
+  ParamBodyAngleY: 0,
   Param38: 0,
   ParamBreath: 0.5,
   ParamBodyAngleX: 0,
@@ -173,7 +188,6 @@ function pose_of(state: AvatarState): Record<string, number> {
         ParamBrowRForm: 0.2,
         ParamBrowLAngle: 0.15,
         ParamBrowRAngle: 0.15,
-        Param37: 0.5,
         Param38: 0,
         ParamEyeBallY: 0.12
       }
@@ -189,7 +203,6 @@ function pose_of(state: AvatarState): Record<string, number> {
         ParamBrowRForm: -0.25,
         ParamBrowLAngle: 0.45,
         ParamBrowRAngle: 0.45,
-        Param37: 0.25,
         Param38: 0.35,
         ParamEyeBallX: -0.35,
         ParamEyeBallY: 0.3
@@ -206,7 +219,6 @@ function pose_of(state: AvatarState): Record<string, number> {
         ParamBrowRForm: 0.15,
         ParamBrowLAngle: 0.1,
         ParamBrowRAngle: 0.1,
-        Param37: 0.3,
         Param38: 0,
         ParamEyeBallY: 0.05
       }
@@ -222,7 +234,6 @@ function pose_of(state: AvatarState): Record<string, number> {
         ParamBrowRForm: -0.85,
         ParamBrowLAngle: -0.85,
         ParamBrowRAngle: -0.85,
-        Param37: 0,
         Param38: 0,
         ParamEyeBallY: -0.1
       }
@@ -239,7 +250,6 @@ function pose_of(state: AvatarState): Record<string, number> {
         ParamBrowRForm: 0,
         ParamBrowLAngle: 0,
         ParamBrowRAngle: 0,
-        Param37: 0,
         Param38: 0,
         ParamEyeBallX: 0,
         ParamEyeBallY: 0
@@ -286,31 +296,32 @@ function expression_of(expression: AvatarExpression): Record<string, number> {
 /** 情绪标签（由 PetWindow 注入；无 provider 的宿主恒为 neutral → 叠加层是空表） */
 const pet_emotion = inject<Ref<PetEmotion>>(PET_EMOTION_KEY, ref<PetEmotion>('neutral'))
 
-/* ------------------------------ PET-29 演出 / 鼠标牵引分离 ------------------------------ */
-
 /**
- * Wave7 §1.4：演出通道（Lane D 在 PetWindow provide；这里只消费）。
- * 与 PET_EMOTION_KEY 同口径：字符串常量、不进 types.ts；无 provider（/voice 页、浏览器直开）
- * 默认 false / null，渲染行为与改动前一致。
+ * 情绪强度倍率（由 PetWindow 注入：0.7 轻 / 1 中 / 1.3 强）。
+ * 无 provider 的宿主（/voice 页）默认 1，行为与改动前一致。
+ * key 同样必须与 PetWindow 的常量逐字一致（理由同 PET_EMOTION_KEY）。
  */
-const PET_MOTION_ACTIVE_KEY = 'pet:motion-active'
-const PET_MOTION_OVERLAY_KEY = 'pet:motion-overlay'
-const motion_active = inject<Ref<boolean>>(PET_MOTION_ACTIVE_KEY, ref(false))
-const motion_overlay = inject<Ref<Record<string, number> | null>>(PET_MOTION_OVERLAY_KEY, ref(null))
+const PET_INTENSITY_KEY = 'pet:emotionIntensity'
+const pet_intensity = inject<Ref<number>>(PET_INTENSITY_KEY, ref<number>(1))
 
-/** Wave7 §1.5：演出中 = 情绪非 neutral / 非 idle 状态 / motion clip 播放中 */
-const performing = computed(
-  () => pet_emotion.value !== 'neutral' || props.state !== 'idle' || motion_active.value
-)
+/** 倍率读一次就夹到 [0.5, 1.5]：localStorage 可能被手改成任意值 */
+function intensity_factor(): number {
+  const raw = pet_intensity.value
+  if (!Number.isFinite(raw)) return 1
+  return Math.max(0.5, Math.min(1.5, raw))
+}
+
+/* ------------------------------ 表情演出 / 鼠标牵引分离 ------------------------------ */
 
 /**
- * 「姿势位移」类参数：`prefers-reduced-motion: reduce` 时按动作 5 一律不演，
- * 只保留表情（嘴形 / 眉形 / 眼形 / 眉毛抬起 / 瞳孔）。
+ * 表情演出中 = 情绪非 neutral。
+ * 手动/AI 表情演出期间：姿态强制回 idle 基线、忽略业务态与 expression、口型闭合、鼠标锁定；
+ * 表情结束（emotion 回落 neutral）立即恢复业务态与鼠标牵引。
  */
 const POSTURE_PARAMS: ReadonlySet<string> = new Set([
   'ParamAngleX', 'ParamAngleY', 'ParamAngleZ',
   'ParamEyeBallX', 'ParamEyeBallY',
-  'ParamBodyAngleX', 'ParamBodyAngleZ', 'ParamBreath'
+  'ParamBodyAngleX', 'ParamBodyAngleY', 'ParamBodyAngleZ', 'ParamBreath'
 ])
 
 /**
@@ -328,37 +339,242 @@ function emotion_of(emotion: PetEmotion, with_posture: boolean): Record<string, 
   let pose: Record<string, number>
   switch (emotion) {
     case 'happy':
-      // 微笑更明确 + 眉梢略抬 + 头向左前方小角度
-      pose = { ParamAngleZ: 5, ParamMouthForm: 0.8, ParamEyeLSmile: 0.9, ParamEyeRSmile: 0.9, ParamBrowLForm: 0.3, ParamBrowRForm: 0.3, Param37: 0.3 }
+      // 幅度加大：笑得更开、歪头更多、身体跟着侧倾，避免「只有嘴动了」的观感
+      pose = {
+        ParamAngleZ: 10, ParamBodyAngleZ: 9, ParamBodyAngleX: 3, ParamAngleY: -2,
+        ParamMouthForm: 1,
+        ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamEyeLOpen: 0.9, ParamEyeROpen: 0.9,
+        ParamBrowLForm: 0.55, ParamBrowRForm: 0.55,
+        ParamBrowLAngle: 0.35, ParamBrowRAngle: 0.35
+      }
       break
     case 'excited':
-      // 卡 动作 4 指定的「大幅 ParamAngleZ + ParamBodyAngleZ」：静态目标在这里给，
-      // 「短促」由 frame() 里叠在 ParamAngleZ 上的减幅摆动实现（不新增参数、不额外起帧循环）。
-      // 另加瞳孔收缩 + 眉毛抬起 + 瞪大的笑眼，保证与 happy/shy 两档肉眼可分。
-      pose = { ParamAngleZ: 14, ParamBodyAngleZ: 10, ParamMouthForm: 1, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamBrowLForm: 0.45, ParamBrowRForm: 0.45, Param37: 0.7, Param38: 0.5 }
+      // 大幅歪头 + 身体侧倾；「短促」由 frame() 叠在 ParamAngleZ 上的减幅摆动实现
+      pose = {
+        ParamAngleZ: 24, ParamBodyAngleZ: 18, ParamBodyAngleY: 4, ParamBodyAngleX: 4,
+        ParamMouthForm: 1, ParamEyeLSmile: 1, ParamEyeRSmile: 1,
+        ParamEyeLOpen: 1, ParamEyeROpen: 1,
+        ParamBrowLForm: 0.75, ParamBrowRForm: 0.75,
+        ParamBrowLAngle: 0.45, ParamBrowRAngle: 0.45,
+        Param38: 0.7
+      }
       break
     case 'sad':
-      // 低头（AngleY 负向）+ 眉梢下压 + 嘴角下拉；expression 已是 sad，这里再压一档
-      pose = { ParamAngleY: -8, ParamAngleZ: -4, ParamEyeBallY: -0.35, ParamMouthForm: -0.55, ParamEyeLSmile: 0, ParamEyeRSmile: 0, ParamBrowLForm: -0.75, ParamBrowRForm: -0.75, Param37: -0.45 }
+      // 低头更深、眉梢下压、嘴角下拉、身体下沉
+      pose = {
+        ParamAngleY: -20, ParamAngleZ: -8, ParamBodyAngleY: -5, ParamBodyAngleZ: -7,
+        ParamEyeBallY: -0.75, ParamMouthForm: -1,
+        ParamEyeLSmile: 0, ParamEyeRSmile: 0,
+        // 「眼眶下垂」：模型没有眼睑下垂参数，用更低的睁眼 + 眉梢下压 + 眼球向下逼近
+        ParamEyeLOpen: 0.42, ParamEyeROpen: 0.42,
+        ParamBrowLForm: -1, ParamBrowRForm: -1,
+        ParamBrowLAngle: -0.95, ParamBrowRAngle: -0.95
+      }
       break
     case 'worried':
-      // 歪头 + 眉形内收（左右反向）+ 视线侧移；状态是 thinking，所以要先抹掉思考位的皱眉
-      pose = { ParamAngleZ: -10, ParamEyeBallX: -0.25, ParamEyeLSmile: 0, ParamEyeRSmile: 0, ParamBrowLAngle: -0.6, ParamBrowRAngle: 0.6, ParamBrowLForm: -0.4, ParamBrowRForm: -0.4, Param37: -0.2 }
+      // 歪头 + 眉形内收（左右反向）+ 视线侧移；先抹掉 thinking 的皱眉基线
+      pose = {
+        ParamAngleZ: -18, ParamAngleY: -6, ParamBodyAngleZ: -7,
+        ParamEyeBallX: -0.5, ParamEyeLSmile: 0, ParamEyeRSmile: 0,
+        ParamBrowLAngle: -0.9, ParamBrowRAngle: 0.9,
+        ParamBrowLForm: -0.7, ParamBrowRForm: -0.7,
+        ParamMouthForm: -0.55
+      }
       break
     case 'shy':
-      // 眯眼笑 + 侧头（AngleX 侧偏）+ 收瞳孔；被夸时的「不好意思」
-      pose = { ParamAngleX: -12, ParamAngleZ: 8, ParamEyeLSmile: 1, ParamEyeRSmile: 1, ParamEyeLOpen: 0.7, ParamEyeROpen: 0.7, ParamMouthForm: 0.35, Param37: 0.1, Param38: 0.3 }
+      // 侧头 + 眯眼笑 + 收瞳孔；被夸时的「不好意思」
+      pose = {
+        ParamAngleX: -24, ParamAngleY: -4, ParamAngleZ: 18, ParamBodyAngleZ: 8,
+        ParamEyeLSmile: 1, ParamEyeRSmile: 1,
+        ParamEyeLOpen: 0.45, ParamEyeROpen: 0.45,
+        ParamMouthForm: 0.65, Param38: 0.5
+      }
+      break
+    case 'surprised':
+      // 瞪眼 + 瞳孔收缩 + 眉高抬 + 身体后仰（上扬），区别于 excited 的侧倾
+      pose = {
+        ParamAngleY: 8, ParamBodyAngleY: 5, ParamAngleZ: 3,
+        ParamEyeLOpen: 1, ParamEyeROpen: 1,
+        ParamEyeLSmile: 0, ParamEyeRSmile: 0,
+        ParamBrowLForm: 0.9, ParamBrowRForm: 0.9,
+        ParamBrowLAngle: 0.7, ParamBrowRAngle: 0.7,
+        ParamMouthForm: 0.2, Param38: 1
+      }
+      break
+    case 'angry':
+      // 压眉 + 瞪视 + 嘴角下压 + 身体前压；与 sad 的区别是眉角度与睁眼
+      pose = {
+        ParamAngleY: -10, ParamAngleZ: -10, ParamBodyAngleZ: -9, ParamBodyAngleY: -2,
+        ParamMouthForm: -1,
+        ParamEyeLSmile: 0, ParamEyeRSmile: 0,
+        ParamEyeLOpen: 0.95, ParamEyeROpen: 0.95,
+        ParamBrowLForm: -1, ParamBrowRForm: -1,
+        ParamBrowLAngle: -0.9, ParamBrowRAngle: -0.9,
+        ParamEyeBallY: -0.2
+      }
+      break
+    case 'confused':
+      // 一高一低的眉毛 + 歪头 + 视线偏一侧：最容易被读成「困惑」
+      pose = {
+        ParamAngleZ: 20, ParamAngleX: 10, ParamBodyAngleZ: 6,
+        ParamBrowLForm: 0.8, ParamBrowRForm: -0.8,
+        ParamBrowLAngle: 0.7, ParamBrowRAngle: -0.7,
+        // 困惑：眼球向上看（EyeBallY 正），嘴微张 + 嘴角下压做「努嘴」
+        ParamMouthForm: -0.5, ParamMouthOpenY: 0.22,
+        ParamEyeBallX: 0.2, ParamEyeBallY: 0.7,
+        ParamEyeLSmile: 0, ParamEyeRSmile: 0
+      }
+      break
+    case 'sleepy':
+      // 半闭眼 + 眼皮微笑 + 头下沉 + 身体下沉，呼吸交给常驻正弦
+      pose = {
+        // 困倦：眼睛几乎闭合（0.04）+ 笑眼让眼型弯，张嘴打哈欠
+        ParamEyeLOpen: 0.04, ParamEyeROpen: 0.04,
+        ParamEyeLSmile: 0.2, ParamEyeRSmile: 0.2,
+        ParamAngleY: -10, ParamAngleZ: 14, ParamBodyAngleY: -3, ParamBodyAngleZ: 5,
+        ParamMouthForm: -0.15, ParamMouthOpenY: 0.9,
+        ParamBrowLForm: -0.6, ParamBrowRForm: -0.6,
+        Param38: 0.15
+      }
+      break
+    case 'proud':
+      // 昂头 + 挑眉 + 半眯眼笑 + 身体后仰，表达「得意」
+      pose = {
+        ParamAngleX: 10, ParamAngleY: 7, ParamAngleZ: -12,
+        ParamBodyAngleZ: -8, ParamBodyAngleY: 4,
+        ParamMouthForm: 1,
+        ParamEyeLSmile: 0.95, ParamEyeRSmile: 0.95,
+        ParamEyeLOpen: 0.85, ParamEyeROpen: 0.85,
+        ParamBrowLForm: 0.7, ParamBrowRForm: 0.7,
+        ParamBrowLAngle: 0.5, ParamBrowRAngle: -0.2
+      }
       break
     case 'neutral':
     default:
       pose = {}
   }
-  if (with_posture) return pose
+  const scaled = scale_emotion(pose, intensity_factor())
+  if (with_posture) return scaled
   const filtered: Record<string, number> = {}
-  for (const [id, value] of Object.entries(pose)) {
+  for (const [id, value] of Object.entries(scaled)) {
     if (!POSTURE_PARAMS.has(id)) filtered[id] = value
   }
   return filtered
+}
+
+/**
+ * 表情强度缩放：**按参数语义**缩放，而不是一律乘系数。
+ *   - 睁眼类（EyeOpen）的「中性值」是 1，乘系数会让强档反而睁得更大 → 用 1-(1-v)*k；
+ *   - 其余按 v*k，并按模型参数的安全区间 clamp（Angle* ±30、BodyAngle* ±20、0~1 类夹在 0~1）；
+ *   - 只在 0.7 / 1 / 1.3 三档上调，调用方已把倍率夹到 [0.5, 1.5]。
+ */
+function scale_emotion(pose: Record<string, number>, k: number): Record<string, number> {
+  if (k === 1) return pose
+  const out: Record<string, number> = {}
+  for (const [id, v] of Object.entries(pose)) {
+    let next: number
+    if (id === 'ParamEyeLOpen' || id === 'ParamEyeROpen') {
+      // 睁眼语义：越强越接近闭合，弱档少闭一点（保留原值里「睁大」的 1）
+      next = 1 - (1 - v) * k
+    } else {
+      next = v * k
+    }
+    if (id === 'ParamEyeLOpen' || id === 'ParamEyeROpen' ||
+        id === 'ParamMouthOpenY' || id === 'Param38' || id === 'ParamBreath') {
+      next = Math.max(0, Math.min(1, next))
+    } else if (id.startsWith('ParamBodyAngle')) {
+      next = Math.max(-20, Math.min(20, next))
+    } else if (id.startsWith('ParamAngle')) {
+      next = Math.max(-30, Math.min(30, next))
+    } else {
+      next = Math.max(-1, Math.min(1, next))
+    }
+    out[id] = next
+  }
+  return out
+}
+
+/**
+ * 情绪微动画：让「静态表情」持续有生命感。
+ * 返回的是**叠加增量**（加到已算好的目标值上），只写 `current` 里已有的键，幅度控制在 ±0.12/±2°。
+ * - 由于是叠加，必须在视线锁定、口型、excited 摆动全部算完之后再加；
+ * - 困倦用慢速开合做「慢眨眼」，惊讶额外停止常规眨眼（见 frame）；
+ * - prefers-reduced-motion 下整体不叠加（与情绪姿势的 with_posture 口径一致）。
+ */
+function micro_emotion(emotion: PetEmotion, t: number, k: number): Record<string, number> {
+  if (reduced_motion) return {}
+  const a = Math.min(1.2, k)
+  switch (emotion) {
+    case 'happy':
+      return {
+        ParamBrowLForm: Math.sin(t * 3.1) * 0.06 * a,
+        ParamBrowRForm: Math.sin(t * 3.1 + 0.4) * 0.06 * a,
+        ParamMouthForm: Math.sin(t * 2.3) * 0.05 * a,
+        ParamAngleZ: Math.sin(t * 1.9) * 2 * a
+      }
+    case 'excited':
+      // angleZ 的大幅摆动已在 frame 里，这里只补身体的轻微弹跳
+      return { ParamBodyAngleY: Math.sin(t * 6) * 1.2 * a }
+    case 'sad':
+      // 嘴角轻颤 + 眼皮一点点往下坠，表现「忍住不哭」
+      return {
+        ParamMouthForm: Math.sin(t * 6.2) * 0.045 * a,
+        ParamEyeLOpen: -Math.abs(Math.sin(t * 0.9)) * 0.05 * a,
+        ParamEyeROpen: -Math.abs(Math.sin(t * 0.9)) * 0.05 * a,
+        ParamAngleZ: Math.sin(t * 1.1) * 1.2 * a
+      }
+    case 'worried':
+      // 眼球缓慢游移（在侧看与正视之间来回）
+      return {
+        ParamEyeBallX: Math.sin(t * 0.8) * 0.1 * a,
+        ParamEyeBallY: Math.sin(t * 1.3 + 0.6) * 0.05 * a,
+        ParamAngleZ: Math.sin(t * 1.2) * 1.6 * a
+      }
+    case 'confused':
+      // 一高一低的眉毛轻轻交替 + 眼球游移
+      return {
+        ParamEyeBallX: Math.sin(t * 0.7) * 0.12 * a,
+        ParamBrowLForm: Math.sin(t * 2.1) * 0.07 * a,
+        ParamBrowRForm: -Math.sin(t * 2.1) * 0.07 * a,
+        ParamAngleZ: Math.sin(t * 1.5) * 1.8 * a
+      }
+    case 'sleepy':
+      // 慢眨眼（0.55 rad/s ≈ 11s 一轮）+ 点头
+      return {
+        ParamEyeLOpen: -Math.max(0, Math.sin(t * 0.55)) * 0.04 * a,
+        ParamEyeROpen: -Math.max(0, Math.sin(t * 0.55)) * 0.04 * a,
+        ParamAngleY: Math.sin(t * 0.62) * 1.8 * a,
+        ParamBodyAngleY: Math.sin(t * 0.5) * 1.2 * a
+      }
+    case 'shy':
+      return {
+        ParamAngleZ: Math.sin(t * 2.4) * 1.5 * a,
+        ParamEyeLOpen: -Math.abs(Math.sin(t * 1.7)) * 0.04 * a,
+        ParamEyeROpen: -Math.abs(Math.sin(t * 1.7)) * 0.04 * a
+      }
+    case 'angry':
+      // 高频小幅发抖：生气时「气得发抖」
+      return {
+        ParamAngleZ: Math.sin(t * 12) * 0.8 * a,
+        ParamBrowLForm: -Math.abs(Math.sin(t * 2.6)) * 0.05 * a
+      }
+    case 'surprised':
+      // 僵住：极小的抖动（眨眼在 frame 里被停掉）
+      return {
+        ParamAngleZ: Math.sin(t * 10) * 0.7 * a,
+        ParamBrowLForm: Math.sin(t * 8) * 0.04 * a
+      }
+    case 'proud':
+      // 得意地轻晃头
+      return {
+        ParamAngleZ: Math.sin(t * 1.3) * 2.2 * a,
+        ParamAngleY: Math.sin(t * 0.9) * 1.2 * a,
+        ParamEyeLSmile: Math.sin(t * 2.0) * 0.05 * a
+      }
+    case 'neutral':
+    default:
+      return {}
+  }
 }
 
 /**
@@ -370,7 +586,10 @@ function emotion_of(emotion: PetEmotion, with_posture: boolean): Record<string, 
  * `ParamAngleY` 永久停在 -8、`shy` 之后 `ParamAngleX` 永久停在 -12，头一直歪着不回来。
  */
 const EMOTION_KEYS: readonly string[] = Array.from(
-  new Set((['neutral', 'happy', 'excited', 'sad', 'worried', 'shy'] as PetEmotion[])
+  new Set(([
+    'neutral', 'happy', 'excited', 'sad', 'worried', 'shy',
+    'surprised', 'angry', 'confused', 'sleepy', 'proud'
+  ] as PetEmotion[])
     .flatMap((tag) => Object.keys(emotion_of(tag, true))))
 )
 
@@ -384,33 +603,9 @@ function compose_pose(base: Record<string, number>): Record<string, number> {
   return pose
 }
 
-/**
- * Wave7 §1.5：motion overlay 是目标合并的最后一层
- * （pose_of → expression_of → emotion_of → overlay，最后写入者可覆盖同名）。
- *
- * 只认 `current` 里的 20 个参数（§1.1），其余键忽略。overlay 为 null（或本帧没有写某个
- * 曾写过的键）时，把 MOTION_KEYS 并集里的键归还「无 overlay 时的合并值」，无来源则归零——
- * 否则 current 的缓动残值会永久留在脸上（与 EMOTION_KEYS 的归还同理，防残值）。
- */
-const MOTION_KEYS = new Set<string>()
-
-function compose_motion(pose: Record<string, number>): Record<string, number> {
-  const overlay = motion_overlay.value ?? {}
-  for (const id of MOTION_KEYS) {
-    if (!(id in overlay)) pose[id] = pose[id] ?? 0
-  }
-  for (const [id, value] of Object.entries(overlay)) {
-    if (!(id in current) || !Number.isFinite(value)) continue
-    pose[id] = value
-    MOTION_KEYS.add(id)
-  }
-  return pose
-}
-
-/** Wave7 §1.5：idle→performing 上升沿后先回 base idle 的过渡时长（ms） */
-const SETTLE_MS = 180
-let settle_until = Number.NEGATIVE_INFINITY
-let was_performing = false
+/** 表情结束后的「快速回正」窗口：用更大的缓动系数，避免角色慢慢飘回初始 */
+let settle_fast_until = Number.NEGATIVE_INFINITY
+let was_gaze_locked = false
 
 /* ------------------------------ 视线跟随 ------------------------------ */
 
@@ -556,78 +751,127 @@ let raf_id: number | null = null
 let resize_observer: ResizeObserver | null = null
 let reduced_motion = false
 
+/**
+ * P2 低功耗：逐帧驱动分两档。
+ * 待机/思考等「只有呼吸和眨眼」的场景 30fps 足够；表情演出与播报/聆听（口型、微动画在动）
+ * 才回到 60fps。rAF 本身仍然只在窗口可见时跑（WebView2 隐藏窗口会暂停绘制）。
+ */
+const IDLE_FRAME_MS = 1000 / 30
+const ACTIVE_FRAME_MS = 1000 / 60
+let last_draw_at = 0
+let last_fps = 0
+
 function frame(): void {
   const m = model.value
   if (!m) return
+  const now = performance.now()
+  const active =
+    pet_emotion.value !== 'neutral' ||
+    props.state === 'speaking' ||
+    props.state === 'listening'
+  // 真正省电的是 PIXI ticker：它同时驱动 Live2D 的物理/贴图更新与渲染。
+  // 只节流本文件的参数写入而不同步降 ticker，渲染仍会按 60fps 跑。
+  const want_fps = active ? 60 : 30
+  if (want_fps !== last_fps) {
+    last_fps = want_fps
+    if (app.value?.ticker) app.value.ticker.maxFPS = want_fps
+  }
+  if (now - last_draw_at < (active ? ACTIVE_FRAME_MS : IDLE_FRAME_MS)) return
+  last_draw_at = now
   try {
     const core = m.internalModel.coreModel
-    const now = performance.now()
     const t = now / 1000
-
-    // PET-29 / Wave7 §1.5：演出从 idle 基线起步的上升沿用 frame 自己的时钟记时；
-    // 前 SETTLE_MS 目标回 base idle（不含 emotion/overlay），之后再交给演出层。
-    const performing_now = performing.value
-    if (performing_now && !was_performing) settle_until = now + SETTLE_MS
-    was_performing = performing_now
-    const settling = performing_now && now < settle_until
+    // 表情演出中：强制回 idle 基线、忽略业务态与 expression、口型闭合、鼠标锁定。
+    const emotion_active = pet_emotion.value !== 'neutral'
+    const gaze_locked = emotion_active
+    // 表情结束：快速回正 + 丢掉旧指针位置，等下一次鼠标移动再跟随，避免突然甩头。
+    if (was_gaze_locked && !gaze_locked) {
+      pointer.active = false
+      settle_fast_until = now + 200
+    }
+    was_gaze_locked = gaze_locked
 
     const base = {
-      ...pose_of(settling ? 'idle' : props.state),
-      ...expression_of(props.expression)
+      ...pose_of(emotion_active ? 'idle' : props.state),
+      ...(emotion_active ? {} : expression_of(props.expression))
     }
-    const pose = settling ? base : compose_motion(compose_pose(base))
+    const pose = compose_pose(base)
     const target: Record<string, number> = { ...current, ...pose }
 
-    // 演出中 gaze 不参与目标：停在 pose 给出的头/眼值；pose 没写的归零，
-    // 不留指针牵引的缓动残值（settle 期间同样适用）。
-    if (performing_now) {
+    // 表情演出中：头与眼球停在 pose 值，不跟随指针，也不留指针牵引的残值。
+    if (gaze_locked) {
       target.ParamAngleX = pose.ParamAngleX ?? 0
       target.ParamAngleY = pose.ParamAngleY ?? 0
       target.ParamEyeBallX = pose.ParamEyeBallX ?? 0
       target.ParamEyeBallY = pose.ParamEyeBallY ?? 0
     }
 
-    // 呼吸与身体微摆：所有状态都保留，否则像一张静止贴图
-    target.ParamBreath = 0.5 + Math.sin(t * 1.6) * 0.4
-    target.ParamBodyAngleX = Math.sin(t * 0.7) * 1.8
-    // 身体微摆叠在情绪/状态的侧倾基线之上：直接赋值会把 excited 的 ParamBodyAngleZ 抹平
-    // （真壳实测 excited 峰值只读到 -0.821，与 happy 的 -0.924 同量级，卡 动作 4 的「大幅侧倾」等于 0 效果）
+    // 呼吸与身体微摆：所有状态都保留，否则像一张静止贴图。
+    const breath_pose = pose.ParamBreath
+    target.ParamBreath = Math.max(
+      0,
+      Math.min(1, (breath_pose === undefined ? 0.5 : breath_pose) + Math.sin(t * 1.6) * 0.3)
+    )
+    target.ParamBodyAngleX = (pose.ParamBodyAngleX ?? 0) + Math.sin(t * 0.7) * 1.6
     target.ParamBodyAngleZ = (pose.ParamBodyAngleZ ?? 0) + Math.sin(t * 0.5 + 1.2) * 1.2
 
-    // 视线跟随（只影响眼球与头部小角度，不做大幅转头）；演出期间暂停牵引，回默认后自动恢复
-    if (!performing_now && pointer.active) {
+    // 视线跟随（只影响眼球与头部小角度，不做大幅转头）；表情演出中暂停，结束后恢复
+    if (!gaze_locked && pointer.active) {
       target.ParamEyeBallX = (target.ParamEyeBallX ?? 0) * 0.35 + pointer.x * 0.75
       target.ParamEyeBallY = (target.ParamEyeBallY ?? 0) * 0.35 + pointer.y * 0.55
       target.ParamAngleX = pointer.x * 10
       target.ParamAngleY = pointer.y * 7
     }
 
-    // PET-14：excited 的「幅度更大 + 短促」用现有 ParamAngleZ 做减幅摆动（不新增参数、不额外起帧循环）
+    // PET-14：excited 的「幅度更大 + 短促」用现有 ParamAngleZ 做减幅摆动（强度档同步缩放）
     if (pet_emotion.value === 'excited' && !reduced_motion) {
-      target.ParamAngleZ = 14 + Math.sin(t * 7) * 12
+      const k = intensity_factor()
+      const swing = 12 * Math.min(1, k)
+      target.ParamAngleZ = Math.max(-30, Math.min(30, 18 * k + Math.sin(t * 7) * swing))
     }
 
-    // 口型：播报用合成包络（装饰性），聆听用真实麦克风能量，其余闭合
-    if (props.state === 'speaking') {
+    // 口型：播报用合成包络（装饰性），聆听用真实麦克风能量，其余闭合；
+    // 表情演出期间强制闭合（回初始状态）。
+    if (!emotion_active && props.state === 'speaking') {
       const env =
         0.5 +
         0.5 *
           Math.sin(t * 11.3) *
           (0.55 + 0.45 * Math.sin(t * 3.1 + 0.7) * Math.sin(t * 1.7))
       target.ParamMouthOpenY = Math.max(0, Math.min(1, env)) * 0.75
-    } else if (props.state === 'listening') {
+    } else if (!emotion_active && props.state === 'listening') {
       target.ParamMouthOpenY = Math.max(0, Math.min(1, props.level)) * 0.18
     } else {
-      target.ParamMouthOpenY = 0
+      // 表情层可给一个很小的开口（如「困惑」的努嘴）；其余表情默认闭合
+      target.ParamMouthOpenY = emotion_active ? (pose.ParamMouthOpenY ?? 0) : 0
     }
 
     const blink_value = tick_blink(now)
-    target.ParamEyeLOpen = Math.min(target.ParamEyeLOpen ?? 1, blink_value)
-    target.ParamEyeROpen = Math.min(target.ParamEyeROpen ?? 1, blink_value)
+    // 惊讶：瞪眼 = 停止常规眨眼（仍保留 tick_blink 的计时，避免恢复后立刻补一次）
+    if (pet_emotion.value !== 'surprised') {
+      target.ParamEyeLOpen = Math.min(target.ParamEyeLOpen ?? 1, blink_value)
+      target.ParamEyeROpen = Math.min(target.ParamEyeROpen ?? 1, blink_value)
+    }
 
+    // 情绪微动画：只加增量、只碰已有键；必须放在口型/视线/excited 摆动之后
+    if (emotion_active) {
+      const micro = micro_emotion(pet_emotion.value, t, intensity_factor())
+      for (const id of Object.keys(micro)) {
+        if (!(id in target)) continue
+        const v = (target[id] ?? 0) + micro[id]
+        // 0~1 语义的参数（睁眼/张嘴/皱眉档位）叠加后仍要留在这段区间里
+        target[id] =
+          id === 'ParamEyeLOpen' || id === 'ParamEyeROpen' ||
+          id === 'ParamMouthOpenY' || id === 'Param38'
+            ? Math.max(0, Math.min(1, v))
+            : v
+      }
+    }
+
+    const ease = now < settle_fast_until ? 0.3 : 0.14
     for (const id of Object.keys(current)) {
       const to = target[id] ?? current[id]
-      const next = current[id] + (to - current[id]) * 0.14
+      const next = current[id] + (to - current[id]) * ease
       current[id] = next
       core.setParameterValueById(id, next)
     }
@@ -717,6 +961,18 @@ async function boot(): Promise<void> {
     const m = await live2d.Live2DModel.from(MODEL_URL)
     a.stage.addChild(m)
     model.value = m
+    /**
+     * 2026-12-16 关键修复：关闭 pixi-live2d-display 内置的自动眨眼/自动呼吸。
+     * 它们在 internalModel.update 里每帧写 ParamEyeLOpen/ROpen 与 ParamBreath，
+     * 会把表情层写的「半闭眼 / 眯眼 / 深呼吸」覆盖回睁眼——这是困倦、难过眼睛一直很大的根因。
+     * 眨眼仍由本文件的 tick_blink 负责，呼吸由 frame() 的正弦负责。
+     */
+    const internals = m.internalModel as unknown as {
+      eyeBlink?: unknown
+      breath?: unknown
+    }
+    internals.eyeBlink = null
+    internals.breath = null
     fit()
     loading.value = false
     if (reduced_motion || props.paused) apply_pose()

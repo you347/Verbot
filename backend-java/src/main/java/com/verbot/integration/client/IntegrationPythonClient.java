@@ -41,9 +41,15 @@ public class IntegrationPythonClient {
 
     private final String internalKey;
 
+    private final String internalTaskKey;
+
+    private final String internalCallbackKey;
+
     public IntegrationPythonClient(ObjectMapper objectMapper,
                                    @Value("${verbot.python-base-url:http://localhost:8000}") String pythonBaseUrl,
-                                   @Value("${verbot.internal-key:}") String internalKey) {
+                                   @Value("${verbot.internal-key:}") String internalKey,
+                                   @Value("${verbot.internal-task-key:}") String internalTaskKey,
+                                   @Value("${verbot.internal-callback-key:}") String internalCallbackKey) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5))
@@ -56,6 +62,18 @@ public class IntegrationPythonClient {
                 .build();
         this.objectMapper = objectMapper;
         this.internalKey = internalKey;
+        this.internalTaskKey = internalTaskKey;
+        this.internalCallbackKey = internalCallbackKey;
+    }
+
+    /**
+     * 按路径选钥（M-04 密钥分域）：只读终端能执行命令，归任务/执行域；
+     * 集成状态/派发属回调域。对应域钥匙未配置时回退主密钥。
+     */
+    private String keyFor(String path) {
+        boolean taskScoped = path != null && path.startsWith("/api/v1/terminal/");
+        String domainKey = taskScoped ? internalTaskKey : internalCallbackKey;
+        return domainKey == null || domainKey.isBlank() ? internalKey : domainKey;
     }
 
     /** GET 集成状态。 */
@@ -95,7 +113,7 @@ public class IntegrationPythonClient {
                         });
                         return uriBuilder.build();
                     })
-                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
                     .retrieve()
                     .body(String.class);
             return parseData(body, action);
@@ -120,7 +138,7 @@ public class IntegrationPythonClient {
         try {
             String response = restClient.post()
                     .uri(path)
-                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()

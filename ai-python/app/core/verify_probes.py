@@ -150,9 +150,8 @@ async def probe_kwey_note(path: str, expected_text: str, *, mode: str) -> ProbeR
     """通过 ``kwey.read`` 只读回读笔记，校验写入/追加内容确实存在。"""
     from app.tools.kwey_tools import _call_kwey
 
-    # max_chars 给足，避免默认截断导致误判
-    max_chars = max(1000, len(expected_text or "") + 500)
-    result = await _call_kwey("kwey_read", {"path": path, "max_chars": max_chars})
+    # Kwey read max_chars 上限 40000；读满上限，避免长笔记截断导致尾部追加内容不在窗口内。
+    result = await _call_kwey("kwey_read", {"path": path, "max_chars": 40000})
     if not result.ok:
         return ProbeResult(False, {"path": path}, f"Kwey 回读失败：{result.message}")
 
@@ -160,12 +159,33 @@ async def probe_kwey_note(path: str, expected_text: str, *, mode: str) -> ProbeR
     content = str(data.get("content") or "")
     evidence: dict[str, Any] = {"path": path, "chars": len(content), "mode": mode}
     if expected_text:
-        if mode == "append":
-            if expected_text not in content:
-                return ProbeResult(False, evidence, "回读内容未包含追加文本")
-        elif expected_text not in content:
-            # write/create 可能附带 frontmatter/标题行：要求包含写入正文
-            return ProbeResult(False, evidence, "回读内容与写入内容不一致")
+        # Kwey 落盘/回读会裁剪结尾换行等首尾空白；按去首尾空白后的正文比对，
+        # 避免仅因末尾 "\n" 差异把已写入的笔记判为校验失败。
+        expected_norm = expected_text.strip()
+        content_norm = content.strip()
+        if expected_norm not in content_norm:
+            total = int(data.get("total_chars") or 0)
+            if total > len(content) and expected_norm:
+                # 超长笔记：按尾部偏移再读一次（append 文本在末尾）
+                offset = max(0, total - len(expected_norm) - 500)
+                tail = await _call_kwey(
+                    "kwey_read",
+                    {
+                        "path": path,
+                        "offset": offset,
+                        "max_chars": min(40000, len(expected_norm) + 1000),
+                    },
+                )
+                if tail.ok and isinstance(tail.data, Mapping):
+                    content = str(tail.data.get("content") or "")
+                    content_norm = content.strip()
+            if expected_norm not in content_norm:
+                reason = (
+                    "回读内容未包含追加文本"
+                    if mode == "append"
+                    else "回读内容与写入内容不一致"
+                )
+                return ProbeResult(False, evidence, reason)
     evidence["sha256_prefix"] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
     evidence["hash"] = evidence["sha256_prefix"]
     return ProbeResult(True, evidence, "Kwey 回读一致")

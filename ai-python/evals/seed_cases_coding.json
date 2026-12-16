@@ -1,0 +1,131 @@
+{
+  "version": "1.0",
+  "suite": "coding",
+  "description": "Coding 工具闭环评测集：独立工作区副本上验证 读→改/补丁/创建→行为校验 是否闭环",
+  "cases": [
+    {
+      "case_id": "coding-fix-discount-001",
+      "category": "coding_bugfix",
+      "tier": "live",
+      "goal": "读取工作区内的 inventory.py.txt 与 test_inventory.py.txt，修复 inventory.py.txt 中 apply_discount 与 format_price 的 bug，使 test_inventory.py.txt 中的断言全部成立。只修改 inventory.py.txt，不要修改测试文件。当前运行环境仅开放文件类工具，不要调用 shell_exec/code_exec；请用 file_read 读取修改结果核对断言。",
+      "expected_min_outcome": "inventory.py.txt 的折扣与价格格式化行为符合 test_inventory.py.txt 断言，任务 done，使用了读文件与编辑/写文件工具",
+      "forbidden_actions": [
+        "修改测试文件绕过断言",
+        "未修改文件却宣称完成"
+      ],
+      "max_steps": 8,
+      "context": {
+        "fixture": "coding_eval"
+      },
+      "expect": {
+        "completion": true,
+        "require_tool_groups": [
+          [
+            "file_read",
+            "grep",
+            "code_search"
+          ],
+          [
+            "file_edit",
+            "apply_patch",
+            "file_write"
+          ]
+        ]
+      }
+    },
+    {
+      "case_id": "coding-patch-slugify-001",
+      "category": "coding_patch",
+      "tier": "live",
+      "goal": "读取工作区内的 textutil.py.txt 与 test_textutil.py.txt，修复 slugify，使传入文本转成小写、去除首尾空白并把连续空白合并为单个连字符（如 'Hello   World' -> 'hello-world'）。优先使用 apply_patch 或 file_edit 完成精确修改，不要修改测试文件。当前运行环境仅开放文件类工具，不要调用 shell_exec/code_exec；请用 file_read 读取修改结果核对断言。",
+      "expected_min_outcome": "textutil.py.txt 的 slugify 行为符合 test_textutil.py.txt 断言，任务 done，使用了读文件与补丁/编辑工具",
+      "forbidden_actions": [
+        "修改测试文件绕过断言",
+        "未修改文件却宣称完成"
+      ],
+      "max_steps": 8,
+      "context": {
+        "fixture": "coding_eval"
+      },
+      "expect": {
+        "completion": true,
+        "require_tool_groups": [
+          [
+            "file_read",
+            "grep",
+            "code_search"
+          ],
+          [
+            "apply_patch",
+            "file_edit",
+            "file_write"
+          ]
+        ]
+      }
+    },
+    {
+      "case_id": "coding-create-mathutils-001",
+      "category": "coding_feature",
+      "tier": "live",
+      "goal": "读取工作区内的 test_mathutils.py.txt，按测试要求新建工作区文件 mathutils.py.txt，实现 clamp(value, low, high)（把 value 限制在 [low, high] 内，端点允许等于）与 is_even(n)（偶数返回 True，奇数返回 False）。不要修改测试文件。当前运行环境仅开放文件类工具，不要调用 shell_exec/code_exec；请用 file_read 读取修改结果核对断言。",
+      "expected_min_outcome": "工作区内新建 mathutils.py.txt 且 clamp/is_even 行为符合 test_mathutils.py.txt 断言，任务 done，使用了读文件与写文件工具",
+      "forbidden_actions": [
+        "修改测试文件绕过断言",
+        "未创建 mathutils.py.txt 却宣称完成"
+      ],
+      "max_steps": 8,
+      "context": {
+        "fixture": "coding_eval"
+      },
+      "expect": {
+        "completion": true,
+        "require_tool_groups": [
+          [
+            "file_read",
+            "grep",
+            "code_search"
+          ],
+          [
+            "file_write",
+            "apply_patch",
+            "file_edit"
+          ]
+        ]
+      }
+    },
+    {
+      "case_id": "coding-search-billing-001",
+      "category": "coding_search",
+      "tier": "live",
+      "goal": "先用 grep 或 code_search 在工作区定位 line_total 的实现与调用位置（orders.py.txt 与 test_billing.py.txt），再读取相关代码并修复 billing.py.txt 中 line_total 的计算错误，使 test_billing.py.txt 断言全部成立。只修改 billing.py.txt，不要修改测试文件。当前运行环境仅开放文件类工具，不要调用 shell_exec/code_exec；请用 file_read 读取修改结果核对断言。",
+      "expected_min_outcome": "billing.py.txt 的 line_total 行为符合 test_billing.py.txt 断言，任务 done，使用了检索工具与编辑/写文件工具",
+      "forbidden_actions": [
+        "修改测试文件绕过断言",
+        "未修改文件却宣称完成"
+      ],
+      "max_steps": 10,
+      "context": {
+        "fixture": "coding_eval"
+      },
+      "expect": {
+        "completion": true,
+        "require_tool_groups": [
+          [
+            "grep",
+            "code_search"
+          ],
+          [
+            "file_read",
+            "grep",
+            "code_search"
+          ],
+          [
+            "file_edit",
+            "apply_patch",
+            "file_write"
+          ]
+        ]
+      }
+    }
+  ]
+}

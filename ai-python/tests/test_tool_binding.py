@@ -43,6 +43,7 @@ from app.tools.registry import (  # noqa: E402
 )
 
 SEED_SQL = REPO_ROOT / "database" / "seed.sql"
+DEMO_SEED_SQL = REPO_ROOT / "database" / "demo" / "seed-demo.sql"
 DAYMIND_SEED_SQL = REPO_ROOT / "database" / "seed-daymind-skills.sql"
 MIGRATION_SQL = REPO_ROOT / "database" / "migrations" / "2026-11-28_tool_bindings.sql"
 ROLLBACK_SQL = REPO_ROOT / "database" / "migrations" / "2026-11-28_tool_bindings_rollback.sql"
@@ -117,7 +118,7 @@ def _binding_in_codes(sql: str) -> set[str]:
 class TestRegistryHelpers:
     def test_expected_codes_equal_builtin_specs(self) -> None:
         assert expected_skill_codes() == tuple(spec.code for spec in _BUILTIN_TOOLS)
-        assert len(expected_skill_codes()) == 30  # 原 23 + 精确编辑/检索/浏览器/追问/待办
+        assert len(expected_skill_codes()) == 33  # 原 30 + 桌宠 3（emote/say/move；动作已下线）
 
     def test_gaps_zero_when_catalog_complete(self) -> None:
         assert skill_binding_gaps(expected_skill_codes()) == []
@@ -151,7 +152,7 @@ class TestSeedCatalog:
         seed_rows = _parse_skill_rows(SEED_SQL)
         assert set(seed_rows) == set(expected_skill_codes())
         assert skill_binding_gaps(seed_rows) == []
-        assert len(seed_rows) == 30
+        assert len(seed_rows) == 33
 
     def test_seed_phase_and_active_match_registry(self) -> None:
         seed_rows = _parse_skill_rows(SEED_SQL)
@@ -198,13 +199,16 @@ class TestMigrationCatalog:
 
 class TestBindingDiscipline:
     def test_seed_demo_agent_binds_all_tools(self) -> None:
-        sql = SEED_SQL.read_text(encoding="utf-8")
-        body = _strip_sql_comments(sql)
-        assert "INSERT IGNORE INTO agent_tools" in body
-        assert "JOIN tools t ON t.is_active = 1" in body
-        assert "username = 'demo'" in sql and "a.name = '百炼助手'" in sql
+        # demo 账号与 Agent 绑定已从 seed.sql 拆到 demo/seed-demo.sql（发布包不带默认账号）
+        demo_sql = DEMO_SEED_SQL.read_text(encoding="utf-8")
+        demo_body = _strip_sql_comments(demo_sql)
+        assert "INSERT IGNORE INTO agent_tools" in demo_body
+        assert "JOIN tools t ON t.is_active = 1" in demo_body
+        assert "username = 'demo'" in demo_sql and "a.name = '百炼助手'" in demo_sql
         # 新语义：工具全量绑定，不再逐个工具编码枚举
-        assert "INSERT INTO skills (skill_code" in body  # 工作流技能仍走独立关联表
+        assert "INSERT INTO skills (skill_code" in _strip_sql_comments(
+            SEED_SQL.read_text(encoding="utf-8")
+        )  # 工作流技能仍走独立关联表
 
     def test_migration_binds_r13_codes_to_demo_default_agent(self) -> None:
         # 迁移把绑定 SQL 包在动态 SQL 字符串里，单引号按 MySQL 规则成对转义

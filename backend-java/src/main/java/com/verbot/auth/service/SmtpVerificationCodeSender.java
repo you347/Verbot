@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -66,9 +67,10 @@ public class SmtpVerificationCodeSender implements VerificationCodeSender {
     @Override
     public void send(String target, String code, VerificationScene scene) {
         ensureSupported(TargetType.detect(target));
-        if (!StringUtils.hasText(from)) {
+        String sender = resolveFrom();
+        if (!StringUtils.hasText(sender)) {
             throw new BusinessException(ResultCode.INTERNAL_ERROR,
-                    "邮件发件人未配置（请设置环境变量 VERBOT_MAIL_FROM 或 VERBOT_MAIL_USERNAME）");
+                    "邮件发件人未配置（请提供内置发件凭据，或设置 VERBOT_MAIL_FROM / VERBOT_MAIL_USERNAME）");
         }
 
         int attempt = 0;
@@ -76,7 +78,7 @@ public class SmtpVerificationCodeSender implements VerificationCodeSender {
             try {
                 MimeMessage message = mailSender.createMimeMessage();
                 MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
-                helper.setFrom(from);
+                helper.setFrom(sender);
                 helper.setTo(target);
                 helper.setSubject(subject);
                 helper.setText(buildBody(code), false);
@@ -94,6 +96,22 @@ public class SmtpVerificationCodeSender implements VerificationCodeSender {
                         attempt, scene.getValue(), maskTarget(target));
             }
         }
+    }
+
+    /**
+     * 发件人地址：显式配置优先；否则用 SMTP 登录账号本身。
+     *
+     * <p>QQ 邮箱要求 {@code From} 与授权码所属账号一致，便携安装内置凭据后
+     * 无需再单独配置 {@code VERBOT_MAIL_FROM}。</p>
+     */
+    private String resolveFrom() {
+        if (StringUtils.hasText(from)) {
+            return from;
+        }
+        if (mailSender instanceof JavaMailSenderImpl impl) {
+            return impl.getUsername();
+        }
+        return "";
     }
 
     /** 邮件正文：仅含验证码、有效期与一句安全提示。 */

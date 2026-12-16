@@ -16,10 +16,6 @@ const DIALOG_SOURCE = readFileSync(
   new URL('../src/components/PlanReviewDialog.vue', import.meta.url),
   'utf8'
 )
-const DRAWER_SOURCE = readFileSync(
-  new URL('../src/components/workbench/TaskDrawer.vue', import.meta.url),
-  'utf8'
-)
 
 describe('R-02 · api/task.ts 请求/详情字段', () => {
   it('TaskConfirmRequest 增加 decision/expected_plan_hash/instruction，保留 confirmed/modified_steps', () => {
@@ -139,27 +135,9 @@ describe('R-02 · PlanReviewDialog（三决策 + hash/version + 已更新提示 
   })
 })
 
-describe('R-02 · TaskDrawer（计划 vs 实际，不塞 JobStore）', () => {
-  it('渲染计划步骤状态 + 进度按实际 percent；extra 单列', () => {
-    expect(DRAWER_SOURCE).toContain('data-r02-plan-vs-actual')
-    expect(DRAWER_SOURCE).toContain('计划 vs 实际')
-    expect(DRAWER_SOURCE).toContain('data-r02-plan-progress')
-    expect(DRAWER_SOURCE).toContain('plan_progress.value?.percent')
-    expect(DRAWER_SOURCE).toContain('data-r02-plan-extra')
-    expect(DRAWER_SOURCE).toContain("filter((row) => row.status === 'extra')")
-  })
-
-  it('无对账行时明确「尚未对账」，不伪造状态', () => {
-    expect(DRAWER_SOURCE).toContain('计划尚未对账')
-    expect(DRAWER_SOURCE).toContain("progress?.status ?? 'pending'")
-  })
-
-  it('计划状态不塞进 JobStore（H3B-F 起抽屉可引用 JobStore 展示后台任务）', () => {
+describe('R-02 · 计划状态只读（计划不塞进 JobStore）', () => {
+  it('PlanReviewDialog / task store 不引用 JobStore', () => {
     expect(DIALOG_SOURCE).not.toContain('useJobStore')
     expect(STORE_SOURCE).not.toContain('useJobStore')
-    // H3B-F：TaskDrawer 允许 useJobStore（后台任务区），但计划 vs 实际仍只读 detail/task store
-    expect(DRAWER_SOURCE).toContain('useJobStore')
-    expect(DRAWER_SOURCE).toContain('plan_progress.value?.percent')
-    expect(DRAWER_SOURCE).not.toContain('job_store.plan')
   })
 })

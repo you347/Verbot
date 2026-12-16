@@ -388,6 +388,22 @@ class JavaCallbackClient:
             "POST", f"{CALLBACK_PREFIX}/conversations", json_body=body, op="conversations"
         )
 
+    async def report_clarify_message(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """回调 clarify 卡/答案落库 → conversation_logs（WB-3b D7 / WB-3d 接线）。
+
+        入参键集与契约 ``CallbackClarifyMessageRequest`` 一致：
+        ``task_id / request_id / kind(card|answer) / card_id / round / content /
+        decision_kind / resume_token_hash / slot_keys / assumption_note / metadata``。
+        """
+        body = _dump(payload)
+        return await self._request(
+            "POST",
+            f"{CALLBACK_PREFIX}/clarify/messages",
+            json_body=body,
+            op="clarify_messages",
+            task_id=payload.get("task_id"),
+        )
+
     async def report_output(
         self,
         payload: CallbackOutputRequest | dict[str, Any],

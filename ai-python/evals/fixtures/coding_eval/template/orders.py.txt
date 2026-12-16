@@ -1,0 +1,6 @@
+"""Order summary helper calling billing.line_total / billing.tax_amount."""
+
+
+def order_summary(price: float, qty: int, tax_rate: float) -> dict:
+    subtotal = line_total(price, qty)
+    return {"subtotal": subtotal, "tax": tax_amount(subtotal, tax_rate)}

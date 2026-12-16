@@ -117,9 +117,13 @@ function handleUnauthorized(): void {
 /* -------------------------------------------------------------------------- */
 
 // 开发期走 Vite 同源代理（见 vite.config.ts 的 /api），浏览器无需直连 8082；
-// 生产仍由 VITE_API_BASE_URL 显式指定，未配置时保持旧默认。
+// 安装版优先用桌面壳注入的运行时地址（端口冲突时启动器会自动换端口），
+// 生产仍可由 VITE_API_BASE_URL 显式指定，未配置时保持旧默认。
+const RUNTIME_CONFIG = typeof window !== 'undefined' ? window.__VERBOT_CONFIG__ : null
 const BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? '' : 'http://localhost:8082')
+  RUNTIME_CONFIG?.apiBase ||
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? '' : 'http://localhost:8082')
 
 const service: AxiosInstance = axios.create({
   baseURL: BASE_URL,

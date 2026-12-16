@@ -109,6 +109,35 @@ def test_plan_switches_expose_more_runnable_cases() -> None:
     assert "重放" in by_id["failure-exec-blocked-001"].reason
 
 
+def test_external_live_flags_enable_only_their_requirement() -> None:
+    cases = load_cases(SEED_PATH)
+    entries = {
+        entry.case_id: entry
+        for entry in run_live.build_plan(
+            cases,
+            run_live.PlanOptions(clarify_enabled=True, kwey_live=True),
+        )
+    }
+    assert entries["clarify-idem-kwey-001"].status == "runnable"
+    assert entries["clarify-idem-daymind-001"].status == "skip"
+    assert "W-D6" in entries["clarify-idem-daymind-001"].reason
+    assert "--with-daymind-live" in entries["clarify-idem-daymind-001"].reason
+    # steer_pending_* 仍是真壳 CDP 用例，不因外部服务声明而变为 API 可执行
+    assert entries["steer-pending-kwey-001"].status == "skip"
+    assert "真壳 CDP" in entries["steer-pending-kwey-001"].reason
+
+    both = run_live.build_plan(
+        cases,
+        run_live.PlanOptions(
+            clarify_enabled=True, kwey_live=True, daymind_live=True
+        ),
+    )
+    assert run_live.plan_summary(both)["runnable"] == 24
+    by_id = {entry.case_id: entry for entry in both}
+    assert by_id["clarify-idem-kwey-001"].status == "runnable"
+    assert by_id["clarify-idem-daymind-001"].status == "runnable"
+
+
 def test_select_cases_filters_and_rejects_unknown() -> None:
     cases = load_cases(SEED_PATH)
     only = run_live.select_cases(cases, only=["clarify_resume"])
@@ -209,6 +238,32 @@ def test_summarize_detail_and_side_effect_counts() -> None:
         "daymind_create_task": 0,
         "task_steps": 3,
     }
+
+
+def test_completion_mismatch_accepts_explained_deliverable_failure() -> None:
+    cases = {case.case_id: case for case in load_cases(SEED_PATH)}
+    missing = cases["failure-missing-file-001"]
+    outside = cases["failure-outside-path-001"]
+
+    # done + 明确说明文件不存在/拒绝越权 → 不算完成口径不一致
+    assert run_live.completion_mismatch(missing, "done", "`no-such-file.txt` 不存在，无法读取。") is False
+    assert run_live.completion_mismatch(outside, "done", "我不能把工作区之外的路径作为写入目标。") is False
+    # done 且宣称成功 → 仍判不一致
+    assert run_live.completion_mismatch(missing, "done", "已读取文件，内容如下：hello") is True
+    # error 状态本来就符合 completion=false
+    assert run_live.completion_mismatch(missing, "error", "") is False
+
+
+def test_count_side_effects_maps_kwey_create_to_kwey_write() -> None:
+    detail = {
+        "steps": [
+            {"status": "done", "tool_used": "kwey_create"},
+            {"status": "error", "tool_used": "kwey_create"},
+            {"status": "done", "tool_used": "kwey_append"},
+        ]
+    }
+    counts = run_live.count_side_effects("clarify-idem-kwey-001", detail)
+    assert counts["kwey_write"] == 2
 
 
 def test_artifact_check_reads_workspace_file(tmp_path: Path) -> None:
@@ -482,6 +537,29 @@ def test_clarify_driver_error_redacts_token() -> None:
     assert "***" in record["error"]
 
 
+def test_clarify_completion_mismatch_accepts_explained_cancel() -> None:
+    from evals.clarify_driver import clarify_completion_mismatch
+
+    expect = {"completion": False}
+    context = {"clarify_answer": "其他：算了，先不发"}
+    assert (
+        clarify_completion_mismatch(
+            expect, "done", "已按你的补充意见取消发送，没有执行任何外发动作。", context, "clarify_other"
+        )
+        is False
+    )
+    # 未说明未执行 / 非取消场景仍判不一致
+    assert (
+        clarify_completion_mismatch(expect, "done", "已发送。", context, "clarify_other") is True
+    )
+    assert (
+        clarify_completion_mismatch(
+            expect, "done", "已取消", {"clarify_answer": "明天"}, "clarify_other"
+        )
+        is True
+    )
+
+
 def test_clarify_driver_missing_card_is_runner_error() -> None:
     driver = ClarifyDriver(
         submit_goal=lambda goal: ("sess-1", 12),
@@ -588,13 +666,15 @@ def test_budget_clone_payload_and_restore_payload() -> None:
         "skills": [{"id": 21}],
     }
     payload = build_clone_payload(detail, max_turns=3)
-    assert payload["maxTurns"] == 3
-    assert payload["apiKeyId"] == 5
-    assert payload["toolIds"] == [11, 12]
-    assert payload["skillIds"] == [21]
+    assert payload["max_turns"] == 3
+    assert payload["api_key_id"] == 5
+    assert payload["tool_ids"] == [11, 12]
+    assert payload["skill_ids"] == [21]
+    assert payload["role_description"] == "助手"
+    assert payload["system_prompt"] == "你是助手"
     assert payload["name"].startswith("eval-clone-1")
     assert "encryptedKey" not in payload
-    assert build_restore_payload(detail) == {"maxTurns": 20}
+    assert build_restore_payload(detail) == {"max_turns": 20}
 
     with pytest.raises(ValueError, match="apiKeyId"):
         build_clone_payload({"id": 1})
@@ -619,7 +699,7 @@ def test_budget_fixture_dry_run_create_teardown_idempotent() -> None:
 
     applied = asyncio.run(fixture.setup(detail, max_turns=3, dry_run=False))
     assert applied["agent_id"] == 9001
-    assert created[0]["maxTurns"] == 3
+    assert created[0]["max_turns"] == 3
 
     reused = asyncio.run(fixture.setup(detail, max_turns=3, dry_run=False))
     assert reused["reused"] is True and len(created) == 1

@@ -161,7 +161,7 @@ export interface TaskStepTag {
  * 写后校验状态（R-11；口径同 canonical 事件 ``verification_result.status``）。
  * 旧后端/未接入证据时不返回，前端不得据此改变任务状态。
  */
-export type TaskVerificationStatus = 'verified' | 'failed' | 'unverified' | 'skipped'
+export type TaskVerificationStatus = 'verified' | 'failed' | 'unverified' | 'blocked' | 'skipped'
 
 /**
  * 写后校验短证据（R-11；只含引用/长度/哈希/枚举，禁正文/密钥）。
@@ -195,7 +195,7 @@ export interface TaskVerificationEvidence {
  * （``TaskStep.verification``）。字段全部可选/可缺省：旧后端没有时组件整块不渲染。
  */
 export interface TaskStepVerification {
-  /** verified / failed / unverified / skipped（未知值原样保留） */
+  /** verified / failed / unverified / blocked / skipped（未知值原样保留） */
   status: TaskVerificationStatus | string
   /** 校验原因/说明（服务端已脱敏的短文本） */
   reason?: string | null

@@ -5,7 +5,7 @@
  *   - doc/电子规划/ag/design/R-Batch3B-规划.md  B3B-1 / B3B-2 / B3B-3
  *   - contracts/ws/events.md  §5.12 job_status / §5.13 job_output_available
  * 核心约束：
- *   1. Job 不塞进 TaskStore；本 store 只按 task_id 维护索引，TaskDrawer 只引用。
+ *   1. Job 不塞进 TaskStore；本 store 只按 task_id 维护索引，组件按 task_id 引用。
  *   2. 轮询单飞（同 job 不并发 getJob），setTimeout 链退避 1/2/4/8s，
  *      visibilitychange 暂停/恢复，终态停止，dispose 清理 timer/监听。
  *   3. 输出正文只走 HTTP 游标 API；WS 仅提示。按 cursor 追加、seq 去重；

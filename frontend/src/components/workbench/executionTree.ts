@@ -31,8 +31,8 @@ export const READ_TOOLS = new Set(['file_read'])
 /** 写操作工具（“修改 N 个文件”） */
 export const WRITE_TOOLS = new Set(['file_write', 'file_edit', 'apply_patch'])
 
-/** 命令执行工具（“运行 N 条命令”） */
-export const COMMAND_TOOLS = new Set(['shell_exec'])
+/** 命令执行工具（“运行 N 条命令”；均渲染终端命令块） */
+export const COMMAND_TOOLS = new Set(['shell_exec', 'code_exec'])
 
 const RUNNING_STATUS = new Set(['executing', 'running'])
 const FAILED_STATUS = new Set(['error', 'failed', 'rejected', 'denied', 'timeout'])
@@ -174,6 +174,40 @@ export function counts_text_of(counts: ExecutionCounts): string {
   if (counts.command) parts.push(`运行 ${counts.command} 条命令`)
   if (counts.other) parts.push(`调用工具 ${counts.other} 次`)
   return parts.join(' · ')
+}
+
+/** 工具名是否是命令执行类（shell_exec 渲染终端命令块） */
+export function is_command_tool(tool: string | null | undefined): boolean {
+  return COMMAND_TOOLS.has(String(tool ?? '').trim())
+}
+
+/** 汇总整条执行链的工具计数（全部来自真实步骤，不含提示/占位步） */
+export function execution_counts(steps: WorkbenchStep[]): ExecutionCounts {
+  const counts: ExecutionCounts = { search: 0, read: 0, edit: 0, command: 0, other: 0 }
+  for (const step of steps) {
+    if (!is_tool_step(step)) continue
+    const tool = String(step.tool_used ?? '')
+    if (SEARCH_TOOLS.has(tool)) counts.search += 1
+    else if (READ_TOOLS.has(tool)) counts.read += 1
+    else if (WRITE_TOOLS.has(tool)) counts.edit += 1
+    else if (COMMAND_TOOLS.has(tool)) counts.command += 1
+    else counts.other += 1
+  }
+  return counts
+}
+
+/**
+ * L1 顶部摘要（截图同款「已删除 1 个文件，执行 14 条命令」口径）。
+ * 顺序按动作重要性：编辑 → 命令 → 读取 → 检索 → 其他工具；无工具调用返回空串。
+ */
+export function summarize_execution_counts(counts: ExecutionCounts): string {
+  const parts: string[] = []
+  if (counts.edit) parts.push(`已修改 ${counts.edit} 个文件`)
+  if (counts.command) parts.push(`执行 ${counts.command} 条命令`)
+  if (counts.read) parts.push(`读取 ${counts.read} 个文件`)
+  if (counts.search) parts.push(`检索 ${counts.search} 次`)
+  if (counts.other) parts.push(`调用工具 ${counts.other} 次`)
+  return parts.join('，')
 }
 
 /** 单组收口：计数、耗时、失败数、活动态、思考节点/工具卡 */

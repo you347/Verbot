@@ -64,7 +64,6 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  'open-drawer': [task_id: number]
   stop: []
   retry: []
   pause: []
@@ -147,11 +146,6 @@ const show_stopped = computed(() => props.is_current && props.stop_phase === 'st
 const show_live_acts = computed(
   () => props.is_current && !superseded.value && (props.can_stop || props.can_pause || props.can_resume || props.can_retry || show_stopped.value)
 )
-
-function open_drawer(): void {
-  if (superseded.value) return
-  emit('open-drawer', props.task_id)
-}
 </script>
 
 <template>
@@ -265,6 +259,11 @@ function open_drawer(): void {
       {{ stop_error }}
     </p>
 
+    <!-- 澄清状态条常显：不折叠、不依赖展开，直接外露题干与状态 -->
+    <div v-if="clarify && $slots.clarify" class="se-task-card__clarify" data-se-slot="clarify">
+      <slot name="clarify" :clarify="clarify" :card="card" :task="task" />
+    </div>
+
     <div v-show="expanded" class="se-task-card__body" data-se-task-card-body>
       <ol v-if="steps.length" class="se-task-card__steps">
         <li
@@ -280,26 +279,12 @@ function open_drawer(): void {
         </li>
       </ol>
       <p v-else class="se-task-card__empty">
-        暂无实时步骤记录（历史任务可在任务详情中查看）。
+        暂无实时步骤记录。
       </p>
 
       <p v-if="failed" class="se-task-card__error">
-        本轮执行失败，完整错误请查看任务详情。
-        <button type="button" class="se-task-card__link" :disabled="superseded" @click="open_drawer">
-          查看完整堆栈
-        </button>
+        本轮执行失败，错误详情见上方消息与步骤。
       </p>
-
-      <div class="se-task-card__acts">
-        <button type="button" class="se-task-card__link" :disabled="superseded" @click="open_drawer">
-          查看任务详情
-        </button>
-      </div>
-
-      <!-- 扩展点：SE-6F clarify-card 即插（父级在 metadata.clarify 存在时传 clarify） -->
-      <div v-if="clarify && $slots.clarify" class="se-task-card__clarify" data-se-slot="clarify">
-        <slot name="clarify" :clarify="clarify" :card="card" :task="task" />
-      </div>
     </div>
   </section>
 </template>
@@ -550,29 +535,8 @@ function open_drawer(): void {
   color: var(--st-error);
 }
 
-.se-task-card__acts {
-  display: flex;
-  gap: var(--sp-3);
-  padding-top: var(--sp-1);
-}
-
-.se-task-card__link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  font-size: 12px;
-  color: var(--vb-cyan);
-  cursor: pointer;
-}
-
-.se-task-card__link:disabled {
-  color: var(--text-3, #9b9b9b);
-  cursor: not-allowed;
-}
-
 .se-task-card__clarify {
-  margin-top: var(--sp-2);
+  padding: 0 var(--sp-3) var(--sp-2);
 }
 
 /* 触屏：卡内停止/重试补到 44px 热区 */

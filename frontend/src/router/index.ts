@@ -172,9 +172,9 @@ const routes: RouteRecordRaw[] = [
         redirect: { name: 'dashboard', query: { new: '1' } }
       },
       {
-        // 任务详情整页已下线：所有对话集中在会话页（/chat/:session_id）。
+        // 任务详情整页与右侧抽屉均已下线：所有对话集中在会话页（/chat/:session_id）。
         // 旧链接 /tasks/:id 与 { name:'task_detail' } 一律重定向到工作台并带 ?task=，
-        // 由 Dashboard 选中该任务所属会话后归一到 /chat/:session_id?task=（右侧抽屉打开）。
+        // 由 Dashboard 选中该任务所属会话后归一到 /chat/:session_id（?task= 仅做任务定位）。
         // 保留 name 以兼容仍按命名路由跳转的入口（Voice / 命令面板等），不复活整页。
         path: 'tasks/:task_id',
         name: 'task_detail',

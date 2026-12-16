@@ -10,6 +10,7 @@ import com.verbot.file.dto.response.WorkspaceFileTicketData;
 import com.verbot.file.service.FileService;
 import com.verbot.file.service.WorkspacePreviewTokenService;
 import com.verbot.file.service.WorkspaceRawFile;
+import com.verbot.file.support.FileTypePolicy;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -100,7 +101,10 @@ public class FileController {
             @RequestParam("path") String path,
             @RequestParam(value = "download", required = false) String download) {
         WorkspaceRawFile raw = fileService.resolveWorkspaceRaw(taskId, path);
-        boolean attachment = "1".equals(download);
+        // P1（L-03）：白名单外的类型（html/svg/未知二进制…）一律按附件下载，
+        // 不允许在 API 源上 inline 渲染；白名单内也要显式声明 octet-stream 以外的类型。
+        boolean inlineSafe = FileTypePolicy.inlineAllowed(raw.contentType());
+        boolean attachment = "1".equals(download) || !inlineSafe;
         String disposition = (attachment ? "attachment" : "inline")
                 + "; filename*=UTF-8''" + UriUtils.encode(raw.fileName(), StandardCharsets.UTF_8);
         return ResponseEntity.ok()

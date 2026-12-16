@@ -133,33 +133,34 @@ def build_clone_payload(
 
     payload: dict[str, Any] = {
         "name": build_clone_name(source_id, suffix=suffix),
-        "roleDescription": _text(
+        "role_description": _text(
             detail.get("roleDescription", detail.get("role_description"))
         )
         or f"eval clone of agent {source_id}",
-        "systemPrompt": _text(
+        "system_prompt": _text(
             detail.get("systemPrompt", detail.get("system_prompt"))
         )
         or "eval fixture",
-        "apiKeyId": api_key_id,
-        "maxTurns": turns,
+        "api_key_id": api_key_id,
+        "max_turns": turns,
     }
     optional = {
-        "modelName": detail.get("modelName", detail.get("model_name")),
-        "memoryEnabled": detail.get("memoryEnabled", detail.get("memory_enabled")),
+        "model_id": detail.get("modelId", detail.get("model_id")),
+        "model_name": detail.get("modelName", detail.get("model_name")),
+        "memory_enabled": detail.get("memoryEnabled", detail.get("memory_enabled")),
         "temperature": detail.get("temperature"),
-        "workspacePath": detail.get("workspacePath", detail.get("workspace_path")),
-        "workspaceId": detail.get("workspaceId", detail.get("workspace_id")),
+        "workspace_path": detail.get("workspacePath", detail.get("workspace_path")),
+        "workspace_id": detail.get("workspaceId", detail.get("workspace_id")),
     }
     for key, value in optional.items():
         if value is not None:
             payload[key] = value
     tool_ids = _tool_ids(detail)
     if tool_ids:
-        payload["toolIds"] = tool_ids
+        payload["tool_ids"] = tool_ids
     skill_ids = _skill_ids(detail)
     if skill_ids:
-        payload["skillIds"] = skill_ids
+        payload["skill_ids"] = skill_ids
     return payload
 
 
@@ -173,7 +174,7 @@ def build_restore_payload(original_detail: Mapping[str, Any]) -> dict[str, Any]:
     )
     if original_turns is None:
         raise ValueError("原 Agent 详情缺少 maxTurns，无法恢复")
-    return {"maxTurns": _int(original_turns, 0)}
+    return {"max_turns": _int(original_turns, 0)}
 
 
 def extract_agent_id(created: Any) -> int:

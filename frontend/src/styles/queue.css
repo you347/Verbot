@@ -4,7 +4,7 @@
  *   - 队列条绝对定位于 composer 上方浮层，不参与文档流 → 队列增删/展开折叠时
  *     chat scrollTop 与 composer 位置 delta=0；
  *   - 空队列时组件不渲染（v-if），挂载位 .se-queue-slot 恒 0 高度。
- * 层级：z-index 20（< menu-scrim 79 与 PET 浮窗；TaskDrawer 40 仍可盖住）。
+ * 层级：z-index 20（< menu-scrim 79 与 PET 浮窗）。
  */
 
 /*

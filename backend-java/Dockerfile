@@ -10,9 +10,8 @@
 #   3) 非 root 运行：uid/gid 10001。
 #   4) 镜像内不包含 .env（.dockerignore 已排除）；密钥（JWT_SECRET / VERBOT_INTERNAL_KEY /
 #      MYSQL_PASSWORD / REDIS_PASSWORD / API_KEY_SECRET）全部由 compose/环境变量注入。
-#   5) Spring profile 仍为默认 dev（数据源 URL 只定义在 application-dev.yml），
-#      容器内通过环境变量覆盖 host/port；dev profile 的 SQL stdout 日志属于已知债务（A4-09），
-#      生产如需关闭，需先补 application-prod.yml（超出 W7 允许改动范围）。
+#   5) 固定以 prod profile 启动（application-prod.yml）：关闭 SQL 参数日志与接口文档；
+#      容器内必须监听 0.0.0.0 才能被端口映射访问，故显式覆盖 SERVER_ADDRESS。
 # =============================================================================
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
@@ -42,7 +41,9 @@ WORKDIR /app
 # 目标目录下只有一个可执行 jar（repackage 后的主 jar；*.jar.original 不匹配 *.jar）。
 COPY --from=build /build/target/*.jar /app/app.jar
 
-ENV TZ=Asia/Shanghai
+ENV TZ=Asia/Shanghai \
+    SPRING_PROFILES_ACTIVE=prod \
+    SERVER_ADDRESS=0.0.0.0
 
 USER 10001:10001
 

@@ -61,7 +61,7 @@ class TeamPlanShapeValidationTest {
         member.setRole("研究者");
         member.setAgentId(agentId);
         member.setDescription("调研 " + key);
-        member.setBudget(1000);
+        member.setBudget(TeamPlanService.MIN_MEMBER_BUDGET);
         member.setDependsOn(dependsOn);
         return member;
     }

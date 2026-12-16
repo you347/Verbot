@@ -161,18 +161,30 @@ public class ClarifyLogService {
     /** metadata：card → {callback_request_id, clarify:{...}}；answer → {..., clarify_resume:{...}}。 */
     private String buildMetadata(CallbackClarifyMessageRequest request, String requestId, boolean card) {
         Map<String, Object> clarify = new LinkedHashMap<>();
-        clarify.put("card_id", request.getCardId().trim());
-        if (request.getRound() != null) {
-            clarify.put("round", request.getRound());
-        }
-        if (!card) {
+        if (card) {
+            // 卡片：Python 回传完整 metadata.clarify（camelCase，含 questions/resumeToken），
+            // 直接展开到顶层，前端刷新后按同一解析器恢复提问板。
+            Map<String, Object> extra = request.getMetadata();
+            if (extra != null && !extra.isEmpty()) {
+                clarify.putAll(extra);
+            }
+            clarify.putIfAbsent("cardId", request.getCardId().trim());
+            if (request.getRound() != null) {
+                clarify.putIfAbsent("round", request.getRound());
+            }
+            clarify.putIfAbsent("status", "awaiting_input");
+        } else {
+            clarify.put("card_id", request.getCardId().trim());
+            if (request.getRound() != null) {
+                clarify.put("round", request.getRound());
+            }
             clarify.put("decision_kind", trim(request.getDecisionKind()));
             clarify.put("resume_token_hash", trim(request.getResumeTokenHash()));
             clarify.put("slot_keys", request.getSlotKeys());
             clarify.put("assumption_note", trim(request.getAssumptionNote()));
-        }
-        if (request.getMetadata() != null && !request.getMetadata().isEmpty()) {
-            clarify.put("extra_metadata", request.getMetadata());
+            if (request.getMetadata() != null && !request.getMetadata().isEmpty()) {
+                clarify.put("extra_metadata", request.getMetadata());
+            }
         }
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("callback_request_id", requestId);

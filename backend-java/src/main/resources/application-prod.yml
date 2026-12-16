@@ -1,24 +1,70 @@
 # ============================================================================
-# Verbot Java 后端 —— 生产环境配置（application-prod.yml）
+# Verbot Java 后端 —— 生产 / 发布 profile（application-prod.yml）
 # ----------------------------------------------------------------------------
-# 用途     ：生产 profile（以 -Dspring.profiles.active=prod 覆盖默认 dev）
-# 覆盖关系 ：覆盖 application.yml 中的同名项
-# 原则     ：生产环境关闭接口文档与调试输出，减少攻击面；真实密钥一律由环境变量注入
+# 激活方式（二者等效，命令行优先）：
+#   java -jar app.jar --spring.profiles.active=prod
+#   SPRING_PROFILES_ACTIVE=prod java -jar app.jar
+#
+# 与 dev 的差异（安全基线）：
+#   1. 默认只监听 127.0.0.1：桌面端/单机部署不应把 8082 暴露到局域网；
+#      容器部署必须显式设置 SERVER_ADDRESS=0.0.0.0（见 backend-java/Dockerfile）。
+#   2. 关闭 MyBatis SQL 输出：SQL 参数包含用户内容，禁止落入日志文件。
+#   3. 关闭 springdoc 的 /v3/api-docs 与 /swagger-ui。
+#   4. 日志级别收敛为 info，不输出框架 debug 细节。
+#
+# 【安全基线】本文件不承载任何真实密钥：数据库口令、JWT_SECRET、内部密钥
+#             一律由环境变量注入，缺失时连接失败而不是回退到弱默认值。
 # ============================================================================
 
-# 生产关闭 OpenAPI 文档与 Swagger UI（对应端点直接 404）
+server:
+  # 桌面端默认仅本机；容器通过 SERVER_ADDRESS=0.0.0.0 覆盖
+  address: ${SERVER_ADDRESS:127.0.0.1}
+
+spring:
+  # ---------------------------------------------------------------------------
+  # 数据源：dev 的默认弱口令（verbot123）不得进入发布链路
+  # ---------------------------------------------------------------------------
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3307}/${MYSQL_DATABASE:verbot}?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${MYSQL_USERNAME:${MYSQL_USER:verbot}}
+    # 无默认值：未注入时连接失败（fail-closed），不静默使用本地默认口令
+    password: ${MYSQL_PASSWORD:}
+    hikari:
+      pool-name: verbot-hikari
+      minimum-idle: 2
+      maximum-pool-size: 10
+      connection-timeout: 10000
+      # 与 dev 一致：启动阶段不因数据库尚未就绪而直接退出（由启动器做健康检查）
+      initialization-fail-timeout: -1
+
+# ============================================================================
+# MyBatis-Plus：发布环境禁止打印 SQL 与参数
+# ============================================================================
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+# ============================================================================
+# 日志：只保留 info，避免对话/任务内容进入调试日志
+# ============================================================================
+logging:
+  level:
+    root: info
+    com.verbot: info
+    cn.dev33.satoken: warn
+
+# ============================================================================
+# 接口文档：发布环境关闭（信息泄露面，且无鉴权）
+# ============================================================================
 springdoc:
   api-docs:
     enabled: false
   swagger-ui:
     enabled: false
 
-mybatis-plus:
-  configuration:
-    # 生产不打印 SQL，避免参数/敏感字段落入日志
-    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
-
-logging:
-  level:
-    root: info
-    com.verbot: info
+# ============================================================================
+# 设备码授权页：桌面壳页面固定由内嵌静态服务在 5175 提供
+# ============================================================================
+verbot:
+  device:
+    verification-uri: ${VERBOT_DEVICE_VERIFICATION_URI:http://localhost:5175/device/authorize}

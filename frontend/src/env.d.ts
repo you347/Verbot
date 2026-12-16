@@ -17,8 +17,24 @@ interface ImportMetaEnv {
   readonly VITE_API_BASE_URL: string
   /** Python WebSocket 端点（默认 ws://localhost:8000/ws/agent_status） */
   readonly VITE_WS_URL: string
+  /** Python 语音服务地址（默认 http://localhost:8000） */
+  readonly VITE_PY_BASE_URL: string
 }
 
 interface ImportMeta {
   readonly env: ImportMetaEnv
+}
+
+/**
+ * 桌面壳注入的运行时端口配置（/runtime-config.js）。
+ * 开发环境为 null，此时回退 VITE_* 与默认地址。
+ */
+interface Window {
+  __VERBOT_CONFIG__?:
+    | {
+        apiBase?: string
+        pyBase?: string
+        wsUrl?: string
+      }
+    | null
 }

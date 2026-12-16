@@ -168,6 +168,19 @@ describe('V-8 · superseded / expired 灰显 + 按钮 disabled + 内容可展开
   })
 })
 
+describe('V-10 · 历史回放可见题干 / 已答卡不重复弹提问板', () => {
+  it('时间线状态条外露第一行题干', () => {
+    expect(CARD).toContain('se-clarify-status__text')
+    expect(CARD).toContain('first_question')
+    expect(CARD).toContain('提问：')
+  })
+
+  it('Dashboard 处理 clarify_resume：刷新后把已答卡落定为已确认', () => {
+    expect(DASH).toContain('clarify_resume')
+    expect(DASH).toContain('clarify_store.resolveClarify(card_id)')
+  })
+})
+
 describe('V-9 · 非阻塞：clarify 卡不碰 composer/发送锁', () => {
   it('clarify 模块零 composer/send_blocked 引用；卡片明示仍可继续发消息', () => {
     for (const source of [CARD, STORE, UTILS, API]) {

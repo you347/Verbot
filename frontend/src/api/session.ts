@@ -124,6 +124,35 @@ export function renameSession(session_id: string, title: string): Promise<Sessio
   return patchSession(session_id, { title })
 }
 
+/** 会话上下文压缩结果（POST /api/v1/sessions/{id}/compact） */
+export interface SessionCompactData {
+  session_id: string
+  /** rules=确定性裁剪 / llm=模型摘要 */
+  strategy: string
+  before_tokens: number
+  after_tokens: number
+  source_messages: number
+  kept_messages: number
+  model: string | null
+  summary: string
+}
+
+/**
+ * 压缩当前会话的短期记忆（手动触发）。
+ *
+ * 40001：上下文还很短 / keep_recent 越界；40401：会话不存在或不属于当前用户。
+ * 压缩只影响模型下一轮看到的上下文，MySQL 历史消息不变。
+ */
+export function compactSession(
+  session_id: string,
+  keep_recent?: number
+): Promise<SessionCompactData> {
+  const query = keep_recent == null ? '' : `?keep_recent=${Math.trunc(keep_recent)}`
+  return http.post<SessionCompactData>(
+    `/api/v1/sessions/${encodeURIComponent(session_id)}/compact${query}`
+  )
+}
+
 /** 快捷置顶切换 */
 export function toggleSessionPin(
   session_id: string,

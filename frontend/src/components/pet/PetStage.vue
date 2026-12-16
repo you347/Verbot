@@ -47,7 +47,7 @@ const props = withDefaults(
   }
 )
 
-const emit = defineEmits<{ contextmenu: [event: MouseEvent] }>()
+const emit = defineEmits<{ contextmenu: [event: MouseEvent]; activate: [event: MouseEvent] }>()
 
 const root = ref<HTMLDivElement | null>(null)
 const ready = ref(false)
@@ -260,6 +260,7 @@ defineExpose({ rect })
     <div
       class="pet-stage__hit"
       :style="hit_style"
+      @click="emit('activate', $event)"
       @contextmenu.prevent="emit('contextmenu', $event)"
     />
   </div>

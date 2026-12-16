@@ -86,6 +86,13 @@ public class TeamPlanService {
 
     public static final int MAX_MEMBERS = 4;
 
+    /**
+     * 单成员最小 token 预算：系统提示 + 工具目录的固定输入开销约 6000 token，
+     * 低于该值的成员会在第一轮就 budget_exceeded，团队任务必然失败。
+     * 与 Python {@code team_plan.MIN_MEMBER_BUDGET} 保持一致。
+     */
+    public static final int MIN_MEMBER_BUDGET = 20000;
+
     static final int MAX_DESCRIPTION_CHARS = 500;
 
     static final int MAX_BRIEF_CHARS = 1000;
@@ -474,6 +481,11 @@ public class TeamPlanService {
             if (budget == null || budget <= 0) {
                 throw new TeamPlanRejectedException("invalid_request",
                         "members[" + index + "].budget 必须为正整数");
+            }
+            if (budget < MIN_MEMBER_BUDGET) {
+                throw new TeamPlanRejectedException("invalid_request",
+                        "members[" + index + "].budget 不能小于 " + MIN_MEMBER_BUDGET
+                                + "（系统提示与上下文基础开销约 6000 token，低于该值必然超预算）");
             }
             List<String> toolAllowlist = normalizeTools(rawMember.getToolAllowlist());
             if (toolAllowlist.size() > MAX_TOOL_ALLOWLIST) {

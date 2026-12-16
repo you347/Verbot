@@ -16,7 +16,7 @@ MCP 工具、工作区快照、Office 产出、语音识别/合成与实时推�
 | HTTP 监听 | `http://127.0.0.1:8000` |
 | WebSocket（状态） | `ws://127.0.0.1:8000/ws/agent_status?ticket={ticket}`（**全系统 WS 只在 Python :8000**） |
 | WebSocket（语音） | `ws://127.0.0.1:8000/ws/voice_stream`（流式 ASR，JWT 鉴权） |
-| 内部 HTTP 前缀 | `/api/v1/**`（Java → Python，`X-Internal-Key` 鉴权） |
+| 内部 HTTP 前缀 | `/api/v1/**`（Java → Python，`X-Internal-Key` 鉴权；任务/执行域与回调/辅助域各一把钥匙，未配置时回退主钥） |
 | 健康检查 | `GET http://127.0.0.1:8000/health` |
 
 数据流（`doc/架构决策记录.md`）：

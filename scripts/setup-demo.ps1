@@ -3,9 +3,10 @@
     将演示 Agent「百炼助手」的 workspace_path 改写为本机仓库内 demo-workspace/ 的绝对路径。
 
 .DESCRIPTION
-    database/seed.sql 中演示 Agent 的 workspace_path 写入的是占位值
-    （C:/Users/Public/VerbotDemo），因为 SQL 脚本无法得知各成员本机的仓库绝对路径。
-    本脚本在本机把它 UPDATE 为【仓库内 demo-workspace/ 的真实绝对路径】（正斜杠形态），
+    演示数据（用户 / API Key / Agent「百炼助手」/ 工具绑定 / user_settings）
+    已从 database/seed.sql 拆到 database/demo/seed-demo.sql，默认不随安装包导入。
+    本脚本先导入 database/demo/seed-demo.sql，再把演示 Agent 的 workspace_path
+    UPDATE 为【仓库内 demo-workspace/ 的真实绝对路径】（正斜杠形态），
     使其通过安全沙箱的 must_exist 校验，同时仍然不硬编码任何个人路径。
 
     同时把 user_settings.workspace_paths 更新为同一路径。
@@ -34,7 +35,8 @@
     .\scripts\setup-demo.ps1 -Password 123456
 
 .NOTES
-    在导入 database/seed.sql 之后执行。密码通过 MYSQL_PWD 环境变量传递，不出现在命令行。
+    在导入 database/seed.sql 之后执行（本脚本会自动导入 database/demo/seed-demo.sql）。
+    密码通过 MYSQL_PWD 环境变量传递，不出现在命令行。
 #>
 [CmdletBinding()]
 param(
@@ -127,7 +129,28 @@ if (-not $Password) {
     }
 }
 
-Write-Head '第 2 步 / 改写演示 Agent 的 workspace_path'
+Write-Head '第 2 步 / 导入演示数据'
+
+# 演示数据已从 seed.sql 拆出（发布安装包不再内置默认账号），开发/演示环境在此导入。
+$DemoSeed = Join-Path $RepoRoot 'database\demo\seed-demo.sql'
+if (-not (Test-Path -LiteralPath $DemoSeed)) {
+    Write-Host "[错误] 演示数据脚本不存在：$DemoSeed" -ForegroundColor Red
+    exit 1
+}
+$DemoSeedFwd = $DemoSeed -replace '\\', '/'
+$env:MYSQL_PWD = $Password
+try {
+    $seedOut = & $Mysql --default-character-set=utf8mb4 "--user=$User" "--host=$MysqlHost" "--port=$Port" "--database=$Database" ('--execute=source "' + $DemoSeedFwd + '"') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw ("演示数据导入失败（exit={0}）：{1}" -f $LASTEXITCODE, ($seedOut -join ' '))
+    }
+}
+finally {
+    Remove-Item Env:\MYSQL_PWD -ErrorAction SilentlyContinue
+}
+Write-Host '演示用户 / API Key / Agent / 工具绑定 / user_settings 已导入。' -ForegroundColor Green
+
+Write-Head '第 3 步 / 改写演示 Agent 的 workspace_path'
 
 $sqlAgent = "UPDATE ``$Database``.agent_configs SET workspace_path='$DemoPathFwd' " +
             "WHERE name='百炼助手' AND user_id=(SELECT id FROM ``$Database``.users WHERE username='demo');"
@@ -137,7 +160,7 @@ $sqlSettings = "UPDATE ``$Database``.user_settings SET workspace_paths=JSON_ARRA
                "WHERE user_id=(SELECT id FROM ``$Database``.users WHERE username='demo');"
 Invoke-Mysql -Sql $sqlSettings | Out-Null
 
-Write-Head '第 3 步 / 回读校验'
+Write-Head '第 4 步 / 回读校验'
 
 $checkAgent = "SELECT name, workspace_path FROM ``$Database``.agent_configs " +
               "WHERE name='百炼助手' AND user_id=(SELECT id FROM ``$Database``.users WHERE username='demo');"

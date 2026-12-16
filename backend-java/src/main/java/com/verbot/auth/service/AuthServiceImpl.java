@@ -22,6 +22,7 @@ import com.verbot.auth.enums.VerificationScene;
 import com.verbot.auth.mapper.UserMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.common.security.PasswordPolicy;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.jwt.SaJwtUtil;
@@ -135,6 +136,8 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public RegisterData register(RegisterRequest request) {
+        // P1（M-05）：长度/弱口令先于验证码核销校验，避免弱口令白白烧掉一次验证码
+        ensurePasswordStrength(request.getPassword());
         String username = request.getUsername();
         String phone = normalizeTarget(request.getPhone());
         String email = normalizeTarget(request.getEmail());
@@ -305,6 +308,8 @@ public class AuthServiceImpl implements AuthService {
                 || !passwordEncoder.matches(request.getOldPassword(), user.getPasswordHash())) {
             throw new BusinessException(ResultCode.PARAM_INVALID, "旧密码错误");
         }
+        // P1（M-05）：旧密码验证通过后再校验新密码强度
+        ensurePasswordStrength(request.getNewPassword());
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userMapper.updateById(user);
         // 改密后吊销该账号全部已签发 Token（含宽限期刷新凭证），防止旧 Token 继续访问
@@ -315,6 +320,8 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public void resetPassword(ResetPasswordRequest request) {
+        // P1（M-05）：先校验强度再核销验证码，弱口令不消耗验证码
+        ensurePasswordStrength(request.getNewPassword());
         String phone = normalizeTarget(request.getPhone());
         String email = normalizeTarget(request.getEmail());
         String phoneCode = normalizeTarget(request.getPhoneCode());
@@ -597,6 +604,17 @@ public class AuthServiceImpl implements AuthService {
             return StpUtil.getLoginIdAsLong();
         } catch (NotLoginException e) {
             throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+    }
+
+    /**
+     * P1（M-05）：注册 / 改密 / 找回密码共用的密码强度校验。
+     * 判据集中在 {@link PasswordPolicy}，三个入口必须保持一致，改规则只改一处。
+     */
+    private static void ensurePasswordStrength(String password) {
+        String reason = PasswordPolicy.check(password);
+        if (reason != null) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, reason);
         }
     }
 

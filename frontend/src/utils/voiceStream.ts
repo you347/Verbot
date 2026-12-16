@@ -75,9 +75,11 @@ function new_session_id(): string {
   return `voice-${Date.now()}`
 }
 
-/** 流式语音 WebSocket 基址（直连 Python :8000） */
+/** 流式语音 WebSocket 基址（直连 Python；安装版优先用运行时端口配置） */
 function ws_base_url(): string {
-  return (import.meta.env.VITE_PY_BASE_URL || 'http://localhost:8000')
+  const runtime_py =
+    typeof window !== 'undefined' ? window.__VERBOT_CONFIG__?.pyBase : undefined
+  return (runtime_py || import.meta.env.VITE_PY_BASE_URL || 'http://localhost:8000')
     .replace(/^http/i, 'ws')
     .replace(/\/$/, '')
 }

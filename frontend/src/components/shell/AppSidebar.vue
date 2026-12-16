@@ -705,16 +705,28 @@ const theme_label = computed(() =>
 .side__scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 6px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  /* 整栏不出滚轮：项目/会话列表在内部滚动 */
+  overflow: hidden;
+  padding: 4px 10px 8px;
+}
+.side__group {
+  flex: none;
 }
 .side__group + .side__group {
-  margin-top: 4px;
+  margin-top: 2px;
+}
+/* 项目树占满剩余高度，列表自己滚 */
+.side__group--projects {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .side__caption {
   margin: 0;
-  padding: 18px 8px 6px;
+  padding: 6px 8px 4px;
   font-size: 12px;
   font-weight: var(--fw-medium);
   line-height: 1;
@@ -733,9 +745,38 @@ const theme_label = computed(() =>
   color: var(--text-3);
 }
 
+/* 触屏：44px 行高放不下时恢复整栏滚动，避免裁切导航 */
+@media (max-width: 767px), (pointer: coarse) {
+  .side__scroll {
+    overflow-y: auto;
+  }
+  .side__group--projects {
+    flex: none;
+  }
+}
+
+/* 矮窗口兜底：内容确实放不下时才允许整栏滚动，并压掉非关键说明 */
+@media (max-height: 640px) {
+  .side__scroll {
+    overflow-y: auto;
+  }
+  .side__group--projects {
+    flex: none;
+  }
+  .side__upgrade-txt i {
+    display: none;
+  }
+  .side__caption {
+    padding-top: 4px;
+  }
+  .side__group + .side__group {
+    margin-top: 0;
+  }
+}
+
 /* ---------- 新建任务（侧栏唯一 primary） ---------- */
 .side__new {
-  padding: 6px 0 4px;
+  padding: 2px 0 4px;
 }
 .side__new-btn {
   display: flex;
@@ -743,7 +784,7 @@ const theme_label = computed(() =>
   justify-content: center;
   gap: 8px;
   width: 100%;
-  height: 38px;
+  height: 30px;
   padding: 0 12px;
   border: 0;
   border-radius: var(--radius-md);
@@ -770,7 +811,7 @@ const theme_label = computed(() =>
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  height: 26px;
+  height: 24px;
   padding: 0 9px 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
@@ -896,7 +937,7 @@ const theme_label = computed(() =>
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 18px 0 6px;
+  padding: 6px 0 4px;
 }
 .side__head-btn {
   display: flex;
@@ -1032,13 +1073,13 @@ const theme_label = computed(() =>
   cursor: default;
 }
 
-/* 勾选行：32px 高，与 SidebarNavItem 的 muted 行同高同基线 */
+/* 勾选行：28px 高，与 SidebarNavItem 的 muted 行同基线附近 */
 .pick {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
+  height: 28px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--radius-md);
@@ -1136,14 +1177,14 @@ const theme_label = computed(() =>
 /* ---------- 底部：额度入口 + 账号 ---------- */
 .side__foot {
   flex: none;
-  padding: 10px 10px 12px;
+  padding: 8px 10px 8px;
   border-top: 1px solid var(--shell-border);
 }
 .side__upgrade {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px;
+  gap: 8px;
+  padding: 6px;
   border-radius: var(--radius-md);
   color: var(--text);
   transition: background var(--dur-fast) var(--ease-out);
@@ -1175,7 +1216,7 @@ const theme_label = computed(() =>
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 10px 0 2px;
+  padding: 6px 0 0;
 }
 .acct {
   display: flex;
@@ -1192,8 +1233,8 @@ const theme_label = computed(() =>
   background: var(--surface-hover);
 }
 .acct__avatar {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex: none;
   display: inline-flex;
   align-items: center;

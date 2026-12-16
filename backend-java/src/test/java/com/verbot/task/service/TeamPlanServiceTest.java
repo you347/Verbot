@@ -176,7 +176,7 @@ class TeamPlanServiceTest {
         member.setAgentId(agentId);
         member.setDescription("成员 " + key + " 的任务");
         member.setDependsOn(deps);
-        member.setBudget(budget);
+        member.setBudget(budget <= 0 ? budget : Math.max(budget, TeamPlanService.MIN_MEMBER_BUDGET));
         member.setToolAllowlist(tools);
         member.setPermissionMode("workspace_write");
         member.setIsolation("shared");
@@ -395,17 +395,17 @@ class TeamPlanServiceTest {
     @Test
     @DisplayName("V-1：Σ成员预算 == 父剩余允许（父剩余扣除父已用与已分配子预算）")
     void confirm_budgetBoundaryEqualsRemaining() {
-        // 父 1000，父已用 200，已分配子预算 300 → 剩余 500；400 + 100 = 500 允许
-        stubParent(parent(70L, null, 1000, "/tmp/ws"));
+        // 父 70000，父已用 10000，已分配子预算 20000 → 剩余 40000；20000 + 20000 允许
+        stubParent(parent(70L, null, 70000, "/tmp/ws"));
         stubAgents(agent(1L, "researcher"), agent(2L, "writer"));
         stubParentMandate();
         when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
-                any(Object[].class))).thenReturn(200L);
+                any(Object[].class))).thenReturn(10000L);
         when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
-                any(Object[].class))).thenReturn(300L);
+                any(Object[].class))).thenReturn(20000L);
         TeamPlanV1 boundary = plan(
-                member("m1", 1L, List.of(), 400, List.of()),
-                member("m2", 2L, List.of("m1"), 100, List.of()));
+                member("m1", 1L, List.of(), 20000, List.of()),
+                member("m2", 2L, List.of("m1"), 20000, List.of()));
         stubTxSuccess(boundary);
 
         TeamPlanConfirmData data = service.confirm(1L, 70L, confirmRequest(boundary));
@@ -414,24 +414,24 @@ class TeamPlanServiceTest {
         ArgumentCaptor<List<TeamPlanPreparedMember>> captor =
                 ArgumentCaptor.forClass(List.class);
         verify(teamPlanTxService).prepare(any(), eq(1L), captor.capture(), anyString(), any());
-        assertEquals(400, captor.getValue().get(0).budget());
-        assertEquals(100, captor.getValue().get(1).budget());
+        assertEquals(20000, captor.getValue().get(0).budget());
+        assertEquals(20000, captor.getValue().get(1).budget());
     }
 
     @Test
     @DisplayName("V-1：父剩余 +1 → budget_exhausted；父无预算（null）→ 不限额")
     void confirm_budgetBoundaryAndUnlimited() {
-        stubParent(parent(70L, null, 1000, "/tmp/ws"));
+        stubParent(parent(70L, null, 70000, "/tmp/ws"));
         stubAgents(agent(1L, "researcher"), agent(2L, "writer"));
         stubParentMandate();
         when(jdbcTemplate.queryForObject(contains("llm_usage"), eq(Long.class),
-                any(Object[].class))).thenReturn(200L);
+                any(Object[].class))).thenReturn(10000L);
         when(jdbcTemplate.queryForObject(contains("SUM(token_budget)"), eq(Long.class),
-                any(Object[].class))).thenReturn(300L);
+                any(Object[].class))).thenReturn(20000L);
         TeamPlanRejectedException over = assertThrows(TeamPlanRejectedException.class,
                 () -> service.confirm(1L, 70L, confirmRequest(plan(
-                        member("m1", 1L, List.of(), 400, List.of()),
-                        member("m2", 2L, List.of("m1"), 101, List.of())))));
+                        member("m1", 1L, List.of(), 20000, List.of()),
+                        member("m2", 2L, List.of("m1"), 20001, List.of())))));
         assertEquals("budget_exhausted", over.getReasonCode());
         verifyNoInteractions(teamPlanTxService);
 
@@ -549,7 +549,7 @@ class TeamPlanServiceTest {
         assertEquals(List.of("file_read", "web_search"), prepared.get(0).effectiveTools());
         assertEquals(List.of("file_write"), prepared.get(1).effectiveTools());
         assertEquals(List.of("file_read"), prepared.get(2).effectiveTools());
-        assertEquals(8000, prepared.get(0).budget());
+        assertEquals(20000, prepared.get(0).budget());
         assertEquals(List.of("m1"), prepared.get(1).dependsOn());
         assertTrue(prepared.get(0).child().getInputText().contains("团队 brief"));
         assertEquals("created", prepared.get(0).child().getStatus());

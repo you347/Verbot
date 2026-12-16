@@ -1,5 +1,5 @@
 /**
- * 本文件用途：H3B-F 前端 Job UI 门禁（JobStore 行为 + JobOutput/TaskDrawer/WS 接线）。
+ * 本文件用途：H3B-F 前端 Job UI 门禁（JobStore 行为 + JobOutput/WS 接线）。
  * 依据：doc/电子规划/ag/cards/H3B-F-FRONTEND-JOB-UI.md；
  *       contracts/ws/events.md §5.12/5.13；contracts/openapi/java-api.yaml Job* DTO。
  * 覆盖：
@@ -691,10 +691,6 @@ const JOB_OUTPUT = readFileSync(
   new URL('../src/components/workbench/JobOutput.vue', import.meta.url),
   'utf8'
 )
-const DRAWER = readFileSync(
-  new URL('../src/components/workbench/TaskDrawer.vue', import.meta.url),
-  'utf8'
-)
 const TOOL_CARD = readFileSync(
   new URL('../src/components/workbench/ToolCallCard.vue', import.meta.url),
   'utf8'
@@ -770,41 +766,10 @@ describe('H3B-F JobOutput.vue · 渲染与切换流', () => {
   })
 })
 
-describe('H3B-F TaskDrawer · 后台任务区', () => {
-  it('按 task_id 拉取；状态徽标/字节数/取消/打开输出', () => {
-    expect(DRAWER).toContain("import { useJobStore } from '@/stores/job'")
-    expect(DRAWER).toContain('const job_store = useJobStore()')
-    expect(DRAWER).toContain('job_store.fetchJobs(id)')
-    expect(DRAWER).toContain('data-h3b-jobs')
-    expect(DRAWER).toContain('data-h3b-job-cancel')
-    expect(DRAWER).toContain('jobStateLabel(job.state)')
-    expect(DRAWER).toContain('fmt_bytes(job.stdout_bytes)')
-    expect(DRAWER).toContain('job_store.isCancelConfirmed')
-    expect(DRAWER).toContain('data-h3b-job-safe')
-    expect(DRAWER).toContain('data-h3b-job-pending')
-    expect(DRAWER).toContain('<JobOutput')
-    expect(DRAWER).toContain('job_store.cancelJob(job.job_id)')
-  })
-
-  it('重试按钮沿用状态门禁，确认后提交，并展示新 Job 来源/层数与错误', () => {
-    expect(DRAWER).toContain('v-if="isRetryableJobState(job.state)"')
-    expect(DRAWER).toContain('data-h3b-job-retry')
-    expect(DRAWER).toContain('将创建新后台任务并重新执行，可能重复副作用')
-    expect(DRAWER).toContain('data-h3b-job-retry-origin')
-    expect(DRAWER).toContain('job.retry_depth')
-    expect(DRAWER).toContain('job.retry_of_job_id')
-    expect(DRAWER).toContain('data-h3b-job-retry-error')
-    expect(DRAWER).toContain('job_store.retryErrorOf(job.job_id)')
-    const confirm_at = DRAWER.indexOf('await ElMessageBox.confirm')
-    const retry_at = DRAWER.indexOf('await job_store.retryJob(job.job_id)')
-    expect(confirm_at).toBeGreaterThanOrEqual(0)
-    expect(retry_at).toBeGreaterThan(confirm_at)
-  })
-
-  it('只按 task_id 引用，不把 Job 塞进 TaskStore', () => {
+describe('H3B-F Job · 只按 task_id 引用，不塞进 TaskStore', () => {
+  it('TaskStore 不持有 job 状态', () => {
     expect(TASK_STORE).not.toContain('useJobStore')
     expect(TASK_STORE).not.toContain('job_status')
-    expect(DRAWER).not.toContain('job_store.plan')
   })
 })
 

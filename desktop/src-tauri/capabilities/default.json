@@ -25,6 +25,8 @@
     "allow-pet-report-hit-regions",
     "allow-pet-get-diagnostics",
     "allow-pet-set-size-ratio",
+    "allow-pet-set-dnd",
+    "allow-pet-set-snap",
     "allow-desktop-notify",
     "allow-open-in-explorer",
     "allow-open-preview-window"

@@ -37,6 +37,7 @@ import { useSessionStore } from '@/stores/session'
 import { useNotificationStore } from '@/stores/notification'
 import { useEventTraceStore } from '@/stores/eventTrace'
 import { useJobStore } from '@/stores/job'
+import { usePetStore } from '@/stores/pet'
 import type { EventItem } from '@/api/events'
 import type { JobState } from '@/api/job'
 
@@ -57,6 +58,23 @@ export type WsEventType =
   | 'tool_permission_request'
   | 'job_status'
   | 'job_output_available'
+  | 'pet_action'
+
+/**
+ * events.md 5.13 pet_action（AI 自主控制桌宠，additive）。
+ * Python 工具 pet_emote / pet_motion / pet_say / pet_move 经 WS 直接下发；
+ * 前端收到后转成 Tauri 命令，浮窗侧不直连 WS。
+ */
+export interface PetActionEventData {
+  /** 动作名（greet/nod/bow/sway/bob），可缺省 */
+  clip?: string
+  /** 情绪标签（neutral/happy/excited/sad/worried/shy），可缺省 */
+  emotion?: string
+  /** 气泡文案（≤80 字），可缺省 */
+  text?: string
+  /** 屏幕物理坐标移动，可缺省 */
+  move?: { x: number, y: number, duration_ms?: number }
+}
 
 /** 操作许可事件（高风险工具执行前） */
 export interface ToolPermissionEventData {
@@ -920,9 +938,12 @@ class WsClient {
     }
   }
 
-  /** 拼 WS URL（开发期经 Vite /ws 代理；生产仍用 VITE_WS_URL 或旧默认）。 */
+  /** 拼 WS URL（安装版优先用运行时配置；开发期经 Vite /ws 代理）。 */
   private buildSocketUrl(query: string): string {
+    const runtime_ws =
+      typeof window !== 'undefined' ? window.__VERBOT_CONFIG__?.wsUrl : undefined
     const baseUrl =
+      runtime_ws ||
       import.meta.env.VITE_WS_URL ||
       (import.meta.env.DEV
         ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/agent_status`
@@ -1203,6 +1224,18 @@ class WsClient {
         case 'notification':
           useNotificationStore().applyNotification(envelope.data as NotificationEventData)
           break
+        case 'pet_action': {
+          // AI 自主控制桌宠：移动与演出分开派发，缺字段即不动作（不猜）
+          const data = envelope.data as PetActionEventData
+          const pet = usePetStore()
+          if (data.move && Number.isFinite(data.move.x) && Number.isFinite(data.move.y)) {
+            void pet.move_to(data.move.x, data.move.y, data.move.duration_ms ?? 400)
+          }
+          if (data.clip || data.emotion || typeof data.text === 'string') {
+            void pet.play_action(data.clip, data.text, data.emotion)
+          }
+          break
+        }
         case 'plan_review':
           useTaskStore().applyPlanReview(envelope.data as PlanReviewEventData)
           break

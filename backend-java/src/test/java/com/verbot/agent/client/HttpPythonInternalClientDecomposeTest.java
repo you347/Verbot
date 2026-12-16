@@ -37,7 +37,7 @@ class HttpPythonInternalClientDecomposeTest {
         objectMapper = JsonMapper.builder()
                 .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
                 .build();
-        client = new HttpPythonInternalClient(objectMapper, "http://localhost:1", "unit-key");
+        client = new HttpPythonInternalClient(objectMapper, "http://localhost:1", "unit-key", "", "");
     }
 
     @Test

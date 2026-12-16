@@ -1,7 +1,8 @@
 /**
  * 本文件用途：SE-5 基座接线源码门禁（readFileSync + regex，不 import .vue）。
- * 依据：SE-5 卡动作 5 —— Dashboard 挂载 TaskDrawer/useTurnNav、queue-bar 挂载点、
+ * 依据：SE-5 卡动作 5 —— Dashboard 挂载 useTurnNav、queue-bar 挂载点、
  *       ConversationPanel 渲染 TaskCard + 锚点 + clarify 转发；发送锁/PET-33/WS 归一化层零改动（报告 git diff 取证）。
+ * 任务详情抽屉已整体下线：?task= 只做任务定位，不再控制任何浮层。
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
@@ -14,22 +15,22 @@ const PANEL = readFileSync(
 const CARDS = readFileSync(new URL('../src/stores/sessionCards.ts', import.meta.url), 'utf8')
 
 describe('SE-5 接线 · Dashboard', () => {
-  it('import + 挂载：TaskDrawer / useTurnNav / sessionCards / session.css', () => {
-    expect(DASH).toContain("import TaskDrawer from '@/components/workbench/TaskDrawer.vue'")
+  it('import：useTurnNav / sessionCards / session.css；任务详情抽屉不再挂载', () => {
+    expect(DASH).not.toContain('TaskDrawer')
     expect(DASH).toContain("import { useTurnNav } from '@/composables/useTurnNav'")
     expect(DASH).toContain(
       "import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'"
     )
     expect(DASH).toContain("import '@/styles/session.css'")
     expect(DASH).toContain('useSessionCardsStore()')
-    expect(DASH).toContain('<TaskDrawer :task_id="drawer_task_id" @close="close_task_drawer" />')
   })
 
-  it('抽屉由 query ?task= 驱动（replace 非路径级，刷新可恢复）', () => {
+  it('query ?task= 只做任务定位（选中任务，不打开任何抽屉）', () => {
     expect(DASH).toContain('route.query.task')
-    expect(DASH).toContain('router.replace({ query: { ...route.query, task: String(task_id) } })')
-    expect(DASH).toContain('delete query.task')
-    expect(DASH).toContain('watch(() => route.query.task, sync_drawer_from_query, { immediate: true })')
+    expect(DASH).toContain('sync_task_from_query')
+    expect(DASH).toContain('watch(() => route.query.task, sync_task_from_query, { immediate: true })')
+    expect(DASH).not.toContain('drawer_task_id')
+    expect(DASH).not.toContain('open_task_drawer')
     expect(DASH).not.toContain("path: '/tasks/")
   })
 
@@ -59,15 +60,15 @@ describe('SE-5 接线 · Dashboard', () => {
 })
 
 describe('SE-5 接线 · ConversationPanel', () => {
-  it('任务边界渲染 TaskCard 并转发 open-task / stop / retry', () => {
+  it('任务边界渲染 TaskCard 并转发 stop / retry（不再转发详情抽屉）', () => {
     expect(PANEL).toContain("import TaskCard from './TaskCard.vue'")
     expect(PANEL).toContain('<TaskCard')
     expect(PANEL).toContain(':turn_title="turn_title_at(idx)"')
-    expect(PANEL).toContain('@open-drawer="emit(\'open-task\', $event)"')
-    expect(PANEL).toContain("'open-task': [task_id: number]")
+    expect(PANEL).not.toContain('open-drawer')
+    expect(PANEL).not.toContain("'open-task'")
     expect(PANEL).toContain('@stop="emit(\'stop\')"')
     expect(PANEL).toContain('@retry="emit(\'retry\')"')
-    expect(DASH).toContain('@open-task="open_task_drawer"')
+    expect(DASH).not.toContain('@open-task')
     expect(DASH).toContain('@stop="handle_stop"')
     expect(DASH).toContain('@retry="handle_retry"')
   })

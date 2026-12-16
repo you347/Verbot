@@ -10,8 +10,11 @@ import {
   derive_execution_groups,
   derive_phase_label,
   effective_phases,
+  execution_counts,
   format_duration,
-  step_phase
+  is_command_tool,
+  step_phase,
+  summarize_execution_counts
 } from '@/components/workbench/executionTree'
 import { buildThinkingChain } from '@/components/workbench/thinkingChainMapper'
 import type { WorkbenchStep } from '@/components/workbench/types'
@@ -295,6 +298,43 @@ describe('buildThinkingChain · 模型思考内容', () => {
     expect(source).toContain('tc-item__detail')
     expect(source).toContain('background: var(--surface-2')
     expect(source).toContain('展开思考内容')
+  })
+})
+
+/* ------------------------------ 顶部摘要与命令块（截图同款） ------------------------------ */
+
+describe('顶部摘要与命令块', () => {
+  it('execution_counts/summarize：按真实工具计数，输出「已修改 N 个文件，执行 M 条命令」', () => {
+    const steps = typical_steps()
+    const counts = execution_counts(steps)
+    expect(counts).toEqual({ search: 1, read: 1, edit: 1, command: 2, other: 0 })
+    expect(summarize_execution_counts(counts)).toBe(
+      '已修改 1 个文件，执行 2 条命令，读取 1 个文件，检索 1 次'
+    )
+    expect(summarize_execution_counts(execution_counts([]))).toBe('')
+    expect(is_command_tool('shell_exec')).toBe(true)
+    expect(is_command_tool('code_exec')).toBe(true)
+    expect(is_command_tool('file_read')).toBe(false)
+  })
+
+  it('ExecutionTree 使用顶部思考块 + CommandBlock 渲染命令；ToolCallCard 保留校验透传', () => {
+    const tree = readFileSync(
+      new URL('../src/components/workbench/ExecutionTree.vue', import.meta.url),
+      'utf8'
+    )
+    expect(tree).toContain('think__block')
+    expect(tree).toContain('CommandBlock')
+    expect(tree).toContain('is_command_step(card.step)')
+    expect(tree).toContain('verifications.get(card.step.step_order)')
+
+    const command = readFileSync(
+      new URL('../src/components/workbench/CommandBlock.vue', import.meta.url),
+      'utf8'
+    )
+    expect(command).toContain('cmd__prompt')
+    expect(command).toContain('cmd__out')
+    expect(command).toContain('展开全部')
+    expect(command).toContain('命令已执行')
   })
 })
 

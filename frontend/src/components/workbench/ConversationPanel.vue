@@ -88,9 +88,8 @@ const props = withDefaults(
   }
 )
 
-/** SE-5：任务卡「查看详情」→ 父级打开抽屉（query ?task=）；停止/重试转发给父级（真实回执在父级） */
+/** SE-5：停止/重试转发给父级（真实回执在父级） */
 const emit = defineEmits<{
-  'open-task': [task_id: number]
   stop: []
   retry: []
   pause: []
@@ -563,7 +562,6 @@ defineExpose({ scroll_el: () => stream_ref.value })
             :can_resume="can_resume"
             :stop_phase="stop_phase"
             :stop_error="stop_error"
-            @open-drawer="emit('open-task', $event)"
             @stop="emit('stop')"
             @retry="emit('retry')"
             @pause="emit('pause')"

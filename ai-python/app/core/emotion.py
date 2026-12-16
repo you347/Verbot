@@ -5,8 +5,9 @@
   - ``doc/电子规划/p4/PET-Wave4-派发说明.md`` §2 前提修正表、§7 停手条件
 
 主要责任：
-  1. 冻结 6 个情绪标签（``neutral`` / ``happy`` / ``excited`` / ``sad`` / ``worried`` / ``shy``），
-     取值域之外一律 ``neutral``——**不许猜、不许扩标签**；
+  1. 冻结情绪标签白名单（2026-12-16 用户裁决扩到 11 档：原 6 档 +
+     surprised/angry/confused/sleepy/proud），取值域之外一律 ``neutral``；
+     新增 5 档只由显式表情通道（手动面板 / pet_emote 工具）触发，不进入闲聊词袋；
   2. 用「关键词表 + 标点/叠词权重」给出确定性的情绪判定。
 
 硬边界（写在代码里，防止后来者越线）：
@@ -31,7 +32,9 @@ from typing import Final
 # 取值域（动作 1 冻结表，逐字对齐）
 # ---------------------------------------------------------------------------
 
-#: 六个情绪标签（唯一合法取值；未匹配一律 ``neutral``）
+#: 情绪标签白名单（2026-12-16 用户裁决：由 6 档扩到 11 档）。
+#: 新增的 surprised / angry / confused / sleepy / proud 只由「手动面板 / pet_emote 工具」
+#: 显式触发，**不进入下面的词袋规则**——关键词误判把普通句子演成生气/惊讶，比少演更糟。
 EMOTION_LABELS: Final[tuple[str, ...]] = (
     "neutral",
     "happy",
@@ -39,6 +42,11 @@ EMOTION_LABELS: Final[tuple[str, ...]] = (
     "sad",
     "worried",
     "shy",
+    "surprised",
+    "angry",
+    "confused",
+    "sleepy",
+    "proud",
 )
 
 #: 缺省标签（未匹配 / 空文本 / 非法取值都回落到它）

@@ -1,0 +1,48 @@
+[
+  {
+    "slot": "output_format",
+    "label": "输出格式与语言",
+    "why": "输出格式与语言决定交付物结构与内容",
+    "question": "请确认期望的输出格式与语言（例如 Markdown 表格 / 中文 / PDF 报告）",
+    "options": ["Markdown 表格（中文）", "Markdown 列表", "PDF 报告", "English"],
+    "default_if_skipped": "Markdown 表格（中文）",
+    "reusable": false,
+    "memory_category": "task_preference"
+  },
+  {
+    "slot": "report_scope",
+    "label": "范围或日期",
+    "why": "缺少日期或范围时无法确定整理与提醒口径",
+    "question": "请确认任务涉及的日期或范围（例如明天 / 本周 / 前三行）",
+    "options": ["明天", "今天", "本周", "前三行"],
+    "default_if_skipped": "明天",
+    "reusable": false
+  },
+  {
+    "slot": "target_document",
+    "label": "目标文档",
+    "why": "需要明确要整理/对比的源文件，避免改错文档",
+    "question": "请确认要处理的源文件（工作区内，如 sample-doc.docx / sample-notes.txt）",
+    "options": ["sample-doc.docx", "sample-notes.txt", "README.md"],
+    "default_if_skipped": "sample-doc.docx",
+    "reusable": false
+  },
+  {
+    "slot": "reminder_time",
+    "label": "提醒时间",
+    "why": "创建日程/提醒需要明确具体时间",
+    "question": "请确认提醒或执行时间（如 10:00 / 09:00 / 20:00）",
+    "options": ["10:00", "09:00", "20:00"],
+    "default_if_skipped": "10:00",
+    "reusable": false
+  },
+  {
+    "slot": "output_path",
+    "label": "输出路径",
+    "why": "需要明确写入或记录的目标位置",
+    "question": "请确认要写入或记录的目标路径（如 output/eval-note.md / notes/eval-conclusion.md）",
+    "options": ["output/eval-note.md", "notes/eval-conclusion.md"],
+    "default_if_skipped": "output/eval-note.md",
+    "reusable": false
+  }
+]

@@ -21,7 +21,7 @@ from typing import Any, Mapping, Sequence
 
 from app.core.eval_cases import EvalCase, load_cases
 
-from evals import delivery_driver, team_driver
+from evals import coding_cases, delivery_driver, team_driver
 
 EVALS_DIR = Path(__file__).resolve().parent
 WB1_SEED_PATH = EVALS_DIR / "seed_cases.json"
@@ -29,7 +29,7 @@ D3_SEED_PATH = EVALS_DIR / "seed_team_delivery.json"
 D3_OUT_DEFAULT = EVALS_DIR / "out" / "d3-results.json"
 ALL_OUT_DEFAULT = EVALS_DIR / "out" / "all-results.json"
 
-SUITES = ("wb1", "d3", "all")
+SUITES = ("wb1", "d3", "all", "coding")
 TEAM_CATEGORIES = ("team_happy", "team_partial", "team_critical", "team_stop")
 DELIVERY_CATEGORIES = ("delivery_office", "delivery_path_denied")
 D3_CATEGORIES = TEAM_CATEGORIES + DELIVERY_CATEGORIES
@@ -119,6 +119,8 @@ def suite_cases(suite: str) -> list[EvalCase]:
         raise ValueError(f"未知 suite（{suite}；可选 {SUITES}）")
     if suite == "wb1":
         return load_cases(WB1_SEED_PATH)
+    if suite == "coding":
+        return coding_cases.suite_cases()
     d3_cases = load_d3_cases()
     errors = validate_d3_cases(d3_cases)
     if errors:
@@ -131,6 +133,8 @@ def suite_cases(suite: str) -> list[EvalCase]:
 def default_out_path(suite: str) -> Path:
     if suite == "d3":
         return D3_OUT_DEFAULT
+    if suite == "coding":
+        return coding_cases.CODING_OUT_DEFAULT
     if suite == "all":
         return ALL_OUT_DEFAULT
     return EVALS_DIR / "out" / "live-results.json"

@@ -506,7 +506,7 @@ def test_policy_deny_emits_blocked_without_started(monkeypatch: pytest.MonkeyPat
     assert blocked[0]["payload"]["step_order"] == 1
 
 
-def test_approval_deny_emits_blocked_and_failed_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_approval_deny_emits_blocked_verification_without_blocking(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _patch_java(monkeypatch, FakeEventClient())
     _patch_ws(monkeypatch)
     handler = _SpyHandler(ToolResult(tool="kwey_write", ok=True, data={}, message="ok", elapsed_ms=1))
@@ -531,11 +531,13 @@ def test_approval_deny_emits_blocked_and_failed_verification(monkeypatch: pytest
     assert blocked[0]["payload"]["reason_code"] == "approval_denied"
     verification = _events(client, "verification_result")
     assert len(verification) == 1
-    assert verification[0]["payload"]["status"] == "failed"
+    # P1-4：用户拒绝 = 副作用确定未发生，记 blocked；不进入完成闸 blockers
+    assert verification[0]["payload"]["status"] == "blocked"
     assert verification[0]["payload"]["mode"] == "external"
     completion = _events(client, "completion_decided")
-    assert completion[-1]["payload"] == {"completed": False, "blockers_count": 1}
-    assert out["verification_blockers"]
+    # completed=True（blocked 不阻断完成）；blockers_count 统计「未闭环/被拒」展示项，故仍为 1
+    assert completion[-1]["payload"] == {"completed": True, "blockers_count": 1}
+    assert [item.get("status") for item in out["verification_blockers"]] == ["blocked"]
 
 
 def test_unbound_tool_emits_blocked_without_started(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -948,6 +950,7 @@ class _ClarifyHarness:
         self.interrupts: list[dict[str, Any]] = []
         self.emitted: list[dict[str, Any]] = []
         self.parked = 0
+        self.persisted: list[dict[str, Any]] = []
 
     async def emit_message(self, state: Any, *, role: str, content: str, metadata: Any = None) -> None:
         self.emitted.append({"role": role, "content": content, "metadata": metadata})
@@ -973,6 +976,9 @@ class _ClarifyHarness:
     async def notify_parked(self, state: Any) -> None:
         self.parked += 1
 
+    async def persist_message(self, payload: dict[str, Any]) -> None:
+        self.persisted.append(payload)
+
     @property
     def deps(self) -> "clarify.ClarifyDeps":
         return clarify.ClarifyDeps(
@@ -984,6 +990,7 @@ class _ClarifyHarness:
             report_global_memory=self.report_memory,
             schedule_resume=self.schedule,
             notify_parked=self.notify_parked,
+            persist_message=self.persist_message,
         )
 
 

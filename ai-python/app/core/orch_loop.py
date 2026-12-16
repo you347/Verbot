@@ -25,6 +25,9 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, NoReturn, Optiona
 
 logger = logging.getLogger("app.core.orchestrator")
 
+# P1-5：账本/回调入库前脱敏（模型上下文仍用原文，见调用点注释）
+from app.safety.redaction import scrub_secrets  # noqa: E402 - 保持既有 logger 定义在前
+
 
 def _o() -> Any:
     from app.core import orchestrator as _orch
@@ -352,6 +355,10 @@ async def _call_llm_for_reply(
             getattr(_o().settings, "react_parallel_readonly_enabled", False)
         ),
         plan_mode=plan_mode,
+        clarify_answers=dict(state_view.get("clarify_answers") or {}),
+        clarify_assumptions=list(state_view.get("clarify_assumptions") or []),
+        clarify_new_intents=list(state_view.get("clarify_new_intents") or []),
+        clarify_degraded=bool(state_view.get("clarify_degraded")),
     )
     messages.append(SystemMessage(content=system_text))
     # P0.3：记录本次请求的稳定前缀（system + 工具 schema），供缓存 A/B。
@@ -371,6 +378,13 @@ async def _call_llm_for_reply(
     failure_streak_count = 0
     # P1.2：同任务内只读工具「同参成功」集合；写/执行后清空，防止读到旧文件。
     readonly_success_keys: set[tuple[str, str]] = set()
+    # 成本护栏：单任务只读工具调用计数（达到上限后跳过后续只读调用并强制汇总）。
+    readonly_counted_tools = set(_o().READONLY_BATCH_TOOLS) | {"office_read"}
+    readonly_calls_count = 0
+    readonly_limit = max(
+        0, int(getattr(_o().settings, "react_max_readonly_calls_per_task", 0) or 0)
+    )
+    readonly_limit_reached = False
     # Plan 模式：输出最终计划前必须至少调用一次 ask_user；只催一次，防死循环。
     ask_user_called = False
     plan_ask_nudged = False
@@ -428,6 +442,10 @@ async def _call_llm_for_reply(
             failure_streak_count = int(seed.get("failure_streak_count") or 0)
 
     from app.core import steer  # noqa: WPS433
+
+    # 2026-12-16 修复（P1-1）：上下文 token 基线。
+    # usage 缺失时只按「本轮增量」估算，不再把 system/history/工具结果整条重复计入每一轮。
+    prev_context_tokens = 0
 
     for _turn in range(max_turns):
         # V3-P 安全点：每轮 LLM 调用（新一轮动作）前重校验授权（子 run 同时校验父授权）。
@@ -488,7 +506,7 @@ async def _call_llm_for_reply(
                 budget["exceeded"] = True
                 final_text = (
                     f"⛔ 已达 token 预算上限（{int(budget.get('used') or 0)} / {_pre_limit}），"
-                    "已停止执行。可在「个人中心 → 任务预算」调高默认预算后重新发起任务。"
+                    "已停止执行；请基于已完成部分核对结果，或调高预算后重新发起任务。"
                 )
                 messages.append(AIMessage(content=final_text))
                 break
@@ -666,13 +684,18 @@ async def _call_llm_for_reply(
             if reported:
                 reported_values = [int(x) for x in reported if x is not None]
                 added = sum(reported_values)
-            if added <= 0:
-                try:
-                    from app.context.budget import estimate_messages_tokens
+            try:
+                from app.context.budget import estimate_messages_tokens
 
-                    added = estimate_messages_tokens(messages)
-                except Exception:  # noqa: BLE001 - 估算失败不阻断主流程
-                    added = 0
+                current_context_tokens = estimate_messages_tokens(messages)
+            except Exception:  # noqa: BLE001 - 估算失败不阻断主流程
+                current_context_tokens = 0
+            if added <= 0:
+                # usage 缺失：只计本轮新增（当前上下文 - 上一轮基线），首轮基线为 0。
+                # 旧实现把整条上下文逐轮累加，几轮就会误判超限。
+                added = max(0, current_context_tokens - prev_context_tokens)
+            if current_context_tokens > 0:
+                prev_context_tokens = max(prev_context_tokens, current_context_tokens)
             budget["used"] = int(budget.get("used") or 0) + added
             limit = budget.get("limit")
             if limit and int(limit) > 0:
@@ -691,8 +714,8 @@ async def _call_llm_for_reply(
                 if used >= int(limit):
                     budget["exceeded"] = True
                     final_text = (
-                        f"⛔ 已达 token 预算上限（{used} / {limit}），已停止执行。"
-                        "可在「个人中心 → 任务预算」调高默认预算后重新发起任务。"
+                        f"⛔ 已达 token 预算上限（{used} / {limit}），已停止执行；"
+                        "请基于已完成部分核对结果，或调高预算后重新发起任务。"
                     )
                     messages.append(AIMessage(content=final_text))
                     break
@@ -740,7 +763,9 @@ async def _call_llm_for_reply(
 
         # 思考链：把「调用工具前的意图/推理」落成一条无工具步骤。
         # 只记录真实模型输出（reasoning_content 或 content），不生成、不补造。
-        await _record_reasoning(_reasoning_text_from_ai(ai), turn_started)
+        turn_reasoning_text = _reasoning_text_from_ai(ai)
+        await _record_reasoning(turn_reasoning_text, turn_started)
+        turn_intent = _reasoning_summary(turn_reasoning_text)
 
         for call in tool_calls:
             name = call.get("name") or ""
@@ -856,6 +881,58 @@ async def _call_llm_for_reply(
                         content=f"[工具 {name} 不在子任务的有效工具集内，已忽略]",
                         tool_call_id=call_id,
                     )
+                )
+                continue
+
+            # ---- 成本护栏：单任务只读工具调用上限 ----
+            # 达到上限后不再执行新的只读调用（逐个回灌 ToolMessage 保持 tool_call 配对），
+            # 本批工具处理完即强制汇总收口，避免遍历整个工作区导致步数/token 失控。
+            if (
+                readonly_limit > 0
+                and name in readonly_counted_tools
+                and readonly_calls_count >= readonly_limit
+            ):
+                readonly_limit_reached = True
+                messages.append(
+                    ToolMessage(
+                        content=(
+                            f"[已达到本任务只读工具调用上限（{readonly_limit} 次），"
+                            f"本次 {name} 未执行。请不要再检索或读取，"
+                            "立即基于已有信息给出最终回复。]"
+                        ),
+                        tool_call_id=call_id,
+                        name=name,
+                    )
+                )
+                step_order += 1
+                if state is not None:
+                    await _o()._emit_task_progress(
+                        state,
+                        step_order=step_order,
+                        total_steps=max(max_turns, step_order),
+                        progress=min(90, 50 + step_order * 10),
+                        step_description="已达到只读工具调用上限，停止继续检索",
+                        tool_used=name,
+                        step_type=_o()._derive_step_type(name),
+                    )
+                if task_id is not None:
+                    await _o()._report_task_step(
+                        task_id=task_id,
+                        run_id=step_run_id,
+                        step_order=step_order,
+                        description="已达到只读工具调用上限，跳过该次调用",
+                        status="skipped",
+                        step_type=_o()._derive_step_type(name),
+                        tool_used=name,
+                        input_params=call_args,
+                        output_result=(
+                            f"已达到本任务只读工具调用上限（{readonly_limit} 次），未执行"
+                        ),
+                        duration_ms=0,
+                    )
+                logger.info(
+                    "只读工具调用达到上限：task_id=%s tool=%s limit=%s",
+                    task_id, name, readonly_limit,
                 )
                 continue
 
@@ -1503,7 +1580,8 @@ async def _call_llm_for_reply(
                     "ok": bool(result.ok),
                     "elapsed_ms": result.elapsed_ms,
                     "args": call_args,
-                    "message": (result.message or "")[:400],
+                    # P1-5：工作简报证据链也会入库/进前端，消息体同样脱敏
+                    "message": scrub_secrets((result.message or "")[:400]),
                     "data": slim,
                 })
 
@@ -1531,15 +1609,19 @@ async def _call_llm_for_reply(
                 )
 
             step_order += 1
+            if name in readonly_counted_tools:
+                readonly_calls_count += 1
             step_type = _o()._derive_step_type(name)
             step_tags = _o()._derive_step_tags(name, call_args)
+            step_description = _tool_step_description(name, turn_intent)
+            step_output = _step_output_result(name, result)
             if state is not None:
                 await _o()._emit_task_progress(
                     state,
                     step_order=step_order,
                     total_steps=max(max_turns, step_order),
                     progress=min(90, 50 + step_order * 10),
-                    step_description=f"执行工具 {name}",
+                    step_description=step_description,
                     tool_used=name,
                     step_type=step_type,
                     tags=step_tags or None,
@@ -1549,13 +1631,13 @@ async def _call_llm_for_reply(
                     task_id=task_id,
                     run_id=step_run_id,
                     step_order=step_order,
-                    description=f"执行工具 {name}",
+                    description=step_description,
                     status="done" if result.ok else "error",
                     step_type=step_type,
                     tool_used=name,
                     tags=step_tags or None,
                     input_params=call_args,
-                    output_result=result.message,
+                    output_result=step_output,
                     duration_ms=result.elapsed_ms,
                 )
 
@@ -1575,6 +1657,8 @@ async def _call_llm_for_reply(
             # 没有 call_id 就放弃入账：它是唯一键第四维，缺了无法稳定区分同一 step_order 下
             # 的并行/重放调用，宁缺勿错（脚注会如实写「未入账」）。
             full_text = _o()._tool_result_to_content(result)
+            # P1-5：入账/回调用脱敏文本；喂给模型的 ToolMessage 仍用 full_text（原文）。
+            ledger_text = scrub_secrets(full_text)
             ledger_id: Optional[int] = None
             if task_id is not None and call_id and _o()._should_ledger_tool_result(full_text):
                 ledger_id = await _o()._report_tool_result(
@@ -1584,7 +1668,7 @@ async def _call_llm_for_reply(
                     tool=name,
                     tool_call_id=str(call_id),
                     status="done" if result.ok else "error",
-                    content=full_text,
+                    content=ledger_text,
                     message=result.message,
                     source_truncated=result.truncated,
                     duration_ms=result.elapsed_ms,
@@ -1623,15 +1707,22 @@ async def _call_llm_for_reply(
                     break
         if final_text is not None:
             break
+        if readonly_limit_reached:
+            break
 
     if final_text is None:
-        # 达到 max_turns 仍有工具调用：强制收口，避免死循环
+        # 达到 max_turns 或只读工具上限仍有工具调用：强制收口，避免死循环/成本失控
+        limit_message = (
+            f"已达到本任务只读工具调用上限（{readonly_limit} 次），"
+            "请基于已有信息直接给出最终回复，不要再调用工具。"
+            if readonly_limit_reached
+            else "已达到工具调用轮数上限，请基于以上已知信息直接给出最终回复。"
+        )
         logger.warning(
-            "ReAct 循环达到 max_turns=%s 上限（task_id=%s），强制汇总", max_turns, task_id
+            "ReAct 循环达到上限（max_turns=%s readonly_reached=%s task_id=%s），强制汇总",
+            max_turns, readonly_limit_reached, task_id,
         )
-        messages.append(
-            HumanMessage(content="已达到工具调用轮数上限，请基于以上已知信息直接给出最终回复。")
-        )
+        messages.append(HumanMessage(content=limit_message))
         summary_started = _o().time.perf_counter()
         summary = await _o().ainvoke_with_retry(
             model, messages, operation_name="强制汇总"
@@ -1750,6 +1841,48 @@ def _reasoning_summary(text: str, limit: int = 80) -> str:
         if line:
             return line if len(line) <= limit else line[:limit].rstrip() + "…"
     return ""
+
+
+#: 执行类工具（步骤输出落 task_steps.output_result 时拼出真实终端输出，供执行树命令块展示）
+_EXEC_STEP_TOOLS = frozenset({"shell_exec", "code_exec"})
+#: task_steps.output_result 单步展示上限（超出截断并显式标注）
+_STEP_OUTPUT_MAX_CHARS = 8000
+
+
+def _step_output_result(name: str, result: Any) -> str:
+    """生成落 task_steps.output_result 的展示文本。
+
+    普通工具保持既有 ``result.message``；shell_exec/code_exec 额外拼上真实
+    stdout/stderr（失败时先带失败原因），让执行树能像终端一样展示命令与输出。
+    """
+    message = str(getattr(result, "message", "") or "")
+    if name not in _EXEC_STEP_TOOLS:
+        return message
+    data = getattr(result, "data", None)
+    if not isinstance(data, Mapping):
+        return message
+    stdout = str(data.get("stdout") or "").strip()
+    stderr = str(data.get("stderr") or "").strip()
+    parts: list[str] = []
+    if not getattr(result, "ok", False) and message:
+        parts.append(message)
+    if stdout:
+        parts.append(stdout)
+    if stderr:
+        parts.append(stderr)
+    body = "\n".join(parts)
+    if not body:
+        return message
+    if len(body) > _STEP_OUTPUT_MAX_CHARS:
+        body = body[:_STEP_OUTPUT_MAX_CHARS].rstrip() + "\n…（输出已截断）"
+    return body
+
+
+def _tool_step_description(name: str, turn_intent: str) -> str:
+    """工具步骤描述：执行类工具优先用模型本轮意图，其余保持「执行工具 <name>」。"""
+    if name in _EXEC_STEP_TOOLS and turn_intent:
+        return turn_intent[:80]
+    return f"执行工具 {name}"
 
 
 def _compute_prefix_hash(system_text: str, tool_schemas: Sequence[Any]) -> Optional[str]:

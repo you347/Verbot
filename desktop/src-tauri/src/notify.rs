@@ -110,6 +110,28 @@ pub fn register_activation(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("系统通知点击处理器注册失败：{e}"))
 }
 
+/// 托盘气泡提示：壳内部调用，**不经过** `desktop_notify` 的「主窗聚焦就不发」与 2s 防抖。
+/// Tauri v2 没有原生 balloon API，Windows 上系统通知就是右下角气泡，Linux/macOS 为通知中心。
+/// 权限未授予 / 发送失败只记日志：提示是锦上添花，绝不能影响启动。
+pub fn tray_balloon(app: &AppHandle, title: &str, body: &str) {
+    match app.notification().permission_state() {
+        Ok(PermissionState::Granted) => {}
+        Ok(_) => {
+            eprintln!("[notify] 托盘气泡跳过：系统通知权限未授予");
+            return;
+        }
+        Err(e) => {
+            eprintln!("[notify] 托盘气泡跳过：读取通知权限失败（{e}）");
+            return;
+        }
+    }
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("[notify] 托盘气泡发送失败：{e}");
+        return;
+    }
+    println!("[notify] 托盘气泡已发送");
+}
+
 /// `desktop_notify(title, body, task_id?)` —— 只有「主窗未聚焦」才真的弹系统通知。
 /// 权限：桌面端插件恒为 Granted，仍按「先查后请求再复查」写，移动端/未来策略可直接复用。
 #[tauri::command(rename_all = "snake_case")]

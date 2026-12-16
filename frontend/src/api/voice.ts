@@ -75,7 +75,10 @@ export interface WakeUtterance {
  * 依据 ADR §5 铁律 2 与 python-voice.yaml：语音链路**不经 Java 代理**，
  * 故此处独立于 java-api 的 ``VITE_API_BASE_URL``。
  */
-const PY_BASE_URL = import.meta.env.VITE_PY_BASE_URL || 'http://localhost:8000'
+const PY_BASE_URL =
+  (typeof window !== 'undefined' ? window.__VERBOT_CONFIG__?.pyBase : undefined) ||
+  import.meta.env.VITE_PY_BASE_URL ||
+  'http://localhost:8000'
 
 /** 独立的 Python 语音客户端（裸响应，不拆 {code,message,data}） */
 const voiceClient: AxiosInstance = axios.create({

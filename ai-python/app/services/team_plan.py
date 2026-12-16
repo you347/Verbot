@@ -49,6 +49,9 @@ TEAM_PLAN_VERSION = "team_plan_v1"
 #: 成员下限/上限（卡 §3：2~4）
 MIN_MEMBERS = 2
 MAX_MEMBERS = 4
+#: 单成员最小 token 预算。系统提示 + 工具目录的基础输入开销约 6000 token，
+#: 低于该值的成员会在第一轮就触发 budget_exceeded（团队任务直接 error）。
+MIN_MEMBER_BUDGET = 20_000
 #: 可选补充要求最大长度（沿用 Stage A 口径）
 INSTRUCTION_MAX_CHARS = 500
 #: 成员描述最大长度（与 Stage A 子任务描述一致）
@@ -188,6 +191,11 @@ def _normalize_request(
             raise _bad_request("remaining_budget 必须是整数或 null")
         if remaining_budget <= 0:
             raise _bad_request("父任务剩余预算不足，无法组建团队")
+        if remaining_budget < MIN_MEMBERS * MIN_MEMBER_BUDGET:
+            raise _bad_request(
+                f"父任务剩余预算不足以组建团队（至少需要 "
+                f"{MIN_MEMBERS * MIN_MEMBER_BUDGET} token，当前 {remaining_budget}）"
+            )
 
     if not agents:
         raise _bad_request("Agent 目录为空，无法生成团队方案（请先创建可用 Agent）")
@@ -220,9 +228,12 @@ def _normalize_request(
 def _build_system_prompt(remaining_budget: int | None) -> str:
     """构造团队规划系统提示词：严格 JSON、2..4 成员、目录内 Agent、依赖无环。"""
     budget_rule = (
-        f"每名成员的 budget 必须是正整数，且所有成员 budget 之和不得超过 {remaining_budget}。"
+        f"每名成员的 budget 必须是正整数且不得低于 {MIN_MEMBER_BUDGET}"
+        f"（系统提示与工具目录的固定输入开销约 6000 token，低于该值必然超预算失败），"
+        f"且所有成员 budget 之和不得超过 {remaining_budget}。"
         if remaining_budget is not None
-        else "每名成员的 budget 必须是正整数。"
+        else f"每名成员的 budget 必须是正整数且不得低于 {MIN_MEMBER_BUDGET}"
+        "（系统提示与工具目录的固定输入开销约 6000 token，低于该值必然超预算失败）。"
     )
     return (
         "你是 Verbot 的团队负责人（Leader）。"
@@ -639,6 +650,11 @@ def parse_team_plan(
             raise _invalid(
                 f"模型输出不合法：members[{position}].budget 必须为正整数"
             )
+        if budget < MIN_MEMBER_BUDGET:
+            raise _invalid(
+                f"模型输出不合法：members[{position}].budget={budget} 低于最小可用预算 "
+                f"{MIN_MEMBER_BUDGET}（固定输入开销约 6000 token）"
+            )
 
         tool_allowlist = _normalize_tool_allowlist(
             raw_item.get("tool_allowlist"), position=position
@@ -813,6 +829,7 @@ __all__ = [
     "MAX_TOOL_ALLOWLIST",
     "MAX_WRITE_SCOPE_PATHS",
     "MIN_MEMBERS",
+    "MIN_MEMBER_BUDGET",
     "PERMISSION_MODES",
     "ROLE_MAX_CHARS",
     "TEAM_PLAN_MODEL_ROLE",

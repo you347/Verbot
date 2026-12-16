@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional, Sequence
 
 PROMPT_ID = "react_system"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "3"
 
 REPLY_FORMAT_RULE = (
     "\n\n【回复格式】\n"
@@ -92,6 +92,13 @@ REACT_NOTICE_SERIAL = (
     "调用工具前，先用不超过 60 字的一句话说明你准备做什么（面向用户，不泄露内部推理），再发起工具调用。"
 )
 
+EXPLORATION_BUDGET_RULE = (
+    "\n\n【探索预算】\n"
+    "阅读/汇总类任务先用检索定位目标，再只读与目标直接相关的少量文件（通常不超过 6 个）；"
+    "不要遍历整个工作区，不要重复读取已读文件；信息足够就立即汇总，"
+    "不要把全部示例文件逐个读一遍。"
+)
+
 PLAN_MODE_HARD_RULE = (
     "\n\n【Plan 模式硬性要求（优先级最高）】\n"
     "1. 绝不调用写入/执行/外部副作用工具；文件写入、命令执行、创建/删除外部资源一律不做。\n"
@@ -151,6 +158,41 @@ def render_confirmed_plan_block(
     return "\n".join(lines)
 
 
+def render_clarify_context_block(
+    *,
+    clarify_answers: Optional[Mapping[str, Any]] = None,
+    clarify_assumptions: Optional[Sequence[str]] = None,
+    clarify_new_intents: Optional[Sequence[str]] = None,
+    clarify_degraded: bool = False,
+) -> str:
+    """把 clarify 节点的确认结果注入执行提示词。
+
+    澄清卡续跑后，用户回答/跳过假设/补充的新要求原本只存在于图状态里，
+    执行 LLM 看不到；这里显式拼成硬约束块，确保「用户回答后继续执行」真实生效。
+    """
+    answers = {
+        str(slot).strip(): value
+        for slot, value in (clarify_answers or {}).items()
+        if str(slot).strip() and value not in (None, "")
+    }
+    assumptions = [str(item).strip() for item in (clarify_assumptions or []) if str(item).strip()]
+    new_intents = [str(item).strip() for item in (clarify_new_intents or []) if str(item).strip()]
+    if not (answers or assumptions or new_intents or clarify_degraded):
+        return ""
+    lines = ["\n\n【用户澄清结果（已确认，按此执行）】"]
+    if answers:
+        lines.append("用户已确认以下信息，直接采用，不要重复追问：")
+        for slot, value in answers.items():
+            lines.append(f"- {slot}：{value}")
+    if assumptions:
+        lines.append("执行假设：" + "；".join(assumptions))
+    if new_intents:
+        lines.append("用户补充的新要求（优先遵循）：" + "；".join(new_intents))
+    if clarify_degraded:
+        lines.append("澄清已达轮数上限：按以上已确认信息与假设继续执行，并在最终回复中说明未确认项。")
+    return "\n".join(lines)
+
+
 def render_skill_block(skill: Any) -> str:
     block = [
         f"\n\n## 工作流技能：{_field(skill, 'name', '')}（{_field(skill, 'skill_code', '')}）",
@@ -183,8 +225,12 @@ def render_react_system_prompt(
     skills: Sequence[Any] = (),
     react_parallel_readonly_enabled: bool = False,
     plan_mode: bool = False,
+    clarify_answers: Optional[Mapping[str, Any]] = None,
+    clarify_assumptions: Optional[Sequence[str]] = None,
+    clarify_new_intents: Optional[Sequence[str]] = None,
+    clarify_degraded: bool = False,
 ) -> str:
-    """组装 ReAct 工具循环的 system prompt（与拆分前逐字节一致）。"""
+    """组装 ReAct 工具循环的 system prompt（无澄清结果时与拆分前逐字节一致）。"""
     system_parts: list[str] = []
     if agent_system_prompt:
         system_parts.append(agent_system_prompt)
@@ -205,6 +251,14 @@ def render_react_system_prompt(
                 plan_strict_tools=plan_strict_tools,
             )
         )
+    clarify_block = render_clarify_context_block(
+        clarify_answers=clarify_answers,
+        clarify_assumptions=clarify_assumptions,
+        clarify_new_intents=clarify_new_intents,
+        clarify_degraded=clarify_degraded,
+    )
+    if clarify_block:
+        system_parts.append(clarify_block)
     ag_block = str(ag_context_text or "")
     if ag_block:
         system_parts.append(AG_CONTEXT_HEADER + ag_block)
@@ -219,6 +273,7 @@ def render_react_system_prompt(
             system_parts.append(REACT_NOTICE_PARALLEL)
         else:
             system_parts.append(REACT_NOTICE_SERIAL)
+        system_parts.append(EXPLORATION_BUDGET_RULE)
     if plan_mode:
         system_parts.append(PLAN_MODE_HARD_RULE)
     return "\n".join(system_parts)
@@ -226,6 +281,7 @@ def render_react_system_prompt(
 
 __all__ = [
     "AG_CONTEXT_HEADER",
+    "EXPLORATION_BUDGET_RULE",
     "PLAN_MODE_HARD_RULE",
     "PLAN_MODE_READONLY_RULE",
     "PROMPT_ID",
@@ -236,6 +292,7 @@ __all__ = [
     "SANDBOX_OUTPUT_RULE",
     "TRUST_BOUNDARY_RULE",
     "WORKSPACE_DISCIPLINE_RULE",
+    "render_clarify_context_block",
     "render_confirmed_plan_block",
     "render_react_system_prompt",
     "render_skill_block",

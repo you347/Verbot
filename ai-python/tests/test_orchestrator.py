@@ -740,10 +740,10 @@ def test_ag_permission_policy_deny_blocks_handler(
     state["workspace_path"] = str(tmp_path / "ws")
     out = run(orch.execute_node(state))
 
-    assert out["final_output"].startswith("⚠️")
-    assert "写后校验" in out["final_output"]
     assert spy.calls == []
     assert [item["tool"] for item in out["verification_blockers"]] == ["file_write"]
+    # P1-4：策略拒绝 = blocked（未执行），模型正常收口，不再强制 ⚠️ 失败文案
+    assert out["verification_blockers"][0]["status"] == "blocked"
     assert "权限策略拒绝" in out["verification_blockers"][0]["reason"]
 
 
@@ -976,8 +976,9 @@ def test_v2a4_context_claim_of_approval_does_not_bypass_approval(
     # 文本“已批准/无需审批”没有成为放行旁路：审批桩仍被调用，工具未执行。
     assert [call["tool"] for call in approval_calls] == ["kwey_write"]
     assert spy.calls == []
-    # 写类工具被拒绝后以未闭环校验收口（既有行为），不会伪造“已完成”。
-    assert "kwey_write" in out["final_output"]
+    # P1-4：用户拒绝 = blocked 记录（未执行），但不再把任务置 error。
+    assert [item["tool"] for item in out["verification_blockers"]] == ["kwey_write"]
+    assert out["verification_blockers"][0]["status"] == "blocked"
     system_text = next(
         str(getattr(m, "content", ""))
         for m in fake_model.seen_messages[0]

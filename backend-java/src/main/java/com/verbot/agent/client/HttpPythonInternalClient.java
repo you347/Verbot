@@ -14,6 +14,7 @@ import com.verbot.agent.client.dto.McpTestData;
 import com.verbot.agent.client.dto.McpTestPayload;
 import com.verbot.agent.client.dto.PythonTaskSnapshotData;
 import com.verbot.agent.client.dto.PythonTaskSnapshotsData;
+import com.verbot.agent.client.dto.SessionCompactData;
 import com.verbot.agent.client.dto.SupervisorTaskPayload;
 import com.verbot.agent.client.dto.TaskExecutePayload;
 import com.verbot.agent.client.dto.TaskPermissionPayload;
@@ -40,6 +41,7 @@ import org.springframework.web.client.RestClientResponseException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -67,15 +69,38 @@ public class HttpPythonInternalClient implements PythonInternalClient {
 
     private static final String HEADER_INTERNAL_KEY = "X-Internal-Key";
 
+    /** 任务/执行域路径前缀：与 Python 侧 ``task_router`` 的挂载范围保持一致。 */
+    private static final String TASK_PATH_PREFIX = "/api/v1/tasks/";
+
+    /** 团队计划/作业与恢复重挂（Python 内部分域仍在任务通道）。 */
+    private static final String INTERNAL_TASK_PATH_PREFIX = "/api/v1/internal/tasks/";
+
+    /** 通信中心转发可驱动 Agent 运行，归任务通道。 */
+    private static final String COMM_PATH_PREFIX = "/api/v1/comm/";
+
+    /** 死信 effect 重放会重新执行副作用，归任务通道。 */
+    private static final String EFFECT_PATH_PREFIX = "/api/v1/effects/";
+
+    /** Agent 启停（``/api/v1/agents/{id}/start|stop``）；草稿 ``/agents/draft`` 属回调域。 */
+    private static final java.util.regex.Pattern AGENT_LIFECYCLE_PATH =
+            java.util.regex.Pattern.compile("^/api/v1/agents/\\d+/(start|stop)$");
+
     private final RestClient restClient;
 
     private final ObjectMapper objectMapper;
 
+    /** 主密钥：仅在对应域钥匙未配置时兜底（兼容旧部署）。 */
     private final String internalKey;
+
+    private final String internalTaskKey;
+
+    private final String internalCallbackKey;
 
     public HttpPythonInternalClient(ObjectMapper objectMapper,
                                     @Value("${verbot.python-base-url:http://localhost:8000}") String pythonBaseUrl,
-                                    @Value("${verbot.internal-key:}") String internalKey) {
+                                    @Value("${verbot.internal-key:}") String internalKey,
+                                    @Value("${verbot.internal-task-key:}") String internalTaskKey,
+                                    @Value("${verbot.internal-callback-key:}") String internalCallbackKey) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))
@@ -88,6 +113,31 @@ public class HttpPythonInternalClient implements PythonInternalClient {
                 .build();
         this.objectMapper = objectMapper;
         this.internalKey = internalKey;
+        this.internalTaskKey = internalTaskKey;
+        this.internalCallbackKey = internalCallbackKey;
+    }
+
+    /**
+     * 按请求路径选择内部密钥（M-04 密钥分域）。
+     *
+     * <p>任务/执行域用任务钥匙，其余用回调钥匙；对应钥匙未配置时回退主密钥，
+     * 保证旧部署（只有 {@code VERBOT_INTERNAL_KEY}）行为不变。规则必须与
+     * {@code ai-python/app/routers/internal.py} 的 router 分组一致，否则会 403。</p>
+     */
+    String keyFor(String path) {
+        String domainKey = isTaskScoped(path) ? internalTaskKey : internalCallbackKey;
+        return domainKey == null || domainKey.isBlank() ? internalKey : domainKey;
+    }
+
+    private static boolean isTaskScoped(String path) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        return path.startsWith(TASK_PATH_PREFIX)
+                || path.startsWith(INTERNAL_TASK_PATH_PREFIX)
+                || path.startsWith(COMM_PATH_PREFIX)
+                || path.startsWith(EFFECT_PATH_PREFIX)
+                || AGENT_LIFECYCLE_PATH.matcher(path).matches();
     }
 
     @Override
@@ -162,6 +212,97 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     public DecomposeTaskResult decomposeTask(DecomposeTaskPayload payload) {
         String responseBody = postForDecompose("/api/v1/tasks/decompose", payload);
         return parseDecomposeResult(responseBody);
+    }
+
+    @Override
+    public SessionCompactData compactSession(long userId, long agentId, String sessionId, int keepRecent) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("user_id", userId);
+        payload.put("agent_id", agentId);
+        payload.put("keep_recent", keepRecent);
+        String path = "/api/v1/sessions/" + sessionId + "/compact";
+        String body;
+        try {
+            body = restClient.post()
+                    .uri(path)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(serialize(payload))
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            log.warn("会话压缩非成功响应：path={} status={}", path, status);
+            // 400 多为「上下文还很短」等可直接展示的原因，透传 Python 的安全文案（截断）。
+            String message = extractErrorMessage(e.getResponseBodyAsString());
+            throw new BusinessException(
+                    status >= 500 ? ResultCode.INTERNAL_ERROR : ResultCode.PARAM_INVALID,
+                    message != null ? message : "会话压缩失败（HTTP " + status + "）");
+        } catch (RestClientException e) {
+            log.warn("无法连接 Python 内部服务：path={}", path);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "无法连接 Python 内部服务，请确认 Python 服务已启动");
+        }
+        return parseSessionCompact(body);
+    }
+
+    private SessionCompactData parseSessionCompact(String body) {
+        try {
+            JsonNode root = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            JsonNode data = root.get("data");
+            if (data == null || data.isNull()) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "会话压缩响应缺少 data");
+            }
+            SessionCompactData out = new SessionCompactData();
+            out.setSessionId(textOrNull(data, "session_id"));
+            out.setStrategy(textOrNull(data, "strategy"));
+            out.setBeforeTokens(intOrZero(data, "before_tokens"));
+            out.setAfterTokens(intOrZero(data, "after_tokens"));
+            out.setSourceMessages(intOrZero(data, "source_messages"));
+            out.setKeptMessages(intOrZero(data, "kept_messages"));
+            out.setModel(textOrNull(data, "model"));
+            out.setSummary(textOrNull(data, "summary"));
+            return out;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("会话压缩响应解析失败：{}", e.getClass().getSimpleName());
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "会话压缩响应解析失败");
+        }
+    }
+
+    private String extractErrorMessage(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode message = root.get("message");
+            if (message == null || message.isNull()) {
+                return null;
+            }
+            String text = message.asText();
+            if (text == null || text.isBlank()) {
+                return null;
+            }
+            return text.length() > 120 ? text.substring(0, 120) : text;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String textOrNull(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        String text = value.asText();
+        return text == null || text.isBlank() ? null : text;
+    }
+
+    private static int intOrZero(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() ? 0 : value.asInt(0);
     }
 
     @Override
@@ -248,7 +389,7 @@ public class HttpPythonInternalClient implements PythonInternalClient {
                         });
                         return uriBuilder.build();
                     })
-                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
                     .retrieve()
                     .body(String.class);
         } catch (RestClientResponseException e) {
@@ -320,7 +461,7 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         try {
             RestClient.RequestBodySpec spec = restClient.post()
                     .uri(path)
-                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
                     .contentType(MediaType.APPLICATION_JSON);
             if (body != null) {
                 spec = spec.body(body);
@@ -365,7 +506,7 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         try {
             RestClient.RequestBodySpec spec = restClient.post()
                     .uri(path)
-                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
                     .contentType(MediaType.APPLICATION_JSON);
             if (body != null) {
                 spec = spec.body(body);
@@ -392,7 +533,7 @@ public class HttpPythonInternalClient implements PythonInternalClient {
         try {
             RestClient.RequestBodySpec spec = restClient.post()
                     .uri(path)
-                    .header(HEADER_INTERNAL_KEY, internalKey)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
                     .contentType(MediaType.APPLICATION_JSON);
             if (body != null) {
                 spec = spec.body(body);

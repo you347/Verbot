@@ -125,6 +125,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
       JAVA_API_BASE_URL: http://java:8082
       VERBOT_INTERNAL_KEY: ${VERBOT_INTERNAL_KEY:?set VERBOT_INTERNAL_KEY}
+      # 密钥分域（M-04）：留空 = 回退 VERBOT_INTERNAL_KEY（兼容旧部署）
+      VERBOT_INTERNAL_KEY_TASK: ${VERBOT_INTERNAL_KEY_TASK:-}
+      VERBOT_INTERNAL_KEY_CALLBACK: ${VERBOT_INTERNAL_KEY_CALLBACK:-}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       # LLM 密钥可选注入（空值时聊天能力不可用，但服务可启动、健康检查通过）
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
@@ -178,7 +181,10 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
-      # application.yml 默认激活 dev（数据源 URL 只在该 profile 定义），容器内用环境变量覆盖主机名。
+      # 容器固定 prod profile（关闭 SQL 参数日志/接口文档）；容器内监听全网卡，
+      # 宿主机侧仍由下面的 ports 绑定 127.0.0.1，不对外网暴露。
+      SPRING_PROFILES_ACTIVE: prod
+      SERVER_ADDRESS: 0.0.0.0
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USERNAME: ${MYSQL_USER:-root}
@@ -189,6 +195,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       VERBOT_INTERNAL_KEY: ${VERBOT_INTERNAL_KEY:?set VERBOT_INTERNAL_KEY}
+      # 密钥分域（M-04）：Java 出站按通道选钥；留空 = 回退 VERBOT_INTERNAL_KEY
+      VERBOT_INTERNAL_KEY_TASK: ${VERBOT_INTERNAL_KEY_TASK:-}
+      VERBOT_INTERNAL_KEY_CALLBACK: ${VERBOT_INTERNAL_KEY_CALLBACK:-}
       API_KEY_SECRET: ${API_KEY_SECRET:-}
       PYTHON_BASE_URL: http://ai-python:8000
       # Actuator 暴露面：默认只 health；监控栈需显式加 prometheus。

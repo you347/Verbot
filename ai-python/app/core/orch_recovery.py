@@ -386,6 +386,10 @@ async def _run_task_graph(ctx: _o().TaskRunContext) -> None:
     # P5/V2：启动图前拉起 run 心跳；plan 挂起期间 ctx 保留，心跳任务不得随之结束。
     _o()._start_run_heartbeat(ctx)
 
+    # 2026-12-16（P1-3）：任务级并发闸门 + 墙钟超时。
+    # 信号量只包住图执行（排队等待不算任务耗时）；超时按 error 收口，可调高后重试。
+    timeout_s = max(0, int(getattr(_o().settings, "agent_task_timeout_seconds", 0) or 0))
+
     try:
         graph = _o()._get_task_graph()
         # thread_id 按 R-07 / Harness Phase 0：主图 = ``task:{task_id}``（任务级隔离），
@@ -401,7 +405,12 @@ async def _run_task_graph(ctx: _o().TaskRunContext) -> None:
                 )
             }
         }
-        result = await graph.ainvoke(initial_state, config=config)
+        async with _o()._get_task_semaphore():
+            graph_call = graph.ainvoke(initial_state, config=config)
+            if timeout_s > 0:
+                result = await asyncio.wait_for(graph_call, timeout=timeout_s)
+            else:
+                result = await graph_call
         if isinstance(result, dict):
             if "__interrupt__" in result and _is_pause_interrupt(
                     _first_interrupt_value(result)):
@@ -459,6 +468,12 @@ async def _run_task_graph(ctx: _o().TaskRunContext) -> None:
         logger.info("任务图已被取消：task_id=%s", ctx.task_id)
         await _mark_task_cancelled(ctx)
         raise
+    except asyncio.TimeoutError:
+        # P1-3：单任务墙钟超时（默认 900s）。与普通异常区分文案，便于用户调高后重试。
+        timeout_message = f"任务执行超时（上限 {timeout_s} 秒），已中止；可调高预算/超时后重试"
+        ctx.error = timeout_message
+        logger.error("任务图执行超时：task_id=%s timeout=%ss", ctx.task_id, timeout_s)
+        await _o()._handle_task_error(ctx, TimeoutError(timeout_message))
     except Exception as exc:  # noqa: BLE001 - 任意异常都置 Agent 状态为 error，不外抛
         ctx.error = str(exc)
         logger.exception("任务图执行异常：task_id=%s", ctx.task_id)
@@ -809,7 +824,16 @@ async def _resume_task_graph(ctx: _o().TaskRunContext, *, decision: Any = None) 
             resume_kind=resume_kind,
             seq_hint=resume_hint,
         )
-        result = await graph.ainvoke(Command(resume=decision), config=config)
+        # 2026-12-16（P1-3）：续跑同样受并发闸门与墙钟约束，避免确认后绕过首跑的护栏。
+        resume_timeout_s = max(
+            0, int(getattr(_o().settings, "agent_task_timeout_seconds", 0) or 0)
+        )
+        async with _o()._get_task_semaphore():
+            resume_call = graph.ainvoke(Command(resume=decision), config=config)
+            if resume_timeout_s > 0:
+                result = await asyncio.wait_for(resume_call, timeout=resume_timeout_s)
+            else:
+                result = await resume_call
         if isinstance(result, dict):
             if "__interrupt__" in result and _is_pause_interrupt(
                     _first_interrupt_value(result)):
@@ -863,6 +887,13 @@ async def _resume_task_graph(ctx: _o().TaskRunContext, *, decision: Any = None) 
         logger.info("plan 续跑被取消：task_id=%s", ctx.task_id)
         await _mark_task_cancelled(ctx)
         raise
+    except asyncio.TimeoutError:
+        timeout_message = (
+            f"任务续跑超时（上限 {resume_timeout_s} 秒），已中止；可调高预算/超时后重试"
+        )
+        ctx.error = timeout_message
+        logger.error("plan 续跑超时：task_id=%s timeout=%ss", ctx.task_id, resume_timeout_s)
+        await _o()._handle_task_error(ctx, TimeoutError(timeout_message))
     except Exception as exc:  # noqa: BLE001
         ctx.error = str(exc)
         logger.exception("plan 确认后续跑异常：task_id=%s", ctx.task_id)

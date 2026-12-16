@@ -419,6 +419,150 @@ async def clear_short_term_memories(
     )
 
 
+#: 会话摘要的 Redis TTL：比短期记忆长（7 天），让手动压缩的产物跨多轮任务存活。
+SESSION_SUMMARY_TTL_SECONDS = 7 * 24 * 3600
+
+
+def session_summary_key(
+    user_id: int,
+    agent_id: int,
+    session_id: str,
+) -> str:
+    """会话摘要键：与短期记忆同前缀，``:summary`` 后缀，避免混进消息列表。"""
+    return f"{agent_short_term_key(user_id, agent_id, session_id=session_id)}:summary"
+
+
+async def set_session_summary(
+    *,
+    user_id: int,
+    agent_id: int,
+    session_id: str,
+    content: str,
+    ttl: int = SESSION_SUMMARY_TTL_SECONDS,
+) -> None:
+    """写入/覆盖会话摘要（Redis 单键，不带进消息列表）。"""
+    if not session_id or not content:
+        return
+    redis = get_redis()
+    key = session_summary_key(user_id, agent_id, session_id)
+    await redis.set(key, content)
+    await redis.expire(key, ttl)
+
+
+async def get_session_summary(
+    *,
+    user_id: int,
+    agent_id: int,
+    session_id: str,
+) -> Optional[str]:
+    """读取会话摘要；不存在/Redis 不可用时返回 None（fail-soft）。"""
+    if not session_id:
+        return None
+    try:
+        redis = get_redis()
+        raw = await redis.get(session_summary_key(user_id, agent_id, session_id))
+    except Exception:  # noqa: BLE001 - 摘要读取失败不阻断任务
+        return None
+    if raw is None:
+        return None
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    text = str(raw).strip()
+    return text or None
+
+
+async def rewrite_short_term_memories(
+    *,
+    user_id: int,
+    agent_id: int,
+    entries: list[dict[str, Any]],
+    workspace_path: Optional[str] = None,
+    session_id: Optional[str] = None,
+    ttl: int = AGENT_SHORT_TERM_TTL_SECONDS,
+) -> int:
+    """用给定条目**整体替换**私有短期记忆（会话压缩后重写），返回写入条数。
+
+    每条 ``entries`` 形如 ``{"role": "user"|"assistant", "content": "..."}``；
+    空列表等价于清空。写入后刷新 TTL（与追加路径同口径）。
+    """
+    redis = get_redis()
+    key = agent_short_term_key(user_id, agent_id, workspace_path, session_id)
+    encoded = [
+        _encode_short_term_entry(
+            role=str(item.get("role") or "assistant"),
+            content=str(item.get("content") or ""),
+        )
+        for item in entries
+        if str(item.get("content") or "").strip()
+    ]
+    # 2026-12-16 修复（P1-2）：delete + rpush 必须原子。
+    # 原实现两条命令之间崩溃会清空记忆；并发任务在这段窗口写入的消息会被 delete 丢掉。
+    pipe = redis.pipeline(transaction=True)
+    pipe.delete(key)
+    if encoded:
+        pipe.rpush(key, *encoded)
+    if ttl > 0:
+        pipe.expire(key, ttl)
+    await pipe.execute()
+    return len(encoded)
+
+
+#: 会话压缩锁 TTL：必须大于「LLM 摘要 30s + DB 写入 + 余量」，避免压缩未完成锁先过期
+SESSION_COMPACT_LOCK_TTL_SECONDS = 120
+
+#: 释放锁时比对 token，避免 A 的锁过期后 B 拿到锁、A 结束时误删 B 的锁
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] "
+    "then return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
+def session_compact_lock_key(user_id: int, agent_id: int, session_id: str) -> str:
+    """会话压缩锁键：与短期记忆同分桶，确保「同一会话同一时间只有一次压缩」。"""
+    return (
+        f"{AGENT_SHORT_TERM_KEY_TEMPLATE.format(user_id=user_id, agent_id=agent_id)}"
+        f":s:{session_id}:compact-lock"
+    )
+
+
+async def acquire_session_compact_lock(
+    *,
+    user_id: int,
+    agent_id: int,
+    session_id: str,
+    token: str,
+    ttl: int = SESSION_COMPACT_LOCK_TTL_SECONDS,
+) -> bool:
+    """抢占会话压缩锁（SET NX EX）；False = 该会话已有压缩在进行。
+
+    Redis 不可用时直接抛异常，由调用方按 503/500 处理——压缩是显式用户操作，
+    不能像旁路能力那样 fail-open，否则并发压缩会互相覆盖短期记忆。
+    """
+    redis = get_redis()
+    key = session_compact_lock_key(user_id, agent_id, session_id)
+    return bool(await redis.set(key, token, nx=True, ex=max(1, int(ttl))))
+
+
+async def release_session_compact_lock(
+    *,
+    user_id: int,
+    agent_id: int,
+    session_id: str,
+    token: str,
+) -> None:
+    """释放会话压缩锁（Lua 比对 token；失败只告警，不覆盖调用方异常）。"""
+    try:
+        redis = get_redis()
+        key = session_compact_lock_key(user_id, agent_id, session_id)
+        await redis.eval(_RELEASE_LOCK_LUA, 1, key, token)
+    except Exception as exc:  # noqa: BLE001 - 锁过期后自然释放，不阻塞响应
+        logger.warning(
+            "释放会话压缩锁失败（等待 TTL 过期）：session=%s err=%s",
+            session_id,
+            type(exc).__name__,
+        )
+
+
 # ---------------------------------------------------------------------------
 # 共享短期记忆（第 2 象限；schema.sql §十二 / P3落地设计 §3.4：Hash + TTL 30 分钟）
 # ---------------------------------------------------------------------------
@@ -753,6 +897,11 @@ __all__ = [
     "append_short_term_memory",
     "clear_agent_status",
     "clear_short_term_memories",
+    "SESSION_SUMMARY_TTL_SECONDS",
+    "get_session_summary",
+    "rewrite_short_term_memories",
+    "session_summary_key",
+    "set_session_summary",
     "close_redis",
     "create_redis",
     "get_agent_status",

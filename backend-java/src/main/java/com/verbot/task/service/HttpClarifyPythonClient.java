@@ -52,7 +52,8 @@ public class HttpClarifyPythonClient implements ClarifyPythonClient {
 
     public HttpClarifyPythonClient(ObjectMapper objectMapper,
                                    @Value("${verbot.python-base-url:http://localhost:8000}") String pythonBaseUrl,
-                                   @Value("${verbot.internal-key:}") String internalKey) {
+                                   @Value("${verbot.internal-key:}") String internalKey,
+                                   @Value("${verbot.internal-task-key:}") String internalTaskKey) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))
@@ -64,7 +65,8 @@ public class HttpClarifyPythonClient implements ClarifyPythonClient {
                 .requestFactory(requestFactory)
                 .build();
         this.objectMapper = objectMapper;
-        this.internalKey = internalKey;
+        this.internalKey = internalTaskKey == null || internalTaskKey.isBlank()
+                ? internalKey : internalTaskKey;
     }
 
     @Override

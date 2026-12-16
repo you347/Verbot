@@ -48,6 +48,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -131,6 +132,8 @@ class ClarifyDeps:
     schedule_resume: Optional[Callable[[dict[str, Any], dict[str, Any]], Any]] = None
     #: ``notify_parked(state)`` → 置 waiting_input（会话输入不锁；composer 仍可用）。
     notify_parked: Optional[Callable[[Mapping[str, Any]], Awaitable[None]]] = None
+    #: ``persist_message(payload)`` → clarify 卡/答案落库（Java ``/callback/clarify/messages``）。
+    persist_message: Optional[Callable[[dict[str, Any]], Awaitable[Any]]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -354,6 +357,116 @@ def _card_content(card: Mapping[str, Any], *, kind: str = "ask") -> str:
         lines.append(line)
     lines.append("可直接点选项、补充其他内容，或跳过（跳过按默认/假设继续）。")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# clarify 卡/答案落库（WB-3b D7 / WB-3d 接线）
+# ---------------------------------------------------------------------------
+
+
+def _clarify_request_id(task_id: int, card_id: str, kind: str, digest: str = "") -> str:
+    """确定性幂等键（uuid5，CHAR(36)）：重放/重复提交由 Java callback_dedup 吸收。"""
+    material = f"clarify:{task_id}:{card_id}:{kind}"
+    if digest:
+        material += f":{digest}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, material))
+
+
+def _answer_content(parsed: Mapping[str, Any], card: Mapping[str, Any]) -> str:
+    """答案正文（人读，落 ``conversation_logs``；不含 resume token 原文）。"""
+    asked = {
+        str(item.get("slot")): str(item.get("question") or "")
+        for item in card.get("questions") or ()
+        if isinstance(item, Mapping)
+    }
+    lines = ["澄清回答："]
+    for slot, value in (parsed.get("slot_patch") or {}).items():
+        lines.append(f"- 问：{asked.get(str(slot)) or slot}")
+        lines.append(f"  答：{value}")
+    other = str(parsed.get("other_text") or "").strip()
+    if other:
+        lines.append(f"- 其他补充：{other}")
+    if parsed.get("skip"):
+        lines.append("- 用户选择跳过（按默认/假设继续）")
+    if len(lines) == 1:
+        lines.append("- （未提供补充，按默认/假设继续）")
+    return "\n".join(lines)
+
+
+async def _persist(payload: dict[str, Any], deps: ClarifyDeps) -> None:
+    """best-effort 落库：失败只记日志，不影响挂起/续跑。"""
+    try:
+        if deps.persist_message is not None:
+            await deps.persist_message(payload)
+            return
+        from app.services.java_callback import get_java_callback_client
+
+        await get_java_callback_client().report_clarify_message(payload)
+    except Exception as exc:  # noqa: BLE001 - 落库失败不得拖垮澄清主链路
+        logger.warning(
+            "clarify 落库失败（kind=%s task_id=%s card_id=%s）：%s",
+            payload.get("kind"),
+            payload.get("task_id"),
+            payload.get("card_id"),
+            type(exc).__name__,
+        )
+
+
+async def _persist_card(
+    state: Mapping[str, Any],
+    card: Mapping[str, Any],
+    deps: ClarifyDeps,
+) -> None:
+    """落澄清卡：metadata 携带完整卡（含 resumeToken），刷新后提问板可恢复。"""
+    task_id = _state_task_id(state)
+    card_id = str(card.get("cardId") or "")
+    if not task_id or not card_id:
+        return
+    await _persist(
+        {
+            "task_id": task_id,
+            "request_id": _clarify_request_id(task_id, card_id, "card"),
+            "kind": "card",
+            "card_id": card_id,
+            "round": int(card.get("round") or 0),
+            "content": _card_content(card),
+            "metadata": dict(card),
+        },
+        deps,
+    )
+
+
+async def _persist_answer(
+    state: Mapping[str, Any],
+    card: Mapping[str, Any],
+    parsed: Mapping[str, Any],
+    token_hash: str,
+    decision_hash: str,
+    assumptions: Sequence[str],
+    deps: ClarifyDeps,
+) -> None:
+    """落答案：只存 token 哈希与决策枚举，不存可重放 token 原文。"""
+    task_id = _state_task_id(state)
+    card_id = str(card.get("cardId") or "")
+    if not task_id or not card_id:
+        return
+    await _persist(
+        {
+            "task_id": task_id,
+            "request_id": _clarify_request_id(
+                task_id, card_id, "answer", f"{token_hash}:{decision_hash}"
+            ),
+            "kind": "answer",
+            "card_id": card_id,
+            "round": int(card.get("round") or 0),
+            "content": _answer_content(parsed, card),
+            "decision_kind": _decision_kind(parsed),
+            "resume_token_hash": token_hash,
+            "slot_keys": sorted(str(slot) for slot in (parsed.get("slot_patch") or {})),
+            "assumption_note": "；".join(str(item) for item in assumptions) or None,
+        },
+        deps,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -631,6 +744,8 @@ async def _emit_card_once(
     deps: ClarifyDeps,
 ) -> bool:
     """同一 (task, round) 的卡**只发一次**（interrupt 续跑会重放节点开头，副作用需幂等）。"""
+    # 落库先于去重占位：即使后续中断/重放，Java 侧按确定性 request_id 去重，不会重复落行。
+    await _persist_card(state, card, deps)
     key = CLARIFY_CARD_EMIT_KEY.format(task_id=_state_task_id(state), round=card.get("round"))
     if not await _claim_once(key, deps):
         logger.info(
@@ -972,7 +1087,7 @@ async def clarify_node(
         )
         last_card = card
         asked_questions.extend(card["questions"])
-        await _emit_card_once(state, card, deps)
+        emitted = await _emit_card_once(state, card, deps)
         # WB-3d：clarify_requested（卡已创建；message_id 为引用位，见下方说明）。
         # D7 的 Python 落库端点未在本卡接线（SE-0 前端去重门禁未关闭），因此不伪造
         # conversation_logs message_id；card_id 已可完整定位卡片，接线后用真实 id 替换。
@@ -989,19 +1104,23 @@ async def clarify_node(
             },
             correlation_id=str(card["cardId"]),
         )
-        await remember_clarify_context(
-            task_id=_state_task_id(state),
-            user_id=int(state.get("user_id") or 0),
-            agent_id=int(state.get("agent_id") or 0),
-            session_id=_state_session_id(state),
-            card=card,
-            criteria=criterion_list,
-            # 版本号由 resume_clarify 独占递增；这里传 0，写入时取 max(旧值) 保持单调
-            version=0,
-            run_id=str(state.get("run_id") or ""),
-            deps=deps,
-        )
-        await _notify(state, parked=True, deps=deps)
+        # 续跑时 LangGraph 会从节点开头重放：卡已发过（emitted=False）说明这是重放，
+        # 不得再次写 awaiting 上下文，也不得再把任务状态改回 waiting_input（会覆盖
+        # 续跑方刚置回的 executing，导致任务终态回调无法落库、前端永远停在等待输入）。
+        if emitted:
+            await remember_clarify_context(
+                task_id=_state_task_id(state),
+                user_id=int(state.get("user_id") or 0),
+                agent_id=int(state.get("agent_id") or 0),
+                session_id=_state_session_id(state),
+                card=card,
+                criteria=criterion_list,
+                # 版本号由 resume_clarify 独占递增；这里传 0，写入时取 max(旧值) 保持单调
+                version=0,
+                run_id=str(state.get("run_id") or ""),
+                deps=deps,
+            )
+            await _notify(state, parked=True, deps=deps)
         logger.info(
             "clarify 挂起等待用户补充：task_id=%s round=%s questions=%s",
             _state_task_id(state),
@@ -1072,6 +1191,11 @@ async def clarify_node(
                 await _emit(state, role="assistant", content=notice, metadata=None, deps=deps)
                 logger.info("clarify 其他补充产生新意图（开新轮并已显式通知）：%s", intents)
 
+        # 本轮回答落库（user 侧证据）：与 clarify_resumed 语义事件同源，失败不阻断续跑。
+        await _persist_answer(
+            state, card, parsed, token_hash, decision_hash, assumptions, deps
+        )
+
         draft_map = _merge_slots(draft_map, answers)
         evaluation = await _evaluate_with_memory(state, draft_map, criterion_list, base_context, deps)
         _log_memory_hits(evaluation)
@@ -1105,6 +1229,16 @@ async def clarify_node(
             status=STATUS_RESOLVED,
             deps=deps,
         )
+    # 评估器自动解析的槽位（记忆命中 / 安全默认）同样属于已确认事实：并入 answers，
+    # 供执行提示词显式注入，避免「记忆里已有答案但执行阶段依然不知道」。
+    for route in evaluation.get("routes") or ():
+        slot = str(route.get("slot") or "").strip()
+        if not slot or slot in answers:
+            continue
+        if route.get("route") == clarify_evaluator.ROUTE_SAFE_DEFAULT:
+            value = route.get("default_if_skipped")
+            if value not in (None, ""):
+                answers[slot] = value
     return {
         "clarify_need": False,
         "clarify_round": round_no,

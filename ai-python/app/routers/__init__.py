@@ -19,8 +19,14 @@ from fastapi import APIRouter
 from app.routers import agent_draft, internal, sidebar, voice, ws
 
 #: HTTP 路由（供 app/main.py 注册）；WebSocket 路由由 ws.router 单独注册。
+#: ``internal.py`` / ``sidebar.py`` 各按密钥域拆成两个 router（任务 / 回调，M-04）。
 http_routers: tuple[APIRouter, ...] = (
-    internal.router, sidebar.router, agent_draft.router, voice.router,
+    internal.router,
+    internal.task_router,
+    sidebar.router,
+    sidebar.task_router,
+    agent_draft.router,
+    voice.router,
 )
 
 #: WebSocket 路由（P2 起为两个端点：``/ws/agent_status`` 状态推送 + ``/ws/voice_stream`` 流式语音，

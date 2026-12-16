@@ -171,9 +171,9 @@ npm run dev
 
 ### 第五步：首次登录与演示数据
 
-打开 `http://localhost:5175` 后先登录：支持账号密码 / 手机验证码 / 邮箱验证码。验证码 6 位、5 分钟有效，同一手机号/邮箱 60 秒内不可重发。本地演示可用 `database/seed.sql` 的 `demo` 账号（邮箱 `demo@example.com`；收邮箱验证码需配置 SMTP，见 `backend-java` 的 `application-dev.yml`；口令出处见 `doc/电子规划/p1/wave1-报告/T5-报告.md` §九，本文不复述）。
+打开 `http://localhost:5175` 后先登录：支持账号密码 / 手机验证码 / 邮箱验证码。验证码 6 位、5 分钟有效，同一手机号/邮箱 60 秒内不可重发。本地开发需要演示账号时，先执行一次 `.\scripts\setup-demo.ps1`——它会导入 `database/demo/seed-demo.sql`（演示用户 / API Key / Agent「百炼助手」/ 工具绑定 / user_settings），再把演示工作区路径改写为本机 `demo-workspace/`；随后可用 `demo` 账号登录（邮箱 `demo@example.com`；收邮箱验证码需配置 SMTP，见 `backend-java` 的 `application-dev.yml`；口令出处见 `doc/电子规划/p1/wave1-报告/T5-报告.md` §九，本文不复述）。
 
-注册页当前要求手机验证码，但短信通道尚未接入（调用会返回明确的未实现提示）；新机器首次使用建议走演示账号。`demo` 账号只用于本地演示，正式环境必须修改或删除。`database/seed.sql` 还内置演示 Agent「百炼助手」，导入后执行一次 `.\scripts\setup-demo.ps1`，把演示工作区路径改写为本机 `demo-workspace/`。
+演示数据已从 `database/seed.sql` 拆出，**发布安装包默认不导入**（避免随包发布默认凭据）。桌面安装包以 `prod` profile 启动（`application-prod.yml`：仅监听 `127.0.0.1`、关闭 SQL 参数日志与 Swagger），首次启动用本机验证码注册：`send-code` 会把验证码直接回显给本机前端并自动填入（`VERBOT_AUTH_LOCAL_CODE_ENABLED=true`，仅回环请求生效）。开发环境仍使用 dev profile；短信通道属 P3，未接入。
 
 语音与实时链路：ASR/TTS 与 WebSocket 由前端直连 Python `:8000`（业务 REST 仍走 Java `:8082`）；WebSocket 建连前先经 Java `POST /api/v1/ws-ticket` 取一次性 ticket，断线按指数退避重连，重连后调 `GET /api/v1/agents/status` 全量恢复。
 

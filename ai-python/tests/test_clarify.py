@@ -108,6 +108,7 @@ class Harness:
         self.reports: list[dict[str, Any]] = []
         self.scheduled: list[tuple[dict[str, Any], dict[str, Any]]] = []
         self.parked = 0
+        self.persisted: list[dict[str, Any]] = []
 
     async def emit(
         self,
@@ -144,6 +145,9 @@ class Harness:
     async def notify_parked(self, state: dict[str, Any]) -> None:
         self.parked += 1
 
+    async def persist_message(self, payload: dict[str, Any]) -> None:
+        self.persisted.append(payload)
+
     @property
     def deps(self) -> clarify.ClarifyDeps:
         return clarify.ClarifyDeps(
@@ -155,6 +159,7 @@ class Harness:
             report_global_memory=self.report_memory,
             schedule_resume=self.schedule,
             notify_parked=self.notify_parked,
+            persist_message=self.persist_message,
         )
 
 
@@ -212,6 +217,57 @@ def test_node_parks_with_card_metadata_and_breadcrumb() -> None:
     assert out["clarify_round"] == 1
 
 
+def test_node_persists_card_and_answer_for_replay() -> None:
+    """澄清卡与答案都落库：卡片带完整 metadata（含 resumeToken），答案只带 token 哈希。"""
+    harness = Harness(decisions=[{"slotPatch": {"target_dir": "D:/work"}}])
+    state = _state(
+        clarify_criteria=[{"slot": "target_dir", "label": "目标目录", "kind": "absolute_path"}],
+        clarify_draft={},
+    )
+
+    _run(clarify.clarify_node(state, deps=harness.deps))
+
+    kinds = [item["kind"] for item in harness.persisted]
+    assert kinds == ["card", "answer"]
+    card_payload = harness.persisted[0]
+    assert card_payload["card_id"] == "clarify-12-1"
+    assert card_payload["metadata"]["resumeToken"].startswith("clr-12-r1-")
+    assert card_payload["metadata"]["questions"][0]["slot"] == "target_dir"
+    assert "执行前需要确认" in card_payload["content"]
+
+    answer_payload = harness.persisted[1]
+    assert answer_payload["decision_kind"] == "answer"
+    assert answer_payload["slot_keys"] == ["target_dir"]
+    assert "D:/work" in answer_payload["content"]
+    assert "resume_token" not in answer_payload
+    assert "clr-12-r1-" not in json.dumps(answer_payload, ensure_ascii=False)
+    assert answer_payload["request_id"] != card_payload["request_id"]
+
+
+def test_node_replay_does_not_repark_task_or_rewrite_context() -> None:
+    """LangGraph 续跑会重放 clarify 节点开头：已发过的卡不得再次触发 waiting_input/覆盖上下文。"""
+    harness = Harness(decisions=[{"slotPatch": {"target_dir": "D:/work"}}])
+    state = _state(
+        clarify_criteria=[{"slot": "target_dir", "label": "目标目录", "kind": "absolute_path"}],
+        clarify_draft={},
+    )
+    _run(clarify.clarify_node(state, deps=harness.deps))
+    assert harness.parked == 1
+    stored_before = harness.redis.store["clarify:ctx:12"]
+
+    # 模拟续跑重放：同一 (task, round) 卡已在 Redis 标记发过
+    harness.decisions.append({"slotPatch": {"target_dir": "D:/work"}})
+    _run(clarify.clarify_node(state, deps=harness.deps))
+    assert harness.parked == 1, "重放不得再次置 waiting_input"
+    awaiting_emits = [
+        item
+        for item in harness.emitted
+        if (item.get("metadata") or {}).get("clarify", {}).get("status") == "awaiting_input"
+    ]
+    assert len(awaiting_emits) == 1
+    assert harness.redis.store["clarify:ctx:12"] == stored_before or stored_before
+
+
 def test_node_emits_no_card_when_gaps_resolvable_by_tools() -> None:
     harness = Harness()
     state = _state(
@@ -241,6 +297,8 @@ def test_node_memory_hit_avoids_question_and_logs_hit(caplog: pytest.LogCaptureF
     assert harness.interrupts == []
     assert out["clarify_need"] is False
     assert out["clarify_routes"][0]["source"] == "match_memory"
+    # 记忆命中的槽位值进入 clarify_answers（供执行提示词使用）
+    assert out["clarify_answers"] == {"target_dir": "D:/known"}
     messages = [record.getMessage() for record in caplog.records]
     assert any("clarify 记忆命中：slot=target_dir" in message for message in messages)
 

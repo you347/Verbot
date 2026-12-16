@@ -1,8 +1,8 @@
 /**
- * 本文件用途：WB-19 Stage C3 团队模板前端门禁（readFileSync + regex，不 import .vue）。
+ * 本文件用途：WB-19 Stage C3 团队模板前端门禁（类型门禁 + API 端点门禁）。
  * 依据：WB-19 卡 §3/§4/§5 —— 个人模板保存/加载复用既有团队确认链路；
- *       VITE_TEAM_ENABLED 门控沿用；加载模板不确认、不执行；列表显示来源任务/使用次数/最近使用。
- * 说明：本文件是静态门禁 + 类型门禁，不是浏览器/真后端 E2E；真 E2E 由主控执行。
+ *       加载模板不确认、不执行；列表显示来源任务/使用次数/最近使用。
+ * 说明：模板 UI 入口原在任务详情抽屉内；抽屉整体下线后本文件只保留 API/类型契约门禁。
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
@@ -16,28 +16,7 @@ import type {
 } from '@/api/teamTemplate'
 import type { TeamPlanMember, TeamPlanV1 } from '@/api/task'
 
-const DRAWER = readFileSync(
-  new URL('../src/components/workbench/TaskDrawer.vue', import.meta.url),
-  'utf8'
-)
-
 const API = readFileSync(new URL('../src/api/teamTemplate.ts', import.meta.url), 'utf8')
-
-/** 截取两个锚点之间的源码，便于断言「某个函数体内调了什么」。 */
-function between(start: string, end: string): string {
-  const from = DRAWER.indexOf(start)
-  const to = DRAWER.indexOf(end, from)
-  expect(from).toBeGreaterThan(-1)
-  expect(to).toBeGreaterThan(from)
-  return DRAWER.slice(from, to)
-}
-
-const save_body = between(
-  'async function handle_team_save_template()',
-  'async function handle_team_load_template('
-)
-const load_body = between('async function handle_team_load_template(', 'function on_keydown(')
-const open_body = between('function open_team_plan()', 'async function handle_team_propose()')
 
 describe('WB-19 api/teamTemplate.ts · 模板端点（additive，owner-only）', () => {
   it('六个端点与类型齐全；POST 保存不提交 plan', () => {
@@ -97,55 +76,5 @@ describe('WB-19 api/teamTemplate.ts · 模板端点（additive，owner-only）',
     expect(update.plan?.members[0].key).toBe('m1')
     expect(used.use_count).toBe(3)
     expect(deleted.deleted).toBe(true)
-  })
-})
-
-describe('WB-19 TaskDrawer · 保存为模板（确认成功后）', () => {
-  it('沿用 VITE_TEAM_ENABLED 门控；打开弹窗拉取个人模板', () => {
-    expect(DRAWER).toContain('VITE_TEAM_ENABLED')
-    expect(DRAWER).toContain("const team_enabled = team_flag === 'true'")
-    expect(open_body).toContain('void load_team_templates()')
-    expect(open_body).not.toContain('confirmTeamPlan')
-  })
-
-  it('只有确认后才出现保存区；保存请求只传 task_id/name/description', () => {
-    expect(DRAWER).toContain('data-wb19-team-save')
-    expect(DRAWER).toContain('data-wb19-team-save-submit')
-    expect(DRAWER).toMatch(/v-if="team_confirmed && team_confirmed\.length"[\s\S]{0,400}data-wb19-team-save/)
-    expect(save_body).toContain('await createTeamTemplate({')
-    expect(save_body).toContain('task_id: task.id')
-    expect(save_body).toContain('name,')
-    expect(save_body).toContain('description: team_template_description.value.trim() || null')
-    expect(save_body).not.toContain('plan:')
-    expect(save_body).not.toMatch(/confirmTeamPlan\(/)
-    expect(save_body).not.toMatch(/startTeamRun\(/)
-  })
-})
-
-describe('WB-19 TaskDrawer · 从模板加载只预填预览', () => {
-  it('加载调详情 + use 计数，填入 brief/成员/预算/依赖；不确认/不执行', () => {
-    expect(DRAWER).toContain('data-wb19-team-load')
-    expect(load_body).toContain('await getTeamTemplate(template_id)')
-    expect(load_body).toContain('team_rows_from_plan(result.plan)')
-    expect(load_body).toContain('team_rows.value = rows')
-    expect(load_body).toContain('team_brief.value = String(result.plan.brief')
-    expect(load_body).toContain('markTeamTemplateUsed(template_id)')
-    expect(load_body).not.toContain('confirmTeamPlan')
-    expect(load_body).not.toContain('startTeamRun')
-    expect(load_body).not.toContain('proposeTeamPlan')
-  })
-
-  it('模板列表显示来源任务/使用次数/最近使用', () => {
-    expect(DRAWER).toContain('data-wb19-team-template')
-    expect(DRAWER).toContain('tpl.source_task_id')
-    expect(DRAWER).toContain('tpl.use_count')
-    expect(DRAWER).toContain('tpl.last_used_at')
-    expect(DRAWER).toContain('从模板加载')
-  })
-
-  it('确认链路仍是唯一 confirm 调用点（模板不新增自动执行）', () => {
-    expect(DRAWER.match(/confirmTeamPlan\(/g)?.length).toBe(1)
-    expect(DRAWER.match(/startTeamRun\(/g)?.length).toBe(1)
-    expect(DRAWER).not.toContain('teamTemplates/execute')
   })
 })

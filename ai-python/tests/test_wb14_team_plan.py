@@ -116,7 +116,7 @@ def _member(
         "agent_id": agent_id if agent_id is not None else ((index % 3) + 1),
         "description": description if description is not None else f"成员任务 {index}",
         "depends_on": depends_on if depends_on is not None else [],
-        "budget": budget if budget is not None else 1000,
+        "budget": budget if budget is not None else 20000,
         "tool_allowlist": tool_allowlist if tool_allowlist is not None else [],
         "permission_mode": permission_mode,
         "isolation": isolation,
@@ -226,18 +226,18 @@ def test_endpoint_flag_disabled_returns_team_disabled(
 
 def test_valid_three_member_plan(monkeypatch: pytest.MonkeyPatch) -> None:
     members = [
-        _member(0, key="m1", agent_id=1, budget=8000),
-        _member(1, key="m2", agent_id=2, depends_on=["m1"], budget=10000),
-        _member(2, key="m3", agent_id=3, depends_on=["m1", "m2"], budget=4000),
+        _member(0, key="m1", agent_id=1, budget=20000),
+        _member(1, key="m2", agent_id=2, depends_on=["m1"], budget=24000),
+        _member(2, key="m3", agent_id=3, depends_on=["m1", "m2"], budget=20000),
     ]
-    plan = _call(monkeypatch, [_plan_json(members=members)], remaining_budget=30000)
+    plan = _call(monkeypatch, [_plan_json(members=members)], remaining_budget=64000)
 
     assert plan.version == "team_plan_v1"
     assert plan.brief.startswith("团队目标")
     assert [m.key for m in plan.members] == ["m1", "m2", "m3"]
     assert plan.members[1].depends_on == ("m1",)
     assert plan.members[2].depends_on == ("m1", "m2")
-    assert sum(m.budget for m in plan.members) == 22000
+    assert sum(m.budget for m in plan.members) == 64000
     # 卡 §2 冻结的成员键全部输出
     dumped = plan.to_dict()["members"][0]
     for key in (
@@ -396,20 +396,20 @@ def test_non_positive_budget_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_budget_sum_over_remaining_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    members = [_member(0, budget=20000), _member(1, budget=20000)]
+    members = [_member(0, budget=30000), _member(1, budget=30000)]
     _expect_invalid(
         monkeypatch,
         _plan_json(members=members),
-        remaining_budget=30000,
+        remaining_budget=50000,
         needle="超过父任务剩余预算",
     )
 
 
 def test_budget_sum_equals_remaining_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     """边界：Σ成员预算 == 父剩余 允许（仅超出才拒绝）。"""
-    members = [_member(0, budget=1), _member(1, budget=999)]
-    plan = _call(monkeypatch, [_plan_json(members=members)], remaining_budget=1000)
-    assert sum(member.budget for member in plan.members) == 1000
+    members = [_member(0, budget=20000), _member(1, budget=20000)]
+    plan = _call(monkeypatch, [_plan_json(members=members)], remaining_budget=40000)
+    assert sum(member.budget for member in plan.members) == 40000
 
 
 def test_remaining_budget_none_allows_any_sum(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,7 +530,7 @@ def test_prompt_contains_input_and_catalog_without_secrets(
         generate_team_plan(
             input_text="调研竞品",
             agents=AGENTS,
-            remaining_budget=30000,
+            remaining_budget=64000,
             instruction="优先只读",
         )
     )
@@ -543,7 +543,7 @@ def test_prompt_contains_input_and_catalog_without_secrets(
     assert "调研竞品" in user_text
     assert "agent_id=1" in user_text and "researcher" in user_text
     assert "tools=web_search" in user_text
-    assert "30000" in user_text
+    assert "64000" in user_text
     assert "优先只读" in user_text
     combined = system_text + user_text
     assert "sk-" not in combined
@@ -618,7 +618,7 @@ def test_endpoint_returns_validated_team_plan(
             "user_id": 1,
             "input_text": "调研竞品并输出评审报告",
             "workspace_path": "C:/tmp/ws",
-            "remaining_budget": 30000,
+            "remaining_budget": 64000,
             "instruction": "",
             "agents": [
                 {"agent_id": 1, "name": "researcher", "skills": ["web_search"]},

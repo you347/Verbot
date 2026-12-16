@@ -512,9 +512,11 @@ public class TaskServiceImpl implements TaskService {
         task.setPermissionMode(permissionMode);
         task.setWorkspacePath(canonicalWorkspace);
         task.setAttachments(serializeAttachments(request.getAttachments()));
-        // 2026-12-13：任务 token 预算功能已移除（用户要求）；新任务一律不设上限。
-        // 保留 token_budget 列兼容历史数据与只读统计，但不再写入新预算。
-        task.setTokenBudget(null);
+        // 2026-12-13：默认任务 token 预算功能已移除（用户要求）：不再读取用户默认预算，
+        // 普通请求（未显式传 token_budget）一律不设上限。
+        // 2026-12-16：调用方显式传入正整数 token_budget（API/评测契约）时仍按请求生效。
+        Integer explicitBudget = request.getTokenBudget();
+        task.setTokenBudget(explicitBudget != null && explicitBudget > 0 ? explicitBudget : null);
         task.setStatus(STATUS_CREATED);
         task.setRetryCount(0);
         task.setCreatedAt(now);

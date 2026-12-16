@@ -11,9 +11,16 @@
  *   - 全部展开/收起同样视为手动操作（pinned）。
  */
 import { computed, ref, watch } from 'vue'
-import ThinkingChain from './ThinkingChain.vue'
+import CommandBlock from './CommandBlock.vue'
 import ToolCallCard from './ToolCallCard.vue'
-import { derive_execution_groups, derive_phase_label } from './executionTree'
+import {
+  derive_execution_groups,
+  derive_phase_label,
+  execution_counts,
+  is_command_tool,
+  is_tool_step,
+  summarize_execution_counts
+} from './executionTree'
 import type { ToolPermissionRequest } from '@/stores/task'
 import type { TaskStepVerification } from '@/api/task'
 import type { WorkbenchStep } from './types'
@@ -81,7 +88,12 @@ const total_duration = computed(() => {
   return props.duration
 })
 
-/** L1 标题：运行中显示当前意图（任务态 planning/retrying 优先）；失败外露；完成汇总步数 */
+/** 整条执行链的真实工具计数（顶部摘要用） */
+const summary_counts = computed(() => execution_counts(props.steps))
+/** 截图同款顶部摘要：「已修改 1 个文件，执行 14 条命令」 */
+const summary_text = computed(() => summarize_execution_counts(summary_counts.value))
+
+/** L1 标题：运行中显示当前意图（任务态 planning/retrying 优先）；失败外露；完成汇总动作 */
 const head_label = computed(() => {
   if (props.is_thinking) {
     const derived = derive_phase_label(props.steps, true)
@@ -89,8 +101,39 @@ const head_label = computed(() => {
     return derived || '正在思考'
   }
   if (failed_count.value > 0) return `执行链 · ${failed_count.value} 步失败`
-  return `已完成 ${total_count.value} 步`
+  return summary_text.value || `已完成 ${total_count.value} 步`
 })
+
+/** 模型真实思考块（无工具步骤的 output_result 原文；缺失时回退描述） */
+const reasoning_blocks = computed(() =>
+  [...props.steps]
+    .sort((a, b) => a.step_order - b.step_order || a.id - b.id)
+    .filter((step) => !is_tool_step(step))
+    .map((step) => {
+      const raw = String(step.output_result ?? '').trim()
+      return {
+        id: step.id,
+        text: raw || String(step.description ?? '').trim()
+      }
+    })
+    .filter((item) => item.text.length > 0)
+)
+
+/** 顶层「思考」块折叠态（默认展开，对齐截图；用户可收起） */
+const think_open = ref(true)
+function toggle_think(): void {
+  think_open.value = !think_open.value
+}
+
+/** 树体只渲染含工具卡的组（思考已统一收进顶部「思考」块，避免重复） */
+const visible_groups = computed(() =>
+  groups.value.filter((group) => group.cards.length > 0 || group.failed_count > 0)
+)
+
+/** 该步骤是否渲染为命令执行块（shell_exec / code_exec） */
+function is_command_step(step: WorkbenchStep): boolean {
+  return is_command_tool(step.tool_used)
+}
 
 /** L1 右侧读数：只放真实读数 */
 const head_meta = computed(() =>
@@ -246,8 +289,39 @@ function approval_label(status: string): string {
     <!-- 树体：左侧引导线表达层级，不再套卡片 -->
     <div class="tree__body" :class="{ 'is-collapsed': !tree_open }">
       <div class="tree__inner">
+        <!-- 思考块：汇总模型真实思考原文（截图同款「思考」折叠块） -->
+        <section v-if="reasoning_blocks.length" class="think" :class="{ 'is-open': think_open }">
+          <button
+            type="button"
+            class="think__head"
+            :aria-expanded="think_open"
+            @click="toggle_think"
+          >
+            <svg class="think__chevron" :class="{ 'is-open': think_open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+            <span class="think__icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 1.8v12.4M3.2 4.2l9.6 7.6M12.8 4.2l-9.6 7.6" />
+                <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <span class="think__label">思考</span>
+            <span class="think__meta">{{ reasoning_blocks.length }} 段</span>
+          </button>
+          <div class="think__body" :class="{ 'is-collapsed': !think_open }">
+            <div class="think__inner">
+              <div
+                v-for="item in reasoning_blocks"
+                :key="`think-${item.id}`"
+                class="think__block"
+              >{{ item.text }}</div>
+            </div>
+          </div>
+        </section>
+
         <section
-          v-for="group in groups"
+          v-for="group in visible_groups"
           :key="group.id"
           class="tnode"
           :class="[
@@ -285,14 +359,6 @@ function approval_label(status: string): string {
           <!-- 组体：L3 步骤 / 工具行；L4 由子组件内部承载 -->
           <div class="tnode__body" :class="{ 'is-collapsed': !group_is_open(group.id) }">
             <div class="tnode__inner">
-              <!-- 组内思考（L3）：真实模型输出的进度摘要；L4 全文默认收起 -->
-              <ThinkingChain
-                v-if="group.reasoning.length"
-                embedded
-                :steps="group.reasoning"
-                :is_thinking="false"
-              />
-
               <!-- 工具行（L3）：每次工具调用一行（flat 变体：无边框卡片，只留左引导线） -->
               <template v-if="group.cards.length">
                 <div v-for="card in group.cards" :key="card.step.id" class="tnode__tool">
@@ -304,7 +370,21 @@ function approval_label(status: string): string {
                   >
                     {{ approval_label(card.approval.status) }}
                   </span>
+                  <!-- 命令执行：渲染截图同款终端命令块（$ command + 输出） -->
+                  <CommandBlock
+                    v-if="is_command_step(card.step)"
+                    :tool="card.step.tool_used"
+                    :description="card.step.description"
+                    :status="card.step.status"
+                    :duration_ms="card.step.duration_ms"
+                    :progress="live_step_order === card.step.step_order ? live_progress : null"
+                    :input_params="card.step.input_params"
+                    :output_result="card.step.output_result"
+                    :tags="card.step.tags"
+                    :verification="verifications.get(card.step.step_order) ?? null"
+                  />
                   <ToolCallCard
+                    v-else
                     variant="flat"
                     :tool="card.step.tool_used"
                     :description="card.step.description"
@@ -459,6 +539,90 @@ function approval_label(status: string): string {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* ------------------------------ 思考块（截图同款） ------------------------------ */
+.think {
+  min-width: 0;
+  margin-bottom: 4px;
+}
+.think__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 2px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--text-2, #b4b4b4);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.think__head:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text, #ececec);
+}
+.think__head:focus-visible {
+  outline: 2px solid var(--ring, rgba(255, 255, 255, 0.3));
+  outline-offset: 1px;
+}
+.think__chevron {
+  flex: none;
+  color: var(--text-4, #7a7a7a);
+  transition: transform 160ms ease;
+}
+.think__chevron.is-open {
+  transform: rotate(90deg);
+}
+.think__icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-3, #9b9b9b);
+}
+.think__label {
+  font-size: var(--fs-sm, 13px);
+  font-weight: var(--fw-medium, 500);
+  color: var(--text, #ececec);
+}
+.think__meta {
+  font-size: var(--fs-xs, 12px);
+  color: var(--text-3, #9b9b9b);
+}
+.think__body {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.1, 0.9, 0.2, 1),
+    opacity 160ms ease;
+}
+.think__body.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.think__inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+.think__block {
+  padding: 12px 14px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface-2, #2b2b2b);
+  color: var(--text-2, #b4b4b4);
+  font-size: var(--fs-sm, 13px);
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 /* ------------------------------ L2 ------------------------------ */

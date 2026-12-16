@@ -22,6 +22,10 @@ tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 安装包内嵌前端：编译期把 frontend/dist 打进二进制，运行时在 5175 提供静态服务。
+# 这样桌面安装包不依赖外部 Vite/容器，主窗口与 pet 窗口继续按既有 URL 加载。
+include_dir = "0.7"
+tiny_http = "0.12"
 
 # 仅 Windows 使用：GetCursorPos（§4.1 命中轮询）与 WS_EX_NOACTIVATE（§6 三级兜底）。
 # 版本与 tauri 2.12.5 传递依赖一致（0.62.2），确保 HWND 类型可直接互传。

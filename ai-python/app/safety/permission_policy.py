@@ -99,6 +99,10 @@ DEFAULT_TOOL_CAPABILITIES: Mapping[str, Capability] = MappingProxyType(
         "browser": Capability.NETWORK,
         "ask_user": Capability.READ,
         "todo": Capability.READ,
+        # 桌宠动作只驱动前端浮窗（表情/气泡/位移），无文件、网络或执行副作用
+        "pet_emote": Capability.READ,
+        "pet_say": Capability.READ,
+        "pet_move": Capability.READ,
         "kwey_search": Capability.READ,
         "kwey_read": Capability.READ,
         "kwey_write": Capability.EXTERNAL,

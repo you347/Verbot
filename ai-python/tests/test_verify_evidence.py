@@ -351,11 +351,11 @@ def test_office_read_skips_verification() -> None:
     assert run(verify_tool_result_async("office_read", True, "ok", {}, {})) is None
 
 
-def test_office_blocked_tool_blocks_completion() -> None:
+def test_office_blocked_tool_does_not_block_completion() -> None:
     blocked = verification_for_blocked_tool("office_docx_write", "用户拒绝执行（操作许可）")
     assert blocked is not None
-    assert blocked.status == "failed"
-    assert blocked.blocks_completion is True
+    assert blocked.status == "blocked"
+    assert blocked.blocks_completion is False
 
 
 # ---------------------------------------------------------------------------

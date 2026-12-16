@@ -98,11 +98,23 @@ class TestHealth:
         # R-13 additive：差集为 [] 表示 skills 与 registry 一致
         assert body["data"]["tool_binding_gaps"] == []
 
-    def test_openapi_schema_is_served(self) -> None:
-        with TestClient(app) as client:
+    def test_openapi_schema_is_served_when_explicitly_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """P1（M-03）：文档端点默认关闭；显式打开时才对外提供 OpenAPI 契约。"""
+        from app.main import create_app
+
+        monkeypatch.setattr(settings, "api_docs_enabled", True)
+        fresh_app = create_app()
+        with TestClient(fresh_app) as client:
             response = client.get("/openapi.json")
         assert response.status_code == 200
         assert response.json()["info"]["title"] == "Verbot Python Internal API"
+
+    def test_openapi_and_docs_are_hidden_by_default(self) -> None:
+        """P1（M-03）：默认不暴露 /openapi.json、/docs、/redoc。"""
+        with TestClient(app) as client:
+            assert client.get("/openapi.json").status_code == 404
+            assert client.get("/docs").status_code == 404
+            assert client.get("/redoc").status_code == 404
 
     def test_unknown_path_uses_unified_error_body(self) -> None:
         with TestClient(app) as client:
@@ -183,6 +195,14 @@ class TestInternalKeyGuard:
         },
     }
 
+    @pytest.fixture(autouse=True)
+    def _reset_key_domains(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """默认置空两把域钥匙：走 ``internal_key`` 回退（兼容旧部署语义）。"""
+        from pydantic import SecretStr
+
+        monkeypatch.setattr(settings, "internal_task_key", SecretStr(""))
+        monkeypatch.setattr(settings, "internal_callback_key", SecretStr(""))
+
     def test_missing_internal_key_is_forbidden(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from pydantic import SecretStr
 
@@ -206,6 +226,101 @@ class TestInternalKeyGuard:
 
         assert response.status_code == 403
         assert response.json()["code"] == 40301
+
+    def test_public_source_is_forbidden_even_with_valid_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P1（M-04）：来源不是回环/私网时，密钥正确也不放行。"""
+        from pydantic import SecretStr
+
+        monkeypatch.setattr(settings, "internal_key", SecretStr("unit-test-key"))
+        monkeypatch.setattr(settings, "internal_allow_private_network", True)
+        with TestClient(app, client=("203.0.113.9", 40000)) as client:
+            response = client.post(
+                "/api/v1/tasks/execute",
+                json=self._EXECUTE_BODY,
+                headers={"X-Internal-Key": "unit-test-key"},
+            )
+
+        assert response.status_code == 403
+        assert response.json()["code"] == 40301
+
+    def _configure_domain_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic import SecretStr
+
+        monkeypatch.setattr(settings, "internal_key", SecretStr("main-key"))
+        monkeypatch.setattr(settings, "internal_task_key", SecretStr("task-key"))
+        monkeypatch.setattr(settings, "internal_callback_key", SecretStr("callback-key"))
+
+    def test_task_key_cannot_call_callback_channel(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """M-04 密钥分域：任务钥匙不能调记忆检索等回调域端点，主钥也不再万能。"""
+        self._configure_domain_keys(monkeypatch)
+        with TestClient(app) as client:
+            by_task = client.post(
+                "/api/v1/memories/search",
+                json={},
+                headers={"X-Internal-Key": "task-key"},
+            )
+            by_main = client.post(
+                "/api/v1/memories/search",
+                json={},
+                headers={"X-Internal-Key": "main-key"},
+            )
+
+        assert by_task.status_code == 403
+        assert by_main.status_code == 403
+
+    def test_callback_key_cannot_call_task_channel(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """M-04 密钥分域：回调钥匙不能下发任务执行，主钥同样被拒。"""
+        self._configure_domain_keys(monkeypatch)
+        with TestClient(app) as client:
+            by_callback = client.post(
+                "/api/v1/tasks/execute",
+                json=self._EXECUTE_BODY,
+                headers={"X-Internal-Key": "callback-key"},
+            )
+            by_main = client.post(
+                "/api/v1/tasks/execute",
+                json=self._EXECUTE_BODY,
+                headers={"X-Internal-Key": "main-key"},
+            )
+
+        assert by_callback.status_code == 403
+        assert by_main.status_code == 403
+
+    def test_callback_key_passes_callback_channel(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """回调钥匙可进入回调域：空请求体触发 400（参数校验），说明鉴权已通过。"""
+        self._configure_domain_keys(monkeypatch)
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/memories/search",
+                json={},
+                headers={"X-Internal-Key": "callback-key"},
+            )
+
+        assert response.status_code == 400
+
+    def test_domain_keys_fall_back_to_main_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """未配置域钥匙时回退主钥：旧部署（只有 INTERNAL_KEY）行为不变。"""
+        from pydantic import SecretStr
+
+        monkeypatch.setattr(settings, "internal_key", SecretStr("unit-test-key"))
+        with TestClient(app) as client:
+            # 空请求体必然 400（统一响应体把参数校验映射为 400）：
+            # 能走到参数校验，说明鉴权（回退主钥）已通过。
+            task_resp = client.post(
+                "/api/v1/tasks/execute",
+                json={},
+                headers={"X-Internal-Key": "unit-test-key"},
+            )
+            callback_resp = client.post(
+                "/api/v1/memories/search",
+                json={},
+                headers={"X-Internal-Key": "unit-test-key"},
+            )
+
+        assert task_resp.status_code == 400
+        assert callback_resp.status_code == 400
 
     def test_valid_key_reaches_orchestrator_and_returns_running(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

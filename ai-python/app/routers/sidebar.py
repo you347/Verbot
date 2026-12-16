@@ -31,15 +31,22 @@ from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from app.routers.internal import require_internal_key
+from app.routers.internal import require_internal_callback_key, require_internal_task_key
 from app.schemas.common import InternalResponse
 
 logger = logging.getLogger(__name__)
 
+# 集成状态/派发属回调域；只读终端能执行命令，归任务/执行域（M-04 密钥分域）。
 router = APIRouter(
     prefix="/api/v1",
     tags=["sidebar"],
-    dependencies=[Depends(require_internal_key)],
+    dependencies=[Depends(require_internal_callback_key)],
+)
+
+task_router = APIRouter(
+    prefix="/api/v1",
+    tags=["sidebar"],
+    dependencies=[Depends(require_internal_task_key)],
 )
 
 
@@ -270,7 +277,7 @@ async def kwey_note(path: Annotated[str, Query(min_length=1, max_length=500)]) -
 # ---------------------------------------------------------------------------
 
 
-@router.post("/terminal/exec", response_model=InternalResponse, summary="工作区只读终端")
+@task_router.post("/terminal/exec", response_model=InternalResponse, summary="工作区只读终端")
 async def terminal_exec(payload: TerminalExecRequest) -> InternalResponse:
     """在 Docker 执行沙箱中运行 shell 命令（工作区只读挂载）。"""
     from sandbox.runner import get_sandbox_executor

@@ -318,7 +318,7 @@ class TeamPlanRealDbTest {
             member.setRole("角色-" + key);
             member.setAgentId(1L);
             member.setDescription("成员 " + key);
-            member.setBudget(1000);
+            member.setBudget(TeamPlanService.MIN_MEMBER_BUDGET);
             member.setIsolation("shared");
             members.add(member);
         }

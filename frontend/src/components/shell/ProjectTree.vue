@@ -323,7 +323,9 @@ watch(
       <ProjectSearchHost :groups="search_groups" @select="on_search_select" />
     </div>
 
-    <p v-if="project_store.loading && !project_store.projects.length" class="pt__empty">加载中…</p>
+    <!-- 项目/会话列表独立滚动：侧栏整栏不再出现滚轮 -->
+    <div class="pt__list">
+      <p v-if="project_store.loading && !project_store.projects.length" class="pt__empty">加载中…</p>
 
     <div v-for="group in project_store.tree" :key="group.project.id" class="pt__proj">
       <ProjectActiveFx
@@ -383,6 +385,7 @@ watch(
     <p v-if="project_store.loaded && !project_store.projects.length" class="pt__empty">
       还没有项目，点右上角 + 创建一个本地项目
     </p>
+  </div>
 
     <Teleport to="body">
       <div
@@ -473,7 +476,24 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
   min-height: 0;
+}
+.pt__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+/* 触屏：整栏恢复滚动时，列表不再单独滚动（避免双滚轮） */
+@media (max-width: 767px), (pointer: coarse) {
+  .pt {
+    flex: none;
+  }
+  .pt__list {
+    overflow: visible;
+  }
 }
 .pt__head {
   display: flex;
@@ -513,8 +533,8 @@ watch(
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 4px 8px 4px 6px;
+  min-height: 26px;
+  padding: 3px 8px 3px 6px;
   border-radius: 7px;
   cursor: pointer;
   color: var(--text-2, #c3c7d1);
@@ -586,7 +606,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 28px;
+  min-height: 24px;
   padding: 3px 8px;
   border-radius: 7px;
   color: var(--text-2, #c3c7d1);
@@ -631,9 +651,9 @@ watch(
   min-width: 190px;
   padding: 6px;
   border-radius: 10px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
-  background: var(--bg-elev, #1b1e25);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: var(--surface-elevated, #1b1e25);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.35));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -646,21 +666,21 @@ watch(
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--text-1, #e6e8ee);
+  color: var(--text, #e6e8ee);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
 .pt-menu__item:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
 }
 .pt-menu__item.is-danger {
-  color: #ff6b6b;
+  color: var(--st-error, #ff6b6b);
 }
 .pt-menu__sep {
   height: 1px;
   margin: 4px 2px;
-  background: var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--border, rgba(255, 255, 255, 0.1));
 }
 
 /* 触屏：树行/菜单补到 44px；更多按钮常显（触屏没有 hover） */

@@ -40,6 +40,9 @@ const STATUS_LABELS: Record<string, string> = {
   verified: '通过',
   failed: '失败',
   unverified: '未验证',
+  // 2026-12-16（P1-4）：用户拒绝/审批超时/策略拒绝导致的「确定未执行」，
+  // 不是失败；用等待色展示，避免被读成任务错误。
+  blocked: '已拒绝（未执行）',
   skipped: '跳过'
 }
 
@@ -47,6 +50,7 @@ const STATUS_TONES: Record<string, VerificationTone> = {
   verified: 'verified',
   failed: 'failed',
   unverified: 'unverified',
+  blocked: 'unverified',
   skipped: 'skipped'
 }
 

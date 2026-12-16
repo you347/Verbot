@@ -28,7 +28,8 @@ function build(srcName, outName) {
     }
   );
 
-  /* 2 · inline scripts (vendor + app/login) */
+  /* 2 · inline scripts (vendor + hero3d + splash + app/login)
+     esc() 防 </script> 提前闭合；three.min.js 是 esbuild 产物，体积大但本地打开零请求 */
   html = html.replace(
     /<script src="([^"]+)"><\/script>/g,
     (m, src) => {

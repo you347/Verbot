@@ -288,6 +288,14 @@ class TestFileReadFormats:
         assert result.ok is True
         assert "HelloHTML" in result.data["content"]
 
+    def test_read_python_source_as_text(self, tmp_path: Path) -> None:
+        workspace = self._ws(tmp_path)
+        (workspace / "slugify.py").write_text("def slugify(text):\n    return text\n", encoding="utf-8")
+        result = run(file_read(str(workspace / "slugify.py"), workspace_path=str(workspace)))
+        assert result.ok is True
+        assert result.data["ext"] == ".py"
+        assert "def slugify" in result.data["content"]
+
     def test_truncation_sets_flag_and_message(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         workspace = self._ws(tmp_path)
         (workspace / "long.txt").write_text("A" * 30, encoding="utf-8")

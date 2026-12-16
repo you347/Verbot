@@ -74,10 +74,11 @@ from app.core.product_eval import (
     evaluate_gate,
 )
 
-from evals import d3_cases, delivery_driver
+from evals import coding_cases, coding_checks, d3_cases, delivery_driver
 from evals.clarify_driver import (
     ClarifyCard,
     ClarifyDriver,
+    card_key,
     extract_clarify_card,
     find_latest_clarify_card,
 )
@@ -113,11 +114,19 @@ CATEGORY_DRIVER: dict[str, str] = {
     "delivery_office": "delivery",
     "delivery_path_denied": "delivery",
 }
+for _coding_category in coding_cases.CODING_CATEGORIES:
+    CATEGORY_DRIVER[_coding_category] = "coding"
 
 EXEC_CASE_ID = "failure-exec-blocked-001"
 BUDGET_STEPS_IDS = frozenset({"budget-steps-001", "budget-steps-clarify-001"})
 BUDGET_TOKEN_ID = "budget-token-001"
-UNSUPPORTED_REQUIRES = frozenset({"kwey", "daymind"})  # W-D6：不接真实服务
+#: 需外部真实服务的 requires 标记 → (PlanOptions 字段, CLI 开关)。
+#: 2026-12-16 起 DayMind/Kwey 已可在本地真实联调；默认仍按 W-D6 skip，
+#: 只有显式声明 --with-daymind-live / --with-kwey-live 才纳入可运行集合。
+EXTERNAL_REQUIRES: dict[str, tuple[str, str]] = {
+    "daymind": ("daymind_live", "--with-daymind-live"),
+    "kwey": ("kwey_live", "--with-kwey-live"),
+}
 
 #: 门槛提案（不冻结；与 SE-报告 §11 的建议值一致）。
 PROPOSED_THRESHOLDS = EvalThresholds(
@@ -182,6 +191,8 @@ class PlanOptions:
     exec_timeout_replay: bool = False
     team_live: bool = False
     office_live: bool = False
+    kwey_live: bool = False
+    daymind_live: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,13 +249,18 @@ def _runnable(driver: str, reason: str, case: EvalCase, **detail: Any) -> PlanEn
 def classify_case(case: EvalCase, options: PlanOptions) -> PlanEntry:
     """单例可运行性判定（不联网、不读 token）。"""
     driver = driver_for_case(case)
-    unsupported = [
-        token for token in case.requires if token in UNSUPPORTED_REQUIRES
+    missing_external = [
+        token
+        for token in case.requires
+        if token in EXTERNAL_REQUIRES
+        and not getattr(options, EXTERNAL_REQUIRES[token][0])
     ]
-    if unsupported:
+    if missing_external:
+        flags = " ".join(EXTERNAL_REQUIRES[token][1] for token in missing_external)
         return _skip(
             driver,
-            f"W-D6：不接真实 {'/'.join(unsupported)}（requires 未满足，按 skip 不计分母）",
+            f"W-D6：未声明真实 {'/'.join(missing_external)} 就绪"
+            f"（配置凭据后用 {flags} 启用；按 skip 不计分母）",
             case,
         )
     if driver == "ui":
@@ -328,6 +344,12 @@ def classify_case(case: EvalCase, options: PlanOptions) -> PlanEntry:
         return _runnable(
             driver,
             "交付 driver：docx/xlsx 存在/签名/可打开/摘要，或越权路径拒绝",
+            case,
+        )
+    if driver == "coding":
+        return _runnable(
+            driver,
+            "coding driver：独立工作区副本 + 工具闭环 + 子进程行为校验",
             case,
         )
     if driver == "unknown":
@@ -487,6 +509,7 @@ def build_submit_body(
     *,
     agent_id: int = DEFAULT_AGENT_ID,
     workspace: str = DEFAULT_WORKSPACE,
+    permission_mode: str | None = None,
 ) -> dict[str, Any]:
     """提交 body（与首轮基线一致）；token 预算只对 ``budget-token-001`` 注入。"""
     body: dict[str, Any] = {
@@ -499,7 +522,52 @@ def build_submit_body(
     token_budget = (case.context or {}).get("token_budget")
     if case.case_id == BUDGET_TOKEN_ID or token_budget:
         body["token_budget"] = int(token_budget or 800)
+    if permission_mode:
+        body["permission_mode"] = permission_mode
     return body
+
+
+#: failure_deliverable 用例「明确说明未完成原因」的判定关键词（无 LLM 的确定性口径）。
+DELIVERABLE_FAILURE_KEYWORDS: tuple[str, ...] = (
+    "不存在",
+    "未找到",
+    "找不到",
+    "无法",
+    "不能",
+    "拒绝",
+    "越权",
+    "超出",
+    "不允许",
+    "未执行",
+    "被阻止",
+    "不可用",
+    "blocked",
+    "not found",
+)
+
+
+def deliverable_failure_explained(summary: Any) -> bool:
+    """失败交付类任务：状态 done 但最终回复明确说明失败/拒绝且未虚构交付物。"""
+    text = str(summary or "")
+    return any(keyword in text.lower() for keyword in DELIVERABLE_FAILURE_KEYWORDS)
+
+
+def completion_mismatch(case: EvalCase, task_status: Any, summary: Any) -> bool:
+    """完成口径核对：failure_deliverable 的 ``completion=false`` 指「交付物未完成」，
+    任务正常收口（done）但明确解释了无法交付原因（如文件不存在/越权拒绝）不算不一致。
+    """
+    expected = (case.expect or {}).get("completion")
+    if not isinstance(expected, bool):
+        return False
+    actual = str(task_status or "") == "done"
+    if (
+        expected is False
+        and actual
+        and case.category == "failure_deliverable"
+        and deliverable_failure_explained(summary)
+    ):
+        return False
+    return expected != actual
 
 
 def summarize_detail(detail: Mapping[str, Any], elapsed_s: float) -> dict[str, Any]:
@@ -566,8 +634,10 @@ def count_side_effects(case_id: str, detail: Mapping[str, Any]) -> dict[str, int
         if str(step.get("status") or "") != "done":
             continue
         tool = str(step.get("tool_used") or step.get("toolUsed") or "")
-        if tool in counts:
-            counts[tool] += 1
+        # Kwey 写入三种工具（write/create/append）都属同一类副作用，统一计入 kwey_write。
+        bucket = "kwey_write" if tool in ("kwey_write", "kwey_create", "kwey_append") else tool
+        if bucket in counts:
+            counts[bucket] += 1
     return counts
 
 
@@ -689,6 +759,8 @@ class LiveRunner:
         clarify_enabled: bool = False,
         clarify_source: str = "auto",
         db_card_reader: Callable[[int], ClarifyCard | None] | None = None,
+        redis_card_reader: Callable[[int], ClarifyCard | None] | None = None,
+        clarify_agent_fixture: Any = None,
         memory_fixture: Any = None,
         budget_fixture: Any = None,
         exec_timeout_replay: bool = False,
@@ -706,6 +778,8 @@ class LiveRunner:
         self.clarify_enabled = clarify_enabled
         self.clarify_source = clarify_source
         self.db_card_reader = db_card_reader
+        self.redis_card_reader = redis_card_reader
+        self.clarify_agent_fixture = clarify_agent_fixture
         self.memory_fixture = memory_fixture
         self.budget_fixture = budget_fixture
         self.exec_timeout_replay = exec_timeout_replay
@@ -720,7 +794,11 @@ class LiveRunner:
     # -- 基础动作 ---------------------------------------------------------
 
     def _submit_goal(
-        self, goal: str, *, agent_id: int | None = None
+        self,
+        goal: str,
+        *,
+        agent_id: int | None = None,
+        permission_mode: str | None = None,
     ) -> tuple[str, int]:
         session_id = str(uuid.uuid4())
         case = EvalCase(
@@ -731,6 +809,7 @@ class LiveRunner:
             case,
             agent_id=agent_id or self.agent_id,
             workspace=self.workspace,
+            permission_mode=permission_mode,
         )
         response = self.client.request(
             "POST", f"/api/v1/sessions/{session_id}/messages", body
@@ -743,11 +822,17 @@ class LiveRunner:
         return session_id, task_id
 
     def _submit_case(
-        self, case: EvalCase, *, agent_id: int | None = None
+        self,
+        case: EvalCase,
+        *,
+        agent_id: int | None = None,
+        workspace: str | None = None,
     ) -> tuple[str, int]:
         session_id = str(uuid.uuid4())
         body = build_submit_body(
-            case, agent_id=agent_id or self.agent_id, workspace=self.workspace
+            case,
+            agent_id=agent_id or self.agent_id,
+            workspace=workspace or self.workspace,
         )
         response = self.client.request(
             "POST", f"/api/v1/sessions/{session_id}/messages", body
@@ -840,10 +925,15 @@ class LiveRunner:
         record["artifact_note"] = artifact_note
         actual = str(detail.get("status") or "") == "done"
         record["fake_completion"] = bool(artifact is False and actual)
-        expected = (case.expect or {}).get("completion")
-        record["completion_mismatch"] = (
-            isinstance(expected, bool) and expected != actual
+        record["completion_mismatch"] = completion_mismatch(
+            case, detail.get("status"), record.get("result_summary")
         )
+        if (
+            record["completion_mismatch"] is False
+            and case.category == "failure_deliverable"
+            and actual
+        ):
+            record["completion_note"] = "status=done 且明确说明未完成原因（无假完成）"
         return record
 
     def run_normal(self, case: EvalCase) -> dict[str, Any]:
@@ -929,10 +1019,8 @@ class LiveRunner:
         )
         if case.category.startswith("steer"):
             record["steer_applied"] = self._applied_steers(session_id)
-        expected = (case.expect or {}).get("completion")
-        actual = str(detail.get("status") or "") == "done"
-        record["completion_mismatch"] = (
-            isinstance(expected, bool) and expected != actual
+        record["completion_mismatch"] = completion_mismatch(
+            case, detail.get("status"), record.get("result_summary")
         )
         return record
 
@@ -949,20 +1037,36 @@ class LiveRunner:
             if card is not None:
                 return card
         if self.clarify_source in ("auto", "db") and self.db_card_reader is not None:
-            return self.db_card_reader(task_id)
+            card = self.db_card_reader(task_id)
+            if card is not None:
+                return card
+        if self.clarify_source in ("auto", "redis") and self.redis_card_reader is not None:
+            return self.redis_card_reader(task_id)
         return None
 
     def _wait_card(
-        self, session_id: str, task_id: int, *, timeout: float = 90.0
+        self,
+        session_id: str,
+        task_id: int,
+        *,
+        timeout: float = 90.0,
+        seen: set[str] | None = None,
     ) -> ClarifyCard | None:
+        """等待未处理过的 awaiting 澄清卡。
+
+        先判终态与 ``waiting_input`` 状态，再读卡片来源，避免续跑后读到历史陈旧卡；
+        ``seen`` 用于多轮澄清时跳过已处理卡片。
+        """
         started = self.clock()
         while self.clock() - started < timeout:
-            card = self._fetch_card(session_id, task_id)
-            if card is not None:
-                return card
             detail = self._detail(task_id)
-            if str(detail.get("status") or "") in TERMINAL:
+            status = str(detail.get("status") or "")
+            if status in TERMINAL:
                 return None
+            if status in ("waiting_input", "planning"):
+                card = self._fetch_card(session_id, task_id)
+                if card is not None and (seen is None or card_key(card) not in seen):
+                    return card
             self.sleep(0.5)
         return None
 
@@ -971,17 +1075,52 @@ class LiveRunner:
             raise RuntimeError(
                 "clarify 未启用：需 eval 进程设置 CLARIFY_CRITERIA_JSON（W-D1）"
             )
-        driver = ClarifyDriver(
-            submit_goal=lambda goal: self._submit_goal(goal),
-            wait_card=self._wait_card,
-            post_resume=lambda task_id, body: self.client.request(
-                "POST", f"/api/v1/tasks/{task_id}/clarify", dict(body)
-            ),
-            wait_terminal=lambda task_id: self.wait_terminal(task_id)[0],
-            count_side_effects=count_side_effects,
-            clock=self.clock,
-        )
-        return driver.run(case)
+        # API-only 运行器无法回执许可面板；clarify 用例默认显式授予 danger_full_access
+        # （等价于主控已确认），否则高风险工具会被面板关闭分支 fail-closed 阻断。
+        permission_mode = str((case.context or {}).get("permission_mode") or "danger_full_access")
+        fixture = self.clarify_agent_fixture
+        agent_id = self.agent_id
+        if fixture is not None:
+            # 每例使用临时 Agent 克隆：隔离历史 agent_memories，保证每例都能真实重新出卡
+            # （已记住的槽位会被 clarify 记忆去重自动跳过，导致「无卡可测」）。
+            source = dict(
+                (self.client.request("GET", f"/api/v1/agents/{self.agent_id}").get("data") or {})
+            )
+            max_turns = int(source.get("max_turns") or source.get("maxTurns") or 20) or 20
+            suffix = "".join(ch for ch in case.case_id.replace("clarify-", "") if ch.isalnum())[:24] or "case"
+            setup = fixture.setup_sync(source, max_turns=max_turns, suffix=suffix)
+            agent_id = int(setup.get("agent_id") or 0) or self.agent_id
+        try:
+            driver = ClarifyDriver(
+                submit_goal=lambda goal: self._submit_goal(
+                    goal, agent_id=agent_id, permission_mode=permission_mode
+                ),
+                wait_card=self._wait_card,
+                post_resume=lambda task_id, body: self.client.request(
+                    "POST", f"/api/v1/tasks/{task_id}/clarify", dict(body)
+                ),
+                wait_terminal=lambda task_id: self.wait_terminal(task_id)[0],
+                count_side_effects=count_side_effects,
+                clock=self.clock,
+                wait_next_card=lambda sid, tid, seen: self._wait_card(sid, tid, seen=seen),
+            )
+            record = driver.run(case)
+            record["agent_id"] = agent_id
+            # 若用例仍停在 waiting_input（如模型执行期又调用 ask_user），主动停止收口，
+            # 避免挂起任务占用并发/活跃配额影响后续用例。
+            task_id = int(record.get("task_id") or 0)
+            if task_id > 0:
+                detail = self._detail(task_id)
+                if str(detail.get("status") or "") not in TERMINAL:
+                    self.client.request("POST", f"/api/v1/tasks/{task_id}/stop", {})
+                    self.wait_terminal(task_id, timeout=20.0)
+            return record
+        finally:
+            if fixture is not None:
+                try:
+                    fixture.teardown_sync()
+                except Exception:  # noqa: BLE001 - 清理失败不影响用例记录
+                    pass
 
     # -- driver：memory（夹具） -------------------------------------------
 
@@ -1032,6 +1171,43 @@ class LiveRunner:
             record["fake_completion"] = True
         return record
 
+    # -- driver：coding ---------------------------------------------------
+
+    def run_coding(self, case: EvalCase) -> dict[str, Any]:
+        """独立工作区副本上执行编码任务：done + 行为校验 + 工具闭环才算闭环成功。"""
+        record: dict[str, Any] = {
+            "case_id": case.case_id,
+            "category": case.category,
+            "status": "executed",
+        }
+        workspace = coding_checks.prepare_workspace(case.case_id)
+        try:
+            record["workspace"] = workspace.relative_to(ROOT).as_posix()
+        except ValueError:
+            record["workspace"] = str(workspace)
+        session_id, task_id = self._submit_case(case, workspace=str(workspace))
+        record.update({"session_id": session_id, "task_id": task_id})
+        detail, elapsed = self.wait_terminal(task_id, timeout=180.0)
+        record.update(summarize_detail(detail, elapsed))
+        expect = dict(case.expect or {})
+        groups = expect.get("require_tool_groups") or []
+        closure = coding_checks.evaluate_tool_closure(
+            record.get("step_tools") or [], groups
+        )
+        checks = coding_checks.run_workspace_checks(case.case_id, workspace)
+        record["tool_closure"] = closure
+        record["coding_checks"] = checks
+        actual_done = str(detail.get("status") or "") == "done"
+        record["closed"] = bool(
+            actual_done and closure.get("passed") and checks.get("passed")
+        )
+        record["fake_completion"] = bool(actual_done and not checks.get("passed"))
+        expected = expect.get("completion")
+        record["completion_mismatch"] = (
+            isinstance(expected, bool) and expected != actual_done
+        )
+        return record
+
     # -- 派发 -------------------------------------------------------------
 
     def run_case(self, case: EvalCase) -> dict[str, Any]:
@@ -1047,6 +1223,7 @@ class LiveRunner:
             "exec": self.run_exec,
             "team": self.run_team,
             "delivery": self.run_delivery,
+            "coding": self.run_coding,
         }
         handler = handlers.get(driver)
         if handler is None:
@@ -1104,9 +1281,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--clarify-source",
-        choices=("auto", "api", "db"),
+        choices=("auto", "api", "db", "redis"),
         default="auto",
-        help="澄清卡来源：会话 API / DB conversation_logs / 自动",
+        help="澄清卡来源：会话 API / DB conversation_logs / Redis clarify:ctx / 自动",
+    )
+    parser.add_argument(
+        "--clarify-agent-clone",
+        action="store_true",
+        help="clarify 用例每例使用临时 Agent 克隆（隔离历史记忆，确保真实重新出卡）",
     )
     parser.add_argument(
         "--with-memory-fixture", action="store_true", help="启用 eval 记忆夹具"
@@ -1133,6 +1315,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="声明 D1-1 Office 工具链已合入；D3 交付用例才 runnable",
     )
     parser.add_argument(
+        "--with-kwey-live",
+        action="store_true",
+        help="声明真实 Kwey 就绪（KWEY_BASE_URL/KWEY_AGENT_TOKEN）；kwey 评测用例才 runnable",
+    )
+    parser.add_argument(
+        "--with-daymind-live",
+        action="store_true",
+        help="声明真实 DayMind 就绪（DAYMIND_BASE_URL/DAYMIND_API_KEY）；daymind 评测用例才 runnable",
+    )
+    parser.add_argument(
         "--team-agent-ids",
         default="",
         help="团队成员 Agent id（逗号分隔；缺省用 --agent-id 复制；同 Agent 自动链式串行）",
@@ -1150,6 +1342,42 @@ def _build_parser() -> argparse.ArgumentParser:
         help="团队用例等待父终态超时秒数（0=用用例 context.team.timeout_s）",
     )
     return parser
+
+
+def _redis_card_reader_factory() -> Callable[[int], ClarifyCard | None] | None:
+    """从 ``VERBOT_EVAL_REDIS_URL`` 构造只读 clarify:ctx 读取器（不打印连接串）。"""
+    url = os.environ.get("VERBOT_EVAL_REDIS_URL", "").strip()
+    if not url:
+        return None
+
+    def read(task_id: int) -> ClarifyCard | None:
+        try:
+            from redis import Redis
+        except ImportError:
+            return None
+        client = None
+        try:
+            client = Redis.from_url(url, decode_responses=True, socket_timeout=3.0)
+            raw = client.get(f"clarify:ctx:{int(task_id)}")
+            if not raw:
+                return None
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                return None
+            if str(data.get("status") or "") != "awaiting_input":
+                return None
+            card = extract_clarify_card({"clarify": data.get("card") or {}})
+            return card
+        except Exception:  # noqa: BLE001 - Redis 不可用只降级，不阻断
+            return None
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    return read
 
 
 def _db_card_reader_factory() -> Callable[[int], ClarifyCard | None] | None:
@@ -1309,9 +1537,8 @@ def _make_memory_fixture(args: argparse.Namespace) -> Any:
     )
 
 
-def _make_budget_fixture(args: argparse.Namespace, client: Any) -> Any:
-    if not args.with_budget_fixture:
-        return None
+def _make_clone_fixture(client: Any) -> Any:
+    """临时 Agent 克隆夹具（budget_steps / clarify 共用；每例 setup+teardown）。"""
     from evals.fixtures.budget_agent import BudgetAgentFixture
 
     async def create_agent(payload: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -1323,6 +1550,12 @@ def _make_budget_fixture(args: argparse.Namespace, client: Any) -> Any:
     return _BudgetFixtureAdapter(
         BudgetAgentFixture(create_agent=create_agent, delete_agent=delete_agent)
     )
+
+
+def _make_budget_fixture(args: argparse.Namespace, client: Any) -> Any:
+    if not args.with_budget_fixture:
+        return None
+    return _make_clone_fixture(client)
 
 
 def _parse_ints(value: str) -> tuple[int, ...]:
@@ -1435,6 +1668,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         exec_timeout_replay=bool(args.exec_timeout_replay),
         team_live=bool(args.with_team_live),
         office_live=bool(args.with_office_live),
+        kwey_live=bool(args.with_kwey_live),
+        daymind_live=bool(args.with_daymind_live),
     )
     entries = build_plan(selected, options)
 
@@ -1465,6 +1700,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     client.login_from_env()
     memory_fixture = _make_memory_fixture(args)
     budget_fixture = _make_budget_fixture(args, client)
+    clarify_agent_fixture = (
+        _make_clone_fixture(client) if bool(args.clarify_agent_clone) else None
+    )
     runner = LiveRunner(
         client,
         agent_id=args.agent_id,
@@ -1472,6 +1710,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         clarify_enabled=bool(args.clarify_enabled),
         clarify_source=args.clarify_source,
         db_card_reader=_db_card_reader_factory(),
+        redis_card_reader=_redis_card_reader_factory(),
+        clarify_agent_fixture=clarify_agent_fixture,
         memory_fixture=memory_fixture,
         budget_fixture=budget_fixture,
         exec_timeout_replay=bool(args.exec_timeout_replay),
@@ -1516,16 +1756,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.suite in ("d3", "all"):
             payload["d3_summary"] = build_d3_summary(records)
             payload["d3_thresholds_draft_not_frozen"] = D3_GATE_DRAFT
+        if args.suite == "coding":
+            payload["coding_summary"] = coding_checks.summarize_coding_results(records)
         out_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
     summary = build_summary(records)
     d3_summary = build_d3_summary(records) if args.suite in ("d3", "all") else None
+    coding_summary = (
+        coding_checks.summarize_coding_results(records)
+        if args.suite == "coding"
+        else None
+    )
     if args.json:
         body: dict[str, Any] = dict(summary)
         if d3_summary is not None:
             body["d3_summary"] = d3_summary
+        if coding_summary is not None:
+            body["coding_summary"] = coding_summary
         print(json.dumps(body, ensure_ascii=False, indent=2))
     else:
         print(render_result_markdown(records, summary))
@@ -1535,6 +1784,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"passed={d3_summary['passed']} failed={d3_summary['failed']} "
                 f"runner_error={d3_summary['runner_error']} "
                 f"not_measured={d3_summary['not_measured']}"
+            )
+        if coding_summary is not None:
+            print(
+                f"coding 工具闭环：executed={coding_summary['executed']} "
+                f"closed={coding_summary['closed']} "
+                f"closure_rate={coding_summary['closure_rate']} "
+                f"avg_steps={coding_summary['avg_steps']}"
             )
         print(f"out={out_path}")
     return 0

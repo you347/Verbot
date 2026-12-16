@@ -123,6 +123,21 @@ class Settings(BaseSettings):
     service_host: str = "127.0.0.1"
     service_port: int = 8000
     java_api_base_url: str = "http://127.0.0.1:8082"
+
+    # ---------- 安全加固（P1：M-03 / M-04） ----------
+    #: FastAPI 文档端点（/docs、/redoc、/openapi.json）默认关闭，避免发布环境暴露
+    #: 完整接口清单与参数结构；本地排障时设 VERBOT_API_DOCS_ENABLED=true 临时打开。
+    api_docs_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "VERBOT_API_DOCS_ENABLED", "API_DOCS_ENABLED", "api_docs_enabled"
+        ),
+    )
+    #: /metrics 只允许回环访问：桌面端没有抓取方，暴露出去只会降低攻击者侦察成本。
+    metrics_local_only: bool = True
+    #: 内部接口来源限制：true = 回环 + 私网（兼容 Docker 容器网段）；
+    #: false = 只允许回环。公网来源一律拒绝，密钥正确也不例外。
+    internal_allow_private_network: bool = True
     #: SE-6B clarify 判据（JSON 数组字符串；空 = 不启用澄清，节点直通）。
     #: 业务判据默认由用户/产品裁决后再注入部署环境，代码不硬编码判据。
     clarify_criteria_json: str = ""
@@ -132,6 +147,25 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         validation_alias=AliasChoices(
             "VERBOT_INTERNAL_KEY", "INTERNAL_KEY", "internal_key"
+        ),
+    )
+    # 密钥分域（M-04）：Java -> Python 内部接口拆成两条通道，各用一把钥匙。
+    # - internal_task_key     ：任务/执行通道（下发执行、停止、恢复、许可、终端命令等）
+    # - internal_callback_key ：回调/辅助通道（记忆检索与索引、会话压缩、集成状态、Agent 草稿等）
+    # 任一为空时该通道回退 internal_key（兼容旧部署）；两把都配置后主钥不再万能，
+    # 泄漏一把只影响一个域（见 doc/安全最佳实践报告 M-04）。
+    internal_task_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices(
+            "VERBOT_INTERNAL_KEY_TASK", "INTERNAL_KEY_TASK", "internal_task_key"
+        ),
+    )
+    internal_callback_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices(
+            "VERBOT_INTERNAL_KEY_CALLBACK",
+            "INTERNAL_KEY_CALLBACK",
+            "internal_callback_key",
         ),
     )
     # WebSocket JWT 签名密钥（与 Java 端 SaToken 共享；缺失时 ws.py 的签名校验
@@ -303,6 +337,17 @@ class Settings(BaseSettings):
     react_parallel_readonly_enabled: bool = True
     # 同工具+同参数已成功时，只读工具不再重复执行；写/执行后清空，避免读到旧文件。
     react_readonly_result_cache_enabled: bool = True
+    # 单任务只读工具调用上限（file_read/file_search/grep/code_search/office_read 等）：
+    # 防止模型遍历整个工作区导致步数与 token 失控；达到上限后跳过后续只读调用并强制汇总。
+    # 0 = 关闭限制（旧行为）。
+    react_max_readonly_calls_per_task: int = 12
+
+    # ---------- 任务级并发与墙钟（2026-12-16，P1-3） ----------
+    # 同时执行的任务数上限。每个任务最多 20 轮 LLM，无闸门时并发提交会线性放大成本；
+    # 超出上限的任务在信号量上排队（仍处于 running，心跳照常）。
+    agent_max_concurrent_tasks: int = 4
+    # 单任务墙钟上限（秒）；0 = 不限制。超时按 error 收口，可调高预算后重试。
+    agent_task_timeout_seconds: int = 900
 
     # ---------- 上下文折叠（P6/C1，CLC-006） ----------
     # 只作用于「喂给模型的这一份」；审计侧（trace / task_steps）不受影响。

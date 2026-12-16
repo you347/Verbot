@@ -68,7 +68,7 @@ def test_registry_handlers_accept_context_injection() -> None:
 def test_context_free_whitelist_covers_registered_tools() -> None:
     """context-free 工具都真实登记；白名单只允许存在的工具。"""
     codes = {spec.code for spec in get_tool_registry().list_all()}
-    assert len(CONTEXT_FREE_TOOLS) == 12
+    assert len(CONTEXT_FREE_TOOLS) == 15
     assert CONTEXT_FREE_TOOLS <= codes
     for code in CONTEXT_FREE_TOOLS:
         spec = get_tool_registry().get(code)

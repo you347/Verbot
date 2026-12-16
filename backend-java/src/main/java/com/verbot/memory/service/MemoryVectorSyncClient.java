@@ -48,7 +48,8 @@ public class MemoryVectorSyncClient {
     public MemoryVectorSyncClient(
             ObjectMapper objectMapper,
             @Value("${verbot.python-base-url:http://localhost:8000}") String pythonBaseUrl,
-            @Value("${verbot.internal-key:}") String internalKey) {
+            @Value("${verbot.internal-key:}") String internalKey,
+            @Value("${verbot.internal-callback-key:}") String internalCallbackKey) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5))
@@ -60,7 +61,9 @@ public class MemoryVectorSyncClient {
                 .requestFactory(requestFactory)
                 .build();
         this.objectMapper = objectMapper;
-        this.internalKey = internalKey;
+        // 记忆向量同步属回调域（M-04 密钥分域）：未配置回调钥匙时回退主密钥。
+        this.internalKey = internalCallbackKey == null || internalCallbackKey.isBlank()
+                ? internalKey : internalCallbackKey;
     }
 
     /**

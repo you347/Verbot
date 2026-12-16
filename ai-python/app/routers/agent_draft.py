@@ -8,7 +8,7 @@ Java → Python 内部接口：**自然语言 → 结构化 Agent 定义草稿**
   与 ``AgentDraftRequest`` / ``AgentDraftDefinition`` / ``AgentDraftResponse``。
   **仅草稿、不落库**；LLM 失败返回兜底草稿（``fallback=true``），不阻塞创建。
 - 提示词模板与结构化 Schema：``app/core/prompts/agent_define.py``（M1-B）。
-- 鉴权：与其余内部接口一致，``X-Internal-Key``（复用 ``app.routers.internal.require_internal_key``）。
+- 鉴权：与其余内部接口一致，``X-Internal-Key``（复用 ``app.routers.internal.require_internal_callback_key``）。
 
 边界说明
 --------
@@ -38,7 +38,7 @@ from app.core.prompts.agent_define import (
     build_fallback_draft,
     normalize_draft,
 )
-from app.routers.internal import require_internal_key
+from app.routers.internal import require_internal_callback_key
 from app.core.network_retry import ainvoke_with_retry
 from app.schemas.common import InternalResponse
 
@@ -66,7 +66,7 @@ class AgentDraftRequest(BaseModel):
 router = APIRouter(
     prefix="/api/v1",
     tags=["internal"],
-    dependencies=[Depends(require_internal_key)],
+    dependencies=[Depends(require_internal_callback_key)],
 )
 
 

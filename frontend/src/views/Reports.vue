@@ -289,7 +289,7 @@ const has_reports = computed(() => reports.value.length > 0)
                 class="rp__cta"
                 @click="go_task(current.task_id)"
               >
-                查看任务详情
+                查看会话
               </button>
             </footer>
           </aside>

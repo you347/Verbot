@@ -15,6 +15,13 @@ interface TauriWindowLike {
 const root = ref<HTMLDivElement | null>(null)
 const dragging = ref(false)
 
+/**
+ * 拖拽起止事件：浮窗侧用它给表情反馈（开始 → 惊讶，结束 → 害羞）。
+ * 为什么在这里而不是 VoiceAvatar：浮窗里 `:deep(.voice-avatar){pointer-events:none}`，
+ * 角色本体收不到 pointerdown，真正能拖的入口只有这个手柄。
+ */
+const emit = defineEmits<{ drag_start: []; drag_end: [] }>()
+
 /** 无 Tauri 环境（浏览器直开）时全部返回 null，调用点自行短路 */
 function current_window(): TauriWindowLike | null {
   const t = (
@@ -50,6 +57,7 @@ async function on_pointer_down(e: PointerEvent): Promise<void> {
   e.preventDefault()
   try {
     dragging.value = true
+    emit('drag_start')
     await win.startDragging()
     // startDragging 在 Windows 上会阻塞到鼠标抬起，这里再等一拍读数，避免拿到拖动前的旧位置
     await sleep(180)
@@ -66,6 +74,7 @@ async function on_pointer_down(e: PointerEvent): Promise<void> {
     console.warn('[pet] startDragging 失败', err)
   } finally {
     dragging.value = false
+    emit('drag_end')
   }
 }
 

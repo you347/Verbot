@@ -215,11 +215,11 @@ def test_server_disconnect_fails_closed_and_task_can_continue() -> None:
         assert verification.blocks_completion is True
         assert decide_completion([verification]).completed is False
 
-        # 被拒绝/跳过的调用 → failed（阻断完成，与 exec 口径一致）
+        # 被拒绝/跳过的调用 → blocked（副作用确定未发生，不阻断完成，与 P1-4 口径一致）
         blocked = verify_policies.verification_for_blocked_tool("mcp__fake__add", "server 断开")
         assert blocked is not None
-        assert blocked.status == "failed"
-        assert decide_completion([blocked]).completed is False
+        assert blocked.status == "blocked"
+        assert decide_completion([blocked]).completed is True
 
         # 可继续：重连后目录仍在、工具恢复可用
         reloaded = await mcp_runtime.load_mcp_tools(_settings(_server_config()))
@@ -271,9 +271,9 @@ def test_read_only_hint_skips_verification_and_non_readonly_blocks(
         assert verification.blocks_completion is True
         assert decide_completion([verification]).completed is False
 
-        # 被拒绝：非只读 → failed；只读 → 不产生校验
+        # 被拒绝：非只读 → blocked（不阻断完成）；只读 → 不产生校验
         blocked = verify_policies.verification_for_blocked_tool("mcp__fake__add", "user denied")
-        assert blocked is not None and blocked.status == "failed" and blocked.blocks_completion
+        assert blocked is not None and blocked.status == "blocked" and not blocked.blocks_completion
         assert verify_policies.verification_for_blocked_tool("mcp__fake__echo", "user denied") is None
 
         # 注销：目录重置后 TOOL_MODES 不残留 mcp__ 分类

@@ -177,13 +177,14 @@ def missing_policies() -> list[str]:
 
 
 def verification_for_blocked_tool(tool: str, reason: str) -> Optional[VerificationResult]:
-    """被拒绝/跳过的工具调用：写/外部 → failed（阻断完成）；读类 → None。
+    """被拒绝/跳过的工具调用：写/外部 → blocked（不阻断完成）；读类 → None。
 
-    用于权限策略 deny / 许可面板关闭 / 用户 deny 等“工具未执行”路径：
-    副作用确定未发生，任务不得宣称完成；读类无副作用可验证，保持原行为。
+    2026-12-16（P1-4）：原先记 ``failed``，导致「用户点一次拒绝」直接把整个任务置 error。
+    语义拆分后：``blocked`` = 副作用确定未发生（用户拒绝 / 审批超时 / 策略拒绝 / 面板关闭），
+    任务可以正常收尾；``failed`` 只保留给「工具真的执行了但失败」。
     """
     if TOOL_MODES.get(tool) in ("write", "external"):
-        return VerificationResult(tool, "failed", reason)
+        return VerificationResult(tool, "blocked", reason)
     return None
 
 
@@ -194,6 +195,29 @@ def verification_for_blocked_tool(tool: str, reason: str) -> Optional[Verificati
 
 def _data_map(data: Any) -> Mapping[str, Any]:
     return data if isinstance(data, Mapping) else {}
+
+
+def _attach_failure_path(
+    result: Optional[VerificationResult],
+    call_args: Mapping[str, Any],
+    data: Any,
+) -> Optional[VerificationResult]:
+    """工具自报失败时补充目标路径证据。
+
+    用途：完成闸允许「同一路径被后续成功写工具修复」覆盖旧失败（如 apply_patch
+    失败后改用 file_edit 修复同一文件）；没有路径证据时保守不覆盖。
+    """
+    if result is None or result.status != "failed":
+        return result
+    if not str(result.reason or "").startswith("工具自报失败"):
+        return result
+    payload = _data_map(data)
+    path = payload.get("path") or call_args.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return result
+    evidence = dict(result.evidence or {})
+    evidence.setdefault("path", path.strip())
+    return VerificationResult(result.tool, result.status, result.reason, evidence)
 
 
 def _unregistered_write(tool: str) -> VerificationResult:
@@ -456,7 +480,9 @@ def verify_tool_result(
 
     outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
     if not ok:
-        return verify_side_effect(spec, outcome, probe=None)
+        return _attach_failure_path(
+            verify_side_effect(spec, outcome, probe=None), call_args, data
+        )
     probe = _build_probe(tool, data, call_args)
     if probe is None:
         return VerificationResult(
@@ -492,7 +518,9 @@ async def verify_tool_result_async(
 
     outcome = ToolOutcome(ok=ok, error=None if ok else (message or None), data=data)
     if not ok:
-        return await verify_side_effect_async(spec, outcome, probe=None)
+        return _attach_failure_path(
+            await verify_side_effect_async(spec, outcome, probe=None), call_args, data
+        )
 
     probe = _build_probe(tool, data, call_args)
     if probe is None:

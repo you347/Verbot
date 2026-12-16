@@ -139,6 +139,29 @@ class ClarifyLogServiceTest {
     }
 
     @Test
+    @DisplayName("card：完整 metadata.clarify 展开到顶层（questions/resumeToken 可回放）")
+    void persistCard_mergesFullClarifyMetadata() {
+        CallbackClarifyMessageRequest request = card();
+        request.setMetadata(Map.of(
+                "cardId", "clarify-42-1",
+                "round", 1,
+                "resumeToken", "clr-42-r1-abc",
+                "questions", List.of(Map.of("slot", "output_format", "question", "请选择输出格式")),
+                "status", "awaiting_input"
+        ));
+
+        service.persist(request);
+
+        ArgumentCaptor<ConversationLog> captor = ArgumentCaptor.forClass(ConversationLog.class);
+        verify(conversationLogMapper).insert(captor.capture());
+        String metadata = captor.getValue().getMetadata();
+        assertTrue(metadata.contains("\"resumeToken\":\"clr-42-r1-abc\""));
+        assertTrue(metadata.contains("\"questions\""));
+        assertTrue(metadata.contains("\"cardId\":\"clarify-42-1\""));
+        assertTrue(metadata.contains("\"callback_request_id\":\"req-card-1\""));
+    }
+
+    @Test
     @DisplayName("answer → user 消息，metadata.clarify_resume 带 decision_kind/resume_token_hash")
     void persistAnswer_writesUserWithResumeMetadata() {
         CallbackClarifyMessageResponse response = service.persist(answer());

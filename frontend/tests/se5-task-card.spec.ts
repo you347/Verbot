@@ -2,7 +2,7 @@
  * 本文件用途：SE-5 TaskCard 源码门禁（vitest 禁 import .vue → readFileSync + regex）。
  * 依据：SE-5 卡动作 2 / 动作 6；D58（superseded 保留不删、内容可展开）。
  * 断言：折叠单行字段、展开步骤、superseded 灰显+按钮 disabled+可展开、标题用 buildTurnIndex 清洗标题、
- *       按 cardId 只读自己的 card（无全列表渲染）、clarify 插槽扩展点、open-drawer 事件。
+ *       按 cardId 只读自己的 card（无全列表渲染）、clarify 插槽扩展点。
  * 本文件是静态门禁，不是浏览器/真壳证据。
  */
 import { readFileSync } from 'node:fs'
@@ -34,11 +34,11 @@ describe('SE-5 TaskCard · 折叠/展开', () => {
 })
 
 describe('SE-5 TaskCard · superseded（D58：保留不删 / 内容可展开）', () => {
-  it('灰显 + 已作废 badge + 按钮 disabled', () => {
+  it('灰显 + 已作废 badge；不再渲染可点击的详情按钮', () => {
     expect(SOURCE).toContain("'is-superseded': superseded")
     expect(SOURCE).toContain('data-se-superseded-badge')
     expect(SOURCE).toContain('已作废')
-    expect(SOURCE).toContain(':disabled="superseded"')
+    expect(SOURCE).not.toContain(':disabled="superseded"')
   })
 
   it('superseded 不影响展开（body 仍是 v-show，不是 v-if）', () => {
@@ -78,10 +78,9 @@ describe('SE-5 TaskCard · 扩展点与事件', () => {
     expect(SOURCE).toContain(':clarify="clarify"')
   })
 
-  it('查看详情/完整堆栈 → open-drawer 事件（由父级开 query 抽屉）', () => {
-    expect(SOURCE).toContain("'open-drawer': [task_id: number]")
-    expect(SOURCE).toContain("emit('open-drawer', props.task_id)")
-    expect(SOURCE).toContain('查看任务详情')
-    expect(SOURCE).toContain('查看完整堆栈')
+  it('任务卡不再提供任务详情抽屉入口（抽屉已下线）', () => {
+    expect(SOURCE).not.toContain('open-drawer')
+    expect(SOURCE).not.toContain('查看任务详情')
+    expect(SOURCE).not.toContain('查看完整堆栈')
   })
 })

@@ -84,7 +84,7 @@ export const useProjectStore = defineStore('project', () => {
 
   /**
    * 项目树：项目按 pinned、sort_order、updated_at 排；会话按置顶、最近消息排。
-   * 会话数据来自 session store；project_id 为空的历史会话归入「未归档」项目。
+   * 会话数据来自 session store；project_id 为空的历史会话归入同一条「未归档」。
    */
   const tree = computed<ProjectSessionGroup[]>(() => {
     const session_store = useSessionStore()
@@ -95,7 +95,7 @@ export const useProjectStore = defineStore('project', () => {
       list.push(session)
       by_project.set(key, list)
     }
-    for (const list of by_project.values()) {
+    const sort_sessions = (list: SessionListItem[]): SessionListItem[] =>
       list.sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
         const at = a.last_message_at ?? ''
@@ -103,35 +103,38 @@ export const useProjectStore = defineStore('project', () => {
         if (at !== bt) return at < bt ? 1 : -1
         return a.session_id.localeCompare(b.session_id)
       })
-    }
+    for (const list of by_project.values()) sort_sessions(list)
+
     const inbox = projects.value.find((p) => p.is_inbox)
-    return projects.value.map((project) => ({
-      project,
-      sessions: by_project.get(project.id) ?? []
-    })).concat(
-      // 没有 project_id 的历史会话（理论上迁移后不存在，兜底避免“丢会话”）
-      by_project.get(null)?.length
-        ? [
-            {
-              project:
-                inbox ??
-                ({
-                  id: -1,
-                  name: '未归档',
-                  workspace_path: '',
-                  pinned: false,
-                  archived: false,
-                  is_inbox: true,
-                  session_count: 0,
-                  last_message_at: null,
-                  created_at: '',
-                  updated_at: ''
-                } as ProjectItem),
-              sessions: by_project.get(null) ?? []
-            }
-          ]
-        : []
-    )
+    // 没有 project_id 的历史会话必须并入 inbox 同一行；此前 append 一份 inbox
+    // 会造成两个「未归档」（一个有项目自身会话、一个装历史会话）。
+    const orphan_sessions = by_project.get(null) ?? []
+    const groups: ProjectSessionGroup[] = projects.value.map((project) => {
+      const own = by_project.get(project.id) ?? []
+      const sessions =
+        project.is_inbox && orphan_sessions.length
+          ? sort_sessions([...own, ...orphan_sessions])
+          : own
+      return { project, sessions }
+    })
+    if (!inbox && orphan_sessions.length) {
+      groups.push({
+        project: {
+          id: -1,
+          name: '未归档',
+          workspace_path: '',
+          pinned: false,
+          archived: false,
+          is_inbox: true,
+          session_count: 0,
+          last_message_at: null,
+          created_at: '',
+          updated_at: ''
+        } as ProjectItem,
+        sessions: orphan_sessions
+      })
+    }
+    return groups
   })
 
   return {

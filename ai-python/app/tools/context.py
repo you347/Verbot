@@ -51,6 +51,10 @@ CONTEXT_FREE_TOOLS: frozenset[str] = frozenset(
         "daymind_due_reminders",
         "ask_user",  # 仅依赖 ToolCallContext（contextvar），不接收 workspace_path
         "todo",      # 同上
+        # 桌宠动作只驱动前端浮窗，不读写工作区；上下文由 contextvar 提供
+        "pet_emote",
+        "pet_say",
+        "pet_move",
     }
 )
 

@@ -238,6 +238,45 @@ class TaskServiceImplTest {
     }
 
     @Test
+    @DisplayName("新建：显式传入 tokenBudget → 按请求落库（评测/API 契约）")
+    void create_keepsExplicitTokenBudget() {
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        when(taskMapper.selectCount(any())).thenReturn(0L);
+        AtomicReference<Task> inserted = new AtomicReference<>();
+        doAnswer(inv -> {
+            Task t = inv.getArgument(0);
+            t.setId(104L);
+            inserted.set(t);
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        TaskCreateRequest request = createRequest(5L);
+        request.setTokenBudget(800);
+
+        service.create(1L, request);
+
+        assertEquals(800, inserted.get().getTokenBudget());
+    }
+
+    @Test
+    @DisplayName("新建：未传 tokenBudget → 不设默认上限（保留 null）")
+    void create_defaultsTokenBudgetToNull() {
+        when(agentMapper.selectOne(any())).thenReturn(agent(5L, 1L, 7L));
+        when(taskMapper.selectCount(any())).thenReturn(0L);
+        AtomicReference<Task> inserted = new AtomicReference<>();
+        doAnswer(inv -> {
+            Task t = inv.getArgument(0);
+            t.setId(105L);
+            inserted.set(t);
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        service.create(1L, createRequest(5L));
+
+        assertNull(inserted.get().getTokenBudget());
+    }
+
+    @Test
     @DisplayName("新建：非法权限模式 → 40001，不落库")
     void create_invalidPermissionModeRejected() {
         TaskCreateRequest request = createRequest(5L);

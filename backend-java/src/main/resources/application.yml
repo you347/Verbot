@@ -141,6 +141,10 @@ verbot:
   # Python -> Java 回调共享密钥（X-Internal-Key）。
   # 必须由环境变量注入；留空时 InternalKeyInterceptor 会拒绝所有回调请求（安全优先）。
   internal-key: ${VERBOT_INTERNAL_KEY:}
+  # Java -> Python 内部接口密钥分域（M-04）：任务/执行通道与回调/辅助通道各一把。
+  # 留空时各客户端回退 internal-key；两把都配置后主钥不再万能（见 ai-python 同名配置）。
+  internal-task-key: ${VERBOT_INTERNAL_KEY_TASK:}
+  internal-callback-key: ${VERBOT_INTERNAL_KEY_CALLBACK:}
   cors:
     # 前端开发服务器地址（仅放行该来源；2026-10-23 由 5173 迁至 5175，与 vite.config.ts 保持一致）
     allowed-origins: http://localhost:5175
@@ -197,6 +201,8 @@ verbot:
   mail:
     from: ${VERBOT_MAIL_FROM:${VERBOT_MAIL_USERNAME:}}
     subject: ${VERBOT_MAIL_SUBJECT:[Verbot] 邮箱验证码}
+    # 便携发布包内置加密发件凭据（scripts/pack-portable.ps1 生成）；留空 = 仅用环境变量
+    secret-file: ${VERBOT_MAIL_SECRET_FILE:}
   # 执行超时看门狗（TaskWatchdog）：把长时间无心跳的 planning/executing/retrying 任务标记为 error。
   # 心跳口径 = max(tasks.updated_at, 最近一条 task_steps.updated_at)；
   # 因 task_steps 在「工具执行完成」后才写入，stale-minutes 必须大于

@@ -103,7 +103,7 @@ const MAX_GROUPS = 3
 
 /**
  * 团队面板入口开关（WB-16）：仅 `VITE_TEAM_ENABLED === 'true'` 时尝试读取团队快照。
- * 只读环境变量（不改 env.d.ts 冻结类型；与 WB-14 TaskDrawer 同口径）。
+ * 只读环境变量（不改 env.d.ts 冻结类型；与团队方案同口径）。
  */
 const team_flag = (import.meta.env as unknown as Record<string, string | undefined>)
   .VITE_TEAM_ENABLED

@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
 VerificationMode = Literal["read_only", "write", "external"]
-VerificationStatus = Literal["verified", "failed", "unverified", "skipped"]
+#: 2026-12-16（P1-4）：新增 ``blocked`` —— 写/外部工具因用户拒绝、审批超时、
+#: 策略 deny 而「确定未执行」。它不是失败：不阻断任务完成，只作为审计事实展示。
+VerificationStatus = Literal["verified", "failed", "unverified", "blocked", "skipped"]
 
 # ---------------------------------------------------------------------------
 # 证据脱敏（R-11）：只保留短字段，密钥/正文类键一律丢弃
@@ -351,10 +354,18 @@ class CompletionDecision:
 
 
 def decide_completion(results: Sequence[VerificationResult]) -> CompletionDecision:
-    """一次任务/一轮执行的完成判定：任一 failed/unverified 即不得宣称完成。"""
+    """一次任务/一轮执行的完成判定：任一 failed/unverified 即不得宣称完成。
+
+    2026-12-16（P1-4）：``blocked``（用户拒绝/超时/策略拒绝导致的「确定未执行」）
+    不计入 blockers——用户说「不」不等于任务失败；它只进入摘要，供前端/工作简报展示。
+    """
     blockers = tuple(r for r in results if r.blocks_completion)
+    blocked = tuple(r for r in results if r.status == "blocked")
     if not blockers:
-        return CompletionDecision(True, (), "全部写后校验通过（或无需校验）")
+        suffix = (
+            f"（另有 {len(blocked)} 个写/外部操作被拒绝或超时未执行）" if blocked else ""
+        )
+        return CompletionDecision(True, (), "全部写后校验通过（或无需校验）" + suffix)
     parts = [f"{r.tool}:{r.status}" for r in blockers]
     return CompletionDecision(
         False,
@@ -363,28 +374,47 @@ def decide_completion(results: Sequence[VerificationResult]) -> CompletionDecisi
     )
 
 
+def _verification_path(item: VerificationResult) -> str | None:
+    """取写后校验证据里的目标路径（规范化比较键）；缺失返回 None。"""
+    evidence = item.evidence if isinstance(item.evidence, Mapping) else None
+    raw = evidence.get("path") if evidence else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return os.path.normcase(raw.strip())
+
+
 def supersede_retried_failures(
     results: Sequence[VerificationResult],
 ) -> tuple[VerificationResult, ...]:
     """同一工具的「下一次执行」成功时，覆盖此前工具自报失败的阻断记录。
 
-    口径（2026-12-13，用户确认「允许重试覆盖」）：
+    口径（2026-12-13，用户确认「允许重试覆盖」；2026-12-16 扩展同路径修复）：
 
     1. 只覆盖 ``failed`` 且原因以「工具自报失败」开头的记录；
        ``unverified`` / 探针 failed 说明副作用仍未确认，保持阻断。
-    2. 只看该工具的**下一次**校验：下一次为 verified/skipped 才算重试成功；
-       下一次仍 failed 则保留原阻断，避免把连续失败吞掉。
-    3. ``task_events`` 里的失败审计记录不删除；本函数只影响任务完成判定。
+    2. 该工具后续任一次校验为 verified/skipped 即视为重试成功（连续多次失败后
+       最终成功同样覆盖）；若之后没有成功记录则保留原阻断，避免把失败吞掉。
+    3. 同一路径被**后续其他写工具**验证成功（如 apply_patch 失败后改用 file_edit
+       修复同一文件）同样视为已修复；没有路径证据或路径不同则不覆盖。
+    4. ``task_events`` 里的失败审计记录不删除；本函数只影响任务完成判定。
     """
     ordered = list(results)
     kept: list[VerificationResult] = []
     for index, item in enumerate(ordered):
         if item.status == "failed" and item.reason.startswith("工具自报失败"):
-            next_same_tool = next(
-                (row for row in ordered[index + 1 :] if row.tool == item.tool),
-                None,
-            )
-            if next_same_tool is not None and next_same_tool.status in ("verified", "skipped"):
+            later = ordered[index + 1 :]
+            if any(
+                row.tool == item.tool and row.status in ("verified", "skipped")
+                for row in later
+            ):
+                continue
+            failed_path = _verification_path(item)
+            if failed_path and any(
+                row.tool != item.tool
+                and row.status == "verified"
+                and _verification_path(row) == failed_path
+                for row in later
+            ):
                 continue
         kept.append(item)
     return tuple(kept)

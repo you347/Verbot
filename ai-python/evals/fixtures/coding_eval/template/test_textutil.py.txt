@@ -1,0 +1,8 @@
+from textutil import slugify
+
+
+def test_slugify():
+    assert slugify("Hello   World") == "hello-world"
+    assert slugify("  Verbot Agent  ") == "verbot-agent"
+    assert slugify("A_B C") == "a_b-c"
+    assert slugify("") == ""

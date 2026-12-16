@@ -12,7 +12,7 @@ mod hit;
 mod notify;
 mod pet;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -21,7 +21,25 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
 
-pub const DEV_URL: &str = "http://localhost:5175";
+/// 默认页面端口；启动器可通过 VERBOT_WEB_PORT 指定（默认端口被占用时自动换端口）。
+const DEFAULT_WEB_PORT: u16 = 5175;
+
+/// 内嵌静态服务实际监听的端口（绑定成功后写入）。
+static WEB_PORT: OnceLock<u16> = OnceLock::new();
+
+fn desired_web_port() -> u16 {
+    std::env::var("VERBOT_WEB_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_WEB_PORT)
+}
+
+/// 桌面壳页面基址（main / pet 两个窗口共用）。
+pub fn web_base_url() -> String {
+    let port = WEB_PORT.get().copied().unwrap_or_else(desired_web_port);
+    format!("http://localhost:{port}")
+}
+
 pub const MAIN_LABEL: &str = "main";
 
 /// 只给 main 用：显示并取回键盘焦点。pet 必须走 pet::show_pet()，绝不带 set_focus（§6）。
@@ -37,34 +55,230 @@ pub(crate) fn show_window(app: &AppHandle, label: &str) {
 /// 单实例守卫：绑定本机回环端口；第二个实例只唤醒已有主窗后退出。
 /// 否则会出现两个 Verbot 进程，Alt+Space 还可能唤到另一个实例的宠物窗。
 const INSTANCE_PORT: u16 = 47831;
+/// 实例端口的身份握手行：只有 Verbot 本体监听端才会先发它。
+/// 端口可能被任意本机程序占用（例如别的开发工具也监听了 47831），
+/// 仅凭「连接成功」判定「已有实例」会让应用被静默吞掉、双击无反应。
+const INSTANCE_GREETING: &str = "verbot-instance";
+
+/// 探测 47831 上的监听端是否为 Verbot 本体；是则顺手唤起主窗。
+fn probe_existing_instance() -> bool {
+    use std::io::{BufRead, BufReader, Write};
+
+    let timeout = std::time::Duration::from_millis(500);
+    let mut stream = match std::net::TcpStream::connect(("127.0.0.1", INSTANCE_PORT)) {
+        Ok(stream) => stream,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let mut greeting = String::new();
+    if BufReader::new(&stream).read_line(&mut greeting).is_err()
+        || greeting.trim() != INSTANCE_GREETING
+    {
+        return false;
+    }
+    let _ = stream.write_all(b"show_main\n");
+    let _ = stream.flush();
+    true
+}
 
 fn claim_single_instance() -> Option<std::net::TcpListener> {
     match std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) {
         Ok(listener) => Some(listener),
         Err(err) => {
-            use std::io::Write;
-            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", INSTANCE_PORT)) {
-                let _ = stream.write_all(b"show_main\n");
-                let _ = stream.flush();
+            if probe_existing_instance() {
+                eprintln!("[single-instance] 已有 Verbot 实例在运行（{err}），本进程退出");
+                std::process::exit(0);
             }
-            eprintln!("[single-instance] 已有 Verbot 实例在运行（{err}），本进程退出");
-            std::process::exit(0);
+            // 端口被第三方程序占用：放弃单实例保护继续启动，绝不静默退出。
+            eprintln!(
+                "[single-instance] 端口 {INSTANCE_PORT} 被其它程序占用（{err}），跳过单实例保护"
+            );
+            None
         }
     }
 }
 
 fn spawn_instance_server(app: AppHandle, listener: std::net::TcpListener) {
     std::thread::spawn(move || {
-        use std::io::BufRead;
+        use std::io::{BufRead, Write};
         for stream in listener.incoming().flatten() {
+            // 先亮明身份，让探测方能区分「Verbot 实例」与「占用同一端口的其它程序」。
+            let _ = (&stream).write_all(format!("{INSTANCE_GREETING}\n").as_bytes());
+            let _ = (&stream).flush();
             let mut line = String::new();
-            let mut reader = std::io::BufReader::new(stream);
-            let _ = reader.read_line(&mut line);
+            if std::io::BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
             if line.trim() == "show_main" {
                 show_window(&app, MAIN_LABEL);
             }
         }
     });
+}
+
+/// 安装包内嵌前端：编译期把 `frontend/dist` 打进 exe，运行时在 5175 提供静态服务。
+///
+/// 设计取舍：
+/// - 桌面壳与 pet 窗口继续加载 `http://localhost:5175/...`，不改变既有 URL/路由/权限；
+/// - 开发机已有 Vite(5175) 时绑定失败 → 直接复用，不影响热更新；
+/// - 生产机未启动前端时由内嵌服务提供页面，避免安装后打开是旧构建/空白。
+fn start_embedded_web() {
+    use include_dir::{include_dir, Dir};
+
+    static FRONTEND: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../../frontend/dist");
+
+    let desired = desired_web_port();
+    let server = match tiny_http::Server::http(format!("127.0.0.1:{desired}")) {
+        Ok(server) => {
+            let _ = WEB_PORT.set(desired);
+            server
+        }
+        Err(err) => {
+            eprintln!("[embedded-web] {desired} 已被占用：{err}");
+            if desired != DEFAULT_WEB_PORT {
+                match tiny_http::Server::http(format!("127.0.0.1:{DEFAULT_WEB_PORT}")) {
+                    Ok(server) => {
+                        let _ = WEB_PORT.set(DEFAULT_WEB_PORT);
+                        server
+                    }
+                    Err(inner) => {
+                        eprintln!("[embedded-web] {DEFAULT_WEB_PORT} 也被占用，复用现有前端服务：{inner}");
+                        let _ = WEB_PORT.set(DEFAULT_WEB_PORT);
+                        return;
+                    }
+                }
+            } else {
+                // 5175 已有服务（开发机 Vite）：直接复用，窗口仍加载 5175。
+                return;
+            }
+        }
+    };
+    std::thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let url = request.url().to_string();
+            let path = url.split('?').next().unwrap_or("/").trim_start_matches('/');
+            let requested = if path.is_empty() { "index.html" } else { path };
+            // 运行时端口配置：安装版由启动器经环境变量指定 Java/Python 端口，
+            // 前端启动时读取 window.__VERBOT_CONFIG__，避免把端口写死在构建产物里。
+            if requested == "runtime-config.js" {
+                let api_port = std::env::var("VERBOT_API_PORT").unwrap_or_else(|_| "8082".to_string());
+                let py_port = std::env::var("VERBOT_PY_PORT").unwrap_or_else(|_| "8000".to_string());
+                let body = format!(
+                    "window.__VERBOT_CONFIG__={{apiBase:\"http://localhost:{api_port}\",pyBase:\"http://localhost:{py_port}\",wsUrl:\"ws://localhost:{py_port}/ws/agent_status\"}};"
+                );
+                let mut response = tiny_http::Response::from_string(body);
+                for (name, value) in [
+                    ("Content-Type", "text/javascript; charset=utf-8"),
+                    ("Cache-Control", "no-cache, must-revalidate"),
+                ] {
+                    if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+                        response.add_header(header);
+                    }
+                }
+                apply_security_headers(&mut response);
+                let _ = request.respond(response);
+                continue;
+            }
+            // SPA history 路由回退：/login、/chat/...、/pet 等回 index.html；
+            // 带扩展名的静态资源缺失时返回 404，避免把 HTML 当 JS/CSS 返回。
+            let is_static = requested.starts_with("assets/")
+                || requested
+                    .rsplit('/')
+                    .next()
+                    .map(|name| name.contains('.'))
+                    .unwrap_or(false);
+            let file = FRONTEND.get_file(requested).or_else(|| {
+                if is_static {
+                    None
+                } else {
+                    FRONTEND.get_file("index.html")
+                }
+            });
+            let response = match file {
+                Some(file) => {
+                    let mime = content_type(file.path().to_string_lossy().as_ref());
+                    let cache = if requested.starts_with("assets/") {
+                        "public, max-age=31536000, immutable"
+                    } else {
+                        "no-cache, must-revalidate"
+                    };
+                    let mut response = tiny_http::Response::from_data(file.contents().to_vec());
+                    response.add_header(
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], mime.as_bytes())
+                            .expect("valid Content-Type header"),
+                    );
+                    response.add_header(
+                        tiny_http::Header::from_bytes(&b"Cache-Control"[..], cache.as_bytes())
+                            .expect("valid Cache-Control header"),
+                    );
+                    apply_security_headers(&mut response);
+                    response
+                }
+                None => {
+                    let mut response = tiny_http::Response::from_string("Not Found").with_status_code(404);
+                    apply_security_headers(&mut response);
+                    response
+                }
+            };
+            let _ = request.respond(response);
+        }
+    });
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") | Some("map") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("wasm") => "application/wasm",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 内嵌静态服务的 CSP（与 frontend/Dockerfile 的 nginx 策略保持同一口径）。
+///
+/// 说明：
+/// - `script-src 'self'`：禁止内联脚本与 `eval`，这是阻断「XSS → Tauri IPC」的关键；
+///   因此 index.html 的主题引导脚本已外置为 `/theme-boot.js`。
+/// - `connect-src` 必须包含 `ipc:` 与 `http://ipc.localhost`，否则 Tauri v2 的 IPC 会被拦。
+/// - `style-src` 放行 `'unsafe-inline'`：Vue / Element Plus 会注入行内样式。
+/// - `media-src` 放行 `data: blob:`：TTS 音频以 base64 data URL 播放。
+const EMBEDDED_WEB_CSP: &str = "default-src 'self'; \
+script-src 'self'; \
+style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: blob: http: https:; \
+font-src 'self' data:; \
+media-src 'self' data: blob:; \
+connect-src 'self' ipc: http://ipc.localhost http: https: ws: wss:; \
+frame-src 'self' data: blob: http: https:; \
+worker-src 'self' blob:; \
+object-src 'none'; \
+base-uri 'self'; \
+form-action 'self'; \
+frame-ancestors 'none'";
+
+/// 给内嵌静态服务的响应补齐安全头（HTML/JS/图片/404 一律带上）。
+fn apply_security_headers(response: &mut tiny_http::Response<std::io::Cursor<Vec<u8>>>) {
+    for (name, value) in [
+        ("Content-Security-Policy", EMBEDDED_WEB_CSP),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+    ] {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
+    }
 }
 
 /// 在系统资源管理器打开一个绝对目录（右栏「打开工作区」）。
@@ -140,6 +354,7 @@ async fn open_preview_window(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let instance_listener = claim_single_instance();
+    start_embedded_web();
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -159,12 +374,15 @@ pub fn run() {
         .manage(Mutex::new(notify::NotifyShared::default()))
         .invoke_handler(tauri::generate_handler![
             pet::pet_dispatch,
+            pet::pet_action,
             pet::pet_report_safe_zones,
             pet::pet_move_to,
             pet::pet_set_visible,
             pet::pet_report_hit_regions,
             pet::pet_get_diagnostics,
             pet::pet_set_size_ratio,
+            pet::pet_set_dnd,
+            pet::pet_set_snap,
             notify::desktop_notify,
             open_in_explorer,
             open_preview_window,
@@ -177,7 +395,7 @@ pub fn run() {
             let main = WebviewWindowBuilder::new(
                 app,
                 MAIN_LABEL,
-                WebviewUrl::External(format!("{DEV_URL}/login").parse()?),
+                WebviewUrl::External(format!("{}/login", web_base_url()).parse()?),
             )
             .title("Verbot 沃博特")
             .inner_size(1280.0, 860.0)
@@ -185,7 +403,7 @@ pub fn run() {
             .build()?;
 
             // ── pet 窗口（§2 参数逐条落在 pet::build_pet_window）─────────────
-            let pet_win = pet::build_pet_window(app.handle(), DEV_URL)?;
+            let pet_win = pet::build_pet_window(app.handle(), &web_base_url())?;
             if let (Ok(origin), Ok(size), Ok(scale)) = (
                 main.outer_position(),
                 main.inner_size(),
@@ -204,9 +422,10 @@ pub fn run() {
                         - pet::EDGE_GAP,
                 };
                 let _ = pet_win.set_position(Position::Physical(pos));
-                if let Ok(mut g) = app.state::<Mutex<pet::PetShared>>().lock() {
-                    g.last_valid_position = Some(pos);
-                }
+                // 注意：这里**不写 last_valid_position**。建窗阶段主窗口还没上报禁区，
+                // 此时任何坐标都"合法"；把它记成合法回退点会导致：前端上报禁区后，
+                // 吸附线程发现当前位置非法 → 回退到这个同样非法的点 → 无限回退。
+                // 合法的 last_valid_position 只由 Moved 事件（is_position_valid 通过时）写入。
             }
 
             // ── 托盘：三项（动作 10）────────────────────────────────────────
@@ -251,9 +470,28 @@ pub fn run() {
             // ── 命中轮询（动作 5）─────────────────────────────────────────
             pet::start_hit_test(app.handle().clone());
 
+            // ── P2：全屏免打扰 + 多屏边缘吸附（各自一条低频线程）──────────
+            pet::start_fullscreen_watch(app.handle().clone());
+            pet::start_snap_watch(app.handle().clone());
+
             // ── 通知点击（K2-TAURI / AA-17）：必须早于第一条通知注册，否则点击不被报告 ──
             if let Err(e) = notify::register_activation(app.handle()) {
                 eprintln!("[notify] {e}；系统通知仅提示，点击不会深链");
+            }
+
+            // ── 托盘气泡（一次性）：让用户知道托盘图标与热键的存在 ─────────────
+            // Tauri v2 没有原生 balloon API，Windows 上系统通知就是右下角气泡；
+            // 延时 2.5s 等主窗与托盘图标落定，发送失败只记日志、不影响启动。
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    notify::tray_balloon(
+                        &handle,
+                        "Verbot 沃博特已就绪",
+                        "Alt+Space 唤出 / 收起桌宠；右键托盘图标可打开主界面。",
+                    );
+                });
             }
 
             Ok(())

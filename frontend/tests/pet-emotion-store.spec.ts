@@ -31,14 +31,17 @@ const BUSY_STATES: PetState[] = ['speak', 'listen', 'think', 'hide']
 /** 可打断态：idle、任意情绪态、以及业务态 success/scan/dodge —— 卡表格给的三个样本 + 全情绪态 */
 const INTERRUPTIBLE_STATES: PetState[] = ['idle', 'emo_happy', 'success']
 
-describe('PET-18 动作 2-1 · EMOTION_LABELS 白名单不可扩', () => {
-  it('恰好 6 项', () => {
-    expect(EMOTION_LABELS).toHaveLength(6)
+describe('PET-18 动作 2-1 · EMOTION_LABELS 白名单（2026-12-16 用户裁决扩到 11 档）', () => {
+  it('恰好 11 项', () => {
+    expect(EMOTION_LABELS).toHaveLength(11)
   })
 
-  it('顺序无关地等于 neutral/happy/excited/sad/worried/shy', () => {
+  it('顺序无关地等于 11 个约定标签', () => {
     expect([...EMOTION_LABELS].sort()).toEqual(
-      ['neutral', 'happy', 'excited', 'sad', 'worried', 'shy'].sort()
+      [
+        'neutral', 'happy', 'excited', 'sad', 'worried', 'shy',
+        'surprised', 'angry', 'confused', 'sleepy', 'proud'
+      ].sort()
     )
   })
 
@@ -47,19 +50,19 @@ describe('PET-18 动作 2-1 · EMOTION_LABELS 白名单不可扩', () => {
   })
 })
 
-describe('PET-18 动作 2-2 · EMOTION_PET_STATE 六档互不相同', () => {
+describe('PET-18 动作 2-2 · EMOTION_PET_STATE 各档互不相同', () => {
   it('每个标签都映射到 emo_<tag>', () => {
     for (const tag of EMOTION_LABELS) {
       expect(EMOTION_PET_STATE[tag]).toBe(`emo_${tag}`)
     }
   })
 
-  it('6 个值互不相同（「6 档不是同一个表情」的最低机械保证）', () => {
+  it('所有映射值互不相同（「多档不是同一个表情」的最低机械保证）', () => {
     const values = EMOTION_LABELS.map((tag) => EMOTION_PET_STATE[tag])
-    expect(new Set(values).size).toBe(6)
+    expect(new Set(values).size).toBe(EMOTION_LABELS.length)
   })
 
-  it('映射的定义域恰好覆盖 6 个标签（漏一档时这条先红）', () => {
+  it('映射的定义域恰好覆盖全部标签（漏一档时这条先红）', () => {
     expect(Object.keys(EMOTION_PET_STATE).sort()).toEqual([...EMOTION_LABELS].sort())
   })
 
@@ -129,11 +132,20 @@ describe('PET-18 动作 2-5 · classify_emotion_local 六档可用且回落安�
     expect(classify_emotion_local(text)).toBe(expected)
   })
 
-  it('每档至少 2 条样本（防止用例退化成一档一条）', () => {
+  it('词袋可产出的 6 档各有 ≥2 条样本（新档不走词袋，见下一条）', () => {
+    const RULE_LABELS: PetEmotion[] = ['neutral', 'happy', 'excited', 'sad', 'worried', 'shy']
     const counts = new Map<PetEmotion, number>()
     for (const [, label] of SAMPLES) counts.set(label, (counts.get(label) ?? 0) + 1)
-    for (const label of EMOTION_LABELS) {
+    for (const label of RULE_LABELS) {
       expect(counts.get(label) ?? 0, `档位 ${label} 的样本数`).toBeGreaterThanOrEqual(2)
+    }
+  })
+
+  it('新增 5 档只由显式表情通道触发，闲聊词袋永不产出', () => {
+    const NEW_LABELS: PetEmotion[] = ['surprised', 'angry', 'confused', 'sleepy', 'proud']
+    const outputs = SAMPLES.map(([text]) => classify_emotion_local(text))
+    for (const label of NEW_LABELS) {
+      expect(outputs, `词袋不应产出 ${label}`).not.toContain(label)
     }
   })
 

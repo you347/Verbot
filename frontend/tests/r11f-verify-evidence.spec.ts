@@ -23,10 +23,6 @@ const TOOL_CARD = readFileSync(
   new URL('../src/components/workbench/ToolCallCard.vue', import.meta.url),
   'utf8'
 )
-const TASK_DRAWER = readFileSync(
-  new URL('../src/components/workbench/TaskDrawer.vue', import.meta.url),
-  'utf8'
-)
 const TRACKER = readFileSync(
   new URL('../src/react/tracker/TaskTrackerZone.tsx', import.meta.url),
   'utf8'
@@ -248,21 +244,6 @@ describe('R-11F 组件接线门禁（不 import .vue）', () => {
     )
     expect(TOOL_CARD).toMatch(
       /\.tcard__verify\.is-unverified \.tcard__verify-badge \{[^}]*var\(--st-waiting/
-    )
-  })
-
-  it('TaskDrawer：按 step_order 关联既有 verification_result 事件，无事件不渲染', () => {
-    expect(TASK_DRAWER).toContain('useEventTraceStore')
-    expect(TASK_DRAWER).toContain('verification_index_from_events')
-    expect(TASK_DRAWER).toContain('verification_by_step')
-    expect(TASK_DRAWER).toContain('data-r11-step-verify')
-    expect(TASK_DRAWER).toContain('data-r11-step-evidence')
-    expect(TASK_DRAWER).toContain('无证据明细（仅校验状态）')
-    expect(TASK_DRAWER).toMatch(
-      /\.se-drawer__verify-chip\.is-failed \{[^}]*var\(--st-error/
-    )
-    expect(TASK_DRAWER).toMatch(
-      /\.se-drawer__verify-chip\.is-unverified \{[^}]*var\(--st-waiting/
     )
   })
 

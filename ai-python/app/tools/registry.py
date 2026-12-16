@@ -69,6 +69,7 @@ from app.tools.office_tools import (
     office_xlsx_write,
 )
 from app.tools.system_tools import system_monitor
+from app.tools.pet_tools import pet_emote, pet_move, pet_say
 from app.tools.web_tools import web_scrape, web_search
 
 logger = logging.getLogger(__name__)
@@ -605,6 +606,47 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         parameters={"action": "list/write/add/update/clear", "items": "待办数组"},
         input_schema=TODO_INPUT_SCHEMA,
         handler=todo,
+    ),
+    # ------------------------------------------------------------------
+    # 桌宠动作（AI 自主控制；低风险、强打扰 → 工具层带频率限制）
+    # ------------------------------------------------------------------
+    ToolSpec(
+        code="pet_emote",
+        name="桌宠表情",
+        description=(
+            "让桌面宠物换一个表情（11 档：neutral/happy/excited/sad/worried/shy/"
+            "surprised/angry/confused/sleepy/proud），约 2.4 秒后回落。"
+            "只在用户情绪或任务节点需要反馈时用，不要连续调用。"
+        ),
+        category="interaction",
+        phase="P1",
+        parameters={"emotion": "情绪标签（11 选 1）"},
+        handler=pet_emote,
+    ),
+    ToolSpec(
+        code="pet_say",
+        name="桌宠说话",
+        description=(
+            "让桌面宠物在气泡里说一句不超过 80 字的短话（可同时换表情）。"
+            "适合一句结果提示或俏皮反馈，不要复述完整回答。"
+        ),
+        category="interaction",
+        phase="P1",
+        parameters={"text": "气泡文案（≤80 字）", "emotion": "可选情绪标签"},
+        handler=pet_say,
+    ),
+    ToolSpec(
+        code="pet_move",
+        name="桌宠移动",
+        description=(
+            "把桌面宠物移动到屏幕坐标（物理像素，duration_ms 默认 400）。"
+            "坐标越界会被钳制到显示器工作区，撞到主窗口安全区会自动找最近合法点。"
+            "不要频繁移动打扰用户。"
+        ),
+        category="interaction",
+        phase="P1",
+        parameters={"x": "屏幕横向物理像素", "y": "屏幕纵向物理像素", "duration_ms": "移动时长（0-2000）"},
+        handler=pet_move,
     ),
 )
 

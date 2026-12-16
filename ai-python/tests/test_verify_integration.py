@@ -169,9 +169,10 @@ def test_execute_blocks_when_user_denies_high_risk_tool(
     out = run(orch.execute_node(state))
     assert spy.calls == [], "拒绝后不得执行 handler"
     assert [item["tool"] for item in out["verification_blockers"]] == ["file_write"]
-    assert out["verification_blockers"][0]["status"] == "failed"
+    # P1-4：用户拒绝 = blocked（未执行），不再把整个任务置 error
+    assert out["verification_blockers"][0]["status"] == "blocked"
     assert "用户拒绝执行" in out["verification_blockers"][0]["reason"]
-    assert out["final_output"].startswith("⚠️")
+    assert not out["final_output"].startswith("⚠️")
 
 
 def test_execute_blocks_when_permission_panel_closed(
@@ -192,7 +193,9 @@ def test_execute_blocks_when_permission_panel_closed(
     out = run(orch.execute_node(state))
     assert spy.calls == []
     assert [item["tool"] for item in out["verification_blockers"]] == ["file_write"]
-    assert out["final_output"].startswith("⚠️")
+    # P1-4：面板关闭导致未执行 = blocked，不阻断任务收尾
+    assert out["verification_blockers"][0]["status"] == "blocked"
+    assert not out["final_output"].startswith("⚠️")
 
 
 def test_notify_with_blockers_suppresses_task_done_and_success(monkeypatch: pytest.MonkeyPatch) -> None:

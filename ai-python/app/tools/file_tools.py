@@ -53,14 +53,49 @@ FILE_SEARCH_MAX_RESULTS = 50
 _PDF_EXTS = frozenset({".pdf"})
 _DOCX_EXTS = frozenset({".docx"})
 _XLSX_EXTS = frozenset({".xlsx"})
-_TEXT_EXTS = frozenset({".txt", ".md", ".csv", ".json", ".html", ".htm"})
+_TEXT_EXTS = frozenset(
+    {
+        ".txt",
+        ".md",
+        ".csv",
+        ".json",
+        ".html",
+        ".htm",
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".vue",
+        ".java",
+        ".go",
+        ".rs",
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".css",
+        ".scss",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".xml",
+        ".sql",
+        ".sh",
+    }
+)
 
 #: 旧格式：需 LibreOffice 转换，P1 不做（P1落地设计 §4.2）
 _LEGACY_OFFICE_EXTS = frozenset({".doc", ".xls"})
 #: 视频：D28 明确不进沙箱
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm", ".m4v", ".mpg", ".mpeg"})
 
-_SUPPORTED_DESC = "PDF / DOCX / XLSX / TXT / MD / CSV / JSON / HTML"
+_SUPPORTED_DESC = (
+    "PDF / DOCX / XLSX / TXT / MD / CSV / JSON / HTML / 常见代码文本"
+    "（.py/.js/.ts/.tsx/.jsx/.vue/.java/.go/.rs/.c/.h/.cpp/.hpp/.css/.scss/"
+    ".yaml/.yml/.toml/.ini/.xml/.sql/.sh）"
+)
 
 
 def _elapsed_ms(start: float) -> int:

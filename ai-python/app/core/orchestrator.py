@@ -500,6 +500,19 @@ _task_handles: dict[int, "asyncio.Task[None]"] = {}
 #: plan 模式挂起等待用户确认期间**保留**，由 ctx 释放路径负责取消。
 _run_heartbeat_tasks: dict[int, "asyncio.Task[None]"] = {}
 
+#: 任务级并发闸门（2026-12-16，P1-3）。延迟创建：Semaphore 绑定事件循环，
+#: 不能在模块导入期创建；首次任务执行时按 settings 初始化。
+_task_semaphore: Optional["asyncio.Semaphore"] = None
+
+
+def _get_task_semaphore() -> "asyncio.Semaphore":
+    """取任务级信号量（并发上限 = settings.agent_max_concurrent_tasks，最小 1）。"""
+    global _task_semaphore
+    if _task_semaphore is None:
+        limit = max(1, int(getattr(settings, "agent_max_concurrent_tasks", 4) or 4))
+        _task_semaphore = asyncio.Semaphore(limit)
+    return _task_semaphore
+
 #: run 心跳间隔（秒）：Java 侧默认 90s 无心跳判 restarted，30s 提供 3 倍余量。
 RUN_HEARTBEAT_INTERVAL_SECONDS = 30
 

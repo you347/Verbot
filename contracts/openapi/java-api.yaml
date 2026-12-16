@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # Verbot Java API —— 对外接口契约（OpenAPI 3.0.3）
 # -----------------------------------------------------------------------------
 # 依据文档 : doc/电子规划/p0/API接口文档.docx（文档版本 v2.0 / 更新日期 2026-09-21，
@@ -10015,7 +10015,7 @@ components:
           description: 账号（类似昵称，3-50 字符，唯一）
         password:
           type: string
-          description: 密码（6-32 字符，BCrypt 加密存储）
+          description: 密码（8-64 字符，BCrypt 加密存储，弱口令会被拒绝）
         phone:
           type: string
           nullable: true
@@ -10234,7 +10234,7 @@ components:
           description: 旧密码
         new_password:
           type: string
-          description: 新密码，6-32 字符
+          description: 新密码（8-64 字符，弱口令会被拒绝）
 
     ResetPasswordRequest:
       type: object
@@ -10260,7 +10260,7 @@ components:
           description: 邮箱验证码（使用邮箱找回时必填，type=reset_password）
         new_password:
           type: string
-          description: 新密码，6-32 字符
+          description: 新密码（8-64 字符，弱口令会被拒绝）
 
     BindEmailRequest:
       type: object
@@ -13990,6 +13990,16 @@ components:
         at_step:
           type: integer
           description: SE-7B：实际注入的 ReAct 步序号（与 WS metadata.atStep 同值）；additive
+        clarify:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: WB-3d：澄清卡完整 metadata（与 WS metadata.clarify 同键集）；刷新/历史回放可恢复提问板
+        clarify_resume:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: WB-3d：澄清答案 metadata（card_id/decision_kind/resume_token_hash/slot_keys/assumption_note）；历史回放据此落定卡片状态
 
     ConversationMessage:
       type: object

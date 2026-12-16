@@ -5,9 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Verbot 沃博特 — 你的桌面 AI Agent 集群</title>
 <meta name="description" content="Verbot 把多个 AI Agent 收进一屏桌面终端：语音免切屏指挥、多 Agent 并行、本地安全沙箱、自动化办公。不切窗口，也能掌控全局。" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="fonts.css" />
 <link rel="preload" href="landscape.jpg" as="image" />
 <link rel="stylesheet" href="style.css" />
 <script>
@@ -43,21 +41,6 @@
 
 <nav class="dots" id="dots" aria-label="章节导航"></nav>
 
-<div class="pre" id="pre">
-  <div class="pre-panel top"></div>
-  <div class="pre-panel bot"></div>
-  <div class="pre-inner">
-    <span class="pre-mark">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 3v18M3 12h18" opacity=".3"/><path d="M12 3l3.2 5.6L21 11l-5.8 2.4L12 19l-3.2-5.6L3 11l5.8-2.4z"/>
-      </svg>
-    </span>
-    <div class="pre-count" id="preCount">0<span>%</span></div>
-    <div class="pre-bar"><i id="preBar"></i></div>
-    <div class="pre-label">Verbot · 正在装载工作台</div>
-  </div>
-</div>
-
 <header class="nav" id="nav">
   <a class="brand" href="#hero" data-cursor="回到顶部">
     <span class="brand-mark">
@@ -75,7 +58,7 @@
     <a href="#features">特性</a>
     <a href="#preview">预览</a>
     <a href="#scenes">使用场景</a>
-    <a href="#voices">用户评价</a>
+    <a href="#voices">产品实证</a>
   </div>
 
   <div class="nav-right">
@@ -102,7 +85,7 @@
       <div class="hero-copy">
         <div class="proof" data-hero="1">
           <span class="proof-avs"><i class="pv-av"></i><i class="pv-av"></i><i class="pv-av"></i><i class="pv-av"></i></span>
-          深受 <b>AI 团队</b> 信赖的桌面指挥台
+          为 <b>电脑重度使用者</b> 打造的桌面指挥台
         </div>
 
         <div class="hero-title-wrap">
@@ -225,12 +208,12 @@
       <div class="mq-inner">
         <div class="mq-item"><span></span>工作区白名单</div>
         <div class="mq-item"><span></span>多用户隔离</div>
-        <div class="mq-item"><span></span>毫秒级响应</div>
-        <div class="mq-item"><span></span>一键登录多端</div>
+        <div class="mq-item"><span></span>计划先确认再执行</div>
+        <div class="mq-item"><span></span>定时重复任务</div>
         <div class="mq-item"><span></span>可视化进度</div>
         <div class="mq-item"><span></span>可审计可追溯</div>
         <div class="mq-item"><span></span>Windows 11 原生</div>
-        <div class="mq-item"><span></span>隐私不出域</div>
+        <div class="mq-item"><span></span>断网沙箱执行代码</div>
       </div>
     </div>
   </section>
@@ -279,8 +262,8 @@
           <div class="glow"></div>
           <div class="num">04</div>
           <h3>网页自动化</h3>
-          <p>浏览器 Agent 帮你搜索、抓取网页并提炼关键信息；选中一段文字，一键发给 Verbot 继续处理，省去复制粘贴。</p>
-          <div class="tags"><span>网摘</span><span>信息提炼</span><span>插件</span></div>
+          <p>网页助手帮你搜索、抓取指定来源并提炼成摘要；抓取目标必须在你授权的域名白名单内，越界直接拒绝。</p>
+          <div class="tags"><span>网页搜索</span><span>信息提炼</span><span>域名白名单</span></div>
           <div class="viz viz-orbit"><div class="o"><span></span><span></span><span></span><b></b></div></div>
         </article>
 
@@ -288,7 +271,7 @@
           <div class="glow"></div>
           <div class="num">05</div>
           <h3>系统监控与代码执行</h3>
-          <p>查看 CPU / 内存 / 进程状态，让 Agent 动态生成代码在隔离沙箱中安全执行；需要跑命令时，也全程在沙箱里完成。</p>
+          <p>查看 CPU / 内存 / 进程状态。运行代码与命令属于高危操作：先请你确认，再放进断网沙箱执行，超时未确认即视为拒绝。</p>
           <div class="tags"><span>系统洞察</span><span>代码执行</span><span>沙箱隔离</span></div>
           <div class="viz viz-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         </article>
@@ -315,7 +298,7 @@
       </div>
       <figure class="preview-frame rv rv-d1" data-tilt>
         <img src="preview.png" alt="Verbot 桌面终端界面示意：侧边栏、语音指令与多个 Agent 的运行状态" width="1440" height="900" loading="lazy" />
-        <figcaption class="preview-cap"><span class="cap-dot"></span> 3 个 Agent 并行 · 全部在本地安全沙箱内执行</figcaption>
+        <figcaption class="preview-cap"><span class="cap-dot"></span> 界面示意 · 3 个助手并行，过程与状态实时可见</figcaption>
       </figure>
     </div>
   </section>
@@ -325,23 +308,23 @@
     <div class="wrap">
       <div class="stats-grid">
         <div class="stat rv">
-          <div class="val" data-count="10" data-suffix="+">0</div>
-          <div class="k">个 Agent 并行（一屏掌控多个助手的状态与进度）</div>
+          <div class="val" data-count="4" data-suffix=" 步">0</div>
+          <div class="k">从一句话到结果：说出 → 计划 → 执行 → 播报，全程可见</div>
           <div class="line"><i data-line="94"></i></div>
         </div>
         <div class="stat rv rv-d1">
-          <div class="val" data-count="500" data-prefix="&lt;">0</div>
-          <div class="k">ms 内指令响应延迟，说话即调度</div>
+          <div class="val" data-count="5" data-suffix=" 种">0</div>
+          <div class="k">助手状态（空闲 / 执行中 / 等待输入 / 错误 / 完成），一眼可辨</div>
           <div class="line"><i data-line="88"></i></div>
         </div>
         <div class="stat rv rv-d2">
-          <div class="val" data-count="70" data-suffix="%">0</div>
-          <div class="k">重复劳动可被自动化接管，把时间还给创造</div>
+          <div class="val" data-count="5" data-suffix=" 种">0</div>
+          <div class="k">产出文件格式：txt / md / pdf / docx / xlsx，落盘可引用</div>
           <div class="line"><i data-line="80"></i></div>
         </div>
         <div class="stat rv rv-d3">
           <div class="val" data-count="100" data-suffix="%">0</div>
-          <div class="k">本地沙箱执行，数据不出你的设备</div>
+          <div class="k">高危操作（运行代码 / 命令）执行前必须经你确认</div>
           <div class="line"><i data-line="76"></i></div>
         </div>
       </div>
@@ -364,7 +347,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4v5c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
           </div>
           <h4>本地安全沙箱</h4>
-          <p>每次工具调用先过白名单校验：越权访问直接拦截，合规操作才放行。代码执行走隔离沙箱，文件与命令也都在受控环境里完成——你的数据，不出设备。</p>
+          <p>每次工具调用先过白名单校验：越权访问直接拦截，合规操作才放行。代码执行走断网隔离沙箱，文件与命令也都在受控环境里完成——授权之外，一步不多走。</p>
           <div class="demo">
             <div class="demo-stack">
               <div class="row bad"><i></i>越权访问 — 拦截 ✕</div>
@@ -398,7 +381,7 @@
           <div class="demo">
             <div class="demo-dial">
               <div class="ring"><b>80</b></div>
-              <small>音量默认 80，可分级开关播报场景</small>
+              <small>可按场景分级开关：任务完成、异常告警各管各的</small>
             </div>
           </div>
         </article>
@@ -580,9 +563,9 @@
   <section class="voices" id="voices">
     <div class="wrap">
       <div class="sec-head rv">
-        <span class="eyebrow"><span class="dot"></span>用户评价</span>
-        <h2 class="sec-title">他们把重复劳动，<em>交给了 Verbot</em></h2>
-        <p class="sec-desc">真实使用者的反馈——不是减少工作量，而是那件事本身消失了。</p>
+        <span class="eyebrow"><span class="dot"></span>产品实证</span>
+        <h2 class="sec-title">做得到的，<em>才写在页面上</em></h2>
+        <p class="sec-desc">下面每一条都来自当前版本的实际行为——不是愿景，也不是形容词。</p>
       </div>
     </div>
     <div class="mq" data-mq="1"><div class="mq-inner" id="voiceRow1"></div></div>
@@ -630,7 +613,7 @@
         <div>
           <h5>资源</h5>
           <ul>
-            <li><a href="#voices">用户评价</a></li>
+            <li><a href="#voices">产品实证</a></li>
             <li><a href="login.html">登录</a></li>
             <li><a href="login.html?mode=register">免费注册</a></li>
             <li><a href="#workflow">工作流</a></li>
@@ -649,7 +632,7 @@
       <div class="foot-word">VERBOT</div>
       <div class="foot-note">
         <span>© 2026 Verbot 沃博特 · 桌面 AI Agent 集群</span>
-        <span>Windows 11 桌面端 · 数据本地隔离</span>
+        <span>Windows 11 桌面端 · 页面对话与界面为功能示意</span>
       </div>
     </div>
   </footer>
@@ -692,6 +675,7 @@
   <script src="vendor/gsap.min.js"></script>
   <script src="vendor/ScrollTrigger.min.js"></script>
   <script src="vendor/lenis.min.js"></script>
+  <script src="splash.js"></script>
   <script src="app.js"></script>
   <script src="bang.js"></script>
 </body>

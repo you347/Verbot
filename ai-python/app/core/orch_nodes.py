@@ -684,6 +684,9 @@ def _is_confirmation(decision: Any) -> bool:
 
 SHORT_TERM_CONTEXT_MESSAGES = 12
 
+#: 会话摘要注入前缀（与 compression/budget 的 stub 标记区分，便于模型识别"这是压缩产物"）
+SESSION_SUMMARY_MARKER = "〔会话摘要〕（更早对话已压缩，仅保留结构化要点）"
+
 
 async def _load_short_term_context(
     user_id: int,
@@ -719,6 +722,27 @@ async def _load_short_term_context(
         content = item.get("content")
         if role in ("user", "assistant") and content:
             messages.append({"role": str(role), "content": str(content)})
+
+    # 会话摘要（手动/自动压缩的产物）永远作为最早一条上下文注入：
+    # 它单独存 Redis 单键，不占最近 12 条窗口，避免被后续消息挤掉。
+    if session_id:
+        try:
+            from app.core.state import get_session_summary  # noqa: WPS433
+
+            summary = await get_session_summary(
+                user_id=user_id, agent_id=agent_id, session_id=session_id
+            )
+        except Exception as exc:  # noqa: BLE001 - 摘要不可用不影响主链路
+            logger.warning("读取会话摘要失败，按无摘要处理：%s", type(exc).__name__)
+            summary = None
+        if summary:
+            messages.insert(
+                0,
+                {
+                    "role": "assistant",
+                    "content": f"{SESSION_SUMMARY_MARKER}\n{summary}",
+                },
+            )
     return messages
 
 
@@ -964,9 +988,11 @@ async def execute_node(state: _o().TaskGraphState) -> dict[str, Any]:
     # 用阻断摘要替换模型自述，避免时间线出现「已完成」的假完成文案。
     # 2026-12-13：同一工具下一次执行成功时，允许覆盖此前「工具自报失败」的阻断。
     decision = _o().decide_completion(_o().supersede_retried_failures(verifications))
-    # R-11P：阻塞项用 ``to_dict()`` 拍平（旧字段 tool/status/reason 保留，evidence 为 additive）。
+    # R-01/R-11P：审计与前端展示保留全部「未闭环/被拒」项；blocked 只展示、不阻断。
     blocker_payload: list[dict[str, Any]] = [
-        item.to_dict() for item in decision.blockers
+        item.to_dict()
+        for item in verifications
+        if item.status in ("failed", "unverified", "blocked")
     ]
     # R-02 完成闸：存在 failed 计划步 → 任务不得 done（skipped 在最终回复说明）。
     # 2026-12-13：同一工具下一次执行 done 时，视为重试成功，不再阻断完成。
@@ -1100,7 +1126,15 @@ async def persist_node(state: _o().TaskGraphState) -> dict[str, Any]:
     # 提前算好收尾结论（try 内还要用于回调，try 外还要写给共享短期记忆）
     budget_exceeded = bool(state.get("budget_exceeded"))
     verification_blockers = list(state.get("verification_blockers") or [])
-    verification_failed = bool(verification_blockers)
+    # 2026-12-16（P1-4）：blocked = 用户拒绝/审批超时/策略拒绝导致的「确定未执行」，
+    # 不是失败；只有 failed/unverified 才阻断完成、把任务置 error。
+    blocking_items = [
+        item
+        for item in verification_blockers
+        if isinstance(item, Mapping)
+        and item.get("status") in ("failed", "unverified")
+    ]
+    verification_failed = bool(blocking_items)
     # WB-8 / D3：delegate 子 run 默认不写父会话消息、不写短期/长期记忆（开关只影响子 run）。
     context_isolated = bool(state.get("context_isolated"))
     final_status = "error" if (budget_exceeded or verification_failed) else "done"
@@ -1108,7 +1142,7 @@ async def persist_node(state: _o().TaskGraphState) -> dict[str, Any]:
     work_report = None
     if verification_failed and not summary:
         summary = "写后校验未通过：" + "、".join(
-            f"{item.get('tool')}:{item.get('status')}" for item in verification_blockers
+            f"{item.get('tool')}:{item.get('status')}" for item in blocking_items
         )
 
     try:
@@ -1192,7 +1226,7 @@ async def persist_node(state: _o().TaskGraphState) -> dict[str, Any]:
         problem = state.get("error")
         if not problem and verification_failed:
             problem = "写后校验未通过：" + "、".join(
-                f"{item.get('tool')}:{item.get('status')}" for item in verification_blockers
+                f"{item.get('tool')}:{item.get('status')}" for item in blocking_items
             )
         if not problem and budget_exceeded:
             problem = "token 预算已用尽，任务中止。"
@@ -1258,7 +1292,11 @@ async def notify_node(state: _o().TaskGraphState) -> dict[str, Any]:
     user_id: int = state["user_id"]
     final_output: str = state.get("final_output", "") or ""
     budget_exceeded = bool(state.get("budget_exceeded"))
-    verification_failed = bool(state.get("verification_blockers"))
+    # P1-4：blocked（用户拒绝/超时/策略拒绝）不是失败，不得抑制「任务完成」通知。
+    verification_failed = any(
+        isinstance(item, Mapping) and item.get("status") in ("failed", "unverified")
+        for item in (state.get("verification_blockers") or [])
+    )
     # WB-8 / D3：隔离子 run 不直接打扰用户（通知/TTS 由父任务统一发）；agent 状态仍更新。
     context_isolated = bool(state.get("context_isolated"))
 

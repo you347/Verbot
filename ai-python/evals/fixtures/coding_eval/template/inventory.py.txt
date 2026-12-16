@@ -1,0 +1,13 @@
+"""Inventory helpers for the Verbot coding-tool-loop evaluation."""
+
+
+def apply_discount(price: float, pct: float) -> float:
+    """Apply a percentage discount (0-100) to price and round to 2 decimals."""
+    if pct < 0 or pct > 100:
+        raise ValueError("pct must be between 0 and 100")
+    return round(price * (1 + pct / 100), 2)
+
+
+def format_price(cents: int) -> str:
+    """Format an integer number of cents, e.g. 12345 -> '$123.45'."""
+    return f"${cents / 10:.2f}"

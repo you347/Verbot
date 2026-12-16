@@ -12,7 +12,7 @@
 
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -36,6 +36,22 @@ pub const EDGE_GAP: i32 = 16;
 
 const POLL_MS: u64 = 60;
 const ANIM_TICK_MS: u64 = 16;
+
+// ── P2 低功耗 / 免打扰 / 吸附的节奏常量 ────────────────────────────────────
+/// 浮窗不可见（或被收起）时命中轮询退到 2 次/秒：隐藏态不再空转 16 次/秒。
+const IDLE_POLL_MS: u64 = 500;
+/// 全屏检测轮询间隔：全屏切换是低频事件，1.2s 足够且几乎不耗电。
+const FULLSCREEN_POLL_MS: u64 = 1200;
+/// 吸附观察间隔 / 「拖拽已停」的静默阈值：靠齐缓一下再吸，避免拖拽过程中被拽回。
+const SNAP_POLL_MS: u64 = 180;
+/// 静止超过 2s 后的轮询间隔：吸附只需要在「刚拖完」的窗口期保持灵敏。
+const SNAP_IDLE_POLL_MS: u64 = 800;
+const SNAP_QUIET_MS: u64 = 350;
+/// 吸附触发距离（逻辑像素，按落点显示器 scale 换成物理像素）。
+const SNAP_LOGICAL_PX: f64 = 14.0;
+
+/// 桌面壳/任务栏等不能算作「全屏应用」的窗口类名。
+const SHELL_WINDOW_CLASSES: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 
 /// 主窗口客户区原点缓存。与 `PetShared` 的锁完全独立：
 /// `main_origin()` 在 `is_position_valid()` 内被调用，而调用方已持有 `PetShared` 锁，
@@ -76,6 +92,16 @@ pub struct PetShared {
     pub animating: bool,
     /// 浮窗逻辑尺寸（宽, 高）。`pet_set_size_ratio` 改窗后同步更新，禁区判定必须按它算。
     pub size: (f64, f64),
+    /// P2-1 全屏免打扰开关（前端持久化后下发，默认开）。
+    pub dnd_enabled: bool,
+    /// 当前是否检测到「别的应用在前台全屏」。
+    pub dnd_fullscreen: bool,
+    /// 本次全屏是不是我们自己把浮窗藏起来的——只恢复自己藏的那次，绝不把用户手动收起的宠物叫出来。
+    pub dnd_hidden: bool,
+    /// P2-3 边缘吸附开关（右键菜单可关，默认开）。
+    pub snap_enabled: bool,
+    /// 最后一次 Moved 的时刻：吸附线程据此判断「拖拽是否已经停下」。
+    pub last_move_at: Instant,
 }
 
 impl Default for PetShared {
@@ -95,6 +121,11 @@ impl Default for PetShared {
             cursor_local: None,
             animating: false,
             size: (PET_WIDTH, PET_HEIGHT),
+            dnd_enabled: true,
+            dnd_fullscreen: false,
+            dnd_hidden: false,
+            snap_enabled: true,
+            last_move_at: Instant::now(),
         }
     }
 }
@@ -183,7 +214,7 @@ pub fn show_pet(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(PET_LABEL) {
         if let Ok(current) = win.url() {
             if current.path() != PET_PATH {
-                if let Ok(target) = format!("{}{}", crate::DEV_URL, PET_PATH).parse::<tauri::Url>() {
+                if let Ok(target) = format!("{}{}", crate::web_base_url(), PET_PATH).parse::<tauri::Url>() {
                     let _ = win.navigate(target);
                 }
             }
@@ -238,16 +269,18 @@ pub fn register_hotkey(app: &AppHandle) -> Result<(), String> {
 
 /// §4.1：GetCursorPos 屏幕物理坐标 → 减 pet.outer_position() → 除 pet.scale_factor()
 /// → 与 regions 求交；**只在 hit 翻转时**调 set_ignore_cursor_events；不可见时 continue 不空转。
+/// P2 低功耗：不可见时把轮询从 60ms 退到 500ms，隐藏态不再 16 次/秒唤醒。
 pub fn start_hit_test(app: AppHandle) {
     thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(POLL_MS));
-
         let Some(win) = app.get_webview_window(PET_LABEL) else {
+            thread::sleep(Duration::from_millis(IDLE_POLL_MS));
             continue;
         };
         if !win.is_visible().unwrap_or(false) {
+            thread::sleep(Duration::from_millis(IDLE_POLL_MS));
             continue;
         }
+        thread::sleep(Duration::from_millis(POLL_MS));
         let Ok(origin) = win.outer_position() else {
             continue;
         };
@@ -411,10 +444,54 @@ pub fn is_position_valid(
     !rect_intersects_any(&pet_rect, &forbidden)
 }
 
+/// 把任意屏幕坐标钳制到某块显示器工作区内（浮窗完整可见）。
+/// 选包含目标点的显示器；不在任何屏内时选中心最近的一块，避免窗口落到屏幕外。
+fn clamp_to_monitors(
+    areas: &[MonitorArea],
+    pos: PhysicalPosition<i32>,
+    logical: (f64, f64),
+    fallback_scale: f64,
+) -> PhysicalPosition<i32> {
+    if areas.is_empty() {
+        return pos;
+    }
+    let mut best = &areas[0];
+    let mut best_dist = i64::MAX;
+    for area in areas {
+        let inside = pos.x >= area.x
+            && pos.x < area.x + area.w
+            && pos.y >= area.y
+            && pos.y < area.y + area.h;
+        if inside {
+            best = area;
+            break;
+        }
+        let cx = area.x + area.w / 2;
+        let cy = area.y + area.h / 2;
+        let dx = i64::from(pos.x - cx);
+        let dy = i64::from(pos.y - cy);
+        let dist = dx * dx + dy * dy;
+        if dist < best_dist {
+            best_dist = dist;
+            best = area;
+        }
+    }
+    let scale = if best.scale > 0.0 { best.scale } else { fallback_scale.max(0.01) };
+    let pw = (logical.0 * scale).round() as i32;
+    let ph = (logical.1 * scale).round() as i32;
+    let min_x = best.x;
+    let max_x = (best.x + best.w - pw).max(min_x);
+    let min_y = best.y;
+    let max_y = (best.y + best.h - ph).max(min_y);
+    PhysicalPosition {
+        x: pos.x.clamp(min_x, max_x),
+        y: pos.y.clamp(min_y, max_y),
+    }
+}
+
 /// 候选点是否合法：浮窗完整落在**某一块**显示器工作区内，且不与任何禁区相交。
 /// 逐屏用该屏 scale 算物理尺寸，因此候选跨越不同缩放的显示器时判定仍然自洽。
-fn legal_on_any_monitor(
-    areas: &[MonitorArea],
+fn legal_on_any_monitor(    areas: &[MonitorArea],
     forbidden: &[Rect],
     pos: PhysicalPosition<i32>,
     logical: (f64, f64),
@@ -503,10 +580,16 @@ fn find_nearest_legal_position(
     best.map(|(_, pos)| pos)
 }
 
-/// on_window_event(Moved) 的落点：压到禁区就回退到上一个合法点（§7.3）。
+/// on_window_event(Moved) 的落点：只记账，**不在拖拽途中回退**。
+/// 拖拽时 Moved 每秒几十次，若每次压到禁区就 set_position 回退，会和用户的拖拽打架。
+/// 真正的「拖拽结束判定」在 `start_snap_watch` 的静默窗口里做。
+///
+/// 重要：`is_position_valid` 内部会调用 Tauri 的显示器/窗口 API（事件循环同步消息），
+/// 绝不能持有 `PetShared` 锁去调用——否则与主线程的 Moved 处理互等会直接 AppHang。
+/// 因此这里先 clone 一份快照、释放锁，再判定，最后短锁写回。
 pub fn on_pet_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
-    let state = app.state::<Mutex<PetShared>>();
-    let fallback = {
+    let snapshot = {
+        let state = app.state::<Mutex<PetShared>>();
         let Ok(mut g) = state.lock() else {
             return;
         };
@@ -515,19 +598,379 @@ pub fn on_pet_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
             x: f64::from(pos.x),
             y: f64::from(pos.y),
         });
-        if g.animating || is_position_valid(app, &g, pos) {
+        // P2-3：吸附线程据此判断「这次移动已经停下」，拖拽途中绝不抢位置
+        g.last_move_at = Instant::now();
+        if g.animating {
             g.last_valid_position = Some(pos);
-            None
+            return;
+        }
+        g.clone()
+    };
+    if !is_position_valid(app, &snapshot, pos) {
+        return;
+    }
+    if let Ok(mut g) = app.state::<Mutex<PetShared>>().lock() {
+        g.last_valid_position = Some(pos);
+    }
+}
+
+// ── P2-1 全屏免打扰 ────────────────────────────────────────────────────────
+
+/// 前台窗口是否「占满某一块显示器」。用 Tauri 的显示器枚举做比对，
+/// 不引 GDI：每屏的物理矩形（含负坐标的多屏布局）已经由壳拿到。
+#[cfg(windows)]
+fn foreground_is_fullscreen(app: &AppHandle) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible, IsZoomed,
+    };
+
+    // SAFETY: 只读取当前前台窗口的类名与矩形；句柄来自系统、在一次调用内有效。
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || !IsWindowVisible(fg).as_bool() {
+            return false;
+        }
+        for label in [PET_LABEL, crate::MAIN_LABEL] {
+            if let Some(win) = app.get_webview_window(label) {
+                if win.hwnd().map(|h| h == fg).unwrap_or(false) {
+                    return false;
+                }
+            }
+        }
+
+        // 最大化 ≠ 全屏：任务栏自动隐藏时，最大化窗口的矩形会盖满整个显示器
+        // （Win11 还会因阴影溢出多出 7~8px），只按矩形判定会把「正常全屏办公」误判成全屏应用，
+        // 结果桌宠被一直藏着。真正的全屏（游戏 / F11 / 播放器）都是无标题的弹出窗口，不会被最大化。
+        if IsZoomed(fg).as_bool() {
+            return false;
+        }
+
+        let mut class_buf = [0u16; 128];
+        let n = GetClassNameW(fg, &mut class_buf);
+        if n > 0 {
+            let class = String::from_utf16_lossy(&class_buf[..n as usize]);
+            if SHELL_WINDOW_CLASSES.iter().any(|c| *c == class) {
+                return false;
+            }
+        }
+
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(fg, &mut rect).is_err() {
+            return false;
+        }
+        // 全屏容差 2 物理像素：部分播放器的无边框窗口会比屏幕大出 1~2px
+        const TOL: i32 = 2;
+        app.available_monitors()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|m| {
+                let p = m.position();
+                let s = m.size();
+                let (mx, my) = (p.x, p.y);
+                let (mw, mh) = (s.width as i32, s.height as i32);
+                rect.left <= mx + TOL
+                    && rect.top <= my + TOL
+                    && rect.right >= mx + mw - TOL
+                    && rect.bottom >= my + mh - TOL
+            })
+    }
+}
+
+#[cfg(not(windows))]
+fn foreground_is_fullscreen(_app: &AppHandle) -> bool {
+    false
+}
+
+/// 全屏检测线程：进入全屏 → 收起浮窗；退出全屏 → 只恢复「自己收起的那次」。
+/// 刻意不发 `pet://visible`：那会让前端卸载 canvas、退出全屏后重新加载 12MB 模型；
+/// 窗口隐藏时 WebView2 本身会暂停绘制，rAF 随之停摆，不需要前端感知。
+pub fn start_fullscreen_watch(app: AppHandle) {
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(FULLSCREEN_POLL_MS));
+
+        let enabled = app
+            .state::<Mutex<PetShared>>()
+            .lock()
+            .map(|g| g.dnd_enabled)
+            .unwrap_or(false);
+
+        if !enabled {
+            // 开关被关掉：把「因全屏而藏」的那次还原，之后不再参与
+            let restore = {
+                let state = app.state::<Mutex<PetShared>>();
+                let Ok(mut g) = state.lock() else {
+                    continue;
+                };
+                let was_hidden = g.dnd_hidden;
+                g.dnd_hidden = false;
+                g.dnd_fullscreen = false;
+                was_hidden
+            };
+            if restore {
+                show_pet(&app);
+            }
+            continue;
+        }
+
+        let fullscreen = foreground_is_fullscreen(&app);
+        // 窗口可见性必须在锁外读：is_visible() 会经事件循环同步执行，
+        // 持锁调用会与主线程的 Moved/命令处理互等（AppHang 的另一处来源）。
+        let visible = app
+            .get_webview_window(PET_LABEL)
+            .map(|w| w.is_visible().unwrap_or(false))
+            .unwrap_or(false);
+        let (hide_now, show_now) = {
+            let state = app.state::<Mutex<PetShared>>();
+            let Ok(mut g) = state.lock() else {
+                continue;
+            };
+            if fullscreen == g.dnd_fullscreen {
+                continue;
+            }
+            g.dnd_fullscreen = fullscreen;
+            if fullscreen {
+                g.dnd_hidden = visible;
+                (visible, false)
+            } else {
+                let was_hidden = g.dnd_hidden;
+                g.dnd_hidden = false;
+                (false, was_hidden)
+            }
+        };
+
+        if hide_now {
+            hide_pet(&app);
+            eprintln!("[pet] 检测到全屏应用，悬浮助手已自动收起");
+        } else if show_now {
+            show_pet(&app);
+            eprintln!("[pet] 全屏已退出，悬浮助手恢复显示");
+        }
+    });
+}
+
+/// P2-1 开关（前端 localStorage 持久化后下发）；关闭时若正因全屏藏着，立即恢复。
+#[tauri::command(rename_all = "snake_case")]
+pub fn pet_set_dnd(
+    app: AppHandle,
+    shared: tauri::State<'_, Mutex<PetShared>>,
+    enabled: bool,
+) -> Result<(), String> {
+    let restore = {
+        let mut g = shared.lock().map_err(|e| e.to_string())?;
+        if g.dnd_enabled == enabled {
+            return Ok(());
+        }
+        g.dnd_enabled = enabled;
+        if !enabled && g.dnd_hidden {
+            g.dnd_hidden = false;
+            g.dnd_fullscreen = false;
+            true
         } else {
-            g.last_valid_position
+            false
         }
     };
-    if let Some(last) = fallback {
-        if let Some(win) = app.get_webview_window(PET_LABEL) {
-            let _ = win.set_position(Position::Physical(last));
-        }
-        eprintln!("[pet] 拖拽终点命中禁区，回退到上一个合法位置");
+    if restore {
+        show_pet(&app);
     }
+    Ok(())
+}
+
+/// P2-3 开关（右键菜单）：关掉后吸附线程只做判断不落位，拖到哪就停在哪。
+#[tauri::command(rename_all = "snake_case")]
+pub fn pet_set_snap(
+    shared: tauri::State<'_, Mutex<PetShared>>,
+    enabled: bool,
+) -> Result<(), String> {
+    // 入口先打一行（stderr，和吸附线程同一路输出），用于确认前端开关真的到达壳
+    eprintln!("[pet] pet_set_snap 收到：{enabled}");
+    shared.lock().map_err(|e| e.to_string())?.snap_enabled = enabled;
+    eprintln!("[pet] 边缘吸附：{}", if enabled { "开启" } else { "关闭" });
+    Ok(())
+}
+
+/// 关掉吸附后仍不允许「整窗丢出屏幕」：窗口中心还在某块工作区内就原样保留，
+/// 否则拉回最近工作区。区别在于：允许半截出屏（用户拖到边缘就是想要贴着），
+/// 但不会像 `clamp_to_monitors` 那样为了「完整可见」把窗口整个拽回来。
+fn keep_center_on_screen(
+    areas: &[MonitorArea],
+    pos: PhysicalPosition<i32>,
+    logical: (f64, f64),
+    fallback_scale: f64,
+) -> PhysicalPosition<i32> {
+    if areas.is_empty() {
+        return pos;
+    }
+    let scale = scale_at_in(areas, pos, fallback_scale);
+    let pw = (logical.0 * scale).round() as i32;
+    let ph = (logical.1 * scale).round() as i32;
+    let cx = pos.x + pw / 2;
+    let cy = pos.y + ph / 2;
+    if area_containing(areas, cx, cy).is_some() {
+        return pos;
+    }
+    clamp_to_monitors(areas, pos, logical, fallback_scale)
+}
+
+/// 纯函数版的「落点所在显示器缩放」，供不持有 AppHandle 的场景复用。
+fn scale_at_in(areas: &[MonitorArea], pos: PhysicalPosition<i32>, fallback: f64) -> f64 {
+    areas
+        .iter()
+        .find(|a| {
+            f64::from(pos.x) >= f64::from(a.x)
+                && f64::from(pos.x) < f64::from(a.x + a.w)
+                && f64::from(pos.y) >= f64::from(a.y)
+                && f64::from(pos.y) < f64::from(a.y + a.h)
+        })
+        .map(|a| a.scale)
+        .unwrap_or_else(|| fallback.max(0.01))
+}
+
+// ── P2-3 多屏吸附 ──────────────────────────────────────────────────────────
+
+/// 命中区内的显示器工作区：优先选包含窗口中心的，跨屏时选中心最近的一块。
+fn area_containing(areas: &[MonitorArea], cx: i32, cy: i32) -> Option<&MonitorArea> {
+    areas
+        .iter()
+        .find(|a| cx >= a.x && cx < a.x + a.w && cy >= a.y && cy < a.y + a.h)
+}
+
+/// 松手后：先把「被拖到屏幕外 / 卡在两块屏之间」的浮窗收回到最近工作区，
+/// 再在靠近边缘（≤ SNAP_LOGICAL_PX）时贴齐该边；四角同时命中则两边一起吸。
+/// 返回 None = 不需要移动。
+fn snap_target(
+    app: &AppHandle,
+    g: &PetShared,
+    current: PhysicalPosition<i32>,
+) -> Option<PhysicalPosition<i32>> {
+    let areas = monitor_areas(app);
+    if areas.is_empty() {
+        return None;
+    }
+    let logical = pet_logical_size(g);
+    // P2-3「多屏」：先做越界回收。完整落在某块工作区内时 base == current；
+    // 被拖出屏幕或卡在屏幕缝里时 base 是最近工作区内的对应点。
+    let base = clamp_to_monitors(&areas, current, logical, scale_at(app, current));
+    let inside = base.x == current.x && base.y == current.y;
+
+    let scale = scale_at(app, base);
+    let pw = (logical.0 * scale).round() as i32;
+    let ph = (logical.1 * scale).round() as i32;
+    let cx = base.x + pw / 2;
+    let cy = base.y + ph / 2;
+    let area = area_containing(&areas, cx, cy)?;
+
+    let snap = (SNAP_LOGICAL_PX * scale).round() as i32;
+    let mut x = base.x;
+    let mut y = base.y;
+
+    let left = (base.x - area.x).abs();
+    let right = ((area.x + area.w) - (base.x + pw)).abs();
+    if left <= snap {
+        x = area.x;
+    } else if right <= snap {
+        x = area.x + area.w - pw;
+    }
+
+    let top = (base.y - area.y).abs();
+    let bottom = ((area.y + area.h) - (base.y + ph)).abs();
+    if top <= snap {
+        y = area.y;
+    } else if bottom <= snap {
+        y = area.y + area.h - ph;
+    }
+
+    // 本来就完整在屏内、且不在吸附范围内 → 不动
+    if inside && x == base.x && y == base.y {
+        return None;
+    }
+    let target = PhysicalPosition { x, y };
+    if is_position_valid(app, g, target) {
+        return Some(target);
+    }
+    // 贴边撞禁区：屏内场景不吸（保留用户当前落点）；越界场景必须兜底，别把浮窗留在屏幕外
+    if inside {
+        None
+    } else {
+        find_nearest_legal_position(app, g, target, logical)
+    }
+}
+
+/// 吸附线程：只在「最后一次移动后静默超过 SNAP_QUIET_MS」且不在动画中时判定一次，
+/// 因此拖拽途中不会被抢位置；贴齐后目标 == 当前位置，下一轮自然不再移动。
+/// 低功耗：静止超过 2s 后轮询从 180ms 降到 800ms。
+pub fn start_snap_watch(app: AppHandle) {
+    let initial = app
+        .state::<Mutex<PetShared>>()
+        .lock()
+        .map(|g| g.snap_enabled)
+        .unwrap_or(true);
+    eprintln!("[pet] 吸附线程启动，开关={initial}");
+    thread::spawn(move || loop {
+        let quiet_for = app
+            .state::<Mutex<PetShared>>()
+            .lock()
+            .map(|g| g.last_move_at.elapsed())
+            .unwrap_or(Duration::from_secs(10));
+        let idle = quiet_for > Duration::from_secs(2);
+        thread::sleep(Duration::from_millis(if idle {
+            SNAP_IDLE_POLL_MS
+        } else {
+            SNAP_POLL_MS
+        }));
+
+        let Some(win) = app.get_webview_window(PET_LABEL) else {
+            continue;
+        };
+        if !win.is_visible().unwrap_or(false) {
+            continue;
+        }
+        let Ok(current) = win.outer_position() else {
+            continue;
+        };
+        // 静默窗口内不介入；到点后先补做「拖拽终点禁区判定」，再做吸附。
+        // 锁内只取快照：is_position_valid / snap_target 会调用 Tauri 显示器与窗口 API，
+        // 持锁调用会与主线程的 Moved 处理互等（AppHang），必须在锁外做几何计算。
+        let snapshot = {
+            let state = app.state::<Mutex<PetShared>>();
+            let Ok(g) = state.lock() else {
+                continue;
+            };
+            if g.animating || g.last_move_at.elapsed() < Duration::from_millis(SNAP_QUIET_MS) {
+                continue;
+            }
+            g.clone()
+        };
+
+        let (rollback, target) = if !is_position_valid(&app, &snapshot, current) {
+            // last_valid 本身也可能是非法值（历史上的默认落点没有过校验），
+            // 必须先复核，否则「回退到非法点 → Moved → 再回退」会每秒刷几十条日志并卡住。
+            let fallback = snapshot
+                .last_valid_position
+                .filter(|p| is_position_valid(&app, &snapshot, *p))
+                .or_else(|| {
+                    find_nearest_legal_position(
+                        &app,
+                        &snapshot,
+                        current,
+                        pet_logical_size(&snapshot),
+                    )
+                });
+            (fallback, None)
+        } else if snapshot.snap_enabled {
+            (None, snap_target(&app, &snapshot, current))
+        } else {
+            (None, None)
+        };
+        if let Some(last) = rollback {
+            let _ = win.set_position(Position::Physical(last));
+            eprintln!("[pet] 浮窗落点命中禁区，已移到最近合法位置");
+            continue;
+        }
+        if let Some(to) = target {
+            let _ = win.set_position(Position::Physical(to));
+            eprintln!("[pet] 吸附：浮窗已贴齐/收回到 ({}, {})", to.x, to.y);
+        }
+    });
 }
 
 fn set_animating(app: &AppHandle, on: bool) {
@@ -583,6 +1026,14 @@ pub fn pet_dispatch(
     level: Option<f64>,
     turn_id: Option<String>,
 ) -> Result<(), String> {
+    // 排障通道：前端把 invoke 失败的命令与错误文本经 pet_dispatch(state=debug) 回传，
+    // 直接打到壳的 stderr（浮窗没有可读的控制台）。
+    if state == "debug" {
+        eprintln!(
+            "[pet] 前端 invoke 失败：{}",
+            text.as_deref().unwrap_or("<无文本>")
+        );
+    }
     let payload = serde_json::json!({
         "state": state,
         "text": text,
@@ -593,6 +1044,27 @@ pub fn pet_dispatch(
         .map_err(|e| e.to_string())?;
     let mut g = shared.lock().map_err(|e| e.to_string())?;
     g.last_dispatch = Some(state);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn pet_action(
+    app: AppHandle,
+    shared: tauri::State<'_, Mutex<PetShared>>,
+    clip: String,
+    text: Option<String>,
+    emotion: Option<String>,
+) -> Result<(), String> {
+    // 壳只透传动作名：clip 的关键帧数据在 /pet 前端（motionClips.ts），不在 Rust 复制一份。
+    let payload = serde_json::json!({
+        "clip": clip,
+        "text": text,
+        "emotion": emotion,
+    });
+    app.emit_to(EventTarget::webview_window(PET_LABEL), "pet://action", payload)
+        .map_err(|e| e.to_string())?;
+    let mut g = shared.lock().map_err(|e| e.to_string())?;
+    g.last_dispatch = Some(format!("action:{clip}"));
     Ok(())
 }
 
@@ -630,25 +1102,45 @@ pub fn pet_move_to(
         y: y.round() as i32,
     };
 
-    let to = {
+    // 锁内只取快照：下面的 clamp / 禁区判定会调用 Tauri 显示器与窗口 API，
+    // 持锁调用可能与事件循环线程互等（AppHang）。
+    let snapshot = {
+        let g = shared.lock().map_err(|e| e.to_string())?;
+        g.clone()
+    };
+    let logical = pet_logical_size(&snapshot);
+    let areas = monitor_areas(&app);
+    let fallback_scale = pet_scale(&app);
+    // 吸附关闭时只做「别整窗丢出屏幕」的兜底，不再把半出屏的落点整个拽回工作区——
+    // 否则用户关了吸附、拖到屏幕边缘，仍会被 clamp 成贴边，看起来就是「还在自动吸附」。
+    let requested = if snapshot.snap_enabled {
+        clamp_to_monitors(&areas, requested, logical, fallback_scale)
+    } else {
+        keep_center_on_screen(&areas, requested, logical, fallback_scale)
+    };
+
+    let valid = is_position_valid(&app, &snapshot, requested);
+    let target = if valid {
+        requested
+    } else if let Some(found) = find_nearest_legal_position(&app, &snapshot, requested, logical) {
+        eprintln!("[pet] pet_move_to 目标命中禁区，已落位到最近合法点");
+        found
+    } else {
+        eprintln!("[pet] pet_move_to 目标命中禁区，回退到上一个合法位置");
+        snapshot.last_valid_position.unwrap_or(from)
+    };
+    let target_valid = is_position_valid(&app, &snapshot, target);
+    {
         let mut g = shared.lock().map_err(|e| e.to_string())?;
-        let valid = is_position_valid(&app, &g, requested);
-        let target = if valid {
-            requested
-        } else {
-            eprintln!("[pet] pet_move_to 目标命中禁区，回退到上一个合法位置");
-            g.last_valid_position.unwrap_or(from)
-        };
-        if valid {
+        if target_valid {
             g.last_valid_position = Some(target);
         }
         g.last_move = Some(Point {
             x: f64::from(target.x),
             y: f64::from(target.y),
         });
-        target
-    };
-    animate_move(app, from, to, duration_ms);
+    }
+    animate_move(app, from, target, duration_ms);
     Ok(())
 }
 
@@ -658,8 +1150,20 @@ pub fn pet_set_visible(
     shared: tauri::State<'_, Mutex<PetShared>>,
     visible: bool,
 ) -> Result<(), String> {
+    eprintln!("[pet] pet_set_visible 收到：{visible}");
     if visible {
-        show_pet(&app);
+        // P2-1：全屏免打扰生效期间，前端挂载时的「自叫醒」不得把浮窗盖到全屏应用上；
+        // 记一笔 dnd_hidden，退出全屏时由检测线程把它恢复出来。
+        let mut keep_hidden = false;
+        if let Ok(mut g) = shared.lock() {
+            if g.dnd_enabled && g.dnd_fullscreen {
+                g.dnd_hidden = true;
+                keep_hidden = true;
+            }
+        }
+        if !keep_hidden {
+            show_pet(&app);
+        }
     } else {
         hide_pet(&app);
     }
@@ -737,31 +1241,32 @@ pub fn pet_set_size_ratio(
     };
 
     // 试算用副本，失败时什么都不改：尺寸与位置一起不落盘。
-    // C1：中心锚定撞禁区 → 按显示器枚举找最近合法落点；确实找不到才拒绝并给出下一步。
-    let target = {
+    // 锁内只 clone 快照，几何判定在锁外做（会调 Tauri 显示器/窗口 API）。
+    let probe = {
         let g = shared.lock().map_err(|e| e.to_string())?;
-        let probe = PetShared {
+        PetShared {
             size: (new_w, new_h),
             ..g.clone()
-        };
-        if is_position_valid(&app, &probe, new_pos) {
-            new_pos
-        } else if let Some(found) =
-            find_nearest_legal_position(&app, &probe, new_pos, (new_w, new_h))
-        {
-            eprintln!(
-                "[pet] 尺寸档位撞禁区，已自动落位到最近合法点 ({}, {})",
-                found.x, found.y
-            );
-            found
-        } else {
-            let pct = (ratio * 100.0).round() as i32;
-            return Err(format!(
-                "{pct}% 档位找不到合法落点：浮窗需要 {new_w:.0}×{new_h:.0}（逻辑像素），\
-                 当前各显示器工作区内没有能避开安全区的空位。请先把主窗口或浮窗拖到屏幕上有空位的位置，\
-                 或先选择更小的档位再试。"
-            ));
         }
+    };
+    // C1：中心锚定撞禁区 → 按显示器枚举找最近合法落点；确实找不到才拒绝并给出下一步。
+    let target = if is_position_valid(&app, &probe, new_pos) {
+        new_pos
+    } else if let Some(found) =
+        find_nearest_legal_position(&app, &probe, new_pos, (new_w, new_h))
+    {
+        eprintln!(
+            "[pet] 尺寸档位撞禁区，已自动落位到最近合法点 ({}, {})",
+            found.x, found.y
+        );
+        found
+    } else {
+        let pct = (ratio * 100.0).round() as i32;
+        return Err(format!(
+            "{pct}% 档位找不到合法落点：浮窗需要 {new_w:.0}×{new_h:.0}（逻辑像素），\
+             当前各显示器工作区内没有能避开安全区的空位。请先把主窗口或浮窗拖到屏幕上有空位的位置，\
+             或先选择更小的档位再试。"
+        ));
     };
     // 先写尺寸状态再动窗口：Moved 事件若先到，按新尺寸判定，避免旧尺寸误判合法。
     if let Ok(mut g) = shared.lock() {

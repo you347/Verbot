@@ -18,9 +18,9 @@ public class ChangePasswordRequest {
     @NotBlank(message = "不能为空")
     private String oldPassword;
 
-    /** 新密码，6-32 字符。 */
+    /** 新密码，8-64 字符（弱口令由 PasswordPolicy 拦截）。 */
     @NotBlank(message = "不能为空")
-    @Size(min = 6, max = 32, message = "长度需为 6-32 个字符")
+    @Size(min = 8, max = 64, message = "长度需为 8-64 个字符")
     private String newPassword;
 
     public String getOldPassword() {

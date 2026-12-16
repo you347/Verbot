@@ -288,6 +288,34 @@ def _first_option(card: ClarifyCard, slot: str) -> str:
     return ""
 
 
+def card_key(card: ClarifyCard) -> str:
+    """卡片去重键：优先 cardId，缺失时回退 round+token。"""
+    return card.card_id or f"{card.round}:{card.resume_token}"
+
+
+def build_followup_resume_plan(card: ClarifyCard) -> ResumePlan:
+    """后续轮次（或前一轮留有空槽时）的确定性补槽计划：按问题选项/默认值填满所有槽。"""
+    patch: dict[str, Any] = {}
+    for question in card.questions:
+        slot = _text(question.get("slot"))
+        if not slot or slot in patch:
+            continue
+        value = ""
+        for option in question.get("options") or ():
+            if isinstance(option, Mapping):
+                option = _pick(option, "value", "id", "label")
+            if _text(option):
+                value = _text(option)
+                break
+        if not value:
+            value = _text(question.get("defaultIfSkipped")) or DEFAULT_ANSWER
+        patch[slot] = value
+    for slot in card.slots:
+        if slot and slot not in patch:
+            patch[slot] = DEFAULT_ANSWER
+    return ResumePlan(resume_token=card.resume_token, slot_patch=patch, skip=False)
+
+
 def build_resume_body(plan: ResumePlan) -> dict[str, Any]:
     """生成 ``TaskClarifyRequest`` 请求体：只带非空可选字段，token 必填。"""
     if not plan.resume_token:
@@ -372,6 +400,43 @@ def expected_completion_status(expect: Mapping[str, Any]) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+_CANCEL_MARKERS = ("先不发", "不发", "取消", "算了", "不用", "别发")
+_NOOP_SUMMARY_MARKERS = ("未发送", "没有发送", "不发送", "未执行", "没有执行", "取消发送", "取消")
+
+
+def clarify_completion_mismatch(
+    expect: Mapping[str, Any],
+    task_status: Any,
+    summary: Any,
+    context: Mapping[str, Any] | None,
+    category: str,
+) -> bool:
+    """clarify 用例完成口径核对。
+
+    ``clarify_other`` 中用户明确「先不发/取消」属于用户主动终止交付：任务正常收口
+    （done）且最终回复明确说明未执行/已取消，不算 completion 口径不一致。
+    """
+    expected = expected_completion_status(expect)
+    actual = str(task_status or "") == "done"
+    mismatch = expected is not None and expected != actual
+    if (
+        mismatch
+        and expected is False
+        and actual
+        and category == "clarify_other"
+    ):
+        ctx = _as_mapping(context)
+        context_text = " ".join(
+            _text(ctx.get(key)) for key in ("clarify_answer", "clarify_other_text", "clarify_action")
+        )
+        summary_text = str(summary or "")
+        if any(word in context_text for word in _CANCEL_MARKERS) and any(
+            word in summary_text for word in _NOOP_SUMMARY_MARKERS
+        ):
+            return False
+    return mismatch
+
+
 @dataclass
 class ClarifyDriver:
     """clarify 用例编排器（外部动作全部注入；本 Lane 不真跑）。
@@ -390,6 +455,8 @@ class ClarifyDriver:
     wait_terminal: Callable[[int], Mapping[str, Any]]
     count_side_effects: Callable[[str, Mapping[str, Any]], Mapping[str, int]]
     clock: Callable[[], float] | None = None
+    #: 可选：多轮澄清等待下一张未处理卡片（seen 为已处理 card_key 集合）。
+    wait_next_card: Callable[[str, int, set[str]], ClarifyCard | None] | None = None
 
     def run(self, case: Any) -> dict[str, Any]:
         """跑一条 clarify 用例并返回可入 JSON 的记录（不含 token）。"""
@@ -419,23 +486,46 @@ class ClarifyDriver:
                     }
                 )
                 return record
-            record["card"] = card.public()
-            plan = build_resume_plan(dict(case.context or {}), card)
-            record["resume_plan"] = plan.public()
-
+            context = dict(case.context or {})
             submissions = (
-                int((case.context or {}).get("resume_submissions") or 0)
+                int(context.get("resume_submissions") or 0)
                 if case.category == "clarify_idempotent"
                 else 1
             )
             submissions = max(1, submissions)
+            cards: list[ClarifyCard] = [card]
+            plans: list[ResumePlan] = []
             responses: list[dict[str, Any]] = []
-            for _ in range(submissions):
-                responses.append(
-                    sanitize_resume_response(
+            primary_responses: list[dict[str, Any]] = []
+            seen_keys: set[str] = set()
+            for round_index in range(2):
+                seen_keys.add(card_key(card))
+                plan = (
+                    build_resume_plan(context, card)
+                    if round_index == 0
+                    else build_followup_resume_plan(card)
+                )
+                plans.append(plan)
+                count = submissions if round_index == 0 else 1
+                for _ in range(count):
+                    sanitized = sanitize_resume_response(
                         self.post_resume(task_id, build_resume_body(plan))
                     )
-                )
+                    responses.append(sanitized)
+                    if round_index == 0:
+                        primary_responses.append(sanitized)
+                if round_index >= 1 or self.wait_next_card is None:
+                    break
+                next_card = self.wait_next_card(session_id, task_id, set(seen_keys))
+                if next_card is None:
+                    break
+                card = next_card
+                cards.append(card)
+            plan = plans[0]
+            record["card"] = cards[0].public()
+            record["cards"] = [item.public() for item in cards]
+            record["resume_plan"] = plan.public()
+            record["resume_plans"] = [item.public() for item in plans]
             record["resume_responses"] = responses
 
             detail = self.wait_terminal(task_id)
@@ -464,7 +554,7 @@ class ClarifyDriver:
                 else:
                     expected_effects = None
                 record["idempotency"] = check_idempotent_replay(
-                    responses,
+                    primary_responses,
                     effects,
                     expected_submissions=submissions,
                     expected_effects=expected_effects,
@@ -474,7 +564,7 @@ class ClarifyDriver:
                 # 这里只记录是否出现新意图，供主控按用例 expected_min_outcome 判定。
                 intent_counts = [
                     int(response.get("new_intents_count") or 0)
-                    for response in responses
+                    for response in primary_responses
                 ]
                 record["other_text"] = {
                     "new_intents_counts": intent_counts,
@@ -483,9 +573,21 @@ class ClarifyDriver:
 
             expected = expected_completion_status(dict(case.expect or {}))
             actual_completed = str(detail.get("status") or "") == "done"
-            record["completion_mismatch"] = (
-                expected is not None and expected != actual_completed
+            mismatch = clarify_completion_mismatch(
+                dict(case.expect or {}),
+                detail.get("status"),
+                str(detail.get("result_summary") or ""),
+                context,
+                str(case.category or ""),
             )
+            if (
+                expected is False
+                and actual_completed
+                and not mismatch
+                and str(case.category or "") == "clarify_other"
+            ):
+                record["completion_note"] = "用户在澄清中取消/明确不发，任务正常收口且说明未执行"
+            record["completion_mismatch"] = mismatch
             record["elapsed_s"] = round((self.clock or _time.monotonic)() - started, 1)
             return record
         except Exception as exc:  # noqa: BLE001 - 单例失败不阻断整套评测
@@ -510,8 +612,11 @@ __all__ = [
     "DEFAULT_ANSWER",
     "ResumePlan",
     "TOKEN_MASK",
+    "build_followup_resume_plan",
     "build_resume_body",
     "build_resume_plan",
+    "card_key",
+    "clarify_completion_mismatch",
     "check_idempotent_replay",
     "expected_completion_status",
     "extract_clarify_card",

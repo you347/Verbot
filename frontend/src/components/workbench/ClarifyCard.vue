@@ -103,6 +103,15 @@ const questions = computed(() => {
   return meta.value.questions.slice(0, MAX_CLARIFY_QUESTIONS)
 })
 
+/** 状态条直接外露第一行题干：历史回放/折叠时也能看到「问的是什么」 */
+const first_question = computed(() => {
+  // 优先用原始 metadata：卡片已 resolved 时 questionsFor 会过滤掉已答槽位，
+  // 但历史状态条仍应显示当时问过什么。
+  const from_meta = meta.value?.questions?.[0]?.question ?? ''
+  const from_live = questions.value[0]?.question ?? ''
+  return String(from_meta || from_live).trim()
+})
+
 const expanded = ref(true)
 const other_open = ref(false)
 const other_text = ref('')
@@ -228,7 +237,9 @@ async function submit(skip: boolean): Promise<void> {
     :data-se-clarify-status="status"
   >
     <span class="se-clarify-status__icon" aria-hidden="true">?</span>
-    <span class="se-clarify-status__text">正在向用户提问</span>
+    <span class="se-clarify-status__text" :title="first_question || undefined">
+      {{ first_question ? `提问：${first_question}` : '正在向用户提问' }}
+    </span>
     <span class="se-clarify-status__badge" :class="`is-${status}`">{{ status_label }}</span>
   </div>
 
@@ -645,18 +656,30 @@ async function submit(skip: boolean): Promise<void> {
 
 /* ---------------- 时间线状态条（variant=status） ---------------- */
 .se-clarify-status {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
   min-height: 24px;
   font-size: 12px;
   color: var(--text-3, inherit);
+}
+
+.se-clarify-status__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-2, inherit);
 }
 
 .se-clarify-status__icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 16px;
   height: 16px;
   border: 1px solid var(--border, var(--text-3));
@@ -667,6 +690,7 @@ async function submit(skip: boolean): Promise<void> {
 }
 
 .se-clarify-status__badge {
+  flex: none;
   padding: 1px 7px;
   border-radius: var(--radius-pill, 999px);
   background: var(--st-waiting-tint, rgba(245, 158, 11, 0.12));

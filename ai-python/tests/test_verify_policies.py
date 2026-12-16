@@ -111,6 +111,22 @@ def test_file_write_tool_failure_is_failed_without_probe(tmp_path: Path) -> None
     assert "工具自报失败" in result.reason
 
 
+def test_file_write_tool_failure_carries_path_evidence(tmp_path: Path) -> None:
+    """工具自报失败要带目标路径证据：供完成闸按同路径后续成功写判定已修复。"""
+    target = str(tmp_path / "x.txt")
+    result = verify_tool_result(
+        "file_write",
+        ok=False,
+        message="写入被拒",
+        data=None,
+        call_args={"path": target, "content": "hi"},
+    )
+    assert result is not None
+    assert result.status == "failed"
+    assert result.evidence is not None
+    assert result.evidence["path"] == target
+
+
 def test_unknown_tool_is_not_modified() -> None:
     assert "file_read" not in POLICIES
     result = verify_tool_result(
@@ -172,8 +188,9 @@ def test_blocked_tool_verification_blocks_write_but_not_read() -> None:
     for tool in ("file_write", "kwey_write", "code_exec", "shell_exec"):
         blocked = verification_for_blocked_tool(tool, "用户拒绝执行（操作许可）")
         assert blocked is not None
-        assert blocked.status == "failed"
-        assert blocked.blocks_completion is True
+        # P1-4：拒绝/超时 = blocked（确定未执行），不是 failed；不阻断任务完成
+        assert blocked.status == "blocked"
+        assert blocked.blocks_completion is False
         assert "拒绝" in blocked.reason
 
     assert verification_for_blocked_tool("file_read", "用户拒绝执行") is None
@@ -210,6 +227,25 @@ def test_kwey_write_reads_back_content(monkeypatch) -> None:
     )
     assert result is not None and result.status == "verified"
     assert calls and calls[0][0] == "kwey_read"
+
+
+def test_kwey_create_tolerates_trimmed_trailing_newline(monkeypatch) -> None:
+    """Kwey 落盘会裁剪结尾换行；正文一致时不应因末尾 \\n 差异判校验失败。"""
+
+    async def fake_call(tool_code, arguments, *, agent_id=None):
+        return ToolResult(tool=tool_code, ok=True, data={"content": "hello body"}, message="ok", elapsed_ms=1)
+
+    monkeypatch.setattr("app.tools.kwey_tools._call_kwey", fake_call)
+    result = _run(
+        verify_tool_result_async(
+            "kwey_create",
+            True,
+            "ok",
+            {"path": "notes/a.md"},
+            {"path": "notes/a.md", "content": "hello body\n"},
+        )
+    )
+    assert result is not None and result.status == "verified"
 
 
 def test_kwey_append_reads_back_text(monkeypatch) -> None:

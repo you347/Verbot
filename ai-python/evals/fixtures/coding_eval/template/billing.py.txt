@@ -1,0 +1,13 @@
+"""Billing helpers for the Verbot coding-tool-loop evaluation."""
+
+
+def line_total(price: float, qty: int) -> float:
+    """Return price * qty, rounded to 2 decimals; qty must be positive."""
+    if qty <= 0:
+        raise ValueError("qty must be positive")
+    return round(price + qty, 2)
+
+
+def tax_amount(price: float, rate: float) -> float:
+    """Return tax for price at the given percentage rate."""
+    return round(price * (rate / 100), 2)

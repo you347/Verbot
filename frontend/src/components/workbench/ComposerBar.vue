@@ -105,6 +105,14 @@ const props = withDefaults(
      * 新建任务未创建前为 null：＋ 菜单里的「Verbot 的文件」会禁用并说明原因。
      */
     task_id?: number | null
+    /** 当前会话标识（为空表示还没进入会话，不显示「压缩上下文」入口） */
+    session_id?: string | null
+    /** 会话压缩执行中 */
+    compact_busy?: boolean
+    /** 会话压缩禁用（如任务进行中，自动压缩接管） */
+    compact_disabled?: boolean
+    /** 压缩禁用原因（按钮 title 与旁注） */
+    compact_hint?: string
   }>(),
   {
     disabled: false,
@@ -118,6 +126,10 @@ const props = withDefaults(
     context_saving: false,
     thinking_level: null,
     thinking_busy: false,
+    session_id: null,
+    compact_busy: false,
+    compact_disabled: false,
+    compact_hint: '',
     context_window: 128_000,
     models: () => [],
     task_id: null
@@ -135,6 +147,8 @@ const emit = defineEmits<{
   'thinking-change': [level: string | null]
   /** ＋ 菜单里的区域命令：由父级打开右栏对应标签 */
   'open-zone': [zone: 'sidechat' | 'browser' | 'spec', seed?: string]
+  /** 压缩当前会话上下文（父级调用 POST /sessions/{id}/compact） */
+  'compact-context': []
 }>()
 
 const router = useRouter()
@@ -1500,6 +1514,20 @@ onMounted(() => {
       @change="emit('context-change', $event)"
     />
 
+    <!-- 会话上下文压缩（手动）：任务运行中由自动压缩接管，按钮禁用 -->
+    <div v-if="session_id" class="composer__compact">
+      <button
+        type="button"
+        class="composer__compact-btn"
+        :disabled="compact_disabled || compact_busy"
+        :title="compact_hint || '把更早的对话压成结构化摘要，后续轮次上下文更小'"
+        @click="emit('compact-context')"
+      >
+        {{ compact_busy ? '压缩中…' : '压缩上下文' }}
+      </button>
+      <span v-if="compact_hint" class="composer__compact-hint">{{ compact_hint }}</span>
+    </div>
+
     <!-- 脚注：真实提示（不是装饰文案）；空态补快捷键，会话态只留当前语义 -->
     <p class="composer__foot">
       {{ foot_lead }}<span v-if="foot_lead" class="composer__foot-note"> · </span><span class="composer__foot-note">高风险操作会逐步确认</span>
@@ -1843,13 +1871,13 @@ onMounted(() => {
   outline: none;
 }
 
-/* 输入区：16px / 行高 24 / 14 16 4（clone 尺寸） */
+/* 输入区：16px / 行高 24 / 6 14 2（单行初始高度，约 32px） */
 .composer__box textarea {
   display: block;
   width: 100%;
   min-height: 24px;
   max-height: 200px;
-  padding: 14px 16px 4px;
+  padding: 6px 14px 2px;
   border: none;
   background: transparent;
   resize: none;
@@ -1878,7 +1906,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 10px 9px 12px;
+  padding: 2px 8px 6px 10px;
   flex-wrap: wrap;
 }
 .composer__left,
@@ -2109,8 +2137,8 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   flex: none;
   padding: 0;
   border: none;
@@ -2179,7 +2207,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: 30px;
   padding: 0 10px;
   border: none;
   border-radius: var(--radius-pill, 999px);
@@ -2331,10 +2359,10 @@ onMounted(() => {
 
 /* 脚注：12px --text-3 */
 .composer__foot {
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   padding: 0 6px;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.2;
   color: var(--text-3, #9b9b9b);
   text-align: center;
 }
@@ -2559,5 +2587,42 @@ onMounted(() => {
     width: 44px;
     height: 44px;
   }
+}
+
+/* 会话上下文压缩：与上下文滑杆同一条信息带，弱化为次级操作 */
+.composer__compact {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2, 8px);
+  margin-top: var(--sp-1, 4px);
+  padding: 0 2px;
+}
+
+.composer__compact-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0.5px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-xs, 12px);
+  line-height: 1;
+  cursor: pointer;
+  transition: color 160ms var(--ease-out), background 160ms var(--ease-out);
+}
+
+.composer__compact-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text);
+}
+
+.composer__compact-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.composer__compact-hint {
+  color: var(--text-3, var(--text-2));
+  font-size: var(--fs-xs, 12px);
 }
 </style>

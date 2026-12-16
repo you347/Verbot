@@ -29,7 +29,7 @@
   --surface-hover: #2f2f2f;
   --surface-elevated: #303030;
 
-  /* 旧版 -1 后缀命名兼容：TaskDrawer / ProjectTree / Marketplace 等仍在读。
+  /* 旧版 -1 后缀命名兼容：ProjectTree / Marketplace 等仍在读。
      指向当前主题的语义令牌，避免这些组件在浅色主题里继续用暗色兜底值
      （深底 + 深字 → 文字「消失」）。 */
   --text-1: var(--text);
@@ -136,7 +136,7 @@
   --surface-elevated: #ffffff;
 
   /* 旧版 -1 后缀命名兼容（同暗色主题）：浅色主题也必须指向当前语义令牌，
-     否则 TaskDrawer / ProjectTree 等会落到暗色兜底值，出现浅底浅字。 */
+     否则 ProjectTree 等会落到暗色兜底值，出现浅底浅字。 */
   --text-1: var(--text);
   --surface-1: var(--surface);
   --border-1: var(--border);

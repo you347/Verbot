@@ -208,7 +208,7 @@
   var SECTIONS = [
     ['#hero', '封面'], ['#starmap', '星图'], ['#highlights', '亮点'], ['#capabilities', '能力'],
     ['#manifesto', '理念'], ['#preview', '预览'], ['#stats', '数据'], ['#features', '特性'],
-    ['#scenes', '场景'], ['#workflow', '工作流'], ['#say', '开口'], ['#voices', '评价'], ['#cta', '开始']
+    ['#scenes', '场景'], ['#workflow', '工作流'], ['#say', '开口'], ['#voices', '实证'], ['#cta', '开始']
   ];
   var dotsEl = qs('#dots');
   SECTIONS.forEach(function (s) {
@@ -232,45 +232,31 @@
   }
 
   /* ======================================================================
-     7 · PRELOADER
+     7 · 开屏动画（splash.js，替代旧幕布：星标飞入导航栏后 heroIntro）
      ====================================================================== */
-  var pre = qs('#pre'), preCount = qs('#preCount'), preBar = qs('#preBar');
   var preDone = false;
-
   function finishPre() {
     if (preDone) return; preDone = true;
-    if (!hasGSAP) { pre.style.display = 'none'; return; }
-    var tl = gsap.timeline();
-    tl.to('.pre-inner', { opacity: 0, y: -18, duration: .38, ease: 'power2.in' })
-      .to('.pre-panel.top', { yPercent: -101, duration: .9, ease: 'power4.inOut' }, '-=.05')
-      .to('.pre-panel.bot', { yPercent: 101, duration: .9, ease: 'power4.inOut' }, '<')
-      .set(pre, { display: 'none' })
-      .add(heroIntro, '-=.5')
-      .add(function () {
-        /* 幕布落定 —— 能力星图的首次自动爆发等这个信号（见 bang.js） */
-        window.dispatchEvent(new CustomEvent('verbot:pre-done'));
-      });
+    heroIntro();
+    /* 幕布落定 —— 能力星图的首次自动爆发等这个信号（见 bang.js），时序沿用旧值 */
+    window.dispatchEvent(new CustomEvent('verbot:pre-done'));
   }
 
-  if (!hasGSAP) {
-    pre.style.display = 'none';
-  } else if (REDUCE) {
-    pre.style.display = 'none';
-    heroIntro();
-  } else {
-    var cnt = { v: 0 };
-    gsap.to(cnt, {
-      v: 100, duration: 1.7, ease: 'power2.inOut',
-      onUpdate: function () {
-        var v = Math.round(cnt.v);
-        preCount.innerHTML = v + '<span>%</span>';
-        preBar.style.width = v + '%';
-      },
-      onComplete: finishPre
+  if (window.VerbotSplash) {
+    window.VerbotSplash.play({
+      full: !sessionStorage.getItem('verbot.splash.seen'),
+      target: qs('.brand-mark'),
+      tagline: '一句话，唤起你的 AI 帮手',
+      label: 'Verbot 正在启动',
+      onReveal: finishPre
     });
+    /* 同一会话只播完整版，之后刷新走快版 */
+    try { sessionStorage.setItem('verbot.splash.seen', '1'); } catch (e) {}
+    /* safety net: never leave the user stuck behind the curtain */
+    setTimeout(finishPre, 5200);
+  } else {
+    finishPre();
   }
-  /* safety net: never leave the user stuck behind the curtain */
-  setTimeout(function () { if (!preDone) finishPre(); }, 5200);
 
   /* ======================================================================
      8 · HERO INTRO + DEVICE
@@ -554,12 +540,12 @@
      16 · VOICES
      ====================================================================== */
   var VOICES = [
-    ['以前每周一早上要花两小时把散在五个工具里的进度对齐，现在打开 Verbot 就有现成的摘要。', '林可', '产品负责人 · Northwind'],
-    ['自动化规则上线两周，重复工单的处理时间从 18 分钟降到 40 秒，团队终于能腾出手做正经事。', '陈舟', '客户成功总监 · Lumen Labs'],
-    ['最打动我的是可审计。每条动作都有记录、可回滚，合规同事第一次没有反对意见。', '苏芮', '工程 VP · Vertex'],
-    ['我们把周报完全交出去了。不是减少工作量，是那件事本身消失了。', '郑一鸣', '运营负责人 · Orbital'],
-    ['从试用到跑顺只用了三天，迁移成本几乎为零，这在桌面 AI 工具里非常少见。', '何雨', 'CTO · Pinewood'],
-    ['多 Agent 并行帮我把整理、分析、搜索分给不同助手，一屏就把进度看完了。', '马骏', '交付总监 · Helios']
+    ['让它删掉工作区外面的文件夹，它直接拒绝执行——授权范围之外，一步不多走。', '工作区白名单', '安全边界 · 当前版本实测行为'],
+    ['运行代码和命令前先弹窗等你确认，执行放进断网的隔离沙箱；超时未确认，就当你是拒绝。', '高危操作确认', '安全设计 · 当前版本实测行为'],
+    ['按住语音球说话，松手即发送；任务完成或出错，结果会语音播报回来。', '语音闭环', '已实现 · 按住说话 / 松手发送'],
+    ['复杂任务先出计划：写清一共几步、动哪些文件，你确认了才开始，执行中随时叫停。', '计划模式', 'plan / goal 双模式'],
+    ['每个助手只有五种状态：空闲、执行中、等待输入、错误、完成——右栏一眼看完。', '状态可见', '过程透明 · 五档状态'],
+    ['产出是落在你文件夹里的真实文件：txt / md / pdf / docx / xlsx，可下载、可引用回对话。', '真实产出', '落盘可查 · 与任务关联']
   ];
   function voiceCard(v) {
     var stars = '';

@@ -426,13 +426,13 @@ describe('PET-18 动作 3-1 · 五组词表逐档集合相等', () => {
 })
 
 describe('PET-18 动作 3-2 · 标签白名单与优先级链', () => {
-  it('EMOTION_LABELS 两侧集合相等（后端 6 值 = 前端 6 值）', () => {
+  it('EMOTION_LABELS 两侧集合相等（后端 11 值 = 前端 11 值）', () => {
     expect(LABELS_PY.ok, LABELS_PY.ok ? '' : LABELS_PY.error).toBe(true)
     expect(LABELS_TS.ok, LABELS_TS.ok ? '' : LABELS_TS.error).toBe(true)
     if (!LABELS_PY.ok || !LABELS_TS.ok) return
     expect(onlyIn(LABELS_PY.value, LABELS_TS.value), '后端有、前端没有的标签').toEqual([])
     expect(onlyIn(LABELS_TS.value, LABELS_PY.value), '前端有、后端没有的标签').toEqual([])
-    expect(LABELS_PY.value.length).toBe(6)
+    expect(LABELS_PY.value.length).toBe(11)
   })
 
   it('优先级链 worried > sad > shy > excited > happy 两侧顺序相同', () => {

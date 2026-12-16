@@ -9,7 +9,7 @@
  *   - POST   /api/v1/team-templates/{id}/use   use_count+1 / last_used_at（仅统计）
  *
  * 边界（卡 §1/§3）：
- *   - owner-only；不新增自动执行端点——从模板加载只把 plan 填入 TaskDrawer 预览，
+ *   - owner-only；不新增自动执行端点——从模板加载只把 plan 填入团队方案预览，
  *     创建成员仍走既有 `POST /tasks/{task_id}/team-plan/confirm`；
  *   - 不做模板市场/分享/跨租户；plan 字段沿用 `api/task.ts` 的 `team_plan_v1` 类型。
  */

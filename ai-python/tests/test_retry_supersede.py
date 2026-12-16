@@ -68,6 +68,54 @@ def test_success_of_other_tool_does_not_supersede() -> None:
     assert [row.tool for row in kept] == ["code_exec", "file_read"]
 
 
+def test_multiple_failures_superseded_by_later_same_tool_success() -> None:
+    """连续两次 apply_patch 失败后第三次成功修复：两次失败都应被覆盖。"""
+    rows = [
+        _result("apply_patch", "failed", "工具自报失败：hunk 不匹配"),
+        _result("apply_patch", "failed", "工具自报失败：hunk 不匹配"),
+        VerificationResult("apply_patch", "verified", "回读一致", {"path": r"C:\ws\a.py"}),
+    ]
+    kept = supersede_retried_failures(rows)
+    assert [row.status for row in kept] == ["verified"]
+
+
+def test_failed_patch_superseded_by_same_path_verified_edit() -> None:
+    """coding-patch-slugify-001：apply_patch 失败后 file_edit 成功修复同一文件。"""
+    target = r"C:\ws\slugify.py"
+    rows = [
+        VerificationResult(
+            "apply_patch", "failed", "工具自报失败：补丁上下文不匹配", {"path": target}
+        ),
+        VerificationResult(
+            "file_edit", "verified", "回读一致", {"path": target, "size": 120}
+        ),
+    ]
+    kept = supersede_retried_failures(rows)
+    assert [row.tool for row in kept] == ["file_edit"]
+
+
+def test_failed_write_kept_when_other_tool_fixes_different_path() -> None:
+    rows = [
+        VerificationResult(
+            "apply_patch", "failed", "工具自报失败：补丁不匹配", {"path": r"C:\ws\a.py"}
+        ),
+        VerificationResult(
+            "file_edit", "verified", "回读一致", {"path": r"C:\ws\b.py"}
+        ),
+    ]
+    kept = supersede_retried_failures(rows)
+    assert [row.tool for row in kept] == ["apply_patch", "file_edit"]
+
+
+def test_failed_write_without_path_evidence_not_superseded_by_other_tool() -> None:
+    rows = [
+        _result("apply_patch", "failed", "工具自报失败：补丁不匹配"),
+        VerificationResult("file_edit", "verified", "回读一致", {"path": r"C:\ws\a.py"}),
+    ]
+    kept = supersede_retried_failures(rows)
+    assert [row.tool for row in kept] == ["apply_patch", "file_edit"]
+
+
 def test_plan_failure_superseded_by_next_same_tool_done() -> None:
     plan = [
         {"order": 2, "tool": "todo", "status": "failed", "evidence_step_order": 25},

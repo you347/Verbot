@@ -32,19 +32,30 @@ const DEFAULT_MOVE_MS = 400
  * PET-14（Wave 4 Lane A）· 情绪标签 → 浮窗状态
  * ------------------------------------------------------------------------- */
 
-/** 情绪标签白名单（6 个，与 ai-python/app/core/emotion.py 的 EMOTION_LABELS 逐字对齐） */
+/**
+ * 情绪标签白名单（11 个，与 ai-python/app/core/emotion.py 的 EMOTION_LABELS 逐字对齐）。
+ * 2026-12-16 用户裁决：在原有 6 档基础上新增 surprised / angry / confused / sleepy / proud；
+ * 新增档位只由「手动面板 / pet_emote 工具」显式触发，不参与闲聊词袋自动分类
+ * （词袋规则仍只产出原 6 档，避免关键词误判把普通句子演成惊讶/生气）。
+ */
 export const EMOTION_LABELS: readonly PetEmotion[] = [
-  'neutral', 'happy', 'excited', 'sad', 'worried', 'shy'
+  'neutral', 'happy', 'excited', 'sad', 'worried', 'shy',
+  'surprised', 'angry', 'confused', 'sleepy', 'proud'
 ]
 
-/** 6 档情绪 → 浮窗 PetState（动作 4 的唯一映射点；Rust 侧是自由字符串，无需改动） */
+/** 11 档情绪 → 浮窗 PetState（动作 4 的唯一映射点；Rust 侧是自由字符串，无需改动） */
 export const EMOTION_PET_STATE: Record<PetEmotion, PetState> = {
   neutral: 'emo_neutral',
   happy: 'emo_happy',
   excited: 'emo_excited',
   sad: 'emo_sad',
   worried: 'emo_worried',
-  shy: 'emo_shy'
+  shy: 'emo_shy',
+  surprised: 'emo_surprised',
+  angry: 'emo_angry',
+  confused: 'emo_confused',
+  sleepy: 'emo_sleepy',
+  proud: 'emo_proud'
 }
 
 /**
@@ -186,9 +197,27 @@ export const usePetStore = defineStore('pet', () => {
     return true
   }
 
+  /**
+   * AI 自主控制入口（WS `pet_action` → 本方法 → 壳）：
+   * 2026-12-16 动作已下线（模型无手臂骨骼，动作会变形），只处理 emotion / text；
+   * 旧客户端仍可能带 clip，这里忽略并告警，不引入第二套协议。
+   */
+  async function play_action(clip?: string, text?: string, emotion?: unknown): Promise<void> {
+    if (typeof clip === 'string' && clip) {
+      console.warn(`[pet] 动作已下线，忽略 clip：${clip}`)
+    }
+    const tag = typeof emotion === 'string' && (EMOTION_LABELS as readonly string[]).includes(emotion)
+      ? (emotion as PetEmotion)
+      : undefined
+    if (tag) {
+      await dispatch(EMOTION_PET_STATE[tag], text, undefined, undefined, tag)
+      return
+    }
+    if (typeof text === 'string') await dispatch('idle', text)
+  }
+
   /** 显示/隐藏浮窗 */
-  async function set_visible(next_visible: boolean): Promise<void> {
-    visible.value = next_visible
+  async function set_visible(next_visible: boolean): Promise<void> {    visible.value = next_visible
     await call('pet_set_visible', { visible: next_visible })
   }
 
@@ -227,6 +256,7 @@ export const usePetStore = defineStore('pet', () => {
     last_emotion_dropped_at,
     dispatch,
     dispatch_emotion,
+    play_action,
     set_visible,
     move_to,
     report_safe_zones

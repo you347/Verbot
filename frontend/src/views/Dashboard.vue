@@ -22,7 +22,6 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import { useRoute, useRouter } from 'vue-router'
 import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
-import TaskDrawer from '@/components/workbench/TaskDrawer.vue'
 import ClarifyCard from '@/components/workbench/ClarifyCard.vue'
 import QueueBar from '@/components/workbench/QueueBar.vue'
 import ComposerBar from '@/components/workbench/ComposerBar.vue'
@@ -38,6 +37,7 @@ import { useTurnNav } from '@/composables/useTurnNav'
 import { buildTurnIndex, is_superseded_status, useSessionCardsStore } from '@/stores/sessionCards'
 import { useClarifyStore } from '@/stores/clarify'
 import { postClarify } from '@/api/clarify'
+import { compactSession } from '@/api/session'
 import ClarifySheetHost from '@/components/workbench/ClarifySheetHost.vue'
 import ClarifySkipConfirmHost from '@/components/workbench/ClarifySkipConfirmHost.vue'
 import {
@@ -266,6 +266,28 @@ function handle_context_change(value: number | null): void {
     context_timer = null
     void persist_context(value)
   }, 500)
+}
+
+/**
+ * 会话上下文压缩（手动）：把更早的短期记忆压成摘要并重写。
+ * 任务进行中禁用——自动压缩在每轮 LLM 调用前接管，手动再压会与它抢同一份上下文。
+ */
+const context_compact_busy = ref(false)
+
+async function handle_compact_context(): Promise<void> {
+  const session_id = chat_session_id.value
+  if (!session_id || context_compact_busy.value) return
+  context_compact_busy.value = true
+  try {
+    const data = await compactSession(session_id)
+    ElMessage.success(
+      `已压缩：${data.before_tokens.toLocaleString('zh-CN')} → ${data.after_tokens.toLocaleString('zh-CN')} token（保留最近 ${data.kept_messages} 条，策略 ${data.strategy === 'llm' ? '模型摘要' : '规则摘要'}）`
+    )
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '压缩上下文失败')
+  } finally {
+    context_compact_busy.value = false
+  }
 }
 
 async function persist_context(value: number | null): Promise<void> {
@@ -673,6 +695,15 @@ const can_stop = computed(() => {
   if (!task || budget_stopped.value) return false
   return RUNNING_STATUSES.includes(String(task.status))
 })
+
+/** 压缩按钮禁用原因：只有任务运行中才禁用（自动压缩接管），压缩执行中自己也禁用 */
+const context_compact_hint = computed(() => {
+  if (context_compact_busy.value) return '压缩中，请稍候'
+  if (can_stop.value) return '任务进行中，自动压缩接管'
+  return ''
+})
+
+const context_compact_disabled = computed(() => context_compact_busy.value || can_stop.value)
 
 /** AA-18：只有真正执行中的任务可暂停；等待输入/暂停态不显示 */
 const can_pause = computed(() => {
@@ -1863,6 +1894,15 @@ watch(
       if (token) seen_clarify.add(key)
       clarify_store.applyClarify(clarify, m.task_id)
     }
+    // 答案消息（clarify_resume） → 把对应卡落定为已确认：刷新后不再弹提问板。
+    for (const m of list) {
+      const resume = (m.metadata as Record<string, unknown> | undefined)?.clarify_resume
+      if (resume == null || typeof resume !== 'object') continue
+      const raw = resume as Record<string, unknown>
+      const card_id = String(raw.card_id ?? raw.cardId ?? '')
+      if (!card_id) continue
+      clarify_store.resolveClarify(card_id)
+    }
   },
   { immediate: true }
 )
@@ -2044,36 +2084,20 @@ watch(
   { immediate: true }
 )
 
-/** 任务抽屉：query ?task= 是唯一开关（刷新/前进后退可恢复；不改路径级路由） */
-const drawer_task_id = ref<number | null>(null)
-
-function open_task_drawer(task_id: number): void {
-  drawer_task_id.value = task_id
-  void router.replace({ query: { ...route.query, task: String(task_id) } })
-}
-
-function close_task_drawer(): void {
-  drawer_task_id.value = null
-  const query = { ...route.query }
-  delete query.task
-  void router.replace({ query })
-}
-
 /**
- * query ?task= 是唯一抽屉开关，同时兼容 legacy /tasks/:id 重定向落到 /dashboard?task=：
- * - 任何路由：先把抽屉 ID 同步到 query（刷新/前进后退可恢复，不改路径级路由）；
- * - 仅当停在裸 /dashboard（无会话参数）且带 task 时，选中该任务并由 select_task 归一到 /chat/:sid?task=。
+ * query ?task= 仅作为任务定位参数（通知/简报/旧链接深链）：
+ * 停在裸 /dashboard 且带 task 时，选中该任务并由 select_task 归一到 /chat/:sid。
+ * 页面不再有任务详情抽屉，?task= 不控制任何浮层。
  */
-function sync_drawer_from_query(): void {
+function sync_task_from_query(): void {
   const raw = route.query.task
   const id = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : null
-  drawer_task_id.value = id
   if (id != null && route.name === 'dashboard' && route.params.session_id == null) {
     void select_task(id)
   }
 }
 
-watch(() => route.query.task, sync_drawer_from_query, { immediate: true })
+watch(() => route.query.task, sync_task_from_query, { immediate: true })
 
 /* ---------------- WB-5 事件 Trace 接线（只读事件 API；失败降级不影响聊天） ---------------- */
 
@@ -2351,7 +2375,6 @@ watch(
           :can_resume="can_resume"
           :stop_phase="stop_phase"
           :stop_error="stop_error"
-          @open-task="open_task_drawer"
           @open-link="on_message_link"
           @open-file="on_message_open_file"
           @open-diff="on_message_open_diff"
@@ -2459,6 +2482,11 @@ watch(
             :thinking_level="composer_thinking_level"
             :thinking_busy="thinking_saving"
             :submit_label="composer_submit_label"
+            :session_id="chat_session_id"
+            :compact_busy="context_compact_busy"
+            :compact_disabled="context_compact_disabled"
+            :compact_hint="context_compact_hint"
+            @compact-context="handle_compact_context"
             @model-change="handle_model_change"
             @context-change="handle_context_change"
             @thinking-change="handle_thinking_change"
@@ -2558,9 +2586,6 @@ watch(
         </div>
       </Transition>
     </Teleport>
-
-    <!-- SE-5：右侧非模态任务抽屉（query ?task= 驱动；overlay 不挤主布局宽度） -->
-    <TaskDrawer :task_id="drawer_task_id" @close="close_task_drawer" />
   </div>
 </template>
 
@@ -3020,7 +3045,7 @@ watch(
   /* 多留 32px 抵消左右 padding：Composer 主体与消息正文同宽 */
   max-width: calc(var(--content-w, 768px) + 32px);
   margin: 0 auto;
-  padding: 8px 16px 16px;
+  padding: 6px 16px 10px;
 }
 
 /* 提问面板收起后的唤回条：贴在输入框上方，宽度与输入条一致 */

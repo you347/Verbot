@@ -13,10 +13,10 @@ import type { Ref } from 'vue'
 import PetStage from '@/components/pet/PetStage.vue'
 import SpeechBubble from '@/components/pet/SpeechBubble.vue'
 import PetSizeMenu from '@/components/pet/PetSizeMenu.vue'
+import PetActionPanel from '@/components/pet/PetActionPanel.vue'
 import DragHandle from '@/components/pet/DragHandle.vue'
 import type { PetEmotion, PetState, Rect } from '@/components/pet/types'
-import { useMotionPlayer } from '@/components/pet/useMotionPlayer'
-import { CLIPS } from '@/components/pet/motionClips'
+import { EMOTION_LABELS } from '@/stores/pet'
 
 /**
  * PET-14：情绪标签 → VoiceAvatar 附加姿势的注入通道。
@@ -27,6 +27,13 @@ import { CLIPS } from '@/components/pet/motionClips'
  * 不能在那里放 `Symbol()`。VoiceAvatar.vue 的 `inject` 用的是同名常量。
  */
 const PET_EMOTION_KEY = 'pet:emotion'
+
+/**
+ * 表情强度倍率（soft 0.7 / normal 1 / strong 1.3）的注入通道。
+ * 与 PET_EMOTION_KEY 同理走 provide/inject：VoiceAvatar 在 /voice 页与浮窗共用，
+ * 默认值 1 保证无 provider 的宿主行为不变。key 必须与 VoiceAvatar 逐字一致。
+ */
+const PET_INTENSITY_KEY = 'pet:emotionIntensity'
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
 type AvatarExpression = 'neutral' | 'smile' | 'sad'
@@ -54,17 +61,22 @@ const MAP: Record<PetState, PetView> = {
   emo_excited: { state: 'idle', expression: 'smile', scanning: false },
   emo_sad: { state: 'idle', expression: 'sad', scanning: false },
   emo_worried: { state: 'thinking', expression: 'sad', scanning: false },
-  emo_shy: { state: 'idle', expression: 'smile', scanning: false }
+  emo_shy: { state: 'idle', expression: 'smile', scanning: false },
+  emo_surprised: { state: 'idle', expression: 'neutral', scanning: false },
+  emo_angry: { state: 'idle', expression: 'sad', scanning: false },
+  emo_confused: { state: 'thinking', expression: 'neutral', scanning: false },
+  emo_sleepy: { state: 'idle', expression: 'neutral', scanning: false },
+  emo_proud: { state: 'idle', expression: 'smile', scanning: false }
 }
 
 /** 情绪态前缀：`emo_<tag>` 是浮窗与主窗口之间唯一的「情绪载带」（payload 结构不变） */
 const EMOTION_PREFIX = 'emo_'
 
-/** 6 个合法情绪标签（白名单，与后端 emotion.py 同源；未匹配一律 neutral） */
-const EMOTION_TAGS: readonly PetEmotion[] = ['neutral', 'happy', 'excited', 'sad', 'worried', 'shy']
+/** 情绪标签（与后端 emotion.py / stores/pet.ts 同源；2026-12-16 扩到 11 档） */
+const EMOTION_TAGS: readonly PetEmotion[] = EMOTION_LABELS
 
-/** 动作 5：情绪动作 1.2s~2.0s 后自动回落 idle，取区间中位 1.6s */
-const EMOTION_HOLD_MS = 1600
+/** 情绪动作 2.4s 后自动回落 idle（2026-12-16 延长，避免表情刚出现就消失） */
+const EMOTION_HOLD_MS = 2400
 
 /** 动作 5：同一情绪 10s 内最多触发 1 次，避免连续消息抖动 */
 const EMOTION_COOLDOWN_MS = 10_000
@@ -133,7 +145,18 @@ function tauri(): TauriApi | null {
 function invoke(cmd: string, args: Record<string, unknown>): void {
   const t = tauri()
   if (!t?.core?.invoke) return
-  t.core.invoke(cmd, args).catch((err: unknown) => console.warn(`[pet] ${cmd} 调用失败`, err))
+  t.core.invoke(cmd, args).catch((err: unknown) => {
+    console.warn(`[pet] ${cmd} 调用失败`, err)
+    // 浮窗没有可读控制台：把失败原因经既有可用的 pet_dispatch 回传给壳（Rust 打到 stderr）
+    if (cmd !== 'pet_dispatch' && t.core?.invoke) {
+      void t.core
+        .invoke('pet_dispatch', {
+          state: 'debug',
+          text: `${cmd}: ${err instanceof Error ? err.message : String(err)}`
+        })
+        .catch(() => {})
+    }
+  })
 }
 
 /** Rust 的 Err(String) 会原样作为 promise 拒绝值；兼容被包装成 { message } 的情况 */
@@ -172,24 +195,50 @@ const turn_id = ref('')
 const pet_emotion = ref<PetEmotion>('neutral')
 provide<Ref<PetEmotion>>(PET_EMOTION_KEY, pet_emotion)
 
-/* ---------------- PET-32 / Wave7 · 动作 player 接线 + 启动 greet ---------------- */
-/**
- * 动作时间线 runner（Lane C）+ clips（Lane B）。provide 两个冻结字符串通道给 VoiceAvatar（Lane A）inject：
- * motion_active 供 gaze 门控、motion_overlay 供目标合并最后一层。key 与 A 的 inject 同名、不进 types.ts。
- * player 自有 rAF，独立于 avatar frame；这里只实例化与接线，不重写 A/B/C。
- */
-const player = useMotionPlayer(CLIPS)
-provide('pet:motion-active', player.active)
-provide('pet:motion-overlay', player.overlay)
-/** 启动 greet 仅一次/mount（§1.6）；后续 visible toggle 不重播 */
-let greeted = false
+/* ---------------- P0-2 · 表情强度（轻 / 中 / 强，持久化） ---------------- */
+
+const PET_INTENSITY_STORE_KEY = 'verbot.pet.emotionIntensity'
+const INTENSITY_FACTORS = { soft: 0.7, normal: 1, strong: 1.3 } as const
+type EmotionIntensity = keyof typeof INTENSITY_FACTORS
+const INTENSITY_TAGS: readonly EmotionIntensity[] = ['soft', 'normal', 'strong']
+
+function is_intensity(value: unknown): value is EmotionIntensity {
+  return typeof value === 'string' && (INTENSITY_TAGS as readonly string[]).includes(value)
+}
+
+/** localStorage 被手改成任意值 → 一律回落 normal（与 read_ratio 同口径） */
+function read_intensity(): EmotionIntensity {
+  try {
+    const raw = window.localStorage.getItem(PET_INTENSITY_STORE_KEY)
+    return is_intensity(raw) ? raw : 'normal'
+  } catch {
+    return 'normal'
+  }
+}
+
+const emotion_intensity = ref<EmotionIntensity>(read_intensity())
+const emotion_factor = computed<number>(() => INTENSITY_FACTORS[emotion_intensity.value])
+provide<Ref<number>>(PET_INTENSITY_KEY, emotion_factor)
+
+function set_intensity(value: EmotionIntensity): void {
+  if (!is_intensity(value)) return
+  emotion_intensity.value = value
+}
+
+watch(emotion_intensity, (v) => {
+  try {
+    window.localStorage.setItem(PET_INTENSITY_STORE_KEY, v)
+  } catch {
+    /* 隐私模式等写入失败不影响本次会话 */
+  }
+})
 
 /** 回落定时器：只保留一个，连续新消息刷新它（动作 5「不叠加」） */
 let emotion_timer = 0
-/** 每个情绪标签最近一次触发时刻（冷却判据） */
-const emotion_last_at: Record<PetEmotion, number> = {
-  neutral: 0, happy: 0, excited: 0, sad: 0, worried: 0, shy: 0
-}
+/** 每个情绪标签最近一次触发时刻（冷却判据；按白名单动态初始化，扩档不必改这里） */
+const emotion_last_at: Record<PetEmotion, number> = Object.fromEntries(
+  EMOTION_LABELS.map((tag) => [tag, 0])
+) as Record<PetEmotion, number>
 
 function clear_emotion(): void {
   if (emotion_timer) {
@@ -249,12 +298,13 @@ const stage_ref = ref<RectSource | null>(null)
 const bubble_ref = ref<RectSource | null>(null)
 const handle_ref = ref<RectSource | null>(null)
 const menu_ref = ref<RectSource | null>(null)
+const panel_ref = ref<RectSource | null>(null)
 
 /** 形象尺寸档位：相对 100% 的比例；窗口尺寸由 Rust 按同一比例缩放，
  *  VoiceAvatar 的 zoom 是「角色高度占容器高度」的倍率（见其 fit()），
- *  容器随窗口一起放大时视觉已按比例放大，不能再乘 ratio（否则 150% 会变成 225% 并被裁切）。 */
+ *  容器随窗口一起放大时视觉已按比例放大，不能再乘 ratio（否则大档位会被双重放大并被裁切）。 */
 const PET_ZOOM_KEY = 'verbot.pet.zoom'
-const PET_RATIOS: readonly number[] = [0.3, 0.5, 1, 1.5]
+const PET_RATIOS: readonly number[] = [0.3, 0.5, 1]
 const PET_ZOOM = 0.95
 
 /** localStorage 可能被手改成任意字符串 → 非四档之一一律回落 100% */
@@ -274,6 +324,208 @@ const pet_ratio = ref<number>(read_ratio())
 const menu_open = ref(false)
 const menu_pos = reactive({ x: 0, y: 0 })
 
+/* ---------------- 手动表情/动作面板（左键点击浮窗） ---------------- */
+const panel_open = ref(false)
+const panel_pos = reactive({ x: 0, y: 0 })
+/** 手动情绪演出时长：比自动情绪（1.6s）略长，手点之后要看得清 */
+const MANUAL_EMOTION_HOLD_MS = 3200
+
+/* ---------------- P1-1 · 双击分部位互动 ---------------- */
+
+/** 双击触发的演出时长（短促反馈，不抢面板） */
+const PART_EMOTION_HOLD_MS = 1600
+/**
+ * 单击延迟：留出双击判定窗口。浏览器先派发 detail=1 的 click、再派发 detail=2，
+ * 若单击立即开面板，双击的第一下会让面板闪一下再被收起。
+ */
+const ACTIVATE_DELAY_MS = 260
+
+/**
+ * 双击落点 → 表情（按轮廓命中区的纵向三等分）：
+ * 上=头 → 害羞（被摸头），中=脸 → 惊讶，下=身体 → 生气（被戳）。
+ */
+function part_emotion_at(client_y: number): PetEmotion {
+  const r = stage_ref.value?.rect() ?? null
+  // 模型未就绪 / 轮廓未采到时，退回整窗三等分（浮窗几乎铺满，误差可接受）
+  const top = r?.y ?? 0
+  const height = r?.h || window.innerHeight || 1
+  const ratio = (client_y - top) / height
+  if (ratio < 1 / 3) return 'shy'
+  if (ratio < 2 / 3) return 'surprised'
+  return 'angry'
+}
+
+/* ---------------- P0-3 · 调试：循环演示 ---------------- */
+
+const LOOP_INTERVAL_MS = 2000
+/** 略短于间隔，留 100ms 让两档之间看得见「回正 → 下一档」 */
+const LOOP_HOLD_MS = 1900
+const loop_demo = ref(false)
+/** 循环从哪一档开始（中性 → 开心 → … 顺序走一圈，便于逐档比对） */
+const loop_index = ref(0)
+let loop_timer = 0
+
+function stop_loop_demo(): void {
+  loop_demo.value = false
+  if (loop_timer) {
+    window.clearTimeout(loop_timer)
+    loop_timer = 0
+  }
+}
+
+function tick_loop_demo(): void {
+  loop_timer = 0
+  if (!loop_demo.value) return
+  const tag = EMOTION_TAGS[loop_index.value % EMOTION_TAGS.length]
+  loop_index.value = (loop_index.value + 1) % EMOTION_TAGS.length
+  manual_emotion(tag, LOOP_HOLD_MS)
+  loop_timer = window.setTimeout(tick_loop_demo, LOOP_INTERVAL_MS)
+}
+
+function toggle_loop_demo(): void {
+  if (loop_demo.value) {
+    stop_loop_demo()
+    return
+  }
+  loop_demo.value = true
+  loop_index.value = 0
+  tick_loop_demo()
+}
+
+/* ---------------- P1-2 · 空闲随机微表情 ---------------- */
+
+const PET_IDLE_EMOTION_KEY = 'verbot.pet.idleEmotion'
+const IDLE_EMOTION_MIN_MS = 20_000
+const IDLE_EMOTION_MAX_MS = 40_000
+/** 空闲微表情时长：比手动短，像「走神一下」 */
+const IDLE_EMOTION_HOLD_MS = 1800
+const IDLE_EMOTION_POOL: readonly PetEmotion[] = ['happy', 'shy', 'confused', 'sleepy', 'proud']
+
+/** 布尔开关的 localStorage 读取：缺省值由调用方给，异常一律回落缺省 */
+function read_flag(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw === null) return fallback
+    return raw === '1'
+  } catch {
+    return fallback
+  }
+}
+
+const idle_emotion_enabled = ref<boolean>(read_flag(PET_IDLE_EMOTION_KEY, true))
+let idle_emotion_timer = 0
+
+watch(idle_emotion_enabled, (on) => {
+  try {
+    window.localStorage.setItem(PET_IDLE_EMOTION_KEY, on ? '1' : '0')
+  } catch {
+    /* 隐私模式等写入失败不影响本次会话 */
+  }
+  if (on) schedule_idle_emotion()
+  else clear_idle_emotion_timer()
+})
+
+function toggle_idle_emotion(): void {
+  idle_emotion_enabled.value = !idle_emotion_enabled.value
+}
+
+function clear_idle_emotion_timer(): void {
+  if (idle_emotion_timer) {
+    window.clearTimeout(idle_emotion_timer)
+    idle_emotion_timer = 0
+  }
+}
+
+/** 深夜（22:00–6:00）把池子向「困倦」倾斜，其余时段均匀分布 */
+function pick_idle_emotion(): PetEmotion {
+  const hour = new Date().getHours()
+  const pool: readonly PetEmotion[] =
+    hour >= 22 || hour < 6
+      ? ['sleepy', 'sleepy', 'sleepy', 'confused', 'shy']
+      : IDLE_EMOTION_POOL
+  return pool[Math.floor(Math.random() * pool.length)]
+}
+
+/** 只保留一个定时器：任何状态变化都重排，避免两次演出撞车 */
+function schedule_idle_emotion(): void {
+  clear_idle_emotion_timer()
+  if (disposed || !visible.value || !idle_emotion_enabled.value) return
+  const span = IDLE_EMOTION_MAX_MS - IDLE_EMOTION_MIN_MS
+  idle_emotion_timer = window.setTimeout(
+    fire_idle_emotion,
+    IDLE_EMOTION_MIN_MS + Math.random() * span
+  )
+}
+
+function fire_idle_emotion(): void {
+  idle_emotion_timer = 0
+  if (disposed || !visible.value || !idle_emotion_enabled.value) return
+  // 忙态 / 面板或菜单开着 / 正在演别的表情 / 循环演示中 → 本轮跳过，重新排期
+  if (
+    panel_open.value ||
+    menu_open.value ||
+    loop_demo.value ||
+    pet_state.value !== 'idle' ||
+    pet_emotion.value !== 'neutral'
+  ) {
+    schedule_idle_emotion()
+    return
+  }
+  manual_emotion(pick_idle_emotion(), IDLE_EMOTION_HOLD_MS)
+  schedule_idle_emotion()
+}
+
+watch(visible, (on) => {
+  if (on) {
+    schedule_idle_emotion()
+    return
+  }
+  // 浮窗收起时：空闲随机与循环演示都不该继续空转
+  clear_idle_emotion_timer()
+  stop_loop_demo()
+})
+
+/* ---------------- P2-1 · 全屏免打扰 ---------------- */
+
+/**
+ * P2：全屏应用（游戏 / 视频 / 会议）在前台时由 Rust 自动收起浮窗，退出全屏再恢复。
+ * 开关持久化在前端，挂载时下发给壳；Rust 默认也是开，所以浏览器直开时行为不变。
+ */
+const PET_DND_KEY = 'verbot.pet.dnd'
+const dnd_enabled = ref<boolean>(read_flag(PET_DND_KEY, true))
+
+watch(dnd_enabled, (on) => {
+  try {
+    window.localStorage.setItem(PET_DND_KEY, on ? '1' : '0')
+  } catch {
+    /* 隐私模式等写入失败不影响本次会话 */
+  }
+})
+
+function toggle_dnd(): void {
+  dnd_enabled.value = !dnd_enabled.value
+  invoke('pet_set_dnd', { enabled: dnd_enabled.value })
+}
+
+/* ---------------- P2-3 · 边缘吸附开关（右键菜单） ---------------- */
+
+const PET_SNAP_KEY = 'verbot.pet.snap'
+const snap_enabled = ref<boolean>(read_flag(PET_SNAP_KEY, true))
+
+// watch 只负责持久化；下发命令放在 toggle 里，点一下必定发一次，不依赖 watch 的调度时机
+watch(snap_enabled, (on) => {
+  try {
+    window.localStorage.setItem(PET_SNAP_KEY, on ? '1' : '0')
+  } catch {
+    /* 隐私模式等写入失败不影响本次会话 */
+  }
+})
+
+function toggle_snap(): void {
+  snap_enabled.value = !snap_enabled.value
+  invoke('pet_set_snap', { enabled: snap_enabled.value })
+}
+
 const MIN_INTERVAL = 100
 /** PET-24 / G6-D1：待机低频上报间隔，≈4 次/秒（须 ≥200ms，远低于 MIN_INTERVAL 的 10/s 上限） */
 const IDLE_EMIT_INTERVAL = 250
@@ -292,7 +544,7 @@ let disposed = false
 
 function collect_regions(): Rect[] {
   const out: Rect[] = []
-  for (const src of [stage_ref.value, bubble_ref.value, handle_ref.value, menu_ref.value]) {
+  for (const src of [stage_ref.value, bubble_ref.value, handle_ref.value, menu_ref.value, panel_ref.value]) {
     const r = src?.rect() ?? null
     if (r && r.w > 0 && r.h > 0) out.push(r)
   }
@@ -335,7 +587,7 @@ let ratio_syncing = false
  * D-4：尺寸档位中心锚定后，按所在显示器的工作区（屏幕边界减任务栏）夹紧窗口。
  * Rust 的 `pet_set_size_ratio` 主路径只校验禁区、不校验工作区，超小屏上中心锚定会把窗口推出屏幕；
  * 这里读实际几何后用既有 `pet_move_to`（物理像素，duration 0）把窗口拉回工作区，不新增 IPC。
- * 窗口比工作区还大时（超小屏 + 150%）钉在工作区左上角，至少保证左上角可见。
+ * 窗口比工作区还大时（超小屏 + 大档位）钉在工作区左上角，至少保证左上角可见。
  * 读数失败（浏览器直开 / 显示器枚举为空）静默跳过；返回下发的落点，无需移动时返回 null。
  * Tauri v2 全局 API：显示器 getter 是**模块函数** `window.__TAURI__.window.currentMonitor()`，
  * 不在 `getCurrentWindow()` 返回的 Window 实例上（实例只有 outerPosition/innerSize）。
@@ -408,6 +660,7 @@ watch(pet_ratio, (v, old) => {
 
 /** 打开菜单：记录窗口内光标坐标，随后按菜单实测尺寸夹回窗口内（靠边自动内收） */
 function on_contextmenu(e: MouseEvent): void {
+  if (panel_open.value) close_panel()
   menu_pos.x = Math.round(e.clientX)
   menu_pos.y = Math.round(e.clientY)
   menu_open.value = true
@@ -430,6 +683,110 @@ function clamp_menu(): void {
 
 function close_menu(): void {
   menu_open.value = false
+  schedule_emit()
+}
+
+/* ---------------- 手动表情/动作：面板开关与执行 ---------------- */
+
+/** 单击延迟开面板的定时器（双击判定窗口内可取消） */
+let activate_timer = 0
+
+function clear_activate_timer(): void {
+  if (activate_timer) {
+    window.clearTimeout(activate_timer)
+    activate_timer = 0
+  }
+}
+
+function open_panel_at(x: number, y: number): void {
+  panel_pos.x = Math.round(x)
+  panel_pos.y = Math.round(y)
+  panel_open.value = true
+  schedule_emit()
+  void nextTick(clamp_panel)
+}
+
+/**
+ * 左键点角色：单击开/收面板；双击按落点部位演一个短表情（不开面板）。
+ * 双击判定用 click.detail（浏览器已替我们数了连击），第一下延迟 ACTIVATE_DELAY_MS 才开面板，
+ * 否则「先弹面板 → 第二下又被收起」会闪一下。
+ * 面板/菜单开着时优先收起（此时不做双击判定，保持「点空白先关浮层」的直觉）。
+ */
+function on_stage_activate(e: MouseEvent): void {
+  if (menu_open.value) {
+    close_menu()
+    return
+  }
+  if (panel_open.value) {
+    close_panel()
+    return
+  }
+  if (e.detail >= 2) {
+    clear_activate_timer()
+    manual_emotion(part_emotion_at(e.clientY), PART_EMOTION_HOLD_MS)
+    return
+  }
+  clear_activate_timer()
+  const x = e.clientX
+  const y = e.clientY
+  activate_timer = window.setTimeout(() => {
+    activate_timer = 0
+    open_panel_at(x, y)
+  }, ACTIVATE_DELAY_MS)
+}
+
+/** 与 clamp_menu 同口径：按面板实测尺寸夹回窗口内，靠边自动内收 */
+function clamp_panel(): void {
+  const r = panel_ref.value?.rect() ?? null
+  if (!r) return
+  const max_x = Math.max(4, window.innerWidth - r.w - 4)
+  const max_y = Math.max(4, window.innerHeight - r.h - 4)
+  const nx = Math.min(Math.max(4, panel_pos.x), max_x)
+  const ny = Math.min(Math.max(4, panel_pos.y), max_y)
+  if (nx === panel_pos.x && ny === panel_pos.y) return
+  panel_pos.x = nx
+  panel_pos.y = ny
+  schedule_emit()
+}
+
+function close_panel(): void {
+  panel_open.value = false
+  // 循环演示只在面板开着时有意义：关面板就停，避免用户以为「关掉还在自动演」
+  stop_loop_demo()
+  schedule_emit()
+}
+
+/**
+ * 手点表情：绕过 10s 冷却与忙态丢弃（用户主动触发，优先级最高），
+ * 但仍走同一条回落链路（默认 MANUAL_EMOTION_HOLD_MS 后回 idle），不叠加第二个定时器。
+ * @param hold_ms 演出时长；双击分部位 / 循环演示 / 空闲微表情各自有自己的时长
+ */
+function manual_emotion(tag: PetEmotion, hold_ms: number = MANUAL_EMOTION_HOLD_MS): void {
+  clear_emotion()
+  emotion_last_at[tag] = Date.now()
+  pet_emotion.value = tag
+  apply_state(`emo_${tag}` as PetState)
+  emotion_timer = window.setTimeout(fall_back_to_idle, hold_ms)
+}
+
+function on_pick(kind: 'emotion' | 'clip', value: string): void {
+  if (kind === 'emotion') manual_emotion(value as PetEmotion)
+  else console.warn(`[pet] 动作已下线，忽略 clip：${value}`)
+  close_panel()
+}
+
+/** 主窗口/后端下发的表情（AI 自主控制）：text 更新气泡，emotion 立即演出；clip 已下线 */
+function on_pet_action(payload: unknown): void {
+  // 用户把浮窗收起来时不强行演出（AI 动作不得把宠物叫醒）
+  if (!visible.value) return
+  const p = (payload ?? {}) as { clip?: unknown; text?: unknown; emotion?: unknown }
+  if (typeof p.text === 'string') text.value = p.text
+  if (typeof p.emotion === 'string' && (EMOTION_TAGS as readonly string[]).includes(p.emotion)) {
+    manual_emotion(p.emotion as PetEmotion)
+  }
+  if (typeof p.clip === 'string' && p.clip) {
+    console.warn(`[pet] 动作已下线，忽略 clip：${p.clip}`)
+  }
   schedule_emit()
 }
 
@@ -514,6 +871,13 @@ onMounted(async () => {
   setup_observer()
   schedule_emit()
 
+  // P1-2：空闲随机微表情从挂载起排期（开关关闭时 schedule 内部直接返回）
+  schedule_idle_emotion()
+  // P2-1：把持久化的免打扰开关同步给壳（Rust 默认开，这里只处理用户关掉的情况）
+  invoke('pet_set_dnd', { enabled: dnd_enabled.value })
+  // P2-3：吸附开关同理，关掉后拖到哪停在哪
+  invoke('pet_set_snap', { enabled: snap_enabled.value })
+
   // PET-24 / G6-D1：低频周期上报。rect() 原本只在事件时被读 → 长待机无事件时 IPC 冻结
   // （冷启动停 55%/90% 保守矩形，有事件后停在该次实测值），而 Rust 的命中判定用的是 IPC 值。
   // 复用 schedule_emit 的 100ms 节流与 last_key 去重：轮廓稳态时不发，摆动时约 4 次/秒刷新；
@@ -527,6 +891,7 @@ onMounted(async () => {
   if (!t?.event?.listen) return
   const pairs: Array<[string, (e: { payload: unknown }) => void]> = [
     ['pet://state', (e) => on_pet_state(e.payload)],
+    ['pet://action', (e) => on_pet_action(e.payload)],
     ['pet://dodge', () => apply_state('dodge')],
     ['pet://visible', (e) => on_pet_visible(e.payload)]
   ]
@@ -545,13 +910,6 @@ onMounted(async () => {
 
   // 启动默认显示：Rust 侧 pet 窗口创建即隐藏，挂载订阅完成后自叫醒一次（用户裁决默认常在）。
   invoke('pet_set_visible', { visible: true })
-
-  // PET-32 / Wave7 §1.6：启动首次可见播一次 greet（微笑+鞠躬+身体摆动，物理带手/袖）。
-  // 仅一次/mount；reduced-motion 时 play 恒 false 由 C 保证，不另判；不在 on_pet_visible 里重播。
-  if (!greeted) {
-    greeted = true
-    player.play('greet')
-  }
 })
 
 onBeforeUnmount(() => {
@@ -565,13 +923,15 @@ onBeforeUnmount(() => {
     window.clearInterval(idle_emit_timer)
     idle_emit_timer = 0
   }
-  // PET-14：卸载必须清掉情绪回落定时器，不留孤儿 timeout（动作 5）
+  // PET-14：卸载清掉情绪回落定时器，不留孤儿 timeout（动作 5）
   if (emotion_timer) {
     window.clearTimeout(emotion_timer)
     emotion_timer = 0
   }
-  // PET-32：卸载清动作 player 的 rAF 与 visibility 监听，不留孤儿（§1.3 dispose）
-  player.dispose()
+  // P0-3 / P1-1 / P1-2：循环演示、单击延迟、空闲随机一律随卸载清掉
+  stop_loop_demo()
+  clear_activate_timer()
+  clear_idle_emotion_timer()
   document.removeEventListener('visibilitychange', on_visibility)
   mq_ref?.removeEventListener('change', on_reduced)
   unlisteners.forEach((off) => off())
@@ -591,17 +951,43 @@ onBeforeUnmount(() => {
         :visible="visible"
         :level="level"
         :zoom="PET_ZOOM"
+        @activate="on_stage_activate"
         @contextmenu="on_contextmenu"
       />
     </div>
     <SpeechBubble ref="bubble_ref" class="pet-window__bubble" :text="text" :tone="tone" />
-    <DragHandle ref="handle_ref" />
+    <!-- P1-3：拖窗口的起止给一个短表情反馈（惊讶 → 害羞） -->
+    <DragHandle
+      ref="handle_ref"
+      @drag-start="manual_emotion('surprised')"
+      @drag-end="manual_emotion('shy', PART_EMOTION_HOLD_MS)"
+    />
+    <PetActionPanel
+      ref="panel_ref"
+      :open="panel_open"
+      :current="pet_emotion"
+      :intensity="emotion_intensity"
+      :loop="loop_demo"
+      :idle="idle_emotion_enabled"
+      :dnd="dnd_enabled"
+      :style="{ left: panel_pos.x + 'px', top: panel_pos.y + 'px' }"
+      @pick="on_pick"
+      @close="close_panel"
+      @update:intensity="set_intensity"
+      @toggle-loop="toggle_loop_demo"
+      @toggle-idle="toggle_idle_emotion"
+      @toggle-dnd="toggle_dnd"
+    />
     <PetSizeMenu
       ref="menu_ref"
       v-model="pet_ratio"
       :open="menu_open"
+      :dnd="dnd_enabled"
+      :snap="snap_enabled"
       :style="{ left: menu_pos.x + 'px', top: menu_pos.y + 'px' }"
       @close="close_menu"
+      @toggle-dnd="toggle_dnd"
+      @toggle-snap="toggle_snap"
     />
   </div>
 </template>

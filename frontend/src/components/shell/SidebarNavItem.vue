@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 侧栏导航项：36px 高，18px 图标 + 14px 文字，选中态用 --surface-hover 实底。
+ * 侧栏导航项：30px 高，18px 图标 + 14px 文字，选中态用 --surface-hover 实底。
  * 只负责"一行导航长什么样"，不含任何路由表或业务逻辑。
  */
 import { computed } from 'vue'
@@ -70,9 +70,9 @@ const count_text = computed(() => {
 .snav {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  height: 36px;
+  height: 30px;
   padding: 0 8px;
   border-radius: var(--radius-md);
   font-size: var(--vb-font-sidebar-size, 14px);
@@ -98,7 +98,7 @@ const count_text = computed(() => {
   left: 0;
   top: 50%;
   width: 2px;
-  height: 16px;
+  height: 14px;
   border-radius: 2px;
   background: var(--vb-cyan);
   transform: translateY(-50%);
@@ -140,7 +140,7 @@ const count_text = computed(() => {
 
 /* 会话行：hover / active 用色阶表达，不靠描边；active 在左侧留一道 2px 主色导线 */
 .snav.is-muted {
-  height: 32px;
+  height: 26px;
   font-size: 13px;
   color: var(--text-2);
   padding-left: 8px;
