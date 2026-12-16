@@ -135,15 +135,20 @@ def test_policy_spec_is_write_mode() -> None:
 
 def test_orchestrator_wires_verification_before_step_commit() -> None:
     """源码门禁：工具结果后必须调用异步校验，且 blocks_completion 时把结果降级为失败。"""
-    source = (AI_PYTHON_DIR / "app/core/orchestrator.py").read_text(encoding="utf-8")
-    assert "from app.core.verify_policies import" in source
+    # 编排器已按 graph/工具循环/恢复/监督拆包；校验调用位于 orch_loop，
+    # orchestrator.py 作为 facade 仍负责导出 verify_policies 接口供 _o() 访问。
+    facade = (AI_PYTHON_DIR / "app/core/orchestrator.py").read_text(encoding="utf-8")
+    source = (AI_PYTHON_DIR / "app/core/orch_loop.py").read_text(encoding="utf-8")
+    assert "from app.core.verify_policies import" in facade
+    assert "verify_tool_result_async" in facade
+    assert "verification_for_blocked_tool" in facade
     assert "verification_for_blocked_tool" in source
-    assert "await verify_tool_result_async(" in source
+    assert "await _o().verify_tool_result_async(" in source
     assert "blocks_completion" in source
     assert "写后校验未通过" in source
     # 降级使用 Pydantic model_copy，且发生在 outputs 回调 / step 上报之前
     assert "result.model_copy(" in source
-    verify_at = source.index("await verify_tool_result_async(")
+    verify_at = source.index("await _o().verify_tool_result_async(")
     assert "_report_output(" in source[verify_at:]
     assert "status=\"done\" if result.ok else \"error\"" in source
 

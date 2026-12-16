@@ -79,7 +79,10 @@ class SkillRow:
 
 def _parse_skill_rows(path: Path) -> dict[str, SkillRow]:
     rows: dict[str, SkillRow] = {}
-    for match in _SKILL_ROW_RE.finditer(path.read_text(encoding="utf-8")):
+    # 迁移用 SET @x := IF(..., 'INSERT ... ''literal'' ...') 包裹动态 SQL，
+    # 字符串内的单引号按 MySQL 规则写成两个单引号；先还原再匹配。
+    text = path.read_text(encoding="utf-8").replace("''", "'")
+    for match in _SKILL_ROW_RE.finditer(text):
         row = SkillRow(
             code=match.group(1),
             name=match.group(2),
@@ -204,7 +207,8 @@ class TestBindingDiscipline:
         assert "INSERT INTO skills (skill_code" in body  # 工作流技能仍走独立关联表
 
     def test_migration_binds_r13_codes_to_demo_default_agent(self) -> None:
-        sql = MIGRATION_SQL.read_text(encoding="utf-8")
+        # 迁移把绑定 SQL 包在动态 SQL 字符串里，单引号按 MySQL 规则成对转义
+        sql = MIGRATION_SQL.read_text(encoding="utf-8").replace("''", "'")
         assert _binding_in_codes(_strip_sql_comments(sql)) == R13_CODES
         assert "INSERT IGNORE INTO agent_skills" in sql
         assert "username = 'demo'" in sql and "a.name = '百炼助手'" in sql
