@@ -38,6 +38,18 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $RustBin = Join-Path $env:USERPROFILE '.cargo\bin'
 if (Test-Path $RustBin) { $env:Path = "$RustBin;$env:Path" }
 
+function Invoke-External([string]$FilePath, [string[]]$Arguments) {
+    # 外置 CLI 会把进度信息写到 stderr；PowerShell 5 在 Stop 模式下会误判为终止错误，
+    # 这里临时放宽 EAP，仅以退出码判定成败（GitHub Actions pwsh 下同样适用）。
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $FilePath @Arguments
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Require-Env([string]$Name) {
     $value = [Environment]::GetEnvironmentVariable($Name)
     if ([string]::IsNullOrWhiteSpace($value)) {
@@ -77,10 +89,10 @@ if (-not $SkipFrontendBuild) {
     Push-Location $Frontend
     try {
         if (-not (Test-Path (Join-Path $Frontend 'node_modules'))) {
-            & npm ci --no-audit --no-fund
+            Invoke-External 'npm' @('ci', '--no-audit', '--no-fund')
             if ($LASTEXITCODE -ne 0) { throw 'frontend npm ci 失败' }
         }
-        & npm run build
+        Invoke-External 'npm' @('run', 'build')
         if ($LASTEXITCODE -ne 0) { throw 'frontend 构建失败' }
     } finally { Pop-Location }
 }
@@ -117,10 +129,13 @@ try {
     Push-Location $Desktop
     try {
         if (-not (Test-Path (Join-Path $Desktop 'node_modules'))) {
-            & npm ci --no-audit --no-fund
+            Invoke-External 'npm' @('ci', '--no-audit', '--no-fund')
             if ($LASTEXITCODE -ne 0) { throw 'desktop npm ci 失败' }
         }
-        & npm run tauri build -- --config $overridePath
+        # 直接调用 tauri CLI：避免 npm 把 --config 当成 npm 自身配置吞掉
+        $tauriCli = Join-Path $Desktop 'node_modules\.bin\tauri.cmd'
+        if (-not (Test-Path $tauriCli)) { throw "缺少 Tauri CLI：$tauriCli（先安装 desktop 依赖）" }
+        Invoke-External $tauriCli @('build', '--config', $overridePath)
         if ($LASTEXITCODE -ne 0) { throw "Tauri 发布构建失败（exit=$LASTEXITCODE）" }
     } finally { Pop-Location }
 } finally {

@@ -99,3 +99,19 @@ https://<updates-host>/<prefix>/releases/Verbot_<version>_x64-setup.exe.sig
    - 点击下载并安装，确认验签通过、安装完成、应用自动重启且版本号变为新版本；
    - 负向验证：篡改 `latest.json` 或替换安装包后，updater 应拒绝安装（签名校验失败）。
 6. **记录结果**：把流水线 run 链接、签名证书主题、版本号与端到端验证结论补充到发布记录/运维手册。
+
+## 7. 本机自签名端到端演练记录（2026-12-21）
+
+> 目的：在**没有真实 Windows 代码签名证书/公网更新源**的情况下，用自签名证书 + Tauri updater 测试密钥 + 本机 HTTPS 更新源验证整条链路可跑通；不替代真实证书与 GitHub Actions 实跑（发布前仍需按第 6 节执行）。
+
+- **签名证书**：`New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Verbot Dev SelfSigned Test"`，临时加入当前用户 `Root`/`TrustedPublisher` 信任（演练后删除）。
+- **updater 密钥**：`tauri signer generate` 生成测试密钥对，对 `Verbot_0.1.0` 与 `Verbot_0.1.1` 生成 `.exe.sig` 与 `latest.json`；`TAURI_UPDATER_ENDPOINT=https://localhost:8443/latest.json`，`TAURI_UPDATER_DOWNLOAD_BASE=https://localhost:8443/releases`。
+- **HTTPS 更新源**：本机 Python `ThreadingHTTPServer` + 自签 CA 签发的 `localhost/127.0.0.1` 服务器证书（临时信任 CA，演练后删除）。
+- **结果**：
+  1. `scripts/desktop-release.ps1 -SkipFrontendBuild` 成功产出 0.1.0 旧版与 0.1.1 新版（均含 `Authenticode Status=Valid`，`CN=Verbot Dev SelfSigned Test`；`latest.json` 含 `windows-x86_64` 签名与下载 URL）；
+  2. 静默安装 0.1.0 后启动应用，出现「发现新版本 0.1.1」提示；
+  3. 点击「下载并安装」后 HTTPS 更新源记录到 `GET /latest.json` → 200 与 `GET /releases/Verbot_0.1.1_x64-setup.exe` → 200；下载的安装包 `Get-AuthenticodeSignature` 为 `Valid`，updater 验签通过；
+  4. 应用自动退出并由 NSIS 安装升级，随后自动重启；安装目录 `verbot-desktop.exe` 的 `ProductVersion/FileVersion` 由 `0.1.0` 变为 `0.1.1`，重启后再次请求 `/latest.json` 无更新提示（版本已最新）；
+  5. 演练后已卸载测试安装、删除测试证书/CA 与 `.run/selftest-*` 临时密钥/产物。
+- **仍未验证（发布前必做）**：真实 CA 代码签名证书（或 EV/OV 证书时间戳）、GitHub Actions `desktop-release.yml` 实际运行、真实公网 HTTPS 更新源与「旧版→新版」跨机器验证、篡改 `latest.json`/安装包的负向拒绝验证。
+- **顺带修复**：`desktop-release.ps1` 直接调用 `desktop/node_modules/.bin/tauri.cmd build --config ...`（避免 `npm run tauri build -- --config` 被 npm 当自身配置吞掉），并新增 `Invoke-External` 防止 PowerShell 5 将工具 stderr 误判为终止错误。
