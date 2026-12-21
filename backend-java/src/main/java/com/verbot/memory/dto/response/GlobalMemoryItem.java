@@ -24,6 +24,50 @@ public class GlobalMemoryItem {
 
     private LocalDateTime createdAt;
 
+    /** LA-1：效用分（0-1，0.5 中性），旧数据/未启用时 0.500。 */
+    private java.math.BigDecimal utilityScore;
+
+    /** LA-1：被召回进入上下文的次数。 */
+    private Integer useCount;
+
+    /** LA-1：是否已验证（确认≥2 且确认>反证）。 */
+    private Boolean verified;
+
+    /** LA-1：可信度 low/medium/high。 */
+    private String confidence;
+
+    public Integer getUseCount() {
+        return useCount;
+    }
+
+    public void setUseCount(Integer useCount) {
+        this.useCount = useCount;
+    }
+
+    public java.math.BigDecimal getUtilityScore() {
+        return utilityScore;
+    }
+
+    public void setUtilityScore(java.math.BigDecimal utilityScore) {
+        this.utilityScore = utilityScore;
+    }
+
+    public Boolean getVerified() {
+        return verified;
+    }
+
+    public void setVerified(Boolean verified) {
+        this.verified = verified;
+    }
+
+    public String getConfidence() {
+        return confidence;
+    }
+
+    public void setConfidence(String confidence) {
+        this.confidence = confidence;
+    }
+
     public Long getId() {
         return id;
     }

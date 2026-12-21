@@ -21,6 +21,9 @@ import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.dto.response.AgentDraftData;
+import com.verbot.learning.dto.LearningDecayData;
+import com.verbot.learning.dto.LearningRuntimeStateData;
+import com.verbot.learning.dto.TaskFeedbackData;
 
 /**
  * Java -> Python 内部接口客户端（{@code python-internal.yaml} 的 5 个入口 + M1-B draft +
@@ -67,6 +70,25 @@ public interface PythonInternalClient {
 
     /** {@code POST /api/v1/tasks/{task_id}/input} —— 转发用户输入回复。 */
     void submitTaskInput(long taskId, TaskInputPayload payload);
+
+    /**
+     * {@code POST /api/v1/tasks/{task_id}/feedback} —— 任务显式「有用 / 没用」评价（LA-11 / D1）。
+     *
+     * <p>Python 读取任务召回映射（Redis）并应用 explicit_positive / explicit_negative；
+     * 开关关闭 / 无召回 / 重复评价均以 data 标记返回，不抛业务错误。</p>
+     */
+    TaskFeedbackData submitTaskFeedback(long taskId, long userId, long agentId, boolean useful);
+
+    /**
+     * {@code GET /api/v1/internal/learning/runtime-state} —— Python 学习适应运行时状态
+     * （LA-15 自动降级作业判断是否处于 enforce；只读）。
+     */
+    LearningRuntimeStateData getLearningRuntimeState();
+
+    /**
+     * {@code POST /api/v1/internal/learning/decay} —— 触发 Python 对私有记忆应用效用衰减（LA-15）。
+     */
+    LearningDecayData triggerLearningDecay(double minDays, int maxRows);
 
     /**
      * {@code POST /api/v1/tasks/{task_id}/permission} —— 转发操作许可决定。

@@ -35,7 +35,12 @@ public class GlobalMemoryAuthorityRepository {
                     rs.getInt("version"),
                     rs.getTimestamp("valid_until") == null
                             ? null
-                            : rs.getTimestamp("valid_until").toLocalDateTime());
+                            : rs.getTimestamp("valid_until").toLocalDateTime(),
+                    rs.getBigDecimal("utility_score") == null
+                            ? null
+                            : rs.getBigDecimal("utility_score").doubleValue(),
+                    rs.getString("confidence"),
+                    rs.getBoolean("verified"));
 
     private static final RowMapper<GlobalMemoryState> STATE_MAPPER = (rs, rowNum) ->
             new GlobalMemoryState(
@@ -73,7 +78,8 @@ public class GlobalMemoryAuthorityRepository {
             return List.of();
         }
         String placeholders = ids.stream().map(id -> "?").collect(Collectors.joining(","));
-        String sql = "SELECT id, category, content, version, valid_until FROM global_memories "
+        String sql = "SELECT id, category, content, version, valid_until, "
+                + "utility_score, confidence, verified FROM global_memories "
                 + "WHERE user_id = ? AND " + VISIBLE_CONDITION
                 + " AND id IN (" + placeholders + ") ORDER BY id ASC";
         Object[] args = new Object[ids.size() + 1];
@@ -83,6 +89,41 @@ public class GlobalMemoryAuthorityRepository {
             args[index++] = id;
         }
         return jdbcTemplate.query(sql, VISIBLE_MAPPER, args);
+    }
+
+    /**
+     * MySQL FULLTEXT ngram 词面检索（LA-2 / LA-07）。
+     *
+     * <p>仅返回可见记忆（approved / 未删除 / 未过期），按相关度降序、id 升序；
+     * {@code q}、{@code user_id}、{@code limit} 全部参数化。</p>
+     */
+    public List<com.verbot.memory.dto.response.CallbackGlobalMemorySearchItem> searchVisibleFulltext(
+            long userId, String query, int limit) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        String sql = "SELECT id, category, content, version, valid_until, utility_score, confidence, verified, "
+                + "MATCH(content) AGAINST (? IN NATURAL LANGUAGE MODE) AS score "
+                + "FROM global_memories WHERE user_id = ? AND " + VISIBLE_CONDITION
+                + " AND MATCH(content) AGAINST (? IN NATURAL LANGUAGE MODE) "
+                + "ORDER BY score DESC, id ASC LIMIT ?";
+        return jdbcTemplate.query(sql,
+                (rs, rowNum) -> new com.verbot.memory.dto.response.CallbackGlobalMemorySearchItem(
+                        rs.getLong("id"),
+                        rs.getString("category"),
+                        rs.getString("content"),
+                        rs.getInt("version"),
+                        rs.getTimestamp("valid_until") == null
+                                ? null
+                                : rs.getTimestamp("valid_until").toLocalDateTime(),
+                        rowNum + 1,
+                        rs.getDouble("score"),
+                        rs.getBigDecimal("utility_score") == null
+                                ? null
+                                : rs.getBigDecimal("utility_score").doubleValue(),
+                        rs.getString("confidence"),
+                        rs.getBoolean("verified")),
+                query, userId, query, limit);
     }
 
     /** 读取一条记忆的权威状态（含已删除，供同步 worker 重新判定）。 */

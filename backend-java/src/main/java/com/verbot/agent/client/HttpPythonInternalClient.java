@@ -21,6 +21,9 @@ import com.verbot.agent.client.dto.TaskPermissionPayload;
 import com.verbot.agent.client.dto.TaskInputPayload;
 import com.verbot.agent.client.dto.TaskStopPayload;
 import com.verbot.agent.dto.response.AgentDraftData;
+import com.verbot.learning.dto.LearningDecayData;
+import com.verbot.learning.dto.LearningRuntimeStateData;
+import com.verbot.learning.dto.TaskFeedbackData;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
 import com.verbot.common.exception.ServiceUnavailableException;
@@ -184,6 +187,129 @@ public class HttpPythonInternalClient implements PythonInternalClient {
     @Override
     public void submitTaskInput(long taskId, TaskInputPayload payload) {
         post("/api/v1/tasks/" + taskId + "/input", payload, "转发用户输入");
+    }
+
+    @Override
+    public TaskFeedbackData submitTaskFeedback(long taskId, long userId, long agentId, boolean useful) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("user_id", userId);
+        payload.put("agent_id", agentId);
+        payload.put("useful", useful);
+        String responseBody = postForBody(
+                "/api/v1/tasks/" + taskId + "/feedback", payload, "任务显式评价");
+        return parseTaskFeedbackData(responseBody);
+    }
+
+    private TaskFeedbackData parseTaskFeedbackData(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 显式评价接口返回空响应");
+        }
+        try {
+            JsonNode root = objectMapper.readTree(responseBody);
+            JsonNode data = root == null ? null : root.get("data");
+            if (data == null || data.isNull()) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 显式评价接口返回数据为空");
+            }
+            TaskFeedbackData out = new TaskFeedbackData();
+            JsonNode taskIdNode = data.get("task_id");
+            out.setTaskId(taskIdNode == null || taskIdNode.isNull() ? null : taskIdNode.asLong());
+            JsonNode signalNode = data.get("signal");
+            out.setSignal(signalNode == null || signalNode.isNull() || signalNode.asText().isBlank()
+                    ? null : signalNode.asText());
+            out.setApplied(intOrZero(data, "applied"));
+            out.setPrivateCount(intOrZero(data, "private_count"));
+            out.setSharedCount(intOrZero(data, "shared_count"));
+            out.setDuplicate(boolOrFalse(data, "duplicate"));
+            out.setDisabled(boolOrFalse(data, "disabled"));
+            out.setNoRecall(boolOrFalse(data, "no_recall"));
+            return out;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("显式评价响应解析失败：{}", e.getClass().getSimpleName());
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 显式评价响应失败");
+        }
+    }
+
+    private static boolean boolOrFalse(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && !value.isNull() && value.asBoolean(false);
+    }
+
+    @Override
+    public LearningRuntimeStateData getLearningRuntimeState() {
+        String path = "/api/v1/internal/learning/runtime-state";
+        String responseBody;
+        try {
+            responseBody = restClient.get()
+                    .uri(path)
+                    .header(HEADER_INTERNAL_KEY, keyFor(path))
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            int status = e.getStatusCode().value();
+            log.warn("Python 学习运行时状态非成功响应：path={} status={}", path, status);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "调用 Python 内部接口失败（HTTP " + status + "）");
+        } catch (RestClientException e) {
+            log.warn("无法连接 Python 内部服务：path={}", path);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "无法连接 Python 内部服务，请确认 Python 服务已启动");
+        }
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 学习运行时状态返回空响应");
+        }
+        try {
+            JsonNode root = objectMapper.readTree(responseBody);
+            JsonNode data = root == null ? null : root.get("data");
+            if (data == null || data.isNull()) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 学习运行时状态返回数据为空");
+            }
+            LearningRuntimeStateData out = new LearningRuntimeStateData();
+            out.setLearningFeedbackEnabled(boolOrFalse(data, "learning_feedback_enabled"));
+            out.setUtilityRerankMode(textOrNull(data, "utility_rerank_mode"));
+            out.setHybridMode(textOrNull(data, "hybrid_mode"));
+            return out;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("学习运行时状态响应解析失败：{}", e.getClass().getSimpleName());
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 学习运行时状态失败");
+        }
+    }
+
+    @Override
+    public LearningDecayData triggerLearningDecay(double minDays, int maxRows) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("min_days", minDays);
+        payload.put("max_rows", maxRows);
+        String responseBody = postForBody(
+                "/api/v1/internal/learning/decay", payload, "私有记忆效用衰减");
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 效用衰减接口返回空响应");
+        }
+        try {
+            JsonNode root = objectMapper.readTree(responseBody);
+            JsonNode data = root == null ? null : root.get("data");
+            if (data == null || data.isNull()) {
+                throw new BusinessException(ResultCode.INTERNAL_ERROR, "Python 效用衰减接口返回数据为空");
+            }
+            LearningDecayData out = new LearningDecayData();
+            out.setScanned(longOrZero(data, "scanned"));
+            out.setUpdated(longOrZero(data, "updated"));
+            out.setSkipped(longOrZero(data, "skipped"));
+            return out;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("效用衰减响应解析失败：{}", e.getClass().getSimpleName());
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "解析 Python 效用衰减响应失败");
+        }
+    }
+
+    private static long longOrZero(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() ? 0L : value.asLong(0L);
     }
 
     @Override

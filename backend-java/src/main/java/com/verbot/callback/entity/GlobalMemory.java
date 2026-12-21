@@ -44,6 +44,30 @@ public class GlobalMemory {
 
     private Boolean isDeleted;
 
+    /** 版本号（乐观并发控制；LA-1 效用更新 version+1）。 */
+    private Integer version;
+
+    /** 可信度：low/medium/high（LA-1 反馈规则可降档）。 */
+    private String confidence;
+
+    /** 记忆效用分 [0,1]，0.5=中性（LA-1；旧行默认 0.500）。 */
+    private java.math.BigDecimal utilityScore;
+
+    /** 被召回进入上下文的次数（LA-1）。 */
+    private Integer useCount;
+
+    /** 最近一次被使用时间（LA-1）。 */
+    private LocalDateTime lastUsedAt;
+
+    /** 独立任务正向确认次数（LA-1）。 */
+    private Integer confirmCount;
+
+    /** 独立任务反向/纠正次数（LA-1）。 */
+    private Integer contradictCount;
+
+    /** 是否已验证：1=确认≥2 且确认>反证（LA-1）。 */
+    private Boolean verified;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
@@ -126,6 +150,70 @@ public class GlobalMemory {
 
     public void setIsDeleted(Boolean isDeleted) {
         this.isDeleted = isDeleted;
+    }
+
+    public Integer getVersion() {
+        return version;
+    }
+
+    public void setVersion(Integer version) {
+        this.version = version;
+    }
+
+    public String getConfidence() {
+        return confidence;
+    }
+
+    public void setConfidence(String confidence) {
+        this.confidence = confidence;
+    }
+
+    public java.math.BigDecimal getUtilityScore() {
+        return utilityScore;
+    }
+
+    public void setUtilityScore(java.math.BigDecimal utilityScore) {
+        this.utilityScore = utilityScore;
+    }
+
+    public Integer getUseCount() {
+        return useCount;
+    }
+
+    public void setUseCount(Integer useCount) {
+        this.useCount = useCount;
+    }
+
+    public LocalDateTime getLastUsedAt() {
+        return lastUsedAt;
+    }
+
+    public void setLastUsedAt(LocalDateTime lastUsedAt) {
+        this.lastUsedAt = lastUsedAt;
+    }
+
+    public Integer getConfirmCount() {
+        return confirmCount;
+    }
+
+    public void setConfirmCount(Integer confirmCount) {
+        this.confirmCount = confirmCount;
+    }
+
+    public Integer getContradictCount() {
+        return contradictCount;
+    }
+
+    public void setContradictCount(Integer contradictCount) {
+        this.contradictCount = contradictCount;
+    }
+
+    public Boolean getVerified() {
+        return verified;
+    }
+
+    public void setVerified(Boolean verified) {
+        this.verified = verified;
     }
 
     public LocalDateTime getCreatedAt() {

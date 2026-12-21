@@ -33,4 +33,10 @@ public interface ProjectService {
 
     /** 按工作区路径找项目（兼容只传 workspace_path 的老调用方）；找不到返回 null。 */
     Project findByWorkspace(long userId, String workspacePath);
+
+    /**
+     * LA-13：读取项目关联文件夹中的**非主文件夹**路径（会话创建继承用）。
+     * 旧项目 folders=NULL 返回空列表。
+     */
+    List<String> secondaryFolders(Project project);
 }

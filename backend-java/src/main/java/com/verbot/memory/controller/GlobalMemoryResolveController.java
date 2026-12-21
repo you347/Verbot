@@ -7,9 +7,11 @@ import com.verbot.memory.service.GlobalMemoryAuthorityService;
 
 import jakarta.validation.Valid;
 
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -35,5 +37,19 @@ public class GlobalMemoryResolveController {
     public ApiResponse<CallbackGlobalMemoryResolveData> resolve(
             @Valid @RequestBody CallbackGlobalMemoryResolveRequest request) {
         return ApiResponse.ok(authorityService.resolve(request.getUserId(), request.getMemoryIds()));
+    }
+
+    /**
+     * GET /api/v1/callback/memories/global/search —— FULLTEXT ngram 词面检索（LA-2 / LA-07）。
+     *
+     * <p>query 参数：{@code user_id}（必填）、{@code q}（必填）、{@code top_k}（1-20，默认 20）。
+     * 只返回可见记录 + Java 权威正文 + rank/score；不返回 acl。</p>
+     */
+    @GetMapping("/search")
+    public ApiResponse<com.verbot.memory.dto.response.CallbackGlobalMemorySearchData> search(
+            @RequestParam("user_id") long userId,
+            @RequestParam("q") String query,
+            @RequestParam(value = "top_k", defaultValue = "20") int topK) {
+        return ApiResponse.ok(authorityService.searchFulltext(userId, query, topK));
     }
 }

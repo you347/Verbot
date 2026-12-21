@@ -54,8 +54,11 @@ class WorkspacePreviewTokenServiceTest {
         WorkspacePreviewTokenService service =
                 new WorkspacePreviewTokenService("preview-secret-0123456789", "", 3600);
         String token = service.issue(7L, 9L).token();
-        String tampered = token.substring(0, token.length() - 1)
-                + (token.endsWith("A") ? "B" : "A");
+        // 篡改中间字符：base64url 末字符可能含未使用的填充位，改末字符不一定改变解码字节（偶发假阴性）
+        int middle = token.length() / 2;
+        String tampered = token.substring(0, middle)
+                + (token.charAt(middle) == 'A' ? 'B' : 'A')
+                + token.substring(middle + 1);
 
         BusinessException ex = assertThrows(BusinessException.class, () -> service.verify(tampered));
 

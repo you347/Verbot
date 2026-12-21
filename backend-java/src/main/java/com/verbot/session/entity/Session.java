@@ -32,6 +32,9 @@ public class Session {
 
     private String workspacePath;
 
+    /** 会话创建/迁移时继承的非主文件夹快照 JSON（LA-13；NULL=无）。 */
+    private String extraWorkspacePaths;
+
     private String title;
 
     private String status;
@@ -92,6 +95,14 @@ public class Session {
 
     public void setWorkspacePath(String workspacePath) {
         this.workspacePath = workspacePath;
+    }
+
+    public String getExtraWorkspacePaths() {
+        return extraWorkspacePaths;
+    }
+
+    public void setExtraWorkspacePaths(String extraWorkspacePaths) {
+        this.extraWorkspacePaths = extraWorkspacePaths;
     }
 
     public String getTitle() {

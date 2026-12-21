@@ -29,9 +29,12 @@ import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -170,6 +173,51 @@ class MemoryServiceImplLifecycleSyncTest {
         assertTrue(update.getSqlSet().contains("content"));
         assertTrue(update.getParamNameValuePairs().containsValue("新内容"));
         verify(vectorSyncOutbox).enqueueCurrentState(USER_ID, 13L);
+    }
+
+    @Test
+    @DisplayName("update（学习反馈开启）：内容变化应用 memory_edited，默认关闭不改变旧行为")
+    void update_applies_memory_edited_only_when_learning_enabled() {
+        GlobalMemory existing = memory(17L, "approved");
+        existing.setContent("旧内容");
+        existing.setUtilityScore(new BigDecimal("0.500"));
+        existing.setContradictCount(0);
+        existing.setConfirmCount(0);
+        existing.setConfidence("high");
+        when(globalMemoryMapper.selectOne(any())).thenReturn(existing);
+        when(globalMemoryMapper.update(isNull(), any())).thenReturn(1);
+        ReflectionTestUtils.setField(service, "learningFeedbackEnabled", true);
+
+        GlobalMemoryUpdateRequest request = new GlobalMemoryUpdateRequest();
+        request.setContent("编辑后的新内容");
+        service.updateGlobal(17L, request);
+
+        LambdaUpdateWrapper<GlobalMemory> update = captureUpdate(globalMemoryMapper);
+        assertTrue(update.getSqlSet().contains("utility_score"), "编辑应写入效用分：" + update.getSqlSet());
+        assertTrue(update.getParamNameValuePairs().containsValue(new BigDecimal("0.300")),
+                "0.500 - 0.200 应为 0.300：" + update.getParamNameValuePairs());
+        assertTrue(update.getParamNameValuePairs().containsValue(1), "contradict_count 应 +1");
+        assertTrue(update.getParamNameValuePairs().containsValue("medium"), "confidence 应降一档");
+        assertTrue(update.getParamNameValuePairs().containsValue(false), "verified 应为 false");
+        assertEquals(true, update.getSqlSet().contains("version = version + 1"));
+    }
+
+    @Test
+    @DisplayName("update（学习反馈关闭）：内容变化不触碰效用列")
+    void update_keeps_legacy_behavior_when_learning_disabled() {
+        GlobalMemory existing = memory(18L, "approved");
+        existing.setContent("旧内容");
+        existing.setUtilityScore(new BigDecimal("0.800"));
+        when(globalMemoryMapper.selectOne(any())).thenReturn(existing);
+        when(globalMemoryMapper.update(isNull(), any())).thenReturn(1);
+
+        GlobalMemoryUpdateRequest request = new GlobalMemoryUpdateRequest();
+        request.setContent("编辑后的新内容");
+        service.updateGlobal(18L, request);
+
+        LambdaUpdateWrapper<GlobalMemory> update = captureUpdate(globalMemoryMapper);
+        assertTrue(!update.getSqlSet().contains("utility_score"),
+                "开关关闭时不得改写效用列：" + update.getSqlSet());
     }
 
     @Test

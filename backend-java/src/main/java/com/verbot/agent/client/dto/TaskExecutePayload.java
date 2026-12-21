@@ -41,6 +41,9 @@ public class TaskExecutePayload {
 
     private String workspacePath;
 
+    /** LA-13：分组全部关联文件夹（主文件夹在首位；缺省回退 [workspace_path]）。 */
+    private List<String> workspacePaths;
+
     /** token 预算（null = 不限制）。Python 每轮累计，达 80% 提示、达 100% 停止。 */
     private Integer tokenBudget;
 
@@ -58,6 +61,9 @@ public class TaskExecutePayload {
 
     /** WB-15 C1：审批面板/回执归属任务（团队成员=父任务 id）；null = 本任务。 */
     private Long approvalTaskId;
+
+    /** LA-1：任务重试次数（tasks.retry_count；用于 retry_after_failure 学习信号）。 */
+    private Integer retryCount;
 
     public Long getTaskId() {
         return taskId;
@@ -139,6 +145,14 @@ public class TaskExecutePayload {
         this.workspacePath = workspacePath;
     }
 
+    public List<String> getWorkspacePaths() {
+        return workspacePaths;
+    }
+
+    public void setWorkspacePaths(List<String> workspacePaths) {
+        this.workspacePaths = workspacePaths;
+    }
+
     public Integer getTokenBudget() {
         return tokenBudget;
     }
@@ -177,5 +191,13 @@ public class TaskExecutePayload {
 
     public void setApprovalTaskId(Long approvalTaskId) {
         this.approvalTaskId = approvalTaskId;
+    }
+
+    public Integer getRetryCount() {
+        return retryCount;
+    }
+
+    public void setRetryCount(Integer retryCount) {
+        this.retryCount = retryCount;
     }
 }

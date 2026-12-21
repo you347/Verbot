@@ -221,6 +221,10 @@ public class TaskServiceImpl implements TaskService {
     @Autowired(required = false)
     private ModelMapper modelMapper;
 
+    /** LA-13：会话附加工作区快照（extra_workspace_paths）；纯单测未注入时回退单工作区。 */
+    @Autowired(required = false)
+    private com.verbot.session.mapper.SessionMapper sessionMapper;
+
     /**
      * 计划确认时转发给 Python 的文本。
      * Python 的 {@code submit_user_input} 当前把任何回复都视为"确认"，
@@ -1602,6 +1606,7 @@ public class TaskServiceImpl implements TaskService {
             TaskExecutePayload payload = new TaskExecutePayload();
             payload.setTaskId(task.getId());
             payload.setParentTaskId(parentTaskId);
+            payload.setRetryCount(task.getRetryCount() == null ? 0 : task.getRetryCount());
             payload.setAgentId(task.getAgentId());
             payload.setUserId(userId);
             payload.setSessionId(task.getSessionId());
@@ -1610,6 +1615,9 @@ public class TaskServiceImpl implements TaskService {
             payload.setAttachments(parseAttachments(task.getAttachments()));
             payload.setCommandMode(task.getCommandMode());
             payload.setWorkspacePath(canonicalWorkspace);
+            List<String> resolvedWorkspacePaths = resolveTaskWorkspacePaths(task, canonicalWorkspace);
+            payload.setWorkspacePaths(resolvedWorkspacePaths);
+            config.setWorkspacePaths(resolvedWorkspacePaths);
             payload.setPermissionMode(task.getPermissionMode() != null
                     ? task.getPermissionMode()
                     : loadPermissionMode(task.getId()));
@@ -1646,6 +1654,37 @@ public class TaskServiceImpl implements TaskService {
 
         recordInitialStep(task.getId(), dispatchedRunId, now);
         return true;
+    }
+
+    /** LA-13：任务工作区集合 = 主工作区 + 会话继承的非主文件夹（去重、保持顺序）。 */
+    private List<String> resolveTaskWorkspacePaths(Task task, String canonicalWorkspace) {
+        java.util.LinkedHashSet<String> paths = new java.util.LinkedHashSet<>();
+        if (canonicalWorkspace != null && !canonicalWorkspace.isBlank()) {
+            paths.add(canonicalWorkspace);
+        }
+        if (sessionMapper != null && task != null && task.getSessionId() != null
+                && !task.getSessionId().isBlank()) {
+            try {
+                com.verbot.session.entity.Session session = sessionMapper.selectById(task.getSessionId());
+                String raw = session == null ? null : session.getExtraWorkspacePaths();
+                if (raw != null && !raw.isBlank()) {
+                    List<?> extras = objectMapper.readValue(raw, List.class);
+                    for (Object item : extras) {
+                        if (item == null) {
+                            continue;
+                        }
+                        String path = String.valueOf(item).trim();
+                        if (!path.isEmpty()) {
+                            paths.add(path);
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.warn("读取会话附加工作区失败（回退单工作区）：task_id={} error={}",
+                        task.getId(), e.getClass().getSimpleName());
+            }
+        }
+        return new ArrayList<>(paths);
     }
 
     /**

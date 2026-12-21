@@ -199,6 +199,12 @@ public class AutonomyInboxService {
         }
 
         LocalDateTime now = LocalDateTime.now();
+        if (isProposalExpired(payload, now)) {
+            // LA-14：提案审批超时按拒绝处理（dropped），随后以 409 告知调用方
+            expireProposal(current, userId, payload, now);
+            throw AutonomyInboxException.conflict("AUTONOMY_INBOX_EXPIRED",
+                    "提案审批已超时，按拒绝处理");
+        }
         String newStatus;
         LocalDateTime availableAt = current.getAvailableAt();
         LocalDateTime processedAt;
@@ -240,6 +246,88 @@ public class AutonomyInboxService {
         log.info("inbox 决策：inbox_id={} user_id={} decision={} status={}",
                 id, userId, decision.code(), newStatus);
         return toView(updated);
+    }
+
+    /**
+     * LA-14：把已超时的 pending 提案按拒绝处理（dropped + decision=reject + reason=approval_timeout）。
+     *
+     * @return 本次实际关闭的提案数
+     */
+    @Transactional
+    public int expireTimedOutProposals(LocalDateTime now) {
+        LocalDateTime currentTime = now == null ? LocalDateTime.now() : now;
+        List<AgentInbox> pending = mapper.selectPendingProposals(MAX_LIST_LIMIT);
+        int expired = 0;
+        for (AgentInbox row : pending) {
+            Map<String, Object> payload = parsePayload(row.getPayloadJson());
+            if (!isProposalExpired(payload, currentTime)) {
+                continue;
+            }
+            if (expireProposal(row, row.getUserId(), payload, currentTime)) {
+                expired++;
+            }
+        }
+        return expired;
+    }
+
+    private static boolean isProposalExpired(Map<String, Object> payload, LocalDateTime now) {
+        if (payload == null || !payload.containsKey("expires_at")) {
+            return false;
+        }
+        LocalDateTime expiresAt = parseExpiresAt(payload.get("expires_at"));
+        return expiresAt != null && !expiresAt.isAfter(now);
+    }
+
+    private static LocalDateTime parseExpiresAt(Object raw) {
+        if (raw instanceof LocalDateTime value) {
+            return value;
+        }
+        if (raw instanceof Number number) {
+            return LocalDateTime.ofInstant(Instant.ofEpochMilli(number.longValue()),
+                    ZoneId.systemDefault());
+        }
+        if (!(raw instanceof String text) || text.isBlank()) {
+            return null;
+        }
+        String value = text.trim();
+        try {
+            return LocalDateTime.parse(value);
+        } catch (DateTimeParseException ignored) {
+            // 继续尝试带时区格式
+        }
+        try {
+            return OffsetDateTime.parse(value)
+                    .atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+            // 继续尝试 instant
+        }
+        try {
+            return LocalDateTime.ofInstant(Instant.parse(value), ZoneId.systemDefault());
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private boolean expireProposal(AgentInbox row, long userId, Map<String, Object> payload,
+                                   LocalDateTime now) {
+        Map<String, Object> merged = payload == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(payload);
+        merged.put("decision", "reject");
+        merged.put("decision_reason", "approval_timeout");
+        int rows = mapper.applyDecision(row.getId(), userId, AutonomyInboxStatus.PENDING.code(),
+                AutonomyInboxStatus.DROPPED.code(), row.getAvailableAt(), writeJson(merged), now);
+        if (rows == 0) {
+            return false;
+        }
+        Map<String, Object> eventPayload = new LinkedHashMap<>();
+        eventPayload.put("inbox_id", row.getId());
+        eventPayload.put("event_type", row.getEventType());
+        eventPayload.put("decision", "reject");
+        eventPayload.put("reason_code", "approval_timeout");
+        appendEvent(row, "inbox_decided",
+                "inbox:" + row.getId() + ":decided:reject", eventPayload);
+        log.info("提案审批超时按拒绝处理：inbox_id={} user_id={}", row.getId(), userId);
+        return true;
     }
 
     // ==================================================================

@@ -94,9 +94,9 @@ class EventRegistryContractTest {
         assertEquals(List.of("context_budget_applied", "context_compacted", "cost_summarized", "inbox_deduplicated",
                         "inbox_received",
                         "job_cancel_requested", "job_queued", "job_retry_requested", "job_started",
-                        "job_unknown", "memory_recalled", "message_ws_only", "notification_sent",
-                        "outbox_failed", "outbox_queued",
-                        "session_opened", "tool_retry_scheduled"),
+                        "job_unknown", "memory_feedback_applied", "memory_recalled", "message_ws_only",
+                        "notification_sent", "outbox_failed", "outbox_queued", "reflection_completed",
+                        "session_opened", "skill_draft_created", "tool_retry_scheduled"),
                 nonCritical);
         assertTrue(EventRegistry.isCritical("unknown-event-type"), "未登记类型按关键处理（fail-closed）");
         assertFalse(EventRegistry.isCritical("notification_sent"));

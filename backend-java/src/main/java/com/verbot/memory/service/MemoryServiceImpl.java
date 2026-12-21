@@ -24,6 +24,7 @@ import com.verbot.memory.entity.AgentMemory;
 import com.verbot.memory.mapper.AgentMemoryMapper;
 import com.verbot.memory.repository.GlobalMemoryAuthorityRepository;
 import com.verbot.memory.repository.GlobalMemoryState;
+import com.verbot.learning.service.LearningFeedbackService;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -91,6 +92,11 @@ public class MemoryServiceImpl implements MemoryService {
 
     /** 权威状态只读访问：读取 version / valid_until 供入箱与对账。 */
     private final GlobalMemoryAuthorityRepository authorityRepository;
+
+    /** LA-1 总开关（默认关闭）：关闭时编辑记忆不触碰效用列，保持旧行为。 */
+    @org.springframework.beans.factory.annotation.Value(
+            "${verbot.learning.feedback-enabled:${LEARNING_FEEDBACK_ENABLED:false}}")
+    private boolean learningFeedbackEnabled;
 
     @org.springframework.beans.factory.annotation.Autowired
     public MemoryServiceImpl(GlobalMemoryMapper globalMemoryMapper,
@@ -254,16 +260,29 @@ public class MemoryServiceImpl implements MemoryService {
     @Transactional
     public GlobalMemoryItem updateGlobal(long memoryId, GlobalMemoryUpdateRequest request) {
         long userId = requireLoginUserId();
-        findOwnedGlobal(userId, memoryId);
+        GlobalMemory memory = findOwnedGlobal(userId, memoryId);
+        String nextContent = request.getContent().trim();
+        String nextCategory = StringUtils.hasText(request.getCategory()) ? request.getCategory().trim() : null;
+        boolean contentChanged = !nextContent.equals(memory.getContent());
+        boolean categoryChanged = nextCategory != null && !nextCategory.equals(memory.getCategory());
 
-        globalMemoryMapper.update(null, Wrappers.<GlobalMemory>lambdaUpdate()
+        var update = Wrappers.<GlobalMemory>lambdaUpdate()
                 .eq(GlobalMemory::getId, memoryId)
                 .eq(GlobalMemory::getUserId, userId)
                 .eq(GlobalMemory::getIsDeleted, false)
-                .set(GlobalMemory::getContent, request.getContent().trim())
-                .set(StringUtils.hasText(request.getCategory()), GlobalMemory::getCategory,
-                        StringUtils.hasText(request.getCategory()) ? request.getCategory().trim() : null)
-                .setSql("version = version + 1"));
+                .set(GlobalMemory::getContent, nextContent)
+                .set(StringUtils.hasText(request.getCategory()), GlobalMemory::getCategory, nextCategory);
+        if (learningFeedbackEnabled && (contentChanged || categoryChanged)) {
+            // LA-1 §5.1 memory_edited：用户编辑既有内容 → 原内容不可靠，降效用并降置信度
+            LearningFeedbackService.AppliedUtility applied =
+                    LearningFeedbackService.applyMemoryEdited(memory);
+            update.set(GlobalMemory::getUtilityScore, applied.utility())
+                    .set(GlobalMemory::getContradictCount, applied.contradictCount())
+                    .set(GlobalMemory::getVerified, applied.verified())
+                    .set(GlobalMemory::getConfidence, applied.confidence());
+        }
+        update.setSql("version = version + 1");
+        globalMemoryMapper.update(null, update);
         vectorSyncOutbox.enqueueCurrentState(userId, memoryId);
         return toGlobalItem(findOwnedGlobal(userId, memoryId));
     }
@@ -498,6 +517,11 @@ public class MemoryServiceImpl implements MemoryService {
         item.setSource(memory.getSource());
         item.setReviewStatus(effectiveReviewStatus(memory));
         item.setCreatedAt(memory.getCreatedAt());
+        item.setUtilityScore(memory.getUtilityScore() == null
+                ? new java.math.BigDecimal("0.500") : memory.getUtilityScore());
+        item.setUseCount(memory.getUseCount() == null ? 0 : memory.getUseCount());
+        item.setVerified(Boolean.TRUE.equals(memory.getVerified()));
+        item.setConfidence(memory.getConfidence() == null ? "medium" : memory.getConfidence());
         return item;
     }
 
@@ -519,6 +543,11 @@ public class MemoryServiceImpl implements MemoryService {
         item.setSource(memory.getSource());
         item.setExpiryType(memory.getExpiryType());
         item.setCreatedAt(memory.getCreatedAt());
+        item.setUtilityScore(memory.getUtilityScore() == null
+                ? new java.math.BigDecimal("0.500") : memory.getUtilityScore());
+        item.setUseCount(memory.getUseCount() == null ? 0 : memory.getUseCount());
+        item.setVerified(Boolean.TRUE.equals(memory.getVerified()));
+        item.setConfidence(memory.getConfidence() == null ? "medium" : memory.getConfidence());
         return item;
     }
 }

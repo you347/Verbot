@@ -301,6 +301,24 @@ public final class EventRegistry {
                     "budget:{task_id}:{run_id}:{step_order}:{before_tokens}",
                     List.of("before_tokens", "after_tokens", "max_context_tokens",
                             "summarized_messages", "dropped_messages", "strategy"),
+                    "public"),
+
+            // ------------------------- 学习与适应（LA-1 / LA-2；producer=python） -------------------------
+            // payload 只含枚举与计数，禁止记忆正文/ID 列表/内容摘要（D-LA-06）。
+            new EventSpec("memory_feedback_applied", Producer.PYTHON, false, Status.IMPLEMENTED,
+                    "memory_feedback:{task_id}:{run_id}:{signal}",
+                    List.of("signal", "private_count", "shared_count",
+                            "applied_private", "applied_shared"),
+                    "public"),
+            new EventSpec("reflection_completed", Producer.PYTHON, false, Status.IMPLEMENTED,
+                    "reflect:{task_id}:{run_id}",
+                    List.of("lessons_count", "updates_count", "skill_draft", "skipped_reason"),
+                    "public"),
+
+            // ------------------------- 技能草案（LA-3；producer=java） -------------------------
+            new EventSpec("skill_draft_created", Producer.JAVA, false, Status.IMPLEMENTED,
+                    "skill_draft:{draft_id}:created",
+                    List.of("draft_id", "agent_id", "required_tools_count"),
                     "public"));
 
     private static final Map<String, EventSpec> BY_NAME;

@@ -79,6 +79,17 @@ public class AgentConfigPayload {
 
     private String workspacePath;
 
+    /** LA-13（additive）：分组关联文件夹集合（缺省回退 [workspacePath]）。 */
+    private java.util.List<String> workspacePaths;
+
+    public java.util.List<String> getWorkspacePaths() {
+        return workspacePaths;
+    }
+
+    public void setWorkspacePaths(java.util.List<String> workspacePaths) {
+        this.workspacePaths = workspacePaths;
+    }
+
     private String status;
 
     private LocalDateTime lastRunAt;

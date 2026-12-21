@@ -1,6 +1,9 @@
 package com.verbot.project.dto.response;
 
+import com.verbot.project.dto.ProjectFolder;
+
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 项目列表/详情项，对应 {@code java-api.yaml#ProjectItem}。
@@ -12,6 +15,28 @@ public class ProjectItem {
     private String name;
 
     private String workspacePath;
+
+    /** LA-13：关联文件夹集合（旧项目 folders=NULL 时返回 [{workspace_path, primary:true}]）。 */
+    private List<ProjectFolder> folders;
+
+    /** LA-13：文件夹集合版本。 */
+    private Integer foldersVersion;
+
+    public List<ProjectFolder> getFolders() {
+        return folders;
+    }
+
+    public void setFolders(List<ProjectFolder> folders) {
+        this.folders = folders;
+    }
+
+    public Integer getFoldersVersion() {
+        return foldersVersion;
+    }
+
+    public void setFoldersVersion(Integer foldersVersion) {
+        this.foldersVersion = foldersVersion;
+    }
 
     private Boolean pinned;
 

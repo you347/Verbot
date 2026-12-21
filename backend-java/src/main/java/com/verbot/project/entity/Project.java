@@ -23,8 +23,14 @@ public class Project {
 
     private String name;
 
-    /** 项目工作区（容器路径）；未归档项目为空串。 */
+    /** 项目工作区（容器路径）；未归档项目为空串；镜像 folders 中的主文件夹。 */
     private String workspacePath;
+
+    /** 关联文件夹集合 JSON 文本（LA-13；NULL=旧数据按 workspace_path 视为唯一主文件夹）。 */
+    private String folders;
+
+    /** 文件夹集合版本；每次变更 +1（LA-13 审计）。 */
+    private Integer foldersVersion;
 
     private Integer pinned;
 
@@ -70,6 +76,22 @@ public class Project {
 
     public void setWorkspacePath(String workspacePath) {
         this.workspacePath = workspacePath;
+    }
+
+    public String getFolders() {
+        return folders;
+    }
+
+    public void setFolders(String folders) {
+        this.folders = folders;
+    }
+
+    public Integer getFoldersVersion() {
+        return foldersVersion;
+    }
+
+    public void setFoldersVersion(Integer foldersVersion) {
+        this.foldersVersion = foldersVersion;
     }
 
     public Integer getPinned() {

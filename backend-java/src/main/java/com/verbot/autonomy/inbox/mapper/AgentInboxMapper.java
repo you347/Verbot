@@ -77,6 +77,11 @@ public interface AgentInboxMapper extends BaseMapper<AgentInbox> {
                                      @Param("availableBefore") LocalDateTime availableBefore,
                                      @Param("limit") int limit);
 
+    /** LA-14：扫描 pending 提案（供审批超时按拒绝的定时清理）。 */
+    @Select("SELECT * FROM agent_inbox WHERE event_type = 'proposal' AND status = 'pending'"
+            + " ORDER BY id ASC LIMIT #{limit}")
+    List<AgentInbox> selectPendingProposals(@Param("limit") int limit);
+
     /**
      * 领取（单赢家）：仅 pending/processing、到期且租约未生效的行可领取；成功租约写入、
      * attempts+1、状态置 processing。

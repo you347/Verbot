@@ -294,11 +294,13 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         // 2026-12-11：项目模式优先级最高 —— 由项目派生工作区，未归档项目禁止新建任务。
         Long projectId = request.getProjectId();
         String projectWorkspace = null;
+        com.verbot.project.entity.Project projectEntity = null;
         if (projectId != null) {
             if (projectService == null) {
                 throw new BusinessException(ResultCode.PARAM_INVALID, "项目功能未启用");
             }
-            projectWorkspace = projectService.requireTaskProject(userId, projectId).getWorkspacePath();
+            projectEntity = projectService.requireTaskProject(userId, projectId);
+            projectWorkspace = projectEntity.getWorkspacePath();
         }
 
         // V2-A2 + 工作区选择卡：会话首次建任务保存 canonical workspace；失败不插 session 行。
@@ -312,6 +314,7 @@ public class SessionMessageServiceImpl implements SessionMessageService {
             var matched = projectService.findByWorkspace(userId, canonicalWorkspace);
             if (matched != null) {
                 projectId = matched.getId();
+                projectEntity = matched;
             }
         }
 
@@ -321,6 +324,13 @@ public class SessionMessageServiceImpl implements SessionMessageService {
         session.setAgentId(request.getAgentId());
         session.setProjectId(projectId);
         session.setWorkspacePath(canonicalWorkspace);
+        // LA-13：会话创建时继承项目关联文件夹集合（主文件夹写 workspace_path，其余写快照）
+        if (projectEntity != null && projectService != null) {
+            java.util.List<String> extraFolders = projectService.secondaryFolders(projectEntity);
+            if (!extraFolders.isEmpty()) {
+                session.setExtraWorkspacePaths(writeJsonStringList(extraFolders));
+            }
+        }
         session.setTitle(deriveSessionTitle(content));
         session.setStatus(STATUS_ACTIVE);
         session.setPinned(0);
@@ -341,6 +351,30 @@ public class SessionMessageServiceImpl implements SessionMessageService {
             validateUsableSession(userId, existing, request);
             return existing;
         }
+    }
+
+    /** LA-13：写入 session.extra_workspace_paths 的最小 JSON 字符串数组序列化。 */
+    private static String writeJsonStringList(java.util.List<String> values) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append('"');
+            for (char ch : String.valueOf(values.get(i)).toCharArray()) {
+                switch (ch) {
+                    case '\\' -> sb.append("\\\\");
+                    case '"' -> sb.append("\\\"");
+                    case '\n' -> sb.append("\\n");
+                    case '\r' -> sb.append("\\r");
+                    case '\t' -> sb.append("\\t");
+                    default -> sb.append(ch);
+                }
+            }
+            sb.append('"');
+        }
+        sb.append(']');
+        return sb.toString();
     }
 
     private void validateUsableSession(long userId, Session session, SessionMessageRequest request) {

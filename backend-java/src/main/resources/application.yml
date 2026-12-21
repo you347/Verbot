@@ -333,6 +333,35 @@ verbot:
         grace-seconds: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_GRACE_SECONDS:30}
         max-candidates: ${VERBOT_HARNESS_RECOVERY_WATCHDOG_MAX_CANDIDATES:20}
 
+  # LA-14 / LA-15 学习适应运维开关（全部默认关闭；开启前先按 docs/learning-adaptation-ops.md 核对）
+  learning:
+    # 总开关（默认关闭）：编辑共享记忆时应用 memory_edited 的本地保护等 Java 侧学习行为
+    feedback-enabled: ${LEARNING_FEEDBACK_ENABLED:false}
+    # LA-14：Reflect next_actions → Autonomy Inbox 待审批提案（需同时开启 autonomy.enabled）
+    reflect-autonomy-proposals-enabled: ${REFLECTION_AUTONOMY_PROPOSALS_ENABLED:false}
+    # 提案审批超时（小时，默认 24；超时按拒绝处理）
+    reflect-proposal-timeout-hours: ${VERBOT_LEARNING_REFLECT_PROPOSAL_TIMEOUT_HOURS:24}
+    proposal-expiry-scan-ms: ${VERBOT_LEARNING_PROPOSAL_EXPIRY_SCAN_MS:600000}
+    proposal-expiry-initial-delay-ms: ${VERBOT_LEARNING_PROPOSAL_EXPIRY_INITIAL_DELAY_MS:60000}
+    # LA-15：自动降级作业（仅在 enforce 阶段显式开启；命中后写 Redis 覆盖切回 shadow 并站内通知）
+    auto-degrade-enabled: ${VERBOT_LEARNING_AUTO_DEGRADE_ENABLED:false}
+    auto-degrade-rework-rise-threshold: ${VERBOT_LEARNING_AUTO_DEGRADE_REWORK_RISE_THRESHOLD:0.02}
+    auto-degrade-contradiction-threshold: ${VERBOT_LEARNING_AUTO_DEGRADE_CONTRADICTION_THRESHOLD:0.4}
+    auto-degrade-min-daily-samples: ${VERBOT_LEARNING_AUTO_DEGRADE_MIN_DAILY_SAMPLES:5}
+    auto-degrade-feedback-window-days: ${VERBOT_LEARNING_AUTO_DEGRADE_FEEDBACK_WINDOW_DAYS:7}
+    auto-degrade-min-feedback-samples: ${VERBOT_LEARNING_AUTO_DEGRADE_MIN_FEEDBACK_SAMPLES:20}
+    auto-degrade-scan-ms: ${VERBOT_LEARNING_AUTO_DEGRADE_SCAN_MS:3600000}
+    auto-degrade-initial-delay-ms: ${VERBOT_LEARNING_AUTO_DEGRADE_INITIAL_DELAY_MS:60000}
+    # LA-15：效用衰减定时作业（90 天半衰期；共享 Java 直写 / 私有经 Python 内部端点）
+    decay-enabled: ${VERBOT_LEARNING_DECAY_ENABLED:false}
+    decay-min-days: ${VERBOT_LEARNING_DECAY_MIN_DAYS:1.0}
+    decay-batch-size: ${VERBOT_LEARNING_DECAY_BATCH_SIZE:1000}
+    decay-scan-ms: ${VERBOT_LEARNING_DECAY_SCAN_MS:86400000}
+    decay-initial-delay-ms: ${VERBOT_LEARNING_DECAY_INITIAL_DELAY_MS:60000}
+    # LA-13 可选图谱（默认关闭）：Reflect relations 写入 memory_relations + 召回 1 跳扩展（第 3 路）
+    memory-relations-enabled: ${MEMORY_RELATIONS_ENABLED:false}
+    memory-relations-top-k: ${MEMORY_RELATIONS_TOP_K:20}
+
   # Autonomy Kernel（K-J1；契约 R-Batch4-AA-Kernel-规划 §5）。
   # enabled=false 只关闭调度/自主执行（K-S），不阻止用户目标 CRUD（契约明文要求）；
   # scheduler.enabled 单独控制 @Scheduled 扫描器。回滚只需置回默认 false，四表与已落数据保留。

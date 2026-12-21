@@ -63,12 +63,47 @@ public class GlobalMemoryAuthorityService {
         return new CallbackGlobalMemoryResolveData(items);
     }
 
+    /** 共享记忆 FULLTEXT 检索上限（契约口径与向量召回候选池一致：top 20）。 */
+    public static final int MAX_SEARCH_TOP_K = 20;
+
+    /**
+     * 共享记忆 FULLTEXT ngram 检索（LA-2 / LA-07）。
+     *
+     * <p>只读；只返回 visible（approved、未删除、未过期）记录；与向量候选一起供
+     * Python 做 RRF 融合。索引缺失/数据库异常直接抛出，由 Python 标记降级。</p>
+     */
+    public com.verbot.memory.dto.response.CallbackGlobalMemorySearchData searchFulltext(
+            long userId, String query, int topK) {
+        if (userId <= 0) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "user_id 非法");
+        }
+        String text = query == null ? "" : query.trim();
+        if (text.isEmpty()) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "q 不能为空");
+        }
+        if (text.length() > 500) {
+            throw new BusinessException(ResultCode.PARAM_INVALID, "q 不能超过 500 字符");
+        }
+        if (topK < 1 || topK > MAX_SEARCH_TOP_K) {
+            throw new BusinessException(ResultCode.PARAM_INVALID,
+                    "top_k 必须在 1-" + MAX_SEARCH_TOP_K + " 之间");
+        }
+        if (!repository.userExists(userId)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        }
+        return new com.verbot.memory.dto.response.CallbackGlobalMemorySearchData(
+                repository.searchVisibleFulltext(userId, text, topK));
+    }
+
     private static CallbackGlobalMemoryResolveItem toItem(VisibleGlobalMemory memory) {
         return new CallbackGlobalMemoryResolveItem(
                 memory.memoryId(),
                 memory.category(),
                 memory.content(),
                 memory.version(),
-                memory.validUntil());
+                memory.validUntil(),
+                memory.utilityScore(),
+                memory.confidence(),
+                memory.verified());
     }
 }
