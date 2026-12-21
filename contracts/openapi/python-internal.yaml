@@ -404,6 +404,114 @@ paths:
                             type: string
                             description: 状态描述
 
+  /api/v1/tasks/{task_id}/feedback:
+    post:
+      operationId: pythonTaskFeedback
+      tags:
+        - internal
+      summary: 任务显式「有用 / 没用」评价（LA-11 / D1）
+      description: |
+        Java 显式评分端点在鉴权/归属/终态校验后转发本端点。Python 读取 Redis
+        `task:recall:{task_id}` 召回映射并应用 explicit_positive / explicit_negative
+        （同任务只结算一次），私有直写 / 共享走 Java 回调；事件只含枚举与计数。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskFeedbackRequest'
+      responses:
+        '200':
+          description: 评价处理结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          task_id: { type: integer, format: int64 }
+                          signal: { type: string, nullable: true }
+                          applied: { type: integer }
+                          private_count: { type: integer }
+                          shared_count: { type: integer }
+                          duplicate: { type: boolean }
+                          disabled: { type: boolean }
+                          no_recall: { type: boolean }
+
+  /api/v1/internal/learning/decay:
+    post:
+      operationId: pythonLearningDecay
+      tags:
+        - internal
+      summary: 私有记忆效用衰减作业（LA-15）
+      description: |
+        Java 衰减定时作业调用；对 agent_memories 按 90 天半衰期（相对 0.5）应用衰减并刷新
+        updated_at，需要 X-Internal-Key（回调通道）。共享 global_memories 由 Java 直接处理。
+      security:
+        - internalKey: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LearningDecayRequest'
+      responses:
+        '200':
+          description: 衰减结果（scanned/updated/skipped）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          scanned: { type: integer }
+                          updated: { type: integer }
+                          skipped: { type: integer }
+
+  /api/v1/internal/learning/runtime-state:
+    get:
+      operationId: pythonLearningRuntimeState
+      tags:
+        - internal
+      summary: 学习适应运行时状态（LA-15 自动降级作业查询）
+      description: |
+        返回 Python 当前配置模式与运行时降级覆盖（只读；需要回调通道 X-Internal-Key）。
+      security:
+        - internalKey: []
+      responses:
+        '200':
+          description: 运行时状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/InternalResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          learning_feedback_enabled: { type: boolean }
+                          utility_rerank_mode: { type: string }
+                          hybrid_mode: { type: string }
+                          override: { type: object, additionalProperties: true }
+
   # ---------------------------------------------------------------------------
   # 新增（SE-0 契约冻结 / ADR D58，只增不改）：澄清续跑 / 运行中插话内部转发
   #   对应 Java 侧：POST /api/v1/tasks/{task_id}/clarify | /steer（java-api.yaml）。
@@ -1723,6 +1831,21 @@ components:
             Python 收到为空则拒绝执行（T0 裁决 T0-2a）。
             来源：ADR D57、`doc/电子规划/p5/T0-裁决记录.md` T0-2a、
             `AGENT-EXECUTION-SPEC.md` §7.1。
+        retry_count:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: |
+            任务重试次数（LA-1 additive，可选；来源 tasks.retry_count）。
+            用于终态学习信号判定 retry_after_failure；缺省/0 视为首次执行。
+        workspace_paths:
+          type: array
+          nullable: true
+          description: |
+            LA-13 additive：分组全部关联文件夹（主文件夹在首位，均允许读写）。
+            缺省回退 [workspace_path]；Python 逐个 canonical 化后注入工具白名单。
+          items:
+            type: string
         mandate:
           type: object
           nullable: true
@@ -1865,6 +1988,14 @@ components:
           type: string
           nullable: true
           description: 工作区路径（文件操作白名单）（agent_configs.workspace_path，可空）
+        workspace_paths:
+          type: array
+          nullable: true
+          description: |
+            LA-13 additive：分组全部关联文件夹（主文件夹首位，缺省回退 [workspace_path]）；
+            Java 派发任务时下发，Python 用于多根白名单与提示词文件夹清单。
+          items:
+            type: string
         workspace_id:
           type: integer
           format: int64
@@ -2175,6 +2306,44 @@ components:
           type: string
           nullable: true
           description: 预期工具代码；不需要工具时为 `none`
+
+    TaskFeedbackRequest:
+      type: object
+      description: 任务显式有用/没用评价转发请求体（LA-11 / D1）
+      required:
+        - user_id
+        - agent_id
+        - useful
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          description: 任务归属用户 ID
+        agent_id:
+          type: integer
+          format: int64
+          description: 任务执行 Agent ID
+        useful:
+          type: boolean
+          description: true=有用（explicit_positive）/ false=没用（explicit_negative）
+        run_id:
+          type: string
+          nullable: true
+          description: 任务运行 ID（可选，仅用于事件语义键）
+
+    LearningDecayRequest:
+      type: object
+      description: 私有记忆效用衰减作业请求（LA-15）
+      properties:
+        min_days:
+          type: number
+          format: double
+          default: 1.0
+          description: 距上次更新至少多少天才衰减
+        max_rows:
+          type: integer
+          default: 1000
+          description: 单次最多处理行数（1..10000）
 
     TaskInputRequest:
       type: object

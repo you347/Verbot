@@ -5193,6 +5193,15 @@ paths:
                                 verified:
                                   type: boolean
                                   description: 是否已被验证（M1 新增，默认 false）
+                                utility_score:
+                                  type: number
+                                  format: double
+                                  nullable: true
+                                  description: 记忆效用分 [0,1]（LA-1 additive，旧数据/未启用时 0.500）
+                                use_count:
+                                  type: integer
+                                  nullable: true
+                                  description: 被召回进入上下文的次数（LA-1 additive）
                                 valid_until:
                                   type: string
                                   format: date-time
@@ -7123,6 +7132,63 @@ paths:
             用户不存在（业务码 40401）。与 401 一样不泄露记忆是否存在；不得返回其他用户记忆。
         '500':
           description: 服务器内部错误（业务码 50001）。
+
+  /api/v1/callback/memories/global/search:
+    get:
+      operationId: callbackSearchGlobalMemories
+      tags:
+        - callback
+      summary: 共享记忆 FULLTEXT 词面检索（LA-2 / LA-07）
+      description: |
+        MySQL FULLTEXT ngram 词面检索（global_memories.content），只返回可见记忆
+        （`review_status=approved`、未删除、未过期）与 Java 权威正文/效用字段。
+        Python 用其作为混合检索第 2 路（与 Chroma 向量候选做 RRF 融合）；索引缺失或
+        数据库异常时直接失败，由 Python 标记 `degraded=fts_unavailable` 并仅用向量路。
+        由 X-Internal-Key 拦截器鉴权。
+      security:
+        - internalKey: []
+      parameters:
+        - name: user_id
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 500
+        - name: top_k
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 20
+      responses:
+        '200':
+          description: 检索成功（无命中返回空 items）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallbackGlobalMemorySearchData'
+        '400':
+          description: 参数非法（业务码 40001）
+        '401':
+          description: X-Internal-Key 缺失或错误
+        '404':
+          description: 用户不存在（业务码 40401）
+        '500':
+          description: FULLTEXT 检索不可用/服务器内部错误
 
   # ---------------------------------------------------------------------------
   # 下列三个回调为 M1 新增（通信审计 / 结构化报告 / 成本统计）
@@ -9738,6 +9804,454 @@ paths:
         '400': { description: 命令为空/过长（40001） }
         '503': { description: 沙箱不可用 }
 
+  # ===========================================================================
+  # 学习与适应（LA-1 / LA-2 / LA-3；additive）
+  # ===========================================================================
+  /api/v1/callback/learning/feedback:
+    post:
+      operationId: callbackLearningFeedback
+      tags:
+        - callback
+      summary: 回调记忆学习反馈（LA-1）
+      description: |
+        Python 在任务终态按确定性规则计算每条被召回记忆的 delta 后回调 Java；
+        Java 校验信号枚举、delta 范围（|delta| ≤ 0.3）、任务/Agent 归属与共享记忆
+        approved/未删除状态，写 memory_feedback 审计账本（唯一键幂等），并按同一公式
+        更新 global_memories 效用列（version+1）。未知/越权/超限按项拒绝并返回 reason_code。
+        由 X-Internal-Key 拦截器鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LearningFeedbackRequest'
+      responses:
+        '200':
+          description: 反馈处理完成（applied 为实际应用条数，rejected 为逐项拒绝原因）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/LearningFeedbackData'
+        '400':
+          description: 请求体非法或 signal 不在枚举白名单（业务码 40001）
+        '401':
+          description: X-Internal-Key 缺失或错误
+        '404':
+          description: 任务不存在或已删除（业务码 40401）
+
+  /api/v1/learning/metrics:
+    get:
+      operationId: learningMetrics
+      tags:
+        - memory
+      summary: 学习适应运行时指标（LA-2 / LA-10）
+      description: |
+        按当前登录用户聚合时间窗口内的产品与学习指标（owner-scoped）：
+        completion_rate / rework_rate / intervention_rate / fake_completion_count /
+        memory_recall_useful_rate / memory_contradiction_rate / skill_draft_adoption_rate /
+        reflection_cost_ratio 等。用户侧 JWT 鉴权。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: window
+          in: query
+          required: false
+          schema:
+            type: string
+            default: 7d
+            pattern: '^[0-9]{1,4}[dhm]$'
+          description: 时间窗口（如 7d/24h/60m；最大 90 天）
+      responses:
+        '200':
+          description: 指标聚合结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/LearningMetricsData'
+        '400': { description: window 非法（40001） }
+        '401': { description: 未登录（40101） }
+
+  /api/v1/tasks/{task_id}/feedback:
+    post:
+      operationId: taskFeedback
+      tags:
+        - task
+      summary: 任务显式「有用 / 没用」评价（LA-11 / D1）
+      description: |
+        仅任务归属用户且任务处于终态（done/error/cancelled）时可提交；Java 校验归属后转发
+        Python 内部端点 `/api/v1/tasks/{task_id}/feedback`。Python 读取 Redis
+        `task:recall:{task_id}` 召回映射并应用 explicit_positive（有用，+0.12）或
+        explicit_negative（没用，-0.25）；同任务只结算一次（重复返回 duplicate=true）。
+        `learning_feedback_enabled=false` 时返回 disabled=true（零写入零事件）；
+        未召回记忆时返回 no_recall=true。用户侧 JWT 鉴权。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          description: 任务 ID
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskFeedbackRequest'
+      responses:
+        '200':
+          description: 评价处理结果（applied/duplicate/disabled/no_recall 见 schema）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskFeedbackData'
+        '400': { description: useful 缺失或任务未结束（40001） }
+        '401': { description: 未登录（40101） }
+        '404': { description: 任务不存在或不属于当前用户（40401） }
+
+  /api/v1/learning/metrics/trends:
+    get:
+      operationId: learningMetricsTrends
+      tags:
+        - memory
+      summary: 长期指标看板数据（LA-15）
+      description: |
+        返回当前登录用户最近 days 个自然日的任务/反馈按日趋势（空日补 0），并回显当前是否处于
+        自动降级（Redis 运行时覆盖）状态。用户侧 JWT 鉴权，owner-only。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 30
+            minimum: 1
+            maximum: 90
+          description: 自然日数量（1..90，缺省 30）
+      responses:
+        '200':
+          description: 每日趋势点与降级状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/LearningTrendsData'
+        '400': { description: days 超出范围（40001） }
+        '401': { description: 未登录（40101） }
+
+  /api/v1/callback/learning/autonomy-proposals:
+    post:
+      operationId: callbackReflectAutonomyProposals
+      tags:
+        - callback
+      summary: 回调 Reflect next_actions 提案（LA-14）
+      description: |
+        Python Reflect 产出 next_actions 后回调 Java，将建议动作写入 agent_inbox（event_type=proposal，
+        source=reflect，risk=high，payload 含 action 与 expires_at）。受双开关
+        （reflect-autonomy-proposals-enabled 与 autonomy.enabled，默认均 false）与用户 agent_policies
+        约束：策略暂停或 L0 不生成提案；提案必须用户审批，审批超时按拒绝处理。X-Internal-Key 鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackReflectProposalsRequest'
+      responses:
+        '200':
+          description: 提案处理结果（created/skipped/disabled/reason）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReflectProposalsData'
+        '401': { description: X-Internal-Key 缺失或错误 }
+
+  /api/v1/callback/learning/memory-relations:
+    post:
+      operationId: callbackMemoryRelations
+      tags:
+        - callback
+      summary: 回调 Reflect relations 写入记忆关系（LA-13 可选图谱）
+      description: |
+        Python Reflect 产出可选 `relations` 后回调 Java，写入 `memory_relations`（Java 唯一写）。
+        受 `verbot.learning.memory-relations-enabled` / `MEMORY_RELATIONS_ENABLED`（默认 false）门控，
+        关闭时零写入并返回 disabled。校验任务/用户/Agent 归属与 source_memory 归属及可见性，
+        长度超限/非法条目计入 skipped；唯一键幂等。X-Internal-Key 鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackMemoryRelationsRequest'
+      responses:
+        '200':
+          description: 关系写入结果（applied/skipped/disabled/reason）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MemoryRelationsData'
+        '400': { description: 参数非法（40001） }
+        '401': { description: X-Internal-Key 缺失或错误 }
+
+  /api/v1/callback/learning/memory-relations/expand:
+    post:
+      operationId: callbackMemoryRelationsExpand
+      tags:
+        - callback
+      summary: 记忆关系 1 跳扩展候选（LA-13 第 3 路召回）
+      description: |
+        给定种子记忆 IDs，经 Java 读取 `memory_relations` 做 1 跳扩展：取种子记忆关联关系的
+        subject/object 实体词，在目标记忆表（agent_memories / global_memories）中按
+        `LOCATE(entity, content) > 0` 匹配同实体的其它可见记忆作为候选，按置信度累加评分。
+        不做多跳推理、不引入图数据库，Python 不直连关系表。默认关闭时返回 disabled 与空候选。
+        X-Internal-Key 鉴权。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackMemoryRelationsExpandRequest'
+      responses:
+        '200':
+          description: 扩展候选（candidates/disabled/reason）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MemoryRelationsExpandData'
+        '400': { description: 参数非法（40001） }
+        '401': { description: X-Internal-Key 缺失或错误 }
+
+  /api/v1/callback/learning/runtime:
+    get:
+      operationId: callbackLearningRuntimeState
+      tags:
+        - callback
+      summary: 查询学习适应运行时降级覆盖（LA-15 运维）
+      description: |
+        返回 Redis 键 `learning:runtime:override` 当前内容（空表示未降级）。X-Internal-Key 鉴权。
+      security:
+        - internalKey: []
+      responses:
+        '200':
+          description: 降级状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/LearningRuntimeStatus'
+        '401': { description: X-Internal-Key 缺失或错误 }
+
+  /api/v1/callback/learning/runtime/reset:
+    post:
+      operationId: callbackLearningRuntimeReset
+      tags:
+        - callback
+      summary: 清除学习适应运行时降级覆盖（LA-15 运维恢复）
+      description: |
+        删除 Redis 键 `learning:runtime:override`，Python 在下次召回刷新后恢复配置的
+        enforce 模式。仅在确认指标恢复后由运维按手册调用。X-Internal-Key 鉴权。
+      security:
+        - internalKey: []
+      responses:
+        '200':
+          description: 重置结果（reset=true / deleted 表示键是否存在并被删除）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          reset:
+                            type: boolean
+                          deleted:
+                            type: boolean
+        '401': { description: X-Internal-Key 缺失或错误 }
+
+  /api/v1/callback/skill-drafts:
+    post:
+      operationId: callbackSkillDraft
+      tags:
+        - callback
+      summary: 回调技能草案（LA-3 / LA-12）
+      description: |
+        Python Reflect 产出技能草案后回调 Java，写入 skill_drafts（status=pending）。
+        校验 Agent/任务归属、required_tools ⊆ Agent 可用工具、evidence_task_ids 存在且归属
+        当前用户；写 canonical 事件 skill_draft_created（payload 只含 ID/计数）。
+        X-Internal-Key 鉴权；同一 request_id 重复投递幂等返回已有 id。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackSkillDraftRequest'
+      responses:
+        '200':
+          description: 创建成功，data 为 skill_drafts.id（重复回调返回已有 id）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: integer
+                        format: int64
+        '400':
+          description: 参数非法/required_tools 越界（业务码 40001）
+        '401':
+          description: X-Internal-Key 缺失或错误
+        '403':
+          description: user_id/任务归属与 Agent 不一致（业务码 40301）
+        '404':
+          description: Agent/任务/来源任务不存在（业务码 40401/40402）
+
+  /api/v1/skill-drafts:
+    get:
+      operationId: skillDraftList
+      tags:
+        - skill
+      summary: 技能草案列表（LA-3；需登录，owner-only）
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected, superseded]
+            default: pending
+      responses:
+        '200':
+          description: 草案列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SkillDraftItem'
+        '400': { description: status 非法（40001） }
+        '401': { description: 未登录（40101） }
+
+  /api/v1/skill-drafts/{id}/approve:
+    post:
+      operationId: skillDraftApprove
+      tags:
+        - skill
+      summary: 采纳技能草案（生成 skills + agent_skills）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        '200':
+          description: 采纳后的草案（approved_skill_id 为生成的 skills.id）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SkillDraftItem'
+        '400': { description: 非 pending 状态或并发冲突（40001） }
+        '401': { description: 未登录（40101） }
+        '404': { description: 草案不存在/非本人（40401） }
+
+  /api/v1/skill-drafts/{id}/reject:
+    post:
+      operationId: skillDraftReject
+      tags:
+        - skill
+      summary: 拒绝技能草案（不生成技能）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        '200':
+          description: 拒绝后的草案
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SkillDraftItem'
+        '400': { description: 非 pending 状态或并发冲突（40001） }
+        '401': { description: 未登录（40101） }
+        '404': { description: 草案不存在/非本人（40401） }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -11887,6 +12401,14 @@ components:
         workspace_path:
           type: string
           description: 项目工作区绝对路径；未归档项目为空串
+        folders:
+          type: array
+          description: LA-13 关联文件夹集合（主文件夹 primary=true，旧项目回退单文件夹）
+          items:
+            $ref: '#/components/schemas/ProjectFolder'
+        folders_version:
+          type: integer
+          description: LA-13 文件夹集合版本（每次变更 +1）
         pinned:
           type: boolean
           description: 是否置顶
@@ -11929,6 +12451,27 @@ components:
           minLength: 1
           maxLength: 500
           description: 本地文件夹绝对路径（必须存在且在允许根内）
+        folders:
+          type: array
+          maxItems: 20
+          description: LA-13 可选多文件夹集合（恰好一个 primary；缺省等价 [workspace_path]）
+          items:
+            $ref: '#/components/schemas/ProjectFolder'
+
+    ProjectFolder:
+      type: object
+      description: 项目关联文件夹（LA-13）
+      required:
+        - path
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 文件夹绝对路径（经 WorkspacePathResolver 校验）
+        primary:
+          type: boolean
+          description: 是否主文件夹（集合内恰好一个 true；镜像到 workspace_path）
 
     ProjectUpdateRequest:
       type: object
@@ -11946,6 +12489,19 @@ components:
         archived:
           type: boolean
           description: 是否归档
+        folders:
+          type: array
+          maxItems: 20
+          description: LA-13 关联文件夹集合（变化时必填 apply_to；空集合拒绝）
+          items:
+            $ref: '#/components/schemas/ProjectFolder'
+        apply_to:
+          type: string
+          enum: [new_sessions_only, active_sessions]
+          description: |
+            LA-13 文件夹集合变化时的迁移策略：new_sessions_only=仅新会话生效；
+            active_sessions=同时迁移该分组下进行中会话（最新任务状态属于
+            planning/executing/waiting_input/retrying）的 workspace_path/extra_workspace_paths。
 
     McpPreset:
       type: object
@@ -14094,6 +14650,15 @@ components:
         verified:
           type: boolean
           description: 是否已被验证（M1 新增，默认 false）
+        utility_score:
+          type: number
+          format: double
+          nullable: true
+          description: 记忆效用分 [0,1]（LA-1 additive，旧数据/未启用时 0.500）
+        use_count:
+          type: integer
+          nullable: true
+          description: 被召回进入上下文的次数（LA-1 additive）
         valid_until:
           type: string
           format: date-time
@@ -15127,6 +15692,19 @@ components:
           format: date-time
           nullable: true
           description: 有效期截止时间；null 表示长期有效
+        utility_score:
+          type: number
+          format: double
+          nullable: true
+          description: 记忆效用分 [0,1]（LA-1 additive，可选；旧数据/未启用时 0.500）
+        confidence:
+          type: string
+          nullable: true
+          description: 可信度 low/medium/high（LA-1 additive，可选）
+        verified:
+          type: boolean
+          nullable: true
+          description: 是否已验证（LA-1 additive，可选）
 
     # ---------------------------------------------------------------------
     # CLC-R1 / R1-B：工具结果账本片段读取（读 GET /api/v1/callback/tasks/{task_id}/tool-results/{result_id}）
@@ -18671,3 +19249,634 @@ components:
             duplicate:
               type: boolean
               description: true=同 (task_id, run_id, handoff_hash) 已存在，返回已有 id
+
+    # ---------------------------------------------------------------------
+    # 学习与适应（LA-1；additive）
+    # ---------------------------------------------------------------------
+    LearningFeedbackRequest:
+      type: object
+      description: |
+        Python -> Java 记忆学习反馈请求（§6.1）。信号枚举见 §5.1；
+        Java 只应用 Python 传来的 delta 并做范围校验，不重算权重表。
+      required:
+        - task_id
+        - signal
+        - items
+      properties:
+        task_id:
+          type: integer
+          format: int64
+          description: 任务 ID（tasks.id）
+        run_id:
+          type: string
+          nullable: true
+          description: 运行 ID（task_runs.run_id，可为空）
+        agent_id:
+          type: integer
+          format: int64
+          nullable: true
+          description: 执行 Agent ID（与任务归属核对）
+        signal:
+          type: string
+          enum:
+            - explicit_positive
+            - explicit_negative
+            - task_verified_success
+            - task_reused_success
+            - task_failed
+            - retry_after_failure
+            - user_correction
+            - user_stop
+            - memory_edited
+            - memory_rejected
+          description: 归一化信号枚举
+        items:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/LearningFeedbackItem'
+      additionalProperties: false
+
+    LearningFeedbackItem:
+      type: object
+      description: 单条记忆反馈（delta 由 Python 按公式计算，范围 [-0.3, 0.3]）
+      required:
+        - memory_type
+        - memory_id
+        - delta
+      properties:
+        memory_type:
+          type: string
+          enum:
+            - agent_memory
+            - global_memory
+          description: 记忆类型（Java 只落地/更新 global_memory，agent_memory 仅可入账审计或拒绝）
+        memory_id:
+          type: integer
+          format: int64
+          description: 记忆 ID
+        delta:
+          type: number
+          format: double
+          minimum: -0.3
+          maximum: 0.3
+          description: 本次效用增量（[-0.3, 0.3]）
+      additionalProperties: false
+
+    LearningFeedbackData:
+      type: object
+      description: 反馈处理结果
+      required:
+        - applied
+        - rejected
+      properties:
+        applied:
+          type: integer
+          description: 实际应用 delta 的条数（重复项幂等忽略，不重复计入）
+        rejected:
+          type: array
+          items:
+            $ref: '#/components/schemas/LearningFeedbackRejectedItem'
+
+    LearningFeedbackRejectedItem:
+      type: object
+      description: 按项拒绝原因
+      required:
+        - memory_id
+        - reason_code
+      properties:
+        memory_id:
+          type: integer
+          format: int64
+          description: 被拒绝的记忆 ID
+        reason_code:
+          type: string
+          description: |
+            拒绝原因码：NOT_FOUND / NOT_APPROVED / DELETED / DELTA_OUT_OF_RANGE /
+            UNSUPPORTED_MEMORY_TYPE / INVALID_MEMORY_TYPE
+
+    # ---------------------------------------------------------------------
+    # 共享记忆 FULLTEXT 词面检索（LA-2 / LA-07；additive）
+    # ---------------------------------------------------------------------
+    CallbackGlobalMemorySearchData:
+      type: object
+      description: 共享记忆 FULLTEXT 检索结果
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CallbackGlobalMemorySearchItem'
+
+    CallbackGlobalMemorySearchItem:
+      type: object
+      description: 单条可见共享记忆命中（含 Java 权威正文与 rank/score）
+      required:
+        - memory_id
+        - category
+        - content
+        - version
+        - rank
+        - score
+      properties:
+        memory_id:
+          type: integer
+          format: int64
+        category:
+          type: string
+        content:
+          type: string
+        version:
+          type: integer
+        valid_until:
+          type: string
+          format: date-time
+          nullable: true
+        rank:
+          type: integer
+          description: 词面路排名（1 起）
+        score:
+          type: number
+          format: double
+          description: MATCH...AGAINST 相关度分数
+        utility_score:
+          type: number
+          format: double
+          nullable: true
+        confidence:
+          type: string
+          nullable: true
+        verified:
+          type: boolean
+          nullable: true
+
+    # ---------------------------------------------------------------------
+    # 技能草案审核流（LA-3 / LA-12；additive）
+    # ---------------------------------------------------------------------
+    CallbackSkillDraftRequest:
+      type: object
+      description: Python Reflect 技能草案回调请求（X-Internal-Key）
+      required:
+        - agent_id
+        - name
+        - description
+        - workflow
+        - evidence_task_ids
+      properties:
+        request_id:
+          type: string
+          description: 幂等键（Python 回调自动注入）
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+        run_id:
+          type: string
+          nullable: true
+          maxLength: 36
+        user_id:
+          type: integer
+          format: int64
+          nullable: true
+        agent_id:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          maxLength: 80
+        description:
+          type: string
+          maxLength: 500
+        trigger_text:
+          type: string
+          nullable: true
+          maxLength: 500
+        workflow:
+          type: string
+          maxLength: 2000
+        constraints:
+          type: string
+          nullable: true
+          maxLength: 8000
+        required_tools:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+        evidence_task_ids:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: integer
+            format: int64
+            minimum: 1
+
+    SkillDraftItem:
+      type: object
+      description: 技能草案展示项
+      required:
+        - id
+        - agent_id
+        - name
+        - description
+        - workflow
+        - status
+      properties:
+        id:
+          type: integer
+          format: int64
+        user_id:
+          type: integer
+          format: int64
+        agent_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        trigger_text:
+          type: string
+          nullable: true
+        workflow:
+          type: string
+        constraints:
+          type: string
+          nullable: true
+        required_tools:
+          type: array
+          items:
+            type: string
+        evidence_task_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+        status:
+          type: string
+          enum: [pending, approved, rejected, superseded]
+        approved_skill_id:
+          type: integer
+          format: int64
+          nullable: true
+        reviewed_by:
+          type: integer
+          format: int64
+          nullable: true
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TaskFeedbackRequest:
+      type: object
+      description: 任务显式「有用 / 没用」评价请求（LA-11 / D1）
+      required:
+        - useful
+      properties:
+        useful:
+          type: boolean
+          description: true=有用（explicit_positive）/ false=没用（explicit_negative）
+
+    TaskFeedbackData:
+      type: object
+      description: 任务显式评价结果（LA-11 / D1）
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        signal:
+          type: string
+          nullable: true
+          description: explicit_positive / explicit_negative；disabled 时为空
+        applied:
+          type: integer
+          description: 本次实际应用反馈的记忆条数
+        private_count:
+          type: integer
+        shared_count:
+          type: integer
+        duplicate:
+          type: boolean
+          description: 同任务已评价过（幂等不重复应用）
+        disabled:
+          type: boolean
+          description: learning_feedback_enabled=false（零写入零事件）
+        no_recall:
+          type: boolean
+          description: 任务无召回记忆映射（Redis 键不存在/过期/为空）
+
+    CallbackReflectProposalAction:
+      type: object
+      description: Reflect next_actions 单条建议动作（LA-14）
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+
+    CallbackReflectProposalsRequest:
+      type: object
+      description: Reflect next_actions 提案回调请求（LA-14）
+      required:
+        - task_id
+        - user_id
+        - agent_id
+        - actions
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        run_id:
+          type: string
+          nullable: true
+        user_id:
+          type: integer
+          format: int64
+        agent_id:
+          type: integer
+          format: int64
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CallbackReflectProposalAction'
+
+    ReflectProposalsData:
+      type: object
+      description: Reflect next_actions 提案回调结果（LA-14）
+      properties:
+        created:
+          type: integer
+        skipped:
+          type: integer
+        disabled:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+
+    CallbackMemoryRelationItem:
+      type: object
+      description: Reflect relations 单条实体关系（LA-13）
+      required:
+        - subject
+        - relation
+        - object
+        - source_memory_type
+        - source_memory_id
+        - confidence
+      properties:
+        subject:
+          type: string
+          maxLength: 120
+        relation:
+          type: string
+          maxLength: 60
+        object:
+          type: string
+          maxLength: 120
+        source_memory_type:
+          type: string
+          enum: [agent_memory, global_memory]
+        source_memory_id:
+          type: integer
+          format: int64
+        confidence:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+
+    CallbackMemoryRelationsRequest:
+      type: object
+      description: Reflect relations 回调请求（LA-13 可选图谱）
+      required:
+        - task_id
+        - user_id
+        - agent_id
+        - relations
+      properties:
+        task_id:
+          type: integer
+          format: int64
+        run_id:
+          type: string
+          nullable: true
+        user_id:
+          type: integer
+          format: int64
+        agent_id:
+          type: integer
+          format: int64
+        relations:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/CallbackMemoryRelationItem'
+
+    MemoryRelationsData:
+      type: object
+      description: 记忆关系写入结果（LA-13）
+      properties:
+        applied:
+          type: integer
+        skipped:
+          type: integer
+        disabled:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+
+    CallbackMemoryRelationSeed:
+      type: object
+      description: 关系扩展种子记忆（LA-13）
+      required:
+        - memory_type
+        - memory_id
+      properties:
+        memory_type:
+          type: string
+          enum: [agent_memory, global_memory]
+        memory_id:
+          type: integer
+          format: int64
+
+    CallbackMemoryRelationsExpandRequest:
+      type: object
+      description: 记忆关系 1 跳扩展请求（LA-13）
+      required:
+        - user_id
+        - agent_id
+        - seeds
+      properties:
+        user_id:
+          type: integer
+          format: int64
+        agent_id:
+          type: integer
+          format: int64
+        seeds:
+          type: array
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/CallbackMemoryRelationSeed'
+        memory_type_filter:
+          type: string
+          nullable: true
+          enum: [agent_memory, global_memory]
+        top_k:
+          type: integer
+          nullable: true
+
+    MemoryRelationCandidate:
+      type: object
+      description: 关系扩展候选记忆（LA-13）
+      properties:
+        memory_type:
+          type: string
+          enum: [agent_memory, global_memory]
+        memory_id:
+          type: integer
+          format: int64
+        score:
+          type: number
+          format: double
+
+    MemoryRelationsExpandData:
+      type: object
+      description: 记忆关系 1 跳扩展结果（LA-13）
+      properties:
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemoryRelationCandidate'
+        disabled:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+
+    LearningRuntimeStatus:
+      type: object
+      description: 学习适应运行时降级状态（LA-15 运维）
+      properties:
+        degraded:
+          type: boolean
+        override:
+          type: object
+          additionalProperties: true
+          description: Redis learning:runtime:override 原始内容（空对象=未降级）
+
+    LearningTrendPoint:
+      type: object
+      description: 长期指标看板单日数据点（LA-15）
+      properties:
+        date:
+          type: string
+          format: date
+        total_tasks:
+          type: integer
+        completed_tasks:
+          type: integer
+        completion_rate:
+          type: number
+          format: double
+        rework_rate:
+          type: number
+          format: double
+        intervention_rate:
+          type: number
+          format: double
+        feedback_total:
+          type: integer
+        memory_recall_useful_rate:
+          type: number
+          format: double
+        memory_contradiction_rate:
+          type: number
+          format: double
+
+    LearningTrendsData:
+      type: object
+      description: 长期指标看板数据（LA-15，GET /api/v1/learning/metrics/trends）
+      properties:
+        days:
+          type: integer
+        since:
+          type: string
+          format: date-time
+        generated_at:
+          type: string
+          format: date-time
+        degraded:
+          type: boolean
+        degrade_reason:
+          type: string
+          nullable: true
+        degraded_at:
+          type: string
+          nullable: true
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/LearningTrendPoint'
+
+    LearningMetricsData:
+      type: object
+      description: 学习适应运行时指标（LA-2 / LA-10）
+      properties:
+        window:
+          type: string
+        since:
+          type: string
+          format: date-time
+        generated_at:
+          type: string
+          format: date-time
+        total_tasks:
+          type: integer
+        completed_tasks:
+          type: integer
+        completion_rate:
+          type: number
+          format: double
+        rework_rate:
+          type: number
+          format: double
+        intervention_rate:
+          type: number
+          format: double
+        fake_completion_count:
+          type: integer
+        memory_feedback_count:
+          type: integer
+        memory_recall_useful_rate:
+          type: number
+          format: double
+        memory_contradiction_rate:
+          type: number
+          format: double
+        skill_draft_total:
+          type: integer
+        skill_draft_approved:
+          type: integer
+        skill_draft_adoption_rate:
+          type: number
+          format: double
+        total_tokens:
+          type: integer
+        reflection_tokens:
+          type: integer
+        reflection_cost_ratio:
+          type: number
+          format: double

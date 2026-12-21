@@ -354,6 +354,7 @@ events:
     semantic_key: "memory_recall:{task_id}:{run_id}:{query_sha256_16}"
     payload_required: [private_count, shared_count, latency_ms, source]
     sensitivity: public
+    # LA-1（additive，可选）：ranking_variant ∈ baseline|utility，仅学习反馈开关开启时上报。
 
   # ------------------------- 上下文压缩（W3.3/W8.4） -------------------------
   # payload 只允许字符数/条数/策略名：before_chars, after_chars, dropped_messages, strategy。
@@ -584,4 +585,36 @@ events:
     status: planned
     semantic_key: "outbox:{outbox_id}:dead"
     payload_required: [outbox_id, attempts, error_code]
+    sensitivity: public
+
+  # ------------------------- 学习与适应（LA-1 / LA-2；producer=python） -------------------------
+  # memory_feedback_applied：终态记忆反馈结算完成。payload 只含枚举与计数；
+  # 禁止记忆正文、ID 列表、内容摘要（D-LA-06 / §5.3）。
+  - name: memory_feedback_applied
+    producer: python
+    critical: false
+    status: implemented
+    semantic_key: "memory_feedback:{task_id}:{run_id}:{signal}"
+    payload_required: [signal, private_count, shared_count, applied_private, applied_shared]
+    sensitivity: public
+
+  # reflection_completed：任务终态 Reflect 节点完成（每任务最多一次）。
+  # payload 只含枚举/计数/布尔；skipped_reason ∈ none|disabled|budget|schema_invalid|no_evidence。
+  - name: reflection_completed
+    producer: python
+    critical: false
+    status: implemented
+    semantic_key: "reflect:{task_id}:{run_id}"
+    payload_required: [lessons_count, updates_count, skill_draft, skipped_reason]
+    sensitivity: public
+
+  # ------------------------- 技能草案（LA-3；producer=java） -------------------------
+  # skill_draft_created：Reflect 产出的技能草案落库待审核。
+  # payload 仅 draft_id / agent_id / required_tools_count；不含草案正文。
+  - name: skill_draft_created
+    producer: java
+    critical: false
+    status: implemented
+    semantic_key: "skill_draft:{draft_id}:created"
+    payload_required: [draft_id, agent_id, required_tools_count]
     sensitivity: public

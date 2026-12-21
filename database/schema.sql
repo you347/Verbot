@@ -1781,6 +1781,124 @@ CREATE TABLE task_handoffs (
 -- 新增后 schema.sql 共 47 张表（46 + 1）。
 
 -- ============================================================================
+-- 十五·补、学习与适应增量（LA-1，2026-12-20，additive）
+-- ============================================================================
+--   依据：docs/06-learning-adaptation-design.md §6.1 / §19.5 LA-02
+--   迁移脚本见 database/migrations/2026-12-20_learning_memory_utility.sql
+--   （回滚脚本同目录 2026-12-20_learning_memory_utility_rollback.sql）。
+--   旧行 utility_score 由 DEFAULT 0.500 回填，不迁移历史数据。
+ALTER TABLE agent_memories
+  ADD COLUMN utility_score DECIMAL(4,3) NOT NULL DEFAULT 0.500
+    COMMENT '记忆效用分 [0,1]，0.5=中性（LA-1）',
+  ADD COLUMN use_count INT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT '被召回进入上下文的次数（LA-1）',
+  ADD COLUMN last_used_at DATETIME DEFAULT NULL
+    COMMENT '最近一次被使用时间（LA-1）',
+  ADD COLUMN confirm_count INT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT '独立任务正向确认次数（LA-1）',
+  ADD COLUMN contradict_count INT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT '独立任务反向/纠正次数（LA-1）';
+
+ALTER TABLE global_memories
+  ADD COLUMN utility_score DECIMAL(4,3) NOT NULL DEFAULT 0.500
+    COMMENT '记忆效用分 [0,1]，0.5=中性（LA-1）',
+  ADD COLUMN use_count INT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT '被召回进入上下文的次数（LA-1）',
+  ADD COLUMN last_used_at DATETIME DEFAULT NULL
+    COMMENT '最近一次被使用时间（LA-1）',
+  ADD COLUMN confirm_count INT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT '独立任务正向确认次数（LA-1）',
+  ADD COLUMN contradict_count INT UNSIGNED NOT NULL DEFAULT 0
+    COMMENT '独立任务反向/纠正次数（LA-1）';
+
+DROP TABLE IF EXISTS memory_feedback;
+CREATE TABLE memory_feedback (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id        BIGINT UNSIGNED NOT NULL,
+  task_id        BIGINT UNSIGNED NOT NULL,
+  run_id         CHAR(36)     DEFAULT NULL,
+  agent_id       BIGINT UNSIGNED DEFAULT NULL,
+  memory_type    VARCHAR(20)  NOT NULL COMMENT 'agent_memory/global_memory',
+  memory_id      BIGINT UNSIGNED NOT NULL,
+  `signal`       VARCHAR(32)  NOT NULL COMMENT '见 docs/06-learning-adaptation-design.md §5.1 枚举（保留字需反引号）',
+  delta          DECIMAL(4,3) NOT NULL COMMENT '本模块计算并应用后的 delta（审计用）',
+  utility_after  DECIMAL(4,3) DEFAULT NULL COMMENT '应用后效用分快照',
+  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_memory_feedback_once (task_id, memory_type, memory_id, `signal`),
+  KEY idx_memory_feedback_memory (memory_type, memory_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='记忆反馈审计账本（只追加）';
+
+-- 学习适应增量合计：新增 1 张表（memory_feedback）、两表各 +5 列。
+
+-- LA-2 / LA-07：MySQL 8 FULLTEXT ngram 索引（混合检索第 2 路；迁移 2026-12-20_learning_memory_fts.sql）
+ALTER TABLE agent_memories
+  ADD FULLTEXT KEY ft_agent_memories_content (content) WITH PARSER ngram;
+
+ALTER TABLE global_memories
+  ADD FULLTEXT KEY ft_global_memories_content (content) WITH PARSER ngram;
+
+-- LA-13：分组（项目）多文件夹（迁移 2026-12-21_project_folders.sql）
+ALTER TABLE projects
+  ADD COLUMN folders JSON DEFAULT NULL
+    COMMENT '关联文件夹集合：[{"path":"C:/...","primary":true},...]；NULL=旧数据按 workspace_path 视为唯一主文件夹（LA-13）',
+  ADD COLUMN folders_version INT NOT NULL DEFAULT 0
+    COMMENT '文件夹集合版本；每次变更 +1（LA-13 迁移审计）';
+
+ALTER TABLE sessions
+  ADD COLUMN extra_workspace_paths JSON DEFAULT NULL
+    COMMENT '会话创建/迁移时继承的非主文件夹快照；NULL=无（LA-13）';
+
+-- LA-3 / LA-12：技能草案待审核表（迁移 2026-12-20_learning_skill_drafts.sql）
+DROP TABLE IF EXISTS skill_drafts;
+CREATE TABLE skill_drafts (
+  id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id           BIGINT UNSIGNED NOT NULL,
+  agent_id          BIGINT UNSIGNED NOT NULL,
+  name              VARCHAR(80)     NOT NULL,
+  description       VARCHAR(500)    NOT NULL,
+  trigger_text      VARCHAR(500)    DEFAULT NULL,
+  workflow          TEXT            NOT NULL,
+  constraints       TEXT            DEFAULT NULL,
+  required_tools    JSON            DEFAULT NULL,
+  evidence_task_ids JSON            NOT NULL COMMENT '来源任务 ID 数组（≥1）',
+  status            VARCHAR(16)     NOT NULL DEFAULT 'pending'
+                    COMMENT 'pending/approved/rejected/superseded',
+  approved_skill_id BIGINT UNSIGNED DEFAULT NULL COMMENT '采纳后生成的 skills.id',
+  reviewed_by       BIGINT UNSIGNED DEFAULT NULL,
+  reviewed_at       DATETIME        DEFAULT NULL,
+  created_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_skill_drafts_user_status (user_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='程序性经验（技能草案）待审核表';
+
+-- LA-13：记忆实体关系表（迁移 2026-12-22_memory_relations.sql）
+DROP TABLE IF EXISTS memory_relations;
+CREATE TABLE memory_relations (
+  id                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id            BIGINT UNSIGNED NOT NULL,
+  agent_id           BIGINT UNSIGNED NOT NULL,
+  subject            VARCHAR(120)    NOT NULL COMMENT '主语实体',
+  relation           VARCHAR(60)     NOT NULL COMMENT '关系词',
+  object             VARCHAR(120)    NOT NULL COMMENT '宾语实体',
+  source_memory_type VARCHAR(20)     NOT NULL COMMENT 'agent_memory/global_memory',
+  source_memory_id   BIGINT UNSIGNED NOT NULL COMMENT '来源记忆 ID（agent_memories.id 或 global_memories.id）',
+  confidence         DECIMAL(4,3)    NOT NULL DEFAULT 0.500 COMMENT '关系置信度 [0,1]',
+  created_at         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at         DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_memory_relations_source_triple
+    (user_id, agent_id, source_memory_type, source_memory_id, subject, relation, object),
+  KEY idx_memory_relations_user_agent_source (user_id, agent_id, source_memory_type, source_memory_id),
+  KEY idx_memory_relations_user_agent_subject (user_id, agent_id, subject),
+  KEY idx_memory_relations_user_agent_object (user_id, agent_id, object)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='记忆实体关系表（LA-13 可选图谱；1 跳召回第 3 路，Java 唯一读写）';
+
+-- ============================================================================
 -- 十二、本脚本创建的 MySQL 表清单（原始 17 张；M1/P2.5/P2.6/P4.5 增量见各增量小节）
 -- ============================================================================
 --   业务域（6 张）
