@@ -586,3 +586,22 @@ CSP 关键取舍：`script-src 'self'`（阻断内联脚本与 `eval`，这是 X
 | `.git-rewrite/` 清理 | 删除仓库根遗留的 filter-branch 临时目录 | `git status` 已无该项；本地 staging `.run/portable-stage/launcher/stop.ps1` 已同步（与 `scripts/launcher/stop.ps1` SHA256 一致） |
 
 未纳入本次修复：§12.10.2 #3（`pack-portable.ps1` 启动器一致性校验仅覆盖 `start.ps1`）、#4（口令命令行参数纵深项）；本轮改动未提交。
+
+### 12.11 多用户/公网边界、双写收敛评估与发布链路自签名实跑（2026-12-21，ADR v1.20 D85-D87）
+
+#### 12.11.1 本轮落地（承接 §12.8-§12.10 遗留清单）
+
+1. **`FileController.browse` 用户边界收敛（D85）**：默认允许根由服务端 `user.home` 改为**空**（`/api/v1/files/browse` 返回空根并拒绝任意路径）；仅显式配置 `verbot.file.browse-roots`（缺省继承 `verbot.workspace.allowed-roots`）或显式 `VERBOT_FILE_BROWSE_ALLOW_HOME=true` 时允许浏览；新增 `FileBrowseBoundaryTest`（默认拒绝/配置根/allowHome 越界）与 `FileBrowseTest` 通过。
+2. **`/health` 诊断信息裁剪（D85）**：Python `GET /health` 仅返回 `{service, status}`；版本/phase/端点/effects 计数/`tool_binding_gaps` 移至 `GET /health/diagnostics`，仅回环客户端可访问（非回环 404）；新增/更新 `test_health.py`、`test_effect_queue.py`；Java `/health` 保持最小字段。
+3. **`internal.py` 物理拆分（D85）**：拆为 `app/routers/internal/` 路由包（`common.py` / `tasks.py` / `orchestration.py` / `memory.py` / `ops.py` + `__init__.py` 重导出），路由路径/DTO/密钥分域依赖不变；`scripts/check_contracts.py` 支持路由包递归扫描与跨文件 router 前缀；契约门禁 `FAIL=0`。
+4. **双写同库收敛评估（D86）**：新增 `docs/dual-write-convergence-assessment.md`；结论为**暂不做 Java 单写方大改**，优先「分表所有权 + DB 最小权限账号 + Python SQL 写表白名单门禁」，并给出 Java 单写方触发条件、迁移与回滚路径。
+5. **Python 源码保护评估（D87）**：新增 `docs/python-source-protection.md`；默认保留 `.pyc`（明确仅防普通查看，不是安全边界），Nuitka 4.4.3/PyInstaller 可在后续独立 spike 中验证整包切换，未验证前不替换默认打包。
+6. **pip-audit 告警治理（D87）**：忽略清单迁移到 `.github/security/pip-audit-ignores.json`（每条含包名、原因、`expires_at=2027-03-31`；`next_review_by=2027-03-31`）；新增 `scripts/check_pip_audit_ignores.py` 并在 CI `deps` job 运行前校验，到期自动失败。
+7. **自签名发布链路实跑（D82 验证补充）**：用本机自签名代码签名证书（`CN=Verbot Dev SelfSigned Test`）、Tauri updater 测试密钥与本机 HTTPS 更新源（`https://localhost:8443`）跑通 `desktop-release.ps1` 与「0.1.0 → 0.1.1」自动更新：`latest.json`/安装包下载、updater 验签、NSIS 静默升级、应用自动重启、安装版本升至 0.1.1 均实测通过；演练后已卸载测试安装并清理测试证书/CA/临时密钥。真实 CA 证书、GitHub Actions 实跑与公网更新源仍待发布前执行（详见 `docs/desktop-signing-updater.md` §6-§7）。
+8. **发布脚本健壮性**：`desktop-release.ps1` 直接调用 `desktop/node_modules/.bin/tauri.cmd build --config ...`（避免 npm 吞掉 `--config`）并用 `Invoke-External` 规避 PowerShell 5 把工具 stderr 误判为终止错误。
+
+#### 12.11.2 复核结论与剩余边界
+
+- 在本机单用户/回环部署下，仍未发现可被远程利用的真实漏洞；纯安全评分维持约 9.4 / 10，综合交付成熟度因真实发布链路与远端同步推进提升，但真实证书/正式更新源实跑仍是最大扣分项。
+- 仍有意的产品取舍：默认账号 `default-account.txt` 首次登录/改密后自动删除但安装后至首登前明文存在；便携包 `.pyc` 仅防普通查看；`pip-audit` 对 chromadb/orjson 暂无上游修复的 8 条告警按到期日忽略；双写同库的最小权限账号/静态 SQL 门禁是 D86 建议的下一步实施项。
+- 本轮改动尚未推送到远端；需按主题提交后推送 `origin`（Gitee）与 `github`（GitHub）。

@@ -1,0 +1,55 @@
+{
+  "policy": "仅允许忽略上游暂无修复版本的告警；每条必须写明包名、原因与到期复核日期（expires_at）。到期后 CI 的 scripts/check_pip_audit_ignores.py 会失败，强制重新评估或移除忽略项。",
+  "reviewed_at": "2026-12-21",
+  "next_review_by": "2027-03-31",
+  "ignores": [
+    {
+      "id": "PYSEC-2026-311",
+      "package": "chromadb",
+      "reason": "上游 chromadb 1.5.9 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-3813",
+      "package": "chromadb",
+      "reason": "上游 chromadb 1.5.9 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-3814",
+      "package": "chromadb",
+      "reason": "上游 chromadb 1.5.9 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-3815",
+      "package": "chromadb",
+      "reason": "上游 chromadb 1.5.9 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-4403",
+      "package": "orjson",
+      "reason": "上游 orjson 3.13.0 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-4404",
+      "package": "orjson",
+      "reason": "上游 orjson 3.13.0 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-4405",
+      "package": "orjson",
+      "reason": "上游 orjson 3.13.0 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    },
+    {
+      "id": "PYSEC-2026-4406",
+      "package": "orjson",
+      "reason": "上游 orjson 3.13.0 暂无修复版本（2026-12-21 复核）；升级到修复版本后移除",
+      "expires_at": "2027-03-31"
+    }
+  ]
+}

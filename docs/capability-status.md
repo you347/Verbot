@@ -72,6 +72,12 @@
 | 崩溃上报 / 远程可观测性（D83） | Java/Python `VERBOT_CRASH_REPORT_URL` / `VERBOT_CRASH_REPORT_TOKEN` / `VERBOT_CRASH_REPORT_DIR` | 留空=仅本地不上报 | on（本地）/ off（远程） | 前端未捕获错误（含 Vue errorHandler）→ `POST /api/v1/telemetry/crash`；Java/Python 未处理异常与线程未捕获异常 → 本地脱敏 JSON 崩溃包（`.run/crash`）；指标 `verbot_crash{source,kind}` / `verbot_python_crashes_total{kind}`；配置 URL 时异步上报 |
 | 桌面签名与自动更新（D82） | 环境变量/CI secrets 注入（`TAURI_UPDATER_PUBKEY`、`TAURI_SIGNING_PRIVATE_KEY`、`VERBOT_WIN_CERT_THUMBPRINT` 等） | 基础构建 `createUpdaterArtifacts=false` | on（流程）/ 缺凭据 fail-closed | `tauri-plugin-updater`+`process` 已注册；`scripts/desktop-release.ps1` 注入配置、校验 Authenticode 并生成 `latest.json`；`desktop-release.yml` 流水线；文档 `docs/desktop-signing-updater.md` |
 | 安装包默认账号（D84） | 打包脚本 `scripts/pack-portable.ps1`（`-SkipDefaultAccount` 可关闭） | 每次打包随机 16 位口令 | on | 移除内置 `mail-secret.dat` 与硬编码密钥；需要 SMTP 的部署用环境变量注入；便携安装包在 staging `seed.sql` 以 `INSERT IGNORE` 注入默认账号（BCrypt，重跑 seed 不覆盖已有用户），口令写入 `launcher\default-account.txt`，该账号首次成功登录/改密后由 Java 自动删除该文件；便携启动器真源为 `scripts/launcher/`（打包时同步进 staging） |
+| 目录浏览边界收敛（D85） | Java `VERBOT_FILE_BROWSE_ROOTS` / `VERBOT_FILE_BROWSE_ALLOW_HOME` | 允许根留空 / `false` | on（默认不暴露） | `/api/v1/files/browse` 默认不暴露服务端 `user.home`（根列表为空且拒绝任意目录）；仅显式配置允许根或显式开启 allow-home 时可浏览；保留 realpath 越界拒绝与隐藏目录过滤 |
+| `/health` 诊断裁剪（D85） | 无开关（回环判断固定） | — | on | Python `GET /health` 仅返回 `{service,status}`；版本/端点/effects 计数/`tool_binding_gaps` 移入 `GET /health/diagnostics`（仅回环可访问，非回环 404）；Java `/health` 保持最小字段 |
+| `internal.py` 路由包（D85） | 无开关（路径/DTO 不变） | — | on | `app/routers/internal/` 按域拆为 `common.py`/`tasks.py`/`orchestration.py`/`memory.py`/`ops.py`，`__init__.py` 重导出公开符号；`scripts/check_contracts.py` 支持路由包递归扫描 |
+| 双写同库收敛评估（D86） | 无代码开关（评估结论） | — | 已登记 | `docs/dual-write-convergence-assessment.md`：暂不做 Java 单写方大改；优先采用分表所有权 + DB 最小权限账号 + Python SQL 写表白名单门禁；Java 单写方作为多用户/公网前置再评估 |
+| Python 源码保护评估（D87） | 无代码开关（评估结论） | — | 已登记 | `docs/python-source-protection.md`：默认保留 `.pyc`（明确非安全边界）；Nuitka/PyInstaller 作为后续独立 spike，验收通过前不替换默认打包 |
+| pip-audit 忽略项治理（D87） | `.github/security/pip-audit-ignores.json` + `scripts/check_pip_audit_ignores.py` | 每条 `expires_at` / `next_review_by` | on | 忽略清单带到期日（当前 2027-03-31），到期或字段缺失 CI 失败；`deps` job 运行前先校验 |
 
 ## 说明与边界
 

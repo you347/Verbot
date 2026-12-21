@@ -272,18 +272,18 @@ jobs:
         working-directory: frontend
         run: npm audit --omit=dev --audit-level=high
 
-      - name: pip-audit (known unfixed ignored)
+      - name: pip-audit ignore policy
+        run: python scripts/check_pip_audit_ignores.py
+
+      - name: pip-audit (known unfixed ignored with expiry)
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip pip-audit
-          # 已知暂无上游修复版本的告警：待修复版本发布后删除对应 --ignore-vuln
-          # （清单与复评时间见 security_best_practices_report.md §十一）
-          python -m pip_audit -r ai-python/requirements.txt \
-            --ignore-vuln PYSEC-2026-311 \
-            --ignore-vuln PYSEC-2026-3813 \
-            --ignore-vuln PYSEC-2026-3814 \
-            --ignore-vuln PYSEC-2026-3815 \
-            --ignore-vuln PYSEC-2026-4403 \
-            --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406
+          # 忽略清单真源：.github/security/pip-audit-ignores.json（每条带 expires_at；到期 CI 失败）
+          IGNORES=$(python - <<'PY'
+          import json
+          data = json.load(open(".github/security/pip-audit-ignores.json", encoding="utf-8"))
+          print(" ".join(f"--ignore-vuln {item['id']}" for item in data["ignores"]))
+          PY
+          )
+          python -m pip_audit -r ai-python/requirements.txt $IGNORES
