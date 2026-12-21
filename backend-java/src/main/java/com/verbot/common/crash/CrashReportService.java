@@ -62,9 +62,13 @@ public class CrashReportService {
     private static final Pattern BEARER_PATTERN =
             Pattern.compile("(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*");
     private static final Pattern SECRET_KV_PATTERN = Pattern.compile(
-            "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|x-internal-key|verification[_ -]?code)\\b"
+            "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|x-internal-key|verification[_ -]?code|ticket)\\b"
                     + "(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;&]+)");
     private static final Pattern SK_KEY_PATTERN = Pattern.compile("\\bsk-[A-Za-z0-9_-]{8,}");
+
+    /** 公开渲染入口路径里的 capability token（预览票据 / 站点 token）不进崩溃包。 */
+    private static final Pattern PATH_TOKEN_PATTERN = Pattern.compile(
+            "(/api/v1/(?:public-workspace|public-sites)/)[A-Za-z0-9._~%-]+");
 
     private static final DateTimeFormatter FILE_TIME =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss").withZone(ZoneOffset.UTC);
@@ -240,6 +244,7 @@ public class CrashReportService {
             text = SECRET_KV_PATTERN.matcher(text)
                     .replaceAll(m -> m.group(1) + m.group(2) + "<redacted>");
             text = SK_KEY_PATTERN.matcher(text).replaceAll("<redacted-key>");
+            text = PATH_TOKEN_PATTERN.matcher(text).replaceAll("$1<redacted-token>");
         } catch (Exception e) {
             text = "<sanitize-failed>";
         }

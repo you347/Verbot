@@ -61,6 +61,12 @@ try {
 } catch {
     throw "TAURI_UPDATER_ENDPOINT 非法：$endpoint"
 }
+try {
+    $dlUri = [Uri]$downloadBase
+    if ($dlUri.Scheme -ne 'https') { throw 'TAURI_UPDATER_DOWNLOAD_BASE 必须是 https 地址' }
+} catch {
+    throw "TAURI_UPDATER_DOWNLOAD_BASE 非法：$downloadBase"
+}
 
 # 传递到 Tauri CLI 环境（值不回显到日志）
 $env:TAURI_SIGNING_PRIVATE_KEY = $signingKey

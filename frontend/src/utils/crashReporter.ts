@@ -16,8 +16,10 @@ const DEDUPE_WINDOW_MS = 10_000
 const JWT_RE = /eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/g
 const BEARER_RE = /Bearer\s+[A-Za-z0-9._~+/-]+=*/gi
 const SECRET_KV_RE =
-  /\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|x-internal-key|verification[_ -]?code)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi
+  /\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|x-internal-key|verification[_ -]?code|ticket)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi
 const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]{8,}/g
+/** 公开渲染入口路径里的 capability token（预览票据 / 站点 token）不进崩溃包 */
+const PATH_TOKEN_RE = /(\/api\/v1\/(?:public-workspace|public-sites)\/)[A-Za-z0-9._~%-]+/g
 
 let installed = false
 let recent_timestamps: number[] = []
@@ -36,6 +38,7 @@ export function sanitize_crash_text(value: unknown, max_length = 3000): string {
       .replace(BEARER_RE, 'Bearer <redacted>')
       .replace(SECRET_KV_RE, (_m, key: string, sep: string) => `${key}${sep}<redacted>`)
       .replace(SK_KEY_RE, '<redacted-key>')
+      .replace(PATH_TOKEN_RE, '$1<redacted-token>')
   } catch {
     text = '<sanitize-failed>'
   }

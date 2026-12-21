@@ -47,7 +47,7 @@ https://<updates-host>/<prefix>/releases/Verbot_<version>_x64-setup.exe.sig
 ```
 
 - `latest.json` 地址 → `TAURI_UPDATER_ENDPOINT`（必须 https）；
-- 安装包下载根地址 → `TAURI_UPDATER_DOWNLOAD_BASE`。
+- 安装包下载根地址 → `TAURI_UPDATER_DOWNLOAD_BASE`（同样要求 https，脚本会校验）。
 
 ## 3. 发布步骤
 
@@ -77,4 +77,25 @@ https://<updates-host>/<prefix>/releases/Verbot_<version>_x64-setup.exe.sig
 
 - 本仓库未包含真实证书与更新服务器；首次真实发布前需按第 2 节准备并注入 secrets；
 - 便携版 NSIS 安装器（`desktop/installer/verbot-desktop.nsi`，打整包便携环境）与 Tauri NSIS 安装包是两条分发链路：便携安装器需用同一证书另行 `signtool sign`（可在发布脚本外接入）；
-- GitHub Actions 本地未实际执行，首次推送 `v*` 标签后需观察一次流水线运行结果。
+- GitHub Actions 本地未实际执行，首次推送 `v*` 标签后需观察一次流水线运行结果（workflow 已按下方清单修正 secrets 条件与权限）。
+
+## 6. 首次真实发布与「旧版本 → 新版本」自动更新验证清单
+
+> 以下步骤需要真实的 Windows 代码签名证书、Tauri updater 密钥对与 HTTPS 更新源；本地无这些凭据时无法完成，只能验证脚本 fail-closed 与语法。
+
+1. **配置 secrets**（仓库 Settings → Secrets and variables → Actions）：
+   `TAURI_UPDATER_PUBKEY`、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可空）、`TAURI_UPDATER_ENDPOINT`、`TAURI_UPDATER_DOWNLOAD_BASE`、`VERBOT_WIN_CERT_THUMBPRINT`；
+   若使用 PFX 而非预装证书，再加 `VERBOT_WIN_CERT_PFX_BASE64`、`VERBOT_WIN_CERT_PFX_PASSWORD`。
+2. **本地 fail-closed 冒烟**（无需凭据）：不设置上述环境变量运行 `.\scripts\desktop-release.ps1 -OutDir $env:TEMP\verbot-release-check`，应在凭据校验阶段直接报错退出。
+3. **跑一次发布流水线**：推送测试标签（如 `v0.1.1-rc1`）或手动 `workflow_dispatch`，确认：
+   - `Validate signing secrets` 通过；
+   - PFX 步骤按 `env.HAS_PFX` 正确执行/跳过（不再在 `if` 中直接引用 `secrets`）；
+   - `Build signed desktop release` 产出安装包、`.exe.sig` 与 `latest.json`；
+   - `Get-AuthenticodeSignature` 为 `Valid`。
+4. **上传更新源**：把 `latest.json` 放到 `TAURI_UPDATER_ENDPOINT`，把 `Verbot_<version>_x64-setup.exe` 与 `.sig` 放到 `TAURI_UPDATER_DOWNLOAD_BASE` 下。
+5. **端到端验证**：
+   - 在干净机器安装旧版本（如 `0.1.0`），确认可正常启动；
+   - 启动新版本发布流程后，旧版启动应弹出「发现新版本 x.y.z」；
+   - 点击下载并安装，确认验签通过、安装完成、应用自动重启且版本号变为新版本；
+   - 负向验证：篡改 `latest.json` 或替换安装包后，updater 应拒绝安装（签名校验失败）。
+6. **记录结果**：把流水线 run 链接、签名证书主题、版本号与端到端验证结论补充到发布记录/运维手册。

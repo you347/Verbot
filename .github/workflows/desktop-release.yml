@@ -29,13 +29,17 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-desktop:
     name: build-signed-desktop
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      # secrets 上下文不能直接写在 step 的 if 里（GitHub Actions 会报 Unrecognized named-value），
+      # 先经 job 级 env 转成布尔字符串，再在 step 条件里判断。
+      HAS_PFX: ${{ secrets.VERBOT_WIN_CERT_PFX_BASE64 != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -85,7 +89,7 @@ jobs:
           }
 
       - name: Import code signing certificate (optional PFX)
-        if: ${{ secrets.VERBOT_WIN_CERT_PFX_BASE64 != '' }}
+        if: ${{ env.HAS_PFX == 'true' }}
         shell: pwsh
         env:
           PFX_B64: ${{ secrets.VERBOT_WIN_CERT_PFX_BASE64 }}

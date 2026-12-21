@@ -32,6 +32,19 @@ describe('crashReporter · 脱敏与 payload', () => {
     expect(cleaned.length).toBeLessThanOrEqual(420)
   })
 
+  it('遮蔽公开渲染路径里的 capability token 与 ticket 参数', () => {
+    const raw =
+      '/api/v1/public-workspace/MToxMjM6MTc5.abcDEF123/index.html ' +
+      '/api/v1/public-sites/deadbeef0123456789abcdef01234567 ' +
+      'ws://localhost:8000/ws/agent_status?ticket=tkt-123456'
+    const cleaned = sanitize_crash_text(raw)
+    expect(cleaned).not.toContain('MToxMjM6MTc5.abcDEF123')
+    expect(cleaned).not.toContain('deadbeef0123456789abcdef01234567')
+    expect(cleaned).not.toContain('tkt-123456')
+    expect(cleaned).toContain('/api/v1/public-workspace/<redacted-token>/index.html')
+    expect(cleaned).toContain('/api/v1/public-sites/<redacted-token>')
+  })
+
   it('payload 只含路径（不含 query）与 UA/时间戳', () => {
     window.history.replaceState({}, '', '/dashboard?token=secret#frag')
     const payload = build_crash_payload('window_onerror', 'boom token=abc', 'stack password=x')

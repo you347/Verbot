@@ -53,6 +53,30 @@ class CrashReportServiceTest {
     }
 
     @Test
+    @DisplayName("公开渲染路径中的 capability token 与 ticket 查询参数被脱敏")
+    void redactsPathTokensAndTicketParam(@TempDir Path dir) throws Exception {
+        CrashReportService svc = service(dir, 10);
+        svc.record(
+                "java-http",
+                "unhandled_exception",
+                "preview failed",
+                "at /api/v1/public-workspace/MToxMjM6MTc5.abcDEF123 and /api/v1/public-sites/deadbeef0123456789abcdef01234567",
+                Map.of(
+                        "path", "/api/v1/public-workspace/MToxMjM6MTc5.abcDEF123/index.html",
+                        "info", "ws://localhost:8000/ws/agent_status?ticket=tkt-123456"));
+
+        String json;
+        try (Stream<Path> stream = Files.list(dir)) {
+            json = Files.readString(stream.findFirst().orElseThrow(), StandardCharsets.UTF_8);
+        }
+        assertFalse(json.contains("MToxMjM6MTc5.abcDEF123"));
+        assertFalse(json.contains("deadbeef0123456789abcdef01234567"));
+        assertFalse(json.contains("tkt-123456"));
+        assertTrue(json.contains("/api/v1/public-workspace/<redacted-token>/index.html"));
+        assertTrue(json.contains("/api/v1/public-sites/<redacted-token>"));
+    }
+
+    @Test
     @DisplayName("超过 max-files 时清理最旧崩溃包")
     void prunesOldReports(@TempDir Path dir) throws Exception {
         CrashReportService svc = service(dir, 2);

@@ -49,10 +49,13 @@ _SAFE_CONTEXT_KEYS = frozenset(
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}")
 _BEARER_RE = re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/-]+=*")
 _SECRET_KV_RE = re.compile(
-    r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|x-internal-key|verification[_ -]?code)\b"
+    r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|x-internal-key|verification[_ -]?code|ticket)\b"
     r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
 )
 _SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}")
+
+#: 公开渲染入口路径里的 capability token（预览票据 / 站点 token）不进崩溃包
+_PATH_TOKEN_RE = re.compile(r"(/api/v1/(?:public-workspace|public-sites)/)[A-Za-z0-9._~%-]+")
 
 _hooks_installed = False
 _hook_lock = threading.Lock()
@@ -69,6 +72,7 @@ def sanitize_text(value: Any, *, max_length: int = 4000) -> str:
         text = _BEARER_RE.sub("Bearer <redacted>", text)
         text = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", text)
         text = _SK_KEY_RE.sub("<redacted-key>", text)
+        text = _PATH_TOKEN_RE.sub(r"\1<redacted-token>", text)
     except Exception:  # noqa: BLE001
         text = "<sanitize-failed>"
     if len(text) > max_length:

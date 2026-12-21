@@ -25,6 +25,20 @@ def test_sanitize_text_redacts_credentials():
     assert "<redacted>" in cleaned
 
 
+def test_sanitize_text_redacts_path_tokens_and_ticket():
+    raw = (
+        "/api/v1/public-workspace/MToxMjM6MTc5.abcDEF123/index.html "
+        "/api/v1/public-sites/deadbeef0123456789abcdef01234567 "
+        "ws://localhost:8000/ws/agent_status?ticket=tkt-123456"
+    )
+    cleaned = crash_report.sanitize_text(raw)
+    assert "MToxMjM6MTc5.abcDEF123" not in cleaned
+    assert "deadbeef0123456789abcdef01234567" not in cleaned
+    assert "tkt-123456" not in cleaned
+    assert "/api/v1/public-workspace/<redacted-token>/index.html" in cleaned
+    assert "/api/v1/public-sites/<redacted-token>" in cleaned
+
+
 def test_record_crash_writes_sanitized_json_and_prunes(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(settings, "crash_report_dir", str(tmp_path))
     monkeypatch.setattr(settings, "crash_report_url", "")
