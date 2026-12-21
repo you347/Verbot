@@ -333,3 +333,98 @@ CSP 关键取舍：`script-src 'self'`（阻断内联脚本与 `eval`，这是 X
 | 风险边界 | 密钥材料编译在 class 内，属「提高提取成本」的混淆而非强保密；授权码随包分发意味着有能力者仍可逆向取出，应使用**专用发件邮箱**并定期轮换授权码 | — |
 | Python 源码隐藏 | 便携包只保留 `.pyc`（154 个）并删除 `.py`（169 个文件 → 154 pyc + 15 个数据文件）；`.pyc` 仍可被专业工具反编译，只能阻断普通查看 | `scripts/pack-portable.ps1` |
 | 验证 | `MailSecretCipherTest`（Python 加密 ↔ Java 解密 fixture）、`MailConfigTest`（文件优先 / 环境回退 / 写入发送器）共 **5 passed**；staging 用自带 Python 导入冒烟通过（任务 22 / 回调 6 条路由）；打包 dry-run 生成的密文可正确还原邮箱与授权码且无 CR 污染 | 同上 |
+
+---
+
+## 十二、2026-12-21 全项目复审（HEAD `3d364bb`）
+
+> 范围：当前工作区全量代码（Java / Python / Vue+React / Tauri / 脚本与配置），重点复核 2026-12-16 之后新增的学习适应（LA-*）、多文件夹项目、混合检索关系等提交。
+> 方法：`TRAE-security-review` 的 source→sink 证据门槛 + `security-best-practices` 的 FastAPI / Vue 规范；只报告可由仓库代码直接证实的项，未改任何代码。
+> 说明：§九–§十一 已修复项本轮逐条复核，**未回退**；下文只列当前仍存在或新发现的问题。
+
+### 12.1 本轮发现（按严重度排序）
+
+| # | Category | Title | Severity | Confidence | Evidence (Source → Sink) | Recommendation | Location |
+|---|---|---|---|---|---|---|---|
+| 1 | session_lifecycle | Python 语音通道接受无 `exp` 的用户 JWT，登出/改密/账号禁用/2 小时过期后仍长期有效 | MEDIUM | 0.92 | 用户 JWT（localStorage / `?token=`）→ `voice.py require_jwt_user` → `ws.py validate_token` 仅在 `exp` 存在时校验；而 Java 用 `StpLogicJwtForSimple` 签发的 JWT 载荷只有 `loginType/loginId/rnStr`（已反编译 sa-token-jwt 1.46.0 确认无 `exp`）→ 无限期通过 | 在 JWT 载荷写入 `exp`（Sa-Token extra payload）并让 Python 强制要求 `exp`；或 Python 侧对 `loginId` 回查 Sa-Token 会话/Redis 吊销状态；至少把缺失 `exp` 从「跳过」改为「拒绝」 | [`ai-python/app/routers/ws.py:[263, 294]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/routers/ws.py#L263-L294)、[`ai-python/app/routers/voice.py:[99, 140]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/routers/voice.py#L99-L140) |
+| 2 | secrets_in_url | 流式语音 WS 仍把长期 JWT 放在 `?token=` 查询串（与 agent_status 的一次性 ticket 设计不一致） | MEDIUM | 0.95 | 前端/客户端连接 `/ws/voice_stream?token=<JWT>` → `voice.py` 直接 `query_params.get("token")` → `validate_token` 放行；URL 会进入反代/访问日志与浏览器历史，叠加 #1 后等同永久凭据 | 复用 Java `POST /api/v1/ws-ticket`（scope=ws 一次性 ticket + Redis `SET NX EX`），与 `/ws/agent_status` 同一校验路径；迁移期可保留 `?token=` 开关默认关闭 | [`ai-python/app/routers/voice.py:[354, 379]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/routers/voice.py#L354-L379) |
+| 3 | desktop_ipc_trust | Tauri 发布构建仍开启 `withGlobalTauri`，且把 `localhost:5175` 任意本机服务当作可信 IPC 来源 | MEDIUM | 0.85 | 任意本机进程先占用 5175 → 内嵌服务绑定失败后直接复用该服务（`lib.rs`）→ WebView 加载攻击者页面，而 `capabilities/default.json` 的 `remote.urls` 信任 `localhost:5175/*` → 页面获得 `dialog:allow-open`、`open-in-explorer`、`open-preview-window`、桌宠控制等 IPC；同时 `withGlobalTauri` 让任何前端 XSS 可直接摸到 `window.__TAURI__` | 发布构建关闭 `withGlobalTauri`（改用 `@tauri-apps/api` 按需导入）；内嵌服务改用随机端口 + 启动握手 token，或使用自定义协议，不再信任固定 5175；仅对自身页面来源授予能力 | [`desktop/src-tauri/tauri.conf.json:[12, 17]`](file:///c:/Users/Lenovo/Desktop/Verbot/desktop/src-tauri/tauri.conf.json#L12-L17)、[`desktop/src-tauri/capabilities/default.json:[10, 15]`](file:///c:/Users/Lenovo/Desktop/Verbot/desktop/src-tauri/capabilities/default.json#L10-L15)、[`desktop/src-tauri/src/lib.rs:[132, 155]`](file:///c:/Users/Lenovo/Desktop/Verbot/desktop/src-tauri/src/lib.rs#L132-L155) |
+| 4 | sensitive_data_exposure | `file_read` 工具本身没有敏感文件兜底，仅依赖可关闭/可 shadow 的 AG 权限策略 | LOW | 0.85 | Agent 传入工作区内 `.env` / `*.pem` / `*.key` / `credentials*` / `.ssh/id_rsa` → `file_tools.file_read` 只做白名单根 + 扩展名黑名单 + 大小校验，直接读入并交给模型；同仓 `context/security.py`、`code_tools._is_secret_file`、`context/index.py` 都有各自敏感文件过滤，唯独 `file_read` 没有；当 `AG_PERMISSION_ENABLED=false` 或 `AG_PERMISSION_ENFORCE_MODE=shadow` 时策略层不拦截 | 在 `file_read`（及 `office_read`）入口复用 `context/security.is_sensitive_relpath`，命中即拒绝；保留 AG 策略作为第二层而不是唯一层 | [`ai-python/app/tools/file_tools.py:[373, 446]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/tools/file_tools.py#L373-L446)、[`ai-python/app/core/config.py:[613, 615]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/core/config.py#L613-L615) |
+| 5 | idor | `/api/v1/voice/wake/last` 读取全局 Redis 键，未按登录用户隔离 | LOW | 0.85 | 任意登录用户轮询该端点 → `redis.get("verbot:wake:last")` → `DELETE` 取走并返回 `text`（唤醒后的语音指令原文）；键由 `publish_utterance` 写入，不含 `user_id`，只按全局配置 `verbot_wake_user_id` 建任务 | 把键改为 `verbot:wake:last:{user_id}` 或载荷写入 `user_id` 并在端点比对 `identity.user_id`；非该用户直接返回 `null` | [`ai-python/app/routers/voice.py:[209, 262]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/routers/voice.py#L209-L262)、[`ai-python/app/services/wake.py:[48, 48]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/services/wake.py#L48-L48)、[`ai-python/app/services/wake.py:[406, 410]`](file:///c:/Users/Lenovo/Desktop/Verbot/ai-python/app/services/wake.py#L406-L410) |
+| 6 | weak_crypto | 6 位验证码只存无盐 SHA-256（既有 L-04，仍未处理） | LOW | 0.95 | 验证码生成 → `HashUtils.sha256Hex(code)` 入库 → 库泄露后 10^6 空间可离线瞬间穷举；虽 5 分钟 + 5 次失败限制已大幅降低现实风险 | 改为 `HMAC-SHA256(server_secret, code)` 或 bcrypt/Argon2 后再入库，保持常量时间比较 | [`backend-java/src/main/java/com/verbot/auth/service/VerificationCodeServiceImpl.java:[91, 97]`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/java/com/verbot/auth/service/VerificationCodeServiceImpl.java#L91-L97) |
+| 7 | insecure_default_config | `application.yml` 默认激活 `dev` profile（0.0.0.0 监听 + SQL 参数 stdout 日志 + 默认库口令） | LOW | 0.90 | 未显式传 `--spring.profiles.active=prod` 直接 `java -jar` → dev profile 生效：无 `server.address`（默认全部网卡）、MyBatis `StdOutImpl` 把参数写入日志、数据源回退 `verbot123`；便携启动器与 Dockerfile 已切 prod，但默认值仍是 fail-open | 把 `spring.profiles.active` 默认值改为 `prod`，开发脚本显式传 `--spring.profiles.active=dev`；dev 的 SQL 日志与默认口令仅保留在开发 profile 内 | [`backend-java/src/main/resources/application.yml:[24, 26]`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/resources/application.yml#L24-L26)、[`backend-java/src/main/resources/application-dev.yml:[17, 18]`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/resources/application-dev.yml#L17-L18) |
+
+### 12.2 关键证据说明
+
+**#1 / #2 用户侧 JWT 生命周期（Python 语音通道）**
+
+- Java 侧 `SaTokenJwtConfig` 注册 `StpLogicJwtForSimple`（[`SaTokenJwtConfig.java:23-26`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/java/com/verbot/common/config/SaTokenJwtConfig.java#L23-L26)），`AuthServiceImpl.login/register` 调用 `StpUtil.login(userId)` 签发 JWT。反编译本地 `sa-token-jwt-1.46.0.jar` 确认 `StpLogicJwtForSimple.createTokenValue` 走 `SaJwtUtil.createToken(loginType, loginId, extraData, key)`，`SaJwtTemplate.createToken` 只写入 `loginType / loginId / rnStr`（+ 调用方 extra），**不写 `exp`**。
+- Python `validate_token` 第 283-291 行：`exp = payload.get("exp"); if exp is not None: ...`——缺失即视为不过期；`voice.py` 的 `require_jwt_user`（HTTP ASR/TTS/wake）与 `voice_stream_endpoint`（WS）都走这一函数，且 Python 不查询 Sa-Token 服务端会话。
+- 结果：Java 侧 2 小时超时、登出、改密、重置、禁用、注销对 Python 语音端点全部不生效；只要拿到一次 token（`localStorage` 或 `?token=` 日志），即可无限期调用计费 ASR/TTS 并读取 `/wake/last` 的语音指令文本。`voice.py` 文件头注释写「再校验 `exp`」，说明作者预期 `exp` 存在，与真实签发载荷不一致。
+- 另：`ws.py` 的 `validate_ws_ticket` 强制要求 `exp/scope/jti`，ticket 路径是安全的；问题仅在 `validate_token` 旧路径，但该路径是 `/api/v1/voice/*` 与 `/ws/voice_stream` 的唯一鉴权。
+
+**#3 Tauri 本地信任链**
+
+- `tauri.conf.json` 仍 `"withGlobalTauri": true`（第 13 行）；CSP 已按 §九 收紧，能阻断内联脚本，但不能消除「固定 5175 被其它本机进程抢占」的窗口：`lib.rs` 在 `Server::http("127.0.0.1:5175")` 失败时直接 `return` 复用现有服务，随后 `WebviewUrl::External("http://localhost:5175/login")` 加载的页面命中 `capabilities/default.json` 的 `remote.urls`，继承全部桌面能力。
+- 桌面端同机多进程是本地攻击面；被授予的 `open_preview_window` 可创建任意 http/https 窗口，`dialog:allow-open` 可诱导选择文件，`open_in_explorer` 可打开任意已存在目录，桌宠 IPC 可覆盖/移动窗口。
+
+**#4 敏感文件策略不一致**
+
+- 同仓基线：`context/security.py:42-63` 定义 `.env*`、`credentials*`、`secrets*`、`*.pem/*.key/*.p12/*.jks/*.sqlite/*.db`、`.ssh`；`context/index.py:308`、`context/rules.py:118`、`code_tools.py:85-89`（grep/code_search）都调用同一判定。
+- `file_tools.file_read` 路径上没有该判定：只经 `resolve_safe_path`（根白名单）→ `assert_file_type_allowed`（`.exe/.bat/...` 黑名单）→ 大小限制 → 读内容。AG 权限策略默认 `enabled=true / enforce` 时会以 `builtin:secret` 拒绝，但该策略是运行时可关闭/可 shadow 的开关（`config.py:613-615`），且 `file_read` 若被直接调用（非 orchestrator 路径）也不经过策略。
+
+**#5 wake 全局键**
+
+- `voice.py:209-262` 的 `get_last_wake` 仅要求 `Depends(require_jwt_user)`，不比对 `identity.user_id`；`wake.py:406-410` 写入的 payload 为 `{text, matched, at}`，无用户字段。桌面单用户场景影响有限，但项目自身把「多用户数据隔离」列为硬约束（`AuthServiceImpl` 注释、`doc/安全沙箱设计.md §六`），多账号部署时构成横向读取。
+
+### 12.3 可优化 / 加固清单（非直接漏洞，按收益排序）
+
+1. **默认 profile 反转**：见 #7；同时建议 `scripts/dev.ps1` 显式传 `--spring.profiles.active=dev`，让「裸跑 jar」默认安全。
+2. **Tauri 预览窗口 URL 校验**：[`frontend/src/views/PreviewWindow.vue:121`](file:///c:/Users/Lenovo/Desktop/Verbot/frontend/src/views/PreviewWindow.vue#L121) 直接 `<iframe :src="url">`，`url` 来自 `route.query.url`；建议前端同样只允许 `http/https` 并加 `sandbox="allow-scripts allow-forms allow-popups"`（不含 `allow-same-origin`），与 Rust 侧 `open_preview_window` 的白名单一致。
+3. **`ClientIpResolver` 信任范围**：[`ClientIpResolver.java:26-28`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/java/com/verbot/common/security/ClientIpResolver.java#L26-L28) 默认把 `10/8、172.16/12、192.168/16` 全部视为可信代理；若 Java 被错误暴露到局域网（非默认，默认只绑 127.0.0.1），攻击者可伪造 `X-Forwarded-For` 绕过 IP 维度登录/验证码限流。建议容器部署时把 `verbot.security.trusted-proxies` 收敛为实际反代 IP，并在 `deploy/.env.example` 说明。
+4. **设备码端点限流与清理**：[`DeviceAuthorizationServiceImpl.java:92-108`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/java/com/verbot/auth/service/DeviceAuthorizationServiceImpl.java#L92-L108) 的 `POST /api/v1/auth/device/code` 免登录且无速率限制/过期行清理，可被刷表；建议按 IP 限流 + 定期清理 `expired/consumed` 行。
+5. **预览票据 TTL**：`WorkspacePreviewTokenService` 默认 12 小时（`application.yml:195`），建议缩短到 10–30 分钟并按需续签（既有 L-06）。
+6. **Java 侧内部密钥分域**：Python 侧已按任务/回调拆两把钥匙，但 Java 侧 `/api/v1/callback/**` 与 `/api/v1/internal/**` 仍共用一把 `verbot.internal-key`（`InternalKeyConfig.java`）；可沿用同一拆分方式再加一把内部命令钥匙，减少回调密钥泄露后的横向影响。
+
+### 12.4 核验与修复状态（2026-12-21，ADR v1.18 D74-D79）
+
+> 处置：全部 7 项 + §12.3 第 1/2/3/4/6 项已修复并回归；其余（第 5 项预览票据 TTL 等）保留后续项。实现与决策见 `doc/架构决策记录.md` §16.12。
+
+| 项 | 核验结论 | 修复摘要 | 验证 |
+|---|---|---|---|
+| #1 JWT 无 `exp`/不吊销 | **确认**（运行时解码 JWT 无 `exp`，`validate_token` 放行） | Java JWT extra 写 `exp=now+7200`；Python 强制 `exp` + `POST /api/v1/internal/auth/introspect` 回查（登出/改密/禁用立即失效，异常 fail-closed） | Python 单测 3 例；真实烟测 `login-jwt-exp-introspect-voice-ticket`、`logout-revocation-introspect`；实测登出后 `active=false` |
+| #2 流式语音 `?token=` | **确认** | 新增 `POST /api/v1/voice-ticket`（`scope=voice_stream`，≤60s 一次性）；前端 `fetchVoiceTicket()` + `?ticket=`；旧 `?token=` 默认拒绝（`VOICE_STREAM_ALLOW_JWT_QUERY=true` 仅迁移） | Python/Java 票据作用域测试、前端 `v2a6`/`streaming-dictation` 测试；真实烟测票据载荷校验 |
+| #3 Tauri 信任链 | **确认**（CSP 已修仍存在） | `withGlobalTauri=false` + `frontend/src/api/tauri.ts`（`@tauri-apps/api` 模块导入）迁移 7 处调用；release `lib.rs` 独占 5175、被占即退出（不再复用外部服务）；仅 debug 保留 Vite 复用 | 前端 type-check/build、受影响用例；`cargo check` 通过 |
+| #4 `file_read` 敏感文件 | **确认** | `file_read`/`file_write`/`office_tools` 统一复用 `is_sensitive_relpath` 兜底（403），独立于 AG 权限策略 | Python `test_tools_file.py` 新增 2 例（读写敏感文件矩阵 + 正常文件放行） |
+| #5 `wake/last` 全局键 | **确认** | 唤醒载荷写入 `user_id`；端点仅归属用户可取，非归属返回 null 且不消费；缺失 `user_id` 任何人不可取 | Python `test_wake_endpoint.py` 新增隔离用例；原有消费语义保持 |
+| #6 验证码裸 SHA-256 | **确认** | `HMAC-SHA256(server_secret, code)` 入库/校验（`VERBOT_VERIFICATION_CODE_SECRET` 优先回退 `JWT_SECRET`，缺省 fail-closed）；注入脚本同步 HMAC | Java `VerificationCodeServiceImplTest` 更新并通过；真实烟测手机验证码登录通过 |
+| #7 默认 profile `dev` | **确认** | `application.yml` 默认 `prod`；`stack.ps1`/`verify-runtime.ps1`/gate 脚本显式 dev；README 同步 | Java 全量测试通过；本地服务以显式 dev 重启验证 |
+| §12.3-1 默认 profile | 已并入 #7 | 同上 | 同上 |
+| §12.3-2 PreviewWindow iframe | **确认** | iframe 加 `sandbox="allow-scripts allow-forms allow-popups"`（不含 `allow-same-origin`）+ `referrerpolicy`；`sanitize_preview_url` 仅允许 http/https | 前端 `preview-window-sandbox.spec.ts` |
+| §12.3-3 trusted-proxies | **确认** | 默认收敛为 `127.0.0.1/32,::1/128`；`VERBOT_TRUSTED_PROXIES` 显式声明并同步 `deploy/.env.example` | Java `ClientIpResolverTest` 新增默认回环用例 |
+| §12.3-4 设备码限流清理 | **确认** | 按 IP 20 次/分限流（42901）；创建时清理超过 24h 宽限的过期记录（单批 200） | 代码评审 + Java 全量测试 |
+| §12.3-6 Java 内部钥匙分域 | **确认** | 入站 `/api/v1/internal/**` 任务域、`/api/v1/callback/**` 回调域两把密钥（域钥配置后主钥失效）；Python 出站按路径选钥 | 单测 + 真实烟测域密钥全链路；实测回调钥调 `/internal/**` 返回 401 |
+| §12.3-5 预览票据 TTL | 未在本轮范围 | 保留后续项（当前 12h，可评估缩短/续签） | — |
+7. **前端 token 存储**：M-02 仍在 `localStorage`；在 CSP 已收紧的基础上，后续可迁移到 HttpOnly Cookie + CSRF 或内存持有 + 静默刷新。
+8. **`FileController.browse` 多用户边界**：默认允许浏览 `user.home` 下的目录（仅目录名、隐藏目录跳过）；桌面单用户可接受，多用户部署建议按用户隔离或收敛到工作区根。
+9. **`MailSecretCipher`**：硬编码密钥材料是产品决策（§11.7 已登记）；建议保持专用发件邮箱并定期轮换授权码，或在下一版改为安装期生成的机器绑定密钥。
+10. **依赖治理**：`pip-audit` 当前忽略的 8 个 chromadb/orjson 告警无上游修复，建议在 CI 中保留登记并在上游发版后移除；`npm audit --omit=dev` 已阻断 high。
+11. **`file_write` 覆盖敏感文件**：AG 策略对工作区内 `.env`/`.git`/`.ssh`/脚本写入为 ASK，但 `file_write` 自身同样无敏感名兜底；与 #4 一并补齐更稳。
+12. **`/health` 信息面**：Python `/health` 未鉴权返回版本、endpoint、effects 计数、tool_binding_gaps；默认只绑 127.0.0.1 可接受，若暴露到内网建议裁掉诊断字段。
+
+### 12.4 本轮复核确认仍然有效的控制（未回退）
+
+- 沙箱：`runner.py` 仍为 `--network=none`（联网分支不挂宿主目录）、`--read-only`、`--cap-drop=ALL`、`--no-new-privileges`、`--pids-limit`、`--user=1000:1000`；工作区与新增关联文件夹均 `:ro`，仅 `/output` 可写；Docker 不可用 fail-closed（503）。
+- 路径与越权：`WorkspacePathGuard`（Java）拒绝 UNC、盘符相对、symlink/junction、系统/敏感根与跨用户 home；`WorkspaceFileAccess` 对公开预览/站点仍做 realpath 越界校验；新增多文件夹经 `WorkspacePathResolver → WorkspacePathGuard` 校验后才落库。
+- 注入面：本轮新增 Java SQL（`LearningMetricsRepository`、`MemoryRelationRepository`、`GlobalMemoryAuthorityRepository`）全部参数化，`IN` 占位符由整数集合生成、表名来自固定常量；Python 新增 SQL 仍为命名参数；未见 `shell=True`/`eval`/`pickle`/`yaml.load` 新用法。
+- 鉴权：用户侧 `Sa-Token` 拦截器 + `X-Internal-Key` 常量时间比较、密钥空即拒绝；Python 内部接口来源限制（回环/私网）+ 任务/回调双钥匙；WS ticket 一次性 `SET NX EX`、Origin 白名单、`alg=none` 拒绝、fail-closed 验签；验证码一次性核销、5 次失败上限、60 秒间隔、IP/账号锁定；密码策略 `PasswordPolicy` 8–64 + 弱口令表。
+- 前端/公开渲染：仍无 `v-html`；HTML 预览 iframe 均不含 `allow-same-origin`；公开工作区/站点响应带 `sandbox` CSP + `nosniff`；`FileTypePolicy` 白名单 + 魔数校验，SVG/HTML 不在 inline 列表。
+- 新学习链路：`LearningFeedbackService` / `LearningMemoryRelationService` / `SkillDraftService` 均校验任务/Agent/用户归属与来源记忆可见性，`required_tools ⊆ Agent 可用工具`，`delta` 限幅，幂等键防重放；默认开关关闭的功能零写入。
+- 依赖与凭据：`.env` 未入库、`scripts/.api-key-secret.local` 已被 `.gitignore` 忽略且未被跟踪；便携启动器为每次安装生成随机 `JWT_SECRET` / 三把内部钥匙；CI 已含 `npm audit --omit=dev` 阻断与 `pip-audit`。
+
+### 12.5 验证边界
+
+- 本次为静态审计 + 对本地 `sa-token-jwt-1.46.0.jar` 的反编译核对；未启动服务做运行时渗透，未重跑全量测试。
+- #1 的「Sa-Token JWT 无 `exp`」结论来自 jar 字节码；若后续升级 Sa-Token 或改为 `StpLogicJwtForMixin`（会写 `eff`），需重新核对 `validate_token` 的兼容逻辑。
+- #3 的 5175 抢占为本地竞态，是否可利用取决于目标机是否存在恶意本机进程；#4 的实际拦截效果取决于 `AG_PERMISSION_ENABLED` / `AG_PERMISSION_ENFORCE_MODE` 的运行配置。
+- 本轮未对第三方依赖做在线 CVE 复查（沿用 CI 的 `npm audit` / `pip-audit` 结果）。

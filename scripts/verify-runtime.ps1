@@ -251,9 +251,12 @@ function Start-JavaService {
     $prevMysqlPwd = $env:MYSQL_PASSWORD
     $prevMysqlHost = $env:MYSQL_HOST
     $prevMysqlPort = $env:MYSQL_PORT
+    $prevProfile = $env:SPRING_PROFILES_ACTIVE
     $env:MYSQL_PASSWORD = if ($prevMysqlPwd) { $prevMysqlPwd } else { 'verbot123' }
     $env:MYSQL_HOST = 'localhost'
     $env:MYSQL_PORT = '3307'
+    # 安全默认 prod（#7）后，本地开发/验证脚本需显式指定 dev
+    $env:SPRING_PROFILES_ACTIVE = 'dev'
     $env:VERBOT_TASK_RUN_WATCHDOG_INITIAL_DELAY_MS = '1000'
     $env:VERBOT_TASK_RUN_WATCHDOG_SCAN_INTERVAL_MS = '2000'
     try {
@@ -273,6 +276,8 @@ function Start-JavaService {
         else { $env:MYSQL_HOST = $prevMysqlHost }
         if ($null -eq $prevMysqlPort) { Remove-Item Env:\MYSQL_PORT -ErrorAction SilentlyContinue }
         else { $env:MYSQL_PORT = $prevMysqlPort }
+        if ($null -eq $prevProfile) { Remove-Item Env:\SPRING_PROFILES_ACTIVE -ErrorAction SilentlyContinue }
+        else { $env:SPRING_PROFILES_ACTIVE = $prevProfile }
     }
     if (-not (Wait-Port -Port 8082 -TimeoutSec 180)) {
         throw "Java did not listen on :8082 within 180s; see $errLog"

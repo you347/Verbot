@@ -629,14 +629,25 @@ def probe_user_token(client: Any, token: str) -> int:
 
 def login_with_injected_code(client: Any, port: int, mysql_password: str,
                              phone: str, user_id: int) -> str:
-    """向临时库存入一次性登录验证码，再走产品手机验证码登录（无宿主凭据）。"""
+    """向临时库存入一次性登录验证码，再走产品手机验证码登录（无宿主凭据）。
+
+    安全修复 #6：Java 验证码已改为 HMAC-SHA256(server_secret, code) 入库；
+    注入摘要必须使用 Java 同一密钥（VERBOT_VERIFICATION_CODE_SECRET 优先，否则 JWT_SECRET）。
+    """
+    import hmac
+    import os
+
+    secret = (os.getenv("VERBOT_VERIFICATION_CODE_SECRET") or os.getenv("JWT_SECRET") or "").strip()
+    if not secret:
+        raise GateError("验证码注入需要 VERBOT_VERIFICATION_CODE_SECRET 或 JWT_SECRET")
     code = f"{secrets.randbelow(1_000_000):06d}"
+    digest = hmac.new(secret.encode("utf-8"), code.encode("utf-8"), hashlib.sha256).hexdigest()
     db_execute(
         port, mysql_password,
         "INSERT INTO verification_codes (user_id,target,target_type,scene,code_hash,"
         "expires_at,used,attempts,created_at,updated_at)"
         " VALUES (%s,%s,'phone','login',%s,DATE_ADD(NOW(),INTERVAL 5 MINUTE),0,0,NOW(),NOW())",
-        (user_id, phone, hashlib.sha256(code.encode("utf-8")).hexdigest()),
+        (user_id, phone, digest),
     )
     response = client.post(
         "/api/v1/auth/login",

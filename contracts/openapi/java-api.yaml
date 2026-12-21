@@ -601,6 +601,41 @@ paths:
         '429':
           description: 申请过于频繁（业务码 42901）
 
+  /api/v1/voice-ticket:
+    post:
+      operationId: authIssueVoiceTicket
+      tags:
+        - auth
+      summary: 签发流式语音独立短期一次性 ticket（安全修复 #2）
+      description: |
+        前端连接/重连 `ws/voice_stream` 前调用；owner-only（需用户 JWT，未登录返回 40101）。
+        与 `/api/v1/ws-ticket` 同形（`{ ticket, expires_in }`）但 **scope=voice_stream**，
+        与 `scope=ws`（agent_status）不可互换；TTL 硬钳制 ≤60 秒、可选 Origin 绑定、
+        Python 端 Redis 原子消费 jti 保证一次性。URL 不再携带长期用户 JWT。
+        旧 `ws/voice_stream?token={JWT}` 默认拒绝（`VOICE_STREAM_ALLOW_JWT_QUERY=true` 仅作迁移开关）。
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: header
+          name: Origin
+          required: false
+          schema:
+            type: string
+          description: 浏览器自动携带；提供时写入 ticket，Python 握手时要求 Origin 一致
+      responses:
+        '200':
+          description: 签发成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WsTicketResponse'
+        '401':
+          description: 未登录或 Token 失效（业务码 40101）
+        '403':
+          description: 账号已被禁用（业务码 40301）
+        '429':
+          description: 申请过于频繁（业务码 42901）
+
   # ===========================================================================
   # 三、用户设置接口（tag: user）
   # ===========================================================================
@@ -7347,6 +7382,44 @@ paths:
   # 十六、Python -> Java 内部命令通道（唤醒回落）
   # 挂载于 /api/v1/internal/**，由 X-Internal-Key 拦截器鉴权，与用户侧 JWT 通道分离。
   # ===========================================================================
+  # ---------------------------------------------------------------------------
+  # 安全修复 #1：用户 JWT 吊销状态回查（Python 语音侧调用）
+  # ---------------------------------------------------------------------------
+  /api/v1/internal/auth/introspect:
+    post:
+      operationId: internalAuthTokenIntrospect
+      tags:
+        - internal
+      summary: 登录态回查（本地验签 + exp 之后确认会话未被登出/改密/禁用）
+      description: |
+        Python 语音侧在验证用户 JWT 签名与 exp 后调用；请求 `{user_id, token}`，
+        返回 `{active}`（不回显 token/用户详情）。Java 用 Sa-Token 服务端会话（Redis）
+        确认令牌未过期且未被登出/改密/踢出，并校验用户状态正常。
+        `active=false` → Python 返回 401；本端点不可用/异常 → Python fail-closed（503）。
+        X-Internal-Key 鉴权（任务域密钥优先，未配置域密钥回退主密钥）。
+      security:
+        - internalKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalTokenIntrospectRequest'
+      responses:
+        '200':
+          description: 回查结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InternalTokenIntrospectData'
+        '401':
+          description: 内部密钥缺失或不匹配
+
   # ---------------------------------------------------------------------------
   # V2-A1（additive）：审批请求注册（Python -> Java，X-Internal-Key，幂等）
   # ---------------------------------------------------------------------------
@@ -19623,6 +19696,26 @@ components:
         reason:
           type: string
           nullable: true
+
+    InternalTokenIntrospectRequest:
+      type: object
+      description: Python -> Java 登录态回查请求（安全修复 #1）
+      required:
+        - user_id
+        - token
+      properties:
+        user_id:
+          type: integer
+          format: int64
+        token:
+          type: string
+
+    InternalTokenIntrospectData:
+      type: object
+      description: 登录态回查结果（仅 active 布尔）
+      properties:
+        active:
+          type: boolean
 
     CallbackMemoryRelationItem:
       type: object

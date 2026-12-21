@@ -57,6 +57,15 @@
 | `memory_relations` 可选图谱 | Python `MEMORY_RELATIONS_ENABLED` + Java `MEMORY_RELATIONS_ENABLED`（`MEMORY_RELATIONS_ROUTE_WEIGHT=0.5` / `MEMORY_RELATIONS_TOP_K=20`） | `false` | **off** | LA-13：Reflect v3 可选 `relations` 经 Java 回调写 `memory_relations`；混合检索开启时经 Java expand 做 1 跳扩展作为 RRF 第 3 路；关闭时零调用零变化，失败仅降级该路（`relation_degraded=relations_unavailable`） |
 | ag_context 多根收集 | 复用 `ag_context_enabled` | `false` | **off** | LA-13：多文件夹时主根优先、`extra_roots` 共享总预算并带关联文件夹标题/citation 前缀；单根输出不变 |
 | 容器关联文件夹只读挂载 | 无新开关（随多文件夹 + 沙箱执行） | — | on | LA-13：关联文件夹挂到 `/workspace_ro/1..8:ro`（上限 8），路径自动映射；`code_exec`/`shell_exec` 同步与后台 Job 均支持；单文件夹 argv 逐字节不变 |
+| 语音 JWT 过期 + 吊销回查（D74） | 无开关（强制） | — | on | Java JWT 写 `exp=now+7200`；Python 语音 HTTP/WS 强制 `exp` 并通过 `POST /api/v1/internal/auth/introspect` 回查会话（登出/改密/禁用→401；回查不可用→503 fail-closed）；缺失 `exp` 一律拒绝 |
+| 语音流独立短票（D75） | Python `VOICE_STREAM_ALLOW_JWT_QUERY`（另 `WS_ALLOW_JWT_QUERY`） | `false` | **off（旧 token 兼容）** | 默认走 `POST /api/v1/voice-ticket`（scope=voice_stream，≤60s 一次性，Redis 原子消费）；旧 `?token=JWT` 仅迁移开关临时放行 |
+| Tauri 桌面信任链（D76） | 构建配置（无运行时开关） | release fail-closed | on | `withGlobalTauri=false` + `api/tauri.ts`（`@tauri-apps/api` 模块导入）；release 独占 5175、端口被占拒绝启动窗口；debug 保留复用 Vite |
+| 验证码 HMAC（D78） | Java `VERBOT_VERIFICATION_CODE_SECRET`（回退 `JWT_SECRET`） | 复用 JWT 密钥 | on | 验证码入库/校验 HMAC-SHA256；密钥缺失拒绝收发；历史 5 分钟内裸哈希验证码失效 |
+| 可信代理收敛（D79） | Java `VERBOT_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | on | 默认只信回环；容器/反代通过 env 显式声明代理网段，防伪造 XFF 绕过限流 |
+| Java 默认 profile（D78） | `SPRING_PROFILES_ACTIVE` | `prod` | on | 裸跑默认 prod（127.0.0.1/无 SQL 日志/口令 fail-closed）；`stack.ps1`、`verify-runtime.ps1`、gate 脚本显式 dev |
+| Java 入站内部密钥分域（D79） | `VERBOT_INTERNAL_KEY_TASK` / `VERBOT_INTERNAL_KEY_CALLBACK` | 留空回退 `VERBOT_INTERNAL_KEY` | on（回退兼容） | Java `/api/v1/internal/**` 用任务域钥、`/api/v1/callback/**` 用回调域钥；两把都配置后主钥不再万能；Python 出站按路径选钥 |
+| 设备码限流与清理（D79） | 固定策略（无开关） | — | on | `/api/v1/auth/device/code` 按 IP 20 次/分限流（42901）；创建时清理超过 24h 的过期记录（单批 200） |
+| PreviewWindow sandbox（D79） | 无开关 | — | on | iframe `sandbox="allow-scripts allow-forms allow-popups"`（不含 allow-same-origin）+ 仅 http/https URL 白名单 |
 
 ## 说明与边界
 

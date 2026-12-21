@@ -16,7 +16,7 @@
 |---|---|
 | WebSocket **服务** | **唯一**：Python（FastAPI，端口 8000）。**Java 侧不提供任何 WebSocket 端点**；SpringBoot（端口 8082）只提供 HTTP REST |
 | 端点 1 · 状态推送 | `ws://localhost:8000/ws/agent_status?ticket={ticket}`（V2-A6 起；旧 `?token={JWT}` 默认拒绝，见 §2） |
-| 端点 2 · 流式音频（**P2 新增**） | `ws://localhost:8000/ws/voice_stream?token={JWT}` |
+| 端点 2 · 流式音频（**P2 新增**；#2 起改票据） | `ws://localhost:8000/ws/voice_stream?ticket={ticket}` |
 | 说明 | Java 与前端之间、Java 与 Python 之间全部走 HTTP REST |
 
 > 依据《架构决策记录》**D3**：「WebSocket 端点只保留 Python 8000 一个，Java 不提供 WS。」
@@ -54,7 +54,11 @@
 
 > 依据《通信协议设计.docx》3.1 与第七章通信安全设计（WebSocket 劫持防护：Origin 头校验 + JWT Token 验证）；
 > V2-A6 卡 `doc/电子规划/ag/cards/V2-A6-WS-TICKET-PRIVACY.md` §4.1/§4.2（ticket 替代 URL JWT，Origin 保持最先）。
-> `ws/voice_stream` 端点的鉴权不在 V2-A6 白名单内，仍沿用其既有 `token` 方式（后续卡处理）。
+> **安全修复 #2（2026-12-21）**：`ws/voice_stream` 改用**独立语音短票**——前端连接/重连前
+> 调用 Java owner-only `POST /api/v1/voice-ticket`（响应同 `{ ticket, expires_in }`），
+> ticket 的 `scope=voice_stream`（与 `ws` 不可互换），TTL ≤60s、可选 Origin 绑定、一次性 jti；
+> URL 不再携带长期用户 JWT。旧 `?token={JWT}` 默认拒绝，仅 `VOICE_STREAM_ALLOW_JWT_QUERY=true`
+> 迁移开关临时放行（并要求 JWT 含未过期 `exp` + Java 登录态回查通过）。
 
 ---
 
@@ -359,7 +363,7 @@
 
 ### 5.7 `asr_partial` / `asr_final` / `asr_error` — 流式语音识别（**P2 新增**）
 
-> **所属端点**：`ws://localhost:8000/ws/voice_stream?token={JWT}`（**不是** `ws/agent_status`）。
+> **所属端点**：`ws://localhost:8000/ws/voice_stream?ticket={ticket}`（**不是** `ws/agent_status`；ticket 由 `POST /api/v1/voice-ticket` 签发）。
 > 引入依据：ADR **D31**（流式音频 WS 端点从 P1 移入 P2）、**D42**（WS 端点澄清）；
 > 落地任务见 `doc/电子规划/p2/P2落地设计.md` §3.3 与 T23。
 

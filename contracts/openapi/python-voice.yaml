@@ -25,15 +25,20 @@
 #    流式音频 WebSocket 端点【P2 新增】，见下方第 6 条。
 # 5) 底层通道：ASR / TTS 均走 DashScope 原生 WebSocket，【不能】复用 OpenAI 兼容客户端
 #    （百炼语音模型不在 OpenAI 兼容协议内，误用会直接失败，见 ADR §13）。
-# 6) 【P2 新增 2026-10-14，ADR v1.8】流式音频 WebSocket 端点
-#    `ws://localhost:8000/ws/voice_stream?token={JWT}` 的【权威定义在
+# 6) 【P2 新增 2026-10-14，ADR v1.8；安全修复 #2 更新 2026-12-21】流式音频 WebSocket 端点
+#    `ws://localhost:8000/ws/voice_stream?ticket={ticket}` 的【权威定义在
 #    contracts/ws/events.md §1 与 §5.7】（含上行帧格式，以及 asr_partial / asr_final /
 #    asr_error 三个下行事件）。OpenAPI 3.0 无法描述双向流式 WS，故本文件【不重复定义】，
 #    以免出现第二处真源。依据 ADR D31（流式端点从 P1 移入 P2）与 D42（WS 端点数量澄清）。
 #    落地任务见 doc/电子规划/p2/P2落地设计.md §3.3 与 T23。
-# 7) 【2026-10-28 新增】全局唤醒回落（契约 A）
+#    安全修复 #2 起：连接前先调用 Java `POST /api/v1/voice-ticket` 换独立语音短票
+#    （scope=voice_stream，≤60s 一次性），URL 不再携带长期用户 JWT；旧 `?token=`
+#    默认拒绝，仅 `VOICE_STREAM_ALLOW_JWT_QUERY=true` 迁移开关临时放行。
+# 7) 【2026-10-28 新增；安全修复 #1/#5 更新 2026-12-21】全局唤醒回落（契约 A）
 #    `GET /api/v1/voice/wake/last?since=<int 可选>`：把全局唤醒守护进程写到 Redis
 #    `verbot:wake:last` 的最近一次指令交给页面轮询取走；同样走用户侧 JWT（bearerAuth）。
+#    服务端回查 Java 登录态（登出/改密/禁用立即失效；回查不可用 fail-closed）。
+#    载荷必须含 `user_id` 且与当前登录用户一致，非归属用户返回 null 且不消费记录。
 #    【取走即消费】——同一条记录只返回一次，同一 since 重复轮询返回 null。
 #    页面没打开时的兜底不经过本接口：守护进程直接 POST Java 内部通道
 #    `/api/v1/callback/wake`（契约 B，X-Internal-Key），其定义在 java-api.yaml。
@@ -170,10 +175,16 @@ paths:
       operationId: voiceWakeLast
       tags:
         - voice
-      summary: 取走最近一次全局唤醒指令（无新数据返回 null）
+      summary: 取走最近一次归属当前用户的唤醒指令（无新数据/非本人返回 null）
       description: |
         全局唤醒守护进程（独立线程 + 独立事件循环）听到「你好，沃博特」并收到一句
-        指令后，把结果写到 Redis 键 `verbot:wake:last`；页面打开时由前端轮询本接口取走。
+        指令后，把结果写到 Redis 键 `verbot:wake:last`（载荷含 `user_id` 归属）；
+        页面打开时由前端轮询本接口取走。
+
+        归属隔离（安全修复 #5）：仅当载荷 `user_id` 与 JWT 当前用户一致才返回并消费；
+        非归属用户返回 null 且**不删除**该记录。缺少 `user_id` 的记录任何人不可取。
+        鉴权（安全修复 #1）：JWT 必须含 `exp` 且未过期，并通过 Java 登录态回查
+        （已登出/改密/禁用 → 401；回查不可用 → 503 fail-closed）。
 
         since 语义（客户端已消费的时间戳，Unix 秒）：
           - 无记录，或记录 `at <= since` → HTTP 200 + `null`（**不是 204**，前端 axios

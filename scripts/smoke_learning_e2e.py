@@ -5,7 +5,8 @@
 --------
 1. Java(8082) / Python(8000) 健康检查；
 2. 准备主文件夹 note.md（真实文件，供 file_read / ag_context 使用）；
-3. 通过 Python ``app.core.memory.write_agent_memory`` 写入两条私有记忆（含真实向量索引）；
+3. 经运行中的 Python 服务内部通信写回接口写入两条私有记忆（含真实向量索引，
+   避免烟测进程与服务的 Chroma 持久化目录跨进程冲突）；
 4. 手机验证码登录 demo 用户 → 创建 plan 任务（真实模型 qwen3.8-flash）→ 审批计划 → 等 done；
 5. 校验任务步骤与 ``reflection_completed`` 事件；
 6. 显式评价「有用」：断言 applied>0、重复提交 duplicate=true（Redis 召回映射 + 反馈通道）；
@@ -29,7 +30,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
@@ -97,42 +97,66 @@ def _wait_task(
     )
 
 
-def _seed_memories(workspace: Path, extra: Path) -> tuple[int, int]:
-    """写入两条私有记忆（真实向量索引）；返回 (memory_a_id, memory_b_id)。"""
-    os.environ.setdefault("MEMORY_FTS_ENABLED", "true")
-    os.environ.setdefault("MEMORY_HYBRID_MODE", "shadow")
-    os.environ.setdefault("MEMORY_RELATIONS_ENABLED", "true")
-    os.environ.setdefault("LEARNING_FEEDBACK_ENABLED", "true")
-    os.environ.setdefault("BAILIAN_EMBEDDING_ENABLED", "true")
+def _seed_memories(
+    client: httpx.Client,
+    python_url: str,
+    task_key: str,
+    mysql_port: int,
+    mysql_password: str,
+    run_tag: str,
+) -> tuple[int, int, str, str]:
+    """经运行中的 Python 服务写入两条带唯一实体的私有记忆；返回 (id_a, id_b, entity_a, entity_b)。
 
-    from app.core import memory as memory_module  # noqa: WPS433
+    不在此进程直接打开 Chroma：Chroma PersistentClient 不支持多进程共用持久化目录，
+    外部进程写入后服务端检索会短暂报 ``InternalError``。这里走 Python 内部
+    ``/api/v1/comm/messages``（write_back=true，由服务进程内写回 agent_memories + 向量索引），
+    并保持唯一实体后缀，避免历史烟测记忆在同实体 expand 中挤占 top_k。
+    """
+    entity_a = f"烟测周报流程{run_tag}"
+    entity_b = f"烟测源文件{run_tag}"
+    baseline_rows = db_query(
+        mysql_port,
+        mysql_password,
+        "SELECT COALESCE(MAX(id), 0) AS m FROM agent_memories WHERE user_id=1 AND agent_id=1",
+    )
+    baseline = int((baseline_rows[0] if baseline_rows else {}).get("m") or 0)
 
-    async def _write() -> tuple[int, int]:
-        first = await memory_module.write_agent_memory(
-            memory_module.AgentMemoryRecord(
-                user_id=1,
-                agent_id=1,
-                category="task_preference",
-                content="用户偏好周报流程使用 Markdown 表格，并在末尾列出源文件核对结果。",
-                source="manual",
-                confidence="high",
-                workspace_id=None,
-            )
+    texts = (
+        f"用户偏好{entity_a}使用 Markdown 表格，并在末尾列出{entity_b}核对结果。",
+        f"{entity_b}核对清单：周报数据必须标注来源与日期。",
+    )
+    for text in texts:
+        response = client.post(
+            f"{python_url}/api/v1/comm/messages",
+            headers={"X-Internal-Key": task_key},
+            json={
+                "sender_agent_id": 1,
+                "message_type": "completion_report",
+                "purpose": "烟测记忆种子",
+                "body": {"text": text},
+                "write_back": True,
+                "user_id": 1,
+            },
         )
-        second = await memory_module.write_agent_memory(
-            memory_module.AgentMemoryRecord(
-                user_id=1,
-                agent_id=1,
-                category="experience",
-                content="源文件核对清单：周报数据必须标注来源与日期。",
-                source="manual",
-                confidence="medium",
-                workspace_id=None,
+        if response.status_code != 200 or response.json().get("code") != 200:
+            raise GateError(
+                f"种子记忆写回失败：http={response.status_code} {response.text[:300]}"
             )
-        )
-        return int(first), int(second)
 
-    return asyncio.run(_write())
+    ids: list[int] = []
+    for entity in (entity_a, entity_b):
+        rows = db_query(
+            mysql_port,
+            mysql_password,
+            "SELECT id FROM agent_memories WHERE id>%s AND user_id=1 AND agent_id=1 "
+            "AND is_deleted=0 AND content LIKE %s ORDER BY id DESC LIMIT 1",
+            (baseline, f"%{entity}%"),
+        )
+        memory_id = int((rows[0] if rows else {}).get("id") or 0)
+        if memory_id <= baseline:
+            raise GateError(f"种子记忆未落库：entity={entity}")
+        ids.append(memory_id)
+    return ids[0], ids[1], entity_a, entity_b
 
 
 def _prepare_workspace(root: Path) -> tuple[Path, Path]:
@@ -286,6 +310,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--mysql-port", type=int, default=3307)
     parser.add_argument("--mysql-password", default=os.getenv("MYSQL_PASSWORD") or "")
     parser.add_argument("--internal-key", default=os.getenv("VERBOT_INTERNAL_KEY") or "")
+    parser.add_argument(
+        "--internal-task-key",
+        default=os.getenv("VERBOT_INTERNAL_KEY_TASK") or "",
+    )
+    parser.add_argument(
+        "--internal-callback-key",
+        default=os.getenv("VERBOT_INTERNAL_KEY_CALLBACK") or "",
+    )
     parser.add_argument("--workspace-root", default=str(REPO / ".run" / "smoke-learning"))
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args(argv)
@@ -293,24 +325,78 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("需要 --mysql-password 或 MYSQL_PASSWORD")
     if not args.internal_key:
         raise SystemExit("需要 --internal-key 或 VERBOT_INTERNAL_KEY")
+    args.internal_task_key = (args.internal_task_key or args.internal_key).strip()
+    args.internal_callback_key = (args.internal_callback_key or args.internal_key).strip()
 
     started = time.monotonic()
-    primary, extra = _prepare_workspace(Path(args.workspace_root))
-    memory_a, memory_b = _seed_memories(primary, extra)
-    _log(f"[PASS] seeded-memories a={memory_a} b={memory_b}")
+    run_tag = f"{int(started)}"
+    # 每次烟测使用独立工作区子目录，避免项目文件夹唯一约束与旧运行冲突
+    primary, extra = _prepare_workspace(Path(args.workspace_root) / f"run-{run_tag}")
 
     client = httpx.Client(base_url=args.java_url, trust_env=False, timeout=60)
-    internal_headers = {"X-Internal-Key": args.internal_key}
+    # 安全加固 12.3：Java 入站域密钥（/callback/** 用 callback，/internal/** 用 task）
+    internal_headers = {"X-Internal-Key": args.internal_task_key}
+    callback_headers = {"X-Internal-Key": args.internal_callback_key}
     try:
         _wait_health(client, f"{args.java_url}/health", args.timeout)
         _wait_health(client, f"{args.python_url}/health", args.timeout)
         _log("[PASS] services-health")
 
+        memory_a, memory_b, entity_a, entity_b = _seed_memories(
+            client,
+            args.python_url,
+            args.internal_task_key,
+            args.mysql_port,
+            args.mysql_password,
+            run_tag,
+        )
+        _log(f"[PASS] seeded-memories a={memory_a} b={memory_b}")
+
         token = login_with_injected_code(
             client, args.mysql_port, args.mysql_password, "13800000000", 1
         )
         client.headers["Authorization"] = f"Bearer {token}"
-        _log("[PASS] login")
+        # 安全修复 #1：JWT 必须带 exp 且有效期内；登录态回查 active=true
+        import base64
+
+        try:
+            payload_part = token.split(".")[1]
+            padded = payload_part + "=" * (-len(payload_part) % 4)
+            jwt_payload = json.loads(base64.urlsafe_b64decode(padded))
+        except (IndexError, ValueError) as exc:
+            raise GateError("无法解析登录 JWT 载荷") from exc
+        exp = jwt_payload.get("exp")
+        now_epoch = int(time.time())
+        if not isinstance(exp, int) or exp <= now_epoch or exp > now_epoch + 7200 + 120:
+            raise GateError(f"JWT exp 缺失或越界：exp={exp}")
+        introspect = client.post(
+            "/api/v1/internal/auth/introspect",
+            json={"user_id": 1, "token": token},
+            headers=internal_headers,
+        )
+        if introspect.status_code != 200:
+            raise GateError(f"登录态回查失败：http={introspect.status_code} {introspect.text[:200]}")
+        if not bool((introspect.json().get("data") or {}).get("active")):
+            raise GateError("登录态回查 active 非 true")
+        # 安全修复 #2：独立语音短票 scope=voice_stream、TTL≤60
+        voice_ticket_resp = client.post(
+            "/api/v1/voice-ticket", headers={"Origin": "http://localhost:5175"}
+        )
+        if voice_ticket_resp.status_code != 200:
+            raise GateError(f"语音短票签发失败：http={voice_ticket_resp.status_code}")
+        voice_ticket = str((voice_ticket_resp.json().get("data") or {}).get("ticket") or "")
+        try:
+            vt_part = voice_ticket.split(".")[1]
+            vt_payload = json.loads(
+                base64.urlsafe_b64decode(vt_part + "=" * (-len(vt_part) % 4))
+            )
+        except (IndexError, ValueError) as exc:
+            raise GateError("无法解析语音短票载荷") from exc
+        if vt_payload.get("scope") != "voice_stream":
+            raise GateError(f"语音短票 scope 非法：{vt_payload.get('scope')}")
+        if int(vt_payload.get("exp") or 0) - int(vt_payload.get("iat") or 0) > 60:
+            raise GateError("语音短票 TTL 超过 60 秒")
+        _log("[PASS] login-jwt-exp-introspect-voice-ticket")
 
         # ---- 真实模型 plan 任务 ----
         created = _api_post(
@@ -400,10 +486,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"degraded={trends.get('degraded')}"
         )
 
-        # ---- 运行时状态（Python 内部） ----
+        # ---- 运行时状态（Python 内部；学习运维属回调/辅助域） ----
         runtime = client.get(
             f"{args.python_url}/api/v1/internal/learning/runtime-state",
-            headers=internal_headers,
+            headers=callback_headers,
         )
         if runtime.status_code != 200:
             raise GateError(f"runtime-state 失败：http={runtime.status_code}")
@@ -424,9 +510,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "agent_id": 1,
             "relations": [
                 {
-                    "subject": "周报流程",
+                    "subject": entity_a,
                     "relation": "依赖",
-                    "object": "源文件",
+                    "object": entity_b,
                     "source_memory_type": "agent_memory",
                     "source_memory_id": memory_a,
                     "confidence": 0.8,
@@ -436,7 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         relation_resp = client.post(
             "/api/v1/callback/learning/memory-relations",
             json=relation_payload,
-            headers=internal_headers,
+            headers=callback_headers,
         )
         if relation_resp.status_code != 200:
             raise GateError(f"relations 回调失败：http={relation_resp.status_code} {relation_resp.text[:300]}")
@@ -450,7 +536,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.mysql_password,
             "SELECT COUNT(*) AS c FROM memory_relations WHERE user_id=1 AND agent_id=1 "
             "AND subject=%s AND object=%s AND source_memory_id=%s",
-            ("周报流程", "源文件", memory_a),
+            (entity_a, entity_b, memory_a),
         )
         if int((rows[0] if rows else {}).get("c") or 0) < 1:
             raise GateError("memory_relations 表未落库")
@@ -463,7 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "memory_type_filter": "agent_memory",
                 "top_k": 20,
             },
-            headers=internal_headers,
+            headers=callback_headers,
         )
         if expand_resp.status_code != 200:
             raise GateError(f"relations/expand 失败：http={expand_resp.status_code}")
@@ -500,7 +586,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "required_tools": ["file_read"],
                 "evidence_task_ids": [task_id],
             },
-            headers=internal_headers,
+            headers=callback_headers,
         )
         if draft_resp.status_code != 200:
             raise GateError(f"skill-drafts 回调失败：http={draft_resp.status_code} {draft_resp.text[:300]}")
@@ -540,6 +626,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             "[PASS] project-folders "
             f"project_id={project.get('id')} folders={len(folders)}"
         )
+
+        # ---- 安全修复 #1：登出后回查立即生效（吊销状态回查） ----
+        logout = client.post("/api/v1/auth/logout")
+        if logout.status_code != 200:
+            raise GateError(f"登出失败：http={logout.status_code}")
+        introspect_after = client.post(
+            "/api/v1/internal/auth/introspect",
+            json={"user_id": 1, "token": token},
+            headers=internal_headers,
+        )
+        if introspect_after.status_code != 200 or bool(
+            (introspect_after.json().get("data") or {}).get("active")
+        ):
+            raise GateError("登出后登录态回查仍返回 active=true（吊销未生效）")
+        _log("[PASS] logout-revocation-introspect")
 
         _log(f"SMOKE PASS duration={time.monotonic() - started:.1f}s")
         return 0

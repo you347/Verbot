@@ -283,7 +283,7 @@ switch ($Action) {
         # spring-boot.run.arguments 走命令行参数，优先级高于 system property / 环境变量。
         Start-App -Name 'java' -Port 8082 -WorkDir $JavaDir -Exe $mvn `
             -Arguments @('spring-boot:run', '-q', '-Dspring-boot.run.arguments=--server.port=8082') `
-            -Env @{ MYSQL_PASSWORD = $MysqlPassword; MYSQL_HOST = 'localhost'; MYSQL_PORT = '3307' }
+            -Env @{ MYSQL_PASSWORD = $MysqlPassword; MYSQL_HOST = 'localhost'; MYSQL_PORT = '3307'; SPRING_PROFILES_ACTIVE = 'dev' }
         Wait-Port -Port 8082 -TimeoutSec 120 -Name 'java' | Out-Null
 
         Write-Head '前端'

@@ -138,16 +138,20 @@ curl -s -X POST -H "X-Internal-Key: $VERBOT_INTERNAL_CALLBACK_KEY" \
 - 前置：
   1. Docker `verbot-mysql` / `verbot-redis` 运行中（不要关闭容器）；
   2. 已应用迁移至 `2026-12-22_memory_relations`（`scripts/db_migrate.py up && verify`）；
-  3. 启动 Java(8082)：`LEARNING_FEEDBACK_ENABLED=true`、`MEMORY_RELATIONS_ENABLED=true` 及 DB/Redis env；
-  4. 启动 Python(8000)：`BAILIAN_MODEL=qwen3.8-flash`、`BAILIAN_MODEL_REASONING=qwen3.8-flash`（本次真实烟测统一使用 qwen3.8-flash）、`REFLECTION_ENABLED=true`、`SKILL_DRAFT_ENABLED=true`、`LEARNING_FEEDBACK_ENABLED=true`、`MEMORY_RELATIONS_ENABLED=true`、`MEMORY_FTS_ENABLED=true`、`MEMORY_HYBRID_MODE=shadow`、`MEMORY_RECALL_ENABLED=true`。
-- 运行（口令经参数/环境变量传入，不落仓）：
+  3. Java 默认 profile 为 `prod`（D78），本地烟测显式 `SPRING_PROFILES_ACTIVE=dev`；启动参数：`LEARNING_FEEDBACK_ENABLED=true`、`MEMORY_RELATIONS_ENABLED=true` 及 DB/Redis env；建议同时配置 `VERBOT_INTERNAL_KEY_TASK` / `VERBOT_INTERNAL_KEY_CALLBACK` 两把域密钥验证入站分域；
+  4. 启动 Python(8000)：`BAILIAN_MODEL=qwen3.8-flash`、`BAILIAN_MODEL_REASONING=qwen3.8-flash`（真实烟测统一 qwen3.8-flash）、`REFLECTION_ENABLED=true`、`SKILL_DRAFT_ENABLED=true`、`LEARNING_FEEDBACK_ENABLED=true`、`MEMORY_RELATIONS_ENABLED=true`、`MEMORY_FTS_ENABLED=true`、`MEMORY_HYBRID_MODE=shadow`、`MEMORY_RECALL_ENABLED=true`，并传入与 Java 相同的 `VERBOT_INTERNAL_KEY_TASK/CALLBACK`（未配置时回退 `INTERNAL_KEY`）。
+- 运行（口令/密钥经参数或环境变量传入，不落仓；注入验证码需 `JWT_SECRET` 或 `VERBOT_VERIFICATION_CODE_SECRET` 与 Java 一致）：
 
 ```powershell
+# 未拆分域密钥时（回退主钥）
 py -3.14 scripts/smoke_learning_e2e.py --mysql-password <MYSQL_PASSWORD> --timeout 300
+# 已拆分域密钥时（可选参数，缺省读同名环境变量）
+py -3.14 scripts/smoke_learning_e2e.py --mysql-password <MYSQL_PASSWORD> `
+  --internal-task-key <TASK_KEY> --internal-callback-key <CALLBACK_KEY> --timeout 300
 ```
 
-- 覆盖并通过（2026-12-21 实测，`SMOKE PASS`）：
-  服务健康 → 记忆种子（真实向量索引）→ 手机验证码登录 → 真实 plan 任务（含 clarify skip 续跑）→ 终态 Reflect 事件 → 显式评价有用 `applied=1` 且重复 `duplicate=true` → metrics/trends → Python runtime-state → relations 回调写入 + DB 行 + expand 1 跳命中 → skill_draft 回调创建 + 审批生成技能 → 项目多文件夹 `folders=2`。
+- 覆盖并通过（2026-12-21 实测，`SMOKE PASS` 53.8s）：
+  服务健康 → 记忆种子（经运行中 Python 服务内部通信写回接口入库并建真实向量索引，烟测进程不直接打开 Chroma，避免跨进程共用持久化目录导致服务端检索偶发 `InternalError`）→ 手机验证码登录（HMAC 摘要）→ 安全断言（JWT 含有效 `exp`、`/api/v1/internal/auth/introspect` `active=true`、`/api/v1/voice-ticket` scope=`voice_stream` 且 TTL≤60）→ 真实 plan 任务（含 clarify skip 续跑）→ 终态 Reflect 事件 → 显式评价有用且重复 `duplicate=true` → metrics/trends → Python runtime-state（回调域密钥）→ relations 回调写入（回调域密钥）+ DB 行 + expand 1 跳命中 → skill_draft 回调创建 + 审批生成技能 → 项目多文件夹 `folders=2` → 登出后回查 `active=false`（吊销即时生效）。
   说明：真实模型可能选择调用 `ask_user` 工具，脚本自动走 `POST /api/v1/tasks/{id}/clarify`（`skip=true`，最多 3 轮）续跑；Reflect 因模型输出证据不合法可能记 `skipped_reason=no_evidence`，事件仍证明 Reflect 链路已执行。
 
 ## 9. 验证命令

@@ -372,14 +372,24 @@ def create_task_run(port: int, password: str, *, user_id: int, agent_id: int,
 
 def login_with_injected_code(client: Any, port: int, password: str, phone: str,
                              user_id: int) -> str:
-    """一次性验证码写入临时库，再走产品手机登录（不读宿主凭据）。"""
+    """一次性验证码写入临时库，再走产品手机登录（不读宿主凭据）。
+
+    安全修复 #6：入库摘要与 Java 一致：HMAC-SHA256(VERBOT_VERIFICATION_CODE_SECRET 或 JWT_SECRET, code)。
+    """
+    import hmac
+    import os
+
+    secret = (os.getenv("VERBOT_VERIFICATION_CODE_SECRET") or os.getenv("JWT_SECRET") or "").strip()
+    if not secret:
+        raise RuntimeError("验证码注入需要 VERBOT_VERIFICATION_CODE_SECRET 或 JWT_SECRET")
     code = f"{secrets.randbelow(1_000_000):06d}"
+    digest = hmac.new(secret.encode("utf-8"), code.encode("utf-8"), hashlib.sha256).hexdigest()
     db_execute(
         port, password,
         "INSERT INTO verification_codes (user_id,target,target_type,scene,code_hash,"
         "expires_at,used,attempts,created_at,updated_at)"
         " VALUES (%s,%s,'phone','login',%s,DATE_ADD(NOW(),INTERVAL 5 MINUTE),0,0,NOW(),NOW())",
-        (user_id, phone, hashlib.sha256(code.encode("utf-8")).hexdigest()),
+        (user_id, phone, digest),
     )
     response = client.post(
         "/api/v1/auth/login",
