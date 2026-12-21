@@ -51,6 +51,15 @@ public class WsTicketController {
         return ApiResponse.ok(wsTicketService.issueTicket(requireLoginUserId(), origin));
     }
 
+    /**
+     * 签发语音流独立短票（#2）：scope=voice_stream，仅用于 {@code /ws/voice_stream?ticket=}。
+     * 与 ws-ticket 形状一致、作用域隔离，不可互换。
+     */
+    @PostMapping("/voice-ticket")
+    public ApiResponse<WsTicketData> issueVoice(@RequestHeader(value = "Origin", required = false) String origin) {
+        return ApiResponse.ok(wsTicketService.issueVoiceTicket(requireLoginUserId(), origin));
+    }
+
     /** 取当前登录用户 ID；未登录时转统一业务码 40101（不向客户端暴露 Sa-Token 细节）。 */
     private long requireLoginUserId() {
         try {

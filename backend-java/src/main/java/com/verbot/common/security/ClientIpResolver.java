@@ -14,8 +14,9 @@ import java.util.List;
 /**
  * 客户端 IP 解析器：仅在直连来源为受信任代理时解析 X-Forwarded-For。
  *
- * <p>默认信任回环与私有网段（本机反代 / Docker 网关 / 内网 Nginx），
- * 可按部署拓扑通过 {@code verbot.security.trusted-proxies} 配置（逗号分隔，支持单 IP 与 CIDR）。
+ * <p>默认只信任回环（127.0.0.1/32、::1/128，<b>安全加固 12.3</b>）；容器/反代拓扑必须通过
+ * {@code verbot.security.trusted-proxies} / {@code VERBOT_TRUSTED_PROXIES} 显式声明实际代理 IP/CIDR
+ * （逗号分隔，支持单 IP 与 CIDR），避免 Java 暴露时被伪造 {@code X-Forwarded-For} 绕过 IP 限流。
  * 解析时从右往左遍历代理链并跳过受信任代理，取第一个非受信任地址，防止客户端伪造最左侧值。</p>
  */
 @Component
@@ -24,7 +25,7 @@ public class ClientIpResolver {
     private final List<Cidr> trustedProxies;
 
     public ClientIpResolver(
-            @Value("${verbot.security.trusted-proxies:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}")
+            @Value("${verbot.security.trusted-proxies:127.0.0.1/32,::1/128}")
             String trustedProxiesConfig) {
         this.trustedProxies = parseCidrs(trustedProxiesConfig);
     }

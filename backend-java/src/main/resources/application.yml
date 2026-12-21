@@ -22,8 +22,9 @@ spring:
   application:
     name: verbot-backend
   profiles:
-    # 默认激活 dev；生产环境以 -Dspring.profiles.active=prod 覆盖
-    active: dev
+    # 安全默认（#7）：默认激活 prod（仅 127.0.0.1、关闭 SQL 日志与 springdoc、数据源口令 fail-closed）；
+    # 本地开发由 scripts/stack.ps1 等显式传 dev（SPRING_PROFILES_ACTIVE=dev 或 --spring.profiles.active=dev）覆盖。
+    active: ${SPRING_PROFILES_ACTIVE:prod}
 
   # ---------------------------------------------------------------------------
   # Jackson：全局 snake_case（Java 实体字段保持 camelCase，由 Jackson 负责对外映射）
@@ -141,10 +142,14 @@ verbot:
   # Python -> Java 回调共享密钥（X-Internal-Key）。
   # 必须由环境变量注入；留空时 InternalKeyInterceptor 会拒绝所有回调请求（安全优先）。
   internal-key: ${VERBOT_INTERNAL_KEY:}
-  # Java -> Python 内部接口密钥分域（M-04）：任务/执行通道与回调/辅助通道各一把。
-  # 留空时各客户端回退 internal-key；两把都配置后主钥不再万能（见 ai-python 同名配置）。
+  # 内部通道密钥分域（M-04 + 安全加固 12.3）：任务/执行域与回调/辅助域各一把，
+  # Java 出站（-> Python）与入站（/api/v1/internal/** 与 /api/v1/callback/**）共用同一组域密钥。
+  # 留空时回退 internal-key；两把都配置后主钥不再万能。
   internal-task-key: ${VERBOT_INTERNAL_KEY_TASK:}
   internal-callback-key: ${VERBOT_INTERNAL_KEY_CALLBACK:}
+  # 客户端 IP 解析：默认只信任回环；容器/反代场景必须显式声明实际代理 IP/CIDR（安全加固 12.3）
+  security:
+    trusted-proxies: ${VERBOT_TRUSTED_PROXIES:127.0.0.1/32,::1/128}
   cors:
     # 前端开发服务器地址（仅放行该来源；2026-10-23 由 5173 迁至 5175，与 vite.config.ts 保持一致）
     allowed-origins: http://localhost:5175
@@ -159,6 +164,8 @@ verbot:
   # 改密/重置/注销会清除刷新凭证，因此吊销后的会话无法借宽限期续命。
   auth:
     refresh-grace-hours: ${VERBOT_AUTH_REFRESH_GRACE_HOURS:24}
+    # 验证码 HMAC 密钥（#6）：默认复用 JWT_SECRET，可用 VERBOT_VERIFICATION_CODE_SECRET 独立配置；缺省拒绝
+    code-hmac-secret: ${VERBOT_VERIFICATION_CODE_SECRET:${JWT_SECRET:}}
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）

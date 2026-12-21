@@ -197,7 +197,7 @@ public class AuthServiceImpl implements AuthService {
 
         // 4. 签发 Token（Sa-Token，7200 秒）
         Long userId = user.getId();
-        StpUtil.login(userId);
+        StpUtil.login(userId, AuthTokenClaims.loginParameter());
         String token = StpUtil.getTokenValue();
         authSessionService.recordToken(token, userId);
         return new RegisterData(userId, username, phone, token, resolveExpiresIn());
@@ -229,7 +229,7 @@ public class AuthServiceImpl implements AuthService {
                 .eq(User::getIsDeleted, false)
                 .set(User::getLastLoginAt, LocalDateTime.now()));
 
-        StpUtil.login(user.getId());
+        StpUtil.login(user.getId(), AuthTokenClaims.loginParameter());
         String token = StpUtil.getTokenValue();
         authSessionService.recordToken(token, user.getId());
         boolean hasEmail = StringUtils.hasText(user.getEmail());
@@ -270,7 +270,7 @@ public class AuthServiceImpl implements AuthService {
             } catch (RuntimeException ignored) {
                 // 旧 Token 已过期（服务端无记录）时忽略
             }
-            StpUtil.login(userId);
+            StpUtil.login(userId, AuthTokenClaims.loginParameter());
             String newToken = StpUtil.getTokenValue();
             authSessionService.recordToken(newToken, userId);
             return new TokenData(newToken, resolveExpiresIn());

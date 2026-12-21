@@ -13,14 +13,19 @@ import com.verbot.auth.mapper.DeviceAuthorizationMapper;
 import com.verbot.auth.mapper.UserMapper;
 import com.verbot.common.api.ResultCode;
 import com.verbot.common.exception.BusinessException;
+import com.verbot.common.security.ClientIpResolver;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.StpUtil;
+
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
@@ -57,6 +62,12 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
     /** Token 有效期回退值（秒），与 AuthServiceImpl 一致。 */
     private static final int TOKEN_TIMEOUT_SECONDS = 7200;
 
+    /** 过期行保留宽限后再清理（安全加固 12.3），避免刚过期客户端收到 404 而不是 expired。 */
+    private static final long PURGE_GRACE_HOURS = 24;
+
+    /** 清理单批上限（防止长事务）。 */
+    private static final int PURGE_BATCH_LIMIT = 200;
+
     private static final String STATUS_PENDING = "pending";
 
     private static final String STATUS_APPROVED = "approved";
@@ -73,6 +84,10 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
 
     private final AuthSessionService authSessionService;
 
+    private final AuthAbuseGuard authAbuseGuard;
+
+    private final ClientIpResolver clientIpResolver;
+
     private final SecureRandom random = new SecureRandom();
 
     /** 网页端授权地址（可配置；默认指向 Java 静态托管的登录确认页）。 */
@@ -81,15 +96,25 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
 
     public DeviceAuthorizationServiceImpl(DeviceAuthorizationMapper deviceAuthorizationMapper,
                                           UserMapper userMapper,
-                                          AuthSessionService authSessionService) {
+                                          AuthSessionService authSessionService,
+                                          AuthAbuseGuard authAbuseGuard,
+                                          ClientIpResolver clientIpResolver) {
         this.deviceAuthorizationMapper = deviceAuthorizationMapper;
         this.userMapper = userMapper;
         this.authSessionService = authSessionService;
+        this.authAbuseGuard = authAbuseGuard;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @Override
     @Transactional
     public DeviceCodeData createDeviceCode(DeviceCodeRequest request) {
+        LocalDateTime now = LocalDateTime.now();
+        // 安全加固 12.3：免登录端点按 IP 限流 + 顺带清理过期行（防止刷表）
+        authAbuseGuard.consumeDeviceCodeRequest(resolveClientIp());
+        deviceAuthorizationMapper.purgeExpired(
+                now.minusHours(PURGE_GRACE_HOURS), PURGE_BATCH_LIMIT);
+
         String deviceCode = randomHex(32);
         String userCode = generateUserCode();
 
@@ -99,7 +124,7 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
         entity.setClientName(request == null ? null : request.getClientName());
         entity.setStatus(STATUS_PENDING);
         entity.setIntervalSecs(POLL_INTERVAL_SECONDS);
-        entity.setExpiresAt(LocalDateTime.now().plusSeconds(DEVICE_CODE_TTL_SECONDS));
+        entity.setExpiresAt(now.plusSeconds(DEVICE_CODE_TTL_SECONDS));
         deviceAuthorizationMapper.insert(entity);
 
         String complete = verificationUri + "?user_code=" + userCode;
@@ -201,7 +226,7 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
         if (consumed != 1) {
             return DeviceTokenData.of(STATUS_EXPIRED);
         }
-        StpUtil.login(user.getId());
+        StpUtil.login(user.getId(), AuthTokenClaims.loginParameter());
         String token = StpUtil.getTokenValue();
         authSessionService.recordToken(token, user.getId());
         return DeviceTokenData.approved(token, user.getId(), user.getUsername(), resolveExpiresIn());
@@ -210,6 +235,16 @@ public class DeviceAuthorizationServiceImpl implements DeviceAuthorizationServic
     // ---------------------------------------------------------------------
     // 内部方法
     // ---------------------------------------------------------------------
+
+    private String resolveClientIp() {
+        try {
+            HttpServletRequest request = RequestContextHolder.getRequestAttributes()
+                    instanceof ServletRequestAttributes attrs ? attrs.getRequest() : null;
+            return request == null ? "unknown" : clientIpResolver.resolve(request);
+        } catch (RuntimeException ignored) {
+            return "unknown";
+        }
+    }
 
     private DeviceAuthorization findByUserCode(String userCode) {
         String normalized = normalizeUserCode(userCode);

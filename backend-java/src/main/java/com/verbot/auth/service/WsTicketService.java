@@ -66,6 +66,9 @@ public class WsTicketService {
     /** ticket 作用域：Python 只接受 scope=ws 的 ticket，防止把用户 JWT 当 ticket 用。 */
     public static final String SCOPE_WS = "ws";
 
+    /** 语音流独立短票作用域（#2：与 agent_status 的 ws scope 分离，不可互换）。 */
+    public static final String SCOPE_VOICE = "voice_stream";
+
     /** 限流窗口（秒）。 */
     private static final long RATE_WINDOW_SECONDS = 60L;
 
@@ -108,16 +111,30 @@ public class WsTicketService {
 
     /** 供单测注入固定时间；生产只走 {@link #issueTicket(long, String)}。 */
     WsTicketData issueTicket(long userId, String origin, long nowEpochSeconds) {
+        return issueTicket(userId, origin, SCOPE_WS, nowEpochSeconds);
+    }
+
+    /** 签发语音流独立短票（#2）：scope=voice_stream，与 ws ticket 不可互换。 */
+    public WsTicketData issueVoiceTicket(long userId, String origin) {
+        return issueVoiceTicket(userId, origin, Instant.now().getEpochSecond());
+    }
+
+    /** 供单测注入固定时间；生产只走 {@link #issueVoiceTicket(long, String)}。 */
+    WsTicketData issueVoiceTicket(long userId, String origin, long nowEpochSeconds) {
+        return issueTicket(userId, origin, SCOPE_VOICE, nowEpochSeconds);
+    }
+
+    private WsTicketData issueTicket(long userId, String origin, String scope, long nowEpochSeconds) {
         long ttl = normalizedTtlSeconds();
         enforceRateLimit(userId, nowEpochSeconds);
         requireActiveUser(userId);
 
         String jti = UUID.randomUUID().toString().replace("-", "");
         long expiresAt = nowEpochSeconds + ttl;
-        String ticket = signTicket(userId, jti, nowEpochSeconds, expiresAt, normalizeOrigin(origin));
+        String ticket = signTicket(userId, jti, nowEpochSeconds, expiresAt, normalizeOrigin(origin), scope);
 
-        // 只记录用户与 TTL；ticket/jti 均不进日志。
-        log.info("签发 WebSocket ticket：user_id={}，ttl={}s", userId, ttl);
+        // 只记录用户、作用域与 TTL；ticket/jti 均不进日志。
+        log.info("签发短期连接 ticket：user_id={}，scope={}，ttl={}s", userId, scope, ttl);
         return new WsTicketData(ticket, (int) ttl);
     }
 
@@ -181,7 +198,8 @@ public class WsTicketService {
      * base64url 无 padding，签名输入为 {@code header.payload} 的 ASCII 字节，
      * 密钥为 {@code JWT_SECRET} 的 UTF-8 字节。</p>
      */
-    private String signTicket(long userId, String jti, long issuedAt, long expiresAt, String origin) {
+    private String signTicket(long userId, String jti, long issuedAt, long expiresAt, String origin,
+                              String scope) {
         if (!StringUtils.hasText(jwtSecret)) {
             // fail-closed：没有密钥绝不签发无签名/弱签名 ticket
             log.error("WebSocket ticket 签发失败：JWT_SECRET 未配置（user_id={}）", userId);
@@ -193,7 +211,7 @@ public class WsTicketService {
         header.put("typ", "JWT");
 
         Map<String, Object> claims = new LinkedHashMap<>();
-        claims.put("scope", SCOPE_WS);
+        claims.put("scope", scope);
         claims.put("user_id", userId);
         claims.put("jti", jti);
         claims.put("iat", issuedAt);

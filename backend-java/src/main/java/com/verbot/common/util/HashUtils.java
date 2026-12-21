@@ -1,6 +1,10 @@
 package com.verbot.common.util;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -35,6 +39,26 @@ public final class HashUtils {
         } catch (NoSuchAlgorithmException e) {
             // JDK 必然内置 SHA-256，走到这里说明运行环境异常
             throw new IllegalStateException("SHA-256 algorithm not available", e);
+        }
+    }
+
+    /**
+     * 计算字符串的 HMAC-SHA256 十六进制摘要（小写）。
+     *
+     * <p>用于验证码等低熵秘密的入库摘要（#6）：带服务端密钥的 HMAC 使库泄露后无法仅凭
+     * 10^6 空间离线穷举（攻击者还需拿到服务端密钥）。</p>
+     */
+    public static String hmacSha256Hex(String secret, String raw) {
+        if (secret == null || secret.isEmpty()) {
+            throw new IllegalArgumentException("HMAC secret must not be empty");
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] hash = mac.doFinal((raw == null ? "" : raw).getBytes(StandardCharsets.UTF_8));
+            return toHex(hash);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 algorithm not available", e);
         }
     }
 

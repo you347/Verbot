@@ -48,6 +48,37 @@ class WsTicketControllerTest {
     }
 
     @Test
+    @DisplayName("语音独立短票路由：POST /api/v1/voice-ticket（#2）")
+    void voice_ticket_route_contract() throws NoSuchMethodException {
+        Method method = WsTicketController.class.getMethod("issueVoice", String.class);
+        assertArrayEquals(new String[]{"/voice-ticket"}, method.getAnnotation(PostMapping.class).value());
+        RequestHeader originHeader = method.getParameters()[0].getAnnotation(RequestHeader.class);
+        assertEquals("Origin", originHeader.value());
+        assertFalse(originHeader.required());
+    }
+
+    @Test
+    @DisplayName("语音独立短票：已登录用户透传 Origin 并调用 issueVoiceTicket")
+    void voice_ticket_issues_for_current_user() {
+        WsTicketService service = mock(WsTicketService.class);
+        WsTicketData expected = new WsTicketData("voice-ticket-value", 60);
+        when(service.issueVoiceTicket(7L, "http://localhost:5175")).thenReturn(expected);
+        WsTicketController controller = new WsTicketController(service);
+
+        try {
+            SaTokenContextMockUtil.setMockContext(() -> {
+                StpUtil.login(7L);
+                ApiResponse<WsTicketData> response = controller.issueVoice("http://localhost:5175");
+                assertEquals(200, response.getCode());
+                assertSame(expected, response.getData());
+                verify(service).issueVoiceTicket(7L, "http://localhost:5175");
+            });
+        } finally {
+            SaTokenContextMockUtil.clearContext();
+        }
+    }
+
+    @Test
     @DisplayName("已登录：用当前登录 user_id 签发，并透传 Origin")
     void logged_in_issues_for_current_user() {
         WsTicketService service = mock(WsTicketService.class);

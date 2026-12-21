@@ -22,8 +22,9 @@ $env:REDIS_PASSWORD = '<本地口令>'
 # 1) 启动依赖（MySQL + Redis，Docker）
 .\scripts\dev.ps1 start
 
-# 2) 启动 Java 后端（仓库不含 Maven Wrapper，统一用全局 mvn）
+# 2) 启动 Java 后端（仓库不含 Maven Wrapper，统一用全局 mvn；安全默认 prod，本地显式 dev）
 cd backend-java
+$env:SPRING_PROFILES_ACTIVE = 'dev'
 mvn spring-boot:run
 ```
 
@@ -53,7 +54,7 @@ mvn -f backend-java/pom.xml spring-boot:run
 | Redis | localhost:6380（容器内 6379） | `spring.data.redis` |
 | Python 内部接口 | http://localhost:8000 | `verbot.python-base-url` |
 | 前端放行来源（CORS） | http://localhost:5175 | `verbot.cors.allowed-origins` |
-| 默认激活 profile | `dev` | `spring.profiles.active` |
+| 默认激活 profile | `prod`（本地开发显式 `SPRING_PROFILES_ACTIVE=dev`） | `spring.profiles.active` |
 
 ### 必须通过环境变量注入的密钥（安全基线，禁止硬编码）
 

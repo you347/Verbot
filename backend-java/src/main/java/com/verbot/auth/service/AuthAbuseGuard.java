@@ -46,6 +46,9 @@ public class AuthAbuseGuard {
     /** 手机号注册状态检查：单 IP 每分钟上限。 */
     static final int PHONE_CHECK_PER_MINUTE_LIMIT = 60;
 
+    /** 设备码申请：单 IP 每分钟上限（安全加固 12.3）。 */
+    static final int DEVICE_CODE_IP_MINUTE_LIMIT = 20;
+
     private static final String LOGIN_FAIL_ACCOUNT_PREFIX = "verbot:auth:fail:login:acct:";
     private static final String LOGIN_FAIL_IP_PREFIX = "verbot:auth:fail:login:ip:";
     private static final String CODE_SEND_LOCK_PREFIX = "verbot:auth:code:lock:";
@@ -53,6 +56,7 @@ public class AuthAbuseGuard {
     private static final String CODE_SEND_IP_HOUR_PREFIX = "verbot:auth:code:hour:ip:";
     private static final String CODE_SEND_IP_DAY_PREFIX = "verbot:auth:code:day:ip:";
     private static final String PHONE_CHECK_MINUTE_PREFIX = "verbot:auth:phone-check:min:ip:";
+    private static final String DEVICE_CODE_IP_MINUTE_PREFIX = "verbot:auth:device-code:min:ip:";
 
     private final StringRedisTemplate redis;
 
@@ -117,6 +121,16 @@ public class AuthAbuseGuard {
                 Duration.ofMinutes(1));
         if (count > PHONE_CHECK_PER_MINUTE_LIMIT) {
             throw new BusinessException(ResultCode.TOO_MANY_REQUESTS, "请求过于频繁，请稍后再试");
+        }
+    }
+
+    /** 设备码申请按来源 IP 限流（42901）：防免登录端点被刷表。 */
+    public void consumeDeviceCodeRequest(String ip) {
+        long count = increment(
+                DEVICE_CODE_IP_MINUTE_PREFIX + HashUtils.sha256Hex(normalizeIp(ip)),
+                Duration.ofMinutes(1));
+        if (count > DEVICE_CODE_IP_MINUTE_LIMIT) {
+            throw new BusinessException(ResultCode.TOO_MANY_REQUESTS, "设备码申请过于频繁，请稍后再试");
         }
     }
 

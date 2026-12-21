@@ -4,6 +4,7 @@ import com.verbot.common.security.InternalKeyInterceptor;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -19,17 +20,31 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @Configuration
 public class InternalKeyConfig implements WebMvcConfigurer {
 
-    /** 回调共享密钥，来自环境变量 VERBOT_INTERNAL_KEY（默认空，空则拒绝全部回调）。 */
+    /** 主密钥（兼容旧部署；域密钥未配置时作为两者兜底）。 */
     private final String internalKey;
 
-    public InternalKeyConfig(@Value("${verbot.internal-key:}") String internalKey) {
+    /** 内部命令域密钥（/api/v1/internal/**）；留空回退 internalKey。 */
+    private final String internalTaskKey;
+
+    /** 回调域密钥（/api/v1/callback/**）；留空回退 internalKey。 */
+    private final String internalCallbackKey;
+
+    public InternalKeyConfig(@Value("${verbot.internal-key:}") String internalKey,
+                             @Value("${verbot.internal-task-key:}") String internalTaskKey,
+                             @Value("${verbot.internal-callback-key:}") String internalCallbackKey) {
         this.internalKey = internalKey;
+        this.internalTaskKey = internalTaskKey;
+        this.internalCallbackKey = internalCallbackKey;
     }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new InternalKeyInterceptor(internalKey))
-                .addPathPatterns("/api/v1/callback/**")
+        // 安全加固 12.3：入站内部通道按域分钥；域钥配置后主钥不再万能
+        String callbackKey = StringUtils.hasText(internalCallbackKey) ? internalCallbackKey : internalKey;
+        String taskKey = StringUtils.hasText(internalTaskKey) ? internalTaskKey : internalKey;
+        registry.addInterceptor(new InternalKeyInterceptor(callbackKey))
+                .addPathPatterns("/api/v1/callback/**");
+        registry.addInterceptor(new InternalKeyInterceptor(taskKey))
                 .addPathPatterns("/api/v1/internal/**");
     }
 }

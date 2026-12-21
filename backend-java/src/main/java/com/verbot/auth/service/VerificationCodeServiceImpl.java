@@ -65,6 +65,13 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     @Value("${verbot.auth.local-code-enabled:false}")
     private boolean localCodeEnabled;
 
+    /**
+     * 验证码 HMAC 密钥（#6）：默认复用 {@code JWT_SECRET}，可用
+     * {@code VERBOT_VERIFICATION_CODE_SECRET} 独立配置；未配置时拒绝收发验证码（fail-closed）。
+     */
+    @Value("${verbot.auth.code-hmac-secret:${JWT_SECRET:}}")
+    private String codeHmacSecret = "";
+
     public VerificationCodeServiceImpl(VerificationCodeMapper verificationCodeMapper,
                                        VerificationCodeSender verificationCodeSender,
                                        AuthAbuseGuard authAbuseGuard) {
@@ -93,8 +100,8 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         entity.setTarget(target);
         entity.setTargetType(targetType.getValue());
         entity.setScene(scene.getValue());
-        // 只存 SHA-256 摘要，不存明文
-        entity.setCodeHash(HashUtils.sha256Hex(code));
+        // 只存 HMAC-SHA256 摘要（服务端密钥），不存明文也不存无盐裸哈希
+        entity.setCodeHash(hashCode(code));
         entity.setExpiresAt(now.plus(CODE_TTL));
         entity.setUsed(false);
         entity.setAttempts(0);
@@ -134,7 +141,7 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         }
 
         boolean matched = record.getCodeHash() != null
-                && constantTimeEquals(record.getCodeHash(), HashUtils.sha256Hex(code));
+                && constantTimeEquals(record.getCodeHash(), hashCode(code));
         if (!matched) {
             // 原子累计失败次数；达到上限即作废，避免暴力枚举与并发绕过
             verificationCodeMapper.recordFailure(record.getId(), MAX_ATTEMPTS, now);
@@ -146,6 +153,16 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         if (consumed != 1) {
             throw new BusinessException(ResultCode.CODE_INVALID);
         }
+    }
+
+    /** 验证码入库/校验摘要：HMAC-SHA256(server_secret, code)；密钥缺失 fail-closed。 */
+    private String hashCode(String code) {
+        String secret = codeHmacSecret == null ? "" : codeHmacSecret.trim();
+        if (secret.isEmpty()) {
+            log.error("验证码 HMAC 密钥未配置（verbot.auth.code-hmac-secret / JWT_SECRET），拒绝处理验证码");
+            throw new BusinessException(ResultCode.INTERNAL_ERROR, "服务端验证码配置缺失");
+        }
+        return HashUtils.hmacSha256Hex(secret, code);
     }
 
     private void verifyTargetFormat(String target) {

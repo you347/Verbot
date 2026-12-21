@@ -38,6 +38,16 @@ class ClientIpResolverTest {
     }
 
     @Test
+    @DisplayName("安全加固 12.3：默认配置只信任回环，私网来源伪造 XFF 不生效")
+    void default_loopback_only_trust_ignores_private_remote_forwarded_header() {
+        ClientIpResolver loopbackOnly = new ClientIpResolver("127.0.0.1/32,::1/128");
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr("172.18.0.5");
+        request.addHeader("X-Forwarded-For", "1.2.3.4");
+        assertEquals("172.18.0.5", loopbackOnly.resolve(request));
+    }
+
+    @Test
     @DisplayName("整条链均受信任：回落取最左侧地址")
     void all_trusted_chain_falls_back_to_leftmost() {
         MockHttpServletRequest request = new MockHttpServletRequest();

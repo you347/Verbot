@@ -45,12 +45,15 @@ class VerificationCodeServiceImplTest {
     @Mock
     private AuthAbuseGuard authAbuseGuard;
 
+    private static final String CODE_HMAC_SECRET = "unit-code-hmac-secret";
+
     private VerificationCodeServiceImpl service;
 
     @BeforeEach
     void setUp() {
         service = new VerificationCodeServiceImpl(
                 verificationCodeMapper, verificationCodeSender, authAbuseGuard);
+        ReflectionTestUtils.setField(service, "codeHmacSecret", CODE_HMAC_SECRET);
     }
 
     @Test
@@ -69,8 +72,11 @@ class VerificationCodeServiceImplTest {
         verify(verificationCodeMapper).insert(entityCaptor.capture());
         VerificationCode saved = entityCaptor.getValue();
         assertEquals("email", saved.getTargetType());
-        assertEquals(HashUtils.sha256Hex(plainCode), saved.getCodeHash(), "入库必须是明文摘要");
+        assertEquals(HashUtils.hmacSha256Hex(CODE_HMAC_SECRET, plainCode), saved.getCodeHash(),
+                "入库必须是 HMAC-SHA256 摘要");
         assertNotEquals(plainCode, saved.getCodeHash(), "严禁入库明文");
+        assertNotEquals(HashUtils.sha256Hex(plainCode), saved.getCodeHash(),
+                "不得使用无盐裸 SHA-256");
     }
 
     @Test
@@ -104,7 +110,7 @@ class VerificationCodeServiceImplTest {
     void verifyCode_success_consumes_atomically() {
         VerificationCode record = new VerificationCode();
         record.setId(11L);
-        record.setCodeHash(HashUtils.sha256Hex("123456"));
+        record.setCodeHash(HashUtils.hmacSha256Hex(CODE_HMAC_SECRET, "123456"));
         record.setAttempts(0);
         record.setUsed(false);
         record.setExpiresAt(java.time.LocalDateTime.now().plusMinutes(3));
@@ -120,7 +126,7 @@ class VerificationCodeServiceImplTest {
     void verifyCode_concurrent_consumption_rejected() {
         VerificationCode record = new VerificationCode();
         record.setId(11L);
-        record.setCodeHash(HashUtils.sha256Hex("123456"));
+        record.setCodeHash(HashUtils.hmacSha256Hex(CODE_HMAC_SECRET, "123456"));
         record.setAttempts(0);
         record.setUsed(false);
         record.setExpiresAt(java.time.LocalDateTime.now().plusMinutes(3));
@@ -146,6 +152,7 @@ class VerificationCodeServiceImplTest {
         ArgumentCaptor<VerificationCode> entityCaptor = ArgumentCaptor.forClass(VerificationCode.class);
         verify(verificationCodeMapper).insert(entityCaptor.capture());
         assertEquals("phone", entityCaptor.getValue().getTargetType());
-        assertEquals(HashUtils.sha256Hex(code), entityCaptor.getValue().getCodeHash());
+        assertEquals(HashUtils.hmacSha256Hex(CODE_HMAC_SECRET, code),
+                entityCaptor.getValue().getCodeHash());
     }
 }

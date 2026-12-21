@@ -3,6 +3,7 @@ package com.verbot.auth.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.verbot.auth.entity.DeviceAuthorization;
 
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 
@@ -24,4 +25,8 @@ public interface DeviceAuthorizationMapper extends BaseMapper<DeviceAuthorizatio
     @Update("UPDATE device_authorizations SET status = 'consumed', consumed_at = #{now} "
             + "WHERE id = #{id} AND status = 'approved' AND expires_at > #{now}")
     int consumeIfApproved(@Param("id") Long id, @Param("now") LocalDateTime now);
+
+    /** 清理已过期且超过保留窗口的授权码行（安全加固 12.3；单批上限防长事务）。 */
+    @Delete("DELETE FROM device_authorizations WHERE expires_at < #{cutoff} LIMIT #{limit}")
+    int purgeExpired(@Param("cutoff") LocalDateTime cutoff, @Param("limit") int limit);
 }

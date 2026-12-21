@@ -102,6 +102,20 @@ class WsTicketServiceTest {
     }
 
     @Test
+    @DisplayName("语音独立短票：scope=voice_stream（#2），与 ws scope 隔离")
+    void issue_voice_ticket_uses_voice_scope() {
+        WsTicketData data = service(60, 30, SECRET)
+                .issueVoiceTicket(7L, ORIGIN, FIXED_NOW);
+
+        assertEquals(60, data.getExpiresIn());
+        Map<?, ?> payload = payloadOf(data.getTicket());
+        assertEquals("voice_stream", payload.get("scope"));
+        assertEquals(7, ((Number) payload.get("user_id")).intValue());
+        assertEquals(FIXED_NOW + 60, ((Number) payload.get("exp")).longValue());
+        assertEquals(ORIGIN, payload.get("origin"));
+    }
+
+    @Test
     @DisplayName("TTL 硬钳制：配置 300s -> 60s；配置 0s -> 1s")
     void ttl_is_clamped_to_at_most_60_seconds() {
         assertEquals(60, service(300, 30, SECRET).normalizedTtlSeconds());
