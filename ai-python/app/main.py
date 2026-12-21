@@ -400,11 +400,29 @@ async def _tool_binding_gaps() -> list[str] | None:
 
 
 def _register_health_endpoint(application: FastAPI) -> None:
-    """注册 ``GET /health``（探活，无需鉴权）。"""
+    """注册健康检查。
+
+    2026-12-21 诊断面收敛：
+    - ``GET /health``：公开最小探活，仅返回 ``{service, status}``，不暴露版本/端点/内部计数；
+    - ``GET /health/diagnostics``：仅回环可访问（非回环返回 404），保留版本、端点、
+      effects 计数与工具绑定差集，供本机运维/部署脚本排障。
+    """
 
     @application.get("/health", response_model=InternalResponse, tags=["system"], summary="健康检查")
     async def health() -> InternalResponse:
-        """返回服务状态与关键端点信息（含 Effect 队列计数与工具绑定差集）。"""
+        """最小探活：只表示进程可响应，不暴露内部拓扑与诊断信息。"""
+        return InternalResponse(data={"service": "verbot-ai-python", "status": "ok"})
+
+    @application.get(
+        "/health/diagnostics",
+        response_model=InternalResponse,
+        tags=["system"],
+        summary="本机诊断信息（仅回环）",
+    )
+    async def health_diagnostics(request: Request) -> Any:
+        """本机诊断视图：非回环直接 404（不暴露端点存在性）。"""
+        if not _is_loopback_client(request):
+            return Response(status_code=404)
         effects_pending: int | None
         effects_dead: int | None
         try:
@@ -413,7 +431,7 @@ def _register_health_endpoint(application: FastAPI) -> None:
             queue = get_effect_queue()
             effects_pending = await queue.pending_count()
             effects_dead = await queue.dead_count()
-        except Exception:  # noqa: BLE001 - 探活不得因队列故障整体失败
+        except Exception:  # noqa: BLE001 - 诊断失败不得影响探活
             logger.warning("读取 effect 队列计数失败", exc_info=True)
             effects_pending = None
             effects_dead = None

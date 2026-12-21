@@ -180,6 +180,10 @@ verbot:
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
   file:
     upload-dir: ${VERBOT_FILE_UPLOAD_DIR:${user.home}/verbot/uploads}
+    # 目录浏览允许根（多用户/公网边界）：留空 = 默认不暴露任何目录（/api/v1/files/browse 返回空根并拒绝越界）。
+    # 单机需要网页端目录浏览时显式配置允许根（分号/逗号分隔），或显式开启 browse-allow-home 暴露服务端 user.home。
+    browse-roots: ${VERBOT_FILE_BROWSE_ROOTS:}
+    browse-allow-home: ${VERBOT_FILE_BROWSE_ALLOW_HOME:false}
   # 任务工作区边界（V2-A2，additive）。
   # allowed-roots 为空 = 不额外限制，但仍拒绝系统/敏感根、用户主目录本身、其他用户目录、
   # 文件系统根、UNC 与 symlink/junction；非空时 canonical 工作区必须位于其中（逗号/分号分隔）。

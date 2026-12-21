@@ -12,10 +12,12 @@ const PANEL = readFileSync(
   new URL('../src/components/workbench/ConversationPanel.vue', import.meta.url),
   'utf8'
 )
-const INTERNAL_PY = readFileSync(
-  new URL('../../ai-python/app/routers/internal.py', import.meta.url),
-  'utf8'
-)
+// 2026-12-21：internal.py 物理拆分为路由包 app/routers/internal/*.py，门禁合并读取全部子模块。
+const INTERNAL_PY = ['common.py', 'tasks.py', 'orchestration.py', 'memory.py', 'ops.py']
+  .map((name) =>
+    readFileSync(new URL(`../../ai-python/app/routers/internal/${name}`, import.meta.url), 'utf8')
+  )
+  .join('\n')
 const SCHEMAS_PY = readFileSync(
   new URL('../../ai-python/app/schemas/internal.py', import.meta.url),
   'utf8'

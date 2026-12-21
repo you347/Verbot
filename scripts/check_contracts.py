@@ -130,13 +130,23 @@ def collect_python_routes(router_dir: Path, reporter: Reporter) -> set[tuple[str
         reporter.fail(f"目录不存在: {router_dir}")
         return routes
 
-    for path in sorted(router_dir.glob("*.py")):
+    # 2026-12-21：router_dir 支持拆分包（如 app/routers/internal/*.py）：递归扫描，
+    # 共享 router 的前缀定义集中在 common.py，需要跨文件汇总前缀映射。
+    parsed: list[Tuple[Path, ast.Module]] = []
+    for path in sorted(p for p in router_dir.rglob("*.py") if "__pycache__" not in p.parts):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            parsed.append((path, ast.parse(path.read_text(encoding="utf-8"))))
         except SyntaxError as exc:
             reporter.fail(f"{path} 语法错误: {exc}")
-            continue
-        prefixes: dict[str, str] = {}
+    global_prefixes: dict[str, str] = {}
+    for _path, tree in parsed:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                found = _router_prefix(node)
+                if found is not None:
+                    global_prefixes.setdefault(found[0], found[1])
+    for _path, tree in parsed:
+        prefixes: dict[str, str] = dict(global_prefixes)
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign):
                 found = _router_prefix(node)

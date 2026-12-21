@@ -531,7 +531,7 @@ def test_health_exposes_effects_pending() -> None:
     from app.main import app
 
     with TestClient(app) as client:
-        body = client.get("/health").json()
+        body = client.get("/health/diagnostics").json()
 
     assert body["code"] == 200
     assert isinstance(body["data"]["effects_pending"], int)
@@ -721,7 +721,7 @@ def test_startup_drain_does_not_block_health(
         assert handlers == {"callback": stub}, "handler 表必须在启动期装配并挂到 app.state"
         assert task is not None and not task.done(), "drain 应在后台任务中运行"
 
-        response = client.get("/health")
+        response = client.get("/health/diagnostics")
         elapsed = time.perf_counter() - started
         assert response.status_code == 200
         assert response.json()["data"]["effects_dead"] is not None
@@ -943,7 +943,7 @@ def test_health_exposes_effects_dead() -> None:
     from app.main import app
 
     with TestClient(app) as client:
-        body = client.get("/health").json()
+        body = client.get("/health/diagnostics").json()
 
     assert body["code"] == 200
     assert isinstance(body["data"]["effects_dead"], int)

@@ -19,7 +19,7 @@ from fastapi import APIRouter
 from app.routers import agent_draft, internal, sidebar, voice, ws
 
 #: HTTP 路由（供 app/main.py 注册）；WebSocket 路由由 ws.router 单独注册。
-#: ``internal.py`` / ``sidebar.py`` 各按密钥域拆成两个 router（任务 / 回调，M-04）。
+#: ``internal`` 路由包（2026-12-21 由 internal.py 物理拆分）与 ``sidebar.py`` 各按密钥域拆成两个 router（任务 / 回调，M-04）。
 http_routers: tuple[APIRouter, ...] = (
     internal.router,
     internal.task_router,

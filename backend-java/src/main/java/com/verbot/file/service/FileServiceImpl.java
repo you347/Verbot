@@ -85,7 +85,13 @@ public class FileServiceImpl implements FileService {
     /** 上传落盘根目录（绝对化 + 归一化，已去除结尾分隔符）。 */
     private final Path uploadRoot;
 
-    /** 目录浏览允许根白名单（canonical 路径）；配置为空时默认当前用户主目录。 */
+    /**
+     * 目录浏览允许根白名单（canonical 路径）。
+     *
+     * <p>多用户/公网部署收敛（2026-12-21）：默认**不再**自动暴露服务端 {@code user.home}；
+     * 仅当显式配置 {@code verbot.file.browse-roots}（或继承 {@code verbot.workspace.allowed-roots}）
+     * 或显式开启 {@code verbot.file.browse-allow-home=true} 时才允许浏览。</p>
+     */
     private final List<Path> browseAllowedRoots;
 
     @Autowired
@@ -93,19 +99,20 @@ public class FileServiceImpl implements FileService {
                            WorkspaceFileAccess workspaceFileAccess,
                            @Value("${verbot.file.upload-dir}") String uploadDir,
                            @Value("${verbot.file.browse-roots:${verbot.workspace.allowed-roots:}}")
-                           String browseRoots) {
+                           String browseRoots,
+                           @Value("${verbot.file.browse-allow-home:false}") boolean browseAllowHome) {
         this.uploadedFileMapper = uploadedFileMapper;
         this.workspaceFileAccess = workspaceFileAccess;
         this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
-        this.browseAllowedRoots = parseBrowseRoots(browseRoots);
+        this.browseAllowedRoots = parseBrowseRoots(browseRoots, browseAllowHome);
     }
 
     /** 兼容既有单测（不使用工作区能力时 workspace 访问器可为 null）。 */
     public FileServiceImpl(UploadedFileMapper uploadedFileMapper, String uploadDir) {
-        this(uploadedFileMapper, null, uploadDir, uploadDir);
+        this(uploadedFileMapper, null, uploadDir, uploadDir, false);
     }
 
-    private static List<Path> parseBrowseRoots(String raw) {
+    private static List<Path> parseBrowseRoots(String raw, boolean allowHome) {
         List<String> tokens = new ArrayList<>();
         if (raw != null && !raw.isBlank()) {
             for (String token : raw.split("[;,\\r\\n]")) {
@@ -115,7 +122,7 @@ public class FileServiceImpl implements FileService {
                 }
             }
         }
-        if (tokens.isEmpty()) {
+        if (allowHome) {
             String home = System.getProperty("user.home");
             if (home != null && !home.isBlank()) {
                 tokens.add(home);

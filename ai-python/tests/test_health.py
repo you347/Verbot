@@ -93,10 +93,28 @@ class TestHealth:
         # 统一响应体：{ code, message, data }（doc/电子规划/p1/P1落地设计.md §九）
         assert set(body.keys()) == {"code", "message", "data"}
         assert body["code"] == 200
-        assert body["data"]["status"] == "ok"
-        assert body["data"]["websocket_endpoint"] == "/ws/agent_status"
+        # 2026-12-21 诊断面收敛：公开 /health 仅返回最小探活字段
+        assert body["data"] == {"service": "verbot-ai-python", "status": "ok"}
+
+    def test_health_diagnostics_loopback_keeps_details(self) -> None:
+        with TestClient(app) as client:
+            response = client.get("/health/diagnostics")
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["status"] == "ok"
+        assert data["websocket_endpoint"] == "/ws/agent_status"
         # R-13 additive：差集为 [] 表示 skills 与 registry 一致
-        assert body["data"]["tool_binding_gaps"] == []
+        assert data["tool_binding_gaps"] == []
+
+    def test_health_diagnostics_non_loopback_hidden(self) -> None:
+        try:
+            client = TestClient(app, client=("203.0.113.9", 12345))
+        except TypeError:
+            pytest.skip("当前 Starlette TestClient 不支持自定义 client 地址")
+        with client:
+            response = client.get("/health/diagnostics")
+        assert response.status_code == 404
 
     def test_openapi_schema_is_served_when_explicitly_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """P1（M-03）：文档端点默认关闭；显式打开时才对外提供 OpenAPI 契约。"""
@@ -135,7 +153,7 @@ class TestHealthToolBindingGaps:
 
         monkeypatch.setattr(main_module, "_load_skill_codes_sync", loader)
         with TestClient(app) as client:
-            response = client.get("/health")
+            response = client.get("/health/diagnostics")
         assert response.status_code == 200
         return response.json()["data"]
 
