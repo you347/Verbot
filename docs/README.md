@@ -11,6 +11,8 @@
 | [03-event-protocol.md](./03-event-protocol.md) | 事件协议 + Reducer 架构：前后端解耦的桥、执行状态与 UI 状态分离 | 前后端桥接 |
 | [04-visual-design-system.md](./04-visual-design-system.md) | 设计令牌（:root 变量）、视觉细节清单、关键 CSS/JS 实现 | 前端 |
 | [05-roadmap-and-checklist.md](./05-roadmap-and-checklist.md) | 落地顺序、验收标准、常见坑、与 harness 主项目的整合点 | 执行 |
+| [06-learning-adaptation-design.md](./06-learning-adaptation-design.md) | 学习与适应升级设计：反馈信号、记忆效用校准、混合检索、终态 Reflect、技能草案审核、评测闭环（不含 RL / 微调） | 后端 / 产品 |
+| [learning-adaptation-ops.md](./learning-adaptation-ops.md) | 学习与适应运维手册：开关总表与回滚矩阵、启用顺序、显式评价/LA-14 提案/自动降级/效用衰减、指标端点与故障处理 | 运维 / 后端 |
 
 ## 材料来源
 

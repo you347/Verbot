@@ -1,7 +1,7 @@
 # 能力开关状态表
 
 > 真源：`ai-python/app/core/config.py`（字段默认值）与 `ai-python/.env.example`（部署模板）。
-> 更新时间：2026-12-15。改默认值或新增开关时请同步本表与 `tests/test_demo_baseline.py`。
+> 更新时间：2026-12-21。改默认值或新增开关时请同步本表与 `tests/test_demo_baseline.py`。
 
 ## 开箱即用演示基线
 
@@ -43,6 +43,20 @@
 | 本地语音通道 | `asr_local_base_url` | 空 | off | 留空 = 本地通道未配置，给出明确不可用错误 |
 | 本地兜底模型 | `local_llm_enabled` | `false` | **off** | llama.cpp / Gemma 本地兜底 |
 | 向量化 | `bailian_embedding_enabled` | `false` | **off** | 记忆中/向量检索需要；缺 key 时显式报错 |
+| 学习反馈闭环 | `learning_feedback_enabled` | `false` | **off** | LA-1：终态信号采集与记忆效用回写；关闭时零调用零事件 |
+| 效用重排 | `memory_utility_rerank_mode` | `shadow` | **shadow** | LA-1：`off/shadow/enforce`；仅学习反馈开启且召回开启时有效；默认 shadow 不改注入内容 |
+| 混合检索（FTS+向量） | `memory_fts_enabled` / `memory_hybrid_mode` | `false` / `shadow` | **off / shadow** | LA-2：MySQL FULLTEXT ngram + RRF；关闭时沿用纯向量基线 |
+| 终态 Reflect | `reflection_enabled` | `false` | **off** | LA-2：任务终态反思，产出 lesson / memory_updates / skill_draft；每任务最多 1 次 LLM |
+| 技能草案审核 | `skill_draft_enabled` | `false` | **off** | LA-3：Reflect 产出技能草案，人工审核后生效 |
+| 评测指标 | `eval_metrics_enabled` | `false` | **off** | LA-2：预留 Python 侧评测上报开关（当前无运行时消费点）；`GET /api/v1/learning/metrics` 与 `scripts/eval_product.py` 为显式调用的只读指标/采集器，不依赖本开关（ADR D66） |
+| 显式评价入口 | 复用 `learning_feedback_enabled` | `false` | **off** | LA-11 / D1：任务完成处「有用/没用」；Redis `task:recall:{task_id}` 映射（TTL 7 天）；关闭时返回 `disabled=true` |
+| Reflect 提案 | `reflection_autonomy_proposals_enabled` | `false` | **off** | LA-14：next_actions → Autonomy Inbox 待审批提案（另需 Java `reflect-autonomy-proposals-enabled` 与 `autonomy.enabled`；受 `agent_policies` 与 24h 审批超时约束） |
+| 自动降级 | Java `VERBOT_LEARNING_AUTO_DEGRADE_ENABLED` | `false` | **off** | LA-15：rework_rate 连续 3 天上升 >2pp 或 contradiction_rate 超阈值 → Redis 覆盖切回 shadow + 站内通知（运维手册见 `docs/learning-adaptation-ops.md`） |
+| 效用衰减作业 | Java `VERBOT_LEARNING_DECAY_ENABLED` | `false` | **off** | LA-15：90 天半衰期；共享 Java 直写 / 私有经 Python 内部端点；以 `updated_at` 为基线 |
+| 学习指标看板（前端） | 无新开关（复用 Java `learning/metrics` + `/trends`） | — | on | LA-15：`Memory.vue` 顶部 `LearningInsightsPanel.vue` 展示 7 项指标卡、每日完成率趋势与自动降级原因/时间；无样本显示「—」，不新增导航入口 |
+| `memory_relations` 可选图谱 | Python `MEMORY_RELATIONS_ENABLED` + Java `MEMORY_RELATIONS_ENABLED`（`MEMORY_RELATIONS_ROUTE_WEIGHT=0.5` / `MEMORY_RELATIONS_TOP_K=20`） | `false` | **off** | LA-13：Reflect v3 可选 `relations` 经 Java 回调写 `memory_relations`；混合检索开启时经 Java expand 做 1 跳扩展作为 RRF 第 3 路；关闭时零调用零变化，失败仅降级该路（`relation_degraded=relations_unavailable`） |
+| ag_context 多根收集 | 复用 `ag_context_enabled` | `false` | **off** | LA-13：多文件夹时主根优先、`extra_roots` 共享总预算并带关联文件夹标题/citation 前缀；单根输出不变 |
+| 容器关联文件夹只读挂载 | 无新开关（随多文件夹 + 沙箱执行） | — | on | LA-13：关联文件夹挂到 `/workspace_ro/1..8:ro`（上限 8），路径自动映射；`code_exec`/`shell_exec` 同步与后台 Job 均支持；单文件夹 argv 逐字节不变 |
 
 ## 说明与边界
 
