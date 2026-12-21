@@ -79,6 +79,18 @@ function Resolve-Python {
 Write-Host "仓库：$Root"
 Write-Host "staging：$Stage"
 
+# ---------- 0. 同步启动器（版本库 scripts\launcher 为唯一真源） ----------
+Write-Head '同步启动器'
+$LauncherSrc = Join-Path $Root 'scripts\launcher'
+if (-not (Test-Path $LauncherSrc)) { throw "缺少启动器目录：$LauncherSrc" }
+New-Item -ItemType Directory -Force -Path $Launcher | Out-Null
+foreach ($name in @('start.ps1', 'start.vbs', 'stop.ps1')) {
+    $src = Join-Path $LauncherSrc $name
+    if (-not (Test-Path $src)) { throw "缺少启动器文件：$src" }
+    Copy-Item $src (Join-Path $Launcher $name) -Force
+}
+Write-Host '  [已同步] launcher\start.ps1 / start.vbs / stop.ps1（来自 scripts\launcher）'
+
 # ---------- 1. Java 后端 ----------
 if (-not $SkipBuild) {
     Write-Head '构建 Java 后端'
@@ -205,11 +217,11 @@ sys.stdout.write(hashed)
     $sqlBlock = @"
 
 -- BEGIN VERBOT DEFAULT ACCOUNT
--- 由 scripts/pack-portable.ps1 生成：仅首次初始化数据库时导入，升级安装不会覆盖已有用户。
--- 明文口令随安装包放在 launcher\default-account.txt，登录后应立即修改密码。
-INSERT INTO users (username, password_hash, phone_code, status, is_deleted)
-VALUES ('$escapedUser', '$hash', '+86', 1, 0)
-ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), status = 1, is_deleted = 0;
+-- 由 scripts/pack-portable.ps1 生成：仅首次初始化数据库时导入；使用 INSERT IGNORE，
+-- 重复执行 seed 也不会覆盖已有用户（含已改密/已禁用的账号）。
+-- 明文口令随安装包放在 launcher\default-account.txt，首次成功登录后自动删除，请登录后立即修改密码。
+INSERT IGNORE INTO users (username, password_hash, phone_code, status, is_deleted)
+VALUES ('$escapedUser', '$hash', '+86', 1, 0);
 -- END VERBOT DEFAULT ACCOUNT
 "@
     $seedRaw = [System.IO.File]::ReadAllText($seedPath, [System.Text.Encoding]::UTF8)
@@ -218,7 +230,7 @@ ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash), status = 1, is_de
     [System.IO.File]::WriteAllText($seedPath, ($seedRaw.TrimEnd() + "`n" + $sqlBlock + "`n"), $utf8NoBom)
 
     $accountText = @"
-Verbot 默认登录账号（仅首次初始化数据库时创建；登录后请尽快修改密码）
+Verbot 默认登录账号（仅首次初始化数据库时创建；首次成功登录后本文件会自动删除，请登录后立即修改密码）
 用户名: $DefaultAccountUser
 密码: $DefaultAccountPassword
 "@
@@ -258,6 +270,13 @@ if (-not $SkipPythonCompile) {
 if (Test-Path (Join-Path $Launcher 'mail-secret.dat')) {
     $problems += '仍存在旧版 mail-secret.dat（不得随包分发 SMTP 凭据）'
 }
+$launcherStartSrc = Join-Path $Root 'scripts\launcher\start.ps1'
+$launcherStartDst = Join-Path $Launcher 'start.ps1'
+if (-not (Test-Path $launcherStartDst)) {
+    $problems += '缺少 launcher\start.ps1'
+} elseif ((Get-FileHash $launcherStartSrc -Algorithm SHA256).Hash -ne (Get-FileHash $launcherStartDst -Algorithm SHA256).Hash) {
+    $problems += 'launcher\start.ps1 与 scripts\launcher\start.ps1 不一致（启动器未同步）'
+}
 if (-not $SkipDefaultAccount -and -not (Test-Path $defaultAccountFile)) {
     $problems += '缺少 launcher\default-account.txt（内置默认登录账号）'
 }
@@ -274,4 +293,4 @@ Write-Host '打包完成。分发前请确认：' -ForegroundColor Green
 Write-Host '  1) 整个 portable-stage 目录（或重新生成的安装器）一起分发；'
 Write-Host '  2) 不要把 %LOCALAPPDATA%\Verbot\data\config.env 发给别人；'
 Write-Host '  3) 收件人首次启动会自动生成自己的一套密钥；'
-Write-Host '  4) 默认登录账号在 launcher\default-account.txt（首次登录后建议修改密码）。'
+Write-Host '  4) 默认登录账号在 launcher\default-account.txt（首次成功登录后自动删除，登录后请立即修改密码）。'

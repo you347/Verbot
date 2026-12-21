@@ -171,6 +171,10 @@ verbot:
     # Max-Age 默认 86400 秒（与刷新宽限期一致），登出/改密/重置/注销立即清除。
     cookie-secure: ${VERBOT_AUTH_COOKIE_SECURE:false}
     cookie-max-age-seconds: ${VERBOT_AUTH_COOKIE_MAX_AGE_SECONDS:86400}
+    # 便携包默认登录账号（pack-portable 生成）：该账号首次成功登录/改密后删除凭据文件
+    # （仅允许删除固定文件名 default-account.txt；路径与用户名由启动器注入，留空即禁用）
+    default-account-file: ${VERBOT_DEFAULT_ACCOUNT_FILE:}
+    default-account-user: ${VERBOT_DEFAULT_ACCOUNT_USER:}
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）

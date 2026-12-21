@@ -28,12 +28,17 @@ import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.jwt.SaJwtUtil;
 import cn.dev33.satoken.stp.StpUtil;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -96,6 +101,16 @@ public class AuthServiceImpl implements AuthService {
 
     /** JWT 签名密钥（与 Sa-Token 配置一致），用于过期宽限期刷新时校验 Token 签名。 */
     private final String jwtSecretKey;
+
+    private static final Logger log = LoggerFactory.getLogger(AuthServiceImpl.class);
+
+    /** 便携包默认账号凭据文件（由启动器注入）；该账号首次成功登录/改密后删除。 */
+    @Value("${verbot.auth.default-account-file:}")
+    private String defaultAccountFile = "";
+
+    /** 便携包默认账号用户名（由启动器注入）；与登录用户名一致时才触发凭据文件清理。 */
+    @Value("${verbot.auth.default-account-user:}")
+    private String defaultAccountUser = "";
 
     public AuthServiceImpl(VerificationCodeService verificationCodeService,
                            UserMapper userMapper,
@@ -232,6 +247,7 @@ public class AuthServiceImpl implements AuthService {
         StpUtil.login(user.getId(), AuthTokenClaims.loginParameter());
         String token = StpUtil.getTokenValue();
         authSessionService.recordToken(token, user.getId());
+        clearDefaultAccountCredentialFile(user.getUsername());
         boolean hasEmail = StringUtils.hasText(user.getEmail());
         return new LoginData(user.getId(), user.getUsername(), user.getPhone(),
                 user.getEmail(), hasEmail, token, resolveExpiresIn());
@@ -315,6 +331,7 @@ public class AuthServiceImpl implements AuthService {
         // 改密后吊销该账号全部已签发 Token（含宽限期刷新凭证），防止旧 Token 继续访问
         authSessionService.revokeAllForUser(userId);
         StpUtil.logout(userId);
+        clearDefaultAccountCredentialFile(user.getUsername());
     }
 
     @Override
@@ -597,6 +614,31 @@ public class AuthServiceImpl implements AuthService {
             throw new BusinessException(ResultCode.PARAM_INVALID, "生日格式不正确");
         }
         user.setBirthday(birthday);
+    }
+
+    /**
+     * 便携包默认账号凭据文件清理：该账号首次成功登录或修改密码后删除
+     * {@code launcher\default-account.txt}，避免明文口令长期留在安装目录。
+     *
+     * <p>路径与用户名只来自启动器注入的部署配置；只允许删除固定文件名，其他路径一律忽略。</p>
+     */
+    void clearDefaultAccountCredentialFile(String username) {
+        if (!StringUtils.hasText(defaultAccountFile) || !StringUtils.hasText(defaultAccountUser)
+                || !StringUtils.hasText(username) || !defaultAccountUser.trim().equals(username.trim())) {
+            return;
+        }
+        try {
+            Path path = Path.of(defaultAccountFile.trim());
+            Path fileName = path.getFileName();
+            if (fileName == null || !"default-account.txt".equalsIgnoreCase(fileName.toString())) {
+                return;
+            }
+            if (Files.deleteIfExists(path)) {
+                log.info("默认账号首次登录/改密：已删除凭据文件 default-account.txt");
+            }
+        } catch (RuntimeException | IOException e) {
+            log.warn("删除默认账号凭据文件失败：{}", e.getClass().getSimpleName());
+        }
     }
 
     private long requireLoginUserId() {
