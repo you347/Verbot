@@ -20,6 +20,10 @@ tauri-plugin-notification = "2"
 # 工作区选择卡：原生文件夹选择器（只选目录，不做额外文件操作）。
 # 前端经 `@tauri-apps/plugin-dialog` 的 open({ directory: true }) 调用；权限见 capabilities/default.json。
 tauri-plugin-dialog = "2"
+# 自动更新（Tauri 官方 updater/process 插件）：签名公钥与更新源在发布构建时
+# 通过 scripts/desktop-release.ps1 的 --config 注入，不把真实密钥写进仓库。
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 安装包内嵌前端：编译期把 frontend/dist 打进二进制，运行时在 5175 提供静态服务。

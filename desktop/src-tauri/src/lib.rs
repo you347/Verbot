@@ -387,6 +387,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // 工作区选择卡：原生文件夹选择器（只做目录选择；权限见 capabilities/default.json）
         .plugin(tauri_plugin_dialog::init())
+        // 自动更新：未注入 plugins.updater 配置（普通开发构建）时 check() 返回不可用，
+        // 前端静默忽略；发布构建由 scripts/desktop-release.ps1 注入公钥与更新源。
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(pet::PetShared::default()))
         .manage(Mutex::new(notify::NotifyShared::default()))
         .invoke_handler(tauri::generate_handler![

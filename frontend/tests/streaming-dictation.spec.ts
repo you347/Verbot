@@ -23,10 +23,6 @@ const audio_mock = vi.hoisted(() => ({
   pcm_stop_count: 0
 }))
 
-vi.mock('@/api/request', () => ({
-  getToken: () => 'test-token'
-}))
-
 vi.mock('@/api/wsTicket', () => ({
   fetchVoiceTicket: vi.fn(async () => ({ ticket: 'voice-ticket-test', expires_in: 60 }))
 }))

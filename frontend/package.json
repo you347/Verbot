@@ -24,6 +24,8 @@
     "@tanstack/react-virtual": "^3.14.4",
     "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-dialog": "2.8.4",
+    "@tauri-apps/plugin-process": "2.4.0",
+    "@tauri-apps/plugin-updater": "2.14.1",
     "axios": "^1.7.7",
     "border-beam": "^1.4.1",
     "bot-avatars": "^0.2.2",

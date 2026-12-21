@@ -14,7 +14,10 @@ import router from './router'
 import { registerInteractionDirectives } from './directives/interaction'
 import { wsClient, recoverRealtimeState } from './ws/client'
 import { setUnauthorizedHandler } from './api/request'
-import { alert_session_expired } from './ui/message'
+import { alert_session_expired, push_alert } from './ui/message'
+import { check_desktop_update, install_desktop_update } from './api/updater'
+import { is_tauri_runtime } from './api/tauri'
+import { install_frontend_crash_reporter } from './utils/crashReporter'
 import { bind_desktop_notify_activation } from './composables/useDesktopNotify'
 import { useAgentStore } from './stores/agent'
 import { useAuthStore } from './stores/auth'
@@ -31,6 +34,9 @@ import './styles/effects.css'
 import 'element-plus/es/components/message-box/style/css'
 
 const app = createApp(App)
+
+/* 前端崩溃上报：window error / unhandledrejection / Vue errorHandler → Java 脱敏收集 */
+install_frontend_crash_reporter(app)
 
 app.use(pinia)
 app.use(router)
@@ -77,3 +83,22 @@ void useAuthStore().restoreSession()
 useUiStore()
 
 app.mount('#app')
+
+/* 桌面端自动更新检查：仅在 Tauri 运行时、且发布构建注入了 updater 配置时生效；失败静默 */
+if (is_tauri_runtime()) {
+  void check_desktop_update().then((info) => {
+    if (!info) return
+    push_alert({
+      kind: 'info',
+      title: `发现新版本 ${info.version}`,
+      description: '更新包已通过签名校验；点击下载并安装，完成后应用会自动重启。',
+      duration: 0,
+      action: {
+        label: '下载并安装',
+        run: () => {
+          void install_desktop_update()
+        }
+      }
+    })
+  })
+}

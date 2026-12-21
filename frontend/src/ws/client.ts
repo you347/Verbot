@@ -28,7 +28,7 @@
  *     `VITE_WS_ALLOW_JWT_QUERY=true` 显式开关 + Python 同开关时临时回退。
  */
 import { reactive } from 'vue'
-import { ApiError, getToken } from '@/api/request'
+import { ApiError } from '@/api/request'
 import { fetchWsTicket } from '@/api/wsTicket'
 import type { AgentStatus } from '@/api/agent'
 import { useAgentStore } from '@/stores/agent'
@@ -753,19 +753,8 @@ const WS_CLOSE_POLICY_VIOLATION = 1008
 const HEARTBEAT_INTERVAL_MS = 30_000
 
 /* -------------------------------------------------------------------------- */
-/* V2-A6：ticket 获取失败分类与迁移开关（默认绝不回退 URL JWT）                */
+/* V2-A6：ticket 获取失败分类（不再支持 URL 回退 JWT）                          */
 /* -------------------------------------------------------------------------- */
-
-/**
- * 构建期显式开关：仅当旧后端（无 /ws-ticket）且部署方明确开启时，才允许回退
- * `?token=`（Python 侧必须同时 `WS_ALLOW_JWT_QUERY=true`）。默认关闭。
- * 运行时读取 import.meta.env，便于测试用 vi.stubEnv 覆盖。
- */
-function legacy_query_token_fallback_enabled(): boolean {
-  // env.d.ts 不在 A6 白名单内：用局部类型扩展读取构建期变量，不改全局声明
-  const env = import.meta.env as ImportMetaEnv & { readonly VITE_WS_ALLOW_JWT_QUERY?: string }
-  return env.VITE_WS_ALLOW_JWT_QUERY === 'true'
-}
 
 /** 取 ticket 端点不存在（旧后端 / 旧网关）：HTTP 404 或业务码 40401。 */
 function is_ticket_endpoint_missing(error: unknown): boolean {
@@ -877,18 +866,13 @@ class WsClient {
   /* ------------------------------- 生命周期 ------------------------------- */
 
   /**
-   * 建立连接（登录成功后调用）。
-   * 若本地无 Token 则直接拒绝——取 ticket 的 HTTP 请求仍需用户 JWT（events.md 第 2 节）。
+   * 建立连接（登录/会话恢复成功后调用）。
    *
-   * V2-A6：先向 Java 换取短期一次性 ticket，再用 `?ticket=` 建 WS；
+   * 凭据在 HttpOnly Cookie 中：取 ticket 的 HTTP 请求由浏览器自动携带 Cookie，
+   * 前端不持有 JWT。先向 Java 换取短期一次性 ticket，再用 `?ticket=` 建 WS；
    * 取 ticket 失败进入既有指数退避；每次重连都会重新取（不复用旧 ticket）。
    */
   connect(): void {
-    const token = getToken()
-    if (!token) {
-      // 无 Token 不建立连接，登录态由路由守卫负责引导
-      return
-    }
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
       return
     }
@@ -899,11 +883,11 @@ class WsClient {
 
     this.manualClose = false
     this.setState(this.retries > 0 ? 'reconnecting' : 'connecting')
-    void this.openWithTicket(token)
+    void this.openWithTicket()
   }
 
   /** 取 ticket → 建 WS；失败按退避重试，不静默吞错。 */
-  private async openWithTicket(token: string): Promise<void> {
+  private async openWithTicket(): Promise<void> {
     this.ticketFetching = true
     try {
       let ticket: string
@@ -912,17 +896,6 @@ class WsClient {
       } catch (error) {
         if (this.manualClose) return
         this.markTicketError(describe_ticket_error(error))
-
-        if (legacy_query_token_fallback_enabled() && is_ticket_endpoint_missing(error)) {
-          // 构建期显式迁移开关：仅旧后端 + 显式开启时回退；默认绝不把 JWT 放回 URL
-          wsSyncState.reason = 'ticket-legacy'
-          const resumeQuery = buildResumeQuery(this.streamRegistry.snapshot())
-          this.openSocket(
-            this.buildSocketUrl(`token=${encodeURIComponent(token)}${resumeQuery}`)
-          )
-          return
-        }
-
         this.scheduleReconnect()
         return
       }

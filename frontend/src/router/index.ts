@@ -7,11 +7,12 @@
  *   1. 定义 AppLayout 下的业务路由与登录页独立路由；
  *   2. 未登录访问受保护页面时重定向至 /login，并在 query 中保留 redirect；
  *   3. 已登录访问 /login 时回退到工作台。
- * 说明：守卫直接读取 localStorage 中的 Token（经 api/request 的 getToken），
- *       不依赖 Pinia，避免 router 与 auth store 相互引用形成循环依赖。
+ * 说明：凭据在 HttpOnly Cookie 中，JS 无法同步读取；守卫在首次进入时等待
+ *       auth store 完成一次会话恢复（GET /users/profile + 静默刷新），再决定放行或跳登录。
  */
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { getToken } from '@/api/request'
+import { pinia } from '@/stores/pinia'
+import { useAuthStore } from '@/stores/auth'
 import { parse_task_deep_link } from '@/api/desktop'
 import AppLayout from '@/components/AppLayout.vue'
 
@@ -316,10 +317,14 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   // meta.requiresAuth 缺省视为需要登录（子路由继承父级 meta）
   const requiresAuth = to.meta.requiresAuth !== false
-  const token = getToken()
+  const auth = useAuthStore(pinia)
+  if (!auth.session_restored) {
+    await auth.restoreSession()
+  }
+  const token = auth.isAuthenticated
 
   if (requiresAuth && !token) {
     return { name: 'login', query: { redirect: to.fullPath } }

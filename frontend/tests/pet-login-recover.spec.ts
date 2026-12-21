@@ -31,15 +31,18 @@ describe('PET-33 F1 · 守卫尊重 redirect（pet 回 /pet 而非被塞主界�
 })
 
 describe('PET-33 F2 · pet 登录态自动回收（不 reload）', () => {
-  it('复用 getToken / AUTH_TOKEN_KEY 来源（api/request），不重造存储读取', () => {
-    expect(login_src).toMatch(/import \{ getToken \} from '@\/api\/request'/)
+  it('登录态取自 auth store（HttpOnly Cookie 会话），不读 localStorage token', () => {
+    expect(login_src).toMatch(/import \{ useAuthStore \} from '@\/stores\/auth'/)
+    expect(login_src).toMatch(/const token_present = computed\(\(\) => auth\.isAuthenticated\)/)
+    expect(login_src).not.toMatch(/getToken|verbot_token/)
   })
   it('onMounted 已登录直接回收', () => {
     expect(login_src).toMatch(/onMounted\(\(\) => \{[\s\S]*?recover_if_authed\(\)/)
   })
-  it('pet-only 1000ms 安全网轮询存在', () => {
-    expect(login_src).toMatch(/setInterval\(recover_if_authed, 1000\)/)
-    expect(login_src).toMatch(/is_pet\.value && !getToken\(\)/)
+  it('pet-only 1000ms 安全网轮询存在（Cookie 轻量探测）', () => {
+    expect(login_src).toMatch(/setInterval\(\(\) => \{\s*void recover_if_authed\(\)\s*\}, 1000\)/)
+    expect(login_src).toMatch(/is_pet\.value && !token_present\.value/)
+    expect(login_src).toMatch(/auth\.checkSession\(\)/)
   })
   it('pet://visible 快路径经 api/tauri 桥接（#3：发布版关闭 withGlobalTauri 后仍可用）', () => {
     expect(login_src).toMatch(
@@ -50,7 +53,7 @@ describe('PET-33 F2 · pet 登录态自动回收（不 reload）', () => {
     expect(login_src).not.toMatch(/__TAURI__/)
   })
   it('跳转复用 redirect_after_auth，不另写跳转逻辑', () => {
-    expect(login_src).toMatch(/function recover_if_authed\(\): void \{[\s\S]*?void redirect_after_auth\(\)/)
+    expect(login_src).toMatch(/async function recover_if_authed\(\): Promise<void> \{[\s\S]*?void redirect_after_auth\(\)/)
   })
   it('onBeforeUnmount 清轮询 + unlisten（无孤儿 timer/listener）', () => {
     expect(login_src).toMatch(/onBeforeUnmount\(\(\) => \{[\s\S]*?recover_alive = false[\s\S]*?stop_recover_watch\(\)/)

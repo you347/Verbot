@@ -185,7 +185,6 @@ describe('V2-A6 real-WS reconnect fixture → frontend store recovery', () => {
     vi.stubGlobal('sessionStorage', create_storage())
     vi.stubEnv('VITE_WS_URL', 'ws://127.0.0.1:1/ws/agent_status')
     vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:1')
-    localStorage.setItem('verbot_token', 'fixture-jwt-not-used-by-mocked-http')
     FakeWebSocket.instances = []
     wsClient.close()
     wsSyncState.connection = 'idle'

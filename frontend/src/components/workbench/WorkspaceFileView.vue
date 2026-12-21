@@ -81,18 +81,58 @@ const active_sheet_data = computed(() => {
 
 /** 票据缓存（同一任务复用；expires_at 前 60 秒重新签发） */
 const ticket_cache = new Map<number, { data: WorkspaceFileTicketData; expires: number }>()
+/** 预览票据到期前自动换票（默认 TTL 30 分钟；HTML/图片/PDF 子资源依赖有效票据） */
+const TICKET_RENEW_LEAD_MS = 60_000
+let ticket_timer: ReturnType<typeof setTimeout> | null = null
+
+function clear_ticket_timer(): void {
+  if (ticket_timer !== null) {
+    clearTimeout(ticket_timer)
+    ticket_timer = null
+  }
+}
+
+/** 计算票据过期时间；expires_at 缺失/非法时按 25 分钟保守兜底（不再假设 6~12 小时） */
+function ticket_expires_at(data: WorkspaceFileTicketData): number {
+  const parsed = Date.parse(data.expires_at)
+  return Number.isFinite(parsed) ? parsed : Date.now() + 25 * 60_000
+}
+
+/** 预约到期前换票；换票成功后更新 ticket 以刷新 iframe/img src */
+function schedule_ticket_renew(task_id: number, expires: number): void {
+  clear_ticket_timer()
+  const delay = Math.max(1000, expires - Date.now() - TICKET_RENEW_LEAD_MS)
+  ticket_timer = setTimeout(() => {
+    void renew_ticket(task_id)
+  }, delay)
+}
+
+async function renew_ticket(task_id: number): Promise<void> {
+  if (task_id !== props.task_id) return
+  try {
+    const data = await getWorkspaceFileTicket(task_id)
+    if (task_id !== props.task_id) return
+    const expires = ticket_expires_at(data)
+    ticket_cache.set(task_id, { data, expires })
+    if (kind.value === 'html' || kind.value === 'image' || kind.value === 'pdf') {
+      ticket.value = data
+    }
+    schedule_ticket_renew(task_id, expires)
+  } catch {
+    // 换票失败不打断当前预览；下次打开/刷新会重新申请，过期后由用户重试
+  }
+}
 
 async function ensure_ticket(): Promise<WorkspaceFileTicketData> {
   const cached = ticket_cache.get(props.task_id)
-  if (cached && cached.expires > Date.now() + 60_000) {
+  if (cached && cached.expires > Date.now() + TICKET_RENEW_LEAD_MS) {
+    schedule_ticket_renew(props.task_id, cached.expires)
     return cached.data
   }
   const data = await getWorkspaceFileTicket(props.task_id)
-  const expires = Date.parse(data.expires_at)
-  ticket_cache.set(props.task_id, {
-    data,
-    expires: Number.isFinite(expires) ? expires : Date.now() + 6 * 3600_000
-  })
+  const expires = ticket_expires_at(data)
+  ticket_cache.set(props.task_id, { data, expires })
+  schedule_ticket_renew(props.task_id, expires)
   return data
 }
 
@@ -169,6 +209,7 @@ onMounted(load)
 watch(() => [props.task_id, props.path], load)
 onBeforeUnmount(() => {
   load_seq += 1
+  clear_ticket_timer()
 })
 </script>
 

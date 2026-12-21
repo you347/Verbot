@@ -29,6 +29,8 @@
     "allow-pet-set-snap",
     "allow-desktop-notify",
     "allow-open-in-explorer",
-    "allow-open-preview-window"
+    "allow-open-preview-window",
+    "updater:default",
+    "process:default"
   ]
 }

@@ -1,12 +1,14 @@
 /**
  * 本文件用途：Axios 实例与统一请求封装（所有 HTTP 请求的唯一出口）。
  * 依据契约：
- *   - scaffold_spec.md 第 4 节  —— 统一响应体 { code, message, data }、分页 Page、错误码表、Bearer 鉴权
+ *   - scaffold_spec.md 第 4 节  —— 统一响应体 { code, message, data }、分页 Page、错误码表
  *   - contracts/openapi/java-api.yaml —— 所有路径挂载于 Java :8082
  * 主要责任：
  *   1. 统一响应体拆包（code !== 200 抛 ApiError 并提示 message）；
- *   2. 请求拦截注入 `Authorization: Bearer {JWT}`；
- *   3. 401（HTTP 状态）或 40101（业务码「未登录或 Token 失效」）统一清理 Token 并跳转登录页。
+ *   2. 凭据由 HttpOnly Cookie（verbot_access）自动携带（withCredentials），
+ *      JS 不读取、不存储 JWT；写请求附带自定义头 `X-Verbot-CSRF: 1` 防 CSRF；
+ *   3. 401（HTTP 状态）或 40101（业务码「未登录或 Token 失效」）先凭 Cookie 静默刷新并重放一次，
+ *      失败才统一跳转登录页。
  */
 import axios, {
   AxiosError,
@@ -79,23 +81,32 @@ export interface RequestOptions {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Token 存取（唯一入口，供请求拦截、路由守卫、WebSocket 复用）                */
+/* Cookie 鉴权辅助（2026-12-21：JWT 迁入 HttpOnly Cookie，JS 不再持有 token）   */
 /* -------------------------------------------------------------------------- */
 
-/** localStorage 中 JWT 的键名 */
-export const AUTH_TOKEN_KEY = 'verbot_token'
+/** Cookie 认证写操作必须携带的自定义头（与 Java AuthCookieService / Python voice 一致） */
+export const CSRF_HEADER = 'X-Verbot-CSRF'
+export const CSRF_HEADER_VALUE = '1'
 
-export function getToken(): string | null {
-  return localStorage.getItem(AUTH_TOKEN_KEY)
+/**
+ * 旧版 localStorage 中保存 JWT 的键名。
+ *
+ * 全量 HttpOnly Cookie 迁移后不再写入；仅用于启动时清理历史遗留值，
+ * 避免旧安装升级后仍有可被 XSS 读取的 token 残留。
+ */
+export const LEGACY_AUTH_TOKEN_KEY = 'verbot_token'
+
+export function purge_legacy_stored_token(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY)
+    }
+  } catch {
+    /* 隐私模式/存储不可用时忽略 */
+  }
 }
 
-export function setToken(token: string): void {
-  localStorage.setItem(AUTH_TOKEN_KEY, token)
-}
-
-export function clearToken(): void {
-  localStorage.removeItem(AUTH_TOKEN_KEY)
-}
+purge_legacy_stored_token()
 
 /* -------------------------------------------------------------------------- */
 /* 未授权回调（由 main.ts 注入跳转逻辑，避免 request <-> router 循环依赖）     */
@@ -108,8 +119,13 @@ export function setUnauthorizedHandler(handler: () => void): void {
 }
 
 function handleUnauthorized(): void {
-  clearToken()
+  purge_legacy_stored_token()
   unauthorizedHandler?.()
+}
+
+/** 供语音客户端等独立 axios 实例在 401 时复用统一未授权处理（清旧 token + 跳登录） */
+export function notifyUnauthorized(): void {
+  handleUnauthorized()
 }
 
 /* -------------------------------------------------------------------------- */
@@ -125,20 +141,62 @@ const BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
   (import.meta.env.DEV ? '' : 'http://localhost:8082')
 
+/** 当前 Java API 基址（供崩溃上报等独立 fetch 复用同一运行时配置） */
+export function apiBaseUrl(): string {
+  return BASE_URL
+}
+
 const service: AxiosInstance = axios.create({
   baseURL: BASE_URL,
   timeout: 15000,
+  // HttpOnly Cookie 自动随请求发送（Java CORS 已允许凭据且来源白名单显式）
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' }
 })
 
-// 请求拦截：注入 Bearer Token（用户侧唯一鉴权通道，scaffold_spec 第 4 节）
+// 请求拦截：统一附带防 CSRF 的自定义头（跨站页面无法无预检附带该头）
 service.interceptors.request.use((config) => {
-  const token = getToken()
-  if (token) {
-    config.headers.set('Authorization', `Bearer ${token}`)
-  }
+  config.headers.set(CSRF_HEADER, CSRF_HEADER_VALUE)
   return config
 })
+
+/**
+ * 静默探测当前是否已有有效会话（仅靠 HttpOnly Cookie，不触发刷新/跳转/提示）。
+ * 供 pet 窗口恢复登录态等场景做轻量轮询；正式请求仍走统一拦截器。
+ */
+export async function probeAuthSession(): Promise<boolean> {
+  try {
+    const response = await axios.get<ApiResponse<unknown>>(`${BASE_URL}/api/v1/users/profile`, {
+      withCredentials: true,
+      headers: { [CSRF_HEADER]: CSRF_HEADER_VALUE },
+      timeout: 8000
+    })
+    return response.status === 200 && response.data?.code === ErrorCode.SUCCESS
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 凭 HttpOnly Cookie 静默刷新会话（仅返回到期/有效性结果，不触发全局 401 提示）。
+ * 登录响应 Cookie 过期但刷新宽限期未过时，用于页面刷新后的会话恢复。
+ */
+export async function refreshCookieSession(): Promise<boolean> {
+  try {
+    const response = await axios.post<ApiResponse<{ token: string; expires_in: number }>>(
+      `${BASE_URL}/api/v1/auth/refresh`,
+      null,
+      {
+        withCredentials: true,
+        headers: { [CSRF_HEADER]: CSRF_HEADER_VALUE },
+        timeout: 15000
+      }
+    )
+    return response.status === 200 && response.data?.code === ErrorCode.SUCCESS
+  } catch {
+    return false
+  }
+}
 
 /* -------------------------------------------------------------------------- */
 /* Token 静默续期（T34）                                                       */
@@ -165,37 +223,39 @@ const REFRESH_EXEMPT_PATHS = [
   '/api/v1/auth/device/'
 ]
 
-/** 是否值得尝试一次静默续期：有 Token、未重放过、且不是认证接口 */
+/** 是否值得尝试一次静默续期：未重放过、且不是认证接口（刷新时代凭 HttpOnly Cookie） */
 function shouldTryRefresh(config?: AxiosRequestConfig): boolean {
   if (!config || (config as RetryableConfig)._retried) return false
   const url = config.url || ''
   if (REFRESH_EXEMPT_PATHS.some((path) => url.includes(path))) return false
-  return Boolean(getToken())
+  return true
 }
 
 /** 单飞刷新：并发 401 共用同一个 Promise，避免同时打多次 refresh */
-let refreshPromise: Promise<string> | null = null
+let refreshPromise: Promise<void> | null = null
 
-function refreshAccessToken(): Promise<string> {
+function refreshAccessToken(): Promise<void> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
-      const current = getToken()
-      if (!current) throw new Error('无可用 Token')
-      // 走裸 axios，不经过本实例拦截器：否则刷新失败会再次触发刷新，形成递归
+      // 走裸 axios，不经过本实例拦截器：否则刷新失败会再次触发刷新，形成递归。
+      // 刷新凭据由 HttpOnly Cookie 自动携带；响应中的新 token 由服务端写入新 Cookie，
+      // JS 不读取也不保存 token。
       const response = await axios.post<ApiResponse<{ token: string; expires_in: number }>>(
         `${BASE_URL}/api/v1/auth/refresh`,
         null,
-        { headers: { Authorization: `Bearer ${current}` }, timeout: 15000 }
+        {
+          withCredentials: true,
+          headers: { [CSRF_HEADER]: CSRF_HEADER_VALUE },
+          timeout: 15000
+        }
       )
       const body = response.data
-      if (body.code !== ErrorCode.SUCCESS || !body.data?.token) {
+      if (body.code !== ErrorCode.SUCCESS) {
         throw new Error(body.message || 'Token 刷新失败')
       }
-      setToken(body.data.token)
-      return body.data.token
     })()
       .catch(() => {
-        // 刷新失败只在单飞链里清一次 Token / 跳一次登录，等待中的请求直接失败即可
+        // 刷新失败只在单飞链里清一次会话 / 跳一次登录，等待中的请求直接失败即可
         handleUnauthorized()
         throw new Error('登录已过期，请重新登录')
       })

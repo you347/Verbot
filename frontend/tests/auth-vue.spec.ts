@@ -16,6 +16,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
+    isAuthenticated: false,
+    checkSession: vi.fn(async () => false),
     login: vi.fn(),
     register: vi.fn(),
     resetPassword: vi.fn(),
@@ -23,7 +25,11 @@ vi.mock('@/stores/auth', () => ({
     loginByDeviceToken: vi.fn()
   })
 }))
-vi.mock('@/api/request', () => ({ getToken: () => '' }))
+vi.mock('@/api/request', () => ({
+  CSRF_HEADER: 'X-Verbot-CSRF',
+  CSRF_HEADER_VALUE: '1',
+  notifyUnauthorized: vi.fn()
+}))
 vi.mock('@/api/auth', () => ({
   pollDeviceToken: vi.fn(),
   requestDeviceCode: vi.fn()

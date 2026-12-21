@@ -13,7 +13,6 @@
  *   - 直连 Python :8000（把 http(s) 换成 ws(s)），与 api/voice.ts 同源。
  */
 
-import { getToken } from '@/api/request'
 import { fetchVoiceTicket } from '@/api/wsTicket'
 
 /** 连接超时默认值（毫秒） */
@@ -189,16 +188,8 @@ export function createVoiceStream(options: VoiceStreamOptions = {}): VoiceStream
   async function connect(): Promise<VoiceStreamConnectResult> {
     if (state === 'open' && ws) return { ok: true }
 
-    const token = getToken()
-    if (!token) {
-      state = 'closed'
-      return {
-        ok: false,
-        error: '登录已失效，请重新登录后再使用语音识别'
-      }
-    }
-
-    // #2：连接前换取独立语音短票（scope=voice_stream，≤60s 一次性），URL 不出现长期 JWT
+    // #2：连接前换取独立语音短票（scope=voice_stream，≤60s 一次性），URL 不出现长期 JWT。
+    // 凭据在 HttpOnly Cookie 中，由 fetchVoiceTicket 的 HTTP 请求自动携带。
     let ticket = ''
     try {
       const ticket_data = await fetchVoiceTicket()

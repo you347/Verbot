@@ -25,7 +25,6 @@ import AuthFieldHost from '@/components/auth/AuthFieldHost.vue'
 import AuthSubmitHost from '@/components/auth/AuthSubmitHost.vue'
 import AuthTitleHost from '@/components/auth/AuthTitleHost.vue'
 import LoginHeroHost from '@/components/auth/LoginHeroHost.vue'
-import { getToken } from '@/api/request'
 import type { DeviceCodeData, DeviceStatus, VerificationScene } from '@/api/auth'
 import { pollDeviceToken, requestDeviceCode } from '@/api/auth'
 import { is_tauri_runtime, tauri_current_window_label, tauri_listen } from '@/api/tauri'
@@ -44,7 +43,8 @@ try {
 } catch {
   is_pet.value = false
 }
-const token_present = ref(Boolean(getToken()))
+/** 登录态来自 HttpOnly Cookie 会话（store 维护），不再读本地存储 */
+const token_present = computed(() => auth.isAuthenticated)
 /** pet 且未登录：渲染紧凑提示卡，不渲染整页登录 UI */
 const pet_locked = computed(() => is_pet.value && !token_present.value)
 
@@ -63,10 +63,13 @@ function stop_recover_watch(): void {
   }
 }
 
-/** token 已存在（主界面登录写入共享 localStorage）→ 回 redirect（pet 为 /pet） */
-function recover_if_authed(): void {
-  if (!getToken()) return
-  token_present.value = true
+/** 已登录（Cookie 会话有效）→ 回 redirect（pet 为 /pet）；pet 未登录时轻量探测共享 Cookie */
+async function recover_if_authed(): Promise<void> {
+  if (!auth.isAuthenticated) {
+    if (!is_pet.value) return
+    const ok = await auth.checkSession()
+    if (!ok) return
+  }
   stop_recover_watch()
   void redirect_after_auth()
 }
@@ -559,13 +562,15 @@ onMounted(() => {
     setMode(qmode)
   }
   // PET-33：已登录落到本页直接回收；pet 未登录时挂 visible 快路径 + 1s 安全网轮询
-  recover_if_authed()
-  if (is_pet.value && !getToken()) {
-    recover_timer = window.setInterval(recover_if_authed, 1000)
+  void recover_if_authed()
+  if (is_pet.value && !token_present.value) {
+    recover_timer = window.setInterval(() => {
+      void recover_if_authed()
+    }, 1000)
     if (is_tauri_runtime()) {
       tauri_listen('pet://visible', (e) => {
         const p = e.payload as { visible?: boolean } | null
-        if (p && p.visible) recover_if_authed()
+        if (p && p.visible) void recover_if_authed()
       })
         .then((un) => {
           if (!recover_alive) {

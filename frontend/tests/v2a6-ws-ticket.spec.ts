@@ -110,7 +110,6 @@ beforeEach(() => {
   session_storage = create_storage()
   vi.stubGlobal('localStorage', local_storage)
   vi.stubGlobal('sessionStorage', session_storage)
-  local_storage.setItem('verbot_token', USER_JWT)
   FakeWebSocket.instances = []
   wsClient.close()
   reset_sync_state()
@@ -155,12 +154,12 @@ describe('V2-A6 ws client：ticket 获取与 URL', () => {
     expect(FakeWebSocket.instances[1].url).not.toContain('ticket=tk-1')
   })
 
-  it('无用户 Token 时既不取 ticket 也不建连接', async () => {
-    local_storage.removeItem('verbot_token')
+  it('前端不依赖本地 token：连接前凭 Cookie 换取 ticket（无本地 token 仍可建连）', async () => {
     wsClient.connect()
     await flush()
-    expect(mocked_fetch).not.toHaveBeenCalled()
-    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(mocked_fetch).toHaveBeenCalledTimes(1)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(FakeWebSocket.instances[0].url).toContain('ticket=tk-1')
   })
 })
 
@@ -193,16 +192,14 @@ describe('V2-A6 ws client：失败可见与退避', () => {
     expect(wsClient.currentState).toBe('reconnecting')
   })
 
-  it('仅构建期显式开关允许旧 ?token= 回退（迁移窗口）', async () => {
+  it('全量 Cookie 迁移后不再支持 URL 回退 JWT（即使旧开关打开也不带 token=）', async () => {
     vi.stubEnv('VITE_WS_ALLOW_JWT_QUERY', 'true')
     mocked_fetch.mockRejectedValue(new ApiError(40401, '资源不存在'))
     wsClient.connect()
     await flush()
 
-    expect(FakeWebSocket.instances).toHaveLength(1)
-    const url = FakeWebSocket.instances[0].url
-    expect(url).toContain(`token=${USER_JWT}`)
-    expect(url).not.toContain('ticket=')
+    expect(FakeWebSocket.instances).toHaveLength(0)
+    expect(wsSyncState.error).toContain('版本不匹配')
   })
 })
 

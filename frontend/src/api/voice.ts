@@ -16,7 +16,12 @@
  */
 import axios, { type AxiosError, type AxiosInstance } from 'axios'
 
-import { ErrorCode, clearToken, getToken } from './request'
+import {
+  CSRF_HEADER,
+  CSRF_HEADER_VALUE,
+  ErrorCode,
+  notifyUnauthorized
+} from './request'
 
 /** 音频格式（与 ai-python AudioFormat 对齐） */
 export type VoiceAudioFormat = 'pcm' | 'mp3' | 'wav' | 'opus'
@@ -84,15 +89,14 @@ const PY_BASE_URL =
 const voiceClient: AxiosInstance = axios.create({
   baseURL: PY_BASE_URL,
   timeout: 60000,
+  // HttpOnly Cookie 鉴权：浏览器直连 Python :8000 时自动携带 verbot_access（同站 localhost）
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' }
 })
 
-// 请求拦截：注入 Bearer Token（voice 接口按 §3.1 走 JWT）
+// 请求拦截：附带防 CSRF 自定义头（Python 对 Cookie 认证的写操作强校验）
 voiceClient.interceptors.request.use((config) => {
-  const token = getToken()
-  if (token) {
-    config.headers.set('Authorization', `Bearer ${token}`)
-  }
+  config.headers.set(CSRF_HEADER, CSRF_HEADER_VALUE)
   return config
 })
 
@@ -103,7 +107,7 @@ voiceClient.interceptors.response.use(
     const status = error.response?.status
     const code = (error.response?.data as { code?: number } | undefined)?.code
     if (status === 401 || code === ErrorCode.UNAUTHORIZED) {
-      clearToken()
+      notifyUnauthorized()
     }
     return Promise.reject(error)
   }
