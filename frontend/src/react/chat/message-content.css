@@ -53,7 +53,7 @@
 }
 
 .vb-md a {
-  color: var(--st-done, #1b5fa8);
+  color: var(--brand);
   text-decoration: underline;
   text-decoration-color: currentColor;
   text-decoration-thickness: 1px;
@@ -63,7 +63,7 @@
 }
 
 .vb-md a:hover {
-  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
+  color: var(--brand-hover);
   text-decoration-thickness: 2px;
 }
 
@@ -129,7 +129,7 @@
   white-space: break-spaces;
 }
 
-/* 行内文件路径 chip：蓝色字体 + 蓝色下划线，点击在右侧面板定位打开 */
+/* 行内文件路径 chip：品牌紫浅描边 + 下划线，点击在右侧面板定位打开 */
 .vb-file-chip {
   display: inline-flex;
   align-items: center;
@@ -138,9 +138,9 @@
   margin: 0 1px;
   padding: 1px 7px 1px 5px;
   border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--st-done, #1b5fa8) 38%, var(--vb-border-raw));
-  background: color-mix(in srgb, var(--st-done, #1b5fa8) 9%, var(--surface));
-  color: var(--st-done, #1b5fa8);
+  border: 1px solid color-mix(in srgb, var(--brand) 36%, var(--vb-border-raw));
+  background: var(--brand-tint);
+  color: var(--brand);
   text-decoration: underline;
   text-decoration-color: currentColor;
   text-decoration-thickness: 1px;
@@ -156,9 +156,9 @@
 }
 
 .vb-file-chip:hover {
-  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
-  border-color: color-mix(in srgb, var(--st-done, #1b5fa8) 62%, var(--vb-border-raw));
-  background: color-mix(in srgb, var(--st-done, #1b5fa8) 16%, var(--surface));
+  color: var(--brand-hover);
+  border-color: color-mix(in srgb, var(--brand) 60%, var(--vb-border-raw));
+  background: var(--brand-tint-strong);
   text-decoration-thickness: 2px;
 }
 
@@ -213,12 +213,12 @@
   font-size: 0.9em;
 }
 
-/* 产物折叠栏 */
+/* 产物折叠栏：独立交付物卡片，与执行轨迹区分 */
 .vb-artifacts {
-  margin-top: 12px;
-  border: 1px solid var(--vb-border-raw);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--surface-2) 75%, transparent);
+  margin-top: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface);
   overflow: hidden;
 }
 
@@ -258,7 +258,7 @@
 }
 
 .vb-artifacts__added {
-  color: var(--st-running, #0f8a5f);
+  color: var(--st-done, #2f9b7d);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -309,10 +309,10 @@
   width: 100%;
   padding: 7px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md, 8px);
   background: transparent;
-  color: var(--st-done, #1b5fa8);
-  font-size: 12.5px;
+  color: var(--text);
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
@@ -320,7 +320,7 @@
 
 .vb-artifacts__row:hover {
   background: var(--surface-hover);
-  color: color-mix(in srgb, var(--st-done, #1b5fa8) 78%, var(--text));
+  color: var(--text);
 }
 
 .vb-artifacts__path {
@@ -360,8 +360,8 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--st-done, #1b5fa8);
-  font-size: 11.5px;
+  color: var(--brand);
+  font-size: 12px;
   text-decoration: underline;
   text-decoration-color: currentColor;
   text-underline-offset: 2px;

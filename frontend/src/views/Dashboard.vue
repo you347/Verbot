@@ -18,7 +18,7 @@
  * 说明：宽屏两栏（中栏会话流 + 右栏任务追踪）。左侧栏由 AppLayout 统一提供（全路由唯一），
  * 本页不再自渲染侧栏；窄屏（<1320）右栏变抽屉，<768 左侧栏由 AppLayout 转成抽屉。
  */
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SessionTopBar from '@/components/workbench/SessionTopBar.vue'
 import ConversationPanel from '@/components/workbench/ConversationPanel.vue'
@@ -62,7 +62,6 @@ import { useModelStore } from '@/stores/model'
 import { useTaskStore } from '@/stores/task'
 import { useEventTraceStore } from '@/stores/eventTrace'
 import { useSessionStore } from '@/stores/session'
-import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { useProjectStore } from '@/stores/project'
 import {
@@ -85,6 +84,7 @@ import {
   type TaskStageGroup
 } from '@/api/task'
 import { ApiError } from '@/api/request'
+import { status_meta } from '@/utils/status'
 
 const route = useRoute()
 const router = useRouter()
@@ -93,7 +93,6 @@ const model_store = useModelStore()
 const task_store = useTaskStore()
 const event_trace = useEventTraceStore()
 const session_store = useSessionStore()
-const auth = useAuthStore()
 const ui = useUiStore()
 const project_store = useProjectStore()
 
@@ -381,15 +380,41 @@ function apply_pill(prompt: string): void {
   composer_text.value = prompt
 }
 
-/* --------------------------- 空态快捷操作轮 / 环境点阵 --------------------------- */
+/* --------------------------- 空态「最近的工作」 --------------------------- */
 /**
- * 环境点阵（Ambient Dots）：复用 LeiBox ai-generating 点阵的紧凑适配版，
- * 异步懒加载（首屏不抢主包），纯装饰、aria-hidden、pointer-events:none。
+ * 有历史会话的用户进入新任务空态时，优先展示真实「最近的工作」，
+ * 点击直接恢复该会话；没有历史时才回退到固定快捷入口作为新用户引导。
  */
-const AgentActivityDots = defineAsyncComponent(
-  () => import('@/components/leibox/ai-generating/AgentActivityDots.vue')
+const recent_sessions = computed(() =>
+  [...session_store.sessions]
+    .sort((a, b) => {
+      const ta = new Date(a.updated_at || a.last_message_at || 0).getTime()
+      const tb = new Date(b.updated_at || b.last_message_at || 0).getTime()
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0)
+    })
+    .slice(0, 4)
 )
 
+/** 最近会话状态中文标签（无任务状态时不显示，避免出现「未知」） */
+function recent_status_label(status: string | null): string {
+  return status ? status_meta(status).label : ''
+}
+
+/** 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前 / M 月 D 日 */
+function relative_time(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const ts = new Date(iso).getTime()
+  if (!Number.isFinite(ts)) return ''
+  const diff = Date.now() - ts
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
+  const d = new Date(ts)
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`
+}
+
+/* --------------------------- 空态快捷操作轮 --------------------------- */
 /** 快捷轮的非「聚焦输入」动作 → 现有页面路由（只跳转，不改任何业务状态） */
 const QUICK_ACTION_ROUTES: Record<string, string> = {
   search: '/search',
@@ -2193,14 +2218,11 @@ watch(
         <button type="button" class="wb__error-act" @click="retry_event_trace">重试</button>
       </div>
 
-      <!-- 空态：居中标题（上下留白加大）+ 居中 Composer（max 800）+ 一行 32px 胶囊 + 快捷操作轮 -->
+      <!-- 空态：标题 + 居中 Composer（max 820）+ 最近的工作 / 新用户快捷入口 -->
       <div v-if="selected_task_id == null" class="empty">
         <div class="empty__hero">
-          <!-- 环境点阵：标题背后的低透明度装饰层（不拦截点击、不进阅读顺序） -->
-          <div class="empty__ambient" aria-hidden="true">
-            <AgentActivityDots :size="150" />
-          </div>
-          <h1 class="empty__title">嗨，{{ auth.profile?.username ?? '朋友' }}，今天要做点什么？</h1>
+          <h1 class="empty__title">有什么交给我？</h1>
+          <p class="empty__sub">描述目标，Agent 会拆解步骤、调用工具，并把结果交付给你。</p>
         </div>
 
         <div class="empty__composer">
@@ -2234,9 +2256,40 @@ watch(
           />
         </div>
 
-        <div class="empty__pills">
+        <!-- 有历史会话：展示真实「最近的工作」，替代固定建议胶囊 -->
+        <div v-if="recent_sessions.length" class="recent">
+          <div class="recent__head">
+            <span class="recent__title">最近的工作</span>
+          </div>
+          <ul class="recent__list">
+            <li v-for="s in recent_sessions" :key="s.session_id">
+              <button
+                type="button"
+                class="recent__item"
+                :title="s.title || '未命名会话'"
+                @click="open_session_route(s.session_id)"
+              >
+                <i
+                  class="recent__dot"
+                  :style="{ background: status_meta(s.last_task_status).color }"
+                  aria-hidden="true"
+                />
+                <span class="recent__name">{{ s.title || '未命名会话' }}</span>
+                <span class="recent__meta">
+                  {{ recent_status_label(s.last_task_status) }}
+                  <template v-if="recent_status_label(s.last_task_status) && (s.updated_at || s.last_message_at)">·</template>
+                  {{ relative_time(s.updated_at || s.last_message_at) }}
+                </span>
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 新用户：保留轻量快捷入口作为引导 -->
+        <div v-else class="empty__pills">
+          <span class="empty__pills-label">或者从这些开始</span>
           <button
-            v-for="(p, i) in starter_pills"
+            v-for="p in starter_pills"
             :key="p.key"
             type="button"
             class="pill"
@@ -2244,7 +2297,6 @@ watch(
           >
             <svg
               class="pill__icon"
-              :class="`pill__icon--${i + 1}`"
               width="16"
               height="16"
               viewBox="0 0 24 24"
@@ -2642,14 +2694,8 @@ watch(
   color: var(--st-waiting, #e3a72f);
 }
 
-/* ======================= 空态（clone 形体） ======================= */
+/* ======================= 空态（v3 产品级收敛） ======================= */
 .empty {
-  /* 四个胶囊图标统一走 beUI 青点缀：全页唯一的彩色装饰，只在本页局部生效 */
-  --pill-i1: var(--vb-cyan);
-  --pill-i2: var(--vb-cyan);
-  --pill-i3: var(--vb-cyan);
-  --pill-i4: var(--vb-cyan);
-
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2657,78 +2703,69 @@ watch(
   align-items: center;
   justify-content: center;
   overflow-y: auto;
-  padding: clamp(24px, 4vh, 48px) 16px 40px;
+  padding: clamp(32px, 6vh, 72px) 16px 48px;
 }
 
 .empty__hero {
-  position: relative;
   width: 100%;
-  max-width: 800px;
+  max-width: var(--content-w, 800px);
   display: flex;
-  justify-content: center;
-  margin: 0 0 clamp(20px, 3vh, 28px);
-  animation: emptyRise var(--dur-slow) var(--ease-out) both;
-}
-
-/* 环境点阵层：低透明度装饰，压在标题/Composer 之下，永不拦截点击 */
-.empty__ambient {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 150px;
-  height: 150px;
-  transform: translate(-50%, -50%);
-  z-index: 0;
-  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  /* AI 态环境层：beUI 青，低透明度 */
-  color: var(--vb-cyan, var(--accent, #ececec));
-  opacity: 0.3;
-  pointer-events: none;
-  /* 边缘柔化：点阵圆场不吃硬边，避免像“加载中” */
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 42%, transparent 76%);
-  mask-image: radial-gradient(circle at 50% 50%, #000 42%, transparent 76%);
+  margin: 0 0 24px;
+  animation: emptyRise 200ms var(--ease-out) both;
 }
 
 .empty__title {
-  position: relative;
-  z-index: 1;
   margin: 0;
   text-align: center;
-  font-size: clamp(26px, 2vw + 14px, 32px);
-  font-weight: 400;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
+  font-size: 28px;
+  font-weight: 550;
+  letter-spacing: -0.015em;
+  line-height: 38px;
   text-wrap: balance;
-  color: var(--text, #ececec);
+  color: var(--text);
+}
+
+.empty__sub {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--text-2);
+  text-wrap: balance;
 }
 
 .empty__composer {
-  position: relative;
-  z-index: 1;
   width: 100%;
-  max-width: 800px;
-  animation: emptyRise var(--dur-slow) var(--ease-out) 70ms both;
+  max-width: var(--content-w, 800px);
+  animation: emptyRise 200ms var(--ease-out) 60ms both;
 }
 
+/* 新用户快捷入口：去胶囊化，改为轻量双列网格按钮 */
 .empty__pills {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 14px;
-  max-width: 800px;
-  animation: emptyRise var(--dur-slow) var(--ease-out) 130ms both;
+  width: 100%;
+  max-width: var(--content-w, 800px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 20px;
+  animation: emptyRise 200ms var(--ease-out) 110ms both;
+}
+
+.empty__pills-label {
+  grid-column: 1 / -1;
+  padding: 0 2px 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
 }
 
 /* 空态分级入场：只动 transform / opacity，减弱动效走全局回退 */
 @keyframes emptyRise {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -2736,45 +2773,114 @@ watch(
   }
 }
 
-/* 单个胶囊：32px / 全圆角 / 12px（比 Composer 低一档，收成辅助入口） */
+/* 单个快捷入口：中性色、小圆角、默认无背景 */
 .pill {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 7px;
-  height: 32px;
+  justify-content: flex-start;
+  gap: 10px;
+  height: 40px;
   padding: 0 12px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: transparent;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   font-family: inherit;
-  font-size: 12px;
-  color: var(--text-2, #b4b4b4);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-2);
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
-}
-.pill:active {
-  transform: scale(0.98);
+  transition:
+    background 120ms var(--ease-out),
+    border-color 120ms var(--ease-out),
+    color 120ms var(--ease-out);
 }
 .pill:hover {
-  background: color-mix(in srgb, var(--vb-cyan) 8%, var(--surface-hover, rgba(255, 255, 255, 0.1)));
-  border-color: color-mix(in srgb, var(--vb-cyan) 34%, transparent);
-  color: var(--text, #ececec);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 .pill__icon {
   flex: none;
+  color: var(--text-3);
 }
-.pill__icon--1 {
-  color: var(--pill-i1);
+.pill:hover .pill__icon {
+  color: var(--text-2);
 }
-.pill__icon--2 {
-  color: var(--pill-i2);
+
+/* ======================= 空态「最近的工作」 ======================= */
+.recent {
+  width: 100%;
+  max-width: var(--content-w, 800px);
+  margin-top: 28px;
+  animation: emptyRise 200ms var(--ease-out) 110ms both;
 }
-.pill__icon--3 {
-  color: var(--pill-i3);
+
+.recent__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 2px 8px;
 }
-.pill__icon--4 {
-  color: var(--pill-i4);
+
+.recent__title {
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  line-height: 18px;
+  color: var(--text-3);
+}
+
+.recent__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recent__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out);
+}
+
+.recent__item:hover {
+  background: var(--surface-hover);
+}
+
+.recent__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.recent__name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.recent__meta {
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ======================= 会话态顶部工具条（单行折叠入口） ======================= */
@@ -3172,6 +3278,16 @@ watch(
 @media (max-width: 767px) {
   .empty__title {
     font-size: 26px;
+    line-height: 34px;
+  }
+  .empty__pills {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .recent__meta {
+    max-width: 45%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 }
 

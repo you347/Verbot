@@ -412,7 +412,7 @@ const workspace_leaf = computed(() => {
 
 /** chip 上的工作区文本：未选时只显示「默认工作区」，完整说明走 title */
 const workspace_chip_text = computed(() =>
-  workspace_path.value ? workspace_leaf.value : '默认工作区'
+  workspace_path.value ? workspace_leaf.value : DEFAULT_WORKSPACE_LABEL
 )
 
 /* ------------------------------ 工作区 ------------------------------ */
@@ -1232,22 +1232,15 @@ onMounted(() => {
       class="composer__box"
       :class="{ 'is-dictating': dictation_phase === 'recording', 'is-sending': submitting }"
     >
-      <!--
-        装饰光效层（纯视觉）：录音时从边缘升起柔光，发送时一次扫光。
-        两层都在 z-index:-1（盒子 isolation:isolate 内），只画在输入面底色之上、文字之下；
-        全部 pointer-events:none，不参与布局、不影响 textarea 自适应 / IME / 附件 / 听写。
-      -->
-      <span class="composer__glow" aria-hidden="true"></span>
-      <span class="composer__sweep" aria-hidden="true"></span>
       <div v-if="is_dragging" class="composer__drop" aria-hidden="true">
         <span class="composer__drop-text">松开以上传附件</span>
       </div>
-      <!-- 录音声波：voice-glow 1:1，电平来自 useDictation 的真实麦克风 -->
+      <!-- 录音声波：仅在真实录音时出现，电平来自 useDictation 的真实麦克风 -->
       <VoiceComposerGlow
         v-if="dictation_phase === 'recording'"
         :level="dictation_level_getter"
         :active="true"
-        :border-radius="27"
+        :border-radius="20"
       />
 
       <!-- 内联菜单：/ 斜杠命令 与 @ 上下文引用（挂在输入框上方，不遮内容） -->
@@ -1300,7 +1293,7 @@ onMounted(() => {
         ref="textarea_ref"
         v-model="text"
         rows="1"
-        placeholder="描述任务…"
+        placeholder="描述你想完成的工作…"
         role="combobox"
         aria-label="输入任务"
         aria-autocomplete="list"
@@ -1448,31 +1441,6 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 任务默认直接执行（goal）；选中 Plan 时提示只读，并可一键切回 -->
-          <button
-            v-if="mode === 'plan'"
-            type="button"
-            class="plan-chip"
-            title="Plan 模式：只读调研 + 计划 + 提问，不执行写操作；点击切回直接执行"
-            @click="mode = 'goal'"
-          >
-            <span class="plan-chip__dot" aria-hidden="true" />
-            Plan 只读
-            <span class="plan-chip__x" aria-hidden="true">×</span>
-          </button>
-
-          <!-- 权限模式：与模型 / Agent 同款弧形选择器；完全访问用警示色 -->
-          <ArcSelect
-            class="perm-pick"
-            :model-value="permission_mode"
-            :options="PERMISSION_OPTIONS"
-            :label="permission_label"
-            aria_label="权限模式"
-            title="新任务权限模式（会话续写时沿用原任务）"
-            :tone="permission_mode === 'danger_full_access' ? 'danger' : 'default'"
-            align="right"
-            @change="on_permission_pick"
-          />
         </div>
 
         <div class="composer__right">
@@ -1505,14 +1473,112 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 会话页聊天框下的最大上下文滑杆（Agent 级，下一轮任务生效） -->
-    <ContextBudgetSlider
-      v-model="max_context_tokens"
-      :max-tokens="context_window"
-      :disabled="agent_id == null"
-      :saving="context_saving"
-      @change="emit('context-change', $event)"
-    />
+    <!-- 输入框下方常驻：工作区（左）· Plan 只读 / 权限（右） -->
+    <div class="composer__meta">
+      <div class="composer__ws">
+        <template v-if="ws_editing">
+          <input
+            ref="ws_input"
+            v-model="ws_draft"
+            class="ws-chip__input"
+            type="text"
+            placeholder="输入工作区绝对路径…"
+            aria-label="工作区路径"
+            spellcheck="false"
+            @keydown="on_ws_keydown"
+            @blur="commit_ws"
+          />
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            class="ws-chip"
+            :class="{ 'is-default': !workspace_path, 'is-locked': locked_workspace }"
+            :disabled="locked_workspace"
+            :title="locked_workspace ? '工作区已随会话锁定' : workspace_path || DEFAULT_WORKSPACE_LABEL"
+            @click="pick_workspace"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            <span class="ws-chip__label">{{ workspace_chip_text }}</span>
+          </button>
+          <button
+            v-if="!locked_workspace && workspace_path"
+            type="button"
+            class="ws-chip__edit"
+            title="手动输入工作区路径"
+            aria-label="手动输入工作区路径"
+            @click="start_edit_ws"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 20h4L19 9l-4-4L4 16v4z" />
+              <path d="m13.5 6.5 4 4" />
+            </svg>
+          </button>
+        </template>
+      </div>
+
+      <div class="composer__meta-right">
+        <!-- 任务默认直接执行（goal）；选中 Plan 时提示只读，并可一键切回 -->
+        <button
+          v-if="mode === 'plan'"
+          type="button"
+          class="plan-chip"
+          title="Plan 模式：只读调研 + 计划 + 提问，不执行写操作；点击切回直接执行"
+          @click="mode = 'goal'"
+        >
+          <span class="plan-chip__dot" aria-hidden="true" />
+          Plan 只读
+          <span class="plan-chip__x" aria-hidden="true">×</span>
+        </button>
+
+        <!-- 权限模式：与模型 / Agent 同款弧形选择器；完全访问用警示色 -->
+        <ArcSelect
+          class="perm-pick"
+          :model-value="permission_mode"
+          :options="PERMISSION_OPTIONS"
+          :label="permission_label"
+          aria_label="权限模式"
+          title="新任务权限模式（会话续写时沿用原任务）"
+          :tone="permission_mode === 'danger_full_access' ? 'danger' : 'default'"
+          align="right"
+          @change="on_permission_pick"
+        />
+      </div>
+    </div>
+
+    <!-- 上下文预算：低频设置，默认折叠，按需展开（Agent 级，下一轮任务生效） -->
+    <details class="composer__adv">
+      <summary class="composer__adv-toggle">上下文设置</summary>
+      <ContextBudgetSlider
+        v-model="max_context_tokens"
+        :max-tokens="context_window"
+        :disabled="agent_id == null"
+        :saving="context_saving"
+        @change="emit('context-change', $event)"
+      />
+    </details>
 
     <!-- 会话上下文压缩（手动）：任务运行中由自动压缩接管，按钮禁用 -->
     <div v-if="session_id" class="composer__compact">
@@ -2624,5 +2690,343 @@ onMounted(() => {
 .composer__compact-hint {
   color: var(--text-3, var(--text-2));
   font-size: var(--fs-xs, 12px);
+}
+
+/* ==========================================================================
+ * v3 产品级设计收敛：输入框 = 页面唯一主要浮层容器
+ * 20px 圆角 · 15/24 输入 · 工具条中性化 · 工作区/权限常驻下方 · 低频设置折叠
+ * ========================================================================== */
+.composer__box {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-composer, 20px);
+  box-shadow: var(--composer-shadow);
+  transition:
+    border-color 140ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+}
+.composer__box:hover {
+  border-color: color-mix(in srgb, var(--border-strong) 72%, var(--text-3));
+}
+.composer__box:focus-within {
+  border-color: var(--border-accent);
+  outline: none;
+  box-shadow:
+    var(--composer-shadow),
+    0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent);
+  transform: none;
+}
+.composer__box.is-dictating {
+  border-color: color-mix(in srgb, var(--st-error) 42%, var(--border));
+  box-shadow: var(--composer-shadow);
+}
+.composer__box.is-sending {
+  border-color: var(--border-accent);
+}
+.composer__box.is-dictating .primary-btn:not(.is-stop),
+.composer__box.is-sending .primary-btn:not(.is-stop) {
+  animation: none;
+}
+
+/* 输入区：15px / 24px 行高，14 16 4 内边距 */
+.composer__box textarea {
+  padding: 14px 16px 4px;
+  font-size: 15px;
+  line-height: 24px;
+  caret-color: var(--brand);
+  transition: height 160ms var(--ease-out);
+  will-change: auto;
+}
+.composer__box textarea::placeholder {
+  color: var(--text-3);
+  opacity: 1;
+}
+.composer__ctx {
+  padding: 12px 14px 0;
+}
+
+/* 底部工具条：左（＋ / Agent / 模型），右（语音 / 发送） */
+.composer__bar {
+  padding: 4px 10px 10px;
+  flex-wrap: nowrap;
+}
+.composer__left {
+  gap: 2px;
+}
+.composer__right {
+  gap: 6px;
+  padding-left: 4px;
+}
+.composer__right::before {
+  content: none;
+}
+
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  transition:
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.icon-btn:active:not(:disabled) {
+  background: var(--surface-hover);
+}
+.icon-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.composer__left :deep(.arc-select__btn),
+.composer__left .model-picker__btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: 12.5px;
+  transition:
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+.composer__left :deep(.arc-select__btn:hover:not(:disabled)),
+.composer__left .model-picker__btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.composer__left :deep(.arc-select__chevron),
+.model-picker__chevron {
+  color: var(--text-3);
+}
+.model-picker__level {
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+/* 主键：中性反色 32px 圆形，品牌色不铺面 */
+.primary-btn {
+  width: 32px;
+  height: 32px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.primary-btn:hover:not(:disabled):not(.is-stop) {
+  background: var(--accent-hover);
+  box-shadow: 0 0 0 3px var(--brand-tint);
+  transform: none;
+}
+.primary-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.primary-btn.is-pending {
+  animation: none;
+}
+
+/* 输入框下方常驻元信息行：工作区（左）· Plan / 权限（右） */
+.composer__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  margin-top: 8px;
+  padding: 0 4px;
+}
+.composer__ws {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.ws-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, 46vw);
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition:
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+.ws-chip:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.ws-chip.is-default {
+  color: var(--text-3);
+}
+.ws-chip:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.ws-chip svg {
+  flex: none;
+}
+.ws-chip__label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-chip__edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+.ws-chip__edit:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.ws-chip__input {
+  width: 260px;
+  max-width: 46vw;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent);
+}
+.composer__meta-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.composer__meta :deep(.arc-select__btn) {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: 12px;
+  transition:
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+.composer__meta :deep(.arc-select__btn:hover:not(:disabled)) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.composer__meta :deep(.arc-select__chevron) {
+  color: var(--text-3);
+}
+.composer__meta :deep(.arc-select.is-danger .arc-select__btn) {
+  background: var(--st-error-tint);
+  color: var(--st-error);
+}
+.plan-chip {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--st-waiting);
+  font-size: 12px;
+  transition: background 120ms var(--ease-out);
+}
+.plan-chip:hover {
+  background: var(--st-waiting-tint);
+  color: var(--st-waiting);
+}
+.plan-chip__x {
+  color: var(--text-3);
+}
+
+/* 上下文预算：默认折叠成一行弱提示，按需展开 */
+.composer__adv {
+  margin: 2px 4px 0;
+}
+.composer__adv-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  list-style: none;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+.composer__adv-toggle::-webkit-details-marker {
+  display: none;
+}
+.composer__adv-toggle::before {
+  content: '›';
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+  transition: transform 140ms var(--ease-out);
+}
+.composer__adv[open] .composer__adv-toggle::before {
+  transform: rotate(90deg);
+}
+.composer__adv-toggle:hover {
+  color: var(--text-2);
+}
+.composer__foot {
+  margin: 6px 0 0;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+}
+.composer__compact {
+  padding: 0 6px;
+}
+
+/* 窄屏 / 触屏：保证 36–44px 热区与元信息行可换行 */
+@media (max-width: 640px) {
+  .composer__bar {
+    flex-wrap: wrap;
+  }
+  .composer__meta {
+    flex-wrap: wrap;
+  }
+  .ws-chip__input {
+    width: 200px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .composer__left :deep(.arc-select__btn),
+  .composer__left .model-picker__btn,
+  .composer__meta :deep(.arc-select__btn),
+  .ws-chip,
+  .plan-chip {
+    height: 40px;
+  }
 }
 </style>

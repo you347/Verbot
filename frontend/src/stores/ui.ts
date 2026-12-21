@@ -14,7 +14,7 @@ import { ref } from 'vue'
 
 const THEME_KEY = 'verbot-theme'
 const FONTS_KEY = 'verbot-fonts'
-const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width-v2'
+const SIDEBAR_WIDTH_KEY = 'verbot-sidebar-width-v3'
 const SIDEBAR_COLLAPSED_KEY = 'verbot.sidebar.collapsed'
 
 export type Theme = 'dark' | 'light'
@@ -31,7 +31,7 @@ export interface FontSettings {
 }
 
 const UI_FAMILY_DEFAULT =
-  "'Inter Variable', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif"
+  "'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif"
 const CODE_FAMILY_DEFAULT =
   "'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace"
 
@@ -54,7 +54,7 @@ export const DEFAULT_FONTS: FontSettings = {
   ui_family: UI_FAMILY_DEFAULT,
   ui_size: 14,
   chat_family: UI_FAMILY_DEFAULT,
-  chat_size: 16,
+  chat_size: 15,
   code_family: CODE_FAMILY_DEFAULT,
   code_size: 13,
   sidebar_size: 13
@@ -88,8 +88,8 @@ function read_fonts(): FontSettings {
 function read_sidebar_width(): number {
   const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
   if (Number.isFinite(raw) && raw >= 200 && raw <= 360) return raw
-  // 图标模式默认更窄；项目树仍保留文字，208 足够放下两级名称。
-  return 208
+  // v3 默认 240px（232–248 区间）：品牌 + 项目树 + 导航有呼吸感，仍可拖拽调整。
+  return 240
 }
 
 /** 桌面端左侧栏折叠偏好（>768px 生效；默认展开） */

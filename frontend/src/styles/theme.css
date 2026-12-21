@@ -1,17 +1,14 @@
 /**
- * Verbot 设计系统 v2 —— 高指定制（Quiet Precision）
+ * Verbot 设计系统 v3 —— 产品级设计收敛（Obsidian / Porcelain）
  *
- * 依据《高定UI前端开发规范 v1.0》重构世界：
- *   - 禁纯黑：暗色用带微弱色偏的高级灰阶。
- *   - 分层靠 1%–3% 背景色差 + 三层阴影，不靠边框划线。
- *   - 圆角体系 6–24px，外层 ≥ 内层。
- *   - 玻璃只用于导航 / 弹窗 / 浮动面板（blur ≤ 24px）。
- *   - 动效有性格：拖拽过阻尼零回弹，确认欠阻尼微回弹，反馈自熄。
- *   - 暗色字重补偿、等宽数字、clamp 平滑字号、grid 折叠、reduced-motion 全局回退。
- *
- * 主动装置（引线 / 印章 / 编号圆 / 图框 / 尺寸链）保留身份但重制为柔和版本。
- * 品牌双主题命名不变：科技黑（dark）/ 高级白（light）。
- * 状态语义不变：执行中绿 / 等待黄 / 完成蓝 / 错误红 / 空闲灰。
+ * 依据 2026-12-21 产品设计评审落地 P0：
+ *   - 视觉定位：极简、精密、克制、有质感（Linear 精密感 + Claude 呼吸感 + Codex 执行感）。
+ *   - 深色 Obsidian：以中性炭黑分层（#141518 / #101114 / #1B1D21 / #23252B），
+ *     95% 界面保持中性，品牌紫 #9B91F7 只用于选中、焦点、Agent 活动等小面积强调。
+ *   - 浅色 Porcelain：纯白主底 + 浅灰侧栏/表面，重点打磨浅色生产力工具的层次。
+ *   - 状态语义：Agent 活动/执行中=品牌紫；等待用户=琥珀；已完成=薄荷绿；失败=珊瑚红；空闲=灰。
+ *   - 圆角克制：普通控件/菜单 4–8px，只有输入框（20px）与有独立价值的成果卡才用大圆角。
+ *   - 字体：Inter 界面 / JetBrains Mono 代码；正文字号 15/26，导航 14，执行记录 13，辅助 12。
  *
  * 兼容约束：令牌名与类名是组件的唯一依赖面，全部保留；只改值与样式。
  * 主题切换是 data-theme 属性（非 prefers-color-scheme），字重补偿走变量。
@@ -21,13 +18,13 @@
 
 :root,
 :root[data-theme='dark'] {
-  /* 科技黑：复刻 clone 的中性灰阶（#212121 主底），仍禁纯黑 */
-  --bg: #212121;
-  --surface: #262626;
-  --surface-2: #2b2b2b;
-  --surface-3: #303030;
-  --surface-hover: #2f2f2f;
-  --surface-elevated: #303030;
+  /* Obsidian：主会话底 #141518、侧栏 #101114、输入面 #1B1D21、浮层 #23252B */
+  --bg: #141518;
+  --surface: #1b1d21;
+  --surface-2: #23252b;
+  --surface-3: #292c32;
+  --surface-hover: #292c32;
+  --surface-elevated: #23252b;
 
   /* 旧版 -1 后缀命名兼容：ProjectTree / Marketplace 等仍在读。
      指向当前主题的语义令牌，避免这些组件在浅色主题里继续用暗色兜底值
@@ -36,61 +33,67 @@
   --surface-1: var(--surface);
   --border-1: var(--border);
 
-  /* 左侧栏：比主底更深一档（clone dark:bg-[#171717]） */
-  --shell-bg: #171717;
-  --shell-border: rgba(255, 255, 255, 0.1);
-  --composer-shadow: none;
+  /* 左侧栏：比主底更深一档（Obsidian #101114），依靠色差分区而非边框 */
+  --shell-bg: #101114;
+  --shell-border: rgba(255, 255, 255, 0.06);
+  --composer-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
 
   /* 边框只给输入类控件，区块分隔靠色阶 */
-  --border: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --border-accent: rgba(255, 255, 255, 0.22);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --border-accent: rgba(155, 145, 247, 0.42);
 
-  --text: #ececec;
-  --text-2: #b4b4b4;
-  /* text-3 承载标签/时间戳/元信息这些**要读**的字，AA 4.5:1 是底线（#9b9b9b on #212121 ≈ 5.8:1） */
-  --text-3: #9b9b9b;
-  /* text-4 只给发丝分隔线与装饰读数，允许降到 3:1 档（#7a7a7a on #212121 ≈ 3.75:1） */
-  --text-4: #7a7a7a;
+  --text: #f2f3f5;
+  --text-2: #a2a6b0;
+  /* text-3 承载标签/时间戳/元信息这些**要读**的字（#858b97 on #141518 ≈ 5.2:1） */
+  --text-3: #858b97;
+  /* text-4 只给发丝分隔线与装饰读数 */
+  --text-4: #6c7280;
   /* 主色实底上的字：暗色主色是浅灰，必须配深字 */
-  --text-inverse: #0d0d0d;
+  --text-inverse: #101114;
 
-  --accent: #ececec;
+  --accent: #f2f3f5;
   --accent-hover: #ffffff;
-  --accent-tint: rgba(255, 255, 255, 0.1);
-  --accent-text: #ececec;
-  --ring: rgba(255, 255, 255, 0.3);
+  --accent-tint: rgba(155, 145, 247, 0.12);
+  --accent-text: #f2f3f5;
+  --ring: rgba(155, 145, 247, 0.5);
+
+  /* 品牌紫（Obsidian）：只用于选中态 / 焦点 / Agent 活动 / 进度，不做大面积底色 */
+  --brand: #9b91f7;
+  --brand-hover: #ada4fa;
+  --brand-tint: rgba(155, 145, 247, 0.14);
+  --brand-tint-strong: rgba(155, 145, 247, 0.24);
+  --brand-contrast: #15132a;
 
   /* beUI 会在 .vb-beui 内覆盖 --accent/--border；保留 Verbot 原值供 vb-* 映射使用 */
-  --vb-border-raw: rgba(255, 255, 255, 0.1);
-  --vb-border-strong-raw: rgba(255, 255, 255, 0.16);
-  --vb-accent-raw: #ececec;
-  --glow-accent: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 8px 24px rgba(0, 0, 0, 0.5);
+  --vb-border-raw: rgba(255, 255, 255, 0.08);
+  --vb-border-strong-raw: rgba(255, 255, 255, 0.13);
+  --vb-accent-raw: #f2f3f5;
+  --glow-accent: 0 0 0 1px rgba(155, 145, 247, 0.28), 0 8px 24px rgba(0, 0, 0, 0.45);
   /* 主色实底上的字：亮灰底必须配深字 */
-  --accent-contrast: #0d0d0d;
+  --accent-contrast: #101114;
 
-  /* 品牌点缀色（beUI 青）：只用于选中态 / 进度 / AI 态，不做大面积底色。
-     beui.css 的 --accent 直接引用它，保证 Vue 与 React 岛是同一枚青色。 */
-  --vb-cyan: oklch(80% 0.18 195);
-  --vb-cyan-strong: oklch(86% 0.15 195);
-  --vb-cyan-tint: color-mix(in srgb, var(--vb-cyan) 14%, transparent);
-  --vb-cyan-tint-strong: color-mix(in srgb, var(--vb-cyan) 24%, transparent);
-  --vb-cyan-contrast: #062126;
-  --vb-cyan-glow: 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 34%, transparent),
-    0 8px 24px color-mix(in srgb, var(--vb-cyan) 14%, transparent);
+  /* 兼容历史命名：--vb-cyan* 现指向品牌紫，保持 Vue 与 React 岛同一枚强调色 */
+  --vb-cyan: var(--brand);
+  --vb-cyan-strong: var(--brand-hover);
+  --vb-cyan-tint: var(--brand-tint);
+  --vb-cyan-tint-strong: var(--brand-tint-strong);
+  --vb-cyan-contrast: var(--brand-contrast);
+  --vb-cyan-glow: 0 0 0 1px color-mix(in srgb, var(--brand) 34%, transparent),
+    0 8px 24px color-mix(in srgb, var(--brand) 14%, transparent);
 
-  /* 状态色：语义不变（绿=执行中 黄=等待 蓝=完成 红=错误 灰=空闲） */
-  --st-idle: #667c8d;
-  --st-running: #2fd08a;
-  --st-waiting: #e3a72f;
-  --st-done: #5b9bff;
-  --st-error: #ff5a47;
+  /* 状态色：Agent 活动=品牌紫 / 等待=琥珀 / 完成=薄荷绿 / 错误=珊瑚红 / 空闲=灰 */
+  --st-idle: #858b97;
+  --st-running: #9b91f7;
+  --st-waiting: #eab66b;
+  --st-done: #52c9a0;
+  --st-error: #f07878;
 
-  --st-idle-tint: rgba(102, 124, 141, 0.16);
-  --st-running-tint: rgba(47, 208, 138, 0.15);
-  --st-waiting-tint: rgba(227, 167, 47, 0.16);
-  --st-done-tint: rgba(91, 155, 255, 0.16);
-  --st-error-tint: rgba(255, 90, 71, 0.16);
+  --st-idle-tint: rgba(133, 139, 151, 0.16);
+  --st-running-tint: rgba(155, 145, 247, 0.16);
+  --st-waiting-tint: rgba(234, 182, 107, 0.16);
+  --st-done-tint: rgba(82, 201, 160, 0.15);
+  --st-error-tint: rgba(240, 120, 120, 0.16);
 
   /* 测量底纹：复刻目标没有图纸方格，`--grid-bg` 直接置 none。
      变量名与 `--grid-size` 全部保留 —— 组件仍在读它们，改名即崩。 */
@@ -108,15 +111,15 @@
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 8px rgba(0, 0, 0, 0.22), 0 12px 24px rgba(0, 0, 0, 0.24);
   --shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.3), 0 8px 16px rgba(0, 0, 0, 0.32), 0 24px 48px rgba(0, 0, 0, 0.36);
 
-  /* 液态玻璃：只允许出现在导航 / 弹窗 / 浮动面板 */
-  --glass-bg: rgba(23, 23, 23, 0.72);
-  --glass-bg-2: rgba(23, 23, 23, 0.6);
-  --glass-border: rgba(255, 255, 255, 0.12);
-  --glass-highlight: rgba(255, 255, 255, 0.1);
-  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 8px 32px rgba(0, 0, 0, 0.36);
-  --glass-blur: 16px;
+  /* 液态玻璃：克制使用（仅弹窗/浮层，blur ≤ 16px） */
+  --glass-bg: rgba(16, 17, 20, 0.86);
+  --glass-bg-2: rgba(16, 17, 20, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-highlight: rgba(255, 255, 255, 0.08);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 32px rgba(0, 0, 0, 0.36);
+  --glass-blur: 14px;
 
-  --ambient-1: rgba(255, 255, 255, 0.04);
+  --ambient-1: rgba(255, 255, 255, 0.03);
   --ambient-2: rgba(255, 255, 255, 0.02);
 
   /* 暗色字重补偿：白字防发胖，全部降一档 */
@@ -127,12 +130,12 @@
 }
 
 :root[data-theme='light'] {
-  /* 高级白：复刻 clone 的纯白主底，分层靠描边而非色阶 */
+  /* Porcelain：纯白主底 + 浅灰侧栏/表面，分层靠极浅色阶与发丝线 */
   --bg: #ffffff;
   --surface: #ffffff;
-  --surface-2: #f7f7f7;
-  --surface-3: #f0f0f0;
-  --surface-hover: #f7f7f7;
+  --surface-2: #f3f4f6;
+  --surface-3: #eceef2;
+  --surface-hover: #eceef2;
   --surface-elevated: #ffffff;
 
   /* 旧版 -1 后缀命名兼容（同暗色主题）：浅色主题也必须指向当前语义令牌，
@@ -141,57 +144,62 @@
   --surface-1: var(--surface);
   --border-1: var(--border);
 
-  /* 左侧栏：clone light:bg-[#f9f9f9] */
-  --shell-bg: #f9f9f9;
-  --shell-border: rgba(0, 0, 0, 0.06);
-  --composer-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
+  /* 左侧栏：Porcelain 浅灰 #F7F8FA，与纯白主区分区 */
+  --shell-bg: #f7f8fa;
+  --shell-border: rgba(24, 25, 29, 0.06);
+  --composer-shadow: 0 1px 2px rgba(24, 25, 29, 0.04), 0 8px 24px rgba(24, 25, 29, 0.06);
 
-  --border: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.14);
-  --border-accent: rgba(13, 13, 13, 0.22);
+  --border: #e7e9ed;
+  --border-strong: #d7dae1;
+  --border-accent: rgba(102, 86, 207, 0.4);
 
-  --text: #0d0d0d;
-  /* 白底要读得清，四级灰必须整体压深 */
-  --text-2: #5d5d5d;
-  /* 刻意偏离 clone 的 #8f8f8f：白底仅 3.1:1 不过 AA，#6f6f6f 为 5.2:1 */
-  --text-3: #6f6f6f;
-  /* text-4 只给发丝分隔线与装饰读数：白底 #808080 ≈ 3.95:1（原 #9b9b9b 仅 2.78:1 不达 3:1） */
-  --text-4: #808080;
+  --text: #18191d;
+  --text-2: #626873;
+  /* 白底要读得清：text-3 #6e7480 ≈ 4.9:1，text-4 仅装饰读数 */
+  --text-3: #6e7480;
+  --text-4: #8b919c;
   --text-inverse: #ffffff;
 
-  --accent: #0d0d0d;
-  --accent-hover: #2f2f2f;
-  --accent-tint: rgba(13, 13, 13, 0.06);
-  --accent-text: #0d0d0d;
-  --ring: rgba(13, 13, 13, 0.25);
+  --accent: #18191d;
+  --accent-hover: #2f3036;
+  --accent-tint: rgba(102, 86, 207, 0.08);
+  --accent-text: #18191d;
+  --ring: rgba(102, 86, 207, 0.45);
+
+  /* 品牌紫（Porcelain）：选中/焦点/活动强调 */
+  --brand: #6656cf;
+  --brand-hover: #5647bd;
+  --brand-tint: rgba(102, 86, 207, 0.1);
+  --brand-tint-strong: rgba(102, 86, 207, 0.18);
+  --brand-contrast: #ffffff;
 
   /* beUI 会在 .vb-beui 内覆盖 --accent/--border；保留 Verbot 原值供 vb-* 映射使用 */
-  --vb-border-raw: rgba(0, 0, 0, 0.08);
-  --vb-border-strong-raw: rgba(0, 0, 0, 0.14);
-  --vb-accent-raw: #0d0d0d;
-  --glow-accent: 0 0 0 1px rgba(13, 13, 13, 0.18), 0 8px 20px rgba(0, 0, 0, 0.08);
+  --vb-border-raw: #e7e9ed;
+  --vb-border-strong-raw: #d7dae1;
+  --vb-accent-raw: #18191d;
+  --glow-accent: 0 0 0 1px rgba(102, 86, 207, 0.22), 0 8px 20px rgba(102, 86, 207, 0.12);
   --accent-contrast: #ffffff;
 
-  /* 品牌点缀色（beUI 青）：浅色主题压深一档，保证白底上仍有足够对比 */
-  --vb-cyan: oklch(62% 0.14 195);
-  --vb-cyan-strong: oklch(55% 0.14 195);
-  --vb-cyan-tint: color-mix(in srgb, var(--vb-cyan) 11%, transparent);
-  --vb-cyan-tint-strong: color-mix(in srgb, var(--vb-cyan) 18%, transparent);
-  --vb-cyan-contrast: #062126;
-  --vb-cyan-glow: 0 0 0 1px color-mix(in srgb, var(--vb-cyan) 28%, transparent),
-    0 8px 24px color-mix(in srgb, var(--vb-cyan) 10%, transparent);
+  /* 兼容历史命名：--vb-cyan* 现指向品牌紫（浅色压深一档保证白底对比） */
+  --vb-cyan: var(--brand);
+  --vb-cyan-strong: var(--brand-hover);
+  --vb-cyan-tint: var(--brand-tint);
+  --vb-cyan-tint-strong: var(--brand-tint-strong);
+  --vb-cyan-contrast: var(--brand-contrast);
+  --vb-cyan-glow: 0 0 0 1px color-mix(in srgb, var(--brand) 28%, transparent),
+    0 8px 24px color-mix(in srgb, var(--brand) 10%, transparent);
 
-  --st-idle: #7e8a96;
-  --st-running: #0f8a5f;
-  --st-waiting: #a86a0b;
-  --st-done: #1b5fa8;
-  --st-error: #c8372d;
+  --st-idle: #7c828d;
+  --st-running: #6656cf;
+  --st-waiting: #9a6a1f;
+  --st-done: #2f9b7d;
+  --st-error: #c54d4d;
 
-  --st-idle-tint: #eef1f3;
-  --st-running-tint: #e3f4ec;
+  --st-idle-tint: #eef0f3;
+  --st-running-tint: #eeebfa;
   --st-waiting-tint: #faf0dc;
-  --st-done-tint: #e8f0f8;
-  --st-error-tint: #fbeae8;
+  --st-done-tint: #e6f4ef;
+  --st-error-tint: #fbeaea;
 
   --grid-line: rgba(13, 13, 13, 0.02);
   --grid-line-strong: rgba(13, 13, 13, 0.03);
@@ -247,7 +255,7 @@
 :root {
   /* beUI 字体层：Inter 界面 / Plus Jakarta Sans 标题 / JetBrains Mono 代码。
      与 @theme inline 的 --font-sans / --font-display / --font-mono 一一对应。 */
-  --font-ui: 'Inter Variable', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
+  --font-ui: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif;
   --font-head: 'Plus Jakarta Sans Variable', 'Inter Variable', 'Microsoft YaHei', system-ui, sans-serif;
   --font-code: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', monospace;
   --font-latin: 'Inter Variable', system-ui, sans-serif;
@@ -261,10 +269,11 @@
   /* 注意：--text-inverse 由上方双主题各自定义（暗色主色是浅灰配深字，浅色主色是墨黑配白字），
      这里不得再写全局覆盖；旧版 --accent-2/--accent-3（蓝色世界残留）已无消费者，删除。 */
 
-  /* 字号阶梯：正文 14–16px，标题档 20/24–28 */
+  /* 字号阶梯：导航/界面 14，AI 正文/输入 15，辅助 12，执行记录 13，代码 13 */
   --fs-xs: 12px;
   --fs-sm: 13px;
   --fs-base: 14px;
+  --fs-conversation: 15px;
   --fs-md: 16px;
   --fs-lg: 20px;
   --fs-xl: 20px;
@@ -280,9 +289,10 @@
   --fs-h2: clamp(1.25rem, 3vw + 0.25rem, 2rem);
   --fs-h3: clamp(1.1rem, 2vw + 0.2rem, 1.5rem);
 
-  --lh-tight: 1.4;
-  --lh-base: 1.62;
-  --lh-loose: 1.78;
+  --lh-tight: 1.35;
+  --lh-base: 1.6;
+  --lh-conversation: 1.7333; /* 15px × 26px 正文 */
+  --lh-loose: 1.75;
 
   --letter-pretty: 0.01em;
 
@@ -298,13 +308,13 @@
   --sp-12: 48px;
   --sp-16: 64px;
 
-  /* 圆角体系：外层 ≥ 内层（旧 2–9px 直角世界退役） */
+  /* 圆角体系：普通控件/菜单 4–8px；卡片 12px；只有输入框与成果卡用大圆角 */
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-xl: 16px;
-  --radius-2xl: 24px;
+  --radius-2xl: 20px;
   /* 同心圆角公式（子元素贴容器四角时）：外圆角 = 子圆角 + 容器 padding。
      公式结果落在两档之间时，优先把「内圆角下调」到精确档位；内 ≥ 外是硬伤。 */
 
@@ -328,15 +338,14 @@
 }
 
 :root {
-  /* 布局几何：clone 的固定栏宽与正文列宽（现有令牌无对应项，新增）
-     正文列宽用 clamp 随视口舒展：窄屏保底 760px 由父级 width:100% 兜住，不会横向溢出；
-     宽屏收到 900px，1920 下阅读行长仍在舒适区。 */
-  --shell-w: 208px;
+  /* 布局几何（产品级设计收敛 v3）：
+     侧栏 240px（可拖拽 200–360），正文/输入列宽 760–820px，顶栏 52px。 */
+  --shell-w: 240px;
   --topbar-h: 52px;
-  --content-w: clamp(760px, 62vw, 900px);
+  --content-w: clamp(720px, 62vw, 820px);
 
-  /* 圆角只补两个缺档；控件 8px 用 --radius-md、卡片 12px 用 --radius-lg */
-  --radius-composer: 26px;
+  /* 输入框是页面最主要的浮层容器：20px 圆角；其余控件保持小圆角 */
+  --radius-composer: 20px;
   --radius-pill: 999px;
 }
 

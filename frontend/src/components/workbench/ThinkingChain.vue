@@ -218,8 +218,8 @@ watch(
   box-sizing: border-box;
   padding: 0;
   background: transparent;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--text-2, #b4b4b4);
   text-align: left;
 }
@@ -235,7 +235,8 @@ watch(
   border-radius: var(--radius-md, 8px);
   background: transparent;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--text-3, #9b9b9b);
   cursor: pointer;
   text-align: left;
@@ -255,10 +256,12 @@ watch(
   transform: rotate(-90deg);
 }
 .chain__label {
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 20px;
 }
 .chain__meta {
   font-size: 12px;
+  line-height: 18px;
   color: var(--text-3, #9b9b9b);
   opacity: 0.9;
 }
@@ -302,7 +305,7 @@ watch(
 .chain__track {
   min-height: 0;
   overflow: hidden;
-  padding: 4px 0 2px 8px;
+  padding: 8px 0 4px 8px;
 }
 
 /* 嵌入模式：作为执行树的 L2 组体，缩进与折叠交给外层，本组件只出步骤轨道 */

@@ -155,10 +155,8 @@ function swap_theme(event: MouseEvent): void {
   window.setTimeout(() => root.classList.remove('is-theme-swapping'), 200)
 }
 
-/* ------------------------------ 滚动标尺 ------------------------------ */
+/* ------------------------------ 滚动进度 ------------------------------ */
 const main_ref = ref<HTMLElement | null>(null)
-/** 0–1，主滚动区的纵向进度 */
-const scroll_progress = ref(0)
 
 /**
  * 用 rAF 节流：滚动事件每帧最多算一次，
@@ -174,7 +172,6 @@ function on_main_scroll(): void {
     if (!el) return
     const max = el.scrollHeight - el.clientHeight
     const next = max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0
-    scroll_progress.value = next
     el.style.setProperty('--scroll-progress', String(next))
   })
 }
@@ -222,9 +219,9 @@ function start_side_resize(event: PointerEvent): void {
   window.addEventListener('pointerup', on_up)
 }
 
-/** 双击复位左侧栏宽度 */
+/** 双击复位左侧栏宽度（v3 默认 240px） */
 function reset_side_width(): void {
-  ui.setSidebarWidth(208)
+  ui.setSidebarWidth(240)
 }
 
 /** Ctrl/⌘ + , 打开设置（P3） */
@@ -310,9 +307,6 @@ function on_menu_keydown(event: KeyboardEvent): void {
     :style="{ '--shell-w': `${ui.sidebar_width}px` }"
     @click="ui.closeUserMenu(); ui.closeNotification()"
   >
-    <!-- 图框：视口内两枚定位角标（工程制图的图纸边界，本项目保留的身份装置） -->
-    <div class="frame" aria-hidden="true" />
-
     <AppSidebar
       :open="ui.side_open"
       @close="on_sidebar_close"
@@ -368,8 +362,6 @@ function on_menu_keydown(event: KeyboardEvent): void {
         :class="{ 'is-workbench': is_workbench }"
         @scroll.passive="on_main_scroll"
       >
-        <!-- 滚动标尺：长清单里回答"我在哪"（见 styles/motion.css） -->
-        <div class="scroll-dimension" :class="{ 'is-active': scroll_progress > 0.01 }" aria-hidden="true" />
         <!-- vue-router 4.1+ 不再允许 RouterView 直接放在 Transition 里：用插槽取到组件再包。
              不加 :key —— 同一组件换参数（打开任务详情）应该复用实例，不该整页重挂。 -->
         <RouterView v-slot="{ Component }">
@@ -381,15 +373,16 @@ function on_menu_keydown(event: KeyboardEvent): void {
 
       <!-- 团队在场坞（运行中 Agent/子 Agent 头像，点击进入多 Agent 面板） -->
       <TeamPresenceDock />
-      <!-- 液态快捷坞（新建任务 / 语音助手 / 帮助） -->
+      <!-- 液态快捷坞：工作台已有侧栏「新建任务」与输入框，不再叠加悬浮入口 -->
       <GooeyDock
+        v-if="!is_workbench"
         @new-task="dock_new_task"
         @voice="router.push('/voice')"
         @help="router.push('/help')"
       />
 
-      <!-- 底部状态栏：服务可达性 / 实时通道 / 执行中任务 / 快捷键提示 -->
-      <footer class="statusbar mono">
+      <!-- 底部状态栏：服务可达性 / 实时通道 / 执行中任务 / 快捷键提示（工作台隐藏，避免与内容争夺注意力） -->
+      <footer v-if="!is_workbench" class="statusbar mono">
         <span class="statusbar__item" :class="api_tone" :title="api_title">
           <i class="statusbar__dot" />API
           <b v-if="health.api_latency != null">{{ health.api_latency }}ms</b>
@@ -601,13 +594,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .side-handle-enter-active,
 .side-handle-leave-active {
   transition:
-    opacity 180ms var(--ease-out),
-    transform 320ms cubic-bezier(0.22, 1.45, 0.36, 1);
+    opacity 160ms var(--ease-out),
+    transform 180ms var(--ease-out);
 }
 .side-handle-enter-from,
 .side-handle-leave-to {
   opacity: 0;
-  transform: translateX(-10px) scale(0.9);
+  transform: translateX(-6px);
 }
 @media (min-width: 769px) {
   .side-handle {
@@ -761,21 +754,19 @@ function on_menu_keydown(event: KeyboardEvent): void {
   margin: var(--sp-1) 0;
 }
 
-/* 底部状态栏：26px，常驻玻璃浮层，全等宽小字 */
+/* 底部状态栏：24px，纯色弱化背景，不与主内容争夺注意力 */
 .statusbar {
   position: relative;
   flex: none;
-  height: 26px;
+  height: 24px;
   display: flex;
   align-items: center;
   gap: var(--sp-3);
   padding: 0 var(--sp-3);
-  border-top: 1px solid var(--border);
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border-top: 1px solid var(--shell-border);
+  background: var(--bg);
   font-size: var(--fs-xs);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   color: var(--text-3);
   user-select: none;
 }
@@ -865,13 +856,13 @@ function on_menu_keydown(event: KeyboardEvent): void {
 .page-enter-active,
 .page-leave-active {
   transition:
-    opacity 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
 }
 .page-enter-from,
 .page-leave-to {
   opacity: 0;
-  transform: translateY(5px);
+  transform: translateY(4px);
 }
 
 /* ---------- 断点 ---------- */

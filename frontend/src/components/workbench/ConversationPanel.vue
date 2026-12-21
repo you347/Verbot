@@ -795,8 +795,8 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .stream__inner {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-6);
-  max-width: var(--content-w, 768px);
+  gap: 28px;
+  max-width: var(--content-w, 820px);
   margin: 0 auto;
   width: 100%;
 }
@@ -811,7 +811,7 @@ defineExpose({ scroll_el: () => stream_ref.value })
   min-width: 0;
 }
 
-/* 用户：右对齐 + 24px 圆角气泡（留白略收，气泡贴住操作行） */
+/* 用户：右对齐，轻微色差 + 小圆角（不再使用夸张的大气泡） */
 .msg--user {
   display: flex;
   flex-direction: column;
@@ -820,20 +820,20 @@ defineExpose({ scroll_el: () => stream_ref.value })
 }
 .bubble {
   max-width: min(80%, 640px);
-  padding: 10px var(--sp-4);
-  border: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
-  border-radius: var(--radius-2xl);
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
   /* 右下角收一档圆角做「气泡尾」：外层大圆角、贴近发送侧的小圆角 */
-  border-bottom-right-radius: var(--radius-md);
-  background: var(--surface-3);
-  font-size: 16px;
+  border-bottom-right-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 15px;
   line-height: 24px;
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* Agent：无气泡，16 / 28，行长收在 44em 内，段落间距 16 */
+/* Agent：无气泡，15 / 26（v3 对话正文），行长收在 44em 内 */
 .msg--agent {
   display: flex;
   flex-direction: column;
@@ -841,9 +841,9 @@ defineExpose({ scroll_el: () => stream_ref.value })
 }
 .rich {
   width: 100%;
-  font-size: 16px;
-  line-height: 28px;
-  color: var(--text, #ececec);
+  font-size: 15px;
+  line-height: 26px;
+  color: var(--text);
   text-wrap: pretty;
 }
 /* 回答正文限制行长（≈44 个汉字），结论卡仍占满卡片 */
@@ -858,11 +858,11 @@ defineExpose({ scroll_el: () => stream_ref.value })
 .rich__block + .rich__block {
   margin-top: var(--sp-4);
 }
-/* P4 字体设置：对话正文与代码块各自可调（默认保持原视觉） */
+/* P4 字体设置：对话正文与代码块各自可调（v3 默认 15px） */
 .bubble,
 .rich {
   font-family: var(--vb-font-chat-family, var(--font-ui));
-  font-size: var(--vb-font-chat-size, 16px);
+  font-size: var(--vb-font-chat-size, 15px);
 }
 .bubble code,
 .rich code,

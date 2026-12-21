@@ -60,10 +60,43 @@ const main_links: NavLink[] = [
   { to: '/reports', label: '简报', icon: 'doc' }
 ]
 
-// 模型/工具/技能/记忆/语音已收进设置页（P3），侧栏只保留高频入口。
+// 模型/工具/技能/记忆/语音已收进设置页（P3）；侧栏工作空间只保留智能体/产出/自动化三个高频入口。
 const agent_links: NavLink[] = [
-  { to: '/agents', label: '智能体管理', icon: 'sparkle' }
+  { to: '/agents', label: '智能体', icon: 'sparkle' }
 ]
+
+/** 一级工作空间入口：产出 / 智能体 / 自动化（schedules） */
+const workspace_primary_links: NavLink[] = [
+  { to: '/outputs', label: '产出', icon: 'library' },
+  { to: '/schedules', label: '自动化', icon: 'clock' }
+]
+
+/** 「更多」折叠区：低频入口收进二级，不再参与一级视觉竞争 */
+const MORE_OPEN_KEY = 'verbot_side_more_open'
+const more_open = ref(localStorage.getItem(MORE_OPEN_KEY) === '1')
+const more_links = computed<NavLink[]>(() => {
+  const extra: NavLink[] = [
+    { to: '/marketplace', label: '插件市场', icon: 'plug' },
+    { to: '/usage', label: '用量与额度', icon: 'sparkle' }
+  ]
+  return [
+    ...main_links.filter((n) => n.to !== '/outputs'),
+    ...system_links.value.filter((n) => n.to !== '/schedules'),
+    ...extra
+  ]
+})
+const more_active = computed(() => more_links.value.some((n) => route.path.startsWith(n.to)))
+function toggle_more(): void {
+  more_open.value = !more_open.value
+  localStorage.setItem(MORE_OPEN_KEY, more_open.value ? '1' : '0')
+}
+watch(
+  () => route.path,
+  (path) => {
+    if (more_active.value && !more_open.value) more_open.value = true
+    if (path === '/outputs' || path === '/agents' || path === '/schedules') more_open.value = false
+  }
+)
 
 const username = computed(() => auth.profile?.username ?? '未登录')
 const initial = computed(() => (username.value || 'U').slice(0, 1).toUpperCase())
@@ -434,7 +467,9 @@ const theme_label = computed(() =>
         </button>
       </div>
 
-      <div class="side__group">
+      <!-- 一级入口：搜索 / 需要我（新建任务在顶部，项目在下方） -->
+      <div class="side__group side__group--primary">
+        <SidebarNavItem to="/search" label="搜索" icon="search" />
         <SidebarNavItem to="/needs-me" label="需要我" icon="list" :badge="needs_count" />
       </div>
 
@@ -472,11 +507,6 @@ const theme_label = computed(() =>
         </div>
       </div>
 
-      <div class="side__group">
-        <SidebarNavItem to="/search" label="搜索" icon="search" />
-        <SidebarNavItem to="/marketplace" label="插件市场" icon="plug" />
-      </div>
-
       <div class="side__group side__group--projects">
         <ProjectTree
           @new-task="on_project_new_task"
@@ -484,22 +514,16 @@ const theme_label = computed(() =>
         />
       </div>
 
-      <div class="side__group">
-        <p class="side__caption">工作区</p>
+      <!-- 工作空间：高频三项常驻，其余低频入口折叠进「更多」 -->
+      <div class="side__group side__group--workspace">
+        <p class="side__caption">工作空间</p>
         <SidebarNavItem
-          v-for="n in main_links"
+          v-for="n in workspace_primary_links"
           :key="n.to"
           :to="n.to"
           :label="n.label"
           :icon="n.icon"
         />
-      </div>
-
-      <div class="side__group">
-        <p class="side__caption side__caption--row">
-          <span>智能体</span>
-          <i v-if="agent_store.agents.length" class="side__count">{{ agent_store.agents.length }}</i>
-        </p>
         <SidebarNavItem
           v-for="n in agent_links"
           :key="n.to"
@@ -507,30 +531,33 @@ const theme_label = computed(() =>
           :label="n.label"
           :icon="n.icon"
         />
-      </div>
 
-      <div class="side__group">
-        <p class="side__caption">系统</p>
-        <SidebarNavItem
-          v-for="n in system_links"
-          :key="n.to"
-          :to="n.to"
-          :label="n.label"
-          :icon="n.icon"
-          :badge="n.badge"
-        />
+        <button
+          type="button"
+          class="side__more-toggle"
+          :class="{ 'is-active': more_active }"
+          :aria-expanded="more_open"
+          aria-controls="side-more-links"
+          @click="toggle_more"
+        >
+          <span class="side__more-label">更多</span>
+          <span v-if="!more_open && unread_count" class="side__more-dot" aria-hidden="true" />
+          <AppIcon name="chevronDown" :size="13" class="side__more-chev" :class="{ 'is-open': more_open }" />
+        </button>
+        <div v-show="more_open" id="side-more-links" class="side__more-list">
+          <SidebarNavItem
+            v-for="n in more_links"
+            :key="n.to"
+            :to="n.to"
+            :label="n.label"
+            :icon="n.icon"
+            :badge="n.badge"
+          />
+        </div>
       </div>
     </div>
 
     <div class="side__foot">
-      <RouterLink to="/usage" class="side__upgrade" title="用量与额度">
-        <AppIcon name="sparkle" :size="18" />
-        <span class="side__upgrade-txt">
-          <b>用量与额度</b>
-          <i>查看本月消耗与限额</i>
-        </span>
-      </RouterLink>
-
       <div class="side__acct">
         <button
           type="button"
@@ -557,6 +584,7 @@ const theme_label = computed(() =>
         </button>
       </div>
     </div>
+    <!-- 侧栏底部只保留账号与主题/退出；用量与其余低频入口已收进「更多」 -->
 
     <!-- 会话右键菜单（Teleport 到 body，避免被 side__scroll 的 overflow 裁剪） -->
     <Teleport to="body">
@@ -1309,6 +1337,187 @@ const theme_label = computed(() =>
   .side {
     transition: none;
   }
+}
+
+/* ==========================================================================
+ * v3 产品级设计收敛（Obsidian / Porcelain）：侧栏依靠色差分区、无外框线
+ * ========================================================================== */
+.side {
+  background: var(--shell-bg);
+  border-right: 0;
+}
+@media (min-width: 769px) {
+  .side {
+    transition:
+      width 200ms var(--ease-out),
+      border-right-width 200ms var(--ease-out);
+  }
+  .side.is-collapsed {
+    transition:
+      width 200ms var(--ease-out),
+      border-right-width 200ms var(--ease-out),
+      visibility 0s 200ms;
+  }
+}
+.side__brand {
+  padding: 0 10px 0 16px;
+}
+.side__brand-link {
+  gap: 9px;
+  margin-left: -6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-md);
+}
+.side__mark {
+  width: 18px;
+  height: 18px;
+}
+.side__name {
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+}
+.side__brand-act .sbtn,
+.side__acct .sbtn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+}
+.sbtn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.side__scroll {
+  padding: 6px 10px 10px;
+}
+.side__group + .side__group {
+  margin-top: 10px;
+}
+.side__new {
+  padding: 4px 0 8px;
+}
+.side__new-btn {
+  justify-content: flex-start;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: var(--fw-medium);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+.side__new-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  opacity: 1;
+}
+.side__caption {
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+}
+.side__bg {
+  width: 100%;
+  justify-content: flex-start;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-3);
+}
+.side__bg:hover {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text-2);
+}
+.side__bg-chev {
+  margin-left: auto;
+}
+.side__bg-list {
+  padding: 2px 0 2px 8px;
+}
+.side__foot {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--shell-border);
+}
+.side__acct {
+  padding: 2px 0 0;
+}
+.acct {
+  padding: 5px 6px;
+  border-radius: var(--radius-md);
+}
+.acct__avatar {
+  width: 22px;
+  height: 22px;
+  background: var(--brand-tint-strong);
+  color: var(--brand);
+  font-size: 12px;
+}
+.acct__name {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+/* 「更多」折叠区：收拢低频入口，避免一级导航视觉竞争 */
+.side__more-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-2);
+  text-align: left;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.side__more-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.side__more-toggle.is-active {
+  color: var(--text);
+  font-weight: var(--fw-medium);
+}
+.side__more-label {
+  flex: 1;
+  min-width: 0;
+}
+.side__more-chev {
+  flex: none;
+  color: var(--text-4);
+  transition: transform 160ms var(--ease-out);
+}
+.side__more-chev.is-open {
+  transform: rotate(180deg);
+}
+.side__more-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.side__more-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 0 9px;
+  padding: 2px 0 2px 9px;
+  border-left: 1px solid var(--border);
 }
 
 </style>

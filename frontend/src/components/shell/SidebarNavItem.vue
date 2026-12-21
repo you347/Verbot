@@ -70,14 +70,14 @@ const count_text = computed(() => {
 .snav {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  height: 30px;
-  padding: 0 8px;
+  height: 34px;
+  padding: 0 10px;
   border-radius: var(--radius-md);
   font-size: var(--vb-font-sidebar-size, 14px);
-  line-height: 1;
-  color: var(--text);
+  line-height: 20px;
+  color: var(--text-2);
   text-align: left;
   transition:
     background var(--dur-fast) var(--ease-out),
@@ -85,13 +85,15 @@ const count_text = computed(() => {
 }
 .snav:hover {
   background: var(--surface-hover);
+  color: var(--text);
 }
 .snav.is-active {
   position: relative;
-  background: color-mix(in srgb, var(--vb-cyan) 9%, var(--surface-hover));
+  background: color-mix(in srgb, var(--brand) 10%, var(--surface-hover));
+  color: var(--text);
   font-weight: var(--fw-medium);
 }
-/* 选中态青色导线：与 beUI 青色点缀同一语言，只做小面积指示 */
+/* 选中态导线：品牌紫只做小面积指示，不铺大面积底色 */
 .snav.is-active::before {
   content: '';
   position: absolute;
@@ -100,12 +102,19 @@ const count_text = computed(() => {
   width: 2px;
   height: 14px;
   border-radius: 2px;
-  background: var(--vb-cyan);
+  background: var(--brand);
   transform: translateY(-50%);
 }
 .snav__icon {
   flex: none;
-  color: var(--text);
+  width: 17px;
+  height: 17px;
+  color: currentColor;
+  opacity: 0.82;
+}
+.snav.is-active .snav__icon {
+  color: var(--brand);
+  opacity: 1;
 }
 .snav__label {
   flex: 1;
@@ -116,17 +125,17 @@ const count_text = computed(() => {
 }
 .snav__badge {
   flex: none;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-pill);
-  background: var(--st-error);
-  color: var(--text-inverse);
+  background: var(--brand-tint-strong);
+  color: var(--brand);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: 12px;
   line-height: 1;
 }
 /* 会话轮次：等宽、次要色，只在 >1 轮出现 */
@@ -152,8 +161,8 @@ const count_text = computed(() => {
   color: var(--text);
   background: linear-gradient(
     to right,
-    var(--vb-cyan) 0 2px,
-    color-mix(in srgb, var(--vb-cyan) 10%, transparent) 2px 100%
+    var(--brand) 0 2px,
+    color-mix(in srgb, var(--brand) 10%, transparent) 2px 100%
   );
 }
 /* 状态点占图标位，宽 18 与图标同宽，文字基线不跳 */
