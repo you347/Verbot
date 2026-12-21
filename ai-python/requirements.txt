@@ -45,6 +45,7 @@ redis>=5.0              # Agent 实时状态：Python 写 / Java 读（app/core/
 sqlalchemy              # agent_memories / memory_vectors 直连（app/core/memory.py）
 pymysql                 # MySQL 驱动（SQLAlchemy 连接串使用 mysql+pymysql）
 chromadb                # 本地向量库（本地持久化目录，非独立服务）
+filelock>=3.13           # 多进程并发治理：Chroma 持久化目录跨进程互斥锁（vector_store.chroma_guard）
 
 # ---------- 文件解析 ----------
 pypdf

@@ -34,7 +34,13 @@ P3 / T29：客户端、collection 命名、写入、检索、删除均为**真�
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional, Sequence
+import os
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Callable, Optional, Sequence, TypeVar
+
+from filelock import FileLock, Timeout as FileLockTimeout
 
 from app.core.config import settings
 from app.schemas.common import ApiError, ErrorCode
@@ -75,6 +81,86 @@ def agent_collection_name(user_id: int, agent_id: int) -> str:
 
 _client: Any = None
 
+# ---------------------------------------------------------------------------
+# 多进程并发治理（2026-12-21）
+# ---------------------------------------------------------------------------
+# Chroma PersistentClient 不支持多进程同时打开同一个持久化目录：服务进程持有一个
+# 客户端时，另一个进程（CLI/烟测/运维脚本）写入后，服务端检索可能抛出 ``InternalError``。
+# 这里用「进程内 RLock + 跨进程文件锁」串行化 Chroma 访问，并在瞬态错误时重建客户端
+# 重试；跨进程互斥锁文件放在 Chroma 持久化目录内（同一目录共用同一把锁）。
+
+_TypeVarT = TypeVar("_TypeVarT")
+
+_PROCESS_LOCK = threading.RLock()
+_FILE_LOCKS: dict[str, FileLock] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
+_LOCK_FILE_NAME = ".chroma-access.lock"
+_LOCK_TIMEOUT_SECONDS = float(os.getenv("VERBOT_CHROMA_LOCK_TIMEOUT_SECONDS", "30"))
+_RETRY_ATTEMPTS = max(1, int(os.getenv("VERBOT_CHROMA_RETRY_ATTEMPTS", "3")))
+_RETRY_BACKOFF_SECONDS = float(os.getenv("VERBOT_CHROMA_RETRY_BACKOFF_SECONDS", "0.2"))
+
+
+def _file_lock_for(path_str: str) -> FileLock:
+    """按持久化目录取跨进程文件锁单例（线程间共享；同线程可重入）。"""
+    resolved = str((settings.chroma_path if not path_str else path_str))
+    with _FILE_LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(resolved)
+        if lock is None:
+            base = settings.chroma_path
+            base.mkdir(parents=True, exist_ok=True)
+            lock = FileLock(
+                str(base / _LOCK_FILE_NAME),
+                timeout=_LOCK_TIMEOUT_SECONDS,
+                thread_local=False,
+            )
+            _FILE_LOCKS[resolved] = lock
+        return lock
+
+
+@contextmanager
+def chroma_guard():
+    """串行化当前进程与其它进程对 Chroma 持久化目录的访问。
+
+    使用顺序固定为 进程内 RLock → 跨进程 FileLock，避免锁顺序反转死锁；
+    FileLockTimeout 转成 ApiError，让调用方得到统一的可诊断错误。
+    """
+    with _PROCESS_LOCK:
+        lock = _file_lock_for("")
+        try:
+            with lock:
+                yield
+        except FileLockTimeout as exc:  # pragma: no cover - 极端争抢场景
+            logger.error("获取 Chroma 跨进程锁超时：timeout=%ss", _LOCK_TIMEOUT_SECONDS)
+            raise ApiError(
+                ErrorCode.INTERNAL_ERROR,
+                "向量库繁忙，请稍后重试",
+                http_status=503,
+            ) from exc
+
+
+def _call_with_chroma_retry(operation: Callable[[], _TypeVarT]) -> _TypeVarT:
+    """在跨进程锁内执行 Chroma 操作；瞬态失败时重置客户端并重试。"""
+    last_exc: Optional[BaseException] = None
+    for attempt in range(1, _RETRY_ATTEMPTS + 1):
+        try:
+            with chroma_guard():
+                return operation()
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - Chroma 内部错误形态不稳定，统一重试
+            last_exc = exc
+            logger.warning(
+                "Chroma 访问失败（attempt=%d/%d）：%s",
+                attempt,
+                _RETRY_ATTEMPTS,
+                type(exc).__name__,
+            )
+            if attempt < _RETRY_ATTEMPTS:
+                reset_chroma_client()
+                time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+    assert last_exc is not None
+    raise last_exc
+
 
 def get_chroma_client():
     """获取进程内 ChromaDB 持久化客户端（惰性创建、按需导入）。"""
@@ -85,18 +171,26 @@ def get_chroma_client():
         except ImportError as exc:  # pragma: no cover - 依赖缺失时的可读报错
             logger.error("ChromaDB 未安装，无法使用向量库（请检查 conda 环境 verbot）")
             raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
-        _client = chromadb.PersistentClient(path=str(settings.chroma_path))
+        with chroma_guard():
+            if _client is None:
+                _client = chromadb.PersistentClient(path=str(settings.chroma_path))
     return _client
 
 
 def reset_chroma_client() -> None:
-    """清空客户端缓存（配置变更或测试用）。"""
+    """清空客户端缓存（配置变更、跨进程写入后重试或测试用）。"""
     global _client
     _client = None
 
 
+def _get_collection_direct(name: str, *, embedding_function: Any = None):
+    """在已持有锁（或调用方自行负责加锁）时获取 collection。"""
+    client = get_chroma_client()
+    return client.get_or_create_collection(name=name, embedding_function=embedding_function)
+
+
 def get_or_create_collection(name: str, *, embedding_function: Any = None):
-    """获取或创建 collection。
+    """获取或创建 collection（带跨进程锁与瞬态重试）。
 
     不传 ``embedding_function`` 时 Chroma 会退化成内置 ONNX 模型——本项目的向量
     一律由 ``services/embedding.py`` 显式生成，因此默认保持 None 并只传 ``embeddings``。
@@ -105,8 +199,9 @@ def get_or_create_collection(name: str, *, embedding_function: Any = None):
         name: collection 名（见 ``global_collection_name`` / ``agent_collection_name``）。
         embedding_function: 仅在明确要换 provider 时传入。
     """
-    client = get_chroma_client()
-    return client.get_or_create_collection(name=name, embedding_function=embedding_function)
+    # 仅保证「打开目录/获取 collection」在跨进程锁内完成；失败重试由读写操作外层统一负责
+    with chroma_guard():
+        return _get_collection_direct(name, embedding_function=embedding_function)
 
 
 def memory_type_filter(
@@ -161,13 +256,16 @@ def upsert_memory(
     payload["memory_type"] = memory_type
     payload["embedding_model"] = settings.bailian_embedding_model
 
-    collection = get_or_create_collection(collection_name)
-    collection.upsert(
-        ids=[vector_id],
-        documents=[document],
-        metadatas=[payload],
-        embeddings=[vector],
-    )
+    def _write() -> None:
+        collection = get_or_create_collection(collection_name)
+        collection.upsert(
+            ids=[vector_id],
+            documents=[document],
+            metadatas=[payload],
+            embeddings=[vector],
+        )
+
+    _call_with_chroma_retry(_write)
 
 
 def upsert_memories_batch(
@@ -195,13 +293,16 @@ def upsert_memories_batch(
         payload["embedding_model"] = settings.bailian_embedding_model
         payloads.append(payload)
 
-    collection = get_or_create_collection(collection_name)
-    collection.upsert(
-        ids=[vector_id for vector_id, _, _ in items],
-        documents=[document for _, document, _ in items],
-        metadatas=payloads,
-        embeddings=vectors,
-    )
+    def _write_batch() -> None:
+        collection = get_or_create_collection(collection_name)
+        collection.upsert(
+            ids=[vector_id for vector_id, _, _ in items],
+            documents=[document for _, document, _ in items],
+            metadatas=payloads,
+            embeddings=vectors,
+        )
+
+    _call_with_chroma_retry(_write_batch)
 
 
 def query_similar(
@@ -224,18 +325,25 @@ def query_similar(
     where = memory_type_filter(memory_types, extra=extra_where)
     vector = list(query_embedding) if query_embedding is not None else embed_one(query_text or "")
 
-    collection = get_or_create_collection(collection_name)
-    return collection.query(
-        query_embeddings=[vector],
-        n_results=n_results,
-        where=where,
-    )
+    def _query() -> dict[str, Any]:
+        collection = get_or_create_collection(collection_name)
+        return collection.query(
+            query_embeddings=[vector],
+            n_results=n_results,
+            where=where,
+        )
+
+    return _call_with_chroma_retry(_query)
 
 
 def delete_vector(*, collection_name: str, vector_id: str) -> None:
     """按 vector_id 删除向量（软删除语义由 MySQL 侧 ``is_deleted`` 承载）。"""
-    collection = get_or_create_collection(collection_name)
-    collection.delete(ids=[vector_id])
+
+    def _delete() -> None:
+        collection = get_or_create_collection(collection_name)
+        collection.delete(ids=[vector_id])
+
+    _call_with_chroma_retry(_delete)
 
 
 def existing_vector_ids(
@@ -248,17 +356,25 @@ def existing_vector_ids(
     """
     if not vector_ids:
         return set()
-    collection = get_or_create_collection(collection_name)
-    payload = collection.get(ids=list(vector_ids), include=[])
-    return {str(item) for item in (payload.get("ids") or [])}
+
+    def _get() -> set[str]:
+        collection = get_or_create_collection(collection_name)
+        payload = collection.get(ids=list(vector_ids), include=[])
+        return {str(item) for item in (payload.get("ids") or [])}
+
+    return _call_with_chroma_retry(_get)
 
 
 def delete_vectors(*, collection_name: str, vector_ids: Sequence[str]) -> None:
     """批量删除向量（漂移清理任务用）。"""
     if not vector_ids:
         return
-    collection = get_or_create_collection(collection_name)
-    collection.delete(ids=list(vector_ids))
+
+    def _delete_many() -> None:
+        collection = get_or_create_collection(collection_name)
+        collection.delete(ids=list(vector_ids))
+
+    _call_with_chroma_retry(_delete_many)
 
 
 __all__ = [
@@ -269,6 +385,7 @@ __all__ = [
     "MEMORY_TYPE_GLOBAL",
     "MEMORY_TYPE_SUMMARY",
     "agent_collection_name",
+    "chroma_guard",
     "delete_vector",
     "delete_vectors",
     "existing_vector_ids",

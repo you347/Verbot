@@ -49,6 +49,7 @@ dependencies:
       - tiktoken              # Qwen tokenizer 计量（词表 assets/qwen.tiktoken 随仓库离线分发）
       - redis>=5.0         # Agent 实时状态（app/core/state.py 用 redis.asyncio + protocol=2）；实测 8.1.0
       - chromadb
+      - filelock>=3.13      # Chroma 持久化目录跨进程互斥锁（多进程并发治理）
       # langchain-sandbox：Pyodide 方案废弃（ADR §11.1）
       # playwright：P2 随联网沙箱重新引入（D27 / D37）
       # faster-whisper：D40 本地 ASR 改为 SenseVoice-Small 独立服务（见 G0-7）

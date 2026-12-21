@@ -583,6 +583,43 @@ def test_router_success_with_valid_jwt(fake_cloud, monkeypatch):
     assert body["provider"] == "bailian_streaming"
 
 
+def test_router_success_with_http_only_cookie_and_csrf(fake_cloud, monkeypatch):
+    """全量 HttpOnly Cookie 迁移：verbot_access Cookie + X-Verbot-CSRF: 1 可通过写接口。"""
+    _set(
+        monkeypatch,
+        jwt_secret="unit-secret",
+        dashscope_api_key="sk-test",
+        asr_provider="bailian_streaming",
+        asr_fallback_enabled=False,
+    )
+    token = _sign_jwt({"user_id": 5, "exp": int(time.time()) + 3600}, "unit-secret")
+    _CLOUD["sentence"] = "Cookie 识别"
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/voice/asr",
+            json={"audio_base64": _pcm_b64(), "audio_format": "pcm", "sample_rate": 16000},
+            headers={"Cookie": f"verbot_access={token}", "X-Verbot-CSRF": "1"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "Cookie 识别"
+
+
+def test_router_cookie_write_without_csrf_returns_403(monkeypatch):
+    """Cookie 认证的写接口缺少 X-Verbot-CSRF 头 → 403 + 40301。"""
+    _set(monkeypatch, jwt_secret="unit-secret")
+    token = _sign_jwt({"user_id": 5, "exp": int(time.time()) + 3600}, "unit-secret")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/voice/asr",
+            json={"audio_base64": _pcm_b64()},
+            headers={"Cookie": f"verbot_access={token}"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == ErrorCode.FORBIDDEN
+
+
 def test_router_over_limit_returns_413(fake_cloud, monkeypatch):
     _set(monkeypatch, jwt_secret="unit-secret", dashscope_api_key="sk-test", voice_upload_max_mb=1)
     big = base64.b64encode(b"\x00" * 1_200_000).decode()

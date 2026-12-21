@@ -55,7 +55,7 @@ import uuid
 from typing import Annotated, Optional
 
 import numpy as np
-from fastapi import APIRouter, Depends, Header, Query, WebSocket
+from fastapi import APIRouter, Depends, Header, Query, Request, WebSocket
 from starlette import status as ws_status
 
 from app.core import state as core_state
@@ -92,6 +92,13 @@ logger = logging.getLogger(__name__)
 #: 语音流独立短票作用域（#2）：与 ws/agent_status 的 “ws” scope 不可互换。
 VOICE_TICKET_SCOPE = "voice_stream"
 
+#: HttpOnly Access Cookie 名（与 Java AuthCookieService.ACCESS_COOKIE 一致）
+AUTH_COOKIE_NAME = "verbot_access"
+
+#: Cookie 认证下写操作需携带的 CSRF 头与固定值（与 Java AuthCookieService 一致）
+CSRF_HEADER = "X-Verbot-CSRF"
+CSRF_HEADER_VALUE = "1"
+
 
 def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     """从 ``Authorization`` 头解析 Bearer Token；非法或缺失返回 ``None``。
@@ -108,6 +115,7 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
 
 
 async def require_jwt_user(
+    request: Request,
     authorization: Annotated[
         Optional[str],
         Header(
@@ -116,13 +124,20 @@ async def require_jwt_user(
         ),
     ] = None,
 ) -> JwtIdentity:
-    """语音接口的 JWT 鉴权依赖（纠正项 C1：替代 ``require_internal_key``）。
+    """语音接口的用户鉴权依赖（Cookie 优先链路 + 兼容 Bearer 头）。
+
+    2026-12-21 全量 HttpOnly Cookie 迁移后，浏览器/桌面壳不再把 JWT 放进 JS，
+    而是由 Java 下发 ``verbot_access`` Cookie（HttpOnly + SameSite=Strict），
+    浏览器直连 Python :8000 时自动携带（同源 localhost 同站）。为兼容脚本/CLI，
+    仍接受 ``Authorization: Bearer <JWT>``。
 
     流程：
     1. ``settings.require_jwt_secret()`` 强制要求 ``JWT_SECRET`` 已配置（fail-closed）；
-    2. 解析 ``Authorization: Bearer <JWT>``；
-    3. 复用 ``app/routers/ws.py`` 的 ``validate_token`` 做真实签名/有效期/身份校验；
-    4. 任一环节失败 → HTTP 401 + code 40101（密钥缺失 → 500，属服务端配置错误）。
+    2. 解析凭据：优先 Authorization 头，否则读 Cookie；
+    3. Cookie 认证的非安全方法（POST/PUT/PATCH/DELETE）要求 ``X-Verbot-CSRF: 1``；
+    4. 复用 ``app/routers/ws.py`` 的 ``validate_token`` 做真实签名/有效期/身份校验；
+    5. 吊销状态回查（Java introspect），失败 fail-closed；
+    6. 任一环节失败 → HTTP 401 + code 40101（CSRF 失败 403 + 40301）。
 
     安全约束：Token 明文只用于校验，绝不写入日志或响应体。
     """
@@ -133,11 +148,23 @@ async def require_jwt_user(
         logger.error("拒绝语音接口调用：JWT_SECRET 未配置（不得跳过签名校验）")
         raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
 
-    # 2) 解析 Authorization 头
+    # 2) 解析凭据：Authorization 头优先（脚本/CLI），否则 HttpOnly Cookie（浏览器/桌面壳）
     token = _extract_bearer_token(authorization)
+    from_cookie = False
     if token is None:
-        logger.warning("语音接口鉴权失败：缺少或非法的 Authorization 头")
+        cookie_token = request.cookies.get(AUTH_COOKIE_NAME)
+        if cookie_token and cookie_token.strip():
+            token = cookie_token.strip()
+            from_cookie = True
+    if token is None:
+        logger.warning("语音接口鉴权失败：缺少 Cookie 或 Authorization 凭据")
         raise ApiError(ErrorCode.UNAUTHORIZED, "未登录或 Token 失效", http_status=401)
+
+    # 3) Cookie 认证的写操作强制自定义 CSRF 头（跨站页面无法无预检附带该头）
+    if from_cookie and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+        if request.headers.get(CSRF_HEADER) != CSRF_HEADER_VALUE:
+            logger.warning("语音接口鉴权失败：Cookie 认证缺少 CSRF 头")
+            raise ApiError(ErrorCode.FORBIDDEN, "CSRF 校验失败", http_status=403)
 
     # 3) 真实校验签名与 exp（密钥已在第 1 步确保存在，validate_token 会做 HMAC 校验）
     try:

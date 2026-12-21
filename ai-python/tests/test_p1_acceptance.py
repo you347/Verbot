@@ -307,10 +307,16 @@ class TestSecurityForgedJwt:
     def test_forged_jwt_rejected_by_dependency(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """HTTP 依赖层：伪造签名 → ApiError(40101/401)；合法签名 → 返回身份。"""
         _set(monkeypatch, jwt_secret=_SECRET)
+
+        class _FakeRequest:
+            cookies: dict[str, str] = {}
+            method = "POST"
+            headers: dict[str, str] = {}
+
         with pytest.raises(ApiError) as exc:
-            run(require_jwt_user(f"Bearer {_forged_token()}"))
+            run(require_jwt_user(_FakeRequest(), f"Bearer {_forged_token()}"))
         assert exc.value.code == 40101
-        identity = run(require_jwt_user(f"Bearer {_token(user_id=42)}"))
+        identity = run(require_jwt_user(_FakeRequest(), f"Bearer {_token(user_id=42)}"))
         assert identity.user_id == 42
 
     def test_s11_ws_forged_jwt_closed_1008(self, monkeypatch: pytest.MonkeyPatch) -> None:

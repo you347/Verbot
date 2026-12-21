@@ -39,6 +39,7 @@ from prometheus_client import (
     CONTENT_TYPE_LATEST,
     PROCESS_COLLECTOR,
     REGISTRY,
+    Counter,
     Gauge,
     generate_latest,
 )
@@ -55,6 +56,23 @@ ws_connections: Final[Gauge] = Gauge(
     "当前活跃的 WebSocket 连接数（/ws/agent_status）",
     registry=REGISTRY,
 )
+
+#: 崩溃上报计数（2026-12-21）：标签仅固定枚举（http/thread/startup 等），不含用户/路径等高基数信息
+crash_counter: Final[Counter] = Counter(
+    "verbot_python_crashes_total",
+    "Python 进程记录的崩溃/未处理异常数量（本地崩溃包 + 可选远程上报）",
+    labelnames=("kind",),
+    registry=REGISTRY,
+)
+
+
+def inc_crash(kind: str = "other") -> None:
+    """崩溃计数 +1；指标是旁路，失败不抛异常。"""
+    try:
+        normalized = str(kind or "other").strip().lower()[:32] or "other"
+        crash_counter.labels(kind=normalized).inc()
+    except Exception:  # noqa: BLE001 - 指标失败不影响崩溃包落盘
+        logger.debug("崩溃计数自增失败（已忽略）", exc_info=True)
 
 
 class _PsutilProcessCollector:

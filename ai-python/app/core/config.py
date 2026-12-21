@@ -552,6 +552,24 @@ class Settings(BaseSettings):
     # ---------- 日志（回调 Java 时遮蔽密钥用） ----------
     log_level: str = "INFO"
 
+    # ---------- 崩溃上报 / 远程可观测性（2026-12-21） ----------
+    # 本地脱敏 JSON 崩溃包默认写到 <repo>/.run/crash；配置 CRASH_REPORT_URL 时异步上报（默认关闭）。
+    crash_report_dir: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "VERBOT_CRASH_REPORT_DIR", "CRASH_REPORT_DIR", "crash_report_dir"
+        ),
+    )
+    crash_report_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "VERBOT_CRASH_REPORT_URL", "CRASH_REPORT_URL", "crash_report_url"
+        ),
+    )
+    crash_report_token: SecretStr = SecretStr("")
+    crash_report_timeout_seconds: float = 3.0
+    crash_report_max_files: int = 100
+
     # ---------- 2 象限记忆（D33 / T24） ----------
     # 私有**长期**记忆的 LLM 自动提取（``memory.extract_and_store_memories``）。
     # 【默认 false】—— 提取是**每轮额外一次 LLM 调用**，T24 上报条件明确把
@@ -745,6 +763,15 @@ class Settings(BaseSettings):
     def chroma_path(self) -> Path:
         """把相对目录解析为绝对路径，避免受启动目录影响。"""
         p = Path(self.chroma_persist_dir)
+        return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
+
+    @property
+    def crash_report_path(self) -> Path:
+        """崩溃包本地目录：默认 <repo>/.run/crash（与日志目录同级）。"""
+        raw = (self.crash_report_dir or "").strip()
+        if not raw:
+            return (AI_PYTHON_DIR.parent / ".run" / "crash").resolve()
+        p = Path(raw)
         return p if p.is_absolute() else (AI_PYTHON_DIR / p).resolve()
 
     @property

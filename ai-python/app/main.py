@@ -27,6 +27,7 @@ import asyncio
 import ipaddress
 import logging
 import os
+import traceback
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping
 
@@ -346,6 +347,14 @@ def create_app() -> FastAPI:
     # 5) Prometheus 指标（W6；process_* + WS 连接数）
     _register_metrics_endpoint(application)
 
+    # 6) 崩溃上报（2026-12-21）：进程级未捕获异常钩子（本地脱敏 JSON + 可选远程上报）
+    try:
+        from app.core import crash_report
+
+        crash_report.install_process_hooks()
+    except Exception:  # noqa: BLE001 - 旁路能力失败不得阻断启动
+        logger.debug("安装 Python 崩溃上报钩子失败", exc_info=True)
+
     return application
 
 
@@ -491,6 +500,24 @@ def _register_exception_handlers(application: FastAPI) -> None:
     async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
         # 堆栈只进服务端日志，绝不回显给客户端（doc/安全沙箱设计.md §八）
         logger.error("未处理异常", exc_info=exc)
+        try:
+            from app.core import crash_report
+
+            crash_report.record_crash(
+                source="python-http",
+                kind="unhandled_exception",
+                message=f"{type(exc).__name__}: {exc}",
+                stack="".join(
+                    traceback.format_exception(type(exc), exc, exc.__traceback__)
+                ),
+                context={
+                    "method": _request.method,
+                    "path": _request.url.path,
+                    "request_id": _request.headers.get("X-Request-Id", ""),
+                },
+            )
+        except Exception:  # noqa: BLE001 - 崩溃上报旁路不得影响响应
+            pass
         return JSONResponse(
             status_code=500,
             content=fail(ErrorCode.INTERNAL_ERROR, "服务器内部错误"),
