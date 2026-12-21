@@ -263,6 +263,18 @@ set LOGGING_CONFIG=classpath:logback-json.xml
 
 ---
 
+## 8.1 崩溃上报与远程可观测性（2026-12-21）
+
+| 能力 | 说明 |
+|---|---|
+| 本地崩溃包 | Java/Python 未处理异常、线程未捕获异常、前端错误 → 脱敏 JSON 写入 `${VERBOT_CRASH_REPORT_DIR:-.run/crash}`（默认保留 100 个）；含 `report_id/timestamp/source/kind/message/stack/context`，不含请求体/记忆正文/Token |
+| Prometheus 指标 | Java `verbot_crash_total{source,kind}`（需暴露 `/actuator/prometheus`）；Python `verbot_python_crashes_total{kind}`（`/metrics` 已有） |
+| 前端入口 | `POST /api/v1/telemetry/crash`（免登录，按 IP 60 次/分限流，DTO 长度上限，服务端再次脱敏）；客户端 10 秒去重、每分钟最多 8 条 |
+| 可选远端上报 | 配置 `VERBOT_CRASH_REPORT_URL`（+可选 `VERBOT_CRASH_REPORT_TOKEN`）后 Java/Python 异步 POST 到收集端；**默认关闭**（留空 = 仅本地），失败静默不阻断业务 |
+| 建议告警 | `increase(verbot_python_crashes_total[15m]) > 0` 或 `increase(verbot_crash_total[15m]) > 0` 触发排查；重新打开 `alerts.yml` 时按实际暴露指标加入 |
+
+---
+
 ## 8. 未验证项 / 限制
 
 1. 未启动 Prometheus 实际加载 `alerts.yml`；仅做 YAML 解析与表达式静态检查，

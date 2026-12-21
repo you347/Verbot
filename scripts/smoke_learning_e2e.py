@@ -7,7 +7,8 @@
 2. 准备主文件夹 note.md（真实文件，供 file_read / ag_context 使用）；
 3. 经运行中的 Python 服务内部通信写回接口写入两条私有记忆（含真实向量索引，
    避免烟测进程与服务的 Chroma 持久化目录跨进程冲突）；
-4. 手机验证码登录 demo 用户 → 创建 plan 任务（真实模型 qwen3.8-flash）→ 审批计划 → 等 done；
+4. 手机验证码登录（HttpOnly Cookie 下发）→ Cookie-only 鉴权 / CSRF 拒绝 / Cookie 刷新轮换
+   → 创建 plan 任务（真实模型 qwen3.8-flash）→ 审批计划 → 等 done；
 5. 校验任务步骤与 ``reflection_completed`` 事件；
 6. 显式评价「有用」：断言 applied>0、重复提交 duplicate=true（Redis 召回映射 + 反馈通道）；
 7. 指标/趋势接口：``/api/v1/learning/metrics`` 与 ``/metrics/trends``；
@@ -397,6 +398,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         if int(vt_payload.get("exp") or 0) - int(vt_payload.get("iat") or 0) > 60:
             raise GateError("语音短票 TTL 超过 60 秒")
         _log("[PASS] login-jwt-exp-introspect-voice-ticket")
+
+        # 2026-12-21 全量 HttpOnly Cookie：登录下发 Cookie → Cookie-only 鉴权 → CSRF 拒绝 → Cookie 刷新轮换
+        if client.cookies.get("verbot_access") != token:
+            raise GateError("登录响应未写入 HttpOnly Cookie（verbot_access）")
+        cookie_headers = {"Cookie": f"verbot_access={token}"}
+        cookie_client = httpx.Client(base_url=args.java_url, trust_env=False, timeout=60)
+        try:
+            profile_resp = cookie_client.get("/api/v1/users/profile", headers=cookie_headers)
+            if profile_resp.status_code != 200 or profile_resp.json().get("code") != 200:
+                raise GateError(f"Cookie-only 鉴权失败：http={profile_resp.status_code}")
+            blocked = cookie_client.post("/api/v1/auth/refresh", headers=cookie_headers)
+            if blocked.status_code != 403 or blocked.json().get("code") != 40301:
+                raise GateError(
+                    f"Cookie 写操作缺少 CSRF 头应返回 403/40301：http={blocked.status_code}"
+                )
+            refreshed = cookie_client.post(
+                "/api/v1/auth/refresh",
+                headers={**cookie_headers, "X-Verbot-CSRF": "1"},
+            )
+            if refreshed.status_code != 200 or refreshed.json().get("code") != 200:
+                raise GateError(f"Cookie 刷新失败：http={refreshed.status_code} {refreshed.text[:200]}")
+            new_token = str((refreshed.json().get("data") or {}).get("token") or "")
+            set_cookie = refreshed.headers.get("set-cookie", "")
+            if not new_token or new_token == token:
+                raise GateError("Cookie 刷新未返回新的访问 token")
+            if f"verbot_access={new_token}" not in set_cookie or "HttpOnly" not in set_cookie or "SameSite=Strict" not in set_cookie:
+                raise GateError(f"刷新响应 Set-Cookie 属性不合法：{set_cookie[:160]}")
+        finally:
+            cookie_client.close()
+        token = new_token
+        client.headers["Authorization"] = f"Bearer {token}"
+        _log("[PASS] cookie-auth-csrf-refresh")
 
         # ---- 真实模型 plan 任务 ----
         created = _api_post(

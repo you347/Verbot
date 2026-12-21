@@ -15,7 +15,8 @@
 # 1) 本文件是语音接口的唯一真源。代码实现（ai-python/app/routers/voice.py、
 #    app/services/asr.py / tts.py）与本文件不一致时，以本文件为准。
 # 2) 鉴权：本组接口是【用户侧】接口，由浏览器内的 Vue 页面
-#    （frontend/src/views/Voice.vue）直接调用，统一使用 JWT（securityScheme: bearerAuth）。
+#    （frontend/src/views/Voice.vue）直接调用：默认 HttpOnly Cookie verbot_access
+#    （写操作需 X-Verbot-CSRF: 1），兼容 Authorization: Bearer JWT（securityScheme: bearerAuth）。
 #    【本文件不定义 X-Internal-Key / internalKey】——内部密钥仅用于 /api/v1/callback/**
 #    （ADR §8 R1「用户侧全部走 JWT，X-Internal-Key 仅用于回调」；P1落地设计纠正项 C1）。
 # 3) 调用路径：桌面语音助手页直接调用 Python :8000 的这两个接口，【不经 Java 代理】。
@@ -225,9 +226,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        用户侧 JWT。值为用户登录后由 Java 返回的登录令牌，前端以
-        `Authorization: Bearer <JWT_TOKEN>` 携带。桌面语音助手页与 WebSocket
-        （ws://localhost:8000/ws/agent_status?token={JWT}）使用同一份令牌。
+        用户侧 JWT。2026-12-21 起浏览器/桌面壳默认由 Java 下发 HttpOnly Cookie
+        `verbot_access`（SameSite=Strict），直连 Python 时自动携带，JS 不持有 token；
+        Cookie 认证的写接口（POST/PUT/PATCH/DELETE）必须附带 `X-Verbot-CSRF: 1`。
+        脚本/CLI 仍可用 `Authorization: Bearer <JWT_TOKEN>` 兼容。
+        WebSocket 连接改用 Java 签发的一次性短票（ws-ticket / voice-ticket），不在 URL 携带 JWT。
         【本组接口不定义 X-Internal-Key】——内部密钥仅用于 /api/v1/callback/**（ADR §8 R1）。
 
   schemas:

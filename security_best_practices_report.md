@@ -428,3 +428,54 @@ CSP 关键取舍：`script-src 'self'`（阻断内联脚本与 `eval`，这是 X
 - #1 的「Sa-Token JWT 无 `exp`」结论来自 jar 字节码；若后续升级 Sa-Token 或改为 `StpLogicJwtForMixin`（会写 `eff`），需重新核对 `validate_token` 的兼容逻辑。
 - #3 的 5175 抢占为本地竞态，是否可利用取决于目标机是否存在恶意本机进程；#4 的实际拦截效果取决于 `AG_PERMISSION_ENABLED` / `AG_PERMISSION_ENFORCE_MODE` 的运行配置。
 - 本轮未对第三方依赖做在线 CVE 复查（沿用 CI 的 `npm audit` / `pip-audit` 结果）。
+
+---
+
+### 12.6 修复复核与复评（2026-12-21 晚）
+
+> 复核对象：本地提交 `c35926c` / `f4769cf` / `373241f` / `45e969b`（未 push）。
+> 复核方式：逐项静态核对关键代码 + 定向运行 `ai-python/tests/test_voice_stream_endpoint.py`、`test_wake_endpoint.py`、`test_voice_asr.py`（**51 passed**）；全量测试与真实模型烟测采用交付说明，本轮未重复执行。
+
+| 发现 | 复核结果 | 代码证据 |
+|---|---|---|
+| #1 JWT exp + 吊销 | 已修复 | `AuthTokenClaims.loginParameter()` 写入 `exp=now+7200`；`AuthServiceImpl` 三处 `StpUtil.login(..., AuthTokenClaims.loginParameter())`；`ws.py validate_token` 缺失 `exp` 直接拒绝；`voice.py require_jwt_user` 调 `auth_session.verify_active_session`，异常 503 fail-closed；`AuthTokenIntrospectionService` 回查 Sa-Token 会话 + 用户状态 |
+| #2 语音短票 | 已修复 | `WsTicketService` 增加 `scope=voice_stream` 签发；`POST /api/v1/voice-ticket`；`validate_ws_ticket(expected_scope=...)` 防 scope 互换；`voice.py` 优先 `?ticket=` + Redis 一次性消费，`?token=` 默认禁用；前端 `voiceStream.ts` 先取短票 |
+| #3 Tauri 信任链 | 已修复 | `tauri.conf.json` `withGlobalTauri: false`；新增 `frontend/src/api/tauri.ts` 桥接；`lib.rs` release 固定独占 5175，占用时退出（exit 1） |
+| #4 敏感文件 | 已修复 | `file_tools.py` 在 `file_read` / `file_write` 调用 `is_sensitive_relpath` → 403；`office_tools.py` 同样加兜底 |
+| #5 唤醒隔离 | 已修复 | `wake.py` 载荷带 `user_id`；`voice.py` `/wake/last` 比对 `identity.user_id`，非归属用户返回 null 且不消费 |
+| #6 验证码摘要 | 已修复 | `VerificationCodeServiceImpl` 改 `HashUtils.hmacSha256Hex`，密钥缺失 fail-closed；注入脚本同步 HMAC |
+| #7 默认配置 | 已修复 | `application.yml` `active: ${SPRING_PROFILES_ACTIVE:prod}`；本地脚本显式 `dev` |
+| 12.3 加固 | 已修复 | `trusted-proxies` 默认仅回环；设备码申请限流 + `purgeExpired`；`InternalKeyConfig` callback/internal 分钥；Python `java_callback.py` 按路径选钥；`PreviewWindow.vue` sandbox + referrerpolicy + `sanitize_preview_url` |
+
+**复评分**
+
+| 维度 | 权重 | 上次 | 本次 | 说明 |
+|---|---|---|---|---|
+| 安全工程 | 30% | 8.6 | 9.2 | 7 项发现全部闭环，鉴权生命周期与跨端一致性补齐；仅剩 localStorage token（设计取舍）与邮件凭据混淆（产品决策） |
+| 发布与部署基线 | 15% | 8.0 | 8.8 | 默认 prod、Tauri 发布独占端口、无全局 IPC 暴露；仍缺安装包签名/自动更新等分发治理 |
+| 架构与可维护性 | 20% | 7.8 | 8.0 | 契约/ADR v1.18 同步、双端密钥分域；双写同库与 `internal.py` 单文件仍在 |
+| 测试与质量门禁 | 20% | 8.6 | 8.8 | 新增定向测试 + 全量回归 + 真实模型烟测；烟测跨进程 Chroma 争抢已定位修复 |
+| 文档与产品完成度 | 15% | 8.6 | 8.8 | 能力状态、运维手册、契约与烟测脚本同步 |
+
+**加权：8.76 → 综合 8.8 / 10（A-）**；纯安全维度 **9.2 / 10**。
+
+**生产就绪结论**：在「本地/单机桌面 AI Agent」定位下，已具备交付真实用户使用的基础条件（安全边界、测试门禁、迁移治理、回滚开关、备份/升级脚本齐全）。上线前仍建议补齐：安装包代码签名与自动更新、token 迁移 HttpOnly/内存、多进程资源并发治理、崩溃/远程可观测性；若要多用户或公网部署，需另行做租户隔离与网关加固评审。
+
+**剩余未做项**：`preview-ttl-seconds` 仍为 12 小时（`application.yml:202`）；token 仍存 `localStorage`（`request.ts:89-93`）；`tauri.conf.json` 未配置 updater/签名。
+
+---
+
+### 12.7 第二轮生产化加固核验（2026-12-21，ADR v1.19 D80-D84）
+
+> 范围：对 §12.6 列出的 5 项剩余/生产化项逐条核验并按用户裁决落地；核验方式为代码审查 + 定向/全量回归 + 真实服务烟测。
+
+| 项 | 核验结论 | 修复/加固摘要 | 验证 |
+|---|---|---|---|
+| 安装包代码签名与自动更新 | **确认**：`tauri.conf.json` 无 updater/签名配置，无发布脚本 | 注册 `tauri-plugin-updater` + `tauri-plugin-process`（capabilities 增 `updater:default`/`process:default`）；基础配置不写私钥/公钥；新增 `scripts/desktop-release.ps1`（缺少证书/更新凭据即失败；临时 `--config` 注入 pubkey/endpoints/证书指纹；校验 Authenticode；生成 `latest.json`）与 `.github/workflows/desktop-release.yml`；前端启动静默检查、用户确认后下载验签安装并重启；文档 `docs/desktop-signing-updater.md` | Rust `cargo check`、前端 type-check/测试；脚本 PowerShell AST；尚未用真实证书/更新服务器执行（需注入 secrets） |
+| token 存 `localStorage` | **确认**：`request.ts` 读写 `verbot_token`，且 `verbot_profile` 缓存包含 token | 全量 HttpOnly Access Cookie：Java 登录/注册/刷新/设备码下发 `verbot_access`（HttpOnly+SameSite=Strict+Path=/，Secure 可配），`AuthCookieFilter` 提升为内部 Bearer 并对 Cookie 写请求强制 `X-Verbot-CSRF: 1`；Python 语音 HTTP 读取 Cookie 并校验 CSRF；前端删除 localStorage token 写入并清理历史值、`verbot_profile` 去 token、axios/语音客户端 `withCredentials` + CSRF 头、401 凭 Cookie 静默刷新重放、路由守卫异步会话恢复；WS 继续一次性短票 | Java `AuthCookieFilterTest`；Python Cookie/CSRF 用例；前端更新用例；真实烟测 `cookie-auth-csrf-refresh`（Cookie-only profile 200、无 CSRF 刷新 403、带 CSRF 刷新 200 且 Set-Cookie 轮换） |
+| 多进程资源并发治理（Chroma） | **确认**：烟测跨进程写 Chroma 导致服务端检索偶发 `InternalError` | `vector_store` 增加 `chroma_guard`（进程内 RLock + 跨进程 FileLock，新增显式依赖 `filelock>=3.13`）+ 瞬态错误重置客户端重试（最多 3 次）+ 锁超时 503；嵌入计算移出锁区 | `tests/test_chroma_concurrency.py`（锁互斥/重试/上限重试 4 例）；全量 pytest 通过 |
+| 崩溃上报 / 远程可观测性 | **确认**：仅本地日志与基础 Prometheus，缺少前端/进程崩溃采集与远端上报 | 新增前端 `utils/crashReporter.ts`、Java `common/crash/**`、Python `app/core/crash_report.py`；本地脱敏 JSON 崩溃包（默认 `.run/crash`，保留上限）+ Prometheus 计数（`verbot_crash_total`、`verbot_python_crashes_total`）+ 免登录限流入口 `POST /api/v1/telemetry/crash`；可选远端 `VERBOT_CRASH_REPORT_URL/TOKEN` 异步 POST（默认关闭） | Python `test_crash_report.py`；Java `CrashReportServiceTest`；前端 `crash-reporter.spec.ts`；全量回归通过 |
+| `preview-ttl-seconds` 12h 与邮件凭据硬编码混淆 | **确认**：`application.yml:202=43200`；`MailSecretCipher.KEY_MATERIAL` 编译在 class 中 | 预览票据默认 TTL 改 30 分钟（`VERBOT_WORKSPACE_PREVIEW_TTL_SECONDS=1800`），前端到期前 60 秒自动换票并刷新 iframe；移除 `MailSecretCipher`/`mail-secret.dat` 随包分发（重打包清理旧文件），`MailConfig` 仅环境变量注入；便携打包生成内置默认登录账号（随机 16 位 BCrypt 口令写入 `launcher\default-account.txt`，注入 staging `seed.sql` 首次初始化建号） | 后端单测/前端类型检查；`pack-portable.ps1` AST 检查；邮件配置单测；默认账号属于对原 H-02 的明确产品取舍：每包随机口令、仅建议单机首启使用并要求首次登录后改密 |
+
+**复评（2026-12-21 晚，第二轮加固后）**：综合 **9.2 / 10**，纯安全维度 **9.5 / 10**；剩余边界：
+真实 Windows 代码签名证书与 updater 更新服务器尚未接入（流程已就绪，缺 secrets）；便携 NSIS 安装器未接入签名；默认登录账号口令为明文随包分发（产品取舍）；远程崩溃上报默认关闭，需部署方配置收集端；`FileController.browse` 多用户边界与 `/health` 信息面仍属多用户/公网部署待评审项。

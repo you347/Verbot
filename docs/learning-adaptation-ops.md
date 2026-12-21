@@ -150,8 +150,8 @@ py -3.14 scripts/smoke_learning_e2e.py --mysql-password <MYSQL_PASSWORD> `
   --internal-task-key <TASK_KEY> --internal-callback-key <CALLBACK_KEY> --timeout 300
 ```
 
-- 覆盖并通过（2026-12-21 实测，`SMOKE PASS` 53.8s）：
-  服务健康 → 记忆种子（经运行中 Python 服务内部通信写回接口入库并建真实向量索引，烟测进程不直接打开 Chroma，避免跨进程共用持久化目录导致服务端检索偶发 `InternalError`）→ 手机验证码登录（HMAC 摘要）→ 安全断言（JWT 含有效 `exp`、`/api/v1/internal/auth/introspect` `active=true`、`/api/v1/voice-ticket` scope=`voice_stream` 且 TTL≤60）→ 真实 plan 任务（含 clarify skip 续跑）→ 终态 Reflect 事件 → 显式评价有用且重复 `duplicate=true` → metrics/trends → Python runtime-state（回调域密钥）→ relations 回调写入（回调域密钥）+ DB 行 + expand 1 跳命中 → skill_draft 回调创建 + 审批生成技能 → 项目多文件夹 `folders=2` → 登出后回查 `active=false`（吊销即时生效）。
+- 覆盖并通过（2026-12-21 实测，`SMOKE PASS`）：
+  服务健康 → 记忆种子（经运行中 Python 服务内部通信写回接口入库并建真实向量索引，烟测进程不直接打开 Chroma，避免跨进程共用持久化目录导致服务端检索偶发 `InternalError`）→ 手机验证码登录（HMAC 摘要 + 下发 HttpOnly Cookie `verbot_access`）→ 安全断言（JWT 含有效 `exp`、`/api/v1/internal/auth/introspect` `active=true`、`/api/v1/voice-ticket` scope=`voice_stream` 且 TTL≤60、Cookie-only profile 200、无 CSRF 刷新 403/40301、带 `X-Verbot-CSRF: 1` 刷新 200 且 Set-Cookie 轮换含 HttpOnly/SameSite=Strict）→ 真实 plan 任务（含 clarify skip 续跑）→ 终态 Reflect 事件 → 显式评价有用且重复 `duplicate=true` → metrics/trends → Python runtime-state（回调域密钥）→ relations 回调写入（回调域密钥）+ DB 行 + expand 1 跳命中 → skill_draft 回调创建 + 审批生成技能 → 项目多文件夹 `folders=2` → 登出后回查 `active=false`（吊销即时生效）。
   说明：真实模型可能选择调用 `ask_user` 工具，脚本自动走 `POST /api/v1/tasks/{id}/clarify`（`skip=true`，最多 3 轮）续跑；Reflect 因模型输出证据不合法可能记 `skipped_reason=no_evidence`，事件仍证明 Reflect 链路已执行。
 
 ## 9. 验证命令

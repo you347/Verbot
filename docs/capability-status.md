@@ -66,6 +66,12 @@
 | Java 入站内部密钥分域（D79） | `VERBOT_INTERNAL_KEY_TASK` / `VERBOT_INTERNAL_KEY_CALLBACK` | 留空回退 `VERBOT_INTERNAL_KEY` | on（回退兼容） | Java `/api/v1/internal/**` 用任务域钥、`/api/v1/callback/**` 用回调域钥；两把都配置后主钥不再万能；Python 出站按路径选钥 |
 | 设备码限流与清理（D79） | 固定策略（无开关） | — | on | `/api/v1/auth/device/code` 按 IP 20 次/分限流（42901）；创建时清理超过 24h 的过期记录（单批 200） |
 | PreviewWindow sandbox（D79） | 无开关 | — | on | iframe `sandbox="allow-scripts allow-forms allow-popups"`（不含 allow-same-origin）+ 仅 http/https URL 白名单 |
+| HttpOnly Access Cookie（D80） | Java `VERBOT_AUTH_COOKIE_SECURE` / `VERBOT_AUTH_COOKIE_MAX_AGE_SECONDS`；Python 无新开关 | Secure=false（本地 http）；Cookie 24h | on | JWT 不再存 localStorage：登录/注册/刷新/设备码下发 `verbot_access`（HttpOnly+SameSite=Strict）；Cookie 提升为内部 Bearer；Cookie 写请求要求 `X-Verbot-CSRF: 1`（Java/Python 语音均校验）；前端启动/401 凭 Cookie 静默刷新；Authorization Bearer 兼容脚本/CLI |
+| 预览票据 TTL 与自动续期（D84） | Java `VERBOT_WORKSPACE_PREVIEW_TTL_SECONDS` | `1800`（30 分钟） | on | 工作区预览票据默认 30 分钟；`WorkspaceFileView` 到期前 60 秒自动换票并刷新 iframe src |
+| Chroma 多进程并发治理（D81） | Python `VERBOT_CHROMA_LOCK_TIMEOUT_SECONDS` / `VERBOT_CHROMA_RETRY_ATTEMPTS` / `VERBOT_CHROMA_RETRY_BACKOFF_SECONDS` | 30s / 3 / 0.2s | on | `vector_store.chroma_guard`（进程内 RLock + 跨进程 FileLock）+ 瞬态错误重置客户端重试；依赖 `filelock>=3.13` |
+| 崩溃上报 / 远程可观测性（D83） | Java/Python `VERBOT_CRASH_REPORT_URL` / `VERBOT_CRASH_REPORT_TOKEN` / `VERBOT_CRASH_REPORT_DIR` | 留空=仅本地不上报 | on（本地）/ off（远程） | 前端未捕获错误（含 Vue errorHandler）→ `POST /api/v1/telemetry/crash`；Java/Python 未处理异常与线程未捕获异常 → 本地脱敏 JSON 崩溃包（`.run/crash`）；指标 `verbot_crash{source,kind}` / `verbot_python_crashes_total{kind}`；配置 URL 时异步上报 |
+| 桌面签名与自动更新（D82） | 环境变量/CI secrets 注入（`TAURI_UPDATER_PUBKEY`、`TAURI_SIGNING_PRIVATE_KEY`、`VERBOT_WIN_CERT_THUMBPRINT` 等） | 基础构建 `createUpdaterArtifacts=false` | on（流程）/ 缺凭据 fail-closed | `tauri-plugin-updater`+`process` 已注册；`scripts/desktop-release.ps1` 注入配置、校验 Authenticode 并生成 `latest.json`；`desktop-release.yml` 流水线；文档 `docs/desktop-signing-updater.md` |
+| 安装包默认账号（D84） | 打包脚本 `scripts/pack-portable.ps1`（`-SkipDefaultAccount` 可关闭） | 每次打包随机 16 位口令 | on | 移除内置 `mail-secret.dat` 与硬编码密钥；需要 SMTP 的部署用环境变量注入；便携安装包在 staging `seed.sql` 注入默认账号（BCrypt），口令写入 `launcher\default-account.txt`（首次登录后应修改） |
 
 ## 说明与边界
 

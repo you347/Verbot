@@ -1,0 +1,118 @@
+# =============================================================================
+# Verbot 桌面端签名发布工作流（Windows runner）
+# -----------------------------------------------------------------------------
+# 触发：推送 v* 标签 或 手动 workflow_dispatch。
+# 产物：带 updater 签名产物的 Windows NSIS 安装包、*.exe.sig、latest.json。
+#
+# 所需的 GitHub Actions secrets（缺任一即失败，不在仓库保存任何私钥/证书）：
+#   TAURI_UPDATER_PUBKEY            tauri signer generate 生成的公钥
+#   TAURI_SIGNING_PRIVATE_KEY       updater 私钥（内容或 base64）
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  私钥口令（可空）
+#   TAURI_UPDATER_ENDPOINT          前端检查更新读取的 latest.json URL（https）
+#   TAURI_UPDATER_DOWNLOAD_BASE     安装包下载根 URL
+#   VERBOT_WIN_CERT_THUMBPRINT      Windows 代码签名证书指纹（需预装到 runner 证书存储）
+#   VERBOT_WIN_CERT_PFX_BASE64      可选：若使用 PFX，由 workflow 导入后再构建
+#   VERBOT_WIN_CERT_PFX_PASSWORD    可选：PFX 口令
+#   VERBOT_WIN_TIMESTAMP_URL        可选：时间戳服务（默认 digicert）
+# =============================================================================
+name: desktop-release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "更新说明（写入 latest.json）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: build-signed-desktop
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Validate signing secrets
+        shell: pwsh
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
+          TAURI_UPDATER_DOWNLOAD_BASE: ${{ secrets.TAURI_UPDATER_DOWNLOAD_BASE }}
+          VERBOT_WIN_CERT_THUMBPRINT: ${{ secrets.VERBOT_WIN_CERT_THUMBPRINT }}
+        run: |
+          $missing = @()
+          foreach ($name in @(
+            'TAURI_UPDATER_PUBKEY',
+            'TAURI_SIGNING_PRIVATE_KEY',
+            'TAURI_UPDATER_ENDPOINT',
+            'TAURI_UPDATER_DOWNLOAD_BASE',
+            'VERBOT_WIN_CERT_THUMBPRINT'
+          )) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              $missing += $name
+            }
+          }
+          if ($missing.Count -gt 0) {
+            throw "缺少签名/更新 secrets：$($missing -join ', ')（见 .github/workflows/desktop-release.yml 头部说明）"
+          }
+
+      - name: Import code signing certificate (optional PFX)
+        if: ${{ secrets.VERBOT_WIN_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.VERBOT_WIN_CERT_PFX_BASE64 }}
+          PFX_PWD: ${{ secrets.VERBOT_WIN_CERT_PFX_PASSWORD }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'verbot-codesign.pfx'
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($PFX_B64))
+          $pwd = ConvertTo-SecureString -String $PFX_PWD -AsPlainText -Force
+          Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password $pwd | Out-Null
+          Remove-Item $path -Force -ErrorAction SilentlyContinue
+
+      - name: Build signed desktop release
+        shell: pwsh
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
+          TAURI_UPDATER_DOWNLOAD_BASE: ${{ secrets.TAURI_UPDATER_DOWNLOAD_BASE }}
+          VERBOT_WIN_CERT_THUMBPRINT: ${{ secrets.VERBOT_WIN_CERT_THUMBPRINT }}
+          VERBOT_WIN_TIMESTAMP_URL: ${{ secrets.VERBOT_WIN_TIMESTAMP_URL }}
+          RELEASE_NOTES: ${{ github.event.inputs.notes || github.ref_name }}
+        run: ./scripts/desktop-release.ps1 -Notes "$env:RELEASE_NOTES"
+
+      - name: Upload desktop release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: verbot-desktop-${{ github.ref_name }}
+          path: dist-release/desktop/*
+          if-no-files-found: error
