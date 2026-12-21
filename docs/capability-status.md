@@ -71,7 +71,7 @@
 | Chroma 多进程并发治理（D81） | Python `VERBOT_CHROMA_LOCK_TIMEOUT_SECONDS` / `VERBOT_CHROMA_RETRY_ATTEMPTS` / `VERBOT_CHROMA_RETRY_BACKOFF_SECONDS` | 30s / 3 / 0.2s | on | `vector_store.chroma_guard`（进程内 RLock + 跨进程 FileLock）+ 瞬态错误重置客户端重试；依赖 `filelock>=3.13` |
 | 崩溃上报 / 远程可观测性（D83） | Java/Python `VERBOT_CRASH_REPORT_URL` / `VERBOT_CRASH_REPORT_TOKEN` / `VERBOT_CRASH_REPORT_DIR` | 留空=仅本地不上报 | on（本地）/ off（远程） | 前端未捕获错误（含 Vue errorHandler）→ `POST /api/v1/telemetry/crash`；Java/Python 未处理异常与线程未捕获异常 → 本地脱敏 JSON 崩溃包（`.run/crash`）；指标 `verbot_crash{source,kind}` / `verbot_python_crashes_total{kind}`；配置 URL 时异步上报 |
 | 桌面签名与自动更新（D82） | 环境变量/CI secrets 注入（`TAURI_UPDATER_PUBKEY`、`TAURI_SIGNING_PRIVATE_KEY`、`VERBOT_WIN_CERT_THUMBPRINT` 等） | 基础构建 `createUpdaterArtifacts=false` | on（流程）/ 缺凭据 fail-closed | `tauri-plugin-updater`+`process` 已注册；`scripts/desktop-release.ps1` 注入配置、校验 Authenticode 并生成 `latest.json`；`desktop-release.yml` 流水线；文档 `docs/desktop-signing-updater.md` |
-| 安装包默认账号（D84） | 打包脚本 `scripts/pack-portable.ps1`（`-SkipDefaultAccount` 可关闭） | 每次打包随机 16 位口令 | on | 移除内置 `mail-secret.dat` 与硬编码密钥；需要 SMTP 的部署用环境变量注入；便携安装包在 staging `seed.sql` 注入默认账号（BCrypt），口令写入 `launcher\default-account.txt`（首次登录后应修改） |
+| 安装包默认账号（D84） | 打包脚本 `scripts/pack-portable.ps1`（`-SkipDefaultAccount` 可关闭） | 每次打包随机 16 位口令 | on | 移除内置 `mail-secret.dat` 与硬编码密钥；需要 SMTP 的部署用环境变量注入；便携安装包在 staging `seed.sql` 以 `INSERT IGNORE` 注入默认账号（BCrypt，重跑 seed 不覆盖已有用户），口令写入 `launcher\default-account.txt`，该账号首次成功登录/改密后由 Java 自动删除该文件；便携启动器真源为 `scripts/launcher/`（打包时同步进 staging） |
 
 ## 说明与边界
 

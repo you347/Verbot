@@ -479,3 +479,110 @@ CSP 关键取舍：`script-src 'self'`（阻断内联脚本与 `eval`，这是 X
 
 **复评（2026-12-21 晚，第二轮加固后）**：综合 **9.2 / 10**，纯安全维度 **9.5 / 10**；剩余边界：
 真实 Windows 代码签名证书与 updater 更新服务器尚未接入（流程已就绪，缺 secrets）；便携 NSIS 安装器未接入签名；默认登录账号口令为明文随包分发（产品取舍）；远程崩溃上报默认关闭，需部署方配置收集端；`FileController.browse` 多用户边界与 `/health` 信息面仍属多用户/公网部署待评审项。
+
+---
+
+### 12.8 独立复核与复评（2026-12-21 晚，HEAD `eea9d7f`）
+
+> 复核方式：逐项静态核对 `87eec66` / `5452219` / `a80cdb7` / `eea9d7f` 的关键代码；定向运行 Python `tests/test_crash_report.py`、`test_chroma_concurrency.py`、`test_voice_asr.py`（**40 passed**）与 Java `AuthCookieFilterTest`、`CrashReportServiceTest`（通过）；全量回归与真实模型烟测沿用交付说明，本轮未重复执行。
+
+**复核结论**：5 项全部真实落地，未发现本轮改动引入的可利用漏洞。关键核实点：
+
+- Cookie 会话：`AuthCookieService` 下发 `HttpOnly + SameSite=Strict + Path=/`（`Secure` 可配，默认 false 适配 localhost HTTP）；`AuthCookieFilter` 在 CORS 之后、Sa-Token 之前把 Cookie 提升为 Bearer，Cookie 认证的 `/api/v1/**` 非安全方法强制 `X-Verbot-CSRF: 1`，`/callback`、`/internal`、公开渲染前缀不参与 Cookie 提升；全量控制器写接口均在 `/api/v1/**` 下；登出/改密/重置/注销/全量下线均清除 Cookie；Python 语音 HTTP 同样实现 Cookie 优先 + 写方法 CSRF 校验，Bearer 仅作脚本兼容。
+- 前端：`request.ts` 不再写入 token，启动清理 `verbot_token`；`withCredentials` + CSRF 头；401 单飞刷新并重放一次；`auth.ts` 只缓存非敏感展示字段；`voice.ts` 独立实例同样带凭据与 CSRF。
+- 崩溃上报：入口按 IP 60 次/分钟限流、DTO 字段有长度上限、`report_id` 为随机 16 hex 且文件名由服务端生成（无路径穿越）、服务端二次脱敏 + 上下文白名单 + 最多 100 份；`ResponseStatusException` 走独立处理器不触发崩溃记录，公开预览入口的 403/404 不会造成无鉴权写盘放大；远程上报仅在显式配置 `VERBOT_CRASH_REPORT_URL` 时异步发送。
+- Chroma：`chroma_guard` 固定「进程内 RLock → 跨进程 FileLock」顺序，超时转 503；瞬态错误最多重试 3 次并重建客户端；`filelock>=3.13` 已声明。
+- 预览/邮件：`preview-ttl-seconds` 默认 1800，前端到期前 60 秒换票；`MailSecretCipher` 与 `mail-secret.dat` 读取已删除，`pack-portable.ps1` 重打包清理旧文件并做「仍存在 mail-secret.dat 即告警」检查；默认账号口令每次打包随机 16 位，BCrypt(cost=10) 注入 staging `seed.sql`。
+- 更新链路：仓库基础 `tauri.conf.json` 保持 `createUpdaterArtifacts: false` 且不含公钥/私钥；`desktop-release.ps1` 缺凭据即失败、校验 endpoint 为 https、临时 `--config` 注入 pubkey/endpoints/证书指纹、校验 Authenticode 后才生成 `latest.json`；`updater.ts` 仅在 Tauri 运行时启用，检查/安装失败静默不打断启动。
+
+**本轮新增低风险加固建议（不构成可利用漏洞）**
+
+| 级别 | 事项 | 建议 |
+|---|---|---|
+| LOW | 崩溃包 `context.path` 对路径内 capability token 未脱敏（`/api/v1/public-workspace/<token>`、`/api/v1/public-sites/<token>` 不符合 JWT 正则；开启远端上报时可能把短时预览票据/站点 token 发给收集端）；堆栈含本机绝对路径 | 在 `CrashReportService.sanitize` 与 `crash_report.sanitize_text` 中增加对这两个前缀后段的替换（`<redacted-token>`），并按需遮蔽用户主目录路径 |
+| LOW | 默认账号 `seed.sql` 片段使用 `ON DUPLICATE KEY UPDATE password_hash=..., status=1, is_deleted=0`；正常安装仅首次导入不受影响，但若人工/脚本重跑 seed 会重置口令并重新启用账号；`default-account.txt` 首次登录后仍留在安装目录，无强制改密 | 改为 `INSERT IGNORE`；首次登录成功或首次改密后删除/轮换 `default-account.txt`，或在 UI 上强制首登改密 |
+| LOW | `.run/portable-stage/launcher/start.ps1` 仍在第 308-310 行引用已废弃的 `mail-secret.dat`/`VERBOT_MAIL_SECRET_FILE`（当前无害），且该启动器不在 git 跟踪范围（`git ls-files` 无 launcher）；发布关键脚本无法随仓库审计与回滚 | 把便携启动器纳入 `scripts/launcher/start.ps1` 版本管理，删除死代码并纳入打包同步 |
+| LOW | `desktop-release.yml`：`permissions: contents: write` 过宽（仅上传 artifact，应 `contents: read`）；`if: ${{ secrets.VERBOT_WIN_CERT_PFX_BASE64 != '' }}` 使用了 GitHub Actions 在 step `if` 中不支持的 `secrets` 上下文（首次真实运行可能报 `Unrecognized named-value: 'secrets'`）；第三方 action 仅按 tag 固定 | 条件改为 job/step `env` 注入后判断；收紧权限；条件允许时按 commit SHA 固定 action |
+| LOW | `desktop-release.ps1` 仅校验 `TAURI_UPDATER_ENDPOINT` 为 https，未校验 `TAURI_UPDATER_DOWNLOAD_BASE` | 同样要求 https（签名校验已兜底完整性，此项为纵深防御） |
+| INFO | 登录/刷新/设备码领取的响应体仍包含 `token` 字段（`LoginData`/`TokenData`/`DeviceTokenData`），JS 在登录/刷新瞬间仍可读到 JWT（不落存储） | 若坚持「JS 完全不接触 JWT」，可在浏览器链路从响应体移除 token（保留脚本/CLI 兼容入口），当前属可接受残余 |
+
+**独立复评分**
+
+| 维度 | 权重 | 上轮（§12.6） | 本轮 | 说明 |
+|---|---|---|---|---|
+| 安全工程 | 30% | 9.2 | 9.4 | Cookie/CSRF、崩溃脱敏、签名更新、移除硬编码密钥均已落地；剩余仅 LOW/INFO 级纵深项 |
+| 发布与部署基线 | 15% | 8.8 | 9.0 | 签名/自动更新流程与 fail-closed 脚本就绪，但尚未用真实证书/secrets 实跑，workflow 有需修正的细节，启动器未入库 |
+| 架构与可维护性 | 20% | 8.0 | 8.3 | Cookie 过滤以包装器方式复用 Sa-Token 链路，改动收敛；双写同库、`internal.py` 单文件仍在 |
+| 测试与质量门禁 | 20% | 8.8 | 9.0 | 定向测试覆盖 Cookie 过滤、CSRF、崩溃脱敏、Chroma 并发；全量 3406/1032 与真实烟测（含 cookie-auth-csrf-refresh） |
+| 文档与产品完成度 | 15% | 8.8 | 9.0 | ADR v1.19、签名/更新文档、监控 README、运维手册与契约同步 |
+
+**加权：8.98 → 综合 9.0 / 10（A）**；纯安全维度 **9.4 / 10**。与 §12.7 自评（9.2 / 9.5）的差异主要来自：发布流水线尚未真实执行、便携启动器未入库、以及上表 LOW 级加固项按更保守口径扣分。
+
+---
+
+### 12.9 四项遗留加固落地（2026-12-21 晚，未 push）
+
+| 事项 | 落地内容 | 验证 |
+|---|---|---|
+| 发布流水线与更新链路 | `desktop-release.yml`：`permissions` 收紧为 `contents: read`；`secrets` 条件改为 job 级 `env.HAS_PFX` 中转（step `if: env.HAS_PFX == 'true'`），规避 `Unrecognized named-value: 'secrets'`；`desktop-release.ps1` 增加 `TAURI_UPDATER_DOWNLOAD_BASE` 必须 https 校验；`docs/desktop-signing-updater.md` 新增「首次真实发布与旧版本→新版本自动更新验证清单」 | YAML 解析通过（permissions/env/if 已核对）；4 个 PowerShell 脚本 AST 0 错误；无凭据运行 `desktop-release.ps1` 在凭据校验阶段 exit=1（fail-closed）。**真实证书/secrets 实跑与端到端更新仍需用户侧凭据，本轮未执行** |
+| 便携启动器入库 | 新增 `scripts/launcher/{start.ps1,stop.ps1,start.vbs}`（保留 UTF-8 BOM，原 `.run` 副本仅为本地 staging）；`pack-portable.ps1` 打包时从 `scripts\launcher` 同步并校验 SHA256 一致；删除 `mail-secret.dat`/`VERBOT_MAIL_SECRET_FILE` 死代码；本地 staging 已同步并清理旧 `mail-secret.dat` | AST 解析通过；BOM 保留（EF BB BF）；打包脚本出厂检查新增启动器一致性校验 |
+| 默认账号安全化 | `pack-portable.ps1` 的 `seed.sql` 片段改为 `INSERT IGNORE`（重跑 seed 不覆盖已有/已改密/已禁用用户）；启动器读取 `default-account.txt` 注入 `VERBOT_DEFAULT_ACCOUNT_FILE`/`VERBOT_DEFAULT_ACCOUNT_USER`；`AuthServiceImpl` 在该账号首次成功登录或改密后删除 `default-account.txt`（仅允许固定文件名，路径来自部署配置）；`application.yml` 增加两项配置 | 新增 `AuthServiceImplDefaultAccountTest`（2 例：默认账号删除、非默认/非固定文件名/未配置不删）通过；Java 全量 `mvn test` 通过 |
+| 崩溃包路径 token 脱敏 | Java `CrashReportService`、Python `crash_report.py`、前端 `crashReporter.ts` 统一增加 `/api/v1/(public-workspace\|public-sites)/<token>` → `<redacted-token>`，并将 `ticket` 纳入凭据键值脱敏 | Java `CrashReportServiceTest`、Python `test_crash_report.py`（5 passed）、前端 `crash-reporter.spec.ts`（6 passed）均覆盖路径 token 与 ticket 断言 |
+
+**全量回归（本轮）**：Java `mvn -q test` 通过；Python `3407 passed, 14 skipped`；前端 `1033 passed, 1 skipped`，type-check 与 lint 通过（仅 3 条既有 warning，0 error）。
+
+**仍未完成（依赖外部凭据/环境）**：用真实 Windows 代码签名证书与 updater 密钥/更新源实跑一次 `desktop-release.yml`，并做「旧版本 → 新版本」自动更新端到端验证（步骤已写入 `docs/desktop-signing-updater.md §6`）。其余 §12.8 列出的 LOW/INFO 项已处理或按产品取舍保留（登录响应体仍含 `token` 字段，不落存储）。
+
+---
+
+### 12.10 2026-12-21 复审（工作区未提交变更，基线 HEAD `eea9d7f`）
+
+> 范围：当前工作区相对 `HEAD eea9d7f` 的全部未提交变更（14 个修改文件 + 新增 `scripts/launcher/{start.ps1,start.vbs,stop.ps1}` 与 `AuthServiceImplDefaultAccountTest.java`），以及全仓关键控制点的回归抽查。
+> 方法：`TRAE-security-review`（source→sink、仅报 diff 引入且可证实可利用的问题、置信度 ≥0.80）+ `security-best-practices`（FastAPI / Vue / React / 通用前端规范 + Java 通用最佳实践）。本轮只读，未改任何代码。
+
+#### 12.10.1 TRAE-security-review 结论（diff 引入面）
+
+> ✅ No exploitable issues found in the reviewed change set.
+
+逐项核对（均未构成可利用漏洞）：
+
+| 变更 | 核对结论 |
+|---|---|
+| 崩溃脱敏新增 `ticket` 键值与 `/api/v1/(public-workspace\|public-sites)/<token>` 路径脱敏（Java/Python/前端三端一致） | 正则可正确命中 capability token 与 `?ticket=`；替换串无二次求值（Java `$1` 仅组引用、Python `\1` 后接 `<`、JS `$1` 均安全）；三端新增单测覆盖 |
+| 默认账号凭据文件清理（[`AuthServiceImpl.java:108-112`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/java/com/verbot/auth/service/AuthServiceImpl.java#L108-L112)、[`:625-640`](file:///c:/Users/Lenovo/Desktop/Verbot/backend-java/src/main/java/com/verbot/auth/service/AuthServiceImpl.java#L625-L640)） | 路径与用户名均来自启动器注入的部署配置（受信任输入）；仅允许删除文件名为 `default-account.txt` 的文件；仅在登录成功或改密成功后、以数据库中的用户名精确匹配后触发；删除失败仅告警不阻断；测试覆盖非默认用户/非固定文件名/未配置三类负向用例 |
+| [`desktop-release.yml:31-42`](file:///c:/Users/Lenovo/Desktop/Verbot/.github/workflows/desktop-release.yml#L31-L42) 权限收紧 + `HAS_PFX` 环境变量中转 | `permissions: contents: read` 足够 checkout/upload-artifact；job 级 `env` 允许 `secrets` 上下文，且表达式只输出布尔字符串，不泄露 secret；step `if` 改为 `env.HAS_PFX == 'true'` 修复 `Unrecognized named-value` |
+| [`desktop-release.ps1:54-68`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/desktop-release.ps1#L54-L68) 校验 `TAURI_UPDATER_DOWNLOAD_BASE` 为 https | 与 endpoint 校验同构，非法值在构建前 fail-closed 抛错，不回显敏感值 |
+| [`pack-portable.ps1:82-92`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/pack-portable.ps1#L82-L92)、[`:216-226`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/pack-portable.ps1#L216-L226) 同步启动器 + `INSERT IGNORE` 注入默认账号 | 用户名受 `^[A-Za-z0-9_-]{2,32}$` 白名单约束、哈希结果校验单引号，无 SQL 注入面；`INSERT IGNORE` 避免重跑 seed 覆盖已有口令/重新启用禁用账号 |
+
+#### 12.10.2 security-best-practices 发现（非直接可利用漏洞，按严重度）
+
+| # | 级别 | 事项 | 证据 | 建议 |
+|---|---|---|---|---|
+| 1 | MEDIUM（运维/本机安全） | `stop.ps1` 按固定默认端口强杀**任意**监听进程，不校验进程归属，也不读取 `start.ps1` 实际落盘的 `PORT_*` 端口 | [`stop.ps1:16-19`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/stop.ps1#L16-L19) 对 8082/8000 直接 `Stop-Process -Id $conn.OwningProcess -Force`；[`:25-26`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/stop.ps1#L25-L26)、[`:32-33`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/stop.ps1#L32-L33) 对 6380/3307 同样无归属校验；[`start.ps1:291-293`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/start.ps1#L291-L293) 会把冲突后的实际端口写入 `config.env` 的 `PORT_*`，而 [`stop.ps1:4-14`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/stop.ps1#L4-L14) 读了 `config.env` 却只用口令不用端口；[`verbot-desktop.nsi:52-57`](file:///c:/Users/Lenovo/Desktop/Verbot/desktop/installer/verbot-desktop.nsi#L52-L57)（覆盖安装）与 [`:89-95`](file:///c:/Users/Lenovo/Desktop/Verbot/desktop/installer/verbot-desktop.nsi#L89-L95)（卸载）都会执行该脚本 | ① 读取 `config.env` 的 `PORT_*` 与默认端口一起作为目标端口；② 复用 [`start.ps1:166-170`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/start.ps1#L166-L170) 的 `Test-OwnProcess`（可执行路径必须位于安装根目录）后再 `Stop-Process`，不匹配只记录不杀；③ 优先通过桌面壳/启动器控制通道优雅停服，端口强杀仅作兜底。否则用户机器上其它占用 8000/8082 的服务（开发服务器等）会在安装/卸载 Verbot 时被误杀，而端口已切换时 Verbot 自身进程反而停不掉、导致卸载删文件失败 |
+| 2 | LOW（仓库治理） | `.git-rewrite/` 是 git filter-branch 遗留目录，未被 `.gitignore` 覆盖且处于未跟踪状态（含 `backup-refs`、438KB `index`、`revs`、`map/` 等） | `git status` 显示 `?? .git-rewrite/`；`.gitignore` 无对应规则 | 删除该目录（或加入 `.gitignore`），避免 `git add -A` 时把历史重写中间产物误提交；同类未跟踪运行产物 `ai-python/evals/out/`、`demo-workspace/output/*.md` 提交前也应确认是否忽略 |
+| 3 | LOW（发布一致性） | `pack-portable.ps1` 出厂检查只校验 `start.ps1` 与真源 SHA256 一致，`stop.ps1` / `start.vbs` 未校验 | [`pack-portable.ps1:273-279`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/pack-portable.ps1#L273-L279) | 将校验扩展到三个启动器文件，避免其中某个与 `scripts/launcher` 漂移后无告警 |
+| 4 | INFO（纵深防御） | 启动器把 DB/Redis 口令作为命令行参数传给 `mysql.exe` / `mysqladmin.exe` / `redis-cli.exe`（`-a`），同用户进程在启动/停止瞬间可从进程命令行读取；`bootstrap.sql` 以明文写入 `%LOCALAPPDATA%\Verbot\data` | [`start.ps1:150-159`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/start.ps1#L150-L159)、[`:401`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/start.ps1#L401)、[`:457`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/start.ps1#L457)、[`:463`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/start.ps1#L463)；[`stop.ps1:23`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/stop.ps1#L23)、[`:30`](file:///c:/Users/Lenovo/Desktop/Verbot/scripts/launcher/stop.ps1#L30) | 同用户进程本就可读 `config.env`/替换安装文件，不构成跨信任边界；如需收紧可改用 `MYSQL_PWD`/`REDISCLI_AUTH` 环境变量或 `--defaults-extra-file` |
+
+#### 12.10.3 回归复核（既有控制未回退）
+
+- 配置基线：`application.yml:27` 默认 profile 仍为 `prod`；`trusted-proxies` 默认仅回环（`:152`）；`preview-ttl-seconds` 默认 1800（`:211`）；`tauri.conf.json:13` `withGlobalTauri: false`、`:16` CSP 仍在。
+- 鉴权链路：`AuthCookieFilter` / `AuthCookieService` / `AuthTokenIntrospectionService` / `WsTicketService` 均在；`voice.py` 走 `validate_token` + `verify_active_session`，流式语音保留短票优先与旧 `?token=` 默认拒绝。
+- 工具与前端：`file_tools.py:381` 敏感文件兜底仍在；全仓 `frontend/src` 无 `v-html`、`dangerouslySetInnerHTML`、`eval`/`new Function`、`postMessage('*')`、`localStorage` token 键；仅有的 `innerHTML` 为 `VoiceAvatar.vue:1016` 清空节点与 LeiBox 搬运的 `motion-runtime.ts:40`（Shadow DOM + 静态 `SURFACE.markup`）。Python `app/` 无 `shell=True` / `pickle.loads` / `yaml.load` / `os.system`，CORS 为显式来源列表（`main.py:62-67,327-333`）。`git ls-files` 中仅 3 个 `.env.example`，无真实密钥文件。
+
+#### 12.10.4 本轮验证
+
+- Python：`pytest tests/test_crash_report.py` → **5 passed**。
+- 前端：`vitest run tests/crash-reporter.spec.ts` → **6 passed**。
+- Java：`mvn -Dtest=CrashReportServiceTest,AuthServiceImplDefaultAccountTest test` → **通过（exit 0）**。
+- 脚本：三份启动器 BOM 状态核对（`start.ps1`/`stop.ps1` 带 BOM、`start.vbs` 无 BOM）；`start.ps1` 已无 `mail-secret` 死代码引用；`desktop-release.ps1` 已含 downloadBase https 校验。
+
+**结论**：本轮未提交变更未引入可证实可利用的安全漏洞（TRAE 结论为 clean）；需在提交/发布前处理的是 `stop.ps1` 的端口误杀与动态端口失配问题（建议作为独立修复项），以及 `.git-rewrite/` 的仓库清理。安全评分维持 §12.8/§12.9 水平（纯安全 9.4 / 综合 9.0），`stop.ps1` 项计入发布与运维健壮性扣分。
+
+#### 12.10.5 修复记录（2026-12-21）
+
+| 事项 | 改动 | 验证 |
+|---|---|---|
+| `stop.ps1` 动态端口 + 归属校验 | 目标端口改读 `config.env` 的 `PORT_MYSQL/PORT_REDIS/PORT_JAVA/PORT_PYTHON`（缺失/非法回退 3307/6380/8082/8000）；新增 `Test-OwnProcess`（安装目录 + 分隔符前缀，避免 `Verbot-evil` 类同名前缀误判）、`Get-ListenerIds`、`Test-HasOwnedListener`；Java/Python 的 `Stop-Process`、Redis/MySQL 的优雅关闭与兜底强杀均只作用于归属本安装目录的监听进程，外部进程仅输出 `[skip]` 日志不结束；Redis/MySQL 优雅关闭改用实际端口且仅在归属监听存在时执行 | PowerShell AST 0 错误、UTF-8 BOM 保留；mock 测试 3 场景全部通过（动态端口下仅停 101/103、外部 102/104 跳过；无 config.env 回退默认端口仅停归属 201、外部 202 跳过；`scripts-evil` 前缀碰撞不误判）；未在真实服务上执行 stop.ps1 |
+| `.git-rewrite/` 清理 | 删除仓库根遗留的 filter-branch 临时目录 | `git status` 已无该项；本地 staging `.run/portable-stage/launcher/stop.ps1` 已同步（与 `scripts/launcher/stop.ps1` SHA256 一致） |
+
+未纳入本次修复：§12.10.2 #3（`pack-portable.ps1` 启动器一致性校验仅覆盖 `start.ps1`）、#4（口令命令行参数纵深项）；本轮改动未提交。
