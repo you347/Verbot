@@ -8,7 +8,9 @@ import com.verbot.auth.dto.response.DeviceInfoData;
 import com.verbot.auth.dto.response.DeviceTokenData;
 import com.verbot.auth.service.DeviceAuthorizationService;
 import com.verbot.common.api.ApiResponse;
+import com.verbot.common.security.AuthCookieService;
 
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,8 +38,12 @@ public class DeviceAuthController {
 
     private final DeviceAuthorizationService deviceAuthorizationService;
 
-    public DeviceAuthController(DeviceAuthorizationService deviceAuthorizationService) {
+    private final AuthCookieService authCookieService;
+
+    public DeviceAuthController(DeviceAuthorizationService deviceAuthorizationService,
+                                AuthCookieService authCookieService) {
         this.deviceAuthorizationService = deviceAuthorizationService;
+        this.authCookieService = authCookieService;
     }
 
     /**
@@ -77,7 +83,12 @@ public class DeviceAuthController {
      * <p>{@code POST /api/v1/auth/device/token}（免登录）。</p>
      */
     @PostMapping("/token")
-    public ApiResponse<DeviceTokenData> token(@Valid @RequestBody DeviceTokenRequest request) {
-        return ApiResponse.ok(deviceAuthorizationService.poll(request));
+    public ApiResponse<DeviceTokenData> token(@Valid @RequestBody DeviceTokenRequest request,
+                                              HttpServletResponse response) {
+        DeviceTokenData data = deviceAuthorizationService.poll(request);
+        if ("approved".equals(data.getStatus()) && data.getToken() != null) {
+            authCookieService.writeAccessCookie(response, data.getToken());
+        }
+        return ApiResponse.ok(data);
     }
 }

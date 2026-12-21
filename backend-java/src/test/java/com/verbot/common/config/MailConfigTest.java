@@ -2,49 +2,37 @@ package com.verbot.common.config;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 邮件发件凭据装配测试：内置加密文件优先、环境变量回退、凭据写入发送器。
+ * 邮件发件凭据装配测试：仅从环境变量读取（发布包不再内置加密凭据文件）。
  */
 class MailConfigTest {
 
-    /** 明文：test@qq.com\nABCDEFGHIJKLMNOP（与 MailSecretCipherTest 同一 fixture）。 */
-    private static final String FIXTURE =
-            "VcJnmBbcjM4uAOSDInGh2R6gMHeYq6/ogfzBJfR0uhwCPGX9bmGauEDrtWHgayUgZJJf80P0X0M=";
-
     @Test
-    @DisplayName("存在内置加密文件时优先使用文件中的邮箱与授权码")
-    void prefersEncryptedSecretFile(@TempDir Path dir) throws Exception {
-        Path file = dir.resolve("mail-secret.dat");
-        Files.writeString(file, FIXTURE, StandardCharsets.US_ASCII);
-
+    @DisplayName("凭据来自环境变量配置（不再有内置加密文件）")
+    void readsFromEnvironmentConfig() {
         MailConfig.MailCredentials credentials =
-                new MailConfig().mailCredentials("env@qq.com", "env-code", file.toString());
+                new MailConfig().mailCredentials("env@qq.com", "env-code");
 
-        assertEquals("test@qq.com", credentials.username());
-        assertEquals("ABCDEFGHIJKLMNOP", credentials.password());
+        assertTrue(credentials.usable());
+        assertEquals("env@qq.com", credentials.username());
+        assertEquals("env-code", credentials.password());
     }
 
     @Test
-    @DisplayName("未提供文件时回退环境变量凭据")
-    void fallsBackToEnvironment() {
-        MailConfig.MailCredentials credentials =
-                new MailConfig().mailCredentials("env@qq.com", "env-code", "");
-
-        assertEquals("env@qq.com", credentials.username());
-        assertEquals("env-code", credentials.password());
+    @DisplayName("未配置凭据时 usable=false（发信不可用但不阻断启动）")
+    void emptyCredentialsAreUnusable() {
+        MailConfig.MailCredentials credentials = new MailConfig().mailCredentials("", "");
+        assertFalse(credentials.usable());
     }
 
     @Test

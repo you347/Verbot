@@ -127,7 +127,8 @@ public class FileController {
     /**
      * 换取工作区预览票据（iframe 无法带 Bearer 头，用票据走公开渲染入口）。
      *
-     * <p>票据绑定当前用户与任务，默认 12 小时有效；HTML 的相对资源可直接加载。</p>
+     * <p>票据绑定当前用户与任务，默认 30 分钟有效（前端到期前自动换票）；
+     * HTML 的相对资源可直接加载。</p>
      */
     @GetMapping("/workspace/ticket")
     public ApiResponse<WorkspaceFileTicketData> workspaceTicket(

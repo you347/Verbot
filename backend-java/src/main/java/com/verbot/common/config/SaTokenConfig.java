@@ -50,6 +50,8 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 // 放行：工作区/站点公开渲染（iframe 无法带 Bearer；分别用 HMAC 票据与站点 token 鉴权）
                 .excludePathPatterns("/api/v1/public-workspace/**")
                 .excludePathPatterns("/api/v1/public-sites/**")
+                // 放行：前端崩溃上报（登录页崩溃也要能上报；按 IP 限流 + 服务端脱敏）
+                .excludePathPatterns("/api/v1/telemetry/crash")
                 .excludePathPatterns("/v3/api-docs/**")
                 .excludePathPatterns("/swagger-ui/**")
                 .excludePathPatterns("/swagger-ui.html");

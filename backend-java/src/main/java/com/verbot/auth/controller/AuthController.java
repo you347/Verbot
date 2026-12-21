@@ -17,9 +17,11 @@ import com.verbot.auth.dto.response.SessionListData;
 import com.verbot.auth.dto.response.TokenData;
 import com.verbot.auth.service.AuthService;
 import com.verbot.common.api.ApiResponse;
+import com.verbot.common.security.AuthCookieService;
 import com.verbot.common.security.ClientIpResolver;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -52,9 +54,14 @@ public class AuthController {
 
     private final ClientIpResolver clientIpResolver;
 
-    public AuthController(AuthService authService, ClientIpResolver clientIpResolver) {
+    private final AuthCookieService authCookieService;
+
+    public AuthController(AuthService authService,
+                          ClientIpResolver clientIpResolver,
+                          AuthCookieService authCookieService) {
         this.authService = authService;
         this.clientIpResolver = clientIpResolver;
+        this.authCookieService = authCookieService;
     }
 
     /**
@@ -77,8 +84,11 @@ public class AuthController {
      * <p>{@code POST /api/v1/auth/register}</p>
      */
     @PostMapping("/register")
-    public ApiResponse<RegisterData> register(@Valid @RequestBody RegisterRequest request) {
-        return ApiResponse.ok(authService.register(request));
+    public ApiResponse<RegisterData> register(@Valid @RequestBody RegisterRequest request,
+                                              HttpServletResponse response) {
+        RegisterData data = authService.register(request);
+        authCookieService.writeAccessCookie(response, data.getToken());
+        return ApiResponse.ok(data);
     }
 
     /**
@@ -88,8 +98,11 @@ public class AuthController {
      */
     @PostMapping("/login")
     public ApiResponse<LoginData> login(@Valid @RequestBody LoginRequest request,
-                                        HttpServletRequest httpRequest) {
-        return ApiResponse.ok(authService.login(request, resolveClientIp(httpRequest)));
+                                        HttpServletRequest httpRequest,
+                                        HttpServletResponse response) {
+        LoginData data = authService.login(request, resolveClientIp(httpRequest));
+        authCookieService.writeAccessCookie(response, data.getToken());
+        return ApiResponse.ok(data);
     }
 
     /**
@@ -98,8 +111,10 @@ public class AuthController {
      * <p>{@code POST /api/v1/auth/refresh}</p>
      */
     @PostMapping("/refresh")
-    public ApiResponse<TokenData> refresh() {
-        return ApiResponse.ok(authService.refreshToken());
+    public ApiResponse<TokenData> refresh(HttpServletResponse response) {
+        TokenData data = authService.refreshToken();
+        authCookieService.writeAccessCookie(response, data.getToken());
+        return ApiResponse.ok(data);
     }
 
     /**
@@ -108,8 +123,12 @@ public class AuthController {
      * <p>{@code POST /api/v1/auth/logout}</p>
      */
     @PostMapping("/logout")
-    public ApiResponse<Void> logout() {
-        authService.logout();
+    public ApiResponse<Void> logout(HttpServletResponse response) {
+        try {
+            authService.logout();
+        } finally {
+            authCookieService.clearAccessCookie(response);
+        }
         return ApiResponse.ok();
     }
 
@@ -119,8 +138,14 @@ public class AuthController {
      * <p>{@code PUT /api/v1/auth/password}</p>
      */
     @PutMapping("/password")
-    public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
-        authService.changePassword(request);
+    public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request,
+                                            HttpServletResponse response) {
+        try {
+            authService.changePassword(request);
+        } finally {
+            // 改密后服务端吊销全部 Token；同时清除浏览器 Cookie，要求重新登录
+            authCookieService.clearAccessCookie(response);
+        }
         return ApiResponse.ok();
     }
 
@@ -130,8 +155,10 @@ public class AuthController {
      * <p>{@code POST /api/v1/auth/reset-password}</p>
      */
     @PostMapping("/reset-password")
-    public ApiResponse<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+    public ApiResponse<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest request,
+                                           HttpServletResponse response) {
         authService.resetPassword(request);
+        authCookieService.clearAccessCookie(response);
         return ApiResponse.ok();
     }
 
@@ -206,8 +233,12 @@ public class AuthController {
      * <p>{@code DELETE /api/v1/auth/sessions}</p>
      */
     @DeleteMapping("/sessions")
-    public ApiResponse<Void> revokeAllSessions() {
-        authService.revokeAllSessions();
+    public ApiResponse<Void> revokeAllSessions(HttpServletResponse response) {
+        try {
+            authService.revokeAllSessions();
+        } finally {
+            authCookieService.clearAccessCookie(response);
+        }
         return ApiResponse.ok();
     }
 
@@ -228,8 +259,12 @@ public class AuthController {
      * <p>{@code DELETE /api/v1/auth/account}</p>
      */
     @DeleteMapping("/account")
-    public ApiResponse<Void> deleteAccount() {
-        authService.deleteAccount();
+    public ApiResponse<Void> deleteAccount(HttpServletResponse response) {
+        try {
+            authService.deleteAccount();
+        } finally {
+            authCookieService.clearAccessCookie(response);
+        }
         return ApiResponse.ok();
     }
 

@@ -33,13 +33,13 @@ public class WorkspacePreviewTokenService {
     /** 签名密钥字节；为 null 表示未配置密钥，所有签发/校验均拒绝（fail-closed）。 */
     private final byte[] key;
 
-    /** 票据有效期（秒）：默认 12 小时，覆盖一个工作时段。 */
+    /** 票据有效期（秒）：默认 30 分钟；前端在到期前自动换票，缩短泄露窗口。 */
     private final long ttlSeconds;
 
     public WorkspacePreviewTokenService(
             @Value("${verbot.workspace.preview-secret:}") String previewSecret,
             @Value("${sa-token.jwt-secret-key:}") String jwtSecret,
-            @Value("${verbot.workspace.preview-ttl-seconds:43200}") long ttlSeconds) {
+            @Value("${verbot.workspace.preview-ttl-seconds:1800}") long ttlSeconds) {
         String secret = previewSecret == null ? "" : previewSecret.trim();
         if (secret.isEmpty()) {
             secret = jwtSecret == null ? "" : jwtSecret.trim();

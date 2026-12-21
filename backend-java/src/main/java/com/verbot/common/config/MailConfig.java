@@ -1,7 +1,5 @@
 package com.verbot.common.config;
 
-import com.verbot.common.security.MailSecretCipher;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -13,19 +11,18 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.util.StringUtils;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 /**
  * 邮件验证码发件凭据装配。
  *
- * <p>凭据来源优先级：</p>
- * <ol>
- *   <li>发布包内置的加密文件（{@code verbot.mail.secret-file}，便携安装由打包脚本生成）；</li>
- *   <li>开发机环境变量（{@code VERBOT_MAIL_USERNAME} / {@code VERBOT_MAIL_AUTH_CODE}，兼容 {@code QQ_Mail}）。</li>
- * </ol>
+ * <p>2026-12-21 安全改造：发布包不再内置任何 SMTP 账号/授权码，也不再使用硬编码密钥混淆的
+ * {@code mail-secret.dat}（该文件与解密器已移除）。凭据只从部署侧环境变量注入：</p>
+ * <ul>
+ *   <li>{@code VERBOT_MAIL_USERNAME}（或 {@code spring.mail.username}）— 发件邮箱；</li>
+ *   <li>{@code VERBOT_MAIL_AUTH_CODE}（兼容 {@code QQ_Mail}）— SMTP 授权码；</li>
+ * </ul>
  *
- * <p>加密文件只由 Java 进程解密，launcher 脚本只传路径，脚本里不出现明文授权码。</p>
+ * <p>便携单机版没有 SMTP 时使用本机验证码回显（{@code VERBOT_AUTH_LOCAL_CODE_ENABLED=true}，
+ * 仅回环访问）与随安装包提供的默认登录账号，不依赖邮件通道。</p>
  */
 @Configuration
 public class MailConfig {
@@ -41,30 +38,14 @@ public class MailConfig {
     }
 
     /**
-     * 解析发件凭据：优先内置加密文件，缺失或解密失败时回退环境变量。
+     * 解析发件凭据：仅从环境变量 / Spring 配置读取。
      *
-     * <p>解密失败不阻断启动（回退后若仍为空，发验证码时会给出明确业务错误）。</p>
+     * <p>缺失不阻断启动（发验证码时会给出明确业务错误）。</p>
      */
     @Bean
     public MailCredentials mailCredentials(
             @Value("${spring.mail.username:}") String username,
-            @Value("${spring.mail.password:}") String password,
-            @Value("${verbot.mail.secret-file:}") String secretFile) {
-        if (StringUtils.hasText(secretFile)) {
-            Path path = Path.of(secretFile);
-            if (Files.isRegularFile(path)) {
-                try {
-                    String[] pair = MailSecretCipher.decrypt(path);
-                    log.info("邮件发件凭据已从内置加密文件加载: username={}", mask(pair[0]));
-                    return new MailCredentials(pair[0], pair[1]);
-                } catch (RuntimeException e) {
-                    log.warn("邮件凭据文件解密失败，回退环境变量: file={} reason={}",
-                            path.getFileName(), e.getClass().getSimpleName());
-                }
-            } else {
-                log.warn("邮件凭据文件不存在，回退环境变量: {}", secretFile);
-            }
-        }
+            @Value("${spring.mail.password:}") String password) {
         return new MailCredentials(username, password);
     }
 
@@ -95,7 +76,7 @@ public class MailConfig {
         @Override
         public void afterSingletonsInstantiated() {
             if (!credentials.usable()) {
-                log.info("邮件发件凭据未配置：注册邮件验证码不可用（可配置 VERBOT_MAIL_* 或内置加密文件）");
+                log.info("邮件发件凭据未配置：注册邮件验证码不可用（部署侧可通过 VERBOT_MAIL_USERNAME / VERBOT_MAIL_AUTH_CODE 注入）");
                 return;
             }
             JavaMailSender sender = senders.getIfAvailable();

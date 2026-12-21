@@ -166,6 +166,11 @@ verbot:
     refresh-grace-hours: ${VERBOT_AUTH_REFRESH_GRACE_HOURS:24}
     # 验证码 HMAC 密钥（#6）：默认复用 JWT_SECRET，可用 VERBOT_VERIFICATION_CODE_SECRET 独立配置；缺省拒绝
     code-hmac-secret: ${VERBOT_VERIFICATION_CODE_SECRET:${JWT_SECRET:}}
+    # HttpOnly Access Cookie（2026-12-21）：浏览器/桌面壳只凭 Cookie 鉴权，JS 不接触 JWT。
+    # Secure 本地 http://localhost 默认 false；HTTPS 部署必须设 VERBOT_AUTH_COOKIE_SECURE=true。
+    # Max-Age 默认 86400 秒（与刷新宽限期一致），登出/改密/重置/注销立即清除。
+    cookie-secure: ${VERBOT_AUTH_COOKIE_SECURE:false}
+    cookie-max-age-seconds: ${VERBOT_AUTH_COOKIE_MAX_AGE_SECONDS:86400}
   # Java -> Python 内部接口基址（P1 联调时使用）
   python-base-url: ${PYTHON_BASE_URL:http://localhost:8000}
   # 用户上传附件落盘根目录（默认 ${user.home}/verbot/uploads，实际按 user_id 分子目录）
@@ -198,18 +203,24 @@ verbot:
     output-container-root: ${VERBOT_WORKSPACE_OUTPUT_CONTAINER_ROOT:/workspaces/output}
     # 工作区预览票据签名密钥（留空回退 sa-token.jwt-secret-key；两者均空时 fail-closed 拒绝签发/校验）
     preview-secret: ${VERBOT_WORKSPACE_PREVIEW_SECRET:}
-    # 工作区预览票据有效期（秒，默认 12 小时）
-    preview-ttl-seconds: ${VERBOT_WORKSPACE_PREVIEW_TTL_SECONDS:43200}
+    # 工作区预览票据有效期（秒，默认 30 分钟；前端在到期前自动换新票据，泄露窗口显著缩短）
+    preview-ttl-seconds: ${VERBOT_WORKSPACE_PREVIEW_TTL_SECONDS:1800}
   # 产出登记/读取的额外允许根（V2-A2，additive；与 Python sandbox_output_path 对齐时配置）。
   # 为空 = 产出文件只允许位于任务 workspace；无 task_id 的回调产出将被拒绝。
   output:
     allowed-roots: ${VERBOT_OUTPUT_ALLOWED_ROOTS:}
   # 邮箱验证码发信参数（P1 验证码通道；from 缺省回落到 SMTP 账号）
+  # 2026-12-21：发布包不再内置 SMTP 凭据文件；仅从 VERBOT_MAIL_USERNAME / VERBOT_MAIL_AUTH_CODE 注入
   mail:
     from: ${VERBOT_MAIL_FROM:${VERBOT_MAIL_USERNAME:}}
     subject: ${VERBOT_MAIL_SUBJECT:[Verbot] 邮箱验证码}
-    # 便携发布包内置加密发件凭据（scripts/pack-portable.ps1 生成）；留空 = 仅用环境变量
-    secret-file: ${VERBOT_MAIL_SECRET_FILE:}
+  # 崩溃上报 / 远程可观测性（2026-12-21）：本地脱敏 JSON 崩溃包 + 可选远端收集端（默认关闭）
+  crash:
+    report-dir: ${VERBOT_CRASH_REPORT_DIR:}
+    remote-url: ${VERBOT_CRASH_REPORT_URL:}
+    remote-token: ${VERBOT_CRASH_REPORT_TOKEN:}
+    max-files: ${VERBOT_CRASH_REPORT_MAX_FILES:100}
+    timeout-seconds: ${VERBOT_CRASH_REPORT_TIMEOUT_SECONDS:3}
   # 执行超时看门狗（TaskWatchdog）：把长时间无心跳的 planning/executing/retrying 任务标记为 error。
   # 心跳口径 = max(tasks.updated_at, 最近一条 task_steps.updated_at)；
   # 因 task_steps 在「工具执行完成」后才写入，stale-minutes 必须大于

@@ -4,11 +4,14 @@ import cn.dev33.satoken.exception.NotLoginException;
 
 import com.verbot.common.api.ApiResponse;
 import com.verbot.common.api.ResultCode;
+import com.verbot.common.crash.CrashReportService;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -43,6 +46,10 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** 崩溃上报服务（可选注入：独立 MockMvc 单测直接 new 本类时保持无参构造可用）。 */
+    @Autowired(required = false)
+    private CrashReportService crashReportService;
 
     /** 业务异常：按冻结错误码返回。 */
     @ExceptionHandler(BusinessException.class)
@@ -182,8 +189,19 @@ public class GlobalExceptionHandler {
 
     /** 兜底：不向客户端暴露内部细节。 */
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ApiResponse<Void>> handleUnexpected(Exception ex) {
+    public ResponseEntity<ApiResponse<Void>> handleUnexpected(Exception ex, HttpServletRequest request) {
         log.error("未预期异常", ex);
+        if (crashReportService != null) {
+            try {
+                java.util.Map<String, Object> context = new java.util.LinkedHashMap<>();
+                context.put("method", request == null ? "" : request.getMethod());
+                context.put("path", request == null ? "" : request.getRequestURI());
+                context.put("request_id", request == null ? "" : request.getHeader("X-Request-Id"));
+                crashReportService.record("java-http", "unhandled_exception", ex, context);
+            } catch (Exception ignored) {
+                // 崩溃上报旁路不得影响响应
+            }
+        }
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(ApiResponse.fail(ResultCode.INTERNAL_ERROR));
     }
