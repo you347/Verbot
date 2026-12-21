@@ -179,6 +179,8 @@ class Settings(BaseSettings):
     # WS URL 只带 ?ticket=，用户 JWT 不再出现在 URL。
     # 旧 ?token=JWT 默认拒绝；仅在迁移窗口显式置 true 临时放行（前后端同版本切换）。
     ws_allow_jwt_query: bool = False
+    # 流式语音旧 ?token=JWT 迁移开关（#2）：默认拒绝，改用 POST /api/v1/voice-ticket 的独立短票。
+    voice_stream_allow_jwt_query: bool = False
     # ticket 最长有效期（秒）：硬上限 60，超出按 60 处理（见 routers/ws.py）。
     ws_ticket_ttl_seconds: int = 60
     # 一次性消费的 Redis 键前缀（jti 去重；Python 用 SET NX EX 原子消费）。
@@ -926,6 +928,22 @@ class Settings(BaseSettings):
         if not key:
             raise RuntimeError("缺少 INTERNAL_KEY，必须与 Java 侧配置保持一致。")
         return key
+
+    def internal_key_for(self, domain: str) -> str:
+        """按域取内部密钥（task / callback）；域密钥未配置时回退主密钥。"""
+        if domain == "task":
+            domain_key = self.internal_task_key.get_secret_value().strip()
+        elif domain == "callback":
+            domain_key = self.internal_callback_key.get_secret_value().strip()
+        else:
+            domain_key = ""
+        return domain_key or self.require_internal_key()
+
+    def require_internal_task_key(self) -> str:
+        return self.internal_key_for("task")
+
+    def require_internal_callback_key(self) -> str:
+        return self.internal_key_for("callback")
 
     def require_jwt_secret(self) -> str:
         """取用 JWT 签名密钥；未配置时抛出可读错误。

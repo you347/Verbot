@@ -492,6 +492,62 @@ def test_router_wrong_signature_returns_401(monkeypatch):
     assert response.json()["code"] == ErrorCode.UNAUTHORIZED
 
 
+def test_router_token_without_exp_rejected_401(monkeypatch):
+    """安全修复 #1：缺少 exp 的 token（旧 Sa-Token 载荷形态）必须拒绝。"""
+    _set(monkeypatch, jwt_secret="unit-secret")
+    token = _sign_jwt({"user_id": 5}, "unit-secret")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/voice/asr",
+            json={"audio_base64": _pcm_b64()},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == ErrorCode.UNAUTHORIZED
+
+
+def test_router_revoked_session_returns_401(monkeypatch):
+    """安全修复 #1：Java 回查返回 active=false（已登出/改密/禁用）→ 401。"""
+    from app.services import auth_session
+
+    _set(monkeypatch, jwt_secret="unit-secret")
+
+    async def _inactive(_user_id: int, _token: str) -> bool:
+        return False
+
+    monkeypatch.setattr(auth_session, "verify_active_session", _inactive)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/voice/asr",
+            json={"audio_base64": _pcm_b64()},
+            headers=_auth_header(),
+        )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == ErrorCode.UNAUTHORIZED
+
+
+def test_router_introspection_unavailable_fails_closed_503(monkeypatch):
+    """安全修复 #1：回查服务不可用时 fail-closed（503，不得当作有效放行）。"""
+    from app.services import auth_session
+
+    _set(monkeypatch, jwt_secret="unit-secret")
+
+    async def _down(_user_id: int, _token: str) -> bool:
+        raise auth_session.SessionCheckError("introspect down")
+
+    monkeypatch.setattr(auth_session, "verify_active_session", _down)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/voice/asr",
+            json={"audio_base64": _pcm_b64()},
+            headers=_auth_header(),
+        )
+
+    assert response.status_code == 503
+
+
 def test_router_missing_jwt_secret_fails_closed_500(monkeypatch):
     _set(monkeypatch, jwt_secret="")
     with TestClient(app) as client:

@@ -240,6 +240,13 @@ def _resolve_workspace_file(
         logger.warning("office 工具拒绝工作区外路径：%s", raw)
         raise PathNotAllowedError(raw)
 
+    # 安全修复 #4：敏感文件名兜底（与 file_read/file_write 共用同一判定）
+    from app.context.security import is_sensitive_relpath  # noqa: WPS433
+
+    if is_sensitive_relpath(resolved.name) or is_sensitive_relpath(str(resolved)):
+        logger.warning("office 工具拒绝敏感文件：%s", resolved.name)
+        raise ApiError(ErrorCode.FORBIDDEN, "拒绝访问敏感文件", http_status=403)
+
     extension = resolved.suffix.lower()
     if extension not in allowed_exts:
         allowed = "/".join(sorted(allowed_exts))

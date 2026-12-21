@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from app.context.security import is_sensitive_relpath
 from app.core.config import settings
 from app.safety.sandbox_guard import (
     PathNotAllowedError,
@@ -370,6 +371,18 @@ async def file_search(
     )
 
 
+def _assert_not_sensitive_file(resolved: Path) -> None:
+    """安全修复 #4：工具层敏感文件兜底（不依赖可关闭/可 shadow 的 AG 权限策略）。
+
+    与 ``context/index.py``、``context/rules.py``、``code_tools`` 共用同一套判定：
+    ``.env*`` / ``credentials*`` / ``secrets*`` / ``*.pem|*.key|*.p12|*.jks|*.sqlite|*.db`` /
+    ``.ssh`` 目录一律拒绝读写。
+    """
+    if is_sensitive_relpath(resolved.name) or is_sensitive_relpath(str(resolved)):
+        logger.warning("拒绝访问敏感文件：%s", resolved.name)
+        raise ApiError(ErrorCode.FORBIDDEN, "拒绝访问敏感文件", http_status=403)
+
+
 async def file_read(
     path: str,
     page: Optional[int] = None,
@@ -391,6 +404,7 @@ async def file_read(
     )
     if resolved.is_dir():
         raise ApiError(ErrorCode.PARAM_INVALID, "目标是目录，无法读取", http_status=400)
+    _assert_not_sensitive_file(resolved)
 
     # 类型黑名单 → 大小上限（先判大小再读，防大文件打爆内存）
     assert_file_type_allowed(resolved, mode="read")
@@ -484,6 +498,8 @@ async def file_write(
         logger.warning("file_write 拒绝写入允许目录之外的路径：%s", path)
         raise PathNotAllowedError(str(path))
 
+    # 安全修复 #4：敏感文件名同样禁止覆盖/追加（与 file_read 同一兜底）
+    _assert_not_sensitive_file(resolved)
     assert_file_type_allowed(resolved, mode="write")
 
     payload = content.encode("utf-8")

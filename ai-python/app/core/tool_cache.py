@@ -458,6 +458,12 @@ class ToolCacheMetricsReporter:
 
 
 def _internal_key() -> str:
+    """取任务域内部密钥（/api/v1/internal/**；域密钥未配置时回退主密钥）。"""
+    try:
+        if hasattr(settings, "require_internal_task_key"):
+            return str(settings.require_internal_task_key() or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
     raw = getattr(settings, "internal_key", None)
     if raw is None:
         return ""

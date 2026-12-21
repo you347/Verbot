@@ -281,14 +281,16 @@ def validate_token(token: Optional[str], *, now: Optional[float] = None) -> JwtI
     _header, payload = _decode_verified_claims(token)
 
     exp = payload.get("exp")
-    if exp is not None:
-        try:
-            exp_seconds = int(exp)
-        except (TypeError, ValueError) as exc:
-            raise WsAuthError("token exp 非法") from exc
-        current = time.time() if now is None else now
-        if exp_seconds <= current:
-            raise WsAuthError("token 已过期")
+    if exp is None:
+        # 安全修复 #1：Java 签发已带 exp；缺失 exp 的 token 必须拒绝，绝不视为永久有效
+        raise WsAuthError("token 缺少有效期")
+    try:
+        exp_seconds = int(exp)
+    except (TypeError, ValueError) as exc:
+        raise WsAuthError("token exp 非法") from exc
+    current = time.time() if now is None else now
+    if exp_seconds <= current:
+        raise WsAuthError("token 已过期")
 
     user_id = _extract_user_id(payload)
     return JwtIdentity(user_id=user_id, claims=payload, raw_token=token)
@@ -308,10 +310,12 @@ def validate_ws_ticket(
     *,
     origin: Optional[str] = None,
     now: Optional[float] = None,
+    expected_scope: str = WS_TICKET_SCOPE,
 ) -> WsTicketIdentity:
-    """校验 Java 签发的短期一次性 WS ticket（V2-A6 默认路径）。
+    """校验 Java 签发的短期一次性连接 ticket（V2-A6 默认路径；#2 支持语音 scope）。
 
-    校验项：HS256 签名（共享 ``JWT_SECRET``）→ exp 未过期 → ``scope=ws`` →
+    校验项：HS256 签名（共享 ``JWT_SECRET``）→ exp 未过期 → ``scope`` 与
+    ``expected_scope`` 一致（默认 ``ws``；语音流用 ``voice_stream`` 不可互换）→
     ``jti`` 非空 → 签发时长 ≤ 配置上限（硬上限 60s）→ ticket 绑定 Origin 时与握手
     Origin 一致 → 解析 ``user_id``。
 
@@ -340,7 +344,7 @@ def validate_ws_ticket(
         raise WsAuthError("ticket 已过期")
 
     scope = payload.get("scope")
-    if not isinstance(scope, str) or scope.strip() != WS_TICKET_SCOPE:
+    if not isinstance(scope, str) or scope.strip() != expected_scope:
         raise WsAuthError("ticket 作用域非法")
 
     jti = payload.get("jti")
@@ -736,7 +740,18 @@ async def agent_status_endpoint(websocket: WebSocket) -> None:
             if not settings.ws_allow_jwt_query:
                 # 默认安全：用户 JWT 不再允许出现在 WS URL；仅显式迁移开关放行
                 raise WsAuthError("旧 token 查询参数已禁用，请使用 ticket")
-            user_id = validate_token(token).user_id
+            from app.services import auth_session  # noqa: WPS433
+
+            legacy_identity = validate_token(token)
+            try:
+                active = await auth_session.verify_active_session(
+                    legacy_identity.user_id, token
+                )
+            except auth_session.SessionCheckError as exc:
+                raise WsAuthError("登录态校验服务不可用") from exc
+            if not active:
+                raise WsAuthError("登录态已失效")
+            user_id = legacy_identity.user_id
         else:
             raise WsAuthError("缺少 ticket 查询参数")
     except WsAuthError as exc:

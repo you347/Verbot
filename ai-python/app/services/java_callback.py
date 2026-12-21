@@ -149,14 +149,42 @@ class JavaCallbackClient:
             self._client = internal_async_client(
                 base_url=self._base_url,
                 timeout=self._timeout,
-                headers=self._auth_headers(),
+                headers=self._auth_headers(),  # 首次调用占位；实际请求按路径选钥（见 _request）
             )
         return self._client
 
-    def _auth_headers(self) -> dict[str, str]:
-        """构造鉴权头；密钥只从环境变量读取，且绝不写入日志。"""
+    def _domain_keys_configured(self) -> bool:
+        """是否配置了任务/回调域密钥（安全加固 12.3；未配置时保持旧请求形状不增加 headers 参数）。"""
+        def _secret(raw: Any) -> str:
+            if raw is None:
+                return ""
+            getter = getattr(raw, "get_secret_value", None)
+            if callable(getter):
+                try:
+                    return str(getter() or "").strip()
+                except Exception:  # noqa: BLE001
+                    return ""
+            return str(raw).strip()
+
+        return bool(
+            _secret(getattr(settings, "internal_task_key", None))
+            or _secret(getattr(settings, "internal_callback_key", None))
+        )
+
+    def _domain_request_headers(self, path: str) -> Optional[dict[str, str]]:
+        """仅当配置域密钥时按路径返回覆盖头；兼容测试/旧部署的旧请求签名。"""
+        if not self._domain_keys_configured():
+            return None
+        return self._auth_headers(path)
+
+    def _auth_headers(self, path: str = "") -> dict[str, str]:
+        """构造鉴权头；按目标路径选域密钥（Java 入站分域：callback / internal 任务域）。
+
+        密钥只从环境变量读取，且绝不写入日志；域密钥未配置时回退主密钥。
+        """
         try:
-            internal_key = settings.require_internal_key()
+            domain = "task" if str(path or "").startswith(INTERNAL_PREFIX) else "callback"
+            internal_key = settings.internal_key_for(domain)
         except RuntimeError as exc:
             logger.error("回调 Java 失败：INTERNAL_KEY 未配置（与 Java 侧必须一致）")
             raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
@@ -269,8 +297,12 @@ class JavaCallbackClient:
         last_exc: Optional[BaseException] = None
 
         for attempt in range(1, self._max_attempts + 1):
+            request_kwargs: dict[str, Any] = {"json": body}
+            domain_headers = self._domain_request_headers(path)
+            if domain_headers is not None:
+                request_kwargs["headers"] = domain_headers
             try:
-                response = await client.request(method, path, json=body)
+                response = await client.request(method, path, **request_kwargs)
             except Exception as exc:  # noqa: BLE001 - 网络异常统一收敛，不回显堆栈
                 last_exc, last_status = exc, None
             else:
@@ -687,10 +719,14 @@ class JavaCallbackClient:
 
         client = self._ensure_client()
         path = f"{INTERNAL_PREFIX}/tasks/{tid}/mandates/{mid}"
+        mandate_headers = self._domain_request_headers(path)
         try:
-            response = await client.request(
-                "GET", path, timeout=MANDATE_LOOKUP_TIMEOUT
-            )
+            if mandate_headers is None:
+                response = await client.request("GET", path, timeout=MANDATE_LOOKUP_TIMEOUT)
+            else:
+                response = await client.request(
+                    "GET", path, headers=mandate_headers, timeout=MANDATE_LOOKUP_TIMEOUT
+                )
         except Exception as exc:  # noqa: BLE001 - 网络/超时统一收敛为 fail-closed
             logger.warning(
                 "mandate 查询失败（网络/超时）：task_id=%s mandate_id=%s error=%s",
@@ -744,8 +780,14 @@ class JavaCallbackClient:
             return None
         client = self._ensure_client()
         path = f"{INTERNAL_PREFIX}/recovery/{token}"
+        probe_headers = self._domain_request_headers(path)
         try:
-            response = await client.request("GET", path, timeout=3.0)
+            if probe_headers is None:
+                response = await client.request("GET", path, timeout=3.0)
+            else:
+                response = await client.request(
+                    "GET", path, headers=probe_headers, timeout=3.0
+                )
         except Exception as exc:  # noqa: BLE001 - 状态未知按 fail-closed 处理
             logger.warning(
                 "恢复状态查询失败（网络/超时）：recovery_id=%s error=%s",

@@ -42,7 +42,7 @@ class KernelInboxClient:
                 base_url=self._base_url,
                 timeout=self._timeout,
                 headers={
-                    "X-Internal-Key": settings.require_internal_key(),
+                    "X-Internal-Key": settings.require_internal_task_key(),
                     "Content-Type": "application/json",
                     "Accept": "application/json",
                 },

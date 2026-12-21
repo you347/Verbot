@@ -195,7 +195,7 @@ class KernelOutboxClient:
     def _auth_headers() -> dict[str, str]:
         """构造鉴权头；密钥只从环境变量读取，绝不写入日志。"""
         try:
-            internal_key = settings.require_internal_key()
+            internal_key = settings.require_internal_task_key()
         except RuntimeError as exc:
             raise KernelOutboxError("INTERNAL_KEY 未配置") from exc
         return {

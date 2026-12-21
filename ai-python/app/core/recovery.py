@@ -526,7 +526,7 @@ async def read_latest_handoff(
     from app.core.config import settings  # noqa: WPS433
 
     try:
-        internal_key = settings.require_internal_key()
+        internal_key = settings.require_internal_callback_key()
     except RuntimeError:
         logger.warning("latest handoff 读取不可用：INTERNAL_KEY 未配置")
         return None

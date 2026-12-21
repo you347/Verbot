@@ -50,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from typing import Annotated, Optional
 
@@ -59,7 +60,14 @@ from starlette import status as ws_status
 
 from app.core import state as core_state
 from app.core.config import settings
-from app.routers.ws import JwtIdentity, WsAuthError, is_origin_allowed, validate_token
+from app.routers.ws import (
+    JwtIdentity,
+    WsAuthError,
+    consume_ticket_jti,
+    is_origin_allowed,
+    validate_token,
+    validate_ws_ticket,
+)
 from app.schemas.common import ApiError, ErrorCode
 from app.schemas.voice import (
     VoiceAsrRequest,
@@ -75,11 +83,14 @@ from app.schemas.voice_stream import (
     build_asr_error,
     parse_upstream_frame,
 )
-from app.services import asr, tts
+from app.services import asr, auth_session, tts
 from app.services.vad import get_vad
 from app.services.wake import LAST_KEY
 
 logger = logging.getLogger(__name__)
+
+#: 语音流独立短票作用域（#2）：与 ws/agent_status 的 “ws” scope 不可互换。
+VOICE_TICKET_SCOPE = "voice_stream"
 
 
 def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
@@ -128,13 +139,25 @@ async def require_jwt_user(
         logger.warning("语音接口鉴权失败：缺少或非法的 Authorization 头")
         raise ApiError(ErrorCode.UNAUTHORIZED, "未登录或 Token 失效", http_status=401)
 
-    # 3) 真实校验签名（密钥已在第 1 步确保存在，validate_token 会做 HMAC 校验）
+    # 3) 真实校验签名与 exp（密钥已在第 1 步确保存在，validate_token 会做 HMAC 校验）
     try:
         identity = validate_token(token)
     except WsAuthError as exc:
         # 只回显失败原因，绝不回显 Token 明文
         logger.warning("语音接口鉴权失败：%s", exc)
         raise ApiError(ErrorCode.UNAUTHORIZED, "未登录或 Token 失效", http_status=401) from exc
+
+    # 4) 吊销状态回查（#1）：登出/改密/重置/踢出/禁用必须立即失效，异常 fail-closed
+    try:
+        active = await auth_session.verify_active_session(identity.user_id, token)
+    except auth_session.SessionCheckError as exc:
+        logger.warning("语音接口鉴权失败：登录态回查服务不可用")
+        raise ApiError(
+            ErrorCode.INTERNAL_ERROR, "登录态校验服务不可用", http_status=503
+        ) from exc
+    if not active:
+        logger.warning("语音接口鉴权失败：登录态已失效（已登出/改密/过期/禁用）")
+        raise ApiError(ErrorCode.UNAUTHORIZED, "未登录或 Token 失效", http_status=401)
 
     logger.debug("语音接口鉴权通过：user_id=%s", identity.user_id)
     return identity
@@ -216,6 +239,7 @@ async def get_last_wake(
         Optional[int],
         Query(ge=0, description="上次取走的唤醒时间戳（Unix 秒）；省略时视为 0"),
     ] = None,
+    identity: JwtIdentity = Depends(require_jwt_user),
 ) -> Optional[WakeLastResponse]:
     """读取 ``verbot:wake:last`` 并**取走**（同一 ``since`` 重复轮询不会重复返回）。
 
@@ -245,6 +269,13 @@ async def get_last_wake(
         return None
     if not isinstance(payload, dict):
         logger.warning("唤醒指令内容不是对象，已忽略")
+        return None
+    # 安全修复 #5：唤醒指令按 user_id 归属；非本用户轮询直接返回 null 且不消费记录
+    try:
+        owner_id = int(payload.get("user_id") or 0)
+    except (TypeError, ValueError):
+        owner_id = 0
+    if owner_id <= 0 or owner_id != int(identity.user_id):
         return None
     try:
         at = int(payload.get("at") or 0)
@@ -369,10 +400,32 @@ async def voice_stream_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=ws_status.WS_1008_POLICY_VIOLATION, reason="origin not allowed")
         return
 
-    # 2) token 校验（日志中绝不打印 token 明文）
+    # 2) 鉴权（#2）：优先独立语音短票 scope=voice_stream（一次性）；旧 ?token= 默认禁用
+    ticket = websocket.query_params.get("ticket")
     token = websocket.query_params.get("token")
     try:
-        identity = validate_token(token)
+        if ticket:
+            identity = validate_ws_ticket(
+                ticket, origin=origin, expected_scope=VOICE_TICKET_SCOPE
+            )
+            # 与 ws/agent_status 同一套 Redis SET NX EX 一次性消费
+            remaining_ttl = max(1, int(identity.expires_at - time.time()) + 1)
+            if not await consume_ticket_jti(identity.jti, ttl_seconds=remaining_ttl):
+                raise WsAuthError("ticket 已被使用")
+            user_id = identity.user_id
+        elif token:
+            if not bool(getattr(settings, "voice_stream_allow_jwt_query", False)):
+                raise WsAuthError("旧 token 查询参数已禁用，请使用 ticket")
+            legacy = validate_token(token)
+            try:
+                active = await auth_session.verify_active_session(legacy.user_id, token)
+            except auth_session.SessionCheckError as exc:
+                raise WsAuthError("登录态校验服务不可用") from exc
+            if not active:
+                raise WsAuthError("登录态已失效")
+            user_id = legacy.user_id
+        else:
+            raise WsAuthError("缺少 ticket 查询参数")
     except WsAuthError as exc:
         logger.warning("流式语音连接被拒：%s", exc)
         await websocket.close(code=ws_status.WS_1008_POLICY_VIOLATION, reason=str(exc))
@@ -389,7 +442,7 @@ async def voice_stream_endpoint(websocket: WebSocket) -> None:
 
     logger.info(
         "流式语音会话开始：user_id=%s session_id=%s vad_available=%s",
-        identity.user_id,
+        user_id,
         session_id,
         vad.available(),
     )
@@ -413,7 +466,7 @@ async def voice_stream_endpoint(websocket: WebSocket) -> None:
         except asyncio.CancelledError:
             pass
         await session.close()
-        logger.info("流式语音会话结束：user_id=%s session_id=%s", identity.user_id, session_id)
+        logger.info("流式语音会话结束：user_id=%s session_id=%s", user_id, session_id)
 
 
 __all__ = ["require_jwt_user", "router", "voice_ws_router"]

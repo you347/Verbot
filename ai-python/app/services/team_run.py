@@ -258,7 +258,7 @@ class TeamRunJavaClient:
 
     def _headers(self) -> dict[str, str]:
         return {
-            "X-Internal-Key": settings.require_internal_key(),
+            "X-Internal-Key": settings.require_internal_task_key(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         }

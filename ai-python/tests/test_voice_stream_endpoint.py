@@ -68,7 +68,41 @@ def _valid_token(user_id: int = 7, *, secret: str = _SECRET) -> str:
 @pytest.fixture()
 def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(settings, "jwt_secret", SecretStr(_SECRET))
+    # 安全修复 #2：旧 ?token= 默认关闭；既有远端链路用例显式开启迁移开关，
+    # 新 ticket 路径与“默认拒绝旧 token”在 TestTicketAuth 中单独验证。
+    monkeypatch.setattr(settings, "voice_stream_allow_jwt_query", True)
     return TestClient(app)
+
+
+def _voice_ticket(
+    user_id: int = 7,
+    *,
+    scope: str = "voice_stream",
+    jti: str = "jti-voice-1",
+    origin: str | None = _ORIGIN,
+    secret: str = _SECRET,
+    exp_offset: int = 60,
+) -> str:
+    header = {"alg": "HS256", "typ": "JWT"}
+    now = int(time.time())
+    payload: dict[str, object] = {
+        "scope": scope,
+        "user_id": user_id,
+        "jti": jti,
+        "iat": now,
+        "exp": now + exp_offset,
+    }
+    if origin is not None:
+        payload["origin"] = origin
+    head = _b64url(json.dumps(header, separators=(",", ":")).encode())
+    body = _b64url(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(secret.encode("utf-8"), f"{head}.{body}".encode("ascii"), hashlib.sha256).digest()
+    return f"{head}.{body}.{_b64url(sig)}"
+
+
+class _TicketRedis:
+    async def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None):
+        return True
 
 
 def _url(token: str | None = None, **params: str) -> str:
@@ -188,6 +222,25 @@ class TestHandshake:
             ):
                 pass
 
+    def test_legacy_token_disabled_by_default(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        """安全修复 #2：?token= 默认拒绝（即使签名有效）。"""
+        monkeypatch.setattr(settings, "voice_stream_allow_jwt_query", False)
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(_url(_valid_token()), headers={"origin": _ORIGIN}):
+                pass
+
+    def test_rejects_ws_scope_ticket(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        """#2：ws/agent_status 的 ticket 不可用于语音流（scope 隔离）。"""
+        monkeypatch.setattr(settings, "voice_stream_allow_jwt_query", False)
+        ticket = _voice_ticket(scope="ws", jti="jti-ws")
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(_url(ticket=ticket), headers={"origin": _ORIGIN}):
+                pass
+
 
 # ---------------------------------------------------------------------------
 # 2~4. 正常链路
@@ -195,6 +248,24 @@ class TestHandshake:
 
 
 class TestStreaming:
+    def test_voice_ticket_accepted(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        client: TestClient,
+        fake_session,
+        fake_vad,
+    ) -> None:
+        """#2：有效独立语音短票可建立流式连接（一次性消费成功）。"""
+        monkeypatch.setattr(settings, "voice_stream_allow_jwt_query", False)
+        from app.routers import ws as ws_router
+
+        monkeypatch.setattr(ws_router, "get_redis", lambda: _TicketRedis())
+        fake_vad(available=False)
+        with client.websocket_connect(
+            _url(ticket=_voice_ticket(jti="jti-voice-ok")), headers={"origin": _ORIGIN}
+        ) as ws:
+            ws.send_text(json.dumps({"type": "stop"}))
+
     def test_binary_frames_reach_session(self, client: TestClient, fake_session, fake_vad) -> None:
         fake_vad(available=False)  # 关掉 VAD，专注验证上行
         with client.websocket_connect(_url(_valid_token()), headers={"origin": _ORIGIN}) as ws:

@@ -405,7 +405,14 @@ class WakeController:
 
     async def publish_utterance(self, text: str, *, matched: str) -> None:
         payload = json.dumps(
-            {"text": text, "matched": matched, "at": int(time.time())}, ensure_ascii=False
+            {
+                "text": text,
+                "matched": matched,
+                "at": int(time.time()),
+                # 安全修复 #5：携带归属用户，/voice/wake/last 只允许该用户取走
+                "user_id": int(getattr(settings, "verbot_wake_user_id", 0) or 0),
+            },
+            ensure_ascii=False,
         )
         await self._client().set(LAST_KEY, payload, ex=600)
 
@@ -533,7 +540,7 @@ class WakeFallbackClient:
         body = self.build_body(text)
 
         try:
-            internal_key = settings.require_internal_key()
+            internal_key = settings.require_internal_task_key()
         except RuntimeError:
             logger.warning("唤醒兜底失败：INTERNAL_KEY 未配置（与 Java 侧必须一致）")
             return False

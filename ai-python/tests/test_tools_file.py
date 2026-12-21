@@ -393,6 +393,43 @@ class TestFileWrite:
         with pytest.raises(FileTypeBlockedError):
             run(file_write(str(sandbox_output / "evil.exe"), "MZ"))
 
+    def test_write_sensitive_files_rejected(self, tmp_path: Path, sandbox_output: Path) -> None:
+        """安全修复 #4：file_write 不得覆盖敏感文件（即使位于 allow 根内）。"""
+        from app.schemas.common import ApiError
+
+        workspace = tmp_path / "ws-secret-write"
+        workspace.mkdir()
+        for name in (".env", "credentials.json", "server.pem", "app.sqlite"):
+            with pytest.raises(ApiError) as excinfo:
+                run(file_write(str(workspace / name), "x", workspace_path=str(workspace)))
+            assert excinfo.value.http_status == 403
+
+        # 正常文件不受影响
+        ok = run(file_write(str(workspace / "notes.txt"), "ok", workspace_path=str(workspace)))
+        assert ok.ok is True
+
+
+def test_file_read_rejects_sensitive_files(tmp_path: Path) -> None:
+    """安全修复 #4：file_read 工具层兜底，不依赖 AG 权限策略开关。"""
+    from app.schemas.common import ApiError
+
+    workspace = tmp_path / "ws-secret-read"
+    workspace.mkdir()
+    (workspace / ".env").write_text("API_KEY=secret", encoding="utf-8")
+    (workspace / ".ssh").mkdir()
+    (workspace / ".ssh" / "id_rsa").write_text("private", encoding="utf-8")
+    (workspace / "credentials.json").write_text("{}", encoding="utf-8")
+
+    for rel in (".env", ".ssh/id_rsa", "credentials.json"):
+        with pytest.raises(ApiError) as excinfo:
+            run(file_read(str(workspace / rel), workspace_path=str(workspace)))
+        assert excinfo.value.http_status == 403
+
+    (workspace / "normal.txt").write_text("hello", encoding="utf-8")
+    result = run(file_read(str(workspace / "normal.txt"), workspace_path=str(workspace)))
+    assert result.ok is True
+    assert result.data["content"] == "hello"
+
     def test_write_creates_subdir_under_output(self, sandbox_output: Path) -> None:
         target = sandbox_output / "sub" / "deep" / "a.txt"
         result = run(file_write(str(target), "nested", mode="w"))

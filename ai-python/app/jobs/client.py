@@ -250,7 +250,7 @@ class HarnessJobClient:
     def _auth_headers(self) -> dict[str, str]:
         """鉴权头；密钥只从环境变量读，绝不写日志。"""
         try:
-            internal_key = settings.require_internal_key()
+            internal_key = settings.require_internal_task_key()
         except RuntimeError as exc:
             logger.error("Harness Job 客户端不可用：INTERNAL_KEY 未配置")
             raise HarnessJobClientError("内部密钥未配置") from exc

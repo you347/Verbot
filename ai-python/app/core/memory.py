@@ -1755,7 +1755,7 @@ async def _resolve_global_memories_authority(
         return {}
 
     try:
-        internal_key = settings.require_internal_key()
+        internal_key = settings.require_internal_callback_key()
     except RuntimeError as exc:
         raise ApiError(
             ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500
@@ -2176,7 +2176,7 @@ async def _search_global_memories_fts(
         return []
     limit = max(1, min(int(top_k), HYBRID_CANDIDATE_TOP_K))
     try:
-        internal_key = settings.require_internal_key()
+        internal_key = settings.require_internal_callback_key()
     except RuntimeError as exc:
         raise ApiError(ErrorCode.INTERNAL_ERROR, "服务器内部错误", http_status=500) from exc
 

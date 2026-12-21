@@ -325,7 +325,7 @@ async def read_tool_result(
         raise ToolLedgerInvalidRequest(f"max_chars 不能超过 {MAX_CHARS_LIMIT}")
 
     try:
-        internal_key = settings.require_internal_key()
+        internal_key = settings.require_internal_callback_key()
     except RuntimeError as exc:
         logger.error("账本读取不可用：INTERNAL_KEY 未配置")
         raise ToolLedgerUnavailable("内部密钥未配置") from exc

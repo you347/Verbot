@@ -81,6 +81,17 @@ def _pin_llm_retry_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _stub_auth_session_introspection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """安全修复 #1：单测默认不连真实 Java 回查登录态（用例可自行覆盖为 False/异常）。"""
+    from app.services import auth_session
+
+    async def _active(_user_id: int, _token: str) -> bool:
+        return True
+
+    monkeypatch.setattr(auth_session, "verify_active_session", _active)
+
+
+@pytest.fixture(autouse=True)
 def _stub_permission_registration(monkeypatch: pytest.MonkeyPatch) -> None:
     """V2-A1：单测默认不触网注册审批（生产路径必须先注册再发 WS）。
 

@@ -143,7 +143,8 @@ def test_wake_last_returns_record_once_then_null(monkeypatch: pytest.MonkeyPatch
     """since=0 取到记录；**同一 since 再轮询必须返回 null**（取走即消费）。"""
     fake = _FakeRedis()
     fake.store[LAST_KEY] = json.dumps(
-        {"text": "列出任务列表", "matched": "你好沃博特", "at": 1000}, ensure_ascii=False
+        {"text": "列出任务列表", "matched": "你好沃博特", "at": 1000, "user_id": 5},
+        ensure_ascii=False,
     )
     monkeypatch.setattr(core_state, "get_redis", lambda: fake)
     _configure(monkeypatch, jwt_secret=SECRET)
@@ -156,6 +157,27 @@ def test_wake_last_returns_record_once_then_null(monkeypatch: pytest.MonkeyPatch
     assert first.json() == {"text": "列出任务列表", "matched": "你好沃博特", "at": 1000}
     assert second.status_code == 200
     assert second.json() is None
+    assert LAST_KEY not in fake.store
+
+
+def test_wake_last_is_isolated_by_user_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """安全修复 #5：非归属用户轮询返回 null，且不得消费掉记录。"""
+    fake = _FakeRedis()
+    fake.store[LAST_KEY] = json.dumps(
+        {"text": "只给用户 5 的指令", "matched": "沃博特", "at": 1000, "user_id": 5},
+        ensure_ascii=False,
+    )
+    monkeypatch.setattr(core_state, "get_redis", lambda: fake)
+    _configure(monkeypatch, jwt_secret=SECRET)
+
+    with TestClient(app) as client:
+        other = client.get("/api/v1/voice/wake/last?since=0", headers=_auth_header(user_id=9))
+        assert other.status_code == 200 and other.json() is None
+        assert LAST_KEY in fake.store
+        owner = client.get("/api/v1/voice/wake/last?since=0", headers=_auth_header(user_id=5))
+
+    assert owner.status_code == 200
+    assert owner.json()["text"] == "只给用户 5 的指令"
     assert LAST_KEY not in fake.store
 
 
@@ -175,7 +197,9 @@ def test_wake_last_returns_null_when_no_record(monkeypatch: pytest.MonkeyPatch) 
 def test_wake_last_ignores_record_not_newer_than_since(monkeypatch: pytest.MonkeyPatch) -> None:
     """记录 at <= since 表示客户端已消费过，不返回、也不消费掉（留给更早的 since）。"""
     fake = _FakeRedis()
-    fake.store[LAST_KEY] = json.dumps({"text": "旧指令", "matched": "沃博特", "at": 1000})
+    fake.store[LAST_KEY] = json.dumps(
+        {"text": "旧指令", "matched": "沃博特", "at": 1000, "user_id": 5}
+    )
     monkeypatch.setattr(core_state, "get_redis", lambda: fake)
     _configure(monkeypatch, jwt_secret=SECRET)
 
