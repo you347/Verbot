@@ -6,12 +6,25 @@
  */
 import { http } from './request'
 
+/** LA-13：项目关联文件夹（恰好一个 primary=true，镜像 workspace_path） */
+export interface ProjectFolder {
+  path: string
+  primary: boolean
+}
+
+/** 文件夹集合变更后的迁移策略 */
+export type ProjectFoldersApplyTo = 'new_sessions_only' | 'active_sessions'
+
 /** 项目列表项（`GET /api/v1/projects` 的 data 项） */
 export interface ProjectItem {
   id: number
   name: string
-  /** 项目工作区（容器路径）；未归档项目为空串 */
+  /** 项目工作区（容器路径，主文件夹）；未归档项目为空串 */
   workspace_path: string
+  /** LA-13：关联文件夹集合（旧后端缺省时前端按 workspace_path 兼容） */
+  folders?: ProjectFolder[]
+  /** LA-13：文件夹集合版本 */
+  folders_version?: number
   pinned: boolean
   archived: boolean
   /** 「未归档」系统项目：不可删除、不可新建任务 */
@@ -26,6 +39,8 @@ export interface ProjectItem {
 export interface ProjectCreateRequest {
   name: string
   workspace_path: string
+  /** LA-13：多文件夹集合（缺省等价 [workspace_path]） */
+  folders?: ProjectFolder[]
 }
 
 /** `PATCH /api/v1/projects/{id}` 请求体：至少传一个字段 */
@@ -33,6 +48,9 @@ export interface ProjectUpdateRequest {
   name?: string
   pinned?: boolean
   archived?: boolean
+  /** LA-13：文件夹集合变化时必须同时提供 apply_to */
+  folders?: ProjectFolder[]
+  apply_to?: ProjectFoldersApplyTo
 }
 
 /** 项目列表（默认不含归档项目） */

@@ -41,6 +41,7 @@ import PageHeader from '@/components/pages/PageHeader.vue'
 import FilterBar from '@/components/pages/FilterBar.vue'
 import DataTable from '@/components/pages/DataTable.vue'
 import HoldActionHost from '@/components/ui/HoldActionHost.vue'
+import LearningInsightsPanel from '@/components/learning/LearningInsightsPanel.vue'
 
 type Quadrant = 'shared_long' | 'private_long' | 'shared_short' | 'private_short'
 
@@ -128,6 +129,28 @@ function category_badge(category: string | null | undefined): string {
 
 function category_label(category: string | null | undefined): string {
   return CATEGORIES.find((c) => c.value === category)?.label ?? '未分类'
+}
+
+/** LA-1 学习适应：效用分展示（缺省/未启用按冷启动 0.500，不伪造高/低分） */
+function utility_text(value: number | null | undefined): string {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? value : 0.5
+  return numeric.toFixed(3)
+}
+function use_count_text(value: number | null | undefined): string {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? String(Math.floor(value))
+    : ''
+}
+function utility_tone(value: number | null | undefined): string {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? value : 0.5
+  if (numeric >= 0.55) return 'is-high'
+  if (numeric <= 0.45) return 'is-low'
+  return 'is-mid'
+}
+function confidence_label(value: string | null | undefined): string {
+  if (value === 'high') return '可信高'
+  if (value === 'low') return '可信低'
+  return '可信中'
 }
 
 /** 当前是否落在短期象限（短期不参与关键词/分类过滤与本地分页） */
@@ -681,6 +704,9 @@ function reset_filters(): void {
     </FilterBar>
 
     <div class="lp__content">
+      <!-- LA-15 学习适应指标看板（真实 metrics/trends 接口；不新增导航） -->
+      <LearningInsightsPanel />
+
       <!-- 第 2 象限：共享短期（Redis Hash，可追加 / 删单条 / 清空） -->
       <template v-if="quadrant === 'shared_short'">
         <div class="mem__add">
@@ -1021,6 +1047,23 @@ function reset_filters(): void {
               </template>
             </el-table-column>
 
+            <el-table-column label="效用" width="196">
+              <template #default="{ row }">
+                <span
+                  class="mem-util"
+                  :class="utility_tone(row.utility_score)"
+                  :title="`效用分 ${utility_text(row.utility_score)}（0.500=中性冷启动）· 召回 ${row.use_count ?? 0} 次`"
+                >
+                  <b class="num">{{ utility_text(row.utility_score) }}</b>
+                  <em v-if="row.verified" class="is-verified">已验证</em>
+                  <em v-if="use_count_text(row.use_count)" class="is-uses">
+                    召回{{ use_count_text(row.use_count) }}次
+                  </em>
+                  <em class="is-confidence">{{ confidence_label(row.confidence) }}</em>
+                </span>
+              </template>
+            </el-table-column>
+
             <el-table-column label="操作" width="120" align="right">
               <template #default="{ row }">
                 <div class="mem-acts">
@@ -1159,6 +1202,39 @@ function reset_filters(): void {
   padding: 0 16px;
   border-radius: var(--radius-md, 8px);
   font-size: 13px;
+}
+
+/* LA-1 效用/验证/可信度轻量展示（不改既有列表骨架） */
+.mem-util {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2, #c3c7d1);
+  white-space: nowrap;
+}
+.mem-util b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1, #e6e8ee);
+}
+.mem-util em {
+  font-style: normal;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+  color: var(--text-3, #9aa0ae);
+}
+.mem-util.is-high b {
+  color: var(--success, #4ec9b0);
+}
+.mem-util.is-low b {
+  color: var(--warning, #d7a14a);
+}
+.mem-util em.is-verified {
+  color: var(--success, #4ec9b0);
+  border-color: currentColor;
 }
 
 .mem__hint {

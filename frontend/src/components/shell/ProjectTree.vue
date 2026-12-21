@@ -22,6 +22,7 @@ import type { SessionListItem } from '@/api/session'
 import AppIcon from './AppIcon.vue'
 import ProjectActiveFx from '@/components/effects/ProjectActiveFx.vue'
 import ProjectSearchHost from './ProjectSearchHost.vue'
+import ProjectFormDialog from './ProjectFormDialog.vue'
 
 const emit = defineEmits<{
   'new-task': [project_id: number]
@@ -152,6 +153,18 @@ const menu_session = computed(() =>
 
 /* ------------------------------- 项目动作 ------------------------------- */
 
+/** LA-13：编辑分组（名称 + 多文件夹 + 主文件夹 + apply_to），行右侧按钮与菜单共用同一弹窗 */
+const edit_dialog_open = ref(false)
+const edit_dialog_project = ref<ProjectItem | null>(null)
+function open_project_edit(project: ProjectItem): void {
+  if (project.is_inbox) return
+  edit_dialog_project.value = project
+  edit_dialog_open.value = true
+}
+function on_project_saved(): void {
+  void session_store.fetchSessions().catch(() => undefined)
+}
+
 async function toggle_pin(project: ProjectItem): Promise<void> {
   try {
     await project_store.update(project.id, { pinned: !project.pinned })
@@ -183,23 +196,6 @@ async function open_explorer(project: ProjectItem): Promise<void> {
     ElMessage.success(`浏览器模式无法打开资源管理器，路径已复制：${host}`)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '打开失败')
-  }
-}
-
-async function rename_project(project: ProjectItem): Promise<void> {
-  try {
-    const { value } = await ElMessageBox.prompt('输入新的项目名称', '编辑项目', {
-      inputValue: project.name,
-      inputPattern: /\S+/,
-      inputErrorMessage: '名称不能为空',
-      confirmButtonText: '保存',
-      cancelButtonText: '取消'
-    })
-    await project_store.update(project.id, { name: value.trim() })
-    ElMessage.success('项目已重命名')
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '重命名失败')
   }
 }
 
@@ -285,7 +281,7 @@ function menu_action(action: string): void {
     if (action === 'pin') void toggle_pin(project)
     if (action === 'new-task') new_task(project)
     if (action === 'explorer') void open_explorer(project)
-    if (action === 'rename') void rename_project(project)
+    if (action === 'edit') open_project_edit(project)
     if (action === 'archive') void archive_project(project)
     if (action === 'delete') void delete_project(project)
   } else if (session) {
@@ -349,6 +345,16 @@ watch(
             {{ group.project.name }}
           </span>
           <span v-if="group.sessions.length" class="pt__count">{{ group.sessions.length }}</span>
+          <button
+            v-if="!group.project.is_inbox"
+            type="button"
+            class="pt__edit"
+            title="编辑分组"
+            aria-label="编辑分组"
+            @click.stop="open_project_edit(group.project)"
+          >
+            <AppIcon name="pencil" :size="13" />
+          </button>
           <button
             type="button"
             class="pt__more"
@@ -421,7 +427,7 @@ watch(
             在资源管理器打开
           </button>
           <template v-if="!menu_project.is_inbox">
-            <button type="button" class="pt-menu__item" role="menuitem" @click="menu_action('rename')">
+            <button type="button" class="pt-menu__item" role="menuitem" @click="menu_action('edit')">
               <AppIcon name="pencil" :size="15" />
               编辑项目
             </button>
@@ -468,6 +474,13 @@ watch(
         </template>
       </div>
     </Teleport>
+
+    <!-- LA-13：编辑分组（名称 + 多文件夹 + 主文件夹 + apply_to） -->
+    <ProjectFormDialog
+      v-model="edit_dialog_open"
+      :project="edit_dialog_project"
+      @saved="on_project_saved"
+    />
   </div>
 </template>
 
@@ -574,6 +587,7 @@ watch(
   color: var(--text-3, #9aa0ae);
   background: var(--bg-2, rgba(255, 255, 255, 0.06));
 }
+.pt__edit,
 .pt__more {
   flex: none;
   display: inline-flex;
@@ -588,9 +602,17 @@ watch(
   cursor: pointer;
   opacity: 0;
 }
+.pt__edit:focus-visible,
+.pt__more:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--accent, #ececec);
+  outline-offset: 1px;
+}
+.pt__proj-row:hover .pt__edit,
 .pt__proj-row:hover .pt__more {
   opacity: 1;
 }
+.pt__edit:hover,
 .pt__more:hover {
   background: var(--bg-2, rgba(255, 255, 255, 0.1));
   color: var(--text-1, #e6e8ee);
@@ -694,6 +716,7 @@ watch(
   .pt-menu__item {
     min-height: 44px;
   }
+  .pt__edit,
   .pt__more {
     width: 44px;
     height: 44px;

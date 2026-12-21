@@ -123,6 +123,8 @@ export const useProjectStore = defineStore('project', () => {
           id: -1,
           name: '未归档',
           workspace_path: '',
+          folders: [],
+          folders_version: 0,
           pinned: false,
           archived: false,
           is_inbox: true,

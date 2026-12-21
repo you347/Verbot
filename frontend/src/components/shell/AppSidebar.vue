@@ -30,7 +30,7 @@ import AppIcon from './AppIcon.vue'
 import SidebarNavItem from './SidebarNavItem.vue'
 import ProjectTree from './ProjectTree.vue'
 import ProjectPickerDialog from './ProjectPickerDialog.vue'
-import CreateProjectDialog from './CreateProjectDialog.vue'
+import ProjectFormDialog from './ProjectFormDialog.vue'
 import type { IconName } from './icons'
 
 defineProps<{ open: boolean }>()
@@ -144,7 +144,7 @@ function on_project_picked(): void {
 }
 
 /** 项目创建完成：选中并直接开新任务 */
-function on_project_created(): void {
+function on_project_created(_project?: unknown): void {
   create_project_open.value = false
   project_picker_open.value = false
   open_new_task()
@@ -587,7 +587,7 @@ const theme_label = computed(() =>
       @picked="on_project_picked"
       @create="on_create_from_picker"
     />
-    <CreateProjectDialog v-model="create_project_open" @created="on_project_created" />
+    <ProjectFormDialog v-model="create_project_open" @saved="on_project_created" />
   </aside>
 </template>
 

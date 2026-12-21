@@ -527,6 +527,24 @@ export interface TaskRetryData extends TaskActionData {
   retry_count: number
 }
 
+/** LA-11 / D1：任务显式「有用 / 没用」评价响应 data */
+export interface TaskFeedbackData {
+  task_id: number
+  /** explicit_positive / explicit_negative；disabled 时为空 */
+  signal: string | null
+  applied: number
+  private_count: number
+  shared_count: number
+  duplicate: boolean
+  disabled: boolean
+  no_recall: boolean
+}
+
+/** LA-11 / D1：提交任务显式评价（仅终态任务；同任务只结算一次） */
+export function submitTaskFeedback(task_id: number, useful: boolean): Promise<TaskFeedbackData> {
+  return http.post<TaskFeedbackData>(`/api/v1/tasks/${task_id}/feedback`, { useful })
+}
+
 /** 启动任务执行（Java 转发 Python 执行） */
 /**
  * 回执高风险工具的操作许可（shell_exec / code_exec）。

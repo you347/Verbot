@@ -345,6 +345,14 @@ export interface GlobalMemoryItem {
   source: MemorySource
   /** 审核状态（R-09；缺省视为 approved，仅审核区消费 pending） */
   review_status?: MemoryReviewStatus
+  /** LA-1 学习适应：效用分 [0,1]（旧后端缺省按 0.500） */
+  utility_score?: number | null
+  /** LA-1：被召回进入上下文的次数 */
+  use_count?: number | null
+  /** LA-1：是否已验证（确认 ≥2 且确认 > 反证） */
+  verified?: boolean | null
+  /** LA-1：可信度 low/medium/high */
+  confidence?: 'low' | 'medium' | 'high' | string | null
   created_at: string
 }
 
@@ -379,6 +387,14 @@ export interface AgentPrivateMemoryItem {
   source?: MemorySource
   /** 有效期类型（契约 java-api.yaml 私有记忆项 + schema.sql agent_memories.expiry_type） */
   expiry_type?: 'permanent' | 'temporary' | string
+  /** LA-1：效用分 [0,1]（缺省按 0.500） */
+  utility_score?: number | null
+  /** LA-1：被召回进入上下文的次数 */
+  use_count?: number | null
+  /** LA-1：是否已验证 */
+  verified?: boolean | null
+  /** LA-1：可信度 low/medium/high */
+  confidence?: 'low' | 'medium' | 'high' | string | null
   created_at: string
 }
 

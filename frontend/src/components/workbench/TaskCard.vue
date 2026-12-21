@@ -9,8 +9,10 @@
  *   - 任务事件只 patch 本卡，不 append 消息；superseded 只灰显/禁按钮，内容仍可展开；
  *   - clarify 扩展点：metadata.clarify 存在时由父级传入 clarify prop，本卡提供 #clarify 插槽（SE-6F 即插）。
  */
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { status_meta } from '@/utils/status'
+import { ElMessage } from '@/ui/message'
+import { submitTaskFeedback } from '@/api/task'
 import {
   card_id_of,
   is_superseded,
@@ -146,6 +148,47 @@ const show_stopped = computed(() => props.is_current && props.stop_phase === 'st
 const show_live_acts = computed(
   () => props.is_current && !superseded.value && (props.can_stop || props.can_pause || props.can_resume || props.can_retry || show_stopped.value)
 )
+
+/* ---------------------- LA-11 / D1：任务完成处显式评价 ---------------------- */
+const feedback_submitting = ref(false)
+const feedback_choice = ref<'' | 'useful' | 'not_useful'>('')
+const feedback_note = ref('')
+/** 仅已完成（done）且未被 superseded 的任务显示「有用 / 没用」 */
+const can_feedback = computed(() => status.value === 'done' && !superseded.value)
+watch(
+  () => props.task_id,
+  () => {
+    feedback_choice.value = ''
+    feedback_note.value = ''
+  }
+)
+async function send_feedback(useful: boolean): Promise<void> {
+  if (feedback_submitting.value || feedback_choice.value) return
+  feedback_submitting.value = true
+  try {
+    const data = await submitTaskFeedback(props.task_id, useful)
+    if (data.disabled) {
+      feedback_note.value = '学习反馈未开启（learning_feedback_enabled=false）'
+      return
+    }
+    if (data.duplicate) {
+      feedback_choice.value = data.signal === 'explicit_negative' ? 'not_useful' : 'useful'
+      feedback_note.value = '本次任务已完成过评价'
+      return
+    }
+    if (data.no_recall) {
+      feedback_note.value = '本任务未召回记忆，评分未作用于任何记忆'
+      return
+    }
+    feedback_choice.value = useful ? 'useful' : 'not_useful'
+    feedback_note.value = data.applied > 0 ? `已记录（影响 ${data.applied} 条记忆）` : '已记录'
+    ElMessage.success(useful ? '感谢反馈：已记为有用' : '感谢反馈：已记为没用')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '提交评价失败')
+  } finally {
+    feedback_submitting.value = false
+  }
+}
 </script>
 
 <template>
@@ -258,6 +301,32 @@ const show_live_acts = computed(
     <p v-if="is_current && stop_phase === 'failed' && stop_error" class="se-task-card__stop-error">
       {{ stop_error }}
     </p>
+
+    <!-- LA-11 / D1：任务完成后的轻量显式评价（有用 / 没用） -->
+    <div v-if="can_feedback" class="se-task-card__feedback" data-se-task-feedback>
+      <span class="se-task-card__feedback-label">本次结果对你有帮助吗？</span>
+      <button
+        type="button"
+        class="se-task-card__feedback-btn"
+        :class="{ 'is-active': feedback_choice === 'useful' }"
+        :disabled="feedback_submitting || feedback_choice !== ''"
+        data-se-feedback="useful"
+        @click="send_feedback(true)"
+      >
+        有用
+      </button>
+      <button
+        type="button"
+        class="se-task-card__feedback-btn"
+        :class="{ 'is-active': feedback_choice === 'not_useful' }"
+        :disabled="feedback_submitting || feedback_choice !== ''"
+        data-se-feedback="not_useful"
+        @click="send_feedback(false)"
+      >
+        没用
+      </button>
+      <span v-if="feedback_note" class="se-task-card__feedback-note">{{ feedback_note }}</span>
+    </div>
 
     <!-- 澄清状态条常显：不折叠、不依赖展开，直接外露题干与状态 -->
     <div v-if="clarify && $slots.clarify" class="se-task-card__clarify" data-se-slot="clarify">
@@ -410,6 +479,52 @@ const show_live_acts = computed(
   padding: 0 var(--sp-3) var(--sp-2);
   font-size: 12px;
   color: var(--st-error);
+}
+
+/* LA-11 / D1 显式评价（轻量一行，双主题变量） */
+.se-task-card__feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 var(--sp-3) var(--sp-2);
+}
+.se-task-card__feedback-label {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.se-task-card__feedback-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.se-task-card__feedback-btn:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text);
+}
+.se-task-card__feedback-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--vb-cyan) 55%, transparent);
+  outline-offset: 1px;
+}
+.se-task-card__feedback-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.se-task-card__feedback-btn.is-active {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--vb-cyan) 60%, transparent);
+  color: var(--vb-cyan);
+}
+.se-task-card__feedback-note {
+  font-size: 11px;
+  color: var(--text-3);
 }
 
 @keyframes se-act-pulse {

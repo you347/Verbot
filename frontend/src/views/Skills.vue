@@ -13,6 +13,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSkill, type SkillDetail, type SkillListItem } from '@/api/agent'
+import {
+  approveSkillDraft,
+  listSkillDrafts,
+  rejectSkillDraft,
+  type SkillDraftItem
+} from '@/api/skillDrafts'
 import { useAgentStore } from '@/stores/agent'
 import { useUiStore } from '@/stores/ui'
 import PageHeader from '@/components/pages/PageHeader.vue'
@@ -68,12 +74,63 @@ const paged = computed(() => {
 
 const active_count = computed(() => skills.value.filter((s) => s.is_active).length)
 
+/* ----------------------- LA-3 / LA-12：待审核技能草案 ----------------------- */
+const drafts = ref<SkillDraftItem[]>([])
+const drafts_loading = ref(false)
+const drafts_error = ref('')
+const draft_action_id = ref<number | null>(null)
+
+async function load_drafts(): Promise<void> {
+  drafts_loading.value = true
+  drafts_error.value = ''
+  try {
+    drafts.value = await listSkillDrafts('pending')
+  } catch (error) {
+    drafts_error.value = error instanceof Error ? error.message : '读取待审核技能草案失败'
+    drafts.value = []
+  } finally {
+    drafts_loading.value = false
+  }
+}
+
+async function handle_draft(draft: SkillDraftItem, decision: 'approve' | 'reject'): Promise<void> {
+  if (draft_action_id.value != null) return
+  if (decision === 'reject') {
+    try {
+      await ElMessageBox.confirm(`拒绝草案「${draft.name}」？不会生成新技能。`, '审核确认', {
+        type: 'warning',
+        confirmButtonText: '拒绝',
+        cancelButtonText: '取消'
+      })
+    } catch {
+      return
+    }
+  }
+  draft_action_id.value = draft.id
+  try {
+    if (decision === 'approve') {
+      await approveSkillDraft(draft.id)
+      ElMessage.success(`已采纳「${draft.name}」，技能已启用并绑定到该 Agent`)
+      await agent_store.fetchSkills()
+    } else {
+      await rejectSkillDraft(draft.id)
+      ElMessage.success(`已拒绝「${draft.name}」，未生成技能`)
+    }
+    await load_drafts()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '审核操作失败')
+  } finally {
+    draft_action_id.value = null
+  }
+}
+
 watch([phase_filter, keyword], () => {
   page.value = 1
 })
 
 onMounted(async () => {
   loading.value = true
+  void load_drafts()
   try {
     await agent_store.fetchSkills()
   } catch {
@@ -156,6 +213,68 @@ function phase_hint(phase: string): string {
         <span class="lp__count num">{{ filtered.length }} 项</span>
       </template>
     </FilterBar>
+
+    <!-- LA-3 / LA-12：待审核技能草案区（仅人工批准后才生成 skills + agent_skills） -->
+    <section class="sd" aria-label="待审核技能草案">
+      <header class="sd__head">
+        <div>
+          <h3 class="sd__title">待审核技能草案</h3>
+          <p class="sd__sub">
+            任务复盘沉淀的程序性经验，人工审核通过后才会启用；拒绝不会影响已有技能。
+          </p>
+        </div>
+        <span class="sd__count num">{{ drafts.length }} 项待审</span>
+      </header>
+
+      <div v-if="drafts_loading" class="sd__state">正在读取待审核草案…</div>
+      <div v-else-if="drafts_error" class="sd__state sd__state--error">
+        <span>{{ drafts_error }}</span>
+        <button type="button" class="act" @click="load_drafts">重试</button>
+      </div>
+      <div v-else-if="!drafts.length" class="sd__state">暂无待审核技能草案</div>
+      <ul v-else class="sd__list">
+        <li v-for="draft in drafts" :key="draft.id" class="sd__item">
+          <div class="sd__item-head">
+            <b class="sd__name">{{ draft.name }}</b>
+            <span class="sd__agent num">Agent #{{ draft.agent_id }}</span>
+          </div>
+          <p class="sd__desc">{{ draft.description }}</p>
+          <div class="sd__meta">
+            <span>触发：{{ draft.trigger_text || '—' }}</span>
+            <span>
+              依赖工具：{{
+                draft.required_tools?.length ? draft.required_tools.join('、') : '无'
+              }}
+            </span>
+            <span>来源任务：{{ draft.evidence_task_ids?.join('、') || '—' }}</span>
+          </div>
+          <details class="sd__details">
+            <summary>查看执行步骤与硬约束</summary>
+            <pre class="sd__pre">{{ draft.workflow }}</pre>
+            <pre v-if="draft.constraints" class="sd__pre">{{ draft.constraints }}</pre>
+          </details>
+          <div class="sd__acts">
+            <el-button
+              size="small"
+              type="primary"
+              :loading="draft_action_id === draft.id"
+              :disabled="draft_action_id != null && draft_action_id !== draft.id"
+              @click="handle_draft(draft, 'approve')"
+            >
+              批准并启用
+            </el-button>
+            <el-button
+              size="small"
+              :loading="draft_action_id === draft.id"
+              :disabled="draft_action_id != null && draft_action_id !== draft.id"
+              @click="handle_draft(draft, 'reject')"
+            >
+              拒绝
+            </el-button>
+          </div>
+        </li>
+      </ul>
+    </section>
 
     <div class="lp__content">
       <DataTable
@@ -305,6 +424,121 @@ function phase_hint(phase: string): string {
 </template>
 
 <style scoped>
+/* ---------- LA-3 待审核技能草案区 ---------- */
+.sd {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 24px 20px;
+}
+.sd__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.sd__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #ececec);
+}
+.sd__sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.sd__count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+  white-space: nowrap;
+}
+.sd__state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px dashed var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+  color: var(--text-3, #9b9b9b);
+}
+.sd__state--error {
+  color: var(--danger, #e06c75);
+  border-color: currentColor;
+}
+.sd__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sd__item {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-md, 10px);
+  padding: 14px 16px;
+  background: var(--bg-2, rgba(255, 255, 255, 0.02));
+}
+.sd__item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sd__name {
+  font-size: 14px;
+  color: var(--text, #ececec);
+}
+.sd__agent {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.sd__desc {
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2, #b4b4b4);
+}
+.sd__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+  color: var(--text-3, #9b9b9b);
+}
+.sd__details {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-2, #b4b4b4);
+}
+.sd__details summary {
+  cursor: pointer;
+  color: var(--text-2, #b4b4b4);
+}
+.sd__pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-1, rgba(0, 0, 0, 0.2));
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sd__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 /* ---------- 列表型骨架 ---------- */
 .lp {
   padding: 0;
